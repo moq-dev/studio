@@ -882,7 +882,7 @@ mod tests {
 	/// forgotten once the next composition comes, since nothing can bring
 	/// that picture back.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn a_dropped_picture_forgets_its_placer() {
 		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (bus, driver) = moq_audio::bus::Bus::new(Default::default()).unwrap();
@@ -1065,7 +1065,7 @@ mod tests {
 	/// studio's playout delay allow, and a player of that composition reads
 	/// the guest from the relay on the program's clock at that offset.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn plays_a_guest_where_the_studio_did() {
 		use moq_mux::catalog::Stream;
 		const TIMEOUT: Duration = Duration::from_secs(30);

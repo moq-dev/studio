@@ -508,7 +508,7 @@ mod tests {
 	/// than either, as going live checks it, alone and with its landscape
 	/// picture beside it.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn times_every_canvas() {
 		let gpu = engine::Gpu::new(engine::Gpu::BACKENDS).await.expect("a GPU");
 		for canvas in [SMOOTH, Canvas::default()] {
