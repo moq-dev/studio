@@ -19,8 +19,15 @@ the job before it since 2026-11-26.
 Decided 2026-11-30 by the maintainer, in a cross-repo CI planning session in
 kixel-ai/dotfiles: heavy suites will run on `main` every 6 h whenever `main`
 changed (coalesced batches), and a red nightly task blocks releases until it
-is fixed. There is no quarantine list. The cadence and the release gate are
-[their own quest](/quest/m0/nightly-batch.md).
+is fixed. There is no quarantine list.
+
+Changed 2026-12-01 (maintainer, the cross-repo release model in
+[kixel-ai/quest#1154](https://github.com/kixel-ai/quest/pull/1154)):
+nightly batches are signal and alerts only, and each release runs the same
+suites on its own candidate through `release-checks.yml`. A red suite here
+therefore still blocks every release, through
+[the release checks](/quest/m0/release-checks.md), and
+[the batch quest](/quest/m0/nightly-batch.md) owns the cadence.
 
 Triage of the scheduled runs on `main` from 2026-11-23 to 2026-11-30 (8 of
 8 red; the last green run was

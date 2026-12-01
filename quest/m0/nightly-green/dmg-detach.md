@@ -20,7 +20,11 @@ dmgbuild.core.DMGError: Unable to detach device cleanly: hdiutil: couldn't eject
 It is the only disk-image failure among the nightly, release, and PR Bundle
 jobs since the script landed in
 [moq-dev/studio#170](https://github.com/moq-dev/studio/pull/170) on
-2026-11-16. arm64 has never hit it. No single PR caused it, since the script
+2026-11-16. arm64 has never hit it, and
+[the Intel drop](/quest/m0/macos-intel-drop.md) (decided 2026-12-01 by the
+maintainer) removes the leg that did. Reproduce on arm64. If a loop of at
+least 200 arm64 runs never hits it, close this quest with that count rather
+than fix a race that no shipped leg hits. No single PR caused it, since the script
 has not changed since then. dmgbuild (pinned at 1.6.7 in
 `packaging/macos/dmg-requirements.txt`) already retries the detach
 internally, and those retries failed too.

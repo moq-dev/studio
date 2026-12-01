@@ -1,63 +1,81 @@
-# [S] Nightly runs as a 6-hourly batch and releases ship only nightly-green commits
+# [S] Nightly runs as a 6-hourly batch, scoped to what changed
 
 ## Goal
 
-Studio adopts kixel-ai/quest's shared nightly batch and nightly-green check:
+Studio adopts kixel-ai/quest's shared nightly batch step. Batches are signal
+and alerts only. They find breakage after it lands and never gate a release;
+[release checks](/quest/m0/release-checks.md) gate releases on the candidate
+itself.
 
-- `.github/workflows/nightly.yml` is studio's one nightly entry workflow. It
-  runs every 6 hours. Its batch step cancels its own run when the newest
+- `.github/workflows/nightly.yml` is studio's one nightly entry workflow,
+  run every 6 hours. Its batch step cancels its own run when the newest
   scheduled run that tested something already tested the current `main`
-  commit. Otherwise it writes the batch range to the job summary and runs
-  every suite on that commit.
-- Every release path publishes only a `main` commit that is nightly-green.
-  Today that is one path: `release.yml`, run by `workflow_dispatch`, which
-  builds, tags `v<version>`, and publishes the commit it is dispatched on. A
-  dispatch on a commit that is not nightly-green fails before it builds
-  anything. If a release-plz, tag, cron-cut, or `release`-branch promotion
-  path is added later, it gates the same way.
+  commit and no weekly suite is due. Otherwise it writes the batch range
+  (`base..head` and its PR numbers) to the job summary.
+- Each suite the entry workflow calls declares its inputs and a tier,
+  `batch` or `weekly`. In a batch, a `batch` suite runs only when its
+  inputs changed since the commit of its newest tested run. `weekly` suites
+  run once a week whether or not `main` moved.
+- Each suite raises its own alert. A failing suite opens or updates its own
+  incident, and only a later passing run of that suite resolves it.
 
 ## Plan
 
 Decided 2026-11-30 (maintainer, `/quest-plan` of the cross-repo CI plan in
-kixel-ai/dotfiles and
-[kixel-ai/quest#1150](https://github.com/kixel-ai/quest/pull/1150)):
+kixel-ai/dotfiles):
 
 - ✅ Every repository moves to the 6 h cadence now, red nightlies included
   (rejected: moving only once its nightly is green; waiting for Kixel Quest
   to coalesce runs itself).
 - ✅ A red nightly blocks releases until it is fixed, and there is no
   quarantine list. Every red scheduled workflow or job is fixed or
-  deliberately removed.
-- ✅ Every release path ships only a nightly-green `main` commit.
+  deliberately removed. Since 2026-12-01 this is enforced through the
+  release checks, which run the same suites on the candidate (below).
 
-What exists here: `nightly.yml` is already the only scheduled workflow
-(daily cron `37 6 * * *`). It runs its own jobs inline and calls
-`flatpak.yml` and `macos.yml` as reusable workflows, so no other suite needs
-folding in. Use the shared pieces as kixel-ai/quest's
-`quest/m0/ci/nightly-batch.md` ships them, and pin them by SHA like the
-repository's other actions. Change the schedule to every 6 h. Set
-concurrency to one group on `main` with `cancel-in-progress: false`, so a
-pending run is replaced by the newest one rather than cancelling one that
-is running. Grant `actions: write` only to the batch job, which needs it to
-cancel its own run. Every other job keeps read access. `workflow_dispatch`
-stays for measurement runs, which do not count as tested.
+Decided 2026-12-01 (maintainer, the cross-repo release model in
+[kixel-ai/quest#1154](https://github.com/kixel-ai/quest/pull/1154)),
+superseding the 2026-11-30 choice that every release path publishes only a
+nightly-green `main` commit:
 
-In `release.yml`, run the nightly-green check on `github.sha` as the first
-job, and make `flatpak`, `macos`, and `publish` need it.
+- ✅ Nightly batches are signal and alerts only, scoped to their changed
+  inputs in a `batch` or `weekly` tier, with alerts per suite (rejected:
+  a nightly-green check that releases read, which would carry verdicts
+  across commits). There is no nightly-green check, no newest-green cron
+  cut, and no carrying of verdicts forward.
+- ✅ Weekly suites are signal only. Interop is never a release gate.
 
-Until [Nightly passes on main](/quest/m0/nightly-green/README.md) closes,
-the gate blocks every release. That block is the decided behavior.
+Studio's suites, as [release checks](/quest/m0/release-checks.md) splits
+them into reusable workflows: software render (`just render-sw` and
+`just shots`), v4l2loopback, macOS `just ci`, the Windows build, Flatpak,
+and the macOS app. All are `batch` tier. Studio has no interop suite and no
+weekly-only suite today. Each suite's inputs follow Quest's path-pattern
+rules, and always include its own workflow files and `nightly.yml`.
+Use the shared step as kixel-ai/quest's `quest/m0/ci/nightly-batch.md`
+ships it, pinned by SHA like the repository's other actions.
+
+Concurrency, settled 2026-12-01 (maintainer, from review round 3 on
+[moq-dev/studio#292](https://github.com/moq-dev/studio/pull/292)): batch
+runs get their own group on `main` with `cancel-in-progress: false`. That
+covers scheduled runs and the marked input-less dispatches the shared step
+counts as batches. Measurement dispatches go in a separate group, so they
+can never replace a pending batch and leave its commit untested. Only the
+batch job gets `actions: write`, which it needs to cancel its own run. Every
+test job keeps read access.
 
 Verify on the real surface: a second scheduled run with `main` unchanged
-cancels itself, and a release dispatched on a commit that is not
-nightly-green fails at the gate. Update `CONTRIBUTING.md` or `README.md`
-wherever they describe when Nightly runs or how a release is cut.
+cancels itself, and a batch that touches only one suite's inputs runs only
+that suite. Update `CONTRIBUTING.md` or `README.md` wherever they describe
+when Nightly runs.
 
 ## Waiting
 
 - kixel-ai/quest: `quest/m0/ci/nightly-batch.md` lands. Check: it is deleted
   on kixel-ai/quest's `main`.
 
+## Required
+
+- [Every studio release runs its release checks first](/quest/m0/release-checks.md) - splits the suites into the reusable workflows this entry calls
+
 ## Related
 
-- [Nightly passes on main](/quest/m0/nightly-green/README.md) - the red jobs this gate holds releases behind
+- [Nightly passes on main](/quest/m0/nightly-green/README.md) - the red jobs batches report
