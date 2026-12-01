@@ -1,0 +1,42 @@
+# Nightly passes on main
+
+## Goal
+
+Every scheduled run of studio's Nightly (`.github/workflows/nightly.yml`) on
+`main` passes, so a red run means a new break. Every red job is either fixed
+at its root cause or deliberately removed. Retries, quarantine lists, and
+looser timeouts are out.
+
+This README's own work: once every child has merged, dispatch Nightly on
+`main` (`gh workflow run nightly.yml --ref main`) and confirm that every job
+passes. Any new failure, such as one of the 78 `just shots` tests the
+timeout below has kept from running since 2026-11-22, gets its own child
+here before this epic closes.
+
+## Plan
+
+Decided 2026-11-30 by the maintainer, in a cross-repo CI planning session in
+kixel-ai/dotfiles: heavy suites will run on `main` every 6 h whenever `main`
+changed (coalesced batches), and a red nightly task blocks releases until it
+is fixed. There is no quarantine list. The new cadence is that session's to
+set up, not this epic's.
+
+Triage of the scheduled runs on `main` from 2026-11-23 to 2026-11-30 (8 of
+8 red; the last green run was
+[2026-11-22](https://github.com/moq-dev/studio/actions/runs/45035102924)):
+
+| Job | Result | Cause |
+| --- | --- | --- |
+| Software render, `just render-sw` | red 11-26 to 11-30 (5/5) | [The control journey types into a field builds without CEF disable](/quest/m0/nightly-green/control-web-field.md) |
+| Software render, `just shots` | red 11-23 to 11-25 (3/3), masked since | [A mods shots test outlives the CI timeout](/quest/m0/nightly-green/shots-mod-timeout.md) |
+| macOS app, Bundle (x86_64) | red once, 11-27 | [The disk image detaches cleanly](/quest/m0/nightly-green/dmg-detach.md) |
+| v4l2loopback, macOS `just ci`, Windows build, Flatpak, macOS app (arm64) | green 8/8 | none |
+
+The Windows build job passed every run, so it does not overlap
+[the new Windows PC](/quest/m0/windows-host.md) or
+[Studio on Windows](/quest/m0/app-windows.md), which run the studio on
+real hardware.
+
+## Related
+
+- [A shots test's process exits cleanly under load](/quest/m0/shots-exit-segfault.md) - a crash after a pass that would turn red the same `just shots` step
