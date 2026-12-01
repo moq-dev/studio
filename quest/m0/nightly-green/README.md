@@ -19,8 +19,8 @@ the job before it since 2026-11-26.
 Decided 2026-11-30 by the maintainer, in a cross-repo CI planning session in
 kixel-ai/dotfiles: heavy suites will run on `main` every 6 h whenever `main`
 changed (coalesced batches), and a red nightly task blocks releases until it
-is fixed. There is no quarantine list. The new cadence is that session's to
-set up, not this epic's.
+is fixed. There is no quarantine list. The cadence and the release gate are
+[their own quest](/quest/m0/nightly-batch.md).
 
 Triage of the scheduled runs on `main` from 2026-11-23 to 2026-11-30 (8 of
 8 red; the last green run was
