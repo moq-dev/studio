@@ -510,7 +510,7 @@ mod tests {
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
 	async fn times_every_canvas() {
-		let gpu = engine::Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = engine::Gpu::new(engine::Gpu::BACKENDS).await.expect("a GPU");
 		for canvas in [SMOOTH, Canvas::default()] {
 			let encodings = probe(gpu.clone(), &[canvas])
 				.await

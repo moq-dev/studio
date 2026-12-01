@@ -223,7 +223,7 @@ fn main() -> anyhow::Result<ExitCode> {
 	let _runtime = runtime.enter();
 	// Before anything opens, so a socket in use fails the launch.
 	let socket = config.control.as_deref().map(control::Socket::bind).transpose()?;
-	let gpu = pollster::block_on(engine::Gpu::new(wgpu::Backends::all()))?;
+	let gpu = pollster::block_on(engine::Gpu::new(engine::Gpu::BACKENDS))?;
 	let opener = show::Opener {
 		gpu: gpu.clone(),
 		runtime: runtime.handle().clone(),
