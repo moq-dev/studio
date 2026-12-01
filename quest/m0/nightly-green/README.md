@@ -9,9 +9,10 @@ looser timeouts are out.
 
 This README's own work: once every child has merged, dispatch Nightly on
 `main` (`gh workflow run nightly.yml --ref main`) and confirm that every job
-passes. Any new failure, such as one of the 78 `just shots` tests the
-timeout below has kept from running since 2026-11-22, gets its own child
-here before this epic closes.
+passes. Any new failure gets its own child here before this epic closes.
+No full `just shots` step has run on CI since 2026-11-22. The timeout below
+cancelled it from 2026-11-23 to 11-25, and the control journey has stopped
+the job before it since 2026-11-26.
 
 ## Plan
 
@@ -27,9 +28,9 @@ Triage of the scheduled runs on `main` from 2026-11-23 to 2026-11-30 (8 of
 
 | Job | Result | Cause |
 | --- | --- | --- |
-| Software render, `just render-sw` | red 11-26 to 11-30 (5/5) | [The control journey types into a field builds without CEF disable](/quest/m0/nightly-green/control-web-field.md) |
-| Software render, `just shots` | red 11-23 to 11-25 (3/3), masked since | [A mods shots test outlives the CI timeout](/quest/m0/nightly-green/shots-mod-timeout.md) |
-| macOS app, Bundle (x86_64) | red once, 11-27 | [The disk image detaches cleanly](/quest/m0/nightly-green/dmg-detach.md) |
+| Software render, `just render-sw` | red 11-26 to 11-30 (5/5) | [The control journey adds its media without a web page field](/quest/m0/nightly-green/control-web-field.md) |
+| Software render, `just shots` | red 11-23 to 11-25 (3/3), masked since | [The mods shots test finishes well inside the CI timeout](/quest/m0/nightly-green/shots-mod-timeout.md) |
+| macOS app, Bundle (x86_64) | red once, 11-27 | [The macOS disk image always detaches](/quest/m0/nightly-green/dmg-detach.md) |
 | v4l2loopback, macOS `just ci`, Windows build, Flatpak, macOS app (arm64) | green 8/8 | none |
 
 The Windows build job passed every run, so it does not overlap

@@ -11,7 +11,7 @@ release's Sign job, which runs the same script.
 
 Seen once, on 2026-11-27:
 [run 46037797310](https://github.com/moq-dev/studio/actions/runs/46037797310),
-job macOS app / Bundle (x86_64), step `packaging/macos/dmg.sh`:
+job macOS app / Bundle (x86_64), step Pack (`packaging/macos/dmg.sh`):
 
 ```
 dmgbuild.core.DMGError: Unable to detach device cleanly: hdiutil: couldn't eject "disk2" - Resource busy

@@ -3,9 +3,9 @@
 ## Goal
 
 `shots::a_mod_switched_off_turns_its_feature_off` (`rs/moq-studio/src/shots.rs`)
-passes in Nightly's `just shots` step with room to spare under the `ci`
-nextest profile (SLOW at 60 s, killed at 120 s), and the test still checks
-all nine shows. The timeout is not raised.
+passes in Nightly's `just shots` step under the `ci` nextest profile (SLOW
+at 60 s, killed at 120 s), and the test still checks all nine shows. It
+finishes in under 60 s when pinned to four cores, as measured below. The timeout is not raised.
 
 ## Plan
 
@@ -30,9 +30,11 @@ then edited it.
 The test starts a fresh engine and window for each of nine shows, one after
 another, on lavapipe. In the same runs, other shots tests with one engine took
 10 to 40 s on the 4-vCPU `ubuntu-24.04` runner. So it is most likely
-slow, not hung, but measure before deciding. Time it under
-`quest gate taskset -c 0-3 just shots a_mod_switched_off_turns_its_feature_off`
-with `NEXTEST_PROFILE=ci`. If one show stalls, fix that stall.
+slow, not hung, but measure before deciding. `just shots` cannot run it
+alone, because it fails on a test that writes no PNG. Instead, set
+`VK_DRIVER_FILES` to lavapipe's ICD as the `shots` recipe does, and run
+`NEXTEST_PROFILE=ci quest gate taskset -c 0-3 cargo nextest run --locked -p moq-studio --features openh264 --run-ignored only -E 'test(=shots::a_mod_switched_off_turns_its_feature_off)'`.
+If one show stalls, fix that stall.
 If it is only slow, cut the per-show cost or split it, for example into one
 test per mod, which nextest can run side by side. Then measure again the
 same way, and record the before and after times in the PR.
