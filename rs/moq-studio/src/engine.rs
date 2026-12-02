@@ -100,6 +100,32 @@ impl Gpu {
 			queue,
 		})
 	}
+
+	/// egui's renderer on this device, so the window's preview and program
+	/// reach the screen without leaving the GPU.
+	pub fn egui(&self) -> eframe::egui_wgpu::WgpuConfiguration {
+		eframe::egui_wgpu::WgpuConfiguration {
+			wgpu_setup: eframe::egui_wgpu::WgpuSetup::Existing(eframe::egui_wgpu::WgpuSetupExisting {
+				instance: self.instance.clone(),
+				adapter: self.adapter.clone(),
+				device: self.device.clone(),
+				queue: self.queue.clone(),
+			}),
+			..Default::default()
+		}
+	}
+
+	/// A renderer on this device as the window's is, for drawing it
+	/// off-screen.
+	#[cfg(any(unix, test))]
+	pub fn render_state(&self) -> anyhow::Result<eframe::egui_wgpu::RenderState> {
+		Ok(pollster::block_on(eframe::egui_wgpu::RenderState::create(
+			&self.egui(),
+			&self.instance,
+			None,
+			eframe::egui_wgpu::RendererOptions::PREDICTABLE,
+		))?)
+	}
 }
 
 /// What the UI edits and the program clock draws.
