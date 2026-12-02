@@ -17,13 +17,25 @@ Decided 2026-12-01 (maintainer, /quest-import):
 Changes:
 - In `rs/moq-studio/src/stream.rs:158-264`, serialize `.stream.toml` writes
   under a directory or per-file lock, re-read the on-disk `.stream.toml` before
-  committing, and compare against the `Saved` snapshot loaded by this instance.
+  committing, and compare against the `Saved` snapshot loaded by this instance
+  (preserving fields such as `earlier` that `show::rename` writes; concurrent
+  rename while open is blocked by
+  [show-rename-lock.md](/quest/m0/show-rename-lock.md)).
 - Merge non-overlapping field changes onto the current on-disk state (and check
   credential changes before updating keyring entries) or return a clear
   conflict error when the same field changed concurrently.
+- Before committing a merged save under the lock:
+  - Validate guest settings against the merged relay (so a guest room enabled
+    with a key scoped to a stale relay path is rejected rather than saved in an
+    invalid combined state).
+  - If the merged settings change the effective recordings folder for this
+    instance, run the move through `Recorder::moving` before committing and
+    reject the save if the recorder cannot move, so the running recorder does
+    not keep writing to the old folder.
 - Add a regression test that loads the same show in two `Stream` instances,
-  edits different fields in each, and verifies both edits survive (plus a
-  same-field conflict test).
+  edits different fields in each, and verifies both edits survive (plus
+  same-field conflict, stale-relay guest validation, and merged recordings
+  folder move tests).
 
 ## Closes
 

@@ -5,7 +5,8 @@
 Dispatching `.github/workflows/release.yml` fails in a fast read-only preflight
 job if the version in `rs/moq-studio/Cargo.toml` already has a git tag or
 GitHub release, before allocating Flatpak or macOS build and signing runners,
-and keeps a publish-time guard against attaching to a pre-existing tag.
+and adds a publish-time guard that atomically claims tag `v$version` at the
+build SHA before publishing artifacts.
 
 ## Plan
 
@@ -21,9 +22,12 @@ Changes:
 - Gate the `flatpak` and `macos` jobs (or `release-checks` once
   [moq-dev/studio#292](https://github.com/moq-dev/studio/pull/292) lands) on
   `preflight`.
-- In `publish`, keep the check that tag `v$version` does not exist before
-  calling `gh release create` (since `gh release create --target` silently
-  attaches to an existing tag).
+- In `publish`, add a publish-time tag claim (atomically creating tag
+  `v$version` at the build SHA and failing if the ref already exists) before
+  calling `gh release create`, since `.github/workflows/release.yml:57-62`
+  currently runs `gh release create --target` directly and quietly attaches to
+  a pre-existing tag. Correct the misleading comment at
+  `.github/workflows/release.yml:5` ("a tag that exists already fails").
 - Verify on a branch dispatch against the already-published `0.0.1` version
   that the workflow fails in preflight without starting `flatpak` or `macos`.
 

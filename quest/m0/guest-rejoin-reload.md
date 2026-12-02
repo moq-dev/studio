@@ -15,11 +15,13 @@ Decided 2026-12-01 (maintainer, /quest-import):
   unit tests (rejected: building a full real-browser harness for this bug).
 
 Changes:
-- In `js/join/src/index.ts:121-133`, write `format(link)` back to
-  `sessionStorage` under `STORED` when `#join` runs, preserving the existing
-  `removeItem(STORED)` on `#leave`.
-- Add Bun unit tests covering reload after Join -> Leave -> Join (invite
-  preserved) and reload while away after Leave (invite cleared).
+- Extract the Join/Leave `sessionStorage` handling out of
+  `js/join/src/index.ts:121-133` (which runs `main()` at import time) into a
+  small testable helper in `js/join/src/page.ts` that writes `format(link)`
+  back to `sessionStorage` under `STORED` on Join while preserving
+  `removeItem(STORED)` on Leave.
+- Add Bun unit tests against that helper covering reload after Join -> Leave ->
+  Join (invite preserved) and reload while away after Leave (invite cleared).
 
 ## Closes
 

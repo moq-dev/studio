@@ -15,15 +15,17 @@ Decided 2026-12-01 (maintainer, /quest-import):
   between `record.rs` and `shelf.rs` (rejected: per-recording folder or sidecar
   manifest, which changes the user-visible recordings folder layout).
 
-Share one naming and parsing module between `rs/moq-studio/src/record.rs` and
-`rs/moq-studio/src/shelf.rs` (and `show::recorded` / `ui/review.rs` live card
-dedup) instead of maintaining separate conventions:
+Share one naming and parsing module between `rs/moq-studio/src/record.rs`,
+`rs/moq-studio/src/replay.rs` (for clip names), and `rs/moq-studio/src/shelf.rs`
+(and `show::recorded` / `ui/review.rs` live card dedup) instead of maintaining
+separate conventions:
 
 - **Long show names (#302):** `program_stem` (`record.rs:738-764`) truncates
   show names past 130 UTF-8 bytes while `shelf::parse` (`shelf.rs:277-282`)
-  matches the untruncated name. Compute the truncated prefix plus a short
-  deterministic hash suffix in one shared helper so shows sharing a long prefix
-  stay distinct and REVIEW matches what the recorder wrote. Keep legacy
+  matches the untruncated name, and `replay.rs` does not truncate clip names at
+  all. Compute the truncated prefix plus a short deterministic hash suffix in
+  one shared helper (covering both recordings and clips) so shows sharing a
+  long prefix stay distinct and REVIEW matches what Studio wrote. Keep legacy
   untruncated prefixes readable.
 - **Same-second collisions vs splits (#306):** `record.rs:248-255,791-819` uses
   1-second UTC stamps and overloads ` (n)` for both start-time collisions and
@@ -39,9 +41,12 @@ dedup) instead of maintaining separate conventions:
 - **Unambiguous source names (#308):** `source_stem` (`record.rs:770-779`)
   allows `()` and `.`, while `shelf.rs:293-305` uses `find(".repaired")` and
   strips trailing ` (n)`, misparsing sources like `(2)`, `Camera (2)`, or
-  `cam.repaired.left`. Match `.repaired` only as the exact terminal suffix
-  before `.mp4` and separate source names cleanly from structural segment and
-  repair markers.
+  `cam.repaired.left`. For new names, match `.repaired` only as the exact
+  terminal suffix before `.mp4` and separate source names cleanly from
+  structural segment and repair markers. In the legacy parser, continue to
+  accept numbered repairs already emitted by older builds (such as
+  `show <stamp>.repaired (3).mp4`) so existing playable repairs remain
+  discoverable.
 - **Model-based round-trip test (#313):** Add a filesystem model test driving
   the production recorder, split, repair, and `shelf::list` against a temporary
   directory and controlled clock over varied show/source names, same-second
