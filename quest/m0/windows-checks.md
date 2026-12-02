@@ -28,6 +28,9 @@ back to, so a small capture or media file fails its track in the app too.
   `stopping_the_sources_finishes_a_media_files_tracks`, and
   `source::media_tests::a_playing_media_file_gives_its_session_back_at_once`.
 
+The maintainer chose to land moq-dev/studio#294 with these nine failing
+rather than hold it for moq's fix
+(https://github.com/moq-dev/studio/pull/294#issuecomment-7332910754).
 Once moq refuses at open what the MFT will not take, bump the submodule
 (`just upgrade-moq`) and run `just test-rust` on the host.
 
