@@ -21,8 +21,11 @@ Changes:
   / `moq-studio ctl` in `packaging/flatpak/smoke.sh` and
   `packaging/macos/smoke.sh` so no extra build or hardware devices are needed.
 - Keep launching on the empty show first so the quick-start path triggers
-  device enumeration and the existing `listed devices` check continues to pass,
-  then add the MKV layer through `ctl` before recording.
+  device enumeration and the existing `listed devices` check continues to pass.
+  Because `clip.mkv` lasts one second and plays once by default
+  (`rs/moq-scene/src/file.rs:53-58`), start recording and confirm it is active
+  before adding the MKV layer through `ctl` (or enable looping on the source)
+  so a slow runner does not record only a still frame and silence.
 - In `packaging/flatpak/smoke.sh`, stage the clip inside the sandbox-accessible
   data directory (`~/.var/app/live.kixel.studio/data`) and invoke `ctl` via
   `flatpak run --command=moq-studio` so the Flatpak sandbox can read both the

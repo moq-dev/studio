@@ -25,9 +25,11 @@ Changes:
   credential changes before updating keyring entries) or return a clear
   conflict error when the same field changed concurrently.
 - Before committing a merged save under the lock:
-  - Validate guest settings against the merged relay (so a guest room enabled
-    with a key scoped to a stale relay path is rejected rather than saved in an
-    invalid combined state).
+  - Validate guest settings against the merged relay whenever the save edits
+    guest settings or the merge changes effective room inputs or relay (so a
+    guest room with a key scoped to a stale relay is rejected, while unrelated
+    edits such as changing the recordings folder still save when the existing
+    guest configuration is unchanged).
   - If the merged settings change the effective recordings folder for this
     instance, run the move through `Recorder::moving` before committing and
     reject the save if the recorder cannot move, so the running recorder does

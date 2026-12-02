@@ -26,8 +26,11 @@ Changes:
   `v$version` at the build SHA and failing if the ref already exists) before
   calling `gh release create`, since `.github/workflows/release.yml:57-62`
   currently runs `gh release create --target` directly and quietly attaches to
-  a pre-existing tag. Correct the misleading comment at
-  `.github/workflows/release.yml:5` ("a tag that exists already fails").
+  a pre-existing tag. Make publication resumable when retrying the same
+  workflow run if the existing tag already matches the verified build SHA and
+  no release exists yet, while continuing to reject unrelated tags. Correct the
+  misleading comment at `.github/workflows/release.yml:5` ("a tag that exists
+  already fails").
 - Verify on a branch dispatch against the already-published `0.0.1` version
   that the workflow fails in preflight without starting `flatpak` or `macos`.
 
