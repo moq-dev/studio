@@ -150,12 +150,12 @@ impl Config {
 	}
 
 	/// Refuse `--headless` without a socket to drive it through, and
-	/// `--control` where there are no Unix sockets.
+	/// `--control` where the control socket isn't supported.
 	fn check_control(&self) -> anyhow::Result<()> {
 		#[cfg(not(unix))]
 		if let Some(path) = &self.control {
 			anyhow::bail!(
-				"--control {} takes a Unix socket, which this system lacks",
+				"--control {}: the control socket isn't supported on this system",
 				path.display()
 			);
 		}
@@ -215,7 +215,7 @@ fn main() -> anyhow::Result<ExitCode> {
 		#[cfg(unix)]
 		return control::ctl::Driver::run().map(|()| ExitCode::SUCCESS);
 		#[cfg(not(unix))]
-		anyhow::bail!("`ctl` drives a studio through a Unix socket, which this system lacks");
+		anyhow::bail!("`ctl`: the control socket isn't supported on this system");
 	}
 
 	let config = Config::parse();

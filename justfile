@@ -25,7 +25,7 @@ check:
     just check-rust
 
 # Lint the Rust workspace alone, which needs no Nix, so it runs natively on
-# Windows; the features only Linux and macOS use are no-ops there.
+# Windows, where `pipewire` and `cef` build as no-ops.
 check-rust:
     cargo fmt --all --check
     cargo clippy --locked --workspace --all-targets -- -D warnings

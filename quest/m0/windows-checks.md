@@ -18,15 +18,15 @@ where the host's hardware encoder refuses the tests' 64x48 and 64x64 pictures
 back to OpenH264; Media Foundation's late refusal leaves it nothing to fall
 back to, so a small capture or media file fails its track in the app too.
 
-- `publish::tests::a_video_encodes_while_used`,
-  `a_video_follows_its_use_without_a_picture`,
-  `an_unshown_video_encodes_while_subscribed`,
-  `the_program_reclaims_a_replays_session`,
-  `a_heard_media_file_encodes_only_its_sound`,
-  `a_media_file_is_published_on_one_timeline`,
-  `a_replay_is_published_as_it_plays`, and
-  `stopping_the_sources_finishes_a_media_files_tracks`, and
-  `source::media_tests::a_playing_media_file_gives_its_session_back_at_once`.
+- `publish::tests::a_video_encodes_while_used`
+- `publish::tests::a_video_follows_its_use_without_a_picture`
+- `publish::tests::an_unshown_video_encodes_while_subscribed`
+- `publish::tests::the_program_reclaims_a_replays_session`
+- `publish::tests::a_heard_media_file_encodes_only_its_sound`
+- `publish::tests::a_media_file_is_published_on_one_timeline`
+- `publish::tests::a_replay_is_published_as_it_plays`
+- `publish::tests::stopping_the_sources_finishes_a_media_files_tracks`
+- `source::media_tests::a_playing_media_file_gives_its_session_back_at_once`
 
 The maintainer chose to land moq-dev/studio#294 with these nine failing
 rather than hold it for moq's fix
@@ -40,6 +40,10 @@ tests ran, yet passes there alone in 2 s, and on Linux. It plays sound
 against a paused clock while moq-video decodes on threads tokio cannot see,
 so find what it waits on when the host is busy (slow only the test, such as
 pinning it to one core, never load the host) and fix that.
+
+Until both pass, `.githooks/pre-push` runs only `just check-rust` on Windows,
+so the known failures don't refuse every push; once they pass, add `just
+test-rust` back to its Windows line.
 
 ## Hosts
 
