@@ -1520,7 +1520,7 @@ mod tests {
 		let secret = parent.path().join("secret.png");
 		let secret = Url::from_file_path(&secret).unwrap();
 
-		let mut cases = vec![
+		let cases = vec![
 			(r#"<img src="../secret.png">"#.to_string(), "outside"),
 			(format!(r#"<img src="{secret}">"#), "outside"),
 			(r#"<img src="missing.png">"#.into(), "`missing.png`"),
@@ -1537,9 +1537,9 @@ mod tests {
 				"<style>@font-face { font-family: x; src: url(face.woff2) }</style>".into(),
 				"does not decompress",
 			),
+			#[cfg(unix)]
+			(r#"<img src="link.png">"#.into(), "outside"),
 		];
-		#[cfg(unix)]
-		cases.push((r#"<img src="link.png">"#.into(), "outside"));
 		for (html, named) in cases {
 			let err = refusal_in(&html, &dir);
 			assert!(err.contains(named), "{html}: {err}");

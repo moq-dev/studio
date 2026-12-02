@@ -2359,7 +2359,8 @@ cannot be added as a source of the picture it shows.
 
 `moq-studio --control <socket> show.toml` opens the studio as usual and also
 listens on a Unix socket at that path, so a script or an AI agent can see the
-window and use it as you would. The socket is yours alone: the studio makes
+window and use it as you would. Windows has no Unix sockets, so there the
+studio refuses `--control`, `--headless`, and `ctl`. The socket is yours alone: the studio makes
 it readable and writable only by you, answers only processes running as you,
 refuses a path where another file or a running studio already is, and removes
 the socket when it exits. It never listens on the network, and without
@@ -2430,6 +2431,10 @@ just fix     # Auto-fix formatting
 just join    # Serve the join page locally
 just shots   # Render views of the window to PNG in target/shots
 ```
+
+Windows has no Nix, so there `just check-rust` and `just test-rust` run the
+Rust half of `just check` and `just test` natively, from Git Bash; the
+pre-push hook runs them in place of `just ci`.
 
 `just shots studio audio` renders only the views named, each a test in
 `rs/moq-studio/src/shots.rs` that draws one state of the window, the studio

@@ -1411,7 +1411,7 @@ mod tests {
 
 	use super::*;
 	use crate::collection::{Collection, Rgba, Source};
-	use crate::source::test::{context, local, start, until, until_time, video};
+	use crate::source::test::{context, local, start, until, until_published, until_time, video};
 	use crate::source::{Sources, Status};
 
 	/// Where sources publish, its catalog, and a reader of its broadcast.
@@ -1748,7 +1748,8 @@ mod tests {
 			let drivers = sources.sync(&collection);
 			start(&sources, drivers).await;
 
-			let bed = until(|| {
+			let feed = sources.get("bed").unwrap();
+			let bed = until_published(feed, || {
 				let listed = catalog.snapshot().ext.studio.sources.remove("bed");
 				listed.filter(|listed| !listed.video.renditions.is_empty() && !listed.audio.renditions.is_empty())
 			})
@@ -1764,8 +1765,8 @@ mod tests {
 				tracks.push(consumer.track(name).unwrap().subscribe(subscription).await.unwrap());
 			}
 			let written = |id: &str| publish.stats().get(id).map_or(0, |rendition| rendition.frames);
-			pictures(sources.get("bed").unwrap(), 0, 4).await;
-			until(|| names.iter().all(|name| written(name) > 0).then_some(())).await;
+			pictures(feed, 0, 4).await;
+			until_published(feed, || names.iter().all(|name| written(name) > 0).then_some(())).await;
 
 			sources.stop();
 			for (name, mut track) in names.iter().zip(tracks) {
@@ -2482,7 +2483,7 @@ mod tests {
 			feed.replay(take, 1.0).unwrap();
 			// The track opens before the replay begins, so the clock stays put
 			// while the encoder opens.
-			let listed = until(|| {
+			let listed = until_published(feed, || {
 				let listed = catalog.snapshot().ext.studio.sources.remove("replay");
 				listed.filter(|listed| !listed.video.renditions.is_empty())
 			})
@@ -2504,7 +2505,7 @@ mod tests {
 			let begin = until(|| feed.run().begun).await;
 			until_time(begin.saturating_add(std::time::Duration::from_millis(1_500))).await;
 			let now = kio::Waiter::noop();
-			until(|| match track.poll_read(&now) {
+			until_published(feed, || match track.poll_read(&now) {
 				std::task::Poll::Ready(read) => match read.unwrap().expect("open while the replay plays") {
 					moq_mux::container::Read::End { .. } | moq_mux::container::Read::Gap { .. } => Some(()),
 					_ => None,
@@ -2541,12 +2542,12 @@ mod tests {
 
 			// The pictures' track opens before the play begins, so the clock
 			// stays put while the encoder opens.
-			let listed = until(|| {
+			let feed = sources.get("clip").unwrap();
+			let listed = until_published(feed, || {
 				let listed = catalog.snapshot().ext.studio.sources.remove("clip");
 				listed.filter(|listed| !listed.video.renditions.is_empty())
 			})
 			.await;
-			let feed = sources.get("clip").unwrap();
 			assert_eq!(feed.track(), Some(Status::Live));
 			let (name, config) = listed.video.renditions.iter().next().unwrap();
 			let track = consumer
@@ -2574,7 +2575,7 @@ mod tests {
 			// keyframe each play opens with always does.
 			let now = kio::Waiter::noop();
 			let mut stamps = Vec::new();
-			until(|| {
+			until_published(feed, || {
 				while let std::task::Poll::Ready(read) = track.poll_read(&now) {
 					if let moq_mux::container::Read::Frame { frame, .. } = read.unwrap().expect("open") {
 						stamps.push(frame.timestamp);
@@ -2627,7 +2628,8 @@ mod tests {
 			start(&sources, drivers).await;
 
 			// Both listed, the pictures' at the first picture.
-			let listed = until(|| {
+			let feed = sources.get("bed").unwrap();
+			let listed = until_published(feed, || {
 				let listed = catalog.snapshot().ext.studio.sources.remove("bed");
 				listed.filter(|listed| !listed.video.renditions.is_empty() && !listed.audio.renditions.is_empty())
 			})
@@ -2636,9 +2638,8 @@ mod tests {
 			let video = listed.video.renditions.keys().next().unwrap().clone();
 			let written = |id: &str| publish.stats().get(id).map_or(0, |rendition| rendition.frames);
 
-			let feed = sources.get("bed").unwrap();
 			pictures(feed, 0, 4).await;
-			until(|| (written(&audio) > 0).then_some(())).await;
+			until_published(feed, || (written(&audio) > 0).then_some(())).await;
 			assert_eq!(written(&video), 0, "heard, not shown");
 			assert_eq!(sessions.open(), 0, "no encoder for the pictures");
 
@@ -2649,7 +2650,7 @@ mod tests {
 				heard: ["bed".to_string()].into(),
 			});
 			pictures(feed, 4, 6).await;
-			until(|| (written(&video) > 0).then_some(())).await;
+			until_published(feed, || (written(&video) > 0).then_some(())).await;
 		})
 		.await;
 	}
