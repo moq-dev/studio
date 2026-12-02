@@ -1,37 +1,43 @@
-# [M] The studio's checks pass natively on Windows
+# [S] The studio's checks pass natively on Windows
 
 ## Goal
 
-On the `windows` host, which has no Nix, an agent runs the Rust half of
-`just check` and `just test` natively and they pass: `cargo clippy -D
-warnings` and `cargo nextest run` for `moq-scene` and `moq-studio` with
-`capture`. A Windows-only regression then shows up before a Windows quest
-pushes, rather than in a user's hands.
+On the `windows` host, which has no Nix, `just check-rust` and `just
+test-rust`, the Rust half of `just check` and `just test` that the pre-push
+hook runs there, pass. A Windows-only regression then shows up before a
+Windows quest pushes, rather than in a user's hands.
 
 ## Plan
 
-Found 2026-12-01 setting up the host (moq-dev/studio#293):
+`just check-rust` passes there since moq-dev/studio#294. `just test-rust`
+fails nine `moq-scene` tests, all on one moq-side cause: Media Foundation's
+encoder opens at any size and configures the MFT only at the first picture,
+where the host's hardware encoder refuses the tests' 64x48 and 64x64 pictures
+(`SetOutputType: The input type is not supported for D3D device`,
+`0xC00D6D76`). NVENC refuses such a size at open, so `Kind::Auto` falls
+back to OpenH264; Media Foundation's late refusal leaves it nothing to fall
+back to, so a small capture or media file fails its track in the app too.
 
-- Clippy: 36 warnings, all dead code from the Unix-only `--control` socket
-  (`rs/moq-studio/src/control.rs`, `hotkeys.rs`, and `main.rs`'s headless
-  branch). Gate what only the socket uses on `unix` rather than allowing the
-  lints.
-- Four `moq-scene` publish tests (`a_video_encodes_while_used`,
+- `publish::tests::a_video_encodes_while_used`,
   `a_video_follows_its_use_without_a_picture`,
   `an_unshown_video_encodes_while_subscribed`,
-  `the_program_reclaims_a_replays_session`) encode 64x48 pictures, which the
-  hardware Media Foundation encoder refuses (`SetOutputType: The input type
-  is not supported for D3D device`, `0xC00D6D76`).
-- Five media-file tests hang until nextest's 60 s limit:
+  `the_program_reclaims_a_replays_session`,
   `a_heard_media_file_encodes_only_its_sound`,
   `a_media_file_is_published_on_one_timeline`,
-  `a_replay_is_published_as_it_plays`,
+  `a_replay_is_published_as_it_plays`, and
   `stopping_the_sources_finishes_a_media_files_tracks`, and
-  `a_playing_media_file_gives_its_session_back_at_once`.
-- Decide how the natively runnable subset is invoked (a `just` recipe that
-  skips the Nix-only tools, or documented commands) so it stays in step with
-  `just check`.
+  `source::media_tests::a_playing_media_file_gives_its_session_back_at_once`.
+
+Once moq refuses at open what the MFT will not take, bump the submodule
+(`just upgrade-moq`) and run `just test-rust` on the host.
 
 ## Hosts
 
 - windows - the checks run natively there
+
+## Waiting
+
+- moq-dev/moq: the Media Foundation encoder refuses at open a size its MFT
+  will not encode, so `Kind::Auto` falls back to OpenH264; check that
+  `rs/moq-video/src/encode/backend/mediafoundation.rs` no longer defers
+  every refusal to the first picture.

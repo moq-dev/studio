@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
-
 use egui_kittest::Harness;
 
 use super::Socket;
