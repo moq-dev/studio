@@ -31,6 +31,13 @@ back to, so a small capture or media file fails its track in the app too.
 Once moq refuses at open what the MFT will not take, bump the submodule
 (`just upgrade-moq`) and run `just test-rust` on the host.
 
+`source::tests::a_layer_sounds_past_both_playouts` also timed out at 60 s
+once in a full `just test-rust` on the host while other agents' builds and
+tests ran, yet passes there alone in 2 s, and on Linux. It plays sound
+against a paused clock while moq-video decodes on threads tokio cannot see,
+so find what it waits on when the host is busy (slow only the test, such as
+pinning it to one core, never load the host) and fix that.
+
 ## Hosts
 
 - windows - the checks run natively there
