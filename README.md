@@ -92,6 +92,9 @@ cargo run --release -p moq-studio --features capture,openh264
   and granted to, the app that launched it, such as your terminal. Display,
   window, and system-audio sources need the last, granted in System Settings >
   Privacy & Security.
+- On Windows, the first connection to a relay raises a Windows Firewall
+  prompt for `moq-studio`. The studio only dials out, which works without
+  allowing it.
 - The `--connect-*`, `--quic-*`, and `--log-level` flags are
   [moq-cli's](https://doc.moq.dev/bin/cli); see `moq-studio --help`.
 - `moq-studio --watch <url>` opens no scene file and plays a studio broadcast
