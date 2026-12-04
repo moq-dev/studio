@@ -6,8 +6,18 @@ use egui::{Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use super::build::{LayerAction, OFF_AIR_TOP, layer_menu, shown_in};
 use super::*;
 
-/// A layer row's height.
-const ROW: f32 = 46.0;
+/// A layer row's padding around its tile and words, as the mock-up's.
+const PAD: Vec2 = vec2(10.0, 8.0);
+/// The kind's tile at a row's left.
+const TILE: f32 = 28.0;
+/// Between the tile and the words.
+const GAP: f32 = 10.0;
+/// What a row keeps on its right for the status dot, lock, and eye.
+const TRAILING: f32 = 16.0 + 26.0 + 12.0 + 7.0 + 12.0 + 6.0;
+/// A row's corners.
+const RADIUS: f32 = 8.0;
+/// Between two rows.
+const SPACING: f32 = 2.0;
 
 /// Whether nothing draws `name`: no layer shows it, and no clone, role,
 /// filter, or the stinger reads it, as once its last layer is removed,
@@ -30,12 +40,11 @@ pub(super) fn unplaced(collection: &Collection, name: &str) -> bool {
 }
 
 impl Panels {
-	/// The left column in `rect`: Layers, and the inspector too while
-	/// it has anything to show when `narrow` leaves no room for its own
-	/// column.
+	/// The left column in `rect`: Layers, and the inspector too when
+	/// `narrow` leaves no room for its own column.
 	pub(super) fn side_column(&mut self, ui: &mut Ui, rect: egui::Rect, narrow: bool) {
-		let tabs: &[Side] = match narrow && self.inspecting {
-			true => &[Side::Layers, Side::Inspect],
+		let tabs: &[Side] = match narrow {
+			true => &Side::NARROW,
 			false => &Side::ALL,
 		};
 		if !tabs.contains(&self.side) {
@@ -70,7 +79,7 @@ impl Panels {
 				.id_salt("layers")
 				.auto_shrink(false)
 				.show(ui, |ui| {
-					ui.spacing_mut().item_spacing.y = 0.0;
+					ui.spacing_mut().item_spacing.y = SPACING;
 					let groups = [(Layer::top(), "Always on top"), (Layer::scene(""), "This scene")];
 					let off_air = self.off_air(&state).is_some();
 					let pinned = state
@@ -266,7 +275,36 @@ impl Row<'_> {
 	/// Draw the row with `id`; its response, what its lock, eye, or badge
 	/// asked, and whether its badge was clicked open.
 	fn show(self, ui: &mut Ui, id: egui::Id) -> (egui::Response, Option<LayerAction>, bool) {
-		let size = vec2(ui.available_width(), ROW);
+		let width = ui.available_width();
+		let dim = !self.item.visible;
+		let ink = if dim { kit::FAINT } else { kit::TEXT };
+		// The name and what it shows sit between the tile and the status dot,
+		// lock, and eye, sized by their fonts rather than at fixed offsets.
+		let text_width = (width - PAD.x - TILE - GAP - TRAILING).max(0.0);
+		let name = egui::RichText::new(&self.item.source)
+			.font(kit::ui_medium(13.0))
+			.color(ink);
+		let name = egui::WidgetText::from(name).into_galley(
+			ui,
+			Some(egui::TextWrapMode::Truncate),
+			text_width,
+			egui::TextStyle::Body,
+		);
+		let (below, color) = match (self.fault, self.status.lost) {
+			(Some(fault), _) => (fault.to_string(), kit::ERR),
+			// Its icon says what kind it is.
+			(None, Some(lost)) => (super::dark::words(lost), kit::CUE),
+			(None, None) => (self.words, kit::DIM),
+		};
+		let small = egui::RichText::new(below).font(kit::ui(11.0)).color(color);
+		let small = egui::WidgetText::from(small).into_galley(
+			ui,
+			Some(egui::TextWrapMode::Truncate),
+			text_width,
+			egui::TextStyle::Small,
+		);
+		let text_height = name.size().y + 2.0 + small.size().y;
+		let size = vec2(width, TILE.max(text_height) + PAD.y * 2.0);
 		let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
 		let response = ui.interact(rect, id, Sense::click_and_drag());
 		response.widget_info(|| {
@@ -275,49 +313,37 @@ impl Row<'_> {
 		let painter = ui.painter_at(rect);
 		let hovered = response.hovered() || response.dragged();
 		if self.selected {
-			painter.rect_filled(rect, 6, kit::ACCENT.gamma_multiply(0.14));
-			painter.rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0, kit::ACCENT);
+			painter.rect(
+				rect.shrink(0.75),
+				RADIUS,
+				kit::ACCENT.gamma_multiply(0.16),
+				Stroke::new(1.5, kit::ACCENT.gamma_multiply(0.6)),
+				egui::StrokeKind::Inside,
+			);
 		} else if hovered {
-			painter.rect_filled(rect, 6, kit::P2);
+			painter.rect_filled(rect, RADIUS, kit::P2);
 		}
-		let dim = !self.item.visible;
-		let tile = Rect::from_min_size(rect.min + vec2(10.0, 9.0), Vec2::splat(28.0));
+		let tile = Rect::from_min_size(
+			pos2(rect.left() + PAD.x, rect.center().y - TILE / 2.0),
+			Vec2::splat(TILE),
+		);
 		let tile_fill = if self.selected { kit::ACCENT } else { kit::P3 };
 		painter.rect_filled(tile, 7, tile_fill);
-		let ink = if dim { kit::FAINT } else { kit::TEXT };
 		self.kind.paint(ui, tile, 15.0, ink);
 
 		// The lock and eye on the right, each a button of its own.
 		let eye = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(24.0));
 		let lock = eye.translate(vec2(-26.0, 0.0));
 		let dot = Rect::from_center_size(pos2(lock.left() - 12.0, rect.center().y), Vec2::splat(14.0));
-		let text_right = dot.left() - 6.0;
 
-		let left = tile.right() + 10.0;
-		let name = egui::RichText::new(&self.item.source)
-			.font(kit::ui_medium(13.0))
-			.color(ink);
-		let galley = egui::WidgetText::from(name).into_galley(
-			ui,
-			Some(egui::TextWrapMode::Truncate),
-			text_right - left,
-			egui::TextStyle::Body,
+		let left = tile.right() + GAP;
+		let top = rect.center().y - text_height / 2.0;
+		painter.galley(pos2(left, top), name, ink);
+		painter.galley(
+			pos2(left, rect.center().y + text_height / 2.0 - small.size().y),
+			small,
+			color,
 		);
-		painter.galley(pos2(left, rect.top() + 8.0), galley, ink);
-		let (below, color) = match (self.fault, self.status.lost) {
-			(Some(fault), _) => (fault.to_string(), kit::ERR),
-			// Its icon says what kind it is.
-			(None, Some(lost)) => (super::dark::words(lost), kit::CUE),
-			(None, None) => (self.words, kit::DIM),
-		};
-		let small = egui::RichText::new(below).font(kit::ui(11.0)).color(color);
-		let galley = egui::WidgetText::from(small).into_galley(
-			ui,
-			Some(egui::TextWrapMode::Truncate),
-			text_right - left,
-			egui::TextStyle::Small,
-		);
-		painter.galley(pos2(left, rect.top() + 26.0), galley, color);
 
 		let mut asked = None;
 		let mut opened = false;
@@ -378,7 +404,12 @@ impl Row<'_> {
 				.small()
 				.lit(locked, kit::TEXT)
 				.note(Some("A locked layer stays put: clicks on the picture pass through it"));
-			if kit::named(ui.put(lock, button), &format!("{name} {}", self.item.source)).clicked() {
+			if kit::named(
+				put(ui, lock, id.with("lock"), button),
+				&format!("{name} {}", self.item.source),
+			)
+			.clicked()
+			{
 				asked = Some(LayerAction::Lock(!locked));
 			}
 		}
@@ -386,12 +417,23 @@ impl Row<'_> {
 			true => (Icon::Shown, "Hide"),
 			false => (Icon::Hidden, "Show"),
 		};
-		let eye = ui.put(eye, IconButton::new(icon, name).small());
+		let eye = put(ui, eye, id.with("eye"), IconButton::new(icon, name).small());
 		if kit::named(eye, &format!("{name} {}", self.item.source)).clicked() {
 			asked = Some(LayerAction::Show(!self.item.visible));
 		}
 		(response, asked, opened)
 	}
+}
+
+/// `widget` in `rect`, as [`Ui::put`] adds it but under `id`, so it keeps its
+/// identity whether or not the row drew the lock or a badge before it: a
+/// click lands on the widget it was pressed on even as those come and go.
+fn put(ui: &mut Ui, rect: Rect, id: egui::Id, widget: impl egui::Widget) -> egui::Response {
+	let builder = egui::UiBuilder::new()
+		.id(id)
+		.max_rect(rect)
+		.layout(egui::Layout::centered_and_justified(egui::Direction::TopDown));
+	ui.scope_builder(builder, |ui| ui.add(widget)).inner
 }
 
 /// The column's last row, which turns to Add.

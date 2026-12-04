@@ -258,9 +258,10 @@ fn main() -> anyhow::Result<ExitCode> {
 	Ok(ExitCode::SUCCESS)
 }
 
-/// End the studio on the way out: finish a recording, save the edits since
+/// End the studio on the way out: finish recordings and clips, save the edits since
 /// the last autosave, and close each relay session.
 fn shutdown(engine: &engine::Engine, runtime: &tokio::runtime::Handle) -> anyhow::Result<()> {
+	let clips = engine.clips.finish();
 	// A recording still running reads the program until stopping ends its
 	// tracks, so it holds what the encoders publish on the way out, and then
 	// finishes as a regular MP4.
@@ -269,7 +270,7 @@ fn shutdown(engine: &engine::Engine, runtime: &tokio::runtime::Handle) -> anyhow
 	engine.stop();
 	// Before the runtime goes, which would drop each relay session with the
 	// tail of the broadcast still on its way.
-	runtime.block_on(async { tokio::join!(engine.close(), engine.recorder.done()) });
+	runtime.block_on(async { tokio::join!(engine.close(), engine.recorder.done(), clips) });
 	saved
 }
 
