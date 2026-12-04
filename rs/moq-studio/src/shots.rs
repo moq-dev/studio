@@ -1994,6 +1994,8 @@ fn the_quick_start_waits_off_air() {
 		harness.query_by_label("Screen").is_some(),
 		"the quick start is back off air"
 	);
+	drop(harness);
+	quit(engine, &started, &runtime);
 }
 
 /// The Show menu switches shows only off air. New show closes the open show
