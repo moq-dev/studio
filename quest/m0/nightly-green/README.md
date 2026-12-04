@@ -51,4 +51,4 @@ real hardware.
 
 ## Related
 
-- [A shots test's process exits cleanly under load](/quest/m0/shots-exit-segfault.md) - a crash after a pass that would turn red the same `just shots` step
+- [A shots test's process exits cleanly under load](https://github.com/moq-dev/studio/pull/329), landed - a crash after a pass that would turn red the same `just shots` step

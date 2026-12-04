@@ -800,6 +800,7 @@ impl Panels {
 							),
 							health::State::Connecting => (kit::DIM, "Connecting".into()),
 							health::State::Disconnected(why) => (kit::ERR, format!("Cannot reach it: {why}")),
+							health::State::Failed(why) => (kit::ERR, format!("Failed, not retried: {why}")),
 						},
 					};
 					kit::popover_row(ui, false, |ui| {
@@ -1023,6 +1024,7 @@ impl Panels {
 							health::State::Connecting => (kit::DIM, "connecting"),
 							health::State::Connected => (kit::OK, "connected"),
 							health::State::Disconnected(_) => (kit::ERR, "unreachable"),
+							health::State::Failed(_) => (kit::ERR, "failed"),
 						};
 						let rtt = match &report.uplink.relay {
 							Some(endpoint) if *endpoint == relay.endpoint => report.uplink.rtt,
@@ -1046,6 +1048,7 @@ impl Panels {
 							health::State::Connected => (Some(kit::OK), "standing by"),
 							health::State::Connecting => (None, "connecting"),
 							health::State::Disconnected(_) => (Some(kit::ERR), "unreachable"),
+							health::State::Failed(_) => (Some(kit::ERR), "failed"),
 						};
 						let rtt = rtt.map(|rtt| format!("{} ms", rtt.as_millis())).unwrap_or_default();
 						row(ui, dot, &relay.endpoint, state, &rtt);

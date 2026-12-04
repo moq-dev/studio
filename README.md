@@ -57,13 +57,12 @@ cargo run --release -p moq-studio --features capture,openh264
   show, or your Videos folder for a show in the app's storage), and the guest
   flags.
 - A failover relay publishes the same broadcast to a second relay under the
-  same broadcast instance, so a viewer linked to both resumes mid-group from
-  it when the first fails. Both relays must speak the one `--connect-version`,
-  which must carry instances (`moq-lite-07-wip` today, which a relay
-  accepts only when configured to), or going live with both refuses; it also
-  refuses a fixed `--connect-bind` port, since each relay's connection binds
-  its own. Each relay's token is its own: `--connect-token` goes to the
-  `--connect` relay only. The stream's tracks claim their bitrate on the first
+  same broadcast identity, so a viewer linked to both resumes from it when the
+  first fails. A relay whose first dial fails when going live is not dialed
+  again until the next Go Live: the health panel marks it failed, in red, and
+  the log says why. Going live with both refuses a fixed `--connect-bind` port,
+  since each relay's connection binds its own. Each relay's token is its own:
+  `--connect-token` goes to the `--connect` relay only. The stream's tracks claim their bitrate on the first
   relay's link alone, so only that link is probed toward the stream's rate,
   and the video follows that link's estimate alone.
 - Quitting while live ends the stream as **End stream** does: every track
@@ -564,7 +563,7 @@ meant to be shared:
 - **Broadcast name**, the path on the relays, `studio` until set.
 - Under **Advanced**, which says what it holds while closed:
   - **Failover relay** and its token: a second relay the same broadcast goes
-    to, which needs one `--connect-version` with broadcast instances.
+    to.
   - **Encode only while someone watches** (on demand), which encodes the
     canvas size only while someone watches (see [Output](#output)).
 
@@ -1261,7 +1260,7 @@ nothing else, and a guest cannot join through a relay without it.
 
 ```bash
 moq auth generate --algorithm ES256 --out room.jwk --public-dir keys \
-    --root show/guests --publish '**' --subscribe '**'
+    --root show/guests --publish '' --subscribe ''
 moq-studio show.toml --connect 'https://relay.example.com/show?jwt=...' \
     --room guests --room-key room.jwk --join-page https://join.example.com/
 ```

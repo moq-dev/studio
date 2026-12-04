@@ -41,7 +41,7 @@ impl Clip {
 		let config = moq_mux::catalog::Config::default().with_max_age(None);
 		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, config)?;
 		let init = moq_mux::import::ContainerInit::new(format, bytes);
-		let import = moq_mux::import::Container::new(broadcast.clone(), catalog.reserve(), &init)
+		let import = moq_mux::import::Demuxer::new(broadcast.clone(), catalog.reserve(), &init)
 			.map_err(|err| failed(err.to_string()))?
 			.finish()
 			.map_err(|err| failed(err.to_string()))?;

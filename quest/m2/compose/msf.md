@@ -15,7 +15,3 @@ clock. moq-mux's producer takes the caller's timestamp on moq's `main` since
 [moq-dev/moq#9281](https://github.com/moq-dev/moq/pull/9281). Advance the
 gitlink with `just upgrade-moq` in this PR unless a bump already has, and move the composition onto
 `moq_mux::catalog::Producer` with the caller's timestamp.
-
-## Required
-
-- [The studio catches up to moq's main](/quest/m0/pin-moq-tip.md) - absorbs the tip's other breaks, so this bump moves only by the producer
