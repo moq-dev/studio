@@ -84,13 +84,13 @@ impl Markers {
 		// Two studios opened on the same show in the same second must not write
 		// or remove each other's file. A process id would not tell them apart
 		// across Flatpak launches, which each see their own, so each session
-		// draws its own.
-		let mut token = [0; 4];
+		// draws 64 random bits, so a shared name is a 2^-64 chance, not worth claiming files for.
+		let mut token = [0; 8];
 		getrandom::fill(&mut token).expect("the system has a source of randomness");
-		let session = u32::from_be_bytes(token);
+		let session = u64::from_be_bytes(token);
 		// The file name holds what the stamp, session, and extension add, so a
 		// long show name is cut, not refused by the file system.
-		let suffix = format!(" {stamp}-{session:08x}.markers.toml");
+		let suffix = format!(" {stamp}-{session:016x}.markers.toml");
 		let show = crate::record::truncate(show, crate::record::MAX_NAME - suffix.len());
 		Self {
 			file: format!("{show}{suffix}"),
