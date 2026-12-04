@@ -1347,7 +1347,10 @@ impl Compositor {
 				},
 				None => continue,
 			};
-			layer.source = source.clone();
+			// Only a layer moved on its clock differs here.
+			if layer.source != *source {
+				layer.source = source.clone();
+			}
 			let probed = source.may_go_dark() && !collection.video.get(name).is_some_and(|video| video.expect_dark);
 			match (&layer.probe, probed) {
 				(None, true) => layer.probe = Some(Probe::new(&self.device, &self.queue)),
@@ -4935,6 +4938,11 @@ mod tests {
 			assert!(studio.sources.sync(&studio.collection).is_empty(), "it plays on");
 			studio.render(Instant::now());
 			assert_eq!(pixel(&studio.program(), 1, 1), GREEN);
+			assert_eq!(
+				studio.compositor.layers["logo"].source,
+				layer(250_000),
+				"it follows the move"
+			);
 		})
 		.await;
 	}
@@ -6229,7 +6237,8 @@ mod tests {
 						div {{ margin-top: {top}px; width: 8px; height: 4px; animation: fade 1s linear both }}
 						@keyframes fade {{ from {{ background: red }} to {{ background: blue }} }}
 					</style><div></div>"
-				),
+				)
+				.into(),
 				width: 8,
 				height: 8,
 				restart,
@@ -6464,7 +6473,7 @@ mod tests {
 		local(async {
 			let mut collection = collection();
 			let overlay = |color: &str| Source::Overlay {
-				html: format!("<body style=\"margin: 0; background: {color}\"></body>"),
+				html: format!("<body style=\"margin: 0; background: {color}\"></body>").into(),
 				width: 8,
 				height: 8,
 				restart: true,
