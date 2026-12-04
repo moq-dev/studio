@@ -102,6 +102,9 @@ pub enum State {
 	Connected,
 	/// The connection is redialing, with why the last session ended.
 	Disconnected(String),
+	/// The connection stopped for good, with why: a first dial that failed is
+	/// never retried, so nothing reaches this relay until it is dialed anew.
+	Failed(String),
 }
 
 /// The link to the first connected relay, graded as the publisher's: viewers
@@ -648,16 +651,47 @@ impl Sampler {
 	}
 }
 
+fn reason(failure: Option<moq_tokio::Error>) -> String {
+	failure.map_or_else(|| "the connection closed".to_string(), |err| err.to_string())
+}
+
+/// Log, at error level, a first dial to `endpoint` that fails, which is
+/// never retried. `what` names the session, such as "going live".
+pub(crate) fn report_failed_dial(what: &'static str, endpoint: String, monitor: moq_tokio::connection::Monitor) {
+	tokio::spawn(async move {
+		if let Some(err) = failed_dial(&monitor).await {
+			tracing::error!(relay = %endpoint, error = %err, "{what}: cannot reach the relay, and it is not dialed again");
+		}
+	});
+}
+
+/// The error the first dial `monitor` watches failed with, or `None` once a
+/// session connects or the dial is stopped locally.
+pub(crate) async fn failed_dial(monitor: &moq_tokio::connection::Monitor) -> Option<moq_tokio::Error> {
+	use moq_tokio::connection::Phase;
+	let mut seen = monitor.state();
+	loop {
+		match seen.phase {
+			Phase::Connecting { .. } => {}
+			Phase::Closed { failure } if seen.connects == 0 => return failure,
+			_ => return None,
+		}
+		seen = match monitor.state_changed(seen.revision).await {
+			Ok(next) => next,
+			// Closed with no change since `seen`, which the next pass reads.
+			Err(_) => monitor.state(),
+		};
+	}
+}
+
 /// How `link` is doing now.
 pub(crate) fn relay(link: &Link) -> Relay {
 	use moq_tokio::connection::Phase;
 	let (state, version) = match link.monitor.state().phase {
 		Phase::Connecting { .. } => (State::Connecting, None),
 		Phase::Connected { version, .. } | Phase::Migrating { version, .. } => (State::Connected, Some(version)),
-		Phase::Disconnected { failure } | Phase::Closed { failure } => (
-			State::Disconnected(failure.map_or_else(|| "the connection closed".to_string(), |err| err.to_string())),
-			None,
-		),
+		Phase::Disconnected { failure } => (State::Disconnected(reason(failure)), None),
+		Phase::Closed { failure } => (State::Failed(reason(failure)), None),
 	};
 	Relay {
 		endpoint: link.endpoint.clone(),
@@ -950,6 +984,13 @@ fn problems(facts: &Facts<'_>) -> Vec<Problem> {
 				Verdict::Unhealthy,
 				format!(
 					"The relay {endpoint} is unreachable ({reason}), so nothing reaches viewers until a relay reconnects."
+				),
+			),
+			// Never retried, so it says so loudly even while another serves.
+			(State::Failed(reason), _) => add(
+				Verdict::Unhealthy,
+				format!(
+					"The relay {endpoint} failed ({reason}) and is not dialed again: go off air and live again to retry it."
 				),
 			),
 			(State::Connecting, _) => add(Verdict::Degraded, format!("Connecting to the relay {endpoint}.")),
@@ -1956,6 +1997,19 @@ mod tests {
 			[(
 				Verdict::Degraded,
 				"The relay https://b is unreachable (timed out), so the stream reaches viewers only through https://a."
+					.to_string()
+			)]
+		);
+		// A failed relay is never dialed again, so it is unhealthy even
+		// while another serves.
+		assert_eq!(
+			lost(&[
+				relay("https://a", State::Connected),
+				relay("https://b", State::Failed("refused".into()))
+			]),
+			[(
+				Verdict::Unhealthy,
+				"The relay https://b failed (refused) and is not dialed again: go off air and live again to retry it."
 					.to_string()
 			)]
 		);

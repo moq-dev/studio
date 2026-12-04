@@ -58,7 +58,9 @@ cargo run --release -p moq-studio --features capture,openh264
   flags.
 - A failover relay publishes the same broadcast to a second relay under the
   same broadcast identity, so a viewer linked to both resumes from it when the
-  first fails. Going live with both refuses a fixed `--connect-bind` port,
+  first fails. A relay whose first dial fails when going live is not dialed
+  again until the next Go Live: the health panel marks it failed, in red, and
+  the log says why. Going live with both refuses a fixed `--connect-bind` port,
   since each relay's connection binds its own. Each relay's token is its own:
   `--connect-token` goes to the `--connect` relay only. The stream's tracks claim their bitrate on the first
   relay's link alone, so only that link is probed toward the stream's rate,

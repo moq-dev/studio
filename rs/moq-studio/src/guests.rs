@@ -538,6 +538,15 @@ impl Room {
 		Some(format!("{:#}", anyhow::Error::from(failure)))
 	}
 
+	/// Whether the session publishing guests' renewed tokens stopped for good,
+	/// such as on a first dial that failed, which is never retried.
+	pub fn renewal_failed(&self) -> bool {
+		use moq_tokio::connection::Phase;
+		self.session
+			.get()
+			.is_some_and(|session| matches!(session.state().phase, Phase::Closed { failure: Some(_) }))
+	}
+
 	/// A token for `identity`, and when it expires. It publishes under
 	/// `<identity>/` but subscribes only to its own renewals and return feed, and the
 	/// program that feed shows, so no guest reads another's.
@@ -1117,6 +1126,8 @@ impl Renewal {
 			.with_publisher(&origin)
 			.with_subscriber(heard.clone())
 			.connect(room.url.clone());
+		let endpoint = crate::engine::air::endpoint(&room.url);
+		crate::health::report_failed_dial("joining the guests' room", endpoint, connection.monitor());
 		let _ = room.session.set(connection.monitor());
 		let _ = room.origin.set(origin.clone());
 		let _ = room.heard.set(heard);

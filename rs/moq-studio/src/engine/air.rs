@@ -196,6 +196,7 @@ pub(super) fn publish(
 			let endpoint = endpoint(&url);
 			let connection = client.with_publisher(origin).connect(url);
 			let monitor = connection.monitor();
+			health::report_failed_dial("going live", endpoint.clone(), monitor.clone());
 			(connection, health::Link { endpoint, monitor })
 		})
 		.unzip()
@@ -224,6 +225,7 @@ pub(super) fn subscribe(relays: &[Relay], subscribe: &moq_net::origin::Producer)
 				endpoint: endpoint(&relay.url),
 				monitor: connection.monitor(),
 			};
+			health::report_failed_dial("watching", link.endpoint.clone(), link.monitor.clone());
 			Watch {
 				connection,
 				client: relay.client.clone(),
@@ -915,5 +917,56 @@ mod tests {
 		assert!(err.contains("no relay took the session"), "{err}");
 		assert!(err.contains("ftp://127.0.0.1:1: url scheme must be"), "{err}");
 		assert!(err.contains("no answer"), "the failover hung: {err}");
+	}
+
+	/// A failover relay that refuses the first dial does not stop going live
+	/// on the relay that answers, but it is never dialed again, so it reads as
+	/// failed, an unhealthy problem rather than a lost fallback, and its
+	/// failure is reported for the log.
+	#[tokio::test(flavor = "multi_thread")]
+	async fn a_refused_failover_fails_loudly() {
+		const TIMEOUT: Duration = Duration::from_secs(10);
+		moq_tokio::crypto::install_default();
+		let fixture = moq_relay::test_relay().await.expect("test relay");
+		let ready = fixture.relay.ready();
+		tokio::spawn(fixture.relay.run());
+		ready.wait().await.expect("relay ready");
+		let mut config = moq_tokio::connect::Config::default();
+		config.tls.fingerprint = vec![fixture.fingerprint.clone()];
+		let client = config.init(Default::default()).expect("client");
+		// A loopback port nothing listens on, so its dial is refused.
+		let refusing = std::net::TcpListener::bind("127.0.0.1:0")
+			.unwrap()
+			.local_addr()
+			.unwrap();
+		let failover: url::Url = format!("tcp://{refusing}/").parse().unwrap();
+		let relays = vec![
+			Relay {
+				client: client.clone(),
+				url: fixture.url.clone(),
+			},
+			Relay { client, url: failover },
+		];
+		let origin = moq_tokio::origin::spawn();
+		let (connections, links) = publish(relays, &origin, &moq_net::Path::new("studio").unwrap());
+		kio::clock::timeout(TIMEOUT, dial(&connections, &links))
+			.await
+			.expect("the dial settles")
+			.expect("the primary takes the session");
+
+		let failed = kio::clock::timeout(TIMEOUT, health::failed_dial(&links[1].monitor))
+			.await
+			.expect("the refused dial ends");
+		assert!(failed.is_some(), "the refused dial reports no failure");
+		assert!(
+			kio::clock::timeout(TIMEOUT, health::failed_dial(&links[0].monitor))
+				.await
+				.expect("the primary's dial ends")
+				.is_none(),
+			"the primary failed"
+		);
+		let states: Vec<_> = links.iter().map(|link| health::relay(link).state).collect();
+		assert_eq!(states[0], health::State::Connected);
+		assert!(matches!(&states[1], health::State::Failed(_)), "{:?}", states[1]);
 	}
 }
