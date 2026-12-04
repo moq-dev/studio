@@ -5,7 +5,7 @@
 
 use egui::{Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
-use crate::engine::sizing::contain;
+use crate::engine::sizing::{contain, nested_canvas};
 
 use super::drop::Landing;
 use super::review::cover;
@@ -25,7 +25,7 @@ const PIP: f32 = 0.3;
 /// How far a picture-in-picture sits from the canvas's edges, as a part of
 /// its width.
 const MARGIN: f32 = 0.025;
-/// How much of the canvas a layer must cover to hide what is behind it.
+/// How much of an area must be covered to hide what is behind it.
 const COVERS: f32 = 0.9;
 
 /// Add's buttons, each a kind of thing to add.
@@ -1556,6 +1556,7 @@ pub(super) fn place(
 		return (0, fill);
 	}
 	let aspect = shape(collection, picture, format);
+	let fitted = aspect.map_or(fill, |aspect| contain(fill, aspect));
 	// An overlay is drawn see-through, and a layer faded out not at all, so
 	// neither hides anything behind it.
 	let opaque = |item: &&Item| {
@@ -1575,9 +1576,9 @@ pub(super) fn place(
 	};
 	// Together, as two halves of a split screen do.
 	let opaques: Vec<&moq_scene::Rect> = items.iter().filter(opaque).map(|item| &item.rect).collect();
-	if covered(canvas, &opaques) < COVERS {
+	if covered(fitted, &opaques) < COVERS {
 		// Behind what is there already, which it would hide.
-		return (0, aspect.map_or(fill, |aspect| contain(fill, aspect)));
+		return (0, fitted);
 	}
 	(front, corner(among, aspect))
 }
@@ -1620,23 +1621,26 @@ fn own(shown: Option<&Source>) -> Option<[f32; 2]> {
 
 /// Whether `rect` covers nearly all of `canvas`.
 fn covers(canvas: Canvas, rect: &moq_scene::Rect) -> bool {
-	covered(canvas, &[rect]) >= COVERS
+	covered(moq_scene::Rect::fill(&canvas), &[rect]) >= COVERS
 }
 
-/// How much of `canvas` `rects` cover together, from 0 to 1: the canvas cut
-/// at every edge, each cell under any of them counted once.
-fn covered(canvas: Canvas, rects: &[&moq_scene::Rect]) -> f32 {
-	let (width, height) = (canvas.width as f32, canvas.height as f32);
-	let cuts = |edges: &mut dyn Iterator<Item = f32>, most: f32| {
-		let mut cuts: Vec<f32> = edges.map(|edge| edge.clamp(0.0, most)).chain([0.0, most]).collect();
+/// The fraction of `bounds` covered by `rects`, counting each cell once.
+fn covered(bounds: moq_scene::Rect, rects: &[&moq_scene::Rect]) -> f32 {
+	let cuts = |edges: &mut dyn Iterator<Item = f32>, start: f32, end: f32| {
+		let mut cuts: Vec<f32> = edges.map(|edge| edge.clamp(start, end)).chain([start, end]).collect();
 		cuts.sort_by(f32::total_cmp);
 		cuts.dedup();
 		cuts
 	};
-	let xs = cuts(&mut rects.iter().flat_map(|rect| [rect.x, rect.x + rect.width]), width);
+	let xs = cuts(
+		&mut rects.iter().flat_map(|rect| [rect.x, rect.x + rect.width]),
+		bounds.x,
+		bounds.x + bounds.width,
+	);
 	let ys = cuts(
 		&mut rects.iter().flat_map(|rect| [rect.y, rect.y + rect.height]),
-		height,
+		bounds.y,
+		bounds.y + bounds.height,
 	);
 	let mut area = 0.0;
 	for x in xs.windows(2) {
@@ -1650,7 +1654,7 @@ fn covered(canvas: Canvas, rects: &[&moq_scene::Rect]) -> f32 {
 			}
 		}
 	}
-	area / (width * height)
+	area / (bounds.width * bounds.height)
 }
 
 /// A picture-in-picture on the canvas `among` names, at the canvas's shape
@@ -1770,11 +1774,7 @@ fn dimensions(collection: &Collection, picture: Picture, format: Format) -> Opti
 	let own = own(shown)
 		.or(picture.size.map(|size| size.map(|side| side as f32)))
 		.or_else(|| {
-			let canvas = match shown? {
-				Source::Scene { scene } => collection.formatted(format).canvas(Some(scene))?,
-				Source::Program => collection.canvas_of(format),
-				_ => return None,
-			};
+			let canvas = nested_canvas(collection, shown?, format)?;
 			Some([canvas.width as f32, canvas.height as f32])
 		})?;
 	let size = picture.trimmed(own);
@@ -2274,6 +2274,19 @@ name = "Main"
 		assert_eq!(placed(&screen, CAMERA, None), (1, [1296.0, 708.0, 576.0, 324.0]));
 		let taken = scene(&[("screen", FULL), ("logo", [1296.0, 708.0, 576.0, 324.0])]);
 		assert_eq!(placed(&taken, CAMERA, None), (2, [48.0, 708.0, 576.0, 324.0]));
+	}
+
+	#[test]
+	fn a_fitted_picture_that_would_be_hidden_lands_in_front() {
+		let collection = scene(&[("screen", [240.0, 0.0, 1440.0, 1080.0])]);
+		let items = collection.items(&Layer::scene("Main")).unwrap();
+		let square = Picture {
+			size: Some([1080, 1080]),
+			..Picture::of(&CAMERA)
+		};
+		let (index, rect) = place(&collection, &wide(&collection, items), square, Format::Landscape);
+		assert_eq!(index, 1);
+		assert_eq!((rect.width, rect.height), (576.0, 576.0));
 	}
 
 	/// Added in both pictures, it takes each one's place where they agree

@@ -2009,7 +2009,8 @@ fn add_places_a_card_in_one_click() {
 fn first_picture_fits_only_layers_still_waiting() {
 	let (_show, runtime, gpu) = lavapipe();
 	let _entered = runtime.enter();
-	let collection = show::first(moq_scene::Canvas::default(), false).unwrap();
+	let mut collection = show::first(moq_scene::Canvas::default(), false).unwrap();
+	collection.portrait = true;
 	std::fs::write("show.toml", collection.to_toml().unwrap()).unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
 	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
@@ -2020,6 +2021,7 @@ fn first_picture_fits_only_layers_still_waiting() {
 		path: "late.png".into(),
 	};
 	let full = moq_scene::Rect::fill(&collection.canvas);
+	let tall = moq_scene::Rect::fill(&collection.canvas.turned());
 	let manual = moq_scene::Rect {
 		width: 700.0,
 		height: 400.0,
@@ -2027,23 +2029,52 @@ fn first_picture_fits_only_layers_still_waiting() {
 	};
 	{
 		let mut state = engine.state.lock().unwrap();
-		let mut draft = state.collection().draft("Place two copies of one source");
+		let mut draft = state.collection().draft("Place two copies and an unfilled role");
 		draft.set_source("late", Some(first_frame)).unwrap();
+		draft.set_source("role", Some(Source::Role { source: None })).unwrap();
 		draft
 			.insert_item(&layer, 0, moq_scene::Item::new("late", full))
 			.unwrap();
 		draft
 			.insert_item(&layer, 1, moq_scene::Item::new("late", full))
 			.unwrap();
+		let mut role = moq_scene::Item::new("role", full);
+		role.portrait = Some(moq_scene::Placement {
+			rect: tall,
+			crop: moq_scene::Crop::default(),
+		});
+		draft.insert_item(&layer, 2, role).unwrap();
 		state.commit(draft, None).unwrap();
 		state.size_on_first_frame(&layer, 0);
 		state.size_on_first_frame(&layer, 1);
+		state.size_on_first_frame(&layer, 2);
+		state.undo().unwrap();
+		state.redo().unwrap();
 
 		let mut item = state.collection().items(&layer).unwrap()[1].clone();
 		item.rect = manual;
-		let mut draft = state.collection().draft("Resize the second copy");
+		let mut draft = state.collection().draft("Resize the second copy and fill the role");
 		draft.set_item(&layer, 1, item).unwrap();
+		draft
+			.set_source(
+				"role",
+				Some(Source::Role {
+					source: Some("late".into()),
+				}),
+			)
+			.unwrap();
 		state.commit(draft, None).unwrap();
+		let mut draft = state.collection().draft("Add an unrelated source");
+		draft
+			.set_source(
+				"color",
+				Some(Source::Color {
+					color: moq_scene::Rgba([0, 0, 0, 255]),
+				}),
+			)
+			.unwrap();
+		state.commit(draft, None).unwrap();
+		state.undo().unwrap();
 		image::RgbImage::from_pixel(200, 400, image::Rgb([27, 97, 218]))
 			.save("late.png")
 			.unwrap();
@@ -2051,6 +2082,15 @@ fn first_picture_fits_only_layers_still_waiting() {
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
 		.expect("the sources and pictures settle");
+	{
+		let mut state = engine.state.lock().unwrap();
+		assert_eq!(state.compositor.picture_size("late"), Some((200, 400)));
+		assert_eq!(state.collection().items(&layer).unwrap()[0].rect, full);
+		assert_eq!(state.redo().unwrap().as_deref(), Some("Add an unrelated source"));
+	}
+	runtime
+		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
+		.expect("the fit can run after redo");
 	let fitted = moq_scene::Rect {
 		x: 690.0,
 		width: 540.0,
@@ -2060,6 +2100,15 @@ fn first_picture_fits_only_layers_still_waiting() {
 		let mut state = engine.state.lock().unwrap();
 		let items = state.collection().items(&layer).unwrap();
 		assert_eq!([items[0].rect, items[1].rect], [fitted, manual]);
+		assert_eq!(items[2].rect, fitted);
+		assert_eq!(
+			items[2].portrait.unwrap().rect,
+			moq_scene::Rect {
+				x: 60.0,
+				width: 960.0,
+				..tall
+			}
+		);
 		state.undo().unwrap();
 	}
 	runtime
@@ -2086,9 +2135,9 @@ fn first_picture_fits_only_layers_still_waiting() {
 				}),
 			)
 			.unwrap();
-		draft.insert_item(&layer, 2, moq_scene::Item::new(name, full)).unwrap();
+		draft.insert_item(&layer, 3, moq_scene::Item::new(name, full)).unwrap();
 		state.commit(draft, None).unwrap();
-		state.size_on_first_frame(&layer, 2);
+		state.size_on_first_frame(&layer, 3);
 
 		let loaded = autosave::Loaded {
 			collection: moq_scene::Collection::from_toml(&state.collection().to_toml().unwrap()).unwrap(),
@@ -2103,7 +2152,7 @@ fn first_picture_fits_only_layers_still_waiting() {
 		.expect("the reopened picture settles");
 	let state = engine.state.lock().unwrap();
 	assert_eq!(state.compositor.picture_size("reopened"), Some((200, 400)));
-	assert_eq!(state.collection().items(&layer).unwrap()[2].rect, full);
+	assert_eq!(state.collection().items(&layer).unwrap()[3].rect, full);
 	drop(state);
 	drop(harness);
 	quit(engine, &started, &runtime);
