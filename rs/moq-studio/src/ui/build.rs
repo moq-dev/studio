@@ -1,6 +1,6 @@
 //! The Studio page: the live picture, or a scene open off air, edited where
 //! it shows unless locked, with the scene's layers in a rail on the left,
-//! while it is open, and the selected layer's inspector on the right.
+//! while it is open, and the inspector on the right.
 
 use super::cue::Corner;
 use super::dark::Mend;
@@ -18,20 +18,16 @@ const TOOLBAR_GAP: f32 = 8.0;
 pub(super) const OFF_AIR_TOP: &str = "Always on top is drawn on program; go back to live to change it";
 
 impl Panels {
-	/// The Studio page: the layers on the left while the rail is open, the live picture, or the scene open off air under its banner, in
-	/// the middle, and the inspector on the right while it has anything to
-	/// show, or among the rail's tabs when the window is narrow.
+	/// The Studio page: the layers on the left while the rail is open, the
+	/// live picture, or the scene open off air under its banner, in the
+	/// middle, and the inspector on the right, or among the rail's tabs when
+	/// the window is narrow. The inspector stays whether or not a layer is
+	/// selected, so selecting one never resizes the picture.
 	pub(super) fn build(&mut self, ui: &mut Ui, fx: &mut Fx, stage: egui::Rect, snapshot: &Snapshot) {
-		// A drag leaves the picture as it found it, so the pointer stays over
-		// what it moves even once the drag selects a layer.
-		if self.drag.is_none() {
-			let state = self.engine.state.lock().unwrap();
-			self.inspecting = self.inspects(&state);
-		}
 		let side = (stage.width() * 0.22).clamp(*SIDE.start(), *SIDE.end());
 		let wide = stage.width() >= side * 2.0 + 360.0;
 		let left = self.rail.then(|| stage.with_max_x(stage.left() + side));
-		let right = (wide && self.inspecting).then(|| stage.with_min_x(stage.right() - side));
+		let right = wide.then(|| stage.with_min_x(stage.right() - side));
 		let middle = stage
 			.with_min_x(left.map_or(stage.left(), |left| left.right()))
 			.with_max_x(right.map_or(stage.right(), |right| right.left()));
@@ -137,17 +133,6 @@ impl Panels {
 		collection
 			.portrait_canvas()
 			.filter(|_| collection.dual(&Layer::scene(scene)))
-	}
-
-	/// Whether the inspector has anything to show: the selected layer, or
-	/// with none, the scene's settings a mod adds.
-	pub(super) fn inspects(&self, state: &State) -> bool {
-		let selected = self
-			.selection
-			.as_ref()
-			.is_some_and(|picked| picked.item(state.collection()).is_some());
-		let mods = &self.controls.mods;
-		selected || mods.on(crate::mods::Mod::Layout) || mods.on(crate::mods::Mod::Published)
 	}
 
 	/// The page's keys, unless a field, a page, or a modal such as Settings
@@ -257,8 +242,8 @@ impl Panels {
 			(None, Some((canvas, id))) => (canvas, id, self.program_frame()),
 			(None, None) => (self.program_drawn, self.program.id, self.program_frame()),
 		};
-		// Its own id, so the inspector opening beside it keeps the picture's
-		// menu and keyboard focus, which egui keys by id.
+		// Its own id, so the picture keeps its menu and keyboard focus,
+		// which egui keys by id, as what is around it changes.
 		let builder = egui::UiBuilder::new()
 			.id(ui.id().with("canvas"))
 			.max_rect(at.expand(10.0));
@@ -478,8 +463,8 @@ impl Panels {
 				});
 			// A double-click starts or ends cropping what its first click
 			// selected, as the toolbar's Crop does, without hitting again:
-			// that selection may have opened the inspector, moving the
-			// picture under the pointer. Only when the picture took that
+			// that selection may have moved the picture under the pointer,
+			// as Smart layout's room for a legend does. Only when the picture took that
 			// first click, though; egui pairs a click elsewhere too. A slow
 			// frame holding both clicks selected nothing first, so it hits
 			// each, and crops only when both are on the same layer.
