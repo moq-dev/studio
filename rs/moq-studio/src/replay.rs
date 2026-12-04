@@ -283,7 +283,15 @@ async fn save_as(
 		let dir = dir.clone();
 		move || {
 			std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-			Ok::<_, anyhow::Error>(tempfile::Builder::new().prefix(".clip-").tempfile_in(&dir)?)
+			let mut builder = tempfile::Builder::new();
+			builder.prefix(".clip-");
+			// Publishing keeps the staging file's permissions, so honor the umask.
+			#[cfg(unix)]
+			{
+				use std::os::unix::fs::PermissionsExt;
+				builder.permissions(std::fs::Permissions::from_mode(0o666));
+			}
+			Ok::<_, anyhow::Error>(builder.tempfile_in(&dir)?)
 		}
 	})
 	.await??;
