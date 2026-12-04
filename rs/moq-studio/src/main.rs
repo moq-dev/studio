@@ -36,6 +36,7 @@ mod pointer;
 mod probe;
 mod recent;
 mod record;
+mod recording_name;
 mod replay;
 mod shelf;
 #[cfg(test)]

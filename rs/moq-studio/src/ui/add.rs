@@ -1,11 +1,11 @@
-//! Add: a modal over the stage listing what can go in the edited scene, by
-//! name, each card adding it in one click, or where it is dragged onto the
-//! picture.
+//! Add: a modal over the stage with one row of buttons, one for each kind
+//! of thing the edited scene can show. A button that needs a choice opens
+//! its picker under the row, whose cards add in one click, or where they
+//! are dragged onto the picture.
 
 use egui::{Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
 use super::drop::Landing;
-use super::layers::{kind, unplaced, words};
 use super::review::cover;
 use super::*;
 
@@ -26,25 +26,78 @@ const MARGIN: f32 = 0.025;
 /// How much of the canvas a layer must cover to hide what is behind it.
 const COVERS: f32 = 0.9;
 
-/// Add's tabs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum Tab {
-	#[default]
-	Devices,
-	Media,
-	Audio,
-	Guests,
+/// Add's buttons, each a kind of thing to add.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Kind {
+	Camera,
+	Screen,
+	Window,
+	File,
+	Page,
+	Text,
+	Color,
+	Microphone,
+	Show,
+	Guest,
 }
 
-impl Tab {
-	const ALL: [Self; 4] = [Self::Devices, Self::Media, Self::Audio, Self::Guests];
+impl Kind {
+	const ALL: [Self; 10] = [
+		Self::Camera,
+		Self::Screen,
+		Self::Window,
+		Self::File,
+		Self::Page,
+		Self::Text,
+		Self::Color,
+		Self::Microphone,
+		Self::Show,
+		Self::Guest,
+	];
 
 	fn name(self) -> &'static str {
 		match self {
-			Self::Devices => "Devices & Screens",
-			Self::Media => "Media & Web",
-			Self::Audio => "Audio",
-			Self::Guests => "Guests",
+			Self::Camera => "Camera",
+			Self::Screen => "Screen",
+			Self::Window => "Window",
+			Self::File => "File",
+			Self::Page => "Web page",
+			Self::Text => "Text",
+			Self::Color => "Color",
+			Self::Microphone => "Microphone",
+			Self::Show => "From the show",
+			Self::Guest => "Guest",
+		}
+	}
+
+	/// What its button says it does, to a screen reader.
+	fn label(self) -> &'static str {
+		match self {
+			Self::Camera => "Add a camera",
+			Self::Screen => "Add a screen",
+			Self::Window => "Add a window",
+			Self::File => "Add a file",
+			Self::Page => "Add a web page",
+			Self::Text => "Add text",
+			Self::Color => "Add a color",
+			Self::Microphone => "Add a microphone",
+			Self::Show => "Add from the show",
+			Self::Guest => "Add a guest",
+		}
+	}
+
+	fn icon(self) -> Icon {
+		match self {
+			Self::Camera => Icon::Camera,
+			Self::Screen => Icon::Display,
+			Self::Window => Icon::Window,
+			Self::File => Icon::Image,
+			Self::Page => Icon::Web,
+			Self::Text => Icon::Text,
+			Self::Color => Icon::Color,
+			Self::Microphone => Icon::Mic,
+			Self::Show => Icon::Scene,
+			Self::Guest => Icon::Guests,
 		}
 	}
 }
@@ -58,12 +111,13 @@ fn scrim() -> egui::LayerId {
 pub(super) struct Adding {
 	/// Whether it is open over the stage.
 	pub(super) open: bool,
-	pub(super) tab: Tab,
+	/// The button whose picker shows under the row, if any.
+	pub(super) picking: Option<Kind>,
 	/// The web address typed so far.
 	url: String,
-	/// The color the Color card adds.
+	/// The color the Color picker adds.
 	color: Color32,
-	/// The microphones' levels while the Audio tab shows.
+	/// The microphones' levels while the Microphone picker shows.
 	meters: Meters,
 }
 
@@ -71,7 +125,7 @@ impl Default for Adding {
 	fn default() -> Self {
 		Self {
 			open: false,
-			tab: Tab::default(),
+			picking: None,
 			url: String::new(),
 			color: Color32::from_rgb(0x1f, 0x24, 0x33),
 			meters: Meters::default(),
@@ -83,6 +137,7 @@ impl Adding {
 	/// Close it, letting go of the microphones its meters hold.
 	pub(super) fn close(&mut self) {
 		self.open = false;
+		self.picking = None;
 		self.meters = Meters::default();
 	}
 }
@@ -90,34 +145,30 @@ impl Adding {
 /// What a card adds, which a drag onto the picture carries.
 #[derive(Clone, Debug)]
 pub(super) enum Card {
-	/// A new source, named after the pick, numbered past any of that name.
+	/// A source new to the show, named after the pick, numbered past any of
+	/// that name, unless the show already has the device it captures.
 	New(Pick),
-	/// A source the show has that nothing shows or hears.
-	Unused(String),
+	/// A source the show already has, such as a guest's.
+	Existing(String),
 }
 
 /// A card as it draws: its icon, its name and the line under it, and what
-/// it adds, or why it cannot.
+/// it adds.
 struct Entry {
 	icon: Icon,
 	name: String,
 	line: String,
-	card: Result<Card, String>,
-	/// Its picture's color, for a color.
-	swatch: Option<Color32>,
-	/// The source its menu removes for good, for one the show already has.
-	remove: Option<String>,
+	card: Card,
 }
 
 impl Entry {
 	/// What tells it from every other card as the lists change: the source
 	/// it adds, which names its device as the system knows it so two cameras
-	/// of one model differ, or the show's source it places or removes.
+	/// of one model differ.
 	fn key(&self) -> String {
-		match (&self.card, &self.remove) {
-			(Ok(Card::New(pick)), _) => format!("{:?}", pick.source),
-			(Ok(Card::Unused(name)), _) | (Err(_), Some(name)) => format!("source {name}"),
-			(Err(_), None) => format!("{} {}", self.name, self.line),
+		match &self.card {
+			Card::New(pick) => format!("{:?}", pick.source),
+			Card::Existing(name) => format!("source {name}"),
 		}
 	}
 }
@@ -125,8 +176,8 @@ impl Entry {
 /// What a click in Add asks for.
 enum Asked {
 	Card(Card),
-	/// Remove an unused source for good.
-	Remove(String),
+	/// Show this button's picker.
+	Pick(Kind),
 	/// The system's file dialog for an image or video.
 	Media,
 	Page(url::Url),
@@ -137,9 +188,10 @@ enum Asked {
 }
 
 impl Panels {
-	/// Open Add, listing the devices afresh.
+	/// Open Add with only its buttons, listing the devices afresh.
 	pub(super) fn open_add(&mut self) {
 		self.adding.open = true;
+		self.adding.picking = None;
 		// A workspace paste still waiting for the clipboard's text would
 		// otherwise land once Add closes.
 		self.dropping.forget_paste();
@@ -149,6 +201,11 @@ impl Panels {
 	/// Close Add, if open.
 	pub(super) fn close_add(&mut self) {
 		self.adding.close();
+	}
+
+	/// Whether guests are on: a room is set, joined or failing.
+	fn guests_on(&self) -> bool {
+		self.engine.room().is_some() || self.controls.room_failure().is_some()
 	}
 
 	/// Draw Add over `stage` while it is open, hidden while one of its cards
@@ -180,7 +237,7 @@ impl Panels {
 			});
 		ctx.memory_mut(|memory| memory.set_modal_layer(scrim.response.layer_id));
 		let width = (stage.width() - 48.0).clamp(320.0, WIDE);
-		let tall = (stage.height() - 170.0).max(160.0);
+		let tall = (stage.height() - 210.0).max(160.0);
 		let frame = egui::Frame::new()
 			.fill(kit::P1)
 			.stroke(Stroke::new(1.0, kit::LINE))
@@ -199,10 +256,15 @@ impl Panels {
 				None => "Add".to_string(),
 			}
 		};
+		// A picker left open for a button no longer shown, as Guest once the
+		// room is unset, closes.
+		let guests = self.guests_on();
+		self.adding.picking.take_if(|kind| *kind == Kind::Guest && !guests);
 		let mut closed = scrim.inner.clicked();
 		let mut asked = None;
-		// At a fixed top, not centered by its height, which the listing
-		// arriving changes: that would move a card from under the pointer.
+		// At a fixed top, not centered by its height, which a picker opening
+		// or the listing arriving changes: that would move a button from
+		// under the pointer.
 		let id = egui::Id::new("add");
 		let top = stage.top() + 24.0;
 		let left = stage.center().x - (width + 36.0) / 2.0;
@@ -223,31 +285,37 @@ impl Panels {
 								closed |= kit::named(close, "Close Add").clicked();
 							});
 						});
-						ui.add_space(8.0);
-						let mut tab = self.adding.tab;
-						super::shell::tabs(ui, &mut tab, &Tab::ALL, Tab::name);
-						self.adding.tab = tab;
-						ui.add_space(10.0);
+						ui.add_space(12.0);
+						asked = self.buttons(ui, guests);
 						if let Some(fault) = self.fault(&Spot::Add) {
+							ui.add_space(8.0);
 							ui.colored_label(kit::ERR, fault);
-							ui.add_space(6.0);
 						}
+						let Some(kind) = self.adding.picking else {
+							return;
+						};
+						ui.add_space(4.0);
 						egui::ScrollArea::vertical()
-							.id_salt(("add", tab))
+							.id_salt(("add", kind))
 							.max_height(tall)
 							.auto_shrink([false, true])
 							.show(ui, |ui| {
-								asked = match tab {
-									Tab::Devices => self.devices_tab(ui),
-									Tab::Media => self.media_tab(ui),
-									Tab::Audio => self.audio_tab(ui),
-									Tab::Guests => self.guests_tab(ui),
+								let picked = match kind {
+									Kind::Camera | Kind::Screen | Kind::Window => self.devices_picker(ui, kind),
+									Kind::Page => self.page_picker(ui),
+									Kind::Color => self.color_picker(ui),
+									Kind::Microphone => self.microphone_picker(ui),
+									Kind::Show => self.show_picker(ui),
+									Kind::Guest => self.guests_picker(ui),
+									// These add at once, with no picker.
+									Kind::File | Kind::Text => None,
 								};
+								asked = asked.take().or(picked);
 							});
 					});
 				});
 			});
-		if self.adding.tab != Tab::Audio {
+		if self.adding.picking != Some(Kind::Microphone) {
 			self.adding.meters = Meters::default();
 		}
 		if closed {
@@ -256,14 +324,9 @@ impl Panels {
 		}
 		match asked {
 			Some(Asked::Card(card)) => self.take_card(&card, None),
-			Some(Asked::Remove(name)) => {
-				let result = edit(
-					&mut self.engine.state.lock().unwrap(),
-					format!("Remove `{name}`"),
-					None,
-					|draft| draft.remove_source(&name),
-				);
-				self.fail(Spot::Add, result);
+			Some(Asked::Pick(kind)) => {
+				self.adding.picking = Some(kind);
+				self.fail(Spot::Add, Ok(()));
 			}
 			Some(Asked::Media) => {
 				self.quick.dialog = Some(super::start::media_dialog(&self.runtime));
@@ -302,6 +365,63 @@ impl Panels {
 		}
 	}
 
+	/// The row of buttons, Guest only while guests are on; what a press asks
+	/// for. One that needs a choice opens its picker, unless the system's
+	/// picker is the way here; the others add at once.
+	fn buttons(&self, ui: &mut Ui, guests: bool) -> Option<Asked> {
+		let mut asked = None;
+		ui.horizontal_wrapped(|ui| {
+			ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+			for kind in Kind::ALL {
+				if kind == Kind::Guest && !guests {
+					continue;
+				}
+				let on = self.adding.picking == Some(kind);
+				let button = kit::button(kind.icon(), kind.name())
+					.selected(on)
+					.min_size(vec2(0.0, 32.0));
+				// One file dialog at a time.
+				let enabled = kind != Kind::File || self.quick.dialog.is_none();
+				if kit::named(ui.add_enabled(enabled, button), kind.label()).clicked() {
+					asked = Some(self.press(kind));
+				}
+			}
+		});
+		asked
+	}
+
+	/// What pressing `kind`'s button asks for.
+	fn press(&self, kind: Kind) -> Asked {
+		let system = |source| Asked::Card(Card::New(devices::picker(source)));
+		match kind {
+			Kind::File => Asked::Media,
+			Kind::Text => Asked::Card(Card::New(self.text())),
+			Kind::Screen if self.devices.system() => system(Source::PickedDisplay),
+			Kind::Window if self.devices.system() => system(Source::PickedWindow),
+			kind => Asked::Pick(kind),
+		}
+	}
+
+	/// A lower third to edit, laid out for the edited picture's canvas.
+	fn text(&self) -> Pick {
+		let canvas = {
+			let state = self.engine.state.lock().unwrap();
+			let collection = state.collection();
+			collection.canvas(self.edited(&state)).unwrap_or(collection.canvas)
+		};
+		let (width, height) = moq_scene::browser::page_size(canvas);
+		Pick {
+			name: "Text".into(),
+			source: Source::Overlay {
+				html: super::start::TEXT.into(),
+				width,
+				height,
+				restart: true,
+			},
+			size: None,
+		}
+	}
+
 	/// The page's keys while Add is open: Escape closes it, and no other
 	/// reaches the picture under it. Whether it is open.
 	pub(super) fn add_keys(&mut self, ui: &Ui) -> bool {
@@ -323,9 +443,10 @@ impl Panels {
 	}
 
 	/// Add what `card` adds to the edited scene, then close Add with its
-	/// layer selected. Dropped at `landing`, resolved as the picture it was
-	/// dropped on drew, it lands there as a dropped file does, or says why
-	/// it cannot.
+	/// layer selected. A device the show already has, by what it captures,
+	/// is placed again rather than copied. Dropped at `landing`, resolved as
+	/// the picture it was dropped on drew, it lands there as a dropped file
+	/// does, or says why it cannot.
 	pub(super) fn take_card(&mut self, card: &Card, landing: Option<Result<Landing, String>>) {
 		let landing = match landing.transpose() {
 			Ok(landing) => landing,
@@ -334,58 +455,80 @@ impl Panels {
 		let engine = self.engine.clone();
 		let mut state = engine.state.lock().unwrap();
 		self.follow_reloads(&state);
-		match card {
-			Card::New(pick) => {
-				// Two cameras of the same model share a name; number the later ones.
-				let name = state.collection().unused_name(&pick.name);
-				let source = pick.source.clone();
-				let result = match landing {
-					None => {
-						let layer = self.scene(&state).ok();
-						let size = pick.size;
-						add(
-							&mut state,
-							New {
-								name,
-								source,
-								layer,
-								size,
-							},
-						)
-					}
-					Some(landing) => {
-						let picture = Picture {
-							size: pick.size,
-							..Picture::of(&source)
-						};
-						let collection = state.collection();
-						let item = (source.has_video()).then(|| dropped(collection, &landing, &name, picture));
-						let added = self.add_layer(&mut state, &landing, name.clone(), source, item);
-						added.map(|()| name)
-					}
-				};
-				drop(state);
-				self.added(result);
-			}
-			Card::Unused(name) => {
-				let result = self.place_unused(&mut state, name, landing.as_ref());
-				drop(state);
-				self.added(result.map(|()| name.clone()));
-			}
+		let (existing, size) = match card {
+			Card::New(pick) => (existing(state.collection(), &pick.source), pick.size),
+			Card::Existing(name) => (Some(name.clone()), None),
+		};
+		if let Some(name) = existing {
+			let result = self.place_existing(&mut state, &name, size, landing.as_ref());
+			drop(state);
+			return self.added(result.map(|()| name));
 		}
+		let Card::New(pick) = card else {
+			unreachable!("a source the show has is placed above")
+		};
+		// Two cameras of the same model share a name; number the later ones.
+		let name = state.collection().unused_name(&pick.name);
+		let source = pick.source.clone();
+		let result = match landing {
+			None => {
+				let layer = self.scene(&state).ok();
+				let size = pick.size;
+				add(
+					&mut state,
+					New {
+						name,
+						source,
+						layer,
+						size,
+					},
+				)
+			}
+			Some(landing) => {
+				let picture = Picture {
+					size: pick.size,
+					..Picture::of(&source)
+				};
+				let collection = state.collection();
+				let item = (source.has_video()).then(|| dropped(collection, &landing, &name, picture));
+				let added = self.add_layer(&mut state, &landing, name.clone(), source, item);
+				added.map(|()| name)
+			}
+		};
+		drop(state);
+		self.added(result);
 	}
 
-	/// Put `name`, a source nothing shows, in the edited scene: dropped at
+	/// Put `name`, a source the show has, in the edited scene: dropped at
 	/// `landing`, as [`Self::take_card`] says, or else where [`place`] puts
 	/// it, or in the next guest tile of a scene with slots if it is a guest's.
-	fn place_unused(&mut self, state: &mut State, name: &str, landing: Option<&Landing>) -> anyhow::Result<()> {
+	/// One with no picture is heard on the stream instead. `size` is its
+	/// picture's as the listing knows it now.
+	fn place_existing(
+		&mut self,
+		state: &mut State,
+		name: &str,
+		size: Option<[u32; 2]>,
+		landing: Option<&Landing>,
+	) -> anyhow::Result<()> {
+		let collection = state.collection();
+		let picture = Picture {
+			size,
+			..Picture::shown(collection, name).context("the source is gone")?
+		};
+		let source = picture.source;
+		if !source.has_video() {
+			let program = collection.program_audio().map(|scene| collection.heard(scene));
+			anyhow::ensure!(
+				!program.is_some_and(|heard| heard.contains(name)),
+				"`{name}` is already heard on the stream"
+			);
+			return edit(state, format!("Hear `{name}`"), None, |draft| draft.hear(name));
+		}
 		let layer = match landing {
 			Some(landing) => landing.layer.clone(),
 			None => self.scene(state).map_err(|why| anyhow::anyhow!(why))?,
 		};
-		let collection = state.collection();
-		let picture = Picture::shown(collection, name).context("the source is gone")?;
-		let source = picture.source;
 		let (mut index, mut item) = put(state, &layer, name, picture);
 		if let Some(landing) = landing {
 			item = dropped(collection, landing, name, picture);
@@ -446,46 +589,9 @@ impl Panels {
 		}
 	}
 
-	/// The sources nothing shows or hears, but a guest's, which the Guests
-	/// tab holds, each as a card.
-	fn unused(&self) -> Vec<Entry> {
-		let state = self.engine.state.lock().unwrap();
-		let collection = state.collection();
-		let room = self.engine.room();
-		let heard = |name: &str| collection.audio_scenes.iter().any(|scene| scene.sounds.contains(name));
-		collection
-			.sources
-			.iter()
-			.filter(|(name, _)| unplaced(collection, name) && !heard(name))
-			.filter(|(_, source)| {
-				let guest = room
-					.as_ref()
-					.is_some_and(|room| crate::guests::plays_guest(room.path(), source));
-				!guest
-			})
-			.map(|(name, source)| Entry {
-				icon: kind(collection, name),
-				name: name.clone(),
-				line: words(collection, name),
-				card: match source.has_video() {
-					true => Ok(Card::Unused(name.clone())),
-					false => Err("No picture to place; right-click to remove it for good".into()),
-				},
-				swatch: None,
-				remove: Some(name.clone()),
-			})
-			.collect()
-	}
-
-	/// The sources nothing shows, then this machine's cameras, screens, and
-	/// windows.
-	fn devices_tab(&mut self, ui: &mut Ui) -> Option<Asked> {
-		let mut asked = None;
-		let unused = self.unused();
-		if !unused.is_empty() {
-			caption(ui, "Not in any scene", Beside::Nothing);
-			asked = asked.or(cards(ui, "unused", &unused, true));
-		}
+	/// The studio's own list of this machine's cameras, screens, or windows,
+	/// as `kind` asks.
+	fn devices_picker(&mut self, ui: &mut Ui, kind: Kind) -> Option<Asked> {
 		// Never the studio's own virtual cameras, which would feed the
 		// picture back into itself.
 		let own: Vec<String> = self
@@ -498,14 +604,14 @@ impl Panels {
 			.collect();
 		let Some(listing) = &self.devices.listing else {
 			looking(ui);
-			return asked;
+			return None;
 		};
 		let is_own = |pick: &Pick| matches!(&pick.source, Source::Camera { id: Some(id) } if own.contains(id));
-		let kinds = [
-			("Cameras", Icon::Camera, &listing.cameras),
-			("Screens", Icon::Display, &listing.displays),
-			("Windows", Icon::Window, &listing.windows),
-		];
+		let (heading, picks) = match kind {
+			Kind::Screen => ("Screens", &listing.displays),
+			Kind::Window => ("Windows", &listing.windows),
+			_ => ("Cameras", &listing.cameras),
+		};
 		// While the listing asked for as Add opened is under way, the one
 		// before it shows but takes no pick: a display is chosen by its place
 		// in the list, which a monitor unplugged since can give another.
@@ -517,54 +623,44 @@ impl Panels {
 			if refreshing {
 				ui.disable();
 			}
-			for (heading, icon, picks) in kinds {
-				caption(ui, heading, Beside::Nothing);
-				match picks {
-					Ok(picks) if picks.iter().all(is_own) => {
-						ui.label(egui::RichText::new("None found").color(kit::FAINT));
+			caption(ui, heading, None);
+			match picks {
+				Ok(picks) if picks.iter().all(is_own) => {
+					ui.label(egui::RichText::new("None found").color(kit::FAINT));
+					None
+				}
+				Ok(picks) => {
+					let shown: Vec<Entry> = picks
+						.iter()
+						.filter(|pick| !is_own(pick))
+						.map(|pick| device(kind.icon(), pick))
+						.collect();
+					cards(ui, heading, &shown)
+				}
+				Err(err) => {
+					// Listing displays on macOS needs the Screen Recording access
+					// only opening one asks for, so the main display is offered
+					// anyway.
+					let mut asked = None;
+					if kind == Kind::Screen
+						&& let Some(pick) = super::start::display(picks)
+					{
+						let mut shown = device(kind.icon(), &pick);
+						shown.name = "Main display".into();
+						shown.line = "Asks for Screen Recording access first".into();
+						asked = cards(ui, heading, &[shown]);
 					}
-					Ok(picks) => {
-						let shown: Vec<Entry> = picks
-							.iter()
-							.filter(|pick| !is_own(pick))
-							.map(|pick| device(icon, pick))
-							.collect();
-						asked = asked.or(cards(ui, heading, &shown, true));
-					}
-					Err(err) => {
-						// Listing displays on macOS needs the Screen Recording access
-						// only opening one asks for, so the main display is offered
-						// anyway.
-						if heading == "Screens"
-							&& let Some(pick) = super::start::display(picks)
-						{
-							let mut shown = device(icon, &pick);
-							shown.name = "Main display".into();
-							shown.line = "Asks for Screen Recording access first".into();
-							asked = asked.or(cards(ui, heading, &[shown], true));
-						}
-						asked = asked.or(unavailable(ui, err));
-					}
+					asked.or(unavailable(ui, err))
 				}
 			}
-			asked
 		})
 		.inner
 	}
 
-	/// An image or video file, a web page, a text, a color, and what the show
-	/// already has: the program, its other scenes, and with their mods on,
-	/// the replay and a role.
-	fn media_tab(&mut self, ui: &mut Ui) -> Option<Asked> {
+	/// A web address, and the button adding its page.
+	fn page_picker(&mut self, ui: &mut Ui) -> Option<Asked> {
 		let mut asked = None;
-		let file = ui.add_sized(
-			vec2(ui.available_width(), 38.0),
-			kit::button(Icon::Image, "Image or video file…"),
-		);
-		if file.clicked() && self.quick.dialog.is_none() {
-			asked = Some(Asked::Media);
-		}
-		ui.add_space(8.0);
+		caption(ui, "Web page", None);
 		// A page this build cannot render would add a layer that only fails.
 		let missing = moq_scene::browser::MISSING;
 		ui.horizontal(|ui| {
@@ -574,7 +670,7 @@ impl Panels {
 			let button = 120.0;
 			let field = ui.add(
 				egui::TextEdit::singleline(&mut self.adding.url)
-					.hint_text("Web page URL: https://")
+					.hint_text("https://")
 					.desired_width(ui.available_width() - button - 8.0),
 			);
 			let field = kit::named(field, "Web page URL");
@@ -594,74 +690,55 @@ impl Panels {
 		if let Some(why) = missing {
 			ui.label(egui::RichText::new(format!("Web pages: {why}")).color(kit::FAINT));
 		}
+		asked
+	}
 
-		let canvas = {
-			let state = self.engine.state.lock().unwrap();
-			let collection = state.collection();
-			let scene = self.edited(&state);
-			collection.canvas(scene).unwrap_or(collection.canvas)
-		};
-		let color = self.adding.color;
-		caption(ui, "Text and color", Beside::Color(&mut self.adding.color));
-		let made = [
-			Entry {
-				icon: Icon::Text,
-				name: "Text".into(),
-				line: "A lower third to edit".into(),
-				card: Ok(Card::New(Pick {
-					name: "Text".into(),
-					source: Source::Overlay {
-						html: super::start::TEXT.into(),
-						width: moq_scene::browser::page_size(canvas).0,
-						height: moq_scene::browser::page_size(canvas).1,
-						restart: true,
-					},
-					size: None,
-				})),
-				swatch: None,
-				remove: None,
-			},
-			Entry {
-				icon: Icon::Color,
+	/// A color to pick, and the button adding it behind everything.
+	fn color_picker(&mut self, ui: &mut Ui) -> Option<Asked> {
+		caption(ui, "Color", Some("Goes behind everything"));
+		let mut color = self.adding.color;
+		egui::color_picker::color_picker_color32(ui, &mut color, egui::color_picker::Alpha::Opaque);
+		self.adding.color = color;
+		ui.add_space(8.0);
+		let add = ui.add(kit::button(Icon::Color, "Add color"));
+		add.clicked().then(|| {
+			Asked::Card(Card::New(Pick {
 				name: "Color".into(),
-				line: "Behind everything".into(),
-				card: Ok(Card::New(Pick {
-					name: "Color".into(),
-					source: Source::Color {
-						color: moq_scene::Rgba(color.to_srgba_unmultiplied()),
-					},
-					size: None,
-				})),
-				swatch: Some(color),
-				remove: None,
-			},
-		];
-		asked = asked.or(cards(ui, "made", &made, true));
+				source: Source::Color {
+					color: moq_scene::Rgba(color.to_srgba_unmultiplied()),
+				},
+				size: None,
+			}))
+		})
+	}
 
+	/// What the show already has to put inside the edited scene.
+	fn show_picker(&mut self, ui: &mut Ui) -> Option<Asked> {
 		let shown = self.the_show();
-		caption(ui, "From the show", Beside::Nothing);
-		asked.or(cards(ui, "show", &shown, true))
+		caption(ui, "From the show", None);
+		cards(ui, "show", &shown)
 	}
 
 	/// What the show has to put inside the edited scene: the program, every
-	/// other scene, and with their mods on, the replay and an unfilled role.
+	/// other scene, with their mods on, the replay and an unfilled role, and
+	/// each broadcast no layer shows but a joined room's guest's, which the
+	/// Guest picker holds.
 	fn the_show(&self) -> Vec<Entry> {
 		let state = self.engine.state.lock().unwrap();
+		let collection = state.collection();
 		let edited = self.edited(&state);
 		let new = |icon, name: &str, line: &str, source| Entry {
 			icon,
 			name: name.into(),
 			line: line.into(),
-			card: Ok(Card::New(Pick {
+			card: Card::New(Pick {
 				name: name.into(),
 				source,
 				size: None,
-			})),
-			swatch: None,
-			remove: None,
+			}),
 		};
 		let mut shown = vec![new(Icon::Live, "Program", "Whatever is on air", Source::Program)];
-		for scene in &state.collection().scenes {
+		for scene in &collection.scenes {
 			if Some(scene.name.as_str()) != edited {
 				let source = Source::Scene {
 					scene: scene.name.clone(),
@@ -681,12 +758,30 @@ impl Panels {
 				Source::Role { source: None },
 			));
 		}
+		// Such as a guest's while the room is down, which removing its last
+		// layer keeps, since nothing else in Add makes it again.
+		let room = self.engine.room();
+		let guest = |source| {
+			room.as_ref()
+				.is_some_and(|room| crate::guests::plays_guest(room.path(), source))
+		};
+		for (name, source) in &collection.sources {
+			if matches!(source, Source::Broadcast { .. }) && super::layers::unplaced(collection, name) && !guest(source)
+			{
+				shown.push(Entry {
+					icon: Icon::Broadcast,
+					name: name.clone(),
+					line: "Broadcast in no scene".into(),
+					card: Card::Existing(name.clone()),
+				});
+			}
+		}
 		shown
 	}
 
 	/// Each microphone with its level, so the one that moves is the one
 	/// heard, and the system's sound where it can be captured.
-	fn audio_tab(&mut self, ui: &mut Ui) -> Option<Asked> {
+	fn microphone_picker(&mut self, ui: &mut Ui) -> Option<Asked> {
 		// The meters follow the inputs listed now, so one no longer listed,
 		// or a listing that failed, stops capturing.
 		let picks = match self.devices.listing.as_ref().map(|listing| &listing.audio) {
@@ -709,7 +804,7 @@ impl Panels {
 		let inputs: Vec<Input> = picks.iter().filter_map(|pick| Input::of(&pick.source)).collect();
 		self.adding.meters.follow(&self.runtime, &inputs);
 		ui.ctx().request_repaint_after(Duration::from_millis(33));
-		caption(ui, "Sound", Beside::Note("Talk, and watch which one moves"));
+		caption(ui, "Microphones", Some("Talk, and watch which one moves"));
 		let mut asked = None;
 		for pick in picks {
 			let level = Input::of(&pick.source).and_then(|input| self.adding.meters.level(&input));
@@ -722,7 +817,7 @@ impl Panels {
 
 	/// Invite a guest, then each guest who joined as a card with their live
 	/// picture, placed as any card is.
-	fn guests_tab(&mut self, ui: &mut Ui) -> Option<Asked> {
+	fn guests_picker(&mut self, ui: &mut Ui) -> Option<Asked> {
 		let engine = self.engine.clone();
 		let Some(room) = engine.room() else {
 			match self.controls.room_failure() {
@@ -745,7 +840,7 @@ impl Panels {
 			here => format!("{here} here"),
 		};
 		let mut asked = None;
-		caption(ui, "Guests", Beside::Note(&note));
+		caption(ui, "Guests", Some(&note));
 		ui.horizontal(|ui| {
 			let button = 110.0;
 			let field = ui.add(
@@ -862,10 +957,10 @@ impl Panels {
 		response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, guest.source.is_some(), &label));
 		if let Some(source) = &guest.source {
 			if response.drag_started() {
-				egui::DragAndDrop::set_payload(ui.ctx(), Card::Unused(source.clone()));
+				egui::DragAndDrop::set_payload(ui.ctx(), Card::Existing(source.clone()));
 			}
 			if response.clicked() {
-				asked = Some(Asked::Card(Card::Unused(source.clone())));
+				asked = Some(Asked::Card(Card::Existing(source.clone())));
 			}
 		}
 		let painter = ui.painter_at(at);
@@ -1067,7 +1162,7 @@ impl Panels {
 		asked
 	}
 
-	/// Do what a click in the Guests tab asked of the room.
+	/// Do what a click in the Guest picker asked of the room.
 	fn guest_action(&mut self, ctx: &egui::Context, action: Guest) {
 		let engine = self.engine.clone();
 		let Some(room) = engine.room() else {
@@ -1157,7 +1252,7 @@ impl Panels {
 				size: pick.size,
 				..Picture::of(&pick.source)
 			}),
-			Card::Unused(name) => Picture::shown(collection, name),
+			Card::Existing(name) => Picture::shown(collection, name),
 		};
 		// Resolved now, under the lock the picture was drawn with, so a take
 		// before the drop is taken cannot move it to another scene.
@@ -1194,7 +1289,7 @@ impl Panels {
 	}
 }
 
-/// A card in the Guests tab: a guest, or their screen beside their camera.
+/// A card in the Guest picker: a guest, or their screen beside their camera.
 struct GuestCard {
 	/// The guest it belongs to.
 	guest: String,
@@ -1227,7 +1322,7 @@ struct Sound {
 	muted: bool,
 }
 
-/// What a click in the Guests tab asks of the room.
+/// What a click in the Guest picker asks of the room.
 enum Guest {
 	/// Make a link for a guest by this name.
 	Invite(String),
@@ -1723,49 +1818,42 @@ fn device(icon: Icon, pick: &Pick) -> Entry {
 		Source::Camera { .. } => "Camera",
 		Source::Display { .. } => "Display",
 		Source::Window { .. } => "Window",
-		Source::PickedDisplay => "The system asks which display",
-		Source::PickedWindow => "The system asks which window",
 		_ => "",
-	};
-	let icon = match &pick.source {
-		Source::PickedWindow => Icon::Window,
-		_ => icon,
 	};
 	Entry {
 		icon,
 		name: pick.name.clone(),
 		line: line.into(),
-		card: Ok(Card::New(pick.clone())),
-		swatch: None,
-		remove: None,
+		card: Card::New(pick.clone()),
 	}
 }
 
-/// A section's caption, with a note beside it or, given `color`, the color
-/// to edit.
-fn caption(ui: &mut Ui, text: &str, beside: Beside<'_>) {
+/// The source the show already has capturing the device `source` does, by
+/// what identifies it, such as a camera's id. Each pick in the system's
+/// picker is a source of its own, since its grant belongs to the first.
+fn existing(collection: &Collection, source: &Source) -> Option<String> {
+	let device = matches!(
+		source,
+		Source::Camera { .. }
+			| Source::Display { .. }
+			| Source::Window { .. }
+			| Source::Microphone { .. }
+			| Source::SystemAudio
+	);
+	let mut same = collection.sources.iter().filter(|(_, have)| *have == source);
+	device.then(|| same.next().map(|(name, _)| name.clone())).flatten()
+}
+
+/// A section's caption, with `note` beside it.
+fn caption(ui: &mut Ui, text: &str, note: Option<&str>) {
 	ui.add_space(12.0);
 	ui.horizontal(|ui| {
 		ui.label(kit::caps(text, kit::display(11.0)).color(kit::DIM));
-		match beside {
-			Beside::Nothing => {}
-			Beside::Note(note) => {
-				ui.label(egui::RichText::new(note).font(kit::ui(11.5)).color(kit::FAINT));
-			}
-			Beside::Color(color) => {
-				let swatch = egui::color_picker::color_edit_button_srgba(ui, color, egui::color_picker::Alpha::Opaque);
-				kit::named(swatch, "Card color");
-			}
+		if let Some(note) = note {
+			ui.label(egui::RichText::new(note).font(kit::ui(11.5)).color(kit::FAINT));
 		}
 	});
 	ui.add_space(6.0);
-}
-
-/// What sits beside a section's caption.
-enum Beside<'a> {
-	Nothing,
-	Note(&'a str),
-	Color(&'a mut Color32),
 }
 
 /// While the listing is under way.
@@ -1805,9 +1893,9 @@ fn unavailable(ui: &mut Ui, err: &str) -> Option<Asked> {
 	asked
 }
 
-/// `shown` as rows of cards, under `id`, draggable onto the picture if
-/// `drag`; what a click asks for.
-fn cards(ui: &mut Ui, id: &str, shown: &[Entry], drag: bool) -> Option<Asked> {
+/// `shown` as rows of cards, under `id`, each draggable onto the picture;
+/// what a click asks for.
+fn cards(ui: &mut Ui, id: &str, shown: &[Entry]) -> Option<Asked> {
 	let width = ui.available_width();
 	let columns = ((width + GAP) / (CARD_MIN + GAP)).floor().clamp(1.0, 3.0) as usize;
 	let card_width = (width - GAP * (columns - 1) as f32) / columns as f32;
@@ -1822,27 +1910,12 @@ fn cards(ui: &mut Ui, id: &str, shown: &[Entry], drag: bool) -> Option<Asked> {
 			// Not by its name, which two devices can share, nor its place,
 			// which a listing arriving under a press can give another.
 			let key = ui.id().with(("add card", id, shown.key()));
-			let mut response = card(ui, at, key, shown, drag);
-			match &shown.card {
-				Ok(card) => {
-					if drag && response.drag_started() {
-						egui::DragAndDrop::set_payload(ui.ctx(), card.clone());
-					}
-					if response.clicked() {
-						asked = Some(Asked::Card(card.clone()));
-					}
-				}
-				Err(why) => {
-					response = response.on_hover_text(why);
-				}
+			let response = card(ui, at, key, shown);
+			if response.drag_started() {
+				egui::DragAndDrop::set_payload(ui.ctx(), shown.card.clone());
 			}
-			if let Some(name) = &shown.remove {
-				response.context_menu(|ui| {
-					if ui.add(kit::button(Icon::Remove, "Remove for good")).clicked() {
-						asked = Some(Asked::Remove(name.clone()));
-						ui.close();
-					}
-				});
+			if response.clicked() {
+				asked = Some(Asked::Card(shown.card.clone()));
 			}
 		}
 		ui.add_space(GAP);
@@ -1852,24 +1925,15 @@ fn cards(ui: &mut Ui, id: &str, shown: &[Entry], drag: bool) -> Option<Asked> {
 
 /// Draw `shown` in `rect`: an icon in a well, its name, and the line under
 /// it, lit while hovered.
-fn card(ui: &mut Ui, rect: Rect, id: egui::Id, shown: &Entry, drag: bool) -> egui::Response {
-	let enabled = shown.card.is_ok();
-	// One that cannot be added may still be removed from its menu.
-	let sense = match (enabled, drag) {
-		(false, _) if shown.remove.is_some() => Sense::click(),
-		(false, _) => Sense::hover(),
-		(true, false) => Sense::click(),
-		(true, true) => Sense::click_and_drag(),
-	};
-	let response = ui.interact(rect, id, sense);
+fn card(ui: &mut Ui, rect: Rect, id: egui::Id, shown: &Entry) -> egui::Response {
+	let response = ui.interact(rect, id, Sense::click_and_drag());
 	let label = format!("Add {}", shown.name);
-	response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &label));
-	let lit = enabled && response.hovered();
+	response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &label));
+	let lit = response.hovered();
 	let painter = ui.painter_at(rect);
 	let stroke = if lit { kit::ACCENT } else { kit::LINE };
 	painter.rect(rect, 10, kit::P2, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
 	let well = Rect::from_min_max(rect.min + vec2(1.0, 1.0), pos2(rect.right() - 1.0, rect.top() + 56.0));
-	let fill = shown.swatch.unwrap_or(kit::P3);
 	painter.rect_filled(
 		well,
 		egui::CornerRadius {
@@ -1878,14 +1942,12 @@ fn card(ui: &mut Ui, rect: Rect, id: egui::Id, shown: &Entry, drag: bool) -> egu
 			sw: 0,
 			se: 0,
 		},
-		fill,
+		kit::P3,
 	);
-	let ink = if enabled { kit::TEXT } else { kit::FAINT };
-	if shown.swatch.is_none() {
-		shown
-			.icon
-			.paint(ui, Rect::from_center_size(well.center(), Vec2::splat(22.0)), 22.0, ink);
-	}
+	let ink = if ui.is_enabled() { kit::TEXT } else { kit::FAINT };
+	shown
+		.icon
+		.paint(ui, Rect::from_center_size(well.center(), Vec2::splat(22.0)), 22.0, ink);
 	let text = painter.with_clip_rect(rect.shrink2(vec2(12.0, 0.0)));
 	text.text(
 		pos2(rect.left() + 12.0, well.bottom() + 9.0),
@@ -1975,7 +2037,7 @@ fn dragged(ctx: &egui::Context, card: &Card) {
 	};
 	let name = match card {
 		Card::New(pick) => pick.name.as_str(),
-		Card::Unused(name) => name.as_str(),
+		Card::Existing(name) => name.as_str(),
 	};
 	egui::Area::new(egui::Id::new("add dragged"))
 		.order(egui::Order::Tooltip)
@@ -1993,7 +2055,7 @@ fn dragged(ctx: &egui::Context, card: &Card) {
 		});
 }
 
-/// Each listed input's level while the Audio tab shows it, each opened on a
+/// Each listed input's level while the Microphone picker shows it, each opened on a
 /// thread of its own and let go once it is no longer shown.
 #[derive(Default)]
 struct Meters {
@@ -2636,5 +2698,37 @@ name = "Main"
 			(kit::ERR, "Not renewing")
 		);
 		assert_eq!(standing(&guest(true, true), None).1, "Removed");
+	}
+
+	/// A device the show already captures is found by what identifies it, so
+	/// adding it again places that source; a pick in the system's picker, a
+	/// color, or a page is always new.
+	#[test]
+	fn a_device_the_show_has_is_reused() {
+		let mut collection = scene(&[]);
+		let camera = |id: &str| Source::Camera { id: Some(id.into()) };
+		let mic = Source::Microphone {
+			id: Some("desk".into()),
+		};
+		collection.sources.insert("Sony".into(), camera("a6400"));
+		collection.sources.insert("Desk mic".into(), mic.clone());
+		collection.sources.insert("Screen".into(), Source::PickedDisplay);
+		assert_eq!(existing(&collection, &camera("a6400")).as_deref(), Some("Sony"));
+		assert_eq!(existing(&collection, &camera("facetime")), None, "another camera");
+		assert_eq!(existing(&collection, &mic).as_deref(), Some("Desk mic"));
+		// `screen` in SHOW is the main display.
+		assert_eq!(
+			existing(&collection, &Source::Display { id: None }).as_deref(),
+			Some("screen")
+		);
+		assert_eq!(
+			existing(&collection, &Source::PickedDisplay),
+			None,
+			"a grant of its own"
+		);
+		let white = Source::Color {
+			color: moq_scene::Rgba([255, 255, 255, 255]),
+		};
+		assert_eq!(existing(&collection, &white), None, "a second color is its own");
 	}
 }

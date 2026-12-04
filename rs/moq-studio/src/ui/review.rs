@@ -1059,14 +1059,7 @@ impl Panels {
 			})
 			.collect();
 		let status = last.filter(|status| !status.done);
-		let show = self.engine.recorder.show().to_string();
-		let live = status.as_ref().and_then(|status| {
-			let first = status.files.first()?;
-			match shelf::parse(&show, &first.path.file_name()?.to_string_lossy())? {
-				shelf::File::Recording { stamp, .. } => Some(stamp),
-				shelf::File::Clip(_) => None,
-			}
-		});
+		let live = status.as_ref().map(|status| &status.id);
 		let mut opened = None;
 		ui.scope_builder(UiBuilder::new().max_rect(list), |ui| {
 			egui::ScrollArea::vertical()
@@ -1078,10 +1071,10 @@ impl Panels {
 						ui.label(egui::RichText::new(failed).color(kit::ERR));
 					}
 					if let Some(status) = &status {
-						self.live_card(ui, status, &show);
+						self.live_card(ui, status);
 					}
 					for card in &listing.cards {
-						if matches!(&card.kind, shelf::Kind::Recording { stamp, .. } if Some(stamp) == live.as_ref()) {
+						if matches!(&card.kind, shelf::Kind::Recording { id, .. } if Some(id) == live) {
 							continue;
 						}
 						if self.card(ui, card).clicked() {
@@ -1122,15 +1115,16 @@ impl Panels {
 	}
 
 	/// The recording under way, its picture the live one.
-	fn live_card(&self, ui: &mut Ui, status: &record::Status, show: &str) {
+	fn live_card(&self, ui: &mut Ui, status: &record::Status) {
+		let show = crate::recording_name::Show::new(self.engine.recorder.show());
 		let written: u64 = status.files.iter().map(|file| file.written).sum();
 		let sources = status
 			.files
 			.iter()
-			.filter_map(|file| shelf::parse(show, &file.path.file_name()?.to_string_lossy()))
+			.filter_map(|file| show.parse(&file.path.file_name()?.to_string_lossy()))
 			.filter_map(|file| match file {
-				shelf::File::Recording { source, .. } => source,
-				shelf::File::Clip(_) => None,
+				crate::recording_name::File::Recording { source, .. } => source,
+				crate::recording_name::File::Clip(_) => None,
 			})
 			.collect::<BTreeSet<_>>()
 			.len();
