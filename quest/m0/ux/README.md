@@ -119,8 +119,8 @@ reference mock-ups live in [`mock/overhaul.html`](/quest/m0/ux/mock/overhaul.htm
   [moq-dev/studio#237](https://github.com/moq-dev/studio/pull/237).
 - **Adding sources & editing layers:** ✅ one-click immediate Add from an
   auto-populated modal/popover with smart non-overlapping placement and native
-  file pickers, plus a contextual right-hand Inspector that opens only while a
-  layer is selected, removes controls duplicated from the canvas toolbar, binds
+  file pickers, plus a right-hand Inspector, always shown (see Inspector below), that
+  removes controls duplicated from the canvas toolbar, binds
   `Delete`/`Backspace`, and tucks advanced geometry, crop %, blend, and filters
   under a collapsed `More` section (rejected: keeping all layer fields visible
   in accordions; canvas-only editing with no inspector; two-click select then

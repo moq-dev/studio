@@ -918,7 +918,7 @@ impl Panels {
 			ui.colored_label(kit::ERR, fault);
 		}
 		ui.label(
-			egui::RichText::new("Select a layer, on the picture or in Layers, to edit it.")
+			egui::RichText::new("No layer selected. Select one, on the picture or in Layers, to edit it.")
 				.color(kit::DIM)
 				.font(kit::ui(12.0)),
 		);

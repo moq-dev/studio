@@ -738,7 +738,9 @@ fn a_scene_removes_from_its_pad() {
 	let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
 	// The menu's or the sheet's, which comes after the layers' own Remove.
 	let more = |harness: &mut Harness<'_, Window>, pad: &str| {
-		harness.get_by_label(pad).hover();
+		// The pad's, which comes after the inspector's tab named for the
+		// scene Studio edits.
+		harness.get_all_by_label(pad).last().unwrap().hover();
 		harness.run_steps(2);
 		harness.get_by_label("Scene options").click();
 		harness.run_steps(2);
@@ -811,7 +813,7 @@ fn a_scene_removes_from_its_pad() {
 		},
 		"a layer is selected"
 	);
-	harness.get_by_label("Break").focus();
+	harness.get_all_by_label("Break").last().unwrap().focus();
 	harness.run_steps(2);
 	harness.key_press(egui::Key::Delete);
 	harness.run_steps(2);
@@ -841,7 +843,7 @@ fn a_scene_removes_from_its_pad() {
 	assert_eq!(scenes(), (names(&["Break"]), Some("Break".into())));
 
 	// The last one is emptied.
-	harness.get_by_label("Break").click_secondary();
+	harness.get_all_by_label("Break").last().unwrap().click_secondary();
 	harness.run_steps(2);
 	harness.get_all_by_label("Remove").last().unwrap().click();
 	harness.run_steps(2);
@@ -2260,6 +2262,15 @@ fn a_layer_menu_edits_its_layer() {
 			.scene("Interview copy")
 			.is_none()
 	);
+
+	// A row's eye hides its layer, though the lock the pointer brings in
+	// is drawn ahead of it.
+	harness.get_by_label("Hide host").click();
+	harness.run_steps(2);
+	assert!(!main()[1].visible, "the eye hid the host");
+	harness.get_by_label("Show host").click();
+	harness.run_steps(2);
+	assert!(main()[1].visible, "and showed it again");
 
 	// A take moves Studio to another scene, letting go of a layer of this one.
 	harness.get_all_by_label("bar").next().unwrap().click();

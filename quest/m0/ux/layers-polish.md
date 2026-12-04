@@ -20,27 +20,18 @@ Found trying Add on 2026-11-27 (maintainer, [Try Add](/quest/m1/try-add.md)).
 Decided 2026-11-27 (maintainer, /quest-plan): ✅ the inspector is always
 shown, with an empty state when nothing is selected (rejected: keeping it
 contextual, which [moq-dev/studio#256](https://github.com/moq-dev/studio/pull/256)
-built; overlaying it on the picture). The picture moving on every select or
-delete is worse than a slightly narrower picture. This reverses #256's
-"opens only while a layer is selected", so update that line of
-[the epic's decisions](/quest/m0/ux/README.md).
+built; overlaying it on the picture).
 
-- Inspector: `inspects()` in `rs/moq-studio/src/ui/build.rs` shows the column
-  only while a layer is selected or a mod needs it. An empty state already
-  exists (`scene_inspector`, `rs/moq-studio/src/ui/inspector.rs`) behind
-  Smart layout and Published scenes; show one with no mod on.
-- Rows: `rs/moq-studio/src/ui/layers.rs` draws fixed 46 px rows with no
-  spacing and paints text at fixed offsets
-  ([moq-dev/studio#174](https://github.com/moq-dev/studio/pull/174),
-  [moq-dev/studio#253](https://github.com/moq-dev/studio/pull/253)).
-- Hide: the maintainer saw a picked display that would not hide, and a hidden
-  image animate down to zero. The eye only sets `visible`, and no hide
-  animation is in the studio's code, so reproduce both first, on a real
-  desktop for the picked display (the Smart layout slot reflow in
-  `rs/moq-scene/src/compositor.rs` is the one box animation to rule out).
+[moq-dev/studio#323](https://github.com/moq-dev/studio/pull/323) shows the
+inspector always, pads the rows, and fixes an eye click that missed whenever
+the row's lock appeared ahead of it (the widget's id shifted). A hidden layer
+outside a slot already goes at once. What remains is a layer in a slot: hiding
+it fades it out over the 400 ms slot reflow while the others close up
+(`reflow` in `rs/moq-scene/src/compositor.rs`, tested by
+`a_slot_closing_reflows_the_rest_with_a_glide`).
 
-Update `just shots` views for the inspector's empty state and the rows.
+## Waiting
 
-## Related
-
-- [Try the Studio workspace](/quest/m1/try-studio.md) - the maintainer's try of the workspace these change
+- Maintainer: Hiding a layer in a slot (Smart layout) fades it out over the 400 ms reflow while the other slots glide to close up; a layer outside a slot vanishes at once. Should a hidden slotted layer vanish at once too?
+  - Vanish at once, others still glide (Recommended) - matches "hiding takes effect at once"; a guest leaving or a source going offline keeps its fade
+  - Keep the fade - the slot reflow stays one smooth motion, as tested today

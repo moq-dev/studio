@@ -170,7 +170,7 @@ using or moves a file onto one of the other's.
 The studio opens to one **Studio** workspace: the program, in a neutral frame
 tagged **OFF AIR** until you go live, then a blue one tagged **ON AIR**, which
 you edit where it shows (see [Studio](#studio)), with its layers in a rail on
-the left and, while a layer is selected, its inspector on the right. The title bar and
+the left and the inspector on the right. The title bar and
 the slim strip along the bottom stay on every page, so the scenes and the
 sound never leave the window while you are on air. There are no other pages
 until a [mod](#mods) adds one: **MIX** with Audio scenes & routes, and
@@ -380,9 +380,10 @@ free where it is drawn.
 alone, even where another layer is over it, while the picture says so; Escape
 or **Stop** ends it.
 
-The **inspector** opens on the right while a layer is selected, and closes
-with its ×, Escape, or a click on the picture away from every layer, giving
-the picture the room again. Its tab is named for the layer, and shows the
+The **inspector** stays on the right, so selecting or letting go of a layer
+never moves the picture. With no layer selected it says so; select one, on
+the picture or in Layers, and its tab is named for the layer. Its ×, Escape,
+or a click on the picture away from every layer lets go of it. It shows the
 essentials first:
 
 | Control | Use it to |
@@ -415,11 +416,11 @@ show always has one scene, and its quick start. Tab to a pad and press Delete
 or Backspace to remove its scene the same way; with a pad focused, the keys
 leave the selected layer alone. With
 Published scenes or Smart layout on, the inspector with no layer selected
-shows the edited scene's size and **Publish** with the audio scene it carries
+also shows the edited scene's size and **Publish** with the audio scene it carries
 (see [Published scenes](#published-scenes)), or its slots and their roles
 (see [Slots and roles](#slots-and-roles)). An undo never removes a scene on
 air, even one an edit added; cut away from it first. In a narrow window, the
-inspector is a tab beside Layers while it has anything to show.
+inspector is a tab beside Layers.
 
 ### Off air and Studio mode
 

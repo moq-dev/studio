@@ -264,6 +264,9 @@ impl Side {
 	/// The tabs beside the inspector's own column.
 	const ALL: [Self; 1] = [Self::Layers];
 
+	/// The tabs when the window is too narrow for the inspector's column.
+	const NARROW: [Self; 2] = [Self::Layers, Self::Inspect];
+
 	fn name(self) -> &'static str {
 		match self {
 			Self::Layers => "Layers",
@@ -339,7 +342,6 @@ impl Studio {
 			side: Side::default(),
 			inspect: Inspect::default(),
 			more: false,
-			inspecting: false,
 			going: None,
 			confirm_end: false,
 			ready: None,
@@ -950,9 +952,6 @@ struct Panels {
 	inspect: Inspect,
 	/// Whether the inspector's More is open, for every layer alike.
 	more: bool,
-	/// Whether the Studio page draws the inspector, which a drag leaves as it
-	/// found it, as it does the legend.
-	inspecting: bool,
 	/// The Go live popover, while open.
 	going: Option<live::Going>,
 	/// Whether the clock's End stream popover opens on the next frame, as the
