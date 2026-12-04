@@ -419,6 +419,7 @@ impl Studio {
 	/// What `--control` reports of the studio: the page, what is on program
 	/// and cued, the selected layer, each source's status and level, whether
 	/// it is on air or recording, and the show's whole scene document.
+	#[cfg(unix)]
 	pub fn describe(&self) -> serde_json::Value {
 		let panels = &self.panels;
 		let state = panels.engine.state.lock().unwrap();

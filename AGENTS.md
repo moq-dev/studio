@@ -15,7 +15,7 @@ kixel.live Studio: native GPU streaming studio compositing scenes (`rs/moq-scene
 
 # Development
 
-PRs target `main`. Run `just ci` before pushing (outside the dev shell, `nix develop --command just ...`). Update `README.md` in the same PR when changing user-facing flags, panels, scene files, or outputs.
+PRs target `main`. Run `just ci` before pushing. Update `README.md` in the same PR when changing user-facing flags, panels, scene files, or outputs.
 
 Quests: before any work, run `quest context` and follow it, unless this session already holds its rules. Outside the dev shell, run it as `nix develop --command quest ...`.
 The `quest` binary comes from the kixel-ai/quest flake input; change skills upstream and bump the input.

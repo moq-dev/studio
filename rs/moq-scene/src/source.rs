@@ -3124,6 +3124,18 @@ pub(crate) mod test {
 		}
 	}
 
+	/// [`until`], failing with why once `feed`'s own track fails, rather than
+	/// waiting on what it will never publish.
+	pub(crate) async fn until_published<T>(feed: &Feed, mut f: impl FnMut() -> Option<T>) -> T {
+		until(|| {
+			if let Some(Status::Failed(why)) = feed.track() {
+				panic!("the source's track failed: {why}");
+			}
+			f()
+		})
+		.await
+	}
+
 	/// Move a paused clock to `at`, rounded up to its millisecond, and no
 	/// further: the timer due then is the earliest pending while the runtime
 	/// waits for it. See [`until`].
@@ -4652,7 +4664,7 @@ mod tests {
 
 #[cfg(test)]
 mod media_tests {
-	use super::test::{context, listen, local, start, until, until_time};
+	use super::test::{context, listen, local, start, until, until_published, until_time};
 	use super::*;
 	use crate::media::tests::{CLIP, SILENT, TONE};
 
@@ -4777,7 +4789,8 @@ mod media_tests {
 			let collection = media(dir.path(), &[("clip.mkv", CLIP, false, false)]);
 			let drivers = sources.sync(&collection);
 			start(&sources, drivers).await;
-			until(|| (sessions.spare() == 1).then_some(())).await;
+			let feed = sources.get("clip.mkv").unwrap();
+			until_published(feed, || (sessions.spare() == 1).then_some(())).await;
 
 			// Its pictures come every 100 ms.
 			let reclaim = sessions.reclaim();
