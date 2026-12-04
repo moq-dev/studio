@@ -316,6 +316,8 @@ impl GuestForm {
 	pub(super) fn next(&mut self, saved: &Saved) -> Option<Saved> {
 		self.undone();
 		if !self.edited() {
+			// Undone, so the same edit made again is tried anew.
+			self.tried = None;
 			return None;
 		}
 		let next = self.saved(saved).ok()?;

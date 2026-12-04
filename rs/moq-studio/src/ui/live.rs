@@ -90,12 +90,13 @@ pub(super) struct Going {
 }
 
 impl Going {
-	/// Follow a save `from` a pane that dropped edits for another studio's:
-	/// a go-live waiting on a Destinations save, from the popover or a press
-	/// while its pane's edit saved, goes live only on what it waited for,
-	/// never on another studio's in its place, so it disarms, saying so.
-	fn dropped(&mut self, from: Setting) -> bool {
-		let disarmed = from == Setting::Destinations;
+	/// Follow a save `from` a pane, landed or refused, that `dropped` edits
+	/// for another studio's: a go-live waiting on a Destinations save, from
+	/// the popover or a press while its pane's edit saved, goes live only on
+	/// what it waited for, never on another studio's in its place, so it
+	/// disarms, saying so.
+	fn dropped(&mut self, from: Setting, dropped: &[&str]) -> bool {
+		let disarmed = from == Setting::Destinations && !dropped.is_empty();
 		self.armed &= !disarmed;
 		disarmed
 	}
@@ -1146,6 +1147,7 @@ impl Panels {
 					Some(dropped) => format!("{err}. {dropped}"),
 					None => err,
 				};
+				self.disarm(from, &dropped, &note);
 				self.saved = Some((from, note));
 				return;
 			}
@@ -1172,12 +1174,8 @@ impl Panels {
 		.to_string();
 		if let Some(dropped) = dropped_note(&dropped) {
 			note = format!("{note} {dropped} It shows theirs.");
-			if let Some(going) = &mut self.going
-				&& going.dropped(from)
-			{
-				*self.controls.refused.lock().unwrap() = Some(note.clone());
-			}
 		}
+		self.disarm(from, &dropped, &note);
 		// The recorder moved with the save, which REVIEW's shelf follows.
 		if before.recordings() != saved.recordings() {
 			self.review.shelve(&self.engine, &self.runtime);
@@ -1195,6 +1193,16 @@ impl Panels {
 			form.landed(saved.saved(), own(Setting::Guests));
 		}
 		self.saved = Some((from, note));
+	}
+
+	/// Disarm a go-live waiting on a save `from` a pane that `dropped` edits
+	/// for another studio's, whether it landed or was refused, saying why.
+	fn disarm(&mut self, from: Setting, dropped: &[&str], note: &str) {
+		if let Some(going) = &mut self.going
+			&& going.dropped(from, dropped)
+		{
+			*self.controls.refused.lock().unwrap() = Some(note.to_string());
+		}
 	}
 
 	/// Save the Destinations and Guests panes' edits, before every frame, once
@@ -2050,6 +2058,8 @@ impl Form {
 	fn next(&mut self, stream: &Stream) -> Option<(Saved, Vec<Token>)> {
 		self.undone();
 		if !self.edited() {
+			// Undone, so the same edit made again is tried anew.
+			self.tried = None;
 			return None;
 		}
 		let next = (self.saved(stream.saved()).ok()?, self.tokens(stream));
@@ -2419,9 +2429,51 @@ mod tests {
 			armed: true,
 			..Going::default()
 		};
-		assert!(!going.dropped(Setting::Guests), "a Guests save leaves it armed");
+		assert!(
+			!going.dropped(Setting::Guests, &["room"]),
+			"a Guests save leaves it armed"
+		);
+		assert!(
+			!going.dropped(Setting::Destinations, &[]),
+			"as does one that dropped nothing"
+		);
 		assert!(going.armed);
-		assert!(going.dropped(Setting::Destinations));
+		assert!(going.dropped(Setting::Destinations, &["relay"]));
+		assert!(!going.armed, "it waits for a fresh press");
+	}
+
+	/// A Destinations save refused once it dropped the relay for another
+	/// studio's, such as for a recorder that cannot move to their folder,
+	/// disarms a go-live waiting on it, as one that landed does.
+	#[tokio::test]
+	async fn a_refused_dropped_destination_disarms_go_live() {
+		let dir = tempfile::tempdir().unwrap();
+		let recorder = crate::record::Recorder::idle(dir.path());
+		let stream = empty(dir.path());
+		let mut form = Form::new(&stream);
+		edit(&mut form, |form| form.relay = "https://b.example/".into());
+		let (saved, tokens) = form.next(&stream).expect("the edit saves");
+		let base = form.base(stream.saved());
+		// Another studio saves its own relay and folder, which this
+		// studio's recorder, busy moving, cannot follow.
+		let mut theirs = stream.clone();
+		let mut other = theirs.saved().clone();
+		other.relay = Some("https://c.example/".parse().unwrap());
+		other.recordings = Some(dir.path().join("theirs"));
+		let before = theirs.saved().clone();
+		theirs
+			.save(&before, other, &[], &crate::record::Recorder::idle(dir.path()))
+			.unwrap();
+
+		let busy = recorder.moving(dir.path()).unwrap();
+		let refused = stream.clone().save(&base, saved, &tokens, &recorder).unwrap_err();
+		drop(busy);
+		assert_eq!(refused.dropped, ["relay"]);
+		let mut going = Going {
+			armed: true,
+			..Going::default()
+		};
+		assert!(going.dropped(Setting::Destinations, &refused.dropped));
 		assert!(!going.armed, "it waits for a fresh press");
 	}
 
@@ -2482,6 +2534,12 @@ mod tests {
 		edit(&mut form, |form| form.relay.clear());
 		assert!(form.next(&stream).is_none(), "nothing to save");
 		assert!(!form.edited());
+
+		// Made again as it was tried, after the failed write was undone, it
+		// saves again.
+		edit(&mut form, |form| form.relay = "https://a.example/".into());
+		edit(&mut form, |form| form.relay_token = "secret".into());
+		assert!(form.next(&stream).is_some(), "the same edit saves again");
 	}
 
 	/// A save refused once it dropped an edit for another studio's still lets
