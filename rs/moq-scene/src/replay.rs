@@ -343,43 +343,66 @@ fn copy_held(
 		}
 	}
 
-	// The span starts in the newest group starting at or before it, unless
-	// that one ended whole by then. Only from there are frames decoded.
-	let first = read.range(..=from).next_back().map(|(&start, (_, _, end))| match end {
-		Some(end) if *end <= from => start + 1,
-		_ => start,
-	});
-	if let Some(first) = first {
-		read = read.split_off(&first);
-	}
-
 	// A frame without a time cannot be past the end, and a gap's marker is at
 	// its transport time.
 	let inside = |(frame, at): &(moq_net::frame::Frame, Option<moq_net::Timestamp>)| {
 		let at = at.unwrap_or(frame.timestamp);
 		at.scale().is_none() || at <= end
 	};
-	let mut held = BTreeMap::new();
-	for (start, (frames, read, group_end)) in read {
+	// A group's frames decoded and cut at the end, or `None` for a group
+	// wholly past it.
+	let hold = |frames: &[moq_net::frame::Frame], read: &Result<(), moq_net::Error>, group_end: Option<u64>| {
 		let mut frames: Vec<_> = frames
-			.into_iter()
-			.map(|frame| {
-				let at = shown(&frame, container);
-				(frame, at)
-			})
+			.iter()
+			.map(|frame| (frame.clone(), shown(frame, container)))
 			.collect();
 		let kept = match cut {
 			Cut::Decodable => frames.iter().rposition(inside).map_or(0, |last| last + 1),
 			Cut::Shown => frames.iter().position(|frame| !inside(frame)).unwrap_or(frames.len()),
 		};
-		// None kept is a group wholly past the span.
-		if kept > 0 {
-			// A group cut short ends where its pictures do, which only a reader
-			// can tell.
-			let whole = kept == frames.len();
-			frames.truncate(kept);
-			let end = group_end.filter(|_| whole);
-			held.insert(start, Held { frames, read, end });
+		if kept == 0 {
+			return None;
+		}
+		// A group cut short ends where its pictures do, which only a reader can
+		// tell.
+		let whole = kept == frames.len();
+		frames.truncate(kept);
+		let end = group_end.filter(|_| whole);
+		Some(Held {
+			frames,
+			read: read.clone(),
+			end,
+		})
+	};
+
+	// The span starts in the newest group starting at or before it that holds
+	// anything up to the end, unless that one ended whole by then: groups are
+	// keyed by decode time, so on a track that reorders, a later one can show
+	// only past the end while an earlier one shows the span. Only from there
+	// are frames decoded.
+	let mut held = BTreeMap::new();
+	let mut first = None;
+	for (&start, (frames, read, group_end)) in read.range(..=from).rev() {
+		if group_end.is_some_and(|group_end| group_end <= from) {
+			first = Some(start + 1);
+			break;
+		}
+		if let Some(group) = hold(frames, read, *group_end) {
+			held.insert(start, group);
+			first = Some(start);
+			break;
+		}
+	}
+	let after = match first {
+		Some(first) => read.split_off(&first),
+		None => read,
+	};
+	for (start, (frames, read, group_end)) in after {
+		if held.contains_key(&start) {
+			continue;
+		}
+		if let Some(group) = hold(&frames, &read, group_end) {
+			held.insert(start, group);
 		}
 	}
 
@@ -719,6 +742,31 @@ mod tests {
 		assert_eq!(read(&take).await, [(3, frames(3, 3)), (4, frames(4, 3))]);
 		let clip = Take::clip(&target, Duration::from_secs(1)).unwrap();
 		assert_eq!(read(&clip).await, [(3, frames(3, 3)), (4, frames(4, 1))]);
+	}
+
+	/// On a track keyed by decode time, the group starting nearest before the
+	/// span can show only past its end while an earlier one shows the span,
+	/// which the take holds.
+	#[tokio::test(start_paused = true)]
+	async fn a_take_starts_with_the_group_that_shows_its_span() {
+		let (broadcast, _track, requests) = broadcast(0, None);
+		// Each frame at its decode time, showing at its presentation time.
+		let group = |name: &str, frames: &[(u64, u64)]| {
+			let mut frames = frames.iter().enumerate().map(|(index, (decode, shown))| {
+				let frame = hang::container::Frame {
+					timestamp: ts(*shown),
+					payload: format!("{name}.{index}").into(),
+				};
+				let mut payload = Vec::new();
+				frame.encode(&mut payload).unwrap();
+				moq_net::frame::Frame::new(ts(*decode), payload)
+			});
+			fill(requests.create_group(frames.next().unwrap()).unwrap(), frames);
+		};
+		group("a", &[(70, 100), (80, 110)]);
+		group("b", &[(90, 130)]);
+		let take = Take::new(&target(&broadcast, ts(120)), Duration::from_millis(25)).unwrap();
+		assert_eq!(read(&take).await, [(0, vec!["a.0".to_string(), "a.1".to_string()])]);
 	}
 
 	/// A clip of a slow source that reorders deeply can end seconds early: at
