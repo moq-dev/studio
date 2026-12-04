@@ -95,7 +95,7 @@ impl Studio {
 
 		let dir = tempfile::tempdir().unwrap();
 		let (origin, driver) = moq_net::origin::Producer::new(Default::default());
-		tokio::spawn(moq_net::time::run(driver));
+		tokio::spawn(moq_net::clock::run(driver));
 		let (bus, driver) = moq_audio::bus::Bus::new(Default::default()).unwrap();
 		let (mixer, mixed) = moq_scene::source::Mixer::new(driver, kio::clock::now());
 		let helper = Helper::new(program, profile, &adapter, &device, &queue);

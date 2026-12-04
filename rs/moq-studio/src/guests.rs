@@ -91,7 +91,7 @@ impl Kind {
 /// The guest a room-relative broadcast `path` belongs to, and which of their
 /// broadcasts it is, when it is one a link publishes: `camera.hang` or
 /// `screen.hang` under a one-segment identity. Anything else the
-/// `<identity>/**` a token grants could publish names no guest or source.
+/// `<identity>` prefix a token grants could publish names no guest or source.
 fn guest(path: &Path) -> Option<(Path, Kind)> {
 	// None when the first `/` is escaped, so it separates nothing.
 	let identity = path.head(1)?;
@@ -538,6 +538,15 @@ impl Room {
 		Some(format!("{:#}", anyhow::Error::from(failure)))
 	}
 
+	/// Whether the session publishing guests' renewed tokens stopped for good,
+	/// such as on a first dial that failed, which is never retried.
+	pub fn renewal_failed(&self) -> bool {
+		use moq_tokio::connection::Phase;
+		self.session
+			.get()
+			.is_some_and(|session| matches!(session.state().phase, Phase::Closed { failure: Some(_) }))
+	}
+
 	/// A token for `identity`, and when it expires. It publishes under
 	/// `<identity>/` but subscribes only to its own renewals and return feed, and the
 	/// program that feed shows, so no guest reads another's.
@@ -548,11 +557,11 @@ impl Room {
 		anyhow::ensure!(!identity.is_empty(), "a guest's name cannot be empty");
 		let claims = moq_auth::Claims::default()
 			.with_root(self.root.as_str())
-			.with_publish([moq_auth::Pattern::subtree(identity).with_context(invalid)?])
+			.with_publish([identity.parse::<moq_auth::Prefix>().with_context(invalid)?])
 			.with_subscribe([
-				moq_auth::Pattern::literal(renewals.as_str())?,
-				moq_auth::Pattern::literal(feed.as_str())?,
-				moq_auth::Pattern::literal(PROGRAM)?,
+				renewals.as_str().parse::<moq_auth::Prefix>()?,
+				feed.as_str().parse::<moq_auth::Prefix>()?,
+				PROGRAM.parse::<moq_auth::Prefix>()?,
 			]);
 		self.sign_claims(claims)
 			.context("the room key cannot sign a guest's token")
@@ -565,12 +574,12 @@ impl Room {
 		let claims = moq_auth::Claims::default()
 			.with_root(self.root.as_str())
 			.with_publish([
-				moq_auth::Pattern::subtree(RENEW)?,
-				moq_auth::Pattern::subtree(RETURN)?,
-				moq_auth::Pattern::subtree(PROGRAM)?,
-				moq_auth::Pattern::subtree(remote::DESK)?,
+				RENEW.parse::<moq_auth::Prefix>()?,
+				RETURN.parse::<moq_auth::Prefix>()?,
+				PROGRAM.parse::<moq_auth::Prefix>()?,
+				(remote::DESK).parse::<moq_auth::Prefix>()?,
 			])
-			.with_subscribe([moq_auth::Pattern::subtree(remote::PRESS)?]);
+			.with_subscribe([(remote::PRESS).parse::<moq_auth::Prefix>()?]);
 		self.sign_claims(claims)
 			.context("the room key cannot sign the studio's own session in the room")
 	}
@@ -960,16 +969,16 @@ fn check_scope(key: &moq_auth::Key, room: &Path) -> anyhow::Result<()> {
 	let Some(scope) = &key.scope else {
 		anyhow::bail!(
 			"the room key is unscoped, so it could sign for anywhere on the relay; \
-			 generate one with `moq auth generate --root {room} --publish '**' --subscribe '**'`"
+			 generate one with `moq auth generate --root {room} --publish '' --subscribe ''`"
 		);
 	};
-	let inside: moq_auth::Patterns = moq_auth::Pattern::subtree(room.as_str())?.into();
+	let inside: moq_auth::Prefixes = room.as_str().parse::<moq_auth::Prefix>()?.into();
 	let confined =
-		|patterns: &moq_auth::Patterns| patterns.rooted(&scope.root).is_ok_and(|rooted| inside.covers(&rooted));
+		|patterns: &moq_auth::Prefixes| patterns.rooted(&scope.root).is_ok_and(|rooted| inside.covers(&rooted));
 	anyhow::ensure!(
 		confined(&scope.publish) && confined(&scope.subscribe),
 		"the room key's scope reaches outside the room `{room}`; generate one with \
-		 `moq auth generate --root {room} --publish '**' --subscribe '**'`"
+		 `moq auth generate --root {room} --publish '' --subscribe ''`"
 	);
 	Ok(())
 }
@@ -982,9 +991,8 @@ pub async fn run(engine: Arc<Engine>, room: Arc<Room>, origin: moq_net::origin::
 		use moq_net::announce::Event;
 		let (announce, online) = match event {
 			Event::Present(announce) => (announce, true),
-			Event::Absent(announce) | Event::Offline(announce) => (announce, false),
-			// A guest stays in the room while their route recovers.
-			Event::Unavailable(_) | Event::Available(_) => continue,
+			Event::Absent(announce) => (announce, false),
+			_ => continue,
 		};
 		let path = announce.prefix;
 		let mut state = engine.state.lock().unwrap();
@@ -1082,7 +1090,7 @@ impl Joining {
 /// tokens, and renews its own.
 pub struct Renewal {
 	renewals: Renewals,
-	connection: moq_tokio::Connection,
+	connection: moq_tokio::Connecting,
 }
 
 impl Renewal {
@@ -1118,6 +1126,8 @@ impl Renewal {
 			.with_publisher(&origin)
 			.with_subscriber(heard.clone())
 			.connect(room.url.clone());
+		let endpoint = crate::engine::air::endpoint(&room.url);
+		crate::health::report_failed_dial("joining the guests' room", endpoint, connection.monitor());
 		let _ = room.session.set(connection.monitor());
 		let _ = room.origin.set(origin.clone());
 		let _ = room.heard.set(heard);
@@ -1211,7 +1221,10 @@ impl Renewals {
 			Room::renewal_path(identity, generation)?,
 			moq_net::origin::RouteOptions::hidden(),
 		)?;
-		let track = publication.broadcast().create_track(TOKEN_TRACK, None)?;
+		let track = publication
+			.broadcast()
+			.create_track(TOKEN_TRACK, None)
+			.ok_or(moq_net::Error::Duplicate)?;
 		let mut renewed = Renewed {
 			generation,
 			publication,
@@ -1236,9 +1249,10 @@ impl Renewals {
 
 	fn write(&self, identity: &str, renewed: &mut Renewed) -> anyhow::Result<()> {
 		let (token, _) = self.room.sign(identity, renewed.generation)?;
-		renewed
-			.track
-			.write_frame(moq_net::Timestamp::unscaled(renewed.next), token)?;
+		renewed.track.write_frame(moq_net::frame::Frame::new(
+			moq_net::Timestamp::unscaled(renewed.next),
+			token,
+		))?;
 		renewed.next += 1;
 		Ok(())
 	}
@@ -1277,7 +1291,7 @@ pub(crate) mod tests {
 	fn the_guest_flags_come_together_and_need_a_relay() {
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("room.jwk");
-		key("show/guests", &["**"], &["**"]).to_file(&path).unwrap();
+		key("show/guests", &[""], &[""]).to_file(&path).unwrap();
 		let connect = Url::parse("https://relay.example/show").unwrap();
 		let config = |room: bool, key: bool, page: bool| Config {
 			room: room.then(|| "guests".into()),
@@ -1314,7 +1328,7 @@ pub(crate) mod tests {
 		assert!(err.to_string().contains("unscoped"), "{err}");
 
 		// The whole relay, the show around the room, and a sibling room.
-		for (root, pattern) in [("", "**"), ("show", "**"), ("show/other", "**"), ("", "show/**")] {
+		for (root, pattern) in [("", ""), ("show", ""), ("show/other", ""), ("", "show")] {
 			let err = room("https://relay.example/show", key(root, &[pattern], &[pattern]))
 				.err()
 				.unwrap();
@@ -1324,18 +1338,18 @@ pub(crate) mod tests {
 
 	#[test]
 	fn accepts_a_key_scoped_to_the_room_however_it_is_spelled() {
-		room("https://relay.example/show", key("show/guests", &["**"], &["**"])).unwrap();
+		room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		room(
 			"https://relay.example/show",
-			key("", &["show/guests/**"], &["show/guests/**"]),
+			key("", &["show/guests"], &["show/guests"]),
 		)
 		.unwrap();
-		room("https://relay.example/", key("guests", &["**"], &["**"])).unwrap();
+		room("https://relay.example/", key("guests", &[""], &[""])).unwrap();
 	}
 
 	#[test]
 	fn refuses_a_key_too_narrow_to_sign_for_guests() {
-		let err = room("https://relay.example/show", key("show/guests/alice", &["**"], &["**"]))
+		let err = room("https://relay.example/show", key("show/guests/alice", &[""], &[""]))
 			.err()
 			.unwrap();
 		assert!(err.to_string().contains("cannot sign"), "{err:#}");
@@ -1344,7 +1358,7 @@ pub(crate) mod tests {
 	#[test]
 	fn refuses_a_room_a_url_would_spell_differently() {
 		for room in ["guest room", "gäste"] {
-			let key = key(&format!("show/{room}"), &["**"], &["**"]);
+			let key = key(&format!("show/{room}"), &[""], &[""]);
 			let page = Url::parse("https://studio.example/join/").unwrap();
 			let connect = Url::parse("https://relay.example/show").unwrap();
 			let err = Room::new(&connect, room, key, page, EXPIRY).err().unwrap();
@@ -1357,7 +1371,7 @@ pub(crate) mod tests {
 
 	#[test]
 	fn refuses_a_relay_a_browser_cannot_dial() {
-		let key = || key("show/guests", &["**"], &["**"]);
+		let key = || key("show/guests", &[""], &[""]);
 		for connect in [
 			"moqt://relay.example/show",
 			"http://relay.example/show",
@@ -1381,7 +1395,7 @@ pub(crate) mod tests {
 	#[test]
 	fn refuses_a_join_page_that_cannot_open_the_camera() {
 		let connect = Url::parse("https://relay.example/show").unwrap();
-		let key = || key("show/guests", &["**"], &["**"]);
+		let key = || key("show/guests", &[""], &[""]);
 		for page in [
 			"http://join.example/",
 			"http://192.168.1.20/",
@@ -1407,7 +1421,7 @@ pub(crate) mod tests {
 			Duration::from_millis(500),
 			MIN_EXPIRY - Duration::from_millis(1),
 		] {
-			let key = key("show/guests", &["**"], &["**"]);
+			let key = key("show/guests", &[""], &[""]);
 			let err = Room::new(&connect, "guests", key, page.clone(), expiry).err().unwrap();
 			assert!(err.to_string().contains("at least a minute"), "{expiry:?}: {err}");
 		}
@@ -1415,7 +1429,7 @@ pub(crate) mod tests {
 
 	#[test]
 	fn a_link_carries_the_room_and_a_token_for_one_guest_in_its_fragment() {
-		let key = key("show/guests", &["**"], &["**"]);
+		let key = key("show/guests", &[""], &[""]);
 		let room = room(
 			"https://user:pass@relay.example:4443/show?jwt=studio-secret",
 			key.clone(),
@@ -1436,7 +1450,7 @@ pub(crate) mod tests {
 
 		let claims = key.verify(&fragment["jwt"]).unwrap();
 		assert_eq!(claims.root, "show/guests");
-		assert_eq!(claims.publish.path, ["alice/**".parse().unwrap()].into_iter().collect());
+		assert_eq!(claims.publish.path, ["alice".parse().unwrap()].into_iter().collect());
 		assert_eq!(
 			claims.subscribe.path,
 			subscribes("alice", 0),
@@ -1454,7 +1468,7 @@ pub(crate) mod tests {
 
 	#[test]
 	fn refuses_a_name_that_is_not_one_literal_segment() {
-		let room = room("https://relay.example/show", key("show/guests", &["**"], &["**"])).unwrap();
+		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		for name in ["", "  ", "a/b", r"a\/b", "*", "al*ce", ".alice"] {
 			assert!(room.invite(name).is_err(), "`{name}` was accepted");
 		}
@@ -1463,7 +1477,7 @@ pub(crate) mod tests {
 
 	#[test]
 	fn a_guest_becomes_a_source_once() {
-		let room = room("https://relay.example/show", key("show/guests", &["**"], &["**"])).unwrap();
+		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		let mut collection = Collection::new();
 		let history = History::new();
 		let path = |text: &str| Path::new(text).unwrap();
@@ -1539,7 +1553,7 @@ pub(crate) mod tests {
 	}
 
 	/// What a guest's token in `generation` subscribes to.
-	fn subscribes(identity: &str, generation: u64) -> moq_auth::Patterns {
+	fn subscribes(identity: &str, generation: u64) -> moq_auth::Prefixes {
 		[
 			format!(".renew/{identity}/{generation}"),
 			format!(".return/{identity}/{generation}"),
@@ -1564,13 +1578,13 @@ pub(crate) mod tests {
 
 	impl Relay {
 		pub(crate) async fn start() -> Self {
-			let _ = moq_tokio::crypto::install_default();
+			moq_tokio::crypto::install_default();
 			let keys = tempfile::tempdir().unwrap();
 			let admin = moq_auth::Key::generate(moq_auth::Algorithm::ES256, Some(moq_auth::KeyId::random())).unwrap();
-			let scoped = key("show/guests", &["**"], &["**"]);
+			let scoped = key("show/guests", &[""], &[""]);
 			for key in [&admin, &scoped] {
 				let kid = key.kid.as_ref().unwrap().encode();
-				key.to_public()
+				key.public()
 					.unwrap()
 					.to_file(keys.path().join(format!("{kid}.jwk")))
 					.unwrap();
@@ -1589,7 +1603,7 @@ pub(crate) mod tests {
 			config.auth.url = Some(auth);
 			// Every version, as a relay serving the studio and its join page opts into
 			// the one that renews tokens in band.
-			config.listen.version = moq_net::Versions::all()
+			config.listen.version = moq_net::Versions::default()
 				.iter()
 				.copied()
 				.chain([LITE_07.parse().unwrap()])
@@ -1605,7 +1619,7 @@ pub(crate) mod tests {
 			settings.tls.insecure = Some(true);
 			let studio = moq_auth::Claims::default()
 				.with_root("show")
-				.with_subscribe([moq_auth::Pattern::all()]);
+				.with_subscribe([moq_auth::Prefix::all()]);
 			let mut connect = Url::parse(&format!("https://localhost:{}/show", addr.port())).unwrap();
 			connect
 				.query_pairs_mut()
@@ -1635,7 +1649,7 @@ pub(crate) mod tests {
 			link: &Url,
 			publish: &moq_net::origin::Producer,
 			read: &moq_net::origin::Producer,
-		) -> moq_tokio::Connection {
+		) -> moq_tokio::Connecting {
 			let fragment = fragment(link);
 			let mut page = self.settings.clone();
 			page.tokens = vec![fragment["jwt"].clone().try_into().unwrap()];
@@ -1659,7 +1673,7 @@ pub(crate) mod tests {
 		let client = relay.settings.clone().init(Default::default()).unwrap();
 
 		let subscribe = moq_tokio::origin::spawn();
-		let all = moq_auth::Pattern::all().into();
+		let all = moq_auth::Prefix::all().into();
 		let mut announced = subscribe.consume().scope("guests", &all).unwrap().announced();
 		let _studio = client.with_subscriber(subscribe).connect(relay.connect.clone());
 
@@ -1741,7 +1755,7 @@ pub(crate) mod tests {
 		let clock = kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
 		// Partway through a second, which the tokens round to.
 		clock.advance(Duration::from_millis(750));
-		let key = key("show/guests", &["**"], &["**"]);
+		let key = key("show/guests", &[""], &[""]);
 		let room = Arc::new(room("https://relay.example/show", key.clone()).unwrap());
 		let origin = moq_tokio::origin::spawn();
 		let mut renewals = Renewals::new(room.clone(), origin.clone());
@@ -1759,7 +1773,7 @@ pub(crate) mod tests {
 		renewals.sync();
 		let first = key.verify(&next_token(&consumer, "alice", 0).await.unwrap()).unwrap();
 		assert_eq!(first.root, "show/guests");
-		assert_eq!(first.publish.path, ["alice/**".parse().unwrap()].into_iter().collect());
+		assert_eq!(first.publish.path, ["alice".parse().unwrap()].into_iter().collect());
 		// Each renewal comes half an expiry later, so a token must outlast that.
 		let ahead = |claims: &moq_auth::Claims| claims.expires.unwrap().saturating_duration_since(kio::clock::wall());
 		assert!(ahead(&first) >= EXPIRY, "{:?}", ahead(&first));
@@ -1797,7 +1811,7 @@ pub(crate) mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		std::fs::create_dir(dir.path().join("keys")).unwrap();
 		let path = dir.path().join("keys/room.jwk");
-		key("show/guests", &["**"], &["**"]).to_file(&path).unwrap();
+		key("show/guests", &[""], &[""]).to_file(&path).unwrap();
 		let connect = Url::parse("https://relay.example/show").unwrap();
 		let config = Config {
 			room: Some("guests".into()),
@@ -1860,7 +1874,7 @@ pub(crate) mod tests {
 	/// host more. A scene with no slots, or showing them already, takes none.
 	#[test]
 	fn a_guest_takes_the_next_tile_until_four() {
-		let room = room("https://relay.example/show", key("show/guests", &["**"], &["**"])).unwrap();
+		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		let mut collection = Collection::new();
 		collection
 			.sources
@@ -1969,7 +1983,7 @@ pub(crate) mod tests {
 	/// still applies.
 	#[test]
 	fn a_guest_joining_keeps_what_the_host_can_undo_and_redo() {
-		let room = room("https://relay.example/show", key("show/guests", &["**"], &["**"])).unwrap();
+		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		let path = |text: &str| Path::new(text).unwrap();
 		let mut collection = Collection::new();
 		let mut history = History::new();
@@ -2016,7 +2030,7 @@ pub(crate) mod tests {
 	/// it, leaves everything else, and is one edit that undoes whole.
 	#[test]
 	fn taking_a_guest_off_leaves_nothing_of_them_on_air() {
-		let room = room("https://relay.example/show", key("show/guests", &["**"], &["**"])).unwrap();
+		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		let mut collection = Collection::new();
 		let fill = moq_scene::Rect::fill(&collection.canvas);
 		let mask = Filter::Mask {
@@ -2084,7 +2098,7 @@ pub(crate) mod tests {
 
 	#[test]
 	fn a_guest_already_in_the_collection_is_tracked_without_being_added() {
-		let room = room("https://relay.example/show", key("show/guests", &["**"], &["**"])).unwrap();
+		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		let mut collection = Collection::new();
 		collection.sources.insert(
 			"bob".into(),

@@ -9,7 +9,7 @@ use anyhow::Context;
 use kio::clock::Instant;
 use moq_scene::Source;
 use moq_scene::replay::{Take, Target};
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::task::{JoinError, JoinSet};
 
 use crate::engine::Engine;
@@ -257,17 +257,11 @@ pub async fn save(take: Take, dir: &Path, show: &str) -> anyhow::Result<PathBuf>
 		let source = moq_mux::Source::new(moq_tokio::origin::spawn().consume(), broadcast);
 		// A take is history, so nothing in it is late.
 		let mut export = moq_mux::container::mp4::Export::new(source, catalog)
-			.with_delay(moq_net::track::Delay::default().with_max(None));
+			.with_delay(moq_mux::container::Delay { min: None, max: None });
 		while let Some(data) = export.next().await? {
 			file.write_all(&data).await?;
 		}
-		let finish = export.finish()?.context("the replay held nothing to save")?;
-		file.set_len(finish.moov_offset).await?;
-		file.seek(std::io::SeekFrom::Start(finish.moov_offset)).await?;
-		file.write_all(&finish.moov).await?;
-		file.seek(std::io::SeekFrom::Start(finish.mdat_offset)).await?;
-		file.write_all(&finish.mdat).await?;
-		Ok(())
+		export.finish(&[])?.context("the replay held nothing to save")
 	})
 	.await
 	.with_context(|| format!("cannot save a clip for `{show}` in {}", dir.display()))
@@ -276,7 +270,7 @@ pub async fn save(take: Take, dir: &Path, show: &str) -> anyhow::Result<PathBuf>
 async fn save_as(
 	dir: &Path,
 	show: &str,
-	write: impl AsyncFnOnce(&mut tokio::fs::File) -> anyhow::Result<()>,
+	write: impl AsyncFnOnce(&mut tokio::fs::File) -> anyhow::Result<moq_mux::container::mp4::Finish>,
 ) -> anyhow::Result<PathBuf> {
 	let dir = dir.to_owned();
 	let staged = tokio::task::spawn_blocking({
@@ -295,13 +289,9 @@ async fn save_as(
 		}
 	})
 	.await??;
-	{
-		let mut file = tokio::fs::File::from_std(staged.as_file().try_clone()?);
-		write(&mut file).await?;
-		// Tokio can defer errors from write_all until flush.
-		file.flush().await?;
-		file.sync_all().await?;
-	}
+	let mut file = tokio::fs::File::from_std(staged.as_file().try_clone()?);
+	let finish = write(&mut file).await?;
+	crate::record::apply(finish, file).await?;
 	let show = show.to_owned();
 	tokio::task::spawn_blocking(move || publish(staged, &dir, &show)).await?
 }
@@ -411,13 +401,11 @@ mod tests {
 		let mut broadcast = moq_net::broadcast::Info::new().produce();
 		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
 		let mut config = moq_video::encode::Config::new(64, 64, moq_video::FrameRate::new(30, 1).unwrap());
-		config.kind = moq_video::encode::Kind::Software;
+		config.backend = moq_video::encode::Backend::Software;
 		let rendition = config.probe().await.unwrap();
 		let reserved = catalog.reserve().with_interval(config.effective_join());
-		let track = broadcast
-			.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video))
-			.unwrap();
-		let mut producer = moq_video::encode::Producer::new(track, reserved, rendition).unwrap();
+		let track = broadcast.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
+		let mut producer = moq_video::encode::Publisher::new(track, reserved, rendition).unwrap();
 		let mut encoder = moq_video::encode::Encoder::new(&config).unwrap();
 		let gray = vec![0x80; 64 * 64 * 4];
 		let at = |index: u64| moq_net::Timestamp::from_micros(index * 1_000_000 / 30).unwrap();
@@ -432,7 +420,7 @@ mod tests {
 				encoder.cut().unwrap();
 			}
 			let surface = moq_video::Surface::rgba(&gray, moq_video::Size::new(64, 64)).unwrap();
-			encoder.encode(&moq_video::Frame::new(surface, at(index))).unwrap();
+			encoder.encode(&moq_video::Frame::new(at(index), surface)).unwrap();
 			// The software encoder writes each picture as it takes it.
 			let mut unit = encoder.receive().unwrap().expect("an access unit per picture");
 			assert!(encoder.receive().unwrap().is_none(), "one access unit per picture");
@@ -492,7 +480,7 @@ mod tests {
 
 		// A regular MP4 needs no repair, unlike one a crash cut short.
 		let mut file = std::fs::File::open(&path).unwrap();
-		assert!(moq_mux::container::mp4::repair(&mut file).unwrap().is_none());
+		assert!(moq_mux::container::mp4::repair(&mut file, &[]).unwrap().is_none());
 
 		// It shows from the keyframe at 1 s, before the span's start, to its
 		// end at the latest, and at most a few pictures short of it.

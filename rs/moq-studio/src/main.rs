@@ -99,9 +99,7 @@ pub struct Config {
 	pub client: moq_tokio::connect::Config,
 
 	/// A second relay to publish the same broadcast to, for this run, so a
-	/// viewer linked to both resumes from it when the first fails. Both must
-	/// speak the one `--connect-version`, which must carry broadcast instances.
-	/// Its credential is its own, from Settings or its URL's `?jwt=`.
+	/// viewer linked to both resumes from it when the first fails. Its credential is its own, from Settings or its URL's `?jwt=`.
 	#[usage(long)]
 	pub failover: Option<url::Url>,
 
@@ -273,6 +271,16 @@ fn shutdown(engine: &engine::Engine, runtime: &tokio::runtime::Handle) -> anyhow
 	// Before the runtime goes, which would drop each relay session with the
 	// tail of the broadcast still on its way.
 	runtime.block_on(async { tokio::join!(engine.close(), engine.recorder.done(), clips) });
+	saved
+}
+
+/// End the studio as [`shutdown`] does on the way out of the process, and
+/// wait for its last reference to drop.
+fn quit(engine: Arc<engine::Engine>, runtime: &tokio::runtime::Handle) -> anyhow::Result<()> {
+	let saved = shutdown(&engine, runtime);
+	if let Err(err) = runtime.block_on(engine.release()) {
+		tracing::warn!(error = format!("{err:#}"), "quitting with the studio still held");
+	}
 	saved
 }
 
@@ -784,8 +792,9 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for Events<'_> {
 		self.eframe.exiting(event_loop);
 		// Here rather than once the loop returns: quitting from the macOS app
 		// menu or Dock, or logging out, ends the process as this returns.
-		if let Some(engine) = self.started.get()
-			&& let Err(err) = shutdown(&engine, &self.runtime)
+		// The window went with eframe's exit, and with it its references.
+		if let Some(engine) = self.started.take()
+			&& let Err(err) = quit(engine, &self.runtime)
 		{
 			tracing::error!(error = format!("{err:#}"), "cannot save on quit");
 			self.unsaved = true;

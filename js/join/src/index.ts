@@ -50,16 +50,16 @@ function join(link: Link): () => void {
 		connection,
 		identity: Net.Path.from(link.name),
 		enabled: true,
-		cameraEnabled: true,
-		microphoneEnabled: true,
+		camera: { enabled: true },
+		microphone: { enabled: true },
 		user: { id: link.name, name: link.name },
 	});
 	signals.cleanup(() => local.close());
 
 	const preview = new Publish.Preview.Renderer({
 		canvas: element<HTMLCanvasElement>("preview"),
-		frames: local.cameraCapture.out.frames,
-		display: local.cameraCapture.out.display,
+		frames: local.camera.capture.out.frames,
+		display: local.camera.capture.out.display,
 		flip: true,
 	});
 	signals.cleanup(() => preview.close());
@@ -67,12 +67,12 @@ function join(link: Link): () => void {
 	// A refused permission or a missing device leaves the toggle on with nothing sent, so say so.
 	signals.run((effect) => {
 		const failures = [
-			["camera", effect.get(local.webcam.out.error)],
-			["microphone", effect.get(local.microphone.out.error)],
+			["camera", effect.get(local.camera.source.out.error)],
+			["microphone", effect.get(local.microphone.source.out.error)],
 		] as const;
 		const messages = failures.flatMap(([device, error]) => (error ? [`No ${device}: ${error.message}`] : []));
 		// The screen picker gives no reason when it is closed or refused.
-		if (effect.get(local.screenEnabled) && !effect.get(local.share.out.source)) {
+		if (effect.get(local.screen.enabled) && !effect.get(local.screen.source.out.source)) {
 			messages.push("No screen shared: pick one in the browser's prompt, or turn Share screen off.");
 		}
 		const capture = element("capture");
@@ -89,9 +89,9 @@ function join(link: Link): () => void {
 	});
 
 	const toggles = [
-		["camera", local.cameraEnabled],
-		["microphone", local.microphoneEnabled],
-		["screen", local.screenEnabled],
+		["camera", local.camera.enabled],
+		["microphone", local.microphone.enabled],
+		["screen", local.screen.enabled],
 	] as const;
 	for (const [id, enabled] of toggles) {
 		const button = element<HTMLButtonElement>(id);
