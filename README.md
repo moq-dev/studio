@@ -314,8 +314,10 @@ layer selected; undo or Delete takes it back. Drag a card onto the picture
 instead to place it where you let go. Escape, the close button, or a click
 beside it closes Add. Adding a camera, screen, window, or microphone the show
 already has, by its device id, adds a layer of that source rather than a
-copy. Removing a layer also removes its source once no other layer, clone,
-or mask uses it (but a guest's or a role), in the same undo step.
+copy. Removing a layer from its menu or with Delete, or removing the scene
+holding it, also removes its source once no other layer, clone, or mask uses
+it and it is not published on its own, in the same undo step; a broadcast,
+such as a guest's, and a role stay.
 
 - **Camera**, **Screen**, **Window:** this machine's devices, listed afresh
   each time Add opens. On a Wayland desktop, Screen and Window open the
@@ -333,8 +335,9 @@ or mask uses it (but a guest's or a role), in the same undo step.
 - **Microphone:** each microphone, and on macOS the system's sound, with a
   level meter so the one that moves when you talk is the one to pick. A sound
   has no layer: it joins the audio scene on program.
-- **From the show** puts the program or another scene inside this one, and
-  with their mods on, the replay and a role.
+- **From the show** puts the program or another scene inside this one, with
+  their mods on, the replay and a role, and a broadcast no layer shows, such
+  as a guest's while the room is down.
 - **Guest:** with a room, type a name and **Invite** to show that guest's
   join link as a QR code to scan, with a button to copy it. Each guest is a
   card with their live picture, which a click adds to the scene or a drag

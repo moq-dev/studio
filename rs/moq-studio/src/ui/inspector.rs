@@ -1379,8 +1379,16 @@ fn remove_scene(state: &mut State, index: usize) -> anyhow::Result<()> {
 			state.cut()?;
 		}
 	}
+	// Its layers' sources go with it once nothing else uses them, as a
+	// removed layer's do.
+	let shown: Vec<String> = state.collection().scenes[index]
+		.items
+		.iter()
+		.map(|item| item.source.clone())
+		.collect();
 	edit(state, format!("Remove scene `{name}`"), None, |draft| {
-		draft.remove_scene(index)
+		draft.remove_scene(index)?;
+		super::build::prune(draft, shown)
 	})
 }
 

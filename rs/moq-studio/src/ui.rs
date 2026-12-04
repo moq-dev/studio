@@ -572,12 +572,6 @@ impl Studio {
 		self.panels.desk = mixer::Desk::new(view, opened);
 	}
 
-	/// Put the show's source `name` in the edited scene, as a guest's card
-	/// in Add would.
-	pub(crate) fn place_source(&mut self, name: &str) {
-		self.panels.take_card(&add::Card::Existing(name.to_string()), None);
-	}
-
 	/// List `listing` as this machine's devices, in place of any listing
 	/// under way, and keep it as Add and the palette open.
 	pub(crate) fn seed_devices(&mut self, listing: Listing) {

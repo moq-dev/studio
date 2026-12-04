@@ -1138,16 +1138,7 @@ impl Panels {
 			}
 			LayerAction::Remove => {
 				let label = format!("Remove `{name}` {}", place(layer));
-				let room = self.engine.room();
-				// A guest's source stays for their card under Add, and a role
-				// for the slots it names.
-				let kept = |source: &Source| {
-					source.is_role()
-						|| room
-							.as_ref()
-							.is_some_and(|room| crate::guests::plays_guest(room.path(), source))
-				};
-				let result = edit(state, label, None, |draft| remove_layer(draft, layer, index, kept));
+				let result = edit(state, label, None, |draft| remove_layer(draft, layer, index));
 				if result.is_ok() {
 					self.follow(layer, |selected| match selected.cmp(&index) {
 						std::cmp::Ordering::Less => Some(selected),
@@ -1162,25 +1153,34 @@ impl Panels {
 	}
 }
 
-/// Remove the layer at `index` of `layer`, then its source, and the one that
-/// source clones, once nothing else uses them, unless `kept` keeps them.
-pub(super) fn remove_layer(
-	draft: &mut moq_scene::Draft,
-	layer: &Layer,
-	index: usize,
-	kept: impl Fn(&Source) -> bool,
-) -> Result<(), moq_scene::Error> {
+/// Remove the layer at `index` of `layer`, then its source once nothing
+/// else uses it, as [`prune`] says.
+pub(super) fn remove_layer(draft: &mut moq_scene::Draft, layer: &Layer, index: usize) -> Result<(), moq_scene::Error> {
 	let item = draft.remove_item(layer, index)?;
-	let collection = draft.collection();
-	let capture = collection.capture(&item.source).to_string();
-	for name in [item.source, capture] {
-		let collection = draft.collection();
-		let unused = collection
-			.sources
-			.get(&name)
-			.is_some_and(|source| !kept(source) && super::layers::unplaced(collection, &name));
-		if unused {
-			draft.remove_source(&name)?;
+	prune(draft, [item.source])
+}
+
+/// Remove each of `sources`, and the source each clones, once no layer,
+/// clone, role, filter, or stinger uses it and it is not published on its
+/// own. A broadcast stays, as a guest's does for their card, being one Add
+/// cannot make again; so does a role, which names slots.
+pub(super) fn prune(
+	draft: &mut moq_scene::Draft,
+	sources: impl IntoIterator<Item = String>,
+) -> Result<(), moq_scene::Error> {
+	for source in sources {
+		let capture = draft.collection().capture(&source).to_string();
+		for name in [source, capture] {
+			let collection = draft.collection();
+			let unused = collection.sources.get(&name).is_some_and(|source| {
+				!source.is_role()
+					&& !matches!(source, Source::Broadcast { .. })
+					&& !collection.published.contains_key(&name)
+					&& super::layers::unplaced(collection, &name)
+			});
+			if unused {
+				draft.remove_source(&name)?;
+			}
 		}
 	}
 	Ok(())
@@ -1807,13 +1807,13 @@ source = "cam"
 "##;
 
 	/// Removing a layer removes its source, and the one a clone copies, once
-	/// no other layer, clone, or filter uses it, never one `kept` keeps.
+	/// no other layer, clone, or filter uses it and it is not published, but
+	/// never a broadcast or a role.
 	#[test]
 	fn removing_the_last_layer_removes_its_source() {
 		let mut collection = Collection::from_toml(SHOW).unwrap();
 		let main = Layer::scene("Main");
 		let other = Layer::scene("Other");
-		let kept = |source: &Source| source.is_role() || matches!(source, Source::Broadcast { .. });
 		let remove = |collection: &mut Collection, layer: &Layer, source: &str| {
 			let index = collection
 				.items(layer)
@@ -1821,7 +1821,7 @@ source = "cam"
 				.iter()
 				.position(|item| item.source == source);
 			let mut draft = collection.draft("remove");
-			remove_layer(&mut draft, layer, index.unwrap(), kept).unwrap();
+			remove_layer(&mut draft, layer, index.unwrap()).unwrap();
 			*collection = draft.collection().clone();
 		};
 		let has = |collection: &Collection, name: &str| collection.sources.contains_key(name);
@@ -1832,6 +1832,10 @@ source = "cam"
 		assert!(!has(&collection, "copy") && has(&collection, "cam"));
 		remove(&mut collection, &main, "cam");
 		assert!(has(&collection, "cam"), "Other still shows it");
+		let mut published = collection.clone();
+		published.published.insert("cam".into(), Default::default());
+		remove(&mut published, &other, "cam");
+		assert!(has(&published, "cam"), "published on its own");
 		remove(&mut collection, &other, "cam");
 		assert!(!has(&collection, "cam"), "gone with its last layer");
 

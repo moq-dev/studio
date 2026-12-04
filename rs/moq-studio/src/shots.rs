@@ -2935,12 +2935,14 @@ fn a_mod_off_holds_its_feature_back() {
 		"a guest waiting to be placed is not left out"
 	);
 
-	// Placed, as their card under Add places a guest, they are heard on the
-	// stream.
+	// Added from Add's From the show, where a broadcast in no scene waits
+	// while no room is joined, they are heard on the stream.
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		unreachable!("the studio is open")
 	};
-	studio.place_source("waiting");
+	studio.open_add(Some(AddKind::Show));
+	harness.run_steps(2);
+	harness.get_by_label("Add waiting").click();
 	harness.run_steps(2);
 	{
 		let state = engine.state.lock().unwrap();

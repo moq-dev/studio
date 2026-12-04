@@ -455,12 +455,12 @@ impl Panels {
 		let engine = self.engine.clone();
 		let mut state = engine.state.lock().unwrap();
 		self.follow_reloads(&state);
-		let existing = match card {
-			Card::New(pick) => existing(state.collection(), &pick.source),
-			Card::Existing(name) => Some(name.clone()),
+		let (existing, size) = match card {
+			Card::New(pick) => (existing(state.collection(), &pick.source), pick.size),
+			Card::Existing(name) => (Some(name.clone()), None),
 		};
 		if let Some(name) = existing {
-			let result = self.place_existing(&mut state, &name, landing.as_ref());
+			let result = self.place_existing(&mut state, &name, size, landing.as_ref());
 			drop(state);
 			return self.added(result.map(|()| name));
 		}
@@ -502,10 +502,20 @@ impl Panels {
 	/// Put `name`, a source the show has, in the edited scene: dropped at
 	/// `landing`, as [`Self::take_card`] says, or else where [`place`] puts
 	/// it, or in the next guest tile of a scene with slots if it is a guest's.
-	/// One with no picture is heard on the stream instead.
-	fn place_existing(&mut self, state: &mut State, name: &str, landing: Option<&Landing>) -> anyhow::Result<()> {
+	/// One with no picture is heard on the stream instead. `size` is its
+	/// picture's as the listing knows it now.
+	fn place_existing(
+		&mut self,
+		state: &mut State,
+		name: &str,
+		size: Option<[u32; 2]>,
+		landing: Option<&Landing>,
+	) -> anyhow::Result<()> {
 		let collection = state.collection();
-		let picture = Picture::shown(collection, name).context("the source is gone")?;
+		let picture = Picture {
+			size,
+			..Picture::shown(collection, name).context("the source is gone")?
+		};
 		let source = picture.source;
 		if !source.has_video() {
 			let program = collection.program_audio().map(|scene| collection.heard(scene));
@@ -710,9 +720,12 @@ impl Panels {
 	}
 
 	/// What the show has to put inside the edited scene: the program, every
-	/// other scene, and with their mods on, the replay and an unfilled role.
+	/// other scene, with their mods on, the replay and an unfilled role, and
+	/// each broadcast no layer shows but a joined room's guest's, which the
+	/// Guest picker holds.
 	fn the_show(&self) -> Vec<Entry> {
 		let state = self.engine.state.lock().unwrap();
+		let collection = state.collection();
 		let edited = self.edited(&state);
 		let new = |icon, name: &str, line: &str, source| Entry {
 			icon,
@@ -725,7 +738,7 @@ impl Panels {
 			}),
 		};
 		let mut shown = vec![new(Icon::Live, "Program", "Whatever is on air", Source::Program)];
-		for scene in &state.collection().scenes {
+		for scene in &collection.scenes {
 			if Some(scene.name.as_str()) != edited {
 				let source = Source::Scene {
 					scene: scene.name.clone(),
@@ -744,6 +757,24 @@ impl Panels {
 				"A slot another source fills",
 				Source::Role { source: None },
 			));
+		}
+		// Such as a guest's while the room is down, which removing its last
+		// layer keeps, since nothing else in Add makes it again.
+		let room = self.engine.room();
+		let guest = |source| {
+			room.as_ref()
+				.is_some_and(|room| crate::guests::plays_guest(room.path(), source))
+		};
+		for (name, source) in &collection.sources {
+			if matches!(source, Source::Broadcast { .. }) && super::layers::unplaced(collection, name) && !guest(source)
+			{
+				shown.push(Entry {
+					icon: Icon::Broadcast,
+					name: name.clone(),
+					line: "Broadcast in no scene".into(),
+					card: Card::Existing(name.clone()),
+				});
+			}
 		}
 		shown
 	}
