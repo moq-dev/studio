@@ -406,6 +406,8 @@ mod tests {
 		let quarter = start.saturating_add(REFLOW / 4);
 		let hidden = glide.show(2, &two[..1], quarter).to_vec();
 		assert_eq!(hidden.len(), 1, "the logo is gone at once");
+		// As the compositor does with a layer hidden in the scene.
+		glide.forget(|item| item.source == "logo");
 		let half = start.saturating_add(REFLOW / 2);
 		let shown = glide.show(2, &two, half).to_vec();
 		let logo = shown.iter().find(|item| item.source == "logo").unwrap();
