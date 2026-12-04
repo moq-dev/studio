@@ -789,7 +789,7 @@ impl Panels {
 			Picture::Unsized => Some(land(canvas, [canvas.width as f32, canvas.height as f32], landing.at)),
 		};
 		let item = rect.map(|rect| landed(state.collection(), landing, &name, rect));
-		self.add_layer(state, landing, name, source, item)
+		self.add_layer(state, landing, name, source, item, picture == Picture::Unsized)
 	}
 
 	/// Add a web page showing `url` at `landing`, as large as the canvas it
@@ -808,7 +808,7 @@ impl Panels {
 		};
 		let rect = land(canvas, [width as f32, height as f32], landing.at);
 		let item = landed(state.collection(), landing, &name, rect);
-		self.add_layer(state, landing, name, source, Some(item))
+		self.add_layer(state, landing, name, source, Some(item), false)
 	}
 
 	/// Add `source` as `name`, in front of `landing`'s layers as `item` if
@@ -820,6 +820,7 @@ impl Panels {
 		name: String,
 		source: Source,
 		item: Option<Item>,
+		pending: bool,
 	) -> anyhow::Result<()> {
 		let layer = &landing.layer;
 		let heard = source.has_audio();
@@ -837,6 +838,9 @@ impl Panels {
 		})?;
 		match shown {
 			true => {
+				if pending {
+					state.size_on_first_frame(layer, index);
+				}
 				self.select(Some(Picked {
 					layer: layer.clone(),
 					index,

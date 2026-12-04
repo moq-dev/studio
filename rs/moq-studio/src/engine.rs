@@ -50,6 +50,7 @@ use crate::ladder::{self, Gate, Joins, Step};
 use crate::{health, mix, record};
 
 pub mod air;
+pub(crate) mod sizing;
 
 pub use air::{Aired, Destination, OnAir};
 
@@ -134,6 +135,8 @@ pub struct State {
 	/// edit can be undone.
 	collection: Collection,
 	history: History,
+	/// Newly placed layers waiting for their source's first picture.
+	sizing: HashMap<moq_scene::Id, sizing::Pending>,
 	/// History entries the last load dropped, since they no longer applied to
 	/// the scene file.
 	pub dropped: usize,
@@ -684,6 +687,7 @@ impl State {
 	fn edited(&mut self) {
 		self.stale = true;
 		self.edits.record();
+		self.retain_sizing();
 		self.remember();
 	}
 
@@ -771,6 +775,7 @@ impl autosave::Document for State {
 		// one renamed by hand, leaves it until another is picked.
 		let moved = self.adopt(collection, &[])?;
 		self.hold(&moved);
+		self.sizing.clear();
 		self.history = history;
 		self.remember();
 		self.dropped = dropped;
@@ -1313,6 +1318,7 @@ impl Engine {
 			state: Mutex::new(State {
 				collection,
 				history,
+				sizing: HashMap::new(),
 				dropped,
 				reloads: 0,
 				shifts: (0, BTreeMap::new()),
@@ -2127,7 +2133,7 @@ impl Engine {
 				let program = (compositor.program().clone(), compositor.canvas());
 				let texture = |scene: &str| compositor.output(scene).and_then(moq_scene::Output::texture).cloned();
 				let portrait = compositor.portrait().map(|(texture, canvas)| (texture.clone(), canvas));
-				Drawn {
+				let drawn = Drawn {
 					published: published
 						.into_iter()
 						.map(|(name, canvas)| {
@@ -2141,7 +2147,11 @@ impl Engine {
 						None => (Some(program.0.clone()), program.1),
 					},
 					program,
+				};
+				if let Err(err) = state.size_ready_layers() {
+					tracing::error!(%err, "cannot fit a layer to its first picture");
 				}
+				drawn
 			};
 			drop(closed);
 			self.stats.rendered.fetch_add(1, Ordering::Relaxed);

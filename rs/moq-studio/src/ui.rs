@@ -2418,6 +2418,10 @@ fn add(state: &mut State, new: New) -> anyhow::Result<String> {
 		let (index, item) = add::put(state, &layer, &name, picture);
 		(layer, index, item)
 	});
+	let pending = placed
+		.as_ref()
+		.map(|(layer, index, _)| (layer.clone(), *index))
+		.filter(|_| size.is_none());
 	edit(state, format!("Add `{name}`"), None, |draft| {
 		draft.set_source(&name, Some(source))?;
 		if heard {
@@ -2428,6 +2432,9 @@ fn add(state: &mut State, new: New) -> anyhow::Result<String> {
 		}
 		Ok(())
 	})?;
+	if let Some((layer, index)) = pending {
+		state.size_on_first_frame(&layer, index);
+	}
 	Ok(name)
 }
 

@@ -72,6 +72,8 @@ enum View {
 	},
 	/// Add open on a tab over Studio, listing a few devices.
 	Add(Option<AddKind>),
+	/// A square scene placed from Add, with the resulting layer selected.
+	AddSquare,
 	/// Studio with the host's layer selected and its row's menu open.
 	Menu,
 	/// Studio with the host's layer selected and the inspector's More open.
@@ -364,6 +366,8 @@ views! {
 	add_cameras: Still, on_show(View::Add(Some(AddKind::Camera)));
 	/// Add's From the show picker: the program and the show's other scenes.
 	add_show: Still, on_show(View::Add(Some(AddKind::Show)));
+	/// A scene added at its own aspect ratio.
+	add_square: Still, on_show(View::AddSquare);
 	/// Add's Microphone picker, each with its level.
 	add_microphones: Still, on_show(View::Add(Some(AddKind::Microphone)));
 	/// Add's Color picker.
@@ -1995,6 +1999,112 @@ fn add_places_a_card_in_one_click() {
 	quit(&engine, &runtime);
 }
 
+/// Exercise first-frame sizing on the program clock with a real source.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn first_picture_fits_only_layers_still_waiting() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let collection = show::first(moq_scene::Canvas::default(), false).unwrap();
+	std::fs::write("show.toml", collection.to_toml().unwrap()).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started");
+	let layer = moq_scene::Layer::scene(&collection.scenes[0].name);
+	let first_frame = Source::Image {
+		path: "late.png".into(),
+	};
+	let full = moq_scene::Rect::fill(&collection.canvas);
+	let manual = moq_scene::Rect {
+		width: 700.0,
+		height: 400.0,
+		..full
+	};
+	{
+		let mut state = engine.state.lock().unwrap();
+		let mut draft = state.collection().draft("Place two copies of one source");
+		draft.set_source("late", Some(first_frame)).unwrap();
+		draft
+			.insert_item(&layer, 0, moq_scene::Item::new("late", full))
+			.unwrap();
+		draft
+			.insert_item(&layer, 1, moq_scene::Item::new("late", full))
+			.unwrap();
+		state.commit(draft, None).unwrap();
+		state.size_on_first_frame(&layer, 0);
+		state.size_on_first_frame(&layer, 1);
+
+		let mut item = state.collection().items(&layer).unwrap()[1].clone();
+		item.rect = manual;
+		let mut draft = state.collection().draft("Resize the second copy");
+		draft.set_item(&layer, 1, item).unwrap();
+		state.commit(draft, None).unwrap();
+		image::RgbImage::from_pixel(200, 400, image::Rgb([27, 97, 218]))
+			.save("late.png")
+			.unwrap();
+	}
+	runtime
+		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
+		.expect("the sources and pictures settle");
+	let fitted = moq_scene::Rect {
+		x: 690.0,
+		width: 540.0,
+		..full
+	};
+	{
+		let mut state = engine.state.lock().unwrap();
+		let items = state.collection().items(&layer).unwrap();
+		assert_eq!([items[0].rect, items[1].rect], [fitted, manual]);
+		state.undo().unwrap();
+	}
+	runtime
+		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
+		.expect("the sources and pictures settle");
+	let state = engine.state.lock().unwrap();
+	let items = state.collection().items(&layer).unwrap();
+	assert_eq!(
+		[items[0].rect, items[1].rect],
+		[full, manual],
+		"the fit is undoable once"
+	);
+	drop(state);
+
+	{
+		let mut state = engine.state.lock().unwrap();
+		let mut draft = state.collection().draft("Place a source before reload");
+		let name = "reopened";
+		draft
+			.set_source(
+				name,
+				Some(Source::Image {
+					path: "reopened.png".into(),
+				}),
+			)
+			.unwrap();
+		draft.insert_item(&layer, 2, moq_scene::Item::new(name, full)).unwrap();
+		state.commit(draft, None).unwrap();
+		state.size_on_first_frame(&layer, 2);
+
+		let loaded = autosave::Loaded {
+			collection: moq_scene::Collection::from_toml(&state.collection().to_toml().unwrap()).unwrap(),
+			history: state.history().clone(),
+			dropped: 0,
+		};
+		autosave::Document::replace(&mut *state, loaded).unwrap();
+		std::fs::copy("late.png", "reopened.png").unwrap();
+	}
+	runtime
+		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
+		.expect("the reopened picture settles");
+	let state = engine.state.lock().unwrap();
+	assert_eq!(state.compositor.picture_size("reopened"), Some((200, 400)));
+	assert_eq!(state.collection().items(&layer).unwrap()[2].rect, full);
+	drop(state);
+	drop(harness);
+	quit(&engine, &runtime);
+}
+
 /// On Studio, the quick start never draws over the program on air, where one
 /// click would put a device straight on the stream: an empty show going live
 /// hides it, and ending the stream brings it back. It draws no view.
@@ -3393,6 +3503,18 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			if let View::KeepClear { dual: true } = view {
 				text = text.replacen("version = 1\n", "version = 1\nportrait = true\n", 1);
 			}
+			if let View::AddSquare = view {
+				text.push_str(
+					r#"
+[[scenes]]
+name = "Square guest"
+size = { width = 720, height = 720 }
+items = [
+    { source = "host", rect = { x = 0, y = 0, width = 720, height = 720 }, crop = { left = 0.21875, right = 0.21875 } },
+]
+"#,
+				);
+			}
 			if let View::AddGuests = view {
 				text.push_str(
 					"\n[sources.Robin]\nkind = \"broadcast\"\npath = \"room/Robin/camera.hang\"\n\
@@ -3459,6 +3581,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.seed_devices(add_devices());
 			studio.open_add(*picking);
 		}
+		View::AddSquare => studio.open_add(Some(AddKind::Show)),
 		View::AddGuests => {
 			studio.seed_devices(add_devices());
 			studio.open_add(Some(AddKind::Guest));
@@ -3652,6 +3775,20 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		View::CustomCanvas => {
 			harness.get_all_by_label("Custom").next().unwrap().click();
 			harness.run_steps(4);
+		}
+		View::AddSquare => {
+			harness.get_by_label("Add Square guest").click();
+			runtime
+				.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
+				.expect("the square scene is drawn");
+			let state = engine.state.lock().unwrap();
+			let added = state.collection().scenes[0]
+				.items
+				.iter()
+				.find(|item| item.source == "Square guest")
+				.expect("the square scene was added");
+			assert_eq!(added.rect.width, added.rect.height);
+			assert!(added.crop.is_none());
 		}
 		View::AddGuests => {
 			harness.get_by_role(Role::TextInput).click();

@@ -347,20 +347,20 @@ such as a guest's, and a role stay.
   scenes**), or removes their source for good. A token the studio cannot
   renew shows as **Not renewing** on the card of each guest it affects.
 
-Where a new picture goes: the first fills the canvas; one added while
-nothing covers the canvas fills it behind the smaller layers already there;
-one added over a layer covering the canvas lands as a picture-in-picture,
-30% of its width, in the first corner clear of the others (bottom right,
-bottom left, top right, then top left), or bottom right if none is clear; a
-color goes behind everything; and
-a web page or overlay lands at its own size, or, if larger than the canvas,
-shrunk to fit and centered. With **Both at once** on, it is placed so in
-each picture, whichever is edited; where one would put it behind and the
-other in front, it goes in front as a picture-in-picture in both, in each
-picture's first clear corner. Either way its picture is cropped evenly to the
-shape it is given there, never squeezed, except a display or window the
-system's picker chooses, whose shape isn't known until it shows: it is left
-uncropped, and the portrait picture fits it whole.
+A new layer keeps its source's aspect ratio. The first picture fits inside
+the canvas, behind any smaller layers already there. If other layers cover
+the canvas, a new picture goes in front as a picture-in-picture, up to 30%
+of the canvas width, in the first clear corner (bottom right, bottom left,
+top right, then top left). It goes in the bottom right if every corner is
+occupied. A color goes behind everything. A web page or overlay starts at
+its own size, scaled down and centered if it is larger than the canvas.
+With **Both at once** on, Add places the layer in both pictures. If only
+one picture needs an inset, the layer goes in front as an inset in both.
+
+When Add cannot tell the size yet, it fits the layer once when the source's
+first picture arrives. Resizing or cropping the layer first cancels the fit.
+If you save and reopen the show before that first picture, the layer keeps
+its saved size until you resize it.
 
 On the **picture**, click a layer to select it, drag it to move it, and drag
 its edges or corners to resize it (see [Placing layers](#placing-layers)). A
