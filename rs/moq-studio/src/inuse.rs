@@ -156,7 +156,11 @@ mod tests {
 		let other = dir.path().join("other.toml");
 		std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
 		std::fs::set_permissions(dir.path().join(DIR), std::fs::Permissions::from_mode(0o555)).unwrap();
-		std::fs::set_permissions(dir.path().join(DIR).join("show.toml"), std::fs::Permissions::from_mode(0o444)).unwrap();
+		std::fs::set_permissions(
+			dir.path().join(DIR).join("show.toml"),
+			std::fs::Permissions::from_mode(0o444),
+		)
+		.unwrap();
 		// Root writes it anyway, which leaves nothing to test.
 		let writable = create(&dir.path().join("probe")).is_ok();
 		let shared = (!writable).then(|| (share(&path), share(&other)));
