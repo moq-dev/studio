@@ -1557,30 +1557,31 @@ pub(super) fn place(
 	}
 	let aspect = shape(collection, picture, format);
 	let fitted = aspect.map_or(fill, |aspect| contain(fill, aspect));
-	// An overlay is drawn see-through, and a layer faded out not at all, so
-	// neither hides anything behind it.
-	let opaque = |item: &&Item| {
-		let opacity: f32 = collection
-			.filters(item)
-			.map(|filter| match filter {
-				moq_scene::Filter::Opacity { amount } => *amount,
+	let obscurers: Vec<_> = items
+		.iter()
+		.filter(|item| item.visible)
+		.filter_map(|item| {
+			// An overlay can be see-through anywhere in its bounds.
+			let alpha = match collection.sources.get(collection.capture(&item.source)) {
+				Some(Source::Overlay { .. } | Source::Role { source: None }) => return None,
+				Some(Source::Color { color }) => f32::from(color.0[3]) / 255.0,
 				_ => 1.0,
-			})
-			.product();
-		item.visible
-			&& opacity > 0.0
-			&& !matches!(
-				collection.sources.get(collection.capture(&item.source)),
-				Some(Source::Overlay { .. })
-			)
-	};
-	// Together, as two halves of a split screen do.
-	let opaques: Vec<&moq_scene::Rect> = items.iter().filter(opaque).map(|item| &item.rect).collect();
-	if covered(fitted, &opaques) < COVERS {
-		// Behind what is there already, which it would hide.
-		return (0, fitted);
+			};
+			let opacity = collection.filters(item).fold(alpha, |opacity, filter| match filter {
+				moq_scene::Filter::Opacity { amount } => opacity * amount,
+				_ => opacity,
+			});
+			(opacity > 0.0).then_some((&item.rect, opacity))
+		})
+		.collect();
+	// A late fit keeps the placeholder's center. Reserve an inset when
+	// that point is already obscured, since a narrower picture may fit
+	// entirely behind a layer that covers only part of the canvas.
+	let center_hidden = aspect.is_none() && obscured(&obscurers, width / 2.0, height / 2.0) >= COVERS;
+	if center_hidden || covered(fitted, &obscurers) >= COVERS {
+		return (front, corner(among, aspect));
 	}
-	(front, corner(among, aspect))
+	(0, fitted)
 }
 
 /// The layer `picture`, dropped at `landing`, becomes as `name`: at its
@@ -1621,11 +1622,22 @@ fn own(shown: Option<&Source>) -> Option<[f32; 2]> {
 
 /// Whether `rect` covers nearly all of `canvas`.
 fn covers(canvas: Canvas, rect: &moq_scene::Rect) -> bool {
-	covered(moq_scene::Rect::fill(&canvas), &[rect]) >= COVERS
+	covered(moq_scene::Rect::fill(&canvas), &[(rect, 1.0)]) >= COVERS
 }
 
-/// The fraction of `bounds` covered by `rects`, counting each cell once.
-fn covered(bounds: moq_scene::Rect, rects: &[&moq_scene::Rect]) -> f32 {
+/// The combined opacity of the layers over one point.
+fn obscured(layers: &[(&moq_scene::Rect, f32)], x: f32, y: f32) -> f32 {
+	let under =
+		|rect: &moq_scene::Rect| rect.x <= x && x < rect.x + rect.width && rect.y <= y && y < rect.y + rect.height;
+	1.0 - layers
+		.iter()
+		.filter(|(rect, _)| under(rect))
+		.map(|(_, opacity)| 1.0 - opacity)
+		.product::<f32>()
+}
+
+/// The fraction of `bounds` obscured by `layers`, weighting each cell by opacity.
+fn covered(bounds: moq_scene::Rect, layers: &[(&moq_scene::Rect, f32)]) -> f32 {
 	let cuts = |edges: &mut dyn Iterator<Item = f32>, start: f32, end: f32| {
 		let mut cuts: Vec<f32> = edges.map(|edge| edge.clamp(start, end)).chain([start, end]).collect();
 		cuts.sort_by(f32::total_cmp);
@@ -1633,12 +1645,12 @@ fn covered(bounds: moq_scene::Rect, rects: &[&moq_scene::Rect]) -> f32 {
 		cuts
 	};
 	let xs = cuts(
-		&mut rects.iter().flat_map(|rect| [rect.x, rect.x + rect.width]),
+		&mut layers.iter().flat_map(|(rect, _)| [rect.x, rect.x + rect.width]),
 		bounds.x,
 		bounds.x + bounds.width,
 	);
 	let ys = cuts(
-		&mut rects.iter().flat_map(|rect| [rect.y, rect.y + rect.height]),
+		&mut layers.iter().flat_map(|(rect, _)| [rect.y, rect.y + rect.height]),
 		bounds.y,
 		bounds.y + bounds.height,
 	);
@@ -1646,12 +1658,7 @@ fn covered(bounds: moq_scene::Rect, rects: &[&moq_scene::Rect]) -> f32 {
 	for x in xs.windows(2) {
 		for y in ys.windows(2) {
 			let (cx, cy) = ((x[0] + x[1]) / 2.0, (y[0] + y[1]) / 2.0);
-			let under = |rect: &&&moq_scene::Rect| {
-				rect.x <= cx && cx < rect.x + rect.width && rect.y <= cy && cy < rect.y + rect.height
-			};
-			if rects.iter().any(|rect| under(&rect)) {
-				area += (x[1] - x[0]) * (y[1] - y[0]);
-			}
+			area += obscured(layers, cx, cy) * (x[1] - x[0]) * (y[1] - y[0]);
 		}
 	}
 	area / (bounds.width * bounds.height)
@@ -2278,15 +2285,32 @@ name = "Main"
 
 	#[test]
 	fn a_fitted_picture_that_would_be_hidden_lands_in_front() {
-		let collection = scene(&[("screen", [240.0, 0.0, 1440.0, 1080.0])]);
-		let items = collection.items(&Layer::scene("Main")).unwrap();
+		let mut collection = scene(&[("screen", [240.0, 0.0, 1440.0, 1080.0])]);
 		let square = Picture {
 			size: Some([1080, 1080]),
 			..Picture::of(&CAMERA)
 		};
-		let (index, rect) = place(&collection, &wide(&collection, items), square, Format::Landscape);
+		let picked = Picture::of(&Source::PickedWindow);
+		let placed = |collection: &Collection, picture| {
+			let items = collection.items(&Layer::scene("Main")).unwrap();
+			place(collection, &wide(collection, items), picture, Format::Landscape)
+		};
+		let (index, rect) = placed(&collection, square);
 		assert_eq!(index, 1);
 		assert_eq!((rect.width, rect.height), (576.0, 576.0));
+		let (index, rect) = placed(&collection, picked);
+		assert_eq!(index, 1);
+		let fitted = contain(rect, 1.0);
+		assert!(
+			fitted.x + fitted.width > 1680.0,
+			"the square extends past the first window"
+		);
+
+		collection.scenes[0].items[0]
+			.filters
+			.push(moq_scene::Filter::Opacity { amount: 0.1 });
+		assert_eq!(placed(&collection, square).0, 0);
+		assert_eq!(placed(&collection, picked).0, 0);
 	}
 
 	/// Added in both pictures, it takes each one's place where they agree
@@ -2517,11 +2541,20 @@ name = "Main"
 	/// goes in front of them rather than hidden behind both.
 	#[test]
 	fn a_split_screen_covers_together() {
+		let full_picture = |collection: &Collection| {
+			let items = collection.items(&Layer::scene("Main")).unwrap();
+			let camera = Picture {
+				size: Some([1920, 1080]),
+				..Picture::of(&CAMERA)
+			};
+			place(collection, &wide(collection, items), camera, Format::Landscape)
+		};
+		let rect = |[x, y, width, height]: [f32; 4]| moq_scene::Rect { x, y, width, height };
 		let split = scene(&[
 			("screen", [0.0, 0.0, 960.0, 1080.0]),
 			("logo", [960.0, 0.0, 960.0, 1080.0]),
 		]);
-		assert_eq!(placed(&split, CAMERA, None), (2, [1296.0, 708.0, 576.0, 324.0]));
+		assert_eq!(full_picture(&split), (2, rect([1296.0, 708.0, 576.0, 324.0])));
 		// A half faded out hides nothing.
 		let mut faded = split.clone();
 		let mut draft = faded.draft("fade");
@@ -2529,13 +2562,13 @@ name = "Main"
 		item.filters = vec![moq_scene::Filter::Opacity { amount: 0.0 }];
 		draft.set_item(&Layer::scene("Main"), 0, item).unwrap();
 		faded = draft.collection().clone();
-		assert_eq!(placed(&faded, CAMERA, None), (0, FULL));
+		assert_eq!(full_picture(&faded), (0, rect(FULL)));
 		// Overlapping halves count their overlap once.
 		let overlap = scene(&[
 			("screen", [0.0, 0.0, 1200.0, 1080.0]),
 			("logo", [600.0, 0.0, 600.0, 1080.0]),
 		]);
-		assert_eq!(placed(&overlap, CAMERA, None), (0, FULL));
+		assert_eq!(full_picture(&overlap), (0, rect(FULL)));
 	}
 
 	/// With nothing covering the canvas, a new picture fills it behind what

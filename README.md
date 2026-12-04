@@ -355,6 +355,8 @@ picture-in-picture, up to 30% of the canvas width, in the first clear corner
 right if every corner is occupied. A color goes behind everything. A web
 page or overlay starts at its own size, scaled down and centered if it is
 larger than the canvas.
+For a picture with unknown dimensions, Add also chooses an inset if the
+canvas center is obscured.
 With **Both at once** on, Add places the layer in both pictures. If only
 one picture needs an inset, the layer goes in front as an inset in both.
 

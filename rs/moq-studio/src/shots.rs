@@ -2032,6 +2032,7 @@ fn first_picture_fits_only_layers_still_waiting() {
 		let mut draft = state.collection().draft("Place two copies and an unfilled role");
 		draft.set_source("late", Some(first_frame)).unwrap();
 		draft.set_source("role", Some(Source::Role { source: None })).unwrap();
+		draft.set_source("replay", Some(Source::Replay)).unwrap();
 		draft
 			.insert_item(&layer, 0, moq_scene::Item::new("late", full))
 			.unwrap();
@@ -2044,10 +2045,14 @@ fn first_picture_fits_only_layers_still_waiting() {
 			crop: moq_scene::Crop::default(),
 		});
 		draft.insert_item(&layer, 2, role).unwrap();
+		draft
+			.insert_item(&layer, 3, moq_scene::Item::new("replay", full))
+			.unwrap();
 		state.commit(draft, None).unwrap();
 		state.size_on_first_frame(&layer, 0);
 		state.size_on_first_frame(&layer, 1);
 		state.size_on_first_frame(&layer, 2);
+		state.size_on_first_frame(&layer, 3);
 		state.undo().unwrap();
 		state.redo().unwrap();
 
@@ -2101,6 +2106,8 @@ fn first_picture_fits_only_layers_still_waiting() {
 		let items = state.collection().items(&layer).unwrap();
 		assert_eq!([items[0].rect, items[1].rect], [fitted, manual]);
 		assert_eq!(items[2].rect, fitted);
+		assert_eq!(items[3].rect, full, "idle Replay has no picture to fit");
+		assert_eq!(state.compositor.picture_size("replay"), None);
 		assert_eq!(
 			items[2].portrait.unwrap().rect,
 			moq_scene::Rect {
@@ -2135,9 +2142,9 @@ fn first_picture_fits_only_layers_still_waiting() {
 				}),
 			)
 			.unwrap();
-		draft.insert_item(&layer, 3, moq_scene::Item::new(name, full)).unwrap();
+		draft.insert_item(&layer, 4, moq_scene::Item::new(name, full)).unwrap();
 		state.commit(draft, None).unwrap();
-		state.size_on_first_frame(&layer, 3);
+		state.size_on_first_frame(&layer, 4);
 
 		let loaded = autosave::Loaded {
 			collection: moq_scene::Collection::from_toml(&state.collection().to_toml().unwrap()).unwrap(),
@@ -2152,7 +2159,7 @@ fn first_picture_fits_only_layers_still_waiting() {
 		.expect("the reopened picture settles");
 	let state = engine.state.lock().unwrap();
 	assert_eq!(state.compositor.picture_size("reopened"), Some((200, 400)));
-	assert_eq!(state.collection().items(&layer).unwrap()[3].rect, full);
+	assert_eq!(state.collection().items(&layer).unwrap()[4].rect, full);
 	drop(state);
 	drop(harness);
 	quit(engine, &started, &runtime);
