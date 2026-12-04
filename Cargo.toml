@@ -35,7 +35,8 @@ moq-scene = { path = "rs/moq-scene" }
 moq-studio-camera = { path = "rs/moq-studio-camera" }
 moq-stats = { path = "moq/rs/moq-stats" }
 moq-tokio = { path = "moq/rs/moq-tokio", default-features = false }
-moq-v4l = { path = "moq/rs/moq-v4l" }
+# Fork of `v4l` with checked-in videodev2.h bindings, at moq's version.
+kodecs-v4l = "0.1.0"
 # Default features off, as in moq: each consumer opts into native codecs and
 # rendering explicitly.
 moq-video = { path = "moq/rs/moq-video", default-features = false }

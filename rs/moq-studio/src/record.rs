@@ -25,7 +25,7 @@ use anyhow::Context;
 use kio::clock::Instant;
 use moq_mux::catalog::{CatalogFormat, Stream};
 use moq_mux::container::mp4;
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 
 use crate::recording_name::{self, Id, UNFINISHED};
@@ -529,7 +529,7 @@ impl Run {
 			}
 			tokio::select! {
 				snapshot = async { catalog.as_mut().expect("guarded").next().await }, if catalog.is_some() => {
-					let Ok(Some(snapshot)) = snapshot else {
+					let Ok(Some(moq_json::Timed { value: snapshot, .. })) = snapshot else {
 						catalog = None;
 						continue;
 					};
@@ -943,7 +943,10 @@ async fn record<S: Stream>(
 	entry: &File,
 	mut stop: watch::Receiver<bool>,
 ) -> Outcome {
-	let mut export = export.with_delay(moq_net::track::Delay::default().with_max(MAX_DELAY));
+	let mut export = export.with_delay(moq_mux::container::Delay {
+		max: Some(MAX_DELAY),
+		..Default::default()
+	});
 	let mut stopping = false;
 	let read = loop {
 		let next = if !stopping && *stop.borrow() {
@@ -983,29 +986,28 @@ async fn record<S: Stream>(
 
 /// Make `file` a regular MP4 of what `export` wrote into it, or remove it
 /// when that was nothing.
-async fn finish<S: Stream>(
-	export: mp4::Export<S>,
-	mut file: tokio::fs::File,
-	entry: &File,
-) -> anyhow::Result<Finished> {
-	let Some(finish) = export.finish().context("finishing the recording")? else {
+async fn finish<S: Stream>(export: mp4::Export<S>, file: tokio::fs::File, entry: &File) -> anyhow::Result<Finished> {
+	let Some(finish) = export.finish(&[]).context("finishing the recording")? else {
 		return remove(file, entry).await;
 	};
-	// The moov where the media ends, then the mdat header over the reserved box,
-	// which points readers past the media at the moov, so the moov must be on
-	// disk first.
-	file.set_len(finish.moov_offset).await?;
-	file.seek(std::io::SeekFrom::Start(finish.moov_offset)).await?;
-	file.write_all(&finish.moov).await?;
-	file.sync_data().await?;
-	file.seek(std::io::SeekFrom::Start(finish.mdat_offset)).await?;
-	file.write_all(&finish.mdat).await?;
-	file.sync_all().await?;
+	let written = apply(finish, file).await?;
 	entry.settle();
-	entry
-		.written
-		.store(finish.moov_offset + finish.moov.len() as u64, Ordering::Relaxed);
+	entry.written.store(written, Ordering::Relaxed);
 	Ok(Finished::Saved)
+}
+
+/// Make `file`, which an export wrote, the regular MP4 `finish` says, returning
+/// its length.
+pub(crate) async fn apply(finish: mp4::Finish, mut file: tokio::fs::File) -> std::io::Result<u64> {
+	// A buffered media write that failed reports here, which `into_std` drops.
+	tokio::io::AsyncWriteExt::flush(&mut file).await?;
+	let mut file = file.into_std().await;
+	tokio::task::spawn_blocking(move || {
+		finish.write(&mut file)?;
+		Ok(file.metadata()?.len())
+	})
+	.await
+	.map_err(std::io::Error::other)?
 }
 
 /// Wait until the recording is asked to stop, or its recorder is gone.
@@ -1042,7 +1044,7 @@ struct Listing<E: moq_mux::catalog::hang::CatalogExt> {
 impl<E: moq_mux::catalog::hang::CatalogExt> Stream for Listing<E> {
 	type Ext = ();
 
-	fn poll_next(&mut self, waiter: &kio::Waiter) -> Poll<moq_mux::Result<Option<hang::Catalog>>> {
+	fn poll_next(&mut self, waiter: &kio::Waiter) -> Poll<moq_mux::Result<Option<moq_json::Timed<hang::Catalog>>>> {
 		if self.replaced.load(Ordering::Relaxed) {
 			return Poll::Ready(Ok(None));
 		}
@@ -1072,7 +1074,7 @@ impl<E: moq_mux::catalog::hang::CatalogExt> Stream for Listing<E> {
 					return Poll::Pending;
 				}
 			};
-			let Some(snapshot) = snapshot else {
+			let Some(moq_json::Timed { value: snapshot, at }) = snapshot else {
 				return Poll::Ready(Ok(None));
 			};
 			let Some(listing) = (self.pick)(snapshot) else {
@@ -1090,7 +1092,7 @@ impl<E: moq_mux::catalog::hang::CatalogExt> Stream for Listing<E> {
 						return Poll::Ready(Ok(None));
 					}
 					self.last = Some(listing.clone());
-					return Poll::Ready(Ok(Some(listing)));
+					return Poll::Ready(Ok(Some(moq_json::Timed::new(listing, at))));
 				};
 				let listed = |track: &String| {
 					listing.video.renditions.contains_key(track) || listing.audio.renditions.contains_key(track)
@@ -1120,11 +1122,11 @@ impl<E: moq_mux::catalog::hang::CatalogExt> Stream for Listing<E> {
 						tail.audio.renditions.clear();
 					}
 					self.replaced.store(true, Ordering::Relaxed);
-					return Poll::Ready(Ok(Some(tail)));
+					return Poll::Ready(Ok(Some(moq_json::Timed::new(tail, at))));
 				}
 			}
 			self.last = Some(listing.clone());
-			return Poll::Ready(Ok(Some(listing)));
+			return Poll::Ready(Ok(Some(moq_json::Timed::new(listing, at))));
 		}
 	}
 }
@@ -1211,7 +1213,7 @@ mod tests {
 				.collect();
 			let timestamp = moq_net::Timestamp::try_from(at).unwrap();
 			self.audio
-				.write(&moq_audio::Frame::new(Bytes::from(data), timestamp))
+				.write(&moq_audio::Frame::new(timestamp, Bytes::from(data)))
 				.unwrap();
 		}
 	}
@@ -1309,8 +1311,12 @@ mod tests {
 			let (_, tone, _, listing) = self.sources.iter_mut().find(|(source, ..)| source == name).unwrap();
 			let old = listing.snapshot().audio.renditions;
 			std::mem::replace(tone, Tone::new(&mut broadcast, listing.clone())).finish();
+			let at = listing.next_timestamp();
 			listing
-				.mutate(|catalog| catalog.audio.renditions.retain(|track, _| !old.contains_key(track)))
+				.mutate(
+					|catalog| catalog.audio.renditions.retain(|track, _| !old.contains_key(track)),
+					at,
+				)
 				.unwrap();
 			self.relist();
 		}
@@ -1322,8 +1328,12 @@ mod tests {
 			let old = self.catalog.snapshot().audio.renditions;
 			let tone = Tone::new(&mut broadcast, self.catalog.clone());
 			self.program.replace(tone).unwrap().finish();
+			let at = self.catalog.next_timestamp();
 			self.catalog
-				.mutate(|root| root.audio.renditions.retain(|track, _| !old.contains_key(track)))
+				.mutate(
+					|root| root.audio.renditions.retain(|track, _| !old.contains_key(track)),
+					at,
+				)
 				.unwrap();
 		}
 
@@ -1331,8 +1341,12 @@ mod tests {
 		fn end_program(&mut self) {
 			let old = self.catalog.snapshot().audio.renditions;
 			self.program.take().unwrap().finish();
+			let at = self.catalog.next_timestamp();
 			self.catalog
-				.mutate(|root| root.audio.renditions.retain(|track, _| !old.contains_key(track)))
+				.mutate(
+					|root| root.audio.renditions.retain(|track, _| !old.contains_key(track)),
+					at,
+				)
 				.unwrap();
 		}
 
@@ -1347,8 +1361,9 @@ mod tests {
 					(name.clone(), listing)
 				})
 				.collect();
+			let at = self.listed.next_timestamp();
 			self.listed
-				.mutate(|root| root.ext.studio.sources = listings.into_iter().collect())
+				.mutate(|root| root.ext.studio.sources = listings.into_iter().collect(), at)
 				.unwrap();
 		}
 
@@ -1373,7 +1388,7 @@ mod tests {
 	struct Guest {
 		_publication: moq_net::origin::Route,
 		_catalog: moq_mux::catalog::Producer,
-		audio: moq_mux::container::Producer<moq_mux::catalog::hang::Container>,
+		audio: moq_mux::container::Producer<moq_mux::catalog::hang::Wire>,
 		/// Each packet sent, in order.
 		sent: Vec<Bytes>,
 		/// How much audio was sent, on the guest's own timeline.
@@ -1399,12 +1414,16 @@ mod tests {
 			let mut config = hang::catalog::AudioConfig::new(hang::catalog::AudioCodec::Opus, RATE, 2);
 			config.container = hang::catalog::Container::Legacy;
 			config.description = Some(moq_mux::codec::opus::Config::new(RATE, 2).encode().unwrap());
+			let at = catalog.next_timestamp();
 			catalog
-				.mutate(|catalog| {
-					catalog.audio.renditions.insert(track.name().to_string(), config);
-				})
+				.mutate(
+					|catalog| {
+						catalog.audio.renditions.insert(track.name().to_string(), config);
+					},
+					at,
+				)
 				.unwrap();
-			let container = moq_mux::catalog::hang::Container::Legacy(moq_mux::container::Kind::Audio);
+			let container = moq_mux::catalog::hang::Wire::legacy(moq_mux::container::Kind::Audio);
 			publication.announce().unwrap();
 			Self {
 				_publication: publication,
@@ -1425,6 +1444,7 @@ mod tests {
 				self.audio
 					.write(moq_mux::container::Frame {
 						timestamp: moq_net::Timestamp::try_from(self.played).unwrap(),
+						decode: None,
 						payload: payload.clone(),
 						keyframe: count.is_multiple_of(5),
 						duration: None,
@@ -1678,16 +1698,20 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let mut studio = Studio::new();
 		studio.add("mic/1");
+		let at = studio.listed.next_timestamp();
 		studio
 			.listed
-			.mutate(|root| {
-				let mut still = hang::Catalog::default();
-				still.binary.tracks.insert(
-					"logo.png".into(),
-					hang::catalog::BinaryConfig::new(hang::catalog::Mode::Snapshot),
-				);
-				root.ext.studio.sources.insert("logo".into(), still);
-			})
+			.mutate(
+				|root| {
+					let mut still = hang::Catalog::default();
+					still.binary.tracks.insert(
+						"logo.png".into(),
+						hang::catalog::BinaryConfig::new(hang::catalog::Mode::Snapshot),
+					);
+					root.ext.studio.sources.insert("logo".into(), still);
+				},
+				at,
+			)
 			.unwrap();
 		let recorder = studio.recorder(dir.path());
 

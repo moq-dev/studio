@@ -142,8 +142,8 @@ impl Lane {
 			.await
 			.with_context(|| format!("cannot encode {}", describe(canvas)))?;
 		let bitrate = rendition.bitrate.context("the encoder reports no bitrate")?;
-		let encoder = match &config.kind {
-			moq_video::encode::Kind::Named(name) => name.clone(),
+		let encoder = match &config.backend {
+			moq_video::encode::Backend::Named(name) => name.clone(),
 			other => format!("{other:?}"),
 		};
 		// The program's own path: a canvas-sized texture copied through the
