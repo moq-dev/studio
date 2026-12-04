@@ -880,6 +880,28 @@ fn a_scene_removes_from_its_pad() {
 	harness.get_all_by_label("Remove").last().unwrap().click();
 	harness.run_steps(2);
 	assert_eq!(scenes(), (names(&["Wide", "Scene 3"]), Some("Scene 3".into())));
+
+	// A scene named as the empty inspector's heading still has the only
+	// widget of that name: its pad.
+	assert!(
+		{
+			let App::Studio(studio) = &harness.state().app else {
+				unreachable!()
+			};
+			!studio.selected()
+		},
+		"no layer is selected, so the inspector shows its heading"
+	);
+	{
+		let mut state = engine.state.lock().unwrap();
+		let mut draft = state.collection().draft("Rename `Wide`");
+		draft.rename_scene(0, "Scene settings").unwrap();
+		state.commit(draft, None).unwrap();
+	}
+	harness.run_steps(2);
+	harness.get_by_label("Scene settings").click_secondary();
+	harness.run_steps(2);
+	assert!(harness.query_by_label("Rename").is_some(), "the pad took the click");
 	quit(&engine, &runtime);
 }
 

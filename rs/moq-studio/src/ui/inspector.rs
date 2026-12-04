@@ -51,8 +51,9 @@ impl Panels {
 	}
 
 	/// The inspector's tabs, the layer's name and Animate, with a close
-	/// that clears the selection, or Scene settings with no layer selected,
-	/// a name no scene pad's can clash with as the scene's own would.
+	/// that clears the selection, or a Scene settings heading with no layer
+	/// selected, which has no accessible name so a scene pad named alike
+	/// still wins lookups by name.
 	pub(super) fn inspector_body(&mut self, ui: &mut Ui) {
 		let layer = {
 			let engine = self.engine.clone();
@@ -63,7 +64,7 @@ impl Panels {
 			layer.map(|item| item.source.clone())
 		};
 		let Some(name) = layer else {
-			super::shell::tabs(ui, &mut (), &[()], |()| "Scene settings");
+			super::shell::tab_heading(ui, "Scene settings");
 			ui.add_space(4.0);
 			egui::ScrollArea::vertical()
 				.id_salt("inspector")
