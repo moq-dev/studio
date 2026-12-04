@@ -8,6 +8,7 @@ use kio::clock::Wall;
 pub const MAX_NAME: usize = 255;
 pub const UNFINISHED: &str = ".unfinished";
 const MP4: &str = ".mp4";
+const MARKERS: &str = ".markers.toml";
 const REPAIRED: &str = ".repaired";
 const STAMP: &str = "2026-11-03T12-00-00Z";
 const RUN_BYTES: usize = 32;
@@ -63,6 +64,12 @@ impl<'a> Show<'a> {
 	/// The stem shared by the program and sources of one recording.
 	pub fn program(&self, stamp: &str, token: u128) -> String {
 		format!("{} {stamp} [{token:032x}]", self.prefix)
+	}
+
+	/// The file of one studio session's markers, beside the recordings. The
+	/// show prefix is cut to fit [`MAX_NAME`] with the stamp and session.
+	pub fn markers(&self, stamp: &str, session: u64) -> String {
+		format!("{} {stamp}-{session:016x}{MARKERS}", self.prefix)
 	}
 
 	/// The final name of this show's numbered replay clip.

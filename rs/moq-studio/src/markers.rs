@@ -1,8 +1,8 @@
 //! The moments the operator marks as the show runs, by a key or the flag
 //! beside the panic key: REVIEW shows them on its strip and in a list, and
 //! cuts a clip around one. A session's markers are kept beside the
-//! recordings, in `<show> <stamp>.markers.toml`, named after when the studio
-//! opened the show, not in the scene file.
+//! recordings, in `<show> <stamp>-<session>.markers.toml`, named after when the
+//! studio opened the show and which session did, not in the scene file.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -10,6 +10,8 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use anyhow::Context;
 use kio::clock::{Instant, Wall};
+
+use crate::recording_name;
 
 /// The most markers a session holds, which bounds what a key held down, or a
 /// remote firing actions, can make the studio keep.
@@ -76,13 +78,16 @@ struct SavedMarker {
 impl Markers {
 	/// No markers yet, for the show `show` opened now.
 	pub fn new(show: &str) -> Self {
-		// UTC, as a recording's name is stamped, since the studio does not read
-		// the time zone; no colons, which Windows refuses in a file name.
-		let stamp = humantime::format_rfc3339_seconds(kio::clock::wall().into())
-			.to_string()
-			.replace(':', "-");
+		// Two studios opened on the same show in the same second must not write
+		// or remove each other's file. A process id would not tell them apart
+		// across Flatpak launches, which each see their own, so each session
+		// draws 64 random bits: a shared name is a 2^-64 chance, not worth
+		// claiming files for.
+		let mut token = [0; 8];
+		getrandom::fill(&mut token).expect("the system has a source of randomness");
+		let stamp = recording_name::stamp(kio::clock::wall());
 		Self {
-			file: format!("{show} {stamp}.markers.toml"),
+			file: recording_name::Show::new(show).markers(&stamp, u64::from_be_bytes(token)),
 			list: Mutex::default(),
 			writer: Writer::default(),
 		}
@@ -382,6 +387,44 @@ mod tests {
 		markers.saved();
 		assert!(!path.exists(), "nothing left to keep");
 		assert_eq!(markers.failure(), None);
+	}
+
+	/// Sessions opened on the same show at the same moment each keep their own
+	/// file, so clearing one's markers never removes another's.
+	#[test]
+	fn concurrent_sessions_keep_their_own_files() {
+		let dir = tempfile::tempdir().unwrap();
+		let (first, second) = (Markers::new("show"), Markers::new("show"));
+		let (a, b) = (first.path(dir.path()), second.path(dir.path()));
+		assert_ne!(a, b, "one name for two sessions");
+
+		let now = Instant::now();
+		first.mark(dir.path(), now).unwrap();
+		second.mark(dir.path(), now).unwrap();
+		second.rename(dir.path(), 1, "Other").unwrap();
+		first.saved();
+		second.saved();
+		assert_eq!(read(&a), [(1, None)]);
+		assert_eq!(read(&b), [(1, Some("Other".into()))]);
+
+		first.remove(dir.path(), 1).unwrap();
+		first.saved();
+		assert!(!a.exists(), "the first session's last marker is gone");
+		assert_eq!(read(&b), [(1, Some("Other".into()))], "the second is untouched");
+	}
+
+	/// A show name too long for the file system is cut, and the markers are
+	/// still kept.
+	#[test]
+	fn a_long_show_name_is_cut() {
+		let dir = tempfile::tempdir().unwrap();
+		let markers = Markers::new(&"é".repeat(200));
+		let name = markers.path(dir.path()).file_name().unwrap().len();
+		assert!(name <= crate::recording_name::MAX_NAME, "{name} bytes");
+		markers.mark(dir.path(), Instant::now()).unwrap();
+		markers.saved();
+		assert_eq!(markers.failure(), None);
+		assert_eq!(read(&markers.path(dir.path())), [(1, None)]);
 	}
 
 	/// A session holds at most [`MAX`] markers, refused past it until one is
