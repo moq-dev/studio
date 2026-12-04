@@ -57,7 +57,7 @@ mod sound;
 mod start;
 
 #[cfg(test)]
-pub(crate) use add::Tab as AddTab;
+pub(crate) use add::Kind as AddKind;
 use levels::Levels;
 #[cfg(test)]
 pub(crate) use mixer::View as MixView;
@@ -572,6 +572,12 @@ impl Studio {
 		self.panels.desk = mixer::Desk::new(view, opened);
 	}
 
+	/// Put the show's source `name` in the edited scene, as a guest's card
+	/// in Add would.
+	pub(crate) fn place_source(&mut self, name: &str) {
+		self.panels.take_card(&add::Card::Existing(name.to_string()), None);
+	}
+
 	/// List `listing` as this machine's devices, in place of any listing
 	/// under way, and keep it as Add and the palette open.
 	pub(crate) fn seed_devices(&mut self, listing: Listing) {
@@ -680,11 +686,12 @@ impl Studio {
 		self.panels.selection.is_some()
 	}
 
-	/// Open Add on `tab`, as `A` and a click on its card would.
-	pub(crate) fn open_add(&mut self, tab: add::Tab) {
+	/// Open Add with `picking`'s picker under its buttons, as `A` and a
+	/// press of that button would.
+	pub(crate) fn open_add(&mut self, picking: Option<add::Kind>) {
 		self.panels.page = Page::Studio;
 		self.panels.open_add();
-		self.panels.adding.tab = tab;
+		self.panels.adding.picking = picking;
 	}
 
 	/// Turn to Studio with `side` and `inspect` shown, and the layer at
@@ -2924,6 +2931,12 @@ struct Devices {
 }
 
 impl Devices {
+	/// Whether screens and windows are picked in the system's picker here,
+	/// never for a listing a test seeded.
+	fn system(&self) -> bool {
+		!self.fixed && devices::system_picker()
+	}
+
 	fn refresh(&mut self, runtime: &tokio::runtime::Handle) -> std::io::Result<()> {
 		let (send, recv) = std::sync::mpsc::channel();
 		// The capture backends' listing futures are `!Send` on macOS, as their

@@ -1138,7 +1138,16 @@ impl Panels {
 			}
 			LayerAction::Remove => {
 				let label = format!("Remove `{name}` {}", place(layer));
-				let result = edit(state, label, None, |draft| draft.remove_item(layer, index).map(drop));
+				let room = self.engine.room();
+				// A guest's source stays for their card under Add, and a role
+				// for the slots it names.
+				let kept = |source: &Source| {
+					source.is_role()
+						|| room
+							.as_ref()
+							.is_some_and(|room| crate::guests::plays_guest(room.path(), source))
+				};
+				let result = edit(state, label, None, |draft| remove_layer(draft, layer, index, kept));
 				if result.is_ok() {
 					self.follow(layer, |selected| match selected.cmp(&index) {
 						std::cmp::Ordering::Less => Some(selected),
@@ -1151,6 +1160,30 @@ impl Panels {
 		};
 		(spot, result)
 	}
+}
+
+/// Remove the layer at `index` of `layer`, then its source, and the one that
+/// source clones, once nothing else uses them, unless `kept` keeps them.
+pub(super) fn remove_layer(
+	draft: &mut moq_scene::Draft,
+	layer: &Layer,
+	index: usize,
+	kept: impl Fn(&Source) -> bool,
+) -> Result<(), moq_scene::Error> {
+	let item = draft.remove_item(layer, index)?;
+	let collection = draft.collection();
+	let capture = collection.capture(&item.source).to_string();
+	for name in [item.source, capture] {
+		let collection = draft.collection();
+		let unused = collection
+			.sources
+			.get(&name)
+			.is_some_and(|source| !kept(source) && super::layers::unplaced(collection, &name));
+		if unused {
+			draft.remove_source(&name)?;
+		}
+	}
+	Ok(())
 }
 
 /// What a right click on the picture away from the layers asked for.
@@ -1489,9 +1522,7 @@ fn toolbar(ui: &mut Ui, picture: egui::Rect, at: egui::Rect, menu: &Menu, croppi
 						}
 						let note = match locked {
 							true => "Locked; unlock it to remove it",
-							false => {
-								"Remove it; its source stays, under Add while nothing shows it. Delete or Backspace too"
-							}
+							false => "Remove it, and its source once nothing else shows it. Delete or Backspace too",
 						};
 						let remove = IconButton::new(Icon::Remove, "Remove").small().note(Some(note));
 						let remove = ui.add_enabled(!locked, remove);
@@ -1725,4 +1756,87 @@ fn aspect(state: &State, item: &Item, cropped: bool, format: Format) -> Option<f
 	let height = height as f32 * (1.0 - crop.top - crop.bottom);
 	let aspect = width / height;
 	(aspect.is_finite() && aspect > 0.0).then_some(aspect)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	const SHOW: &str = r##"
+version = 1
+
+[canvas]
+width = 1920
+height = 1080
+framerate = 30
+
+[sources.cam]
+kind = "camera"
+
+[sources.copy]
+kind = "clone"
+source = "cam"
+
+[sources.guest]
+kind = "broadcast"
+path = "room/guest"
+
+[sources.slot]
+kind = "role"
+
+[[scenes]]
+name = "Main"
+
+[[scenes.items]]
+source = "cam"
+
+[[scenes.items]]
+source = "copy"
+
+[[scenes.items]]
+source = "guest"
+
+[[scenes.items]]
+source = "slot"
+
+[[scenes]]
+name = "Other"
+
+[[scenes.items]]
+source = "cam"
+"##;
+
+	/// Removing a layer removes its source, and the one a clone copies, once
+	/// no other layer, clone, or filter uses it, never one `kept` keeps.
+	#[test]
+	fn removing_the_last_layer_removes_its_source() {
+		let mut collection = Collection::from_toml(SHOW).unwrap();
+		let main = Layer::scene("Main");
+		let other = Layer::scene("Other");
+		let kept = |source: &Source| source.is_role() || matches!(source, Source::Broadcast { .. });
+		let remove = |collection: &mut Collection, layer: &Layer, source: &str| {
+			let index = collection
+				.items(layer)
+				.unwrap()
+				.iter()
+				.position(|item| item.source == source);
+			let mut draft = collection.draft("remove");
+			remove_layer(&mut draft, layer, index.unwrap(), kept).unwrap();
+			*collection = draft.collection().clone();
+		};
+		let has = |collection: &Collection, name: &str| collection.sources.contains_key(name);
+
+		// The clone's layer goes, and the clone; its camera stays for the
+		// layers still showing it.
+		remove(&mut collection, &main, "copy");
+		assert!(!has(&collection, "copy") && has(&collection, "cam"));
+		remove(&mut collection, &main, "cam");
+		assert!(has(&collection, "cam"), "Other still shows it");
+		remove(&mut collection, &other, "cam");
+		assert!(!has(&collection, "cam"), "gone with its last layer");
+
+		remove(&mut collection, &main, "guest");
+		remove(&mut collection, &main, "slot");
+		assert!(has(&collection, "guest") && has(&collection, "slot"), "kept");
+	}
 }
