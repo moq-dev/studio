@@ -63,7 +63,7 @@ owns that part, and deletes this one.
 
 Tried 2026-11-27 on the maintainer's GNOME desktop, real devices and a few
 adds. Its findings are quests:
-[Layers and the inspector stay put](/quest/m0/ux/layers-polish.md),
+[Layers and the inspector stay put](https://github.com/moq-dev/studio/pull/323),
 [A new layer takes its picture's own shape](/quest/m0/ux/source-size.md),
 Add is a row of buttons ([moq-dev/studio#322](https://github.com/moq-dev/studio/pull/322)),
 [Mods is a page in the title bar](/quest/m0/ux/mods-page.md), and
