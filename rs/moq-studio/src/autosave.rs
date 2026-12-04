@@ -718,12 +718,12 @@ mod tests {
 		std::fs::read_to_string(path).unwrap()
 	}
 
-	/// The files in `dir`, but the folder of lock files open shows keep.
+	/// The files in `dir`, but the lock files open shows keep.
 	fn names(dir: &Path) -> Vec<std::ffi::OsString> {
 		let mut names: Vec<_> = std::fs::read_dir(dir)
 			.unwrap()
 			.map(|e| e.unwrap().file_name())
-			.filter(|name| name != ".moq-studio.open")
+			.filter(|name| !name.to_string_lossy().ends_with(".open"))
 			.collect();
 		names.sort();
 		names

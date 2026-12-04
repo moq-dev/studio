@@ -1,4 +1,4 @@
-//! Which studios have a file open, through a lock file in a folder beside it: each
+//! Which studios have a file open, through a dot-file lock beside it: each
 //! holds a shared lock while it has the file open, and a change that would
 //! pull the file out from under them, such as a rename, takes it alone.
 //!
@@ -38,8 +38,9 @@ impl Exclusive {
 }
 
 /// Hold the file at `path` open, waiting for any studio changing it alone,
-/// which does only briefly. Refuses a file in a folder this studio cannot
-/// write, where it could not keep another from renaming the file away.
+/// which does only briefly. Refuses a file with no lock file yet in a folder
+/// this studio cannot write, where it could not keep another from renaming
+/// the file away.
 pub fn share(path: &Path) -> anyhow::Result<Shared> {
 	let at = at(path)?;
 	let lock = match create(&at) {
@@ -65,47 +66,16 @@ pub fn take(path: &Path) -> anyhow::Result<Option<Exclusive>> {
 	}
 }
 
-/// Opens `at`'s lock file, making it and its folder if missing. Any account
-/// that can write the show's folder can lock its shows, so what this makes
-/// takes that folder's group and other permissions past the umask.
+/// Opens `at`'s lock file, making it if missing, like the folder claim's.
+/// One it cannot write is opened to read, which locks just the same; with no
+/// lock file to open, the first error stands.
 fn create(at: &Path) -> std::io::Result<File> {
-	let dir = at.parent().expect("a lock file is in a folder");
-	let show = dir.parent().expect("the lock folder is in a folder");
-	match std::fs::create_dir(dir) {
-		Ok(()) => widen(&File::open(dir)?, show, 0o077)?,
-		Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+	let err = match std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(at) {
+		Ok(lock) => return Ok(lock),
+		Err(err) if read_only(&err) => err,
 		Err(err) => return Err(err),
-	}
-	let mut options = std::fs::OpenOptions::new();
-	options.write(true);
-	match options.clone().create_new(true).open(at) {
-		Ok(lock) => {
-			widen(&lock, show, 0o066)?;
-			Ok(lock)
-		}
-		Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => options.open(at),
-		Err(err) => Err(err),
-	}
-}
-
-/// Adds the `mask` bits `show` has to `made`, which only its maker may do.
-#[cfg(unix)]
-fn widen(made: &File, show: &Path, mask: u32) -> std::io::Result<()> {
-	use std::os::unix::fs::PermissionsExt;
-	let wanted = std::fs::metadata(show)?.permissions().mode() & mask;
-	let mut perms = made.metadata()?.permissions();
-	if perms.mode() & wanted != wanted {
-		perms.set_mode(perms.mode() | wanted);
-		made.set_permissions(perms)?;
-	}
-	Ok(())
-}
-
-/// Windows has no permission bits: what this makes inherits the folder's
-/// access list, so it is already as writable as the folder.
-#[cfg(not(unix))]
-fn widen(_made: &File, _show: &Path, _mask: u32) -> std::io::Result<()> {
-	Ok(())
+	};
+	File::open(at).map_err(|_| err)
 }
 
 fn read_only(err: &std::io::Error) -> bool {
@@ -115,13 +85,10 @@ fn read_only(err: &std::io::Error) -> bool {
 	)
 }
 
-/// The folder (hidden on Unix) beside a file that holds its lock file, under the
-/// file's own name, which any name the file has fits.
-const DIR: &str = ".moq-studio.open";
-
-/// Where `path`'s lock file is: under [`DIR`] beside the file every link at
-/// `path` ends in, in its folder with links resolved, so each way of naming
-/// the file finds the same lock.
+/// Where `path`'s lock file is: `.{name}.open` beside the file every link
+/// at `path` ends in, in its folder with links resolved, so each way of naming
+/// the file finds the same lock. It never ends in `.toml`, so it is never read
+/// as a show, nor names the folder claim's `.moq-studio.lock`.
 fn at(path: &Path) -> anyhow::Result<PathBuf> {
 	let file = crate::autosave::resolve(path).with_context(|| format!("reading {}", path.display()))?;
 	let name = file
@@ -134,7 +101,10 @@ fn at(path: &Path) -> anyhow::Result<PathBuf> {
 	let dir = dir
 		.canonicalize()
 		.with_context(|| format!("reading {}", dir.display()))?;
-	Ok(dir.join(DIR).join(name))
+	let mut lock = std::ffi::OsString::from(".");
+	lock.push(name);
+	lock.push(".open");
+	Ok(dir.join(lock))
 }
 
 #[cfg(test)]
@@ -163,12 +133,11 @@ mod tests {
 		drop(taken);
 	}
 
-	/// A file with the longest name a folder holds has a lock, apart from
-	/// the folder's claim.
+	/// A file with a long name has a lock, apart from the folder's claim.
 	#[test]
 	fn locks_any_name() {
 		let dir = tempfile::tempdir().unwrap();
-		let long = format!("{}.toml", "a".repeat(250));
+		let long = format!("{}.toml", "a".repeat(235));
 		std::fs::write(dir.path().join(&long), "").unwrap();
 		let _long = share(&dir.path().join(long)).unwrap();
 		let _shared = share(&dir.path().join("moq-studio")).unwrap();
@@ -176,56 +145,50 @@ mod tests {
 		claim.try_lock().expect("the folder claim is free");
 	}
 
-	/// In a folder its group may write, the lock folder and lock file are
-	/// group-writable too, whatever the umask, so another account in the group
-	/// can open the show.
+	/// A lock file this account cannot write, as another account's under a
+	/// strict umask, is shared through a read-only handle, which still blocks
+	/// a rename.
 	#[cfg(unix)]
 	#[test]
-	fn shares_a_group_writable_folder() {
+	fn shares_a_read_only_lock_file() {
 		use std::os::unix::fs::PermissionsExt;
 		let dir = tempfile::tempdir().unwrap();
-		std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o775)).unwrap();
-		let _shared = share(&dir.path().join("show.toml")).unwrap();
-		let mode = |path: PathBuf| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-		assert_eq!(mode(dir.path().join(DIR)) & 0o070, 0o070);
-		assert_eq!(mode(dir.path().join(DIR).join("show.toml")) & 0o060, 0o060);
-		// Nothing the folder withholds from others is given to them.
-		assert_eq!(mode(dir.path().join(DIR)) & 0o002, 0);
-		// As a umask of 022 or stricter leaves a file it makes.
-		let made = dir.path().join("made");
-		std::fs::write(&made, "").unwrap();
-		std::fs::set_permissions(&made, std::fs::Permissions::from_mode(0o644)).unwrap();
-		widen(&File::open(&made).unwrap(), dir.path(), 0o066).unwrap();
-		assert_eq!(mode(made), 0o664);
+		let path = dir.path().join("show.toml");
+		drop(share(&path).unwrap());
+		let lock = at(&path).unwrap();
+		std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o444)).unwrap();
+		let shared = share(&path).unwrap();
+		assert!(take(&path).unwrap().is_none());
+		drop(shared);
+		assert!(take(&path).unwrap().is_some());
 	}
 
-	/// In a folder no studio may write, a file is refused, even one whose
-	/// lock file another studio made.
+	/// In a folder no studio may write, a file with no lock file is refused,
+	/// but one whose read-only lock file another studio made still opens and
+	/// still blocks a rename.
 	#[cfg(unix)]
 	#[test]
 	fn refuses_a_read_only_folder() {
 		use std::os::unix::fs::PermissionsExt;
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("show.toml");
-		let made = share(&path).unwrap();
+		drop(share(&path).unwrap());
 		let other = dir.path().join("other.toml");
+		std::fs::set_permissions(at(&path).unwrap(), std::fs::Permissions::from_mode(0o444)).unwrap();
 		std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
-		std::fs::set_permissions(dir.path().join(DIR), std::fs::Permissions::from_mode(0o555)).unwrap();
-		std::fs::set_permissions(
-			dir.path().join(DIR).join("show.toml"),
-			std::fs::Permissions::from_mode(0o444),
-		)
-		.unwrap();
 		// Root writes it anyway, which leaves nothing to test.
-		let writable = create(&dir.path().join("probe")).is_ok();
-		let shared = (!writable).then(|| (share(&path), share(&other)));
-		std::fs::set_permissions(dir.path().join(DIR), std::fs::Permissions::from_mode(0o755)).unwrap();
+		let writable = std::fs::write(dir.path().join("probe"), "").is_ok();
+		let checked = (!writable).then(|| {
+			let shared = share(&path);
+			let taken = take(&path).map(|taken| taken.is_some());
+			(shared, taken, share(&other))
+		});
 		std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-		if let Some((shared, other)) = shared {
-			let err = shared.expect_err("refuses an existing lock file it cannot write");
+		if let Some((shared, taken, other)) = checked {
+			let _shared = shared.expect("opens an existing lock file it cannot write");
+			assert!(!taken.unwrap(), "its lock still blocks a rename");
+			let err = other.expect_err("refuses with no lock file to share");
 			assert!(format!("{err:#}").contains("read-only"), "{err:#}");
-			other.expect_err("refuses with no lock file to share");
 		}
-		drop(made);
 	}
 }

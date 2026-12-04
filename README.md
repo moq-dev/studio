@@ -164,10 +164,10 @@ beside any show.
 Two studios can share a folder of shows: each locks `.moq-studio.lock` there
 while it names, makes, or renames a show, so neither takes a name the other is
 using or moves a file onto one of the other's. Both can edit the same show at
-once, but it is renamed only once no other studio has it open: each keeps a
-lock file in the `.moq-studio.open` folder beside the show while it has
-it open. So Studio refuses to open a show from a folder it cannot write, where
-it could not keep that lock.
+once, but it is renamed only once no other studio has it open: each locks a
+`.<show file>.open` file beside the show while it has it open. So Studio
+refuses to open a show from a folder it cannot write unless that lock file is
+already there.
 
 ## The window
 
