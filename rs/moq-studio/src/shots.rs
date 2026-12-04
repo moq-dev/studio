@@ -57,6 +57,8 @@ enum View {
 	Refused,
 	/// Studio with its picture locked and the layers' rail closed.
 	Locked,
+	/// Studio saying `text`, as an action's outcome.
+	Said(&'static str),
 	/// Studio with the options of the sound called this open from its gear.
 	SoundOptions(&'static str),
 	/// The MIX page in a view, with the strip of the sound named open.
@@ -252,6 +254,10 @@ const BUILD: View = View::Build {
 };
 
 /// The studio on the shots' show, at the mock-ups' size, turned to `view`.
+/// A message as long as recording into a macOS temporary folder says.
+const SAID: &str =
+	"recording into /private/var/folders/9d/l02zfgrs7c16twd3wbpdmhkc0000gn/T/tmp.HrrhFAOJJ9/recorded/recordings";
+
 fn on_show(view: View) -> Open {
 	Open::Studio {
 		view,
@@ -348,6 +354,9 @@ views! {
 	/// A window snapped beside a game stacks the picture, the scenes, and the
 	/// sound.
 	studio_compact: Still, Open::Studio { view: View::Page(Page::Studio), size: HALF, show: "show.toml", relay: false };
+	/// A long message in a window as small as a 1024x768 screen leaves it:
+	/// it keeps beside the layers' rail, clear of Add a layer.
+	studio_said: Still, Open::Studio { view: View::Said(SAID), size: egui::vec2(1024.0, 681.0), show: "show.toml", relay: false };
 	/// Studio with the host's layer selected, as the `overhaul-edit` mock-up
 	/// frame has it: its row in Layers, its handles and the toolbar of what
 	/// acts on the picture, and the inspector's essentials with More closed.
@@ -3385,6 +3394,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			std::fs::write(&pdf, b"%PDF-1.7\n").unwrap();
 			studio.pick_file(pdf);
 		}
+		View::Said(text) => studio.say(text),
 		View::Locked => {
 			studio.lock(true);
 			studio.rail(false);

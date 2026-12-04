@@ -539,6 +539,11 @@ impl Studio {
 		self.panels.locked = locked;
 	}
 
+	/// Say `text` as an action's outcome.
+	pub(crate) fn say(&mut self, text: &str) {
+		self.panels.say(Ok(text.to_string()));
+	}
+
 	/// Open the layers' rail or close it, as the title bar's Layers switch
 	/// would.
 	pub(crate) fn rail(&mut self, open: bool) {

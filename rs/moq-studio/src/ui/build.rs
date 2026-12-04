@@ -20,8 +20,9 @@ pub(super) const OFF_AIR_TOP: &str = "Always on top is drawn on program; go back
 impl Panels {
 	/// The Studio page: the layers on the left while the rail is open, the live picture, or the scene open off air under its banner, in
 	/// the middle, and the inspector on the right while it has anything to
-	/// show, or among the rail's tabs when the window is narrow.
-	pub(super) fn build(&mut self, ui: &mut Ui, fx: &mut Fx, stage: egui::Rect, snapshot: &Snapshot) {
+	/// show, or among the rail's tabs when the window is narrow. Returns the
+	/// middle, which messages keep to so they cover neither column.
+	pub(super) fn build(&mut self, ui: &mut Ui, fx: &mut Fx, stage: egui::Rect, snapshot: &Snapshot) -> egui::Rect {
 		// A drag leaves the picture as it found it, so the pointer stays over
 		// what it moves even once the drag selects a layer.
 		if self.drag.is_none() {
@@ -95,7 +96,7 @@ impl Panels {
 			}
 			self.build_keys(ui);
 			self.add_modal(ui, middle);
-			return;
+			return middle;
 		};
 		let (edited, other) = match self.format {
 			Format::Landscape => (landscape, portrait),
@@ -127,6 +128,7 @@ impl Panels {
 		self.shown_in(ui, under.with_min_x(tabs.right() + 12.0), None);
 		self.build_keys(ui);
 		self.add_modal(ui, middle);
+		middle
 	}
 
 	/// The portrait picture's canvas while Studio edits a scene drawn in both,
