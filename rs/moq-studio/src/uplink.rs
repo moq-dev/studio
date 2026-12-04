@@ -190,7 +190,10 @@ async fn fill(
 
 /// Whether a session to the relay serves now, no replacement dialing.
 fn connected(connection: &moq_tokio::Connecting) -> bool {
-	matches!(connection.monitor().state().phase, moq_tokio::connection::Phase::Connected { .. })
+	matches!(
+		connection.monitor().state().phase,
+		moq_tokio::connection::Phase::Connected { .. }
+	)
 }
 
 /// Until `connection` stops: its first dial failing, or its loop giving up.
@@ -213,7 +216,7 @@ mod tests {
 	/// controller's estimate.
 	#[tokio::test(flavor = "multi_thread")]
 	async fn measures_the_uplink_to_a_relay() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
 		tokio::spawn(fixture.relay.run());
@@ -238,7 +241,7 @@ mod tests {
 	/// A relay that cannot be reached fails the probe rather than reporting a rate.
 	#[tokio::test(flavor = "multi_thread")]
 	async fn reports_an_unreachable_relay() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let client = moq_tokio::connect::Config::default()
 			.init(Default::default())
 			.expect("client");

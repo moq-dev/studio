@@ -320,8 +320,7 @@ mod tests {
 		config.backend = moq_video::encode::Backend::Software;
 		let rendition = config.probe().await.unwrap();
 		let reserved = catalog.reserve().with_interval(config.effective_join());
-		let track = broadcast
-			.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
+		let track = broadcast.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
 		let mut producer = moq_video::encode::Publisher::new(track, reserved, rendition).unwrap();
 		let mut encoder = moq_video::encode::Encoder::new(&config).unwrap();
 		let gray = vec![0x80; 64 * 64 * 4];
@@ -337,7 +336,7 @@ mod tests {
 				encoder.cut().unwrap();
 			}
 			let surface = moq_video::Surface::rgba(&gray, moq_video::Size::new(64, 64)).unwrap();
-			encoder.encode(&moq_video::Frame::new(surface, at(index))).unwrap();
+			encoder.encode(&moq_video::Frame::new(at(index), surface)).unwrap();
 			// The software encoder writes each picture as it takes it.
 			let mut unit = encoder.receive().unwrap().expect("an access unit per picture");
 			assert!(encoder.receive().unwrap().is_none(), "one access unit per picture");
@@ -365,7 +364,7 @@ mod tests {
 		);
 		// A regular MP4 needs no repair, unlike one a crash cut short.
 		let mut file = std::fs::File::open(&path).unwrap();
-		assert!(moq_mux::container::mp4::repair(&mut file).unwrap().is_none());
+		assert!(moq_mux::container::mp4::repair(&mut file, &[]).unwrap().is_none());
 
 		// It shows from the keyframe at 1 s, before the span's start, to its
 		// end at the latest, and at most a few pictures short of it.

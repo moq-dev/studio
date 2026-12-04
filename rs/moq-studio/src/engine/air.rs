@@ -892,7 +892,7 @@ mod tests {
 	/// as unanswered because its closed monitor no longer holds it.
 	#[tokio::test(start_paused = true)]
 	async fn a_relay_that_gave_up_keeps_its_reason_past_the_timeout() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let client = moq_tokio::connect::Config::default()
 			.init(Default::default())
 			.expect("client");

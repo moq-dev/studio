@@ -246,8 +246,14 @@ impl Room {
 		let invalid = || format!("cannot pair `{name}`");
 		let claims = moq_auth::Claims::default()
 			.with_root(self.root.as_str())
-			.with_publish([press_path(name, generation).with_context(invalid)?.as_str().parse::<moq_auth::Prefix>()?])
-			.with_subscribe([desk_path(name, generation).with_context(invalid)?.as_str().parse::<moq_auth::Prefix>()?]);
+			.with_publish([press_path(name, generation)
+				.with_context(invalid)?
+				.as_str()
+				.parse::<moq_auth::Prefix>()?])
+			.with_subscribe([desk_path(name, generation)
+				.with_context(invalid)?
+				.as_str()
+				.parse::<moq_auth::Prefix>()?]);
 		self.sign_claims(claims)
 			.context("the room key cannot sign a remote's token")
 	}
@@ -565,8 +571,14 @@ impl Paired {
 			desk_path(&self.name, self.generation)?,
 			moq_net::origin::RouteOptions::hidden(),
 		)?;
-		let tokens = route.broadcast().create_track(TOKEN_TRACK, None).ok_or(moq_net::Error::Duplicate)?;
-		let desk = route.broadcast().create_track(DESK_TRACK, None).ok_or(moq_net::Error::Duplicate)?;
+		let tokens = route
+			.broadcast()
+			.create_track(TOKEN_TRACK, None)
+			.ok_or(moq_net::Error::Duplicate)?;
+		let desk = route
+			.broadcast()
+			.create_track(DESK_TRACK, None)
+			.ok_or(moq_net::Error::Duplicate)?;
 		// Each desk whole, so a page joining late reads one group.
 		let desks = moq_json::snapshot::Producer::new(desk, moq_json::snapshot::Config::default().with_deltas(false));
 		let mut published = Published {
@@ -885,16 +897,18 @@ mod tests {
 		fn press(&mut self, press: Press) {
 			let at = moq_net::Timestamp::unscaled(self.next);
 			self.next += 1;
-			self.presses.update(moq_json::Timed::new(&press, at)).unwrap();
+			self.presses.update(&press, at).unwrap();
 		}
 
 		/// Write each of `frames` in one group, whatever they are.
 		fn raw(&mut self, frames: &[&[u8]]) {
 			let at = moq_net::Timestamp::unscaled(self.next);
 			self.next += 1;
-			let mut group = self.track.append_group(at).unwrap();
-			for frame in frames {
-				group.write_frame(at, frame.to_vec()).unwrap();
+			let frame = |payload: &[u8]| moq_net::frame::Frame::new(at, payload.to_vec());
+			let (first, rest) = frames.split_first().expect("a group holds a frame");
+			let mut group = self.track.append_group(frame(first)).unwrap();
+			for payload in rest {
+				group.write_frame(frame(payload)).unwrap();
 			}
 			group.finish().unwrap();
 		}

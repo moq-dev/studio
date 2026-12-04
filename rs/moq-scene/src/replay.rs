@@ -227,9 +227,11 @@ fn copy(
 			.map_err(|err| Error::Invalid(format!("replay span: {err}")))
 	};
 	// A history range, whose groups never go stale, so none of the span is
-	// skipped.
+	// skipped. It starts at the oldest group, and `copy_held` finds the one
+	// containing the start: a time start where a lost group leaves that
+	// unclear waits on the track's request handler, which this never waits for.
 	let range = moq_net::track::Range {
-		start: moq_net::track::Start::Time(key(start)?),
+		start: moq_net::track::Start::Oldest,
 		end: Some(key(target.end)?),
 		..Default::default()
 	}
@@ -251,44 +253,60 @@ fn copy(
 	// Never stale: the take keeps its groups for as long as it lives.
 	let info = source.info().clone().with_max_age(None);
 	let mut track = broadcast.create_track(name, info).ok_or(moq_net::Error::Duplicate)?;
-	let covered = match copy_held(&mut source, &mut track, start..=target.end, cut, container) {
+	let covered = match copy_held(&mut source, &mut track, key(start)?, start..=target.end, cut, container) {
 		Ok(Some(covered)) => covered,
 		Ok(None) => {
 			let _ = track.abort(moq_net::Error::Stream(moq_net::StreamError::Cancel));
 			return Ok(None);
 		}
 		Err(err) => {
-			let _ = track.clone().abort(moq_net::Error::Stream(moq_net::StreamError::Cancel));
+			let _ = track
+				.clone()
+				.abort(moq_net::Error::Stream(moq_net::StreamError::Cancel));
 			return Err(err);
 		}
 	};
 	Ok(Some((track.finish()?, covered)))
 }
 
-/// Whether `frame` is only the marker a publisher writes at a gap: one media
-/// frame with nothing in it, as `container` reads it. A frame it cannot read
-/// counts as media, since only the publisher's marker is known to be empty.
-fn marker(frame: &moq_net::frame::Frame, container: &impl moq_mux::container::Container) -> bool {
+/// When `frame` is shown, as `container` reads it, or `None` for only the
+/// marker a publisher writes at a gap: one media frame with nothing in it.
+///
+/// A hang frame rides at the newest time of its group so far, so a B-frame
+/// carries its own in its payload. A frame `container` cannot read counts as
+/// media at its transport time, since only the publisher's marker is known to
+/// be empty.
+fn shown(frame: &moq_net::frame::Frame, container: &impl moq_mux::container::Container) -> Option<moq_net::Timestamp> {
 	match container.decode(frame.clone()) {
-		Ok(frames) => !frames.is_empty() && frames.iter().all(|frame| frame.payload.is_empty()),
-		Err(_) => false,
+		Ok(frames) if !frames.is_empty() && frames.iter().all(|frame| frame.payload.is_empty()) => None,
+		Ok(frames) => Some(
+			frames
+				.iter()
+				.map(|frame| frame.timestamp)
+				.reduce(|earliest, at| if at < earliest { at } else { earliest })
+				.unwrap_or(frame.timestamp),
+		),
+		Err(_) => Some(frame.timestamp),
 	}
 }
 
-/// A group's frames as far as they were readable, and how reading it ended.
+/// A group's frames as far as they were readable, each with when it is
+/// [`shown`], and how reading it ended.
 struct Held {
-	frames: Vec<moq_net::frame::Frame>,
+	frames: Vec<(moq_net::frame::Frame, Option<moq_net::Timestamp>)>,
 	read: Result<(), moq_net::Error>,
 	/// Where the source ended the group, for one held whole.
 	end: Option<u64>,
 }
 
-/// Copy every group and frame `source` has ready, up to `end` as `cut` says,
-/// into `track`, returning how much of `span` its media covers, or
-/// `None` without media anywhere.
+/// Copy every group and frame `source` has ready, from the group containing
+/// `from`, the span's start as a group key, up to `end` as `cut` says, into
+/// `track`, returning how much of `span` its media covers, or `None` without
+/// media anywhere.
 fn copy_held(
 	source: &mut moq_net::track::Subscriber,
 	track: &mut moq_net::track::Producer,
+	from: u64,
 	span: std::ops::RangeInclusive<moq_net::Timestamp>,
 	cut: Cut,
 	container: &impl moq_mux::container::Container,
@@ -310,14 +328,21 @@ fn copy_held(
 		let mut frames = Vec::new();
 		let read = loop {
 			match group.poll_read_frame(&now) {
-				Poll::Ready(Ok(Some(frame))) => frames.push(frame),
+				Poll::Ready(Ok(Some(frame))) => {
+					let at = shown(&frame, container);
+					frames.push((frame, at));
+				}
 				// A group still arriving is copied as far as it arrived.
 				Poll::Ready(Ok(None)) | Poll::Pending => break Ok(()),
 				Poll::Ready(Err(err)) => break Err(err),
 			}
 		};
-		// A frame without a time cannot be past the end.
-		let inside = |frame: &moq_net::frame::Frame| frame.timestamp.scale().is_none() || frame.timestamp <= end;
+		// A frame without a time cannot be past the end, and a gap's marker is
+		// at its transport time.
+		let inside = |(frame, at): &(moq_net::frame::Frame, Option<moq_net::Timestamp>)| {
+			let at = at.unwrap_or(frame.timestamp);
+			at.scale().is_none() || at <= end
+		};
 		let kept = match cut {
 			Cut::Decodable => frames.iter().rposition(inside).map_or(0, |last| last + 1),
 			Cut::Shown => frames.iter().position(|frame| !inside(frame)).unwrap_or(frames.len()),
@@ -335,11 +360,21 @@ fn copy_held(
 		}
 	}
 
+	// The span starts in the newest group starting at or before it, unless
+	// that one ended whole by then.
+	let first = held.range(..=from).next_back().map(|(&start, held)| match held.end {
+		Some(end) if end <= from => start + 1,
+		_ => start,
+	});
+	if let Some(first) = first {
+		held = held.split_off(&first);
+	}
+
 	// A replay creates its groups out of the live order, through the track's
 	// request handle, and settles every start between them itself.
 	let requests = track.requests();
 	for held in held.values() {
-		let mut frames = held.frames.iter().cloned();
+		let mut frames = held.frames.iter().map(|(frame, _)| frame.clone());
 		let first = frames.next().expect("a held group keeps a frame");
 		let mut into = requests.create_group(first)?;
 		for frame in frames {
@@ -363,13 +398,13 @@ fn copy_held(
 	for (&start, held) in &held {
 		// Groups follow on only when the publisher said nothing lies between them.
 		last = last.filter(|(previous, _)| source.is_skipped(previous + 1..start));
-		for frame in &held.frames {
-			if marker(frame, container) {
+		for (_, at) in &held.frames {
+			let Some(at) = at else {
 				last = None;
 				continue;
-			}
+			};
 			media = true;
-			let Some(at) = Some(frame.timestamp)
+			let Some(at) = Some(*at)
 				.filter(|at| span.contains(at))
 				.and_then(|at| Duration::try_from(at).ok())
 			else {
@@ -414,31 +449,49 @@ mod tests {
 		moq_net::Timestamp::from_micros(millis * 1000).unwrap()
 	}
 
-	/// Write group `sequence` of `track` with a frame at each of `at`, in
-	/// milliseconds and decode order, the frame at `at[i]` named
-	/// `{sequence}.{i}`. The group starts at its first frame, in microseconds
-	/// as hang's tracks count, and says nothing of the groups around it.
-	fn write(track: &moq_net::track::Producer, sequence: u64, at: &[u64]) {
-		fill(
-			track
-				.create_group(moq_net::group::Info { start: at[0] * 1000 })
-				.unwrap(),
-			sequence,
-			at,
-		);
+	/// Write group `sequence` with a frame at each of `at`, in milliseconds
+	/// and decode order, the frame at `at[i]` named `{sequence}.{i}`, through
+	/// `requests`. The group starts at its first frame, in microseconds as
+	/// hang's tracks count, and says nothing of the groups around it while
+	/// `requests` lives.
+	fn write(requests: &moq_net::track::Requests, sequence: u64, at: &[u64]) {
+		let mut frames = named(sequence, at);
+		let first = frames.next().expect("a group holds a frame");
+		fill(requests.create_group(first).unwrap(), frames);
 	}
 
 	/// [`write`] as a publisher appends, saying nothing lies between this group
 	/// and the one before.
 	fn append(track: &moq_net::track::Producer, sequence: u64, at: &[u64]) {
-		fill(track.append_group(ts(at[0])).unwrap(), sequence, at);
+		let mut frames = named(sequence, at);
+		let first = frames.next().expect("a group holds a frame");
+		fill(track.append_group(first).unwrap(), frames);
 	}
 
-	fn fill(mut group: moq_net::group::Producer, sequence: u64, at: &[u64]) {
-		for (index, at) in at.iter().enumerate() {
-			group
-				.write_frame(ts(*at), format!("{sequence}.{index}").into_bytes())
-				.unwrap();
+	/// The frames [`write`] puts in group `sequence`, as hang's wire carries
+	/// them: each shown at its own time, in its payload, and riding at the
+	/// newest time of the group so far.
+	fn named(sequence: u64, at: &[u64]) -> std::vec::IntoIter<moq_net::frame::Frame> {
+		let mut newest = 0;
+		at.iter()
+			.enumerate()
+			.map(|(index, at)| {
+				newest = newest.max(*at);
+				let frame = hang::container::Frame {
+					timestamp: ts(*at),
+					payload: format!("{sequence}.{index}").into(),
+				};
+				let mut payload = Vec::new();
+				frame.encode(&mut payload).unwrap();
+				moq_net::frame::Frame::new(ts(newest), payload)
+			})
+			.collect::<Vec<_>>()
+			.into_iter()
+	}
+
+	fn fill(mut group: moq_net::group::Producer, frames: impl Iterator<Item = moq_net::frame::Frame>) {
+		for frame in frames {
+			group.write_frame(frame).unwrap();
 		}
 		group.finish().unwrap();
 	}
@@ -459,19 +512,30 @@ mod tests {
 	/// publisher appends each group, saying nothing lies between them, up to the
 	/// loss; past it, nothing says what lies before a group, as a copy that lost
 	/// one knows.
-	fn broadcast(groups: u64, lost: Option<u64>) -> (moq_net::broadcast::Producer, moq_net::track::Producer) {
+	///
+	/// Its request handle keeps what the publisher never said owed, as a copy's
+	/// does.
+	fn broadcast(
+		groups: u64,
+		lost: Option<u64>,
+	) -> (
+		moq_net::broadcast::Producer,
+		moq_net::track::Producer,
+		moq_net::track::Requests,
+	) {
 		let broadcast = moq_net::broadcast::Info::new().produce();
 		let track = broadcast
 			.create_track("video", hang::container::track_info(hang::catalog::PRIORITY.video))
 			.unwrap();
+		let requests = track.requests();
 		for sequence in 0..groups {
 			match lost {
 				Some(lost) if sequence == lost => {}
-				Some(lost) if sequence > lost => write(&track, sequence, &second(sequence)),
+				Some(lost) if sequence > lost => write(&requests, sequence, &second(sequence)),
 				_ => append(&track, sequence, &second(sequence)),
 			}
 		}
-		(broadcast, track)
+		(broadcast, track, requests)
 	}
 
 	/// Whether the take's track declares every group start in `starts`, in
@@ -502,15 +566,16 @@ mod tests {
 			.consume()
 			.track("video")
 			.unwrap()
-			.subscribe(
-				moq_net::track::Subscription::default().with_delay(moq_net::track::Delay::default().with_max(None)),
-			)
+			.subscribe(moq_net::track::Subscription::default().with_ranges([
+				moq_net::track::Range::from(moq_net::track::Start::Oldest).with_order(moq_net::track::Order::Ascending),
+			]))
 			.await
 			.unwrap();
 		let mut groups = Vec::new();
 		while let Some(mut group) = track.recv_group().await.unwrap() {
 			let mut frames = Vec::new();
 			while let Some(frame) = group.read_frame().await.unwrap() {
+				let frame = hang::container::Frame::decode(frame.payload).unwrap();
 				frames.push(String::from_utf8(frame.payload.to_vec()).unwrap());
 			}
 			groups.push((second_of(group.start), frames));
@@ -526,7 +591,7 @@ mod tests {
 	/// its end, and ends there.
 	#[tokio::test(start_paused = true)]
 	async fn a_take_holds_its_span() {
-		let (broadcast, _track) = broadcast(10, None);
+		let (broadcast, _track, _requests) = broadcast(10, None);
 		let mut target = target(&broadcast, ts(7_500));
 		// Disabled since, such as for lack of bandwidth, which leaves what it
 		// held playable.
@@ -549,7 +614,7 @@ mod tests {
 	/// wait for, and a gap rather than a span the media runs on across.
 	#[tokio::test(start_paused = true)]
 	async fn a_take_keeps_a_gap() {
-		let (broadcast, _track) = broadcast(10, Some(5));
+		let (broadcast, _track, _requests) = broadcast(10, Some(5));
 		let take = Take::new(&target(&broadcast, ts(7_500)), Duration::from_secs(3)).unwrap();
 		assert_eq!(
 			read(&take).await,
@@ -562,13 +627,12 @@ mod tests {
 	/// span's end only closes.
 	#[tokio::test(start_paused = true)]
 	async fn a_take_keeps_where_its_whole_groups_end() {
-		let (broadcast, track) = broadcast(0, None);
+		let (broadcast, track, _requests) = broadcast(0, None);
 		for sequence in 0..3 {
-			let mut group = track.append_group(ts(sequence * 1_000)).unwrap();
-			for (index, at) in second(sequence).iter().enumerate() {
-				group
-					.write_frame(ts(*at), format!("{sequence}.{index}").into_bytes())
-					.unwrap();
+			let mut frames = named(sequence, &second(sequence));
+			let mut group = track.append_group(frames.next().unwrap()).unwrap();
+			for frame in frames {
+				group.write_frame(frame).unwrap();
 			}
 			drop(group.finish_at((sequence + 1) * 1_000_000).unwrap());
 		}
@@ -577,9 +641,9 @@ mod tests {
 			.consume()
 			.track("video")
 			.unwrap()
-			.subscribe(
-				moq_net::track::Subscription::default().with_delay(moq_net::track::Delay::default().with_max(None)),
-			)
+			.subscribe(moq_net::track::Subscription::default().with_ranges([
+				moq_net::track::Range::from(moq_net::track::Start::Oldest).with_order(moq_net::track::Order::Ascending),
+			]))
 			.await
 			.unwrap();
 		let mut ends = Vec::new();
@@ -595,8 +659,8 @@ mod tests {
 	/// first, but not before a take that starts later.
 	#[tokio::test(start_paused = true)]
 	async fn a_take_keeps_the_skips_it_was_given() {
-		let (broadcast, track) = broadcast(0, None);
-		track.skip_groups(0..1_000_000);
+		let (broadcast, track, requests) = broadcast(0, None);
+		requests.skip_groups(0..1_000_000);
 		for sequence in 1..10 {
 			append(&track, sequence, &second(sequence));
 		}
@@ -615,9 +679,9 @@ mod tests {
 	/// the first of them included.
 	#[tokio::test(start_paused = true)]
 	async fn a_take_orders_its_groups() {
-		let (broadcast, track) = broadcast(5, None);
-		write(&track, 6, &second(6));
-		write(&track, 5, &second(5));
+		let (broadcast, _track, requests) = broadcast(5, None);
+		write(&requests, 6, &second(6));
+		write(&requests, 5, &second(5));
 		let take = Take::new(&target(&broadcast, ts(6_500)), Duration::from_secs(3)).unwrap();
 		assert_eq!(
 			read(&take).await,
@@ -635,8 +699,8 @@ mod tests {
 	/// with the pictures that refer to it.
 	#[tokio::test(start_paused = true)]
 	async fn a_take_keeps_the_references_of_its_last_pictures() {
-		let (broadcast, track) = broadcast(4, None);
-		write(&track, 4, &[4_000, 4_400, 4_133, 4_266]);
+		let (broadcast, _track, requests) = broadcast(4, None);
+		write(&requests, 4, &[4_000, 4_400, 4_133, 4_266]);
 		let target = target(&broadcast, ts(4_200));
 		let take = Take::new(&target, Duration::from_secs(1)).unwrap();
 		assert_eq!(read(&take).await, [(3, frames(3, 3)), (4, frames(4, 3))]);
@@ -649,8 +713,12 @@ mod tests {
 	/// only the keyframe, since every picture after it refers to P8.
 	#[tokio::test(start_paused = true)]
 	async fn a_clip_can_end_back_at_its_keyframe() {
-		let (broadcast, track) = broadcast(0, None);
-		write(&track, 0, &[0, 8_000, 1_000, 2_000, 3_000, 4_000, 5_000, 6_000, 7_000]);
+		let (broadcast, _track, requests) = broadcast(0, None);
+		write(
+			&requests,
+			0,
+			&[0, 8_000, 1_000, 2_000, 3_000, 4_000, 5_000, 6_000, 7_000],
+		);
 		let target = target(&broadcast, ts(7_500));
 		let clip = Take::clip(&target, Duration::from_secs(5)).unwrap();
 		assert_eq!(read(&clip).await, [(0, frames(0, 1))]);
@@ -663,11 +731,11 @@ mod tests {
 	/// screen that stopped changing.
 	#[tokio::test(start_paused = true)]
 	async fn a_take_at_the_live_edge_holds_what_was_written() {
-		let (broadcast, track) = broadcast(7, None);
-		let mut live = track.append_group(ts(7_000)).unwrap();
-		live.write_frame(ts(7_000), b"7.0".to_vec()).unwrap();
+		let (broadcast, track, _requests) = broadcast(7, None);
+		let mut live = named(7, &[7_000, 7_333]);
+		let mut group = track.append_group(live.next().unwrap()).unwrap();
 		let take = Take::new(&target(&broadcast, ts(7_500)), Duration::from_secs(3)).unwrap();
-		live.write_frame(ts(7_333), b"7.1".to_vec()).unwrap();
+		group.write_frame(live.next().unwrap()).unwrap();
 		assert_eq!(
 			read(&take).await,
 			[
@@ -684,7 +752,7 @@ mod tests {
 	/// Outside any runtime, too, as the UI thread takes one.
 	#[test]
 	fn a_take_leaves_out_what_is_not_described() {
-		let (broadcast, _track) = broadcast(10, None);
+		let (broadcast, _track, _requests) = broadcast(10, None);
 		// Answers no request, as a publisher that never replies.
 		let _requests = broadcast.requests();
 		let mut target = target(&broadcast, ts(7_500));
@@ -708,7 +776,7 @@ mod tests {
 	fn a_take_of_a_gap_holds_no_pictures() {
 		use moq_mux::container::Container;
 
-		let (broadcast, track) = broadcast(3, None);
+		let (broadcast, track, _requests) = broadcast(3, None);
 		let take = Take::new(&target(&broadcast, ts(2_900)), Duration::from_secs(2)).unwrap();
 		// The span starts at 0.900, past group 0's pictures.
 		assert_eq!(take.covered, Duration::from_millis(1_666), "from 1.000 to 2.666");
@@ -716,15 +784,18 @@ mod tests {
 		// The marker a publisher writes as it stops encoding.
 		let config = target(&broadcast, ts(0)).video.unwrap().1;
 		let container = moq_mux::catalog::hang::Wire::try_from(&config).unwrap();
-		let mut group = track.append_group(ts(3_500)).unwrap();
+		let mut group = None;
 		let gap = moq_mux::container::Frame {
 			timestamp: ts(3_500),
+			decode: None,
 			payload: bytes::Bytes::new(),
 			keyframe: false,
 			duration: None,
 		};
-		container.write(&mut group, &[gap]).unwrap();
-		group.finish().unwrap();
+		container
+			.write(&mut moq_mux::container::Writer::new(&track, &mut group), &[gap])
+			.unwrap();
+		group.unwrap().finish().unwrap();
 		let result = Take::new(&target(&broadcast, ts(3_900)), Duration::from_millis(300));
 		assert!(matches!(result, Err(Error::Unsupported(_))), "{:?}", result.err());
 	}
@@ -758,8 +829,9 @@ mod tests {
 		let track = broadcast
 			.create_track("video", hang::container::track_info(hang::catalog::PRIORITY.video))
 			.unwrap();
-		write(&track, 0, &second(0));
-		write(&track, 2, &second(2));
+		let requests = track.requests();
+		write(&requests, 0, &second(0));
+		write(&requests, 2, &second(2));
 		let take = Take::new(&target(&broadcast, ts(2_999)), Duration::from_secs(3)).unwrap();
 		assert_eq!(take.covered, Duration::from_millis(666 + 666));
 	}
@@ -768,14 +840,14 @@ mod tests {
 	/// was not encoding, is refused rather than played as nothing.
 	#[test]
 	fn a_take_of_nothing_is_refused() {
-		let (broadcast, _track) = broadcast(0, None);
+		let (broadcast, _track, _requests) = broadcast(0, None);
 		let result = Take::new(&target(&broadcast, ts(7_500)), Duration::from_secs(3));
 		assert!(matches!(result, Err(Error::Unsupported(_))), "{:?}", result.err());
 	}
 
 	#[test]
 	fn refuses_a_span_it_cannot_hold() {
-		let (broadcast, _track) = broadcast(1, None);
+		let (broadcast, _track, _requests) = broadcast(1, None);
 		for length in [Duration::ZERO, MAX_LENGTH + Duration::from_millis(1)] {
 			let result = Take::new(&target(&broadcast, ts(500)), length);
 			assert!(matches!(result, Err(Error::Invalid(_))), "{length:?}");

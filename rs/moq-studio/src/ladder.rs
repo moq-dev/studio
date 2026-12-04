@@ -166,14 +166,21 @@ impl Joins {
 	/// Follow the joins of `track`.
 	pub fn new(track: moq_net::track::Producer) -> Self {
 		let demand = track.demand();
-		Self { track, demand, cut: None }
+		Self {
+			track,
+			demand,
+			cut: None,
+		}
 	}
 
 	/// Whether the next picture should open a group, as a keyframe, for a
 	/// viewer that joined. True once per ask, however many pictures the
 	/// encoder holds before writing the group that answers it.
 	pub fn due(&mut self) -> bool {
-		let asked = matches!(self.demand.poll_refresh(&kio::Waiter::noop()), std::task::Poll::Ready(Ok(())));
+		let asked = matches!(
+			self.demand.poll_refresh(&kio::Waiter::noop()),
+			std::task::Poll::Ready(Ok(()))
+		);
 		if !asked {
 			return false;
 		}
@@ -277,11 +284,12 @@ mod tests {
 		let track = broadcast.create_track("video", info).unwrap();
 		let mut joins = Joins::new(track.clone());
 		let write = |sequence: u64, bytes: usize| {
-			let mut group = track.create_group(moq_net::group::Info { start: sequence }).unwrap();
-			group
-				.write_frame(moq_net::Timestamp::unscaled(sequence), vec![0u8; bytes])
-				.unwrap();
-			group
+			track
+				.append_group(moq_net::frame::Frame::new(
+					moq_net::Timestamp::unscaled(sequence),
+					vec![0u8; bytes],
+				))
+				.unwrap()
 		};
 		assert!(!joins.due(), "nobody watches");
 		let _first = consumer.track("video").unwrap().subscribe(None).await.unwrap();
@@ -292,7 +300,10 @@ mod tests {
 		assert!(!joins.due(), "the group landed");
 		// Deltas outweighing twice the keyframe make the next join ask.
 		group
-			.write_frame(moq_net::Timestamp::unscaled(0), vec![0u8; 300])
+			.write_frame(moq_net::frame::Frame::new(
+				moq_net::Timestamp::unscaled(0),
+				vec![0u8; 300],
+			))
 			.unwrap();
 		let _second = consumer.track("video").unwrap().subscribe(None).await.unwrap();
 		assert!(joins.due(), "a join past the newest group");

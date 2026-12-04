@@ -1020,11 +1020,7 @@ async fn record<S: Stream>(
 
 /// Make `file` a regular MP4 of what `export` wrote into it, or remove it
 /// when that was nothing.
-async fn finish<S: Stream>(
-	export: mp4::Export<S>,
-	file: tokio::fs::File,
-	entry: &File,
-) -> anyhow::Result<Finished> {
+async fn finish<S: Stream>(export: mp4::Export<S>, file: tokio::fs::File, entry: &File) -> anyhow::Result<Finished> {
 	let Some(finish) = export.finish(&[]).context("finishing the recording")? else {
 		return remove(file, entry).await;
 	};
@@ -1343,8 +1339,12 @@ mod tests {
 			let (_, tone, _, listing) = self.sources.iter_mut().find(|(source, ..)| source == name).unwrap();
 			let old = listing.snapshot().audio.renditions;
 			std::mem::replace(tone, Tone::new(&mut broadcast, listing.clone())).finish();
+			let at = listing.next_timestamp();
 			listing
-				.mutate(|catalog| catalog.audio.renditions.retain(|track, _| !old.contains_key(track)))
+				.mutate(
+					|catalog| catalog.audio.renditions.retain(|track, _| !old.contains_key(track)),
+					at,
+				)
 				.unwrap();
 			self.relist();
 		}
@@ -1356,8 +1356,12 @@ mod tests {
 			let old = self.catalog.snapshot().audio.renditions;
 			let tone = Tone::new(&mut broadcast, self.catalog.clone());
 			self.program.replace(tone).unwrap().finish();
+			let at = self.catalog.next_timestamp();
 			self.catalog
-				.mutate(|root| root.audio.renditions.retain(|track, _| !old.contains_key(track)))
+				.mutate(
+					|root| root.audio.renditions.retain(|track, _| !old.contains_key(track)),
+					at,
+				)
 				.unwrap();
 		}
 
@@ -1365,8 +1369,12 @@ mod tests {
 		fn end_program(&mut self) {
 			let old = self.catalog.snapshot().audio.renditions;
 			self.program.take().unwrap().finish();
+			let at = self.catalog.next_timestamp();
 			self.catalog
-				.mutate(|root| root.audio.renditions.retain(|track, _| !old.contains_key(track)))
+				.mutate(
+					|root| root.audio.renditions.retain(|track, _| !old.contains_key(track)),
+					at,
+				)
 				.unwrap();
 		}
 
@@ -1381,8 +1389,9 @@ mod tests {
 					(name.clone(), listing)
 				})
 				.collect();
+			let at = self.listed.next_timestamp();
 			self.listed
-				.mutate(|root| root.ext.studio.sources = listings.into_iter().collect())
+				.mutate(|root| root.ext.studio.sources = listings.into_iter().collect(), at)
 				.unwrap();
 		}
 
@@ -1433,12 +1442,16 @@ mod tests {
 			let mut config = hang::catalog::AudioConfig::new(hang::catalog::AudioCodec::Opus, RATE, 2);
 			config.container = hang::catalog::Container::Legacy;
 			config.description = Some(moq_mux::codec::opus::Config::new(RATE, 2).encode().unwrap());
+			let at = catalog.next_timestamp();
 			catalog
-				.mutate(|catalog| {
-					catalog.audio.renditions.insert(track.name().to_string(), config);
-				})
+				.mutate(
+					|catalog| {
+						catalog.audio.renditions.insert(track.name().to_string(), config);
+					},
+					at,
+				)
 				.unwrap();
-			let container = moq_mux::catalog::hang::Wire::Legacy(moq_mux::container::Kind::Audio);
+			let container = moq_mux::catalog::hang::Wire::legacy(moq_mux::container::Kind::Audio);
 			publication.announce().unwrap();
 			Self {
 				_publication: publication,
@@ -1459,6 +1472,7 @@ mod tests {
 				self.audio
 					.write(moq_mux::container::Frame {
 						timestamp: moq_net::Timestamp::try_from(self.played).unwrap(),
+						decode: None,
 						payload: payload.clone(),
 						keyframe: count.is_multiple_of(5),
 						duration: None,
@@ -1699,16 +1713,20 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let mut studio = Studio::new();
 		studio.add("mic/1");
+		let at = studio.listed.next_timestamp();
 		studio
 			.listed
-			.mutate(|root| {
-				let mut still = hang::Catalog::default();
-				still.binary.tracks.insert(
-					"logo.png".into(),
-					hang::catalog::BinaryConfig::new(hang::catalog::Mode::Snapshot),
-				);
-				root.ext.studio.sources.insert("logo".into(), still);
-			})
+			.mutate(
+				|root| {
+					let mut still = hang::Catalog::default();
+					still.binary.tracks.insert(
+						"logo.png".into(),
+						hang::catalog::BinaryConfig::new(hang::catalog::Mode::Snapshot),
+					);
+					root.ext.studio.sources.insert("logo".into(), still);
+				},
+				at,
+			)
 			.unwrap();
 		let recorder = studio.recorder(dir.path());
 

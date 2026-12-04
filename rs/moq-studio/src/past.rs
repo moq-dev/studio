@@ -470,8 +470,7 @@ mod tests {
 		config.backend = moq_video::encode::Backend::Software;
 		let rendition = config.probe().await.unwrap();
 		let reserved = catalog.reserve().with_interval(config.effective_join());
-		let track = broadcast
-			.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
+		let track = broadcast.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
 		let mut producer = moq_video::encode::Publisher::new(track, reserved, rendition).unwrap();
 		let mut encoder = moq_video::encode::Encoder::new(&config).unwrap();
 		let gray = vec![0x80; 64 * 64 * 4];
@@ -481,7 +480,7 @@ mod tests {
 				encoder.cut().unwrap();
 			}
 			let surface = moq_video::Surface::rgba(&gray, moq_video::Size::new(64, 64)).unwrap();
-			encoder.encode(&moq_video::Frame::new(surface, at(index))).unwrap();
+			encoder.encode(&moq_video::Frame::new(at(index), surface)).unwrap();
 			let unit = encoder.receive().unwrap().expect("an access unit per picture");
 			producer.publish(&unit).unwrap();
 		}

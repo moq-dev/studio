@@ -40,7 +40,3 @@ priority keeps its feed (`Sources::sync` reuses one that `plays_alike`), so
 move the priority in place with each consumer's `set_priority`, as the feed
 already moves its offset. Prove it with a layer test that reads the priority
 off the publisher's aggregate subscription, before and after a change.
-
-## Required
-
-- [The studio catches up to moq's main](/quest/m0/pin-moq-tip.md) - moves the pin past moq-dev/moq#9282 and absorbs the tip's other breaks

@@ -1210,7 +1210,10 @@ impl Renewals {
 			Room::renewal_path(identity, generation)?,
 			moq_net::origin::RouteOptions::hidden(),
 		)?;
-		let track = publication.broadcast().create_track(TOKEN_TRACK, None).ok_or(moq_net::Error::Duplicate)?;
+		let track = publication
+			.broadcast()
+			.create_track(TOKEN_TRACK, None)
+			.ok_or(moq_net::Error::Duplicate)?;
 		let mut renewed = Renewed {
 			generation,
 			publication,
@@ -1235,9 +1238,10 @@ impl Renewals {
 
 	fn write(&self, identity: &str, renewed: &mut Renewed) -> anyhow::Result<()> {
 		let (token, _) = self.room.sign(identity, renewed.generation)?;
-		renewed
-			.track
-			.write_frame(moq_net::frame::Frame::new(moq_net::Timestamp::unscaled(renewed.next), token))?;
+		renewed.track.write_frame(moq_net::frame::Frame::new(
+			moq_net::Timestamp::unscaled(renewed.next),
+			token,
+		))?;
 		renewed.next += 1;
 		Ok(())
 	}
@@ -1563,13 +1567,13 @@ pub(crate) mod tests {
 
 	impl Relay {
 		pub(crate) async fn start() -> Self {
-			let _ = moq_tokio::crypto::install_default();
+			moq_tokio::crypto::install_default();
 			let keys = tempfile::tempdir().unwrap();
 			let admin = moq_auth::Key::generate(moq_auth::Algorithm::ES256, Some(moq_auth::KeyId::random())).unwrap();
 			let scoped = key("show/guests", &[""], &[""]);
 			for key in [&admin, &scoped] {
 				let kid = key.kid.as_ref().unwrap().encode();
-				key.to_public()
+				key.public()
 					.unwrap()
 					.to_file(keys.path().join(format!("{kid}.jwk")))
 					.unwrap();
@@ -1588,7 +1592,7 @@ pub(crate) mod tests {
 			config.auth.url = Some(auth);
 			// Every version, as a relay serving the studio and its join page opts into
 			// the one that renews tokens in band.
-			config.listen.version = moq_net::Versions::all()
+			config.listen.version = moq_net::Versions::default()
 				.iter()
 				.copied()
 				.chain([LITE_07.parse().unwrap()])

@@ -670,7 +670,7 @@ struct Relay {
 impl Relay {
 	fn start(runtime: &tokio::runtime::Runtime) -> Self {
 		runtime.block_on(async {
-			let _ = moq_tokio::crypto::install_default();
+			moq_tokio::crypto::install_default();
 			let fixture = moq_relay::test_relay().await.expect("test relay");
 			let ready = fixture.relay.ready();
 			tokio::spawn(fixture.relay.run());

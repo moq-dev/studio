@@ -334,10 +334,14 @@ mod tests {
 		let mut catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
 		let codec: hang::catalog::VideoCodec = "avc1.64001f".parse().unwrap();
 		let config = hang::catalog::VideoConfig::new(codec);
+		let at = catalog.next_timestamp();
 		catalog
-			.mutate(|catalog| {
-				catalog.video.renditions.insert("video".into(), config);
-			})
+			.mutate(
+				|catalog| {
+					catalog.video.renditions.insert("video".into(), config);
+				},
+				at,
+			)
 			.unwrap();
 		(broadcast, catalog)
 	}
@@ -406,7 +410,7 @@ mod tests {
 		let format = moq_mux::catalog::CatalogFormat::Hang;
 		let mut listings = moq_mux::catalog::Consumer::<()>::new(broadcast, format).await.unwrap();
 		loop {
-			let catalog = listings.next().await.unwrap().expect("a catalog");
+			let catalog = listings.next().await.unwrap().expect("a catalog").value;
 			if !catalog.video.renditions.is_empty() {
 				return catalog;
 			}

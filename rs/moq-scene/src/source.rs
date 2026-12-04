@@ -3025,7 +3025,7 @@ pub(crate) mod test {
 	/// [`tokio::task::LocalSet`].
 	pub(crate) fn context(dir: &Path) -> (Context, moq_net::origin::Producer) {
 		let (origin, driver) = moq_net::origin::Producer::new(Default::default());
-		tokio::task::spawn_local(moq_net::time::run(driver));
+		tokio::task::spawn_local(moq_net::clock::run(driver));
 		let (bus, driver) = Bus::new(Default::default()).unwrap();
 		let (_, mixed) = Mixer::new(driver, kio::clock::now());
 		let context = Context {
@@ -3072,8 +3072,7 @@ pub(crate) mod test {
 		config.backend = moq_video::encode::Backend::Software;
 		let rendition = config.probe().await.unwrap();
 		let reserved = catalog.reserve().with_interval(config.effective_join());
-		let track = broadcast
-			.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
+		let track = broadcast.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
 		let mut producer = moq_video::encode::Publisher::new(track, reserved, rendition).unwrap();
 		let mut encoder = moq_video::encode::Encoder::new(&config).unwrap();
 		let gray = vec![0x80; 64 * 64 * 4];
@@ -3089,8 +3088,8 @@ pub(crate) mod test {
 			}
 			let surface = moq_video::Surface::rgba(&gray, moq_video::Size::new(64, 64)).unwrap();
 			let frame = moq_video::Frame::new(
-				surface,
 				moq_net::Timestamp::from_micros(index * 1_000_000 / 30).unwrap(),
+				surface,
 			);
 			encoder.encode(&frame).unwrap();
 			while let Some(encoded) = encoder.receive().unwrap() {
@@ -3185,14 +3184,21 @@ pub(crate) mod test {
 			let mut png = std::io::Cursor::new(Vec::new());
 			pixel.write_to(&mut png, image::ImageFormat::Png).unwrap();
 			track
-				.write_frame(moq_net::Timestamp::unscaled(0), bytes::Bytes::from(png.into_inner()))
+				.write_frame(moq_net::frame::Frame::new(
+					moq_net::Timestamp::unscaled(0),
+					bytes::Bytes::from(png.into_inner()),
+				))
 				.unwrap();
 			let mut still = hang::catalog::BinaryConfig::new(hang::catalog::Mode::Snapshot);
 			still.mime = Some("image/png".into());
+			let at = catalog.next_timestamp();
 			catalog
-				.mutate(|root| {
-					root.binary.tracks.insert("still.png".into(), still);
-				})
+				.mutate(
+					|root| {
+						root.binary.tracks.insert("still.png".into(), still);
+					},
+					at,
+				)
 				.unwrap();
 			publication.announce().unwrap();
 			Self {
@@ -3560,12 +3566,12 @@ mod tests {
 			start(&sources, drivers).await;
 
 			let mut first = first.demand();
-			while first.wanted_changed().await.unwrap().is_none() {}
+			while !first.wanted_changed().await.unwrap() {}
 
 			let second = audio("second", Some(128_000));
 			let mut second = second.demand();
-			while second.wanted_changed().await.unwrap().is_none() {}
-			while first.wanted_changed().await.unwrap().is_some() {}
+			while !second.wanted_changed().await.unwrap() {}
+			while first.wanted_changed().await.unwrap() {}
 			assert_eq!(sources.get("guest").unwrap().status(), Status::Live);
 		})
 		.await;
@@ -3589,10 +3595,14 @@ mod tests {
 			let point = |catalog: &mut moq_mux::catalog::Producer, track: &str| {
 				let mut config = hang::catalog::AudioConfig::new(hang::catalog::AudioCodec::Opus, 48_000, 2);
 				config.track = Some(track.into());
+				let at = catalog.next_timestamp();
 				catalog
-					.mutate(|catalog| {
-						catalog.audio.renditions.insert("audio".into(), config);
-					})
+					.mutate(
+						|catalog| {
+							catalog.audio.renditions.insert("audio".into(), config);
+						},
+						at,
+					)
 					.unwrap();
 			};
 			point(&mut catalog, "first");
@@ -3603,12 +3613,12 @@ mod tests {
 			start(&sources, drivers).await;
 
 			let mut first = first.demand();
-			while first.wanted_changed().await.unwrap().is_none() {}
+			while !first.wanted_changed().await.unwrap() {}
 
 			point(&mut catalog, "second");
 			let mut second = second.demand();
-			while second.wanted_changed().await.unwrap().is_none() {}
-			while first.wanted_changed().await.unwrap().is_some() {}
+			while !second.wanted_changed().await.unwrap() {}
+			while first.wanted_changed().await.unwrap() {}
 			assert_eq!(sources.get("guest").unwrap().status(), Status::Live);
 		})
 		.await;
@@ -3628,10 +3638,14 @@ mod tests {
 			let mut catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
 			let mut config = hang::catalog::AudioConfig::new(hang::catalog::AudioCodec::Opus, 48_000, 2);
 			config.broadcast = Some(moq_net::path::Relative::new("../other").unwrap());
+			let at = catalog.next_timestamp();
 			catalog
-				.mutate(|catalog| {
-					catalog.audio.renditions.insert("audio".into(), config);
-				})
+				.mutate(
+					|catalog| {
+						catalog.audio.renditions.insert("audio".into(), config);
+					},
+					at,
+				)
 				.unwrap();
 			publication.announce().unwrap();
 
@@ -3662,17 +3676,16 @@ mod tests {
 		audio: Option<moq_audio::encode::Producer>,
 	}
 
-	/// A video track on its own timestamp base.
+	/// A video track listed in `catalog`, writing its timestamps verbatim.
 	async fn rendition<E: moq_mux::catalog::hang::CatalogExt>(
 		broadcast: &moq_net::broadcast::Producer,
-		timebase: moq_mux::catalog::Timebase<E>,
+		catalog: &moq_mux::catalog::Producer<E>,
 	) -> (moq_video::encode::Publisher, moq_video::encode::Encoder) {
 		let mut config = moq_video::encode::Config::new(64, 64, moq_video::FrameRate::new(30, 1).unwrap());
 		config.backend = moq_video::encode::Backend::Software;
 		let rendition = config.probe().await.unwrap();
-		let reserved = timebase.reserve().with_interval(config.effective_join());
-		let track = broadcast
-			.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
+		let reserved = catalog.reserve().with_interval(config.effective_join());
+		let track = broadcast.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
 		let video = moq_video::encode::Publisher::new(track, reserved, rendition).unwrap();
 		(video, moq_video::encode::Encoder::new(&config).unwrap())
 	}
@@ -3687,7 +3700,7 @@ mod tests {
 		let publication = origin.route(path, moq_net::origin::RouteOptions::hidden()).unwrap();
 		let mut broadcast = publication.broadcast().clone();
 		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
-		let (video, encoder) = rendition(&broadcast, catalog.timebase()).await;
+		let (video, encoder) = rendition(&broadcast, &catalog).await;
 		let audio = audio.then(|| {
 			let input = moq_audio::encode::Input::default();
 			let mut options = moq_audio::encode::Options::default();
@@ -3709,7 +3722,7 @@ mod tests {
 	fn picture(producer: &mut moq_video::encode::Publisher, encoder: &mut moq_video::encode::Encoder, at: u64) {
 		let gray = vec![0x80; 64 * 64 * 4];
 		let surface = moq_video::Surface::rgba(&gray, moq_video::Size::new(64, 64)).unwrap();
-		let frame = moq_video::Frame::new(surface, moq_net::Timestamp::from_millis(at).unwrap());
+		let frame = moq_video::Frame::new(moq_net::Timestamp::from_millis(at).unwrap(), surface);
 		encoder.encode(&frame).unwrap();
 		while let Some(encoded) = encoder.receive().unwrap() {
 			producer.publish(&encoded).unwrap();
@@ -3772,7 +3785,7 @@ mod tests {
 				.unwrap();
 			let mut broadcast = publication.broadcast().clone();
 			let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
-			let (mut cam, mut cam_encoder) = rendition(&broadcast, catalog.timebase()).await;
+			let (mut cam, mut cam_encoder) = rendition(&broadcast, &catalog).await;
 			publication.announce().unwrap();
 
 			let mut collection = collection();
@@ -3940,7 +3953,7 @@ mod tests {
 
 			collection.audio_scenes[0].sounds.remove("cam");
 			assert!(sources.sync(&collection).is_empty(), "opened again");
-			until(|| demand.wanted().is_none().then_some(())).await;
+			until(|| (!demand.wanted()).then_some(())).await;
 
 			collection.audio_scenes[0].sounds.insert("cam".into());
 			assert!(sources.sync(&collection).is_empty(), "opened again");
@@ -4082,24 +4095,17 @@ mod tests {
 			assert_eq!(shown(feed).await, Duration::try_from(first).unwrap());
 			let landed = feed.lands(Duration::from_secs(5), kio::clock::now()).unwrap();
 
-			// Its stamps sit half a second before the first track's clock reading.
-			let timebase = live.catalog.timebase();
-			timebase
-				.place(
-					moq_net::Timestamp::ZERO,
-					kio::clock::wall() - Duration::from_millis(500),
-				)
-				.unwrap();
-			let (video, mut encoder) = rendition(&live.broadcast, timebase).await;
+			let (video, mut encoder) = rendition(&live.broadcast, &live.catalog).await;
 			// Finished before it goes, as a publisher retires a rendition: one
 			// dropped unfinished aborts its track, which fails the source if
 			// that reaches it before the catalog naming the replacement does.
-			let mut old = std::mem::replace(&mut live.video, video);
-			old.finish().unwrap();
-			drop(old);
+			let old = std::mem::replace(&mut live.video, video);
+			drop(old.finish().unwrap());
 			until_time(kio::clock::now()).await;
 			let arrived = kio::clock::now();
-			picture(&mut live.video, &mut encoder, 0);
+			// Stamped half a second before the first track's last picture, which
+			// that track's clock passed long ago.
+			picture(&mut live.video, &mut encoder, 500);
 			let moved = until(|| match feed.next_picture() {
 				Some(Picture::Frame(frame)) => panic!("{:?} shown on arrival", frame.timestamp),
 				_ => clock.due(first).filter(|at| *at != due),
@@ -4776,9 +4782,12 @@ mod media_tests {
 			let dir = tempfile::tempdir().unwrap();
 			let (mut context, _origin) = context(dir.path());
 			let sessions = crate::publish::Sessions::capped(1);
-			let publish =
-				crate::publish::Publish::new(moq_mux::Clock::new(), moq_video::encode::Backend::Auto, sessions.clone())
-					.unwrap();
+			let publish = crate::publish::Publish::new(
+				moq_mux::Clock::new(),
+				moq_video::encode::Backend::Auto,
+				sessions.clone(),
+			)
+			.unwrap();
 			publish.set_on_program(crate::publish::OnProgram {
 				shown: ["clip.mkv".to_string()].into(),
 				..Default::default()

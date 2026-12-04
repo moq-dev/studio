@@ -354,9 +354,7 @@ impl Publisher {
 				return Ok(());
 			}
 		}
-		track
-			.update(&catalog, at)
-			.map_err(moq_mux::Error::from)?;
+		track.update(&catalog, at).map_err(moq_mux::Error::from)?;
 		self.published = Some(catalog);
 		Ok(())
 	}

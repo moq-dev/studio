@@ -1265,10 +1265,10 @@ impl Feedback {
 						unread += 1;
 					}
 				}
-				moq_net::announce::Event::Absent(announce) => {
-					if readers.remove(&announce.prefix).is_none() && hang::echo::is_echo(&announce.prefix) {
-						unread = unread.saturating_sub(1);
-					}
+				moq_net::announce::Event::Absent(announce)
+					if readers.remove(&announce.prefix).is_none() && hang::echo::is_echo(&announce.prefix) =>
+				{
+					unread = unread.saturating_sub(1);
 				}
 				_ => {}
 			}
@@ -1523,6 +1523,7 @@ mod tests {
 		let report = |bytes: u64| {
 			let mut snapshot = hang::stats::Snapshot::default();
 			snapshot.transport.rate = Some(2_500_000);
+			snapshot.transport.sent_bytes = Some(bytes);
 			let mut rendition = hang::stats::Rendition::default();
 			rendition.bytes = bytes;
 			snapshot.renditions.insert("video0".into(), rendition);
@@ -2009,7 +2010,7 @@ mod tests {
 		let audio = catalog
 			.audio(
 				track,
-				moq_mux::catalog::hang::Wire::Legacy(moq_mux::container::Kind::Audio),
+				moq_mux::catalog::hang::Wire::legacy(moq_mux::container::Kind::Audio),
 				config,
 			)
 			.unwrap();
@@ -2046,9 +2047,7 @@ mod tests {
 		rendition.frames = 50;
 		rendition.arrival = Some(hang::echo::Arrival::new(timestamp, wall));
 		report.renditions.insert(id.to_string(), rendition);
-		reports
-			.update(moq_json::Timed::new(&report, moq_net::Timestamp::unscaled(0)))
-			.unwrap();
+		reports.update(&report, moq_net::Timestamp::unscaled(0)).unwrap();
 		(viewer, reports)
 	}
 
@@ -2059,7 +2058,7 @@ mod tests {
 	/// graded.
 	#[tokio::test(start_paused = true)]
 	async fn viewer_feedback_times_each_track() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let origin = moq_tokio::origin::spawn();
 		let (catalog, id, _audio) = listing(&origin, "show");
 		let (tall, tall_id, _tall_audio) = listing(&origin, "show/tall");
@@ -2084,8 +2083,12 @@ mod tests {
 				endpoint: "https://127.0.0.1:1".into(),
 				monitor: connection.monitor(),
 			}],
-			sources: moq_scene::publish::Publish::new(clock.clone(), moq_video::encode::Backend::Auto, Default::default())
-				.unwrap(),
+			sources: moq_scene::publish::Publish::new(
+				clock.clone(),
+				moq_video::encode::Backend::Auto,
+				Default::default(),
+			)
+			.unwrap(),
 		}));
 
 		let (alice, _reports) = report(&origin, "show", "alice", &id, &clock);
@@ -2142,10 +2145,7 @@ mod tests {
 			let track = route.broadcast().create_track(hang::echo::TRACK, None).unwrap();
 			let mut reports = moq_json::snapshot::Producer::<hang::echo::Snapshot>::new(track, Default::default());
 			reports
-				.update(moq_json::Timed::new(
-					&hang::echo::Snapshot::default(),
-					moq_net::Timestamp::unscaled(0),
-				))
+				.update(&hang::echo::Snapshot::default(), moq_net::Timestamp::unscaled(0))
 				.unwrap();
 			route.announce().unwrap();
 			(route, reports)
@@ -2158,7 +2158,7 @@ mod tests {
 					let read = {
 						let reports = slot.lock().unwrap();
 						let observer = reports.current.as_ref().map(|(report, _)| &report.observer);
-						let read = observer.is_some_and(|observer| observer.instance.as_ref() == Some(&instance));
+						let read = observer.is_some_and(|observer| observer.identity.as_ref() == Some(&instance));
 						assert!(
 							!read || reports.previous.is_none(),
 							"a new instance keeps no older report"
@@ -2205,7 +2205,7 @@ mod tests {
 	/// broadcast, and only those on the broadcast itself.
 	#[tokio::test(flavor = "multi_thread")]
 	async fn the_relay_counts_who_watches() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let mut config = moq_relay::Config::default();
 		config.drain_timeout = Some(Duration::ZERO.into());
 		config.listen.bind = Some("127.0.0.1:0".parse().unwrap());
@@ -2256,7 +2256,7 @@ mod tests {
 				.expect("an instance");
 			let mut video = broadcast.track("video").unwrap().subscribe(None).await.unwrap();
 			track
-				.append_group(moq_net::Timestamp::unscaled(0))
+				.append_group(moq_net::frame::Frame::new(moq_net::Timestamp::unscaled(0), Vec::new()))
 				.unwrap()
 				.finish()
 				.unwrap();

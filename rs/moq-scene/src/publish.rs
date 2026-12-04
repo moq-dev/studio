@@ -511,11 +511,14 @@ impl Independent {
 			self.copies.insert(track, (tokio::spawn(copy), stopper));
 		}
 		let at = self.catalog.next_timestamp();
-		self.catalog.mutate(|root| {
-			root.video = source.video.clone();
-			root.audio = source.audio.clone();
-			root.binary = source.binary.clone();
-		}, at)?;
+		self.catalog.mutate(
+			|root| {
+				root.video = source.video.clone();
+				root.audio = source.audio.clone();
+				root.binary = source.binary.clone();
+			},
+			at,
+		)?;
 		if !self.announced {
 			self.route.announce()?;
 			self.announced = true;
@@ -603,7 +606,9 @@ async fn copy(
 			track = async { local.track(&name)?.subscribe(None).await } => track?,
 			_ = stop.changed() => return Ok(()),
 		};
-		let out = broadcast.create_track(name.clone(), track.info().clone()).ok_or(moq_net::Error::Duplicate)?;
+		let out = broadcast
+			.create_track(name.clone(), track.info().clone())
+			.ok_or(moq_net::Error::Duplicate)?;
 		// Held for as long as the copy runs. A video's grant is what its source
 		// encodes at, so the source follows the connection as the program does.
 		let _grant = grant.map(|grant| {
@@ -626,6 +631,10 @@ async fn copy(
 			// Past the last group copied, from where a skip the source declared
 			// is carried over.
 			let mut below = 0;
+			// The starts between groups the source did not say were skipped, by
+			// start and end, which stay owed while the copy runs, as a late group
+			// may still fill them.
+			let mut holes = std::collections::BTreeMap::<u64, u64>::new();
 			'groups: loop {
 				let group = tokio::select! {
 					group = track.recv_group() => group?,
@@ -642,8 +651,22 @@ async fn copy(
 				// copy repeats the source's skips: one before its first group
 				// marks the encoder's first, and one between groups says the
 				// media runs on across them.
-				if below < group.start && track.is_skipped(below..group.start) {
-					requests.skip_groups(below..group.start);
+				if below < group.start {
+					match track.is_skipped(below..group.start) {
+						true => requests.skip_groups(below..group.start),
+						false => drop(holes.insert(below, group.start)),
+					}
+				} else if let Some((&start, &end)) = holes.range(..=group.start).next_back()
+					&& group.start < end
+				{
+					// A late group fills part of a hole.
+					holes.remove(&start);
+					if start < group.start {
+						holes.insert(start, group.start);
+					}
+					if group.start + 1 < end {
+						holes.insert(group.start + 1, end);
+					}
 				}
 				below = below.max(group.start + 1);
 				// A group is created with its first frame.
@@ -671,6 +694,16 @@ async fn copy(
 				match group.end() {
 					Some(end) => drop(copy.finish_at(end)?),
 					None => drop(copy.finish()?),
+				}
+			}
+			// The requests handle skips whatever is still owed as it drops, so
+			// the holes are settled first: a skip the source declared since
+			// carries over, and the rest are dropped, which readers pass as the
+			// gaps they are rather than media running on across them.
+			for (start, end) in holes {
+				match track.is_skipped(start..end) {
+					true => requests.skip_groups(start..end),
+					false => requests.drop_groups(start..end),
 				}
 			}
 			out.clone().finish().map(drop)
@@ -763,18 +796,21 @@ impl<'a> Listing<'a> {
 			// The claim is checked inside the mutation, so a newer source's
 			// writes, made under the same lock, are never overwritten.
 			let at = studio.next_timestamp();
-			studio.mutate(|root| {
-				if !self.claim.owned() {
-					return;
-				}
-				let name = &self.claim.name;
-				let sources = &mut root.ext.studio.sources;
-				if catalog == hang::Catalog::default() {
-					sources.remove(name);
-				} else {
-					sources.insert(name.clone(), catalog);
-				}
-			}, at)?;
+			studio.mutate(
+				|root| {
+					if !self.claim.owned() {
+						return;
+					}
+					let name = &self.claim.name;
+					let sources = &mut root.ext.studio.sources;
+					if catalog == hang::Catalog::default() {
+						sources.remove(name);
+					} else {
+						sources.insert(name.clone(), catalog);
+					}
+				},
+				at,
+			)?;
 		}
 		Ok(())
 	}
@@ -785,11 +821,14 @@ impl Drop for Listing<'_> {
 		self.claim.owners.lock().unwrap().catalogs.remove(&self.claim.id);
 		// Fails only once the local catalog closed, which took the entry with it.
 		let at = self.studio.next_timestamp();
-		let _ = self.studio.mutate(|root| {
-			if self.claim.owned() {
-				root.ext.studio.sources.remove(&self.claim.name);
-			}
-		}, at);
+		let _ = self.studio.mutate(
+			|root| {
+				if self.claim.owned() {
+					root.ext.studio.sources.remove(&self.claim.name);
+				}
+			},
+			at,
+		);
 		// Fails only once the source's catalog failed, which ended its tracks.
 		let _ = self.catalog.finish();
 	}
@@ -1402,9 +1441,12 @@ impl Still {
 		config.mime = Some(format.to_mime_type().to_string());
 		let mut catalog = listing.catalog.clone();
 		let at = catalog.next_timestamp();
-		catalog.mutate(|catalog| {
-			catalog.binary.tracks.insert(track.name().to_string(), config);
-		}, at)?;
+		catalog.mutate(
+			|catalog| {
+				catalog.binary.tracks.insert(track.name().to_string(), config);
+			},
+			at,
+		)?;
 		// The newest group never goes stale, so this one serves every viewer.
 		track.write_frame(moq_net::frame::Frame::new(listing.studio.clock().now(), bytes))?;
 		Ok(Self { track })
@@ -1558,7 +1600,7 @@ mod tests {
 			let format = moq_mux::catalog::CatalogFormat::default();
 			let mut wire = moq_mux::catalog::Consumer::<Ext>::new(&consumer, format).await.unwrap();
 			loop {
-				let read = wire.next().await.unwrap().expect("a catalog");
+				let read = wire.next().await.unwrap().expect("a catalog").value;
 				if read.ext.studio.sources == *published {
 					break;
 				}
@@ -1631,7 +1673,7 @@ mod tests {
 			let mut catalogs = moq_mux::catalog::Consumer::<()>::new(&broadcast, Default::default())
 				.await
 				.unwrap();
-			let listed = catalogs.next().await.unwrap().expect("a catalog");
+			let listed = catalogs.next().await.unwrap().expect("a catalog").value;
 			assert_eq!(listed.sync.clock, publish.catalog.clock().wall(), "the program's clock");
 			let (payload, mime) = still(&broadcast, &listed).await;
 			assert_eq!(mime, "image/png");
@@ -1680,13 +1722,16 @@ mod tests {
 					Err(_) => tokio::task::yield_now().await,
 				}
 			};
-			source.skip_groups(0..1_000);
+			// Held to the end, so the hole stays owed rather than skipped.
+			let requests = source.requests();
+			requests.skip_groups(0..1_000);
 			let mut groups = Vec::new();
 			for (start, appended) in [(1_000, true), (3_000, true), (5_000, false)] {
+				let frame = moq_net::frame::Frame::new(moq_net::Timestamp::from_micros(start).unwrap(), Vec::new());
 				// Nothing says what lies between 3 000 and 5 000.
 				let group = match appended {
-					true => source.append_group(moq_net::Timestamp::from_micros(start).unwrap()),
-					false => source.create_group(moq_net::group::Info { start }),
+					true => source.append_group(frame),
+					false => requests.create_group(frame),
 				};
 				// The first group says where it ends; the others only close.
 				let group = group.unwrap();
@@ -1698,6 +1743,7 @@ mod tests {
 					.unwrap(),
 				);
 				let mut copied = forwarded.recv_group().await.unwrap().unwrap();
+				assert!(copied.read_frame().await.unwrap().is_some());
 				assert!(copied.read_frame().await.unwrap().is_none());
 				groups.push((copied.start, copied.end()));
 			}
@@ -1782,8 +1828,11 @@ mod tests {
 			];
 			let mut tracks = Vec::new();
 			for name in &names {
-				let subscription =
-					moq_net::track::Subscription::default().with_delay(moq_net::track::Delay::default().with_max(None));
+				let subscription = moq_net::track::Subscription::default().with_ranges([moq_net::track::Start::Live {
+					min: None,
+					max: None,
+				}
+				.into()]);
 				tracks.push(consumer.track(name).unwrap().subscribe(subscription).await.unwrap());
 			}
 			let written = |id: &str| publish.stats().get(id).map_or(0, |rendition| rendition.frames);
@@ -1809,7 +1858,7 @@ mod tests {
 	fn gray(size: moq_video::Size, millis: u64) -> moq_video::Frame {
 		let i420 = moq_video::I420::new(size, vec![0x80; moq_video::I420::len(size).unwrap()]).unwrap();
 		let timestamp = moq_net::Timestamp::from_micros(millis * 1000).unwrap();
-		moq_video::Frame::new(moq_video::Surface::I420(i420), timestamp)
+		moq_video::Frame::new(timestamp, moq_video::Surface::I420(i420))
 	}
 
 	/// A captured picture encodes into its source's own listing only while the
@@ -2072,7 +2121,8 @@ mod tests {
 		config: &hang::catalog::AudioConfig,
 	) -> Vec<Option<moq_net::Timestamp>> {
 		let subscription =
-			moq_net::track::Subscription::default().with_delay(moq_net::track::Delay::default().with_max(None));
+			moq_net::track::Subscription::default()
+				.with_ranges([moq_net::track::Start::Live { min: None, max: None }.into()]);
 		let track = broadcast
 			.track(hang::catalog::Reference::track(config, name))
 			.unwrap()
@@ -2085,7 +2135,7 @@ mod tests {
 		while let Some(next) = reader.read().await.unwrap() {
 			read.push(match next {
 				moq_mux::container::Read::Frame { frame, .. } => Some(frame.timestamp),
-				moq_mux::container::Read::End { .. } | moq_mux::container::Read::Gap { .. } => None,
+				_ => None,
 			});
 		}
 		read
@@ -2359,7 +2409,8 @@ mod tests {
 		// Every group, however far behind the newest, since this reads only once
 		// the track has ended.
 		let subscription =
-			moq_net::track::Subscription::default().with_delay(moq_net::track::Delay::default().with_max(None));
+			moq_net::track::Subscription::default()
+				.with_ranges([moq_net::track::Start::Live { min: None, max: None }.into()]);
 		let subscriber = consumer.track(&name).unwrap().subscribe(subscription).await.unwrap();
 		let container = moq_mux::catalog::hang::Wire::try_from(&rendition).unwrap();
 		let mut reader = moq_mux::container::Consumer::new(subscriber, container);
@@ -2400,7 +2451,7 @@ mod tests {
 		let mut current = None;
 		while let Some(read) = reader.read().await.unwrap() {
 			match read {
-				moq_mux::container::Read::Frame { group, frame } => {
+				moq_mux::container::Read::Frame { group, frame, .. } => {
 					if current.replace(group) != Some(group) {
 						seen.push(Seen::Group);
 					}
@@ -2408,6 +2459,7 @@ mod tests {
 				}
 				moq_mux::container::Read::End { .. } => seen.push(Seen::End),
 				moq_mux::container::Read::Gap { .. } => panic!("pictures went missing"),
+				other => panic!("an unexpected read: {other:?}"),
 			}
 		}
 		use Seen::*;
@@ -2516,7 +2568,11 @@ mod tests {
 				.track(hang::catalog::Reference::track(config, name))
 				.unwrap()
 				.subscribe(
-					moq_net::track::Subscription::default().with_delay(moq_net::track::Delay::default().with_max(None)),
+					moq_net::track::Subscription::default().with_ranges([moq_net::track::Start::Live {
+						min: None,
+						max: None,
+					}
+					.into()]),
 				)
 				.await
 				.unwrap();
@@ -2574,7 +2630,11 @@ mod tests {
 				.track(hang::catalog::Reference::track(config, name))
 				.unwrap()
 				.subscribe(
-					moq_net::track::Subscription::default().with_delay(moq_net::track::Delay::default().with_max(None)),
+					moq_net::track::Subscription::default().with_ranges([moq_net::track::Start::Live {
+						min: None,
+						max: None,
+					}
+					.into()]),
 				)
 				.await
 				.unwrap();
@@ -2708,7 +2768,11 @@ mod tests {
 				.track(hang::catalog::Reference::track(config, name))
 				.unwrap()
 				.subscribe(
-					moq_net::track::Subscription::default().with_delay(moq_net::track::Delay::default().with_max(None)),
+					moq_net::track::Subscription::default().with_ranges([moq_net::track::Start::Live {
+						min: None,
+						max: None,
+					}
+					.into()]),
 				)
 				.await
 				.unwrap();

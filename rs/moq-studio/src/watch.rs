@@ -950,10 +950,12 @@ mod tests {
 		let reader = tokio::spawn(instance(broadcast.consume(), read.clone()));
 		let mut first = hang::Catalog::<composition::Ext>::default();
 		first.ext.composition = Some(composition(Duration::ZERO));
-		catalog.update(moq_json::Timed::new(&first, stamp(1))).unwrap();
+		catalog.update(&first, stamp(1)).unwrap();
 		pending(&read, 1).await;
 
-		track.abort(moq_net::Error::Stream(moq_net::StreamError::Cancel)).unwrap();
+		track
+			.abort(moq_net::Error::Stream(moq_net::StreamError::Cancel))
+			.unwrap();
 		alone(&read).await;
 		assert!(reader.await.unwrap().is_err(), "a transport failure");
 	}
@@ -1037,7 +1039,7 @@ mod tests {
 		let mut catalog = moq_json::snapshot::Producer::new(track, Default::default());
 		let (read, _) = watch::channel(Read::default());
 		let reader = tokio::spawn(instance(broadcast.consume(), read.clone()));
-		catalog.update(moq_json::Timed::new(value, at)).unwrap();
+		catalog.update(value, at).unwrap();
 		assert_eq!(pending(&read, 1).await, [(None, None)]);
 		reader.abort();
 		read.borrow().refused.clone().unwrap()
@@ -1072,7 +1074,7 @@ mod tests {
 		const TIMEOUT: Duration = Duration::from_secs(30);
 		const PERIOD: Duration = Duration::from_millis(33);
 
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
 		let relay = fixture.relay.cluster().origin.clone();
@@ -1100,8 +1102,7 @@ mod tests {
 				config.backend = moq_video::encode::Backend::Software;
 				let rendition = config.probe().await.unwrap();
 				let reserved = catalog.reserve().with_interval(config.effective_join());
-				let track = broadcast
-					.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
+				let track = broadcast.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
 				let mut video = moq_video::encode::Publisher::new(track, reserved, rendition).unwrap();
 				let mut encoder = moq_video::encode::Encoder::new(&config).unwrap();
 				let gray = vec![0x80; 64 * 64 * 4];
@@ -1109,7 +1110,7 @@ mod tests {
 				loop {
 					pace.tick().await;
 					let surface = moq_video::Surface::rgba(&gray, moq_video::Size::new(64, 64)).unwrap();
-					let frame = moq_video::Frame::new(surface, stamping.now());
+					let frame = moq_video::Frame::new(stamping.now(), surface);
 					encoder.encode(&frame).unwrap();
 					while let Some(encoded) = encoder.receive().unwrap() {
 						if video.publish(&encoded).is_err() {
@@ -1204,13 +1205,21 @@ mod tests {
 		let mut catalogs = moq_mux::catalog::Consumer::<()>::new(&program, Default::default())
 			.await
 			.unwrap();
-		let program_clock = catalogs.next().await.unwrap().expect("a catalog").sync.clock.unwrap();
+		let program_clock = catalogs
+			.next()
+			.await
+			.unwrap()
+			.expect("a catalog")
+			.value
+			.sync
+			.clock
+			.unwrap();
 		let composed = follow("studio/composition").await;
 		let track = composed.track(hang::Catalog::DEFAULT_NAME).unwrap();
 		let mut compositions = hang::catalog::Consumer::<composition::Ext>::new(track, MAX_DELAY);
 		// Where the two clocks put one moment, and so the offset with no delay.
 		let micros = |at: Duration| at.as_micros() as i64;
-		let wall = |clock: hang::catalog::Clock| micros(Duration::try_from(clock.wall).unwrap());
+		let wall = |clock: hang::catalog::Clock| micros(Duration::try_from(clock.wall()).unwrap());
 		let apart = wall(guest.wall().unwrap()) - wall(program_clock);
 		let near = micros(composition::DRIFT) + micros(PERIOD);
 		// Where the studio shows the guest now: the program's moment less the

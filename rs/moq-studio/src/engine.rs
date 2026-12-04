@@ -3661,7 +3661,7 @@ mod tests {
 	/// A relay of its own, running, with a client that trusts it, what it
 	/// routes, and the config that makes another client for it.
 	async fn test_relay() -> (Relay, moq_net::origin::Consumer, moq_tokio::connect::Config) {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
 		let routes = fixture.relay.cluster().origin.consume();
@@ -3924,7 +3924,7 @@ mod tests {
 				assert_eq!(file.written, data.len() as u64);
 				let mut cursor = std::io::Cursor::new(data.as_slice());
 				assert!(
-					moq_mux::container::mp4::repair(&mut cursor).unwrap().is_none(),
+					moq_mux::container::mp4::repair(&mut cursor, &[]).unwrap().is_none(),
 					"a regular MP4"
 				);
 				let mut cursor = std::io::Cursor::new(data.as_slice());
@@ -4056,7 +4056,7 @@ mod tests {
 		let mut own = moq_mux::catalog::Consumer::<()>::new(&source, Default::default())
 			.await
 			.expect("the source's catalog");
-		let read = own.next().await.unwrap().expect("a catalog");
+		let read = own.next().await.unwrap().expect("a catalog").value;
 		assert_eq!(read.sync.clock, engine.program.clock.wall(), "the program's clock");
 		assert!(!read.binary.tracks.is_empty(), "the color's still");
 
@@ -4926,7 +4926,7 @@ mod tests {
 		// Audio is listed from the start, and the video once its encoder opens.
 		let catalog = kio::clock::timeout(TIMEOUT, async {
 			loop {
-				let catalog = catalogs.next().await.expect("catalog").expect("a catalog");
+				let catalog = catalogs.next().await.expect("catalog").expect("a catalog").value;
 				if !catalog.video.renditions.is_empty() {
 					return catalog;
 				}
@@ -4983,7 +4983,7 @@ mod tests {
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn a_published_scene_has_its_own_broadcast() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
 		let relay = fixture.relay.cluster().origin.consume();
@@ -5152,7 +5152,7 @@ mod tests {
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn the_portrait_picture_has_its_own_broadcast() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
 		let relay = fixture.relay.cluster().origin.consume();
@@ -5407,7 +5407,7 @@ mod tests {
 		const QUIET: f32 = 0.01;
 		const BED: f32 = 0.2;
 
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
 		let relay = fixture.relay.cluster().origin.consume();
@@ -5622,7 +5622,7 @@ mod tests {
 		let mut listings = moq_mux::catalog::Consumer::<()>::new(&broadcast, format).await.unwrap();
 		let listed = kio::clock::timeout(TIMEOUT, async {
 			loop {
-				let catalog = listings.next().await.unwrap().expect("a catalog");
+				let catalog = listings.next().await.unwrap().expect("a catalog").value;
 				if !catalog.video.renditions.is_empty() {
 					return catalog;
 				}
@@ -5640,7 +5640,7 @@ mod tests {
 		let mut served = moq_mux::catalog::Consumer::<moq_scene::publish::Ext>::new(&served, format)
 			.await
 			.unwrap();
-		let served = served.next().await.unwrap().expect("a catalog");
+		let served = served.next().await.unwrap().expect("a catalog").value;
 		assert_eq!(names(&served.video), names(&published.video));
 		assert!(served.ext.studio.sources.is_empty(), "a source reached the guests");
 	}
@@ -5651,7 +5651,7 @@ mod tests {
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn the_program_reaches_a_relay() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
 		let relay = fixture.relay.cluster().origin.consume();
@@ -5686,7 +5686,7 @@ mod tests {
 		let mut catalogs = moq_mux::catalog::Consumer::<()>::new(&broadcast, format)
 			.await
 			.expect("catalog");
-		let catalog = catalogs.next().await.expect("catalog").expect("a catalog");
+		let catalog = catalogs.next().await.expect("catalog").expect("a catalog").value;
 		let mut sizes: Vec<_> = catalog
 			.video
 			.renditions
@@ -5744,7 +5744,7 @@ mod tests {
 		let mut published = moq_mux::catalog::Consumer::<moq_scene::publish::Ext>::new(&broadcast, format)
 			.await
 			.expect("catalog");
-		let latest = published.next().await.expect("catalog").expect("a catalog");
+		let latest = published.next().await.expect("catalog").expect("a catalog").value;
 		assert!(latest.ext.studio.sources.is_empty(), "no source reaches the relay");
 
 		let (audio, config) = catalog.audio.enabled().next().expect("an audio rendition");
@@ -5791,7 +5791,7 @@ mod tests {
 		.expect("the old track ends");
 		let (resized, config) = kio::clock::timeout(TIMEOUT, async {
 			loop {
-				let catalog = catalogs.next().await.expect("catalog").expect("a catalog");
+				let catalog = catalogs.next().await.expect("catalog").expect("a catalog").value;
 				// The old sizes end one at a time, so a catalog between them can
 				// list the half size alone.
 				if let [(name, config)] = catalog.video.enabled().collect::<Vec<_>>().as_slice()
@@ -5969,7 +5969,7 @@ mod tests {
 	/// relay's once that one ends.
 	#[tokio::test(flavor = "multi_thread")]
 	async fn every_relay_routes_one_instance() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let version: moq_net::Version = "moq-lite-07-wip".parse().unwrap();
 		let mut relays = Vec::new();
 		let mut routes = Vec::new();
@@ -6005,7 +6005,7 @@ mod tests {
 			let source = origin
 				.route(
 					path,
-					moq_net::origin::RouteOptions::default().with_instance(instance.clone(), 0),
+					moq_net::origin::RouteOptions::default().with_identity(instance.clone(), 0),
 				)
 				.unwrap();
 			let connection = client.clone().with_publisher(&origin).connect(url.clone());
@@ -6263,7 +6263,7 @@ mod tests {
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn going_live_to_an_unreachable_relay_fails() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let dir = tempfile::tempdir().unwrap();
 		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
@@ -6597,7 +6597,7 @@ mod tests {
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn a_follow_that_sets_up_no_relay_keeps_the_last() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let dir = tempfile::tempdir().unwrap();
 		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
@@ -6657,7 +6657,7 @@ mod tests {
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn the_first_follow_never_lands_after_a_save() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let dir = tempfile::tempdir().unwrap();
 		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
@@ -6726,7 +6726,7 @@ mod tests {
 		const FRAMES: usize = 10;
 		const PADDING: usize = 50_000;
 
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
 		let relay = fixture.relay.cluster().origin.consume();
@@ -6770,11 +6770,8 @@ mod tests {
 		for (name, track) in ["video", "audio"].into_iter().zip(&tracks) {
 			let mut subscription = broadcast.track(name).unwrap().subscribe(None).await.unwrap();
 			// A head group read through the relay, so only the tail is at stake.
-			let mut group = track.append_group(moq_net::Timestamp::from_millis(0).unwrap()).unwrap();
-			group
-				.write_frame(moq_net::Timestamp::from_millis(0).unwrap(), vec![0; 1])
-				.unwrap();
-			group.finish().unwrap();
+			let head = moq_net::frame::Frame::new(moq_net::Timestamp::from_millis(0).unwrap(), vec![0; 1]);
+			track.append_group(head).unwrap().finish().unwrap();
 			let mut head = kio::clock::timeout(TIMEOUT, subscription.recv_group())
 				.await
 				.expect("the head group arrives")
@@ -6806,11 +6803,10 @@ mod tests {
 			})
 			.collect();
 		for track in &tracks {
-			let mut group = track.append_group(moq_net::Timestamp::from_millis(1).unwrap()).unwrap();
-			for _ in 0..FRAMES {
-				group
-					.write_frame(moq_net::Timestamp::from_millis(1).unwrap(), vec![0; PADDING])
-					.unwrap();
+			let frame = || moq_net::frame::Frame::new(moq_net::Timestamp::from_millis(1).unwrap(), vec![0; PADDING]);
+			let mut group = track.append_group(frame()).unwrap();
+			for _ in 1..FRAMES {
+				group.write_frame(frame()).unwrap();
 			}
 			group.finish().unwrap();
 			// The kept producer holds the finished track listed.

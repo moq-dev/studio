@@ -21,7 +21,3 @@ required catch-up, which moves the pin to moq's `main`, already carries it.
 Check that the pin includes #9284 and that the chapters API builds here; only
 if the pin is still behind it, advance it with `just upgrade-moq` in its own
 PR, fixing whatever the new API breaks here.
-
-## Required
-
-- [The studio catches up to moq's main](/quest/m0/pin-moq-tip.md) - absorbs the tip's other breaks, so this pin moves only by chapters
