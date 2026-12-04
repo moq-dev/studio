@@ -2190,14 +2190,16 @@ offline or paused replays as the gap it was. When Replay or Save clip cannot
 act, such as on the program off air or for a source with no past, it says why
 in place of what it would do.
 
-**Save clip** writes the same stretch, in real time, into the recordings
-folder as a regular MP4: `show-clip-1.mp4` for `show.toml`, then
-`show-clip-2.mp4`, and so on. Long show names use the same shortened prefix
-as recordings. Nothing is re-encoded, so a clip starts at the keyframe before those
-seconds, up to one keyframe interval earlier. It shows nothing after them, so
-video with B-frames can end early: the pictures shown before the end that refer
-to one shown after it are left out, along with everything decoded after that
-one. That is usually a fraction of a second, but it can reach back as far as
+**Save clip** writes the same stretch, in real time, to the recordings folder,
+creating it if needed. The finished MP4 appears as `show-clip-1.mp4` for
+`show.toml`, then `show-clip-2.mp4`, and so on. Long show names use the same
+shortened prefix as recordings. The studio finishes any clips still saving
+before it quits or closes the show. Nothing is re-encoded, so a clip starts at
+the keyframe before those seconds, up to one keyframe interval earlier. It shows
+nothing after them, so video with B-frames can end early. Pictures shown before
+the end that refer to a picture shown after it are left out, along with
+everything decoded after that picture. That is usually a fraction of a second,
+but it can reach back as far as
 the keyframe for a slow or deeply reordered source. The studio says where
 once it is written, shortly after the click.
 

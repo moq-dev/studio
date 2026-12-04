@@ -2,6 +2,7 @@
 //! source, played in a replay source or saved to disk.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -9,6 +10,7 @@ use kio::clock::Instant;
 use moq_scene::Source;
 use moq_scene::replay::{Take, Target};
 use tokio::io::AsyncWriteExt;
+use tokio::task::{JoinError, JoinSet};
 
 use crate::engine::Engine;
 
@@ -201,11 +203,53 @@ pub fn play(engine: &Engine, take: Take, speed: f32, into: &str) -> anyhow::Resu
 	Ok(())
 }
 
-/// Save `take`, in real time, as a new MP4 file in `dir`, the recordings
-/// folder, named after `show`. Returns where.
+/// The clip saves for one show, drained on close before the runtime goes away.
+pub struct Saves(Mutex<Option<JoinSet<()>>>);
+
+impl Default for Saves {
+	fn default() -> Self {
+		Self(Mutex::new(Some(JoinSet::new())))
+	}
+}
+
+impl Saves {
+	/// Start tracking a save unless the show has begun shutting down.
+	pub fn spawn(
+		&self,
+		runtime: &tokio::runtime::Handle,
+		save: impl Future<Output = ()> + Send + 'static,
+	) -> anyhow::Result<()> {
+		let mut tasks = self.0.lock().unwrap();
+		let tasks = tasks.as_mut().context("the show is closing")?;
+		while let Some(result) = tasks.try_join_next() {
+			Self::report(result);
+		}
+		tasks.spawn_on(save, runtime);
+		Ok(())
+	}
+
+	/// Stop admitting saves now and return a future that waits for every admitted save.
+	pub fn finish(&self) -> impl Future<Output = ()> + use<> {
+		let tasks = self.0.lock().unwrap().take();
+		async move {
+			if let Some(mut tasks) = tasks {
+				while let Some(result) = tasks.join_next().await {
+					Self::report(result);
+				}
+			}
+		}
+	}
+
+	fn report(result: Result<(), JoinError>) {
+		if let Err(err) = result {
+			tracing::error!(error = %err, "replay clip save task failed");
+		}
+	}
+}
+
+/// Save `take` as a finalized MP4 named for `show` in the recordings folder.
 pub async fn save(take: Take, dir: &Path, show: &str) -> anyhow::Result<PathBuf> {
-	let (path, mut file) = create(dir, show).await?;
-	let written = async move {
+	save_as(dir, show, async move |file| {
 		let broadcast = take.consume();
 		let catalog = moq_mux::catalog::Consumer::<()>::new(&broadcast, moq_mux::catalog::CatalogFormat::Hang).await?;
 		// A take refuses renditions served from other broadcasts, so nothing
@@ -217,28 +261,49 @@ pub async fn save(take: Take, dir: &Path, show: &str) -> anyhow::Result<PathBuf>
 		while let Some(data) = export.next().await? {
 			file.write_all(&data).await?;
 		}
-		let finish = export.finish(&[])?.context("the replay held nothing to save")?;
-		crate::record::apply(finish, file).await?;
-		anyhow::Ok(())
-	};
-	// Half a clip is no clip, and the file is closed by the time it fails.
-	if let Err(err) = written.await {
-		let _ = tokio::fs::remove_file(&path).await;
-		return Err(err.context(format!("cannot save {}", path.display())));
-	}
-	Ok(path)
+		export.finish(&[])?.context("the replay held nothing to save")
+	})
+	.await
+	.with_context(|| format!("cannot save a clip for `{show}` in {}", dir.display()))
 }
 
-/// A new clip file in `dir`: for the show `show`, `show-clip-1.mp4`, or the
-/// first number not taken.
-async fn create(dir: &Path, show: &str) -> anyhow::Result<(PathBuf, tokio::fs::File)> {
+async fn save_as(
+	dir: &Path,
+	show: &str,
+	write: impl AsyncFnOnce(&mut tokio::fs::File) -> anyhow::Result<moq_mux::container::mp4::Finish>,
+) -> anyhow::Result<PathBuf> {
+	let dir = dir.to_owned();
+	let staged = tokio::task::spawn_blocking({
+		let dir = dir.clone();
+		move || {
+			std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+			let mut builder = tempfile::Builder::new();
+			builder.prefix(".clip-");
+			// Publishing keeps the staging file's permissions, so honor the umask.
+			#[cfg(unix)]
+			{
+				use std::os::unix::fs::PermissionsExt;
+				builder.permissions(std::fs::Permissions::from_mode(0o666));
+			}
+			Ok::<_, anyhow::Error>(builder.tempfile_in(&dir)?)
+		}
+	})
+	.await??;
+	let mut file = tokio::fs::File::from_std(staged.as_file().try_clone()?);
+	let finish = write(&mut file).await?;
+	crate::record::apply(finish, file).await?;
+	let show = show.to_owned();
+	tokio::task::spawn_blocking(move || publish(staged, &dir, &show)).await?
+}
+
+fn publish(mut staged: tempfile::NamedTempFile, dir: &Path, show: &str) -> anyhow::Result<PathBuf> {
 	let show = crate::recording_name::Show::new(show);
 	for n in 1..=u32::MAX {
 		let path = dir.join(show.clip(n));
-		match tokio::fs::File::create_new(&path).await {
-			Ok(file) => return Ok((path, file)),
-			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-			Err(err) => return Err(err).with_context(|| format!("cannot create {}", path.display())),
+		match staged.persist_noclobber(&path) {
+			Ok(_) => return Ok(path),
+			Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => staged = err.file,
+			Err(err) => return Err(err.error).with_context(|| format!("cannot publish {}", path.display())),
 		}
 	}
 	anyhow::bail!("every numbered clip name is taken")
@@ -298,6 +363,29 @@ mod stretch_tests {
 	}
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn dropping_a_save_discards_partial_content() {
+	let dir = tempfile::tempdir().unwrap();
+	{
+		let (partial, written) = tokio::sync::oneshot::channel();
+		let save = save_as(dir.path(), "show", async move |file| {
+			file.write_all(b"unfinished clip").await?;
+			file.flush().await?;
+			partial.send(()).unwrap();
+			std::future::pending().await
+		});
+		tokio::pin!(save);
+		tokio::select! {
+			result = &mut save => panic!("an unfinished save returned {result:?}"),
+			result = written => result.unwrap(),
+		}
+		assert!(!dir.path().join("show-clip-1.mp4").exists());
+		assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+	}
+	assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+}
+
 // The software encoder is the one every test machine has.
 #[cfg(all(test, feature = "openh264"))]
 mod tests {
@@ -349,24 +437,47 @@ mod tests {
 			end: moq_net::Timestamp::from_micros(end.as_micros() as u64).unwrap(),
 		};
 
-		let dir = tempfile::tempdir().unwrap();
-		std::fs::write(dir.path().join("show-clip-1.mp4"), b"an earlier clip").unwrap();
+		let temp = tempfile::tempdir().unwrap();
+		let dir = temp.path().join("recordings");
 		let take = Take::clip(&target, Duration::from_secs(1)).unwrap();
-		let path = save(take, dir.path(), "show").await.unwrap();
-		assert_eq!(path, dir.path().join("show-clip-2.mp4"));
-		assert_eq!(
-			std::fs::read(dir.path().join("show-clip-1.mp4")).unwrap(),
-			b"an earlier clip"
-		);
+		let first = save(take, &dir, "show").await.unwrap();
+		assert_eq!(first, dir.join("show-clip-1.mp4"));
+		let earlier = std::fs::read(&first).unwrap();
+
+		// Begin shutdown while the second clip is still in flight.
+		let take = Take::clip(&target, Duration::from_secs(1)).unwrap();
+		let saves = Saves::default();
+		let runtime = tokio::runtime::Handle::current();
+		let (resume, waiting) = tokio::sync::oneshot::channel();
+		let (finished, mut result) = tokio::sync::oneshot::channel();
+		let recordings = dir.clone();
+		saves
+			.spawn(&runtime, async move {
+				waiting.await.unwrap();
+				finished.send(save(take, &recordings, "show").await).unwrap();
+			})
+			.unwrap();
+		let mut drain = std::pin::pin!(saves.finish());
+		assert!(saves.spawn(&runtime, async {}).is_err());
+		let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+		assert!(drain.as_mut().poll(&mut cx).is_pending());
+		resume.send(()).unwrap();
+		drain.await;
+		let path = result.try_recv().unwrap().unwrap();
+		assert_eq!(path, dir.join("show-clip-2.mp4"));
+		assert_eq!(std::fs::read(&first).unwrap(), earlier);
+		assert_eq!(dir.read_dir().unwrap().count(), 2);
+
 		let long_show = "界".repeat(82);
 		let take = Take::clip(&target, Duration::from_secs(1)).unwrap();
-		let long_clip = save(take, dir.path(), &long_show).await.unwrap();
-		let (listing, _) = crate::shelf::list(dir.path(), &[long_show], Default::default());
+		let long_clip = save(take, &dir, &long_show).await.unwrap();
+		let (listing, _) = crate::shelf::list(&dir, &[long_show], Default::default());
 		let [card] = listing.cards.as_slice() else {
 			panic!("expected one card for the long show name, got {:?}", listing.cards);
 		};
 		assert_eq!(card.path, long_clip);
 		assert_eq!(card.kind, crate::shelf::Kind::Clip(1));
+
 		// A regular MP4 needs no repair, unlike one a crash cut short.
 		let mut file = std::fs::File::open(&path).unwrap();
 		assert!(moq_mux::container::mp4::repair(&mut file, &[]).unwrap().is_none());
