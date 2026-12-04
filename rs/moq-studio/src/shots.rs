@@ -1900,6 +1900,21 @@ fn add_places_a_card_in_one_click() {
 		moq_scene::Rect::fill(&canvas),
 		"the first picture fills"
 	);
+	// The listing gives the display's dimensions but cannot make it draw on
+	// the test host. Give its layer a drawable backdrop for the next Add.
+	{
+		let mut state = engine.state.lock().unwrap();
+		let mut draft = state.collection().draft("Draw a backdrop in the display layer");
+		draft
+			.set_source(
+				"Display 1",
+				Some(Source::Color {
+					color: moq_scene::Rgba([24, 24, 24, 255]),
+				}),
+			)
+			.unwrap();
+		state.commit(draft, None).unwrap();
+	}
 
 	harness.key_press(egui::Key::A);
 	harness.run_steps(2);
@@ -2155,6 +2170,101 @@ fn late_clicks_use_their_fitted_rectangles() {
 		},
 		false,
 	);
+	drop(harness);
+	quit(engine, &started, &runtime);
+}
+
+/// The first frame can move the selected layer without leaving its inspector.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_first_frame_inset_keeps_its_layer_selected() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let mut collection = show::first(moq_scene::Canvas::default(), false).unwrap();
+	let full = moq_scene::Rect::fill(&collection.canvas);
+	collection.sources.insert(
+		"Backdrop".into(),
+		Source::Color {
+			color: moq_scene::Rgba([24, 24, 24, 255]),
+		},
+	);
+	collection.scenes[0].items.push(moq_scene::Item::new("Backdrop", full));
+	std::fs::write("show.toml", collection.to_toml().unwrap()).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started");
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio starts on its first frame")
+	};
+	studio.add_card(
+		"Camera",
+		Source::Camera {
+			id: Some("late-camera".into()),
+		},
+	);
+	{
+		let mut state = engine.state.lock().unwrap();
+		assert_eq!(state.collection().scenes[0].items[0].source, "Camera");
+		state
+			.size_ready_layers(|_, capture| (capture == "Camera").then_some((1080, 1080)))
+			.unwrap();
+		assert_eq!(state.collection().scenes[0].items[1].source, "Camera");
+	}
+	harness.run_steps(2);
+	harness.key_press(egui::Key::Delete);
+	harness.run_steps(2);
+	let items = engine.state.lock().unwrap().collection().scenes[0].items.clone();
+	assert_eq!(items.len(), 1, "Delete acts on the preserved selection");
+	assert_eq!(items[0].source, "Backdrop");
+	drop(harness);
+	quit(engine, &started, &runtime);
+}
+
+/// An idle Replay contributes no coverage to a click or its first-frame fit.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn idle_replay_does_not_cover_a_new_picture() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let mut collection = show::first(moq_scene::Canvas::default(), false).unwrap();
+	let full = moq_scene::Rect::fill(&collection.canvas);
+	collection.sources.insert("Replay".into(), Source::Replay);
+	collection.scenes[0].items.push(moq_scene::Item::new("Replay", full));
+	std::fs::write("show.toml", collection.to_toml().unwrap()).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started");
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio starts on its first frame")
+	};
+	let mut listing = add_devices();
+	listing.displays.as_mut().unwrap()[0].size = Some([1920, 1080]);
+	studio.seed_devices(listing);
+	studio.open_add(Some(AddKind::Screen));
+	harness.run_steps(2);
+	harness.get_by_label("Add Display 1").click();
+	harness.run_steps(2);
+	{
+		let state = engine.state.lock().unwrap();
+		assert_eq!(state.compositor.picture_size("Replay"), None);
+		let added = &state.collection().scenes[0].items[0];
+		assert_eq!((added.source.as_str(), added.rect), ("Display 1", full));
+	}
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio stays open")
+	};
+	studio.add_card("Window", Source::PickedWindow);
+	{
+		let mut state = engine.state.lock().unwrap();
+		assert_eq!(state.compositor.picture_size("Replay"), None);
+		state
+			.size_ready_layers(|_, capture| (capture == "Window").then_some((1920, 1080)))
+			.unwrap();
+		let items = &state.collection().scenes[0].items;
+		assert_eq!((items[0].source.as_str(), items[0].rect), ("Window", full));
+	}
 	drop(harness);
 	quit(engine, &started, &runtime);
 }

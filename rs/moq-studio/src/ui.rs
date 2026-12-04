@@ -12,8 +12,8 @@ use egui::{Color32, Ui};
 use moq_scene::browser::Paint;
 use moq_scene::source::{Feed, Status};
 use moq_scene::{
-	Background, Blend, Canvas, Clip, Collection, Crop, Direction, Draft, Ease, Filter, Format, Item, Keyframe, Layer,
-	MaskMode, Placement, Rect, Scene, Source, Thumbnail, Transition, Video,
+	Background, Blend, Canvas, Clip, Collection, Crop, Direction, Draft, Ease, Filter, Format, Id, Item, Keyframe,
+	Layer, MaskMode, Placement, Rect, Scene, Source, Thumbnail, Transition, Video,
 };
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -459,10 +459,11 @@ impl Studio {
 			.map(|(name, _)| name)
 			.collect();
 		let selection = panels.selection.as_ref().and_then(|picked| {
-			let item = picked.item(collection)?;
+			let index = picked.current_index(collection)?;
+			let item = &collection.items(&picked.layer)?[index];
 			Some(serde_json::json!({
 				"scene": picked.layer.scene,
-				"index": picked.index,
+				"index": index,
 				"source": item.source,
 			}))
 		});
@@ -700,13 +701,14 @@ impl Studio {
 		panels.inspect = inspect;
 		let state = panels.engine.state.lock().unwrap();
 		let layer = state.compositor.program_scene().map(Layer::scene);
-		let count = layer
-			.as_ref()
-			.and_then(|layer| state.collection().items(layer))
-			.map_or(0, <[Item]>::len);
-		panels.selection = index.zip(layer).map(|(index, layer)| Picked {
-			layer,
-			index: count - 1 - index,
+		panels.selection = index.zip(layer).and_then(|(front, layer)| {
+			let items = state.collection().items(&layer)?;
+			let index = items.len() - 1 - front;
+			Some(Picked {
+				id: items[index].id,
+				layer,
+				index,
+			})
 		});
 	}
 
@@ -1094,17 +1096,31 @@ struct Panels {
 	palette: Option<palette::Palette>,
 }
 
-/// A layer, by the list it is in and its place there, back to front.
+/// A layer by ID, with its last known place in its list, back to front.
 #[derive(Clone, Debug, PartialEq)]
 struct Picked {
 	layer: Layer,
 	index: usize,
+	id: Id,
 }
 
 impl Picked {
-	/// The layer as `collection` has it, if it is still there.
+	/// The layer at its known place, if it has not moved.
 	fn item<'a>(&self, collection: &'a Collection) -> Option<&'a Item> {
-		collection.items(&self.layer)?.get(self.index)
+		collection
+			.items(&self.layer)?
+			.get(self.index)
+			.filter(|item| item.id == self.id)
+	}
+
+	/// The layer's place after an edit may have changed the order.
+	fn current_index(&self, collection: &Collection) -> Option<usize> {
+		let items = collection.items(&self.layer)?;
+		if items.get(self.index).is_some_and(|item| item.id == self.id) {
+			Some(self.index)
+		} else {
+			items.iter().position(|item| item.id == self.id)
+		}
 	}
 
 	/// The layer at rest in `format`'s picture, at its place there, if it is
@@ -1407,6 +1423,9 @@ impl Panels {
 	/// the inspector, and the picture never act on a scene the picture does
 	/// not show. Off air, that includes the always-on-top layers, which are
 	/// drawn on program.
+	///
+	/// A first-frame fit can move a layer within the scene. Keep the same
+	/// item selected and stop gestures that started at its old index.
 	fn follow_reloads(&mut self, state: &State) {
 		let gone = self.selection.as_ref().is_some_and(|picked| match &picked.layer.scene {
 			Some(scene) => self.edited(state) != Some(scene.as_str()),
@@ -1417,10 +1436,17 @@ impl Panels {
 		let shifted = shifted_since(self.selection.as_ref(), &state.shifts, self.shifts);
 		self.shifts = state.shifts.0;
 		if gone || shifted {
-			self.selection = None;
-			self.drag = None;
-			self.moving = None;
-			self.cropping = false;
+			self.deselect_item();
+		} else if let Some(picked) = &mut self.selection {
+			match picked.current_index(state.collection()) {
+				Some(index) if index != picked.index => {
+					picked.index = index;
+					self.drag = None;
+					self.moving = None;
+				}
+				Some(_) => {}
+				None => self.deselect_item(),
+			}
 		}
 		if state.reloads == self.reloads {
 			return;
@@ -1495,8 +1521,8 @@ impl Panels {
 			&& picked.layer == *layer
 		{
 			self.selection = moved(picked.index).map(|index| Picked {
-				layer: layer.clone(),
 				index,
+				..picked.clone()
 			});
 		}
 	}
@@ -3147,6 +3173,7 @@ toggle = true
 		let picked = |index| Picked {
 			layer: Layer::scene("Scene"),
 			index,
+			id: collection.scenes[0].items[index].id,
 		};
 		let fitted = collection.placement(&collection.scenes[0].items[0], Format::Portrait);
 		let moved = picked(0).placed(&collection, Format::Landscape, rect(400.0), Crop::default());
@@ -3208,6 +3235,7 @@ toggle = true
 		let picked = |scene: &str| Picked {
 			layer: Layer::scene(scene),
 			index: 2,
+			id: Id::fresh(),
 		};
 		let mut shifts = (0, BTreeMap::new());
 		assert!(!shifted_since(Some(&picked("Interview")), &shifts, 0));

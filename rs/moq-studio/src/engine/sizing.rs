@@ -263,7 +263,6 @@ impl State {
 		}
 		let mut draft = self.collection.draft("Fit newly added layers to their first pictures");
 		let mut sized = Vec::with_capacity(ready.len());
-		let mut shifted = HashSet::new();
 		let mut changed = false;
 		for (layer, index, mut fitted, place) in ready {
 			sized.push(fitted.item.id);
@@ -277,15 +276,11 @@ impl State {
 			// Work from front to back so a move leaves every earlier index valid.
 			if inset && index != front {
 				draft.move_item(&layer, index, front)?;
-				shifted.extend(layer.scene);
 				changed = true;
 			}
 		}
 		if changed {
 			self.commit(draft, None)?;
-		}
-		for scene in shifted {
-			self.shifted(&scene);
 		}
 		for id in sized {
 			self.sizing.remove(&id);

@@ -356,17 +356,19 @@ the canvas, behind any smaller layers already there. If other layers cover
 the rectangle where the new picture would fit, it goes in front as a
 picture-in-picture, up to 30% of the canvas width, in the first clear corner
 (bottom right, bottom left, top right, then top left). It goes in the bottom
-right if every corner is occupied. A color goes behind everything. A web
-page or overlay starts at its own size, scaled down and centered if it is
-larger than the canvas.
+right if every corner is occupied. A source starts taking up space in this
+calculation once it has a picture to draw. A color goes behind everything.
+A web page or overlay starts at its own size, scaled down and centered if it
+is larger than the canvas.
 With **Both at once** on, Add places the layer in both pictures. If only
 one picture needs an inset, the layer goes in front as an inset in both.
 
 When Add cannot tell the size yet, it fits the layer once when the source's
 first picture arrives. This also applies to a role added before it is filled.
 For a layer added with a click and left untouched, Add also checks that fitted
-rectangle to decide whether to place it as an inset. The fit waits while there
-are edits you can redo. Resizing or cropping the layer first cancels the fit.
+rectangle to decide whether to place it as an inset. If it moves into an
+inset while selected, it stays selected. The fit waits while there are edits
+you can redo. Resizing or cropping the layer first cancels the fit.
 If you save and reopen the show before that first picture, the layer keeps
 its saved size until you resize it.
 

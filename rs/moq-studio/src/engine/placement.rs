@@ -133,7 +133,7 @@ pub(crate) fn corner(among: &Among, shape: Option<f32>) -> Rect {
 		.unwrap_or_else(|| pip(corners[0]))
 }
 
-/// The scene's layers and any pinned layers drawn above them in this format.
+/// The scene's layers and any pinned layers above them, with only drawable pictures visible.
 pub(crate) fn drawings(
 	state: &State,
 	collection: &Collection,
@@ -141,9 +141,21 @@ pub(crate) fn drawings(
 	format: Format,
 	canvas: Canvas,
 ) -> (Vec<Item>, Vec<Item>) {
-	let items = drawn_items(state, collection, layer, format);
+	let drawing = |layer| {
+		let mut items = drawn_items(state, collection, layer, format);
+		for item in items.iter_mut().filter(|item| item.visible) {
+			let capture = collection.capture(&item.source);
+			item.visible = match collection.sources.get(capture) {
+				Some(Source::Color { .. } | Source::Scene { .. } | Source::Program) => true,
+				Some(_) => state.compositor.picture_size(capture).is_some(),
+				None => false,
+			};
+		}
+		items
+	};
+	let items = drawing(layer);
 	let pinned = if layer.scene.is_some() && canvas.size() == collection.canvas.size() {
-		drawn_items(state, collection, &Layer::top(), format)
+		drawing(&Layer::top())
 	} else {
 		Vec::new()
 	};

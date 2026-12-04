@@ -408,6 +408,7 @@ impl Panels {
 					let picked = Picked {
 						layer: layer.clone(),
 						index,
+						id: item.id,
 					};
 					(picked, item)
 				})
@@ -1061,6 +1062,7 @@ impl Panels {
 					self.select(Some(Picked {
 						layer: to,
 						index: count,
+						id: item.id,
 					}));
 				}
 				result
@@ -1089,6 +1091,7 @@ impl Panels {
 					true => format!("Duplicate `{name}` as its own copy"),
 					false => format!("Duplicate `{name}`"),
 				};
+				let id = copy.id;
 				let result = edit(state, label, None, |draft| {
 					if let Some((named, cloned, video)) = source {
 						draft.set_source(&named, Some(cloned))?;
@@ -1101,6 +1104,7 @@ impl Panels {
 					self.select(Some(Picked {
 						layer: layer.clone(),
 						index: index + 1,
+						id,
 					}));
 				}
 				result

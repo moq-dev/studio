@@ -152,6 +152,7 @@ impl Panels {
 			let picked = Picked {
 				layer: layer.clone(),
 				index,
+				id: item.id,
 			};
 			let selected = self.selection.as_ref() == Some(&picked);
 			let status = status_of(state, &item.source, now);
@@ -241,6 +242,7 @@ impl Panels {
 						Picked {
 							layer: layer.clone(),
 							index: from,
+							id: items[from].id,
 						},
 						LayerAction::Reorder(to),
 					));

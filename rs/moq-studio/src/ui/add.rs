@@ -574,7 +574,11 @@ impl Panels {
 				let picked = self.scene(&state).ok().and_then(|layer| {
 					let items = state.collection().items(&layer)?;
 					let index = items.iter().rposition(|item| item.source == name)?;
-					Some(Picked { layer, index })
+					Some(Picked {
+						layer,
+						index,
+						id: items[index].id,
+					})
 				});
 				drop(state);
 				match picked {

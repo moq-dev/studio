@@ -825,7 +825,7 @@ impl Panels {
 		let layer = &landing.layer;
 		let heard = source.has_audio();
 		let index = state.collection().items(layer).map_or(0, <[Item]>::len);
-		let shown = item.is_some();
+		let shown = item.as_ref().map(|item| item.id);
 		edit(state, format!("Drop `{name}` {}", place(layer)), None, |draft| {
 			draft.set_source(&name, Some(source))?;
 			if heard {
@@ -837,17 +837,18 @@ impl Panels {
 			Ok(())
 		})?;
 		match shown {
-			true => {
+			Some(id) => {
 				if pending {
 					state.size_on_first_frame(layer, index, crate::engine::sizing::FirstFrame::Fit);
 				}
 				self.select(Some(Picked {
 					layer: layer.clone(),
 					index,
+					id,
 				}));
 				self.side = Side::Layers;
 			}
-			false => self.say(Ok(format!("`{name}` has no picture, so it is heard on program alone"))),
+			None => self.say(Ok(format!("`{name}` has no picture, so it is heard on program alone"))),
 		}
 		Ok(())
 	}
