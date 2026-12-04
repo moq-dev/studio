@@ -64,6 +64,13 @@ pub struct Gpu {
 }
 
 impl Gpu {
+	/// The backends the platform's encoder reads frames from: Media Foundation
+	/// exports only a Direct3D12 device's, so Windows opens that alone.
+	pub const BACKENDS: wgpu::Backends = match cfg!(windows) {
+		true => wgpu::Backends::DX12,
+		false => wgpu::Backends::all(),
+	};
+
 	/// Open the best adapter among `backends`.
 	pub async fn new(backends: wgpu::Backends) -> anyhow::Result<Self> {
 		let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -92,6 +99,32 @@ impl Gpu {
 			device,
 			queue,
 		})
+	}
+
+	/// egui's renderer on this device, so the window's preview and program
+	/// reach the screen without leaving the GPU.
+	pub fn egui(&self) -> eframe::egui_wgpu::WgpuConfiguration {
+		eframe::egui_wgpu::WgpuConfiguration {
+			wgpu_setup: eframe::egui_wgpu::WgpuSetup::Existing(eframe::egui_wgpu::WgpuSetupExisting {
+				instance: self.instance.clone(),
+				adapter: self.adapter.clone(),
+				device: self.device.clone(),
+				queue: self.queue.clone(),
+			}),
+			..Default::default()
+		}
+	}
+
+	/// A renderer on this device as the window's is, for drawing it
+	/// off-screen.
+	#[cfg(any(unix, test))]
+	pub fn render_state(&self) -> anyhow::Result<eframe::egui_wgpu::RenderState> {
+		Ok(pollster::block_on(eframe::egui_wgpu::RenderState::create(
+			&self.egui(),
+			&self.instance,
+			None,
+			eframe::egui_wgpu::RendererOptions::PREDICTABLE,
+		))?)
 	}
 }
 
@@ -3727,7 +3760,7 @@ mod tests {
 	/// in the collection rather than by a gesture, which held nothing, holds
 	/// it where it puts it.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn an_undo_puts_back_a_layer_keeping_clear() {
 		let dir = tempfile::tempdir().unwrap();
 		let mut loaded = red_canvas();
@@ -3751,7 +3784,7 @@ mod tests {
 		(loaded.collection.scenes[0].items).push(moq_scene::Item::new("blue", slot));
 		let main = loaded.collection.scenes[0].name.clone();
 		let red = loaded.collection.scenes[0].items[1].id;
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, loaded)
 			.await
@@ -3918,13 +3951,13 @@ mod tests {
 	/// lists the program alone and the source's broadcast ends, and quitting
 	/// ends the composition. Each is read off the relay, as a viewer would.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn the_studio_publishes_a_composition() {
 		use moq_mux::catalog::Stream;
 		use moq_scene::composition::Ext;
 
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let mut loaded = red_canvas();
 		loaded.collection.published.insert("red".into(), Default::default());
@@ -4077,10 +4110,10 @@ mod tests {
 	/// reported once, as stalled, as its layer's row says; one dark only is
 	/// reported as dark.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn a_lost_picture_is_reported_once() {
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
 			.await
@@ -4114,10 +4147,10 @@ mod tests {
 	/// mix other than the one on program records its audio.
 
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn the_program_records_without_a_relay() {
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
 			.await
@@ -4209,7 +4242,7 @@ mod tests {
 	/// as does the clip once a scene on air places it. The program shows the
 	/// clip, and what its source's mask reads, while a stinger plays it.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn the_program_rests_a_stinger_clip() {
 		let dir = tempfile::tempdir().unwrap();
 		let clip = include_bytes!("../../moq-scene/src/test_data/clip.mkv");
@@ -4242,7 +4275,7 @@ mod tests {
 			..Default::default()
 		};
 		loaded.collection.video.insert("sting".into(), video);
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, loaded)
 			.await
@@ -4311,7 +4344,7 @@ mod tests {
 	/// is not there at all. The panic key then cuts at once to the safe scene,
 	/// even part way through the transition.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn a_pad_takes_and_the_panic_key_cuts_to_safety() {
 		let dir = tempfile::tempdir().unwrap();
 		let mut loaded = red_canvas();
@@ -4332,7 +4365,7 @@ mod tests {
 		collection
 			.scenes
 			.extend([moq_scene::Scene::new("Guest"), brb, portrait]);
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, loaded)
 			.await
@@ -4393,7 +4426,7 @@ mod tests {
 	/// and the scene on program is never cued: cueing it, or taking it,
 	/// clears the cue.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn a_cue_waits_for_take() {
 		let dir = tempfile::tempdir().unwrap();
 		let mut loaded = red_canvas();
@@ -4410,7 +4443,7 @@ mod tests {
 		collection.scenes.extend([moq_scene::Scene::new("Guest"), portrait]);
 		let host = moq_scene::Source::Broadcast { path: "host".into() };
 		collection.sources.insert("host".into(), host);
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, loaded)
 			.await
@@ -4946,7 +4979,7 @@ mod tests {
 	/// viewer the relay serves, then its broadcast; unpublishing gives its
 	/// session back.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn a_published_scene_has_its_own_broadcast() {
 		let _ = moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
@@ -4960,7 +4993,7 @@ mod tests {
 		let client = client.init(Default::default()).expect("client");
 
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let relays = vec![Relay {
 			client,
@@ -5115,7 +5148,7 @@ mod tests {
 	/// portrait on, ends its broadcast, so its viewers see it end rather than
 	/// the portrait picture take its place.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn the_portrait_picture_has_its_own_broadcast() {
 		let _ = moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
@@ -5131,7 +5164,7 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let tone = include_bytes!("../../moq-scene/src/test_data/tone.webm");
 		std::fs::write(dir.path().join("tone.webm"), tone).unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let relays = vec![Relay {
 			client,
@@ -5364,7 +5397,7 @@ mod tests {
 	/// audio scene nests the program's and adds a quiet bed, so only its
 	/// viewer hears anything before the cut.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn the_program_and_a_portrait_cut_together() {
 		// The tone peaks near 0.1 (-20 dBFS): it is heard above half that,
 		// and the bed, at a fifth of it, above a tenth.
@@ -5386,7 +5419,7 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let tone = include_bytes!("../../moq-scene/src/test_data/tone.webm");
 		std::fs::write(dir.path().join("tone.webm"), tone).unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let relays = vec![Relay {
 			client,
@@ -5614,7 +5647,7 @@ mod tests {
 	/// at the canvas size and at half of it, with its audio alongside. The half
 	/// size holds an encode session only once watched.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn the_program_reaches_a_relay() {
 		let _ = moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
@@ -5628,7 +5661,7 @@ mod tests {
 		let client = client.init(Default::default()).expect("client");
 
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let relays = vec![Relay {
 			client,
@@ -6049,11 +6082,11 @@ mod tests {
 	/// A stream ended before the program drew a frame of it, as at a low
 	/// frame rate, ends with its encoders rather than running on off air.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn ending_before_the_first_frame_ends_the_stream() {
 		let (relay, _routes, _config) = test_relay().await;
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let mut canvas = red_canvas();
 		canvas.collection.canvas.framerate = 1;
@@ -6087,11 +6120,11 @@ mod tests {
 	/// a session given back, rather than failing, then starts over. A cap of
 	/// one stands in for a GeForce card's.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn going_live_takes_the_replays_sessions() {
 		let (relay, _routes, _config) = test_relay().await;
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let mut loaded = red_canvas();
 		std::fs::write(
@@ -6172,11 +6205,11 @@ mod tests {
 	/// runs on off air, where a replay of the program has nothing to copy and
 	/// says so. Going live again announces the program anew.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn ending_the_stream_delivers_its_end_and_goes_live_again() {
 		let (relay, routes, _config) = test_relay().await;
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let show = relay.clone();
 		let engine = start(gpu, vec![relay], dir.path(), autosave, red_canvas())
@@ -6226,11 +6259,11 @@ mod tests {
 	/// Going live to a relay that never answers fails within the dial's
 	/// bound, naming the relay, and leaves the studio off air to try again.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn going_live_to_an_unreachable_relay_fails() {
 		let _ = moq_tokio::crypto::install_default();
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
 			.await
@@ -6265,10 +6298,10 @@ mod tests {
 	/// program's encoders would count against, before it opens anything, and
 	/// admits no new one, such as a canvas change's, until it ends.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn going_live_waits_out_an_encoder_check() {
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
 			.await
@@ -6338,12 +6371,12 @@ mod tests {
 	/// that, for their screen, once the host removed them, and while four
 	/// guests there fill the tiles, they wait under Add.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn a_guest_appears_in_the_next_tile_once_the_show_says_so() {
 		use crate::guests::{Joining, Room, tests};
 
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let mut loaded = red_canvas();
 		let scene = loaded.collection.scenes[0].name.clone();
@@ -6560,11 +6593,11 @@ mod tests {
 	/// and a failover on one fixed `--connect-bind` port, keeps the sessions
 	/// followed before, and with them the broadcast sources and guests.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn a_follow_that_sets_up_no_relay_keeps_the_last() {
 		let _ = moq_tokio::crypto::install_default();
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
 			.await
@@ -6620,11 +6653,11 @@ mod tests {
 	/// relays saved while it may still be reading its tokens are the ones
 	/// followed, never replaced by the opening settings landing late.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn the_first_follow_never_lands_after_a_save() {
 		let _ = moq_tokio::crypto::install_default();
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
 			.await
@@ -6891,7 +6924,7 @@ mod tests {
 		const RED: [u8; 3] = [255, 0, 0];
 		const BLUE: [u8; 3] = [0, 0, 255];
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let mut loaded = red_canvas();
 		let blue = moq_scene::Source::Color {

@@ -22,6 +22,11 @@ check:
     bun biome check .
     bun run check
     bun run --cwd js/join build
+    just check-rust
+
+# Lint the Rust workspace alone, which needs no Nix, so it runs natively on
+# Windows, where `pipewire` and `cef` build as no-ops.
+check-rust:
     cargo fmt --all --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
     cargo clippy --locked --workspace --all-targets --features {{ features }} -- -D warnings
@@ -34,6 +39,11 @@ check:
 test *args:
     bash .claude/hooks/direnv.test.sh
     bun run test
+    just test-rust "$@"
+
+# Run the Rust tests alone, which, like `check-rust`, run natively on Windows.
+[positional-arguments]
+test-rust *args:
     cargo nextest run --locked --workspace --features {{ features }} "$@"
 
 # Run what CI's Check runs: the lints, then the tests.

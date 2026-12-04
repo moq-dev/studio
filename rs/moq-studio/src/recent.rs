@@ -183,7 +183,14 @@ mod tests {
 		recent.aired(Path::new("/shows/a.toml"), Aired { at: 12, lasted: 60 });
 		recent.opened(Path::new("/shows/a.toml"), 30);
 		let paths: Vec<_> = recent.shows.iter().map(|show| show.path.clone()).collect();
-		assert_eq!(paths, [PathBuf::from("/shows/a.toml"), PathBuf::from("/shows/b.toml")]);
+		// Windows roots `/shows` at the current drive.
+		assert_eq!(
+			paths,
+			[
+				absolute(Path::new("/shows/a.toml")),
+				absolute(Path::new("/shows/b.toml"))
+			]
+		);
 		assert_eq!(recent.shows[0].opened, 30);
 		assert_eq!(recent.shows[0].live, Some(Aired { at: 12, lasted: 60 }));
 	}

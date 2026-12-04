@@ -25,17 +25,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::hotkeys;
 
-#[cfg(unix)]
-mod ctl;
+pub mod ctl;
 pub mod headless;
-
-/// Run `moq-studio ctl`, as the process's arguments say.
-pub fn ctl() -> anyhow::Result<()> {
-	#[cfg(unix)]
-	return ctl::Driver::run();
-	#[cfg(not(unix))]
-	anyhow::bail!("`ctl` drives a studio through a Unix socket, which this system lacks")
-}
 
 /// The longest request line: a typed text, a label, or a JSON value to wait
 /// for, never more.
@@ -430,13 +421,11 @@ fn describe(target: &Target) -> String {
 type Asked = (Request, oneshot::Sender<Reply>);
 
 /// The control socket, bound and waiting for the window to serve it.
-#[cfg(unix)]
 pub struct Socket {
 	listener: tokio::net::UnixListener,
 	path: Unlink,
 }
 
-#[cfg(unix)]
 impl Socket {
 	/// Bind `path`, readable by this user alone, on the current runtime. A
 	/// socket left there by a studio that ended is replaced; anything else
@@ -503,24 +492,6 @@ impl Socket {
 	}
 }
 
-/// No control socket, where there are no Unix sockets.
-#[cfg(not(unix))]
-pub enum Socket {}
-
-#[cfg(not(unix))]
-impl Socket {
-	pub fn bind(path: &Path) -> anyhow::Result<Self> {
-		anyhow::bail!(
-			"--control {} takes a Unix socket, which this system lacks",
-			path.display()
-		)
-	}
-
-	pub fn serve(self, _: &egui::Context, _: &tokio::runtime::Handle, _: hotkeys::Keyboard) -> Control {
-		match self {}
-	}
-}
-
 /// Removes the socket's file once the studio ends.
 struct Unlink(PathBuf);
 
@@ -577,7 +548,6 @@ impl Control {
 	}
 }
 
-#[cfg(unix)]
 /// Take connections one at a time from this user's processes.
 async fn accept(listener: tokio::net::UnixListener, send: mpsc::Sender<Asked>, wake: Wake) -> anyhow::Result<()> {
 	let uid = rustix::process::getuid().as_raw();
@@ -600,7 +570,6 @@ async fn accept(listener: tokio::net::UnixListener, send: mpsc::Sender<Asked>, w
 	}
 }
 
-#[cfg(unix)]
 /// Answer one connection's requests in turn until it closes.
 async fn connection(stream: tokio::net::UnixStream, send: &mpsc::Sender<Asked>, wake: &Wake) -> anyhow::Result<()> {
 	let (read, mut write) = stream.into_split();
@@ -627,7 +596,6 @@ async fn connection(stream: tokio::net::UnixStream, send: &mpsc::Sender<Asked>, 
 	}
 }
 
-#[cfg(unix)]
 /// Hand `request` to the window and wait for its answer, giving up if the
 /// asker hangs up first.
 async fn ask(
@@ -652,7 +620,6 @@ async fn ask(
 	}
 }
 
-#[cfg(unix)]
 async fn respond(write: &mut tokio::net::unix::OwnedWriteHalf, reply: Reply) -> anyhow::Result<()> {
 	let mut line = serde_json::to_vec(&reply)?;
 	line.push(b'\n');
