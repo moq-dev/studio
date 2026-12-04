@@ -355,7 +355,7 @@ views! {
 	/// sound.
 	studio_compact: Still, Open::Studio { view: View::Page(Page::Studio), size: HALF, show: "show.toml", relay: false };
 	/// A long message in a window as small as a 1024x768 screen leaves it:
-	/// it keeps beside the layers' rail, clear of Add a layer.
+	/// it keeps between the page's columns, clear of Add a layer.
 	studio_said: Still, Open::Studio { view: View::Said(SAID), size: egui::vec2(1024.0, 681.0), show: "show.toml", relay: false };
 	/// Studio with the host's layer selected, as the `overhaul-edit` mock-up
 	/// frame has it: its row in Layers, its handles and the toolbar of what
