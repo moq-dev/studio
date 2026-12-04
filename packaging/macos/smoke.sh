@@ -140,6 +140,11 @@ name = "Main"
 name = "Clip"
 items = [{ source = "clip", rect = { x = 0, y = 0, width = 640, height = 360 } }]
 
+[[audio_scenes]]
+name = "Program"
+program = true
+sounds = ["clip"]
+
 [sources.clip]
 kind = "media"
 path = "clip.mkv"
