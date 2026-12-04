@@ -14,9 +14,7 @@ use anyhow::Context;
 /// Held while this studio has a file open.
 #[derive(Debug)]
 pub struct Shared {
-	/// `None` in a folder this studio cannot write, where it renames nothing
-	/// either.
-	_lock: Option<File>,
+	_lock: File,
 }
 
 /// Held while this studio alone may change a file that no other has open.
@@ -40,23 +38,20 @@ impl Exclusive {
 }
 
 /// Hold the file at `path` open, waiting for any studio changing it alone,
-/// which does only briefly.
+/// which does only briefly. Refuses a file in a folder this studio cannot
+/// write, where it could not keep another from renaming the file away.
 pub fn share(path: &Path) -> anyhow::Result<Shared> {
 	let at = at(path)?;
 	let lock = match create(&at) {
 		Ok(lock) => lock,
-		// A read-only folder: one another studio made the lock file in is
-		// shared through it, and one no studio has is renamed by none.
-		Err(err) if read_only(&err) => match File::open(&at) {
-			Ok(lock) => lock,
-			Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Shared { _lock: None }),
-			Err(err) => return Err(err).with_context(|| format!("opening {}", at.display())),
-		},
+		Err(err) if read_only(&err) => {
+			return Err(err).with_context(|| format!("cannot lock {}: its folder is read-only", path.display()));
+		}
 		Err(err) => return Err(err).with_context(|| format!("opening {}", at.display())),
 	};
 	lock.lock_shared()
 		.with_context(|| format!("locking {}", at.display()))?;
-	Ok(Shared { _lock: Some(lock) })
+	Ok(Shared { _lock: lock })
 }
 
 /// Hold the file at `path` alone, or `None` if another studio has it open.
@@ -149,23 +144,28 @@ mod tests {
 		claim.try_lock().expect("the folder claim is free");
 	}
 
-	/// In a folder no studio may write, a file opens all the same.
+	/// In a folder no studio may write, a file is refused, even one whose
+	/// lock file another studio made.
 	#[cfg(unix)]
 	#[test]
-	fn shares_in_a_read_only_folder() {
+	fn refuses_a_read_only_folder() {
 		use std::os::unix::fs::PermissionsExt;
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("show.toml");
 		let made = share(&path).unwrap();
 		let other = dir.path().join("other.toml");
 		std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+		std::fs::set_permissions(dir.path().join(DIR), std::fs::Permissions::from_mode(0o555)).unwrap();
+		std::fs::set_permissions(dir.path().join(DIR).join("show.toml"), std::fs::Permissions::from_mode(0o444)).unwrap();
 		// Root writes it anyway, which leaves nothing to test.
 		let writable = create(&dir.path().join("probe")).is_ok();
 		let shared = (!writable).then(|| (share(&path), share(&other)));
+		std::fs::set_permissions(dir.path().join(DIR), std::fs::Permissions::from_mode(0o755)).unwrap();
 		std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
 		if let Some((shared, other)) = shared {
-			shared.expect("shares the lock file there");
-			other.expect("opens with no lock file to share");
+			let err = shared.expect_err("refuses an existing lock file it cannot write");
+			assert!(format!("{err:#}").contains("read-only"), "{err:#}");
+			other.expect_err("refuses with no lock file to share");
 		}
 		drop(made);
 	}
