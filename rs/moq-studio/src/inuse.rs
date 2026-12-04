@@ -14,38 +14,82 @@ use anyhow::Context;
 /// Held while this studio has a file open.
 #[derive(Debug)]
 pub struct Shared {
-	_lock: File,
+	/// `None` in a folder this studio cannot write, where it renames nothing
+	/// either.
+	_lock: Option<File>,
 }
 
 /// Held while this studio alone may change a file that no other has open.
 #[derive(Debug)]
 pub struct Exclusive {
-	_lock: File,
+	lock: File,
+}
+
+impl Exclusive {
+	/// Whether this holds `path`'s lock too, as another name for the same
+	/// file does on a case-insensitive system.
+	pub fn holds(&self, path: &Path) -> anyhow::Result<bool> {
+		let at = at(path)?;
+		let ours = same_file::Handle::from_file(self.lock.try_clone()?)?;
+		match same_file::Handle::from_path(&at) {
+			Ok(theirs) => Ok(ours == theirs),
+			Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+			Err(err) => Err(err).with_context(|| format!("reading {}", at.display())),
+		}
+	}
 }
 
 /// Hold the file at `path` open, waiting for any studio changing it alone,
 /// which does only briefly.
 pub fn share(path: &Path) -> anyhow::Result<Shared> {
-	let (lock, at) = open(path)?;
+	let at = at(path)?;
+	let lock = match create(&at) {
+		Ok(lock) => lock,
+		// A read-only folder: one another studio made the lock file in is
+		// shared through it, and one no studio has is renamed by none.
+		Err(err) if read_only(&err) => match File::open(&at) {
+			Ok(lock) => lock,
+			Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Shared { _lock: None }),
+			Err(err) => return Err(err).with_context(|| format!("opening {}", at.display())),
+		},
+		Err(err) => return Err(err).with_context(|| format!("opening {}", at.display())),
+	};
 	lock.lock_shared()
 		.with_context(|| format!("locking {}", at.display()))?;
-	Ok(Shared { _lock: lock })
+	Ok(Shared { _lock: Some(lock) })
 }
 
 /// Hold the file at `path` alone, or `None` if another studio has it open.
 pub fn take(path: &Path) -> anyhow::Result<Option<Exclusive>> {
-	let (lock, at) = open(path)?;
+	let at = at(path)?;
+	let lock = create(&at).with_context(|| format!("opening {}", at.display()))?;
 	match lock.try_lock() {
-		Ok(()) => Ok(Some(Exclusive { _lock: lock })),
+		Ok(()) => Ok(Some(Exclusive { lock })),
 		Err(std::fs::TryLockError::WouldBlock) => Ok(None),
 		Err(std::fs::TryLockError::Error(err)) => Err(err).with_context(|| format!("locking {}", at.display())),
 	}
 }
 
-/// The lock file for `path`, opened. It sits beside the file every link at
-/// `path` ends in, in its folder with links resolved, so each way of naming
-/// the file finds the same lock.
-fn open(path: &Path) -> anyhow::Result<(File, PathBuf)> {
+fn create(at: &Path) -> std::io::Result<File> {
+	std::fs::OpenOptions::new()
+		.create(true)
+		.truncate(false)
+		.write(true)
+		.open(at)
+}
+
+fn read_only(err: &std::io::Error) -> bool {
+	matches!(
+		err.kind(),
+		std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+	)
+}
+
+/// Where `path`'s lock file is: beside the file every link at `path` ends
+/// in, in its folder with links resolved, so each way of naming the file
+/// finds the same lock. Its own suffix keeps it apart from any other file,
+/// such as a folder's `.moq-studio.lock`.
+fn at(path: &Path) -> anyhow::Result<PathBuf> {
 	let file = crate::autosave::resolve(path).with_context(|| format!("reading {}", path.display()))?;
 	let name = file
 		.file_name()
@@ -59,15 +103,8 @@ fn open(path: &Path) -> anyhow::Result<(File, PathBuf)> {
 		.with_context(|| format!("reading {}", dir.display()))?;
 	let mut lock_name = std::ffi::OsString::from(".");
 	lock_name.push(name);
-	lock_name.push(".lock");
-	let at = dir.join(lock_name);
-	let lock = std::fs::OpenOptions::new()
-		.create(true)
-		.truncate(false)
-		.write(true)
-		.open(&at)
-		.with_context(|| format!("opening {}", at.display()))?;
-	Ok((lock, at))
+	lock_name.push(".open.lock");
+	Ok(dir.join(lock_name))
 }
 
 #[cfg(test)]
@@ -94,5 +131,35 @@ mod tests {
 		let taken = take(&path).unwrap().expect("free once no studio has it open");
 		assert!(take(&path).unwrap().is_none(), "held alone");
 		drop(taken);
+	}
+
+	/// A folder's claim is another lock, even for a file named like it.
+	#[test]
+	fn keeps_apart_from_the_folder_claim() {
+		let dir = tempfile::tempdir().unwrap();
+		let _shared = share(&dir.path().join("moq-studio")).unwrap();
+		let claim = File::create(dir.path().join(".moq-studio.lock")).unwrap();
+		claim.try_lock().expect("the folder claim is free");
+	}
+
+	/// In a folder no studio may write, a file opens all the same.
+	#[cfg(unix)]
+	#[test]
+	fn shares_in_a_read_only_folder() {
+		use std::os::unix::fs::PermissionsExt;
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("show.toml");
+		let made = share(&path).unwrap();
+		let other = dir.path().join("other.toml");
+		std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+		// Root writes it anyway, which leaves nothing to test.
+		let writable = create(&dir.path().join("probe")).is_ok();
+		let shared = (!writable).then(|| (share(&path), share(&other)));
+		std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+		if let Some((shared, other)) = shared {
+			shared.expect("shares the lock file there");
+			other.expect("opens with no lock file to share");
+		}
+		drop(made);
 	}
 }

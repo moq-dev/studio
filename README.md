@@ -163,7 +163,9 @@ beside any show.
 
 Two studios can share a folder of shows: each locks `.moq-studio.lock` there
 while it names, makes, or renames a show, so neither takes a name the other is
-using or moves a file onto one of the other's.
+using or moves a file onto one of the other's. Both can edit the same show at
+once, but it is renamed only once no other studio has it open: each keeps a
+hidden `.<show>.toml.open.lock` beside the show while it has it open.
 
 ## The window
 

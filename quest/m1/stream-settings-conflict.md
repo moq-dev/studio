@@ -20,7 +20,8 @@ Changes:
   committing, and compare against the `Saved` snapshot loaded by this instance
   (preserving fields such as `earlier` that `show::rename` writes; concurrent
   rename while open is refused through `rs/moq-studio/src/inuse.rs`'s
-  per-show lock, which this can reuse).
+  per-show lock; each open window holds that shared, so a save lock reuses
+  the helper keyed to the `.stream.toml` file instead).
 - Merge non-overlapping field changes onto the current on-disk state (and check
   credential changes before updating keyring entries) or return a clear
   conflict error when the same field changed concurrently.

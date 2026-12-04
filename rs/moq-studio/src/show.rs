@@ -396,12 +396,11 @@ pub fn rename(path: &Path, name: &str, recordings: &Path) -> anyhow::Result<Path
 	let old = self::name(path);
 	// Another studio with the show open would write it back under the old
 	// name; one with a show open at `to` whose files were deleted would write
-	// over this one. A rename only cased apart takes the same lock file twice
-	// on a case-insensitive system, which would refuse itself.
-	let recased = name.to_lowercase() == old.to_lowercase();
-	let _from =
+	// over this one. A name only cased apart shares the lock file on a
+	// case-insensitive system, which is held already.
+	let from =
 		crate::inuse::take(path)?.with_context(|| format!("{old} is open in another window; close it there first"))?;
-	let _to = match recased {
+	let _to = match from.holds(&to)? {
 		true => None,
 		false => {
 			Some(crate::inuse::take(&to)?.with_context(|| format!("a show called {name} is open in another window"))?)
@@ -414,6 +413,7 @@ pub fn rename(path: &Path, name: &str, recordings: &Path) -> anyhow::Result<Path
 		// A name only cased apart is the show's own on a case-insensitive
 		// system; any other name for the same file, such as a hard link, is
 		// not. A dangling link there counts, as a write would follow it.
+		let recased = name.to_lowercase() == old.to_lowercase();
 		let met = occupied(&to)? && !(recased && same_file::is_same_file(&from, &to).unwrap_or(false));
 		anyhow::ensure!(!met, "another show is called {name}");
 	}
@@ -966,6 +966,25 @@ mod tests {
 		let (_elsewhere, _) = Autosave::open(again.clone()).unwrap();
 		assert!(rename(&talk, "Again", &recordings).is_err());
 		assert!(talk.exists() && !again.exists());
+	}
+
+	/// A show open under its own name cased apart, a show of its own on a
+	/// case-sensitive system, keeps the rename from landing there.
+	#[test]
+	fn a_rename_only_cased_apart_checks_the_new_name() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("talk.toml");
+		std::fs::write(&path, Collection::new().to_toml().unwrap()).unwrap();
+		let cased = dir.path().join("Talk.toml");
+		let sensitive = !cased.exists();
+		let result = match sensitive {
+			true => {
+				let _elsewhere = Autosave::open(cased.clone()).unwrap();
+				rename(&path, "Talk", &dir.path().join("never made"))
+			}
+			false => rename(&path, "Talk", &dir.path().join("never made")),
+		};
+		assert_eq!(result.is_err(), sensitive, "{result:?}");
 	}
 
 	/// A dangling link at the new name is another show's, which a write
