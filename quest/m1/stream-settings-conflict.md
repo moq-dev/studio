@@ -19,8 +19,8 @@ Changes:
   under a directory or per-file lock, re-read the on-disk `.stream.toml` before
   committing, and compare against the `Saved` snapshot loaded by this instance
   (preserving fields such as `earlier` that `show::rename` writes; concurrent
-  rename while open is blocked by
-  [show-rename-lock.md](/quest/m0/show-rename-lock.md)).
+  rename while open is refused through `rs/moq-studio/src/inuse.rs`'s
+  per-show lock, which this can reuse).
 - Merge non-overlapping field changes onto the current on-disk state (and check
   credential changes before updating keyring entries) or return a clear
   conflict error when the same field changed concurrently.
