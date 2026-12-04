@@ -15,12 +15,57 @@ use url::Url;
 
 use crate::engine::{Destination, Relay};
 use crate::guests;
+use crate::record::Recorder;
 
 /// The broadcast path a show without one goes live at.
 pub const BROADCAST: &str = "studio";
 
-/// A token to keep for a relay, or `None` to forget its saved one.
-pub type Token = (Url, Option<String>);
+/// A token to keep for a relay, or `None` to forget its saved one, by the
+/// setting it was typed beside.
+pub type Token = (Slot, Url, Option<String>);
+
+/// Which of a show's relay settings a token goes with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+	Relay,
+	Failover,
+}
+
+impl Slot {
+	/// The [`Saved`] field it names.
+	pub fn name(self) -> &'static str {
+		match self {
+			Self::Relay => "relay",
+			Self::Failover => "failover",
+		}
+	}
+}
+
+/// A save that did not land, with the edits it dropped for another studio's
+/// before it failed, which the form holding them lets go of all the same.
+#[derive(Debug)]
+pub struct Refused {
+	pub dropped: Vec<&'static str>,
+	pub err: anyhow::Error,
+}
+
+impl From<anyhow::Error> for Refused {
+	fn from(err: anyhow::Error) -> Self {
+		Self {
+			dropped: Vec::new(),
+			err,
+		}
+	}
+}
+
+impl std::fmt::Display for Refused {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match f.alternate() {
+			true => write!(f, "{:#}", self.err),
+			false => write!(f, "{}", self.err),
+		}
+	}
+}
 
 /// What `<show>.stream.toml` holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -135,6 +180,10 @@ pub struct Stream {
 	/// and going live dial from one socket per relay, which a fixed
 	/// `--connect-bind` port can be bound for only once.
 	clients: Arc<Mutex<Vec<Cached>>>,
+	/// Each relay's token as this studio last read or saved it, by its
+	/// address without a query, shared by every clone, so a save can tell
+	/// one another studio changed since.
+	seen: Arc<Mutex<HashMap<Url, Option<String>>>>,
 }
 
 /// A relay's client, by the address and tokens it was set up with.
@@ -156,11 +205,7 @@ impl Stream {
 		credentials: Credentials,
 	) -> anyhow::Result<Self> {
 		let path = path(scene);
-		let saved = match std::fs::read_to_string(&path) {
-			Ok(text) => toml::from_str(&text).with_context(|| format!("reading {}", path.display()))?,
-			Err(err) if err.kind() == std::io::ErrorKind::NotFound => Saved::default(),
-			Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
-		};
+		let saved = read(&path)?;
 		Ok(Self {
 			path,
 			saved,
@@ -169,6 +214,7 @@ impl Stream {
 			quic,
 			credentials,
 			clients: Default::default(),
+			seen: Default::default(),
 		})
 	}
 
@@ -199,31 +245,119 @@ impl Stream {
 		}
 	}
 
-	/// Keep `tokens` and write `saved` to the stream file, all at once, so a
+	/// Keep `tokens` and write `saved`, edited from `base`, to the stream
+	/// file, all at once, so a
 	/// crash leaves the old file or the new one. A token in either relay's
 	/// address moves to the credential store first, so the file never holds
 	/// one. A failure puts back every token it replaced, so a save never
 	/// half lands.
 	///
+	/// Another studio may have saved the show's settings since `base` was
+	/// read: each setting `saved` leaves as `base` has it takes theirs, and
+	/// one both changed apart keeps theirs, dropping this edit, and any token
+	/// typed for its address, by the names it returns. A token for a relay
+	/// the merged settings no longer name, or one another studio changed
+	/// since this one read it, refuses the save, as does a merge that leaves
+	/// settings which cannot be saved, still naming what it dropped. Holding the stream file's folder
+	/// against every other studio from that read until the file lands, it
+	/// refuses a guests' room this studio could not join, then moves
+	/// `recorder` to the folder the settings save recordings in.
+	///
 	/// Blocks on the credential store: call it off the window's thread, and
 	/// outside an async task.
-	pub fn save(&mut self, mut saved: Saved, tokens: &[Token]) -> anyhow::Result<()> {
+	pub fn save(
+		&mut self,
+		base: &Saved,
+		mut saved: Saved,
+		tokens: &[Token],
+		recorder: &Recorder,
+	) -> Result<Vec<&'static str>, Refused> {
 		let mut tokens = tokens.to_vec();
-		for url in [&mut saved.relay, &mut saved.failover].into_iter().flatten() {
-			if let Some(token) = take_token(url) {
-				tokens.push((url.clone(), Some(token)));
+		for (slot, url) in [(Slot::Relay, &mut saved.relay), (Slot::Failover, &mut saved.failover)] {
+			if let Some(url) = url
+				&& let Some(token) = take_token(url)
+			{
+				tokens.push((slot, url.clone(), Some(token)));
+			}
+		}
+		// The folder of the file written, through any links, so every studio
+		// saving it waits on the same lock, whichever folder opened the show.
+		let file = crate::autosave::resolve(&self.path).map_err(anyhow::Error::from)?;
+		let _lock = crate::show::lock(file.parent().unwrap_or(Path::new("")))?;
+		let current = read(&self.path)?;
+		let (merged, dropped) = merge(base, &saved, current);
+		// A token typed beside an address another studio's replaced goes with
+		// it, by its setting, as a failover can share the address's.
+		tokens.retain(|(slot, _, _)| !dropped.contains(&slot.name()));
+		self.save_merged(base, &saved, merged, &tokens, recorder)
+			.map(|()| dropped.clone())
+			.map_err(|err| Refused { dropped, err })
+	}
+
+	/// The rest of [`Self::save`], once `saved` merged into `merged`.
+	fn save_merged(
+		&mut self,
+		base: &Saved,
+		saved: &Saved,
+		merged: Saved,
+		tokens: &[Token],
+		recorder: &Recorder,
+	) -> anyhow::Result<()> {
+		// A room is checked when this save changes it, or when merging brings
+		// in another studio's room or relay, which this one's flags may not
+		// join under.
+		let room = |saved: &Saved| {
+			(
+				self.flags.relay.as_ref().or(saved.relay.as_ref()).cloned(),
+				self.guests_with(saved),
+			)
+		};
+		if room(&merged) != room(saved) || self.guests_with(saved) != self.guests_with(base) {
+			self.check_guests(&merged)?;
+		}
+		let folder = std::path::absolute(self.folder(&merged))?;
+		// Only a move holds off a recording, for as long as the save blocks.
+		let moving = (folder != recorder.dir())
+			.then(|| recorder.moving(&folder))
+			.transpose()?;
+		// A store that writes but cannot read still saves; only a failure
+		// then cannot put back what it held.
+		let befores: Vec<_> = tokens
+			.iter()
+			.map(|(_, url, _)| self.credentials.get(url).map_err(|err| format!("{err:#}")))
+			.collect();
+		let named: Vec<Url> = [&self.flags.relay, &self.flags.failover, &merged.relay, &merged.failover]
+			.into_iter()
+			.flatten()
+			.map(bare)
+			.collect();
+		for (_, url, _) in tokens {
+			anyhow::ensure!(
+				named.contains(&bare(url)),
+				"another studio changed the relay {} its token was typed for; type it again beside the relay now set",
+				bare(url)
+			);
+		}
+		{
+			let seen = self.seen.lock().unwrap();
+			for ((_, url, token), before) in tokens.iter().zip(&befores) {
+				let (Ok(before), Some(seen)) = (before, seen.get(&bare(url))) else {
+					continue;
+				};
+				anyhow::ensure!(
+					before == seen || before == token,
+					"another studio changed the token for {} since this one read it; type yours again to save it over theirs",
+					bare(url)
+				);
 			}
 		}
 		let mut kept = Vec::new();
 		let result = (|| {
-			for (url, token) in &tokens {
-				// A store that writes but cannot read still saves; only a
-				// failure then cannot put back what it held.
-				let before = self.credentials.get(url).map_err(|err| format!("{err:#}"));
+			for ((_, url, token), before) in tokens.iter().zip(befores) {
 				kept.push((url, before));
 				self.credentials.set(url, token.as_deref())?;
 			}
-			self.write(&saved)
+			self.write(&merged)
 		})();
 		if let Err(err) = result {
 			// Every one is tried, so one the store refuses leaves the rest put back.
@@ -236,10 +370,7 @@ impl Stream {
 						Err(unread) => anyhow::anyhow!("it could not be read: {unread}"),
 					};
 					// Never the query, which could carry a token.
-					let mut shown = (*url).clone();
-					shown.set_query(None);
-					shown.set_fragment(None);
-					Some(format!("{shown} ({restore:#})"))
+					Some(format!("{} ({restore:#})", bare(url)))
 				})
 				.collect();
 			return Err(match lost.is_empty() {
@@ -250,7 +381,14 @@ impl Stream {
 				)),
 			});
 		}
-		self.saved = saved;
+		if let Some(moving) = moving {
+			moving.finish();
+		}
+		let mut seen = self.seen.lock().unwrap();
+		for (_, url, token) in tokens {
+			seen.insert(bare(url), token.clone());
+		}
+		self.saved = merged;
 		Ok(())
 	}
 
@@ -284,11 +422,17 @@ impl Stream {
 		self.flags.on_demand || self.saved.on_demand
 	}
 
-	/// Where recordings are saved for the show at `scene`.
-	pub fn recordings(&self, scene: &Path) -> PathBuf {
+	/// Where recordings are saved.
+	pub fn recordings(&self) -> PathBuf {
+		self.folder(&self.saved)
+	}
+
+	/// Where recordings are saved under `saved` and the flags: the stream
+	/// file sits beside the scene file, in the folder it names.
+	fn folder(&self, saved: &Saved) -> PathBuf {
 		match &self.flags.recordings {
 			Some(dir) => dir.clone(),
-			None => self.saved.folder(scene),
+			None => saved.folder(&self.path),
 		}
 	}
 
@@ -305,7 +449,7 @@ impl Stream {
 	/// Refuse `saved` unless guests could join the room it sets, under the
 	/// flags, on its relay: with both a room and its key, a key that reads,
 	/// and a relay and join page a browser can reach.
-	pub fn check_guests(&self, saved: &Saved) -> anyhow::Result<()> {
+	fn check_guests(&self, saved: &Saved) -> anyhow::Result<()> {
 		let relay = self.flags.relay.as_ref().or(saved.relay.as_ref());
 		self.guests_with(saved).load(relay)?;
 		Ok(())
@@ -404,10 +548,14 @@ impl Stream {
 				let tokens = match (flagged, carried) {
 					(true, _) => self.flags.tokens.clone(),
 					(false, true) => Vec::new(),
-					(false, false) => match self.credentials.get(url)? {
-						Some(token) => vec![token.parse().map_err(|err| anyhow::anyhow!("{err}"))?],
-						None => Vec::new(),
-					},
+					(false, false) => {
+						let token = self.credentials.get(url)?;
+						self.seen.lock().unwrap().insert(bare(url), token.clone());
+						match token {
+							Some(token) => vec![token.parse().map_err(|err| anyhow::anyhow!("{err}"))?],
+							None => Vec::new(),
+						}
+					}
 				};
 				Ok((url.clone(), tokens))
 			})
@@ -426,6 +574,51 @@ impl Stream {
 			on_demand: self.on_demand(),
 		})
 	}
+}
+
+/// What the stream file at `path` holds, or none yet.
+pub(crate) fn read(path: &Path) -> anyhow::Result<Saved> {
+	match std::fs::read_to_string(path) {
+		Ok(text) => toml::from_str(&text).with_context(|| format!("reading {}", path.display())),
+		Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Saved::default()),
+		Err(err) => Err(err).with_context(|| format!("reading {}", path.display())),
+	}
+}
+
+/// `ours`, the settings this studio saves over `base`, the ones it read,
+/// onto `theirs`, the ones saved since: each setting `ours` changed from
+/// `base` replaces theirs, except where `theirs` changed it to another,
+/// which keeps theirs; those settings' names, the edits it dropped.
+fn merge(base: &Saved, ours: &Saved, mut theirs: Saved) -> (Saved, Vec<&'static str>) {
+	let mut dropped = Vec::new();
+	macro_rules! merge {
+		($($field:ident),* $(,)?) => {
+			// Destructured, so a new setting cannot be left out.
+			let Saved { $($field: _),* } = base;
+			$(
+				if ours.$field != base.$field {
+					match theirs.$field == base.$field || theirs.$field == ours.$field {
+						true => theirs.$field = ours.$field.clone(),
+						false => dropped.push(stringify!($field)),
+					}
+				}
+			)*
+		};
+	}
+	merge!(
+		relay,
+		failover,
+		broadcast,
+		on_demand,
+		recordings,
+		room,
+		room_key,
+		join_page,
+		guest_expiry,
+		guests_appear,
+		earlier
+	);
+	(theirs, dropped)
 }
 
 /// `show.stream.toml` for `show.toml`.
@@ -470,6 +663,15 @@ fn take_token(url: &mut Url) -> Option<String> {
 		}
 	}
 	token
+}
+
+/// `url` without a query or a fragment, which a token could ride: what the
+/// credential store keeps its token under.
+fn bare(url: &Url) -> Url {
+	let mut url = url.clone();
+	url.set_query(None);
+	url.set_fragment(None);
+	url
 }
 
 /// What the credential store keeps tokens under.
@@ -536,9 +738,7 @@ impl Credentials {
 			.0
 			.as_ref()
 			.map_err(|err| anyhow::anyhow!("no credential store: {err}"))?;
-		let mut user = url.clone();
-		user.set_query(None);
-		user.set_fragment(None);
+		let user = bare(url);
 		let modifiers: Option<&HashMap<&str, &str>> = None;
 		store
 			.build(SERVICE, user.as_str(), modifiers)
@@ -577,21 +777,28 @@ mod tests {
 
 	/// A save that cannot write its file leaves every token as it was, the
 	/// ones given and the one an address carries alike.
-	#[test]
-	fn a_failed_save_puts_back_the_tokens() {
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn a_failed_save_puts_back_the_tokens() {
 		let dir = tempfile::tempdir().unwrap();
+		let recorder = Recorder::idle(dir.path());
 		let mut stream = stream(dir.path(), Flags::default());
 		let a: Url = "https://a.example/".parse().unwrap();
 		let b: Url = "https://b.example/".parse().unwrap();
 		stream.credentials.set(&a, Some("old")).unwrap();
-		// No file can be written where a directory stands.
-		std::fs::create_dir(&stream.path).unwrap();
+		// Read as none yet, but written through to a folder that is not there.
+		std::os::unix::fs::symlink(dir.path().join("gone").join("show.stream.toml"), &stream.path).unwrap();
 		let saved = Saved {
 			relay: Some("https://b.example/?jwt=new".parse().unwrap()),
 			..Default::default()
 		};
 		stream
-			.save(saved, &[(a.clone(), Some("newer".into()))])
+			.save(
+				&stream.saved().clone(),
+				saved,
+				&[(Slot::Relay, a.clone(), Some("newer".into()))],
+				&recorder,
+			)
 			.expect_err("the file cannot be written");
 		assert_eq!(stream.credentials.get(&a).unwrap().as_deref(), Some("old"));
 		assert_eq!(stream.credentials.get(&b).unwrap(), None);
@@ -601,9 +808,10 @@ mod tests {
 	/// The settings round-trip through the file beside the scene file, which
 	/// a token in a relay's address never reaches: the credential store takes
 	/// it, and the address keeps the rest of its query.
-	#[test]
-	fn saves_beside_the_scene_file_without_a_token() {
+	#[tokio::test]
+	async fn saves_beside_the_scene_file_without_a_token() {
 		let dir = tempfile::tempdir().unwrap();
+		let recorder = Recorder::idle(dir.path());
 		let mut first = stream(dir.path(), Flags::default());
 		assert_eq!(first.path(), dir.path().join("show.stream.toml"));
 		assert_eq!(first.broadcast(), BROADCAST);
@@ -614,7 +822,7 @@ mod tests {
 			guest_expiry: Some(Duration::from_secs(3600)),
 			..Default::default()
 		};
-		first.save(saved, &[]).unwrap();
+		first.save(&first.saved().clone(), saved, &[], &recorder).unwrap();
 		let text = std::fs::read_to_string(first.path()).unwrap();
 		assert!(!text.contains("secret"), "the token reached the file: {text}");
 
@@ -639,15 +847,18 @@ mod tests {
 
 	/// A flag wins over the saved setting for its run, and saving another
 	/// setting never writes the flag's value back.
-	#[test]
-	fn flags_win_and_are_never_saved() {
+	#[tokio::test]
+	async fn flags_win_and_are_never_saved() {
 		let dir = tempfile::tempdir().unwrap();
+		let recorder = Recorder::idle(dir.path());
 		let saved = Saved {
 			relay: Some("https://saved.example/".parse().unwrap()),
 			broadcast: Some("saved".into()),
 			..Default::default()
 		};
-		stream(dir.path(), Flags::default()).save(saved.clone(), &[]).unwrap();
+		stream(dir.path(), Flags::default())
+			.save(&Saved::default(), saved.clone(), &[], &recorder)
+			.unwrap();
 		let flags = Flags {
 			relay: Some("https://flag.example/".parse().unwrap()),
 			on_demand: true,
@@ -662,17 +873,367 @@ mod tests {
 
 		flagged
 			.save(
+				&flagged.saved().clone(),
 				Saved {
 					broadcast: Some("renamed".into()),
 					..flagged.saved().clone()
 				},
 				&[],
+				&recorder,
 			)
 			.unwrap();
 		let reread = stream(dir.path(), Flags::default());
 		assert_eq!(reread.relay().unwrap().as_str(), "https://saved.example/");
 		assert_eq!(reread.broadcast(), "renamed");
 		assert!(!reread.on_demand());
+	}
+
+	/// Two studios with the same show open each save a different setting,
+	/// and both land, beside what a rename noted; an edit to a setting the
+	/// other changed to something else is dropped, keeping theirs, while the
+	/// rest of that save lands.
+	#[tokio::test]
+	async fn concurrent_saves_merge_or_drop() {
+		let dir = tempfile::tempdir().unwrap();
+		let recorder = Recorder::idle(dir.path());
+		let mut first = stream(dir.path(), Flags::default());
+		let mut second = stream(dir.path(), Flags::default());
+		let mut renamed = stream(dir.path(), Flags::default());
+		let earlier = Saved {
+			earlier: vec!["Old".into()],
+			..renamed.saved().clone()
+		};
+		renamed.save(&renamed.saved().clone(), earlier, &[], &recorder).unwrap();
+		let broadcast = Saved {
+			broadcast: Some("first".into()),
+			..first.saved().clone()
+		};
+		first.save(&first.saved().clone(), broadcast, &[], &recorder).unwrap();
+		let on_demand = Saved {
+			on_demand: true,
+			..second.saved().clone()
+		};
+		second.save(&second.saved().clone(), on_demand, &[], &recorder).unwrap();
+		let both = Saved {
+			broadcast: Some("first".into()),
+			on_demand: true,
+			earlier: vec!["Old".into()],
+			..Default::default()
+		};
+		assert_eq!(second.saved(), &both, "the second studio sees the first's setting");
+		assert_eq!(stream(dir.path(), Flags::default()).saved(), &both);
+
+		let clash = Saved {
+			broadcast: Some("second".into()),
+			..both.clone()
+		};
+		let mut stale = first.clone();
+		stale
+			.save(&stale.saved().clone(), clash.clone(), &[], &recorder)
+			.unwrap();
+		let dropped = first
+			.save(
+				&first.saved().clone(),
+				Saved {
+					broadcast: Some("third".into()),
+					failover: Some("https://failover.example/".parse().unwrap()),
+					..first.saved().clone()
+				},
+				&[],
+				&recorder,
+			)
+			.unwrap();
+		assert_eq!(dropped, ["broadcast"], "the clashing edit is dropped");
+		let kept = Saved {
+			failover: Some("https://failover.example/".parse().unwrap()),
+			..clash.clone()
+		};
+		assert_eq!(
+			first.saved(),
+			&kept,
+			"theirs is kept, beside the edit that did not clash"
+		);
+		assert_eq!(stream(dir.path(), Flags::default()).saved(), &kept);
+		// The same change from both is no clash.
+		let dropped = stale.save(&clash, kept.clone(), &[], &recorder).unwrap();
+		assert!(dropped.is_empty(), "{dropped:?}");
+		assert_eq!(stale.saved(), &kept);
+	}
+
+	/// A guests' room is checked against the relay it merges with: one set by
+	/// another studio is refused under a relay its key is not for, while a
+	/// save that leaves the room and relay as the file has them still lands.
+	#[tokio::test]
+	async fn a_merged_room_is_checked_against_the_merged_relay() {
+		let dir = tempfile::tempdir().unwrap();
+		let recorder = Recorder::idle(dir.path());
+		let key = dir.path().join("room.jwk");
+		crate::guests::tests::key("show/room", &[""], &[""])
+			.to_file(&key)
+			.unwrap();
+		let show: Url = "https://relay.example/show".parse().unwrap();
+		let other: Url = "https://relay.example/other".parse().unwrap();
+		let mut first = stream(dir.path(), Flags::default());
+		first
+			.save(
+				&first.saved().clone(),
+				Saved {
+					relay: Some(show.clone()),
+					..Default::default()
+				},
+				&[],
+				&recorder,
+			)
+			.unwrap();
+		let mut second = first.clone();
+		let mut third = first.clone();
+		let room = Saved {
+			room: Some("room".into()),
+			room_key: Some(key.clone()),
+			..first.saved().clone()
+		};
+		first
+			.save(&first.saved().clone(), room.clone(), &[], &recorder)
+			.unwrap();
+
+		let moved = Saved {
+			relay: Some(other.clone()),
+			..second.saved().clone()
+		};
+		let mut sixth = first.clone();
+		let refused = second.save(&second.saved().clone(), moved, &[], &recorder).unwrap_err();
+		assert!(format!("{refused:#}").contains("scope"), "{refused:#}");
+		assert_eq!(stream(dir.path(), Flags::default()).saved(), &room);
+
+		// Merged settings that cannot be saved still name what was dropped
+		// for another studio's, which the form lets go of.
+		first
+			.save(
+				&first.saved().clone(),
+				Saved {
+					room: None,
+					room_key: None,
+					..first.saved().clone()
+				},
+				&[],
+				&recorder,
+			)
+			.unwrap();
+		let refused = sixth
+			.save(
+				&sixth.saved().clone(),
+				Saved {
+					room: Some("another".into()),
+					room_key: Some(dir.path().join("another.jwk")),
+					join_page: Some("https://studio.example/join/".parse().unwrap()),
+					..sixth.saved().clone()
+				},
+				&[],
+				&recorder,
+			)
+			.unwrap_err();
+		assert!(format!("{refused:#}").contains("both a room"), "{refused:#}");
+		assert_eq!(refused.dropped, ["room", "room_key"]);
+		first
+			.save(&first.saved().clone(), room.clone(), &[], &recorder)
+			.unwrap();
+
+		let unrelated = Saved {
+			on_demand: true,
+			..third.saved().clone()
+		};
+		third.save(&third.saved().clone(), unrelated, &[], &recorder).unwrap();
+		assert_eq!(third.guests().room.as_deref(), Some("room"));
+
+		// A room edited onto a relay another studio moved meanwhile is
+		// checked against that relay.
+		let cleared = Saved {
+			room: None,
+			room_key: None,
+			..third.saved().clone()
+		};
+		third.save(&third.saved().clone(), cleared, &[], &recorder).unwrap();
+		let mut fifth = third.clone();
+		third
+			.save(
+				&third.saved().clone(),
+				Saved {
+					relay: Some("https://relay.example/elsewhere".parse().unwrap()),
+					..third.saved().clone()
+				},
+				&[],
+				&recorder,
+			)
+			.unwrap();
+		let refused = fifth
+			.save(
+				&fifth.saved().clone(),
+				Saved {
+					room: Some("room".into()),
+					room_key: Some(key),
+					..fifth.saved().clone()
+				},
+				&[],
+				&recorder,
+			)
+			.unwrap_err();
+		assert!(format!("{refused:#}").contains("scope"), "{refused:#}");
+	}
+
+	/// A token goes with the setting it was typed beside: a relay edit
+	/// dropped for another studio's drops its token, but never one typed for
+	/// a failover at the same address.
+	#[tokio::test]
+	async fn a_dropped_relay_keeps_the_failovers_token() {
+		let dir = tempfile::tempdir().unwrap();
+		let recorder = Recorder::idle(dir.path());
+		let shared: Url = "https://shared.example/".parse().unwrap();
+		let mut first = stream(dir.path(), Flags::default());
+		let start = Saved {
+			relay: Some("https://a.example/".parse().unwrap()),
+			failover: Some(shared.clone()),
+			..Default::default()
+		};
+		first.save(&Saved::default(), start, &[], &recorder).unwrap();
+		let mut stale = first.clone();
+		let theirs = Saved {
+			relay: Some("https://c.example/".parse().unwrap()),
+			..first.saved().clone()
+		};
+		first.save(&first.saved().clone(), theirs, &[], &recorder).unwrap();
+
+		let ours = Saved {
+			relay: Some(shared.clone()),
+			..stale.saved().clone()
+		};
+		let tokens = [
+			(Slot::Relay, shared.clone(), Some("relay".into())),
+			(Slot::Failover, shared.clone(), Some("failover".into())),
+		];
+		let dropped = stale.save(&stale.saved().clone(), ours, &tokens, &recorder).unwrap();
+		assert_eq!(dropped, ["relay"]);
+		assert_eq!(stale.relay().unwrap().as_str(), "https://c.example/");
+		assert_eq!(
+			stale.credentials.get(&shared).unwrap().as_deref(),
+			Some("failover"),
+			"only the relay's token was dropped"
+		);
+	}
+
+	/// A save that merges in another studio's recordings folder moves this
+	/// studio's recorder there before the file lands; one that cannot move
+	/// it, as while recording, is refused.
+	#[tokio::test]
+	async fn a_merged_folder_moves_the_recorder() {
+		let dir = tempfile::tempdir().unwrap();
+		let theirs = dir.path().join("theirs");
+		let ours = Recorder::idle(dir.path());
+		let other = Recorder::idle(dir.path());
+		let mut first = stream(dir.path(), Flags::default());
+		let mut second = stream(dir.path(), Flags::default());
+		let folder = Saved {
+			recordings: Some(theirs.clone()),
+			..Default::default()
+		};
+		first.save(&first.saved().clone(), folder, &[], &other).unwrap();
+		assert_eq!(other.dir(), theirs);
+		assert_eq!(ours.dir(), std::path::absolute(dir.path()).unwrap());
+
+		// A save that leaves the folder never holds off a recording.
+		let unmoved = Saved {
+			broadcast: Some("show".into()),
+			..first.saved().clone()
+		};
+		let busy = other.moving(&theirs).unwrap();
+		first
+			.save(&first.saved().clone(), unmoved, &[], &other)
+			.expect("the folder is not moving");
+		drop(busy);
+
+		let busy = ours.moving(dir.path()).unwrap();
+		let on_demand = Saved {
+			on_demand: true,
+			..second.saved().clone()
+		};
+		second
+			.save(&second.saved().clone(), on_demand.clone(), &[], &ours)
+			.expect_err("the recorder is already moving");
+		drop(busy);
+		second.save(&second.saved().clone(), on_demand, &[], &ours).unwrap();
+		assert_eq!(ours.dir(), theirs, "the recorder followed the merged folder");
+	}
+
+	/// A relay's token another studio saved since this one read it is not
+	/// replaced unseen; once read again, it is.
+	#[tokio::test]
+	async fn a_token_changed_elsewhere_is_not_replaced_unseen() {
+		let dir = tempfile::tempdir().unwrap();
+		let recorder = Recorder::idle(dir.path());
+		let relay: Url = "https://a.example/".parse().unwrap();
+		let mut first = stream(dir.path(), Flags::default());
+		let mut second = first.clone();
+		second.seen = Default::default();
+		let saved = Saved {
+			relay: Some(relay.clone()),
+			..Default::default()
+		};
+		first
+			.save(&first.saved().clone(), saved.clone(), &[], &recorder)
+			.unwrap();
+		assert_eq!(first.dials(Switched::default()).unwrap()[0].1, []);
+		second.dials(Switched::default()).unwrap();
+		second
+			.save(
+				&second.saved().clone(),
+				saved.clone(),
+				&[(Slot::Relay, relay.clone(), Some("second".into()))],
+				&recorder,
+			)
+			.unwrap();
+		let refused = first
+			.save(
+				&first.saved().clone(),
+				saved.clone(),
+				&[(Slot::Relay, relay.clone(), Some("first".into()))],
+				&recorder,
+			)
+			.unwrap_err();
+		assert!(format!("{refused:#}").contains("changed the token"), "{refused:#}");
+		assert_eq!(first.credentials.get(&relay).unwrap().as_deref(), Some("second"));
+		// A token typed beside a relay another studio replaced meanwhile.
+		let mut stale = first.clone();
+		let moved = Saved {
+			relay: Some("https://b.example/".parse().unwrap()),
+			..Default::default()
+		};
+		second.save(&second.saved().clone(), moved, &[], &recorder).unwrap();
+		let refused = stale
+			.save(
+				&saved.clone(),
+				saved.clone(),
+				&[(Slot::Relay, relay.clone(), Some("first".into()))],
+				&recorder,
+			)
+			.unwrap_err();
+		assert!(
+			format!("{refused:#}").contains("its token was typed for"),
+			"{refused:#}"
+		);
+		let back = Saved {
+			relay: Some(relay.clone()),
+			..Default::default()
+		};
+		second.save(&second.saved().clone(), back, &[], &recorder).unwrap();
+		first.dials(Switched::default()).unwrap();
+		first
+			.save(
+				&first.saved().clone(),
+				saved,
+				&[(Slot::Relay, relay.clone(), Some("first".into()))],
+				&recorder,
+			)
+			.unwrap();
+		assert_eq!(first.credentials.get(&relay).unwrap().as_deref(), Some("first"));
 	}
 
 	/// An unknown key is refused rather than dropped on the next save.
@@ -811,6 +1372,7 @@ mod tests {
 	#[tokio::test]
 	async fn a_relay_is_set_up_once() {
 		let dir = tempfile::tempdir().unwrap();
+		let recorder = Recorder::idle(dir.path());
 		let relay: Url = "https://a.example/".parse().unwrap();
 		let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
 		let mut client = moq_tokio::connect::Config::default();
@@ -826,11 +1388,13 @@ mod tests {
 		.unwrap();
 		stream
 			.save(
+				&stream.saved().clone(),
 				Saved {
 					relay: Some(relay.clone()),
 					..Default::default()
 				},
 				&[],
+				&recorder,
 			)
 			.unwrap();
 		let only = Switched {
@@ -847,12 +1411,14 @@ mod tests {
 		let mut paired = stream.clone();
 		paired
 			.save(
+				&paired.saved().clone(),
 				Saved {
 					relay: Some(relay),
 					failover: Some("https://b.example/".parse().unwrap()),
 					..Default::default()
 				},
 				&[],
+				&recorder,
 			)
 			.unwrap();
 		let refused = paired.relays(only).err().expect("a fixed port with a failover");
