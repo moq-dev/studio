@@ -735,7 +735,7 @@ impl Run {
 
 /// The longest file name, in bytes of UTF-8, that common file systems take.
 /// Windows counts UTF-16 units instead, which are never more.
-const MAX_NAME: usize = 255;
+pub(crate) const MAX_NAME: usize = 255;
 
 /// The most a recording's files add to a stem: the largest number [`create`]
 /// gives, and the longest name a file takes from there, its repair's, which
@@ -779,7 +779,7 @@ fn source_stem(program: &str, name: &str) -> String {
 }
 
 /// The longest start of `text` within `bytes`, cut between characters.
-fn truncate(text: &str, bytes: usize) -> &str {
+pub(crate) fn truncate(text: &str, bytes: usize) -> &str {
 	let mut end = bytes.min(text.len());
 	while !text.is_char_boundary(end) {
 		end -= 1;

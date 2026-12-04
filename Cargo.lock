@@ -4875,6 +4875,7 @@ dependencies = [
  "egui_extras",
  "egui_kittest",
  "futures-util",
+ "getrandom 0.4.3",
  "global-hotkey",
  "hang",
  "humantime",

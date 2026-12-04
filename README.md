@@ -2207,7 +2207,7 @@ apply. A clip reaches back only 30 seconds, so a marker older than that has
 no clip; its scissors say so.
 
 The markers are kept beside the recordings, not in the scene file:
-`show 2026-11-18T12-00-00Z-1a2b-0.markers.toml` for `show.toml`, named for when
+`show 2026-11-18T12-00-00Z-1a2b3c4d.markers.toml` for `show.toml`, named for when
 the studio opened the show and the session that did, so two studios on the
 same show never share a file, lists each marker's number, the UTC moment it was
 dropped, and its name. It is written again on every change and removed once

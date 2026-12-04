@@ -6,7 +6,6 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use anyhow::Context;
@@ -83,16 +82,18 @@ impl Markers {
 			.to_string()
 			.replace(':', "-");
 		// Two studios opened on the same show in the same second must not write
-		// or remove each other's file: the process id tells the studios on this
-		// machine apart, and a count the sessions within one.
-		static SESSIONS: AtomicU32 = AtomicU32::new(0);
-		let session = format!(
-			"{:x}-{:x}",
-			std::process::id(),
-			SESSIONS.fetch_add(1, Ordering::Relaxed)
-		);
+		// or remove each other's file. A process id would not tell them apart
+		// across Flatpak launches, which each see their own, so each session
+		// draws its own.
+		let mut token = [0; 4];
+		getrandom::fill(&mut token).expect("the system has a source of randomness");
+		let session = u32::from_be_bytes(token);
+		// The file name holds what the stamp, session, and extension add, so a
+		// long show name is cut, not refused by the file system.
+		let suffix = format!(" {stamp}-{session:08x}.markers.toml");
+		let show = crate::record::truncate(show, crate::record::MAX_NAME - suffix.len());
 		Self {
-			file: format!("{show} {stamp}-{session}.markers.toml"),
+			file: format!("{show}{suffix}"),
 			list: Mutex::default(),
 			writer: Writer::default(),
 		}
@@ -416,6 +417,20 @@ mod tests {
 		first.saved();
 		assert!(!a.exists(), "the first session's last marker is gone");
 		assert_eq!(read(&b), [(1, Some("Other".into()))], "the second is untouched");
+	}
+
+	/// A show name too long for the file system is cut, and the markers are
+	/// still kept.
+	#[test]
+	fn a_long_show_name_is_cut() {
+		let dir = tempfile::tempdir().unwrap();
+		let markers = Markers::new(&"é".repeat(200));
+		let name = markers.path(dir.path()).file_name().unwrap().len();
+		assert!(name <= crate::record::MAX_NAME, "{name} bytes");
+		markers.mark(dir.path(), Instant::now()).unwrap();
+		markers.saved();
+		assert_eq!(markers.failure(), None);
+		assert_eq!(read(&markers.path(dir.path())), [(1, None)]);
 	}
 
 	/// A session holds at most [`MAX`] markers, refused past it until one is

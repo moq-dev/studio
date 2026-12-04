@@ -66,6 +66,9 @@ hang = { workspace = true, features = ["async"] }
 # The system's Videos folder, where a show kept in the app's storage records:
 # XDG user dirs on Linux, Movies on macOS, the known folder on Windows.
 dirs = "6.0"
+# A marker session's name, so two studios on one show never share a file.
+# Already in the graph.
+getrandom = "0.4"
 # Stamps a recording's file name with when it started. Already in the graph
 # through moq-scene's humantime-serde.
 humantime = { workspace = true }
