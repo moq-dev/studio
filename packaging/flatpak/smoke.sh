@@ -4,7 +4,13 @@
 # the camera portal and audio through PipeWire, then quits cleanly when its
 # window closes. Needs flatpak, sway, pipewire, wireplumber, and
 # xdg-desktop-portal on the host.
+# Then it opens a show through its control socket, places the repository's
+# A/V clip while recording, and checks the recording with FFmpeg
+# (`packaging/recording.sh`), which needs ffmpeg too.
 set -euo pipefail
+
+clip=$(cd "$(dirname "$0")/../.." && pwd)/rs/moq-scene/src/test_data/clip.mkv
+verify=$(cd "$(dirname "$0")/.." && pwd)/recording.sh
 
 # The portal starts on the session bus when the studio first calls it, and
 # finds PipeWire in the runtime directory the bus was started with.
@@ -20,16 +26,25 @@ fi
 
 runtime=$XDG_RUNTIME_DIR
 log=$runtime/studio.log
+# The sandbox shares the home folder but not /tmp, so the recorded show, its
+# clip, and its control socket live in the app's data folder.
+data=~/.var/app/live.kixel.studio/data
+mkdir -p "$data"
+work=$(mktemp -d "$data/smoke.XXXXXX")
+recording_log=$work/studio.log
 pids=()
 cleanup() {
     if ((${#pids[@]})); then
         kill "${pids[@]}" 2>/dev/null || true
         wait "${pids[@]}" 2>/dev/null || true
     fi
-    if [[ -f $log ]]; then
-        echo "--- the studio's log"
-        cat "$log"
-    fi
+    for file in "$log" "$recording_log"; do
+        if [[ -f $file ]]; then
+            echo "--- the studio's log, $(basename "$(dirname "$file")")"
+            cat "$file"
+        fi
+    done
+    rm -rf "$work"
 }
 trap cleanup EXIT
 
@@ -89,3 +104,52 @@ until swaymsg -t get_tree | grep -q '"app_id": "live.kixel.studio"'; do
 done
 swaymsg '[app_id="live.kixel.studio"] kill' >/dev/null
 wait "$studio" || fail "the studio did not quit cleanly when its window closed"
+
+# A show with an empty scene and the clip in no scene, opened with a
+# control socket and recording beside it. The clip plays for a second, from
+# its start when it goes on program, so it is placed once recording runs.
+cp "$clip" "$work/clip.mkv"
+cat >"$work/show.toml" <<'TOML'
+version = 1
+
+[canvas]
+width = 640
+height = 360
+framerate = 30
+
+[[scenes]]
+name = "Main"
+
+[sources.clip]
+kind = "media"
+path = "clip.mkv"
+restart = true
+TOML
+mkdir "$work/recordings"
+socket=$work/studio.sock
+flatpak run --env=NO_COLOR=1 --command=moq-studio live.kixel.studio \
+    --control "$socket" --recordings "$work/recordings" "$work/show.toml" 2>"$recording_log" &
+studio=$!
+pids+=("$studio")
+await "$studio" "$socket"
+ctl() {
+    flatpak run --command=moq-studio live.kixel.studio ctl --socket "$socket" --reply 60s "$@"
+}
+started=$SECONDS
+ctl wait --state '/app="studio"' --timeout 120s
+ctl click 'Start recording'
+ctl wait --state '/studio/recording=true' --timeout 30s
+ctl click 'Add a layer'
+ctl click 'Add clip'
+ctl wait --state '/studio/show/scenes/0/items/0/source="clip"' --timeout 30s
+# The clip's one second on program, and a margin for the recording to catch up.
+sleep 2
+ctl click 'contains:Stop recording'
+ctl wait --state '/studio/recording=false' --timeout 60s
+ctl quit
+wait "$studio" || fail "the recording studio did not quit cleanly"
+recordings=("$work"/recordings/*.mp4)
+((${#recordings[@]} == 1)) && [[ -f ${recordings[0]} ]] ||
+    fail "the studio recorded ${#recordings[@]} files, not one: ${recordings[*]}"
+"$verify" "${recordings[0]}"
+echo "recorded and checked in $((SECONDS - started)) s"
