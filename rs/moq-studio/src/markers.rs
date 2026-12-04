@@ -11,6 +11,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use anyhow::Context;
 use kio::clock::{Instant, Wall};
 
+use crate::recording_name;
+
 /// The most markers a session holds, which bounds what a key held down, or a
 /// remote firing actions, can make the studio keep.
 pub const MAX: usize = 255;
@@ -76,24 +78,16 @@ struct SavedMarker {
 impl Markers {
 	/// No markers yet, for the show `show` opened now.
 	pub fn new(show: &str) -> Self {
-		// UTC, as a recording's name is stamped, since the studio does not read
-		// the time zone; no colons, which Windows refuses in a file name.
-		let stamp = humantime::format_rfc3339_seconds(kio::clock::wall().into())
-			.to_string()
-			.replace(':', "-");
 		// Two studios opened on the same show in the same second must not write
 		// or remove each other's file. A process id would not tell them apart
 		// across Flatpak launches, which each see their own, so each session
-		// draws 64 random bits, so a shared name is a 2^-64 chance, not worth claiming files for.
+		// draws 64 random bits: a shared name is a 2^-64 chance, not worth
+		// claiming files for.
 		let mut token = [0; 8];
 		getrandom::fill(&mut token).expect("the system has a source of randomness");
-		let session = u64::from_be_bytes(token);
-		// The file name holds what the stamp, session, and extension add, so a
-		// long show name is cut, not refused by the file system.
-		let suffix = format!(" {stamp}-{session:016x}.markers.toml");
-		let show = crate::record::truncate(show, crate::record::MAX_NAME - suffix.len());
+		let stamp = recording_name::stamp(kio::clock::wall());
 		Self {
-			file: format!("{show}{suffix}"),
+			file: recording_name::Show::new(show).markers(&stamp, u64::from_be_bytes(token)),
 			list: Mutex::default(),
 			writer: Writer::default(),
 		}
@@ -426,7 +420,7 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let markers = Markers::new(&"é".repeat(200));
 		let name = markers.path(dir.path()).file_name().unwrap().len();
-		assert!(name <= crate::record::MAX_NAME, "{name} bytes");
+		assert!(name <= crate::recording_name::MAX_NAME, "{name} bytes");
 		markers.mark(dir.path(), Instant::now()).unwrap();
 		markers.saved();
 		assert_eq!(markers.failure(), None);
