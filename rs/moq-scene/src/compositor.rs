@@ -1347,8 +1347,16 @@ impl Compositor {
 				},
 				None => continue,
 			};
-			// Only a layer moved on its clock differs here.
-			if layer.source != *source {
+			// A layer moved on its clock differs here. A reloaded overlay's equal
+			// HTML arrives in a new buffer, which it takes so later frames
+			// compare pointers rather than the whole document.
+			let current = match (&layer.source, source) {
+				(Source::Overlay { html, .. }, Source::Overlay { html: other, .. }) => {
+					std::sync::Arc::ptr_eq(html, other) && layer.source == *source
+				}
+				_ => layer.source == *source,
+			};
+			if !current {
 				layer.source = source.clone();
 			}
 			let probed = source.may_go_dark() && !collection.video.get(name).is_some_and(|video| video.expect_dark);
@@ -6409,6 +6417,46 @@ mod tests {
 			assert_eq!(studio.compositor.stinger(), Some("sting"));
 			let overlay = studio.compositor.layers["third"].overlay.as_ref().unwrap();
 			assert_eq!(overlay.start(), opened, "the stinger's mask ran on");
+		})
+		.await;
+	}
+
+	/// An overlay reloaded with the same HTML keeps its layer and takes the
+	/// new buffer, so later frames compare pointers, not whole documents.
+	#[tokio::test]
+	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	async fn a_reloaded_overlay_shares_its_html() {
+		local(async {
+			let mut collection = collection();
+			let overlay = || Source::Overlay {
+				html: "<body style=\"margin: 0; background: lime\"></body>".into(),
+				width: 8,
+				height: 8,
+				restart: true,
+			};
+			collection.sources.insert("overlay".into(), overlay());
+			collection.scenes[1].items = vec![Item::new("overlay", Rect::fill(&collection.canvas))];
+			let mut studio = Studio::new(collection).await;
+			studio.compositor.set_preview(Some("blue".into()));
+			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			until(|| {
+				studio.render(Instant::now());
+				(pixel(&studio.program(), 1, 1) == GREEN).then_some(())
+			})
+			.await;
+			let opened = studio.compositor.layers["overlay"].overlay.as_ref().unwrap().start();
+
+			studio.collection.sources.insert("overlay".into(), overlay());
+			assert!(studio.sources.sync(&studio.collection).is_empty(), "it plays on");
+			studio.render(Instant::now());
+			let layer = &studio.compositor.layers["overlay"];
+			assert_eq!(layer.overlay.as_ref().unwrap().start(), opened, "the same overlay");
+			let (Source::Overlay { html, .. }, Source::Overlay { html: reloaded, .. }) =
+				(&layer.source, &studio.collection.sources["overlay"])
+			else {
+				unreachable!()
+			};
+			assert!(std::sync::Arc::ptr_eq(html, reloaded));
 		})
 		.await;
 	}
