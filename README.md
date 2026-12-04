@@ -576,6 +576,11 @@ in the same file, as `recordings`, `room`, `room_key`, `join_page`,
 `guest_expiry`, and `guests_appear`, beside `earlier`, the names a renamed
 show had, whose recordings are still its own.
 
+Two studios with the same show open each save only the settings they
+changed, so neither overwrites the other's. When both change the same
+setting, the first save wins: the other studio's pane shows the winning
+value and a note saying its own change was not saved.
+
 ### Settings
 
 The gear opens Settings, one window over the pages: the categories down the

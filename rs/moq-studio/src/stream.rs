@@ -60,36 +60,6 @@ pub struct Saved {
 }
 
 impl Saved {
-	/// These settings with each one `to` changed from `from` taken from `to`.
-	pub fn changed(&self, from: &Saved, to: &Saved) -> Saved {
-		let mut out = self.clone();
-		macro_rules! changed {
-			($($field:ident),* $(,)?) => {
-				// Destructured, so a new setting cannot be left out.
-				let Saved { $($field: _),* } = from;
-				$(
-					if from.$field != to.$field {
-						out.$field = to.$field.clone();
-					}
-				)*
-			};
-		}
-		changed!(
-			relay,
-			failover,
-			broadcast,
-			on_demand,
-			recordings,
-			room,
-			room_key,
-			join_page,
-			guest_expiry,
-			guests_appear,
-			earlier
-		);
-		out
-	}
-
 	/// Where these settings save recordings for the show at `scene`, with no
 	/// flag over them.
 	pub fn folder(&self, scene: &Path) -> PathBuf {
@@ -240,9 +210,10 @@ impl Stream {
 	///
 	/// Another studio may have saved the show's settings since `base` was
 	/// read: each setting `saved` leaves as `base` has it takes theirs, and
-	/// one both changed apart refuses the save, as does a token for a relay
+	/// one both changed apart keeps theirs, dropping this edit, and any token
+	/// typed for its address, by the names it returns. A token for a relay
 	/// the merged settings no longer name, or one another studio changed
-	/// since this one read it. Holding the stream file's folder
+	/// since this one read it, refuses the save. Holding the stream file's folder
 	/// against every other studio from that read until the file lands, it
 	/// refuses a guests' room this studio could not join, then moves
 	/// `recorder` to the folder the settings save recordings in.
@@ -255,7 +226,7 @@ impl Stream {
 		mut saved: Saved,
 		tokens: &[Token],
 		recorder: &Recorder,
-	) -> anyhow::Result<()> {
+	) -> anyhow::Result<Vec<&'static str>> {
 		let mut tokens = tokens.to_vec();
 		for url in [&mut saved.relay, &mut saved.failover].into_iter().flatten() {
 			if let Some(token) = take_token(url) {
@@ -267,8 +238,14 @@ impl Stream {
 		let file = crate::autosave::resolve(&self.path)?;
 		let _lock = crate::show::lock(file.parent().unwrap_or(Path::new("")))?;
 		let current = read(&self.path)?;
-		let merged = merge(base, &saved, current)
-			.with_context(|| format!("{} changed since the show opened", self.path.display()))?;
+		let (merged, dropped) = merge(base, &saved, current);
+		// A token typed beside an address another studio's replaced goes with it.
+		let lost: Vec<Url> = [("relay", &saved.relay), ("failover", &saved.failover)]
+			.into_iter()
+			.filter(|(name, _)| dropped.contains(name))
+			.filter_map(|(_, url)| url.as_ref().map(bare))
+			.collect();
+		tokens.retain(|(url, _)| !lost.contains(&bare(url)));
 		// A room is checked when this save changes it, or when merging brings
 		// in another studio's room or relay, which this one's flags may not
 		// join under.
@@ -355,7 +332,7 @@ impl Stream {
 			seen.insert(bare(url), token.clone());
 		}
 		self.saved = merged;
-		Ok(())
+		Ok(dropped)
 	}
 
 	/// Write `saved` to the stream file, all at once.
@@ -575,20 +552,20 @@ pub(crate) fn read(path: &Path) -> anyhow::Result<Saved> {
 
 /// `ours`, the settings this studio saves over `base`, the ones it read,
 /// onto `theirs`, the ones saved since: each setting `ours` changed from
-/// `base` replaces theirs, refused where `theirs` changed it to another.
-fn merge(base: &Saved, ours: &Saved, mut theirs: Saved) -> anyhow::Result<Saved> {
+/// `base` replaces theirs, except where `theirs` changed it to another,
+/// which keeps theirs; those settings' names, the edits it dropped.
+fn merge(base: &Saved, ours: &Saved, mut theirs: Saved) -> (Saved, Vec<&'static str>) {
+	let mut dropped = Vec::new();
 	macro_rules! merge {
 		($($field:ident),* $(,)?) => {
 			// Destructured, so a new setting cannot be left out.
 			let Saved { $($field: _),* } = base;
 			$(
 				if ours.$field != base.$field {
-					anyhow::ensure!(
-						theirs.$field == base.$field || theirs.$field == ours.$field,
-						"another studio changed `{}` too; undo your change to it, or reopen the show to see theirs",
-						stringify!($field)
-					);
-					theirs.$field = ours.$field.clone();
+					match theirs.$field == base.$field || theirs.$field == ours.$field {
+						true => theirs.$field = ours.$field.clone(),
+						false => dropped.push(stringify!($field)),
+					}
 				}
 			)*
 		};
@@ -606,7 +583,7 @@ fn merge(base: &Saved, ours: &Saved, mut theirs: Saved) -> anyhow::Result<Saved>
 		guests_appear,
 		earlier
 	);
-	Ok(theirs)
+	(theirs, dropped)
 }
 
 /// `show.stream.toml` for `show.toml`.
@@ -877,11 +854,11 @@ mod tests {
 	}
 
 	/// Two studios with the same show open each save a different setting,
-	/// and both land, beside what a rename noted; one that saves a setting
-	/// the other changed to something else is refused, leaving the file and
-	/// its settings as they were.
+	/// and both land, beside what a rename noted; an edit to a setting the
+	/// other changed to something else is dropped, keeping theirs, while the
+	/// rest of that save lands.
 	#[tokio::test]
-	async fn concurrent_saves_merge_or_refuse() {
+	async fn concurrent_saves_merge_or_drop() {
 		let dir = tempfile::tempdir().unwrap();
 		let recorder = Recorder::idle(dir.path());
 		let mut first = stream(dir.path(), Flags::default());
@@ -919,24 +896,33 @@ mod tests {
 		stale
 			.save(&stale.saved().clone(), clash.clone(), &[], &recorder)
 			.unwrap();
-		let refused = first
+		let dropped = first
 			.save(
 				&first.saved().clone(),
 				Saved {
 					broadcast: Some("third".into()),
+					failover: Some("https://failover.example/".parse().unwrap()),
 					..first.saved().clone()
 				},
 				&[],
 				&recorder,
 			)
-			.unwrap_err();
-		assert!(format!("{refused:#}").contains("`broadcast`"), "{refused:#}");
-		assert_eq!(stream(dir.path(), Flags::default()).saved(), &clash);
-		// The same change from both is no clash.
-		first
-			.save(&first.saved().clone(), clash.clone(), &[], &recorder)
 			.unwrap();
-		assert_eq!(first.saved(), &clash);
+		assert_eq!(dropped, ["broadcast"], "the clashing edit is dropped");
+		let kept = Saved {
+			failover: Some("https://failover.example/".parse().unwrap()),
+			..clash.clone()
+		};
+		assert_eq!(
+			first.saved(),
+			&kept,
+			"theirs is kept, beside the edit that did not clash"
+		);
+		assert_eq!(stream(dir.path(), Flags::default()).saved(), &kept);
+		// The same change from both is no clash.
+		let dropped = stale.save(&clash, kept.clone(), &[], &recorder).unwrap();
+		assert!(dropped.is_empty(), "{dropped:?}");
+		assert_eq!(stale.saved(), &kept);
 	}
 
 	/// A guests' room is checked against the relay it merges with: one set by

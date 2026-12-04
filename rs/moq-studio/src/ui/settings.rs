@@ -6,7 +6,7 @@
 //! `<show>.stream.toml` for where it streams and who joins it.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use egui::{Align, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 
@@ -83,6 +83,72 @@ pub(super) struct Picker {
 	task: Task<Option<PathBuf>>,
 }
 
+/// Which of a form's `N` fields the streamer edited, so a save sends just
+/// those, and one that lands lets go of just the edits it carried. Marked as
+/// the streamer changes a field, never by comparing it with the file, which
+/// a save may write differently, as a relay without its token.
+pub(super) struct Edits<const N: usize> {
+	/// How many times each field was edited.
+	count: [u32; N],
+	/// Each field holding an edit not yet saved.
+	held: [bool; N],
+	/// Each held field's count when the last save started.
+	sent: [Option<u32>; N],
+}
+
+impl<const N: usize> Edits<N> {
+	/// No field edited.
+	pub(super) fn new() -> Self {
+		Self {
+			count: [0; N],
+			held: [false; N],
+			sent: [None; N],
+		}
+	}
+
+	/// Mark `field` edited.
+	pub(super) fn mark(&mut self, field: usize) {
+		self.count[field] += 1;
+		self.held[field] = true;
+	}
+
+	/// Whether `field` holds an edit not yet saved.
+	pub(super) fn held(&self, field: usize) -> bool {
+		self.held[field]
+	}
+
+	/// Whether any field does.
+	pub(super) fn any(&self) -> bool {
+		self.held.contains(&true)
+	}
+
+	/// Note what a save starting now carries.
+	pub(super) fn send(&mut self) {
+		for field in 0..N {
+			self.sent[field] = self.held[field].then_some(self.count[field]);
+		}
+	}
+
+	/// Let go of each edit the save that landed carried, unless edited since:
+	/// those come back true, as made over what the save landed from now on.
+	pub(super) fn landed(&mut self) -> [bool; N] {
+		let mut since = [false; N];
+		for (field, sent) in self.sent.iter_mut().enumerate() {
+			match sent.take() {
+				Some(count) if count == self.count[field] => self.held[field] = false,
+				Some(_) => since[field] = true,
+				None => {}
+			}
+		}
+		since
+	}
+
+	/// Let go of `field`'s edit unsaved.
+	pub(super) fn drop(&mut self, field: usize) {
+		self.held[field] = false;
+	}
+}
+
 /// The Guests pane's form, holding edits until they save.
 pub(super) struct GuestForm {
 	room: String,
@@ -90,50 +156,67 @@ pub(super) struct GuestForm {
 	page: String,
 	expiry: Duration,
 	appear: bool,
-	/// What each field's edit was made over, which a save refuses to replace
-	/// once another studio changed it.
+	/// What each held field's edit was made over, which a save refuses to
+	/// replace once another studio changed it; the file as saved for the rest.
 	base: Saved,
+	/// Which fields the streamer edited, in the order above.
+	edits: Edits<5>,
 	/// The last save it started, which is not tried again until the form
 	/// changes, so one refused waits for the next edit.
 	tried: Option<Saved>,
 }
 
+/// What the Guests form shows of each field, to tell which the streamer
+/// edited.
+pub(super) type GuestShown = (String, String, String, Duration, bool);
+
+/// The Guests form's fields, by their index in [`Edits`], and the setting
+/// each names, by its [`Saved`] field.
+const GUEST_FIELDS: [&str; 5] = ["room", "room_key", "join_page", "guest_expiry", "guests_appear"];
+const KEY: usize = 1;
+
 impl GuestForm {
 	/// The form holding what `saved` holds, not what the flags set.
 	pub(super) fn new(saved: &Saved) -> Self {
-		Self {
-			room: saved.room.clone().unwrap_or_default(),
-			key: saved
-				.room_key
-				.as_ref()
-				.map(|key| key.display().to_string())
-				.unwrap_or_default(),
-			page: saved.join_page.as_ref().map(ToString::to_string).unwrap_or_default(),
-			expiry: saved.guest_expiry.unwrap_or(crate::guests::DEFAULT_EXPIRY),
-			appear: saved.guests_appear,
+		let mut form = Self {
+			room: String::new(),
+			key: String::new(),
+			page: String::new(),
+			expiry: crate::guests::DEFAULT_EXPIRY,
+			appear: false,
 			base: saved.clone(),
+			edits: Edits::new(),
 			tried: None,
-		}
+		};
+		form.settle(saved);
+		form
 	}
 
 	/// What the form would save over `saved`: each setting it edited, or
 	/// why it cannot.
 	pub(super) fn saved(&self, saved: &Saved) -> Result<Saved, String> {
-		Ok(saved.changed(&self.base, &self.parsed()?))
+		let parsed = self.parsed()?;
+		let mut out = saved.clone();
+		self.take(&mut out, &parsed);
+		Ok(out)
 	}
 
 	/// What the settings the form edits were when edited, over `saved`.
 	pub(super) fn base(&self, saved: &Saved) -> Saved {
-		match self.parsed() {
-			Ok(parsed) => saved.changed(&parsed, &self.base),
-			Err(_) => saved.clone(),
+		let mut out = saved.clone();
+		self.take(&mut out, &self.base);
+		out
+	}
+
+	/// Set each setting of `out` the form holds an edit to as `from` has it.
+	fn take(&self, out: &mut Saved, from: &Saved) {
+		for field in (0..GUEST_FIELDS.len()).filter(|field| self.edits.held(*field)) {
+			Self::copy(out, from, field);
 		}
 	}
 
-	/// The form's fields over what they were edited from, or why they are
-	/// not settings.
+	/// The form's fields as settings, or why they are not.
 	fn parsed(&self) -> Result<Saved, String> {
-		let saved = &self.base;
 		let text = |text: &str| Some(text.trim().to_string()).filter(|text| !text.is_empty());
 		let page = match text(&self.page) {
 			None => None,
@@ -143,7 +226,7 @@ impl GuestForm {
 			),
 		};
 		// A lifetime the file sets, even to the default, stays set until changed.
-		let expiry = match saved.guest_expiry {
+		let expiry = match self.base.guest_expiry {
 			Some(set) if set == self.expiry => Some(set),
 			_ => (self.expiry != crate::guests::DEFAULT_EXPIRY).then_some(self.expiry),
 		};
@@ -153,19 +236,77 @@ impl GuestForm {
 			join_page: page,
 			guest_expiry: expiry,
 			guests_appear: self.appear,
-			..saved.clone()
+			..Saved::default()
 		})
 	}
 
-	/// Whether the form holds anything to save over `saved`.
-	pub(super) fn edited(&self, saved: &Saved) -> bool {
-		self.saved(saved).is_ok_and(|form| form != *saved) || self.saved(saved).is_err()
+	/// What the form shows, before the streamer's input, which
+	/// [`Self::edited_from`] compares against.
+	pub(super) fn shown(&self) -> GuestShown {
+		(
+			self.room.clone(),
+			self.key.clone(),
+			self.page.clone(),
+			self.expiry,
+			self.appear,
+		)
+	}
+
+	/// Mark each field the streamer changed since it showed `before` edited.
+	pub(super) fn edited_from(&mut self, before: &GuestShown) {
+		let now = self.shown();
+		let changed = [
+			now.0 != before.0,
+			now.1 != before.1,
+			now.2 != before.2,
+			now.3 != before.3,
+			now.4 != before.4,
+		];
+		for (field, changed) in changed.into_iter().enumerate() {
+			if changed {
+				self.edits.mark(field);
+			}
+		}
+	}
+
+	/// Show `saved`, the file as saved, in each field the form holds no edit
+	/// to.
+	pub(super) fn settle(&mut self, saved: &Saved) {
+		if !self.edits.held(0) {
+			self.room = saved.room.clone().unwrap_or_default();
+			self.base.room = saved.room.clone();
+		}
+		if !self.edits.held(1) {
+			self.key = saved
+				.room_key
+				.as_ref()
+				.map(|key| key.display().to_string())
+				.unwrap_or_default();
+			self.base.room_key = saved.room_key.clone();
+		}
+		if !self.edits.held(2) {
+			self.page = saved.join_page.as_ref().map(ToString::to_string).unwrap_or_default();
+			self.base.join_page = saved.join_page.clone();
+		}
+		if !self.edits.held(3) {
+			self.expiry = saved.guest_expiry.unwrap_or(crate::guests::DEFAULT_EXPIRY);
+			self.base.guest_expiry = saved.guest_expiry;
+		}
+		if !self.edits.held(4) {
+			self.appear = saved.guests_appear;
+			self.base.guests_appear = saved.guests_appear;
+		}
+	}
+
+	/// Whether the form holds anything to save.
+	pub(super) fn edited(&self) -> bool {
+		self.edits.any()
 	}
 
 	/// What to save over `saved`, if the form holds a change that can be
 	/// saved and was not tried as it is.
 	pub(super) fn next(&mut self, saved: &Saved) -> Option<Saved> {
-		if !self.edited(saved) {
+		if !self.edited() {
 			return None;
 		}
 		let next = self.saved(saved).ok()?;
@@ -173,13 +314,8 @@ impl GuestForm {
 			return None;
 		}
 		self.tried = Some(next.clone());
+		self.edits.send();
 		Some(next)
-	}
-
-	/// Whether the form, after its save over `before`, still holds just
-	/// what it sent.
-	pub(super) fn sent(&self, before: &Saved) -> bool {
-		self.saved(before).ok().is_some_and(|now| Some(now) == self.tried)
 	}
 
 	/// Let the next change save, once a save of another finished.
@@ -187,23 +323,43 @@ impl GuestForm {
 		self.tried = None;
 	}
 
-	/// Take `after`, the settings a save landed, into each field the form
-	/// left alone; an edit it now matches, or one of its `own` save that
-	/// landed, is made over it from now on. Lets the next change save.
-	pub(super) fn rebase(&mut self, after: &Saved, own: bool) {
-		let sent = self.tried.take().filter(|_| own).map(|sent| Self::new(&sent));
-		let (old, new) = (Self::new(&self.base), Self::new(after));
-		macro_rules! rebase {
-			($($field:ident => $setting:ident),*) => {$(
-				if self.$field == old.$field {
-					self.$field = new.$field.clone();
-					self.base.$setting = after.$setting.clone();
-				} else if self.$field == new.$field || sent.as_ref().is_some_and(|sent| sent.$field == new.$field) {
-					self.base.$setting = after.$setting.clone();
+	/// Follow a save that landed `after`. With `dropped`, the save was this
+	/// form's: each edit it carried lets go, and one edited since is made
+	/// over `after` from now on, while one `dropped` for another studio's
+	/// lets go too.
+	pub(super) fn landed(&mut self, after: &Saved, dropped: Option<&[&str]>) {
+		if let Some(dropped) = dropped {
+			let since = self.edits.landed();
+			for (field, since) in since.into_iter().enumerate() {
+				if since {
+					Self::copy(&mut self.base, after, field);
 				}
-			)*};
+			}
+			for (field, name) in GUEST_FIELDS.into_iter().enumerate() {
+				if dropped.contains(&name) {
+					self.edits.drop(field);
+				}
+			}
 		}
-		rebase!(room => room, key => room_key, page => join_page, expiry => guest_expiry, appear => guests_appear);
+		self.tried = None;
+		self.settle(after);
+	}
+
+	/// Set `field`'s setting of `out` as `from` has it.
+	fn copy(out: &mut Saved, from: &Saved, field: usize) {
+		match field {
+			0 => out.room = from.room.clone(),
+			1 => out.room_key = from.room_key.clone(),
+			2 => out.join_page = from.join_page.clone(),
+			3 => out.guest_expiry = from.guest_expiry,
+			_ => out.guests_appear = from.guests_appear,
+		}
+	}
+
+	/// Set the room key, as picked from a file.
+	pub(super) fn pick_key(&mut self, key: &Path) {
+		self.key = key.display().to_string();
+		self.edits.mark(KEY);
 	}
 }
 
@@ -866,7 +1022,7 @@ impl Panels {
 	}
 
 	/// Open the system's dialog to pick `what`, starting at `from`.
-	fn pick(&mut self, what: Picking, from: &std::path::Path) {
+	fn pick(&mut self, what: Picking, from: &Path) {
 		let from = from.to_path_buf();
 		let task = Task::spawn(&self.runtime, move || async move {
 			let dialog = rfd::AsyncFileDialog::new().set_directory(&from);
@@ -911,7 +1067,7 @@ impl Panels {
 			Picking::Key => {
 				let stream = self.controls.stream.lock().unwrap().clone();
 				let form = self.guests_form.get_or_insert_with(|| GuestForm::new(stream.saved()));
-				form.key = picked.display().to_string();
+				form.pick_key(&picked);
 			}
 		}
 	}
@@ -1022,6 +1178,8 @@ impl Panels {
 		let layout = self.controls.mods.on(Mod::Layout);
 		let saved = stream.saved().clone();
 		let form = self.guests_form.get_or_insert_with(|| GuestForm::new(&saved));
+		form.settle(&saved);
+		let shown = form.shown();
 		let mut pick_key = false;
 		let mut typing = false;
 
@@ -1142,6 +1300,7 @@ impl Panels {
 			}
 		});
 
+		form.edited_from(&shown);
 		let invalid = form.saved(&saved).err();
 		rule(ui);
 		ui.add_space(12.0);
@@ -1156,7 +1315,7 @@ impl Panels {
 			&& self
 				.guests_form
 				.as_ref()
-				.is_some_and(|form| form.tried.is_some() && form.edited(&saved));
+				.is_some_and(|form| form.tried.is_some() && form.edited());
 		if refused
 			&& ui.button("Try saving again").clicked()
 			&& let Some(form) = &mut self.guests_form
@@ -1169,7 +1328,7 @@ impl Panels {
 				.room_key
 				.as_ref()
 				.and_then(|key| key.parent())
-				.map(std::path::Path::to_path_buf)
+				.map(Path::to_path_buf)
 				.unwrap_or_else(|| self.engine.recorder.dir());
 			self.pick(Picking::Key, &from);
 		}
@@ -1944,9 +2103,28 @@ mod tests {
 		};
 		let mut form = GuestForm::new(&saved);
 		assert!(form.next(&saved).is_none(), "nothing to save");
+		let shown = form.shown();
 		form.expiry = crate::guests::DEFAULT_EXPIRY * 2;
+		form.edited_from(&shown);
 		let next = form.next(&saved).expect("a new lifetime saves");
 		assert_eq!(next.guest_expiry, Some(crate::guests::DEFAULT_EXPIRY * 2));
+	}
+
+	/// A save that lands lets go of each edit it carried, keeps one made
+	/// since, even back to what it was, and leaves one it did not carry.
+	#[test]
+	fn a_landed_save_lets_go_of_what_it_carried() {
+		let mut edits = Edits::<3>::new();
+		edits.mark(0);
+		edits.mark(1);
+		edits.send();
+		edits.mark(1);
+		edits.mark(2);
+		assert_eq!(edits.landed(), [false, true, false]);
+		assert_eq!([edits.held(0), edits.held(1), edits.held(2)], [false, true, true]);
+		edits.send();
+		assert_eq!(edits.landed(), [false; 3]);
+		assert!(!edits.any());
 	}
 
 	fn canvas(width: u32, height: u32, framerate: u32) -> Canvas {
