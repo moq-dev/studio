@@ -671,7 +671,7 @@ struct Relay {
 impl Relay {
 	fn start(runtime: &tokio::runtime::Runtime) -> Self {
 		runtime.block_on(async {
-			let _ = moq_tokio::crypto::install_default();
+			moq_tokio::crypto::install_default();
 			let fixture = moq_relay::test_relay().await.expect("test relay");
 			let ready = fixture.relay.ready();
 			tokio::spawn(fixture.relay.run());
@@ -944,7 +944,7 @@ fn a_click_takes_and_the_panic_key_cuts() {
 	std::fs::write("show.toml", show).unwrap();
 	let connect = url::Url::parse("https://relay.example/show").unwrap();
 	let page = url::Url::parse("https://studio.example/join/").unwrap();
-	let key = crate::guests::tests::key("show/room", &["**"], &["**"]);
+	let key = crate::guests::tests::key("show/room", &[""], &[""]);
 	let room = crate::guests::Room::new(&connect, "room", key, page.clone(), crate::guests::tests::EXPIRY).unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
 	let App::Starting(engine, _) = &app else {
@@ -952,7 +952,7 @@ fn a_click_takes_and_the_panic_key_cuts() {
 	};
 	engine.join(Some(crate::guests::Joining::offline(room))).unwrap();
 	// Moving to another room keeps `alice`, added from the first, a guest.
-	let key = crate::guests::tests::key("show/other", &["**"], &["**"]);
+	let key = crate::guests::tests::key("show/other", &[""], &[""]);
 	let other = crate::guests::Room::new(&connect, "other", key, page, crate::guests::tests::EXPIRY).unwrap();
 	engine.join(Some(crate::guests::Joining::offline(other))).unwrap();
 	let (mut harness, started, closed) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
@@ -1627,7 +1627,7 @@ fn settings_change_the_show_and_move_the_guests() {
 	// The key is back in place, under the same name; the relay's path is the
 	// room's parent.
 	for room in ["guests", "other"] {
-		crate::guests::tests::key(room, &["**"], &["**"])
+		crate::guests::tests::key(room, &[""], &[""])
 			.to_file(format!("{room}.jwk"))
 			.unwrap();
 	}
@@ -2424,7 +2424,7 @@ fn a_row_dropped_on_a_slot_after_a_guest_appears_moves_nothing() {
 		let mut state = engine.state.lock().unwrap();
 		let connect = url::Url::parse("https://relay.example/show").unwrap();
 		let page = url::Url::parse("https://studio.example/join/").unwrap();
-		let key = crate::guests::tests::key("show/room", &["**"], &["**"]);
+		let key = crate::guests::tests::key("show/room", &[""], &[""]);
 		let room = crate::guests::Room::new(&connect, "room", key, page, crate::guests::tests::EXPIRY).unwrap();
 		let appeared = crate::guests::appear(&mut state, &room, Some("Guests"), "Ibis").unwrap();
 		assert!(appeared, "Ibis takes a tile");
@@ -2759,7 +2759,7 @@ fn add_invites_and_places_guests() {
 	let engine = started.get().expect("the studio started").clone();
 	let connect = url::Url::parse("https://relay.example/show").unwrap();
 	let page = url::Url::parse("https://join.studio.moq.dev/").unwrap();
-	let key = crate::guests::tests::key("show/room", &["**"], &["**"]);
+	let key = crate::guests::tests::key("show/room", &[""], &[""]);
 	let room = crate::guests::Room::new(&connect, "room", key, page, crate::guests::tests::EXPIRY).unwrap();
 	engine.join(Some(crate::guests::Joining::offline(room))).unwrap();
 	let room = engine.room().expect("the room joined");
@@ -3570,7 +3570,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 	if let View::Paired = view {
 		let connect = url::Url::parse("https://relay.example/show").unwrap();
 		let page = url::Url::parse("https://join.studio.moq.dev/").unwrap();
-		let key = crate::guests::tests::key("show/room", &["**"], &["**"]);
+		let key = crate::guests::tests::key("show/room", &[""], &[""]);
 		let room = crate::guests::Room::new(&connect, "room", key, page, crate::guests::tests::EXPIRY).unwrap();
 		room.pair("tablet").unwrap();
 		room.unpair("tablet").unwrap();
@@ -3579,7 +3579,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 	if let View::AddGuests = view {
 		let connect = url::Url::parse("https://relay.example/show").unwrap();
 		let page = url::Url::parse("https://join.studio.moq.dev/").unwrap();
-		let key = crate::guests::tests::key("show/room", &["**"], &["**"]);
+		let key = crate::guests::tests::key("show/room", &[""], &[""]);
 		let room = crate::guests::Room::new(&connect, "room", key, page, crate::guests::tests::EXPIRY).unwrap();
 		engine.join(Some(crate::guests::Joining::offline(room))).unwrap();
 		let room = engine.room().expect("the room joined");
@@ -3597,7 +3597,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		let mut state = engine.state.lock().unwrap();
 		let connect = url::Url::parse("https://relay.example/show").unwrap();
 		let page = url::Url::parse("https://studio.example/join/").unwrap();
-		let key = crate::guests::tests::key("show/room", &["**"], &["**"]);
+		let key = crate::guests::tests::key("show/room", &[""], &[""]);
 		let room = crate::guests::Room::new(&connect, "room", key, page, crate::guests::tests::EXPIRY).unwrap();
 		let appeared = crate::guests::appear(&mut state, &room, Some("Guests"), "Ibis").unwrap();
 		assert!(appeared, "Ibis takes a tile");

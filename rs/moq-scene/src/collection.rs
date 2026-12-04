@@ -2417,7 +2417,7 @@ pub enum Source {
 		path: String,
 		/// The stream `offset` is for, or `None` for whichever serves the
 		/// path: another stream shows nothing, unless a relay minted it.
-		instance: Option<moq_net::Instance>,
+		instance: Option<moq_net::Identity>,
 		/// Microseconds added to its timestamps to put them on `clock`'s
 		/// timeline. A change plays on without opening the broadcast again.
 		offset: i64,
