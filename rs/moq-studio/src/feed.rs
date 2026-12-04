@@ -279,8 +279,7 @@ async fn list(
 		let open = match changed {
 			Some(open) => open,
 			None => {
-				let at = catalog.next_timestamp();
-				catalog.mutate(|catalog| catalog.video = Default::default(), at)?;
+				moq_scene::publish::edit(catalog, |catalog| catalog.video = Default::default())?;
 				program.changed().await.is_ok()
 			}
 		};
@@ -307,8 +306,7 @@ async fn list_one(
 		for rendition in video.renditions.values_mut() {
 			rendition.broadcast = Some(reference.clone());
 		}
-		let at = catalog.next_timestamp();
-		catalog.mutate(|catalog| catalog.video = video, at)?;
+		moq_scene::publish::edit(catalog, |catalog| catalog.video = video.clone())?;
 	}
 	Ok(())
 }

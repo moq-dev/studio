@@ -1032,7 +1032,9 @@ async fn finish<S: Stream>(export: mp4::Export<S>, file: tokio::fs::File, entry:
 
 /// Make `file`, which an export wrote, the regular MP4 `finish` says, returning
 /// its length.
-pub(crate) async fn apply(finish: mp4::Finish, file: tokio::fs::File) -> std::io::Result<u64> {
+pub(crate) async fn apply(finish: mp4::Finish, mut file: tokio::fs::File) -> std::io::Result<u64> {
+	// A buffered media write that failed reports here, which `into_std` drops.
+	tokio::io::AsyncWriteExt::flush(&mut file).await?;
 	let mut file = file.into_std().await;
 	tokio::task::spawn_blocking(move || {
 		finish.write(&mut file)?;

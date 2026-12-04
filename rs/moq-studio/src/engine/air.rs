@@ -693,8 +693,8 @@ impl Engine {
 }
 
 /// Wait until any of `connections` has a session, or fail with why the first
-/// one could not, within [`DIAL`]. A connection keeps redialing until its
-/// loop gives up, so a relay whose first dial fails may still answer in time.
+/// one could not, within [`DIAL`]. A connection's first dial is not retried:
+/// only a session that was established reconnects.
 async fn dial(connections: &[moq_tokio::Connecting], links: &[health::Link]) -> anyhow::Result<()> {
 	let mut dialing: tokio::task::JoinSet<(usize, anyhow::Result<()>)> = tokio::task::JoinSet::new();
 	for (index, connection) in connections.iter().enumerate() {

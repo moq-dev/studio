@@ -64,6 +64,23 @@ impl Section {
 /// The catalog of the program's broadcast, or of the sources' local one.
 pub type Catalog = moq_mux::catalog::Producer<Ext>;
 
+/// Edit `catalog` with `f` for a change no frame times, as
+/// [`mutate`](moq_mux::catalog::Producer::mutate) does at its
+/// [`next_timestamp`](moq_mux::catalog::Producer::next_timestamp), taking a
+/// fresh timestamp when another thread published past the one taken.
+pub fn edit<E: moq_mux::catalog::hang::CatalogExt>(
+	catalog: &mut moq_mux::catalog::Producer<E>,
+	mut f: impl FnMut(&mut moq_mux::catalog::hang::Catalog<E>),
+) -> moq_mux::Result<()> {
+	loop {
+		let at = catalog.next_timestamp();
+		match catalog.mutate(&mut f, at) {
+			Err(moq_mux::Error::TimestampRewind(_)) => continue,
+			result => return result,
+		}
+	}
+}
+
 /// The video encoders open, each holding a session on a hardware encoder,
 /// which a GPU caps, such as at 8 on a GeForce card, refusing an open past it.
 ///
@@ -510,15 +527,11 @@ impl Independent {
 			);
 			self.copies.insert(track, (tokio::spawn(copy), stopper));
 		}
-		let at = self.catalog.next_timestamp();
-		self.catalog.mutate(
-			|root| {
-				root.video = source.video.clone();
-				root.audio = source.audio.clone();
-				root.binary = source.binary.clone();
-			},
-			at,
-		)?;
+		edit(&mut self.catalog, |root| {
+			root.video = source.video.clone();
+			root.audio = source.audio.clone();
+			root.binary = source.binary.clone();
+		})?;
 		if !self.announced {
 			self.route.announce()?;
 			self.announced = true;
@@ -669,16 +682,29 @@ async fn copy(
 					}
 				}
 				below = below.max(group.start + 1);
-				// A group is created with its first frame.
-				let first = tokio::select! {
-					frame = group.read_frame() => frame?,
-					_ = stop.changed() => break,
+				// A group is created with its first frame. Fills are answered
+				// meanwhile, or a reader's miss waits on this group.
+				let first = loop {
+					tokio::select! {
+						frame = group.read_frame() => break frame?,
+						fill = requests.requested_fill() => drop(fill?),
+						_ = stop.changed() => break 'groups,
+					}
 				};
-				let Some(first) = first else { continue };
+				let Some(first) = first else {
+					// A group that ended without a frame is lost, not media
+					// running on.
+					holes.insert(group.start, group.start + 1);
+					continue;
+				};
 				let mut copy = requests.create_group(first)?;
 				loop {
 					let frame = tokio::select! {
 						frame = group.read_frame() => frame?,
+						fill = requests.requested_fill() => {
+							drop(fill?);
+							continue;
+						}
 						// The group ends at what it holds, where the source
 						// has not said.
 						_ = stop.changed() => {
@@ -795,22 +821,18 @@ impl<'a> Listing<'a> {
 			catalog.sync = Default::default();
 			// The claim is checked inside the mutation, so a newer source's
 			// writes, made under the same lock, are never overwritten.
-			let at = studio.next_timestamp();
-			studio.mutate(
-				|root| {
-					if !self.claim.owned() {
-						return;
-					}
-					let name = &self.claim.name;
-					let sources = &mut root.ext.studio.sources;
-					if catalog == hang::Catalog::default() {
-						sources.remove(name);
-					} else {
-						sources.insert(name.clone(), catalog);
-					}
-				},
-				at,
-			)?;
+			edit(&mut studio, |root| {
+				if !self.claim.owned() {
+					return;
+				}
+				let name = &self.claim.name;
+				let sources = &mut root.ext.studio.sources;
+				if catalog == hang::Catalog::default() {
+					sources.remove(name);
+				} else {
+					sources.insert(name.clone(), catalog.clone());
+				}
+			})?;
 		}
 		Ok(())
 	}
@@ -820,15 +842,11 @@ impl Drop for Listing<'_> {
 	fn drop(&mut self) {
 		self.claim.owners.lock().unwrap().catalogs.remove(&self.claim.id);
 		// Fails only once the local catalog closed, which took the entry with it.
-		let at = self.studio.next_timestamp();
-		let _ = self.studio.mutate(
-			|root| {
-				if self.claim.owned() {
-					root.ext.studio.sources.remove(&self.claim.name);
-				}
-			},
-			at,
-		);
+		let _ = edit(&mut self.studio, |root| {
+			if self.claim.owned() {
+				root.ext.studio.sources.remove(&self.claim.name);
+			}
+		});
 		// Fails only once the source's catalog failed, which ended its tracks.
 		let _ = self.catalog.finish();
 	}

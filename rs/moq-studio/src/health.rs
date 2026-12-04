@@ -374,10 +374,8 @@ impl Broadcast {
 /// feedback beneath it.
 pub fn solicit(catalog: &mut moq_scene::publish::Catalog, path: &moq_net::Path) -> anyhow::Result<()> {
 	let (echo, _) = echo(path)?;
-	let at = catalog.next_timestamp();
-	let mut section = catalog.modify(at)?;
-	section.echo = Some(hang::catalog::Echo::new(echo));
-	section.commit()?;
+	let echo = hang::catalog::Echo::new(echo);
+	moq_scene::publish::edit(catalog, |section| section.echo = Some(echo.clone()))?;
 	Ok(())
 }
 

@@ -230,6 +230,7 @@ fn copy(
 	// skipped. It starts at the oldest group, and `copy_held` finds the one
 	// containing the start: a time start where a lost group leaves that
 	// unclear waits on the track's request handler, which this never waits for.
+	// Groups before that one are only held, not decoded.
 	let range = moq_net::track::Range {
 		start: moq_net::track::Start::Oldest,
 		end: Some(key(target.end)?),
@@ -315,8 +316,9 @@ fn copy_held(
 	// Never woken: anything not ready now is left out.
 	let now = kio::Waiter::noop();
 	// Groups come in the order they reached the studio, which over a session
-	// need not be their own.
-	let mut held = BTreeMap::new();
+	// need not be their own. Each is read as far as it arrived, by start,
+	// with how reading it ended and where its source ended it.
+	let mut read = BTreeMap::new();
 	loop {
 		let mut group = match source.poll_recv_group(&now) {
 			Poll::Ready(group) => match group? {
@@ -326,48 +328,59 @@ fn copy_held(
 			Poll::Pending => break,
 		};
 		let mut frames = Vec::new();
-		let read = loop {
+		let ended = loop {
 			match group.poll_read_frame(&now) {
-				Poll::Ready(Ok(Some(frame))) => {
-					let at = shown(&frame, container);
-					frames.push((frame, at));
-				}
+				Poll::Ready(Ok(Some(frame))) => frames.push(frame),
 				// A group still arriving is copied as far as it arrived.
 				Poll::Ready(Ok(None)) | Poll::Pending => break Ok(()),
 				Poll::Ready(Err(err)) => break Err(err),
 			}
 		};
-		// A frame without a time cannot be past the end, and a gap's marker is
-		// at its transport time.
-		let inside = |(frame, at): &(moq_net::frame::Frame, Option<moq_net::Timestamp>)| {
-			let at = at.unwrap_or(frame.timestamp);
-			at.scale().is_none() || at <= end
-		};
+		// One the publisher gave up, or that aged out before any of it was
+		// read, replays as the gap it is.
+		if !frames.is_empty() {
+			read.insert(group.start, (frames, ended, group.end()));
+		}
+	}
+
+	// The span starts in the newest group starting at or before it, unless
+	// that one ended whole by then. Only from there are frames decoded.
+	let first = read.range(..=from).next_back().map(|(&start, (_, _, end))| match end {
+		Some(end) if *end <= from => start + 1,
+		_ => start,
+	});
+	if let Some(first) = first {
+		read = read.split_off(&first);
+	}
+
+	// A frame without a time cannot be past the end, and a gap's marker is at
+	// its transport time.
+	let inside = |(frame, at): &(moq_net::frame::Frame, Option<moq_net::Timestamp>)| {
+		let at = at.unwrap_or(frame.timestamp);
+		at.scale().is_none() || at <= end
+	};
+	let mut held = BTreeMap::new();
+	for (start, (frames, read, group_end)) in read {
+		let mut frames: Vec<_> = frames
+			.into_iter()
+			.map(|frame| {
+				let at = shown(&frame, container);
+				(frame, at)
+			})
+			.collect();
 		let kept = match cut {
 			Cut::Decodable => frames.iter().rposition(inside).map_or(0, |last| last + 1),
 			Cut::Shown => frames.iter().position(|frame| !inside(frame)).unwrap_or(frames.len()),
 		};
-		// None kept is a group wholly past the span, or one the publisher gave
-		// up or that aged out before any of it was read, which replays as the
-		// gap it is.
+		// None kept is a group wholly past the span.
 		if kept > 0 {
 			// A group cut short ends where its pictures do, which only a reader
 			// can tell.
 			let whole = kept == frames.len();
 			frames.truncate(kept);
-			let end = group.end().filter(|_| whole);
-			held.insert(group.start, Held { frames, read, end });
+			let end = group_end.filter(|_| whole);
+			held.insert(start, Held { frames, read, end });
 		}
-	}
-
-	// The span starts in the newest group starting at or before it, unless
-	// that one ended whole by then.
-	let first = held.range(..=from).next_back().map(|(&start, held)| match held.end {
-		Some(end) if end <= from => start + 1,
-		_ => start,
-	});
-	if let Some(first) = first {
-		held = held.split_off(&first);
 	}
 
 	// A replay creates its groups out of the live order, through the track's
