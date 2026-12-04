@@ -2096,16 +2096,16 @@ fn reflow<'a>(
 			.map(|item| (item.id, item.source.clone(), item.visible, item.rect))
 			.collect();
 		// A layer hidden by hand disappears at once rather than fading out
-		// with the glide; one whose source left keeps its fade.
+		// with the glide, and stays gone if deleted before the glide ends; one
+		// whose source left keeps its fade.
 		let hidden: HashSet<Id> = scene
 			.items
 			.iter()
 			.filter(|item| !item.visible)
 			.map(|item| item.id)
 			.collect();
-		let mut shown = reflow.glide.show(key, &arranged, now).to_vec();
-		shown.retain(|item| !hidden.contains(&item.id));
-		placed.push((index, shown));
+		reflow.glide.forget(|item| hidden.contains(&item.id));
+		placed.push((index, reflow.glide.show(key, &arranged, now).to_vec()));
 		reflow.arranged = arranged;
 		kept.insert(scene.name.clone(), reflow);
 	}
@@ -4538,6 +4538,21 @@ mod tests {
 			let (x, y) = center(&before[1].rect);
 			assert_ne!(texel(&program, width, x, y), BLUE, "blue gone");
 			assert_eq!(studio.program(), studio.preview(), "the preview glides alike");
+
+			// Shown again, then hidden and deleted before the glide ends, blue
+			// stays gone rather than coming back to fade out.
+			studio.collection.scenes[0].items[1].visible = true;
+			studio.render(start.saturating_add(REFLOW));
+			let again = start.saturating_add(REFLOW * 3);
+			studio.render(again);
+			studio.collection.scenes[0].items[1].visible = false;
+			studio.render(again);
+			studio.render(again.saturating_add(REFLOW / 8));
+			studio.collection.scenes[0].items.remove(1);
+			studio.render(again.saturating_add(REFLOW / 8));
+			let (x, y) = center(&before[1].rect);
+			let actual = texel(&studio.program(), width, x, y);
+			assert_eq!(actual, BLACK, "blue stays gone once deleted");
 		})
 		.await;
 	}

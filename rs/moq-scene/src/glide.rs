@@ -52,6 +52,15 @@ impl<K: PartialEq> Glide<K> {
 		&self.placed
 	}
 
+	/// Drop the items `gone` names from what was shown, so they neither fade
+	/// out nor glide from where they were when the arrangement next changes.
+	pub(crate) fn forget(&mut self, gone: impl Fn(&Item) -> bool) {
+		self.shown.retain(|item| !gone(item));
+		if let Some((from, _)) = &mut self.from {
+			from.retain(|item| !gone(item));
+		}
+	}
+
 	/// The items to draw at `now` for `to`, arranged as `key` names: `to`
 	/// itself, unless `key` changed within the last glide's time, when they
 	/// are part way there from what was shown, as [`between`] mixes them.

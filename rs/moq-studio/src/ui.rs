@@ -75,7 +75,7 @@ pub const MIN_SIZE: egui::Vec2 = layout::MIN;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Page {
 	/// The live picture, edited where it shows, with its layers beside it
-	/// and the selected layer's inspector.
+	/// and the inspector.
 	#[default]
 	Studio,
 	/// Every sound and audio scene, with its sends.

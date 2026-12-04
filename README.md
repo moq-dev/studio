@@ -259,7 +259,7 @@ The **strip** holds:
 
 | Page | Use it to |
 | --- | --- |
-| STUDIO | Edit the scene on program, or the one open off air, shown in the middle, with its layers and what can be added on the left and the selected layer's inspector on the right, and TAKE or AUTO a cued scene (see [Studio](#studio)). |
+| STUDIO | Edit the scene on program, or the one open off air, shown in the middle, with its layers and what can be added on the left and the inspector on the right, and TAKE or AUTO a cued scene (see [Studio](#studio)). |
 | MIX | Ride each sound's fader and mute it, open its strip for its pan and delay, and send each sound and audio scene into audio scenes, from dots under the strips or as a matrix under **Routes**. Add, rename, reorder, and remove audio scenes, put one on the stream, and listen to one on the output you pick (see [Audio scenes](#audio-scenes)). The program shows small in the strip's place for the sound. |
 | REVIEW | Pick a stretch of the last 30 seconds of the program or a source from a strip of its pictures, and replay it in a replay source, slowed down if you like, or save it as a clip (see [Replay](#replay)). Beside it, this session's markers, with a clip around each (see [Markers](#markers)), over this show's recordings and clips as cards with their length and size, one repaired after a crash marked so, and **Open the folder**. The program's card is the live picture. |
 
@@ -381,8 +381,9 @@ alone, even where another layer is over it, while the picture says so; Escape
 or **Stop** ends it.
 
 The **inspector** stays on the right, so selecting or letting go of a layer
-never moves the picture. With no layer selected it says so; select one, on
-the picture or in Layers, and its tab is named for the layer. Its ×, Escape,
+never opens or closes it. With no layer selected its tab reads Scene settings
+and says so; select one, on the picture or in Layers, and its tab is named for
+the layer. Its ×, Escape,
 or a click on the picture away from every layer lets go of it. It shows the
 essentials first:
 
@@ -879,7 +880,9 @@ A layer in a slot closes up when it has nothing to show: when it is hidden,
 when its source is offline or failed, or when it shows a role nothing fills.
 The others grow into its room, and they glide there over 0.4 s on program, as
 a Move transition does, so a guest joining or leaving moves the rest rather
-than cutting them. Layers set free, by their own `rect`, stay where they are,
+than cutting them. A layer hidden by hand disappears at once, though the
+others still glide; one whose guest left or whose source went offline fades
+out as they move. Layers set free, by their own `rect`, stay where they are,
 so a scene can mix both: a backdrop behind the slots and a logo over them.
 
 A **role** is a source that names another, once for the whole show:

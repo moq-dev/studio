@@ -1,6 +1,6 @@
 //! The Studio page: the live picture, or a scene open off air, edited where
 //! it shows unless locked, with the scene's layers in a rail on the left,
-//! while it is open, and the selected layer's inspector on the right.
+//! while it is open, and the inspector on the right.
 
 use super::cue::Corner;
 use super::dark::Mend;
@@ -242,8 +242,8 @@ impl Panels {
 			(None, Some((canvas, id))) => (canvas, id, self.program_frame()),
 			(None, None) => (self.program_drawn, self.program.id, self.program_frame()),
 		};
-		// Its own id, so the inspector opening beside it keeps the picture's
-		// menu and keyboard focus, which egui keys by id.
+		// Its own id, so the picture keeps its menu and keyboard focus,
+		// which egui keys by id, as what is around it changes.
 		let builder = egui::UiBuilder::new()
 			.id(ui.id().with("canvas"))
 			.max_rect(at.expand(10.0));
@@ -463,8 +463,8 @@ impl Panels {
 				});
 			// A double-click starts or ends cropping what its first click
 			// selected, as the toolbar's Crop does, without hitting again:
-			// that selection may have opened the inspector, moving the
-			// picture under the pointer. Only when the picture took that
+			// that selection may have moved the picture under the pointer,
+			// as Smart layout's room for a legend does. Only when the picture took that
 			// first click, though; egui pairs a click elsewhere too. A slow
 			// frame holding both clicks selected nothing first, so it hits
 			// each, and crops only when both are on the same layer.

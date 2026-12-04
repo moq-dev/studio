@@ -738,9 +738,7 @@ fn a_scene_removes_from_its_pad() {
 	let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
 	// The menu's or the sheet's, which comes after the layers' own Remove.
 	let more = |harness: &mut Harness<'_, Window>, pad: &str| {
-		// The pad's, which comes after the inspector's tab named for the
-		// scene Studio edits.
-		harness.get_all_by_label(pad).last().unwrap().hover();
+		harness.get_by_label(pad).hover();
 		harness.run_steps(2);
 		harness.get_by_label("Scene options").click();
 		harness.run_steps(2);
@@ -813,7 +811,7 @@ fn a_scene_removes_from_its_pad() {
 		},
 		"a layer is selected"
 	);
-	harness.get_all_by_label("Break").last().unwrap().focus();
+	harness.get_by_label("Break").focus();
 	harness.run_steps(2);
 	harness.key_press(egui::Key::Delete);
 	harness.run_steps(2);
@@ -843,7 +841,7 @@ fn a_scene_removes_from_its_pad() {
 	assert_eq!(scenes(), (names(&["Break"]), Some("Break".into())));
 
 	// The last one is emptied.
-	harness.get_all_by_label("Break").last().unwrap().click_secondary();
+	harness.get_by_label("Break").click_secondary();
 	harness.run_steps(2);
 	harness.get_all_by_label("Remove").last().unwrap().click();
 	harness.run_steps(2);
@@ -2573,8 +2571,8 @@ fn the_studio_locks_adds_and_mutes() {
 	harness.key_press(egui::Key::Escape);
 	harness.run_steps(2);
 	assert!(!selected(&mut harness));
-	// Its first click selects the bar, opening the inspector beside the
-	// picture, which moves it out from under the pointer before the second.
+	// Its first click selects the bar; the second lands on the host, which
+	// must not take the crop from it.
 	double_click(&mut harness, bar, 2, still);
 	assert!(
 		cropping(&harness) && selected(&mut harness),
