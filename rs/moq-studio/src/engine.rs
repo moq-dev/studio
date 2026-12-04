@@ -1175,6 +1175,8 @@ pub struct Engine {
 	on_air_program: tokio::sync::watch::Sender<Option<moq_net::broadcast::Consumer>>,
 	/// Records the program, and each source too if asked.
 	pub recorder: record::Recorder,
+	/// Saves replay clips while this show is open.
+	pub clips: crate::replay::Saves,
 	/// The room guests join, while the show has one, and what follows it.
 	room: Mutex<Option<Joined>>,
 	/// The path of every room followed this run, so the panic key still mutes
@@ -1341,6 +1343,7 @@ impl Engine {
 			handoff: Mutex::default(),
 			on_air_program: tokio::sync::watch::Sender::new(None),
 			recorder,
+			clips: Default::default(),
 			room: Mutex::default(),
 			rooms: Mutex::default(),
 			guests_appear: Default::default(),
