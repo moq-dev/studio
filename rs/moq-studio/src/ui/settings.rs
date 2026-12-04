@@ -1189,6 +1189,10 @@ impl Panels {
 		let (dot, said) = match (&room, &failure) {
 			(_, Some(failure)) => (kit::ERR, format!("Guests cannot join: {failure}")),
 			(Some(room), None) => match room.renewal_failure() {
+				Some(failure) if room.renewal_failed() => (
+					kit::ERR,
+					format!("The studio cannot reach the room's relay, and does not dial it again: {failure}"),
+				),
 				Some(failure) => (kit::CUE, format!("Tokens are not renewing: {failure}")),
 				None => (
 					kit::OK,
@@ -1238,7 +1242,7 @@ impl Panels {
 				ui,
 				"Room key",
 				"Signs each guest's link, and only reaches inside the room. Make one with `moq auth generate \
-				 --root <relay path>/<room> --publish '**' --subscribe '**'`.",
+				 --root <relay path>/<room> --publish '' --subscribe ''`.",
 				overridden.room_key.then_some("--room-key"),
 				|ui| {
 					ui.horizontal(|ui| {

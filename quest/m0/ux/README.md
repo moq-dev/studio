@@ -163,7 +163,7 @@ real desktop. These supersede the overhaul's lines above where they differ:
 - **Add:** ✅ a row of buttons, each opening one picker, the system's where it
   is the only way and the studio's own elsewhere; one source per device
   (rejected: tabs of cards; the system picker beside the studio's list).
-  Owned by [Add is a row of buttons](/quest/m0/ux/add-buttons.md).
+  Landed in [moq-dev/studio#322](https://github.com/moq-dev/studio/pull/322).
 - **Mods:** ✅ a MODS page in the title bar, always shown, with a picture of
   each mod and **Show me**; guest rooms become a mod, off by default; the
   scene graph becomes a page (rejected: Settings > Mods). Owned by

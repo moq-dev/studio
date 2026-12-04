@@ -17,7 +17,7 @@ reports device changes.
 ## Plan
 
 Decided 2026-11-27 (maintainer, /quest-plan): Add becomes a row of buttons
-([Add is a row of buttons](/quest/m0/ux/add-buttons.md)), so these pictures
+([moq-dev/studio#322](https://github.com/moq-dev/studio/pull/322)), so these pictures
 go in the studio's own Camera, Screen, and Window pickers rather than on cards
 in a tab. On a Wayland desktop the system's picker shows screens and windows,
 so only cameras get pictures there.

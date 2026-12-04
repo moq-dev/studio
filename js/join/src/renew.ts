@@ -54,7 +54,7 @@ export function follow(
 						token = await effect.race(group.readString());
 					} catch (err) {
 						// A group a newer token superseded before it completed: read that one.
-						if (err instanceof Net.Error.Stream && err.code === Net.StreamCode.Old) continue;
+						if (err instanceof Net.Errors.Stream && err.code === Net.StreamCode.Old) continue;
 						throw err;
 					}
 					if (token) renewed(token);

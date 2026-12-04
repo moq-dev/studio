@@ -506,14 +506,9 @@ impl Stream {
 	}
 
 	/// Where going live with the relays `switched` on sends the program.
-	/// Refuses a failover beside a relay a viewer could not move between
-	/// without a restart.
 	///
 	/// Blocks as [`relays`](Self::relays) does.
 	pub fn destination(&self, switched: Switched) -> anyhow::Result<Destination> {
-		if switched.relay && switched.failover && self.relay().is_some() && self.failover().is_some() {
-			self.check_failover()?;
-		}
 		let relays = self.relays(switched)?;
 		anyhow::ensure!(!relays.is_empty(), "no relay is set; set one in Settings, Destinations");
 		Ok(Destination {
@@ -521,23 +516,6 @@ impl Stream {
 			broadcast: self.broadcast().to_string(),
 			on_demand: self.on_demand(),
 		})
-	}
-
-	/// Refuse relays a viewer could not move between without a restart: a
-	/// copy resumes mid-group only under the same instance, which needs both
-	/// links on one protocol version that carries it.
-	fn check_failover(&self) -> anyhow::Result<()> {
-		let [version] = self.client.version.as_slice() else {
-			anyhow::bail!(
-				"a failover relay needs exactly one --connect-version, so both relays negotiate the same protocol"
-			);
-		};
-		anyhow::ensure!(
-			matches!(version, moq_net::Version::Lite(lite) if lite.has_instance()),
-			"a failover relay needs a --connect-version with broadcast instances (moq-lite-07-wip today), not {version}, \
-			 or a viewer moving between relays restarts the stream rather than resuming it"
-		);
-		Ok(())
 	}
 }
 
@@ -1143,14 +1121,13 @@ mod tests {
 	}
 
 	/// Each relay switched on is dialed with its own token: the flags' for the
-	/// relay they name, the store's for the failover, and a failover is
-	/// refused unless both relays resume the same broadcast.
+	/// relay they name, and the store's for the failover.
 	#[test]
 	fn each_relay_gets_its_own_token() {
 		let dir = tempfile::tempdir().unwrap();
 		let relay: Url = "https://a.example/".parse().unwrap();
 		let failover: Url = "https://b.example/".parse().unwrap();
-		let mut client = moq_tokio::connect::Config::default();
+		let client = moq_tokio::connect::Config::default();
 		let credentials = Credentials::memory();
 		credentials.set(&failover, Some("b-token")).unwrap();
 		let flags = Flags {
@@ -1169,17 +1146,6 @@ mod tests {
 			)
 			.unwrap()
 		};
-		let unversioned = load(client.clone());
-		assert!(
-			unversioned.destination(Switched::default()).is_err(),
-			"going live to both needs a single version"
-		);
-		assert_eq!(
-			unversioned.dials(Switched::default()).unwrap().len(),
-			2,
-			"watching both does not"
-		);
-		client.version = vec!["moq-lite-07-wip".parse().unwrap()];
 		let stream = load(client);
 		let token = |token: &str| -> Vec<moq_net::auth::Token> { vec![token.parse().unwrap()] };
 		let dials = stream.dials(Switched::default()).unwrap();
