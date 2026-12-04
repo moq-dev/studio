@@ -1,4 +1,4 @@
-//! Which studios have a file open, through a hidden lock file beside it: each
+//! Which studios have a file open, through a lock file in a hidden folder beside it: each
 //! holds a shared lock while it has the file open, and a change that would
 //! pull the file out from under them, such as a rename, takes it alone.
 //!
@@ -71,6 +71,9 @@ pub fn take(path: &Path) -> anyhow::Result<Option<Exclusive>> {
 }
 
 fn create(at: &Path) -> std::io::Result<File> {
+	if let Some(dir) = at.parent() {
+		std::fs::create_dir_all(dir)?;
+	}
 	std::fs::OpenOptions::new()
 		.create(true)
 		.truncate(false)
@@ -85,10 +88,13 @@ fn read_only(err: &std::io::Error) -> bool {
 	)
 }
 
-/// Where `path`'s lock file is: beside the file every link at `path` ends
-/// in, in its folder with links resolved, so each way of naming the file
-/// finds the same lock. Its own suffix keeps it apart from any other file,
-/// such as a folder's `.moq-studio.lock`.
+/// The hidden folder beside a file that holds its lock file, under the
+/// file's own name, which any name the file has fits.
+const DIR: &str = ".moq-studio.open";
+
+/// Where `path`'s lock file is: under [`DIR`] beside the file every link at
+/// `path` ends in, in its folder with links resolved, so each way of naming
+/// the file finds the same lock.
 fn at(path: &Path) -> anyhow::Result<PathBuf> {
 	let file = crate::autosave::resolve(path).with_context(|| format!("reading {}", path.display()))?;
 	let name = file
@@ -101,10 +107,7 @@ fn at(path: &Path) -> anyhow::Result<PathBuf> {
 	let dir = dir
 		.canonicalize()
 		.with_context(|| format!("reading {}", dir.display()))?;
-	let mut lock_name = std::ffi::OsString::from(".");
-	lock_name.push(name);
-	lock_name.push(".open.lock");
-	Ok(dir.join(lock_name))
+	Ok(dir.join(DIR).join(name))
 }
 
 #[cfg(test)]
@@ -133,10 +136,14 @@ mod tests {
 		drop(taken);
 	}
 
-	/// A folder's claim is another lock, even for a file named like it.
+	/// A file with the longest name a folder holds has a lock, apart from
+	/// the folder's claim.
 	#[test]
-	fn keeps_apart_from_the_folder_claim() {
+	fn locks_any_name() {
 		let dir = tempfile::tempdir().unwrap();
+		let long = format!("{}.toml", "a".repeat(250));
+		std::fs::write(dir.path().join(&long), "").unwrap();
+		let _long = share(&dir.path().join(long)).unwrap();
 		let _shared = share(&dir.path().join("moq-studio")).unwrap();
 		let claim = File::create(dir.path().join(".moq-studio.lock")).unwrap();
 		claim.try_lock().expect("the folder claim is free");
