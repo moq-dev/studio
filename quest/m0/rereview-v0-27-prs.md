@@ -4,7 +4,7 @@
 
 Re-review non-bot PRs merged in `moq-dev/studio` while `quest` ran the flat `0/1/2`
 risk-tier review policy (commit `556d816002` / `v0.27.0` through `v0.29.0`,
-before `v0.30.0`'s 7-rung `(size + risk)` reviewer ladder from
+PR #250 through the `v0.30.0` bump in PR #280, before `v0.30.0`'s 7-rung `(size + risk)` reviewer ladder from
 https://github.com/kixel-ai/quest/pull/957), triage any real bugs still present
 on `main`, and fix straightforward ones or file follow-up quests (linking the
 originating PR under `## Plan` and recording `## Caused by` in every merged
@@ -33,13 +33,14 @@ Repository window:
 
 - `quest` versions observed in `moq-dev/studio`: `556d816002` (#250), `v0.27.0` (#255), `v0.28.0` (#272), `v0.28.1` (#274), `v0.29.0` (#278).
 - Sole lower bound: PR #250 (`chore(nix): bump quest to 556d816002`, merged `2026-11-25T07:43Z`).
-- Volume snapshot at filing: 23 non-bot PRs merged since `v0.27.0` (plus any between #250 and #255).
+- Closed upper bound: PR #280 (`chore: bump quest to v0.30.0`, merged `2026-11-27T23:18Z`), the first `v0.30.0` pin. Later pins (`v0.31.0` and on, now `v0.34.1`) are out of scope. The only non-bot PR merged after #280 is #282, whose recorded Sol `xhigh` run already meets its `S medium` rung.
+- Volume at the bound: 24 non-bot PRs merged from #250 through #277 (#250–#254, #256–#271, #273, #276, #277), minus the bot bumps (#255, #272, #274, #278, #280).
 - Check both `quest review` commit statuses across each PR's commits and `## Review` PR bodies.
 
 Steps:
 
 1. Enumerate every non-bot PR merged in `moq-dev/studio` starting at
-   PR #250 (`chore(nix): bump quest to 556d816002`, merged `2026-11-25T07:43Z`) and continuing through `chore: bump quest to v0.30.0` and the last confirmed reviewer-host upgrade to `v0.30.0` (classifying PRs near both transitions by their recorded review runs). At cutover, also record every open PR carrying reviews from any in-scope flat-policy pin (`556d816002` or `v0.27.0`–`v0.29.0`) and keep it on the audit list through merge until recorded reviews verified to cover the merged diff satisfy every required seat and effort of its final `v0.30.0` rung.
+   PR #250 (`chore(nix): bump quest to 556d816002`, merged `2026-11-25T07:43Z`) and ending at PR #280 (`chore: bump quest to v0.30.0`), classifying PRs near both transitions by their recorded review runs rather than by merge time, since a reviewer host can lag its pin. Also record every PR still open that carries reviews from an in-scope flat-policy pin (`556d816002` or `v0.27.0`–`v0.29.0`), and keep it on the audit list through merge until recorded reviews verified to cover the merged diff satisfy every required seat and effort of its `v0.30.0` rung.
 2. For each enumerated PR, apply `v0.30.0`'s risk rules to its merged diff
    (including the rule that any change adding or editing lines under `quest/`
    is at least `medium`, even if historically classified `low` before
@@ -73,7 +74,3 @@ Steps:
    originating PR under `## Plan`. Put `## Caused by` in the body of every
    merged PR that lands a fix (both direct fixes and fixes for follow-up
    quests), where Quest's breakage tracker reads it.
-
-## Waiting
-
-- kixel-ai/quest: `v0.30.0` (the 7-rung reviewer ladder from https://github.com/kixel-ai/quest/pull/957) is published, this repository has merged `chore: bump quest to v0.30.0`, and every reviewer host's installed `quest` binary is confirmed at `>= v0.30.0`. Check `flake.lock` and `quest --version` on each reviewer host.
