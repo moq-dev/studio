@@ -1346,13 +1346,18 @@ impl Panels {
 /// transition goes after a cut finishes the transition. The
 /// show's last scene is emptied instead, so the show keeps one.
 fn remove_scene(state: &mut State, index: usize) -> anyhow::Result<()> {
-	let (count, name) = {
+	// Its layers' sources go with it once nothing else uses them, as a
+	// removed layer's do.
+	let (count, name, shown) = {
 		let collection = state.collection();
-		(collection.scenes.len(), collection.scenes[index].name.clone())
+		let scene = &collection.scenes[index];
+		let shown: Vec<String> = scene.items.iter().map(|item| item.source.clone()).collect();
+		(collection.scenes.len(), scene.name.clone(), shown)
 	};
 	if count == 1 {
 		return edit(state, format!("Empty scene `{name}`"), None, |draft| {
-			draft.set_scene(index, Scene::new(name.clone()))
+			draft.set_scene(index, Scene::new(name.clone()))?;
+			super::build::prune(draft, shown)
 		});
 	}
 	if state.compositor.on_air().any(|on| on == name) {
@@ -1380,7 +1385,8 @@ fn remove_scene(state: &mut State, index: usize) -> anyhow::Result<()> {
 		}
 	}
 	edit(state, format!("Remove scene `{name}`"), None, |draft| {
-		draft.remove_scene(index)
+		draft.remove_scene(index)?;
+		super::build::prune(draft, shown)
 	})
 }
 
