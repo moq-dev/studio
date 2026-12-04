@@ -63,23 +63,25 @@ async fn find() -> Listing {
 		source: Source::Camera { id: Some(camera.id) },
 		size: None,
 	});
-	let displays = picks(moq_video::capture::displays().await, |display| Pick {
-		name: display.name,
-		source: Source::Display { id: Some(display.id) },
-		size: Some([display.width, display.height]),
-	});
-	let windows = picks(moq_video::capture::windows().await, |window| Pick {
-		name: format!("{} ({})", window.title, window.app),
-		source: Source::Window { id: window.id },
-		size: Some([window.width, window.height]),
-	});
-	#[cfg(all(target_os = "linux", feature = "pipewire"))]
-	let (displays, windows) = {
-		let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
-		(
-			with_picker(displays, Source::PickedDisplay, wayland),
-			with_picker(windows, Source::PickedWindow, wayland),
-		)
+	// Where the system's picker is the only way, it is the only choice, never
+	// beside a list this desktop cannot capture.
+	let (displays, windows) = match system_picker() {
+		true => (
+			Ok(vec![picker(Source::PickedDisplay)]),
+			Ok(vec![picker(Source::PickedWindow)]),
+		),
+		false => (
+			picks(moq_video::capture::displays().await, |display| Pick {
+				name: display.name,
+				source: Source::Display { id: Some(display.id) },
+				size: Some([display.width, display.height]),
+			}),
+			picks(moq_video::capture::windows().await, |window| Pick {
+				name: format!("{} ({})", window.title, window.app),
+				source: Source::Window { id: window.id },
+				size: Some([window.width, window.height]),
+			}),
+		),
 	};
 	let mut audio = picks(moq_audio::capture::devices().await, |device| Pick {
 		name: format!("{} ({})", device.name, device.host),
@@ -104,34 +106,25 @@ async fn find() -> Listing {
 	}
 }
 
-/// Offer `picked`, the system picker, beside the X11 `listed`: first on a
-/// Wayland desktop, whose screens X11 cannot capture, so the quick start
-/// adds it, and last otherwise. A Wayland desktop may have no X server to list at all,
-/// which leaves the picker.
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-fn with_picker(listed: Result<Vec<Pick>, String>, picked: Source, wayland: bool) -> Result<Vec<Pick>, String> {
-	let name = match picked {
-		Source::PickedDisplay => "Picked display",
-		_ => "Picked window",
+/// Whether screens and windows are captured only through the system's
+/// picker here: on a Wayland desktop, whose screens X11 cannot capture.
+/// Decided from what the desktop offers, never by trying one.
+pub fn system_picker() -> bool {
+	cfg!(all(target_os = "linux", feature = "pipewire")) && std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
+/// The system's picker for `source`, [`Source::PickedDisplay`] or
+/// [`Source::PickedWindow`], named for what it shows.
+pub fn picker(source: Source) -> Pick {
+	let name = match source {
+		Source::PickedWindow => "Window",
+		_ => "Screen",
 	};
-	let pick = Pick {
+	Pick {
 		name: name.into(),
-		source: picked,
+		source,
 		size: None,
-	};
-	let mut picks = match listed {
-		Ok(picks) => picks,
-		Err(err) if wayland => {
-			tracing::info!(%err, "no X11 screens to list beside the system picker");
-			Vec::new()
-		}
-		Err(err) => return Err(err),
-	};
-	match wayland {
-		true => picks.insert(0, pick),
-		false => picks.push(pick),
 	}
-	Ok(picks)
 }
 
 #[cfg(not(feature = "capture"))]

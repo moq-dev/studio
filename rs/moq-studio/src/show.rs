@@ -530,16 +530,17 @@ fn recorded(dir: &Path, show: &str, own: &[String]) -> anyhow::Result<bool> {
 		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
 		Err(err) => return Err(err).with_context(|| format!("reading {}", dir.display())),
 	};
+	let show = crate::recording_name::Show::new(show);
+	let own: Vec<_> = own.iter().map(|name| crate::recording_name::Show::new(name)).collect();
 	for entry in entries {
 		let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
 		let file = entry.file_name();
 		let file = file.to_string_lossy();
 		// A marker a crash left names a recording, which a launch repairs.
-		let recording = file.strip_suffix(crate::record::MARKER).unwrap_or(&file);
+		let recording = file.strip_suffix(crate::recording_name::UNFINISHED).unwrap_or(&file);
 		// One that reads as any of `own`'s names too is theirs, as a name
 		// holding a stamp makes it.
-		let theirs = |name: &String| crate::shelf::parse(name, recording).is_some();
-		if crate::shelf::parse(show, recording).is_some() && !own.iter().any(theirs) {
+		if show.parse(recording).is_some() && !own.iter().any(|name| name.parse(recording).is_some()) {
 			return Ok(true);
 		}
 	}

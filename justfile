@@ -14,8 +14,8 @@ check:
     sh/check-ignore-recipes.sh
     quest check
     actionlint
-    shellcheck .claude/hooks/*.sh .codex/hooks/*.sh sh/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
-    shfmt -d .claude/hooks/*.sh .codex/hooks/*.sh sh/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
+    shellcheck sh/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
+    shfmt -d sh/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
     taplo format --check
     nixfmt --check flake.nix
     bun install --frozen-lockfile
@@ -37,7 +37,6 @@ check-rust:
 # Run the tests.
 [positional-arguments]
 test *args:
-    bash .claude/hooks/direnv.test.sh
     bun run test
     just test-rust "$@"
 
@@ -53,7 +52,7 @@ ci:
 
 # Apply formatters without changing program behavior.
 fix:
-    shfmt -w .claude/hooks/*.sh .codex/hooks/*.sh sh/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
+    shfmt -w sh/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
     taplo format
     nixfmt flake.nix
     bun biome check --write .

@@ -15,10 +15,8 @@ Decided 2026-12-01 (maintainer, /quest-import):
 
 Changes:
 - Call `create_dir_all(dir)` before writing in `rs/moq-studio/src/replay.rs`
-  (matching `record.rs:803` and `markers.rs:251`). Do not truncate show names
-  here; long show-name clip truncation belongs with the shared writer/parser in
-  [recording-review-contract.md](/quest/m0/recording-review-contract.md) so
-  REVIEW continues to match clip filenames.
+  (matching the recorder and markers). Use the shared clip filename from
+  `recording_name::Show::clip` so REVIEW matches it.
 - Write the clip into a `tempfile::NamedTempFile` in `dir`, finalize and sync
   it, then publish to `<show>-clip-N.mp4` via `persist_noclobber` looping over
   `N = 1..` so neither cancellation nor a crash leaves an empty or partial MP4
