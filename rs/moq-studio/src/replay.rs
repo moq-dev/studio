@@ -307,20 +307,16 @@ async fn save_as(
 }
 
 fn publish(mut staged: tempfile::NamedTempFile, dir: &Path, show: &str) -> anyhow::Result<PathBuf> {
+	let show = crate::recording_name::Show::new(show);
 	for n in 1..=u32::MAX {
-		let path = dir.join(clip_name(show, n));
+		let path = dir.join(show.clip(n));
 		match staged.persist_noclobber(&path) {
 			Ok(_) => return Ok(path),
 			Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => staged = err.file,
 			Err(err) => return Err(err.error).with_context(|| format!("cannot publish {}", path.display())),
 		}
 	}
-	anyhow::bail!("no clip number is free")
-}
-
-/// The name of the show `show`'s `n`th clip.
-pub fn clip_name(show: &str, n: u32) -> String {
-	format!("{show}-clip-{n}.mp4")
+	anyhow::bail!("every numbered clip name is taken")
 }
 
 #[cfg(test)]
@@ -483,6 +479,17 @@ mod tests {
 		assert_eq!(path, dir.join("show-clip-2.mp4"));
 		assert_eq!(std::fs::read(&first).unwrap(), earlier);
 		assert_eq!(dir.read_dir().unwrap().count(), 2);
+
+		let long_show = "界".repeat(82);
+		let take = Take::clip(&target, Duration::from_secs(1)).unwrap();
+		let long_clip = save(take, &dir, &long_show).await.unwrap();
+		let (listing, _) = crate::shelf::list(&dir, &[long_show], Default::default());
+		let [card] = listing.cards.as_slice() else {
+			panic!("expected one card for the long show name, got {:?}", listing.cards);
+		};
+		assert_eq!(card.path, long_clip);
+		assert_eq!(card.kind, crate::shelf::Kind::Clip(1));
+
 		// A regular MP4 needs no repair, unlike one a crash cut short.
 		let mut file = std::fs::File::open(&path).unwrap();
 		assert!(moq_mux::container::mp4::repair(&mut file).unwrap().is_none());
