@@ -15,15 +15,6 @@ use anyhow::Context;
 #[derive(Debug)]
 pub struct Shared {
 	_lock: File,
-	at: PathBuf,
-}
-
-impl Shared {
-	/// Whether `path` still names the file this holds open, which a link
-	/// repointed since stops it doing.
-	pub fn holds(&self, path: &Path) -> anyhow::Result<bool> {
-		Ok(at(path)? == self.at)
-	}
 }
 
 /// Held while this studio alone may change a file that no other has open.
@@ -61,7 +52,7 @@ pub fn share(path: &Path) -> anyhow::Result<Shared> {
 	};
 	lock.lock_shared()
 		.with_context(|| format!("locking {}", at.display()))?;
-	Ok(Shared { _lock: lock, at })
+	Ok(Shared { _lock: lock })
 }
 
 /// Hold the file at `path` alone, or `None` if another studio has it open.
