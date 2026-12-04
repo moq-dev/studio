@@ -395,17 +395,9 @@ pub fn rename(path: &Path, name: &str, recordings: &Path) -> anyhow::Result<Path
 	let _claim = claim(dir)?;
 	let old = self::name(path);
 	// Another studio with the show open would write it back under the old
-	// name; one with a show open at `to` whose files were deleted would write
-	// over this one. A name only cased apart shares the lock file on a
-	// case-insensitive system, which is held already.
+	// name.
 	let from =
 		crate::inuse::take(path)?.with_context(|| format!("{old} is open in another window; close it there first"))?;
-	let _to = match from.holds(&to)? {
-		true => None,
-		false => {
-			Some(crate::inuse::take(&to)?.with_context(|| format!("a show called {name} is open in another window"))?)
-		}
-	};
 	anyhow::ensure!(exists(path)?, "{} is no longer there", path.display());
 	let mut saved = saved(&stream::path(path))?;
 	let ours = saved.earlier.iter().any(|earlier| earlier == name);
@@ -431,6 +423,16 @@ pub fn rename(path: &Path, name: &str, recordings: &Path) -> anyhow::Result<Path
 			folder.display()
 		);
 	}
+	// One with a show open at `to` whose files were deleted would write over
+	// this one. Taken after the checks, so a refused rename makes no lock file
+	// for another show's name. A name only cased apart shares the lock file on
+	// a case-insensitive system, which is held already.
+	let _to = match from.holds(&to)? {
+		true => None,
+		false => {
+			Some(crate::inuse::take(&to)?.with_context(|| format!("a show called {name} is open in another window"))?)
+		}
+	};
 	// Taken while the file is there to resolve.
 	let key = engine::grant_key(path).with_context(|| format!("reading {}", path.display()))?;
 
