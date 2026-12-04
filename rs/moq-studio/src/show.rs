@@ -401,14 +401,18 @@ pub fn rename(path: &Path, name: &str, recordings: &Path) -> anyhow::Result<Path
 	anyhow::ensure!(exists(path)?, "{} is no longer there", path.display());
 	let mut saved = saved(&stream::path(path))?;
 	let ours = saved.earlier.iter().any(|earlier| earlier == name);
-	for (from, to) in files(path).into_iter().zip(files(&to)) {
-		// A name only cased apart is the show's own on a case-insensitive
-		// system; any other name for the same file, such as a hard link, is
-		// not. A dangling link there counts, as a write would follow it.
-		let recased = name.to_lowercase() == old.to_lowercase();
-		let met = occupied(&to)? && !(recased && same_file::is_same_file(&from, &to).unwrap_or(false));
-		anyhow::ensure!(!met, "another show is called {name}");
-	}
+	let vacant = || -> anyhow::Result<()> {
+		for (from, to) in files(path).into_iter().zip(files(&to)) {
+			// A name only cased apart is the show's own on a case-insensitive
+			// system; any other name for the same file, such as a hard link, is
+			// not. A dangling link there counts, as a write would follow it.
+			let recased = name.to_lowercase() == old.to_lowercase();
+			let met = occupied(&to)? && !(recased && same_file::is_same_file(&from, &to).unwrap_or(false));
+			anyhow::ensure!(!met, "another show is called {name}");
+		}
+		Ok(())
+	};
+	vacant()?;
 	anyhow::ensure!(
 		!claimed(dir, Some(path))?.contains(name),
 		"another show was called {name}"
@@ -425,14 +429,16 @@ pub fn rename(path: &Path, name: &str, recordings: &Path) -> anyhow::Result<Path
 	}
 	// One with a show open at `to` whose files were deleted would write over
 	// this one. Taken after the checks, so a refused rename makes no lock file
-	// for another show's name. A name only cased apart shares the lock file on
-	// a case-insensitive system, which is held already.
+	// for another show's name, then checked again, as that window may have
+	// written its files back before letting go. A name only cased apart
+	// shares the lock file on a case-insensitive system, which is held already.
 	let _to = match from.holds(&to)? {
 		true => None,
 		false => {
 			Some(crate::inuse::take(&to)?.with_context(|| format!("a show called {name} is open in another window"))?)
 		}
 	};
+	vacant()?;
 	// Taken while the file is there to resolve.
 	let key = engine::grant_key(path).with_context(|| format!("reading {}", path.display()))?;
 

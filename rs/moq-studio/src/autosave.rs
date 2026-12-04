@@ -372,6 +372,16 @@ impl Autosave {
 	/// accepts it, or else hold it as a [`Conflict`] and fail. A file deleted
 	/// outside the studio holds nothing to keep, so it is written again.
 	fn look<D: Document>(&self, written: &mut Written, doc: &Mutex<D>) -> anyhow::Result<()> {
+		// A link repointed to another show is not followed, since this studio
+		// holds only the first show open, so another could rename the second.
+		if let Some(open) = &*self.open.lock().unwrap() {
+			anyhow::ensure!(
+				open.holds(&self.path)
+					.with_context(|| format!("reading {}", self.path.display()))?,
+				"{} now links to another show; open it again",
+				self.path.display()
+			);
+		}
 		let now = Disk::read(&self.path, &self.history)?;
 		if now.scene.is_none() && written.disk.scene.is_some() {
 			tracing::warn!(path = %self.path.display(), "the scene file was deleted outside the studio; writing it again");
@@ -1221,6 +1231,32 @@ mod tests {
 		assert_eq!(read(&target), collection("Edited").to_toml().unwrap());
 		let mode = std::fs::metadata(&target).unwrap().permissions().mode();
 		assert_eq!(mode & 0o777, 0o640);
+	}
+
+	/// A link repointed to another show while open is neither read nor
+	/// written through, since only the first show is held open.
+	#[cfg(unix)]
+	#[test]
+	fn refuses_a_link_repointed_to_another_show() {
+		let dir = tempfile::tempdir().unwrap();
+		let first = dir.path().join("first.toml");
+		let second = dir.path().join("second.toml");
+		std::fs::write(&first, Collection::new().to_toml().unwrap()).unwrap();
+		std::fs::write(&second, HAND_WRITTEN).unwrap();
+		let link = dir.path().join("show.toml");
+		std::os::unix::fs::symlink(&first, &link).unwrap();
+
+		let (autosave, _) = Autosave::open(link.clone()).unwrap();
+		std::fs::remove_file(&link).unwrap();
+		std::os::unix::fs::symlink(&second, &link).unwrap();
+		let doc = Doc::new(collection("Edited"));
+		let err = format!("{:#}", autosave.save(&doc).unwrap_err());
+		assert!(err.contains("now links to another show"), "{err}");
+		assert_eq!(read(&second), HAND_WRITTEN);
+		assert!(
+			crate::inuse::take(&second).unwrap().is_some(),
+			"the second show is not held"
+		);
 	}
 
 	/// A chain of links to a file that does not exist yet creates that file,
