@@ -6640,7 +6640,9 @@ mod tests {
 					crate::stream::Credentials::memory(),
 				)
 				.unwrap();
-				stream.save(saved, &[]).unwrap();
+				stream
+					.save(&stream.saved().clone(), saved, &[], &engine.recorder)
+					.unwrap();
 				crate::show::follow(&engine, &stream)
 			})
 		};
@@ -6698,8 +6700,11 @@ mod tests {
 			relay: Some(format!("https://127.0.0.1:{port}/").parse().unwrap()),
 			..Default::default()
 		};
+		let recording = engine.clone();
 		let saving = tokio::task::spawn_blocking(move || {
-			stream.save(relay(9), &[]).unwrap();
+			stream
+				.save(&stream.saved().clone(), relay(9), &[], &recording.recorder)
+				.unwrap();
 			stream
 		});
 		let mut stream = saving.await.unwrap();
@@ -6710,8 +6715,11 @@ mod tests {
 		));
 		let first = controls.follow_relays().expect("the follow starts");
 		let saving = controls.clone();
+		let recording = engine.clone();
 		let saved = tokio::task::spawn_blocking(move || {
-			stream.save(relay(10), &[]).unwrap();
+			stream
+				.save(&stream.saved().clone(), relay(10), &[], &recording.recorder)
+				.unwrap();
 			saving.set_stream(stream, true);
 			first.join().expect("the first follow ran");
 		});
