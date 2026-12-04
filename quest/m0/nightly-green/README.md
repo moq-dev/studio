@@ -45,7 +45,7 @@ Triage of the scheduled runs on `main` from 2026-11-23 to 2026-11-30 (8 of
 | v4l2loopback, macOS `just ci`, Windows build, Flatpak, macOS app (arm64) | green 8/8 | none |
 
 The Windows build job passed every run, so it does not overlap
-[the new Windows PC](/quest/m0/windows-host.md) or
+[the studio's checks on Windows](/quest/m0/windows-checks.md) or
 [Studio on Windows](/quest/m0/app-windows.md), which run the studio on
 real hardware.
 
