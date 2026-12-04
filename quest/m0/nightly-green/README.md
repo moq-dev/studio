@@ -13,8 +13,8 @@ suite on `main` and confirm that each passes. Today that is
 [the batch quest](/quest/m0/nightly-batch.md) lands, an input-less dispatch
 is a scoped batch that may run nothing, so dispatch a measurement run
 (its `measure` input) that runs every suite instead. Any new failure gets its own child here before this epic closes.
-No full `just shots` step has run on CI since 2026-11-22. The timeout below
-cancelled it from 2026-11-23 to 11-25, and the control journey has stopped
+No full `just shots` step has run on CI since 2026-11-22. The step failed
+on the test timeout below from 2026-11-23 to 11-25, and the control journey has stopped
 the job before it since 2026-11-26.
 
 ## Plan

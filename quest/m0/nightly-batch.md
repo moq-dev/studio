@@ -9,16 +9,19 @@ itself.
 
 - `.github/workflows/nightly.yml` is studio's one nightly entry workflow,
   run every 6 hours. Its batch step cancels its own run when no `batch`
-  suite's inputs changed since that suite's newest completed run and no
-  weekly suite is due, so a suite a batch cancelled or timed out still
-  runs next time. Otherwise it writes the batch range
+  suite's inputs changed since that suite's newest tested run and no
+  weekly suite is due. A suite's newest tested run is the newest in which
+  it concluded `success` or `failure`; cancelled, timed-out, and skipped
+  runs do not count, so a suite a batch lost still runs next time. Otherwise it writes the batch range
   (`base..head` and its PR numbers) to the job summary.
 - Each suite the entry workflow calls declares its inputs and a tier,
   `batch` or `weekly`. In a batch, a `batch` suite runs only when its
   inputs changed since the commit of its newest tested run. `weekly` suites
   run once a week whether or not `main` moved.
-- Each suite raises its own alert. A failing suite opens or updates its own
-  incident, and only a later passing run of that suite resolves it.
+- Each suite raises its own alert in `batch` mode only. A failing suite
+  opens or updates its own incident, and only a later passing batch run of
+  that suite resolves it. Release, measurement, and pull request runs
+  never open or resolve one.
 
 ## Plan
 
@@ -67,9 +70,10 @@ to cancel its own run. Every test job keeps read access.
 The called workflows key concurrency too: `flatpak.yml` and `macos.yml`
 group on `github.workflow` (the caller's name) and the ref, with
 `cancel-in-progress: true`, so a measurement call from `nightly.yml` on
-`main` would cancel a batch's running suite. Give each suite workflow a
-`mode` input (`batch`, `measure`, or `release`) and put it in its group
-key, so only calls of the same mode replace each other.
+`main` would cancel a batch's running suite. `nightly.yml` passes the
+suites' `mode` input ([release checks](/quest/m0/release-checks.md) adds
+it) as `batch` or `measure`, which their group keys carry, so only calls
+of the same mode replace each other.
 
 Verify on the real surface: a second scheduled run with `main` unchanged
 cancels itself, and a batch that touches only one suite's inputs runs only

@@ -16,10 +16,10 @@ the release notes.
 ## Plan
 
 Decided 2026-12-01 (maintainer, the cross-repo release model): ✅ drop
-x86_64 macOS (`macos-15-intel`, `macos-13`, `x86_64-apple-darwin`) from CI,
+x86_64 macOS (`macos-15-intel`, `x86_64-apple-darwin`) from CI,
 release checks, and release artifacts (rejected: keeping the Intel bundle).
-In the four Nightly runs from 2026-11-22 to 11-30, the Intel Bundle took 45
-to 99 min. It is the only leg whose GPU cannot start Chromium's ANGLE, so
+In the four Nightly runs from 2026-11-22 to 11-30 and the 11-23 release,
+the Intel Bundle took 44 to 99 min. It is the only leg whose GPU cannot start Chromium's ANGLE, so
 browser sources never ran there.
 
 Where it lives today: the `bundle` and `sign` matrices in

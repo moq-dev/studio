@@ -87,6 +87,12 @@ Other suites:
   the signed macOS image) always run on a release dispatch, and Publish's
   asset check fails the release if any expected asset is missing.
 
+Suite workflows pick the self-hosted runners only in `release` mode,
+which runs a trusted candidate. Their `pull_request`, batch, and
+measurement runs stay on GitHub-hosted runners, so a fork pull request
+that touches packaging never runs on maintainer hardware or reaches the
+`public` `mbx` namespace.
+
 If a suite still cannot fit after this, moving it to `weekly` takes it out
 of the release gate. Ask the maintainer, with the measured times.
 
