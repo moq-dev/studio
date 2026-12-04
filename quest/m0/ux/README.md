@@ -158,8 +158,8 @@ Decided 2026-11-27 with the maintainer (/quest-plan) after trying Add on a
 real desktop. These supersede the overhaul's lines above where they differ:
 
 - **Inspector:** ✅ always shown, with an empty state when nothing is
-  selected (rejected: opening only while a layer is selected). Owned by
-  [Layers and the inspector stay put](/quest/m0/ux/layers-polish.md).
+  selected (rejected: opening only while a layer is selected). Done in
+  [moq-dev/studio#323](https://github.com/moq-dev/studio/pull/323).
 - **Add:** ✅ a row of buttons, each opening one picker, the system's where it
   is the only way and the studio's own elsewhere; one source per device
   (rejected: tabs of cards; the system picker beside the studio's list).
