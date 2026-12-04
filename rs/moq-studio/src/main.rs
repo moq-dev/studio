@@ -26,6 +26,7 @@ mod guests;
 mod health;
 mod hotkeys;
 mod interact;
+mod inuse;
 mod kit;
 mod ladder;
 mod markers;
@@ -271,6 +272,8 @@ fn shutdown(engine: &engine::Engine, runtime: &tokio::runtime::Handle) -> anyhow
 	// Before the runtime goes, which would drop each relay session with the
 	// tail of the broadcast still on its way.
 	runtime.block_on(async { tokio::join!(engine.close(), engine.recorder.done(), clips) });
+	// Its autosave stopped with the engine, so the show may be renamed now.
+	engine.autosave.close();
 	saved
 }
 
