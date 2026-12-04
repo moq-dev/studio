@@ -83,7 +83,7 @@ pub async fn measure(
 	let measured = async {
 		// The window starts when the probe comes back, so a slow dial does not eat it.
 		let Ok(received) = kio::clock::timeout(window, receive(subscribe.consume(), &path)).await else {
-			return Err(match publisher.connected() && viewer.connected() {
+			return Err(match connected(&publisher) && connected(&viewer) {
 				true => Failure::Unmeasured(format!(
 					"the relay did not deliver the probe back within {} s",
 					window.as_secs()
@@ -109,8 +109,8 @@ pub async fn measure(
 	};
 
 	let result = tokio::select! {
-		result = publisher.closed() => Err(Failure::Unreached(format!("the relay connection ended: {}", describe(result)))),
-		result = viewer.closed() => Err(Failure::Unreached(format!("the probe's viewer connection ended: {}", describe(result)))),
+		result = ended(&publisher) => Err(Failure::Unreached(format!("the relay connection ended: {}", describe(result)))),
+		result = ended(&viewer) => Err(Failure::Unreached(format!("the probe's viewer connection ended: {}", describe(result)))),
 		Err(err) = fill(track, &reservation, ceiling) => Err(unmeasured(err)),
 		result = measured => result,
 	};
@@ -164,25 +164,41 @@ async fn fill(
 	let filler = Bytes::from(vec![0u8; largest.max(1)]);
 	let mut clock = kio::clock::interval(Duration::from_secs(1) / RATE);
 	clock.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
-	let mut group = None;
+	let mut group: Option<moq_net::group::Producer> = None;
 	let mut frames = 0;
 
 	loop {
 		clock.tick().await;
+		let rate = reservation.rate().unwrap_or(FLOOR).clamp(FLOOR, ceiling);
+		let size = (rate.as_bps() / 8 / u64::from(RATE)) as usize;
+		let payload = filler.slice(..size.clamp(1, filler.len()));
+		// The probe's track has no timescale, so its groups count up, and each
+		// frame carries its group's key.
+		let key = moq_net::Timestamp::unscaled(u64::from(frames / RATE));
 		if frames % RATE == 0 {
 			if let Some(done) = group.take() {
 				moq_net::group::Producer::finish(done)?;
 			}
-			// The probe's track has no timescale, so its groups count up.
-			group = Some(track.append_group(moq_net::Timestamp::unscaled(u64::from(frames / RATE)))?);
+			group = Some(track.append_group(moq_net::frame::Frame::new(key, payload))?);
+		} else {
+			let group = group.as_mut().expect("opened on the first frame");
+			group.write_frame(moq_net::frame::Frame::new(key, payload))?;
 		}
 		frames += 1;
-		let rate = reservation.rate().unwrap_or(FLOOR).clamp(FLOOR, ceiling);
-		let size = (rate.as_bps() / 8 / u64::from(RATE)) as usize;
-		let group = group.as_mut().expect("opened above");
-		let key = moq_net::Timestamp::unscaled(group.start);
-		group.write_frame(key, filler.slice(..size.clamp(1, filler.len())))?;
 	}
+}
+
+/// Whether a session to the relay serves now, no replacement dialing.
+fn connected(connection: &moq_tokio::Connecting) -> bool {
+	matches!(
+		connection.monitor().state().phase,
+		moq_tokio::connection::Phase::Connected { .. }
+	)
+}
+
+/// Until `connection` stops: its first dial failing, or its loop giving up.
+async fn ended(connection: &moq_tokio::Connecting) -> moq_tokio::Result<()> {
+	connection.clone().await?.closed().await
 }
 
 fn describe(result: moq_tokio::Result<()>) -> String {
@@ -200,7 +216,7 @@ mod tests {
 	/// controller's estimate.
 	#[tokio::test(flavor = "multi_thread")]
 	async fn measures_the_uplink_to_a_relay() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
 		tokio::spawn(fixture.relay.run());
@@ -225,7 +241,7 @@ mod tests {
 	/// A relay that cannot be reached fails the probe rather than reporting a rate.
 	#[tokio::test(flavor = "multi_thread")]
 	async fn reports_an_unreachable_relay() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let client = moq_tokio::connect::Config::default()
 			.init(Default::default())
 			.expect("client");

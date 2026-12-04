@@ -203,7 +203,7 @@ pub struct Program {
 	/// waits for it rather than placing anything on another's.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[serde_as(as = "Option<DisplayFromStr>")]
-	pub instance: Option<moq_net::Instance>,
+	pub instance: Option<moq_net::Identity>,
 }
 
 /// One broadcast the composition places over the program or mixes with it.
@@ -219,7 +219,7 @@ pub struct Child {
 	/// another relay's.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[serde_as(as = "Option<DisplayFromStr>")]
-	pub instance: Option<moq_net::Instance>,
+	pub instance: Option<moq_net::Identity>,
 	/// Microseconds added to its timestamps to put them on the composition's
 	/// clock, negative for a broadcast stamped ahead of it.
 	#[serde(default, skip_serializing_if = "is_zero")]
@@ -243,7 +243,7 @@ impl Child {
 	/// A broadcast at `broadcast` relative to the composition's, of the
 	/// stream `instance` if named, `offset` microseconds from the
 	/// composition's clock, not yet heard.
-	pub fn new(broadcast: moq_net::path::Relative, instance: Option<moq_net::Instance>, offset: i64) -> Self {
+	pub fn new(broadcast: moq_net::path::Relative, instance: Option<moq_net::Identity>, offset: i64) -> Self {
 		Self {
 			broadcast,
 			instance: instance.filter(|instance| !instance.is_minted()),
@@ -317,7 +317,9 @@ impl Publisher {
 	/// Publish the catalog of `broadcast`, a composition on `clock`, the
 	/// program's, from the first [`update`](Self::update).
 	pub fn new(broadcast: &mut moq_net::broadcast::Producer, clock: moq_mux::Clock) -> Result<Self, Error> {
-		let track = broadcast.create_track(hang::Catalog::DEFAULT_NAME, hang::Catalog::default_track_info())?;
+		let track = broadcast
+			.create_track(hang::Catalog::DEFAULT_NAME, hang::Catalog::default_track_info())
+			.ok_or(moq_net::Error::Duplicate)?;
 		// Each catalog whole in a group of its own, so a joiner reads the one
 		// in force without a refresh.
 		let config = moq_json::snapshot::Config::default().with_deltas(false);
@@ -352,9 +354,7 @@ impl Publisher {
 				return Ok(());
 			}
 		}
-		track
-			.update(moq_json::Timed::new(&catalog, at))
-			.map_err(moq_mux::Error::from)?;
+		track.update(&catalog, at).map_err(moq_mux::Error::from)?;
 		self.published = Some(catalog);
 		Ok(())
 	}
