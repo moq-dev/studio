@@ -65,7 +65,7 @@ pub fn run(
 	tracing::info!(url = %moq_tokio::RedactedUrl::new(&url), composition = %at, "watching");
 	let connection = client.with_subscriber(origin.clone()).connect(url.clone());
 
-	let gpu = pollster::block_on(Gpu::new(wgpu::Backends::all()))?;
+	let gpu = pollster::block_on(Gpu::new(Gpu::BACKENDS))?;
 	let (bus, driver) = moq_audio::bus::Bus::new(Default::default())?;
 	let config = bus.config().clone();
 	let start = Instant::now();
@@ -882,9 +882,9 @@ mod tests {
 	/// forgotten once the next composition comes, since nothing can bring
 	/// that picture back.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn a_dropped_picture_forgets_its_placer() {
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (bus, driver) = moq_audio::bus::Bus::new(Default::default()).unwrap();
 		let (_mixer, mixed) = source::Mixer::new(driver, Instant::now());
 		let origin = moq_tokio::origin::spawn();
@@ -1065,7 +1065,7 @@ mod tests {
 	/// studio's playout delay allow, and a player of that composition reads
 	/// the guest from the relay on the program's clock at that offset.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn plays_a_guest_where_the_studio_did() {
 		use moq_mux::catalog::Stream;
 		const TIMEOUT: Duration = Duration::from_secs(30);
@@ -1124,7 +1124,7 @@ mod tests {
 		client.tls.fingerprint = vec![fixture.fingerprint.clone()];
 		let client = client.init(Default::default()).expect("client");
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = crate::autosave::Autosave::open(dir.path().join("show.toml")).unwrap();
 		let mut studio = Collection::new();
 		studio.canvas = Canvas {
@@ -1257,7 +1257,7 @@ mod tests {
 		assert_eq!(composition.pictures.len(), 1);
 
 		// A player of the composition, on the relay.
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (bus, driver) = moq_audio::bus::Bus::new(Default::default()).unwrap();
 		let (_mixer, mixed) = source::Mixer::new(driver, Instant::now());
 		let mut sources = Sources::new(source::Context {

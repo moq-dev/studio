@@ -169,7 +169,9 @@ enum Taking {
 	/// window by `--control` rather than the desktop fires as the platform's
 	/// would.
 	Global {
+		#[cfg(any(unix, test))]
 		bound: Arc<Mutex<Bindings>>,
+		#[cfg(any(unix, test))]
 		fire: mpsc::Sender<Binding>,
 	},
 }
@@ -207,6 +209,7 @@ impl Keyboard {
 	/// by `--control` rather than the desktop, returning whether egui hears it
 	/// too: as [`pressed`](Self::pressed), but a bound key fires even where
 	/// the platform would have fired it before the window heard it.
+	#[cfg(any(unix, test))]
 	pub fn injected(&self, key: PhysicalKey, name: Key) -> bool {
 		let mut pressing = self.0.lock().unwrap();
 		let paste = paste(pressing.modifiers, key, &name);
@@ -578,7 +581,12 @@ impl Hotkeys {
 		let (bound, fire) = (self.live.clone(), self.fire.clone());
 		self.keyboard.take(match self.reach() {
 			Reach::Focused(_) => Taking::Firing { bound, fire, typing },
-			_ => Taking::Global { bound, fire },
+			_ => Taking::Global {
+				#[cfg(any(unix, test))]
+				bound,
+				#[cfg(any(unix, test))]
+				fire,
+			},
 		});
 	}
 }

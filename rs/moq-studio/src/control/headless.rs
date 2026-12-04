@@ -13,11 +13,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
-use eframe::egui_wgpu;
 use egui_kittest::Harness;
 
 use super::Socket;
-use crate::{App, Started, Window, engine, fx, hotkeys, kit, recent, show};
+use crate::{App, Started, Window, fx, hotkeys, kit, recent, show};
 
 /// The window's size, its default on a desktop.
 const SIZE: egui::Vec2 = egui::vec2(1440.0, 900.0);
@@ -29,7 +28,7 @@ const FRAME: Duration = Duration::from_micros(16_667);
 /// show in app data or a new one, as a first launch would, serving `socket`
 /// until it is told to close; then end the studio as quitting a window does.
 pub fn run(scenes: Option<PathBuf>, opener: show::Opener, socket: Socket) -> anyhow::Result<()> {
-	let render = render_state(&opener.gpu)?;
+	let render = opener.gpu.render_state()?;
 	let started = Arc::<Started>::default();
 	let closed = Arc::new(AtomicBool::new(false));
 	let failed = Arc::new(Mutex::new(None));
@@ -154,23 +153,4 @@ fn clip(harness: &Harness<'_, Window>, clipboard: &mut String) -> bool {
 		}
 	}
 	root(harness).commands.contains(&egui::ViewportCommand::RequestPaste) && !clipboard.is_empty()
-}
-
-/// A renderer on `gpu`'s device, as the window's is.
-pub fn render_state(gpu: &engine::Gpu) -> anyhow::Result<egui_wgpu::RenderState> {
-	let config = egui_wgpu::WgpuConfiguration {
-		wgpu_setup: egui_wgpu::WgpuSetup::Existing(egui_wgpu::WgpuSetupExisting {
-			instance: gpu.instance.clone(),
-			adapter: gpu.adapter.clone(),
-			device: gpu.device.clone(),
-			queue: gpu.queue.clone(),
-		}),
-		..Default::default()
-	};
-	Ok(pollster::block_on(egui_wgpu::RenderState::create(
-		&config,
-		&gpu.instance,
-		None,
-		egui_wgpu::RendererOptions::PREDICTABLE,
-	))?)
 }
