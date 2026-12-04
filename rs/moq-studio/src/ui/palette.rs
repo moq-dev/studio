@@ -519,19 +519,7 @@ impl Panels {
 			}
 			Command::Device(pick) => {
 				self.page = Page::Studio;
-				let mut state = self.engine.state.lock().unwrap();
-				// Two cameras of the same model share a name; number the later ones.
-				let name = state.collection().unused_name(&pick.name);
-				let layer = self.scene(&state).ok();
-				let new = New {
-					name,
-					source: pick.source,
-					layer,
-					size: pick.size,
-				};
-				let result = add(&mut state, new);
-				drop(state);
-				self.added(result);
+				self.take_card(&super::add::Card::New(pick), None);
 				if let Some(fault) = self.fault(&Spot::Add) {
 					let fault = fault.to_string();
 					self.say(Err(fault));

@@ -2351,7 +2351,9 @@ pub enum Source {
 	/// fails the source, naming it.
 	Overlay {
 		/// The document, its CSS in `<style>` elements and `style` attributes.
-		html: String,
+		/// Shared, so the compositor's per-frame comparisons and copies stay
+		/// pointer-sized however large it is.
+		html: std::sync::Arc<str>,
 		/// The overlay's viewport width in pixels, independent of where it is
 		/// placed.
 		width: u32,

@@ -232,20 +232,16 @@ pub async fn save(take: Take, dir: &Path, show: &str) -> anyhow::Result<PathBuf>
 /// A new clip file in `dir`: for the show `show`, `show-clip-1.mp4`, or the
 /// first number not taken.
 async fn create(dir: &Path, show: &str) -> anyhow::Result<(PathBuf, tokio::fs::File)> {
-	for n in 1.. {
-		let path = dir.join(clip_name(show, n));
+	let show = crate::recording_name::Show::new(show);
+	for n in 1..=u32::MAX {
+		let path = dir.join(show.clip(n));
 		match tokio::fs::File::create_new(&path).await {
 			Ok(file) => return Ok((path, file)),
 			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
 			Err(err) => return Err(err).with_context(|| format!("cannot create {}", path.display())),
 		}
 	}
-	unreachable!("some clip number is free")
-}
-
-/// The name of the show `show`'s `n`th clip.
-pub fn clip_name(show: &str, n: u32) -> String {
-	format!("{show}-clip-{n}.mp4")
+	anyhow::bail!("every numbered clip name is taken")
 }
 
 #[cfg(test)]
@@ -362,6 +358,15 @@ mod tests {
 			std::fs::read(dir.path().join("show-clip-1.mp4")).unwrap(),
 			b"an earlier clip"
 		);
+		let long_show = "界".repeat(82);
+		let take = Take::clip(&target, Duration::from_secs(1)).unwrap();
+		let long_clip = save(take, dir.path(), &long_show).await.unwrap();
+		let (listing, _) = crate::shelf::list(dir.path(), &[long_show], Default::default());
+		let [card] = listing.cards.as_slice() else {
+			panic!("expected one card for the long show name, got {:?}", listing.cards);
+		};
+		assert_eq!(card.path, long_clip);
+		assert_eq!(card.kind, crate::shelf::Kind::Clip(1));
 		// A regular MP4 needs no repair, unlike one a crash cut short.
 		let mut file = std::fs::File::open(&path).unwrap();
 		assert!(moq_mux::container::mp4::repair(&mut file, &[]).unwrap().is_none());

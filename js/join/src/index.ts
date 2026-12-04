@@ -13,8 +13,8 @@ import { Local } from "@moq/room";
 import { Effect, Signal } from "@moq/signals";
 import * as Watch from "@moq/watch";
 import * as Feed from "./feed.ts";
-import { format, type Link } from "./link.ts";
-import { element, fail, read, stored } from "./page.ts";
+import type { Link } from "./link.ts";
+import { element, fail, forget, read, remember } from "./page.ts";
 import * as Renew from "./renew.ts";
 
 /** Where the fragment is kept once it leaves the address bar, so a reload rejoins. */
@@ -32,7 +32,7 @@ function join(link: Link): () => void {
 		tokens.set([jwt]);
 		// So joining again, or a reload, uses the newest token once the link's has expired.
 		link.jwt = jwt;
-		stored((storage) => storage.setItem(STORED, format(link)));
+		remember(STORED, link);
 	});
 	signals.cleanup(() => renewal.close());
 
@@ -122,12 +122,14 @@ function main(): void {
 		element("ready").hidden = true;
 		element("error").hidden = true;
 		element("joined").hidden = false;
+		// Leaving forgot the link, so a reload after joining again needs it back.
+		remember(STORED, link);
 		leave = join(link);
 	});
 	element("leave").addEventListener("click", () => {
 		leave?.();
 		leave = undefined;
-		stored((storage) => storage.removeItem(STORED));
+		forget(STORED);
 		element("joined").hidden = true;
 		element("ready").hidden = false;
 	});

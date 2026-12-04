@@ -1,6 +1,7 @@
 # Getting oriented
 
 Start with the [README](README.md) for what the studio does and how to build it.
+The repository does not load the Nix dev shell into AI agents, so start an agent from a shell that has it (`nix develop`, `direnv exec . <agent>`, or a shell with direnv's hook active after `direnv allow`) and its commands inherit the pinned tools.
 
 # Commits
 
