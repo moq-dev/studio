@@ -49,8 +49,8 @@ Recommendations:
   routes to the recording becoming the mod's toggles. Say in the PR what
   cannot carry over.
 - Draw the Layers column with meters in [`mock/overhaul.html`](/quest/m0/ux/mock/overhaul.html)
-  first; keep the row height that [Layers and the inspector stay put](/quest/m0/ux/layers-polish.md)
-  sets.
+  first; keep the padded row height that
+  [moq-dev/studio#323](https://github.com/moq-dev/studio/pull/323) set in `rs/moq-studio/src/ui/layers.rs`.
 - Listen (monitoring a mix on headphones) moves with the mixer; carry
   [Listen warns on speakers](/quest/m0/ux/listen-speakers.md) to wherever it
   lands.
@@ -64,7 +64,3 @@ Recommendations:
 Update the README's flags, panels, and scene file sections, and
 [the epic's decisions](/quest/m0/ux/README.md) on the bottom dock and the
 Audio Scenes & Routes mod.
-
-## Required
-
-- [Layers and the inspector stay put](/quest/m0/ux/layers-polish.md) - the row spacing the meters fit in

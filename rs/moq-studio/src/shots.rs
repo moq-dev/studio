@@ -20,7 +20,7 @@ use moq_scene::Source;
 use moq_scene::source::Status;
 
 use crate::mods::Mod;
-use crate::ui::{AddTab, Inspect, MixView, Page, Setting, Side};
+use crate::ui::{AddKind, Inspect, MixView, Page, Setting, Side};
 use crate::{App, Window, autosave, devices, engine, fx, hotkeys, recent, show, stream};
 
 /// The window's size, the mock-ups'.
@@ -73,7 +73,7 @@ enum View {
 		index: Option<usize>,
 	},
 	/// Add open on a tab over Studio, listing a few devices.
-	Add(AddTab),
+	Add(Option<AddKind>),
 	/// Studio with the host's layer selected and its row's menu open.
 	Menu,
 	/// Studio with the host's layer selected and the inspector's More open.
@@ -366,16 +366,17 @@ views! {
 	edit_more: Still, on_show(View::More);
 	/// The selected layer's keyframes.
 	build_animate: Still, on_show(View::Build { side: Side::Layers, inspect: Inspect::Animate, index: Some(1) });
-	/// Add over the stage, as `A` opens it: the sources no layer shows, then
-	/// this machine's cameras, screens, and windows, each a card adding it in
+	/// Add over the stage, as `A` opens it: one row of buttons.
+	add: Still, on_show(View::Add(None));
+	/// Add's Camera picker: this machine's cameras, each a card adding it in
 	/// one click.
-	add: Still, on_show(View::Add(AddTab::Devices));
-	/// Add's files, web page, text, color, and the show's own scenes.
-	add_media: Still, on_show(View::Add(AddTab::Media));
-	/// Add's microphones, each with its level.
-	add_audio: Still, on_show(View::Add(AddTab::Audio));
-	/// Add's guests with no room to join.
-	add_guests_room: Still, on_show(View::Add(AddTab::Guests));
+	add_cameras: Still, on_show(View::Add(Some(AddKind::Camera)));
+	/// Add's From the show picker: the program and the show's other scenes.
+	add_show: Still, on_show(View::Add(Some(AddKind::Show)));
+	/// Add's Microphone picker, each with its level.
+	add_microphones: Still, on_show(View::Add(Some(AddKind::Microphone)));
+	/// Add's Color picker.
+	add_color: Still, on_show(View::Add(Some(AddKind::Color)));
 	/// Add's guests: the link just made, and who joined. Not still, as the
 	/// code encodes a token signed afresh each run.
 	add_guests: Live, on_show(View::AddGuests);
@@ -679,7 +680,7 @@ struct Relay {
 impl Relay {
 	fn start(runtime: &tokio::runtime::Runtime) -> Self {
 		runtime.block_on(async {
-			let _ = moq_tokio::crypto::install_default();
+			moq_tokio::crypto::install_default();
 			let fixture = moq_relay::test_relay().await.expect("test relay");
 			let ready = fixture.relay.ready();
 			tokio::spawn(fixture.relay.run());
@@ -888,7 +889,30 @@ fn a_scene_removes_from_its_pad() {
 	harness.get_all_by_label("Remove").last().unwrap().click();
 	harness.run_steps(2);
 	assert_eq!(scenes(), (names(&["Wide", "Scene 3"]), Some("Scene 3".into())));
-	quit(&engine, &runtime);
+
+	// A scene named as the empty inspector's heading still has the only
+	// widget of that name: its pad.
+	assert!(
+		{
+			let App::Studio(studio) = &harness.state().app else {
+				unreachable!()
+			};
+			!studio.selected()
+		},
+		"no layer is selected, so the inspector shows its heading"
+	);
+	{
+		let mut state = engine.state.lock().unwrap();
+		let mut draft = state.collection().draft("Rename `Wide`");
+		draft.rename_scene(0, "Scene settings").unwrap();
+		state.commit(draft, None).unwrap();
+	}
+	harness.run_steps(2);
+	harness.get_by_label("Scene settings").click_secondary();
+	harness.run_steps(2);
+	assert!(harness.query_by_label("Rename").is_some(), "the pad took the click");
+	drop(harness);
+	quit(engine, &started, &runtime);
 }
 
 /// A show opened with its only scene of another size than the program has
@@ -928,7 +952,8 @@ fn the_only_scene_of_another_size_empties_into_its_quick_start() {
 		harness.query_by_label("Screen").is_some(),
 		"its quick start is shown, the scene open off air"
 	);
-	quit(&engine, &runtime);
+	drop(harness);
+	quit(engine, &started, &runtime);
 }
 
 /// A click on a pad takes its scene on air, and the panic key mutes every
@@ -952,7 +977,7 @@ fn a_click_takes_and_the_panic_key_cuts() {
 	std::fs::write("show.toml", show).unwrap();
 	let connect = url::Url::parse("https://relay.example/show").unwrap();
 	let page = url::Url::parse("https://studio.example/join/").unwrap();
-	let key = crate::guests::tests::key("show/room", &["**"], &["**"]);
+	let key = crate::guests::tests::key("show/room", &[""], &[""]);
 	let room = crate::guests::Room::new(&connect, "room", key, page.clone(), crate::guests::tests::EXPIRY).unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
 	let App::Starting(engine, _) = &app else {
@@ -960,7 +985,7 @@ fn a_click_takes_and_the_panic_key_cuts() {
 	};
 	engine.join(Some(crate::guests::Joining::offline(room))).unwrap();
 	// Moving to another room keeps `alice`, added from the first, a guest.
-	let key = crate::guests::tests::key("show/other", &["**"], &["**"]);
+	let key = crate::guests::tests::key("show/other", &[""], &[""]);
 	let other = crate::guests::Room::new(&connect, "other", key, page, crate::guests::tests::EXPIRY).unwrap();
 	engine.join(Some(crate::guests::Joining::offline(other))).unwrap();
 	let (mut harness, started, closed) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
@@ -1016,7 +1041,7 @@ fn a_click_takes_and_the_panic_key_cuts() {
 	);
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// A name typed into a marker's row on REVIEW names that marker: when
@@ -1092,8 +1117,9 @@ fn a_marker_is_named_where_it_is_typed() {
 		}))
 		.expect("no marker is clipped around off air");
 
+	drop(controls);
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// GO LIVE on a show with no relay asks for one in its popover, and Go
@@ -1215,7 +1241,7 @@ fn go_live_from_no_relay_and_end_on_confirm() {
 		}))
 		.expect("the stream ends");
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// A marker dropped by the flag beside the panic key, on air, shows on
@@ -1314,8 +1340,9 @@ fn a_marker_is_clipped_around() {
 		"{heard:?} heard of {span:?}"
 	);
 
+	drop(controls);
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// The command palette as a person uses it: its key opens it from Studio,
@@ -1511,7 +1538,7 @@ fn the_palette_finds_and_runs_anything() {
 	}
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// Settings changes the show as a person would: a canvas size by name and
@@ -1635,7 +1662,7 @@ fn settings_change_the_show_and_move_the_guests() {
 	// The key is back in place, under the same name; the relay's path is the
 	// room's parent.
 	for room in ["guests", "other"] {
-		crate::guests::tests::key(room, &["**"], &["**"])
+		crate::guests::tests::key(room, &[""], &[""])
 			.to_file(format!("{room}.jwk"))
 			.unwrap();
 	}
@@ -1739,7 +1766,7 @@ fn settings_change_the_show_and_move_the_guests() {
 	assert!(harness.query_by_label("Scene graph").is_some(), "the graph is open");
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// A Destinations edit still being typed, which waits to save until no field
@@ -1788,7 +1815,7 @@ fn an_edit_being_typed_saves_on_the_way_out() {
 	let refused = studio.flush_settings().expect_err("an address that is not one");
 	assert!(format!("{refused:#}").contains("not a URL"), "says why: {refused:#}");
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// Add, opened by its key over a new show, adds a card in one click and
@@ -1823,9 +1850,23 @@ fn add_places_a_card_in_one_click() {
 
 	harness.key_press(egui::Key::A);
 	harness.run_steps(2);
+	assert!(
+		harness.query_by_label("Add Display 1").is_none(),
+		"Add opens on its buttons"
+	);
+	assert!(
+		harness.query_by_label("Add a guest").is_none(),
+		"no Guest while guests are off"
+	);
+	harness.get_by_label("Add a screen").click();
+	harness.run_steps(2);
+	assert!(
+		harness.query_by_label("Add Display 1").is_some(),
+		"Screen lists the screens"
+	);
 	harness.key_press(egui::Key::Escape);
 	harness.run_steps(2);
-	assert!(harness.query_by_label("Add Display 1").is_none(), "Escape closes Add");
+	assert!(harness.query_by_label("Add a screen").is_none(), "Escape closes Add");
 
 	// What had the keyboard beside it, such as a scene's pad, which Enter
 	// would press, lets go of it as Add opens.
@@ -1836,10 +1877,12 @@ fn add_places_a_card_in_one_click() {
 	harness.key_press(egui::Key::A);
 	harness.run_steps(2);
 	assert!(
-		harness.query_by_label("Add Display 1").is_some(),
+		harness.query_by_label("Add a screen").is_some(),
 		"A opens Add over a focused control"
 	);
 	assert_eq!(harness.ctx.memory(|memory| memory.focused()), None);
+	harness.get_by_label("Add a screen").click();
+	harness.run_steps(2);
 	harness.get_by_label("Add Display 1").click();
 	harness.run_steps(2);
 	assert!(
@@ -1854,6 +1897,8 @@ fn add_places_a_card_in_one_click() {
 
 	harness.key_press(egui::Key::A);
 	harness.run_steps(2);
+	harness.get_by_label("Add a camera").click();
+	harness.run_steps(2);
 	harness.get_by_label("Add Sony A6400").click();
 	harness.run_steps(2);
 	let camera = items()[1].clone();
@@ -1867,6 +1912,8 @@ fn add_places_a_card_in_one_click() {
 
 	// Dragged onto the top left of the picture, it lands there.
 	harness.key_press(egui::Key::A);
+	harness.run_steps(2);
+	harness.get_by_label("Add a camera").click();
 	harness.run_steps(2);
 	let from = harness.get_by_label("Add Laptop camera").rect().center();
 	let picture = harness.get_by_label("Canvas").rect();
@@ -1898,6 +1945,33 @@ fn add_places_a_card_in_one_click() {
 		dropped.rect
 	);
 
+	// Removing a source's last layer removes the source, and undo brings
+	// both back; adding its camera again places that source, never a copy.
+	let laptop = Source::Camera {
+		id: Some("facetime".into()),
+	};
+	let copies = || {
+		let state = engine.state.lock().unwrap();
+		let sources = &state.collection().sources;
+		sources.values().filter(|source| **source == laptop).count()
+	};
+	let shown = || items().iter().filter(|item| item.source == "Laptop camera").count();
+	harness.key_press(egui::Key::Delete);
+	harness.run_steps(2);
+	assert_eq!((shown(), copies()), (0, 0), "gone with its last layer");
+	engine.state.lock().unwrap().undo().unwrap();
+	assert_eq!((shown(), copies()), (1, 1), "undo brings back both");
+	harness.key_press(egui::Key::A);
+	harness.run_steps(2);
+	harness.get_by_label("Add a camera").click();
+	harness.run_steps(2);
+	harness.get_by_label("Add Laptop camera").click();
+	harness.run_steps(2);
+	assert_eq!((shown(), copies()), (2, 1), "placed again, not copied");
+	harness.key_press(egui::Key::Delete);
+	harness.run_steps(2);
+	assert_eq!((shown(), copies()), (1, 1), "kept while a layer shows it");
+
 	// Display 1 small in the portrait picture: it covers the landscape one
 	// but not the portrait one, so the two disagree. Added from either
 	// editor, a source goes in front as a picture-in-picture in both.
@@ -1923,12 +1997,14 @@ fn add_places_a_card_in_one_click() {
 		draft.set_item(&main, index, item).unwrap();
 		state.commit(draft, None).unwrap();
 	}
-	let mut in_front_of_both = |format, card: &str, source: &str| {
+	let mut in_front_of_both = |format, button: &str, card: &str, source: &str| {
 		let App::Studio(studio) = &mut harness.state_mut().app else {
 			panic!("still the studio")
 		};
 		studio.edit_format(format);
 		harness.key_press(egui::Key::A);
+		harness.run_steps(2);
+		harness.get_by_label(button).click();
 		harness.run_steps(2);
 		harness.get_by_label(card).click();
 		harness.run_steps(2);
@@ -1938,14 +2014,20 @@ fn add_places_a_card_in_one_click() {
 		let portrait = added.portrait.expect("placed in portrait too").rect;
 		assert_eq!(portrait.width, (canvas.turned().width as f32 * 0.3).round());
 	};
-	in_front_of_both(moq_scene::Format::Landscape, "Add Display 2", "Display 2");
+	in_front_of_both(
+		moq_scene::Format::Landscape,
+		"Add a screen",
+		"Add Display 2",
+		"Display 2",
+	);
 	in_front_of_both(
 		moq_scene::Format::Portrait,
+		"Add a window",
 		"Add Season 4 (Neon Drift)",
 		"Season 4 (Neon Drift)",
 	);
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// On Studio, the quick start never draws over the program on air, where one
@@ -1999,6 +2081,8 @@ fn the_quick_start_waits_off_air() {
 		harness.query_by_label("Screen").is_some(),
 		"the quick start is back off air"
 	);
+	drop(harness);
+	quit(engine, &started, &runtime);
 }
 
 /// The Show menu switches shows only off air. New show closes the open show
@@ -2133,7 +2217,7 @@ fn the_show_menu_switches_shows() {
 		.collect();
 	assert_eq!(shows, [std::path::absolute("show.toml").unwrap(), renamed]);
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// On Studio, a layer row's menu hides, locks, reorders, and duplicates its
@@ -2213,6 +2297,16 @@ fn a_layer_menu_edits_its_layer() {
 	harness.run_steps(2);
 	let shown: Vec<String> = main().into_iter().map(|item| item.source).collect();
 	assert_eq!(shown, ["backdrop", "bar", "host"], "Delete removed the selected copy");
+	assert!(
+		!engine
+			.state
+			.lock()
+			.unwrap()
+			.collection()
+			.sources
+			.contains_key("host copy"),
+		"and its source, which nothing else shows"
+	);
 	harness.get_all_by_label("bar").next().unwrap().click();
 	harness.run_steps(2);
 	harness.key_press(egui::Key::Backspace);
@@ -2249,7 +2343,7 @@ fn a_layer_menu_edits_its_layer() {
 		let collection = state.collection();
 		let copy = collection.scene("Interview copy").expect("the scene was duplicated");
 		let shown: Vec<&str> = copy.items.iter().map(|item| item.source.as_str()).collect();
-		assert_eq!(shown, ["backdrop copy", "host copy 2", "guest copy"]);
+		assert_eq!(shown, ["backdrop copy", "host copy", "guest copy"]);
 	}
 
 	for _ in 0..7 {
@@ -2270,6 +2364,15 @@ fn a_layer_menu_edits_its_layer() {
 			.is_none()
 	);
 
+	// A row's eye hides its layer, though the lock the pointer brings in
+	// is drawn ahead of it.
+	harness.get_by_label("Hide host").click();
+	harness.run_steps(2);
+	assert!(!main()[1].visible, "the eye hid the host");
+	harness.get_by_label("Show host").click();
+	harness.run_steps(2);
+	assert!(main()[1].visible, "and showed it again");
+
 	// A take moves Studio to another scene, letting go of a layer of this one.
 	harness.get_all_by_label("bar").next().unwrap().click();
 	harness.run_steps(2);
@@ -2279,7 +2382,7 @@ fn a_layer_menu_edits_its_layer() {
 	assert!(!selected(&mut harness), "the take let go of Main's bar");
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// A Layers row dragged onto a slot on the picture takes that slot, unless
@@ -2367,7 +2470,7 @@ fn a_row_dropped_on_a_slot_after_a_guest_appears_moves_nothing() {
 		let mut state = engine.state.lock().unwrap();
 		let connect = url::Url::parse("https://relay.example/show").unwrap();
 		let page = url::Url::parse("https://studio.example/join/").unwrap();
-		let key = crate::guests::tests::key("show/room", &["**"], &["**"]);
+		let key = crate::guests::tests::key("show/room", &[""], &[""]);
 		let room = crate::guests::Room::new(&connect, "room", key, page, crate::guests::tests::EXPIRY).unwrap();
 		let appeared = crate::guests::appear(&mut state, &room, Some("Guests"), "Ibis").unwrap();
 		assert!(appeared, "Ibis takes a tile");
@@ -2392,7 +2495,7 @@ fn a_row_dropped_on_a_slot_after_a_guest_appears_moves_nothing() {
 	assert_eq!(slot_of(&after, "logo"), None, "the logo stays free");
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// Studio mode, driven as a person does: its switch turns it on, a pad then
@@ -2473,7 +2576,7 @@ fn studio_mode_cues_and_takes() {
 	assert!(selected(&mut harness), "the bar stays selected, its scene now live");
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// Studio's title bar and strip as a person uses them: locked, a click or
@@ -2571,8 +2674,8 @@ fn the_studio_locks_adds_and_mutes() {
 	harness.key_press(egui::Key::Escape);
 	harness.run_steps(2);
 	assert!(!selected(&mut harness));
-	// Its first click selects the bar, opening the inspector beside the
-	// picture, which moves it out from under the pointer before the second.
+	// Its first click selects the bar; the second lands on the host, which
+	// must not take the crop from it.
 	double_click(&mut harness, bar, 2, still);
 	assert!(
 		cropping(&harness) && selected(&mut harness),
@@ -2673,7 +2776,7 @@ fn the_studio_locks_adds_and_mutes() {
 	harness.get_by_label("guest delay");
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// Add's Guests tab, in a room with a guest in a scene and heard, and one
@@ -2702,7 +2805,7 @@ fn add_invites_and_places_guests() {
 	let engine = started.get().expect("the studio started").clone();
 	let connect = url::Url::parse("https://relay.example/show").unwrap();
 	let page = url::Url::parse("https://join.studio.moq.dev/").unwrap();
-	let key = crate::guests::tests::key("show/room", &["**"], &["**"]);
+	let key = crate::guests::tests::key("show/room", &[""], &[""]);
 	let room = crate::guests::Room::new(&connect, "room", key, page, crate::guests::tests::EXPIRY).unwrap();
 	engine.join(Some(crate::guests::Joining::offline(room))).unwrap();
 	let room = engine.room().expect("the room joined");
@@ -2725,7 +2828,7 @@ fn add_invites_and_places_guests() {
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
 	};
-	studio.open_add(AddTab::Guests);
+	studio.open_add(Some(AddKind::Guest));
 	harness.run_steps(2);
 	assert!(!heard("Sam") && !shown("Sam"), "a guest waits until placed");
 	assert!(
@@ -2778,7 +2881,7 @@ fn add_invites_and_places_guests() {
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		unreachable!("the studio is open")
 	};
-	studio.open_add(AddTab::Guests);
+	studio.open_add(Some(AddKind::Guest));
 	harness.run_steps(2);
 	harness.get_by_label("Add Sam").click_secondary();
 	harness.run_steps(2);
@@ -2818,7 +2921,7 @@ fn add_invites_and_places_guests() {
 	);
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// While a mod is off, its feature is held back where no page shows it: a
@@ -2878,16 +2981,12 @@ fn a_mod_off_holds_its_feature_back() {
 		"a guest waiting to be placed is not left out"
 	);
 
-	// Added from Add, where a guest waits for a scene, they are heard on the
-	// stream.
-	let tab = match engine.room() {
-		Some(_) => AddTab::Guests,
-		None => AddTab::Devices,
-	};
+	// Added from Add's From the show, where a broadcast in no scene waits
+	// while no room is joined, they are heard on the stream.
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		unreachable!("the studio is open")
 	};
-	studio.open_add(tab);
+	studio.open_add(Some(AddKind::Show));
 	harness.run_steps(2);
 	harness.get_by_label("Add waiting").click();
 	harness.run_steps(2);
@@ -2902,8 +3001,9 @@ fn a_mod_off_holds_its_feature_back() {
 	enable(&mut harness, &[Mod::Layout]);
 	assert!(engine.guests_appear(), "as the settings ask");
 	assert!(offered(&mut harness));
+	drop(controls);
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// Switching a mod off in Settings, Mods turns its feature off as one edit,
@@ -3097,8 +3197,9 @@ fn a_mod_switched_off_turns_its_feature_off() {
 		);
 		assert!(controls.mods.on(which), "{which:?} back on with it");
 
+		drop(controls);
 		drop(harness);
-		quit(&engine, &runtime);
+		quit(engine, &started, &runtime);
 	}
 }
 
@@ -3183,7 +3284,7 @@ fn the_multiview_takes_cues_and_picks() {
 	assert!(harness.query_by_label("host").is_some(), "picked");
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// MIX's send dots, an opened strip's switches, a mute, and the audio scene
@@ -3319,7 +3420,7 @@ fn mix_sends_and_mutes() {
 	harness.run_steps(2);
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// Draw what `open` opens on a fresh engine, from a scene file in `shows`.
@@ -3403,13 +3504,13 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		View::Mix(view, opened) => studio.mix(*view, *opened),
 		View::MixMenu => studio.mix(MixView::Strips, None),
 		View::Build { side, inspect, index } => studio.build(*side, *inspect, *index),
-		View::Add(tab) => {
+		View::Add(picking) => {
 			studio.seed_devices(add_devices());
-			studio.open_add(*tab);
+			studio.open_add(*picking);
 		}
 		View::AddGuests => {
 			studio.seed_devices(add_devices());
-			studio.open_add(AddTab::Guests);
+			studio.open_add(Some(AddKind::Guest));
 		}
 		View::KeepClear { .. } => {
 			studio.build(Side::Layers, Inspect::Layer, Some(0));
@@ -3518,7 +3619,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 	if let View::Paired = view {
 		let connect = url::Url::parse("https://relay.example/show").unwrap();
 		let page = url::Url::parse("https://join.studio.moq.dev/").unwrap();
-		let key = crate::guests::tests::key("show/room", &["**"], &["**"]);
+		let key = crate::guests::tests::key("show/room", &[""], &[""]);
 		let room = crate::guests::Room::new(&connect, "room", key, page, crate::guests::tests::EXPIRY).unwrap();
 		room.pair("tablet").unwrap();
 		room.unpair("tablet").unwrap();
@@ -3527,7 +3628,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 	if let View::AddGuests = view {
 		let connect = url::Url::parse("https://relay.example/show").unwrap();
 		let page = url::Url::parse("https://join.studio.moq.dev/").unwrap();
-		let key = crate::guests::tests::key("show/room", &["**"], &["**"]);
+		let key = crate::guests::tests::key("show/room", &[""], &[""]);
 		let room = crate::guests::Room::new(&connect, "room", key, page, crate::guests::tests::EXPIRY).unwrap();
 		engine.join(Some(crate::guests::Joining::offline(room))).unwrap();
 		let room = engine.room().expect("the room joined");
@@ -3545,7 +3646,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		let mut state = engine.state.lock().unwrap();
 		let connect = url::Url::parse("https://relay.example/show").unwrap();
 		let page = url::Url::parse("https://studio.example/join/").unwrap();
-		let key = crate::guests::tests::key("show/room", &["**"], &["**"]);
+		let key = crate::guests::tests::key("show/room", &[""], &[""]);
 		let room = crate::guests::Room::new(&connect, "room", key, page, crate::guests::tests::EXPIRY).unwrap();
 		let appeared = crate::guests::appear(&mut state, &room, Some("Guests"), "Ibis").unwrap();
 		assert!(appeared, "Ibis takes a tile");
@@ -3756,8 +3857,9 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 	}
 	fresh_glyphs(&mut harness);
 	let image = harness.render().unwrap();
+	drop(controls);
 	drop(harness);
-	quit(&engine, runtime);
+	quit(engine, &started, runtime);
 	image
 }
 
@@ -3830,14 +3932,17 @@ fn window<'a>(
 	(harness, started, closed)
 }
 
-/// Stop `engine` as quitting does.
-fn quit(engine: &engine::Engine, runtime: &tokio::runtime::Runtime) {
+/// Stop `engine` as quitting does, once the window that `started` it is
+/// dropped, and fail unless its last reference drops before the test ends.
+fn quit(engine: Arc<engine::Engine>, started: &crate::Started, runtime: &tokio::runtime::Runtime) {
+	drop(started.take());
 	// Now, while the scene file is this test's, so an edit made here is not
 	// left for the autosave to lose when the engine stops.
 	engine.save().expect("the show saves");
 	engine.recorder.close();
 	engine.stop();
 	runtime.block_on(async { tokio::join!(engine.close(), engine.recorder.done()) });
+	runtime.block_on(engine.release()).expect("the studio is released");
 }
 
 /// Draw the kit's gallery, with a sheet over it if `sheet`.
@@ -4099,7 +4204,7 @@ fn shelf() -> crate::shelf::Listing {
 	let ago = |seconds: u64| Some(wall - Duration::from_secs(seconds));
 	let length = |seconds: u64| Some(Duration::from_secs(seconds));
 	let recording = |sources, repaired| Kind::Recording {
-		stamp: String::new(),
+		id: crate::recording_name::Show::new("show").recording(crate::recording_name::stamp(wall), 0),
 		sources,
 		repaired,
 	};

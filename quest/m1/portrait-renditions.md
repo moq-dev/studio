@@ -37,7 +37,3 @@ pin carrying
 2026-11-21), not on an npm release (rejected: waiting on npm's `@moq/watch`).
 A player on an older `@moq/watch` keeps only the top preference, the show's
 main format, so it never lands on portrait unless that is the main format.
-
-## Required
-
-- [The studio catches up to moq's main](/quest/m0/pin-moq-tip.md) - its pin carries the players' orientation pick

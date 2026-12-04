@@ -57,7 +57,7 @@ mod sound;
 mod start;
 
 #[cfg(test)]
-pub(crate) use add::Tab as AddTab;
+pub(crate) use add::Kind as AddKind;
 use levels::Levels;
 #[cfg(test)]
 pub(crate) use mixer::View as MixView;
@@ -75,7 +75,7 @@ pub const MIN_SIZE: egui::Vec2 = layout::MIN;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Page {
 	/// The live picture, edited where it shows, with its layers beside it
-	/// and the selected layer's inspector.
+	/// and the inspector.
 	#[default]
 	Studio,
 	/// Every sound and audio scene, with its sends.
@@ -264,6 +264,9 @@ impl Side {
 	/// The tabs beside the inspector's own column.
 	const ALL: [Self; 1] = [Self::Layers];
 
+	/// The tabs when the window is too narrow for the inspector's column.
+	const NARROW: [Self; 2] = [Self::Layers, Self::Inspect];
+
 	fn name(self) -> &'static str {
 		match self {
 			Self::Layers => "Layers",
@@ -339,7 +342,6 @@ impl Studio {
 			side: Side::default(),
 			inspect: Inspect::default(),
 			more: false,
-			inspecting: false,
 			going: None,
 			confirm_end: false,
 			ready: None,
@@ -685,11 +687,12 @@ impl Studio {
 		self.panels.selection.is_some()
 	}
 
-	/// Open Add on `tab`, as `A` and a click on its card would.
-	pub(crate) fn open_add(&mut self, tab: add::Tab) {
+	/// Open Add with `picking`'s picker under its buttons, as `A` and a
+	/// press of that button would.
+	pub(crate) fn open_add(&mut self, picking: Option<add::Kind>) {
 		self.panels.page = Page::Studio;
 		self.panels.open_add();
-		self.panels.adding.tab = tab;
+		self.panels.adding.picking = picking;
 	}
 
 	/// Turn to Studio with `side` and `inspect` shown, and the layer at
@@ -955,9 +958,6 @@ struct Panels {
 	inspect: Inspect,
 	/// Whether the inspector's More is open, for every layer alike.
 	more: bool,
-	/// Whether the Studio page draws the inspector, which a drag leaves as it
-	/// found it, as it does the legend.
-	inspecting: bool,
 	/// The Go live popover, while open.
 	going: Option<live::Going>,
 	/// Whether the clock's End stream popover opens on the next frame, as the
@@ -2929,6 +2929,12 @@ struct Devices {
 }
 
 impl Devices {
+	/// Whether screens and windows are picked in the system's picker here,
+	/// never for a listing a test seeded.
+	fn system(&self) -> bool {
+		!self.fixed && devices::system_picker()
+	}
+
 	fn refresh(&mut self, runtime: &tokio::runtime::Handle) -> std::io::Result<()> {
 		let (send, recv) = std::sync::mpsc::channel();
 		// The capture backends' listing futures are `!Send` on macOS, as their

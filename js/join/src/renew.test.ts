@@ -9,6 +9,13 @@ const frame = (text: string, key: number) => ({
 	timestamp: Net.Time.Timestamp.unscaled(key),
 });
 
+/** The token track on `route`, which a fresh route has yet to create. */
+function track_(route: Net.Origin.Route): Net.Track.Producer {
+	const track = route.broadcast.createTrack("token");
+	if (!track) throw new Error("token track already exists");
+	return track;
+}
+
 /** Resolve once `tokens` holds `count` entries. */
 async function received(tokens: Signal<string[]>, count: number): Promise<string[]> {
 	for (;;) {
@@ -30,12 +37,12 @@ test("each token the studio publishes reaches the page, and only for its own nam
 		["alice", 1],
 	] as const) {
 		const other = origin.route(path(name, generation), { hidden: true });
-		other.broadcast.createTrack("token").writeFrame(frame(`${name} ${generation}`, 0));
+		track_(other).writeFrame(frame(`${name} ${generation}`, 0));
 		other.announce();
 	}
 
 	const publication = origin.route(path("alice", 0), { hidden: true });
-	const track = publication.broadcast.createTrack("token");
+	const track = track_(publication);
 	track.writeFrame(frame("first", 0));
 	publication.announce();
 	expect(await received(tokens, 1)).toEqual(["first"]);
@@ -55,20 +62,20 @@ test("a group superseded before it completes does not end the renewals", async (
 	);
 
 	const publication = origin.route(path("alice", 0), { hidden: true });
-	const track = publication.broadcast.createTrack("token");
+	const track = track_(publication);
 	track.writeFrame(frame("first", 0));
 	publication.announce();
 	expect(await received(tokens, 1)).toEqual(["first"]);
-	// Opened but never written, as when the studio stops partway through one,
+	// Its token opened but never written, as when the studio stops partway through one,
 	// so the page is reading it when the next arrives.
-	const partial = track.appendGroup();
+	const partial = track.appendFrame({ size: 4, timestamp: Net.Time.Timestamp.unscaled(1) });
 	for (let turn = 0; turn < 10; turn++) await new Promise((resolve) => setTimeout(resolve));
 	track.writeFrame(frame("next", 2));
 	expect(await received(tokens, 2)).toEqual(["first", "next"]);
 	track.writeFrame(frame("last", 3));
 	expect(await received(tokens, 3)).toEqual(["first", "next", "last"]);
 
-	partial.finish();
+	partial.abort();
 	renewal.close();
 	origin.close();
 });

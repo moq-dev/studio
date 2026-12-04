@@ -1,8 +1,8 @@
 name: Release
 
-# Cuts a release from main: builds every artifact, then tags
-# `v<moq-studio's version>` and attaches them to a GitHub release. Bump the
-# version in rs/moq-studio/Cargo.toml first; a tag that exists already fails.
+# Cuts a release from main. Bump the version in rs/moq-studio/Cargo.toml first.
+# Preflight rejects a used version before builds. Publish claims the tag and
+# attaches the artifacts. A rerun can reuse its own unpublished tag.
 
 permissions:
   contents: read
@@ -15,10 +15,39 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    name: Preflight
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.candidate.outputs.version }}
+      sha: ${{ steps.candidate.outputs.sha }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            rs/moq-studio/Cargo.toml
+            sh/release-tag.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Check release version
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["package"]["version"])' < rs/moq-studio/Cargo.toml)
+          sha=$(git rev-parse HEAD)
+          bash sh/release-tag.sh check "$version" "$sha"
+          printf 'version=%s\nsha=%s\n' "$version" "$sha" >> "$GITHUB_OUTPUT"
+
   flatpak:
+    needs: preflight
     uses: ./.github/workflows/flatpak.yml
 
   macos:
+    needs: preflight
     uses: ./.github/workflows/macos.yml
     with:
       sign: true
@@ -28,7 +57,7 @@ jobs:
 
   publish:
     name: Publish
-    needs: [flatpak, macos]
+    needs: [preflight, flatpak, macos]
     runs-on: ubuntu-24.04
     # The only job with a write token, and the environment admits protected
     # branches only.
@@ -41,7 +70,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: rs/moq-studio/Cargo.toml
+          sparse-checkout: sh/release-tag.sh
           sparse-checkout-cone-mode: false
 
       - name: Download
@@ -55,7 +84,9 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          BUILD_SHA: ${{ needs.preflight.outputs.sha }}
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' rs/moq-studio/Cargo.toml)
-          [[ -n $version ]]
-          gh release create "v$version" --target "$GITHUB_SHA" --title "kixel.live Studio $version" --generate-notes dist/*
+          [[ "$BUILD_SHA" == "$GITHUB_SHA" ]]
+          bash sh/release-tag.sh claim "$VERSION" "$BUILD_SHA"
+          gh release create "v$VERSION" --verify-tag --target "$BUILD_SHA" --title "kixel.live Studio $VERSION" --generate-notes dist/*

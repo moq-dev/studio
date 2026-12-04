@@ -13,8 +13,8 @@ import { Local } from "@moq/room";
 import { Effect, Signal } from "@moq/signals";
 import * as Watch from "@moq/watch";
 import * as Feed from "./feed.ts";
-import { format, type Link } from "./link.ts";
-import { element, fail, read, stored } from "./page.ts";
+import type { Link } from "./link.ts";
+import { element, fail, forget, read, remember } from "./page.ts";
 import * as Renew from "./renew.ts";
 
 /** Where the fragment is kept once it leaves the address bar, so a reload rejoins. */
@@ -32,7 +32,7 @@ function join(link: Link): () => void {
 		tokens.set([jwt]);
 		// So joining again, or a reload, uses the newest token once the link's has expired.
 		link.jwt = jwt;
-		stored((storage) => storage.setItem(STORED, format(link)));
+		remember(STORED, link);
 	});
 	signals.cleanup(() => renewal.close());
 
@@ -50,16 +50,16 @@ function join(link: Link): () => void {
 		connection,
 		identity: Net.Path.from(link.name),
 		enabled: true,
-		cameraEnabled: true,
-		microphoneEnabled: true,
+		camera: { enabled: true },
+		microphone: { enabled: true },
 		user: { id: link.name, name: link.name },
 	});
 	signals.cleanup(() => local.close());
 
 	const preview = new Publish.Preview.Renderer({
 		canvas: element<HTMLCanvasElement>("preview"),
-		frames: local.cameraCapture.out.frames,
-		display: local.cameraCapture.out.display,
+		frames: local.camera.capture.out.frames,
+		display: local.camera.capture.out.display,
 		flip: true,
 	});
 	signals.cleanup(() => preview.close());
@@ -67,12 +67,12 @@ function join(link: Link): () => void {
 	// A refused permission or a missing device leaves the toggle on with nothing sent, so say so.
 	signals.run((effect) => {
 		const failures = [
-			["camera", effect.get(local.webcam.out.error)],
-			["microphone", effect.get(local.microphone.out.error)],
+			["camera", effect.get(local.camera.source.out.error)],
+			["microphone", effect.get(local.microphone.source.out.error)],
 		] as const;
 		const messages = failures.flatMap(([device, error]) => (error ? [`No ${device}: ${error.message}`] : []));
 		// The screen picker gives no reason when it is closed or refused.
-		if (effect.get(local.screenEnabled) && !effect.get(local.share.out.source)) {
+		if (effect.get(local.screen.enabled) && !effect.get(local.screen.source.out.source)) {
 			messages.push("No screen shared: pick one in the browser's prompt, or turn Share screen off.");
 		}
 		const capture = element("capture");
@@ -89,9 +89,9 @@ function join(link: Link): () => void {
 	});
 
 	const toggles = [
-		["camera", local.cameraEnabled],
-		["microphone", local.microphoneEnabled],
-		["screen", local.screenEnabled],
+		["camera", local.camera.enabled],
+		["microphone", local.microphone.enabled],
+		["screen", local.screen.enabled],
 	] as const;
 	for (const [id, enabled] of toggles) {
 		const button = element<HTMLButtonElement>(id);
@@ -122,12 +122,14 @@ function main(): void {
 		element("ready").hidden = true;
 		element("error").hidden = true;
 		element("joined").hidden = false;
+		// Leaving forgot the link, so a reload after joining again needs it back.
+		remember(STORED, link);
 		leave = join(link);
 	});
 	element("leave").addEventListener("click", () => {
 		leave?.();
 		leave = undefined;
-		stored((storage) => storage.removeItem(STORED));
+		forget(STORED);
 		element("joined").hidden = true;
 		element("ready").hidden = false;
 	});

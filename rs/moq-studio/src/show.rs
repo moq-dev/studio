@@ -32,7 +32,7 @@ pub fn settle() {
 
 /// The file in a folder of shows that every studio locks while it claims a
 /// name there or moves a show's files, from its checks until its files land
-/// or are put back.
+/// or are put back, and while it saves a show's stream settings.
 const LOCK: &str = ".moq-studio.lock";
 
 /// A folder of shows, held by this studio alone: against every other
@@ -43,8 +43,23 @@ struct Claim {
 }
 
 /// Hold `dir`, waiting for any other studio holding it, which does only
-/// while it names, makes, or renames a show there.
+/// while it names, makes, or renames a show there, or saves a show's stream
+/// settings.
 fn claim(dir: &Path) -> anyhow::Result<Claim> {
+	// The folder's lock first, so quitting never waits on another studio.
+	let lock = lock(dir)?;
+	let quitting = MOVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+	anyhow::ensure!(!*quitting, "the studio is quitting");
+	Ok(Claim {
+		_quitting: quitting,
+		_lock: lock,
+	})
+}
+
+/// Hold `dir`'s lock file against every other studio, and every other
+/// holder in this one, until the file returned drops: what a show's stream
+/// settings save under, which quitting need not wait for.
+pub(crate) fn lock(dir: &Path) -> anyhow::Result<std::fs::File> {
 	let dir = match dir.as_os_str().is_empty() {
 		true => Path::new("."),
 		false => dir,
@@ -56,14 +71,8 @@ fn claim(dir: &Path) -> anyhow::Result<Claim> {
 		.write(true)
 		.open(&path)
 		.with_context(|| format!("opening {}", path.display()))?;
-	// Waited for before this studio's own, so quitting never waits on another.
 	lock.lock().with_context(|| format!("locking {}", path.display()))?;
-	let quitting = MOVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-	anyhow::ensure!(!*quitting, "the studio is quitting");
-	Ok(Claim {
-		_quitting: quitting,
-		_lock: lock,
-	})
+	Ok(lock)
 }
 
 /// Where a new show is made.
@@ -127,7 +136,7 @@ impl Opener {
 		anyhow::ensure!(autosave.exists(), "{} is no longer there", autosave.path().display());
 		let launch = Launch {
 			gpu: self.gpu.clone(),
-			recordings: stream.recordings(autosave.path()),
+			recordings: stream.recordings(),
 			sessions: Default::default(),
 		};
 		let engine = Engine::start(launch, autosave, loaded).await?;
@@ -221,7 +230,7 @@ fn make(new: New, collection: &Collection) -> anyhow::Result<Made> {
 				Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
 				Err(err) => return Err(err).with_context(|| format!("reading {}", settings.display())),
 			};
-			let saved = saved(&settings)?;
+			let saved = stream::read(&settings)?;
 			if saved.recordings.is_none() {
 				let saved = stream::Saved {
 					recordings: Some(videos),
@@ -394,7 +403,7 @@ pub fn rename(path: &Path, name: &str, recordings: &Path) -> anyhow::Result<Path
 	let _claim = claim(dir)?;
 	anyhow::ensure!(exists(path)?, "{} is no longer there", path.display());
 	let old = self::name(path);
-	let mut saved = saved(&stream::path(path))?;
+	let mut saved = stream::read(&stream::path(path))?;
 	let ours = saved.earlier.iter().any(|earlier| earlier == name);
 	for (from, to) in files(path).into_iter().zip(files(&to)) {
 		// A name only cased apart is the show's own on a case-insensitive
@@ -480,16 +489,6 @@ fn occupied(file: &Path) -> anyhow::Result<bool> {
 	}
 }
 
-/// The stream settings in the file at `path`, or the defaults if it is not
-/// there.
-fn saved(path: &Path) -> anyhow::Result<stream::Saved> {
-	match std::fs::read_to_string(path) {
-		Ok(text) => toml::from_str(&text).with_context(|| format!("reading {}", path.display())),
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(stream::Saved::default()),
-		Err(err) => Err(err).with_context(|| format!("reading {}", path.display())),
-	}
-}
-
 /// The names the shows in `dir`, but the one at `except`, had before, whose
 /// recordings are still theirs. A show whose stream settings cannot be read
 /// claims none, and is logged.
@@ -514,7 +513,7 @@ fn claimed(dir: &Path, except: Option<&Path>) -> anyhow::Result<std::collections
 		if ours || !entry.file_name().to_string_lossy().ends_with(".stream.toml") {
 			continue;
 		}
-		match saved(&file) {
+		match stream::read(&file) {
 			Ok(saved) => names.extend(saved.earlier),
 			Err(err) => tracing::warn!(error = format!("{err:#}"), "cannot read a show's earlier names"),
 		}
@@ -530,16 +529,17 @@ fn recorded(dir: &Path, show: &str, own: &[String]) -> anyhow::Result<bool> {
 		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
 		Err(err) => return Err(err).with_context(|| format!("reading {}", dir.display())),
 	};
+	let show = crate::recording_name::Show::new(show);
+	let own: Vec<_> = own.iter().map(|name| crate::recording_name::Show::new(name)).collect();
 	for entry in entries {
 		let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
 		let file = entry.file_name();
 		let file = file.to_string_lossy();
 		// A marker a crash left names a recording, which a launch repairs.
-		let recording = file.strip_suffix(crate::record::MARKER).unwrap_or(&file);
+		let recording = file.strip_suffix(crate::recording_name::UNFINISHED).unwrap_or(&file);
 		// One that reads as any of `own`'s names too is theirs, as a name
 		// holding a stamp makes it.
-		let theirs = |name: &String| crate::shelf::parse(name, recording).is_some();
-		if crate::shelf::parse(show, recording).is_some() && !own.iter().any(theirs) {
+		if show.parse(recording).is_some() && !own.iter().any(|name| name.parse(recording).is_some()) {
 			return Ok(true);
 		}
 	}
@@ -717,7 +717,7 @@ mod tests {
 		let history = std::fs::read_to_string(autosave::history_path(&to)).unwrap();
 		assert_eq!(history, "history");
 		assert!(files(&path).iter().all(|file| !file.exists()));
-		let settings = saved(&stream::path(&to)).unwrap();
+		let settings = stream::read(&stream::path(&to)).unwrap();
 		assert!(settings.on_demand, "the other settings stay");
 		assert_eq!(settings.earlier, ["My Show"]);
 		assert!(videos.join(format!("My Show {stamp}.mp4")).exists());
@@ -725,7 +725,7 @@ mod tests {
 
 		// Back to the name it recorded under, which is its own.
 		let back = rename(&to, "My Show", &videos).unwrap();
-		assert_eq!(saved(&stream::path(&back)).unwrap().earlier, ["Podcast"]);
+		assert_eq!(stream::read(&stream::path(&back)).unwrap().earlier, ["Podcast"]);
 	}
 
 	/// A name recorded under in the folder the show saves is refused, even
@@ -915,7 +915,7 @@ mod tests {
 		let to = rename(&path, "Talk", &dir.path().join("never made")).unwrap();
 		assert_eq!(std::fs::read_to_string(&to).unwrap(), "scene");
 		assert!(!autosave::history_path(&to).exists());
-		assert_eq!(saved(&stream::path(&to)).unwrap().earlier, ["show"]);
+		assert_eq!(stream::read(&stream::path(&to)).unwrap().earlier, ["show"]);
 	}
 
 	/// Another name for the same file, such as a hard link, is another
