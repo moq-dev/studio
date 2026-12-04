@@ -1201,6 +1201,10 @@ pub struct Engine {
 	threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
 	/// Each source thread's end, which [`close`](Self::close) waits on.
 	running: Mutex<Vec<tokio::sync::oneshot::Receiver<()>>>,
+	/// Never sent: its receivers see it close once the engine drops, which
+	/// [`release`](Self::release) waits on. Last, so every other field, the
+	/// GPU device among them, has dropped first.
+	dropped: tokio::sync::watch::Sender<()>,
 }
 
 /// The audio the program publishes.
@@ -1351,6 +1355,7 @@ impl Engine {
 			stopped: tokio::sync::watch::Sender::new(false),
 			threads: Mutex::default(),
 			running: Mutex::default(),
+			dropped: tokio::sync::watch::Sender::new(()),
 		});
 		let Publish {
 			recording,
@@ -1575,6 +1580,20 @@ impl Engine {
 		if kio::clock::timeout(CLOSE, closing).await.is_err() {
 			tracing::warn!(timeout = ?CLOSE, "quitting before every source stopped and every relay drained");
 		}
+	}
+
+	/// Drop this reference to the engine, after [`close`](Self::close), and
+	/// wait for the last one to drop, bounded at [`CLOSE`]. A thread or task
+	/// left holding it would otherwise destroy what it holds, such as the GPU
+	/// device, while the process exits. Fails if it outlived the bound.
+	pub async fn release(self: Arc<Self>) -> anyhow::Result<()> {
+		let mut dropped = self.dropped.subscribe();
+		drop(self);
+		// Fails only once the sender drops, as nothing sends.
+		let closed = async { while dropped.changed().await.is_ok() {} };
+		kio::clock::timeout(CLOSE, closed)
+			.await
+			.map_err(|_| anyhow::anyhow!("the studio was still held {CLOSE:?} after quitting"))
 	}
 
 	/// Run `task` on the runtime until [`stop`](Self::stop), for work that
