@@ -38,12 +38,14 @@ cleanup() {
         kill "${pids[@]}" 2>/dev/null || true
         wait "${pids[@]}" 2>/dev/null || true
     fi
-    for file in "$log" "$recording_log"; do
-        if [[ -f $file ]]; then
-            echo "--- the studio's log, $(basename "$(dirname "$file")")"
-            cat "$file"
-        fi
-    done
+    if [[ -f $log ]]; then
+        echo "--- the studio's log"
+        cat "$log"
+    fi
+    if [[ -f $recording_log ]]; then
+        echo "--- the recording studio's log"
+        cat "$recording_log"
+    fi
     rm -rf "$work"
 }
 trap cleanup EXIT
