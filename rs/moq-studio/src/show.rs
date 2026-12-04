@@ -125,6 +125,9 @@ impl Opener {
 	/// its guests' room opens with the window, which follows the show's
 	/// relays.
 	pub async fn open(&self, path: PathBuf) -> anyhow::Result<(Arc<Engine>, Stream)> {
+		// First, so its stream settings are read after any rename under way lands.
+		let (autosave, loaded) = Autosave::open(path.clone())?;
+		anyhow::ensure!(autosave.exists(), "{} is no longer there", autosave.path().display());
 		let stream = Stream::load(
 			&path,
 			self.flags.clone(),
@@ -132,8 +135,6 @@ impl Opener {
 			self.quic.clone(),
 			self.credentials.clone(),
 		)?;
-		let (autosave, loaded) = Autosave::open(path.clone())?;
-		anyhow::ensure!(autosave.exists(), "{} is no longer there", autosave.path().display());
 		let launch = Launch {
 			gpu: self.gpu.clone(),
 			recordings: stream.recordings(),
@@ -401,17 +402,26 @@ pub fn rename(path: &Path, name: &str, recordings: &Path) -> anyhow::Result<Path
 	// Held from the checks until the files land or are put back, so no
 	// other studio claims either name meanwhile.
 	let _claim = claim(dir)?;
-	anyhow::ensure!(exists(path)?, "{} is no longer there", path.display());
 	let old = self::name(path);
+	// Another studio with the show open would write it back under the old
+	// name.
+	let from =
+		crate::inuse::take(path)?.with_context(|| format!("{old} is open in another window; close it there first"))?;
+	anyhow::ensure!(exists(path)?, "{} is no longer there", path.display());
 	let mut saved = stream::read(&stream::path(path))?;
 	let ours = saved.earlier.iter().any(|earlier| earlier == name);
-	for (from, to) in files(path).into_iter().zip(files(&to)) {
-		// A name only cased apart is the show's own on a case-insensitive
-		// system; any other name for the same file, such as a hard link, is not.
-		let recased = name.to_lowercase() == old.to_lowercase();
-		let met = exists(&to)? && !(recased && same_file::is_same_file(&from, &to).unwrap_or(false));
-		anyhow::ensure!(!met, "another show is called {name}");
-	}
+	let vacant = || -> anyhow::Result<()> {
+		for (from, to) in files(path).into_iter().zip(files(&to)) {
+			// A name only cased apart is the show's own on a case-insensitive
+			// system; any other name for the same file, such as a hard link, is
+			// not. A dangling link there counts, as a write would follow it.
+			let recased = name.to_lowercase() == old.to_lowercase();
+			let met = occupied(&to)? && !(recased && same_file::is_same_file(&from, &to).unwrap_or(false));
+			anyhow::ensure!(!met, "another show is called {name}");
+		}
+		Ok(())
+	};
+	vacant()?;
 	anyhow::ensure!(
 		!claimed(dir, Some(path))?.contains(name),
 		"another show was called {name}"
@@ -426,6 +436,18 @@ pub fn rename(path: &Path, name: &str, recordings: &Path) -> anyhow::Result<Path
 			folder.display()
 		);
 	}
+	// One with a show open at `to` whose files were deleted would write over
+	// this one. Taken after the checks, so a refused rename makes no lock file
+	// for another show's name, then checked again, as that window may have
+	// written its files back before letting go. A name only cased apart
+	// shares the lock file on a case-insensitive system, which is held already.
+	let _to = match from.holds(&to)? {
+		true => None,
+		false => {
+			Some(crate::inuse::take(&to)?.with_context(|| format!("a show called {name} is open in another window"))?)
+		}
+	};
+	vacant()?;
 	// Taken while the file is there to resolve.
 	let key = engine::grant_key(path).with_context(|| format!("reading {}", path.display()))?;
 
@@ -929,6 +951,65 @@ mod tests {
 		std::fs::hard_link(&path, dir.path().join("Talk.toml")).unwrap();
 		assert!(rename(&path, "Talk", &dir.path().join("never made")).is_err());
 		assert!(path.exists());
+	}
+
+	/// A show open in another studio, through any name, keeps its name until
+	/// that studio closes it, and so does a show open under the new name.
+	#[test]
+	fn a_rename_of_a_show_open_elsewhere_is_refused() {
+		let dir = tempfile::tempdir().unwrap();
+		let recordings = dir.path().join("never made");
+		let path = dir.path().join("show.toml");
+		std::fs::write(&path, Collection::new().to_toml().unwrap()).unwrap();
+		let (elsewhere, _) = Autosave::open(path.clone()).unwrap();
+		let err = rename(&path, "Talk", &recordings).unwrap_err();
+		assert!(format!("{err:#}").contains("open in another window"), "{err:#}");
+		assert!(path.exists());
+		elsewhere.close();
+		let talk = rename(&path, "Talk", &recordings).unwrap();
+
+		// Open as Again with its files deleted, so its autosave would write
+		// over a show renamed there.
+		let again = dir.path().join("Again.toml");
+		let (_elsewhere, _) = Autosave::open(again.clone()).unwrap();
+		assert!(rename(&talk, "Again", &recordings).is_err());
+		assert!(talk.exists() && !again.exists());
+	}
+
+	/// A show open under its own name cased apart, a show of its own on a
+	/// case-sensitive system, keeps the rename from landing there.
+	#[test]
+	fn a_rename_only_cased_apart_checks_the_new_name() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("talk.toml");
+		std::fs::write(&path, Collection::new().to_toml().unwrap()).unwrap();
+		let cased = dir.path().join("Talk.toml");
+		let sensitive = !cased.exists();
+		let result = match sensitive {
+			true => {
+				let _elsewhere = Autosave::open(cased.clone()).unwrap();
+				rename(&path, "Talk", &dir.path().join("never made"))
+			}
+			false => rename(&path, "Talk", &dir.path().join("never made")),
+		};
+		assert_eq!(result.is_err(), sensitive, "{result:?}");
+	}
+
+	/// A dangling link at the new name is another show's, which a write
+	/// would follow out of the folder.
+	#[cfg(unix)]
+	#[test]
+	fn a_rename_onto_a_dangling_link_is_refused() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("show.toml");
+		std::fs::write(&path, "scene").unwrap();
+		let gone = dir.path().join("gone");
+		for file in files(&dir.path().join("Talk.toml")) {
+			std::os::unix::fs::symlink(gone.join("file"), &file).unwrap();
+			assert!(rename(&path, "Talk", &dir.path().join("never made")).is_err());
+			assert!(path.exists() && !gone.exists());
+			std::fs::remove_file(&file).unwrap();
+		}
 	}
 
 	/// A rename that cannot tell whether a file is there, such as a history
