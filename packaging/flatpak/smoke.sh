@@ -4,8 +4,8 @@
 # the camera portal and audio through PipeWire, then quits cleanly when its
 # window closes. Needs flatpak, sway, pipewire, wireplumber, and
 # xdg-desktop-portal on the host.
-# Then it opens a show through its control socket, places the repository's
-# A/V clip while recording, and checks the recording with FFmpeg
+# Then it opens a show through its control socket, puts the repository's
+# A/V clip on program while recording, and checks the recording with FFmpeg
 # (`packaging/recording.sh`), which needs ffmpeg too.
 set -euo pipefail
 
@@ -107,9 +107,10 @@ done
 swaymsg '[app_id="live.kixel.studio"] kill' >/dev/null
 wait "$studio" || fail "the studio did not quit cleanly when its window closed"
 
-# A show with an empty scene and the clip in no scene, opened with a
-# control socket and recording beside it. The clip plays for a second, from
-# its start when it goes on program, so it is placed once recording runs.
+# A show with an empty scene on program and the clip in a second scene,
+# opened with a control socket and recording beside it. The clip plays for a
+# second, from its start when it goes on program, so its scene goes on once
+# recording runs.
 cp "$clip" "$work/clip.mkv"
 cat >"$work/show.toml" <<'TOML'
 version = 1
@@ -121,6 +122,10 @@ framerate = 30
 
 [[scenes]]
 name = "Main"
+
+[[scenes]]
+name = "Clip"
+items = [{ source = "clip", rect = { x = 0, y = 0, width = 640, height = 360 } }]
 
 [sources.clip]
 kind = "media"
@@ -141,9 +146,8 @@ started=$SECONDS
 ctl wait --state '/app="studio"' --timeout 120s
 ctl click 'Start recording'
 ctl wait --state '/studio/recording=true' --timeout 30s
-ctl click 'Add a layer'
-ctl click 'Add clip'
-ctl wait --state '/studio/show/scenes/0/items/0/source="clip"' --timeout 30s
+ctl click 'Clip'
+ctl wait --state '/studio/program="Clip"' --timeout 30s
 # The clip's one second on program, and a margin for the recording to catch up.
 sleep 2
 ctl click 'contains:Stop recording'
