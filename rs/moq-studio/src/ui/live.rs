@@ -880,9 +880,10 @@ impl Panels {
 				Err(err) => going.invalid = Some(format!("This is not an address: {err}.")),
 				Ok(url) => {
 					let stream = self.controls.stream.lock().unwrap().clone();
+					let base = stream.saved().clone();
 					let saved = Saved {
 						relay: Some(url.clone()),
-						..stream.saved().clone()
+						..base.clone()
 					};
 					let token = going.token.trim();
 					let tokens: Vec<Token> = match token.is_empty() {
@@ -894,8 +895,15 @@ impl Panels {
 						going.invalid = Some("Another save is still running; try again once it finishes.".into());
 					} else {
 						self.saved = None;
-						let mut saving =
-							Saving::start(Setting::Destinations, stream, saved, tokens, &self.engine, &anchor.ctx);
+						let mut saving = Saving::start(
+							Setting::Destinations,
+							stream,
+							base,
+							saved,
+							tokens,
+							&self.engine,
+							&anchor.ctx,
+						);
 						saving.retokened = retokened;
 						self.saving = Some(saving);
 						going.armed = true;
@@ -1143,21 +1151,17 @@ impl Panels {
 		// it keeps its edit, which saves next. Another form holding no edit
 		// takes the file too; one holding an edit tries it again, since what
 		// refused it, such as a relay guests join through, may have changed.
-		// Another pane's save may bring in what another studio saved: a form
-		// holding an edit takes it in each field it left alone, and holds an
-		// edit to a field the other studio changed meanwhile until it is
-		// edited again, rather than saving it over theirs unseen.
-		let mut clashed = Vec::new();
+		// A form still holding an edit takes what the save brought in, such as
+		// another studio's settings, into each field it left alone, keeping
+		// what each edit was made over, so a later save refuses one another
+		// studio changed meanwhile rather than saving over theirs unseen.
 		if let Some(form) = &mut self.stream_form {
 			let own = by_form && from == Setting::Destinations;
 			match (own && form.sent(&before)) || (!own && !form.edited(before.saved())) {
 				true => self.stream_form = Some(Form::new(&saved)),
 				false => {
-					form.tried = None;
-					if !own && form.rebase(&before, &saved) {
-						form.tried = form.saved(saved.saved()).ok().map(|next| (next, form.tokens(&saved)));
-						clashed.push(Setting::Destinations);
-					}
+					let sent = form.tried.take().filter(|_| own).map(|(sent, _)| sent);
+					form.rebase(saved.saved(), sent.as_ref());
 				}
 			}
 		}
@@ -1165,23 +1169,10 @@ impl Panels {
 			let own = by_form && from == Setting::Guests;
 			match (own && form.sent(before.saved())) || (!own && !form.edited(before.saved())) {
 				true => self.guests_form = Some(super::settings::GuestForm::new(saved.saved())),
-				false => {
-					form.retry();
-					if !own && form.rebase(before.saved(), saved.saved()) {
-						form.hold(saved.saved());
-						clashed.push(Setting::Guests);
-					}
-				}
+				false => form.rebase(saved.saved(), own),
 			}
 		}
 		self.saved = Some((from, note));
-		if let Some(&pane) = clashed.first() {
-			self.saved = Some((
-				pane,
-				"Another studio changed a setting you are editing here; edit it again to save yours over theirs."
-					.into(),
-			));
-		}
 	}
 
 	/// Save the Destinations and Guests panes' edits, before every frame, once
@@ -1197,13 +1188,14 @@ impl Panels {
 		if let Some(form) = &mut self.stream_form
 			&& let Some((saved, tokens)) = form.next(&stream)
 		{
+			let base = form.base(stream.saved());
 			let retokened = !tokens.is_empty()
 				|| [saved.relay.as_ref(), saved.failover.as_ref()]
 					.into_iter()
 					.flatten()
 					.any(|url| crate::stream::carries_token(url.as_str()));
 			self.saved = None;
-			let mut saving = Saving::start(Setting::Destinations, stream, saved, tokens, &self.engine, ctx);
+			let mut saving = Saving::start(Setting::Destinations, stream, base, saved, tokens, &self.engine, ctx);
 			saving.retokened = retokened;
 			saving.form = true;
 			self.saving = Some(saving);
@@ -1212,8 +1204,9 @@ impl Panels {
 		if let Some(form) = &mut self.guests_form
 			&& let Some(saved) = form.next(stream.saved())
 		{
+			let base = form.base(stream.saved());
 			self.saved = None;
-			let mut saving = Saving::start(Setting::Guests, stream, saved, Vec::new(), &self.engine, ctx);
+			let mut saving = Saving::start(Setting::Guests, stream, base, saved, Vec::new(), &self.engine, ctx);
 			saving.form = true;
 			self.saving = Some(saving);
 		}
@@ -1666,7 +1659,8 @@ pub(super) struct Saving {
 }
 
 impl Saving {
-	/// Keep `tokens` and save `saved` as `stream`'s, moving `engine`'s
+	/// Keep `tokens` and save `saved`, edited from `base`, as `stream`'s,
+	/// moving `engine`'s
 	/// recorder to the folder it names, on a thread of their own, since the
 	/// credential store and the show's folder lock block, asking `ctx` for a
 	/// frame once the result is in, which applies it even while the window is
@@ -1674,6 +1668,7 @@ impl Saving {
 	pub(super) fn start(
 		from: Setting,
 		mut stream: Stream,
+		base: Saved,
 		saved: Saved,
 		tokens: Vec<Token>,
 		engine: &Arc<Engine>,
@@ -1684,7 +1679,7 @@ impl Saving {
 		let (send, recv) = std::sync::mpsc::channel();
 		let spawned = std::thread::Builder::new().name("save".into()).spawn(move || {
 			let result = (|| -> anyhow::Result<Stream> {
-				stream.save(saved, &tokens, &engine.recorder)?;
+				stream.save(&base, saved, &tokens, &engine.recorder)?;
 				Ok(stream)
 			})();
 			let _ = send.send(result.map_err(|err| format!("{err:#}")));
@@ -1714,6 +1709,9 @@ pub(super) struct Form {
 	forget_failover_token: bool,
 	broadcast: String,
 	on_demand: bool,
+	/// What each field's edit was made over, which a save refuses to replace
+	/// once another studio changed it.
+	base: Saved,
 	/// The last save it started, which is not tried again until the form
 	/// changes, so one refused waits for the next edit.
 	tried: Option<(Saved, Vec<Token>)>,
@@ -1725,22 +1723,39 @@ impl Form {
 	/// The form holding what `stream` saved, not what the flags set.
 	fn new(stream: &Stream) -> Self {
 		let saved = stream.saved();
-		let text = |url: &Option<url::Url>| url.as_ref().map(url::Url::to_string).unwrap_or_default();
+		let (relay, failover, broadcast, on_demand) = Self::fields(saved);
 		Self {
-			relay: text(&saved.relay),
+			relay,
 			relay_token: String::new(),
 			forget_relay_token: false,
-			failover: text(&saved.failover),
+			failover,
 			failover_token: String::new(),
 			forget_failover_token: false,
-			broadcast: saved.broadcast.clone().unwrap_or_default(),
-			on_demand: saved.on_demand,
+			broadcast,
+			on_demand,
+			base: saved.clone(),
 			tried: None,
 		}
 	}
 
-	/// What the form would save over `saved`, or why it cannot.
+	/// What the form would save over `saved`: each setting it edited, or
+	/// why it cannot.
 	fn saved(&self, saved: &Saved) -> Result<Saved, String> {
+		Ok(saved.changed(&self.base, &self.parsed()?))
+	}
+
+	/// What the settings the form edits were when edited, over `saved`.
+	fn base(&self, saved: &Saved) -> Saved {
+		match self.parsed() {
+			Ok(parsed) => saved.changed(&parsed, &self.base),
+			Err(_) => saved.clone(),
+		}
+	}
+
+	/// The form's fields over what they were edited from, or why they are
+	/// not settings.
+	fn parsed(&self) -> Result<Saved, String> {
+		let saved = &self.base;
 		let url = |text: &str, name: &str| -> Result<Option<url::Url>, String> {
 			match text.trim() {
 				"" => Ok(None),
@@ -1760,23 +1775,42 @@ impl Form {
 		})
 	}
 
-	/// Take each field this form left as `before` had it from `after`, which
-	/// another studio's settings merged into. Whether it holds an edit to a
-	/// field that changed meanwhile.
-	fn rebase(&mut self, before: &Stream, after: &Stream) -> bool {
-		let (old, new) = (Self::new(before), Self::new(after));
-		let mut clashed = false;
+	/// Take `after`, the settings a save landed, into each field the form
+	/// left alone; an edit it now matches, or the one `sent` that landed,
+	/// is made over it from now on. A relay with a token typed beside it
+	/// counts as edited, so the token never moves to another's address.
+	fn rebase(&mut self, after: &Saved, sent: Option<&Saved>) {
+		let (old, new) = (Self::fields(&self.base), Self::fields(after));
+		let sent = sent.map(Self::fields);
+		let relay_token = !self.relay_token.is_empty() || self.forget_relay_token;
+		let failover_token = !self.failover_token.is_empty() || self.forget_failover_token;
 		macro_rules! rebase {
-			($($field:ident),*) => {$(
-				if self.$field == old.$field {
-					self.$field = new.$field.clone();
-				} else if old.$field != new.$field && self.$field != new.$field {
-					clashed = true;
+			($($field:ident . $index:tt held $held:expr),*) => {$(
+				if self.$field == old.$index && !$held {
+					self.$field = new.$index.clone();
+					self.base.$field = after.$field.clone();
+				} else if self.$field == new.$index || sent.as_ref().is_some_and(|sent| sent.$index == new.$index) {
+					self.base.$field = after.$field.clone();
 				}
 			)*};
 		}
-		rebase!(relay, failover, broadcast, on_demand);
-		clashed
+		rebase!(
+			relay.0 held relay_token,
+			failover.1 held failover_token,
+			broadcast.2 held false,
+			on_demand.3 held false
+		);
+	}
+
+	/// The form's fields as they show `saved`.
+	fn fields(saved: &Saved) -> (String, String, String, bool) {
+		let text = |url: &Option<url::Url>| url.as_ref().map(url::Url::to_string).unwrap_or_default();
+		(
+			text(&saved.relay),
+			text(&saved.failover),
+			saved.broadcast.clone().unwrap_or_default(),
+			saved.on_demand,
+		)
 	}
 
 	/// Whether the form holds anything to save over `saved`.
@@ -1938,7 +1972,8 @@ mod tests {
 	/// save again forever; one edited since keeps its edit, even one undone
 	/// back to what the file held before.
 	/// A form holding an edit takes what another studio saved into each
-	/// field it left alone, and holds an edit to one they changed too.
+	/// field it left alone, so saving it keeps theirs, while its edit to a
+	/// field they changed too is refused rather than saved over theirs.
 	#[tokio::test]
 	async fn a_held_edit_takes_in_another_studios_settings() {
 		let dir = tempfile::tempdir().unwrap();
@@ -1956,18 +1991,38 @@ mod tests {
 			relay: Some("https://theirs.example/".parse().unwrap()),
 			..Default::default()
 		};
-		after.save(theirs, &[], &recorder).unwrap();
+		after.save(&Saved::default(), theirs, &[], &recorder).unwrap();
 
 		let mut form = Form::new(&before);
 		form.failover = "not a url".into();
-		assert!(!form.rebase(&before, &after), "no clash");
+		form.rebase(after.saved(), None);
 		assert_eq!(form.relay, "https://theirs.example/");
 		assert_eq!(form.failover, "not a url", "the edit is kept");
+		form.failover = "https://failover.example/".into();
+		let (saved, tokens) = form.next(&after).expect("the fixed edit saves");
+		let mut saving = after.clone();
+		saving
+			.save(&form.base(after.saved()), saved, &tokens, &recorder)
+			.unwrap();
+		assert_eq!(
+			saving.relay().unwrap().as_str(),
+			"https://theirs.example/",
+			"theirs is kept"
+		);
 
+		// Saved from a form made before theirs landed, never told of it.
 		let mut form = Form::new(&before);
 		form.relay = "https://ours.example/".into();
-		assert!(form.rebase(&before, &after), "both changed the relay");
+		let (saved, tokens) = form.next(&before).expect("the edit saves");
+		let mut stale = before.clone();
+		let refused = stale
+			.save(&form.base(before.saved()), saved, &tokens, &recorder)
+			.unwrap_err();
+		assert!(format!("{refused:#}").contains("`relay`"), "{refused:#}");
+		// Told of it, the edit is still made over what it was before.
+		form.rebase(after.saved(), None);
 		assert_eq!(form.relay, "https://ours.example/");
+		assert_eq!(form.base(after.saved()).relay, None);
 	}
 
 	#[tokio::test]
@@ -1995,7 +2050,7 @@ mod tests {
 		let (saved, tokens) = form.next(&stream).expect("the edit saves");
 		assert!(form.next(&stream).is_none(), "and is not tried again as it is");
 		let before = stream.clone();
-		stream.save(saved, &tokens, &recorder).unwrap();
+		stream.save(&stream.saved().clone(), saved, &tokens, &recorder).unwrap();
 		assert_ne!(
 			stream.relay().unwrap().as_str(),
 			form.relay,

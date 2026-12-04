@@ -90,6 +90,9 @@ pub(super) struct GuestForm {
 	page: String,
 	expiry: Duration,
 	appear: bool,
+	/// What each field's edit was made over, which a save refuses to replace
+	/// once another studio changed it.
+	base: Saved,
 	/// The last save it started, which is not tried again until the form
 	/// changes, so one refused waits for the next edit.
 	tried: Option<Saved>,
@@ -108,12 +111,29 @@ impl GuestForm {
 			page: saved.join_page.as_ref().map(ToString::to_string).unwrap_or_default(),
 			expiry: saved.guest_expiry.unwrap_or(crate::guests::DEFAULT_EXPIRY),
 			appear: saved.guests_appear,
+			base: saved.clone(),
 			tried: None,
 		}
 	}
 
-	/// What the form would save over `saved`, or why it cannot.
+	/// What the form would save over `saved`: each setting it edited, or
+	/// why it cannot.
 	pub(super) fn saved(&self, saved: &Saved) -> Result<Saved, String> {
+		Ok(saved.changed(&self.base, &self.parsed()?))
+	}
+
+	/// What the settings the form edits were when edited, over `saved`.
+	pub(super) fn base(&self, saved: &Saved) -> Saved {
+		match self.parsed() {
+			Ok(parsed) => saved.changed(&parsed, &self.base),
+			Err(_) => saved.clone(),
+		}
+	}
+
+	/// The form's fields over what they were edited from, or why they are
+	/// not settings.
+	fn parsed(&self) -> Result<Saved, String> {
+		let saved = &self.base;
 		let text = |text: &str| Some(text.trim().to_string()).filter(|text| !text.is_empty());
 		let page = match text(&self.page) {
 			None => None,
@@ -167,28 +187,23 @@ impl GuestForm {
 		self.tried = None;
 	}
 
-	/// Take each field this form left as `before` had it from `after`, which
-	/// another studio's settings merged into. Whether it holds an edit to a
-	/// field that changed meanwhile.
-	pub(super) fn rebase(&mut self, before: &Saved, after: &Saved) -> bool {
-		let (old, new) = (Self::new(before), Self::new(after));
-		let mut clashed = false;
+	/// Take `after`, the settings a save landed, into each field the form
+	/// left alone; an edit it now matches, or one of its `own` save that
+	/// landed, is made over it from now on. Lets the next change save.
+	pub(super) fn rebase(&mut self, after: &Saved, own: bool) {
+		let sent = self.tried.take().filter(|_| own).map(|sent| Self::new(&sent));
+		let (old, new) = (Self::new(&self.base), Self::new(after));
 		macro_rules! rebase {
-			($($field:ident),*) => {$(
+			($($field:ident => $setting:ident),*) => {$(
 				if self.$field == old.$field {
 					self.$field = new.$field.clone();
-				} else if old.$field != new.$field && self.$field != new.$field {
-					clashed = true;
+					self.base.$setting = after.$setting.clone();
+				} else if self.$field == new.$field || sent.as_ref().is_some_and(|sent| sent.$field == new.$field) {
+					self.base.$setting = after.$setting.clone();
 				}
 			)*};
 		}
-		rebase!(room, key, page, expiry, appear);
-		clashed
-	}
-
-	/// Hold the form's edit over `saved` until it changes again.
-	pub(super) fn hold(&mut self, saved: &Saved) {
-		self.tried = self.saved(saved).ok();
+		rebase!(room => room, key => room_key, page => join_page, expiry => guest_expiry, appear => guests_appear);
 	}
 }
 
@@ -1169,9 +1184,11 @@ impl Panels {
 			return;
 		}
 		self.saved = None;
+		let base = stream.saved().clone();
 		self.saving = Some(super::live::Saving::start(
 			Setting::Recording,
 			stream,
+			base,
 			saved,
 			Vec::new(),
 			&self.engine,
