@@ -3813,6 +3813,7 @@ fn window<'a>(
 				failed: Default::default(),
 				closed: window_closed,
 				exiting: Default::default(),
+				#[cfg(unix)]
 				control: None,
 			}
 		});
@@ -4159,5 +4160,5 @@ async fn settle(harness: &mut Harness<'_, Window>, engine: &engine::Engine) {
 
 /// A renderer on `gpu`'s device, as the window's is.
 fn render_state(gpu: &engine::Gpu) -> egui_wgpu::RenderState {
-	crate::control::headless::render_state(gpu).unwrap()
+	gpu.render_state().unwrap()
 }
