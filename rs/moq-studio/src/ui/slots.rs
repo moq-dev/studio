@@ -7,31 +7,8 @@ use moq_scene::{Arrangement, Crop, Slot};
 use super::layers::section;
 use super::*;
 
-/// `layer`'s layers where they are drawn in `format`'s picture, in order:
-/// each at its place there, hidden unless shown there, and those of a scene
-/// in slots where the last render drew them, hidden while their slot is
-/// closed.
-pub(super) fn placed(state: &State, layer: &Layer, format: Format) -> Vec<Item> {
-	let collection = state.collection();
-	let format = collection.format_of(layer, format);
-	let layers = collection.items(layer).unwrap_or_default();
-	// A layer set free that keeps clear, where it was placed.
-	let items = layers
-		.iter()
-		.map(|item| super::keep::placed(state, layer, &collection.portrayed(item, format), format));
-	let Some(arranged) = rendered(state, layer.scene.as_deref(), format, layers) else {
-		return items.collect();
-	};
-	let placed = items.zip(arranged).map(|(item, arranged)| match item.slot {
-		Some(_) => Item {
-			rect: arranged.rect,
-			visible: item.visible && arranged.visible,
-			..item
-		},
-		None => item,
-	});
-	placed.collect()
-}
+pub(super) use crate::engine::placement::placed;
+use crate::engine::placement::rendered;
 
 /// The collection as `format`'s picture draws it, with the scene called
 /// `scene` as the last render drew it there, cover crops and a glide under
@@ -92,20 +69,6 @@ pub(super) fn arranged<'a>(state: &'a State, layer: &Layer, index: usize, format
 	let collection = state.collection();
 	let format = collection.format_of(layer, format);
 	rendered(state, layer.scene.as_deref(), format, collection.items(layer)?)?.get(index)
-}
-
-/// The items of the scene called `scene` as the last render arranged them in
-/// `format`'s picture, if it rendered `items` in their order. An edit leaves
-/// it a frame behind, when a reorder keeps the count but not which item is
-/// where, so it pairs each by identity.
-fn rendered<'a>(state: &'a State, scene: Option<&str>, format: Format, items: &[Item]) -> Option<&'a [Item]> {
-	let arranged = state.compositor.placed(format, scene?)?;
-	same(arranged, items).then_some(arranged)
-}
-
-/// Whether `a` and `b` are the same layers in the same order.
-fn same(a: &[Item], b: &[Item]) -> bool {
-	a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.id == b.id)
 }
 
 /// What a slot's chip calls it: the role in it, a guest, or the slot.
@@ -535,27 +498,5 @@ impl Panels {
 				})
 			}
 		})
-	}
-}
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-	/// A placement the last render left for other layers is never paired
-	/// with these: a reorder or a reload keeps the count but not the layers.
-	#[test]
-	fn a_placement_pairs_only_with_the_layers_it_was_rendered_for() {
-		let items: Vec<Item> = ["a", "b", "c"]
-			.into_iter()
-			.map(|source| Item::new(source, Rect::default()))
-			.collect();
-		assert!(same(&items, &items));
-		let mut swapped = items.clone();
-		swapped.swap(1, 2);
-		assert!(!same(&items, &swapped), "reordered");
-		let reloaded: Vec<Item> = items.iter().map(|item| Item::new(&item.source, item.rect)).collect();
-		assert!(!same(&items, &reloaded), "each layer fresh");
-		assert!(!same(&items, &items[..2]), "one fewer");
 	}
 }
