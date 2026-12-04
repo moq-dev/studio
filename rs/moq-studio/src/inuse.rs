@@ -70,7 +70,12 @@ pub fn take(path: &Path) -> anyhow::Result<Option<Exclusive>> {
 /// One it cannot write is opened to read, which locks just the same; with no
 /// lock file to open, the first error stands.
 fn create(at: &Path) -> std::io::Result<File> {
-	let err = match std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(at) {
+	let err = match std::fs::OpenOptions::new()
+		.create(true)
+		.truncate(false)
+		.write(true)
+		.open(at)
+	{
 		Ok(lock) => return Ok(lock),
 		Err(err) if read_only(&err) => err,
 		Err(err) => return Err(err),
