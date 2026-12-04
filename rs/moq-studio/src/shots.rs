@@ -879,7 +879,8 @@ fn a_scene_removes_from_its_pad() {
 	harness.get_all_by_label("Remove").last().unwrap().click();
 	harness.run_steps(2);
 	assert_eq!(scenes(), (names(&["Wide", "Scene 3"]), Some("Scene 3".into())));
-	quit(&engine, &runtime);
+	drop(harness);
+	quit(engine, &started, &runtime);
 }
 
 /// A show opened with its only scene of another size than the program has
@@ -919,7 +920,8 @@ fn the_only_scene_of_another_size_empties_into_its_quick_start() {
 		harness.query_by_label("Screen").is_some(),
 		"its quick start is shown, the scene open off air"
 	);
-	quit(&engine, &runtime);
+	drop(harness);
+	quit(engine, &started, &runtime);
 }
 
 /// A click on a pad takes its scene on air, and the panic key mutes every
@@ -1007,7 +1009,7 @@ fn a_click_takes_and_the_panic_key_cuts() {
 	);
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// A name typed into a marker's row on REVIEW names that marker: when
@@ -1083,8 +1085,9 @@ fn a_marker_is_named_where_it_is_typed() {
 		}))
 		.expect("no marker is clipped around off air");
 
+	drop(controls);
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// GO LIVE on a show with no relay asks for one in its popover, and Go
@@ -1206,7 +1209,7 @@ fn go_live_from_no_relay_and_end_on_confirm() {
 		}))
 		.expect("the stream ends");
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// A marker dropped by the flag beside the panic key, on air, shows on
@@ -1305,8 +1308,9 @@ fn a_marker_is_clipped_around() {
 		"{heard:?} heard of {span:?}"
 	);
 
+	drop(controls);
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// The command palette as a person uses it: its key opens it from Studio,
@@ -1502,7 +1506,7 @@ fn the_palette_finds_and_runs_anything() {
 	}
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// Settings changes the show as a person would: a canvas size by name and
@@ -1730,7 +1734,7 @@ fn settings_change_the_show_and_move_the_guests() {
 	assert!(harness.query_by_label("Scene graph").is_some(), "the graph is open");
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// A Destinations edit still being typed, which waits to save until no field
@@ -1779,7 +1783,7 @@ fn an_edit_being_typed_saves_on_the_way_out() {
 	let refused = studio.flush_settings().expect_err("an address that is not one");
 	assert!(format!("{refused:#}").contains("not a URL"), "says why: {refused:#}");
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// Add, opened by its key over a new show, adds a card in one click and
@@ -1936,7 +1940,7 @@ fn add_places_a_card_in_one_click() {
 		"Season 4 (Neon Drift)",
 	);
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// On Studio, the quick start never draws over the program on air, where one
@@ -2124,7 +2128,7 @@ fn the_show_menu_switches_shows() {
 		.collect();
 	assert_eq!(shows, [std::path::absolute("show.toml").unwrap(), renamed]);
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// On Studio, a layer row's menu hides, locks, reorders, and duplicates its
@@ -2270,7 +2274,7 @@ fn a_layer_menu_edits_its_layer() {
 	assert!(!selected(&mut harness), "the take let go of Main's bar");
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// A Layers row dragged onto a slot on the picture takes that slot, unless
@@ -2383,7 +2387,7 @@ fn a_row_dropped_on_a_slot_after_a_guest_appears_moves_nothing() {
 	assert_eq!(slot_of(&after, "logo"), None, "the logo stays free");
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// Studio mode, driven as a person does: its switch turns it on, a pad then
@@ -2464,7 +2468,7 @@ fn studio_mode_cues_and_takes() {
 	assert!(selected(&mut harness), "the bar stays selected, its scene now live");
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// Studio's title bar and strip as a person uses them: locked, a click or
@@ -2664,7 +2668,7 @@ fn the_studio_locks_adds_and_mutes() {
 	harness.get_by_label("guest delay");
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// Add's Guests tab, in a room with a guest in a scene and heard, and one
@@ -2809,7 +2813,7 @@ fn add_invites_and_places_guests() {
 	);
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// While a mod is off, its feature is held back where no page shows it: a
@@ -2893,8 +2897,9 @@ fn a_mod_off_holds_its_feature_back() {
 	enable(&mut harness, &[Mod::Layout]);
 	assert!(engine.guests_appear(), "as the settings ask");
 	assert!(offered(&mut harness));
+	drop(controls);
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// Switching a mod off in Settings, Mods turns its feature off as one edit,
@@ -3088,8 +3093,9 @@ fn a_mod_switched_off_turns_its_feature_off() {
 		);
 		assert!(controls.mods.on(which), "{which:?} back on with it");
 
+		drop(controls);
 		drop(harness);
-		quit(&engine, &runtime);
+		quit(engine, &started, &runtime);
 	}
 }
 
@@ -3174,7 +3180,7 @@ fn the_multiview_takes_cues_and_picks() {
 	assert!(harness.query_by_label("host").is_some(), "picked");
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// MIX's send dots, an opened strip's switches, a mute, and the audio scene
@@ -3310,7 +3316,7 @@ fn mix_sends_and_mutes() {
 	harness.run_steps(2);
 
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// Draw what `open` opens on a fresh engine, from a scene file in `shows`.
@@ -3746,8 +3752,9 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 	}
 	fresh_glyphs(&mut harness);
 	let image = harness.render().unwrap();
+	drop(controls);
 	drop(harness);
-	quit(&engine, runtime);
+	quit(engine, &started, runtime);
 	image
 }
 
@@ -3820,14 +3827,17 @@ fn window<'a>(
 	(harness, started, closed)
 }
 
-/// Stop `engine` as quitting does.
-fn quit(engine: &engine::Engine, runtime: &tokio::runtime::Runtime) {
+/// Stop `engine` as quitting does, once the window that `started` it is
+/// dropped, and fail unless its last reference drops before the test ends.
+fn quit(engine: Arc<engine::Engine>, started: &crate::Started, runtime: &tokio::runtime::Runtime) {
+	drop(started.take());
 	// Now, while the scene file is this test's, so an edit made here is not
 	// left for the autosave to lose when the engine stops.
 	engine.save().expect("the show saves");
 	engine.recorder.close();
 	engine.stop();
 	runtime.block_on(async { tokio::join!(engine.close(), engine.recorder.done()) });
+	runtime.block_on(engine.release()).expect("the studio is released");
 }
 
 /// Draw the kit's gallery, with a sheet over it if `sheet`.

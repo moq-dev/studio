@@ -274,6 +274,16 @@ fn shutdown(engine: &engine::Engine, runtime: &tokio::runtime::Handle) -> anyhow
 	saved
 }
 
+/// End the studio as [`shutdown`] does on the way out of the process, and
+/// wait for its last reference to drop.
+fn quit(engine: Arc<engine::Engine>, runtime: &tokio::runtime::Handle) -> anyhow::Result<()> {
+	let saved = shutdown(&engine, runtime);
+	if let Err(err) = runtime.block_on(engine.release()) {
+		tracing::warn!(error = format!("{err:#}"), "quitting with the studio still held");
+	}
+	saved
+}
+
 /// The engine of the show open, to end on quit or when it is closed.
 #[derive(Default)]
 struct Started(Mutex<Option<Arc<engine::Engine>>>);
@@ -782,8 +792,9 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for Events<'_> {
 		self.eframe.exiting(event_loop);
 		// Here rather than once the loop returns: quitting from the macOS app
 		// menu or Dock, or logging out, ends the process as this returns.
-		if let Some(engine) = self.started.get()
-			&& let Err(err) = shutdown(&engine, &self.runtime)
+		// The window went with eframe's exit, and with it its references.
+		if let Some(engine) = self.started.take()
+			&& let Err(err) = quit(engine, &self.runtime)
 		{
 			tracing::error!(error = format!("{err:#}"), "cannot save on quit");
 			self.unsaved = true;
