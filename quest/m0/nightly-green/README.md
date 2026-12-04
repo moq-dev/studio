@@ -7,9 +7,12 @@ Every scheduled run of studio's Nightly (`.github/workflows/nightly.yml`) on
 at its root cause or deliberately removed. Retries, quarantine lists, and
 looser timeouts are out.
 
-This README's own work: once every child has merged, dispatch Nightly on
-`main` (`gh workflow run nightly.yml --ref main`) and confirm that every job
-passes. Any new failure gets its own child here before this epic closes.
+This README's own work: once every child has merged, run every Nightly
+suite on `main` and confirm that each passes. Today that is
+`gh workflow run nightly.yml --ref main`. Once
+[the batch quest](/quest/m0/nightly-batch.md) lands, an input-less dispatch
+is a scoped batch that may run nothing, so dispatch a measurement run
+(its `measure` input) that runs every suite instead. Any new failure gets its own child here before this epic closes.
 No full `just shots` step has run on CI since 2026-11-22. The timeout below
 cancelled it from 2026-11-23 to 11-25, and the control journey has stopped
 the job before it since 2026-11-26.
@@ -23,11 +26,12 @@ is fixed. There is no quarantine list.
 
 Changed 2026-12-01 (maintainer, the cross-repo release model in
 [kixel-ai/quest#1154](https://github.com/kixel-ai/quest/pull/1154)):
-nightly batches are signal and alerts only, and each release runs the same
-suites on its own candidate through `release-checks.yml`. A red suite here
-therefore still blocks every release, through
-[the release checks](/quest/m0/release-checks.md), and
-[the batch quest](/quest/m0/nightly-batch.md) owns the cadence.
+nightly batches are signal and alerts only, and
+[the batch quest](/quest/m0/nightly-batch.md) owns the cadence. Once
+[the release checks](/quest/m0/release-checks.md) land, each release will
+run these same suites on its own candidate, so a release whose candidate
+fails any of them will not ship. A red nightly will gate nothing by
+itself.
 
 Triage of the scheduled runs on `main` from 2026-11-23 to 2026-11-30 (8 of
 8 red; the last green run was

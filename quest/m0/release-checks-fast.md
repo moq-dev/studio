@@ -36,7 +36,7 @@ release [2026-11-23](https://github.com/moq-dev/studio/actions/runs/45101688958)
 | macOS app, Bundle (arm64) | `macos-15` | 60 to 73 min | Build (fat-LTO release, `packaging/macos/bundle.sh`) 57 min, Browser sources 14 min |
 | macOS app, Bundle (x86_64) | `macos-15-intel` | 44 to 99 min | dropped |
 | macOS `just ci` | `macos-latest` | 17 to 46 min | Check step, cold Nix and cargo |
-| Software render | `ubuntu-24.04` | 27 min when green | `just render-sw` 16 min (6 nextest runs), `just shots` 12 min (98 tests) |
+| Software render | `ubuntu-24.04` | 27 min when green | `just render-sw` 16 min (5 nextest runs), `just shots` 12 min (98 tests) |
 | Flatpak, Bundle (x86_64, aarch64) | `ubuntu-24.04`, `ubuntu-24.04-arm` | 22 to 28 min each | `flatpak-builder` 25 min, building everything from source in its sandbox |
 | Windows build | `windows-latest` | 10 to 15 min | `cargo build --features release`, cold |
 | v4l2loopback | `ubuntu-24.04` | 8 to 11 min | DKMS module build plus one test |
@@ -48,13 +48,16 @@ way.
 
 The long pole is the arm64 macOS app. Plan for it:
 
-- The release checks' macOS subset is `just ci` on macOS plus the browser
-  source tests against a dev-profile bundle (the harness already builds dev
-  and only drives a bundle). Both are `mbx`-cacheable. The fat-LTO release
-  build is the shipped artifact, not a check: on a direct cut, `release.yml`
-  builds it beside the checks and publishes only when the checks pass, so
-  it never sits on the checks' critical path. Its own time is the artifact
-  build's to reduce, through `mbx` for every crate before the LTO link.
+- The release checks' macOS subset becomes `just ci` on macOS plus the
+  browser source tests against a dev-profile bundle (the harness already
+  builds dev and only drives a bundle). Both are `mbx`-cacheable. The
+  fat-LTO release build is the shipped artifact, not a check: as
+  [the release checks](/quest/m0/release-checks.md) settles, `release.yml`
+  builds it beside `release-checks.yml` through `macos.yml`'s `sign` call
+  and publishes only when both pass. Moving the checks to a dev bundle
+  removes the second fat-LTO build a release dispatch runs until then. The
+  artifact build's own time is its to reduce, through `mbx` for every
+  crate before the LTO link, and stays off the checks' critical path.
 - `mbx`'s remote cache is reachable only over the tailnet, so GitHub-hosted
   macOS runners cannot use it. The macOS legs need a self-hosted public
   macOS runner (below).
@@ -64,18 +67,25 @@ The long pole is the arm64 macOS app. Plan for it:
 Other suites:
 
 - Software render: shard `just shots` across runners with nextest's
-  `--partition`, and give `render-sw`'s six nextest runs one build. They now
-  build `moq-studio` with three different feature sets.
+  `--partition`. `render-sw`'s five nextest runs build `moq-studio` with
+  four feature sets (`openh264`, `cef`, none, and `pipewire`). Merge the
+  builds where the tests allow, but keep `binary(control)` on its own
+  build without `cef`, as the Flatpak ships
+  ([the control journey](/quest/m0/nightly-green/control-web-field.md)
+  depends on it).
 - Flatpak: measure what `flatpak-builder`'s state directory and an `mbx`
   wrapper inside its build sandbox save, before choosing one.
 - Windows: the `windows` PC's `public-windows` runner gates release
-  candidates' Windows legs (kixel-ai/dotfiles `quest/m0/runner-classes/windows.md`).
+  candidates' Windows legs (see Waiting).
 - v4l2loopback loads a kernel module, which a container runner cannot do.
   It stays on a GitHub-hosted runner, which public repositories may use for
   release builds.
 - Quest's task-result cache skips a suite whose inputs and dev shell match
   an earlier trusted pass, once `quest run` uploads remotely
-  (kixel-ai/quest `quest/m0/ci/task-cache-remote.md`).
+  (kixel-ai/quest `quest/m0/ci/task-cache-remote.md`). A hit skips only
+  tests. The jobs that build release artifacts (the Flatpak bundles and
+  the signed macOS image) always run on a release dispatch, and Publish's
+  asset check fails the release if any expected asset is missing.
 
 If a suite still cannot fit after this, moving it to `weekly` takes it out
 of the release gate. Ask the maintainer, with the measured times.
@@ -93,6 +103,9 @@ of the release gate. Ask the maintainer, with the measured times.
   public macOS job exists", and studio's macOS release check is that job.
   Check: a `release-checks.yml` macOS leg runs on `mini` and its `mbx`
   stats show remote hits.
+- kixel-ai/dotfiles: the `public-windows` runner on the `windows` PC
+  (`quest/m0/runner-classes/windows.md`). Check: a `release-checks.yml`
+  Windows leg runs on it.
 
 ## Required
 

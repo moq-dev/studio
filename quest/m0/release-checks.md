@@ -40,23 +40,48 @@ commit:
 - ✅ Aim the release checks at about 20 minutes, without a hard limit.
   [Fast release checks](/quest/m0/release-checks-fast.md) owns that work.
 
-Do not build twice. `release.yml` already calls `flatpak.yml` and
-`macos.yml` for the artifacts it publishes. When `release-checks.yml` runs
-those same suites, `release.yml` publishes their artifacts (the macOS Sign
-job reads the unsigned bundle's artifact as it does now) rather than
-calling them a second time. A red release check fails the dispatch before
-the Publish job, whose `release` environment holds the only write token.
+Where the artifacts build: `release.yml` calls `release-checks.yml` and,
+beside it, `macos.yml` with `sign: true`, which builds the fat-LTO macOS
+bundle, signs and notarizes it, and uploads the disk image. The shipped
+macOS artifact is never built inside the checks, so the checks finish on
+their own and a release dispatch waits for both. Until
+[fast release checks](/quest/m0/release-checks-fast.md) moves the checks'
+macOS app suite to a dev-profile bundle, a release dispatch builds the
+macOS bundle twice, in parallel, which costs runner time but no wall time.
+The Flatpak suite's bundles are the shipped Flatpaks, so `release.yml`
+publishes the artifacts `release-checks.yml`'s Flatpak call uploads
+rather than calling `flatpak.yml` a second time. Publish `needs` both the
+`release-checks.yml` call and the macOS release call. Its `release`
+environment holds the only write token. Before `gh release create`, it
+checks that every expected asset is present (each Flatpak bundle and each
+macOS disk image) and fails otherwise, so a skipped or cached job can
+never publish a partial release.
 
 Start with the release checks equal to today's Nightly jobs. Moving a suite
 to `weekly`, which takes it out of the release checks, drops it from the
 release gate. That is the maintainer's call; ask with measured times
 (see the fast quest).
 
-Verify on the real surface: dispatch `release.yml` from a branch whose copy
-of one suite fails, and confirm the run stops before Publish. The `release`
-environment admits protected branches only, so a branch dispatch can never
-publish. Update
-`CONTRIBUTING.md` or `README.md` where they describe how a release is cut.
+Verify on the real surface that a failing check, not the `release`
+environment, is what stops Publish. The environment rejects an unprotected
+branch, and Sign and Publish both use it, so a branch dispatch that stops
+before Publish proves nothing on its own. Give `release.yml` a `dry_run`
+input that calls `macos.yml` without `sign` and swaps Publish for a stub
+job with the same `needs`, no environment, and read-only permissions. The
+stub downloads the artifacts and runs Publish's asset check, with the
+unsigned disk images standing in for the signed ones, then stops before
+any write.
+Then, from a branch:
+
+- Dispatch a dry run with one suite made to fail. The stub's conclusion in
+  the run's jobs (`gh api .../actions/runs/<id>/jobs`) must be `skipped`.
+- Dispatch a dry run with every suite passing. The stub must pass, which
+  shows the graph lets a green candidate through to Publish.
+
+Keep Publish and the stub on one `needs` list (a YAML anchor), so the stub
+cannot pass while Publish skips a dependency.
+
+Update `CONTRIBUTING.md` or `README.md` where they describe how a release is cut.
 
 ## Related
 

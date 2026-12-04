@@ -23,8 +23,11 @@ to 99 min. It is the only leg whose GPU cannot start Chromium's ANGLE, so
 browser sources never ran there.
 
 Where it lives today: the `bundle` and `sign` matrices in
-`.github/workflows/macos.yml` (the `macos-15-intel` rows and the "Apple
-silicon only" `if:` on Browser sources, which becomes unconditional),
+`.github/workflows/macos.yml` (the `macos-15-intel` rows; the "Apple
+silicon only" `if:` on Browser sources, which becomes unconditional; and
+the comments that go stale with them: the header's "for each
+architecture" and "on Apple silicon", and Browser sources' note on the
+Intel runners' GPU),
 `README.md`'s macOS section, and `quest/m1/try-packaging-macos.md`'s
 `-x86_64` mention. Search for any remaining `x86_64-apple-darwin` or Intel
 reference in `packaging/macos/`. The Flatpak's x86_64 Linux bundle stays.

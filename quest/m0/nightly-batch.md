@@ -8,9 +8,10 @@ and alerts only. They find breakage after it lands and never gate a release;
 itself.
 
 - `.github/workflows/nightly.yml` is studio's one nightly entry workflow,
-  run every 6 hours. Its batch step cancels its own run when the newest
-  scheduled run that tested something already tested the current `main`
-  commit and no weekly suite is due. Otherwise it writes the batch range
+  run every 6 hours. Its batch step cancels its own run when no `batch`
+  suite's inputs changed since that suite's newest completed run and no
+  weekly suite is due, so a suite a batch cancelled or timed out still
+  runs next time. Otherwise it writes the batch range
   (`base..head` and its PR numbers) to the job summary.
 - Each suite the entry workflow calls declares its inputs and a tier,
   `batch` or `weekly`. In a batch, a `batch` suite runs only when its
@@ -56,11 +57,19 @@ ships it, pinned by SHA like the repository's other actions.
 Concurrency, settled 2026-12-01 (maintainer, from review round 3 on
 [moq-dev/studio#292](https://github.com/moq-dev/studio/pull/292)): batch
 runs get their own group on `main` with `cancel-in-progress: false`. That
-covers scheduled runs and the marked input-less dispatches the shared step
-counts as batches. Measurement dispatches go in a separate group, so they
-can never replace a pending batch and leave its commit untested. Only the
-batch job gets `actions: write`, which it needs to cancel its own run. Every
-test job keeps read access.
+covers scheduled runs and input-less dispatches, which the shared step
+counts as batches. A measurement dispatch is one that sets a `measure`
+input; it runs every suite unscoped, or only the suites it names, and goes
+in a separate group, so it can never replace a pending batch and leave its
+commit untested. Only the batch job gets `actions: write`, which it needs
+to cancel its own run. Every test job keeps read access.
+
+The called workflows key concurrency too: `flatpak.yml` and `macos.yml`
+group on `github.workflow` (the caller's name) and the ref, with
+`cancel-in-progress: true`, so a measurement call from `nightly.yml` on
+`main` would cancel a batch's running suite. Give each suite workflow a
+`mode` input (`batch`, `measure`, or `release`) and put it in its group
+key, so only calls of the same mode replace each other.
 
 Verify on the real surface: a second scheduled run with `main` unchanged
 cancels itself, and a batch that touches only one suite's inputs runs only

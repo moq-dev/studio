@@ -32,7 +32,12 @@ another, on lavapipe. In the same runs, other shots tests with one engine took
 10 to 40 s on the 4-vCPU `ubuntu-24.04` runner. So it is most likely
 slow, not hung, but measure before deciding. `just shots` cannot run it
 alone, because it fails on a test that writes no PNG. Instead, set
-`VK_DRIVER_FILES` to lavapipe's ICD as the `shots` recipe does, and run
+`VK_DRIVER_FILES` to lavapipe's ICD as the `shots` recipe does. Take the
+before time without nextest's timeout, which would kill a run past 120 s
+and record no time:
+`quest gate taskset -c 0-3 cargo test --locked -p moq-studio --features openh264 --bin moq-studio -- --ignored --exact shots::a_mod_switched_off_turns_its_feature_off`
+(its `test result` line prints the elapsed time). Validate the fix under the
+unchanged `ci` profile:
 `NEXTEST_PROFILE=ci quest gate taskset -c 0-3 cargo nextest run --locked -p moq-studio --features openh264 --run-ignored only -E 'test(=shots::a_mod_switched_off_turns_its_feature_off)'`.
 If one show stalls, fix that stall.
 If it is only slow, cut the per-show cost or split it, for example into one

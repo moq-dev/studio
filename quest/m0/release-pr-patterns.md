@@ -22,12 +22,16 @@ lands through a `release` queue. It names no release-plz source. Today's
 `## Releases` grammar lists source-branch patterns only
 (`packages/web/src/release.ts` in kixel-ai/quest). The target selector
 lands with the upstream quest below, so wait for it rather than write an
-entry the parser cannot read. `quest review` also reads `RISK.md` to set
-risk tiers. Write the file's risk sections from studio's own blast radius,
-following kixel-ai/quest's `RISK.md` as the model.
+entry the parser cannot read. Add only `## Releases`. `quest review` also
+reads `RISK.md` to set risk tiers, but writing studio's risk sections is
+separate work.
 
 ## Waiting
 
 - kixel-ai/quest: `quest/m0/ci/release-candidate-checks.md` lands with the
   `## Releases` target selector. Check: it is deleted on kixel-ai/quest's
   `main`.
+
+## Required
+
+- [Every studio release runs its release checks first](/quest/m0/release-checks.md) - the `release-checks.yml` the merge queue runs on each release pull request
