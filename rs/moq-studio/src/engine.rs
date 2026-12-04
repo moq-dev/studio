@@ -50,6 +50,7 @@ use crate::ladder::{self, Gate, Joins, Step};
 use crate::{health, mix, record};
 
 pub mod air;
+pub(crate) mod placement;
 pub(crate) mod sizing;
 
 pub use air::{Aired, Destination, OnAir};
@@ -256,6 +257,7 @@ impl State {
 		let mut collection = self.collection.clone();
 		collection.apply(&edit)?;
 		self.adopt(collection, std::slice::from_ref(&edit))?;
+		self.keep_edited_placements(&edit);
 		self.history.record(edit, gesture);
 		self.edited();
 		Ok(())
@@ -2170,7 +2172,7 @@ impl Engine {
 					},
 					program,
 				};
-				if let Err(err) = state.size_ready_layers() {
+				if let Err(err) = state.size_ready_layers(Compositor::picture_size) {
 					tracing::error!(%err, "cannot fit a layer to its first picture");
 				}
 				drawn

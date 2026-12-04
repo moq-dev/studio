@@ -2432,7 +2432,7 @@ fn add(state: &mut State, new: New) -> anyhow::Result<String> {
 		Ok(())
 	})?;
 	if let Some((layer, index)) = pending {
-		state.size_on_first_frame(&layer, index);
+		state.size_on_first_frame(&layer, index, crate::engine::sizing::FirstFrame::Place);
 	}
 	Ok(name)
 }

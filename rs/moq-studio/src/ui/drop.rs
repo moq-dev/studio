@@ -839,7 +839,7 @@ impl Panels {
 		match shown {
 			true => {
 				if pending {
-					state.size_on_first_frame(layer, index);
+					state.size_on_first_frame(layer, index, crate::engine::sizing::FirstFrame::Fit);
 				}
 				self.select(Some(Picked {
 					layer: layer.clone(),

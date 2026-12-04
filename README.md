@@ -355,15 +355,14 @@ picture-in-picture, up to 30% of the canvas width, in the first clear corner
 right if every corner is occupied. A color goes behind everything. A web
 page or overlay starts at its own size, scaled down and centered if it is
 larger than the canvas.
-For a picture with unknown dimensions, Add also chooses an inset if the
-canvas center is obscured.
 With **Both at once** on, Add places the layer in both pictures. If only
 one picture needs an inset, the layer goes in front as an inset in both.
 
 When Add cannot tell the size yet, it fits the layer once when the source's
 first picture arrives. This also applies to a role added before it is filled.
-The fit waits while there are edits you can redo. Resizing or cropping the
-layer first cancels the fit.
+For a layer added with a click and left untouched, Add also checks that fitted
+rectangle to decide whether to place it as an inset. The fit waits while there
+are edits you can redo. Resizing or cropping the layer first cancels the fit.
 If you save and reopen the show before that first picture, the layer keeps
 its saved size until you resize it.
 

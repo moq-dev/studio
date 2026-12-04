@@ -1837,7 +1837,18 @@ fn add_places_a_card_in_one_click() {
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
 	};
-	studio.seed_devices(add_devices());
+	let mut listing = add_devices();
+	for pick in listing
+		.cameras
+		.as_mut()
+		.unwrap()
+		.iter_mut()
+		.chain(listing.displays.as_mut().unwrap())
+		.chain(listing.windows.as_mut().unwrap())
+	{
+		pick.size = Some([1920, 1080]);
+	}
+	studio.seed_devices(listing);
 	harness.run_steps(2);
 	let items = || engine.state.lock().unwrap().collection().scenes[0].items.clone();
 	let canvas = engine.state.lock().unwrap().collection().canvas;
@@ -2025,6 +2036,129 @@ fn add_places_a_card_in_one_click() {
 	quit(engine, &started, &runtime);
 }
 
+/// A late click uses the fitted picture to decide whether it needs an inset.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn late_clicks_use_their_fitted_rectangles() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let collection = show::first(moq_scene::Canvas::default(), false).unwrap();
+	std::fs::write("show.toml", collection.to_toml().unwrap()).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started");
+	let layer = moq_scene::Layer::scene(&collection.scenes[0].name);
+	let full = moq_scene::Rect::fill(&collection.canvas);
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio starts on its first frame")
+	};
+	let mut check = |name, source, cover, size, moved_x, expected, front| {
+		{
+			let mut state = engine.state.lock().unwrap();
+			let mut draft = state.collection().draft("Place an opaque layer");
+			draft
+				.set_source(
+					"cover",
+					Some(Source::Color {
+						color: moq_scene::Rgba([0, 0, 0, 255]),
+					}),
+				)
+				.unwrap();
+			draft
+				.insert_item(&layer, 0, moq_scene::Item::new("cover", cover))
+				.unwrap();
+			state.commit(draft, None).unwrap();
+		}
+		studio.add_card(name, source);
+		let mut state = engine.state.lock().unwrap();
+		let pending = &state.collection().items(&layer).unwrap()[0];
+		assert_eq!(pending.source, name);
+		assert_eq!(pending.rect, full);
+		if let Some(x) = moved_x {
+			let moved = moq_scene::Item {
+				rect: moq_scene::Rect { x, ..full },
+				..pending.clone()
+			};
+			let mut draft = state.collection().draft("Move the layer before its first frame");
+			draft.set_item(&layer, 0, moved).unwrap();
+			state.commit(draft, None).unwrap();
+		}
+		// Supply the dimensions a capture would report without opening a host device.
+		state
+			.size_ready_layers(|_, capture| (capture == name).then_some(size))
+			.unwrap();
+		let items = state.collection().items(&layer).unwrap();
+		let index = usize::from(front);
+		assert_eq!(items[index].source, name);
+		assert_eq!(items[index].rect, expected);
+		if front {
+			state.undo().unwrap();
+			let undone = &state.collection().items(&layer).unwrap()[0];
+			assert_eq!(undone.source, name);
+			assert_eq!(undone.rect, full);
+			state.redo().unwrap();
+		}
+		let mut draft = state.collection().draft("Clear the scene");
+		draft.remove_item(&layer, 1).unwrap();
+		draft.remove_item(&layer, 0).unwrap();
+		state.commit(draft, None).unwrap();
+	};
+	check(
+		"camera",
+		Source::Camera {
+			id: Some("late-camera".into()),
+		},
+		moq_scene::Rect {
+			x: 930.0,
+			y: 510.0,
+			width: 60.0,
+			height: 60.0,
+		},
+		(1920, 1080),
+		None,
+		full,
+		false,
+	);
+	check(
+		"window",
+		Source::PickedWindow,
+		moq_scene::Rect {
+			x: 240.0,
+			width: 1440.0,
+			..full
+		},
+		(1080, 1080),
+		None,
+		moq_scene::Rect {
+			x: 1296.0,
+			y: 456.0,
+			width: 576.0,
+			height: 576.0,
+		},
+		true,
+	);
+	check(
+		"moved",
+		Source::PickedWindow,
+		moq_scene::Rect {
+			x: 240.0,
+			width: 1440.0,
+			..full
+		},
+		(1080, 1080),
+		Some(40.0),
+		moq_scene::Rect {
+			x: 460.0,
+			width: 1080.0,
+			..full
+		},
+		false,
+	);
+	drop(harness);
+	quit(engine, &started, &runtime);
+}
+
 /// Exercise first-frame sizing on the program clock with a real source.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
@@ -2071,10 +2205,10 @@ fn first_picture_fits_only_layers_still_waiting() {
 			.insert_item(&layer, 3, moq_scene::Item::new("replay", full))
 			.unwrap();
 		state.commit(draft, None).unwrap();
-		state.size_on_first_frame(&layer, 0);
-		state.size_on_first_frame(&layer, 1);
-		state.size_on_first_frame(&layer, 2);
-		state.size_on_first_frame(&layer, 3);
+		state.size_on_first_frame(&layer, 0, engine::sizing::FirstFrame::Fit);
+		state.size_on_first_frame(&layer, 1, engine::sizing::FirstFrame::Fit);
+		state.size_on_first_frame(&layer, 2, engine::sizing::FirstFrame::Fit);
+		state.size_on_first_frame(&layer, 3, engine::sizing::FirstFrame::Fit);
 		state.undo().unwrap();
 		state.redo().unwrap();
 
@@ -2166,7 +2300,7 @@ fn first_picture_fits_only_layers_still_waiting() {
 			.unwrap();
 		draft.insert_item(&layer, 4, moq_scene::Item::new(name, full)).unwrap();
 		state.commit(draft, None).unwrap();
-		state.size_on_first_frame(&layer, 4);
+		state.size_on_first_frame(&layer, 4, engine::sizing::FirstFrame::Fit);
 
 		let loaded = autosave::Loaded {
 			collection: moq_scene::Collection::from_toml(&state.collection().to_toml().unwrap()).unwrap(),

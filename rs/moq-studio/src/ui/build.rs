@@ -518,6 +518,7 @@ impl Panels {
 				.rest(collection, self.format)
 				.map(|item| keep::placed(state, &picked.layer, &item, self.format));
 			if let Some(resting) = resting {
+				state.keep_placement(resting.id);
 				let drawn = match resting.slot {
 					Some(_) => super::slots::drawn(state, &picked.layer, picked.index, self.format),
 					None => None,

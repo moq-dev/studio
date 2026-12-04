@@ -5,7 +5,8 @@
 
 use egui::{Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
-use crate::engine::sizing::{contain, nested_canvas};
+use crate::engine::placement::{Among, corner, drawings, obscures};
+use crate::engine::sizing::{FirstFrame, contain, nested_canvas};
 
 use super::drop::Landing;
 use super::review::cover;
@@ -19,14 +20,6 @@ const CARD_MIN: f32 = 180.0;
 const GAP: f32 = 10.0;
 /// Add's widest.
 const WIDE: f32 = 780.0;
-
-/// How much of the canvas's width a picture-in-picture takes.
-const PIP: f32 = 0.3;
-/// How far a picture-in-picture sits from the canvas's edges, as a part of
-/// its width.
-const MARGIN: f32 = 0.025;
-/// How much of an area must be covered to hide what is behind it.
-const COVERS: f32 = 0.9;
 
 /// Add's buttons, each a kind of thing to add.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -528,11 +521,13 @@ impl Panels {
 			Some(landing) => landing.layer.clone(),
 			None => self.scene(state).map_err(|why| anyhow::anyhow!(why))?,
 		};
-		let (mut index, mut item) = put(state, &layer, name, picture);
-		if let Some(landing) = landing {
-			item = dropped(collection, landing, name, picture);
-			index = collection.items(&layer).map_or(0, <[Item]>::len);
-		}
+		let (mut index, mut item) = match landing {
+			Some(landing) => (
+				collection.items(&layer).map_or(0, <[Item]>::len),
+				dropped(collection, landing, name, picture),
+			),
+			None => put(state, &layer, name, picture),
+		};
 		// A guest takes the next tile of a scene with slots.
 		let room = self.engine.room();
 		let guest = room
@@ -561,7 +556,11 @@ impl Panels {
 			Ok(())
 		})?;
 		if pending {
-			state.size_on_first_frame(&layer, index);
+			let first = match landing {
+				Some(_) => FirstFrame::Fit,
+				None => FirstFrame::Place,
+			};
+			state.size_on_first_frame(&layer, index, first);
 		}
 		Ok(())
 	}
@@ -1512,16 +1511,6 @@ impl<'a> Picture<'a> {
 	}
 }
 
-/// Where a new layer goes in one picture: among `items`, a layer's layers
-/// where that picture draws them on `canvas`, under `pinned`, those always
-/// on top, which hide a corner but take no part in the order.
-#[derive(Clone, Copy)]
-pub(super) struct Among<'a> {
-	pub(super) items: &'a [Item],
-	pub(super) pinned: &'a [Item],
-	pub(super) canvas: Canvas,
-}
-
 /// Where a new layer showing `picture` goes `among` a picture's layers: its
 /// index, back first, and its place. The first picture fits within the canvas,
 /// behind any smaller layers; one over layers already covering it lands as
@@ -1556,30 +1545,12 @@ pub(super) fn place(
 		return (0, fill);
 	}
 	let aspect = shape(collection, picture, format);
-	let fitted = aspect.map_or(fill, |aspect| contain(fill, aspect));
-	let obscurers: Vec<_> = items
-		.iter()
-		.filter(|item| item.visible)
-		.filter_map(|item| {
-			// An overlay can be see-through anywhere in its bounds.
-			let alpha = match collection.sources.get(collection.capture(&item.source)) {
-				Some(Source::Overlay { .. } | Source::Role { source: None }) => return None,
-				Some(Source::Color { color }) => f32::from(color.0[3]) / 255.0,
-				_ => 1.0,
-			};
-			let opacity = collection.filters(item).fold(alpha, |opacity, filter| match filter {
-				moq_scene::Filter::Opacity { amount } => opacity * amount,
-				_ => opacity,
-			});
-			(opacity > 0.0).then_some((&item.rect, opacity))
-		})
-		.collect();
-	// A late fit keeps the placeholder's center. Reserve an inset when
-	// that point is already obscured, since a narrower picture may fit
-	// entirely behind a layer that covers only part of the canvas.
-	let center_hidden = aspect.is_none() && obscured(&obscurers, width / 2.0, height / 2.0) >= COVERS;
-	if center_hidden || covered(fitted, &obscurers) >= COVERS {
-		return (front, corner(among, aspect));
+	let Some(aspect) = aspect else {
+		return (0, fill);
+	};
+	let fitted = contain(fill, aspect);
+	if obscures(collection, items, fitted) {
+		return (front, corner(among, Some(aspect)));
 	}
 	(0, fitted)
 }
@@ -1620,96 +1591,6 @@ fn own(shown: Option<&Source>) -> Option<[f32; 2]> {
 	}
 }
 
-/// Whether `rect` covers nearly all of `canvas`.
-fn covers(canvas: Canvas, rect: &moq_scene::Rect) -> bool {
-	covered(moq_scene::Rect::fill(&canvas), &[(rect, 1.0)]) >= COVERS
-}
-
-/// The combined opacity of the layers over one point.
-fn obscured(layers: &[(&moq_scene::Rect, f32)], x: f32, y: f32) -> f32 {
-	let under =
-		|rect: &moq_scene::Rect| rect.x <= x && x < rect.x + rect.width && rect.y <= y && y < rect.y + rect.height;
-	1.0 - layers
-		.iter()
-		.filter(|(rect, _)| under(rect))
-		.map(|(_, opacity)| 1.0 - opacity)
-		.product::<f32>()
-}
-
-/// The fraction of `bounds` obscured by `layers`, weighting each cell by opacity.
-fn covered(bounds: moq_scene::Rect, layers: &[(&moq_scene::Rect, f32)]) -> f32 {
-	let cuts = |edges: &mut dyn Iterator<Item = f32>, start: f32, end: f32| {
-		let mut cuts: Vec<f32> = edges.map(|edge| edge.clamp(start, end)).chain([start, end]).collect();
-		cuts.sort_by(f32::total_cmp);
-		cuts.dedup();
-		cuts
-	};
-	let xs = cuts(
-		&mut layers.iter().flat_map(|(rect, _)| [rect.x, rect.x + rect.width]),
-		bounds.x,
-		bounds.x + bounds.width,
-	);
-	let ys = cuts(
-		&mut layers.iter().flat_map(|(rect, _)| [rect.y, rect.y + rect.height]),
-		bounds.y,
-		bounds.y + bounds.height,
-	);
-	let mut area = 0.0;
-	for x in xs.windows(2) {
-		for y in ys.windows(2) {
-			let (cx, cy) = ((x[0] + x[1]) / 2.0, (y[0] + y[1]) / 2.0);
-			area += obscured(layers, cx, cy) * (x[1] - x[0]) * (y[1] - y[0]);
-		}
-	}
-	area / (bounds.width * bounds.height)
-}
-
-/// A picture-in-picture on the canvas `among` names, at the canvas's shape
-/// unless `shape` gives one, in the first corner clear of its layers that
-/// don't cover it and those always on top, the bottom right first, or else
-/// the bottom right.
-fn corner(among: &Among, shape: Option<f32>) -> moq_scene::Rect {
-	let Among { items, pinned, canvas } = *among;
-	let (width, height) = (canvas.width as f32, canvas.height as f32);
-	let shape = shape.unwrap_or(width / height);
-	let bounds = moq_scene::Rect {
-		x: 0.0,
-		y: 0.0,
-		width: (width * PIP).round().max(1.0),
-		height,
-	};
-	let fitted = contain(bounds, shape);
-	let (w, h) = (fitted.width, fitted.height);
-	// Each margin no larger than the room its axis leaves.
-	let margin = (width * MARGIN).round();
-	let (left, top) = (
-		margin.min(((width - w) / 2.0).floor()),
-		margin.min(((height - h) / 2.0).floor()),
-	);
-	let (right, bottom) = (width - left - w, height - top - h);
-	let corners = [(right, bottom), (left, bottom), (right, top), (left, top)];
-	let others: Vec<&moq_scene::Rect> = items
-		.iter()
-		.chain(pinned)
-		.filter(|item| item.visible && !covers(canvas, &item.rect))
-		.map(|item| &item.rect)
-		.collect();
-	let overlaps = |a: &moq_scene::Rect, b: &moq_scene::Rect| {
-		a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
-	};
-	let pip = |(x, y)| moq_scene::Rect {
-		x,
-		y,
-		width: w,
-		height: h,
-	};
-	corners
-		.into_iter()
-		.map(pip)
-		.find(|rect| others.iter().all(|other| !overlaps(rect, other)))
-		.unwrap_or_else(|| pip(corners[0]))
-}
-
 /// Where `picture`, added as `name` to `layer`, goes by [`place`]: among the
 /// layers as each picture draws them, under those always on top, in the
 /// landscape picture and, for a layer drawn in both, in the portrait one
@@ -1717,28 +1598,22 @@ fn corner(among: &Among, shape: Option<f32>) -> moq_scene::Rect {
 pub(super) fn put(state: &State, layer: &Layer, name: &str, picture: Picture) -> (usize, Item) {
 	let collection = state.collection();
 	let canvas = collection.canvas(layer.scene.as_deref()).unwrap_or(collection.canvas);
-	let drawn = |format| {
-		let items = super::slots::placed(state, layer, format);
-		// Drawn over a scene of the program's size, as the compositor draws
-		// them, not over themselves.
-		let pinned = match layer.scene.is_some() && canvas.size() == collection.canvas.size() {
-			true => super::slots::placed(state, &Layer::top(), format),
-			false => Vec::new(),
-		};
-		(items, pinned)
-	};
-	let landscape = drawn(Format::Landscape);
-	let portrait = collection.dual(layer).then(|| drawn(Format::Portrait));
-	fn among(drawn: &(Vec<Item>, Vec<Item>), canvas: Canvas) -> Among<'_> {
-		Among {
-			items: &drawn.0,
-			pinned: &drawn.1,
-			canvas,
-		}
-	}
+	let landscape = drawings(state, collection, layer, Format::Landscape, canvas);
+	let portrait = collection
+		.dual(layer)
+		.then(|| drawings(state, collection, layer, Format::Portrait, canvas));
 	let turned = collection.canvas_of(Format::Portrait);
-	let portrait = portrait.as_ref().map(|portrait| among(portrait, turned));
-	both(collection, among(&landscape, canvas), portrait, name, picture)
+	let portrait = portrait.as_ref().map(|(items, pinned)| Among {
+		items,
+		pinned,
+		canvas: turned,
+	});
+	let landscape = Among {
+		items: &landscape.0,
+		pinned: &landscape.1,
+		canvas,
+	};
+	both(collection, landscape, portrait, name, picture)
 }
 
 /// Place the picture in each format. If the two disagree about stacking,
@@ -2276,11 +2151,25 @@ name = "Main"
 	/// lands in the first corner clear of the others, the bottom right first.
 	#[test]
 	fn a_camera_over_a_screen_lands_in_a_corner() {
-		assert_eq!(placed(&scene(&[]), CAMERA, None), (0, FULL));
+		let known = |collection: &Collection| {
+			let items = collection.items(&Layer::scene("Main")).unwrap();
+			let picture = Picture {
+				size: Some([1920, 1080]),
+				..Picture::of(&CAMERA)
+			};
+			let (index, rect) = place(collection, &wide(collection, items), picture, Format::Landscape);
+			(index, [rect.x, rect.y, rect.width, rect.height])
+		};
+		assert_eq!(known(&scene(&[])), (0, FULL));
 		let screen = scene(&[("screen", FULL)]);
-		assert_eq!(placed(&screen, CAMERA, None), (1, [1296.0, 708.0, 576.0, 324.0]));
+		assert_eq!(known(&screen), (1, [1296.0, 708.0, 576.0, 324.0]));
 		let taken = scene(&[("screen", FULL), ("logo", [1296.0, 708.0, 576.0, 324.0])]);
-		assert_eq!(placed(&taken, CAMERA, None), (2, [48.0, 708.0, 576.0, 324.0]));
+		assert_eq!(known(&taken), (2, [48.0, 708.0, 576.0, 324.0]));
+		assert_eq!(
+			placed(&screen, CAMERA, None),
+			(0, FULL),
+			"defer inset until the first frame"
+		);
 	}
 
 	#[test]
@@ -2290,7 +2179,6 @@ name = "Main"
 			size: Some([1080, 1080]),
 			..Picture::of(&CAMERA)
 		};
-		let picked = Picture::of(&Source::PickedWindow);
 		let placed = |collection: &Collection, picture| {
 			let items = collection.items(&Layer::scene("Main")).unwrap();
 			place(collection, &wide(collection, items), picture, Format::Landscape)
@@ -2298,19 +2186,11 @@ name = "Main"
 		let (index, rect) = placed(&collection, square);
 		assert_eq!(index, 1);
 		assert_eq!((rect.width, rect.height), (576.0, 576.0));
-		let (index, rect) = placed(&collection, picked);
-		assert_eq!(index, 1);
-		let fitted = contain(rect, 1.0);
-		assert!(
-			fitted.x + fitted.width > 1680.0,
-			"the square extends past the first window"
-		);
 
 		collection.scenes[0].items[0]
 			.filters
 			.push(moq_scene::Filter::Opacity { amount: 0.1 });
 		assert_eq!(placed(&collection, square).0, 0);
-		assert_eq!(placed(&collection, picked).0, 0);
 	}
 
 	/// Added in both pictures, it takes each one's place where they agree
@@ -2327,9 +2207,13 @@ name = "Main"
 		};
 		let upright = [0.0, 0.0, 1080.0, 1920.0];
 		let corner = [1296.0, 708.0, 576.0, 324.0];
+		let camera = Picture {
+			size: Some([1920, 1080]),
+			..Picture::of(&CAMERA)
+		};
 		let added = |landscape: &[Item], portrait: &[Item]| {
 			let (landscape, portrait) = (wide(&collection, landscape), tall(&collection, portrait));
-			let (index, item) = both(&collection, landscape, Some(portrait), "cam", Picture::of(&CAMERA));
+			let (index, item) = both(&collection, landscape, Some(portrait), "cam", camera);
 			let portrait = item.portrait.unwrap().rect;
 			(index, item.rect, portrait)
 		};
@@ -2338,7 +2222,7 @@ name = "Main"
 		let portrait = [shown("screen", upright, true)];
 		assert_eq!(
 			added(&landscape, &portrait),
-			(1, rect(corner), rect([729.0, 1317.0, 324.0, 576.0])),
+			(1, rect(corner), rect([729.0, 1711.0, 324.0, 182.0])),
 			"over a screen in both, a corner in each"
 		);
 
@@ -2349,7 +2233,7 @@ name = "Main"
 			(
 				2,
 				rect([48.0, 708.0, 576.0, 324.0]),
-				rect([729.0, 1317.0, 324.0, 576.0])
+				rect([729.0, 1711.0, 324.0, 182.0])
 			),
 			"in front in both, clear of the landscape graphic"
 		);
@@ -2362,7 +2246,7 @@ name = "Main"
 			(
 				1,
 				rect([48.0, 708.0, 576.0, 324.0]),
-				rect([729.0, 1317.0, 324.0, 576.0])
+				rect([729.0, 1711.0, 324.0, 182.0])
 			),
 			"in front in both, clear of the landscape screen"
 		);
@@ -2519,7 +2403,11 @@ name = "Main"
 			pinned: &pinned,
 			..wide(&collection, &screen)
 		};
-		let (index, rect) = place(&collection, &among, Picture::of(&CAMERA), Format::Landscape);
+		let camera = Picture {
+			size: Some([1920, 1080]),
+			..Picture::of(&CAMERA)
+		};
+		let (index, rect) = place(&collection, &among, camera, Format::Landscape);
 		assert_eq!(index, 1, "over the scene's own layer");
 		assert_eq!([rect.x, rect.y], [48.0, 708.0], "bottom left, clear of the pinned one");
 	}
