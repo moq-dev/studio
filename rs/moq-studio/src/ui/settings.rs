@@ -147,6 +147,14 @@ impl<const N: usize> Edits<N> {
 	pub(super) fn drop(&mut self, field: usize) {
 		self.held[field] = false;
 	}
+
+	/// Let go of `field`'s edit if the last save carried it as it is, one
+	/// that did not land.
+	pub(super) fn let_go(&mut self, field: usize) {
+		if self.sent[field] == Some(self.count[field]) {
+			self.held[field] = false;
+		}
+	}
 }
 
 /// The Guests pane's form, holding edits until they save.
@@ -306,6 +314,7 @@ impl GuestForm {
 	/// What to save over `saved`, if the form holds a change that can be
 	/// saved and was not tried as it is.
 	pub(super) fn next(&mut self, saved: &Saved) -> Option<Saved> {
+		self.undone();
 		if !self.edited() {
 			return None;
 		}
@@ -323,26 +332,45 @@ impl GuestForm {
 		self.tried = None;
 	}
 
-	/// Follow a save that landed `after`. With `dropped`, the save was this
-	/// form's: each edit it carried lets go, and one edited since is made
-	/// over `after` from now on, while one `dropped` for another studio's
-	/// lets go too.
-	pub(super) fn landed(&mut self, after: &Saved, dropped: Option<&[&str]>) {
-		if let Some(dropped) = dropped {
+	/// Follow a save that landed `after`. If it was this form's (`own`),
+	/// each edit it carried lets go, one dropped for another studio's too,
+	/// and one edited since is made over `after` from now on.
+	pub(super) fn landed(&mut self, after: &Saved, own: bool) {
+		if own {
 			let since = self.edits.landed();
 			for (field, since) in since.into_iter().enumerate() {
 				if since {
 					Self::copy(&mut self.base, after, field);
 				}
 			}
-			for (field, name) in GUEST_FIELDS.into_iter().enumerate() {
-				if dropped.contains(&name) {
-					self.edits.drop(field);
-				}
-			}
 		}
 		self.tried = None;
 		self.settle(after);
+	}
+
+	/// Follow this form's save, refused once it `dropped` edits for another
+	/// studio's: those let go, unless edited since, so what is left can be
+	/// fixed or undone.
+	pub(super) fn refused(&mut self, dropped: &[&str]) {
+		for (field, name) in GUEST_FIELDS.into_iter().enumerate() {
+			if dropped.contains(&name) {
+				self.edits.let_go(field);
+			}
+		}
+	}
+
+	/// Let go of each edit back to what it was made over, so an undone edit
+	/// never saves nor holds the show. Only with no save in flight, as one
+	/// in flight is made over what it lands.
+	fn undone(&mut self) {
+		let Ok(parsed) = self.parsed() else { return };
+		for field in 0..GUEST_FIELDS.len() {
+			let mut undone = self.base.clone();
+			Self::copy(&mut undone, &parsed, field);
+			if undone == self.base {
+				self.edits.drop(field);
+			}
+		}
 	}
 
 	/// Set `field`'s setting of `out` as `from` has it.
@@ -2129,6 +2157,35 @@ mod tests {
 		edits.send();
 		assert_eq!(edits.landed(), [false; 3]);
 		assert!(!edits.any());
+	}
+
+	/// A save refused once it dropped the room and key for another studio's
+	/// lets go of them, leaving the join page, which, undone, lets go too,
+	/// so nothing holds the show.
+	#[test]
+	fn a_refused_guest_save_lets_go_of_what_it_dropped() {
+		let saved = Saved {
+			room: Some("room".into()),
+			room_key: Some("room.jwk".into()),
+			..Default::default()
+		};
+		let mut form = GuestForm::new(&saved);
+		let shown = form.shown();
+		form.room = "another".into();
+		form.key = "another.jwk".into();
+		form.page = "https://studio.example/join/".into();
+		form.edited_from(&shown);
+		form.next(&saved).expect("the edit saves");
+		form.refused(&["room", "room_key"]);
+		form.settle(&saved);
+		assert_eq!((form.room.as_str(), form.key.as_str()), ("room", "room.jwk"));
+		assert!(form.edited(), "the join page is held");
+
+		let shown = form.shown();
+		form.page.clear();
+		form.edited_from(&shown);
+		assert!(form.next(&saved).is_none(), "nothing to save");
+		assert!(!form.edited(), "the undone page lets go");
 	}
 
 	fn canvas(width: u32, height: u32, framerate: u32) -> Canvas {
