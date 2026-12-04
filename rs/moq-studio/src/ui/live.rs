@@ -1135,8 +1135,7 @@ impl Panels {
 		}
 		.to_string();
 		// The recorder moved with the save, which REVIEW's shelf follows.
-		let scene = self.engine.autosave.path();
-		if before.recordings(scene) != saved.recordings(scene) {
+		if before.recordings() != saved.recordings() {
 			self.review.shelve(&self.engine, &self.runtime);
 		}
 		// The form whose save this was takes the file as saved once it holds
@@ -1144,21 +1143,45 @@ impl Panels {
 		// it keeps its edit, which saves next. Another form holding no edit
 		// takes the file too; one holding an edit tries it again, since what
 		// refused it, such as a relay guests join through, may have changed.
+		// Another pane's save may bring in what another studio saved: a form
+		// holding an edit takes it in each field it left alone, and holds an
+		// edit to a field the other studio changed meanwhile until it is
+		// edited again, rather than saving it over theirs unseen.
+		let mut clashed = Vec::new();
 		if let Some(form) = &mut self.stream_form {
 			let own = by_form && from == Setting::Destinations;
 			match (own && form.sent(&before)) || (!own && !form.edited(before.saved())) {
 				true => self.stream_form = Some(Form::new(&saved)),
-				false => form.tried = None,
+				false => {
+					form.tried = None;
+					if !own && form.rebase(&before, &saved) {
+						form.tried = form.saved(saved.saved()).ok().map(|next| (next, form.tokens(&saved)));
+						clashed.push(Setting::Destinations);
+					}
+				}
 			}
 		}
 		if let Some(form) = &mut self.guests_form {
 			let own = by_form && from == Setting::Guests;
 			match (own && form.sent(before.saved())) || (!own && !form.edited(before.saved())) {
 				true => self.guests_form = Some(super::settings::GuestForm::new(saved.saved())),
-				false => form.retry(),
+				false => {
+					form.retry();
+					if !own && form.rebase(before.saved(), saved.saved()) {
+						form.hold(saved.saved());
+						clashed.push(Setting::Guests);
+					}
+				}
 			}
 		}
 		self.saved = Some((from, note));
+		if let Some(&pane) = clashed.first() {
+			self.saved = Some((
+				pane,
+				"Another studio changed a setting you are editing here; edit it again to save yours over theirs."
+					.into(),
+			));
+		}
 	}
 
 	/// Save the Destinations and Guests panes' edits, before every frame, once
@@ -1737,6 +1760,25 @@ impl Form {
 		})
 	}
 
+	/// Take each field this form left as `before` had it from `after`, which
+	/// another studio's settings merged into. Whether it holds an edit to a
+	/// field that changed meanwhile.
+	fn rebase(&mut self, before: &Stream, after: &Stream) -> bool {
+		let (old, new) = (Self::new(before), Self::new(after));
+		let mut clashed = false;
+		macro_rules! rebase {
+			($($field:ident),*) => {$(
+				if self.$field == old.$field {
+					self.$field = new.$field.clone();
+				} else if old.$field != new.$field && self.$field != new.$field {
+					clashed = true;
+				}
+			)*};
+		}
+		rebase!(relay, failover, broadcast, on_demand);
+		clashed
+	}
+
 	/// Whether the form holds anything to save over `saved`.
 	fn edited(&self, saved: &Saved) -> bool {
 		let tokens = !self.relay_token.is_empty()
@@ -1895,6 +1937,39 @@ mod tests {
 	/// into the credential store, which would otherwise read as an edit and
 	/// save again forever; one edited since keeps its edit, even one undone
 	/// back to what the file held before.
+	/// A form holding an edit takes what another studio saved into each
+	/// field it left alone, and holds an edit to one they changed too.
+	#[tokio::test]
+	async fn a_held_edit_takes_in_another_studios_settings() {
+		let dir = tempfile::tempdir().unwrap();
+		let recorder = crate::record::Recorder::idle(dir.path());
+		let before = Stream::load(
+			&dir.path().join("show.toml"),
+			Default::default(),
+			Default::default(),
+			Default::default(),
+			crate::stream::Credentials::memory(),
+		)
+		.unwrap();
+		let mut after = before.clone();
+		let theirs = Saved {
+			relay: Some("https://theirs.example/".parse().unwrap()),
+			..Default::default()
+		};
+		after.save(theirs, &[], &recorder).unwrap();
+
+		let mut form = Form::new(&before);
+		form.failover = "not a url".into();
+		assert!(!form.rebase(&before, &after), "no clash");
+		assert_eq!(form.relay, "https://theirs.example/");
+		assert_eq!(form.failover, "not a url", "the edit is kept");
+
+		let mut form = Form::new(&before);
+		form.relay = "https://ours.example/".into();
+		assert!(form.rebase(&before, &after), "both changed the relay");
+		assert_eq!(form.relay, "https://ours.example/");
+	}
+
 	#[tokio::test]
 	async fn an_edit_saves_once_and_settles() {
 		let dir = tempfile::tempdir().unwrap();

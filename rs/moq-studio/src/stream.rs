@@ -136,6 +136,10 @@ pub struct Stream {
 	/// and going live dial from one socket per relay, which a fixed
 	/// `--connect-bind` port can be bound for only once.
 	clients: Arc<Mutex<Vec<Cached>>>,
+	/// Each relay's token as this studio last read or saved it, by its
+	/// address without a query, shared by every clone, so a save can tell
+	/// one another studio changed since.
+	seen: Arc<Mutex<HashMap<Url, Option<String>>>>,
 }
 
 /// A relay's client, by the address and tokens it was set up with.
@@ -166,6 +170,7 @@ impl Stream {
 			quic,
 			credentials,
 			clients: Default::default(),
+			seen: Default::default(),
 		})
 	}
 
@@ -204,10 +209,11 @@ impl Stream {
 	///
 	/// Another studio may have saved the show's settings since this one read
 	/// them: each setting `saved` leaves as it was takes theirs, and one both
-	/// changed apart refuses the save. Holding the show's folder against
-	/// every other studio from that read until the file lands, it refuses a
-	/// guests' room that could not be joined, then moves `recorder` to the
-	/// folder the settings save recordings in.
+	/// changed apart refuses the save, as does a relay's token another studio
+	/// changed since this one read it. Holding the stream file's folder
+	/// against every other studio from that read until the file lands, it
+	/// refuses a guests' room this studio could not join, then moves
+	/// `recorder` to the folder the settings save recordings in.
 	///
 	/// Blocks on the credential store: call it off the window's thread, and
 	/// outside an async task.
@@ -218,29 +224,52 @@ impl Stream {
 				tokens.push((url.clone(), Some(token)));
 			}
 		}
-		let _claim = crate::show::claim(self.path.parent().unwrap_or(Path::new("")))?;
+		// The folder of the file written, through any links, so every studio
+		// saving it waits on the same lock, whichever folder opened the show.
+		let file = crate::autosave::resolve(&self.path)?;
+		let _lock = crate::show::lock(file.parent().unwrap_or(Path::new("")))?;
 		let current = read(&self.path)?;
-		let merged = merge(&self.saved, &saved, current.clone())
+		let merged = merge(&self.saved, &saved, current)
 			.with_context(|| format!("{} changed since the show opened", self.path.display()))?;
-		// A room is checked when its pane changes it, or when merging pairs
-		// it with a relay or room that neither studio checked it with.
-		let room = |saved: &Saved| (saved.relay.clone(), self.guests_with(saved));
-		let unchecked = room(&merged) != room(&saved) && room(&merged) != room(&current);
-		if unchecked || self.guests_with(&saved) != self.guests_with(&self.saved) {
+		// A room is checked when this save changes it, or when merging brings
+		// in another studio's room or relay, which this one's flags may not
+		// join under.
+		let room = |saved: &Saved| {
+			(
+				self.flags.relay.as_ref().or(saved.relay.as_ref()).cloned(),
+				self.guests_with(saved),
+			)
+		};
+		if room(&merged) != room(&saved) || self.guests_with(&saved) != self.guests_with(&self.saved) {
 			self.check_guests(&merged)?;
 		}
-		// The stream file sits beside the scene file, in the folder it names.
-		let folder = match &self.flags.recordings {
-			Some(dir) => dir.clone(),
-			None => merged.folder(&self.path),
-		};
-		let moving = recorder.moving(&folder)?;
+		let folder = std::path::absolute(self.folder(&merged))?;
+		// Only a move holds off a recording, for as long as the save blocks.
+		let moving = (folder != recorder.dir())
+			.then(|| recorder.moving(&folder))
+			.transpose()?;
+		// A store that writes but cannot read still saves; only a failure
+		// then cannot put back what it held.
+		let befores: Vec<_> = tokens
+			.iter()
+			.map(|(url, _)| self.credentials.get(url).map_err(|err| format!("{err:#}")))
+			.collect();
+		{
+			let seen = self.seen.lock().unwrap();
+			for ((url, token), before) in tokens.iter().zip(&befores) {
+				let (Ok(before), Some(seen)) = (before, seen.get(&bare(url))) else {
+					continue;
+				};
+				anyhow::ensure!(
+					before == seen || before == token,
+					"another studio changed the token for {} since this one read it; type yours again to save it over theirs",
+					bare(url)
+				);
+			}
+		}
 		let mut kept = Vec::new();
 		let result = (|| {
-			for (url, token) in &tokens {
-				// A store that writes but cannot read still saves; only a
-				// failure then cannot put back what it held.
-				let before = self.credentials.get(url).map_err(|err| format!("{err:#}"));
+			for ((url, token), before) in tokens.iter().zip(befores) {
 				kept.push((url, before));
 				self.credentials.set(url, token.as_deref())?;
 			}
@@ -257,10 +286,7 @@ impl Stream {
 						Err(unread) => anyhow::anyhow!("it could not be read: {unread}"),
 					};
 					// Never the query, which could carry a token.
-					let mut shown = (*url).clone();
-					shown.set_query(None);
-					shown.set_fragment(None);
-					Some(format!("{shown} ({restore:#})"))
+					Some(format!("{} ({restore:#})", bare(url)))
 				})
 				.collect();
 			return Err(match lost.is_empty() {
@@ -271,7 +297,13 @@ impl Stream {
 				)),
 			});
 		}
-		moving.finish();
+		if let Some(moving) = moving {
+			moving.finish();
+		}
+		let mut seen = self.seen.lock().unwrap();
+		for (url, token) in &tokens {
+			seen.insert(bare(url), token.clone());
+		}
 		self.saved = merged;
 		Ok(())
 	}
@@ -306,11 +338,17 @@ impl Stream {
 		self.flags.on_demand || self.saved.on_demand
 	}
 
-	/// Where recordings are saved for the show at `scene`.
-	pub fn recordings(&self, scene: &Path) -> PathBuf {
+	/// Where recordings are saved.
+	pub fn recordings(&self) -> PathBuf {
+		self.folder(&self.saved)
+	}
+
+	/// Where recordings are saved under `saved` and the flags: the stream
+	/// file sits beside the scene file, in the folder it names.
+	fn folder(&self, saved: &Saved) -> PathBuf {
 		match &self.flags.recordings {
 			Some(dir) => dir.clone(),
-			None => self.saved.folder(scene),
+			None => saved.folder(&self.path),
 		}
 	}
 
@@ -426,10 +464,14 @@ impl Stream {
 				let tokens = match (flagged, carried) {
 					(true, _) => self.flags.tokens.clone(),
 					(false, true) => Vec::new(),
-					(false, false) => match self.credentials.get(url)? {
-						Some(token) => vec![token.parse().map_err(|err| anyhow::anyhow!("{err}"))?],
-						None => Vec::new(),
-					},
+					(false, false) => {
+						let token = self.credentials.get(url)?;
+						self.seen.lock().unwrap().insert(bare(url), token.clone());
+						match token {
+							Some(token) => vec![token.parse().map_err(|err| anyhow::anyhow!("{err}"))?],
+							None => Vec::new(),
+						}
+					}
 				};
 				Ok((url.clone(), tokens))
 			})
@@ -493,7 +535,7 @@ fn merge(base: &Saved, ours: &Saved, mut theirs: Saved) -> anyhow::Result<Saved>
 				if ours.$field != base.$field {
 					anyhow::ensure!(
 						theirs.$field == base.$field || theirs.$field == ours.$field,
-						"another studio changed `{}` too; reopen the show to see it",
+						"another studio changed `{}` too; undo your change to it, or reopen the show to see theirs",
 						stringify!($field)
 					);
 					theirs.$field = ours.$field.clone();
@@ -561,6 +603,15 @@ fn take_token(url: &mut Url) -> Option<String> {
 	token
 }
 
+/// `url` without a query or a fragment, which a token could ride: what the
+/// credential store keeps its token under.
+fn bare(url: &Url) -> Url {
+	let mut url = url.clone();
+	url.set_query(None);
+	url.set_fragment(None);
+	url
+}
+
 /// What the credential store keeps tokens under.
 const SERVICE: &str = "live.kixel.studio";
 
@@ -625,9 +676,7 @@ impl Credentials {
 			.0
 			.as_ref()
 			.map_err(|err| anyhow::anyhow!("no credential store: {err}"))?;
-		let mut user = url.clone();
-		user.set_query(None);
-		user.set_fragment(None);
+		let user = bare(url);
 		let modifiers: Option<&HashMap<&str, &str>> = None;
 		store
 			.build(SERVICE, user.as_str(), modifiers)
@@ -929,6 +978,15 @@ mod tests {
 		assert_eq!(other.dir(), theirs);
 		assert_eq!(ours.dir(), std::path::absolute(dir.path()).unwrap());
 
+		// A save that leaves the folder never holds off a recording.
+		let unmoved = Saved {
+			broadcast: Some("show".into()),
+			..first.saved().clone()
+		};
+		let busy = other.moving(&theirs).unwrap();
+		first.save(unmoved, &[], &other).expect("the folder is not moving");
+		drop(busy);
+
 		let busy = ours.moving(dir.path()).unwrap();
 		let on_demand = Saved {
 			on_demand: true,
@@ -940,6 +998,38 @@ mod tests {
 		drop(busy);
 		second.save(on_demand, &[], &ours).unwrap();
 		assert_eq!(ours.dir(), theirs, "the recorder followed the merged folder");
+	}
+
+	/// A relay's token another studio saved since this one read it is not
+	/// replaced unseen; once read again, it is.
+	#[tokio::test]
+	async fn a_token_changed_elsewhere_is_not_replaced_unseen() {
+		let dir = tempfile::tempdir().unwrap();
+		let recorder = Recorder::idle(dir.path());
+		let relay: Url = "https://a.example/".parse().unwrap();
+		let mut first = stream(dir.path(), Flags::default());
+		let mut second = first.clone();
+		second.seen = Default::default();
+		let saved = Saved {
+			relay: Some(relay.clone()),
+			..Default::default()
+		};
+		first.save(saved.clone(), &[], &recorder).unwrap();
+		assert_eq!(first.dials(Switched::default()).unwrap()[0].1, []);
+		second.dials(Switched::default()).unwrap();
+		second
+			.save(saved.clone(), &[(relay.clone(), Some("second".into()))], &recorder)
+			.unwrap();
+		let refused = first
+			.save(saved.clone(), &[(relay.clone(), Some("first".into()))], &recorder)
+			.unwrap_err();
+		assert!(format!("{refused:#}").contains("changed the token"), "{refused:#}");
+		assert_eq!(first.credentials.get(&relay).unwrap().as_deref(), Some("second"));
+		first.dials(Switched::default()).unwrap();
+		first
+			.save(saved, &[(relay.clone(), Some("first".into()))], &recorder)
+			.unwrap();
+		assert_eq!(first.credentials.get(&relay).unwrap().as_deref(), Some("first"));
 	}
 
 	/// An unknown key is refused rather than dropped on the next save.

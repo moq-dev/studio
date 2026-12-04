@@ -166,6 +166,30 @@ impl GuestForm {
 	pub(super) fn retry(&mut self) {
 		self.tried = None;
 	}
+
+	/// Take each field this form left as `before` had it from `after`, which
+	/// another studio's settings merged into. Whether it holds an edit to a
+	/// field that changed meanwhile.
+	pub(super) fn rebase(&mut self, before: &Saved, after: &Saved) -> bool {
+		let (old, new) = (Self::new(before), Self::new(after));
+		let mut clashed = false;
+		macro_rules! rebase {
+			($($field:ident),*) => {$(
+				if self.$field == old.$field {
+					self.$field = new.$field.clone();
+				} else if old.$field != new.$field && self.$field != new.$field {
+					clashed = true;
+				}
+			)*};
+		}
+		rebase!(room, key, page, expiry, appear);
+		clashed
+	}
+
+	/// Hold the form's edit over `saved` until it changes again.
+	pub(super) fn hold(&mut self, saved: &Saved) {
+		self.tried = self.saved(saved).ok();
+	}
 }
 
 impl Panels {

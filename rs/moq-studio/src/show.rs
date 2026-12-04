@@ -32,19 +32,34 @@ pub fn settle() {
 
 /// The file in a folder of shows that every studio locks while it claims a
 /// name there or moves a show's files, from its checks until its files land
-/// or are put back.
+/// or are put back, and while it saves a show's stream settings.
 const LOCK: &str = ".moq-studio.lock";
 
 /// A folder of shows, held by this studio alone: against every other
 /// studio, through the folder's lock file, and against this one quitting.
-pub(crate) struct Claim {
+struct Claim {
 	_quitting: std::sync::MutexGuard<'static, bool>,
 	_lock: std::fs::File,
 }
 
 /// Hold `dir`, waiting for any other studio holding it, which does only
-/// while it names, makes, or renames a show there.
-pub(crate) fn claim(dir: &Path) -> anyhow::Result<Claim> {
+/// while it names, makes, or renames a show there, or saves a show's stream
+/// settings.
+fn claim(dir: &Path) -> anyhow::Result<Claim> {
+	// The folder's lock first, so quitting never waits on another studio.
+	let lock = lock(dir)?;
+	let quitting = MOVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+	anyhow::ensure!(!*quitting, "the studio is quitting");
+	Ok(Claim {
+		_quitting: quitting,
+		_lock: lock,
+	})
+}
+
+/// Hold `dir`'s lock file against every other studio, and every other
+/// holder in this one, until the file returned drops: what a show's stream
+/// settings save under, which quitting need not wait for.
+pub(crate) fn lock(dir: &Path) -> anyhow::Result<std::fs::File> {
 	let dir = match dir.as_os_str().is_empty() {
 		true => Path::new("."),
 		false => dir,
@@ -56,14 +71,8 @@ pub(crate) fn claim(dir: &Path) -> anyhow::Result<Claim> {
 		.write(true)
 		.open(&path)
 		.with_context(|| format!("opening {}", path.display()))?;
-	// Waited for before this studio's own, so quitting never waits on another.
 	lock.lock().with_context(|| format!("locking {}", path.display()))?;
-	let quitting = MOVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-	anyhow::ensure!(!*quitting, "the studio is quitting");
-	Ok(Claim {
-		_quitting: quitting,
-		_lock: lock,
-	})
+	Ok(lock)
 }
 
 /// Where a new show is made.
@@ -127,7 +136,7 @@ impl Opener {
 		anyhow::ensure!(autosave.exists(), "{} is no longer there", autosave.path().display());
 		let launch = Launch {
 			gpu: self.gpu.clone(),
-			recordings: stream.recordings(autosave.path()),
+			recordings: stream.recordings(),
 			sessions: Default::default(),
 		};
 		let engine = Engine::start(launch, autosave, loaded).await?;
