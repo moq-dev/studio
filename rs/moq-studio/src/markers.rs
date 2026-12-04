@@ -1,11 +1,12 @@
 //! The moments the operator marks as the show runs, by a key or the flag
 //! beside the panic key: REVIEW shows them on its strip and in a list, and
 //! cuts a clip around one. A session's markers are kept beside the
-//! recordings, in `<show> <stamp>.markers.toml`, named after when the studio
-//! opened the show, not in the scene file.
+//! recordings, in `<show> <stamp>-<session>.markers.toml`, named after when the
+//! studio opened the show and which session did, not in the scene file.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use anyhow::Context;
@@ -81,8 +82,17 @@ impl Markers {
 		let stamp = humantime::format_rfc3339_seconds(kio::clock::wall().into())
 			.to_string()
 			.replace(':', "-");
+		// Two studios opened on the same show in the same second must not write
+		// or remove each other's file: the process id tells the studios on this
+		// machine apart, and a count the sessions within one.
+		static SESSIONS: AtomicU32 = AtomicU32::new(0);
+		let session = format!(
+			"{:x}-{:x}",
+			std::process::id(),
+			SESSIONS.fetch_add(1, Ordering::Relaxed)
+		);
 		Self {
-			file: format!("{show} {stamp}.markers.toml"),
+			file: format!("{show} {stamp}-{session}.markers.toml"),
 			list: Mutex::default(),
 			writer: Writer::default(),
 		}
@@ -382,6 +392,30 @@ mod tests {
 		markers.saved();
 		assert!(!path.exists(), "nothing left to keep");
 		assert_eq!(markers.failure(), None);
+	}
+
+	/// Sessions opened on the same show at the same moment each keep their own
+	/// file, so clearing one's markers never removes another's.
+	#[test]
+	fn concurrent_sessions_keep_their_own_files() {
+		let dir = tempfile::tempdir().unwrap();
+		let (first, second) = (Markers::new("show"), Markers::new("show"));
+		let (a, b) = (first.path(dir.path()), second.path(dir.path()));
+		assert_ne!(a, b, "one name for two sessions");
+
+		let now = Instant::now();
+		first.mark(dir.path(), now).unwrap();
+		second.mark(dir.path(), now).unwrap();
+		second.rename(dir.path(), 1, "Other").unwrap();
+		first.saved();
+		second.saved();
+		assert_eq!(read(&a), [(1, None)]);
+		assert_eq!(read(&b), [(1, Some("Other".into()))]);
+
+		first.remove(dir.path(), 1).unwrap();
+		first.saved();
+		assert!(!a.exists(), "the first session's last marker is gone");
+		assert_eq!(read(&b), [(1, Some("Other".into()))], "the second is untouched");
 	}
 
 	/// A session holds at most [`MAX`] markers, refused past it until one is
