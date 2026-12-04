@@ -37,14 +37,14 @@ const LOCK: &str = ".moq-studio.lock";
 
 /// A folder of shows, held by this studio alone: against every other
 /// studio, through the folder's lock file, and against this one quitting.
-struct Claim {
+pub(crate) struct Claim {
 	_quitting: std::sync::MutexGuard<'static, bool>,
 	_lock: std::fs::File,
 }
 
 /// Hold `dir`, waiting for any other studio holding it, which does only
 /// while it names, makes, or renames a show there.
-fn claim(dir: &Path) -> anyhow::Result<Claim> {
+pub(crate) fn claim(dir: &Path) -> anyhow::Result<Claim> {
 	let dir = match dir.as_os_str().is_empty() {
 		true => Path::new("."),
 		false => dir,
@@ -221,7 +221,7 @@ fn make(new: New, collection: &Collection) -> anyhow::Result<Made> {
 				Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
 				Err(err) => return Err(err).with_context(|| format!("reading {}", settings.display())),
 			};
-			let saved = saved(&settings)?;
+			let saved = stream::read(&settings)?;
 			if saved.recordings.is_none() {
 				let saved = stream::Saved {
 					recordings: Some(videos),
@@ -394,7 +394,7 @@ pub fn rename(path: &Path, name: &str, recordings: &Path) -> anyhow::Result<Path
 	let _claim = claim(dir)?;
 	anyhow::ensure!(exists(path)?, "{} is no longer there", path.display());
 	let old = self::name(path);
-	let mut saved = saved(&stream::path(path))?;
+	let mut saved = stream::read(&stream::path(path))?;
 	let ours = saved.earlier.iter().any(|earlier| earlier == name);
 	for (from, to) in files(path).into_iter().zip(files(&to)) {
 		// A name only cased apart is the show's own on a case-insensitive
@@ -480,16 +480,6 @@ fn occupied(file: &Path) -> anyhow::Result<bool> {
 	}
 }
 
-/// The stream settings in the file at `path`, or the defaults if it is not
-/// there.
-fn saved(path: &Path) -> anyhow::Result<stream::Saved> {
-	match std::fs::read_to_string(path) {
-		Ok(text) => toml::from_str(&text).with_context(|| format!("reading {}", path.display())),
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(stream::Saved::default()),
-		Err(err) => Err(err).with_context(|| format!("reading {}", path.display())),
-	}
-}
-
 /// The names the shows in `dir`, but the one at `except`, had before, whose
 /// recordings are still theirs. A show whose stream settings cannot be read
 /// claims none, and is logged.
@@ -514,7 +504,7 @@ fn claimed(dir: &Path, except: Option<&Path>) -> anyhow::Result<std::collections
 		if ours || !entry.file_name().to_string_lossy().ends_with(".stream.toml") {
 			continue;
 		}
-		match saved(&file) {
+		match stream::read(&file) {
 			Ok(saved) => names.extend(saved.earlier),
 			Err(err) => tracing::warn!(error = format!("{err:#}"), "cannot read a show's earlier names"),
 		}
@@ -717,7 +707,7 @@ mod tests {
 		let history = std::fs::read_to_string(autosave::history_path(&to)).unwrap();
 		assert_eq!(history, "history");
 		assert!(files(&path).iter().all(|file| !file.exists()));
-		let settings = saved(&stream::path(&to)).unwrap();
+		let settings = stream::read(&stream::path(&to)).unwrap();
 		assert!(settings.on_demand, "the other settings stay");
 		assert_eq!(settings.earlier, ["My Show"]);
 		assert!(videos.join(format!("My Show {stamp}.mp4")).exists());
@@ -725,7 +715,7 @@ mod tests {
 
 		// Back to the name it recorded under, which is its own.
 		let back = rename(&to, "My Show", &videos).unwrap();
-		assert_eq!(saved(&stream::path(&back)).unwrap().earlier, ["Podcast"]);
+		assert_eq!(stream::read(&stream::path(&back)).unwrap().earlier, ["Podcast"]);
 	}
 
 	/// A name recorded under in the folder the show saves is refused, even
@@ -915,7 +905,7 @@ mod tests {
 		let to = rename(&path, "Talk", &dir.path().join("never made")).unwrap();
 		assert_eq!(std::fs::read_to_string(&to).unwrap(), "scene");
 		assert!(!autosave::history_path(&to).exists());
-		assert_eq!(saved(&stream::path(&to)).unwrap().earlier, ["show"]);
+		assert_eq!(stream::read(&stream::path(&to)).unwrap().earlier, ["show"]);
 	}
 
 	/// Another name for the same file, such as a hard link, is another

@@ -894,7 +894,8 @@ impl Panels {
 						going.invalid = Some("Another save is still running; try again once it finishes.".into());
 					} else {
 						self.saved = None;
-						let mut saving = Saving::start(Setting::Destinations, stream, saved, tokens, &anchor.ctx);
+						let mut saving =
+							Saving::start(Setting::Destinations, stream, saved, tokens, &self.engine, &anchor.ctx);
 						saving.retokened = retokened;
 						self.saving = Some(saving);
 						going.armed = true;
@@ -1179,7 +1180,7 @@ impl Panels {
 					.flatten()
 					.any(|url| crate::stream::carries_token(url.as_str()));
 			self.saved = None;
-			let mut saving = Saving::start(Setting::Destinations, stream, saved, tokens, ctx);
+			let mut saving = Saving::start(Setting::Destinations, stream, saved, tokens, &self.engine, ctx);
 			saving.retokened = retokened;
 			saving.form = true;
 			self.saving = Some(saving);
@@ -1189,7 +1190,7 @@ impl Panels {
 			&& let Some(saved) = form.next(stream.saved())
 		{
 			self.saved = None;
-			let mut saving = Saving::start(Setting::Guests, stream, saved, Vec::new(), ctx);
+			let mut saving = Saving::start(Setting::Guests, stream, saved, Vec::new(), &self.engine, ctx);
 			saving.form = true;
 			self.saving = Some(saving);
 		}
@@ -1642,25 +1643,25 @@ pub(super) struct Saving {
 }
 
 impl Saving {
-	/// Keep `tokens` and save `saved` as `stream`'s, on a thread of their own,
-	/// since the credential store blocks, asking `ctx` for a frame once the
-	/// result is in, which applies it even while the window is hidden. A save
-	/// from the Guests pane is refused unless guests could join its room.
+	/// Keep `tokens` and save `saved` as `stream`'s, moving `engine`'s
+	/// recorder to the folder it names, on a thread of their own, since the
+	/// credential store and the show's folder lock block, asking `ctx` for a
+	/// frame once the result is in, which applies it even while the window is
+	/// hidden.
 	pub(super) fn start(
 		from: Setting,
 		mut stream: Stream,
 		saved: Saved,
 		tokens: Vec<Token>,
+		engine: &Arc<Engine>,
 		ctx: &egui::Context,
 	) -> Self {
 		let ctx = ctx.clone();
+		let engine = engine.clone();
 		let (send, recv) = std::sync::mpsc::channel();
 		let spawned = std::thread::Builder::new().name("save".into()).spawn(move || {
 			let result = (|| -> anyhow::Result<Stream> {
-				if from == Setting::Guests {
-					stream.check_guests(&saved)?;
-				}
-				stream.save(saved, &tokens)?;
+				stream.save(saved, &tokens, &engine.recorder)?;
 				Ok(stream)
 			})();
 			let _ = send.send(result.map_err(|err| format!("{err:#}")));
@@ -1894,9 +1895,10 @@ mod tests {
 	/// into the credential store, which would otherwise read as an edit and
 	/// save again forever; one edited since keeps its edit, even one undone
 	/// back to what the file held before.
-	#[test]
-	fn an_edit_saves_once_and_settles() {
+	#[tokio::test]
+	async fn an_edit_saves_once_and_settles() {
 		let dir = tempfile::tempdir().unwrap();
+		let recorder = crate::record::Recorder::idle(dir.path());
 		let mut stream = Stream::load(
 			&dir.path().join("show.toml"),
 			Default::default(),
@@ -1918,7 +1920,7 @@ mod tests {
 		let (saved, tokens) = form.next(&stream).expect("the edit saves");
 		assert!(form.next(&stream).is_none(), "and is not tried again as it is");
 		let before = stream.clone();
-		stream.save(saved, &tokens).unwrap();
+		stream.save(saved, &tokens, &recorder).unwrap();
 		assert_ne!(
 			stream.relay().unwrap().as_str(),
 			form.relay,

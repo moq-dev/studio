@@ -1136,39 +1136,23 @@ impl Panels {
 		}
 	}
 
-	/// Save `saved`, with a new recordings folder, and move the recorder to
-	/// it, refusing any recording until both are done, so the file and the
+	/// Save `saved`, with a new recordings folder, which moves the recorder
+	/// to it, refusing any recording until both are done, so the file and the
 	/// recorder never name different folders: an unfinished recording is
-	/// repaired only in the folder the file names. On a thread of its own,
-	/// as any save is, so a slow disk never holds up the window.
-	fn move_recordings(&mut self, mut stream: crate::stream::Stream, saved: Saved, ctx: &egui::Context) {
+	/// repaired only in the folder the file names.
+	fn move_recordings(&mut self, stream: crate::stream::Stream, saved: Saved, ctx: &egui::Context) {
 		if self.refuse_overlap(Setting::Recording) {
 			return;
 		}
-		let engine = self.engine.clone();
-		let ctx = ctx.clone();
-		let (send, recv) = std::sync::mpsc::channel();
-		let spawned = std::thread::Builder::new().name("save".into()).spawn(move || {
-			let result = (|| -> anyhow::Result<crate::stream::Stream> {
-				let moving = engine.recorder.moving(&saved.folder(engine.autosave.path()))?;
-				stream.save(saved, &[])?;
-				moving.finish();
-				Ok(stream)
-			})();
-			let _ = send.send(result.map_err(|err| format!("{err:#}")));
-			// After the send, so the frame it asks for finds the result.
-			ctx.request_repaint();
-		});
 		self.saved = None;
-		self.saving = Some(super::live::Saving {
-			from: Setting::Recording,
-			retokened: false,
-			form: false,
-			task: match spawned {
-				Ok(_) => Task::Running(recv),
-				Err(err) => Task::Done(Err(format!("cannot save: {err}"))),
-			},
-		});
+		self.saving = Some(super::live::Saving::start(
+			Setting::Recording,
+			stream,
+			saved,
+			Vec::new(),
+			&self.engine,
+			ctx,
+		));
 	}
 
 	/// Refuse a save for the `from` pane while another runs, which would

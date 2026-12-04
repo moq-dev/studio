@@ -178,6 +178,22 @@ impl Recorder {
 		})
 	}
 
+	/// A recorder into `dir` with nothing to record, for tests of what
+	/// moves it. Call inside a tokio runtime.
+	#[cfg(test)]
+	pub fn idle(dir: &Path) -> Self {
+		let source = || {
+			let origin = moq_tokio::origin::spawn();
+			moq_mux::Source::new(origin.consume(), moq_net::broadcast::Info::new().produce().consume())
+		};
+		let inputs = Inputs {
+			program: source(),
+			sources: source(),
+			origin: moq_tokio::origin::spawn().consume(),
+		};
+		Self::new(inputs, dir, Path::new("show.toml")).expect("an idle recorder")
+	}
+
 	/// The directory recordings go to.
 	pub fn dir(&self) -> PathBuf {
 		self.dir.lock().unwrap().clone()
