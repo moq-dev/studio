@@ -43,7 +43,7 @@ function drive(link: Link): void {
 	let next = 0;
 	const send = (producer: Snapshot.Producer<Desk.Press>, action: Desk.Action | null) => {
 		const seq = next++;
-		producer.update({ value: { id, seq, action }, at: Net.Time.Timestamp.unscaled(seq) });
+		producer.update({ id, seq, action }, Net.Time.Timestamp.unscaled(seq));
 		sent.set(seq);
 	};
 	const press = (action: Desk.Action) => {
@@ -58,8 +58,11 @@ function drive(link: Link): void {
 		if (!origin) return;
 		const route = origin.route(Desk.pressPath(link.name, link.generation));
 		effect.cleanup(() => route.close());
+		const track = route.broadcast.createTrack(Desk.PRESS_TRACK);
+		// A fresh route holds no tracks yet.
+		if (!track) throw new Error("press track already exists");
 		const producer = new Snapshot.Producer<Desk.Press>({
-			track: route.broadcast.createTrack(Desk.PRESS_TRACK),
+			track,
 			// Each press whole, since the studio reads only the newest.
 			deltas: false,
 		});

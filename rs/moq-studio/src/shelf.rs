@@ -11,15 +11,10 @@ use std::time::Duration;
 use kio::clock::{Instant, Wall};
 use mp4_atom::{Atom, ReadAtom, ReadFrom};
 
+use crate::recording_name::{File, Id, Show};
+
 /// How often the folder is listed again while REVIEW shows it.
 const PERIOD: Duration = Duration::from_secs(2);
-
-/// What a recording's start stamp looks like in its files' names:
-/// `2026-11-03T12-00-00Z`.
-const STAMP: usize = "2026-11-03T12-00-00Z".len();
-
-/// What a repaired file's name adds.
-const REPAIRED: &str = ".repaired";
 
 /// The show's recordings and clips, listed again while watched.
 pub struct Shelf {
@@ -75,8 +70,8 @@ pub struct Card {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
 	Recording {
-		/// The UTC start stamp its files are named with.
-		stamp: String,
+		/// The identity shared by all its files.
+		id: Id,
 		/// How many sources have files of their own beside the program's.
 		sources: usize,
 		/// Whether a file of it was repaired after a crash.
@@ -155,7 +150,7 @@ pub fn open(path: &Path) -> anyhow::Result<()> {
 
 /// List the files in `dir` named after any of the show's `names` as cards,
 /// reading the length of any file not in `lengths` or changed since.
-fn list(dir: &Path, names: &[String], mut lengths: Lengths) -> (Listing, Lengths) {
+pub(crate) fn list(dir: &Path, names: &[String], mut lengths: Lengths) -> (Listing, Lengths) {
 	let mut listing = Listing {
 		free: free(dir),
 		..Listing::default()
@@ -169,15 +164,14 @@ fn list(dir: &Path, names: &[String], mut lengths: Lengths) -> (Listing, Lengths
 	};
 	// The longest name first, so a name that starts with a shorter one, such
 	// as `Talk 2026-11-03T12-00-00Z` after `Talk`, is not read as its stamp.
-	let mut names = names.to_vec();
+	let mut names: Vec<_> = names.iter().map(String::as_str).collect();
 	names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+	let names: Vec<_> = names.into_iter().map(Show::new).collect();
 	let mut seen = BTreeMap::new();
-	// By the name a recording was made under and its stamp, so two names'
-	// recordings that share a stamp stay apart.
-	let mut recordings: BTreeMap<(&str, String), Gathered> = BTreeMap::new();
+	let mut recordings: BTreeMap<Id, Gathered> = BTreeMap::new();
 	for entry in entries.flatten() {
 		let name = entry.file_name().to_string_lossy().into_owned();
-		let Some((show, file)) = names.iter().find_map(|show| Some((show.as_str(), parse(show, &name)?))) else {
+		let Some(file) = names.iter().find_map(|show| show.parse(&name)) else {
 			continue;
 		};
 		let Ok(metadata) = entry.metadata() else { continue };
@@ -201,11 +195,12 @@ fn list(dir: &Path, names: &[String], mut lengths: Lengths) -> (Listing, Lengths
 				length,
 			}),
 			File::Recording {
-				stamp,
+				id,
 				source,
+				segment,
 				repaired,
 			} => {
-				let gathered = recordings.entry((show, stamp)).or_default();
+				let gathered = recordings.entry(id).or_default();
 				gathered.bytes += bytes;
 				gathered.modified = gathered.modified.max(modified);
 				gathered.repaired |= repaired;
@@ -213,31 +208,45 @@ fn list(dir: &Path, names: &[String], mut lengths: Lengths) -> (Listing, Lengths
 					// A source's files count once, however many it was split
 					// or repaired into.
 					Some(source) => drop(gathered.sources.insert(source)),
-					None => {
-						if let Some(length) = length {
-							*gathered.length.get_or_insert_default() += length;
-						}
-						gathered.programs.push((!repaired, path.as_os_str().len(), path));
-					}
+					None => gathered.programs.push(Program {
+						segment,
+						repaired,
+						path,
+						length,
+					}),
 				}
 			}
 		}
 	}
 	listing
 		.cards
-		.extend(recordings.into_iter().filter_map(|((_, stamp), gathered)| {
-			// The first program file, its repair over it, is what a click shows.
-			let (_, _, path) = gathered.programs.into_iter().min()?;
+		.extend(recordings.into_iter().filter_map(|(id, mut gathered)| {
+			// Open the earliest segment, preferring its repair. Count each
+			// segment's length once even if both copies are playable.
+			gathered.programs.sort_unstable_by(|a, b| {
+				a.segment
+					.cmp(&b.segment)
+					.then_with(|| b.repaired.cmp(&a.repaired))
+					.then_with(|| a.path.as_os_str().len().cmp(&b.path.as_os_str().len()))
+					.then_with(|| a.path.cmp(&b.path))
+			});
+			gathered.programs.dedup_by_key(|program| program.segment);
+			let path = gathered.programs.first()?.path.clone();
+			let length = gathered
+				.programs
+				.iter()
+				.filter_map(|program| program.length)
+				.reduce(|a, b| a + b);
 			Some(Card {
 				kind: Kind::Recording {
-					stamp,
+					id,
 					sources: gathered.sources.len(),
 					repaired: gathered.repaired,
 				},
 				path,
 				modified: gathered.modified,
 				bytes: gathered.bytes,
-				length: gathered.length,
+				length,
 			})
 		}));
 	listing
@@ -251,73 +260,16 @@ fn list(dir: &Path, names: &[String], mut lengths: Lengths) -> (Listing, Lengths
 struct Gathered {
 	bytes: u64,
 	modified: Option<Wall>,
-	length: Option<Duration>,
 	repaired: bool,
 	sources: std::collections::BTreeSet<String>,
-	/// Each program file, after whether it is not a repair and how long its
-	/// name is, so the first file and its repair sort first.
-	programs: Vec<(bool, usize, PathBuf)>,
+	programs: Vec<Program>,
 }
 
-/// What a file in the recordings folder is to the show `show`.
-#[derive(Debug, PartialEq)]
-pub enum File {
-	/// A file of the recording that started at `stamp`: the program's, or
-	/// the `source`'s.
-	Recording {
-		stamp: String,
-		source: Option<String>,
-		repaired: bool,
-	},
-	Clip(u32),
-}
-
-/// Read a file's name as the recorder and clips name them: `<show>
-/// <stamp>[ <source>][ (n)][.repaired][ (n)].mp4`, or `<show>-clip-<n>.mp4`.
-pub fn parse(show: &str, name: &str) -> Option<File> {
-	let stem = name.strip_suffix(".mp4")?;
-	if let Some(n) = stem.strip_prefix(show).and_then(|rest| rest.strip_prefix("-clip-")) {
-		return n.parse().ok().filter(|n| *n > 0).map(File::Clip);
-	}
-	let rest = stem.strip_prefix(show)?.strip_prefix(' ')?;
-	let stamp = rest.get(..STAMP)?;
-	let shaped = stamp.bytes().enumerate().all(|(at, byte)| match at {
-		4 | 7 | 13 | 16 => byte == b'-',
-		10 => byte == b'T',
-		19 => byte == b'Z',
-		_ => byte.is_ascii_digit(),
-	});
-	if !shaped {
-		return None;
-	}
-	let mut tail = &rest[STAMP..];
-	let repaired = match tail.find(REPAIRED) {
-		Some(at) => {
-			tail = &tail[..at];
-			true
-		}
-		None => false,
-	};
-	let tail = strip_number(tail);
-	let source = match tail {
-		"" => None,
-		source => Some(source.strip_prefix(' ')?.to_string()),
-	};
-	Some(File::Recording {
-		stamp: stamp.to_string(),
-		source,
-		repaired,
-	})
-}
-
-/// `text` without a trailing ` (n)`, the number a taken name is given.
-fn strip_number(text: &str) -> &str {
-	let Some(open) = text.rfind(" (") else { return text };
-	let number = &text[open + 2..];
-	match number.strip_suffix(')') {
-		Some(digits) if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) => &text[..open],
-		_ => text,
-	}
+struct Program {
+	segment: u32,
+	repaired: bool,
+	path: PathBuf,
+	length: Option<Duration>,
 }
 
 /// How long the MP4 at `path` plays, from its movie header alone, skipping
@@ -383,47 +335,6 @@ fn free(_dir: &Path) -> Option<u64> {
 mod tests {
 	use super::*;
 
-	/// Every name the recorder, a repair, and a clip give is read back as the
-	/// recording or clip it belongs to, and another show's, or a stranger's,
-	/// is not.
-	#[test]
-	fn names_read_back() {
-		let stamp = "2026-11-03T12-00-00Z";
-		let program = |repaired| File::Recording {
-			stamp: stamp.into(),
-			source: None,
-			repaired,
-		};
-		let source = |name: &str, repaired| File::Recording {
-			stamp: stamp.into(),
-			source: Some(name.into()),
-			repaired,
-		};
-		let cases = [
-			(format!("show {stamp}.mp4"), Some(program(false))),
-			(format!("show {stamp} (2).mp4"), Some(program(false))),
-			(format!("show {stamp}.repaired.mp4"), Some(program(true))),
-			(format!("show {stamp}.repaired (3).mp4"), Some(program(true))),
-			(format!("show {stamp} (2).repaired.mp4"), Some(program(true))),
-			(format!("show {stamp} mic.mp4"), Some(source("mic", false))),
-			(
-				format!("show {stamp} desk mic (2).mp4"),
-				Some(source("desk mic", false)),
-			),
-			(format!("show {stamp} mic.repaired.mp4"), Some(source("mic", true))),
-			("show-clip-3.mp4".into(), Some(File::Clip(3))),
-			("show-clip-0.mp4".into(), None),
-			("show-clip-x.mp4".into(), None),
-			(format!("show 2 {stamp}.mp4"), None),
-			(format!("showtime {stamp}.mp4"), None),
-			(format!("show {stamp}.mp4.unfinished"), None),
-			("show notes.mp4".into(), None),
-		];
-		for (name, file) in cases {
-			assert_eq!(parse("show", &name), file, "{name}");
-		}
-	}
-
 	/// The folder lists each recording once with every file's size and its
 	/// program files' length together, marks one repaired after a crash, and
 	/// lists clips on their own, newest first.
@@ -466,16 +377,16 @@ mod tests {
 		let recording = listing
 			.cards
 			.iter()
-			.find(|card| matches!(&card.kind, Kind::Recording { stamp: theirs, .. } if theirs == stamp))
+			.find(|card| card.path.ends_with(format!("show {stamp}.mp4")))
 			.unwrap();
-		assert_eq!(
+		assert!(matches!(
 			recording.kind,
 			Kind::Recording {
-				stamp: stamp.into(),
 				sources: 1,
-				repaired: false
+				repaired: false,
+				..
 			}
-		);
+		));
 		assert_eq!(recording.length, Some(Duration::from_secs(90)));
 		let sizes: u64 = ["", " (2)", " mic", " mic (2)"]
 			.iter()
@@ -490,7 +401,7 @@ mod tests {
 		let crash = listing
 			.cards
 			.iter()
-			.find(|card| matches!(&card.kind, Kind::Recording { stamp: theirs, .. } if theirs == crashed))
+			.find(|card| card.path.ends_with(format!("show {crashed}.repaired.mp4")))
 			.unwrap();
 		assert!(matches!(crash.kind, Kind::Recording { repaired: true, .. }));
 		assert_eq!(
@@ -517,15 +428,17 @@ mod tests {
 		std::fs::write(dir.path().join(format!("{old} {stamp}.mp4")), mp4(5, 0)).unwrap();
 		let names = ["Talk".to_string(), old.to_string()];
 		let (listing, _) = list(dir.path(), &names, BTreeMap::new());
-		let kinds: Vec<_> = listing.cards.iter().map(|card| &card.kind).collect();
-		assert_eq!(
-			kinds,
-			[&Kind::Recording {
-				stamp: stamp.into(),
+		let [card] = listing.cards.as_slice() else {
+			panic!("expected one card, got {:?}", listing.cards);
+		};
+		assert!(matches!(
+			card.kind,
+			Kind::Recording {
 				sources: 0,
-				repaired: false
-			}]
-		);
+				repaired: false,
+				..
+			}
+		));
 	}
 
 	/// Recordings under two of the show's names that share a stamp are two

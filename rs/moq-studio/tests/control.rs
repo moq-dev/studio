@@ -180,8 +180,8 @@ async fn an_agent_builds_a_show() {
 	// clipboard, then Add closed and the path pasted over the picture.
 	studio.ctl(&["click", "Add a layer"]);
 	studio.audit("add");
-	studio.ctl(&["click", "Media & Web"]);
-	studio.audit("add's media");
+	studio.ctl(&["click", "Add a web page"]);
+	studio.audit("add's web page");
 	let path = studio.dir.path().join("tone.mkv");
 	studio.ctl(&["click", "Web page URL"]);
 	studio.ctl(&["type", path.to_str().unwrap()]);

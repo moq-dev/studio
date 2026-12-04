@@ -1501,6 +1501,9 @@ impl Panels {
 					health::State::Disconnected(reason) => ui
 						.colored_label(ui.visuals().error_fg_color, "unreachable")
 						.on_hover_text(reason),
+					health::State::Failed(reason) => ui
+						.colored_label(ui.visuals().error_fg_color, "failed")
+						.on_hover_text(reason),
 				};
 				ui.label(or_unknown(relay.version.map(|version| version.to_string())));
 				ui.end_row();

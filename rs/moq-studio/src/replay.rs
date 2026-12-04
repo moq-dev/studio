@@ -8,7 +8,7 @@ use anyhow::Context;
 use kio::clock::Instant;
 use moq_scene::Source;
 use moq_scene::replay::{Take, Target};
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 
 use crate::engine::Engine;
 
@@ -205,7 +205,7 @@ pub fn play(engine: &Engine, take: Take, speed: f32, into: &str) -> anyhow::Resu
 /// folder, named after `show`. Returns where.
 pub async fn save(take: Take, dir: &Path, show: &str) -> anyhow::Result<PathBuf> {
 	let (path, mut file) = create(dir, show).await?;
-	let written = async {
+	let written = async move {
 		let broadcast = take.consume();
 		let catalog = moq_mux::catalog::Consumer::<()>::new(&broadcast, moq_mux::catalog::CatalogFormat::Hang).await?;
 		// A take refuses renditions served from other broadcasts, so nothing
@@ -213,25 +213,16 @@ pub async fn save(take: Take, dir: &Path, show: &str) -> anyhow::Result<PathBuf>
 		let source = moq_mux::Source::new(moq_tokio::origin::spawn().consume(), broadcast);
 		// A take is history, so nothing in it is late.
 		let mut export = moq_mux::container::mp4::Export::new(source, catalog)
-			.with_delay(moq_net::track::Delay::default().with_max(None));
+			.with_delay(moq_mux::container::Delay { min: None, max: None });
 		while let Some(data) = export.next().await? {
 			file.write_all(&data).await?;
 		}
-		let finish = export.finish()?.context("the replay held nothing to save")?;
-		file.set_len(finish.moov_offset).await?;
-		file.seek(std::io::SeekFrom::Start(finish.moov_offset)).await?;
-		file.write_all(&finish.moov).await?;
-		// The header points readers past the media at the moov, so the moov
-		// must be on disk first.
-		file.sync_data().await?;
-		file.seek(std::io::SeekFrom::Start(finish.mdat_offset)).await?;
-		file.write_all(&finish.mdat).await?;
-		file.sync_all().await?;
+		let finish = export.finish(&[])?.context("the replay held nothing to save")?;
+		crate::record::apply(finish, file).await?;
 		anyhow::Ok(())
 	};
+	// Half a clip is no clip, and the file is closed by the time it fails.
 	if let Err(err) = written.await {
-		// Half a clip is no clip.
-		drop(file);
 		let _ = tokio::fs::remove_file(&path).await;
 		return Err(err.context(format!("cannot save {}", path.display())));
 	}
@@ -241,20 +232,16 @@ pub async fn save(take: Take, dir: &Path, show: &str) -> anyhow::Result<PathBuf>
 /// A new clip file in `dir`: for the show `show`, `show-clip-1.mp4`, or the
 /// first number not taken.
 async fn create(dir: &Path, show: &str) -> anyhow::Result<(PathBuf, tokio::fs::File)> {
-	for n in 1.. {
-		let path = dir.join(clip_name(show, n));
+	let show = crate::recording_name::Show::new(show);
+	for n in 1..=u32::MAX {
+		let path = dir.join(show.clip(n));
 		match tokio::fs::File::create_new(&path).await {
 			Ok(file) => return Ok((path, file)),
 			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
 			Err(err) => return Err(err).with_context(|| format!("cannot create {}", path.display())),
 		}
 	}
-	unreachable!("some clip number is free")
-}
-
-/// The name of the show `show`'s `n`th clip.
-pub fn clip_name(show: &str, n: u32) -> String {
-	format!("{show}-clip-{n}.mp4")
+	anyhow::bail!("every numbered clip name is taken")
 }
 
 #[cfg(test)]
@@ -326,13 +313,11 @@ mod tests {
 		let mut broadcast = moq_net::broadcast::Info::new().produce();
 		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
 		let mut config = moq_video::encode::Config::new(64, 64, moq_video::FrameRate::new(30, 1).unwrap());
-		config.kind = moq_video::encode::Kind::Software;
+		config.backend = moq_video::encode::Backend::Software;
 		let rendition = config.probe().await.unwrap();
 		let reserved = catalog.reserve().with_interval(config.effective_join());
-		let track = broadcast
-			.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video))
-			.unwrap();
-		let mut producer = moq_video::encode::Producer::new(track, reserved, rendition).unwrap();
+		let track = broadcast.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
+		let mut producer = moq_video::encode::Publisher::new(track, reserved, rendition).unwrap();
 		let mut encoder = moq_video::encode::Encoder::new(&config).unwrap();
 		let gray = vec![0x80; 64 * 64 * 4];
 		let at = |index: u64| moq_net::Timestamp::from_micros(index * 1_000_000 / 30).unwrap();
@@ -347,7 +332,7 @@ mod tests {
 				encoder.cut().unwrap();
 			}
 			let surface = moq_video::Surface::rgba(&gray, moq_video::Size::new(64, 64)).unwrap();
-			encoder.encode(&moq_video::Frame::new(surface, at(index))).unwrap();
+			encoder.encode(&moq_video::Frame::new(at(index), surface)).unwrap();
 			// The software encoder writes each picture as it takes it.
 			let mut unit = encoder.receive().unwrap().expect("an access unit per picture");
 			assert!(encoder.receive().unwrap().is_none(), "one access unit per picture");
@@ -373,9 +358,18 @@ mod tests {
 			std::fs::read(dir.path().join("show-clip-1.mp4")).unwrap(),
 			b"an earlier clip"
 		);
+		let long_show = "界".repeat(82);
+		let take = Take::clip(&target, Duration::from_secs(1)).unwrap();
+		let long_clip = save(take, dir.path(), &long_show).await.unwrap();
+		let (listing, _) = crate::shelf::list(dir.path(), &[long_show], Default::default());
+		let [card] = listing.cards.as_slice() else {
+			panic!("expected one card for the long show name, got {:?}", listing.cards);
+		};
+		assert_eq!(card.path, long_clip);
+		assert_eq!(card.kind, crate::shelf::Kind::Clip(1));
 		// A regular MP4 needs no repair, unlike one a crash cut short.
 		let mut file = std::fs::File::open(&path).unwrap();
-		assert!(moq_mux::container::mp4::repair(&mut file).unwrap().is_none());
+		assert!(moq_mux::container::mp4::repair(&mut file, &[]).unwrap().is_none());
 
 		// It shows from the keyframe at 1 s, before the span's start, to its
 		// end at the latest, and at most a few pictures short of it.

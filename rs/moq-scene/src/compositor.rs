@@ -1347,7 +1347,18 @@ impl Compositor {
 				},
 				None => continue,
 			};
-			layer.source = source.clone();
+			// A layer moved on its clock differs here. A reloaded overlay's equal
+			// HTML arrives in a new buffer, which it takes so later frames
+			// compare pointers rather than the whole document.
+			let current = match (&layer.source, source) {
+				(Source::Overlay { html, .. }, Source::Overlay { html: other, .. }) => {
+					std::sync::Arc::ptr_eq(html, other) && layer.source == *source
+				}
+				_ => layer.source == *source,
+			};
+			if !current {
+				layer.source = source.clone();
+			}
 			let probed = source.may_go_dark() && !collection.video.get(name).is_some_and(|video| video.expect_dark);
 			match (&layer.probe, probed) {
 				(None, true) => layer.probe = Some(Probe::new(&self.device, &self.queue)),
@@ -4958,6 +4969,11 @@ mod tests {
 			assert!(studio.sources.sync(&studio.collection).is_empty(), "it plays on");
 			studio.render(Instant::now());
 			assert_eq!(pixel(&studio.program(), 1, 1), GREEN);
+			assert_eq!(
+				studio.compositor.layers["logo"].source,
+				layer(250_000),
+				"it follows the move"
+			);
 		})
 		.await;
 	}
@@ -6252,7 +6268,8 @@ mod tests {
 						div {{ margin-top: {top}px; width: 8px; height: 4px; animation: fade 1s linear both }}
 						@keyframes fade {{ from {{ background: red }} to {{ background: blue }} }}
 					</style><div></div>"
-				),
+				)
+				.into(),
 				width: 8,
 				height: 8,
 				restart,
@@ -6427,6 +6444,46 @@ mod tests {
 		.await;
 	}
 
+	/// An overlay reloaded with the same HTML keeps its layer and takes the
+	/// new buffer, so later frames compare pointers, not whole documents.
+	#[tokio::test]
+	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	async fn a_reloaded_overlay_shares_its_html() {
+		local(async {
+			let mut collection = collection();
+			let overlay = || Source::Overlay {
+				html: "<body style=\"margin: 0; background: lime\"></body>".into(),
+				width: 8,
+				height: 8,
+				restart: true,
+			};
+			collection.sources.insert("overlay".into(), overlay());
+			collection.scenes[1].items = vec![Item::new("overlay", Rect::fill(&collection.canvas))];
+			let mut studio = Studio::new(collection).await;
+			studio.compositor.set_preview(Some("blue".into()));
+			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			until(|| {
+				studio.render(Instant::now());
+				(pixel(&studio.program(), 1, 1) == GREEN).then_some(())
+			})
+			.await;
+			let opened = studio.compositor.layers["overlay"].overlay.as_ref().unwrap().start();
+
+			studio.collection.sources.insert("overlay".into(), overlay());
+			assert!(studio.sources.sync(&studio.collection).is_empty(), "it plays on");
+			studio.render(Instant::now());
+			let layer = &studio.compositor.layers["overlay"];
+			assert_eq!(layer.overlay.as_ref().unwrap().start(), opened, "the same overlay");
+			let (Source::Overlay { html, .. }, Source::Overlay { html: reloaded, .. }) =
+				(&layer.source, &studio.collection.sources["overlay"])
+			else {
+				unreachable!()
+			};
+			assert!(std::sync::Arc::ptr_eq(html, reloaded));
+		})
+		.await;
+	}
+
 	/// An overlay a move glides is painted on the program clock while both
 	/// scenes are on air, and drawn where the move has it.
 	#[tokio::test]
@@ -6487,7 +6544,7 @@ mod tests {
 		local(async {
 			let mut collection = collection();
 			let overlay = |color: &str| Source::Overlay {
-				html: format!("<body style=\"margin: 0; background: {color}\"></body>"),
+				html: format!("<body style=\"margin: 0; background: {color}\"></body>").into(),
 				width: 8,
 				height: 8,
 				restart: true,
