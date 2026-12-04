@@ -52,6 +52,15 @@ impl<K: PartialEq> Glide<K> {
 		&self.placed
 	}
 
+	/// Drop the items `gone` names from what was shown, so they neither fade
+	/// out nor glide from where they were when the arrangement next changes.
+	pub(crate) fn forget(&mut self, gone: impl Fn(&Item) -> bool) {
+		self.shown.retain(|item| !gone(item));
+		if let Some((from, _)) = &mut self.from {
+			from.retain(|item| !gone(item));
+		}
+	}
+
 	/// The items to draw at `now` for `to`, arranged as `key` names: `to`
 	/// itself, unless `key` changed within the last glide's time, when they
 	/// are part way there from what was shown, as [`between`] mixes them.
@@ -89,8 +98,9 @@ impl<K: PartialEq> Glide<K> {
 /// from its rect, crop, and shape there to its own, its filters' settings
 /// mixing; the rest of `from` fade out and the rest of `to` fade in where
 /// they are. They stack as `from` does until halfway, then as `to` does.
-/// A paired item `glides` leaves out shows as it is in `to`. Only visible
-/// items are returned.
+/// An item `glides` leaves out shows as it is in `to` at once, or is gone at
+/// once if `to` lacks it, so one hidden and shown again mid-glide neither
+/// fades in nor out. Only visible items are returned.
 pub(crate) fn between(
 	from: &[Item],
 	to: &[Item],
@@ -112,29 +122,32 @@ pub(crate) fn between(
 	};
 	slots
 		.into_iter()
-		.map(|slot| match slot {
-			(Some(at), None) => faded(&from[at], 1.0 - progress),
-			(None, Some(index)) => faded(&to[index], progress),
-			(Some(_), Some(index)) if !glides(&to[index]) => to[index].clone(),
-			(Some(at), Some(index)) => {
-				let (old, new) = (&from[at], &to[index]);
-				let look = match mixed(old, new, progress) {
-					Some(filters) => Item { filters, ..new.clone() },
-					// A look that cannot be mixed changes as the stacking does.
-					None if progress < 0.5 => Item {
-						keyframes: new.keyframes.clone(),
-						..old.clone()
-					},
-					None => new.clone(),
-				};
-				Item {
-					rect: toward(&old.rect, &new.rect, progress),
-					crop: old.crop.toward(&new.crop, progress),
-					shape: old.shape.toward(&new.shape, progress),
-					..look
+		.filter_map(|slot| {
+			Some(match slot {
+				(Some(at), None) if !glides(&from[at]) => return None,
+				(None, Some(index)) | (Some(_), Some(index)) if !glides(&to[index]) => to[index].clone(),
+				(Some(at), None) => faded(&from[at], 1.0 - progress),
+				(None, Some(index)) => faded(&to[index], progress),
+				(Some(at), Some(index)) => {
+					let (old, new) = (&from[at], &to[index]);
+					let look = match mixed(old, new, progress) {
+						Some(filters) => Item { filters, ..new.clone() },
+						// A look that cannot be mixed changes as the stacking does.
+						None if progress < 0.5 => Item {
+							keyframes: new.keyframes.clone(),
+							..old.clone()
+						},
+						None => new.clone(),
+					};
+					Item {
+						rect: toward(&old.rect, &new.rect, progress),
+						crop: old.crop.toward(&new.crop, progress),
+						shape: old.shape.toward(&new.shape, progress),
+						..look
+					}
 				}
-			}
-			(None, None) => unreachable!("a slot holds an item"),
+				(None, None) => unreachable!("a slot holds an item"),
+			})
 		})
 		.collect()
 }
@@ -377,6 +390,30 @@ mod tests {
 		assert_eq!(half[1].rect.x, 100.0, "the logo is where it is");
 		assert!(half[0].rect.x > 0.0 && half[0].rect.x < 200.0, "the camera glides");
 		assert_eq!(glide.placed()[1].rect.x, 100.0);
+	}
+
+	/// An item the glide leaves out, such as a free layer, hidden and shown
+	/// again mid-glide shows at full opacity at once, and one gone mid-glide
+	/// is gone at once, while the others glide on.
+	#[test]
+	fn an_item_left_out_neither_fades_in_nor_out() {
+		let start = kio::clock::now();
+		let mut glide = Glide::new(REFLOW, |item| item.source != "logo");
+		let one = vec![at("cam", 0.0), at("logo", 0.0)];
+		let two = vec![to(&one[0], 200.0), one[1].clone()];
+		glide.show(1, &one, start);
+		glide.show(2, &two, start);
+		let quarter = start.saturating_add(REFLOW / 4);
+		let hidden = glide.show(2, &two[..1], quarter).to_vec();
+		assert_eq!(hidden.len(), 1, "the logo is gone at once");
+		// As the compositor does with a layer hidden in the scene.
+		glide.forget(|item| item.source == "logo");
+		let half = start.saturating_add(REFLOW / 2);
+		let shown = glide.show(2, &two, half).to_vec();
+		let logo = shown.iter().find(|item| item.source == "logo").unwrap();
+		assert_eq!(opacity(logo), 1.0, "the logo is back at once");
+		let cam = shown.iter().find(|item| item.source == "cam").unwrap();
+		assert!(cam.rect.x > 0.0 && cam.rect.x < 200.0, "the camera glides on");
 	}
 
 	/// Two items showing one source, such as a duplicate, each glide from

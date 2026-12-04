@@ -2061,7 +2061,8 @@ struct Keeping<'a> {
 /// `staged`, one picture's collection, with each scene's items in slots
 /// where its arrangement puts them at `now`, gliding there as a move
 /// transition does when a slot opens or closes, following `reflows`, that
-/// picture's. A slot closes while its source is offline or failed in
+/// picture's; an item hidden in the scene is gone at once instead of fading
+/// out. A slot closes while its source is offline or failed in
 /// `sources`, and the picture in it is cropped to cover it by the size of
 /// its newest picture in `layers`, or of the scene it shows in that picture.
 fn reflow<'a>(
@@ -2105,6 +2106,16 @@ fn reflow<'a>(
 		let key = slotted
 			.map(|item| (item.id, item.source.clone(), item.visible, item.rect))
 			.collect();
+		// A layer hidden by hand disappears at once rather than fading out
+		// with the glide, and stays gone if deleted before the glide ends; one
+		// whose source left keeps its fade.
+		let hidden: HashSet<Id> = scene
+			.items
+			.iter()
+			.filter(|item| !item.visible)
+			.map(|item| item.id)
+			.collect();
+		reflow.glide.forget(|item| hidden.contains(&item.id));
 		placed.push((index, reflow.glide.show(key, &arranged, now).to_vec()));
 		reflow.arranged = arranged;
 		kept.insert(scene.name.clone(), reflow);
@@ -4483,9 +4494,9 @@ mod tests {
 	}
 
 	/// A slot closing reflows the others with a glide on the program clock:
-	/// the program, which the encoder reads, shows the closed slot's item
-	/// half faded and the rest part way to their new places halfway through,
-	/// and the new arrangement once it is over.
+	/// the program, which the encoder reads, shows the rest part way to their
+	/// new places halfway through, and the new arrangement once it is over.
+	/// The closed slot's item, hidden, is gone at once rather than fading.
 	#[tokio::test]
 	#[ignore = "needs a Vulkan device; run by just render-sw"]
 	async fn a_slot_closing_reflows_the_rest_with_a_glide() {
@@ -4518,10 +4529,7 @@ mod tests {
 			let program = studio.program();
 			let (x, y) = center(&before[1].rect);
 			let actual = texel(&program, width, x, y);
-			assert!(
-				near(actual, [0, 0, 128, 255]),
-				"blue half faded where it was: {actual:?}"
-			);
+			assert_eq!(actual, BLACK, "blue gone at once, not fading");
 			let halfway = |from: f32, to: f32| (from + to) / 2.0;
 			let green = Rect {
 				x: halfway(before[2].rect.x, after[2].rect.x),
@@ -4541,6 +4549,21 @@ mod tests {
 			let (x, y) = center(&before[1].rect);
 			assert_ne!(texel(&program, width, x, y), BLUE, "blue gone");
 			assert_eq!(studio.program(), studio.preview(), "the preview glides alike");
+
+			// Shown again, then hidden and deleted before the glide ends, blue
+			// stays gone rather than coming back to fade out.
+			studio.collection.scenes[0].items[1].visible = true;
+			studio.render(start.saturating_add(REFLOW));
+			let again = start.saturating_add(REFLOW * 3);
+			studio.render(again);
+			studio.collection.scenes[0].items[1].visible = false;
+			studio.render(again);
+			studio.render(again.saturating_add(REFLOW / 8));
+			studio.collection.scenes[0].items.remove(1);
+			studio.render(again.saturating_add(REFLOW / 8));
+			let (x, y) = center(&before[1].rect);
+			let actual = texel(&studio.program(), width, x, y);
+			assert_eq!(actual, BLACK, "blue stays gone once deleted");
 		})
 		.await;
 	}
