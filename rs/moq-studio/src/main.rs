@@ -98,9 +98,7 @@ pub struct Config {
 	pub client: moq_tokio::connect::Config,
 
 	/// A second relay to publish the same broadcast to, for this run, so a
-	/// viewer linked to both resumes from it when the first fails. Both must
-	/// speak the one `--connect-version`, which must carry broadcast instances.
-	/// Its credential is its own, from Settings or its URL's `?jwt=`.
+	/// viewer linked to both resumes from it when the first fails. Its credential is its own, from Settings or its URL's `?jwt=`.
 	#[usage(long)]
 	pub failover: Option<url::Url>,
 

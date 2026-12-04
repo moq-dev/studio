@@ -125,7 +125,7 @@ impl Take {
 		let mut covered = Duration::ZERO;
 		if let Some((name, config)) = &target.video {
 			reference(config)?;
-			let container = moq_mux::catalog::hang::Container::try_from(config)?;
+			let container = moq_mux::catalog::hang::Wire::try_from(config)?;
 			let track = Reference::track(config, name);
 			if let Some((track, held)) = copy(target, &broadcast, track, start, cut, &container)? {
 				tracks.push(track);
@@ -140,7 +140,7 @@ impl Take {
 		let mut audio = None;
 		if let Some((name, config)) = &target.audio {
 			reference(config)?;
-			let container = moq_mux::catalog::hang::Container::try_from(config)?;
+			let container = moq_mux::catalog::hang::Wire::try_from(config)?;
 			let track = Reference::track(config, name);
 			if let Some((track, _)) = copy(target, &broadcast, track, start, cut, &container)? {
 				tracks.push(track);
@@ -158,10 +158,14 @@ impl Take {
 		}
 		// Listed so an export of the take finds its renditions.
 		let mut listing = moq_mux::catalog::Producer::new(&mut broadcast, Default::default())?;
-		listing.mutate(|listed| {
-			listed.video.renditions = video.clone().into_iter().collect();
-			listed.audio.renditions = audio.clone().into_iter().collect();
-		})?;
+		let at = listing.next_timestamp();
+		listing.mutate(
+			|listed| {
+				listed.video.renditions = video.clone().into_iter().collect();
+				listed.audio.renditions = audio.clone().into_iter().collect();
+			},
+			at,
+		)?;
 		listing.finish()?;
 
 		Ok(Self {
@@ -222,16 +226,15 @@ fn copy(
 			.map(moq_net::Timestamp::value)
 			.map_err(|err| Error::Invalid(format!("replay span: {err}")))
 	};
+	// A history range, whose groups never go stale, so none of the span is
+	// skipped.
 	let range = moq_net::track::Range {
-		start: moq_net::track::Anchor::Time(key(start)?),
-		end: Some(moq_net::track::Anchor::Time(key(target.end)?)),
-	};
-	// With the publisher's whole window, so none of the span is skipped as
-	// stale.
-	let subscription = moq_net::track::Subscription::default()
-		.with_ranges([range])
-		.with_delay(moq_net::track::Delay::default().with_max(None))
-		.with_order(moq_net::track::Order::Ascending);
+		start: moq_net::track::Start::Time(key(start)?),
+		end: Some(key(target.end)?),
+		..Default::default()
+	}
+	.with_order(moq_net::track::Order::Ascending);
+	let subscription = moq_net::track::Subscription::default().with_ranges([range]);
 	let subscribing = target.broadcast.track(name)?.subscribe(subscription);
 	// Never woken, like the reads below: a publisher that never describes the
 	// track cannot hold the take up.
@@ -247,15 +250,15 @@ fn copy(
 	}
 	// Never stale: the take keeps its groups for as long as it lives.
 	let info = source.info().clone().with_max_age(None);
-	let mut track = broadcast.create_track(name, info)?;
+	let mut track = broadcast.create_track(name, info).ok_or(moq_net::Error::Duplicate)?;
 	let covered = match copy_held(&mut source, &mut track, start..=target.end, cut, container) {
 		Ok(Some(covered)) => covered,
 		Ok(None) => {
-			let _ = track.abort(moq_net::Error::Cancel);
+			let _ = track.abort(moq_net::Error::Stream(moq_net::StreamError::Cancel));
 			return Ok(None);
 		}
 		Err(err) => {
-			let _ = track.clone().abort(moq_net::Error::Cancel);
+			let _ = track.clone().abort(moq_net::Error::Stream(moq_net::StreamError::Cancel));
 			return Err(err);
 		}
 	};
@@ -332,18 +335,20 @@ fn copy_held(
 		}
 	}
 
-	if let Some(&first) = held.keys().next() {
-		track.start_at(first)?;
-	}
-	for (&start, held) in &held {
-		let mut into = track.create_group(moq_net::group::Info { start })?;
-		for frame in &held.frames {
-			into.write_frame(frame.timestamp, frame.payload.clone())?;
+	// A replay creates its groups out of the live order, through the track's
+	// request handle, and settles every start between them itself.
+	let requests = track.requests();
+	for held in held.values() {
+		let mut frames = held.frames.iter().cloned();
+		let first = frames.next().expect("a held group keeps a frame");
+		let mut into = requests.create_group(first)?;
+		for frame in frames {
+			into.write_frame(frame)?;
 		}
 		match (&held.read, held.end) {
 			(Ok(()), Some(end)) => drop(into.finish_at(end)?),
 			(Ok(()), None) => drop(into.finish()?),
-			(Err(err), _) => into.abort(err.clone())?,
+			(Err(_), _) => into.abort(),
 		}
 	}
 
@@ -385,13 +390,16 @@ fn copy_held(
 
 	// Carry over only the starts the source declared skipped, before its
 	// first group too, which marks the encoder's first. A group lost on the way
-	// stays a hole, which the finished take lets readers pass as the gap it
-	// is: a skip would tell them the media runs on across it.
+	// is dropped, which readers pass as the gap it is: a skip would tell them
+	// the media runs on across it.
 	let copied: Vec<u64> = held.into_keys().collect();
 	let mut below = 0;
 	for &start in &copied {
-		if below < start && source.is_skipped(below..start) {
-			track.skip_groups(below..start);
+		if below < start {
+			match source.is_skipped(below..start) {
+				true => requests.skip_groups(below..start),
+				false => requests.drop_groups(below..start),
+			}
 		}
 		below = start + 1;
 	}
@@ -707,7 +715,7 @@ mod tests {
 
 		// The marker a publisher writes as it stops encoding.
 		let config = target(&broadcast, ts(0)).video.unwrap().1;
-		let container = moq_mux::catalog::hang::Container::try_from(&config).unwrap();
+		let container = moq_mux::catalog::hang::Wire::try_from(&config).unwrap();
 		let mut group = track.append_group(ts(3_500)).unwrap();
 		let gap = moq_mux::container::Frame {
 			timestamp: ts(3_500),

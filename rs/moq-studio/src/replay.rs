@@ -8,7 +8,7 @@ use anyhow::Context;
 use kio::clock::Instant;
 use moq_scene::Source;
 use moq_scene::replay::{Take, Target};
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 
 use crate::engine::Engine;
 
@@ -205,7 +205,7 @@ pub fn play(engine: &Engine, take: Take, speed: f32, into: &str) -> anyhow::Resu
 /// folder, named after `show`. Returns where.
 pub async fn save(take: Take, dir: &Path, show: &str) -> anyhow::Result<PathBuf> {
 	let (path, mut file) = create(dir, show).await?;
-	let written = async {
+	let written = async move {
 		let broadcast = take.consume();
 		let catalog = moq_mux::catalog::Consumer::<()>::new(&broadcast, moq_mux::catalog::CatalogFormat::Hang).await?;
 		// A take refuses renditions served from other broadcasts, so nothing
@@ -213,25 +213,16 @@ pub async fn save(take: Take, dir: &Path, show: &str) -> anyhow::Result<PathBuf>
 		let source = moq_mux::Source::new(moq_tokio::origin::spawn().consume(), broadcast);
 		// A take is history, so nothing in it is late.
 		let mut export = moq_mux::container::mp4::Export::new(source, catalog)
-			.with_delay(moq_net::track::Delay::default().with_max(None));
+			.with_delay(moq_mux::container::Delay { min: None, max: None });
 		while let Some(data) = export.next().await? {
 			file.write_all(&data).await?;
 		}
-		let finish = export.finish()?.context("the replay held nothing to save")?;
-		file.set_len(finish.moov_offset).await?;
-		file.seek(std::io::SeekFrom::Start(finish.moov_offset)).await?;
-		file.write_all(&finish.moov).await?;
-		// The header points readers past the media at the moov, so the moov
-		// must be on disk first.
-		file.sync_data().await?;
-		file.seek(std::io::SeekFrom::Start(finish.mdat_offset)).await?;
-		file.write_all(&finish.mdat).await?;
-		file.sync_all().await?;
+		let finish = export.finish(&[])?.context("the replay held nothing to save")?;
+		crate::record::apply(finish, file).await?;
 		anyhow::Ok(())
 	};
+	// Half a clip is no clip, and the file is closed by the time it fails.
 	if let Err(err) = written.await {
-		// Half a clip is no clip.
-		drop(file);
 		let _ = tokio::fs::remove_file(&path).await;
 		return Err(err.context(format!("cannot save {}", path.display())));
 	}
@@ -326,13 +317,12 @@ mod tests {
 		let mut broadcast = moq_net::broadcast::Info::new().produce();
 		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
 		let mut config = moq_video::encode::Config::new(64, 64, moq_video::FrameRate::new(30, 1).unwrap());
-		config.kind = moq_video::encode::Kind::Software;
+		config.backend = moq_video::encode::Backend::Software;
 		let rendition = config.probe().await.unwrap();
 		let reserved = catalog.reserve().with_interval(config.effective_join());
 		let track = broadcast
-			.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video))
-			.unwrap();
-		let mut producer = moq_video::encode::Producer::new(track, reserved, rendition).unwrap();
+			.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
+		let mut producer = moq_video::encode::Publisher::new(track, reserved, rendition).unwrap();
 		let mut encoder = moq_video::encode::Encoder::new(&config).unwrap();
 		let gray = vec![0x80; 64 * 64 * 4];
 		let at = |index: u64| moq_net::Timestamp::from_micros(index * 1_000_000 / 30).unwrap();

@@ -78,7 +78,7 @@ impl Feeds {
 				// and off air the program is nowhere.
 				match on_air {
 					Some(program) if request.path().as_str() == PROGRAM => request.serve(program),
-					_ => request.reject(moq_net::Error::NotFound),
+					_ => request.reject(moq_net::Error::Stream(moq_net::StreamError::NotFound)),
 				}
 			}
 		});
@@ -279,7 +279,8 @@ async fn list(
 		let open = match changed {
 			Some(open) => open,
 			None => {
-				catalog.mutate(|catalog| catalog.video = Default::default())?;
+				let at = catalog.next_timestamp();
+				catalog.mutate(|catalog| catalog.video = Default::default(), at)?;
 				program.changed().await.is_ok()
 			}
 		};
@@ -302,11 +303,12 @@ async fn list_one(
 		.await
 		.context("cannot read the program's catalog")?;
 	while let Some(listed) = listings.next().await? {
-		let mut video = listed.video;
+		let mut video = listed.value.video;
 		for rendition in video.renditions.values_mut() {
 			rendition.broadcast = Some(reference.clone());
 		}
-		catalog.mutate(|catalog| catalog.video = video)?;
+		let at = catalog.next_timestamp();
+		catalog.mutate(|catalog| catalog.video = video, at)?;
 	}
 	Ok(())
 }
@@ -419,7 +421,7 @@ mod tests {
 		let _clock = kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
 		let connect = Url::parse("https://relay.example/show").unwrap();
 		let page = Url::parse("https://studio.example/join/").unwrap();
-		let key = key("show/guests", &["**"], &["**"]);
+		let key = key("show/guests", &[""], &[""]);
 		let room = Arc::new(Room::new(&connect, "guests", key, page, EXPIRY).unwrap());
 		let origin = moq_tokio::origin::spawn();
 		let (mut feeds, _program) = feeds(&room, &origin);

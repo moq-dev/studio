@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use anyhow::Context;
-use moq_v4l::video::Output;
+use kodecs_v4l::video::Output;
 use moq_video::{I420, Size};
 
 use super::Sink;
@@ -26,7 +26,7 @@ const FOURCC: &[u8; 4] = b"YU12";
 static HELD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 pub struct Loopback {
-	device: moq_v4l::Device,
+	device: kodecs_v4l::Device,
 	path: PathBuf,
 	size: Size,
 }
@@ -40,7 +40,7 @@ impl Loopback {
 		// the same device.
 		let mut held = HELD.lock().unwrap();
 		for path in devices()? {
-			let Ok(device) = moq_v4l::Device::with_path(&path) else {
+			let Ok(device) = kodecs_v4l::Device::with_path(&path) else {
 				continue;
 			};
 			match device.query_caps() {
@@ -110,9 +110,9 @@ fn devices() -> anyhow::Result<Vec<PathBuf>> {
 
 /// Set `device` to take `size` I420 frames at `framerate`, refusing any other
 /// layout it answers with.
-fn configure(device: &moq_v4l::Device, size: Size, framerate: u32) -> anyhow::Result<()> {
-	let fourcc = moq_v4l::FourCC::new(FOURCC);
-	let mut want = moq_v4l::Format::new(size.width, size.height, fourcc);
+fn configure(device: &kodecs_v4l::Device, size: Size, framerate: u32) -> anyhow::Result<()> {
+	let fourcc = kodecs_v4l::FourCC::new(FOURCC);
+	let mut want = kodecs_v4l::Format::new(size.width, size.height, fourcc);
 	want.stride = size.width;
 	let len = I420::len(size)?;
 	want.size = len as u32;
@@ -131,7 +131,7 @@ fn configure(device: &moq_v4l::Device, size: Size, framerate: u32) -> anyhow::Re
 		set.stride
 	);
 	device
-		.set_params(&moq_v4l::video::output::Parameters::with_fps(framerate))
+		.set_params(&kodecs_v4l::video::output::Parameters::with_fps(framerate))
 		.context("setting the frame rate")?;
 	Ok(())
 }
@@ -152,7 +152,7 @@ mod tests {
 		let red = [255, 0, 0, 255].repeat((size.width * size.height) as usize);
 		// A reader opens the device once a writer has set it up, as an app does.
 		loopback.write(&red).expect("write");
-		let mut reader = moq_v4l::Device::with_path(&loopback.path).expect("the reader opens");
+		let mut reader = kodecs_v4l::Device::with_path(&loopback.path).expect("the reader opens");
 		let mut frame = vec![0; I420::len(size).unwrap()];
 		loopback.write(&red).expect("write");
 		let read = reader.read(&mut frame).expect("read");

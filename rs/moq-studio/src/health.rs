@@ -374,7 +374,8 @@ impl Broadcast {
 /// feedback beneath it.
 pub fn solicit(catalog: &mut moq_scene::publish::Catalog, path: &moq_net::Path) -> anyhow::Result<()> {
 	let (echo, _) = echo(path)?;
-	let mut section = catalog.modify()?;
+	let at = catalog.next_timestamp();
+	let mut section = catalog.modify(at)?;
 	section.echo = Some(hang::catalog::Echo::new(echo));
 	section.commit()?;
 	Ok(())
@@ -1245,8 +1246,8 @@ impl Feedback {
 	/// Who may publish feedback is the relay's authorization, as for any
 	/// broadcast, and a read viewer's report is held to [`MAX_REPORT`].
 	pub async fn follow(self, origin: moq_net::origin::Consumer, prefix: moq_net::Path) -> anyhow::Result<()> {
-		let pattern = moq_net::Pattern::subtree(prefix.as_str())?;
-		let origin = origin.scope("", &moq_net::Patterns::from(pattern))?;
+		let pattern = prefix.as_str().parse::<moq_net::Prefix>()?;
+		let origin = origin.scope("", &moq_net::Prefixes::from(pattern))?;
 		let mut announced = origin.announced();
 		let mut readers = BTreeMap::<moq_net::Path, Reader>::new();
 		let mut unread = 0usize;
@@ -1264,13 +1265,12 @@ impl Feedback {
 						unread += 1;
 					}
 				}
-				moq_net::announce::Event::Absent(announce) | moq_net::announce::Event::Offline(announce) => {
+				moq_net::announce::Event::Absent(announce) => {
 					if readers.remove(&announce.prefix).is_none() && hang::echo::is_echo(&announce.prefix) {
 						unread = unread.saturating_sub(1);
 					}
 				}
-				// A reader stays on a viewer whose route recovers.
-				moq_net::announce::Event::Unavailable(_) | moq_net::announce::Event::Available(_) => {}
+				_ => {}
 			}
 			self.0.lock().unwrap().unread = unread;
 		}
@@ -1354,7 +1354,7 @@ async fn read(origin: moq_net::origin::Consumer, path: moq_net::Path, slot: Slot
 			}
 		};
 		*slot.lock().unwrap() = Reports::default();
-		let observer = Observer::new(path.clone(), broadcast.info().instance.clone());
+		let observer = Observer::new(path.clone(), broadcast.info().identity.clone());
 		tokio::select! {
 			result = reports(&broadcast, observer, &slot) => {
 				if let Err(err) = result {
@@ -1420,9 +1420,9 @@ impl Watching {
 	/// relay shares no stats with this connection.
 	pub async fn follow(self, origin: moq_net::origin::Consumer, path: moq_net::Path) -> anyhow::Result<()> {
 		let config = moq_stats::aggregate::Config::new();
-		let pattern = moq_net::Pattern::subtree(config.prefix.as_str())?;
-		let origin = origin.scope("", &moq_net::Patterns::from(pattern))?;
-		let mut prefix = moq_stats::aggregate::Consumer::new(origin, config).prefix(path);
+		let pattern = config.prefix.as_str().parse::<moq_net::Prefix>()?;
+		let origin = origin.scope("", &moq_net::Prefixes::from(pattern))?;
+		let mut prefix = moq_stats::aggregate::Consumer::new(origin, config)?.prefix(path);
 		while let Some(frame) = prefix.next().await? {
 			*self.0.lock().unwrap() = Some(watching(&frame));
 		}
@@ -2009,7 +2009,7 @@ mod tests {
 		let audio = catalog
 			.audio(
 				track,
-				moq_mux::catalog::hang::Container::Legacy(moq_mux::container::Kind::Audio),
+				moq_mux::catalog::hang::Wire::Legacy(moq_mux::container::Kind::Audio),
 				config,
 			)
 			.unwrap();
@@ -2084,7 +2084,7 @@ mod tests {
 				endpoint: "https://127.0.0.1:1".into(),
 				monitor: connection.monitor(),
 			}],
-			sources: moq_scene::publish::Publish::new(clock.clone(), moq_video::encode::Kind::Auto, Default::default())
+			sources: moq_scene::publish::Publish::new(clock.clone(), moq_video::encode::Backend::Auto, Default::default())
 				.unwrap(),
 		}));
 
@@ -2152,7 +2152,7 @@ mod tests {
 		};
 		let slot = Slot::default();
 		let reading = tokio::spawn(read(origin.consume(), path.clone(), slot.clone()));
-		let read_from = async |instance: moq_net::Instance| {
+		let read_from = async |instance: moq_net::Identity| {
 			let wait = async {
 				loop {
 					let read = {
@@ -2177,11 +2177,11 @@ mod tests {
 		};
 
 		let (first, _first_reports) = publish();
-		read_from(first.instance()).await;
+		read_from(first.identity()).await;
 		// Creating the path again supersedes the first route.
 		let (second, _second_reports) = publish();
-		assert_ne!(first.instance(), second.instance());
-		read_from(second.instance()).await;
+		assert_ne!(first.identity(), second.identity());
+		read_from(second.identity()).await;
 		reading.abort();
 	}
 
@@ -2211,7 +2211,7 @@ mod tests {
 		config.listen.bind = Some("127.0.0.1:0".parse().unwrap());
 		config.listen.tls.generate = vec!["localhost".into()];
 		config.web.http.listen = Some("127.0.0.1:0".parse().unwrap());
-		config.auth.public = vec![moq_auth::Pattern::all()];
+		config.auth.public = vec![moq_auth::Prefix::all()];
 		config.stats.enabled = true;
 		let relay = moq_relay::Relay::load(config).await.unwrap().with_signals(false);
 		let url: url::Url = format!("https://{}/", relay.quic_addr().unwrap()).parse().unwrap();

@@ -9,7 +9,6 @@
 //! recording nor another studio's launch touches it meanwhile. Removing the
 //! marker after the repair keeps the file from being repaired again.
 
-use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -214,7 +213,7 @@ fn io(err: &anyhow::Error) -> bool {
 /// The writes that finish `path`, or `None` when it is already a regular MP4.
 fn read(path: &Path) -> anyhow::Result<Option<mp4::Finish>> {
 	let mut file = std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-	mp4::repair(&mut file).context("not a recording the studio can repair")
+	mp4::repair(&mut file, &[]).context("not a recording the studio can repair")
 }
 
 /// Copy `path` with `finish` applied to `<name>.repaired.mp4` beside it,
@@ -291,12 +290,7 @@ fn apply(path: &Path, to: &Path, finish: &mp4::Finish) -> std::io::Result<()> {
 	permissions.set_readonly(false);
 	std::fs::set_permissions(to, permissions)?;
 	let mut file = std::fs::OpenOptions::new().write(true).open(to)?;
-	file.set_len(finish.moov_offset)?;
-	file.seek(SeekFrom::Start(finish.moov_offset))?;
-	file.write_all(&finish.moov)?;
-	file.seek(SeekFrom::Start(finish.mdat_offset))?;
-	file.write_all(&finish.mdat)?;
-	file.sync_all()
+	finish.write(&mut file)
 }
 
 /// Remove `path`, which may already be gone.

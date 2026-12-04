@@ -246,12 +246,8 @@ impl Room {
 		let invalid = || format!("cannot pair `{name}`");
 		let claims = moq_auth::Claims::default()
 			.with_root(self.root.as_str())
-			.with_publish([moq_auth::Pattern::literal(
-				press_path(name, generation).with_context(invalid)?.as_str(),
-			)?])
-			.with_subscribe([moq_auth::Pattern::literal(
-				desk_path(name, generation).with_context(invalid)?.as_str(),
-			)?]);
+			.with_publish([press_path(name, generation).with_context(invalid)?.as_str().parse::<moq_auth::Prefix>()?])
+			.with_subscribe([desk_path(name, generation).with_context(invalid)?.as_str().parse::<moq_auth::Prefix>()?]);
 		self.sign_claims(claims)
 			.context("the room key cannot sign a remote's token")
 	}
@@ -569,8 +565,8 @@ impl Paired {
 			desk_path(&self.name, self.generation)?,
 			moq_net::origin::RouteOptions::hidden(),
 		)?;
-		let tokens = route.broadcast().create_track(TOKEN_TRACK, None)?;
-		let desk = route.broadcast().create_track(DESK_TRACK, None)?;
+		let tokens = route.broadcast().create_track(TOKEN_TRACK, None).ok_or(moq_net::Error::Duplicate)?;
+		let desk = route.broadcast().create_track(DESK_TRACK, None).ok_or(moq_net::Error::Duplicate)?;
 		// Each desk whole, so a page joining late reads one group.
 		let desks = moq_json::snapshot::Producer::new(desk, moq_json::snapshot::Config::default().with_deltas(false));
 		let mut published = Published {
@@ -641,7 +637,7 @@ impl Paired {
 	/// Publish `desk`, unless it is the one published last.
 	fn show(&self, published: &mut Published, desk: Desk) -> anyhow::Result<()> {
 		let at = moq_net::Timestamp::unscaled(published.written);
-		if published.desks.update(moq_json::Timed::new(&desk, at))?.is_some() {
+		if published.desks.update(&desk, at)?.is_some() {
 			published.written += 1;
 		}
 		Ok(())
@@ -661,7 +657,7 @@ impl Paired {
 		let _reading = self.reading()?;
 		let (token, _) = self.room.sign_remote(&self.name, self.generation)?;
 		let at = moq_net::Timestamp::unscaled(published.next);
-		published.tokens.write_frame(at, token)?;
+		published.tokens.write_frame(moq_net::frame::Frame::new(at, token))?;
 		published.next += 1;
 		Ok(())
 	}
@@ -755,11 +751,7 @@ impl Presses {
 			// The newest group the reader has; a newer one supersedes the rest.
 			while !*ended {
 				match groups.poll_next_group(waiter)? {
-					Poll::Ready(Some(item)) => {
-						if let Some(newer) = item.group() {
-							*group = Some(newer);
-						}
-					}
+					Poll::Ready(Some(newer)) => *group = Some(newer),
 					Poll::Ready(None) => *ended = true,
 					Poll::Pending => break,
 				}
@@ -943,7 +935,7 @@ mod tests {
 	/// reads only its desk, in its generation, which a removal moves on.
 	#[test]
 	fn a_link_pairs_one_remote_in_its_generation() {
-		let key = key("show/guests", &["**"], &["**"]);
+		let key = key("show/guests", &[""], &[""]);
 		let room = room(key.clone());
 		let invite = room.pair(" phone ").unwrap();
 		assert_eq!(invite.link.path(), "/join/remote.html");
@@ -993,7 +985,7 @@ mod tests {
 	fn pairing_outlasts_a_restart() {
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("room.jwk");
-		key("show/guests", &["**"], &["**"]).to_file(&path).unwrap();
+		key("show/guests", &[""], &[""]).to_file(&path).unwrap();
 		let connect = Url::parse("https://relay.example/show").unwrap();
 		let config = super::super::Config {
 			room: Some("guests".into()),
@@ -1053,7 +1045,7 @@ mod tests {
 	async fn a_remote_drives_the_board_one_press_a_frame() {
 		const FRAME: Duration = Duration::from_millis(20);
 		let clock = kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
-		let room = Arc::new(room(key("show/guests", &["**"], &["**"])));
+		let room = Arc::new(room(key("show/guests", &[""], &[""])));
 		let publish = moq_tokio::origin::spawn();
 		let heard = moq_tokio::origin::spawn();
 		let _ = room.origin.set(publish.clone());
@@ -1190,7 +1182,7 @@ mod tests {
 	async fn a_remote_keeps_pace_with_the_show() {
 		const FRAME: Duration = Duration::from_millis(20);
 		let clock = kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
-		let room = Arc::new(room(key("show/guests", &["**"], &["**"])));
+		let room = Arc::new(room(key("show/guests", &[""], &[""])));
 		let publish = moq_tokio::origin::spawn();
 		let heard = moq_tokio::origin::spawn();
 		let _ = room.origin.set(publish.clone());

@@ -1041,7 +1041,7 @@ impl Panels {
 				ui,
 				"Room key",
 				"Signs each guest's link, and only reaches inside the room. Make one with `moq auth generate \
-				 --root <relay path>/<room> --publish '**' --subscribe '**'`.",
+				 --root <relay path>/<room> --publish '' --subscribe ''`.",
 				overridden.room_key.then_some("--room-key"),
 				|ui| {
 					ui.horizontal(|ui| {

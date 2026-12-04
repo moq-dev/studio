@@ -281,6 +281,7 @@ async fn catalogs(
 	let mut catalogs = moq_mux::catalog::Consumer::<()>::new(&broadcast, Default::default()).await?;
 	while let Some(catalog) = moq_mux::catalog::Stream::next(&mut catalogs).await? {
 		let size = catalog
+			.value
 			.video
 			.renditions
 			.values()
@@ -952,7 +953,7 @@ mod tests {
 		catalog.update(moq_json::Timed::new(&first, stamp(1))).unwrap();
 		pending(&read, 1).await;
 
-		track.abort(moq_net::Error::Cancel).unwrap();
+		track.abort(moq_net::Error::Stream(moq_net::StreamError::Cancel)).unwrap();
 		alone(&read).await;
 		assert!(reader.await.unwrap().is_err(), "a transport failure");
 	}
@@ -1096,13 +1097,12 @@ mod tests {
 				.unwrap();
 			runtime.block_on(async move {
 				let mut config = moq_video::encode::Config::new(64, 64, moq_video::FrameRate::new(30, 1).unwrap());
-				config.kind = moq_video::encode::Kind::Software;
+				config.backend = moq_video::encode::Backend::Software;
 				let rendition = config.probe().await.unwrap();
-				let reserved = catalog.timebase().reserve().with_interval(config.effective_join());
+				let reserved = catalog.reserve().with_interval(config.effective_join());
 				let track = broadcast
-					.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video))
-					.unwrap();
-				let mut video = moq_video::encode::Producer::new(track, reserved, rendition).unwrap();
+					.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
+				let mut video = moq_video::encode::Publisher::new(track, reserved, rendition).unwrap();
 				let mut encoder = moq_video::encode::Encoder::new(&config).unwrap();
 				let gray = vec![0x80; 64 * 64 * 4];
 				let mut pace = kio::clock::interval(PERIOD);

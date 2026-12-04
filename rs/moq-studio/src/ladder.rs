@@ -24,7 +24,7 @@ const MIN_SIDE: u32 = 180;
 /// moq's encoders and the JS publisher use: about 4.4 Mb/s for 1080p30.
 const BITS_PER_PIXEL: f64 = 0.07;
 
-/// The [`track::Info::refresh`](moq_net::track::Info::refresh) ratio each
+/// The [`track::Refresh::ratio`](moq_net::track::Refresh::ratio) each
 /// rendition advertises, as moq's own capture does: a viewer joining once a
 /// group's pictures outweigh twice its keyframe asks for a keyframe, so later
 /// viewers start near one.
@@ -130,7 +130,7 @@ impl Gate {
 
 	/// Whether anyone subscribes to the rendition's track.
 	pub fn watched(&self) -> bool {
-		self.demand.wanted().is_some()
+		self.demand.wanted()
 	}
 
 	/// Whether the rendition would take the next frame: its grant funded it
@@ -156,30 +156,33 @@ impl Gate {
 /// as the track's [`REFRESH`] ratio decides.
 pub struct Joins {
 	track: moq_net::track::Producer,
-	/// The newest group a cut was made for, which joins still waiting on that
-	/// keyframe ask for too.
-	cut: Option<u64>,
+	demand: Demand,
+	/// The newest group when the last cut was made: an ask still standing
+	/// then waits on that cut's keyframe, not another.
+	cut: Option<Option<u64>>,
 }
 
 impl Joins {
 	/// Follow the joins of `track`.
 	pub fn new(track: moq_net::track::Producer) -> Self {
-		Self { track, cut: None }
+		let demand = track.demand();
+		Self { track, demand, cut: None }
 	}
 
 	/// Whether the next picture should open a group, as a keyframe, for a
-	/// viewer that joined. True once per asked-for group, however many
-	/// pictures the encoder holds before writing it.
+	/// viewer that joined. True once per ask, however many pictures the
+	/// encoder holds before writing the group that answers it.
 	pub fn due(&mut self) -> bool {
+		let asked = matches!(self.demand.poll_refresh(&kio::Waiter::noop()), std::task::Poll::Ready(Ok(())));
+		if !asked {
+			return false;
+		}
 		let largest = self.track.largest().map(|largest| largest.group);
-		let asked = self
-			.track
-			.demand()
-			.wanted()
-			.filter(|wanted| largest.is_none_or(|largest| *wanted > largest));
-		let due = asked > self.cut;
-		self.cut = self.cut.max(asked);
-		due
+		if self.cut == Some(largest) {
+			return false;
+		}
+		self.cut = Some(largest);
+		true
 	}
 }
 
@@ -270,7 +273,7 @@ mod tests {
 	async fn a_join_cuts_once() {
 		let broadcast = moq_net::broadcast::Info::new().produce();
 		let consumer = broadcast.consume();
-		let info = moq_net::track::Info::default().with_refresh(REFRESH);
+		let info = moq_net::track::Info::default().with_refresh(moq_net::track::Refresh::default().with_ratio(REFRESH));
 		let track = broadcast.create_track("video", info).unwrap();
 		let mut joins = Joins::new(track.clone());
 		let write = |sequence: u64, bytes: usize| {

@@ -278,7 +278,7 @@ impl Decoding {
 			self.reset();
 			self.key = key;
 		}
-		let container = moq_mux::catalog::hang::Container::try_from(config)?;
+		let container = moq_mux::catalog::hang::Wire::try_from(config)?;
 		let mut kept = BTreeMap::new();
 		for frame in firsts(broadcast, name, container)? {
 			let micros = frame.timestamp.as_micros()?;
@@ -353,7 +353,7 @@ impl Decoding {
 			self.peaks.clear();
 			self.sound_key = key;
 		}
-		let container = moq_mux::catalog::hang::Container::try_from(config)?;
+		let container = moq_mux::catalog::hang::Wire::try_from(config)?;
 		let groups = groups(broadcast, name, false)?;
 		let newest = groups.last().map(|(start, _)| *start);
 		let mut kept = BTreeMap::new();
@@ -408,7 +408,7 @@ impl Decoding {
 fn firsts(
 	broadcast: &moq_net::broadcast::Consumer,
 	name: &str,
-	container: moq_mux::catalog::hang::Container,
+	container: moq_mux::catalog::hang::Wire,
 ) -> anyhow::Result<Vec<moq_mux::container::Frame>> {
 	let mut firsts = Vec::new();
 	for (_, frames) in groups(broadcast, name, true)? {
@@ -432,9 +432,9 @@ fn groups(
 	name: &str,
 	first: bool,
 ) -> anyhow::Result<Vec<(u64, Vec<moq_net::frame::Frame>)>> {
-	let subscription = moq_net::track::Subscription::default()
-		.with_delay(moq_net::track::Delay::default().with_max(None))
-		.with_order(moq_net::track::Order::Ascending);
+	// From the oldest group, history that never goes stale.
+	let range = moq_net::track::Range::from(moq_net::track::Start::Oldest).with_order(moq_net::track::Order::Ascending);
+	let subscription = moq_net::track::Subscription::default().with_ranges([range]);
 	// A take's tracks are written and finished before it is handed out, so
 	// everything is ready and nothing is waited on.
 	let now = kio::Waiter::noop();
@@ -467,13 +467,12 @@ mod tests {
 		let mut broadcast = moq_net::broadcast::Info::new().produce();
 		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
 		let mut config = moq_video::encode::Config::new(64, 64, moq_video::FrameRate::new(30, 1).unwrap());
-		config.kind = moq_video::encode::Kind::Software;
+		config.backend = moq_video::encode::Backend::Software;
 		let rendition = config.probe().await.unwrap();
 		let reserved = catalog.reserve().with_interval(config.effective_join());
 		let track = broadcast
-			.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video))
-			.unwrap();
-		let mut producer = moq_video::encode::Producer::new(track, reserved, rendition).unwrap();
+			.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
+		let mut producer = moq_video::encode::Publisher::new(track, reserved, rendition).unwrap();
 		let mut encoder = moq_video::encode::Encoder::new(&config).unwrap();
 		let gray = vec![0x80; 64 * 64 * 4];
 		let at = |index: u64| moq_net::Timestamp::from_micros(index * 1_000_000 / 30).unwrap();

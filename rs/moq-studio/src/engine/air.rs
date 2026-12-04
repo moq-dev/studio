@@ -86,7 +86,7 @@ pub(super) struct Air {
 	live: Live,
 	/// A session to each relay, which reconnects on its own. Their clients
 	/// are the show's, which its watching sessions and the next stream share.
-	connections: Vec<moq_tokio::Connection>,
+	connections: Vec<moq_tokio::Connecting>,
 	/// The program's broadcast, which closes once dropped.
 	publication: moq_net::origin::Route,
 	catalog: moq_scene::publish::Catalog,
@@ -177,7 +177,7 @@ impl Handoff {
 
 /// A session to a relay that only subscribes.
 pub(super) struct Watch {
-	pub(super) connection: moq_tokio::Connection,
+	pub(super) connection: moq_tokio::Connecting,
 	pub(super) client: moq_tokio::Client,
 	pub(super) link: health::Link,
 }
@@ -188,7 +188,7 @@ pub(super) fn publish(
 	relays: Vec<Relay>,
 	origin: &moq_net::origin::Producer,
 	path: &moq_net::Path,
-) -> (Vec<moq_tokio::Connection>, Vec<health::Link>) {
+) -> (Vec<moq_tokio::Connecting>, Vec<health::Link>) {
 	relays
 		.into_iter()
 		.map(|Relay { client, url }| {
@@ -210,11 +210,11 @@ pub(super) fn subscribe(relays: &[Relay], subscribe: &moq_net::origin::Producer)
 		.map(|(rank, relay)| {
 			// The first relay's route to a broadcast wins while it has one,
 			// whether it carries the same instance as the failover's or another.
-			let preference = match rank {
-				0 => moq_net::origin::Preference::default(),
-				_ => moq_net::origin::Preference::new(-1),
+			let priority = match rank {
+				0 => moq_net::origin::Priority::default(),
+				_ => moq_net::origin::Priority::new(-1),
 			};
-			let subscribe = subscribe.clone().with_preference(preference);
+			let subscribe = subscribe.clone().with_priority(priority);
 			let connection = relay
 				.client
 				.clone()
@@ -236,10 +236,11 @@ pub(super) fn subscribe(relays: &[Relay], subscribe: &moq_net::origin::Producer)
 /// Close each of `connections` once its relay has what it was sent, bounded
 /// at [`CLOSE`]. Their clients stay open: the show's watching sessions share
 /// them, and its endpoint, still running, sends each close to the relay.
-pub(super) async fn close(connections: &[moq_tokio::Connection]) -> anyhow::Result<()> {
+pub(super) async fn close(connections: &[moq_tokio::Connecting]) -> anyhow::Result<()> {
 	let mut closing = tokio::task::JoinSet::new();
 	for connection in connections {
-		closing.spawn(connection.clone().close());
+		let connection = connection.clone();
+		closing.spawn(async move { connection.close().await });
 	}
 	let drained = kio::clock::timeout(CLOSE, closing.join_all())
 		.await
@@ -355,7 +356,7 @@ impl Engine {
 		let renditions = Renditions {
 			gpu: self.gpu.clone(),
 			broadcast: broadcast.clone(),
-			timebase: catalog.timebase(),
+			catalog: catalog.clone(),
 			record: false,
 			reclaim: self.program.reclaim.clone(),
 			bandwidth: bandwidth.clone(),
@@ -385,9 +386,9 @@ impl Engine {
 			.insert(audio_track.clone(), audio_grant.consume());
 		drop(reserved);
 
-		// One instance on every relay, so a viewer moving between them resumes
+		// One identity on every relay, so a viewer moving between them resumes
 		// mid-group rather than restarting.
-		let instance = publication.instance();
+		let instance = publication.identity();
 		if let Err(err) = publication.announce() {
 			// Taken back, as ending does, before saying why.
 			self.stats.grants.lock().unwrap().remove(&audio_track);
@@ -694,12 +695,12 @@ impl Engine {
 /// Wait until any of `connections` has a session, or fail with why the first
 /// one could not, within [`DIAL`]. A connection keeps redialing until its
 /// loop gives up, so a relay whose first dial fails may still answer in time.
-async fn dial(connections: &[moq_tokio::Connection], links: &[health::Link]) -> anyhow::Result<()> {
+async fn dial(connections: &[moq_tokio::Connecting], links: &[health::Link]) -> anyhow::Result<()> {
 	let mut dialing: tokio::task::JoinSet<(usize, anyhow::Result<()>)> = tokio::task::JoinSet::new();
 	for (index, connection) in connections.iter().enumerate() {
 		let connection = connection.clone();
 		dialing.spawn(async move {
-			let established = connection.established().await.map(drop).map_err(anyhow::Error::from);
+			let established = connection.await.map(drop).map_err(anyhow::Error::from);
 			(index, established)
 		});
 	}
@@ -774,7 +775,7 @@ pub(super) struct Composed {
 	path: moq_net::Path,
 	/// The program's path and stream.
 	program: moq_net::Path,
-	instance: moq_net::Instance,
+	instance: moq_net::Identity,
 	/// The program's catalog, whose renditions the composition's lists.
 	catalog: moq_scene::publish::Catalog,
 	/// Where each local source published independently has its broadcast.
@@ -788,7 +789,7 @@ impl Composed {
 	fn new(
 		origin: &moq_net::origin::Producer,
 		program: &moq_net::Path,
-		instance: moq_net::Instance,
+		instance: moq_net::Identity,
 		clock: moq_mux::Clock,
 		catalog: moq_scene::publish::Catalog,
 	) -> anyhow::Result<Self> {
