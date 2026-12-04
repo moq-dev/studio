@@ -10,8 +10,8 @@ use super::*;
 const ROW: f32 = 46.0;
 
 /// Whether nothing draws `name`: no layer shows it, and no clone, role,
-/// filter, or the stinger reads it. Add lists it under Not in any scene
-/// once no audio scene hears it either.
+/// filter, or the stinger reads it, as once its last layer is removed,
+/// which removes it too.
 pub(super) fn unplaced(collection: &Collection, name: &str) -> bool {
 	let shown = (collection.layers()).any(|(_, items)| items.iter().any(|item| item.source == name));
 	let filters = collection

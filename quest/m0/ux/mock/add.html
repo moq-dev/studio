@@ -135,6 +135,15 @@
 .plat .b1{left:16%;top:41%;width:24%;height:8%;border-radius:.8cqw;background:#c7772e}
 .plat .b2{left:52%;top:27%;width:17%;height:8%;border-radius:.8cqw;background:#c7772e}
 .plat .h{left:25%;top:27%;width:5%;height:14%;border-radius:1.2cqw;background:#e23b3b}
+
+/* Add as a row of buttons over the picture: each opens one picker under the row, or adds at once. */
+.addm{position:absolute;left:50%;top:72px;transform:translateX(-50%);width:780px;z-index:40;background:var(--p1);border:1px solid var(--line);border-radius:14px;padding:18px;box-shadow:0 24px 60px #000c}
+.addm .hd{display:flex;align-items:center;font:600 17px/1 var(--ui)}
+.addm .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.addm .row .btn{height:34px;font-size:12.5px}
+.addm .row .btn.on{background:var(--p3);border-color:var(--accent)}
+.addm .g3{margin-top:4px}
+.scrimx{position:absolute;inset:0;background:#0d0d12b3;z-index:39}
 </style>
 </head>
 <body>
@@ -240,6 +249,11 @@ function panel(on,body,o={}){
 const pickbar=`<div class="pick"><div class="th">${P.web}</div><div class="n grow">Browser<small>Patch notes</small></div><div class="opt">With its sound<i class="tog on"></i></div><div class="btn pri">${I('plus')}Add to picture</div></div>`;
 const page=(left,st={})=>topbar('BUILD')+left+stage(st)+dock();
 
+
+const ADD=[['Camera','webcam'],['Screen','mon'],['Window','win'],['File','img'],['Web page','globe'],['Text','type'],['Color','scene'],['Microphone','mic'],['From the show','scene'],['Guest','users']];
+// Add over the stage: its title, the row of buttons with `on` pressed, and that button's picker.
+const addm=(on='',body='')=>`<div class="scrimx"></div><div class="addm"><div class="hd"><span class="grow">Add to Main</span><span style="color:var(--dim)">✕</span></div>
+  <div class="row">${ADD.map(([n,i])=>`<div class="btn ${n==on?'on':''}">${I(i)}${n}</div>`).join('')}</div>${body}</div>`;
 const V={
  'apps':{label:'Apps',cls:'Ad',note:'<b>Adding an app\'s window.</b> The Add tab widens the left column and pushes the picture; the inspector folds away because nothing is selected. Every open window is a live thumbnail under its app\'s icon, so you pick by looking, never by typing an id. One click selects it and shows the single action; the thumbnail is the check on what is about to go on air.',
    html:()=>page(panel(['Apps'],S.recent()+S.apps({sel:true})+S.screens(),{more:true,sb:[6,150],foot:pickbar})),after:f=>air(f,'game')},
@@ -256,6 +270,12 @@ const V={
  'guests':{label:'Guests',cls:'Ad',note:'<b>Guests.</b> A name and Invite show a code to scan and a link to copy; a guest joins from a browser. Each guest who has joined is a card with a live thumbnail, dragged onto the picture like any other source; a guest\'s sound joins the stream with them, or with Hear. Scenes sit last: a whole scene can go inside another.',
    html:()=>page(panel(['Guests'],S.guests()+S.scenes(),{sb:[360,200]})),after:f=>air(f,'game')},
 };
+Object.assign(V,{
+ 'buttons':{label:'Buttons',cls:'L',note:'<b>Add is one row of buttons.</b> No tabs. A button that needs a choice opens its one picker under the row; Text adds at once and File opens the system\'s file dialog. Guest shows only when guests are on.',
+   html:()=>page('',{})+addm()},
+ 'camera':{label:'A picker',cls:'L',note:'<b>Camera\'s picker.</b> The studio\'s own list of cameras; a click adds the camera and closes Add, a drag places it on the picture. A camera the show already has is placed again, never copied. On a Wayland desktop Screen and Window open the system\'s picker instead of a list.',
+   html:()=>page('',{})+addm('Camera',sh('Cameras')+`<div class="g3">${tray(dev('webcam','USB camera','Camera','usb'))}${tray(dev('webcam','Laptop camera','Camera','laptop'))}${tray(dev('capcard','Capture card','Camera','card'))}</div>`)},
+});
 mount(V);
 </script>
 </body>
