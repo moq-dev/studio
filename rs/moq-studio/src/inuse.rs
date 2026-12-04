@@ -1,4 +1,4 @@
-//! Which studios have a file open, through a lock file in a hidden folder beside it: each
+//! Which studios have a file open, through a lock file in a folder beside it: each
 //! holds a shared lock while it has the file open, and a change that would
 //! pull the file out from under them, such as a rename, takes it alone.
 //!
@@ -65,15 +65,47 @@ pub fn take(path: &Path) -> anyhow::Result<Option<Exclusive>> {
 	}
 }
 
+/// Opens `at`'s lock file, making it and its folder if missing. Any account
+/// that can write the show's folder can lock its shows, so what this makes
+/// takes that folder's group and other permissions past the umask.
 fn create(at: &Path) -> std::io::Result<File> {
-	if let Some(dir) = at.parent() {
-		std::fs::create_dir_all(dir)?;
+	let dir = at.parent().expect("a lock file is in a folder");
+	let show = dir.parent().expect("the lock folder is in a folder");
+	match std::fs::create_dir(dir) {
+		Ok(()) => widen(&File::open(dir)?, show, 0o077)?,
+		Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+		Err(err) => return Err(err),
 	}
-	std::fs::OpenOptions::new()
-		.create(true)
-		.truncate(false)
-		.write(true)
-		.open(at)
+	let mut options = std::fs::OpenOptions::new();
+	options.write(true);
+	match options.clone().create_new(true).open(at) {
+		Ok(lock) => {
+			widen(&lock, show, 0o066)?;
+			Ok(lock)
+		}
+		Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => options.open(at),
+		Err(err) => Err(err),
+	}
+}
+
+/// Adds the `mask` bits `show` has to `made`, which only its maker may do.
+#[cfg(unix)]
+fn widen(made: &File, show: &Path, mask: u32) -> std::io::Result<()> {
+	use std::os::unix::fs::PermissionsExt;
+	let wanted = std::fs::metadata(show)?.permissions().mode() & mask;
+	let mut perms = made.metadata()?.permissions();
+	if perms.mode() & wanted != wanted {
+		perms.set_mode(perms.mode() | wanted);
+		made.set_permissions(perms)?;
+	}
+	Ok(())
+}
+
+/// Windows has no permission bits: what this makes inherits the folder's
+/// access list, so it is already as writable as the folder.
+#[cfg(not(unix))]
+fn widen(_made: &File, _show: &Path, _mask: u32) -> std::io::Result<()> {
+	Ok(())
 }
 
 fn read_only(err: &std::io::Error) -> bool {
@@ -83,7 +115,7 @@ fn read_only(err: &std::io::Error) -> bool {
 	)
 }
 
-/// The hidden folder beside a file that holds its lock file, under the
+/// The folder (hidden on Unix) beside a file that holds its lock file, under the
 /// file's own name, which any name the file has fits.
 const DIR: &str = ".moq-studio.open";
 
@@ -142,6 +174,29 @@ mod tests {
 		let _shared = share(&dir.path().join("moq-studio")).unwrap();
 		let claim = File::create(dir.path().join(".moq-studio.lock")).unwrap();
 		claim.try_lock().expect("the folder claim is free");
+	}
+
+	/// In a folder its group may write, the lock folder and lock file are
+	/// group-writable too, whatever the umask, so another account in the group
+	/// can open the show.
+	#[cfg(unix)]
+	#[test]
+	fn shares_a_group_writable_folder() {
+		use std::os::unix::fs::PermissionsExt;
+		let dir = tempfile::tempdir().unwrap();
+		std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o775)).unwrap();
+		let _shared = share(&dir.path().join("show.toml")).unwrap();
+		let mode = |path: PathBuf| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+		assert_eq!(mode(dir.path().join(DIR)) & 0o070, 0o070);
+		assert_eq!(mode(dir.path().join(DIR).join("show.toml")) & 0o060, 0o060);
+		// Nothing the folder withholds from others is given to them.
+		assert_eq!(mode(dir.path().join(DIR)) & 0o002, 0);
+		// As a umask of 022 or stricter leaves a file it makes.
+		let made = dir.path().join("made");
+		std::fs::write(&made, "").unwrap();
+		std::fs::set_permissions(&made, std::fs::Permissions::from_mode(0o644)).unwrap();
+		widen(&File::open(&made).unwrap(), dir.path(), 0o066).unwrap();
+		assert_eq!(mode(made), 0o664);
 	}
 
 	/// In a folder no studio may write, a file is refused, even one whose
