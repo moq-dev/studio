@@ -2010,14 +2010,14 @@ goes once `moq play` plays compositions.
 
 The record button in the title bar, on any page, saves the program at the
 canvas size, or the scene picked in Settings, Recording at its own size,
-to `<scene file name> <UTC start time>.mp4` in the `--recordings` directory,
+to `<show> <UTC start time> [<recording ID>].mp4` in the `--recordings` directory,
 live or not. The recording has an encoder of its own, opened only while it
 records, at full quality whatever the uplink grants the live stream, as OBS's
 advanced output mode records apart from streaming. It costs one more encode
 session and one more copy of each program frame while recording. With
 **Each source too** in Settings, Recording, every camera, display, window, microphone, and system
 audio records its own track into a file of its own beside it,
-`<scene file name> <UTC start time> <source>.mp4`, holding the capture before
+`<show> <UTC start time> [<recording ID>] [<source>].mp4`, holding the capture before
 any filter, or the sound before its gain and mute; a source being recorded
 encodes whether or not it is on program.
 Each broadcast source, a guest's included, records its broadcast as it arrives
@@ -2030,7 +2030,11 @@ starts its file then, and one removed finishes its file then. A new canvas
 size or frame rate, a recorded scene of another size, or a capture that
 changes size or color space, moves the video to a new track, so the recording
 or that source goes on in a new file,
-numbered after the first, since players show only one video track. A file
+numbered after the first, since players show only one video track. Every
+segment and source file carries the same recording ID, and each new start
+gets its own ID even within the same second. Studio shortens long show and
+source names and includes a fingerprint so names with the same prefix stay
+distinct in REVIEW. Older names still appear in REVIEW. A file
 starts with up to 2 s from before it opened, so a recording starts a little
 early, and a track that goes on into the next file, such as the program
 audio, repeats up to 2 s of the last. The
@@ -2055,7 +2059,9 @@ beside it, numbered if a file already has that name, a regular MP4 of
 everything the file holds up to its last complete fragment, leaves the
 original untouched, and removes the sidecar, so the file is repaired
 only once. The repair runs in the background and appears at the top of the
-Health window and in the log, and REVIEW marks its card **Repaired after a crash**. A file another studio is still recording into the
+Health window and in the log, and REVIEW marks its card **Repaired after a crash**.
+The card opens the first program segment, using its repaired copy if present.
+A file another studio is still recording into the
 same directory is left alone.
 
 ### Source frames
@@ -2167,7 +2173,8 @@ in place of what it would do.
 
 **Save clip** writes the same stretch, in real time, into the recordings
 folder as a regular MP4: `show-clip-1.mp4` for `show.toml`, then
-`show-clip-2.mp4`, and so on. Nothing is re-encoded, so a clip starts at the keyframe before those
+`show-clip-2.mp4`, and so on. Long show names use the same shortened prefix
+as recordings. Nothing is re-encoded, so a clip starts at the keyframe before those
 seconds, up to one keyframe interval earlier. It shows nothing after them, so
 video with B-frames can end early: the pictures shown before the end that refer
 to one shown after it are left out, along with everything decoded after that

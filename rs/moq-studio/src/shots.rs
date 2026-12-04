@@ -4089,7 +4089,7 @@ fn shelf() -> crate::shelf::Listing {
 	let ago = |seconds: u64| Some(wall - Duration::from_secs(seconds));
 	let length = |seconds: u64| Some(Duration::from_secs(seconds));
 	let recording = |sources, repaired| Kind::Recording {
-		stamp: String::new(),
+		id: crate::recording_name::Show::new("show").recording(crate::recording_name::stamp(wall), 0),
 		sources,
 		repaired,
 	};
