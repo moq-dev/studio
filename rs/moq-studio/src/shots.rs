@@ -2106,7 +2106,7 @@ fn first_picture_fits_only_layers_still_waiting() {
 	assert_eq!(state.collection().items(&layer).unwrap()[2].rect, full);
 	drop(state);
 	drop(harness);
-	quit(&engine, &runtime);
+	quit(engine, &started, &runtime);
 }
 
 /// On Studio, the quick start never draws over the program on air, where one
