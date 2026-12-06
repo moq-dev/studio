@@ -20,10 +20,10 @@ cameras through the camera portal, which asks once, and files under your home
 directory. The virtual camera is its PipeWire node only, since the sandbox
 has no `/dev/video*`.
 
-On macOS 13 or later, each release ships the app for Apple silicon
-(`moq-studio-macos-arm64.dmg`) and Intel (`moq-studio-macos-x86_64.dmg`),
-signed and notarized. Open the disk image and drag **kixel.live Studio** to
-Applications. Opened from Finder or the Dock, it opens
+On macOS, Studio runs on Apple silicon only and requires macOS 13 or later.
+Each release ships the signed and notarized `moq-studio-macos-arm64.dmg`.
+Open the disk image and drag **kixel.live Studio** to Applications.
+Opened from Finder or the Dock, it opens
 [your shows](#your-shows). macOS asks you to grant it the camera, microphone, and Screen &
 System Audio Recording permissions, the last in System Settings > Privacy &
 Security. Run it from a terminal with the flags below as
@@ -162,7 +162,11 @@ beside any show.
 
 Two studios can share a folder of shows: each locks `.moq-studio.lock` there
 while it names, makes, or renames a show, so neither takes a name the other is
-using or moves a file onto one of the other's.
+using or moves a file onto one of the other's. Both can edit the same show at
+once, but it is renamed only once no other studio has it open: each locks a
+`.<show file>.open` file beside the show while it has it open. So Studio
+refuses to open a show from a folder it cannot write unless that lock file is
+already there.
 
 ## The window
 
