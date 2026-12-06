@@ -3495,7 +3495,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			std::fs::write(&pdf, b"%PDF-1.7\n").unwrap();
 			studio.pick_file(pdf);
 		}
-		View::Said(text) => studio.say(text),
 		View::Locked => {
 			studio.lock(true);
 			studio.rail(false);
@@ -3530,6 +3529,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		View::Health => studio.details(),
 		View::Hover
 		| View::Going
+		| View::Said(_)
 		| View::History
 		| View::PadHover
 		| View::RemovePrompt
@@ -3681,6 +3681,14 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			};
 			studio.going();
 			harness.run_steps(4);
+		}
+		// Said once the window settled, which can outlast the message.
+		View::Said(text) => {
+			let App::Studio(studio) = &mut harness.state_mut().app else {
+				panic!("the studio stays open")
+			};
+			studio.say(text);
+			harness.run_steps(2);
 		}
 		View::EndConfirm => {
 			harness.get_by_label("Live: end the stream").click();

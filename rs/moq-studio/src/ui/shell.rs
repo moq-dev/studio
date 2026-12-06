@@ -96,6 +96,10 @@ const EDGE: f32 = 5.0;
 /// How long a message shows, and a failure.
 const SAID: Duration = Duration::from_secs(4);
 const FAILED: Duration = Duration::from_secs(10);
+/// The narrowest room beside the page's columns that messages keep to; in
+/// less they span the stage, as a word to a line reads worse than covering
+/// a column.
+const MESSAGE_ROOM: f32 = 280.0;
 /// Room on the title bar's left for macOS's own window buttons.
 const TRAFFIC_LIGHTS: f32 = 64.0;
 
@@ -285,6 +289,7 @@ impl Panels {
 		let layout = layout.translate(window.min.to_vec2());
 		ui.painter().rect_filled(window, 0, kit::BG);
 		let free = self.page(ui, fx, snapshot, &layout);
+		let free = if free.width() >= MESSAGE_ROOM { free } else { layout.stage };
 		self.title(ui, fx, snapshot, &layout);
 		if let Some(sidebar) = layout.sidebar {
 			self.sidebar(ui, fx, sidebar);

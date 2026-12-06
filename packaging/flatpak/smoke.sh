@@ -159,6 +159,7 @@ ctl click 'contains:Stop recording'
 ctl wait --state '/studio/recording=false' --timeout 60s
 ctl quit
 wait "$studio" || fail "the recording studio did not quit cleanly"
+! grep -q 'panicked' "$log" "$recording_log" || fail "the studio panicked"
 recordings=("$work"/recordings/*.mp4)
 ((${#recordings[@]} == 1)) && [[ -f ${recordings[0]} ]] ||
     fail "the studio recorded ${#recordings[@]} files, not one: ${recordings[*]}"
