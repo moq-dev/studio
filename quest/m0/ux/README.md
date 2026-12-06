@@ -94,7 +94,8 @@ shows those pictures beside the frames they implement.
   in Settings > Mods, and absent from every page until then: Both formats,
   Studio mode, Multiview, Phone remote, Published scenes, and Scene graph
   (rejected: leaving them on the pages and in Advanced). Decided 2026-11-20
-  (maintainer, /quest-plan). Settings > Mods holds them.
+  (maintainer, /quest-plan). The MODS page holds them since 2026-11-27
+  (below).
 - **Dropped:** a rundown that fills overlays, one-click looks and a brand kit,
   active-speaker layouts, control surfaces, and a rehearsal mode. Not planned.
 
@@ -166,8 +167,8 @@ real desktop. These supersede the overhaul's lines above where they differ:
   Landed in [moq-dev/studio#322](https://github.com/moq-dev/studio/pull/322).
 - **Mods:** ✅ a MODS page in the title bar, always shown, with a picture of
   each mod and **Show me**; guest rooms become a mod, off by default; the
-  scene graph becomes a page (rejected: Settings > Mods). Owned by
-  [Mods is a page in the title bar](/quest/m0/ux/mods-page.md).
+  scene graph becomes a page (rejected: Settings > Mods). Done in
+  [moq-dev/studio#360](https://github.com/moq-dev/studio/pull/360).
 - **Audio:** ✅ sound is layers, and the Layers column is the mixer; the MIX
   page, audio scenes, routes, and the bottom sound strip go, and a "Separate
   recording mix" mod keeps split mixes (rejected: Audio Scenes & Routes as a
@@ -178,15 +179,16 @@ real desktop. These supersede the overhaul's lines above where they differ:
 
 The default window holds one directly editable canvas, a collapsible Layers
 rail, and a slim bottom dock of scene pads and inline audio sliders. Extra
-pages (`MIX`, `REVIEW`) and power-user tools appear only when enabled in
-Settings > Mods.
+pages (`MIX`, `REVIEW`, `GRAPH`) and power-user tools appear only when
+switched on from the `MODS` page, always in the title bar.
 
 | Default workspace | Popovers & modals | In Settings |
 | --- | --- | --- |
 | Live directly editable canvas + Editable/Locked toggle | Add modal: auto-populated devices/screens, file pickers, web URL, audio, guests | Show: format, canvas size, frame rate, transition |
 | Collapsible Layers rail & contextual layer Inspector (when selected) | Per-source audio popover: headphones monitor, delay, pan, filters | Destinations: MoQ/RTMP/WHIP (auto-saved, failover under Advanced) |
 | Slim bottom dock: scene pads (`+` switches immediately) + inline volume sliders & meters | Go Live popover (inline URL setup on first use) & End Stream confirm popover | Recording, Hotkeys, Guests (all auto-saved) |
-| Slim title bar: Show menu (switch/new/export/history), undo/redo, health pill, REC, GO LIVE, gear | Command palette (`Ctrl+K`, available actions only) | Mods: Audio Scenes & Routes, Replay & Review, Studio Mode, Smart Layout, Both formats, Multiview, Phone remote, Published scenes, Scene graph |
+| Slim title bar: Show menu (switch/new/export/history), undo/redo, pages (STUDIO, MODS), health pill, REC, GO LIVE, gear | Command palette (`Ctrl+K`, available actions only) | Remote, with Phone remote on |
+| MODS page: a card per mod (Guest rooms, Audio Scenes & Routes, Replay & Review, Studio Mode, Smart Layout, Both formats, Multiview, Phone remote, Published scenes, Linked layers, Scene graph), each with a picture, who it is for, and Show me | | |
 
 ### The frames
 
@@ -194,7 +196,7 @@ Settings > Mods.
 | --- | --- |
 | [first](/quest/m0/ux/mock/overhaul-first.webp), [studio](/quest/m0/ux/mock/overhaul-studio.webp) | Zero-gate first launch with empty-canvas quick-start, and the unified Studio workspace on air |
 | [edit](/quest/m0/ux/mock/overhaul-edit.webp), [add](/quest/m0/ux/mock/overhaul-add.webp) | Selected layer with non-duplicated toolbar and minimal contextual inspector, and the 1-click Add modal |
-| [popovers](/quest/m0/ux/mock/overhaul-popovers.webp), [mods](/quest/m0/ux/mock/overhaul-mods.webp) | Inline per-source audio options and inline Go Live setup, and Settings > Mods |
+| [popovers](/quest/m0/ux/mock/overhaul-popovers.webp), [mods](/quest/m0/ux/mock/overhaul-mods.webp) | Inline per-source audio options and inline Go Live setup, and the MODS page |
 | [studio](/quest/m0/ux/mock/shell-studio.webp), [portrait](/quest/m0/ux/mock/shell-portrait.webp), [compact](/quest/m0/ux/mock/shell-compact.webp) | Reference layouts when Studio mode or portrait/compact modes are active |
 
 `add.html`, `firstrun.html`, `mix.html`, `settings.html`, `review.html`, and

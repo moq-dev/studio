@@ -105,8 +105,6 @@ enum View {
 	/// Settings' Remote pane in a room, one phone paired and removed, and
 	/// another just paired by its name and Pair a phone.
 	Paired,
-	/// The scene graph's window.
-	Graph,
 	/// The stream's health in detail.
 	Health,
 	/// Studio after a mute, with the health dot's popover open and the
@@ -179,10 +177,13 @@ enum View {
 	/// The command palette, open by its key over Studio with a few keys
 	/// bound, with what is typed into it.
 	Palette(&'static str),
-	/// Settings, Mods, each switched on, as a power user has it.
+	/// MODS, each switched on, as a power user has it.
 	ModsOn,
-	/// Settings, Mods, scrolled to the row of this name.
-	ModsAt(&'static str),
+	/// Settings at a pane, scrolled to the row of this name.
+	SettingAt(Setting, &'static str),
+	/// Studio with the second layer from the front selected and Linked
+	/// layers on: where else its source shows, and a copy of its own.
+	Linked,
 }
 
 /// The studio on the dual-format views' show, at the mock-ups' size, with
@@ -211,7 +212,9 @@ impl View {
 			Self::Multiview { live: false, .. } => vec![Mod::Multiview],
 			Self::Multiview { live: true, .. } => vec![Mod::Multiview, Mod::Studio],
 			Self::Setting(Setting::Remote) | Self::Paired => vec![Mod::Remote],
-			Self::Graph => vec![Mod::Graph],
+			Self::Setting(Setting::Guests) | Self::GuestsFailed | Self::AddGuests => vec![Mod::Guests],
+			Self::Page(Page::Graph) => vec![Mod::Graph],
+			Self::Linked => vec![Mod::Linked],
 			Self::ModsOn => Mod::ALL.to_vec(),
 			_ => Vec::new(),
 		}
@@ -518,17 +521,22 @@ views! {
 	/// when its link expires, and every phone paired, one removed. Live, as
 	/// each link carries a token of its own.
 	settings_remote_paired: Live, on_show(View::Paired);
-	/// Settings, Mods: each feature most streamers never use, off.
-	settings_mods: Still, on_show(View::Setting(Setting::Mods));
-	/// Settings, Mods with each switched on: Published scenes keeps its
-	/// scenes and sources here, and Scene graph opens.
-	settings_mods_on: Still, on_show(View::ModsOn);
-	/// Settings, Mods on a show with a source published, which switched
-	/// Published scenes on as it opened: how viewers may treat it, as a
+	/// MODS: a card for each feature most streamers never use, each off.
+	mods: Still, on_show(View::Page(Page::Mods));
+	/// MODS with each switched on, each card with its Show me.
+	mods_on: Still, on_show(View::ModsOn);
+	/// MODS in a window snapped to half the screen: the cards in fewer
+	/// columns.
+	mods_compact: Still, Open::Studio { view: View::Page(Page::Mods), size: HALF, show: "show.toml", relay: false };
+	/// Settings, Destinations on a show with a source published, which
+	/// switched Published scenes on as it opened: its scenes and sources
+	/// under the destinations, and how viewers may treat a source, as a
 	/// sound alone, with no layer to inspect, sets it.
-	settings_mods_published: Still, Open::Studio { view: View::ModsAt("Priority"), size: SIZE, show: "published.toml", relay: false };
-	/// The scene graph, in a window of its own.
-	graph: Still, on_show(View::Graph);
+	settings_destinations_published: Still, Open::Studio { view: View::SettingAt(Setting::Destinations, "Priority"), size: SIZE, show: "published.toml", relay: false };
+	/// GRAPH: the scene graph, filling the page.
+	graph: Still, on_show(View::Page(Page::Graph));
+	/// Studio with a layer selected and Linked layers on.
+	build_linked: Still, on_show(View::Linked);
 	/// The command palette as its key opens it: every action that can run
 	/// now, each with its key, before the pages, settings, and what can be
 	/// added.
@@ -1507,11 +1515,7 @@ fn the_palette_finds_and_runs_anything() {
 				.rows()
 				.iter()
 				.map(|(name, _, needs)| (*name, all || needs.is_none()));
-			let mods = Mod::ALL
-				.iter()
-				.filter(|_| setting == Setting::Mods)
-				.map(|which| (which.name(), true));
-			for (name, on) in rows.chain(mods) {
+			for (name, on) in rows {
 				// Found as the palette finds it, which opens what holds it.
 				let ctx = harness.ctx.clone();
 				let App::Studio(studio) = &mut harness.state_mut().app else {
@@ -1538,8 +1542,8 @@ fn the_palette_finds_and_runs_anything() {
 /// room. The Guests pane refuses a room guests could not join, saying why,
 /// and moves to the room it saves at once, off air, dropping a phone's link
 /// into the room it left. The recordings folder
-/// moves only once no recording is under way. The scene
-/// graph's Open, once switched on in Mods, closes Settings for the graph.
+/// moves only once no recording is under way. The scene graph, switched
+/// on in MODS, adds its GRAPH page, where its Show me goes.
 /// It draws no view.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
@@ -1738,11 +1742,14 @@ fn settings_change_the_show_and_move_the_guests() {
 	let saved = std::fs::read_to_string("show.stream.toml").unwrap();
 	assert!(!saved.contains("recordings"), "{saved}");
 
-	// The scene graph, switched on, opens in place of Settings, so it takes
-	// the clicks.
+	// MODS, from the title bar, switches the scene graph on, which adds its
+	// GRAPH page, where its Show me goes.
+	harness.key_press(egui::Key::Escape);
+	harness.run_steps(2);
+	assert!(harness.query_by_label("Recording").is_none(), "Settings closed");
+	assert!(harness.query_by_label("Graph").is_none(), "Scene graph is off");
 	harness.get_by_label("Mods").click();
 	harness.run_steps(2);
-	assert!(harness.query_by_label("Open").is_none(), "Scene graph is off");
 	harness
 		.get_by_role_and_label(Role::CheckBox, "Scene graph")
 		.scroll_to_me();
@@ -1751,10 +1758,12 @@ fn settings_change_the_show_and_move_the_guests() {
 		.get_by_role_and_label(Role::CheckBox, "Scene graph")
 		.click_accesskit();
 	harness.run_steps(2);
-	harness.get_by_label("Open").click();
+	harness.get_by_label("Show me Scene graph").click();
 	harness.run_steps(2);
-	assert!(harness.query_by_label("Mods").is_none(), "Settings closed");
-	assert!(harness.query_by_label("Scene graph").is_some(), "the graph is open");
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		unreachable!("the studio is open")
+	};
+	assert_eq!(studio.shown().0, Page::Graph, "the graph is open");
 
 	drop(harness);
 	quit(engine, &started, &runtime);
@@ -2819,8 +2828,22 @@ fn add_invites_and_places_guests() {
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
 	};
+	let controls = studio.controls();
 	studio.open_add(Some(AddKind::Guest));
 	harness.run_steps(2);
+	assert!(
+		controls.mods.on(Mod::Guests),
+		"a show with a room switches Guest rooms on"
+	);
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		unreachable!("the studio is open")
+	};
+	studio.switch(Mod::Guests, false);
+	harness.run_steps(2);
+	assert!(
+		controls.mods.on(Mod::Guests),
+		"a room keeps Guest rooms on until it is cleared"
+	);
 	assert!(!heard("Sam") && !shown("Sam"), "a guest waits until placed");
 	assert!(
 		harness.query_by_label("Add Kit").is_some(),
@@ -2911,6 +2934,7 @@ fn add_invites_and_places_guests() {
 		"their source is gone from the show"
 	);
 
+	drop(controls);
 	drop(harness);
 	quit(engine, &started, &runtime);
 }
@@ -2979,6 +3003,10 @@ fn a_mod_off_holds_its_feature_back() {
 	};
 	studio.open_add(Some(AddKind::Show));
 	harness.run_steps(2);
+	assert!(
+		harness.query_by_label("Add a guest").is_none(),
+		"no Guest button while Guest rooms is off"
+	);
 	harness.get_by_label("Add waiting").click();
 	harness.run_steps(2);
 	{
@@ -2997,7 +3025,85 @@ fn a_mod_off_holds_its_feature_back() {
 	quit(engine, &started, &runtime);
 }
 
-/// Switching a mod off in Settings, Mods turns its feature off as one edit,
+/// Each mod's Show me on MODS goes where the mod shows and lights what it
+/// added there: a page's tab, a Settings pane or row, the scenes' strip, or
+/// the inspector of a layer it selects, or opens the multiview. It draws no
+/// view.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn show_me_goes_where_each_mod_shows() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
+	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started").clone();
+	runtime
+		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
+		.expect("the sources and pictures settle");
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio starts on its first frame")
+	};
+	studio.turn(Page::Mods);
+	harness.run_steps(2);
+	assert!(
+		harness.query_by_label("Show me Replay & review").is_none(),
+		"no Show me on a card switched off"
+	);
+	enable(&mut harness, &Mod::ALL);
+	for which in Mod::ALL {
+		let App::Studio(studio) = &mut harness.state_mut().app else {
+			unreachable!("the studio is open")
+		};
+		studio.turn(Page::Mods);
+		harness.run_steps(2);
+		let label = format!("Show me {}", which.name());
+		harness.get_by_label(&label).scroll_to_me();
+		harness.run_steps(10);
+		harness.get_by_label(&label).click();
+		harness.run_steps(3);
+		let App::Studio(studio) = &mut harness.state_mut().app else {
+			unreachable!("the studio is open")
+		};
+		let (page, setting, multiview) = studio.shown();
+		let selected = studio.selected();
+		let (want, lit) = match which {
+			Mod::Audio => ((Page::Mix, None), Some("Mix")),
+			Mod::Review => ((Page::Review, None), Some("Review")),
+			Mod::Graph => ((Page::Graph, None), Some("Graph")),
+			Mod::Studio => ((Page::Studio, None), Some("Scenes")),
+			Mod::Layout | Mod::Linked => ((Page::Studio, None), Some("Inspector")),
+			Mod::Formats => ((Page::Mods, Some(Setting::Show)), Some("Format")),
+			Mod::Remote => ((Page::Mods, Some(Setting::Remote)), Some("Remote")),
+			Mod::Guests => ((Page::Mods, Some(Setting::Guests)), Some("Guests")),
+			Mod::Published => (
+				(Page::Mods, Some(Setting::Destinations)),
+				Some("Publish a scene as its own broadcast"),
+			),
+			Mod::Multiview => ((Page::Mods, None), None),
+		};
+		assert_eq!((page, setting), want, "{which:?}");
+		if let Some(lit) = lit {
+			assert!(crate::ui::Studio::lit(&harness.ctx, lit), "{which:?} lights {lit}");
+		} else {
+			assert!(multiview, "{which:?} opens its window");
+		}
+		if matches!(which, Mod::Layout | Mod::Linked) {
+			assert!(selected, "{which:?} selects a layer to inspect");
+		}
+		let App::Studio(studio) = &mut harness.state_mut().app else {
+			unreachable!("the studio is open")
+		};
+		studio.close_windows();
+		harness.run_steps(2);
+	}
+	drop(harness);
+	quit(engine, &started, &runtime);
+}
+
+/// Switching a mod off on the MODS page turns its feature off as one edit,
 /// which undo takes back, switching the mod on again with it: on a show
 /// using each, on a real engine. It draws no view.
 #[test]
@@ -3079,7 +3185,7 @@ fn a_mod_switched_off_turns_its_feature_off() {
 			unreachable!("the studio is open")
 		};
 		let controls = studio.controls();
-		studio.open(Setting::Mods);
+		studio.turn(Page::Mods);
 		harness.run_steps(2);
 		assert!(controls.mods.on(which), "{which:?} switched on, as the show uses it");
 		if which == Mod::Layout {
@@ -3512,11 +3618,12 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.more();
 		}
 		View::Setting(setting) | View::OnAirSetting(setting) => studio.open(*setting),
-		View::ModsOn | View::ModsAt(_) => studio.open(Setting::Mods),
+		View::ModsOn => studio.turn(Page::Mods),
+		View::SettingAt(setting, _) => studio.open(*setting),
+		View::Linked => studio.build(Side::Layers, Inspect::Layer, Some(1)),
 		View::Restart | View::CustomCanvas => studio.open(Setting::Show),
 		View::GuestsFailed => studio.open(Setting::Guests),
 		View::Paired => studio.open(Setting::Remote),
-		View::Graph => studio.open_graph(),
 		View::Health => studio.details(),
 		View::Hover
 		| View::Going
@@ -3684,7 +3791,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			harness.get_by_label("Priority").scroll_to_me();
 			harness.run_steps(4);
 		}
-		View::ModsAt(row) => {
+		View::SettingAt(_, row) => {
 			harness.get_by_label(row).scroll_to_me();
 			harness.run_steps(4);
 		}
@@ -4038,7 +4145,7 @@ fn drag(harness: &mut Harness<'_, Window>, engine: &engine::Engine, drop: Drop) 
 	}
 }
 
-/// Switch on `mods`, as their switches in Settings, Mods would.
+/// Switch on `mods`, as their cards' switches on MODS would.
 fn enable(harness: &mut Harness<'_, Window>, mods: &[Mod]) {
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio is open")

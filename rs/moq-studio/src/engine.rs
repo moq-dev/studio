@@ -4653,7 +4653,7 @@ mod tests {
 			for action in [Action::Cut, Action::Transition] {
 				assert_eq!(
 					controls.clone().press(&action),
-					Err("Studio mode is off in the studio's Settings, Mods".into())
+					Err("Studio mode is off in the studio's MODS page".into())
 				);
 			}
 			assert_eq!(controls.desk().program.as_deref(), Some("Guest"));

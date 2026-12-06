@@ -292,7 +292,6 @@ impl Panels {
 		self.strip(ui, fx, snapshot, &layout);
 		self.banners(ui.ctx(), layout.stage);
 		self.toast(ui.ctx(), layout.stage);
-		self.graph_window(ui.ctx(), layout.stage);
 		self.settings(ui.ctx(), fx);
 		self.details(ui.ctx(), layout.stage);
 		self.follow_shows(ui.ctx());
@@ -312,6 +311,8 @@ impl Panels {
 			Page::Mix => self.mix(ui, stage),
 			// The program's card in "replay what" is the live picture.
 			Page::Review => self.review(ui, fx, stage, snapshot.shape),
+			Page::Graph => self.graph_page(ui, stage),
+			Page::Mods => self.mods_page(ui, stage),
 		}
 	}
 
@@ -599,6 +600,7 @@ impl Panels {
 			}
 			let ink = if on || response.hovered() { kit::TEXT } else { kit::DIM };
 			ui.painter().galley(at.center() - galley.size() / 2.0, galley, ink);
+			super::settings::sought(ui, page.name(), at);
 			if response.clicked() {
 				self.page = page;
 			}
@@ -629,6 +631,7 @@ impl Panels {
 			let galley = kit::caps_galley(ui.painter(), page.name(), kit::display_bold(11.0), ink, None);
 			let text = pos2(at.center().x - galley.size().x / 2.0, at.top() + 33.0);
 			ui.painter().galley(text, galley, ink);
+			super::settings::sought(ui, page.name(), at);
 			if response.clicked() {
 				self.page = page;
 			}
@@ -719,6 +722,7 @@ impl Panels {
 		}
 		let tall = layout.arrangement == Arrangement::Tall;
 		self.scenes_strip(ui, snapshot, layout.scenes, tall);
+		super::settings::sought(ui, super::mods::SCENES, layout.scenes);
 		if let Some(panic) = layout.panic {
 			self.panic_key(ui, snapshot, panic, tall);
 		}

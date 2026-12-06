@@ -70,8 +70,8 @@ pub use shows::Leave;
 pub const MIN_SIZE: egui::Vec2 = layout::MIN;
 
 /// The pages, each the window's middle: the title bar and the strip of
-/// scenes, the panic key, and the sound are around every one. Studio is the
-/// only one until a mod adds another.
+/// scenes, the panic key, and the sound are around every one. Studio and
+/// Mods are always there; a mod adds the others.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Page {
 	/// The live picture, edited where it shows, with its layers beside it
@@ -82,17 +82,22 @@ pub(crate) enum Page {
 	Mix,
 	/// Replays, clips, and recordings.
 	Review,
+	/// Every source, scene, and audio scene, as one map to wire.
+	Graph,
+	/// Each feature most streamers never use, as a card to switch it on.
+	Mods,
 }
 
 impl Page {
-	const ALL: [Self; 3] = [Self::Studio, Self::Mix, Self::Review];
+	const ALL: [Self; 5] = [Self::Studio, Self::Mix, Self::Review, Self::Graph, Self::Mods];
 
 	/// The mod that must be on for the page to be listed, if any.
 	fn needs(self) -> Option<Mod> {
 		match self {
-			Self::Studio => None,
+			Self::Studio | Self::Mods => None,
 			Self::Mix => Some(Mod::Audio),
 			Self::Review => Some(Mod::Review),
+			Self::Graph => Some(Mod::Graph),
 		}
 	}
 
@@ -101,6 +106,8 @@ impl Page {
 			Self::Studio => "Studio",
 			Self::Mix => "Mix",
 			Self::Review => "Review",
+			Self::Graph => "Graph",
+			Self::Mods => "Mods",
 		}
 	}
 
@@ -109,6 +116,8 @@ impl Page {
 			Self::Studio => Icon::Live,
 			Self::Mix => Icon::Mix,
 			Self::Review => Icon::Review,
+			Self::Graph => Icon::Link,
+			Self::Mods => Icon::Advanced,
 		}
 	}
 }
@@ -129,25 +138,23 @@ pub(crate) enum Setting {
 	Guests,
 	/// The phones paired as remotes.
 	Remote,
-	/// The features most streamers never use, each switched on here.
-	Mods,
 }
 
 impl Setting {
-	pub(crate) const ALL: [Self; 7] = [
+	pub(crate) const ALL: [Self; 6] = [
 		Self::Show,
 		Self::Destinations,
 		Self::Recording,
 		Self::Hotkeys,
 		Self::Guests,
 		Self::Remote,
-		Self::Mods,
 	];
 
 	/// The mod that must be on for the pane to be listed, if any.
 	pub(crate) fn needs(self) -> Option<Mod> {
 		match self {
 			Self::Remote => Some(Mod::Remote),
+			Self::Guests => Some(Mod::Guests),
 			_ => None,
 		}
 	}
@@ -160,7 +167,6 @@ impl Setting {
 			Self::Hotkeys => "Hotkeys",
 			Self::Guests => "Guests",
 			Self::Remote => "Remote",
-			Self::Mods => "Mods",
 		}
 	}
 
@@ -172,13 +178,12 @@ impl Setting {
 			Self::Hotkeys => Icon::Hotkeys,
 			Self::Guests => Icon::Guests,
 			Self::Remote => Icon::Phone,
-			Self::Mods => Icon::Advanced,
 		}
 	}
 
 	/// Each setting in its pane by the name its row shows, which the palette
 	/// finds it by, with what else it answers to and the mod it needs, if
-	/// any. The Mods pane's rows are the mods themselves.
+	/// any.
 	pub(crate) fn rows(self) -> &'static [(&'static str, &'static [&'static str], Option<Mod>)] {
 		match self {
 			Self::Show => &[
@@ -195,6 +200,7 @@ impl Setting {
 				("Broadcast name", &["path"], None),
 				("Encode only while someone watches", &["on demand", "viewers"], None),
 				("Virtual camera", &["webcam", "video call"], None),
+				(settings::PUBLISH, &["publish", "broadcast"], Some(Mod::Published)),
 			],
 			Self::Recording => &[
 				("Each source too", &["iso", "separate", "files"], None),
@@ -210,7 +216,6 @@ impl Setting {
 				("Appear on their own", &["tile"], Some(Mod::Layout)),
 			],
 			Self::Remote => &[],
-			Self::Mods => &[],
 		}
 	}
 
@@ -223,7 +228,6 @@ impl Setting {
 			Self::Hotkeys => &["keys", "shortcuts", "bind"],
 			Self::Guests => &["invite", "join", "room"],
 			Self::Remote => &["phone", "pair", "qr", "control"],
-			Self::Mods => &["features", "extras", "advanced", "power"],
 		}
 	}
 
@@ -242,9 +246,6 @@ impl Setting {
 			}
 			Self::Remote => {
 				"Phones that drive the show from a page their code opens: the scenes, TAKE, and the mutes. Kept beside the room key."
-			}
-			Self::Mods => {
-				"Features most streamers never use, hidden until switched on. Kept on this computer, not in the show."
 			}
 		}
 	}
@@ -354,7 +355,7 @@ impl Studio {
 			saved: None,
 			picker: None,
 			restart: None,
-			graph_open: false,
+			pictures: Default::default(),
 			selection: None,
 			cropping: false,
 			clicked: None,
@@ -535,6 +536,27 @@ impl Studio {
 		self.panels.page = page;
 	}
 
+	/// The page shown, the Settings pane open, if any, and whether the
+	/// multiview is open.
+	#[cfg(test)]
+	pub(crate) fn shown(&self) -> (Page, Option<Setting>, bool) {
+		let panels = &self.panels;
+		(panels.page, panels.setting, panels.multiview.open())
+	}
+
+	/// Close Settings and the multiview, as their close buttons would.
+	#[cfg(test)]
+	pub(crate) fn close_windows(&mut self) {
+		self.panels.close_settings();
+		self.panels.multiview.set_open(false);
+	}
+
+	/// Whether what is called `name` was sought and drawn lit.
+	#[cfg(test)]
+	pub(crate) fn lit(ctx: &egui::Context, name: &str) -> bool {
+		settings::lit(ctx, name)
+	}
+
 	/// Lock the picture against edits, or unlock it, as the title bar's
 	/// Editable switch would.
 	pub(crate) fn lock(&mut self, locked: bool) {
@@ -599,11 +621,6 @@ impl Studio {
 		self.panels.multiview.set_alone(picked);
 	}
 
-	/// Open the scene graph's window, as Settings, Mods would.
-	pub(crate) fn open_graph(&mut self) {
-		self.panels.graph_open = true;
-	}
-
 	/// Open the stream's health in detail, as the health dot's popover would.
 	pub(crate) fn details(&mut self) {
 		self.panels.details = true;
@@ -654,8 +671,7 @@ impl Studio {
 		hotkeys.bind(action, Some(key)).expect("a key bound to nothing else");
 	}
 
-	/// Switch the mod `which` on or off, as its switch in Settings, Mods
-	/// would.
+	/// Switch the mod `which` on or off, as its card on the MODS page would.
 	pub(crate) fn switch(&mut self, which: Mod, on: bool) {
 		self.panels.switch(which, on);
 	}
@@ -981,8 +997,8 @@ struct Panels {
 	picker: Option<settings::Picker>,
 	/// A change that restarts encoders, waiting for a yes while on air.
 	restart: Option<settings::Restart>,
-	/// Whether the scene graph's window is open.
-	graph_open: bool,
+	/// Each mod's picture on the MODS page, decoded once it first shows.
+	pictures: std::collections::HashMap<Mod, egui::TextureHandle>,
 	/// The layer the inspector edits, the picture's handles hold, and a copy
 	/// takes.
 	selection: Option<Picked>,

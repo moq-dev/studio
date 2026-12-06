@@ -442,16 +442,19 @@ impl Panels {
 						.auto_shrink([false, false])
 						.show(ui, |ui| match setting {
 							Setting::Show => self.show_pane(ui),
-							Setting::Destinations => self.destinations_pane(ui),
+							Setting::Destinations => {
+								self.destinations_pane(ui);
+								if self.controls.mods.on(Mod::Published) {
+									self.published(ui);
+								}
+							}
 							Setting::Recording => self.recording(ui),
 							Setting::Hotkeys => self.hotkeys(ui, fx),
 							Setting::Guests => self.guest_settings(ui),
 							Setting::Remote => self.remote_settings(ui),
-							Setting::Mods => self.mods_pane(ui),
 						});
-					// A pane closes the window by clearing it, as the scene
-					// graph's Open does, or opens another by naming it, as
-					// Remote's Set up the room does.
+					// A pane closes the window by clearing it, or opens another
+					// by naming it, as Remote's Set up the room does.
 					match self.setting {
 						None => closed = true,
 						Some(asked) => setting = asked,
@@ -520,6 +523,7 @@ impl Panels {
 				ui.painter()
 					.galley(pos2(at.left() + 38.0, at.center().y - name.size().y / 2.0), name, ink);
 			}
+			sought(ui, each.name(), at);
 			if response.clicked() {
 				*setting = each;
 			}
@@ -1583,9 +1587,9 @@ impl Panels {
 		}
 	}
 
-	/// What Published scenes keeps in Settings, Mods, while on: scenes and
-	/// sources published on their own, and each published scene's virtual
-	/// camera.
+	/// What Published scenes keeps under Settings, Destinations, while on:
+	/// scenes and sources published on their own, and each published scene's
+	/// virtual camera.
 	pub(super) fn published(&mut self, ui: &mut Ui) {
 		let engine = self.engine.clone();
 		let (scenes, sources, published) = {
@@ -1603,7 +1607,7 @@ impl Panels {
 		let mut scene_publish = None;
 		row(
 			ui,
-			"Publish a scene as its own broadcast",
+			PUBLISH,
 			"It stays live whatever is on air, at its own size. Each one costs an encoder of its own.",
 			|ui| {
 				let others: Vec<(usize, &Scene)> = scenes
@@ -1758,22 +1762,6 @@ impl Panels {
 			self.report(result.map(|()| message));
 		}
 	}
-
-	/// The scene graph, in a window of its own, while open.
-	pub(super) fn graph_window(&mut self, ctx: &egui::Context, stage: Rect) {
-		if !self.graph_open {
-			return;
-		}
-		let mut open = true;
-		egui::Window::new("Scene graph")
-			.id(egui::Id::new("scene graph"))
-			.open(&mut open)
-			.frame(kit::popover_frame().inner_margin(egui::Margin::same(14)))
-			.collapsible(false)
-			.default_rect(stage.shrink(24.0))
-			.show(ctx, |ui| self.graph(ui));
-		self.graph_open = open;
-	}
 }
 
 /// A line across the pane, above the next row.
@@ -1847,8 +1835,9 @@ fn labeled(ui: &mut Ui, name: &str, help: &str, share: f32, control: impl FnOnce
 	sought(ui, name, rect);
 }
 
-/// The setting the palette found, by its row's name, and when, which its
-/// pane scrolls to once and lights for a moment.
+/// What the palette found or a mod's Show me points at, by its name, and
+/// when: a setting's row, a Settings pane, a page's tab, or a mod's card,
+/// which is scrolled to once and lit for a moment.
 #[derive(Clone)]
 struct Sought {
 	name: String,
@@ -1859,18 +1848,28 @@ struct Sought {
 /// The Show pane's disclosure of each scene's own size, by its name.
 pub(super) const SCENE_SIZES: &str = "Scene sizes";
 
-/// Whether the palette found the setting called `name`, which its pane has
-/// yet to light.
+/// Destinations' row publishing a scene, which Published scenes adds.
+pub(super) const PUBLISH: &str = "Publish a scene as its own broadcast";
+
+/// Whether the palette found the setting called `name`, which has yet to
+/// light.
 pub(super) fn seeking(ctx: &egui::Context, name: &str) -> bool {
 	let sought = ctx.data(|data| data.get_temp::<Sought>(egui::Id::new("sought setting")));
 	sought.is_some_and(|sought| sought.name == name)
 }
 
-/// How long a setting the palette found stays lit.
+/// Whether what is called `name` was sought and drawn, so lit.
+#[cfg(test)]
+pub(super) fn lit(ctx: &egui::Context, name: &str) -> bool {
+	let sought = ctx.data(|data| data.get_temp::<Sought>(egui::Id::new("sought setting")));
+	sought.is_some_and(|sought| sought.name == name && sought.scrolled)
+}
+
+/// How long what the palette found stays lit.
 const LIT: f64 = 1.5;
 
-/// Scroll Settings to the row called `name` and light it, as the palette
-/// does for a setting it found.
+/// Scroll to what is called `name` and light it, as the palette does for a
+/// setting it found.
 pub(super) fn seek(ctx: &egui::Context, name: &str) {
 	let since = ctx.input(|input| input.time);
 	let sought = Sought {
@@ -1881,9 +1880,9 @@ pub(super) fn seek(ctx: &egui::Context, name: &str) {
 	ctx.data_mut(|data| data.insert_temp(egui::Id::new("sought setting"), sought));
 }
 
-/// Scroll to the row called `name` at `rect` once, and light it a moment, if
-/// the palette found it.
-fn sought(ui: &mut Ui, name: &str, rect: Rect) {
+/// Scroll to what is called `name` at `rect` once, and light it a moment, if
+/// it was sought.
+pub(super) fn sought(ui: &mut Ui, name: &str, rect: Rect) {
 	let id = egui::Id::new("sought setting");
 	let Some(mut sought) = ui.ctx().data(|data| data.get_temp::<Sought>(id)) else {
 		return;
