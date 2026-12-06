@@ -139,7 +139,10 @@ restart = true
 TOML
 mkdir "$work/recordings"
 socket=$work/studio.sock
-flatpak run --env=NO_COLOR=1 --command=moq-studio live.kixel.studio \
+# Saved preferences, such as Studio mode turning a pad's click into a cue,
+# start fresh. `flatpak run --env` cannot override XDG_DATA_HOME, so `env`
+# sets it inside the sandbox.
+flatpak run --env=NO_COLOR=1 --command=env live.kixel.studio XDG_DATA_HOME="$work/data" moq-studio \
     --control "$socket" --recordings "$work/recordings" "$work/show.toml" 2>"$recording_log" &
 studio=$!
 pids+=("$studio")

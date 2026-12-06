@@ -36,8 +36,8 @@ level() {
     ffmpeg -nostdin -hide_banner -i "$mp4" -map 0:a:0 -af "$1,volumedetect" -f null - 2>&1 |
         sed -n 's/.*mean_volume: \(-\{0,1\}[0-9.]*\) dB/\1/p; s/.*mean_volume: -inf dB/-999/p'
 }
-tone=$(level bandpass=f=440:width_type=q:w=10)
-rest=$(level highpass=f=1000,highpass=f=1000,highpass=f=1000)
+tone=$(level bandpass=f=440:width_type=q:w=10) || fail "cannot measure its sound near 440 Hz"
+rest=$(level highpass=f=1000,highpass=f=1000,highpass=f=1000) || fail "cannot measure its sound above 1 kHz"
 [[ -n $tone && -n $rest ]] || fail "has no sound level"
 awk -v tone="$tone" -v rest="$rest" 'BEGIN { exit !(tone > -50 && tone > rest + 20) }' ||
     fail "holds no 440 Hz tone (${tone} dB at 440 Hz, ${rest} dB above 1 kHz)"

@@ -253,11 +253,11 @@ const BUILD: View = View::Build {
 	index: Some(1),
 };
 
-/// The studio on the shots' show, at the mock-ups' size, turned to `view`.
 /// A message as long as recording into a macOS temporary folder says.
 const SAID: &str =
 	"recording into /private/var/folders/9d/l02zfgrs7c16twd3wbpdmhkc0000gn/T/tmp.HrrhFAOJJ9/recorded/recordings";
 
+/// The studio on the shots' show, at the mock-ups' size, turned to `view`.
 fn on_show(view: View) -> Open {
 	Open::Studio {
 		view,

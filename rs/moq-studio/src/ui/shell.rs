@@ -299,7 +299,9 @@ impl Panels {
 			self.sidebar(ui, fx, sidebar);
 		}
 		self.strip(ui, fx, snapshot, &layout);
-		self.banners(ui.ctx(), free);
+		// Banners stay at the top, clear of the columns' controls, and wide
+		// enough that a long diagnostic leaves their buttons in the window.
+		self.banners(ui.ctx(), layout.stage);
 		self.toast(ui.ctx(), free);
 		self.graph_window(ui.ctx(), layout.stage);
 		self.settings(ui.ctx(), fx);
