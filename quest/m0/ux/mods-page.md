@@ -24,6 +24,13 @@ With it:
 If this lands before Audio is layers, the Audio scenes & routes mod keeps its
 card until that quest replaces it, so the MIX page always has a switch.
 
+The Phone remote mod needs a room too: its **Set up the room**
+(`rs/moq-studio/src/ui/remotes.rs`) opens the Guests pane today, so room
+setup stays reachable from Remote with Guest rooms off, and only the
+guest-only controls hide. `AGENTS.md` names `Settings > Mods` as where niche
+features live; update it to the MODS page in the same PR, keeping every mod
+off and hidden until enabled.
+
 Found trying Add on 2026-11-27 (maintainer, [Try Add](/quest/m1/try-add.md)).
 
 Decided 2026-11-27 (maintainer, /quest-plan):
