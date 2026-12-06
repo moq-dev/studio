@@ -27,11 +27,9 @@ is fixed. There is no quarantine list.
 Changed 2026-12-01 (maintainer, the cross-repo release model in
 [kixel-ai/quest#1154](https://github.com/kixel-ai/quest/pull/1154)):
 nightly batches are signal and alerts only, and
-[the batch quest](/quest/m0/nightly-batch.md) owns the cadence. Once
-[the release checks](/quest/m0/release-checks.md) land, each release will
-run these same suites on its own candidate, so a release whose candidate
-fails any of them will not ship. A red nightly will gate nothing by
-itself.
+[the batch quest](/quest/m0/nightly-batch.md) owns the cadence. The
+[release checks](/.github/workflows/release-checks.yml) require these same
+suites to pass on each release candidate before it ships.
 
 Triage of the scheduled runs on `main` from 2026-11-23 to 2026-11-30 (8 of
 8 red; the last green run was

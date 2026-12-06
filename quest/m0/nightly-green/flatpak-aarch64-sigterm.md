@@ -66,5 +66,4 @@ Diagnose before changing build settings:
 
 ## Related
 
-- [Every studio release runs its release checks first](/quest/m0/release-checks.md) - `release.yml` ships the Flatpak bundles that `flatpak.yml` builds
 - [Studio's release checks finish in about 20 minutes](/quest/m0/release-checks-fast.md) - owns moving release Flatpak builds to self-hosted runners and caching; PR and batch runs stay on `ubuntu-24.04-arm`

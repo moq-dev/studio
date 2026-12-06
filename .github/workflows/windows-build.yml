@@ -1,0 +1,33 @@
+name: Windows build
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: Concurrency suffix for the caller's run mode.
+        type: string
+
+concurrency:
+  group: windows-build-${{ github.workflow }}-${{ github.ref }}${{ inputs.mode && format('-{0}', inputs.mode) || '' }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows build
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+
+      # No Nix on Windows: rustup installs the toolchain rust-toolchain.toml
+      # names on first use.
+      - name: Build
+        run: cargo build --locked -p moq-studio --features release

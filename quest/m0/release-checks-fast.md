@@ -2,7 +2,7 @@
 
 ## Goal
 
-[`release-checks.yml`](/quest/m0/release-checks.md) finishes in about 20
+[`release-checks.yml`](/.github/workflows/release-checks.yml) finishes in about 20
 minutes of wall time on a warm cache, measured on a real release dispatch.
 This is a target, not a hard gate. The PR records each suite's job times
 before and after.
@@ -51,9 +51,8 @@ The long pole is the arm64 macOS app. Plan for it:
 - The release checks' macOS subset becomes `just ci` on macOS plus the
   browser source tests against a dev-profile bundle (the harness already
   builds dev and only drives a bundle). Both are `mbx`-cacheable. The
-  fat-LTO release build is the shipped artifact, not a check: as
-  [the release checks](/quest/m0/release-checks.md) settles, `release.yml`
-  builds it beside `release-checks.yml` through `macos.yml`'s `sign` call
+  fat-LTO release build produces the shipped artifact. `release.yml`
+  builds it beside the checks through `macos.yml`'s `sign` call
   and publishes only when both pass. Moving the checks to a dev bundle
   removes the second fat-LTO build a release dispatch runs until then. The
   artifact build's own time is its to reduce, through `mbx` for every
@@ -112,7 +111,3 @@ of the release gate. Ask the maintainer, with the measured times.
 - kixel-ai/dotfiles: the `public-windows` runner on the `windows` PC
   (`quest/m0/runner-classes/windows.md`). Check: a `release-checks.yml`
   Windows leg runs on it.
-
-## Required
-
-- [Every studio release runs its release checks first](/quest/m0/release-checks.md) - the workflow this makes fast

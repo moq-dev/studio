@@ -2485,6 +2485,10 @@ Rust crates, those come from the `moq` submodule rather than npm, so
 [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md), and the
 [quest tree](quest/README.md) for planned work.
 
+Releases run the [release checks](.github/workflows/release-checks.yml) on the
+commit being shipped. See [Cutting a release](CONTRIBUTING.md#cutting-a-release)
+for the dispatch and asset checks.
+
 ## License
 
 Licensed under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

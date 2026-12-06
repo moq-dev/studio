@@ -1,0 +1,54 @@
+name: Software render
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: Concurrency suffix for the caller's run mode.
+        type: string
+
+concurrency:
+  group: software-render-${{ github.workflow }}-${{ github.ref }}${{ inputs.mode && format('-{0}', inputs.mode) || '' }}
+  cancel-in-progress: true
+
+jobs:
+  render:
+    name: Software render
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      NEXTEST_PROFILE: ci
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - uses: ./.github/actions/nix
+
+      # Ubuntu's AppArmor lets a program make the user namespaces Chromium's
+      # sandbox needs only where a profile allows it, and browser sources
+      # fail without them: the README's profile, for the studio the browser
+      # tests run.
+      - name: Allow the studio user namespaces
+        run: |
+          sudo tee /etc/apparmor.d/moq-studio >/dev/null <<EOF
+          abi <abi/4.0>,
+          include <tunables/global>
+
+          profile moq-studio $GITHUB_WORKSPACE/target/debug/moq-studio flags=(unconfined) {
+            userns,
+          }
+          EOF
+          sudo apparmor_parser -r /etc/apparmor.d/moq-studio
+
+      - name: Render
+        run: nix develop --command just render-sw
+
+      - name: Shots
+        run: nix develop --command just shots

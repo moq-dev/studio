@@ -1,0 +1,45 @@
+name: Release checks
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+jobs:
+  render:
+    name: Software render
+    uses: ./.github/workflows/software-render.yml
+    with:
+      mode: release
+
+  v4l2loopback:
+    name: v4l2loopback camera
+    uses: ./.github/workflows/v4l2loopback.yml
+    with:
+      mode: release
+
+  macos:
+    name: macOS
+    uses: ./.github/workflows/macos-check.yml
+    with:
+      mode: release
+
+  windows:
+    name: Windows build
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      mode: release
+
+  flatpak:
+    name: Flatpak
+    uses: ./.github/workflows/flatpak.yml
+    with:
+      mode: release
+
+  macos-app:
+    name: macOS app
+    uses: ./.github/workflows/macos.yml
+    with:
+      mode: release
