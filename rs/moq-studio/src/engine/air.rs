@@ -650,14 +650,13 @@ impl Engine {
 			end,
 		};
 		let audio = catalog.audio.renditions.into_iter().next();
-		// The show's main format alone, ranked first: a replay of the program
-		// copies the landscape picture, not the portrait one beside it.
-		let main = catalog.video.renditions.values().map(|config| config.preference).max();
+		// The show's main format alone: a replay of the program copies the
+		// landscape picture, not the portrait one beside it.
 		let mut video: Vec<_> = catalog
 			.video
 			.renditions
 			.into_iter()
-			.filter(|(_, config)| Some(config.preference) == main)
+			.filter(|(_, config)| config.preference > PORTRAIT_PREFERENCE)
 			.collect();
 		video.sort_by_key(|(_, config)| {
 			let pixels = u64::from(config.coded_width.unwrap_or(0)) * u64::from(config.coded_height.unwrap_or(0));

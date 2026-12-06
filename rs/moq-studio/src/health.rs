@@ -244,7 +244,10 @@ pub struct Local {
 impl Local {
 	/// Whether anyone subscribes to any broadcast's video.
 	fn watched(&self) -> bool {
-		self.broadcasts.values().any(|video| video.watched)
+		self.broadcasts
+			.values()
+			.chain(&self.portrait)
+			.any(|video| video.watched)
 	}
 }
 

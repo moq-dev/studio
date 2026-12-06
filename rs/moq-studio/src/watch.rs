@@ -283,9 +283,8 @@ async fn catalogs(
 		let size = catalog
 			.value
 			.video
-			.renditions
-			.values()
-			.find_map(|config| config.coded_width.zip(config.coded_height));
+			.ranked()
+			.find_map(|(_, config)| config.coded_width.zip(config.coded_height));
 		set(size);
 	}
 	Ok(())

@@ -1986,8 +1986,9 @@ a composition:
   `source` names a key of `sources` (the source a clone shows), and its
   `crop` and `filters` fold in its source's own. While the show goes out in
   both formats, each is placed as the landscape picture places it, hidden
-  when shown in portrait alone: the composition goes with the program's
-  landscape broadcast, and the portrait one draws the published sources in.
+  when shown in portrait alone: the composition lists only the program's
+  landscape renditions. The portrait picture's renditions draw the published
+  sources in, and carry the program's audio, without the sources' own sound.
 
 A take changes the composition on the frame the program starts showing the
 new scene, so the published sources of the scene leaving go off and those of
@@ -2327,7 +2328,8 @@ Below that it shows:
   watches, since the relay pulls nothing otherwise. Source tracks never reach
   the relay, so they are left out of the media.
 
-Then, for the program's broadcast, the portrait picture's, and each published
+Then, for the program's broadcast, whose tracks include the portrait
+picture's renditions while the show goes out in both, and each published
 scene's, each with its own viewers:
 
 - **Watching**: the sessions subscribed to it, from the relays'

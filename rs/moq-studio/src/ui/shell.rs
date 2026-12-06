@@ -1561,7 +1561,11 @@ impl Panels {
 	fn encoders(&self, ui: &mut Ui) {
 		let stats = &self.engine.stats;
 		let count = |value: &std::sync::atomic::AtomicU64| value.load(Ordering::Relaxed);
-		let watched = stats.video.watched.load(Ordering::Relaxed);
+		// Either picture: a phone may watch the portrait one alone.
+		let portrait = stats.portrait();
+		let watched = std::iter::once(&stats.video)
+			.chain(&portrait)
+			.any(|video| video.watched.load(Ordering::Relaxed));
 		let on_air = self.engine.on_air();
 		ui.strong("Encoders");
 		egui::Grid::new("encoders").show(ui, |ui| {

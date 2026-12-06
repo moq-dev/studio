@@ -284,13 +284,10 @@ fn catalog<E>(composition: Composition, program: &hang::Catalog<E>) -> Catalog {
 	let broadcast = Some(composition.program.broadcast.clone());
 	let mut catalog = Catalog::default();
 	catalog.video = program.video.clone();
-	// Only the show's main format, ranked first, which the composition
-	// places: not the portrait picture's renditions ranked below it.
-	let main = program.video.renditions.values().map(|config| config.preference).max();
-	catalog
-		.video
-		.renditions
-		.retain(|_, config| Some(config.preference) == main);
+	// Only the show's main format, which the composition places: not the
+	// portrait picture's renditions ranked below it, even while the main
+	// format's are briefly gone, as when the canvas changes.
+	catalog.video.renditions.retain(|_, config| config.preference >= 0);
 	for config in catalog.video.renditions.values_mut() {
 		config.broadcast.clone_from(&broadcast);
 	}

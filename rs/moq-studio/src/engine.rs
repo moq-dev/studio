@@ -2080,8 +2080,7 @@ impl Engine {
 								.ok()
 						});
 						// Its audio follows the audio scene it carries from now on,
-						// with the sources published independently in it, as it
-						// carries no composition.
+						// leaving out the sources published independently.
 						let mix = state
 							.collection
 							.published_audio(name)
