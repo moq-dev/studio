@@ -1518,7 +1518,11 @@ mod tests {
 
 		let mut filters = vec![opacity(0.8), opacity(0.5)];
 		set_opacity(&mut filters, 1.0);
-		assert_eq!(filters, vec![opacity(1.0), opacity(0.5)], "the slider still shows the first");
+		assert_eq!(
+			filters,
+			vec![opacity(1.0), opacity(0.5)],
+			"the slider still shows the first"
+		);
 		set_opacity(&mut filters, 0.9);
 		assert_eq!(filters, vec![opacity(0.9), opacity(0.5)]);
 	}
