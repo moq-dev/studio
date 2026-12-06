@@ -2025,8 +2025,10 @@ goes once `moq play` plays compositions.
   and neither its pictures nor its sound play; the switch holds across
   compositions, and a source the composition no longer lets a viewer toggle
   plays, whatever its switch said.
-- `priority` is not applied yet: every source is fetched at hang's
-  priorities, as the program is.
+- Each source is fetched at its `priority`: hang's priority for each of its
+  tracks' kinds plus it, so under congestion the lowest-ranked sources
+  degrade first. A new composition changing only a priority moves the
+  fetch in place, never opening the broadcast again.
 - Sound needs a build with `capture`; without it the window says so in the
   log and plays the pictures alone.
 

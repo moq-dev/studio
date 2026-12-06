@@ -405,9 +405,11 @@ impl Sources {
 				// A layer moved onto its clock anew plays on, so a guest's offset
 				// changing never opens their broadcast again.
 				Some(source) if source.plays_alike(&feed.source) => {
-					if let Source::Layer { offset, .. } = source {
+					if let Source::Layer { offset, priority, .. } = source {
 						feed.offset
 							.send_if_modified(|moved| std::mem::replace(moved, *offset) != *offset);
+						feed.priority
+							.send_if_modified(|moved| std::mem::replace(moved, *priority) != *priority);
 					}
 					feed.source = source.clone();
 					true
@@ -679,6 +681,9 @@ pub struct Feed {
 	/// A layer's offset onto its clock, in microseconds, which wakes its
 	/// driver as it changes.
 	offset: watch::Sender<i64>,
+	/// A layer's priority over its tracks' kinds', which its driver moves its
+	/// subscriptions to as it changes.
+	priority: watch::Sender<i8>,
 	/// Whether any mix plays a layer's sound, which its driver fetches only
 	/// while one does.
 	sound: Option<watch::Sender<bool>>,
@@ -993,6 +998,8 @@ pub struct Driver {
 	follows: Option<sync::Consumer>,
 	/// A layer's offset onto that clock, in microseconds.
 	offset: watch::Receiver<i64>,
+	/// A layer's priority over its tracks' kinds'.
+	priority: watch::Receiver<i8>,
 	/// Whether any mix plays a layer's sound.
 	sound: Option<watch::Receiver<bool>>,
 	/// A picked source's right to keep its grant, taken as it opens, so a
@@ -1586,6 +1593,9 @@ impl Driver {
 			min: Some(VIDEO_DELAY),
 			max: Some(LAYER_DELAY),
 		};
+		let mut priorities = self.priority.clone();
+		let video = |priority: i8| hang::catalog::PRIORITY.video.saturating_add(priority);
+		options.priority = video(*priorities.borrow_and_update());
 		let mut consumer = moq_video::decode::Consumer::new(broadcast, &config, name, options).await?;
 		let mut offsets = self.offset.clone();
 		let mut queue = VecDeque::<moq_video::Frame>::new();
@@ -1622,6 +1632,7 @@ impl Driver {
 				() = kio::clock::sleep_until(wake.unwrap_or(now)), if wake.is_some() => {}
 				// A new offset moves every moment, so the wake is found again.
 				Ok(()) = offsets.changed() => {}
+				Ok(()) = priorities.changed() => consumer.set_priority(video(*priorities.borrow_and_update())),
 			}
 		}
 	}
@@ -1650,6 +1661,9 @@ impl Driver {
 		options.output.format = moq_audio::Format::F32;
 		options.output.sample_rate = Some(bus.sample_rate);
 		options.output.layout = Some(bus.layout);
+		let mut priorities = self.priority.clone();
+		let audio = |priority: i8| hang::catalog::PRIORITY.audio.saturating_add(priority);
+		options.priority = audio(*priorities.borrow_and_update());
 		let mut consumer = moq_audio::decode::Consumer::new(broadcast, &config, name, options).await?;
 		let mut writer = self.writer(strip, STRETCH)?;
 		let mut offsets = self.offset.clone();
@@ -1703,6 +1717,7 @@ impl Driver {
 				},
 				() = kio::clock::sleep_until(write.unwrap_or(now)), if write.is_some() => {}
 				Ok(()) = offsets.changed() => {}
+				Ok(()) = priorities.changed() => consumer.set_priority(audio(*priorities.borrow_and_update())),
 			}
 		}
 	}
@@ -2734,6 +2749,10 @@ fn open(name: &str, source: &Source, context: &Context, held: bool, follows: Opt
 		Source::Layer { offset, .. } => *offset,
 		_ => 0,
 	});
+	let (priority, priorities) = watch::channel(match source {
+		Source::Layer { priority, .. } => *priority,
+		_ => 0,
+	});
 	// Silent until a sync routes it into a mix.
 	let sound = matches!(source, Source::Layer { .. }).then(|| watch::channel(false));
 	let runs = Runs::new(Mutex::new(Latest {
@@ -2760,6 +2779,7 @@ fn open(name: &str, source: &Source, context: &Context, held: bool, follows: Opt
 		},
 		generation: GENERATION.fetch_add(1, Ordering::Relaxed),
 		offset,
+		priority,
 		sound: sound.as_ref().map(|(sender, _)| sender.clone()),
 	};
 	let driver = Driver {
@@ -2780,6 +2800,7 @@ fn open(name: &str, source: &Source, context: &Context, held: bool, follows: Opt
 		clock,
 		follows,
 		offset: offsets,
+		priority: priorities,
 		sound: sound.map(|(_, receiver)| receiver),
 		#[cfg(all(feature = "capture", target_os = "linux", feature = "pipewire"))]
 		grant: match source {
@@ -3794,6 +3815,7 @@ mod tests {
 				path: "room/cam".into(),
 				instance: None,
 				offset,
+				priority: 0,
 			};
 			collection.sources.insert("cam".into(), layer(250_000));
 			collection.validate().unwrap();
@@ -3838,6 +3860,57 @@ mod tests {
 		.await;
 	}
 
+	/// A layer fetches its video at hang's video priority plus its own, as the
+	/// composition ranks it, and a new priority moves that subscription in
+	/// place without opening the broadcast again.
+	#[tokio::test(start_paused = true)]
+	async fn a_layer_fetches_at_its_priority() {
+		local(async {
+			let dir = tempfile::tempdir().unwrap();
+			let (context, origin) = context(dir.path());
+			let mut live = live(&origin, false).await;
+			let publication = origin
+				.route("room/cam", moq_net::origin::RouteOptions::hidden())
+				.unwrap();
+			let mut broadcast = publication.broadcast().clone();
+			let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
+			// As `rendition` publishes one, keeping the track to read who fetches it.
+			let mut config = moq_video::encode::Config::new(64, 64, moq_video::FrameRate::new(30, 1).unwrap());
+			config.backend = moq_video::encode::Backend::Software;
+			let reserved = catalog.reserve().with_interval(config.effective_join());
+			let track = broadcast.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
+			let published = track.clone();
+			let mut cam = moq_video::encode::Publisher::new(track, reserved, config.probe().await.unwrap()).unwrap();
+			let mut cam_encoder = moq_video::encode::Encoder::new(&config).unwrap();
+			publication.announce().unwrap();
+
+			let mut collection = collection();
+			let layer = |priority| Source::Layer {
+				clock: "guest".into(),
+				path: "room/cam".into(),
+				instance: None,
+				offset: 0,
+				priority,
+			};
+			collection.sources.insert("cam".into(), layer(-3));
+			collection.validate().unwrap();
+			let mut sources = Sources::new(context);
+			let drivers = sources.sync(&collection);
+			start(&sources, drivers).await;
+			picture(&mut live.video, &mut live.encoder, 1_000);
+			picture(&mut cam, &mut cam_encoder, 1_000);
+			let fetched = || published.subscription().map(|sub| sub.ranges[0].priority);
+			let at = |priority: i8| until(move || fetched().filter(|fetched| *fetched == priority));
+			at(hang::catalog::PRIORITY.video - 3).await;
+
+			// Saturating at the top rather than wrapping below the program.
+			collection.sources.insert("cam".into(), layer(i8::MAX));
+			assert!(sources.sync(&collection).is_empty(), "opened again");
+			at(i8::MAX).await;
+		})
+		.await;
+	}
+
 	/// A timestamp moves by an offset either way, keeping its own timescale
 	/// unmoved, and one moved off a timestamp's range has no place.
 	#[test]
@@ -3875,6 +3948,7 @@ mod tests {
 					path: "room/logo".into(),
 					instance: None,
 					offset: 0,
+					priority: 0,
 				},
 			);
 			let mut sources = Sources::new(context);
@@ -3943,6 +4017,7 @@ mod tests {
 					path: "room/cam".into(),
 					instance: None,
 					offset: 0,
+					priority: 0,
 				},
 			);
 			collection.audio_scenes[0].sounds.insert("cam".into());
@@ -3985,6 +4060,7 @@ mod tests {
 					path: "room/cam".into(),
 					instance: None,
 					offset: 5_000_000,
+					priority: 0,
 				},
 			);
 			collection.audio_scenes[0].sounds.insert("cam".into());
@@ -4041,6 +4117,7 @@ mod tests {
 				path: path.into(),
 				instance: instance.map(|instance| instance.parse().unwrap()),
 				offset: 0,
+				priority: 0,
 			};
 			collection.sources.insert("cam".into(), layer("room/cam", None));
 			let mut sources = Sources::new(context);

@@ -433,6 +433,7 @@ fn collection(
 					path: path.to_string(),
 					instance: child.instance.clone(),
 					offset: child.offset,
+					priority: child.priority,
 				},
 			);
 			if let Some(audio) = &child.sound {
@@ -704,6 +705,7 @@ mod tests {
 			..Keyframe::new(Duration::from_secs(1))
 		}];
 		let mut guest = Child::new(relative("../guests/alice"), Some("abc".parse().unwrap()), -1_500);
+		guest.priority = -3;
 		guest.sound = Some(Audio {
 			gain: 0.5,
 			delay: Duration::from_millis(80),
@@ -754,6 +756,7 @@ mod tests {
 				path: "show/source/program".into(),
 				instance: None,
 				offset: 0,
+				priority: 0,
 			}
 		);
 		assert_eq!(
@@ -763,6 +766,7 @@ mod tests {
 				path: "guests/alice".into(),
 				instance: Some("abc".parse().unwrap()),
 				offset: -1_500,
+				priority: -3,
 			}
 		);
 		let heard = driven.heard(AudioScene::DEFAULT);
@@ -1294,6 +1298,7 @@ mod tests {
 				path: "guests/alice".into(),
 				instance: alice.instance.clone(),
 				offset: alice.offset,
+				priority: alice.priority,
 			}
 		);
 		kio::clock::timeout(TIMEOUT, async {
