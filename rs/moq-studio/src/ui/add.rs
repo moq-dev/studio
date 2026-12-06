@@ -5,6 +5,9 @@
 
 use egui::{Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
+use crate::engine::placement::{Among, corner, drawings, obscures};
+use crate::engine::sizing::{FirstFrame, contain, nested_canvas};
+
 use super::drop::Landing;
 use super::review::cover;
 use super::*;
@@ -17,14 +20,6 @@ const CARD_MIN: f32 = 180.0;
 const GAP: f32 = 10.0;
 /// Add's widest.
 const WIDE: f32 = 780.0;
-
-/// How much of the canvas's width a picture-in-picture takes.
-const PIP: f32 = 0.3;
-/// How far a picture-in-picture sits from the canvas's edges, as a part of
-/// its width.
-const MARGIN: f32 = 0.025;
-/// How much of the canvas a layer must cover to hide what is behind it.
-const COVERS: f32 = 0.9;
 
 /// Add's buttons, each a kind of thing to add.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -491,7 +486,7 @@ impl Panels {
 				};
 				let collection = state.collection();
 				let item = (source.has_video()).then(|| dropped(collection, &landing, &name, picture));
-				let added = self.add_layer(&mut state, &landing, name.clone(), source, item);
+				let added = self.add_layer(&mut state, &landing, name.clone(), source, item, pick.size.is_none());
 				added.map(|()| name)
 			}
 		};
@@ -512,11 +507,8 @@ impl Panels {
 		landing: Option<&Landing>,
 	) -> anyhow::Result<()> {
 		let collection = state.collection();
-		let picture = Picture {
-			size,
-			..Picture::shown(collection, name).context("the source is gone")?
-		};
-		let source = picture.source;
+		let picture = Picture::shown(state, name, size).context("the source is gone")?;
+		let source = &collection.sources[name];
 		if !source.has_video() {
 			let program = collection.program_audio().map(|scene| collection.heard(scene));
 			anyhow::ensure!(
@@ -529,11 +521,13 @@ impl Panels {
 			Some(landing) => landing.layer.clone(),
 			None => self.scene(state).map_err(|why| anyhow::anyhow!(why))?,
 		};
-		let (mut index, mut item) = put(state, &layer, name, picture);
-		if let Some(landing) = landing {
-			item = dropped(collection, landing, name, picture);
-			index = collection.items(&layer).map_or(0, <[Item]>::len);
-		}
+		let (mut index, mut item) = match landing {
+			Some(landing) => (
+				collection.items(&layer).map_or(0, <[Item]>::len),
+				dropped(collection, landing, name, picture),
+			),
+			None => put(state, &layer, name, picture),
+		};
 		// A guest takes the next tile of a scene with slots.
 		let room = self.engine.room();
 		let guest = room
@@ -553,13 +547,22 @@ impl Panels {
 		}
 		// Its sound joins the stream with it, as a new source's does.
 		let heard = source.has_audio();
+		let pending = picture.size.is_none();
 		edit(state, format!("Add `{name}` {}", super::place(&layer)), None, |draft| {
 			draft.insert_item(&layer, index, item)?;
 			if heard {
 				draft.hear(name)?;
 			}
 			Ok(())
-		})
+		})?;
+		if pending {
+			let first = match landing {
+				Some(_) => FirstFrame::Fit,
+				None => FirstFrame::Place,
+			};
+			state.size_on_first_frame(&layer, index, first);
+		}
+		Ok(())
 	}
 
 	/// Follow an added source to its layer and close Add, or show why it was
@@ -571,7 +574,11 @@ impl Panels {
 				let picked = self.scene(&state).ok().and_then(|layer| {
 					let items = state.collection().items(&layer)?;
 					let index = items.iter().rposition(|item| item.source == name)?;
-					Some(Picked { layer, index })
+					Some(Picked {
+						layer,
+						index,
+						id: items[index].id,
+					})
 				});
 				drop(state);
 				match picked {
@@ -1248,11 +1255,14 @@ impl Panels {
 		let at = [at.x, at.y];
 		let collection = state.collection();
 		let shown = match &*card {
-			Card::New(pick) => Some(Picture {
-				size: pick.size,
-				..Picture::of(&pick.source)
-			}),
-			Card::Existing(name) => Picture::shown(collection, name),
+			Card::New(pick) => match existing(collection, &pick.source) {
+				Some(name) => Picture::shown(state, &name, pick.size),
+				None => Some(Picture {
+					size: pick.size,
+					..Picture::of(&pick.source)
+				}),
+			},
+			Card::Existing(name) => Picture::shown(state, name, None),
 		};
 		// Resolved now, under the lock the picture was drawn with, so a take
 		// before the drop is taken cannot move it to another scene.
@@ -1477,12 +1487,21 @@ impl<'a> Picture<'a> {
 	}
 
 	/// The show's source `name`, through its own crop.
-	fn shown(collection: &'a Collection, name: &str) -> Option<Self> {
-		let source = collection.sources.get(name)?;
+	fn shown(state: &'a State, name: &str, listed: Option<[u32; 2]>) -> Option<Self> {
+		let collection = state.collection();
+		let capture = collection.capture(name);
+		let source = collection.sources.get(capture)?;
 		let crop = collection.video.get(collection.resolve(name)).map(|video| video.crop);
+		let size = state
+			.sources
+			.get(capture)
+			.filter(|feed| feed.source().plays_alike(source))
+			.and_then(|_| state.compositor.picture_size(capture))
+			.map(|(w, h)| [w, h]);
 		Some(Self {
+			source,
+			size: size.or(listed),
 			crop: crop.unwrap_or_default(),
-			..Self::of(source)
 		})
 	}
 
@@ -1496,28 +1515,23 @@ impl<'a> Picture<'a> {
 	}
 }
 
-/// Where a new layer goes in one picture: among `items`, a layer's layers
-/// where that picture draws them on `canvas`, under `pinned`, those always
-/// on top, which hide a corner but take no part in the order.
-#[derive(Clone, Copy)]
-pub(super) struct Among<'a> {
-	pub(super) items: &'a [Item],
-	pub(super) pinned: &'a [Item],
-	pub(super) canvas: Canvas,
-}
-
 /// Where a new layer showing `picture` goes `among` a picture's layers: its
-/// index, back first, and its place. The first picture fills the canvas,
+/// index, back first, and its place. The first picture fits within the canvas,
 /// behind any smaller layers; one over layers already covering it lands as
 /// a picture-in-picture in the first corner clear of the others; a color
 /// goes behind everything; and a page or overlay lands at its own size,
 /// shrunk to fit the canvas and centered if larger.
-pub(super) fn place(collection: &Collection, among: &Among, picture: Picture) -> (usize, moq_scene::Rect) {
+pub(super) fn place(
+	collection: &Collection,
+	among: &Among,
+	picture: Picture,
+	format: Format,
+) -> (usize, moq_scene::Rect) {
 	let Among { items, canvas, .. } = *among;
 	let front = items.len();
 	let shown = self::picture(collection, picture.source);
 	let (width, height) = (canvas.width as f32, canvas.height as f32);
-	if let Some([w, h]) = own(shown) {
+	if let Some([w, h]) = own(shown).map(|size| picture.trimmed(size)) {
 		// At its own size, or shrunk to fit and centered, as a portrait
 		// page is in the landscape picture.
 		let fit = (width / w).min(height / h).min(1.0);
@@ -1534,30 +1548,15 @@ pub(super) fn place(collection: &Collection, among: &Among, picture: Picture) ->
 	if matches!(shown, Some(Source::Color { .. })) {
 		return (0, fill);
 	}
-	// An overlay is drawn see-through, and a layer faded out not at all, so
-	// neither hides anything behind it.
-	let opaque = |item: &&Item| {
-		let opacity: f32 = collection
-			.filters(item)
-			.map(|filter| match filter {
-				moq_scene::Filter::Opacity { amount } => *amount,
-				_ => 1.0,
-			})
-			.product();
-		item.visible
-			&& opacity > 0.0
-			&& !matches!(
-				collection.sources.get(collection.capture(&item.source)),
-				Some(Source::Overlay { .. })
-			)
-	};
-	// Together, as two halves of a split screen do.
-	let opaques: Vec<&moq_scene::Rect> = items.iter().filter(opaque).map(|item| &item.rect).collect();
-	if covered(canvas, &opaques) < COVERS {
-		// Behind what is there already, which it would hide.
+	let aspect = shape(collection, picture, format);
+	let Some(aspect) = aspect else {
 		return (0, fill);
+	};
+	let fitted = contain(fill, aspect);
+	if obscures(collection, items, fitted) {
+		return (front, corner(among, Some(aspect)));
 	}
-	(front, corner(among, None))
+	(0, fitted)
 }
 
 /// The layer `picture`, dropped at `landing`, becomes as `name`: at its
@@ -1581,17 +1580,9 @@ fn dropping(collection: &Collection, landing: &Landing, picture: Picture) -> moq
 	super::drop::land(landing.canvas, size, landing.at)
 }
 
-/// How large `picture` is in `format`'s picture, in canvas pixels: a
-/// page's or overlay's own size or its listed one, or else as tall as the
-/// program at the shape [`shape`] gives it there.
+/// The natural size to use for a drop, or the program's size while unknown.
 fn size(collection: &Collection, picture: Picture, format: Format) -> [f32; 2] {
-	own(self::picture(collection, picture.source))
-		.or(picture.size.map(|size| size.map(|side| side as f32)))
-		.map(|size| picture.trimmed(size))
-		.unwrap_or_else(|| {
-			let height = collection.canvas.height as f32;
-			[height * shape(collection, picture, format), height]
-		})
+	dimensions(collection, picture, format).unwrap_or([collection.canvas.width as f32, collection.canvas.height as f32])
 }
 
 /// A page's or overlay's own size.
@@ -1604,82 +1595,6 @@ fn own(shown: Option<&Source>) -> Option<[f32; 2]> {
 	}
 }
 
-/// Whether `rect` covers nearly all of `canvas`.
-fn covers(canvas: Canvas, rect: &moq_scene::Rect) -> bool {
-	covered(canvas, &[rect]) >= COVERS
-}
-
-/// How much of `canvas` `rects` cover together, from 0 to 1: the canvas cut
-/// at every edge, each cell under any of them counted once.
-fn covered(canvas: Canvas, rects: &[&moq_scene::Rect]) -> f32 {
-	let (width, height) = (canvas.width as f32, canvas.height as f32);
-	let cuts = |edges: &mut dyn Iterator<Item = f32>, most: f32| {
-		let mut cuts: Vec<f32> = edges.map(|edge| edge.clamp(0.0, most)).chain([0.0, most]).collect();
-		cuts.sort_by(f32::total_cmp);
-		cuts.dedup();
-		cuts
-	};
-	let xs = cuts(&mut rects.iter().flat_map(|rect| [rect.x, rect.x + rect.width]), width);
-	let ys = cuts(
-		&mut rects.iter().flat_map(|rect| [rect.y, rect.y + rect.height]),
-		height,
-	);
-	let mut area = 0.0;
-	for x in xs.windows(2) {
-		for y in ys.windows(2) {
-			let (cx, cy) = ((x[0] + x[1]) / 2.0, (y[0] + y[1]) / 2.0);
-			let under = |rect: &&&moq_scene::Rect| {
-				rect.x <= cx && cx < rect.x + rect.width && rect.y <= cy && cy < rect.y + rect.height
-			};
-			if rects.iter().any(|rect| under(&rect)) {
-				area += (x[1] - x[0]) * (y[1] - y[0]);
-			}
-		}
-	}
-	area / (width * height)
-}
-
-/// A picture-in-picture on the canvas `among` names, at the canvas's shape
-/// unless `shape` gives one, in the first corner clear of its layers that
-/// don't cover it and those always on top, the bottom right first, or else
-/// the bottom right.
-fn corner(among: &Among, shape: Option<f32>) -> moq_scene::Rect {
-	let Among { items, pinned, canvas } = *among;
-	let (width, height) = (canvas.width as f32, canvas.height as f32);
-	let shape = shape.unwrap_or(width / height);
-	// No taller than the canvas, as on a short banner of a scene.
-	let w = (width * PIP).min(height * shape).round();
-	let h = (w / shape).round().min(height);
-	// Each margin no larger than the room its axis leaves.
-	let margin = (width * MARGIN).round();
-	let (left, top) = (
-		margin.min(((width - w) / 2.0).floor()),
-		margin.min(((height - h) / 2.0).floor()),
-	);
-	let (right, bottom) = (width - left - w, height - top - h);
-	let corners = [(right, bottom), (left, bottom), (right, top), (left, top)];
-	let others: Vec<&moq_scene::Rect> = items
-		.iter()
-		.chain(pinned)
-		.filter(|item| item.visible && !covers(canvas, &item.rect))
-		.map(|item| &item.rect)
-		.collect();
-	let overlaps = |a: &moq_scene::Rect, b: &moq_scene::Rect| {
-		a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
-	};
-	let pip = |(x, y)| moq_scene::Rect {
-		x,
-		y,
-		width: w,
-		height: h,
-	};
-	corners
-		.into_iter()
-		.map(pip)
-		.find(|rect| others.iter().all(|other| !overlaps(rect, other)))
-		.unwrap_or_else(|| pip(corners[0]))
-}
-
 /// Where `picture`, added as `name` to `layer`, goes by [`place`]: among the
 /// layers as each picture draws them, under those always on top, in the
 /// landscape picture and, for a layer drawn in both, in the portrait one
@@ -1687,39 +1602,26 @@ fn corner(among: &Among, shape: Option<f32>) -> moq_scene::Rect {
 pub(super) fn put(state: &State, layer: &Layer, name: &str, picture: Picture) -> (usize, Item) {
 	let collection = state.collection();
 	let canvas = collection.canvas(layer.scene.as_deref()).unwrap_or(collection.canvas);
-	let drawn = |format| {
-		let items = super::slots::placed(state, layer, format);
-		// Drawn over a scene of the program's size, as the compositor draws
-		// them, not over themselves.
-		let pinned = match layer.scene.is_some() && canvas.size() == collection.canvas.size() {
-			true => super::slots::placed(state, &Layer::top(), format),
-			false => Vec::new(),
-		};
-		(items, pinned)
-	};
-	let landscape = drawn(Format::Landscape);
-	let portrait = collection.dual(layer).then(|| drawn(Format::Portrait));
-	fn among(drawn: &(Vec<Item>, Vec<Item>), canvas: Canvas) -> Among<'_> {
-		Among {
-			items: &drawn.0,
-			pinned: &drawn.1,
-			canvas,
-		}
-	}
+	let landscape = drawings(state, collection, layer, Format::Landscape, canvas);
+	let portrait = collection
+		.dual(layer)
+		.then(|| drawings(state, collection, layer, Format::Portrait, canvas));
 	let turned = collection.canvas_of(Format::Portrait);
-	let portrait = portrait.as_ref().map(|portrait| among(portrait, turned));
-	both(collection, among(&landscape, canvas), portrait, name, picture)
+	let portrait = portrait.as_ref().map(|(items, pinned)| Among {
+		items,
+		pinned,
+		canvas: turned,
+	});
+	let landscape = Among {
+		items: &landscape.0,
+		pinned: &landscape.1,
+		canvas,
+	};
+	both(collection, landscape, portrait, name, picture)
 }
 
-/// [`place`] in the landscape picture and, given its layers, in the
-/// portrait one too: where the two agree on the order, each picture's
-/// place; where one would put it behind and the other in front, in front
-/// as a picture-in-picture in both. In each, its picture is cropped to the
-/// shape it is given there. One the system's picker chooses has no shape
-/// until it shows, so it is left uncropped and given no portrait place, the
-/// portrait picture fitting it whole as it does any layer without one,
-/// except as an inset in front of both, there at the landscape inset's
-/// shape in the portrait picture's own clear corner.
+/// Place the picture in each format. If the two disagree about stacking,
+/// put the new layer in front in both, in each picture's clear corner.
 fn both(
 	collection: &Collection,
 	landscape: Among,
@@ -1727,81 +1629,42 @@ fn both(
 	name: &str,
 	picture: Picture,
 ) -> (usize, Item) {
-	let (index, rect) = place(collection, &landscape, picture);
+	let (index, rect) = place(collection, &landscape, picture, Format::Landscape);
 	let mut item = Item::new(name.to_string(), rect);
-	let unknown = picture.size.is_none()
-		&& matches!(
-			self::picture(collection, picture.source),
-			Some(Source::PickedDisplay | Source::PickedWindow)
-		);
 	let Some(portrait) = portrait else {
-		if !unknown {
-			item.crop = covering(collection, picture, Format::Landscape, &item.rect);
-		}
 		return (index, item);
 	};
-	let (at, rect) = place(collection, &portrait, picture);
-	let rect = match at == index {
-		true => rect,
-		false => {
-			item.rect = corner(&landscape, None);
-			let shape = unknown.then_some(item.rect.width / item.rect.height);
-			let rect = corner(&portrait, shape);
-			if unknown {
-				item.portrait = Some(moq_scene::Placement {
-					rect,
-					crop: moq_scene::Crop::default(),
-				});
-			}
-			rect
-		}
+	let (at, rect) = place(collection, &portrait, picture, Format::Portrait);
+	let rect = if at == index {
+		rect
+	} else {
+		item.rect = corner(&landscape, shape(collection, picture, Format::Landscape));
+		corner(&portrait, shape(collection, picture, Format::Portrait))
 	};
-	if !unknown {
-		item.crop = covering(collection, picture, Format::Landscape, &item.rect);
-		item.portrait = Some(moq_scene::Placement {
-			crop: covering(collection, picture, Format::Portrait, &rect),
-			rect,
-		});
-	}
+	item.portrait = Some(moq_scene::Placement {
+		rect,
+		crop: moq_scene::Crop::default(),
+	});
 	(index.max(at), item)
 }
 
-/// The even crop that shows `picture` in `rect` of `format`'s picture
-/// unstretched, as CSS `object-fit: cover` does: none where their shapes
-/// match, or for a color, which has none.
-fn covering(collection: &Collection, picture: Picture, format: Format, rect: &moq_scene::Rect) -> moq_scene::Crop {
-	let (shown, wanted) = (shape(collection, picture, format), rect.width / rect.height);
-	let color = matches!(self::picture(collection, picture.source), Some(Source::Color { .. }));
-	match color || (shown / wanted - 1.0).abs() < 1e-3 {
-		true => moq_scene::Crop::default(),
-		false => moq_scene::Crop::covering(shown, wanted),
-	}
+/// The aspect ratio the source and its crop give the picture, when known.
+fn shape(collection: &Collection, picture: Picture, format: Format) -> Option<f32> {
+	let [width, height] = dimensions(collection, picture, format)?;
+	Some(width / height)
 }
 
-/// How wide for its height `picture` is in `format`'s picture: its listed
-/// size, a page's or overlay's own, a scene's canvas, or else the
-/// program's, as a camera's picture is taken to be, the listing knowing no
-/// size for one; in the portrait picture, the program or a scene drawn in
-/// both shows its portrait one.
-fn shape(collection: &Collection, picture: Picture, format: Format) -> f32 {
-	let wide = |canvas: Canvas| canvas.width as f32 / canvas.height as f32;
+/// The dimensions the source and its crop give the picture, when known.
+fn dimensions(collection: &Collection, picture: Picture, format: Format) -> Option<[f32; 2]> {
 	let shown = self::picture(collection, picture.source);
-	let (own, turns) = match (own(shown), picture.size, shown) {
-		(Some([width, height]), ..) => (width / height, false),
-		(None, Some([width, height]), _) => (width as f32 / height.max(1) as f32, false),
-		(None, None, Some(Source::Scene { scene })) => (
-			wide(collection.canvas(Some(scene)).unwrap_or(collection.canvas)),
-			collection.dual(&Layer::scene(scene)),
-		),
-		(None, None, Some(Source::Program)) => (wide(collection.canvas), collection.portrait),
-		_ => (wide(collection.canvas), false),
-	};
-	let shown = match (format, turns) {
-		(Format::Portrait, true) => own / wide(collection.canvas).powi(2),
-		_ => own,
-	};
-	let [width, height] = picture.trimmed([shown, 1.0]);
-	width / height
+	let own = own(shown)
+		.or(picture.size.map(|size| size.map(|side| side as f32)))
+		.or_else(|| {
+			let canvas = nested_canvas(collection, shown?, format)?;
+			Some([canvas.width as f32, canvas.height as f32])
+		})?;
+	let size = picture.trimmed(own);
+	size.iter().all(|side| side.is_finite() && *side > 0.0).then_some(size)
 }
 
 /// The source whose picture `source` shows: itself, or the one it clones.
@@ -2258,7 +2121,12 @@ name = "Main"
 				let size = size(collection, Picture::of(&source), Format::Landscape);
 				super::super::drop::land(collection.canvas, size, at)
 			}),
-			None => place(collection, &wide(collection, items), Picture::of(&source)),
+			None => place(
+				collection,
+				&wide(collection, items),
+				Picture::of(&source),
+				Format::Landscape,
+			),
 		};
 		(index, [rect.x, rect.y, rect.width, rect.height])
 	}
@@ -2287,11 +2155,46 @@ name = "Main"
 	/// lands in the first corner clear of the others, the bottom right first.
 	#[test]
 	fn a_camera_over_a_screen_lands_in_a_corner() {
-		assert_eq!(placed(&scene(&[]), CAMERA, None), (0, FULL));
+		let known = |collection: &Collection| {
+			let items = collection.items(&Layer::scene("Main")).unwrap();
+			let picture = Picture {
+				size: Some([1920, 1080]),
+				..Picture::of(&CAMERA)
+			};
+			let (index, rect) = place(collection, &wide(collection, items), picture, Format::Landscape);
+			(index, [rect.x, rect.y, rect.width, rect.height])
+		};
+		assert_eq!(known(&scene(&[])), (0, FULL));
 		let screen = scene(&[("screen", FULL)]);
-		assert_eq!(placed(&screen, CAMERA, None), (1, [1296.0, 708.0, 576.0, 324.0]));
+		assert_eq!(known(&screen), (1, [1296.0, 708.0, 576.0, 324.0]));
 		let taken = scene(&[("screen", FULL), ("logo", [1296.0, 708.0, 576.0, 324.0])]);
-		assert_eq!(placed(&taken, CAMERA, None), (2, [48.0, 708.0, 576.0, 324.0]));
+		assert_eq!(known(&taken), (2, [48.0, 708.0, 576.0, 324.0]));
+		assert_eq!(
+			placed(&screen, CAMERA, None),
+			(0, FULL),
+			"defer inset until the first frame"
+		);
+	}
+
+	#[test]
+	fn a_fitted_picture_that_would_be_hidden_lands_in_front() {
+		let mut collection = scene(&[("screen", [240.0, 0.0, 1440.0, 1080.0])]);
+		let square = Picture {
+			size: Some([1080, 1080]),
+			..Picture::of(&CAMERA)
+		};
+		let placed = |collection: &Collection, picture| {
+			let items = collection.items(&Layer::scene("Main")).unwrap();
+			place(collection, &wide(collection, items), picture, Format::Landscape)
+		};
+		let (index, rect) = placed(&collection, square);
+		assert_eq!(index, 1);
+		assert_eq!((rect.width, rect.height), (576.0, 576.0));
+
+		collection.scenes[0].items[0]
+			.filters
+			.push(moq_scene::Filter::Opacity { amount: 0.1 });
+		assert_eq!(placed(&collection, square).0, 0);
 	}
 
 	/// Added in both pictures, it takes each one's place where they agree
@@ -2308,9 +2211,13 @@ name = "Main"
 		};
 		let upright = [0.0, 0.0, 1080.0, 1920.0];
 		let corner = [1296.0, 708.0, 576.0, 324.0];
+		let camera = Picture {
+			size: Some([1920, 1080]),
+			..Picture::of(&CAMERA)
+		};
 		let added = |landscape: &[Item], portrait: &[Item]| {
 			let (landscape, portrait) = (wide(&collection, landscape), tall(&collection, portrait));
-			let (index, item) = both(&collection, landscape, Some(portrait), "cam", Picture::of(&CAMERA));
+			let (index, item) = both(&collection, landscape, Some(portrait), "cam", camera);
 			let portrait = item.portrait.unwrap().rect;
 			(index, item.rect, portrait)
 		};
@@ -2319,7 +2226,7 @@ name = "Main"
 		let portrait = [shown("screen", upright, true)];
 		assert_eq!(
 			added(&landscape, &portrait),
-			(1, rect(corner), rect([729.0, 1317.0, 324.0, 576.0])),
+			(1, rect(corner), rect([729.0, 1711.0, 324.0, 182.0])),
 			"over a screen in both, a corner in each"
 		);
 
@@ -2330,7 +2237,7 @@ name = "Main"
 			(
 				2,
 				rect([48.0, 708.0, 576.0, 324.0]),
-				rect([729.0, 1317.0, 324.0, 576.0])
+				rect([729.0, 1711.0, 324.0, 182.0])
 			),
 			"in front in both, clear of the landscape graphic"
 		);
@@ -2343,125 +2250,41 @@ name = "Main"
 			(
 				1,
 				rect([48.0, 708.0, 576.0, 324.0]),
-				rect([729.0, 1317.0, 324.0, 576.0])
+				rect([729.0, 1711.0, 324.0, 182.0])
 			),
 			"in front in both, clear of the landscape screen"
 		);
 	}
 
-	/// In the portrait picture a camera's 16:9 picture is cropped evenly to
-	/// the shape it is given, never squeezed; a page keeps its own shape and
-	/// a color has none to crop; one dropped there lands at its own shape.
+	/// A known aspect keeps the picture whole in both formats and on a drop.
 	#[test]
-	fn portrait_crops_rather_than_squeezes() {
+	fn each_format_keeps_the_source_shape() {
 		let mut collection = scene(&[]);
 		collection.portrait = true;
-		let empty = |picture| {
-			both(
-				&collection,
-				wide(&collection, &[]),
-				Some(tall(&collection, &[])),
-				"new",
-				picture,
-			)
-		};
-		let (_, item) = empty(Picture::of(&CAMERA));
-		assert!(item.crop.is_none(), "16:9 on 16:9");
-		let portrait = item.portrait.unwrap();
-		assert_eq!(portrait.rect, moq_scene::Rect::fill(&collection.canvas.turned()));
-		// 9:16 of a 16:9 picture: the middle (81/256) of its width.
-		let trim = (1.0 - 81.0 / 256.0) / 2.0;
-		assert_eq!(
-			portrait.crop,
-			moq_scene::Crop {
-				left: trim,
-				right: trim,
-				..Default::default()
-			}
-		);
-
-		let screen = Item::new("screen".to_string(), moq_scene::Rect::fill(&collection.canvas));
-		let tall = Item::new("screen".to_string(), moq_scene::Rect::fill(&collection.canvas.turned()));
-		let (screen, tall) = ([screen], [tall]);
-		let (landscape, portrait) = (wide(&collection, &screen), self::tall(&collection, &tall));
-		let (_, inset) = both(&collection, landscape, Some(portrait), "cam", Picture::of(&CAMERA));
-		assert_eq!(inset.portrait.unwrap().crop.left, trim, "an inset too");
-
-		let page = Source::Browser {
-			url: "https://example.com".into(),
-			width: 1920,
-			height: 1080,
-		};
-		let (_, page) = empty(Picture::of(&page));
-		assert!(
-			page.crop.is_none() && page.portrait.unwrap().crop.is_none(),
-			"fitted at its shape"
-		);
-		let color = Source::Color {
-			color: moq_scene::Rgba([0, 0, 0, 255]),
-		};
-		let (_, color) = empty(Picture::of(&color));
-		assert!(color.portrait.unwrap().crop.is_none());
-
-		// A window the listing says is 9:16 fills the portrait picture
-		// uncropped, and is cropped to the landscape one's shape there.
 		let window = Source::Window { id: "phone".into() };
 		let phone = Picture {
 			size: Some([1080, 1920]),
 			..Picture::of(&window)
 		};
-		let (_, window) = empty(phone);
-		assert!(window.portrait.unwrap().crop.is_none(), "9:16 on 9:16");
-		assert!(
-			window.crop.top > 0.0 && window.crop.left == 0.0,
-			"cropped top and bottom"
+		let (_, item) = both(
+			&collection,
+			wide(&collection, &[]),
+			Some(tall(&collection, &[])),
+			"phone",
+			phone,
 		);
-
-		// One the system's picker chooses may be any shape, so none is
-		// guessed: uncropped, and fitted whole in the portrait picture.
-		let pickers = [Source::PickedWindow, Source::PickedDisplay];
-		for picked in &pickers {
-			let (_, item) = empty(Picture::of(picked));
-			assert!(item.crop.is_none() && item.portrait.is_none(), "{picked:?}");
-			let (_, inset) = both(&collection, landscape, Some(portrait), "picked", Picture::of(picked));
-			assert!(inset.crop.is_none() && inset.portrait.is_none(), "{picked:?} inset");
-			// Over a screen only the portrait picture shows, in front as an
-			// inset in both, there at this inset's shape in a corner of its own.
-			let only = wide(&collection, &[]);
-			let (index, item) = both(&collection, only, Some(portrait), "picked", Picture::of(picked));
-			assert_eq!(index, 1, "{picked:?} in front");
-			assert!(item.rect.width < collection.canvas.width as f32 && item.crop.is_none());
-			// At the landscape inset's shape, in the first portrait corner
-			// clear of a layer always on top there.
-			let pin = Item::new(
-				"logo".to_string(),
-				moq_scene::Rect {
-					x: 729.0,
-					y: 1500.0,
-					width: 324.0,
-					height: 300.0,
-				},
-			);
-			let (pins, items) = ([pin], [tall[0].clone()]);
-			let pinned = Among {
-				items: &items,
-				pinned: &pins,
-				canvas: collection.canvas.turned(),
-			};
-			let (_, item) = both(&collection, only, Some(pinned), "picked", Picture::of(picked));
-			let placed = item.portrait.unwrap();
-			assert_eq!(placed.crop, moq_scene::Crop::default());
-			assert_eq!(
-				placed.rect,
-				moq_scene::Rect {
-					x: 27.0,
-					y: 1711.0,
-					width: 324.0,
-					height: 182.0,
-				},
-				"{picked:?} bottom left"
-			);
-		}
+		assert_eq!(
+			item.rect,
+			moq_scene::Rect {
+				x: 656.0,
+				y: 0.0,
+				width: 608.0,
+				height: 1080.0
+			}
+		);
+		let portrait = item.portrait.unwrap();
+		assert_eq!(portrait.rect, moq_scene::Rect::fill(&collection.canvas.turned()));
+		assert!(item.crop.is_none() && portrait.crop.is_none());
 
 		let landing = |picture| {
 			let landing = super::super::drop::Landing {
@@ -2538,37 +2361,30 @@ name = "Main"
 		assert_eq!([rect.x, rect.y, rect.width, rect.height], [1296.0, 708.0, 576.0, 324.0]);
 	}
 
-	/// A source the show crops is placed at the shape its crop leaves, so
-	/// Add's crop doesn't trim it again.
+	/// A known source takes the aspect left by its source-level crop.
 	#[test]
 	fn a_cropped_source_keeps_its_crop_shape() {
-		let mut collection = scene(&[]);
-		let halved = moq_scene::Crop {
-			left: 0.25,
-			right: 0.25,
-			..Default::default()
-		};
-		collection.video.insert(
-			"screen".into(),
-			moq_scene::Video {
-				crop: halved,
+		let collection = scene(&[]);
+		let picture = Picture {
+			source: &CAMERA,
+			size: Some([1920, 1080]),
+			crop: moq_scene::Crop {
+				left: 0.25,
+				right: 0.25,
 				..Default::default()
 			},
-		);
-		let picture = Picture::shown(&collection, "screen").unwrap();
-		let tall = moq_scene::Rect {
-			x: 0.0,
-			y: 0.0,
-			width: 960.0,
-			height: 1080.0,
 		};
-		assert!(covering(&collection, picture, Format::Landscape, &tall).is_none());
-		let full = moq_scene::Rect::fill(&collection.canvas);
+		let (_, item) = both(&collection, wide(&collection, &[]), None, "cam", picture);
 		assert_eq!(
-			covering(&collection, picture, Format::Landscape, &full).top,
-			0.25,
-			"trimmed top and bottom, not again at the sides"
+			item.rect,
+			moq_scene::Rect {
+				x: 480.0,
+				y: 0.0,
+				width: 960.0,
+				height: 1080.0
+			}
 		);
+		assert!(item.crop.is_none());
 	}
 
 	/// A layer always on top in a corner keeps the new inset out of it,
@@ -2591,7 +2407,11 @@ name = "Main"
 			pinned: &pinned,
 			..wide(&collection, &screen)
 		};
-		let (index, rect) = place(&collection, &among, Picture::of(&CAMERA));
+		let camera = Picture {
+			size: Some([1920, 1080]),
+			..Picture::of(&CAMERA)
+		};
+		let (index, rect) = place(&collection, &among, camera, Format::Landscape);
 		assert_eq!(index, 1, "over the scene's own layer");
 		assert_eq!([rect.x, rect.y], [48.0, 708.0], "bottom left, clear of the pinned one");
 	}
@@ -2613,11 +2433,20 @@ name = "Main"
 	/// goes in front of them rather than hidden behind both.
 	#[test]
 	fn a_split_screen_covers_together() {
+		let full_picture = |collection: &Collection| {
+			let items = collection.items(&Layer::scene("Main")).unwrap();
+			let camera = Picture {
+				size: Some([1920, 1080]),
+				..Picture::of(&CAMERA)
+			};
+			place(collection, &wide(collection, items), camera, Format::Landscape)
+		};
+		let rect = |[x, y, width, height]: [f32; 4]| moq_scene::Rect { x, y, width, height };
 		let split = scene(&[
 			("screen", [0.0, 0.0, 960.0, 1080.0]),
 			("logo", [960.0, 0.0, 960.0, 1080.0]),
 		]);
-		assert_eq!(placed(&split, CAMERA, None), (2, [1296.0, 708.0, 576.0, 324.0]));
+		assert_eq!(full_picture(&split), (2, rect([1296.0, 708.0, 576.0, 324.0])));
 		// A half faded out hides nothing.
 		let mut faded = split.clone();
 		let mut draft = faded.draft("fade");
@@ -2625,13 +2454,13 @@ name = "Main"
 		item.filters = vec![moq_scene::Filter::Opacity { amount: 0.0 }];
 		draft.set_item(&Layer::scene("Main"), 0, item).unwrap();
 		faded = draft.collection().clone();
-		assert_eq!(placed(&faded, CAMERA, None), (0, FULL));
+		assert_eq!(full_picture(&faded), (0, rect(FULL)));
 		// Overlapping halves count their overlap once.
 		let overlap = scene(&[
 			("screen", [0.0, 0.0, 1200.0, 1080.0]),
 			("logo", [600.0, 0.0, 600.0, 1080.0]),
 		]);
-		assert_eq!(placed(&overlap, CAMERA, None), (0, FULL));
+		assert_eq!(full_picture(&overlap), (0, rect(FULL)));
 	}
 
 	/// With nothing covering the canvas, a new picture fills it behind what

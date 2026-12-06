@@ -789,7 +789,7 @@ impl Panels {
 			Picture::Unsized => Some(land(canvas, [canvas.width as f32, canvas.height as f32], landing.at)),
 		};
 		let item = rect.map(|rect| landed(state.collection(), landing, &name, rect));
-		self.add_layer(state, landing, name, source, item)
+		self.add_layer(state, landing, name, source, item, picture == Picture::Unsized)
 	}
 
 	/// Add a web page showing `url` at `landing`, as large as the canvas it
@@ -808,7 +808,7 @@ impl Panels {
 		};
 		let rect = land(canvas, [width as f32, height as f32], landing.at);
 		let item = landed(state.collection(), landing, &name, rect);
-		self.add_layer(state, landing, name, source, Some(item))
+		self.add_layer(state, landing, name, source, Some(item), false)
 	}
 
 	/// Add `source` as `name`, in front of `landing`'s layers as `item` if
@@ -820,11 +820,12 @@ impl Panels {
 		name: String,
 		source: Source,
 		item: Option<Item>,
+		pending: bool,
 	) -> anyhow::Result<()> {
 		let layer = &landing.layer;
 		let heard = source.has_audio();
 		let index = state.collection().items(layer).map_or(0, <[Item]>::len);
-		let shown = item.is_some();
+		let shown = item.as_ref().map(|item| item.id);
 		edit(state, format!("Drop `{name}` {}", place(layer)), None, |draft| {
 			draft.set_source(&name, Some(source))?;
 			if heard {
@@ -836,14 +837,18 @@ impl Panels {
 			Ok(())
 		})?;
 		match shown {
-			true => {
+			Some(id) => {
+				if pending {
+					state.size_on_first_frame(layer, index, crate::engine::sizing::FirstFrame::Fit);
+				}
 				self.select(Some(Picked {
 					layer: layer.clone(),
 					index,
+					id,
 				}));
 				self.side = Side::Layers;
 			}
-			false => self.say(Ok(format!("`{name}` has no picture, so it is heard on program alone"))),
+			None => self.say(Ok(format!("`{name}` has no picture, so it is heard on program alone"))),
 		}
 		Ok(())
 	}

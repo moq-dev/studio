@@ -38,6 +38,8 @@ use crate::replay::{MIN_SPEED, Take, Target};
 
 /// A source's newest picture, waiting for the compositor to draw it.
 pub(crate) enum Picture {
+	/// Clear the previous picture without supplying a new one.
+	Clear,
 	/// A captured or decoded video frame.
 	Frame(moq_video::Frame),
 	/// Tightly packed RGBA with straight alpha, such as a still image.
@@ -75,7 +77,7 @@ impl Slot {
 	/// Show nothing, ending what the source showed before, such as a play
 	/// stopped or a page closed.
 	pub fn clear(&mut self) {
-		self.picture = Some(clear());
+		self.picture = Some(Picture::Clear);
 		self.cleared = true;
 	}
 
@@ -172,14 +174,6 @@ struct Latest {
 /// The feed changes it, and blanks the picture, under its lock, which the
 /// driver takes to show a picture, so a play cut off never shows over that.
 type Runs = Arc<Mutex<Latest>>;
-
-/// A picture that shows nothing, for a replay source between replays.
-fn clear() -> Picture {
-	Picture::Rgba {
-		size: moq_video::Size::new(1, 1),
-		pixels: vec![0; 4],
-	}
-}
 
 /// How long a camera, broadcast, microphone, or system audio may go without
 /// delivering before it reads as stalled. Each delivers several pictures or
@@ -3239,18 +3233,19 @@ mod tests {
 	#[test]
 	fn a_clear_outlives_the_picture_after_it() {
 		let mut slot = Slot::default();
-		slot.show(clear());
-		assert!(!slot.take().unwrap().cleared);
-		slot.clear();
-		slot.show(Picture::Rgba {
+		let picture = || Picture::Rgba {
 			size: moq_video::Size::new(2, 1),
 			pixels: vec![255; 8],
-		});
+		};
+		slot.show(picture());
+		assert!(!slot.take().unwrap().cleared);
+		slot.clear();
+		slot.show(picture());
 		let taken = slot.take().unwrap();
 		assert!(taken.cleared);
 		assert!(matches!(taken.picture, Picture::Rgba { size, .. } if size == moq_video::Size::new(2, 1)));
 		assert!(slot.take().is_none());
-		slot.show(clear());
+		slot.show(picture());
 		assert!(!slot.take().unwrap().cleared);
 	}
 
@@ -4534,7 +4529,7 @@ mod tests {
 			let drivers = sources.sync(&collection);
 			start(&sources, drivers).await;
 			let feed = sources.get("replay").unwrap();
-			assert!(matches!(feed.next_picture(), Some(Picture::Rgba { pixels, .. }) if pixels == [0; 4]));
+			assert!(matches!(feed.next_picture(), Some(Picture::Clear)));
 
 			let (broadcast, video, _live) = video(None).await;
 			let target = Target {
@@ -4547,7 +4542,7 @@ mod tests {
 			let speed = 0.5;
 			feed.replay(take, speed).unwrap();
 			assert!(
-				matches!(feed.next_picture(), Some(Picture::Rgba { .. })),
+				matches!(feed.next_picture(), Some(Picture::Clear)),
 				"cleared as it is asked"
 			);
 			let begin = until(|| feed.run().begun).await;
@@ -4584,7 +4579,7 @@ mod tests {
 			until_time(end.saturating_sub(Duration::from_millis(1))).await;
 			assert!(feed.next_picture().is_none(), "cleared before the end");
 			until_time(end).await;
-			until(|| matches!(feed.next_picture(), Some(Picture::Rgba { .. })).then_some(())).await;
+			until(|| matches!(feed.next_picture(), Some(Picture::Clear)).then_some(())).await;
 			assert_eq!(feed.run().ended, Some(end));
 			assert_eq!(feed.status(), Status::Live, "ready for the next replay");
 		})
@@ -4624,7 +4619,7 @@ mod tests {
 			// of it, so nothing it shows meanwhile is drawn.
 			feed.replay(take(2_480_000), 1.0).unwrap();
 			let shown = feed.next_picture().expect("cleared at once");
-			assert!(matches!(shown, Picture::Rgba { pixels, .. } if pixels == [0; 4]));
+			assert!(matches!(shown, Picture::Clear));
 		})
 		.await;
 	}
@@ -4697,7 +4692,7 @@ mod media_tests {
 		loop {
 			let next = until(|| match feed.next_picture() {
 				Some(Picture::Frame(frame)) => Some(Ok(frame.timestamp)),
-				Some(Picture::Rgba { pixels, .. }) if pixels == [0; 4] => None,
+				Some(Picture::Clear) => None,
 				Some(_) => panic!("not a decoded picture"),
 				None => feed.run().begun.filter(|begun| *begun > kio::clock::now()).map(Err),
 			})
@@ -4763,7 +4758,7 @@ mod media_tests {
 			feed.play().unwrap();
 			let cleared = feed.next_picture();
 			assert!(
-				matches!(cleared, Some(Picture::Rgba { pixels, .. }) if pixels == [0; 4]),
+				matches!(cleared, Some(Picture::Clear)),
 				"the held picture is cleared at once"
 			);
 			let (again, _) = shown(feed).await;
@@ -4924,10 +4919,7 @@ mod media_tests {
 			feed.stop().unwrap();
 			let stopped = kio::clock::now();
 			let blank = feed.next_picture();
-			assert!(
-				matches!(blank, Some(Picture::Rgba { pixels, .. }) if pixels == [0; 4]),
-				"blank at once"
-			);
+			assert!(matches!(blank, Some(Picture::Clear)), "blank at once");
 			assert_eq!(feed.run().ended, Some(stopped));
 			until_status(&sources, "clip.mkv", Status::Ended).await;
 			let heard = listen(
