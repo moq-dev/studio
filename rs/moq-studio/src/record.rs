@@ -579,7 +579,7 @@ impl Run {
 						let gone = writing.remove(&name).unwrap_or_default();
 						if !gone && !replaced && listed.contains(&name) {
 							ended.insert(name);
-						} else if replaced {
+						} else if replaced && !gone {
 							continued.insert(name);
 						}
 					}
