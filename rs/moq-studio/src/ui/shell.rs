@@ -968,8 +968,10 @@ impl Panels {
 		}
 		// Delete or Backspace on a pad the keyboard focused, while no sheet or
 		// field has the keyboard. The selected layer's own Delete waits while
-		// one does, so the two never both act.
-		if response.has_focus() {
+		// one does, so the two never both act. A page being interacted with
+		// sees every key without consuming it, so Tab there can focus a pad
+		// too; its keys stay the page's.
+		if response.has_focus() && !self.interact.has_keyboard() && !self.interacting {
 			self.pad_focused = true;
 			let modal = ui.ctx().memory(|memory| memory.top_modal_layer()).is_some();
 			// Once per press, never a key held down, which would go on to remove
