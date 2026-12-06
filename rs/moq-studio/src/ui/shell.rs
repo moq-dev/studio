@@ -289,7 +289,11 @@ impl Panels {
 		let layout = layout.translate(window.min.to_vec2());
 		ui.painter().rect_filled(window, 0, kit::BG);
 		let free = self.page(ui, fx, snapshot, &layout);
-		let free = if free.width() >= MESSAGE_ROOM { free } else { layout.stage };
+		let free = if free.width() >= MESSAGE_ROOM {
+			free
+		} else {
+			layout.stage
+		};
 		self.title(ui, fx, snapshot, &layout);
 		if let Some(sidebar) = layout.sidebar {
 			self.sidebar(ui, fx, sidebar);
