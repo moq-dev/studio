@@ -15,7 +15,7 @@ use std::time::Duration;
 use eframe::egui_wgpu;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable, by};
+use egui_kittest::kittest::{NodeT, Queryable};
 use moq_scene::Source;
 use moq_scene::source::Status;
 
@@ -108,8 +108,8 @@ enum View {
 	Graph,
 	/// The stream's health in detail.
 	Health,
-	/// Studio after a mute, with the health dot's popover open and the
-	/// pointer on undo, which names the mute.
+	/// Studio after hiding a layer, with the health dot's popover open and the
+	/// pointer on undo, which names the edit.
 	Hover,
 	/// GO LIVE pressed: on a show with a relay, its popover waiting on the
 	/// check, started over; on one without, asking for a relay.
@@ -2568,12 +2568,11 @@ fn studio_mode_cues_and_takes() {
 /// double-click on the picture selects nothing and a file dropped on it is
 /// refused, and unlocked a click selects and a double-click starts cropping,
 /// which Escape or another double-click ends; off air with no safe
-/// scene the panic key stays out of the strip; `+` adds a scene and takes it,
-/// showing its quick start; and a sound's mute and gear act on that sound.
-/// It draws no view.
+/// scene the panic key stays out of the strip; and `+` adds a scene and takes
+/// it, showing its quick start. It draws no view.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
-fn the_studio_locks_adds_and_mutes() {
+fn the_studio_locks_and_adds() {
 	let (_show, runtime, gpu) = lavapipe();
 	let _entered = runtime.enter();
 	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -2748,27 +2747,14 @@ fn the_studio_locks_adds_and_mutes() {
 	assert_eq!(program.as_deref(), Some("Scene 4"), "+ took the new scene");
 	assert!(harness.query_by_label("Screen").is_some(), "its quick start shows");
 
-	harness.get_by_label("Mute guest").click();
-	harness.run_steps(2);
-	let muted = |name: &str| {
-		let state = engine.state.lock().unwrap();
-		state.collection().audio.get(name).is_some_and(|audio| audio.muted)
-	};
-	assert!(muted("guest") && !muted("caller"), "the row's mute is its sound's");
-	harness.get_by_label("guest options").click();
-	harness.run_steps(2);
-	harness.get_by_label("Monitor in headphones");
-	harness.get_by_label("guest delay");
-
 	drop(harness);
 	quit(engine, &started, &runtime);
 }
 
 /// Add's Guests tab, in a room with a guest in a scene and heard, and one
 /// waiting: a typed name makes a link shown as a code, hidden again; a card
-/// places its guest in one click and sends their sound to the stream, which
-/// the Hear button does alone; a menu makes a new link and removes the guest
-/// from every scene. It draws no view.
+/// places its guest in one click, which plays their sound; a menu makes a new
+/// link and removes the guest from every scene. It draws no view.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
 fn add_invites_and_places_guests() {
@@ -2844,7 +2830,7 @@ fn add_invites_and_places_guests() {
 	harness.run_steps(2);
 	assert!(harness.query_by_label("Invite Robin").is_some(), "a new link shows");
 
-	// The Hear button sends the sound alone, as placing does.
+	// A click places them in the edited scene, which plays their sound.
 	// Below the first row, so scrolled to with the wheel as a person would.
 	harness.hover_at(harness.get_by_label("Add Robin").rect().center());
 	harness.run_steps(1);
@@ -2855,13 +2841,11 @@ fn add_invites_and_places_guests() {
 		modifiers: egui::Modifiers::NONE,
 	});
 	harness.run_steps(3);
-	harness.get_by_label("Hear Sam").click();
-	harness.run_steps(2);
-	assert!(heard("Sam") && !shown("Sam"), "heard, though in no scene");
-	assert!(harness.query_by_label("Hear Sam").is_none(), "nothing left to hear");
-	assert!(harness.query_by_label("Hear Robin").is_some(), "only theirs was sent");
+	assert!(!heard("Sam") && !shown("Sam"), "in no scene, so not heard");
+	assert!(harness.query_by_label("Hear Sam").is_none(), "no sound without a layer");
 	harness.get_by_label("Add Sam").click();
 	harness.run_steps(2);
+	assert!(heard("Sam"), "heard once placed");
 	assert!(shown("Sam"), "a click places them in the edited scene");
 
 	// Removed from every scene, and no longer heard.
@@ -3744,11 +3728,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			harness.run_steps(4);
 		}
 		View::History => {
-			harness
-				.get_all(by().label_contains("Mute "))
-				.next()
-				.expect("a sound to mute")
-				.click();
+			harness.get_by_label("Hide bar").click();
 			harness.run_steps(2);
 			harness.get_by_label("History").click();
 			harness.run_steps(4);
@@ -3962,15 +3942,11 @@ fn enable(harness: &mut Harness<'_, Window>, mods: &[Mod]) {
 /// Mute the first sound, open the health dot's popover, and rest the pointer
 /// on undo until its tooltip shows.
 fn hover(harness: &mut Harness<'_, Window>) {
-	harness
-		.get_all(by().label_contains("Mute "))
-		.next()
-		.expect("a sound to mute")
-		.click();
+	harness.get_by_label("Hide bar").click();
 	harness.run_steps(2);
 	harness.get_by_label("No relay").click();
 	harness.run_steps(2);
-	harness.get_by_label_contains("Undo: Mute").hover();
+	harness.get_by_label_contains("Undo: ").hover();
 	// egui shows a tooltip once the pointer rests half a second.
 	harness.run_steps(4);
 }

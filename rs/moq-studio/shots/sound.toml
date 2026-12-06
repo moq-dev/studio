@@ -39,6 +39,7 @@ gain = 0.2 # -14 dB
 pan = -0.25
 
 [audio.guest]
+gain = 1.0
 muted = true
 
 [[scenes]]

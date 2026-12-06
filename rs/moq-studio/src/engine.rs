@@ -4280,7 +4280,7 @@ mod tests {
 			}
 		};
 		kio::clock::timeout(TIMEOUT, ended()).await.expect("the bed ends");
-		// Both clips are heard on program.
+		// Both clips are heard on program, and the top layer shows the bed.
 		let rested = |name: &str, shown| {
 			let live = |program| health::Live {
 				program,
@@ -4293,7 +4293,7 @@ mod tests {
 			(name.to_string(), Status::Ended, reach)
 		};
 		let stopped = engine.local(kio::clock::now()).stopped;
-		assert_eq!(stopped, [rested("bed", false)]);
+		assert_eq!(stopped, [rested("bed", true)]);
 
 		{
 			let mut state = engine.state.lock().unwrap();
@@ -4313,7 +4313,7 @@ mod tests {
 		assert!(!shown.contains("sting") && !shown.contains("matte"), "{shown:?}");
 		kio::clock::timeout(TIMEOUT, ended()).await.expect("the clip rests");
 		let stopped = engine.local(kio::clock::now()).stopped;
-		assert_eq!(stopped, [rested("bed", false)]);
+		assert_eq!(stopped, [rested("bed", true)]);
 
 		{
 			let mut state = engine.state.lock().unwrap();
@@ -4325,7 +4325,7 @@ mod tests {
 			state.commit(draft, None).unwrap();
 		}
 		let stopped = engine.local(kio::clock::now()).stopped;
-		let both = [rested("bed", false), rested("sting", true)];
+		let both = [rested("bed", true), rested("sting", true)];
 		assert_eq!(stopped, both, "placed, it counts");
 
 		let stopping = engine.clone();
@@ -5467,9 +5467,6 @@ mod tests {
 			],
 			..moq_scene::Scene::new("tall")
 		});
-		collection
-			.top
-			.push(moq_scene::Item::new("tone", moq_scene::Rect::default()));
 		let engine = start(gpu, relays, dir.path(), autosave, loaded)
 			.await
 			.expect("the studio starts");
@@ -5481,9 +5478,9 @@ mod tests {
 		program.sees(RED).await;
 		tall.sees(RED).await;
 
-		// The tone plays once as it opens. From the first silence the
-		// program's viewer hears after that, what either viewer hears of it is
-		// the cut's.
+		// The tone plays once as it opens, unheard off program. From the first
+		// silence the program's viewer hears after that, what either viewer
+		// hears of it is the cut's.
 		let ended = kio::clock::timeout(TIMEOUT, async {
 			loop {
 				let run = engine.state.lock().unwrap().sources.get("tone").unwrap().run();
