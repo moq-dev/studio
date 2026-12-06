@@ -57,6 +57,8 @@ enum View {
 	Refused,
 	/// Studio with its picture locked and the layers' rail closed.
 	Locked,
+	/// Studio saying `text`, as an action's outcome.
+	Said(&'static str),
 	/// Studio with the options of the sound called this open from its gear.
 	SoundOptions(&'static str),
 	/// The MIX page in a view, with the strip of the sound named open.
@@ -251,6 +253,10 @@ const BUILD: View = View::Build {
 	index: Some(1),
 };
 
+/// A message as long as recording into a macOS temporary folder says.
+const SAID: &str =
+	"recording into /private/var/folders/9d/l02zfgrs7c16twd3wbpdmhkc0000gn/T/tmp.HrrhFAOJJ9/recorded/recordings";
+
 /// The studio on the shots' show, at the mock-ups' size, turned to `view`.
 fn on_show(view: View) -> Open {
 	Open::Studio {
@@ -348,6 +354,9 @@ views! {
 	/// A window snapped beside a game stacks the picture, the scenes, and the
 	/// sound.
 	studio_compact: Still, Open::Studio { view: View::Page(Page::Studio), size: HALF, show: "show.toml", relay: false };
+	/// A long message in a window as small as a 1024x768 screen leaves it:
+	/// it keeps between the page's columns, clear of Add a layer.
+	studio_said: Still, Open::Studio { view: View::Said(SAID), size: egui::vec2(1024.0, 681.0), show: "show.toml", relay: false };
 	/// Studio with the host's layer selected, as the `overhaul-edit` mock-up
 	/// frame has it: its row in Layers, its handles and the toolbar of what
 	/// acts on the picture, and the inspector's essentials with More closed.
@@ -3573,6 +3582,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		View::Health => studio.details(),
 		View::Hover
 		| View::Going
+		| View::Said(_)
 		| View::History
 		| View::PadHover
 		| View::RemovePrompt
@@ -3724,6 +3734,14 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			};
 			studio.going();
 			harness.run_steps(4);
+		}
+		// Said once the window settled, which can outlast the message.
+		View::Said(text) => {
+			let App::Studio(studio) = &mut harness.state_mut().app else {
+				panic!("the studio stays open")
+			};
+			studio.say(text);
+			harness.run_steps(2);
 		}
 		View::EndConfirm => {
 			harness.get_by_label("Live: end the stream").click();
