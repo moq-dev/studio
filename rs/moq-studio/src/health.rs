@@ -221,6 +221,9 @@ pub struct Local {
 	/// Each broadcast's video: the program's as `None`, then each
 	/// published scene's by name.
 	pub broadcasts: BTreeMap<Option<String>, Video>,
+	/// The portrait picture's video, renditions in the program's broadcast,
+	/// while the show goes out in both.
+	pub portrait: Option<Video>,
 	/// Each program track's share of the connection's bandwidth, by name: a
 	/// published scene's prefixed with its name and a slash.
 	pub grants: BTreeMap<String, Option<Rate>>,
@@ -586,27 +589,32 @@ impl Sampler {
 			sources = Some(theirs);
 		}
 
-		let drops = previous
+		let drawn = previous
 			.as_ref()
-			.map(|previous| {
-				let drawn = local.rendered.saturating_sub(previous.local.rendered);
-				let broadcasts = local.broadcasts.iter();
-				broadcasts
-					.filter_map(|(name, video)| {
-						let before = previous.local.broadcasts.get(name)?;
-						if before.generation != video.generation {
-							return None;
-						}
-						let drops = Drops {
-							drawn,
-							dropped: video.dropped.saturating_sub(before.dropped),
-							encoded: video.encoded.saturating_sub(before.encoded),
-						};
-						Some((name.clone(), drops))
-					})
-					.collect()
+			.map(|previous| local.rendered.saturating_sub(previous.local.rendered));
+		// A video's frames since the last interval, unless it is another
+		// video since.
+		let since = |video: &Video, before: Option<&Video>| {
+			let before = before.filter(|before| before.generation == video.generation)?;
+			Some(Drops {
+				drawn: drawn?,
+				dropped: video.dropped.saturating_sub(before.dropped),
+				encoded: video.encoded.saturating_sub(before.encoded),
 			})
-			.unwrap_or_default();
+		};
+		let earlier = previous.as_ref().map(|previous| &previous.local);
+		let drops = local
+			.broadcasts
+			.iter()
+			.filter_map(|(name, video)| {
+				let before = earlier.and_then(|earlier| earlier.broadcasts.get(name));
+				Some((name.clone(), since(video, before)?))
+			})
+			.collect();
+		let portrait = local.portrait.as_ref().and_then(|video| {
+			let before = earlier.and_then(|earlier| earlier.portrait.as_ref());
+			since(video, before)
+		});
 		let seen = report.broadcasts.iter().zip(&watched).map(|(broadcast, viewers)| Seen {
 			name: broadcast.name.as_deref(),
 			viewers,
@@ -622,6 +630,7 @@ impl Sampler {
 			relays: &report.relays,
 			local: &local,
 			drops,
+			portrait,
 			uplink: &report.uplink,
 			broadcasts: seen.collect(),
 			thresholds: &self.thresholds,
@@ -934,6 +943,8 @@ struct Facts<'a> {
 	/// Each broadcast's frames over the last interval, once there was
 	/// one.
 	drops: BTreeMap<Option<String>, Drops>,
+	/// The portrait picture's frames over the last interval, likewise.
+	portrait: Option<Drops>,
 	uplink: &'a Uplink,
 	/// What each broadcast's viewers report, the program's first.
 	broadcasts: Vec<Seen<'a>>,
@@ -951,10 +962,52 @@ struct Seen<'a> {
 
 /// `cause` said of the broadcast `scene` names: a published scene's names it.
 fn on(scene: Option<&str>, cause: String) -> String {
-	let Some(name) = scene else { return cause };
+	match scene {
+		Some(name) => prefixed(&format!("On scene `{name}`"), cause),
+		None => cause,
+	}
+}
+
+/// `cause` after `prefix` and a comma, lowercased to follow it.
+fn prefixed(prefix: &str, cause: String) -> String {
 	let mut chars = cause.chars();
 	let first = chars.next().map(|first| first.to_lowercase().to_string());
-	format!("On scene `{name}`, {}{}", first.unwrap_or_default(), chars.as_str())
+	format!("{prefix}, {}{}", first.unwrap_or_default(), chars.as_str())
+}
+
+/// `cause` said of the portrait picture.
+fn in_portrait(cause: String) -> String {
+	prefixed("In the portrait picture", cause)
+}
+
+/// What `video`'s frames over the last interval, `drops`, show wrong with
+/// its encoder, said by `said`.
+fn encoder_problem(
+	video: &Video,
+	drops: &Drops,
+	limits: &health::Limits<f64>,
+	said: impl Fn(String) -> String,
+) -> Option<Problem> {
+	if !video.encoding || video.failed.is_some() {
+		return None;
+	}
+	let encoder = video.encoder.as_deref().unwrap_or("the encoder");
+	if drops.drawn > 0 && drops.encoded == 0 && drops.dropped == 0 && video.encoder.is_some() {
+		return Some(Problem {
+			verdict: Verdict::Unhealthy,
+			cause: said(format!(
+				"The encoder is stuck: {encoder} produced nothing in the last second."
+			)),
+		});
+	}
+	let share = ratio(drops.dropped, drops.drawn)?;
+	Some(Problem {
+		verdict: grade_above(share, limits.degraded, limits.unhealthy),
+		cause: said(format!(
+			"The encoder is behind: {encoder} had no room for {} of {} program frames in the last second.",
+			drops.dropped, drops.drawn
+		)),
+	})
 }
 
 /// Name each problem the facts show, worst first.
@@ -1004,6 +1057,12 @@ fn problems(facts: &Facts<'_>) -> Vec<Problem> {
 				on(name.as_deref(), format!("The output stopped: {failed}.")),
 			);
 		}
+	}
+	if let Some(failed) = local.portrait.as_ref().and_then(|video| video.failed.as_ref()) {
+		add(
+			Verdict::Unhealthy,
+			in_portrait(format!("The output stopped: {failed}.")),
+		);
 	}
 
 	// A clause saying what `live` does instead, as a verb that agrees with it.
@@ -1065,36 +1124,19 @@ fn problems(facts: &Facts<'_>) -> Vec<Problem> {
 		);
 	}
 
+	let limits = &facts.thresholds.publisher.skipped;
 	for (name, drops) in &facts.drops {
 		let Some(video) = local.broadcasts.get(name) else {
 			continue;
 		};
-		if !video.encoding || video.failed.is_some() {
-			continue;
+		if let Some(problem) = encoder_problem(video, drops, limits, |cause| on(name.as_deref(), cause)) {
+			add(problem.verdict, problem.cause);
 		}
-		let encoder = video.encoder.as_deref().unwrap_or("the encoder");
-		let share = ratio(drops.dropped, drops.drawn);
-		let limits = &facts.thresholds.publisher.skipped;
-		if drops.drawn > 0 && drops.encoded == 0 && drops.dropped == 0 && video.encoder.is_some() {
-			add(
-				Verdict::Unhealthy,
-				on(
-					name.as_deref(),
-					format!("The encoder is stuck: {encoder} produced nothing in the last second."),
-				),
-			);
-		} else if let Some(share) = share {
-			add(
-				grade_above(share, limits.degraded, limits.unhealthy),
-				on(
-					name.as_deref(),
-					format!(
-						"The encoder is behind: {encoder} had no room for {} of {} program frames in the last second.",
-						drops.dropped, drops.drawn
-					),
-				),
-			);
-		}
+	}
+	if let (Some(video), Some(drops)) = (&local.portrait, &facts.portrait)
+		&& let Some(problem) = encoder_problem(video, drops, limits, in_portrait)
+	{
+		add(problem.verdict, problem.cause);
 	}
 
 	let uplink = facts.uplink;
@@ -1491,6 +1533,7 @@ mod tests {
 			relays: &[],
 			local,
 			drops: BTreeMap::new(),
+			portrait: None,
 			uplink,
 			broadcasts: vec![Seen {
 				name: None,
@@ -1631,6 +1674,33 @@ mod tests {
 		assert_eq!(
 			causes(super::problems(&facts)),
 			["On scene `tall`, the output stopped: video: the encoder failed."]
+		);
+
+		// The portrait picture's renditions, in the program's broadcast, are
+		// graded as a video of their own.
+		let mut local = super::tests::local(encoding("nvenc"), None);
+		local.portrait = Some(encoding("nvenc"));
+		let mut facts = super::tests::facts(&local, &uplink, &[], &[]);
+		facts.drops = BTreeMap::from([(None, drops(0, 30))]);
+		facts.portrait = Some(drops(15, 15));
+		assert_eq!(
+			causes(super::problems(&facts)),
+			[
+				"In the portrait picture, the encoder is behind: nvenc had no room for 15 of 30 program frames in the last second."
+			]
+		);
+		let mut stopped = local.clone();
+		stopped.portrait = Some(Video {
+			failed: Some("video: the encoder failed".into()),
+			..encoding("nvenc")
+		});
+		let facts = super::tests::Facts {
+			local: &stopped,
+			..facts
+		};
+		assert_eq!(
+			causes(super::problems(&facts)),
+			["In the portrait picture, the output stopped: video: the encoder failed."]
 		);
 	}
 

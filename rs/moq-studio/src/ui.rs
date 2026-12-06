@@ -2491,10 +2491,14 @@ fn expiry(expires: kio::clock::Wall, now: kio::clock::Wall) -> String {
 	}
 }
 
-/// What each encoder of the published scene `name`, the program for `None`,
-/// costs: the sizes it publishes, or with `recording`, what the recording's
-/// own encoder costs.
-fn renditions(ui: &mut Ui, name: Option<&str>, video: &crate::engine::VideoStats, recording: bool) {
+/// What each encoder of the video `id` names costs: the sizes it publishes,
+/// or with `recording`, what the recording's own encoder costs.
+fn renditions(
+	ui: &mut Ui,
+	id: impl std::hash::Hash + std::fmt::Debug,
+	video: &crate::engine::VideoStats,
+	recording: bool,
+) {
 	let count = |value: &std::sync::atomic::AtomicU64| value.load(Ordering::Relaxed);
 	let millis = |value: &std::sync::atomic::AtomicU64| format!("{:.1} ms", count(value) as f64 / 1000.0);
 	// Only the sizes published, since a small picture, or an encoder that
@@ -2508,7 +2512,7 @@ fn renditions(ui: &mut Ui, name: Option<&str>, video: &crate::engine::VideoStats
 	if !recording && published > 1 {
 		columns.push(("Half size", half));
 	}
-	egui::Grid::new(("renditions", name, recording)).show(ui, |ui| {
+	egui::Grid::new(("renditions", id, recording)).show(ui, |ui| {
 		ui.strong("");
 		for (heading, _) in &columns {
 			ui.strong(*heading);

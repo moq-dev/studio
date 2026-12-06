@@ -722,8 +722,7 @@ impl Panels {
 		};
 		let both = self.engine.state.lock().unwrap().collection().portrait.then(|| {
 			format!(
-				"Both formats go to each relay: landscape at {broadcast}, portrait at {broadcast}/{}.",
-				moq_scene::PORTRAIT
+				"Landscape and portrait go out together at {broadcast}: each viewer gets the one shaped like their screen."
 			)
 		});
 		let watched = self.engine.watched();
