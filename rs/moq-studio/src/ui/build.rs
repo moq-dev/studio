@@ -571,10 +571,7 @@ impl Panels {
 			if let Some(at) = target.filter(|_| self.selection.as_ref() == Some(&*dropped)) {
 				let held = shown[at].0.clone();
 				spot = Some(Spot::Layer(held.layer.clone(), shown[at].1.source.clone()));
-				result = super::slots::assign(state, &dropped, &held);
-				if result.is_ok() {
-					self.select(Some(held));
-				}
+				result = self.swap(state, &dropped, held);
 			}
 			target = None;
 		}
@@ -584,10 +581,8 @@ impl Panels {
 			{
 				let held = shown[at].0.clone();
 				spot = Some(Spot::Layer(held.layer.clone(), shown[at].1.source.clone()));
-				result = super::slots::assign(state, &drag.picked.clone(), &held);
-				if result.is_ok() {
-					self.select(Some(held));
-				}
+				let dragged = drag.picked.clone();
+				result = self.swap(state, &dragged, held);
 			}
 		} else if let Some(drag) = &mut self.drag
 			&& let Some(pos) = response.interact_pointer_pos()
@@ -742,6 +737,14 @@ impl Panels {
 				});
 		}
 		(spot, result)
+	}
+
+	/// Swap `dragged` into the slot `held` is in, then select `dragged` at
+	/// its new place there, so the inspector and Delete stay on it.
+	fn swap(&mut self, state: &mut State, dragged: &Picked, held: Picked) -> anyhow::Result<()> {
+		super::slots::assign(state, dragged, &held)?;
+		self.select(Some(Picked { id: dragged.id, ..held }));
+		Ok(())
 	}
 
 	/// Move the selected layer a canvas pixel for each arrow key pressed

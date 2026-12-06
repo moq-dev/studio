@@ -2269,6 +2269,96 @@ fn idle_replay_does_not_cover_a_new_picture() {
 	quit(engine, &started, &runtime);
 }
 
+/// A backdrop still starting when a display is added hides nothing yet. Once
+/// it draws, the untouched display moves in front as an inset; a moved one
+/// stays where it was put.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_backdrop_drawing_late_rechecks_an_untouched_addition() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let mut collection = show::first(moq_scene::Canvas::default(), false).unwrap();
+	let full = moq_scene::Rect::fill(&collection.canvas);
+	let layer = moq_scene::Layer::scene(&collection.scenes[0].name);
+	// A saved image the test host never draws, whose first picture the test supplies.
+	collection.sources.insert(
+		"Backdrop".into(),
+		Source::Image {
+			path: "backdrop.png".into(),
+		},
+	);
+	collection.scenes[0].items.push(moq_scene::Item::new("Backdrop", full));
+	std::fs::write("show.toml", collection.to_toml().unwrap()).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started");
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio starts on its first frame")
+	};
+	let mut listing = add_devices();
+	listing.displays.as_mut().unwrap()[0].size = Some([1920, 1080]);
+	studio.seed_devices(listing);
+	let backdrop = |_: &moq_scene::Compositor, capture: &str| (capture == "Backdrop").then_some((1920, 1080));
+	let add = |harness: &mut Harness<'_, Window>| {
+		let App::Studio(studio) = &mut harness.state_mut().app else {
+			panic!("the studio stays open")
+		};
+		studio.open_add(Some(AddKind::Screen));
+		harness.run_steps(2);
+		harness.get_by_label("Add Display 1").click();
+		harness.run_steps(2);
+		let mut state = engine.state.lock().unwrap();
+		let items = state.collection().items(&layer).unwrap().to_vec();
+		assert_eq!((items[0].source.as_str(), items[0].rect), ("Display 1", full));
+		assert_eq!(items[1].source, "Backdrop");
+		// Whether the image read has failed yet on this host, it was starting.
+		state.wait_for_starting(&layer, 0, ["Backdrop".to_string()].into());
+		state.size_ready_layers(|_, _| None).unwrap();
+		let unchanged = state.collection().items(&layer).unwrap()[0].clone();
+		assert_eq!((unchanged.source.as_str(), unchanged.rect), ("Display 1", full));
+	};
+
+	add(&mut harness);
+	{
+		let mut state = engine.state.lock().unwrap();
+		state.size_ready_layers(backdrop).unwrap();
+		let items = state.collection().items(&layer).unwrap();
+		assert_eq!(items[0].source, "Backdrop");
+		let display = &items[1];
+		assert_eq!(display.source, "Display 1", "moved in front of the backdrop");
+		assert!(display.rect.width < full.width / 2.0, "as an inset: {:?}", display.rect);
+		assert_eq!(display.rect.width / display.rect.height, 16.0 / 9.0);
+		state.undo().unwrap();
+		let undone = &state.collection().items(&layer).unwrap()[0];
+		assert_eq!((undone.source.as_str(), undone.rect), ("Display 1", full));
+		state.undo().unwrap();
+		assert_eq!(
+			state.collection().items(&layer).unwrap().len(),
+			1,
+			"the addition undone"
+		);
+	}
+
+	// Adding again records a new edit, which drops the undone ones.
+	add(&mut harness);
+	{
+		let mut state = engine.state.lock().unwrap();
+		let moved = moq_scene::Item {
+			rect: moq_scene::Rect { x: 40.0, ..full },
+			..state.collection().items(&layer).unwrap()[0].clone()
+		};
+		let mut draft = state.collection().draft("Move the display");
+		draft.set_item(&layer, 0, moved.clone()).unwrap();
+		state.commit(draft, None).unwrap();
+		state.size_ready_layers(backdrop).unwrap();
+		let items = state.collection().items(&layer).unwrap();
+		assert_eq!(items[0], moved, "a moved display stays behind where it was put");
+	}
+	drop(harness);
+	quit(engine, &started, &runtime);
+}
+
 /// Exercise first-frame sizing on the program clock with a real source.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
@@ -2859,6 +2949,28 @@ fn a_row_dropped_on_a_slot_after_a_guest_appears_moves_nothing() {
 		slot_of(&guests(), "logo"),
 		Some(moq_scene::Slot::Main),
 		"the row's drop put the logo in the main slot"
+	);
+	// The logo stays selected in its new slot, so Delete removes it rather
+	// than the layer it displaced.
+	let count = guests().len();
+	harness.key_press(egui::Key::Delete);
+	harness.run_steps(2);
+	let deleted = guests();
+	assert_eq!(deleted.len(), count - 1, "Delete removed one layer");
+	assert!(
+		deleted.iter().all(|item| item.source != "logo"),
+		"Delete removed the logo"
+	);
+	assert!(
+		deleted.iter().any(|item| item.source == "Main"),
+		"the displaced layer stays"
+	);
+	harness.get_by_label_contains("Undo: ").click();
+	harness.run_steps(2);
+	assert_eq!(
+		slot_of(&guests(), "logo"),
+		Some(moq_scene::Slot::Main),
+		"the removal undone"
 	);
 	harness.get_by_label_contains("Undo: ").click();
 	harness.run_steps(2);

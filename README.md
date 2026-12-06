@@ -357,7 +357,10 @@ the rectangle where the new picture would fit, it goes in front as a
 picture-in-picture, up to 30% of the canvas width, in the first clear corner
 (bottom right, bottom left, top right, then top left). It goes in the bottom
 right if every corner is occupied. A source starts taking up space in this
-calculation once it has a picture to draw. A color goes behind everything.
+calculation once it has a picture to draw. If a source that was still
+starting then draws over a layer added with a click and left untouched, Add
+checks again and moves the new layer in front as an inset if it is covered.
+An idle Replay leaves room until it plays. A color goes behind everything.
 A web page or overlay starts at its own size, scaled down and centered if it
 is larger than the canvas.
 With **Both at once** on, Add places the layer in both pictures. If only
@@ -392,7 +395,7 @@ A layer in a [slot](#slots-and-roles) is outlined on the picture, dashed, with
 a chip naming its role, or **Guest** or its slot, and a tag naming the source
 it shows. It has no handles, nor Fit and Fill, since its slot places it: drag
 it onto another slot, or drag a row of Layers onto a slot, to swap the two
-layers' places. A row in a slot says **Main slot** or **Tile** before what it
+layers' places; the dragged layer stays selected in its new slot. A row in a slot says **Main slot** or **Tile** before what it
 shows. The row's menu puts a layer in the main slot or a tile, or sets it
 free where it is drawn.
 

@@ -19,6 +19,12 @@ showed mostly black.
 - When a source reports its size late, fit the untouched layer once. The
   pending fit is session-only. Reopening a saved show before the first
   frame keeps the saved rectangle until it is resized manually.
+- A layer dragged onto an occupied slot stays selected at its destination,
+  so the inspector and Delete act on it (maintainer, 2026-12-06).
+- When a source that was already starting at Add draws its first picture,
+  recheck coverage for untouched click additions under it and move a covered
+  one in front as an inset. An idle Replay still leaves room for new
+  pictures (maintainer, 2026-12-06).
 
 ## Waiting
 

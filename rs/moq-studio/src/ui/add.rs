@@ -555,12 +555,11 @@ impl Panels {
 			}
 			Ok(())
 		})?;
-		if pending {
-			let first = match landing {
-				Some(_) => FirstFrame::Fit,
-				None => FirstFrame::Place,
-			};
-			state.size_on_first_frame(&layer, index, first);
+		match (pending, landing) {
+			(true, Some(_)) => state.size_on_first_frame(&layer, index, FirstFrame::Fit),
+			(true, None) => state.size_on_first_frame(&layer, index, FirstFrame::Place),
+			(false, None) => state.place_when_drawn(&layer, index),
+			(false, Some(_)) => {}
 		}
 		Ok(())
 	}
@@ -1602,10 +1601,11 @@ fn own(shown: Option<&Source>) -> Option<[f32; 2]> {
 pub(super) fn put(state: &State, layer: &Layer, name: &str, picture: Picture) -> (usize, Item) {
 	let collection = state.collection();
 	let canvas = collection.canvas(layer.scene.as_deref()).unwrap_or(collection.canvas);
-	let landscape = drawings(state, collection, layer, Format::Landscape, canvas);
+	let drew = |capture: &str| state.compositor.picture_size(capture).is_some();
+	let landscape = drawings(state, collection, layer, Format::Landscape, canvas, &drew);
 	let portrait = collection
 		.dual(layer)
-		.then(|| drawings(state, collection, layer, Format::Portrait, canvas));
+		.then(|| drawings(state, collection, layer, Format::Portrait, canvas, &drew));
 	let turned = collection.canvas_of(Format::Portrait);
 	let portrait = portrait.as_ref().map(|(items, pinned)| Among {
 		items,

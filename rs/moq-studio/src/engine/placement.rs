@@ -133,23 +133,20 @@ pub(crate) fn corner(among: &Among, shape: Option<f32>) -> Rect {
 		.unwrap_or_else(|| pip(corners[0]))
 }
 
-/// The scene's layers and any pinned layers above them, with only drawable pictures visible.
+/// The scene's layers and any pinned layers above them, with only drawable
+/// pictures visible, as `drew` says which captures have a picture.
 pub(crate) fn drawings(
 	state: &State,
 	collection: &Collection,
 	layer: &Layer,
 	format: Format,
 	canvas: Canvas,
+	drew: &dyn Fn(&str) -> bool,
 ) -> (Vec<Item>, Vec<Item>) {
 	let drawing = |layer| {
 		let mut items = drawn_items(state, collection, layer, format);
 		for item in items.iter_mut().filter(|item| item.visible) {
-			let capture = collection.capture(&item.source);
-			item.visible = match collection.sources.get(capture) {
-				Some(Source::Color { .. } | Source::Scene { .. } | Source::Program) => true,
-				Some(_) => state.compositor.picture_size(capture).is_some(),
-				None => false,
-			};
+			item.visible = drawable(collection, collection.capture(&item.source), drew);
 		}
 		items
 	};
@@ -160,6 +157,16 @@ pub(crate) fn drawings(
 		Vec::new()
 	};
 	(items, pinned)
+}
+
+/// Whether the source `capture` names has a picture to draw, as `drew` says
+/// for a capture. Colors, nested scenes, and the program draw without one.
+pub(crate) fn drawable(collection: &Collection, capture: &str, drew: &dyn Fn(&str) -> bool) -> bool {
+	match collection.sources.get(capture) {
+		Some(Source::Color { .. } | Source::Scene { .. } | Source::Program) => true,
+		Some(_) => drew(capture),
+		None => false,
+	}
 }
 
 /// The layer's items at the places the selected format draws them.
