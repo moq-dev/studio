@@ -4,9 +4,9 @@ name: macOS
 # sources and the virtual camera's extension, signs it ad hoc with the
 # release's hardened runtime and entitlements, less those only the release's
 # provisioning profile grants, runs the browser-source tests against it,
-# packs it into a disk image, and checks the app in the image launches and
-# lists devices. Pull requests that change the packaging run it; nightly runs
-# it against main.
+# packs it into a disk image, and checks the app in the image launches,
+# lists devices, and records a clip that decodes. Pull requests that change
+# the packaging run it; nightly runs it against main.
 # release.yml calls it with `sign`, which signs and notarizes the app as the
 # Developer ID, then the disk image holding it, checks them again, and ships
 # the images.
@@ -95,6 +95,12 @@ jobs:
       - name: Pack
         run: packaging/macos/dmg.sh "kixel.live Studio.app" "moq-studio-macos-${{ matrix.arch }}.dmg"
 
+      # smoke.sh checks its recording with FFmpeg, which the image lacks.
+      - name: Install FFmpeg
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: command -v ffmpeg || brew install ffmpeg
+
       - name: Smoke test
         run: packaging/macos/smoke.sh "moq-studio-macos-${{ matrix.arch }}.dmg"
 
@@ -135,7 +141,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: packaging/macos
+          # What smoke.sh runs: the clip it records and the check of the
+          # recording.
+          sparse-checkout: |
+            packaging/macos
+            packaging/recording.sh
+            rs/moq-scene/src/test_data/clip.mkv
           sparse-checkout-cone-mode: false
 
       - name: Download
@@ -242,6 +253,12 @@ jobs:
           [[ $assessment == *"source=Notarized Developer ID"* ]]
           # Allowed to install the camera extension.
           codesign -d --entitlements - --xml "kixel.live Studio.app" | grep com.apple.developer.system-extension.install >/dev/null
+
+      # smoke.sh checks its recording with FFmpeg, which the image lacks.
+      - name: Install FFmpeg
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: command -v ffmpeg || brew install ffmpeg
 
       # The app as the image holds it, which is what users run.
       - name: Smoke test
