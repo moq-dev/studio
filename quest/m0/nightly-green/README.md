@@ -47,8 +47,7 @@ later failures seen through 2026-12-06:
 | v4l2loopback, macOS `just ci`, Windows build, Flatpak (x86_64), macOS app (arm64) | green | none |
 
 The Windows build job passed every run, so it does not overlap
-[the studio's checks on Windows](/quest/m0/windows-checks.md) or
-[Studio on Windows](/quest/m0/app-windows.md), which run the studio on
+[Studio on Windows](/quest/m0/app-windows.md), which runs the studio on
 real hardware.
 
 ## Related

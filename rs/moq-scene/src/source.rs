@@ -3970,13 +3970,17 @@ mod tests {
 		local(async {
 			let dir = tempfile::tempdir().unwrap();
 			let (mut context, origin) = context(dir.path());
+			// Opened before the bus starts: while an encoder opens on its own
+			// thread the runtime idles, so the paused clock jumps from one tick
+			// of the origin's clock to the next, hours on a busy host, which
+			// `listen` would then mix through 10 ms at a time.
+			let mut live = live(&origin, false).await;
+			let mut cam = live_at(&origin, "room/cam", true).await;
 			let (bus, driver) = Bus::new(Default::default()).unwrap();
 			let mut at = kio::clock::now();
 			let (mut mixer, mixed) = Mixer::new(driver, at);
 			context.bus = bus;
 			context.mixed = mixed;
-			let mut live = live(&origin, false).await;
-			let mut cam = live_at(&origin, "room/cam", true).await;
 			let mut collection = collection();
 			collection.sources.insert(
 				"cam".into(),
