@@ -1569,29 +1569,36 @@ impl Driver {
 	/// place as it changes.
 	async fn follow_still(&self, broadcast: &moq_net::broadcast::Consumer, name: String) -> Result<(), Error> {
 		let mut priorities = self.priority.clone();
-		let subscription = |priority: i8| {
-			moq_net::track::Subscription::default().with_ranges([
-				moq_net::track::Range::ALL.with_priority(hang::catalog::PRIORITY.video.saturating_add(priority))
-			])
+		// The default, latest-only ranges, so an older snapshot never replaces a newer one.
+		let ranked = |mut subscription: moq_net::track::Subscription, priority: i8| {
+			for range in &mut subscription.ranges {
+				range.priority = hang::catalog::PRIORITY.video.saturating_add(priority);
+			}
+			subscription
 		};
-		let first = subscription(*priorities.borrow_and_update());
+		let first = ranked(moq_net::track::Subscription::default(), *priorities.borrow_and_update());
 		let mut track = broadcast.track(&name)?.subscribe(first).await?;
 		let control = track.control();
-		loop {
-			tokio::select! {
-				group = track.recv_group() => {
-					let Some(mut group) = group? else {
-						return Ok(());
-					};
-					if let Some(frame) = group.read_frame().await? {
-						self.show(decode(&frame.payload).map_err(|err| Error::Image(format!("{name}: {err}")))?);
-					}
-				}
-				// Closed only once the track ended, which the next read reports.
-				Ok(()) = priorities.changed() => {
-					let _ = control.update(subscription(*priorities.borrow_and_update()));
+		// Moved apart from reading, so a picture still downloading moves too.
+		let rerank = async {
+			while priorities.changed().await.is_ok() {
+				let priority = *priorities.borrow_and_update();
+				// Closed only once the track ended, which the read reports.
+				let _ = control.update(ranked(control.subscription(), priority));
+			}
+			std::future::pending().await
+		};
+		let read = async {
+			while let Some(mut group) = track.recv_group().await? {
+				if let Some(frame) = group.read_frame().await? {
+					self.show(decode(&frame.payload).map_err(|err| Error::Image(format!("{name}: {err}")))?);
 				}
 			}
+			Ok(())
+		};
+		tokio::select! {
+			read = read => read,
+			never = rerank => never,
 		}
 	}
 
