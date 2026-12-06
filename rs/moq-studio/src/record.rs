@@ -1147,9 +1147,10 @@ impl<E: moq_mux::catalog::hang::CatalogExt> Stream for Listing<E> {
 	}
 }
 
-/// `media` narrowed to its largest video rendition, since players show only
-/// one video track: the program's canvas size, or a broadcast source's best
-/// picture. It stays in the file while its publisher disables it, as the
+/// `media` narrowed to its largest video rendition of its highest
+/// preference, since players show only one video track: the program's canvas
+/// size, or a broadcast source's best picture in its main format, not a
+/// secondary orientation as large. It stays in the file while its publisher disables it, as the
 /// bandwidth grant does the program's for viewers: its pictures stop, and
 /// resume, on the same track.
 fn largest_video(mut media: hang::Catalog) -> hang::Catalog {
@@ -1160,7 +1161,7 @@ fn largest_video(mut media: hang::Catalog) -> hang::Catalog {
 		.video
 		.renditions
 		.iter()
-		.max_by_key(|(_, config)| pixels(config))
+		.max_by_key(|(_, config)| (config.preference, pixels(config)))
 		.map(|(name, _)| name.clone());
 	media.video.renditions.retain(|name, _| Some(name) == largest.as_ref());
 	for config in media.video.renditions.values_mut() {
@@ -2398,7 +2399,8 @@ mod tests {
 	}
 
 	/// The program's file holds its canvas size alone, kept on while the grant
-	/// disables it for viewers, with the audio.
+	/// disables it for viewers, with the audio, and not the portrait picture
+	/// beside it.
 	#[test]
 	fn the_program_records_its_canvas_size() {
 		let video = |width: u32, height: u32, enabled: bool| {
@@ -2412,6 +2414,10 @@ mod tests {
 		let mut media: hang::Catalog = Default::default();
 		media.video.renditions.insert("0.avc3".into(), video(960, 540, true));
 		media.video.renditions.insert("1.avc3".into(), video(1920, 1080, false));
+		// A portrait picture as large, ranked below the main format.
+		let mut tall = video(1080, 1920, true);
+		tall.preference = -1;
+		media.video.renditions.insert("0a.avc3".into(), tall);
 		let audio = hang::catalog::AudioConfig::new(hang::catalog::AudioCodec::Opus, 48_000, 2);
 		media.audio.renditions.insert("audio".into(), audio);
 		let recorded = largest_video(media);
