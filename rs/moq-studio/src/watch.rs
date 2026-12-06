@@ -13,8 +13,8 @@
 //! version, or one this player cannot place, is refused loudly, and the
 //! program plays alone. The viewer may switch off each source the
 //! composition lets them, which then has no layer, so nothing fetches it.
-//! Every source is fetched at hang's priorities for now, whatever
-//! priority the composition gives it.
+//! Each source is fetched at hang's priorities plus the one the composition
+//! gives it, so the lowest-ranked degrade first under congestion.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;

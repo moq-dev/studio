@@ -1565,15 +1565,34 @@ impl Driver {
 
 	/// Show the newest picture of the track `name`, a PNG or JPEG file per
 	/// group, as [`Still`] publishes one, whenever it arrives: a still has no
-	/// moment.
+	/// moment. Fetched at hang's video priority plus a layer's own, moved in
+	/// place as it changes.
 	async fn follow_still(&self, broadcast: &moq_net::broadcast::Consumer, name: String) -> Result<(), Error> {
-		let mut track = broadcast.track(&name)?.subscribe(None).await?;
-		while let Some(mut group) = track.recv_group().await? {
-			if let Some(frame) = group.read_frame().await? {
-				self.show(decode(&frame.payload).map_err(|err| Error::Image(format!("{name}: {err}")))?);
+		let mut priorities = self.priority.clone();
+		let subscription = |priority: i8| {
+			moq_net::track::Subscription::default().with_ranges([
+				moq_net::track::Range::ALL.with_priority(hang::catalog::PRIORITY.video.saturating_add(priority))
+			])
+		};
+		let first = subscription(*priorities.borrow_and_update());
+		let mut track = broadcast.track(&name)?.subscribe(first).await?;
+		let control = track.control();
+		loop {
+			tokio::select! {
+				group = track.recv_group() => {
+					let Some(mut group) = group? else {
+						return Ok(());
+					};
+					if let Some(frame) = group.read_frame().await? {
+						self.show(decode(&frame.payload).map_err(|err| Error::Image(format!("{name}: {err}")))?);
+					}
+				}
+				// Closed only once the track ended, which the next read reports.
+				Ok(()) = priorities.changed() => {
+					let _ = control.update(subscription(*priorities.borrow_and_update()));
+				}
 			}
 		}
-		Ok(())
 	}
 
 	/// Show each picture once `schedule`, another track's clock, says it is
@@ -3930,8 +3949,9 @@ mod tests {
 	}
 
 	/// A layer whose broadcast is a still, an image file on a binary track,
-	/// shows it as it arrives, and once removed, as a source a viewer switched
-	/// off is, stops fetching it.
+	/// shows it as it arrives, fetched at hang's video priority plus its own
+	/// and moved in place as that changes, and once removed, as a source a
+	/// viewer switched off is, stops fetching it.
 	#[tokio::test]
 	async fn a_layer_shows_a_still() {
 		local(async {
@@ -3941,16 +3961,14 @@ mod tests {
 			let still = Still::new(&origin, "room/logo", [255, 0, 0, 255]);
 
 			let mut collection = collection();
-			collection.sources.insert(
-				"logo".into(),
-				Source::Layer {
-					clock: "guest".into(),
-					path: "room/logo".into(),
-					instance: None,
-					offset: 0,
-					priority: 0,
-				},
-			);
+			let logo = |priority| Source::Layer {
+				clock: "guest".into(),
+				path: "room/logo".into(),
+				instance: None,
+				offset: 0,
+				priority,
+			};
+			collection.sources.insert("logo".into(), logo(5));
 			let mut sources = Sources::new(context);
 			let drivers = sources.sync(&collection);
 			start(&sources, drivers).await;
@@ -3961,7 +3979,17 @@ mod tests {
 			})
 			.await;
 			assert_eq!(pixels, [255, 0, 0, 255]);
-			assert!(still.track.subscription().is_some(), "fetched while it plays");
+			let fetched = || still.track.subscription().map(|sub| sub.ranges[0].priority);
+			assert_eq!(
+				fetched(),
+				Some(hang::catalog::PRIORITY.video + 5),
+				"fetched at its priority while it plays"
+			);
+
+			// A new priority moves the fetch in place.
+			collection.sources.insert("logo".into(), logo(-5));
+			assert!(sources.sync(&collection).is_empty(), "opened again");
+			until(|| (fetched() == Some(hang::catalog::PRIORITY.video - 5)).then_some(())).await;
 
 			collection.sources.remove("logo");
 			assert!(sources.sync(&collection).is_empty());
