@@ -25,22 +25,24 @@ dmgbuild.core.DMGError: Unable to detach device cleanly: hdiutil: couldn't eject
 It is the only disk-image failure among the nightly, release, and PR Bundle
 jobs since the script landed in
 [moq-dev/studio#170](https://github.com/moq-dev/studio/pull/170) on
-2026-11-16. arm64 has never hit it, and
-[the Intel drop](/quest/m0/macos-intel-drop.md) (decided 2026-12-01 by the
-maintainer) removes the leg that did. Reproduce on arm64; the Goal's
-count-based close applies when no shipped leg hits it. No single PR caused
-it, since the script has not changed since then. dmgbuild (pinned at 1.6.7 in
-`packaging/macos/dmg-requirements.txt`) already retries the detach
-internally, and those retries failed too.
+2026-11-16. No single PR caused it, since the script has not changed since.
+dmgbuild (pinned at 1.6.7) tried the detach 5 times over about 20 seconds.
 
-Find out what holds the volume before choosing a fix. The likely suspect is
-Spotlight or another system indexer opening the freshly mounted volume. A
-`.metadata_never_index` file at the image's root keeps Spotlight off it, but
-confirm the culprit first (for example `lsof` on the mount point when the
-detach fails). To reproduce, run `dmg.sh` on the bundle in a loop on a macOS
-host. It is rare on hosted runners, so count the runs that pass before
-calling it fixed.
+What is known, from `fs_usage`, root `lsof`, and forced holds on an arm64
+macOS 27.2 host:
 
-## Hosts
+- "couldn't eject" means the unmount succeeded and the whole-disk device
+  stayed open. A held file on the volume reads "couldn't unmount" instead;
+  a reader of the backing image file blocks neither. So Spotlight, Finder,
+  and `.metadata_never_index` are not the fix: `mds` holds the volume root
+  open on every mount (even with indexing off) and releases it at unmount.
+- On that host, only the attach-time probes (`hfs.util`, `fsck_hfs`,
+  `mount_hfs`, `diskarbitrationd`) open the device, all before the copy.
+  Nothing opens it near the detach, and 200 sequential builds passed.
+- Other projects on hosted runners blame XProtect for the same error
+  family ([actions/runner-images#7522](https://github.com/actions/runner-images/issues/7522)),
+  unconfirmed.
 
-- macos - dmg.sh runs only on macOS
+`packaging/macos/dmg-build.py` now lists every process holding the image's
+devices or volume (root `lsof`) on each failed detach attempt. On the next
+occurrence, read that listing from the job log, then fix the holder.
