@@ -395,11 +395,16 @@ impl Panels {
 	/// scene's, then the always-on-top ones over it, unless the scene is open
 	/// off air, as they are drawn on program, each in its slot where the
 	/// scene's arrangement put it, and each keeping clear where it was
-	/// placed.
+	/// placed. A sound layer has no picture to grab, so it is left out.
 	pub(super) fn shown(&self, state: &State) -> Vec<(Picked, Item)> {
 		let (_, since) = self.edited_since(state);
 		let top = self.off_air(state).is_none().then(Layer::top);
 		let layers = self.scene(state).ok().into_iter().chain(top);
+		let collection = state.collection();
+		let pictured = |item: &Item| {
+			let source = collection.sources.get(collection.capture(&item.source));
+			source.is_none_or(Source::has_video)
+		};
 		layers
 			.flat_map(|layer| {
 				let items = super::slots::placed(state, &layer, self.format);
@@ -412,6 +417,7 @@ impl Panels {
 					(picked, item)
 				})
 			})
+			.filter(|(_, item)| pictured(item))
 			.collect()
 	}
 
