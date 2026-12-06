@@ -35,8 +35,9 @@ pub use repair::{Repair, Repaired};
 
 /// How far a file may fall behind the broadcast before it skips ahead: only a
 /// disk stalled this long loses media, and the studio never holds more for it.
-/// A recording also starts with what the broadcast still holds from this far
-/// before it started, since moq-mux reads from the oldest group within it.
+/// A file that goes on from another, after its tracks were replaced, also
+/// starts this far back, so what was published while the last one finished is
+/// kept; a new recording starts at the live edge instead.
 pub const MAX_DELAY: Duration = Duration::from_secs(2);
 
 /// What a recording reads.
@@ -475,7 +476,7 @@ impl Run {
 	/// until asked to stop or the program ends, and finish every file.
 	async fn record(self, program: Arc<File>, file: tokio::fs::File, sources: bool) {
 		let mut writers = tokio::task::JoinSet::new();
-		self.spawn(None, program, file, &mut writers);
+		self.spawn(None, false, program, file, &mut writers);
 		if let Err(err) = self.follow(&mut writers, sources).await {
 			tracing::error!(error = format!("{err:#}"), "a recording's writer failed");
 			self.stop.send_replace(true);
@@ -513,6 +514,9 @@ impl Run {
 		// Sources whose file ended, or could not be created, while their listing
 		// stayed, held back until they leave the catalog.
 		let mut ended = BTreeSet::new();
+		// Sources whose file ended with their tracks replaced, so the next
+		// starts back from where it ended rather than at the live edge.
+		let mut continued = BTreeSet::new();
 		// Each broadcast source followed, the path it follows, and what tells
 		// its follower to finish once dropped.
 		let mut following: BTreeMap<String, (String, watch::Sender<bool>)> = BTreeMap::new();
@@ -525,7 +529,7 @@ impl Run {
 					.cloned()
 					.collect();
 				for name in start {
-					if self.file(Some(&name), writers) {
+					if self.file(Some(&name), continued.remove(&name), writers) {
 						writing.insert(name, false);
 					} else {
 						ended.insert(name);
@@ -561,6 +565,7 @@ impl Run {
 						.map(|(name, _)| name)
 						.collect();
 					ended.retain(|name| listed.contains(name));
+					continued.retain(|name| listed.contains(name));
 					for (name, gone) in &mut writing {
 						*gone |= !listed.contains(name);
 					}
@@ -574,13 +579,15 @@ impl Run {
 						let gone = writing.remove(&name).unwrap_or_default();
 						if !gone && !replaced && listed.contains(&name) {
 							ended.insert(name);
+						} else if replaced {
+							continued.insert(name);
 						}
 					}
 					Ended::Broadcast => {}
 					// A new canvas size or frame rate moves the program video to a
 					// new track, which goes on in the next file.
 					Ended::Program { replaced: true } if !*asked.borrow() && !*self.closing.read() => {
-						if !self.file(None, writers) {
+						if !self.file(None, true, writers) {
 							self.stop.send_replace(true);
 							return Ok(());
 						}
@@ -616,7 +623,7 @@ impl Run {
 							current = None;
 							if !*self.closing.read() {
 								count += 1;
-								current = self.instance(&name, format, broadcast, count, &mut files);
+								current = self.instance(&name, format, broadcast, count, false, &mut files);
 							}
 						}
 						Ok(None) => current = None,
@@ -629,7 +636,7 @@ impl Run {
 						drop(instance);
 						if replaced && !*asked.borrow() && !*self.closing.read() {
 							count += 1;
-							current = self.instance(&name, format, broadcast, count, &mut files);
+							current = self.instance(&name, format, broadcast, count, true, &mut files);
 						}
 					}
 					() = stopped(&mut leave) => break None,
@@ -652,13 +659,15 @@ impl Run {
 
 	/// Record `broadcast`, an instance of the broadcast source `name`, into a
 	/// new file numbered `count` within its follower, unless the file could not
-	/// be created.
+	/// be created. `continued` when it goes on from a file whose tracks were
+	/// replaced.
 	fn instance(
 		&self,
 		name: &str,
 		format: CatalogFormat,
 		broadcast: moq_net::broadcast::Consumer,
 		count: u64,
+		continued: bool,
 		files: &mut tokio::task::JoinSet<(u64, bool)>,
 	) -> Option<Instance> {
 		let (entry, file) = self.create(&recording_name::source(&self.stem, name))?;
@@ -668,6 +677,7 @@ impl Run {
 			format,
 			pick: Box::new(|catalog: hang::Catalog| Some(largest_video(catalog))),
 			closing: None,
+			continued,
 		};
 		let stopping = stop.subscribe();
 		let (name, read) = (name.to_string(), broadcast.clone());
@@ -695,8 +705,9 @@ impl Run {
 
 	/// Start recording the program, or the local source named, into a new
 	/// file, returning whether it started rather than failing to create the
-	/// file.
-	fn file(&self, source: Option<&str>, writers: &mut Writers) -> bool {
+	/// file. `continued` when it goes on from a file whose tracks were
+	/// replaced.
+	fn file(&self, source: Option<&str>, continued: bool, writers: &mut Writers) -> bool {
 		let stem = match source {
 			None => self.stem.clone(),
 			Some(name) => recording_name::source(&self.stem, name),
@@ -704,7 +715,7 @@ impl Run {
 		let Some((entry, file)) = self.create(&stem) else {
 			return false;
 		};
-		self.spawn(source.map(str::to_string), entry, file, writers);
+		self.spawn(source.map(str::to_string), continued, entry, file, writers);
 		true
 	}
 
@@ -734,8 +745,16 @@ impl Run {
 		self.files.lock().unwrap().push(Arc::new(entry));
 	}
 
-	/// Write the program, or the local source named, into `file`.
-	fn spawn(&self, source: Option<String>, entry: Arc<File>, file: tokio::fs::File, writers: &mut Writers) {
+	/// Write the program, or the local source named, into `file`, `continued`
+	/// as for [`Self::file`].
+	fn spawn(
+		&self,
+		source: Option<String>,
+		continued: bool,
+		entry: Arc<File>,
+		file: tokio::fs::File,
+		writers: &mut Writers,
+	) {
 		let asked = self.stop.subscribe();
 		let reading = match &source {
 			None => Reading {
@@ -745,6 +764,7 @@ impl Run {
 					Some(largest_video(studio.without_ext()))
 				}),
 				closing: Some(self.closing.clone()),
+				continued,
 			},
 			Some(name) => {
 				let name = name.clone();
@@ -755,6 +775,7 @@ impl Run {
 						studio.ext.studio.sources.get(&name).cloned()
 					}),
 					closing: None,
+					continued,
 				}
 			}
 		};
@@ -888,6 +909,9 @@ struct Reading<E> {
 	/// Set by [`Recorder::close`], for the program's file alone; see
 	/// [`Listing::closing`].
 	closing: Option<kio::Consumer<bool>>,
+	/// Whether the file goes on from one that ended because its tracks were
+	/// replaced, so it starts [`MAX_DELAY`] back rather than at the live edge.
+	continued: bool,
 }
 
 /// What a [`Reading`] picks of each catalog snapshot.
@@ -929,7 +953,14 @@ async fn write<E: moq_mux::catalog::hang::CatalogExt>(
 		replaced: replaced.clone(),
 		closing: reading.closing,
 	};
-	let outcome = record(mp4::Export::new(reading.source, listing), file, entry, stop).await;
+	let outcome = record(
+		mp4::Export::new(reading.source, listing),
+		reading.continued,
+		file,
+		entry,
+		stop,
+	)
+	.await;
 	(outcome, replaced.load(Ordering::Relaxed))
 }
 
@@ -952,17 +983,17 @@ impl Outcome {
 /// Write `export` into `file` until it ends or `stop` is set, then finish it.
 ///
 /// A failed export still finishes what it recorded; a failed write leaves the
-/// file as it is.
+/// file as it is. It starts at the live edge, or [`MAX_DELAY`] back when
+/// `continued`.
 async fn record<S: Stream>(
 	export: mp4::Export<S>,
+	continued: bool,
 	mut file: tokio::fs::File,
 	entry: &File,
 	mut stop: watch::Receiver<bool>,
 ) -> Outcome {
-	let mut export = export.with_delay(moq_mux::container::Delay {
-		max: Some(MAX_DELAY),
-		..Default::default()
-	});
+	let start = if continued { MAX_DELAY } else { Duration::ZERO };
+	let mut export = export.with_delay(moq_mux::container::Delay::default().with_min(start).with_max(MAX_DELAY));
 	let mut stopping = false;
 	let read = loop {
 		let next = if !stopping && *stop.borrow() {
@@ -1387,15 +1418,29 @@ mod tests {
 		async fn play(&mut self, duration: Duration) {
 			let end = self.played + duration;
 			while self.played < end {
-				if let Some(program) = &mut self.program {
-					program.write(self.played);
-				}
-				for (_, tone, ..) in &mut self.sources {
-					tone.write(self.played);
-				}
-				self.played += PERIOD;
+				self.write();
 				kio::clock::sleep(PERIOD).await;
 			}
+		}
+
+		/// Publish `duration` of every tone at once, before anything reading
+		/// them gets to run, as audio published while a file finishes is.
+		fn burst(&mut self, duration: Duration) {
+			let end = self.played + duration;
+			while self.played < end {
+				self.write();
+			}
+		}
+
+		/// Write the next period of every tone.
+		fn write(&mut self) {
+			if let Some(program) = &mut self.program {
+				program.write(self.played);
+			}
+			for (_, tone, ..) in &mut self.sources {
+				tone.write(self.played);
+			}
+			self.played += PERIOD;
 		}
 	}
 
@@ -1413,6 +1458,9 @@ mod tests {
 
 	/// One Opus packet's worth: a TOC byte of one 20 ms frame.
 	const PACKET: Duration = Duration::from_millis(20);
+
+	/// Packets in each of a guest's groups, one per keyframe.
+	const PER_GROUP: usize = 5;
 
 	impl Guest {
 		/// Join at `path` on `relay`.
@@ -1462,7 +1510,7 @@ mod tests {
 						timestamp: moq_net::Timestamp::try_from(self.played).unwrap(),
 						decode: None,
 						payload: payload.clone(),
-						keyframe: count.is_multiple_of(5),
+						keyframe: usize::from(count).is_multiple_of(PER_GROUP),
 						duration: None,
 					})
 					.unwrap();
@@ -1533,8 +1581,8 @@ mod tests {
 	}
 
 	/// Each guest live through the relay records into a file of its own, named
-	/// after them, holding the packets they sent unchanged, from up to
-	/// [`MAX_DELAY`] before the recording started. One who leaves finishes
+	/// after them, holding the packets they sent unchanged, from the group
+	/// live when the recording started. One who leaves finishes
 	/// their file, and joining again, as a new instance with a timeline of its
 	/// own, goes on in another. One never live, or removed before joining,
 	/// gets no file.
@@ -1551,9 +1599,11 @@ mod tests {
 
 		let mut alice = Guest::join(&studio.relay, "room/alice");
 		alice.play(Duration::from_secs(1)).await;
+		let sent_before_start = alice.sent.len();
 		recorder.start(true).unwrap();
 		tokio::join!(studio.play(Duration::from_secs(1)), alice.play(Duration::from_secs(1)));
 		let first = alice.leave();
+		let sent_after_start = first.len() - sent_before_start;
 		// Carol leaves the collection before she joins.
 		recorder.set_sources(&broadcasts(&[("alice", "room/alice"), ("bob", "room/bob")]));
 		let _carol = Guest::join(&studio.relay, "room/carol");
@@ -1574,7 +1624,14 @@ mod tests {
 			})
 			.collect();
 		assert_eq!(files, [".mp4", &source_file("alice", 1), &source_file("alice", 2)]);
-		assert_eq!(samples(&status.files[1].path), first, "everything sent before leaving");
+		let kept = samples(&status.files[1].path);
+		assert_eq!(kept, first[first.len() - kept.len()..], "everything sent up to leaving");
+		assert!(
+			kept.len() >= sent_after_start && kept.len() < sent_after_start + PER_GROUP,
+			"from the group live at the start, not the second before: {} of {} packets",
+			kept.len(),
+			first.len(),
+		);
 		assert_eq!(
 			samples(&status.files[2].path),
 			second,
@@ -1623,8 +1680,8 @@ mod tests {
 	}
 
 	/// A recording started mid-program and stopped while it plays on is a
-	/// regular MP4 of what played in between, from [`MAX_DELAY`] before it
-	/// started.
+	/// regular MP4 of what played in between, from the group live when it
+	/// started rather than the seconds before.
 	#[tokio::test(start_paused = true)]
 	async fn records_a_regular_mp4_until_stopped() {
 		let dir = tempfile::tempdir().unwrap();
@@ -1655,7 +1712,7 @@ mod tests {
 		assert_eq!(file.written, std::fs::metadata(&file.path).unwrap().len());
 		let [(handler, duration)] = tracks(&file.path).try_into().unwrap();
 		assert_eq!(handler, "soun");
-		assert!(about(duration, MAX_DELAY + Duration::from_secs(1)), "{duration:?}");
+		assert!(about(duration, Duration::from_secs(1)), "{duration:?}");
 
 		// The next recording starts fresh.
 		recorder.start(false).unwrap();
@@ -1832,6 +1889,35 @@ mod tests {
 		for ((_, duration), expected) in files.iter().zip([1, 2]) {
 			assert!(about(*duration, Duration::from_secs(expected)), "{files:?}");
 		}
+	}
+
+	/// A file that goes on from one whose tracks were replaced starts
+	/// [`MAX_DELAY`] back, so audio published while the last one finished is
+	/// not skipped, where a new recording starts at the live edge.
+	#[tokio::test(start_paused = true)]
+	async fn a_continued_file_keeps_what_was_published_meanwhile() {
+		let dir = tempfile::tempdir().unwrap();
+		let mut studio = Studio::new();
+		let recorder = studio.recorder(dir.path());
+
+		recorder.start(false).unwrap();
+		studio.play(Duration::from_secs(1)).await;
+		studio.replace_program();
+		studio.burst(Duration::from_secs(1));
+		studio.play(Duration::from_secs(1)).await;
+		recorder.finish().await;
+
+		let status = recorder.status().unwrap();
+		let [first, second] = status.files.as_slice() else {
+			panic!("{} files", status.files.len());
+		};
+		let [(_, first)] = tracks(&first.path).try_into().unwrap();
+		let [(_, second)] = tracks(&second.path).try_into().unwrap();
+		assert!(about(first, Duration::from_secs(1)), "{first:?}");
+		assert!(
+			about(second, Duration::from_secs(2)),
+			"the burst and what played on: {second:?}"
+		);
 	}
 
 	/// Closed as the studio quits, a recording reads the program until the
