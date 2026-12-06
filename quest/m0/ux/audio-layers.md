@@ -52,7 +52,8 @@ Recommendations:
   Recording's picker of the audio scene a recording holds
   (`rs/moq-studio/src/ui/settings.rs`) gives way to the mod's toggles, and
   [destinations](/quest/m0/destinations.md) shares an encoder by picture
-  scene and audio scene, which becomes the stream mix or the recording mix.
+  scene and audio scene, which becomes the picture scene's stream mix, since
+  a destination is live and the recording mix is for local recordings only.
   Update that quest's key in the same PR.
 - Draw the Layers column with meters in [`mock/overhaul.html`](/quest/m0/ux/mock/overhaul.html)
   first; keep the padded row height that

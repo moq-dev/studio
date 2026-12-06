@@ -281,10 +281,13 @@ pub(super) fn display(displays: &Result<Vec<Pick>, String>) -> Option<Pick> {
 /// The system's dialog for an image or video file.
 pub(super) fn media_dialog(runtime: &tokio::runtime::Handle) -> Task<Option<std::path::PathBuf>> {
 	// Linux's file chooser portal matches each glob case-sensitively, so a
-	// camera's `IMG_1234.JPG` needs its uppercase name listed too.
+	// camera's `IMG_1234.JPG` needs its uppercase name listed too. Elsewhere
+	// the dialog ignores case, and would show each name twice.
+	let upper = cfg!(target_os = "linux");
 	let extensions: Vec<String> = moq_scene::file::EXTENSIONS
 		.iter()
-		.flat_map(|extension| [extension.to_string(), extension.to_uppercase()])
+		.flat_map(|extension| [Some(extension.to_string()), upper.then(|| extension.to_uppercase())])
+		.flatten()
 		.collect();
 	let dialog = Task::spawn(runtime, || async move {
 		let picked = rfd::AsyncFileDialog::new()

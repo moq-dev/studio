@@ -337,7 +337,7 @@ pub fn latest(dir: &Path) -> Option<PathBuf> {
 		let entry = entry.ok()?;
 		let name = entry.file_name().into_string().ok()?;
 		// A show recording beside its scene file drops its markers there too.
-		let sibling = [".history.toml", ".stream.toml", ".markers.toml"]
+		let sibling = [".history.toml", ".stream.toml", crate::recording_name::MARKERS]
 			.iter()
 			.any(|suffix| name.ends_with(suffix));
 		if !name.ends_with(".toml") || sibling {
