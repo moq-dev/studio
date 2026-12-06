@@ -14,7 +14,7 @@ are this follow-up's, so the macOS app's PR lands without them (rejected:
 keeping that PR a draft until the hand check is done).
 
 CI covers everything else. A pull request that touches `packaging/macos/`,
-and Nightly, build each architecture's disk image, sign the app ad hoc, and
+and Nightly, build the Apple silicon disk image, sign the app ad hoc, and
 launch it from the mounted image with no camera. A pull request cannot deploy
 the `release` environment, so the Developer ID signing and both notarizations
 first run in a release.

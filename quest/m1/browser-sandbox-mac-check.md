@@ -40,9 +40,9 @@ v0.0.1 arm64 image, which `spctl` reads as Notarized Developer ID):
 
 ## Waiting
 
-- Maintainer: on a Mac, download the
-  [latest release](https://github.com/moq-dev/studio/releases/latest)'s disk
-  image (v0.0.1 or later) in a browser, open the app
+- Maintainer: on an Apple silicon Mac, download `moq-studio-macos-arm64.dmg`
+  from the [latest release](https://github.com/moq-dev/studio/releases/latest)
+  in a browser, open the app
   once from the image and once after dragging it to Applications in Finder,
   clicking Open on Gatekeeper's prompt, add a browser source such
   as `https://webglsamples.org/aquarium/aquarium.html`, and check that it
