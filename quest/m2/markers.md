@@ -28,7 +28,3 @@ inside moq-mux's export, and on moq's `main` its `Finish` is opaque.
   `Sidecar` then, since the two meet in `record.rs`.
 - Recommended: a chapter starts at each marker, with none before the first,
   since a marker is a moment, not a span.
-
-## Required
-
-- [moq-mux's MP4 chapters pinned](/quest/m2/pin-mp4-chapters.md) - brings moq-mux's chapters on a finished MP4 into the `moq` submodule
