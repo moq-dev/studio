@@ -40,7 +40,7 @@ later failures seen through 2026-12-06:
 
 | Job | Result | Cause |
 | --- | --- | --- |
-| Software render, `just render-sw` | red 11-26 to 11-30 (5/5) | [The control journey adds its media without a web page field](/quest/m0/nightly-green/control-web-field.md) |
+| Software render, `just render-sw` | red 11-26 to 11-30 (5/5) | the control journey typed into the web page field a no-CEF build disables, and a recording-name assertion went stale; both fixed by [moq-dev/studio#347](https://github.com/moq-dev/studio/pull/347) |
 | Software render, `just shots` | red 11-23 to 11-25 (3/3), masked since | [The mods shots test finishes well inside the CI timeout](/quest/m0/nightly-green/shots-mod-timeout.md) |
 | macOS app, Bundle (x86_64) | red once, 11-27 | [The macOS disk image always detaches](/quest/m0/nightly-green/dmg-detach.md) |
 | Flatpak, Bundle (aarch64) | red 12-05 and 12-06 | [The aarch64 Flatpak bundle compiles without being killed by SIGTERM](/quest/m0/nightly-green/flatpak-aarch64-sigterm.md) |

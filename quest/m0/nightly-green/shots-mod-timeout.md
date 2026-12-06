@@ -20,9 +20,8 @@ TIMEOUT [ 120.042s] (17/98) moq-studio::bin/moq-studio shots::a_mod_switched_off
 Summary [ 155.566s] 20/98 tests run: 19 passed, 1 timed out, 306 skipped
 ```
 
-Since 2026-11-26
-[the control journey](/quest/m0/nightly-green/control-web-field.md) has
-failed first, so this step has not run. Nothing since has touched the test.
+From 2026-11-26 the control journey in `just render-sw` failed first, so
+this step did not run. Nothing since has touched the test.
 Culprit: [moq-dev/studio#235](https://github.com/moq-dev/studio/pull/235),
 which added it. [moq-dev/studio#237](https://github.com/moq-dev/studio/pull/237)
 then edited it.
