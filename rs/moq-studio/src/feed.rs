@@ -78,7 +78,7 @@ impl Feeds {
 				// and off air the program is nowhere.
 				match on_air {
 					Some(program) if request.path().as_str() == PROGRAM => request.serve(program),
-					_ => request.reject(moq_net::Error::NotFound),
+					_ => request.reject(moq_net::Error::Stream(moq_net::StreamError::NotFound)),
 				}
 			}
 		});
@@ -279,7 +279,7 @@ async fn list(
 		let open = match changed {
 			Some(open) => open,
 			None => {
-				catalog.mutate(|catalog| catalog.video = Default::default())?;
+				moq_scene::publish::edit(catalog, |catalog| catalog.video = Default::default())?;
 				program.changed().await.is_ok()
 			}
 		};
@@ -302,11 +302,11 @@ async fn list_one(
 		.await
 		.context("cannot read the program's catalog")?;
 	while let Some(listed) = listings.next().await? {
-		let mut video = listed.video;
+		let mut video = listed.value.video;
 		for rendition in video.renditions.values_mut() {
 			rendition.broadcast = Some(reference.clone());
 		}
-		catalog.mutate(|catalog| catalog.video = video)?;
+		moq_scene::publish::edit(catalog, |catalog| catalog.video = video.clone())?;
 	}
 	Ok(())
 }
@@ -332,10 +332,14 @@ mod tests {
 		let mut catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
 		let codec: hang::catalog::VideoCodec = "avc1.64001f".parse().unwrap();
 		let config = hang::catalog::VideoConfig::new(codec);
+		let at = catalog.next_timestamp();
 		catalog
-			.mutate(|catalog| {
-				catalog.video.renditions.insert("video".into(), config);
-			})
+			.mutate(
+				|catalog| {
+					catalog.video.renditions.insert("video".into(), config);
+				},
+				at,
+			)
 			.unwrap();
 		(broadcast, catalog)
 	}
@@ -404,7 +408,7 @@ mod tests {
 		let format = moq_mux::catalog::CatalogFormat::Hang;
 		let mut listings = moq_mux::catalog::Consumer::<()>::new(broadcast, format).await.unwrap();
 		loop {
-			let catalog = listings.next().await.unwrap().expect("a catalog");
+			let catalog = listings.next().await.unwrap().expect("a catalog").value;
 			if !catalog.video.renditions.is_empty() {
 				return catalog;
 			}
@@ -419,7 +423,7 @@ mod tests {
 		let _clock = kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
 		let connect = Url::parse("https://relay.example/show").unwrap();
 		let page = Url::parse("https://studio.example/join/").unwrap();
-		let key = key("show/guests", &["**"], &["**"]);
+		let key = key("show/guests", &[""], &[""]);
 		let room = Arc::new(Room::new(&connect, "guests", key, page, EXPIRY).unwrap());
 		let origin = moq_tokio::origin::spawn();
 		let (mut feeds, _program) = feeds(&room, &origin);

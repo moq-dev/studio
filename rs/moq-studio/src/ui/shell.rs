@@ -1501,6 +1501,9 @@ impl Panels {
 					health::State::Disconnected(reason) => ui
 						.colored_label(ui.visuals().error_fg_color, "unreachable")
 						.on_hover_text(reason),
+					health::State::Failed(reason) => ui
+						.colored_label(ui.visuals().error_fg_color, "failed")
+						.on_hover_text(reason),
 				};
 				ui.label(or_unknown(relay.version.map(|version| version.to_string())));
 				ui.end_row();
@@ -1867,20 +1870,39 @@ pub(super) fn tabs<T: Copy + PartialEq, S: AsRef<str>>(ui: &mut Ui, current: &mu
 			let on = *current == tab;
 			let text = name(tab);
 			let text = text.as_ref();
-			let galley = kit::caps_galley(ui.painter(), text, kit::display(14.0), kit::TEXT, None);
-			let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(0.0, 10.0), Sense::click());
+			let response = tab_text(ui, text, on, Sense::click());
 			response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, text));
-			let ink = if on || response.hovered() { kit::TEXT } else { kit::DIM };
-			ui.painter().galley(rect.left_top(), galley, ink);
-			if on {
-				ui.painter()
-					.hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(2.0, kit::TEXT));
-			}
 			if response.clicked() {
 				*current = tab;
 			}
 		}
 	});
+	tabs_rule(ui);
+}
+
+/// A lone tab reading `text`, drawn as [`tabs`] draws its current one but
+/// with no accessible name, so a scene pad named alike stays the only widget
+/// a lookup by that name finds.
+pub(super) fn tab_heading(ui: &mut Ui, text: &str) {
+	ui.horizontal(|ui| tab_text(ui, text, true, Sense::hover()));
+	tabs_rule(ui);
+}
+
+/// One tab's text, underlined while `on`.
+fn tab_text(ui: &mut Ui, text: &str, on: bool, sense: Sense) -> egui::Response {
+	let galley = kit::caps_galley(ui.painter(), text, kit::display(14.0), kit::TEXT, None);
+	let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(0.0, 10.0), sense);
+	let ink = if on || response.hovered() { kit::TEXT } else { kit::DIM };
+	ui.painter().galley(rect.left_top(), galley, ink);
+	if on {
+		ui.painter()
+			.hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(2.0, kit::TEXT));
+	}
+	response
+}
+
+/// The rule under a row of tabs.
+fn tabs_rule(ui: &mut Ui) {
 	let y = ui.cursor().top();
 	ui.painter()
 		.hline(ui.max_rect().x_range(), y, Stroke::new(1.0, kit::LINE));

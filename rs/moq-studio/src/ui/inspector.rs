@@ -1,4 +1,4 @@
-//! The Studio page's inspector, open while a layer is selected: its source,
+//! The Studio page's inspector, always shown: the selected layer's source,
 //! shape, cut-out, and opacity first, and under More its place, crop, blend,
 //! filters, and what the mods on add, with its keyframes under Animate. With
 //! no layer selected, the scene's settings that a mod on adds, if any.
@@ -51,20 +51,20 @@ impl Panels {
 	}
 
 	/// The inspector's tabs, the layer's name and Animate, with a close
-	/// that clears the selection, or the scene's name with no layer selected.
+	/// that clears the selection, or a Scene settings heading with no layer
+	/// selected, which has no accessible name so a scene pad named alike
+	/// still wins lookups by name.
 	pub(super) fn inspector_body(&mut self, ui: &mut Ui) {
-		let (layer, scene) = {
+		let layer = {
 			let engine = self.engine.clone();
 			let state = engine.state.lock().unwrap();
 			self.follow_reloads(&state);
 			let collection = state.collection();
 			let layer = self.selection.as_ref().and_then(|picked| picked.item(collection));
-			let layer = layer.map(|item| item.source.clone());
-			(layer, self.edited(&state).map(str::to_string))
+			layer.map(|item| item.source.clone())
 		};
 		let Some(name) = layer else {
-			let name = scene.unwrap_or_else(|| "Scene".into());
-			super::shell::tabs(ui, &mut (), &[()], |()| name.as_str());
+			super::shell::tab_heading(ui, "Scene settings");
 			ui.add_space(4.0);
 			egui::ScrollArea::vertical()
 				.id_salt("inspector")
@@ -918,7 +918,7 @@ impl Panels {
 			ui.colored_label(kit::ERR, fault);
 		}
 		ui.label(
-			egui::RichText::new("Select a layer, on the picture or in Layers, to edit it.")
+			egui::RichText::new("No layer selected. Select one, on the picture or in Layers, to edit it.")
 				.color(kit::DIM)
 				.font(kit::ui(12.0)),
 		);
@@ -1346,13 +1346,18 @@ impl Panels {
 /// transition goes after a cut finishes the transition. The
 /// show's last scene is emptied instead, so the show keeps one.
 fn remove_scene(state: &mut State, index: usize) -> anyhow::Result<()> {
-	let (count, name) = {
+	// Its layers' sources go with it once nothing else uses them, as a
+	// removed layer's do.
+	let (count, name, shown) = {
 		let collection = state.collection();
-		(collection.scenes.len(), collection.scenes[index].name.clone())
+		let scene = &collection.scenes[index];
+		let shown: Vec<String> = scene.items.iter().map(|item| item.source.clone()).collect();
+		(collection.scenes.len(), scene.name.clone(), shown)
 	};
 	if count == 1 {
 		return edit(state, format!("Empty scene `{name}`"), None, |draft| {
-			draft.set_scene(index, Scene::new(name.clone()))
+			draft.set_scene(index, Scene::new(name.clone()))?;
+			super::build::prune(draft, shown)
 		});
 	}
 	if state.compositor.on_air().any(|on| on == name) {
@@ -1380,7 +1385,8 @@ fn remove_scene(state: &mut State, index: usize) -> anyhow::Result<()> {
 		}
 	}
 	edit(state, format!("Remove scene `{name}`"), None, |draft| {
-		draft.remove_scene(index)
+		draft.remove_scene(index)?;
+		super::build::prune(draft, shown)
 	})
 }
 

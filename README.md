@@ -57,13 +57,12 @@ cargo run --release -p moq-studio --features capture,openh264
   show, or your Videos folder for a show in the app's storage), and the guest
   flags.
 - A failover relay publishes the same broadcast to a second relay under the
-  same broadcast instance, so a viewer linked to both resumes mid-group from
-  it when the first fails. Both relays must speak the one `--connect-version`,
-  which must carry instances (`moq-lite-07-wip` today, which a relay
-  accepts only when configured to), or going live with both refuses; it also
-  refuses a fixed `--connect-bind` port, since each relay's connection binds
-  its own. Each relay's token is its own: `--connect-token` goes to the
-  `--connect` relay only. The stream's tracks claim their bitrate on the first
+  same broadcast identity, so a viewer linked to both resumes from it when the
+  first fails. A relay whose first dial fails when going live is not dialed
+  again until the next Go Live: the health panel marks it failed, in red, and
+  the log says why. Going live with both refuses a fixed `--connect-bind` port,
+  since each relay's connection binds its own. Each relay's token is its own:
+  `--connect-token` goes to the `--connect` relay only. The stream's tracks claim their bitrate on the first
   relay's link alone, so only that link is probed toward the stream's rate,
   and the video follows that link's estimate alone.
 - Quitting while live ends the stream as **End stream** does: every track
@@ -166,14 +165,18 @@ beside any show.
 
 Two studios can share a folder of shows: each locks `.moq-studio.lock` there
 while it names, makes, or renames a show, so neither takes a name the other is
-using or moves a file onto one of the other's.
+using or moves a file onto one of the other's. Both can edit the same show at
+once, but it is renamed only once no other studio has it open: each locks a
+`.<show file>.open` file beside the show while it has it open. So Studio
+refuses to open a show from a folder it cannot write unless that lock file is
+already there.
 
 ## The window
 
 The studio opens to one **Studio** workspace: the program, in a neutral frame
 tagged **OFF AIR** until you go live, then a blue one tagged **ON AIR**, which
 you edit where it shows (see [Studio](#studio)), with its layers in a rail on
-the left and, while a layer is selected, its inspector on the right. The title bar and
+the left and the inspector on the right. The title bar and
 the slim strip along the bottom stay on every page, so the scenes and the
 sound never leave the window while you are on air. There are no other pages
 until a [mod](#mods) adds one: **MIX** with Audio scenes & routes, and
@@ -262,7 +265,7 @@ The **strip** holds:
 
 | Page | Use it to |
 | --- | --- |
-| STUDIO | Edit the scene on program, or the one open off air, shown in the middle, with its layers and what can be added on the left and the selected layer's inspector on the right, and TAKE or AUTO a cued scene (see [Studio](#studio)). |
+| STUDIO | Edit the scene on program, or the one open off air, shown in the middle, with its layers and what can be added on the left and the inspector on the right, and TAKE or AUTO a cued scene (see [Studio](#studio)). |
 | MIX | Ride each sound's fader and mute it, open its strip for its pan and delay, and send each sound and audio scene into audio scenes, from dots under the strips or as a matrix under **Routes**. Add, rename, reorder, and remove audio scenes, put one on the stream, and listen to one on the output you pick (see [Audio scenes](#audio-scenes)). The program shows small in the strip's place for the sound. |
 | REVIEW | Pick a stretch of the last 30 seconds of the program or a source from a strip of its pictures, and replay it in a replay source, slowed down if you like, or save it as a clip (see [Replay](#replay)). Beside it, this session's markers, with a clip around each (see [Markers](#markers)), over this show's recordings and clips as cards with their length and size, one repaired after a crash marked so, and **Open the folder**. The program's card is the live picture. |
 
@@ -307,38 +310,49 @@ duplicate it, or remove it. With **Linked layers** on in Settings,
 independent, and with Smart layout on, it puts one in a slot. **Add a layer**
 (A) opens Add.
 
-**Add** opens over the picture, titled with the scene it adds to, and lists
-this machine's devices by name each time it opens. Click any card to add it
-at once under its own name (numbered past one already taken), which closes
-Add with the new layer selected; undo or Delete takes it back. Drag a card
-onto the picture instead to place it where you let go. Escape, the close
-button, or a click beside it closes Add. Its tabs:
+**Add** opens over the picture, titled with the scene it adds to, as one
+row of buttons: **Camera**, **Screen**, **Window**, **File**, **Web page**,
+**Text**, **Color**, **Microphone**, **From the show**, and, while guests are
+on (a room is set in Settings, Guests), **Guest**. A button that needs a
+choice opens its one picker under the row; a click on a pick adds it under
+its own name (numbered past one already taken), which closes Add with the new
+layer selected; undo or Delete takes it back. Drag a card onto the picture
+instead to place it where you let go. Escape, the close button, or a click
+beside it closes Add. Adding a camera, screen, window, or microphone the show
+already has, by its device id, adds a layer of that source rather than a
+copy. Removing a layer from its menu or with Delete, or removing the scene
+holding it, also removes its source once no other layer, clone, or mask uses
+it and it is not published on its own, in the same undo step; a broadcast,
+such as a guest's, and a role stay.
 
-- **Devices & Screens:** the sources no layer shows, no audio scene hears,
-  and nothing reads (right-click one to remove it for good), then the
-  cameras, displays, and windows. On a Wayland desktop, **Picked display**
-  and **Picked window** come first and open the desktop's own picker (see
+- **Camera**, **Screen**, **Window:** this machine's devices, listed afresh
+  each time Add opens. On a Wayland desktop, Screen and Window open the
+  desktop's own picker instead, the only way to capture one there, and add a
+  layer called **Screen** or **Window** (see
   [Picked displays and windows](#picked-displays-and-windows)). A kind that
   cannot be listed, such as without a permission, says why, with **Try
   again** to list it once fixed.
-- **Media & Web:** **Image or video file…** opens the system's file dialog,
-  and the file lands as a dropped one does (see
-  [Dropping and pasting](#dropping-and-pasting)); a web address adds the
-  page, in a build with `cef` (others say they cannot); **Text** adds a lower third to edit; **Color** adds the color beside
-  its caption; and **From the show** puts the program or another scene
-  inside this one, and with their mods on, the replay and a role.
-- **Audio:** each microphone, and on macOS the system's sound, with a level
-  meter so the one that moves when you talk is the one to pick. A sound has
-  no layer: it joins the audio scene on program.
-- **Guests:** with a room, type a name and **Invite** to show that guest's
+- **File** opens the system's file dialog, and the file lands as a dropped
+  one does (see [Dropping and pasting](#dropping-and-pasting)).
+- **Web page:** a web address adds the page, in a build with `cef` (others
+  say they cannot).
+- **Text** adds a lower third to edit at once; **Color** picks a color to
+  add behind everything.
+- **Microphone:** each microphone, and on macOS the system's sound, with a
+  level meter so the one that moves when you talk is the one to pick. A sound
+  has no layer: it joins the audio scene on program.
+- **From the show** puts the program or another scene inside this one, with
+  their mods on, the replay and a role, and a broadcast no layer shows, such
+  as a guest's while the room is down.
+- **Guest:** with a room, type a name and **Invite** to show that guest's
   join link as a QR code to scan, with a button to copy it. Each guest is a
   card with their live picture, which a click adds to the scene or a drag
   places on the picture like any source. The card says which scenes show them
   and whether the stream hears them: **Hear** sends their sound to the stream
   without placing them. Its ⋯ menu, or a right click, makes **New link**,
-  shows the link again, or takes them out of every scene (**Remove from
-  scenes**). A token the studio cannot renew shows as **Not renewing** on
-  the card of each guest it affects.
+  shows the link again, takes them out of every scene (**Remove from
+  scenes**), or removes their source for good. A token the studio cannot
+  renew shows as **Not renewing** on the card of each guest it affects.
 
 Where a new picture goes: the first fills the canvas; one added while
 nothing covers the canvas fills it behind the smaller layers already there;
@@ -383,9 +397,11 @@ free where it is drawn.
 alone, even where another layer is over it, while the picture says so; Escape
 or **Stop** ends it.
 
-The **inspector** opens on the right while a layer is selected, and closes
-with its ×, Escape, or a click on the picture away from every layer, giving
-the picture the room again. Its tab is named for the layer, and shows the
+The **inspector** stays on the right, so selecting or letting go of a layer
+never opens or closes it. With no layer selected its tab reads Scene settings
+and says so; select one, on the picture or in Layers, and its tab is named for
+the layer. Its ×, Escape,
+or a click on the picture away from every layer lets go of it. It shows the
 essentials first:
 
 | Control | Use it to |
@@ -418,11 +434,11 @@ show always has one scene, and its quick start. Tab to a pad and press Delete
 or Backspace to remove its scene the same way; with a pad focused, the keys
 leave the selected layer alone. With
 Published scenes or Smart layout on, the inspector with no layer selected
-shows the edited scene's size and **Publish** with the audio scene it carries
+also shows the edited scene's size and **Publish** with the audio scene it carries
 (see [Published scenes](#published-scenes)), or its slots and their roles
 (see [Slots and roles](#slots-and-roles)). An undo never removes a scene on
 air, even one an edit added; cut away from it first. In a narrow window, the
-inspector is a tab beside Layers while it has anything to show.
+inspector is a tab beside Layers.
 
 ### Off air and Studio mode
 
@@ -556,7 +572,7 @@ meant to be shared:
 - **Broadcast name**, the path on the relays, `studio` until set.
 - Under **Advanced**, which says what it holds while closed:
   - **Failover relay** and its token: a second relay the same broadcast goes
-    to, which needs one `--connect-version` with broadcast instances.
+    to.
   - **Encode only while someone watches** (on demand), which encodes the
     canvas size only while someone watches (see [Output](#output)).
 
@@ -578,6 +594,11 @@ folder (Settings, Recording) and the guests' room (Settings, Guests) are kept
 in the same file, as `recordings`, `room`, `room_key`, `join_page`,
 `guest_expiry`, and `guests_appear`, beside `earlier`, the names a renamed
 show had, whose recordings are still its own.
+
+Two studios with the same show open each save only the settings they
+changed, so neither overwrites the other's. When both change the same
+setting, the first save wins: the other studio's pane shows the winning
+value and a note saying its own change was not saved.
 
 ### Settings
 
@@ -695,7 +716,7 @@ broadcast of one scene share one picture.
 A **scene source** draws another scene as one picture, which a layer places,
 scales, crops, filters, and blends like any other: a lower third built once
 and shown in every scene, or a whole layout shrunk into a corner. Add one
-from Add's **Media & Web** tab, under **From the show**: a card per other
+from Add's **From the show**: a card per other
 scene, or **Program**, which shows whatever is on air, a transition under way
 included, on the same frame, such as for a portrait scene that follows the
 program, cropped.
@@ -881,7 +902,9 @@ A layer in a slot closes up when it has nothing to show: when it is hidden,
 when its source is offline or failed, or when it shows a role nothing fills.
 The others grow into its room, and they glide there over 0.4 s on program, as
 a Move transition does, so a guest joining or leaving moves the rest rather
-than cutting them. Layers set free, by their own `rect`, stay where they are,
+than cutting them. A layer hidden by hand disappears at once, though the
+others still glide; one whose guest left or whose source went offline fades
+out as they move. Layers set free, by their own `rect`, stay where they are,
 so a scene can mix both: a backdrop behind the slots and a logo over them.
 
 A **role** is a source that names another, once for the whole show:
@@ -896,7 +919,7 @@ cloned or published; its layers take their own.
 The scene inspector's **Slots** section picks the arrangement, lists the
 slots with the role or source in each and what fills each role, and adds a
 **Main slot** or **Camera slot**, making the role if the show has none. Add's
-**Guests** tab puts a guest into the scene's next tile on a click, when the
+**Guest** picker puts a guest into the scene's next tile on a click, when the
 scene has slots and does not already show that broadcast (a drag lands where
 it is let go), and any source it adds there is heard on the stream.
 
@@ -1219,9 +1242,10 @@ On Linux with the `pipewire` feature, a `picked_display` or `picked_window`
 source opens the desktop's screen-sharing picker (xdg-desktop-portal) the
 first time it opens, and shows whichever display or window you choose there.
 It is the way to share a screen or window on a Wayland desktop, where the
-studio cannot list them itself. Add offers them among this machine's
-screens and windows as **Picked display** and **Picked window**, first on a
-Wayland desktop, where the quick start's Screen adds **Picked display**.
+studio cannot list them itself. On a Wayland desktop, Add's **Screen** and
+**Window**, and the quick start's Screen, add one, named **Screen** or
+**Window**, instead of listing this machine's screens and windows; each adds
+a source of its own, with its own grant.
 
 The scene file records only that the source is picked, not what you picked,
 so it stays portable. What you picked is the portal's grant, kept per machine
@@ -1252,7 +1276,7 @@ nothing else, and a guest cannot join through a relay without it.
 
 ```bash
 moq auth generate --algorithm ES256 --out room.jwk --public-dir keys \
-    --root show/guests --publish '**' --subscribe '**'
+    --root show/guests --publish '' --subscribe ''
 moq-studio show.toml --connect 'https://relay.example.com/show?jwt=...' \
     --room guests --room-key room.jwk --join-page https://join.example.com/
 ```
@@ -1266,7 +1290,7 @@ off air; on air, the guests already in the old room stay until the stream
 ends, and the new room is joined then. The guest flags set the room for one
 run instead, and the pane shows a field a flag sets as the flag's. A room
 that fails to load no longer stops the show from opening: Studio's Add says
-why under Guests, with a button to the pane.
+why under Guest, with a button to the pane.
 
 - `--room` is a path under the relay's URL, here `show/guests` on the
   relay. The studio's own token must let it subscribe there. A guest's browser
@@ -1290,7 +1314,7 @@ why under Guests, with a button to the pane.
   The same session publishes each [phone remote](#phone-remote)'s desk under
   `.remote` and reads their presses under `.press`. A guest who
   leaves needs a link, or a renewed token, that has not expired to come back.
-  Studio's Add says, under Guests, when renewal is failing.
+  Studio's Add says, under Guest, when renewal is failing.
 - **Upgrading from a studio without renewal:** generate a new room key, drop
   the old one's public half from `--key-dir`, then restart the relay (or wait
   out the old links' `--guest-expiry`) before starting the upgraded studio.
@@ -1305,7 +1329,7 @@ why under Guests, with a button to the pane.
   Anyone the failover lets publish in the room joins as a guest, so guard the
   room there as on the first relay.
 
-**Invite**, under Guests in Studio's Add, makes a link for one guest name and shows it as
+**Invite**, under Guest in Studio's Add, makes a link for one guest name and shows it as
 a QR code; **Copy link** puts it on the clipboard instead. The guest's token is
 in the link's fragment, which the browser never sends to a server, and lets
 them publish only under their own name, so they cannot appear as someone else,
@@ -2013,14 +2037,14 @@ goes once `moq play` plays compositions.
 
 The record button in the title bar, on any page, saves the program at the
 canvas size, or the scene picked in Settings, Recording at its own size,
-to `<scene file name> <UTC start time>.mp4` in the `--recordings` directory,
+to `<show> <UTC start time> [<recording ID>].mp4` in the `--recordings` directory,
 live or not. The recording has an encoder of its own, opened only while it
 records, at full quality whatever the uplink grants the live stream, as OBS's
 advanced output mode records apart from streaming. It costs one more encode
 session and one more copy of each program frame while recording. With
 **Each source too** in Settings, Recording, every camera, display, window, microphone, and system
 audio records its own track into a file of its own beside it,
-`<scene file name> <UTC start time> <source>.mp4`, holding the capture before
+`<show> <UTC start time> [<recording ID>] [<source>].mp4`, holding the capture before
 any filter, or the sound before its gain and mute; a source being recorded
 encodes whether or not it is on program.
 Each broadcast source, a guest's included, records its broadcast as it arrives
@@ -2033,7 +2057,11 @@ starts its file then, and one removed finishes its file then. A new canvas
 size or frame rate, a recorded scene of another size, or a capture that
 changes size or color space, moves the video to a new track, so the recording
 or that source goes on in a new file,
-numbered after the first, since players show only one video track. A file
+numbered after the first, since players show only one video track. Every
+segment and source file carries the same recording ID, and each new start
+gets its own ID even within the same second. Studio shortens long show and
+source names and includes a fingerprint so names with the same prefix stay
+distinct in REVIEW. Older names still appear in REVIEW. A file
 starts with up to 2 s from before it opened, so a recording starts a little
 early, and a track that goes on into the next file, such as the program
 audio, repeats up to 2 s of the last. The
@@ -2058,7 +2086,9 @@ beside it, numbered if a file already has that name, a regular MP4 of
 everything the file holds up to its last complete fragment, leaves the
 original untouched, and removes the sidecar, so the file is repaired
 only once. The repair runs in the background and appears at the top of the
-Health window and in the log, and REVIEW marks its card **Repaired after a crash**. A file another studio is still recording into the
+Health window and in the log, and REVIEW marks its card **Repaired after a crash**.
+The card opens the first program segment, using its repaired copy if present.
+A file another studio is still recording into the
 same directory is left alone.
 
 ### Source frames
@@ -2168,13 +2198,16 @@ offline or paused replays as the gap it was. When Replay or Save clip cannot
 act, such as on the program off air or for a source with no past, it says why
 in place of what it would do.
 
-**Save clip** writes the same stretch, in real time, into the recordings
-folder as a regular MP4: `show-clip-1.mp4` for `show.toml`, then
-`show-clip-2.mp4`, and so on. Nothing is re-encoded, so a clip starts at the keyframe before those
-seconds, up to one keyframe interval earlier. It shows nothing after them, so
-video with B-frames can end early: the pictures shown before the end that refer
-to one shown after it are left out, along with everything decoded after that
-one. That is usually a fraction of a second, but it can reach back as far as
+**Save clip** writes the same stretch, in real time, to the recordings folder,
+creating it if needed. The finished MP4 appears as `show-clip-1.mp4` for
+`show.toml`, then `show-clip-2.mp4`, and so on. Long show names use the same
+shortened prefix as recordings. The studio finishes any clips still saving
+before it quits or closes the show. Nothing is re-encoded, so a clip starts at
+the keyframe before those seconds, up to one keyframe interval earlier. It shows
+nothing after them, so video with B-frames can end early. Pictures shown before
+the end that refer to a picture shown after it are left out, along with
+everything decoded after that picture. That is usually a fraction of a second,
+but it can reach back as far as
 the keyframe for a slow or deeply reordered source. The studio says where
 once it is written, shortly after the click.
 
@@ -2210,12 +2243,13 @@ apply. A clip reaches back only 30 seconds, so a marker older than that has
 no clip; its scissors say so.
 
 The markers are kept beside the recordings, not in the scene file:
-`show 2026-11-18T12-00-00Z.markers.toml` for `show.toml`, named for when the
-studio opened the show, lists each marker's number, the UTC moment it was
-dropped, and its name. It is written again on every change and removed once
-no marker is left, in the background, so a slow disk never holds up a key. A
-marker the folder refuses is kept for the session anyway, and REVIEW says why
-until a write succeeds. A session holds at most 255 markers.
+`show 2026-11-18T12-00-00Z-1a2b3c4d5e6f7a8b.markers.toml` for `show.toml`,
+named for when the studio opened the show and the session that did, so two
+studios on the same show keep their own files, lists each marker's number, the
+UTC moment it was dropped, and its name. It is written again on every change
+and removed once no marker is left, in the background, so a slow disk never
+holds up a key. A marker the folder refuses is kept for the session anyway, and
+REVIEW says why until a write succeeds. A session holds at most 255 markers.
 
 ## A capture gone dark
 

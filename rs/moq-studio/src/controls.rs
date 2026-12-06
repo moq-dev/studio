@@ -894,27 +894,30 @@ impl Controls {
 			(None, false) => replay.stretch,
 		};
 		let taken = self.take(&replay, play, stretch);
-		let message = taken
-			.as_ref()
-			.map(|(message, _)| message.clone())
-			.map_err(|err| format!("{err:#}"));
-		*replay.outcome.lock().unwrap() = Some(message.clone());
+		// The save cannot report its result before the initial message is set.
+		let mut outcome = replay.outcome.lock().unwrap();
+		let result = taken.and_then(|(message, save)| {
+			if let Some(save) = save {
+				let (outcome, fired, action) = (replay.outcome.clone(), self.fired.clone(), action.clone());
+				self.engine.clips.spawn(&self.runtime, async move {
+					let result = save
+						.await
+						.inspect_err(|err| tracing::error!(error = format!("{err:#}"), "cannot save replay clip"))
+						.map_err(|err| format!("{err:#}"));
+					*outcome.lock().unwrap() = Some(result.clone());
+					if pressed {
+						*fired.lock().unwrap() = Some(result.map_err(|err| format!("{action}: {err}")));
+					}
+				})?;
+			}
+			Ok(message)
+		});
+		let message = result.as_ref().cloned().map_err(|err| format!("{err:#}"));
+		*outcome = Some(message.clone());
 		if pressed {
 			self.report(&action, message);
 		}
-		let (message, save) = taken?;
-		// Started once the messages above are shown, so how it went replaces them.
-		if let Some(save) = save {
-			let (outcome, fired) = (replay.outcome.clone(), self.fired.clone());
-			self.runtime.spawn(async move {
-				let result = save.await.map_err(|err| format!("{err:#}"));
-				*outcome.lock().unwrap() = Some(result.clone());
-				if pressed {
-					*fired.lock().unwrap() = Some(result.map_err(|err| format!("{action}: {err}")));
-				}
-			});
-		}
-		Ok(message)
+		result
 	}
 
 	/// What a replay or clip of `stretch` does at once, and the save a clip
@@ -939,10 +942,11 @@ impl Controls {
 			return Ok((format!("replaying {of} in `{into}`"), None));
 		}
 		let saving = format!("saving {of}");
-		let engine = self.engine.clone();
+		let recorder = &self.engine.recorder;
+		let dir = recorder.dir();
+		let show = recorder.show().to_owned();
 		let save = async move {
-			let recorder = &engine.recorder;
-			let path = replay::save(take, &recorder.dir(), recorder.show()).await?;
+			let path = replay::save(take, &dir, &show).await?;
 			Ok(format!("saved {of} to {}", path.display()))
 		};
 		Ok((saving, Some(save)))

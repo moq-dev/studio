@@ -2351,7 +2351,9 @@ pub enum Source {
 	/// fails the source, naming it.
 	Overlay {
 		/// The document, its CSS in `<style>` elements and `style` attributes.
-		html: String,
+		/// Shared, so the compositor's per-frame comparisons and copies stay
+		/// pointer-sized however large it is.
+		html: std::sync::Arc<str>,
 		/// The overlay's viewport width in pixels, independent of where it is
 		/// placed.
 		width: u32,
@@ -2415,7 +2417,7 @@ pub enum Source {
 		path: String,
 		/// The stream `offset` is for, or `None` for whichever serves the
 		/// path: another stream shows nothing, unless a relay minted it.
-		instance: Option<moq_net::Instance>,
+		instance: Option<moq_net::Identity>,
 		/// Microseconds added to its timestamps to put them on `clock`'s
 		/// timeline. A change plays on without opening the broadcast again.
 		offset: i64,

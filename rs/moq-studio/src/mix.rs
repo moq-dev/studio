@@ -201,7 +201,7 @@ pub async fn encode(
 			continue;
 		};
 		let data: Vec<u8> = block.data.iter().flat_map(|sample| sample.to_le_bytes()).collect();
-		audio.write(&moq_audio::Frame::new(Bytes::from(data), timestamp))?;
+		audio.write(&moq_audio::Frame::new(timestamp, Bytes::from(data)))?;
 	}
 	Ok(())
 }

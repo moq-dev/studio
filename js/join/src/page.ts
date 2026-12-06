@@ -5,7 +5,7 @@
  * @module
  */
 
-import { type Link, parse } from "./link.ts";
+import { format, type Link, parse } from "./link.ts";
 
 /** The element with `id`, which the page's HTML always has. */
 export function element<T extends HTMLElement>(id: string): T {
@@ -31,6 +31,16 @@ export function stored<T>(use: (storage: Storage) => T): T | undefined {
 	} catch {
 		return undefined;
 	}
+}
+
+/** Keep `link` under `key` in session storage, so a reload while joined rejoins. */
+export function remember(key: string, link: Link): void {
+	stored((storage) => storage.setItem(key, format(link)));
+}
+
+/** Drop the link under `key`, so a reload after leaving asks for the host's link again. */
+export function forget(key: string): void {
+	stored((storage) => storage.removeItem(key));
 }
 
 /**

@@ -86,7 +86,7 @@ pub(super) struct Air {
 	live: Live,
 	/// A session to each relay, which reconnects on its own. Their clients
 	/// are the show's, which its watching sessions and the next stream share.
-	connections: Vec<moq_tokio::Connection>,
+	connections: Vec<moq_tokio::Connecting>,
 	/// The program's broadcast, which closes once dropped.
 	publication: moq_net::origin::Route,
 	catalog: moq_scene::publish::Catalog,
@@ -177,7 +177,7 @@ impl Handoff {
 
 /// A session to a relay that only subscribes.
 pub(super) struct Watch {
-	pub(super) connection: moq_tokio::Connection,
+	pub(super) connection: moq_tokio::Connecting,
 	pub(super) client: moq_tokio::Client,
 	pub(super) link: health::Link,
 }
@@ -188,7 +188,7 @@ pub(super) fn publish(
 	relays: Vec<Relay>,
 	origin: &moq_net::origin::Producer,
 	path: &moq_net::Path,
-) -> (Vec<moq_tokio::Connection>, Vec<health::Link>) {
+) -> (Vec<moq_tokio::Connecting>, Vec<health::Link>) {
 	relays
 		.into_iter()
 		.map(|Relay { client, url }| {
@@ -196,6 +196,7 @@ pub(super) fn publish(
 			let endpoint = endpoint(&url);
 			let connection = client.with_publisher(origin).connect(url);
 			let monitor = connection.monitor();
+			health::report_failed_dial("going live", endpoint.clone(), monitor.clone());
 			(connection, health::Link { endpoint, monitor })
 		})
 		.unzip()
@@ -210,11 +211,11 @@ pub(super) fn subscribe(relays: &[Relay], subscribe: &moq_net::origin::Producer)
 		.map(|(rank, relay)| {
 			// The first relay's route to a broadcast wins while it has one,
 			// whether it carries the same instance as the failover's or another.
-			let preference = match rank {
-				0 => moq_net::origin::Preference::default(),
-				_ => moq_net::origin::Preference::new(-1),
+			let priority = match rank {
+				0 => moq_net::origin::Priority::default(),
+				_ => moq_net::origin::Priority::new(-1),
 			};
-			let subscribe = subscribe.clone().with_preference(preference);
+			let subscribe = subscribe.clone().with_priority(priority);
 			let connection = relay
 				.client
 				.clone()
@@ -224,6 +225,7 @@ pub(super) fn subscribe(relays: &[Relay], subscribe: &moq_net::origin::Producer)
 				endpoint: endpoint(&relay.url),
 				monitor: connection.monitor(),
 			};
+			health::report_failed_dial("watching", link.endpoint.clone(), link.monitor.clone());
 			Watch {
 				connection,
 				client: relay.client.clone(),
@@ -236,10 +238,11 @@ pub(super) fn subscribe(relays: &[Relay], subscribe: &moq_net::origin::Producer)
 /// Close each of `connections` once its relay has what it was sent, bounded
 /// at [`CLOSE`]. Their clients stay open: the show's watching sessions share
 /// them, and its endpoint, still running, sends each close to the relay.
-pub(super) async fn close(connections: &[moq_tokio::Connection]) -> anyhow::Result<()> {
+pub(super) async fn close(connections: &[moq_tokio::Connecting]) -> anyhow::Result<()> {
 	let mut closing = tokio::task::JoinSet::new();
 	for connection in connections {
-		closing.spawn(connection.clone().close());
+		let connection = connection.clone();
+		closing.spawn(async move { connection.close().await });
 	}
 	let drained = kio::clock::timeout(CLOSE, closing.join_all())
 		.await
@@ -355,7 +358,7 @@ impl Engine {
 		let renditions = Renditions {
 			gpu: self.gpu.clone(),
 			broadcast: broadcast.clone(),
-			timebase: catalog.timebase(),
+			catalog: catalog.clone(),
 			record: false,
 			reclaim: self.program.reclaim.clone(),
 			bandwidth: bandwidth.clone(),
@@ -385,9 +388,9 @@ impl Engine {
 			.insert(audio_track.clone(), audio_grant.consume());
 		drop(reserved);
 
-		// One instance on every relay, so a viewer moving between them resumes
+		// One identity on every relay, so a viewer moving between them resumes
 		// mid-group rather than restarting.
-		let instance = publication.instance();
+		let instance = publication.identity();
 		if let Err(err) = publication.announce() {
 			// Taken back, as ending does, before saying why.
 			self.stats.grants.lock().unwrap().remove(&audio_track);
@@ -692,14 +695,14 @@ impl Engine {
 }
 
 /// Wait until any of `connections` has a session, or fail with why the first
-/// one could not, within [`DIAL`]. A connection keeps redialing until its
-/// loop gives up, so a relay whose first dial fails may still answer in time.
-async fn dial(connections: &[moq_tokio::Connection], links: &[health::Link]) -> anyhow::Result<()> {
+/// one could not, within [`DIAL`]. A connection's first dial is not retried:
+/// only a session that was established reconnects.
+async fn dial(connections: &[moq_tokio::Connecting], links: &[health::Link]) -> anyhow::Result<()> {
 	let mut dialing: tokio::task::JoinSet<(usize, anyhow::Result<()>)> = tokio::task::JoinSet::new();
 	for (index, connection) in connections.iter().enumerate() {
 		let connection = connection.clone();
 		dialing.spawn(async move {
-			let established = connection.established().await.map(drop).map_err(anyhow::Error::from);
+			let established = connection.await.map(drop).map_err(anyhow::Error::from);
 			(index, established)
 		});
 	}
@@ -774,7 +777,7 @@ pub(super) struct Composed {
 	path: moq_net::Path,
 	/// The program's path and stream.
 	program: moq_net::Path,
-	instance: moq_net::Instance,
+	instance: moq_net::Identity,
 	/// The program's catalog, whose renditions the composition's lists.
 	catalog: moq_scene::publish::Catalog,
 	/// Where each local source published independently has its broadcast.
@@ -788,7 +791,7 @@ impl Composed {
 	fn new(
 		origin: &moq_net::origin::Producer,
 		program: &moq_net::Path,
-		instance: moq_net::Instance,
+		instance: moq_net::Identity,
 		clock: moq_mux::Clock,
 		catalog: moq_scene::publish::Catalog,
 	) -> anyhow::Result<Self> {
@@ -891,7 +894,7 @@ mod tests {
 	/// as unanswered because its closed monitor no longer holds it.
 	#[tokio::test(start_paused = true)]
 	async fn a_relay_that_gave_up_keeps_its_reason_past_the_timeout() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let client = moq_tokio::connect::Config::default()
 			.init(Default::default())
 			.expect("client");
@@ -914,5 +917,56 @@ mod tests {
 		assert!(err.contains("no relay took the session"), "{err}");
 		assert!(err.contains("ftp://127.0.0.1:1: url scheme must be"), "{err}");
 		assert!(err.contains("no answer"), "the failover hung: {err}");
+	}
+
+	/// A failover relay that refuses the first dial does not stop going live
+	/// on the relay that answers, but it is never dialed again, so it reads as
+	/// failed, an unhealthy problem rather than a lost fallback, and its
+	/// failure is reported for the log.
+	#[tokio::test(flavor = "multi_thread")]
+	async fn a_refused_failover_fails_loudly() {
+		const TIMEOUT: Duration = Duration::from_secs(10);
+		moq_tokio::crypto::install_default();
+		let fixture = moq_relay::test_relay().await.expect("test relay");
+		let ready = fixture.relay.ready();
+		tokio::spawn(fixture.relay.run());
+		ready.wait().await.expect("relay ready");
+		let mut config = moq_tokio::connect::Config::default();
+		config.tls.fingerprint = vec![fixture.fingerprint.clone()];
+		let client = config.init(Default::default()).expect("client");
+		// A loopback port nothing listens on, so its dial is refused.
+		let refusing = std::net::TcpListener::bind("127.0.0.1:0")
+			.unwrap()
+			.local_addr()
+			.unwrap();
+		let failover: url::Url = format!("tcp://{refusing}/").parse().unwrap();
+		let relays = vec![
+			Relay {
+				client: client.clone(),
+				url: fixture.url.clone(),
+			},
+			Relay { client, url: failover },
+		];
+		let origin = moq_tokio::origin::spawn();
+		let (connections, links) = publish(relays, &origin, &moq_net::Path::new("studio").unwrap());
+		kio::clock::timeout(TIMEOUT, dial(&connections, &links))
+			.await
+			.expect("the dial settles")
+			.expect("the primary takes the session");
+
+		let failed = kio::clock::timeout(TIMEOUT, health::failed_dial(&links[1].monitor))
+			.await
+			.expect("the refused dial ends");
+		assert!(failed.is_some(), "the refused dial reports no failure");
+		assert!(
+			kio::clock::timeout(TIMEOUT, health::failed_dial(&links[0].monitor))
+				.await
+				.expect("the primary's dial ends")
+				.is_none(),
+			"the primary failed"
+		);
+		let states: Vec<_> = links.iter().map(|link| health::relay(link).state).collect();
+		assert_eq!(states[0], health::State::Connected);
+		assert!(matches!(&states[1], health::State::Failed(_)), "{:?}", states[1]);
 	}
 }

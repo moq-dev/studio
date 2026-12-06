@@ -27,16 +27,16 @@ layer**, `A`, the picture's right-click **Add a layer**, or the palette's
   in the next free corner; a color goes behind everything. Whether those
   feel right, and dragging a card onto the picture, landing where it is let
   go.
-- **Microphones:** the Audio tab's level meters moving with your voice, so
+- **Microphones:** the Microphone picker's level meters moving with your voice, so
   the right input is obvious, and whether opening every listed input to
   meter it is acceptable on your machines (on Linux the same hardware lists
   once per sound host).
 - **System dialogs:** the camera, microphone, and Screen Recording prompts on
   macOS (`tccutil reset Camera live.kixel.studio`, `Microphone`, and
-  `ScreenCapture` first), the desktop's own picker from **Picked display** and
-  **Picked window** on Wayland, and how a card that cannot be used says why
+  `ScreenCapture` first), the desktop's own picker from **Screen** and
+  **Window** on Wayland, and how a card that cannot be used says why
   and offers **Try again**.
-- **Media & Web:** **Image or video file…** opening the system's file
+- **File, Web page, Text, Color:** **File** opening the system's file
   dialog, a pasted web address, **Text**, and **Color**.
 - **Guests:** with a room set up and **Appear on their own** off (it would
   place and route a guest before you touch the card), type a new guest's name
@@ -63,13 +63,13 @@ owns that part, and deletes this one.
 
 Tried 2026-11-27 on the maintainer's GNOME desktop, real devices and a few
 adds. Its findings are quests:
-[Layers and the inspector stay put](/quest/m0/ux/layers-polish.md),
+[Layers and the inspector stay put](https://github.com/moq-dev/studio/pull/323),
 [A new layer takes its picture's own shape](/quest/m0/ux/source-size.md),
-[Add is a row of buttons](/quest/m0/ux/add-buttons.md),
+Add is a row of buttons ([moq-dev/studio#322](https://github.com/moq-dev/studio/pull/322)),
 [Mods is a page in the title bar](/quest/m0/ux/mods-page.md), and
-[Audio is layers](/quest/m0/ux/audio-layers.md). Add is being redone as
-buttons, so the rest of this list waits for that: try it on the new Add, and
-read the Real devices and Microphones items above in terms of its pickers.
+[Audio is layers](/quest/m0/ux/audio-layers.md). Add is now a row of
+buttons, so try the rest of this list on it, reading the items above in terms
+of its pickers.
 
 ## Waiting
 
@@ -78,7 +78,3 @@ read the Real devices and Microphones items above in terms of its pickers.
   no camera, microphone, capture card, or permission prompts; a kittest run
   already covers the clicks, the placement, and a drag onto the picture, and
   `just shots` the layout. Check: a comment or quest records the result.
-
-## Required
-
-- [Add is a row of buttons](/quest/m0/ux/add-buttons.md) - the Add this try is for
