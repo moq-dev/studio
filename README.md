@@ -2058,10 +2058,13 @@ numbered after the first, since players show only one video track. Every
 segment and source file carries the same recording ID, and each new start
 gets its own ID even within the same second. Studio shortens long show and
 source names and includes a fingerprint so names with the same prefix stay
-distinct in REVIEW. Older names still appear in REVIEW. A file
-starts with up to 2 s from before it opened, so a recording starts a little
-early, and a track that goes on into the next file, such as the program
-audio, repeats up to 2 s of the last. The
+distinct in REVIEW. Older names still appear in REVIEW. A new recording
+starts at the live edge, at the first group that covers the moment it opened,
+so it starts at most one group early rather than with the seconds before it,
+and a file that goes on from another, after its tracks were replaced, starts
+up to 2 s back, so a track that goes on, such as the program audio, repeats up
+to 2 s of the last rather than losing what was published while it finished. A
+file that falls 2 s behind, such as on a stalled disk, skips what it missed. The
 program and local sources are read from the studio's own broadcasts, never what
 the relay serves, so a recording starts and stops without touching the live
 stream. The audio scene it holds is
