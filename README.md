@@ -2050,7 +2050,9 @@ audio records its own track into a file of its own beside it,
 any filter, or the sound before its gain and mute; a source being recorded
 encodes whether or not it is on program.
 Each broadcast source, a guest's included, records its broadcast as it arrives
-from the relay, its largest video and its audio copied without a re-encode, on
+from the relay, the largest video its publisher ranks highest (a show going
+out in both formats records its main one) and its audio copied without a
+re-encode, on
 its publisher's timestamps, into a file named after it while it is live. A
 guest who leaves finishes their file, and one who joins again goes on in a new
 one, numbered after the first, since each join is a new broadcast with a
