@@ -40,8 +40,12 @@ Evidence:
   ([run 47669871090](https://github.com/moq-dev/studio/actions/runs/47669871090),
   16 minutes after `Compiling qrcodegen`).
 - `Bundle (x86_64)` on `ubuntu-24.04` passed in all of those runs. No single
-  PR introduced the failure: `moq-studio`'s release compile on `aarch64` has
-  grown close to the `ubuntu-24.04-arm` runner's limit (16 GiB RAM, 4 vCPU).
+  PR introduced the failure. Memory pressure during `moq-studio`'s release
+  compile on `ubuntu-24.04-arm` (16 GiB RAM, 4 vCPU) is one hypothesis, but
+  both the Linux OOM killer and `systemd-oomd` send `SIGKILL` (9) rather than
+  `SIGTERM` (15), so diagnostics must confirm what actually sent signal 15
+  (runner shutdown, sandbox/cgroup watchdog, or a memory daemon) before any
+  profile change is justified.
 
 Diagnose before changing build settings:
 

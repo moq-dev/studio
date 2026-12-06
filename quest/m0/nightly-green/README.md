@@ -35,14 +35,16 @@ itself.
 
 Triage of the scheduled runs on `main` from 2026-11-23 to 2026-11-30 (8 of
 8 red; the last green run was
-[2026-11-22](https://github.com/moq-dev/studio/actions/runs/45035102924)):
+[2026-11-22](https://github.com/moq-dev/studio/actions/runs/45035102924)), plus
+later failures seen through 2026-12-06:
 
 | Job | Result | Cause |
 | --- | --- | --- |
 | Software render, `just render-sw` | red 11-26 to 11-30 (5/5) | [The control journey adds its media without a web page field](/quest/m0/nightly-green/control-web-field.md) |
 | Software render, `just shots` | red 11-23 to 11-25 (3/3), masked since | [The mods shots test finishes well inside the CI timeout](/quest/m0/nightly-green/shots-mod-timeout.md) |
 | macOS app, Bundle (x86_64) | red once, 11-27 | [The macOS disk image always detaches](/quest/m0/nightly-green/dmg-detach.md) |
-| v4l2loopback, macOS `just ci`, Windows build, Flatpak, macOS app (arm64) | green 8/8 | none |
+| Flatpak, Bundle (aarch64) | red 12-05 and 12-06 | [The aarch64 Flatpak bundle compiles without being killed by SIGTERM](/quest/m0/nightly-green/flatpak-aarch64-sigterm.md) |
+| v4l2loopback, macOS `just ci`, Windows build, Flatpak (x86_64), macOS app (arm64) | green | none |
 
 The Windows build job passed every run, so it does not overlap
 [the studio's checks on Windows](/quest/m0/windows-checks.md) or
