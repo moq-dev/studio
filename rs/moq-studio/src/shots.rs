@@ -2914,7 +2914,7 @@ fn add_invites_and_places_guests() {
 /// While a mod is off, its feature is held back where no page shows it: a
 /// key for it does nothing, a layer's menu offers no slot, a guest is not
 /// placed on their own, though the settings ask, and a guest waiting to be
-/// placed by hand, in no scene, does not switch Audio scenes & routes on.
+/// placed by hand, in no scene, does not switch Separate recording mix on.
 /// It draws no view.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]

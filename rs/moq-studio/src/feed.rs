@@ -6,7 +6,7 @@
 //! room serves the program broadcast once at `.program`, and each feed's catalog
 //! lists its video renditions by reference, so a guest costs no video encode.
 //! Off air it lists none. Its audio is its own, on air or not: a mix-minus of
-//! the audio scene on program without the guest's microphone, so they follow
+//! the stream's sound without the guest's microphone, so they follow
 //! the show without hearing themselves back.
 //!
 //! The studio's session in the room publishes them, holding only what the room

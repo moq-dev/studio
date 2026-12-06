@@ -259,7 +259,7 @@ pub enum Status {
 #[derive(Clone)]
 pub struct Context {
 	/// Where microphones, system audio, and broadcasts feed their sound, and
-	/// where each of the collection's audio scenes is mixed.
+	/// where each sink's mix is mixed.
 	pub bus: Bus,
 	/// How far `bus`'s [`Mixer`] has mixed it, on which broadcast, media, and
 	/// replay sources place their sound.
@@ -931,7 +931,7 @@ impl Feed {
 	/// an overlay, or a LUT.
 	///
 	/// A failed track leaves the source drawing and playing in the studio's
-	/// own scenes and audio scenes.
+	/// own scenes.
 	pub fn track(&self) -> Option<Status> {
 		self.track.as_ref().map(|track| track.read().clone())
 	}
@@ -3544,7 +3544,7 @@ mod tests {
 	}
 
 	/// A source monitored alone is in its mix through a restart, and
-	/// letting go of it leaves every audio scene as it was.
+	/// letting go of it leaves every other mix as it was.
 	#[tokio::test]
 	async fn a_solo_mix_holds_its_source_alone() {
 		local(async {

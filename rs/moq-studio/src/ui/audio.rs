@@ -315,7 +315,7 @@ impl Panels {
 	}
 
 	/// The Layers column's foot: the stream's meter, and Listen, which plays
-	/// it to headphones, in `rect`.
+	/// it to headphones, its output picked from a right click, in `rect`.
 	pub(super) fn stream_meter(&mut self, ui: &mut Ui, rect: Rect) {
 		let (level, peak) = reading(Some(self.levels.stream()));
 		let listening = self.engine.listening();
@@ -323,7 +323,7 @@ impl Panels {
 		let note = match (mix::MONITOR, listening.flatten()) {
 			(false, _) => "Needs a build with the `capture` feature".to_string(),
 			(true, Some(why)) => format!("Stopped: {why}"),
-			(true, None) => "Play the stream's sound to the speakers; use headphones".to_string(),
+			(true, None) => "Play the stream's sound on headphones; right-click to pick the output".to_string(),
 		};
 		let name = if heard {
 			"Stop listening"
@@ -347,12 +347,27 @@ impl Panels {
 		ui.put(meter, kit::Meter::new(level, peak).hot(hot).size(along, 8.0));
 		let button = Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), Vec2::splat(24.0));
 		let clicked = ui.add_enabled_ui(mix::MONITOR, |ui| ui.put(button, listen)).inner;
-		if !clicked.clicked() {
+		// Where it plays, picked before it plays so it never starts on the
+		// speakers by mistake; picking moves what already plays.
+		if clicked.secondary_clicked() {
+			self.speakers.refresh(&self.runtime);
+		}
+		let mut speaker = self.speaker.clone();
+		let mut picked = false;
+		clicked.context_menu(|ui| picked = self.speakers.menu(ui, &mut speaker));
+		let mut changes = Vec::new();
+		if picked {
+			changes.push(Change::Speaker(speaker));
+		}
+		if !clicked.clicked() && changes.is_empty() {
 			return;
 		}
 		let engine = self.engine.clone();
 		let mut state = engine.state.lock().unwrap();
-		let result = self.listen(&mut state, !heard);
+		let mut result = self.apply_locked(&mut state, changes);
+		if clicked.clicked() {
+			result = result.and(self.listen(&mut state, !heard));
+		}
 		drop(state);
 		self.check(result);
 	}

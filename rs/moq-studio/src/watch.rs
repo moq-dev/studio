@@ -373,7 +373,7 @@ async fn instance(broadcast: moq_net::broadcast::Consumer, read: watch::Sender<R
 
 /// The collection `composition` drives on a canvas the program's `size` when
 /// it has none: the program at `paths`, and over it each picture's layer,
-/// with the program and each child's sound in the audio scene on program,
+/// with the program and each child's sound playing from a layer of its own,
 /// leaving out each child the viewer switched `off` that the composition
 /// lets them. Refused when it lists the program elsewhere, references a
 /// broadcast above the connection's root, or places a broadcast it does not

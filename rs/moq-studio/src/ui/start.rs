@@ -1,5 +1,6 @@
-//! The quick start on an empty picture: a camera, a screen, a media file, or
-//! a web page or text, each the scene's first layer in one click.
+//! The quick start on an empty picture, one with no layer but sound: a
+//! camera, a screen, a media file, or a web page or text, each the scene's
+//! first picture in one click.
 
 use egui::{Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
@@ -49,7 +50,12 @@ impl Panels {
 			let state = engine.state.lock().unwrap();
 			let Ok(layer) = self.scene(&state) else { return None };
 			let collection = state.collection();
-			let empty = |layer: &Layer| collection.items(layer).is_none_or(<[Item]>::is_empty);
+			// Sound layers, such as a new show's microphone, draw nothing.
+			let pictured = |item: &Item| {
+				let source = collection.sources.get(collection.capture(&item.source));
+				source.is_none_or(moq_scene::Source::has_video)
+			};
+			let empty = |layer: &Layer| collection.items(layer).is_none_or(|items| !items.iter().any(pictured));
 			// Never on the program on air or on its way there, where one click
 			// would put a device straight on the stream.
 			let live = self.engine.on_air() != crate::engine::OnAir::Off || self.controls.going();

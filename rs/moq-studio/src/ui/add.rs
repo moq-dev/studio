@@ -1350,7 +1350,7 @@ fn guest_menu(ui: &mut Ui, guest: &GuestCard) -> Option<Guest> {
 	}
 	if let Some(source) = &guest.source {
 		let forget = ui.button("Remove for good").on_hover_text(
-			"Take this picture out of the show, and out of every scene and audio scene holding it. It comes back if they join again.",
+			"Take this picture out of the show, and out of every scene holding it. It comes back if they join again.",
 		);
 		if forget.clicked() {
 			chosen = Some(Guest::Forget(source.clone()));

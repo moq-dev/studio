@@ -125,6 +125,23 @@ impl Audio {
 	}
 }
 
+/// Whether a history file's `table` holds an edit from before sound was
+/// layers: one to the audio scenes, or to a scene that picked one. None of
+/// its entries can apply to the file loaded as layers, so they all drop.
+pub(crate) fn stale(table: &toml::Table) -> bool {
+	table.iter().any(|(key, value)| match value {
+		toml::Value::String(target) => key == "target" && target == "audio_scenes",
+		// A scene, which names its layers.
+		toml::Value::Table(table) if table.contains_key("items") && table.contains_key("audio") => true,
+		toml::Value::Table(table) => stale(table),
+		toml::Value::Array(values) => values.iter().any(|value| match value {
+			toml::Value::Table(table) => (table.contains_key("items") && table.contains_key("audio")) || stale(table),
+			_ => false,
+		}),
+		_ => false,
+	})
+}
+
 /// The source whose capture `name` shows, as [`Collection::capture`] finds
 /// it, from `sources` alone, so the items can be borrowed beside them.
 fn capture<'a>(sources: &'a BTreeMap<String, crate::Source>, name: &'a str) -> &'a str {
@@ -235,6 +252,31 @@ sounds = ["clip"]
 		assert_eq!(items.last().unwrap().source, "cam", "sound layers behind the pictures");
 		assert!(collection.audio["clip"].muted, "only the headphones heard it");
 		assert!(!collection.audio.get("mic").is_some_and(|audio| audio.muted));
+
+		// A history of edits to the audio scenes drops whole, as the scene
+		// file it went with no longer has them.
+		let history = r#"
+version = 1
+position = 2
+
+[[entries]]
+label = "Add audio scene"
+[[entries.changes]]
+target = "audio_scenes"
+before = []
+after = [{ name = "Stream", program = true }]
+
+[[entries]]
+label = "Rename scene"
+[[entries.changes]]
+target = "scenes"
+before = [{ name = "Main", audio = "Stream", items = [] }]
+after = [{ name = "Live", audio = "Stream", items = [] }]
+"#;
+		let (history, dropped) = crate::History::from_toml(history, &collection).unwrap();
+		assert_eq!((history.entries().len(), dropped), (0, 2));
+		let table: toml::Table = toml::from_str("version = 1\nposition = 0\n").unwrap();
+		assert!(!super::stale(&table));
 
 		// It saves as layers, and loads back the same.
 		let saved = collection.to_toml().unwrap();

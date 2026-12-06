@@ -1154,10 +1154,15 @@ impl History {
 	/// undo that no longer applies, such as after a hand edit of the scene
 	/// file, is dropped with every older one, and an entry to redo that no
 	/// longer applies is dropped with every newer one. Returns the history and
-	/// how many entries were dropped. A file that is not a history of this
-	/// version fails.
+	/// how many entries were dropped. One holding edits to audio scenes,
+	/// from before sound was layers, drops whole. A file that is not a
+	/// history of this version fails.
 	pub fn from_toml(text: &str, collection: &Collection) -> Result<(Self, usize), Error> {
 		let table = crate::collection::versioned(text)?;
+		if crate::legacy::stale(&table) {
+			let entries = table.get("entries").and_then(toml::Value::as_array);
+			return Ok((Self::new(), entries.map_or(0, Vec::len)));
+		}
 		let mut file = File::deserialize(table).map_err(|err| Error::Format(err.to_string()))?;
 		// Each number one item, under one new identity wherever it appears.
 		let mut ids: HashMap<u64, Id> = HashMap::new();

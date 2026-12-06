@@ -6,7 +6,7 @@
 //! hands it to the join page in a link's fragment, which no server logs. The
 //! guest publishes `<identity>/camera.hang` and `<identity>/screen.hang`, as
 //! [`@moq/room`](https://www.npmjs.com/package/@moq/room) does, and the studio adds
-//! each as a [`Source::Broadcast`] in no scene or audio scene when it is
+//! each as a [`Source::Broadcast`] in no scene when it is
 //! announced. Only the room key
 //! mints those tokens, so guests can make the studio hold at most two sources
 //! per name it signed for.
@@ -962,9 +962,8 @@ pub async fn run(engine: Arc<Engine>, room: Arc<Room>, origin: moq_net::origin::
 		let mut state = engine.state.lock().unwrap();
 		if let Some((name, source)) = room.observe(&path, online, state.collection(), state.history()) {
 			// Not the host's edit, so it stays out of what they undo and redo.
-			// It is in no scene or audio scene, so the guest reaches the
-			// program only once the host places them or puts their sound in an
-			// audio scene, or they appear on their own below.
+			// It is in no scene, so the guest reaches the program only once
+			// the host places them, or they appear on their own below.
 			let mut draft = state.collection().draft(format!("Add guest `{name}`"));
 			let added = draft
 				.set_source(&name, Some(source))

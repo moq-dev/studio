@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU16, Ordering};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Mod {
 	/// Per-layer Stream and Recording toggles, for a recording mixed apart
-	/// from the stream. Saved as `Audio`, the audio scenes it took over from,
-	/// so a build from before reads the settings too.
+	/// from the stream. Saved as `Audio`, the name older builds read, so the
+	/// setting holds across versions.
 	#[serde(rename = "Audio")]
 	Mix,
 	/// The REVIEW page, the replay buffer, clips, and markers.

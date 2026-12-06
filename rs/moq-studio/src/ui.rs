@@ -1047,7 +1047,7 @@ struct Panels {
 	renaming_show: Option<(String, String)>,
 	/// The quick start's state, while the picture is empty.
 	quick: start::QuickStart,
-	/// Each sound's and audio scene's recent levels, for the meters.
+	/// Each sound's and the stream's recent levels, for the meters.
 	levels: Levels,
 	graph: graph::View,
 	/// The REVIEW page's strip, cards, and what is dragged on it.

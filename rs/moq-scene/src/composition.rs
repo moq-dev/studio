@@ -412,8 +412,7 @@ mod tests {
 
 	/// A camera, a microphone, and a guest published, the camera placed over
 	/// a color in scene `live`, behind a clone of itself in the top layer, the
-	/// guest in scene `live`, and the microphone and the guest in the
-	/// program's audio scene.
+	/// guest in scene `live`, and a sound layer of the microphone there.
 	fn collection() -> Collection {
 		let mut collection = Collection::new();
 		collection.sources.insert(

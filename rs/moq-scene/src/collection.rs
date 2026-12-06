@@ -97,9 +97,10 @@ impl Collection {
 	/// Parse and validate a scene file.
 	///
 	/// A file from before sound was layers loads its audio scenes as layers:
-	/// each sound the program heard plays in every scene that heard it, a
-	/// sound left out of the program or the recording keeps out of it by its
-	/// layers' toggles, and one heard by neither is muted.
+	/// each sound the program heard plays where a layer shows it, or on a
+	/// sound layer in every scene, a sound left out of the program or the
+	/// recording keeps out of it by its layers' toggles, and one heard by
+	/// neither is muted.
 	pub fn from_toml(text: &str) -> Result<Self, Error> {
 		let mut table = versioned(text)?;
 		let legacy = crate::legacy::Audio::take(&mut table)?;
@@ -2522,14 +2523,14 @@ impl Source {
 pub struct Audio {
 	/// Linear gain: 1.0 is unity.
 	pub gain: f32,
-	/// Whether the source is silenced in every audio scene, keeping its gain.
+	/// Whether the source is silenced wherever its layers play, keeping its gain.
 	#[serde(default)]
 	pub muted: bool,
 	/// Where the source sits between left (`-1.0`) and right (`1.0`), as
 	/// [`Strip::set_pan`](moq_audio::bus::Strip::set_pan) places it.
 	#[serde(default, skip_serializing_if = "is_center")]
 	pub pan: f32,
-	/// How long the source is held back in every audio scene, so a microphone lines up
+	/// How long the source is held back wherever its layers play, so a microphone lines up
 	/// with a camera that lags it. At most the bus's
 	/// [`MAX_DELAY`](moq_audio::bus::MAX_DELAY).
 	#[serde(default, with = "humantime_serde", skip_serializing_if = "Duration::is_zero")]

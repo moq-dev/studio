@@ -11,9 +11,9 @@
 //! - **program** draws preview, program, and each published scene once per
 //!   canvas frame and hands each to each rendition's encoder its gate lets
 //!   encode, scaled to the rendition and stamped with the program clock.
-//! - **audio** advances the audio bus, and with it each audio scene's mix, on
-//!   the same clock.
-//! - **audio-record** encodes the audio scene recordings hold into the
+//! - **audio** advances the audio bus, and with it each mix, on the same
+//!   clock.
+//! - **audio-record** encodes the mix recordings hold into the
 //!   recording broadcast's own audio while a recording reads it.
 //! - While on air, the program audio, each published scene's, and each
 //!   guest's return feed, a mix-minus, encode on the tokio runtime.
@@ -1769,9 +1769,9 @@ impl Engine {
 		// A stalled picture matters where a live scene draws it: a scene on air,
 		// including one leaving in a transition, the top layer over them, or a
 		// published or recorded scene drawn.
-		// Stalled sound matters only if an audio scene viewers hear plays it:
-		// the one on program or one a published scene carries, not one only
-		// listened to. A source that stopped matters either way.
+		// Stalled sound matters only if a mix viewers hear plays it: the
+		// program's or a published scene's, not one only listened to. A
+		// source that stopped matters either way.
 		let (stalled, dark, stopped, uploaded) = {
 			let state = self.state.lock().unwrap();
 			let on_program = state.on_program();
@@ -2926,7 +2926,7 @@ struct Broadcast {
 	publication: moq_net::origin::Route,
 	/// Lists the scene's video and audio.
 	catalog: moq_scene::publish::Catalog,
-	/// The audio scene its audio carries, as the collection picks it.
+	/// The mix its audio carries: its layers'.
 	audio: mix::Pick,
 	/// Dropped to finish its audio track.
 	_audio_stop: tokio::sync::oneshot::Sender<()>,
@@ -2979,11 +2979,9 @@ impl Extras {
 	}
 
 	/// Publish the scene `name` at its own path beneath the program's
-	/// broadcast, with audio of its own, which encodes the audio scene it is
-	/// [picked](Broadcast::audio) on the runtime, and where its video goes,
-	/// reporting in `video`. Its own, rather than the program's by
-	/// reference, so picking another audio scene never changes the track its
-	/// viewers play.
+	/// broadcast, with audio of its own, which encodes its layers'
+	/// [mix](Broadcast::audio) on the runtime, and where its video goes,
+	/// reporting in `video`.
 	fn publish(&self, name: &str, video: Arc<VideoStats>) -> anyhow::Result<(Renditions, Broadcast)> {
 		let path = moq_net::Path::new(name)
 			.and_then(|name| self.path.join(&name))
@@ -5137,7 +5135,7 @@ mod tests {
 
 	/// A show going out in portrait too sends its portrait picture as a
 	/// broadcast of its own beneath the program's, turned on its side, with
-	/// the program's audio scene, holding an encode session of its own;
+	/// the stream's sound, holding an encode session of its own;
 	/// turning portrait off ends it, giving the session back. A scene
 	/// published where it goes out, until one edit unpublishes it and turns
 	/// portrait on, ends its broadcast, so its viewers see it end rather than
@@ -5388,11 +5386,11 @@ mod tests {
 	}
 
 	/// One studio goes live with the program at its broadcast and, beneath
-	/// it, a portrait scene drawing the program, each carrying the audio
-	/// scene it picks. A cut reaches a viewer of each on the same frame, and
-	/// the tone that restarts with it at the same moment. The portrait's
-	/// audio scene nests the program's and adds a quiet bed, so only its
-	/// viewer hears anything before the cut.
+	/// it, a portrait scene drawing the program, each carrying its layers'
+	/// sound. A cut reaches a viewer of each on the same frame, and the tone
+	/// that restarts with it at the same moment. The portrait plays the
+	/// program's sound through its program layer and a quiet bed of its own,
+	/// so only its viewer hears anything before the cut.
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn the_program_and_a_portrait_cut_together() {
@@ -5560,10 +5558,7 @@ mod tests {
 		// early, or two while the audio clock's tick runs late.
 		let early = 2 * AUDIO_PERIOD;
 		let (heard, before) = program.hears(quiet, played - early, LOUD).await;
-		assert!(
-			before < QUIET,
-			"the program's audio scene holds the tone alone: {before}"
-		);
+		assert!(before < QUIET, "the program plays the tone alone: {before}");
 		assert!(
 			heard + early > played && heard < played + AUDIO_PERIOD,
 			"the tone is heard as it plays: played {played:?}, heard {heard:?}"

@@ -16,8 +16,8 @@ With it:
   button appear only when it is on.
 - The Scene graph mod adds a GRAPH page beside STUDIO, instead of its own
   window.
-- Audio scenes & routes is no longer a mod: [Audio is layers](/quest/m0/ux/audio-layers.md)
-  replaces it with a "Separate recording mix" mod.
+- Audio scenes & routes is no longer a mod: [moq-dev/studio#359](https://github.com/moq-dev/studio/pull/359)
+  replaced it with a "Separate recording mix" mod.
 
 ## Plan
 

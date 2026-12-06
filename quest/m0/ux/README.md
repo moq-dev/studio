@@ -108,7 +108,8 @@ reference mock-ups live in [`mock/overhaul.html`](/quest/m0/ux/mock/overhaul.htm
 - **Workspace & pages:** ✅ single unified Studio workspace merging LIVE and
   BUILD, with a directly editable canvas, an Editable/Locked toggle, a
   collapsible Layers rail, inline audio volume sliders in a slimmer bottom
-  dock, and MIX / REVIEW hidden unless their Mods are enabled (rejected:
+  dock (since moved into the Layers rail, under **Audio** below), and MIX /
+  REVIEW hidden unless their Mods are enabled (rejected:
   two-page Studio + Mix layout; keeping all four top-level tabs LIVE, BUILD,
   MIX, REVIEW). Done: the Studio page (`just shots studio`).
 - **Startup & shows:** ✅ zero-gate startup that auto-creates or reopens the
@@ -131,12 +132,12 @@ reference mock-ups live in [`mock/overhaul.html`](/quest/m0/ux/mock/overhaul.htm
   [moq-dev/studio#256](https://github.com/moq-dev/studio/pull/256).
 - **Audio & bottom dock:** ✅ horizontal volume sliders, live meters, mute, and
   per-source options popovers (headphones monitor, delay, pan, filters) inline
-  in the bottom dock; multi-bus Audio Scenes & Routes, Replay & Review, and
+  in the bottom dock (superseded by **Audio** below: they live in the Layers
+  rail and the inspector, and Audio Scenes & Routes is gone); multi-bus Audio Scenes & Routes, Replay & Review, and
   Smart Layout (Slots + Keep out of the way) move behind Settings > Mods;
   off-air Panic/Clip/Marker chrome stays hidden when unused (rejected: keeping
   a dedicated simplified Mix page always visible; keeping Audio Scenes on by
-  default). Done: the strip's sound rows and options (`just shots
-  audio_popover`).
+  default).
 - **Go Live, Settings & Palette:** ✅ background encoder/uplink health checks,
   one-click Go Live once configured, inline destination URL/key setup on first
   use, click-to-confirm End Stream popover replacing the hidden 1.2s hold,
@@ -171,22 +172,23 @@ real desktop. These supersede the overhaul's lines above where they differ:
 - **Audio:** ✅ sound is layers, and the Layers column is the mixer; the MIX
   page, audio scenes, routes, and the bottom sound strip go, and a "Separate
   recording mix" mod keeps split mixes (rejected: Audio Scenes & Routes as a
-  mod; the bottom dock's sound rows). Owned by
-  [Audio is layers](/quest/m0/ux/audio-layers.md).
+  mod; the bottom dock's sound rows). Done in
+  [moq-dev/studio#359](https://github.com/moq-dev/studio/pull/359) (`just
+  shots sound`).
 
 ### What is where
 
 The default window holds one directly editable canvas, a collapsible Layers
-rail, and a slim bottom dock of scene pads and inline audio sliders. Extra
-pages (`MIX`, `REVIEW`) and power-user tools appear only when enabled in
-Settings > Mods.
+rail that is also the mixer, and a slim bottom dock of scene pads. Extra
+pages (`REVIEW`) and power-user tools appear only when enabled in Settings >
+Mods.
 
 | Default workspace | Popovers & modals | In Settings |
 | --- | --- | --- |
 | Live directly editable canvas + Editable/Locked toggle | Add modal: auto-populated devices/screens, file pickers, web URL, audio, guests | Show: format, canvas size, frame rate, transition |
-| Collapsible Layers rail & contextual layer Inspector (when selected) | Per-source audio popover: headphones monitor, delay, pan, filters | Destinations: MoQ/RTMP/WHIP (auto-saved, failover under Advanced) |
-| Slim bottom dock: scene pads (`+` switches immediately) + inline volume sliders & meters | Go Live popover (inline URL setup on first use) & End Stream confirm popover | Recording, Hotkeys, Guests (all auto-saved) |
-| Slim title bar: Show menu (switch/new/export/history), undo/redo, health pill, REC, GO LIVE, gear | Command palette (`Ctrl+K`, available actions only) | Mods: Audio Scenes & Routes, Replay & Review, Studio Mode, Smart Layout, Both formats, Multiview, Phone remote, Published scenes, Scene graph |
+| Collapsible Layers rail, each sound layer with its mute, volume, and meter, the Stream meter and Listen at its foot, & contextual layer Inspector (when selected), with a sound layer's monitor, delay, pan, filters | | Destinations: MoQ/RTMP/WHIP (auto-saved, failover under Advanced) |
+| Slim bottom dock: scene pads (`+` switches immediately) | Go Live popover (inline URL setup on first use) & End Stream confirm popover | Recording, Hotkeys, Guests (all auto-saved) |
+| Slim title bar: Show menu (switch/new/export/history), undo/redo, health pill, REC, GO LIVE, gear | Command palette (`Ctrl+K`, available actions only) | Mods: Separate Recording Mix, Replay & Review, Studio Mode, Smart Layout, Both formats, Multiview, Phone remote, Published scenes, Scene graph |
 
 ### The frames
 
@@ -194,10 +196,10 @@ Settings > Mods.
 | --- | --- |
 | [first](/quest/m0/ux/mock/overhaul-first.webp), [studio](/quest/m0/ux/mock/overhaul-studio.webp) | Zero-gate first launch with empty-canvas quick-start, and the unified Studio workspace on air |
 | [edit](/quest/m0/ux/mock/overhaul-edit.webp), [add](/quest/m0/ux/mock/overhaul-add.webp) | Selected layer with non-duplicated toolbar and minimal contextual inspector, and the 1-click Add modal |
-| [popovers](/quest/m0/ux/mock/overhaul-popovers.webp), [mods](/quest/m0/ux/mock/overhaul-mods.webp) | Inline per-source audio options and inline Go Live setup, and Settings > Mods |
+| [popovers](/quest/m0/ux/mock/overhaul-popovers.webp), [mods](/quest/m0/ux/mock/overhaul-mods.webp) | A sound layer's options in the inspector and inline Go Live setup, and Settings > Mods |
 | [studio](/quest/m0/ux/mock/shell-studio.webp), [portrait](/quest/m0/ux/mock/shell-portrait.webp), [compact](/quest/m0/ux/mock/shell-compact.webp) | Reference layouts when Studio mode or portrait/compact modes are active |
 
-`add.html`, `firstrun.html`, `mix.html`, `settings.html`, `review.html`, and
+`add.html`, `firstrun.html`, `settings.html`, `review.html`, and
 `golive.html` hold the other m0 pages, and `later.html` the m1 features; each
 quest links its own.
 
