@@ -54,36 +54,12 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 
-      - name: Diagnostics (temporary)
-        run: |
-          set -x
-          nproc; free -m; swapon --show || true; uname -a
-          systemctl list-units --all --no-pager | grep -iE 'oom|earlyoom' || true
-          cat /proc/sys/vm/overcommit_memory
-          sudo apt-get install -y auditd
-          for sc in kill tkill tgkill pidfd_send_signal; do
-            sudo auditctl -a always,exit -F arch=b64 -S $sc -k sig || true
-          done
-          sudo auditctl -l
-          # shellcheck disable=SC2016
-          nohup bash -c 'while true; do echo "== $(date -u +%T)"; free -m | sed -n 2,3p; ps -eo rss,pid,ppid,comm --sort=-rss | head -6; sleep 15; done' > .tmp-mem.log 2>&1 &
-
       - name: Build
         run: |
           flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
             --state-dir=.tmp/flatpak/state --repo=.tmp/flatpak/repo --force-clean .tmp/flatpak/build packaging/flatpak/live.kixel.studio.yml
           flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
             .tmp/flatpak/repo "moq-studio-${{ matrix.arch }}.flatpak" live.kixel.studio
-
-      - name: Diagnostics dump (temporary)
-        if: always()
-        run: |
-          tail -n 200 .tmp-mem.log || true
-          grep -E '^ *[0-9]+ +[0-9]+ +[0-9]+ rustc' .tmp-mem.log | sort -n | tail -n 1 || true
-          ls -l .tmp/flatpak/build/files/bin/moq-studio || true
-          sudo dmesg -T | tail -n 100 || true
-          sudo journalctl -b --no-pager --since '-40 min' | grep -iE 'oom|kill|memory|signal|term' | tail -n 100 || true
-          sudo ausearch -k sig -i 2>/dev/null | grep -B2 -A6 -E 'a1=SIGTERM|a1=15|a2=15|sig=15|SIGTERM' | tail -n 200 || true
 
       - name: Install
         run: flatpak install --user -y --noninteractive "moq-studio-${{ matrix.arch }}.flatpak"
