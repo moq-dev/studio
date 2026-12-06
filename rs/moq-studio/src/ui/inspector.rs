@@ -326,13 +326,7 @@ impl Panels {
 			);
 			if let Some(gesture) = changed(&slid, &mut self.gestures) {
 				let mut filters = item.filters.clone();
-				let amount = (opacity * 100.0).round() / 100.0;
-				match (faded, amount < 1.0) {
-					(Some(at), true) => filters[at] = Filter::Opacity { amount },
-					(Some(at), false) => drop(filters.remove(at)),
-					(None, true) => filters.push(Filter::Opacity { amount }),
-					(None, false) => {}
-				}
+				set_opacity(&mut filters, (opacity * 100.0).round() / 100.0);
 				let label = format!("Set the opacity of `{name}`");
 				asked = Some(Asked::Item(
 					Item {
@@ -1340,6 +1334,24 @@ impl Panels {
 	}
 }
 
+/// Set the first opacity filter in `filters` to `amount`, the one the
+/// slider shows, adding one below full and dropping it at full. One kept at
+/// full while another follows, which the slider would then show instead,
+/// so a drag through 100% keeps editing the same filter.
+fn set_opacity(filters: &mut Vec<Filter>, amount: f32) {
+	let mut faded = filters
+		.iter()
+		.enumerate()
+		.filter(|(_, filter)| matches!(filter, Filter::Opacity { .. }))
+		.map(|(at, _)| at);
+	match (faded.next(), faded.next().is_some(), amount < 1.0) {
+		(Some(at), true, _) | (Some(at), false, true) => filters[at] = Filter::Opacity { amount },
+		(Some(at), false, false) => drop(filters.remove(at)),
+		(None, _, true) => filters.push(Filter::Opacity { amount }),
+		(None, _, false) => {}
+	}
+}
+
 /// Remove the scene at `index`. One on program goes only after the next scene
 /// that can go on program, after it along the strip and wrapping, takes its
 /// place by a cut, or a new empty scene when none can; one only leaving it in a
@@ -1484,5 +1496,30 @@ fn disclosure(ui: &mut Ui, open: &mut bool, text: &str) {
 	painter.galley(egui::pos2(rect.left() + 16.0, rect.top() + 4.0), galley, ink);
 	if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
 		*open = !*open;
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// The slider edits the first opacity filter: it comes and goes at full
+	/// alone, and stays at full while another follows it.
+	#[test]
+	fn opacity_edits_the_first_filter() {
+		let opacity = |amount| Filter::Opacity { amount };
+		let mut filters = Vec::new();
+		set_opacity(&mut filters, 1.0);
+		assert!(filters.is_empty());
+		set_opacity(&mut filters, 0.5);
+		assert_eq!(filters, vec![opacity(0.5)]);
+		set_opacity(&mut filters, 1.0);
+		assert!(filters.is_empty(), "full needs no filter");
+
+		let mut filters = vec![opacity(0.8), opacity(0.5)];
+		set_opacity(&mut filters, 1.0);
+		assert_eq!(filters, vec![opacity(1.0), opacity(0.5)], "the slider still shows the first");
+		set_opacity(&mut filters, 0.9);
+		assert_eq!(filters, vec![opacity(0.9), opacity(0.5)]);
 	}
 }
