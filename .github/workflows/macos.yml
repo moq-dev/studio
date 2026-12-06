@@ -77,7 +77,7 @@ jobs:
       # kept logged in, and crashing alone. One at a time, since a test finds
       # its helper among the processes this one started. The harness builds in
       # the dev profile: only the bundle it drives needs release, and a second
-      # fat-LTO build of the studio would add an hour.
+      # LTO release build of the studio would double the longest step.
       - name: Browser sources
         env:
           MOQ_STUDIO_APP: ${{ github.workspace }}/kixel.live Studio.app
