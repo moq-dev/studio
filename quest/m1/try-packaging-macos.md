@@ -14,7 +14,7 @@ are this follow-up's, so the macOS app's PR lands without them (rejected:
 keeping that PR a draft until the hand check is done).
 
 CI covers everything else. A pull request that touches `packaging/macos/`,
-and Nightly, build each architecture's disk image, sign the app ad hoc, and
+and Nightly, build the Apple silicon disk image, sign the app ad hoc, and
 launch it from the mounted image with no camera. A pull request cannot deploy
 the `release` environment, so the Developer ID signing and both notarizations
 first run in a release.
@@ -33,7 +33,7 @@ failed with empty signing secrets, fixed by
 
 ## Waiting
 
-- Maintainer: on a Mac with a camera, open the app from its disk image, approve the camera prompt, click the quick start's Camera card, and check its picture shows in program. Only a person can grant the camera permission (TCC has no scriptable grant outside MDM), and hosted runners have no camera. Take `moq-studio-macos-arm64.dmg` (or `-x86_64`) from the [latest release](https://github.com/moq-dev/studio/releases/latest), which is signed and needs no other step. Check: the maintainer comments on this quest's PR, or edits this item away, with what they saw.
+- Maintainer: on an Apple silicon Mac with a camera, open the app from its disk image, approve the camera prompt, click the quick start's Camera card, and check its picture shows in program. Only a person can grant the camera permission (TCC has no scriptable grant outside MDM), and hosted runners have no camera. Take `moq-studio-macos-arm64.dmg` from the [latest release](https://github.com/moq-dev/studio/releases/latest), which is signed and needs no other step. Check: the maintainer comments on this quest's PR, or edits this item away, with what they saw.
 - Maintainer: on macOS, check the window's top-left, launching with no arguments, with a scene file (`moq-studio show.toml`), and after switching shows from the Show menu. The window is always borderless with its content under the traffic lights, so check they clear the show's name, and that dragging the title bar, or the "Opening…" page while a show opens, moves the window. No reachable Mac host can run this, and the Settings page (moq-dev/studio#187), which also uses the title bar, should be tried in the same sitting. Check: the maintainer comments on this quest's PR, or edits this item away, with what they saw.
 
 ## Related
