@@ -2997,19 +2997,12 @@ fn a_mod_off_holds_its_feature_back() {
 	quit(engine, &started, &runtime);
 }
 
-/// Switching a mod off in Settings, Mods turns its feature off as one edit,
-/// which undo takes back, switching the mod on again with it: on a show
-/// using each, on a real engine. It draws no view.
+/// Switching Audio scenes & routes off on a show of two mixes, which leave
+/// out music heard only in the headphones and a microphone sent nowhere.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
-fn a_mod_switched_off_turns_its_feature_off() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	let read = |file: &str| std::fs::read_to_string(fixture.join("shots").join(file)).unwrap();
-	// Sounds the stream leaves out: music heard only in the headphones, and
-	// a microphone sent nowhere.
-	let mix = read("mix.toml")
+fn a_mod_switched_off_audio_with_two_mixes() {
+	let show = fixture("mix.toml")
 		.replacen(
 			r#"sounds = ["caller", "guest", "mic", "music"]"#,
 			r#"sounds = ["caller", "guest"]"#,
@@ -3017,15 +3010,45 @@ fn a_mod_switched_off_turns_its_feature_off() {
 		)
 		.replacen(r#"sounds = ["caller"]"#, r#"sounds = ["caller", "music"]"#, 1)
 		.replacen(r#"sounds = ["guest", "mic"]"#, r#"sounds = ["guest"]"#, 1);
-	// One mix, which leaves the microphone out.
-	let one = read("mix.toml");
-	let one = one[..one.find("[[audio_scenes]]\nname = \"Headphones\"").unwrap()].replacen(
+	switched_off(show, Mod::Audio, &["caller", "guest", "mic", "music"]);
+}
+
+/// Switching Audio scenes & routes off on a show of one mix, which leaves the
+/// microphone out.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_mod_switched_off_audio_with_one_mix() {
+	let one = fixture("mix.toml");
+	let show = one[..one.find("[[audio_scenes]]\nname = \"Headphones\"").unwrap()].replacen(
 		r#"sounds = ["caller", "guest", "mic", "music"]"#,
 		r#"sounds = ["caller", "guest", "music"]"#,
 		1,
 	);
-	// A tile whose role nothing fills, which its arrangement closes.
-	let slots = read("slots.toml")
+	switched_off(show, Mod::Audio, &["caller", "guest", "mic", "music"]);
+}
+
+/// Switching Audio scenes & routes off on a show of a guest shown through a
+/// role, their sound sent nowhere.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_mod_switched_off_audio_with_a_role() {
+	let show = fixture("show.toml")
+		.replacen(
+			"[sources.caller]",
+			"[sources.Guest]\nkind = \"role\"\nsource = \"guest\"\n\n[sources.caller]",
+			1,
+		)
+		.replacen(r#"{ source = "guest", rect"#, r#"{ source = "Guest", rect"#, 1)
+		.replacen(r#"sounds = ["caller", "guest"]"#, r#"sounds = ["caller"]"#, 1);
+	switched_off(show, Mod::Audio, &["caller", "guest"]);
+}
+
+/// Switching Smart layout off on a show of slots, with a tile whose role nothing
+/// fills, which its arrangement closes.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_mod_switched_off_layout_with_slots() {
+	let show = fixture("slots.toml")
 		.replacen(
 			"[sources.game]",
 			"[sources.Empty]\nkind = \"role\"\n\n[sources.game]",
@@ -3036,162 +3059,192 @@ fn a_mod_switched_off_turns_its_feature_off() {
 			r#"{ source = "Dana", slot = "tile" }, { source = "Empty", slot = "tile" },"#,
 			1,
 		);
-	// Going out in portrait too, where keeping clear leaves the portrait
-	// picture be.
-	let keep = read("keep.toml").replacen("version = 1\n", "version = 1\nportrait = true\n", 1);
-	// A guest shown through a role, their sound sent nowhere.
-	let role = read("show.toml")
-		.replacen(
-			"[sources.caller]",
-			"[sources.Guest]\nkind = \"role\"\nsource = \"guest\"\n\n[sources.caller]",
-			1,
-		)
-		.replacen(r#"{ source = "guest", rect"#, r#"{ source = "Guest", rect"#, 1)
-		.replacen(r#"sounds = ["caller", "guest"]"#, r#"sounds = ["caller"]"#, 1);
-	// Slots in both pictures, one tile shown only in portrait.
-	let dual_slots = read("dual.toml").replacen(
+	switched_off(show, Mod::Layout, &[]);
+}
+
+/// Switching Smart layout off on a show keeping clear, going out in portrait too,
+/// where keeping clear leaves the portrait picture be.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_mod_switched_off_layout_with_keep_clear() {
+	let show = fixture("keep.toml").replacen("version = 1\n", "version = 1\nportrait = true\n", 1);
+	switched_off(show, Mod::Layout, &[]);
+}
+
+/// Switching Smart layout off on a show of slots in both pictures, one tile shown
+/// only in portrait.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_mod_switched_off_layout_in_both_pictures() {
+	let show = fixture("dual.toml").replacen(
 		r#"{ source = "Dana", slot = "tile" },"#,
 		r#"{ source = "Dana", slot = "tile", format = "portrait" },"#,
 		1,
 	);
-	let every: &[&str] = &["caller", "guest", "mic", "music"];
-	let shows: [(String, Mod, &[&str]); 9] = [
-		(mix, Mod::Audio, every),
-		(one, Mod::Audio, every),
-		(role, Mod::Audio, &["caller", "guest"]),
-		(slots, Mod::Layout, &[]),
-		(keep, Mod::Layout, &[]),
-		(dual_slots, Mod::Layout, &[]),
-		(read("dual.toml"), Mod::Formats, &[]),
-		(read("portrait.toml"), Mod::Formats, &[]),
-		(read("published.toml"), Mod::Published, &[]),
-	];
-	for (show, which, sounds) in shows {
-		std::fs::write("show.toml", show).unwrap();
-		let app = start(launch(&gpu), stream(None), &runtime);
-		let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
-		harness.step();
-		let engine = started.get().expect("the studio started").clone();
-		runtime
-			.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
-			.expect("the sources and pictures settle");
-		let App::Studio(studio) = &mut harness.state_mut().app else {
-			unreachable!("the studio is open")
-		};
-		let controls = studio.controls();
-		studio.open(Setting::Mods);
-		harness.run_steps(2);
-		assert!(controls.mods.on(which), "{which:?} switched on, as the show uses it");
-		if which == Mod::Layout {
-			// A frame behind a reorder, held there by the lock, where each slot
-			// is drawn is not known yet: switching off refuses rather than
-			// saving a guess.
-			let mut state = engine.state.lock().unwrap();
-			let slotted = state
-				.collection()
-				.scenes
-				.iter()
-				.find(|scene| scene.items.len() > 1 && scene.items.iter().any(|item| item.slot.is_some()));
-			if let Some(scene) = slotted.map(|scene| moq_scene::Layer::scene(&scene.name)) {
-				let mut draft = state.collection().draft("Reorder");
-				draft.move_item(&scene, 0, 1).unwrap();
-				state.commit(draft, None).unwrap();
-				let err = crate::ui::layout_off(&mut state, "Switch off".into()).unwrap_err();
-				assert!(err.to_string().contains("still settling"), "{err:#}");
-				state.undo().unwrap();
-			}
-		}
-		let before = engine.state.lock().unwrap().collection().clone();
+	switched_off(show, Mod::Layout, &[]);
+}
 
-		harness
-			.get_by_role_and_label(Role::CheckBox, which.name())
-			.scroll_to_me();
-		harness.run_steps(2);
-		harness
-			.get_by_role_and_label(Role::CheckBox, which.name())
-			.click_accesskit();
-		harness.run_steps(4);
-		assert!(!controls.mods.on(which), "{which:?} switched off");
-		let after = engine.state.lock().unwrap().collection().clone();
-		match which {
-			Mod::Audio => {
-				let [program] = after.audio_scenes.as_slice() else {
-					panic!("one audio scene: {:?}", after.audio_scenes)
-				};
-				assert!(program.program && !program.recorded && program.scenes.is_empty());
-				let heard: std::collections::BTreeSet<&str> = before.heard(before.program_audio().unwrap());
-				let all: Vec<&str> = program.sounds.iter().map(String::as_str).collect();
-				assert_eq!(all, sounds, "every sound, those left out too");
-				let muted = |name: &str| after.audio.get(name).is_some_and(|audio| audio.muted);
-				for left in all.iter().filter(|name| !heard.contains(*name)) {
-					assert!(muted(left), "{left} muted, as the stream left it out");
-				}
-				assert!(
-					heard
-						.iter()
-						.all(|name| muted(name) == before.audio.get(*name).is_some_and(|a| a.muted))
-				);
+/// Switching Both formats off on a show going out in both pictures.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_mod_switched_off_formats_in_both_pictures() {
+	switched_off(fixture("dual.toml"), Mod::Formats, &[]);
+}
+
+/// Switching Both formats off on a portrait show.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_mod_switched_off_formats_in_portrait() {
+	switched_off(fixture("portrait.toml"), Mod::Formats, &[]);
+}
+
+/// Switching Published scenes off on a show publishing a source and a scene
+/// of its own size.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_mod_switched_off_published() {
+	switched_off(fixture("published.toml"), Mod::Published, &[]);
+}
+
+/// A show under `shots/`.
+fn fixture(file: &str) -> String {
+	std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("shots").join(file)).unwrap()
+}
+
+/// Switching `which` off by its switch on `show`, which uses it, turns its
+/// feature off as one edit, which undo takes back, switching the mod on again
+/// with it, on a real engine. Audio scenes & routes keeps every one of
+/// `sounds`. It draws no view.
+///
+/// One test per show, each starting an engine of its own, so nextest runs
+/// them side by side rather than one test running every show in turn.
+fn switched_off(show: String, which: Mod, sounds: &[&str]) {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	std::fs::write("show.toml", show).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started").clone();
+	runtime
+		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
+		.expect("the sources and pictures settle");
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		unreachable!("the studio is open")
+	};
+	let controls = studio.controls();
+	studio.open(Setting::Mods);
+	harness.run_steps(2);
+	assert!(controls.mods.on(which), "{which:?} switched on, as the show uses it");
+	if which == Mod::Layout {
+		// A frame behind a reorder, held there by the lock, where each slot
+		// is drawn is not known yet: switching off refuses rather than
+		// saving a guess.
+		let mut state = engine.state.lock().unwrap();
+		let slotted = state
+			.collection()
+			.scenes
+			.iter()
+			.find(|scene| scene.items.len() > 1 && scene.items.iter().any(|item| item.slot.is_some()));
+		if let Some(scene) = slotted.map(|scene| moq_scene::Layer::scene(&scene.name)) {
+			let mut draft = state.collection().draft("Reorder");
+			draft.move_item(&scene, 0, 1).unwrap();
+			state.commit(draft, None).unwrap();
+			let err = crate::ui::layout_off(&mut state, "Switch off".into()).unwrap_err();
+			assert!(err.to_string().contains("still settling"), "{err:#}");
+			state.undo().unwrap();
+		}
+	}
+	let before = engine.state.lock().unwrap().collection().clone();
+
+	harness
+		.get_by_role_and_label(Role::CheckBox, which.name())
+		.scroll_to_me();
+	harness.run_steps(2);
+	harness
+		.get_by_role_and_label(Role::CheckBox, which.name())
+		.click_accesskit();
+	harness.run_steps(4);
+	assert!(!controls.mods.on(which), "{which:?} switched off");
+	let after = engine.state.lock().unwrap().collection().clone();
+	match which {
+		Mod::Audio => {
+			let [program] = after.audio_scenes.as_slice() else {
+				panic!("one audio scene: {:?}", after.audio_scenes)
+			};
+			assert!(program.program && !program.recorded && program.scenes.is_empty());
+			let heard: std::collections::BTreeSet<&str> = before.heard(before.program_audio().unwrap());
+			let all: Vec<&str> = program.sounds.iter().map(String::as_str).collect();
+			assert_eq!(all, sounds, "every sound, those left out too");
+			let muted = |name: &str| after.audio.get(name).is_some_and(|audio| audio.muted);
+			for left in all.iter().filter(|name| !heard.contains(*name)) {
+				assert!(muted(left), "{left} muted, as the stream left it out");
 			}
-			Mod::Layout => {
-				assert_eq!(after.scenes.len(), before.scenes.len());
-				for (scene, was) in after.scenes.iter().zip(&before.scenes) {
-					assert_eq!(scene.items.len(), was.items.len(), "{}", scene.name);
-					for (item, was) in scene.items.iter().zip(&was.items) {
-						assert!(
-							item.slot.is_none() && item.keep_clear.is_none(),
-							"{} set free",
+			assert!(
+				heard
+					.iter()
+					.all(|name| muted(name) == before.audio.get(*name).is_some_and(|a| a.muted))
+			);
+		}
+		Mod::Layout => {
+			assert_eq!(after.scenes.len(), before.scenes.len());
+			for (scene, was) in after.scenes.iter().zip(&before.scenes) {
+				assert_eq!(scene.items.len(), was.items.len(), "{}", scene.name);
+				for (item, was) in scene.items.iter().zip(&was.items) {
+					assert!(
+						item.slot.is_none() && item.keep_clear.is_none(),
+						"{} set free",
+						item.source
+					);
+					if item.source == "Empty" {
+						assert!(!item.visible, "a closed tile stays hidden");
+					} else if was.slot.is_some() {
+						assert!(!item.rect.is_empty(), "{} kept where it was drawn", item.source);
+						assert!(item.visible, "{} still shown", item.source);
+					}
+					if was.keep_clear.is_some() {
+						assert_eq!(
+							after.placement(item, moq_scene::Format::Portrait),
+							before.placement(was, moq_scene::Format::Portrait),
+							"{} keeps its portrait place",
 							item.source
 						);
-						if item.source == "Empty" {
-							assert!(!item.visible, "a closed tile stays hidden");
-						} else if was.slot.is_some() {
-							assert!(!item.rect.is_empty(), "{} kept where it was drawn", item.source);
-							assert!(item.visible, "{} still shown", item.source);
-						}
-						if was.keep_clear.is_some() {
-							assert_eq!(
-								after.placement(item, moq_scene::Format::Portrait),
-								before.placement(was, moq_scene::Format::Portrait),
-								"{} keeps its portrait place",
-								item.source
-							);
-						}
 					}
 				}
 			}
-			Mod::Formats => {
-				assert!(!after.portrait, "landscape only");
-				assert!(after.canvas.width > after.canvas.height, "a landscape canvas");
-			}
-			Mod::Published => {
-				assert!(after.published.is_empty(), "no source published independently");
-				assert_eq!(after.scenes.len(), before.scenes.len());
-				assert!(
-					after
-						.scenes
-						.iter()
-						.all(|scene| !scene.published && scene.size.is_none())
-				);
-			}
-			_ => unreachable!(),
 		}
-
-		// Under Settings, the title bar's undo.
-		harness.key_press(egui::Key::Escape);
-		harness.run_steps(2);
-		harness.get_by_label_contains("Undo: Switch off").click();
-		harness.run_steps(4);
-		assert_eq!(
-			*engine.state.lock().unwrap().collection(),
-			before,
-			"undo brings it back"
-		);
-		assert!(controls.mods.on(which), "{which:?} back on with it");
-
-		drop(controls);
-		drop(harness);
-		quit(engine, &started, &runtime);
+		Mod::Formats => {
+			assert!(!after.portrait, "landscape only");
+			assert!(after.canvas.width > after.canvas.height, "a landscape canvas");
+		}
+		Mod::Published => {
+			assert!(after.published.is_empty(), "no source published independently");
+			assert_eq!(after.scenes.len(), before.scenes.len());
+			assert!(
+				after
+					.scenes
+					.iter()
+					.all(|scene| !scene.published && scene.size.is_none())
+			);
+		}
+		_ => unreachable!(),
 	}
+
+	// Under Settings, the title bar's undo.
+	harness.key_press(egui::Key::Escape);
+	harness.run_steps(2);
+	harness.get_by_label_contains("Undo: Switch off").click();
+	harness.run_steps(4);
+	assert_eq!(
+		*engine.state.lock().unwrap().collection(),
+		before,
+		"undo brings it back"
+	);
+	assert!(controls.mods.on(which), "{which:?} back on with it");
+
+	drop(controls);
+	drop(harness);
+	quit(engine, &started, &runtime);
 }
 
 /// The show's menu opens the multiview. On it, a click on
