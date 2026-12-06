@@ -79,6 +79,8 @@ jobs:
         if: always()
         run: |
           tail -n 200 .tmp-mem.log || true
+          grep -E '^ *[0-9]+ +[0-9]+ +[0-9]+ rustc' .tmp-mem.log | sort -n | tail -n 1 || true
+          ls -l .tmp/flatpak/build/files/bin/moq-studio || true
           sudo dmesg -T | tail -n 100 || true
           sudo journalctl -b --no-pager --since '-40 min' | grep -iE 'oom|kill|memory|signal|term' | tail -n 100 || true
           sudo ausearch -k sig -i 2>/dev/null | grep -B2 -A6 -E 'a1=SIGTERM|a1=15|a2=15|sig=15|SIGTERM' | tail -n 200 || true
