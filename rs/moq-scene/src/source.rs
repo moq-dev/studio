@@ -522,7 +522,7 @@ impl Sources {
 	/// Route every strip into the mix of each sink whose layers play it, as
 	/// `collection` and the scenes on air have them.
 	fn route(&mut self, collection: &Collection) {
-		let on_air = self.on_air.iter().map(|scene| Layer::scene(scene));
+		let on_air = self.on_air.iter().map(Layer::scene);
 		let program: Vec<Layer> = on_air.chain([Layer::top()]).collect();
 		let recording = match collection.recorded() {
 			Some(scene) => vec![Layer::scene(scene)],

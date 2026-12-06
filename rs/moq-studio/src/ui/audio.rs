@@ -308,7 +308,7 @@ impl Panels {
 
 	/// Play the stream to the speakers picked, or stop.
 	pub(super) fn listen(&self, state: &mut State, on: bool) -> anyhow::Result<()> {
-		let listen = on.then(|| mix::Listen {
+		let listen = on.then_some(mix::Listen {
 			speaker: self.speaker.as_deref(),
 		});
 		self.engine.listen(state, &self.runtime, listen)

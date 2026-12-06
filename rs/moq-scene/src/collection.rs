@@ -2985,7 +2985,7 @@ mod tests {
 		});
 		let scene = collection.new_scene("New");
 		assert_eq!(scene.name, "New");
-		assert_eq!(scene.items, [mic.clone()], "the first, as it was");
+		assert_eq!(scene.items, std::slice::from_ref(&mic), "the first, as it was");
 		assert_ne!(scene.items[0].id, mic.id);
 		assert!(Collection::new().new_scene("New").items.is_empty());
 	}
