@@ -20,10 +20,10 @@ cameras through the camera portal, which asks once, and files under your home
 directory. The virtual camera is its PipeWire node only, since the sandbox
 has no `/dev/video*`.
 
-On macOS 13 or later, each release ships the app for Apple silicon
-(`moq-studio-macos-arm64.dmg`) and Intel (`moq-studio-macos-x86_64.dmg`),
-signed and notarized. Open the disk image and drag **kixel.live Studio** to
-Applications. Opened from Finder or the Dock, it opens
+On macOS, Studio runs on Apple silicon only and requires macOS 13 or later.
+Each release ships the signed and notarized `moq-studio-macos-arm64.dmg`.
+Open the disk image and drag **kixel.live Studio** to Applications.
+Opened from Finder or the Dock, it opens
 [your shows](#your-shows). macOS asks you to grant it the camera, microphone, and Screen &
 System Audio Recording permissions, the last in System Settings > Privacy &
 Security. Run it from a terminal with the flags below as

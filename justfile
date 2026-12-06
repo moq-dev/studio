@@ -14,8 +14,8 @@ check:
     sh/check-ignore-recipes.sh
     quest check
     actionlint
-    shellcheck sh/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
-    shfmt -d sh/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
+    shellcheck sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
+    shfmt -d sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
     taplo format --check
     nixfmt --check flake.nix
     bun install --frozen-lockfile
@@ -52,7 +52,7 @@ ci:
 
 # Apply formatters without changing program behavior.
 fix:
-    shfmt -w sh/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
+    shfmt -w sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
     taplo format
     nixfmt flake.nix
     bun biome check --write .
