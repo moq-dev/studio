@@ -21,6 +21,9 @@ With it:
 
 ## Plan
 
+If this lands before Audio is layers, the Audio scenes & routes mod keeps its
+card until that quest replaces it, so the MIX page always has a switch.
+
 Found trying Add on 2026-11-27 (maintainer, [Try Add](/quest/m1/try-add.md)).
 
 Decided 2026-11-27 (maintainer, /quest-plan):
