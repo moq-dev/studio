@@ -1895,15 +1895,14 @@ transparency and its track would show the background.
 #### Composition
 
 While on air, beside the program, the studio publishes a composition at
-`<broadcast>/composition`, a broadcast of its own whose hang catalog carries
-it in the `live.kixel.studio.composition` section, on the program's clock.
-Each change is a new catalog, stamped with the program frame it takes effect
-on, so a player applies it when it plays that frame, and a viewer who joins
-late reads the composition in force. The catalog also lists the program's
-video and audio renditions, each with `"broadcast": "."`, so a player that
-knows no compositions plays the program from it, as it does at
-`<broadcast>`. The section's format is the studio's own until hang specifies
-a composition:
+`<broadcast>/composition`. Its hang (`catalog.json`) and MSF (`catalog`)
+tracks carry the same `live.kixel.studio.composition` section. Each change
+is stamped with the program frame it takes effect on, so a player applies it
+when it plays that frame, and a viewer who joins late reads the composition
+in force. Both catalogs list the program's video and audio renditions by
+reference to `<broadcast>`, using `"broadcast": "."` in hang and the program's
+namespace in MSF. The section's format is the studio's own until hang
+specifies a composition. A hang catalog looks like this.
 
 ```json
 {

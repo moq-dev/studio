@@ -17,8 +17,8 @@
 //! stamps on the program's clock, and for a guest, how far its stamps sat from
 //! the program's when the studio played them.
 //!
-//! It travels in the [`SECTION`] section of the hang catalog of a broadcast
-//! of its own [beneath the program's](PATH), each update stamped with the
+//! It travels in the [`SECTION`] section of both catalog formats of a
+//! broadcast [beneath the program's](PATH), each update stamped with the
 //! program frame it takes effect on, so a player applies it when it plays
 //! that frame, and a viewer joining late reads the composition in force. The
 //! catalog also lists the program's renditions, so a player that knows no
@@ -273,6 +273,8 @@ pub struct Ext {
 	pub composition: Option<Composition>,
 }
 
+impl moq_mux::catalog::hang::CatalogExt for Ext {}
+
 /// The composition broadcast's hang catalog.
 pub type Catalog = hang::Catalog<Ext>;
 
@@ -296,38 +298,27 @@ fn catalog<E>(composition: Composition, program: &hang::Catalog<E>) -> Catalog {
 	catalog
 }
 
-/// Publishes the composition broadcast's hang catalog, each update stamped
+/// Publishes the composition broadcast's hang and MSF catalogs, each update stamped
 /// with the program frame it takes effect on, on the program's clock.
-///
-/// The catalog track is written here rather than through moq-mux's catalog
-/// producer, which stamps each update when it publishes, a frame or so after
-/// the program frame a cut lands on.
 pub struct Publisher {
-	/// The catalog track, until finished.
-	track: Option<moq_json::snapshot::Producer<Catalog>>,
+	catalogs: Option<moq_mux::catalog::Producer<Ext>>,
 	clock: moq_mux::Clock,
 	/// The catalog last written.
 	published: Option<Catalog>,
-	/// Keeps the broadcast open while the catalog is, as moq-mux's catalog
-	/// producer does.
-	_broadcast: moq_net::broadcast::Producer,
 }
 
 impl Publisher {
 	/// Publish the catalog of `broadcast`, a composition on `clock`, the
 	/// program's, from the first [`update`](Self::update).
 	pub fn new(broadcast: &mut moq_net::broadcast::Producer, clock: moq_mux::Clock) -> Result<Self, Error> {
-		let track = broadcast
-			.create_track(hang::Catalog::DEFAULT_NAME, hang::Catalog::default_track_info())
-			.ok_or(moq_net::Error::Duplicate)?;
-		// Each catalog whole in a group of its own, so a joiner reads the one
-		// in force without a refresh.
-		let config = moq_json::snapshot::Config::default().with_deltas(false);
+		let config = moq_mux::catalog::Config::default()
+			.with_clock(clock.clone())
+			.with_catalog(Catalog::default());
+		let catalogs = moq_mux::catalog::Producer::new(broadcast, config)?;
 		Ok(Self {
-			track: Some(moq_json::snapshot::Producer::new(track, config)),
+			catalogs: Some(catalogs),
 			clock,
 			published: None,
-			_broadcast: broadcast.clone(),
 		})
 	}
 
@@ -341,7 +332,7 @@ impl Publisher {
 		program: &hang::Catalog<E>,
 		at: moq_net::Timestamp,
 	) -> Result<(), Error> {
-		let Some(track) = self.track.as_mut() else {
+		let Some(catalogs) = self.catalogs.as_mut() else {
 			return Err(Error::Net(moq_net::Error::Closed));
 		};
 		let mut catalog = catalog(composition, program);
@@ -354,15 +345,22 @@ impl Publisher {
 				return Ok(());
 			}
 		}
-		track.update(&catalog, at).map_err(moq_mux::Error::from)?;
+		let mut edit = catalogs.modify(at)?;
+		*edit = catalog.clone();
+		if let Err(err) = edit.commit() {
+			// A failed commit may already have written one encoding.
+			catalogs.clone().abort(moq_net::StreamError::Internal.into());
+			self.published = None;
+			return Err(err.into());
+		}
 		self.published = Some(catalog);
 		Ok(())
 	}
 
-	/// End the catalog track, so a reader reaches its end.
+	/// End both catalog tracks, so readers reach their end.
 	pub fn finish(&mut self) -> Result<(), Error> {
-		if let Some(track) = self.track.take() {
-			drop(track.finish().map_err(moq_mux::Error::from)?);
+		if let Some(mut catalogs) = self.catalogs.take() {
+			catalogs.finish()?;
 		}
 		Ok(())
 	}
@@ -677,8 +675,20 @@ mod tests {
 	/// finishing ends the catalog.
 	#[tokio::test]
 	async fn publishes_each_new_composition() {
+		check_composition_catalogs("show/composition").await;
+	}
+
+	#[tokio::test]
+	#[ignore = "https://github.com/moq-dev/moq/issues/10841"]
+	async fn publishes_msf_when_the_program_matches_the_catalog_path_suffix() {
+		check_composition_catalogs("composition/composition").await;
+	}
+
+	async fn check_composition_catalogs(path: &'static str) {
+		use moq_mux::catalog::{CatalogFormat, Consumer, Stream};
+
 		let mut info = moq_net::broadcast::Info::new();
-		info.path = moq_net::Path::from_static("show/composition");
+		info.path = moq_net::Path::from_static(path);
 		let mut broadcast = info.produce();
 		let clock = moq_mux::Clock::default();
 		let mut publisher = Publisher::new(&mut broadcast, clock.clone()).unwrap();
@@ -696,23 +706,39 @@ mod tests {
 			Composition::new(&collection, Some("live"), Duration::ZERO, program(), children)
 		};
 		let mut renditions = hang::Catalog::<()>::default();
-		let audio = hang::catalog::AudioConfig::new(hang::catalog::AudioCodec::Opus, 48_000, 2);
+		let mut audio = hang::catalog::AudioConfig::new(hang::catalog::AudioCodec::Opus, 48_000, 2);
+		audio.track = Some("program-audio".into());
 		renditions.audio.renditions.insert("audio".into(), audio);
+		let video = hang::catalog::VideoConfig::new(hang::catalog::VideoCodec::VP8);
+		renditions.video.renditions.insert("video".into(), video);
 		let stamp = |secs| moq_net::Timestamp::try_from(Duration::from_secs(secs)).unwrap();
 		publisher.update(compose(0, "a"), &renditions, stamp(1)).unwrap();
 
 		// Read as a player playing up to 10 s behind, so it reads each update.
 		let track = broadcast.consume().track(hang::Catalog::DEFAULT_NAME).unwrap();
 		let mut reader = hang::catalog::Consumer::<Ext>::new(track, Duration::from_secs(10));
+		let mut msf = Consumer::<Ext>::new(&broadcast.consume(), CatalogFormat::Msf)
+			.await
+			.unwrap();
 		let mut next = async || {
-			let read = reader.next().await.unwrap().expect("a catalog");
-			(read.value, Duration::try_from(read.at).unwrap())
+			let hang = reader.next().await.unwrap().expect("a hang catalog");
+			let msf = msf.next().await.unwrap().expect("an MSF catalog");
+			assert_eq!(msf.at, hang.at);
+			assert_eq!(msf.value.ext, hang.value.ext);
+			(hang.value, msf.value, Duration::try_from(hang.at).unwrap())
 		};
-		let (catalog, at) = next().await;
+		let (catalog, msf_catalog, at) = next().await;
 		assert_eq!(at, Duration::from_secs(1));
 		assert_eq!(catalog.sync.clock, clock.wall(), "the program's clock");
 		let listed = &catalog.audio.renditions["audio"];
 		assert_eq!(listed.broadcast, Some(relative(".")), "where the program is");
+		let listed = msf_catalog
+			.audio
+			.renditions
+			.get("program-audio")
+			.unwrap_or_else(|| panic!("MSF catalog at {path} omitted the program audio track"));
+		assert_eq!(listed.broadcast, Some(relative(".")), "where the program is");
+		assert_eq!(msf_catalog.video.renditions["video"].broadcast, Some(relative(".")));
 		let alice = &catalog.ext.composition.as_ref().expect("a composition").sources["alice"];
 		assert_eq!(alice.offset, 0);
 		let json = catalog.to_json().unwrap();
@@ -724,13 +750,13 @@ mod tests {
 		publisher
 			.update(compose(drift + 1, "a"), &renditions, stamp(4))
 			.unwrap();
-		let (catalog, at) = next().await;
+		let (catalog, _, at) = next().await;
 		let alice = &catalog.ext.composition.as_ref().unwrap().sources["alice"];
 		assert_eq!((alice.offset, at), (drift + 1, Duration::from_secs(4)));
 		publisher
 			.update(compose(drift + 2, "b"), &renditions, stamp(5))
 			.unwrap();
-		let (catalog, at) = next().await;
+		let (catalog, _, at) = next().await;
 		let alice = &catalog.ext.composition.as_ref().unwrap().sources["alice"];
 		assert_eq!(alice.instance, Some("b".parse().unwrap()));
 		assert_eq!((alice.offset, at), (drift + 2, Duration::from_secs(5)));
@@ -738,11 +764,13 @@ mod tests {
 		publisher
 			.update(compose(drift + 2, "b"), &renditions, stamp(6))
 			.unwrap();
-		let (catalog, at) = next().await;
+		let (catalog, msf_catalog, at) = next().await;
 		assert!(catalog.audio.renditions.is_empty());
+		assert!(msf_catalog.audio.renditions.is_empty());
 		assert_eq!(at, Duration::from_secs(6));
 
 		publisher.finish().unwrap();
 		assert!(reader.next().await.unwrap().is_none(), "the catalog ends");
+		assert!(msf.next().await.unwrap().is_none(), "the MSF catalog ends");
 	}
 }

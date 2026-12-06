@@ -66,8 +66,6 @@ humantime-serde = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 kio = { workspace = true, features = ["runtime"] }
 moq-audio = { workspace = true }
-# Writes the composition broadcast's catalog, each update at its own timestamp.
-moq-json = { workspace = true }
 moq-mux = { workspace = true }
 moq-net = { workspace = true }
 # `render` is the compositor's whole input path: it turns every decoded or
