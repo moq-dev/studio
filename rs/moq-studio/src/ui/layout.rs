@@ -2,8 +2,8 @@
 //! and the picture's shape, so it is tested without a window.
 //!
 //! The picture is larger than any other part of the window but the title bar,
-//! and as large as the window allows; the scenes, the panic key, and the sound
-//! take whichever side is left over, in one of the mock-ups' three
+//! and as large as the window allows; the scenes and the panic key take
+//! whichever side is left over, in one of the mock-ups' three
 //! arrangements (`quest/m0/ux/mock/shell.html` and `overhaul.html`): `studio`,
 //! `portrait`, and `compact`. Each part gives way in a small window, so the
 //! picture stays the largest of them. The panic key's slot and the pages'
@@ -19,33 +19,29 @@ pub const MIN: Vec2 = vec2(640.0, 600.0);
 const TITLE: f32 = 48.0;
 const TITLE_STACKED: f32 = 44.0;
 
-/// The strip under the picture in the wide arrangement, and its panic and
-/// sound slots' widths.
+/// The strip under the picture in the wide arrangement, and its panic slot's
+/// width.
 const STRIP: f32 = 112.0;
 const PANIC: f32 = 112.0;
-const SOUND: f32 = 420.0;
 
-/// The tall arrangement's columns: the pages, the scenes, two pads wide at
-/// most and one at least, and the sound with the panic key under it. The
-/// last two narrow with the window.
+/// The tall arrangement's columns: the pages, and the scenes, two pads wide
+/// at most and one at least, narrowing with the window.
 const SIDEBAR: f32 = 64.0;
 const SCENES_COLUMN: [f32; 2] = [120.0, 212.0];
-const SOUND_COLUMN: [f32; 2] = [200.0, 292.0];
-/// The panic key and the buttons beside it, under the tall arrangement's sound.
+/// The panic key and the buttons beside it, under the tall arrangement's
+/// scenes.
 const PANIC_TALL: f32 = 96.0;
 
 /// The stacked arrangement's row of scenes and the panic key.
 const SCENES_ROW: f32 = 112.0;
 
-/// A sound's row, the room around the rows, and the most rows a stacked
-/// window gives room to before they scroll, fewer when the picture needs it.
-pub const SOUND_ROW: f32 = 29.0;
-const SOUND_PAD: f32 = 20.0;
-const SOUND_ROWS: usize = 4;
-
-/// The narrowest the scenes get beside the panic key and the sound in the
-/// wide arrangement: two pads and the one that adds a scene.
+/// The narrowest the scenes get beside the panic key in the wide
+/// arrangement: two pads and the one that adds a scene.
 const SCENES_MIN: f32 = 2.0 * 124.0 + 10.0 + 52.0 + 32.0;
+
+/// The narrowest window the wide arrangement's full title bar takes, so a
+/// window snapped to half a laptop's screen stacks, with the compact one.
+const WIDE_MIN: f32 = 874.0;
 
 /// Room around the picture for its tally frame, its glow, and its tag.
 const FRAME: f32 = 20.0;
@@ -56,8 +52,6 @@ const STAGE_MIN: f32 = 120.0;
 /// What the window holds beside the picture, which its layout makes room for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Holds {
-	/// How many sounds the strip lists.
-	pub sounds: usize,
 	/// Whether more than one page is listed, which a portrait show's sidebar
 	/// holds.
 	pub pages: bool,
@@ -69,15 +63,14 @@ pub struct Holds {
 /// How the window is arranged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arrangement {
-	/// The pages in the title bar, and the scenes, the panic key, and the
-	/// sound in one strip under the picture: a landscape show.
+	/// The pages in the title bar, and the scenes and the panic key in one
+	/// strip under the picture: a landscape show.
 	Wide,
 	/// The pages in a sidebar, if there are several, the scenes in a column
-	/// beside it, then the picture, then the sound over the panic key: a
-	/// portrait show.
+	/// over the panic key beside it, then the picture: a portrait show.
 	Tall,
-	/// The picture, then the scenes beside the panic key, then the sound,
-	/// each as wide as the window: a window snapped to half a screen.
+	/// The picture, then the scenes beside the panic key, each as wide as the
+	/// window: a window snapped to half a screen.
 	Stacked,
 }
 
@@ -102,18 +95,23 @@ pub struct Layout {
 	pub scenes: Rect,
 	/// The panic key's slot, while it holds anything.
 	pub panic: Option<Rect>,
-	pub sound: Rect,
 }
 
 impl Layout {
 	/// The arrangement of a window `window` large, at least [`MIN`], showing
 	/// a picture of `shape` (width over height) beside what it `holds`, that
 	/// gives the picture the most room while it is the largest part, or the
-	/// most room at all if none keeps it the largest.
+	/// most room at all if none keeps it the largest. The stacked one, the
+	/// wide one with a compact title bar, only where the wide one does not
+	/// keep the picture the largest.
 	pub fn new(window: Vec2, shape: f32, holds: Holds) -> Self {
 		let (window, shape) = clean(window, shape);
 		let mut best: Option<Self> = None;
 		for arrangement in Arrangement::ALL {
+			let wide = best.filter(|best| best.arrangement == Arrangement::Wide);
+			if arrangement == Arrangement::Stacked && wide.is_some_and(|wide| wide.largest()) {
+				continue;
+			}
 			let Some(layout) = Self::arrange(arrangement, window, shape, holds) else {
 				continue;
 			};
@@ -126,26 +124,10 @@ impl Layout {
 		best.expect("the stacked arrangement fits any window of at least MIN")
 	}
 
-	/// As [`new`](Self::new), with the sound's slot holding a live picture
-	/// rather than a row per sound, as on MIX: the same arrangement, so the
-	/// window keeps its shape between pages, with a stacked slot as tall as
-	/// the most rows.
-	pub fn monitor(window: Vec2, shape: f32, holds: Holds) -> Self {
-		let layout = Self::new(window, shape, holds);
-		if layout.arrangement != Arrangement::Stacked {
-			return layout;
-		}
-		let (window, shape) = clean(window, shape);
-		Self::stacked(window, shape, SOUND_ROWS, holds.panic).expect("the most rows fit any window of at least MIN")
-	}
-
 	/// The parts the picture shares the window with, beside the title bar,
 	/// which spans the window's width whatever the picture's shape.
 	pub fn parts(&self) -> impl Iterator<Item = Rect> {
-		[self.scenes, self.sound]
-			.into_iter()
-			.chain(self.panic)
-			.chain(self.sidebar)
+		[self.scenes].into_iter().chain(self.panic).chain(self.sidebar)
 	}
 
 	/// Whether the picture is larger than every other part.
@@ -162,7 +144,6 @@ impl Layout {
 			picture: self.picture.translate(by),
 			scenes: self.scenes.translate(by),
 			panic: self.panic.map(|panic| panic.translate(by)),
-			sound: self.sound.translate(by),
 			..self
 		}
 	}
@@ -174,9 +155,9 @@ impl Layout {
 		let panic = if holds.panic { PANIC } else { 0.0 };
 		let layout = match arrangement {
 			Arrangement::Wide => {
-				let scenes = w - panic - SOUND;
+				let scenes = w - panic;
 				let stage = h - TITLE - STRIP;
-				if scenes < SCENES_MIN || stage < STAGE_MIN {
+				if w < WIDE_MIN || scenes < SCENES_MIN || stage < STAGE_MIN {
 					return None;
 				}
 				let strip = h - STRIP;
@@ -188,50 +169,29 @@ impl Layout {
 					picture: Rect::NOTHING,
 					scenes: at(0.0, strip, scenes, STRIP),
 					panic: holds.panic.then(|| at(scenes, strip, PANIC, STRIP)),
-					sound: at(scenes + panic, strip, SOUND, STRIP),
 				}
 			}
 			Arrangement::Tall => {
 				let sidebar = if holds.pages { SIDEBAR } else { 0.0 };
-				// The sound leaves the panic key's room under it either way, so
-				// the picture between the columns stays the largest part.
-				let panic = PANIC_TALL;
+				let panic = if holds.panic { PANIC_TALL } else { 0.0 };
 				let [least, most] = SCENES_COLUMN;
 				let scenes = (w * 0.15).min(h * 0.3).clamp(least, most).round();
-				let [least, most] = SOUND_COLUMN;
-				let sound = (w * 0.205).min(h * 0.34).clamp(least, most).round();
-				let stage = w - sidebar - scenes - sound;
+				let stage = w - sidebar - scenes;
 				let body = h - TITLE;
 				if stage < STAGE_MIN || body - panic < STAGE_MIN {
 					return None;
 				}
-				let right = sidebar + scenes + stage;
 				Self {
 					arrangement,
 					title: at(0.0, 0.0, w, TITLE),
 					sidebar: holds.pages.then(|| at(0.0, TITLE, SIDEBAR, body)),
 					stage: at(sidebar + scenes, TITLE, stage, body),
 					picture: Rect::NOTHING,
-					scenes: at(sidebar, TITLE, scenes, body),
-					panic: holds.panic.then(|| at(right, h - PANIC_TALL, sound, PANIC_TALL)),
-					sound: at(right, TITLE, sound, body - panic),
+					scenes: at(sidebar, TITLE, scenes, body - panic),
+					panic: holds.panic.then(|| at(sidebar, h - PANIC_TALL, scenes, PANIC_TALL)),
 				}
 			}
-			Arrangement::Stacked => {
-				// As many rows as the sounds want, fewer while that leaves the
-				// picture smaller than another part: they scroll instead.
-				let mut layout = None;
-				for rows in (1..=holds.sounds.clamp(1, SOUND_ROWS)).rev() {
-					let Some(stacked) = Self::stacked(window, shape, rows, holds.panic) else {
-						continue;
-					};
-					layout = Some(stacked);
-					if stacked.largest() {
-						break;
-					}
-				}
-				layout?
-			}
+			Arrangement::Stacked => Self::stacked(window, shape, holds.panic)?,
 		};
 		Some(Self {
 			picture: fit(layout.stage.shrink(FRAME), shape),
@@ -239,14 +199,12 @@ impl Layout {
 		})
 	}
 
-	/// The stacked arrangement in `window` with `rows` rows of sound, and the
-	/// panic key's slot if `panic`, or `None` if that leaves the stage too
-	/// little room.
-	fn stacked(window: Vec2, shape: f32, rows: usize, panic: bool) -> Option<Self> {
+	/// The stacked arrangement in `window`, with the panic key's slot if
+	/// `panic`, or `None` if that leaves the stage too little room.
+	fn stacked(window: Vec2, shape: f32, panic: bool) -> Option<Self> {
 		let at = |x: f32, y: f32, width: f32, height: f32| Rect::from_min_size(pos2(x, y), vec2(width, height));
 		let w = window.x;
-		let sound = rows as f32 * SOUND_ROW + SOUND_PAD;
-		let stage = window.y - TITLE_STACKED - SCENES_ROW - sound;
+		let stage = window.y - TITLE_STACKED - SCENES_ROW;
 		if stage < STAGE_MIN {
 			return None;
 		}
@@ -261,7 +219,6 @@ impl Layout {
 			picture: fit(stage.shrink(FRAME), shape),
 			scenes: at(0.0, row, scenes, SCENES_ROW),
 			panic: panic.then(|| at(scenes, row, PANIC, SCENES_ROW)),
-			sound: at(0.0, row + SCENES_ROW, w, sound),
 		})
 	}
 }
@@ -319,10 +276,9 @@ mod tests {
 	const LANDSCAPE: f32 = 16.0 / 9.0;
 	const PORTRAIT: f32 = 9.0 / 16.0;
 
-	/// `sounds` sounds, one page, and the panic key's slot.
-	fn holds(sounds: usize) -> Holds {
+	/// One page, and the panic key's slot.
+	fn holds() -> Holds {
 		Holds {
-			sounds,
 			pages: false,
 			panic: true,
 		}
@@ -334,42 +290,34 @@ mod tests {
 	#[test]
 	fn the_mock_ups_arrangements() {
 		let window = vec2(1440.0, 900.0);
-		assert_eq!(Layout::new(window, LANDSCAPE, holds(4)).arrangement, Arrangement::Wide);
-		let portrait = Layout::new(window, PORTRAIT, holds(4));
+		assert_eq!(Layout::new(window, LANDSCAPE, holds()).arrangement, Arrangement::Wide);
+		let portrait = Layout::new(window, PORTRAIT, holds());
 		assert_eq!(portrait.arrangement, Arrangement::Tall);
 		assert!(portrait.sidebar.is_none(), "one page needs no sidebar");
-		let pages = Layout::new(
-			window,
-			PORTRAIT,
-			Holds {
-				pages: true,
-				..holds(4)
-			},
-		);
+		let pages = Layout::new(window, PORTRAIT, Holds { pages: true, ..holds() });
 		assert!(pages.sidebar.is_some(), "a portrait show's pages are in a sidebar");
 		assert_eq!(
-			Layout::new(vec2(711.0, 872.0), LANDSCAPE, holds(4)).arrangement,
+			Layout::new(vec2(711.0, 872.0), LANDSCAPE, holds()).arrangement,
 			Arrangement::Stacked
 		);
 	}
 
-	/// Without a panic key, its slot goes to the scenes or the sound.
+	/// Without a panic key, its slot goes to the scenes.
 	#[test]
 	fn no_panic_key_leaves_its_room_to_the_scenes() {
 		let window = vec2(1440.0, 900.0);
 		for shape in [LANDSCAPE, PORTRAIT] {
-			let with = Layout::new(window, shape, holds(2));
+			let with = Layout::new(window, shape, holds());
 			let without = Layout::new(
 				window,
 				shape,
 				Holds {
 					panic: false,
-					..holds(2)
+					..holds()
 				},
 			);
 			assert!(with.panic.is_some() && without.panic.is_none());
-			assert!(without.scenes.width() >= with.scenes.width());
-			assert!(without.sound.area() >= with.sound.area());
+			assert!(area(without.scenes) >= area(with.scenes));
 		}
 	}
 
@@ -390,12 +338,10 @@ mod tests {
 		assert!((portrait.right() - landscape.left() - 600.0).abs() < 1e-3);
 	}
 
-	/// For every size from the smallest up, of every shape of picture and
-	/// count of sounds: every part is inside the window, none overlaps
-	/// another, the picture is inside its stage and larger than every part
-	/// beside the title bar, and no other arrangement that keeps it so would
-	/// give it more room. MIX's layout fits too, stacked with the room of the
-	/// most rows for its live picture.
+	/// For every size from the smallest up, of every shape of picture: every
+	/// part is inside the window, none overlaps another, the picture is
+	/// inside its stage and larger than every part beside the title bar, and
+	/// no other arrangement that keeps it so would give it more room.
 	#[test]
 	fn nothing_overlaps_and_the_picture_is_largest() {
 		let shapes = [LANDSCAPE, PORTRAIT, 1.0, 4.0 / 3.0, 3.0 / 4.0, 21.0 / 9.0, 9.0 / 21.0];
@@ -406,27 +352,20 @@ mod tests {
 				let window = vec2(width, height);
 				let bounds = Rect::from_min_size(egui::Pos2::ZERO, window);
 				for shape in shapes {
-					// Every count of sounds with the pages and the panic key, and a
-					// few without, which only free room.
-					let bare = [0, 4].map(|sounds| (sounds, false, false));
-					for (sounds, pages, panic) in (0..=6).map(|sounds| (sounds, true, true)).chain(bare) {
-						let holds = Holds { sounds, pages, panic };
+					// With the pages and the panic key, and without, which only
+					// frees room.
+					for (pages, panic) in [(true, true), (true, false), (false, true), (false, false)] {
+						let holds = Holds { pages, panic };
 						let layout = Layout::new(window, shape, holds);
 						let case = format!("{window:?} {shape} {holds:?}: {layout:?}");
 						fits(&layout, bounds, &case);
-						// MIX keeps the arrangement, and its live picture gets
-						// the room of the most rows.
-						let monitor = Layout::monitor(window, shape, holds);
-						let mix = format!("MIX, {case}: {monitor:?}");
-						fits(&monitor, bounds, &mix);
-						assert_eq!(monitor.arrangement, layout.arrangement, "{mix}");
-						// Stacked, its slot is as tall as the most rows; in a strip or
-						// a column, it has the strip's or the column's room.
-						let rows = SOUND_ROWS as f32 * SOUND_ROW + SOUND_PAD;
-						let stacked = monitor.arrangement == Arrangement::Stacked;
-						assert!(!stacked || monitor.sound.height() >= rows, "{mix}");
 						assert!(layout.largest(), "the picture is not the largest, {case}");
 						for arrangement in Arrangement::ALL {
+							// The stacked one gives way to the wide one, whose
+							// title bar is all it gives up.
+							if arrangement == Arrangement::Stacked && layout.arrangement == Arrangement::Wide {
+								continue;
+							}
 							let other = Layout::arrange(arrangement, window, shape, holds);
 							if let Some(other) = other.filter(Layout::largest) {
 								assert!(
@@ -448,15 +387,15 @@ mod tests {
 	#[test]
 	fn a_smaller_window_is_laid_out_as_the_smallest() {
 		assert_eq!(
-			Layout::new(vec2(100.0, 50.0), LANDSCAPE, holds(2)),
-			Layout::new(MIN, LANDSCAPE, holds(2))
+			Layout::new(vec2(100.0, 50.0), LANDSCAPE, holds()),
+			Layout::new(MIN, LANDSCAPE, holds())
 		);
 	}
 
 	/// Every part of `layout` inside `bounds`, none overlapping another, and
 	/// the picture inside its stage.
 	fn fits(layout: &Layout, bounds: Rect, case: &str) {
-		let parts: Vec<Rect> = [layout.title, layout.stage, layout.scenes, layout.sound]
+		let parts: Vec<Rect> = [layout.title, layout.stage, layout.scenes]
 			.into_iter()
 			.chain(layout.panic)
 			.chain(layout.sidebar)

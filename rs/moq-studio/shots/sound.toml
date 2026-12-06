@@ -1,6 +1,6 @@
-# The show `just shots` renders the MIX views on: the shots' show with more
-# sounds, one muted and one turned down, and three audio scenes, one heard
-# through another.
+# The show `just shots` renders the sound views on: the shots' show with a
+# microphone and the computer's sound as layers of every scene, the computer
+# turned down, and a guest muted.
 version = 1
 
 [canvas]
@@ -24,32 +24,28 @@ color = "#2563ebe6"
 kind = "broadcast"
 path = "room/guest"
 
-[sources.caller]
-kind = "broadcast"
-path = "room/caller"
-
-# Failed in a build without `capture`, which still gives it a strip.
-[sources.mic]
+# Failed in a build without `capture`, which still gives them a strip.
+[sources.Mic]
 kind = "microphone"
 
-[sources.music]
-kind = "broadcast"
-path = "room/music"
+[sources."Computer sound"]
+kind = "system_audio"
 
-[audio.mic]
+[audio.Mic]
 gain = 1.585 # +4 dB
 
-[audio.music]
+[audio."Computer sound"]
 gain = 0.2 # -14 dB
 pan = -0.25
 
-[audio.caller]
-gain = 1.0
+[audio.guest]
 muted = true
 
 [[scenes]]
 name = "Main"
 items = [
+    { source = "Mic" },
+    { source = "Computer sound" },
     { source = "backdrop", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
     { source = "host", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
     { source = "bar", rect = { x = 80, y = 860, width = 900, height = 120 } },
@@ -58,6 +54,8 @@ items = [
 [[scenes]]
 name = "Interview"
 items = [
+    { source = "Mic" },
+    { source = "Computer sound" },
     { source = "backdrop", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
     { source = "host", rect = { x = 60, y = 270, width = 880, height = 495 } },
     { source = "guest", rect = { x = 980, y = 270, width = 880, height = 495 } },
@@ -67,30 +65,8 @@ items = [
 name = "Break"
 safe = true # the scene the panic key cuts to
 items = [
+    { source = "Mic" },
+    { source = "Computer sound" },
     { source = "backdrop", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
     { source = "bar", rect = { x = 460, y = 480, width = 1000, height = 120 } },
 ]
-
-# A scene the program refuses, at a size of its own, whose pad says why.
-[[scenes]]
-name = "Vertical"
-size = { width = 1080, height = 1920 }
-items = [
-    { source = "backdrop", rect = { x = 0, y = 0, width = 1080, height = 1920 } },
-    { source = "host", rect = { x = 0, y = 656, width = 1080, height = 608 } },
-]
-
-[[audio_scenes]]
-name = "Stream"
-program = true
-sounds = ["caller", "guest", "mic", "music"]
-
-[[audio_scenes]]
-name = "Headphones"
-scenes = ["Stream"]
-sounds = ["caller"]
-
-[[audio_scenes]]
-name = "Recording"
-recorded = true
-sounds = ["guest", "mic"]

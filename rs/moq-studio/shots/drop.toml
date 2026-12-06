@@ -26,8 +26,3 @@ items = [
     { source = "host", rect = { x = 1060, y = 160, width = 760, height = 428 } },
     { source = "bar", rect = { x = 80, y = 860, width = 900, height = 120 } },
 ]
-
-[[audio_scenes]]
-name = "Program"
-program = true
-sounds = []

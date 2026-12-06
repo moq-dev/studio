@@ -23,8 +23,8 @@ use anyhow::Context;
 use kio::clock::Instant;
 use moq_mux::sync;
 use moq_scene::composition::{self, Composition};
-use moq_scene::source::{self, MAX_DELAY, Sources, Status};
-use moq_scene::{AudioScene, Canvas, Collection, Compositor, Item, Rect, Scene, Source};
+use moq_scene::source::{self, MAX_DELAY, Sink, Sources, Status};
+use moq_scene::{Canvas, Collection, Compositor, Item, Rect, Scene, Source};
 
 use tokio::sync::watch;
 
@@ -71,7 +71,7 @@ pub fn run(
 	let start = Instant::now();
 	let (mixer, mixed) = source::Mixer::new(driver, start);
 	engine::clocked("audio".into(), async move || advance(start, config, mixer).await)?;
-	let monitor = match mix::Monitor::start(runtime.handle(), AudioScene::DEFAULT, None) {
+	let monitor = match mix::Monitor::start(runtime.handle(), None) {
 		Ok(monitor) => Some(monitor),
 		Err(err) => {
 			tracing::warn!(error = format!("{err:#}"), "playing without sound");
@@ -400,7 +400,9 @@ fn collection(
 		},
 	);
 	let mut items = vec![Item::new(PROGRAM, Rect::fill(&collection.canvas))];
-	let mut sounds = BTreeSet::from([PROGRAM.to_string()]);
+	// A child's sound plays as the composition says, on a sound layer of its
+	// own, apart from whether a picture of it shows.
+	let mut sounds = Vec::new();
 	let layer = |source: &str| format!("{LAYER}{source}");
 	if let Some(composition) = composition {
 		let program = paths.at.try_resolve(&composition.program.broadcast);
@@ -437,7 +439,7 @@ fn collection(
 			);
 			if let Some(audio) = &child.sound {
 				collection.audio.insert(layer(name), audio.clone());
-				sounds.insert(layer(name));
+				sounds.push(Item::new(layer(name), Rect::default()));
 			}
 		}
 		for picture in &composition.pictures {
@@ -452,18 +454,16 @@ fn collection(
 			items.push(Item {
 				id: moq_scene::Id::fresh(),
 				source: layer(&picture.source),
+				stream: false,
+				recording: false,
 				..picture.clone()
 			});
 		}
 	}
+	items.extend(sounds);
 	collection.scenes = vec![Scene {
 		items,
 		..Scene::new(SCENE)
-	}];
-	collection.audio_scenes = vec![AudioScene {
-		program: true,
-		sounds,
-		..AudioScene::new(AudioScene::DEFAULT)
 	}];
 	collection.validate().context("cannot play the composition")?;
 	Ok(collection)
@@ -556,7 +556,8 @@ impl Watch {
 			for driver in self.sources.sync(&self.collection) {
 				engine::spawn(driver);
 			}
-			if let (Some(monitor), Some(mix)) = (&self.monitor, self.sources.mix(AudioScene::DEFAULT)) {
+			self.sources.set_on_air(&self.collection, &[SCENE]);
+			if let (Some(monitor), Some(mix)) = (&self.monitor, self.sources.mix(&Sink::Program)) {
 				monitor.play(mix.clone());
 			}
 			self.synced = true;
@@ -735,8 +736,8 @@ mod tests {
 	/// The composition's pictures draw over the program from layers named
 	/// apart from it, even one named as it is, each playing its own broadcast
 	/// on the program's clock at its offset, a broadcast placed twice shares
-	/// one layer, and the audio scene on program plays the program and each
-	/// sound at its gain and delay.
+	/// one layer, and the scene plays the program and each sound at its gain
+	/// and delay, a sound with no picture from a layer of its own.
 	#[test]
 	fn a_composition_drives_the_collection() {
 		let composition = composition(Duration::ZERO);
@@ -744,7 +745,8 @@ mod tests {
 		assert_eq!((driven.canvas.width, driven.canvas.height), (640, 360));
 		let items = &driven.scene(SCENE).unwrap().items;
 		let sources: Vec<&str> = items.iter().map(|item| item.source.as_str()).collect();
-		assert_eq!(sources, [PROGRAM, "layer/program", "layer/program"]);
+		assert_eq!(sources, [PROGRAM, "layer/program", "layer/program", "layer/alice"]);
+		assert_eq!(items[3].rect, Rect::default(), "alice's sound alone");
 		assert_eq!(items[1].keyframes, composition.pictures[0].keyframes);
 		assert_eq!(driven.sources[PROGRAM], Source::Broadcast { path: "show".into() });
 		assert_eq!(
@@ -765,7 +767,10 @@ mod tests {
 				offset: -1_500,
 			}
 		);
-		let heard = driven.heard(AudioScene::DEFAULT);
+		let heard = driven.heard(
+			[moq_scene::Layer::scene(SCENE), moq_scene::Layer::top()],
+			moq_scene::Mixdown::Stream,
+		);
 		assert_eq!(heard, BTreeSet::from([PROGRAM, "layer/alice"]));
 		assert_eq!(
 			Some(&driven.audio["layer/alice"]),
@@ -791,7 +796,13 @@ mod tests {
 		let items = &driven.scene(SCENE).unwrap().items;
 		let sources: Vec<&str> = items.iter().map(|item| item.source.as_str()).collect();
 		assert_eq!(sources, [PROGRAM, "layer/program", "layer/program"]);
-		assert_eq!(driven.heard(AudioScene::DEFAULT), BTreeSet::from([PROGRAM]));
+		assert_eq!(
+			driven.heard(
+				[moq_scene::Layer::scene(SCENE), moq_scene::Layer::top()],
+				moq_scene::Mixdown::Stream
+			),
+			BTreeSet::from([PROGRAM])
+		);
 	}
 
 	/// A composition listing the program elsewhere, a broadcast above the

@@ -1,19 +1,17 @@
-//! The Graph panel: sources, scenes, and audio scenes as nodes, wired to what
-//! draws or holds them, left to right. It edits the collection the Scenes,
-//! Items, and Audio panels do, for building and checking routing; the live
-//! controls stay a mixer.
+//! The Graph panel: sources and scenes as nodes, wired to what draws or plays
+//! them, left to right. It edits the collection the Layers column does, for
+//! building and checking routing; the live controls stay in the column.
 
 use std::collections::HashMap;
 
 use egui::epaint::CubicBezierShape;
 use egui::{Color32, Pos2, Stroke, Ui};
-use moq_scene::{Audio, AudioScene, Collection, Draft, Item, Layer, Rect, Source};
+use moq_scene::{Audio, Collection, Draft, Item, Layer, Rect, Source};
 
 use super::levels;
-use super::{Panels, SceneAction, Strip, describe, edit, on_program, scene_settings, status, strip_controls};
+use super::{Panels, SceneAction, describe, edit, scene_settings, status, strip_controls};
 use crate::engine::State;
 use crate::kit;
-use crate::mix;
 use crate::mods::Mod;
 
 /// Something that draws, holds, or is drawn or held.
@@ -25,8 +23,6 @@ enum Node {
 	Scene(String),
 	/// The top layer, over the program.
 	Top,
-	/// An audio scene, by name.
-	Audio(String),
 }
 
 impl Node {
@@ -35,12 +31,12 @@ impl Node {
 		match self {
 			Self::Scene(name) => Some(Layer::scene(name)),
 			Self::Top => Some(Layer::top()),
-			Self::Source(_) | Self::Audio(_) => None,
+			Self::Source(_) => None,
 		}
 	}
 }
 
-/// What a wire carries.
+/// What a wire carries: a picture, or the sound of a source with no picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Kind {
 	Picture,
@@ -68,32 +64,21 @@ struct Wire {
 enum Route<'a> {
 	/// A source placed in a layer, by every item showing it there.
 	Placed(&'a str, Layer),
-	/// A sound or audio scene sent into the audio scene by this name.
-	Sent(Strip<'a>, &'a str),
 }
 
 impl Wire {
 	/// What the wire stands for, or `None` for one into a source, which
 	/// follows from what the source shows rather than being made by hand.
 	fn route(&self) -> Option<Route<'_>> {
-		match (&self.from, &self.to, self.kind) {
-			(Node::Source(source), to, Kind::Picture) => to.layer().map(|layer| Route::Placed(source, layer)),
-			(Node::Source(source), Node::Audio(to), Kind::Sound) => Some(Route::Sent(Strip::Sound(source), to)),
-			(Node::Audio(from), Node::Audio(to), Kind::Sound) if from != to => {
-				Some(Route::Sent(Strip::Scene(from), to))
-			}
+		match (&self.from, &self.to) {
+			(Node::Source(source), to) => to.layer().map(|layer| Route::Placed(source, layer)),
 			_ => None,
 		}
 	}
 
-	/// Whether a drag can make it in `collection`, as the Audio panel offers:
-	/// an audio scene never holds one that holds it.
-	fn offered(&self, collection: &Collection) -> bool {
-		match self.route() {
-			Some(Route::Sent(Strip::Scene(from), to)) => !collection.nests(from, to),
-			Some(_) => true,
-			None => false,
-		}
+	/// Whether a drag can make it.
+	fn offered(&self) -> bool {
+		self.route().is_some()
 	}
 
 	/// What making it, or taking it out with `on` false, is called in the
@@ -102,7 +87,6 @@ impl Wire {
 		match self.route() {
 			Some(Route::Placed(source, layer)) if on => format!("Add `{source}` to {layer}"),
 			Some(Route::Placed(source, layer)) => format!("Remove `{source}` from {layer}"),
-			Some(Route::Sent(strip, to)) => strip.label(to, on),
 			None => "Wire".into(),
 		}
 	}
@@ -111,14 +95,13 @@ impl Wire {
 	fn describe(&self) -> String {
 		match self.route() {
 			Some(Route::Placed(source, layer)) => format!("`{source}` in {layer}"),
-			Some(Route::Sent(strip, to)) => format!("{} in `{to}`", strip.what()),
 			None => format!("{:?} into {:?}", self.from, self.to),
 		}
 	}
 
-	/// Make it, placing the source to fill the layer or sending it into the
-	/// audio scene, or take it out with `on` false, removing every item
-	/// showing the source there or no longer sending it.
+	/// Make it, placing the source to fill the layer, or a sound layer of a
+	/// source with no picture, or take it out with `on` false, removing every
+	/// item showing the source there.
 	fn apply(&self, draft: &mut Draft, on: bool) -> Result<(), moq_scene::Error> {
 		let conflict = moq_scene::Error::Conflict;
 		match self.route() {
@@ -135,7 +118,9 @@ impl Wire {
 				match (on, placed.is_empty()) {
 					(true, true) => {
 						let canvas = collection.canvas(layer.scene.as_deref()).unwrap_or(collection.canvas);
-						let item = Item::new(source, Rect::fill(&canvas));
+						let pictured = collection.sources.get(source).is_none_or(Source::has_video);
+						let rect = if pictured { Rect::fill(&canvas) } else { Rect::default() };
+						let item = Item::new(source, rect);
 						draft.insert_item(&layer, items.len(), item)
 					}
 					(true, false) => Err(conflict(format!("{layer} already places `{source}`"))),
@@ -147,17 +132,6 @@ impl Wire {
 						Ok(())
 					}
 				}
-			}
-			Some(Route::Sent(strip, to)) => {
-				let mut scenes = draft.collection().audio_scenes.clone();
-				if !strip.send(&mut scenes, to, on) {
-					let what = strip.what();
-					return Err(conflict(match on {
-						true => format!("`{to}` already holds {what}"),
-						false => format!("`{to}` does not hold {what}"),
-					}));
-				}
-				draft.set_audio_scenes(scenes)
 			}
 		}
 	}
@@ -218,24 +192,19 @@ impl Graph {
 			let mut placed: Vec<Edge> = Vec::new();
 			for item in items {
 				let from = Node::Source(item.source.clone());
+				// A sound layer carries its source's sound, any other its picture.
+				let source = collection.sources.get(&item.source);
+				let kind = match source.is_none_or(Source::has_video) {
+					true => Kind::Picture,
+					false => Kind::Sound,
+				};
 				match placed.iter_mut().find(|edge| edge.wire.from == from) {
 					Some(edge) => edge.shown |= item.visible,
-					None => placed.push(into(from, to.clone(), Kind::Picture, item.visible)),
+					None => placed.push(into(from, to.clone(), kind, item.visible)),
 				}
 			}
 			edges.extend(placed);
 			nodes.push((to, 0));
-		}
-		for scene in &collection.audio_scenes {
-			let to = Node::Audio(scene.name.clone());
-			for name in &scene.sounds {
-				let muted = collection.audio.get(name).is_some_and(|audio| audio.muted);
-				edges.push(into(Node::Source(name.clone()), to.clone(), Kind::Sound, !muted));
-			}
-			for name in &scene.scenes {
-				edges.push(into(Node::Audio(name.clone()), to.clone(), Kind::Sound, true));
-			}
-			nodes.push((to, 2));
 		}
 		let columns = columns(nodes, &edges);
 		Self { columns, edges }
@@ -356,9 +325,6 @@ enum Action {
 	/// Set a sound's strip, labelled, as part of a gesture.
 	Sound(String, Audio, String, Option<u64>),
 	Scene(SceneAction),
-	AudioScenes(Vec<AudioScene>, String),
-	/// Listen to the audio scene by this name, or stop.
-	Listen(Option<String>),
 	/// Take the scene by this name on air.
 	Take(String),
 }
@@ -497,8 +463,6 @@ impl Panels {
 				edit(&mut state, label, gesture, |draft| draft.set_audio(&name, Some(audio)))
 			}
 			Action::Scene(action) => self.scene_action(&mut state, action),
-			Action::AudioScenes(scenes, label) => edit(&mut state, label, None, |draft| draft.set_audio_scenes(scenes)),
-			Action::Listen(scene) => self.listen(&mut state, scene.as_deref()),
 			Action::Take(name) => crate::controls::take(&mut state, &name).map(drop),
 		};
 		drop(state);
@@ -522,7 +486,6 @@ impl Panels {
 						let label = label.on_hover_text("Drawn over every scene on program");
 						(label.rect.center().y, None)
 					}
-					Node::Audio(name) => self.audio_node(ui, pass, name),
 				};
 			})
 			.response
@@ -530,7 +493,7 @@ impl Panels {
 		pass.bodies.push(body);
 
 		let wired_in = pass.graph.edges.iter().any(|edge| edge.wire.to == *node);
-		if node.layer().is_some() || matches!(node, Node::Audio(_)) || wired_in {
+		if node.layer().is_some() || wired_in {
 			let at = Pos2::new(body.left(), header);
 			pass.inputs.insert(node.clone(), at);
 		}
@@ -538,18 +501,17 @@ impl Panels {
 		match node {
 			Node::Source(name) => {
 				let source = &pass.state.collection().sources[name];
-				if source.has_video() {
-					outputs.push((Kind::Picture, header, true));
-				}
-				if let Some(sound) = sound {
-					outputs.push((Kind::Sound, sound, true));
+				// A source with a picture plays its sound where the picture is.
+				match (source.has_video(), sound) {
+					(true, _) => outputs.push((Kind::Picture, header, true)),
+					(false, Some(sound)) => outputs.push((Kind::Sound, sound, true)),
+					(false, None) => {}
 				}
 			}
 			// A scene goes into another through a scene source, which names it.
 			Node::Scene(_) if pass.graph.edges.iter().any(|edge| edge.wire.from == *node) => {
 				outputs.push((Kind::Picture, header, false));
 			}
-			Node::Audio(_) => outputs.push((Kind::Sound, sound.unwrap_or(header), true)),
 			Node::Scene(_) | Node::Top => {}
 		}
 		for (kind, y, draggable) in outputs {
@@ -625,47 +587,13 @@ impl Panels {
 		if let Some(size) = scene.size {
 			ui.weak(format!("{}x{}", size.width, size.height));
 		}
-		let program_audio = collection.program_audio().unwrap_or_default();
 		ui.horizontal_wrapped(|ui| {
-			let mods = &self.controls.mods;
-			let audio = mods
-				.on(Mod::Audio)
-				.then_some((collection.audio_scenes.as_slice(), program_audio));
-			let publish = mods.on(Mod::Published).then_some(audio);
+			let publish = self.controls.mods.on(Mod::Published);
 			if let Some(action) = scene_settings(ui, index, scene, publish) {
 				pass.action = Some(Action::Scene(action));
 			}
 		});
 		(header.response.rect.center().y, None)
-	}
-
-	/// An audio scene's name, whether it is on program, Listen, and its
-	/// mix's waveform.
-	fn audio_node(&mut self, ui: &mut Ui, pass: &mut Pass<'_>, name: &str) -> (f32, Option<f32>) {
-		let scenes = &pass.state.collection().audio_scenes;
-		let Some(scene) = scenes.iter().find(|scene| scene.name == name) else {
-			return (ui.min_rect().top(), None);
-		};
-		let header = ui.horizontal(|ui| {
-			ui.strong(name);
-			ui.weak("audio");
-		});
-		ui.horizontal(|ui| {
-			if ui.radio(scene.program, "On program").clicked() && !scene.program {
-				let (scenes, label) = on_program(scenes, name);
-				pass.action = Some(Action::AudioScenes(scenes, label));
-			}
-			let heard = self.engine.listening().is_some_and(|(heard, _)| heard == name);
-			let response = ui
-				.add_enabled(mix::MONITOR, egui::Button::selectable(heard, "Listen"))
-				.on_hover_text("Play this audio scene to the speakers; use headphones")
-				.on_disabled_hover_text("Needs a build with the `capture` feature");
-			if response.clicked() {
-				pass.action = Some(Action::Listen((!heard).then(|| name.to_string())));
-			}
-		});
-		let waveform = levels::waveform(ui, self.levels.mix(name));
-		(header.response.rect.center().y, Some(waveform.rect.center().y))
 	}
 
 	/// Draw the wires under the nodes into `slot`, and the ports over them;
@@ -744,23 +672,19 @@ impl Panels {
 		ui.painter().set(slot, egui::Shape::Vec(shapes));
 
 		// The ports, with those a dragged wire can end on lit.
-		let collection = pass.state.collection();
 		let ring = ui.visuals().window_stroke.color;
 		for ((_, kind), &at) in &pass.outputs {
 			ui.painter().circle(at, PORT, kind.color(), Stroke::new(1.0, ring));
 		}
 		for (node, &at) in &pass.inputs {
-			let kind = match node {
-				Node::Audio(_) => Kind::Sound,
-				_ => Kind::Picture,
-			};
+			let kind = Kind::Picture;
 			let takes = dragging.as_ref().is_some_and(|(from, kind)| {
 				let wire = Wire {
 					from: from.clone(),
 					to: node.clone(),
 					kind: *kind,
 				};
-				wire.offered(collection)
+				wire.offered()
 			});
 			let radius = if takes { PORT * 1.6 } else { PORT };
 			let stroke = match takes {
@@ -777,7 +701,7 @@ impl Panels {
 					to: (*node).clone(),
 					kind,
 				};
-				input.distance(at) <= REACH * 1.5 && wire.offered(collection)
+				input.distance(at) <= REACH * 1.5 && wire.offered()
 			});
 			if let Some((to, _)) = target {
 				let wire = Wire {
@@ -856,16 +780,10 @@ name = "Main"
 [[scenes.items]]
 source = "inset"
 rect = { x = 0, y = 0, width = 640, height = 360 }
-
-[[audio_scenes]]
-name = "Program"
-program = true
-sounds = ["mic"]
-scenes = ["Music"]
-
-[[audio_scenes]]
-name = "Music"
-sounds = ["clip"]
+[[scenes.items]]
+source = "mic"
+[[scenes.items]]
+source = "clip"
 "#,
 		);
 		let graph = Graph::of(&collection);
@@ -881,20 +799,29 @@ sounds = ["clip"]
 			.iter()
 			.map(|column| column.iter().map(name).collect())
 			.collect();
-		// The microphone's wire passes the first audio scene's column in a lane.
+		// The sound layers' wires pass two columns in lanes.
 		assert_eq!(
 			columns,
 			[
 				vec![r#"Source("cam")"#, r#"Source("clip")"#, r#"Source("mic")"#],
 				vec![
 					r#"Scene("Inset")"#,
+					r#"Source("clip") -> Scene("Main")"#,
 					"Top",
-					r#"Audio("Music")"#,
-					r#"Source("mic") -> Audio("Program")"#,
+					r#"Source("mic") -> Scene("Main")"#,
 				],
-				vec![r#"Source("inset")"#, r#"Audio("Program")"#],
+				vec![
+					r#"Source("inset")"#,
+					r#"Source("clip") -> Scene("Main")"#,
+					r#"Source("mic") -> Scene("Main")"#,
+				],
 				vec![r#"Scene("Main")"#],
 			]
+		);
+		let sound = wire(source("mic"), Node::Scene("Main".into()), Kind::Sound);
+		assert!(
+			graph.edges.iter().any(|edge| edge.wire == sound),
+			"a sound layer's wire carries sound"
 		);
 		// A hidden item keeps its wire, dimmed; the LUT has none.
 		let hidden = graph
@@ -903,19 +830,15 @@ sounds = ["clip"]
 			.find(|edge| edge.wire.to == Node::Scene("Inset".into()));
 		assert!(!hidden.unwrap().shown);
 		assert!(graph.edges.iter().all(|edge| edge.wire.from != source("grade")));
-		// Only wires into scenes, the top layer, and audio scenes are made by hand.
+		// Only wires into scenes and the top layer are made by hand.
 		let fixed = wire(Node::Scene("Inset".into()), source("inset"), Kind::Picture);
 		assert!(graph.edges.iter().any(|edge| edge.wire == fixed));
 		assert!(fixed.route().is_none());
-		assert!(
-			wire(source("mic"), Node::Scene("Main".into()), Kind::Sound)
-				.route()
-				.is_none()
-		);
 	}
 
-	/// A wire places its source to fill the layer, and taking it out removes
-	/// every item showing the source there; sends toggle; neither twice.
+	/// A wire places its source to fill the layer, or a sound layer of one
+	/// with no picture, and taking it out removes every item showing the
+	/// source there; neither twice.
 	#[test]
 	fn wires_edit_the_collection() {
 		let collection = collection(
@@ -954,22 +877,15 @@ rect = { x = 10, y = 0, width = 10, height = 10 }
 		assert_eq!(items.len(), 1);
 		assert_eq!(items[0].rect, Rect::fill(&added.canvas(Some("Main")).unwrap()));
 
-		let program = Node::Audio("Program".into());
-		let sent = wire(source("mic"), program.clone(), Kind::Sound);
-		let heard = run(&collection, &sent, true).unwrap();
-		assert!(heard.audio_scene("Program").unwrap().sounds.contains("mic"));
-		assert!(run(&heard, &sent, true).is_err(), "already sent");
-		assert!(run(&collection, &sent, false).is_err(), "never sent");
-
-		// An audio scene into itself, even through another, is refused.
-		let mut nested = heard.clone();
-		nested.audio_scenes.push(AudioScene::new("Music"));
-		let into = wire(program.clone(), Node::Audio("Music".into()), Kind::Sound);
-		let nested = run(&nested, &into, true).unwrap();
-		let back = wire(Node::Audio("Music".into()), program.clone(), Kind::Sound);
-		assert!(!back.offered(&nested));
-		assert!(run(&nested, &back, true).is_err());
-		assert!(wire(program.clone(), program, Kind::Sound).route().is_none());
+		let heard = wire(source("mic"), main, Kind::Sound);
+		let added = run(&collection, &heard, true).unwrap();
+		let items = &added.scene("Main").unwrap().items;
+		assert_eq!(
+			items.last().map(|item| item.rect),
+			Some(Rect::default()),
+			"a sound layer"
+		);
+		assert!(run(&added, &heard, true).is_err(), "already placed");
 	}
 
 	#[test]

@@ -39,8 +39,8 @@ pub struct Collection {
 	/// so one camera can appear in many scenes while being opened once.
 	#[serde(default)]
 	pub sources: BTreeMap<String, Source>,
-	/// The gain, mute, and sync delay of each source with sound, by source
-	/// name, in every audio scene that holds it. A source without an entry
+	/// The gain, mute, pan, and sync delay of each source with sound, by
+	/// source name, wherever a layer plays it. A source without an entry
 	/// plays at unity.
 	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
 	pub audio: BTreeMap<String, Audio>,
@@ -52,8 +52,8 @@ pub struct Collection {
 	/// as a broadcast of its own, a local source's track in one the studio
 	/// publishes and a broadcast source as its publisher's, and the
 	/// [composition](crate::composition) says where viewers show it over the
-	/// program and how they play its sound. The program and every audio
-	/// scene's encoded mix leave it out, but the mix people in the studio
+	/// program and how they play its sound. Every mix the studio encodes
+	/// leaves it out, but the mix people in the studio
 	/// hear holds it ([`Sources::listened`](crate::source::Sources::listened)). Only a broadcast or a source with a track of
 	/// its own can be, and not one with its background removed, since its
 	/// track would show the background. Wherever it is placed, it takes only what every
@@ -64,11 +64,6 @@ pub struct Collection {
 	/// The scenes, in the order the scene list shows them.
 	#[serde(default)]
 	pub scenes: Vec<Scene>,
-	/// The audio scenes, in the order the scene list shows them after the
-	/// scenes: one on program, and any others for recordings, published
-	/// scenes, headphones, or to nest. Independent of cuts.
-	#[serde(default = "AudioScene::defaults", skip_serializing_if = "AudioScene::are_default")]
-	pub audio_scenes: Vec<AudioScene>,
 	/// The top layer: items drawn over whichever scene is on program, and in
 	/// preview over one of the program's size, back to front, so they stay on
 	/// across scene switches (a downstream keyer). They do not fade with a
@@ -95,15 +90,23 @@ impl Collection {
 			video: BTreeMap::new(),
 			published: BTreeMap::new(),
 			scenes: vec![Scene::new("Scene")],
-			audio_scenes: AudioScene::defaults(),
 			top: Vec::new(),
 		}
 	}
 
 	/// Parse and validate a scene file.
+	///
+	/// A file from before sound was layers loads its audio scenes as layers:
+	/// each sound the program heard plays in every scene that heard it, a
+	/// sound left out of the program or the recording keeps out of it by its
+	/// layers' toggles, and one heard by neither is muted.
 	pub fn from_toml(text: &str) -> Result<Self, Error> {
-		let table = versioned(text)?;
-		let collection = Self::deserialize(table).map_err(|err| Error::Format(err.to_string()))?;
+		let mut table = versioned(text)?;
+		let legacy = crate::legacy::Audio::take(&mut table)?;
+		let mut collection = Self::deserialize(table).map_err(|err| Error::Format(err.to_string()))?;
+		if let Some(legacy) = legacy {
+			legacy.apply(&mut collection);
+		}
 		collection.validate()?;
 		Ok(collection)
 	}
@@ -118,6 +121,38 @@ impl Collection {
 	/// The scene called `name`.
 	pub fn scene(&self, name: &str) -> Option<&Scene> {
 		self.scenes.iter().find(|scene| scene.name == name)
+	}
+
+	/// A new scene called `name`, of the program's size, holding a copy of
+	/// each sound layer every scene has, such as the microphone's, linked to
+	/// theirs, so it plays on through a cut to the new scene. A sound layer
+	/// is one whose source has sound and no picture.
+	pub fn new_scene(&self, name: impl Into<String>) -> Scene {
+		let Some((first, rest)) = self.scenes.split_first() else {
+			return Scene::new(name);
+		};
+		let sound = |item: &&Item| {
+			let source = self.sources.get(&item.source);
+			source.is_some_and(|source| source.has_audio() && !source.has_video())
+		};
+		let everywhere = |item: &&Item| {
+			let holds = |scene: &Scene| scene.items.iter().any(|other| other.source == item.source);
+			rest.iter().all(holds)
+		};
+		let mut seen = BTreeSet::new();
+		let items = (first.items.iter())
+			.filter(sound)
+			.filter(everywhere)
+			.filter(|item| seen.insert(item.source.as_str()))
+			.map(|item| Item {
+				id: Id::fresh(),
+				..item.clone()
+			})
+			.collect();
+		Scene {
+			items,
+			..Scene::new(name)
+		}
 	}
 
 	/// The canvas the scene called `scene` is drawn on, or the top layer for
@@ -198,67 +233,6 @@ impl Collection {
 	pub fn safe(&self) -> Option<&str> {
 		let safe = self.scenes.iter().find(|scene| scene.safe);
 		safe.map(|scene| scene.name.as_str())
-	}
-
-	/// The audio scene called `name`.
-	pub fn audio_scene(&self, name: &str) -> Option<&AudioScene> {
-		self.audio_scenes.iter().find(|scene| scene.name == name)
-	}
-
-	/// The audio scene the program broadcast carries. Only an invalid
-	/// collection, such as one an edit is part way through, has none.
-	pub fn program_audio(&self) -> Option<&str> {
-		let program = self.audio_scenes.iter().find(|scene| scene.program);
-		program.map(|scene| scene.name.as_str())
-	}
-
-	/// The audio scene recordings hold: the one picked for them, or the one
-	/// on program.
-	pub fn recorded_audio(&self) -> Option<&str> {
-		let recorded = self.audio_scenes.iter().find(|scene| scene.recorded);
-		recorded
-			.map(|scene| scene.name.as_str())
-			.or_else(|| self.program_audio())
-	}
-
-	/// The audio scene the scene called `scene` carries while published: the
-	/// one it picks, or the one on program.
-	pub fn published_audio(&self, scene: &str) -> Option<&str> {
-		let picked = self.scene(scene).and_then(|scene| scene.audio.as_deref());
-		picked.or_else(|| self.program_audio())
-	}
-
-	/// The sources whose sound the audio scene called `scene` plays: those it
-	/// holds, and those of the audio scenes it holds, and so on, each once.
-	pub fn heard(&self, scene: &str) -> BTreeSet<&str> {
-		let mut heard = BTreeSet::new();
-		for scene in self.reached_audio(scene) {
-			heard.extend(scene.sounds.iter().map(String::as_str));
-		}
-		heard
-	}
-
-	/// Whether the audio scene called `scene` holds the one called `nested`,
-	/// directly or through others.
-	pub fn nests(&self, scene: &str, nested: &str) -> bool {
-		let mut reached = self.reached_audio(scene).into_iter();
-		reached.any(|scene| scene.scenes.contains(nested))
-	}
-
-	/// The audio scene called `scene` and every one it holds, directly or
-	/// through others, each once.
-	fn reached_audio(&self, scene: &str) -> Vec<&AudioScene> {
-		let mut scenes = vec![scene];
-		let mut seen = BTreeSet::new();
-		let mut reached = Vec::new();
-		while let Some(scene) = scenes.pop() {
-			let Some(scene) = self.audio_scene(scene).filter(|scene| seen.insert(&scene.name)) else {
-				continue;
-			};
-			scenes.extend(scene.scenes.iter().map(String::as_str));
-			reached.push(scene);
-		}
-		reached
 	}
 
 	/// Whether the scene called `scene` can go on program: it is the
@@ -354,6 +328,59 @@ impl Collection {
 			Source::Program => Some(Nested::Program),
 			_ => None,
 		}
+	}
+
+	/// The sources whose sound `layers` play into `mixdown`, through clones
+	/// and roles: each visible item's whose toggle for `mixdown` is on, and
+	/// so on through the scenes such items draw, each source and scene once.
+	/// A scene's sound is its layers' sounds, in whichever picture they show.
+	pub fn heard(&self, layers: impl IntoIterator<Item = Layer>, mixdown: Mixdown) -> BTreeSet<&str> {
+		self.sounds(layers, mixdown).0
+	}
+
+	/// Whether `layers` play the program's sound into `mixdown`: a visible
+	/// item drawing the program, as [`heard`](Self::heard) walks them, so a
+	/// scene published on its own plays the program's sound with its picture.
+	pub fn hears_program(&self, layers: impl IntoIterator<Item = Layer>, mixdown: Mixdown) -> bool {
+		self.sounds(layers, mixdown).1
+	}
+
+	/// What [`heard`](Self::heard) and [`hears_program`](Self::hears_program)
+	/// find, in one walk.
+	fn sounds(&self, layers: impl IntoIterator<Item = Layer>, mixdown: Mixdown) -> (BTreeSet<&str>, bool) {
+		let mut items: Vec<&Item> = Vec::new();
+		for layer in layers {
+			if let Some(found) = self.items(&layer) {
+				items.extend(found);
+			}
+		}
+		let mut scenes = BTreeSet::new();
+		let mut heard = BTreeSet::new();
+		let mut program = false;
+		while let Some(item) = items.pop() {
+			if !item.visible || !item.sends(mixdown) {
+				continue;
+			}
+			match self.nested(&item.source) {
+				Some(Nested::Scene(name)) => {
+					if scenes.insert(name)
+						&& let Some(scene) = self.scene(name)
+					{
+						items.extend(&scene.items);
+					}
+				}
+				// The program's sound is the scenes on air's, which the
+				// collection alone does not know.
+				Some(Nested::Program) => program = true,
+				None => {
+					let source = self.capture(&item.source);
+					if self.sources.get(source).is_some_and(Source::has_audio) {
+						heard.insert(source);
+					}
+				}
+			}
+		}
+		(heard, program)
 	}
 
 	/// The visible items `layers` draw in `format`'s picture, then those of
@@ -758,7 +785,6 @@ impl Collection {
 			)));
 		}
 
-		self.validate_audio_scenes()?;
 		for (name, audio) in &self.audio {
 			if !self.sources.contains_key(name) {
 				return Err(Error::Invalid(format!(
@@ -783,68 +809,6 @@ impl Collection {
 			}
 		}
 
-		Ok(())
-	}
-
-	/// Check the audio scenes: each named once, one on program and one at
-	/// most recorded, each holding sources with sound and other audio scenes
-	/// but never itself, and each scene's pick naming one.
-	fn validate_audio_scenes(&self) -> Result<(), Error> {
-		let mut names = BTreeSet::new();
-		for scene in &self.audio_scenes {
-			if scene.name.is_empty() {
-				return Err(Error::Invalid("an audio scene has an empty name".into()));
-			}
-			if !names.insert(scene.name.as_str()) {
-				return Err(Error::Invalid(format!("two audio scenes are named `{}`", scene.name)));
-			}
-		}
-		let flagged = |flag: fn(&AudioScene) -> bool| -> Vec<String> {
-			let scenes = self.audio_scenes.iter().filter(|scene| flag(scene));
-			scenes.map(|scene| format!("`{}`", scene.name)).collect()
-		};
-		let program = flagged(|scene| scene.program);
-		if program.len() != 1 {
-			let found = match program.is_empty() {
-				true => "none".to_string(),
-				false => program.join(" and "),
-			};
-			return Err(Error::Invalid(format!("one audio scene is on program, not {found}")));
-		}
-		let recorded = flagged(|scene| scene.recorded);
-		if recorded.len() > 1 {
-			return Err(Error::Invalid(format!(
-				"audio scenes {} are recorded, but recordings hold one",
-				recorded.join(" and ")
-			)));
-		}
-		for scene in &self.audio_scenes {
-			let on = &scene.name;
-			let silent = |sound: &&String| !self.sources.get(*sound).is_some_and(Source::has_audio);
-			if let Some(sound) = scene.sounds.iter().find(silent) {
-				return Err(Error::Invalid(format!(
-					"audio scene `{on}` holds `{sound}`, which is not a source with sound"
-				)));
-			}
-			if let Some(nested) = scene.scenes.iter().find(|nested| !names.contains(nested.as_str())) {
-				return Err(Error::Invalid(format!(
-					"audio scene `{on}` holds `{nested}`, which is not an audio scene"
-				)));
-			}
-			if self.nests(on, on) {
-				return Err(Error::Invalid(format!("audio scene `{on}` holds itself")));
-			}
-		}
-		for scene in &self.scenes {
-			if let Some(audio) = &scene.audio
-				&& !names.contains(audio.as_str())
-			{
-				return Err(Error::Invalid(format!(
-					"scene `{}` carries `{audio}`, which is not an audio scene",
-					scene.name
-				)));
-			}
-		}
 		Ok(())
 	}
 
@@ -1191,10 +1155,6 @@ pub struct Scene {
 	/// is recorded.
 	#[serde(default, skip_serializing_if = "is_false")]
 	pub recorded: bool,
-	/// The audio scene its broadcast carries while published, or `None` for
-	/// the one on program.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub audio: Option<String>,
 	/// Whether the panic key cuts to it. One scene at most is safe, and it
 	/// must be able to go on program.
 	#[serde(default, skip_serializing_if = "is_false")]
@@ -1214,14 +1174,13 @@ pub struct Scene {
 
 impl Scene {
 	/// An empty scene of the program's size, neither published, recorded,
-	/// nor safe, carrying the audio scene on program.
+	/// nor safe.
 	pub fn new(name: impl Into<String>) -> Self {
 		Self {
 			name: name.into(),
 			size: None,
 			published: false,
 			recorded: false,
-			audio: None,
 			safe: false,
 			arrangement: Arrangement::default(),
 			portrait: Portrait::default(),
@@ -1322,6 +1281,15 @@ pub enum Nested<'a> {
 	Program,
 }
 
+/// A mix the studio encodes from the layers' sounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Mixdown {
+	/// What viewers hear: the program's, or a published scene's.
+	Stream,
+	/// What recordings hold.
+	Recording,
+}
+
 /// A source placed in a scene or the top layer.
 ///
 /// Every item naming the same source shows the same capture, with the
@@ -1374,6 +1342,15 @@ pub struct Item {
 	/// as any other item does.
 	#[serde(default, skip_serializing_if = "is_false")]
 	pub locked: bool,
+	/// Whether the stream hears its sound, while its scene is on program or
+	/// published. Off keeps it out of the stream alone, as music the
+	/// recording keeps but the stream may not carry.
+	#[serde(default = "yes", skip_serializing_if = "is_true")]
+	pub stream: bool,
+	/// Whether recordings hear its sound, while its scene is recorded or on
+	/// program. Off keeps it out of the recording alone.
+	#[serde(default = "yes", skip_serializing_if = "is_true")]
+	pub recording: bool,
 	/// The outline it is cut to and the border along it, applied to its rect
 	/// before every filter, so a shadow follows the shape.
 	#[serde(default, skip_serializing_if = "Shape::is_square")]
@@ -1416,6 +1393,8 @@ impl PartialEq for Item {
 			auto,
 			visible,
 			locked,
+			stream,
+			recording,
 			shape,
 			crop,
 			filters,
@@ -1431,6 +1410,8 @@ impl PartialEq for Item {
 			&& *auto == other.auto
 			&& *visible == other.visible
 			&& *locked == other.locked
+			&& *stream == other.stream
+			&& *recording == other.recording
 			&& *shape == other.shape
 			&& *crop == other.crop
 			&& *filters == other.filters
@@ -1472,12 +1453,22 @@ impl Item {
 			auto: false,
 			visible: true,
 			locked: false,
+			stream: true,
+			recording: true,
 			shape: Shape::default(),
 			crop: Crop::default(),
 			filters: Vec::new(),
 			blend: Blend::Normal,
 			keyframes: Vec::new(),
 			keep_clear: None,
+		}
+	}
+
+	/// Whether its sound goes into `mixdown`.
+	pub fn sends(&self, mixdown: Mixdown) -> bool {
+		match mixdown {
+			Mixdown::Stream => self.stream,
+			Mixdown::Recording => self.recording,
 		}
 	}
 
@@ -1505,6 +1496,8 @@ impl Item {
 			},
 			visible: self.visible,
 			locked: self.locked,
+			stream: self.stream,
+			recording: self.recording,
 			shape: self.shape,
 			crop: self.crop.then(&offset.crop),
 			filters,
@@ -2522,59 +2515,6 @@ impl Source {
 	}
 }
 
-/// An audio-only scene: the sum of the sounds it holds, as their sources
-/// play them, and of the audio scenes it holds. A sound it reaches more than
-/// one way plays in it once.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AudioScene {
-	/// Unique among the collection's audio scenes.
-	pub name: String,
-	/// Whether the program broadcast carries it, as exactly one does.
-	#[serde(default, skip_serializing_if = "is_false")]
-	pub program: bool,
-	/// Whether recordings hold it rather than the one on program. One at
-	/// most is recorded.
-	#[serde(default, skip_serializing_if = "is_false")]
-	pub recorded: bool,
-	/// The sources whose sound it holds, by name.
-	#[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-	pub sounds: BTreeSet<String>,
-	/// The other audio scenes it holds, by name, never itself, even through
-	/// others.
-	#[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-	pub scenes: BTreeSet<String>,
-}
-
-impl AudioScene {
-	/// The audio scene a new collection has on program.
-	pub const DEFAULT: &str = "Program";
-
-	/// An audio scene holding nothing, neither on program nor recorded.
-	pub fn new(name: impl Into<String>) -> Self {
-		Self {
-			name: name.into(),
-			program: false,
-			recorded: false,
-			sounds: BTreeSet::new(),
-			scenes: BTreeSet::new(),
-		}
-	}
-
-	/// What a collection has without audio scenes of its own: one on
-	/// program, holding nothing.
-	pub fn defaults() -> Vec<Self> {
-		vec![Self {
-			program: true,
-			..Self::new(Self::DEFAULT)
-		}]
-	}
-
-	fn are_default(scenes: &Vec<Self>) -> bool {
-		*scenes == Self::defaults()
-	}
-}
-
 /// The gain, mute, pan, and sync delay of one source with sound, in every audio
 /// scene that holds it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2888,19 +2828,6 @@ mod tests {
 				},
 			);
 		}
-		collection.audio_scenes = vec![
-			AudioScene {
-				program: true,
-				sounds: ["mic".to_string()].into(),
-				..AudioScene::new("Stream")
-			},
-			AudioScene {
-				recorded: true,
-				sounds: ["intro".to_string()].into(),
-				scenes: ["Stream".to_string()].into(),
-				..AudioScene::new("Recording")
-			},
-		];
 		collection.audio.insert(
 			"mic".into(),
 			Audio {
@@ -2927,6 +2854,12 @@ mod tests {
 
 		let canvas = collection.canvas;
 		let scene = &mut collection.scenes[0];
+		// A sound layer, and one kept out of the stream.
+		scene.items.push(Item::new("mic", Rect::default()));
+		scene.items.push(Item {
+			stream: false,
+			..Item::new("intro", Rect::fill(&canvas))
+		});
 		scene.items.push(Item::new("background", Rect::fill(&canvas)));
 		let rect = Rect {
 			x: 100.0,
@@ -2970,6 +2903,92 @@ mod tests {
 		assert_eq!(Collection::from_toml(&text).unwrap(), collection);
 	}
 
+	/// Layers play their sources' sounds: visible ones whose toggle sends to
+	/// the mix, through a scene source into its layers, each source once
+	/// however many layers reach it, and never a picture's silence.
+	#[test]
+	fn layers_play_their_sounds() {
+		let mut collection = Collection::new();
+		collection.sources.insert("mic".into(), Source::Microphone { id: None });
+		collection.sources.insert("music".into(), Source::SystemAudio);
+		collection.sources.insert(
+			"guest".into(),
+			Source::Broadcast {
+				path: "room/guest".into(),
+			},
+		);
+		collection.sources.insert("cam".into(), Source::Camera { id: None });
+		collection
+			.sources
+			.insert("guest wide".into(), Source::Clone { source: "guest".into() });
+		collection
+			.sources
+			.insert("inset".into(), Source::Scene { scene: "Inset".into() });
+		collection.scenes[0].name = "Main".into();
+		let canvas = collection.canvas;
+		collection.scenes[0].items = vec![
+			Item::new("mic", Rect::default()),
+			Item {
+				recording: false,
+				..Item::new("music", Rect::default())
+			},
+			Item::new("cam", Rect::fill(&canvas)),
+			Item::new("inset", Rect::fill(&canvas)),
+		];
+		collection.scenes.push(Scene {
+			items: vec![
+				Item::new("guest", Rect::fill(&canvas)),
+				Item::new("guest wide", Rect::fill(&canvas)),
+				Item::new("mic", Rect::default()),
+			],
+			..Scene::new("Inset")
+		});
+		collection.validate().unwrap();
+		let main = || [Layer::scene("Main")];
+		assert_eq!(
+			collection.heard(main(), Mixdown::Stream),
+			["guest", "mic", "music"].into()
+		);
+		assert_eq!(collection.heard(main(), Mixdown::Recording), ["guest", "mic"].into());
+
+		// A hidden layer is silent, and a scene source's toggle covers its layers.
+		collection.scenes[0].items[0].visible = false;
+		collection.scenes[0].items[3].stream = false;
+		assert_eq!(collection.heard(main(), Mixdown::Stream), ["music"].into());
+		assert_eq!(collection.heard(main(), Mixdown::Recording), ["guest", "mic"].into());
+		assert!(collection.heard([Layer::top()], Mixdown::Stream).is_empty());
+	}
+
+	/// A new scene starts with a layer of each sound every scene plays, under
+	/// an identity of its own, and no picture.
+	#[test]
+	fn a_new_scene_carries_the_sounds_every_scene_plays() {
+		let mut collection = Collection::new();
+		collection.sources.insert("mic".into(), Source::Microphone { id: None });
+		collection.sources.insert("music".into(), Source::SystemAudio);
+		collection.sources.insert("cam".into(), Source::Camera { id: None });
+		let canvas = collection.canvas;
+		let mic = Item {
+			stream: false,
+			..Item::new("mic", Rect::default())
+		};
+		collection.scenes[0].items = vec![
+			mic.clone(),
+			Item::new("mic", Rect::default()),
+			Item::new("music", Rect::default()),
+			Item::new("cam", Rect::fill(&canvas)),
+		];
+		collection.scenes.push(Scene {
+			items: vec![Item::new("mic", Rect::default()), Item::new("cam", Rect::fill(&canvas))],
+			..Scene::new("Other")
+		});
+		let scene = collection.new_scene("New");
+		assert_eq!(scene.name, "New");
+		assert_eq!(scene.items, [mic.clone()], "the first, as it was");
+		assert_ne!(scene.items[0].id, mic.id);
+		assert!(Collection::new().new_scene("New").items.is_empty());
+	}
+
 	/// The file is meant to be read and diffed by people, so pin what it looks like.
 	#[test]
 	fn reads_a_handwritten_file() {
@@ -3000,6 +3019,9 @@ delay = "120ms"
 [sources.cam2]
 kind = "broadcast"
 path = "room/alice"
+
+[sources.mic]
+kind = "microphone"
 
 [sources.cam-faded]
 kind = "clone"
@@ -3035,22 +3057,10 @@ name = "Portrait"
 size = { width = 720, height = 1280 }
 published = true
 recorded = true
-audio = "Recording"
-items = [{ source = "cam", rect = { x = 0, y = 0, width = 720, height = 1280 } }]
-
-[[audio_scenes]]
-name = "Guests"
-sounds = ["cam2"]
-
-[[audio_scenes]]
-name = "Stream"
-program = true
-scenes = ["Guests"]
-
-[[audio_scenes]]
-name = "Recording"
-recorded = true
-scenes = ["Stream", "Guests"]
+items = [
+	{ source = "cam", rect = { x = 0, y = 0, width = 720, height = 1280 } },
+	{ source = "mic", recording = false },
+]
 
 [[top]]
 source = "bg"
@@ -3081,13 +3091,12 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 				delay: Duration::from_millis(120),
 			}
 		);
-		assert_eq!(collection.program_audio(), Some("Stream"));
-		assert_eq!(collection.recorded_audio(), Some("Recording"));
-		assert_eq!(collection.published_audio("Portrait"), Some("Recording"));
-		assert_eq!(collection.published_audio("Main"), Some("Stream"));
-		// Reached two ways, played once.
-		assert_eq!(collection.heard("Recording"), ["cam2"].into());
 		let portrait = collection.scene("Portrait").unwrap();
+		let mic = &portrait.items[1];
+		assert_eq!((mic.rect, mic.stream, mic.recording), (Rect::default(), true, false));
+		let layers = [Layer::scene("Portrait")];
+		assert_eq!(collection.heard(layers.clone(), Mixdown::Stream), ["mic"].into());
+		assert!(collection.heard(layers, Mixdown::Recording).is_empty());
 		assert!(portrait.published);
 		assert_eq!(collection.recorded(), Some("Portrait"));
 		assert_eq!(
@@ -3223,49 +3232,15 @@ path = "sting.webm"
 		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
 	}
 
-	/// One audio scene is on program and one at most recorded, each named
-	/// once, holding sources with sound and audio scenes that exist, never
-	/// itself; and a source is held back no longer than the bus can.
+	/// A source is held back no longer than the bus can.
 	#[test]
-	fn refuses_audio_scenes_that_do_not_add_up() {
+	fn refuses_a_delay_past_the_bus() {
 		let refused = |edit: fn(&mut Collection)| {
 			let mut collection = example();
 			edit(&mut collection);
 			matches!(collection.validate(), Err(Error::Invalid(_)))
 		};
-		fn scene<'a>(collection: &'a mut Collection, name: &str) -> &'a mut AudioScene {
-			let mut scenes = collection.audio_scenes.iter_mut();
-			scenes.find(|scene| scene.name == name).unwrap()
-		}
 		assert!(!refused(|_| {}));
-		assert!(refused(|collection| scene(collection, "Stream").program = false));
-		assert!(refused(|collection| scene(collection, "Recording").program = true));
-		assert!(refused(|collection| scene(collection, "Stream").recorded = true));
-		assert!(refused(|collection| collection
-			.audio_scenes
-			.push(AudioScene::new("Stream"))));
-		assert!(refused(|collection| collection.audio_scenes.push(AudioScene::new(""))));
-		assert!(refused(|collection| {
-			scene(collection, "Stream").sounds.insert("nobody".into());
-		}));
-		// A picture without sound.
-		assert!(refused(|collection| {
-			scene(collection, "Stream").sounds.insert("camera".into());
-		}));
-		assert!(refused(|collection| {
-			scene(collection, "Stream").scenes.insert("Monitor".into());
-		}));
-		assert!(refused(|collection| {
-			scene(collection, "Stream").scenes.insert("Stream".into());
-		}));
-		// Through `Recording`, which holds `Stream`.
-		assert!(refused(|collection| {
-			scene(collection, "Stream").scenes.insert("Recording".into());
-		}));
-		assert!(refused(|collection| collection.scenes[0].audio = Some("Monitor".into())));
-		assert!(!refused(
-			|collection| collection.scenes[0].audio = Some("Recording".into())
-		));
 		assert!(refused(|collection| {
 			let mic = collection.audio.get_mut("mic").unwrap();
 			mic.delay = moq_audio::bus::MAX_DELAY + Duration::from_millis(1);

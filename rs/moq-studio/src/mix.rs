@@ -1,6 +1,6 @@
-//! Outputs that read the mix of one of the collection's audio scenes: the
-//! program audio, the recording's, each published scene's, the headphone
-//! monitor, and each guest's return feed, which reads a mix-minus.
+//! Outputs that read a mix of the layers' sounds: the program audio, the
+//! recording's, each published scene's, the headphone monitor, and each
+//! guest's return feed, which reads a mix-minus.
 //!
 //! Each output follows a [`Pick`], which the program clock sets from the
 //! collection, and reads the picked mix on its own thread or task. A mix's
@@ -15,10 +15,10 @@ use bytes::Bytes;
 
 use moq_audio::bus::{Block, Minus, Mix, Reader};
 
-/// What an output reads: an audio scene's mix, or a mix-minus of one.
+/// What an output reads: a mix, or a mix-minus of one.
 #[derive(Clone)]
 pub enum Mixed {
-	/// A mix, as the collection names it.
+	/// A mix of the layers' sounds.
 	Mix(Mix),
 	/// A mix without one of its sources.
 	Minus(Minus),
@@ -210,11 +210,9 @@ pub async fn encode(
 /// brings the device's audio library.
 pub const MONITOR: bool = cfg!(feature = "capture");
 
-/// What to listen to, and where.
+/// Where to listen to the stream.
 #[derive(Clone, Copy, Debug)]
 pub struct Listen<'a> {
-	/// The audio scene, by name.
-	pub scene: &'a str,
 	/// The [`Speaker::id`] to play on, or `None` for the system default.
 	pub speaker: Option<&'a str>,
 }
@@ -244,13 +242,12 @@ pub async fn speakers() -> Result<Vec<Speaker>, String> {
 	Err("listening needs a build with the `capture` feature".into())
 }
 
-/// Plays one mix to an audio output, for headphones.
+/// Plays the stream's mix, or one source alone, to an audio output, for
+/// headphones.
 ///
 /// Stops when dropped.
 pub struct Monitor {
-	/// The mix it plays, by name.
-	name: String,
-	/// The source it plays alone in place of that mix, by name, if any.
+	/// The source it plays alone in place of the stream, by name, if any.
 	solo: Option<String>,
 	/// The [`Speaker::id`] it plays on, or `None` for the system default.
 	speaker: tokio::sync::watch::Sender<Option<String>>,
@@ -261,9 +258,9 @@ pub struct Monitor {
 
 impl Monitor {
 	/// Open the output `speaker`, or the system default, on `runtime`, to play
-	/// the mix called `name` once it is [given](Self::play). Fails in a build
-	/// without [`MONITOR`].
-	pub fn start(runtime: &tokio::runtime::Handle, name: &str, speaker: Option<&str>) -> anyhow::Result<Self> {
+	/// a mix once it is [given](Self::play). Fails in a build without
+	/// [`MONITOR`].
+	pub fn start(runtime: &tokio::runtime::Handle, speaker: Option<&str>) -> anyhow::Result<Self> {
 		anyhow::ensure!(MONITOR, "listening needs a build with the `capture` feature");
 		let pick = Pick::default();
 		let follow = pick.follow();
@@ -277,18 +274,12 @@ impl Monitor {
 			}
 		});
 		Ok(Self {
-			name: name.to_string(),
 			solo: None,
 			speaker,
 			pick,
 			failed,
 			task,
 		})
-	}
-
-	/// The name of the mix it plays.
-	pub fn name(&self) -> &str {
-		&self.name
 	}
 
 	/// Move to the output `speaker`, or the system default, closing the one it
@@ -301,23 +292,19 @@ impl Monitor {
 		});
 	}
 
-	/// Play the mix called `name` once it is given.
-	pub fn set_name(&mut self, name: &str) {
-		self.name = name.to_string();
-	}
-
-	/// The source it plays alone, by name, in place of its named mix.
+	/// The source it plays alone, by name, in place of the stream.
 	pub fn solo(&self) -> Option<&str> {
 		self.solo.as_deref()
 	}
 
 	/// Play the source called `solo` alone once its mix is given, or with
-	/// `None`, the named mix again.
+	/// `None`, the stream again.
 	pub fn set_solo(&mut self, solo: Option<&str>) {
 		self.solo = solo.map(str::to_string);
 	}
 
-	/// Play `mix`, the one [named](Self::name), from its next block on.
+	/// Play `mix` from its next block on: the stream's, or the source's
+	/// played alone.
 	pub fn play(&self, mix: Mix) {
 		self.pick.set(mix);
 	}

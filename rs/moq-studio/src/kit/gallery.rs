@@ -4,8 +4,8 @@
 use egui::{Color32, RichText, Ui, vec2};
 
 use super::{
-	ACCENT, BG, CUE, DIM, ERR, FAINT, Fader, Icon, IconButton, Keycap, LINE, Look, Meter, Number, OK, P1, P2, P3,
-	POPOVER, Pad, Pill, Pose, Quick, Run, Sheet, Slider, TEXT, Tag, Tally, TallyFrame, Toggle,
+	ACCENT, BG, CUE, DIM, ERR, FAINT, Icon, IconButton, Keycap, LINE, Look, Meter, Number, OK, P1, P2, P3, POPOVER,
+	Pad, Pill, Pose, Quick, Sheet, Slider, TEXT, Tag, Tally, TallyFrame, Toggle,
 };
 use crate::fx::Fx;
 
@@ -207,18 +207,9 @@ fn controls(ui: &mut Ui, fx: &mut Fx) {
 	ui.add(Slider::new(&mut 0.25).width(220.0));
 	ui.add(Slider::new(&mut 0.7).width(220.0));
 	ui.add_enabled(false, Slider::new(&mut 0.5).width(220.0));
-	caption(ui, "Faders and meters");
-	ui.horizontal(|ui| {
-		for (value, level) in [(0.75, 0.6), (0.5, 0.92), (0.0, 0.0)] {
-			ui.add(Fader::new(&mut { value }).height(150.0));
-			ui.add(Meter::new(level, level + 0.04).run(Run::Up, 150.0, 9.0));
-			ui.add_space(6.0);
-		}
-		ui.add(Meter::new(0.58, 0.66).run(Run::Up, 150.0, 22.0));
-	});
-	ui.add_space(4.0);
+	caption(ui, "Meters");
 	for (level, peak) in [(0.0, 0.0), (0.38, 0.45), (0.64, 0.7), (0.92, 1.0)] {
-		ui.add(Meter::new(level, peak).run(Run::Across, 220.0, 9.0));
+		ui.add(Meter::new(level, peak).size(220.0, 9.0));
 	}
 	caption(ui, "Numbers that drag");
 	ui.horizontal(|ui| {

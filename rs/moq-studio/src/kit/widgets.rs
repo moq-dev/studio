@@ -136,12 +136,6 @@ impl<'a> IconButton<'a> {
 		}
 	}
 
-	/// Make it `width` wide, as a mixer strip's buttons fill the strip.
-	pub fn width(mut self, width: f32) -> Self {
-		self.width = Some(width);
-		self
-	}
-
 	/// The key that does the same, shown in the tooltip.
 	pub fn key(mut self, key: Option<&'a str>) -> Self {
 		self.key = key;
@@ -623,116 +617,6 @@ impl Widget for Slider<'_> {
 	}
 }
 
-/// A vertical fader over 0 to 1, as on a mixing desk: a slot, a cap, and a
-/// line across the slot at a mark, such as unity gain.
-pub struct Fader<'a> {
-	value: &'a mut f32,
-	height: f32,
-	mark: Option<f32>,
-}
-
-impl<'a> Fader<'a> {
-	/// How far in from its top and bottom the cap's center stops, so a scale
-	/// beside it lines up with its travel.
-	pub const INSET: f32 = 8.0;
-
-	pub fn new(value: &'a mut f32) -> Self {
-		Self {
-			value,
-			height: 160.0,
-			mark: None,
-		}
-	}
-
-	pub fn height(mut self, height: f32) -> Self {
-		self.height = height;
-		self
-	}
-
-	/// Mark the value `at` across the slot, as unity on a gain fader.
-	pub fn mark(mut self, at: f32) -> Self {
-		self.mark = Some(at);
-		self
-	}
-}
-
-impl Widget for Fader<'_> {
-	fn ui(self, ui: &mut Ui) -> Response {
-		let (rect, mut response) = ui.allocate_exact_size(vec2(28.0, self.height), Sense::drag());
-		let travel = egui::Rangef::new(rect.top() + Self::INSET, rect.bottom() - Self::INSET);
-		// The release too, so a move in its frame is kept.
-		if (response.dragged() || response.drag_stopped())
-			&& let Some(pos) = response.interact_pointer_pos()
-			&& set(self.value, 1.0 - fraction(pos.y, travel))
-		{
-			response.mark_changed();
-		}
-		if arrows(ui, &response, self.value) {
-			response.mark_changed();
-		}
-		let value = *self.value;
-		response.widget_info(|| WidgetInfo::slider(ui.is_enabled(), f64::from(value), ""));
-		if ui.is_rect_visible(rect) {
-			let painter = ui.painter();
-			let slot = Rect::from_center_size(rect.center(), vec2(8.0, rect.height()));
-			painter.rect_filled(slot, 4, Color32::BLACK);
-			if let Some(mark) = self.mark {
-				let y = egui::lerp(travel.max..=travel.min, mark);
-				painter.hline(rect.x_range().shrink(2.0), y, Stroke::new(2.0, FAINT));
-			}
-			let y = egui::lerp(travel.max..=travel.min, value);
-			let cap = Rect::from_center_size(pos2(rect.center().x, y), vec2(26.0, 16.0));
-			// A cap lit from above: light on top, darker below, and a groove.
-			let shadow = cap.translate(vec2(0.0, 2.0));
-			painter.rect_filled(shadow, 4, Color32::BLACK);
-			gradient(
-				painter,
-				cap,
-				4,
-				Color32::from_rgb(0xf2, 0xf2, 0xf5),
-				Color32::from_rgb(0xa5, 0xa5, 0xb1),
-			);
-			painter.hline(cap.x_range().shrink(4.0), y, Stroke::new(1.0, Color32::from_gray(90)));
-		}
-		response
-	}
-}
-
-/// Fill `rect`, rounded by `corner`, from `top` down to `bottom`.
-fn gradient(painter: &egui::Painter, rect: Rect, corner: u8, top: Color32, bottom: Color32) {
-	// The rounded body in the bottom color, its top half's gradient over it.
-	painter.rect_filled(rect, corner, bottom);
-	let inner = rect.shrink2(vec2(0.0, f32::from(corner)));
-	let mut mesh = Mesh::default();
-	mesh.colored_vertex(inner.left_top(), top);
-	mesh.colored_vertex(inner.right_top(), top);
-	mesh.colored_vertex(inner.left_bottom(), bottom);
-	mesh.colored_vertex(inner.right_bottom(), bottom);
-	mesh.add_triangle(0, 1, 2);
-	mesh.add_triangle(1, 2, 3);
-	let cap = Rect::from_min_max(rect.min, pos2(rect.max.x, inner.min.y));
-	painter.rect_filled(
-		cap,
-		CornerRadius {
-			nw: corner,
-			ne: corner,
-			sw: 0,
-			se: 0,
-		},
-		top,
-	);
-	painter.add(mesh);
-}
-
-/// Which way a meter runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Run {
-	/// Left to right, as a strip's meter in a row.
-	Across,
-	/// Bottom to top, as the stream's meter beside the strips.
-	Up,
-}
-
 /// A level meter in segments: green while healthy, amber once hot, and the
 /// top segment red once the peak clips, with the peak held as a lit segment.
 /// Levels run from 0 (silence) to 1 (full scale).
@@ -740,7 +624,6 @@ pub struct Meter {
 	level: f32,
 	peak: f32,
 	hot: f32,
-	run: Run,
 	size: Vec2,
 }
 
@@ -753,7 +636,6 @@ impl Meter {
 			level,
 			peak,
 			hot: Self::HOT,
-			run: Run::Across,
 			size: vec2(160.0, 9.0),
 		}
 	}
@@ -764,13 +646,9 @@ impl Meter {
 		self
 	}
 
-	/// Run `run`, `size` points along it and across.
-	pub fn run(mut self, run: Run, along: f32, across: f32) -> Self {
-		self.run = run;
-		self.size = match run {
-			Run::Across => vec2(along, across),
-			Run::Up => vec2(across, along),
-		};
+	/// Make it `width` long, left to right, and `height` tall.
+	pub fn size(mut self, width: f32, height: f32) -> Self {
+		self.size = vec2(width, height);
 		self
 	}
 }
@@ -781,15 +659,8 @@ impl Widget for Meter {
 		if !ui.is_rect_visible(rect) {
 			return response;
 		}
-		let (segment, gap) = match self.run {
-			Run::Across => (5.0, 2.0),
-			Run::Up => (4.0, 2.0),
-		};
-		let along = match self.run {
-			Run::Across => rect.width(),
-			Run::Up => rect.height(),
-		};
-		let count = ((along + gap) / (segment + gap)).floor().max(1.0) as usize;
+		let (segment, gap) = (5.0, 2.0);
+		let count = ((rect.width() + gap) / (segment + gap)).floor().max(1.0) as usize;
 		let peak = (self.peak.clamp(0.0, 1.0) * count as f32).ceil() as usize;
 		let clipped = self.peak >= 1.0;
 		let painter = ui.painter();
@@ -803,13 +674,7 @@ impl Widget for Meter {
 				(true, true) => CUE,
 			};
 			let start = index as f32 * (segment + gap);
-			let cell = match self.run {
-				Run::Across => Rect::from_min_size(pos2(rect.left() + start, rect.top()), vec2(segment, rect.height())),
-				Run::Up => Rect::from_min_size(
-					pos2(rect.left(), rect.bottom() - start - segment),
-					vec2(rect.width(), segment),
-				),
-			};
+			let cell = Rect::from_min_size(pos2(rect.left() + start, rect.top()), vec2(segment, rect.height()));
 			painter.rect_filled(cell, 1, color);
 		}
 		response

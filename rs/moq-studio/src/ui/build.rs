@@ -1639,13 +1639,12 @@ pub(super) fn own_copy(collection: &Collection, source: &str) -> bool {
 }
 
 /// `scene` named `name`, laid out the same in each format, but neither
-/// published, recorded, nor safe, and carrying the audio scene on program.
+/// published, recorded, nor safe.
 pub(super) fn scene_copy(scene: &Scene, name: String) -> Scene {
 	Scene {
 		name,
 		published: false,
 		recorded: false,
-		audio: None,
 		safe: false,
 		// A copy is the host's, never the studio's to give away.
 		items: scene

@@ -72,7 +72,3 @@ items = [
         0.5,
     ], border = 6 }, keep_clear = {} },
 ]
-
-[[audio_scenes]]
-name = "Program"
-program = true

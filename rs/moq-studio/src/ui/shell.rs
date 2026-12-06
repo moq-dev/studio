@@ -1,6 +1,6 @@
 //! What every page shares: the title bar, which is the window's own frame,
-//! the scene pads, the panic key, and the sound, drawn from a snapshot of the
-//! engine, and the windows and messages over the pages.
+//! the scene pads and the panic key, drawn from a snapshot of the engine,
+//! and the windows and messages over the pages.
 
 use egui::{
 	Align, Align2, CursorIcon, Rect, ResizeDirection, Sense, Stroke, UiBuilder, Vec2, ViewportCommand, pos2, vec2,
@@ -8,9 +8,7 @@ use egui::{
 
 use super::build::duplicate_scene;
 use super::cue::{Cued, transition_words};
-use super::layout::{Arrangement, Holds, Layout, SOUND_ROW, fit};
-use super::levels::reading;
-use super::sound::Sound;
+use super::layout::{Arrangement, Holds, Layout};
 use super::*;
 
 /// What the title bar, the strip, and the live picture show, copied under one
@@ -26,10 +24,6 @@ pub(super) struct Snapshot {
 	scenes: Vec<ScenePad>,
 	/// The scene the panic key cuts to.
 	safe: Option<String>,
-	/// Each sound the stream carries.
-	sounds: Vec<Sound>,
-	/// The audio scene the stream carries.
-	stream: Option<String>,
 	/// How many scenes have been taken, which the effects burst on.
 	pub(super) takes: u64,
 	/// The program's shape, width over height.
@@ -150,7 +144,7 @@ impl Panels {
 		let framerate = state.compositor.canvas().framerate;
 		ctx.request_repaint_after(Duration::from_secs(1) / framerate);
 		self.follow_reloads(&state);
-		self.levels.take(&state.sources, state.collection());
+		self.levels.take(&state.sources);
 		// A key bound to a scene follows it through renames, undos, and redos,
 		// under this lock, so a key fired meanwhile names the scene it means.
 		let renames = state.take_renames();
@@ -216,22 +210,6 @@ impl Panels {
 				dark: super::dark::draws_lost(collection, &scene.name, |name| state.lost(name, now).is_some()),
 			})
 			.collect();
-		let stream = collection.program_audio().map(str::to_string);
-		let heard = stream
-			.as_deref()
-			.map(|stream| collection.heard(stream))
-			.unwrap_or_default();
-		let sounds = heard
-			.into_iter()
-			.filter_map(|name| {
-				let source = collection.sources.get(name)?;
-				Some(Sound {
-					name: name.to_string(),
-					microphone: matches!(source, Source::Microphone { .. }),
-					audio: collection.audio.get(name).cloned().unwrap_or_default(),
-				})
-			})
-			.collect();
 		let cued = cued.map(|name| Cued {
 			refused: collection.refuses(&name),
 			canvas: collection.canvas(Some(name.as_str())).unwrap_or(collection.canvas),
@@ -256,8 +234,6 @@ impl Panels {
 			program: state.compositor.program_scene().map(str::to_string),
 			scenes,
 			safe: collection.safe().map(str::to_string),
-			sounds,
-			stream,
 			takes: state.takes,
 			shape: shape(self.program_drawn),
 			portrait: self.portrait_drawn.filter(|_| self.portrait.is_some()),
@@ -273,16 +249,10 @@ impl Panels {
 		let window = ui.max_rect();
 		let (size, shape) = (window.size(), snapshot.shape);
 		let holds = Holds {
-			sounds: snapshot.sounds.len(),
 			pages: self.pages().len() > 1,
 			panic: self.panic_key_shown(snapshot) || self.controls.mods.on(Mod::Review),
 		};
-		let layout = match self.page {
-			// MIX puts a live picture in the sound's slot.
-			Page::Mix => Layout::monitor(size, shape, holds),
-			_ => Layout::new(size, shape, holds),
-		};
-		let layout = layout.translate(window.min.to_vec2());
+		let layout = Layout::new(size, shape, holds).translate(window.min.to_vec2());
 		ui.painter().rect_filled(window, 0, kit::BG);
 		self.page(ui, fx, snapshot, &layout);
 		self.title(ui, fx, snapshot, &layout);
@@ -308,8 +278,6 @@ impl Panels {
 		let stage = layout.stage;
 		match self.page {
 			Page::Studio => self.build(ui, fx, stage, snapshot),
-			// The sound slot holds the live picture instead.
-			Page::Mix => self.mix(ui, stage),
 			// The program's card in "replay what" is the live picture.
 			Page::Review => self.review(ui, fx, stage, snapshot.shape),
 		}
@@ -689,46 +657,31 @@ impl Panels {
 		}
 	}
 
-	/// The strip: the scene pads, the panic key, and the sound, along the
-	/// bottom, or in columns beside a portrait picture.
+	/// The strip: the scene pads and the panic key, along the bottom, or in
+	/// a column beside a portrait picture.
 	fn strip(&mut self, ui: &mut Ui, fx: &mut Fx, snapshot: &Snapshot, layout: &Layout) {
 		let line = Stroke::new(1.0, kit::LINE);
+		let strip = layout.panic.map_or(layout.scenes, |panic| layout.scenes.union(panic));
+		bar(ui, fx, strip);
+		let painter = ui.painter();
 		match layout.arrangement {
 			Arrangement::Wide | Arrangement::Stacked => {
-				let strip = layout.scenes.union(layout.sound);
-				let strip = layout.panic.map_or(strip, |panic| strip.union(panic));
-				bar(ui, fx, strip);
-				let painter = ui.painter();
 				painter.hline(strip.x_range(), strip.top() + 0.5, line);
 				if let Some(panic) = layout.panic {
 					painter.vline(panic.left() + 0.5, panic.y_range(), line);
 				}
-				match layout.arrangement {
-					Arrangement::Wide => painter.vline(layout.sound.left() + 0.5, layout.sound.y_range(), line),
-					_ => painter.hline(layout.sound.x_range(), layout.sound.top() + 0.5, line),
-				};
 			}
 			Arrangement::Tall => {
-				let column = layout.panic.map_or(layout.sound, |panic| layout.sound.union(panic));
-				bar(ui, fx, layout.scenes);
-				bar(ui, fx, column);
-				let painter = ui.painter();
-				painter.vline(layout.scenes.right() - 0.5, layout.scenes.y_range(), line);
-				painter.vline(column.left() + 0.5, column.y_range(), line);
+				painter.vline(strip.right() - 0.5, strip.y_range(), line);
+				if let Some(panic) = layout.panic {
+					painter.hline(panic.x_range(), panic.top() + 0.5, line);
+				}
 			}
 		}
 		let tall = layout.arrangement == Arrangement::Tall;
 		self.scenes_strip(ui, snapshot, layout.scenes, tall);
 		if let Some(panic) = layout.panic {
 			self.panic_key(ui, snapshot, panic, tall);
-		}
-		match self.page {
-			// MIX is the sound, so its slot holds a small live picture.
-			Page::Mix => {
-				let room = layout.sound.shrink(MARGIN + 10.0);
-				self.on_air(ui, None, fit(room, snapshot.shape));
-			}
-			_ => self.sound(ui, snapshot, layout.sound, tall),
 		}
 	}
 
@@ -879,8 +832,9 @@ impl Panels {
 					.find(|name| collection.scene(name).is_none())
 					.expect("a free name");
 				let index = collection.scenes.len();
+				let scene = collection.new_scene(name.clone());
 				let added = edit(&mut state, format!("Add scene `{name}`"), None, |draft| {
-					draft.insert_scene(index, Scene::new(name.clone()))
+					draft.insert_scene(index, scene)
 				});
 				// Straight to it, empty but for the quick start: taken while
 				// nothing uses program, and opened off air while anything might,
@@ -1257,92 +1211,6 @@ impl Panels {
 		}
 	}
 
-	/// A row for each sound the stream carries, with its volume, meter, mute,
-	/// and options, and the stream's own meter, with Listen.
-	fn sound(&mut self, ui: &mut Ui, snapshot: &Snapshot, rect: Rect, tall: bool) {
-		let room = rect.shrink2(vec2(MARGIN, 10.0));
-		let (rows, stream) = match tall {
-			// A caption over the rows, and the stream's meter as the last row.
-			true => {
-				let caption = Rect::from_min_size(room.min, vec2(room.width(), 18.0));
-				ui.painter().galley(
-					caption.left_top(),
-					kit::caps_galley(ui.painter(), "Sound", kit::display(11.0), kit::DIM, None),
-					kit::DIM,
-				);
-				let rows = room.with_min_y(caption.bottom() + 4.0);
-				let count = snapshot.sounds.len().max(1) as f32;
-				let bottom = (rows.top() + count * SOUND_ROW).min(rows.bottom() - SOUND_ROW - 8.0);
-				let stream = Rect::from_min_size(pos2(rows.left(), bottom + 8.0), vec2(rows.width(), SOUND_ROW));
-				(rows.with_max_y(bottom), stream)
-			}
-			// The stream's meter in a column of its own beside the rows.
-			false => (
-				room.with_max_x(room.right() - 46.0),
-				room.with_min_x(room.right() - 34.0),
-			),
-		};
-		self.sound_rows(ui, &snapshot.sounds, rows);
-		self.stream(ui, snapshot, stream, tall);
-	}
-
-	/// The stream's meter, the mix of the audio scene it carries, with Listen.
-	fn stream(&mut self, ui: &mut Ui, snapshot: &Snapshot, rect: Rect, row: bool) {
-		let Some(stream) = &snapshot.stream else { return };
-		let (level, peak) = reading(self.levels.mix(stream));
-		let listening = self.engine.listening();
-		let heard = listening.as_ref().is_some_and(|(heard, _)| heard == stream);
-		let note = match mix::MONITOR {
-			true => "Play the stream's sound to the speakers; use headphones",
-			false => "Needs a build with the `capture` feature",
-		};
-		let name = if heard {
-			"Stop listening"
-		} else {
-			"Listen to the stream"
-		};
-		let listen = IconButton::new(Icon::Listen, name)
-			.lit(heard, kit::ACCENT)
-			.small()
-			.note(Some(note));
-		let caption = kit::caps_galley(ui.painter(), "Stream", kit::display(10.0), kit::DIM, None);
-		let clicked = match row {
-			true => {
-				let caption_at = pos2(rect.left(), rect.center().y - caption.size().y / 2.0);
-				let meter_left = rect.left() + caption.size().x + 8.0;
-				ui.painter().galley(caption_at, caption, kit::DIM);
-				let meter = Rect::from_min_max(
-					pos2(meter_left, rect.center().y - 4.5),
-					pos2(rect.right() - 32.0, rect.center().y + 4.5),
-				);
-				let along = meter.width().max(16.0);
-				ui.put(meter, kit::Meter::new(level, peak).run(kit::Run::Across, along, 9.0));
-				let button = Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), Vec2::splat(24.0));
-				ui.add_enabled_ui(mix::MONITOR, |ui| ui.put(button, listen)).inner
-			}
-			false => {
-				let caption_at = pos2(rect.center().x - caption.size().x / 2.0, rect.top());
-				ui.painter().galley(caption_at, caption, kit::DIM);
-				let meter = Rect::from_min_max(
-					pos2(rect.center().x - 7.0, rect.top() + 16.0),
-					pos2(rect.center().x + 7.0, rect.bottom() - 30.0),
-				);
-				let along = meter.height().max(16.0);
-				ui.put(meter, kit::Meter::new(level, peak).run(kit::Run::Up, along, 14.0));
-				let button = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 12.0), Vec2::splat(24.0));
-				ui.add_enabled_ui(mix::MONITOR, |ui| ui.put(button, listen)).inner
-			}
-		};
-		if !clicked.clicked() {
-			return;
-		}
-		let engine = self.engine.clone();
-		let mut state = engine.state.lock().unwrap();
-		let result = self.listen(&mut state, (!heard).then_some(stream.as_str()));
-		drop(state);
-		self.check(result);
-	}
-
 	/// An outside edit to the scene file the studio has not taken, with the
 	/// choice of which version to keep, and a save that failed, over the top
 	/// of the stage until they are settled.
@@ -1613,30 +1481,28 @@ impl Panels {
 		let encoding = stats.published();
 		// And the portrait picture, while the show goes out in both, which
 		// carries the program's audio.
-		let published: Vec<(String, String, bool)> = {
+		let published: Vec<(String, bool)> = {
 			let state = self.engine.state.lock().unwrap();
 			let collection = state.collection();
 			let scenes = collection.scenes.iter().filter(|scene| scene.published);
-			let portrait = collection.portrait.then(|| {
-				let audio = collection.program_audio().unwrap_or_default().to_string();
-				(moq_scene::PORTRAIT.to_string(), audio, true)
-			});
+			let portrait = collection.portrait.then(|| (moq_scene::PORTRAIT.to_string(), true));
 			scenes
-				.map(|scene| {
-					let audio = collection.published_audio(&scene.name).unwrap_or_default().to_string();
-					(scene.name.clone(), audio, false)
-				})
+				.map(|scene| (scene.name.clone(), false))
 				.chain(portrait)
 				.collect()
 		};
-		for (name, audio, portrait) in published {
+		for (name, portrait) in published {
 			ui.separator();
 			match portrait {
 				true => ui.strong("The portrait picture"),
 				false => ui.strong(format!("Scene `{name}`")),
 			};
 			if let Some(live) = on_air.live() {
-				ui.label(format!("Broadcast {}/{name}, with audio scene `{audio}`", live.path));
+				let sound = match portrait {
+					true => "the program's sound",
+					false => "its layers' sound",
+				};
+				ui.label(format!("Broadcast {}/{name}, with {sound}", live.path));
 			}
 			let Some(video) = encoding.get(&name) else {
 				ui.weak("Encodes only on air.");

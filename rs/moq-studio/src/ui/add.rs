@@ -502,7 +502,7 @@ impl Panels {
 	/// Put `name`, a source the show has, in the edited scene: dropped at
 	/// `landing`, as [`Self::take_card`] says, or else where [`place`] puts
 	/// it, or in the next guest tile of a scene with slots if it is a guest's.
-	/// One with no picture is heard on the stream instead. `size` is its
+	/// One with no picture goes in front as a sound layer. `size` is its
 	/// picture's as the listing knows it now.
 	fn place_existing(
 		&mut self,
@@ -517,18 +517,23 @@ impl Panels {
 			..Picture::shown(collection, name).context("the source is gone")?
 		};
 		let source = picture.source;
-		if !source.has_video() {
-			let program = collection.program_audio().map(|scene| collection.heard(scene));
-			anyhow::ensure!(
-				!program.is_some_and(|heard| heard.contains(name)),
-				"`{name}` is already heard on the stream"
-			);
-			return edit(state, format!("Hear `{name}`"), None, |draft| draft.hear(name));
-		}
 		let layer = match landing {
 			Some(landing) => landing.layer.clone(),
 			None => self.scene(state).map_err(|why| anyhow::anyhow!(why))?,
 		};
+		if !source.has_video() {
+			let items = collection.items(&layer).unwrap_or_default();
+			anyhow::ensure!(
+				items.iter().all(|item| item.source != name),
+				"`{name}` already has a layer {}",
+				super::place(&layer)
+			);
+			let item = Item::new(name.to_string(), moq_scene::Rect::default());
+			let index = items.len();
+			return edit(state, format!("Add `{name}` {}", super::place(&layer)), None, |draft| {
+				draft.insert_item(&layer, index, item)
+			});
+		}
 		let (mut index, mut item) = put(state, &layer, name, picture);
 		if let Some(landing) = landing {
 			item = dropped(collection, landing, name, picture);
@@ -551,14 +556,8 @@ impl Panels {
 				..Item::new(name.to_string(), moq_scene::Rect::default())
 			};
 		}
-		// Its sound joins the stream with it, as a new source's does.
-		let heard = source.has_audio();
 		edit(state, format!("Add `{name}` {}", super::place(&layer)), None, |draft| {
-			draft.insert_item(&layer, index, item)?;
-			if heard {
-				draft.hear(name)?;
-			}
-			Ok(())
+			draft.insert_item(&layer, index, item)
 		})
 	}
 
@@ -891,10 +890,12 @@ impl Panels {
 	fn guests(&self, room: &crate::guests::Room, now: kio::clock::Wall) -> Vec<GuestCard> {
 		let state = self.engine.state.lock().unwrap();
 		let collection = state.collection();
-		let program = collection.program_audio().map(|scene| collection.heard(scene));
 		let sound = |voice: String| {
 			let muted = collection.audio.get(&voice).is_some_and(|audio| audio.muted);
-			let routed = program.as_ref().is_some_and(|heard| heard.contains(voice.as_str()));
+			let routed = state
+				.sources
+				.heard(&moq_scene::source::Sink::Program)
+				.any(|heard| heard == voice);
 			(voice, Sound { routed, muted })
 		};
 		let mut cards = Vec::new();
@@ -1077,7 +1078,7 @@ impl Panels {
 					},
 				)),
 				_,
-			) => ("Not heard yet", kit::CUE),
+			) => ("Not on program yet", kit::CUE),
 			(
 				Some((
 					_,
@@ -1087,18 +1088,13 @@ impl Panels {
 					},
 				)),
 				_,
-			) => ("Not heard, muted", kit::CUE),
-			(Some((_, Sound { muted: true, .. })), _) => ("Muted in Mix", kit::CUE),
+			) => ("Not on program, muted", kit::CUE),
+			(Some((_, Sound { muted: true, .. })), _) => ("Muted", kit::CUE),
 			(Some(_), _) => ("Heard on the stream", kit::DIM),
 			(None, Some(_)) => ("Screen share", kit::DIM),
 			(None, None) => ("Waiting to join", kit::DIM),
 		};
-		// Never under Hear, which sits at the right.
-		let hearing = matches!(&guest.voice, Some((_, Sound { routed: false, .. })));
-		let room = Rect::from_min_max(
-			pos2(at.left() + 12.0, at.top()),
-			pos2(if hearing { right - 56.0 } else { right }, at.bottom()),
-		);
+		let room = Rect::from_min_max(pos2(at.left() + 12.0, at.top()), pos2(right, at.bottom()));
 		painter.with_clip_rect(room).text(
 			pos2(at.left() + 12.0, sound + 2.0),
 			Align2::LEFT_TOP,
@@ -1106,34 +1102,6 @@ impl Panels {
 			kit::ui(11.5),
 			ink,
 		);
-		if let Some((voice, Sound { routed: false, .. })) = &guest.voice {
-			let hear = Rect::from_min_size(pos2(right - 48.0, sound - 1.0), vec2(48.0, 22.0));
-			let button = ui.interact(hear, id.with("hear"), Sense::click());
-			let label = format!("Hear {}", guest.title);
-			button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
-			painter.rect(
-				hear,
-				6,
-				if button.hovered() { kit::P3 } else { kit::P1 },
-				Stroke::new(1.0, kit::LINE),
-				egui::StrokeKind::Inside,
-			);
-			painter.text(
-				hear.center(),
-				Align2::CENTER_CENTER,
-				"Hear",
-				kit::ui_strong(11.5),
-				kit::TEXT,
-			);
-			let button = button.on_hover_text(format!(
-				"Send {}'s sound to the stream, leaving Mix's mute as it is. Placing them in a scene does too.",
-				guest.guest
-			));
-			if button.clicked() {
-				asked = Some(Asked::Guest(Guest::Hear(voice.clone())));
-			}
-		}
-
 		// Their menu, from a button for whoever does not know to right-click.
 		if guest.own || guest.source.is_some() {
 			response.context_menu(|ui| {
@@ -1188,15 +1156,6 @@ impl Panels {
 				}
 			}
 			Guest::Hide => self.shown = None,
-			Guest::Hear(source) => {
-				let result = edit(
-					&mut engine.state.lock().unwrap(),
-					format!("Hear `{source}`"),
-					None,
-					|draft| draft.hear(&source),
-				);
-				self.fail(Spot::Add, result);
-			}
 			Guest::Forget(source) => {
 				let result = edit(
 					&mut engine.state.lock().unwrap(),
@@ -1316,9 +1275,9 @@ struct GuestCard {
 /// What the stream does with a guest's microphone.
 #[derive(Clone, Copy)]
 struct Sound {
-	/// Whether the audio scene on program holds it.
+	/// Whether a layer on program plays it.
 	routed: bool,
-	/// Whether Mix mutes it, which a route leaves as it is.
+	/// Whether it is muted, wherever it plays.
 	muted: bool,
 }
 
@@ -1332,8 +1291,6 @@ enum Guest {
 	Show(String),
 	/// Put the link away.
 	Hide,
-	/// Send the sound of this source to the stream.
-	Hear(String),
 	/// Take this guest out of every scene and stop renewing their token.
 	Remove(String),
 	/// Remove this source from the show.
@@ -2016,7 +1973,7 @@ fn sound_row(ui: &mut Ui, pick: &Pick, level: Option<f32>) -> egui::Response {
 	);
 	if let Some(level) = level {
 		let at = super::levels::position(level);
-		ui.put(bar, kit::Meter::new(at, at).run(kit::Run::Across, meter, 9.0));
+		ui.put(bar, kit::Meter::new(at, at).size(meter, 9.0));
 	}
 	if lit {
 		painter.text(

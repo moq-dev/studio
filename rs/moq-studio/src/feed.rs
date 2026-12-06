@@ -95,18 +95,17 @@ impl Feeds {
 	}
 
 	/// Publish a feed for each renewed guest and end the others', and point
-	/// each at the audio scene `collection` puts on program, without the
-	/// guest's microphone as `sources` runs it.
+	/// each at the program's mix, without the guest's microphone as `sources`
+	/// runs it.
 	pub fn sync(&mut self, collection: &Collection, sources: &Sources) {
 		let renewed = self.room.renewed();
 		// A feed whose task stopped, having logged why, opens again below.
 		self.feeds.retain(|identity, feed| {
 			renewed.contains(&(identity.clone(), feed.generation)) && !feed.task.is_finished()
 		});
-		let on_program = collection.program_audio().unwrap_or_default();
 		// As the studio hears it, so a guest hears every other guest, even one
 		// published independently.
-		let program = sources.listened(on_program);
+		let program = sources.listened();
 		for (identity, generation) in renewed {
 			if !self.feeds.contains_key(&identity) {
 				match self.open(&identity, generation) {
@@ -117,7 +116,6 @@ impl Feeds {
 					}
 				};
 			}
-			let Some(program) = program else { continue };
 			let pick = &self.feeds[&identity].pick;
 			// A mix-minus takes out one strip, so the copy of their camera the
 			// program plays audibly, if any. A guest the host never added, or
@@ -370,7 +368,9 @@ mod tests {
 			room.observe(&Path::new(&camera).unwrap(), true, &collection, &History::new());
 			let path = format!("guests/{camera}");
 			collection.sources.insert(guest.into(), Source::Broadcast { path });
-			collection.audio_scenes[0].sounds.insert(guest.into());
+			collection
+				.top
+				.push(moq_scene::Item::new(guest, moq_scene::Rect::default()));
 		}
 		let origin = moq_tokio::origin::spawn();
 		let mut sources = Sources::new(moq_scene::source::Context {
@@ -453,7 +453,9 @@ mod tests {
 			let copy = collection.sources["alice"].clone();
 			collection.sources.insert(name.into(), copy);
 			collection.audio.insert(name.into(), audio);
-			collection.audio_scenes[0].sounds.insert(name.into());
+			collection
+				.top
+				.push(moq_scene::Item::new(name, moq_scene::Rect::default()));
 		}
 		drop(sources.sync(&collection));
 		let mut alice = channel(&bus, &sources, "alice");

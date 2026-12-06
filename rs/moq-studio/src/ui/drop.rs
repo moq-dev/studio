@@ -812,7 +812,7 @@ impl Panels {
 	}
 
 	/// Add `source` as `name`, in front of `landing`'s layers as `item` if
-	/// given, heard on program if it has sound, and select its layer.
+	/// given, or as a sound layer if it has sound alone, and select its layer.
 	pub(super) fn add_layer(
 		&mut self,
 		state: &mut State,
@@ -822,14 +822,15 @@ impl Panels {
 		item: Option<Item>,
 	) -> anyhow::Result<()> {
 		let layer = &landing.layer;
-		let heard = source.has_audio();
+		// A source with sound and nothing to show plays on a sound layer.
+		let item = match (item, source.has_audio()) {
+			(None, true) => Some(Item::new(name.clone(), moq_scene::Rect::default())),
+			(item, _) => item,
+		};
 		let index = state.collection().items(layer).map_or(0, <[Item]>::len);
 		let shown = item.is_some();
 		edit(state, format!("Drop `{name}` {}", place(layer)), None, |draft| {
 			draft.set_source(&name, Some(source))?;
-			if heard {
-				draft.hear(&name)?;
-			}
 			if let Some(item) = item {
 				draft.insert_item(layer, index, item)?;
 			}

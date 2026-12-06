@@ -28,7 +28,7 @@ use tokio::sync::{Notify, watch};
 
 use crate::Error;
 use crate::browser::Page;
-use crate::collection::{Collection, Source};
+use crate::collection::{Collection, Layer, Mixdown, Source};
 use crate::lut::Cube;
 use crate::media::Clip;
 pub use crate::playout::MAX_DELAY;
@@ -327,38 +327,77 @@ impl Mixed {
 	}
 }
 
-/// The running sources of a collection, and the mix of each audio scene.
+/// A mix the studio encodes from the layers' sounds.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Sink {
+	/// The stream: what the layers on program play.
+	Program,
+	/// What recordings hold: what the recorded scene's layers play, or the
+	/// program's.
+	Recording,
+	/// What the layers of the scene by this name play, the program's sound
+	/// included where they draw the program, while it is published on its
+	/// own.
+	Scene(String),
+}
+
+/// The running sources of a collection, and the mix of each [`Sink`].
 pub struct Sources {
 	context: Context,
 	feeds: BTreeMap<String, Feed>,
-	/// Each audio scene's mix, by its name, which leaves out the sources
-	/// published independently.
-	mixes: BTreeMap<String, Mix>,
-	/// The mix people in the studio hear of each audio scene that reaches a
-	/// source published independently, by its name: its mix with those in.
-	listened: BTreeMap<String, Mix>,
+	/// Each sink's mix, which leaves out the sources published
+	/// independently: the program's and the recording's always, and each
+	/// published scene's.
+	mixes: BTreeMap<Sink, Mix>,
+	/// The mix people in the studio hear of the program: its mix with the
+	/// sources published independently it plays in too.
+	listened: Mix,
 	/// The one source monitored alone, by name, and its mix, which holds it
 	/// and nothing else: at most one entry.
 	solo: BTreeMap<String, Mix>,
 	/// The sources on program, as last set.
 	on_program: BTreeSet<String>,
+	/// The scenes on air, as last set, including one leaving in a
+	/// transition.
+	on_air: Vec<String>,
+	/// The sources each sink plays, as the collection last synced and the
+	/// scenes on air have it.
+	heard: BTreeMap<Sink, BTreeSet<String>>,
 	/// The picked displays and windows the last sync ran, by name, whose
 	/// grants are kept, each with its kind, or `None` before the first.
 	picked: Option<BTreeMap<String, Source>>,
 }
 
 impl Sources {
-	/// No sources or mixes yet; [`sync`](Self::sync) starts them.
+	/// No sources yet, nor scenes on air; [`sync`](Self::sync) starts them.
 	pub fn new(context: Context) -> Self {
+		let mixes = [Sink::Program, Sink::Recording]
+			.into_iter()
+			.map(|sink| (sink, context.bus.mix()))
+			.collect();
+		let listened = context.bus.mix();
 		Self {
 			context,
 			feeds: BTreeMap::new(),
-			mixes: BTreeMap::new(),
-			listened: BTreeMap::new(),
+			mixes,
+			listened,
 			solo: BTreeMap::new(),
 			on_program: BTreeSet::new(),
+			on_air: Vec::new(),
+			heard: BTreeMap::new(),
 			picked: None,
 		}
+	}
+
+	/// Note the scenes on air now, including one leaving in a transition,
+	/// whose layers' sounds, with the top layer's, the program plays, so a
+	/// sound in both plays on through a cut. Nothing else changes.
+	pub fn set_on_air(&mut self, collection: &Collection, on_air: &[&str]) {
+		if self.on_air.iter().map(String::as_str).eq(on_air.iter().copied()) {
+			return;
+		}
+		self.on_air = on_air.iter().map(|scene| scene.to_string()).collect();
+		self.route(collection);
 	}
 
 	/// Note the sources on program now, by name, such as those a scene on air
@@ -384,7 +423,7 @@ impl Sources {
 		&self.context
 	}
 
-	/// Run exactly the sources and audio scenes `collection` has: start new and edited
+	/// Run exactly the sources `collection` has: start new and edited
 	/// sources and stop removed and edited ones. A clone shares the feed of the
 	/// source it clones rather than opening one. Returns a driver for each
 	/// source started, which does nothing until run. The media source a
@@ -392,14 +431,14 @@ impl Sources {
 	/// [play](Feed::play), rather than playing once at the start.
 	///
 	/// Also applies the collection's gain, mute, pan, and delay to every audio
-	/// strip, routes each into the mix of every audio scene that reaches it,
+	/// strip, routes each into the mix of every sink whose layers play it,
 	/// and applies the frame rate to every web page, which never restarts a
 	/// source. A removed or edited source leaves every mix at once, so its
 	/// replacement never plays over it. Panics on a gain, pan, or delay
 	/// [`Collection::validate`] refuses.
 	pub fn sync(&mut self, collection: &Collection) -> Vec<Driver> {
 		self.forget_grants(collection);
-		let mixes = [&self.mixes, &self.listened, &self.solo];
+		let mixes = self.every_mix();
 		self.feeds.retain(|name, feed| {
 			let keep = match collection.sources.get(name) {
 				// A layer moved onto its clock anew plays on, so a guest's offset
@@ -429,31 +468,18 @@ impl Sources {
 			.collect();
 		for name in orphaned {
 			let feed = self.feeds.remove(&name).expect("listed above");
-			leave(&[&self.mixes, &self.listened, &self.solo], &feed);
+			leave(&mixes, &feed);
 		}
-		// Nested audio scenes are flattened: a mix sums every source an audio
-		// scene reaches, each once, so a sound reached two ways is not doubled.
-		let heard: BTreeMap<&str, BTreeSet<&str>> = collection
-			.audio_scenes
-			.iter()
-			.map(|scene| (scene.name.as_str(), collection.heard(&scene.name)))
+		// A published scene's mix is its own; any other's ends.
+		let published: BTreeSet<Sink> = (collection.scenes.iter())
+			.filter(|scene| scene.published)
+			.map(|scene| Sink::Scene(scene.name.clone()))
 			.collect();
-		// A mix ends once its last handle drops, which may be a reader's. Only
-		// an audio scene reaching a published source sounds otherwise to people
-		// in the studio, so only it costs a second mix.
-		let listened = |scene: &str| {
-			heard
-				.get(scene)
-				.is_some_and(|heard| heard.iter().any(|name| collection.published.contains_key(*name)))
-		};
-		self.mixes.retain(|name, _| collection.audio_scene(name).is_some());
-		self.listened.retain(|name, _| listened(name));
-		for scene in &collection.audio_scenes {
-			if !self.mixes.contains_key(&scene.name) {
-				self.mixes.insert(scene.name.clone(), self.context.bus.mix());
-			}
-			if listened(&scene.name) && !self.listened.contains_key(&scene.name) {
-				self.listened.insert(scene.name.clone(), self.context.bus.mix());
+		self.mixes
+			.retain(|sink, _| !matches!(sink, Sink::Scene(_)) || published.contains(sink));
+		for sink in published {
+			if !self.mixes.contains_key(&sink) {
+				self.mixes.insert(sink, self.context.bus.mix());
 			}
 		}
 
@@ -487,27 +513,79 @@ impl Sources {
 				// The bus is stereo, the one layout that refuses no pan.
 				strip.set_pan(audio.pan).expect("stereo bus pans");
 				strip.set_delay(audio.delay);
-				let reached = |scene: &str| heard.get(scene).is_some_and(|heard| heard.contains(name.as_str()));
-				// A source published independently reaches viewers by its own
-				// track, never through a mix they get, but people in the studio
-				// hear it.
-				let published = collection.published.contains_key(name);
-				for (scene, mix) in &self.mixes {
-					route(mix, strip, !published && reached(scene));
-				}
-				for (scene, mix) in &self.listened {
-					route(mix, strip, reached(scene));
-				}
-				for (solo, mix) in &self.solo {
-					route(mix, strip, solo == name);
-				}
-				if let Some(sound) = &self.feeds[name].sound {
-					let heard = self.mixes.values().any(|mix| mix.routes(strip));
-					sound.send_if_modified(|playing| std::mem::replace(playing, heard) != heard);
-				}
 			}
 		}
+		self.route(collection);
 		drivers
+	}
+
+	/// Route every strip into the mix of each sink whose layers play it, as
+	/// `collection` and the scenes on air have them.
+	fn route(&mut self, collection: &Collection) {
+		let on_air = self.on_air.iter().map(|scene| Layer::scene(scene));
+		let program: Vec<Layer> = on_air.chain([Layer::top()]).collect();
+		let recording = match collection.recorded() {
+			Some(scene) => vec![Layer::scene(scene)],
+			None => program.clone(),
+		};
+		let owned = |heard: BTreeSet<&str>| heard.into_iter().map(String::from).collect::<BTreeSet<String>>();
+		// A stinger's clip is no layer, but plays on the program, silent but
+		// while it runs between two scenes.
+		let stinger = (collection.transition.stinger())
+			.filter(|name| collection.sources.get(*name).is_some_and(Source::has_audio));
+		let on_program = || {
+			let mut heard = collection.heard(program.clone(), Mixdown::Stream);
+			heard.extend(stinger);
+			heard
+		};
+		let heard: BTreeMap<Sink, BTreeSet<String>> = (self.mixes.keys())
+			.map(|sink| {
+				let heard = match sink {
+					Sink::Program => on_program(),
+					Sink::Recording => {
+						let mut heard = collection.heard(recording.clone(), Mixdown::Recording);
+						heard.extend(stinger);
+						heard
+					}
+					// A scene drawing the program plays its sound too.
+					Sink::Scene(scene) => {
+						let layers = || [Layer::scene(scene)];
+						let mut heard = collection.heard(layers(), Mixdown::Stream);
+						if collection.hears_program(layers(), Mixdown::Stream) {
+							heard.extend(on_program());
+						}
+						heard
+					}
+				};
+				(sink.clone(), owned(heard))
+			})
+			.collect();
+		for (name, feed) in &self.feeds {
+			let Some(strip) = feed.strip() else { continue };
+			let plays = |sink: &Sink| heard.get(sink).is_some_and(|heard| heard.contains(name));
+			// A source published independently reaches viewers by its own
+			// track, never through a mix they get, but people in the studio
+			// hear it.
+			let published = collection.published.contains_key(name);
+			for (sink, mix) in &self.mixes {
+				route(mix, strip, !published && plays(sink));
+			}
+			route(&self.listened, strip, plays(&Sink::Program));
+			for (solo, mix) in &self.solo {
+				route(mix, strip, solo == name);
+			}
+			if let Some(sound) = &feed.sound {
+				let heard = self.mixes.values().any(|mix| mix.routes(strip));
+				sound.send_if_modified(|playing| std::mem::replace(playing, heard) != heard);
+			}
+		}
+		self.heard = heard;
+	}
+
+	/// Every mix a strip may be routed into, to take a stopping one out of.
+	fn every_mix(&self) -> Vec<Mix> {
+		let mixes = self.mixes.values().chain([&self.listened]).chain(self.solo.values());
+		mixes.cloned().collect()
 	}
 
 	/// Forget the grant of each picked display or window `collection` no
@@ -545,7 +623,7 @@ impl Sources {
 	/// every mix at once, as an edited source does.
 	pub fn restart(&mut self, name: &str) {
 		if let Some(feed) = self.feeds.remove(name) {
-			leave(&[&self.mixes, &self.listened, &self.solo], &feed);
+			leave(&self.every_mix(), &feed);
 		}
 	}
 
@@ -563,8 +641,9 @@ impl Sources {
 	/// its own track finishes cleanly with what it published. The mixes stay,
 	/// and the next [`sync`](Self::sync) starts the sources again.
 	pub fn stop(&mut self) {
+		let mixes = self.every_mix();
 		for feed in std::mem::take(&mut self.feeds).into_values() {
-			leave(&[&self.mixes, &self.listened, &self.solo], &feed);
+			leave(&mixes, &feed);
 		}
 	}
 
@@ -573,21 +652,25 @@ impl Sources {
 		self.feeds.get(name)
 	}
 
-	/// The mix of the audio scene called `scene`, as the collection last
-	/// synced had it, which the program, recordings, and published scenes
-	/// encode: without the sources published independently, which viewers
-	/// mix in from their own broadcasts.
-	pub fn mix(&self, scene: &str) -> Option<&Mix> {
-		self.mixes.get(scene)
+	/// The mix of `sink`, as the collection last synced had it, which the
+	/// program, recordings, and published scenes encode: without the sources
+	/// published independently, which viewers mix in from their own
+	/// broadcasts. `None` for a scene not published.
+	pub fn mix(&self, sink: &Sink) -> Option<&Mix> {
+		self.mixes.get(sink)
 	}
 
-	/// The mix people in the studio hear of the audio scene called `scene`,
-	/// such as on **Listen** or in a guest's return feed: its
-	/// [`mix`](Self::mix) with the sources published independently it
-	/// reaches in too, as viewers hear them. The portrait picture, which
-	/// carries no composition, encodes the program's audio scene's.
-	pub fn listened(&self, scene: &str) -> Option<&Mix> {
-		self.listened.get(scene).or_else(|| self.mixes.get(scene))
+	/// The mix people in the studio hear of the program, such as on
+	/// **Listen** or in a guest's return feed: its [`mix`](Self::mix) with
+	/// the sources published independently it plays in too, as viewers hear
+	/// them. The portrait picture, which carries no composition, encodes it.
+	pub fn listened(&self) -> &Mix {
+		&self.listened
+	}
+
+	/// The sources `sink` plays, whether or not muted, as last routed.
+	pub fn heard(&self, sink: &Sink) -> impl Iterator<Item = &str> {
+		self.heard.get(sink).into_iter().flatten().map(String::as_str)
 	}
 
 	/// A mix of the source called `name` alone, after its gain, mute, pan,
@@ -617,11 +700,11 @@ impl Sources {
 		self.solo.values().next()
 	}
 
-	/// Whether the audio scene called `scene` plays the source called `name`:
-	/// it has sound, is not muted, and the audio scene reaches it.
-	pub fn plays(&self, scene: &str, name: &str) -> bool {
+	/// Whether `sink` plays the source called `name`: it has sound, is not
+	/// muted, and a layer `sink` hears plays it.
+	pub fn plays(&self, sink: &Sink, name: &str) -> bool {
 		let strip = self.feeds.get(name).and_then(Feed::strip);
-		let mix = self.mixes.get(scene);
+		let mix = self.mixes.get(sink);
 		strip
 			.zip(mix)
 			.is_some_and(|(strip, mix)| !strip.muted() && mix.routes(strip))
@@ -635,9 +718,9 @@ impl Sources {
 
 /// Take a stopping `feed` out of every one of `mixes`, so it leaves nothing
 /// behind in them, nor plays over a replacement.
-fn leave(mixes: &[&BTreeMap<String, Mix>], feed: &Feed) {
+fn leave(mixes: &[Mix], feed: &Feed) {
 	let Some(strip) = &feed.strip else { return };
-	for mix in mixes.iter().flat_map(|mixes| mixes.values()) {
+	for mix in mixes {
 		mix.unroute(strip);
 	}
 }
@@ -3214,8 +3297,10 @@ pub(crate) mod test {
 mod tests {
 	use super::test::{Still, context, listen, local, start, until, until_time, video};
 	use super::*;
-	use crate::collection::{Audio, Rgba};
+	use crate::collection::{Audio, Item, Rect, Rgba, Scene};
 
+	/// A color, and a guest heard from the top layer, on program whichever
+	/// scene is.
 	fn collection() -> Collection {
 		let mut collection = Collection::new();
 		collection.sources.insert(
@@ -3230,7 +3315,7 @@ mod tests {
 				path: "room/guest".into(),
 			},
 		);
-		collection.audio_scenes[0].sounds.insert("guest".into());
+		collection.top.push(Item::new("guest", Rect::default()));
 		collection
 	}
 
@@ -3333,51 +3418,101 @@ mod tests {
 		.await;
 	}
 
-	/// An audio scene plays a source with sound that it reaches and that is
-	/// not muted: one it holds, or one an audio scene it holds holds, once.
+	/// Each mix plays the sources with sound its layers play: the program
+	/// the scenes on air's, both through a transition, and the top layer's;
+	/// the recording the recorded scene's, or the program's, by their toggle;
+	/// a published scene its own; and the program and the recording a
+	/// stinger's clip. Routing agrees with [`Collection::heard`].
 	#[tokio::test]
-	async fn an_audio_scene_plays_only_what_it_reaches() {
+	async fn each_mix_plays_its_layers() {
 		local(async {
 			let dir = tempfile::tempdir().unwrap();
 			let (context, _origin) = context(dir.path());
 			let mut sources = Sources::new(context);
 			let mut collection = collection();
-			let program = crate::AudioScene::DEFAULT;
-			collection.audio_scenes.push(crate::AudioScene {
-				scenes: [program.to_string()].into(),
-				..crate::AudioScene::new("Headphones")
-			});
-			collection.audio_scenes.push(crate::AudioScene::new("Music"));
+			collection.top.clear();
+			collection.sources.insert(
+				"host".into(),
+				Source::Broadcast {
+					path: "room/host".into(),
+				},
+			);
+			collection.scenes = vec![
+				Scene {
+					items: vec![Item::new("guest", Rect::default())],
+					..Scene::new("A")
+				},
+				Scene {
+					items: vec![Item::new("host", Rect::default())],
+					published: true,
+					..Scene::new("B")
+				},
+			];
 			collection.validate().unwrap();
 			let drivers = sources.sync(&collection);
 			start(&sources, drivers).await;
-			assert!(sources.plays(program, "guest"));
-			assert!(sources.plays("Headphones", "guest"), "through the one it holds");
-			assert!(!sources.plays("Music", "guest"), "held by none it reaches");
-			assert!(!sources.plays(program, "red"), "a color is silent");
-			assert!(!sources.plays(program, "nobody"));
-			assert!(!sources.plays("Nothing", "guest"));
+			let (program, recording, b) = (Sink::Program, Sink::Recording, Sink::Scene("B".into()));
+			let plays = |sources: &Sources, sink: &Sink| -> Vec<String> {
+				["guest", "host"]
+					.into_iter()
+					.filter(|name| sources.plays(sink, name))
+					.map(String::from)
+					.collect()
+			};
+			assert!(plays(&sources, &program).is_empty(), "nothing on air");
+			assert_eq!(plays(&sources, &b), ["host"]);
+			assert!(sources.mix(&Sink::Scene("A".into())).is_none(), "not published");
+
+			sources.set_on_air(&collection, &["A"]);
+			assert_eq!(plays(&sources, &program), ["guest"]);
+			assert_eq!(plays(&sources, &recording), ["guest"], "the program's");
+			sources.set_on_air(&collection, &["B", "A"]);
+			assert_eq!(plays(&sources, &program), ["guest", "host"], "through the transition");
+			sources.set_on_air(&collection, &["B"]);
+			assert_eq!(plays(&sources, &program), ["host"]);
+			let heard = collection.heard([Layer::scene("B"), Layer::top()], Mixdown::Stream);
+			assert!(sources.heard(&program).eq(heard), "as the collection has it");
+
+			// A published scene drawing the program plays the program's sound.
+			collection.sources.insert("program".into(), Source::Program);
+			collection.scenes.push(Scene {
+				items: vec![Item::new("program", Rect::fill(&collection.canvas))],
+				published: true,
+				..Scene::new("C")
+			});
+			let _drivers = sources.sync(&collection);
+			assert_eq!(plays(&sources, &Sink::Scene("C".into())), ["host"]);
+			collection.scenes.pop();
+			assert!(sources.sync(&collection).is_empty());
+
+			collection.scenes[1].items[0].recording = false;
+			assert!(sources.sync(&collection).is_empty());
+			assert_eq!(plays(&sources, &program), ["host"]);
+			assert!(plays(&sources, &recording).is_empty(), "kept out of it");
+			collection.scenes[0].recorded = true;
+			assert!(sources.sync(&collection).is_empty());
+			assert_eq!(plays(&sources, &recording), ["guest"], "the recorded scene's");
+
+			// A hidden layer is silent; the top layer plays on program.
+			collection.scenes[1].items[0].visible = false;
+			collection.top.push(Item::new("guest", Rect::default()));
+			assert!(sources.sync(&collection).is_empty());
+			assert_eq!(plays(&sources, &program), ["guest"]);
+			assert!(plays(&sources, &b).is_empty());
 
 			// A restart, such as a page's reload, leaves every mix at once, and
 			// the source comes back in under its new strip.
 			let before = sources.get("guest").unwrap().strip().unwrap().clone();
 			sources.restart("guest");
-			for scene in [program, "Headphones"] {
+			for sink in [&program, &recording] {
 				assert!(
-					!sources.mix(scene).unwrap().routes(&before),
-					"{scene} keeps the old strip"
+					!sources.mix(sink).unwrap().routes(&before),
+					"{sink:?} keeps the old strip"
 				);
 			}
 			let drivers = sources.sync(&collection);
 			start(&sources, drivers).await;
-			assert!(sources.plays(program, "guest"));
-
-			// Held directly too, it still plays once.
-			collection.audio_scenes[1].sounds.insert("guest".into());
-			collection.audio_scenes[0].sounds.clear();
-			assert!(sources.sync(&collection).is_empty());
-			assert!(!sources.plays(program, "guest"), "left out of the program");
-			assert!(sources.plays("Headphones", "guest"));
+			assert_eq!(plays(&sources, &program), ["guest"]);
 
 			let muted = Audio {
 				muted: true,
@@ -3385,7 +3520,25 @@ mod tests {
 			};
 			collection.audio.insert("guest".into(), muted);
 			assert!(sources.sync(&collection).is_empty());
-			assert!(!sources.plays("Headphones", "guest"), "muted everywhere");
+			assert!(plays(&sources, &program).is_empty(), "muted");
+
+			collection.sources.insert(
+				"sting".into(),
+				Source::Media {
+					path: "sting.mkv".into(),
+					looping: false,
+					restart: false,
+				},
+			);
+			collection.transition = crate::Transition::Stinger {
+				source: "sting".into(),
+				cut: Duration::from_millis(300),
+			};
+			let _drivers = sources.sync(&collection);
+			for sink in [&program, &recording] {
+				assert!(sources.heard(sink).any(|name| name == "sting"), "{sink:?}");
+			}
+			assert!(!sources.heard(&b).any(|name| name == "sting"));
 		})
 		.await;
 	}
@@ -3412,7 +3565,7 @@ mod tests {
 			start(&sources, drivers).await;
 			assert!(solo.routes(&strip(&sources, "guest")), "and comes back in");
 
-			let program = sources.mix(crate::AudioScene::DEFAULT).unwrap().clone();
+			let program = sources.mix(&Sink::Program).unwrap().clone();
 			assert!(
 				sources
 					.solo(Some("guest"))
@@ -3433,19 +3586,18 @@ mod tests {
 			let dir = tempfile::tempdir().unwrap();
 			let (context, _origin) = context(dir.path());
 			let mut collection = collection();
-			let program = collection.program_audio().unwrap().to_string();
-			let program = program.as_str();
+			let program = &Sink::Program;
 			let mut sources = Sources::new(context);
 			let drivers = sources.sync(&collection);
 			start(&sources, drivers).await;
 			let strip = sources.get("guest").unwrap().strip().unwrap().clone();
 			assert!(sources.mix(program).unwrap().routes(&strip));
-			assert!(sources.listened(program).unwrap().routes(&strip), "the mix itself");
+			assert!(sources.listened().routes(&strip), "the program's mix too");
 
 			collection.published.insert("guest".into(), Default::default());
 			assert!(sources.sync(&collection).is_empty());
 			assert!(!sources.mix(program).unwrap().routes(&strip), "encoded");
-			let listened = sources.listened(program).unwrap().clone();
+			let listened = sources.listened().clone();
 			assert!(listened.routes(&strip), "not heard in the studio");
 
 			sources.restart("guest");
@@ -3456,15 +3608,14 @@ mod tests {
 			start(&sources, drivers).await;
 			let strip = sources.get("guest").unwrap().strip().unwrap().clone();
 			assert!(sources.mix(program).unwrap().routes(&strip));
-			assert!(sources.listened.is_empty(), "a second mix with nothing published");
 		})
 		.await;
 	}
 
 	/// Editing a source restarts it, removing one stops it, and an untouched one
 	/// keeps running. Gain, pan, delay, and routing changes reach the strip without
-	/// restarting anything, and a source plays in every audio scene holding it
-	/// until it is removed.
+	/// restarting anything, and a source plays in each mix whose layers
+	/// play it until it is removed.
 	#[tokio::test]
 	async fn sync_restarts_only_what_changed() {
 		local(async {
@@ -3475,10 +3626,11 @@ mod tests {
 			let drivers = sources.sync(&collection);
 			start(&sources, drivers).await;
 			let guest = sources.get("guest").unwrap().strip().unwrap().clone();
-			let program = sources.mix(crate::AudioScene::DEFAULT).unwrap().clone();
+			let program = sources.mix(&Sink::Program).unwrap().clone();
 			assert!(program.routes(&guest));
 
-			collection.audio_scenes.push(crate::AudioScene::new("Stream"));
+			collection.scenes.push(Scene::new("Stream"));
+			collection.scenes[1].published = true;
 			collection.audio.insert(
 				"guest".into(),
 				Audio {
@@ -3493,17 +3645,18 @@ mod tests {
 			assert!(guest.muted());
 			assert_eq!(guest.pan(), -0.5);
 			assert_eq!(guest.delay(), Duration::from_millis(120));
-			let stream = sources.mix("Stream").unwrap().clone();
+			let published = Sink::Scene("Stream".into());
+			let stream = sources.mix(&published).unwrap().clone();
 			assert!(program.routes(&guest));
-			assert!(!stream.routes(&guest), "not held by the new audio scene");
+			assert!(!stream.routes(&guest), "no layer of the new scene plays it");
 
-			collection.audio_scenes[1].sounds.insert("guest".into());
+			collection.scenes[1].items.push(Item::new("guest", Rect::default()));
 			assert!(sources.sync(&collection).is_empty());
-			assert!(stream.routes(&guest), "held");
+			assert!(stream.routes(&guest), "a layer plays it");
 
-			collection.audio_scenes.retain(|scene| scene.name != "Stream");
+			collection.scenes.retain(|scene| scene.name != "Stream");
 			assert!(sources.sync(&collection).is_empty());
-			assert!(sources.mix("Stream").is_none());
+			assert!(sources.mix(&published).is_none());
 
 			collection.sources.insert(
 				"red".into(),
@@ -3524,7 +3677,7 @@ mod tests {
 			assert!(sources.get("red").is_none());
 
 			collection.sources.remove("guest");
-			collection.audio_scenes[0].sounds.clear();
+			collection.top.clear();
 			assert!(sources.sync(&collection).is_empty());
 			assert!(!program.routes(&guest), "a removed source leaves at once");
 		})
@@ -3945,17 +4098,17 @@ mod tests {
 					offset: 0,
 				},
 			);
-			collection.audio_scenes[0].sounds.insert("cam".into());
+			collection.top.push(Item::new("cam", Rect::default()));
 			let mut sources = Sources::new(context);
 			let drivers = sources.sync(&collection);
 			start(&sources, drivers).await;
 			until(|| demand.wanted().then_some(())).await;
 
-			collection.audio_scenes[0].sounds.remove("cam");
+			collection.top.retain(|item| item.source != "cam");
 			assert!(sources.sync(&collection).is_empty(), "opened again");
 			until(|| (!demand.wanted()).then_some(())).await;
 
-			collection.audio_scenes[0].sounds.insert("cam".into());
+			collection.top.push(Item::new("cam", Rect::default()));
 			assert!(sources.sync(&collection).is_empty(), "opened again");
 			until(|| demand.wanted().then_some(())).await;
 		})
@@ -3987,11 +4140,11 @@ mod tests {
 					offset: 5_000_000,
 				},
 			);
-			collection.audio_scenes[0].sounds.insert("cam".into());
+			collection.top.push(Item::new("cam", Rect::default()));
 			let mut sources = Sources::new(context);
 			let drivers = sources.sync(&collection);
 			start(&sources, drivers).await;
-			let program = sources.mix(crate::AudioScene::DEFAULT).unwrap().clone();
+			let program = sources.mix(&Sink::Program).unwrap().clone();
 			let demand = cam.audio.as_ref().unwrap().demand();
 			until(|| demand.wanted().then_some(())).await;
 
@@ -4685,7 +4838,7 @@ mod media_tests {
 				restart: *restart,
 			};
 			collection.sources.insert(name.to_string(), source);
-			collection.audio_scenes[0].sounds.insert(name.to_string());
+			collection.top.push(crate::Item::new(*name, crate::Rect::default()));
 		}
 		collection
 	}
@@ -4909,7 +5062,7 @@ mod media_tests {
 			let drivers = sources.sync(&collection);
 			start(&sources, drivers).await;
 			let feed = sources.get("clip.mkv").unwrap();
-			let program = sources.mix(crate::AudioScene::DEFAULT).unwrap().clone();
+			let program = sources.mix(&Sink::Program).unwrap().clone();
 
 			let (first, begun) = shown(feed).await;
 			let heard = listen(
@@ -5114,7 +5267,7 @@ mod media_tests {
 			let mut sources = Sources::new(context);
 			let collection = media(dir.path(), &[("clip.mkv", CLIP, false, false)]);
 			let drivers = sources.sync(&collection);
-			let program = sources.mix(crate::AudioScene::DEFAULT).unwrap().clone();
+			let program = sources.mix(&Sink::Program).unwrap().clone();
 			let mut ear = Ear::new(mixer, &sources, &program);
 			start(&sources, drivers).await;
 			in_step(&mut ear, sources.get("clip.mkv").unwrap()).await;
@@ -5136,9 +5289,9 @@ mod media_tests {
 			let mut sources = Sources::new(context);
 			let mut collection = Collection::new();
 			collection.sources.insert("replay".into(), Source::Replay);
-			collection.audio_scenes[0].sounds.insert("replay".into());
+			collection.top.push(crate::Item::new("replay", crate::Rect::default()));
 			let drivers = sources.sync(&collection);
-			let program = sources.mix(crate::AudioScene::DEFAULT).unwrap().clone();
+			let program = sources.mix(&Sink::Program).unwrap().clone();
 			let mut ear = Ear::new(mixer, &sources, &program);
 			start(&sources, drivers).await;
 
@@ -5173,9 +5326,9 @@ mod media_tests {
 			let mut sources = Sources::new(context);
 			let mut collection = Collection::new();
 			collection.sources.insert("replay".into(), Source::Replay);
-			collection.audio_scenes[0].sounds.insert("replay".into());
+			collection.top.push(crate::Item::new("replay", crate::Rect::default()));
 			let drivers = sources.sync(&collection);
-			let program = sources.mix(crate::AudioScene::DEFAULT).unwrap().clone();
+			let program = sources.mix(&Sink::Program).unwrap().clone();
 			let mut ear = Ear::new(mixer, &sources, &program);
 			start(&sources, drivers).await;
 
@@ -5251,7 +5404,7 @@ mod media_tests {
 			let mut sources = Sources::new(context);
 			let collection = media(dir.path(), &[("tone.webm", TONE, true, false)]);
 			let drivers = sources.sync(&collection);
-			let program = sources.mix(crate::AudioScene::DEFAULT).unwrap().clone();
+			let program = sources.mix(&Sink::Program).unwrap().clone();
 			let mut ear = Ear::new(mixer, &sources, &program);
 			start(&sources, drivers).await;
 			let feed = sources.get("tone.webm").unwrap();
@@ -5292,7 +5445,7 @@ mod media_tests {
 			let collection = media(dir.path(), &files);
 			let drivers = sources.sync(&collection);
 			start(&sources, drivers).await;
-			let program = crate::AudioScene::DEFAULT;
+			let program = &Sink::Program;
 			assert!(sources.plays(program, "tone.webm"));
 			assert!(!sources.plays(program, "silent.mkv"));
 			assert!(sources.get("silent.mkv").unwrap().strip().is_none());

@@ -106,11 +106,16 @@ impl Composition {
 				visible: item.visible && item.shown_in(crate::Format::Landscape),
 				format: None,
 				portrait: None,
+				// Its sound plays as `sound` says, so the composition carries
+				// neither toggle, which a player of an older version refuses.
+				stream: true,
+				recording: true,
 				..item
 			})
 			.collect();
-		let heard = collection.program_audio().map(|audio| collection.heard(audio));
-		for source in heard.into_iter().flatten() {
+		// The stream hears the scene on program's layers and the top layer's.
+		let layers = scene.map(Layer::scene).into_iter().chain([Layer::top()]);
+		for source in collection.heard(layers, crate::Mixdown::Stream) {
 			if let Some(child) = children.get_mut(source) {
 				child.sound = Some(collection.audio.get(source).cloned().unwrap_or_default());
 			}
@@ -146,7 +151,9 @@ pub(crate) fn pictures(collection: &Collection, scene: Option<&str>, top: bool) 
 	for place in places {
 		for item in collection.items(&place).unwrap_or_default() {
 			let source = collection.capture(&item.source);
-			if !collection.published.contains_key(source) {
+			// A sound layer, such as a published microphone's, draws nothing.
+			let pictured = collection.sources.get(source).is_some_and(crate::Source::has_video);
+			if !collection.published.contains_key(source) || !pictured {
 				continue;
 			}
 			pictures.push(Item {
@@ -444,7 +451,7 @@ mod tests {
 			..Scene::new("live")
 		}];
 		collection.top = vec![Item::new("pip", rect(8.0))];
-		collection.audio_scenes[0].sounds.extend(["mic".into(), "alice".into()]);
+		collection.scenes[0].items.push(Item::new("mic", Rect::default()));
 		collection.audio.insert(
 			"mic".into(),
 			Audio {

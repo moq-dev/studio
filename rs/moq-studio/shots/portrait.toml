@@ -46,8 +46,3 @@ items = [
     { source = "backdrop", rect = { x = 0, y = 0, width = 1080, height = 1920 } },
     { source = "bar", rect = { x = 140, y = 900, width = 800, height = 120 } },
 ]
-
-[[audio_scenes]]
-name = "Program"
-program = true
-sounds = ["guest"]

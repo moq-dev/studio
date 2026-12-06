@@ -1028,9 +1028,6 @@ impl Panels {
 		self.saved_note(ui, Setting::Recording);
 		ui.add_space(12.0);
 		self.recorded_scene(ui);
-		if self.controls.mods.on(Mod::Audio) {
-			self.recorded_audio(ui);
-		}
 		let mut each = self.controls.record_sources.load(Ordering::Relaxed);
 		row(
 			ui,
@@ -1149,51 +1146,6 @@ impl Panels {
 			None => "Record the program".into(),
 		};
 		let result = edit(&mut state, label, None, |draft| draft.set_recorded(picked.as_deref()));
-		drop(state);
-		self.check(result);
-	}
-
-	/// Pick the audio scene recordings hold, even while recording, which goes
-	/// on with the new one from its next block.
-	fn recorded_audio(&mut self, ui: &mut Ui) {
-		let engine = self.engine.clone();
-		let mut state = engine.state.lock().unwrap();
-		let scenes = state.collection().audio_scenes.clone();
-		let program = state.collection().program_audio().unwrap_or_default();
-		let on_program = format!("On program ({program})");
-		let current = scenes
-			.iter()
-			.find(|scene| scene.recorded)
-			.map(|scene| scene.name.clone());
-		let mut picked = current.clone();
-		row(
-			ui,
-			"Sound",
-			"The audio scene the recording holds. It can differ from the stream's, to keep music out; one nothing \
-			 else carries stays off the relay.",
-			|ui| {
-				egui::ComboBox::from_id_salt("recorded audio")
-					.selected_text(picked.as_deref().unwrap_or(&on_program))
-					.show_ui(ui, |ui| {
-						ui.selectable_value(&mut picked, None, &on_program);
-						for scene in &scenes {
-							ui.selectable_value(&mut picked, Some(scene.name.clone()), &scene.name);
-						}
-					});
-			},
-		);
-		if picked == current {
-			return;
-		}
-		let label = match &picked {
-			Some(name) => format!("Record audio scene `{name}`"),
-			None => "Record the audio scene on program".into(),
-		};
-		let mut next = scenes;
-		for scene in &mut next {
-			scene.recorded = picked.as_deref() == Some(scene.name.as_str());
-		}
-		let result = edit(&mut state, label, None, |draft| draft.set_audio_scenes(next));
 		drop(state);
 		self.check(result);
 	}

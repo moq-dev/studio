@@ -37,7 +37,6 @@ pub enum Icon {
 	Maximize,
 	Live,
 	Layers,
-	Mix,
 	Review,
 	Lock,
 	Unlock,
@@ -86,7 +85,7 @@ pub enum Icon {
 impl Icon {
 	/// Every icon, for the gallery.
 	#[cfg(test)]
-	pub const ALL: [Self; 67] = [
+	pub const ALL: [Self; 66] = [
 		Self::Undo,
 		Self::Redo,
 		Self::Settings,
@@ -117,7 +116,6 @@ impl Icon {
 		Self::Maximize,
 		Self::Live,
 		Self::Layers,
-		Self::Mix,
 		Self::Review,
 		Self::Lock,
 		Self::Unlock,
@@ -188,7 +186,6 @@ impl Icon {
 			Self::Maximize => include_image!("../../assets/icons/square.svg"),
 			Self::Live => include_image!("../../assets/icons/video.svg"),
 			Self::Layers => include_image!("../../assets/icons/layers.svg"),
-			Self::Mix => include_image!("../../assets/icons/sliders-vertical.svg"),
 			Self::Review => include_image!("../../assets/icons/film.svg"),
 			Self::Lock => include_image!("../../assets/icons/lock.svg"),
 			Self::Unlock => include_image!("../../assets/icons/lock-open.svg"),
