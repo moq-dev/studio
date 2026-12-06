@@ -27,9 +27,9 @@ encoded by Media Foundation on the GPU route, quitting while live, and
   (cpal's WASAPI host), and Media Foundation's listing, landing on it, asks
   for a multi-threaded one. A `current_thread` runtime reproduces it every
   time with `moq_audio::capture::devices().await` and then
-  `moq_video::capture::cameras().await`. The fix lands in moq-dev/moq first;
-  after the bump, check the quick start's Camera on the first launch with a
-  microphone.
+  `moq_video::capture::cameras().await`. The fix is pinned here
+  ([moq-dev/moq#10566](https://github.com/moq-dev/moq/pull/10566)); check the
+  quick start's Camera on the first launch with a microphone.
 - Media Foundation binds the first hardware encoder it enumerates, whatever
   adapter the program renders on, so Settings > Graphics Power saving for the
   studio fails the program with `set D3D manager: The parameter is
@@ -48,7 +48,6 @@ encoded by Media Foundation on the GPU route, quitting while live, and
 - Maintainer (PC): on the `windows` host, run `cargo run -p moq-studio --features capture` with NumLock on, and in Settings > Hotkeys bind Mic to Keypad 1 and Scene to Keypad 2, and try binding Panic to keypad Enter. Then give a game (or any full-screen app) focus and press Keypad 1 and Keypad 2. Verify: keypad Enter is refused with a reason, the tab names the keys **Keypad 1** and **Keypad 2**, Keypad 1 mutes Mic, Keypad 2 takes Scene, each fires once, and the focused app does not see either key.
 - Maintainer (PC): on the `windows` host, add a second keyboard layout with letters elsewhere (French AZERTY) in Settings > Time & language > Language & region, bind Mic to Ctrl+Q on the US layout, give a game focus, switch to AZERTY with Win+Space, and press the same physical key (printed A on AZERTY) with Ctrl. Verify: Mic mutes, the Hotkeys tab still says Ctrl+Q, and Ctrl plus the key printed Q on AZERTY does nothing. Remove the layout afterward.
 - Maintainer (PC): on the `windows` host, with the studio live or recording, turn Settings > Accessibility > Visual effects > Animation effects off, then on again. Verify: while off, the record dot and the tally frame hold still and a cut shows no burst; turned back on, they move again without restarting the studio.
-- moq-dev/moq: Media Foundation's camera listing survives a thread that cpal left in a COM single-threaded apartment, then `just upgrade-moq` brings it here. Check the cross-repo follow-up in moq-dev/studio#295 has landed on moq's `main`.
 - moq-dev/moq: [Media Foundation encodes on the texture's adapter](https://github.com/moq-dev/moq/blob/main/quest/m3/mf-encode-adapter.md) lands on moq's `main` and is bumped here.
 
 ## Hosts
