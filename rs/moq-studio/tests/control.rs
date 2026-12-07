@@ -175,20 +175,27 @@ async fn an_agent_builds_a_show() {
 	studio.until("/app", "\"studio\"");
 	studio.audit("the studio page");
 
-	// Add a media file, as a user would paste its path onto the picture: the
-	// path typed into Add's web address and copied through the run's own
-	// clipboard, then Add closed and the path pasted over the picture.
+	// Every control on Add can be named, the web page's included.
 	studio.ctl(&["click", "Add a layer"]);
 	studio.audit("add");
-	studio.ctl(&["click", "Media & Web"]);
-	studio.audit("add's media");
+	studio.ctl(&["click", "Add a web page"]);
+	studio.audit("add's web page");
+	studio.ctl(&["click", "Close Add"]);
+	studio.ctl(&["wait", "--gone", "Web page URL"]);
+
+	// Add a media file, as a user would paste its path onto the picture: the
+	// path typed into the command palette's search box, which every build
+	// enables, and copied through the run's own clipboard, then the palette
+	// closed and the path pasted over the picture.
+	studio.ctl(&["key", "ctrl+k"]);
+	studio.ctl(&["wait", "--shown", "Search commands"]);
+	studio.audit("the palette");
 	let path = studio.dir.path().join("tone.mkv");
-	studio.ctl(&["click", "Web page URL"]);
 	studio.ctl(&["type", path.to_str().unwrap()]);
 	studio.ctl(&["key", "ctrl+a"]);
 	studio.ctl(&["key", "ctrl+c"]);
-	studio.ctl(&["click", "Close Add"]);
-	studio.ctl(&["wait", "--gone", "Web page URL"]);
+	studio.ctl(&["key", "Escape"]);
+	studio.ctl(&["wait", "--gone", "Search commands"]);
 	studio.ctl(&["hover", "Canvas"]);
 	studio.ctl(&["key", "ctrl+v"]);
 	studio.ctl(&["wait", "--settled", "--timeout", "20s"]);
@@ -205,12 +212,11 @@ async fn an_agent_builds_a_show() {
 	studio.ctl(&["wait", "--shown", "Border"]);
 	studio.audit("the inspector");
 
-	// The Mix page is a mod's, off until switched on.
-	studio.ctl(&["click", "Settings"]);
+	// The Mix page is a mod's, off until switched on in MODS.
 	studio.ctl(&["click", "Mods"]);
 	studio.ctl(&["click", "Audio scenes & routes"]);
 	studio.audit("the mods");
-	// The mods run past the dialog's foot, so a scroll moves them up.
+	// The cards run past the window's foot, so a scroll moves them up.
 	let top = |studio: &Studio| {
 		find(&studio.snapshot()["tree"], "Audio scenes & routes").expect("the Audio mod")["rect"][1]
 			.as_f64()
@@ -219,13 +225,10 @@ async fn an_agent_builds_a_show() {
 	let before = top(&studio);
 	studio.ctl(&["scroll", "Audio scenes & routes", "--dy", "40"]);
 	assert_eq!(top(&studio), before - 40.0, "scrolled by the points asked");
-	// Escape closes Settings, and leaves the layer behind it selected.
-	studio.ctl(&["key", "Escape"]);
-	studio.ctl(&["wait", "--gone", "Audio scenes & routes"]);
-	studio.until("/studio/selection/source", "\"tone\"");
 
 	// Pull its fader down to near the bottom of its travel.
 	studio.ctl(&["click", "Mix"]);
+	studio.ctl(&["wait", "--gone", "Audio scenes & routes"]);
 	studio.audit("the mix page");
 	let snapshot = studio.snapshot();
 	let fader = find(&snapshot["tree"], "tone fader").expect("tone's fader");

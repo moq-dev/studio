@@ -1,4 +1,4 @@
-//! The Graph panel: sources, scenes, and audio scenes as nodes, wired to what
+//! The GRAPH page: sources, scenes, and audio scenes as nodes, wired to what
 //! draws or holds them, left to right. It edits the collection the Scenes,
 //! Items, and Audio panels do, for building and checking routing; the live
 //! controls stay a mixer.
@@ -395,8 +395,14 @@ const PORT: f32 = 5.0;
 const REACH: f32 = 8.0;
 
 impl Panels {
+	/// The GRAPH page: the scene graph, filling the stage.
+	pub(super) fn graph_page(&mut self, ui: &mut Ui, stage: egui::Rect) {
+		let builder = egui::UiBuilder::new().max_rect(stage.shrink(14.0));
+		ui.scope_builder(builder, |ui| self.graph(ui));
+	}
+
 	/// The scene graph, laid out from the collection each frame.
-	pub(super) fn graph(&mut self, ui: &mut Ui) {
+	fn graph(&mut self, ui: &mut Ui) {
 		let engine = self.engine.clone();
 		let mut state = engine.state.lock().unwrap();
 		self.follow_reloads(&state);

@@ -1,34 +1,77 @@
 name: Release
 
-# Cuts a release from main: builds every artifact, then tags
-# `v<moq-studio's version>` and attaches them to a GitHub release. Bump the
-# version in rs/moq-studio/Cargo.toml first; a tag that exists already fails.
+# Cuts a release from main. Bump the version in rs/moq-studio/Cargo.toml first.
+# Preflight rejects a used version before builds. Publish waits for release
+# checks and the signed macOS images. A rerun can reuse its own unpublished tag.
 
 permissions:
   contents: read
 
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Verify release checks and assets without signing, tagging, or publishing.
+        type: boolean
+        default: false
 
 concurrency:
-  group: release
+  group: ${{ inputs.dry_run && format('release-dry-run-{0}', github.ref) || 'release' }}
   cancel-in-progress: false
 
 jobs:
-  flatpak:
-    uses: ./.github/workflows/flatpak.yml
+  preflight:
+    name: Preflight
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.candidate.outputs.version }}
+      sha: ${{ steps.candidate.outputs.sha }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            rs/moq-studio/Cargo.toml
+            sh/release-tag.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Check release version
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          version=$(python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["package"]["version"])' < rs/moq-studio/Cargo.toml)
+          sha=$(git rev-parse HEAD)
+          if [[ "$DRY_RUN" == false ]]; then
+            bash sh/release-tag.sh check "$version" "$sha"
+          fi
+          printf 'version=%s\nsha=%s\n' "$version" "$sha" >> "$GITHUB_OUTPUT"
+
+  # A dry run's suites take their own modes, so their concurrency groups never
+  # match, and cancel, a real release's suites on the same ref.
+  release-checks:
+    needs: preflight
+    uses: ./.github/workflows/release-checks.yml
+    with:
+      mode: ${{ inputs.dry_run && 'release-dry-run' || 'release' }}
 
   macos:
+    needs: preflight
     uses: ./.github/workflows/macos.yml
     with:
-      sign: true
+      mode: ${{ inputs.dry_run && 'ship-dry-run' || 'ship' }}
+      sign: ${{ !inputs.dry_run }}
     # The Sign job reads the release environment's secrets, which a called
     # workflow sees only when its caller passes secrets; otherwise each is "".
     secrets: inherit
 
   publish:
     name: Publish
-    needs: [flatpak, macos]
+    needs: &publish-needs [preflight, release-checks, macos]
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     # The only job with a write token, and the environment admits protected
     # branches only.
@@ -37,14 +80,19 @@ jobs:
       contents: write
 
     steps:
-      - name: Checkout
+      - &checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: rs/moq-studio/Cargo.toml
+          sparse-checkout: |
+            .github/workflows/flatpak.yml
+            .github/workflows/macos.yml
+            sh/release-tag.sh
           sparse-checkout-cone-mode: false
 
-      - name: Download
+      - &download
+        name: Download
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           # Not the macOS images before signing.
@@ -52,10 +100,36 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - &verify-assets
+        name: Verify release assets
+        run: |
+          # Use the candidate's configured build matrices so a missing artifact
+          # cannot silently shrink the release's architecture list.
+          flatpaks=$(yq -er '.jobs.bundle.strategy.matrix.include[].arch | "moq-studio-" + . + ".flatpak"' .github/workflows/flatpak.yml)
+          images=$(yq -er '.jobs.bundle.strategy.matrix.include[].arch | "moq-studio-macos-" + . + ".dmg"' .github/workflows/macos.yml)
+          while IFS= read -r asset; do
+            if [[ ! -s "dist/$asset" ]]; then
+              echo "::error::Missing or empty release asset: $asset"
+              exit 1
+            fi
+          done <<< "$flatpaks"$'\n'"$images"
+
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          BUILD_SHA: ${{ needs.preflight.outputs.sha }}
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' rs/moq-studio/Cargo.toml)
-          [[ -n $version ]]
-          gh release create "v$version" --target "$GITHUB_SHA" --title "kixel.live Studio $version" --generate-notes dist/*
+          [[ "$BUILD_SHA" == "$GITHUB_SHA" ]]
+          bash sh/release-tag.sh claim "$VERSION" "$BUILD_SHA"
+          gh release create "v$VERSION" --verify-tag --target "$BUILD_SHA" --title "kixel.live Studio $VERSION" --generate-notes dist/*
+
+  dry-run:
+    name: Publish dry run
+    needs: *publish-needs
+    if: inputs.dry_run
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *download
+      - *verify-assets

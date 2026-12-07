@@ -54,11 +54,6 @@ pub struct Encoding {
 }
 
 impl Encoding {
-	/// What the program sends: this video plus the audio.
-	pub(crate) fn total(&self) -> Rate {
-		Rate::from_bps(self.bitrate.as_bps() + engine::AUDIO_BITRATE.as_bps())
-	}
-
 	/// Whether the encoder keeps up with `canvas` in real time, within [`PACE`].
 	pub(crate) fn keeps_up(&self, canvas: Canvas) -> bool {
 		self.frame <= budget(canvas)
@@ -116,9 +111,11 @@ pub(crate) fn keeps_up(canvases: &[Canvas], encodings: &[Encoding]) -> bool {
 		.all(|(canvas, encoding)| encoding.keeps_up(*canvas))
 }
 
-/// What `encodings` send together, each a broadcast with its own audio.
+/// What `encodings` send together: each picture's renditions, in one
+/// broadcast with one audio track.
 pub(crate) fn total(encodings: &[Encoding]) -> Rate {
-	Rate::from_bps(encodings.iter().map(|encoding| encoding.total().as_bps()).sum())
+	let video: u64 = encodings.iter().map(|encoding| encoding.bitrate.as_bps()).sum();
+	Rate::from_bps(video + engine::AUDIO_BITRATE.as_bps())
 }
 
 /// One encode being timed: the exporter the program would open for a canvas,
@@ -142,8 +139,8 @@ impl Lane {
 			.await
 			.with_context(|| format!("cannot encode {}", describe(canvas)))?;
 		let bitrate = rendition.bitrate.context("the encoder reports no bitrate")?;
-		let encoder = match &config.kind {
-			moq_video::encode::Kind::Named(name) => name.clone(),
+		let encoder = match &config.backend {
+			moq_video::encode::Backend::Named(name) => name.clone(),
 			other => format!("{other:?}"),
 		};
 		// The program's own path: a canvas-sized texture copied through the
@@ -423,12 +420,13 @@ mod tests {
 		}
 	}
 
-	/// The portrait picture is a broadcast of its own, audio included.
+	/// The portrait picture's renditions share the program's broadcast, so
+	/// its audio is sent once.
 	#[test]
-	fn both_formats_send_the_audio_twice() {
+	fn both_formats_send_the_audio_once() {
 		let encoding = encoding("test", 1);
-		assert_eq!(total(std::slice::from_ref(&encoding)), encoding.total());
-		assert_eq!(total(&[encoding.clone(), encoding]), Rate::from_kbps(2 * (4354 + 128)));
+		assert_eq!(total(std::slice::from_ref(&encoding)), Rate::from_kbps(4354 + 128));
+		assert_eq!(total(&[encoding.clone(), encoding]), Rate::from_kbps(2 * 4354 + 128));
 	}
 
 	/// Each encode keeps up with its own canvas while the others run: the
@@ -508,9 +506,9 @@ mod tests {
 	/// than either, as going live checks it, alone and with its landscape
 	/// picture beside it.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn times_every_canvas() {
-		let gpu = engine::Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = engine::Gpu::new(engine::Gpu::BACKENDS).await.expect("a GPU");
 		for canvas in [SMOOTH, Canvas::default()] {
 			let encodings = probe(gpu.clone(), &[canvas])
 				.await

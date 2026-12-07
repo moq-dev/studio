@@ -23,10 +23,14 @@ Apple identity and the Windows host, though the Flatpak needs neither, and
 three quests shaped the macOS app bundle with no link between them. The
 macOS app owns that bundle, which `packaging/macos/` now holds.
 
-A release is cut by running `.github/workflows/release.yml` on main, which
-publishes from the `release` environment. Each artifact's workflow is called
-there and its files attached; `packaging/flatpak/smoke.sh` is the Linux
-launch-and-list check the others mirror on their platform.
+A release is cut by dispatching `.github/workflows/release.yml` on `main`.
+Publish waits for `.github/workflows/release-checks.yml` and the signed macOS
+images from the same commit. It verifies the full asset set and attaches it
+from the `release` environment. The release checks produce the shipped
+Flatpaks. Add each new artifact's suite to the checks, name its artifact to match
+Publish's download pattern, and add its filenames to Publish's
+verification step. `packaging/flatpak/smoke.sh` is the Linux
+launch-and-list check the other platforms mirror.
 
 ## Related
 

@@ -38,8 +38,10 @@ In this order, so the ruleset never requires a check nothing runs:
 1. Once the kixel.quest item clears, land a PR in which Check
    (`.github/workflows/check.yml`) builds the queue's candidate pushes on the
    branch self-queue names (`quest-queue/main/candidate` as planned). Confirm
-   a push to that branch reports Check. That PR rewrites this quest to the
-   steps left.
+   a push to that branch reports Check. Check's `sh/check-moq-main.sh` step
+   runs only on `pull_request` today, so it must also run on candidate pushes,
+   against the candidate's base, or a candidate can land a `moq` pin off moq's
+   `main`. That PR rewrites this quest to the steps left.
 2. Only then does the dotfiles item below apply the ruleset.
 3. Validate on this repository: two reviewed picks behind `main` land in one
    candidate with no base merge, and `main`'s tip is the tested candidate; a

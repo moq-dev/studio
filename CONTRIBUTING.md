@@ -1,6 +1,7 @@
 # Getting oriented
 
 Start with the [README](README.md) for what the studio does and how to build it.
+The repository does not load the Nix dev shell into AI agents, so start an agent from a shell that has it (`nix develop`, `direnv exec . <agent>`, or a shell with direnv's hook active after `direnv allow`) and its commands inherit the pinned tools.
 
 # Commits
 
@@ -26,6 +27,24 @@ Every other PR has at least these sections:
 
 CI runs no checks on pull requests: run `just ci` before pushing, also on a macOS host when the change touches macOS code, and `cargo build --locked -p moq-studio --features release` on a Windows host (no Nix there) when it touches Windows code. **Check** runs `just ci` on each push to `main`.
 Queue the reviewed head with `/quest-merge` once the maintainer has approved merging that PR.
+
+# Cutting a release
+
+Bump the version in `rs/moq-studio/Cargo.toml`, land the bump, then dispatch
+the [Release workflow](.github/workflows/release.yml) on `main`. It runs the
+[release checks](.github/workflows/release-checks.yml) on the selected commit
+and builds signed macOS images in parallel. Publish waits for both jobs,
+verifies the complete set of assets, and tags that commit in the protected
+`release` environment. It ships the Flatpak bundles from the checks.
+
+Dispatch with `dry_run` enabled to test the same dependencies, download, and
+asset check on a branch. It uses unsigned macOS images and read-only
+permissions throughout.
+
+When adding a release artifact, wire its suite into the release checks, name
+its artifact to match Publish's download pattern, and add its filenames to
+Publish's verification step. Nightly calls the same
+suites for its own results.
 
 # Bumping moq
 

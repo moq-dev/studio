@@ -96,6 +96,10 @@ const EDGE: f32 = 5.0;
 /// How long a message shows, and a failure.
 const SAID: Duration = Duration::from_secs(4);
 const FAILED: Duration = Duration::from_secs(10);
+/// The narrowest room beside the page's columns that messages keep to; in
+/// less they span the stage, as a word to a line reads worse than covering
+/// a column.
+const MESSAGE_ROOM: f32 = 280.0;
 /// Room on the title bar's left for macOS's own window buttons.
 const TRAFFIC_LIGHTS: f32 = 64.0;
 
@@ -284,15 +288,21 @@ impl Panels {
 		};
 		let layout = layout.translate(window.min.to_vec2());
 		ui.painter().rect_filled(window, 0, kit::BG);
-		self.page(ui, fx, snapshot, &layout);
+		let free = self.page(ui, fx, snapshot, &layout);
+		let free = if free.width() >= MESSAGE_ROOM {
+			free
+		} else {
+			layout.stage
+		};
 		self.title(ui, fx, snapshot, &layout);
 		if let Some(sidebar) = layout.sidebar {
 			self.sidebar(ui, fx, sidebar);
 		}
 		self.strip(ui, fx, snapshot, &layout);
+		// Banners stay at the top, clear of the columns' controls, and wide
+		// enough that a long diagnostic leaves their buttons in the window.
 		self.banners(ui.ctx(), layout.stage);
-		self.toast(ui.ctx(), layout.stage);
-		self.graph_window(ui.ctx(), layout.stage);
+		self.toast(ui.ctx(), free);
 		self.settings(ui.ctx(), fx);
 		self.details(ui.ctx(), layout.stage);
 		self.follow_shows(ui.ctx());
@@ -303,16 +313,20 @@ impl Panels {
 		}
 	}
 
-	/// The page in the stage's room.
-	fn page(&mut self, ui: &mut Ui, fx: &mut Fx, snapshot: &Snapshot, layout: &Layout) {
+	/// The page in the stage's room; returns the part of the stage its
+	/// columns leave free, where messages show.
+	fn page(&mut self, ui: &mut Ui, fx: &mut Fx, snapshot: &Snapshot, layout: &Layout) -> Rect {
 		let stage = layout.stage;
 		match self.page {
-			Page::Studio => self.build(ui, fx, stage, snapshot),
+			Page::Studio => return self.build(ui, fx, stage, snapshot),
 			// The sound slot holds the live picture instead.
 			Page::Mix => self.mix(ui, stage),
 			// The program's card in "replay what" is the live picture.
 			Page::Review => self.review(ui, fx, stage, snapshot.shape),
+			Page::Graph => self.graph_page(ui, stage),
+			Page::Mods => self.mods_page(ui, stage),
 		}
+		stage
 	}
 
 	/// The live picture in its tally frame, filling `picture`.
@@ -404,8 +418,21 @@ impl Panels {
 		// The pages, while there are several and no sidebar holds them, and
 		// Studio's switches, centered together.
 		let pages = self.pages();
-		let nav = (pages.len() > 1 && layout.sidebar.is_none()).then(|| nav_width(ui, &pages, compact));
 		let switches = (self.page == Page::Studio).then(|| switches_width(ui, compact));
+		let tabs = match compact {
+			false => Tabs::Names,
+			// One menu where even the small names would run over the
+			// controls beside them, such as with a page's mod on in the
+			// smallest window.
+			true => {
+				let room = right - left - 24.0 - switches.map_or(0.0, |switches| switches + 12.0);
+				match nav_width(ui, &pages, Tabs::Small) > room {
+					true => Tabs::Menu,
+					false => Tabs::Small,
+				}
+			}
+		};
+		let nav = (pages.len() > 1 && layout.sidebar.is_none()).then(|| nav_width(ui, &pages, tabs));
 		let gap = if nav.is_some() && switches.is_some() { 12.0 } else { 0.0 };
 		let width = nav.unwrap_or(0.0) + gap + switches.unwrap_or(0.0);
 		if !compact {
@@ -426,7 +453,7 @@ impl Panels {
 			let mut x = center - width / 2.0;
 			if let Some(nav) = nav {
 				let at = Rect::from_min_size(pos2(x, rect.center().y - 16.0), vec2(nav, 32.0));
-				self.nav(ui, at, compact);
+				self.nav(ui, at, tabs);
 				x += nav + gap;
 			}
 			if switches.is_some() {
@@ -579,14 +606,16 @@ impl Panels {
 	}
 
 	/// The pages, as one segmented control at `rect`.
-	fn nav(&mut self, ui: &mut Ui, rect: Rect, compact: bool) {
+	fn nav(&mut self, ui: &mut Ui, rect: Rect, tabs: Tabs) {
 		let painter = ui.painter();
 		painter.rect(rect, 10, kit::P2, Stroke::new(1.0, kit::LINE), egui::StrokeKind::Inside);
-		let (font, pad) = nav_font(compact);
+		let Some((font, pad)) = tabs.font() else {
+			self.pages_menu(ui, rect.shrink(3.0));
+			return;
+		};
 		let mut x = rect.left() + 3.0;
 		for page in self.pages() {
-			let galley = kit::caps_galley(ui.painter(), page.name(), font.clone(), kit::TEXT, None);
-			let width = galley.size().x + pad * 2.0;
+			let width = tab_width(ui, page, (font.clone(), pad));
 			let at = Rect::from_min_size(pos2(x, rect.top() + 3.0), vec2(width, rect.height() - 6.0));
 			x += width + 2.0;
 			let response = ui.interact(at, ui.id().with(("page", page.name())), Sense::click());
@@ -598,11 +627,44 @@ impl Panels {
 				ui.painter().rect_filled(at, 7, kit::P3);
 			}
 			let ink = if on || response.hovered() { kit::TEXT } else { kit::DIM };
+			let galley = kit::caps_galley(ui.painter(), page.name(), font.clone(), ink, None);
 			ui.painter().galley(at.center() - galley.size() / 2.0, galley, ink);
+			super::settings::sought(ui, page.name(), at);
 			if response.clicked() {
 				self.page = page;
 			}
 		}
+	}
+
+	/// The pages as one button at `at`, showing the page open, that lists
+	/// them all.
+	fn pages_menu(&mut self, ui: &mut Ui, at: Rect) {
+		let response = ui.interact(at, ui.id().with("pages menu"), Sense::click());
+		response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, PAGES));
+		let response = kit::tip(response, PAGES, None);
+		ui.painter().rect_filled(at, 7, kit::P3);
+		let ink = if response.hovered() { kit::TEXT } else { kit::DIM };
+		let icon = Rect::from_center_size(pos2(at.left() + 15.0, at.center().y), Vec2::splat(16.0));
+		self.page.icon().paint(ui, icon, 16.0, kit::TEXT);
+		let tip = pos2(at.right() - 9.0, at.center().y + 2.0);
+		let caret = vec![tip + vec2(-4.0, -4.0), tip + vec2(4.0, -4.0), tip];
+		ui.painter().add(egui::Shape::convex_polygon(caret, ink, Stroke::NONE));
+		// Show me for a page lights the one button that holds it.
+		for page in self.pages() {
+			super::settings::sought(ui, page.name(), at);
+		}
+		kit::popover(&response)
+			.align(egui::RectAlign::BOTTOM_START)
+			.width(180.0)
+			.show(|ui| {
+				for page in self.pages() {
+					let row = kit::button(page.icon(), page.name()).min_size(vec2(ui.available_width(), 30.0));
+					if ui.add(row).clicked() {
+						self.page = page;
+						ui.close();
+					}
+				}
+			});
 	}
 
 	/// The pages, down a sidebar, as a portrait show has them.
@@ -629,6 +691,7 @@ impl Panels {
 			let galley = kit::caps_galley(ui.painter(), page.name(), kit::display_bold(11.0), ink, None);
 			let text = pos2(at.center().x - galley.size().x / 2.0, at.top() + 33.0);
 			ui.painter().galley(text, galley, ink);
+			super::settings::sought(ui, page.name(), at);
 			if response.clicked() {
 				self.page = page;
 			}
@@ -719,6 +782,7 @@ impl Panels {
 		}
 		let tall = layout.arrangement == Arrangement::Tall;
 		self.scenes_strip(ui, snapshot, layout.scenes, tall);
+		super::settings::sought(ui, super::mods::SCENES, layout.scenes);
 		if let Some(panic) = layout.panic {
 			self.panic_key(ui, snapshot, panic, tall);
 		}
@@ -966,10 +1030,17 @@ impl Panels {
 				action = Some(chosen);
 			}
 		}
+		// A page being interacted with sees every key without consuming it,
+		// so Tab there can focus a pad too, and Space or Enter would then take
+		// its scene, or Delete remove it. The pad lets go; its keys stay the
+		// page's.
+		if response.has_focus() && (self.interact.has_keyboard() || self.interacting) {
+			response.surrender_focus();
+		}
 		// Delete or Backspace on a pad the keyboard focused, while no sheet or
 		// field has the keyboard. The selected layer's own Delete waits while
 		// one does, so the two never both act.
-		if response.has_focus() {
+		if response.has_focus() && !self.interact.has_keyboard() && !self.interacting {
 			self.pad_focused = true;
 			let modal = ui.ctx().memory(|memory| memory.top_modal_layer()).is_some();
 			// Once per press, never a key held down, which would go on to remove
@@ -1392,20 +1463,20 @@ impl Panels {
 			return;
 		}
 		let mut closed = false;
+		let margin = egui::Margin::symmetric(14, 8);
 		egui::Area::new(egui::Id::new("message"))
 			.order(egui::Order::Foreground)
 			.pivot(Align2::CENTER_BOTTOM)
 			.fixed_pos(pos2(stage.center().x, stage.bottom() - 16.0))
 			.show(ctx, |ui| {
-				kit::popover_frame()
-					.inner_margin(egui::Margin::symmetric(14, 8))
-					.show(ui, |ui| {
-						ui.set_max_width((stage.width() - 40.0).min(720.0));
-						ui.horizontal(|ui| {
-							ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
-							closed = ui.add(IconButton::new(Icon::Close, "Dismiss").small()).clicked();
-						});
+				kit::popover_frame().inner_margin(margin).show(ui, |ui| {
+					// 20 points clear of either side, margins included.
+					ui.set_max_width((stage.width() - 40.0 - margin.sum().x).min(720.0));
+					ui.horizontal(|ui| {
+						ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
+						closed = ui.add(IconButton::new(Icon::Close, "Dismiss").small()).clicked();
 					});
+				});
 			});
 		if closed {
 			self.message = None;
@@ -1501,6 +1572,9 @@ impl Panels {
 					health::State::Disconnected(reason) => ui
 						.colored_label(ui.visuals().error_fg_color, "unreachable")
 						.on_hover_text(reason),
+					health::State::Failed(reason) => ui
+						.colored_label(ui.visuals().error_fg_color, "failed")
+						.on_hover_text(reason),
 				};
 				ui.label(or_unknown(relay.version.map(|version| version.to_string())));
 				ui.end_row();
@@ -1558,7 +1632,11 @@ impl Panels {
 	fn encoders(&self, ui: &mut Ui) {
 		let stats = &self.engine.stats;
 		let count = |value: &std::sync::atomic::AtomicU64| value.load(Ordering::Relaxed);
-		let watched = stats.video.watched.load(Ordering::Relaxed);
+		// Either picture: a phone may watch the portrait one alone.
+		let portrait = stats.portrait();
+		let watched = std::iter::once(&stats.video)
+			.chain(&portrait)
+			.any(|video| video.watched.load(Ordering::Relaxed));
 		let on_air = self.engine.on_air();
 		ui.strong("Encoders");
 		egui::Grid::new("encoders").show(ui, |ui| {
@@ -1594,11 +1672,11 @@ impl Panels {
 			);
 			ui.end_row();
 		});
-		renditions(ui, None, &stats.video, false);
+		renditions(ui, "program", &stats.video, false);
 		if let Some(error) = stats.error() {
 			ui.colored_label(ui.visuals().error_fg_color, error);
 		}
-		renditions(ui, None, &stats.recording, true);
+		renditions(ui, "program", &stats.recording, true);
 		if let Some(error) = stats.recording.error() {
 			ui.colored_label(ui.visuals().warn_fg_color, format!("recording {error}"));
 		}
@@ -1606,32 +1684,44 @@ impl Panels {
 			ui.colored_label(ui.visuals().warn_fg_color, format!("recording audio off: {error}"));
 		}
 
+		// The portrait picture's renditions, in the program's broadcast, while
+		// the show goes out in both.
+		if self.engine.state.lock().unwrap().collection().portrait {
+			ui.separator();
+			ui.strong("The portrait picture");
+			match stats.portrait() {
+				Some(video) => {
+					ui.label(format!(
+						"Encoder: {}",
+						video.encoder().unwrap_or_else(|| "not open".into())
+					));
+					renditions(ui, "portrait", &video, false);
+					if let Some(error) = video.error() {
+						ui.colored_label(ui.visuals().error_fg_color, error);
+					}
+				}
+				None => {
+					ui.weak("Encodes only on air.");
+				}
+			}
+		}
+
 		// Every published scene, encoding only on air.
 		let encoding = stats.published();
-		// And the portrait picture, while the show goes out in both, which
-		// carries the program's audio.
-		let published: Vec<(String, String, bool)> = {
+		let published: Vec<(String, String)> = {
 			let state = self.engine.state.lock().unwrap();
 			let collection = state.collection();
 			let scenes = collection.scenes.iter().filter(|scene| scene.published);
-			let portrait = collection.portrait.then(|| {
-				let audio = collection.program_audio().unwrap_or_default().to_string();
-				(moq_scene::PORTRAIT.to_string(), audio, true)
-			});
 			scenes
 				.map(|scene| {
 					let audio = collection.published_audio(&scene.name).unwrap_or_default().to_string();
-					(scene.name.clone(), audio, false)
+					(scene.name.clone(), audio)
 				})
-				.chain(portrait)
 				.collect()
 		};
-		for (name, audio, portrait) in published {
+		for (name, audio) in published {
 			ui.separator();
-			match portrait {
-				true => ui.strong("The portrait picture"),
-				false => ui.strong(format!("Scene `{name}`")),
-			};
+			ui.strong(format!("Scene `{name}`"));
 			if let Some(live) = on_air.live() {
 				ui.label(format!("Broadcast {}/{name}, with audio scene `{audio}`", live.path));
 			}
@@ -1643,7 +1733,7 @@ impl Panels {
 				"Encoder: {}",
 				video.encoder().unwrap_or_else(|| "not open".into())
 			));
-			renditions(ui, Some(&name), video, false);
+			renditions(ui, ("scene", &name), video, false);
 			if let Some(error) = video.error() {
 				ui.colored_label(ui.visuals().error_fg_color, error);
 			}
@@ -1695,26 +1785,45 @@ pub(super) fn rename_sheet(
 	asked
 }
 
-/// The pages' font and the room either side of each name, smaller when
-/// `compact`.
-fn nav_font(compact: bool) -> (egui::FontId, f32) {
-	match compact {
-		true => (kit::display_bold(12.0), 9.0),
-		false => (kit::display_bold(14.0), 14.0),
+/// How the title bar draws the pages' tabs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tabs {
+	Names,
+	/// Smaller names, while the title bar is compact.
+	Small,
+	/// One button listing the pages, where even small names do not fit.
+	Menu,
+}
+
+impl Tabs {
+	/// The names' font and the room either side of each, if the tabs show
+	/// names.
+	fn font(self) -> Option<(egui::FontId, f32)> {
+		match self {
+			Self::Names => Some((kit::display_bold(14.0), 14.0)),
+			Self::Small => Some((kit::display_bold(12.0), 9.0)),
+			Self::Menu => None,
+		}
 	}
 }
 
+/// The pages' menu, as it is named.
+pub(crate) const PAGES: &str = "Pages";
+
+/// How wide `page`'s tab is, its name with room either side.
+fn tab_width(ui: &Ui, page: Page, (font, pad): (egui::FontId, f32)) -> f32 {
+	kit::caps_galley(ui.painter(), page.name(), font, kit::TEXT, None)
+		.size()
+		.x + pad * 2.0
+}
+
 /// How wide the pages' control is.
-fn nav_width(ui: &Ui, pages: &[Page], compact: bool) -> f32 {
-	let (font, pad) = nav_font(compact);
-	let names: f32 = pages
-		.iter()
-		.map(|page| {
-			kit::caps_galley(ui.painter(), page.name(), font.clone(), kit::TEXT, None)
-				.size()
-				.x + pad * 2.0
-		})
-		.sum();
+fn nav_width(ui: &Ui, pages: &[Page], tabs: Tabs) -> f32 {
+	let Some(font) = tabs.font() else {
+		// The page's icon and a caret.
+		return 46.0;
+	};
+	let names: f32 = pages.iter().map(|page| tab_width(ui, *page, font.clone())).sum();
 	names + 2.0 * pages.len().saturating_sub(1) as f32 + 6.0
 }
 
@@ -1842,11 +1951,13 @@ fn banner(
 		.pivot(Align2::CENTER_TOP)
 		.fixed_pos(top)
 		.show(ctx, |ui| {
+			let margin = egui::Margin::symmetric(14, 10);
 			kit::popover_frame()
 				.stroke(Stroke::new(1.0, color))
-				.inner_margin(egui::Margin::symmetric(14, 10))
+				.inner_margin(margin)
 				.show(ui, |ui| {
-					ui.set_max_width(width);
+					// `width` takes in the margins.
+					ui.set_max_width(width - margin.sum().x);
 					add(ui)
 				})
 		})
@@ -1867,20 +1978,39 @@ pub(super) fn tabs<T: Copy + PartialEq, S: AsRef<str>>(ui: &mut Ui, current: &mu
 			let on = *current == tab;
 			let text = name(tab);
 			let text = text.as_ref();
-			let galley = kit::caps_galley(ui.painter(), text, kit::display(14.0), kit::TEXT, None);
-			let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(0.0, 10.0), Sense::click());
+			let response = tab_text(ui, text, on, Sense::click());
 			response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, text));
-			let ink = if on || response.hovered() { kit::TEXT } else { kit::DIM };
-			ui.painter().galley(rect.left_top(), galley, ink);
-			if on {
-				ui.painter()
-					.hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(2.0, kit::TEXT));
-			}
 			if response.clicked() {
 				*current = tab;
 			}
 		}
 	});
+	tabs_rule(ui);
+}
+
+/// A lone tab reading `text`, drawn as [`tabs`] draws its current one but
+/// with no accessible name, so a scene pad named alike stays the only widget
+/// a lookup by that name finds.
+pub(super) fn tab_heading(ui: &mut Ui, text: &str) {
+	ui.horizontal(|ui| tab_text(ui, text, true, Sense::hover()));
+	tabs_rule(ui);
+}
+
+/// One tab's text, underlined while `on`.
+fn tab_text(ui: &mut Ui, text: &str, on: bool, sense: Sense) -> egui::Response {
+	let galley = kit::caps_galley(ui.painter(), text, kit::display(14.0), kit::TEXT, None);
+	let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(0.0, 10.0), sense);
+	let ink = if on || response.hovered() { kit::TEXT } else { kit::DIM };
+	ui.painter().galley(rect.left_top(), galley, ink);
+	if on {
+		ui.painter()
+			.hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(2.0, kit::TEXT));
+	}
+	response
+}
+
+/// The rule under a row of tabs.
+fn tabs_rule(ui: &mut Ui) {
 	let y = ui.cursor().top();
 	ui.painter()
 		.hline(ui.max_rect().x_range(), y, Stroke::new(1.0, kit::LINE));

@@ -159,6 +159,9 @@ pub struct Autosave {
 	/// Why the last write failed, until one succeeds.
 	error: Mutex<Option<String>>,
 	conflict: Mutex<Option<Conflict>>,
+	/// Held while open, so no other studio renames the show out from under
+	/// it; `None` once [closed](Self::close).
+	open: Mutex<Option<crate::inuse::Shared>>,
 }
 
 struct Written {
@@ -221,6 +224,8 @@ impl Autosave {
 	/// collection if there is no scene file yet; the first save creates it,
 	/// and one another program created meanwhile is an outside edit.
 	pub fn open(path: PathBuf) -> anyhow::Result<(Self, Loaded)> {
+		// Before the read, so a rename under way lands first.
+		let open = crate::inuse::share(&path)?;
 		let history = history_path(&path);
 		let disk = Disk::read(&path, &history)?;
 		let (collection, written) = match &disk.scene {
@@ -247,12 +252,19 @@ impl Autosave {
 			edits: Edits::default(),
 			error: Mutex::new(None),
 			conflict: Mutex::new(None),
+			open: Mutex::new(Some(open)),
 		};
 		Ok((autosave, loaded))
 	}
 
 	pub fn path(&self) -> &Path {
 		&self.path
+	}
+
+	/// Let other studios rename the show, once this one writes it no more,
+	/// without waiting for every holder of the engine to let go.
+	pub fn close(&self) {
+		self.open.lock().unwrap().take();
 	}
 
 	/// Whether the scene file exists, as the studio last read or wrote it.
@@ -706,10 +718,12 @@ mod tests {
 		std::fs::read_to_string(path).unwrap()
 	}
 
+	/// The files in `dir`, but the lock files open shows keep.
 	fn names(dir: &Path) -> Vec<std::ffi::OsString> {
 		let mut names: Vec<_> = std::fs::read_dir(dir)
 			.unwrap()
 			.map(|e| e.unwrap().file_name())
+			.filter(|name| !name.to_string_lossy().ends_with(".open"))
 			.collect();
 		names.sort();
 		names
@@ -797,7 +811,11 @@ mod tests {
 
 	impl Running {
 		async fn start(path: PathBuf) -> Self {
-			let (autosave, opened) = Autosave::open(path).unwrap();
+			Self::with(Autosave::open(path).unwrap()).await
+		}
+
+		/// Run an autosave already open.
+		async fn with((autosave, opened): (Autosave, Loaded)) -> Self {
 			let autosave = Arc::new(autosave);
 			let doc = Arc::new(Mutex::new(Doc {
 				collection: opened.collection,
@@ -898,7 +916,11 @@ mod tests {
 	async fn retries_a_failed_write_until_one_succeeds() {
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("missing").join("show.toml");
-		let running = Running::start(path.clone()).await;
+		// Opened while the folder is there for its lock file, then gone.
+		std::fs::create_dir(path.parent().unwrap()).unwrap();
+		let opened = Autosave::open(path.clone()).unwrap();
+		std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+		let running = Running::with(opened).await;
 		assert!(running.autosave.error().unwrap().contains("show.toml"));
 
 		std::fs::create_dir(path.parent().unwrap()).unwrap();

@@ -13,8 +13,8 @@
 //! version, or one this player cannot place, is refused loudly, and the
 //! program plays alone. The viewer may switch off each source the
 //! composition lets them, which then has no layer, so nothing fetches it.
-//! Every source is fetched at hang's priorities for now, whatever
-//! priority the composition gives it.
+//! Each source is fetched at hang's priorities plus the one the composition
+//! gives it, so the lowest-ranked degrade first under congestion.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;
@@ -65,7 +65,7 @@ pub fn run(
 	tracing::info!(url = %moq_tokio::RedactedUrl::new(&url), composition = %at, "watching");
 	let connection = client.with_subscriber(origin.clone()).connect(url.clone());
 
-	let gpu = pollster::block_on(Gpu::new(wgpu::Backends::all()))?;
+	let gpu = pollster::block_on(Gpu::new(Gpu::BACKENDS))?;
 	let (bus, driver) = moq_audio::bus::Bus::new(Default::default())?;
 	let config = bus.config().clone();
 	let start = Instant::now();
@@ -281,10 +281,10 @@ async fn catalogs(
 	let mut catalogs = moq_mux::catalog::Consumer::<()>::new(&broadcast, Default::default()).await?;
 	while let Some(catalog) = moq_mux::catalog::Stream::next(&mut catalogs).await? {
 		let size = catalog
+			.value
 			.video
-			.renditions
-			.values()
-			.find_map(|config| config.coded_width.zip(config.coded_height));
+			.ranked()
+			.find_map(|(_, config)| config.coded_width.zip(config.coded_height));
 		set(size);
 	}
 	Ok(())
@@ -432,6 +432,7 @@ fn collection(
 					path: path.to_string(),
 					instance: child.instance.clone(),
 					offset: child.offset,
+					priority: child.priority,
 				},
 			);
 			if let Some(audio) = &child.sound {
@@ -703,6 +704,7 @@ mod tests {
 			..Keyframe::new(Duration::from_secs(1))
 		}];
 		let mut guest = Child::new(relative("../guests/alice"), Some("abc".parse().unwrap()), -1_500);
+		guest.priority = -3;
 		guest.sound = Some(Audio {
 			gain: 0.5,
 			delay: Duration::from_millis(80),
@@ -753,6 +755,7 @@ mod tests {
 				path: "show/source/program".into(),
 				instance: None,
 				offset: 0,
+				priority: 0,
 			}
 		);
 		assert_eq!(
@@ -762,6 +765,7 @@ mod tests {
 				path: "guests/alice".into(),
 				instance: Some("abc".parse().unwrap()),
 				offset: -1_500,
+				priority: -3,
 			}
 		);
 		let heard = driven.heard(AudioScene::DEFAULT);
@@ -882,9 +886,9 @@ mod tests {
 	/// forgotten once the next composition comes, since nothing can bring
 	/// that picture back.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn a_dropped_picture_forgets_its_placer() {
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (bus, driver) = moq_audio::bus::Bus::new(Default::default()).unwrap();
 		let (_mixer, mixed) = source::Mixer::new(driver, Instant::now());
 		let origin = moq_tokio::origin::spawn();
@@ -949,10 +953,12 @@ mod tests {
 		let reader = tokio::spawn(instance(broadcast.consume(), read.clone()));
 		let mut first = hang::Catalog::<composition::Ext>::default();
 		first.ext.composition = Some(composition(Duration::ZERO));
-		catalog.update(moq_json::Timed::new(&first, stamp(1))).unwrap();
+		catalog.update(&first, stamp(1)).unwrap();
 		pending(&read, 1).await;
 
-		track.abort(moq_net::Error::Cancel).unwrap();
+		track
+			.abort(moq_net::Error::Stream(moq_net::StreamError::Cancel))
+			.unwrap();
 		alone(&read).await;
 		assert!(reader.await.unwrap().is_err(), "a transport failure");
 	}
@@ -1036,7 +1042,7 @@ mod tests {
 		let mut catalog = moq_json::snapshot::Producer::new(track, Default::default());
 		let (read, _) = watch::channel(Read::default());
 		let reader = tokio::spawn(instance(broadcast.consume(), read.clone()));
-		catalog.update(moq_json::Timed::new(value, at)).unwrap();
+		catalog.update(value, at).unwrap();
 		assert_eq!(pending(&read, 1).await, [(None, None)]);
 		reader.abort();
 		read.borrow().refused.clone().unwrap()
@@ -1065,13 +1071,13 @@ mod tests {
 	/// studio's playout delay allow, and a player of that composition reads
 	/// the guest from the relay on the program's clock at that offset.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn plays_a_guest_where_the_studio_did() {
 		use moq_mux::catalog::Stream;
 		const TIMEOUT: Duration = Duration::from_secs(30);
 		const PERIOD: Duration = Duration::from_millis(33);
 
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
 		let relay = fixture.relay.cluster().origin.clone();
@@ -1096,20 +1102,18 @@ mod tests {
 				.unwrap();
 			runtime.block_on(async move {
 				let mut config = moq_video::encode::Config::new(64, 64, moq_video::FrameRate::new(30, 1).unwrap());
-				config.kind = moq_video::encode::Kind::Software;
+				config.backend = moq_video::encode::Backend::Software;
 				let rendition = config.probe().await.unwrap();
-				let reserved = catalog.timebase().reserve().with_interval(config.effective_join());
-				let track = broadcast
-					.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video))
-					.unwrap();
-				let mut video = moq_video::encode::Producer::new(track, reserved, rendition).unwrap();
+				let reserved = catalog.reserve().with_interval(config.effective_join());
+				let track = broadcast.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
+				let mut video = moq_video::encode::Publisher::new(track, reserved, rendition).unwrap();
 				let mut encoder = moq_video::encode::Encoder::new(&config).unwrap();
 				let gray = vec![0x80; 64 * 64 * 4];
 				let mut pace = kio::clock::interval(PERIOD);
 				loop {
 					pace.tick().await;
 					let surface = moq_video::Surface::rgba(&gray, moq_video::Size::new(64, 64)).unwrap();
-					let frame = moq_video::Frame::new(surface, stamping.now());
+					let frame = moq_video::Frame::new(stamping.now(), surface);
 					encoder.encode(&frame).unwrap();
 					while let Some(encoded) = encoder.receive().unwrap() {
 						if video.publish(&encoded).is_err() {
@@ -1124,7 +1128,7 @@ mod tests {
 		client.tls.fingerprint = vec![fixture.fingerprint.clone()];
 		let client = client.init(Default::default()).expect("client");
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = crate::autosave::Autosave::open(dir.path().join("show.toml")).unwrap();
 		let mut studio = Collection::new();
 		studio.canvas = Canvas {
@@ -1204,13 +1208,21 @@ mod tests {
 		let mut catalogs = moq_mux::catalog::Consumer::<()>::new(&program, Default::default())
 			.await
 			.unwrap();
-		let program_clock = catalogs.next().await.unwrap().expect("a catalog").sync.clock.unwrap();
+		let program_clock = catalogs
+			.next()
+			.await
+			.unwrap()
+			.expect("a catalog")
+			.value
+			.sync
+			.clock
+			.unwrap();
 		let composed = follow("studio/composition").await;
 		let track = composed.track(hang::Catalog::DEFAULT_NAME).unwrap();
 		let mut compositions = hang::catalog::Consumer::<composition::Ext>::new(track, MAX_DELAY);
 		// Where the two clocks put one moment, and so the offset with no delay.
 		let micros = |at: Duration| at.as_micros() as i64;
-		let wall = |clock: hang::catalog::Clock| micros(Duration::try_from(clock.wall).unwrap());
+		let wall = |clock: hang::catalog::Clock| micros(Duration::try_from(clock.wall()).unwrap());
 		let apart = wall(guest.wall().unwrap()) - wall(program_clock);
 		let near = micros(composition::DRIFT) + micros(PERIOD);
 		// Where the studio shows the guest now: the program's moment less the
@@ -1257,7 +1269,7 @@ mod tests {
 		assert_eq!(composition.pictures.len(), 1);
 
 		// A player of the composition, on the relay.
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (bus, driver) = moq_audio::bus::Bus::new(Default::default()).unwrap();
 		let (_mixer, mixed) = source::Mixer::new(driver, Instant::now());
 		let mut sources = Sources::new(source::Context {
@@ -1285,6 +1297,7 @@ mod tests {
 				path: "guests/alice".into(),
 				instance: alice.instance.clone(),
 				offset: alice.offset,
+				priority: alice.priority,
 			}
 		);
 		kio::clock::timeout(TIMEOUT, async {

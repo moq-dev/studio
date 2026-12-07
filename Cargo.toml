@@ -35,7 +35,8 @@ moq-scene = { path = "rs/moq-scene" }
 moq-studio-camera = { path = "rs/moq-studio-camera" }
 moq-stats = { path = "moq/rs/moq-stats" }
 moq-tokio = { path = "moq/rs/moq-tokio", default-features = false }
-moq-v4l = { path = "moq/rs/moq-v4l" }
+# Fork of `v4l` with checked-in videodev2.h bindings, at moq's version.
+kodecs-v4l = "0.1.0"
 # Default features off, as in moq: each consumer opts into native codecs and
 # rendering explicitly.
 moq-video = { path = "moq/rs/moq-video", default-features = false }
@@ -48,7 +49,7 @@ pollster = "1.0"
 # The effects the studio UI draws inside egui. Rune is pre-release and asks for
 # a rev pin; its `dev` branch is never rewritten.
 rune-fx = { git = "https://github.com/anomalyco/rune", rev = "b99c7b04e75c0b7587fe8d09ba6a679e11ede9c9" }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_with = "3"
 tempfile = "3"
 thiserror = "2"
@@ -124,7 +125,9 @@ opt-level = 3
 [profile.dev.package.tract-linalg]
 opt-level = 3
 
+# Thin rather than fat LTO: fat LTO's single link of moq-studio peaks above
+# 15 GiB, exhausting the 16 GiB aarch64 Flatpak runner until it is killed.
 [profile.release]
-lto = "fat"
+lto = "thin"
 codegen-units = 1
 strip = "symbols"

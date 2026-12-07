@@ -102,6 +102,9 @@ pub enum State {
 	Connected,
 	/// The connection is redialing, with why the last session ended.
 	Disconnected(String),
+	/// The connection stopped for good, with why: a first dial that failed is
+	/// never retried, so nothing reaches this relay until it is dialed anew.
+	Failed(String),
 }
 
 /// The link to the first connected relay, graded as the publisher's: viewers
@@ -218,6 +221,9 @@ pub struct Local {
 	/// Each broadcast's video: the program's as `None`, then each
 	/// published scene's by name.
 	pub broadcasts: BTreeMap<Option<String>, Video>,
+	/// The portrait picture's video, renditions in the program's broadcast,
+	/// while the show goes out in both.
+	pub portrait: Option<Video>,
 	/// Each program track's share of the connection's bandwidth, by name: a
 	/// published scene's prefixed with its name and a slash.
 	pub grants: BTreeMap<String, Option<Rate>>,
@@ -238,7 +244,10 @@ pub struct Local {
 impl Local {
 	/// Whether anyone subscribes to any broadcast's video.
 	fn watched(&self) -> bool {
-		self.broadcasts.values().any(|video| video.watched)
+		self.broadcasts
+			.values()
+			.chain(&self.portrait)
+			.any(|video| video.watched)
 	}
 }
 
@@ -374,9 +383,8 @@ impl Broadcast {
 /// feedback beneath it.
 pub fn solicit(catalog: &mut moq_scene::publish::Catalog, path: &moq_net::Path) -> anyhow::Result<()> {
 	let (echo, _) = echo(path)?;
-	let mut section = catalog.modify()?;
-	section.echo = Some(hang::catalog::Echo::new(echo));
-	section.commit()?;
+	let echo = hang::catalog::Echo::new(echo);
+	moq_scene::publish::edit(catalog, |section| section.echo = Some(echo.clone()))?;
 	Ok(())
 }
 
@@ -584,27 +592,32 @@ impl Sampler {
 			sources = Some(theirs);
 		}
 
-		let drops = previous
+		let drawn = previous
 			.as_ref()
-			.map(|previous| {
-				let drawn = local.rendered.saturating_sub(previous.local.rendered);
-				let broadcasts = local.broadcasts.iter();
-				broadcasts
-					.filter_map(|(name, video)| {
-						let before = previous.local.broadcasts.get(name)?;
-						if before.generation != video.generation {
-							return None;
-						}
-						let drops = Drops {
-							drawn,
-							dropped: video.dropped.saturating_sub(before.dropped),
-							encoded: video.encoded.saturating_sub(before.encoded),
-						};
-						Some((name.clone(), drops))
-					})
-					.collect()
+			.map(|previous| local.rendered.saturating_sub(previous.local.rendered));
+		// A video's frames since the last interval, unless it is another
+		// video since.
+		let since = |video: &Video, before: Option<&Video>| {
+			let before = before.filter(|before| before.generation == video.generation)?;
+			Some(Drops {
+				drawn: drawn?,
+				dropped: video.dropped.saturating_sub(before.dropped),
+				encoded: video.encoded.saturating_sub(before.encoded),
 			})
-			.unwrap_or_default();
+		};
+		let earlier = previous.as_ref().map(|previous| &previous.local);
+		let drops = local
+			.broadcasts
+			.iter()
+			.filter_map(|(name, video)| {
+				let before = earlier.and_then(|earlier| earlier.broadcasts.get(name));
+				Some((name.clone(), since(video, before)?))
+			})
+			.collect();
+		let portrait = local.portrait.as_ref().and_then(|video| {
+			let before = earlier.and_then(|earlier| earlier.portrait.as_ref());
+			since(video, before)
+		});
 		let seen = report.broadcasts.iter().zip(&watched).map(|(broadcast, viewers)| Seen {
 			name: broadcast.name.as_deref(),
 			viewers,
@@ -620,6 +633,7 @@ impl Sampler {
 			relays: &report.relays,
 			local: &local,
 			drops,
+			portrait,
 			uplink: &report.uplink,
 			broadcasts: seen.collect(),
 			thresholds: &self.thresholds,
@@ -649,16 +663,47 @@ impl Sampler {
 	}
 }
 
+fn reason(failure: Option<moq_tokio::Error>) -> String {
+	failure.map_or_else(|| "the connection closed".to_string(), |err| err.to_string())
+}
+
+/// Log, at error level, a first dial to `endpoint` that fails, which is
+/// never retried. `what` names the session, such as "going live".
+pub(crate) fn report_failed_dial(what: &'static str, endpoint: String, monitor: moq_tokio::connection::Monitor) {
+	tokio::spawn(async move {
+		if let Some(err) = failed_dial(&monitor).await {
+			tracing::error!(relay = %endpoint, error = %err, "{what}: cannot reach the relay, and it is not dialed again");
+		}
+	});
+}
+
+/// The error the first dial `monitor` watches failed with, or `None` once a
+/// session connects or the dial is stopped locally.
+pub(crate) async fn failed_dial(monitor: &moq_tokio::connection::Monitor) -> Option<moq_tokio::Error> {
+	use moq_tokio::connection::Phase;
+	let mut seen = monitor.state();
+	loop {
+		match seen.phase {
+			Phase::Connecting { .. } => {}
+			Phase::Closed { failure } if seen.connects == 0 => return failure,
+			_ => return None,
+		}
+		seen = match monitor.state_changed(seen.revision).await {
+			Ok(next) => next,
+			// Closed with no change since `seen`, which the next pass reads.
+			Err(_) => monitor.state(),
+		};
+	}
+}
+
 /// How `link` is doing now.
 pub(crate) fn relay(link: &Link) -> Relay {
 	use moq_tokio::connection::Phase;
 	let (state, version) = match link.monitor.state().phase {
 		Phase::Connecting { .. } => (State::Connecting, None),
 		Phase::Connected { version, .. } | Phase::Migrating { version, .. } => (State::Connected, Some(version)),
-		Phase::Disconnected { failure } | Phase::Closed { failure } => (
-			State::Disconnected(failure.map_or_else(|| "the connection closed".to_string(), |err| err.to_string())),
-			None,
-		),
+		Phase::Disconnected { failure } => (State::Disconnected(reason(failure)), None),
+		Phase::Closed { failure } => (State::Failed(reason(failure)), None),
 	};
 	Relay {
 		endpoint: link.endpoint.clone(),
@@ -901,6 +946,8 @@ struct Facts<'a> {
 	/// Each broadcast's frames over the last interval, once there was
 	/// one.
 	drops: BTreeMap<Option<String>, Drops>,
+	/// The portrait picture's frames over the last interval, likewise.
+	portrait: Option<Drops>,
 	uplink: &'a Uplink,
 	/// What each broadcast's viewers report, the program's first.
 	broadcasts: Vec<Seen<'a>>,
@@ -918,10 +965,52 @@ struct Seen<'a> {
 
 /// `cause` said of the broadcast `scene` names: a published scene's names it.
 fn on(scene: Option<&str>, cause: String) -> String {
-	let Some(name) = scene else { return cause };
+	match scene {
+		Some(name) => prefixed(&format!("On scene `{name}`"), cause),
+		None => cause,
+	}
+}
+
+/// `cause` after `prefix` and a comma, lowercased to follow it.
+fn prefixed(prefix: &str, cause: String) -> String {
 	let mut chars = cause.chars();
 	let first = chars.next().map(|first| first.to_lowercase().to_string());
-	format!("On scene `{name}`, {}{}", first.unwrap_or_default(), chars.as_str())
+	format!("{prefix}, {}{}", first.unwrap_or_default(), chars.as_str())
+}
+
+/// `cause` said of the portrait picture.
+fn in_portrait(cause: String) -> String {
+	prefixed("In the portrait picture", cause)
+}
+
+/// What `video`'s frames over the last interval, `drops`, show wrong with
+/// its encoder, said by `said`.
+fn encoder_problem(
+	video: &Video,
+	drops: &Drops,
+	limits: &health::Limits<f64>,
+	said: impl Fn(String) -> String,
+) -> Option<Problem> {
+	if !video.encoding || video.failed.is_some() {
+		return None;
+	}
+	let encoder = video.encoder.as_deref().unwrap_or("the encoder");
+	if drops.drawn > 0 && drops.encoded == 0 && drops.dropped == 0 && video.encoder.is_some() {
+		return Some(Problem {
+			verdict: Verdict::Unhealthy,
+			cause: said(format!(
+				"The encoder is stuck: {encoder} produced nothing in the last second."
+			)),
+		});
+	}
+	let share = ratio(drops.dropped, drops.drawn)?;
+	Some(Problem {
+		verdict: grade_above(share, limits.degraded, limits.unhealthy),
+		cause: said(format!(
+			"The encoder is behind: {encoder} had no room for {} of {} program frames in the last second.",
+			drops.dropped, drops.drawn
+		)),
+	})
 }
 
 /// Name each problem the facts show, worst first.
@@ -953,6 +1042,13 @@ fn problems(facts: &Facts<'_>) -> Vec<Problem> {
 					"The relay {endpoint} is unreachable ({reason}), so nothing reaches viewers until a relay reconnects."
 				),
 			),
+			// Never retried, so it says so loudly even while another serves.
+			(State::Failed(reason), _) => add(
+				Verdict::Unhealthy,
+				format!(
+					"The relay {endpoint} failed ({reason}) and is not dialed again: go off air and live again to retry it."
+				),
+			),
 			(State::Connecting, _) => add(Verdict::Degraded, format!("Connecting to the relay {endpoint}.")),
 			(State::Connected, _) => {}
 		}
@@ -964,6 +1060,12 @@ fn problems(facts: &Facts<'_>) -> Vec<Problem> {
 				on(name.as_deref(), format!("The output stopped: {failed}.")),
 			);
 		}
+	}
+	if let Some(failed) = local.portrait.as_ref().and_then(|video| video.failed.as_ref()) {
+		add(
+			Verdict::Unhealthy,
+			in_portrait(format!("The output stopped: {failed}.")),
+		);
 	}
 
 	// A clause saying what `live` does instead, as a verb that agrees with it.
@@ -1025,36 +1127,19 @@ fn problems(facts: &Facts<'_>) -> Vec<Problem> {
 		);
 	}
 
+	let limits = &facts.thresholds.publisher.skipped;
 	for (name, drops) in &facts.drops {
 		let Some(video) = local.broadcasts.get(name) else {
 			continue;
 		};
-		if !video.encoding || video.failed.is_some() {
-			continue;
+		if let Some(problem) = encoder_problem(video, drops, limits, |cause| on(name.as_deref(), cause)) {
+			add(problem.verdict, problem.cause);
 		}
-		let encoder = video.encoder.as_deref().unwrap_or("the encoder");
-		let share = ratio(drops.dropped, drops.drawn);
-		let limits = &facts.thresholds.publisher.skipped;
-		if drops.drawn > 0 && drops.encoded == 0 && drops.dropped == 0 && video.encoder.is_some() {
-			add(
-				Verdict::Unhealthy,
-				on(
-					name.as_deref(),
-					format!("The encoder is stuck: {encoder} produced nothing in the last second."),
-				),
-			);
-		} else if let Some(share) = share {
-			add(
-				grade_above(share, limits.degraded, limits.unhealthy),
-				on(
-					name.as_deref(),
-					format!(
-						"The encoder is behind: {encoder} had no room for {} of {} program frames in the last second.",
-						drops.dropped, drops.drawn
-					),
-				),
-			);
-		}
+	}
+	if let (Some(video), Some(drops)) = (&local.portrait, &facts.portrait)
+		&& let Some(problem) = encoder_problem(video, drops, limits, in_portrait)
+	{
+		add(problem.verdict, problem.cause);
 	}
 
 	let uplink = facts.uplink;
@@ -1245,8 +1330,8 @@ impl Feedback {
 	/// Who may publish feedback is the relay's authorization, as for any
 	/// broadcast, and a read viewer's report is held to [`MAX_REPORT`].
 	pub async fn follow(self, origin: moq_net::origin::Consumer, prefix: moq_net::Path) -> anyhow::Result<()> {
-		let pattern = moq_net::Pattern::subtree(prefix.as_str())?;
-		let origin = origin.scope("", &moq_net::Patterns::from(pattern))?;
+		let pattern = prefix.as_str().parse::<moq_net::Prefix>()?;
+		let origin = origin.scope("", &moq_net::Prefixes::from(pattern))?;
 		let mut announced = origin.announced();
 		let mut readers = BTreeMap::<moq_net::Path, Reader>::new();
 		let mut unread = 0usize;
@@ -1264,13 +1349,12 @@ impl Feedback {
 						unread += 1;
 					}
 				}
-				moq_net::announce::Event::Absent(announce) | moq_net::announce::Event::Offline(announce) => {
-					if readers.remove(&announce.prefix).is_none() && hang::echo::is_echo(&announce.prefix) {
-						unread = unread.saturating_sub(1);
-					}
+				moq_net::announce::Event::Absent(announce)
+					if readers.remove(&announce.prefix).is_none() && hang::echo::is_echo(&announce.prefix) =>
+				{
+					unread = unread.saturating_sub(1);
 				}
-				// A reader stays on a viewer whose route recovers.
-				moq_net::announce::Event::Unavailable(_) | moq_net::announce::Event::Available(_) => {}
+				_ => {}
 			}
 			self.0.lock().unwrap().unread = unread;
 		}
@@ -1354,7 +1438,7 @@ async fn read(origin: moq_net::origin::Consumer, path: moq_net::Path, slot: Slot
 			}
 		};
 		*slot.lock().unwrap() = Reports::default();
-		let observer = Observer::new(path.clone(), broadcast.info().instance.clone());
+		let observer = Observer::new(path.clone(), broadcast.info().identity.clone());
 		tokio::select! {
 			result = reports(&broadcast, observer, &slot) => {
 				if let Err(err) = result {
@@ -1420,9 +1504,9 @@ impl Watching {
 	/// relay shares no stats with this connection.
 	pub async fn follow(self, origin: moq_net::origin::Consumer, path: moq_net::Path) -> anyhow::Result<()> {
 		let config = moq_stats::aggregate::Config::new();
-		let pattern = moq_net::Pattern::subtree(config.prefix.as_str())?;
-		let origin = origin.scope("", &moq_net::Patterns::from(pattern))?;
-		let mut prefix = moq_stats::aggregate::Consumer::new(origin, config).prefix(path);
+		let pattern = config.prefix.as_str().parse::<moq_net::Prefix>()?;
+		let origin = origin.scope("", &moq_net::Prefixes::from(pattern))?;
+		let mut prefix = moq_stats::aggregate::Consumer::new(origin, config)?.prefix(path);
 		while let Some(frame) = prefix.next().await? {
 			*self.0.lock().unwrap() = Some(watching(&frame));
 		}
@@ -1452,6 +1536,7 @@ mod tests {
 			relays: &[],
 			local,
 			drops: BTreeMap::new(),
+			portrait: None,
 			uplink,
 			broadcasts: vec![Seen {
 				name: None,
@@ -1523,6 +1608,7 @@ mod tests {
 		let report = |bytes: u64| {
 			let mut snapshot = hang::stats::Snapshot::default();
 			snapshot.transport.rate = Some(2_500_000);
+			snapshot.transport.sent_bytes = Some(bytes);
 			let mut rendition = hang::stats::Rendition::default();
 			rendition.bytes = bytes;
 			snapshot.renditions.insert("video0".into(), rendition);
@@ -1591,6 +1677,33 @@ mod tests {
 		assert_eq!(
 			causes(super::problems(&facts)),
 			["On scene `tall`, the output stopped: video: the encoder failed."]
+		);
+
+		// The portrait picture's renditions, in the program's broadcast, are
+		// graded as a video of their own.
+		let mut local = super::tests::local(encoding("nvenc"), None);
+		local.portrait = Some(encoding("nvenc"));
+		let mut facts = super::tests::facts(&local, &uplink, &[], &[]);
+		facts.drops = BTreeMap::from([(None, drops(0, 30))]);
+		facts.portrait = Some(drops(15, 15));
+		assert_eq!(
+			causes(super::problems(&facts)),
+			[
+				"In the portrait picture, the encoder is behind: nvenc had no room for 15 of 30 program frames in the last second."
+			]
+		);
+		let mut stopped = local.clone();
+		stopped.portrait = Some(Video {
+			failed: Some("video: the encoder failed".into()),
+			..encoding("nvenc")
+		});
+		let facts = super::tests::Facts {
+			local: &stopped,
+			..facts
+		};
+		assert_eq!(
+			causes(super::problems(&facts)),
+			["In the portrait picture, the output stopped: video: the encoder failed."]
 		);
 	}
 
@@ -1960,6 +2073,19 @@ mod tests {
 					.to_string()
 			)]
 		);
+		// A failed relay is never dialed again, so it is unhealthy even
+		// while another serves.
+		assert_eq!(
+			lost(&[
+				relay("https://a", State::Connected),
+				relay("https://b", State::Failed("refused".into()))
+			]),
+			[(
+				Verdict::Unhealthy,
+				"The relay https://b failed (refused) and is not dialed again: go off air and live again to retry it."
+					.to_string()
+			)]
+		);
 		let outage = lost(&[relay("https://a", down()), relay("https://b", State::Connecting)]);
 		assert_eq!(
 			outage.iter().map(|(verdict, _)| *verdict).collect::<Vec<_>>(),
@@ -2009,7 +2135,7 @@ mod tests {
 		let audio = catalog
 			.audio(
 				track,
-				moq_mux::catalog::hang::Container::Legacy(moq_mux::container::Kind::Audio),
+				moq_mux::catalog::hang::Wire::legacy(moq_mux::container::Kind::Audio),
 				config,
 			)
 			.unwrap();
@@ -2046,9 +2172,7 @@ mod tests {
 		rendition.frames = 50;
 		rendition.arrival = Some(hang::echo::Arrival::new(timestamp, wall));
 		report.renditions.insert(id.to_string(), rendition);
-		reports
-			.update(moq_json::Timed::new(&report, moq_net::Timestamp::unscaled(0)))
-			.unwrap();
+		reports.update(&report, moq_net::Timestamp::unscaled(0)).unwrap();
 		(viewer, reports)
 	}
 
@@ -2059,7 +2183,7 @@ mod tests {
 	/// graded.
 	#[tokio::test(start_paused = true)]
 	async fn viewer_feedback_times_each_track() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let origin = moq_tokio::origin::spawn();
 		let (catalog, id, _audio) = listing(&origin, "show");
 		let (tall, tall_id, _tall_audio) = listing(&origin, "show/tall");
@@ -2084,8 +2208,12 @@ mod tests {
 				endpoint: "https://127.0.0.1:1".into(),
 				monitor: connection.monitor(),
 			}],
-			sources: moq_scene::publish::Publish::new(clock.clone(), moq_video::encode::Kind::Auto, Default::default())
-				.unwrap(),
+			sources: moq_scene::publish::Publish::new(
+				clock.clone(),
+				moq_video::encode::Backend::Auto,
+				Default::default(),
+			)
+			.unwrap(),
 		}));
 
 		let (alice, _reports) = report(&origin, "show", "alice", &id, &clock);
@@ -2142,23 +2270,20 @@ mod tests {
 			let track = route.broadcast().create_track(hang::echo::TRACK, None).unwrap();
 			let mut reports = moq_json::snapshot::Producer::<hang::echo::Snapshot>::new(track, Default::default());
 			reports
-				.update(moq_json::Timed::new(
-					&hang::echo::Snapshot::default(),
-					moq_net::Timestamp::unscaled(0),
-				))
+				.update(&hang::echo::Snapshot::default(), moq_net::Timestamp::unscaled(0))
 				.unwrap();
 			route.announce().unwrap();
 			(route, reports)
 		};
 		let slot = Slot::default();
 		let reading = tokio::spawn(read(origin.consume(), path.clone(), slot.clone()));
-		let read_from = async |instance: moq_net::Instance| {
+		let read_from = async |instance: moq_net::Identity| {
 			let wait = async {
 				loop {
 					let read = {
 						let reports = slot.lock().unwrap();
 						let observer = reports.current.as_ref().map(|(report, _)| &report.observer);
-						let read = observer.is_some_and(|observer| observer.instance.as_ref() == Some(&instance));
+						let read = observer.is_some_and(|observer| observer.identity.as_ref() == Some(&instance));
 						assert!(
 							!read || reports.previous.is_none(),
 							"a new instance keeps no older report"
@@ -2177,11 +2302,11 @@ mod tests {
 		};
 
 		let (first, _first_reports) = publish();
-		read_from(first.instance()).await;
+		read_from(first.identity()).await;
 		// Creating the path again supersedes the first route.
 		let (second, _second_reports) = publish();
-		assert_ne!(first.instance(), second.instance());
-		read_from(second.instance()).await;
+		assert_ne!(first.identity(), second.identity());
+		read_from(second.identity()).await;
 		reading.abort();
 	}
 
@@ -2205,13 +2330,13 @@ mod tests {
 	/// broadcast, and only those on the broadcast itself.
 	#[tokio::test(flavor = "multi_thread")]
 	async fn the_relay_counts_who_watches() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let mut config = moq_relay::Config::default();
 		config.drain_timeout = Some(Duration::ZERO.into());
 		config.listen.bind = Some("127.0.0.1:0".parse().unwrap());
 		config.listen.tls.generate = vec!["localhost".into()];
 		config.web.http.listen = Some("127.0.0.1:0".parse().unwrap());
-		config.auth.public = vec![moq_auth::Pattern::all()];
+		config.auth.public = vec![moq_auth::Prefix::all()];
 		config.stats.enabled = true;
 		let relay = moq_relay::Relay::load(config).await.unwrap().with_signals(false);
 		let url: url::Url = format!("https://{}/", relay.quic_addr().unwrap()).parse().unwrap();
@@ -2256,7 +2381,7 @@ mod tests {
 				.expect("an instance");
 			let mut video = broadcast.track("video").unwrap().subscribe(None).await.unwrap();
 			track
-				.append_group(moq_net::Timestamp::unscaled(0))
+				.append_group(moq_net::frame::Frame::new(moq_net::Timestamp::unscaled(0), Vec::new()))
 				.unwrap()
 				.finish()
 				.unwrap();

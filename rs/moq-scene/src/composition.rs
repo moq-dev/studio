@@ -203,7 +203,7 @@ pub struct Program {
 	/// waits for it rather than placing anything on another's.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[serde_as(as = "Option<DisplayFromStr>")]
-	pub instance: Option<moq_net::Instance>,
+	pub instance: Option<moq_net::Identity>,
 }
 
 /// One broadcast the composition places over the program or mixes with it.
@@ -219,7 +219,7 @@ pub struct Child {
 	/// another relay's.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[serde_as(as = "Option<DisplayFromStr>")]
-	pub instance: Option<moq_net::Instance>,
+	pub instance: Option<moq_net::Identity>,
 	/// Microseconds added to its timestamps to put them on the composition's
 	/// clock, negative for a broadcast stamped ahead of it.
 	#[serde(default, skip_serializing_if = "is_zero")]
@@ -243,7 +243,7 @@ impl Child {
 	/// A broadcast at `broadcast` relative to the composition's, of the
 	/// stream `instance` if named, `offset` microseconds from the
 	/// composition's clock, not yet heard.
-	pub fn new(broadcast: moq_net::path::Relative, instance: Option<moq_net::Instance>, offset: i64) -> Self {
+	pub fn new(broadcast: moq_net::path::Relative, instance: Option<moq_net::Identity>, offset: i64) -> Self {
 		Self {
 			broadcast,
 			instance: instance.filter(|instance| !instance.is_minted()),
@@ -284,6 +284,10 @@ fn catalog<E>(composition: Composition, program: &hang::Catalog<E>) -> Catalog {
 	let broadcast = Some(composition.program.broadcast.clone());
 	let mut catalog = Catalog::default();
 	catalog.video = program.video.clone();
+	// Only the show's main format, which the composition places: not the
+	// portrait picture's renditions ranked below it, even while the main
+	// format's are briefly gone, as when the canvas changes.
+	catalog.video.renditions.retain(|_, config| config.preference >= 0);
 	for config in catalog.video.renditions.values_mut() {
 		config.broadcast.clone_from(&broadcast);
 	}
@@ -317,7 +321,9 @@ impl Publisher {
 	/// Publish the catalog of `broadcast`, a composition on `clock`, the
 	/// program's, from the first [`update`](Self::update).
 	pub fn new(broadcast: &mut moq_net::broadcast::Producer, clock: moq_mux::Clock) -> Result<Self, Error> {
-		let track = broadcast.create_track(hang::Catalog::DEFAULT_NAME, hang::Catalog::default_track_info())?;
+		let track = broadcast
+			.create_track(hang::Catalog::DEFAULT_NAME, hang::Catalog::default_track_info())
+			.ok_or(moq_net::Error::Duplicate)?;
 		// Each catalog whole in a group of its own, so a joiner reads the one
 		// in force without a refresh.
 		let config = moq_json::snapshot::Config::default().with_deltas(false);
@@ -352,9 +358,7 @@ impl Publisher {
 				return Ok(());
 			}
 		}
-		track
-			.update(moq_json::Timed::new(&catalog, at))
-			.map_err(moq_mux::Error::from)?;
+		track.update(&catalog, at).map_err(moq_mux::Error::from)?;
 		self.published = Some(catalog);
 		Ok(())
 	}
@@ -572,6 +576,28 @@ mod tests {
 		assert!(!cam.visible, "shown in portrait alone");
 		assert_eq!((cam.format, cam.portrait), (None, None));
 		assert_eq!(cam.rect, rect(0.0));
+	}
+
+	/// The composition lists only the program's renditions of the show's
+	/// main format, ranked first, which it places: not the portrait
+	/// picture's ranked below them in the same broadcast.
+	#[test]
+	fn lists_only_the_main_formats_renditions() {
+		let video = |width, height, preference| {
+			let mut config = hang::catalog::VideoConfig::new(hang::catalog::VideoCodec::VP8);
+			(config.coded_width, config.coded_height) = (Some(width), Some(height));
+			config.preference = preference;
+			config
+		};
+		let mut broadcast = hang::Catalog::<()>::default();
+		let renditions = &mut broadcast.video.renditions;
+		renditions.insert("wide".into(), video(1920, 1080, 0));
+		renditions.insert("half".into(), video(960, 540, 0));
+		renditions.insert("tall".into(), video(1080, 1920, -1));
+		let composition = Composition::new(&collection(), Some("live"), Duration::ZERO, program(), children());
+		let listed = catalog(composition, &broadcast);
+		let names: Vec<&String> = listed.video.renditions.keys().collect();
+		assert_eq!(names, ["half", "wide"]);
 	}
 
 	/// Each source's own crop and filters fold into its picture, a clone's

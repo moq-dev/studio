@@ -6,7 +6,7 @@
 //! `<show>.stream.toml` for where it streams and who joins it.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use egui::{Align, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 
@@ -83,6 +83,80 @@ pub(super) struct Picker {
 	task: Task<Option<PathBuf>>,
 }
 
+/// Which of a form's `N` fields the streamer edited, so a save sends just
+/// those, and one that lands lets go of just the edits it carried. Marked as
+/// the streamer changes a field, never by comparing it with the file, which
+/// a save may write differently, as a relay without its token.
+pub(super) struct Edits<const N: usize> {
+	/// How many times each field was edited.
+	count: [u32; N],
+	/// Each field holding an edit not yet saved.
+	held: [bool; N],
+	/// Each held field's count when the last save started.
+	sent: [Option<u32>; N],
+}
+
+impl<const N: usize> Edits<N> {
+	/// No field edited.
+	pub(super) fn new() -> Self {
+		Self {
+			count: [0; N],
+			held: [false; N],
+			sent: [None; N],
+		}
+	}
+
+	/// Mark `field` edited.
+	pub(super) fn mark(&mut self, field: usize) {
+		self.count[field] += 1;
+		self.held[field] = true;
+	}
+
+	/// Whether `field` holds an edit not yet saved.
+	pub(super) fn held(&self, field: usize) -> bool {
+		self.held[field]
+	}
+
+	/// Whether any field does.
+	pub(super) fn any(&self) -> bool {
+		self.held.contains(&true)
+	}
+
+	/// Note what a save starting now carries.
+	pub(super) fn send(&mut self) {
+		for field in 0..N {
+			self.sent[field] = self.held[field].then_some(self.count[field]);
+		}
+	}
+
+	/// Let go of each edit the save that landed carried, unless edited since:
+	/// those come back true, as made over what the save landed from now on.
+	pub(super) fn landed(&mut self) -> [bool; N] {
+		let mut since = [false; N];
+		for (field, sent) in self.sent.iter_mut().enumerate() {
+			match sent.take() {
+				Some(count) if count == self.count[field] => self.held[field] = false,
+				Some(_) => since[field] = true,
+				None => {}
+			}
+		}
+		since
+	}
+
+	/// Let go of `field`'s edit unsaved.
+	pub(super) fn drop(&mut self, field: usize) {
+		self.held[field] = false;
+	}
+
+	/// Let go of `field`'s edit if the last save carried it as it is, one
+	/// that did not land.
+	pub(super) fn let_go(&mut self, field: usize) {
+		if self.sent[field] == Some(self.count[field]) {
+			self.held[field] = false;
+		}
+	}
+}
+
 /// The Guests pane's form, holding edits until they save.
 pub(super) struct GuestForm {
 	room: String,
@@ -90,30 +164,67 @@ pub(super) struct GuestForm {
 	page: String,
 	expiry: Duration,
 	appear: bool,
+	/// What each held field's edit was made over, which a save refuses to
+	/// replace once another studio changed it; the file as saved for the rest.
+	base: Saved,
+	/// Which fields the streamer edited, in the order above.
+	edits: Edits<5>,
 	/// The last save it started, which is not tried again until the form
 	/// changes, so one refused waits for the next edit.
 	tried: Option<Saved>,
 }
 
+/// What the Guests form shows of each field, to tell which the streamer
+/// edited.
+pub(super) type GuestShown = (String, String, String, Duration, bool);
+
+/// The Guests form's fields, by their index in [`Edits`], and the setting
+/// each names, by its [`Saved`] field.
+const GUEST_FIELDS: [&str; 5] = ["room", "room_key", "join_page", "guest_expiry", "guests_appear"];
+const KEY: usize = 1;
+
 impl GuestForm {
 	/// The form holding what `saved` holds, not what the flags set.
 	pub(super) fn new(saved: &Saved) -> Self {
-		Self {
-			room: saved.room.clone().unwrap_or_default(),
-			key: saved
-				.room_key
-				.as_ref()
-				.map(|key| key.display().to_string())
-				.unwrap_or_default(),
-			page: saved.join_page.as_ref().map(ToString::to_string).unwrap_or_default(),
-			expiry: saved.guest_expiry.unwrap_or(crate::guests::DEFAULT_EXPIRY),
-			appear: saved.guests_appear,
+		let mut form = Self {
+			room: String::new(),
+			key: String::new(),
+			page: String::new(),
+			expiry: crate::guests::DEFAULT_EXPIRY,
+			appear: false,
+			base: saved.clone(),
+			edits: Edits::new(),
 			tried: None,
+		};
+		form.settle(saved);
+		form
+	}
+
+	/// What the form would save over `saved`: each setting it edited, or
+	/// why it cannot.
+	pub(super) fn saved(&self, saved: &Saved) -> Result<Saved, String> {
+		let parsed = self.parsed()?;
+		let mut out = saved.clone();
+		self.take(&mut out, &parsed);
+		Ok(out)
+	}
+
+	/// What the settings the form edits were when edited, over `saved`.
+	pub(super) fn base(&self, saved: &Saved) -> Saved {
+		let mut out = saved.clone();
+		self.take(&mut out, &self.base);
+		out
+	}
+
+	/// Set each setting of `out` the form holds an edit to as `from` has it.
+	fn take(&self, out: &mut Saved, from: &Saved) {
+		for field in (0..GUEST_FIELDS.len()).filter(|field| self.edits.held(*field)) {
+			Self::copy(out, from, field);
 		}
 	}
 
-	/// What the form would save over `saved`, or why it cannot.
-	pub(super) fn saved(&self, saved: &Saved) -> Result<Saved, String> {
+	/// The form's fields as settings, or why they are not.
+	fn parsed(&self) -> Result<Saved, String> {
 		let text = |text: &str| Some(text.trim().to_string()).filter(|text| !text.is_empty());
 		let page = match text(&self.page) {
 			None => None,
@@ -123,7 +234,7 @@ impl GuestForm {
 			),
 		};
 		// A lifetime the file sets, even to the default, stays set until changed.
-		let expiry = match saved.guest_expiry {
+		let expiry = match self.base.guest_expiry {
 			Some(set) if set == self.expiry => Some(set),
 			_ => (self.expiry != crate::guests::DEFAULT_EXPIRY).then_some(self.expiry),
 		};
@@ -133,19 +244,80 @@ impl GuestForm {
 			join_page: page,
 			guest_expiry: expiry,
 			guests_appear: self.appear,
-			..saved.clone()
+			..Saved::default()
 		})
 	}
 
-	/// Whether the form holds anything to save over `saved`.
-	pub(super) fn edited(&self, saved: &Saved) -> bool {
-		self.saved(saved).is_ok_and(|form| form != *saved) || self.saved(saved).is_err()
+	/// What the form shows, before the streamer's input, which
+	/// [`Self::edited_from`] compares against.
+	pub(super) fn shown(&self) -> GuestShown {
+		(
+			self.room.clone(),
+			self.key.clone(),
+			self.page.clone(),
+			self.expiry,
+			self.appear,
+		)
+	}
+
+	/// Mark each field the streamer changed since it showed `before` edited.
+	pub(super) fn edited_from(&mut self, before: &GuestShown) {
+		let now = self.shown();
+		let changed = [
+			now.0 != before.0,
+			now.1 != before.1,
+			now.2 != before.2,
+			now.3 != before.3,
+			now.4 != before.4,
+		];
+		for (field, changed) in changed.into_iter().enumerate() {
+			if changed {
+				self.edits.mark(field);
+			}
+		}
+	}
+
+	/// Show `saved`, the file as saved, in each field the form holds no edit
+	/// to.
+	pub(super) fn settle(&mut self, saved: &Saved) {
+		if !self.edits.held(0) {
+			self.room = saved.room.clone().unwrap_or_default();
+			self.base.room = saved.room.clone();
+		}
+		if !self.edits.held(1) {
+			self.key = saved
+				.room_key
+				.as_ref()
+				.map(|key| key.display().to_string())
+				.unwrap_or_default();
+			self.base.room_key = saved.room_key.clone();
+		}
+		if !self.edits.held(2) {
+			self.page = saved.join_page.as_ref().map(ToString::to_string).unwrap_or_default();
+			self.base.join_page = saved.join_page.clone();
+		}
+		if !self.edits.held(3) {
+			self.expiry = saved.guest_expiry.unwrap_or(crate::guests::DEFAULT_EXPIRY);
+			self.base.guest_expiry = saved.guest_expiry;
+		}
+		if !self.edits.held(4) {
+			self.appear = saved.guests_appear;
+			self.base.guests_appear = saved.guests_appear;
+		}
+	}
+
+	/// Whether the form holds anything to save.
+	pub(super) fn edited(&self) -> bool {
+		self.edits.any()
 	}
 
 	/// What to save over `saved`, if the form holds a change that can be
 	/// saved and was not tried as it is.
 	pub(super) fn next(&mut self, saved: &Saved) -> Option<Saved> {
-		if !self.edited(saved) {
+		self.undone();
+		if !self.edited() {
+			// Undone, so the same edit made again is tried anew.
+			self.tried = None;
 			return None;
 		}
 		let next = self.saved(saved).ok()?;
@@ -153,18 +325,71 @@ impl GuestForm {
 			return None;
 		}
 		self.tried = Some(next.clone());
+		self.edits.send();
 		Some(next)
-	}
-
-	/// Whether the form, after its save over `before`, still holds just
-	/// what it sent.
-	pub(super) fn sent(&self, before: &Saved) -> bool {
-		self.saved(before).ok().is_some_and(|now| Some(now) == self.tried)
 	}
 
 	/// Let the next change save, once a save of another finished.
 	pub(super) fn retry(&mut self) {
 		self.tried = None;
+	}
+
+	/// Follow a save that landed `after`. If it was this form's (`own`),
+	/// each edit it carried lets go, one dropped for another studio's too,
+	/// and one edited since is made over `after` from now on.
+	pub(super) fn landed(&mut self, after: &Saved, own: bool) {
+		if own {
+			let since = self.edits.landed();
+			for (field, since) in since.into_iter().enumerate() {
+				if since {
+					Self::copy(&mut self.base, after, field);
+				}
+			}
+		}
+		self.tried = None;
+		self.settle(after);
+	}
+
+	/// Follow this form's save, refused once it `dropped` edits for another
+	/// studio's: those let go, unless edited since, so what is left can be
+	/// fixed or undone.
+	pub(super) fn refused(&mut self, dropped: &[&str]) {
+		for (field, name) in GUEST_FIELDS.into_iter().enumerate() {
+			if dropped.contains(&name) {
+				self.edits.let_go(field);
+			}
+		}
+	}
+
+	/// Let go of each edit back to what it was made over, so an undone edit
+	/// never saves nor holds the show. Only with no save in flight, as one
+	/// in flight is made over what it lands.
+	fn undone(&mut self) {
+		let Ok(parsed) = self.parsed() else { return };
+		for field in 0..GUEST_FIELDS.len() {
+			let mut undone = self.base.clone();
+			Self::copy(&mut undone, &parsed, field);
+			if undone == self.base {
+				self.edits.drop(field);
+			}
+		}
+	}
+
+	/// Set `field`'s setting of `out` as `from` has it.
+	fn copy(out: &mut Saved, from: &Saved, field: usize) {
+		match field {
+			0 => out.room = from.room.clone(),
+			1 => out.room_key = from.room_key.clone(),
+			2 => out.join_page = from.join_page.clone(),
+			3 => out.guest_expiry = from.guest_expiry,
+			_ => out.guests_appear = from.guests_appear,
+		}
+	}
+
+	/// Set the room key, as picked from a file.
+	pub(super) fn pick_key(&mut self, key: &Path) {
+		self.key = key.display().to_string();
+		self.edits.mark(KEY);
 	}
 }
 
@@ -175,7 +400,11 @@ impl Panels {
 		self.follow_picker(ctx);
 		// Set again by the pane drawn, while one of its fields has the keyboard.
 		self.typing = false;
-		let Some(mut setting) = self.setting else { return };
+		let Some(mut setting) = self.setting else {
+			// Switching Both formats off on MODS asks too, with Settings closed.
+			self.confirm_restart(ctx);
+			return;
+		};
 		let frame = egui::Frame::new()
 			.fill(kit::P1)
 			.stroke(Stroke::new(1.0, egui::Color32::from_rgb(0x3b, 0x3b, 0x4a)))
@@ -217,16 +446,19 @@ impl Panels {
 						.auto_shrink([false, false])
 						.show(ui, |ui| match setting {
 							Setting::Show => self.show_pane(ui),
-							Setting::Destinations => self.destinations_pane(ui),
+							Setting::Destinations => {
+								self.destinations_pane(ui);
+								if self.controls.mods.on(Mod::Published) {
+									self.published(ui);
+								}
+							}
 							Setting::Recording => self.recording(ui),
 							Setting::Hotkeys => self.hotkeys(ui, fx),
 							Setting::Guests => self.guest_settings(ui),
 							Setting::Remote => self.remote_settings(ui),
-							Setting::Mods => self.mods_pane(ui),
 						});
-					// A pane closes the window by clearing it, as the scene
-					// graph's Open does, or opens another by naming it, as
-					// Remote's Set up the room does.
+					// A pane closes the window by clearing it, or opens another
+					// by naming it, as Remote's Set up the room does.
 					match self.setting {
 						None => closed = true,
 						Some(asked) => setting = asked,
@@ -295,6 +527,7 @@ impl Panels {
 				ui.painter()
 					.galley(pos2(at.left() + 38.0, at.center().y - name.size().y / 2.0), name, ink);
 			}
+			sought(ui, each.name(), at);
 			if response.clicked() {
 				*setting = each;
 			}
@@ -440,8 +673,8 @@ impl Panels {
 		row(
 			ui,
 			"Both at once",
-			"Also send a portrait picture, for phones, as its own broadcast beside the landscape one. Each \
-				 scene gets a portrait arrangement of its layers, and the machine encodes both.",
+			"Also send a portrait picture, for phones, in the same broadcast as the landscape one: each viewer \
+				 gets the one shaped like their screen. Each scene gets a portrait arrangement of its layers, and the machine encodes both.",
 			|ui| {
 				// As the scene file requires: only a canvas wider than tall turns.
 				let wide = current.width > current.height;
@@ -573,7 +806,7 @@ impl Panels {
 				}
 				help(
 					ui,
-					"A scene of another size cannot go on air. Publish it as its own broadcast instead, under Mods, Published scenes.",
+					"A scene of another size cannot go on air. Publish it as its own broadcast instead, under Destinations, with Published scenes on in MODS.",
 				);
 			});
 		toggle.labelled_by(label.inner);
@@ -827,7 +1060,7 @@ impl Panels {
 	}
 
 	/// Open the system's dialog to pick `what`, starting at `from`.
-	fn pick(&mut self, what: Picking, from: &std::path::Path) {
+	fn pick(&mut self, what: Picking, from: &Path) {
 		let from = from.to_path_buf();
 		let task = Task::spawn(&self.runtime, move || async move {
 			let dialog = rfd::AsyncFileDialog::new().set_directory(&from);
@@ -872,7 +1105,7 @@ impl Panels {
 			Picking::Key => {
 				let stream = self.controls.stream.lock().unwrap().clone();
 				let form = self.guests_form.get_or_insert_with(|| GuestForm::new(stream.saved()));
-				form.key = picked.display().to_string();
+				form.pick_key(&picked);
 			}
 		}
 	}
@@ -983,6 +1216,8 @@ impl Panels {
 		let layout = self.controls.mods.on(Mod::Layout);
 		let saved = stream.saved().clone();
 		let form = self.guests_form.get_or_insert_with(|| GuestForm::new(&saved));
+		form.settle(&saved);
+		let shown = form.shown();
 		let mut pick_key = false;
 		let mut typing = false;
 
@@ -992,6 +1227,10 @@ impl Panels {
 		let (dot, said) = match (&room, &failure) {
 			(_, Some(failure)) => (kit::ERR, format!("Guests cannot join: {failure}")),
 			(Some(room), None) => match room.renewal_failure() {
+				Some(failure) if room.renewal_failed() => (
+					kit::ERR,
+					format!("The studio cannot reach the room's relay, and does not dial it again: {failure}"),
+				),
 				Some(failure) => (kit::CUE, format!("Tokens are not renewing: {failure}")),
 				None => (
 					kit::OK,
@@ -1041,7 +1280,7 @@ impl Panels {
 				ui,
 				"Room key",
 				"Signs each guest's link, and only reaches inside the room. Make one with `moq auth generate \
-				 --root <relay path>/<room> --publish '**' --subscribe '**'`.",
+				 --root <relay path>/<room> --publish '' --subscribe ''`.",
 				overridden.room_key.then_some("--room-key"),
 				|ui| {
 					ui.horizontal(|ui| {
@@ -1103,6 +1342,7 @@ impl Panels {
 			}
 		});
 
+		form.edited_from(&shown);
 		let invalid = form.saved(&saved).err();
 		rule(ui);
 		ui.add_space(12.0);
@@ -1117,7 +1357,7 @@ impl Panels {
 			&& self
 				.guests_form
 				.as_ref()
-				.is_some_and(|form| form.tried.is_some() && form.edited(&saved));
+				.is_some_and(|form| form.tried.is_some() && form.edited());
 		if refused
 			&& ui.button("Try saving again").clicked()
 			&& let Some(form) = &mut self.guests_form
@@ -1130,45 +1370,31 @@ impl Panels {
 				.room_key
 				.as_ref()
 				.and_then(|key| key.parent())
-				.map(std::path::Path::to_path_buf)
+				.map(Path::to_path_buf)
 				.unwrap_or_else(|| self.engine.recorder.dir());
 			self.pick(Picking::Key, &from);
 		}
 	}
 
-	/// Save `saved`, with a new recordings folder, and move the recorder to
-	/// it, refusing any recording until both are done, so the file and the
+	/// Save `saved`, with a new recordings folder, which moves the recorder
+	/// to it, refusing any recording until both are done, so the file and the
 	/// recorder never name different folders: an unfinished recording is
-	/// repaired only in the folder the file names. On a thread of its own,
-	/// as any save is, so a slow disk never holds up the window.
-	fn move_recordings(&mut self, mut stream: crate::stream::Stream, saved: Saved, ctx: &egui::Context) {
+	/// repaired only in the folder the file names.
+	fn move_recordings(&mut self, stream: crate::stream::Stream, saved: Saved, ctx: &egui::Context) {
 		if self.refuse_overlap(Setting::Recording) {
 			return;
 		}
-		let engine = self.engine.clone();
-		let ctx = ctx.clone();
-		let (send, recv) = std::sync::mpsc::channel();
-		let spawned = std::thread::Builder::new().name("save".into()).spawn(move || {
-			let result = (|| -> anyhow::Result<crate::stream::Stream> {
-				let moving = engine.recorder.moving(&saved.folder(engine.autosave.path()))?;
-				stream.save(saved, &[])?;
-				moving.finish();
-				Ok(stream)
-			})();
-			let _ = send.send(result.map_err(|err| format!("{err:#}")));
-			// After the send, so the frame it asks for finds the result.
-			ctx.request_repaint();
-		});
 		self.saved = None;
-		self.saving = Some(super::live::Saving {
-			from: Setting::Recording,
-			retokened: false,
-			form: false,
-			task: match spawned {
-				Ok(_) => Task::Running(recv),
-				Err(err) => Task::Done(Err(format!("cannot save: {err}"))),
-			},
-		});
+		let base = stream.saved().clone();
+		self.saving = Some(super::live::Saving::start(
+			Setting::Recording,
+			stream,
+			base,
+			saved,
+			Vec::new(),
+			&self.engine,
+			ctx,
+		));
 	}
 
 	/// Refuse a save for the `from` pane while another runs, which would
@@ -1365,9 +1591,9 @@ impl Panels {
 		}
 	}
 
-	/// What Published scenes keeps in Settings, Mods, while on: scenes and
-	/// sources published on their own, and each published scene's virtual
-	/// camera.
+	/// What Published scenes keeps under Settings, Destinations, while on:
+	/// scenes and sources published on their own, and each published scene's
+	/// virtual camera.
 	pub(super) fn published(&mut self, ui: &mut Ui) {
 		let engine = self.engine.clone();
 		let (scenes, sources, published) = {
@@ -1385,7 +1611,7 @@ impl Panels {
 		let mut scene_publish = None;
 		row(
 			ui,
-			"Publish a scene as its own broadcast",
+			PUBLISH,
 			"It stays live whatever is on air, at its own size. Each one costs an encoder of its own.",
 			|ui| {
 				let others: Vec<(usize, &Scene)> = scenes
@@ -1540,22 +1766,6 @@ impl Panels {
 			self.report(result.map(|()| message));
 		}
 	}
-
-	/// The scene graph, in a window of its own, while open.
-	pub(super) fn graph_window(&mut self, ctx: &egui::Context, stage: Rect) {
-		if !self.graph_open {
-			return;
-		}
-		let mut open = true;
-		egui::Window::new("Scene graph")
-			.id(egui::Id::new("scene graph"))
-			.open(&mut open)
-			.frame(kit::popover_frame().inner_margin(egui::Margin::same(14)))
-			.collapsible(false)
-			.default_rect(stage.shrink(24.0))
-			.show(ctx, |ui| self.graph(ui));
-		self.graph_open = open;
-	}
 }
 
 /// A line across the pane, above the next row.
@@ -1629,8 +1839,9 @@ fn labeled(ui: &mut Ui, name: &str, help: &str, share: f32, control: impl FnOnce
 	sought(ui, name, rect);
 }
 
-/// The setting the palette found, by its row's name, and when, which its
-/// pane scrolls to once and lights for a moment.
+/// What the palette found or a mod's Show me points at, by its name, and
+/// when: a setting's row, a Settings pane, a page's tab, or a mod's card,
+/// which is scrolled to once and lit for a moment.
 #[derive(Clone)]
 struct Sought {
 	name: String,
@@ -1641,18 +1852,28 @@ struct Sought {
 /// The Show pane's disclosure of each scene's own size, by its name.
 pub(super) const SCENE_SIZES: &str = "Scene sizes";
 
-/// Whether the palette found the setting called `name`, which its pane has
-/// yet to light.
+/// Destinations' row publishing a scene, which Published scenes adds.
+pub(super) const PUBLISH: &str = "Publish a scene as its own broadcast";
+
+/// Whether the palette found the setting called `name`, which has yet to
+/// light.
 pub(super) fn seeking(ctx: &egui::Context, name: &str) -> bool {
 	let sought = ctx.data(|data| data.get_temp::<Sought>(egui::Id::new("sought setting")));
 	sought.is_some_and(|sought| sought.name == name)
 }
 
-/// How long a setting the palette found stays lit.
+/// Whether what is called `name` was sought and drawn, so lit.
+#[cfg(test)]
+pub(super) fn lit(ctx: &egui::Context, name: &str) -> bool {
+	let sought = ctx.data(|data| data.get_temp::<Sought>(egui::Id::new("sought setting")));
+	sought.is_some_and(|sought| sought.name == name && sought.scrolled)
+}
+
+/// How long what the palette found stays lit.
 const LIT: f64 = 1.5;
 
-/// Scroll Settings to the row called `name` and light it, as the palette
-/// does for a setting it found.
+/// Scroll to what is called `name` and light it, as the palette does for a
+/// setting it found.
 pub(super) fn seek(ctx: &egui::Context, name: &str) {
 	let since = ctx.input(|input| input.time);
 	let sought = Sought {
@@ -1663,9 +1884,9 @@ pub(super) fn seek(ctx: &egui::Context, name: &str) {
 	ctx.data_mut(|data| data.insert_temp(egui::Id::new("sought setting"), sought));
 }
 
-/// Scroll to the row called `name` at `rect` once, and light it a moment, if
-/// the palette found it.
-fn sought(ui: &mut Ui, name: &str, rect: Rect) {
+/// Scroll to what is called `name` at `rect` once, and light it a moment, if
+/// it was sought.
+pub(super) fn sought(ui: &mut Ui, name: &str, rect: Rect) {
 	let id = egui::Id::new("sought setting");
 	let Some(mut sought) = ui.ctx().data(|data| data.get_temp::<Sought>(id)) else {
 		return;
@@ -1874,20 +2095,19 @@ fn sized(canvas: Canvas, short: u32) -> Canvas {
 }
 
 /// What `canvas` costs in upload: the most its renditions and the audio
-/// send, as each rendition's ceiling allows, twice over, a picture in each
-/// format, if `both`.
+/// send, as each rendition's ceiling allows, with a picture in each format's
+/// renditions, if `both`, beside one audio track.
 fn upload(canvas: Canvas, both: bool) -> String {
-	// The portrait picture is a broadcast of its own, audio included.
 	let pictures = std::iter::once(canvas).chain(both.then(|| canvas.turned()));
-	let total: u64 = pictures
+	let video: u64 = pictures
 		.map(|canvas| {
 			let ladder = crate::ladder::sizes(canvas.size()).into_iter();
-			let video: u64 = ladder
+			ladder
 				.map(|size| crate::ladder::ceiling(size, canvas.framerate()).as_bps())
-				.sum();
-			video + crate::engine::AUDIO_BITRATE.as_bps()
+				.sum::<u64>()
 		})
 		.sum();
+	let total = video + crate::engine::AUDIO_BITRATE.as_bps();
 	let both = match both {
 		true => " in both formats",
 		false => "",
@@ -1919,9 +2139,57 @@ mod tests {
 		};
 		let mut form = GuestForm::new(&saved);
 		assert!(form.next(&saved).is_none(), "nothing to save");
+		let shown = form.shown();
 		form.expiry = crate::guests::DEFAULT_EXPIRY * 2;
+		form.edited_from(&shown);
 		let next = form.next(&saved).expect("a new lifetime saves");
 		assert_eq!(next.guest_expiry, Some(crate::guests::DEFAULT_EXPIRY * 2));
+	}
+
+	/// A save that lands lets go of each edit it carried, keeps one made
+	/// since, even back to what it was, and leaves one it did not carry.
+	#[test]
+	fn a_landed_save_lets_go_of_what_it_carried() {
+		let mut edits = Edits::<3>::new();
+		edits.mark(0);
+		edits.mark(1);
+		edits.send();
+		edits.mark(1);
+		edits.mark(2);
+		assert_eq!(edits.landed(), [false, true, false]);
+		assert_eq!([edits.held(0), edits.held(1), edits.held(2)], [false, true, true]);
+		edits.send();
+		assert_eq!(edits.landed(), [false; 3]);
+		assert!(!edits.any());
+	}
+
+	/// A save refused once it dropped the room and key for another studio's
+	/// lets go of them, leaving the join page, which, undone, lets go too,
+	/// so nothing holds the show.
+	#[test]
+	fn a_refused_guest_save_lets_go_of_what_it_dropped() {
+		let saved = Saved {
+			room: Some("room".into()),
+			room_key: Some("room.jwk".into()),
+			..Default::default()
+		};
+		let mut form = GuestForm::new(&saved);
+		let shown = form.shown();
+		form.room = "another".into();
+		form.key = "another.jwk".into();
+		form.page = "https://studio.example/join/".into();
+		form.edited_from(&shown);
+		form.next(&saved).expect("the edit saves");
+		form.refused(&["room", "room_key"]);
+		form.settle(&saved);
+		assert_eq!((form.room.as_str(), form.key.as_str()), ("room", "room.jwk"));
+		assert!(form.edited(), "the join page is held");
+
+		let shown = form.shown();
+		form.page.clear();
+		form.edited_from(&shown);
+		assert!(form.next(&saved).is_none(), "nothing to save");
+		assert!(!form.edited(), "the undone page lets go");
 	}
 
 	fn canvas(width: u32, height: u32, framerate: u32) -> Canvas {
@@ -1932,10 +2200,10 @@ mod tests {
 		}
 	}
 
-	/// The portrait picture is a broadcast of its own, as costly as the
-	/// landscape one.
+	/// The portrait picture's renditions cost as much as the landscape ones,
+	/// beside the one audio track.
 	#[test]
-	fn both_formats_want_twice_the_upload() {
+	fn both_formats_want_twice_the_video_upload() {
 		let canvas = canvas(1920, 1080, 30);
 		let wanted = |both| {
 			let said = upload(canvas, both);
@@ -1944,7 +2212,8 @@ mod tests {
 		};
 		assert!(upload(canvas, true).contains("1080p at 30 in both formats"));
 		assert!(
-			(wanted(true) - 2.0 * wanted(false)).abs() <= 0.1,
+			// The audio, 0.128 Mb/s, counted once, as said rounded.
+			(wanted(true) - (2.0 * wanted(false) - 0.128)).abs() <= 0.1,
 			"{} {}",
 			wanted(true),
 			wanted(false)

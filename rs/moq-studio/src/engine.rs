@@ -64,6 +64,13 @@ pub struct Gpu {
 }
 
 impl Gpu {
+	/// The backends the platform's encoder reads frames from: Media Foundation
+	/// exports only a Direct3D12 device's, so Windows opens that alone.
+	pub const BACKENDS: wgpu::Backends = match cfg!(windows) {
+		true => wgpu::Backends::DX12,
+		false => wgpu::Backends::all(),
+	};
+
 	/// Open the best adapter among `backends`.
 	pub async fn new(backends: wgpu::Backends) -> anyhow::Result<Self> {
 		let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -92,6 +99,32 @@ impl Gpu {
 			device,
 			queue,
 		})
+	}
+
+	/// egui's renderer on this device, so the window's preview and program
+	/// reach the screen without leaving the GPU.
+	pub fn egui(&self) -> eframe::egui_wgpu::WgpuConfiguration {
+		eframe::egui_wgpu::WgpuConfiguration {
+			wgpu_setup: eframe::egui_wgpu::WgpuSetup::Existing(eframe::egui_wgpu::WgpuSetupExisting {
+				instance: self.instance.clone(),
+				adapter: self.adapter.clone(),
+				device: self.device.clone(),
+				queue: self.queue.clone(),
+			}),
+			..Default::default()
+		}
+	}
+
+	/// A renderer on this device as the window's is, for drawing it
+	/// off-screen.
+	#[cfg(any(unix, test))]
+	pub fn render_state(&self) -> anyhow::Result<eframe::egui_wgpu::RenderState> {
+		Ok(pollster::block_on(eframe::egui_wgpu::RenderState::create(
+			&self.egui(),
+			&self.instance,
+			None,
+			eframe::egui_wgpu::RendererOptions::PREDICTABLE,
+		))?)
 	}
 }
 
@@ -822,9 +855,11 @@ pub struct Stats {
 	/// hold.
 	pub recording: Arc<VideoStats>,
 	/// Each published scene's video, by the scene's name, while it is
-	/// published, and the portrait picture's, as [`moq_scene::PORTRAIT`],
-	/// while the show goes out in both.
+	/// published.
 	published: Mutex<BTreeMap<String, Arc<VideoStats>>>,
+	/// The portrait picture's renditions in the program's broadcast, while on
+	/// air and the show goes out in both.
+	portrait: Mutex<Option<Arc<VideoStats>>>,
 	/// The video encoders open: the program's, each published scene's, the
 	/// recording's, and the sources'.
 	pub sessions: Sessions,
@@ -986,6 +1021,12 @@ impl Stats {
 			.collect()
 	}
 
+	/// The portrait picture's renditions, while on air and the show goes out
+	/// in both.
+	pub fn portrait(&self) -> Option<Arc<VideoStats>> {
+		self.portrait.lock().unwrap().clone()
+	}
+
 	/// Why the program's output stopped, if it did.
 	pub fn error(&self) -> Option<String> {
 		let video = self.video.error();
@@ -1142,6 +1183,8 @@ pub struct Engine {
 	on_air_program: tokio::sync::watch::Sender<Option<moq_net::broadcast::Consumer>>,
 	/// Records the program, and each source too if asked.
 	pub recorder: record::Recorder,
+	/// Saves replay clips while this show is open.
+	pub clips: crate::replay::Saves,
 	/// The room guests join, while the show has one, and what follows it.
 	room: Mutex<Option<Joined>>,
 	/// The path of every room followed this run, so the panic key still mutes
@@ -1168,6 +1211,10 @@ pub struct Engine {
 	threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
 	/// Each source thread's end, which [`close`](Self::close) waits on.
 	running: Mutex<Vec<tokio::sync::oneshot::Receiver<()>>>,
+	/// Never sent: its receivers see it close once the engine drops, which
+	/// [`release`](Self::release) waits on. Last, so every other field, the
+	/// GPU device among them, has dropped first.
+	dropped: tokio::sync::watch::Sender<()>,
 }
 
 /// The audio the program publishes.
@@ -1308,6 +1355,7 @@ impl Engine {
 			handoff: Mutex::default(),
 			on_air_program: tokio::sync::watch::Sender::new(None),
 			recorder,
+			clips: Default::default(),
 			room: Mutex::default(),
 			rooms: Mutex::default(),
 			guests_appear: Default::default(),
@@ -1318,6 +1366,7 @@ impl Engine {
 			stopped: tokio::sync::watch::Sender::new(false),
 			threads: Mutex::default(),
 			running: Mutex::default(),
+			dropped: tokio::sync::watch::Sender::new(()),
 		});
 		let Publish {
 			recording,
@@ -1439,7 +1488,7 @@ impl Engine {
 		let announced = self
 			.subscribe
 			.consume()
-			.scope(room.path(), &moq_auth::Pattern::all().into())
+			.scope(room.path(), &moq_auth::Prefix::all().into())
 			.context("cannot follow the room")?;
 		if let Some(origin) = room.origin() {
 			let program = self.on_air_program.subscribe();
@@ -1542,6 +1591,20 @@ impl Engine {
 		if kio::clock::timeout(CLOSE, closing).await.is_err() {
 			tracing::warn!(timeout = ?CLOSE, "quitting before every source stopped and every relay drained");
 		}
+	}
+
+	/// Drop this reference to the engine, after [`close`](Self::close), and
+	/// wait for the last one to drop, bounded at [`CLOSE`]. A thread or task
+	/// left holding it would otherwise destroy what it holds, such as the GPU
+	/// device, while the process exits. Fails if it outlived the bound.
+	pub async fn release(self: Arc<Self>) -> anyhow::Result<()> {
+		let mut dropped = self.dropped.subscribe();
+		drop(self);
+		// Fails only once the sender drops, as nothing sends.
+		let closed = async { while dropped.changed().await.is_ok() {} };
+		kio::clock::timeout(CLOSE, closed)
+			.await
+			.map_err(|_| anyhow::anyhow!("the studio was still held {CLOSE:?} after quitting"))
 	}
 
 	/// Run `task` on the runtime until [`stop`](Self::stop), for work that
@@ -1845,6 +1908,7 @@ impl Engine {
 		health::Local {
 			rendered: stats.rendered.load(Ordering::Relaxed),
 			broadcasts: std::iter::once(program).chain(published).collect(),
+			portrait: stats.portrait().map(|portrait| video(&portrait, portrait.error())),
 			grants: stats.grants(),
 			stalled,
 			dark,
@@ -1957,6 +2021,7 @@ impl Engine {
 					retired.extend(ending.ended);
 				}
 				self.stats.published.lock().unwrap().clear();
+				self.stats.portrait.lock().unwrap().take();
 			}
 			if let Some(starting) = starting {
 				air = Some(starting);
@@ -1973,36 +2038,36 @@ impl Engine {
 
 				// On air, each published scene's line starts once it is
 				// published, in a broadcast of its own, and ends once it no
-				// longer is, as does the portrait picture's while the show
-				// goes out in portrait.
+				// longer is; the portrait picture's, in the program's
+				// broadcast, while the show goes out in portrait.
 				let published = published(&state.collection);
 				let portrait = state.collection.portrait_canvas();
-				let extras: Vec<(Extra, Canvas)> = published
-					.iter()
-					.map(|(name, canvas)| (Extra::Scene(name.clone()), *canvas))
-					.chain(portrait.map(|canvas| (Extra::Portrait, canvas)))
-					.collect();
 				if let Some(air) = &mut air {
-					// One whose name now carries the other kind, such as a scene
-					// named as the portrait picture before it went out in both,
-					// ends too, so its viewers see it end.
-					let gone: Vec<Extra> = air
+					let stats = &self.stats;
+					retired.extend(air.set_portrait(portrait, || {
+						let video = Arc::new(VideoStats::default());
+						*stats.portrait.lock().unwrap() = Some(video.clone());
+						video
+					}));
+					if portrait.is_none() {
+						stats.portrait.lock().unwrap().take();
+					}
+					let gone: Vec<String> = air
 						.lines
 						.keys()
-						.filter(|line| !extras.iter().any(|(extra, _)| extra == *line))
+						.filter(|line| !published.iter().any(|(name, _)| *line == name))
 						.cloned()
 						.collect();
-					for extra in gone {
-						if let Some(Some((line, broadcast))) = air.lines.remove(&extra) {
+					for name in gone {
+						if let Some(Some((line, broadcast))) = air.lines.remove(&name) {
 							retired.push(line.end(Some(broadcast)));
 						}
-						self.stats.published.lock().unwrap().remove(extra.name());
+						self.stats.published.lock().unwrap().remove(&name);
 					}
-					for (extra, canvas) in &extras {
-						let name = extra.name();
-						let started = !air.lines.contains_key(extra);
+					for (name, canvas) in &published {
+						let started = !air.lines.contains_key(name);
 						let extras = &air.extras;
-						let line = air.lines.entry(extra.clone()).or_insert_with(|| {
+						let line = air.lines.entry(name.clone()).or_insert_with(|| {
 							let video = Arc::new(VideoStats::default());
 							self.stats
 								.published
@@ -2014,20 +2079,12 @@ impl Engine {
 								.inspect_err(|err| video.fail(format!("{err:#}")))
 								.ok()
 						});
-						// Its audio follows the audio scene it carries from now on:
-						// the portrait picture's, the program's, with the sources
-						// published independently in it, as it carries no
-						// composition.
-						let mix = match extra {
-							Extra::Portrait => state
-								.collection
-								.program_audio()
-								.and_then(|audio| state.sources.listened(audio)),
-							Extra::Scene(name) => state
-								.collection
-								.published_audio(name)
-								.and_then(|audio| state.sources.mix(audio)),
-						};
+						// Its audio follows the audio scene it carries from now on,
+						// leaving out the sources published independently.
+						let mix = state
+							.collection
+							.published_audio(name)
+							.and_then(|audio| state.sources.mix(audio));
 						if (synced || started)
 							&& let Some((_, broadcast)) = line
 							&& let Some(mix) = mix
@@ -2050,8 +2107,7 @@ impl Engine {
 				let cameras = &state.cameras;
 				let lines = air.as_ref().map(|air| &air.lines);
 				let wants = |name: &str| {
-					let extra = Extra::Scene(name.to_string());
-					matches!(lines.and_then(|lines| lines.get(&extra)), Some(Some((line, _))) if line.wants())
+					matches!(lines.and_then(|lines| lines.get(name)), Some(Some((line, _))) if line.wants())
 						|| cameras
 							.get(&Some(name.to_string()))
 							.is_some_and(crate::vcam::Camera::wanted)
@@ -2093,15 +2149,14 @@ impl Engine {
 				}
 				let program = (compositor.program().clone(), compositor.canvas());
 				let texture = |scene: &str| compositor.output(scene).and_then(moq_scene::Output::texture).cloned();
-				let portrait = compositor.portrait().map(|(texture, canvas)| (texture.clone(), canvas));
 				Drawn {
+					portrait: compositor.portrait().map(|(texture, canvas)| (texture.clone(), canvas)),
 					published: published
 						.into_iter()
 						.map(|(name, canvas)| {
 							let texture = texture(&name);
-							(Extra::Scene(name), texture, canvas)
+							(name, texture, canvas)
 						})
-						.chain(portrait.map(|(texture, canvas)| (Extra::Portrait, Some(texture), canvas)))
 						.collect(),
 					recorded: match recorded {
 						Some(scene) => (texture(&scene), recorded_canvas),
@@ -2124,8 +2179,11 @@ impl Engine {
 			recording.feed(texture.as_ref(), recorded, timestamp);
 			if let Some(air) = &mut air {
 				air.main.feed(Some(&program), canvas, timestamp);
-				for (extra, texture, canvas) in drawn.published {
-					if let Some(Some((line, _))) = air.lines.get_mut(&extra) {
+				if let (Some(line), Some((texture, canvas))) = (&mut air.portrait, &drawn.portrait) {
+					line.feed(Some(texture), *canvas, timestamp);
+				}
+				for (name, texture, canvas) in drawn.published {
+					if let Some(Some((line, _))) = air.lines.get_mut(&name) {
 						line.feed(texture.as_ref(), canvas, timestamp);
 					}
 				}
@@ -2183,7 +2241,7 @@ impl Engine {
 		let mut next = None;
 		let mut wanted = false;
 		while let Some(block) = follow.read().await {
-			let was = std::mem::replace(&mut wanted, audio.demand().wanted().is_some());
+			let was = std::mem::replace(&mut wanted, audio.demand().wanted());
 			if !wanted {
 				if was && let Err(err) = audio.discontinuity() {
 					fail(err);
@@ -2205,7 +2263,7 @@ impl Engine {
 				continue;
 			};
 			let data: Vec<u8> = block.data.iter().flat_map(|sample| sample.to_le_bytes()).collect();
-			if let Err(err) = audio.write(&moq_audio::Frame::new(Bytes::from(data), timestamp)) {
+			if let Err(err) = audio.write(&moq_audio::Frame::new(timestamp, Bytes::from(data))) {
 				fail(err);
 				// Readers see the audio fail rather than go away unfinished.
 				audio.abort(moq_net::StreamError::Internal.into());
@@ -2283,20 +2341,20 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, canvas: Canvas, start: Instant) 
 	// not use hardware, such as NVENC beside an integrated GPU it cannot read, a
 	// source may still reach it from the CPU.
 	let kind = match Probe::open(gpu, canvas, false).await {
-		Ok(probe) if !probe.hardware() => moq_video::encode::Kind::Auto,
-		Ok(_) => moq_video::encode::Kind::Hardware,
+		Ok(probe) if !probe.hardware() => moq_video::encode::Backend::Auto,
+		Ok(_) => moq_video::encode::Backend::Hardware,
 		Err(err) => {
 			stats.video.fail(format!("{err:#}"));
-			moq_video::encode::Kind::Hardware
+			moq_video::encode::Backend::Hardware
 		}
 	};
-	let capped = matches!(kind, moq_video::encode::Kind::Hardware) || stats.sessions.is_capped();
+	let capped = matches!(kind, moq_video::encode::Backend::Hardware) || stats.sessions.is_capped();
 	let reclaim = capped.then(|| stats.sessions.clone());
 	let sources = moq_scene::publish::Publish::new(clock.clone(), kind, stats.sessions.clone())?;
 	let recorded_video = Renditions {
 		gpu: gpu.clone(),
 		broadcast: recorder.clone(),
-		timebase: recorded.timebase(),
+		catalog: recorded.clone(),
 		record: true,
 		reclaim: reclaim.clone(),
 		bandwidth: moq_net::bandwidth::Allocator::unlimited(),
@@ -2305,6 +2363,7 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, canvas: Canvas, start: Instant) 
 		stats: stats.clone(),
 		video: stats.recording.clone(),
 		grants: String::new(),
+		preference: 0,
 	};
 	let (input, options) = audio_options();
 	let recorded_audio = moq_audio::encode::Producer::new(&mut recorder, recorded.clone(), input, &options)?;
@@ -2373,9 +2432,10 @@ struct Renditions {
 	/// itself, holding the recording's video and its own encoding of the mix
 	/// it holds, listed in a catalog of its own on the program's clock.
 	broadcast: moq_net::broadcast::Producer,
-	/// Shared by every rendition, so each lands on the catalog's clock the same
-	/// way and a switch keeps the video in step with the audio.
-	timebase: moq_mux::catalog::Timebase<moq_scene::publish::Ext>,
+	/// The catalog listing every rendition. Each writes the program clock's
+	/// timestamps verbatim, the catalog's clock, so a switch keeps the video in
+	/// step with the audio.
+	catalog: moq_mux::catalog::Producer<moq_scene::publish::Ext>,
 	/// Whether this is the recording's: its one rendition the full size, at
 	/// full quality whatever the grant, rather than the published full and
 	/// half sizes.
@@ -2399,6 +2459,10 @@ struct Renditions {
 	/// its name: empty for the program, and a published scene's name and a
 	/// slash.
 	grants: String,
+	/// Each rendition's [preference](hang::catalog::VideoConfig::preference):
+	/// zero, or lower for the portrait picture's, which shares the program's
+	/// catalog, so a viewer without a viewport takes the show's main format.
+	preference: i32,
 }
 
 impl Renditions {
@@ -2446,19 +2510,21 @@ impl Renditions {
 				role,
 				exporter,
 				config,
-				video,
+				mut video,
 			} = probed;
-			let (broadcast, timebase) = (&self.broadcast, &self.timebase);
-			let reserved = timebase.reserve().with_interval(config.effective_join());
+			video.preference = self.preference;
+			let (broadcast, catalog) = (&self.broadcast, &self.catalog);
+			let reserved = catalog.reserve().with_interval(config.effective_join());
 			let suffix = moq_scene::publish::suffix(&video.codec)?;
 			let rank = role as usize;
 			let priority = match role {
 				Role::Record => hang::catalog::PRIORITY.video,
 				_ => ladder::priority(rank, ceilings.len()),
 			};
-			let info = reserved.track_info(priority).with_refresh(ladder::REFRESH);
-			let track = broadcast.unique_track(suffix, info)?;
-			let producer = moq_video::encode::Producer::new(track.clone(), reserved, video)?;
+			let refresh = moq_net::track::Refresh::default().with_ratio(ladder::REFRESH);
+			let info = reserved.track_info(priority).with_refresh(refresh);
+			let track = broadcast.unique_track(suffix, info);
+			let producer = moq_video::encode::Publisher::new(track.clone(), reserved, video)?;
 			let (gate, grant) = match role {
 				// Reads nothing from the connection, so it always encodes at its
 				// ceiling, and only while recorded.
@@ -2580,7 +2646,7 @@ impl Probe {
 
 	/// Whether the canvas size took a hardware encoder.
 	fn hardware(&self) -> bool {
-		!matches!(&self.rungs[0].config.kind, moq_video::encode::Kind::Named(name) if name == "openh264")
+		!matches!(&self.rungs[0].config.backend, moq_video::encode::Backend::Named(name) if name == "openh264")
 	}
 
 	/// Open a throwaway encoder of each of `canvas`'s renditions on what `gpu`
@@ -2597,13 +2663,13 @@ impl Probe {
 				.zip(ladder::sizes(size))
 				.collect(),
 		};
-		let mut kind = moq_video::encode::Kind::Auto;
+		let mut kind = moq_video::encode::Backend::Auto;
 		let mut rungs = Vec::new();
 		let mut refused = Vec::new();
 		for (role, size) in roles {
 			let mut config = moq_video::encode::Config::new(size.width, size.height, framerate);
 			config.bitrate = Some(ladder::ceiling(size, framerate));
-			config.kind = kind.clone();
+			config.backend = kind.clone();
 			let probed = Exporter::new(&gpu.device, &gpu.queue, &config)
 				.await
 				.with_context(|| format!("cannot encode a {}x{} canvas", size.width, size.height));
@@ -2616,7 +2682,7 @@ impl Probe {
 					continue;
 				}
 			};
-			kind = config.kind.clone();
+			kind = config.backend.clone();
 			rungs.push(Probed {
 				role,
 				exporter,
@@ -2831,37 +2897,19 @@ impl Line {
 	}
 }
 
-/// Each published scene's line and broadcast, and the portrait picture's, or
-/// `None` once it failed to start, which is not retried until it starts
-/// again.
-type Lines = BTreeMap<Extra, Option<(Line, Broadcast)>>;
-
-/// A picture going out as a broadcast of its own, beneath the program's.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Extra {
-	/// A published scene, by name.
-	Scene(String),
-	/// The portrait picture, while the show goes out in both.
-	Portrait,
-}
-
-impl Extra {
-	/// Where it goes out, beneath the program's broadcast.
-	fn name(&self) -> &str {
-		match self {
-			Self::Scene(name) => name,
-			Self::Portrait => moq_scene::PORTRAIT,
-		}
-	}
-}
+/// Each published scene's line and broadcast, or `None` once it failed to
+/// start, which is not retried until it starts again.
+type Lines = BTreeMap<String, Option<(Line, Broadcast)>>;
 
 /// What one tick drew, for the encoders.
 struct Drawn {
 	/// The program, at its canvas.
 	program: (wgpu::Texture, Canvas),
-	/// Each published scene, unless not drawn, at its canvas, and the
-	/// portrait picture, while the show goes out in portrait.
-	published: Vec<(Extra, Option<wgpu::Texture>, Canvas)>,
+	/// The portrait picture, at its canvas, while the show goes out in
+	/// portrait.
+	portrait: Option<(wgpu::Texture, Canvas)>,
+	/// Each published scene, unless not drawn, at its canvas.
+	published: Vec<(String, Option<wgpu::Texture>, Canvas)>,
 	/// What recordings hold, unless not drawn, at its canvas.
 	recorded: (Option<wgpu::Texture>, Canvas),
 }
@@ -3008,7 +3056,7 @@ impl Extras {
 			.with_context(|| format!("cannot announce the broadcast of scene `{name}`"))?;
 		let graded = match &self.graded {
 			Some(scenes) => {
-				let observer = hang::health::Observer::new(path.clone(), Some(publication.instance()));
+				let observer = hang::health::Observer::new(path.clone(), Some(publication.identity()));
 				Some(scenes.follow(name, observer, catalog.clone())?)
 			}
 			None => None,
@@ -3017,7 +3065,7 @@ impl Extras {
 		let renditions = Renditions {
 			gpu: self.gpu.clone(),
 			broadcast,
-			timebase: catalog.timebase(),
+			catalog: catalog.clone(),
 			record: false,
 			reclaim: self.reclaim.clone(),
 			bandwidth: self.bandwidth.clone(),
@@ -3026,6 +3074,7 @@ impl Extras {
 			stats: self.stats.clone(),
 			video,
 			grants: format!("{name}/"),
+			preference: 0,
 		};
 		let broadcast = Broadcast {
 			publication,
@@ -3191,7 +3240,7 @@ struct Job {
 	rendition: Option<u64>,
 	/// Whether frames reach the encoder as GPU surfaces.
 	zero_copy: bool,
-	producer: moq_video::encode::Producer,
+	producer: moq_video::encode::Publisher,
 	/// The producer's track, to see who joins it.
 	track: moq_net::track::Producer,
 	config: moq_video::encode::Config,
@@ -3626,7 +3675,7 @@ mod tests {
 	/// A relay of its own, running, with a client that trusts it, what it
 	/// routes, and the config that makes another client for it.
 	async fn test_relay() -> (Relay, moq_net::origin::Consumer, moq_tokio::connect::Config) {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
 		let routes = fixture.relay.cluster().origin.consume();
@@ -3727,7 +3776,7 @@ mod tests {
 	/// in the collection rather than by a gesture, which held nothing, holds
 	/// it where it puts it.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn an_undo_puts_back_a_layer_keeping_clear() {
 		let dir = tempfile::tempdir().unwrap();
 		let mut loaded = red_canvas();
@@ -3751,7 +3800,7 @@ mod tests {
 		(loaded.collection.scenes[0].items).push(moq_scene::Item::new("blue", slot));
 		let main = loaded.collection.scenes[0].name.clone();
 		let red = loaded.collection.scenes[0].items[1].id;
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, loaded)
 			.await
@@ -3889,7 +3938,7 @@ mod tests {
 				assert_eq!(file.written, data.len() as u64);
 				let mut cursor = std::io::Cursor::new(data.as_slice());
 				assert!(
-					moq_mux::container::mp4::repair(&mut cursor).unwrap().is_none(),
+					moq_mux::container::mp4::repair(&mut cursor, &[]).unwrap().is_none(),
 					"a regular MP4"
 				);
 				let mut cursor = std::io::Cursor::new(data.as_slice());
@@ -3918,13 +3967,13 @@ mod tests {
 	/// lists the program alone and the source's broadcast ends, and quitting
 	/// ends the composition. Each is read off the relay, as a viewer would.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn the_studio_publishes_a_composition() {
 		use moq_mux::catalog::Stream;
 		use moq_scene::composition::Ext;
 
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let mut loaded = red_canvas();
 		loaded.collection.published.insert("red".into(), Default::default());
@@ -3963,7 +4012,7 @@ mod tests {
 				if announce.prefix.as_str() == "studio"
 					&& matches!(event.kind, RouteKind::Start | RouteKind::Update | RouteKind::Restart)
 				{
-					return announce.route.instance().clone();
+					return announce.route.identity().clone();
 				}
 			}
 		})
@@ -4021,7 +4070,7 @@ mod tests {
 		let mut own = moq_mux::catalog::Consumer::<()>::new(&source, Default::default())
 			.await
 			.expect("the source's catalog");
-		let read = own.next().await.unwrap().expect("a catalog");
+		let read = own.next().await.unwrap().expect("a catalog").value;
 		assert_eq!(read.sync.clock, engine.program.clock.wall(), "the program's clock");
 		assert!(!read.binary.tracks.is_empty(), "the color's still");
 
@@ -4077,10 +4126,10 @@ mod tests {
 	/// reported once, as stalled, as its layer's row says; one dark only is
 	/// reported as dark.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn a_lost_picture_is_reported_once() {
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
 			.await
@@ -4114,10 +4163,10 @@ mod tests {
 	/// mix other than the one on program records its audio.
 
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn the_program_records_without_a_relay() {
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
 			.await
@@ -4158,8 +4207,10 @@ mod tests {
 		let files = finished(&engine.recorder).await;
 		assert_eq!(files, [["soun", "vide"], ["soun", "vide"]]);
 		let status = engine.recorder.status().unwrap();
+		// The second file takes the first's name, numbered.
+		let first = status.files[0].path.file_stem().unwrap().to_string_lossy();
 		let name = status.files[1].path.file_name().unwrap().to_string_lossy();
-		assert!(name.ends_with("Z (2).mp4"), "{name}");
+		assert_eq!(name, format!("{first} (2).mp4"));
 
 		{
 			let mut state = engine.state.lock().unwrap();
@@ -4209,7 +4260,7 @@ mod tests {
 	/// as does the clip once a scene on air places it. The program shows the
 	/// clip, and what its source's mask reads, while a stinger plays it.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn the_program_rests_a_stinger_clip() {
 		let dir = tempfile::tempdir().unwrap();
 		let clip = include_bytes!("../../moq-scene/src/test_data/clip.mkv");
@@ -4242,7 +4293,7 @@ mod tests {
 			..Default::default()
 		};
 		loaded.collection.video.insert("sting".into(), video);
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, loaded)
 			.await
@@ -4311,7 +4362,7 @@ mod tests {
 	/// is not there at all. The panic key then cuts at once to the safe scene,
 	/// even part way through the transition.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn a_pad_takes_and_the_panic_key_cuts_to_safety() {
 		let dir = tempfile::tempdir().unwrap();
 		let mut loaded = red_canvas();
@@ -4332,7 +4383,7 @@ mod tests {
 		collection
 			.scenes
 			.extend([moq_scene::Scene::new("Guest"), brb, portrait]);
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, loaded)
 			.await
@@ -4393,7 +4444,7 @@ mod tests {
 	/// and the scene on program is never cued: cueing it, or taking it,
 	/// clears the cue.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn a_cue_waits_for_take() {
 		let dir = tempfile::tempdir().unwrap();
 		let mut loaded = red_canvas();
@@ -4410,7 +4461,7 @@ mod tests {
 		collection.scenes.extend([moq_scene::Scene::new("Guest"), portrait]);
 		let host = moq_scene::Source::Broadcast { path: "host".into() };
 		collection.sources.insert("host".into(), host);
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, loaded)
 			.await
@@ -4596,7 +4647,7 @@ mod tests {
 			for action in [Action::Cut, Action::Transition] {
 				assert_eq!(
 					controls.clone().press(&action),
-					Err("Studio mode is off in the studio's Settings, Mods".into())
+					Err("Studio mode is off in the studio's MODS page".into())
 				);
 			}
 			assert_eq!(controls.desk().program.as_deref(), Some("Guest"));
@@ -4691,7 +4742,7 @@ mod tests {
 
 		let connect = url::Url::parse("https://relay.example/show").unwrap();
 		let page = url::Url::parse("https://studio.example/join/").unwrap();
-		let key = tests::key("show/guests", &["**"], &["**"]);
+		let key = tests::key("show/guests", &[""], &[""]);
 		let room = Room::new(&connect, "guests", key, page, tests::EXPIRY).unwrap();
 		let (draft, muted, _) = silence(&collection, &[room.path().clone()]).unwrap();
 		assert_eq!(muted, ["alice", "alice screen", "desk", "lav"]);
@@ -4891,7 +4942,7 @@ mod tests {
 		// Audio is listed from the start, and the video once its encoder opens.
 		let catalog = kio::clock::timeout(TIMEOUT, async {
 			loop {
-				let catalog = catalogs.next().await.expect("catalog").expect("a catalog");
+				let catalog = catalogs.next().await.expect("catalog").expect("a catalog").value;
 				if !catalog.video.renditions.is_empty() {
 					return catalog;
 				}
@@ -4946,9 +4997,9 @@ mod tests {
 	/// viewer the relay serves, then its broadcast; unpublishing gives its
 	/// session back.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn a_published_scene_has_its_own_broadcast() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
 		let relay = fixture.relay.cluster().origin.consume();
@@ -4960,7 +5011,7 @@ mod tests {
 		let client = client.init(Default::default()).expect("client");
 
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let relays = vec![Relay {
 			client,
@@ -5107,17 +5158,15 @@ mod tests {
 		assert_eq!(engine.stats.sessions.open(), 0);
 	}
 
-	/// A show going out in portrait too sends its portrait picture as a
-	/// broadcast of its own beneath the program's, turned on its side, with
-	/// the program's audio scene, holding an encode session of its own;
-	/// turning portrait off ends it, giving the session back. A scene
-	/// published where it goes out, until one edit unpublishes it and turns
-	/// portrait on, ends its broadcast, so its viewers see it end rather than
-	/// the portrait picture take its place.
+	/// A show going out in portrait too adds its portrait picture's renditions
+	/// to the program's broadcast, turned on its side and ranked below the
+	/// landscape ones, beside the program's one sound, holding an encode
+	/// session of its own; turning portrait off ends them and drops them from
+	/// the catalog, giving the session back, while the program goes on.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
-	async fn the_portrait_picture_has_its_own_broadcast() {
-		let _ = moq_tokio::crypto::install_default();
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
+	async fn the_portrait_picture_is_renditions_of_the_program() {
+		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
 		let relay = fixture.relay.cluster().origin.consume();
@@ -5131,7 +5180,7 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let tone = include_bytes!("../../moq-scene/src/test_data/tone.webm");
 		std::fs::write(dir.path().join("tone.webm"), tone).unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let relays = vec![Relay {
 			client,
@@ -5147,74 +5196,89 @@ mod tests {
 		};
 		collection.sources.insert("tone".into(), tone);
 		collection.audio_scenes[0].sounds.insert("tone".into());
-		let mut published = collection.scenes[0].clone();
-		published.name = moq_scene::PORTRAIT.into();
-		for item in &mut published.items {
-			item.id = moq_scene::Id::fresh();
-		}
-		published.published = true;
-		collection.scenes.push(published);
 		let engine = start(gpu, relays, dir.path(), autosave, loaded)
 			.await
 			.expect("the studio starts");
 
-		let path = format!("studio/{}", moq_scene::PORTRAIT);
-		let (scene, catalogs, catalog) = routed(&relay, &path).await;
-		let renditions = catalog.video.renditions.iter();
-		let mut wide = renditions.filter(|(_, config)| config.coded_width == Some(640));
-		let (video, _) = wide.next().expect("the scene at the program's size");
-		let track = served(&scene, video).await;
-		{
-			// Red fills the landscape picture, and is fitted across the
-			// middle of the portrait one.
-			let mut state = engine.state.lock().unwrap();
-			let mut draft = state.collection().draft("Both");
-			let unpublished = moq_scene::Scene {
-				published: false,
-				..state.collection().scenes[1].clone()
-			};
-			draft.set_scene(1, unpublished).unwrap();
-			draft.set_portrait(true).unwrap();
-			state.commit(draft, None).unwrap();
-		}
-		ended(catalogs, track).await;
-		kio::clock::timeout(TIMEOUT, scene.closed())
-			.await
-			.expect("the scene's broadcast ends");
-
-		let (broadcast, catalogs, catalog) = routed(&relay, &path).await;
-		assert!(catalog.audio.enabled().next().is_some(), "its audio");
-		let (video, config) = catalog
+		let (broadcast, mut catalogs, catalog) = routed(&relay, "studio").await;
+		assert!(
+			catalog
+				.video
+				.renditions
+				.values()
+				.all(|config| config.coded_width > config.coded_height),
+			"landscape alone: {catalog:?}"
+		);
+		let wide = catalog
 			.video
 			.renditions
 			.iter()
-			.find(|(_, config)| config.coded_width == Some(360))
-			.expect("the canvas turned");
-		assert_eq!(config.coded_height, Some(640));
-		let video = video.clone();
-		let mut tall = Viewer::watch(&broadcast, &catalog, moq_video::Size::new(360, 640)).await;
-		tall.sees(RED).await;
+			.find(|(_, config)| config.coded_width == Some(640))
+			.map(|(name, _)| name.clone())
+			.expect("the canvas size");
+		let program = served(&broadcast, &wide).await;
+		{
+			let mut state = engine.state.lock().unwrap();
+			let mut draft = state.collection().draft("Both");
+			draft.set_portrait(true).unwrap();
+			state.commit(draft, None).unwrap();
+		}
+		let tall = |catalog: &hang::Catalog| {
+			let mut tall = catalog
+				.video
+				.renditions
+				.iter()
+				.filter(|(_, config)| config.coded_height == Some(640));
+			tall.next().map(|(name, config)| (name.clone(), config.clone()))
+		};
+		let catalog = kio::clock::timeout(TIMEOUT, async {
+			loop {
+				let catalog = catalogs.next().await.expect("catalog").expect("a catalog").value;
+				if tall(&catalog).is_some() {
+					return catalog;
+				}
+			}
+		})
+		.await
+		.expect("the program lists the portrait picture");
+		let (video, config) = tall(&catalog).unwrap();
+		assert_eq!(config.coded_width, Some(360), "the canvas turned");
+		assert_eq!(config.preference, -1, "ranked below landscape");
+		let (first, _) = catalog.video.ranked().next().unwrap();
+		assert_eq!(first, &wide, "a consumer without a viewport takes landscape");
+		assert_eq!(catalog.audio.renditions.len(), 1, "one sound");
+		let mut viewer = Viewer::watch(&broadcast, &catalog, moq_video::Size::new(360, 640)).await;
+		viewer.sees(RED).await;
 		// The tone peaks near 0.1 (-20 dBFS).
-		tall.hears(Duration::ZERO, Duration::ZERO, 0.05).await;
+		viewer.hears(Duration::ZERO, Duration::ZERO, 0.05).await;
 		assert_eq!(engine.stats.sessions.open(), 2, "one full size each");
+		assert!(engine.stats.portrait().is_some());
 
-		let track = served(&broadcast, &video).await;
+		let (mut track, first) = served(&broadcast, &video).await;
 		{
 			let mut state = engine.state.lock().unwrap();
 			let mut draft = state.collection().draft("Landscape");
 			draft.set_portrait(false).unwrap();
 			state.commit(draft, None).unwrap();
 		}
-		ended(catalogs, track).await;
-		kio::clock::timeout(TIMEOUT, broadcast.closed())
-			.await
-			.expect("the portrait broadcast ends");
+		kio::clock::timeout(TIMEOUT, async {
+			let mut group = Some(first);
+			while let Some(mut current) = group {
+				while current.read_frame().await.expect("the video finishes").is_some() {}
+				group = track.recv_group().await.expect("the video finishes");
+			}
+			while tall(&catalogs.next().await.expect("catalog").expect("a catalog").value).is_some() {}
+		})
+		.await
+		.expect("the portrait renditions end");
 		assert_eq!(engine.stats.sessions.open(), 1, "its session given back");
+		assert!(engine.stats.portrait().is_none());
 		let stopping = engine.clone();
 		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
 		kio::clock::timeout(TIMEOUT, engine.close())
 			.await
 			.expect("the studio closes");
+		ended(catalogs, program).await;
 	}
 
 	/// What a viewer of one broadcast takes in, frame by frame as it arrives,
@@ -5364,7 +5428,7 @@ mod tests {
 	/// audio scene nests the program's and adds a quiet bed, so only its
 	/// viewer hears anything before the cut.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn the_program_and_a_portrait_cut_together() {
 		// The tone peaks near 0.1 (-20 dBFS): it is heard above half that,
 		// and the bed, at a fifth of it, above a tenth.
@@ -5372,7 +5436,7 @@ mod tests {
 		const QUIET: f32 = 0.01;
 		const BED: f32 = 0.2;
 
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
 		let relay = fixture.relay.cluster().origin.consume();
@@ -5386,7 +5450,7 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let tone = include_bytes!("../../moq-scene/src/test_data/tone.webm");
 		std::fs::write(dir.path().join("tone.webm"), tone).unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let relays = vec![Relay {
 			client,
@@ -5561,7 +5625,7 @@ mod tests {
 
 		let connect = url::Url::parse("https://relay.example/show").unwrap();
 		let page = url::Url::parse("https://studio.example/join/").unwrap();
-		let key = tests::key("show/guests", &["**"], &["**"]);
+		let key = tests::key("show/guests", &[""], &[""]);
 		let room = Arc::new(Room::new(&connect, "guests", key, page, tests::EXPIRY).unwrap());
 		let camera = moq_net::Path::new("alice/camera.hang").unwrap();
 		room.observe(&camera, true, &Collection::new(), &History::new());
@@ -5587,7 +5651,7 @@ mod tests {
 		let mut listings = moq_mux::catalog::Consumer::<()>::new(&broadcast, format).await.unwrap();
 		let listed = kio::clock::timeout(TIMEOUT, async {
 			loop {
-				let catalog = listings.next().await.unwrap().expect("a catalog");
+				let catalog = listings.next().await.unwrap().expect("a catalog").value;
 				if !catalog.video.renditions.is_empty() {
 					return catalog;
 				}
@@ -5605,7 +5669,7 @@ mod tests {
 		let mut served = moq_mux::catalog::Consumer::<moq_scene::publish::Ext>::new(&served, format)
 			.await
 			.unwrap();
-		let served = served.next().await.unwrap().expect("a catalog");
+		let served = served.next().await.unwrap().expect("a catalog").value;
 		assert_eq!(names(&served.video), names(&published.video));
 		assert!(served.ext.studio.sources.is_empty(), "a source reached the guests");
 	}
@@ -5614,9 +5678,9 @@ mod tests {
 	/// at the canvas size and at half of it, with its audio alongside. The half
 	/// size holds an encode session only once watched.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn the_program_reaches_a_relay() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
 		let relay = fixture.relay.cluster().origin.consume();
@@ -5628,7 +5692,7 @@ mod tests {
 		let client = client.init(Default::default()).expect("client");
 
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let relays = vec![Relay {
 			client,
@@ -5651,7 +5715,7 @@ mod tests {
 		let mut catalogs = moq_mux::catalog::Consumer::<()>::new(&broadcast, format)
 			.await
 			.expect("catalog");
-		let catalog = catalogs.next().await.expect("catalog").expect("a catalog");
+		let catalog = catalogs.next().await.expect("catalog").expect("a catalog").value;
 		let mut sizes: Vec<_> = catalog
 			.video
 			.renditions
@@ -5709,7 +5773,7 @@ mod tests {
 		let mut published = moq_mux::catalog::Consumer::<moq_scene::publish::Ext>::new(&broadcast, format)
 			.await
 			.expect("catalog");
-		let latest = published.next().await.expect("catalog").expect("a catalog");
+		let latest = published.next().await.expect("catalog").expect("a catalog").value;
 		assert!(latest.ext.studio.sources.is_empty(), "no source reaches the relay");
 
 		let (audio, config) = catalog.audio.enabled().next().expect("an audio rendition");
@@ -5756,7 +5820,7 @@ mod tests {
 		.expect("the old track ends");
 		let (resized, config) = kio::clock::timeout(TIMEOUT, async {
 			loop {
-				let catalog = catalogs.next().await.expect("catalog").expect("a catalog");
+				let catalog = catalogs.next().await.expect("catalog").expect("a catalog").value;
 				// The old sizes end one at a time, so a catalog between them can
 				// list the half size alone.
 				if let [(name, config)] = catalog.video.enabled().collect::<Vec<_>>().as_slice()
@@ -5934,7 +5998,7 @@ mod tests {
 	/// relay's once that one ends.
 	#[tokio::test(flavor = "multi_thread")]
 	async fn every_relay_routes_one_instance() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let version: moq_net::Version = "moq-lite-07-wip".parse().unwrap();
 		let mut relays = Vec::new();
 		let mut routes = Vec::new();
@@ -5962,21 +6026,21 @@ mod tests {
 		let (_connections, links) = air::publish(relays.clone(), &origin, &studio);
 		let _watching = air::subscribe(&relays, &subscribe);
 		let publication = origin.route("studio", Default::default()).unwrap();
-		let instance = publication.instance();
+		let instance = publication.identity();
 
 		// Publish `path` under `instance` through one relay's guest.
-		let publish = |path: &str, instance: &moq_net::Instance, (client, url): &(moq_tokio::Client, url::Url)| {
+		let publish = |path: &str, instance: &moq_net::Identity, (client, url): &(moq_tokio::Client, url::Url)| {
 			let origin = moq_tokio::origin::spawn();
 			let source = origin
 				.route(
 					path,
-					moq_net::origin::RouteOptions::default().with_instance(instance.clone(), 0),
+					moq_net::origin::RouteOptions::default().with_identity(instance.clone(), 0),
 				)
 				.unwrap();
 			let connection = client.clone().with_publisher(&origin).connect(url.clone());
 			(origin, source, connection)
 		};
-		let _guest = publish("guest", &moq_net::Instance::random(), &guests[1]);
+		let _guest = publish("guest", &moq_net::Identity::random(), &guests[1]);
 		let mut sources = subscribe.consume().routes();
 
 		let routed = async {
@@ -5985,7 +6049,7 @@ mod tests {
 				loop {
 					match announced.next().await.expect("announcements") {
 						moq_net::announce::Event::Present(announce) if announce.prefix.as_str() == "studio" => {
-							assert_eq!(announce.route.instance(), &instance);
+							assert_eq!(announce.route.identity(), &instance);
 							break;
 						}
 						_ => continue,
@@ -6013,15 +6077,15 @@ mod tests {
 
 			// A source restarted behind the failover takes over only once the
 			// first relay's route to it ends, since that relay ranks first.
-			let older = moq_net::Instance::random();
-			let newer = moq_net::Instance::random();
+			let older = moq_net::Identity::random();
+			let newer = moq_net::Identity::random();
 			let first = publish("show", &older, &guests[0]);
 			routed_at(&mut sources, &older).await;
 			let _restarted = publish("show", &newer, &guests[1]);
 			routed_at(&mut routes[1].routes(), &newer).await;
 			// Announced after the restart on the failover's one announce
 			// stream, so once it reaches the studio the restart has too.
-			let _marker = publish("marker", &moq_net::Instance::random(), &guests[1]);
+			let _marker = publish("marker", &moq_net::Identity::random(), &guests[1]);
 			subscribe
 				.consume()
 				.follow("marker", None)
@@ -6033,7 +6097,7 @@ mod tests {
 				if matches!(event.kind, RouteKind::Start | RouteKind::Update | RouteKind::Restart) {
 					let announce = event.announce;
 					assert!(
-						announce.prefix.as_str() != "show" || announce.route.instance() != &newer,
+						announce.prefix.as_str() != "show" || announce.route.identity() != &newer,
 						"the failover's instance won while the first relay has one"
 					);
 				}
@@ -6049,11 +6113,11 @@ mod tests {
 	/// A stream ended before the program drew a frame of it, as at a low
 	/// frame rate, ends with its encoders rather than running on off air.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn ending_before_the_first_frame_ends_the_stream() {
 		let (relay, _routes, _config) = test_relay().await;
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let mut canvas = red_canvas();
 		canvas.collection.canvas.framerate = 1;
@@ -6087,11 +6151,11 @@ mod tests {
 	/// a session given back, rather than failing, then starts over. A cap of
 	/// one stands in for a GeForce card's.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn going_live_takes_the_replays_sessions() {
 		let (relay, _routes, _config) = test_relay().await;
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let mut loaded = red_canvas();
 		std::fs::write(
@@ -6172,11 +6236,11 @@ mod tests {
 	/// runs on off air, where a replay of the program has nothing to copy and
 	/// says so. Going live again announces the program anew.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device and an H.264 encoder; run by just render-sw"]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn ending_the_stream_delivers_its_end_and_goes_live_again() {
 		let (relay, routes, _config) = test_relay().await;
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let show = relay.clone();
 		let engine = start(gpu, vec![relay], dir.path(), autosave, red_canvas())
@@ -6226,11 +6290,11 @@ mod tests {
 	/// Going live to a relay that never answers fails within the dial's
 	/// bound, naming the relay, and leaves the studio off air to try again.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn going_live_to_an_unreachable_relay_fails() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
 			.await
@@ -6265,10 +6329,10 @@ mod tests {
 	/// program's encoders would count against, before it opens anything, and
 	/// admits no new one, such as a canvas change's, until it ends.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn going_live_waits_out_an_encoder_check() {
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
 			.await
@@ -6315,7 +6379,7 @@ mod tests {
 		// A room joined late, such as by a follow still under way, is refused.
 		let connect = url::Url::parse("https://relay.example/show").unwrap();
 		let page = url::Url::parse("https://studio.example/join/").unwrap();
-		let key = crate::guests::tests::key("show/room", &["**"], &["**"]);
+		let key = crate::guests::tests::key("show/room", &[""], &[""]);
 		let room = crate::guests::Room::new(&connect, "room", key, page, crate::guests::tests::EXPIRY).unwrap();
 		let refused = engine.join(Some(crate::guests::Joining::offline(room))).unwrap_err();
 		assert!(format!("{refused:#}").contains("closing"), "{refused:#}");
@@ -6338,12 +6402,12 @@ mod tests {
 	/// that, for their screen, once the host removed them, and while four
 	/// guests there fill the tiles, they wait under Add.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn a_guest_appears_in_the_next_tile_once_the_show_says_so() {
 		use crate::guests::{Joining, Room, tests};
 
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let mut loaded = red_canvas();
 		let scene = loaded.collection.scenes[0].name.clone();
@@ -6355,7 +6419,7 @@ mod tests {
 			.expect("the studio starts");
 		let connect = url::Url::parse("https://relay.example/show").unwrap();
 		let page = url::Url::parse("https://studio.example/join/").unwrap();
-		let key = tests::key("show/guests", &["**"], &["**"]);
+		let key = tests::key("show/guests", &[""], &[""]);
 		let room = Room::new(&connect, "guests", key, page, tests::EXPIRY).unwrap();
 		engine.join(Some(Joining::offline(room))).unwrap();
 		let items = |engine: &Engine| -> Vec<(String, Option<moq_scene::Slot>)> {
@@ -6560,11 +6624,11 @@ mod tests {
 	/// and a failover on one fixed `--connect-bind` port, keeps the sessions
 	/// followed before, and with them the broadcast sources and guests.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn a_follow_that_sets_up_no_relay_keeps_the_last() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
 			.await
@@ -6583,7 +6647,9 @@ mod tests {
 					crate::stream::Credentials::memory(),
 				)
 				.unwrap();
-				stream.save(saved, &[]).unwrap();
+				stream
+					.save(&stream.saved().clone(), saved, &[], &engine.recorder)
+					.unwrap();
 				crate::show::follow(&engine, &stream)
 			})
 		};
@@ -6620,11 +6686,11 @@ mod tests {
 	/// relays saved while it may still be reading its tokens are the ones
 	/// followed, never replaced by the opening settings landing late.
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn the_first_follow_never_lands_after_a_save() {
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
 			.await
@@ -6641,8 +6707,11 @@ mod tests {
 			relay: Some(format!("https://127.0.0.1:{port}/").parse().unwrap()),
 			..Default::default()
 		};
+		let recording = engine.clone();
 		let saving = tokio::task::spawn_blocking(move || {
-			stream.save(relay(9), &[]).unwrap();
+			stream
+				.save(&stream.saved().clone(), relay(9), &[], &recording.recorder)
+				.unwrap();
 			stream
 		});
 		let mut stream = saving.await.unwrap();
@@ -6653,8 +6722,11 @@ mod tests {
 		));
 		let first = controls.follow_relays().expect("the follow starts");
 		let saving = controls.clone();
+		let recording = engine.clone();
 		let saved = tokio::task::spawn_blocking(move || {
-			stream.save(relay(10), &[]).unwrap();
+			stream
+				.save(&stream.saved().clone(), relay(10), &[], &recording.recorder)
+				.unwrap();
 			saving.set_stream(stream, true);
 			first.join().expect("the first follow ran");
 		});
@@ -6691,7 +6763,7 @@ mod tests {
 		const FRAMES: usize = 10;
 		const PADDING: usize = 50_000;
 
-		let _ = moq_tokio::crypto::install_default();
+		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
 		let relay = fixture.relay.cluster().origin.consume();
@@ -6735,11 +6807,8 @@ mod tests {
 		for (name, track) in ["video", "audio"].into_iter().zip(&tracks) {
 			let mut subscription = broadcast.track(name).unwrap().subscribe(None).await.unwrap();
 			// A head group read through the relay, so only the tail is at stake.
-			let mut group = track.append_group(moq_net::Timestamp::from_millis(0).unwrap()).unwrap();
-			group
-				.write_frame(moq_net::Timestamp::from_millis(0).unwrap(), vec![0; 1])
-				.unwrap();
-			group.finish().unwrap();
+			let head = moq_net::frame::Frame::new(moq_net::Timestamp::from_millis(0).unwrap(), vec![0; 1]);
+			track.append_group(head).unwrap().finish().unwrap();
 			let mut head = kio::clock::timeout(TIMEOUT, subscription.recv_group())
 				.await
 				.expect("the head group arrives")
@@ -6771,11 +6840,10 @@ mod tests {
 			})
 			.collect();
 		for track in &tracks {
-			let mut group = track.append_group(moq_net::Timestamp::from_millis(1).unwrap()).unwrap();
-			for _ in 0..FRAMES {
-				group
-					.write_frame(moq_net::Timestamp::from_millis(1).unwrap(), vec![0; PADDING])
-					.unwrap();
+			let frame = || moq_net::frame::Frame::new(moq_net::Timestamp::from_millis(1).unwrap(), vec![0; PADDING]);
+			let mut group = track.append_group(frame()).unwrap();
+			for _ in 1..FRAMES {
+				group.write_frame(frame()).unwrap();
 			}
 			group.finish().unwrap();
 			// The kept producer holds the finished track listed.
@@ -6799,14 +6867,14 @@ mod tests {
 	}
 
 	/// Wait until `routes` routes `show` under `instance`.
-	async fn routed_at(routes: &mut moq_net::origin::Routes, instance: &moq_net::Instance) {
+	async fn routed_at(routes: &mut moq_net::origin::Routes, instance: &moq_net::Identity) {
 		loop {
 			let event = routes.next().await.expect("routes");
 			if !matches!(event.kind, RouteKind::Start | RouteKind::Update | RouteKind::Restart) {
 				continue;
 			}
 			let announce = event.announce;
-			if announce.prefix.as_str() == "show" && announce.route.instance() == instance {
+			if announce.prefix.as_str() == "show" && announce.route.identity() == instance {
 				return;
 			}
 		}
@@ -6891,7 +6959,7 @@ mod tests {
 		const RED: [u8; 3] = [255, 0, 0];
 		const BLUE: [u8; 3] = [0, 0, 255];
 		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(wgpu::Backends::all()).await.expect("a GPU");
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let mut loaded = red_canvas();
 		let blue = moq_scene::Source::Color {

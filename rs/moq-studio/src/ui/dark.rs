@@ -149,7 +149,7 @@ const SCREEN_PERMISSION: &str = "If it stays black, macOS may have taken away sc
 /// What captures the whole screen here: the system picker on a Wayland
 /// desktop, which captures no screen without it, else the main display.
 fn whole_screen() -> Source {
-	if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+	if crate::devices::system_picker() {
 		return Source::PickedDisplay;
 	}
 	Source::Display { id: None }
@@ -392,6 +392,7 @@ mod tests {
 				path: "remote/cam".into(),
 				instance: None,
 				offset: 0,
+				priority: 0,
 			},
 		];
 		for source in kinds {

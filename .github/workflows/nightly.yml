@@ -1,14 +1,5 @@
 name: Nightly
 
-# The gates too slow or too specialized for every push: compositing,
-# publishing, and the virtual camera through wgpu on Mesa's software Vulkan
-# driver, the camera in a private PipeWire session, and `just shots`, the
-# window's named views drawn there; the virtual camera's
-# v4l2loopback fallback, a module load no per-push job should make;
-# `just ci` on macOS and the studio's Windows build, whose capture backends
-# Check's Linux runner never compiles; and the Flatpak and the macOS app,
-# release builds of everything.
-
 permissions:
   contents: read
 
@@ -24,89 +15,19 @@ concurrency:
 jobs:
   render:
     name: Software render
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      NEXTEST_PROFILE: ci
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          submodules: true
-
-      - uses: ./.github/actions/nix
-
-      # Ubuntu's AppArmor lets a program make the user namespaces Chromium's
-      # sandbox needs only where a profile allows it, and browser sources
-      # fail without them: the README's profile, for the studio the browser
-      # tests run.
-      - name: Allow the studio user namespaces
-        run: |
-          sudo tee /etc/apparmor.d/moq-studio >/dev/null <<EOF
-          abi <abi/4.0>,
-          include <tunables/global>
-
-          profile moq-studio $GITHUB_WORKSPACE/target/debug/moq-studio flags=(unconfined) {
-            userns,
-          }
-          EOF
-          sudo apparmor_parser -r /etc/apparmor.d/moq-studio
-
-      - name: Render
-        run: nix develop --command just render-sw
-
-      - name: Shots
-        run: nix develop --command just shots
+    uses: ./.github/workflows/software-render.yml
 
   v4l2loopback:
     name: v4l2loopback camera
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      NEXTEST_PROFILE: ci
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          submodules: true
-
-      - uses: ./.github/actions/nix
-
-      - name: Load v4l2loopback
-        # Out of tree, so DKMS builds it for the runner's kernel.
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y "linux-headers-$(uname -r)" v4l2loopback-dkms
-          sudo modprobe v4l2loopback exclusive_caps=1
-          sudo udevadm settle
-          # The runner user is not in the video group.
-          sudo chmod a+rw /dev/video*
-
-      - name: Test
-        run: nix develop --command just v4l2loopback
+    uses: ./.github/workflows/v4l2loopback.yml
 
   macos:
     name: macOS
-    runs-on: macos-latest
-    timeout-minutes: 90
-    env:
-      NEXTEST_PROFILE: ci
+    uses: ./.github/workflows/macos-check.yml
 
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          submodules: true
-
-      - uses: ./.github/actions/nix
-
-      - name: Check
-        run: nix develop --command just ci
+  windows:
+    name: Windows build
+    uses: ./.github/workflows/windows-build.yml
 
   flatpak:
     name: Flatpak
@@ -115,20 +36,3 @@ jobs:
   macos-app:
     name: macOS app
     uses: ./.github/workflows/macos.yml
-
-  windows:
-    name: Windows build
-    runs-on: windows-latest
-    timeout-minutes: 90
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          submodules: true
-
-      # No Nix on Windows: rustup installs the toolchain rust-toolchain.toml
-      # names on first use.
-      - name: Build
-        run: cargo build --locked -p moq-studio --features release

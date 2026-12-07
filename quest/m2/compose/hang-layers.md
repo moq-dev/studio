@@ -36,7 +36,3 @@ layer layout track and are replanned in moq's tree.
   composition, whose sound entries carry gain, mute, pan, and delay, and both
   players apply all four. A quest file that moved or was replanned, without
   that work landing, does not count.
-
-## Required
-
-- [Viewer priorities](/quest/m2/compose/controls.md) - the priorities the spec carries, proven in the prototype

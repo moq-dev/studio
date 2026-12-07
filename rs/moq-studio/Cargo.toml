@@ -66,9 +66,15 @@ hang = { workspace = true, features = ["async"] }
 # The system's Videos folder, where a show kept in the app's storage records:
 # XDG user dirs on Linux, Movies on macOS, the known folder on Windows.
 dirs = "6.0"
+# A marker session's name, so two studios on one show never share a file.
+# Already in the graph.
+getrandom = "0.4"
 # Stamps a recording's file name with when it started. Already in the graph
 # through moq-scene's humantime-serde.
 humantime = { workspace = true }
+# Decodes each mod's picture on the MODS page. WebP keeps the pictures small
+# in the binary; nothing else is decoded, so no other format.
+image = { version = "0.25", default-features = false, features = ["webp"] }
 # How long a guest's link lasts, as the stream settings file spells it.
 humantime-serde = { workspace = true }
 # The multiview's clock, in the system's time zone. Already in the graph.
@@ -133,7 +139,7 @@ ashpd = { version = "0.13", default-features = false, features = ["global_shortc
 futures-util = "0.3"
 # The virtual camera's v4l2loopback fallback. Pure Rust with its kernel bindings
 # checked in, and already in the graph through moq-video's capture.
-moq-v4l = { workspace = true }
+kodecs-v4l = { workspace = true }
 # The virtual camera's PipeWire node, behind `pipewire`. moq-video links the
 # same release; `v0_3_34` adds the trigger a driving stream paces frames with.
 pipewire = { version = "0.10", optional = true, features = ["v0_3_34"] }

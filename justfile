@@ -16,14 +16,19 @@ check:
     sh/check-ignore-recipes.sh
     quest check
     actionlint
-    shellcheck .claude/hooks/*.sh .codex/hooks/*.sh sh/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
-    shfmt -d .claude/hooks/*.sh .codex/hooks/*.sh sh/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
+    shellcheck sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
+    shfmt -d sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
     taplo format --check
     nixfmt --check flake.nix
     bun install --frozen-lockfile
     bun biome check .
     bun run check
     bun run --cwd js/join build
+    just check-rust
+
+# Lint the Rust workspace alone, which needs no Nix, so it runs natively on
+# Windows, where `pipewire` and `cef` build as no-ops.
+check-rust:
     cargo fmt --all --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
     cargo clippy --locked --workspace --all-targets --features {{ features }} -- -D warnings
@@ -34,8 +39,12 @@ check:
 # Run the tests.
 [positional-arguments]
 test *args:
-    bash .claude/hooks/direnv.test.sh
     bun run test
+    just test-rust "$@"
+
+# Run the Rust tests alone, which, like `check-rust`, run natively on Windows.
+[positional-arguments]
+test-rust *args:
     cargo nextest run --locked --workspace --features {{ features }} "$@"
 
 # Run what CI's Check runs: the lints, then the tests.
@@ -45,7 +54,7 @@ ci:
 
 # Apply formatters without changing program behavior.
 fix:
-    shfmt -w .claude/hooks/*.sh .codex/hooks/*.sh sh/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
+    shfmt -w sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
     taplo format
     nixfmt flake.nix
     bun biome check --write .
@@ -61,9 +70,10 @@ render-sw:
     icd=("$mesa"/share/vulkan/icd.d/lvp_icd.*.json)
     export VK_DRIVER_FILES="${icd[0]}"
     cargo nextest run --locked -p moq-scene --lib --run-ignored only -E 'test(/^compositor::tests::/) | test(/^dark::tests::/) | test(/^browser::layers::tests::/)'
-    cargo nextest run --locked -p moq-studio --features openh264 --run-ignored only -E '(test(/^engine::tests::/) - test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app)) | test(/^watch::tests::/) | test(=probe::tests::times_every_canvas)'
+    # The control journey runs here, without `cef` but with OpenH264, as the
+    # Flatpak builds: its media file's H.264 needs a software decoder.
+    cargo nextest run --locked -p moq-studio --features openh264 --run-ignored only -E '(test(/^engine::tests::/) - test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app)) | test(/^watch::tests::/) | test(=probe::tests::times_every_canvas) | binary(control)'
     cargo nextest run --locked -p moq-studio --features cef --run-ignored only -E 'binary(browser)'
-    cargo nextest run --locked -p moq-studio --run-ignored only -E 'binary(control)'
     sh/pipewire-session.sh cargo nextest run --locked -p moq-studio --features pipewire --run-ignored only -E 'test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app)'
 
 # Render named views of the window to PNG in `target/shots`, or in `$SHOTS_DIR`,
@@ -96,6 +106,26 @@ shots *views:
         [[ -f $SHOTS_DIR/$view.png ]] || { echo "no view named $view" >&2; exit 1; }
     done
     echo "shots in $SHOTS_DIR"
+
+# Render each mod's picture on the MODS page, from the view of the window
+# showing what it adds, to `rs/moq-studio/mods/<mod>.webp` at 640x400.
+mod-pictures:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    declare -A views=(
+        [guests]=add_guests [audio]=mix [review]=review_picked [studio]=build_studio
+        [layout]=build_slots [formats]=build_dual [multiview]=multiview
+        [remote]=settings_remote_paired [published]=build_published [graph]=graph
+        [linked]=build_linked
+    )
+    mkdir -p target
+    dir=$(mktemp -d -p target)
+    trap 'rm -rf "$dir"' EXIT
+    SHOTS_DIR=$dir just shots "${views[@]}"
+    for mod in "${!views[@]}"; do
+        cwebp -quiet -q 70 -resize 640 400 "$dir/${views[$mod]}.png" -o "rs/moq-studio/mods/$mod.webp"
+    done
+    du -cb rs/moq-studio/mods/*.webp | tail -1
 
 # Show the program through a v4l2loopback device, which needs the module loaded
 # (`sudo modprobe v4l2loopback exclusive_caps=1`) and the device writable.

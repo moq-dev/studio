@@ -1,20 +1,24 @@
 name: Flatpak
 
 # Builds the Flatpak bundle for each architecture, installs it, and checks it
-# launches and lists devices. Nightly runs it against main, and release.yml
-# ships what it builds.
+# launches, lists devices, and records a clip that decodes. Nightly and
+# release checks call it, and release.yml ships what it builds.
 
 permissions:
   contents: read
 
 on:
   workflow_call:
+    inputs:
+      mode:
+        description: Concurrency suffix for the caller's run mode.
+        type: string
   workflow_dispatch:
 
 concurrency:
   # A called run takes its caller's workflow name, keeping its group apart
   # from the caller's own.
-  group: flatpak-${{ github.workflow }}-${{ github.ref }}
+  group: flatpak-${{ github.workflow }}-${{ github.ref }}${{ inputs.mode && format('-{0}', inputs.mode) || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -42,7 +46,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder sway pipewire wireplumber xdg-desktop-portal
+          sudo apt-get install -y flatpak flatpak-builder sway pipewire wireplumber xdg-desktop-portal ffmpeg
           # Ubuntu's AppArmor keeps bubblewrap, the sandbox both flatpak and
           # flatpak-builder run in, from making user namespaces.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

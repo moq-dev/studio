@@ -15,6 +15,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 
 mod autosave;
+#[cfg(unix)]
 mod control;
 mod controls;
 mod devices;
@@ -25,6 +26,7 @@ mod guests;
 mod health;
 mod hotkeys;
 mod interact;
+mod inuse;
 mod kit;
 mod ladder;
 mod markers;
@@ -35,6 +37,7 @@ mod pointer;
 mod probe;
 mod recent;
 mod record;
+mod recording_name;
 mod replay;
 mod shelf;
 #[cfg(test)]
@@ -97,9 +100,7 @@ pub struct Config {
 	pub client: moq_tokio::connect::Config,
 
 	/// A second relay to publish the same broadcast to, for this run, so a
-	/// viewer linked to both resumes from it when the first fails. Both must
-	/// speak the one `--connect-version`, which must carry broadcast instances.
-	/// Its credential is its own, from Settings or its URL's `?jwt=`.
+	/// viewer linked to both resumes from it when the first fails. Its credential is its own, from Settings or its URL's `?jwt=`.
 	#[usage(long)]
 	pub failover: Option<url::Url>,
 
@@ -148,8 +149,16 @@ impl Config {
 		Ok(())
 	}
 
-	/// Refuse `--headless` without a socket to drive it through.
+	/// Refuse `--headless` without a socket to drive it through, and
+	/// `--control` where the control socket isn't supported.
 	fn check_control(&self) -> anyhow::Result<()> {
+		#[cfg(not(unix))]
+		if let Some(path) = &self.control {
+			anyhow::bail!(
+				"--control {}: the control socket isn't supported on this system",
+				path.display()
+			);
+		}
 		anyhow::ensure!(
 			!self.headless || self.control.is_some(),
 			"--headless has no window, so it needs --control to be driven"
@@ -203,8 +212,10 @@ fn main() -> anyhow::Result<ExitCode> {
 
 	// A show file called `ctl` is opened as `./ctl`.
 	if std::env::args_os().nth(1).is_some_and(|arg| arg == "ctl") {
-		control::ctl()?;
-		return Ok(ExitCode::SUCCESS);
+		#[cfg(unix)]
+		return control::ctl::Driver::run().map(|()| ExitCode::SUCCESS);
+		#[cfg(not(unix))]
+		anyhow::bail!("`ctl`: the control socket isn't supported on this system");
 	}
 
 	let config = Config::parse();
@@ -222,8 +233,9 @@ fn main() -> anyhow::Result<ExitCode> {
 	// The QUIC client binds its socket on the current runtime.
 	let _runtime = runtime.enter();
 	// Before anything opens, so a socket in use fails the launch.
+	#[cfg(unix)]
 	let socket = config.control.as_deref().map(control::Socket::bind).transpose()?;
-	let gpu = pollster::block_on(engine::Gpu::new(wgpu::Backends::all()))?;
+	let gpu = pollster::block_on(engine::Gpu::new(engine::Gpu::BACKENDS))?;
 	let opener = show::Opener {
 		gpu: gpu.clone(),
 		runtime: runtime.handle().clone(),
@@ -232,18 +244,25 @@ fn main() -> anyhow::Result<ExitCode> {
 		quic: config.quic.clone(),
 		credentials: stream::Credentials::system(),
 	};
+	#[cfg(unix)]
 	if config.headless {
 		let socket = socket.expect("--headless is checked to have --control");
 		control::headless::run(config.scenes.clone(), opener, socket)?;
 		return Ok(ExitCode::SUCCESS);
 	}
-	run(config.scenes.clone(), opener, socket)?;
+	run(
+		config.scenes.clone(),
+		opener,
+		#[cfg(unix)]
+		socket,
+	)?;
 	Ok(ExitCode::SUCCESS)
 }
 
-/// End the studio on the way out: finish a recording, save the edits since
+/// End the studio on the way out: finish recordings and clips, save the edits since
 /// the last autosave, and close each relay session.
 fn shutdown(engine: &engine::Engine, runtime: &tokio::runtime::Handle) -> anyhow::Result<()> {
+	let clips = engine.clips.finish();
 	// A recording still running reads the program until stopping ends its
 	// tracks, so it holds what the encoders publish on the way out, and then
 	// finishes as a regular MP4.
@@ -252,7 +271,19 @@ fn shutdown(engine: &engine::Engine, runtime: &tokio::runtime::Handle) -> anyhow
 	engine.stop();
 	// Before the runtime goes, which would drop each relay session with the
 	// tail of the broadcast still on its way.
-	runtime.block_on(async { tokio::join!(engine.close(), engine.recorder.done()) });
+	runtime.block_on(async { tokio::join!(engine.close(), engine.recorder.done(), clips) });
+	// Its autosave stopped with the engine, so the show may be renamed now.
+	engine.autosave.close();
+	saved
+}
+
+/// End the studio as [`shutdown`] does on the way out of the process, and
+/// wait for its last reference to drop.
+fn quit(engine: Arc<engine::Engine>, runtime: &tokio::runtime::Handle) -> anyhow::Result<()> {
+	let saved = shutdown(&engine, runtime);
+	if let Err(err) = runtime.block_on(engine.release()) {
+		tracing::warn!(error = format!("{err:#}"), "quitting with the studio still held");
+	}
 	saved
 }
 
@@ -351,6 +382,7 @@ struct Window {
 	/// Set once the event loop ends, for any reason, as [`Events::exiting`] is.
 	exiting: Arc<AtomicBool>,
 	/// The control socket's window side, with `--control`.
+	#[cfg(unix)]
 	control: Option<control::Control>,
 }
 
@@ -365,6 +397,7 @@ impl eframe::App for Window {
 		if let App::Studio(studio) = &mut self.app {
 			studio.logic(ctx, frame);
 		}
+		#[cfg(unix)]
 		if let Some(control) = &self.control {
 			control.logic(ctx, || self.describe());
 		}
@@ -403,6 +436,7 @@ impl eframe::App for Window {
 impl Window {
 	/// What `--control` reports of the window: which page of the app it
 	/// shows, and the studio's state once a show is open.
+	#[cfg(unix)]
 	fn describe(&self) -> serde_json::Value {
 		match &self.app {
 			App::Opening(opening) => serde_json::json!({ "app": "opening", "show": opening.name }),
@@ -761,8 +795,9 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for Events<'_> {
 		self.eframe.exiting(event_loop);
 		// Here rather than once the loop returns: quitting from the macOS app
 		// menu or Dock, or logging out, ends the process as this returns.
-		if let Some(engine) = self.started.get()
-			&& let Err(err) = shutdown(&engine, &self.runtime)
+		// The window went with eframe's exit, and with it its references.
+		if let Some(engine) = self.started.take()
+			&& let Err(err) = quit(engine, &self.runtime)
 		{
 			tracing::error!(error = format!("{err:#}"), "cannot save on quit");
 			self.unsaved = true;
@@ -805,7 +840,11 @@ fn first(scenes: Option<PathBuf>, recent: &recent::Recent, shows: Option<&Path>)
 /// Show the window on the show at `scenes`, created if it is not there, or
 /// else on the last show opened or a new one, serving `socket` if given,
 /// until it is closed, then end the studio.
-fn run(scenes: Option<PathBuf>, opener: show::Opener, socket: Option<control::Socket>) -> anyhow::Result<()> {
+fn run(
+	scenes: Option<PathBuf>,
+	opener: show::Opener,
+	#[cfg(unix)] socket: Option<control::Socket>,
+) -> anyhow::Result<()> {
 	let started = Arc::<Started>::default();
 	let viewport = egui::ViewportBuilder::default()
 		.with_title("kixel.live Studio")
@@ -824,20 +863,9 @@ fn run(scenes: Option<PathBuf>, opener: show::Opener, socket: Option<control::So
 			.with_title_shown(false),
 		false => viewport.with_decorations(false),
 	};
-	let gpu = opener.gpu.clone();
 	let options = eframe::NativeOptions {
 		viewport,
-		wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
-			// The window draws on the device the compositor does, so preview and
-			// program reach the screen without leaving the GPU.
-			wgpu_setup: eframe::egui_wgpu::WgpuSetup::Existing(eframe::egui_wgpu::WgpuSetupExisting {
-				instance: gpu.instance,
-				adapter: gpu.adapter,
-				device: gpu.device,
-				queue: gpu.queue,
-			}),
-			..Default::default()
-		},
+		wgpu_options: opener.gpu.egui(),
 		// eframe would otherwise name the settings directory after the app id;
 		// keep it beside the browser profile, under the app's name.
 		persistence_path: data_dir().map(|dir| dir.join("app.ron")),
@@ -869,6 +897,7 @@ fn run(scenes: Option<PathBuf>, opener: show::Opener, socket: Option<control::So
 			let recent = recent::Recent::load(cc.storage);
 			let shows = show::dir();
 			let (target, instead) = first(scenes, &recent, shows.as_deref());
+			#[cfg(unix)]
 			let control = socket.map(|socket| socket.serve(&cc.egui_ctx, &opener.runtime, window_keyboard.clone()));
 			let mut window = Window {
 				app: App::Moving,
@@ -884,6 +913,7 @@ fn run(scenes: Option<PathBuf>, opener: show::Opener, socket: Option<control::So
 				failed: window_failed,
 				closed: window_closed,
 				exiting: window_exiting,
+				#[cfg(unix)]
 				control,
 			};
 			window.open(target, instead);

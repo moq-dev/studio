@@ -9,7 +9,6 @@
 //! recording nor another studio's launch touches it meanwhile. Removing the
 //! marker after the repair keeps the file from being repaired again.
 
-use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -17,6 +16,7 @@ use anyhow::Context;
 use moq_mux::container::mp4;
 
 use super::Marker;
+use crate::recording_name;
 
 /// A recording found unfinished at launch.
 #[derive(Clone, Debug)]
@@ -95,7 +95,7 @@ fn unfinished(dir: &Path) -> Vec<(PathBuf, Marker)> {
 	let mut claimed: Vec<_> = entries
 		.filter_map(|entry| {
 			let path = entry.ok()?.path();
-			let name = path.file_name()?.to_str()?.strip_suffix(super::MARKER)?;
+			let name = path.file_name()?.to_str()?.strip_suffix(recording_name::UNFINISHED)?;
 			if !name.ends_with(".mp4") {
 				return None;
 			}
@@ -214,7 +214,7 @@ fn io(err: &anyhow::Error) -> bool {
 /// The writes that finish `path`, or `None` when it is already a regular MP4.
 fn read(path: &Path) -> anyhow::Result<Option<mp4::Finish>> {
 	let mut file = std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-	mp4::repair(&mut file).context("not a recording the studio can repair")
+	mp4::repair(&mut file, &[]).context("not a recording the studio can repair")
 }
 
 /// Copy `path` with `finish` applied to `<name>.repaired.mp4` beside it,
@@ -222,7 +222,10 @@ fn read(path: &Path) -> anyhow::Result<Option<mp4::Finish>> {
 /// of a source named like a repair.
 fn copy(path: &Path, finish: &mp4::Finish) -> anyhow::Result<PathBuf> {
 	let dir = path.parent().context("a recording has a directory")?;
-	let stem = stem(path)?;
+	let stem = path
+		.file_stem()
+		.and_then(|name| name.to_str())
+		.with_context(|| format!("{} has no name", path.display()))?;
 	// Written in a directory of its own first, which nothing else can name, so
 	// a repair cut short never leaves a file under a repaired name. Dropping
 	// it removes what is left.
@@ -232,7 +235,7 @@ fn copy(path: &Path, finish: &mp4::Finish) -> anyhow::Result<PathBuf> {
 		.with_context(|| format!("cannot create a directory in {}", dir.display()))?;
 	let partial = staging.path().join("repair.mp4");
 	apply(path, &partial, finish).with_context(|| format!("cannot copy {}", path.display()))?;
-	let repaired = claim(dir, &stem)?;
+	let repaired = claim(dir, stem)?;
 	// Replaces only the empty file just claimed.
 	std::fs::rename(&partial, &repaired)
 		.inspect_err(|_| remove(&repaired))
@@ -246,19 +249,12 @@ fn copy(path: &Path, finish: &mp4::Finish) -> anyhow::Result<PathBuf> {
 	Ok(repaired)
 }
 
-/// The stem of the repair of the recording `path`: `<name>.repaired`.
-pub(super) fn stem(path: &Path) -> anyhow::Result<String> {
-	let name = path.file_stem().and_then(|name| name.to_str());
-	let name = name.with_context(|| format!("{} has no name", path.display()))?;
-	Ok(format!("{name}{}", super::REPAIRED))
-}
-
 /// Create an empty file named `stem` in `dir`, numbering it rather than
 /// replacing one already there.
 fn claim(dir: &Path, stem: &str) -> anyhow::Result<PathBuf> {
 	let mut number: u32 = 1;
 	loop {
-		let path = dir.join(super::numbered(stem, number));
+		let path = dir.join(recording_name::repair(stem, number));
 		match std::fs::File::create_new(&path) {
 			Ok(_) => return Ok(path),
 			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -291,12 +287,7 @@ fn apply(path: &Path, to: &Path, finish: &mp4::Finish) -> std::io::Result<()> {
 	permissions.set_readonly(false);
 	std::fs::set_permissions(to, permissions)?;
 	let mut file = std::fs::OpenOptions::new().write(true).open(to)?;
-	file.set_len(finish.moov_offset)?;
-	file.seek(SeekFrom::Start(finish.moov_offset))?;
-	file.write_all(&finish.moov)?;
-	file.seek(SeekFrom::Start(finish.mdat_offset))?;
-	file.write_all(&finish.mdat)?;
-	file.sync_all()
+	finish.write(&mut file)
 }
 
 /// Remove `path`, which may already be gone.

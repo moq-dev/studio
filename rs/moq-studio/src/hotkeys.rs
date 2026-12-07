@@ -169,7 +169,9 @@ enum Taking {
 	/// window by `--control` rather than the desktop fires as the platform's
 	/// would.
 	Global {
+		#[cfg(any(unix, test))]
 		bound: Arc<Mutex<Bindings>>,
+		#[cfg(any(unix, test))]
 		fire: mpsc::Sender<Binding>,
 	},
 }
@@ -207,6 +209,7 @@ impl Keyboard {
 	/// by `--control` rather than the desktop, returning whether egui hears it
 	/// too: as [`pressed`](Self::pressed), but a bound key fires even where
 	/// the platform would have fired it before the window heard it.
+	#[cfg(any(unix, test))]
 	pub fn injected(&self, key: PhysicalKey, name: Key) -> bool {
 		let mut pressing = self.0.lock().unwrap();
 		let paste = paste(pressing.modifiers, key, &name);
@@ -392,15 +395,20 @@ impl Hotkeys {
 		let (fire, pressed) = mpsc::channel::<Binding>();
 		let bound: Arc<Mutex<Bindings>> = Arc::default();
 		let suspended = Arc::new(AtomicBool::new(false));
-		let (held_off, reading, firing) = (suspended.clone(), bound.clone(), controls.clone());
+		// Weak, since nothing joins this thread: holding the studio would leave
+		// its last reference, and the GPU device with it, to be dropped here
+		// after the window closed, racing the process's exit.
+		let (held_off, reading, firing) = (suspended.clone(), bound.clone(), Arc::downgrade(&controls));
 		std::thread::spawn(move || {
-			let controls = firing;
 			for key in pressed {
 				// A key the desktop holds on Wayland still fires while the panel
 				// waits for one, and the panel never sees it.
 				if held_off.load(Ordering::Relaxed) {
 					continue;
 				}
+				let Some(controls) = firing.upgrade() else {
+					break;
+				};
 				// What a key does is read as it fires, under the lock the window
 				// moves keys through renames under, so a key cleared since does
 				// nothing and one whose scene was renamed takes it by its new name.
@@ -578,7 +586,12 @@ impl Hotkeys {
 		let (bound, fire) = (self.live.clone(), self.fire.clone());
 		self.keyboard.take(match self.reach() {
 			Reach::Focused(_) => Taking::Firing { bound, fire, typing },
-			_ => Taking::Global { bound, fire },
+			_ => Taking::Global {
+				#[cfg(any(unix, test))]
+				bound,
+				#[cfg(any(unix, test))]
+				fire,
+			},
 		});
 	}
 }
