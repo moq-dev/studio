@@ -10,6 +10,10 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    # flake.nix follows quest's nixpkgs so the dev shell shares the mbx and Nix
+    # caches; quest bumps move it, and a bump here would split from them.
+    ignore:
+      - dependency-name: "nixpkgs"
     groups:
       nix:
         patterns:
