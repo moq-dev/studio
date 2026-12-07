@@ -11,8 +11,6 @@ default:
 # Lint the repository tooling, the quest tree, the join page, and the workspace.
 check:
     sh/check-moq-pin.sh
-    # A pin moved from origin/main must be on moq's main; only then does this fetch.
-    if [ "$(git ls-tree origin/main moq --object-only 2>/dev/null)" != "$(git ls-tree HEAD moq --object-only)" ]; then sh/check-moq-main.sh >/dev/null; fi
     sh/check-ignore-recipes.sh
     quest check
     actionlint
@@ -26,9 +24,11 @@ check:
     bun run --cwd js/join build
     just check-rust
 
-# Lint the Rust workspace alone, which needs no Nix, so it runs natively on
-# Windows, where `pipewire` and `cef` build as no-ops.
+# Lint the Rust workspace and its moq pin alone, which need no Nix, so they run
+# natively on Windows, where `pipewire` and `cef` build as no-ops.
 check-rust:
+    # A pin moved from origin/main must be on moq's main; only then does this fetch.
+    if [ "$(git ls-tree origin/main moq --object-only 2>/dev/null)" != "$(git ls-tree HEAD moq --object-only)" ]; then sh/check-moq-main.sh >/dev/null; fi
     cargo fmt --all --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
     cargo clippy --locked --workspace --all-targets --features {{ features }} -- -D warnings
