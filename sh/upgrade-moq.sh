@@ -36,7 +36,7 @@ drift() {
 
 # Cargo resolves a crate the new moq adds at its newest release, not the one
 # moq's lock tested, and that release can pull a second copy of a crate moq
-# holds once: two copies of rind's assembly fail the fat-LTO release link.
+# holds once: two copies of rind's assembly failed the release link under fat LTO.
 # So move every shared crate to moq's version. A crate a newer dependent holds
 # back (rind under a newer rind-rcgen) moves on a later pass, once that
 # dependent has moved; a pass that moves nothing means the studio needs one

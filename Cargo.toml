@@ -125,7 +125,9 @@ opt-level = 3
 [profile.dev.package.tract-linalg]
 opt-level = 3
 
+# Thin rather than fat LTO: fat LTO's single link of moq-studio peaks above
+# 15 GiB, exhausting the 16 GiB aarch64 Flatpak runner until it is killed.
 [profile.release]
-lto = "fat"
+lto = "thin"
 codegen-units = 1
 strip = "symbols"
