@@ -783,6 +783,7 @@ rect = { x = 0, y = 0, width = 640, height = 360 }
 source = "mic"
 [[scenes.items]]
 source = "clip"
+rect = { x = 0, y = 0, width = 1280, height = 720 }
 "#,
 		);
 		let graph = Graph::of(&collection);
