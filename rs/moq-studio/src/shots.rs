@@ -2502,6 +2502,20 @@ fn a_replay_playing_before_late_logos_draw_leaves_an_addition() {
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
 fn a_replay_playing_before_a_first_picture_stays_out_of_its_recheck() {
+	replay_playing_before_a_first_picture(false);
+}
+
+/// A replay hidden at Add, then shown and played before a starting logo
+/// draws, is just as idle to that logo's recheck.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_replay_hidden_at_add_stays_out_of_its_recheck() {
+	replay_playing_before_a_first_picture(true);
+}
+
+#[cfg(target_os = "linux")]
+fn replay_playing_before_a_first_picture(hidden: bool) {
 	let (_show, runtime, gpu) = lavapipe();
 	let _entered = runtime.enter();
 	let mut collection = show::first(moq_scene::Canvas::default(), false).unwrap();
@@ -2525,7 +2539,9 @@ fn a_replay_playing_before_a_first_picture_stays_out_of_its_recheck() {
 			path: "logo.png".into(),
 		},
 	);
-	collection.scenes[0].items.push(moq_scene::Item::new("Replay", left));
+	let mut replay = moq_scene::Item::new("Replay", left);
+	replay.visible = !hidden;
+	collection.scenes[0].items.push(replay);
 	collection.scenes[0].items.push(moq_scene::Item::new("Logo", right));
 	std::fs::write("show.toml", collection.to_toml().unwrap()).unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
@@ -2544,6 +2560,14 @@ fn a_replay_playing_before_a_first_picture_stays_out_of_its_recheck() {
 		let mut state = engine.state.lock().unwrap();
 		let added = state.collection().items(&layer).unwrap()[0].clone();
 		assert_eq!(added.source, "Window");
+		if hidden {
+			let mut draft = state.collection().draft("Show the replay");
+			let mut replay = state.collection().items(&layer).unwrap()[1].clone();
+			assert_eq!(replay.source, "Replay");
+			replay.visible = true;
+			draft.set_item(&layer, 1, replay).unwrap();
+			state.commit(draft, None).unwrap();
+		}
 		// The replay plays, then the window shows: the replay alone does not cover it.
 		let shown = |capture: &str| match capture {
 			"Window" => Some((1920, 1080)),

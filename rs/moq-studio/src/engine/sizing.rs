@@ -77,6 +77,7 @@ enum Stage {
 }
 
 /// The captures above an untouched click addition with nothing drawn at Add.
+#[derive(Default)]
 struct Watch {
 	/// Those still starting: one drawing rechecks whether it is covered.
 	starting: HashSet<String>,
@@ -169,26 +170,32 @@ impl State {
 		);
 	}
 
-	/// The captures of the visible layers above `index` with nothing drawn.
-	/// A broadcast is live once announced, before its first picture; an idle
-	/// replay is live with nothing to come.
+	/// The captures of the layers above `index` with nothing drawn. Only
+	/// visible ones are watched, but hidden idle ones are idle too, so a
+	/// replay shown and played later never counts. A broadcast is live once
+	/// announced, before its first picture; an idle replay is live with
+	/// nothing to come.
 	fn undrawn_above(&self, layer: &Layer, index: usize) -> Watch {
 		let items = self.collection.items(layer).unwrap_or_default();
 		let drew = |capture: &str| self.compositor.picture_size(capture).is_some();
-		let (starting, idle) = items[index + 1..]
-			.iter()
-			.filter(|item| item.visible)
-			.map(|item| self.collection.capture(&item.source))
-			.filter(|capture| !drawable(&self.collection, capture, &drew))
-			.map(str::to_string)
-			.partition(|capture| {
-				self.sources.get(capture).is_some_and(|feed| match feed.status() {
-					Status::Starting => true,
-					Status::Live => matches!(feed.source(), Source::Broadcast { .. }),
-					_ => false,
-				})
+		let mut watch = Watch::default();
+		for item in &items[index + 1..] {
+			let capture = self.collection.capture(&item.source);
+			if drawable(&self.collection, capture, &drew) {
+				continue;
+			}
+			let starting = self.sources.get(capture).is_some_and(|feed| match feed.status() {
+				Status::Starting => true,
+				Status::Live => matches!(feed.source(), Source::Broadcast { .. }),
+				_ => false,
 			});
-		Watch { starting, idle }
+			match (starting, item.visible) {
+				(true, true) => watch.starting.insert(capture.to_string()),
+				(true, false) => false,
+				(false, _) => watch.idle.insert(capture.to_string()),
+			};
+		}
+		watch
 	}
 
 	/// Keep the user's placement once they edit or start dragging the layer.
