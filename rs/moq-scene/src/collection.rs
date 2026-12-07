@@ -133,8 +133,8 @@ impl Collection {
 			return Scene::new(name);
 		};
 		let sound = |item: &&Item| {
-			let source = self.sources.get(&item.source);
-			source.is_some_and(|source| source.has_audio() && !source.has_video())
+			let source = self.sources.get(self.capture(&item.source));
+			source.is_some_and(Source::has_audio) && !self.pictured(item)
 		};
 		let everywhere = |item: &&Item| {
 			let holds = |scene: &Scene| scene.items.iter().any(|other| other.source == item.source);
@@ -321,8 +321,19 @@ impl Collection {
 		)
 	}
 
-	/// What the source called `name` draws if it is a scene or program
-	/// source, through a clone.
+	/// Whether `item` draws a picture: not a sound layer, such as a
+	/// microphone's or a music file's, which shows nothing.
+	pub fn pictured(&self, item: &Item) -> bool {
+		let Some(source) = self.sources.get(self.capture(&item.source)) else {
+			return true;
+		};
+		// A file of sound alone, such as music, is placed with no room.
+		let roomless = item.rect.is_empty() && item.slot.is_none() && item.portrait.is_none();
+		source.has_video() && !(matches!(source, Source::Media { .. }) && roomless)
+	}
+
+	/// The scene or the program the source by this name draws, through clones
+	/// and roles, if either.
 	pub fn nested(&self, name: &str) -> Option<Nested<'_>> {
 		match self.sources.get(self.capture(name))? {
 			Source::Scene { scene } => Some(Nested::Scene(scene)),
@@ -2992,6 +3003,23 @@ mod tests {
 		assert_eq!(scene.items, std::slice::from_ref(&mic), "the first, as it was");
 		assert_ne!(scene.items[0].id, mic.id);
 		assert!(Collection::new().new_scene("New").items.is_empty());
+
+		// A music file every scene plays is a sound layer too, but a video
+		// shown in each is a picture.
+		let media = |path: &str| Source::Media {
+			path: path.into(),
+			looping: true,
+			restart: false,
+		};
+		collection.sources.insert("bed".into(), media("bed.mp3"));
+		collection.sources.insert("loop".into(), media("loop.mp4"));
+		for scene in &mut collection.scenes {
+			scene.items.push(Item::new("bed", Rect::default()));
+			scene.items.push(Item::new("loop", Rect::fill(&canvas)));
+		}
+		let scene = collection.new_scene("New");
+		let sources: Vec<&str> = scene.items.iter().map(|item| item.source.as_str()).collect();
+		assert_eq!(sources, ["mic", "bed"]);
 	}
 
 	/// The file is meant to be read and diffed by people, so pin what it looks like.

@@ -205,6 +205,11 @@ pub(super) fn assign(state: &mut State, dragged: &Picked, target: &Picked) -> an
 		return Ok(());
 	};
 	anyhow::ensure!(held.slot.is_some(), "`{}` is in no slot", held.source);
+	anyhow::ensure!(
+		collection.pictured(&moved),
+		"`{}` is a sound layer, with no picture to put in a slot",
+		moved.source
+	);
 	let label = format!("Put `{}` in the slot of `{}`", moved.source, held.source);
 	// In a slot, the arrangement places it, so it no longer keeps clear.
 	let taking = Item {
@@ -264,6 +269,10 @@ pub(super) fn set_slot(state: &mut State, picked: &Picked, slot: Option<Slot>) -
 		return Ok(());
 	}
 	let name = item.source.clone();
+	anyhow::ensure!(
+		slot.is_none() || collection.pictured(&item),
+		"`{name}` is a sound layer, with no picture to put in a slot"
+	);
 	// Set free where it is drawn in each picture.
 	let drawn = |format| drawn(state, &picked.layer, picked.index, format).unwrap_or((item.rect, item.crop));
 	let (rect, crop) = match slot {

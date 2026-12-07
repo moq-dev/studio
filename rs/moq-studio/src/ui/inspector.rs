@@ -219,9 +219,16 @@ impl Panels {
 			if let Some((edited, label)) = self.sound_section(ui, &sound, &item, &mut sound_changes) {
 				asked = Some(Asked::Item(edited, label, None));
 			}
+		} else if collection.nested(&item.source).is_some() && self.controls.mods.on(Mod::Mix) {
+			// A scene or the program drawn here has no sound of its own, but
+			// its toggles keep all it plays out of a mix.
+			section(ui, "Sound");
+			if let Some((edited, label)) = self.mix_toggles(ui, &item) {
+				asked = Some(Asked::Item(edited, label, None));
+			}
 		}
 		// A sound layer has no picture to shape, place, or filter.
-		let pictured = (collection.sources.get(collection.capture(&item.source))).is_none_or(Source::has_video);
+		let pictured = collection.pictured(&item);
 		if pictured {
 			section(ui, "Shape");
 			if let Some(corners) = shapes(ui, item.shape.corners) {
@@ -1356,8 +1363,11 @@ fn remove_scene(state: &mut State, index: usize) -> anyhow::Result<()> {
 		(collection.scenes.len(), scene.name.clone(), shown)
 	};
 	if count == 1 {
+		// It keeps the sound-only layers, as a new scene does, so emptying it
+		// leaves the show's microphone and gain where they were.
+		let scene = state.collection().new_scene(name.clone());
 		return edit(state, format!("Empty scene `{name}`"), None, |draft| {
-			draft.set_scene(index, Scene::new(name.clone()))?;
+			draft.set_scene(index, scene)?;
 			super::build::prune(draft, shown)
 		});
 	}

@@ -193,8 +193,7 @@ impl Graph {
 			for item in items {
 				let from = Node::Source(item.source.clone());
 				// A sound layer carries its source's sound, any other its picture.
-				let source = collection.sources.get(&item.source);
-				let kind = match source.is_none_or(Source::has_video) {
+				let kind = match collection.pictured(item) {
 					true => Kind::Picture,
 					false => Kind::Sound,
 				};

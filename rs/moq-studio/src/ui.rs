@@ -3056,20 +3056,40 @@ toggle = true
 	}
 
 	/// A scene duplicated with its own copies keeps an unfilled role as the
-	/// role, as it does a scene drawn in it, and copies a filled one.
+	/// role, as it does a scene drawn in it, and copies a filled one. Sound
+	/// layers, a microphone's or a music file's, stay linked.
 	#[test]
 	fn an_unfilled_role_gets_no_copy_of_its_own() {
 		let mut collection = Collection::new();
 		let color = moq_scene::Rgba([255, 255, 255, 255]);
 		collection.sources.insert("game".into(), Source::Color { color });
 		collection.sources.insert("Main".into(), Source::Role { source: None });
-		assert!(!build::own_copy(&collection, "Main"), "nothing to copy");
-		assert!(build::own_copy(&collection, "game"));
+		let shown = |source: &str| Item::new(source, moq_scene::Rect::fill(&collection.canvas));
+		assert!(!build::own_copy(&collection, &shown("Main")), "nothing to copy");
+		assert!(build::own_copy(&collection, &shown("game")));
 		let filled = Source::Role {
 			source: Some("game".into()),
 		};
 		collection.sources.insert("Main".into(), filled);
-		assert!(build::own_copy(&collection, "Main"), "the source filling it");
+		assert!(build::own_copy(&collection, &shown("Main")), "the source filling it");
+
+		collection.sources.insert("Mic".into(), Source::Microphone { id: None });
+		let music = Source::Media {
+			path: "bed.mp3".into(),
+			looping: true,
+			restart: false,
+		};
+		collection.sources.insert("bed".into(), music);
+		let sound = |source: &str| Item::new(source, moq_scene::Rect::default());
+		assert!(
+			!build::own_copy(&collection, &sound("Mic")),
+			"a microphone stays linked"
+		);
+		assert!(!build::own_copy(&collection, &sound("bed")), "music stays linked");
+		assert!(
+			build::own_copy(&collection, &shown("bed")),
+			"a video has a picture to copy"
+		);
 	}
 
 	/// A duplicated scene is laid out as the original in both formats, but is

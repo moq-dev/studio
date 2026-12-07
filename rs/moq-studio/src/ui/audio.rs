@@ -481,11 +481,19 @@ impl Panels {
 				ui.end_row();
 			});
 
+		ui.add_space(6.0);
+		self.mix_toggles(ui, item)
+	}
+
+	/// With the Separate recording mix mod, whether the layer showing `item`
+	/// plays in the stream and the recording: its source's sound, or for a
+	/// scene or the program drawn in it, every sound that plays. The edit
+	/// asked for, if any.
+	pub(super) fn mix_toggles(&self, ui: &mut Ui, item: &Item) -> Option<(Item, String)> {
 		if !self.controls.mods.on(Mod::Mix) {
 			return None;
 		}
 		let mut asked = None;
-		ui.add_space(6.0);
 		let mut stream = item.stream;
 		let note = "Play this layer's sound in the stream; off keeps it out, as music the stream may not carry";
 		if ui

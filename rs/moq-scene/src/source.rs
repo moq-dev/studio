@@ -332,7 +332,8 @@ impl Mixed {
 pub enum Sink {
 	/// The stream: what the layers on program play.
 	Program,
-	/// What recordings hold: what the recorded scene's layers play, or the
+	/// What recordings hold: what the recorded scene's layers play, the
+	/// program's sound included where they draw the program, or else the
 	/// program's.
 	Recording,
 	/// What the layers of the scene by this name play, the program's sound
@@ -526,35 +527,39 @@ impl Sources {
 	fn route(&mut self, collection: &Collection) {
 		let on_air = self.on_air.iter().map(Layer::scene);
 		let program: Vec<Layer> = on_air.chain([Layer::top()]).collect();
-		let recording = match collection.recorded() {
-			Some(scene) => vec![Layer::scene(scene)],
-			None => program.clone(),
-		};
 		let owned = |heard: BTreeSet<&str>| heard.into_iter().map(String::from).collect::<BTreeSet<String>>();
 		// A stinger's clip is no layer, but plays on the program, silent but
 		// while it runs between two scenes.
 		let stinger = (collection.transition.stinger())
 			.filter(|name| collection.sources.get(*name).is_some_and(Source::has_audio));
-		let on_program = || {
-			let mut heard = collection.heard(program.clone(), Mixdown::Stream);
+		let on_program = |mixdown| {
+			let mut heard = collection.heard(program.clone(), mixdown);
 			heard.extend(stinger);
 			heard
 		};
 		let heard: BTreeMap<Sink, BTreeSet<String>> = (self.mixes.keys())
 			.map(|sink| {
 				let heard = match sink {
-					Sink::Program => on_program(),
-					Sink::Recording => {
-						let mut heard = collection.heard(recording.clone(), Mixdown::Recording);
-						heard.extend(stinger);
-						heard
-					}
+					Sink::Program => on_program(Mixdown::Stream),
+					Sink::Recording => match collection.recorded() {
+						None => on_program(Mixdown::Recording),
+						// A recorded scene drawing the program records its sound,
+						// stinger and all, as its own picture shows it.
+						Some(scene) => {
+							let layers = || [Layer::scene(scene)];
+							let mut heard = collection.heard(layers(), Mixdown::Recording);
+							if collection.hears_program(layers(), Mixdown::Recording) {
+								heard.extend(on_program(Mixdown::Recording));
+							}
+							heard
+						}
+					},
 					// A scene drawing the program plays its sound too.
 					Sink::Scene(scene) => {
 						let layers = || [Layer::scene(scene)];
 						let mut heard = collection.heard(layers(), Mixdown::Stream);
 						if collection.hears_program(layers(), Mixdown::Stream) {
-							heard.extend(on_program());
+							heard.extend(on_program(Mixdown::Stream));
 						}
 						heard
 					}
@@ -3467,9 +3472,10 @@ mod tests {
 
 	/// Each mix plays the sources with sound its layers play: the program
 	/// the scenes on air's, both through a transition, and the top layer's;
-	/// the recording the recorded scene's, or the program's, by their toggle;
-	/// a published scene its own; and the program and the recording a
-	/// stinger's clip. Routing agrees with [`Collection::heard`].
+	/// the recording the recorded scene's, the program's where it draws the
+	/// program, or else the program's, by their toggle; a published scene its
+	/// own; and the program, and a recording holding it, a stinger's clip.
+	/// Routing agrees with [`Collection::heard`].
 	#[tokio::test]
 	async fn each_mix_plays_its_layers() {
 		local(async {
@@ -3539,6 +3545,19 @@ mod tests {
 			collection.scenes[0].recorded = true;
 			assert!(sources.sync(&collection).is_empty());
 			assert_eq!(plays(&sources, &recording), ["guest"], "the recorded scene's");
+			// A recorded scene drawing the program records the program's sound.
+			collection.sources.insert("program".into(), Source::Program);
+			collection.scenes[1].items[0].recording = true;
+			collection.scenes[0]
+				.items
+				.push(Item::new("program", Rect::fill(&collection.canvas)));
+			let _drivers = sources.sync(&collection);
+			assert_eq!(plays(&sources, &recording), ["guest", "host"], "the program it draws");
+			collection.scenes[0].items.pop();
+			collection.scenes[1].items[0].recording = false;
+			collection.sources.remove("program");
+			assert!(sources.sync(&collection).is_empty());
+			assert_eq!(plays(&sources, &recording), ["guest"]);
 
 			// A hidden layer is silent; the top layer plays on program.
 			collection.scenes[1].items[0].visible = false;
@@ -3582,10 +3601,13 @@ mod tests {
 				cut: Duration::from_millis(300),
 			};
 			let _drivers = sources.sync(&collection);
-			for sink in [&program, &recording] {
-				assert!(sources.heard(sink).any(|name| name == "sting"), "{sink:?}");
-			}
-			assert!(!sources.heard(&b).any(|name| name == "sting"));
+			let stung = |sources: &Sources, sink: &Sink| sources.heard(sink).any(|name| name == "sting");
+			assert!(stung(&sources, &program));
+			assert!(!stung(&sources, &b));
+			assert!(!stung(&sources, &recording), "a recorded scene never shows the stinger");
+			collection.scenes[0].recorded = false;
+			assert!(sources.sync(&collection).is_empty());
+			assert!(stung(&sources, &recording), "a recording of the program does");
 		})
 		.await;
 	}
