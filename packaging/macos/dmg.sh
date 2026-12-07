@@ -17,7 +17,7 @@ python3 -m venv "$venv"
 "$venv/bin/pip" install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r "$packaging/dmg-requirements.txt"
 
 rm -f "$dmg"
-"$venv/bin/dmgbuild" -s "$packaging/dmg.py" -D app="$app" "$(basename "$app" .app)" "$dmg"
+"$venv/bin/python" "$packaging/dmg-build.py" "$app" "$dmg"
 
 if [[ -n $identity ]]; then
     flags=(--force --timestamp --sign "$identity")

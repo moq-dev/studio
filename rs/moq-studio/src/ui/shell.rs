@@ -1632,7 +1632,11 @@ impl Panels {
 	fn encoders(&self, ui: &mut Ui) {
 		let stats = &self.engine.stats;
 		let count = |value: &std::sync::atomic::AtomicU64| value.load(Ordering::Relaxed);
-		let watched = stats.video.watched.load(Ordering::Relaxed);
+		// Either picture: a phone may watch the portrait one alone.
+		let portrait = stats.portrait();
+		let watched = std::iter::once(&stats.video)
+			.chain(&portrait)
+			.any(|video| video.watched.load(Ordering::Relaxed));
 		let on_air = self.engine.on_air();
 		ui.strong("Encoders");
 		egui::Grid::new("encoders").show(ui, |ui| {
@@ -1668,11 +1672,11 @@ impl Panels {
 			);
 			ui.end_row();
 		});
-		renditions(ui, None, &stats.video, false);
+		renditions(ui, "program", &stats.video, false);
 		if let Some(error) = stats.error() {
 			ui.colored_label(ui.visuals().error_fg_color, error);
 		}
-		renditions(ui, None, &stats.recording, true);
+		renditions(ui, "program", &stats.recording, true);
 		if let Some(error) = stats.recording.error() {
 			ui.colored_label(ui.visuals().warn_fg_color, format!("recording {error}"));
 		}
@@ -1680,32 +1684,44 @@ impl Panels {
 			ui.colored_label(ui.visuals().warn_fg_color, format!("recording audio off: {error}"));
 		}
 
+		// The portrait picture's renditions, in the program's broadcast, while
+		// the show goes out in both.
+		if self.engine.state.lock().unwrap().collection().portrait {
+			ui.separator();
+			ui.strong("The portrait picture");
+			match stats.portrait() {
+				Some(video) => {
+					ui.label(format!(
+						"Encoder: {}",
+						video.encoder().unwrap_or_else(|| "not open".into())
+					));
+					renditions(ui, "portrait", &video, false);
+					if let Some(error) = video.error() {
+						ui.colored_label(ui.visuals().error_fg_color, error);
+					}
+				}
+				None => {
+					ui.weak("Encodes only on air.");
+				}
+			}
+		}
+
 		// Every published scene, encoding only on air.
 		let encoding = stats.published();
-		// And the portrait picture, while the show goes out in both, which
-		// carries the program's audio.
-		let published: Vec<(String, String, bool)> = {
+		let published: Vec<(String, String)> = {
 			let state = self.engine.state.lock().unwrap();
 			let collection = state.collection();
 			let scenes = collection.scenes.iter().filter(|scene| scene.published);
-			let portrait = collection.portrait.then(|| {
-				let audio = collection.program_audio().unwrap_or_default().to_string();
-				(moq_scene::PORTRAIT.to_string(), audio, true)
-			});
 			scenes
 				.map(|scene| {
 					let audio = collection.published_audio(&scene.name).unwrap_or_default().to_string();
-					(scene.name.clone(), audio, false)
+					(scene.name.clone(), audio)
 				})
-				.chain(portrait)
 				.collect()
 		};
-		for (name, audio, portrait) in published {
+		for (name, audio) in published {
 			ui.separator();
-			match portrait {
-				true => ui.strong("The portrait picture"),
-				false => ui.strong(format!("Scene `{name}`")),
-			};
+			ui.strong(format!("Scene `{name}`"));
 			if let Some(live) = on_air.live() {
 				ui.label(format!("Broadcast {}/{name}, with audio scene `{audio}`", live.path));
 			}
@@ -1717,7 +1733,7 @@ impl Panels {
 				"Encoder: {}",
 				video.encoder().unwrap_or_else(|| "not open".into())
 			));
-			renditions(ui, Some(&name), video, false);
+			renditions(ui, ("scene", &name), video, false);
 			if let Some(error) = video.error() {
 				ui.colored_label(ui.visuals().error_fg_color, error);
 			}

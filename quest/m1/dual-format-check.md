@@ -12,15 +12,17 @@ changes until it does.
 ## Plan
 
 [Landscape and portrait at once](https://github.com/moq-dev/studio/pull/200)
-draws, encodes, and publishes the portrait picture at `<broadcast>/portrait`,
-and its GPU and engine tests check the frames and the broadcast. Whether the
-derived arrangement reads well on a real phone, and whether a viewer's player
-picks the broadcast for its screen, are judgments no test makes.
+draws and encodes the portrait picture, which goes out as renditions in the
+program's broadcast, and its GPU and engine tests check the frames and the
+catalog. Whether the derived arrangement reads well on a real phone, and
+whether a viewer's player picks the renditions shaped like its screen, are
+judgments no test makes.
 
 ## Waiting
 
 - Maintainer: switch on **Both formats** on the MODS page, then **Both at once** in Settings, Show, on a show with a
   game or a screen as its main picture and a camera, go live to a relay,
-  and watch `<broadcast>` on a desktop and `<broadcast>/portrait` on a phone.
+  and open the same `<broadcast>` link on a desktop and on a phone held
+  upright.
   Done when both read as intended, or the change the derivation needs is
   written into this Plan.

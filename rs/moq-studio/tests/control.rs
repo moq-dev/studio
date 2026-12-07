@@ -175,20 +175,27 @@ async fn an_agent_builds_a_show() {
 	studio.until("/app", "\"studio\"");
 	studio.audit("the studio page");
 
-	// Add a media file, as a user would paste its path onto the picture: the
-	// path typed into Add's web address and copied through the run's own
-	// clipboard, then Add closed and the path pasted over the picture.
+	// Every control on Add can be named, the web page's included.
 	studio.ctl(&["click", "Add a layer"]);
 	studio.audit("add");
 	studio.ctl(&["click", "Add a web page"]);
 	studio.audit("add's web page");
+	studio.ctl(&["click", "Close Add"]);
+	studio.ctl(&["wait", "--gone", "Web page URL"]);
+
+	// Add a media file, as a user would paste its path onto the picture: the
+	// path typed into the command palette's search box, which every build
+	// enables, and copied through the run's own clipboard, then the palette
+	// closed and the path pasted over the picture.
+	studio.ctl(&["key", "ctrl+k"]);
+	studio.ctl(&["wait", "--shown", "Search commands"]);
+	studio.audit("the palette");
 	let path = studio.dir.path().join("tone.mkv");
-	studio.ctl(&["click", "Web page URL"]);
 	studio.ctl(&["type", path.to_str().unwrap()]);
 	studio.ctl(&["key", "ctrl+a"]);
 	studio.ctl(&["key", "ctrl+c"]);
-	studio.ctl(&["click", "Close Add"]);
-	studio.ctl(&["wait", "--gone", "Web page URL"]);
+	studio.ctl(&["key", "Escape"]);
+	studio.ctl(&["wait", "--gone", "Search commands"]);
 	studio.ctl(&["hover", "Canvas"]);
 	studio.ctl(&["key", "ctrl+v"]);
 	studio.ctl(&["wait", "--settled", "--timeout", "20s"]);
