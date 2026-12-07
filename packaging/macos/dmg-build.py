@@ -29,7 +29,9 @@ def callback(event):
         # Root daemons hold these, so a plain lsof would list nothing. The
         # mount point is gone once the unmount half succeeded.
         paths = [path for path in held if os.path.exists(path)]
-        subprocess.run(["sudo", "-n", "/usr/sbin/lsof", "-n", "-w", *paths], stdout=sys.stderr)
+        # Without paths, lsof would list every open file on the host.
+        if paths:
+            subprocess.run(["sudo", "-n", "/usr/sbin/lsof", "-n", "-w", *paths], stdout=sys.stderr)
 
 
 build_dmg(
