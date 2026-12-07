@@ -2495,6 +2495,76 @@ fn a_replay_playing_before_late_logos_draw_leaves_an_addition() {
 	quit(engine, &started, &runtime);
 }
 
+/// A replay idle at Add that plays before a picked window's first picture
+/// counts toward that first placement but not toward the recheck when a
+/// starting logo draws later: the logo alone hides little of the window.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_replay_playing_before_a_first_picture_stays_out_of_its_recheck() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let mut collection = show::first(moq_scene::Canvas::default(), false).unwrap();
+	let full = moq_scene::Rect::fill(&collection.canvas);
+	let layer = moq_scene::Layer::scene(&collection.scenes[0].name);
+	// Most of the picture, short of covering it, and the strip beside it.
+	let left = moq_scene::Rect {
+		width: full.width - 320.0,
+		..full
+	};
+	let right = moq_scene::Rect {
+		x: left.width,
+		width: 320.0,
+		..full
+	};
+	pipe("logo.png");
+	collection.sources.insert("Replay".into(), Source::Replay);
+	collection.sources.insert(
+		"Logo".into(),
+		Source::Image {
+			path: "logo.png".into(),
+		},
+	);
+	collection.scenes[0].items.push(moq_scene::Item::new("Replay", left));
+	collection.scenes[0].items.push(moq_scene::Item::new("Logo", right));
+	std::fs::write("show.toml", collection.to_toml().unwrap()).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started");
+	until(&runtime, &engine, "the replay idles and the logo opens", |state| {
+		let status = |name| state.sources.get(name).map(|feed| feed.status());
+		status("Replay") == Some(Status::Live) && status("Logo") == Some(Status::Starting)
+	});
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio starts on its first frame")
+	};
+	studio.add_card("Window", Source::PickedWindow);
+	{
+		let mut state = engine.state.lock().unwrap();
+		let added = state.collection().items(&layer).unwrap()[0].clone();
+		assert_eq!(added.source, "Window");
+		// The replay plays, then the window shows: the replay alone does not cover it.
+		let shown = |capture: &str| match capture {
+			"Window" => Some((1920, 1080)),
+			"Replay" => Some((1920, 1080)),
+			_ => None,
+		};
+		state.size_ready_layers(|_, capture| shown(capture)).unwrap();
+		let fitted = state.collection().items(&layer).unwrap()[0].clone();
+		assert_eq!(fitted.source, "Window", "the replay alone leaves it in place");
+		// Then the logo draws.
+		state
+			.size_ready_layers(|_, capture| shown(capture).or((capture == "Logo").then_some((320, 1080))))
+			.unwrap();
+		let items = state.collection().items(&layer).unwrap();
+		assert_eq!(items[0], fitted, "the logo alone hides little of it");
+	}
+	feed("logo.png", None);
+	drop(harness);
+	quit(engine, &started, &runtime);
+}
+
 /// Exercise first-frame sizing on the program clock with a real source.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
