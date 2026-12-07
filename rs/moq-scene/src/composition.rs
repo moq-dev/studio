@@ -152,8 +152,7 @@ pub(crate) fn pictures(collection: &Collection, scene: Option<&str>, top: bool) 
 		for item in collection.items(&place).unwrap_or_default() {
 			let source = collection.capture(&item.source);
 			// A sound layer, such as a published microphone's, draws nothing.
-			let pictured = collection.sources.get(source).is_some_and(crate::Source::has_video);
-			if !collection.published.contains_key(source) || !pictured {
+			if !collection.published.contains_key(source) || !collection.pictured(item) {
 				continue;
 			}
 			pictures.push(Item {

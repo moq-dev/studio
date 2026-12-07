@@ -192,8 +192,11 @@ impl Graph {
 			let mut placed: Vec<Edge> = Vec::new();
 			for item in items {
 				let from = Node::Source(item.source.clone());
-				// A sound layer carries its source's sound, any other its picture.
-				let kind = match collection.pictured(item) {
+				// A layer of a source with no picture carries its sound, any other
+				// its picture, by source as the node's ports are, so a music
+				// file's wire meets its node's one output.
+				let source = collection.sources.get(&item.source);
+				let kind = match source.is_none_or(Source::has_video) {
 					true => Kind::Picture,
 					false => Kind::Sound,
 				};
@@ -783,7 +786,6 @@ rect = { x = 0, y = 0, width = 640, height = 360 }
 source = "mic"
 [[scenes.items]]
 source = "clip"
-rect = { x = 0, y = 0, width = 1280, height = 720 }
 "#,
 		);
 		let graph = Graph::of(&collection);

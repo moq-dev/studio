@@ -76,7 +76,18 @@ impl Panels {
 			return;
 		}
 		let label = format!("Switch off {}", each.name());
+		// Putting a layer kept out of a mix back into it while that mix goes
+		// out could put music the stream may not carry on air, which no undo
+		// takes back.
+		let live = self.engine.on_air() != crate::engine::OnAir::Off
+			|| self.controls.going()
+			|| self.engine.recorder.status().is_some_and(|status| !status.done);
 		let result = match each {
+			Mod::Mix if used && live => Err(anyhow::anyhow!(
+				"a layer is kept out of the stream or the recording; switch {} off once both have ended, \
+				 or turn the layer's toggles back on first",
+				each.name()
+			)),
 			Mod::Mix if used => mix_off(&mut state, label),
 			Mod::Layout if used => layout_off(&mut state, label),
 			Mod::Published if used => published_off(&mut state, label),

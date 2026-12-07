@@ -628,7 +628,7 @@ left to other programs. Switching it on shows its UI at once:
 
 | Mod | Adds |
 | --- | --- |
-| Separate recording mix | **Stream** and **Recording** in a layer's Sound section, in the inspector, to keep its sound, such as music the recording may not carry, out of one of them (see [Sound](#sound)). Off, every layer plays in both. |
+| Separate recording mix | **Stream** and **Recording** in a layer's Sound section, in the inspector, to keep its sound, such as music the recording may not carry, out of one of them (see [Sound](#sound)). Off, every layer plays in both; it refuses to switch off while streaming or recording with a layer kept out of either. |
 | Replay & review | The REVIEW page, with the recordings, replays, and clips, the dock's **Save clip** and **Drop a marker**, their keys, and the replay source (see [Replay](#replay) and [Markers](#markers)). On, the sources on program keep encoding their recent past, which a replay of one plays; off, a source encodes only while something reads it, and the recordings are in the folder Settings, Recording opens. |
 | Studio mode | Studio mode's switch, which cues a scene for TAKE and AUTO (see [Off air and Studio mode](#off-air-and-studio-mode)), and their keys. |
 | Smart layout | Slots and roles (see [Slots and roles](#slots-and-roles)), **Keep out of the way** (see [Keeping out of the way](#keeping-out-of-the-way)), and guests appearing on their own, which waits for it to be on. |
@@ -747,7 +747,7 @@ A stinger's clip fills the canvas, cropped evenly to the canvas's shape rather
 than stretched, through its source's crop and filters, so a clip without an
 alpha channel can be keyed. The cut point counts from the clip's first picture
 or sound, however long the file takes to start decoding. Its sound plays on
-the stream and in the recording while it runs, with no layer. Its source waits blank and silent for the first
+the stream, and in a recording holding the program, while it runs, with no layer. Its source waits blank and silent for the first
 stinger rather than playing once when it opens, and rests ended between
 stingers, which the Health window does not count unless a scene on air places
 it. A clip played to its end holds its last picture, as any media file does,
@@ -1772,8 +1772,8 @@ removes it too. A browser source or an overlay has no track of its own, and a
 broadcast source is already its publisher's.
 
 A microphone, system audio, or media file's sound encodes its track as Opus,
-from the same sound the mixes hear, only while it is used: while a mix plays
-it (unmuted, and a layer on air or a published scene's playing it), so a
+from the same sound the mixes hear, only while it is used: while the program's
+mix plays it (unmuted, and a layer on air playing it), so a
 replay of it has its recent past, or while a recording reads its track. The
 track carries the sound as captured, before its gain, mute, and delay, which
 stay the mixes'. A buffer the capture
