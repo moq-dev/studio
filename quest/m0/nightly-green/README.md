@@ -40,7 +40,8 @@ later failures seen through 2026-12-06:
 
 | Job | Result | Cause |
 | --- | --- | --- |
-| Software render, `just render-sw` | red 11-26 to 11-30 (5/5) | the control journey typed into the web page field a no-CEF build disables, and a recording-name assertion went stale; both fixed by [moq-dev/studio#347](https://github.com/moq-dev/studio/pull/347) |
+| Software render, `just render-sw` | red 11-26 to 11-30 (5/5) | the control journey typed into the web page field a no-CEF build disables; fixed by [moq-dev/studio#347](https://github.com/moq-dev/studio/pull/347) |
+| Software render, `just render-sw` | red since 12-04 | `the_program_records_without_a_relay` asserted the pre-token recording name after [moq-dev/studio#325](https://github.com/moq-dev/studio/pull/325); fixed by [moq-dev/studio#347](https://github.com/moq-dev/studio/pull/347) |
 | Software render, `just shots` | red 11-23 to 11-25 (3/3), masked since | the mods shots test, split per show so each finishes well inside the CI timeout |
 | macOS app, Bundle (x86_64) | red once, 11-27 | [The macOS disk image always detaches](/quest/m0/nightly-green/dmg-detach.md) |
 | Flatpak, Bundle (aarch64) | red 12-05 and 12-06 | fat LTO's link exhausted the runner's memory; fixed with thin LTO in [moq-dev/studio#356](https://github.com/moq-dev/studio/pull/356) |
