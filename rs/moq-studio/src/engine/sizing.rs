@@ -69,6 +69,10 @@ pub(super) struct Pending {
 	/// The captures above it that were still starting when it was added. One
 	/// starting to draw rechecks whether it covers an untouched click addition.
 	starting: HashSet<String>,
+	/// The captures above it that were idle, neither drawn nor starting, when
+	/// it began waiting on `starting`. One that plays later, such as a
+	/// replay, never counts as covering it.
+	idle: HashSet<String>,
 }
 
 struct Fitted {
@@ -102,7 +106,7 @@ impl State {
 		let capture = &self.collection.sources[self.collection.capture(&item.source)];
 		if item.slot.is_none() && from_frame(capture) {
 			let starting = match first {
-				FirstFrame::Place => self.starting_above(layer, index),
+				FirstFrame::Place => self.undrawn_above(layer, index).0,
 				FirstFrame::Fit => HashSet::new(),
 			};
 			self.sizing.insert(
@@ -113,6 +117,7 @@ impl State {
 					first,
 					shaping: true,
 					starting,
+					idle: HashSet::new(),
 				},
 			);
 		}
@@ -121,13 +126,8 @@ impl State {
 	/// Recheck a click addition placed at its known shape when a layer above
 	/// it that is still starting draws its first picture.
 	pub(crate) fn place_when_drawn(&mut self, layer: &Layer, index: usize) {
-		let starting = self.starting_above(layer, index);
-		self.wait_for_starting(layer, index, starting);
-	}
-
-	/// Recheck the click addition at `index` once any of `starting` draws.
-	pub(crate) fn wait_for_starting(&mut self, layer: &Layer, index: usize, starting: HashSet<String>) {
 		let item = &self.collection.items(layer).expect("layer just inserted")[index];
+		let (starting, idle) = self.undrawn_above(layer, index);
 		if item.slot.is_some() || starting.is_empty() {
 			return;
 		}
@@ -140,13 +140,15 @@ impl State {
 				first: FirstFrame::Place,
 				shaping: false,
 				starting,
+				idle,
 			},
 		);
 	}
 
-	/// The captures of the visible layers above `index` that are still
-	/// starting with nothing drawn. An idle replay is live, not starting.
-	fn starting_above(&self, layer: &Layer, index: usize) -> HashSet<String> {
+	/// The captures of the visible layers above `index` with nothing drawn:
+	/// those still starting, and the idle rest. An idle replay is live, not
+	/// starting.
+	fn undrawn_above(&self, layer: &Layer, index: usize) -> (HashSet<String>, HashSet<String>) {
 		let items = self.collection.items(layer).unwrap_or_default();
 		items[index + 1..]
 			.iter()
@@ -157,13 +159,12 @@ impl State {
 					self.compositor.picture_size(capture).is_some()
 				})
 			})
-			.filter(|capture| {
+			.map(str::to_string)
+			.partition(|capture| {
 				self.sources
 					.get(capture)
 					.is_some_and(|feed| feed.status() == moq_scene::source::Status::Starting)
 			})
-			.map(str::to_string)
-			.collect()
 	}
 
 	/// Keep the user's placement once they edit or start dragging the layer.
@@ -361,7 +362,7 @@ impl State {
 					.filter(|capture| picture_size(&self.compositor, capture).is_none())
 					.cloned()
 					.collect();
-				Some((layer, index, fitted, place, starting))
+				Some((layer, index, fitted, place, starting, pending.idle.clone()))
 			})
 			.collect();
 		if ready.is_empty() {
@@ -370,9 +371,10 @@ impl State {
 		let mut draft = self.collection.draft("Fit newly added layers to their first pictures");
 		let mut waiting = Vec::new();
 		let mut changed = false;
-		for (layer, index, mut fitted, place, starting) in ready {
+		for (layer, index, mut fitted, place, starting, idle) in ready {
 			let id = fitted.item.id;
-			let drew = |capture: &str| picture_size(&self.compositor, capture).is_some();
+			// The starting layers it waits on decide a recheck, not what was idle.
+			let drew = |capture: &str| !idle.contains(capture) && picture_size(&self.compositor, capture).is_some();
 			let inset = place && self.inset_if_covered(draft.collection(), &layer, index, &mut fitted, &drew);
 			// Still behind layers that have yet to draw, it waits for them.
 			let mut pending = self.sizing.remove(&id).expect("pending item");
@@ -399,13 +401,18 @@ impl State {
 		// Its own fit is no touch, so it keeps waiting at its fitted place.
 		for mut pending in waiting {
 			let id = pending.item.id;
-			let item = self
-				.collection
-				.layers()
-				.flat_map(|(_, items)| items)
-				.find(|item| item.id == id);
-			if let Some(item) = item {
-				pending.item = item.clone();
+			let found = self.collection.layers().find_map(|(layer, items)| {
+				let index = items.iter().position(|item| item.id == id)?;
+				Some((layer.clone(), index, items[index].clone()))
+			});
+			if let Some((layer, index, item)) = found {
+				// What has yet to draw and is not starting stays idle for the recheck.
+				let (_, idle) = self.undrawn_above(&layer, index);
+				pending.idle = idle
+					.into_iter()
+					.filter(|capture| !pending.starting.contains(capture))
+					.collect();
+				pending.item = item;
 				self.sizing.insert(id, pending);
 			}
 		}

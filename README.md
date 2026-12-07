@@ -359,8 +359,9 @@ picture-in-picture, up to 30% of the canvas width, in the first clear corner
 right if every corner is occupied. A source starts taking up space in this
 calculation once it has a picture to draw. If a source that was still
 starting then draws over a layer added with a click and left untouched, Add
-checks again and moves the new layer in front as an inset if it is covered.
-An idle Replay leaves room until it plays. A color goes behind everything.
+checks again and moves the new layer in front as an inset if that source
+covers it. An idle Replay leaves room until it plays, and a Replay that starts
+playing later never moves an earlier addition. A color goes behind everything.
 A web page or overlay starts at its own size, scaled down and centered if it
 is larger than the canvas.
 With **Both at once** on, Add places the layer in both pictures. If only
