@@ -74,6 +74,8 @@ enum View {
 	},
 	/// Add open on a tab over Studio, listing a few devices.
 	Add(Option<AddKind>),
+	/// A square scene placed from Add, with the resulting layer selected.
+	AddSquare,
 	/// Studio with the host's layer selected and its row's menu open.
 	Menu,
 	/// Studio with the host's layer selected and the inspector's More open.
@@ -373,6 +375,8 @@ views! {
 	add_cameras: Still, on_show(View::Add(Some(AddKind::Camera)));
 	/// Add's From the show picker: the program and the show's other scenes.
 	add_show: Still, on_show(View::Add(Some(AddKind::Show)));
+	/// A scene added at its own aspect ratio.
+	add_square: Still, on_show(View::AddSquare);
 	/// Add's Microphone picker, each with its level.
 	add_microphones: Still, on_show(View::Add(Some(AddKind::Microphone)));
 	/// Add's Color picker.
@@ -1842,7 +1846,18 @@ fn add_places_a_card_in_one_click() {
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
 	};
-	studio.seed_devices(add_devices());
+	let mut listing = add_devices();
+	for pick in listing
+		.cameras
+		.as_mut()
+		.unwrap()
+		.iter_mut()
+		.chain(listing.displays.as_mut().unwrap())
+		.chain(listing.windows.as_mut().unwrap())
+	{
+		pick.size = Some([1920, 1080]);
+	}
+	studio.seed_devices(listing);
 	harness.run_steps(2);
 	let items = || engine.state.lock().unwrap().collection().scenes[0].items.clone();
 	let canvas = engine.state.lock().unwrap().collection().canvas;
@@ -1894,6 +1909,21 @@ fn add_places_a_card_in_one_click() {
 		moq_scene::Rect::fill(&canvas),
 		"the first picture fills"
 	);
+	// The listing gives the display's dimensions but cannot make it draw on
+	// the test host. Give its layer a drawable backdrop for the next Add.
+	{
+		let mut state = engine.state.lock().unwrap();
+		let mut draft = state.collection().draft("Draw a backdrop in the display layer");
+		draft
+			.set_source(
+				"Display 1",
+				Some(Source::Color {
+					color: moq_scene::Rgba([24, 24, 24, 255]),
+				}),
+			)
+			.unwrap();
+		state.commit(draft, None).unwrap();
+	}
 
 	harness.key_press(egui::Key::A);
 	harness.run_steps(2);
@@ -2026,6 +2056,706 @@ fn add_places_a_card_in_one_click() {
 		"Add Season 4 (Neon Drift)",
 		"Season 4 (Neon Drift)",
 	);
+	drop(harness);
+	quit(engine, &started, &runtime);
+}
+
+/// A late click uses the fitted picture to decide whether it needs an inset.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn late_clicks_use_their_fitted_rectangles() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let collection = show::first(moq_scene::Canvas::default(), false).unwrap();
+	std::fs::write("show.toml", collection.to_toml().unwrap()).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started");
+	let layer = moq_scene::Layer::scene(&collection.scenes[0].name);
+	let full = moq_scene::Rect::fill(&collection.canvas);
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio starts on its first frame")
+	};
+	let mut check = |name, source, cover, size, moved_x, expected, front| {
+		{
+			let mut state = engine.state.lock().unwrap();
+			let mut draft = state.collection().draft("Place an opaque layer");
+			draft
+				.set_source(
+					"cover",
+					Some(Source::Color {
+						color: moq_scene::Rgba([0, 0, 0, 255]),
+					}),
+				)
+				.unwrap();
+			draft
+				.insert_item(&layer, 0, moq_scene::Item::new("cover", cover))
+				.unwrap();
+			state.commit(draft, None).unwrap();
+		}
+		studio.add_card(name, source);
+		let mut state = engine.state.lock().unwrap();
+		let pending = &state.collection().items(&layer).unwrap()[0];
+		assert_eq!(pending.source, name);
+		assert_eq!(pending.rect, full);
+		if let Some(x) = moved_x {
+			let moved = moq_scene::Item {
+				rect: moq_scene::Rect { x, ..full },
+				..pending.clone()
+			};
+			let mut draft = state.collection().draft("Move the layer before its first frame");
+			draft.set_item(&layer, 0, moved).unwrap();
+			state.commit(draft, None).unwrap();
+		}
+		// Supply the dimensions a capture would report without opening a host device.
+		state
+			.size_ready_layers(|_, capture| (capture == name).then_some(size))
+			.unwrap();
+		let items = state.collection().items(&layer).unwrap();
+		let index = usize::from(front);
+		assert_eq!(items[index].source, name);
+		assert_eq!(items[index].rect, expected);
+		if front {
+			state.undo().unwrap();
+			let undone = &state.collection().items(&layer).unwrap()[0];
+			assert_eq!(undone.source, name);
+			assert_eq!(undone.rect, full);
+			state.redo().unwrap();
+		}
+		let mut draft = state.collection().draft("Clear the scene");
+		draft.remove_item(&layer, 1).unwrap();
+		draft.remove_item(&layer, 0).unwrap();
+		state.commit(draft, None).unwrap();
+	};
+	check(
+		"camera",
+		Source::Camera {
+			id: Some("late-camera".into()),
+		},
+		moq_scene::Rect {
+			x: 930.0,
+			y: 510.0,
+			width: 60.0,
+			height: 60.0,
+		},
+		(1920, 1080),
+		None,
+		full,
+		false,
+	);
+	check(
+		"window",
+		Source::PickedWindow,
+		moq_scene::Rect {
+			x: 240.0,
+			width: 1440.0,
+			..full
+		},
+		(1080, 1080),
+		None,
+		moq_scene::Rect {
+			x: 1296.0,
+			y: 456.0,
+			width: 576.0,
+			height: 576.0,
+		},
+		true,
+	);
+	check(
+		"moved",
+		Source::PickedWindow,
+		moq_scene::Rect {
+			x: 240.0,
+			width: 1440.0,
+			..full
+		},
+		(1080, 1080),
+		Some(40.0),
+		moq_scene::Rect {
+			x: 460.0,
+			width: 1080.0,
+			..full
+		},
+		false,
+	);
+	drop(harness);
+	quit(engine, &started, &runtime);
+}
+
+/// The first frame can move the selected layer without leaving its inspector.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_first_frame_inset_keeps_its_layer_selected() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let mut collection = show::first(moq_scene::Canvas::default(), false).unwrap();
+	let full = moq_scene::Rect::fill(&collection.canvas);
+	collection.sources.insert(
+		"Backdrop".into(),
+		Source::Color {
+			color: moq_scene::Rgba([24, 24, 24, 255]),
+		},
+	);
+	collection.scenes[0].items.push(moq_scene::Item::new("Backdrop", full));
+	std::fs::write("show.toml", collection.to_toml().unwrap()).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started");
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio starts on its first frame")
+	};
+	studio.add_card(
+		"Camera",
+		Source::Camera {
+			id: Some("late-camera".into()),
+		},
+	);
+	{
+		let mut state = engine.state.lock().unwrap();
+		assert_eq!(state.collection().scenes[0].items[0].source, "Camera");
+		state
+			.size_ready_layers(|_, capture| (capture == "Camera").then_some((1080, 1080)))
+			.unwrap();
+		assert_eq!(state.collection().scenes[0].items[1].source, "Camera");
+	}
+	harness.run_steps(2);
+	harness.key_press(egui::Key::Delete);
+	harness.run_steps(2);
+	let items = engine.state.lock().unwrap().collection().scenes[0].items.clone();
+	assert_eq!(items.len(), 1, "Delete acts on the preserved selection");
+	assert_eq!(items[0].source, "Backdrop");
+	drop(harness);
+	quit(engine, &started, &runtime);
+}
+
+/// An idle Replay contributes no coverage to a click or its first-frame fit.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn idle_replay_does_not_cover_a_new_picture() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let mut collection = show::first(moq_scene::Canvas::default(), false).unwrap();
+	let full = moq_scene::Rect::fill(&collection.canvas);
+	collection.sources.insert("Replay".into(), Source::Replay);
+	collection.scenes[0].items.push(moq_scene::Item::new("Replay", full));
+	std::fs::write("show.toml", collection.to_toml().unwrap()).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started");
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio starts on its first frame")
+	};
+	let mut listing = add_devices();
+	listing.displays.as_mut().unwrap()[0].size = Some([1920, 1080]);
+	studio.seed_devices(listing);
+	studio.open_add(Some(AddKind::Screen));
+	harness.run_steps(2);
+	harness.get_by_label("Add Display 1").click();
+	harness.run_steps(2);
+	{
+		let state = engine.state.lock().unwrap();
+		assert_eq!(state.compositor.picture_size("Replay"), None);
+		let added = &state.collection().scenes[0].items[0];
+		assert_eq!((added.source.as_str(), added.rect), ("Display 1", full));
+	}
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio stays open")
+	};
+	studio.add_card("Window", Source::PickedWindow);
+	{
+		let mut state = engine.state.lock().unwrap();
+		assert_eq!(state.compositor.picture_size("Replay"), None);
+		state
+			.size_ready_layers(|_, capture| (capture == "Window").then_some((1920, 1080)))
+			.unwrap();
+		let items = &state.collection().scenes[0].items;
+		assert_eq!((items[0].source.as_str(), items[0].rect), ("Window", full));
+	}
+	drop(harness);
+	quit(engine, &started, &runtime);
+}
+
+/// A named pipe at `path` in the show's folder: an image source reading it
+/// stays starting until [`feed`] writes to it.
+#[cfg(target_os = "linux")]
+fn pipe(path: &str) {
+	use rustix::fs::{CWD, FileType, Mode, mknodat};
+	mknodat(CWD, path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
+}
+
+/// Hand the image source reading the pipe at `path` its file: a `width` by
+/// `height` picture, or nothing, which fails it.
+#[cfg(target_os = "linux")]
+fn feed(path: &str, size: Option<(u32, u32)>) {
+	let mut png = Vec::new();
+	if let Some((width, height)) = size {
+		image::RgbImage::from_pixel(width, height, image::Rgb([27, 97, 218]))
+			.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+			.unwrap();
+	}
+	std::fs::write(path, png).unwrap();
+}
+
+/// Wait until `done` holds for the engine's state.
+#[cfg(target_os = "linux")]
+fn until(
+	runtime: &tokio::runtime::Runtime,
+	engine: &engine::Engine,
+	what: &str,
+	done: impl Fn(&engine::State) -> bool,
+) {
+	runtime
+		.block_on(kio::clock::timeout(SETTLE, async {
+			while !done(&engine.state.lock().unwrap()) {
+				kio::clock::sleep(Duration::from_millis(20)).await;
+			}
+		}))
+		.unwrap_or_else(|_| panic!("{what}"));
+}
+
+/// Click Add for `display`, a listed screen whose size the listing knows.
+#[cfg(target_os = "linux")]
+fn add_display(harness: &mut Harness<'_, Window>, display: &str) {
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio stays open")
+	};
+	studio.open_add(Some(AddKind::Screen));
+	harness.run_steps(2);
+	harness.get_by_label(&format!("Add {display}")).click();
+	harness.run_steps(2);
+}
+
+/// A backdrop still starting when a display or a nested scene is added
+/// through Add hides nothing yet. Once it draws, each untouched addition moves
+/// in front as an inset; one moved before then stays where it was put.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_backdrop_drawing_late_rechecks_an_untouched_addition() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let mut collection = show::first(moq_scene::Canvas::default(), false).unwrap();
+	let full = moq_scene::Rect::fill(&collection.canvas);
+	let layer = moq_scene::Layer::scene(&collection.scenes[0].name);
+	// A pipe holds the image read open, so the backdrop is starting at Add.
+	pipe("backdrop.png");
+	collection.sources.insert(
+		"Backdrop".into(),
+		Source::Image {
+			path: "backdrop.png".into(),
+		},
+	);
+	collection.scenes[0].items.push(moq_scene::Item::new("Backdrop", full));
+	collection.scenes.push(moq_scene::Scene::new("Inner"));
+	std::fs::write("show.toml", collection.to_toml().unwrap()).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started");
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio starts on its first frame")
+	};
+	let mut listing = add_devices();
+	for display in listing.displays.as_mut().unwrap() {
+		display.size = Some([1920, 1080]);
+	}
+	studio.seed_devices(listing);
+	until(&runtime, &engine, "the backdrop opens", |state| {
+		state
+			.sources
+			.get("Backdrop")
+			.is_some_and(|feed| feed.status() == Status::Starting)
+	});
+
+	add_display(&mut harness, "Display 1");
+	let moved = {
+		let mut state = engine.state.lock().unwrap();
+		let items = state.collection().items(&layer).unwrap().to_vec();
+		assert_eq!((items[0].source.as_str(), items[0].rect), ("Display 1", full));
+		let moved = moq_scene::Item {
+			rect: moq_scene::Rect { x: 40.0, ..full },
+			..items[0].clone()
+		};
+		let mut draft = state.collection().draft("Move the display");
+		draft.set_item(&layer, 0, moved.clone()).unwrap();
+		state.commit(draft, None).unwrap();
+		moved
+	};
+	add_display(&mut harness, "Display 2");
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio stays open")
+	};
+	// A nested scene from the show knows its size without a first picture.
+	studio.add_card("Inner", Source::Scene { scene: "Inner".into() });
+	{
+		let state = engine.state.lock().unwrap();
+		let items = state.collection().items(&layer).unwrap();
+		let sources: Vec<_> = items.iter().map(|item| item.source.as_str()).collect();
+		assert_eq!(sources, ["Inner", "Display 2", "Display 1", "Backdrop"]);
+		assert_eq!(
+			(items[0].rect, items[1].rect),
+			(full, full),
+			"the backdrop hides nothing yet"
+		);
+		let backdrop = state.sources.get("Backdrop").unwrap();
+		assert_eq!(backdrop.status(), Status::Starting, "still starting after Add");
+	}
+
+	feed("backdrop.png", Some((1920, 1080)));
+	until(
+		&runtime,
+		&engine,
+		"the additions move once the backdrop draws",
+		|state| state.collection().items(&layer).unwrap()[1].source == "Backdrop",
+	);
+	let mut state = engine.state.lock().unwrap();
+	let items = state.collection().items(&layer).unwrap();
+	let sources: Vec<_> = items.iter().map(|item| item.source.as_str()).collect();
+	assert_eq!(sources, ["Display 1", "Backdrop", "Display 2", "Inner"]);
+	assert_eq!(items[0], moved, "a moved display stays behind where it was put");
+	for inset in &items[2..] {
+		assert!(inset.rect.width < full.width / 2.0, "as an inset: {:?}", inset.rect);
+		assert_eq!(inset.rect.width / inset.rect.height, 16.0 / 9.0);
+	}
+	state.undo().unwrap();
+	let undone: Vec<_> = state.collection().items(&layer).unwrap()[..2]
+		.iter()
+		.map(|item| (item.source.as_str(), item.rect))
+		.collect();
+	assert_eq!(undone, [("Inner", full), ("Display 2", full)]);
+	drop(state);
+	drop(harness);
+	quit(engine, &started, &runtime);
+}
+
+/// A replay idle at Add that plays before two late logos draw is not what
+/// either logo's recheck counts: the logos alone hide little of the display,
+/// so the display stays.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_replay_playing_before_late_logos_draw_leaves_an_addition() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let mut collection = show::first(moq_scene::Canvas::default(), false).unwrap();
+	let full = moq_scene::Rect::fill(&collection.canvas);
+	let layer = moq_scene::Layer::scene(&collection.scenes[0].name);
+	collection.sources.insert("Replay".into(), Source::Replay);
+	collection.scenes[0].items.push(moq_scene::Item::new("Replay", full));
+	let logos = [
+		("Logo 1", "logo1.png", 40.0),
+		("Logo 2", "logo2.png", full.width - 240.0),
+	];
+	for (name, path, x) in logos {
+		pipe(path);
+		collection
+			.sources
+			.insert(name.into(), Source::Image { path: path.into() });
+		let corner = moq_scene::Rect {
+			x,
+			y: 40.0,
+			width: 200.0,
+			height: 200.0,
+		};
+		collection.scenes[0].items.push(moq_scene::Item::new(name, corner));
+	}
+	std::fs::write("show.toml", collection.to_toml().unwrap()).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started");
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio starts on its first frame")
+	};
+	let mut listing = add_devices();
+	listing.displays.as_mut().unwrap()[0].size = Some([1920, 1080]);
+	studio.seed_devices(listing);
+	until(&runtime, &engine, "the replay idles and the logos open", |state| {
+		let status = |name| state.sources.get(name).map(|feed| feed.status());
+		status("Replay") == Some(Status::Live) && logos.iter().all(|(name, ..)| status(name) == Some(Status::Starting))
+	});
+
+	add_display(&mut harness, "Display 1");
+	{
+		let mut state = engine.state.lock().unwrap();
+		let added = &state.collection().items(&layer).unwrap()[0];
+		assert_eq!((added.source.as_str(), added.rect), ("Display 1", full));
+		// The replay plays, then each logo draws in turn.
+		for drawn in [&logos[..1], &logos[..]] {
+			state
+				.size_ready_layers(|_, capture| {
+					let logo = drawn.iter().any(|(name, ..)| *name == capture);
+					(capture == "Replay")
+						.then_some((1920, 1080))
+						.or(logo.then_some((200, 200)))
+				})
+				.unwrap();
+			let items = state.collection().items(&layer).unwrap();
+			assert_eq!((items[0].source.as_str(), items[0].rect), ("Display 1", full));
+		}
+	}
+	for (_, path, _) in logos {
+		feed(path, None);
+	}
+	drop(harness);
+	quit(engine, &started, &runtime);
+}
+
+/// A replay idle at Add that plays before a picked window's first picture
+/// counts toward that first placement but not toward the recheck when a
+/// starting logo draws later: the logo alone hides little of the window.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_replay_playing_before_a_first_picture_stays_out_of_its_recheck() {
+	replay_playing_before_a_first_picture(false);
+}
+
+/// A replay hidden at Add, then shown and played before a starting logo
+/// draws, is just as idle to that logo's recheck.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_replay_hidden_at_add_stays_out_of_its_recheck() {
+	replay_playing_before_a_first_picture(true);
+}
+
+#[cfg(target_os = "linux")]
+fn replay_playing_before_a_first_picture(hidden: bool) {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let mut collection = show::first(moq_scene::Canvas::default(), false).unwrap();
+	let full = moq_scene::Rect::fill(&collection.canvas);
+	let layer = moq_scene::Layer::scene(&collection.scenes[0].name);
+	// Most of the picture, short of covering it, and the strip beside it.
+	let left = moq_scene::Rect {
+		width: full.width - 320.0,
+		..full
+	};
+	let right = moq_scene::Rect {
+		x: left.width,
+		width: 320.0,
+		..full
+	};
+	pipe("logo.png");
+	collection.sources.insert("Replay".into(), Source::Replay);
+	collection.sources.insert(
+		"Logo".into(),
+		Source::Image {
+			path: "logo.png".into(),
+		},
+	);
+	let mut replay = moq_scene::Item::new("Replay", left);
+	replay.visible = !hidden;
+	collection.scenes[0].items.push(replay);
+	collection.scenes[0].items.push(moq_scene::Item::new("Logo", right));
+	std::fs::write("show.toml", collection.to_toml().unwrap()).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started");
+	until(&runtime, &engine, "the replay idles and the logo opens", |state| {
+		let status = |name| state.sources.get(name).map(|feed| feed.status());
+		status("Replay") == Some(Status::Live) && status("Logo") == Some(Status::Starting)
+	});
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio starts on its first frame")
+	};
+	studio.add_card("Window", Source::PickedWindow);
+	{
+		let mut state = engine.state.lock().unwrap();
+		let added = state.collection().items(&layer).unwrap()[0].clone();
+		assert_eq!(added.source, "Window");
+		if hidden {
+			let mut draft = state.collection().draft("Show the replay");
+			let mut replay = state.collection().items(&layer).unwrap()[1].clone();
+			assert_eq!(replay.source, "Replay");
+			replay.visible = true;
+			draft.set_item(&layer, 1, replay).unwrap();
+			state.commit(draft, None).unwrap();
+		}
+		// The replay plays, then the window shows: the replay alone does not cover it.
+		let shown = |capture: &str| match capture {
+			"Window" => Some((1920, 1080)),
+			"Replay" => Some((1920, 1080)),
+			_ => None,
+		};
+		state.size_ready_layers(|_, capture| shown(capture)).unwrap();
+		let fitted = state.collection().items(&layer).unwrap()[0].clone();
+		assert_eq!(fitted.source, "Window", "the replay alone leaves it in place");
+		// Then the logo draws.
+		state
+			.size_ready_layers(|_, capture| shown(capture).or((capture == "Logo").then_some((320, 1080))))
+			.unwrap();
+		let items = state.collection().items(&layer).unwrap();
+		assert_eq!(items[0], fitted, "the logo alone hides little of it");
+	}
+	feed("logo.png", None);
+	drop(harness);
+	quit(engine, &started, &runtime);
+}
+
+/// Exercise first-frame sizing on the program clock with a real source.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn first_picture_fits_only_layers_still_waiting() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let mut collection = show::first(moq_scene::Canvas::default(), false).unwrap();
+	collection.portrait = true;
+	std::fs::write("show.toml", collection.to_toml().unwrap()).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started");
+	let layer = moq_scene::Layer::scene(&collection.scenes[0].name);
+	let first_frame = Source::Image {
+		path: "late.png".into(),
+	};
+	let full = moq_scene::Rect::fill(&collection.canvas);
+	let tall = moq_scene::Rect::fill(&collection.canvas.turned());
+	let manual = moq_scene::Rect {
+		width: 700.0,
+		height: 400.0,
+		..full
+	};
+	{
+		let mut state = engine.state.lock().unwrap();
+		let mut draft = state.collection().draft("Place two copies and an unfilled role");
+		draft.set_source("late", Some(first_frame)).unwrap();
+		draft.set_source("role", Some(Source::Role { source: None })).unwrap();
+		draft.set_source("replay", Some(Source::Replay)).unwrap();
+		draft
+			.insert_item(&layer, 0, moq_scene::Item::new("late", full))
+			.unwrap();
+		draft
+			.insert_item(&layer, 1, moq_scene::Item::new("late", full))
+			.unwrap();
+		let mut role = moq_scene::Item::new("role", full);
+		role.portrait = Some(moq_scene::Placement {
+			rect: tall,
+			crop: moq_scene::Crop::default(),
+		});
+		draft.insert_item(&layer, 2, role).unwrap();
+		draft
+			.insert_item(&layer, 3, moq_scene::Item::new("replay", full))
+			.unwrap();
+		state.commit(draft, None).unwrap();
+		state.size_on_first_frame(&layer, 0, engine::sizing::FirstFrame::Fit);
+		state.size_on_first_frame(&layer, 1, engine::sizing::FirstFrame::Fit);
+		state.size_on_first_frame(&layer, 2, engine::sizing::FirstFrame::Fit);
+		state.size_on_first_frame(&layer, 3, engine::sizing::FirstFrame::Fit);
+		state.undo().unwrap();
+		state.redo().unwrap();
+
+		let mut item = state.collection().items(&layer).unwrap()[1].clone();
+		item.rect = manual;
+		let mut draft = state.collection().draft("Resize the second copy and fill the role");
+		draft.set_item(&layer, 1, item).unwrap();
+		draft
+			.set_source(
+				"role",
+				Some(Source::Role {
+					source: Some("late".into()),
+				}),
+			)
+			.unwrap();
+		state.commit(draft, None).unwrap();
+		let mut draft = state.collection().draft("Add an unrelated source");
+		draft
+			.set_source(
+				"color",
+				Some(Source::Color {
+					color: moq_scene::Rgba([0, 0, 0, 255]),
+				}),
+			)
+			.unwrap();
+		state.commit(draft, None).unwrap();
+		state.undo().unwrap();
+		image::RgbImage::from_pixel(200, 400, image::Rgb([27, 97, 218]))
+			.save("late.png")
+			.unwrap();
+	}
+	runtime
+		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
+		.expect("the sources and pictures settle");
+	{
+		let mut state = engine.state.lock().unwrap();
+		assert_eq!(state.compositor.picture_size("late"), Some((200, 400)));
+		assert_eq!(state.collection().items(&layer).unwrap()[0].rect, full);
+		assert_eq!(state.redo().unwrap().as_deref(), Some("Add an unrelated source"));
+	}
+	runtime
+		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
+		.expect("the fit can run after redo");
+	let fitted = moq_scene::Rect {
+		x: 690.0,
+		width: 540.0,
+		..full
+	};
+	{
+		let mut state = engine.state.lock().unwrap();
+		let items = state.collection().items(&layer).unwrap();
+		assert_eq!([items[0].rect, items[1].rect], [fitted, manual]);
+		assert_eq!(items[2].rect, fitted);
+		assert_eq!(items[3].rect, full, "idle Replay has no picture to fit");
+		assert_eq!(state.compositor.picture_size("replay"), None);
+		assert_eq!(
+			items[2].portrait.unwrap().rect,
+			moq_scene::Rect {
+				x: 60.0,
+				width: 960.0,
+				..tall
+			}
+		);
+		state.undo().unwrap();
+	}
+	runtime
+		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
+		.expect("the sources and pictures settle");
+	let state = engine.state.lock().unwrap();
+	let items = state.collection().items(&layer).unwrap();
+	assert_eq!(
+		[items[0].rect, items[1].rect],
+		[full, manual],
+		"the fit is undoable once"
+	);
+	drop(state);
+
+	{
+		let mut state = engine.state.lock().unwrap();
+		let mut draft = state.collection().draft("Place a source before reload");
+		let name = "reopened";
+		draft
+			.set_source(
+				name,
+				Some(Source::Image {
+					path: "reopened.png".into(),
+				}),
+			)
+			.unwrap();
+		draft.insert_item(&layer, 4, moq_scene::Item::new(name, full)).unwrap();
+		state.commit(draft, None).unwrap();
+		state.size_on_first_frame(&layer, 4, engine::sizing::FirstFrame::Fit);
+
+		let loaded = autosave::Loaded {
+			collection: moq_scene::Collection::from_toml(&state.collection().to_toml().unwrap()).unwrap(),
+			history: state.history().clone(),
+			dropped: 0,
+		};
+		autosave::Document::replace(&mut *state, loaded).unwrap();
+		std::fs::copy("late.png", "reopened.png").unwrap();
+	}
+	runtime
+		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
+		.expect("the reopened picture settles");
+	let state = engine.state.lock().unwrap();
+	assert_eq!(state.compositor.picture_size("reopened"), Some((200, 400)));
+	assert_eq!(state.collection().items(&layer).unwrap()[4].rect, full);
+	drop(state);
 	drop(harness);
 	quit(engine, &started, &runtime);
 }
@@ -2458,6 +3188,28 @@ fn a_row_dropped_on_a_slot_after_a_guest_appears_moves_nothing() {
 		slot_of(&guests(), "logo"),
 		Some(moq_scene::Slot::Main),
 		"the row's drop put the logo in the main slot"
+	);
+	// The logo stays selected in its new slot, so Delete removes it rather
+	// than the layer it displaced.
+	let count = guests().len();
+	harness.key_press(egui::Key::Delete);
+	harness.run_steps(2);
+	let deleted = guests();
+	assert_eq!(deleted.len(), count - 1, "Delete removed one layer");
+	assert!(
+		deleted.iter().all(|item| item.source != "logo"),
+		"Delete removed the logo"
+	);
+	assert!(
+		deleted.iter().any(|item| item.source == "Main"),
+		"the displaced layer stays"
+	);
+	harness.get_by_label_contains("Undo: ").click();
+	harness.run_steps(2);
+	assert_eq!(
+		slot_of(&guests(), "logo"),
+		Some(moq_scene::Slot::Main),
+		"the removal undone"
 	);
 	harness.get_by_label_contains("Undo: ").click();
 	harness.run_steps(2);
@@ -3494,6 +4246,18 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			if let View::KeepClear { dual: true } = view {
 				text = text.replacen("version = 1\n", "version = 1\nportrait = true\n", 1);
 			}
+			if let View::AddSquare = view {
+				text.push_str(
+					r#"
+[[scenes]]
+name = "Square guest"
+size = { width = 720, height = 720 }
+items = [
+    { source = "host", rect = { x = 0, y = 0, width = 720, height = 720 }, crop = { left = 0.21875, right = 0.21875 } },
+]
+"#,
+				);
+			}
 			if let View::AddGuests = view {
 				text.push_str(
 					"\n[sources.Robin]\nkind = \"broadcast\"\npath = \"room/Robin/camera.hang\"\n\
@@ -3560,6 +4324,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.seed_devices(add_devices());
 			studio.open_add(*picking);
 		}
+		View::AddSquare => studio.open_add(Some(AddKind::Show)),
 		View::AddGuests => {
 			studio.seed_devices(add_devices());
 			studio.open_add(Some(AddKind::Guest));
@@ -3762,6 +4527,20 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		View::CustomCanvas => {
 			harness.get_all_by_label("Custom").next().unwrap().click();
 			harness.run_steps(4);
+		}
+		View::AddSquare => {
+			harness.get_by_label("Add Square guest").click();
+			runtime
+				.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
+				.expect("the square scene is drawn");
+			let state = engine.state.lock().unwrap();
+			let added = state.collection().scenes[0]
+				.items
+				.iter()
+				.find(|item| item.source == "Square guest")
+				.expect("the square scene was added");
+			assert_eq!(added.rect.width, added.rect.height);
+			assert!(added.crop.is_none());
 		}
 		View::AddGuests => {
 			harness.get_by_role(Role::TextInput).click();

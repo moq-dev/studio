@@ -105,7 +105,7 @@ impl Panels {
 							},
 						};
 						caption_row(ui, caption);
-						if let Some(group) = self.group(ui, &state, &layer) {
+						if let Some(group) = self.group(ui, &mut state, &layer) {
 							acted = Some(group);
 						}
 						ui.add_space(8.0);
@@ -129,7 +129,7 @@ impl Panels {
 
 	/// The rows of `layer`'s layers, front first; a row's action, if one was
 	/// asked for.
-	fn group(&mut self, ui: &mut Ui, state: &State, layer: &Layer) -> Option<(Picked, LayerAction)> {
+	fn group(&mut self, ui: &mut Ui, state: &mut State, layer: &Layer) -> Option<(Picked, LayerAction)> {
 		let collection = state.collection();
 		let items = collection.items(layer).unwrap_or_default();
 		if items.is_empty() {
@@ -145,12 +145,14 @@ impl Panels {
 		let now = kio::clock::now();
 		let mut action = None;
 		let mut rows = Vec::new();
+		let mut moving = None;
 		self.devices.poll(&self.runtime);
 		for index in (0..items.len()).rev() {
 			let item = &items[index];
 			let picked = Picked {
 				layer: layer.clone(),
 				index,
+				id: item.id,
 			};
 			let selected = self.selection.as_ref() == Some(&picked);
 			let status = status_of(state, &item.source, now);
@@ -177,7 +179,7 @@ impl Panels {
 				fault,
 				selected,
 			};
-			let (response, asked, opened) = row.show(ui, ui.id().with(("layer", layer.scene.as_deref(), index)));
+			let (response, asked, opened) = row.show(ui, ui.id().with(("layer", layer.scene.as_deref(), item.id)));
 			// Its popover, opened, lists the windows afresh: the listing kept
 			// may be from before the window went, or another opened.
 			if opened && window {
@@ -191,6 +193,7 @@ impl Panels {
 			}
 			if response.drag_started() {
 				self.moving = Some(index);
+				moving = Some(item.id);
 			}
 			// Dropped on a slot on the picture, it takes that slot.
 			response.dnd_set_drag_payload(picked.clone());
@@ -239,11 +242,15 @@ impl Panels {
 						Picked {
 							layer: layer.clone(),
 							index: from,
+							id: items[from].id,
 						},
 						LayerAction::Reorder(to),
 					));
 				}
 			}
+		}
+		if let Some(id) = moving {
+			state.keep_placement(id);
 		}
 		action
 	}

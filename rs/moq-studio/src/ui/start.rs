@@ -179,7 +179,7 @@ impl Panels {
 		let result = add(&mut state, new);
 		drop(state);
 		match result {
-			Ok(name) => self.added(Ok(name)),
+			Ok(name) => self.added(Ok(name), None),
 			Err(err) => self.report(Err(err.context("cannot add the source"))),
 		}
 	}

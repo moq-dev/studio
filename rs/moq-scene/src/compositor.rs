@@ -431,6 +431,7 @@ impl Layer {
 	fn clear(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
 		self.cleared = true;
 		self.raw = None;
+		self.picture = None;
 		self.fresh = true;
 		if let Some(probe) = &mut self.probe {
 			*probe = Probe::new(device, queue);
@@ -1430,6 +1431,10 @@ impl Compositor {
 		// a frame opaque, a still is premultiplied here, and an overlay's
 		// paint as it lands.
 		let texture = match picture {
+			source::Picture::Clear => {
+				layer.error = None;
+				return;
+			}
 			source::Picture::Frame(frame) => {
 				let renderer = match layer.renderer.as_mut() {
 					Some(renderer) => Ok(renderer),

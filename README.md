@@ -351,20 +351,30 @@ such as a guest's, and a role stay.
   scenes**), or removes their source for good. A token the studio cannot
   renew shows as **Not renewing** on the card of each guest it affects.
 
-Where a new picture goes: the first fills the canvas; one added while
-nothing covers the canvas fills it behind the smaller layers already there;
-one added over a layer covering the canvas lands as a picture-in-picture,
-30% of its width, in the first corner clear of the others (bottom right,
-bottom left, top right, then top left), or bottom right if none is clear; a
-color goes behind everything; and
-a web page or overlay lands at its own size, or, if larger than the canvas,
-shrunk to fit and centered. With **Both at once** on, it is placed so in
-each picture, whichever is edited; where one would put it behind and the
-other in front, it goes in front as a picture-in-picture in both, in each
-picture's first clear corner. Either way its picture is cropped evenly to the
-shape it is given there, never squeezed, except a display or window the
-system's picker chooses, whose shape isn't known until it shows: it is left
-uncropped, and the portrait picture fits it whole.
+A new layer keeps its source's aspect ratio. The first picture fits inside
+the canvas, behind any smaller layers already there. If other layers cover
+the rectangle where the new picture would fit, it goes in front as a
+picture-in-picture, up to 30% of the canvas width, in the first clear corner
+(bottom right, bottom left, top right, then top left). It goes in the bottom
+right if every corner is occupied. A source starts taking up space in this
+calculation once it has a picture to draw. If a source that was still
+starting then draws over a layer added with a click and left untouched, Add
+checks again and moves the new layer in front as an inset if that source
+covers it. An idle Replay leaves room until it plays, and a Replay that starts
+playing later never moves an earlier addition. A color goes behind everything.
+A web page or overlay starts at its own size, scaled down and centered if it
+is larger than the canvas.
+With **Both at once** on, Add places the layer in both pictures. If only
+one picture needs an inset, the layer goes in front as an inset in both.
+
+When Add cannot tell the size yet, it fits the layer once when the source's
+first picture arrives. This also applies to a role added before it is filled.
+For a layer added with a click and left untouched, Add also checks that fitted
+rectangle to decide whether to place it as an inset. If it moves into an
+inset while selected, it stays selected. The fit waits while there are edits
+you can redo. Resizing or cropping the layer first cancels the fit.
+If you save and reopen the show before that first picture, the layer keeps
+its saved size until you resize it.
 
 On the **picture**, click a layer to select it, drag it to move it, and drag
 its edges or corners to resize it (see [Placing layers](#placing-layers)). A
@@ -386,7 +396,7 @@ A layer in a [slot](#slots-and-roles) is outlined on the picture, dashed, with
 a chip naming its role, or **Guest** or its slot, and a tag naming the source
 it shows. It has no handles, nor Fit and Fill, since its slot places it: drag
 it onto another slot, or drag a row of Layers onto a slot, to swap the two
-layers' places. A row in a slot says **Main slot** or **Tile** before what it
+layers' places; the dragged layer stays selected in its new slot. A row in a slot says **Main slot** or **Tile** before what it
 shows. The row's menu puts a layer in the main slot or a tile, or sets it
 free where it is drawn.
 

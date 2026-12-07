@@ -25,29 +25,7 @@ const GLIDES: [Duration; 5] = [
 /// The legend's height under the stage, with its gap.
 pub(super) const LEGEND: f32 = 30.0;
 
-/// How the last render placed `item`, one of `layer`, in `format`'s
-/// picture while it keeps clear. Keeping clear places only the landscape
-/// picture, so none in the portrait one.
-pub(super) fn placement<'a>(state: &'a State, layer: &Layer, item: &Item, format: Format) -> Option<&'a Placement> {
-	item.keep_clear?;
-	layer.scene.as_ref()?;
-	if state.collection().format_of(layer, format) != Format::Landscape {
-		return None;
-	}
-	state.compositor.placement(item.id)
-}
-
-/// `item`, one of `layer`, resting where `format`'s picture draws it: a
-/// layer keeping clear where it was placed.
-pub(super) fn placed(state: &State, layer: &Layer, item: &Item, format: Format) -> Item {
-	match placement(state, layer, item, format) {
-		Some(placement) => Item {
-			rect: placement.drawn(item.rect),
-			..item.clone()
-		},
-		None => item.clone(),
-	}
-}
+pub(super) use crate::engine::placement::{at_rest as placed, held as placement};
 
 /// `rect`, a new rect in `format`'s picture for `item` from a gesture other
 /// than a move, such as a resize, to save: a layer placed off where it rests

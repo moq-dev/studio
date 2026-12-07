@@ -65,7 +65,7 @@ enum Command {
 	/// Open Settings at a pane, at the row named, if any.
 	Setting(Setting, Option<&'static str>),
 	/// Select a layer on Studio, the item of this id there.
-	Layer(Picked, moq_scene::Id),
+	Layer(Picked),
 	/// Add a device the last listing found as a layer of the scene Studio
 	/// edits.
 	Device(Pick),
@@ -100,7 +100,7 @@ impl Row {
 	fn id(&self) -> String {
 		match &self.command {
 			Command::Device(pick) => format!("{:?}", pick.source),
-			Command::Layer(_, id) => format!("{id:?}"),
+			Command::Layer(picked) => format!("{:?}", picked.id),
 			_ => format!("{} {}", self.name, self.group),
 		}
 	}
@@ -223,6 +223,7 @@ impl Panels {
 					let picked = Picked {
 						layer: top.clone(),
 						index,
+						id: item.id,
 					};
 					let group = match top.scene {
 						Some(_) => "Layers",
@@ -230,7 +231,7 @@ impl Panels {
 					};
 					let name = format!("Select `{}`", item.source);
 					rows.push(Row::new(
-						Command::Layer(picked, item.id),
+						Command::Layer(picked),
 						name,
 						group,
 						&["layer", "source", "inspect"],
@@ -501,12 +502,11 @@ impl Panels {
 					super::settings::seek(ctx, row);
 				}
 			}
-			Command::Layer(picked, id) => {
+			Command::Layer(picked) => {
 				// By its id, as a guest taking a tile since the rows were
 				// found may have moved its index.
 				let state = self.engine.state.lock().unwrap();
-				let items = state.collection().items(&picked.layer).unwrap_or_default();
-				let index = items.iter().position(|item| item.id == id);
+				let index = picked.current_index(state.collection());
 				drop(state);
 				let Some(index) = index else {
 					self.report(Err(anyhow::anyhow!("that layer is gone")));
@@ -638,13 +638,9 @@ mod tests {
 			let picked = Picked {
 				layer: Layer::scene("Main"),
 				index,
+				id: moq_scene::Id::fresh(),
 			};
-			Row::new(
-				Command::Layer(picked, moq_scene::Id::fresh()),
-				"Select `cam`",
-				"Layers",
-				&[],
-			)
+			Row::new(Command::Layer(picked), "Select `cam`", "Layers", &[])
 		};
 		let layers = [layer(1), layer(0)];
 		palette.repick(&layers, false, true);

@@ -410,6 +410,7 @@ impl Panels {
 					let picked = Picked {
 						layer: layer.clone(),
 						index,
+						id: item.id,
 					};
 					(picked, item)
 				})
@@ -520,6 +521,7 @@ impl Panels {
 				.rest(collection, self.format)
 				.map(|item| keep::placed(state, &picked.layer, &item, self.format));
 			if let Some(resting) = resting {
+				state.keep_placement(resting.id);
 				let drawn = match resting.slot {
 					Some(_) => super::slots::drawn(state, &picked.layer, picked.index, self.format),
 					None => None,
@@ -571,10 +573,7 @@ impl Panels {
 			if let Some(at) = target.filter(|_| self.selection.as_ref() == Some(&*dropped)) {
 				let held = shown[at].0.clone();
 				spot = Some(Spot::Layer(held.layer.clone(), shown[at].1.source.clone()));
-				result = super::slots::assign(state, &dropped, &held);
-				if result.is_ok() {
-					self.select(Some(held));
-				}
+				result = self.swap(state, &dropped, held);
 			}
 			target = None;
 		}
@@ -584,10 +583,8 @@ impl Panels {
 			{
 				let held = shown[at].0.clone();
 				spot = Some(Spot::Layer(held.layer.clone(), shown[at].1.source.clone()));
-				result = super::slots::assign(state, &drag.picked.clone(), &held);
-				if result.is_ok() {
-					self.select(Some(held));
-				}
+				let dragged = drag.picked.clone();
+				result = self.swap(state, &dragged, held);
 			}
 		} else if let Some(drag) = &mut self.drag
 			&& let Some(pos) = response.interact_pointer_pos()
@@ -742,6 +739,14 @@ impl Panels {
 				});
 		}
 		(spot, result)
+	}
+
+	/// Swap `dragged` into the slot `held` is in, then select `dragged` at
+	/// its new place there, so the inspector and Delete stay on it.
+	fn swap(&mut self, state: &mut State, dragged: &Picked, held: Picked) -> anyhow::Result<()> {
+		super::slots::assign(state, dragged, &held)?;
+		self.select(Some(Picked { id: dragged.id, ..held }));
+		Ok(())
 	}
 
 	/// Move the selected layer a canvas pixel for each arrow key pressed
@@ -1062,6 +1067,7 @@ impl Panels {
 					self.select(Some(Picked {
 						layer: to,
 						index: count,
+						id: item.id,
 					}));
 				}
 				result
@@ -1090,6 +1096,7 @@ impl Panels {
 					true => format!("Duplicate `{name}` as its own copy"),
 					false => format!("Duplicate `{name}`"),
 				};
+				let id = copy.id;
 				let result = edit(state, label, None, |draft| {
 					if let Some((named, cloned, video)) = source {
 						draft.set_source(&named, Some(cloned))?;
@@ -1102,6 +1109,7 @@ impl Panels {
 					self.select(Some(Picked {
 						layer: layer.clone(),
 						index: index + 1,
+						id,
 					}));
 				}
 				result

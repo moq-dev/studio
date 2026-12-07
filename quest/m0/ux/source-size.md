@@ -14,25 +14,24 @@ Found trying Add on 2026-11-27 (maintainer, [Try Add](/quest/m1/try-add.md)):
 a screenshot added as a layer came out 16:9, and a picked window's layer
 showed mostly black.
 
-- A file dropped or picked through the file dialog already keeps its shape
-  (`rs/moq-studio/src/ui/drop.rs`,
-  [moq-dev/studio#193](https://github.com/moq-dev/studio/pull/193)). Add's
-  cards build the picture with no size, so it falls back to the canvas shape
-  and stretches (`shape` and `place` in `rs/moq-studio/src/ui/add.rs`,
-  [moq-dev/studio#262](https://github.com/moq-dev/studio/pull/262)). Read the
-  file's size as `drop.rs` does.
-- Picked screens and windows have no size until frames arrive
-  (`rs/moq-studio/src/devices.rs`). Only **Fit** and **Fill** read the live
-  frame size (`rs/moq-studio/src/ui/build.rs`); reuse that once, on the first
-  frame, for a layer nobody has resized. Record that it was adopted in the
-  layer, so a reload does not adopt it again.
-- The compositor stretches a picture over its box, so black inside the box
-  is probably inside the frames. moq-video's PipeWire capture
-  (`moq/rs/moq-video/src/capture/pipewire.rs`) requests no crop metadata,
-  and some desktops send a window as a larger buffer with a crop region.
-  Reproduce on the maintainer's GNOME desktop first. If the frames carry the
-  black, the fix lands in moq-dev/moq with a moq-side test, then a pin quest
-  here.
+- Keep the existing file import path for image and video dimensions. Place
+  device and show cards using their listed or live dimensions when available.
+- When a source reports its size late, fit the untouched layer once. The
+  pending fit is session-only. Reopening a saved show before the first
+  frame keeps the saved rectangle until it is resized manually.
+- A layer dragged onto an occupied slot stays selected at its destination,
+  so the inspector and Delete act on it (maintainer, 2026-12-06).
+- When a source that was already starting at Add draws its first picture,
+  recheck coverage for untouched click additions under it and move a covered
+  one in front as an inset. An idle Replay still leaves room for new
+  pictures (maintainer, 2026-12-06).
+
+## Waiting
+
+- moq-dev/moq: [Fix padded GNOME window captures](https://github.com/moq-dev/moq/issues/10621)
+  with a capture-side regression test. Pin the fix in Studio and repeat
+  the GNOME portal test to verify that the fitted layer shows the whole
+  window without padding.
 
 ## Hosts
 

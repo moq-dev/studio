@@ -1155,7 +1155,7 @@ impl Panels {
 			let item = picked.item(state.collection())?.clone();
 			Some((picked, item))
 		});
-		let Some((Picked { layer, index }, item)) = selected else {
+		let Some((Picked { layer, index, .. }, item)) = selected else {
 			ui.label("Select a layer to animate it.");
 			return;
 		};
