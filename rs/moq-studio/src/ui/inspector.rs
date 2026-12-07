@@ -459,7 +459,7 @@ impl Panels {
 				Some(Slot::Tile) => "A tile",
 			};
 			let mut slot = item.slot;
-			ui.horizontal(|ui| {
+			let row = ui.horizontal(|ui| {
 				let label = ui.label("Slot");
 				egui::ComboBox::from_id_salt("slot")
 					.selected_text(name(slot))
@@ -475,6 +475,7 @@ impl Panels {
 						 its source goes away; a free one stays where its rect says",
 					);
 			});
+			super::settings::sought(ui, super::mods::SLOT, row.response.rect);
 			if slot != item.slot {
 				asked = Some(Asked::Act(LayerAction::Slot(slot)));
 			}
@@ -701,7 +702,7 @@ impl Panels {
 		}
 		if linking {
 			let places = shown_in(collection, name);
-			ui.horizontal(|ui| {
+			let row = ui.horizontal(|ui| {
 				let (icon, _) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
 				Icon::Link.paint(ui, icon, 14.0, kit::DIM);
 				let all_scenes = places.iter().all(|layer| layer.scene.is_some());
@@ -726,6 +727,7 @@ impl Panels {
 					});
 				}
 			});
+			super::settings::sought(ui, super::mods::LINKED, row.response.rect);
 		}
 		if source.independent() && publishing {
 			let viewers = collection.published.get(name).copied();

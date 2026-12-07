@@ -105,6 +105,26 @@ shots *views:
     done
     echo "shots in $SHOTS_DIR"
 
+# Render each mod's picture on the MODS page, from the view of the window
+# showing what it adds, to `rs/moq-studio/mods/<mod>.webp` at 640x400.
+mod-pictures:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    declare -A views=(
+        [guests]=add_guests [mix]=sound_mix [review]=review_picked [studio]=build_studio
+        [layout]=build_slots [formats]=build_dual [multiview]=multiview
+        [remote]=settings_remote_paired [published]=build_published [graph]=graph
+        [linked]=build_linked
+    )
+    mkdir -p target
+    dir=$(mktemp -d -p target)
+    trap 'rm -rf "$dir"' EXIT
+    SHOTS_DIR=$dir just shots "${views[@]}"
+    for mod in "${!views[@]}"; do
+        cwebp -quiet -q 70 -resize 640 400 "$dir/${views[$mod]}.png" -o "rs/moq-studio/mods/$mod.webp"
+    done
+    du -cb rs/moq-studio/mods/*.webp | tail -1
+
 # Show the program through a v4l2loopback device, which needs the module loaded
 # (`sudo modprobe v4l2loopback exclusive_caps=1`) and the device writable.
 v4l2loopback:

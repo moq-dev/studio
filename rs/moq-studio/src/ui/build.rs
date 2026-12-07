@@ -47,6 +47,13 @@ impl Panels {
 		if let Some(right) = right {
 			self.inspector(ui, right);
 		}
+		// Where a mod's Show me lights the inspector: its column, or the rail
+		// it is a tab of when narrow.
+		if let Some(column) = right.or(left) {
+			for row in [super::mods::SLOT, super::mods::LINKED, super::mods::MIX] {
+				super::settings::sought(ui, row, column);
+			}
+		}
 		kit::wash(ui.painter(), middle);
 		let mut room = middle.shrink(28.0);
 		let mut shape = snapshot.shape;

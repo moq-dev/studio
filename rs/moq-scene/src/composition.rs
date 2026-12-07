@@ -290,6 +290,10 @@ fn catalog<E>(composition: Composition, program: &hang::Catalog<E>) -> Catalog {
 	let broadcast = Some(composition.program.broadcast.clone());
 	let mut catalog = Catalog::default();
 	catalog.video = program.video.clone();
+	// Only the show's main format, which the composition places: not the
+	// portrait picture's renditions ranked below it, even while the main
+	// format's are briefly gone, as when the canvas changes.
+	catalog.video.renditions.retain(|_, config| config.preference >= 0);
 	for config in catalog.video.renditions.values_mut() {
 		config.broadcast.clone_from(&broadcast);
 	}
@@ -577,6 +581,28 @@ mod tests {
 		assert!(!cam.visible, "shown in portrait alone");
 		assert_eq!((cam.format, cam.portrait), (None, None));
 		assert_eq!(cam.rect, rect(0.0));
+	}
+
+	/// The composition lists only the program's renditions of the show's
+	/// main format, ranked first, which it places: not the portrait
+	/// picture's ranked below them in the same broadcast.
+	#[test]
+	fn lists_only_the_main_formats_renditions() {
+		let video = |width, height, preference| {
+			let mut config = hang::catalog::VideoConfig::new(hang::catalog::VideoCodec::VP8);
+			(config.coded_width, config.coded_height) = (Some(width), Some(height));
+			config.preference = preference;
+			config
+		};
+		let mut broadcast = hang::Catalog::<()>::default();
+		let renditions = &mut broadcast.video.renditions;
+		renditions.insert("wide".into(), video(1920, 1080, 0));
+		renditions.insert("half".into(), video(960, 540, 0));
+		renditions.insert("tall".into(), video(1080, 1920, -1));
+		let composition = Composition::new(&collection(), Some("live"), Duration::ZERO, program(), children());
+		let listed = catalog(composition, &broadcast);
+		let names: Vec<&String> = listed.video.renditions.keys().collect();
+		assert_eq!(names, ["half", "wide"]);
 	}
 
 	/// Each source's own crop and filters fold into its picture, a clone's

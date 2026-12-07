@@ -670,7 +670,7 @@ impl Sources {
 	/// The mix people in the studio hear of the program, such as on
 	/// **Listen** or in a guest's return feed: its [`mix`](Self::mix) with
 	/// the sources published independently it plays in too, as viewers hear
-	/// them. The portrait picture, which carries no composition, encodes it.
+	/// them.
 	pub fn listened(&self) -> &Mix {
 		&self.listened
 	}

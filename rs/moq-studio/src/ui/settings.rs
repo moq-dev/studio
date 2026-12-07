@@ -400,7 +400,11 @@ impl Panels {
 		self.follow_picker(ctx);
 		// Set again by the pane drawn, while one of its fields has the keyboard.
 		self.typing = false;
-		let Some(mut setting) = self.setting else { return };
+		let Some(mut setting) = self.setting else {
+			// Switching Both formats off on MODS asks too, with Settings closed.
+			self.confirm_restart(ctx);
+			return;
+		};
 		let frame = egui::Frame::new()
 			.fill(kit::P1)
 			.stroke(Stroke::new(1.0, egui::Color32::from_rgb(0x3b, 0x3b, 0x4a)))
@@ -442,16 +446,19 @@ impl Panels {
 						.auto_shrink([false, false])
 						.show(ui, |ui| match setting {
 							Setting::Show => self.show_pane(ui),
-							Setting::Destinations => self.destinations_pane(ui),
+							Setting::Destinations => {
+								self.destinations_pane(ui);
+								if self.controls.mods.on(Mod::Published) {
+									self.published(ui);
+								}
+							}
 							Setting::Recording => self.recording(ui),
 							Setting::Hotkeys => self.hotkeys(ui, fx),
 							Setting::Guests => self.guest_settings(ui),
 							Setting::Remote => self.remote_settings(ui),
-							Setting::Mods => self.mods_pane(ui),
 						});
-					// A pane closes the window by clearing it, as the scene
-					// graph's Open does, or opens another by naming it, as
-					// Remote's Set up the room does.
+					// A pane closes the window by clearing it, or opens another
+					// by naming it, as Remote's Set up the room does.
 					match self.setting {
 						None => closed = true,
 						Some(asked) => setting = asked,
@@ -520,6 +527,7 @@ impl Panels {
 				ui.painter()
 					.galley(pos2(at.left() + 38.0, at.center().y - name.size().y / 2.0), name, ink);
 			}
+			sought(ui, each.name(), at);
 			if response.clicked() {
 				*setting = each;
 			}
@@ -665,8 +673,8 @@ impl Panels {
 		row(
 			ui,
 			"Both at once",
-			"Also send a portrait picture, for phones, as its own broadcast beside the landscape one. Each \
-				 scene gets a portrait arrangement of its layers, and the machine encodes both.",
+			"Also send a portrait picture, for phones, in the same broadcast as the landscape one: each viewer \
+				 gets the one shaped like their screen. Each scene gets a portrait arrangement of its layers, and the machine encodes both.",
 			|ui| {
 				// As the scene file requires: only a canvas wider than tall turns.
 				let wide = current.width > current.height;
@@ -798,7 +806,7 @@ impl Panels {
 				}
 				help(
 					ui,
-					"A scene of another size cannot go on air. Publish it as its own broadcast instead, under Mods, Published scenes.",
+					"A scene of another size cannot go on air. Publish it as its own broadcast instead, under Destinations, with Published scenes on in MODS.",
 				);
 			});
 		toggle.labelled_by(label.inner);
@@ -1535,9 +1543,9 @@ impl Panels {
 		}
 	}
 
-	/// What Published scenes keeps in Settings, Mods, while on: scenes and
-	/// sources published on their own, and each published scene's virtual
-	/// camera.
+	/// What Published scenes keeps under Settings, Destinations, while on:
+	/// scenes and sources published on their own, and each published scene's
+	/// virtual camera.
 	pub(super) fn published(&mut self, ui: &mut Ui) {
 		let engine = self.engine.clone();
 		let (scenes, sources, published) = {
@@ -1555,7 +1563,7 @@ impl Panels {
 		let mut scene_publish = None;
 		row(
 			ui,
-			"Publish a scene as its own broadcast",
+			PUBLISH,
 			"It stays live whatever is on air, at its own size. Each one costs an encoder of its own.",
 			|ui| {
 				let others: Vec<(usize, &Scene)> = scenes
@@ -1710,22 +1718,6 @@ impl Panels {
 			self.report(result.map(|()| message));
 		}
 	}
-
-	/// The scene graph, in a window of its own, while open.
-	pub(super) fn graph_window(&mut self, ctx: &egui::Context, stage: Rect) {
-		if !self.graph_open {
-			return;
-		}
-		let mut open = true;
-		egui::Window::new("Scene graph")
-			.id(egui::Id::new("scene graph"))
-			.open(&mut open)
-			.frame(kit::popover_frame().inner_margin(egui::Margin::same(14)))
-			.collapsible(false)
-			.default_rect(stage.shrink(24.0))
-			.show(ctx, |ui| self.graph(ui));
-		self.graph_open = open;
-	}
 }
 
 /// A line across the pane, above the next row.
@@ -1799,8 +1791,9 @@ fn labeled(ui: &mut Ui, name: &str, help: &str, share: f32, control: impl FnOnce
 	sought(ui, name, rect);
 }
 
-/// The setting the palette found, by its row's name, and when, which its
-/// pane scrolls to once and lights for a moment.
+/// What the palette found or a mod's Show me points at, by its name, and
+/// when: a setting's row, a Settings pane, a page's tab, or a mod's card,
+/// which is scrolled to once and lit for a moment.
 #[derive(Clone)]
 struct Sought {
 	name: String,
@@ -1811,18 +1804,28 @@ struct Sought {
 /// The Show pane's disclosure of each scene's own size, by its name.
 pub(super) const SCENE_SIZES: &str = "Scene sizes";
 
-/// Whether the palette found the setting called `name`, which its pane has
-/// yet to light.
+/// Destinations' row publishing a scene, which Published scenes adds.
+pub(super) const PUBLISH: &str = "Publish a scene as its own broadcast";
+
+/// Whether the palette found the setting called `name`, which has yet to
+/// light.
 pub(super) fn seeking(ctx: &egui::Context, name: &str) -> bool {
 	let sought = ctx.data(|data| data.get_temp::<Sought>(egui::Id::new("sought setting")));
 	sought.is_some_and(|sought| sought.name == name)
 }
 
-/// How long a setting the palette found stays lit.
+/// Whether what is called `name` was sought and drawn, so lit.
+#[cfg(test)]
+pub(super) fn lit(ctx: &egui::Context, name: &str) -> bool {
+	let sought = ctx.data(|data| data.get_temp::<Sought>(egui::Id::new("sought setting")));
+	sought.is_some_and(|sought| sought.name == name && sought.scrolled)
+}
+
+/// How long what the palette found stays lit.
 const LIT: f64 = 1.5;
 
-/// Scroll Settings to the row called `name` and light it, as the palette
-/// does for a setting it found.
+/// Scroll to what is called `name` and light it, as the palette does for a
+/// setting it found.
 pub(super) fn seek(ctx: &egui::Context, name: &str) {
 	let since = ctx.input(|input| input.time);
 	let sought = Sought {
@@ -1833,9 +1836,9 @@ pub(super) fn seek(ctx: &egui::Context, name: &str) {
 	ctx.data_mut(|data| data.insert_temp(egui::Id::new("sought setting"), sought));
 }
 
-/// Scroll to the row called `name` at `rect` once, and light it a moment, if
-/// the palette found it.
-fn sought(ui: &mut Ui, name: &str, rect: Rect) {
+/// Scroll to what is called `name` at `rect` once, and light it a moment, if
+/// it was sought.
+pub(super) fn sought(ui: &mut Ui, name: &str, rect: Rect) {
 	let id = egui::Id::new("sought setting");
 	let Some(mut sought) = ui.ctx().data(|data| data.get_temp::<Sought>(id)) else {
 		return;
@@ -2044,20 +2047,19 @@ fn sized(canvas: Canvas, short: u32) -> Canvas {
 }
 
 /// What `canvas` costs in upload: the most its renditions and the audio
-/// send, as each rendition's ceiling allows, twice over, a picture in each
-/// format, if `both`.
+/// send, as each rendition's ceiling allows, with a picture in each format's
+/// renditions, if `both`, beside one audio track.
 fn upload(canvas: Canvas, both: bool) -> String {
-	// The portrait picture is a broadcast of its own, audio included.
 	let pictures = std::iter::once(canvas).chain(both.then(|| canvas.turned()));
-	let total: u64 = pictures
+	let video: u64 = pictures
 		.map(|canvas| {
 			let ladder = crate::ladder::sizes(canvas.size()).into_iter();
-			let video: u64 = ladder
+			ladder
 				.map(|size| crate::ladder::ceiling(size, canvas.framerate()).as_bps())
-				.sum();
-			video + crate::engine::AUDIO_BITRATE.as_bps()
+				.sum::<u64>()
 		})
 		.sum();
+	let total = video + crate::engine::AUDIO_BITRATE.as_bps();
 	let both = match both {
 		true => " in both formats",
 		false => "",
@@ -2150,10 +2152,10 @@ mod tests {
 		}
 	}
 
-	/// The portrait picture is a broadcast of its own, as costly as the
-	/// landscape one.
+	/// The portrait picture's renditions cost as much as the landscape ones,
+	/// beside the one audio track.
 	#[test]
-	fn both_formats_want_twice_the_upload() {
+	fn both_formats_want_twice_the_video_upload() {
 		let canvas = canvas(1920, 1080, 30);
 		let wanted = |both| {
 			let said = upload(canvas, both);
@@ -2162,7 +2164,8 @@ mod tests {
 		};
 		assert!(upload(canvas, true).contains("1080p at 30 in both formats"));
 		assert!(
-			(wanted(true) - 2.0 * wanted(false)).abs() <= 0.1,
+			// The audio, 0.128 Mb/s, counted once, as said rounded.
+			(wanted(true) - (2.0 * wanted(false) - 0.128)).abs() <= 0.1,
 			"{} {}",
 			wanted(true),
 			wanted(false)

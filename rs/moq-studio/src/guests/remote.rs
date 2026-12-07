@@ -408,7 +408,7 @@ impl Board for Controls {
 		// for the studio's off-air banner, which a phone never shows.
 		let mut needs = [Some(Mod::Remote), action.needs()].into_iter().flatten();
 		if let Some(off) = needs.find(|needs| !self.mods.on(*needs)) {
-			return Err(format!("{} is off in the studio's Settings, Mods", off.name()));
+			return Err(format!("{} is off in the studio's MODS page", off.name()));
 		}
 		let result = self.fire(action).map_err(|err| format!("{err:#}"));
 		// The status bar says what a remote did, as it does a hotkey.

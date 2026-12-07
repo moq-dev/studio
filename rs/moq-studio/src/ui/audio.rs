@@ -493,6 +493,13 @@ impl Panels {
 		if !self.controls.mods.on(Mod::Mix) {
 			return None;
 		}
+		let toggles = ui.scope(|ui| self.mix_toggle_rows(ui, item));
+		super::settings::sought(ui, super::mods::MIX, toggles.response.rect);
+		toggles.inner
+	}
+
+	/// The Stream and Recording toggles of [`Self::mix_toggles`].
+	fn mix_toggle_rows(&self, ui: &mut Ui, item: &Item) -> Option<(Item, String)> {
 		let mut asked = None;
 		let mut stream = item.stream;
 		let note = "Play this layer's sound in the stream; off keeps it out, as music the stream may not carry";

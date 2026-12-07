@@ -72,6 +72,9 @@ getrandom = "0.4"
 # Stamps a recording's file name with when it started. Already in the graph
 # through moq-scene's humantime-serde.
 humantime = { workspace = true }
+# Decodes each mod's picture on the MODS page. WebP keeps the pictures small
+# in the binary; nothing else is decoded, so no other format.
+image = { version = "0.25", default-features = false, features = ["webp"] }
 # How long a guest's link lasts, as the stream settings file spells it.
 humantime-serde = { workspace = true }
 # The multiview's clock, in the system's time zone. Already in the graph.

@@ -81,10 +81,10 @@ Destinations rather than building a second way to start a stream.
 
 Proposed 2026-11-17 by
 [Landscape and portrait at once](https://github.com/moq-dev/studio/pull/200),
-waiting on the maintainer there: a show going out in both formats has two
-broadcasts, the program's and `<broadcast>/portrait`. MoQ relays carry both,
-and each destination here names the one it takes, landscape by default, so a
-phone-first platform takes the portrait picture. That picture is another
+waiting on the maintainer there: a show going out in both formats carries
+its portrait renditions in the program's broadcast, beside the landscape
+ones. Each destination here names the format it takes, landscape by default,
+so a phone-first platform takes the portrait picture. That picture is another
 encoder-sharing key: two destinations taking it share its encoder.
 
 ## Required

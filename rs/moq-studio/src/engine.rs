@@ -855,9 +855,11 @@ pub struct Stats {
 	/// hold.
 	pub recording: Arc<VideoStats>,
 	/// Each published scene's video, by the scene's name, while it is
-	/// published, and the portrait picture's, as [`moq_scene::PORTRAIT`],
-	/// while the show goes out in both.
+	/// published.
 	published: Mutex<BTreeMap<String, Arc<VideoStats>>>,
+	/// The portrait picture's renditions in the program's broadcast, while on
+	/// air and the show goes out in both.
+	portrait: Mutex<Option<Arc<VideoStats>>>,
 	/// The video encoders open: the program's, each published scene's, the
 	/// recording's, and the sources'.
 	pub sessions: Sessions,
@@ -1017,6 +1019,12 @@ impl Stats {
 			.iter()
 			.map(|(name, grant)| (name.clone(), grant.peek()))
 			.collect()
+	}
+
+	/// The portrait picture's renditions, while on air and the show goes out
+	/// in both.
+	pub fn portrait(&self) -> Option<Arc<VideoStats>> {
+		self.portrait.lock().unwrap().clone()
 	}
 
 	/// Why the program's output stopped, if it did.
@@ -1885,6 +1893,7 @@ impl Engine {
 		health::Local {
 			rendered: stats.rendered.load(Ordering::Relaxed),
 			broadcasts: std::iter::once(program).chain(published).collect(),
+			portrait: stats.portrait().map(|portrait| video(&portrait, portrait.error())),
 			grants: stats.grants(),
 			stalled,
 			dark,
@@ -1997,6 +2006,7 @@ impl Engine {
 					retired.extend(ending.ended);
 				}
 				self.stats.published.lock().unwrap().clear();
+				self.stats.portrait.lock().unwrap().take();
 			}
 			if let Some(starting) = starting {
 				air = Some(starting);
@@ -2013,36 +2023,36 @@ impl Engine {
 
 				// On air, each published scene's line starts once it is
 				// published, in a broadcast of its own, and ends once it no
-				// longer is, as does the portrait picture's while the show
-				// goes out in portrait.
+				// longer is; the portrait picture's, in the program's
+				// broadcast, while the show goes out in portrait.
 				let published = published(&state.collection);
 				let portrait = state.collection.portrait_canvas();
-				let extras: Vec<(Extra, Canvas)> = published
-					.iter()
-					.map(|(name, canvas)| (Extra::Scene(name.clone()), *canvas))
-					.chain(portrait.map(|canvas| (Extra::Portrait, canvas)))
-					.collect();
 				if let Some(air) = &mut air {
-					// One whose name now carries the other kind, such as a scene
-					// named as the portrait picture before it went out in both,
-					// ends too, so its viewers see it end.
-					let gone: Vec<Extra> = air
+					let stats = &self.stats;
+					retired.extend(air.set_portrait(portrait, || {
+						let video = Arc::new(VideoStats::default());
+						*stats.portrait.lock().unwrap() = Some(video.clone());
+						video
+					}));
+					if portrait.is_none() {
+						stats.portrait.lock().unwrap().take();
+					}
+					let gone: Vec<String> = air
 						.lines
 						.keys()
-						.filter(|line| !extras.iter().any(|(extra, _)| extra == *line))
+						.filter(|line| !published.iter().any(|(name, _)| *line == name))
 						.cloned()
 						.collect();
-					for extra in gone {
-						if let Some(Some((line, broadcast))) = air.lines.remove(&extra) {
+					for name in gone {
+						if let Some(Some((line, broadcast))) = air.lines.remove(&name) {
 							retired.push(line.end(Some(broadcast)));
 						}
-						self.stats.published.lock().unwrap().remove(extra.name());
+						self.stats.published.lock().unwrap().remove(&name);
 					}
-					for (extra, canvas) in &extras {
-						let name = extra.name();
-						let started = !air.lines.contains_key(extra);
+					for (name, canvas) in &published {
+						let started = !air.lines.contains_key(name);
 						let extras = &air.extras;
-						let line = air.lines.entry(extra.clone()).or_insert_with(|| {
+						let line = air.lines.entry(name.clone()).or_insert_with(|| {
 							let video = Arc::new(VideoStats::default());
 							self.stats
 								.published
@@ -2054,14 +2064,9 @@ impl Engine {
 								.inspect_err(|err| video.fail(format!("{err:#}")))
 								.ok()
 						});
-						// Its audio follows its layers' sounds from now on: the
-						// portrait picture's, the program's, with the sources
-						// published independently in it, as it carries no
-						// composition.
-						let mix = match extra {
-							Extra::Portrait => Some(state.sources.listened()),
-							Extra::Scene(name) => state.sources.mix(&Sink::Scene(name.clone())),
-						};
+						// Its audio follows its layers' sounds from now on,
+						// leaving out the sources published independently.
+						let mix = state.sources.mix(&Sink::Scene(name.clone()));
 						if (synced || started)
 							&& let Some((_, broadcast)) = line
 							&& let Some(mix) = mix
@@ -2084,8 +2089,7 @@ impl Engine {
 				let cameras = &state.cameras;
 				let lines = air.as_ref().map(|air| &air.lines);
 				let wants = |name: &str| {
-					let extra = Extra::Scene(name.to_string());
-					matches!(lines.and_then(|lines| lines.get(&extra)), Some(Some((line, _))) if line.wants())
+					matches!(lines.and_then(|lines| lines.get(name)), Some(Some((line, _))) if line.wants())
 						|| cameras
 							.get(&Some(name.to_string()))
 							.is_some_and(crate::vcam::Camera::wanted)
@@ -2129,15 +2133,14 @@ impl Engine {
 				}
 				let program = (compositor.program().clone(), compositor.canvas());
 				let texture = |scene: &str| compositor.output(scene).and_then(moq_scene::Output::texture).cloned();
-				let portrait = compositor.portrait().map(|(texture, canvas)| (texture.clone(), canvas));
 				Drawn {
+					portrait: compositor.portrait().map(|(texture, canvas)| (texture.clone(), canvas)),
 					published: published
 						.into_iter()
 						.map(|(name, canvas)| {
 							let texture = texture(&name);
-							(Extra::Scene(name), texture, canvas)
+							(name, texture, canvas)
 						})
-						.chain(portrait.map(|(texture, canvas)| (Extra::Portrait, Some(texture), canvas)))
 						.collect(),
 					recorded: match recorded {
 						Some(scene) => (texture(&scene), recorded_canvas),
@@ -2160,8 +2163,11 @@ impl Engine {
 			recording.feed(texture.as_ref(), recorded, timestamp);
 			if let Some(air) = &mut air {
 				air.main.feed(Some(&program), canvas, timestamp);
-				for (extra, texture, canvas) in drawn.published {
-					if let Some(Some((line, _))) = air.lines.get_mut(&extra) {
+				if let (Some(line), Some((texture, canvas))) = (&mut air.portrait, &drawn.portrait) {
+					line.feed(Some(texture), *canvas, timestamp);
+				}
+				for (name, texture, canvas) in drawn.published {
+					if let Some(Some((line, _))) = air.lines.get_mut(&name) {
 						line.feed(texture.as_ref(), canvas, timestamp);
 					}
 				}
@@ -2341,6 +2347,7 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, canvas: Canvas, start: Instant) 
 		stats: stats.clone(),
 		video: stats.recording.clone(),
 		grants: String::new(),
+		preference: 0,
 	};
 	let (input, options) = audio_options();
 	let recorded_audio = moq_audio::encode::Producer::new(&mut recorder, recorded.clone(), input, &options)?;
@@ -2436,6 +2443,10 @@ struct Renditions {
 	/// its name: empty for the program, and a published scene's name and a
 	/// slash.
 	grants: String,
+	/// Each rendition's [preference](hang::catalog::VideoConfig::preference):
+	/// zero, or lower for the portrait picture's, which shares the program's
+	/// catalog, so a viewer without a viewport takes the show's main format.
+	preference: i32,
 }
 
 impl Renditions {
@@ -2483,8 +2494,9 @@ impl Renditions {
 				role,
 				exporter,
 				config,
-				video,
+				mut video,
 			} = probed;
+			video.preference = self.preference;
 			let (broadcast, catalog) = (&self.broadcast, &self.catalog);
 			let reserved = catalog.reserve().with_interval(config.effective_join());
 			let suffix = moq_scene::publish::suffix(&video.codec)?;
@@ -2869,37 +2881,19 @@ impl Line {
 	}
 }
 
-/// Each published scene's line and broadcast, and the portrait picture's, or
-/// `None` once it failed to start, which is not retried until it starts
-/// again.
-type Lines = BTreeMap<Extra, Option<(Line, Broadcast)>>;
-
-/// A picture going out as a broadcast of its own, beneath the program's.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Extra {
-	/// A published scene, by name.
-	Scene(String),
-	/// The portrait picture, while the show goes out in both.
-	Portrait,
-}
-
-impl Extra {
-	/// Where it goes out, beneath the program's broadcast.
-	fn name(&self) -> &str {
-		match self {
-			Self::Scene(name) => name,
-			Self::Portrait => moq_scene::PORTRAIT,
-		}
-	}
-}
+/// Each published scene's line and broadcast, or `None` once it failed to
+/// start, which is not retried until it starts again.
+type Lines = BTreeMap<String, Option<(Line, Broadcast)>>;
 
 /// What one tick drew, for the encoders.
 struct Drawn {
 	/// The program, at its canvas.
 	program: (wgpu::Texture, Canvas),
-	/// Each published scene, unless not drawn, at its canvas, and the
-	/// portrait picture, while the show goes out in portrait.
-	published: Vec<(Extra, Option<wgpu::Texture>, Canvas)>,
+	/// The portrait picture, at its canvas, while the show goes out in
+	/// portrait.
+	portrait: Option<(wgpu::Texture, Canvas)>,
+	/// Each published scene, unless not drawn, at its canvas.
+	published: Vec<(String, Option<wgpu::Texture>, Canvas)>,
 	/// What recordings hold, unless not drawn, at its canvas.
 	recorded: (Option<wgpu::Texture>, Canvas),
 }
@@ -3062,6 +3056,7 @@ impl Extras {
 			stats: self.stats.clone(),
 			video,
 			grants: format!("{name}/"),
+			preference: 0,
 		};
 		let broadcast = Broadcast {
 			publication,
@@ -4624,7 +4619,7 @@ mod tests {
 			for action in [Action::Cut, Action::Transition] {
 				assert_eq!(
 					controls.clone().press(&action),
-					Err("Studio mode is off in the studio's Settings, Mods".into())
+					Err("Studio mode is off in the studio's MODS page".into())
 				);
 			}
 			assert_eq!(controls.desk().program.as_deref(), Some("Guest"));
@@ -5135,16 +5130,14 @@ mod tests {
 		assert_eq!(engine.stats.sessions.open(), 0);
 	}
 
-	/// A show going out in portrait too sends its portrait picture as a
-	/// broadcast of its own beneath the program's, turned on its side, with
-	/// the stream's sound, holding an encode session of its own;
-	/// turning portrait off ends it, giving the session back. A scene
-	/// published where it goes out, until one edit unpublishes it and turns
-	/// portrait on, ends its broadcast, so its viewers see it end rather than
-	/// the portrait picture take its place.
+	/// A show going out in portrait too adds its portrait picture's renditions
+	/// to the program's broadcast, turned on its side and ranked below the
+	/// landscape ones, beside the program's one sound, holding an encode
+	/// session of its own; turning portrait off ends them and drops them from
+	/// the catalog, giving the session back, while the program goes on.
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
-	async fn the_portrait_picture_has_its_own_broadcast() {
+	async fn the_portrait_picture_is_renditions_of_the_program() {
 		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
@@ -5177,74 +5170,89 @@ mod tests {
 		collection
 			.top
 			.push(moq_scene::Item::new("tone", moq_scene::Rect::default()));
-		let mut published = collection.scenes[0].clone();
-		published.name = moq_scene::PORTRAIT.into();
-		for item in &mut published.items {
-			item.id = moq_scene::Id::fresh();
-		}
-		published.published = true;
-		collection.scenes.push(published);
 		let engine = start(gpu, relays, dir.path(), autosave, loaded)
 			.await
 			.expect("the studio starts");
 
-		let path = format!("studio/{}", moq_scene::PORTRAIT);
-		let (scene, catalogs, catalog) = routed(&relay, &path).await;
-		let renditions = catalog.video.renditions.iter();
-		let mut wide = renditions.filter(|(_, config)| config.coded_width == Some(640));
-		let (video, _) = wide.next().expect("the scene at the program's size");
-		let track = served(&scene, video).await;
-		{
-			// Red fills the landscape picture, and is fitted across the
-			// middle of the portrait one.
-			let mut state = engine.state.lock().unwrap();
-			let mut draft = state.collection().draft("Both");
-			let unpublished = moq_scene::Scene {
-				published: false,
-				..state.collection().scenes[1].clone()
-			};
-			draft.set_scene(1, unpublished).unwrap();
-			draft.set_portrait(true).unwrap();
-			state.commit(draft, None).unwrap();
-		}
-		ended(catalogs, track).await;
-		kio::clock::timeout(TIMEOUT, scene.closed())
-			.await
-			.expect("the scene's broadcast ends");
-
-		let (broadcast, catalogs, catalog) = routed(&relay, &path).await;
-		assert!(catalog.audio.enabled().next().is_some(), "its audio");
-		let (video, config) = catalog
+		let (broadcast, mut catalogs, catalog) = routed(&relay, "studio").await;
+		assert!(
+			catalog
+				.video
+				.renditions
+				.values()
+				.all(|config| config.coded_width > config.coded_height),
+			"landscape alone: {catalog:?}"
+		);
+		let wide = catalog
 			.video
 			.renditions
 			.iter()
-			.find(|(_, config)| config.coded_width == Some(360))
-			.expect("the canvas turned");
-		assert_eq!(config.coded_height, Some(640));
-		let video = video.clone();
-		let mut tall = Viewer::watch(&broadcast, &catalog, moq_video::Size::new(360, 640)).await;
-		tall.sees(RED).await;
+			.find(|(_, config)| config.coded_width == Some(640))
+			.map(|(name, _)| name.clone())
+			.expect("the canvas size");
+		let program = served(&broadcast, &wide).await;
+		{
+			let mut state = engine.state.lock().unwrap();
+			let mut draft = state.collection().draft("Both");
+			draft.set_portrait(true).unwrap();
+			state.commit(draft, None).unwrap();
+		}
+		let tall = |catalog: &hang::Catalog| {
+			let mut tall = catalog
+				.video
+				.renditions
+				.iter()
+				.filter(|(_, config)| config.coded_height == Some(640));
+			tall.next().map(|(name, config)| (name.clone(), config.clone()))
+		};
+		let catalog = kio::clock::timeout(TIMEOUT, async {
+			loop {
+				let catalog = catalogs.next().await.expect("catalog").expect("a catalog").value;
+				if tall(&catalog).is_some() {
+					return catalog;
+				}
+			}
+		})
+		.await
+		.expect("the program lists the portrait picture");
+		let (video, config) = tall(&catalog).unwrap();
+		assert_eq!(config.coded_width, Some(360), "the canvas turned");
+		assert_eq!(config.preference, -1, "ranked below landscape");
+		let (first, _) = catalog.video.ranked().next().unwrap();
+		assert_eq!(first, &wide, "a consumer without a viewport takes landscape");
+		assert_eq!(catalog.audio.renditions.len(), 1, "one sound");
+		let mut viewer = Viewer::watch(&broadcast, &catalog, moq_video::Size::new(360, 640)).await;
+		viewer.sees(RED).await;
 		// The tone peaks near 0.1 (-20 dBFS).
-		tall.hears(Duration::ZERO, Duration::ZERO, 0.05).await;
+		viewer.hears(Duration::ZERO, Duration::ZERO, 0.05).await;
 		assert_eq!(engine.stats.sessions.open(), 2, "one full size each");
+		assert!(engine.stats.portrait().is_some());
 
-		let track = served(&broadcast, &video).await;
+		let (mut track, first) = served(&broadcast, &video).await;
 		{
 			let mut state = engine.state.lock().unwrap();
 			let mut draft = state.collection().draft("Landscape");
 			draft.set_portrait(false).unwrap();
 			state.commit(draft, None).unwrap();
 		}
-		ended(catalogs, track).await;
-		kio::clock::timeout(TIMEOUT, broadcast.closed())
-			.await
-			.expect("the portrait broadcast ends");
+		kio::clock::timeout(TIMEOUT, async {
+			let mut group = Some(first);
+			while let Some(mut current) = group {
+				while current.read_frame().await.expect("the video finishes").is_some() {}
+				group = track.recv_group().await.expect("the video finishes");
+			}
+			while tall(&catalogs.next().await.expect("catalog").expect("a catalog").value).is_some() {}
+		})
+		.await
+		.expect("the portrait renditions end");
 		assert_eq!(engine.stats.sessions.open(), 1, "its session given back");
+		assert!(engine.stats.portrait().is_none());
 		let stopping = engine.clone();
 		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
 		kio::clock::timeout(TIMEOUT, engine.close())
 			.await
 			.expect("the studio closes");
+		ended(catalogs, program).await;
 	}
 
 	/// What a viewer of one broadcast takes in, frame by frame as it arrives,

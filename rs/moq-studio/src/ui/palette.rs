@@ -75,7 +75,8 @@ enum Command {
 	Redo,
 	Multiview,
 	Health,
-	Graph,
+	/// Turn to MODS, at the card of this mod.
+	Mod(Mod),
 }
 
 /// A row of the palette.
@@ -284,11 +285,16 @@ impl Panels {
 		));
 
 		for page in Page::ALL.into_iter().filter(|page| on(page.needs())) {
+			let words: &[&str] = match page {
+				Page::Graph => &["page", "scene graph", "wires", "nodes", "map"],
+				Page::Mods => &["page", "features", "extras", "advanced", "power"],
+				_ => &["page"],
+			};
 			rows.push(Row::new(
 				Command::Page(page),
 				format!("Go to {}", page.name()),
 				"Pages",
-				&["page"],
+				words,
 			));
 		}
 		for setting in Setting::ALL.into_iter().filter(|setting| on(setting.needs())) {
@@ -303,13 +309,7 @@ impl Panels {
 		}
 		// Each mod, off or on, so one can be found to switch on.
 		for each in Mod::ALL {
-			let group = format!("Settings, {}", Setting::Mods.name());
-			rows.push(Row::new(
-				Command::Setting(Setting::Mods, Some(each.name())),
-				each.name(),
-				group,
-				each.words(),
-			));
+			rows.push(Row::new(Command::Mod(each), each.name(), "Mods", each.words()));
 		}
 
 		let history = state.history();
@@ -342,14 +342,6 @@ impl Panels {
 			"Windows",
 			&["encoder", "viewers", "problems"],
 		));
-		if mods.on(Mod::Graph) {
-			rows.push(Row::new(
-				Command::Graph,
-				"Open the scene graph",
-				"Windows",
-				&["wires", "nodes", "map"],
-			));
-		}
 		rows
 	}
 
@@ -483,7 +475,7 @@ impl Panels {
 				| Command::Device(_)
 				| Command::Add
 				| Command::Health
-				| Command::Graph
+				| Command::Mod(_)
 		) {
 			self.close_settings();
 		}
@@ -533,7 +525,10 @@ impl Panels {
 			Command::Redo => self.redo(),
 			Command::Multiview => self.multiview.set_open(!self.multiview.open()),
 			Command::Health => self.details = true,
-			Command::Graph => self.graph_open = true,
+			Command::Mod(each) => {
+				self.page = Page::Mods;
+				super::settings::seek(ctx, each.name());
+			}
 		}
 	}
 }

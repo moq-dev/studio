@@ -212,12 +212,11 @@ async fn an_agent_builds_a_show() {
 	studio.ctl(&["wait", "--shown", "Border"]);
 	studio.audit("the inspector");
 
-	// The mods, each off until switched on.
-	studio.ctl(&["click", "Settings"]);
+	// The mods, each off until switched on in MODS.
 	studio.ctl(&["click", "Mods"]);
 	studio.ctl(&["click", "Separate recording mix"]);
 	studio.audit("the mods");
-	// The mods run past the dialog's foot, so a scroll moves them up.
+	// The cards run past the window's foot, so a scroll moves them up.
 	let top = |studio: &Studio| {
 		find(&studio.snapshot()["tree"], "Separate recording mix").expect("the Mix mod")["rect"][1]
 			.as_f64()
@@ -226,8 +225,8 @@ async fn an_agent_builds_a_show() {
 	let before = top(&studio);
 	studio.ctl(&["scroll", "Separate recording mix", "--dy", "40"]);
 	assert_eq!(top(&studio), before - 40.0, "scrolled by the points asked");
-	// Escape closes Settings, and leaves the layer behind it selected.
-	studio.ctl(&["key", "Escape"]);
+	// Back on the Studio page, the layer is still selected.
+	studio.ctl(&["click", "Studio"]);
 	studio.ctl(&["wait", "--gone", "Separate recording mix"]);
 	studio.until("/studio/selection/source", "\"tone\"");
 	studio.ctl(&["wait", "--shown", "Recording"]);
