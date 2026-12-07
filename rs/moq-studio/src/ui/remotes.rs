@@ -7,6 +7,7 @@ use egui::{RichText, Ui};
 
 use super::{Panels, Setting, Shown, expiry, kit, qr};
 use crate::kit::Icon;
+use crate::mods::Mod;
 
 impl Panels {
 	/// Pair phones as remotes of the guests' room, and list those paired.
@@ -18,7 +19,9 @@ impl Panels {
 			};
 			ui.label(RichText::new(said).font(kit::ui(12.5)).color(kit::TEXT));
 			ui.add_space(8.0);
+			// The room is Guest rooms' to set, so setting one up switches it on.
 			if ui.add(kit::button(Icon::Guests, "Set up the room")).clicked() {
+				self.controls.mods.set(Mod::Guests, true);
 				self.setting = Some(Setting::Guests);
 			}
 			return;

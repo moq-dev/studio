@@ -1,5 +1,5 @@
 //! Mods: the features most streamers never use, each off until switched on
-//! in Settings, Mods. While one is off, no page, menu, hotkey list, palette,
+//! on the MODS page. While one is off, no page, menu, hotkey list, palette,
 //! or Settings pane shows it, its hotkeys and a phone's presses do nothing,
 //! and the show does not use it. They are kept per user, beside the hotkeys,
 //! since most are about how the operator works rather than the show.
@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicU16, Ordering};
 
 /// A feature most streamers never use, built in but hidden until switched on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Mod {
 	/// Audio scenes, their sends, and the MIX page.
 	Audio,
@@ -25,16 +25,19 @@ pub enum Mod {
 	Remote,
 	/// Scenes and sources published on their own, and scenes of their own size.
 	Published,
-	/// The scene graph's window.
+	/// The GRAPH page.
 	Graph,
 	/// Where a layer's source shows elsewhere, sharing its look, and a copy
 	/// of its own to edit apart.
 	Linked,
+	/// A room guests join from a link: Settings, Guests and Add's Guest.
+	Guests,
 }
 
 impl Mod {
-	/// Each mod, in the order Settings lists them.
-	pub const ALL: [Self; 10] = [
+	/// Each mod, in the order the MODS page lists them.
+	pub const ALL: [Self; 11] = [
+		Self::Guests,
 		Self::Audio,
 		Self::Review,
 		Self::Studio,
@@ -59,6 +62,42 @@ impl Mod {
 			Self::Published => "Published scenes",
 			Self::Graph => "Scene graph",
 			Self::Linked => "Linked layers",
+			Self::Guests => "Guest rooms",
+		}
+	}
+
+	/// Who it is for, in a line under its name.
+	pub fn who(self) -> &'static str {
+		match self {
+			Self::Audio => "For shows whose headphones or recording need a mix of their own.",
+			Self::Review => "For gaming and sports streams that replay the big moment.",
+			Self::Layout => "For talk shows whose guests come and go.",
+			Self::Formats => "For streaming to phones in portrait, alone or beside landscape.",
+			Self::Studio => "For producers who line up the next shot before it airs.",
+			Self::Multiview => "For producers with a second monitor.",
+			Self::Remote => "For streamers away from the desk, or a co-host on a phone.",
+			Self::Published => "For feeding other apps and studios a scene or source of their own.",
+			Self::Graph => "For tinkerers who want to see and wire everything at once.",
+			Self::Linked => "For shows reusing a camera across many scenes.",
+			Self::Guests => "For podcasts and interviews with people joining from a browser.",
+		}
+	}
+
+	/// The picture of what it adds, a still of the window with it on, as
+	/// `just mod-pictures` renders it.
+	pub fn picture(self) -> &'static [u8] {
+		match self {
+			Self::Audio => include_bytes!("../mods/audio.webp"),
+			Self::Review => include_bytes!("../mods/review.webp"),
+			Self::Layout => include_bytes!("../mods/layout.webp"),
+			Self::Formats => include_bytes!("../mods/formats.webp"),
+			Self::Studio => include_bytes!("../mods/studio.webp"),
+			Self::Multiview => include_bytes!("../mods/multiview.webp"),
+			Self::Remote => include_bytes!("../mods/remote.webp"),
+			Self::Published => include_bytes!("../mods/published.webp"),
+			Self::Graph => include_bytes!("../mods/graph.webp"),
+			Self::Linked => include_bytes!("../mods/linked.webp"),
+			Self::Guests => include_bytes!("../mods/guests.webp"),
 		}
 	}
 
@@ -81,6 +120,7 @@ impl Mod {
 			Self::Linked => {
 				"Where else a layer's source shows, sharing its look, and a copy of its own to edit it apart."
 			}
+			Self::Guests => "A room on your relay that guests join from a link, and a Guest button in Add.",
 		}
 	}
 
@@ -97,6 +137,7 @@ impl Mod {
 			Self::Published => &["publish", "broadcast", "scene size", "virtual camera"],
 			Self::Graph => &["wires", "nodes", "map"],
 			Self::Linked => &["linked", "independent", "copy", "shared"],
+			Self::Guests => &["guest", "room", "invite", "interview", "podcast"],
 		}
 	}
 
@@ -161,7 +202,17 @@ mod tests {
 		assert_eq!(
 			mods.saved(),
 			[Mod::Audio, Mod::Remote],
-			"only those, in the pane's order"
+			"only those, in the page's order"
 		);
+	}
+
+	/// Each picture decodes, at the size `just mod-pictures` makes them.
+	#[test]
+	fn each_mod_has_a_picture() {
+		for which in Mod::ALL {
+			let picture = image::load_from_memory_with_format(which.picture(), image::ImageFormat::WebP)
+				.unwrap_or_else(|err| panic!("{which:?}'s picture: {err}"));
+			assert_eq!((picture.width(), picture.height()), (640, 400), "{which:?}");
+		}
 	}
 }
