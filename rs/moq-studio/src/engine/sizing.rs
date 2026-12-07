@@ -63,16 +63,22 @@ pub(crate) enum FirstFrame {
 pub(super) struct Pending {
 	item: Item,
 	capture: Source,
-	first: FirstFrame,
-	/// Whether it still waits for its first picture to take its shape.
-	shaping: bool,
-	/// The captures above it that were still starting when it was added. One
-	/// starting to draw rechecks whether it covers an untouched click addition.
-	starting: HashSet<String>,
-	/// The captures above it that were idle, neither drawn nor starting, when
-	/// it began waiting on `starting`. One that plays later, such as a
-	/// replay, never counts as covering it.
-	idle: HashSet<String>,
+	stage: Stage,
+}
+
+enum Stage {
+	/// Waits for its first picture to take its shape. For an untouched click
+	/// addition, `place` holds the captures above it that were starting at Add,
+	/// and the first picture also decides an inset.
+	Shaping { place: Option<HashSet<String>> },
+	/// Shaped and untouched, it rechecks whether it is covered each time one
+	/// of the `starting` captures above it draws. The captures that were
+	/// `idle`, neither drawn nor starting, when the recheck began never count,
+	/// such as a replay that plays later.
+	Recheck {
+		starting: HashSet<String>,
+		idle: HashSet<String>,
+	},
 }
 
 struct Fitted {
@@ -81,6 +87,17 @@ struct Fitted {
 }
 
 impl Pending {
+	/// Keep the user's placement, and whether it still waits to take its shape.
+	fn keep(&mut self) -> bool {
+		match &mut self.stage {
+			Stage::Shaping { place } => {
+				*place = None;
+				true
+			}
+			Stage::Recheck { .. } => false,
+		}
+	}
+
 	fn matches(&self, collection: &Collection, item: &Item) -> bool {
 		let size = |rect: Rect| [rect.width, rect.height];
 		let portrait = |item: &Item| item.portrait.as_ref().map(|place| (size(place.rect), place.crop));
@@ -105,19 +122,16 @@ impl State {
 		let item = &self.collection.items(layer).expect("layer just inserted")[index];
 		let capture = &self.collection.sources[self.collection.capture(&item.source)];
 		if item.slot.is_none() && from_frame(capture) {
-			let starting = match first {
-				FirstFrame::Place => self.undrawn_above(layer, index).0,
-				FirstFrame::Fit => HashSet::new(),
+			let place = match first {
+				FirstFrame::Place => Some(self.undrawn_above(layer, index, &|capture| self.has_picture(capture)).0),
+				FirstFrame::Fit => None,
 			};
 			self.sizing.insert(
 				item.id,
 				Pending {
 					item: item.clone(),
 					capture: capture.clone(),
-					first,
-					shaping: true,
-					starting,
-					idle: HashSet::new(),
+					stage: Stage::Shaping { place },
 				},
 			);
 		}
@@ -127,7 +141,7 @@ impl State {
 	/// it that is still starting draws its first picture.
 	pub(crate) fn place_when_drawn(&mut self, layer: &Layer, index: usize) {
 		let item = &self.collection.items(layer).expect("layer just inserted")[index];
-		let (starting, idle) = self.undrawn_above(layer, index);
+		let (starting, idle) = self.undrawn_above(layer, index, &|capture| self.has_picture(capture));
 		if item.slot.is_some() || starting.is_empty() {
 			return;
 		}
@@ -137,28 +151,30 @@ impl State {
 			Pending {
 				item: item.clone(),
 				capture,
-				first: FirstFrame::Place,
-				shaping: false,
-				starting,
-				idle,
+				stage: Stage::Recheck { starting, idle },
 			},
 		);
 	}
 
-	/// The captures of the visible layers above `index` with nothing drawn:
-	/// those still starting, and the idle rest. An idle replay is live, not
-	/// starting.
-	fn undrawn_above(&self, layer: &Layer, index: usize) -> (HashSet<String>, HashSet<String>) {
+	fn has_picture(&self, capture: &str) -> bool {
+		self.compositor.picture_size(capture).is_some()
+	}
+
+	/// The captures of the visible layers above `index` with nothing drawn, as
+	/// `drew` says: those still starting, and the idle rest. An idle replay is
+	/// live, not starting.
+	fn undrawn_above(
+		&self,
+		layer: &Layer,
+		index: usize,
+		drew: &dyn Fn(&str) -> bool,
+	) -> (HashSet<String>, HashSet<String>) {
 		let items = self.collection.items(layer).unwrap_or_default();
 		items[index + 1..]
 			.iter()
 			.filter(|item| item.visible)
 			.map(|item| self.collection.capture(&item.source))
-			.filter(|capture| {
-				!drawable(&self.collection, capture, &|capture| {
-					self.compositor.picture_size(capture).is_some()
-				})
-			})
+			.filter(|capture| !drawable(&self.collection, capture, drew))
 			.map(str::to_string)
 			.partition(|capture| {
 				self.sources
@@ -169,8 +185,10 @@ impl State {
 
 	/// Keep the user's placement once they edit or start dragging the layer.
 	pub(crate) fn keep_placement(&mut self, id: Id) {
-		if let Some(pending) = self.sizing.get_mut(&id) {
-			pending.first = FirstFrame::Fit;
+		if let Some(pending) = self.sizing.get_mut(&id)
+			&& !pending.keep()
+		{
+			self.sizing.remove(&id);
 		}
 	}
 
@@ -191,10 +209,9 @@ impl State {
 		for item in self.collection.layers().flat_map(|(_, items)| items) {
 			if absent.remove(&item.id) {
 				let pending = self.sizing.get_mut(&item.id).expect("pending item");
-				if !pending.matches(&self.collection, item) {
+				let moved = &pending.item != item;
+				if !pending.matches(&self.collection, item) || (moved && !pending.keep()) {
 					self.sizing.remove(&item.id);
-				} else if &pending.item != item {
-					pending.first = FirstFrame::Fit;
 				}
 			}
 		}
@@ -327,9 +344,7 @@ impl State {
 		if self.sizing.is_empty() || self.can_redo() {
 			return Ok(());
 		}
-		// A sized layer someone touched no longer waits on what starts above it.
-		self.sizing
-			.retain(|_, pending| pending.shaping || matches!(pending.first, FirstFrame::Place));
+		let picture = |capture: &str| picture_size(&self.compositor, capture).is_some();
 		let sizing = &self.sizing;
 		let ready: Vec<_> = self
 			.collection
@@ -342,27 +357,29 @@ impl State {
 				})
 			})
 			.filter_map(|(layer, index, item, pending)| {
-				let place = matches!(pending.first, FirstFrame::Place);
-				let fitted = match pending.shaping {
-					true => {
+				// What it rechecks against: the captures it still waits on, and
+				// those that never count, or `None` to count all that drew.
+				let (fitted, check) = match &pending.stage {
+					Stage::Shaping { place } => {
 						let size = picture_size(&self.compositor, self.collection.capture(&item.source));
-						self.fitted_item(&layer, item, size)?
+						(
+							self.fitted_item(&layer, item, size)?,
+							place.as_ref().map(|starting| (starting, None)),
+						)
 					}
-					false => {
-						let drew = |capture: &String| picture_size(&self.compositor, capture).is_some();
-						if !pending.starting.iter().any(drew) {
+					Stage::Recheck { starting, idle } => {
+						if !starting.iter().any(|capture| picture(capture)) {
 							return None;
 						}
-						self.shaped(&layer, item)
+						(self.shaped(&layer, item), Some((starting, Some(idle))))
 					}
 				};
-				let starting: HashSet<String> = pending
-					.starting
-					.iter()
-					.filter(|capture| picture_size(&self.compositor, capture).is_none())
-					.cloned()
-					.collect();
-				Some((layer, index, fitted, place, starting, pending.idle.clone()))
+				let check = check.map(|(starting, idle): (&HashSet<String>, Option<&HashSet<String>>)| {
+					let starting: HashSet<String> =
+						starting.iter().filter(|capture| !picture(capture)).cloned().collect();
+					(starting, idle.cloned())
+				});
+				Some((layer, index, fitted, check))
 			})
 			.collect();
 		if ready.is_empty() {
@@ -371,17 +388,18 @@ impl State {
 		let mut draft = self.collection.draft("Fit newly added layers to their first pictures");
 		let mut waiting = Vec::new();
 		let mut changed = false;
-		for (layer, index, mut fitted, place, starting, idle) in ready {
-			let id = fitted.item.id;
-			// The starting layers it waits on decide a recheck, not what was idle.
-			let drew = |capture: &str| !idle.contains(capture) && picture_size(&self.compositor, capture).is_some();
-			let inset = place && self.inset_if_covered(draft.collection(), &layer, index, &mut fitted, &drew);
+		for (layer, index, mut fitted, check) in ready {
+			let pending = self.sizing.remove(&fitted.item.id).expect("pending item");
+			let inset = check.as_ref().is_some_and(|(_, idle)| {
+				let drew = |capture: &str| idle.as_ref().is_none_or(|idle| !idle.contains(capture)) && picture(capture);
+				self.inset_if_covered(draft.collection(), &layer, index, &mut fitted, &drew)
+			});
 			// Still behind layers that have yet to draw, it waits for them.
-			let mut pending = self.sizing.remove(&id).expect("pending item");
-			if place && !inset && !starting.is_empty() {
-				pending.shaping = false;
-				pending.starting = starting;
-				waiting.push(pending);
+			if !inset
+				&& let Some((starting, idle)) = check
+				&& !starting.is_empty()
+			{
+				waiting.push((pending, starting, idle));
 			}
 			let items = draft.collection().items(&layer).expect("fitting an existing layer");
 			let front = items.len() - 1;
@@ -399,19 +417,21 @@ impl State {
 			self.commit(draft, None)?;
 		}
 		// Its own fit is no touch, so it keeps waiting at its fitted place.
-		for mut pending in waiting {
+		for (mut pending, starting, idle) in waiting {
 			let id = pending.item.id;
 			let found = self.collection.layers().find_map(|(layer, items)| {
 				let index = items.iter().position(|item| item.id == id)?;
 				Some((layer.clone(), index, items[index].clone()))
 			});
 			if let Some((layer, index, item)) = found {
-				// What has yet to draw and is not starting stays idle for the recheck.
-				let (_, idle) = self.undrawn_above(&layer, index);
-				pending.idle = idle
-					.into_iter()
-					.filter(|capture| !pending.starting.contains(capture))
-					.collect();
+				// A recheck keeps the idle captures it began with; one that
+				// begins now treats what has yet to draw and is not starting as idle.
+				let idle = idle.unwrap_or_else(|| {
+					let picture = |capture: &str| picture_size(&self.compositor, capture).is_some();
+					let (_, idle) = self.undrawn_above(&layer, index, &picture);
+					idle.into_iter().filter(|capture| !starting.contains(capture)).collect()
+				});
+				pending.stage = Stage::Recheck { starting, idle };
 				pending.item = item;
 				self.sizing.insert(id, pending);
 			}

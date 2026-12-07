@@ -2271,7 +2271,7 @@ fn idle_replay_does_not_cover_a_new_picture() {
 
 /// A named pipe at `path` in the show's folder: an image source reading it
 /// stays starting until [`feed`] writes to it.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn pipe(path: &str) {
 	use rustix::fs::{CWD, FileType, Mode, mknodat};
 	mknodat(CWD, path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
@@ -2279,7 +2279,7 @@ fn pipe(path: &str) {
 
 /// Hand the image source reading the pipe at `path` its file: a `width` by
 /// `height` picture, or nothing, which fails it.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn feed(path: &str, size: Option<(u32, u32)>) {
 	let mut png = Vec::new();
 	if let Some((width, height)) = size {
@@ -2291,6 +2291,7 @@ fn feed(path: &str, size: Option<(u32, u32)>) {
 }
 
 /// Wait until `done` holds for the engine's state.
+#[cfg(target_os = "linux")]
 fn until(
 	runtime: &tokio::runtime::Runtime,
 	engine: &engine::Engine,
@@ -2307,6 +2308,7 @@ fn until(
 }
 
 /// Click Add for `display`, a listed screen whose size the listing knows.
+#[cfg(target_os = "linux")]
 fn add_display(harness: &mut Harness<'_, Window>, display: &str) {
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio stays open")
@@ -2320,7 +2322,7 @@ fn add_display(harness: &mut Harness<'_, Window>, display: &str) {
 /// A backdrop still starting when a display is added through Add hides
 /// nothing yet. Once it draws, the untouched display moves in front as an
 /// inset; one moved before then stays where it was put.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
 fn a_backdrop_drawing_late_rechecks_an_untouched_addition() {
@@ -2406,34 +2408,37 @@ fn a_backdrop_drawing_late_rechecks_an_untouched_addition() {
 	quit(engine, &started, &runtime);
 }
 
-/// A replay idle at Add that plays before a late logo draws is not what the
-/// logo's recheck counts: the logo alone hides little of the display, so the
-/// display stays.
-#[cfg(unix)]
+/// A replay idle at Add that plays before two late logos draw is not what
+/// either logo's recheck counts: the logos alone hide little of the display,
+/// so the display stays.
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
-fn a_replay_playing_before_a_late_logo_draws_leaves_an_addition() {
+fn a_replay_playing_before_late_logos_draw_leaves_an_addition() {
 	let (_show, runtime, gpu) = lavapipe();
 	let _entered = runtime.enter();
 	let mut collection = show::first(moq_scene::Canvas::default(), false).unwrap();
 	let full = moq_scene::Rect::fill(&collection.canvas);
 	let layer = moq_scene::Layer::scene(&collection.scenes[0].name);
-	pipe("logo.png");
 	collection.sources.insert("Replay".into(), Source::Replay);
-	collection.sources.insert(
-		"Logo".into(),
-		Source::Image {
-			path: "logo.png".into(),
-		},
-	);
-	let corner = moq_scene::Rect {
-		x: 40.0,
-		y: 40.0,
-		width: 200.0,
-		height: 200.0,
-	};
 	collection.scenes[0].items.push(moq_scene::Item::new("Replay", full));
-	collection.scenes[0].items.push(moq_scene::Item::new("Logo", corner));
+	let logos = [
+		("Logo 1", "logo1.png", 40.0),
+		("Logo 2", "logo2.png", full.width - 240.0),
+	];
+	for (name, path, x) in logos {
+		pipe(path);
+		collection
+			.sources
+			.insert(name.into(), Source::Image { path: path.into() });
+		let corner = moq_scene::Rect {
+			x,
+			y: 40.0,
+			width: 200.0,
+			height: 200.0,
+		};
+		collection.scenes[0].items.push(moq_scene::Item::new(name, corner));
+	}
 	std::fs::write("show.toml", collection.to_toml().unwrap()).unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
 	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
@@ -2445,9 +2450,9 @@ fn a_replay_playing_before_a_late_logo_draws_leaves_an_addition() {
 	let mut listing = add_devices();
 	listing.displays.as_mut().unwrap()[0].size = Some([1920, 1080]);
 	studio.seed_devices(listing);
-	until(&runtime, &engine, "the replay idles and the logo opens", |state| {
+	until(&runtime, &engine, "the replay idles and the logos open", |state| {
 		let status = |name| state.sources.get(name).map(|feed| feed.status());
-		status("Replay") == Some(Status::Live) && status("Logo") == Some(Status::Starting)
+		status("Replay") == Some(Status::Live) && logos.iter().all(|(name, ..)| status(name) == Some(Status::Starting))
 	});
 
 	add_display(&mut harness, "Display 1");
@@ -2455,17 +2460,23 @@ fn a_replay_playing_before_a_late_logo_draws_leaves_an_addition() {
 		let mut state = engine.state.lock().unwrap();
 		let added = &state.collection().items(&layer).unwrap()[0];
 		assert_eq!((added.source.as_str(), added.rect), ("Display 1", full));
-		// The replay plays, then the logo draws.
-		let drawn = |_: &moq_scene::Compositor, capture: &str| match capture {
-			"Replay" => Some((1920, 1080)),
-			"Logo" => Some((200, 200)),
-			_ => None,
-		};
-		state.size_ready_layers(drawn).unwrap();
-		let items = state.collection().items(&layer).unwrap();
-		assert_eq!((items[0].source.as_str(), items[0].rect), ("Display 1", full));
+		// The replay plays, then each logo draws in turn.
+		for drawn in [&logos[..1], &logos[..]] {
+			state
+				.size_ready_layers(|_, capture| {
+					let logo = drawn.iter().any(|(name, ..)| *name == capture);
+					(capture == "Replay")
+						.then_some((1920, 1080))
+						.or(logo.then_some((200, 200)))
+				})
+				.unwrap();
+			let items = state.collection().items(&layer).unwrap();
+			assert_eq!((items[0].source.as_str(), items[0].rect), ("Display 1", full));
+		}
 	}
-	feed("logo.png", None);
+	for (_, path, _) in logos {
+		feed(path, None);
+	}
 	drop(harness);
 	quit(engine, &started, &runtime);
 }
