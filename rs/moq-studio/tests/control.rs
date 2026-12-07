@@ -212,12 +212,11 @@ async fn an_agent_builds_a_show() {
 	studio.ctl(&["wait", "--shown", "Border"]);
 	studio.audit("the inspector");
 
-	// The Mix page is a mod's, off until switched on.
-	studio.ctl(&["click", "Settings"]);
+	// The Mix page is a mod's, off until switched on in MODS.
 	studio.ctl(&["click", "Mods"]);
 	studio.ctl(&["click", "Audio scenes & routes"]);
 	studio.audit("the mods");
-	// The mods run past the dialog's foot, so a scroll moves them up.
+	// The cards run past the window's foot, so a scroll moves them up.
 	let top = |studio: &Studio| {
 		find(&studio.snapshot()["tree"], "Audio scenes & routes").expect("the Audio mod")["rect"][1]
 			.as_f64()
@@ -226,13 +225,10 @@ async fn an_agent_builds_a_show() {
 	let before = top(&studio);
 	studio.ctl(&["scroll", "Audio scenes & routes", "--dy", "40"]);
 	assert_eq!(top(&studio), before - 40.0, "scrolled by the points asked");
-	// Escape closes Settings, and leaves the layer behind it selected.
-	studio.ctl(&["key", "Escape"]);
-	studio.ctl(&["wait", "--gone", "Audio scenes & routes"]);
-	studio.until("/studio/selection/source", "\"tone\"");
 
 	// Pull its fader down to near the bottom of its travel.
 	studio.ctl(&["click", "Mix"]);
+	studio.ctl(&["wait", "--gone", "Audio scenes & routes"]);
 	studio.audit("the mix page");
 	let snapshot = studio.snapshot();
 	let fader = find(&snapshot["tree"], "tone fader").expect("tone's fader");

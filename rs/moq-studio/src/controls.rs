@@ -473,7 +473,7 @@ impl Controls {
 			return None;
 		}
 		let needs = action.needs().filter(|needs| !self.mods.on(*needs))?;
-		Some(format!("{} is off in Settings, Mods", needs.name()))
+		Some(format!("{} is off; switch it on in MODS", needs.name()))
 	}
 
 	/// Do what a scene's key does to the scene called `name`, under `state`

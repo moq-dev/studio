@@ -175,9 +175,11 @@ tagged **OFF AIR** until you go live, then a blue one tagged **ON AIR**, which
 you edit where it shows (see [Studio](#studio)), with its layers in a rail on
 the left and the inspector on the right. The title bar and
 the slim strip along the bottom stay on every page, so the scenes and the
-sound never leave the window while you are on air. There are no other pages
-until a [mod](#mods) adds one: **MIX** with Audio scenes & routes, and
-**REVIEW** with Replay & review, each beside **STUDIO** in the title bar.
+sound never leave the window while you are on air. Beside **STUDIO** in the
+title bar, **MODS** is always there, where you switch on the features most
+streamers never use (see [Mods](#mods)), and a [mod](#mods) adds a page of
+its own: **MIX** with Audio scenes & routes, **REVIEW** with Replay & review,
+and **GRAPH** with Scene graph.
 
 Blue, the studio's accent, means on air (and marks what is picked or switched
 on), amber anything cued, off air, muted, or degraded, and red an error, such
@@ -195,8 +197,9 @@ macOS the system's buttons and edges stay. It holds, from the left:
 - Undo and redo, each naming under the pointer the edit it would step, and
   the history (the clock), which lists every edit, newest first: pick one to
   undo or redo back to just after it.
-- While a mod adds a page, the pages: **STUDIO**, and **MIX** and **REVIEW**
-  while their [mods](#mods) are on.
+- The pages: **STUDIO**, **MIX**, **REVIEW**, and **GRAPH** while their
+  [mods](#mods) are on, and **MODS**. In a window too narrow for their
+  tabs, one button showing the page open lists them all.
 - On Studio, **Layers**, which opens and closes the rail of layers, giving the picture its room, and **Editable**, which locks the picture
   against clicks and drags (reading **Locked**) so nothing on air moves by
   accident; the inspector, the layers' rows, and the keys still edit. Both
@@ -302,15 +305,15 @@ what happened and the fix. Click a row
 to select its layer, drag it up or down its group to restack it, and
 right-click it for its menu: hide or show, lock or unlock, bring it forward
 or send it backward, keep it always on top or move it into this scene,
-duplicate it, or remove it. With **Linked layers** on in Settings,
-[Mods](#mods), it also duplicates a layer as its own copy and makes one
+duplicate it, or remove it. With **Linked layers** on in
+[MODS](#mods), it also duplicates a layer as its own copy and makes one
 independent, and with Smart layout on, it puts one in a slot. **Add a layer**
 (A) opens Add.
 
 **Add** opens over the picture, titled with the scene it adds to, as one
 row of buttons: **Camera**, **Screen**, **Window**, **File**, **Web page**,
 **Text**, **Color**, **Microphone**, **From the show**, and, while guests are
-on (a room is set in Settings, Guests), **Guest**. A button that needs a
+on (**Guest rooms** is on in MODS), **Guest**. A button that needs a
 choice opens its one picker under the row; a click on a pick adds it under
 its own name (numbered past one already taken), which closes Add with the new
 layer selected; undo or Delete takes it back. Drag a card onto the picture
@@ -492,7 +495,7 @@ desk` finds **Mute `desk`**.
 
 ### Multiview
 
-Switch on **Multiview** in Settings, [Mods](#mods), first. **Open the multiview**, in the show's menu, then opens a window for another
+Switch on **Multiview** on the [MODS](#mods) page first. **Open the multiview**, in the show's menu, then opens a window for another
 monitor with every scene and the sources you pick live in one grid, as large
 as the window allows: the scene on program framed in blue (tagged ON AIR while
 live, and untagged off air, as the one the stream opens on), the one cued
@@ -607,12 +610,11 @@ closes it.
 | Pane | Use it to |
 | --- | --- |
 | Show | Pick the canvas size as 720p, 1080p, 1440p, or 4K, with the upload each wants, or **Custom** for exact numbers, and the frame rate as 30, 60, or **Custom**. With **Both formats** on, pick the format, landscape or portrait, which swaps the canvas's sides, and **Both at once**, which sends a portrait picture beside a landscape one (see [Both formats at once](#both-formats-at-once)), the canvas size then covering both pictures. With **Published scenes** on, give a scene its own size under **Scene sizes** (see [Published scenes](#published-scenes)). Saved in the scene file, and undone like any edit. |
-| Destinations | Set the relay, its token, and the broadcast's name, and under **Advanced** the failover relay and on demand (see [Destinations](#destinations)), and turn the program's [virtual camera](#virtual-camera) on. |
+| Destinations | Set the relay, its token, and the broadcast's name, and under **Advanced** the failover relay and on demand (see [Destinations](#destinations)), and turn the program's [virtual camera](#virtual-camera) on. With **Published scenes** on, publish scenes and sources on their own, with each published scene's virtual camera (see [Published scenes](#published-scenes)). |
 | Recording | Change or open the recordings folder, and pick the picture a recording holds, and its audio scene with **Audio scenes & routes** on, and whether each source records a file of its own too (see [Recording](#recording)). |
 | Hotkeys | Bind keys, by what they are for: going live, ending the stream, the panic key, and recording; each scene; each sound's mute; and, with their mods on, Studio mode, TAKE, and AUTO, and replay, clips, and markers (see [Hotkeys](#hotkeys)). |
-| Guests | Set the room guests join, its key, the join page, how long a link lasts, and, with **Smart layout** on, whether guests appear on their own (see [Guests](#guests)). |
+| Guests | With **Guest rooms** on, set the room guests join, its key, the join page, how long a link lasts, and, with **Smart layout** on, whether guests appear on their own (see [Guests](#guests)). |
 | Remote | With **Phone remote** on, pair a phone as a remote by its QR code, see which are connected, and remove one (see [Phone remote](#phone-remote)). |
-| Mods | Switch on the features most streamers never use (see [Mods](#mods)). |
 
 On air, a new canvas size or frame rate, or a published scene's new size,
 asks before it applies, since the video pauses while the new encoders open.
@@ -621,13 +623,19 @@ The encoders themselves, the sessions open, and each one's work are in the
 
 ### Mods
 
-Settings, Mods, has a switch for each feature most streamers never use, each
-off until you switch it on. While one is off, no page, menu, hotkey list,
-palette, or Settings pane shows it, and a key bound to one of its actions is
-left to other programs. Switching it on shows its UI at once:
+The **MODS** page, always in the title bar, has a card for each feature most
+streamers never use: a picture of what it adds, its name, who it is for, and
+its switch, each off until you switch it on. While one is off, no page, menu,
+hotkey list, palette, or Settings pane shows it, and a key bound to one of its
+actions is left to other programs. Switching it on shows its UI at once, and
+its card's **Show me** goes where it shows and lights what it added for a
+moment. The palette finds each mod by name, turning to its card.
+`just mod-pictures` renders the pictures from the window's views, which the
+studio carries built in:
 
 | Mod | Adds |
 | --- | --- |
+| Guest rooms | Settings, Guests, and Add's **Guest** button (see [Guests](#guests)). It stays on while the show has a room; clear the room to switch it off. |
 | Audio scenes & routes | Audio scenes and their sends, on the MIX page (see [Audio scenes](#audio-scenes)), and the audio scene a recording or a published scene carries. Off, the show has one audio scene, the stream's, which every sound feeds and the recording holds. |
 | Replay & review | The REVIEW page, with the recordings, replays, and clips, the dock's **Save clip** and **Drop a marker**, their keys, and the replay source (see [Replay](#replay) and [Markers](#markers)). On, the sources on program keep encoding their recent past, which a replay of one plays; off, a source encodes only while something reads it, and the recordings are in the folder Settings, Recording opens. |
 | Studio mode | Studio mode's switch, which cues a scene for TAKE and AUTO (see [Off air and Studio mode](#off-air-and-studio-mode)), and their keys. |
@@ -635,9 +643,9 @@ left to other programs. Switching it on shows its UI at once:
 | Both formats | A portrait show, and going out in both formats at once (see [Both formats at once](#both-formats-at-once)). |
 | Multiview | **Open the multiview**, in the show's menu and the palette (see [Multiview](#multiview)). |
 | Phone remote | Settings, Remote (see [Phone remote](#phone-remote)). Off, phones paired stay paired, but their presses do nothing. |
-| Published scenes | Publishing a scene or a source on its own, a scene's own size, and each published scene's virtual camera, listed under the switch (see [Published scenes](#published-scenes)). |
+| Published scenes | Publishing a scene or a source on its own, a scene's own size, and each published scene's virtual camera, listed under Settings, Destinations (see [Published scenes](#published-scenes)). |
 | Linked layers | Where a layer's source shows elsewhere, **Make independent**, and **Duplicate as its own copy**, in the inspector's More and a layer's menu (see [Studio](#studio)). Every layer showing one source shares its look either way. |
-| Scene graph | **Open**, beside the switch, and in the palette (see [Scene graph](#scene-graph)). |
+| Scene graph | The **GRAPH** page (see [Scene graph](#scene-graph)). |
 
 Switching one off turns its feature off: the show then sends what it would
 without it. An edit it makes to the show is one undo takes back: audio scenes
@@ -646,8 +654,8 @@ even one sent nowhere, muted, so the stream sounds the same; layers in slots or 
 way stay where they are drawn, and one in a tile closed now stays hidden; a portrait show turns to landscape, asking
 first on air as a new canvas does, and a show going out in both stops
 sending the portrait picture; and scenes and sources stop being published,
-and scenes of their own size take the program's. Studio mode turns off, and
-the multiview and the scene graph close.
+and scenes of their own size take the program's. Studio mode turns off, the
+multiview closes, and a page the mod added turns back to Studio.
 
 Your mods are kept on this computer, beside your hotkeys, not in the show.
 A show that uses one, such as one with audio scenes, a sound the stream
@@ -657,8 +665,8 @@ a feature never changes what goes out while its controls are hidden.
 
 ### Scene graph
 
-With **Scene graph** on in Settings, Mods, its **Open** there, or the
-palette, opens the scene graph in a window of its own: the collection as nodes, each source
+With **Scene graph** on in [MODS](#mods), the **GRAPH** page shows the scene
+graph: the collection as nodes, each source
 with a picture or sound, each scene and the always-on-top layers, and each
 audio scene.
 A wire runs from each source to every scene or layer placing it, and from
@@ -678,7 +686,7 @@ history, as from anywhere else.
 
 ### Published scenes
 
-Switch on **Published scenes** in Settings, Mods, first. Every scene has a
+Switch on **Published scenes** on the [MODS](#mods) page first. Every scene has a
 size, the program's unless **Scene sizes**, in Settings, Show, gives it its own, such as 1080x1920 for a portrait scene beside a
 1920x1080 program. Every scene is drawn at the program's frame rate. Only a
 scene of the program's size goes on program: its pad refuses another, saying
@@ -686,7 +694,7 @@ why, and an edit resizing the scene on air is refused.
 
 Switch on **Publish** for a scene, in Studio's inspector with no layer selected,
 in the scene graph, or with the **+** of **Publish a scene as its own
-broadcast** under Published scenes in Settings, Mods, to put it live as a broadcast
+broadcast** under Published scenes in Settings, Destinations, to put it live as a broadcast
 of its own beneath the program's, at `<broadcast>/<scene name>`, at its own
 size, with renditions and encoders of its own (see [Output](#output)), while
 the program is on air. A published scene is never switched: it shows what its layers
@@ -883,7 +891,7 @@ far behind each broadcast plays.
 
 ### Slots and roles
 
-Switch on **Smart layout** in Settings, [Mods](#mods), first. A scene can then lay out some of its layers by **slots** rather than by hand: one
+Switch on **Smart layout** on the [MODS](#mods) page first. A scene can then lay out some of its layers by **slots** rather than by hand: one
 **main** slot, the largest, and **tiles** beside it, in the order of their
 layers. The scene's **arrangement** places them, each slot 16:9,
 inside a margin, each picture covering its slot, cropped evenly to fit:
@@ -936,7 +944,7 @@ a new link. Since an appearance is your edit, it drops what you could redo.
 Off, every guest waits under Add, as before.
 ### Keeping out of the way
 
-Switch on **Smart layout** in Settings, [Mods](#mods), first. A scene's layer with **Keep out of the way** on, in the inspector's More
+Switch on **Smart layout** on the [MODS](#mods) page first. A scene's layer with **Keep out of the way** on, in the inspector's More
 section, moves itself off what matters in the picture under it, such as a
 facecam off a game's minimap or a slide's text. A few times a second the
 studio draws the layers under it, scaled far down, and reduces them on the
@@ -978,8 +986,8 @@ where its rect rests.
 ### Both formats at once
 
 A landscape show can go out in portrait too, for phones, beside the
-landscape picture for desks and TVs: switch on **Both formats** in Settings,
-[Mods](#mods), then **Both at once** in Settings, Show. Each scene of the show's size then has two arrangements of the same
+landscape picture for desks and TVs: switch on **Both formats** on the
+[MODS](#mods) page, then **Both at once** in Settings, Show. Each scene of the show's size then has two arrangements of the same
 layers, and the studio draws, encodes, and sends both pictures. A scene of its
 own size, such as a published portrait scene, stays one picture, in its own
 shape, the same in both down to the scenes it shows, so it cannot go on
@@ -1025,13 +1033,13 @@ only in portrait and forgets every portrait place and arrangement, as one
 edit.
 
 Only a landscape canvas turns: picking Portrait in Settings, Show, switches
-Both off. The portrait picture goes out as its own broadcast, at
-`<broadcast>/portrait` (see [Output](#output)), so a published scene cannot
-be named `portrait` meanwhile.
+Both off. The portrait picture goes out in the program's broadcast, beside
+the landscape picture (see [Output](#output)), so one link serves both: a
+player picks the one shaped like its screen.
 
 ### Audio scenes
 
-Switch on **Audio scenes & routes** in Settings, [Mods](#mods), first. Audio from every source is mixed whether or not its scene is live, and cuts
+Switch on **Audio scenes & routes** on the [MODS](#mods) page first. Audio from every source is mixed whether or not its scene is live, and cuts
 never change it. A collection has one or more **audio scenes**, each the sum
 of the sounds it holds and of the audio scenes it holds: for example a "Mics"
 audio scene holding every microphone, which both a "Stream" audio scene (Mics,
@@ -1258,8 +1266,11 @@ forgets its grant. Studios open at once share the file safely.
 
 ## Guests
 
-Guests and phones join a room the studio owns on its relay, from a web page,
-and their camera and screen appear as broadcast sources. The page plays the
+Switch on **Guest rooms** on the [MODS](#mods) page first; a show that
+already has a room switches it on as it opens, and **Set up the room** in
+Settings, Remote does too. Guests and phones join a room the studio owns on
+its relay, from a web page, and their camera and screen appear as broadcast
+sources. The page plays the
 show back to them, without their own voice. The room follows
 [`@moq/room`](https://github.com/moq-dev/moq/tree/main/js/room): a guest
 named `alice` publishes `alice/camera.hang` and `alice/screen.hang` under it.
@@ -1374,7 +1385,7 @@ taken out.
 
 ## Phone remote
 
-Switch on **Phone remote** in Settings, [Mods](#mods), first. A phone paired as a remote drives the show from wherever it reaches the
+Switch on **Phone remote** on the [MODS](#mods) page first. A phone paired as a remote drives the show from wherever it reaches the
 relay, with nothing installed: its page shows the scene pads with their
 tally (ON AIR, the one the stream opens on, or NEXT, as the studio's own
 pads), TAKE and AUTO in
@@ -1735,11 +1746,15 @@ half size. Each published scene publishes the same way at
 `<broadcast>/<scene name>`, at
 its own size and half of it, its tracks sharing the connection's bandwidth
 with the program's, and its own encode of the audio scene it carries. A show
-going out in both formats publishes its portrait picture the same way at
-`<broadcast>/portrait`, at the canvas turned and half of it, with its own
-encode of the audio scene on program. The sources published independently
-are drawn into it, with no [composition](#composition) of their own. Each relay carries both broadcasts,
-and GO LIVE's checks time the encoder and size the connection for both.
+going out in both formats adds its portrait picture's renditions to the
+program's broadcast, at the canvas turned and half of it, beside the
+landscape ones and sharing their audio. The catalog ranks them below the
+landscape ones (`preference` -1): a player with a screen first keeps the
+renditions shaped like it, and one without, such as a recorder or a restream,
+takes landscape. The sources published independently are drawn into the
+portrait picture, and the [composition](#composition) places them over the
+landscape one only. GO LIVE's checks time the encoder and size the connection
+for both.
 Timestamps come from the studio's own clock, so a source that stalls repeats
 its last picture instead of holding up the stream.
 
@@ -1840,7 +1855,7 @@ and software otherwise.
 
 A broadcast source, such as a guest's camera, or a source with a track of its
 own can be **Published independently**, a switch in the inspector's More,
-under Its source, while **Published scenes** is on in Settings, [Mods](#mods), off by default and kept in the scene file's `[published.<name>]`
+under Its source, while **Published scenes** is on in [MODS](#mods), off by default and kept in the scene file's `[published.<name>]`
 table. Viewers then fetch it as a broadcast of its own and place it over the
 program themselves, as the [composition](#composition) says:
 
@@ -1871,8 +1886,8 @@ encodes for as long as it is published, holding an encode session as one on
 program does.
 
 Once it is published, two more controls say how viewers may treat it, which
-the composition carries. They sit under the switch, and in Settings, Mods,
-under Published scenes, under each published source, which is where a sound alone, with no layer to
+the composition carries. They sit under the switch, and in Settings,
+Destinations, under Published scenes, under each published source, which is where a sound alone, with no layer to
 inspect, sets them:
 
 - **Viewers may switch it off**, off by default, lets each viewer turn it
@@ -1982,8 +1997,9 @@ a composition:
   `source` names a key of `sources` (the source a clone shows), and its
   `crop` and `filters` fold in its source's own. While the show goes out in
   both formats, each is placed as the landscape picture places it, hidden
-  when shown in portrait alone: the composition goes with the program's
-  landscape broadcast, and the portrait one draws the published sources in.
+  when shown in portrait alone: the composition lists only the program's
+  landscape renditions. The portrait picture's renditions draw the published
+  sources in, and carry the program's audio, without the sources' own sound.
 
 A take changes the composition on the frame the program starts showing the
 new scene, so the published sources of the scene leaving go off and those of
@@ -2047,7 +2063,9 @@ audio records its own track into a file of its own beside it,
 any filter, or the sound before its gain and mute; a source being recorded
 encodes whether or not it is on program.
 Each broadcast source, a guest's included, records its broadcast as it arrives
-from the relay, its largest video and its audio copied without a re-encode, on
+from the relay, the largest video its publisher ranks highest (a show going
+out in both formats records its main one) and its audio copied without a
+re-encode, on
 its publisher's timestamps, into a file named after it while it is live. A
 guest who leaves finishes their file, and one who joins again goes on in a new
 one, numbered after the first, since each join is a new broadcast with a
@@ -2181,7 +2199,7 @@ through its Settings portal.
 
 ## Replay
 
-Switch on **Replay & review** in Settings, [Mods](#mods), first. Add a `replay` source and place it like any other, such as full screen in a
+Switch on **Replay & review** on the [MODS](#mods) page first. Add a `replay` source and place it like any other, such as full screen in a
 scene of its own. On REVIEW, pick what to replay, the program or a source, by
 its card, and a speed of 100%, 50%, or 25%. The strip shows the last 30
 seconds of what is picked, a picture each time its track starts a group,
@@ -2231,7 +2249,7 @@ while it plays, like a camera.
 
 ## Markers
 
-With **Replay & review** on in Settings, [Mods](#mods), drop a marker on a moment as the show runs, on air or off, with the flag
+With **Replay & review** on in [MODS](#mods), drop a marker on a moment as the show runs, on air or off, with the flag
 beside the panic key or a key bound to **Drop a marker** (see
 [Hotkeys](#hotkeys)). REVIEW lists this session's markers, the newest first,
 each numbered in the order dropped, with how long ago it was. Type a name in
@@ -2328,7 +2346,8 @@ Below that it shows:
   watches, since the relay pulls nothing otherwise. Source tracks never reach
   the relay, so they are left out of the media.
 
-Then, for the program's broadcast, the portrait picture's, and each published
+Then, for the program's broadcast, whose tracks include the portrait
+picture's renditions while the show goes out in both, and each published
 scene's, each with its own viewers:
 
 - **Watching**: the sessions subscribed to it, from the relays'
@@ -2362,7 +2381,7 @@ The **Virtual camera** toggle in Settings, Destinations, shows the program as a
 camera that video-call and conferencing apps can pick, at the canvas size and
 frame rate, with each [published source](#published-independently) drawn
 over it as viewers see it. Each published scene has a toggle of its own in
-Settings, Mods, under Published scenes,
+Settings, Destinations, under Published scenes,
 showing that scene at its own size as a camera of its own, so an app
 can pick the program or any published scene. A camera stays on until you
 turn it off or quit; it is not saved in the scene file. A scene's camera

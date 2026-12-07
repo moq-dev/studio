@@ -54,11 +54,6 @@ pub struct Encoding {
 }
 
 impl Encoding {
-	/// What the program sends: this video plus the audio.
-	pub(crate) fn total(&self) -> Rate {
-		Rate::from_bps(self.bitrate.as_bps() + engine::AUDIO_BITRATE.as_bps())
-	}
-
 	/// Whether the encoder keeps up with `canvas` in real time, within [`PACE`].
 	pub(crate) fn keeps_up(&self, canvas: Canvas) -> bool {
 		self.frame <= budget(canvas)
@@ -116,9 +111,11 @@ pub(crate) fn keeps_up(canvases: &[Canvas], encodings: &[Encoding]) -> bool {
 		.all(|(canvas, encoding)| encoding.keeps_up(*canvas))
 }
 
-/// What `encodings` send together, each a broadcast with its own audio.
+/// What `encodings` send together: each picture's renditions, in one
+/// broadcast with one audio track.
 pub(crate) fn total(encodings: &[Encoding]) -> Rate {
-	Rate::from_bps(encodings.iter().map(|encoding| encoding.total().as_bps()).sum())
+	let video: u64 = encodings.iter().map(|encoding| encoding.bitrate.as_bps()).sum();
+	Rate::from_bps(video + engine::AUDIO_BITRATE.as_bps())
 }
 
 /// One encode being timed: the exporter the program would open for a canvas,
@@ -423,12 +420,13 @@ mod tests {
 		}
 	}
 
-	/// The portrait picture is a broadcast of its own, audio included.
+	/// The portrait picture's renditions share the program's broadcast, so
+	/// its audio is sent once.
 	#[test]
-	fn both_formats_send_the_audio_twice() {
+	fn both_formats_send_the_audio_once() {
 		let encoding = encoding("test", 1);
-		assert_eq!(total(std::slice::from_ref(&encoding)), encoding.total());
-		assert_eq!(total(&[encoding.clone(), encoding]), Rate::from_kbps(2 * (4354 + 128)));
+		assert_eq!(total(std::slice::from_ref(&encoding)), Rate::from_kbps(4354 + 128));
+		assert_eq!(total(&[encoding.clone(), encoding]), Rate::from_kbps(2 * 4354 + 128));
 	}
 
 	/// Each encode keeps up with its own canvas while the others run: the

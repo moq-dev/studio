@@ -749,6 +749,20 @@
     border-bottom: 1px solid #1f1f29;
   }
   .mod-row:last-child { border-bottom: none; }
+  .pages { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--p2); }
+  .pages span { padding: 6px 14px; border-radius: 7px; font-size: 12px; font-weight: 800; letter-spacing: .08em; color: var(--dim); }
+  .pages span.on { background: var(--p3); color: var(--text); }
+  .mods-page { flex: 1; padding: 28px 36px; overflow: hidden; }
+  .mods-page h1 { font-size: 30px; letter-spacing: .06em; margin: 0 0 4px; }
+  .mods-page .lead { font-size: 13px; color: var(--dim); margin-bottom: 22px; }
+  .mod-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+  .mod-card { background: var(--p1); border: 1px solid var(--line); border-radius: 14px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .mod-card.on { border-color: var(--accent); }
+  .mod-card img { width: 100%; aspect-ratio: 16 / 10; border-radius: 9px; border: 1px solid var(--line); display: block; }
+  .mod-card .head { display: flex; justify-content: space-between; align-items: center; padding: 4px 4px 0; }
+  .mod-card b { font-size: 17px; }
+  .mod-card small { font-size: 12.5px; color: var(--dim); padding: 0 4px; min-height: 34px; }
+  .mod-card .show-me { align-self: flex-start; margin: 0 4px 2px; font-size: 12.5px; height: 28px; }
   .mod-row b { font-size: 14.5px; display: block; margin-bottom: 2px; }
   .mod-row small { font-size: 12.5px; color: var(--dim); display: block; }
 </style>
@@ -760,7 +774,7 @@
   <button data-v="edit" aria-selected="false">Selected Layer</button>
   <button data-v="add" aria-selected="false">1-Click Add</button>
   <button data-v="popovers" aria-selected="false">Audio &amp; Go Live</button>
-  <button data-v="mods" aria-selected="false">Mods &amp; Settings</button>
+  <button data-v="mods" aria-selected="false">Mods Page</button>
 </div>
 <div id="mount"></div>
 
@@ -1070,42 +1084,27 @@ const FRAMES = {
     <div class="topbar">
       <span class="logo"></span>
       <span class="show-btn">Friday Stream ${I.chev}</span>
+      <span class="ib">${I.undo}</span>
+      <span class="ib">${I.redo}</span>
+      <span class="spacer"></span>
+      <span class="pages"><span>Studio</span><span>Review</span><span class="on">Mods</span></span>
       <span class="spacer"></span>
       <span class="pill-btn golive">GO LIVE</span>
-      <span class="ib on">${I.gear}</span>
+      <span class="ib">${I.gear}</span>
     </div>
     <div class="body-row">
-      <div class="stage">
-        <div class="dim-scrim" style="background:rgba(5,5,8,.82)">
-          <div class="modal" style="max-width:860px">
-            <div class="settings-grid">
-              <div class="settings-nav">
-                <div class="sec-cap" style="padding:4px 12px 10px">Settings</div>
-                <div class="snav-item">Show</div>
-                <div class="snav-item">Destinations</div>
-                <div class="snav-item">Recording</div>
-                <div class="snav-item">Hotkeys</div>
-                <div class="snav-item">Guests</div>
-                <div class="snav-item on">Mods</div>
-              </div>
-              <div class="settings-pane">
-                <div style="display:flex;justify-content:space-between;align-items:center">
-                  <div>
-                    <strong style="font-size:19px">Mods</strong>
-                    <div style="font-size:13px;color:var(--dim);margin-top:2px">Power-user tools stay hidden until turned on. All settings auto-save.</div>
-                  </div>
-                  <span style="color:var(--dim)">${I.x}</span>
-                </div>
-                <div>
-                  <div class="mod-row"><div><b>Audio Scenes &amp; Routes</b><small>Multi-bus audio desk (separate mixes for Stream, Headphones, Recording)</small></div><div class="toggle"></div></div>
-                  <div class="mod-row"><div><b>Replay &amp; Review</b><small>Instant replay buffer, clip trimming, and live stream markers</small></div><div class="toggle"></div></div>
-                  <div class="mod-row"><div><b>Studio Mode</b><small>Cue scenes off-air before cutting or transitioning live</small></div><div class="toggle"></div></div>
-                  <div class="mod-row"><div><b>Smart Layout (Slots &amp; Keep Clear)</b><small>Auto-tiling guest slots and automatic facecam dodging</small></div><div class="toggle"></div></div>
-                  <div class="mod-row"><div><b>Dual Format · Multiview · Phone Remote · Published Scenes · Scene Graph</b><small>Simultaneous portrait stream, multi-window monitor, mobile remote, independent broadcasts</small></div><div class="toggle"></div></div>
-                </div>
-              </div>
-            </div>
-          </div>
+      <div class="mods-page">
+        <h1>MODS</h1>
+        <div class="lead">Built in, and hidden until you switch one on. Each is for a kind of show; most streamers need none. Kept on this computer, not in the show.</div>
+        <div class="mod-grid">
+          <div class="mod-card on"><img src="../../../../rs/moq-studio/mods/guests.webp" alt=""><div class="head"><b>Guest rooms</b><div class="toggle on"></div></div><small>For podcasts and interviews with people joining from a browser.</small><span class="pill-btn show-me">Show me</span></div>
+          <div class="mod-card"><img src="../../../../rs/moq-studio/mods/audio.webp" alt=""><div class="head"><b>Audio scenes &amp; routes</b><div class="toggle"></div></div><small>For shows whose headphones or recording need a mix of their own.</small></div>
+          <div class="mod-card on"><img src="../../../../rs/moq-studio/mods/review.webp" alt=""><div class="head"><b>Replay &amp; review</b><div class="toggle on"></div></div><small>For gaming and sports streams that replay the big moment.</small><span class="pill-btn show-me">Show me</span></div>
+          <div class="mod-card"><img src="../../../../rs/moq-studio/mods/studio.webp" alt=""><div class="head"><b>Studio mode</b><div class="toggle"></div></div><small>For producers who line up the next shot before it airs.</small></div>
+          <div class="mod-card"><img src="../../../../rs/moq-studio/mods/layout.webp" alt=""><div class="head"><b>Smart layout</b><div class="toggle"></div></div><small>For talk shows whose guests come and go.</small></div>
+          <div class="mod-card"><img src="../../../../rs/moq-studio/mods/formats.webp" alt=""><div class="head"><b>Both formats</b><div class="toggle"></div></div><small>For streaming to phones in portrait, alone or beside landscape.</small></div>
+          <div class="mod-card"><img src="../../../../rs/moq-studio/mods/multiview.webp" alt=""><div class="head"><b>Multiview</b><div class="toggle"></div></div><small>For producers with a second monitor.</small></div>
+          <div class="mod-card"><img src="../../../../rs/moq-studio/mods/remote.webp" alt=""><div class="head"><b>Phone remote</b><div class="toggle"></div></div><small>For streamers away from the desk, or a co-host on a phone.</small></div>
         </div>
       </div>
     </div>

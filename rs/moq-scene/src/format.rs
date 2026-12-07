@@ -11,10 +11,6 @@ use crate::Error;
 use crate::collection::{Arrangement, Canvas, Collection, Crop, Item, Layer, Nested, Rect, Scene, Size, Source};
 use crate::edit::{Change, Draft};
 
-/// Where the portrait picture goes out, beneath the program's broadcast, so
-/// no scene published while the show goes out in portrait takes the name.
-pub const PORTRAIT: &str = "portrait";
-
 /// How much of the portrait canvas's height the main picture takes when a
 /// camera is stacked under it.
 const MAIN_SHARE: f32 = 0.6;
@@ -352,17 +348,6 @@ impl Collection {
 					.validate()
 					.map_err(|err| Error::Invalid(format!("{on} in portrait: {err}")))?;
 			}
-		}
-		if self.portrait
-			&& let Some(scene) = self
-				.scenes
-				.iter()
-				.find(|scene| scene.published && scene.name == PORTRAIT)
-		{
-			return Err(Error::Invalid(format!(
-				"scene `{}` is published where the portrait picture goes out; rename it to publish it",
-				scene.name
-			)));
 		}
 		Ok(())
 	}
@@ -1016,13 +1001,12 @@ mod tests {
 			})
 			.contains("does not go out in portrait")
 		);
-		assert!(
-			refused(&|c| {
-				c.scenes[0].name = PORTRAIT.into();
-				c.scenes[0].published = true;
-			})
-			.contains("rename it")
-		);
+		// The portrait picture goes out in the program's broadcast, so a
+		// published scene may take any name.
+		let mut named = turned(&show());
+		named.scenes[0].name = "portrait".into();
+		named.scenes[0].published = true;
+		named.validate().unwrap();
 	}
 
 	/// A scene given its own size is drawn in one picture, so it forgets the

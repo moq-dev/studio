@@ -203,11 +203,6 @@ impl Panels {
 		self.adding.close();
 	}
 
-	/// Whether guests are on: a room is set, joined or failing.
-	fn guests_on(&self) -> bool {
-		self.engine.room().is_some() || self.controls.room_failure().is_some()
-	}
-
 	/// Draw Add over `stage` while it is open, hidden while one of its cards
 	/// is dragged so the picture under it can take the drop.
 	pub(super) fn add_modal(&mut self, ui: &mut Ui, stage: Rect) {
@@ -256,9 +251,9 @@ impl Panels {
 				None => "Add".to_string(),
 			}
 		};
-		// A picker left open for a button no longer shown, as Guest once the
-		// room is unset, closes.
-		let guests = self.guests_on();
+		// A picker left open for a button no longer shown, as Guest once
+		// Guest rooms is switched off, closes.
+		let guests = self.controls.mods.on(Mod::Guests);
 		self.adding.picking.take_if(|kind| *kind == Kind::Guest && !guests);
 		let mut closed = scrim.inner.clicked();
 		let mut asked = None;
@@ -365,7 +360,7 @@ impl Panels {
 		}
 	}
 
-	/// The row of buttons, Guest only while guests are on; what a press asks
+	/// The row of buttons, Guest only while Guest rooms is on; what a press asks
 	/// for. One that needs a choice opens its picker, unless the system's
 	/// picker is the way here; the others add at once.
 	fn buttons(&self, ui: &mut Ui, guests: bool) -> Option<Asked> {
