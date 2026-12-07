@@ -402,7 +402,7 @@ impl Panels {
 						.font(kit::ui(16.0))
 						.frame(egui::Frame::NONE)
 						.desired_width(ui.available_width() - 14.0);
-					let field = ui.add(field);
+					let field = kit::named(ui.add(field), "Search commands");
 					field.request_focus();
 					if field.changed() {
 						palette.picked = Some(0);

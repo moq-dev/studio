@@ -14,8 +14,8 @@ check:
     sh/check-ignore-recipes.sh
     quest check
     actionlint
-    shellcheck sh/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
-    shfmt -d sh/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
+    shellcheck sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
+    shfmt -d sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
     taplo format --check
     nixfmt --check flake.nix
     bun install --frozen-lockfile
@@ -52,7 +52,7 @@ ci:
 
 # Apply formatters without changing program behavior.
 fix:
-    shfmt -w sh/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
+    shfmt -w sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
     taplo format
     nixfmt flake.nix
     bun biome check --write .
@@ -68,9 +68,10 @@ render-sw:
     icd=("$mesa"/share/vulkan/icd.d/lvp_icd.*.json)
     export VK_DRIVER_FILES="${icd[0]}"
     cargo nextest run --locked -p moq-scene --lib --run-ignored only -E 'test(/^compositor::tests::/) | test(/^dark::tests::/) | test(/^browser::layers::tests::/)'
-    cargo nextest run --locked -p moq-studio --features openh264 --run-ignored only -E '(test(/^engine::tests::/) - test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app)) | test(/^watch::tests::/) | test(=probe::tests::times_every_canvas)'
+    # The control journey runs here, without `cef` but with OpenH264, as the
+    # Flatpak builds: its media file's H.264 needs a software decoder.
+    cargo nextest run --locked -p moq-studio --features openh264 --run-ignored only -E '(test(/^engine::tests::/) - test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app)) | test(/^watch::tests::/) | test(=probe::tests::times_every_canvas) | binary(control)'
     cargo nextest run --locked -p moq-studio --features cef --run-ignored only -E 'binary(browser)'
-    cargo nextest run --locked -p moq-studio --run-ignored only -E 'binary(control)'
     sh/pipewire-session.sh cargo nextest run --locked -p moq-studio --features pipewire --run-ignored only -E 'test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app)'
 
 # Render named views of the window to PNG in `target/shots`, or in `$SHOTS_DIR`,

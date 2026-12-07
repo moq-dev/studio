@@ -22,7 +22,7 @@ Decided 2026-12-01 (maintainer, the cross-repo release model in
   measurements) out of the release checks.
 - ✅ Avoid emulation: name each emulated leg and the native hardware that
   runs it, or move it to batch or weekly signal.
-- ✅ Drop x86_64 macOS ([its own quest](/quest/m0/macos-intel-drop.md)).
+- ✅ Drop x86_64 macOS.
 
 Measured job times (GitHub-hosted, cold caches; Nightly runs
 [2026-11-22](https://github.com/moq-dev/studio/actions/runs/45035102924),
@@ -67,12 +67,11 @@ The long pole is the arm64 macOS app. Plan for it:
 Other suites:
 
 - Software render: shard `just shots` across runners with nextest's
-  `--partition`. `render-sw`'s five nextest runs build `moq-studio` with
-  four feature sets (`openh264`, `cef`, none, and `pipewire`). Merge the
-  builds where the tests allow, but keep `binary(control)` on its own
-  build without `cef`, as the Flatpak ships
-  ([the control journey](/quest/m0/nightly-green/control-web-field.md)
-  depends on it).
+  `--partition`. `render-sw`'s four nextest runs build `moq-studio` with
+  three feature sets (`openh264`, `cef`, and `pipewire`). Merge the
+  builds where the tests allow, but keep `binary(control)` on a build
+  without `cef`, as the Flatpak ships, so a test drives a studio that
+  cannot render web pages.
 - Flatpak: measure what `flatpak-builder`'s state directory and an `mbx`
   wrapper inside its build sandbox save, before choosing one.
 - Windows: the `windows` PC's `public-windows` runner gates release

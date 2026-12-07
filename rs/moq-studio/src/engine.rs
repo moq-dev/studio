@@ -4207,8 +4207,10 @@ mod tests {
 		let files = finished(&engine.recorder).await;
 		assert_eq!(files, [["soun", "vide"], ["soun", "vide"]]);
 		let status = engine.recorder.status().unwrap();
+		// The second file takes the first's name, numbered.
+		let first = status.files[0].path.file_stem().unwrap().to_string_lossy();
 		let name = status.files[1].path.file_name().unwrap().to_string_lossy();
-		assert!(name.ends_with("Z (2).mp4"), "{name}");
+		assert_eq!(name, format!("{first} (2).mp4"));
 
 		{
 			let mut state = engine.state.lock().unwrap();
