@@ -665,8 +665,8 @@ impl Panels {
 		row(
 			ui,
 			"Both at once",
-			"Also send a portrait picture, for phones, as its own broadcast beside the landscape one. Each \
-				 scene gets a portrait arrangement of its layers, and the machine encodes both.",
+			"Also send a portrait picture, for phones, in the same broadcast as the landscape one: each viewer \
+				 gets the one shaped like their screen. Each scene gets a portrait arrangement of its layers, and the machine encodes both.",
 			|ui| {
 				// As the scene file requires: only a canvas wider than tall turns.
 				let wide = current.width > current.height;
@@ -2092,20 +2092,19 @@ fn sized(canvas: Canvas, short: u32) -> Canvas {
 }
 
 /// What `canvas` costs in upload: the most its renditions and the audio
-/// send, as each rendition's ceiling allows, twice over, a picture in each
-/// format, if `both`.
+/// send, as each rendition's ceiling allows, with a picture in each format's
+/// renditions, if `both`, beside one audio track.
 fn upload(canvas: Canvas, both: bool) -> String {
-	// The portrait picture is a broadcast of its own, audio included.
 	let pictures = std::iter::once(canvas).chain(both.then(|| canvas.turned()));
-	let total: u64 = pictures
+	let video: u64 = pictures
 		.map(|canvas| {
 			let ladder = crate::ladder::sizes(canvas.size()).into_iter();
-			let video: u64 = ladder
+			ladder
 				.map(|size| crate::ladder::ceiling(size, canvas.framerate()).as_bps())
-				.sum();
-			video + crate::engine::AUDIO_BITRATE.as_bps()
+				.sum::<u64>()
 		})
 		.sum();
+	let total = video + crate::engine::AUDIO_BITRATE.as_bps();
 	let both = match both {
 		true => " in both formats",
 		false => "",
@@ -2198,10 +2197,10 @@ mod tests {
 		}
 	}
 
-	/// The portrait picture is a broadcast of its own, as costly as the
-	/// landscape one.
+	/// The portrait picture's renditions cost as much as the landscape ones,
+	/// beside the one audio track.
 	#[test]
-	fn both_formats_want_twice_the_upload() {
+	fn both_formats_want_twice_the_video_upload() {
 		let canvas = canvas(1920, 1080, 30);
 		let wanted = |both| {
 			let said = upload(canvas, both);
@@ -2210,7 +2209,8 @@ mod tests {
 		};
 		assert!(upload(canvas, true).contains("1080p at 30 in both formats"));
 		assert!(
-			(wanted(true) - 2.0 * wanted(false)).abs() <= 0.1,
+			// The audio, 0.128 Mb/s, counted once, as said rounded.
+			(wanted(true) - (2.0 * wanted(false) - 0.128)).abs() <= 0.1,
 			"{} {}",
 			wanted(true),
 			wanted(false)

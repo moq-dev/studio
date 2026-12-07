@@ -463,7 +463,7 @@ views! {
 	build_dual_added: Still, Open::Studio { view: View::DualAdded, size: SIZE, show: "dual.toml", relay: false };
 	/// Settings, Show on it: Both at once on.
 	settings_show_dual: Still, Open::Studio { view: View::Setting(Setting::Show), size: SIZE, show: "dual.toml", relay: false };
-	/// GO LIVE's popover on it: both broadcasts to each relay, and the
+	/// GO LIVE's popover on it: both formats in one broadcast to each relay, and the
 	/// encoder and connection checked for both pictures.
 	golive_dual: Live, Open::Studio { view: View::Going, size: SIZE, show: "dual.toml", relay: true };
 	/// On air on it: the landscape picture edited in its ON AIR frame, the
@@ -3813,16 +3813,27 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		View::OnAir if engine.state.lock().unwrap().collection().portrait => runtime
 			.block_on(kio::clock::timeout(SETTLE, async {
 				// Each picture's rate shows once health hears what its video
-				// sent.
-				let sending = |name: Option<&str>| {
+				// sent, both in the program's broadcast, told apart by shape,
+				// as a label such as `video H.264 360x640` says.
+				let sending = |tall: bool| {
 					let report = engine.health.lock().unwrap();
-					let broadcast = report.broadcasts.iter().find(|found| found.name.as_deref() == name);
-					broadcast.is_some_and(|broadcast| {
-						let mut tracks = broadcast.tracks.iter();
-						tracks.any(|track| track.label.starts_with("video") && track.sent.is_some())
+					let program = report.broadcasts.iter().find(|found| found.name.is_none());
+					program.is_some_and(|program| {
+						program.tracks.iter().any(|track| {
+							let size = track
+								.label
+								.strip_prefix("video ")
+								.and_then(|label| label.rsplit_once(' '));
+							let shape = size
+								.and_then(|(_, size)| size.split_once('x'))
+								.and_then(|(width, height)| {
+									Some(width.parse::<u32>().ok()? < height.parse::<u32>().ok()?)
+								});
+							shape == Some(tall) && track.sent.is_some()
+						})
 					})
 				};
-				while !(sending(None) && sending(Some(moq_scene::PORTRAIT))) {
+				while !(sending(false) && sending(true)) {
 					harness.step();
 					kio::clock::sleep(Duration::from_millis(20)).await;
 				}

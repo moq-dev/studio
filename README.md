@@ -1025,9 +1025,9 @@ only in portrait and forgets every portrait place and arrangement, as one
 edit.
 
 Only a landscape canvas turns: picking Portrait in Settings, Show, switches
-Both off. The portrait picture goes out as its own broadcast, at
-`<broadcast>/portrait` (see [Output](#output)), so a published scene cannot
-be named `portrait` meanwhile.
+Both off. The portrait picture goes out in the program's broadcast, beside
+the landscape picture (see [Output](#output)), so one link serves both: a
+player picks the one shaped like its screen.
 
 ### Audio scenes
 
@@ -1735,11 +1735,15 @@ half size. Each published scene publishes the same way at
 `<broadcast>/<scene name>`, at
 its own size and half of it, its tracks sharing the connection's bandwidth
 with the program's, and its own encode of the audio scene it carries. A show
-going out in both formats publishes its portrait picture the same way at
-`<broadcast>/portrait`, at the canvas turned and half of it, with its own
-encode of the audio scene on program. The sources published independently
-are drawn into it, with no [composition](#composition) of their own. Each relay carries both broadcasts,
-and GO LIVE's checks time the encoder and size the connection for both.
+going out in both formats adds its portrait picture's renditions to the
+program's broadcast, at the canvas turned and half of it, beside the
+landscape ones and sharing their audio. The catalog ranks them below the
+landscape ones (`preference` -1): a player with a screen first keeps the
+renditions shaped like it, and one without, such as a recorder or a restream,
+takes landscape. The sources published independently are drawn into the
+portrait picture, and the [composition](#composition) places them over the
+landscape one only. GO LIVE's checks time the encoder and size the connection
+for both.
 Timestamps come from the studio's own clock, so a source that stalls repeats
 its last picture instead of holding up the stream.
 
@@ -1982,8 +1986,9 @@ a composition:
   `source` names a key of `sources` (the source a clone shows), and its
   `crop` and `filters` fold in its source's own. While the show goes out in
   both formats, each is placed as the landscape picture places it, hidden
-  when shown in portrait alone: the composition goes with the program's
-  landscape broadcast, and the portrait one draws the published sources in.
+  when shown in portrait alone: the composition lists only the program's
+  landscape renditions. The portrait picture's renditions draw the published
+  sources in, and carry the program's audio, without the sources' own sound.
 
 A take changes the composition on the frame the program starts showing the
 new scene, so the published sources of the scene leaving go off and those of
@@ -2047,7 +2052,9 @@ audio records its own track into a file of its own beside it,
 any filter, or the sound before its gain and mute; a source being recorded
 encodes whether or not it is on program.
 Each broadcast source, a guest's included, records its broadcast as it arrives
-from the relay, its largest video and its audio copied without a re-encode, on
+from the relay, the largest video its publisher ranks highest (a show going
+out in both formats records its main one) and its audio copied without a
+re-encode, on
 its publisher's timestamps, into a file named after it while it is live. A
 guest who leaves finishes their file, and one who joins again goes on in a new
 one, numbered after the first, since each join is a new broadcast with a
@@ -2328,7 +2335,8 @@ Below that it shows:
   watches, since the relay pulls nothing otherwise. Source tracks never reach
   the relay, so they are left out of the media.
 
-Then, for the program's broadcast, the portrait picture's, and each published
+Then, for the program's broadcast, whose tracks include the portrait
+picture's renditions while the show goes out in both, and each published
 scene's, each with its own viewers:
 
 - **Watching**: the sessions subscribed to it, from the relays'

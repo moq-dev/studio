@@ -15,6 +15,10 @@ use super::*;
 /// The longest going live waits for a relay to take the session.
 const DIAL: Duration = Duration::from_secs(15);
 
+/// The portrait picture's renditions' catalog preference: below the
+/// landscape ones, the show's main format, as a secondary orientation ranks.
+const PORTRAIT_PREFERENCE: i32 = -1;
+
 /// Where the program goes live.
 #[derive(Clone)]
 pub struct Destination {
@@ -117,6 +121,11 @@ impl Drop for Air {
 pub(super) struct Lines {
 	/// The program's.
 	pub main: Line,
+	/// The portrait picture's, while the show goes out in both: renditions in
+	/// the program's broadcast and catalog beside the landscape ones, ranked
+	/// below them, so a player picks by its viewport's orientation and one
+	/// without a viewport takes landscape.
+	pub portrait: Option<Line>,
 	/// What starts the line of each published scene.
 	pub extras: Extras,
 	/// The published scenes' lines.
@@ -127,10 +136,30 @@ pub(super) struct Lines {
 }
 
 impl Lines {
+	/// Start the portrait picture's line at `canvas`, reporting in `video`,
+	/// or end it with `None`, handing back what it leaves running. Its
+	/// encoders are probed for on its first feed, off the program clock.
+	pub fn set_portrait(&mut self, canvas: Option<Canvas>, video: impl FnOnce() -> Arc<VideoStats>) -> Option<Ended> {
+		match canvas {
+			None => self.portrait.take().map(|line| line.end(None)),
+			Some(_) if self.portrait.is_some() => None,
+			Some(canvas) => {
+				let renditions = Renditions {
+					video: video(),
+					preference: PORTRAIT_PREFERENCE,
+					..self.main.renditions.clone()
+				};
+				self.portrait = Some(Line::new(renditions, canvas, None, false));
+				None
+			}
+		}
+	}
+
 	/// Stop handing every line frames, so each encode thread publishes what
 	/// it holds and finishes its track.
 	pub fn end(self) -> Ending {
 		let mut ended = vec![self.main.end(None)];
+		ended.extend(self.portrait.map(|line| line.end(None)));
 		ended.extend(
 			self.lines
 				.into_values()
@@ -367,6 +396,7 @@ impl Engine {
 			stats: self.stats.clone(),
 			video: self.stats.video.clone(),
 			grants: String::new(),
+			preference: 0,
 		};
 		// Opened before announcing, so a canvas this machine cannot encode
 		// fails going live rather than going live without a picture. The
@@ -470,6 +500,7 @@ impl Engine {
 
 		let lines = Lines {
 			main,
+			portrait: None,
 			extras,
 			lines: super::Lines::new(),
 			composition,
@@ -619,7 +650,14 @@ impl Engine {
 			end,
 		};
 		let audio = catalog.audio.renditions.into_iter().next();
-		let mut video: Vec<_> = catalog.video.renditions.into_iter().collect();
+		// The show's main format alone: a replay of the program copies the
+		// landscape picture, not the portrait one beside it.
+		let mut video: Vec<_> = catalog
+			.video
+			.renditions
+			.into_iter()
+			.filter(|(_, config)| config.preference > PORTRAIT_PREFERENCE)
+			.collect();
 		video.sort_by_key(|(_, config)| {
 			let pixels = u64::from(config.coded_width.unwrap_or(0)) * u64::from(config.coded_height.unwrap_or(0));
 			std::cmp::Reverse(pixels)

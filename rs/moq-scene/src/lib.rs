@@ -78,7 +78,7 @@ pub use collection::{
 };
 pub use compositor::{Compositor, Detail, FORMAT, Output, Thumbnail};
 pub use edit::{Change, Draft, Edit, History};
-pub use format::{Format, PORTRAIT, Placement, Portrait};
+pub use format::{Format, Placement, Portrait};
 pub use grant::Grants;
 pub use scale::Scaler;
 
