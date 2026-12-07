@@ -6,7 +6,7 @@ name: macOS
 # provisioning profile grants, runs the browser-source tests against it,
 # packs it into a disk image, and checks the app in the image launches,
 # lists devices, and records a clip that decodes. Pull requests that change
-# the packaging run it; nightly runs it against main.
+# the packaging run it; Nightly and release checks call it.
 # release.yml calls it with `sign`, which signs and notarizes the app as the
 # Developer ID, then the disk image holding it, checks them again, and ships
 # the images.
@@ -25,6 +25,9 @@ on:
       - rs/moq-studio/build.rs
   workflow_call:
     inputs:
+      mode:
+        description: Concurrency and artifact suffix, or ship (ship-dry-run) for the release image.
+        type: string
       sign:
         description: Sign and notarize the bundles, from the release environment.
         type: boolean
@@ -34,7 +37,7 @@ on:
 concurrency:
   # A called run takes its caller's workflow name, keeping its group apart
   # from the caller's own.
-  group: macos-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: macos-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ inputs.mode && format('-{0}', inputs.mode) || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -107,7 +110,9 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: unsigned-macos-${{ matrix.arch }}
+          # Dry runs give the unsigned ship image the final artifact name so
+          # they can exercise the release download without the signing job.
+          name: ${{ inputs.mode == 'ship-dry-run' && format('macos-{0}', matrix.arch) || format('unsigned-macos-{0}{1}', inputs.mode && inputs.mode != 'ship' && format('{0}-', inputs.mode) || '', matrix.arch) }}
           path: moq-studio-macos-${{ matrix.arch }}.dmg
           if-no-files-found: error
 

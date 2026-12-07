@@ -4,7 +4,7 @@
 
 `RISK.md` exists with a `## Releases` section that names studio's release
 pull requests. Kixel Quest's merge queue then builds each one alone and
-runs [`release-checks.yml`](/quest/m0/release-checks.md) on that candidate
+runs [`release-checks.yml`](/.github/workflows/release-checks.yml) on that candidate
 before it lands.
 
 ## Plan
@@ -31,7 +31,3 @@ separate work.
 - kixel-ai/quest: `quest/m0/ci/release-candidate-checks.md` lands with the
   `## Releases` target selector. Check: it is deleted on kixel-ai/quest's
   `main`.
-
-## Required
-
-- [Every studio release runs its release checks first](/quest/m0/release-checks.md) - the `release-checks.yml` the merge queue runs on each release pull request

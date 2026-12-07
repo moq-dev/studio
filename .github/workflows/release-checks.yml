@@ -1,0 +1,50 @@
+name: Release checks
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: The suites' mode, release-dry-run for a Release dry run.
+        type: string
+        default: release
+  workflow_dispatch:
+
+jobs:
+  render:
+    name: Software render
+    uses: ./.github/workflows/software-render.yml
+    with:
+      mode: ${{ inputs.mode || 'release' }}
+
+  v4l2loopback:
+    name: v4l2loopback camera
+    uses: ./.github/workflows/v4l2loopback.yml
+    with:
+      mode: ${{ inputs.mode || 'release' }}
+
+  macos:
+    name: macOS
+    uses: ./.github/workflows/macos-check.yml
+    with:
+      mode: ${{ inputs.mode || 'release' }}
+
+  windows:
+    name: Windows build
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      mode: ${{ inputs.mode || 'release' }}
+
+  flatpak:
+    name: Flatpak
+    uses: ./.github/workflows/flatpak.yml
+    with:
+      mode: ${{ inputs.mode || 'release' }}
+
+  macos-app:
+    name: macOS app
+    uses: ./.github/workflows/macos.yml
+    with:
+      mode: ${{ inputs.mode || 'release' }}

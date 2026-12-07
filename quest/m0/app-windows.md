@@ -24,7 +24,8 @@ the studio landed.
   [moq-dev/studio#85](https://github.com/moq-dev/studio/pull/85)) has not run
   there either.
 
-The nightly `windows-latest` job (`.github/workflows/nightly.yml`) compiles
+The `windows-latest` Windows build suite (`.github/workflows/windows-build.yml`),
+which Nightly and the release checks call, compiles
 `moq-studio --features release` for Windows; this quest runs it.
 
 Found 2026-12-01 setting up the `windows` host (moq-dev/studio#293, which

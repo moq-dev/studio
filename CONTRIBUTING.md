@@ -28,6 +28,24 @@ Every other PR has at least these sections:
 Ready PRs into `main` run **Check** (`just ci` on a hosted runner); drafts skip it.
 Queue the reviewed head with `/quest-merge` once the maintainer has approved merging that PR.
 
+# Cutting a release
+
+Bump the version in `rs/moq-studio/Cargo.toml`, land the bump, then dispatch
+the [Release workflow](.github/workflows/release.yml) on `main`. It runs the
+[release checks](.github/workflows/release-checks.yml) on the selected commit
+and builds signed macOS images in parallel. Publish waits for both jobs,
+verifies the complete set of assets, and tags that commit in the protected
+`release` environment. It ships the Flatpak bundles from the checks.
+
+Dispatch with `dry_run` enabled to test the same dependencies, download, and
+asset check on a branch. It uses unsigned macOS images and read-only
+permissions throughout.
+
+When adding a release artifact, wire its suite into the release checks, name
+its artifact to match Publish's download pattern, and add its filenames to
+Publish's verification step. Nightly calls the same
+suites for its own results.
+
 # Bumping moq
 
 The `moq` submodule pins moq-dev/moq.

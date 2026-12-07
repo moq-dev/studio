@@ -4,7 +4,7 @@
 
 Studio adopts kixel-ai/quest's shared nightly batch step. Batches are signal
 and alerts only. They find breakage after it lands and never gate a release;
-[release checks](/quest/m0/release-checks.md) gate releases on the candidate
+[release checks](/.github/workflows/release-checks.yml) gate releases on the candidate
 itself.
 
 - `.github/workflows/nightly.yml` is studio's one nightly entry workflow,
@@ -48,8 +48,7 @@ nightly-green `main` commit:
   cut, and no carrying of verdicts forward.
 - ✅ Weekly suites are signal only. Interop is never a release gate.
 
-Studio's suites, as [release checks](/quest/m0/release-checks.md) splits
-them into reusable workflows: software render (`just render-sw` and
+Studio's reusable suites: software render (`just render-sw` and
 `just shots`), v4l2loopback, macOS `just ci`, the Windows build, Flatpak,
 and the macOS app. All are `batch` tier. Studio has no interop suite and no
 weekly-only suite today. Each suite's inputs follow Quest's path-pattern
@@ -67,13 +66,12 @@ in a separate group, so it can never replace a pending batch and leave its
 commit untested. Only the batch job gets `actions: write`, which it needs
 to cancel its own run. Every test job keeps read access.
 
-The called workflows key concurrency too: `flatpak.yml` and `macos.yml`
-group on `github.workflow` (the caller's name) and the ref, with
-`cancel-in-progress: true`, so a measurement call from `nightly.yml` on
-`main` would cancel a batch's running suite. `nightly.yml` passes the
-suites' `mode` input ([release checks](/quest/m0/release-checks.md) adds
-it) as `batch` or `measure`, which their group keys carry, so only calls
-of the same mode replace each other.
+The called workflows key concurrency too: every suite workflow groups on
+`github.workflow` (the caller's name), the ref, and its `mode` input, with
+`cancel-in-progress: true`. Nightly calls them with no mode today, so a
+measurement call from `nightly.yml` on `main` would cancel a batch's
+running suite. `nightly.yml` passes the suites' `mode` input as `batch` or
+`measure`, so only calls of the same mode replace each other.
 
 Verify on the real surface: a second scheduled run with `main` unchanged
 cancels itself, and a batch that touches only one suite's inputs runs only
@@ -84,10 +82,6 @@ when Nightly runs.
 
 - kixel-ai/quest: `quest/m0/ci/nightly-batch.md` lands. Check: it is deleted
   on kixel-ai/quest's `main`.
-
-## Required
-
-- [Every studio release runs its release checks first](/quest/m0/release-checks.md) - splits the suites into the reusable workflows this entry calls
 
 ## Related
 
