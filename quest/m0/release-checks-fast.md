@@ -85,8 +85,8 @@ Other suites:
   the signed macOS image) always run on a release dispatch, and Publish's
   asset check fails the release if any expected asset is missing.
 
-Suite workflows pick the self-hosted runners only in `release` mode,
-which runs a trusted candidate. Their `pull_request`, batch, and
+Suite workflows pick the self-hosted runners only in the `release` and
+`release-dry-run` modes, which run a trusted candidate. Their `pull_request`, batch, and
 measurement runs stay on GitHub-hosted runners, so a fork pull request
 that touches packaging never runs on maintainer hardware or reaches the
 `public` `mbx` namespace.

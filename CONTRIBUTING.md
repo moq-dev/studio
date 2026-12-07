@@ -41,8 +41,9 @@ Dispatch with `dry_run` enabled to test the same dependencies, download, and
 asset check on a branch. It uses unsigned macOS images and read-only
 permissions throughout.
 
-When adding a release artifact, wire its suite into the release checks and
-add its filenames to Publish's verification step. Nightly calls the same
+When adding a release artifact, wire its suite into the release checks, name
+its artifact to match Publish's download pattern, and add its filenames to
+Publish's verification step. Nightly calls the same
 suites for its own results.
 
 # Bumping moq

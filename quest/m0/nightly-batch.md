@@ -66,12 +66,12 @@ in a separate group, so it can never replace a pending batch and leave its
 commit untested. Only the batch job gets `actions: write`, which it needs
 to cancel its own run. Every test job keeps read access.
 
-The called workflows key concurrency too: `flatpak.yml` and `macos.yml`
-group on `github.workflow` (the caller's name) and the ref, with
-`cancel-in-progress: true`, so a measurement call from `nightly.yml` on
-`main` would cancel a batch's running suite. `nightly.yml` passes the
-suites' `mode` input as `batch` or `measure`, which their group keys carry, so only calls
-of the same mode replace each other.
+The called workflows key concurrency too: every suite workflow groups on
+`github.workflow` (the caller's name), the ref, and its `mode` input, with
+`cancel-in-progress: true`. Nightly calls them with no mode today, so a
+measurement call from `nightly.yml` on `main` would cancel a batch's
+running suite. `nightly.yml` passes the suites' `mode` input as `batch` or
+`measure`, so only calls of the same mode replace each other.
 
 Verify on the real surface: a second scheduled run with `main` unchanged
 cancels itself, and a batch that touches only one suite's inputs runs only

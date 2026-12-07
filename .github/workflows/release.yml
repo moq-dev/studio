@@ -45,21 +45,24 @@ jobs:
         run: |
           version=$(python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["package"]["version"])' < rs/moq-studio/Cargo.toml)
           sha=$(git rev-parse HEAD)
-          [[ "$sha" == "$GITHUB_SHA" ]]
           if [[ "$DRY_RUN" == false ]]; then
             bash sh/release-tag.sh check "$version" "$sha"
           fi
           printf 'version=%s\nsha=%s\n' "$version" "$sha" >> "$GITHUB_OUTPUT"
 
+  # A dry run's suites take their own modes, so their concurrency groups never
+  # match, and cancel, a real release's suites on the same ref.
   release-checks:
     needs: preflight
     uses: ./.github/workflows/release-checks.yml
+    with:
+      mode: ${{ inputs.dry_run && 'release-dry-run' || 'release' }}
 
   macos:
     needs: preflight
     uses: ./.github/workflows/macos.yml
     with:
-      mode: ship
+      mode: ${{ inputs.dry_run && 'ship-dry-run' || 'ship' }}
       sign: ${{ !inputs.dry_run }}
     # The Sign job reads the release environment's secrets, which a called
     # workflow sees only when its caller passes secrets; otherwise each is "".

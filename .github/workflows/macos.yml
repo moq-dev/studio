@@ -26,7 +26,7 @@ on:
   workflow_call:
     inputs:
       mode:
-        description: Concurrency and artifact suffix, or ship for the release image.
+        description: Concurrency and artifact suffix, or ship (ship-dry-run) for the release image.
         type: string
       sign:
         description: Sign and notarize the bundles, from the release environment.
@@ -112,7 +112,7 @@ jobs:
         with:
           # Dry runs give the unsigned ship image the final artifact name so
           # they can exercise the release download without the signing job.
-          name: ${{ inputs.mode == 'ship' && !inputs.sign && format('macos-{0}', matrix.arch) || format('unsigned-macos-{0}{1}', inputs.mode && inputs.mode != 'ship' && format('{0}-', inputs.mode) || '', matrix.arch) }}
+          name: ${{ inputs.mode == 'ship-dry-run' && format('macos-{0}', matrix.arch) || format('unsigned-macos-{0}{1}', inputs.mode && inputs.mode != 'ship' && format('{0}-', inputs.mode) || '', matrix.arch) }}
           path: moq-studio-macos-${{ matrix.arch }}.dmg
           if-no-files-found: error
 
