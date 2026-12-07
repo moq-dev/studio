@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use moq_scene::source::Status;
 use moq_scene::{Canvas, Change, Collection, Compositor, Crop, Edit, Format, Id, Item, Layer, Rect, Source};
 
 use super::State;
@@ -121,7 +122,17 @@ impl State {
 	pub(crate) fn size_on_first_frame(&mut self, layer: &Layer, index: usize, first: FirstFrame) {
 		let item = &self.collection.items(layer).expect("layer just inserted")[index];
 		let capture = &self.collection.sources[self.collection.capture(&item.source)];
-		if item.slot.is_none() && from_frame(capture) {
+		if item.slot.is_some() {
+			return;
+		}
+		// A nested scene already knows its size, so only what starts above it waits.
+		if matches!(capture, Source::Scene { .. } | Source::Program) {
+			if matches!(first, FirstFrame::Place) {
+				self.place_when_drawn(layer, index);
+			}
+			return;
+		}
+		if from_frame(capture) {
 			let place = match first {
 				FirstFrame::Place => Some(self.undrawn_above(layer, index, &|capture| self.has_picture(capture)).0),
 				FirstFrame::Fit => None,
@@ -161,8 +172,9 @@ impl State {
 	}
 
 	/// The captures of the visible layers above `index` with nothing drawn, as
-	/// `drew` says: those still starting, and the idle rest. An idle replay is
-	/// live, not starting.
+	/// `drew` says: those still starting, and the idle rest. A broadcast is
+	/// live once announced, before its first picture; an idle replay is live
+	/// with nothing to come.
 	fn undrawn_above(
 		&self,
 		layer: &Layer,
@@ -177,9 +189,11 @@ impl State {
 			.filter(|capture| !drawable(&self.collection, capture, drew))
 			.map(str::to_string)
 			.partition(|capture| {
-				self.sources
-					.get(capture)
-					.is_some_and(|feed| feed.status() == moq_scene::source::Status::Starting)
+				self.sources.get(capture).is_some_and(|feed| match feed.status() {
+					Status::Starting => true,
+					Status::Live => matches!(feed.source(), Source::Broadcast { .. }),
+					_ => false,
+				})
 			})
 	}
 

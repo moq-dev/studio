@@ -445,7 +445,7 @@ impl Panels {
 	pub(super) fn take_card(&mut self, card: &Card, landing: Option<Result<Landing, String>>) {
 		let landing = match landing.transpose() {
 			Ok(landing) => landing,
-			Err(why) => return self.added(Err(anyhow::anyhow!(why))),
+			Err(why) => return self.added(Err(anyhow::anyhow!(why)), None),
 		};
 		let engine = self.engine.clone();
 		let mut state = engine.state.lock().unwrap();
@@ -457,7 +457,8 @@ impl Panels {
 		if let Some(name) = existing {
 			let result = self.place_existing(&mut state, &name, size, landing.as_ref());
 			drop(state);
-			return self.added(result.map(|()| name));
+			let id = result.as_ref().ok().copied().flatten();
+			return self.added(result.map(|_| name), id);
 		}
 		let Card::New(pick) = card else {
 			unreachable!("a source the show has is placed above")
@@ -491,21 +492,21 @@ impl Panels {
 			}
 		};
 		drop(state);
-		self.added(result);
+		self.added(result, None);
 	}
 
 	/// Put `name`, a source the show has, in the edited scene: dropped at
 	/// `landing`, as [`Self::take_card`] says, or else where [`place`] puts
 	/// it, or in the next guest tile of a scene with slots if it is a guest's.
 	/// One with no picture is heard on the stream instead. `size` is its
-	/// picture's as the listing knows it now.
+	/// picture's as the listing knows it now. Returns the layer it adds.
 	fn place_existing(
 		&mut self,
 		state: &mut State,
 		name: &str,
 		size: Option<[u32; 2]>,
 		landing: Option<&Landing>,
-	) -> anyhow::Result<()> {
+	) -> anyhow::Result<Option<moq_scene::Id>> {
 		let collection = state.collection();
 		let picture = Picture::shown(state, name, size).context("the source is gone")?;
 		let source = &collection.sources[name];
@@ -515,7 +516,8 @@ impl Panels {
 				!program.is_some_and(|heard| heard.contains(name)),
 				"`{name}` is already heard on the stream"
 			);
-			return edit(state, format!("Hear `{name}`"), None, |draft| draft.hear(name));
+			edit(state, format!("Hear `{name}`"), None, |draft| draft.hear(name))?;
+			return Ok(None);
 		}
 		let layer = match landing {
 			Some(landing) => landing.layer.clone(),
@@ -548,6 +550,7 @@ impl Panels {
 		// Its sound joins the stream with it, as a new source's does.
 		let heard = source.has_audio();
 		let pending = picture.size.is_none();
+		let id = item.id;
 		edit(state, format!("Add `{name}` {}", super::place(&layer)), None, |draft| {
 			draft.insert_item(&layer, index, item)?;
 			if heard {
@@ -561,18 +564,22 @@ impl Panels {
 			(false, None) => state.place_when_drawn(&layer, index),
 			(false, Some(_)) => {}
 		}
-		Ok(())
+		Ok(Some(id))
 	}
 
-	/// Follow an added source to its layer and close Add, or show why it was
-	/// not added.
-	pub(super) fn added(&mut self, result: anyhow::Result<String>) {
+	/// Follow an added source to its layer, `id` when known, and close Add,
+	/// or show why it was not added.
+	pub(super) fn added(&mut self, result: anyhow::Result<String>, id: Option<moq_scene::Id>) {
 		match result {
 			Ok(name) => {
 				let state = self.engine.state.lock().unwrap();
 				let picked = self.scene(&state).ok().and_then(|layer| {
 					let items = state.collection().items(&layer)?;
-					let index = items.iter().rposition(|item| item.source == name)?;
+					// Another copy of the source can be in front of the one added.
+					let index = match id {
+						Some(id) => items.iter().position(|item| item.id == id),
+						None => items.iter().rposition(|item| item.source == name),
+					}?;
 					Some(Picked {
 						layer,
 						index,

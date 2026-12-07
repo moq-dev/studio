@@ -179,7 +179,7 @@ impl Panels {
 				fault,
 				selected,
 			};
-			let (response, asked, opened) = row.show(ui, ui.id().with(("layer", layer.scene.as_deref(), index)));
+			let (response, asked, opened) = row.show(ui, ui.id().with(("layer", layer.scene.as_deref(), item.id)));
 			// Its popover, opened, lists the windows afresh: the listing kept
 			// may be from before the window went, or another opened.
 			if opened && window {

@@ -2319,9 +2319,9 @@ fn add_display(harness: &mut Harness<'_, Window>, display: &str) {
 	harness.run_steps(2);
 }
 
-/// A backdrop still starting when a display is added through Add hides
-/// nothing yet. Once it draws, the untouched display moves in front as an
-/// inset; one moved before then stays where it was put.
+/// A backdrop still starting when a display or a nested scene is added
+/// through Add hides nothing yet. Once it draws, each untouched addition moves
+/// in front as an inset; one moved before then stays where it was put.
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
@@ -2340,6 +2340,7 @@ fn a_backdrop_drawing_late_rechecks_an_untouched_addition() {
 		},
 	);
 	collection.scenes[0].items.push(moq_scene::Item::new("Backdrop", full));
+	collection.scenes.push(moq_scene::Scene::new("Inner"));
 	std::fs::write("show.toml", collection.to_toml().unwrap()).unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
 	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
@@ -2375,12 +2376,21 @@ fn a_backdrop_drawing_late_rechecks_an_untouched_addition() {
 		moved
 	};
 	add_display(&mut harness, "Display 2");
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio stays open")
+	};
+	// A nested scene from the show knows its size without a first picture.
+	studio.add_card("Inner", Source::Scene { scene: "Inner".into() });
 	{
 		let state = engine.state.lock().unwrap();
 		let items = state.collection().items(&layer).unwrap();
 		let sources: Vec<_> = items.iter().map(|item| item.source.as_str()).collect();
-		assert_eq!(sources, ["Display 2", "Display 1", "Backdrop"]);
-		assert_eq!(items[0].rect, full, "the backdrop hides nothing yet");
+		assert_eq!(sources, ["Inner", "Display 2", "Display 1", "Backdrop"]);
+		assert_eq!(
+			(items[0].rect, items[1].rect),
+			(full, full),
+			"the backdrop hides nothing yet"
+		);
 		let backdrop = state.sources.get("Backdrop").unwrap();
 		assert_eq!(backdrop.status(), Status::Starting, "still starting after Add");
 	}
@@ -2389,20 +2399,24 @@ fn a_backdrop_drawing_late_rechecks_an_untouched_addition() {
 	until(
 		&runtime,
 		&engine,
-		"the display moves once the backdrop draws",
-		|state| state.collection().items(&layer).unwrap().last().unwrap().source == "Display 2",
+		"the additions move once the backdrop draws",
+		|state| state.collection().items(&layer).unwrap()[1].source == "Backdrop",
 	);
 	let mut state = engine.state.lock().unwrap();
 	let items = state.collection().items(&layer).unwrap();
 	let sources: Vec<_> = items.iter().map(|item| item.source.as_str()).collect();
-	assert_eq!(sources, ["Display 1", "Backdrop", "Display 2"]);
+	assert_eq!(sources, ["Display 1", "Backdrop", "Display 2", "Inner"]);
 	assert_eq!(items[0], moved, "a moved display stays behind where it was put");
-	let display = &items[2];
-	assert!(display.rect.width < full.width / 2.0, "as an inset: {:?}", display.rect);
-	assert_eq!(display.rect.width / display.rect.height, 16.0 / 9.0);
+	for inset in &items[2..] {
+		assert!(inset.rect.width < full.width / 2.0, "as an inset: {:?}", inset.rect);
+		assert_eq!(inset.rect.width / inset.rect.height, 16.0 / 9.0);
+	}
 	state.undo().unwrap();
-	let undone = &state.collection().items(&layer).unwrap()[0];
-	assert_eq!((undone.source.as_str(), undone.rect), ("Display 2", full));
+	let undone: Vec<_> = state.collection().items(&layer).unwrap()[..2]
+		.iter()
+		.map(|item| (item.source.as_str(), item.rect))
+		.collect();
+	assert_eq!(undone, [("Inner", full), ("Display 2", full)]);
 	drop(state);
 	drop(harness);
 	quit(engine, &started, &runtime);
