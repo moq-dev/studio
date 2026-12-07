@@ -1300,8 +1300,8 @@ impl Driver {
 			Ok(())
 		}
 		.await;
-		if let (Some(video), Err(err)) = (track, &result) {
-			video.abort(err);
+		if let (Some(video), Err(_)) = (track, &result) {
+			video.abort();
 		}
 		result
 	}
@@ -1312,7 +1312,7 @@ impl Driver {
 		tracing::warn!(source = %self.name, %err, "cannot encode the source");
 		self.fail_track(Status::Failed(err.to_string()));
 		if let Some(video) = track.take() {
-			video.abort(&err);
+			video.abort();
 		}
 	}
 
@@ -1334,8 +1334,8 @@ impl Driver {
 			async { channel.run().await.map_err(Error::from) },
 			heard
 		);
-		if let (Some(audio), Err(err)) = (track, &result) {
-			audio.abort(err);
+		if let (Some(audio), Err(_)) = (track, &result) {
+			audio.abort();
 		}
 		result.map(|_| ())
 	}
@@ -1357,7 +1357,7 @@ impl Driver {
 			{
 				tracing::warn!(source = %self.name, %err, "cannot encode the source");
 				self.fail_track(Status::Failed(err.to_string()));
-				track.take().expect("encoding").abort(&err);
+				track.take().expect("encoding").abort();
 			}
 		}
 	}
@@ -2514,7 +2514,7 @@ impl Driver {
 					if let Err(err) = track.write(&samples, due, gap) {
 						tracing::warn!(source = %self.name, %err, "cannot encode the source");
 						self.fail_track(Status::Failed(err.to_string()));
-						sound.track.take().expect("encoding").abort(&err);
+						sound.track.take().expect("encoding").abort();
 					}
 				}
 				samples = next_samples(consumer).await?;
@@ -3237,13 +3237,12 @@ pub(crate) mod test {
 				.unwrap();
 			let mut still = hang::catalog::BinaryConfig::new(hang::catalog::Mode::Snapshot);
 			still.mime = Some("image/png".into());
-			let at = catalog.next_timestamp();
 			catalog
 				.mutate(
 					|root| {
 						root.binary.tracks.insert("still.png".into(), still);
 					},
-					at,
+					None,
 				)
 				.unwrap();
 			publication.announce().unwrap();
@@ -3641,13 +3640,12 @@ mod tests {
 			let point = |catalog: &mut moq_mux::catalog::Producer, track: &str| {
 				let mut config = hang::catalog::AudioConfig::new(hang::catalog::AudioCodec::Opus, 48_000, 2);
 				config.track = Some(track.into());
-				let at = catalog.next_timestamp();
 				catalog
 					.mutate(
 						|catalog| {
 							catalog.audio.renditions.insert("audio".into(), config);
 						},
-						at,
+						None,
 					)
 					.unwrap();
 			};
@@ -3684,13 +3682,12 @@ mod tests {
 			let mut catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
 			let mut config = hang::catalog::AudioConfig::new(hang::catalog::AudioCodec::Opus, 48_000, 2);
 			config.broadcast = Some(moq_net::path::Relative::new("../other").unwrap());
-			let at = catalog.next_timestamp();
 			catalog
 				.mutate(
 					|catalog| {
 						catalog.audio.renditions.insert("audio".into(), config);
 					},
-					at,
+					None,
 				)
 				.unwrap();
 			publication.announce().unwrap();
@@ -3751,7 +3748,7 @@ mod tests {
 			let input = moq_audio::encode::Input::default();
 			let mut options = moq_audio::encode::Options::default();
 			options.config = moq_audio::encode::Config::from_input(moq_audio::encode::Codec::Pcm, &input);
-			moq_audio::encode::Producer::new(&mut broadcast, catalog.clone(), input, &options).unwrap()
+			moq_audio::encode::Producer::new(&broadcast, catalog.clone(), input, &options).unwrap()
 		});
 		publication.announce().unwrap();
 		Live {

@@ -158,13 +158,12 @@ impl Take {
 		}
 		// Listed so an export of the take finds its renditions.
 		let mut listing = moq_mux::catalog::Producer::new(&mut broadcast, Default::default())?;
-		let at = listing.next_timestamp();
 		listing.mutate(
 			|listed| {
 				listed.video.renditions = video.clone().into_iter().collect();
 				listed.audio.renditions = audio.clone().into_iter().collect();
 			},
-			at,
+			None,
 		)?;
 		listing.finish()?;
 
@@ -231,12 +230,9 @@ fn copy(
 	// containing the start: a time start where a lost group leaves that
 	// unclear waits on the track's request handler, which this never waits for.
 	// Groups before that one are only held, not decoded.
-	let range = moq_net::track::Range {
-		start: moq_net::track::Start::Oldest,
-		end: Some(key(target.end)?),
-		..Default::default()
-	}
-	.with_order(moq_net::track::Order::Ascending);
+	let range = moq_net::track::Range::from(moq_net::track::Start::Oldest)
+		.with_end(key(target.end)?)
+		.with_order(moq_net::track::Order::Ascending);
 	let subscription = moq_net::track::Subscription::default().with_ranges([range]);
 	let subscribing = target.broadcast.track(name)?.subscribe(subscription);
 	// Never woken, like the reads below: a publisher that never describes the
@@ -254,18 +250,8 @@ fn copy(
 	// Never stale: the take keeps its groups for as long as it lives.
 	let info = source.info().clone().with_max_age(None);
 	let mut track = broadcast.create_track(name, info).ok_or(moq_net::Error::Duplicate)?;
-	let covered = match copy_held(&mut source, &mut track, key(start)?, start..=target.end, cut, container) {
-		Ok(Some(covered)) => covered,
-		Ok(None) => {
-			let _ = track.abort(moq_net::Error::Stream(moq_net::StreamError::Cancel));
-			return Ok(None);
-		}
-		Err(err) => {
-			let _ = track
-				.clone()
-				.abort(moq_net::Error::Stream(moq_net::StreamError::Cancel));
-			return Err(err);
-		}
+	let Some(covered) = copy_held(&mut source, &mut track, key(start)?, start..=target.end, cut, container)? else {
+		return Ok(None);
 	};
 	Ok(Some((track.finish()?, covered)))
 }
@@ -469,7 +455,7 @@ fn copy_held(
 		if below < start {
 			match source.is_skipped(below..start) {
 				true => requests.skip_groups(below..start),
-				false => requests.drop_groups(below..start),
+				false => requests.drop_groups(below..start)?,
 			}
 		}
 		below = start + 1;
@@ -583,7 +569,7 @@ mod tests {
 
 	fn target(broadcast: &moq_net::broadcast::Producer, end: moq_net::Timestamp) -> Target {
 		let config = hang::catalog::VideoConfig::new(hang::catalog::H264 {
-			inline: true,
+			in_band: true,
 			profile: 0x42,
 			constraints: 0,
 			level: 0x1f,
@@ -846,13 +832,7 @@ mod tests {
 		let config = target(&broadcast, ts(0)).video.unwrap().1;
 		let container = moq_mux::catalog::hang::Wire::try_from(&config).unwrap();
 		let mut group = None;
-		let gap = moq_mux::container::Frame {
-			timestamp: ts(3_500),
-			decode: None,
-			payload: bytes::Bytes::new(),
-			keyframe: false,
-			duration: None,
-		};
+		let gap = moq_mux::container::Frame::new(ts(3_500), bytes::Bytes::new());
 		container
 			.write(&mut moq_mux::container::Writer::new(&track, &mut group), &[gap])
 			.unwrap();

@@ -28,7 +28,3 @@ land on today's capture listing
 these wait on moq-video's richer one. Thumbnails come at the low rate that
 listing offers, never from a full-size capture of every device; measure what
 an open Add costs in frame time and CPU with a few cameras and windows listed.
-
-## Required
-
-- [moq-video's capture listing is pinned](/quest/m0/pin-capture-list.md) - icons, live pictures, and change notices for windows and devices

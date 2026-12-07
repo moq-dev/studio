@@ -86,7 +86,6 @@ feels.
 ## Required
 
 - [moq-video reports where each display sits](/quest/m1/pin-display-placement.md) - a display's rectangle on the desktop and its scale
-- [moq-video's capture listing is pinned](/quest/m0/pin-capture-list.md) - a window's rectangle on its display, and notices when it moves
 
 ## Related
 

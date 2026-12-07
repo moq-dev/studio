@@ -532,8 +532,10 @@ impl Room {
 	pub fn renewal_failure(&self) -> Option<String> {
 		use moq_tokio::connection::Phase;
 		let failure = match self.session.get()?.state().phase {
-			Phase::Connecting { failure } | Phase::Disconnected { failure } | Phase::Closed { failure } => failure?,
-			Phase::Connected { .. } | Phase::Migrating { .. } => return None,
+			Phase::Connecting { failure, .. } | Phase::Disconnected { failure, .. } | Phase::Closed { failure, .. } => {
+				failure?
+			}
+			_ => return None,
 		};
 		Some(format!("{:#}", anyhow::Error::from(failure)))
 	}
@@ -544,7 +546,7 @@ impl Room {
 		use moq_tokio::connection::Phase;
 		self.session
 			.get()
-			.is_some_and(|session| matches!(session.state().phase, Phase::Closed { failure: Some(_) }))
+			.is_some_and(|session| matches!(session.state().phase, Phase::Closed { failure: Some(_), .. }))
 	}
 
 	/// A token for `identity`, and when it expires. It publishes under
@@ -1110,16 +1112,15 @@ impl Renewal {
 		);
 		// The studio's own credentials stay on its own connection: this session
 		// holds only what the room key signs, as a guest does.
-		client.url = None;
 		client.tls.cert = None;
 		client.tls.key = None;
 		client.tls.identity = None;
 		let (token, _) = room.sign_session()?;
-		client.tokens = vec![token.try_into()?];
 		client.version = vec![LITE_07.parse().map_err(anyhow::Error::msg)?];
 		let client = client
 			.init(quic)
-			.context("cannot set up the studio's session in the room")?;
+			.context("cannot set up the studio's session in the room")?
+			.with_credentials(vec![token.try_into()?]);
 		let origin = moq_tokio::origin::spawn();
 		let heard = moq_tokio::origin::spawn();
 		let connection = client
@@ -1161,7 +1162,7 @@ impl Renewal {
 }
 
 /// The moq-lite version that carries a token on a live session.
-const LITE_07: &str = "moq-lite-07-wip";
+const LITE_07: &str = "moq-lite-07";
 
 /// Each renewed guest's token track, in the origin the studio's session in the
 /// room publishes.
@@ -1265,14 +1266,11 @@ pub(crate) mod tests {
 	pub(crate) const EXPIRY: Duration = Duration::from_secs(3600);
 
 	pub(crate) fn key(root: &str, publish: &[&str], subscribe: &[&str]) -> moq_auth::Key {
-		let patterns = |texts: &[&str]| texts.iter().map(|text| text.parse().unwrap()).collect();
+		let patterns =
+			|texts: &[&str]| -> moq_auth::Prefixes { texts.iter().map(|text| text.parse().unwrap()).collect() };
 		moq_auth::Key::generate(moq_auth::Algorithm::ES256, Some(moq_auth::KeyId::random()))
 			.unwrap()
-			.with_scope(moq_auth::Scope {
-				root: root.into(),
-				publish: patterns(publish),
-				subscribe: patterns(subscribe),
-			})
+			.with_scope(moq_auth::Scope::new(root, patterns(publish), patterns(subscribe)))
 			.unwrap()
 	}
 
@@ -1652,10 +1650,10 @@ pub(crate) mod tests {
 		) -> moq_tokio::Connecting {
 			let fragment = fragment(link);
 			let mut page = self.settings.clone();
-			page.tokens = vec![fragment["jwt"].clone().try_into().unwrap()];
 			page.version = vec![LITE_07.parse().unwrap()];
 			page.init(Default::default())
 				.unwrap()
+				.with_credentials(vec![fragment["jwt"].clone().try_into().unwrap()])
 				.with_publisher(publish)
 				.with_subscriber(read.clone())
 				.connect(Url::parse(&fragment["url"]).unwrap())

@@ -70,18 +70,32 @@ async fn find() -> Listing {
 			Ok(vec![picker(Source::PickedDisplay)]),
 			Ok(vec![picker(Source::PickedWindow)]),
 		),
-		false => (
-			picks(moq_video::capture::displays().await, |display| Pick {
-				name: display.name,
-				source: Source::Display { id: Some(display.id) },
-				size: Some([display.width, display.height]),
-			}),
-			picks(moq_video::capture::windows().await, |window| Pick {
-				name: format!("{} ({})", window.title, window.app),
-				source: Source::Window { id: window.id },
-				size: Some([window.width, window.height]),
-			}),
-		),
+		false => match moq_video::capture::desktop().await {
+			Ok(desktop) => {
+				let apps = &desktop.apps;
+				let displays = desktop.displays.iter().map(|display| Pick {
+					name: display.name.clone(),
+					source: Source::Display {
+						id: Some(display.id.clone()),
+					},
+					size: Some([display.width, display.height]),
+				});
+				let windows = desktop.windows.iter().map(|window| {
+					let app = apps
+						.iter()
+						.find(|app| app.id == window.app)
+						.map_or(window.app.as_str(), |app| app.name.as_str());
+					Pick {
+						name: format!("{} ({app})", window.title),
+						source: Source::Window { id: window.id.clone() },
+						size: Some([window.width, window.height]),
+					}
+				});
+				(Ok(displays.collect()), Ok(windows.collect()))
+			}
+			// One listing serves both, so both report why it failed.
+			Err(err) => (Err(err.to_string()), Err(err.to_string())),
+		},
 	};
 	let mut audio = picks(moq_audio::capture::devices().await, |device| Pick {
 		name: format!("{} ({})", device.name, device.host),
