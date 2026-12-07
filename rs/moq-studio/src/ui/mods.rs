@@ -79,8 +79,11 @@ const CARD: f32 = 360.0;
 /// The room between cards.
 const GAP: f32 = 18.0;
 
-/// Where on the Studio page a mod's Show me lights, when it lights there.
-pub(super) const INSPECTOR: &str = "Inspector";
+/// The inspector's rows Show me scrolls to and lights: Smart layout's slot,
+/// and Linked layers' places. The inspector's column lights too, which
+/// stands for a row the selected layer has none of.
+pub(super) const SLOT: &str = "Slot";
+pub(super) const LINKED: &str = "Linked";
 
 /// The scenes' strip, as Studio mode's Show me lights it.
 pub(super) const SCENES: &str = "Scenes";
@@ -220,7 +223,8 @@ impl Panels {
 			Mod::Review => (Some(Page::Review), None, Page::Review.name()),
 			Mod::Graph => (Some(Page::Graph), None, Page::Graph.name()),
 			Mod::Studio => (Some(Page::Studio), None, SCENES),
-			Mod::Layout | Mod::Linked => (Some(Page::Studio), None, INSPECTOR),
+			Mod::Layout => (Some(Page::Studio), None, SLOT),
+			Mod::Linked => (Some(Page::Studio), None, LINKED),
 			Mod::Formats => (None, Some(Setting::Show), "Format"),
 			Mod::Remote => (None, Some(Setting::Remote), Setting::Remote.name()),
 			Mod::Guests => (None, Some(Setting::Guests), Setting::Guests.name()),
