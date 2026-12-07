@@ -597,8 +597,8 @@ impl Drop for Granted {
 
 /// Copy the local track `name` into `broadcast`, under the same name, group
 /// by group, until it ends or `stop`'s sender is dropped, when the copy
-/// finishes the group it is on and then its track. A failure ends the copy,
-/// failed, with the reason.
+/// finishes the group it is on and then its track. A failure ends the copy
+/// unfinished.
 async fn copy(
 	local: moq_net::broadcast::Consumer,
 	broadcast: moq_net::broadcast::Producer,

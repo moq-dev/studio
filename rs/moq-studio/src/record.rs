@@ -1266,9 +1266,6 @@ mod tests {
 		}
 	}
 
-	/// The studio's broadcast with only program audio, which needs no GPU,
-	/// sources listed in a local broadcast as the studio lists them, and the
-	/// relay origin broadcast sources subscribe through.
 	/// Fail `catalog` for every reader, as a publish it cannot make does: a
 	/// catalog past a frame's 32 MiB, left to publish as its guard drops,
 	/// drops the catalog's tracks, so readers end with `Dropped`.
@@ -1278,6 +1275,9 @@ mod tests {
 		catalog.modify(None).unwrap().binary.tracks.insert("big".into(), big);
 	}
 
+	/// The studio's broadcast with only program audio, which needs no GPU,
+	/// sources listed in a local broadcast as the studio lists them, and the
+	/// relay origin broadcast sources subscribe through.
 	struct Studio {
 		origin: moq_net::origin::Producer,
 		/// What the relays feed, where guests publish.

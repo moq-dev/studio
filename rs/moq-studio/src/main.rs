@@ -222,7 +222,7 @@ fn main() -> anyhow::Result<ExitCode> {
 	config.check_control()?;
 	if let Some(url) = config.watch.clone() {
 		let broadcast = config.broadcast.as_deref().unwrap_or(stream::BROADCAST);
-		watch::run(config.client.config.clone(), config.quic.clone(), url, broadcast)?;
+		watch::run(config.client.clone(), config.quic.clone(), url, broadcast)?;
 		return Ok(ExitCode::SUCCESS);
 	}
 

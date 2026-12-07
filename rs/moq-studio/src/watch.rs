@@ -51,7 +51,7 @@ const CANVAS: Canvas = Canvas {
 /// Play the composition of the studio broadcast at `broadcast` on the relay
 /// `client` dials at `url`, until the window closes.
 pub fn run(
-	client: moq_tokio::connect::Config,
+	client: moq_tokio::connect::Peer,
 	quic: moq_tokio::quic::Config,
 	url: url::Url,
 	broadcast: &str,

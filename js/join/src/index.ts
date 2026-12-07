@@ -86,9 +86,14 @@ function join(link: Link): () => void {
 		const messages = failures.flatMap(([device, state]) =>
 			state.kind === "ended" ? [`No ${device}: ${endMessage(state)}`] : [],
 		);
-		// The screen picker gives no reason when it is closed or refused.
-		if (effect.get(local.screen.enabled) && !effect.get(local.screen.source.out.source)) {
-			messages.push("No screen shared: pick one in the browser's prompt, or turn Share screen off.");
+		const share = effect.get(local.screen.source.out.state);
+		if (effect.get(local.screen.enabled) && share.kind === "ended") {
+			// Closing the picker gives no reason beyond being dismissed.
+			messages.push(
+				share.reason === "dismissed"
+					? "No screen shared: pick one in the browser's prompt, or turn Share screen off."
+					: `No screen shared: ${endMessage(share)}`,
+			);
 		}
 		const capture = element("capture");
 		capture.textContent = messages.join(" ");

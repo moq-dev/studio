@@ -80,7 +80,8 @@ async fn find() -> Listing {
 					},
 					size: Some([display.width, display.height]),
 				});
-				let windows = desktop.windows.iter().map(|window| {
+				// A minimized window has no picture to capture until it is restored.
+				let windows = desktop.windows.iter().filter(|window| !window.minimized).map(|window| {
 					let app = apps
 						.iter()
 						.find(|app| app.id == window.app)
