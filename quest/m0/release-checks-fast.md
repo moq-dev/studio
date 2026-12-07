@@ -22,7 +22,7 @@ Decided 2026-12-01 (maintainer, the cross-repo release model in
   measurements) out of the release checks.
 - ✅ Avoid emulation: name each emulated leg and the native hardware that
   runs it, or move it to batch or weekly signal.
-- ✅ Drop x86_64 macOS ([its own quest](/quest/m0/macos-intel-drop.md)).
+- ✅ Drop x86_64 macOS.
 
 Measured job times (GitHub-hosted, cold caches; Nightly runs
 [2026-11-22](https://github.com/moq-dev/studio/actions/runs/45035102924),
