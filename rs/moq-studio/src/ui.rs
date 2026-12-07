@@ -63,6 +63,8 @@ use levels::Levels;
 pub(crate) use mixer::View as MixView;
 #[cfg(test)]
 pub(crate) use mods::layout_off;
+#[cfg(test)]
+pub(crate) use shell::PAGES;
 pub(crate) use shell::{dashed, window_buttons};
 pub use shows::Leave;
 

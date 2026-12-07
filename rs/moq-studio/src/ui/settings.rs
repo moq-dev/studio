@@ -400,7 +400,11 @@ impl Panels {
 		self.follow_picker(ctx);
 		// Set again by the pane drawn, while one of its fields has the keyboard.
 		self.typing = false;
-		let Some(mut setting) = self.setting else { return };
+		let Some(mut setting) = self.setting else {
+			// Switching Both formats off on MODS asks too, with Settings closed.
+			self.confirm_restart(ctx);
+			return;
+		};
 		let frame = egui::Frame::new()
 			.fill(kit::P1)
 			.stroke(Stroke::new(1.0, egui::Color32::from_rgb(0x3b, 0x3b, 0x4a)))
@@ -802,7 +806,7 @@ impl Panels {
 				}
 				help(
 					ui,
-					"A scene of another size cannot go on air. Publish it as its own broadcast instead, under Mods, Published scenes.",
+					"A scene of another size cannot go on air. Publish it as its own broadcast instead, under Destinations, with Published scenes on in MODS.",
 				);
 			});
 		toggle.labelled_by(label.inner);

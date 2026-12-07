@@ -164,17 +164,19 @@ impl Panels {
 		);
 		let mut asked = None;
 		ui.scope_builder(egui::UiBuilder::new().max_rect(text), |ui| {
-			ui.horizontal(|ui| {
-				ui.label(
-					RichText::new(each.name())
+			// The switch first, so a long name in a narrow card is cut short
+			// rather than drawn under it.
+			let row = vec2(ui.available_width(), 26.0);
+			ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+				let mut switched = on;
+				if ui.add(kit::Toggle::new(&mut switched).named(each.name())).changed() {
+					asked = Some(Asked::Switch(each, switched));
+				}
+				ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+					let name = RichText::new(each.name())
 						.font(kit::display_bold(18.0))
-						.color(kit::TEXT),
-				);
-				ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-					let mut switched = on;
-					if ui.add(kit::Toggle::new(&mut switched).named(each.name())).changed() {
-						asked = Some(Asked::Switch(each, switched));
-					}
+						.color(kit::TEXT);
+					ui.add(egui::Label::new(name).truncate());
 				});
 			});
 			ui.add_space(4.0);
@@ -231,10 +233,15 @@ impl Panels {
 		if let Some(page) = page {
 			self.page = page;
 		}
-		// What these add shows in the inspector of a layer, so the front
-		// layer of the scene Studio edits is selected if none is.
+		// What these add shows under More in the inspector of a layer, so the
+		// front layer of the scene Studio edits is selected if none is, and
+		// the rail opens on the inspector for a window too narrow for its
+		// column.
 		if matches!(each, Mod::Layout | Mod::Linked) {
 			self.inspect = Inspect::Layer;
+			self.more = true;
+			self.rail = true;
+			self.side = Side::Inspect;
 			if self.selection.is_none() {
 				let engine = self.engine.clone();
 				let state = engine.state.lock().unwrap();

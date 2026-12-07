@@ -198,7 +198,8 @@ macOS the system's buttons and edges stay. It holds, from the left:
   the history (the clock), which lists every edit, newest first: pick one to
   undo or redo back to just after it.
 - The pages: **STUDIO**, **MIX**, **REVIEW**, and **GRAPH** while their
-  [mods](#mods) are on, and **MODS**.
+  [mods](#mods) are on, and **MODS**. In a window too narrow for their
+  tabs, one button showing the page open lists them all.
 - On Studio, **Layers**, which opens and closes the rail of layers, giving the picture its room, and **Editable**, which locks the picture
   against clicks and drags (reading **Locked**) so nothing on air moves by
   accident; the inspector, the layers' rows, and the keys still edit. Both
@@ -312,7 +313,7 @@ independent, and with Smart layout on, it puts one in a slot. **Add a layer**
 **Add** opens over the picture, titled with the scene it adds to, as one
 row of buttons: **Camera**, **Screen**, **Window**, **File**, **Web page**,
 **Text**, **Color**, **Microphone**, **From the show**, and, while guests are
-on (a room is set in Settings, Guests), **Guest**. A button that needs a
+on (**Guest rooms** is on in MODS), **Guest**. A button that needs a
 choice opens its one picker under the row; a click on a pick adds it under
 its own name (numbered past one already taken), which closes Add with the new
 layer selected; undo or Delete takes it back. Drag a card onto the picture

@@ -181,6 +181,9 @@ enum View {
 	Palette(&'static str),
 	/// MODS, each switched on, as a power user has it.
 	ModsOn,
+	/// Studio with each mod on, and the pages' menu open, as a window too
+	/// narrow for their tabs has it.
+	PagesMenu,
 	/// Settings at a pane, scrolled to the row of this name.
 	SettingAt(Setting, &'static str),
 	/// Studio with the second layer from the front selected and Linked
@@ -217,7 +220,7 @@ impl View {
 			Self::Setting(Setting::Guests) | Self::GuestsFailed | Self::AddGuests => vec![Mod::Guests],
 			Self::Page(Page::Graph) => vec![Mod::Graph],
 			Self::Linked => vec![Mod::Linked],
-			Self::ModsOn => Mod::ALL.to_vec(),
+			Self::ModsOn | Self::PagesMenu => Mod::ALL.to_vec(),
 			_ => Vec::new(),
 		}
 	}
@@ -357,6 +360,9 @@ views! {
 	/// A window snapped beside a game stacks the picture, the scenes, and the
 	/// sound.
 	studio_compact: Still, Open::Studio { view: View::Page(Page::Studio), size: HALF, show: "show.toml", relay: false };
+	/// The smallest window with each mod on: the pages in one menu, open,
+	/// so their tabs leave REC and Go live clear.
+	studio_narrowest: Still, Open::Studio { view: View::PagesMenu, size: crate::ui::MIN_SIZE, show: "show.toml", relay: false };
 	/// A long message in a window as small as a 1024x768 screen leaves it:
 	/// it keeps between the page's columns, clear of Add a layer.
 	studio_said: Still, Open::Studio { view: View::Said(SAID), size: egui::vec2(1024.0, 681.0), show: "show.toml", relay: false };
@@ -2948,6 +2954,37 @@ fn add_invites_and_places_guests() {
 	quit(engine, &started, &runtime);
 }
 
+/// In the smallest window with every page's mod on, the pages are one menu,
+/// and picking one there turns to it. It draws no view.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_narrow_window_picks_a_page_from_its_menu() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
+	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, _, _) = window(app, &gpu, &runtime, crate::ui::MIN_SIZE, recent::Recent::default());
+	harness.step();
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio starts on its first frame")
+	};
+	for each in [Mod::Audio, Mod::Review, Mod::Graph] {
+		studio.switch(each, true);
+	}
+	harness.run_steps(4);
+	assert!(harness.query_by_label("Mix").is_none(), "no tab of its own");
+
+	harness.get_by_label(crate::ui::PAGES).click();
+	harness.run_steps(4);
+	harness.get_by_label("Graph").click();
+	harness.run_steps(4);
+	let App::Studio(studio) = &harness.state().app else {
+		panic!("the studio stays open")
+	};
+	assert_eq!(studio.shown().0, Page::Graph);
+}
+
 /// While a mod is off, its feature is held back where no page shows it: a
 /// key for it does nothing, a layer's menu offers no slot, a guest is not
 /// placed on their own, though the settings ask, and a guest waiting to be
@@ -3680,6 +3717,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		}
 		View::Setting(setting) | View::OnAirSetting(setting) => studio.open(*setting),
 		View::ModsOn => studio.turn(Page::Mods),
+		View::PagesMenu => studio.turn(Page::Studio),
 		View::SettingAt(setting, _) => studio.open(*setting),
 		View::Linked => studio.build(Side::Layers, Inspect::Layer, Some(1)),
 		View::Restart | View::CustomCanvas => studio.open(Setting::Show),
@@ -3855,6 +3893,10 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		}
 		View::Restart => {
 			harness.get_by_label("720p").click();
+			harness.run_steps(4);
+		}
+		View::PagesMenu => {
+			harness.get_by_label(crate::ui::PAGES).click();
 			harness.run_steps(4);
 		}
 		View::Published => {
