@@ -41,14 +41,13 @@ later failures seen through 2026-12-06:
 | Job | Result | Cause |
 | --- | --- | --- |
 | Software render, `just render-sw` | red 11-26 to 11-30 (5/5) | [The control journey adds its media without a web page field](/quest/m0/nightly-green/control-web-field.md) |
-| Software render, `just shots` | red 11-23 to 11-25 (3/3), masked since | [The mods shots test finishes well inside the CI timeout](/quest/m0/nightly-green/shots-mod-timeout.md) |
+| Software render, `just shots` | red 11-23 to 11-25 (3/3), masked since | the mods shots test, split per show so each finishes well inside the CI timeout |
 | macOS app, Bundle (x86_64) | red once, 11-27 | [The macOS disk image always detaches](/quest/m0/nightly-green/dmg-detach.md) |
-| Flatpak, Bundle (aarch64) | red 12-05 and 12-06 | [The aarch64 Flatpak bundle compiles without being killed by SIGTERM](/quest/m0/nightly-green/flatpak-aarch64-sigterm.md) |
+| Flatpak, Bundle (aarch64) | red 12-05 and 12-06 | fat LTO's link exhausted the runner's memory; fixed with thin LTO in [moq-dev/studio#356](https://github.com/moq-dev/studio/pull/356) |
 | v4l2loopback, macOS `just ci`, Windows build, Flatpak (x86_64), macOS app (arm64) | green | none |
 
 The Windows build job passed every run, so it does not overlap
-[the studio's checks on Windows](/quest/m0/windows-checks.md) or
-[Studio on Windows](/quest/m0/app-windows.md), which run the studio on
+[Studio on Windows](/quest/m0/app-windows.md), which runs the studio on
 real hardware.
 
 ## Related

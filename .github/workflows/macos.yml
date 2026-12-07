@@ -1,12 +1,12 @@
 name: macOS
 
-# Builds the macOS app bundle for each architecture, with CEF for browser
+# Builds the macOS app bundle for Apple silicon, with CEF for browser
 # sources and the virtual camera's extension, signs it ad hoc with the
 # release's hardened runtime and entitlements, less those only the release's
-# provisioning profile grants, runs the browser-source tests against it on Apple silicon,
-# packs it into a disk image, and checks the app in the image launches and
-# lists devices. Pull requests that change the packaging run it; nightly runs
-# it against main.
+# provisioning profile grants, runs the browser-source tests against it,
+# packs it into a disk image, and checks the app in the image launches,
+# lists devices, and records a clip that decodes. Pull requests that change
+# the packaging run it; nightly runs it against main.
 # release.yml calls it with `sign`, which signs and notarizes the app as the
 # Developer ID, then the disk image holding it, checks them again, and ships
 # the images.
@@ -49,8 +49,6 @@ jobs:
         include:
           - arch: arm64
             runs-on: macos-15
-          - arch: x86_64
-            runs-on: macos-15-intel
 
     steps:
       - name: Checkout
@@ -79,11 +77,8 @@ jobs:
       # kept logged in, and crashing alone. One at a time, since a test finds
       # its helper among the processes this one started. The harness builds in
       # the dev profile: only the bundle it drives needs release, and a second
-      # fat-LTO build of the studio would add an hour. Apple silicon only: the
-      # Intel runners' paravirtual GPU passes for Metal to the studio, but
-      # Chromium's GPU process cannot start ANGLE on it and the browser exits.
+      # LTO release build of the studio would double the longest step.
       - name: Browser sources
-        if: matrix.arch == 'arm64'
         env:
           MOQ_STUDIO_APP: ${{ github.workspace }}/kixel.live Studio.app
           MACOSX_DEPLOYMENT_TARGET: "13.0"
@@ -99,6 +94,12 @@ jobs:
 
       - name: Pack
         run: packaging/macos/dmg.sh "kixel.live Studio.app" "moq-studio-macos-${{ matrix.arch }}.dmg"
+
+      # smoke.sh checks its recording with FFmpeg, which the image lacks.
+      - name: Install FFmpeg
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: command -v ffmpeg || brew install ffmpeg
 
       - name: Smoke test
         run: packaging/macos/smoke.sh "moq-studio-macos-${{ matrix.arch }}.dmg"
@@ -134,15 +135,18 @@ jobs:
         include:
           - arch: arm64
             runs-on: macos-15
-          - arch: x86_64
-            runs-on: macos-15-intel
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: packaging/macos
+          # What smoke.sh runs: the clip it records and the check of the
+          # recording.
+          sparse-checkout: |
+            packaging/macos
+            packaging/recording.sh
+            rs/moq-scene/src/test_data/clip.mkv
           sparse-checkout-cone-mode: false
 
       - name: Download
@@ -249,6 +253,12 @@ jobs:
           [[ $assessment == *"source=Notarized Developer ID"* ]]
           # Allowed to install the camera extension.
           codesign -d --entitlements - --xml "kixel.live Studio.app" | grep com.apple.developer.system-extension.install >/dev/null
+
+      # smoke.sh checks its recording with FFmpeg, which the image lacks.
+      - name: Install FFmpeg
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: command -v ffmpeg || brew install ffmpeg
 
       # The app as the image holds it, which is what users run.
       - name: Smoke test
