@@ -11,9 +11,10 @@ VLC lists and seeks to.
 Planned 2026-11-09 (maintainer, /quest-plan), and held for later: ✅ m2
 (rejected: m1). Markers, their list and strip on REVIEW, and a clip around
 one shipped in [moq-dev/studio#209](https://github.com/moq-dev/studio/pull/209);
-the chapters wait on moq-mux, since the studio cannot place a moment in a
+the chapters need moq-mux, since the studio cannot place a moment in a
 finished file: where the movie starts on the program clock is known only
-inside moq-mux's export, and on moq's `main` its `Finish` is opaque.
+inside moq-mux's export. The pinned `moq` already takes chapters in
+`container::mp4`'s `Export::finish` and `repair`; the studio passes them.
 
 - Chapters are written when a recording becomes a regular MP4: as it stops
   or the studio quits (`finish` in `rs/moq-studio/src/record.rs`), and as a
@@ -28,7 +29,3 @@ inside moq-mux's export, and on moq's `main` its `Finish` is opaque.
   `Sidecar` then, since the two meet in `record.rs`.
 - Recommended: a chapter starts at each marker, with none before the first,
   since a marker is a moment, not a span.
-
-## Required
-
-- [moq-mux's MP4 chapters pinned](/quest/m2/pin-mp4-chapters.md) - brings moq-mux's chapters on a finished MP4 into the `moq` submodule

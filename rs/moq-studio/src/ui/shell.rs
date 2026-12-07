@@ -90,6 +90,10 @@ const EDGE: f32 = 5.0;
 /// How long a message shows, and a failure.
 const SAID: Duration = Duration::from_secs(4);
 const FAILED: Duration = Duration::from_secs(10);
+/// The narrowest room beside the page's columns that messages keep to; in
+/// less they span the stage, as a word to a line reads worse than covering
+/// a column.
+const MESSAGE_ROOM: f32 = 280.0;
 /// Room on the title bar's left for macOS's own window buttons.
 const TRAFFIC_LIGHTS: f32 = 64.0;
 
@@ -254,14 +258,21 @@ impl Panels {
 		};
 		let layout = Layout::new(size, shape, holds).translate(window.min.to_vec2());
 		ui.painter().rect_filled(window, 0, kit::BG);
-		self.page(ui, fx, snapshot, &layout);
+		let free = self.page(ui, fx, snapshot, &layout);
+		let free = if free.width() >= MESSAGE_ROOM {
+			free
+		} else {
+			layout.stage
+		};
 		self.title(ui, fx, snapshot, &layout);
 		if let Some(sidebar) = layout.sidebar {
 			self.sidebar(ui, fx, sidebar);
 		}
 		self.strip(ui, fx, snapshot, &layout);
+		// Banners stay at the top, clear of the columns' controls, and wide
+		// enough that a long diagnostic leaves their buttons in the window.
 		self.banners(ui.ctx(), layout.stage);
-		self.toast(ui.ctx(), layout.stage);
+		self.toast(ui.ctx(), free);
 		self.graph_window(ui.ctx(), layout.stage);
 		self.settings(ui.ctx(), fx);
 		self.details(ui.ctx(), layout.stage);
@@ -273,14 +284,16 @@ impl Panels {
 		}
 	}
 
-	/// The page in the stage's room.
-	fn page(&mut self, ui: &mut Ui, fx: &mut Fx, snapshot: &Snapshot, layout: &Layout) {
+	/// The page in the stage's room; returns the part of the stage its
+	/// columns leave free, where messages show.
+	fn page(&mut self, ui: &mut Ui, fx: &mut Fx, snapshot: &Snapshot, layout: &Layout) -> Rect {
 		let stage = layout.stage;
 		match self.page {
-			Page::Studio => self.build(ui, fx, stage, snapshot),
+			Page::Studio => return self.build(ui, fx, stage, snapshot),
 			// The program's card in "replay what" is the live picture.
 			Page::Review => self.review(ui, fx, stage, snapshot.shape),
 		}
+		stage
 	}
 
 	/// The live picture in its tally frame, filling `picture`.
@@ -920,10 +933,17 @@ impl Panels {
 				action = Some(chosen);
 			}
 		}
+		// A page being interacted with sees every key without consuming it,
+		// so Tab there can focus a pad too, and Space or Enter would then take
+		// its scene, or Delete remove it. The pad lets go; its keys stay the
+		// page's.
+		if response.has_focus() && (self.interact.has_keyboard() || self.interacting) {
+			response.surrender_focus();
+		}
 		// Delete or Backspace on a pad the keyboard focused, while no sheet or
 		// field has the keyboard. The selected layer's own Delete waits while
 		// one does, so the two never both act.
-		if response.has_focus() {
+		if response.has_focus() && !self.interact.has_keyboard() && !self.interacting {
 			self.pad_focused = true;
 			let modal = ui.ctx().memory(|memory| memory.top_modal_layer()).is_some();
 			// Once per press, never a key held down, which would go on to remove
@@ -1260,20 +1280,20 @@ impl Panels {
 			return;
 		}
 		let mut closed = false;
+		let margin = egui::Margin::symmetric(14, 8);
 		egui::Area::new(egui::Id::new("message"))
 			.order(egui::Order::Foreground)
 			.pivot(Align2::CENTER_BOTTOM)
 			.fixed_pos(pos2(stage.center().x, stage.bottom() - 16.0))
 			.show(ctx, |ui| {
-				kit::popover_frame()
-					.inner_margin(egui::Margin::symmetric(14, 8))
-					.show(ui, |ui| {
-						ui.set_max_width((stage.width() - 40.0).min(720.0));
-						ui.horizontal(|ui| {
-							ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
-							closed = ui.add(IconButton::new(Icon::Close, "Dismiss").small()).clicked();
-						});
+				kit::popover_frame().inner_margin(margin).show(ui, |ui| {
+					// 20 points clear of either side, margins included.
+					ui.set_max_width((stage.width() - 40.0 - margin.sum().x).min(720.0));
+					ui.horizontal(|ui| {
+						ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
+						closed = ui.add(IconButton::new(Icon::Close, "Dismiss").small()).clicked();
 					});
+				});
 			});
 		if closed {
 			self.message = None;
@@ -1711,11 +1731,13 @@ fn banner(
 		.pivot(Align2::CENTER_TOP)
 		.fixed_pos(top)
 		.show(ctx, |ui| {
+			let margin = egui::Margin::symmetric(14, 10);
 			kit::popover_frame()
 				.stroke(Stroke::new(1.0, color))
-				.inner_margin(egui::Margin::symmetric(14, 10))
+				.inner_margin(margin)
 				.show(ui, |ui| {
-					ui.set_max_width(width);
+					// `width` takes in the margins.
+					ui.set_max_width(width - margin.sum().x);
 					add(ui)
 				})
 		})

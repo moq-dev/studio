@@ -8,9 +8,9 @@ retries or a sleep. This covers the nightly and release Bundle jobs and the
 release's Sign job, which runs the same script.
 
 Alternatively, if a loop of at least 200 arm64 runs never hits the race,
-the quest closes with that count instead of a fix, but only once
-[the Intel drop](/quest/m0/macos-intel-drop.md) has merged, since the one
-failure was on the Intel leg.
+the quest closes with that count instead of a fix, but only once Studio
+has dropped Intel macOS from CI and releases, since the one failure was
+on the Intel leg.
 
 ## Plan
 
@@ -25,9 +25,8 @@ dmgbuild.core.DMGError: Unable to detach device cleanly: hdiutil: couldn't eject
 It is the only disk-image failure among the nightly, release, and PR Bundle
 jobs since the script landed in
 [moq-dev/studio#170](https://github.com/moq-dev/studio/pull/170) on
-2026-11-16. arm64 has never hit it, and
-[the Intel drop](/quest/m0/macos-intel-drop.md) (decided 2026-12-01 by the
-maintainer) removes the leg that did. Reproduce on arm64; the Goal's
+2026-11-16. arm64 has never hit it, and the 2026-12-01 decision to drop
+Intel macOS removes the leg that did. Reproduce on arm64; the Goal's
 count-based close applies when no shipped leg hits it. No single PR caused
 it, since the script has not changed since then. dmgbuild (pinned at 1.6.7 in
 `packaging/macos/dmg-requirements.txt`) already retries the detach

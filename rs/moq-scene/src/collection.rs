@@ -2415,6 +2415,10 @@ pub enum Source {
 		/// Microseconds added to its timestamps to put them on `clock`'s
 		/// timeline. A change plays on without opening the broadcast again.
 		offset: i64,
+		/// Added, saturating, to hang's priority for each of its tracks' kind
+		/// to fetch it at, as the composition ranks it. A change moves its
+		/// subscriptions in place.
+		priority: i8,
 	},
 }
 

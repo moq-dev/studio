@@ -17,7 +17,7 @@ catalog (`VideoConfig::preference`), so a consumer with no viewport, such as a
 recorder or a restream, takes it (rejected: always landscape).
 
 [moq-dev/studio#200](https://github.com/moq-dev/studio/pull/200) built the
-portrait picture as its own broadcast, with the same audio scene as the
+portrait picture as its own broadcast, with the same sound as the
 program. The composition keeps placing landscape only and lists only the
 landscape renditions. With the path gone, `moq_scene::PORTRAIT` and the rule
 refusing a published scene named `portrait` (`rs/moq-scene/src/format.rs`) go

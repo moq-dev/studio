@@ -596,7 +596,12 @@ impl Speakers {
 					.auto_shrink([false, true])
 					.show(ui, |ui| {
 						for found in speakers {
-							ui.selectable_value(speaker, Some(found.id.clone()), &found.name);
+							let row = ui.selectable_value(speaker, Some(found.id.clone()), &found.name);
+							// egui leaves a row Tab focuses where it is, which may be
+							// clipped, so Enter would pick an output out of sight.
+							if row.gained_focus() {
+								row.scroll_to_me(None);
+							}
 						}
 					});
 			}
@@ -617,12 +622,13 @@ mod tests {
 
 	use super::*;
 
-	/// However many outputs a desktop lists, the picker opened from a button
-	/// at the foot of a short window stays in it, and the wheel scrolls to
-	/// the last output to pick it.
-	#[test]
-	fn many_outputs_scroll_in_the_window() {
-		const WINDOW: Vec2 = vec2(800.0, 400.0);
+	const WINDOW: Vec2 = vec2(800.0, 400.0);
+
+	/// The output picker over 28 outputs, opened from a button at the foot of
+	/// a short window; its state is the outputs, the pick, the popover's rect,
+	/// and whether the kit's faces, which take effect a frame later, are
+	/// installed.
+	fn many_outputs() -> egui_kittest::Harness<'static, (Speakers, Option<String>, Rect, bool)> {
 		let listing = (1..=28)
 			.map(|at| mix::Speaker {
 				id: format!("out{at}"),
@@ -633,9 +639,7 @@ mod tests {
 			listing: Some(Ok(listing)),
 			pending: None,
 		};
-		// The outputs, the pick, the popover's rect, and whether the kit's
-		// faces, which take effect a frame later, are installed.
-		let mut harness = egui_kittest::Harness::builder().with_size(WINDOW).build_ui_state(
+		egui_kittest::Harness::builder().with_size(WINDOW).build_ui_state(
 			|ui, (speakers, speaker, popover, ready): &mut (Speakers, Option<String>, Rect, bool)| {
 				if !std::mem::replace(ready, true) {
 					kit::install(ui.ctx());
@@ -657,7 +661,15 @@ mod tests {
 				});
 			},
 			(speakers, None, Rect::NOTHING, false),
-		);
+		)
+	}
+
+	/// However many outputs a desktop lists, the picker opened from a button
+	/// at the foot of a short window stays in it, and the wheel scrolls to
+	/// the last output to pick it.
+	#[test]
+	fn many_outputs_scroll_in_the_window() {
+		let mut harness = many_outputs();
 		harness.run();
 		let window = Rect::from_min_size(pos2(0.0, 0.0), WINDOW);
 		let popover = harness.state().2;
@@ -685,6 +697,30 @@ mod tests {
 		harness.get_by_label("Output 28").click();
 		harness.run();
 		assert_eq!(harness.state().1.as_deref(), Some("out28"));
+	}
+
+	/// Tabbing to an output below the fold scrolls it into sight, so Enter
+	/// never picks an output the list hides.
+	#[test]
+	fn a_tabbed_output_scrolls_into_sight() {
+		let mut harness = many_outputs();
+		harness.run();
+		let popover = harness.state().2;
+		for _ in 0..40 {
+			if harness.get_by_label("Output 20").is_focused() {
+				break;
+			}
+			harness.key_press(egui::Key::Tab);
+			harness.run();
+		}
+		assert!(harness.get_by_label("Output 20").is_focused(), "Tab reaches Output 20");
+		// The scroll animates, a frame at a time.
+		harness.run_steps(60);
+		let row = harness.get_by_label("Output 20").rect();
+		assert!(popover.contains_rect(row), "{row:?} in {popover:?}");
+		harness.key_press(egui::Key::Enter);
+		harness.run();
+		assert_eq!(harness.state().1.as_deref(), Some("out20"));
 	}
 
 	/// The taper runs from silence to the most boost, unity where the slider

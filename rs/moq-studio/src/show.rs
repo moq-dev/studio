@@ -351,7 +351,10 @@ pub fn latest(dir: &Path) -> Option<PathBuf> {
 	let scenes = entries.filter_map(|entry| {
 		let entry = entry.ok()?;
 		let name = entry.file_name().into_string().ok()?;
-		let sibling = name.ends_with(".history.toml") || name.ends_with(".stream.toml");
+		// A show recording beside its scene file drops its markers there too.
+		let sibling = [".history.toml", ".stream.toml", crate::recording_name::MARKERS]
+			.iter()
+			.any(|suffix| name.ends_with(suffix));
 		if !name.ends_with(".toml") || sibling {
 			return None;
 		}
@@ -690,8 +693,8 @@ mod tests {
 		);
 	}
 
-	/// The latest show is the scene file written last, never a history or
-	/// stream settings beside one.
+	/// The latest show is the scene file written last, never a history,
+	/// stream settings, or markers beside one.
 	#[test]
 	#[expect(clippy::disallowed_types, reason = "a file's modified time, which std sets")]
 	fn finds_the_latest_show() {
@@ -703,6 +706,7 @@ mod tests {
 			("My Show 2.toml", 20),
 			("My Show.history.toml", 30),
 			("My Show.stream.toml", 30),
+			("My Show 2026-11-25 10-00-00-0123456789abcdef.markers.toml", 35),
 			("logo.png", 40),
 		] {
 			let file = std::fs::File::create(dir.path().join(name)).unwrap();

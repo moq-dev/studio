@@ -392,6 +392,7 @@ mod tests {
 				path: "remote/cam".into(),
 				instance: None,
 				offset: 0,
+				priority: 0,
 			},
 		];
 		for source in kinds {

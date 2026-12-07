@@ -20,10 +20,10 @@ cameras through the camera portal, which asks once, and files under your home
 directory. The virtual camera is its PipeWire node only, since the sandbox
 has no `/dev/video*`.
 
-On macOS 13 or later, each release ships the app for Apple silicon
-(`moq-studio-macos-arm64.dmg`) and Intel (`moq-studio-macos-x86_64.dmg`),
-signed and notarized. Open the disk image and drag **kixel.live Studio** to
-Applications. Opened from Finder or the Dock, it opens
+On macOS, Studio runs on Apple silicon only and requires macOS 13 or later.
+Each release ships the signed and notarized `moq-studio-macos-arm64.dmg`.
+Open the disk image and drag **kixel.live Studio** to Applications.
+Opened from Finder or the Dock, it opens
 [your shows](#your-shows). macOS asks you to grant it the camera, microphone, and Screen &
 System Audio Recording permissions, the last in System Settings > Privacy &
 Security. Run it from a terminal with the flags below as
@@ -2002,8 +2002,10 @@ goes once `moq play` plays compositions.
   and neither its pictures nor its sound play; the switch holds across
   compositions, and a source the composition no longer lets a viewer toggle
   plays, whatever its switch said.
-- `priority` is not applied yet: every source is fetched at hang's
-  priorities, as the program is.
+- Each source is fetched at its `priority`: hang's priority for each of its
+  tracks' kinds plus it, so under congestion the lowest-ranked sources
+  degrade first. A new composition changing only a priority moves the
+  fetch in place, never opening the broadcast again.
 - Sound needs a build with `capture`; without it the window says so in the
   log and plays the pictures alone.
 
@@ -2035,10 +2037,13 @@ numbered after the first, since players show only one video track. Every
 segment and source file carries the same recording ID, and each new start
 gets its own ID even within the same second. Studio shortens long show and
 source names and includes a fingerprint so names with the same prefix stay
-distinct in REVIEW. Older names still appear in REVIEW. A file
-starts with up to 2 s from before it opened, so a recording starts a little
-early, and a track that goes on into the next file, such as the program
-audio, repeats up to 2 s of the last. The
+distinct in REVIEW. Older names still appear in REVIEW. A new recording
+starts at the live edge, at the first group that covers the moment it opened,
+so it starts at most one group early rather than with the seconds before it,
+and a file that goes on from another, after its tracks were replaced, starts
+up to 2 s back, so a track that goes on, such as the program audio, repeats up
+to 2 s of the last rather than losing what was published while it finished. A
+file that falls 2 s behind, such as on a stalled disk, skips what it missed. The
 program and local sources are read from the studio's own broadcasts, never what
 the relay serves, so a recording starts and stops without touching the live
 stream. Its sound is encoded a second time for it while recording: what the
@@ -2444,7 +2449,7 @@ just shots   # Render views of the window to PNG in target/shots
 
 Windows has no Nix, so there `just check-rust` and `just test-rust` run the
 Rust half of `just check` and `just test` natively, from Git Bash; the
-pre-push hook runs `just check-rust` in place of `just ci`.
+pre-push hook runs both, in that order, in place of `just ci`.
 
 `just shots studio audio` renders only the views named, each a test in
 `rs/moq-studio/src/shots.rs` that draws one state of the window, the studio

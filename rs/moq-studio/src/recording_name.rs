@@ -8,7 +8,7 @@ use kio::clock::Wall;
 pub const MAX_NAME: usize = 255;
 pub const UNFINISHED: &str = ".unfinished";
 const MP4: &str = ".mp4";
-const MARKERS: &str = ".markers.toml";
+pub(crate) const MARKERS: &str = ".markers.toml";
 const REPAIRED: &str = ".repaired";
 const STAMP: &str = "2026-11-03T12-00-00Z";
 const RUN_BYTES: usize = 32;

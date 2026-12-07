@@ -19,8 +19,11 @@ Vulkan encode forward, from its m5 to m3 with the studio as its consumer
 accepting 30 fps on AMD until then). This machine's RADV (Nix Mesa 26.3,
 RDNA2 iGPU) exposes `VK_KHR_video_encode_h264` and `_h265`.
 
-Advance with `just upgrade-moq` in its own PR. Validate on that desktop with
-a release build: a new show's canvas runs at 60 fps, and the probe picked the
+Advance with `just upgrade-moq` in its own PR. The encoder is behind its own
+moq-video feature, and the studio takes moq-video without default features,
+so that PR also forwards the feature (beside `vaapi` in
+`rs/moq-studio/Cargo.toml`) and turns it on wherever the release builds turn
+`vaapi` on. Validate on that desktop with a release build of those features: a new show's canvas runs at 60 fps, and the probe picked the
 Vulkan encoder reading the canvas on the GPU, not the readback route.
 
 ## Hosts

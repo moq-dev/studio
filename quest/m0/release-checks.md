@@ -91,8 +91,7 @@ the environment does not admit (check its rules with
   the run's jobs (`gh api .../actions/runs/<id>/jobs`) must be `skipped`.
 - Dispatch a dry run with every suite passing. The stub must pass, which
   shows the graph lets a green candidate through to Publish. While
-  [the control journey](/quest/m0/nightly-green/control-web-field.md) or
-  [the mods shots test](/quest/m0/nightly-green/shots-mod-timeout.md)
+  [the control journey](/quest/m0/nightly-green/control-web-field.md)
   still fails on `main`, stub Software render on that branch too.
 
 Keep Publish and the stub on one `needs` list (a YAML anchor), so the stub

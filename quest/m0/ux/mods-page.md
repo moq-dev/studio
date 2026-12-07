@@ -21,6 +21,17 @@ With it:
 
 ## Plan
 
+The Phone remote mod needs a room too: its **Set up the room**
+(`rs/moq-studio/src/ui/remotes.rs`) opens the Guests pane today, so room
+setup stays reachable from Remote with Guest rooms off, and only the
+guest-only controls hide. Open, for the maintainer before this lands: by the
+decision below, a room set up only for Phone remote would switch Guest rooms
+on; ask whether only guest use, such as an invite made, should count.
+
+`AGENTS.md` names `Settings > Mods` as where niche features live; update it
+to the MODS page in the same PR, keeping every mod off and hidden until
+enabled.
+
 Found trying Add on 2026-11-27 (maintainer, [Try Add](/quest/m1/try-add.md)).
 
 Decided 2026-11-27 (maintainer, /quest-plan):

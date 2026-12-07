@@ -22,8 +22,9 @@ impl Panels {
 	/// live picture, or the scene open off air under its banner, in the
 	/// middle, and the inspector on the right, or among the rail's tabs when
 	/// the window is narrow. The inspector stays whether or not a layer is
-	/// selected, so selecting one never resizes the picture.
-	pub(super) fn build(&mut self, ui: &mut Ui, fx: &mut Fx, stage: egui::Rect, snapshot: &Snapshot) {
+	/// selected, so selecting one never resizes the picture. Returns the
+	/// middle, which messages keep to so they cover neither column.
+	pub(super) fn build(&mut self, ui: &mut Ui, fx: &mut Fx, stage: egui::Rect, snapshot: &Snapshot) -> egui::Rect {
 		let side = (stage.width() * 0.22).clamp(*SIDE.start(), *SIDE.end());
 		let wide = stage.width() >= side * 2.0 + 360.0;
 		let left = self.rail.then(|| stage.with_max_x(stage.left() + side));
@@ -91,7 +92,7 @@ impl Panels {
 			}
 			self.build_keys(ui);
 			self.add_modal(ui, middle);
-			return;
+			return middle;
 		};
 		let (edited, other) = match self.format {
 			Format::Landscape => (landscape, portrait),
@@ -123,6 +124,7 @@ impl Panels {
 		self.shown_in(ui, under.with_min_x(tabs.right() + 12.0), None);
 		self.build_keys(ui);
 		self.add_modal(ui, middle);
+		middle
 	}
 
 	/// The portrait picture's canvas while Studio edits a scene drawn in both,
