@@ -9,8 +9,11 @@ use std::sync::atomic::{AtomicU16, Ordering};
 /// A feature most streamers never use, built in but hidden until switched on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Mod {
-	/// Audio scenes, their sends, and the MIX page.
-	Audio,
+	/// Per-layer Stream and Recording toggles, for a recording mixed apart
+	/// from the stream. Saved as `Audio`, the name older builds read, so the
+	/// setting holds across versions.
+	#[serde(rename = "Audio")]
+	Mix,
 	/// The REVIEW page, the replay buffer, clips, and markers.
 	Review,
 	/// Scene slots and layers keeping out of the way.
@@ -38,7 +41,7 @@ impl Mod {
 	/// Each mod, in the order the MODS page lists them.
 	pub const ALL: [Self; 11] = [
 		Self::Guests,
-		Self::Audio,
+		Self::Mix,
 		Self::Review,
 		Self::Studio,
 		Self::Layout,
@@ -52,7 +55,7 @@ impl Mod {
 
 	pub fn name(self) -> &'static str {
 		match self {
-			Self::Audio => "Audio scenes & routes",
+			Self::Mix => "Separate recording mix",
 			Self::Review => "Replay & review",
 			Self::Layout => "Smart layout",
 			Self::Formats => "Both formats",
@@ -69,7 +72,7 @@ impl Mod {
 	/// Who it is for, in a line under its name.
 	pub fn who(self) -> &'static str {
 		match self {
-			Self::Audio => "For shows whose headphones or recording need a mix of their own.",
+			Self::Mix => "For shows whose recording needs a mix of its own.",
 			Self::Review => "For gaming and sports streams that replay the big moment.",
 			Self::Layout => "For talk shows whose guests come and go.",
 			Self::Formats => "For streaming to phones in portrait, alone or beside landscape.",
@@ -87,7 +90,7 @@ impl Mod {
 	/// `just mod-pictures` renders it.
 	pub fn picture(self) -> &'static [u8] {
 		match self {
-			Self::Audio => include_bytes!("../mods/audio.webp"),
+			Self::Mix => include_bytes!("../mods/mix.webp"),
 			Self::Review => include_bytes!("../mods/review.webp"),
 			Self::Layout => include_bytes!("../mods/layout.webp"),
 			Self::Formats => include_bytes!("../mods/formats.webp"),
@@ -104,8 +107,8 @@ impl Mod {
 	/// What it adds, in a line under its name.
 	pub fn help(self) -> &'static str {
 		match self {
-			Self::Audio => {
-				"Separate mixes for the stream, headphones, and the recording, on a MIX page with sends and routes."
+			Self::Mix => {
+				"Keep a layer's sound out of the stream or the recording alone, such as music only one may carry."
 			}
 			Self::Review => "A REVIEW page: replay the last moments, save clips, and mark moments of the stream.",
 			Self::Layout => "Slots that tile a scene's guests, and layers that keep out of the way of what matters.",
@@ -116,7 +119,7 @@ impl Mod {
 			Self::Published => {
 				"Scenes and sources as broadcasts of their own, at their own size, with their own virtual camera."
 			}
-			Self::Graph => "Every source, scene, and audio scene, drawn as one map you can wire.",
+			Self::Graph => "Every source and scene, drawn as one map you can wire.",
 			Self::Linked => {
 				"Where else a layer's source shows, sharing its look, and a copy of its own to edit it apart."
 			}
@@ -127,7 +130,7 @@ impl Mod {
 	/// What else the palette finds it by.
 	pub fn words(self) -> &'static [&'static str] {
 		match self {
-			Self::Audio => &["mix", "bus", "sends", "headphones", "monitor"],
+			Self::Mix => &["mix", "recording", "stream", "music", "split"],
 			Self::Review => &["replay", "clip", "marker", "instant"],
 			Self::Layout => &["slots", "keep out of the way", "dodge", "tile"],
 			Self::Formats => &["portrait", "vertical", "dual", "phones"],
@@ -198,12 +201,8 @@ mod tests {
 	fn load_replaces() {
 		let mods = Mods::default();
 		mods.set(Mod::Studio, true);
-		mods.load(&[Mod::Remote, Mod::Audio]);
-		assert_eq!(
-			mods.saved(),
-			[Mod::Audio, Mod::Remote],
-			"only those, in the page's order"
-		);
+		mods.load(&[Mod::Remote, Mod::Mix]);
+		assert_eq!(mods.saved(), [Mod::Mix, Mod::Remote], "only those, in the page's order");
 	}
 
 	/// Each picture decodes, at the size `just mod-pictures` makes them.

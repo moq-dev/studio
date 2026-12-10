@@ -31,6 +31,7 @@ use crate::snap::{self, Grab, Snap};
 use crate::{mix, record};
 
 mod add;
+mod audio;
 mod build;
 mod cue;
 mod dark;
@@ -43,7 +44,6 @@ mod layers;
 mod layout;
 mod levels;
 mod live;
-mod mixer;
 mod mods;
 mod multiview;
 mod palette;
@@ -53,14 +53,11 @@ mod settings;
 mod shell;
 mod shows;
 mod slots;
-mod sound;
 mod start;
 
 #[cfg(test)]
 pub(crate) use add::Kind as AddKind;
 use levels::Levels;
-#[cfg(test)]
-pub(crate) use mixer::View as MixView;
 #[cfg(test)]
 pub(crate) use mods::layout_off;
 #[cfg(test)]
@@ -80,24 +77,21 @@ pub(crate) enum Page {
 	/// and the inspector.
 	#[default]
 	Studio,
-	/// Every sound and audio scene, with its sends.
-	Mix,
 	/// Replays, clips, and recordings.
 	Review,
-	/// Every source, scene, and audio scene, as one map to wire.
+	/// Every source and scene, as one map to wire.
 	Graph,
 	/// Each feature most streamers never use, as a card to switch it on.
 	Mods,
 }
 
 impl Page {
-	const ALL: [Self; 5] = [Self::Studio, Self::Mix, Self::Review, Self::Graph, Self::Mods];
+	const ALL: [Self; 4] = [Self::Studio, Self::Review, Self::Graph, Self::Mods];
 
 	/// The mod that must be on for the page to be listed, if any.
 	fn needs(self) -> Option<Mod> {
 		match self {
 			Self::Studio | Self::Mods => None,
-			Self::Mix => Some(Mod::Audio),
 			Self::Review => Some(Mod::Review),
 			Self::Graph => Some(Mod::Graph),
 		}
@@ -106,7 +100,6 @@ impl Page {
 	fn name(self) -> &'static str {
 		match self {
 			Self::Studio => "Studio",
-			Self::Mix => "Mix",
 			Self::Review => "Review",
 			Self::Graph => "Graph",
 			Self::Mods => "Mods",
@@ -116,7 +109,6 @@ impl Page {
 	fn icon(self) -> Icon {
 		match self {
 			Self::Studio => Icon::Live,
-			Self::Mix => Icon::Mix,
 			Self::Review => Icon::Review,
 			Self::Graph => Icon::Link,
 			Self::Mods => Icon::Advanced,
@@ -207,7 +199,6 @@ impl Setting {
 			Self::Recording => &[
 				("Each source too", &["iso", "separate", "files"], None),
 				("Picture", &["video"], None),
-				("Sound", &["audio"], Some(Mod::Audio)),
 			],
 			Self::Hotkeys => &[],
 			Self::Guests => &[
@@ -339,7 +330,6 @@ impl Studio {
 			page: Page::default(),
 			locked: false,
 			rail: true,
-			sound_options: None,
 			setting: None,
 			details: false,
 			side: Side::default(),
@@ -369,13 +359,11 @@ impl Studio {
 			drag: None,
 			legend: false,
 			title_needs: 0.0,
-			renaming_audio: None,
 			renaming_pad: None,
 			removing_pad: None,
 			pad_focused: false,
 			speaker: None,
-			speakers: mixer::Speakers::default(),
-			desk: mixer::Desk::default(),
+			speakers: audio::Speakers::default(),
 			canvas: None,
 			sizes: BTreeMap::new(),
 			adding: add::Adding::default(),
@@ -576,11 +564,6 @@ impl Studio {
 		self.panels.rail = open;
 	}
 
-	/// Open the options of the sound called `name`, as its gear would.
-	pub(crate) fn sound_options(&mut self, name: &str) {
-		self.panels.sound_options = Some(name.to_string());
-	}
-
 	/// Add `source` as `name` to the edited scene, as its card in Add would.
 	pub(crate) fn add_card(&mut self, name: &str, source: Source) {
 		let pick = devices::Pick {
@@ -594,13 +577,6 @@ impl Studio {
 	/// Edit `format`'s picture on Studio, as its tab under the picture would.
 	pub(crate) fn edit_format(&mut self, format: Format) {
 		self.panels.format = format;
-	}
-
-	/// Turn to MIX in `view`, with the strip of the sound called `opened`
-	/// open, as clicking its name would.
-	pub(crate) fn mix(&mut self, view: mixer::View, opened: Option<&str>) {
-		self.panels.page = Page::Mix;
-		self.panels.desk = mixer::Desk::new(view, opened);
 	}
 
 	/// List `listing` as this machine's devices, in place of any listing
@@ -965,8 +941,6 @@ struct Panels {
 	locked: bool,
 	/// Whether the Studio page's left rail, the layers and Add, is open.
 	rail: bool,
-	/// The sound whose options popover is open in the strip, by name.
-	sound_options: Option<String>,
 	/// The Settings window's tab, while it is open.
 	setting: Option<Setting>,
 	/// Whether the stream's health shows in detail.
@@ -1037,9 +1011,6 @@ struct Panels {
 	/// The width the title bar's full controls took when last drawn, past
 	/// which it draws them compact.
 	title_needs: f32,
-	/// The audio scene its strip's sheet renames, by name, and the name typed
-	/// so far.
-	renaming_audio: Option<(String, String)>,
 	/// The scene its pad's sheet renames, by name, and the name typed so far.
 	renaming_pad: Option<(String, String)>,
 	/// The scene its pad's sheet asks whether to remove, by name.
@@ -1050,9 +1021,7 @@ struct Panels {
 	/// The output Listen plays on, by [`mix::Speaker::id`], or `None` for the
 	/// system default. Saved per user, not in the shared scene file.
 	speaker: Option<String>,
-	speakers: mixer::Speakers,
-	/// The MIX page's view and the strip open on it.
-	desk: mixer::Desk,
+	speakers: audio::Speakers,
 	/// The custom canvas the Show pane holds until it is applied, or `None`
 	/// while it shows the collection's by name.
 	canvas: Option<Canvas>,
@@ -1101,7 +1070,7 @@ struct Panels {
 	renaming_show: Option<(String, String)>,
 	/// The quick start's state, while the picture is empty.
 	quick: start::QuickStart,
-	/// Each sound's and audio scene's recent levels, for the meters.
+	/// Each sound's and the stream's recent levels, for the meters.
 	levels: Levels,
 	graph: graph::View,
 	/// The REVIEW page's strip, cards, and what is dragged on it.
@@ -1856,9 +1825,6 @@ enum SceneAction {
 	Remove(usize),
 	/// Publish it, or stop.
 	Publish(usize, bool),
-	/// Carry the audio scene by this name while published, or the one on
-	/// program.
-	Audio(usize, Option<String>),
 	/// Make it the scene the panic key cuts to, or stop.
 	Safe(usize, bool),
 }
@@ -1870,68 +1836,12 @@ impl SceneAction {
 			| Self::Move(index, _)
 			| Self::Remove(index)
 			| Self::Publish(index, _)
-			| Self::Audio(index, _)
 			| Self::Safe(index, _) => *index,
 		}
 	}
 }
 
-/// A strip of the mixer, which sends into audio scenes: a source's sound, or
-/// an audio scene, each by name.
-#[derive(Clone, Copy)]
-enum Strip<'a> {
-	Sound(&'a str),
-	Scene(&'a str),
-}
-
-impl Strip<'_> {
-	/// The strip as an edit's label names it.
-	fn what(self) -> String {
-		match self {
-			Self::Sound(name) => format!("`{name}`"),
-			Self::Scene(name) => format!("audio scene `{name}`"),
-		}
-	}
-
-	/// What sending it into the audio scene `to`, or stopping, is called in
-	/// the history.
-	fn label(self, to: &str, on: bool) -> String {
-		let what = self.what();
-		match on {
-			true => format!("Put {what} in `{to}`"),
-			false => format!("Take {what} out of `{to}`"),
-		}
-	}
-
-	/// Send it into the audio scene `to` of `scenes`, or stop; whether that
-	/// changed them.
-	fn send(self, scenes: &mut [moq_scene::AudioScene], to: &str, on: bool) -> bool {
-		let Some(into) = scenes.iter_mut().find(|scene| scene.name == to) else {
-			return false;
-		};
-		let (held, name) = match self {
-			Self::Sound(name) => (&mut into.sounds, name),
-			Self::Scene(name) => (&mut into.scenes, name),
-		};
-		match on {
-			true => held.insert(name.to_string()),
-			false => held.remove(name),
-		}
-	}
-}
-
-/// `scenes` with the one called `name` on program instead, and the edit's
-/// label.
-fn on_program(scenes: &[moq_scene::AudioScene], name: &str) -> (Vec<moq_scene::AudioScene>, String) {
-	let mut next = scenes.to_vec();
-	for scene in &mut next {
-		scene.program = scene.name == name;
-	}
-	(next, format!("Put audio scene `{name}` on program"))
-}
-
-/// A sound's mute, gain, pan, and delay, as its Audio panel strip and Graph node
-/// show them, and the change made to `audio` with its label and gesture.
+/// A sound's mute, gain, pan, and delay, as its Graph node shows them, and the change made to `audio` with its label and gesture.
 fn strip_controls(
 	ui: &mut Ui,
 	gestures: &mut Gestures,
@@ -2022,14 +1932,9 @@ fn strip_controls(
 	change
 }
 
-/// What a scene's settings offer beside Safe, by the mods on: `None` without
-/// Published scenes, or its Publish switch, with the audio scenes and the one
-/// on program to pick what it carries from while Audio scenes & routes is on.
-type Publish<'a> = Option<Option<(&'a [moq_scene::AudioScene], &'a str)>>;
-
-/// A scene's Publish setting, and the audio scene its broadcast carries
-/// while published, as its Scenes panel row and Graph node show them.
-fn scene_settings(ui: &mut Ui, index: usize, scene: &Scene, publish: Publish<'_>) -> Option<SceneAction> {
+/// A scene's Safe setting, and its Publish setting if `publish`, as the
+/// inspector and its Graph node show them.
+fn scene_settings(ui: &mut Ui, index: usize, scene: &Scene, publish: bool) -> Option<SceneAction> {
 	let mut action = None;
 	let mut safe = scene.safe;
 	if ui
@@ -2039,7 +1944,9 @@ fn scene_settings(ui: &mut Ui, index: usize, scene: &Scene, publish: Publish<'_>
 	{
 		action = Some(SceneAction::Safe(index, safe));
 	}
-	let Some(audio) = publish else { return action };
+	if !publish {
+		return action;
+	}
 	let mut published = scene.published;
 	if ui
 		.add(kit::Toggle::new(&mut published).label("Publish"))
@@ -2047,25 +1954,6 @@ fn scene_settings(ui: &mut Ui, index: usize, scene: &Scene, publish: Publish<'_>
 		.changed()
 	{
 		action = Some(SceneAction::Publish(index, published));
-	}
-	if scene.published
-		&& let Some((audio_scenes, program_audio)) = audio
-	{
-		let on_program = format!("on program ({program_audio})");
-		let mut audio = scene.audio.clone();
-		egui::ComboBox::from_id_salt(("scene audio", index))
-			.selected_text(audio.as_deref().unwrap_or(&on_program))
-			.show_ui(ui, |ui| {
-				ui.selectable_value(&mut audio, None, &on_program);
-				for scene in audio_scenes {
-					ui.selectable_value(&mut audio, Some(scene.name.clone()), &scene.name);
-				}
-			})
-			.response
-			.on_hover_text("The audio scene its broadcast carries");
-		if audio != scene.audio {
-			action = Some(SceneAction::Audio(index, audio));
-		}
 	}
 	action
 }
@@ -2417,8 +2305,8 @@ struct New {
 	size: Option<[u32; 2]>,
 }
 
-/// Add `new`, placed among its layers if it has a picture and heard in the
-/// audio scene on program if it has sound. Returns its name.
+/// Add `new`, placed among its layers: its picture, which plays its sound
+/// too, or a sound layer of a source with sound alone. Returns its name.
 fn add(state: &mut State, new: New) -> anyhow::Result<String> {
 	let New {
 		name,
@@ -2431,20 +2319,24 @@ fn add(state: &mut State, new: New) -> anyhow::Result<String> {
 		!state.collection().sources.contains_key(&name),
 		"there is already a source named `{name}`"
 	);
-	let heard = source.has_audio();
-	let placed = layer.filter(|_| source.has_video()).map(|layer| {
-		let picture = add::Picture {
-			size,
-			..add::Picture::of(&source)
-		};
-		let (index, item) = add::put(state, &layer, &name, picture);
-		(layer, index, item)
-	});
+	let placed = layer
+		.filter(|_| source.has_video() || source.has_audio())
+		.map(|layer| match source.has_video() {
+			true => {
+				let picture = add::Picture {
+					size,
+					..add::Picture::of(&source)
+				};
+				let (index, item) = add::put(state, &layer, &name, picture);
+				(layer, index, item)
+			}
+			false => {
+				let front = state.collection().items(&layer).map_or(0, <[Item]>::len);
+				(layer, front, Item::new(name.clone(), moq_scene::Rect::default()))
+			}
+		});
 	edit(state, format!("Add `{name}`"), None, |draft| {
 		draft.set_source(&name, Some(source))?;
-		if heard {
-			draft.hear(&name)?;
-		}
 		if let Some((layer, index, item)) = placed {
 			draft.insert_item(&layer, index, item)?;
 		}
@@ -3186,20 +3078,40 @@ toggle = true
 	}
 
 	/// A scene duplicated with its own copies keeps an unfilled role as the
-	/// role, as it does a scene drawn in it, and copies a filled one.
+	/// role, as it does a scene drawn in it, and copies a filled one. Sound
+	/// layers, a microphone's or a music file's, stay linked.
 	#[test]
 	fn an_unfilled_role_gets_no_copy_of_its_own() {
 		let mut collection = Collection::new();
 		let color = moq_scene::Rgba([255, 255, 255, 255]);
 		collection.sources.insert("game".into(), Source::Color { color });
 		collection.sources.insert("Main".into(), Source::Role { source: None });
-		assert!(!build::own_copy(&collection, "Main"), "nothing to copy");
-		assert!(build::own_copy(&collection, "game"));
+		let shown = |source: &str| Item::new(source, moq_scene::Rect::fill(&collection.canvas));
+		assert!(!build::own_copy(&collection, &shown("Main")), "nothing to copy");
+		assert!(build::own_copy(&collection, &shown("game")));
 		let filled = Source::Role {
 			source: Some("game".into()),
 		};
 		collection.sources.insert("Main".into(), filled);
-		assert!(build::own_copy(&collection, "Main"), "the source filling it");
+		assert!(build::own_copy(&collection, &shown("Main")), "the source filling it");
+
+		collection.sources.insert("Mic".into(), Source::Microphone { id: None });
+		let music = Source::Media {
+			path: "bed.mp3".into(),
+			looping: true,
+			restart: false,
+		};
+		collection.sources.insert("bed".into(), music);
+		let sound = |source: &str| Item::new(source, moq_scene::Rect::default());
+		assert!(
+			!build::own_copy(&collection, &sound("Mic")),
+			"a microphone stays linked"
+		);
+		assert!(!build::own_copy(&collection, &sound("bed")), "music stays linked");
+		assert!(
+			build::own_copy(&collection, &shown("bed")),
+			"a video has a picture to copy"
+		);
 	}
 
 	/// A duplicated scene is laid out as the original in both formats, but is

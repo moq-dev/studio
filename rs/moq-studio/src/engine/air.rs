@@ -320,7 +320,7 @@ impl Engine {
 	/// Go live to `destination`: dial each relay, failing with why when none
 	/// takes the session, then open the program's encoders and announce its
 	/// broadcast, and each published scene's beneath it. The program audio
-	/// follows the audio scene on program, and guests' return feeds show the
+	/// follows the stream's mix, and guests' return feeds show the
 	/// program from now on.
 	///
 	/// Call inside the tokio runtime that serves the relay connections.
@@ -475,7 +475,7 @@ impl Engine {
 			reclaim: self.program.reclaim.clone(),
 			graded: Some(publisher.scenes.clone()),
 		};
-		// The audio scene on program, encoded on the runtime, never the
+		// The stream's mix, encoded on the runtime, never the
 		// program clock's thread.
 		let mut follow = self.program_audio.follow();
 		// A stream before this one whose audio failed is not this one's.

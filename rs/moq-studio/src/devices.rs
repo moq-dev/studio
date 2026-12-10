@@ -88,9 +88,7 @@ async fn find() -> Listing {
 		source: Source::Microphone { id: Some(device.id) },
 		size: None,
 	});
-	if cfg!(target_os = "macos")
-		&& let Ok(audio) = &mut audio
-	{
+	if SYSTEM_AUDIO && let Ok(audio) = &mut audio {
 		audio.push(Pick {
 			name: "System audio".into(),
 			source: Source::SystemAudio,
@@ -105,6 +103,10 @@ async fn find() -> Listing {
 		audio,
 	}
 }
+
+/// Whether this build captures the computer's sound: on macOS, with the
+/// `capture` feature. Linux and Windows wait on moq's capture of it.
+pub const SYSTEM_AUDIO: bool = cfg!(all(target_os = "macos", feature = "capture"));
 
 /// Whether screens and windows are captured only through the system's
 /// picker here: on a Wayland desktop, whose screens X11 cannot capture.

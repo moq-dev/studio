@@ -50,7 +50,7 @@ impl Panels {
 		// Where a mod's Show me lights the inspector: its column, or the rail
 		// it is a tab of when narrow.
 		if let Some(column) = right.or(left) {
-			for row in [super::mods::SLOT, super::mods::LINKED] {
+			for row in [super::mods::SLOT, super::mods::LINKED, super::mods::MIX] {
 				super::settings::sought(ui, row, column);
 			}
 		}
@@ -404,11 +404,13 @@ impl Panels {
 	/// scene's, then the always-on-top ones over it, unless the scene is open
 	/// off air, as they are drawn on program, each in its slot where the
 	/// scene's arrangement put it, and each keeping clear where it was
-	/// placed.
+	/// placed. A sound layer has no picture to grab, so it is left out.
 	pub(super) fn shown(&self, state: &State) -> Vec<(Picked, Item)> {
 		let (_, since) = self.edited_since(state);
 		let top = self.off_air(state).is_none().then(Layer::top);
 		let layers = self.scene(state).ok().into_iter().chain(top);
+		let collection = state.collection();
+		let pictured = |item: &Item| collection.pictured(item);
 		layers
 			.flat_map(|layer| {
 				let items = super::slots::placed(state, &layer, self.format);
@@ -421,6 +423,7 @@ impl Panels {
 					(picked, item)
 				})
 			})
+			.filter(|(_, item)| pictured(item))
 			.collect()
 	}
 
@@ -1256,6 +1259,9 @@ pub(super) struct Menu {
 	linking: bool,
 	/// Whether the picture Studio edits shows it, so it can fit or fill it.
 	placeable: bool,
+	/// Whether it draws a picture, which a sound layer does not, so it has
+	/// no slot, place, or copy of its own.
+	pictured: bool,
 }
 
 impl Panels {
@@ -1270,7 +1276,7 @@ impl Panels {
 		Menu::of(state, picked, off_air).map(|menu| Menu {
 			slots,
 			linking,
-			placeable: menu.item.shown_in(format),
+			placeable: menu.pictured && menu.item.shown_in(format),
 			..menu
 		})
 	}
@@ -1293,6 +1299,7 @@ impl Menu {
 			slots: false,
 			linking: false,
 			placeable: true,
+			pictured: collection.pictured(&item),
 			item,
 		})
 	}
@@ -1349,7 +1356,7 @@ pub(super) fn layer_menu(ui: &mut Ui, menu: &Menu) -> Option<LayerAction> {
 			action = Some(LayerAction::Reorder(to));
 		}
 	}
-	if !menu.top && menu.slots {
+	if !menu.top && menu.slots && menu.pictured {
 		use moq_scene::Slot;
 		ui.separator();
 		let slots = [
@@ -1394,7 +1401,7 @@ pub(super) fn layer_menu(ui: &mut Ui, menu: &Menu) -> Option<LayerAction> {
 	{
 		action = Some(LayerAction::Duplicate { independent: false });
 	}
-	if menu.linking {
+	if menu.linking && menu.pictured {
 		if ui
 			.add_enabled(menu.copyable, egui::Button::new("Duplicate as its own copy"))
 			.on_hover_text("Another layer showing a copy of the source with a look of its own")
@@ -1635,26 +1642,26 @@ pub(super) fn make_independent(state: &mut State, layer: &Layer, index: usize, i
 	})
 }
 
-/// Whether a layer showing `source` gets a copy of its own in a scene
-/// duplicated with its own copies: not a scene or the program drawn in it,
-/// which stays one picture, nor a role nothing fills, which has nothing to
-/// copy and stays the role.
-pub(super) fn own_copy(collection: &Collection, source: &str) -> bool {
-	let shown = collection.sources.get(collection.capture(source));
-	!matches!(
+/// Whether `item` gets a copy of its own in a scene duplicated with its own
+/// copies: not a scene or the program drawn in it, which stays one picture,
+/// a role nothing fills, which has nothing to copy and stays the role, nor a
+/// sound layer, which stays linked so its sound plays on through a cut.
+pub(super) fn own_copy(collection: &Collection, item: &Item) -> bool {
+	let shown = collection.sources.get(collection.capture(&item.source));
+	let nests = matches!(
 		shown,
 		Some(Source::Scene { .. } | Source::Program | Source::Role { .. })
-	)
+	);
+	!nests && collection.pictured(item)
 }
 
 /// `scene` named `name`, laid out the same in each format, but neither
-/// published, recorded, nor safe, and carrying the audio scene on program.
+/// published, recorded, nor safe.
 pub(super) fn scene_copy(scene: &Scene, name: String) -> Scene {
 	Scene {
 		name,
 		published: false,
 		recorded: false,
-		audio: None,
 		safe: false,
 		// A copy is the host's, never the studio's to give away.
 		items: scene
@@ -1687,7 +1694,7 @@ pub(super) fn duplicate_scene(state: &mut State, index: usize, independent: bool
 	if independent {
 		let mut taken = BTreeSet::new();
 		for item in &mut copy.items {
-			if !own_copy(collection, &item.source) {
+			if !own_copy(collection, item) {
 				continue;
 			}
 			let (named, ..) = copies.entry(item.source.clone()).or_insert_with(|| {

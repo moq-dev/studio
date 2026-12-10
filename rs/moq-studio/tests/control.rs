@@ -212,33 +212,36 @@ async fn an_agent_builds_a_show() {
 	studio.ctl(&["wait", "--shown", "Border"]);
 	studio.audit("the inspector");
 
-	// The Mix page is a mod's, off until switched on in MODS.
+	// The mods, each off until switched on in MODS.
 	studio.ctl(&["click", "Mods"]);
-	studio.ctl(&["click", "Audio scenes & routes"]);
+	studio.ctl(&["click", "Separate recording mix"]);
 	studio.audit("the mods");
 	// The cards run past the window's foot, so a scroll moves them up.
 	let top = |studio: &Studio| {
-		find(&studio.snapshot()["tree"], "Audio scenes & routes").expect("the Audio mod")["rect"][1]
+		find(&studio.snapshot()["tree"], "Separate recording mix").expect("the Mix mod")["rect"][1]
 			.as_f64()
 			.unwrap()
 	};
 	let before = top(&studio);
-	studio.ctl(&["scroll", "Audio scenes & routes", "--dy", "40"]);
+	studio.ctl(&["scroll", "Separate recording mix", "--dy", "40"]);
 	assert_eq!(top(&studio), before - 40.0, "scrolled by the points asked");
+	// Back on the Studio page, the layer is still selected.
+	studio.ctl(&["click", "Studio"]);
+	studio.ctl(&["wait", "--gone", "Separate recording mix"]);
+	studio.until("/studio/selection/source", "\"tone\"");
+	studio.ctl(&["wait", "--shown", "Recording"]);
+	studio.audit("the layer's sound");
 
-	// Pull its fader down to near the bottom of its travel.
-	studio.ctl(&["click", "Mix"]);
-	studio.ctl(&["wait", "--gone", "Audio scenes & routes"]);
-	studio.audit("the mix page");
+	// Pull its volume, in its layer's row, down to near the left of its travel.
 	let snapshot = studio.snapshot();
-	let fader = find(&snapshot["tree"], "tone fader").expect("tone's fader");
-	let [x0, y0, x1, y1] = [0, 1, 2, 3].map(|i| fader["rect"][i].as_f64().unwrap());
-	let to = format!("at:{},{}", (x0 + x1) / 2.0, y0 + (y1 - y0) * 0.9);
-	studio.ctl(&["drag", "tone fader", &to]);
+	let volume = find(&snapshot["tree"], "tone volume").expect("tone's volume");
+	let [x0, y0, x1, y1] = [0, 1, 2, 3].map(|i| volume["rect"][i].as_f64().unwrap());
+	let to = format!("at:{},{}", x0 + (x1 - x0) * 0.1, (y0 + y1) / 2.0);
+	studio.ctl(&["drag", "tone volume", &to]);
 	let gain = studio.snapshot()["state"]["studio"]["show"]["audio"]["tone"]["gain"]
 		.as_f64()
 		.expect("tone has a gain");
-	assert!(gain < 0.5, "the fader set a gain of {gain}");
+	assert!(gain < 0.5, "the volume set a gain of {gain}");
 
 	// A picture of the window, as PNG.
 	let shot = studio.dir.path().join("shot.png");

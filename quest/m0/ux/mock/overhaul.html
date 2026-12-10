@@ -209,6 +209,23 @@
   .layer-row.sel .layer-ico { background: var(--accent); color: #fff; }
   .layer-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .layer-sub { display: block; font-size: 11px; color: var(--dim); }
+  /* A layer with sound: its mute, and its volume over its live meter, under its name. */
+  .layer-row.sound { flex-wrap: wrap; row-gap: 7px; }
+  .layer-snd { flex-basis: 100%; display: flex; align-items: center; gap: 8px; padding-left: 38px; }
+  .layer-snd .aud-mute { width: 22px; height: 22px; border-radius: 5px; }
+  .layer-snd .meter-bar { height: 5px; }
+  /* The stream's meter and Listen, at the foot of the layers. */
+  .stream-foot {
+    margin-top: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 4px 2px 10px;
+    border-top: 1px solid var(--line);
+  }
+  .stream-foot .meter-bar { flex: 1; height: 8px; border-radius: 3px; }
+  .stream-foot .ib { width: 28px; height: 28px; }
+  .stream-foot + .add-big { margin-top: 4px; }
   .add-big {
     margin-top: auto;
     height: 38px;
@@ -601,17 +618,6 @@
     color: var(--dim);
   }
 
-  .audio-dock {
-    width: 420px;
-    flex: none;
-    border-left: 1px solid var(--line);
-    padding: 10px 16px;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    gap: 9px;
-  }
-  .aud-row { display: flex; align-items: center; gap: 10px; }
   .aud-mute {
     width: 26px;
     height: 26px;
@@ -625,7 +631,6 @@
     flex: none;
   }
   .aud-mute.muted { background: var(--cue); border-color: var(--cue); color: #1a1200; }
-  .aud-name { width: 68px; font-size: 13px; font-weight: 500; color: var(--text); flex: none; }
   .aud-slider-wrap { flex: 1; display: flex; flex-direction: column; gap: 4px; }
   .meter-bar { height: 4px; border-radius: 2px; background: var(--p3); overflow: hidden; }
   .meter-bar i {
@@ -634,25 +639,6 @@
     border-radius: 2px;
     background: linear-gradient(90deg, var(--ok) 0%, var(--ok) 75%, var(--cue) 100%);
   }
-  .aud-db {
-    width: 48px;
-    text-align: right;
-    font: 500 12px/1 var(--mono);
-    color: var(--dim);
-    white-space: nowrap;
-    flex: none;
-  }
-  .aud-gear {
-    width: 24px;
-    height: 24px;
-    border-radius: 6px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--faint);
-    flex: none;
-  }
-  .aud-gear.open { background: var(--p3); color: var(--text); }
 
   .dim-scrim {
     position: absolute;
@@ -799,26 +785,47 @@ const I = {
   type: `<svg class="ic sm" viewBox="0 0 24 24"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>`,
   win: `<svg class="ic lg" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/></svg>`,
   x: `<svg class="ic sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
-  chev: `<svg class="ic sm" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>`
+  chev: `<svg class="ic sm" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>`,
+  phones: `<svg class="ic sm" viewBox="0 0 24 24"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>`
 };
 
-function audRow(icon, name, pct, meter, db, opts={}) {
-  return `<div class="aud-row">
-    <span class="aud-mute ${opts.muted?'muted':''}">${opts.muted?I.mute:icon}</span>
-    <span class="aud-name" ${opts.muted?'style="color:var(--dim)"':''}>${name}</span>
-    <div class="aud-slider-wrap">
-      <div class="slider-track"><div class="slider-fill" style="width:${pct}%;${opts.muted?'background:var(--faint)':''}"></div><div class="slider-thumb" style="left:${pct}%"></div></div>
-      <div class="meter-bar"><i style="width:${opts.muted?0:meter}%"></i></div>
-    </div>
-    <span class="aud-db">${db}</span>
-    <span class="aud-gear ${opts.open?'open':''}">${I.gear}</span>
+// A layer's row; one with sound has its mute and its volume over its meter under its name.
+function layerRow(icon, name, sub, opts={}) {
+  const snd = opts.sound;
+  const line = snd ? `<div class="layer-snd">
+      <span class="aud-mute ${snd.muted?'muted':''}">${snd.muted?I.mute:I.vol}</span>
+      <div class="aud-slider-wrap">
+        <div class="slider-track"><div class="slider-fill" style="width:${snd.pct}%;${snd.muted?'background:var(--faint)':''}"></div><div class="slider-thumb" style="left:${snd.pct}%"></div></div>
+        <div class="meter-bar"><i style="width:${snd.muted?0:snd.meter}%"></i></div>
+      </div>
+    </div>` : '';
+  return `<div class="layer-row ${opts.sel?'sel':''} ${snd?'sound':''}"><span class="layer-ico">${icon}</span><span class="layer-name">${name}${sub?`<span class="layer-sub">${sub}</span>`:''}</span><span style="color:${opts.sel?'inherit':'var(--dim)'}">${I.eye}</span>${line}</div>`;
+}
+
+// The foot of the layers: the stream's meter, and Listen on headphones.
+function streamFoot(meter, listening=false) {
+  return `<div class="stream-foot"><span class="sec-cap">Stream</span><div class="meter-bar"><i style="width:${meter}%"></i></div><span class="ib ${listening?'on':''}">${I.phones}</span></div>`;
+}
+
+// The show's layers, front first: three pictures over the music, the computer's sound, and the mic.
+function railHtml(sel, quiet=false) {
+  const m = quiet ? 0 : 1;
+  return `<div class="rail-left">
+    <div class="sec-cap"><span>Layers</span><span style="color:var(--faint)">Main</span></div>
+    ${layerRow(I.cam,'Facecam','Circle · PiP',{sel:sel==='cam'})}
+    ${layerRow(I.type,'Title bar','Overlay')}
+    ${layerRow(I.screen,'Game capture','1920x1080')}
+    ${layerRow(I.vol,'Music','Media · muted',{sound:{pct:35,meter:0,muted:true}})}
+    ${layerRow(I.vol,'Computer sound','Linked ×3',{sel:sel==='computer',sound:{pct:55,meter:52*m}})}
+    ${layerRow(I.mic,'Mic','Linked ×3',{sel:sel==='mic',sound:{pct:82,meter:74*m}})}
+    ${streamFoot(70*m)}
+    <div class="add-big">${I.plus} Add source</div>
   </div>`;
 }
 
-function dockHtml(scenes, audio, dim=false) {
+function dockHtml(scenes, dim=false) {
   return `<div class="dock" ${dim?'style="opacity:.38"':''}>
     <div class="scenes-strip">${scenes}<div class="scene-pad add-pad">${I.plus}</div></div>
-    <div class="audio-dock">${audio}</div>
   </div>`;
 }
 
@@ -839,6 +846,13 @@ const FRAMES = {
       <span class="ib boxed">${I.gear}</span>
     </div>
     <div class="body-row">
+      <div class="rail-left">
+        <div class="sec-cap"><span>Layers</span><span style="color:var(--faint)">Scene 1</span></div>
+        ${layerRow(I.vol,'Computer sound','Linked',{sound:{pct:62,meter:24}})}
+        ${layerRow(I.mic,'Mic','Linked',{sound:{pct:76,meter:42}})}
+        ${streamFoot(44)}
+        <div class="add-big">${I.plus} Add source</div>
+      </div>
       <div class="stage">
         <div class="canvas-16-9">
           <div class="empty-prompt">
@@ -855,8 +869,7 @@ const FRAMES = {
       </div>
     </div>
     ${dockHtml(
-      `<div class="scene-pad on"><div class="thumb" style="display:flex;align-items:center;justify-content:center;color:var(--faint);font-size:12px">Empty</div><div class="sname">Scene 1</div></div>`,
-      audRow(I.mic,'Mic',76,42,'0 dB') + audRow(I.vol,'Desktop',62,24,'-6 dB')
+      `<div class="scene-pad on"><div class="thumb" style="display:flex;align-items:center;justify-content:center;color:var(--faint);font-size:12px">Empty</div><div class="sname">Scene 1</div></div>`
     )}`,
 
   studio: `
@@ -875,13 +888,7 @@ const FRAMES = {
       <span class="ib boxed">${I.gear}</span>
     </div>
     <div class="body-row">
-      <div class="rail-left">
-        <div class="sec-cap"><span>Layers</span><span style="color:var(--faint)">Main</span></div>
-        <div class="layer-row"><span class="layer-ico">${I.cam}</span><span class="layer-name">Facecam<span class="layer-sub">Circle · PiP</span></span><span style="color:var(--dim)">${I.eye}</span></div>
-        <div class="layer-row"><span class="layer-ico">${I.type}</span><span class="layer-name">Title bar<span class="layer-sub">Overlay</span></span><span style="color:var(--dim)">${I.eye}</span></div>
-        <div class="layer-row"><span class="layer-ico">${I.screen}</span><span class="layer-name">Game capture<span class="layer-sub">1920x1080</span></span><span style="color:var(--dim)">${I.eye}</span></div>
-        <div class="add-big">${I.plus} Add source</div>
-      </div>
+      ${railHtml()}
       <div class="stage">
         <div class="canvas-16-9 onair">
           <span class="stage-badge live">ON AIR</span>
@@ -891,10 +898,7 @@ const FRAMES = {
         </div>
       </div>
     </div>
-    ${dockHtml(
-      SCENES_FULL,
-      audRow(I.mic,'Mic',82,74,'+2 dB') + audRow(I.vol,'Game',55,52,'-8 dB') + audRow(I.vol,'Music',35,0,'-16 dB',{muted:true})
-    )}`,
+    ${dockHtml(SCENES_FULL)}`,
 
   edit: `
     <div class="topbar">
@@ -912,13 +916,7 @@ const FRAMES = {
       <span class="ib boxed">${I.gear}</span>
     </div>
     <div class="body-row">
-      <div class="rail-left">
-        <div class="sec-cap"><span>Layers</span><span style="color:var(--faint)">Main</span></div>
-        <div class="layer-row sel"><span class="layer-ico">${I.cam}</span><span class="layer-name">Facecam<span class="layer-sub">Circle · PiP</span></span><span>${I.eye}</span></div>
-        <div class="layer-row"><span class="layer-ico">${I.type}</span><span class="layer-name">Title bar</span><span style="color:var(--dim)">${I.eye}</span></div>
-        <div class="layer-row"><span class="layer-ico">${I.screen}</span><span class="layer-name">Game capture</span><span style="color:var(--dim)">${I.eye}</span></div>
-        <div class="add-big">${I.plus} Add source</div>
-      </div>
+      ${railHtml('cam')}
       <div class="stage">
         <div class="canvas-16-9">
           <span class="stage-badge">OFF AIR</span>
@@ -966,7 +964,7 @@ const FRAMES = {
         <div class="disclosure">▸ More (Position, Crop, Blend, Filters)</div>
       </div>
     </div>
-    ${dockHtml(SCENES_FULL, audRow(I.mic,'Mic',76,45,'0 dB') + audRow(I.vol,'Game',58,30,'-7 dB'))}`,
+    ${dockHtml(SCENES_FULL)}`,
 
   add: `
     <div class="topbar">
@@ -1020,7 +1018,7 @@ const FRAMES = {
         </div>
       </div>
     </div>
-    ${dockHtml(SCENES_FULL, audRow(I.mic,'Mic',76,0,'0 dB') + audRow(I.vol,'Game',55,0,'-8 dB'), true)}`,
+    ${dockHtml(SCENES_FULL, true)}`,
 
   popovers: `
     <div class="topbar">
@@ -1033,6 +1031,7 @@ const FRAMES = {
       <span class="ib boxed">${I.gear}</span>
     </div>
     <div class="body-row">
+      ${railHtml('mic')}
       <div class="stage">
         <div class="canvas-16-9" style="opacity:.45">
           <div class="scene-game"><div class="sun"></div><div class="grid"></div></div>
@@ -1053,32 +1052,40 @@ const FRAMES = {
           </div>
         </div>
 
-        <div class="popover" style="bottom:18px;right:24px;width:360px">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-            <strong style="font-size:15px;display:flex;align-items:center;gap:7px">${I.mic} Mic Options</strong>
-            <span style="font-size:12px;color:var(--dim)">Auto-saved</span>
+      </div>
+      <div class="inspector">
+        <div class="insp-head"><span>Mic</span><span style="color:var(--dim)">${I.x}</span></div>
+        <div class="insp-group">
+          <span class="sec-cap">Source</span>
+          <div class="select-box"><span style="display:flex;align-items:center;gap:7px">${I.mic} Shure MV7</span><span style="color:var(--dim)">${I.chev}</span></div>
+        </div>
+        <div class="insp-group">
+          <span class="sec-cap">Sound</span>
+          <div class="ctrl-row"><span>Monitor in headphones</span><div class="toggle on"></div></div>
+          <div style="font-size:12.5px;color:var(--dim)">▸ On Headphones (USB)</div>
+          <div class="ctrl-row">
+            <span style="color:var(--dim);width:50px">Delay</span>
+            <div class="slider-track"><div class="slider-fill" style="width:18%"></div><div class="slider-thumb" style="left:18%"></div></div>
+            <span style="font:500 12px/1 var(--mono);color:var(--dim)">40 ms</span>
           </div>
-          <div style="display:flex;flex-direction:column;gap:11px">
-            <div class="ctrl-row"><span>Monitor in headphones</span><div class="toggle on"></div></div>
-            <div class="ctrl-row">
-              <span style="color:var(--dim);width:50px">Delay</span>
-              <div class="slider-track"><div class="slider-fill" style="width:18%"></div><div class="slider-thumb" style="left:18%"></div></div>
-              <span style="font:500 12px/1 var(--mono);color:var(--dim)">40 ms</span>
-            </div>
-            <div class="ctrl-row">
-              <span style="color:var(--dim);width:50px">Pan</span>
-              <div class="slider-track"><div class="slider-fill" style="width:50%"></div><div class="slider-thumb" style="left:50%"></div></div>
-              <span style="font:500 12px/1 var(--mono);color:var(--dim)">Center</span>
-            </div>
-            <div style="padding-top:8px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center">
-              <span style="font-size:12.5px;color:var(--dim)">Noise gate, EQ…</span>
-              <span class="pill-btn" style="height:28px;font-size:12px">+ Filter</span>
-            </div>
+          <div class="ctrl-row">
+            <span style="color:var(--dim);width:50px">Pan</span>
+            <div class="slider-track"><div class="slider-fill" style="width:50%"></div><div class="slider-thumb" style="left:50%"></div></div>
+            <span style="font:500 12px/1 var(--mono);color:var(--dim)">Center</span>
           </div>
+          <div style="padding-top:8px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center">
+            <span style="font-size:12.5px;color:var(--dim)">Noise gate, EQ…</span>
+            <span class="pill-btn" style="height:28px;font-size:12px">+ Filter</span>
+          </div>
+        </div>
+        <div class="insp-group">
+          <span class="sec-cap">Separate recording mix</span>
+          <div class="ctrl-row"><span>Stream</span><div class="toggle on"></div></div>
+          <div class="ctrl-row"><span>Recording</span><div class="toggle on"></div></div>
         </div>
       </div>
     </div>
-    ${dockHtml(SCENES_FULL, audRow(I.mic,'Mic',78,65,'0 dB',{open:true}) + audRow(I.vol,'Game',55,38,'-8 dB'))}`,
+    ${dockHtml(SCENES_FULL)}`,
 
   mods: `
     <div class="topbar">
@@ -1098,7 +1105,7 @@ const FRAMES = {
         <div class="lead">Built in, and hidden until you switch one on. Each is for a kind of show; most streamers need none. Kept on this computer, not in the show.</div>
         <div class="mod-grid">
           <div class="mod-card on"><img src="../../../../rs/moq-studio/mods/guests.webp" alt=""><div class="head"><b>Guest rooms</b><div class="toggle on"></div></div><small>For podcasts and interviews with people joining from a browser.</small><span class="pill-btn show-me">Show me</span></div>
-          <div class="mod-card"><img src="../../../../rs/moq-studio/mods/audio.webp" alt=""><div class="head"><b>Audio scenes &amp; routes</b><div class="toggle"></div></div><small>For shows whose headphones or recording need a mix of their own.</small></div>
+          <div class="mod-card"><img src="../../../../rs/moq-studio/mods/mix.webp" alt=""><div class="head"><b>Separate recording mix</b><div class="toggle"></div></div><small>For shows whose recording needs a mix of its own.</small></div>
           <div class="mod-card on"><img src="../../../../rs/moq-studio/mods/review.webp" alt=""><div class="head"><b>Replay &amp; review</b><div class="toggle on"></div></div><small>For gaming and sports streams that replay the big moment.</small><span class="pill-btn show-me">Show me</span></div>
           <div class="mod-card"><img src="../../../../rs/moq-studio/mods/studio.webp" alt=""><div class="head"><b>Studio mode</b><div class="toggle"></div></div><small>For producers who line up the next shot before it airs.</small></div>
           <div class="mod-card"><img src="../../../../rs/moq-studio/mods/layout.webp" alt=""><div class="head"><b>Smart layout</b><div class="toggle"></div></div><small>For talk shows whose guests come and go.</small></div>
@@ -1108,7 +1115,7 @@ const FRAMES = {
         </div>
       </div>
     </div>
-    ${dockHtml(SCENES_FULL, audRow(I.mic,'Mic',76,0,'0 dB'), true)}`
+    ${dockHtml(SCENES_FULL, true)}`
 };
 
 const mount = document.getElementById('mount');

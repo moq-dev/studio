@@ -1,4 +1,4 @@
-//! Each sound's and audio scene's level, taken once a step for every panel
+//! Each sound's and the stream's level, taken once a step for every panel
 //! that shows it, with the recent past for waveforms.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use egui::{Color32, Ui};
 use moq_audio::Level;
-use moq_scene::Collection;
 use moq_scene::source::Sources;
 
 use super::{MUTE_DB, decibels};
@@ -26,21 +25,21 @@ const GAP: usize = 4;
 /// The levels of the last [`KEPT`] steps, oldest first.
 pub(super) type History = VecDeque<Level>;
 
-/// Every playing sound's and audio scene's recent levels.
+/// Every playing sound's and the stream's recent levels.
 #[derive(Default)]
 pub(super) struct Levels {
 	/// When the last step was taken, or `None` before the first.
 	taken: Option<kio::clock::Instant>,
 	/// By source name.
 	sounds: BTreeMap<String, History>,
-	/// By audio scene name.
-	mixes: BTreeMap<String, History>,
+	/// The stream's mix, as Listen plays it.
+	stream: History,
 }
 
 impl Levels {
 	/// Take the steps due since the last call. A step missed by a slow frame
 	/// holds the loudest level since the last one taken.
-	pub fn take(&mut self, sources: &Sources, collection: &Collection) {
+	pub fn take(&mut self, sources: &Sources) {
 		let now = kio::clock::now();
 		let Some(taken) = self.taken else {
 			self.taken = Some(now);
@@ -62,7 +61,7 @@ impl Levels {
 			_ => {
 				self.taken = Some(now);
 				self.sounds.clear();
-				self.mixes.clear();
+				self.stream.clear();
 				1
 			}
 		};
@@ -76,17 +75,8 @@ impl Levels {
 		}
 		self.sounds = sounds;
 
-		let mut mixes = BTreeMap::new();
-		for scene in &collection.audio_scenes {
-			// As Listen plays it and viewers hear it, published sources included.
-			let Some(mix) = sources.listened(&scene.name) else {
-				continue;
-			};
-			let mut history = self.mixes.remove(&scene.name).unwrap_or_default();
-			push(&mut history, mix.level(), steps);
-			mixes.insert(scene.name.clone(), history);
-		}
-		self.mixes = mixes;
+		// As Listen plays it and viewers hear it, published sources included.
+		push(&mut self.stream, sources.listened().level(), steps);
 	}
 
 	/// The source called `name`'s sound, after its gain and mute, if it plays.
@@ -94,9 +84,9 @@ impl Levels {
 		self.sounds.get(name)
 	}
 
-	/// The audio scene called `name`'s mix, if it runs.
-	pub fn mix(&self, name: &str) -> Option<&History> {
-		self.mixes.get(name)
+	/// The stream's mix, as Listen plays it.
+	pub fn stream(&self) -> &History {
+		&self.stream
 	}
 }
 
@@ -122,13 +112,6 @@ fn color(level: Level) -> Color32 {
 /// The latest step's level, or silence before the first.
 pub(super) fn latest(history: Option<&History>) -> Level {
 	history.and_then(|history| history.back().copied()).unwrap_or_default()
-}
-
-/// The latest step's RMS and peak where they fall on a meter, from 0 at
-/// [`MUTE_DB`] to 1 at full scale, as [`kit::Meter::new`] takes them.
-pub(super) fn reading(history: Option<&History>) -> (f32, f32) {
-	let level = latest(history);
-	(position(level.rms()), position(level.peak()))
 }
 
 /// The last few seconds, newest on the right, mirrored about the middle on a

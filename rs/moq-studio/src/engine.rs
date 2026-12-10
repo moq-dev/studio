@@ -11,9 +11,9 @@
 //! - **program** draws preview, program, and each published scene once per
 //!   canvas frame and hands each to each rendition's encoder its gate lets
 //!   encode, scaled to the rendition and stamped with the program clock.
-//! - **audio** advances the audio bus, and with it each audio scene's mix, on
-//!   the same clock.
-//! - **audio-record** encodes the audio scene recordings hold into the
+//! - **audio** advances the audio bus, and with it each mix, on the same
+//!   clock.
+//! - **audio-record** encodes the mix recordings hold into the
 //!   recording broadcast's own audio while a recording reads it.
 //! - While on air, the program audio, each published scene's, and each
 //!   guest's return feed, a mix-minus, encode on the tokio runtime.
@@ -40,7 +40,7 @@ use bytes::Bytes;
 use kio::clock::Instant;
 use moq_net::bandwidth;
 use moq_scene::publish::{Encoding, Reclaim, Sessions};
-use moq_scene::source::{self, Driver, Sources, Status};
+use moq_scene::source::{self, Driver, Sink, Sources, Status};
 use moq_scene::{Canvas, Collection, Compositor, Draft, Edit, History, Scaler};
 use moq_video::render::export::{Exporter, Pending, Route};
 use tokio::sync::oneshot::error::TryRecvError;
@@ -1120,14 +1120,13 @@ impl Program {
 	/// Encode the local sources' tracks on program, whether or not anything
 	/// reads them, so a replay of one has its past: the pictures `shown` in a
 	/// scene on air or a published or recorded scene drawn, and the sound the
-	/// audio scene on program plays. A media file heard and not shown encodes
-	/// only its sound.
+	/// layers on program play. A media file heard and not shown encodes only
+	/// its sound.
 	fn on_program(&self, state: &State, shown: BTreeSet<String>) {
-		let program = state.collection.program_audio().unwrap_or_default();
 		let heard = state
 			.sources
 			.iter()
-			.filter(|(name, _)| state.sources.plays(program, name))
+			.filter(|(name, _)| state.sources.plays(&Sink::Program, name))
 			.map(|(name, _)| name.to_string())
 			.collect();
 		let published = &state.collection.published;
@@ -1164,11 +1163,12 @@ pub struct Engine {
 	/// What grades it: the stream on air's delivery, or only the studio's
 	/// own work while off air.
 	sampler: Mutex<health::Sampler>,
-	/// The audio scene the program audio carries, as the collection picks it.
+	/// The program's mix, which the program audio carries.
 	program_audio: mix::Pick,
-	/// The audio scene recordings hold, as the collection picks it.
+	/// The recording's mix, which recordings hold.
 	recorded_audio: mix::Pick,
-	/// Plays an audio scene to the speakers while the creator listens.
+	/// Plays the stream, or one source, to the speakers while the creator
+	/// listens.
 	monitor: Mutex<Option<mix::Monitor>>,
 	/// The stream, while on air, going live, or ending.
 	air: Mutex<air::Slot>,
@@ -1636,13 +1636,8 @@ impl Engine {
 		self.autosave.keep(&self.state)
 	}
 
-	/// Play an audio scene to an output on `runtime`, from the next frame, or
-	/// stop with `None`. A monitored audio scene that leaves the collection
-	/// hands over to the one the program carries, and another output takes
-	/// over from the old one.
-	///
-	/// Takes the `state` already locked, so an edit renaming the audio scene
-	/// and the pick that follows it land before the next frame's sync.
+	/// Play the stream to an output on `runtime`, from the next frame, or
+	/// stop with `None`. Another output takes over from the old one.
 	pub fn listen(
 		&self,
 		state: &mut State,
@@ -1653,22 +1648,21 @@ impl Engine {
 		match (listen, monitor.as_mut()) {
 			(None, _) => *monitor = None,
 			(Some(listen), Some(monitor)) if monitor.failed().is_none() => {
-				monitor.set_name(listen.scene);
 				monitor.set_solo(None);
 				monitor.set_speaker(listen.speaker);
 			}
 			// Listening again after a failure starts over.
-			(Some(listen), _) => *monitor = Some(mix::Monitor::start(runtime, listen.scene, listen.speaker)?),
+			(Some(listen), _) => *monitor = Some(mix::Monitor::start(runtime, listen.speaker)?),
 		}
 		state.sources.solo(None);
-		// Synced on the next frame, which picks the audio scene by its name.
+		// Given its mix on the next frame.
 		state.stale = true;
 		Ok(())
 	}
 
 	/// Play the source called `source` alone to the output `speaker`, or the
-	/// system default, in place of any audio scene Listen plays, from the
-	/// next frame; or stop with `None`, which stops only a source's.
+	/// system default, in place of the stream Listen plays, from the next
+	/// frame; or stop with `None`, which stops only a source's.
 	pub fn monitor_source(
 		&self,
 		state: &mut State,
@@ -1685,8 +1679,7 @@ impl Engine {
 				playing.set_speaker(speaker);
 			}
 			(Some(source), _) => {
-				let program = state.collection.program_audio().unwrap_or_default();
-				let mut started = mix::Monitor::start(runtime, program, speaker)?;
+				let mut started = mix::Monitor::start(runtime, speaker)?;
 				started.set_solo(Some(source));
 				*monitor = Some(started);
 			}
@@ -1696,14 +1689,14 @@ impl Engine {
 		Ok(())
 	}
 
-	/// The audio scene played to the speakers, and why it stopped if it did;
-	/// `None` while a source plays alone.
-	pub fn listening(&self) -> Option<(String, Option<String>)> {
+	/// While the stream plays to the speakers, why it stopped if it did;
+	/// `None` while it does not, or a source plays alone.
+	pub fn listening(&self) -> Option<Option<String>> {
 		let monitor = self.monitor.lock().unwrap();
 		monitor
 			.as_ref()
 			.filter(|monitor| monitor.solo().is_none())
-			.map(|monitor| (monitor.name().to_string(), monitor.failed()))
+			.map(mix::Monitor::failed)
 	}
 
 	/// The source played alone to the speakers, by name, and why it stopped
@@ -1715,7 +1708,7 @@ impl Engine {
 	}
 
 	/// Run exactly the sources `state`'s collection has, each on a thread of
-	/// its own, and point the audio at its audio scenes.
+	/// its own, and point the audio at their mixes.
 	fn sync(&self, state: &mut State) {
 		// A source played alone stops playing once it leaves the show.
 		let mut monitor = self.monitor.lock().unwrap();
@@ -1740,29 +1733,25 @@ impl Engine {
 	}
 
 	/// Point the program audio, the recorded audio, the monitor, and each
-	/// guest's return feed at the audio scenes `state` now has.
+	/// guest's return feed at their mixes.
 	fn pick_audio(&self, state: &State) {
 		let collection = &state.collection;
-		let program = collection.program_audio().unwrap_or_default();
-		if let Some(mix) = state.sources.mix(program) {
+		if let Some(mix) = state.sources.mix(&Sink::Program) {
 			self.program_audio.set(mix.clone());
 		}
-		if let Some(mix) = collection.recorded_audio().and_then(|scene| state.sources.mix(scene)) {
+		if let Some(mix) = state.sources.mix(&Sink::Recording) {
 			self.recorded_audio.set(mix.clone());
 		}
-		// From the audio scene on program, which is what each guest follows.
+		// From the program's mix, which is what each guest follows.
 		if let Some(feeds) = self.feeds.lock().unwrap().as_mut() {
 			feeds.sync(collection, &state.sources);
 		}
 		if let Some(monitor) = self.monitor.lock().unwrap().as_mut() {
-			if collection.audio_scene(monitor.name()).is_none() {
-				monitor.set_name(program);
-			}
 			// What viewers hear, published sources included, or the source
 			// played alone.
 			let mix = match monitor.solo() {
 				Some(_) => state.sources.soloed(),
-				None => state.sources.listened(monitor.name()),
+				None => Some(state.sources.listened()),
 			};
 			if let Some(mix) = mix {
 				monitor.play(mix.clone());
@@ -1788,9 +1777,9 @@ impl Engine {
 		// A stalled picture matters where a live scene draws it: a scene on air,
 		// including one leaving in a transition, the top layer over them, or a
 		// published or recorded scene drawn.
-		// Stalled sound matters only if an audio scene viewers hear plays it:
-		// the one on program or one a published scene carries, not one only
-		// listened to. A source that stopped matters either way.
+		// Stalled sound matters only if a mix viewers hear plays it: the
+		// program's or a published scene's, not one only listened to. A
+		// source that stopped matters either way.
 		let (stalled, dark, stopped, uploaded) = {
 			let state = self.state.lock().unwrap();
 			let on_program = state.on_program();
@@ -1804,20 +1793,16 @@ impl Engine {
 					.collect(),
 			};
 			let collection = &state.collection;
-			let program_audio = collection.program_audio();
-			let published: Vec<(&str, Option<&str>)> = collection
-				.scenes
-				.iter()
+			let published: Vec<&str> = (collection.scenes.iter())
 				.filter(|scene| scene.published)
-				.map(|scene| (scene.name.as_str(), collection.published_audio(&scene.name)))
+				.map(|scene| scene.name.as_str())
 				.collect();
-			let plays = |audio: Option<&str>, name: &str| audio.is_some_and(|audio| state.sources.plays(audio, name));
 			let heard = |name: &str| health::Live {
-				program: plays(program_audio, name),
+				program: state.sources.plays(&Sink::Program, name),
 				scenes: published
 					.iter()
-					.filter(|(_, audio)| plays(*audio, name))
-					.map(|(scene, _)| scene.to_string())
+					.filter(|scene| state.sources.plays(&Sink::Scene(scene.to_string()), name))
+					.map(|scene| scene.to_string())
 					.collect(),
 			};
 			let stalled = state
@@ -2079,12 +2064,9 @@ impl Engine {
 								.inspect_err(|err| video.fail(format!("{err:#}")))
 								.ok()
 						});
-						// Its audio follows the audio scene it carries from now on,
+						// Its audio follows its layers' sounds from now on,
 						// leaving out the sources published independently.
-						let mix = state
-							.collection
-							.published_audio(name)
-							.and_then(|audio| state.sources.mix(audio));
+						let mix = state.sources.mix(&Sink::Scene(name.clone()));
 						if (synced || started)
 							&& let Some((_, broadcast)) = line
 							&& let Some(mix) = mix
@@ -2124,6 +2106,8 @@ impl Engine {
 				// scene beside program starting to draw restarts none: its
 				// sound would start over in the program mix too.
 				state.sources.set_on_program(&state.on_program());
+				let on_air: Vec<&str> = state.compositor.on_air().collect();
+				state.sources.set_on_air(&state.collection, &on_air);
 				let shown = state.shown();
 				if let Err(err) = state.compositor.render(&state.collection, &state.sources, tick) {
 					tracing::error!(%err, "cannot draw the canvas");
@@ -2936,7 +2920,7 @@ struct Broadcast {
 	publication: moq_net::origin::Route,
 	/// Lists the scene's video and audio.
 	catalog: moq_scene::publish::Catalog,
-	/// The audio scene its audio carries, as the collection picks it.
+	/// The mix its audio carries: its layers'.
 	audio: mix::Pick,
 	/// Dropped to finish its audio track.
 	_audio_stop: tokio::sync::oneshot::Sender<()>,
@@ -2989,11 +2973,9 @@ impl Extras {
 	}
 
 	/// Publish the scene `name` at its own path beneath the program's
-	/// broadcast, with audio of its own, which encodes the audio scene it is
-	/// [picked](Broadcast::audio) on the runtime, and where its video goes,
-	/// reporting in `video`. Its own, rather than the program's by
-	/// reference, so picking another audio scene never changes the track its
-	/// viewers play.
+	/// broadcast, with audio of its own, which encodes its layers'
+	/// [mix](Broadcast::audio) on the runtime, and where its video goes,
+	/// reporting in `video`.
 	fn publish(&self, name: &str, video: Arc<VideoStats>) -> anyhow::Result<(Renditions, Broadcast)> {
 		let path = moq_net::Path::new(name)
 			.and_then(|name| self.path.join(&name))
@@ -4212,18 +4194,6 @@ mod tests {
 		let name = status.files[1].path.file_name().unwrap().to_string_lossy();
 		assert_eq!(name, format!("{first} (2).mp4"));
 
-		{
-			let mut state = engine.state.lock().unwrap();
-			let mut scenes = state.collection().audio_scenes.clone();
-			scenes.push(moq_scene::AudioScene {
-				recorded: true,
-				..moq_scene::AudioScene::new("Full")
-			});
-			let mut draft = state.collection().draft("Record `Full`");
-			draft.set_audio_scenes(scenes).unwrap();
-			state.commit(draft, None).unwrap();
-		}
-
 		// Quitting while recording reads the program until stopping ends its
 		// tracks, into the one file. Then the recording's catalog ends, and
 		// the sources' local one once they have stopped.
@@ -4274,8 +4244,10 @@ mod tests {
 				restart: false,
 			};
 			loaded.collection.sources.insert(name.into(), media);
-			loaded.collection.audio_scenes[0].sounds.insert(name.into());
 		}
+		// The bed plays from the top layer; the stinger's clip needs no layer.
+		let bed = moq_scene::Item::new("bed", moq_scene::Rect::default());
+		loaded.collection.top.push(bed);
 		loaded.collection.transition = moq_scene::Transition::Stinger {
 			source: "sting".into(),
 			cut: Duration::from_millis(300),
@@ -4305,7 +4277,7 @@ mod tests {
 			}
 		};
 		kio::clock::timeout(TIMEOUT, ended()).await.expect("the bed ends");
-		// Both clips are heard on program.
+		// Both clips are heard on program, and the top layer shows the bed.
 		let rested = |name: &str, shown| {
 			let live = |program| health::Live {
 				program,
@@ -4318,7 +4290,7 @@ mod tests {
 			(name.to_string(), Status::Ended, reach)
 		};
 		let stopped = engine.local(kio::clock::now()).stopped;
-		assert_eq!(stopped, [rested("bed", false)]);
+		assert_eq!(stopped, [rested("bed", true)]);
 
 		{
 			let mut state = engine.state.lock().unwrap();
@@ -4338,7 +4310,7 @@ mod tests {
 		assert!(!shown.contains("sting") && !shown.contains("matte"), "{shown:?}");
 		kio::clock::timeout(TIMEOUT, ended()).await.expect("the clip rests");
 		let stopped = engine.local(kio::clock::now()).stopped;
-		assert_eq!(stopped, [rested("bed", false)]);
+		assert_eq!(stopped, [rested("bed", true)]);
 
 		{
 			let mut state = engine.state.lock().unwrap();
@@ -4350,7 +4322,7 @@ mod tests {
 			state.commit(draft, None).unwrap();
 		}
 		let stopped = engine.local(kio::clock::now()).stopped;
-		let both = [rested("bed", false), rested("sting", true)];
+		let both = [rested("bed", true), rested("sting", true)];
 		assert_eq!(stopped, both, "placed, it counts");
 
 		let stopping = engine.clone();
@@ -5188,14 +5160,16 @@ mod tests {
 		}];
 		let mut loaded = red_canvas();
 		let collection = &mut loaded.collection;
-		// The program's audio scene plays a tone over and over.
+		// The top layer plays a tone over and over.
 		let tone = moq_scene::Source::Media {
 			path: "tone.webm".into(),
 			looping: true,
 			restart: false,
 		};
 		collection.sources.insert("tone".into(), tone);
-		collection.audio_scenes[0].sounds.insert("tone".into());
+		collection
+			.top
+			.push(moq_scene::Item::new("tone", moq_scene::Rect::default()));
 		let engine = start(gpu, relays, dir.path(), autosave, loaded)
 			.await
 			.expect("the studio starts");
@@ -5422,11 +5396,11 @@ mod tests {
 	}
 
 	/// One studio goes live with the program at its broadcast and, beneath
-	/// it, a portrait scene drawing the program, each carrying the audio
-	/// scene it picks. A cut reaches a viewer of each on the same frame, and
-	/// the tone that restarts with it at the same moment. The portrait's
-	/// audio scene nests the program's and adds a quiet bed, so only its
-	/// viewer hears anything before the cut.
+	/// it, a portrait scene drawing the program, each carrying its layers'
+	/// sound. A cut reaches a viewer of each on the same frame, and the tone
+	/// that restarts with it at the same moment. The portrait plays the
+	/// program's sound through its program layer and a quiet bed of its own,
+	/// so only its viewer hears anything before the cut.
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn the_program_and_a_portrait_cut_together() {
@@ -5496,15 +5470,12 @@ mod tests {
 		collection.scenes.push(moq_scene::Scene {
 			size: Some(portrait),
 			published: true,
-			audio: Some("Portrait".into()),
-			items: vec![moq_scene::Item::new("program", tall)],
+			// The program's sound, with a bed of its own.
+			items: vec![
+				moq_scene::Item::new("bed", moq_scene::Rect::default()),
+				moq_scene::Item::new("program", tall),
+			],
 			..moq_scene::Scene::new("tall")
-		});
-		collection.audio_scenes[0].sounds.insert("tone".into());
-		collection.audio_scenes.push(moq_scene::AudioScene {
-			scenes: [moq_scene::AudioScene::DEFAULT.to_string()].into(),
-			sounds: ["bed".to_string()].into(),
-			..moq_scene::AudioScene::new("Portrait")
 		});
 		let engine = start(gpu, relays, dir.path(), autosave, loaded)
 			.await
@@ -5517,9 +5488,9 @@ mod tests {
 		program.sees(RED).await;
 		tall.sees(RED).await;
 
-		// The tone plays once as it opens. From the first silence the
-		// program's viewer hears after that, what either viewer hears of it is
-		// the cut's.
+		// The tone plays once as it opens, unheard off program. From the first
+		// silence the program's viewer hears after that, what either viewer
+		// hears of it is the cut's.
 		let ended = kio::clock::timeout(TIMEOUT, async {
 			loop {
 				let run = engine.state.lock().unwrap().sources.get("tone").unwrap().run();
@@ -5594,10 +5565,7 @@ mod tests {
 		// early, or two while the audio clock's tick runs late.
 		let early = 2 * AUDIO_PERIOD;
 		let (heard, before) = program.hears(quiet, played - early, LOUD).await;
-		assert!(
-			before < QUIET,
-			"the program's audio scene holds the tone alone: {before}"
-		);
+		assert!(before < QUIET, "the program plays the tone alone: {before}");
 		assert!(
 			heard + early > played && heard < played + AUDIO_PERIOD,
 			"the tone is heard as it plays: played {played:?}, heard {heard:?}"
@@ -6535,23 +6503,19 @@ mod tests {
 			!items(&engine).iter().any(|(source, _)| source == "gus"),
 			"a fifth waits"
 		);
-		// A mix of the host's own holding dave keeps him once his tile goes.
+		let heard = |state: &State| {
+			let scene = moq_scene::Layer::scene(&state.collection().scenes[0].name);
+			let layers = [scene, moq_scene::Layer::top()];
+			state
+				.collection()
+				.heard(layers, moq_scene::Mixdown::Stream)
+				.contains("dave")
+		};
 		{
 			let mut state = engine.state.lock().unwrap();
-			assert!(
-				state
-					.collection()
-					.heard(moq_scene::AudioScene::DEFAULT)
-					.contains("dave"),
-				"dave is heard on program"
-			);
-			let mut scenes = state.collection().audio_scenes.clone();
-			let mut headphones = moq_scene::AudioScene::new("Headphones");
-			headphones.sounds.insert("dave".into());
-			scenes.push(headphones);
-			let mut draft = state.collection().draft("Headphones");
-			draft.set_audio_scenes(scenes).unwrap();
-			// And the host hid dave's tile, which the next guest takes shown.
+			assert!(heard(&state), "dave is heard on program");
+			let mut draft = state.collection().draft("Hide dave");
+			// The host hid dave's tile, which the next guest takes shown.
 			let scene = state.collection().scenes[0].name.clone();
 			let at = (state.collection().scenes[0].items.iter())
 				.position(|item| item.source == "dave")
@@ -6591,12 +6555,7 @@ mod tests {
 			!items(&engine).iter().any(|(source, _)| source == "dave"),
 			"in dave's tile"
 		);
-		{
-			let state = engine.state.lock().unwrap();
-			let heard = |audio: &str| state.collection().heard(audio).contains("dave");
-			assert!(!heard(moq_scene::AudioScene::DEFAULT), "nor is he heard on program");
-			assert!(heard("Headphones"), "but still in the host's own mix");
-		}
+		assert!(!heard(&engine.state.lock().unwrap()), "nor is he heard on program");
 		let _dave = engine
 			.subscribe
 			.route("guests/dave/camera.hang", Default::default())

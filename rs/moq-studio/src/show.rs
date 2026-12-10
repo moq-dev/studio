@@ -87,6 +87,9 @@ pub enum New {
 /// What the microphone a new show hears is called.
 const MIC: &str = "Mic";
 
+/// What the computer's sound a new show hears is called.
+const COMPUTER: &str = "Computer sound";
+
 /// What opening a show takes besides its path.
 #[derive(Clone)]
 pub struct Opener {
@@ -113,7 +116,7 @@ impl Opener {
 			return self.open(path.clone()).await;
 		}
 		let (canvas, mic) = tokio::join!(probe::first_canvas(self.gpu.clone()), microphone());
-		let made = make(new, &first(canvas, mic)?)?;
+		let made = make(new, &first(canvas, mic, crate::devices::SYSTEM_AUDIO)?)?;
 		let opened = self.open(made.path.clone()).await;
 		if opened.is_err() {
 			made.undo();
@@ -260,18 +263,30 @@ fn make(new: New, collection: &Collection) -> anyhow::Result<Made> {
 	Ok(made)
 }
 
-/// A new show's collection: one empty scene on `canvas`, hearing the
-/// system's microphone on program if there is a `mic`.
-pub fn first(canvas: Canvas, mic: bool) -> anyhow::Result<Collection> {
+/// A new show's collection: one scene on `canvas`, empty but for a sound
+/// layer of the system's microphone if there is a `mic`, and of the
+/// computer's sound if it can be `computer` captured, each linked across
+/// every scene so it plays on through a cut.
+pub fn first(canvas: Canvas, mic: bool, computer: bool) -> anyhow::Result<Collection> {
 	let mut collection = Collection::new();
 	collection.canvas = canvas;
-	if mic {
-		let mut draft = collection.draft("Hear the microphone");
-		draft.set_source(MIC, Some(Source::Microphone { id: None }))?;
-		draft.hear(MIC)?;
-		let edit = draft.finish()?;
-		collection.apply(&edit)?;
+	let sounds = [
+		(mic, MIC, Source::Microphone { id: None }),
+		(computer, COMPUTER, Source::SystemAudio),
+	];
+	let mut draft = collection.draft("Hear the microphone and the computer");
+	for (_, name, source) in sounds.into_iter().filter(|(wanted, ..)| *wanted) {
+		draft.set_source(name, Some(source))?;
+		for scene in &collection.scenes {
+			draft.insert_item(
+				&moq_scene::Layer::scene(&scene.name),
+				0,
+				moq_scene::Item::new(name, moq_scene::Rect::default()),
+			)?;
+		}
 	}
+	let edit = draft.finish()?;
+	collection.apply(&edit)?;
 	Ok(collection)
 }
 
@@ -795,7 +810,7 @@ mod tests {
 	#[test]
 	fn makes_a_new_show() {
 		let dir = tempfile::tempdir().unwrap();
-		let collection = first(Canvas::default(), false).unwrap();
+		let collection = first(Canvas::default(), false, false).unwrap();
 		let into = || New::In {
 			dir: dir.path().to_path_buf(),
 			recordings: Vec::new(),
@@ -849,7 +864,7 @@ mod tests {
 	#[test]
 	fn takes_back_a_show_that_did_not_open() {
 		let dir = tempfile::tempdir().unwrap();
-		let collection = first(Canvas::default(), false).unwrap();
+		let collection = first(Canvas::default(), false, false).unwrap();
 		let path = dir.path().join("Talk.toml");
 		let settings = stream::path(&path);
 		std::fs::write(&settings, "on_demand = true").unwrap();

@@ -1,8 +1,11 @@
 //! The Studio page's left column: the layers the picture draws, front to
-//! back, and a button opening Add.
+//! back, each with sound showing its meter, mute, and volume, so the column
+//! is the mixer too; the stream's meter with Listen; and a button opening
+//! Add.
 
 use egui::{Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
+use super::audio::{self, Sound};
 use super::build::{LayerAction, OFF_AIR_TOP, layer_menu, shown_in};
 use super::*;
 
@@ -18,6 +21,8 @@ const TRAILING: f32 = 16.0 + 26.0 + 12.0 + 7.0 + 12.0 + 6.0;
 const RADIUS: f32 = 8.0;
 /// Between two rows.
 const SPACING: f32 = 2.0;
+/// The stream's meter with Listen, over Add.
+const STREAM: f32 = 24.0;
 
 /// Whether nothing draws `name`: no layer shows it, and no clone, role,
 /// filter, or the stinger reads it, as once its last layer is removed,
@@ -63,17 +68,19 @@ impl Panels {
 	}
 
 	/// The layers of the scene Studio edits and the always-on-top ones over
-	/// it, front first, with Add a layer under them. A scene open off air
-	/// has only its own, as the always-on-top ones are drawn on program.
+	/// it, front first, with the stream's meter and Add a layer under them.
+	/// A scene open off air has only its own, as the always-on-top ones are
+	/// drawn on program.
 	fn layers(&mut self, ui: &mut Ui) {
 		let footer = 40.0;
 		let list = ui
 			.available_rect_before_wrap()
-			.with_max_y(ui.max_rect().bottom() - footer - 8.0);
+			.with_max_y(ui.max_rect().bottom() - footer - 8.0 - STREAM - 8.0);
 		let engine = self.engine.clone();
 		let mut state = engine.state.lock().unwrap();
 		self.follow_reloads(&state);
 		let mut acted = None;
+		let mut changes = Vec::new();
 		ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
 			egui::ScrollArea::vertical()
 				.id_salt("layers")
@@ -105,7 +112,7 @@ impl Panels {
 							},
 						};
 						caption_row(ui, caption);
-						if let Some(group) = self.group(ui, &state, &layer) {
+						if let Some(group) = self.group(ui, &state, &layer, &mut changes) {
 							acted = Some(group);
 						}
 						ui.add_space(8.0);
@@ -116,20 +123,31 @@ impl Panels {
 			pos2(ui.max_rect().left(), ui.max_rect().bottom() - footer),
 			vec2(ui.max_rect().width(), footer),
 		);
+		let stream = Rect::from_min_size(
+			pos2(button.left() + 4.0, button.top() - 8.0 - STREAM),
+			vec2(button.width() - 8.0, STREAM),
+		);
 		if ui.put(button, AddLayer).clicked() {
 			self.open_add();
 		}
-		let Some((picked, action)) = acted else { return };
-		let (spot, result) = self.act(&mut state, &picked, action);
+		let acted = acted.map(|(picked, action)| self.act(&mut state, &picked, action));
 		drop(state);
-		if let Some(spot) = spot {
+		self.apply(changes);
+		self.stream_meter(ui, stream);
+		if let Some((Some(spot), result)) = acted {
 			self.fail(spot, result);
 		}
 	}
 
 	/// The rows of `layer`'s layers, front first; a row's action, if one was
-	/// asked for.
-	fn group(&mut self, ui: &mut Ui, state: &State, layer: &Layer) -> Option<(Picked, LayerAction)> {
+	/// asked for, and any sound edits added to `changes`.
+	fn group(
+		&mut self,
+		ui: &mut Ui,
+		state: &State,
+		layer: &Layer,
+		changes: &mut Vec<audio::Change>,
+	) -> Option<(Picked, LayerAction)> {
 		let collection = state.collection();
 		let items = collection.items(layer).unwrap_or_default();
 		if items.is_empty() {
@@ -176,8 +194,18 @@ impl Panels {
 				windows: self.devices.listing.as_ref().map(|listing| &listing.windows),
 				fault,
 				selected,
+				sound: Sound::of(collection, item, &self.levels),
 			};
-			let (response, asked, opened) = row.show(ui, ui.id().with(("layer", layer.scene.as_deref(), index)));
+			let (response, asked, opened, sounded) =
+				row.show(ui, ui.id().with(("layer", layer.scene.as_deref(), index)));
+			if let Some((set, label, control)) = sounded {
+				changes.push(audio::Change::Audio {
+					name: collection.capture(&item.source).to_string(),
+					set,
+					label,
+					gesture: self.gestures.of(&control),
+				});
+			}
 			// Its popover, opened, lists the windows afresh: the listing kept
 			// may be from before the window went, or another opened.
 			if opened && window {
@@ -269,12 +297,20 @@ struct Row<'a> {
 	windows: Option<&'a Result<Vec<Pick>, String>>,
 	fault: Option<&'a str>,
 	selected: bool,
+	/// Its sound, if its source has one, which its mute and volume show
+	/// under its name.
+	sound: Option<Sound>,
 }
+
+/// What a sound strip asked for: the setting, its label, and the control
+/// that asked.
+type Sounded = Option<(audio::Setting, String, egui::Response)>;
 
 impl Row<'_> {
 	/// Draw the row with `id`; its response, what its lock, eye, or badge
-	/// asked, and whether its badge was clicked open.
-	fn show(self, ui: &mut Ui, id: egui::Id) -> (egui::Response, Option<LayerAction>, bool) {
+	/// asked, whether its badge was clicked open, and what its sound strip
+	/// asked.
+	fn show(self, ui: &mut Ui, id: egui::Id) -> (egui::Response, Option<LayerAction>, bool, Sounded) {
 		let width = ui.available_width();
 		let dim = !self.item.visible;
 		let ink = if dim { kit::FAINT } else { kit::TEXT };
@@ -304,7 +340,13 @@ impl Row<'_> {
 			egui::TextStyle::Small,
 		);
 		let text_height = name.size().y + 2.0 + small.size().y;
-		let size = vec2(width, TILE.max(text_height) + PAD.y * 2.0);
+		let head = TILE.max(text_height) + PAD.y * 2.0;
+		// A layer with sound has its mute and volume under its name.
+		let strip = match self.sound {
+			Some(_) => audio::STRIP + PAD.y / 2.0,
+			None => 0.0,
+		};
+		let size = vec2(width, head + strip);
 		let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
 		let response = ui.interact(rect, id, Sense::click_and_drag());
 		response.widget_info(|| {
@@ -323,27 +365,22 @@ impl Row<'_> {
 		} else if hovered {
 			painter.rect_filled(rect, RADIUS, kit::P2);
 		}
-		let tile = Rect::from_min_size(
-			pos2(rect.left() + PAD.x, rect.center().y - TILE / 2.0),
-			Vec2::splat(TILE),
-		);
+		// The tile, words, and buttons sit in the row's head, over its sound.
+		let middle = rect.top() + head / 2.0;
+		let tile = Rect::from_min_size(pos2(rect.left() + PAD.x, middle - TILE / 2.0), Vec2::splat(TILE));
 		let tile_fill = if self.selected { kit::ACCENT } else { kit::P3 };
 		painter.rect_filled(tile, 7, tile_fill);
 		self.kind.paint(ui, tile, 15.0, ink);
 
 		// The lock and eye on the right, each a button of its own.
-		let eye = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(24.0));
+		let eye = Rect::from_center_size(pos2(rect.right() - 16.0, middle), Vec2::splat(24.0));
 		let lock = eye.translate(vec2(-26.0, 0.0));
-		let dot = Rect::from_center_size(pos2(lock.left() - 12.0, rect.center().y), Vec2::splat(14.0));
+		let dot = Rect::from_center_size(pos2(lock.left() - 12.0, middle), Vec2::splat(14.0));
 
 		let left = tile.right() + GAP;
-		let top = rect.center().y - text_height / 2.0;
+		let top = middle - text_height / 2.0;
 		painter.galley(pos2(left, top), name, ink);
-		painter.galley(
-			pos2(left, rect.center().y + text_height / 2.0 - small.size().y),
-			small,
-			color,
-		);
+		painter.galley(pos2(left, middle + text_height / 2.0 - small.size().y), small, color);
 
 		let mut asked = None;
 		let mut opened = false;
@@ -421,14 +458,21 @@ impl Row<'_> {
 		if kit::named(eye, &format!("{name} {}", self.item.source)).clicked() {
 			asked = Some(LayerAction::Show(!self.item.visible));
 		}
-		(response, asked, opened)
+		let sounded = self.sound.as_ref().and_then(|sound| {
+			let strip = Rect::from_min_max(
+				pos2(tile.left(), rect.top() + head - PAD.y / 2.0),
+				pos2(rect.right() - PAD.x, rect.top() + head - PAD.y / 2.0 + audio::STRIP),
+			);
+			sound.strip(ui, strip, id.with("sound"))
+		});
+		(response, asked, opened, sounded)
 	}
 }
 
 /// `widget` in `rect`, as [`Ui::put`] adds it but under `id`, so it keeps its
 /// identity whether or not the row drew the lock or a badge before it: a
 /// click lands on the widget it was pressed on even as those come and go.
-fn put(ui: &mut Ui, rect: Rect, id: egui::Id, widget: impl egui::Widget) -> egui::Response {
+pub(super) fn put(ui: &mut Ui, rect: Rect, id: egui::Id, widget: impl egui::Widget) -> egui::Response {
 	let builder = egui::UiBuilder::new()
 		.id(id)
 		.max_rect(rect)
@@ -546,6 +590,8 @@ pub(super) fn kind(collection: &Collection, name: &str) -> Icon {
 		Some(Source::Broadcast { .. } | Source::Layer { .. }) => Icon::Broadcast,
 		Some(Source::Scene { .. } | Source::Program) => Icon::Scene,
 		Some(Source::Replay) => Icon::Replay,
+		Some(Source::Microphone { .. }) => Icon::Mic,
+		Some(Source::SystemAudio) => Icon::Sound,
 		_ => Icon::Image,
 	}
 }
@@ -568,6 +614,8 @@ pub(super) fn words(collection: &Collection, name: &str) -> String {
 		Some(Source::Scene { scene }) => format!("Scene {scene}"),
 		Some(Source::Program) => "The program".to_string(),
 		Some(Source::Replay) => "Replay".to_string(),
+		Some(Source::Microphone { .. }) => "Microphone".to_string(),
+		Some(Source::SystemAudio) => "Computer sound".to_string(),
 		_ => "Nothing".to_string(),
 	};
 	let what = match collection.sources.get(name) {

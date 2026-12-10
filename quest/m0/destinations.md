@@ -4,8 +4,9 @@
 
 A creator adds any number of RTMP, RTMPS, and WHIP destinations alongside
 MoQ, each with its own codec and bitrate, and goes live to all of them at
-once. Destinations that take the same picture scene and audio scene with identical
-encode settings share one encoder. Each destination is a row in the go-live
+once. Destinations that take the same scene with identical encode settings
+share one encoder; a scene carries its own sound, its layers' stream mix (the
+recording mix is for local recordings only). Each destination is a row in the go-live
 sheet and in the health dot's list, with its status and errors. Audio is Opus
 here; AAC is
 [AAC for destinations](/quest/m0/destinations-aac.md).
@@ -54,7 +55,7 @@ Decided 2026-10-22 with the maintainer:
 - **Benchmarks:**
   - Sweep concurrent broadcasts against destinations per broadcast in the
     library.
-  - Sweep distinct encoder-sharing keys (picture scene, audio scene, and settings) against
+  - Sweep distinct encoder-sharing keys (scene and settings) against
     destinations per key in the studio. Finding a destination's encoder must
     not scan every encoder group, and identical keys must never spawn a
     duplicate encoder.

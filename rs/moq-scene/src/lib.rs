@@ -7,8 +7,9 @@
 //!   [`Source`]s, and [`Scene`]s placing them, each at its own [`Size`] or
 //!   the program's, under a top layer that stays on across scene switches. A
 //!   scene can draw another, or the program, and can be published or recorded
-//!   on its own. [`AudioScene`]s hold sounds and other audio scenes, apart
-//!   from cuts. It saves to a versioned TOML file that holds no credentials.
+//!   on its own. Sound is layers too: a scene's sound is its layers'
+//!   sounds, each in the [`Mixdown`]s its item sends to. It saves to a
+//!   versioned TOML file that holds no credentials.
 //! - [`Edit`] is every change to a collection, built with a [`Draft`]. Each
 //!   one undoes itself, so a [`History`] undoes and redoes them and saves
 //!   beside the scene file. A [`Clip`] carries items or filters between
@@ -19,8 +20,9 @@
 //!   (Linux, with the `pipewire` feature), a still
 //!   image, a video or audio file, a solid color, a broadcast subscribed over MoQ, or a web page
 //!   rendered by a browser engine (the [`browser`] module). Pictures go to the
-//!   compositor and sound goes to a `moq_audio::bus::Bus`, routed into a mix
-//!   for each audio scene that reaches it.
+//!   compositor and sound goes to a `moq_audio::bus::Bus`, routed into the
+//!   stream's, the recording's, and each published scene's mix as the layers
+//!   on air play it.
 //! - [`Compositor`] draws the scene in preview, the scene on program, and each
 //!   scene an output reads on its own into textures on the caller's `wgpu`
 //!   device, from one upload of each source's picture, cutting or running a
@@ -58,6 +60,7 @@ pub mod file;
 mod format;
 mod glide;
 mod grant;
+mod legacy;
 mod lut;
 mod matte;
 mod media;
@@ -72,8 +75,8 @@ pub mod source;
 
 pub use clip::Clip;
 pub use collection::{
-	Arrangement, Audio, AudioScene, Background, Blend, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item,
-	KeepClear, Keyframe, Layer, MaskMode, Nested, Published, Rect, Rgba, Scene, Shape, Size, Slot, Source, Transition,
+	Arrangement, Audio, Background, Blend, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item, KeepClear,
+	Keyframe, Layer, MaskMode, Mixdown, Nested, Published, Rect, Rgba, Scene, Shape, Size, Slot, Source, Transition,
 	Video,
 };
 pub use compositor::{Compositor, Detail, FORMAT, Output, Thumbnail};

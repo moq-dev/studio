@@ -176,8 +176,8 @@ impl Draft {
 	/// one shown, so items pasted within a collection are linked to the ones
 	/// copied. A source whose name is taken by a different one is added under
 	/// a new name, which clones and filters naming it follow, and an added
-	/// source brings its audio and video settings, its sound joining the
-	/// audio scene on program. An image or LUT under `dir`
+	/// source brings its audio and video settings, its sound heard wherever
+	/// its pasted layers play. An image or LUT under `dir`
 	/// is named relative to it, as the scene file would.
 	pub fn paste(&mut self, layer: &Layer, items: &Items, dir: &Path) -> Result<(), Error> {
 		let mut names = BTreeMap::new();
@@ -238,9 +238,6 @@ impl Draft {
 		for (name, renamed) in added {
 			if let Some(audio) = items.audio.get(name) {
 				self.set_audio(&renamed, Some(audio.clone()))?;
-			}
-			if items.sources[name].has_audio() {
-				self.hear(&renamed)?;
 			}
 			if let Some(video) = items.video.get(name) {
 				let filters = rename(&video.filters);
@@ -495,12 +492,11 @@ mod tests {
 		assert_eq!(pasted.scenes[0].items, source.scenes[0].items);
 	}
 
-	/// A pasted source keeps its sound's settings, and is heard on program
-	/// wherever it lands.
+	/// A pasted source keeps its sound's settings, and plays wherever it
+	/// lands.
 	#[test]
-	fn pastes_audio_into_the_audio_scene_on_program() {
+	fn pastes_audio_with_its_settings() {
 		let mut source = Collection::new();
-		source.audio_scenes[0].name = "Stream".into();
 		source.sources.insert(
 			"guest".into(),
 			Source::Broadcast {
@@ -522,7 +518,7 @@ mod tests {
 
 		let pasted = paste(&Collection::new(), &Layer::top(), &text, DIR);
 		assert_eq!(pasted.audio["guest"], audio);
-		assert_eq!(pasted.heard(crate::AudioScene::DEFAULT), ["guest"].into());
+		assert_eq!(pasted.heard([Layer::top()], crate::Mixdown::Stream), ["guest"].into());
 	}
 
 	/// A relative image path names the same file wherever the clip is pasted,

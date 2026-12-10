@@ -6,7 +6,7 @@
 //! hands it to the join page in a link's fragment, which no server logs. The
 //! guest publishes `<identity>/camera.hang` and `<identity>/screen.hang`, as
 //! [`@moq/room`](https://www.npmjs.com/package/@moq/room) does, and the studio adds
-//! each as a [`Source::Broadcast`] in no scene or audio scene when it is
+//! each as a [`Source::Broadcast`] in no scene when it is
 //! announced. Only the room key
 //! mints those tokens, so guests can make the studio hold at most two sources
 //! per name it signed for.
@@ -702,12 +702,6 @@ impl Room {
 			video.filters.retain(|filter| !reads(filter));
 			draft.set_video(&name, Some(video))?;
 		}
-
-		let mut scenes = draft.collection().audio_scenes.clone();
-		for scene in &mut scenes {
-			scene.sounds.retain(|sound| !ours(sound));
-		}
-		draft.set_audio_scenes(scenes)?;
 		Ok(*draft.collection() != before)
 	}
 
@@ -829,30 +823,8 @@ fn place(collection: &Collection, room: &Room, scene: &str) -> Option<Place> {
 	left.map(|(index, ..)| Place::Taken(index))
 }
 
-/// The audio scenes with the guest shown by the tile at `index` of `scene`
-/// no longer heard on program, as [`appear`] had them, once the studio gives
-/// that tile to another, so they are not heard there unseen when back.
-/// `None` while a layer elsewhere, in a scene or the top layer, still shows
-/// them. The other mixes stay as the host set them.
-fn unheard(collection: &Collection, scene: &str, index: usize) -> Option<Vec<moq_scene::AudioScene>> {
-	let gone = collection.capture(&collection.scene(scene)?.items.get(index)?.source);
-	let others = collection.scenes.iter().flat_map(|other| {
-		let elsewhere = move |(at, _): &(usize, &Item)| other.name != scene || *at != index;
-		other.items.iter().enumerate().filter(elsewhere).map(|(_, item)| item)
-	});
-	if others
-		.chain(&collection.top)
-		.any(|item| collection.capture(&item.source) == gone)
-	{
-		return None;
-	}
-	let mut scenes = collection.audio_scenes.clone();
-	scenes.iter_mut().find(|audio| audio.program)?.sounds.remove(gone);
-	Some(scenes)
-}
-
 /// Show the guest playing from `source` in the next tile of `scene`, the
-/// one on program, and hear them on program, as one edit the host can undo,
+/// one on program, where its layer plays their voice, as one edit the host can undo,
 /// if [`tile`] finds one and the tiles show fewer than [`MAX_GUESTS`]
 /// guests still in `room`, marking them [appeared](Participant::appeared).
 /// Once the tiles hold four guests, here or not, they take the tile one who
@@ -879,16 +851,8 @@ pub fn appear(state: &mut State, room: &Room, scene: Option<&str>, source: &str)
 		..Item::new(source, moq_scene::Rect::default())
 	};
 	match place {
-		Place::Taken(index) => {
-			if let Some(scenes) = unheard(state.collection(), scene, index) {
-				draft.set_audio_scenes(scenes)?;
-			}
-			draft.set_item(&layer, index, item)?;
-		}
+		Place::Taken(index) => draft.set_item(&layer, index, item)?,
 		Place::Next => draft.insert_item(&layer, next, item)?,
-	}
-	if state.collection().sources.get(source).is_some_and(Source::has_audio) {
-		draft.hear(source)?;
 	}
 	let identity = state
 		.collection()
@@ -998,9 +962,8 @@ pub async fn run(engine: Arc<Engine>, room: Arc<Room>, origin: moq_net::origin::
 		let mut state = engine.state.lock().unwrap();
 		if let Some((name, source)) = room.observe(&path, online, state.collection(), state.history()) {
 			// Not the host's edit, so it stays out of what they undo and redo.
-			// It is in no scene or audio scene, so the guest reaches the
-			// program only once the host places them or puts their sound in an
-			// audio scene, or they appear on their own below.
+			// It is in no scene, so the guest reaches the program only once
+			// the host places them, or they appear on their own below.
 			let mut draft = state.collection().draft(format!("Add guest `{name}`"));
 			let added = draft
 				.set_source(&name, Some(source))
@@ -1510,8 +1473,9 @@ pub(crate) mod tests {
 		history
 			.apply_outside(&mut collection, &draft.finish().unwrap())
 			.unwrap();
+		let layers = [moq_scene::Layer::scene("Scene"), moq_scene::Layer::top()];
 		assert!(
-			collection.heard(moq_scene::AudioScene::DEFAULT).is_empty(),
+			collection.heard(layers, moq_scene::Mixdown::Stream).is_empty(),
 			"not on air"
 		);
 		assert_eq!(
@@ -1946,37 +1910,6 @@ pub(crate) mod tests {
 		assert_eq!(tile(&collection, "Scene", "erin"), None, "a scene with no slots");
 	}
 
-	/// A guest whose tile the studio gives away is no longer heard on
-	/// program, unless a layer elsewhere still shows them, and stays in the
-	/// host's other mixes.
-	#[test]
-	fn a_guest_whose_tile_is_taken_is_heard_only_where_shown() {
-		let mut collection = Collection::new();
-		let path = "guests/dave/camera.hang".to_string();
-		collection.sources.insert("dave".into(), Source::Broadcast { path });
-		let tile = Item {
-			slot: Some(Slot::Tile),
-			auto: true,
-			..Item::new("dave", moq_scene::Rect::default())
-		};
-		collection.scenes[0].items = vec![tile];
-		let mut headphones = moq_scene::AudioScene::new("Headphones");
-		headphones.sounds.insert("dave".into());
-		collection.audio_scenes[0].sounds.insert("dave".into());
-		collection.audio_scenes.push(headphones);
-		collection.validate().unwrap();
-
-		let scenes = unheard(&collection, "Scene", 0).expect("shown nowhere else");
-		assert!(!scenes[0].sounds.contains("dave"), "not on program");
-		assert!(scenes[1].sounds.contains("dave"), "still in the headphones");
-
-		let fill = moq_scene::Rect::fill(&collection.canvas);
-		let mut other = moq_scene::Scene::new("Other");
-		other.items.push(Item::new("dave", fill));
-		collection.scenes.push(other);
-		assert!(unheard(&collection, "Scene", 0).is_none(), "shown in another scene");
-	}
-
 	/// A guest joining is not the host's edit: what the host undid can still
 	/// be redone, and undo never takes the guest out. A guest whose source the
 	/// host removed comes back under a name of its own, so undoing the removal
@@ -2047,11 +1980,6 @@ pub(crate) mod tests {
 		collection
 			.sources
 			.insert("alice clone".into(), Source::Clone { source: "alice".into() });
-		collection.audio_scenes[0].sounds.insert("alice".into());
-		collection.audio_scenes.push(moq_scene::AudioScene {
-			sounds: ["alice".to_string()].into(),
-			..moq_scene::AudioScene::new("Headphones")
-		});
 		collection.sources.insert(
 			"bg".into(),
 			Source::Color {
@@ -2082,9 +2010,11 @@ pub(crate) mod tests {
 		);
 		assert!(collection.top.is_empty());
 		assert!(!collection.video.contains_key("bg"));
-		for scene in &collection.audio_scenes {
-			assert!(scene.sounds.is_empty(), "{} still holds alice", scene.name);
-		}
+		let layers = [moq_scene::Layer::scene("Scene"), moq_scene::Layer::top()];
+		assert!(
+			collection.heard(layers, moq_scene::Mixdown::Stream).is_empty(),
+			"nor heard"
+		);
 		assert!(collection.sources.contains_key("alice clone"), "a clone stays a source");
 
 		let mut again = collection.draft("Remove from scenes");

@@ -70,7 +70,7 @@ cargo run --release -p moq-studio --features capture,openh264
   the relay has them, waiting up to about a second, so viewers and recordings
   on the relay see the broadcast end rather than cut off.
 - `capture` adds camera, display, window, microphone, and system-audio
-  sources, and listening to an audio scene. On Linux it links ALSA; add `pipewire` for
+  sources, and **Listen**. On Linux it links ALSA; add `pipewire` for
   PipeWire cameras and the [virtual camera](#virtual-camera)'s PipeWire node.
   `openh264` is the software H.264 fallback for a machine without a hardware
   encoder.
@@ -109,8 +109,9 @@ a new show, **My Show**, already saved in the app's storage
 opens, the studio picks its canvas: 1080p at 60 fps when a hardware encoder
 keeps up with it over a short burst of moving frames (three quarters of each
 frame's period at most, leaving the rest for sources and the compositor), and
-1080p at 30 fps otherwise. If the system has a default microphone, the show
-hears it as **Mic** in the sound. Its recordings go to your Videos folder.
+1080p at 30 fps otherwise. If the system has a default microphone, its scene
+has a **Mic** layer playing it, and on macOS a **Computer sound** layer
+playing everything the computer plays, each linked into every scene you add. Its recordings go to your Videos folder.
 Change the canvas in Settings, Show, and where recordings go in Settings,
 Recording (except from the Flatpak's menu entry).
 
@@ -174,12 +175,11 @@ The studio opens to one **Studio** workspace: the program, in a neutral frame
 tagged **OFF AIR** until you go live, then a blue one tagged **ON AIR**, which
 you edit where it shows (see [Studio](#studio)), with its layers in a rail on
 the left and the inspector on the right. The title bar and
-the slim strip along the bottom stay on every page, so the scenes and the
-sound never leave the window while you are on air. Beside **STUDIO** in the
-title bar, **MODS** is always there, where you switch on the features most
-streamers never use (see [Mods](#mods)), and a [mod](#mods) adds a page of
-its own: **MIX** with Audio scenes & routes, **REVIEW** with Replay & review,
-and **GRAPH** with Scene graph.
+the slim strip along the bottom stay on every page, so the scenes never leave
+the window while you are on air. Beside **STUDIO** in the title bar,
+**MODS** is always there, where you switch on the features most streamers
+never use (see [Mods](#mods)), and a [mod](#mods) adds a page of its own:
+**REVIEW** with Replay & review, and **GRAPH** with Scene graph.
 
 Blue, the studio's accent, means on air (and marks what is picked or switched
 on), amber anything cued, off air, muted, or degraded, and red an error, such
@@ -197,9 +197,9 @@ macOS the system's buttons and edges stay. It holds, from the left:
 - Undo and redo, each naming under the pointer the edit it would step, and
   the history (the clock), which lists every edit, newest first: pick one to
   undo or redo back to just after it.
-- The pages: **STUDIO**, **MIX**, **REVIEW**, and **GRAPH** while their
-  [mods](#mods) are on, and **MODS**. In a window too narrow for their
-  tabs, one button showing the page open lists them all.
+- The pages: **STUDIO**, **REVIEW** and **GRAPH** while their [mods](#mods)
+  are on, and **MODS**. In a window too narrow for their tabs, one button
+  showing the page open lists them all.
 - On Studio, **Layers**, which opens and closes the rail of layers, giving the picture its room, and **Editable**, which locks the picture
   against clicks and drags (reading **Locked**) so nothing on air moves by
   accident; the inspector, the layers' rows, and the keys still edit. Both
@@ -255,25 +255,17 @@ The **strip** holds:
   pad's menu, or the scene graph. With
   Replay & review on, the scissors beside it save a replay clip (see
   [Replay](#replay)), and the flag drops a marker (see [Markers](#markers)).
-- A row for each sound the stream carries: its mute, its name, its volume as
-  a slider over its meter (double-click for 0 dB), its level in dB, and a
-  gear opening its options, saved as they change: **Monitor in headphones**,
-  which plays that sound alone on Listen's output in place of anything else
-  Listen plays (a build with `capture`), its **Delay**, and its **Pan**. Then
-  the **STREAM** meter of the audio scene on program, with **Listen** (the
-  headphones) to hear it (see [Audio scenes](#audio-scenes)).
 
 | Page | Use it to |
 | --- | --- |
 | STUDIO | Edit the scene on program, or the one open off air, shown in the middle, with its layers and what can be added on the left and the inspector on the right, and TAKE or AUTO a cued scene (see [Studio](#studio)). |
-| MIX | Ride each sound's fader and mute it, open its strip for its pan and delay, and send each sound and audio scene into audio scenes, from dots under the strips or as a matrix under **Routes**. Add, rename, reorder, and remove audio scenes, put one on the stream, and listen to one on the output you pick (see [Audio scenes](#audio-scenes)). The program shows small in the strip's place for the sound. |
 | REVIEW | Pick a stretch of the last 30 seconds of the program or a source from a strip of its pictures, and replay it in a replay source, slowed down if you like, or save it as a clip (see [Replay](#replay)). Beside it, this session's markers, with a clip around each (see [Markers](#markers)), over this show's recordings and clips as cards with their length and size, one repaired after a crash marked so, and **Open the folder**. The program's card is the live picture. |
 
 The layout follows the program's shape and the window's size, giving the
 picture the most room it can. A landscape program sits above the strip; a
 portrait one moves the pages, while there are several, to a sidebar on the
-left and the scenes and sound to columns beside the picture; and a narrow
-window stacks the scenes, the panic key, and the sound under the picture. The window is at least 640x600.
+left and the scenes, over the panic key, to a column beside the picture; and
+a narrow window stacks the scenes and the panic key under the picture. The window is at least 640x600.
 
 A message about what the last action did shows over the bottom of the page
 for a few seconds, an error a little longer. A conflict with an outside edit
@@ -310,6 +302,13 @@ duplicate it, or remove it. With **Linked layers** on in
 independent, and with Smart layout on, it puts one in a slot. **Add a layer**
 (A) opens Add.
 
+Layers is also the mixer (see [Sound](#sound)): a layer with sound, such as
+a microphone, the computer's sound, a guest, or a media file, has its mute,
+and its volume as a slider over its live meter (double-click for 0 dB), in a
+second line of its row. A microphone or the computer's sound is a layer with
+no picture, added and deleted as any other. Under the layers, the **Stream**
+meter reads what the stream carries, and **Listen** plays it on headphones.
+
 **Add** opens over the picture, titled with the scene it adds to, as one
 row of buttons: **Camera**, **Screen**, **Window**, **File**, **Web page**,
 **Text**, **Color**, **Microphone**, **From the show**, and, while guests are
@@ -339,8 +338,8 @@ such as a guest's, and a role stay.
 - **Text** adds a lower third to edit at once; **Color** picks a color to
   add behind everything.
 - **Microphone:** each microphone, and on macOS the system's sound, with a
-  level meter so the one that moves when you talk is the one to pick. A sound
-  has no layer: it joins the audio scene on program.
+  level meter so the one that moves when you talk is the one to pick. It
+  adds a sound layer, as it has no picture.
 - **From the show** puts the program or another scene inside this one, with
   their mods on, the replay and a role, and a broadcast no layer shows, such
   as a guest's while the room is down.
@@ -348,8 +347,8 @@ such as a guest's, and a role stay.
   join link as a QR code to scan, with a button to copy it. Each guest is a
   card with their live picture, which a click adds to the scene or a drag
   places on the picture like any source. The card says which scenes show them
-  and whether the stream hears them: **Hear** sends their sound to the stream
-  without placing them. Its ⋯ menu, or a right click, makes **New link**,
+  and whether the stream hears them, which placing them in the scene on air
+  does. Its ⋯ menu, or a right click, makes **New link**,
   shows the link again, takes them out of every scene (**Remove from
   scenes**), or removes their source for good. A token the studio cannot
   renew shows as **Not renewing** on the card of each guest it affects.
@@ -434,7 +433,7 @@ show always has one scene, and its quick start. Tab to a pad and press Delete
 or Backspace to remove its scene the same way; with a pad focused, the keys
 leave the selected layer alone. With
 Published scenes or Smart layout on, the inspector with no layer selected
-also shows the edited scene's size and **Publish** with the audio scene it carries
+also shows the edited scene's size and **Publish**
 (see [Published scenes](#published-scenes)), or its slots and their roles
 (see [Slots and roles](#slots-and-roles)). An undo never removes a scene on
 air, even one an edit added; cut away from it first. In a narrow window, the
@@ -611,7 +610,7 @@ closes it.
 | --- | --- |
 | Show | Pick the canvas size as 720p, 1080p, 1440p, or 4K, with the upload each wants, or **Custom** for exact numbers, and the frame rate as 30, 60, or **Custom**. With **Both formats** on, pick the format, landscape or portrait, which swaps the canvas's sides, and **Both at once**, which sends a portrait picture beside a landscape one (see [Both formats at once](#both-formats-at-once)), the canvas size then covering both pictures. With **Published scenes** on, give a scene its own size under **Scene sizes** (see [Published scenes](#published-scenes)). Saved in the scene file, and undone like any edit. |
 | Destinations | Set the relay, its token, and the broadcast's name, and under **Advanced** the failover relay and on demand (see [Destinations](#destinations)), and turn the program's [virtual camera](#virtual-camera) on. With **Published scenes** on, publish scenes and sources on their own, with each published scene's virtual camera (see [Published scenes](#published-scenes)). |
-| Recording | Change or open the recordings folder, and pick the picture a recording holds, and its audio scene with **Audio scenes & routes** on, and whether each source records a file of its own too (see [Recording](#recording)). |
+| Recording | Change or open the recordings folder, and pick the picture a recording holds, and whether each source records a file of its own too (see [Recording](#recording)). |
 | Hotkeys | Bind keys, by what they are for: going live, ending the stream, the panic key, and recording; each scene; each sound's mute; and, with their mods on, Studio mode, TAKE, and AUTO, and replay, clips, and markers (see [Hotkeys](#hotkeys)). |
 | Guests | With **Guest rooms** on, set the room guests join, its key, the join page, how long a link lasts, and, with **Smart layout** on, whether guests appear on their own (see [Guests](#guests)). |
 | Remote | With **Phone remote** on, pair a phone as a remote by its QR code, see which are connected, and remove one (see [Phone remote](#phone-remote)). |
@@ -636,7 +635,7 @@ studio carries built in:
 | Mod | Adds |
 | --- | --- |
 | Guest rooms | Settings, Guests, and Add's **Guest** button (see [Guests](#guests)). It stays on while the show has a room; clear the room to switch it off. |
-| Audio scenes & routes | Audio scenes and their sends, on the MIX page (see [Audio scenes](#audio-scenes)), and the audio scene a recording or a published scene carries. Off, the show has one audio scene, the stream's, which every sound feeds and the recording holds. |
+| Separate recording mix | **Stream** and **Recording** in a layer's Sound section, in the inspector, to keep its sound, such as music the recording may not carry, out of one of them (see [Sound](#sound)). Off, every layer plays in both; it refuses to switch off while streaming or recording with a layer kept out of either. |
 | Replay & review | The REVIEW page, with the recordings, replays, and clips, the dock's **Save clip** and **Drop a marker**, their keys, and the replay source (see [Replay](#replay) and [Markers](#markers)). On, the sources on program keep encoding their recent past, which a replay of one plays; off, a source encodes only while something reads it, and the recordings are in the folder Settings, Recording opens. |
 | Studio mode | Studio mode's switch, which cues a scene for TAKE and AUTO (see [Off air and Studio mode](#off-air-and-studio-mode)), and their keys. |
 | Smart layout | Slots and roles (see [Slots and roles](#slots-and-roles)), **Keep out of the way** (see [Keeping out of the way](#keeping-out-of-the-way)), and guests appearing on their own, which waits for it to be on. |
@@ -648,9 +647,8 @@ studio carries built in:
 | Scene graph | The **GRAPH** page (see [Scene graph](#scene-graph)). |
 
 Switching one off turns its feature off: the show then sends what it would
-without it. An edit it makes to the show is one undo takes back: audio scenes
-fold into the stream's, which keeps what it plays and takes every other sound,
-even one sent nowhere, muted, so the stream sounds the same; layers in slots or keeping out of the
+without it. An edit it makes to the show is one undo takes back: every layer
+plays in the stream and the recording again; layers in slots or keeping out of the
 way stay where they are drawn, and one in a tile closed now stays hidden; a portrait show turns to landscape, asking
 first on air as a new canvas does, and a show going out in both stops
 sending the portrait picture; and scenes and sources stop being published,
@@ -658,30 +656,27 @@ and scenes of their own size take the program's. Studio mode turns off, the
 multiview closes, and a page the mod added turns back to Studio.
 
 Your mods are kept on this computer, beside your hotkeys, not in the show.
-A show that uses one, such as one with audio scenes, a sound the stream
-leaves out (other than a guest waiting under Add), or slots, switches it on
+A show that uses one, such as one with a layer kept out of the stream or the
+recording, or with slots, switches it on
 as it opens, and so does an undo or reload that brings the feature back, so
 a feature never changes what goes out while its controls are hidden.
 
 ### Scene graph
 
 With **Scene graph** on in [MODS](#mods), the **GRAPH** page shows the scene
-graph: the collection as nodes, each source
-with a picture or sound, each scene and the always-on-top layers, and each
-audio scene.
-A wire runs from each source to every scene or layer placing it, and from
-each sound and audio scene to every audio scene holding it; one into a scene
-or clone source shows what it draws, and follows from that source. A wire
-whose layers are all hidden, or whose sound is muted, is dimmed.
+graph: the collection as nodes, each source with a picture or sound, and each
+scene and the always-on-top layers.
+A wire runs from each source to every scene or layer placing it, carrying a
+picture, or the sound of a source with none; one into a scene or clone
+source shows what it draws, and follows from that source. A wire whose
+layers are all hidden, or whose sound is muted, is dimmed.
 
-Drag from a node's right edge onto a scene's, the always-on-top layers', or an
-audio scene's left edge to wire them: a picture is placed filling the scene,
-and a sound or audio scene is sent into the audio scene. Click a wire, then
-**Remove**, to take every layer of that source out of the scene, or stop the
-send. Each sound's node has its strip's mute, gain, pan, and delay and a waveform
-of its last few seconds, each audio scene's node **On program**, **Listen**,
-and the waveform of its mix, and each scene's node **Safe**, **Publish**, and the audio
-scene it carries. Clicking a scene takes it on air. Every edit lands in the
+Drag from a node's right edge onto a scene's or the always-on-top layers'
+left edge to wire them: a picture is placed filling the scene, and a sound
+with no picture gets a sound layer. Click a wire, then **Remove**, to take
+every layer of that source out of the scene. Each sound's node has its mute,
+gain, pan, and delay and a waveform of its last few seconds, and each scene's
+node **Safe** and **Publish**. Clicking a scene takes it on air. Every edit lands in the
 history, as from anywhere else.
 
 ### Published scenes
@@ -701,9 +696,9 @@ the program is on air. A published scene is never switched: it shows what its la
 show, whatever is on program. For a portrait stream that follows the program,
 publish a portrait scene drawing the program through a program source (see
 [Scene sources](#scene-sources)), with any overlay of its own placed beside
-it; the always-on-top layers go over the program alone. It carries the audio scene
-on program, or the one picked beside its **Publish** box, encoded as audio of
-its own, so picking another never changes the track its viewers play.
+it; the always-on-top layers go over the program alone. It plays its layers'
+sound, and the program's where it draws the program, encoded as audio of its
+own.
 Unticking it, or removing the scene, ends
 its broadcast. A published scene's name is one segment of its broadcast path,
 so it holds no `/`, and a `\` only before another `\`. A scene named `viewers`, where viewers report back,
@@ -758,8 +753,8 @@ transition set to 0 ms is a cut.
 A stinger's clip fills the canvas, cropped evenly to the canvas's shape rather
 than stretched, through its source's crop and filters, so a clip without an
 alpha channel can be keyed. The cut point counts from the clip's first picture
-or sound, however long the file takes to start decoding. Its sound joins the
-mixes as its source's does. Its source waits blank and silent for the first
+or sound, however long the file takes to start decoding. Its sound plays on
+the stream, and in a recording holding the program, while it runs, with no layer. Its source waits blank and silent for the first
 stinger rather than playing once when it opens, and rests ended between
 stingers, which the Health window does not count unless a scene on air places
 it. A clip played to its end holds its last picture, as any media file does,
@@ -833,8 +828,7 @@ Drag a file from a file manager onto Studio's picture and it becomes the kind
 of layer it holds, where you let go: a PNG or JPEG becomes an image layer, and
 a video or sound file a media layer, each at its own size, no larger than
 half the canvas, in front of the edited scene, and selected. A sound alone
-has no picture, so it is only sent to the audio scene on program, as anything
-with sound is. A `.cube` file grades the layer it is dropped on, in place of
+has no picture, so it becomes a sound layer. A `.cube` file grades the layer it is dropped on, in place of
 any grade it had. While the drag is over the window, the picture outlines
 where the layer will land and names what it will become. A file dropped on an image or media layer of its own kind asks whether
 to replace that layer's file, which every layer showing its source shows, or
@@ -1037,72 +1031,57 @@ Both off. The portrait picture goes out in the program's broadcast, beside
 the landscape picture (see [Output](#output)), so one link serves both: a
 player picks the one shaped like its screen.
 
-### Audio scenes
+### Sound
 
-Switch on **Audio scenes & routes** on the [MODS](#mods) page first. Audio from every source is mixed whether or not its scene is live, and cuts
-never change it. A collection has one or more **audio scenes**, each the sum
-of the sounds it holds and of the audio scenes it holds: for example a "Mics"
-audio scene holding every microphone, which both a "Stream" audio scene (Mics,
-without music you may not broadcast) and a "Headphones" one (Mics and the
-music) hold. A sound an audio scene reaches more than one way plays in it
-once, and an audio scene never holds itself, even through others. Add,
-rename, reorder, and remove audio scenes on the MIX page.
+Sound is layers: a scene's sound is its layers' sounds, so a cut changes what
+plays with the picture. The stream plays the sound of every shown layer of
+the scene on program and of the always-on-top layers, each source once
+however many layers show it, through a scene source's layers too; a hidden
+layer is silent, and through a transition both scenes play until it ends. A
+microphone or the computer's sound is a layer with no picture. A new show
+links its microphone and computer's sound layers into every scene, and a
+scene you add takes a linked layer of each sound every scene has, so they
+play on through a cut; delete one from a scene to silence it there.
 
-The MIX page is a mixing desk. Each sound has a strip: its name, a meter, a
-fader for its gain in decibels (unity is marked, and a double click returns
-to it), its gain to read or type, and its mute, which turns amber while it
-is on. These apply in every audio scene holding the sound. Click a sound's
-name to open its strip to its gain, pan (a double click centers it), and
-delay, and the audio scenes it is heard in; the other strips narrow beside it
-rather than hide. Each audio scene has a strip after the sounds with
-**Listen** and its meter, on the same scale, which reads the audio scene as
-**Listen** plays it, published sources included. A meter's top is full scale,
-where its last segment turns red: the sound clips.
+Each layer with sound has, in its row in Layers, its mute, which turns amber
+while it is on, and its volume as a slider over its meter in decibels (unity
+is marked, and a double click returns to it). Volume, mute, pan, and delay
+are the source's, so every layer of one source shares them. A meter's top is
+full scale, where its last segment turns red: the sound clips. The
+inspector's **Sound** section, for a selected layer with sound, has
+**Monitor in headphones**, which plays that sound alone on Listen's output
+in place of the stream (a build with `capture`), the output it plays on,
+**Delay**, and **Pan** (a double click centers it); a layer with no picture
+shows no picture's settings. With **Separate recording mix** on in
+[MODS](#mods), it also has **Stream** and **Recording**, which keep
+that layer's sound out of the stream or out of recordings, such as music
+you may stream but not keep. A recording holds what the scene it records
+plays, the program's unless Settings, Recording picks a scene.
 
-Under each strip is a dot for each audio scene, marked with its initial:
-filled where the strip is sent into it, the accent's color for the one the
-stream carries; ringed where it is heard there only through another audio
-scene; and faint where it is not heard. A click sends it in or takes it out.
-An audio scene shows a dash under its own strip and under any it holds, which
-it cannot be sent back into. A sound [published independently](#published-independently)
-keeps its dots and sends: they say where people in the studio hear it, while
-viewers hear it from its own broadcast and the audio the studio encodes
-leaves it out. **Routes** shows the same sends as a matrix, a
-row for each sound and audio scene and a column for each audio scene, with
-what each one holds at its foot.
+Under the layers, the **Stream** meter reads the stream's sound as **Listen**
+plays it, published sources included. **Listen** plays it to an audio output,
+from the `capture` feature's build: the system default, or the one picked
+from a right click on it or in a layer's Sound section, which the studio
+remembers for you rather than in the scene file. Use headphones: a
+microphone that hears the speakers feeds the stream back into itself.
 
-A source added from Studio's Add, or pasted, is sent to the
-audio scene on program, so it is heard at once. The audio scene on program is
-tagged **Stream hears this**; **Put on stream** on another's strip puts that
-one on program instead, and switching it, or editing an audio scene, never
-drops or repeats audio. **+** after the audio scenes adds one, holding
-nothing. Right-click an audio scene's strip, or its column under **Routes**,
-to rename it, move it left or right, or remove it. A recording holds the
-audio scene on program unless Settings, Recording picks another, such as one keeping music the stream leaves out, which is tagged
-**In the recording**, and each published scene carries the one on program
-unless Studio's inspector picks another beside its **Publish** switch; switching
-either while it runs never drops or repeats audio either. The audio scene on
-program cannot be removed; removing one a recording or published scene picks
-returns it to the one on program.
+A source [published independently](#published-independently) plays where
+its layers are for people in the studio, while viewers hear it from its own
+broadcast and the audio the studio encodes leaves it out.
 
-**Listen** on an audio scene's strip plays it to an audio output, from the
-`capture` feature's build: the system default, or the one picked from the tag
-on the strip while it plays, which the studio remembers for you rather than
-in the scene file. Use headphones: a microphone that hears the speakers feeds
-its audio scene back into itself.
+A source's **delay** holds it back, up to 2 s, so a microphone lines up with
+a camera that lags it. A broadcast's picture already follows its sound, so
+its delay holds the sound back from its own picture: use it only for a
+publisher whose sound leads their picture.
 
-A source's **delay** holds it back in every audio scene, up to 2 s, so a microphone
-lines up with a camera that lags it. A broadcast's picture already follows its
-sound, so its delay holds the sound back from its own picture: use it only for
-a publisher whose sound leads their picture.
-
-Each audio scene is mixed on the program clock, and each output reads its
-audio scene on its own, so an output that falls behind skips ahead in its own
-audio rather than holding up the mixing or another output.
+The stream, the recording, and each published scene are mixed on the
+program clock, and each output reads its mix on its own, so an output that
+falls behind skips ahead in its own audio rather than holding up the mixing
+or another output.
 
 A browser source renders a web page, such as an overlay, alert box, or chat
 widget, at the canvas frame rate (CEF caps it at 60) over a transparent
-background, and its sound joins the audio scenes that hold it. Every page shares one
+background, and its sound plays where its layers are. Every page shares one
 browser profile, kept in `$XDG_DATA_HOME/moq-studio/browser`
 (`~/.local/share/moq-studio/browser` by default) on Linux and in
 `~/Library/Application Support/moq-studio/browser` on macOS, rather than
@@ -1203,8 +1182,8 @@ program.
 ### Media files
 
 A `media` source plays a video or audio file, such as an intro clip or a music
-bed, on the program clock, and its sound joins the audio scenes like any other
-source's. It reads fragmented MP4, MKV or WebM, MPEG-TS, and FLV, as moq's
+bed, on the program clock, and its sound plays where its layers are, as any
+other source's does. It reads fragmented MP4, MKV or WebM, MPEG-TS, and FLV, as moq's
 importers do, and fails to start on a codec this machine cannot decode. A
 regular MP4 fails to start with a remux to fragmented MP4 that makes it readable:
 `ffmpeg -i in.mp4 -c copy -movflags frag_keyframe+empty_moov out.mp4`. The
@@ -1237,9 +1216,9 @@ The source a [stinger](#transitions) plays waits, blank and silent, for the
 first stinger instead of playing as it opens. Its pictures and its sound each have a track of their own (see [Source
 tracks](#source-tracks)), its pictures on one timeline across plays. Each is
 used apart, as a camera's and a microphone's are: the pictures while a scene on
-air shows it, the sound while the audio scene on program plays it, and either while
-read. So a music bed that no scene shows encodes its sound alone. A file with
-no sound has no strip on the MIX page.
+air shows it, the sound while a layer on air plays it, and either while read.
+So a music bed placed as a sound layer encodes its sound alone. A file with no
+sound has no meter in its row.
 
 ### Picked displays and windows
 
@@ -1345,9 +1324,8 @@ and read only their own renewals, their return feed, and the program.
 Treat the link like a password: anyone holding it can join as that guest
 before it expires, and is then renewed for as long as they stay, until you
 remove them. A guest's broadcasts become sources named after them (`alice`,
-`alice screen`) when they first appear, in no scene or audio scene: place
-them from Studio's Add and send them to the audio scene on program on MIX
-to put them on air, have them [appear on their own](#slots-and-roles) in
+`alice screen`) when they first appear, in no scene: place them from
+Studio's Add in the scene on air to put them on air, picture and sound, have them [appear on their own](#slots-and-roles) in
 the next tile of the scene on program, or switch on **Published
 independently** to have viewers fetch them from the guest instead of through
 the program (see [Published independently](#published-independently)). That
@@ -1370,7 +1348,7 @@ renewal; **New link** lets them back in and renews them again, under a new
 generation, so a link from before the removal cannot read their renewals.
 
 While a guest is in the room, the join page plays their return feed: the
-program's video, and the audio scene on program without that guest's microphone (a
+program's video, and the stream's sound without that guest's microphone (a
 mix-minus), so they follow the show without hearing themselves back. Ask
 guests to wear headphones, so the show does not reach their microphone. The
 studio publishes it over its session in the room, never with its own
@@ -1527,6 +1505,8 @@ filters = [
 [[scenes]]
 name = "Main"
 items = [
+    { source = "mic" }, # a sound layer: no picture, so no rect
+    { source = "music", recording = false }, # streamed, kept out of recordings
     { source = "camera", rect = { x = 0, y = 0, width = 1920, height = 1080 }, locked = true },
     { source = "guest", rect = { x = 1280, y = 720, width = 640, height = 360 }, shape = { corners = [0.12, 0.12, 0.12, 0.12], border = 4 }, filters = [{ kind = "drop_shadow", x = 8, y = 8, blur = 12, color = "#00000080" }] },
     { source = "logo", rect = { x = 0, y = 0, width = 1920, height = 1080 }, blend = "multiply", filters = [{ kind = "opacity", amount = 0.3 }] },
@@ -1572,21 +1552,6 @@ items = [
     { source = "logo", rect = { x = 780, y = 40, width = 280, height = 120 } },
 ]
 
-[[audio_scenes]]
-name = "Voices"
-sounds = ["guest"]
-
-[[audio_scenes]]
-name = "Stream"
-program = true # the audio scene the broadcast carries
-scenes = ["Voices"]
-
-[[audio_scenes]]
-name = "Headphones"
-recorded = true # recordings hold it rather than the one on program
-scenes = ["Voices"]
-sounds = ["music"]
-
 [[top]]
 source = "logo"
 rect = { x = 1600, y = 40, width = 280, height = 120 }
@@ -1612,19 +1577,25 @@ the program's. `published = true` puts it live as its own broadcast (see
 at most. `safe = true` marks the scene the panic key cuts to, on one scene at
 most, which must be able to go on program.
 
-A scene's `audio` names the audio scene it carries while published, the
-one on program without it, and its `arrangement` how it places its slots:
+A scene's `arrangement` is how it places its slots:
 `column`, the default, `row`, `grid`, or `inset` (see
 [Slots and roles](#slots-and-roles)).
 
-`[[audio_scenes]]` lists the audio scenes, in the order MIX lists
-them, each with its `name`, the sources whose `sounds` it holds, and the other
-audio `scenes` it holds. Exactly one is on `program = true`, and
-`recorded = true` has recordings hold one rather than the one on program.
-Without `[[audio_scenes]]`, the collection has one audio scene, `Program`, on
-program and holding nothing. `[audio.<source>]` sets a source's linear `gain`,
-`muted` (which the strip's mute and the panic key set), `pan` (`-1.0` hard left to `1.0` hard right, centered by
-default), and `delay`, in every audio scene holding it.
+`[audio.<source>]` sets a source's linear `gain`, `muted` (which a layer's
+mute and the panic key set), `pan` (`-1.0` hard left to `1.0` hard right,
+centered by default), and `delay`, wherever its layers play.
+
+Scene files from before sound was layers, with `[[audio_scenes]]` or a
+scene's `audio`, load as layers, and save without them. Each source the
+audio scene on program reached, through the ones it held, plays where a
+layer shows it, and one with no picture, or that no layer showed, gets a
+sound layer in every scene; a layer of one the stream's or the recording's
+audio scene left out keeps out of that mix by its `stream` or `recording`;
+and a source neither reached is muted. The rest has no layer to become: other
+audio scenes, such as one for headphones, go, and so does a published
+scene's pick, which then plays its own layers. A history saved beside such a
+file no longer applies to it, so it starts over, saying how many edits it
+dropped.
 
 `[published.<source>]` publishes a source
 [published independently](#published-independently), even empty: its
@@ -1651,7 +1622,10 @@ Each entry of a scene's `items` is one of its layers, back to front, and each
 canvas, in pixels, or, in a scene, its `slot`, `main` (one per scene) or
 `tile`, in place of a `rect`, and optionally `visible = false`, `locked = true`, which
 the picture's pointer passes through, and its `crop`, `filters`, `blend`,
-`shape`, `keyframes`, and `keep_clear`.
+`shape`, `keyframes`, and `keep_clear`. A layer of a source with no picture,
+such as a microphone, takes no `rect`. `stream = false` or `recording = false`
+keeps a layer's sound out of the stream or out of recordings (see
+[Sound](#sound)).
 
 A scene's layer with `keep_clear = {}` [keeps out of the
 way](#keeping-out-of-the-way) of motion, text, and a HUD; `motion = false`,
@@ -1740,12 +1714,12 @@ before sharing.
 ## Output
 
 The program publishes as two H.264 renditions, at the canvas size and at half
-of it, at the canvas frame rate, with the audio scene on program as Opus stereo audio,
+of it, at the canvas frame rate, with the stream's sound as Opus stereo audio,
 under the broadcast's path, while on air. A canvas under 360 lines has no
 half size. Each published scene publishes the same way at
 `<broadcast>/<scene name>`, at
 its own size and half of it, its tracks sharing the connection's bandwidth
-with the program's, and its own encode of the audio scene it carries. A show
+with the program's, and its own encode of its layers' sound. A show
 going out in both formats adds its portrait picture's renditions to the
 program's broadcast, at the canvas turned and half of it, beside the
 landscape ones and sharing their audio. The catalog ranks them below the
@@ -1812,10 +1786,11 @@ removes it too. A browser source or an overlay has no track of its own, and a
 broadcast source is already its publisher's.
 
 A microphone, system audio, or media file's sound encodes its track as Opus,
-from the same sound the audio scenes hear, only while it is used: while the audio scene on program plays it
-(unmuted and held by it), so a replay of it has its recent past, or
-while a recording reads its track. The track carries the sound as captured,
-before its gain, mute, and delay, which stay the audio scenes'. A buffer the capture
+from the same sound the mixes hear, only while it is used: while the program's
+mix plays it (unmuted, and a layer on air playing it), so a
+replay of it has its recent past, or while a recording reads its track. The
+track carries the sound as captured, before its gain, mute, and delay, which
+stay the mixes'. A buffer the capture
 lost, or a stretch the source was out of use, is a gap on its track. Opus
 encodes on the CPU, about 1% of one Apple M4 core for a stereo source and
 half that for mono, and holds no encode session.
@@ -1868,10 +1843,10 @@ program themselves, as the [composition](#composition) says:
   The studio publishes nothing more of it.
 
 The program leaves a published source out, wherever it or a clone of it is
-placed, and so does every audio scene's mix the studio encodes: the
-program's audio, recordings, and published scenes. People in the studio
-still hear it as viewers do: **Listen** and guests' return feeds mix it in
-where its audio scene reaches it, at its gain, mute, pan, and delay. The
+placed, and so does every mix the studio encodes: the program's audio,
+recordings, and published scenes. People in the studio still hear it as
+viewers do: **Listen** and guests' return feeds mix it in where a layer on
+program plays it, at its gain, mute, pan, and delay. The
 studio draws it only as viewers will: over the program, on every page and in
 the program's virtual camera, so both show what viewers see. It goes over
 every other layer of its scene, and over the always-on-top layers, however
@@ -1983,8 +1958,9 @@ a composition:
   left out with its pictures until it shows again. A still,
   such as another studio's published image, has no moment, so without sound
   its offset is 0.
-- A source's `sound`, when the audio scene on program holds it, is the
-  `gain`, `muted`, `pan`, and `delay` it plays at.
+- A source's `sound`, when a layer of the scene on program or the
+  always-on-top layers plays it, is the `gain`, `muted`, `pan`, and `delay`
+  it plays at.
 - A source's `priority` (0 if absent) ranks its tracks against the
   program's: a player subscribes to each of them at hang's priority for its
   kind (60 for video, 80 for audio) plus it, saturating, so under congestion
@@ -2087,10 +2063,9 @@ to 2 s of the last rather than losing what was published while it finished. A
 file that falls 2 s behind, such as on a stalled disk, skips what it missed. The
 program and local sources are read from the studio's own broadcasts, never what
 the relay serves, so a recording starts and stops without touching the live
-stream. The audio scene it holds is
-encoded a second time for it while recording: the one on program, so the file
-holds what viewers hear, or the one Settings, Recording picks, which viewers never
-can. Off air, only the
+stream. Its sound is encoded a second time for it while recording: what the
+scene it records plays, the program's unless Settings, Recording picks a
+scene, without the layers kept out of recordings (see [Sound](#sound)). Off air, only the
 recording's encoder encodes the program.
 
 Each file plays while it grows, so a crash leaves a playable fragmented MP4,
@@ -2211,7 +2186,7 @@ left of it, the stretch stays on the moments picked as time goes on, until it
 ages out of the 30 seconds. **Replay** plays the stretch in the replay source,
 which is transparent before and after; with more than one replay source,
 pick which one under the speed. Take its scene to put it on program.
-Sound replays only at 100%, through the replay source's strip on MIX, so a
+Sound replays only at 100%, where the replay source's layers play it, so a
 replay of a microphone or system audio, which has only sound, plays only at
 100%. A new replay cuts off the one playing, and a stretch the source was
 offline or paused replays as the gap it was. When Replay or Save clip cannot
@@ -2327,8 +2302,8 @@ The Health window, from the health dot's **Details**, grades the stream every se
 with its cause in plain words: a relay is unreachable, the uplink is
 congested or losing packets, the relay is far away, the encoder is behind or
 stuck, a source stalled (a camera or broadcast the program or a published
-scene draws, or a microphone or system audio that the audio scene on program
-or one a published scene carries plays: unmuted and held by it), a source
+scene draws, or a microphone or system audio that a layer on program or of
+a published scene plays, unmuted), a source
 one of them shows or plays failed or, as a media file that does not loop,
 played to its end, a camera, display, or window one of them shows
 [went dark](#a-capture-gone-dark), a browser source one of them shows is uploaded from memory
@@ -2448,11 +2423,11 @@ answer:
 - `wait` blocks until `--shown <target>` is in the window, `--gone <target>`
   is not, `--settled` (every source started and drawing), or
   `--state '<JSON pointer>=<JSON>'`, such as `--state
-  '/studio/page="Mix"'`, failing after `--timeout` (10s by default).
+  '/studio/page="Review"'`, failing after `--timeout` (10s by default).
 - `quit` closes the studio, as its Close button does.
 
 A target is a widget's name as `snapshot` lists it, such as `"Add a layer"`
-or `"tone fader"`; `contains:<text>` for a name holding the text; `id:<n>`
+or `"tone volume"`; `contains:<text>` for a name holding the text; `id:<n>`
 for a node ID from the same layout; or `at:<x>,<y>` for a point in logical
 pixels. A click that matches no widget, several, or a disabled one fails and
 says so, and a widget scrolled out of view is scrolled in first. Commands act

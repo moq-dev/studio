@@ -4,7 +4,7 @@
 //! no layer selected, the scene's settings that a mod on adds, if any.
 
 use super::build::{LayerAction, linked_note, shapes, shown_in};
-use super::layers::{kind, section, status_of, unplaced};
+use super::layers::{kind, section, status_of};
 use super::*;
 
 /// How wide a border's slider reaches, in canvas pixels.
@@ -20,9 +20,8 @@ const MORE: &str = "More (Position, Crop, Blend, Filters)";
 enum Asked {
 	/// Replace the layer, labelled, as part of a gesture.
 	Item(Item, String, Option<u64>),
-	/// Show another source in the layer, and hear that source if it is new
-	/// to the stream.
-	Swap(Item, bool),
+	/// Show another source in the layer.
+	Swap(Item),
 	/// Set the look of the layer or its source.
 	Look(Selection, Look, String, Option<u64>),
 	/// What its toolbar or menu could ask too.
@@ -130,18 +129,13 @@ impl Panels {
 
 		section(ui, "Source");
 		if let Some(swap) = source_ui(ui, collection, &name) {
-			// Its sound joins the stream as when Add places it, unless an audio
-			// scene already hears it.
-			let heard = collection.audio_scenes.iter().any(|scene| scene.sounds.contains(&swap));
-			let hear =
-				!heard && unplaced(collection, &swap) && collection.sources.get(&swap).is_some_and(Source::has_audio);
 			// Picked by hand, so a guest's next arrival never takes it.
 			let swapped = Item {
 				source: swap.clone(),
 				auto: false,
 				..item.clone()
 			};
-			asked = Some(Asked::Swap(swapped, hear));
+			asked = Some(Asked::Swap(swapped));
 		}
 		if let Some(source) = source {
 			let health = status_of(&state, &item.source, kio::clock::now());
@@ -219,136 +213,158 @@ impl Panels {
 			}
 		}
 
-		section(ui, "Shape");
-		if let Some(corners) = shapes(ui, item.shape.corners) {
-			asked = Some(Asked::Act(LayerAction::Shape(corners)));
+		let mut sound_changes = Vec::new();
+		if let Some(sound) = super::audio::Sound::of(collection, &item, &self.levels) {
+			section(ui, "Sound");
+			if let Some((edited, label)) = self.sound_section(ui, &sound, &item, &mut sound_changes) {
+				asked = Some(Asked::Item(edited, label, None));
+			}
+		} else if collection.nested(&item.source).is_some() && self.controls.mods.on(Mod::Mix) {
+			// A scene or the program drawn here has no sound of its own, but
+			// its toggles keep all it plays out of a mix.
+			section(ui, "Sound");
+			if let Some((edited, label)) = self.mix_toggles(ui, &item) {
+				asked = Some(Asked::Item(edited, label, None));
+			}
 		}
-		let mut shape = item.shape;
-		let slider = (ui.available_width() - 110.0).max(80.0);
-		egui::Grid::new("shape").num_columns(3).show(ui, |ui| {
-			let label = ui.label("Border");
-			let mut width = (shape.border / BORDER).clamp(0.0, 1.0);
-			let slid = ui.add(kit::Slider::new(&mut width).width(slider)).labelled_by(label.id);
-			if let Some(gesture) = changed(&slid, &mut self.gestures) {
-				shape.border = (width * BORDER).round();
-				let label = format!("Set the border of `{name}`");
-				asked = Some(Asked::Item(Item { shape, ..item.clone() }, label, gesture));
+		// A sound layer has no picture to shape, place, or filter.
+		let pictured = collection.pictured(&item);
+		if pictured {
+			section(ui, "Shape");
+			if let Some(corners) = shapes(ui, item.shape.corners) {
+				asked = Some(Asked::Act(LayerAction::Shape(corners)));
 			}
-			if kit::named(color_ui(ui, &mut shape.color), "Border color").changed() {
-				let label = format!("Color the border of `{name}`");
-				asked = Some(Asked::Item(Item { shape, ..item.clone() }, label, None));
+			let mut shape = item.shape;
+			let slider = (ui.available_width() - 110.0).max(80.0);
+			egui::Grid::new("shape").num_columns(3).show(ui, |ui| {
+				let label = ui.label("Border");
+				let mut width = (shape.border / BORDER).clamp(0.0, 1.0);
+				let slid = ui.add(kit::Slider::new(&mut width).width(slider)).labelled_by(label.id);
+				if let Some(gesture) = changed(&slid, &mut self.gestures) {
+					shape.border = (width * BORDER).round();
+					let label = format!("Set the border of `{name}`");
+					asked = Some(Asked::Item(Item { shape, ..item.clone() }, label, gesture));
+				}
+				if kit::named(color_ui(ui, &mut shape.color), "Border color").changed() {
+					let label = format!("Color the border of `{name}`");
+					asked = Some(Asked::Item(Item { shape, ..item.clone() }, label, None));
+				}
+				ui.end_row();
+				let label = ui.label("Shadow");
+				let shadow = item
+					.filters
+					.iter()
+					.position(|filter| matches!(filter, Filter::DropShadow { .. }));
+				let mut strength = match shadow.map(|at| &item.filters[at]) {
+					Some(Filter::DropShadow { blur, .. }) => (blur / SHADOW).clamp(0.0, 1.0),
+					_ => 0.0,
+				};
+				let slid = ui
+					.add(kit::Slider::new(&mut strength).width(slider))
+					.labelled_by(label.id)
+					.on_hover_text("A soft shadow under the layer, which follows its shape");
+				if let Some(gesture) = changed(&slid, &mut self.gestures) {
+					let mut filters = item.filters.clone();
+					let color = match shadow.map(|at| &filters[at]) {
+						Some(Filter::DropShadow { color, .. }) => *color,
+						_ => moq_scene::Rgba([0, 0, 0, 160]),
+					};
+					let cast = Filter::DropShadow {
+						x: 0.0,
+						y: (strength * SHADOW / 2.0).round(),
+						blur: (strength * SHADOW).round(),
+						color,
+					};
+					match (shadow, strength > 0.0) {
+						(Some(at), true) => filters[at] = cast,
+						(Some(at), false) => drop(filters.remove(at)),
+						(None, true) => filters.push(cast),
+						(None, false) => {}
+					}
+					let label = format!("Set the shadow of `{name}`");
+					asked = Some(Asked::Item(
+						Item {
+							filters,
+							..item.clone()
+						},
+						label,
+						gesture,
+					));
+				}
+				ui.end_row();
+			});
+
+			ui.add_space(10.0);
+			if source.is_some_and(Source::removes_background) {
+				let background = collection.video.get(&item.source).map(|video| video.background);
+				let mut removed = background == Some(Background::Remove);
+				let note = match linked {
+					1 => "Cut the person out of the picture, leaving the rest transparent, before the crop and \
+					      every filter. Each picture shows a frame or more late, and the source's own track keeps \
+					      the background."
+						.to_string(),
+					n => format!(
+						"Cut the person out of the picture on all {n} layers showing this source; make it \
+						 independent to cut out here alone."
+					),
+				};
+				if ui
+					.add(kit::Toggle::new(&mut removed).label("Remove background"))
+					.on_hover_text(note)
+					.changed()
+				{
+					asked = Some(Asked::Act(LayerAction::CutOut(removed)));
+				}
 			}
-			ui.end_row();
-			let label = ui.label("Shadow");
-			let shadow = item
+			let faded = item
 				.filters
 				.iter()
-				.position(|filter| matches!(filter, Filter::DropShadow { .. }));
-			let mut strength = match shadow.map(|at| &item.filters[at]) {
-				Some(Filter::DropShadow { blur, .. }) => (blur / SHADOW).clamp(0.0, 1.0),
-				_ => 0.0,
+				.position(|filter| matches!(filter, Filter::Opacity { .. }));
+			let mut opacity = match faded.map(|at| &item.filters[at]) {
+				Some(Filter::Opacity { amount }) => amount.clamp(0.0, 1.0),
+				_ => 1.0,
 			};
-			let slid = ui
-				.add(kit::Slider::new(&mut strength).width(slider))
-				.labelled_by(label.id)
-				.on_hover_text("A soft shadow under the layer, which follows its shape");
-			if let Some(gesture) = changed(&slid, &mut self.gestures) {
-				let mut filters = item.filters.clone();
-				let color = match shadow.map(|at| &filters[at]) {
-					Some(Filter::DropShadow { color, .. }) => *color,
-					_ => moq_scene::Rgba([0, 0, 0, 160]),
-				};
-				let cast = Filter::DropShadow {
-					x: 0.0,
-					y: (strength * SHADOW / 2.0).round(),
-					blur: (strength * SHADOW).round(),
-					color,
-				};
-				match (shadow, strength > 0.0) {
-					(Some(at), true) => filters[at] = cast,
-					(Some(at), false) => drop(filters.remove(at)),
-					(None, true) => filters.push(cast),
-					(None, false) => {}
+			ui.horizontal(|ui| {
+				let label = ui.label("Opacity");
+				let width = (ui.available_width() - 48.0).max(80.0);
+				let slid = ui
+					.add(kit::Slider::new(&mut opacity).width(width))
+					.labelled_by(label.id);
+				ui.label(
+					egui::RichText::new(format!("{:.0}%", opacity * 100.0))
+						.font(kit::mono(11.0))
+						.color(kit::DIM),
+				);
+				if let Some(gesture) = changed(&slid, &mut self.gestures) {
+					let mut filters = item.filters.clone();
+					set_opacity(&mut filters, (opacity * 100.0).round() / 100.0);
+					let label = format!("Set the opacity of `{name}`");
+					asked = Some(Asked::Item(
+						Item {
+							filters,
+							..item.clone()
+						},
+						label,
+						gesture,
+					));
 				}
-				let label = format!("Set the shadow of `{name}`");
-				asked = Some(Asked::Item(
-					Item {
-						filters,
-						..item.clone()
-					},
-					label,
-					gesture,
-				));
-			}
-			ui.end_row();
-		});
+			});
 
-		ui.add_space(10.0);
-		if source.is_some_and(Source::removes_background) {
-			let background = collection.video.get(&item.source).map(|video| video.background);
-			let mut removed = background == Some(Background::Remove);
-			let note = match linked {
-				1 => "Cut the person out of the picture, leaving the rest transparent, before the crop and \
-				      every filter. Each picture shows a frame or more late, and the source's own track keeps \
-				      the background."
-					.to_string(),
-				n => format!(
-					"Cut the person out of the picture on all {n} layers showing this source; make it \
-					 independent to cut out here alone."
-				),
-			};
-			if ui
-				.add(kit::Toggle::new(&mut removed).label("Remove background"))
-				.on_hover_text(note)
-				.changed()
-			{
-				asked = Some(Asked::Act(LayerAction::CutOut(removed)));
-			}
-		}
-		let faded = item
-			.filters
-			.iter()
-			.position(|filter| matches!(filter, Filter::Opacity { .. }));
-		let mut opacity = match faded.map(|at| &item.filters[at]) {
-			Some(Filter::Opacity { amount }) => amount.clamp(0.0, 1.0),
-			_ => 1.0,
-		};
-		ui.horizontal(|ui| {
-			let label = ui.label("Opacity");
-			let width = (ui.available_width() - 48.0).max(80.0);
-			let slid = ui
-				.add(kit::Slider::new(&mut opacity).width(width))
-				.labelled_by(label.id);
-			ui.label(
-				egui::RichText::new(format!("{:.0}%", opacity * 100.0))
-					.font(kit::mono(11.0))
-					.color(kit::DIM),
-			);
-			if let Some(gesture) = changed(&slid, &mut self.gestures) {
-				let mut filters = item.filters.clone();
-				set_opacity(&mut filters, (opacity * 100.0).round() / 100.0);
-				let label = format!("Set the opacity of `{name}`");
-				asked = Some(Asked::Item(
-					Item {
-						filters,
-						..item.clone()
-					},
-					label,
-					gesture,
-				));
-			}
-		});
-
-		ui.add_space(10.0);
-		disclosure(ui, &mut self.more, MORE);
-		if self.more {
-			let more = self.more_ui(ui, &state, &picked, &item, linked);
-			if let Some((more, by_hand)) = more {
-				asked = Some(more);
-				moved = by_hand;
+			ui.add_space(10.0);
+			disclosure(ui, &mut self.more, MORE);
+			if self.more {
+				let more = self.more_ui(ui, &state, &picked, &item, linked);
+				if let Some((more, by_hand)) = more {
+					asked = Some(more);
+					moved = by_hand;
+				}
 			}
 		}
 
+		if !sound_changes.is_empty() {
+			let result = self.apply_locked(&mut state, sound_changes);
+			self.check(result);
+		}
 		let Some(asked) = asked else { return };
 		let result = match asked {
 			Asked::Item(item, label, gesture) => {
@@ -367,15 +383,10 @@ impl Panels {
 			Asked::Look(selection, look, label, gesture) => {
 				edit(&mut state, label, gesture, |draft| selection.set_look(draft, look))
 			}
-			Asked::Swap(swapped, hear) => {
+			Asked::Swap(swapped) => {
 				let label = format!("Show `{}` in place of `{name}`", swapped.source);
-				let source = swapped.source.clone();
 				edit(&mut state, label, None, |draft| {
-					draft.set_item(&picked.layer, picked.index, swapped)?;
-					if hear {
-						draft.hear(&source)?;
-					}
-					Ok(())
+					draft.set_item(&picked.layer, picked.index, swapped)
 				})
 			}
 			Asked::Act(action) => {
@@ -931,13 +942,8 @@ impl Panels {
 				),
 			};
 			ui.label(egui::RichText::new(size).color(kit::DIM));
-			let audio_scenes = collection.audio_scenes.clone();
-			let program_audio = collection.program_audio().unwrap_or_default().to_string();
 			ui.horizontal_wrapped(|ui| {
-				let audio = mods
-					.on(Mod::Audio)
-					.then_some((audio_scenes.as_slice(), program_audio.as_str()));
-				if let Some(settings) = scene_settings(ui, index, &scene, Some(audio)) {
+				if let Some(settings) = scene_settings(ui, index, &scene, true) {
 					action = Some(settings);
 				}
 			});
@@ -1115,16 +1121,6 @@ impl Panels {
 				};
 				edit(state, label, None, |draft| {
 					draft.set_safe(safe.then_some(name.as_str()))
-				})
-			}
-			SceneAction::Audio(index, audio) => {
-				let scene = state.collection().scenes[index].clone();
-				let label = match &audio {
-					Some(audio) => format!("Have scene `{name}` carry audio scene `{audio}`"),
-					None => format!("Have scene `{name}` carry the audio scene on program"),
-				};
-				edit(state, label, None, |draft| {
-					draft.set_scene(index, Scene { audio, ..scene })
 				})
 			}
 			SceneAction::Remove(index) => {
@@ -1369,8 +1365,11 @@ fn remove_scene(state: &mut State, index: usize) -> anyhow::Result<()> {
 		(collection.scenes.len(), scene.name.clone(), shown)
 	};
 	if count == 1 {
+		// It keeps the sound-only layers, as a new scene does, so emptying it
+		// leaves the show's microphone and gain where they were.
+		let scene = state.collection().new_scene(name.clone());
 		return edit(state, format!("Empty scene `{name}`"), None, |draft| {
-			draft.set_scene(index, Scene::new(name.clone()))?;
+			draft.set_scene(index, scene)?;
 			super::build::prune(draft, shown)
 		});
 	}
@@ -1387,8 +1386,9 @@ fn remove_scene(state: &mut State, index: usize) -> anyhow::Result<()> {
 				None => {
 					let free = (count + 1..).find(|number| collection.scene(&format!("Scene {number}")).is_none());
 					let next = format!("Scene {}", free.expect("a free name"));
+					let scene = collection.new_scene(next.clone());
 					edit(state, format!("Add scene `{next}`"), None, |draft| {
-						draft.insert_scene(count, Scene::new(next.clone()))
+						draft.insert_scene(count, scene)
 					})?;
 					next
 				}

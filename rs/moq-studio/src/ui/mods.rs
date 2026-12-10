@@ -3,9 +3,7 @@
 //! edits the show; a show that uses one switches it back on, so a mod's UI is
 //! never hidden while its feature changes what goes out.
 
-use std::collections::BTreeSet;
-
-use moq_scene::{Arrangement, AudioScene, Placement, Portrait};
+use moq_scene::{Arrangement, Placement, Portrait};
 
 use egui::{Align, Layout, Rect, RichText, Sense, Stroke, pos2, vec2};
 
@@ -21,8 +19,9 @@ enum Asked {
 /// The mods `collection` uses: those whose feature changes what it sends.
 fn uses(collection: &moq_scene::Collection) -> Vec<Mod> {
 	let mut used = Vec::new();
-	if collection.audio_scenes.len() > 1 {
-		used.push(Mod::Audio);
+	let everywhere = || collection.layers().flat_map(|(_, items)| items);
+	if everywhere().any(|item| !item.stream || !item.recording) {
+		used.push(Mod::Mix);
 	}
 	let items = || collection.scenes.iter().flat_map(|scene| &scene.items);
 	if items().any(|item| item.slot.is_some() || item.keep_clear.is_some()) {
@@ -38,41 +37,6 @@ fn uses(collection: &moq_scene::Collection) -> Vec<Mod> {
 	used
 }
 
-/// The mods `state`'s show uses: as [`uses`] finds them, and Audio scenes &
-/// routes while a source making a sound is left out of the stream's mix,
-/// where only MIX reaches it.
-fn used(state: &State) -> Vec<Mod> {
-	let mut used = uses(state.collection());
-	if !used.contains(&Mod::Audio) && !unheard(state).is_empty() {
-		used.push(Mod::Audio);
-	}
-	used
-}
-
-/// The sources the stream's mix leaves out: each sent only to another audio
-/// scene, or making a sound and sent to none. A source with a picture that
-/// nothing draws, such as a guest waiting to be placed, is not left out:
-/// Add places it and hears it.
-fn unheard(state: &State) -> BTreeSet<String> {
-	let collection = state.collection();
-	let heard = collection
-		.program_audio()
-		.map(|program| collection.heard(program))
-		.unwrap_or_default();
-	let sent = collection.audio_scenes.iter().flat_map(|scene| &scene.sounds);
-	let waiting = |name: &str| {
-		collection.sources.get(name).is_some_and(Source::has_video) && super::layers::unplaced(collection, name)
-	};
-	let sounding = collection
-		.sources
-		.keys()
-		.filter(|name| crate::controls::sounds(state, name) && !waiting(name));
-	sent.chain(sounding)
-		.filter(|name| !heard.contains(name.as_str()) && collection.sources.contains_key(*name))
-		.cloned()
-		.collect()
-}
-
 /// The widest a card on the MODS page grows, before another column fits.
 const CARD: f32 = 360.0;
 
@@ -80,10 +44,12 @@ const CARD: f32 = 360.0;
 const GAP: f32 = 18.0;
 
 /// The inspector's rows Show me scrolls to and lights: Smart layout's slot,
-/// and Linked layers' places. The inspector's column lights too, which
-/// stands for a row the selected layer has none of.
+/// Linked layers' places, and Separate recording mix's toggles. The
+/// inspector's column lights too, which stands for a row the selected layer
+/// has none of.
 pub(super) const SLOT: &str = "Slot";
 pub(super) const LINKED: &str = "Linked";
+pub(super) const MIX: &str = "Mix";
 
 /// The scenes' strip, as Studio mode's Show me lights it.
 pub(super) const SCENES: &str = "Scenes";
@@ -219,7 +185,7 @@ impl Panels {
 	/// Go where `each` shows, and light what it added for a moment.
 	pub(super) fn show_me(&mut self, ctx: &egui::Context, each: Mod) {
 		let (page, setting, lit) = match each {
-			Mod::Audio => (Some(Page::Mix), None, Page::Mix.name()),
+			Mod::Mix => (Some(Page::Studio), None, MIX),
 			Mod::Review => (Some(Page::Review), None, Page::Review.name()),
 			Mod::Graph => (Some(Page::Graph), None, Page::Graph.name()),
 			Mod::Studio => (Some(Page::Studio), None, SCENES),
@@ -241,7 +207,7 @@ impl Panels {
 		// front layer of the scene Studio edits is selected if none is, and
 		// the rail opens on the inspector for a window too narrow for its
 		// column.
-		if matches!(each, Mod::Layout | Mod::Linked) {
+		if matches!(each, Mod::Layout | Mod::Linked | Mod::Mix) {
 			self.inspect = Inspect::Layer;
 			self.more = true;
 			self.rail = true;
@@ -285,7 +251,7 @@ impl Panels {
 		}
 		let engine = self.engine.clone();
 		let mut state = engine.state.lock().unwrap();
-		let used = used(&state).contains(&each);
+		let used = uses(state.collection()).contains(&each);
 		let canvas = state.collection().canvas;
 		// A portrait show turns to landscape, which restarts the video, so on
 		// air it asks first and the mod waits for the answer.
@@ -299,8 +265,19 @@ impl Panels {
 			return;
 		}
 		let label = format!("Switch off {}", each.name());
+		// Putting a layer kept out of a mix back into it while that mix goes
+		// out could put music the stream may not carry on air, which no undo
+		// takes back.
+		let live = self.engine.on_air() != crate::engine::OnAir::Off
+			|| self.controls.going()
+			|| self.engine.recorder.status().is_some_and(|status| !status.done);
 		let result = match each {
-			Mod::Audio if used => self.audio_off(&mut state, label),
+			Mod::Mix if used && live => Err(anyhow::anyhow!(
+				"a layer is kept out of the stream or the recording; switch {} off once both have ended, \
+				 or turn the layer's toggles back on first",
+				each.name()
+			)),
+			Mod::Mix if used => mix_off(&mut state, label),
 			Mod::Layout if used => layout_off(&mut state, label),
 			Mod::Published if used => published_off(&mut state, label),
 			Mod::Formats if used => edit(&mut state, label, None, |draft| draft.set_portrait(false)),
@@ -336,7 +313,7 @@ impl Panels {
 	/// frame draws, so an undo, a reload, or an outside edit that brings a
 	/// feature back brings its UI.
 	pub(super) fn follow_mods(&mut self, say: bool) {
-		let mut used = used(&self.engine.state.lock().unwrap());
+		let mut used = uses(self.engine.state.lock().unwrap().collection());
 		if self.room_set() {
 			used.push(Mod::Guests);
 		}
@@ -368,60 +345,34 @@ impl Panels {
 	pub(super) fn room_set(&self) -> bool {
 		self.engine.room().is_some() || self.controls.room_failure().is_some()
 	}
+}
 
-	/// One mix: the audio scene on program, holding what it plays now and
-	/// every other sound, muted, so the stream sounds as it did and no
-	/// sound is left where only MIX could reach it.
-	fn audio_off(&self, state: &mut State, label: String) -> anyhow::Result<()> {
-		let collection = state.collection();
-		let program = collection.program_audio().context("no audio scene is on program")?;
-		let heard: BTreeSet<String> = collection.heard(program).into_iter().map(String::from).collect();
-		let elsewhere = unheard(state);
-		let collection = state.collection();
-		let one = AudioScene {
-			program: true,
-			sounds: heard.union(&elsewhere).cloned().collect(),
-			..AudioScene::new(program)
-		};
-		// Listening to an audio scene that goes, listen to the stream.
-		let listened = self.engine.listening().is_some_and(|(heard, _)| heard != program);
-		let carrying: Vec<(usize, Scene)> = collection
-			.scenes
-			.iter()
-			.enumerate()
-			.filter(|(_, scene)| scene.audio.is_some())
-			.map(|(index, scene)| {
-				(
-					index,
-					Scene {
-						audio: None,
-						..scene.clone()
-					},
-				)
-			})
-			.collect();
-		let muted: Vec<(String, moq_scene::Audio)> = elsewhere
-			.iter()
-			.map(|sound| {
-				let audio = collection.audio.get(sound).cloned().unwrap_or_default();
-				(sound.clone(), moq_scene::Audio { muted: true, ..audio })
-			})
-			.collect();
-		let program = program.to_string();
-		edit(state, label, None, |draft| {
-			for (index, scene) in carrying {
-				draft.set_scene(index, scene)?;
-			}
-			for (sound, audio) in muted {
-				draft.set_audio(&sound, Some(audio))?;
-			}
-			draft.set_audio_scenes(vec![one])
-		})?;
-		if listened {
-			self.listen(state, Some(&program))?;
+/// Every layer playing in the stream and the recording alike.
+fn mix_off(state: &mut State, label: String) -> anyhow::Result<()> {
+	let split: Vec<(Layer, usize, Item)> = (state.collection().layers())
+		.flat_map(|(layer, items)| {
+			let split = items
+				.iter()
+				.enumerate()
+				.filter(|(_, item)| !item.stream || !item.recording);
+			split
+				.map(|(index, item)| {
+					let item = Item {
+						stream: true,
+						recording: true,
+						..item.clone()
+					};
+					(layer.clone(), index, item)
+				})
+				.collect::<Vec<_>>()
+		})
+		.collect();
+	edit(state, label, None, |draft| {
+		for (layer, index, item) in split {
+			draft.set_item(&layer, index, item)?;
 		}
 		Ok(())
-	}
+	})
 }
 
 /// No scene published or of its own size, and no source published
@@ -540,7 +491,7 @@ mod tests {
 
 	use super::*;
 
-	/// A landscape show with one scene holding one layer, and one audio scene.
+	/// A landscape show with one scene holding one layer.
 	fn plain() -> Collection {
 		let mut collection = Collection::new();
 		collection.canvas = Canvas {
@@ -559,7 +510,7 @@ mod tests {
 		assert_eq!(uses(&plain()), [], "a plain show");
 		type Case = (fn(&mut Collection), Mod);
 		let cases: [Case; 8] = [
-			(|c| c.audio_scenes.push(AudioScene::new("Phones")), Mod::Audio),
+			(|c| c.scenes[0].items[0].recording = false, Mod::Mix),
 			(|c| c.scenes[0].items[0].slot = Some(Slot::Main), Mod::Layout),
 			(
 				|c| c.scenes[0].items[0].keep_clear = Some(KeepClear::default()),

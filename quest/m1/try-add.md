@@ -67,7 +67,7 @@ adds. Its findings are quests:
 [A new layer takes its picture's own shape](/quest/m0/ux/source-size.md),
 Add is a row of buttons ([moq-dev/studio#322](https://github.com/moq-dev/studio/pull/322)),
 Mods is a page in the title bar ([moq-dev/studio#360](https://github.com/moq-dev/studio/pull/360)), and
-[Audio is layers](/quest/m0/ux/audio-layers.md). Add is now a row of
+sound as layers ([moq-dev/studio#359](https://github.com/moq-dev/studio/pull/359)). Add is now a row of
 buttons, so try the rest of this list on it, reading the items above in terms
 of its pickers.
 

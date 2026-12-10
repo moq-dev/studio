@@ -4991,7 +4991,6 @@ mod tests {
 			restart: false,
 		};
 		collection.sources.insert("sting".into(), media);
-		collection.audio_scenes[0].sounds.insert("sting".into());
 		collection.transition = Transition::Stinger {
 			source: "sting".into(),
 			cut: Duration::from_millis(300),
@@ -5151,7 +5150,7 @@ mod tests {
 	async fn a_stinger_stops_its_clip() {
 		local(async {
 			let mut studio = stinging(crate::media::tests::CLIP).await;
-			let program = studio.sources.mix(crate::AudioScene::DEFAULT).unwrap().clone();
+			let program = studio.sources.mix(&crate::source::Sink::Program).unwrap().clone();
 			let transition = studio.collection.transition.clone();
 			studio
 				.compositor

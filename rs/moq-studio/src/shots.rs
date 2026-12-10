@@ -15,12 +15,12 @@ use std::time::Duration;
 use eframe::egui_wgpu;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable, by};
+use egui_kittest::kittest::{NodeT, Queryable};
 use moq_scene::Source;
 use moq_scene::source::Status;
 
 use crate::mods::Mod;
-use crate::ui::{AddKind, Inspect, MixView, Page, Setting, Side};
+use crate::ui::{AddKind, Inspect, Page, Setting, Side};
 use crate::{App, Window, autosave, devices, engine, fx, hotkeys, recent, show, stream};
 
 /// The window's size, the mock-ups'.
@@ -59,12 +59,11 @@ enum View {
 	Locked,
 	/// Studio saying `text`, as an action's outcome.
 	Said(&'static str),
-	/// Studio with the options of the sound called this open from its gear.
-	SoundOptions(&'static str),
-	/// The MIX page in a view, with the strip of the sound named open.
-	Mix(MixView, Option<&'static str>),
-	/// MIX with Headphones' menu open, as a right click on its strip opens it.
-	MixMenu,
+	/// Studio with the microphone's layer selected, and Separate recording
+	/// mix on or not.
+	Sound {
+		mix: bool,
+	},
 	/// The Studio page with `side` and `inspect` shown, and the layer of the
 	/// scene on program at `index`, front first, selected.
 	Build {
@@ -109,8 +108,8 @@ enum View {
 	Paired,
 	/// The stream's health in detail.
 	Health,
-	/// Studio after a mute, with the health dot's popover open and the
-	/// pointer on undo, which names the mute.
+	/// Studio after hiding a layer, with the health dot's popover open and the
+	/// pointer on undo, which names the edit.
 	Hover,
 	/// GO LIVE pressed: on a show with a relay, its popover waiting on the
 	/// check, started over; on one without, asking for a relay.
@@ -211,7 +210,7 @@ impl View {
 	/// The mods a view switches on, beyond those its show uses.
 	fn mods(&self) -> Vec<Mod> {
 		match self {
-			Self::Mix(..) | Self::MixMenu => vec![Mod::Audio],
+			Self::Sound { mix: true } => vec![Mod::Mix],
 			Self::Review { .. } => vec![Mod::Review],
 			Self::Cued | Self::Dual { cued: Some(_), .. } => vec![Mod::Studio],
 			Self::Multiview { live: false, .. } => vec![Mod::Multiview],
@@ -294,13 +293,12 @@ fn slotted(view: View) -> Open {
 	}
 }
 
-/// The studio on the MIX views' show, `size` large, turned to MIX in `view`
-/// with the strip of the sound called `opened` open.
-fn mixing(view: MixView, opened: Option<&'static str>, size: egui::Vec2) -> Open {
+/// The studio on the sound views' show, `size` large, turned to `view`.
+fn sounding(view: View, size: egui::Vec2) -> Open {
 	Open::Studio {
-		view: View::Mix(view, opened),
+		view,
 		size,
-		show: "mix.toml",
+		show: "sound.toml",
 		relay: false,
 	}
 }
@@ -349,9 +347,6 @@ views! {
 	/// Studio locked against stray edits with the layers' rail closed: the
 	/// picture as large as the window allows.
 	studio_locked: Still, on_show(View::Locked);
-	/// A sound's options from its gear in the strip: monitoring it alone in
-	/// headphones, its delay, and its pan.
-	audio_popover: Still, on_show(View::SoundOptions("guest"));
 	/// What the title bar's controls show under the pointer.
 	studio_hover: Still, on_show(View::Hover);
 	/// A portrait show: the scenes and the sound in columns beside the
@@ -478,19 +473,18 @@ views! {
 	/// On air on it: the landscape picture edited in its ON AIR frame, the
 	/// portrait one small beside it.
 	on_air_dual: Live, Open::Studio { view: View::OnAir, size: SIZE, show: "dual.toml", relay: true };
-	/// MIX: a strip per sound and per audio scene, with their sends, and a
-	/// small live picture in the sound's place.
-	mix: Still, mixing(MixView::Strips, None, SIZE);
-	/// A sound's strip opened to its gain, pan, delay, and where it is heard,
-	/// its neighbours narrowed.
-	mix_strip: Still, mixing(MixView::Strips, Some("mic"), SIZE);
-	/// An audio scene's menu: rename, move, or remove it.
-	mix_menu: Still, Open::Studio { view: View::MixMenu, size: SIZE, show: "mix.toml", relay: false };
-	/// The same sends as a matrix.
-	mix_routes: Still, mixing(MixView::Routes, None, SIZE);
-	/// MIX in a stacked window, its strips scrolling, its live picture as
-	/// tall as the sound's slot allows.
-	mix_compact: Still, mixing(MixView::Strips, None, HALF);
+	/// Layers as the mixer: each layer with sound shows its meter, mute, and
+	/// volume, the microphone and the computer's sound in every scene, and
+	/// the stream's meter and Listen sit at the column's foot.
+	sound: Still, sounding(View::Page(Page::Studio), SIZE);
+	/// The microphone's layer selected: its sound in the inspector,
+	/// monitoring it alone, its delay, and its pan, and no picture's settings.
+	sound_layer: Still, sounding(View::Sound { mix: false }, SIZE);
+	/// The same with Separate recording mix on: whether the layer plays on
+	/// the stream and in recordings.
+	sound_mix: Still, sounding(View::Sound { mix: true }, SIZE);
+	/// The sound layers in a window snapped beside a game.
+	sound_compact: Still, sounding(View::Page(Page::Studio), HALF);
 	/// REVIEW off air: the program keeps no past until it goes live, which the
 	/// strip and both actions say, beside this show's recordings and clips.
 	review: Still, on_show(View::Review { picked: false, replays: false, markers: false });
@@ -937,7 +931,7 @@ fn a_scene_removes_from_its_pad() {
 fn the_only_scene_of_another_size_empties_into_its_quick_start() {
 	let (_show, runtime, gpu) = lavapipe();
 	let _entered = runtime.enter();
-	let mut show = show::first(moq_scene::Canvas::default(), false).unwrap();
+	let mut show = show::first(moq_scene::Canvas::default(), false, false).unwrap();
 	let name = show.scenes[0].name.clone();
 	show.scenes[0].size = Some(moq_scene::Size {
 		width: 640,
@@ -1442,9 +1436,9 @@ fn the_palette_finds_and_runs_anything() {
 	assert!(harness.query_by_role(Role::TextInput).is_none(), "Escape closes it");
 
 	// Add a source from another page opens Add over Studio's picture.
-	enable(&mut harness, &[Mod::Audio]);
-	run(&mut harness, "go to mix");
-	assert!(harness.query_by_label("Canvas").is_none(), "on MIX");
+	enable(&mut harness, &[Mod::Review]);
+	run(&mut harness, "go to review");
+	assert!(harness.query_by_label("Canvas").is_none(), "on REVIEW");
 	run(&mut harness, "add a source");
 	harness.run_steps(2);
 	assert!(harness.query_by_label("Close Add").is_some(), "Add is open on Studio");
@@ -1842,7 +1836,7 @@ fn an_edit_being_typed_saves_on_the_way_out() {
 fn add_places_a_card_in_one_click() {
 	let (_show, runtime, gpu) = lavapipe();
 	let _entered = runtime.enter();
-	let text = show::first(moq_scene::Canvas::default(), false)
+	let text = show::first(moq_scene::Canvas::default(), false, false)
 		.unwrap()
 		.to_toml()
 		.unwrap();
@@ -2053,7 +2047,7 @@ fn add_places_a_card_in_one_click() {
 fn the_quick_start_waits_off_air() {
 	let (_show, runtime, gpu) = lavapipe();
 	let _entered = runtime.enter();
-	let text = show::first(moq_scene::Canvas::default(), false)
+	let text = show::first(moq_scene::Canvas::default(), false, false)
 		.unwrap()
 		.to_toml()
 		.unwrap();
@@ -2598,12 +2592,11 @@ fn studio_mode_cues_and_takes() {
 /// double-click on the picture selects nothing and a file dropped on it is
 /// refused, and unlocked a click selects and a double-click starts cropping,
 /// which Escape or another double-click ends; off air with no safe
-/// scene the panic key stays out of the strip; `+` adds a scene and takes it,
-/// showing its quick start; and a sound's mute and gear act on that sound.
-/// It draws no view.
+/// scene the panic key stays out of the strip; and `+` adds a scene and takes
+/// it, showing its quick start. It draws no view.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
-fn the_studio_locks_adds_and_mutes() {
+fn the_studio_locks_and_adds() {
 	let (_show, runtime, gpu) = lavapipe();
 	let _entered = runtime.enter();
 	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -2778,27 +2771,14 @@ fn the_studio_locks_adds_and_mutes() {
 	assert_eq!(program.as_deref(), Some("Scene 4"), "+ took the new scene");
 	assert!(harness.query_by_label("Screen").is_some(), "its quick start shows");
 
-	harness.get_by_label("Mute guest").click();
-	harness.run_steps(2);
-	let muted = |name: &str| {
-		let state = engine.state.lock().unwrap();
-		state.collection().audio.get(name).is_some_and(|audio| audio.muted)
-	};
-	assert!(muted("guest") && !muted("caller"), "the row's mute is its sound's");
-	harness.get_by_label("guest options").click();
-	harness.run_steps(2);
-	harness.get_by_label("Monitor in headphones");
-	harness.get_by_label("guest delay");
-
 	drop(harness);
 	quit(engine, &started, &runtime);
 }
 
 /// Add's Guests tab, in a room with a guest in a scene and heard, and one
 /// waiting: a typed name makes a link shown as a code, hidden again; a card
-/// places its guest in one click and sends their sound to the stream, which
-/// the Hear button does alone; a menu makes a new link and removes the guest
-/// from every scene. It draws no view.
+/// places its guest in one click, which plays their sound; a menu makes a new
+/// link and removes the guest from every scene. It draws no view.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
 fn add_invites_and_places_guests() {
@@ -2831,7 +2811,9 @@ fn add_invites_and_places_guests() {
 	let heard = |name: &str| {
 		let state = engine.state.lock().unwrap();
 		let collection = state.collection();
-		collection.heard(collection.program_audio().unwrap()).contains(name)
+		let on_air = state.compositor.on_air().map(moq_scene::Layer::scene);
+		let layers: Vec<_> = on_air.chain([moq_scene::Layer::top()]).collect();
+		collection.heard(layers, moq_scene::Mixdown::Stream).contains(name)
 	};
 	let shown = |name: &str| {
 		let state = engine.state.lock().unwrap();
@@ -2886,7 +2868,7 @@ fn add_invites_and_places_guests() {
 	harness.run_steps(2);
 	assert!(harness.query_by_label("Invite Robin").is_some(), "a new link shows");
 
-	// The Hear button sends the sound alone, as placing does.
+	// A click places them in the edited scene, which plays their sound.
 	// Below the first row, so scrolled to with the wheel as a person would.
 	harness.hover_at(harness.get_by_label("Add Robin").rect().center());
 	harness.run_steps(1);
@@ -2897,13 +2879,11 @@ fn add_invites_and_places_guests() {
 		modifiers: egui::Modifiers::NONE,
 	});
 	harness.run_steps(3);
-	harness.get_by_label("Hear Sam").click();
-	harness.run_steps(2);
-	assert!(heard("Sam") && !shown("Sam"), "heard, though in no scene");
-	assert!(harness.query_by_label("Hear Sam").is_none(), "nothing left to hear");
-	assert!(harness.query_by_label("Hear Robin").is_some(), "only theirs was sent");
+	assert!(!heard("Sam") && !shown("Sam"), "in no scene, so not heard");
+	assert!(harness.query_by_label("Hear Sam").is_none(), "no sound without a layer");
 	harness.get_by_label("Add Sam").click();
 	harness.run_steps(2);
+	assert!(heard("Sam"), "heard once placed");
 	assert!(shown("Sam"), "a click places them in the edited scene");
 
 	// Removed from every scene, and no longer heard.
@@ -2969,11 +2949,11 @@ fn a_narrow_window_picks_a_page_from_its_menu() {
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
 	};
-	for each in [Mod::Audio, Mod::Review, Mod::Graph] {
+	for each in [Mod::Review, Mod::Graph] {
 		studio.switch(each, true);
 	}
 	harness.run_steps(4);
-	assert!(harness.query_by_label("Mix").is_none(), "no tab of its own");
+	assert!(harness.query_by_label("Graph").is_none(), "no tab of its own");
 
 	harness.get_by_label(crate::ui::PAGES).click();
 	harness.run_steps(4);
@@ -2988,7 +2968,7 @@ fn a_narrow_window_picks_a_page_from_its_menu() {
 /// While a mod is off, its feature is held back where no page shows it: a
 /// key for it does nothing, a layer's menu offers no slot, a guest is not
 /// placed on their own, though the settings ask, and a guest waiting to be
-/// placed by hand, in no scene, does not switch Audio scenes & routes on.
+/// placed by hand, in no scene, does not switch Separate recording mix on.
 /// It draws no view.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
@@ -3038,7 +3018,7 @@ fn a_mod_off_holds_its_feature_back() {
 		"the waiting guest makes a sound"
 	);
 	assert!(
-		!controls.mods.on(Mod::Audio),
+		!controls.mods.on(Mod::Mix),
 		"a guest waiting to be placed is not left out"
 	);
 
@@ -3058,10 +3038,12 @@ fn a_mod_off_holds_its_feature_back() {
 	{
 		let state = engine.state.lock().unwrap();
 		let collection = state.collection();
-		let program = collection.program_audio().unwrap();
-		assert!(collection.heard(program).contains("waiting"), "heard once placed");
+		let on_air = state.compositor.on_air().map(moq_scene::Layer::scene);
+		let layers: Vec<_> = on_air.chain([moq_scene::Layer::top()]).collect();
+		let heard = collection.heard(layers, moq_scene::Mixdown::Stream);
+		assert!(heard.contains("waiting"), "heard once placed");
 	}
-	assert!(!controls.mods.on(Mod::Audio));
+	assert!(!controls.mods.on(Mod::Mix));
 
 	enable(&mut harness, &[Mod::Layout]);
 	assert!(engine.guests_appear(), "as the settings ask");
@@ -3115,7 +3097,7 @@ fn show_me_goes_where_each_mod_shows() {
 		let (page, setting, multiview) = studio.shown();
 		let selected = studio.selected();
 		let (want, lit) = match which {
-			Mod::Audio => ((Page::Mix, None), Some("Mix")),
+			Mod::Mix => ((Page::Studio, None), Some("Mix")),
 			Mod::Review => ((Page::Review, None), Some("Review")),
 			Mod::Graph => ((Page::Graph, None), Some("Graph")),
 			Mod::Studio => ((Page::Studio, None), Some("Scenes")),
@@ -3136,7 +3118,7 @@ fn show_me_goes_where_each_mod_shows() {
 		} else {
 			assert!(multiview, "{which:?} opens its window");
 		}
-		if matches!(which, Mod::Layout | Mod::Linked) {
+		if matches!(which, Mod::Layout | Mod::Linked | Mod::Mix) {
 			assert!(selected, "{which:?} selects a layer to inspect");
 		}
 		let App::Studio(studio) = &mut harness.state_mut().app else {
@@ -3149,50 +3131,20 @@ fn show_me_goes_where_each_mod_shows() {
 	quit(engine, &started, &runtime);
 }
 
-/// Switching Audio scenes & routes off on a show of two mixes, which leave
-/// out music heard only in the headphones and a microphone sent nowhere.
+/// Switching Separate recording mix off on a show of layers kept out of a
+/// mix: the computer's sound out of the stream in one scene, and the
+/// microphone out of recordings in another.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
-fn a_mod_switched_off_audio_with_two_mixes() {
-	let show = fixture("mix.toml")
+fn a_mod_switched_off_mix() {
+	let show = fixture("sound.toml")
 		.replacen(
-			r#"sounds = ["caller", "guest", "mic", "music"]"#,
-			r#"sounds = ["caller", "guest"]"#,
+			r#"{ source = "Computer sound" }"#,
+			r#"{ source = "Computer sound", stream = false }"#,
 			1,
 		)
-		.replacen(r#"sounds = ["caller"]"#, r#"sounds = ["caller", "music"]"#, 1)
-		.replacen(r#"sounds = ["guest", "mic"]"#, r#"sounds = ["guest"]"#, 1);
-	switched_off(show, Mod::Audio, &["caller", "guest", "mic", "music"]);
-}
-
-/// Switching Audio scenes & routes off on a show of one mix, which leaves the
-/// microphone out.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_mod_switched_off_audio_with_one_mix() {
-	let one = fixture("mix.toml");
-	let show = one[..one.find("[[audio_scenes]]\nname = \"Headphones\"").unwrap()].replacen(
-		r#"sounds = ["caller", "guest", "mic", "music"]"#,
-		r#"sounds = ["caller", "guest", "music"]"#,
-		1,
-	);
-	switched_off(show, Mod::Audio, &["caller", "guest", "mic", "music"]);
-}
-
-/// Switching Audio scenes & routes off on a show of a guest shown through a
-/// role, their sound sent nowhere.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_mod_switched_off_audio_with_a_role() {
-	let show = fixture("show.toml")
-		.replacen(
-			"[sources.caller]",
-			"[sources.Guest]\nkind = \"role\"\nsource = \"guest\"\n\n[sources.caller]",
-			1,
-		)
-		.replacen(r#"{ source = "guest", rect"#, r#"{ source = "Guest", rect"#, 1)
-		.replacen(r#"sounds = ["caller", "guest"]"#, r#"sounds = ["caller"]"#, 1);
-	switched_off(show, Mod::Audio, &["caller", "guest"]);
+		.replacen(r#"{ source = "Mic" }"#, r#"{ source = "Mic", recording = false }"#, 2);
+	switched_off(show, Mod::Mix);
 }
 
 /// Switching Smart layout off on a show of slots, with a tile whose role nothing
@@ -3211,7 +3163,7 @@ fn a_mod_switched_off_layout_with_slots() {
 			r#"{ source = "Dana", slot = "tile" }, { source = "Empty", slot = "tile" },"#,
 			1,
 		);
-	switched_off(show, Mod::Layout, &[]);
+	switched_off(show, Mod::Layout);
 }
 
 /// Switching Smart layout off on a show keeping clear, going out in portrait too,
@@ -3220,7 +3172,7 @@ fn a_mod_switched_off_layout_with_slots() {
 #[ignore = "draws on a GPU; run with `just shots`"]
 fn a_mod_switched_off_layout_with_keep_clear() {
 	let show = fixture("keep.toml").replacen("version = 1\n", "version = 1\nportrait = true\n", 1);
-	switched_off(show, Mod::Layout, &[]);
+	switched_off(show, Mod::Layout);
 }
 
 /// Switching Smart layout off on a show of slots in both pictures, one tile shown
@@ -3233,21 +3185,21 @@ fn a_mod_switched_off_layout_in_both_pictures() {
 		r#"{ source = "Dana", slot = "tile", format = "portrait" },"#,
 		1,
 	);
-	switched_off(show, Mod::Layout, &[]);
+	switched_off(show, Mod::Layout);
 }
 
 /// Switching Both formats off on a show going out in both pictures.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
 fn a_mod_switched_off_formats_in_both_pictures() {
-	switched_off(fixture("dual.toml"), Mod::Formats, &[]);
+	switched_off(fixture("dual.toml"), Mod::Formats);
 }
 
 /// Switching Both formats off on a portrait show.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
 fn a_mod_switched_off_formats_in_portrait() {
-	switched_off(fixture("portrait.toml"), Mod::Formats, &[]);
+	switched_off(fixture("portrait.toml"), Mod::Formats);
 }
 
 /// Switching Published scenes off on a show publishing a source and a scene
@@ -3255,7 +3207,7 @@ fn a_mod_switched_off_formats_in_portrait() {
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
 fn a_mod_switched_off_published() {
-	switched_off(fixture("published.toml"), Mod::Published, &[]);
+	switched_off(fixture("published.toml"), Mod::Published);
 }
 
 /// A show under `shots/`.
@@ -3265,12 +3217,11 @@ fn fixture(file: &str) -> String {
 
 /// Switching `which` off by its card's switch on MODS, on `show`, which uses it, turns its
 /// feature off as one edit, which undo takes back, switching the mod on again
-/// with it, on a real engine. Audio scenes & routes keeps every one of
-/// `sounds`. It draws no view.
+/// with it, on a real engine. It draws no view.
 ///
 /// One test per show, each starting an engine of its own, so nextest runs
 /// them side by side rather than one test running every show in turn.
-fn switched_off(show: String, which: Mod, sounds: &[&str]) {
+fn switched_off(show: String, which: Mod) {
 	let (_show, runtime, gpu) = lavapipe();
 	let _entered = runtime.enter();
 	std::fs::write("show.toml", show).unwrap();
@@ -3320,23 +3271,19 @@ fn switched_off(show: String, which: Mod, sounds: &[&str]) {
 	assert!(!controls.mods.on(which), "{which:?} switched off");
 	let after = engine.state.lock().unwrap().collection().clone();
 	match which {
-		Mod::Audio => {
-			let [program] = after.audio_scenes.as_slice() else {
-				panic!("one audio scene: {:?}", after.audio_scenes)
+		Mod::Mix => {
+			// Every layer plays into both mixes again, nothing else changed.
+			let layers: Vec<_> = (after.layers()).flat_map(|(_, items)| items.iter()).collect();
+			assert!(layers.iter().all(|item| item.stream && item.recording));
+			let sends = |collection: &moq_scene::Collection| {
+				let mut collection = collection.clone();
+				let scenes = collection.scenes.iter_mut().map(|scene| &mut scene.items);
+				for item in scenes.chain([&mut collection.top]).flatten() {
+					(item.stream, item.recording) = (true, true);
+				}
+				collection
 			};
-			assert!(program.program && !program.recorded && program.scenes.is_empty());
-			let heard: std::collections::BTreeSet<&str> = before.heard(before.program_audio().unwrap());
-			let all: Vec<&str> = program.sounds.iter().map(String::as_str).collect();
-			assert_eq!(all, sounds, "every sound, those left out too");
-			let muted = |name: &str| after.audio.get(name).is_some_and(|audio| audio.muted);
-			for left in all.iter().filter(|name| !heard.contains(*name)) {
-				assert!(muted(left), "{left} muted, as the stream left it out");
-			}
-			assert!(
-				heard
-					.iter()
-					.all(|name| muted(name) == before.audio.get(*name).is_some_and(|a| a.muted))
-			);
+			assert_eq!(sends(&before), after);
 		}
 		Mod::Layout => {
 			assert_eq!(after.scenes.len(), before.scenes.len());
@@ -3483,16 +3430,18 @@ fn the_multiview_takes_cues_and_picks() {
 	quit(engine, &started, &runtime);
 }
 
-/// MIX's send dots, an opened strip's switches, a mute, and the audio scene
-/// tags edit the show as a person clicking them does, each an edit undo
-/// names: on the MIX views' show, on a real engine. It draws no view.
+/// A sound layer's mute in its row, its sound in the inspector, and with
+/// Separate recording mix on its Stream and Recording toggles, edit the show
+/// as a person clicking them does, each an edit undo names, and the layer
+/// deletes as any other: on the sound views' show, on a real engine. It
+/// draws no view.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
-fn mix_sends_and_mutes() {
+fn sound_layers_mute_and_mix() {
 	let (_show, runtime, gpu) = lavapipe();
 	let _entered = runtime.enter();
 	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	std::fs::copy(fixture.join("shots/mix.toml"), "show.toml").unwrap();
+	std::fs::copy(fixture.join("shots/sound.toml"), "show.toml").unwrap();
 	let (mut harness, started, _) = window(
 		start(launch(&gpu), stream(None), &runtime),
 		&gpu,
@@ -3501,119 +3450,63 @@ fn mix_sends_and_mutes() {
 		Default::default(),
 	);
 	harness.step();
-	enable(&mut harness, &[Mod::Audio]);
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		panic!("the studio starts on its first frame")
-	};
-	studio.mix(MixView::Strips, None);
 	let engine = started.get().expect("the studio started").clone();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
 		.expect("the sources and pictures settle");
-	let scene = |name: &str| {
-		let state = engine.state.lock().unwrap();
-		state.collection().audio_scene(name).cloned().expect("the audio scene")
-	};
 	let undo = || {
 		let state = engine.state.lock().unwrap();
 		let history = state.history();
 		let at = history.position().checked_sub(1)?;
 		history.entries().nth(at).map(|edit| edit.label.clone())
 	};
-
-	// A dot sends a sound in, and again takes it out.
-	assert!(!scene("Recording").sounds.contains("music"));
-	harness.get_by_label("Send music to Recording").click();
-	harness.run_steps(2);
-	assert!(scene("Recording").sounds.contains("music"), "sent");
-	assert_eq!(undo().as_deref(), Some("Put `music` in `Recording`"));
-	harness.get_by_label("Send music to Recording").click();
-	harness.run_steps(2);
-	assert!(!scene("Recording").sounds.contains("music"), "taken out");
-
-	// A sound heard only through Stream, its dot a ring, is sent straight in.
-	harness.get_by_label("Send guest to Headphones").click();
-	harness.run_steps(2);
-	assert!(scene("Headphones").sounds.contains("guest"));
-
-	// An audio scene sends into another, but never into one it holds.
-	harness.get_by_label("Send Recording to Headphones").click();
-	harness.run_steps(2);
-	assert!(scene("Headphones").scenes.contains("Recording"));
-	assert!(
-		harness
-			.get_by_label("Send Headphones to Stream")
-			.accesskit_node()
-			.is_disabled(),
-		"Headphones holds Stream"
-	);
-
-	// A strip's name opens it to its controls, and again closes it.
-	assert!(harness.query_by_label("Delay").is_none());
-	harness.get_by_label("Open mic").click();
-	harness.run_steps(2);
-	assert!(harness.query_by_label("Delay").is_some(), "opened");
-	harness.get_by_label("Close mic").click();
-	harness.run_steps(2);
-	assert!(harness.query_by_label("Delay").is_none(), "closed");
-
-	// The mute, and putting another audio scene on the stream.
-	harness
-		.get_all(by().label_contains("Mute "))
-		.next()
-		.expect("a mute")
-		.click();
-	harness.run_steps(2);
-	assert_eq!(undo().as_deref(), Some("Mute `guest`"));
-	harness
-		.get_all_by_label("Put on stream")
-		.next()
-		.expect("one off the stream")
-		.click();
-	harness.run_steps(2);
-	assert!(scene("Headphones").program && !scene("Stream").program);
-
-	// A new audio scene, with nothing in it.
-	harness.get_by_label("Add an audio scene").click();
-	harness.run_steps(2);
-	assert_eq!(scene("Audio scene 4").sounds.len(), 0);
-
-	// Its strip's menu renames it in a sheet, moves it, and removes it.
-	let names = || {
+	let muted = |name: &str| {
 		let state = engine.state.lock().unwrap();
-		let scenes = &state.collection().audio_scenes;
-		scenes.iter().map(|scene| scene.name.clone()).collect::<Vec<_>>()
+		state.collection().audio.get(name).is_some_and(|audio| audio.muted)
 	};
-	harness.get_by_label("Audio scene Audio scene 4").click_secondary();
+	let main = || {
+		let state = engine.state.lock().unwrap();
+		state.collection().scene("Main").unwrap().items.clone()
+	};
+
+	// The row's mute, which the inspector need not be open for.
+	assert!(!muted("Mic"));
+	harness.get_by_label("Mute Mic").click();
 	harness.run_steps(2);
-	harness.get_by_label("Rename").click();
+	assert!(muted("Mic"), "muted");
+	assert_eq!(undo().as_deref(), Some("Mute `Mic`"));
+	harness.get_by_label("Unmute Mic").click();
 	harness.run_steps(2);
-	harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-	harness.get_by_role(Role::TextInput).type_text("Talkback");
+	assert!(!muted("Mic"));
+
+	// Selected, the inspector shows its sound and none of a picture's.
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		unreachable!("the studio is open")
+	};
+	studio.build(Side::Layers, Inspect::Layer, Some(4));
 	harness.run_steps(2);
-	harness.get_by_label("Rename").click();
+	assert!(harness.query_by_label("Mic delay").is_some(), "its sound");
+	assert!(harness.query_by_label("Stream").is_none(), "the mod is off");
+
+	// The mod's toggles keep it out of the recording alone.
+	enable(&mut harness, &[Mod::Mix]);
+	harness.get_by_label("Recording").click();
 	harness.run_steps(2);
-	assert_eq!(names(), ["Stream", "Headphones", "Recording", "Talkback"]);
-	assert_eq!(
-		undo().as_deref(),
-		Some("Rename audio scene `Audio scene 4` to `Talkback`")
+	let mic = main().into_iter().find(|item| item.source == "Mic").unwrap();
+	assert!(mic.stream && !mic.recording, "kept out of the recording");
+	assert_eq!(undo().as_deref(), Some("Keep out of the recording `Mic`"));
+
+	// Deleting it takes it out of this scene alone.
+	harness.key_press(egui::Key::Delete);
+	harness.run_steps(2);
+	assert!(!main().iter().any(|item| item.source == "Mic"), "deleted");
+	let state = engine.state.lock().unwrap();
+	let interview = state.collection().scene("Interview").unwrap();
+	assert!(
+		interview.items.iter().any(|item| item.source == "Mic"),
+		"kept elsewhere"
 	);
-	harness.get_by_label("Audio scene Talkback").click_secondary();
-	harness.run_steps(2);
-	harness.get_by_label("Move left").click();
-	harness.run_steps(2);
-	assert_eq!(names(), ["Stream", "Headphones", "Talkback", "Recording"]);
-	harness.get_by_label("Audio scene Talkback").click_secondary();
-	harness.run_steps(2);
-	harness.get_by_label("Remove").click();
-	harness.run_steps(2);
-	assert_eq!(names(), ["Stream", "Headphones", "Recording"]);
-	// The one the stream hears cannot be removed.
-	harness.get_by_label("Audio scene Headphones").click_secondary();
-	harness.run_steps(2);
-	assert!(harness.get_by_label("Remove").accesskit_node().is_disabled());
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
+	drop(state);
 
 	drop(harness);
 	quit(engine, &started, &runtime);
@@ -3628,7 +3521,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		Open::Kit { .. } => unreachable!("drawn without an engine"),
 		Open::Studio { show, view, relay, .. } => {
 			let mut text = match view {
-				View::FirstLaunch | View::Refused => show::first(moq_scene::Canvas::default(), true)
+				View::FirstLaunch | View::Refused => show::first(moq_scene::Canvas::default(), true, true)
 					.unwrap()
 					.to_toml()
 					.unwrap(),
@@ -3695,9 +3588,8 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.lock(true);
 			studio.rail(false);
 		}
-		View::SoundOptions(name) => studio.sound_options(name),
-		View::Mix(view, opened) => studio.mix(*view, *opened),
-		View::MixMenu => studio.mix(MixView::Strips, None),
+		// Main's microphone, the back layer but the computer's sound.
+		View::Sound { .. } => studio.build(Side::Layers, Inspect::Layer, Some(4)),
 		View::Build { side, inspect, index } => studio.build(*side, *inspect, *index),
 		View::Add(picking) => {
 			studio.seed_devices(add_devices());
@@ -3834,11 +3726,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		for broadcast in ["Robin/camera.hang", "Sam/camera.hang", "Sam/screen.hang"] {
 			room.observe(&moq_net::Path::new(broadcast).unwrap(), true, nothing.0, nothing.1);
 		}
-		// Robin is heard once in a scene, as placing them does; Sam is not.
-		let mut state = engine.state.lock().unwrap();
-		let mut draft = state.collection().draft("Hear `Robin`");
-		draft.hear("Robin").unwrap();
-		state.commit(draft, None).unwrap();
 	}
 	if let View::Joined = view {
 		let mut state = engine.state.lock().unwrap();
@@ -3997,10 +3884,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			pill.click();
 			harness.run_steps(2);
 		}
-		View::MixMenu => {
-			harness.get_by_label("Audio scene Headphones").click_secondary();
-			harness.run_steps(4);
-		}
 		View::Dark => {
 			// The health dot counts it once the stream is graded again.
 			runtime
@@ -4065,11 +3948,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			harness.run_steps(4);
 		}
 		View::History => {
-			harness
-				.get_all(by().label_contains("Mute "))
-				.next()
-				.expect("a sound to mute")
-				.click();
+			harness.get_by_label("Hide bar").click();
 			harness.run_steps(2);
 			harness.get_by_label("History").click();
 			harness.run_steps(4);
@@ -4283,15 +4162,11 @@ fn enable(harness: &mut Harness<'_, Window>, mods: &[Mod]) {
 /// Mute the first sound, open the health dot's popover, and rest the pointer
 /// on undo until its tooltip shows.
 fn hover(harness: &mut Harness<'_, Window>) {
-	harness
-		.get_all(by().label_contains("Mute "))
-		.next()
-		.expect("a sound to mute")
-		.click();
+	harness.get_by_label("Hide bar").click();
 	harness.run_steps(2);
 	harness.get_by_label("No relay").click();
 	harness.run_steps(2);
-	harness.get_by_label_contains("Undo: Mute").hover();
+	harness.get_by_label_contains("Undo: ").hover();
 	// egui shows a tooltip once the pointer rests half a second.
 	harness.run_steps(4);
 }

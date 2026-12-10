@@ -777,8 +777,8 @@ impl Panels {
 		self.fail(Spot::Dropped, result);
 	}
 
-	/// Add `prepared` as a layer at `landing`, sent to the audio scene on
-	/// program if it has sound, and select it; a sound alone is only heard.
+	/// Add `prepared` as a layer at `landing`, a sound alone as a sound
+	/// layer, and select it.
 	fn add_prepared(&mut self, state: &mut State, landing: &Landing, prepared: Prepared) -> anyhow::Result<()> {
 		let Prepared { source, picture, name } = prepared;
 		let name = state.collection().unused_name(&name);
@@ -812,7 +812,7 @@ impl Panels {
 	}
 
 	/// Add `source` as `name`, in front of `landing`'s layers as `item` if
-	/// given, heard on program if it has sound, and select its layer.
+	/// given, or as a sound layer if it has sound alone, and select its layer.
 	pub(super) fn add_layer(
 		&mut self,
 		state: &mut State,
@@ -822,14 +822,15 @@ impl Panels {
 		item: Option<Item>,
 	) -> anyhow::Result<()> {
 		let layer = &landing.layer;
-		let heard = source.has_audio();
+		// A source with sound and nothing to show plays on a sound layer.
+		let item = match (item, source.has_audio()) {
+			(None, true) => Some(Item::new(name.clone(), moq_scene::Rect::default())),
+			(item, _) => item,
+		};
 		let index = state.collection().items(layer).map_or(0, <[Item]>::len);
 		let shown = item.is_some();
 		edit(state, format!("Drop `{name}` {}", place(layer)), None, |draft| {
 			draft.set_source(&name, Some(source))?;
-			if heard {
-				draft.hear(&name)?;
-			}
 			if let Some(item) = item {
 				draft.insert_item(layer, index, item)?;
 			}
@@ -843,7 +844,9 @@ impl Panels {
 				}));
 				self.side = Side::Layers;
 			}
-			false => self.say(Ok(format!("`{name}` has no picture, so it is heard on program alone"))),
+			false => self.say(Ok(format!(
+				"`{name}` has neither picture nor sound, so it has no layer"
+			))),
 		}
 		Ok(())
 	}
