@@ -2482,8 +2482,8 @@ host keeps its own driver, and a `VK_DRIVER_FILES` or `LIBVA_DRIVERS_PATH`
 you set wins. Then:
 
 ```bash
-just check   # Lint everything but the Rust code, including the quest tree
-just test    # Run the tests, linting the Rust they build with Clippy
+just check   # Lint everything, including the quest tree
+just test    # Run the tests, under Clippy for the full-feature Rust build
 just ci      # Both, as CI runs them
 just fix     # Auto-fix formatting
 just join    # Serve the join page locally
