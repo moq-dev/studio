@@ -685,7 +685,7 @@ pub(crate) async fn failed_dial(monitor: &moq_tokio::connection::Monitor) -> Opt
 	loop {
 		match seen.phase {
 			Phase::Connecting { .. } => {}
-			Phase::Closed { failure } if seen.connects == 0 => return failure,
+			Phase::Closed { failure, .. } if seen.connects == 0 => return failure,
 			_ => return None,
 		}
 		seen = match monitor.state_changed(seen.revision).await {
@@ -702,8 +702,10 @@ pub(crate) fn relay(link: &Link) -> Relay {
 	let (state, version) = match link.monitor.state().phase {
 		Phase::Connecting { .. } => (State::Connecting, None),
 		Phase::Connected { version, .. } | Phase::Migrating { version, .. } => (State::Connected, Some(version)),
-		Phase::Disconnected { failure } => (State::Disconnected(reason(failure)), None),
-		Phase::Closed { failure } => (State::Failed(reason(failure)), None),
+		Phase::Disconnected { failure, .. } => (State::Disconnected(reason(failure)), None),
+		Phase::Closed { failure, .. } => (State::Failed(reason(failure)), None),
+		// A phase this build doesn't know is not serving yet.
+		_ => (State::Connecting, None),
 	};
 	Relay {
 		endpoint: link.endpoint.clone(),

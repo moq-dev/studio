@@ -1266,6 +1266,15 @@ mod tests {
 		}
 	}
 
+	/// Fail `catalog` for every reader, as a publish it cannot make does: a
+	/// catalog past a frame's 32 MiB, left to publish as its guard drops,
+	/// drops the catalog's tracks, so readers end with `Dropped`.
+	fn fail(catalog: &mut moq_scene::publish::Catalog) {
+		let mut big = hang::catalog::BinaryConfig::new(hang::catalog::Mode::Snapshot);
+		big.mime = Some("x".repeat(32 * 1024 * 1024 + 1));
+		catalog.modify(None).unwrap().binary.tracks.insert("big".into(), big);
+	}
+
 	/// The studio's broadcast with only program audio, which needs no GPU,
 	/// sources listed in a local broadcast as the studio lists them, and the
 	/// relay origin broadcast sources subscribe through.
@@ -1359,11 +1368,10 @@ mod tests {
 			let (_, tone, _, listing) = self.sources.iter_mut().find(|(source, ..)| source == name).unwrap();
 			let old = listing.snapshot().audio.renditions;
 			std::mem::replace(tone, Tone::new(&mut broadcast, listing.clone())).finish();
-			let at = listing.next_timestamp();
 			listing
 				.mutate(
 					|catalog| catalog.audio.renditions.retain(|track, _| !old.contains_key(track)),
-					at,
+					None,
 				)
 				.unwrap();
 			self.relist();
@@ -1376,11 +1384,10 @@ mod tests {
 			let old = self.catalog.snapshot().audio.renditions;
 			let tone = Tone::new(&mut broadcast, self.catalog.clone());
 			self.program.replace(tone).unwrap().finish();
-			let at = self.catalog.next_timestamp();
 			self.catalog
 				.mutate(
 					|root| root.audio.renditions.retain(|track, _| !old.contains_key(track)),
-					at,
+					None,
 				)
 				.unwrap();
 		}
@@ -1389,11 +1396,10 @@ mod tests {
 		fn end_program(&mut self) {
 			let old = self.catalog.snapshot().audio.renditions;
 			self.program.take().unwrap().finish();
-			let at = self.catalog.next_timestamp();
 			self.catalog
 				.mutate(
 					|root| root.audio.renditions.retain(|track, _| !old.contains_key(track)),
-					at,
+					None,
 				)
 				.unwrap();
 		}
@@ -1409,9 +1415,8 @@ mod tests {
 					(name.clone(), listing)
 				})
 				.collect();
-			let at = self.listed.next_timestamp();
 			self.listed
-				.mutate(|root| root.ext.studio.sources = listings.into_iter().collect(), at)
+				.mutate(|root| root.ext.studio.sources = listings.into_iter().collect(), None)
 				.unwrap();
 		}
 
@@ -1479,13 +1484,12 @@ mod tests {
 			let mut config = hang::catalog::AudioConfig::new(hang::catalog::AudioCodec::Opus, RATE, 2);
 			config.container = hang::catalog::Container::Legacy;
 			config.description = Some(moq_mux::codec::opus::Config::new(RATE, 2).encode().unwrap());
-			let at = catalog.next_timestamp();
 			catalog
 				.mutate(
 					|catalog| {
 						catalog.audio.renditions.insert(track.name().to_string(), config);
 					},
-					at,
+					None,
 				)
 				.unwrap();
 			let container = moq_mux::catalog::hang::Wire::legacy(moq_mux::container::Kind::Audio);
@@ -1507,13 +1511,13 @@ mod tests {
 				let [high, low] = count.to_be_bytes();
 				let payload = Bytes::from(vec![0x08, high, low, 0xcc]);
 				self.audio
-					.write(moq_mux::container::Frame {
-						timestamp: moq_net::Timestamp::try_from(self.played).unwrap(),
-						decode: None,
-						payload: payload.clone(),
-						keyframe: usize::from(count).is_multiple_of(PER_GROUP),
-						duration: None,
-					})
+					.write(
+						moq_mux::container::Frame::new(
+							moq_net::Timestamp::try_from(self.played).unwrap(),
+							payload.clone(),
+						)
+						.with_keyframe(usize::from(count).is_multiple_of(PER_GROUP)),
+					)
 					.unwrap();
 				self.sent.push(payload);
 				self.played += PACKET;
@@ -1772,7 +1776,6 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let mut studio = Studio::new();
 		studio.add("mic/1");
-		let at = studio.listed.next_timestamp();
 		studio
 			.listed
 			.mutate(
@@ -1784,7 +1787,7 @@ mod tests {
 					);
 					root.ext.studio.sources.insert("logo".into(), still);
 				},
-				at,
+				None,
 			)
 			.unwrap();
 		let recorder = studio.recorder(dir.path());
@@ -1994,7 +1997,7 @@ mod tests {
 			assert!(!recorder.status().unwrap().done, "nothing ends it before closing");
 			if abort {
 				// With no chance for the file to read the failure before closing.
-				studio.catalog.clone().abort(moq_net::StreamError::Internal.into());
+				fail(&mut studio.catalog.clone());
 			}
 			recorder.close();
 			kio::clock::timeout(Duration::from_secs(5), recorder.done())
@@ -2027,8 +2030,8 @@ mod tests {
 		// Together, with no chance for either file to read the failure first:
 		// the program's file reads the program's catalog, and the source's the
 		// local one.
-		studio.catalog.clone().abort(moq_net::StreamError::Internal.into());
-		studio.listed.clone().abort(moq_net::StreamError::Internal.into());
+		fail(&mut studio.catalog.clone());
+		fail(&mut studio.listed.clone());
 		recorder.stop();
 		kio::clock::timeout(Duration::from_secs(5), recorder.done())
 			.await
@@ -2131,7 +2134,7 @@ mod tests {
 		let publication = origin.route("studio", moq_net::origin::RouteOptions::hidden()).unwrap();
 		let mut broadcast = publication.broadcast().clone();
 		let config = moq_mux::catalog::Config::default().with_catalog(Default::default());
-		let catalog = moq_scene::publish::Catalog::new(&mut broadcast, config).unwrap();
+		let mut catalog = moq_scene::publish::Catalog::new(&mut broadcast, config).unwrap();
 		publication.announce().unwrap();
 		let source = moq_mux::Source::new(origin.consume(), publication.broadcast().consume());
 		let local = moq_mux::Source::new(origin.consume(), moq_net::broadcast::Info::new().produce().consume());
@@ -2143,7 +2146,7 @@ mod tests {
 		let recorder = Recorder::new(inputs, dir.path(), Path::new("show.toml")).unwrap();
 		recorder.start(false).unwrap();
 		kio::clock::sleep(Duration::from_millis(100)).await;
-		catalog.abort(moq_net::StreamError::Internal.into());
+		fail(&mut catalog);
 		// Not stopped, which would only race the failure: it ends on its own.
 		kio::clock::timeout(Duration::from_secs(5), async {
 			while !recorder.status().unwrap().done {

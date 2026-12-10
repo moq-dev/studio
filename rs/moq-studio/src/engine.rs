@@ -2245,7 +2245,7 @@ impl Engine {
 			if !wanted {
 				if was && let Err(err) = audio.discontinuity() {
 					fail(err);
-					audio.abort(moq_net::StreamError::Internal.into());
+					drop(audio);
 					return;
 				}
 				next = None;
@@ -2265,8 +2265,8 @@ impl Engine {
 			let data: Vec<u8> = block.data.iter().flat_map(|sample| sample.to_le_bytes()).collect();
 			if let Err(err) = audio.write(&moq_audio::Frame::new(timestamp, Bytes::from(data))) {
 				fail(err);
-				// Readers see the audio fail rather than go away unfinished.
-				audio.abort(moq_net::StreamError::Internal.into());
+				// Dropped unfinished: nothing can attach the failure to the track.
+				drop(audio);
 				return;
 			}
 		}
@@ -2366,7 +2366,7 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, canvas: Canvas, start: Instant) 
 		preference: 0,
 	};
 	let (input, options) = audio_options();
-	let recorded_audio = moq_audio::encode::Producer::new(&mut recorder, recorded.clone(), input, &options)?;
+	let recorded_audio = moq_audio::encode::Producer::new(&recorder, recorded.clone(), input, &options)?;
 	let (published, _) = tokio::sync::watch::channel(BTreeSet::new());
 
 	Ok((
@@ -3020,7 +3020,7 @@ impl Extras {
 		let mut catalog = moq_scene::publish::Catalog::new(&mut broadcast, config)?;
 		let (input, options) = audio_options();
 		let rate = input.sample_rate;
-		let mut audio = moq_audio::encode::Producer::new(&mut broadcast, catalog.clone(), input, &options)?;
+		let mut audio = moq_audio::encode::Producer::new(&broadcast, catalog.clone(), input, &options)?;
 		let audio_grant = self.bandwidth.reserve(&audio.demand(), AUDIO_BITRATE);
 		let pick = mix::Pick::default();
 		let mut follow = pick.follow();
@@ -3042,8 +3042,8 @@ impl Extras {
 				Err(err) => {
 					tracing::error!(%scene, error = format!("{err:#}"), "a published scene's audio stopped");
 					failed.fail_audio(format!("{err:#}"));
-					// Readers see the audio fail rather than go away unfinished.
-					audio.abort(moq_net::StreamError::Internal.into());
+					// Dropped unfinished: nothing can attach the failure to the track.
+					drop(audio);
 				}
 			}
 		});
@@ -3420,7 +3420,7 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 			Err(err) => {
 				let err = err.context("video encoder");
 				fail(&err);
-				encoder.track.abort(moq_net::StreamError::Internal.into());
+				encoder.track.abort();
 				let _ = opened.send(Err(err));
 				return;
 			}
@@ -3438,7 +3438,7 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 		}
 		Err(err) => {
 			fail(&err);
-			encoder.track.abort(moq_net::StreamError::Internal.into());
+			encoder.track.abort();
 		}
 	}
 }
@@ -3986,7 +3986,7 @@ mod tests {
 		let (relay, routes, mut config) = test_relay().await;
 		// A version that carries the program's stream to the relay, rather
 		// than leaving the relay to mint one.
-		config.version = vec!["moq-lite-07-wip".parse().unwrap()];
+		config.version = vec!["moq-lite-07".parse().unwrap()];
 		let relay = Relay {
 			client: config.init(Default::default()).expect("client"),
 			url: relay.url,
@@ -5999,7 +5999,7 @@ mod tests {
 	#[tokio::test(flavor = "multi_thread")]
 	async fn every_relay_routes_one_instance() {
 		moq_tokio::crypto::install_default();
-		let version: moq_net::Version = "moq-lite-07-wip".parse().unwrap();
+		let version: moq_net::Version = "moq-lite-07".parse().unwrap();
 		let mut relays = Vec::new();
 		let mut routes = Vec::new();
 		let mut guests = Vec::new();

@@ -97,7 +97,7 @@ pub struct Config {
 	/// on for this run, over the show's own, and `--connect-token` goes to it
 	/// alone. Nothing is published until you go live.
 	#[usage(flatten)]
-	pub client: moq_tokio::connect::Config,
+	pub client: moq_tokio::connect::Peer,
 
 	/// A second relay to publish the same broadcast to, for this run, so a
 	/// viewer linked to both resumes from it when the first fails. Its credential is its own, from Settings or its URL's `?jwt=`.
@@ -135,7 +135,7 @@ impl Config {
 			"--watch plays a broadcast, so it opens no scene file"
 		);
 		anyhow::ensure!(
-			self.client.url.is_none() && self.failover.is_none(),
+			self.client.target.url.is_none() && self.failover.is_none(),
 			"--watch names the relay in its URL, so it takes no --connect or --failover"
 		);
 		anyhow::ensure!(
@@ -177,8 +177,8 @@ impl Config {
 	/// What the flags set for every show this run opens.
 	fn flags(&self) -> stream::Flags {
 		stream::Flags {
-			relay: self.client.url.clone(),
-			tokens: self.client.tokens.clone(),
+			relay: self.client.target.url.clone(),
+			tokens: self.client.target.tokens.clone(),
 			failover: self.failover.clone(),
 			broadcast: self.broadcast.clone(),
 			on_demand: self.on_demand,
@@ -190,10 +190,7 @@ impl Config {
 	/// Every other client flag, which each relay is dialed with: the relay and
 	/// its tokens come from the show, or the flags over it.
 	fn client(&self) -> moq_tokio::connect::Config {
-		let mut client = self.client.clone();
-		client.url = None;
-		client.tokens.clear();
-		client
+		self.client.config.clone()
 	}
 }
 
@@ -973,8 +970,6 @@ mod tests {
 		assert!(flags.guests.room.is_none(), "guests are opt-in");
 		assert_eq!(flags.relay.unwrap().port(), Some(4443));
 		assert_eq!(flags.tokens.len(), 1);
-		let client = config.client();
-		assert!(client.url.is_none() && client.tokens.is_empty());
 	}
 
 	/// With no arguments the studio opens the last show, or a new one.

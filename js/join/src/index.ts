@@ -20,6 +20,18 @@ import * as Renew from "./renew.ts";
 /** Where the fragment is kept once it leaves the address bar, so a reload rejoins. */
 const STORED = "moq-studio-join";
 
+/** Why a device ended, in words the guest can act on. */
+function endMessage(end: Publish.Source.End): string {
+	switch (end.reason) {
+		case "dismissed":
+			return "permission was refused";
+		case "stopped":
+			return "the device stopped";
+		case "error":
+			return end.error.message;
+	}
+}
+
 /** Publish into the room until the guest leaves. Returns how to leave. */
 function join(link: Link): () => void {
 	const signals = new Effect();
@@ -47,7 +59,8 @@ function join(link: Link): () => void {
 	signals.cleanup(() => show.close());
 
 	const local = new Local({
-		connection,
+		origin: connection.origin,
+		bandwidth: connection.allocator,
 		identity: Net.Path.from(link.name),
 		enabled: true,
 		camera: { enabled: true },
@@ -67,13 +80,20 @@ function join(link: Link): () => void {
 	// A refused permission or a missing device leaves the toggle on with nothing sent, so say so.
 	signals.run((effect) => {
 		const failures = [
-			["camera", effect.get(local.camera.source.out.error)],
-			["microphone", effect.get(local.microphone.source.out.error)],
+			["camera", effect.get(local.camera.source.out.state)],
+			["microphone", effect.get(local.microphone.source.out.state)],
 		] as const;
-		const messages = failures.flatMap(([device, error]) => (error ? [`No ${device}: ${error.message}`] : []));
-		// The screen picker gives no reason when it is closed or refused.
-		if (effect.get(local.screen.enabled) && !effect.get(local.screen.source.out.source)) {
-			messages.push("No screen shared: pick one in the browser's prompt, or turn Share screen off.");
+		const messages = failures.flatMap(([device, state]) =>
+			state.kind === "ended" ? [`No ${device}: ${endMessage(state)}`] : [],
+		);
+		const share = effect.get(local.screen.source.out.state);
+		if (effect.get(local.screen.enabled) && share.kind === "ended") {
+			// Closing the picker gives no reason beyond being dismissed.
+			messages.push(
+				share.reason === "dismissed"
+					? "No screen shared: pick one in the browser's prompt, or turn Share screen off."
+					: `No screen shared: ${endMessage(share)}`,
+			);
 		}
 		const capture = element("capture");
 		capture.textContent = messages.join(" ");

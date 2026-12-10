@@ -1277,10 +1277,10 @@ named `alice` publishes `alice/camera.hang` and `alice/screen.hang` under it.
 Guests need a relay that verifies tokens, so run your own with
 [`moq auth serve`](https://doc.moq.dev/bin/cli) behind it, and a key that can
 sign only for the room. The relay must be built from moq's `main` and accept
-moq-lite-07 (`--listen-version moq-lite-07-wip`, beside the versions your
+moq-lite-07 (`--listen-version moq-lite-07`, beside the versions your
 other clients use), the version that renews a guest's token without
-reconnecting. Its wire is still a work in progress, so the join page offers
-nothing else, and a guest cannot join through a relay without it.
+reconnecting. The join page offers nothing else, so a guest cannot join
+through a relay without it.
 
 ```bash
 moq auth generate --algorithm ES256 --out room.jwk --public-dir keys \

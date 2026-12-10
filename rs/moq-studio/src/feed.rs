@@ -155,7 +155,7 @@ impl Feeds {
 		options.track = Some("audio".into());
 		options.config = moq_audio::encode::Config::from_input(moq_audio::encode::Codec::Opus, &input);
 		options.config.bitrate = Some(BITRATE);
-		let audio = moq_audio::encode::Producer::new(&mut broadcast, catalog.clone(), input, &options)?;
+		let audio = moq_audio::encode::Producer::new(&broadcast, catalog.clone(), input, &options)?;
 		publication.announce()?;
 
 		let pick = mix::Pick::default();
@@ -240,11 +240,8 @@ impl Running {
 			// Dropped with the feed.
 			_ = stopped => Ok(()),
 		};
-		if let Err(err) = ended {
-			self.audio.abort(moq_net::StreamError::Internal.into());
-			self.catalog.abort(moq_net::StreamError::Internal.into());
-			return Err(err);
-		}
+		// A failure leaves the audio and catalog unfinished, dropped with the feed.
+		ended?;
 		// Held while the catalog finishes, which lists the track until then.
 		let _audio = self.audio.finish()?;
 		self.catalog.finish()?;
@@ -332,13 +329,12 @@ mod tests {
 		let mut catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
 		let codec: hang::catalog::VideoCodec = "avc1.64001f".parse().unwrap();
 		let config = hang::catalog::VideoConfig::new(codec);
-		let at = catalog.next_timestamp();
 		catalog
 			.mutate(
 				|catalog| {
 					catalog.video.renditions.insert("video".into(), config);
 				},
-				at,
+				None,
 			)
 			.unwrap();
 		(broadcast, catalog)
