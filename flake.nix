@@ -204,6 +204,10 @@
                 pkg-config
                 # libclang for the bindgen builds (pipewire, VAAPI).
                 rustPlatform.bindgenHook
+                # stylo's build script (Blitz's CSS engine) runs python3. On
+                # macOS, /usr/bin/python3 is an xcrun shim that fails under
+                # this shell's SDK.
+                python3
                 cargo-nextest
                 cargo-deny
                 cargo-sort
