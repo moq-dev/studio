@@ -2,8 +2,9 @@
 
 ## Goal
 
-The `moq` submodule includes moq-audio's per-source filter chain and plugin
-host, from [moq-audio filter chain](https://github.com/moq-dev/moq/blob/main/quest/m3/audio-filters.md).
+The `moq` submodule includes moq-audio's per-source built-in filter chain
+(noise suppression, noise gate, compressor, limiter, and ducking), from
+[moq-audio filter chain](https://github.com/moq-dev/moq/blob/main/quest/m3/audio-filters.md).
 
 ## Plan
 

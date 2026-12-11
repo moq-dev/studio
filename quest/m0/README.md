@@ -51,7 +51,7 @@ Decided 2026-10-22 with the maintainer (/quest-plan):
   (getUserMedia, getDisplayMedia, WebCodecs) rather than a bridge to
   js/publish and js/watch, so one Rust media path drives both builds.
   Changed 2026-11-09 (maintainer, /quest-audit): ✅ the
-  [web studio](/quest/m2/web.md) and its two pins moved to m2 (rejected:
+  web studio and its two pins moved to m2 (rejected:
   keeping them in m0), so m0 ships the native studio alone. moq removed all
   WASM support on 2026-10-31, its browser-backend quests are deferred with
   no other consumer, and nothing plans a browser WebTransport session for
@@ -69,7 +69,7 @@ cameras, packaging, signing) that one monorepo no longer pays off.
 - **Pin:** moq is a `moq` git submodule whose crates are path dependencies,
   as in moq.pro, so the studio compiles against one moq checkout.
 - **moq-scene** moved here with the app, its only consumer. The
-  [viewer-side composition](/quest/m2/compose/README.md) epic (now m2) moved whole:
+  viewer-side composition epic (now m2) moved whole:
   the server composite is a headless binary here rather
   than a moq-cli subcommand, so moq never depends on the studio.
 - **Egress library:** lives here first, beside its studio consumer, and moves
@@ -85,7 +85,7 @@ broadcast reaches viewers, not the fallback. Sources are not published to the
 relay by default (decided 2026-11-03 on
 [moq-dev/studio#21](https://github.com/moq-dev/studio/pull/21)), because
 each encoding costs an encoder session and consumer GPUs have few, so the
-[viewer-side composition](/quest/m2/compose/README.md) epic left m0 (now m2,
+viewer-side composition epic left m0 (now m2,
 replanned 2026-11-08 around independently published sources layered over the
 program). Overlays and animation render into the program here; that epic's
 composition lists only the independently published sources over it.

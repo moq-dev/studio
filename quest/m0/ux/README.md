@@ -11,10 +11,9 @@ broadcast operators.
 It replaces sixteen dockable text panels, a Preview and Program pair, and
 command-line flags for what a broadcaster must set before going live.
 
-Non-goals: media or protocol work, which stays in moq; a plugin API; and
-integrations built on any one platform's API. Chat, activity, and dashboards
-reach the studio as [private panels](/quest/m1/panels.md), any web page shown
-beside the show and never in it.
+Non-goals: media or protocol work, which stays in moq; a plugin API;
+integrations built on any one platform's API; and built-in chat or private web
+panels (streamers keep those in their browser).
 
 This README's own work, once every child has merged: `README.md`'s Panels
 section is rewritten around the pages, with a picture of each from
@@ -89,7 +88,7 @@ shows those pictures beside the frames they implement.
   [moq-dev/studio#164](https://github.com/moq-dev/studio/pull/164#issuecomment-6887308961).
 - **Milestones:** ✅ redesigning what exists is m0, here. Features that do not
   exist yet are [m1](/quest/m1/README.md), and three more are
-  [m2](/quest/m2/README.md) (rejected: all in m0; all in m1).
+  m2 (rejected: all in m0; all in m1).
 - **Mods:** ✅ features most streamers never use are off until switched on
   in Settings > Mods, and absent from every page until then: Both formats,
   Studio mode, Multiview, Phone remote, Published scenes, and Scene graph

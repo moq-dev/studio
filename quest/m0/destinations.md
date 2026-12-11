@@ -89,7 +89,3 @@ encoder-sharing key: two destinations taking it share its encoder.
 ## Required
 
 - [moq's egress dial changes are pinned](/quest/m0/pin-egress-dial.md) - RTMPS that keeps `tcUrl`, and a dial policy the caller supplies
-
-## Related
-
-- [Server composition](/quest/m2/compose/server.md) - a source published independently leaves the program, so a destination shows it only once the server flattens it

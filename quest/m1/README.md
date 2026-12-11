@@ -28,7 +28,7 @@ than opening an m2 for them.
 Planned 2026-11-09 (maintainer, /quest-plan): redesigning what the studio
 already does is m0, and the features below, which do not exist yet, are here
 (rejected: all in m0; all in m1). Three more were held for
-[m2](/quest/m2/README.md): a phone as a remote, markers and clips, and a
+m2: a phone as a remote, markers and clips, and a
 command palette. Dropped, not planned: a rundown that fills overlays,
 one-click looks and a brand kit, active-speaker layouts, control surfaces,
 and a rehearsal mode.

@@ -11,8 +11,9 @@ MP4, from
 Once the wait clears, advance it with `just upgrade-moq` in its own PR,
 fixing whatever the new API breaks here.
 
-Here in m3 because the upstream quest is in moq's m3 (maintainer, 2026-11-05);
-move both up together if the studio needs it sooner.
+Decided 2026-12-10 (maintainer, /quest-plan): ✅ promoted from m3 to m0 so
+regular MP4 files play without a manual `ffmpeg` remux, and retired m3
+(rejected: leaving in m3; moving to m1; dropping regular MP4 support).
 
 ## Waiting
 
