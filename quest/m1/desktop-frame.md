@@ -84,4 +84,4 @@ feels.
 
 ## Related
 
-- [The studio hides itself and private apps from capture](/quest/m1/privacy-shield.md) - the same capture exclusion, for the studio's own windows
+- [The studio hides its own windows from capture](/quest/m1/privacy-shield.md) - the same capture exclusion, for the studio's own windows

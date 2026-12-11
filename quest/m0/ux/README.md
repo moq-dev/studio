@@ -4,9 +4,8 @@
 
 A broadcaster opens the studio to one live picture, with the scenes, the sound
 levels, the state of the stream, and a panic key always on screen. Everything
-else is on a page, in the selected layer's inspector, or in Settings, and an
-edit changes what is on air. An optional Studio mode adds cue and take for
-broadcast operators.
+else is in the selected layer's inspector or in Settings, and an edit changes
+what is on air (any scene can still be opened off air before taking it live).
 
 It replaces sixteen dockable text panels, a Preview and Program pair, and
 command-line flags for what a broadcaster must set before going live.
@@ -49,18 +48,18 @@ shows those pictures beside the frames they implement.
   an edit applies on air. Any scene can be opened for editing off air: the
   frame turns amber, the live picture shrinks to a corner, and one button
   takes it live or goes back.
-- **Studio mode:** ✅ cue and take, off by default (rejected: a Preview and
-  Program split, which halves the live picture; no mode at all). A scene click
-  cues, and TAKE or AUTO puts it on air.
+- **Studio mode:** originally planned as cue and take off by default;
+  superseded 2026-12-10 by
+  [Delete Scene Graph, Studio Mode, and Multiview](/quest/m0/prune/drop-niche-ui-pages.md)
+  (direct scene switching plus Edit off air only).
 - **One control per state:** the live control reads LIVE with the clock,
   which asks before it ends the stream. One health dot stands for every
   destination, the viewers, and the encoder, which its hover lists. Undo,
   record, and settings are icons with tooltips.
 - **Not on the home page:** the format, canvas size, and frame rate, which a
   broadcaster sets once. They live in Settings.
-- **Panels:** ✅ chat and other private panels are their own windows, hidden
-  from capture, dockable into spare room but never docked by default
-  (rejected: a chat column in the main window; leaving chat to the browser).
+- **Panels:** originally planned as dockable private web panels; superseded
+  2026-12-10 (dropped: streamers keep chat and dashboards in their browser).
 - **Formats:** ✅ one format per show in m0, landscape or portrait, and the
   layout follows it. [Both at once](https://github.com/moq-dev/studio/pull/200) is m1 (rejected:
   designing every m0 page for two pictures).
@@ -87,14 +86,11 @@ shows those pictures beside the frames they implement.
   do; red or amber for both a mute and a clip). Decided by the maintainer in
   [moq-dev/studio#164](https://github.com/moq-dev/studio/pull/164#issuecomment-6887308961).
 - **Milestones:** ✅ redesigning what exists is m0, here. Features that do not
-  exist yet are [m1](/quest/m1/README.md), and three more are
-  m2 (rejected: all in m0; all in m1).
-- **Mods:** ✅ features most streamers never use are off until switched on
-  in Settings > Mods, and absent from every page until then: Both formats,
-  Studio mode, Multiview, Phone remote, Published scenes, and Scene graph
-  (rejected: leaving them on the pages and in Advanced). Decided 2026-11-20
-  (maintainer, /quest-plan). The MODS page holds them since 2026-11-27
-  (below).
+  exist yet are [m1](/quest/m1/README.md) (m2 and m3 were retired 2026-12-10).
+- **Mods:** originally hid niche features behind Settings > Mods and then a
+  `MODS` page; superseded 2026-12-10 by [Prune Studio to a lean m0](/quest/m0/prune/README.md)
+  and [Delete the MODS page](/quest/m0/prune/drop-mods-page.md), which delete
+  the niche features and put Guest rooms and Both formats directly in Settings.
 - **Dropped:** a rundown that fills overlays, one-click looks and a brand kit,
   active-speaker layouts, control surfaces, and a rehearsal mode. Not planned.
 
@@ -177,17 +173,17 @@ real desktop. These supersede the overhaul's lines above where they differ:
 ### What is where
 
 The default window holds one directly editable canvas, a collapsible Layers
-rail, and a slim bottom dock of scene pads and inline audio sliders. Extra
-pages (`MIX`, `REVIEW`, `GRAPH`) and power-user tools appear only when
-switched on from the `MODS` page, always in the title bar.
+rail (which becomes the mixer once [Audio is layers](/quest/m0/ux/audio-layers.md)
+lands), and a slim bottom dock of scene pads. Once
+[Prune Studio to a lean m0](/quest/m0/prune/README.md) lands, there are no
+extra top-level pages (`MIX`, `REVIEW`, `GRAPH`, `MODS`).
 
 | Default workspace | Popovers & modals | In Settings |
 | --- | --- | --- |
-| Live directly editable canvas + Editable/Locked toggle | Add modal: auto-populated devices/screens, file pickers, web URL, audio, guests | Show: format, canvas size, frame rate, transition |
-| Collapsible Layers rail & contextual layer Inspector (when selected) | Per-source audio popover: headphones monitor, delay, pan, filters | Destinations: MoQ/RTMP/WHIP (auto-saved, failover under Advanced) |
-| Slim bottom dock: scene pads (`+` switches immediately) + inline volume sliders & meters | Go Live popover (inline URL setup on first use) & End Stream confirm popover | Recording, Hotkeys, Guests (all auto-saved) |
-| Slim title bar: Show menu (switch/new/export/history), undo/redo, pages (STUDIO, MODS), health pill, REC, GO LIVE, gear | Command palette (`Ctrl+K`, available actions only) | Remote, with Phone remote on |
-| MODS page: a card per mod (Guest rooms, Audio Scenes & Routes, Replay & Review, Studio Mode, Smart Layout, Both formats, Multiview, Phone remote, Published scenes, Linked layers, Scene graph), each with a picture, who it is for, and Show me | | |
+| Live directly editable canvas + Editable/Locked toggle | Add modal: auto-populated devices/screens, file pickers, web URL, text, audio, guests | Show: format, Both formats, canvas size, frame rate, transition |
+| Collapsible Layers rail & contextual layer Inspector (always shown) | Per-source audio options: headphones monitor, delay, pan, filters | Destinations: MoQ/RTMP/WHIP (auto-saved, failover under Advanced), Virtual camera |
+| Slim bottom dock: scene pads (`+` switches immediately) | Go Live popover (inline URL setup on first use) & End Stream confirm popover | Recording, Hotkeys, Guests (all auto-saved) |
+| Slim title bar: Show menu (switch/new/export), undo/redo, health pill, REC, GO LIVE, gear | Command palette (`Ctrl+K`, available actions only) | |
 
 ### The frames
 
@@ -237,8 +233,7 @@ they block nothing: the m1 audits require all of m0. What a try covers:
   pickers, which no headless run can answer.
 - **A real stream:** going live to a real destination with the maintainer's
   credentials, and ending it.
-- **Other apps in front:** hotkeys, and later the mini controller, while a
-  full-screen game has focus.
+- **Other apps in front:** hotkeys while a full-screen game has focus.
 - **Readability:** contrast, and the accent, amber, and red told apart by a
   color-blind reader.
 

@@ -22,11 +22,16 @@ niche features are deleted, `MODS` is unnecessary indirection.
   with no top-level page tabs once MIX, REVIEW, and GRAPH are also gone).
 - Expose **Guest rooms** directly in Settings > Guests (showing Add's **Guest**
   button whenever a room is configured, or always available to invite once set
-  up) and **Both formats** directly in Settings > Show. (If
-  [Audio is layers](/quest/m0/ux/audio-layers.md) adds a Separate recording mix
-  toggle, put it directly in Settings > Recording instead of behind a mod.)
+  up) and **Both formats** directly in Settings > Show. Put
+  [Audio is layers](/quest/m0/ux/audio-layers.md)'s Separate recording mix
+  toggle directly in Settings > Recording instead of behind a mod (encoding a
+  separate Opus recording track only when the recording mix differs from the
+  stream mix, as
+  [Simplify local recording](/quest/m0/prune/simplify-recording-and-source-tracks.md)
+  specifies).
 - Update `AGENTS.md` (remove the `MODS` page rule), `README.md`,
-  `rs/moq-studio/src/shots.rs`, and tests.
+  `rs/moq-studio/src/shots.rs`, `quest/m1/dual-format-check.md`,
+  `quest/m1/try-settings.md`, and tests.
 
 ## Required
 

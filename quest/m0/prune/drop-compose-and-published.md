@@ -5,9 +5,9 @@
 Viewer-side composition, `moq-studio --watch`, independently published sources,
 and published scenes (separate scene broadcasts, custom per-scene canvas sizes,
 and per-scene virtual cameras) are completely removed from `moq-scene`,
-`moq-studio`, and `moq-studio-camera`. The studio publishes only the program
-(landscape, plus portrait renditions when Both formats is enabled) and exposes
-a single program virtual camera.
+`moq-studio`, and `moq-studio-camera`. The studio publishes only the program (in the show's chosen orientation,
+landscape or portrait, plus portrait renditions alongside landscape when Both
+formats is enabled) and exposes a single program virtual camera.
 
 ## Plan
 

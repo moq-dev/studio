@@ -16,8 +16,11 @@ Decided 2026-12-10 (maintainer, /quest-plan):
 - ✅ Delete Multiview (`ui/multiview.rs`, 950 LOC) (rejected: keeping it).
 
 Details:
-- Delete `rs/moq-studio/src/ui/graph.rs`, `rs/moq-studio/src/ui/cue.rs`, and
-  `rs/moq-studio/src/ui/multiview.rs`.
+- Delete `rs/moq-studio/src/ui/graph.rs` and `rs/moq-studio/src/ui/multiview.rs`.
+- Remove Studio Mode (`Cue`, `TAKE`, `AUTO`, and the NEXT card) from
+  `rs/moq-studio/src/ui/cue.rs`, keeping `off_air_header` (used by Edit off
+  air in `ui/build.rs`) and `transition_words` (used in `ui/shell.rs`) by
+  renaming or moving them into `ui/build.rs` or `ui/live.rs`.
 - Remove `Page::Graph`, `Mod::Graph`, `Mod::Studio`, `Mod::Multiview`,
   Studio Mode / TAKE / AUTO hotkeys and palette entries, Multiview menu item
   and persisted window placement, and the `jiff` dependency from

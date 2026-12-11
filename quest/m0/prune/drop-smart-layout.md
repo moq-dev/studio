@@ -18,8 +18,11 @@ Decided 2026-12-10 (maintainer, /quest-plan):
 
 Details:
 - Delete `rs/moq-scene/src/place.rs`, `rs/moq-scene/src/place.wgsl`,
-  `rs/moq-studio/src/ui/keep.rs`, `rs/moq-scene/src/arrange.rs`,
-  `rs/moq-scene/src/glide.rs`, and `rs/moq-studio/src/ui/slots.rs`.
+  `rs/moq-studio/src/ui/keep.rs`, `rs/moq-scene/src/arrange.rs`, and
+  `rs/moq-studio/src/ui/slots.rs`. Delete slot reflow state from
+  `rs/moq-scene/src/glide.rs` (keeping `pair`/`stack`/`mixed` used by `Move`
+  transitions if [Trim visual FX](/quest/m0/prune/trim-scene-fx.md) has not
+  landed yet, or deleting `glide.rs` whole once it has).
 - Remove `Source::Role`, layer `slot`, `keep_clear`, `auto`, scene
   `arrangement`, and portrait slot `arrangement` from `collection.rs`,
   `edit.rs`, `compositor.rs`, and `format.rs`.

@@ -24,9 +24,11 @@ Details:
   Remove `tract-onnx` from `rs/moq-scene/Cargo.toml`, the `[profile.dev.package.tract-*]`
   overrides from root `Cargo.toml`, `background = "remove"` from `collection.rs`,
   and the Remove background toggle from the inspector.
-- Delete `rs/moq-scene/src/dark.rs`, `rs/moq-scene/src/dark.wgsl`, and
-  `rs/moq-studio/src/ui/dark.rs`, plus `expect_dark` from `collection.rs` and
-  dark-capture badges from layers, pads, and Health (keep the stalled check).
+- Delete `rs/moq-scene/src/dark.rs` and `rs/moq-scene/src/dark.wgsl`, plus
+  `expect_dark` from `collection.rs` and all gone-dark logic from
+  `rs/moq-studio/src/ui/dark.rs`. Keep the stalled-picture badge, popover fixes
+  ("Open it again"), and stalled health count from `ui/dark.rs` (renaming it
+  to `ui/stalled.rs` or folding it into `ui/layers.rs`).
 - Delete `rs/moq-studio/src/fx.rs` and `rs/moq-studio/src/fx/motion.rs`, remove
   `rune-fx` from root and `rs/moq-studio/Cargo.toml`, remove `ashpd`'s
   `settings` feature if unused, and draw tally borders, pulsing dots, and

@@ -15,10 +15,11 @@ Holding a background H.264 encode session per live source just to feed a 30s
 replay buffer adds 5.2k LOC and complex session-eviction logic for a niche
 workflow.
 
-- Delete `rs/moq-scene/src/replay.rs`, `rs/moq-scene/src/clip.rs`,
-  `rs/moq-studio/src/replay.rs`, `rs/moq-studio/src/past.rs`,
-  `rs/moq-studio/src/markers.rs`, `rs/moq-studio/src/shelf.rs`, and
-  `rs/moq-studio/src/ui/review.rs`.
+- Delete `rs/moq-scene/src/replay.rs`, `rs/moq-studio/src/replay.rs`,
+  `rs/moq-studio/src/past.rs`, `rs/moq-studio/src/markers.rs`,
+  `rs/moq-studio/src/shelf.rs`, and `rs/moq-studio/src/ui/review.rs`. Keep
+  `rs/moq-scene/src/clip.rs`, which is the layer/filter copy-paste clipboard,
+  not replay clips.
 - Remove the `replay` source kind from `rs/moq-scene/src/collection.rs`,
   `source.rs`, `compositor.rs`, and `edit.rs`.
 - Stop encoding per-source tracks solely to keep a replay past (remaining
