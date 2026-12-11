@@ -1,41 +1,38 @@
-# [M] The studio hides itself and private apps from capture
+# [S] The studio hides its own windows from capture
 
 ## Goal
 
-The studio's own windows never appear in a display capture, its own or
-another app's. Apps the streamer marks private, such as a password manager
-or a messenger, are left out of every display capture the studio makes. See
-the `shield` frame of [`mock/later.html`](/quest/m0/ux/mock/later.html).
+The studio's own windows (the main window and desktop overlay) do not appear in
+Studio's own display capture on macOS and Windows, and opt out of third-party
+capture paths the OS protects (`WDA_EXCLUDEFROMCAPTURE` on Windows;
+`NSWindowSharingNone` on macOS for legacy capture paths, noting that
+third-party ScreenCaptureKit apps on macOS ignore `NSWindowSharingNone`).
+Per-app capture exclusion for other apps and notification filtering are out of
+scope.
 
 ## Plan
 
-- **The studio's own windows** ask the operating system to leave them out of
-  capture, where it offers that: the window sharing type on macOS and the
-  display affinity on Windows. This needs no moq change. That is every
-  window the studio opens, each an egui viewport: the main window and the
-  multiview, which a streamer puts on the monitor beside the one they
-  capture. Each viewport's native window is set as it opens, since the
-  multiview opens and closes while the studio runs.
-- **Private apps** are left out by moq-video's capture, which reaches here
-  through [its pin](/quest/m1/pin-capture-exclude.md). moq plans that for
-  macOS alone: no other desktop's capture can filter, and painting over a
-  window instead would show it for a frame whenever it moves.
-- The frame draws a lock where the private window was. A filtered capture
-  shows what is behind the window instead, and a window's place on its
-  display is not something moq reports, so there is no lock.
-- The list of private apps is the operator's, kept per user, not in the scene
-  file. Add marks an app private from its card.
-- Where the desktop offers neither, as on X11 and for a portal-picked screen
-  on Wayland, the setting says so and is off. It never claims a protection
-  it cannot give: support is decided per desktop at startup, and a display
-  source on an unprotected desktop carries a note in its inspector.
+Decided 2026-12-10 (maintainer, /quest-plan): ✅ hide Studio's own windows
+only (rejected: a user-managed per-app private-apps list; dropping Studio
+self-exclusion completely, which Desktop Overlay Frame also relies on).
 
-Settle here whether it also hides notification pop-ups, the commonest leak
-in a whole-screen capture, where a desktop lets an app silence or exclude
-them.
+- **Studio's own macOS display capture:** ScreenCaptureKit ignores
+  `NSWindowSharingNone` and `moq-video`'s `open_display` currently passes an
+  empty exclusion list to `SCContentFilter::initWithDisplay_excludingWindows`
+  (`moq/rs/moq-video/src/capture/screencapture.rs:55-57`). Pass Studio's own
+  windows (main window and desktop overlay) to `moq-video`'s exclusion list
+  once [moq-video's capture self-exclusion is pinned](/quest/m1/pin-capture-exclude.md).
+- **OS window flags:** set `WDA_EXCLUDEFROMCAPTURE` (display affinity) on
+  Windows, which excludes Studio's windows from both Studio's own and
+  third-party captures, and `NSWindowSharingNone` on macOS for legacy
+  third-party capture paths. Apply to every native window Studio opens.
+- On desktops that do not offer window exclusion (X11 and Wayland), do nothing
+  and never claim protection that the OS cannot provide.
 
-Human check: a second capture tool on each desktop, to see what it sees.
+Human check: capture the display with Studio itself and with a second capture
+tool on macOS and Windows to confirm Studio's window does not appear in
+Studio's display capture (or in third-party Windows capture).
 
 ## Required
 
-- [moq-video's capture exclusion is pinned](/quest/m1/pin-capture-exclude.md) - leaving chosen apps out of a display capture
+- [moq-video's capture self-exclusion is pinned](/quest/m1/pin-capture-exclude.md) - excludes Studio's own windows from its macOS ScreenCaptureKit display capture
