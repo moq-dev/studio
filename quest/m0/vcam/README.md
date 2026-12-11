@@ -2,9 +2,9 @@
 
 ## Goal
 
-The studio exposes the program or a published scene as a system camera, so video-call and
+The studio exposes the program as a system camera, so video-call and
 conferencing apps, which offer no ingest API, can use it. The studio has one
-toggle for the program and one per published scene, and each OS backend lands on its own.
+toggle for the program, and each OS backend lands on its own.
 
 ## Plan
 
@@ -18,13 +18,16 @@ Decided 2026-10-22:
 - **macOS:** a CoreMediaIO Camera Extension, which needs signing.
 - **Order:** the first backend to land adds the studio toggle.
 
-The Linux backend landed the toggles: **Virtual camera** in the Output panel,
-one for the program and one for each published scene, not saved in the scene
-file. Each OS backend is a `vcam::backend` in `rs/moq-studio`, fed tightly
-packed RGBA frames of what its camera shows on a `vcam` thread only while an
-app reads the camera, and names its camera after the scene it shows.
+The Linux backend landed the toggles in Settings > Destinations (originally
+one for the program and one per published scene; per-scene virtual cameras are
+removed by
+[Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md)).
+Each OS backend is a `vcam::backend` in `rs/moq-studio`, fed tightly packed
+RGBA frames of the program on a `vcam` thread only while an app reads the
+camera.
 
 The macOS backend is a CoreMediaIO Camera Extension the app bundle carries
-(`rs/moq-studio-camera`). It always lists the program's camera, adds a
-scene's camera when the studio asks through a custom property, and takes
-pictures on each camera's sink stream only from the signed app.
+(`rs/moq-studio-camera`). It exposes the program's camera ("kixel.live Studio")
+and takes pictures on its sink stream only from the signed app (extra
+per-scene cameras are removed by
+[Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md)).

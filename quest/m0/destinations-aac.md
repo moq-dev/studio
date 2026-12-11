@@ -4,8 +4,8 @@
 
 A destination can take AAC: the creator, or a preset, picks it for a
 destination whose ingest requires it, and the studio encodes it with the
-platform's encoder on macOS and Windows. Destinations that share a picture
-scene, an audio scene, and encode settings still share one encoder. On Linux,
+platform's encoder on macOS and Windows. Destinations that share a program format and encode settings still share one
+encoder. On Linux,
 choosing AAC fails loudly when no encoder is available.
 
 ## Plan

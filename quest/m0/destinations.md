@@ -4,11 +4,10 @@
 
 A creator adds any number of RTMP, RTMPS, and WHIP destinations alongside
 MoQ, each with its own codec and bitrate, and goes live to all of them at
-once. Destinations that take the same picture scene and audio scene with identical
-encode settings share one encoder. Each destination is a row in the go-live
-sheet and in the health dot's list, with its status and errors. Audio is Opus
-here; AAC is
-[AAC for destinations](/quest/m0/destinations-aac.md).
+once. Destinations that take the same program format (landscape or portrait)
+with identical encode settings share one encoder. Each destination is a row in
+the go-live sheet and in the health dot's list, with its status and errors.
+Audio is Opus here; AAC is [AAC for destinations](/quest/m0/destinations-aac.md).
 
 The fan-out lands here as a UI-free egress library, with the studio as its
 first consumer. The library subscribes once to a MoQ broadcast and remuxes it
@@ -54,9 +53,9 @@ Decided 2026-10-22 with the maintainer:
 - **Benchmarks:**
   - Sweep concurrent broadcasts against destinations per broadcast in the
     library.
-  - Sweep distinct encoder-sharing keys (picture scene, audio scene, and settings) against
-    destinations per key in the studio. Finding a destination's encoder must
-    not scan every encoder group, and identical keys must never spawn a
+  - Sweep distinct encoder-sharing keys (program format and encode settings)
+    against destinations per key in the studio. Finding a destination's encoder
+    must not scan every encoder group, and identical keys must never spawn a
     duplicate encoder.
 - **Defaults:** offer presets (resolution, frame rate, keyframe interval,
   CBR) for common ingest constraints without naming platforms. The creator
@@ -89,7 +88,3 @@ encoder-sharing key: two destinations taking it share its encoder.
 ## Required
 
 - [moq's egress dial changes are pinned](/quest/m0/pin-egress-dial.md) - RTMPS that keeps `tcUrl`, and a dial policy the caller supplies
-
-## Related
-
-- [Server composition](/quest/m2/compose/server.md) - a source published independently leaves the program, so a destination shows it only once the server flattens it

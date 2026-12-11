@@ -5,9 +5,9 @@
 A native, cross-platform streaming studio (`rs/moq-studio`) for creators and
 teams who rely on OBS today. It composites
 cameras, screens, media, browser sources, and remote MoQ guests into scenes
-on the GPU with moq-video and moq-audio, publishing several scenes at once
-(landscape and portrait), and goes live to a MoQ relay and directly to RTMP,
-RTMPS, and WHIP ingests.
+on the GPU with moq-video and moq-audio, publishing the program (landscape,
+portrait, or both formats at once), and goes live to a MoQ relay and directly
+to RTMP, RTMPS, and WHIP ingests.
 
 Non-goals: Electron or any webview-hosted UI, a native or wasm plugin API,
 and server-side fan-out to third-party ingests (a hosted service may offer
@@ -40,22 +40,16 @@ Decided 2026-10-22 with the maintainer (/quest-plan):
   destination itself. It remuxes its own broadcast through a UI-free egress
   library that a hosted service can also run server-side. There is no
   gateway service and no moq-cli dependency, because a studio user does not
-  run a server. Destinations that take the same picture scene and audio scene with
-  identical encode settings share one encoder. The studio picks codecs per destination: Opus by default, AAC
-  where an ingest requires it, from platform encoders only.
+  run a server. Destinations that take the same program format (landscape or
+  portrait) with identical encode settings share one encoder. The studio picks
+  codecs per destination: Opus by default, AAC where an ingest requires it,
+  from platform encoders only.
 - **Extensibility:** first-party features plus browser sources (CEF
   offscreen, desktop only). A plugin API is a large surface to maintain with
   no consumer.
-- **Web:** the full studio in wasm, served as a web page, not a remote
-  control. Its media runs on new browser backends in moq-video and moq-audio
-  (getUserMedia, getDisplayMedia, WebCodecs) rather than a bridge to
-  js/publish and js/watch, so one Rust media path drives both builds.
-  Changed 2026-11-09 (maintainer, /quest-audit): ✅ the
-  [web studio](/quest/m2/web.md) and its two pins moved to m2 (rejected:
-  keeping them in m0), so m0 ships the native studio alone. moq removed all
-  WASM support on 2026-10-31, its browser-backend quests are deferred with
-  no other consumer, and nothing plans a browser WebTransport session for
-  moq-net.
+- **Web:** originally planned as a full wasm studio; moved to m2 on
+  2026-11-09 after moq removed WASM support on 2026-10-31, and dropped on
+  2026-12-10.
 - **Guests:** guests and phone cameras join a room prefix the studio
   owns, through a web join link or QR code.
 - **Naming:** quests name no streaming platforms; ingest requirements are
@@ -68,27 +62,20 @@ cameras, packaging, signing) that one monorepo no longer pays off.
 
 - **Pin:** moq is a `moq` git submodule whose crates are path dependencies,
   as in moq.pro, so the studio compiles against one moq checkout.
-- **moq-scene** moved here with the app, its only consumer. The
-  [viewer-side composition](/quest/m2/compose/README.md) epic (now m2) moved whole:
-  the server composite is a headless binary here rather
-  than a moq-cli subcommand, so moq never depends on the studio.
+- **moq-scene** moved here with the app, its only consumer.
 - **Egress library:** lives here first, beside its studio consumer, and moves
   to moq only when a hosted service adopts it.
-- **Library work** (moq-video and moq-audio browser backends, moq-audio's
-  filter chain, platform AAC encoders, capture) stays in moq's quest tree and
-  lands there first with its own moq-side test. The studio quest that uses it
-  waits on a pin quest here, which `just upgrade-moq` advances. This replaces
-  "never ahead of the studio UI that consumes them" above.
+- **Library work** (moq-audio's built-in filter chain, platform AAC encoders,
+  capture) stays in moq's quest tree and lands there first with its own
+  moq-side test. The studio quest that uses it waits on a pin quest here,
+  which `just upgrade-moq` advances. This replaces "never ahead of the studio
+  UI that consumes them" above.
 
-Changed 2026-11-04 with the maintainer: the program is how a studio
-broadcast reaches viewers, not the fallback. Sources are not published to the
-relay by default (decided 2026-11-03 on
-[moq-dev/studio#21](https://github.com/moq-dev/studio/pull/21)), because
-each encoding costs an encoder session and consumer GPUs have few, so the
-[viewer-side composition](/quest/m2/compose/README.md) epic left m0 (now m2,
-replanned 2026-11-08 around independently published sources layered over the
-program). Overlays and animation render into the program here; that epic's
-composition lists only the independently published sources over it.
+Changed 2026-12-10 with the maintainer (/quest-plan): viewer-side composition,
+independently published sources, published scenes, web studio, and other
+low-value features were dropped and scheduled for removal under
+[Prune Studio to a lean m0](/quest/m0/prune/README.md). The studio publishes
+only the program (landscape, portrait, or both formats at once).
 
 Changed 2026-11-09 with the maintainer (/quest-plan): the studio gets one
 designed layout, a live picture with pages around it, in place of sixteen
