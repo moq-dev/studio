@@ -19,8 +19,7 @@ pin.
 
 ## Waiting
 
-- moq-dev/moq: `moq-video`'s macOS `ScreenCaptureKit` display capture accepts
-  an exclusion list (or a flag excluding the current process's windows) on
-  moq's `main`. Check: `moq/rs/moq-video/src/capture/screencapture.rs` passes
-  non-empty exclusions to `SCContentFilter::initWithDisplay_excludingWindows`
-  when requested, rather than always passing an empty `NSArray`.
+- moq-dev/moq: `moq-video`'s macOS `ScreenCaptureKit` display capture can
+  exclude the calling app's windows (whether by app or by window) on moq's
+  `main`. Check: `moq/rs/moq-video` exposes a display-capture option on macOS
+  that excludes the calling app's windows from the `SCContentFilter`.

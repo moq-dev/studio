@@ -50,11 +50,12 @@ Recommendations:
   cannot carry over.
 - Two more things key on audio scenes and move with them: Settings >
   Recording's picker of the audio scene a recording holds
-  (`rs/moq-studio/src/ui/settings.rs`) gives way to the mod's toggles, and
-  [destinations](/quest/m0/destinations.md) shares an encoder by picture
-  scene and audio scene, which becomes the picture scene's stream mix, since
-  a destination is live and the recording mix is for local recordings only.
-  Update that quest's key in the same PR.
+  (`rs/moq-studio/src/ui/settings.rs`) gives way to the mod's toggles (which
+  move to Settings > Recording once
+  [Delete the MODS page](/quest/m0/prune/drop-mods-page.md) lands), and
+  [Destinations](/quest/m0/destinations.md) carries the program's stream mix
+  using its program-format and encode-settings encoder-sharing key (never the
+  recording mix, which is for local recordings only).
 - Draw the Layers column with meters in [`mock/overhaul.html`](/quest/m0/ux/mock/overhaul.html)
   first; keep the padded row height that
   [moq-dev/studio#323](https://github.com/moq-dev/studio/pull/323) set in `rs/moq-studio/src/ui/layers.rs`.

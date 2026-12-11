@@ -49,10 +49,11 @@ what is public, and whether a crop is right, takes an alt-tab to the studio.
 - **Which frames:** one per on-air layer showing a display or window, so a
   display shown twice, full and zoomed, has two. Dimmed means no output
   carries those pixels: the program in each format.
-- **Never on stream:** on macOS and Windows the overlay windows are left out
-  of capture (sharing type, display affinity), as
-  [the privacy shield](/quest/m1/privacy-shield.md) does for the studio's
-  windows. X11 cannot leave a window out, so there the overlay paints only
+- **Never on stream:** on macOS and Windows the overlay windows use
+  [The studio hides its own windows from capture](/quest/m1/privacy-shield.md):
+  ScreenCaptureKit exclusion for Studio's own display capture on macOS (plus
+  `NSWindowSharingNone` for legacy capture paths) and `WDA_EXCLUDEFROMCAPTURE`
+  on Windows. X11 cannot leave a window out, so there the overlay paints only
   pixels that are already off air. A handle on an edge with no off-air
   pixels beside it is an invisible grab strip: the input region needs no
   paint, and the pointer changes shape over it.
@@ -73,15 +74,13 @@ The PR adds the frame, in View and in Build, to
 with `just shots`, and updates `README.md`.
 
 Human check: on macOS, Windows, and X11 with two monitors at mixed scales,
-that the frame lines up with a display and with a moving window, that a
-second capture tool sees nothing of it on macOS and Windows, and how a drag
-feels.
+that the frame lines up with a display and with a moving window, that Studio's
+own display capture sees nothing of the overlay on macOS and Windows (and a
+second capture tool sees nothing of it on capture paths the OS protects, such
+as Windows), and how a drag feels.
 
 ## Required
 
 - [moq-video reports where each display sits](/quest/m1/pin-display-placement.md) - a display's rectangle on the desktop and its scale
 - [moq-video's capture listing is pinned](/quest/m0/pin-capture-list.md) - a window's rectangle on its display, and notices when it moves
-
-## Related
-
-- [The studio hides its own windows from capture](/quest/m1/privacy-shield.md) - the same capture exclusion, for the studio's own windows
+- [The studio hides its own windows from capture](/quest/m1/privacy-shield.md) - excludes the overlay windows from Studio's macOS ScreenCaptureKit display capture and Windows display capture
