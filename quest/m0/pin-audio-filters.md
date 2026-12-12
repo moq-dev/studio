@@ -2,8 +2,9 @@
 
 ## Goal
 
-The `moq` submodule includes moq-audio's per-source filter chain and plugin
-host, from [moq-audio filter chain](https://github.com/moq-dev/moq/blob/main/quest/m3/audio-filters.md).
+The `moq` submodule includes moq-audio's per-source built-in filter chain
+(noise suppression, noise gate, compressor, limiter, and ducking), from
+[moq-audio filter chain](https://github.com/moq-dev/moq/blob/main/quest/m3/audio-filters.md).
 
 ## Plan
 
@@ -12,7 +13,8 @@ fixing whatever the new API breaks here.
 
 ## Waiting
 
-- moq-dev/moq: the upstream quest above lands. Check: that quest's PR has
-  merged on moq's `main`, deleting its file, and moq-audio's filter chain is
-  there. A quest file that moved, or went away without its work landing, does
-  not count.
+- moq-dev/moq: `moq-audio`'s built-in per-source filter chain (noise
+  suppression, noise gate, compressor, limiter, and ducking) is on moq's
+  `main`, independent of whether upstream still tracks VST3/CLAP plugin
+  hosting separately. Check: `moq/rs/moq-audio` exports the built-in filter
+  chain API on `main`.

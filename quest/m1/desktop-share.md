@@ -19,8 +19,7 @@ streamer switches apps, and Share is how a new one starts.
 
 - The windows and their rectangles come from moq-video's capture listing,
   already pinned for the frame, and the buttons follow its change notices.
-- The studio's own windows and [private apps](/quest/m1/privacy-shield.md)
-  get no button.
+- The studio's own windows get no button.
 - Where the overlay cannot be left out of capture, as on X11, a button over
   pixels already on air would show on stream: place it in off-air pixels, or
   leave that window without one.

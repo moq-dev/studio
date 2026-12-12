@@ -25,13 +25,13 @@ check:
     just check-rust
 
 # Lint the Rust workspace and its moq pin alone, which need no Nix, so they run
-# natively on Windows, where `pipewire` and `cef` build as no-ops.
+# natively on Windows, where `pipewire` and `cef` build as no-ops. `test-rust`
+# lints the full-feature build.
 check-rust:
     # A pin moved from origin/main must be on moq's main; only then does this fetch.
     if [ "$(git ls-tree origin/main moq --object-only 2>/dev/null)" != "$(git ls-tree HEAD moq --object-only)" ]; then sh/check-moq-main.sh >/dev/null; fi
     cargo fmt --all --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
-    cargo clippy --locked --workspace --all-targets --features {{ features }} -- -D warnings
     # The studio as `cargo run -p moq-studio` builds it: alone, so the features
     # only its tests' dependencies turn on cannot hide one it needs.
     cargo check --locked -p moq-studio --features {{ features }}
@@ -42,10 +42,16 @@ test *args:
     bun run test
     just test-rust "$@"
 
-# Run the Rust tests alone, which, like `check-rust`, run natively on Windows.
+# Lint and run the Rust tests alone, which, like `check-rust`, run natively on
+# Windows. Clippy lints the workspace as it compiles the tests, so the
+# full-feature build happens once rather than again for `cargo clippy`.
+# `CLIPPY_ARGS` is how `cargo clippy` hands clippy-driver its flags, so the
+# deny reaches only workspace members, never the moq path dependencies. The
+# wrapper's artifacts hash apart from a plain build's, so switching to
+# `cargo run` rebuilds nothing on return.
 [positional-arguments]
 test-rust *args:
-    cargo nextest run --locked --workspace --features {{ features }} "$@"
+    RUSTC_WORKSPACE_WRAPPER=clippy-driver CLIPPY_ARGS=-Dwarnings cargo nextest run --locked --workspace --features {{ features }} "$@"
 
 # Run what CI's Check runs: the lints, then the tests.
 ci:

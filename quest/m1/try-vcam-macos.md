@@ -4,9 +4,9 @@
 
 On a Mac running a signed release, turning a virtual camera on installs the
 camera extension after one approval in System Settings, and FaceTime, Zoom,
-and Chrome list "kixel.live Studio" and "kixel.live Studio: <scene>" and show
-their pictures. Installing the next release replaces the extension without a
-reboot. Whatever breaks on the way is fixed here.
+and Chrome list "kixel.live Studio" and show its picture. Installing the next
+release replaces the extension without a reboot. Whatever breaks on the way is
+fixed here.
 
 ## Plan
 
@@ -33,4 +33,4 @@ approval, which no runner has. Check first what it assumed:
 
 ## Waiting
 
-- Maintainer: on an Apple silicon Mac, install the [latest release](https://github.com/moq-dev/studio/releases/latest) (v0.0.1 or later) to Applications, turn on Settings > Stream > Virtual camera (Settings > Advanced in v0.0.1, which predates Mods), allow the extension in System Settings > General > Login Items & Extensions > Camera Extensions, turn the camera on again, and pick "kixel.live Studio" in FaceTime or Photo Booth; do the same for a published scene's camera, after switching on Published scenes on the MODS page (Settings > Mods in releases before it), and report what each showed. Only a person can approve a system extension (System Settings asks for the user's password or Touch ID), and no CI runner can install one. Check: `systemextensionsctl list` shows `live.kixel.studio.camera` as `[activated enabled]`.
+- Maintainer: on an Apple silicon Mac, install the [latest release](https://github.com/moq-dev/studio/releases/latest) (v0.0.1 or later) to Applications, turn on Settings > Destinations > Virtual camera (Settings > Advanced in v0.0.1), allow the extension in System Settings > General > Login Items & Extensions > Camera Extensions, turn the camera on again, and pick "kixel.live Studio" in FaceTime or Photo Booth, and report what it showed. Only a person can approve a system extension (System Settings asks for the user's password or Touch ID), and no CI runner can install one. Check: `systemextensionsctl list` shows `live.kixel.studio.camera` as `[activated enabled]`.
