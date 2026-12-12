@@ -39,5 +39,10 @@ jobs:
 
       - uses: ./.github/actions/nix
 
+      # `just check-rust` checks the pin only when it differs from origin/main's,
+      # which a push to main has just become.
+      - name: moq pin is on moq's main
+        run: sh/check-moq-main.sh
+
       - name: Check
         run: nix develop --command just ci
