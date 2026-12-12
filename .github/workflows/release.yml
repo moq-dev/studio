@@ -23,6 +23,10 @@ jobs:
   preflight:
     name: Preflight
     runs-on: ubuntu-24.04
+    # Reads the candidate's Check run.
+    permissions:
+      contents: read
+      checks: read
     outputs:
       version: ${{ steps.candidate.outputs.version }}
       sha: ${{ steps.candidate.outputs.sha }}
@@ -47,6 +51,14 @@ jobs:
           sha=$(git rev-parse HEAD)
           if [[ "$DRY_RUN" == false ]]; then
             bash sh/release-tag.sh check "$version" "$sha"
+            # Pull requests run no CI, and the release checks run no Linux `just ci`,
+            # so ship only a commit whose Check passed after landing.
+            check=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=Check&filter=latest" \
+              --jq '[.check_runs[] | select(.app.slug == "github-actions") | .conclusion // "pending"] | first // "missing"')
+            if [[ "$check" != success ]]; then
+              echo "::error::Check is $check on $sha; release a commit whose Check passed"
+              exit 1
+            fi
           fi
           printf 'version=%s\nsha=%s\n' "$version" "$sha" >> "$GITHUB_OUTPUT"
 

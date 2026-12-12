@@ -20,8 +20,8 @@ itself.
   run once a week whether or not `main` moved.
 - Each suite raises its own alert in `batch` mode only. A failing suite
   opens or updates its own incident, and only a later passing batch run of
-  that suite resolves it. Release, measurement, and pull request runs
-  never open or resolve one.
+  that suite resolves it. Release and measurement runs never open or
+  resolve one.
 
 ## Plan
 

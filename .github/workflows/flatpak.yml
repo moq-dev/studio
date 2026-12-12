@@ -1,20 +1,13 @@
 name: Flatpak
 
 # Builds the Flatpak bundle for each architecture, installs it, and checks it
-# launches, lists devices, and records a clip that decodes. Pull requests that
-# change the packaging run it; Nightly and release checks call it, and
-# release.yml ships what it builds.
+# launches, lists devices, and records a clip that decodes. Nightly and
+# release checks call it, and release.yml ships what it builds.
 
 permissions:
   contents: read
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - .github/workflows/flatpak.yml
-      - packaging/flatpak/**
-      - packaging/*.svg
   workflow_call:
     inputs:
       mode:
@@ -25,7 +18,7 @@ on:
 concurrency:
   # A called run takes its caller's workflow name, keeping its group apart
   # from the caller's own.
-  group: flatpak-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ inputs.mode && format('-{0}', inputs.mode) || '' }}
+  group: flatpak-${{ github.workflow }}-${{ github.ref }}${{ inputs.mode && format('-{0}', inputs.mode) || '' }}
   cancel-in-progress: true
 
 jobs:

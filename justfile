@@ -24,10 +24,12 @@ check:
     bun run --cwd js/join build
     just check-rust
 
-# Lint the Rust workspace alone, which needs no Nix, so it runs natively on
-# Windows, where `pipewire` and `cef` build as no-ops. `test-rust` lints the
-# full-feature build.
+# Lint the Rust workspace and its moq pin alone, which need no Nix, so they run
+# natively on Windows, where `pipewire` and `cef` build as no-ops. `test-rust`
+# lints the full-feature build.
 check-rust:
+    # A pin moved from origin/main must be on moq's main; only then does this fetch.
+    if [ "$(git ls-tree origin/main moq --object-only 2>/dev/null)" != "$(git ls-tree HEAD moq --object-only)" ]; then sh/check-moq-main.sh >/dev/null; fi
     cargo fmt --all --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
     # The studio as `cargo run -p moq-studio` builds it: alone, so the features

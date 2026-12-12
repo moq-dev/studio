@@ -25,7 +25,9 @@ Every other PR has at least these sections:
 
 # Landing
 
-Ready PRs into `main` run **Check** (`just ci` on a hosted runner); drafts skip it.
+CI runs no checks on pull requests: run `just ci` before pushing, also on a macOS host when the change touches macOS code, and `cargo build --locked -p moq-studio --features release` on a Windows host (no Nix there) when it touches Windows code. **Check** runs `just ci` on each push to `main`.
+`just ci` builds neither package: a change under `packaging/` or to `rs/moq-studio/build.rs` dispatches the Flatpak or macOS workflow on its branch (`gh workflow run flatpak.yml --ref <branch>`) before landing.
+A bot's pull request (Dependabot, quest bumps) runs nothing before landing, so whoever lands it runs `just ci` on its head first.
 Queue the reviewed head with `/quest-merge` once the maintainer has approved merging that PR.
 
 # Cutting a release

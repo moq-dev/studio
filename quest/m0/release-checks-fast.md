@@ -86,10 +86,8 @@ Other suites:
   asset check fails the release if any expected asset is missing.
 
 Suite workflows pick the self-hosted runners only in the `release` and
-`release-dry-run` modes, which run a trusted candidate. Their `pull_request`, batch, and
-measurement runs stay on GitHub-hosted runners, so a fork pull request
-that touches packaging never runs on maintainer hardware or reaches the
-`public` `mbx` namespace.
+`release-dry-run` modes, which run a trusted candidate. Their batch and
+measurement runs stay on GitHub-hosted runners.
 
 If a suite still cannot fit after this, moving it to `weekly` takes it out
 of the release gate. Ask the maintainer, with the measured times.
