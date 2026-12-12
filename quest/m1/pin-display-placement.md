@@ -17,4 +17,4 @@ the desktop. Advance it with `just upgrade-moq` in its own PR.
 
 ## Waiting
 
-- moq-dev/moq: a quest for a display's rectangle on the desktop and its scale, and a portal-picked monitor's position, is planned (run `/quest-plan` in moq-dev/moq; it may extend the capture listing quest) and lands on moq's `main`. Check its PR has merged.
+- moq-dev/moq: a quest for a display's rectangle on the desktop and its scale, and a portal-picked monitor's position, is planned in moq-dev/moq (it may extend the capture listing quest) and lands on moq's `main`. Check its PR has merged.

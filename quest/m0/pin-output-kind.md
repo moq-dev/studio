@@ -23,4 +23,4 @@ fixing whatever the new API breaks here.
   output's kind. Check `rs/moq-audio/src/playback/device.rs` there. The
   change has no quest in moq's tree yet; it was found by
   [moq-dev/studio#178](https://github.com/moq-dev/studio/pull/178) and is
-  listed in its Follow-ups for `/quest-plan` there.
+  listed in its Follow-ups there.

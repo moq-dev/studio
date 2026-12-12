@@ -51,7 +51,7 @@ In this order, so the ruleset never requires a check nothing runs:
   merged, and its README says how another repository joins.
 - kixel-ai/dotfiles: `bin/repo-settings` gives moq-dev/studio's `main` the
   queue's ruleset, requiring `quest land` and Check with the kixel-quest App
-  as an `always` bypass actor. Plan it there with `/quest-plan` once step 1
+  as an `always` bypass actor. Plan it there once step 1
   is on `main` and kixel.quest's own ruleset sets the pattern.
   Check: `repo-settings check` passes and `gh api
   repos/moq-dev/studio/rules/branches/main` lists `quest land`.
