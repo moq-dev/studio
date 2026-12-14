@@ -12,7 +12,7 @@ jobs:
     # Runner groups authorize the callee. Check the caller before taking a runner.
     if: >-
       github.repository == 'moq-dev/studio' &&
-      github.event_name == 'push' &&
+      github.event_name == 'push' && github.ref_protected &&
       github.ref == 'refs/heads/quest-queue/main/candidate'
     runs-on: [self-hosted, Linux, X64, public]
     timeout-minutes: 60
@@ -23,6 +23,8 @@ jobs:
       GIT_CONFIG_KEY_0: maintenance.auto
       GIT_CONFIG_VALUE_0: false
     steps:
+      # Actions expressions ignore case. Git ref names are case-sensitive.
+      - run: test "$GITHUB_REF" = refs/heads/quest-queue/main/candidate
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
