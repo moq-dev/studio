@@ -14,44 +14,31 @@ Only studio's side is in scope. Moving other moq-dev repositories is not.
 Decided 2026-11-25 (maintainer, `/quest-run`):
 
 - ✅ Kixel Quest's own queue (rejected: GitHub's merge queue, which this
-  public repository could use today; accepting the churn). Its queue is
-  [kixel-ai/kixel.quest `quest/m0/self-queue.md`](https://github.com/kixel-ai/kixel.quest/blob/main/quest/m0/self-queue.md),
-  planned 2026-11-24 for the same cost there.
+  public repository could use today; accepting the churn).
 - ✅ The goal above, with studio's side only (rejected: moving every moq-dev
   repository, which dotfiles' tree would own).
 - m0 (agent's choice): every `/quest-run` here pays the cost, and m0 is where
   that work happens.
 
-Why: `main` requires only Check, with no merge queue and no `quest land`
-check, so `quest merge` takes its ungated path. There it refuses a head that
-does not contain `main`. In the 2026-11-25 run, each landing put every other
-pick behind again: about ten base merges, each with an agent turn and a CI run,
-across moq-dev/studio#251, #252, #254, #256 and #257, none of which conflicted.
+Decided 2026-12-14 (afk, /quest-afk): Use the moq-bot watcher on
+`azure-x64`. The protected push calls the public runner workflow on main
+and reports `Queue / Check`. Keep the current gate through the candidate proof.
 
-In this order, so the ruleset never requires a check nothing runs:
-
-1. Once the kixel.quest item clears, land a PR in which Check
-   (`.github/workflows/check.yml`) builds the queue's candidate pushes on the
-   branch self-queue names (`quest-queue/main/candidate` as planned). Confirm
-   a push to that branch reports Check. Check's `sh/check-moq-main.sh` step
-   runs only on `pull_request` today, so it must also run on candidate pushes,
-   against the candidate's base, or a candidate can land a `moq` pin off moq's
-   `main`. That PR rewrites this quest to the steps left.
-2. Only then does the dotfiles item below apply the ruleset.
-3. Validate on this repository: two reviewed picks behind `main` land in one
-   candidate with no base merge, and `main`'s tip is the tested candidate; a
-   pick that breaks Check in the candidate is dropped with the check named.
-   Update `AGENTS.md`'s Development section if landing changes what an agent
-   does before pushing.
+1. Verify a push to `quest-queue/main/candidate` runs `just ci` and
+   checks a changed moq pin with `sh/check-moq-main.sh` against the
+   candidate's merge base. Record success on the exact SHA from GitHub
+   Actions. Coordinate removal of legacy PR triggers with
+   [the PR checks change](https://github.com/moq-dev/studio/pull/275).
+2. Verify main requires `quest land` and `Queue / Check`, with moq-bot
+   allowed to advance it. Confirm two reviewed picks behind main land in
+   one candidate, main reaches the tested SHA and a failing candidate is
+   dropped with the check named. Confirm ordinary merges are refused.
+3. Remove the redundant pre-push hook and update the contributor and
+   agent instructions once the canary passes.
 
 ## Waiting
 
-- kixel-ai/kixel.quest: `quest/m0/self-queue.md` lands, and its queue serves a
-  repository. Check: that file is gone from kixel.quest's `main` with its PR
-  merged, and its README says how another repository joins.
-- kixel-ai/dotfiles: `bin/repo-settings` gives moq-dev/studio's `main` the
-  queue's ruleset, requiring `quest land` and Check with the kixel-quest App
-  as an `always` bypass actor. Plan it there once step 1
-  is on `main` and kixel.quest's own ruleset sets the pattern.
-  Check: `repo-settings check` passes and `gh api
-  repos/moq-dev/studio/rules/branches/main` lists `quest land`.
+- kixel-ai/dotfiles: Admit Studio and `queue-build.yml@refs/heads/main` on
+  the public runners. Verify [fresh-head admission](https://github.com/kixel-ai/quest/issues/2100)
+  and the candidate proof before applying the ruleset and enabling the
+  watcher. Verify with `repo-settings check`.
