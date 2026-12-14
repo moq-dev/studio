@@ -2474,6 +2474,7 @@ screenshots.
 
 ## Development
 
+Install [Quest](https://github.com/kixel-ai/quest/blob/main/SETUP.md) on `PATH` for local checks and the pre-push hook.
 Use the Nix dev shell (`direnv allow`, or `nix develop --command ...`) so
 tooling matches CI. On a Linux host that is not NixOS and has an AMD or Intel
 GPU, the shell also points Vulkan and VA-API at its own Mesa (and Intel's

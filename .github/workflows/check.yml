@@ -56,4 +56,10 @@ jobs:
       - uses: ./.github/actions/nix
 
       - name: Check
-        run: nix develop --command just ci
+        run: |
+          rev=$(jq -er '.nodes[.nodes.root.inputs.quest].locked.rev' flake.lock)
+          echo "Quest revision $rev"
+          nix build --out-link "$RUNNER_TEMP/quest" "github:kixel-ai/quest/$rev"
+          "$RUNNER_TEMP/quest/bin/quest" --version
+          export PATH="$RUNNER_TEMP/quest/bin:$PATH"
+          nix develop --command just ci
