@@ -2491,8 +2491,7 @@ just shots   # Render views of the window to PNG in target/shots
 ```
 
 Windows has no Nix, so there `just check-rust` and `just test-rust` run the
-Rust half of `just check` and `just test` natively, from Git Bash; the
-pre-push hook runs both, in that order, in place of `just ci`.
+Rust half of `just check` and `just test` natively, from Git Bash.
 
 `just shots studio audio` renders only the views named, each a test in
 `rs/moq-studio/src/shots.rs` that draws one state of the window, the studio
