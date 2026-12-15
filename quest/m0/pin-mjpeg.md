@@ -18,3 +18,11 @@ desktop and check the picture.
 ## Hosts
 
 - linux - the camera is on the maintainer's Fedora desktop
+
+## Waiting
+
+- Maintainer (PC): check the Sony ZV-E10 picture on the Fedora desktop (this host has no camera)
+  1. Plug in the ZV-E10 (UVC, MJPEG 1280x720 only), switch it to its USB streaming mode, and run `git submodule update --init moq` on the studio checkout at `main` (its `moq` gitlink is `09b14ca4cc36`, which contains moq-dev/moq#9667).
+  2. Run `cargo run --release -p moq-studio --features capture,openh264,pipewire`, open a scene, click **Camera**, and pick the ZV-E10 in the camera portal.
+  3. Check that the layer shows the whole frame with natural colors, with no squashed top half and no blue-tinted bottom half, and that it keeps moving for a minute.
+  4. Reply "done" if it does, which deletes this quest; otherwise reply with a screenshot of the layer and `PIPEWIRE_DEBUG=3` output, since the fix then needs more work in moq first.
