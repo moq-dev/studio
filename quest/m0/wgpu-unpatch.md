@@ -31,13 +31,18 @@ our own PR from `surface-configure-race`). It merged on
 2026-11-20 UTC. If the release that carries it still crashes the startup repro,
 open the fork's remaining change upstream then.
 
-Once a release carries it, drop the whole `[patch.crates-io]` block. If it
-lands only in a new wgpu major, bump egui and eframe to the release built on
-it in the same PR.
+wgpu 31.0.0 (2026-12-04) carries it; no 30.x release does. Drop the whole
+`[patch.crates-io]` block, bump `wgpu` to 31, egui and eframe to the release
+built on it, and the moq gitlink to a moq `main` on wgpu 31, in one PR: every
+wgpu type is shared across them, so none can move alone.
 
 ## Waiting
 
-- gfx-rs/wgpu: publish a release carrying
-  [gfx-rs/wgpu#10675](https://github.com/gfx-rs/wgpu/pull/10675), merged on
-  trunk 2026-11-20. Check: the wgpu-core changelog on crates.io lists it in a
-  release.
+- emilk/egui: release egui-wgpu and eframe on wgpu 31. egui-wgpu 0.38.0
+  (2026-12-01, the newest) still requires `wgpu ^30`; the bump is open as
+  [emilk/egui#9018](https://github.com/emilk/egui/pull/9018). Check: the
+  newest egui-wgpu on crates.io depends on `wgpu ^31`.
+- moq-dev/moq: bump the workspace `wgpu = "30"` to 31
+  ([moq-dev/moq#10830](https://github.com/moq-dev/moq/issues/10830)), so
+  moq-video's textures stay the studio's type. Check: `wgpu` in moq `main`'s
+  root `Cargo.toml` reads 31, then `just upgrade-moq` here.
