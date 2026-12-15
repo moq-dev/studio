@@ -1,0 +1,42 @@
+name: Queue build
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check
+    # Runner groups authorize the callee. Check the caller before taking a runner.
+    if: >-
+      github.repository == 'moq-dev/studio' &&
+      github.event_name == 'push' && github.ref_protected &&
+      github.ref == 'refs/heads/quest-queue/main/candidate'
+    runs-on: [self-hosted, Linux, X64, public]
+    timeout-minutes: 60
+    env:
+      NEXTEST_PROFILE: ci
+      # Keep automatic maintenance out of the submodule's history fetch.
+      GIT_CONFIG_COUNT: 1
+      GIT_CONFIG_KEY_0: maintenance.auto
+      GIT_CONFIG_VALUE_0: false
+    steps:
+      # Actions expressions ignore case. Git ref names are case-sensitive.
+      - run: test "$GITHUB_REF" = refs/heads/quest-queue/main/candidate
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+          fetch-depth: 0
+      - name: Check a changed moq pin against upstream main
+        run: |
+          base=$(git merge-base origin/main HEAD)
+          before=$(git rev-parse "$base:moq")
+          after=$(git rev-parse HEAD:moq)
+          if [ "$before" != "$after" ]; then
+            sh/check-moq-main.sh
+          fi
+      - run: mbx setup --yes
+      - run: nix develop --command just ci
