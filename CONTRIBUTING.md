@@ -25,7 +25,8 @@ Every other PR has at least these sections:
 
 # Landing
 
-Ready PRs into `main` run **Check** (`just ci` on a hosted runner); drafts skip it.
+Pull requests run no CI, so run `just ci` before pushing. The merge queue runs it on each candidate before landing, and **Check** runs it again on each push to `main`.
+The queue checks x86_64 Linux only, and builds no packages. For a change to `packaging/`, `rs/moq-studio/build.rs`, `flatpak.yml` or `macos.yml`, dispatch the Flatpak or macOS workflow on its branch (`gh workflow run flatpak.yml --ref <branch>`) before landing. Whoever lands an outside contributor's change does this for them.
 Queue the reviewed head with `/quest-merge` once the maintainer has approved merging that PR.
 
 # Cutting a release

@@ -1,7 +1,6 @@
 name: Quest
 
-# Validates the quest tree on direct pushes, which no pull request checks.
-# Check runs `quest check` (through `just check`) on pull requests.
+# Validates the quest tree on pushes to main and quest branches.
 
 permissions:
   contents: read

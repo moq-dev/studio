@@ -5,8 +5,8 @@ name: macOS
 # release's hardened runtime and entitlements, less those only the release's
 # provisioning profile grants, runs the browser-source tests against it,
 # packs it into a disk image, and checks the app in the image launches,
-# lists devices, and records a clip that decodes. Pull requests that change
-# the packaging run it; Nightly and release checks call it.
+# lists devices, and records a clip that decodes. Nightly and release checks
+# call it.
 # release.yml calls it with `sign`, which signs and notarizes the app as the
 # Developer ID, then the disk image holding it, checks them again, and ships
 # the images.
@@ -15,14 +15,6 @@ permissions:
   contents: read
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - .github/workflows/macos.yml
-      - packaging/macos/**
-      - packaging/*.svg
-      # The bundle's icon.
-      - rs/moq-studio/build.rs
   workflow_call:
     inputs:
       mode:
@@ -37,7 +29,7 @@ on:
 concurrency:
   # A called run takes its caller's workflow name, keeping its group apart
   # from the caller's own.
-  group: macos-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ inputs.mode && format('-{0}', inputs.mode) || '' }}
+  group: macos-${{ github.workflow }}-${{ github.ref }}${{ inputs.mode && format('-{0}', inputs.mode) || '' }}
   cancel-in-progress: true
 
 jobs:

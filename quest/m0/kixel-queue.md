@@ -22,23 +22,12 @@ Decided 2026-11-25 (maintainer, `/quest-run`):
 
 Decided 2026-12-14 (afk, /quest-afk): Use the moq-bot watcher on
 `azure-x64`. The protected push calls the public runner workflow on main
-and reports `Queue / Check`. Keep the current gate through the candidate proof.
+and reports `Queue / Check`.
 
-1. Verify a push to `quest-queue/main/candidate` runs `just ci` and
-   checks a changed moq pin with `sh/check-moq-main.sh` against the
-   candidate's merge base. Record success on the exact SHA from GitHub
-   Actions. Coordinate removal of legacy PR triggers with
-   [the PR checks change](https://github.com/moq-dev/studio/pull/275).
-2. Verify main requires `quest land` and `Queue / Check`, with moq-bot
-   allowed to advance it. Confirm two reviewed picks behind main land in
-   one candidate, main reaches the tested SHA and a failing candidate is
-   dropped with the check named. Confirm ordinary merges are refused.
-3. Remove the redundant pre-push hook and update the contributor and
-   agent instructions once the canary passes.
+Done: `main` requires `quest land` and `Queue / Check`, the watcher runs, and
+[each candidate so far](https://github.com/moq-dev/studio/actions/workflows/queue.yml)
+passed. Pull requests run no CI, and the redundant pre-push hook is gone.
 
-## Waiting
-
-- kixel-ai/dotfiles: Admit Studio and `queue-build.yml@refs/heads/main` on
-  the public runners. Verify [fresh-head admission](https://github.com/kixel-ai/quest/issues/2100)
-  and the candidate proof before applying the ruleset and enabling the
-  watcher. Verify with `repo-settings check`.
+1. Confirm two reviewed picks behind main land in one candidate, main reaches
+   the tested SHA and a failing candidate is dropped with the check named.
+   Confirm ordinary merges are refused.
