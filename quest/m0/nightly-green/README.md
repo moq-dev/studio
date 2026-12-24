@@ -20,8 +20,8 @@ the job before it since 2026-11-26.
 ## Plan
 
 Decided 2026-11-30 by the maintainer, in a cross-repo CI planning session in
-kixel-ai/dotfiles: heavy suites will run on `main` every 6 h whenever `main`
-changed (coalesced batches), and a red nightly task blocks releases until it
+kixel-ai/dotfiles: heavy suites will run on `main` once a day whenever `main`
+changed (coalesced batches, amended 2026-12-23 from every 6 h), and a red nightly task blocks releases until it
 is fixed. There is no quarantine list.
 
 Changed 2026-12-01 (maintainer, the cross-repo release model in

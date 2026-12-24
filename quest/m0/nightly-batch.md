@@ -1,4 +1,4 @@
-# [S] Nightly runs as a 6-hourly batch, scoped to what changed
+# [S] Nightly runs as a daily batch, scoped to what changed
 
 ## Goal
 
@@ -8,7 +8,7 @@ and alerts only. They find breakage after it lands and never gate a release;
 itself.
 
 - `.github/workflows/nightly.yml` is studio's one nightly entry workflow,
-  run every 6 hours. Its batch step cancels its own run when no `batch`
+  run once a day. Its batch step cancels its own run when no `batch`
   suite's inputs changed since that suite's newest tested run and no
   weekly suite is due. A suite's newest tested run is the newest in which
   it concluded `success` or `failure`; cancelled, timed-out, and skipped
@@ -28,9 +28,10 @@ itself.
 Decided 2026-11-30 (maintainer, `/quest-plan` of the cross-repo CI plan in
 kixel-ai/dotfiles):
 
-- ✅ Every repository moves to the 6 h cadence now, red nightlies included
+- ✅ Every repository moves to batches now, red nightlies included
   (rejected: moving only once its nightly is green; waiting for Kixel Quest
-  to coalesce runs itself).
+  to coalesce runs itself). Amended 2026-12-23 (maintainer): ✅ batches run
+  at most once a day (rejected: every 6 h).
 - ✅ A red nightly blocks releases until it is fixed, and there is no
   quarantine list. Every red scheduled workflow or job is fixed or
   deliberately removed. Since 2026-12-01 this is enforced through the
