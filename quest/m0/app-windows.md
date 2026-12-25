@@ -10,8 +10,8 @@ the studio landed.
 ## Plan
 
 - System audio is `Unsupported` there until
-  [Windows capture parity](https://github.com/moq-dev/moq/blob/main/quest/m3/capture-windows.md)
-  adds WASAPI loopback, so that quest runs it.
+  the next moq bump brings
+  [WASAPI loopback](https://github.com/moq-dev/moq/commit/4f5880452f); run it here after the bump.
 - Build with `--features capture`, since a default build has no camera,
   display, window, microphone, or system-audio sources.
 - Hotkeys, from [moq-dev/studio#84](https://github.com/moq-dev/studio/pull/84),
@@ -42,9 +42,9 @@ program at all):
   adapter the program renders on, so with Settings > Graphics set to Power
   saving for the studio the program fails with `set D3D manager: The
   parameter is incorrect`. Hybrid laptops, whose iGPU drives the display,
-  likely hit the same. moq's
-  [Media Foundation encodes on the texture's adapter](https://github.com/moq-dev/moq/blob/main/quest/m3/mf-encode-adapter.md)
-  owns it; check the program there after the bump.
+  likely hit the same. moq now
+  [encodes on the texture's adapter](https://github.com/moq-dev/moq/commit/ea1c225161);
+  check the program there after the bump.
 - `--watch` once stopped with `unsupported audio configuration: a write of
   960 frames ... overflows this channel, with room for 480` while the studio
   it played encoded on Intel QSV; find out whether it reproduces.
@@ -57,4 +57,4 @@ program at all):
 
 ## Related
 
-- [Hardware validation](https://github.com/moq-dev/moq/blob/main/quest/m5/video-hardware.md) - capture paths not yet run on real machines
+- [Hardware validation](https://github.com/moq-dev/moq/blob/main/quest/parked/video-hardware.md) - capture paths not yet run on real machines

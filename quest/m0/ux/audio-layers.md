@@ -62,11 +62,10 @@ Recommendations:
 - Listen (monitoring a mix on headphones) moves with the mixer; carry
   [Listen warns on speakers](/quest/m0/ux/listen-speakers.md) to wherever it
   lands.
-- Computer sound: macOS is offered today; Linux and Windows wait on moq's
-  [capture-linux](https://github.com/moq-dev/moq/blob/main/quest/m3/capture-linux.md)
-  and [capture-windows](https://github.com/moq-dev/moq/blob/main/quest/m3/capture-windows.md),
-  and per-app sound on those and
-  [capture-app-audio-macos](https://github.com/moq-dev/moq/blob/main/quest/m4/capture-app-audio-macos.md).
+- Computer sound: macOS is offered today; the next moq bump brings
+  computer and per-app sound on [Linux](https://github.com/moq-dev/moq/commit/4533b4c168)
+  and [Windows](https://github.com/moq-dev/moq/commit/4f5880452f),
+  and per-app sound on [macOS](https://github.com/moq-dev/moq/commit/d90617ffae).
   Offer the layer only where it works.
 
 Update the README's flags, panels, and scene file sections, and

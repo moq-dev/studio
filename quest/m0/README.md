@@ -91,6 +91,6 @@ repository.
 
 ## Related
 
-- [OBS native codecs](https://github.com/moq-dev/moq/blob/main/quest/m3/obs-moq-video/README.md) - the OBS plugin stays the path for creators who stay on OBS
-- [Linux capture](https://github.com/moq-dev/moq/blob/main/quest/m3/capture-linux.md) - Wayland window, system audio, and app capture the studio's sources inherit
-- [Windows capture](https://github.com/moq-dev/moq/blob/main/quest/m3/capture-windows.md) - app capture and system audio the studio's sources inherit
+- [OBS native codecs](https://github.com/moq-dev/obs/blob/main/quest/m1/obs-moq-video/README.md) - the OBS plugin stays the path for creators who stay on OBS
+- [Linux capture](https://github.com/moq-dev/moq/commit/4533b4c168) - system and per-app audio the studio's sources inherit
+- [Windows capture](https://github.com/moq-dev/moq/commit/4f5880452f) - system and per-app audio the studio's sources inherit

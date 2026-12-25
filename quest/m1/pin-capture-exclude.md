@@ -5,7 +5,7 @@
 The `moq` submodule includes moq-video's display-capture exclusion on macOS so
 Studio can exclude its own windows (main window and desktop overlay) from its
 own ScreenCaptureKit display capture, from
-[exclude windows from macOS display capture](https://github.com/moq-dev/moq/blob/main/quest/m4/capture-exclude.md).
+[exclude windows from macOS display capture](https://github.com/moq-dev/moq/blob/main/quest/0.23/capture-exclude.md).
 
 ## Plan
 

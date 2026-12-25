@@ -11,7 +11,7 @@ the ScreenCast portal, the position the portal reports for its stream.
 Planned 2026-11-22 (maintainer, /quest-plan) for
 [the desktop frame](/quest/m1/desktop-frame.md), which draws over the exact
 desktop pixels a capture holds. Today `Display` has an id, a name, and a
-size, and moq's [capture listing](https://github.com/moq-dev/moq/blob/main/quest/m3/capture-list.md)
+size, and moq's [capture listing](https://github.com/moq-dev/moq/blob/main/quest/0.23/capture-list.md)
 plans a window's rectangle on its display but not the display's place on
 the desktop. Advance it with `just upgrade-moq` in its own PR.
 
