@@ -19,17 +19,19 @@ Vulkan encode forward, from its m5 to m3 with the studio as its consumer
 accepting 30 fps on AMD until then). This machine's RADV (Nix Mesa 26.3,
 RDNA2 iGPU) exposes `VK_KHR_video_encode_h264` and `_h265`.
 
-Advance with `just upgrade-moq` in its own PR. The encoder is behind its own
-moq-video feature, and the studio takes moq-video without default features,
-so that PR also forwards the feature (beside `vaapi` in
-`rs/moq-studio/Cargo.toml`) and turns it on wherever the release builds turn
-`vaapi` on. Validate on that desktop with a release build of those features: a new show's canvas runs at 60 fps, and the probe picked the
-Vulkan encoder reading the canvas on the GPU, not the readback route.
+[Pin current moq](/quest/m0/pin-moq.md) brings in moq-video's AMD Vulkan Video
+encoder ([6e9e4cb2a3](https://github.com/moq-dev/moq/commit/6e9e4cb2a3)). The
+encoder is behind its own moq-video feature, and the studio takes moq-video
+without default features, so this quest forwards the feature (beside `vaapi`
+in `rs/moq-studio/Cargo.toml`) and turns it on wherever the release builds
+turn `vaapi` on. Validate on that desktop with a release build of those
+features: a new show's canvas runs at 60 fps, and the probe picked the Vulkan
+encoder reading the canvas on the GPU, not the readback route.
 
 ## Hosts
 
 - linux - the Radeon is on the maintainer's Fedora desktop
 
-## Waiting
+## Required
 
-- moq-dev/moq: [Vulkan Video encode on AMD](https://github.com/moq-dev/moq/blob/main/quest/m3/vulkan-encode.md) lands on moq's `main`. Check that quest's PR has merged.
+- [Pin current moq](/quest/m0/pin-moq.md) - brings in moq-video's AMD Vulkan encoder

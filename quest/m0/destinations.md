@@ -35,13 +35,13 @@ Decided 2026-10-22 with the maintainer:
     reported instead of retried.
   - **RTMPS:** dials `rtmps://` through moq-rtmp, whose TLS route sends no
     `tcUrl` today, which several ingest servers reject. moq's
-    [RTMPS keeps `tcUrl`](https://github.com/moq-dev/moq/blob/main/quest/m3/rtmp-rtmps-tcurl.md)
+    [RTMPS keeps `tcUrl`](https://github.com/moq-dev/moq/commit/4de720cfec)
     fixes that, planned in
     [moq-dev/moq#8421](https://github.com/moq-dev/moq/pull/8421).
   - **Untrusted destination URLs:** a server-side host must be able to
     refuse private and loopback addresses, so dialing goes through the
     policy moq's
-    [caller-supplied dial policy](https://github.com/moq-dev/moq/blob/main/quest/m3/webrtc-dial-policy.md)
+    [caller-supplied dial policy](https://github.com/moq-dev/moq/commit/f99a3f4fde)
     adds (also planned in #8421), rather than resolving any URL it is handed.
 - **The studio chooses codecs, not a server:**
   - Opus by default.
@@ -69,7 +69,7 @@ Decided 2026-11-09 (maintainer, /quest-audit):
   [AAC for destinations](/quest/m0/destinations-aac.md).
 - ✅ **The two moq changes are moq's quests** (rejected: planning them inline
   here, with no moq quest or pin). This quest uses them through
-  [the pin](/quest/m0/pin-egress-dial.md).
+  [Pin current moq](/quest/m0/pin-moq.md).
 
 Changed 2026-11-09 (maintainer, /quest-plan): going live and stopping, as
 actions and as hotkeys, are
@@ -87,4 +87,4 @@ encoder-sharing key: two destinations taking it share its encoder.
 
 ## Required
 
-- [moq's egress dial changes are pinned](/quest/m0/pin-egress-dial.md) - RTMPS that keeps `tcUrl`, and a dial policy the caller supplies
+- [Pin current moq](/quest/m0/pin-moq.md) - RTMPS that keeps `tcUrl`, and a dial policy the caller supplies

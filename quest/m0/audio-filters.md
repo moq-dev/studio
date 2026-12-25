@@ -14,8 +14,7 @@ and CLAP plugin hosting is out of scope.
 
 Changed 2026-11-02 (maintainer), when the studio moved out of moq: the chain
 itself and its filters are moq-audio work in
-[moq-audio filter chain](https://github.com/moq-dev/moq/blob/main/quest/m3/audio-filters.md),
-in moq's m3.
+[moq-audio filter chain](https://github.com/moq-dev/moq/commit/518f6fdd6b).
 This quest is the studio's side: the controls, the scene-file shape, and wiring
 each source's chain into the program bus.
 
@@ -36,4 +35,4 @@ have one; sound that reaches the bus another way never passes through it.
 
 ## Required
 
-- [moq-audio's filter chain is pinned](/quest/m0/pin-audio-filters.md) - the chain this configures
+- [Pin current moq](/quest/m0/pin-moq.md) - the chain this configures
