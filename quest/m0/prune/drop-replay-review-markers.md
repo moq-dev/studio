@@ -26,6 +26,9 @@ workflow.
   recording uses are removed in
   [Simplify local recording](/quest/m0/prune/simplify-recording-and-source-tracks.md)).
 - Remove the dock's Save clip and Drop a marker buttons, Replay/Clip/Marker
-  hotkeys and palette entries, `Page::Review`, `Mod::Review`, and the `mp4-atom`
-  dependency if nothing else in `moq-studio` uses it.
+  hotkeys and palette entries, `Page::Review`, `Mod::Review`, `mp4-atom` (if
+  nothing else in `moq-studio` uses it), `getrandom` (`markers.rs:87` is its
+  sole caller in `moq-studio`), `rustix`'s `fs` feature (`shelf.rs:307` is its
+  sole caller), and `windows-sys`'s `Win32_Storage_FileSystem` feature
+  (`shelf.rs:319` is its sole caller) from `rs/moq-studio/Cargo.toml`.
 - Update `README.md`, `rs/moq-studio/src/shots.rs`, and tests.

@@ -21,7 +21,11 @@ while burning GPU encode sessions.
 - Delete `rs/moq-scene/src/composition.rs` and `rs/moq-studio/src/watch.rs`,
   plus the `--watch` CLI flag and its path in `rs/moq-studio/src/main.rs`.
   Keep `rs/moq-scene/src/playout.rs`, which broadcast sources (guests) still
-  use.
+  use. Remove `moq-json` from `rs/moq-scene/Cargo.toml` (`composition.rs` is
+  its sole caller there) and move `hang`'s `async` feature in
+  `rs/moq-studio/Cargo.toml` to `[dev-dependencies]` (`watch.rs` is its sole
+  non-test caller; drop `moq-json`'s `async` feature in `moq-studio` too once
+  `remote.rs` and `health.rs` echo are gone).
 - Remove `[published.<source>]`, scene `published = true`, scene `size`, and
   scene `audio` fields from `rs/moq-scene/src/collection.rs`, `edit.rs`,
   `compositor.rs`, and `publish.rs`. Reject removed fields cleanly on load or

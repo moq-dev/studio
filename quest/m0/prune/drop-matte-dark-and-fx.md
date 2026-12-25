@@ -31,7 +31,7 @@ Details:
   to `ui/stalled.rs` or folding it into `ui/layers.rs`).
 - Delete `rs/moq-studio/src/fx.rs` and `rs/moq-studio/src/fx/motion.rs`, remove
   `rune-fx` from root and `rs/moq-studio/Cargo.toml`, remove `ashpd`'s
-  `settings` feature if unused, and draw tally borders, pulsing dots, and
-  keycaps with plain egui painters.
+  `settings` feature and `objc2-app-kit`'s `NSWorkspace` feature if unused, and
+  draw tally borders, pulsing dots, and keycaps with plain egui painters.
 - Update `README.md`, `justfile` (`render-sw`'s `dark::tests::` filter),
   `rs/moq-studio/src/shots.rs`, and tests.

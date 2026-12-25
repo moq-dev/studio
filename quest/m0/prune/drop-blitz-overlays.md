@@ -19,7 +19,11 @@ Shipping two web engines carries 22 crates (including beta `blitz-*` pinned to
 - Delete `rs/moq-scene/src/overlay.rs` and remove `anyrender_vello`,
   `blitz-dom`, `blitz-html`, `blitz-paint`, `blitz-traits`, `base64`,
   `cssparser`, `notosans`, `parley`, `percent-encoding`, `style` (`stylo`),
-  `vello`, and `wuff` from `rs/moq-scene/Cargo.toml`.
+  `vello`, and `wuff` from `rs/moq-scene/Cargo.toml`. Also remove `"rc"` from
+  `serde`'s workspace features in root `Cargo.toml` (only used by
+  `Source::Overlay`'s `Arc<str>`) and update the stale `stylo` comment on
+  `python3` in `flake.nix:205-207` (keep `python3` in `devShells.default`, as
+  `packaging/macos/dmg.sh:16` still uses `python3 -m venv`).
 - Replace `Source::Overlay` with a simple `Source::Text` (plain text string,
   font size, text color, optional background fill/padding/radius) rasterized
   with a single lightweight rasterizer (`fontdue`, or `skrifa` already in
