@@ -25,6 +25,12 @@ finish-args:
   - --filesystem=home
   # Relay tokens, kept in the Secret Service (GNOME Keyring, KWallet).
   - --talk-name=org.freedesktop.secrets
+  # Driver paths the dev shell exports, which `flatpak run` from a checkout
+  # would pass on: the sandbox cannot read the Nix store, so they would hide
+  # the runtime's own drivers and lose hardware encoding.
+  - --unset-env=GBM_BACKENDS_PATH
+  - --unset-env=LIBVA_DRIVERS_PATH
+  - --unset-env=VK_IMPLICIT_LAYER_PATH
 modules:
   - name: moq-studio
     buildsystem: simple

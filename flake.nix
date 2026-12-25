@@ -264,10 +264,14 @@
               # libvulkan_radeon.so wants the host's libdrm and libLLVM, and
               # Fedora's Mesa leaves out the H.264 and H.265 encoders anyway.
               # An AMD or Intel GPU, read from the render nodes, gets the
-              # flake's Mesa for Vulkan and VA-API instead. NixOS has
-              # /run/opengl-driver, and an NVIDIA host its own driver, so both
-              # keep what they have, as does anything the caller already set
-              # (`VK_ICD_FILENAMES` too, which `VK_DRIVER_FILES` would outrank).
+              # flake's Mesa for Vulkan, VA-API, GBM, and EGL (the last two
+              # for Sway's renderer) instead. NixOS has /run/opengl-driver,
+              # and an NVIDIA host its own driver, so both keep what they
+              # have, as does anything the caller already set
+              # (`VK_ICD_FILENAMES` and `__EGL_VENDOR_LIBRARY_DIRS` too, which
+              # `VK_DRIVER_FILES` and `__EGL_VENDOR_LIBRARY_FILENAMES` would
+              # outrank). The Flatpak manifest unsets those that `flatpak run`
+              # would pass on, so add any new one there.
               if [ ! -e /run/opengl-driver ] && [ ! -d /sys/module/nvidia ]; then
                 icd=
                 for vendor in /sys/class/drm/renderD*/device/vendor; do
@@ -284,6 +288,8 @@
                   # cannot open, and log a loader error for each.
                   export VK_IMPLICIT_LAYER_PATH=''${VK_IMPLICIT_LAYER_PATH-${pkgs.mesa}/share/vulkan/implicit_layer.d}
                   export LIBVA_DRIVERS_PATH=''${LIBVA_DRIVERS_PATH-${vaDrivers}}
+                  export GBM_BACKENDS_PATH=''${GBM_BACKENDS_PATH-${pkgs.mesa}/lib/gbm}
+                  [ -n "''${__EGL_VENDOR_LIBRARY_DIRS-}" ] || export __EGL_VENDOR_LIBRARY_FILENAMES=''${__EGL_VENDOR_LIBRARY_FILENAMES-${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json}
                 fi
                 unset icd vendor
               fi
