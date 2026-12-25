@@ -25,8 +25,9 @@ Every other PR has at least these sections:
 
 # Landing
 
-Pull requests run no CI, so run `just ci` before pushing. The merge queue runs it on each candidate before landing, and **Check** runs it again on each push to `main`.
-The queue checks x86_64 Linux only, and builds no packages. For a change to `packaging/`, `rs/moq-studio/build.rs`, `flatpak.yml` or `macos.yml`, dispatch the Flatpak or macOS workflow on its branch (`gh workflow run flatpak.yml --ref <branch>`) before landing. Whoever lands an outside contributor's change does this for them.
+Pull requests run no CI, so run `just ci` before pushing. The merge queue runs it on each candidate before landing.
+The queue checks x86_64 Linux only, and builds no packages. For a change to `packaging/`, `rs/moq-studio/build.rs`, `flatpak.yml` or `macos.yml`, dispatch the affected workflow on its branch (`gh workflow run flatpak.yml --ref <branch>`) before landing. Files both packages use, such as `packaging/recording.sh`, need both `flatpak.yml` and `macos.yml`.
+`--ref` only accepts branches in this repository. For an outside contributor's fork PR, whoever lands it reviews the code first, pushes the reviewed head to a temporary branch here, and dispatches on that branch.
 Queue the reviewed head with `/quest-merge` once the maintainer has approved merging that PR.
 
 # Cutting a release
