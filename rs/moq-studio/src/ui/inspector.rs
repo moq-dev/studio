@@ -1358,7 +1358,7 @@ fn set_opacity(filters: &mut Vec<Filter>, amount: f32) {
 /// that can go on program, after it along the strip and wrapping, takes its
 /// place by a cut, or a new empty scene when none can; one only leaving it in a
 /// transition goes after a cut finishes the transition. The
-/// show's last scene is emptied instead, so the show keeps one.
+/// show's last scene is [emptied](empty_scene) instead, so the show keeps one.
 fn remove_scene(state: &mut State, index: usize) -> anyhow::Result<()> {
 	// Its layers' sources go with it once nothing else uses them, as a
 	// removed layer's do.
@@ -1370,8 +1370,7 @@ fn remove_scene(state: &mut State, index: usize) -> anyhow::Result<()> {
 	};
 	if count == 1 {
 		return edit(state, format!("Empty scene `{name}`"), None, |draft| {
-			draft.set_scene(index, Scene::new(name.clone()))?;
-			super::build::prune(draft, shown)
+			empty_scene(draft, index, shown)
 		});
 	}
 	if state.compositor.on_air().any(|on| on == name) {
@@ -1402,6 +1401,17 @@ fn remove_scene(state: &mut State, index: usize) -> anyhow::Result<()> {
 		draft.remove_scene(index)?;
 		super::build::prune(draft, shown)
 	})
+}
+
+/// Clear the scene at `index`, which showed the sources `shown`, keeping its
+/// settings, so what it feeds stays open.
+fn empty_scene(draft: &mut moq_scene::Draft, index: usize, shown: Vec<String>) -> Result<(), moq_scene::Error> {
+	let scene = Scene {
+		items: Vec::new(),
+		..draft.collection().scenes[index].clone()
+	};
+	draft.set_scene(index, scene)?;
+	super::build::prune(draft, shown)
 }
 
 /// Edit `crop`'s four edges as percents in a row, top, right, bottom, and
@@ -1527,5 +1537,59 @@ mod tests {
 		);
 		set_opacity(&mut filters, 0.9);
 		assert_eq!(filters, vec![opacity(0.9), opacity(0.5)]);
+	}
+
+	/// Emptying a scene takes its layers and the sources nothing else uses,
+	/// keeps every setting of its own, and undoes in one step.
+	#[test]
+	fn emptying_a_scene_keeps_its_settings() {
+		let mut collection = Collection::new();
+		collection.portrait = true;
+		let fill = Rect::fill(&collection.canvas);
+		for name in ["alone", "on top"] {
+			let source = Source::Image {
+				path: "logo.png".into(),
+			};
+			collection.sources.insert(name.into(), source);
+		}
+		collection.top = vec![Item::new("on top", fill)];
+		let audio = collection.audio_scenes[0].name.clone();
+		let settings = Scene {
+			published: true,
+			recorded: true,
+			safe: true,
+			audio: Some(audio),
+			arrangement: moq_scene::Arrangement::Grid,
+			portrait: moq_scene::Portrait {
+				arrangement: moq_scene::Arrangement::Column,
+			},
+			..collection.scenes[0].clone()
+		};
+		collection.scenes[0] = Scene {
+			items: vec![Item::new("alone", fill), Item::new("on top", fill)],
+			..settings.clone()
+		};
+		collection.validate().unwrap();
+
+		let before = collection.clone();
+		let mut draft = collection.draft("Empty scene");
+		empty_scene(&mut draft, 0, vec!["alone".into(), "on top".into()]).unwrap();
+		let edit = draft.finish().unwrap();
+		collection.apply(&edit).unwrap();
+		assert_eq!(
+			collection.scenes,
+			[Scene {
+				items: Vec::new(),
+				..settings
+			}]
+		);
+		assert!(!collection.sources.contains_key("alone"), "nothing else uses it");
+		assert!(
+			collection.sources.contains_key("on top"),
+			"the top layer still shows it"
+		);
+
+		collection.apply(&edit.inverse()).unwrap();
+		assert_eq!(collection, before);
 	}
 }

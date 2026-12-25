@@ -429,10 +429,10 @@ air, mark it **Safe**, pick the show's **Transition**, also in Settings, Show
 next scene that can go on air takes its place at once, or a new empty scene
 when none can. It asks first while you are live or when the scene holds more
 than one source, and otherwise removes at once; either way it is an edit, so
-undo brings it back. Removing the show's last scene empties it instead, so a
-show always has one scene, and its quick start. Tab to a pad and press Delete
-or Backspace to remove its scene the same way; with a pad focused, the keys
-leave the selected layer alone. With
+undo brings it back. Removing the show's last scene empties it instead, keeping
+its settings, so a show always has one scene, and its quick start. Tab to a
+pad and press Delete or Backspace to remove its scene the same way; with a pad
+focused, the keys leave the selected layer alone. With
 Published scenes or Smart layout on, the inspector with no layer selected
 also shows the edited scene's size and **Publish** with the audio scene it carries
 (see [Published scenes](#published-scenes)), or its slots and their roles
