@@ -49,4 +49,4 @@ Implementation steps:
 
 ## Related
 
-- [Audio is layers](/quest/m0/ux/audio-layers.md) - open PR [moq-dev/studio#359](https://github.com/moq-dev/studio/pull/359) also edits `rs/moq-scene/src/source.rs`
+- [Audio is layers](/quest/m0/ux/audio-layers.md) - also edits `rs/moq-scene/src/source.rs`

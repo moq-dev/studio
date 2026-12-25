@@ -85,5 +85,4 @@ when Nightly runs.
 
 ## Related
 
-- [Nightly passes on main](/quest/m0/nightly-green/README.md) - the red jobs batches report
 - [Speed up Studio CI and releases 4x-8x](/quest/m0/ci-speed/README.md) - cuts per-run compute alongside batch skipping

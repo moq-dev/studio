@@ -10,7 +10,7 @@ A picked window shows the window, with no black band around it.
 
 ## Plan
 
-Found trying Add on 2026-11-27 (maintainer, [Try Add](/quest/m1/try-add.md)):
+Found trying Add on 2026-11-27 (maintainer, Try Add):
 a screenshot added as a layer came out 16:9, and a picked window's layer
 showed mostly black.
 

@@ -18,7 +18,7 @@ other layer. A scene's sound is its layers' sounds.
 
 ## Plan
 
-Found trying Add on 2026-11-27 (maintainer, [Try Add](/quest/m1/try-add.md)):
+Found trying Add on 2026-11-27 (maintainer, Try Add):
 a sound added from Add has no layer and cannot be deleted, and audio living
 on its own in the mixer is confusing.
 
@@ -59,9 +59,7 @@ Recommendations:
 - Draw the Layers column with meters in [`mock/overhaul.html`](/quest/m0/ux/mock/overhaul.html)
   first; keep the padded row height that
   [moq-dev/studio#323](https://github.com/moq-dev/studio/pull/323) set in `rs/moq-studio/src/ui/layers.rs`.
-- Listen (monitoring a mix on headphones) moves with the mixer; carry
-  [Listen warns on speakers](/quest/m0/ux/listen-speakers.md) to wherever it
-  lands.
+- Listen (monitoring a mix on headphones) moves with the mixer.
 - Computer sound: macOS is offered today; the next moq bump brings
   computer and per-app sound on [Linux](https://github.com/moq-dev/moq/commit/4533b4c168)
   and [Windows](https://github.com/moq-dev/moq/commit/4f5880452f),

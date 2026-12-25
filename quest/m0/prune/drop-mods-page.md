@@ -30,8 +30,7 @@ niche features are deleted, `MODS` is unnecessary indirection.
   [Simplify local recording](/quest/m0/prune/simplify-recording-and-source-tracks.md)
   specifies).
 - Update `AGENTS.md` (remove the `MODS` page rule), `README.md`,
-  `rs/moq-studio/src/shots.rs`, `quest/m1/dual-format-check.md`,
-  `quest/m1/try-settings.md`, and tests.
+  `rs/moq-studio/src/shots.rs`, and tests.
 
 ## Required
 

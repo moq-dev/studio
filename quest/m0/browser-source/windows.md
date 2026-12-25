@@ -16,7 +16,3 @@ On top of what Linux landed:
 - Windows has no process groups: start the helper in a job object with
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, which the studio's handle keeps
   alive.
-
-## Required
-
-- [Studio on Windows](/quest/m0/app-windows.md) - the studio runs there at all

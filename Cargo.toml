@@ -64,7 +64,7 @@ wgpu = "30"
 # wgpu-core 30.0.1 with Surface::configure holding command indices across its
 # wait and the hal configure, so a submit from the compositor or encoder on the
 # shared device no longer crashes the UI's resize. Drop it once a wgpu release
-# carries the fix (quest/m0/wgpu-unpatch.md). The patched wgpu-core
+# carries the fix and egui and moq move to wgpu 31. The patched wgpu-core
 # depends on its siblings by path in the fork, so they come from the same rev,
 # or crates.io copies would split every wgpu type in two.
 [patch.crates-io]

@@ -121,8 +121,7 @@ reference mock-ups live in [`mock/overhaul.html`](/quest/m0/ux/mock/overhaul.htm
   under a collapsed `More` section (rejected: keeping all layer fields visible
   in accordions; canvas-only editing with no inspector; two-click select then
   Add). Add is done in
-  [moq-dev/studio#262](https://github.com/moq-dev/studio/pull/262), with
-  pictures left to [Add shows pictures](/quest/m0/ux/add-pictures.md); the
+  [moq-dev/studio#262](https://github.com/moq-dev/studio/pull/262); the
   inspector is done in
   [moq-dev/studio#256](https://github.com/moq-dev/studio/pull/256).
 - **Audio & bottom dock:** ✅ horizontal volume sliders, live meters, mute, and
@@ -216,11 +215,9 @@ quest links its own.
 ### What a person must check
 
 An agent can prove a page matches its mock-up's layout, that nothing clips at
-any window size, and what a frame costs. It cannot judge these, so each child's
-PR adds a follow-up quest for the maintainer to try the page, such as
-[Try the Studio workspace](/quest/m1/try-studio.md), with a `Maintainer:` item saying
-what to look at, rather than waiting on it. Try quests go in m1 or later, never m0, so
-they block nothing: the m1 audits require all of m0. What a try covers:
+any window size, and what a frame costs. It cannot judge taste, feel, or real
+devices, which the maintainer checks in this epic's closing show run (see
+Goal), once every child has merged:
 
 - **Taste:** whether the page reads as bold and calm at once. The PR shows its
   screenshots beside the mock-up frames.

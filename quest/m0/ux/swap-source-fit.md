@@ -16,7 +16,6 @@ stretch on swap).
   stretches differently shaped pictures (a portrait phone, 4:3 capture card,
   or window) into the previous layer's box and carries over an unrelated crop.
 - Build on [A new layer takes its picture's own shape](/quest/m0/ux/source-size.md)
-  (open PR [moq-dev/studio#337](https://github.com/moq-dev/studio/pull/337))
   to fit the swapped source inside the old box once its size is known (either
   immediately when known or on the first frame) and reset `crop` to the full
   frame.

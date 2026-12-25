@@ -24,9 +24,8 @@ and tests in the same PR. Closed PR
 [moq-dev/studio#383](https://github.com/moq-dev/studio/pull/383) has useful API
 migration commits as a reference. Note that `moq` reverted capture listing
 13 hours after landing it
-([277cfd6dbb](https://github.com/moq-dev/moq/commit/277cfd6dbb)), so
-[moq-video's capture listing is pinned](/quest/m0/pin-capture-list.md) stays
-waiting on `quest/0.23/capture-list.md` upstream.
+([277cfd6dbb](https://github.com/moq-dev/moq/commit/277cfd6dbb)), so capture
+listing stays parked upstream in `quest/0.23/capture-list.md`.
 
 Landed upstream `moq` work carried by this bump:
 
@@ -47,3 +46,7 @@ Landed upstream `moq` work carried by this bump:
 - `moq_audio::playout`:
   [moq-dev/moq#11030](https://github.com/moq-dev/moq/pull/11030) (merged
   2026-12-08)
+- Windows Media Foundation export-adapter selection:
+  [ea1c225161](https://github.com/moq-dev/moq/commit/ea1c225161)
+- Windows WASAPI system audio loopback:
+  [4f5880452f](https://github.com/moq-dev/moq/commit/4f5880452f)

@@ -8,9 +8,9 @@ Each builds on [Broadcaster UX](/quest/m0/ux/README.md).
 
 ## Plan
 
-m1 holds studio features planned as follow-ups to m0 (such as Desktop Overlay
-Frame, Follow the game, Studio window self-exclusion, and human-check `try-*`
-quests) plus recurring repository audits.
+m1 holds studio work deferred until m0 ships: the runtime performance and
+GPU-copy overhaul, Windows browser sandboxing, Studio window self-exclusion,
+macOS virtual camera bring-up, and annual Apple signing renewal.
 
 Changed 2026-12-10 (maintainer, /quest-plan): m2 and m3 were retired and
 low-value features (viewer-side composition, web studio, phone remote,
