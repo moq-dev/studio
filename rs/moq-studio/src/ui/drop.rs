@@ -142,8 +142,6 @@ pub(super) struct Dropping {
 	jobs: u64,
 	done: (mpsc::Sender<Done>, mpsc::Receiver<Done>),
 	offer: Option<Offer>,
-	/// Where the last failure at a drop happened, in canvas pixels.
-	failed_at: [f32; 2],
 }
 
 impl Default for Dropping {
@@ -159,7 +157,6 @@ impl Default for Dropping {
 			jobs: 0,
 			done: mpsc::channel(),
 			offer: None,
-			failed_at: [0.0; 2],
 		}
 	}
 }
@@ -532,7 +529,7 @@ impl Panels {
 			self.dropping
 				.menu_opened(ui.input(|input| input.pointer.interact_pos()));
 		}
-		let (arrived, several) = self.dropping.take_arrived();
+		let (arrived, several) = self.take_arrived();
 		for (arrival, at) in arrived {
 			let at = at.filter(|at| rect.contains(*at)).map(|at| view.point(at));
 			self.land(ui.ctx(), state, arrival, at, several);
@@ -553,23 +550,6 @@ impl Panels {
 			);
 		}
 		self.offer(ui, state, &view);
-	}
-
-	/// Draw the last failure at a drop on the picture at `rect`, edited as
-	/// `canvas`, where it landed, or just under the quick start's `cards`
-	/// while they show, so they never cover it. Drawn after them.
-	pub(super) fn dropped_fault(&self, ui: &Ui, rect: egui::Rect, canvas: Canvas, cards: Option<egui::Rect>) {
-		let Some(fault) = self.fault(&Spot::Dropped) else {
-			return;
-		};
-		let at = match cards {
-			Some(cards) => cards.left_bottom() + egui::vec2(0.0, 12.0),
-			None => {
-				let [x, y] = self.dropping.failed_at;
-				View::new(rect, canvas).pos(x, y) + CHIP
-			}
-		};
-		chip(ui, &ui.painter_at(rect), at, fault, Icon::Close, kit::ERR);
 	}
 
 	/// Refuse the files dropped this frame onto the locked picture at
@@ -594,6 +574,15 @@ impl Panels {
 		}
 	}
 
+	/// Take what arrived this frame, and whether it is several files, letting
+	/// go of an earlier failure's message: only this drop's own may follow it.
+	fn take_arrived(&mut self) -> (Vec<(Arrival, Option<egui::Pos2>)>, bool) {
+		if !self.dropping.arrived.is_empty() {
+			self.message.take_if(|(message, _)| message.is_err());
+		}
+		self.dropping.take_arrived()
+	}
+
 	/// Place what arrived on no picture at the edited scene's center.
 	pub(super) fn drops_elsewhere(&mut self, ctx: &egui::Context) {
 		if self.dropping.arrived.is_empty() {
@@ -602,7 +591,7 @@ impl Panels {
 		let engine = self.engine.clone();
 		let mut state = engine.state.lock().unwrap();
 		self.follow_reloads(&state);
-		let (arrived, several) = self.dropping.take_arrived();
+		let (arrived, several) = self.take_arrived();
 		for (arrival, _) in arrived {
 			self.land(ctx, &mut state, arrival, None, several);
 		}
@@ -641,7 +630,7 @@ impl Panels {
 		let landing = match self.landing(state, at) {
 			Ok(landing) => landing,
 			Err(why) => {
-				self.dropped_failed(at.unwrap_or_default(), Err(anyhow::anyhow!(why)));
+				self.say(Err(why));
 				return;
 			}
 		};
@@ -656,7 +645,7 @@ impl Panels {
 		match arrival {
 			Arrival::Page(url) => {
 				let result = self.add_page(state, &landing, url);
-				self.dropped_failed(landing.at, result);
+				self.check(result);
 			}
 			Arrival::Clipboard => {
 				let job = Job {
@@ -672,7 +661,7 @@ impl Panels {
 					Ok(source) => source,
 					Err(err) => {
 						let err = anyhow::anyhow!("{name}: {}", reason(&err, &path));
-						self.dropped_failed(landing.at, Err(err));
+						self.check(Err(err));
 						return;
 					}
 				};
@@ -684,13 +673,13 @@ impl Panels {
 						Some(stored) => Intent::Grade(picked.clone(), stored.clone()),
 						None => {
 							let err = anyhow::anyhow!("the layer dropped on is gone");
-							self.dropped_failed(landing.at, Err(err));
+							self.check(Err(err));
 							return;
 						}
 					},
 					(Source::Lut { .. }, None) => {
 						let err = anyhow::anyhow!("drop a color grade on the layer it grades");
-						self.dropped_failed(landing.at, Err(err));
+						self.check(Err(err));
 						return;
 					}
 					(_, Some((_, item))) if !several && same_kind(state.collection(), &item.source, &source) => {
@@ -733,7 +722,7 @@ impl Panels {
 		});
 		match spawned {
 			Ok(_) => self.dropping.busy.push((job, name, at)),
-			Err(err) => self.dropped_failed(at, Err(err).context("cannot read the file")),
+			Err(err) => self.check(Err(err).context("cannot read the file")),
 		}
 	}
 
@@ -747,34 +736,14 @@ impl Panels {
 		let mut state = engine.state.lock().unwrap();
 		self.follow_reloads(&state);
 		for Done { job, intent, result } in done {
-			let at = self
-				.dropping
-				.busy
-				.iter()
-				.find(|(busy, ..)| *busy == job)
-				.map(|(.., at)| *at);
 			self.dropping.busy.retain(|(busy, ..)| *busy != job);
-			let at = at.unwrap_or_default();
 			let result = result.and_then(|prepared| match intent {
 				Intent::Add(landing) => self.add_prepared(&mut state, &landing, prepared),
 				Intent::Replace(name, was) => replace(&mut state, &name, &was, prepared.source),
 				Intent::Grade(picked, item) => grade(&mut state, &picked, &item, prepared),
 			});
-			self.dropped_failed(at, result);
-		}
-	}
-
-	/// Show a failure at a drop at `at` in canvas pixels, on the picture if
-	/// it shows, or else as the window's message.
-	fn dropped_failed(&mut self, at: [f32; 2], result: anyhow::Result<()>) {
-		if self.page != Page::Studio {
 			self.check(result);
-			return;
 		}
-		if result.is_err() {
-			self.dropping.failed_at = at;
-		}
-		self.fail(Spot::Dropped, result);
 	}
 
 	/// Add `prepared` as a layer at `landing`, sent to the audio scene on

@@ -29,6 +29,9 @@ const SIZE: egui::Vec2 = egui::vec2(1440.0, 900.0);
 /// A window snapped to half of a 1440x900 screen, as the compact mock-up's.
 const HALF: egui::Vec2 = egui::vec2(711.0, 872.0);
 
+/// A window whose picture leaves little room under the quick start's cards.
+const COMPACT: egui::Vec2 = egui::vec2(750.0, 600.0);
+
 /// The longest a view waits for its sources and pictures to settle.
 const SETTLE: Duration = Duration::from_secs(20);
 
@@ -339,9 +342,11 @@ views! {
 	/// A new show, as the first launch opens it: the quick start on the empty
 	/// picture, its cards naming the camera and screen they add.
 	first_launch: Still, on_show(View::FirstLaunch);
-	/// The first launch after the Media card's dialog picked a PDF: why it
-	/// cannot show, under the cards.
+	/// The first launch after the Media card's dialog picked a regular MP4: why
+	/// it cannot play, clear of the cards.
 	first_launch_refused: Still, on_show(View::Refused);
+	/// The same in a window with little room under the cards.
+	first_launch_refused_compact: Still, Open::Studio { view: View::Refused, size: COMPACT, show: "show.toml", relay: false };
 	/// The Studio page: the picture, editable, with the layers' rail beside
 	/// it, and the slim strip of the pads, the panic key, and each sound's
 	/// volume, meter, mute, and gear.
@@ -445,8 +450,8 @@ views! {
 	/// A picture dropped on an image layer asks whether to replace that
 	/// layer's file or add a layer.
 	build_drop_replace: Still, dropping(Drop::Replace);
-	/// A regular MP4 dropped says, where it was dropped, why it cannot play
-	/// and the remux that fixes it.
+	/// A regular MP4 dropped says, at the bottom of the stage, why it cannot
+	/// play and the remux that fixes it.
 	build_drop_refused: Still, dropping(Drop::Refused);
 	/// The logo dropped lands where it was let go, at its own size, selected.
 	build_dropped: Still, dropping(Drop::Placed);
@@ -2043,6 +2048,88 @@ fn add_places_a_card_in_one_click() {
 	);
 	drop(harness);
 	quit(engine, &started, &runtime);
+}
+
+/// A regular MP4 dropped on an empty picture says why it cannot play clear of
+/// the quick start's cards, in a compact window too, until dismissed or the
+/// next drop. It draws no view.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_refused_drop_keeps_clear_of_the_quick_start() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let text = show::first(moq_scene::Canvas::default(), false)
+		.unwrap()
+		.to_toml()
+		.unwrap();
+	let path = std::env::current_dir().unwrap().join("intro.mp4");
+	std::fs::write(&path, regular_mp4()).unwrap();
+	let logo = std::env::current_dir().unwrap().join("logo.png");
+	image::RgbaImage::new(4, 4).save(&logo).unwrap();
+	for size in [SIZE, HALF, COMPACT, crate::ui::MIN_SIZE] {
+		std::fs::write("show.toml", &text).unwrap();
+		let app = start(launch(&gpu), stream(None), &runtime);
+		let (mut harness, started, _) = window(app, &gpu, &runtime, size, recent::Recent::default());
+		harness.step();
+		let engine = started.get().expect("the studio started").clone();
+		let App::Studio(studio) = &mut harness.state_mut().app else {
+			panic!("the studio starts on its first frame")
+		};
+		studio.seed_devices(first_devices());
+		harness.run_steps(2);
+
+		let at = harness.get_by_label("Media").rect().center();
+		harness.input_mut().events.push(egui::Event::PointerMoved(at));
+		harness.input_mut().dropped_files.push(Arc::new(Dropped(path.clone())));
+		harness.run_steps(4);
+		// As far as the popover's margins reach around the text.
+		let error = harness
+			.get_by_label_contains("intro.mp4: ")
+			.rect()
+			.expand2(egui::vec2(14.0, 8.0));
+		let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+		assert!(window.contains_rect(error), "{error:?} leaves the {size:?} window");
+		for card in ["Camera", "Screen", "Media", "Web / Text"] {
+			let card_rect = harness.get_by_label(card).rect();
+			assert!(
+				!error.intersects(card_rect),
+				"{error:?} covers {card} at {card_rect:?} in a {size:?} window"
+			);
+		}
+
+		harness.get_by_label("Dismiss").click();
+		harness.run_steps(2);
+		assert!(
+			harness.query_by_label_contains("intro.mp4: ").is_none(),
+			"it is dismissed"
+		);
+
+		// Refused beside a file that lands, it stays, until the next drop.
+		for file in [&path, &logo] {
+			harness.input_mut().dropped_files.push(Arc::new(Dropped(file.clone())));
+		}
+		harness.step();
+		runtime
+			.block_on(kio::clock::timeout(SETTLE, async {
+				while harness.query_by_label("Screen").is_some() {
+					kio::clock::sleep(Duration::from_millis(20)).await;
+					harness.step();
+				}
+			}))
+			.expect("the logo lands");
+		assert!(
+			harness.query_by_label_contains("intro.mp4: ").is_some(),
+			"a file landing hides why the other did not"
+		);
+		harness.input_mut().dropped_files.push(Arc::new(Dropped(logo.clone())));
+		harness.run_steps(2);
+		assert!(
+			harness.query_by_label_contains("intro.mp4: ").is_none(),
+			"the next drop leaves the last one's failure"
+		);
+		drop(harness);
+		quit(engine, &started, &runtime);
+	}
 }
 
 /// On Studio, the quick start never draws over the program on air, where one
@@ -3761,9 +3848,9 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		View::FirstLaunch => studio.seed_devices(first_devices()),
 		View::Refused => {
 			studio.seed_devices(first_devices());
-			let pdf = picks.path().join("Rider.pdf");
-			std::fs::write(&pdf, b"%PDF-1.7\n").unwrap();
-			studio.pick_file(pdf);
+			let path = picks.path().join("intro.mp4");
+			std::fs::write(&path, regular_mp4()).unwrap();
+			studio.pick_file(path);
 		}
 		View::Locked => {
 			studio.lock(true);
@@ -4270,6 +4357,18 @@ impl egui::DroppedFile for Dropped {
 	}
 }
 
+/// Boxes as a regular MP4 has them, its samples indexed in a `moov`, which
+/// the studio cannot play.
+fn regular_mp4() -> Vec<u8> {
+	let mut mp4 = Vec::new();
+	for (kind, body) in [(b"ftyp", 8), (b"moov", 32), (b"mdat", 64)] {
+		mp4.extend_from_slice(&(8 + body as u32).to_be_bytes());
+		mp4.extend_from_slice(kind);
+		mp4.resize(mp4.len() + body, 0);
+	}
+	mp4
+}
+
 /// A file on the picture as `drop` has it, from the show's directory.
 fn drag(harness: &mut Harness<'_, Window>, engine: &engine::Engine, drop: Drop) {
 	// A white ring, as the mock-up's logo.
@@ -4287,14 +4386,7 @@ fn drag(harness: &mut Harness<'_, Window>, engine: &engine::Engine, drop: Drop) 
 		Drop::Placed => logo.save(outside.path().join("logo.png")).unwrap(),
 		_ => logo.save(dir.join("logo.png")).unwrap(),
 	}
-	// Boxes as a regular MP4 has them, its samples indexed in a `moov`.
-	let mut mp4 = Vec::new();
-	for (kind, body) in [(b"ftyp", 8), (b"moov", 32), (b"mdat", 64)] {
-		mp4.extend_from_slice(&(8 + body as u32).to_be_bytes());
-		mp4.extend_from_slice(kind);
-		mp4.resize(mp4.len() + body, 0);
-	}
-	std::fs::write(dir.join("intro.mp4"), mp4).unwrap();
+	std::fs::write(dir.join("intro.mp4"), regular_mp4()).unwrap();
 
 	// Away from every layer, or on the host's picture at the right.
 	let (path, at) = match drop {

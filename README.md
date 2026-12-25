@@ -841,8 +841,7 @@ to replace that layer's file, which every layer showing its source shows, or
 add a layer. Dropped anywhere else in the window, or on another page, it lands
 in the middle of the edited scene.
 
-A file the studio cannot play says why where it was dropped (under the quick
-start's cards while they show, for the Media card's file), and how to fix
+A file the studio cannot play says why at the bottom of the stage, and how to fix
 it where it can: a regular MP4 names the remux that makes it readable. The
 file is read before it is placed, in the background, so a large video holds
 up nothing while it is read.

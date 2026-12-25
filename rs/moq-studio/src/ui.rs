@@ -1172,8 +1172,6 @@ enum Spot {
 	Scene,
 	/// Add, over the stage.
 	Add,
-	/// The picture, where the last drop or paste landed.
-	Dropped,
 }
 
 /// A failure at a spot, and when, shown there for a while.

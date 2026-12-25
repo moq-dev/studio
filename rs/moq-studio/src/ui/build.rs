@@ -350,10 +350,7 @@ impl Panels {
 		if let Some((card, landing)) = card {
 			self.take_card(&card, Some(landing));
 		}
-		let cards = self.quick_start(ui, response.rect);
-		if !self.locked {
-			self.dropped_fault(ui, response.rect, canvas, cards);
-		}
+		self.quick_start(ui, response.rect);
 		if let Some(cued) = snapshot.cued.as_ref().filter(|_| off_air.is_none()) {
 			self.next(ui, fx, cued, response.rect, Corner::away_from(selected));
 		}
