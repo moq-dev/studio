@@ -66,7 +66,7 @@ Implementation steps:
      is `workflow_call` only, never `pull_request`).
    - Set `fetch-depth: 0` and `filter: blob:none` on `actions/checkout` (needed
      by `setup-mbx` OIDC).
-   - Remove `./.github/actions/nix` and the Quest build step; install `ninja`
+   - Remove `./.github/actions/nix` (or `kixel-ai/quest/.github/actions/setup-nix` if already migrated) and the Quest build step; install `ninja`
      via Homebrew (`HOMEBREW_NO_AUTO_UPDATE=1`), `just` and `cargo-nextest` via
      pinned `taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7`,
      and `mbx` via pinned

@@ -3,7 +3,8 @@
 ## Goal
 
 The `moq` submodule is on current `main`, carrying the landed AAC, filter,
-dial-policy, Vulkan encode, MP4 and playout work.
+dial-policy, Vulkan encode, MP4, playout, planar GPU import, readback reuse,
+and `wgpu` backend-trim work.
 
 ## Plan
 
@@ -50,3 +51,12 @@ Landed upstream `moq` work carried by this bump:
   [ea1c225161](https://github.com/moq-dev/moq/commit/ea1c225161)
 - Windows WASAPI system audio loopback:
   [4f5880452f](https://github.com/moq-dev/moq/commit/4f5880452f)
+- `moq_video::render::Importer` direct planar GPU import and shared completion:
+  [moq-dev/moq#13961](https://github.com/moq-dev/moq/pull/13961)
+  ([4484fc0527](https://github.com/moq-dev/moq/commit/4484fc0527))
+- `moq_video::render::readback::Pending::wait_into` CPU readback buffer reuse:
+  [moq-dev/moq#13957](https://github.com/moq-dev/moq/pull/13957)
+  ([39898e0480](https://github.com/moq-dev/moq/commit/39898e0480))
+- `wgpu` `default-features = false` in `moq/Cargo.toml`:
+  [moq-dev/moq#14066](https://github.com/moq-dev/moq/pull/14066)
+  ([1b80701a20](https://github.com/moq-dev/moq/commit/1b80701a20))

@@ -53,7 +53,7 @@ Implementation steps:
      `release-checks`; keep workflow-level `contents: read`; `v4l2loopback.yml`
      is `workflow_call` only, never `pull_request`), and set `fetch-depth: 0` +
      `filter: blob:none` on checkout.
-   - Remove `./.github/actions/nix` and `nix develop`.
+   - Remove `./.github/actions/nix` (or `kixel-ai/quest/.github/actions/setup-nix` if already migrated) and `nix develop`.
    - Install Rust from `rust-toolchain.toml` via pinned
      `dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable`
      (or `rustup` auto-install), `just` + `cargo-nextest` via pinned

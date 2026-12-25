@@ -52,9 +52,15 @@ with another per-frame allocation.
 - linux - PipeWire `SPA_DATA_DmaBuf` and `v4l2loopback` verification
 - macos - CoreMediaIO Camera Extension Metal/IOSurface verification
 
+## Required
+
+- [Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md) - removes per-scene virtual cameras from `vcam.rs`, `vcam/macos.rs`, `vcam/pipewire.rs`, and `vcam/v4l2.rs` before rewriting sinks for zero-copy GPU delivery
+- [Extract rs/moq-studio-v4l2 crate and run v4l2loopback.yml without Nix or CEF](/quest/m0/ci-speed/v4l2-crate-and-ci.md) - extracts `rs/moq-studio-v4l2` so the GPU/pooled v4l2 sink updates the extracted crate rather than conflicting on `vcam/v4l2.rs`
+
 ## Related
 
 - [Virtual camera](/quest/m0/vcam/README.md) - shared virtual camera design
 - [Windows virtual camera](/quest/m0/vcam/windows.md) - aligned on GPU zero-copy DXGI/NV12 delivery
 - [Decouple Engine state into actor, ArcSwap snapshot, and output ring](/quest/m1/perf/engine-actor-and-output-ring.md) - removes the state mutex around `vcam.offer()`
-- [moq-video's batched Exporter, GPU-side timeline signaling, and pooled Readback are pinned](/quest/m1/perf/pin-batched-export.md) - pooled `Readback` fallback for CPU-only PipeWire/v4l2 consumers
+- [Pin current moq](/quest/m0/pin-moq.md) - brings in [moq-dev/moq#13957](https://github.com/moq-dev/moq/pull/13957) (`readback::Pending::wait_into` reusable CPU buffer for `MemFd`/`v4l2` fallback)
+- [moq-video's batched Exporter and GPU-side timeline signaling are pinned](/quest/m1/perf/pin-batched-export.md) - planned staged command-buffer `Readback` path in [moq-dev/moq#13820](https://github.com/moq-dev/moq/issues/13820) for batching CPU fallback copies into the tick submit

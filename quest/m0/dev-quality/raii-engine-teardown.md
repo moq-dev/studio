@@ -71,5 +71,6 @@ Validation: `just ci`, `just render-sw`, and `just shots` pass with every
 
 ## Related
 
+- [Fix vcam teardown drain, zombie vcam nodes, and mid-opening quit leaks](/quest/m0/resilience/ordered-shutdown-and-thread-joins.md) - complements test-suite teardown with production `vcam` drain and `App::Opening` / `Window::leave` fixes
 - [Decouple Engine state into actor, ArcSwap snapshot, and output ring](/quest/m1/perf/engine-actor-and-output-ring.md) - owns production `Engine` ownership redesign
 - [Standardize deterministic manual-tick Engine tests on kio::clock](/quest/m0/dev-quality/deterministic-test-clock.md) - shares test harness ergonomics for `Engine`

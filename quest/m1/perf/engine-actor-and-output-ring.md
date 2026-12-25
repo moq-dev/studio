@@ -52,6 +52,11 @@ unbuffered `program`/`preview` textures sampled on the same queue by egui.
   stalled UI frame, and verify under `WLR_BACKENDS=headless sway` that UI
   frame time and `program` tick jitter remain decoupled at 120 fps.
 
+## Required
+
+- [Delete the MODS page and move Guest rooms and Both formats into Settings](/quest/m0/prune/drop-mods-page.md) - transitively finishes the `engine.rs` and UI-page prunes (`compose/published`, `replay/review`, `graph/studio/multiview`, `smart-layout`, `phone-remote`, `audio-layers`, `trim-scene-fx`) before rewriting `Engine::state` and UI modules
+- [Simplify local recording to single-program fMP4 and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md) - removes per-source recording tracks from `engine.rs` before moving state ownership onto the program actor
+
 ## Related
 
 - [Event-driven UI repaints and diffed thumbnail sync](/quest/m0/perf/idle-ui-repaints.md) - complements lock-free snapshots with frame-driven UI wakes

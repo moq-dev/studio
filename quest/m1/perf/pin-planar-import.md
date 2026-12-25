@@ -2,9 +2,11 @@
 
 ## Goal
 
-The `moq` submodule includes `moq-video`'s direct planar GPU import API and
-shared GPU completion tracker so `moq-scene` can bind decoded/captured planes
-directly without per-source RGBA render passes, submits, or completion threads.
+The `moq` submodule includes `moq-video`'s direct planar GPU import API
+(`render::{Importer, Imported, Upload, Conversion, Keepalive}`) and shared GPU
+completion tracker (`Importer::retain`) so `moq-scene` can bind
+decoded/captured planes directly without per-source RGBA render passes,
+submits, or completion threads.
 
 ## Plan
 
@@ -13,11 +15,17 @@ Decided 2026-12-24 with the maintainer (`/quest-plan`): ✅ split upstream
 issues and pin quests so both land and adopt in parallel (rejected: one
 combined `moq-video` v2 issue/pin quest).
 
-Advance the `moq` submodule via `just upgrade-moq` in its own PR once
-[moq-dev/moq#13819](https://github.com/moq-dev/moq/issues/13819) lands on
-`moq`'s `main`, refreshing `Cargo.lock` and fixing any breaking API adjustments
-needed to keep `just ci` green.
+Upstream [moq-dev/moq#13819](https://github.com/moq-dev/moq/issues/13819) has
+merged on `moq`'s `main` via
+[moq-dev/moq#13961](https://github.com/moq-dev/moq/pull/13961)
+([4484fc0527](https://github.com/moq-dev/moq/commit/4484fc0527)), exposing
+`render::{Importer, Imported, Upload, Conversion, Keepalive}` and
+`Importer::retain` (per [moq-dev/studio#424](https://github.com/moq-dev/studio/issues/424)).
+Wait for [Pin current moq](/quest/m0/pin-moq.md) first so two `just upgrade-moq`
+PRs do not race; if `pin-moq` already pins at or past `4484fc0527`, verify
+`moq-video` exposes `render::Importer` and retire this quest, otherwise advance
+via `just upgrade-moq` and keep `just ci` green.
 
-## Waiting
+## Required
 
-- moq-dev/moq: [Direct planar GPU import and shared completion](https://github.com/moq-dev/moq/issues/13819) lands on moq's `main`. Check that the issue is closed and merged on `main`.
+- [Pin current moq](/quest/m0/pin-moq.md) - advances the overdue `moq` submodule first so the two bumps do not race

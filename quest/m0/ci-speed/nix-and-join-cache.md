@@ -19,6 +19,15 @@ Decided 2026-12-24 (maintainer, `/quest-plan`):
   (rejected: GC-rooting `queue-build.yml` alone, which leaves hosted Nix jobs
   rebuilding `cef` for 90-126s).
 
+Updated 2026-12-25 (per maintainer issue [#431](https://github.com/moq-dev/studio/issues/431)
+by `kixelated`, filed 2026-12-25T18:57Z after
+[#420](https://github.com/moq-dev/studio/pull/420) merged): delete
+`.github/actions/nix/action.yml` and migrate callers to pinned
+`kixel-ai/quest/.github/actions/setup-nix` instead of patching the local
+wrapper (step 1 previously allowed switching to `cachix/install-nix-action`
+with the same `accept-flake-config = true` and `max-jobs = auto` config, which
+`setup-nix` wraps).
+
 Empirical findings:
 
 - `.github/actions/nix/action.yml:7-9` omits `accept-flake-config = true`, so
@@ -37,11 +46,15 @@ Empirical findings:
 
 Implementation steps:
 
-1. **Fix `.github/actions/nix/action.yml`:**
-   - Pass `extra-conf: |` with `accept-flake-config = true` and
-     `max-jobs = auto` (or switch to pinned
-     `cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1`
-     with the same config).
+1. **Replace `.github/actions/nix/action.yml` with `kixel-ai/quest/.github/actions/setup-nix` ([#431](https://github.com/moq-dev/studio/issues/431)):**
+   - Replace every remaining `./.github/actions/nix` call across
+     `.github/workflows/` (`join.yml`, `software-render.yml`, and
+     `macos-check.yml` / `v4l2loopback.yml` if not yet moved off Nix) with
+     pinned
+     `kixel-ai/quest/.github/actions/setup-nix@7248306aa0b4ee346a2610e15f11fad87df0eb2e # v0.39.33`
+     (which installs Nix via `cachix/install-nix-action` with
+     `accept-flake-config = true` and `max-jobs = auto`).
+   - Delete `.github/actions/nix/action.yml`.
 2. **Update `flake.nix` (and `flake.lock`):**
    - Add `"https://nix.kixel.quest"` and
      `"nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY="` to
@@ -54,9 +67,12 @@ Implementation steps:
    - Exact workflow path `.github/workflows/nix-cache.yml` (required by
      `nix.kixel.quest`'s OIDC publisher check).
    - Triggers: `push` to `main` on paths `flake.nix`, `flake.lock`,
-     `.github/workflows/nix-cache.yml`, `.github/actions/nix/**`; weekly
+     `.github/workflows/nix-cache.yml`; weekly
      `schedule` (refreshes reused paths before `nix-public-ci`'s 30-day TTL);
      `workflow_dispatch`. `concurrency: { group: nix-cache-${{ github.ref }}, cancel-in-progress: false }`.
+   - Use pinned
+     `kixel-ai/quest/.github/actions/setup-nix@7248306aa0b4ee346a2610e15f11fad87df0eb2e # v0.39.33`
+     for Nix setup.
    - Matrix `[ubuntu-24.04, ubuntu-24.04-arm]`, `if: github.ref == 'refs/heads/main'`,
      job `permissions: { contents: read, id-token: write }`, workflow-level
      `contents: read`.
@@ -87,11 +103,12 @@ Implementation steps:
      without Nix on `PATH` it falls back to npm (which can lag `package.nix` or
      fail if unpublished). Therefore:
      - On a **cache hit** (`steps.libav-cache.outputs.cache-hit == 'true'`):
-       skip `./.github/actions/nix` completely and run
+       skip `kixel-ai/quest/.github/actions/setup-nix` completely and run
        `bun install --frozen-lockfile --ignore-scripts`, preserving the
        restored `moq/js/libav/dist`, then `bun run --cwd js/join build`.
      - On a **cache miss** (`steps.libav-cache.outputs.cache-hit != 'true'`):
-       run `./.github/actions/nix` conditionally (`if: steps.libav-cache.outputs.cache-hit != 'true'`)
+       run pinned `kixel-ai/quest/.github/actions/setup-nix` conditionally
+       (`if: steps.libav-cache.outputs.cache-hit != 'true'`)
        and run `bun install --frozen-lockfile` (without entering
        `devShells.default`, avoiding the 1.5 GiB `cef` build) so
        `moq/js/libav/build.ts` builds from the exact pinned `moq` source via
@@ -109,3 +126,7 @@ no CEF build) and warm cache-hit build finishes in < 30s.
 
 - linux - verifies Nix flake evaluation, devShells, and `just ci` on `nix`
 - nix - needs Nix to evaluate and check `flake.nix` outputs
+
+## Closes
+
+- [#431](https://github.com/moq-dev/studio/issues/431)
