@@ -1,4 +1,4 @@
-# Prune Studio to a lean m0
+# [S] Prune Studio to a lean m0
 
 ## Goal
 
