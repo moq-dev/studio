@@ -54,8 +54,10 @@ Studio's reusable suites: software render (`just render-sw` and
 and the macOS app. All are `batch` tier. Studio has no interop suite and no
 weekly-only suite today. Each suite's inputs follow Quest's path-pattern
 rules, and always include its own workflow files and `nightly.yml`.
-Use the shared step as kixel-ai/quest's `quest/m0/ci/nightly-batch.md`
-ships it, pinned by SHA like the repository's other actions.
+Use the landed reusable workflow `kixel-ai/quest/.github/workflows/batch.yml`
+(shipped in [kixel-ai/quest#2199](https://github.com/kixel-ai/quest/pull/2199)
+and [kixel-ai/quest#2374](https://github.com/kixel-ai/quest/pull/2374)), pinned
+by SHA like the repository's other actions.
 
 Concurrency, settled 2026-12-01 (maintainer, from review round 3 on
 [moq-dev/studio#292](https://github.com/moq-dev/studio/pull/292)): batch
@@ -67,7 +69,7 @@ in a separate group, so it can never replace a pending batch and leave its
 commit untested. Only the batch job gets `actions: write`, which it needs
 to cancel its own run. Every test job keeps `contents: read`, plus
 `id-token: write` where a cached suite needs it for `mbx`
-([nightly-cache](/quest/m0/nightly-cache.md)).
+([Speed up Studio CI and releases 4x-8x](/quest/m0/ci-speed/README.md)).
 
 The called workflows key concurrency too: every suite workflow groups on
 `github.workflow` (the caller's name), the ref, and its `mode` input, with
@@ -84,3 +86,4 @@ when Nightly runs.
 ## Related
 
 - [Nightly passes on main](/quest/m0/nightly-green/README.md) - the red jobs batches report
+- [Speed up Studio CI and releases 4x-8x](/quest/m0/ci-speed/README.md) - cuts per-run compute alongside batch skipping

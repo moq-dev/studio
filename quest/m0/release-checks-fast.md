@@ -46,30 +46,28 @@ No leg is emulated: the aarch64 Flatpak builds on the native
 `ubuntu-24.04-arm`, and the macOS legs run on Apple hardware. Keep it that
 way.
 
-The long pole is the arm64 macOS app. Plan for it:
+The long pole is the arm64 macOS app. Plan for it (updated 2026-12-24 after
+`/quest-plan` of [Speed up Studio CI and releases 4x-8x](/quest/m0/ci-speed/README.md)):
 
-- The release checks' macOS subset becomes `just ci` on macOS plus the
-  browser source tests against a dev-profile bundle (the harness already
-  builds dev and only drives a bundle). Both are `mbx`-cacheable. The
-  fat-LTO release build produces the shipped artifact. `release.yml`
-  builds it beside the checks through `macos.yml`'s `sign` call
-  and publishes only when both pass. Moving the checks to a dev bundle
-  removes the second fat-LTO build a release dispatch runs until then. The
-  artifact build's own time is its to reduce — staying uncached on the public
-  OIDC `mbx` cache, and only cacheable if moved onto a trusted-only `mbx`
-  namespace — and stays off the checks' critical path.
-- Quest's `setup-mbx` with `auth: oidc` now lets GitHub-hosted runners
-  (including macOS) use the public remote `mbx` cache for non-shipping test
-  and check builds ([nightly-cache](/quest/m0/nightly-cache.md)), while builds
-  that produce shipped user artifacts — both the signed macOS images (`macos.yml`
-  `ship` / `ship-dry-run`) and the release Flatpak bundles (`flatpak.yml` in
-  `release` mode, which `release.yml` publishes) — stay uncached on that
-  public cache because it is shared across public repositories. Moving the
-  macOS release-check legs onto a self-hosted `public-macos` runner (below)
-  still avoids cold Nix downloads and uses the local hardware and trusted
-  runner cache.
-- The Nix binary cache serves the dev shell `just ci` enters. On hosted
-  runners every run downloads it cold from cache.nixos.org.
+- OIDC R2 `mbx-public` (`kixel-ai/quest/.github/actions/setup-mbx` with
+  `auth: oidc`) is now live on GitHub-hosted Linux, macOS, and Windows runners,
+  so hosted release-check dry runs and nightlies no longer need a tailnet
+  runner just to hit remote `mbx`. Per the 2026-12-24 maintainer decision
+  (matching `moq-dev/moq`), shipped signed macOS images (`macos.yml`) and
+  shipped release Flatpak bundles (`flatpak.yml` in `release` mode) keep
+  building from source without the public OIDC cache (only cacheable later if
+  moved onto a trusted-only self-hosted `mbx` namespace), while dry runs and
+  checks use `mbx-public`.
+- [Speed up Studio CI and releases 4x-8x](/quest/m0/ci-speed/README.md) now
+  owns removing the duplicate `macos-app` build in `release.yml`, dropping
+  `codegen-units = 1`, reusing `--release` `moq-scene` for `Browser sources`,
+  and wiring OIDC `mbx` plus `nix.kixel.quest` caching across the hosted
+  suites. This quest focuses on what remains to reach ~20 minutes on
+  self-hosted runners: moving eligible release-check suites onto self-hosted
+  `public` / `public-macos` / `public-windows` runners, sharding `just shots`
+  with `--partition` if needed after `settle()` shrinks, merging `render-sw`'s
+  four nextest builds (keeping `binary(control)` without `cef`), and enabling
+  Quest's remote task-result cache.
 
 Other suites:
 
@@ -118,3 +116,7 @@ of the release gate. Ask the maintainer, with the measured times.
 - kixel-ai/dotfiles: the `public-windows` runner on the `windows` PC
   (`quest/m0/runner-classes/windows.md`). Check: a `release-checks.yml`
   Windows leg runs on it.
+
+## Related
+
+- [Speed up Studio CI and releases 4x-8x](/quest/m0/ci-speed/README.md) - OIDC `mbx`, parallel `codegen-units`, `nix.kixel.quest`, and hosted suite speedups that land independently of self-hosted runners
