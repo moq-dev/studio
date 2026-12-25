@@ -2629,18 +2629,17 @@ fn the_studio_locks_adds_and_mutes() {
 		studio.selected()
 	};
 
-	// At `at` across the picture, each click moved by its `apart` in points,
-	// over `frames`: a click a frame a twentieth of a second apart, or both in
-	// one slow frame. A second after any earlier click, so neither is its
-	// double- or triple-click.
-	let double_click = |harness: &mut Harness<'_, Window>, at: egui::Vec2, frames: usize, apart: [egui::Vec2; 2]| {
+	// At `at` across the picture, frames of clicks: each frame its time in
+	// seconds, and its clicks, each moved by points. A second after any
+	// earlier click, so none pairs with it.
+	let click = |harness: &mut Harness<'_, Window>, at: egui::Vec2, frames: &[(f64, &[egui::Vec2])]| {
 		let picture = harness.get_by_label("Canvas").rect();
-		let points = apart.map(|apart| picture.min + at * picture.size() + apart);
 		let start = harness.ctx.input(|input| input.time) + 1.0;
-		for (frame, clicks) in points.chunks(2 / frames).enumerate() {
+		for (time, clicks) in frames {
 			let input = harness.input_mut();
-			input.time = Some(start + 0.05 * (frame + 1) as f64);
-			for &pos in clicks {
+			input.time = Some(start + time);
+			for &apart in *clicks {
+				let pos = picture.min + at * picture.size() + apart;
 				input.events.push(egui::Event::PointerMoved(pos));
 				for pressed in [true, false] {
 					input.events.push(egui::Event::PointerButton {
@@ -2656,6 +2655,13 @@ fn the_studio_locks_adds_and_mutes() {
 		// The harness's input keeps a time it is given, which would stop the clock.
 		harness.input_mut().time = None;
 		harness.run_steps(2);
+	};
+	// Each click moved by its `apart`, over `frames`: a click a frame a
+	// twentieth of a second apart, or both in one slow frame.
+	let double_click = |harness: &mut Harness<'_, Window>, at: egui::Vec2, frames: usize, apart: [egui::Vec2; 2]| {
+		let clicks = apart.chunks(2 / frames).enumerate();
+		let clicks: Vec<_> = clicks.map(|(frame, clicks)| (0.05 * frame as f64, clicks)).collect();
+		click(harness, at, &clicks);
 	};
 	let cropping = |harness: &Harness<'_, Window>| harness.query_by_label("Crop the layer from the top").is_some();
 	let still = [egui::Vec2::ZERO; 2];
@@ -2764,6 +2770,22 @@ fn the_studio_locks_adds_and_mutes() {
 		selected(&mut harness) && !cropping(&harness),
 		"or with the layer already selected"
 	);
+	double_click(
+		&mut harness,
+		egui::vec2(0.5, 0.0),
+		2,
+		[egui::vec2(0.0, -3.0), egui::vec2(0.0, 2.0)],
+	);
+	assert!(selected(&mut harness) && !cropping(&harness), "in two frames as in one");
+	// A click, then a double-click so soon after that egui calls it a triple.
+	let one: &[egui::Vec2] = &[egui::Vec2::ZERO];
+	click(&mut harness, center, &[(0.0, one), (0.4, one), (0.45, one)]);
+	assert!(cropping(&harness), "a double-click soon after a click crops");
+	harness.key_press(egui::Key::Escape);
+	harness.run_steps(2);
+	assert!(selected(&mut harness) && !cropping(&harness));
+	click(&mut harness, center, &[(0.0, one), (0.05, one), (0.1, one)]);
+	assert!(cropping(&harness), "a triple-click starts cropping once");
 
 	assert!(harness.query_by_label("Panic").is_none(), "no safe scene off air");
 	harness.get_by_label("Add a scene").click();

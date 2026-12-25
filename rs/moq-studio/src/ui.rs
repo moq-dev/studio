@@ -32,6 +32,7 @@ use crate::{mix, record};
 
 mod add;
 mod build;
+mod clicks;
 mod cue;
 mod dark;
 mod drop;
@@ -360,7 +361,7 @@ impl Studio {
 			pictures: Default::default(),
 			selection: None,
 			cropping: false,
-			clicked: None,
+			clicks: Default::default(),
 			gestures: Gestures::default(),
 			snapping: Snapping::default(),
 			direction: Direction::Left,
@@ -1012,9 +1013,8 @@ struct Panels {
 	/// Whether a drag on the selected layer's edges crops it rather than
 	/// resizing it.
 	cropping: bool,
-	/// When the picture last took a click, in egui's time, so a double-click
-	/// whose first click it took reuses that click's selection.
-	clicked: Option<f64>,
+	/// The picture's clicks, paired into the double-clicks that crop.
+	clicks: clicks::Clicks,
 	gestures: Gestures,
 	snapping: Snapping,
 	/// The direction a slide or wipe last had, which the transition picker

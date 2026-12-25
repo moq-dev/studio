@@ -462,23 +462,22 @@ impl Panels {
 		if response.clicked() || response.drag_started() || response.secondary_clicked() {
 			response.request_focus();
 		}
-		if response.clicked() || response.secondary_clicked() {
+		if response.secondary_clicked() {
 			// A right click on the selected layer keeps it, even where the
 			// pointer would pass through to one behind.
-			let held = response.secondary_clicked()
-				&& selected.is_some_and(|index| {
-					let at = response.interact_pointer_pos().map(|pos| view.point(pos));
-					at.is_some_and(|at| snap::Grab::at(&items[index].rect, at, reach).is_some())
-				});
-			// A double-click starts or ends cropping what its first click
-			// selected, as the toolbar's Crop does, without hitting again:
-			// that selection may have moved the picture under the pointer,
-			// as Smart layout's room for a legend does. Only when the picture took that
-			// first click, though; egui pairs a click elsewhere too. A slow
-			// frame holding both clicks selected nothing first, so it hits
-			// each, and crops only when both are on the same layer.
+			let pos = response.interact_pointer_pos();
+			let held = selected.is_some_and(|index| {
+				pos.is_some_and(|pos| snap::Grab::at(&items[index].rect, view.point(pos), reach).is_some())
+			});
+			if !held {
+				self.select(pos.and_then(hit).map(|(index, _)| shown[index].0.clone()));
+			}
+			self.clicks.clear();
+		}
+		if response.clicked() {
 			let now = ui.input(|input| input.time);
-			let delay = ui.ctx().options(|options| options.input_options.max_double_click_delay);
+			let options = ui.ctx().options(|options| options.input_options);
+			// A slow frame can hold several.
 			let released: Vec<egui::Pos2> = ui.input(|input| {
 				let released = |event: &egui::Event| match *event {
 					egui::Event::PointerButton {
@@ -491,28 +490,20 @@ impl Panels {
 				};
 				input.events.iter().filter_map(released).collect()
 			});
-			let together = response.double_clicked() && released.len() >= 2;
-			let paired = response.double_clicked()
-				&& !together && self.selection.is_some()
-				&& self.clicked.is_some_and(|at| now - at < delay);
-			let mut both = false;
-			if !held && !paired {
-				let picked = response.interact_pointer_pos().and_then(hit);
-				// Off the picture, a selected layer's edges would still reach it.
-				let first = released
-					.iter()
-					.rev()
-					.nth(1)
-					.filter(|&&pos| response.rect.contains(pos))
-					.and_then(|&pos| hit(pos));
-				both = together && picked.is_some() && first.map(|(index, _)| index) == picked.map(|(index, _)| index);
-				self.select(picked.map(|(index, _)| shown[index].0.clone()));
-			}
-			if paired || both {
-				self.cropping = !self.cropping;
-			}
-			if response.clicked() {
-				self.clicked = Some(now);
+			for pos in released {
+				// A double-click starts or ends cropping what its first click
+				// selected, as the toolbar's Crop does, without hitting again:
+				// that selection may have moved the picture under the pointer,
+				// as Smart layout's room for a legend does.
+				if self.clicks.second(pos, now, response.rect, &options) && self.selection.is_some() {
+					self.cropping = !self.cropping;
+					continue;
+				}
+				self.select(hit(pos).map(|(index, _)| shown[index].0.clone()));
+				// A click on nothing starts no pair.
+				if self.selection.is_none() {
+					self.clicks.clear();
+				}
 			}
 		}
 		if response.drag_started()
