@@ -2954,6 +2954,58 @@ fn add_invites_and_places_guests() {
 	quit(engine, &started, &runtime);
 }
 
+/// In the smallest window, a guest's card is under the fold, and New link and
+/// Show link from its menu scroll up to the link they put on screen. It draws
+/// no view.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_guests_link_scrolls_into_view() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
+	let mut text = std::fs::read_to_string(fixture.join("shots/show.toml")).unwrap();
+	for guest in ["Kit", "Robin", "Sam", "Zoe"] {
+		text.push_str(&format!(
+			"\n[sources.{guest}]\nkind = \"broadcast\"\npath = \"room/{guest}/camera.hang\"\n"
+		));
+	}
+	std::fs::write("show.toml", text).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, crate::ui::MIN_SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started").clone();
+	let connect = url::Url::parse("https://relay.example/show").unwrap();
+	let page = url::Url::parse("https://join.studio.moq.dev/").unwrap();
+	let key = crate::guests::tests::key("show/room", &[""], &[""]);
+	let room = crate::guests::Room::new(&connect, "room", key, page, crate::guests::tests::EXPIRY).unwrap();
+	engine.join(Some(crate::guests::Joining::offline(room))).unwrap();
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio starts on its first frame")
+	};
+	studio.open_add(Some(AddKind::Guest));
+	harness.run_steps(2);
+
+	for action in ["New link", "Show link"] {
+		harness.get_by_label("Add Zoe").scroll_to_me();
+		harness.run_steps(4);
+		harness.get_by_label("Add Zoe").click_secondary();
+		harness.run_steps(2);
+		harness.get_by_label(action).click();
+		harness.run_steps(4);
+		assert!(harness.query_by_label("Invite Zoe").is_some(), "{action} shows it");
+		// At its top, which takes no click while scrolled out of sight.
+		harness.get_by_label("Hide link").click();
+		harness.run_steps(2);
+		assert!(
+			harness.query_by_label("Invite Zoe").is_none(),
+			"{action} left the link out of sight"
+		);
+	}
+
+	drop(harness);
+	quit(engine, &started, &runtime);
+}
+
 /// In the smallest window with every page's mod on, the pages are one menu,
 /// and picking one there turns to it. It draws no view.
 #[test]

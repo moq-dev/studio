@@ -119,6 +119,8 @@ pub(super) struct Adding {
 	color: Color32,
 	/// The microphones' levels while the Microphone picker shows.
 	meters: Meters,
+	/// Whether a guest's link was just put on screen, to scroll to once.
+	reveal: bool,
 }
 
 impl Default for Adding {
@@ -129,6 +131,7 @@ impl Default for Adding {
 			url: String::new(),
 			color: Color32::from_rgb(0x1f, 0x24, 0x33),
 			meters: Meters::default(),
+			reveal: false,
 		}
 	}
 }
@@ -828,7 +831,7 @@ impl Panels {
 		self.shown.take_if(|shown| !shown.joins(&room));
 
 		let now = kio::clock::wall();
-		let guests = self.guests(&room, now);
+		let guests = guest_cards(self.engine.state.lock().unwrap().collection(), &room, now);
 		let here = guests.iter().filter(|guest| guest.own && guest.here).count();
 		let note = match here {
 			0 => "Nobody here yet".to_string(),
@@ -852,7 +855,7 @@ impl Panels {
 		});
 		ui.add_space(10.0);
 		if let Some(shown) = &self.shown
-			&& invite_box(ui, shown, now)
+			&& invite_box(ui, shown, now, std::mem::take(&mut self.adding.reveal))
 		{
 			asked = Some(Asked::Guest(Guest::Hide));
 		}
@@ -879,62 +882,6 @@ impl Panels {
 			ui.add_space(GAP);
 		}
 		asked
-	}
-
-	/// A card for each guest the room knows of, then one for each screen
-	/// shared beside a camera.
-	fn guests(&self, room: &crate::guests::Room, now: kio::clock::Wall) -> Vec<GuestCard> {
-		let state = self.engine.state.lock().unwrap();
-		let collection = state.collection();
-		let program = collection.program_audio().map(|scene| collection.heard(scene));
-		let sound = |voice: String| {
-			let muted = collection.audio.get(&voice).is_some_and(|audio| audio.muted);
-			let routed = program.as_ref().is_some_and(|heard| heard.contains(voice.as_str()));
-			(voice, Sound { routed, muted })
-		};
-		let mut cards = Vec::new();
-		let mut screens = Vec::new();
-		for (name, guest) in room.known(collection) {
-			let sources = room.sources_of(collection, &name);
-			let voice = room.voices(collection, &name).next().map(str::to_string);
-			let screen = sources
-				.iter()
-				.find(|source| Some(source.as_str()) != voice.as_deref())
-				.cloned();
-			let scenes = shown_in(collection, &sources);
-			// Their camera speaks for them, or else their screen.
-			let source = voice.clone().or_else(|| screen.clone());
-			let camera = voice.is_some();
-			cards.push(GuestCard {
-				guest: name.clone(),
-				title: name.clone(),
-				here: guest.camera || (!camera && guest.screen),
-				source,
-				own: true,
-				scenes,
-				voice: voice.map(sound),
-				renewed: guest.renewed(),
-				removed: guest.removed,
-				link: guest.invite.filter(|link| link.expires > now),
-			});
-			// A guest sharing a screen beside their camera has a card for each.
-			if let Some(screen) = screen.filter(|_| camera) {
-				screens.push(GuestCard {
-					guest: name.clone(),
-					title: format!("{name}'s screen"),
-					here: guest.screen,
-					scenes: shown_in(collection, std::slice::from_ref(&screen)),
-					source: Some(screen),
-					own: false,
-					voice: None,
-					renewed: false,
-					removed: guest.removed,
-					link: None,
-				});
-			}
-		}
-		cards.extend(screens);
-		cards
 	}
 
 	/// Draw `guest`'s card in `at`; what it asks for.
@@ -1278,6 +1225,7 @@ impl Panels {
 		name: String,
 		invite: crate::guests::Invite,
 	) {
+		self.adding.reveal = true;
 		let qr = qr(ctx, invite.link.as_str());
 		let room = Arc::downgrade(room);
 		self.shown = Some(Shown { name, invite, qr, room });
@@ -1306,6 +1254,57 @@ struct GuestCard {
 	removed: bool,
 	/// Their newest link, while it works.
 	link: Option<crate::guests::Invite>,
+}
+
+/// A card for each guest the room knows of, then one for each screen
+/// shared beside a camera.
+fn guest_cards(collection: &Collection, room: &crate::guests::Room, now: kio::clock::Wall) -> Vec<GuestCard> {
+	let program = collection.program_audio().map(|scene| collection.heard(scene));
+	let sound = |voice: String| {
+		let muted = collection.audio.get(&voice).is_some_and(|audio| audio.muted);
+		let routed = program.as_ref().is_some_and(|heard| heard.contains(voice.as_str()));
+		(voice, Sound { routed, muted })
+	};
+	let mut cards = Vec::new();
+	let mut screens = Vec::new();
+	for (name, guest) in room.known(collection) {
+		let sources = room.sources_of(collection, &name);
+		let voice = room.voices(collection, &name).next().map(str::to_string);
+		let screen = room.screens(collection, &name).next().map(str::to_string);
+		let scenes = shown_in(collection, &sources);
+		// Their camera speaks for them, or else their screen.
+		let source = voice.clone().or_else(|| screen.clone());
+		let camera = voice.is_some();
+		cards.push(GuestCard {
+			guest: name.clone(),
+			title: name.clone(),
+			here: guest.camera || (!camera && guest.screen),
+			source,
+			own: true,
+			scenes,
+			voice: voice.map(sound),
+			renewed: guest.renewed(),
+			removed: guest.removed,
+			link: guest.invite.filter(|link| link.expires > now),
+		});
+		// A guest sharing a screen beside their camera has a card for each.
+		if let Some(screen) = screen.filter(|_| camera) {
+			screens.push(GuestCard {
+				guest: name.clone(),
+				title: format!("{name}'s screen"),
+				here: guest.screen,
+				scenes: shown_in(collection, std::slice::from_ref(&screen)),
+				source: Some(screen),
+				own: false,
+				voice: None,
+				renewed: false,
+				removed: guest.removed,
+				link: None,
+			});
+		}
+	}
+	cards.extend(screens);
+	cards
 }
 
 /// What the stream does with a guest's microphone.
@@ -1401,11 +1400,11 @@ fn guest_menu(ui: &mut Ui, guest: &GuestCard) -> Option<Guest> {
 }
 
 /// The link just made, as a code to scan and a button to copy it, which
-/// shows only as a code since the link is the guest's credential. Whether
-/// the host put it away.
-fn invite_box(ui: &mut Ui, shown: &Shown, now: kio::clock::Wall) -> bool {
+/// shows only as a code since the link is the guest's credential. `reveal`
+/// scrolls to it. Whether the host put it away.
+fn invite_box(ui: &mut Ui, shown: &Shown, now: kio::clock::Wall, reveal: bool) -> bool {
 	let mut hide = false;
-	egui::Frame::new()
+	let drawn = egui::Frame::new()
 		.fill(kit::P2)
 		.stroke(Stroke::new(1.0, kit::LINE))
 		.corner_radius(12)
@@ -1447,6 +1446,9 @@ fn invite_box(ui: &mut Ui, shown: &Shown, now: kio::clock::Wall) -> bool {
 				});
 			});
 		});
+	if reveal {
+		drawn.response.scroll_to_me(None);
+	}
 	ui.add_space(10.0);
 	hide
 }
@@ -2693,6 +2695,88 @@ name = "Main"
 			(kit::ERR, "Not renewing")
 		);
 		assert_eq!(standing(&guest(true, true), None).1, "Removed");
+	}
+
+	/// A guest's screen card shows their screenshare, never a second source
+	/// playing their camera, which sorts before it.
+	#[test]
+	fn a_second_camera_is_not_a_screen() {
+		let url = |text| url::Url::parse(text).unwrap();
+		let room = crate::guests::Room::new(
+			&url("https://relay.example/show"),
+			"room",
+			crate::guests::tests::key("show/room", &[""], &[""]),
+			url("https://studio.example/join/"),
+			crate::guests::tests::EXPIRY,
+		)
+		.unwrap();
+		let mut collection = scene(&[]);
+		let cards = |collection: &Collection| -> Vec<_> {
+			let cards = guest_cards(collection, &room, kio::clock::wall());
+			cards.into_iter().map(|card| (card.title, card.source)).collect()
+		};
+		let card = |title: &str, source: &str| (title.to_string(), Some(source.to_string()));
+		let play = |file: &str| Source::Broadcast {
+			path: format!("room/alice/{file}"),
+		};
+		collection.sources.insert("alice".into(), play("camera.hang"));
+		collection.sources.insert("alice 2".into(), play("camera.hang"));
+		assert_eq!(cards(&collection), [card("alice", "alice")], "no screen is shared");
+		collection.sources.insert("alice screen".into(), play("screen.hang"));
+		assert_eq!(
+			cards(&collection),
+			[card("alice", "alice"), card("alice's screen", "alice screen")]
+		);
+		// With no camera, their screen is their own card.
+		collection.sources.remove("alice");
+		collection.sources.remove("alice 2");
+		assert_eq!(cards(&collection), [card("alice", "alice screen")]);
+	}
+
+	/// A link just put on screen scrolls into view from a list scrolled past
+	/// it, once, so the host can scroll away again.
+	#[test]
+	fn a_new_link_scrolls_into_view() {
+		use egui_kittest::kittest::Queryable;
+
+		let shown = Shown {
+			name: "Zoe".into(),
+			invite: crate::guests::Invite {
+				link: url::Url::parse("https://studio.example/join/").unwrap(),
+				expires: kio::clock::wall() + Duration::from_secs(3600),
+			},
+			qr: Err("No code".into()),
+			room: std::sync::Weak::new(),
+		};
+		let view = Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0));
+		// The kit's faces take effect a frame after they are installed.
+		let mut harness = egui_kittest::Harness::builder().with_size(view.size()).build_ui_state(
+			|ui, (reveal, ready): &mut (bool, bool)| {
+				if !std::mem::replace(ready, true) {
+					kit::install(ui.ctx());
+					return;
+				}
+				egui::ScrollArea::vertical().show(ui, |ui| {
+					invite_box(ui, &shown, kio::clock::wall(), std::mem::take(reveal));
+					ui.add_space(1000.0);
+					ui.label("Last guest");
+				});
+			},
+			(false, false),
+		);
+		let seen = |harness: &egui_kittest::Harness<'_, (bool, bool)>| {
+			["Hide link", "Copy link"].map(|label| view.contains_rect(harness.get_by_label(label).rect()))
+		};
+		harness.run();
+		harness.get_by_label("Last guest").scroll_to_me();
+		harness.run();
+		assert_eq!(seen(&harness), [false, false], "scrolled past");
+		harness.state_mut().0 = true;
+		harness.run();
+		assert_eq!(seen(&harness), [true, true]);
+		harness.get_by_label("Last guest").scroll_to_me();
+		harness.run();
+		assert_eq!(seen(&harness), [false, false], "it scrolls once");
 	}
 
 	/// A device the show already captures is found by what identifies it, so

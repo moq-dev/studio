@@ -734,6 +734,14 @@ impl Room {
 			.map(|(name, _)| name.as_str())
 	}
 
+	/// The sources in `collection` playing the screenshare of the guest called
+	/// `identity`.
+	pub fn screens<'a>(&self, collection: &'a Collection, identity: &str) -> impl Iterator<Item = &'a str> {
+		self.guest_sources(collection, identity)
+			.filter(|(_, kind)| *kind == Kind::Screen)
+			.map(|(name, _)| name.as_str())
+	}
+
 	/// The sources in `collection` that show the guest called `identity`, with
 	/// which of their broadcasts each plays.
 	fn guest_sources<'a>(
