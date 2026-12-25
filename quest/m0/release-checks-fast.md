@@ -55,11 +55,19 @@ The long pole is the arm64 macOS app. Plan for it:
   builds it beside the checks through `macos.yml`'s `sign` call
   and publishes only when both pass. Moving the checks to a dev bundle
   removes the second fat-LTO build a release dispatch runs until then. The
-  artifact build's own time is its to reduce, through `mbx` for every
-  crate before the LTO link, and stays off the checks' critical path.
-- `mbx`'s remote cache is reachable only over the tailnet, so GitHub-hosted
-  macOS runners cannot use it. The macOS legs need a self-hosted public
-  macOS runner (below).
+  artifact build's own time is its to reduce — staying uncached on the public
+  OIDC `mbx` cache, and only cacheable if moved onto a trusted-only `mbx`
+  namespace — and stays off the checks' critical path.
+- Quest's `setup-mbx` with `auth: oidc` now lets GitHub-hosted runners
+  (including macOS) use the public remote `mbx` cache for non-shipping test
+  and check builds ([nightly-cache](/quest/m0/nightly-cache.md)), while builds
+  that produce shipped user artifacts — both the signed macOS images (`macos.yml`
+  `ship` / `ship-dry-run`) and the release Flatpak bundles (`flatpak.yml` in
+  `release` mode, which `release.yml` publishes) — stay uncached on that
+  public cache because it is shared across public repositories. Moving the
+  macOS release-check legs onto a self-hosted `public-macos` runner (below)
+  still avoids cold Nix downloads and uses the local hardware and trusted
+  runner cache.
 - The Nix binary cache serves the dev shell `just ci` enters. On hosted
   runners every run downloads it cold from cache.nixos.org.
 
@@ -72,7 +80,9 @@ Other suites:
   without `cef`, as the Flatpak ships, so a test drives a studio that
   cannot render web pages.
 - Flatpak: measure what `flatpak-builder`'s state directory and an `mbx`
-  wrapper inside its build sandbox save, before choosing one.
+  wrapper inside its build sandbox save, before choosing one; for shipped
+  `release` Flatpak bundles, limit any `mbx` wrapper to a trusted-only `mbx`
+  namespace (never the shared public OIDC cache).
 - Windows: the `windows` PC's `public-windows` runner gates release
   candidates' Windows legs (see Waiting).
 - v4l2loopback loads a kernel module, which a container runner cannot do.

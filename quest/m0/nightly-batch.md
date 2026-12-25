@@ -65,7 +65,9 @@ counts as batches. A measurement dispatch is one that sets a `measure`
 input; it runs every suite unscoped, or only the suites it names, and goes
 in a separate group, so it can never replace a pending batch and leave its
 commit untested. Only the batch job gets `actions: write`, which it needs
-to cancel its own run. Every test job keeps read access.
+to cancel its own run. Every test job keeps `contents: read`, plus
+`id-token: write` where a cached suite needs it for `mbx`
+([nightly-cache](/quest/m0/nightly-cache.md)).
 
 The called workflows key concurrency too: every suite workflow groups on
 `github.workflow` (the caller's name), the ref, and its `mode` input, with
@@ -78,11 +80,6 @@ Verify on the real surface: a second scheduled run with `main` unchanged
 cancels itself, and a batch that touches only one suite's inputs runs only
 that suite. Update `CONTRIBUTING.md` or `README.md` wherever they describe
 when Nightly runs.
-
-## Waiting
-
-- kixel-ai/quest: `quest/m0/ci/nightly-batch.md` lands. Check: it is deleted
-  on kixel-ai/quest's `main`.
 
 ## Related
 
