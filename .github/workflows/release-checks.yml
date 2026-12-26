@@ -10,6 +10,10 @@ on:
         description: The suites' mode, release-dry-run for a Release dry run.
         type: string
         default: release
+      skip_macos_app:
+        description: Skip the app bundle when Release builds its own signed or dry-run image.
+        type: boolean
+        default: false
   workflow_dispatch:
 
 jobs:
@@ -54,6 +58,7 @@ jobs:
 
   macos-app:
     name: macOS app
+    if: ${{ !inputs.skip_macos_app }}
     permissions:
       contents: read
       id-token: write

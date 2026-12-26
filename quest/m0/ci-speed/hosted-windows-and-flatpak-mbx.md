@@ -110,5 +110,4 @@ and `flatpak-cached.yml`.
 
 ## Related
 
-- [Parallelize release codegen-units and drop duplicate release macOS build](/quest/m0/ci-speed/release-codegen-and-dedup.md) - cuts the 6.5m single-core tail inside both Flatpak builds
 - [Studio's release checks finish in about 20 minutes](/quest/m0/release-checks-fast.md) - tracks future `public-windows` runner on the `windows` PC

@@ -62,6 +62,7 @@ jobs:
       id-token: write
     with:
       mode: ${{ inputs.dry_run && 'release-dry-run' || 'release' }}
+      skip_macos_app: true
 
   # What ships, built from source with no compilation cache.
   macos:
@@ -70,9 +71,9 @@ jobs:
     uses: ./.github/workflows/macos.yml
     with:
       sign: true
-    # The Sign job reads the release environment's secrets, which a called
-    # workflow sees only when its caller passes secrets; otherwise each is "".
-    secrets: inherit
+    # Only Sign has the release environment. Forwarding APPLE_* explicitly
+    # here would pass empty values (#234).
+    secrets: inherit # zizmor: ignore[secrets-inherit]
 
   macos-dry-run:
     needs: preflight
