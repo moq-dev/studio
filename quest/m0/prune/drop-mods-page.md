@@ -35,7 +35,6 @@ niche features are deleted, `MODS` is unnecessary indirection.
 ## Required
 
 - [Audio is layers](/quest/m0/ux/audio-layers.md) - removes Audio scenes and the MIX page
-- [Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md) - removes Published scenes mod
 - [Delete Replay, Clips, Markers, and the REVIEW page](/quest/m0/prune/drop-replay-review-markers.md) - removes Replay and REVIEW mod
 - [Delete Keep out of the way, Slots, Roles, and Auto-reflow](/quest/m0/prune/drop-smart-layout.md) - removes Smart layout mod
 - [Delete Phone Remote](/quest/m0/prune/drop-phone-remote.md) - removes Phone remote mod

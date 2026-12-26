@@ -78,8 +78,7 @@ impl Levels {
 
 		let mut mixes = BTreeMap::new();
 		for scene in &collection.audio_scenes {
-			// As Listen plays it and viewers hear it, published sources included.
-			let Some(mix) = sources.listened(&scene.name) else {
+			let Some(mix) = sources.mix(&scene.name) else {
 				continue;
 			};
 			let mut history = self.mixes.remove(&scene.name).unwrap_or_default();

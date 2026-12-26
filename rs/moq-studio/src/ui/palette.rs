@@ -251,10 +251,10 @@ impl Panels {
 				("Windows", &listing.windows),
 				("Audio inputs", &listing.audio),
 			];
-			// Never the studio's own virtual cameras, which would feed what
-			// one shows back into itself.
-			let own: Vec<String> = state.cameras().map(|camera| camera.id).collect();
-			let own = |pick: &&Pick| matches!(&pick.source, Source::Camera { id: Some(id) } if own.contains(id));
+			// Exclude the program camera to avoid a feedback loop.
+			let own = state.camera().map(|camera| camera.id);
+			let own =
+				|pick: &&Pick| matches!(&pick.source, Source::Camera { id: Some(id) } if own.as_ref() == Some(id));
 			for (kind, picks) in kinds {
 				for pick in picks.iter().flatten().filter(|pick| !own(pick)) {
 					let name = format!("Add `{}`", pick.name);

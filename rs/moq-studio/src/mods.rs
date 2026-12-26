@@ -23,8 +23,6 @@ pub enum Mod {
 	Multiview,
 	/// Phones paired as remotes.
 	Remote,
-	/// Scenes and sources published on their own, and scenes of their own size.
-	Published,
 	/// The GRAPH page.
 	Graph,
 	/// Where a layer's source shows elsewhere, sharing its look, and a copy
@@ -36,7 +34,7 @@ pub enum Mod {
 
 impl Mod {
 	/// Each mod, in the order the MODS page lists them.
-	pub const ALL: [Self; 11] = [
+	pub const ALL: [Self; 10] = [
 		Self::Guests,
 		Self::Audio,
 		Self::Review,
@@ -45,7 +43,6 @@ impl Mod {
 		Self::Formats,
 		Self::Multiview,
 		Self::Remote,
-		Self::Published,
 		Self::Linked,
 		Self::Graph,
 	];
@@ -59,7 +56,6 @@ impl Mod {
 			Self::Studio => "Studio mode",
 			Self::Multiview => "Multiview",
 			Self::Remote => "Phone remote",
-			Self::Published => "Published scenes",
 			Self::Graph => "Scene graph",
 			Self::Linked => "Linked layers",
 			Self::Guests => "Guest rooms",
@@ -76,7 +72,6 @@ impl Mod {
 			Self::Studio => "For producers who line up the next shot before it airs.",
 			Self::Multiview => "For producers with a second monitor.",
 			Self::Remote => "For streamers away from the desk, or a co-host on a phone.",
-			Self::Published => "For feeding other apps and studios a scene or source of their own.",
 			Self::Graph => "For tinkerers who want to see and wire everything at once.",
 			Self::Linked => "For shows reusing a camera across many scenes.",
 			Self::Guests => "For podcasts and interviews with people joining from a browser.",
@@ -94,7 +89,6 @@ impl Mod {
 			Self::Studio => include_bytes!("../mods/studio.webp"),
 			Self::Multiview => include_bytes!("../mods/multiview.webp"),
 			Self::Remote => include_bytes!("../mods/remote.webp"),
-			Self::Published => include_bytes!("../mods/published.webp"),
 			Self::Graph => include_bytes!("../mods/graph.webp"),
 			Self::Linked => include_bytes!("../mods/linked.webp"),
 			Self::Guests => include_bytes!("../mods/guests.webp"),
@@ -113,9 +107,6 @@ impl Mod {
 			Self::Studio => "Cue a scene off air, then TAKE it or AUTO it live by the transition.",
 			Self::Multiview => "A window of every scene and source, for a second monitor.",
 			Self::Remote => "Phones paired by a QR code drive the scenes, TAKE, and the mutes.",
-			Self::Published => {
-				"Scenes and sources as broadcasts of their own, at their own size, with their own virtual camera."
-			}
 			Self::Graph => "Every source, scene, and audio scene, drawn as one map you can wire.",
 			Self::Linked => {
 				"Where else a layer's source shows, sharing its look, and a copy of its own to edit it apart."
@@ -134,7 +125,6 @@ impl Mod {
 			Self::Studio => &["cue", "take", "preview", "next"],
 			Self::Multiview => &["monitor", "tiles"],
 			Self::Remote => &["phone", "pair", "qr"],
-			Self::Published => &["publish", "broadcast", "scene size", "virtual camera"],
 			Self::Graph => &["wires", "nodes", "map"],
 			Self::Linked => &["linked", "independent", "copy", "shared"],
 			Self::Guests => &["guest", "room", "invite", "interview", "podcast"],

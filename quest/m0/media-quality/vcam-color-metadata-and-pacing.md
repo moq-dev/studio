@@ -12,8 +12,6 @@ momentarily empty.
 
 Non-goals: zero-copy GPU pixel transport for virtual cameras (owned by
 [Zero-copy GPU virtual camera sinks on macOS and Linux](/quest/m1/perf/vcam-zero-copy-gpu.md)),
-removing per-scene virtual cameras (owned by
-[Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md)),
 or macOS CoreMediaIO listener/generation FFI safety (owned by
 [Fix macOS virtual camera FFI safety and camera extension concurrency](/quest/m0/resilience/macos-vcam-ffi-and-extension-safety.md)).
 
@@ -92,5 +90,4 @@ Validation: `just ci` passes on Linux and macOS (including `moq-studio-camera`).
 
 - [Fix macOS virtual camera FFI safety and camera extension concurrency](/quest/m0/resilience/macos-vcam-ffi-and-extension-safety.md) - also modifies `vcam/macos.rs` and `extension.rs`
 - [Zero-copy GPU virtual camera sinks on macOS and Linux](/quest/m1/perf/vcam-zero-copy-gpu.md) - preserves these color tags and stats semantics on the GPU paths
-- [Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md) - removes per-scene virtual cameras
 - [Extract rs/moq-studio-v4l2 crate and run v4l2loopback.yml without Nix or CEF](/quest/m0/ci-speed/v4l2-crate-and-ci.md) - may move `vcam/v4l2.rs` into `rs/moq-studio-v4l2`

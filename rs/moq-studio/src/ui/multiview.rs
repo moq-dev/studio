@@ -110,7 +110,6 @@ fn live(source: &Source) -> bool {
 			| Source::PickedDisplay
 			| Source::PickedWindow
 			| Source::Broadcast { .. }
-			| Source::Layer { .. }
 			| Source::Browser { .. }
 			| Source::Media { .. }
 			| Source::Replay
@@ -423,7 +422,7 @@ impl Inner {
 				let action = Action::Scene(scene.name.clone());
 				SceneTile {
 					name: scene.name.clone(),
-					canvas: scene.canvas(collection.canvas),
+					canvas: collection.canvas,
 					refused: collection.refuses(name),
 					key: self.bindings.get(&action).map(|binding| binding.shown(ctx)),
 					tally,

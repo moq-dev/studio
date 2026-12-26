@@ -76,7 +76,7 @@ render-sw:
     cargo nextest run --locked -p moq-scene --lib --run-ignored only -E 'test(/^compositor::tests::/) | test(/^dark::tests::/) | test(/^browser::layers::tests::/)'
     # The control journey runs here, without `cef` but with OpenH264, as the
     # Flatpak builds: its media file's H.264 needs a software decoder.
-    cargo nextest run --locked -p moq-studio --features openh264 --run-ignored only -E '(test(/^engine::tests::/) - test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app)) | test(/^watch::tests::/) | test(=probe::tests::times_every_canvas) | binary(control)'
+    cargo nextest run --locked -p moq-studio --features openh264 --run-ignored only -E '(test(/^engine::tests::/) - test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app)) | test(=probe::tests::times_every_canvas) | binary(control)'
     cargo nextest run --locked -p moq-studio --features cef --run-ignored only -E 'binary(browser)'
     sh/pipewire-session.sh cargo nextest run --locked -p moq-studio --features pipewire --run-ignored only -E 'test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app)'
 
@@ -119,7 +119,7 @@ mod-pictures:
     declare -A views=(
         [guests]=add_guests [audio]=mix [review]=review_picked [studio]=build_studio
         [layout]=build_slots [formats]=build_dual [multiview]=multiview
-        [remote]=settings_remote_paired [published]=build_published [graph]=graph
+        [remote]=settings_remote_paired [graph]=graph
         [linked]=build_linked
     )
     mkdir -p target

@@ -33,6 +33,6 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSSystemExtensionUsageDescription</key>
-	<string>Shows your program and published scenes as cameras that video-call apps can pick.</string>
+	<string>Shows your program as a camera that video-call apps can pick.</string>
 </dict>
 </plist>

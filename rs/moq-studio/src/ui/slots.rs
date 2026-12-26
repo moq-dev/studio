@@ -13,7 +13,6 @@ use super::*;
 /// closed.
 pub(super) fn placed(state: &State, layer: &Layer, format: Format) -> Vec<Item> {
 	let collection = state.collection();
-	let format = collection.format_of(layer, format);
 	let layers = collection.items(layer).unwrap_or_default();
 	// A layer set free that keeps clear, where it was placed.
 	let items = layers
@@ -38,7 +37,6 @@ pub(super) fn placed(state: &State, layer: &Layer, format: Format) -> Vec<Item> 
 /// way included, so a page in a slot takes input where it is drawn.
 pub(super) fn staged<'a>(state: &'a State, scene: Option<&str>, format: Format) -> std::borrow::Cow<'a, Collection> {
 	let collection = state.collection();
-	let format = scene.map_or(format, |scene| collection.format_of(&Layer::scene(scene), format));
 	let found = scene.and_then(|scene| {
 		let index = collection.scenes.iter().position(|found| found.name == scene)?;
 		let arranged = rendered(state, Some(scene), format, &collection.scenes[index].items)?;
@@ -57,12 +55,8 @@ pub(super) fn staged<'a>(state: &'a State, scene: Option<&str>, format: Format) 
 /// arranged.
 pub(super) fn drawn(state: &State, layer: &Layer, index: usize, format: Format) -> Option<(Rect, Crop)> {
 	let collection = state.collection();
-	let format = collection.format_of(layer, format);
 	let item = &collection.portrayed(collection.items(layer)?.get(index)?, format);
-	let canvas = match collection.dual(layer) {
-		true => collection.canvas_of(format),
-		false => collection.canvas(layer.scene.as_deref()).unwrap_or(collection.canvas),
-	};
+	let canvas = collection.canvas_of(format);
 	let arranged =
 		arranged(state, layer, index, format).filter(|arranged| item.slot.is_some() && !arranged.rect.is_empty());
 	Some(match (arranged, item.slot) {
@@ -82,7 +76,7 @@ pub(super) fn closed(state: &State, layer: &Layer, index: usize) -> bool {
 	};
 	let mut shown = [Format::Landscape, Format::Portrait]
 		.into_iter()
-		.filter(|format| item.shown_in(*format) && collection.format_of(layer, *format) == *format);
+		.filter(|format| item.shown_in(*format) && (*format == Format::Landscape || collection.portrait));
 	shown.all(|format| arranged(state, layer, index, format).is_some_and(|item| item.slot.is_some() && !item.visible))
 }
 
@@ -90,7 +84,6 @@ pub(super) fn closed(state: &State, layer: &Layer, index: usize) -> bool {
 /// once the compositor has arranged its scene.
 pub(super) fn arranged<'a>(state: &'a State, layer: &Layer, index: usize, format: Format) -> Option<&'a Item> {
 	let collection = state.collection();
-	let format = collection.format_of(layer, format);
 	rendered(state, layer.scene.as_deref(), format, collection.items(layer)?)?.get(index)
 }
 
@@ -232,7 +225,7 @@ pub(super) fn assign(state: &mut State, dragged: &Picked, target: &Picked) -> an
 			..held
 		},
 		None => {
-			let dual = state.collection().dual(&target.layer);
+			let dual = state.collection().portrait;
 			let landscape = free(Format::Landscape);
 			Item {
 				slot: None,
@@ -271,7 +264,7 @@ pub(super) fn set_slot(state: &mut State, picked: &Picked, slot: Option<Slot>) -
 		None => drawn(Format::Landscape),
 	};
 	let portrait = match slot {
-		None if collection.dual(&picked.layer) && item.shown_in(Format::Portrait) => {
+		None if collection.portrait && item.shown_in(Format::Portrait) => {
 			let (rect, crop) = drawn(Format::Portrait);
 			Some(Placement { rect, crop })
 		}
@@ -387,7 +380,7 @@ impl Panels {
 	pub(super) fn slots(&mut self, ui: &mut Ui, state: &mut State, index: usize) -> Option<anyhow::Result<()>> {
 		let collection = state.collection();
 		let scene = collection.scenes[index].clone();
-		let format = collection.format_of(&Layer::scene(&scene.name), self.format);
+		let format = self.format;
 		let (arranged, canvas) = match format {
 			Format::Landscape => (scene.arrangement, Canvas::default()),
 			Format::Portrait => (scene.portrait.arrangement, Canvas::default().turned()),
@@ -403,7 +396,7 @@ impl Panels {
 			.color(kit::DIM)
 			.font(kit::ui(11.0)),
 		);
-		if collection.dual(&Layer::scene(&scene.name)) {
+		if collection.portrait {
 			ui.label(
 				egui::RichText::new(format!("Arranged in {}", format.name().to_lowercase()))
 					.color(kit::DIM)

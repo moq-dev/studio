@@ -54,7 +54,6 @@ with another per-frame allocation.
 
 ## Required
 
-- [Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md) - removes per-scene virtual cameras from `vcam.rs`, `vcam/macos.rs`, `vcam/pipewire.rs`, and `vcam/v4l2.rs` before rewriting sinks for zero-copy GPU delivery
 - [Extract rs/moq-studio-v4l2 crate and run v4l2loopback.yml without Nix or CEF](/quest/m0/ci-speed/v4l2-crate-and-ci.md) - extracts `rs/moq-studio-v4l2` so the GPU/pooled v4l2 sink updates the extracted crate rather than conflicting on `vcam/v4l2.rs`
 
 ## Related

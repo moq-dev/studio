@@ -17,7 +17,7 @@ pub(super) struct Cued {
 	pub(super) portrait: Option<Canvas>,
 	/// Whether it is open for editing off air, rather than only cued.
 	pub(super) off_air: bool,
-	/// Why viewers see it anyway, if they do, such as being published.
+	/// Why viewers see it anyway, if they do.
 	pub(super) live: Option<String>,
 	/// The show's transition, which AUTO takes it by, in words.
 	pub(super) transition: String,

@@ -27,8 +27,7 @@ Why this matters:
 
 - `Engine::run_audio` (`rs/moq-studio/src/engine.rs:2214-2220`) computes
   `let frames = (due - written) as usize;` and passes it straight to
-  `mixer.advance(frames)` (`watch::advance` at `rs/moq-studio/src/watch.rs:153-163`
-  does the same until deleted by `drop-compose-and-published`).
+  `mixer.advance(frames)`.
 - Inside `moq-audio` (`moq/rs/moq-audio/src/bus.rs:611-658`), `advance(frames)`
   resizes every mix and mix-minus `Vec<f32>` to `frames * channels` in one
   contiguous allocation whose capacity `buffer.clear()` never shrinks. A
@@ -53,8 +52,6 @@ Implementation steps:
        `tracing::warn!` (and diagnostic event if
        [Add bounded local pipeline diagnostics and frame-budget telemetry](/quest/m0/resilience/local-pipeline-diagnostics.md)
        has landed) reporting the skipped duration.
-   - Apply the same guard in `watch::advance` if `rs/moq-studio/src/watch.rs`
-     still exists.
 2. **Tests**:
    - Add a paused-clock (`kio::clock`) unit test advancing time by 1 hour on
      `Engine::run_audio` (or the extracted tick helper) and asserting it
@@ -75,4 +72,3 @@ Validation: `just ci` passes.
 ## Related
 
 - [Add bounded local pipeline diagnostics and frame-budget telemetry](/quest/m0/resilience/local-pipeline-diagnostics.md) - surfaces audio clock jumps in local diagnostics
-- [Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md) - removes `watch::advance`

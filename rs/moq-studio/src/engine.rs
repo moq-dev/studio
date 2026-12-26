@@ -1,28 +1,25 @@
 //! Everything behind the window: the GPU, the sources, the program clock that
 //! draws the canvas and mixes the audio, and, while on air ([`air`]), the
 //! broadcast it encodes into: the program, at the canvas size and at half of
-//! it ([`crate::ladder`]), and each published scene's beneath it, at its own
-//! size and half. The relays serve those broadcasts, and recordings read the
+//! it ([`crate::ladder`]), with optional portrait renditions. Recordings read the
 //! program or a scene, on air or not. Each local source's own track stays in
 //! a broadcast of the studio's own, which recordings read too, as they read
 //! each broadcast source from the relays.
 //!
 //! Threads:
-//! - **program** draws preview, program, and each published scene once per
+//! - **program** draws preview, program and the recorded scene once per
 //!   canvas frame and hands each to each rendition's encoder its gate lets
 //!   encode, scaled to the rendition and stamped with the program clock.
 //! - **audio** advances the audio bus, and with it each audio scene's mix, on
 //!   the same clock.
 //! - **audio-record** encodes the audio scene recordings hold into the
 //!   recording broadcast's own audio while a recording reads it.
-//! - While on air, the program audio, each published scene's, and each
-//!   guest's return feed, a mix-minus, encode on the tokio runtime.
+//! - While on air, the program audio and each guest's mix-minus return
+//!   feed encode on the tokio runtime.
 //! - **encode**: one per program rendition, which waits for each program copy
 //!   and encodes it. A new canvas size or frame rate starts new renditions.
 //! - Recordings write their files on the tokio runtime.
-//! - **vcam**: one per virtual camera on, the program's or a published
-//!   scene's, which waits for each copy the camera takes and hands it to the
-//!   camera's backend.
+//! - **vcam** waits for each copy of the program and hands it to the camera backend.
 //! - **source-***: one per running source, since a capture stream may not
 //!   leave the thread that opened it.
 //! - **autosave** writes the collection and its history to their files once
@@ -150,9 +147,7 @@ pub struct State {
 	pub takes: u64,
 	pub sources: Sources,
 	pub compositor: Compositor,
-	/// Each virtual camera on: the program's under `None`, and each published
-	/// scene's under its name.
-	cameras: BTreeMap<Option<String>, crate::vcam::Camera>,
+	camera: Option<crate::vcam::Camera>,
 	/// Edited since the sources were last synced.
 	stale: bool,
 	/// For the autosave, which writes the collection once edits settle.
@@ -224,17 +219,9 @@ impl State {
 		self.compositor.dark(capture, now)
 	}
 
-	/// How the program's virtual camera, or the published scene `scene`'s,
-	/// is doing, or `None` while it is off.
-	pub fn camera(&self, scene: Option<&str>) -> Option<crate::vcam::Status> {
-		self.cameras
-			.get(&scene.map(str::to_string))
-			.map(crate::vcam::Camera::status)
-	}
-
-	/// How each virtual camera on is doing.
-	pub fn cameras(&self) -> impl Iterator<Item = crate::vcam::Status> {
-		self.cameras.values().map(crate::vcam::Camera::status)
+	/// How the program's virtual camera is doing, if enabled.
+	pub fn camera(&self) -> Option<crate::vcam::Status> {
+		self.camera.as_ref().map(crate::vcam::Camera::status)
 	}
 
 	pub fn collection(&self) -> &Collection {
@@ -350,13 +337,12 @@ impl State {
 	}
 
 	/// Make `collection`, which the edits `made` led to from the current one,
-	/// the one drawn, once the compositor fits its scenes' sizes. The scenes
+	/// the one drawn, once the compositor fits its canvas. The scenes
 	/// in preview and on program follow the renames and removals `made` holds,
 	/// each edit read against the collection it was made to, and any
-	/// `collection` lacks is dropped. Edits that remove a scene on air, leave
-	/// one drawing the program, or make one another size than the program,
-	/// are refused, changing nothing. Returns the layers keeping clear it
-	/// saved elsewhere, as [`moved`] finds them.
+	/// `collection` lacks is dropped. Refuse edits that remove a scene on air
+	/// or make it draw the program. Returns the layers keeping clear it saved
+	/// elsewhere, as [`moved`] finds them.
 	fn adopt(&mut self, collection: Collection, made: &[Edit]) -> anyhow::Result<Vec<Moved>> {
 		let mut before = self.collection.clone();
 		let mut renames = Vec::with_capacity(made.len());
@@ -413,7 +399,7 @@ impl State {
 		shown
 	}
 
-	/// Each published or recorded scene drawn beside program, not on air, and
+	/// A recorded scene drawn beside program, off air, and
 	/// the sources whose pictures it [places](Self::placed).
 	fn beside(&self) -> Vec<(&str, BTreeSet<String>)> {
 		let on_air: Vec<&str> = self.compositor.on_air().collect();
@@ -537,7 +523,7 @@ impl State {
 
 	/// Why viewers see the scene called `scene`, which is not on program, if
 	/// they do, so an edit to it off air reaches them: it is leaving program
-	/// in a transition, published or recorded on its own, or drawn through a
+	/// in a transition, recorded on its own, or drawn through a
 	/// scene source by a scene they see or by an always-on-top layer.
 	pub fn seen(&self, scene: &str) -> Option<String> {
 		let collection = &self.collection;
@@ -545,15 +531,10 @@ impl State {
 		if self.compositor.on_air().any(|on| on == scene) && program != Some(scene) {
 			return Some("it is leaving program in a transition".into());
 		}
-		if collection.scene(scene).is_some_and(|found| found.published) {
-			return Some("it is published as a broadcast of its own".into());
-		}
 		if self.compositor.live().any(|drawn| drawn == scene) {
 			return Some("it is recorded".into());
 		}
-		let published = collection.scenes.iter().filter(|found| found.published);
-		let roots = self.compositor.live().chain(published.map(|found| found.name.as_str()));
-		let roots = roots.map(Some).chain([None]);
+		let roots = self.compositor.live().map(Some).chain([None]);
 		for root in roots {
 			let items = self.drawn(root);
 			if items
@@ -816,10 +797,8 @@ fn moved(before: &Collection, after: &Collection) -> Vec<Moved> {
 /// Refuse edits, each read as its [`Collection::renames`], that remove a
 /// scene `on_air` program draws, so a slip cannot put black on air, or that
 /// leave one in `collection` unable to go on program, as
-/// [`Collection::refuses`] says: drawing the program into itself, another
-/// size than the program, or of its own size while the show goes out in
-/// portrait too, with no portrait picture. A reload that leaves one out
-/// still drops it, having nothing to show instead.
+/// [`Collection::refuses`] says, by drawing the program into itself.
+/// A reload that leaves one out still drops it.
 fn keep_on_air<'a>(
 	on_air: impl IntoIterator<Item = &'a str>,
 	renames: &'a [BTreeMap<String, Option<String>>],
@@ -854,17 +833,12 @@ pub struct Stats {
 	/// The recording's own video, of the program or the scene recordings
 	/// hold.
 	pub recording: Arc<VideoStats>,
-	/// Each published scene's video, by the scene's name, while it is
-	/// published.
-	published: Mutex<BTreeMap<String, Arc<VideoStats>>>,
 	/// The portrait picture's renditions in the program's broadcast, while on
 	/// air and the show goes out in both.
 	portrait: Mutex<Option<Arc<VideoStats>>>,
-	/// The video encoders open: the program's, each published scene's, the
-	/// recording's, and the sources'.
+	/// The video encoders open for program, recording and local sources.
 	pub sessions: Sessions,
-	/// Each published track's share of the connection's bandwidth, by name: a
-	/// published scene's prefixed with its own.
+	/// Each program track's share of the connection's bandwidth, by name.
 	grants: Mutex<BTreeMap<String, bandwidth::Consumer>>,
 	/// Why the audio stopped, if it did.
 	audio_error: Mutex<Option<String>>,
@@ -873,8 +847,7 @@ pub struct Stats {
 	recording_audio_error: Mutex<Option<String>>,
 }
 
-/// How the program's video, a published scene's, or the recording's is
-/// doing.
+/// How the program or recording video is doing.
 #[derive(Default)]
 pub struct VideoStats {
 	/// What each of its video encoders costs: a published video's full size
@@ -897,10 +870,7 @@ pub struct VideoStats {
 	encoder: Mutex<EncoderName>,
 	/// Why the video stopped, if it did, until a new rendition starts.
 	error: Mutex<Option<String>>,
-	/// Why a published scene's own audio stopped, if it did.
-	audio_error: Mutex<Option<String>>,
-	/// Which video this is, so a scene published again under its name is
-	/// told from the one before, whose counters it does not continue.
+	/// A new portrait encoder after a restart counts its frames afresh.
 	generation: Generation,
 }
 
@@ -994,23 +964,9 @@ impl VideoStats {
 		tracing::error!(%err, "video stopped");
 		*self.error.lock().unwrap() = Some(format!("video: {err}"));
 	}
-
-	/// Why a published scene's own audio stopped, if it did.
-	pub fn audio_error(&self) -> Option<String> {
-		self.audio_error.lock().unwrap().clone()
-	}
-
-	fn fail_audio(&self, err: impl std::fmt::Display) {
-		*self.audio_error.lock().unwrap() = Some(format!("audio: {err}"));
-	}
 }
 
 impl Stats {
-	/// Each published scene's video, by the scene's name.
-	pub fn published(&self) -> BTreeMap<String, Arc<VideoStats>> {
-		self.published.lock().unwrap().clone()
-	}
-
 	/// Each published track's share of the connection's bandwidth now, by name:
 	/// `None` while the connection has no estimate.
 	pub fn grants(&self) -> BTreeMap<String, Option<bandwidth::Rate>> {
@@ -1066,8 +1022,7 @@ pub struct Relay {
 /// or not: the clock, the local sources' tracks, and the recording's own
 /// broadcast.
 pub struct Program {
-	/// What every catalog's timestamps are on: the recording's, the program's
-	/// each time it goes live, and each published scene's.
+	/// The clock shared by the live and recording catalogs.
 	clock: moq_mux::Clock,
 	/// Where the program clock started on [`clock`](Self::clock).
 	epoch: Duration,
@@ -1075,9 +1030,6 @@ pub struct Program {
 	sources: moq_scene::publish::Publish,
 	/// [`Renditions::reclaim`].
 	reclaim: Option<Sessions>,
-	/// The sources published independently, whose tracks the broadcast on air
-	/// carries beside the program's.
-	published: tokio::sync::watch::Sender<BTreeSet<String>>,
 	/// What a recording reads the program from, on the same clock.
 	recording: moq_net::origin::Route,
 	/// The recording broadcast's catalog, held for as long as the engine runs,
@@ -1119,7 +1071,7 @@ impl Program {
 
 	/// Encode the local sources' tracks on program, whether or not anything
 	/// reads them, so a replay of one has its past: the pictures `shown` in a
-	/// scene on air or a published or recorded scene drawn, and the sound the
+	/// scene on air or recorded, and the sound the
 	/// audio scene on program plays. A media file heard and not shown encodes
 	/// only its sound.
 	fn on_program(&self, state: &State, shown: BTreeSet<String>) {
@@ -1130,23 +1082,10 @@ impl Program {
 			.filter(|(name, _)| state.sources.plays(program, name))
 			.map(|(name, _)| name.to_string())
 			.collect();
-		let published = &state.collection.published;
-		self.published.send_if_modified(|current| {
-			let changed = !current.iter().eq(published.keys());
-			if changed {
-				*current = published.keys().cloned().collect();
-			}
-			changed
-		});
-		// Without replays, only what reads a source encodes it.
-		let (mut shown, mut heard): (BTreeSet<String>, BTreeSet<String>) =
-			match self.replays.load(std::sync::atomic::Ordering::Relaxed) {
-				true => (shown, heard),
-				false => Default::default(),
-			};
-		// Published, a source encodes as though on program.
-		shown.extend(published.keys().cloned());
-		heard.extend(published.keys().cloned());
+		let (shown, heard) = match self.replays.load(std::sync::atomic::Ordering::Relaxed) {
+			true => (shown, heard),
+			false => Default::default(),
+		};
 		self.sources
 			.set_on_program(moq_scene::publish::OnProgram { shown, heard });
 	}
@@ -1333,7 +1272,7 @@ impl Engine {
 				takes: 0,
 				sources,
 				compositor,
-				cameras: BTreeMap::new(),
+				camera: None,
 				stale: false,
 				edits: autosave.edits(),
 				renamed: Vec::new(),
@@ -1377,7 +1316,7 @@ impl Engine {
 		// Probed now, so a scene a recording cannot encode says so before
 		// anyone records it, and opened before the program clock starts the
 		// sources. It opens its session only once recorded.
-		let (_, recorded) = recorded(engine.state.lock().unwrap().collection());
+		let recorded = engine.state.lock().unwrap().collection().canvas;
 		let recording = Line::open(recording, recorded).await;
 		// Each worker holds the engine, so one that cannot start stops those
 		// already running, which would otherwise keep this engine and its
@@ -1523,7 +1462,7 @@ impl Engine {
 	/// Stop the program clock, then wait for each rendition's encoder, of
 	/// every picture, to publish the copies on their way to it and what it
 	/// still holds, and to end its video track, so quitting loses none of the
-	/// program's last pictures; a published scene's catalog then finishes too.
+	/// program's last pictures.
 	/// The audio ends its tracks too, and then the recording's catalog
 	/// finishes, so a recording reading the program reaches its end. Then stop
 	/// every source, which finishes its own track on its thread, and the
@@ -1758,11 +1697,10 @@ impl Engine {
 			if collection.audio_scene(monitor.name()).is_none() {
 				monitor.set_name(program);
 			}
-			// What viewers hear, published sources included, or the source
-			// played alone.
+			// Listen to an audio scene or a single source.
 			let mix = match monitor.solo() {
 				Some(_) => state.sources.soloed(),
-				None => state.sources.listened(monitor.name()),
+				None => state.sources.mix(monitor.name()),
 			};
 			if let Some(mix) = mix {
 				monitor.play(mix.clone());
@@ -1787,10 +1725,7 @@ impl Engine {
 		let stats = &self.stats;
 		// A stalled picture matters where a live scene draws it: a scene on air,
 		// including one leaving in a transition, the top layer over them, or a
-		// published or recorded scene drawn.
-		// Stalled sound matters only if an audio scene viewers hear plays it:
-		// the one on program or one a published scene carries, not one only
-		// listened to. A source that stopped matters either way.
+		// recorded scene. Only the program mix goes out to viewers.
 		let (stalled, dark, stopped, uploaded) = {
 			let state = self.state.lock().unwrap();
 			let on_program = state.on_program();
@@ -1805,20 +1740,9 @@ impl Engine {
 			};
 			let collection = &state.collection;
 			let program_audio = collection.program_audio();
-			let published: Vec<(&str, Option<&str>)> = collection
-				.scenes
-				.iter()
-				.filter(|scene| scene.published)
-				.map(|scene| (scene.name.as_str(), collection.published_audio(&scene.name)))
-				.collect();
-			let plays = |audio: Option<&str>, name: &str| audio.is_some_and(|audio| state.sources.plays(audio, name));
 			let heard = |name: &str| health::Live {
-				program: plays(program_audio, name),
-				scenes: published
-					.iter()
-					.filter(|(_, audio)| plays(*audio, name))
-					.map(|(scene, _)| scene.to_string())
-					.collect(),
+				program: program_audio.is_some_and(|audio| state.sources.plays(audio, name)),
+				scenes: Vec::new(),
 			};
 			let stalled = state
 				.sources
@@ -1899,15 +1823,9 @@ impl Engine {
 			}
 		};
 		// The program's output stops with the audio too.
-		let program = (None, video(&stats.video, stats.error()));
-		let published = stats.published().into_iter();
-		let published = published.map(|(name, stats)| {
-			let failed = stats.error().or_else(|| stats.audio_error());
-			(Some(name), video(&stats, failed))
-		});
 		health::Local {
 			rendered: stats.rendered.load(Ordering::Relaxed),
-			broadcasts: std::iter::once(program).chain(published).collect(),
+			program: video(&stats.video, stats.error()),
 			portrait: stats.portrait().map(|portrait| video(&portrait, portrait.error())),
 			grants: stats.grants(),
 			stalled,
@@ -1917,52 +1835,25 @@ impl Engine {
 		}
 	}
 
-	/// Turn the program's virtual camera, or the published scene `scene`'s,
-	/// on or off. Turning it on fails, saying why, when the scene is not
-	/// published; the camera's status says why when this machine has no way
-	/// to publish one. A scene's camera turns off once the scene is no longer
-	/// published under its name.
-	pub fn set_camera(&self, scene: Option<&str>, on: bool) -> anyhow::Result<()> {
-		let canvas = {
-			let state = self.state.lock().unwrap();
-			match scene {
-				None => state.compositor.canvas(),
-				Some(scene) => published(&state.collection)
-					.into_iter()
-					.find(|(name, _)| name == scene)
-					.map(|(_, canvas)| canvas)
-					.with_context(|| format!("scene `{scene}` is not published"))?,
-			}
-		};
-		// Opened and closed outside the lock, so the program clock does not
-		// wait on the camera's backend.
-		let key = scene.map(str::to_string);
-		let previous = match on {
-			true => {
-				let camera = crate::vcam::Camera::open(&self.gpu.device, &self.gpu.queue, scene, canvas)?;
-				self.state.lock().unwrap().cameras.insert(key, camera)
-			}
-			false => self.state.lock().unwrap().cameras.remove(&key),
-		};
-		drop(previous);
+	/// Turn the program camera on or off. Only the camera thread waits
+	/// for the system to open or close the device.
+	pub fn set_camera(&self, on: bool) -> anyhow::Result<()> {
+		let mut state = self.state.lock().unwrap();
+		if on && state.camera.is_none() {
+			state.camera = Some(crate::vcam::Camera::open(
+				&self.gpu.device,
+				&self.gpu.queue,
+				state.compositor.canvas(),
+			)?);
+		} else if !on {
+			state.camera = None;
+		}
 		Ok(())
 	}
 
-	/// Draw the program and each published scene once per tick of the program
-	/// clock, and hand each to its renditions' encoders, stamped `epoch` past
-	/// `start`, while their gates let them encode. On air, that is the full
-	/// size every frame unless on demand, otherwise only while anyone watches
-	/// it, and the half size only while anyone watches it; off air, the
-	/// program and the published scenes encode nothing. The program, or the
-	/// scene recordings hold, goes to `recording`, the recording's own
-	/// encoder, which encodes only while recording.
-	///
-	/// A published or recorded scene is drawn only while one of its encoders
-	/// or virtual camera takes the frame, so one nobody reads costs no
-	/// drawing. Drawing outlives the encoders: a failed output stops copying
-	/// its picture, and the scenes keep moving. Each virtual camera on takes
-	/// every frame of what it shows while an app reads it, and one whose
-	/// scene is no longer published turns off.
+	/// Draw the program once per tick and feed its active renditions on the
+	/// same timeline. A recording can take the program or a scene of its own.
+	/// The camera copies the program only while an app reads it.
 	///
 	/// Runs until the studio [stops](Self::stop), and returns once every
 	/// rendition's encode thread has finished its track.
@@ -1977,28 +1868,18 @@ impl Engine {
 
 		loop {
 			let tick = clock.tick().await;
-			// The cameras of scenes no longer published, closed once the lock
-			// is let go, so the UI does not wait on their backends.
-			let mut closed: Vec<crate::vcam::Camera> = Vec::new();
 			if *self.stopped.borrow() {
 				// A stream handed over since is ended too, and one asked to end
 				// finds nothing left to wait for.
 				let (start, _end) = self.handoff.lock().unwrap().close();
 				// Without a sender, each encoder publishes what it was sent and
 				// still holds, then finishes its track.
-				retired.push(recording.end(None));
-				let mut compositions = Vec::new();
+				retired.push(recording.end());
 				for lines in air.take().into_iter().chain(start) {
-					let ending = lines.end();
-					retired.extend(ending.ended);
-					compositions.extend(ending.composition);
+					retired.extend(lines.end());
 				}
 				for ended in retired {
 					ended.join();
-				}
-				// Once the video it composes has ended.
-				for mut composition in compositions {
-					composition.finish();
 				}
 				return;
 			}
@@ -2014,13 +1895,11 @@ impl Engine {
 					.or_else(|| starting.take())
 					.map(air::Lines::end)
 					.unwrap_or_default();
-				// The scenes unpublished on air too, so each finishes its
-				// track before the stream's sessions close.
-				ending.ended.append(&mut retired);
+				// Wait for portrait encoders retired during this stream too.
+				ending.append(&mut retired);
 				if let Err(ending) = reply.send(ending) {
-					retired.extend(ending.ended);
+					retired.extend(ending);
 				}
-				self.stats.published.lock().unwrap().clear();
 				self.stats.portrait.lock().unwrap().take();
 			}
 			if let Some(starting) = starting {
@@ -2031,16 +1910,10 @@ impl Engine {
 			let drawn = {
 				let mut guard = self.state.lock().unwrap();
 				let state = &mut *guard;
-				let synced = std::mem::take(&mut state.stale);
-				if synced {
+				if std::mem::take(&mut state.stale) {
 					self.sync(state);
 				}
 
-				// On air, each published scene's line starts once it is
-				// published, in a broadcast of its own, and ends once it no
-				// longer is; the portrait picture's, in the program's
-				// broadcast, while the show goes out in portrait.
-				let published = published(&state.collection);
 				let portrait = state.collection.portrait_canvas();
 				if let Some(air) = &mut air {
 					let stats = &self.stats;
@@ -2052,71 +1925,9 @@ impl Engine {
 					if portrait.is_none() {
 						stats.portrait.lock().unwrap().take();
 					}
-					let gone: Vec<String> = air
-						.lines
-						.keys()
-						.filter(|line| !published.iter().any(|(name, _)| *line == name))
-						.cloned()
-						.collect();
-					for name in gone {
-						if let Some(Some((line, broadcast))) = air.lines.remove(&name) {
-							retired.push(line.end(Some(broadcast)));
-						}
-						self.stats.published.lock().unwrap().remove(&name);
-					}
-					for (name, canvas) in &published {
-						let started = !air.lines.contains_key(name);
-						let extras = &air.extras;
-						let line = air.lines.entry(name.clone()).or_insert_with(|| {
-							let video = Arc::new(VideoStats::default());
-							self.stats
-								.published
-								.lock()
-								.unwrap()
-								.insert(name.to_string(), video.clone());
-							extras
-								.start(name, *canvas, video.clone())
-								.inspect_err(|err| video.fail(format!("{err:#}")))
-								.ok()
-						});
-						// Its audio follows the audio scene it carries from now on,
-						// leaving out the sources published independently.
-						let mix = state
-							.collection
-							.published_audio(name)
-							.and_then(|audio| state.sources.mix(audio));
-						if (synced || started)
-							&& let Some((_, broadcast)) = line
-							&& let Some(mix) = mix
-						{
-							broadcast.audio.set(mix.clone());
-						}
-					}
 				}
-				closed.extend(
-					state
-						.cameras
-						.extract_if(.., |scene, _| {
-							scene
-								.as_ref()
-								.is_some_and(|scene| !published.iter().any(|(name, _)| name == scene))
-						})
-						.map(|(_, camera)| camera),
-				);
-				let (recorded, recorded_canvas) = recorded(&state.collection);
-				let cameras = &state.cameras;
-				let lines = air.as_ref().map(|air| &air.lines);
-				let wants = |name: &str| {
-					matches!(lines.and_then(|lines| lines.get(name)), Some(Some((line, _))) if line.wants())
-						|| cameras
-							.get(&Some(name.to_string()))
-							.is_some_and(crate::vcam::Camera::wanted)
-				};
-				let mut outputs: BTreeMap<&str, bool> =
-					published.iter().map(|(name, _)| (name.as_str(), wants(name))).collect();
-				if let Some(scene) = &recorded {
-					*outputs.entry(scene).or_default() |= recording.wants();
-				}
+				let recorded = state.collection.recorded();
+				let outputs = recorded.map(|name| (name, recording.wants())).into_iter().collect();
 				state.compositor.set_outputs(outputs);
 
 				// Before drawing, so a media file that restarts going on program
@@ -2130,42 +1941,21 @@ impl Engine {
 					continue;
 				}
 				self.program.on_program(state, shown);
-				if let Some(air) = &mut air {
-					air.composition.compose(state, at, tick);
-				}
 				let compositor = &state.compositor;
-				for (scene, camera) in &mut state.cameras {
-					match scene {
-						// An app reading it cannot place the layers itself.
-						None => camera.offer(Some(compositor.layered()), compositor.canvas()),
-						Some(scene) => {
-							let Some((_, canvas)) = published.iter().find(|(name, _)| name == scene) else {
-								continue;
-							};
-							let picture = compositor.output(scene).and_then(moq_scene::Output::texture);
-							camera.offer(picture, *canvas);
-						}
-					}
+				if let Some(camera) = &mut state.camera {
+					camera.offer(compositor.program(), compositor.canvas());
 				}
 				let program = (compositor.program().clone(), compositor.canvas());
-				let texture = |scene: &str| compositor.output(scene).and_then(moq_scene::Output::texture).cloned();
+				let recording = match recorded {
+					Some(name) => compositor.output(name).and_then(moq_scene::Output::texture).cloned(),
+					None => Some(program.0.clone()),
+				};
 				Drawn {
 					portrait: compositor.portrait().map(|(texture, canvas)| (texture.clone(), canvas)),
-					published: published
-						.into_iter()
-						.map(|(name, canvas)| {
-							let texture = texture(&name);
-							(name, texture, canvas)
-						})
-						.collect(),
-					recorded: match recorded {
-						Some(scene) => (texture(&scene), recorded_canvas),
-						None => (Some(program.0.clone()), program.1),
-					},
+					recorded: recording,
 					program,
 				}
 			};
-			drop(closed);
 			self.stats.rendered.fetch_add(1, Ordering::Relaxed);
 
 			let timestamp = moq_net::Timestamp::try_from(at).ok();
@@ -2175,17 +1965,11 @@ impl Engine {
 				framerate = canvas.framerate;
 				clock = program_clock(tick.saturating_add(period(framerate)), framerate);
 			}
-			let (texture, recorded) = drawn.recorded;
-			recording.feed(texture.as_ref(), recorded, timestamp);
+			recording.feed(drawn.recorded.as_ref(), canvas, timestamp);
 			if let Some(air) = &mut air {
 				air.main.feed(Some(&program), canvas, timestamp);
 				if let (Some(line), Some((texture, canvas))) = (&mut air.portrait, &drawn.portrait) {
 					line.feed(Some(texture), *canvas, timestamp);
-				}
-				for (name, texture, canvas) in drawn.published {
-					if let Some(Some((line, _))) = air.lines.get_mut(&name) {
-						line.feed(texture.as_ref(), canvas, timestamp);
-					}
 				}
 			}
 		}
@@ -2362,12 +2146,10 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, canvas: Canvas, start: Instant) 
 		live: false,
 		stats: stats.clone(),
 		video: stats.recording.clone(),
-		grants: String::new(),
 		preference: 0,
 	};
 	let (input, options) = audio_options();
 	let recorded_audio = moq_audio::encode::Producer::new(&mut recorder, recorded.clone(), input, &options)?;
-	let (published, _) = tokio::sync::watch::channel(BTreeSet::new());
 
 	Ok((
 		Program {
@@ -2375,7 +2157,6 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, canvas: Canvas, start: Instant) 
 			epoch,
 			sources: sources.clone(),
 			reclaim,
-			published,
 			recording,
 			recorded,
 			local,
@@ -2388,7 +2169,7 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, canvas: Canvas, start: Instant) 
 		},
 	))
 }
-/// What the program audio, the recording's, and each published scene's encode:
+/// What the program and recording encode for audio:
 /// the bus's mix, as Opus at [`AUDIO_BITRATE`] on a track called `audio`.
 fn audio_options() -> (moq_audio::encode::Input, moq_audio::encode::Options) {
 	let bus = moq_audio::bus::Config::default();
@@ -2421,7 +2202,7 @@ impl Role {
 	}
 }
 
-/// Where the program's or a published scene's video is published, a canvas
+/// Where the program's video is published, a canvas
 /// at a time, each rendition its own track, since a track never changes what
 /// it carries; or where the recording's own video goes, of the program or the
 /// scene it holds.
@@ -2455,10 +2236,6 @@ struct Renditions {
 	stats: Arc<Stats>,
 	/// How this video is doing.
 	video: Arc<VideoStats>,
-	/// What each track's grant is listed under in [`Stats::grants`], before
-	/// its name: empty for the program, and a published scene's name and a
-	/// slash.
-	grants: String,
 	/// Each rendition's [preference](hang::catalog::VideoConfig::preference):
 	/// zero, or lower for the portrait picture's, which shares the program's
 	/// catalog, so a viewer without a viewport takes the show's main format.
@@ -2546,7 +2323,7 @@ impl Renditions {
 						ceilings.get(rank + 1).copied(),
 						role == Role::Canvas && !self.on_demand,
 					);
-					let grant = format!("{}{}", self.grants, track.name());
+					let grant = track.name().to_string();
 					self.stats.grants.lock().unwrap().insert(grant.clone(), gate.grant());
 					(gate, Some(grant))
 				}
@@ -2739,9 +2516,6 @@ struct Ended {
 	threads: Vec<std::thread::JoinHandle<()>>,
 	/// Holds the encode threads it was waiting on.
 	probe: Option<std::thread::JoinHandle<anyhow::Result<Probe>>>,
-	/// A published scene's broadcast, dropped only after the threads, so its
-	/// catalog finishes after the video it lists.
-	_broadcast: Option<Broadcast>,
 }
 
 impl Ended {
@@ -2877,9 +2651,8 @@ impl Line {
 	}
 
 	/// Stop handing the renditions frames, so each encode thread publishes
-	/// what it holds and finishes its track, then ends a published scene's
-	/// `broadcast`.
-	fn end(mut self, broadcast: Option<Broadcast>) -> Ended {
+	/// what it holds and finishes its track.
+	fn end(mut self) -> Ended {
 		let mut threads = std::mem::take(&mut self.ending);
 		threads.extend(
 			self.ladder
@@ -2892,14 +2665,9 @@ impl Line {
 		Ended {
 			threads,
 			probe: self.probing.map(|(_, probe)| probe),
-			_broadcast: broadcast,
 		}
 	}
 }
-
-/// Each published scene's line and broadcast, or `None` once it failed to
-/// start, which is not retried until it starts again.
-type Lines = BTreeMap<String, Option<(Line, Broadcast)>>;
 
 /// What one tick drew, for the encoders.
 struct Drawn {
@@ -2908,184 +2676,8 @@ struct Drawn {
 	/// The portrait picture, at its canvas, while the show goes out in
 	/// portrait.
 	portrait: Option<(wgpu::Texture, Canvas)>,
-	/// Each published scene, unless not drawn, at its canvas.
-	published: Vec<(String, Option<wgpu::Texture>, Canvas)>,
-	/// What recordings hold, unless not drawn, at its canvas.
-	recorded: (Option<wgpu::Texture>, Canvas),
-}
-
-/// Each published scene in `collection`, with its canvas.
-fn published(collection: &Collection) -> Vec<(String, Canvas)> {
-	let published = collection.scenes.iter().filter(|scene| scene.published);
-	published
-		.map(|scene| (scene.name.clone(), scene.canvas(collection.canvas)))
-		.collect()
-}
-
-/// What recordings hold in `collection`: the scene it records, or `None` for
-/// the program, with its canvas.
-fn recorded(collection: &Collection) -> (Option<String>, Canvas) {
-	let scene = collection.recorded();
-	let canvas = collection.canvas(scene).unwrap_or(collection.canvas);
-	(scene.map(str::to_string), canvas)
-}
-
-/// A published scene's broadcast, whose catalog finishes and which closes
-/// when dropped.
-struct Broadcast {
-	publication: moq_net::origin::Route,
-	/// Lists the scene's video and audio.
-	catalog: moq_scene::publish::Catalog,
-	/// The audio scene its audio carries, as the collection picks it.
-	audio: mix::Pick,
-	/// Dropped to finish its audio track.
-	_audio_stop: tokio::sync::oneshot::Sender<()>,
-	/// Its audio's claim on the connection's bandwidth, which it does not
-	/// follow, as the program's.
-	_audio_grant: bandwidth::Reservation,
-	/// Its grading, while live, which stops with it.
-	_graded: Option<health::Graded>,
-}
-
-impl Drop for Broadcast {
-	fn drop(&mut self) {
-		// Fails only once the catalog failed, which ended its track already.
-		let _ = self.catalog.finish();
-		self.publication.broadcast().close();
-	}
-}
-
-/// What starts each published scene's broadcast: beneath the program's path,
-/// on its clock, sharing its connection's bandwidth.
-struct Extras {
-	origin: moq_net::origin::Producer,
-	path: moq_net::Path,
-	clock: moq_mux::Clock,
-	/// Where the program audio's timestamps start on that clock, which each
-	/// scene's audio is stamped against too.
-	epoch: Duration,
-	/// Where each scene's audio encodes: never the program thread that
-	/// starts it, so encoding never holds up a frame.
-	runtime: tokio::runtime::Handle,
-	gpu: Gpu,
-	bandwidth: bandwidth::Allocator,
-	on_demand: bool,
-	live: bool,
-	stats: Arc<Stats>,
-	/// [`Renditions::reclaim`].
-	reclaim: Option<Sessions>,
-	/// Where each published scene's broadcast is graded, while live.
-	graded: Option<health::Scenes>,
-}
-
-impl Extras {
-	/// Publish the scene `name`, drawn at `canvas`, and the [`Line`] that
-	/// encodes its video, reporting in `video`. Its encoders are probed for on
-	/// the line's first feed, off the program clock, for a scene published
-	/// while the studio runs.
-	fn start(&self, name: &str, canvas: Canvas, video: Arc<VideoStats>) -> anyhow::Result<(Line, Broadcast)> {
-		let (renditions, broadcast) = self.publish(name, video)?;
-		Ok((Line::new(renditions, canvas, None, false), broadcast))
-	}
-
-	/// Publish the scene `name` at its own path beneath the program's
-	/// broadcast, with audio of its own, which encodes the audio scene it is
-	/// [picked](Broadcast::audio) on the runtime, and where its video goes,
-	/// reporting in `video`. Its own, rather than the program's by
-	/// reference, so picking another audio scene never changes the track its
-	/// viewers play.
-	fn publish(&self, name: &str, video: Arc<VideoStats>) -> anyhow::Result<(Renditions, Broadcast)> {
-		let path = moq_net::Path::new(name)
-			.and_then(|name| self.path.join(&name))
-			.with_context(|| format!("cannot publish scene `{name}`"))?;
-		if self.live {
-			let (_, echo) = health::echo(&self.path)?;
-			anyhow::ensure!(
-				path != echo,
-				"scene `{name}` would publish where viewers report back; rename it to publish it"
-			);
-		}
-		anyhow::ensure!(
-			name != moq_scene::composition::PATH,
-			"scene `{name}` would publish where the composition is; rename it to publish it"
-		);
-		let publication = self
-			.origin
-			.route(&path, moq_net::origin::RouteOptions::hidden())
-			.with_context(|| format!("cannot create the broadcast of scene `{name}`"))?;
-		let mut broadcast = publication.broadcast().clone();
-		let config = moq_mux::catalog::Config::default()
-			.with_catalog(Default::default())
-			.with_clock(self.clock.clone());
-		let mut catalog = moq_scene::publish::Catalog::new(&mut broadcast, config)?;
-		let (input, options) = audio_options();
-		let rate = input.sample_rate;
-		let mut audio = moq_audio::encode::Producer::new(&mut broadcast, catalog.clone(), input, &options)?;
-		let audio_grant = self.bandwidth.reserve(&audio.demand(), AUDIO_BITRATE);
-		let pick = mix::Pick::default();
-		let mut follow = pick.follow();
-		let (audio_stop, stopped) = tokio::sync::oneshot::channel::<()>();
-		let epoch = self.epoch;
-		let failed = video.clone();
-		let scene = name.to_string();
-		self.runtime.spawn(async move {
-			let encoded = tokio::select! {
-				encoded = mix::encode(&mut follow, &mut audio, epoch, rate) => encoded,
-				// Dropped with the broadcast.
-				_ = stopped => Ok(()),
-			};
-			match encoded {
-				Ok(()) => {
-					// Fails only once the broadcast closed, which ended the track.
-					let _ = audio.finish();
-				}
-				Err(err) => {
-					tracing::error!(%scene, error = format!("{err:#}"), "a published scene's audio stopped");
-					failed.fail_audio(format!("{err:#}"));
-					// Readers see the audio fail rather than go away unfinished.
-					audio.abort(moq_net::StreamError::Internal.into());
-				}
-			}
-		});
-		// Its viewers report back beneath it, as the program's do.
-		if self.graded.is_some() {
-			health::solicit(&mut catalog, &path)?;
-		}
-		publication
-			.announce()
-			.with_context(|| format!("cannot announce the broadcast of scene `{name}`"))?;
-		let graded = match &self.graded {
-			Some(scenes) => {
-				let observer = hang::health::Observer::new(path.clone(), Some(publication.identity()));
-				Some(scenes.follow(name, observer, catalog.clone())?)
-			}
-			None => None,
-		};
-
-		let renditions = Renditions {
-			gpu: self.gpu.clone(),
-			broadcast,
-			catalog: catalog.clone(),
-			record: false,
-			reclaim: self.reclaim.clone(),
-			bandwidth: self.bandwidth.clone(),
-			on_demand: self.on_demand,
-			live: self.live,
-			stats: self.stats.clone(),
-			video,
-			grants: format!("{name}/"),
-			preference: 0,
-		};
-		let broadcast = Broadcast {
-			publication,
-			catalog,
-			audio: pick,
-			_audio_stop: audio_stop,
-			_audio_grant: audio_grant,
-			_graded: graded,
-		};
-		Ok((renditions, broadcast))
-	}
+	/// The picture the recording takes, if drawn.
+	recorded: Option<wgpu::Texture>,
 }
 
 /// The program video of one canvas: each of its renditions, the canvas size
@@ -3958,170 +3550,6 @@ mod tests {
 			.collect()
 	}
 
-	/// The studio publishes a composition beside the program while on air, in
-	/// the hang catalog of a broadcast of its own on the program's clock, over
-	/// the program's renditions: the program, and each source published
-	/// independently as a broadcast of its own beneath it at offset zero, from
-	/// when its scene went on program, so a cut's composition takes effect on
-	/// the frame its scene starts. Once nothing is published, the composition
-	/// lists the program alone and the source's broadcast ends, and quitting
-	/// ends the composition. Each is read off the relay, as a viewer would.
-	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a GPU device; run by just render-sw"]
-	async fn the_studio_publishes_a_composition() {
-		use moq_mux::catalog::Stream;
-		use moq_scene::composition::Ext;
-
-		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
-		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
-		let mut loaded = red_canvas();
-		loaded.collection.published.insert("red".into(), Default::default());
-		let mut two = loaded.collection.scenes[0].clone();
-		two.name = "Two".into();
-		for item in &mut two.items {
-			item.id = moq_scene::Id::fresh();
-		}
-		loaded.collection.scenes.push(two);
-		let (relay, routes, mut config) = test_relay().await;
-		// A version that carries the program's stream to the relay, rather
-		// than leaving the relay to mint one.
-		config.version = vec!["moq-lite-07-wip".parse().unwrap()];
-		let relay = Relay {
-			client: config.init(Default::default()).expect("client"),
-			url: relay.url,
-		};
-		let engine = start(gpu, vec![relay], dir.path(), autosave, loaded)
-			.await
-			.expect("the studio goes live");
-		let online = async |path: &str| {
-			let mut following = routes.follow(path, None).unwrap();
-			kio::clock::timeout(TIMEOUT, following.available())
-				.await
-				.expect("the broadcast")
-				.unwrap()
-				.expect("online")
-		};
-
-		// The stream the relay routes at the program's path.
-		let mut routed = routes.routes();
-		let program = kio::clock::timeout(TIMEOUT, async {
-			loop {
-				let event = routed.next().await.expect("routes");
-				let announce = event.announce;
-				if announce.prefix.as_str() == "studio"
-					&& matches!(event.kind, RouteKind::Start | RouteKind::Update | RouteKind::Restart)
-				{
-					return announce.route.identity().clone();
-				}
-			}
-		})
-		.await
-		.expect("the relay routes the program");
-		let composed = online("studio/composition").await;
-		// As a player up to 10 s behind the live edge, so it reads each update.
-		let track = composed.track(hang::Catalog::DEFAULT_NAME).unwrap();
-		let mut catalogs = hang::catalog::Consumer::<Ext>::new(track, Duration::from_secs(10));
-		let next = async |catalogs: &mut hang::catalog::Consumer<Ext>| {
-			kio::clock::timeout(TIMEOUT, catalogs.next())
-				.await
-				.expect("a catalog or its end")
-				.unwrap()
-		};
-		let first = next(&mut catalogs).await.expect("a catalog");
-		assert_eq!(
-			first.value.sync.clock,
-			engine.program.clock.wall(),
-			"the program's clock"
-		);
-		let composition = first.value.ext.composition.as_ref().expect("a composition");
-		assert_eq!(composition.program.broadcast.as_str(), ".");
-		assert_eq!(
-			composition.program.instance,
-			Some(program),
-			"the stream the relay routes"
-		);
-		let sources: Vec<&str> = composition.pictures.iter().map(|item| item.source.as_str()).collect();
-		assert_eq!(sources, ["red"]);
-		let red = &composition.sources["red"];
-		assert_eq!(
-			(red.broadcast.as_str(), red.offset, &red.instance),
-			("source/red", 0, &None)
-		);
-		// A player that knows no compositions finds the program's renditions.
-		let listed = loop {
-			let read = next(&mut catalogs).await.expect("a catalog");
-			if !read.value.video.renditions.is_empty() {
-				break read.value;
-			}
-		};
-		assert!(
-			listed
-				.video
-				.renditions
-				.values()
-				.all(|config| config.broadcast.as_ref().map(|path| path.as_str()) == Some(".")),
-			"each where the program is"
-		);
-		let start = listed.ext.composition.as_ref().unwrap().start;
-
-		// Its own broadcast, on the program's clock.
-		let source = online("studio/source/red").await;
-		let mut own = moq_mux::catalog::Consumer::<()>::new(&source, Default::default())
-			.await
-			.expect("the source's catalog");
-		let read = own.next().await.unwrap().expect("a catalog").value;
-		assert_eq!(read.sync.clock, engine.program.clock.wall(), "the program's clock");
-		assert!(!read.binary.tracks.is_empty(), "the color's still");
-
-		{
-			let mut state = engine.state.lock().unwrap();
-			state.compositor.set_preview(Some("Two".into()));
-			state.cut().unwrap();
-		}
-		let cut = loop {
-			let read = next(&mut catalogs).await.expect("a catalog");
-			if read.value.ext.composition.as_ref().unwrap().start != start {
-				break read;
-			}
-		};
-		let at = Duration::try_from(cut.at).unwrap();
-		let went_on = cut.value.ext.composition.as_ref().unwrap().start;
-		// The catalog track is in milliseconds, so the update applies at most
-		// a millisecond before the frame the cut drew, never after it.
-		assert!(
-			went_on >= at && went_on < at + Duration::from_millis(1),
-			"{went_on:?} at {at:?}"
-		);
-		assert!(went_on > start);
-
-		{
-			let mut state = engine.state.lock().unwrap();
-			let mut draft = state.collection().draft("Stop publishing `red`");
-			draft.set_published("red", None).unwrap();
-			state.commit(draft, None).unwrap();
-		}
-		loop {
-			let read = next(&mut catalogs).await.expect("a catalog");
-			let composition = read.value.ext.composition.expect("a composition");
-			if composition.sources.is_empty() {
-				assert!(composition.pictures.is_empty(), "the program alone");
-				break;
-			}
-		}
-		kio::clock::timeout(TIMEOUT, async { while own.next().await.unwrap().is_some() {} })
-			.await
-			.expect("the source's broadcast ends");
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
-		kio::clock::timeout(TIMEOUT, async { while next(&mut catalogs).await.is_some() {} })
-			.await
-			.expect("quitting ends the composition");
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
-	}
-
 	/// A source on program whose picture went dark and then stalled is
 	/// reported once, as stalled, as its layer's row says; one dark only is
 	/// reported as dark.
@@ -4158,10 +3586,9 @@ mod tests {
 
 	/// Without a relay, a recording encodes the program on its own and saves it
 	/// as a regular MP4 holding its video and audio. The color source publishes
-	/// a still, which has no file of its own. Recording a scene of another
-	/// size goes on in another file, holding its video. A recording holding a
-	/// mix other than the one on program records its audio.
-
+	/// a still, which has no file of its own. Turning the canvas while switching
+	/// to a recorded scene starts a new file. A recording can also select a
+	/// different audio mix from the program.
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn the_program_records_without_a_relay() {
@@ -4187,15 +3614,11 @@ mod tests {
 		assert_eq!(engine.stats.sessions.open(), 1);
 		{
 			let mut state = engine.state.lock().unwrap();
-			let mut draft = state.collection().draft("Record a portrait scene");
-			let fill = moq_scene::Rect {
-				x: 0.0,
-				y: 0.0,
-				width: 90.0,
-				height: 160.0,
-			};
+			let mut draft = state.collection().draft("Record a scene and turn the canvas");
+			let canvas = state.collection().canvas.turned();
+			draft.set_canvas(canvas).unwrap();
+			let fill = moq_scene::Rect::fill(&canvas);
 			let tall = moq_scene::Scene {
-				size: Some(moq_scene::Size { width: 90, height: 160 }),
 				items: vec![moq_scene::Item::new("red", fill)],
 				..moq_scene::Scene::new("Tall")
 			};
@@ -4375,11 +3798,12 @@ mod tests {
 		let main = collection.scenes[0].name.clone();
 		let mut brb = moq_scene::Scene::new("BRB");
 		brb.safe = true;
+		collection.sources.insert("program".into(), moq_scene::Source::Program);
 		let mut portrait = moq_scene::Scene::new("Portrait");
-		portrait.size = Some(moq_scene::Size {
-			width: 360,
-			height: 640,
-		});
+		portrait.items.push(moq_scene::Item::new(
+			"program",
+			moq_scene::Rect::fill(&collection.canvas),
+		));
 		collection
 			.scenes
 			.extend([moq_scene::Scene::new("Guest"), brb, portrait]);
@@ -4453,11 +3877,12 @@ mod tests {
 			duration: Duration::from_secs(60),
 		};
 		let main = collection.scenes[0].name.clone();
+		collection.sources.insert("program".into(), moq_scene::Source::Program);
 		let mut portrait = moq_scene::Scene::new("Portrait");
-		portrait.size = Some(moq_scene::Size {
-			width: 360,
-			height: 640,
-		});
+		portrait.items.push(moq_scene::Item::new(
+			"program",
+			moq_scene::Rect::fill(&collection.canvas),
+		));
 		collection.scenes.extend([moq_scene::Scene::new("Guest"), portrait]);
 		let host = moq_scene::Source::Broadcast { path: "host".into() };
 		collection.sources.insert("host".into(), host);
@@ -4506,41 +3931,22 @@ mod tests {
 			assert_eq!(state.cued(), None);
 			assert_eq!(state.compositor.program_scene(), Some(main.as_str()));
 
-			// Viewers still see a scene leaving in a transition, a published
-			// one, and one a scene they see shows, so an edit off air would
-			// reach them.
+			// A transition and a nested scene both expose off-air edits.
 			assert_eq!(state.seen("Guest"), None);
 			state.take("Guest", now).unwrap();
 			let leaving = state.seen(&main).expect("leaving in the fade");
 			assert!(leaving.contains("transition"), "{leaving}");
 			state.cue(&main).unwrap();
 			state.take_cued(None).unwrap();
-			let collection = state.collection();
-			let index = collection
-				.scenes
-				.iter()
-				.position(|scene| scene.name == "Guest")
-				.unwrap();
-			let guest = moq_scene::Scene {
-				published: true,
-				..collection.scenes[index].clone()
-			};
-			let mut draft = collection.draft("Publish `Guest`");
-			draft.set_scene(index, guest).unwrap();
-			state.commit(draft, None).unwrap();
-			let published = state.seen("Guest").expect("published");
-			assert!(published.contains("published"), "{published}");
-			assert_eq!(state.seen("Portrait"), None);
-			let mut draft = state.collection().draft("Show `Portrait` in the program");
-			let nested = moq_scene::Source::Scene {
-				scene: "Portrait".into(),
-			};
-			draft.set_source("portrait", Some(nested)).unwrap();
+			assert_eq!(state.seen("Guest"), None);
+			let mut draft = state.collection().draft("Show `Guest` in the program");
+			let nested = moq_scene::Source::Scene { scene: "Guest".into() };
+			draft.set_source("guest", Some(nested)).unwrap();
 			let fill = moq_scene::Rect::fill(&state.collection().canvas);
-			let item = moq_scene::Item::new("portrait", fill);
+			let item = moq_scene::Item::new("guest", fill);
 			draft.insert_item(&moq_scene::Layer::scene(&main), 0, item).unwrap();
 			state.commit(draft, None).unwrap();
-			assert_eq!(state.seen("Portrait"), Some(format!("`{main}` shows it")));
+			assert_eq!(state.seen("Guest"), Some(format!("`{main}` shows it")));
 		}
 
 		// A scene's key, from the hotkey thread or a button, cues in Studio
@@ -4839,21 +4245,6 @@ mod tests {
 		let err = keep_on_air([live.as_str()], &renames, &drawing).unwrap_err();
 		assert!(err.to_string().contains("draws the program"), "{err}");
 		keep_on_air(["Renamed"], &renames, &drawing).unwrap();
-
-		// Nor, while the show goes out in portrait too, one given a size of
-		// its own, even the program's, which has no portrait picture.
-		let mut both = collection.clone();
-		both.portrait = true;
-		let canvas = both.canvas;
-		let on_air = both.scenes.iter_mut().find(|scene| scene.name == live).unwrap();
-		on_air.size = Some(moq_scene::Size {
-			width: canvas.width,
-			height: canvas.height,
-		});
-		let err = keep_on_air([live.as_str()], &[], &both).unwrap_err();
-		assert!(err.to_string().contains("no portrait picture"), "{err}");
-		both.portrait = false;
-		keep_on_air([live.as_str()], &[], &both).unwrap();
 	}
 
 	async fn subscribe(
@@ -4924,21 +4315,15 @@ mod tests {
 		moq_mux::catalog::Consumer<()>,
 		hang::Catalog,
 	) {
-		// Until a published scene's broadcast is announced, the program's
-		// route covers its path and cannot serve it; the follow moves on once
-		// it is.
 		let mut following = relay.follow(path, None).unwrap();
-		let (broadcast, mut catalogs) = kio::clock::timeout(TIMEOUT, async {
-			loop {
-				let broadcast = following.available().await.expect("broadcast").expect("an instance");
-				let format = moq_mux::catalog::CatalogFormat::default();
-				if let Ok(catalogs) = moq_mux::catalog::Consumer::<()>::new(&broadcast, format).await {
-					return (broadcast, catalogs);
-				}
-			}
-		})
-		.await
-		.expect("the relay routes the broadcast");
+		let broadcast = kio::clock::timeout(TIMEOUT, following.available())
+			.await
+			.expect("the relay routes the broadcast")
+			.expect("broadcast")
+			.expect("an instance");
+		let mut catalogs = moq_mux::catalog::Consumer::<()>::new(&broadcast, Default::default())
+			.await
+			.expect("catalog");
 		// Audio is listed from the start, and the video once its encoder opens.
 		let catalog = kio::clock::timeout(TIMEOUT, async {
 			loop {
@@ -4986,176 +4371,6 @@ mod tests {
 		})
 		.await
 		.expect("the canvas's tracks end");
-	}
-
-	/// A published scene reaches the relay in a broadcast of its own beneath
-	/// the program's, at its own size, with audio of its own, and holds one
-	/// more encode session.
-	/// What only it shows is shown but not on program. Health grades its
-	/// video beside the program, with its own viewers. Unpublishing
-	/// it, or quitting, ends its video and then its catalog cleanly for a
-	/// viewer the relay serves, then its broadcast; unpublishing gives its
-	/// session back.
-	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
-	async fn a_published_scene_has_its_own_broadcast() {
-		moq_tokio::crypto::install_default();
-		let fixture = moq_relay::test_relay().await.expect("test relay");
-		let ready = fixture.relay.ready();
-		let relay = fixture.relay.cluster().origin.consume();
-		tokio::spawn(fixture.relay.run());
-		ready.wait().await.expect("relay ready");
-
-		let mut client = moq_tokio::connect::Config::default();
-		client.tls.fingerprint = vec![fixture.fingerprint.clone()];
-		let client = client.init(Default::default()).expect("client");
-
-		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
-		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
-		let relays = vec![Relay {
-			client,
-			url: fixture.url.clone(),
-		}];
-		let mut loaded = red_canvas();
-		let size = moq_scene::Size {
-			width: 360,
-			height: 640,
-		};
-		let fill = moq_scene::Rect {
-			x: 0.0,
-			y: 0.0,
-			width: 360.0,
-			height: 640.0,
-		};
-		let corner = moq_scene::Source::Color {
-			color: moq_scene::Rgba([0, 0, 255, 255]),
-		};
-		loaded.collection.sources.insert("corner".into(), corner);
-		let corner = moq_scene::Rect {
-			width: 8.0,
-			height: 8.0,
-			..fill
-		};
-		loaded.collection.scenes.push(moq_scene::Scene {
-			size: Some(size),
-			published: true,
-			items: vec![
-				moq_scene::Item::new("red", fill),
-				moq_scene::Item::new("corner", corner),
-			],
-			..moq_scene::Scene::new("tall")
-		});
-		let engine = start(gpu, relays, dir.path(), autosave, loaded)
-			.await
-			.expect("the studio starts");
-
-		let (broadcast, catalogs, catalog) = routed(&relay, "studio/tall").await;
-		let (audio, config) = catalog.audio.enabled().next().expect("its audio");
-		assert!(config.broadcast.is_none(), "its own, not the program's");
-		let mut options = moq_audio::decode::Options::new();
-		options.start = moq_audio::decode::Start::Latest;
-		let mut decoder = moq_audio::decode::Consumer::new(&broadcast, config, audio.clone(), options)
-			.await
-			.expect("audio decoder");
-		kio::clock::timeout(TIMEOUT, async {
-			loop {
-				match decoder.read().await.expect("decode") {
-					Some(moq_audio::decode::Read::Frame(_)) => return,
-					Some(_) => continue,
-					None => panic!("the audio ended"),
-				}
-			}
-		})
-		.await
-		.expect("its audio arrives");
-		let canvas_size = |catalog: &hang::Catalog| {
-			let (video, config) = catalog
-				.video
-				.renditions
-				.iter()
-				.find(|(_, config)| config.coded_width == Some(360))
-				.expect("the canvas size");
-			assert_eq!(config.coded_height, Some(640));
-			(video.clone(), config.clone())
-		};
-		let (video, config) = canvas_size(&catalog);
-		let mut pictures = subscribe(&broadcast, &video, &config).await;
-		red(&mut pictures, moq_video::Size::new(360, 640))
-			.await
-			.expect("the scene arrives");
-		assert_eq!(engine.stats.sessions.open(), 2, "one full size each");
-		assert!(engine.stats.published()["tall"].error().is_none());
-		{
-			// Shown, so its track encodes, but not on program, where a media
-			// file going on would restart.
-			let state = engine.state.lock().unwrap();
-			assert!(state.shown().contains("corner"));
-			assert!(!state.on_program().contains("corner"));
-		}
-		assert!(catalog.echo.is_some(), "its viewers are asked for feedback");
-		// Health grades it beside the program, from what it writes.
-		let graded = |engine: &Engine| {
-			let report = engine.health.lock().unwrap();
-			let tall = report
-				.broadcasts
-				.iter()
-				.find(|broadcast| broadcast.name.as_deref() == Some("tall"));
-			tall.map(|tall| {
-				tall.tracks
-					.iter()
-					.any(|track| track.id == video && track.sent.is_some_and(|sent| sent.as_bps() > 0))
-			})
-		};
-		kio::clock::timeout(TIMEOUT, async {
-			while graded(&engine) != Some(true) {
-				kio::clock::sleep(health::INTERVAL).await;
-			}
-		})
-		.await
-		.expect("health grades the published scene");
-
-		let track = served(&broadcast, &video).await;
-		{
-			let mut state = engine.state.lock().unwrap();
-			let scene = state.collection().scenes[1].clone();
-			let mut draft = state.collection().draft("Stop publishing the scene");
-			let scene = moq_scene::Scene {
-				published: false,
-				..scene
-			};
-			draft.set_scene(1, scene).unwrap();
-			state.commit(draft, None).unwrap();
-		}
-		ended(catalogs, track).await;
-		kio::clock::timeout(TIMEOUT, broadcast.closed())
-			.await
-			.expect("the scene's broadcast ends");
-		assert!(engine.stats.published().is_empty());
-		assert_eq!(engine.stats.sessions.open(), 1, "the scene's session given back");
-		kio::clock::timeout(TIMEOUT, async {
-			while graded(&engine).is_some() {
-				kio::clock::sleep(health::INTERVAL).await;
-			}
-		})
-		.await
-		.expect("health forgets the scene no longer published");
-
-		// Back again, quitting ends it as cleanly.
-		engine.state.lock().unwrap().undo().unwrap();
-		let (broadcast, catalogs, catalog) = routed(&relay, "studio/tall").await;
-		let (video, _) = canvas_size(&catalog);
-		let track = served(&broadcast, &video).await;
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
-		ended(catalogs, track).await;
-		kio::clock::timeout(TIMEOUT, broadcast.closed())
-			.await
-			.expect("the scene's broadcast ends");
-		assert_eq!(engine.stats.sessions.open(), 0);
 	}
 
 	/// A show going out in portrait too adds its portrait picture's renditions
@@ -5421,20 +4636,14 @@ mod tests {
 		reading + at.saturating_duration_since(now) - now.saturating_duration_since(at)
 	}
 
-	/// One studio goes live with the program at its broadcast and, beneath
-	/// it, a portrait scene drawing the program, each carrying the audio
-	/// scene it picks. A cut reaches a viewer of each on the same frame, and
-	/// the tone that restarts with it at the same moment. The portrait's
-	/// audio scene nests the program's and adds a quiet bed, so only its
-	/// viewer hears anything before the cut.
+	/// The landscape and portrait program renditions cut on the same frame
+	/// and their viewers hear the same tone restart with that cut.
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn the_program_and_a_portrait_cut_together() {
-		// The tone peaks near 0.1 (-20 dBFS): it is heard above half that,
-		// and the bed, at a fifth of it, above a tenth.
+		// The tone peaks near 0.1 (-20 dBFS).
 		const LOUD: f32 = 0.05;
 		const QUIET: f32 = 0.01;
-		const BED: f32 = 0.2;
 
 		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
@@ -5471,48 +4680,34 @@ mod tests {
 		};
 		collection.sources.insert("green".into(), green);
 		collection.sources.insert("tone".into(), tone(false, true));
-		collection.sources.insert("bed".into(), tone(true, false));
-		collection.sources.insert("program".into(), moq_scene::Source::Program);
-		let bed = moq_scene::Audio {
-			gain: BED,
-			..Default::default()
-		};
-		collection.audio.insert("bed".into(), bed);
+		collection.portrait = true;
 		let fill = moq_scene::Rect::fill(&collection.canvas);
 		collection.scenes.push(moq_scene::Scene {
 			items: vec![moq_scene::Item::new("green", fill), moq_scene::Item::new("tone", fill)],
 			..moq_scene::Scene::new("Cut")
 		});
-		let portrait = moq_scene::Size {
-			width: 360,
-			height: 640,
-		};
-		let tall = moq_scene::Rect {
-			x: 0.0,
-			y: 0.0,
-			width: 360.0,
-			height: 640.0,
-		};
-		collection.scenes.push(moq_scene::Scene {
-			size: Some(portrait),
-			published: true,
-			audio: Some("Portrait".into()),
-			items: vec![moq_scene::Item::new("program", tall)],
-			..moq_scene::Scene::new("tall")
-		});
 		collection.audio_scenes[0].sounds.insert("tone".into());
-		collection.audio_scenes.push(moq_scene::AudioScene {
-			scenes: [moq_scene::AudioScene::DEFAULT.to_string()].into(),
-			sounds: ["bed".to_string()].into(),
-			..moq_scene::AudioScene::new("Portrait")
-		});
 		let engine = start(gpu, relays, dir.path(), autosave, loaded)
 			.await
 			.expect("the studio starts");
 
-		let (broadcast, _, catalog) = routed(&relay, "studio").await;
+		let (broadcast, mut catalogs, mut catalog) = routed(&relay, "studio").await;
+		// The portrait encoders open on the first program tick.
+		while !catalog
+			.video
+			.renditions
+			.values()
+			.any(|config| config.coded_height == Some(640))
+		{
+			catalog = catalogs
+				.next()
+				.await
+				.expect("catalog")
+				.expect("portrait renditions")
+				.value;
+		}
+		assert_eq!(catalog.audio.enabled().count(), 1);
 		let mut program = Viewer::watch(&broadcast, &catalog, moq_video::Size::new(640, 360)).await;
-		let (broadcast, _, catalog) = routed(&relay, "studio/tall").await;
 		let mut tall = Viewer::watch(&broadcast, &catalog, moq_video::Size::new(360, 640)).await;
 		program.sees(RED).await;
 		tall.sees(RED).await;
@@ -5541,8 +4736,6 @@ mod tests {
 		})
 		.await
 		.expect("the program falls quiet");
-		// The portrait's viewer hears its bed meanwhile, once it plays.
-		let (bed, _) = tall.hears(quiet, quiet, QUIET).await;
 
 		{
 			let mut state = engine.state.lock().unwrap();
@@ -5585,9 +4778,6 @@ mod tests {
 			played > program_red.max(tall_red),
 			"the tone plays with the cut, not before: {played:?}"
 		);
-		// Until then, the program's viewer heard nothing while the portrait's
-		// heard the bed.
-		assert!(bed < played, "the bed is heard before the cut");
 		// The viewer hears the tone as it plays: a media source writes each
 		// sound the bus's latency ahead. The bus holds a first write that long
 		// from the block it last mixed, so the tone may be heard up to a block
@@ -5895,7 +5085,7 @@ mod tests {
 			loop {
 				{
 					let report = engine.health.lock().unwrap();
-					let tracks = report.broadcasts.first().map_or(&[][..], |program| &program.tracks);
+					let tracks = report.program.as_ref().map_or(&[][..], |program| &program.tracks);
 					let sending = report.sources.is_empty()
 						&& tracks.len() == 2
 						&& tracks
@@ -6880,25 +6070,14 @@ mod tests {
 		}
 	}
 
-	/// Each virtual camera reaches an app that opens PipeWire cameras: the
-	/// program's as the picture the studio composed, and a published scene's,
-	/// beside it, as that scene at its own size, each named after what it
-	/// shows. Each follows what it shows to a new size, and a scene's turns
-	/// off once the scene is no longer published.
+	/// A PipeWire app reads the program camera before and after a resize.
 	#[cfg(all(target_os = "linux", feature = "pipewire"))]
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a PipeWire session and a Vulkan device; run by just render-sw"]
 	async fn the_virtual_camera_reaches_a_pipewire_app() {
-		/// Open the camera of the program, or of `scene`, the way an app opens
-		/// a PipeWire camera, and wait for the `color` picture the studio
-		/// composes at `size`.
-		async fn shows(
-			engine: &Engine,
-			scene: Option<&str>,
-			size: moq_video::Size,
-			color: [u8; 3],
-		) -> moq_video::capture::Stream {
-			let id = engine.state.lock().unwrap().camera(scene).expect("a camera").id;
+		/// Read the camera as an app would and wait for the composed picture.
+		async fn shows(engine: &Engine, size: moq_video::Size, color: [u8; 3]) -> moq_video::capture::Stream {
+			let id = engine.state.lock().unwrap().camera().expect("a camera").id;
 			let mut config = moq_video::capture::Config::default();
 			config.source = moq_video::capture::Source::Camera(Some(id));
 			config.width = Some(size.width);
@@ -6924,17 +6103,16 @@ mod tests {
 			})
 			.await
 			.expect("the composed picture arrives");
-			let status = engine.state.lock().unwrap().camera(scene).expect("a camera");
+			let status = engine.state.lock().unwrap().camera().expect("a camera");
 			assert!(status.reading, "the camera does not know an app reads it");
 			assert!(status.sent > 0);
 			assert_eq!(status.error, None);
 			stream
 		}
 
-		/// Wait until the camera of the program, or of `scene`, shows `canvas`.
-		async fn reopened(engine: &Engine, scene: Option<&str>, canvas: moq_scene::Canvas) {
+		async fn reopened(engine: &Engine, canvas: moq_scene::Canvas) {
 			kio::clock::timeout(TIMEOUT, async {
-				while engine.state.lock().unwrap().camera(scene).expect("a camera").canvas != canvas {
+				while engine.state.lock().unwrap().camera().expect("a camera").canvas != canvas {
 					kio::clock::sleep(Duration::from_millis(100)).await;
 				}
 			})
@@ -6942,79 +6120,32 @@ mod tests {
 			.expect("the camera reopens at the new size");
 		}
 
-		/// Make the scene `tall` `size`, published or not.
-		fn set_tall(engine: &Engine, size: moq_scene::Size, published: bool) {
-			let mut state = engine.state.lock().unwrap();
-			let scene = state.collection().scenes[1].clone();
-			let mut draft = state.collection().draft("Change the scene");
-			let scene = moq_scene::Scene {
-				size: Some(size),
-				published,
-				..scene
-			};
-			draft.set_scene(1, scene).unwrap();
-			state.commit(draft, None).unwrap();
-		}
-
 		const RED: [u8; 3] = [255, 0, 0];
-		const BLUE: [u8; 3] = [0, 0, 255];
 		let dir = tempfile::tempdir().unwrap();
 		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
-		let mut loaded = red_canvas();
-		let blue = moq_scene::Source::Color {
-			color: moq_scene::Rgba([0, 0, 255, 255]),
-		};
-		loaded.collection.sources.insert("blue".into(), blue);
-		let fill = moq_scene::Rect {
-			x: 0.0,
-			y: 0.0,
-			width: 360.0,
-			height: 360.0,
-		};
-		let tall = moq_scene::Size {
-			width: 180,
-			height: 320,
-		};
-		loaded.collection.scenes.push(moq_scene::Scene {
-			size: Some(tall),
-			published: true,
-			items: vec![moq_scene::Item::new("blue", fill)],
-			..moq_scene::Scene::new("tall")
-		});
+		let loaded = red_canvas();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, loaded)
 			.await
 			.expect("the studio starts");
-		engine.set_camera(None, true).expect("the camera turns on");
-		engine
-			.set_camera(Some("tall"), true)
-			.expect("the scene's camera turns on");
-		for (scene, id) in [
-			(None, "pipewire:moq-studio"),
-			(Some("tall"), "pipewire:moq-studio-tall"),
-		] {
-			// The `vcam` thread opens the backend.
-			let status = kio::clock::timeout(TIMEOUT, async {
-				loop {
-					let status = engine.state.lock().unwrap().camera(scene).expect("a camera");
-					if !status.backend.is_empty() || status.error.is_some() {
-						return status;
-					}
-					kio::clock::sleep(Duration::from_millis(100)).await;
+		engine.set_camera(true).expect("the camera turns on");
+		// The `vcam` thread opens the backend.
+		let status = kio::clock::timeout(TIMEOUT, async {
+			loop {
+				let status = engine.state.lock().unwrap().camera().expect("a camera");
+				if !status.backend.is_empty() || status.error.is_some() {
+					return status;
 				}
-			})
-			.await
-			.expect("the camera opens");
-			assert_eq!(status.error, None);
-			assert_eq!(status.backend, "PipeWire");
-			assert_eq!(status.id, id);
-			assert!(!status.reading, "nothing reads the camera yet");
-		}
-
-		// Both at once, each showing its own picture.
-		let program = shows(&engine, None, moq_video::Size::new(640, 360), RED).await;
-		let scene = shows(&engine, Some("tall"), moq_video::Size::new(180, 320), BLUE).await;
-		drop((program, scene));
+				kio::clock::sleep(Duration::from_millis(100)).await;
+			}
+		})
+		.await
+		.expect("the camera opens");
+		assert_eq!(status.error, None);
+		assert_eq!(status.backend, "PipeWire");
+		assert_eq!(status.id, "pipewire:moq-studio");
+		assert!(!status.reading, "nothing reads the camera yet");
+		drop(shows(&engine, moq_video::Size::new(640, 360), RED).await);
 
 		let canvas = moq_scene::Canvas {
 			width: 320,
@@ -7027,41 +6158,10 @@ mod tests {
 			draft.set_canvas(canvas).unwrap();
 			state.commit(draft, None).unwrap();
 		}
-		reopened(&engine, None, canvas).await;
-		drop(shows(&engine, None, moq_video::Size::new(320, 180), RED).await);
-
-		let square = moq_scene::Size {
-			width: 320,
-			height: 320,
-		};
-		set_tall(&engine, square, true);
-		let canvas = moq_scene::Canvas {
-			width: 320,
-			height: 320,
-			framerate: 30,
-		};
-		reopened(&engine, Some("tall"), canvas).await;
-		drop(shows(&engine, Some("tall"), moq_video::Size::new(320, 320), BLUE).await);
-
-		set_tall(&engine, square, false);
-		kio::clock::timeout(TIMEOUT, async {
-			while engine.state.lock().unwrap().camera(Some("tall")).is_some() {
-				kio::clock::sleep(Duration::from_millis(100)).await;
-			}
-		})
-		.await
-		.expect("the scene's camera turns off once it is not published");
-		assert!(
-			engine.set_camera(Some("tall"), true).is_err(),
-			"the scene is not published"
-		);
-		assert!(
-			engine.state.lock().unwrap().camera(None).is_some(),
-			"the program's stays on"
-		);
-
-		engine.set_camera(None, false).expect("the camera turns off");
-		assert_eq!(engine.state.lock().unwrap().cameras().count(), 0);
+		reopened(&engine, canvas).await;
+		drop(shows(&engine, moq_video::Size::new(320, 180), RED).await);
+		engine.set_camera(false).expect("the camera turns off");
+		assert!(engine.state.lock().unwrap().camera().is_none());
 		engine.stop();
 	}
 }

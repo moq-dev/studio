@@ -1,11 +1,9 @@
 //! The camera through the camera extension the macOS app bundle carries.
 //!
-//! The first camera turned on in a run of the app asks the system to activate
-//! the extension: that installs it, or the newer one an app update carries,
-//! without a reboot. The user allows it once, in System Settings. The studio
-//! then asks the program's camera, which the extension always lists, for the
-//! camera it wants, waits for that camera to show it, and feeds the camera's
-//! sink stream BGRA pictures while an app reads it. `moq_studio_camera` says
+//! Turning the camera on activates the bundled extension, installing or
+//! updating it without a reboot. The user allows it once in System Settings.
+//! Studio sets the program camera's format, waits for the change and feeds
+//! its sink stream BGRA pictures while an app reads it. `moq_studio_camera` says
 //! how the two talk.
 
 use std::ffi::c_void;
@@ -58,18 +56,11 @@ const APPEAR: Duration = Duration::from_secs(10);
 /// Where the user allows the extension.
 const ALLOW: &str = "System Settings > General > Login Items & Extensions > Camera Extensions";
 
-/// Whether this run of the app has activated the extension. Held while a
-/// camera opens, from asking for it until feeding it: the extension keeps
-/// only the camera asked for last until the studio feeds it, so two cameras
-/// opening at once, as after a frame rate change, would remove each other's.
+/// Whether this run of the app has activated the extension.
 static OPENING: Mutex<bool> = Mutex::new(false);
 
 /// A camera of the extension, fed from the `vcam` thread.
 pub struct Extension {
-	/// The device id apps list the camera by.
-	id: String,
-	/// Whether it feeds a scene's camera, which goes away with its sink.
-	scene: bool,
 	device: CMIOObjectID,
 	stream: CMIOObjectID,
 	/// The sink's queue: the studio enqueues, the extension dequeues.
@@ -92,33 +83,24 @@ pub struct Extension {
 unsafe impl Send for Extension {}
 
 impl Extension {
-	/// Open the extension's camera of the program, or of the scene called
-	/// `scene`, at `size` and `framerate`, and start feeding it, with the id
-	/// apps list it by.
-	pub fn open(
-		scene: Option<&str>,
-		size: Size,
-		framerate: u32,
-		shared: Arc<Shared>,
-	) -> anyhow::Result<(Self, String)> {
+	/// Start feeding the program and return its camera id.
+	pub fn open(size: Size, framerate: u32, shared: Arc<Shared>) -> anyhow::Result<(Self, String)> {
 		let mut activated = OPENING.lock().unwrap();
 		if !*activated {
 			activate()?;
 			*activated = true;
 		}
 		let config = Config {
-			scene: scene.map(str::to_string),
 			width: size.width,
 			height: size.height,
 			framerate,
 		};
 		let wanted = config.to_string();
-		let id = config.device();
 
 		let program = appear(PROGRAM, None)
 			.with_context(|| format!("the kixel.live Studio camera extension is not running: allow it in {ALLOW}"))?;
-		set_string(program, CONFIG, &wanted).context("asking the camera extension for a camera")?;
-		let device = appear(&id, Some(&wanted)).context("the camera extension never listed the camera")?;
+		set_string(program, CONFIG, &wanted).context("setting the program camera format")?;
+		let device = appear(PROGRAM, Some(&wanted)).context("the camera never took the new format")?;
 		let stream = sink(device)?;
 
 		let listening = DispatchQueue::new("live.kixel.studio.vcam", None);
@@ -142,10 +124,7 @@ impl Extension {
 			.map(|queue| unsafe { CFRetained::from_raw(queue) })
 			.with_context(|| format!("cannot reach the camera's sink: {status}"))?;
 		let pool = pool(size)?;
-		let mut this = Self {
-			id: id.clone(),
-			// Not yet: only a camera the studio fed goes away when it stops.
-			scene: false,
+		let this = Self {
 			device,
 			stream,
 			queue,
@@ -159,8 +138,7 @@ impl Extension {
 		};
 		let status = unsafe { CMIODeviceStartStream(device, stream) };
 		anyhow::ensure!(status == 0, "cannot start feeding the camera: {status}");
-		this.scene = scene.is_some();
-		Ok((this, id))
+		Ok((this, PROGRAM.to_string()))
 	}
 }
 
@@ -236,12 +214,6 @@ impl Drop for Extension {
 			)
 		};
 		unsafe { CMIODeviceStopStream(self.device, self.stream) };
-		// Stopping the sink of a scene's camera removes the camera.
-		if self.scene
-			&& let Err(err) = vanish(&self.id)
-		{
-			tracing::warn!(err = %format!("{err:#}"), "virtual camera");
-		}
 	}
 }
 
@@ -429,13 +401,6 @@ fn address(selector: u32) -> CMIOObjectPropertyAddress {
 /// if given, and return its object.
 fn appear(id: &str, config: Option<&str>) -> anyhow::Result<CMIOObjectID> {
 	watch(|| find(id, config))?.with_context(|| format!("no camera {id}"))
-}
-
-/// Wait until no camera with the device id `id` is listed, so turning it
-/// straight back on finds the new one rather than the one going away.
-fn vanish(id: &str) -> anyhow::Result<()> {
-	let gone = || Ok(find(id, None)?.is_none().then_some(()));
-	watch(gone)?.with_context(|| format!("the camera {id} never went away"))
 }
 
 /// Check the cameras with `check` until it finds something, again each time

@@ -57,9 +57,8 @@ impl Panels {
 			if !shown || !empty(&layer) || !empty(&Layer::top()) {
 				return;
 			}
-			// Never the studio's own virtual cameras, which would feed the
-			// picture back into itself.
-			let own: Vec<String> = state.cameras().map(|camera| camera.id).collect();
+			// Exclude the program camera to avoid a feedback loop.
+			let own = state.camera().map(|camera| camera.id);
 			(layer, own)
 		};
 		self.devices.poll(&self.runtime);
@@ -104,12 +103,12 @@ impl Panels {
 		let cards = [Card::Camera, Card::Screen, Card::Media, Card::Web];
 		for (index, kind) in cards.into_iter().enumerate() {
 			let rect = Rect::from_min_size(pos2(left + index as f32 * (card.x + gap), cards_top), card);
-			let (enabled, line, tip) = self.card_line(kind, &own);
+			let (enabled, line, tip) = self.card_line(kind, own.as_deref());
 			let response = draw_card(ui, rect, kind, &line, enabled, scale);
 			let response = response.on_hover_text(tip.unwrap_or(line));
 			match kind {
 				Card::Web => self.web_popover(&response, &layer),
-				_ if response.clicked() => self.quick_add(kind, &layer, &own),
+				_ if response.clicked() => self.quick_add(kind, &layer, own.as_deref()),
 				_ => {}
 			}
 		}
@@ -117,7 +116,7 @@ impl Panels {
 
 	/// Whether `card` can add anything now, the line under its name, and its
 	/// hover when that says more: the device it adds, or why there is none.
-	fn card_line(&self, card: Card, own: &[String]) -> (bool, String, Option<String>) {
+	fn card_line(&self, card: Card, own: Option<&str>) -> (bool, String, Option<String>) {
 		let line = |devices: &Option<&Result<Vec<Pick>, String>>| match devices {
 			None => (false, "Looking…".to_string(), None),
 			Some(Ok(devices)) => match first(devices, own) {
@@ -144,9 +143,8 @@ impl Panels {
 		}
 	}
 
-	/// Add what `card` adds as the first layer of `layer`, never one of the
-	/// `own` cameras.
-	fn quick_add(&mut self, card: Card, layer: &Layer, own: &[String]) {
+	/// Add the first layer of the scene, excluding the program camera.
+	fn quick_add(&mut self, card: Card, layer: &Layer, own: Option<&str>) {
 		let device = |devices: &Result<Vec<Pick>, String>| {
 			devices.as_ref().ok().and_then(|devices| first(devices, own)).cloned()
 		};
@@ -221,7 +219,7 @@ impl Panels {
 				let canvas = {
 					let state = self.engine.state.lock().unwrap();
 					let collection = state.collection();
-					collection.canvas(layer.scene.as_deref()).unwrap_or(collection.canvas)
+					collection.canvas
 				};
 				let (width, height) = moq_scene::browser::page_size(canvas);
 				let text = Source::Overlay {
@@ -256,11 +254,11 @@ impl Panels {
 	}
 }
 
-/// The first of `devices` that is none of the `own` cameras.
-fn first<'a>(devices: &'a [Pick], own: &[String]) -> Option<&'a Pick> {
+/// The first device other than the program camera.
+fn first<'a>(devices: &'a [Pick], own: Option<&str>) -> Option<&'a Pick> {
 	devices
 		.iter()
-		.find(|pick| !matches!(&pick.source, Source::Camera { id: Some(id) } if own.contains(id)))
+		.find(|pick| !matches!(&pick.source, Source::Camera { id: Some(id) } if own == Some(id.as_str())))
 }
 
 /// The display the Screen card adds: the first listed, or on macOS with

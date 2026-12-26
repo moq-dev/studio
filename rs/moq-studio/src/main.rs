@@ -49,7 +49,6 @@ mod task;
 mod ui;
 mod uplink;
 mod vcam;
-mod watch;
 
 #[derive(usage_rs::Cli, Clone)]
 #[usage(unknown_flags = "error", args_override_self = false)]
@@ -62,17 +61,8 @@ pub struct Config {
 	#[usage(value_hint = usage_rs::ValueHint::FilePath, extensions("toml"))]
 	pub scenes: Option<PathBuf>,
 
-	/// Play a studio broadcast instead, as a viewer sees it: its composition,
-	/// the program with each source published independently over it. The URL
-	/// names the relay, as `--connect` does, and `--broadcast` the studio's
-	/// broadcast under it, such as `https://relay.example/anon` and `studio`.
-	/// A prototype, until `moq play` plays compositions.
-	#[usage(long)]
-	pub watch: Option<url::Url>,
-
 	/// The broadcast path the program goes live at, for this run, over the
-	/// show's own (Settings, Destinations), which is `studio` until set. With
-	/// `--watch`, the studio broadcast played, `studio` unless given.
+	/// show's own (Settings, Destinations), which is `studio` until set.
 	#[usage(long)]
 	pub broadcast: Option<String>,
 
@@ -125,30 +115,6 @@ pub struct Config {
 }
 
 impl Config {
-	/// Refuse `--watch` beside the studio's own flags.
-	fn check_watch(&self) -> anyhow::Result<()> {
-		if self.watch.is_none() {
-			return Ok(());
-		}
-		anyhow::ensure!(
-			self.scenes.is_none(),
-			"--watch plays a broadcast, so it opens no scene file"
-		);
-		anyhow::ensure!(
-			self.client.url.is_none() && self.failover.is_none(),
-			"--watch names the relay in its URL, so it takes no --connect or --failover"
-		);
-		anyhow::ensure!(
-			self.guests.room.is_none(),
-			"--watch publishes nothing, so it has no --room"
-		);
-		anyhow::ensure!(
-			self.control.is_none() && !self.headless,
-			"--watch plays in a window of its own, which takes no --control or --headless"
-		);
-		Ok(())
-	}
-
 	/// Refuse `--headless` without a socket to drive it through, and
 	/// `--control` where the control socket isn't supported.
 	fn check_control(&self) -> anyhow::Result<()> {
@@ -221,13 +187,7 @@ fn main() -> anyhow::Result<ExitCode> {
 	let config = Config::parse();
 	config.log.init()?;
 	config.check_deprecated()?;
-	config.check_watch()?;
 	config.check_control()?;
-	if let Some(url) = config.watch.clone() {
-		let broadcast = config.broadcast.as_deref().unwrap_or(stream::BROADCAST);
-		watch::run(config.client.clone(), config.quic.clone(), url, broadcast)?;
-		return Ok(ExitCode::SUCCESS);
-	}
 
 	let runtime = tokio::runtime::Runtime::new()?;
 	// The QUIC client binds its socket on the current runtime.
@@ -965,7 +925,6 @@ mod tests {
 			"secret",
 		]);
 		config.check_deprecated().unwrap();
-		config.check_watch().unwrap();
 		assert_eq!(config.scenes.as_deref(), Some(std::path::Path::new("show.toml")));
 		let flags = config.flags();
 		assert_eq!(flags.broadcast, None, "the show's broadcast name stands");
@@ -981,22 +940,6 @@ mod tests {
 	#[test]
 	fn opens_with_no_arguments() {
 		let config = parse(&[]);
-		config.check_watch().unwrap();
-		assert!(config.scenes.is_none() && config.watch.is_none());
-	}
-
-	/// `--watch` opens no scene file and names its own relay.
-	#[test]
-	fn watch_takes_no_scene_file_or_relay() {
-		parse(&["--watch", "https://relay.example/anon", "--broadcast", "studio"])
-			.check_watch()
-			.unwrap();
-		for refused in [
-			&["show.toml", "--watch", "https://a/b"][..],
-			&["--watch", "https://a/b", "--connect", "https://a/"],
-			&["--watch", "https://a/b", "--room", "guests"],
-		] {
-			assert!(parse(refused).check_watch().is_err(), "{refused:?} was accepted");
-		}
+		assert!(config.scenes.is_none());
 	}
 }

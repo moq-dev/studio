@@ -195,7 +195,6 @@ impl Setting {
 				("Canvas size", &["resolution", "1080p", "720p"], None),
 				("Frame rate", &["fps"], None),
 				("Transition", &["fade", "slide", "wipe", "stinger", "cut"], None),
-				(settings::SCENE_SIZES, &[], Some(Mod::Published)),
 			],
 			Self::Destinations => &[
 				("Relay", &["token", "server", "url"], None),
@@ -203,7 +202,6 @@ impl Setting {
 				("Broadcast name", &["path"], None),
 				("Encode only while someone watches", &["on demand", "viewers"], None),
 				("Virtual camera", &["webcam", "video call"], None),
-				(settings::PUBLISH, &["publish", "broadcast"], Some(Mod::Published)),
 			],
 			Self::Recording => &[
 				("Each source too", &["iso", "separate", "files"], None),
@@ -309,7 +307,7 @@ impl Studio {
 		// preview only while a scene is cued or open off air, which shows it.
 		let (program, preview, dropped) = {
 			let state = engine.state.lock().unwrap();
-			let program = Registered::new(render, state.compositor.layered());
+			let program = Registered::new(render, state.compositor.program());
 			(
 				program,
 				Registered::new(render, state.compositor.preview()),
@@ -378,7 +376,6 @@ impl Studio {
 			speakers: mixer::Speakers::default(),
 			desk: mixer::Desk::default(),
 			canvas: None,
-			sizes: BTreeMap::new(),
 			adding: add::Adding::default(),
 			devices: Devices::default(),
 			interacting: false,
@@ -1056,8 +1053,6 @@ struct Panels {
 	/// The custom canvas the Show pane holds until it is applied, or `None`
 	/// while it shows the collection's by name.
 	canvas: Option<Canvas>,
-	/// The size each scene's form holds until it is applied, by name.
-	sizes: BTreeMap<String, (u32, u32)>,
 	/// Add, over the stage while open.
 	adding: add::Adding,
 	devices: Devices,
@@ -1131,16 +1126,14 @@ impl Picked {
 	}
 
 	/// The layer at rest in `format`'s picture, at its place there, if it is
-	/// still there: in the landscape one for a layer drawn in one.
+	/// still there.
 	fn rest(&self, collection: &Collection, format: Format) -> Option<Item> {
-		let format = collection.format_of(&self.layer, format);
 		Some(collection.portrayed(self.item(collection)?, format))
 	}
 
 	/// The layer placed at `rect` with `crop` in `format`'s picture, as it
 	/// is in the other, if it is still there and shown in that picture.
 	fn placed(&self, collection: &Collection, format: Format, rect: Rect, crop: Crop) -> Option<Item> {
-		let format = collection.format_of(&self.layer, format);
 		let mut item = self.item(collection)?.clone();
 		// Not shown there, it has no place there.
 		if !item.shown_in(format) {
@@ -1148,7 +1141,7 @@ impl Picked {
 		}
 		// Set free and drawn in both without a portrait place, it is fitted
 		// there from its landscape one, so it keeps where it was fitted.
-		let follows = format == Format::Landscape && collection.dual(&self.layer) && item.slot.is_none();
+		let follows = format == Format::Landscape && collection.portrait && item.slot.is_none();
 		if follows && item.portrait.is_none() && item.shown_in(Format::Portrait) {
 			item.portrait = Some(collection.placement(&item, Format::Portrait));
 		}
@@ -1698,7 +1691,7 @@ impl Panels {
 /// each viewer reports.
 fn broadcast_health(ui: &mut Ui, broadcast: &health::Published) {
 	let viewers = &broadcast.viewers;
-	egui::Grid::new(("watching", &broadcast.name)).show(ui, |ui| {
+	egui::Grid::new("watching").show(ui, |ui| {
 		ui.label("Watching");
 		match viewers.watching {
 			Some(watching) => ui.label(format!("{watching} sessions, by the relays' stats")),
@@ -1712,32 +1705,30 @@ fn broadcast_health(ui: &mut Ui, broadcast: &health::Published) {
 		});
 		ui.end_row();
 	});
-	tracks_health(ui, ("tracks", &broadcast.name), &broadcast.tracks, false);
+	tracks_health(ui, "tracks", &broadcast.tracks, false);
 
 	if viewers.reports.is_empty() {
 		return;
 	}
-	egui::Grid::new(("viewers", &broadcast.name))
-		.striped(true)
-		.show(ui, |ui| {
-			for heading in ["Viewer", "Grade", "Round trip", "Latency"] {
-				ui.strong(heading);
-			}
-			ui.end_row();
-			for viewer in &viewers.reports {
-				ui.label(&viewer.name);
-				match &viewer.error {
-					Some(error) => {
-						ui.colored_label(ui.visuals().error_fg_color, "unreadable")
-							.on_hover_text(error);
-					}
-					None => verdict(ui, viewer.verdict),
+	egui::Grid::new("viewers").striped(true).show(ui, |ui| {
+		for heading in ["Viewer", "Grade", "Round trip", "Latency"] {
+			ui.strong(heading);
+		}
+		ui.end_row();
+		for viewer in &viewers.reports {
+			ui.label(&viewer.name);
+			match &viewer.error {
+				Some(error) => {
+					ui.colored_label(ui.visuals().error_fg_color, "unreadable")
+						.on_hover_text(error);
 				}
-				ui.label(or_unknown(viewer.rtt.map(millis)));
-				ui.label(or_unknown(viewer.latency.map(millis)));
-				ui.end_row();
+				None => verdict(ui, viewer.verdict),
 			}
-		});
+			ui.label(or_unknown(viewer.rtt.map(millis)));
+			ui.label(or_unknown(viewer.latency.map(millis)));
+			ui.end_row();
+		}
+	});
 }
 
 /// Each of `tracks`, under the source whose own it is when `sources`.
@@ -1852,11 +1843,6 @@ enum SceneAction {
 	/// From one index to the other, counted after the removal.
 	Move(usize, usize),
 	Remove(usize),
-	/// Publish it, or stop.
-	Publish(usize, bool),
-	/// Carry the audio scene by this name while published, or the one on
-	/// program.
-	Audio(usize, Option<String>),
 	/// Make it the scene the panic key cuts to, or stop.
 	Safe(usize, bool),
 }
@@ -1864,12 +1850,7 @@ enum SceneAction {
 impl SceneAction {
 	fn index(&self) -> usize {
 		match self {
-			Self::Rename(index, _)
-			| Self::Move(index, _)
-			| Self::Remove(index)
-			| Self::Publish(index, _)
-			| Self::Audio(index, _)
-			| Self::Safe(index, _) => *index,
+			Self::Rename(index, _) | Self::Move(index, _) | Self::Remove(index) | Self::Safe(index, _) => *index,
 		}
 	}
 }
@@ -2020,14 +2001,7 @@ fn strip_controls(
 	change
 }
 
-/// What a scene's settings offer beside Safe, by the mods on: `None` without
-/// Published scenes, or its Publish switch, with the audio scenes and the one
-/// on program to pick what it carries from while Audio scenes & routes is on.
-type Publish<'a> = Option<Option<(&'a [moq_scene::AudioScene], &'a str)>>;
-
-/// A scene's Publish setting, and the audio scene its broadcast carries
-/// while published, as its Scenes panel row and Graph node show them.
-fn scene_settings(ui: &mut Ui, index: usize, scene: &Scene, publish: Publish<'_>) -> Option<SceneAction> {
+fn scene_settings(ui: &mut Ui, index: usize, scene: &Scene) -> Option<SceneAction> {
 	let mut action = None;
 	let mut safe = scene.safe;
 	if ui
@@ -2036,34 +2010,6 @@ fn scene_settings(ui: &mut Ui, index: usize, scene: &Scene, publish: Publish<'_>
 		.changed()
 	{
 		action = Some(SceneAction::Safe(index, safe));
-	}
-	let Some(audio) = publish else { return action };
-	let mut published = scene.published;
-	if ui
-		.add(kit::Toggle::new(&mut published).label("Publish"))
-		.on_hover_text("Live as its own broadcast beneath the program's, at its own size")
-		.changed()
-	{
-		action = Some(SceneAction::Publish(index, published));
-	}
-	if scene.published
-		&& let Some((audio_scenes, program_audio)) = audio
-	{
-		let on_program = format!("on program ({program_audio})");
-		let mut audio = scene.audio.clone();
-		egui::ComboBox::from_id_salt(("scene audio", index))
-			.selected_text(audio.as_deref().unwrap_or(&on_program))
-			.show_ui(ui, |ui| {
-				ui.selectable_value(&mut audio, None, &on_program);
-				for scene in audio_scenes {
-					ui.selectable_value(&mut audio, Some(scene.name.clone()), &scene.name);
-				}
-			})
-			.response
-			.on_hover_text("The audio scene its broadcast carries");
-		if audio != scene.audio {
-			action = Some(SceneAction::Audio(index, audio));
-		}
 	}
 	action
 }
@@ -2201,73 +2147,6 @@ fn templates(pictures: &[String], luts: &[String]) -> Vec<Filter> {
 		});
 	}
 	filters
-}
-
-/// One change to how viewers may treat a published source.
-#[derive(Clone, Copy, Debug)]
-enum Viewers {
-	Toggle(bool),
-	Priority(i8),
-}
-
-impl Viewers {
-	/// Apply it to the source called `name` as `draft` holds it now, changing
-	/// only its own field, so an edit made since the controls drew is kept.
-	fn apply(self, draft: &mut Draft, name: &str) -> Result<(), moq_scene::Error> {
-		let mut published = draft
-			.collection()
-			.published
-			.get(name)
-			.copied()
-			.ok_or_else(|| moq_scene::Error::Conflict(format!("`{name}` is no longer published")))?;
-		match self {
-			Self::Toggle(toggle) => published.toggle = toggle,
-			Self::Priority(priority) => published.priority = priority,
-		}
-		draft.set_published(name, Some(published))
-	}
-}
-
-/// Whether viewers may switch off the source called `name`, published
-/// independently as `viewers` says, and its priority for them; what an edit
-/// asked, its label, and its gesture.
-fn viewers_ui(
-	ui: &mut Ui,
-	name: &str,
-	viewers: moq_scene::Published,
-	gestures: &mut Gestures,
-) -> Option<(Viewers, String, Option<u64>)> {
-	let mut asked = None;
-	let mut toggle = viewers.toggle;
-	if ui
-		.add(kit::Toggle::new(&mut toggle).label("Viewers may switch it off"))
-		.on_hover_text(
-			"Let each viewer switch it off in their player, which then stops fetching it, \
-			 such as a facecam or a screen share they can do without.",
-		)
-		.changed()
-	{
-		let label = match toggle {
-			true => format!("Let viewers switch `{name}` off"),
-			false => format!("Keep `{name}` on for viewers"),
-		};
-		asked = Some((Viewers::Toggle(toggle), label, None));
-	}
-	ui.horizontal(|ui| {
-		ui.label("Priority");
-		let mut priority = viewers.priority;
-		let response = ui
-			.add(egui::DragValue::new(&mut priority).range(i8::MIN..=i8::MAX))
-			.on_hover_text(
-				"How far ahead of the program viewers fetch it when their connection cannot \
-				 carry everything: 0 ranks it with the program, below 0 it degrades first, \
-				 above 0 last.",
-			);
-		if let Some(gesture) = changed(&response, gestures) {
-			asked = Some((Viewers::Priority(priority), format!("Set `{name}`'s priority"), gesture));
-		}
-	});
-	asked
 }
 
 /// The gesture an edit through `response` belongs to, if it changed anything.
@@ -2633,14 +2512,8 @@ const REACH: f32 = 8.0;
 /// snaps to the always-on-top ones: its picture draws them, as the program
 /// will, though Studio leaves them to the program to edit.
 fn others(state: &State, scene: Option<&str>, dragged: &Picked, since: Duration, format: Format) -> Vec<Rect> {
-	let collection = state.collection();
-	// The top layer goes over a scene of the program's size, as the
-	// compositor draws it.
-	let top = collection
-		.canvas(scene)
-		.is_none_or(|canvas| canvas.size() == collection.canvas.size());
 	let mut rects = Vec::new();
-	let layers = scene.map(Layer::scene).into_iter().chain(top.then(Layer::top));
+	let layers = scene.map(Layer::scene).into_iter().chain([Layer::top()]);
 	for shown in layers {
 		let items = slots::placed(state, &shown, format);
 		for (at, item) in items.iter().enumerate() {
@@ -2880,7 +2753,6 @@ fn describe(source: &Source) -> String {
 		Source::Replay => "replay".into(),
 		Source::Lut { path } => format!("LUT: {}", path.display()),
 		Source::Scene { scene } => format!("scene: {scene}"),
-		Source::Layer { path, .. } => format!("composed: {path}"),
 		Source::Program => "program".into(),
 	}
 }
@@ -3031,41 +2903,6 @@ mod tests {
 			places.sort();
 			assert_eq!(places, [0, 1, 2, 3, 4]);
 		}
-	}
-
-	/// A viewer control changes only its own field of the source as the
-	/// scene holds it now, so an edit since the controls drew is kept, and
-	/// refuses a source no longer published rather than publish it again.
-	#[test]
-	fn a_viewer_edit_keeps_what_changed_since() {
-		let text = r#"
-version = 1
-
-[canvas]
-width = 1280
-height = 720
-framerate = 30
-
-[sources.cam]
-kind = "camera"
-
-[published.cam]
-toggle = true
-"#;
-		let collection = Collection::from_toml(text).unwrap();
-		let mut draft = collection.draft("priority");
-		Viewers::Priority(-5).apply(&mut draft, "cam").unwrap();
-		let published = moq_scene::Published {
-			priority: -5,
-			toggle: true,
-		};
-		assert_eq!(draft.collection().published["cam"], published, "the toggle was lost");
-
-		let mut draft = collection.draft("unpublish");
-		draft.set_published("cam", None).unwrap();
-		let err = Viewers::Toggle(false).apply(&mut draft, "cam").unwrap_err();
-		assert!(matches!(err, moq_scene::Error::Conflict(_)), "{err}");
-		assert!(draft.collection().published.is_empty(), "it was published again");
 	}
 
 	/// The gain field shows a boost past its range without cutting it, and

@@ -81,9 +81,6 @@ enum View {
 	Menu,
 	/// Studio with the host's layer selected and the inspector's More open.
 	More,
-	/// Studio with the host's layer selected, its inspector scrolled to how
-	/// viewers may treat it, published independently.
-	Published,
 	/// The edit history, under the title bar's undo, after an edit.
 	History,
 	/// Studio with the pointer on a scene's pad, which shows its ⋯ button.
@@ -187,8 +184,6 @@ enum View {
 	/// Studio with each mod on, and the pages' menu open, as a window too
 	/// narrow for their tabs has it.
 	PagesMenu,
-	/// Settings at a pane, scrolled to the row of this name.
-	SettingAt(Setting, &'static str),
 	/// Studio with the second layer from the front selected and Linked
 	/// layers on: where else its source shows, and a copy of its own.
 	Linked,
@@ -396,9 +391,6 @@ views! {
 	add_guests: Live, on_show(View::AddGuests);
 	/// A layer row's menu, as a right click opens it.
 	build_menu: Still, on_show(View::Menu);
-	/// A source published independently selected: under its switch in the
-	/// inspector, whether viewers may switch it off and its priority for them.
-	build_published: Still, Open::Studio { view: View::Published, size: SIZE, show: "published.toml", relay: false };
 	/// Studio in a window snapped beside a game: the inspector is a tab beside
 	/// Layers and Add.
 	build_compact: Still, Open::Studio { view: BUILD, size: HALF, show: "show.toml", relay: false };
@@ -422,7 +414,7 @@ views! {
 	build_off_air: Still, on_show(View::OffAir("Break"));
 	/// A scene that cannot go on air opens off air too, its Take it live
 	/// dimmed, saying why under the pointer.
-	build_off_air_refused: Still, Open::Studio { view: View::OffAir("Vertical"), size: SIZE, show: "published.toml", relay: false };
+	build_off_air_refused: Still, Open::Studio { view: View::OffAir("Monitor"), size: SIZE, show: "mix.toml", relay: false };
 	/// Too narrow for the banner beside the live picture, it goes under it.
 	build_off_air_compact: Still, Open::Studio { view: View::OffAir("Break"), size: HALF, show: "show.toml", relay: false };
 	/// A facecam keeping out of the way of a game: what matters glowing on the
@@ -514,8 +506,7 @@ views! {
 	history: Still, on_show(View::History);
 	/// The health dot's details off air: the encoders and their timings.
 	health: Live, on_show(View::Health);
-	/// Settings, Show: the format, the canvas size and frame rate by name,
-	/// and the scene sizes behind their disclosure.
+	/// Settings, Show with the format, canvas size and frame rate.
 	settings_show: Still, on_show(View::Setting(Setting::Show));
 	/// Settings, Show in the smallest window: each row's control under its
 	/// name, and the categories as icons.
@@ -548,11 +539,6 @@ views! {
 	/// MODS in a window snapped to half the screen: the cards in fewer
 	/// columns.
 	mods_compact: Still, Open::Studio { view: View::Page(Page::Mods), size: HALF, show: "show.toml", relay: false };
-	/// Settings, Destinations on a show with a source published, which
-	/// switched Published scenes on as it opened: its scenes and sources
-	/// under the destinations, and how viewers may treat a source, as a
-	/// sound alone, with no layer to inspect, sets it.
-	settings_destinations_published: Still, Open::Studio { view: View::SettingAt(Setting::Destinations, "Priority"), size: SIZE, show: "published.toml", relay: false };
 	/// GRAPH: the scene graph, filling the page.
 	graph: Still, on_show(View::Page(Page::Graph));
 	/// Studio with a layer selected and Linked layers on.
@@ -892,10 +878,11 @@ fn a_scene_removes_from_its_pad() {
 		let mut state = engine.state.lock().unwrap();
 		let mut draft = state.collection().draft("Add `Wide`");
 		let mut wide = moq_scene::Scene::new("Wide");
-		wide.size = Some(moq_scene::Size {
-			width: 640,
-			height: 480,
-		});
+		draft.set_source("program", Some(moq_scene::Source::Program)).unwrap();
+		wide.items.push(moq_scene::Item::new(
+			"program",
+			moq_scene::Rect::fill(&state.collection().canvas),
+		));
 		draft.insert_scene(1, wide).unwrap();
 		state.commit(draft, None).unwrap();
 	}
@@ -934,20 +921,20 @@ fn a_scene_removes_from_its_pad() {
 	quit(engine, &started, &runtime);
 }
 
-/// A show opened with its only scene of another size than the program has
+/// A show opened with its only scene showing the program has
 /// nothing on program; removing that scene empties it and opens it off air,
 /// where its quick start is. It draws no view.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
-fn the_only_scene_of_another_size_empties_into_its_quick_start() {
+fn the_only_scene_showing_program_empties_into_its_quick_start() {
 	let (_show, runtime, gpu) = lavapipe();
 	let _entered = runtime.enter();
 	let mut show = show::first(moq_scene::Canvas::default(), false).unwrap();
 	let name = show.scenes[0].name.clone();
-	show.scenes[0].size = Some(moq_scene::Size {
-		width: 640,
-		height: 480,
-	});
+	show.sources.insert("program".into(), moq_scene::Source::Program);
+	show.scenes[0]
+		.items
+		.push(moq_scene::Item::new("program", moq_scene::Rect::fill(&show.canvas)));
 	std::fs::write("show.toml", show.to_toml().unwrap()).unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
 	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
@@ -1453,16 +1440,6 @@ fn the_palette_finds_and_runs_anything() {
 	harness.run_steps(2);
 	assert!(harness.query_by_label("Close Add").is_some(), "Add is open on Studio");
 	harness.get_by_label("Close Add").click();
-	harness.run_steps(2);
-
-	// A setting under a disclosure opens it, its mod on.
-	enable(&mut harness, &[Mod::Published]);
-	run(&mut harness, "scene sizes");
-	assert!(
-		harness.query_by_label("Give a scene its own size").is_some(),
-		"Scene sizes opened"
-	);
-	harness.key_press(egui::Key::Escape);
 	harness.run_steps(2);
 
 	run(&mut harness, "fps");
@@ -3284,10 +3261,6 @@ fn show_me_goes_where_each_mod_shows() {
 			Mod::Formats => ((Page::Mods, Some(Setting::Show)), Some("Format")),
 			Mod::Remote => ((Page::Mods, Some(Setting::Remote)), Some("Remote")),
 			Mod::Guests => ((Page::Mods, Some(Setting::Guests)), Some("Guests")),
-			Mod::Published => (
-				(Page::Mods, Some(Setting::Destinations)),
-				Some("Publish a scene as its own broadcast"),
-			),
 			Mod::Multiview => ((Page::Mods, None), None),
 		};
 		assert_eq!((page, setting), want, "{which:?}");
@@ -3410,14 +3383,6 @@ fn a_mod_switched_off_formats_in_portrait() {
 	switched_off(fixture("portrait.toml"), Mod::Formats, &[]);
 }
 
-/// Switching Published scenes off on a show publishing a source and a scene
-/// of its own size.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_mod_switched_off_published() {
-	switched_off(fixture("published.toml"), Mod::Published, &[]);
-}
-
 /// A show under `shots/`.
 fn fixture(file: &str) -> String {
 	std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("shots").join(file)).unwrap()
@@ -3529,16 +3494,6 @@ fn switched_off(show: String, which: Mod, sounds: &[&str]) {
 			assert!(!after.portrait, "landscape only");
 			assert!(after.canvas.width > after.canvas.height, "a landscape canvas");
 		}
-		Mod::Published => {
-			assert!(after.published.is_empty(), "no source published independently");
-			assert_eq!(after.scenes.len(), before.scenes.len());
-			assert!(
-				after
-					.scenes
-					.iter()
-					.all(|scene| !scene.published && scene.size.is_none())
-			);
-		}
 		_ => unreachable!(),
 	}
 
@@ -3569,11 +3524,19 @@ fn the_multiview_takes_cues_and_picks() {
 	let (_show, runtime, gpu) = lavapipe();
 	let _entered = runtime.enter();
 	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	// A scene of its own size, which the program refuses.
-	let published = std::fs::read_to_string(fixture.join("shots/published.toml")).unwrap();
-	let vertical = &published[published.find("[[scenes]]\nname = \"Vertical\"").unwrap()..];
-	let show = std::fs::read_to_string(fixture.join("shots/show.toml")).unwrap();
-	std::fs::write("show.toml", format!("{show}\n{vertical}")).unwrap();
+	// A scene containing the program cannot itself go on program.
+	let mut show = std::fs::read_to_string(fixture.join("shots/show.toml")).unwrap();
+	show.push_str(
+		r#"
+[sources.program]
+kind = "program"
+
+[[scenes]]
+name = "Monitor"
+items = [{ source = "program", rect = { x = 0, y = 0, width = 1920, height = 1080 } }]
+"#,
+	);
+	std::fs::write("show.toml", show).unwrap();
 	let (mut harness, started, _) = window(
 		start(launch(&gpu), stream(None), &runtime),
 		&gpu,
@@ -3612,7 +3575,7 @@ fn the_multiview_takes_cues_and_picks() {
 	harness.get_by_label("Interview").click();
 	harness.run_steps(2);
 	assert_eq!(staged(), scenes("Interview", None), "the tile took its scene");
-	harness.get_by_label("Vertical").click();
+	harness.get_by_label("Monitor").click();
 	harness.run_steps(2);
 	assert_eq!(staged(), scenes("Interview", None), "a refused scene stays off");
 
@@ -3872,14 +3835,13 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.more();
 		}
 		View::Menu => studio.build(Side::Layers, Inspect::Layer, Some(1)),
-		View::More | View::Published => {
+		View::More => {
 			studio.build(Side::Layers, Inspect::Layer, Some(1));
 			studio.more();
 		}
 		View::Setting(setting) | View::OnAirSetting(setting) => studio.open(*setting),
 		View::ModsOn => studio.turn(Page::Mods),
 		View::PagesMenu => studio.turn(Page::Studio),
-		View::SettingAt(setting, _) => studio.open(*setting),
 		View::Linked => studio.build(Side::Layers, Inspect::Layer, Some(1)),
 		View::Restart | View::CustomCanvas => studio.open(Setting::Show),
 		View::GuestsFailed => studio.open(Setting::Guests),
@@ -4060,14 +4022,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			harness.get_by_label(crate::ui::PAGES).click();
 			harness.run_steps(4);
 		}
-		View::Published => {
-			harness.get_by_label("Priority").scroll_to_me();
-			harness.run_steps(4);
-		}
-		View::SettingAt(_, row) => {
-			harness.get_by_label(row).scroll_to_me();
-			harness.run_steps(4);
-		}
 		View::CustomCanvas => {
 			harness.get_all_by_label("Custom").next().unwrap().click();
 			harness.run_steps(4);
@@ -4126,7 +4080,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 				// as a label such as `video H.264 360x640` says.
 				let sending = |tall: bool| {
 					let report = engine.health.lock().unwrap();
-					let program = report.broadcasts.iter().find(|found| found.name.is_none());
+					let program = report.program.as_ref();
 					program.is_some_and(|program| {
 						program.tracks.iter().any(|track| {
 							let size = track

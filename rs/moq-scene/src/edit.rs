@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Error;
 use crate::collection::{
-	Audio, AudioScene, Canvas, Collection, Filter, Id, Item, Layer, Published, Scene, Source, Transition, Video, common,
+	Audio, AudioScene, Canvas, Collection, Filter, Id, Item, Layer, Scene, Source, Transition, Video, common,
 };
 
 /// One part of a collection, before and after an edit.
@@ -47,14 +47,6 @@ pub enum Change {
 		before: Option<Video>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		after: Option<Video>,
-	},
-	/// A [`Collection::published`] entry.
-	Published {
-		name: String,
-		#[serde(default, skip_serializing_if = "Option::is_none")]
-		before: Option<Published>,
-		#[serde(default, skip_serializing_if = "Option::is_none")]
-		after: Option<Published>,
 	},
 	/// The scene at `index` of [`Collection::scenes`]. Adding one inserts it
 	/// there, shifting the later ones back, and replacing one with another
@@ -109,11 +101,6 @@ impl Change {
 				before: after,
 				after: before,
 			},
-			Self::Published { name, before, after } => Self::Published {
-				name,
-				before: after,
-				after: before,
-			},
 			Self::Scene { index, before, after } => Self::Scene {
 				index,
 				before: after,
@@ -152,10 +139,7 @@ impl Change {
 	/// The name of the source, audio, or video entry the change makes.
 	fn entry(&self) -> Option<&str> {
 		match self {
-			Self::Source { name, .. }
-			| Self::Audio { name, .. }
-			| Self::Video { name, .. }
-			| Self::Published { name, .. } => Some(name),
+			Self::Source { name, .. } | Self::Audio { name, .. } | Self::Video { name, .. } => Some(name),
 			Self::Scene { .. }
 			| Self::Item { .. }
 			| Self::Transition { .. }
@@ -236,7 +220,6 @@ impl Change {
 			Self::Source { before, after, .. } => before == after,
 			Self::Audio { before, after, .. } => before == after,
 			Self::Video { before, after, .. } => before == after,
-			Self::Published { before, after, .. } => before == after,
 			Self::Scene { before, after, .. } => before == after,
 			Self::Item { before, after, .. } => before == after,
 			Self::Transition { before, after } => before == after,
@@ -284,18 +267,6 @@ impl Change {
 				name,
 				before,
 				after: a.clone(),
-			},
-			(
-				Self::Published { name, before, after },
-				Self::Published {
-					name: n,
-					before: b,
-					after: a,
-				},
-			) if name == *n && after == *b => Self::Published {
-				name,
-				before,
-				after: *a,
 			},
 			// Only a replacement in place, so an index means the same scene or
 			// item on both sides.
@@ -364,9 +335,6 @@ impl Change {
 			Self::Source { name, before, after } => replace(&mut collection.sources, name, before, after, "source"),
 			Self::Audio { name, before, after } => replace(&mut collection.audio, name, before, after, "audio"),
 			Self::Video { name, before, after } => replace(&mut collection.video, name, before, after, "video"),
-			Self::Published { name, before, after } => {
-				replace(&mut collection.published, name, before, after, "published")
-			}
 			Self::Scene { index, before, after } => {
 				let (before, after) = (before.as_ref(), after.as_ref());
 				splice(&mut collection.scenes, *index, before, after).map_err(|err| conflict(format!("scene {err}")))
@@ -682,16 +650,6 @@ impl Draft {
 		})
 	}
 
-	/// Publish the source called `name` independently, as `published` says
-	/// viewers may treat it, or stop for `None`.
-	pub fn set_published(&mut self, name: &str, published: Option<Published>) -> Result<(), Error> {
-		self.change(Change::Published {
-			name: name.to_string(),
-			before: self.collection.published.get(name).copied(),
-			after: published,
-		})
-	}
-
 	/// Remove the source called `name` and everything that refers to it: its
 	/// clones, the items showing either, their audio and video settings, the
 	/// audio scenes holding its sound, the filters reading it, such as a mask,
@@ -776,7 +734,6 @@ impl Draft {
 		if self.collection.transition.stinger() == Some(name) {
 			self.set_transition(Transition::default())?;
 		}
-		self.set_published(name, None)?;
 		self.set_source(name, None)
 	}
 
@@ -914,8 +871,7 @@ impl Draft {
 		})
 	}
 
-	/// Set the program's size and frame rate, which every scene without a
-	/// size of its own follows. Items keep their place in canvas pixels.
+	/// Set the show's size and frame rate. Items keep their place in canvas pixels.
 	pub fn set_canvas(&mut self, canvas: Canvas) -> Result<(), Error> {
 		let before = self.collection.canvas;
 		self.change(Change::Canvas { before, after: canvas })
@@ -1012,20 +968,7 @@ impl Draft {
 				scene.scenes.insert(to.to_string());
 			}
 		}
-		self.set_audio_scenes(scenes)?;
-		let carrying: Vec<(usize, Scene)> = self
-			.collection
-			.scenes
-			.iter()
-			.enumerate()
-			.filter(|(_, scene)| scene.audio.as_deref() == Some(from))
-			.map(|(index, scene)| (index, scene.clone()))
-			.collect();
-		for (index, scene) in carrying {
-			let audio = to.map(str::to_string);
-			self.set_scene(index, Scene { audio, ..scene })?;
-		}
-		Ok(())
+		self.set_audio_scenes(scenes)
 	}
 
 	/// The edit, once the collection it leaves is valid. Changes that ended up
@@ -1836,44 +1779,25 @@ mod tests {
 		assert_eq!(collection, start);
 	}
 
-	/// A scene's size, whether it is published, and the scene recordings hold
-	/// are edits like any other, kept through a rename. Recording another
+	/// The scene recordings hold is kept through a rename. Recording another
 	/// scene moves the pick, and removing the recorded scene sends recordings
 	/// back to the program, undoing whole.
 	#[test]
-	fn a_scene_resizes_publishes_and_records() {
+	fn recording_follows_a_scene() {
 		let mut collection = collection();
 		collection.scenes.push(Scene::new("Tall"));
 		collection.validate().unwrap();
 		let start = collection.clone();
 		let mut history = History::new();
 
-		let tall = collection.scenes[1].clone();
-		let mut draft = collection.draft("Publish a portrait scene");
-		let size = Some(crate::collection::Size {
-			width: 1080,
-			height: 1920,
-		});
-		draft
-			.set_scene(
-				1,
-				Scene {
-					size,
-					published: true,
-					..tall
-				},
-			)
-			.unwrap();
+		let mut draft = collection.draft("Record a scene");
 		draft.set_recorded(Some("Tall")).unwrap();
 		commit(&mut collection, &mut history, draft, None);
-		assert_eq!(collection.canvas(Some("Tall")).unwrap().height, 1920);
 		assert_eq!(collection.recorded(), Some("Tall"));
 
 		let mut draft = collection.draft("Rename");
 		draft.rename_scene(1, "Portrait").unwrap();
 		commit(&mut collection, &mut history, draft, None);
-		let portrait = collection.scene("Portrait").unwrap();
-		assert!(portrait.published && portrait.size == size);
 		assert_eq!(collection.recorded(), Some("Portrait"));
 
 		let mut draft = collection.draft("Record Scene");
@@ -1928,7 +1852,6 @@ mod tests {
 				..AudioScene::new("Full")
 			},
 		];
-		collection.scenes[0].audio = Some("Full".into());
 		collection.validate().unwrap();
 		let start = collection.clone();
 		let mut history = History::new();
@@ -1948,14 +1871,11 @@ mod tests {
 		draft.rename_audio_scene("Full", "Everything").unwrap();
 		commit(&mut collection, &mut history, draft, None);
 		assert_eq!(collection.recorded_audio(), Some("Everything"));
-		assert_eq!(collection.scenes[0].audio.as_deref(), Some("Everything"));
 
 		let mut draft = collection.draft("Remove audio scene");
 		draft.remove_audio_scene("Everything").unwrap();
 		commit(&mut collection, &mut history, draft, None);
 		assert_eq!(collection.recorded_audio(), Some("Live"), "the one on program");
-		assert_eq!(collection.scenes[0].audio, None);
-		assert_eq!(collection.published_audio("Scene"), Some("Live"));
 
 		let mut draft = collection.draft("Remove audio scene");
 		draft.remove_audio_scene("Live").unwrap();
@@ -1986,39 +1906,6 @@ mod tests {
 		assert_eq!(history.position(), History::LIMIT);
 		while history.undo(&mut collection).unwrap().is_some() {}
 		assert_eq!(collection.scenes[0].items[0].rect.x, 5.0);
-	}
-
-	/// Publishing a source and how viewers may treat it undo apart, a drag of
-	/// its priority is one entry, and removing the source stops publishing
-	/// it, all through a saved history.
-	#[test]
-	fn publishing_undoes() {
-		let mut collection = collection();
-		let mut history = History::new();
-		let mut draft = collection.draft("Publish red");
-		draft.set_published("red", Some(Published::default())).unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		let viewers = |priority| Published { priority, toggle: true };
-		for priority in [1, 2, 3] {
-			let mut draft = collection.draft("Set red's priority");
-			draft.set_published("red", Some(viewers(priority))).unwrap();
-			commit(&mut collection, &mut history, draft, Some(7));
-		}
-		assert_eq!(history.entries().len(), 2);
-		let mut draft = collection.draft("Remove red");
-		draft.remove_source("red").unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert!(collection.published.is_empty());
-
-		let text = history.to_toml().unwrap();
-		let (mut loaded, dropped) = History::from_toml(&text, &collection).unwrap();
-		assert_eq!(dropped, 0);
-		loaded.undo(&mut collection).unwrap();
-		assert_eq!(collection.published["red"], viewers(3));
-		loaded.undo(&mut collection).unwrap();
-		assert_eq!(collection.published["red"], Published::default());
-		loaded.undo(&mut collection).unwrap();
-		assert!(collection.published.is_empty());
 	}
 
 	/// A saved history reloads against the collection saved with it, undo and

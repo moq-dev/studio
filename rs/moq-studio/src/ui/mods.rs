@@ -31,10 +31,6 @@ fn uses(collection: &moq_scene::Collection) -> Vec<Mod> {
 	if collection.portrait || collection.canvas.height > collection.canvas.width {
 		used.push(Mod::Formats);
 	}
-	let published = |scene: &Scene| scene.published || scene.size.is_some();
-	if !collection.published.is_empty() || collection.scenes.iter().any(published) {
-		used.push(Mod::Published);
-	}
 	used
 }
 
@@ -228,7 +224,6 @@ impl Panels {
 			Mod::Formats => (None, Some(Setting::Show), "Format"),
 			Mod::Remote => (None, Some(Setting::Remote), Setting::Remote.name()),
 			Mod::Guests => (None, Some(Setting::Guests), Setting::Guests.name()),
-			Mod::Published => (None, Some(Setting::Destinations), super::settings::PUBLISH),
 			Mod::Multiview => {
 				self.multiview.set_open(true);
 				return;
@@ -302,7 +297,6 @@ impl Panels {
 		let result = match each {
 			Mod::Audio if used => self.audio_off(&mut state, label),
 			Mod::Layout if used => layout_off(&mut state, label),
-			Mod::Published if used => published_off(&mut state, label),
 			Mod::Formats if used => edit(&mut state, label, None, |draft| draft.set_portrait(false)),
 			Mod::Studio => {
 				// A scene open off air stays cued, for its banner to take live.
@@ -326,7 +320,7 @@ impl Panels {
 	fn leave(&mut self, each: Mod) {
 		match each {
 			Mod::Multiview => self.multiview.set_open(false),
-			Mod::Layout | Mod::Formats | Mod::Published => self.deselect_item(),
+			Mod::Layout | Mod::Formats => self.deselect_item(),
 			_ => {}
 		}
 	}
@@ -385,21 +379,6 @@ impl Panels {
 		};
 		// Listening to an audio scene that goes, listen to the stream.
 		let listened = self.engine.listening().is_some_and(|(heard, _)| heard != program);
-		let carrying: Vec<(usize, Scene)> = collection
-			.scenes
-			.iter()
-			.enumerate()
-			.filter(|(_, scene)| scene.audio.is_some())
-			.map(|(index, scene)| {
-				(
-					index,
-					Scene {
-						audio: None,
-						..scene.clone()
-					},
-				)
-			})
-			.collect();
 		let muted: Vec<(String, moq_scene::Audio)> = elsewhere
 			.iter()
 			.map(|sound| {
@@ -409,9 +388,6 @@ impl Panels {
 			.collect();
 		let program = program.to_string();
 		edit(state, label, None, |draft| {
-			for (index, scene) in carrying {
-				draft.set_scene(index, scene)?;
-			}
 			for (sound, audio) in muted {
 				draft.set_audio(&sound, Some(audio))?;
 			}
@@ -424,38 +400,6 @@ impl Panels {
 	}
 }
 
-/// No scene published or of its own size, and no source published
-/// independently. The engine closes the virtual camera of each scene no
-/// longer published.
-fn published_off(state: &mut State, label: String) -> anyhow::Result<()> {
-	let collection = state.collection();
-	let scenes: Vec<usize> = collection
-		.scenes
-		.iter()
-		.enumerate()
-		.filter(|(_, scene)| scene.published || scene.size.is_some())
-		.map(|(index, _)| index)
-		.collect();
-	let sources: Vec<String> = collection.published.keys().cloned().collect();
-	edit(state, label, None, |draft| {
-		for index in scenes {
-			let scene = draft.collection().scenes[index].clone();
-			draft.set_scene(
-				index,
-				Scene {
-					published: false,
-					..scene
-				},
-			)?;
-			draft.set_size(index, None)?;
-		}
-		for name in sources {
-			draft.set_published(&name, None)?;
-		}
-		Ok(())
-	})
-}
-
 /// Every layer set free where it is drawn now, in each picture, and kept
 /// there rather than out of the way.
 pub(crate) fn layout_off(state: &mut State, label: String) -> anyhow::Result<()> {
@@ -464,7 +408,7 @@ pub(crate) fn layout_off(state: &mut State, label: String) -> anyhow::Result<()>
 	let mut arranged = Vec::new();
 	for (number, scene) in collection.scenes.iter().enumerate() {
 		let layer = Layer::scene(&scene.name);
-		let dual = collection.dual(&layer);
+		let dual = collection.portrait;
 		for (index, item) in scene.items.iter().enumerate() {
 			let (rect, crop, portrait) = match (item.slot, item.keep_clear) {
 				(None, None) => continue,
@@ -536,7 +480,7 @@ pub(crate) fn layout_off(state: &mut State, label: String) -> anyhow::Result<()>
 
 #[cfg(test)]
 mod tests {
-	use moq_scene::{Collection, KeepClear, Published, Slot};
+	use moq_scene::{Collection, KeepClear, Slot};
 
 	use super::*;
 
@@ -558,7 +502,7 @@ mod tests {
 	fn each_feature_is_found_alone() {
 		assert_eq!(uses(&plain()), [], "a plain show");
 		type Case = (fn(&mut Collection), Mod);
-		let cases: [Case; 8] = [
+		let cases: [Case; 5] = [
 			(|c| c.audio_scenes.push(AudioScene::new("Phones")), Mod::Audio),
 			(|c| c.scenes[0].items[0].slot = Some(Slot::Main), Mod::Layout),
 			(
@@ -567,20 +511,6 @@ mod tests {
 			),
 			(|c| c.portrait = true, Mod::Formats),
 			(|c| c.canvas = c.canvas.turned(), Mod::Formats),
-			(|c| c.scenes[0].published = true, Mod::Published),
-			(
-				|c| {
-					c.scenes[0].size = Some(moq_scene::Size {
-						width: 640,
-						height: 360,
-					})
-				},
-				Mod::Published,
-			),
-			(
-				|c| _ = c.published.insert("cam".into(), Published::default()),
-				Mod::Published,
-			),
 		];
 		for (index, (change, which)) in cases.into_iter().enumerate() {
 			let mut collection = plain();

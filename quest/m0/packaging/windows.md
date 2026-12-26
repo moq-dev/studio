@@ -20,8 +20,7 @@ until a release needs SmartScreen reputation.
 During Windows verification (after [Pin current moq](/quest/m0/pin-moq.md)
 lands), confirm Media Foundation encodes on the render adapter under Settings >
 Graphics Power saving (`ea1c225161`) and WASAPI system audio (`4f5880452f`)
-works alongside camera, display, window, and microphone listing. (`--watch`
-is removed by [Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md).)
+works alongside camera, display, window, and microphone listing.
 
 ## Required
 

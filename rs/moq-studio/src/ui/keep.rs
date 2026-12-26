@@ -31,7 +31,7 @@ pub(super) const LEGEND: f32 = 30.0;
 pub(super) fn placement<'a>(state: &'a State, layer: &Layer, item: &Item, format: Format) -> Option<&'a Placement> {
 	item.keep_clear?;
 	layer.scene.as_ref()?;
-	if state.collection().format_of(layer, format) != Format::Landscape {
+	if format != Format::Landscape {
 		return None;
 	}
 	state.compositor.placement(item.id)
@@ -68,10 +68,7 @@ pub(super) fn resized(state: &State, layer: &Layer, item: &Item, rect: Rect, for
 /// under it changes. A move in the portrait picture, which keeping clear
 /// does not place, holds nothing.
 pub(super) fn hold(state: &mut State, layer: &Layer, item: &Item, format: Format) {
-	if item.keep_clear.is_some()
-		&& layer.scene.is_some()
-		&& state.collection().format_of(layer, format) == Format::Landscape
-	{
+	if item.keep_clear.is_some() && layer.scene.is_some() && format == Format::Landscape {
 		state.compositor.hold(item.id);
 	}
 }
@@ -85,7 +82,7 @@ pub(super) fn grab(state: &mut State, picked: Option<&Picked>, format: Format) {
 		picked.layer.scene.as_ref()?;
 		let item = picked.item(collection)?;
 		item.keep_clear?;
-		(collection.format_of(&picked.layer, format) == Format::Landscape).then_some(item.id)
+		(format == Format::Landscape).then_some(item.id)
 	});
 	state.compositor.grab(grabbed, kio::clock::now());
 }
@@ -94,12 +91,12 @@ pub(super) fn grab(state: &mut State, picked: Option<&Picked>, format: Format) {
 /// layer keeping clear where it was placed, so a pointer over the picture
 /// finds what it sees.
 pub(super) fn drawn<'a>(state: &State, staged: Cow<'a, Collection>, format: Format) -> Cow<'a, Collection> {
+	if format != Format::Landscape {
+		return staged;
+	}
 	let collection = state.collection();
 	let mut drawn = staged;
 	for (number, scene) in collection.scenes.iter().enumerate() {
-		if collection.format_of(&Layer::scene(&scene.name), format) != Format::Landscape {
-			continue;
-		}
 		for (index, item) in scene.items.iter().enumerate() {
 			if item.keep_clear.is_none() {
 				continue;

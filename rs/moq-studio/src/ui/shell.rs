@@ -141,7 +141,7 @@ impl Panels {
 		// as an undo resizing the canvas, does not change until the next.
 		self.program_drawn = state.compositor.canvas();
 		if let Some(render) = frame.wgpu_render_state() {
-			self.program.follow(render, state.compositor.layered());
+			self.program.follow(render, state.compositor.program());
 			self.preview.follow(render, state.compositor.preview());
 			let portrait = state.compositor.portrait();
 			Registered::follow_while(&mut self.portrait, render, portrait.map(|(texture, _)| texture));
@@ -173,23 +173,6 @@ impl Panels {
 		if self.editing != cued {
 			self.editing = None;
 		}
-		// So does a size being typed, a renamed scene's winning its new name.
-		for renames in &renames {
-			let pending = std::mem::take(&mut self.sizes);
-			let (moved, kept): (Vec<_>, Vec<_>) = pending.into_iter().partition(|(name, _)| renames.contains_key(name));
-			let moved = moved
-				.into_iter()
-				.filter_map(|(name, size)| Some((renames[&name].clone()?, size)));
-			self.sizes = moved.collect();
-			for (name, size) in kept {
-				self.sizes.entry(name).or_insert(size);
-			}
-		}
-		// Here rather than in the Show tab, which can draw after a rename this
-		// frame and before it is followed.
-		let scenes = &state.collection().scenes;
-		self.sizes
-			.retain(|name, _| scenes.iter().any(|scene| scene.name == *name));
 		// A page not painting through an X display copies through the
 		// studio's clipboard, even if the picture let go of the page before
 		// the copy came back.
@@ -214,8 +197,8 @@ impl Panels {
 			.iter()
 			.map(|scene| ScenePad {
 				name: scene.name.clone(),
-				canvas: scene.canvas(collection.canvas),
-				dual: collection.dual(&Layer::scene(&scene.name)),
+				canvas: collection.canvas,
+				dual: collection.portrait,
 				refused: collection.refuses(&scene.name),
 				dark: super::dark::draws_lost(collection, &scene.name, |name| state.lost(name, now).is_some()),
 			})
@@ -238,10 +221,8 @@ impl Panels {
 			.collect();
 		let cued = cued.map(|name| Cued {
 			refused: collection.refuses(&name),
-			canvas: collection.canvas(Some(name.as_str())).unwrap_or(collection.canvas),
-			portrait: collection
-				.portrait_canvas()
-				.filter(|_| collection.dual(&Layer::scene(&name))),
+			canvas: collection.canvas,
+			portrait: collection.portrait_canvas().filter(|_| collection.portrait),
 			off_air: self.editing.as_ref() == Some(&name),
 			live: state.seen(&name),
 			transition: transition_words(&collection.transition),
@@ -953,7 +934,7 @@ impl Panels {
 				let used = self.engine.on_air() != crate::engine::OnAir::Off
 					|| self.controls.going()
 					|| self.engine.recorder.status().is_some_and(|status| !status.done)
-					|| state.cameras().next().is_some();
+					|| state.camera().is_some();
 				match (added, used) {
 					(Err(err), _) => Err(err),
 					(Ok(()), false) => {
@@ -1601,22 +1582,15 @@ impl Panels {
 			ui.end_row();
 			ui.label("Media written");
 			ui.label(or_unknown(uplink.media.map(health::rate)))
-				.on_hover_text("By every broadcast: the program's and each published scene's");
+				.on_hover_text("Viewers of the program broadcast");
 			ui.end_row();
 			ui.label("Lost and resent");
 			ui.label(or_unknown(uplink.loss.map(|loss| format!("{:.2}%", loss * 100.0))));
 			ui.end_row();
 		});
 
-		// Each broadcast, with its own viewers beneath it.
-		for broadcast in &report.broadcasts {
+		if let Some(broadcast) = &report.program {
 			ui.separator();
-			if report.broadcasts.len() > 1 {
-				match &broadcast.name {
-					Some(name) => ui.strong(format!("Scene `{name}`")),
-					None => ui.strong("Program"),
-				};
-			}
 			broadcast_health(ui, broadcast);
 		}
 		if !report.sources.is_empty() {
@@ -1627,8 +1601,7 @@ impl Panels {
 	}
 
 	/// The encoders: where the program goes and whether it encodes, the
-	/// sessions open, and each encoder's work, the program's, the
-	/// recording's, and each published scene's.
+	/// sessions open and the work of the program and recording encoders.
 	fn encoders(&self, ui: &mut Ui) {
 		let stats = &self.engine.stats;
 		let count = |value: &std::sync::atomic::AtomicU64| value.load(Ordering::Relaxed);
@@ -1666,10 +1639,8 @@ impl Panels {
 			ui.label(stats.video.encoder().unwrap_or_else(|| "not open".into()));
 			ui.end_row();
 			ui.label("Encoder sessions");
-			ui.label(format!("{} open", stats.sessions.open())).on_hover_text(
-				"Video encoders open now: the program's, each published scene's, the recording's while recording, \
-				 and the sources'. A GPU caps them.",
-			);
+			ui.label(format!("{} open", stats.sessions.open()))
+				.on_hover_text("Video encoders open for the program, recording and local sources. A GPU caps them.");
 			ui.end_row();
 		});
 		renditions(ui, "program", &stats.video, false);
@@ -1703,42 +1674,6 @@ impl Panels {
 				None => {
 					ui.weak("Encodes only on air.");
 				}
-			}
-		}
-
-		// Every published scene, encoding only on air.
-		let encoding = stats.published();
-		let published: Vec<(String, String)> = {
-			let state = self.engine.state.lock().unwrap();
-			let collection = state.collection();
-			let scenes = collection.scenes.iter().filter(|scene| scene.published);
-			scenes
-				.map(|scene| {
-					let audio = collection.published_audio(&scene.name).unwrap_or_default().to_string();
-					(scene.name.clone(), audio)
-				})
-				.collect()
-		};
-		for (name, audio) in published {
-			ui.separator();
-			ui.strong(format!("Scene `{name}`"));
-			if let Some(live) = on_air.live() {
-				ui.label(format!("Broadcast {}/{name}, with audio scene `{audio}`", live.path));
-			}
-			let Some(video) = encoding.get(&name) else {
-				ui.weak("Encodes only on air.");
-				continue;
-			};
-			ui.label(format!(
-				"Encoder: {}",
-				video.encoder().unwrap_or_else(|| "not open".into())
-			));
-			renditions(ui, ("scene", &name), video, false);
-			if let Some(error) = video.error() {
-				ui.colored_label(ui.visuals().error_fg_color, error);
-			}
-			if let Some(error) = video.audio_error() {
-				ui.colored_label(ui.visuals().error_fg_color, format!("audio stopped: {error}"));
 			}
 		}
 	}

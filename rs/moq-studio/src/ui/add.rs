@@ -339,7 +339,7 @@ impl Panels {
 					let collection = state.collection();
 					match self.landing(&state, None) {
 						Ok(landing) => landing.canvas,
-						Err(_) => collection.canvas(self.edited(&state)).unwrap_or(collection.canvas),
+						Err(_) => collection.canvas,
 					}
 				};
 				let (width, height) = moq_scene::browser::page_size(canvas);
@@ -405,7 +405,7 @@ impl Panels {
 		let canvas = {
 			let state = self.engine.state.lock().unwrap();
 			let collection = state.collection();
-			collection.canvas(self.edited(&state)).unwrap_or(collection.canvas)
+			collection.canvas
 		};
 		let (width, height) = moq_scene::browser::page_size(canvas);
 		Pick {
@@ -590,21 +590,13 @@ impl Panels {
 	/// The studio's own list of this machine's cameras, screens, or windows,
 	/// as `kind` asks.
 	fn devices_picker(&mut self, ui: &mut Ui, kind: Kind) -> Option<Asked> {
-		// Never the studio's own virtual cameras, which would feed the
-		// picture back into itself.
-		let own: Vec<String> = self
-			.engine
-			.state
-			.lock()
-			.unwrap()
-			.cameras()
-			.map(|camera| camera.id)
-			.collect();
+		// Exclude the program camera to avoid a feedback loop.
+		let own = self.engine.state.lock().unwrap().camera().map(|camera| camera.id);
 		let Some(listing) = &self.devices.listing else {
 			looking(ui);
 			return None;
 		};
-		let is_own = |pick: &Pick| matches!(&pick.source, Source::Camera { id: Some(id) } if own.contains(id));
+		let is_own = |pick: &Pick| matches!(&pick.source, Source::Camera { id: Some(id) } if own.as_ref() == Some(id));
 		let (heading, picks) = match kind {
 			Kind::Screen => ("Screens", &listing.displays),
 			Kind::Window => ("Windows", &listing.windows),
@@ -1683,19 +1675,17 @@ fn corner(among: &Among, shape: Option<f32>) -> moq_scene::Rect {
 /// too, as [`both`] says, whichever picture is edited.
 pub(super) fn put(state: &State, layer: &Layer, name: &str, picture: Picture) -> (usize, Item) {
 	let collection = state.collection();
-	let canvas = collection.canvas(layer.scene.as_deref()).unwrap_or(collection.canvas);
+	let canvas = collection.canvas;
 	let drawn = |format| {
 		let items = super::slots::placed(state, layer, format);
-		// Drawn over a scene of the program's size, as the compositor draws
-		// them, not over themselves.
-		let pinned = match layer.scene.is_some() && canvas.size() == collection.canvas.size() {
+		let pinned = match layer.scene.is_some() {
 			true => super::slots::placed(state, &Layer::top(), format),
 			false => Vec::new(),
 		};
 		(items, pinned)
 	};
 	let landscape = drawn(Format::Landscape);
-	let portrait = collection.dual(layer).then(|| drawn(Format::Portrait));
+	let portrait = collection.portrait.then(|| drawn(Format::Portrait));
 	fn among(drawn: &(Vec<Item>, Vec<Item>), canvas: Canvas) -> Among<'_> {
 		Among {
 			items: &drawn.0,
@@ -1786,11 +1776,7 @@ fn shape(collection: &Collection, picture: Picture, format: Format) -> f32 {
 	let (own, turns) = match (own(shown), picture.size, shown) {
 		(Some([width, height]), ..) => (width / height, false),
 		(None, Some([width, height]), _) => (width as f32 / height.max(1) as f32, false),
-		(None, None, Some(Source::Scene { scene })) => (
-			wide(collection.canvas(Some(scene)).unwrap_or(collection.canvas)),
-			collection.dual(&Layer::scene(scene)),
-		),
-		(None, None, Some(Source::Program)) => (wide(collection.canvas), collection.portrait),
+		(None, None, Some(Source::Scene { .. } | Source::Program)) => (wide(collection.canvas), collection.portrait),
 		_ => (wide(collection.canvas), false),
 	};
 	let shown = match (format, turns) {

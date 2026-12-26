@@ -14,7 +14,6 @@ use super::{Panels, SceneAction, Strip, describe, edit, on_program, scene_settin
 use crate::engine::State;
 use crate::kit;
 use crate::mix;
-use crate::mods::Mod;
 
 /// Something that draws, holds, or is drawn or held.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -134,7 +133,7 @@ impl Wire {
 				let placed: Vec<usize> = (0..items.len()).filter(|&i| items[i].source == source).collect();
 				match (on, placed.is_empty()) {
 					(true, true) => {
-						let canvas = collection.canvas(layer.scene.as_deref()).unwrap_or(collection.canvas);
+						let canvas = collection.canvas;
 						let item = Item::new(source, Rect::fill(&canvas));
 						draft.insert_item(&layer, items.len(), item)
 					}
@@ -628,17 +627,8 @@ impl Panels {
 				ui.add(kit::Tag::new("Next", kit::Tally::Cue));
 			}
 		});
-		if let Some(size) = scene.size {
-			ui.weak(format!("{}x{}", size.width, size.height));
-		}
-		let program_audio = collection.program_audio().unwrap_or_default();
 		ui.horizontal_wrapped(|ui| {
-			let mods = &self.controls.mods;
-			let audio = mods
-				.on(Mod::Audio)
-				.then_some((collection.audio_scenes.as_slice(), program_audio));
-			let publish = mods.on(Mod::Published).then_some(audio);
-			if let Some(action) = scene_settings(ui, index, scene, publish) {
+			if let Some(action) = scene_settings(ui, index, scene) {
 				pass.action = Some(Action::Scene(action));
 			}
 		});
@@ -933,7 +923,6 @@ kind = "microphone"
 
 [[scenes]]
 name = "Main"
-size = { width = 640, height = 360 }
 [[scenes.items]]
 source = "cam"
 rect = { x = 0, y = 0, width = 10, height = 10 }
@@ -958,7 +947,7 @@ rect = { x = 10, y = 0, width = 10, height = 10 }
 		let added = run(&removed, &placed, true).unwrap();
 		let items = &added.scene("Main").unwrap().items;
 		assert_eq!(items.len(), 1);
-		assert_eq!(items[0].rect, Rect::fill(&added.canvas(Some("Main")).unwrap()));
+		assert_eq!(items[0].rect, Rect::fill(&added.canvas));
 
 		let program = Node::Audio("Program".into());
 		let sent = wire(source("mic"), program.clone(), Kind::Sound);

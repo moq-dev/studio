@@ -32,7 +32,7 @@ use crate::collection::{Collection, Source};
 use crate::lut::Cube;
 use crate::media::Clip;
 pub use crate::playout::MAX_DELAY;
-use crate::playout::{Follow, Hold, RECHECK, STRETCH, VIDEO_DELAY, WRITE_LEAD, Writer, gone};
+use crate::playout::{Follow, Hold, STRETCH, VIDEO_DELAY, WRITE_LEAD, Writer, gone};
 use crate::publish::{Claim, Listing, Publish, Still};
 use crate::replay::{MIN_SPEED, Take, Target};
 
@@ -113,8 +113,6 @@ struct Played {
 	newest: Option<moq_net::Timestamp>,
 	/// Whether it shows a still, which has no moment, rather than video.
 	still: bool,
-	/// Where this stream last landed on a timeline, as [`Feed::lands`] found.
-	landed: Option<i64>,
 }
 
 type Playback = Arc<Mutex<Played>>;
@@ -220,22 +218,6 @@ struct Clock {
 /// holds no more decoder output than this.
 const QUEUED: usize = 3;
 
-/// How long a layer's subscription holds a group it has not read yet once a
-/// newer one arrives: two playouts, the studio's of its broadcast, up to
-/// [`MAX_DELAY`], which its offset carries, and the viewer's own of the
-/// program. Its pictures wait there undecoded, so past this a picture due
-/// later still, as where the studio's path to the broadcast is that much
-/// slower than the viewer's, is skipped. A longer hold would also stall the
-/// layer that long at a lost group, which moq's subscription waits out for
-/// the same time.
-const LAYER_DELAY: Duration = MAX_DELAY.saturating_mul(2);
-
-/// How far ahead a layer holds decoded sound, read as it arrives: as long as
-/// its publisher keeps it, a bound on memory alone (about 11 MB of the bus's
-/// stereo), since the offset carries the studio's path to the broadcast, which
-/// no bound on playout covers.
-const LAYER_SOUND: Duration = hang::container::MAX_AGE;
-
 /// What a running source is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -331,12 +313,8 @@ impl Mixed {
 pub struct Sources {
 	context: Context,
 	feeds: BTreeMap<String, Feed>,
-	/// Each audio scene's mix, by its name, which leaves out the sources
-	/// published independently.
+	/// Each audio scene's mix, by name.
 	mixes: BTreeMap<String, Mix>,
-	/// The mix people in the studio hear of each audio scene that reaches a
-	/// source published independently, by its name: its mix with those in.
-	listened: BTreeMap<String, Mix>,
 	/// The one source monitored alone, by name, and its mix, which holds it
 	/// and nothing else: at most one entry.
 	solo: BTreeMap<String, Mix>,
@@ -354,7 +332,6 @@ impl Sources {
 			context,
 			feeds: BTreeMap::new(),
 			mixes: BTreeMap::new(),
-			listened: BTreeMap::new(),
 			solo: BTreeMap::new(),
 			on_program: BTreeSet::new(),
 			picked: None,
@@ -399,40 +376,14 @@ impl Sources {
 	/// [`Collection::validate`] refuses.
 	pub fn sync(&mut self, collection: &Collection) -> Vec<Driver> {
 		self.forget_grants(collection);
-		let mixes = [&self.mixes, &self.listened, &self.solo];
+		let mixes = [&self.mixes, &self.solo];
 		self.feeds.retain(|name, feed| {
-			let keep = match collection.sources.get(name) {
-				// A layer moved onto its clock anew plays on, so a guest's offset
-				// changing never opens their broadcast again.
-				Some(source) if source.plays_alike(&feed.source) => {
-					if let Source::Layer { offset, priority, .. } = source {
-						feed.offset
-							.send_if_modified(|moved| std::mem::replace(moved, *offset) != *offset);
-						feed.priority
-							.send_if_modified(|moved| std::mem::replace(moved, *priority) != *priority);
-					}
-					feed.source = source.clone();
-					true
-				}
-				_ => false,
-			};
+			let keep = collection.sources.get(name) == Some(&feed.source);
 			if !keep {
 				leave(&mixes, feed);
 			}
 			keep
 		});
-		// A layer plays on its broadcast source's clock, so it stops with it
-		// and starts again on the replacement's.
-		let orphaned: Vec<String> = self
-			.feeds
-			.iter()
-			.filter(|(_, feed)| matches!(&feed.source, Source::Layer { clock, .. } if !self.feeds.contains_key(clock)))
-			.map(|(name, _)| name.clone())
-			.collect();
-		for name in orphaned {
-			let feed = self.feeds.remove(&name).expect("listed above");
-			leave(&[&self.mixes, &self.listened, &self.solo], &feed);
-		}
 		// Nested audio scenes are flattened: a mix sums every source an audio
 		// scene reaches, each once, so a sound reached two ways is not doubled.
 		let heard: BTreeMap<&str, BTreeSet<&str>> = collection
@@ -440,40 +391,18 @@ impl Sources {
 			.iter()
 			.map(|scene| (scene.name.as_str(), collection.heard(&scene.name)))
 			.collect();
-		// A mix ends once its last handle drops, which may be a reader's. Only
-		// an audio scene reaching a published source sounds otherwise to people
-		// in the studio, so only it costs a second mix.
-		let listened = |scene: &str| {
-			heard
-				.get(scene)
-				.is_some_and(|heard| heard.iter().any(|name| collection.published.contains_key(*name)))
-		};
 		self.mixes.retain(|name, _| collection.audio_scene(name).is_some());
-		self.listened.retain(|name, _| listened(name));
 		for scene in &collection.audio_scenes {
 			if !self.mixes.contains_key(&scene.name) {
 				self.mixes.insert(scene.name.clone(), self.context.bus.mix());
 			}
-			if listened(&scene.name) && !self.listened.contains_key(&scene.name) {
-				self.listened.insert(scene.name.clone(), self.context.bus.mix());
-			}
 		}
 
 		let mut drivers = Vec::new();
-		// Layers last, once the broadcast sources whose clocks they play on run.
-		let (layers, opens): (Vec<_>, Vec<_>) = collection
-			.sources
-			.iter()
-			.filter(|(_, source)| source.opens())
-			.partition(|(_, source)| matches!(source, Source::Layer { .. }));
-		for (name, source) in opens.into_iter().chain(layers) {
+		for (name, source) in collection.sources.iter().filter(|(_, source)| source.opens()) {
 			if !self.feeds.contains_key(name) {
 				let held = collection.transition.stinger() == Some(name.as_str());
-				let follows = match source {
-					Source::Layer { clock, .. } => self.feeds[clock].clock.clone(),
-					_ => None,
-				};
-				let (feed, driver) = open(name, source, &self.context, held, follows);
+				let (feed, driver) = open(name, source, &self.context, held);
 				self.feeds.insert(name.clone(), feed);
 				drivers.push(driver);
 			}
@@ -490,22 +419,11 @@ impl Sources {
 				strip.set_pan(audio.pan).expect("stereo bus pans");
 				strip.set_delay(audio.delay);
 				let reached = |scene: &str| heard.get(scene).is_some_and(|heard| heard.contains(name.as_str()));
-				// A source published independently reaches viewers by its own
-				// track, never through a mix they get, but people in the studio
-				// hear it.
-				let published = collection.published.contains_key(name);
 				for (scene, mix) in &self.mixes {
-					route(mix, strip, !published && reached(scene));
-				}
-				for (scene, mix) in &self.listened {
 					route(mix, strip, reached(scene));
 				}
 				for (solo, mix) in &self.solo {
 					route(mix, strip, solo == name);
-				}
-				if let Some(sound) = &self.feeds[name].sound {
-					let heard = self.mixes.values().any(|mix| mix.routes(strip));
-					sound.send_if_modified(|playing| std::mem::replace(playing, heard) != heard);
 				}
 			}
 		}
@@ -547,7 +465,7 @@ impl Sources {
 	/// every mix at once, as an edited source does.
 	pub fn restart(&mut self, name: &str) {
 		if let Some(feed) = self.feeds.remove(name) {
-			leave(&[&self.mixes, &self.listened, &self.solo], &feed);
+			leave(&[&self.mixes, &self.solo], &feed);
 		}
 	}
 
@@ -566,7 +484,7 @@ impl Sources {
 	/// and the next [`sync`](Self::sync) starts the sources again.
 	pub fn stop(&mut self) {
 		for feed in std::mem::take(&mut self.feeds).into_values() {
-			leave(&[&self.mixes, &self.listened, &self.solo], &feed);
+			leave(&[&self.mixes, &self.solo], &feed);
 		}
 	}
 
@@ -575,20 +493,9 @@ impl Sources {
 		self.feeds.get(name)
 	}
 
-	/// The mix of the audio scene called `scene`, as the collection last
-	/// synced had it, which the program, recordings, and published scenes
-	/// encode: without the sources published independently, which viewers
-	/// mix in from their own broadcasts.
+	/// The mix of the audio scene called `scene` as of the last sync.
 	pub fn mix(&self, scene: &str) -> Option<&Mix> {
 		self.mixes.get(scene)
-	}
-
-	/// The mix people in the studio hear of the audio scene called `scene`,
-	/// such as on **Listen** or in a guest's return feed: its
-	/// [`mix`](Self::mix) with the sources published independently it
-	/// reaches in too, as viewers hear them.
-	pub fn listened(&self, scene: &str) -> Option<&Mix> {
-		self.listened.get(scene).or_else(|| self.mixes.get(scene))
 	}
 
 	/// A mix of the source called `name` alone, after its gain, mute, pan,
@@ -673,29 +580,10 @@ pub struct Feed {
 	runs: Runs,
 	/// Set once a media source's file turns out to hold no sound.
 	silent: Arc<AtomicBool>,
-	/// A broadcast source's playout clock, or the one a layer plays on.
+	/// A broadcast source's playout clock.
 	clock: Option<sync::Consumer>,
 	/// Which start of its source this is, unique across feeds.
 	generation: u64,
-	/// A layer's offset onto its clock, in microseconds, which wakes its
-	/// driver as it changes.
-	offset: watch::Sender<i64>,
-	/// A layer's priority over its tracks' kinds', which its driver moves its
-	/// subscriptions to as it changes.
-	priority: watch::Sender<i8>,
-	/// Whether any mix plays a layer's sound, which its driver fetches only
-	/// while one does.
-	sound: Option<watch::Sender<bool>>,
-}
-
-/// Where a broadcast source's timestamps land on another timeline, as
-/// [`Feed::lands`] finds it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Landing {
-	/// The stream it holds for, `None` when the origin names none.
-	pub instance: Option<moq_net::Identity>,
-	/// Microseconds to add to its timestamps to put them on the timeline.
-	pub offset: i64,
 }
 
 /// The next feed's [`Feed::generation`].
@@ -867,7 +755,7 @@ impl Feed {
 	/// picture alone.
 	pub fn stalled(&self, now: Instant) -> Option<Stall> {
 		let stall = match self.source {
-			Source::Camera { .. } | Source::Broadcast { .. } | Source::Layer { .. } => Stall::Picture,
+			Source::Camera { .. } | Source::Broadcast { .. } => Stall::Picture,
 			Source::Microphone { .. } | Source::SystemAudio => Stall::Sound,
 			_ => return None,
 		};
@@ -886,65 +774,6 @@ impl Feed {
 	pub fn delay(&self) -> Option<Duration> {
 		let clock = self.clock.as_ref()?;
 		(self.status() == Status::Live).then(|| clock.delay())
-	}
-
-	/// When a broadcast source plays what its broadcast stamps, or a layer
-	/// what its broadcast source's does, so what else that broadcast carries
-	/// can play on the same clock. `None` for any other source.
-	pub fn clock(&self) -> Option<&sync::Consumer> {
-		self.clock.as_ref()
-	}
-
-	/// The stream of the broadcast a broadcast source plays now, or `None`
-	/// while none is online, and for any other source.
-	pub fn instance(&self) -> Option<moq_net::Identity> {
-		let played = self.played.lock().unwrap();
-		played.broadcast.as_ref()?.info().identity.clone()
-	}
-
-	/// Where a broadcast source's timestamps land on a timeline that reads
-	/// `at` at `now`: where what the stream online now shows lands there. A
-	/// still has no moment, so without sound to anchor it, it lands at 0.
-	/// While a new video track of the same stream has shown nothing yet, its
-	/// last picture stays, so where that stream last landed. `None` while it
-	/// shows nothing of a stream, such as offline, failed, or before its clock
-	/// anchors, and for any other source.
-	pub fn lands(&self, at: Duration, now: Instant) -> Option<Landing> {
-		if !matches!(self.source, Source::Broadcast { .. }) || self.status() != Status::Live {
-			return None;
-		}
-		let clock = self.clock.as_ref()?;
-		let played = self.played.lock().unwrap();
-		let instance = played.broadcast.as_ref()?.info().identity.clone();
-		// Any stamp maps through the one anchor: the newest picture shown, or
-		// without one, the sound playing now.
-		// Its sound plays on the clock, so the clock's position is the sound's.
-		let sounding = played.audio.as_ref().and(clock.position(now));
-		let reference = match (played.newest, sounding) {
-			(Some(newest), _) => newest,
-			(None, Some(head)) => moq_net::Timestamp::try_from(head).ok()?,
-			(None, None) if played.still => return Some(Landing { instance, offset: 0 }),
-			(None, None) => return played.landed.map(|offset| Landing { instance, offset }),
-		};
-		drop(played);
-		let due = clock.due(reference)?;
-		let micros = |duration: Duration| i64::try_from(duration.as_micros()).ok();
-		// When the reference plays, on the timeline.
-		let lands = match due.checked_duration_since(now) {
-			Some(ahead) => micros(at)?.checked_add(micros(ahead)?)?,
-			None => micros(at)?.checked_sub(micros(now.duration_since(due))?)?,
-		};
-		let offset = lands.checked_sub(micros(Duration::try_from(reference).ok()?)?)?;
-		let mut played = self.played.lock().unwrap();
-		// Unless another stream replaced it meanwhile.
-		if played
-			.broadcast
-			.as_ref()
-			.is_some_and(|broadcast| broadcast.info().identity == instance)
-		{
-			played.landed = Some(offset);
-		}
-		Some(Landing { instance, offset })
 	}
 
 	/// The source's gain, mute, delay, and meter in every mix, if it has sound.
@@ -993,14 +822,6 @@ pub struct Driver {
 	runs: Runs,
 	silent: Arc<AtomicBool>,
 	clock: Option<sync::Producer>,
-	/// The clock of the broadcast source a layer plays on.
-	follows: Option<sync::Consumer>,
-	/// A layer's offset onto that clock, in microseconds.
-	offset: watch::Receiver<i64>,
-	/// A layer's priority over its tracks' kinds'.
-	priority: watch::Receiver<i8>,
-	/// Whether any mix plays a layer's sound.
-	sound: Option<watch::Receiver<bool>>,
 	/// A picked source's right to keep its grant, taken as it opens, so a
 	/// newer one supersedes it whatever order the drivers run in.
 	#[cfg(all(feature = "capture", target_os = "linux", feature = "pipewire"))]
@@ -1122,7 +943,6 @@ impl Driver {
 				self.media(&self.context.dir.join(path), *looping, cues, listing).await
 			}
 			Source::Broadcast { path } => self.broadcast(path).await,
-			Source::Layer { path, instance, .. } => self.layer(path, instance.as_ref()).await,
 			Source::Browser { url, width, height } => self.browser(url, *width, *height).await,
 			Source::Replay => {
 				let plays = self.plays.clone().expect("a replay source has plays");
@@ -1174,7 +994,6 @@ impl Driver {
 			| Source::Image { .. }
 			| Source::Media { .. }
 			| Source::Broadcast { .. }
-			| Source::Layer { .. }
 			| Source::Browser { .. }
 			| Source::Overlay { .. }
 			| Source::Clone { .. }
@@ -1406,52 +1225,6 @@ impl Driver {
 	/// each instance of it that comes online.
 	async fn broadcast(&self, path: &str) -> Result<(), Error> {
 		let mut clock = self.clock.clone().expect("a broadcast source has a clock");
-		self.follow(path, |broadcast| {
-			*self.played.lock().unwrap() = Played {
-				broadcast: Some(broadcast.clone()),
-				..Played::default()
-			};
-			// Each instance's timestamps are its own.
-			clock = clock.clone().reset(VIDEO_DELAY);
-			Box::pin(self.play(broadcast, path, clock.clone()))
-		})
-		.await
-	}
-
-	/// Play the broadcast at `path` on the clock of the broadcast source this
-	/// layer plays on, from each instance of it, showing nothing of one
-	/// other than the stream `instance` names, whose timeline its offset is
-	/// not for. An instance a relay minted can neither match nor contradict
-	/// it, so it plays.
-	async fn layer(&self, path: &str, instance: Option<&moq_net::Identity>) -> Result<(), Error> {
-		let Some(schedule) = &self.follows else {
-			return Err(Error::Invalid(format!(
-				"layer `{}` plays on no broadcast source",
-				self.name
-			)));
-		};
-		self.follow(path, |broadcast| {
-			let serving = broadcast.info().identity.as_ref();
-			let other = instance
-				.zip(serving)
-				.is_some_and(|(named, serving)| !serving.is_minted() && named != serving);
-			if other {
-				return Box::pin(std::future::pending());
-			}
-			Box::pin(self.play_layer(broadcast, path, schedule))
-		})
-		.await
-	}
-
-	/// Play each instance of the broadcast at `path` with `start` as it comes
-	/// online, until the next replaces it or it goes offline. What one showed
-	/// clears as it ends, so nothing holds a frozen picture of a stream
-	/// that is gone, which a viewer joining later could not see.
-	async fn follow<'a>(
-		&'a self,
-		path: &str,
-		mut start: impl FnMut(moq_net::broadcast::Consumer) -> Playing<'a>,
-	) -> Result<(), Error> {
 		let mut instances = self.context.origin.follow(path, None)?;
 		set(&self.status, Status::Offline);
 
@@ -1466,7 +1239,13 @@ impl Driver {
 							self.picture.lock().unwrap().clear();
 						}
 						set(&self.status, Status::Live);
-						playing = Some(start(broadcast));
+						*self.played.lock().unwrap() = Played {
+							broadcast: Some(broadcast.clone()),
+							..Played::default()
+						};
+						// Each instance's timestamps are its own.
+						clock = clock.reset(VIDEO_DELAY);
+						playing = Some(Box::pin(self.play(broadcast, path, clock.clone())));
 					}
 					Ok(None) => {
 						if playing.take().is_some() {
@@ -1490,261 +1269,21 @@ impl Driver {
 		}
 	}
 
-	/// Decode one instance of a broadcast a composition lists: the first
-	/// video and audio renditions its catalog offers, or a still when it has
-	/// no video, switching as the catalog changes them, until the catalog
-	/// ends. Both play on `schedule`, the program's clock, without moving it.
-	async fn play_layer(
-		&self,
-		broadcast: moq_net::broadcast::Consumer,
-		path: &str,
-		schedule: &sync::Consumer,
-	) -> Result<(), Error> {
-		let format = moq_mux::catalog::CatalogFormat::detect(path).unwrap_or_default();
-		let mut catalogs = moq_mux::catalog::Consumer::<()>::new(&broadcast, format).await?;
-		let mut sound = self.sound.clone().expect("a layer has a sound flag");
-		let mut video: Option<String> = None;
-		let mut audio: Option<String> = None;
-		let mut audios = None;
-		let mut video_playing: Playing<'_> = Box::pin(std::future::pending());
-		let mut audio_playing: Playing<'_> = Box::pin(std::future::pending());
-		loop {
-			tokio::select! {
-				catalog = catalogs.next() => {
-					let Some(catalog) = catalog?.map(|timed| timed.value) else {
-						return Ok(());
-					};
-					let next_video = pick(catalog.video.enabled())?;
-					let still = still(&catalog.binary);
-					let track = match &next_video {
-						Some((id, config)) => Some(Reference::track(config, id).to_string()),
-						None => still.clone(),
-					};
-					if track != video {
-						video = track;
-						self.played.lock().unwrap().still = next_video.is_none() && still.is_some();
-						video_playing = match (next_video, still) {
-							(Some((id, config)), _) => Box::pin(self.follow_video(&broadcast, id, config, schedule)),
-							(None, Some(still)) => Box::pin(self.follow_still(&broadcast, still)),
-							(None, None) => {
-								self.picture.lock().unwrap().clear();
-								Box::pin(std::future::pending())
-							}
-						};
-					}
-					audios = Some(catalog.audio);
-				}
-				Ok(()) = sound.changed() => {}
-				result = &mut video_playing => {
-					result?;
-					video_playing = Box::pin(std::future::pending());
-				}
-				result = &mut audio_playing => {
-					result?;
-					audio_playing = Box::pin(std::future::pending());
-				}
-			}
-			// Sound no mix plays, it never fetches.
-			let next_audio = match (*sound.borrow_and_update(), &audios) {
-				(true, Some(audios)) => pick(audios.enabled())?,
-				_ => None,
-			};
-			let track = next_audio
-				.as_ref()
-				.map(|(id, config)| Reference::track(config, id).to_string());
-			if track != audio {
-				audio = track;
-				audio_playing = match next_audio {
-					Some((id, config)) => Box::pin(self.follow_audio(&broadcast, id, config, schedule)),
-					None => Box::pin(std::future::pending()),
-				};
-			}
-		}
-	}
-
 	/// Show the newest picture of the track `name`, a PNG or JPEG file per
 	/// group, as [`Still`] publishes one, whenever it arrives: a still has no
-	/// moment. Fetched at hang's video priority plus a layer's own, moved in
-	/// place as it changes.
+	/// moment.
 	async fn follow_still(&self, broadcast: &moq_net::broadcast::Consumer, name: String) -> Result<(), Error> {
-		let mut priorities = self.priority.clone();
-		// The default, latest-only ranges, so an older snapshot never replaces a newer one.
-		let ranked = |mut subscription: moq_net::track::Subscription, priority: i8| {
-			for range in &mut subscription.ranges {
-				range.priority = hang::catalog::PRIORITY.video.saturating_add(priority);
-			}
-			subscription
-		};
-		let first = ranked(moq_net::track::Subscription::default(), *priorities.borrow_and_update());
-		let mut track = broadcast.track(&name)?.subscribe(first).await?;
-		let control = track.control();
-		// Moved apart from reading, so a picture still downloading moves too.
-		let rerank = async {
-			while priorities.changed().await.is_ok() {
-				let priority = *priorities.borrow_and_update();
-				// Closed only once the track ended, which the read reports.
-				let _ = control.update(ranked(control.subscription(), priority));
-			}
-			std::future::pending().await
-		};
-		let read = async {
-			while let Some(mut group) = track.recv_group().await? {
-				if let Some(frame) = group.read_frame().await? {
-					self.show(decode(&frame.payload).map_err(|err| Error::Image(format!("{name}: {err}")))?);
-				}
-			}
-			Ok(())
-		};
-		tokio::select! {
-			read = read => read,
-			never = rerank => never,
+		let mut subscription = moq_net::track::Subscription::default();
+		for range in &mut subscription.ranges {
+			range.priority = hang::catalog::PRIORITY.video;
 		}
-	}
-
-	/// Show each picture once `schedule`, another track's clock, says it is
-	/// due, the newest due one when several are, as
-	/// [`play_video`](Self::play_video) does.
-	async fn follow_video(
-		&self,
-		broadcast: &moq_net::broadcast::Consumer,
-		name: String,
-		config: hang::catalog::VideoConfig,
-		schedule: &sync::Consumer,
-	) -> Result<(), Error> {
-		let mut options = moq_video::decode::Options::new();
-		options.start = moq_video::decode::Start::Latest;
-		options.decoder.output = self.context.output;
-		options.delay = moq_video::decode::Delay {
-			min: Some(VIDEO_DELAY),
-			max: Some(LAYER_DELAY),
-		};
-		let mut priorities = self.priority.clone();
-		let video = |priority: i8| hang::catalog::PRIORITY.video.saturating_add(priority);
-		options.priority = video(*priorities.borrow_and_update());
-		let mut consumer = moq_video::decode::Consumer::new(broadcast, &config, name, options).await?;
-		let mut offsets = self.offset.clone();
-		let mut queue = VecDeque::<moq_video::Frame>::new();
-		let mut ended = false;
-		loop {
-			let now = kio::clock::now();
-			let offset = *offsets.borrow_and_update();
-			// A picture moved off the clock's timeline never plays.
-			while queue
-				.front()
-				.is_some_and(|frame| shift(frame.timestamp, offset).is_none())
-			{
-				queue.pop_front();
-			}
-			let on = |frame: &moq_video::Frame| shift(frame.timestamp, offset);
-			if let Some(index) = schedule.present(queue.iter().map_while(on), now) {
-				let frame = queue.drain(..=index).next_back().expect("an index into the queue");
-				self.show(Picture::Frame(frame));
-			}
-			if ended && queue.is_empty() {
-				return Ok(());
-			}
-			let wake = queue
-				.front()
-				.and_then(on)
-				.and_then(|at| schedule.due(at))
-				.filter(|due| *due > now);
-			tokio::select! {
-				read = consumer.read(), if !ended && queue.len() < QUEUED => match read? {
-					Some(moq_video::decode::Read::Frame(frame)) => queue.push_back(frame),
-					Some(_) => {}
-					None => ended = true,
-				},
-				() = kio::clock::sleep_until(wake.unwrap_or(now)), if wake.is_some() => {}
-				// A new offset moves every moment, so the wake is found again.
-				Ok(()) = offsets.changed() => {}
-				Ok(()) = priorities.changed() => consumer.set_priority(video(*priorities.borrow_and_update())),
+		let mut track = broadcast.track(&name)?.subscribe(subscription).await?;
+		while let Some(mut group) = track.recv_group().await? {
+			if let Some(frame) = group.read_frame().await? {
+				self.show(decode(&frame.payload).map_err(|err| Error::Image(format!("{name}: {err}")))?);
 			}
 		}
-	}
-
-	/// Play a track's sound into the bus when `schedule`, another track's
-	/// clock, says each frame sounds, dropping a frame that sounded through
-	/// more than [`STRETCH`] ago, or that arrives before the clock has a
-	/// moment for it.
-	async fn follow_audio(
-		&self,
-		broadcast: &moq_net::broadcast::Consumer,
-		name: String,
-		config: hang::catalog::AudioConfig,
-		schedule: &sync::Consumer,
-	) -> Result<(), Error> {
-		let Some(strip) = self.strip.clone() else {
-			return Ok(());
-		};
-		let bus = self.context.bus.config();
-		let mut options = moq_audio::decode::Options::new();
-		options.start = moq_audio::decode::Start::Latest;
-		options.delay = moq_audio::decode::Delay {
-			min: None,
-			max: Some(LAYER_DELAY),
-		};
-		options.output.format = moq_audio::Format::F32;
-		options.output.sample_rate = Some(bus.sample_rate);
-		options.output.layout = Some(bus.layout);
-		let mut priorities = self.priority.clone();
-		let audio = |priority: i8| hang::catalog::PRIORITY.audio.saturating_add(priority);
-		options.priority = audio(*priorities.borrow_and_update());
-		let mut consumer = moq_audio::decode::Consumer::new(broadcast, &config, name, options).await?;
-		let mut writer = self.writer(strip, STRETCH)?;
-		let mut offsets = self.offset.clone();
-
-		// Each frame waits here until its lead before it sounds.
-		let mut queue = VecDeque::<moq_audio::Frame>::new();
-		let mut ended = false;
-		loop {
-			let now = kio::clock::now();
-			let offset = *offsets.borrow_and_update();
-			let mut write = None;
-			while let Some(frame) = queue.front() {
-				// A sound moved off the clock's timeline never plays.
-				let Some(at) = shift(frame.timestamp, offset) else {
-					queue.pop_front();
-					continue;
-				};
-				match writer.follow(schedule.due(at), length(frame, bus), now) {
-					Follow::Write(sounds) => {
-						let frame = queue.pop_front().expect("peeked");
-						writer.write(sounds, &frame.data).await?;
-					}
-					Follow::Wait(at) => {
-						write = Some(at.min(now.saturating_add(RECHECK)));
-						break;
-					}
-					Follow::Drop => {
-						queue.pop_front();
-					}
-				}
-			}
-			if ended && queue.is_empty() {
-				return Ok(());
-			}
-			tokio::select! {
-				read = consumer.read(), if !ended => match read? {
-					Some(moq_audio::decode::Read::Frame(frame)) => {
-						// One due further ahead than sound is held would hold
-						// whatever a peer stamps.
-						let now = kio::clock::now();
-						let due = shift(frame.timestamp, *offsets.borrow()).and_then(|at| schedule.due(at));
-						let placed = !gone(due, length(&frame, bus), now, STRETCH)
-							&& due.is_some_and(|sounds| sounds <= now.saturating_add(LAYER_SOUND));
-						if placed {
-							queue.push_back(frame);
-						}
-					}
-					// A hole or an encoder restart shows in the stamps that follow.
-					Some(_) => {}
-					None => ended = true,
-				},
-				() = kio::clock::sleep_until(write.unwrap_or(now)), if write.is_some() => {}
-				Ok(()) = offsets.changed() => {}
-				Ok(()) = priorities.changed() => consumer.set_priority(audio(*priorities.borrow_and_update())),
-			}
-		}
+		Ok(())
 	}
 
 	/// Decode one instance of a broadcast: the first video and audio renditions
@@ -1782,8 +1321,7 @@ impl Driver {
 					};
 					let next_video = pick(catalog.video.enabled())?;
 					let next_audio = pick(catalog.audio.enabled())?;
-					// A broadcast without video, such as another studio's
-					// published image, shows a still, as a layer of it does.
+					// A broadcast without video can still carry an image.
 					let still = still(&catalog.binary);
 					let track = match &next_video {
 						Some((id, config)) => Some((Reference::track(config, id).to_string(), next_audio.is_some())),
@@ -2733,9 +2271,8 @@ pub(crate) fn pick<'a, C: Reference + Clone + 'a>(
 }
 
 /// Start the feed for `source`, and the driver that fills it, `held` from
-/// playing a media file until the first [`Feed::play`]. A layer `follows`
-/// the clock of the broadcast source it plays on.
-fn open(name: &str, source: &Source, context: &Context, held: bool, follows: Option<sync::Consumer>) -> (Feed, Driver) {
+/// playing a media file until the first [`Feed::play`].
+fn open(name: &str, source: &Source, context: &Context, held: bool) -> (Feed, Driver) {
 	let picture = Mailbox::default();
 	let delivered = Delivered::default();
 	let strip = source.has_audio().then(Strip::default);
@@ -2770,16 +2307,6 @@ fn open(name: &str, source: &Source, context: &Context, held: bool, follows: Opt
 		_ => (None, None),
 	};
 	let silent = Arc::<AtomicBool>::default();
-	let (offset, offsets) = watch::channel(match source {
-		Source::Layer { offset, .. } => *offset,
-		_ => 0,
-	});
-	let (priority, priorities) = watch::channel(match source {
-		Source::Layer { priority, .. } => *priority,
-		_ => 0,
-	});
-	// Silent until a sync routes it into a mix.
-	let sound = matches!(source, Source::Layer { .. }).then(|| watch::channel(false));
 	let runs = Runs::new(Mutex::new(Latest {
 		run: Run::default(),
 		stopped: held,
@@ -2798,14 +2325,8 @@ fn open(name: &str, source: &Source, context: &Context, held: bool, follows: Opt
 		cues,
 		runs: runs.clone(),
 		silent: silent.clone(),
-		clock: match &follows {
-			Some(schedule) => Some(schedule.clone()),
-			None => clock.as_ref().map(sync::Producer::consume),
-		},
+		clock: clock.as_ref().map(sync::Producer::consume),
 		generation: GENERATION.fetch_add(1, Ordering::Relaxed),
-		offset,
-		priority,
-		sound: sound.as_ref().map(|(sender, _)| sender.clone()),
 	};
 	let driver = Driver {
 		name: name.to_string(),
@@ -2823,10 +2344,6 @@ fn open(name: &str, source: &Source, context: &Context, held: bool, follows: Opt
 		runs,
 		silent,
 		clock,
-		follows,
-		offset: offsets,
-		priority: priorities,
-		sound: sound.map(|(_, receiver)| receiver),
 		#[cfg(all(feature = "capture", target_os = "linux", feature = "pipewire"))]
 		grant: match source {
 			Source::PickedDisplay | Source::PickedWindow => context.grants.as_ref().map(|grants| grants.claim(name)),
@@ -2919,9 +2436,8 @@ impl Source {
 	/// system audio, or media file as captured or decoded, before its gain and
 	/// mute.
 	///
-	/// A broadcast, or a layer of one, is already published by its own
-	/// publisher, and a clone shows its source's track, its filters carried by
-	/// the composition rather than encoded again. Web pages and overlays are seen
+	/// A broadcast already has a publisher. A clone shows its source's track.
+	/// Web pages and overlays are seen
 	/// only in the program, since H.264 would encode their transparency over
 	/// black, a LUT is looked up, never shown, and a scene is drawn from other
 	/// sources.
@@ -2939,7 +2455,6 @@ impl Source {
 			| Source::Media { .. }
 			| Source::Replay => true,
 			Source::Broadcast { .. }
-			| Source::Layer { .. }
 			| Source::Browser { .. }
 			| Source::Overlay { .. }
 			| Source::Clone { .. }
@@ -2949,36 +2464,9 @@ impl Source {
 			| Source::Program => false,
 		}
 	}
-
-	/// Whether the source can be published independently, reaching viewers
-	/// as a broadcast of its own: one with a track of its own, which the
-	/// studio publishes, or a broadcast, already its publisher's.
-	pub fn independent(&self) -> bool {
-		self.publishes() || matches!(self, Source::Broadcast { .. })
-	}
-
-	/// Whether what plays `self` plays `other` as is: the same source, or a
-	/// layer only moved on its clock, which its feed and picture follow.
-	pub fn plays_alike(&self, other: &Source) -> bool {
-		match (self, other) {
-			(
-				Source::Layer {
-					clock, path, instance, ..
-				},
-				Source::Layer {
-					clock: other_clock,
-					path: other_path,
-					instance: other_instance,
-					..
-				},
-			) => clock == other_clock && path == other_path && instance == other_instance,
-			_ => self == other,
-		}
-	}
 }
 
-/// The image track a broadcast without video shows as a still, such as a
-/// published image or color.
+/// The image track a broadcast without video shows as a still.
 fn still(binary: &hang::catalog::Binary) -> Option<String> {
 	binary
 		.tracks
@@ -2987,21 +2475,6 @@ fn still(binary: &hang::catalog::Binary) -> Option<String> {
 			config.broadcast.is_none() && config.mime.as_deref().is_some_and(|mime| mime.starts_with("image/"))
 		})
 		.map(|(id, config)| Reference::track(config, id).to_string())
-}
-
-/// `timestamp` moved `offset` microseconds, or `None` off a timestamp's range.
-fn shift(timestamp: moq_net::Timestamp, offset: i64) -> Option<moq_net::Timestamp> {
-	// Unmoved, it keeps its own timescale.
-	if offset == 0 {
-		return Some(timestamp);
-	}
-	let at = Duration::try_from(timestamp).ok()?;
-	let by = Duration::from_micros(offset.unsigned_abs());
-	let moved = match offset > 0 {
-		true => at.checked_add(by)?,
-		false => at.checked_sub(by)?,
-	};
-	moq_net::Timestamp::try_from(moved).ok()
 }
 
 /// The frame rate a capture is encoded at when the device reports none.
@@ -3211,13 +2684,11 @@ pub(crate) mod test {
 		tokio::task::LocalSet::new().run_until(f).await
 	}
 
-	/// A broadcast at `path` of a one-pixel `rgba` PNG still, as a layer
-	/// reads it, published while this lives.
+	/// A broadcast at `path` of a one-pixel PNG still.
 	pub(crate) struct Still {
 		_publication: moq_net::origin::Route,
 		_catalog: moq_mux::catalog::Producer,
-		/// The image's track, which a reader subscribes to.
-		pub(crate) track: moq_net::track::Producer,
+		_track: moq_net::track::Producer,
 	}
 
 	impl Still {
@@ -3250,7 +2721,7 @@ pub(crate) mod test {
 			Self {
 				_publication: publication,
 				_catalog: catalog,
-				track,
+				_track: track,
 			}
 		}
 	}
@@ -3258,7 +2729,7 @@ pub(crate) mod test {
 
 #[cfg(test)]
 mod tests {
-	use super::test::{Still, context, listen, local, start, until, until_time, video};
+	use super::test::{Still, context, local, start, until, until_time, video};
 	use super::*;
 	use crate::collection::{Audio, Rgba};
 
@@ -3337,7 +2808,7 @@ mod tests {
 			let (context, _origin) = context(dir.path());
 			let start = kio::clock::now();
 			let opened = |source: Source| {
-				let (feed, driver) = open("source", &source, &context, false, None);
+				let (feed, driver) = open("source", &source, &context, false);
 				set(&driver.status, Status::Live);
 				(feed, driver)
 			};
@@ -3466,43 +2937,6 @@ mod tests {
 			);
 			assert!(sources.solo(None).is_none());
 			assert!(program.routes(&strip(&sources, "guest")), "the program keeps it");
-		})
-		.await;
-	}
-
-	/// A source published independently leaves the mix the studio encodes,
-	/// but people in the studio still hear it in the mix they listen to, and
-	/// leave that too once it stops.
-	#[tokio::test]
-	async fn a_published_source_is_heard_but_not_encoded() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (context, _origin) = context(dir.path());
-			let mut collection = collection();
-			let program = collection.program_audio().unwrap().to_string();
-			let program = program.as_str();
-			let mut sources = Sources::new(context);
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-			let strip = sources.get("guest").unwrap().strip().unwrap().clone();
-			assert!(sources.mix(program).unwrap().routes(&strip));
-			assert!(sources.listened(program).unwrap().routes(&strip), "the mix itself");
-
-			collection.published.insert("guest".into(), Default::default());
-			assert!(sources.sync(&collection).is_empty());
-			assert!(!sources.mix(program).unwrap().routes(&strip), "encoded");
-			let listened = sources.listened(program).unwrap().clone();
-			assert!(listened.routes(&strip), "not heard in the studio");
-
-			sources.restart("guest");
-			assert!(!listened.routes(&strip), "kept the old strip");
-
-			collection.published.clear();
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-			let strip = sources.get("guest").unwrap().strip().unwrap().clone();
-			assert!(sources.mix(program).unwrap().routes(&strip));
-			assert!(sources.listened.is_empty(), "a second mix with nothing published");
 		})
 		.await;
 	}
@@ -3738,11 +3172,7 @@ mod tests {
 
 	/// A broadcast with a video track, and an audio one with `audio`.
 	async fn live(origin: &moq_net::origin::Producer, audio: bool) -> Live {
-		live_at(origin, "room/guest", audio).await
-	}
-
-	/// A live broadcast at `path`, as [`live`] publishes one.
-	async fn live_at(origin: &moq_net::origin::Producer, path: &str, audio: bool) -> Live {
+		let path = "room/guest";
 		let publication = origin.route(path, moq_net::origin::RouteOptions::hidden()).unwrap();
 		let mut broadcast = publication.broadcast().clone();
 		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
@@ -3813,201 +3243,7 @@ mod tests {
 		.await;
 	}
 
-	/// A layer, a broadcast of its own, shows each picture when its broadcast
-	/// source's clock says the picture its offset puts it beside does, as the
-	/// program's picture stamped alike shows, not its own delay after it
-	/// arrives; a new offset moves the next picture without opening the
-	/// broadcast again.
-	#[tokio::test(start_paused = true)]
-	async fn a_layer_plays_on_its_broadcasts_clock() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (context, origin) = context(dir.path());
-			let mut live = live(&origin, false).await;
-			// The camera's own broadcast, on a timeline 250 ms behind the
-			// program's.
-			let publication = origin
-				.route("room/cam", moq_net::origin::RouteOptions::hidden())
-				.unwrap();
-			let mut broadcast = publication.broadcast().clone();
-			let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
-			let (mut cam, mut cam_encoder) = rendition(&broadcast, &catalog).await;
-			publication.announce().unwrap();
-
-			let mut collection = collection();
-			let layer = |offset| Source::Layer {
-				clock: "guest".into(),
-				path: "room/cam".into(),
-				instance: None,
-				offset,
-				priority: 0,
-			};
-			collection.sources.insert("cam".into(), layer(250_000));
-			collection.validate().unwrap();
-			let mut sources = Sources::new(context);
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-			let clock = sources.get("guest").unwrap().clock.clone().unwrap();
-
-			until_time(kio::clock::now()).await;
-			let arrived = kio::clock::now();
-			picture(&mut live.video, &mut live.encoder, 1_000);
-			let stamp = moq_net::Timestamp::from_millis(1_000).unwrap();
-			let due = until(|| clock.due(stamp)).await;
-			assert_eq!(due, arrived.saturating_add(VIDEO_DELAY));
-
-			// Half the delay later, so on a clock of its own it would show late.
-			until_time(arrived.saturating_add(VIDEO_DELAY / 2)).await;
-			picture(&mut cam, &mut cam_encoder, 750);
-			let layer_feed = sources.get("cam").unwrap();
-			until_time(due.saturating_sub(Duration::from_millis(1))).await;
-			assert!(layer_feed.next_picture().is_none(), "shown before its moment");
-			until_time(due).await;
-			assert_eq!(shown(layer_feed).await, Duration::from_millis(750));
-			assert_eq!(layer_feed.delay(), Some(VIDEO_DELAY), "the program's");
-
-			// Moved 100 ms later onto the clock, it plays on.
-			collection.sources.insert("cam".into(), layer(350_000));
-			assert!(sources.sync(&collection).is_empty(), "opened again");
-			let layer_feed = sources.get("cam").unwrap();
-			// The program's next picture arrives on time: an early one would pull
-			// its clock toward live once it is read, racing the due found below.
-			until_time(arrived.saturating_add(Duration::from_millis(200))).await;
-			picture(&mut live.video, &mut live.encoder, 1_200);
-			picture(&mut cam, &mut cam_encoder, 850);
-			let later = moq_net::Timestamp::from_millis(1_200).unwrap();
-			let due = until(|| clock.due(later)).await;
-			until_time(due.saturating_sub(Duration::from_millis(1))).await;
-			assert!(layer_feed.next_picture().is_none(), "shown on its old offset");
-			until_time(due).await;
-			assert_eq!(shown(layer_feed).await, Duration::from_millis(850));
-		})
-		.await;
-	}
-
-	/// A layer fetches its video at hang's video priority plus its own, as the
-	/// composition ranks it, and a new priority moves that subscription in
-	/// place without opening the broadcast again.
-	#[tokio::test(start_paused = true)]
-	async fn a_layer_fetches_at_its_priority() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (context, origin) = context(dir.path());
-			let mut live = live(&origin, false).await;
-			let publication = origin
-				.route("room/cam", moq_net::origin::RouteOptions::hidden())
-				.unwrap();
-			let mut broadcast = publication.broadcast().clone();
-			let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
-			// As `rendition` publishes one, keeping the track to read who fetches it.
-			let mut config = moq_video::encode::Config::new(64, 64, moq_video::FrameRate::new(30, 1).unwrap());
-			config.backend = moq_video::encode::Backend::Software;
-			let reserved = catalog.reserve().with_interval(config.effective_join());
-			let track = broadcast.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
-			let published = track.clone();
-			let mut cam = moq_video::encode::Publisher::new(track, reserved, config.probe().await.unwrap()).unwrap();
-			let mut cam_encoder = moq_video::encode::Encoder::new(&config).unwrap();
-			publication.announce().unwrap();
-
-			let mut collection = collection();
-			let layer = |priority| Source::Layer {
-				clock: "guest".into(),
-				path: "room/cam".into(),
-				instance: None,
-				offset: 0,
-				priority,
-			};
-			collection.sources.insert("cam".into(), layer(-3));
-			collection.validate().unwrap();
-			let mut sources = Sources::new(context);
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-			picture(&mut live.video, &mut live.encoder, 1_000);
-			picture(&mut cam, &mut cam_encoder, 1_000);
-			let fetched = || published.subscription().map(|sub| sub.ranges[0].priority);
-			let at = |priority: i8| until(move || fetched().filter(|fetched| *fetched == priority));
-			at(hang::catalog::PRIORITY.video - 3).await;
-
-			// Saturating at the top rather than wrapping below the program.
-			collection.sources.insert("cam".into(), layer(i8::MAX));
-			assert!(sources.sync(&collection).is_empty(), "opened again");
-			at(i8::MAX).await;
-		})
-		.await;
-	}
-
-	/// A timestamp moves by an offset either way, keeping its own timescale
-	/// unmoved, and one moved off a timestamp's range has no place.
-	#[test]
-	fn a_timestamp_shifts() {
-		let stamp = moq_net::Timestamp::from_millis(1_000).unwrap();
-		assert_eq!(shift(stamp, 0), Some(stamp));
-		assert_eq!(
-			shift(stamp, 1_500).map(|at| Duration::try_from(at).unwrap()),
-			Some(Duration::from_micros(1_001_500))
-		);
-		assert_eq!(
-			shift(stamp, -1_000_000).map(|at| Duration::try_from(at).unwrap()),
-			Some(Duration::ZERO)
-		);
-		assert_eq!(shift(stamp, -1_000_001), None);
-		assert_eq!(shift(stamp, i64::MIN), None);
-	}
-
-	/// A layer whose broadcast is a still, an image file on a binary track,
-	/// shows it as it arrives, fetched at hang's video priority plus its own
-	/// and moved in place as that changes, and once removed, as a source a
-	/// viewer switched off is, stops fetching it.
-	#[tokio::test]
-	async fn a_layer_shows_a_still() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (context, origin) = context(dir.path());
-			let _live = live(&origin, false).await;
-			let still = Still::new(&origin, "room/logo", [255, 0, 0, 255]);
-
-			let mut collection = collection();
-			let logo = |priority| Source::Layer {
-				clock: "guest".into(),
-				path: "room/logo".into(),
-				instance: None,
-				offset: 0,
-				priority,
-			};
-			collection.sources.insert("logo".into(), logo(5));
-			let mut sources = Sources::new(context);
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-			let layer = sources.get("logo").unwrap();
-			let pixels = until(|| match layer.next_picture() {
-				Some(Picture::Rgba { pixels, .. }) => Some(pixels),
-				_ => None,
-			})
-			.await;
-			assert_eq!(pixels, [255, 0, 0, 255]);
-			let fetched = || still.track.subscription().map(|sub| sub.ranges[0].priority);
-			assert_eq!(
-				fetched(),
-				Some(hang::catalog::PRIORITY.video + 5),
-				"fetched at its priority while it plays"
-			);
-
-			// A new priority moves the fetch in place.
-			collection.sources.insert("logo".into(), logo(-5));
-			assert!(sources.sync(&collection).is_empty(), "opened again");
-			until(|| (fetched() == Some(hang::catalog::PRIORITY.video - 5)).then_some(())).await;
-
-			collection.sources.remove("logo");
-			assert!(sources.sync(&collection).is_empty());
-			assert!(sources.get("logo").is_none());
-			until(|| still.track.subscription().is_none().then_some(())).await;
-		})
-		.await;
-	}
-
-	/// A broadcast without video, such as another studio's published image,
-	/// shows its still, which has no moment, so it never stalls and lands on
-	/// any timeline at 0.
+	/// A broadcast without video shows its still, which never stalls.
 	#[tokio::test]
 	async fn a_broadcast_shows_a_still() {
 		local(async {
@@ -4026,172 +3262,12 @@ mod tests {
 			assert_eq!(pixels, [255, 0, 0, 255]);
 			// It sends nothing until it changes, which is no stall.
 			assert_eq!(feed.stalled(kio::clock::now().saturating_add(STALL * 3)), None);
-			let landing = feed.lands(Duration::from_secs(5), kio::clock::now()).unwrap();
-			assert_eq!(landing.offset, 0);
-			assert!(landing.instance.is_some());
-		})
-		.await;
-	}
-
-	/// A layer fetches its broadcast's sound only while a mix plays it, and
-	/// that starting or stopping never opens the layer again.
-	#[tokio::test]
-	async fn a_layer_fetches_only_the_sound_it_plays() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (context, origin) = context(dir.path());
-			let _live = live(&origin, false).await;
-			let cam = live_at(&origin, "room/cam", true).await;
-			let demand = cam.audio.as_ref().unwrap().demand();
-			let mut collection = collection();
-			collection.sources.insert(
-				"cam".into(),
-				Source::Layer {
-					clock: "guest".into(),
-					path: "room/cam".into(),
-					instance: None,
-					offset: 0,
-					priority: 0,
-				},
-			);
-			collection.audio_scenes[0].sounds.insert("cam".into());
-			let mut sources = Sources::new(context);
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-			until(|| demand.wanted().then_some(())).await;
-
-			collection.audio_scenes[0].sounds.remove("cam");
-			assert!(sources.sync(&collection).is_empty(), "opened again");
-			until(|| (!demand.wanted()).then_some(())).await;
-
-			collection.audio_scenes[0].sounds.insert("cam".into());
-			assert!(sources.sync(&collection).is_empty(), "opened again");
-			until(|| demand.wanted().then_some(())).await;
-		})
-		.await;
-	}
-
-	/// A layer's sound sounds when its offset puts it further past its
-	/// arrival than both playouts, as when the studio's path to the broadcast
-	/// is slower than the viewer's.
-	#[tokio::test(start_paused = true)]
-	async fn a_layer_sounds_past_both_playouts() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (mut context, origin) = context(dir.path());
-			// Opened before the bus starts: while an encoder opens on its own
-			// thread the runtime idles, so the paused clock jumps from one tick
-			// of the origin's clock to the next, hours on a busy host, which
-			// `listen` would then mix through 10 ms at a time.
-			let mut live = live(&origin, false).await;
-			let mut cam = live_at(&origin, "room/cam", true).await;
-			let (bus, driver) = Bus::new(Default::default()).unwrap();
-			let mut at = kio::clock::now();
-			let (mut mixer, mixed) = Mixer::new(driver, at);
-			context.bus = bus;
-			context.mixed = mixed;
-			let mut collection = collection();
-			collection.sources.insert(
-				"cam".into(),
-				Source::Layer {
-					clock: "guest".into(),
-					path: "room/cam".into(),
-					instance: None,
-					offset: 5_000_000,
-					priority: 0,
-				},
-			);
-			collection.audio_scenes[0].sounds.insert("cam".into());
-			let mut sources = Sources::new(context);
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-			let program = sources.mix(crate::AudioScene::DEFAULT).unwrap().clone();
-			let demand = cam.audio.as_ref().unwrap().demand();
-			until(|| demand.wanted().then_some(())).await;
-
-			until_time(kio::clock::now()).await;
-			let arrived = kio::clock::now();
-			picture(&mut live.video, &mut live.encoder, 1_000);
-			let clock = sources.get("guest").unwrap().clock.clone().unwrap();
-			until(|| clock.due(moq_net::Timestamp::from_millis(1_000).unwrap())).await;
-			// 20 ms frames of a steady half-scale tone at the bus's 48 kHz
-			// stereo, stamped beside the program's picture.
-			let loud: Vec<u8> = std::iter::repeat_n(0.5f32.to_le_bytes(), 960 * 2).flatten().collect();
-			let audio = cam.audio.as_mut().unwrap();
-			for millis in (1_000..1_400).step_by(20) {
-				let stamp = moq_net::Timestamp::from_millis(millis).unwrap();
-				audio.write(&moq_audio::Frame::new(stamp, loud.clone().into())).unwrap();
-			}
-			let before = listen(
-				&mut mixer,
-				&program,
-				&mut at,
-				arrived.saturating_add(Duration::from_secs(5)),
-			)
-			.await;
-			assert_eq!(before, 0.0, "sounded before its moment");
-			let heard = listen(
-				&mut mixer,
-				&program,
-				&mut at,
-				arrived.saturating_add(Duration::from_secs(6)),
-			)
-			.await;
-			assert!(heard > 0.0, "dropped as too far ahead");
-		})
-		.await;
-	}
-
-	/// A layer stops with its broadcast source, and starts again on its
-	/// replacement's clock, and opens again for another broadcast or stream.
-	#[tokio::test]
-	async fn a_layer_follows_its_broadcast_sources_replacement() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (context, _origin) = context(dir.path());
-			let mut collection = collection();
-			let layer = |path: &str, instance: Option<&str>| Source::Layer {
-				clock: "guest".into(),
-				path: path.into(),
-				instance: instance.map(|instance| instance.parse().unwrap()),
-				offset: 0,
-				priority: 0,
-			};
-			collection.sources.insert("cam".into(), layer("room/cam", None));
-			let mut sources = Sources::new(context);
-			let drivers = sources.sync(&collection);
-			assert_eq!(drivers.len(), 3);
-			start(&sources, drivers).await;
-			collection.sources.insert(
-				"guest".into(),
-				Source::Broadcast {
-					path: "room/other".into(),
-				},
-			);
-			let mut names: Vec<String> = sources
-				.sync(&collection)
-				.iter()
-				.map(|driver| driver.name().to_string())
-				.collect();
-			names.sort();
-			assert_eq!(names, ["cam", "guest"]);
-
-			for edited in [layer("room/cam", Some("abc")), layer("room/screen", Some("abc"))] {
-				collection.sources.insert("cam".into(), edited);
-				let names: Vec<String> = sources
-					.sync(&collection)
-					.iter()
-					.map(|driver| driver.name().to_string())
-					.collect();
-				assert_eq!(names, ["cam"]);
-			}
 		})
 		.await;
 	}
 
 	/// A video track replaced by one stamped earlier starts its own delay over,
-	/// rather than showing every picture on arrival against the old track's,
-	/// and lands where the old one did until it shows a picture.
+	/// rather than showing every picture on arrival against the old track's.
 	#[tokio::test(start_paused = true)]
 	async fn a_replacement_track_keeps_its_delay() {
 		local(async {
@@ -4208,7 +3284,6 @@ mod tests {
 			let due = until(|| clock.due(first)).await;
 			until_time(due).await;
 			assert_eq!(shown(feed).await, Duration::try_from(first).unwrap());
-			let landed = feed.lands(Duration::from_secs(5), kio::clock::now()).unwrap();
 
 			let (video, mut encoder) = rendition(&live.broadcast, &live.catalog).await;
 			// Finished before it goes, as a publisher retires a rendition: one
@@ -4234,74 +3309,10 @@ mod tests {
 			)
 			.await;
 			assert!(feed.next_picture().is_none(), "shown before its delay");
-			// The first track's last picture stays meanwhile, so it lands
-			// where that did.
-			assert_eq!(feed.lands(Duration::ZERO, kio::clock::now()), Some(landed));
 			until_time(arrived.saturating_add(VIDEO_DELAY)).await;
 			assert!(
 				shown(feed).await < Duration::try_from(first).unwrap(),
 				"stamped before the first track"
-			);
-		})
-		.await;
-	}
-
-	/// A broadcast source's offset onto a timeline puts the picture it shows
-	/// where that timeline reads when it shows it, signed either way, and
-	/// there is none before its clock anchors, or once it goes offline and
-	/// clears its picture.
-	#[tokio::test(start_paused = true)]
-	async fn a_broadcast_lands_on_a_timeline() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (context, origin) = context(dir.path());
-			let mut live = live(&origin, false).await;
-			let mut sources = Sources::new(context);
-			let drivers = sources.sync(&collection());
-			start(&sources, drivers).await;
-			let feed = sources.get("guest").unwrap();
-			let clock = feed.clock.clone().unwrap();
-			assert_eq!(
-				feed.lands(Duration::from_secs(5), kio::clock::now()),
-				None,
-				"unanchored"
-			);
-			assert_eq!(
-				sources.get("red").unwrap().lands(Duration::ZERO, kio::clock::now()),
-				None
-			);
-
-			until_time(kio::clock::now()).await;
-			picture(&mut live.video, &mut live.encoder, 1_000);
-			let stamp = moq_net::Timestamp::from_millis(1_000).unwrap();
-			let due = until(|| clock.due(stamp)).await;
-			until_time(due).await;
-			assert_eq!(shown(feed).await, Duration::try_from(stamp).unwrap());
-			let instance = feed.instance();
-			assert!(instance.is_some(), "an origin names the stream");
-			let now = kio::clock::now();
-			let offset = |at, now| feed.lands(at, now).map(|landing| landing.offset);
-			// Shown now, as the timeline reads 5 s: 4 s after its own stamp.
-			assert_eq!(offset(Duration::from_secs(5), now), Some(4_000_000));
-			assert_eq!(offset(Duration::from_millis(400), now), Some(-600_000));
-			// Read 10 ms later, it was shown 10 ms before then.
-			let later = now.saturating_add(Duration::from_millis(10));
-			assert_eq!(
-				feed.lands(Duration::from_secs(5), later),
-				Some(Landing {
-					instance,
-					offset: 3_990_000
-				})
-			);
-
-			// Offline, it clears its picture, so it lands nowhere.
-			drop(live);
-			until(|| (feed.status() == Status::Offline).then_some(())).await;
-			let taken = feed.take().unwrap();
-			assert!(taken.cleared, "held its last picture");
-			assert_eq!(
-				feed.lands(Duration::from_secs(6), later.saturating_add(Duration::from_secs(1))),
-				None
 			);
 		})
 		.await;
