@@ -1,14 +1,14 @@
 //! Landscape and portrait at once: while a show goes out in
-//! [portrait](Collection::portrait), each scene of the program's size has a
-//! portrait arrangement of the same layers, drawn on the canvas turned on its
-//! side.
+//! [portrait](Collection::portrait), each scene of the program's size is drawn
+//! again with the same layers on the canvas turned on its side, each at its
+//! portrait place.
 
 use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
-use crate::collection::{Arrangement, Canvas, Collection, Crop, Item, Layer, Nested, Rect, Scene, Size, Source};
+use crate::collection::{Canvas, Collection, Crop, Item, Layer, Nested, Rect, Scene, Size, Source};
 use crate::edit::{Change, Draft};
 
 /// How much of the portrait canvas's height the main picture takes when a
@@ -97,38 +97,6 @@ impl Placement {
 	}
 }
 
-/// How a scene is arranged in the portrait picture.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Portrait {
-	/// Where its items in a slot go: in a row under the main one unless set,
-	/// since a column beside it leaves a tall canvas mostly empty.
-	#[serde(default = "row", skip_serializing_if = "is_row")]
-	pub arrangement: Arrangement,
-}
-
-impl Default for Portrait {
-	fn default() -> Self {
-		Self {
-			arrangement: Arrangement::Row,
-		}
-	}
-}
-
-impl Portrait {
-	pub(crate) fn is_default(&self) -> bool {
-		*self == Self::default()
-	}
-}
-
-fn row() -> Arrangement {
-	Arrangement::Row
-}
-
-fn is_row(arrangement: &Arrangement) -> bool {
-	*arrangement == Arrangement::Row
-}
-
 impl Canvas {
 	/// The canvas turned on its side: its width and height swapped.
 	pub fn turned(self) -> Self {
@@ -147,14 +115,14 @@ impl Item {
 	}
 
 	/// The item drawn at `placement` in `format`'s picture, as it was in the
-	/// other. An item in a slot has one crop in both, which this sets.
+	/// other.
 	pub fn placed(self, format: Format, placement: Placement) -> Self {
 		match format {
-			Format::Portrait if self.slot.is_none() => Self {
+			Format::Portrait => Self {
 				portrait: Some(placement),
 				..self
 			},
-			_ => Self {
+			Format::Landscape => Self {
 				rect: placement.rect,
 				crop: placement.crop,
 				..self
@@ -203,17 +171,15 @@ impl Collection {
 	}
 
 	/// `item` as `format`'s picture draws it at rest: at its place there, and
-	/// hidden unless shown in it. An item in a slot stays where the
-	/// arrangement puts it.
+	/// hidden unless shown in it.
 	pub fn portrayed(&self, item: &Item, format: Format) -> Item {
-		let mut portrayed = item.clone();
-		if item.slot.is_none() {
-			let placement = self.placement(item, format);
-			portrayed.rect = placement.rect;
-			portrayed.crop = placement.crop;
+		let Placement { rect, crop } = self.placement(item, format);
+		Item {
+			rect,
+			crop,
+			visible: item.visible && item.shown_in(format),
+			..item.clone()
 		}
-		portrayed.visible &= item.shown_in(format);
-		portrayed
 	}
 
 	/// How many times as wide for its height `item`'s picture is in the
@@ -243,9 +209,8 @@ impl Collection {
 	}
 
 	/// The collection as `format`'s picture draws it, while the show goes out
-	/// in portrait: in portrait, on the canvas turned, each scene of the
-	/// program's size arranged as its portrait arrangement says and each item
-	/// at its portrait place; in either, an item shown only in the other is
+	/// in portrait: in portrait, on the canvas turned, with each item of a
+	/// scene of the program's size at its portrait place; in either, an item shown only in the other is
 	/// hidden. A scene of its own size is drawn as it is. Itself otherwise.
 	pub fn formatted(&self, format: Format) -> Cow<'_, Self> {
 		if !self.portrait {
@@ -264,9 +229,6 @@ impl Collection {
 		for (scene, at) in view.scenes.iter_mut().zip(&self.scenes) {
 			if scene.size.is_some() {
 				continue;
-			}
-			if format == Format::Portrait {
-				scene.arrangement = scene.portrait.arrangement;
 			}
 			for (item, at) in scene.items.iter_mut().zip(&at.items) {
 				*item = self.portrayed(at, format);
@@ -289,8 +251,7 @@ impl Collection {
 
 	/// Check the portrait picture's rules: only a landscape canvas turns, and
 	/// only a scene of the program's size, or the top layer, says anything
-	/// about it, an item in a slot or shown only in landscape taking no place
-	/// there; nor does a scene publish where it goes out.
+	/// about it, an item shown only in landscape taking no place there; nor does a scene publish where it goes out.
 	pub(crate) fn validate_formats(&self) -> Result<(), Error> {
 		if self.portrait && self.canvas.width <= self.canvas.height {
 			return Err(Error::Invalid(format!(
@@ -306,12 +267,6 @@ impl Collection {
 			};
 			if why.is_empty() {
 				continue;
-			}
-			if !scene.portrait.is_default() {
-				return Err(Error::Invalid(format!(
-					"scene `{}` has a portrait arrangement, but {why}",
-					scene.name
-				)));
 			}
 			if let Some(item) = scene.items.iter().find(|item| item.formats()) {
 				return Err(Error::Invalid(format!(
@@ -332,11 +287,6 @@ impl Collection {
 			for item in items {
 				let Some(placement) = &item.portrait else { continue };
 				let on = format!("`{}` in {layer}", item.source);
-				if item.slot.is_some() {
-					return Err(Error::Invalid(format!(
-						"{on} is in a slot, which places it in portrait too, so it takes no portrait place"
-					)));
-				}
 				if item.format == Some(Format::Landscape) {
 					return Err(Error::Invalid(format!(
 						"{on} is shown only in landscape, so it takes no portrait place"
@@ -357,8 +307,8 @@ impl Collection {
 	/// cropped to the top of the portrait canvas, or all of it without a
 	/// camera, and the largest camera stacked under it, keeping its shape if
 	/// it has an outline; a backdrop covering the landscape canvas covers the
-	/// portrait one, cropped, or, a page or overlay, which is mostly
-	/// see-through, is fitted whole, never the main picture. What sits on the
+	/// portrait one, cropped, or, a page, which is mostly see-through, is
+	/// fitted whole, never the main picture, nor is text. What sits on the
 	/// main picture keeps its place on it. The rest sit where they are, fitted, until moved there. A layer
 	/// showing a scene drawn in both, or the program, shows its portrait
 	/// picture, shaped for the portrait canvas: covering the landscape canvas,
@@ -372,7 +322,7 @@ impl Collection {
 		let free: Vec<usize> = (0..items.len())
 			.filter(|&at| {
 				let item = &items[at];
-				item.slot.is_none() && item.visible && item.shown_in(Format::Portrait) && area(item) > 0.0
+				item.visible && item.shown_in(Format::Portrait) && area(item) > 0.0
 			})
 			.collect();
 		let largest = |among: &mut dyn Iterator<Item = usize>| {
@@ -380,16 +330,17 @@ impl Collection {
 			among.max_by(|a, b| area(&items[*a]).total_cmp(&area(&items[*b])).then(a.cmp(b)))
 		};
 		let source = |at: usize| self.sources.get(self.capture(&items[at].source));
-		// A page or overlay is mostly see-through, so it is fitted whole
-		// rather than cropped.
-		let see_through = |at: usize| matches!(source(at), Some(Source::Browser { .. } | Source::Overlay { .. }));
+		// A page is mostly see-through, so it is fitted whole rather than
+		// cropped, as is text, which is never the main picture at any size.
+		let see_through = |at: usize| matches!(source(at), Some(Source::Browser { .. } | Source::Text(_)));
+		let text = |at: usize| matches!(source(at), Some(Source::Text(_)));
 		let turned = |at: usize| self.turn(&items[at]) != 1.0;
 		// One covering the landscape canvas that is see-through, or shows its
 		// own portrait picture, covers or fits the portrait canvas whole
 		// rather than being cropped to the main picture.
 		let whole_page = |at: usize| area(&items[at]) >= BACKDROP && (turned(at) || see_through(at));
-		let main =
-			largest(&mut free.iter().copied().filter(|&at| !whole_page(at))).filter(|&at| area(&items[at]) >= 0.25);
+		let main = largest(&mut free.iter().copied().filter(|&at| !whole_page(at) && !text(at)))
+			.filter(|&at| area(&items[at]) >= 0.25);
 		let camera = largest(&mut free.iter().copied().filter(|&at| {
 			Some(at) != main && matches!(source(at), Some(Source::Camera { .. })) && area(&items[at]) < BACKDROP
 		}));
@@ -445,7 +396,7 @@ impl Collection {
 impl Scene {
 	/// The scene at `size`, its own, or the program's for `None`. A scene of
 	/// its own size is drawn in one picture, so it keeps no portrait
-	/// arrangement or place, and its layers shown only in portrait are
+	/// place, and its layers shown only in portrait are
 	/// removed, as turning portrait off removes them.
 	pub fn sized(mut self, size: Option<Size>) -> Self {
 		if size.is_some() {
@@ -454,10 +405,9 @@ impl Scene {
 		Self { size, ..self }
 	}
 
-	/// Forget the portrait picture: its arrangement, each layer's place
-	/// there, and the layers shown only there.
+	/// Forget the portrait picture: each layer's place there, and the layers
+	/// shown only there.
 	fn single(&mut self) {
-		self.portrait = Portrait::default();
 		self.items.retain(|item| item.shown_in(Format::Landscape));
 		for item in &mut self.items {
 			item.format = None;
@@ -513,9 +463,8 @@ impl Draft {
 	}
 
 	/// Send the show out in portrait too, or no longer. Turned on, each
-	/// layer's portrait arrangement starts from its landscape one: the main
-	/// picture cropped to the top, the camera stacked under it, and slots in
-	/// a row unless they were in a grid or inset. A scene given the program's
+	/// layer's portrait place starts from its landscape one: the main picture
+	/// cropped to the top, and the camera stacked under it. A scene given the program's
 	/// size as its own follows the program's instead, so it has a portrait
 	/// picture and can stay on program. Turned off, the layers shown only in
 	/// portrait are removed and every portrait place dropped.
@@ -543,12 +492,7 @@ impl Draft {
 				..scene.clone()
 			};
 			match on {
-				true => {
-					after.items = turning.turned_on(&scene.items);
-					if matches!(scene.arrangement, Arrangement::Grid | Arrangement::Inset) {
-						after.portrait.arrangement = scene.arrangement;
-					}
-				}
+				true => after.items = turning.turned_on(&scene.items),
 				false => after.single(),
 			}
 			if after != *scene {
@@ -651,7 +595,7 @@ fn fit(shape: f32, rect: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::collection::{Rgba, Scene, Shape, Size, Slot};
+	use crate::collection::{Rgba, Scene, Shape, Size};
 
 	fn color() -> Source {
 		Source::Color {
@@ -660,7 +604,7 @@ mod tests {
 	}
 
 	/// A 1920x1080 show: a game filling the canvas, a camera in its corner,
-	/// and a logo, in scene "Game"; and a slotted scene "Guests".
+	/// and a logo, in scene "Game"; and a scene "Guests" of the camera alone.
 	fn show() -> Collection {
 		let mut collection = Collection::new();
 		collection.sources.insert("game".into(), color());
@@ -679,10 +623,6 @@ mod tests {
 			width: 280.0,
 			height: 120.0,
 		};
-		let slotted = |slot| Item {
-			slot: Some(slot),
-			..Item::new("camera", Rect::default())
-		};
 		collection.scenes = vec![
 			Scene {
 				items: vec![
@@ -693,7 +633,7 @@ mod tests {
 				..Scene::new("Game")
 			},
 			Scene {
-				items: vec![slotted(Slot::Main), slotted(Slot::Tile)],
+				items: vec![Item::new("camera", fill)],
 				..Scene::new("Guests")
 			},
 		];
@@ -861,23 +801,6 @@ mod tests {
 	}
 
 	#[test]
-	fn slots_go_in_a_row_unless_gridded() {
-		let mut show = show();
-		show.scenes[1].arrangement = Arrangement::Grid;
-		let mut copy = show.scenes[1].clone();
-		copy.name = "Row".into();
-		for item in &mut copy.items {
-			item.id = crate::Id::fresh();
-		}
-		copy.arrangement = Arrangement::Column;
-		show.scenes.push(copy);
-		let turned = turned(&show);
-		assert_eq!(turned.scenes[1].portrait.arrangement, Arrangement::Grid);
-		assert_eq!(turned.scenes[2].portrait.arrangement, Arrangement::Row);
-		assert!(turned.scenes[1].items.iter().all(|item| item.portrait.is_none()));
-	}
-
-	#[test]
 	fn a_scene_of_its_own_size_is_left_alone() {
 		let mut show = show();
 		show.scenes[0].size = Some(Size {
@@ -923,7 +846,6 @@ mod tests {
 		let items = &view.scenes[0].items;
 		assert_eq!(items[0].rect, turned.scenes[0].items[0].portrait.unwrap().rect);
 		assert!(!items[2].visible, "shown only in landscape");
-		assert_eq!(view.scenes[1].arrangement, Arrangement::Row);
 		// The landscape view hides nothing shown in landscape, so it is the
 		// collection itself.
 		assert!(matches!(turned.formatted(Format::Landscape), Cow::Borrowed(_)));
@@ -993,7 +915,6 @@ mod tests {
 			collection.validate().unwrap_err().to_string()
 		};
 		assert!(refused(&|c| c.canvas = c.canvas.turned()).contains("turns a landscape canvas"));
-		assert!(refused(&|c| c.scenes[1].items[0].portrait = Some(Placement::default())).contains("in a slot"));
 		assert!(refused(&|c| c.scenes[0].items[0].format = Some(Format::Landscape)).contains("only in landscape"));
 		assert!(
 			refused(&|c| {
@@ -1135,6 +1056,26 @@ mod tests {
 			"the game is the main picture"
 		);
 		assert_eq!(items[3].portrait, None, "the page is fitted");
+	}
+
+	/// Text is never cropped nor the main picture, covering the canvas or a
+	/// half of it.
+	#[test]
+	fn text_is_never_cropped() {
+		for share in [1.0, 0.5] {
+			let mut show = show();
+			show.sources
+				.insert("card".into(), Source::Text(crate::Text::new("Be right back")));
+			let mut card = Item::new("card", Rect::fill(&show.canvas));
+			card.rect.height *= share;
+			show.scenes[0].items = vec![card];
+			show.validate().unwrap();
+			let turned = turned(&show);
+			assert_eq!(
+				turned.scenes[0].items[0].portrait, None,
+				"{share} of the canvas is fitted"
+			);
+		}
 	}
 
 	#[test]

@@ -376,12 +376,10 @@ impl Controls {
 		controls
 	}
 
-	/// Let the engine do only what the mods switched on allow: place guests
-	/// on their own with Smart layout, and keep the sources' recent past for
-	/// replays with Replay & review. Called as the mods or settings change.
+	/// Let the engine do only what the mods switched on allow: keep the
+	/// sources' recent past for replays with Replay & review. Called as the
+	/// mods change.
 	pub fn follow_mods(&self) {
-		let appear = self.stream.lock().unwrap().guests_appear() && self.mods.on(Mod::Layout);
-		self.engine.set_guests_appear(appear);
 		self.engine.set_replays(self.mods.on(Mod::Review));
 	}
 
@@ -694,7 +692,7 @@ impl Controls {
 		self.rewatch.load(Ordering::Acquire) || self.following.try_lock().is_err()
 	}
 
-	/// Follow broadcast sources, guests, and viewers' reports through the
+	/// Follow broadcast sources and guests through the
 	/// show's relays, as the settings hold them once the follow runs, in the
 	/// background. Ordered with every save and go-live after it, as a save's
 	/// follow is, so it never lands after a later one with relays since

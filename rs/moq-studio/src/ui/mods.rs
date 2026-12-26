@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use moq_scene::{Arrangement, AudioScene, Placement, Portrait};
+use moq_scene::AudioScene;
 
 use egui::{Align, Layout, Rect, RichText, Sense, Stroke, pos2, vec2};
 
@@ -23,10 +23,6 @@ fn uses(collection: &moq_scene::Collection) -> Vec<Mod> {
 	let mut used = Vec::new();
 	if collection.audio_scenes.len() > 1 {
 		used.push(Mod::Audio);
-	}
-	let items = || collection.scenes.iter().flat_map(|scene| &scene.items);
-	if items().any(|item| item.slot.is_some() || item.keep_clear.is_some()) {
-		used.push(Mod::Layout);
 	}
 	if collection.portrait || collection.canvas.height > collection.canvas.width {
 		used.push(Mod::Formats);
@@ -79,10 +75,9 @@ const CARD: f32 = 360.0;
 /// The room between cards.
 const GAP: f32 = 18.0;
 
-/// The inspector's rows Show me scrolls to and lights: Smart layout's slot,
-/// and Linked layers' places. The inspector's column lights too, which
-/// stands for a row the selected layer has none of.
-pub(super) const SLOT: &str = "Slot";
+/// The inspector's row Show me scrolls to and lights: Linked layers' places.
+/// The inspector's column lights too, which stands for a row the selected
+/// layer has none of.
 pub(super) const LINKED: &str = "Linked";
 
 impl Panels {
@@ -218,7 +213,6 @@ impl Panels {
 		let (page, setting, lit) = match each {
 			Mod::Audio => (Some(Page::Mix), None, Page::Mix.name()),
 			Mod::Review => (Some(Page::Review), None, Page::Review.name()),
-			Mod::Layout => (Some(Page::Studio), None, SLOT),
 			Mod::Linked => (Some(Page::Studio), None, LINKED),
 			Mod::Formats => (None, Some(Setting::Show), "Format"),
 			Mod::Guests => (None, Some(Setting::Guests), Setting::Guests.name()),
@@ -227,11 +221,11 @@ impl Panels {
 		if let Some(page) = page {
 			self.page = page;
 		}
-		// What these add shows under More in the inspector of a layer, so the
+		// What Linked layers adds shows under More in the inspector of a layer, so the
 		// front layer of the scene Studio edits is selected if none is, and
 		// the rail opens on the inspector for a window too narrow for its
 		// column.
-		if matches!(each, Mod::Layout | Mod::Linked) {
+		if each == Mod::Linked {
 			self.inspect = Inspect::Layer;
 			self.more = true;
 			self.rail = true;
@@ -291,7 +285,6 @@ impl Panels {
 		let label = format!("Switch off {}", each.name());
 		let result = match each {
 			Mod::Audio if used => self.audio_off(&mut state, label),
-			Mod::Layout if used => layout_off(&mut state, label),
 			Mod::Published if used => published_off(&mut state, label),
 			Mod::Formats if used => edit(&mut state, label, None, |draft| draft.set_portrait(false)),
 			_ => Ok(()),
@@ -306,7 +299,7 @@ impl Panels {
 
 	/// Close what `each` showed, now that it is off.
 	fn leave(&mut self, each: Mod) {
-		if matches!(each, Mod::Layout | Mod::Formats | Mod::Published) {
+		if matches!(each, Mod::Formats | Mod::Published) {
 			self.deselect_item();
 		}
 	}
@@ -433,87 +426,9 @@ fn published_off(state: &mut State, label: String) -> anyhow::Result<()> {
 	})
 }
 
-/// Every layer set free where it is drawn now, in each picture, and kept
-/// there rather than out of the way.
-pub(crate) fn layout_off(state: &mut State, label: String) -> anyhow::Result<()> {
-	let collection = state.collection();
-	let mut freed = Vec::new();
-	let mut arranged = Vec::new();
-	for (number, scene) in collection.scenes.iter().enumerate() {
-		let layer = Layer::scene(&scene.name);
-		let dual = collection.dual(&layer);
-		for (index, item) in scene.items.iter().enumerate() {
-			let (rect, crop, portrait) = match (item.slot, item.keep_clear) {
-				(None, None) => continue,
-				(Some(_), _) => {
-					let drawn = |format| {
-						// A frame behind an edit, where the slot is drawn is not
-						// known yet, and a guess would be saved.
-						anyhow::ensure!(
-							super::slots::arranged(state, &layer, index, format).is_some(),
-							"the layout is still settling; switch {} off again",
-							Mod::Layout.name()
-						);
-						let (rect, crop) =
-							super::slots::drawn(state, &layer, index, format).unwrap_or((item.rect, item.crop));
-						Ok(Placement { rect, crop })
-					};
-					let Placement { rect, crop } = drawn(Format::Landscape)?;
-					let portrait = (dual && item.shown_in(Format::Portrait))
-						.then(|| drawn(Format::Portrait))
-						.transpose()?;
-					(rect, crop, portrait)
-				}
-				// Keeping clear moves only the landscape picture, so the
-				// portrait one keeps the place it has from the layer's own.
-				(None, Some(_)) => {
-					let placed = super::keep::placed(state, &layer, item, Format::Landscape);
-					let portrait = match dual && item.shown_in(Format::Portrait) {
-						true => Some(collection.placement(item, Format::Portrait)),
-						false => item.portrait,
-					};
-					(placed.rect, item.crop, portrait)
-				}
-			};
-			// A slot closed now, as while its source is offline, shows
-			// nothing, so its layer stays hidden rather than filling the
-			// picture when the source returns.
-			let closed = super::slots::closed(state, &layer, index);
-			let free = Item {
-				slot: None,
-				keep_clear: None,
-				rect,
-				crop,
-				portrait,
-				visible: item.visible && !closed,
-				..item.clone()
-			};
-			freed.push((layer.clone(), index, free));
-		}
-		if scene.arrangement != Arrangement::default() || scene.portrait != Portrait::default() {
-			arranged.push(number);
-		}
-	}
-	edit(state, label, None, |draft| {
-		for (layer, index, item) in freed {
-			draft.set_item(&layer, index, item)?;
-		}
-		for number in arranged {
-			let scene = draft.collection().scenes[number].clone();
-			let scene = Scene {
-				arrangement: Arrangement::default(),
-				portrait: Portrait::default(),
-				..scene
-			};
-			draft.set_scene(number, scene)?;
-		}
-		Ok(())
-	})
-}
-
 #[cfg(test)]
 mod tests {
-	use moq_scene::{Collection, KeepClear, Published, Slot};
+	use moq_scene::{Collection, Published};
 
 	use super::*;
 
@@ -535,13 +450,8 @@ mod tests {
 	fn each_feature_is_found_alone() {
 		assert_eq!(uses(&plain()), [], "a plain show");
 		type Case = (fn(&mut Collection), Mod);
-		let cases: [Case; 8] = [
+		let cases: [Case; 6] = [
 			(|c| c.audio_scenes.push(AudioScene::new("Phones")), Mod::Audio),
-			(|c| c.scenes[0].items[0].slot = Some(Slot::Main), Mod::Layout),
-			(
-				|c| c.scenes[0].items[0].keep_clear = Some(KeepClear::default()),
-				Mod::Layout,
-			),
 			(|c| c.portrait = true, Mod::Formats),
 			(|c| c.canvas = c.canvas.turned(), Mod::Formats),
 			(|c| c.scenes[0].published = true, Mod::Published),

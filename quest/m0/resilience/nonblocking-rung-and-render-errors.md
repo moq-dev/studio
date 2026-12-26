@@ -97,5 +97,4 @@ Validation: `just ci` and `just render-sw` pass.
 
 ## Related
 
-- [Simplify Health to local stream health only](/quest/m0/prune/simplify-health.md) - also trims `rs/moq-studio/src/health.rs`
 - [Add bounded local pipeline diagnostics and frame-budget telemetry](/quest/m0/resilience/local-pipeline-diagnostics.md) - records render errors in the diagnostic ring buffer too

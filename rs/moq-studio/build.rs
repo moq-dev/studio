@@ -4,7 +4,10 @@
 //!
 //! With `cef` on Linux, the binary loads `libcef.so` when it starts: from
 //! beside itself, where a package installs the CEF runtime, or else from
-//! `CEF_PATH` when the build has one, as the dev shell does.
+//! `CEF_PATH` when the build has one, as the dev shell does. mbx cannot cache a
+//! link given those rpaths, so `STUDIO_NO_CEF_RPATH=1` leaves them out in
+//! the dev shell, whose linker already adds one for each Nix store library. The
+//! studio refuses to start with an unknown `MOQ_*` variable, hence the name.
 
 use std::path::{Path, PathBuf};
 
@@ -19,6 +22,10 @@ fn main() {
 	println!("cargo::rerun-if-env-changed=CEF_PATH");
 	let cef = std::env::var_os("CARGO_FEATURE_CEF").is_some();
 	if !cef || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
+		return;
+	}
+	println!("cargo::rerun-if-env-changed=STUDIO_NO_CEF_RPATH");
+	if std::env::var_os("STUDIO_NO_CEF_RPATH").is_some_and(|value| value == "1") {
 		return;
 	}
 	println!("cargo::rustc-link-arg-bins=-Wl,-rpath,$ORIGIN");

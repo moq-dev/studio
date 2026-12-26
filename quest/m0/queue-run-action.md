@@ -49,7 +49,7 @@ In [`.github/workflows/queue-build.yml`](/.github/workflows/queue-build.yml):
 
 The quests under Related edit the same file. Preserve whatever landed first: the
 GC-rooted `nix develop --profile ...` goes in the `exec` line, and
-`MOQ_STUDIO_NO_CEF_RPATH=1` stays in the job's `env`.
+`STUDIO_NO_CEF_RPATH=1` stays in the job's `env`.
 
 Validation: `actionlint`, `zizmor --offline .github`, and reading the pinned
 `action.yml`. `queue.yml` calls `queue-build.yml@main`, so the adopting PR lands
@@ -66,4 +66,3 @@ confirmation at merge.
 ## Related
 
 - [Fix Nix cache config, publish CEF/devShells to nix.kixel.quest, and speed up join.yml](/quest/m0/ci-speed/nix-and-join-cache.md) - GC-roots the `nix develop` call in the same `queue-build.yml`
-- [Fix queue.yml mbx cache killers (rpath bypass, CC=gcc) and overlap non-Rust lints](/quest/m0/ci-speed/queue-mbx-and-lint-overlap.md) - adds `MOQ_STUDIO_NO_CEF_RPATH=1` to the same `queue-build.yml` job

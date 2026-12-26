@@ -14,10 +14,20 @@ const GAP: f32 = 16.0;
 /// The heading, the line under it, and the room around them, above the cards.
 const HEAD: f32 = 120.0;
 
-/// What a text overlay starts as: a lower third to edit in the inspector.
-pub(super) const TEXT: &str = "<div style=\"position: absolute; left: 64px; bottom: 64px; padding: 16px 28px; \
-	border-radius: 12px; background: rgba(0, 0, 0, 0.6); color: white; \
-	font: 600 48px sans-serif\">Your text</div>";
+/// What a text starts as: a lower third to edit in the inspector.
+pub(super) fn text() -> Pick {
+	let text = Text {
+		background: Some(moq_scene::Rgba([0, 0, 0, 0x99])),
+		padding: 24,
+		radius: 12,
+		..Text::new("Your text")
+	};
+	Pick {
+		name: "Text".into(),
+		source: Source::Text(text),
+		size: None,
+	}
+}
 
 /// The quick start's own state, kept while the picture is empty.
 #[derive(Default)]
@@ -217,26 +227,7 @@ impl Panels {
 				self.quick.url.clear();
 				self.dropping.arrive(Arrival::Page(url), None);
 			}
-			Some(None) => {
-				let canvas = {
-					let state = self.engine.state.lock().unwrap();
-					let collection = state.collection();
-					collection.canvas(layer.scene.as_deref()).unwrap_or(collection.canvas)
-				};
-				let (width, height) = moq_scene::browser::page_size(canvas);
-				let text = Source::Overlay {
-					html: TEXT.into(),
-					width,
-					height,
-					restart: true,
-				};
-				let text = Pick {
-					name: "Text".into(),
-					source: text,
-					size: None,
-				};
-				self.quick_add_source(layer, text);
-			}
+			Some(None) => self.quick_add_source(layer, text()),
 			None => {}
 		}
 	}
