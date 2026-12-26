@@ -44,9 +44,7 @@ cef = ["moq-scene/cef"]
 
 [dependencies]
 anyhow = { workspace = true, features = ["backtrace"] }
-# A picture pasted from the clipboard, which egui pastes only as text. eframe's
-# release, already in the graph through egui-winit; on Linux it reads the X11
-# clipboard, which a Wayland desktop shares through Xwayland.
+# Pictures and files pasted from the clipboard, which egui reads only as text.
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 bytes = { workspace = true }
 # The window, its event loop, and the egui integration. `wgpu` is the renderer
@@ -123,6 +121,8 @@ wgpu = { workspace = true }
 winit = { version = "0.30", default-features = false, features = ["serde"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Read the Wayland clipboard directly where supported, otherwise through X11.
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 # The GlobalShortcuts portal for hotkeys on Wayland, and the Settings portal's
 # reduced motion for the effects. 0.13 on `async-io`, as moq-video's PipeWire
 # capture uses, so the two share one D-Bus stack; ashpd refuses both backends.

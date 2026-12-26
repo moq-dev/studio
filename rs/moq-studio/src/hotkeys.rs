@@ -88,28 +88,30 @@ impl Binding {
 
 	/// The key with its modifiers, as the panel shows it.
 	pub fn shown(&self, ctx: &egui::Context) -> String {
-		let modifiers = egui::ModifierNames::NAMES.format(&self.modifiers, ctx.os().is_mac());
-		match modifiers.is_empty() {
-			true => self.label(),
-			false => format!("{modifiers}+{}", self.label()),
-		}
+		self.caps(ctx).join("+")
 	}
 
 	/// Each modifier and then the key, one per keycap.
 	pub fn caps(&self, ctx: &egui::Context) -> Vec<String> {
-		let mac = ctx.os().is_mac();
+		let os = ctx.os();
+		let names = egui::ModifierNames::NAMES;
+		let logo = match os {
+			egui::os::OperatingSystem::Windows => "Win",
+			_ if os.is_mac() => names.mac_cmd,
+			_ => "Super",
+		};
 		// Each key held, by its own field: `contains` takes `command` for
 		// either Ctrl or Cmd, which would show both for Cmd on a Mac.
 		let held = &self.modifiers;
 		let mut caps: Vec<String> = [
-			(held.ctrl, egui::Modifiers::CTRL),
-			(held.alt, egui::Modifiers::ALT),
-			(held.shift, egui::Modifiers::SHIFT),
-			(held.mac_cmd, egui::Modifiers::MAC_CMD),
+			(held.ctrl, names.ctrl),
+			(held.alt, if os.is_mac() { names.mac_alt } else { names.alt }),
+			(held.shift, names.shift),
+			(held.mac_cmd, logo),
 		]
 		.into_iter()
 		.filter(|(on, _)| *on)
-		.map(|(_, one)| egui::ModifierNames::NAMES.format(&one, mac))
+		.map(|(_, name)| name.to_owned())
 		.collect();
 		caps.push(self.label());
 		caps
@@ -221,7 +223,8 @@ impl Keyboard {
 			alt: state.alt_key(),
 			ctrl: state.control_key(),
 			shift: state.shift_key(),
-			mac_cmd: mac && state.super_key(),
+			// All hotkey backends use this field for Super, Win or Cmd.
+			mac_cmd: state.super_key(),
 			command: match mac {
 				true => state.super_key(),
 				false => state.control_key(),
@@ -435,6 +438,7 @@ impl Hotkeys {
 		// its last reference, and the GPU device with it, to be dropped here
 		// after the window closed, racing the process's exit.
 		let (held_off, reading, firing) = (suspended.clone(), bound.clone(), Arc::downgrade(&controls));
+		let ctx = window.ctx.clone();
 		std::thread::spawn(move || {
 			for key in pressed {
 				// A key the desktop holds on Wayland still fires while the panel
@@ -471,6 +475,7 @@ impl Hotkeys {
 						controls.press(action);
 					}
 				}
+				ctx.request_repaint();
 			}
 		});
 		let backend = Backend::new(&window, runtime, fire.clone());
@@ -646,7 +651,6 @@ impl Backend {
 		#[cfg(target_os = "linux")]
 		{
 			use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-			let _ = window.ctx;
 			match window.frame.window_handle().map(|handle| handle.as_raw()) {
 				Ok(RawWindowHandle::Wayland(_)) => Self::Portal(portal::Portal::new(runtime, fire)),
 				Ok(_) => match x11::X11::new(fire) {
@@ -768,6 +772,30 @@ pub mod tests {
 		both.modifiers = egui::Modifiers::CTRL | egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
 		let caps = both.caps(&ctx);
 		assert_eq!(caps.len(), 3, "{caps:?}");
+	}
+
+	#[test]
+	fn super_modifier_is_captured_and_named_per_platform() {
+		use egui::os::OperatingSystem::{Mac, Nix, Windows};
+
+		let keyboard = Keyboard::default();
+		keyboard.take(Taking::Binding(None));
+		keyboard.modifiers(ModifiersState::SUPER);
+		let plain = key(KeyCode::KeyL, "l");
+		assert!(!keyboard.pressed(plain.key, plain.name.clone(), false));
+		let Taking::Binding(Some(binding)) = &keyboard.0.lock().unwrap().taking else {
+			panic!("no key was taken");
+		};
+		assert!(!binding.same(&plain));
+		assert!(binding.modifiers.mac_cmd);
+		assert_eq!(binding.modifiers.command, cfg!(target_os = "macos"));
+
+		let ctx = egui::Context::default();
+		for (os, logo) in [(Nix, "Super"), (Windows, "Win"), (Mac, "Cmd")] {
+			ctx.set_os(os);
+			assert_eq!(binding.shown(&ctx), format!("{logo}+L"));
+			assert_eq!(binding.caps(&ctx), [logo, "L"]);
+		}
 	}
 
 	#[test]

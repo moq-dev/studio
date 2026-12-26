@@ -3523,6 +3523,17 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.build(Side::Layers, Inspect::Layer, Some(1));
 			studio.more();
 		}
+		View::Setting(Setting::Hotkeys) => {
+			studio.bind(
+				&crate::controls::Action::Panic,
+				hotkeys::Binding {
+					modifiers: egui::Modifiers::MAC_CMD,
+					key: winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::F9),
+					name: winit::keyboard::Key::Named(winit::keyboard::NamedKey::F9),
+				},
+			);
+			studio.open(Setting::Hotkeys);
+		}
 		View::Setting(setting) | View::OnAirSetting(setting) => studio.open(*setting),
 		View::ModsOn => studio.turn(Page::Mods),
 		View::PagesMenu => studio.turn(Page::Studio),

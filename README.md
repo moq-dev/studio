@@ -726,9 +726,10 @@ pointer, and the title bar's **Paste** at the scene's center: files copied in a 
 saved as `Pasted picture.png` beside the scene file; and a web address, as a
 web page layer the size of the canvas, shown at half that size.
 
-The window hears drops on Windows, macOS, and X11. On Wayland it hears none
-yet, so paste instead; a web address dragged from a browser is not heard on
-any platform, so paste it too.
+The window hears drops on Windows, macOS, and X11. On Wayland, paste instead.
+Studio reads pictures and files directly from the Wayland clipboard when the
+desktop supports data-control and through XWayland otherwise. Paste web
+addresses on every platform, since the window cannot take them by drag.
 
 A broadcast source subscribes through the show's relays, on air or off,
 over sessions of their own that only subscribe. It plays its broadcast
@@ -1546,9 +1547,9 @@ Settings, Hotkeys binds a key to the **Panic** key,
 **End stream**, each scene, which its key takes, as its pad does, and each
 sound, which its key mutes or unmutes, as its strip's button does. The [command palette](#command-palette)
 lists the same actions with their keys. Press **Bind**, then the key with any
-modifiers; Escape, or leaving
-the window or the tab, cancels. Every action starts unbound, so no key a game
-uses is taken unasked, and a key bound to one action is refused for another
+modifiers, including **Super** on Linux, **Win** on Windows or **Cmd** on macOS.
+Escape or leaving the window or tab cancels. Every action starts unbound, so
+no key a game uses is taken unasked, and a key bound to one action is refused for another
 until it is cleared there. Replay and Save clip use REVIEW's picks, but take
 the last seconds as long as the stretch picked there, so a key pressed from
 another page acts on what just happened, as the clip button beside the panic
