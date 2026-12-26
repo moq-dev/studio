@@ -496,7 +496,10 @@ impl Panels {
 			});
 			self.show_list(ui);
 			ui.separator();
-			if ui.add(kit::button(Icon::Copy, "Copy the selected layer")).clicked() {
+			if ui
+				.add(kit::button(ui.ctx(), Icon::Copy, "Copy the selected layer"))
+				.clicked()
+			{
 				self.copy(ui.ctx());
 			}
 			if ui.button("Paste").clicked() {
@@ -605,7 +608,8 @@ impl Panels {
 			.width(180.0)
 			.show(|ui| {
 				for page in self.pages() {
-					let row = kit::button(page.icon(), page.name()).min_size(vec2(ui.available_width(), 30.0));
+					let row =
+						kit::button(ui.ctx(), page.icon(), page.name()).min_size(vec2(ui.available_width(), 30.0));
 					if ui.add(row).clicked() {
 						self.page = page;
 						ui.close();
