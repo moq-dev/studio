@@ -82,7 +82,7 @@ pub enum Icon {
 impl Icon {
 	/// Every icon, for the gallery.
 	#[cfg(test)]
-	pub const ALL: [Self; 65] = [
+	pub const ALL: [Self; 64] = [
 		Self::Undo,
 		Self::Redo,
 		Self::Settings,
