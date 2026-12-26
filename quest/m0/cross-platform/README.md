@@ -21,7 +21,7 @@ Non-goals:
   owned by [Make first-launch, going live, recording, and troubleshooting self-explanatory](/quest/m0/onboarding/README.md).
 - Duplicating the unsigned Windows installer ([Windows installer](/quest/m0/packaging/windows.md)),
   Windows virtual camera ([Windows virtual camera](/quest/m0/vcam/windows.md)),
-  Windows CEF bring-up ([Browser sources on Windows](/quest/m0/browser-source/windows.md)),
+  Chromium's sandbox for browser sources on Windows ([its quest](/quest/m1/browser-sandbox.md)),
   direct Win32/Carbon hotkey replacement ([Replace global-hotkey with direct Win32 and macOS Carbon calls](/quest/m0/deps/replace-global-hotkey.md)),
   or single-backend `wgpu` trimming ([Trim wgpu to per-platform native backends](/quest/m0/deps/trim-wgpu-backends.md)).
 - Speculative hybrid-GPU adapter selection, PipeWire daemon-restart backoff

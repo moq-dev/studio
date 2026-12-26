@@ -4278,6 +4278,7 @@ dependencies = [
 name = "moq-scene"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "bytemuck",
  "bytes",
  "cef",
@@ -4311,6 +4312,7 @@ dependencies = [
  "url",
  "wayland-client",
  "wgpu",
+ "windows-sys 0.61.2",
  "x11rb 0.13.2",
 ]
 

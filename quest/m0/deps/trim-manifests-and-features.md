@@ -23,10 +23,11 @@ Changes (all independently verifiable in one clean PR):
 
 1. **Gate CEF-only dependencies in `rs/moq-scene/Cargo.toml:104-125`:**
    - Make `postcard`, `wayland-client`, `x11rb` (`dri3`), `mach2`,
-     `objc2-core-foundation`, and `objc2-io-surface` `optional = true` and
-     enable them from the `cef` feature (leaving non-CEF and Flatpak builds
+     `objc2-core-foundation`, `objc2-io-surface`, and Windows' `windows-sys`
+     (only the helper's job, pipes, and texture handles use it) `optional = true`
+     and enable them from the `cef` feature (leaving non-CEF and Flatpak builds
      without them).
-   - Gate `browser/{layers,outbox,protocol,run,import,mach}` and
+   - Gate `browser/{layers,outbox,protocol,run,import,mach,socket,pipe,job}` and
      `wayland_output` / `x11_gpu` in `rs/moq-scene/src/browser/mod.rs` behind
      `#[cfg(feature = "cef")]` (keeping `browser::Helper`, `Page`, `Input`,
      `Paint`, `MISSING`, `page_size`, and `child` API-compatible when `cef` is
@@ -36,7 +37,7 @@ Changes (all independently verifiable in one clean PR):
      silently matching zero tests.
    - Make `rustix` `optional = true` in `[dependencies]` and enable it from
      `cef` (all non-test callers — `browser/host.rs`, `browser/mod.rs::x11_gpu`,
-     `browser/protocol.rs`, `browser/run.rs` — are CEF-only), keeping
+     `browser/socket.rs`, `browser/run.rs` — are CEF-only), keeping
      `rustix = { version = "1", features = ["fs"] }` in `[dev-dependencies]`
      for `rs/moq-scene/src/file.rs:225`'s `mknodat` test.
 2. **Unify Linux D-Bus on `zbus/async-io` (`rs/moq-studio/Cargo.toml:152`):**

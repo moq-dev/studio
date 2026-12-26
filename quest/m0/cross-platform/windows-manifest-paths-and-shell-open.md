@@ -11,8 +11,8 @@ from CLI), and opens folders via Win32 `ShellExecuteW` instead of `explorer`.
 Non-goals: building the Windows installer or embedding the `.ico` resource
 (owned by [Windows installer](/quest/m0/packaging/windows.md)), Windows
 virtual camera support (owned by [Windows virtual camera](/quest/m0/vcam/windows.md)),
-Windows CEF browser sources (owned by
-[Browser sources on Windows](/quest/m0/browser-source/windows.md)), replacing
+sandboxing Windows browser sources (owned by
+[Chromium's sandbox for browser sources on Windows](/quest/m1/browser-sandbox.md)), replacing
 `global-hotkey` (owned by
 [Replace global-hotkey with direct Win32 and macOS Carbon calls](/quest/m0/deps/replace-global-hotkey.md)),
 or speculative DOS reserved-name (`CON`/`LPT9`), `\\?\` path-equality, and
@@ -93,5 +93,5 @@ folders reliably.
 ## Related
 
 - [Windows installer](/quest/m0/packaging/windows.md) - adds the `.ico` resource and Windows release packaging/smoke test
-- [Browser sources on Windows](/quest/m0/browser-source/windows.md) - spawns `moq-studio.exe` CEF subprocesses that also benefit from `PerMonitorV2` and GUI-subsystem handling
+- [Chromium's sandbox for browser sources on Windows](/quest/m1/browser-sandbox.md) - moves CEF's subprocesses, `moq-studio.exe` until then, to an executable that also needs `PerMonitorV2` and GUI-subsystem handling
 - [Delete Replay, Clips, Markers, and the REVIEW page](/quest/m0/prune/drop-replay-review-markers.md) - removes `shelf.rs`, so the `ShellExecuteW` folder-open helper lives outside `shelf.rs`

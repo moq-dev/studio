@@ -29,7 +29,7 @@ pub(crate) struct Commands(Arc<(Mutex<Outbox>, Condvar)>);
 pub(crate) enum Refused {
 	/// The backlog is full, so the input dropped.
 	Full,
-	/// The writer stopped, and so did the helper.
+	/// The writer stopped, or the helper is exiting.
 	Gone,
 }
 
@@ -75,16 +75,18 @@ struct Outbox {
 	closes: Vec<Id>,
 	/// Whether the helper is to exit, after everything else.
 	quit: bool,
+	/// Whether it was told to, so that only answers are taken from here on.
+	exiting: bool,
 	/// Whether the writer stopped, so nothing more is taken.
 	stopped: bool,
 }
 
 impl Commands {
-	/// Queue `f`'s change, unless the writer stopped.
+	/// Queue `f`'s change, unless the writer stopped or the helper is exiting.
 	fn push(&self, f: impl FnOnce(&mut Outbox)) -> bool {
 		let (outbox, ready) = &*self.0;
 		let mut outbox = outbox.lock().unwrap();
-		if outbox.stopped {
+		if outbox.stopped || outbox.exiting {
 			return false;
 		}
 		f(&mut outbox);
@@ -116,14 +118,17 @@ impl Commands {
 		});
 	}
 
-	/// Paint page `id` at `rate`; false once the writer stopped.
+	/// Paint page `id` at `rate`; false once the helper hears no more.
 	pub(crate) fn rate(&self, id: Id, rate: u32) -> bool {
 		self.push(|outbox| _ = outbox.rates.insert(id, rate))
 	}
 
-	/// Answer the picture the helper waits on.
+	/// Answer the picture the helper waits on, even once it was told to exit:
+	/// CEF keeps a picture until its answer, so none is reused mid-copy.
 	pub(crate) fn painted(&self) {
-		self.push(|outbox| outbox.painted += 1);
+		let (outbox, ready) = &*self.0;
+		outbox.lock().unwrap().painted += 1;
+		ready.notify_one();
 	}
 
 	/// Queue input for page `id`. Past the backlog, or behind an owed release,
@@ -131,7 +136,7 @@ impl Commands {
 	pub(crate) fn input(&self, id: Id, input: Input) -> Result<(), Refused> {
 		let (outbox, ready) = &*self.0;
 		let mut outbox = outbox.lock().unwrap();
-		if outbox.stopped {
+		if outbox.stopped || outbox.exiting {
 			return Err(Refused::Gone);
 		}
 		if outbox.owed.is_empty() && outbox.input.len() < BACKLOG {
@@ -149,7 +154,7 @@ impl Commands {
 	}
 
 	/// Have the helper close every page and exit, after what is queued, and
-	/// open no more.
+	/// open no more. After it, only answers are taken, until [`stop`](Self::stop).
 	pub(crate) fn quit(&self) {
 		self.push(|outbox| outbox.quit = true);
 	}
@@ -199,7 +204,7 @@ impl Commands {
 
 impl Outbox {
 	/// Everything waiting, each page's open ahead of anything else for it,
-	/// and the helper's exit last.
+	/// and the helper's exit last. Only answers follow that.
 	fn take(&mut self) -> Vec<Command> {
 		let mut batch = Vec::new();
 		for (id, open) in self.opens.drain(..) {
@@ -214,9 +219,9 @@ impl Outbox {
 			self.open.remove(&id);
 			batch.push(Command::Close(id));
 		}
-		if self.quit {
+		if std::mem::take(&mut self.quit) {
 			batch.push(Command::Stop);
-			self.stopped = true;
+			self.exiting = true;
 		}
 		batch
 	}
@@ -330,5 +335,33 @@ mod tests {
 		commands.quit();
 		commands.open(0, open("late"));
 		assert!(matches!(commands.take()[..], [Command::Stop]));
+	}
+
+	/// A picture still being copied when the helper is told to exit is
+	/// answered once the copy is done, since the helper keeps CEF from reusing
+	/// it until then. Nothing else follows the exit.
+	#[test]
+	fn a_picture_is_answered_after_quit() {
+		let commands = Commands::default();
+		commands.open(0, open("page"));
+		commands.quit();
+		assert!(matches!(
+			commands.next().unwrap()[..],
+			[Command::Open(0, _), Command::Stop]
+		));
+
+		commands.open(1, open("late"));
+		assert!(!commands.rate(0, 60));
+		assert!(matches!(commands.input(0, Input::Text("x".into())), Err(Refused::Gone)));
+		commands.close(0);
+		commands.quit();
+		assert!(commands.is_empty());
+
+		for _ in 0..2 {
+			commands.painted();
+			assert!(matches!(commands.next().unwrap()[..], [Command::Painted]));
+		}
+		commands.stop();
+		assert!(commands.next().is_none());
 	}
 }

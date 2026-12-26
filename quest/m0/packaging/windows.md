@@ -14,6 +14,11 @@ The installer's and executable's icon is an `.ico` that the build generates
 from `packaging/live.kixel.studio.svg`, the only drawn copy; never check the
 `.ico` in.
 
+No Windows package may enable `cef` before
+[Chromium's sandbox for browser sources on Windows](/quest/m1/browser-sandbox.md)
+lands: until then a page there renders unsandboxed, which only a build from
+source, off by default and warned about in the README, may do.
+
 Decided 2026-11-06 (maintainer, /quest-unblock): Windows ships unsigned
 until a release needs SmartScreen reputation.
 

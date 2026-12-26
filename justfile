@@ -38,7 +38,7 @@ check-other:
     bun run --cwd js/join build
 
 # Lint the Rust workspace alone, which needs no Nix, so it runs natively on
-# Windows, where `pipewire` and `cef` build as no-ops. `test-rust` lints the
+# Windows, where `pipewire` builds as a no-op and `cef` needs Ninja. `test-rust` lints the
 # full-feature build.
 check-rust:
     cargo fmt --all --check

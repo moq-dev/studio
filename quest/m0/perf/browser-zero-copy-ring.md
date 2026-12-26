@@ -56,8 +56,5 @@ socket.
   popup quad placement/clipping, dirty-rect shm upload, and verify zero
   per-frame texture allocations / zero `device.poll(Wait)` calls in the GPU
   import path.
-
-## Related
-
-- [Browser sources on macOS and Windows](/quest/m0/browser-source/README.md) - shared CEF helper architecture
-- [Browser sources on Windows](/quest/m0/browser-source/windows.md) - Windows D3D11 shared handle should follow this same ring and async ack protocol
+- Windows' D3D11 shared handles, which the studio duplicates out of the
+  helper, follow this same ring and async ack protocol.

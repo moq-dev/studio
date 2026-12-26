@@ -169,9 +169,9 @@ impl Panels {
 				hotkeys.rename(renames);
 			}
 		}
-		// A page not painting through an X display copies through the
-		// studio's clipboard, even if the picture let go of the page before
-		// the copy came back.
+		// On Linux, a page not painting through an X display copies through the
+		// studio's clipboard, even if the picture let go of the page before the
+		// copy came back. Elsewhere CEF reaches the desktop's itself.
 		if let Some(text) = state
 			.sources
 			.context()

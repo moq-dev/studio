@@ -17,9 +17,10 @@ Replace Blitz/Vello HTML overlays with a simple native text layer).
 ## Plan
 
 Decided 2026-12-26 (maintainer, `/quest-review`): ✅ on builds without CEF
-browser sources (Linux Flatpak, Windows), turn the 4th Quick Start card into a
-1-click **Text** card (`Add text`) with no dead web-page URL input (rejected:
-keeping a **Web / Text** popover with an unavailable note).
+browser sources (the Linux Flatpak, a default Windows build), turn the 4th
+Quick Start card into a 1-click **Text** card (`Add text`) with no dead
+web-page URL input (rejected: keeping a **Web / Text** popover with an
+unavailable note).
 
 Why this matters (verified in code):
 
@@ -28,10 +29,10 @@ Why this matters (verified in code):
   OS (`rs/moq-studio/src/ui/drop.rs:181-190` only reads `dropped_files`, and
   `README.md:857-859` admits URL drops work nowhere and file drops do not work
   on Wayland), and web sources are unavailable on non-`cef` builds (including
-  the Linux Flatpak and Windows).
+  the Linux Flatpak and a default Windows build).
 - `rs/moq-studio/src/ui/start.rs:146` and `193-224` (`web_popover`) never check
   `moq_scene::browser::MISSING` (unlike `rs/moq-studio/src/ui/add.rs:663-684`).
-  A Flatpak or Windows user can type a URL and click **Add the page**, only to
+  A user of either can type a URL and click **Add the page**, only to
   fail in `rs/moq-studio/src/ui/drop.rs:768-770` with a Cargo feature error.
 - `rs/moq-studio/src/ui/start.rs:138` labels `Card::Screen` `"Display or app"`,
   even though `quick_add` (`start.rs:163`, `display()`) adds only the primary
@@ -62,7 +63,7 @@ Implementation steps:
      macOS withholds Screen Recording.
 2. **Respect `moq_scene::browser::MISSING` on Quick Start's 4th card (`rs/moq-studio/src/ui/start.rs`)**:
    - When `moq_scene::browser::MISSING.is_some()` (non-`cef` builds such as the
-     Linux Flatpak and Windows), render the 4th card as a direct 1-click
+     Linux Flatpak and a default Windows build), render the 4th card as a direct 1-click
      **Text** card (`Add text`) with no dead web-page URL popover so users are
      never invited to type a URL that is guaranteed to fail. Keep the
      **Web / Text** popover on `cef` builds.
