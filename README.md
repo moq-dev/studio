@@ -1255,8 +1255,10 @@ keeps grants. The picker shows once again when the grant cannot be used: on
 another machine, after the scene file moves or the source is renamed, when
 the desktop refuses the grant, or after you stop sharing from the desktop,
 which revokes it. Cancelling the picker or stopping sharing fails the source
-until its **Reload**, in the inspector, asks again. Removing a source
-forgets its grant. Studios open at once share the file safely.
+until its **Reload**, in the inspector, asks again. Cut away first if the
+last picture should leave program. It stays on air until a new picture
+arrives, even while the picker is open. Removing a source forgets its
+grant. Studios open at once share the file safely.
 
 ## Guests
 
@@ -1660,11 +1662,6 @@ published independently takes no shape.
 
 `[video.<source>]` sets a source's `crop` and `filters` wherever it is shown.
 Each layer can also set its own `crop`, `filters`, and `blend`.
-
-**Older scene files** must drop `background` and `expect_dark` from each
-`[video.<source>]` table before opening. Studio now shows the full capture,
-including its background and any black frames. Check the preview before
-going live.
 
 A `crop` trims a fraction
 (0 to 1) of the picture off its `left`, `top`, `right`, and `bottom`, opposite

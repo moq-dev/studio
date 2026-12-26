@@ -36,7 +36,7 @@ Why this matters:
   12+ shipped UI bugs (`#355`, `#414`, `#416`, `#417`, `#418`, `#366`, `#368`)
   that local/queue CI missed.
 - `rs/moq-studio/src/ui.rs:300-320` only uses `eframe::egui_wgpu::RenderState`
-  for `Registered` texture IDs (plus `fx::Fx` and `multiview`, both slated for
+  for `Registered` texture IDs (plus `multiview`, slated for
   deletion in `quest/m0/prune/`), and `ui/add.rs:2753`, `ui/mixer.rs:1787`,
   `interact.rs:667`, and `kit/widgets.rs:1498` already run headless CPU
   `egui_kittest::Harness` tests in `just ci`.
@@ -56,8 +56,7 @@ Implementation steps:
      on the no-op adapter, introduce a minimal `Textures` abstraction
      (`Textures::Wgpu(RenderState)` vs `Textures::Null`) and a `#[cfg(test)]`
      no-GPU `Engine` constructor backed by in-memory `Collection`/`History`/
-     `Autosave`, allowing no-op `fx::Fx` and `multiview` until `quest/m0/prune/`
-     deletes them.
+     `Autosave`, allowing a no-op `multiview` until `quest/m0/prune/` deletes it.
 3. **Move non-pixel UI behavior tests out of `shots.rs` into `just test-rust`**:
    - Split interactive behavior tests (e.g., `a_scene_removes_from_its_pad`,
      `a_click_takes_and_the_panic_key_cuts`, `the_palette_finds_and_runs_anything`,

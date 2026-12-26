@@ -12,8 +12,8 @@
 
 Decided 2026-12-25 (maintainer, /quest-plan): ✅ trim `wgpu` to per-OS native
 backends and switch `eframe` from `"wgpu"` to `"wgpu_no_default_features"` once
-upstream `moq` drops `wgpu` default features and Studio removes `vello`,
-`rune-fx`, and runtime `egui_kittest` (rejected: keeping `wgpu` default
+upstream `moq` drops `wgpu` default features and Studio removes `vello`
+and runtime `egui_kittest` (rejected: keeping `wgpu` default
 features).
 
 - Update root `Cargo.toml:62` `wgpu` to

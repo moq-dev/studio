@@ -17,7 +17,7 @@ Today:
   GPU-renders *every* source in `collection.sources` before visibility is
   computed, wasting decoder, DMA-BUF import, and GPU render work on off-air
   scenes.
-- `Layer::develop` (`compositor.rs:456`) calls `effects.picture(raw)` on every
+- `Compositor::take` in `compositor.rs` calls `effects.picture(&texture)` on every
   fresh frame, creating a brand-new `TextureView` + `BindGroup` even when the
   underlying `wgpu::Texture` object did not change.
 - `Compositor::render` (`compositor.rs:1117`) calls
