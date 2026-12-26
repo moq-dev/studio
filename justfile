@@ -13,7 +13,7 @@ render_sw_studio := "package(=moq-studio) & ((test(/^engine::tests::/) - (" + re
 render_sw_browser := "package(=moq-scene) & binary(browser)"
 render_sw_filter := "(" + render_sw_scene + ") | (" + render_sw_studio + ") | (" + render_sw_browser + ") | (" + render_sw_pipewire + ")"
 shots_filter := "package(=moq-studio) & test(/^shots::/)"
-v4l2loopback_filter := "package(=moq-studio) & test(=vcam::v4l2::tests::a_v4l2_app_reads_the_program)"
+v4l2loopback_filter := "package(=moq-studio-v4l2)"
 
 # List the available development commands.
 default:
@@ -49,6 +49,9 @@ check-rust:
     # The compositor alone, so nothing the studio turns on can hide a feature
     # it needs.
     cargo check --locked -p moq-scene --features capture,pipewire,cef
+    # The virtual camera crate is built by its own CI job, so check it without
+    # workspace feature unification hiding a missing dependency feature.
+    cargo check --locked -p moq-studio-v4l2
 
 # Run the tests.
 [positional-arguments]
@@ -143,9 +146,9 @@ mod-pictures:
     #!/usr/bin/env bash
     set -euo pipefail
     declare -A views=(
-        [guests]=add_guests [audio]=mix [review]=review_picked [studio]=build_studio
-        [layout]=build_slots [formats]=build_dual [multiview]=multiview
-        [published]=build_published [graph]=graph [linked]=build_linked
+        [guests]=add_guests [audio]=mix [review]=review_picked
+        [layout]=build_slots [formats]=build_dual
+        [published]=build_published [linked]=build_linked
     )
     mkdir -p target
     dir=$(mktemp -d -p target)
@@ -158,8 +161,9 @@ mod-pictures:
 
 # Show the program through a v4l2loopback device, which needs the module loaded
 # (`sudo modprobe v4l2loopback exclusive_caps=1`) and the device writable.
-v4l2loopback:
-    cargo nextest run --locked -p moq-studio --run-ignored only -E '{{ v4l2loopback_filter }}'
+[positional-arguments]
+v4l2loopback *args:
+    cargo nextest run --locked -p moq-studio-v4l2 --run-ignored only -E '{{ v4l2loopback_filter }}' "$@"
 
 # Move the moq submodule to moq-dev/moq's main tip (FETCH_HEAD after the check fetches it) or a given commit on it, and refresh Cargo.lock and bun.lock.
 upgrade-moq rev="FETCH_HEAD":

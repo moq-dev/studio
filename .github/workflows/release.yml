@@ -54,12 +54,12 @@ jobs:
   # match, and cancel, a real release's suites on the same ref.
   release-checks:
     needs: preflight
-    # For the macOS suites' compilation cache. Nothing they build ships, and the
-    # Flatpak, which does, is granted only `contents: read`.
+    uses: ./.github/workflows/release-checks.yml
+    # For the compilation cache of the suites that ship nothing. The Flatpak,
+    # which does, is granted only `contents: read`.
     permissions:
       contents: read
       id-token: write
-    uses: ./.github/workflows/release-checks.yml
     with:
       mode: ${{ inputs.dry_run && 'release-dry-run' || 'release' }}
 

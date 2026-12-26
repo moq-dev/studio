@@ -7,8 +7,8 @@
 //! closes the sessions once the relays have the broadcast's tail, as quitting
 //! does. Each time on air is a broadcast of its own, with its own instance.
 //!
-//! Broadcast sources, guests, and viewers' reports arrive through sessions
-//! of their own, which only subscribe, so they are seen off air too.
+//! Broadcast sources and guests arrive through sessions of their own, which
+//! only subscribe, so they are seen off air too.
 
 use super::*;
 
@@ -380,10 +380,8 @@ impl Engine {
 			.with_clock(clock.clone());
 		let catalog = moq_scene::publish::Catalog::new(&mut broadcast, config)?;
 		// Held until the video and audio are listed, so the first catalog
-		// carries both and the solicitation.
+		// carries both.
 		let reserved = catalog.reserve();
-		// Viewers report back beneath the broadcast.
-		health::solicit(&mut catalog.clone(), &path)?;
 		let renditions = Renditions {
 			gpu: self.gpu.clone(),
 			broadcast: broadcast.clone(),
@@ -452,12 +450,13 @@ impl Engine {
 				}
 			})
 		};
-		let reports = self.subscribe.consume();
 		let observer = hang::health::Observer::new(path.clone(), Some(instance));
 		let publisher = health::Publisher {
-			main: health::Broadcast::follow(observer, catalog.clone(), &reports)?,
-			scenes: health::Scenes::new(reports),
-			clock: clock.clone(),
+			main: health::Broadcast {
+				observer,
+				catalog: catalog.clone(),
+			},
+			scenes: health::Scenes::default(),
 			relays: links.clone(),
 			sources: self.program.sources.clone(),
 		};
@@ -671,7 +670,7 @@ impl Engine {
 		})
 	}
 
-	/// Subscribe to broadcast sources, guests, and viewers' reports through
+	/// Subscribe to broadcast sources and guests through
 	/// `relays`, the preferred first, instead of those followed before. Not
 	/// once the engine stops, as a follow still under way at a close would.
 	pub fn watch(&self, relays: &[Relay]) {

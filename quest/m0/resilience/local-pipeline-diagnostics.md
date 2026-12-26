@@ -9,9 +9,7 @@ source sync, compositor render, GPU export, vcam offer), exposed in
 Health Details so live studio glitches can be diagnosed in seconds without
 adding any default window chrome.
 
-Non-goals: subscribing to remote viewer `.echo` or relay `.stats` streams
-(removed by
-[Simplify Health to local stream health only](/quest/m0/prune/simplify-health.md)),
+Non-goals: subscribing to remote viewer `.echo` or relay `.stats` streams,
 adding persistent FPS/telemetry overlays to the default window chrome (per
 `AGENTS.md`), or adding new network telemetry endpoints.
 
@@ -62,7 +60,6 @@ Validation: `just ci` passes.
 
 ## Related
 
-- [Simplify Health to local stream health only](/quest/m0/prune/simplify-health.md) - simplifies the Health Details window this adds Copy diagnostics to
 - [Replace blocking Rung channel with coalescing mailbox and surface render failures](/quest/m0/resilience/nonblocking-rung-and-render-errors.md) - emits render-error events into the ring buffer
 - [Bound audio bus advance per tick and skip cleanly across host sleep jumps](/quest/m0/resilience/bounded-audio-clock-advance.md) - emits audio clock-jump events into the ring buffer
 - [Decouple Engine state into actor, ArcSwap snapshot, and output ring](/quest/m1/perf/engine-actor-and-output-ring.md) - uses `state_lock_wait` telemetry to validate lock removal

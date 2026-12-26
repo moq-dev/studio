@@ -1509,8 +1509,6 @@ impl Panels {
 
 		let mut bind = None;
 		let mut clear = None;
-		// A scene's key takes it, or cues it in Studio mode.
-		let studio = self.controls.studio();
 		let ctx = ui.ctx().clone();
 		for (caption, actions) in groups {
 			if actions.is_empty() {
@@ -1525,12 +1523,12 @@ impl Panels {
 					for action in actions {
 						let name = match action {
 							Action::Scene(name) | Action::Mute(name) => name.clone(),
-							action => action.name(studio),
+							action => action.to_string(),
 						};
 						let detail = match action {
 							Action::Scene(_) if unlisted.contains(action) => Some("no such scene"),
 							Action::Mute(name) if !sources.contains(name) => Some("no such sound"),
-							action => action.detail(studio),
+							action => action.detail(),
 						};
 						let refusal = self
 							.refusal

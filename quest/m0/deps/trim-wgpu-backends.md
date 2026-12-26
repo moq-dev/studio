@@ -43,6 +43,5 @@ features).
 ## Required
 
 - [Pin current moq](/quest/m0/pin-moq.md) - brings in [moq-dev/moq#14066](https://github.com/moq-dev/moq/pull/14066) (`wgpu` `default-features = false` in `moq/Cargo.toml`, closing [moq-dev/moq#14048](https://github.com/moq-dev/moq/issues/14048))
-- [Replace Blitz/Vello HTML overlays with a simple native text layer](/quest/m0/prune/drop-blitz-overlays.md) - removes `vello` and `anyrender_vello`, which enable `wgpu/default`
 - [Delete CPU background removal, Capture Gone Dark, and rune-fx shaders](/quest/m0/prune/drop-matte-dark-and-fx.md) - removes `rune-fx`, which enables `wgpu/{dx12,metal,vulkan}`
 - [Zero-copy CEF browser texture ring, non-blocking GPU completion, and shared-memory fallback](/quest/m0/perf/browser-zero-copy-ring.md) - replaces `cef::osr_texture_import::SharedTextureHandle::import_texture` so `cef`'s `accelerated_osr` feature (which enables `wgpu/default`) can be dropped

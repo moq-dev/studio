@@ -41,8 +41,9 @@ verifies the complete set of assets, and tags that commit in the protected
 `release` environment. It ships the Flatpak bundles from the checks.
 
 Dispatch with `dry_run` enabled to test the same dependencies, download, and
-asset check on a branch. It uses unsigned macOS images, built through the
-shared compilation cache, and nothing it runs can write to the repository.
+asset check on a branch. It uses unsigned macOS images and read-only repository
+permissions. The macOS and v4l2loopback jobs also receive the OIDC permission
+their public compile cache needs.
 
 When adding a release artifact, wire its suite into the release checks, name
 its artifact to match Publish's download pattern, and add its filenames to

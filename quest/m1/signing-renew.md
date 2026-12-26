@@ -17,6 +17,11 @@ Renewed 2026-11-11 (replacing `QMD585S65S`) and again 2026-11-25
 Apple issues the G2 certificate for 13 months, so this repeats yearly; the PR
 that renews rewrites this quest for the next expiry.
 
+Updated 2026-12-26 (agent, /quest-run): scheduled the renewal for two weeks
+before its deadline. Each certificate lasts 13 months from the day it is
+issued, so an earlier renewal gains little and uses up one more Developer ID
+certificate, which Apple limits per account.
+
 Decided 2026-11-25 (maintainer, /quest-run): ✅ leave superseded Developer ID
 certificates unrevoked; they expire on their own (rejected: revoking
 `QMD585S65S`). Leave `97F79J652T` alone too: it came from outside this quest,
@@ -50,6 +55,10 @@ Chrome:
 - Replace `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, and
   `APPLE_PROVISIONING_PROFILE` in the `release` environment, run the check
   below, then delete the local key material.
+
+## Scheduled
+
+- 2027-11-27 - the certificate expires 2027-12-25, and a new one lasts 13 months from its issue date
 
 ## Waiting
 

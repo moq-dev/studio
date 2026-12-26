@@ -31,7 +31,7 @@ while burning GPU encode sessions.
   `compositor.rs`, and `publish.rs`. Reject removed fields cleanly on load or
   document the breaking format change with `!` in the PR title.
 - Remove per-scene virtual camera toggles and creation from
-  `rs/moq-studio/src/vcam.rs`, `vcam/pipewire.rs`, `vcam/v4l2.rs`,
+  `rs/moq-studio/src/vcam.rs`, `vcam/pipewire.rs`, `rs/moq-studio-v4l2`,
   `vcam/macos.rs`, and `rs/moq-studio-camera/src/extension.rs` (program virtual
   camera only).
 - Remove Published scenes UI from Settings > Show (Scene sizes), Settings >
