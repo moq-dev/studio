@@ -19,10 +19,8 @@ const SMOOTH: Canvas = Canvas {
 	framerate: 60,
 };
 
-/// The share of the measured uplink the program may use: as much as keeps the
-/// Health panel's headroom grade healthy, so a stream the go-live check passes
-/// is not flagged the moment it goes live. The rest absorbs the estimate's error and whatever else
-/// shares the connection.
+/// The go-live check uses the headroom threshold from `hang::health` to
+/// leave room for measurement error and other traffic on the connection.
 pub(crate) fn headroom() -> f64 {
 	1.0 / hang::health::Thresholds::default().transport.headroom.degraded
 }

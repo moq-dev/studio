@@ -13,7 +13,7 @@ use moq_scene::browser::Paint;
 use moq_scene::source::{Feed, Status};
 use moq_scene::{
 	Background, Blend, Canvas, Clip, Collection, Crop, Direction, Draft, Ease, Filter, Format, Item, Keyframe, Layer,
-	MaskMode, Placement, Rect, Scene, Source, Thumbnail, Transition, Video,
+	MaskMode, Placement, Rect, Scene, Source, Text, Thumbnail, Transition, Video,
 };
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -33,27 +33,21 @@ use crate::{mix, record};
 mod add;
 mod build;
 mod clicks;
-mod cue;
 mod dark;
 mod drop;
 mod formats;
-mod graph;
 mod inspector;
-mod keep;
 mod layers;
 mod layout;
 mod levels;
 mod live;
 mod mixer;
 mod mods;
-mod multiview;
 mod palette;
-mod remotes;
 mod review;
 mod settings;
 mod shell;
 mod shows;
-mod slots;
 mod sound;
 mod start;
 
@@ -62,8 +56,6 @@ pub(crate) use add::Kind as AddKind;
 use levels::Levels;
 #[cfg(test)]
 pub(crate) use mixer::View as MixView;
-#[cfg(test)]
-pub(crate) use mods::layout_off;
 #[cfg(test)]
 pub(crate) use shell::PAGES;
 pub(crate) use shell::{dashed, window_buttons};
@@ -85,14 +77,12 @@ pub(crate) enum Page {
 	Mix,
 	/// Replays, clips, and recordings.
 	Review,
-	/// Every source, scene, and audio scene, as one map to wire.
-	Graph,
 	/// Each feature most streamers never use, as a card to switch it on.
 	Mods,
 }
 
 impl Page {
-	const ALL: [Self; 5] = [Self::Studio, Self::Mix, Self::Review, Self::Graph, Self::Mods];
+	const ALL: [Self; 4] = [Self::Studio, Self::Mix, Self::Review, Self::Mods];
 
 	/// The mod that must be on for the page to be listed, if any.
 	fn needs(self) -> Option<Mod> {
@@ -100,7 +90,6 @@ impl Page {
 			Self::Studio | Self::Mods => None,
 			Self::Mix => Some(Mod::Audio),
 			Self::Review => Some(Mod::Review),
-			Self::Graph => Some(Mod::Graph),
 		}
 	}
 
@@ -109,7 +98,6 @@ impl Page {
 			Self::Studio => "Studio",
 			Self::Mix => "Mix",
 			Self::Review => "Review",
-			Self::Graph => "Graph",
 			Self::Mods => "Mods",
 		}
 	}
@@ -119,7 +107,6 @@ impl Page {
 			Self::Studio => Icon::Live,
 			Self::Mix => Icon::Mix,
 			Self::Review => Icon::Review,
-			Self::Graph => Icon::Link,
 			Self::Mods => Icon::Advanced,
 		}
 	}
@@ -139,24 +126,20 @@ pub(crate) enum Setting {
 	Hotkeys,
 	/// The room guests join, its key, the join page, and how long a link lasts.
 	Guests,
-	/// The phones paired as remotes.
-	Remote,
 }
 
 impl Setting {
-	pub(crate) const ALL: [Self; 6] = [
+	pub(crate) const ALL: [Self; 5] = [
 		Self::Show,
 		Self::Destinations,
 		Self::Recording,
 		Self::Hotkeys,
 		Self::Guests,
-		Self::Remote,
 	];
 
 	/// The mod that must be on for the pane to be listed, if any.
 	pub(crate) fn needs(self) -> Option<Mod> {
 		match self {
-			Self::Remote => Some(Mod::Remote),
 			Self::Guests => Some(Mod::Guests),
 			_ => None,
 		}
@@ -169,7 +152,6 @@ impl Setting {
 			Self::Recording => "Recording",
 			Self::Hotkeys => "Hotkeys",
 			Self::Guests => "Guests",
-			Self::Remote => "Remote",
 		}
 	}
 
@@ -180,7 +162,6 @@ impl Setting {
 			Self::Recording => Icon::Record,
 			Self::Hotkeys => Icon::Hotkeys,
 			Self::Guests => Icon::Guests,
-			Self::Remote => Icon::Phone,
 		}
 	}
 
@@ -216,9 +197,7 @@ impl Setting {
 				("Room key", &[], None),
 				("Join page", &[], None),
 				("Link lifetime", &["expiry", "expires"], None),
-				("Appear on their own", &["tile"], Some(Mod::Layout)),
 			],
-			Self::Remote => &[],
 		}
 	}
 
@@ -230,7 +209,6 @@ impl Setting {
 			Self::Recording => &["folder", "record"],
 			Self::Hotkeys => &["keys", "shortcuts", "bind"],
 			Self::Guests => &["invite", "join", "room"],
-			Self::Remote => &["phone", "pair", "qr", "control"],
 		}
 	}
 
@@ -246,9 +224,6 @@ impl Setting {
 			Self::Hotkeys => "Kept on this computer, not in the show.",
 			Self::Guests => {
 				"People who join from a web page, appearing as sources. Saved as you change it, beside the show."
-			}
-			Self::Remote => {
-				"Phones that drive the show from a page their code opens: the scenes, TAKE, and the mutes. Kept beside the room key."
 			}
 		}
 	}
@@ -306,7 +281,7 @@ impl Studio {
 		// egui samples whatever the compositor's textures hold each frame, so
 		// they are registered again only when a resize replaces them, or the
 		// program starts or stops showing layers over it. The engine draws the
-		// preview only while a scene is cued or open off air, which shows it.
+		// preview only while a scene is open off air, which shows it.
 		let (program, preview, dropped) = {
 			let state = engine.state.lock().unwrap();
 			let program = Registered::new(render, state.compositor.layered());
@@ -319,7 +294,6 @@ impl Studio {
 		let review = review::Review::new(&engine, &stream.saved().earlier, &runtime);
 		let controls = Arc::new(Controls::new(engine.clone(), stream, runtime.clone()));
 		drop(controls.follow_relays());
-		let multiview = multiview::Multiview::new(render.clone(), engine.clone(), controls.clone());
 		let mut panels = Panels {
 			engine,
 			runtime,
@@ -335,7 +309,6 @@ impl Studio {
 			portrait_drawn: None,
 			portrait_preview: None,
 			format: Format::Landscape,
-			editing: None,
 			framed,
 			page: Page::default(),
 			locked: false,
@@ -368,7 +341,6 @@ impl Studio {
 			duration: Transition::default().duration().unwrap_or_default(),
 			cut: STINGER_CUT,
 			drag: None,
-			legend: false,
 			title_needs: 0.0,
 			renaming_audio: None,
 			renaming_pad: None,
@@ -390,21 +362,16 @@ impl Studio {
 			bound: BTreeMap::new(),
 			guest: String::new(),
 			shown: None,
-			phone: String::new(),
-			paired: None,
 			message: None,
 			faults: Vec::new(),
 			reloads: 0,
-			shifts: 0,
 			leaving: None,
 			shows: Vec::new(),
 			show_dialog: None,
 			renaming_show: None,
 			quick: start::QuickStart::default(),
 			levels: Levels::default(),
-			graph: graph::View::default(),
 			review,
-			multiview,
 			dropping: drop::Dropping::default(),
 			keyboard: None,
 			palette: None,
@@ -423,7 +390,7 @@ impl Studio {
 	}
 
 	/// What `--control` reports of the studio: the page, what is on program
-	/// and cued, the selected layer, each source's status and level, whether
+	/// and open off air, the selected layer, each source's status and level, whether
 	/// it is on air or recording, and the show's whole scene document.
 	#[cfg(unix)]
 	pub fn describe(&self) -> serde_json::Value {
@@ -442,7 +409,7 @@ impl Studio {
 			.sources
 			.iter()
 			.map(|(name, feed)| {
-				let peak = levels::latest(panels.levels.sound(name)).peak();
+				let peak = panels.levels.sound(name).peak();
 				let value = serde_json::json!({
 					"status": status(feed.status()),
 					"track": feed.track().map(status),
@@ -480,7 +447,7 @@ impl Studio {
 		serde_json::json!({
 			"page": panels.page.name(),
 			"program": state.compositor.program_scene(),
-			"cued": state.cued(),
+			"off_air": state.off_air(),
 			"selection": selection,
 			"on_air": on_air,
 			"recording": recording,
@@ -519,7 +486,6 @@ impl Studio {
 	/// otherwise keep alive.
 	pub fn release(self, render: &eframe::egui_wgpu::RenderState) {
 		let panels = self.panels;
-		panels.multiview.release();
 		let mut renderer = render.renderer.write();
 		for registered in [&panels.program, &panels.preview]
 			.into_iter()
@@ -539,19 +505,16 @@ impl Studio {
 		self.panels.page = page;
 	}
 
-	/// The page shown, the Settings pane open, if any, and whether the
-	/// multiview is open.
+	/// The page shown, and the Settings pane open, if any.
 	#[cfg(test)]
-	pub(crate) fn shown(&self) -> (Page, Option<Setting>, bool) {
-		let panels = &self.panels;
-		(panels.page, panels.setting, panels.multiview.open())
+	pub(crate) fn shown(&self) -> (Page, Option<Setting>) {
+		(self.panels.page, self.panels.setting)
 	}
 
-	/// Close Settings and the multiview, as their close buttons would.
+	/// Close Settings, as its close button would.
 	#[cfg(test)]
-	pub(crate) fn close_windows(&mut self) {
+	pub(crate) fn close_settings(&mut self) {
 		self.panels.close_settings();
-		self.panels.multiview.set_open(false);
 	}
 
 	/// Whether what is called `name` was sought and drawn lit.
@@ -623,12 +586,6 @@ impl Studio {
 		self.panels.setting = Some(setting);
 	}
 
-	/// Draw the multiview as the window itself, in place of the studio, with
-	/// the sources called `picked` on it.
-	pub(crate) fn multiview_alone(&mut self, picked: &[&str]) {
-		self.panels.multiview.set_alone(picked);
-	}
-
 	/// Open the stream's health in detail, as the health dot's popover would.
 	pub(crate) fn details(&mut self) {
 		self.panels.details = true;
@@ -684,17 +641,6 @@ impl Studio {
 		self.panels.switch(which, on);
 	}
 
-	/// Turn Studio mode on or off, as its switch would.
-	pub(crate) fn studio_mode(&mut self, on: bool) {
-		self.panels.controls.set_studio(on);
-	}
-
-	/// Cue the scene called `scene`, as its pad would in Studio mode.
-	pub(crate) fn cue(&mut self, scene: &str) {
-		let mut state = self.panels.engine.state.lock().unwrap();
-		state.cue(scene).expect("a scene that can go on air");
-	}
-
 	/// Open the scene called `scene` off air on Studio, as its pad's menu would.
 	pub(crate) fn edit_off_air(&mut self, scene: &str) {
 		let result = self.panels.open_off_air(scene);
@@ -745,8 +691,6 @@ impl Studio {
 const SPEAKER: &str = "speaker";
 const SNAPPING: &str = "snapping";
 const HOTKEYS: &str = "hotkeys";
-/// How this operator runs a show, not part of the show.
-const STUDIO_MODE: &str = "studio_mode";
 const LOCKED: &str = "locked";
 const RAIL: &str = "layers_rail";
 const MODS: &str = "mods";
@@ -760,15 +704,15 @@ impl Studio {
 			let panels = &mut self.panels;
 			panels.speaker = eframe::get_value::<Option<String>>(storage, SPEAKER).flatten();
 			panels.snapping = eframe::get_value(storage, SNAPPING).unwrap_or_default();
-			bindings = eframe::get_value(storage, HOTKEYS).unwrap_or_default();
-			let mods: Vec<Mod> = eframe::get_value(storage, MODS).unwrap_or_default();
+			bindings = eframe::get_value(storage, HOTKEYS)
+				.map(hotkeys::kept)
+				.unwrap_or_default();
+			let mods = eframe::get_value(storage, MODS)
+				.map(crate::mods::kept)
+				.unwrap_or_default();
 			panels.controls.mods.load(&mods);
 			panels.locked = eframe::get_value(storage, LOCKED).unwrap_or_default();
 			panels.rail = eframe::get_value(storage, RAIL).unwrap_or(true);
-			let studio = eframe::get_value(storage, STUDIO_MODE).unwrap_or_default();
-			panels.controls.set_studio(studio);
-			let multiview = eframe::get_value(storage, multiview::KEY).unwrap_or_default();
-			panels.multiview.load(multiview);
 		}
 		// The show as it opens switches on what it uses without a word.
 		self.panels.follow_mods(false);
@@ -781,11 +725,9 @@ impl Studio {
 		let panels = &self.panels;
 		eframe::set_value(storage, SPEAKER, &panels.speaker);
 		eframe::set_value(storage, SNAPPING, &panels.snapping);
-		eframe::set_value(storage, STUDIO_MODE, &panels.controls.studio());
 		eframe::set_value(storage, LOCKED, &panels.locked);
 		eframe::set_value(storage, RAIL, &panels.rail);
 		eframe::set_value(storage, MODS, &panels.controls.mods.saved());
-		panels.multiview.save(storage);
 		if let Some(hotkeys) = &panels.hotkeys {
 			eframe::set_value(storage, HOTKEYS, &hotkeys.bindings());
 		}
@@ -845,15 +787,9 @@ impl Studio {
 				.map_or(Verdict::Healthy, |problem| problem.verdict)
 		};
 		fx.follow(panels.engine.on_air().live().is_some(), snapshot.takes, verdict);
-		match panels.multiview.alone() {
-			true => panels.multiview.ui(ui),
-			false => {
-				panels.window(ui, fx, &snapshot);
-				panels.palette(ui.ctx());
-				panels.drops_elsewhere(ui.ctx());
-				panels.multiview.show(ui.ctx());
-			}
-		}
+		panels.window(ui, fx, &snapshot);
+		panels.palette(ui.ctx());
+		panels.drops_elsewhere(ui.ctx());
 		// A stage not shown hears no input, so it lets go of the pages, as
 		// turning Interact off does, and Add over it closes.
 		if !panels.staged {
@@ -863,8 +799,9 @@ impl Studio {
 			}
 		}
 		// A thumbnail nothing shows is not drawn, until it is again.
-		let bindings = panels.hotkeys.as_ref().map(Hotkeys::bindings).unwrap_or_default();
-		panels.multiview.share(&panels.thumbnails_shown, bindings);
+		let shown = panels.thumbnails_shown.iter().cloned();
+		let shown = shown.map(|thumbnail| (thumbnail, moq_scene::Detail::default()));
+		panels.engine.state.lock().unwrap().compositor.set_thumbnails(shown);
 	}
 }
 
@@ -942,8 +879,7 @@ struct Panels {
 	program: Registered,
 	/// The program's size this frame, as its texture was drawn.
 	program_drawn: Canvas,
-	/// The cued scene, or the one open off air, which the compositor draws
-	/// while there is one.
+	/// The scene open off air, which the compositor draws while there is one.
 	preview: Registered,
 	/// The portrait picture as viewers see it, while the show goes out in
 	/// portrait.
@@ -954,8 +890,6 @@ struct Panels {
 	portrait_preview: Option<Registered>,
 	/// The picture Studio edits a scene drawn in both in.
 	format: Format,
-	/// The scene open for editing off air on Studio, while it is the one cued.
-	editing: Option<String>,
 	/// Whether the title bar is the window's frame, which moves, resizes,
 	/// and closes it.
 	framed: bool,
@@ -1028,10 +962,6 @@ struct Panels {
 	cut: Duration,
 	/// The layer a drag on the Studio page's picture holds.
 	drag: Option<Drag>,
-	/// Whether the Studio page's picture leaves room for the keep-clear
-	/// legend under it, which a drag leaves as it found it, so the picture
-	/// under the pointer neither moves nor resizes mid-gesture.
-	legend: bool,
 	/// The layer row being dragged to a new place, by its index.
 	moving: Option<usize>,
 	/// The width the title bar's full controls took when last drawn, past
@@ -1078,10 +1008,6 @@ struct Panels {
 	guest: String,
 	/// The join link on screen.
 	shown: Option<Shown>,
-	/// The name typed for the next remote.
-	phone: String,
-	/// The remote's link on screen.
-	paired: Option<Shown>,
 	/// The outcome of the last action that happened nowhere in particular,
 	/// and when, shown for a while.
 	message: Option<(Result<String, String>, kio::clock::Instant)>,
@@ -1089,8 +1015,6 @@ struct Panels {
 	faults: Vec<Fault>,
 	/// The engine's reloads seen so far.
 	reloads: u64,
-	/// The engine's [shifts](engine::State::shifts) seen so far.
-	shifts: u64,
 	/// What the Show menu asked the window for, until the window takes it.
 	leaving: Option<Leave>,
 	/// The other shows the Show menu lists.
@@ -1103,11 +1027,8 @@ struct Panels {
 	quick: start::QuickStart,
 	/// Each sound's and audio scene's recent levels, for the meters.
 	levels: Levels,
-	graph: graph::View,
 	/// The REVIEW page's strip, cards, and what is dragged on it.
 	review: review::Review,
-	/// The multiview's window, and this user's picks for it.
-	multiview: multiview::Multiview,
 	/// The files and pastes landing on the picture.
 	dropping: drop::Dropping,
 	/// The keys the window hears before egui, which say when a paste was
@@ -1146,9 +1067,9 @@ impl Picked {
 		if !item.shown_in(format) {
 			return None;
 		}
-		// Set free and drawn in both without a portrait place, it is fitted
+		// Drawn in both without a portrait place, it is fitted
 		// there from its landscape one, so it keeps where it was fitted.
-		let follows = format == Format::Landscape && collection.dual(&self.layer) && item.slot.is_none();
+		let follows = format == Format::Landscape && collection.dual(&self.layer);
 		if follows && item.portrait.is_none() && item.shown_in(Format::Portrait) {
 			item.portrait = Some(collection.placement(&item, Format::Portrait));
 		}
@@ -1310,11 +1231,15 @@ struct Gestures(u64);
 impl Gestures {
 	/// The gesture `response` is part of, if it lasts across frames.
 	fn of(&mut self, response: &egui::Response) -> Option<u64> {
-		if response.drag_started() || response.gained_focus() {
+		// A button's click opens its popup, whose edits it then reports, such
+		// as a color's: all from one opening are one gesture.
+		let popup = !response.sense.senses_drag();
+		if response.drag_started() || response.gained_focus() || (popup && response.clicked()) {
 			self.0 += 1;
 		}
+		let picked = popup && response.changed() && !response.clicked();
 		// The release is the drag's last frame, and can still edit.
-		(response.dragged() || response.drag_stopped() || response.has_focus()).then_some(self.0)
+		(response.dragged() || response.drag_stopped() || response.has_focus() || picked).then_some(self.0)
 	}
 
 	/// A gesture of its own.
@@ -1431,13 +1356,9 @@ impl Panels {
 	fn follow_reloads(&mut self, state: &State) {
 		let gone = self.selection.as_ref().is_some_and(|picked| match &picked.layer.scene {
 			Some(scene) => self.edited(state) != Some(scene.as_str()),
-			None => self.off_air(state).is_some(),
+			None => state.off_air().is_some(),
 		});
-		// A layer of its scene that an edit of the engine's own, such as a
-		// guest appearing, inserted or replaced may have taken its index.
-		let shifted = shifted_since(self.selection.as_ref(), &state.shifts, self.shifts);
-		self.shifts = state.shifts.0;
-		if gone || shifted {
+		if gone {
 			self.selection = None;
 			self.drag = None;
 			self.moving = None;
@@ -1549,11 +1470,6 @@ impl Panels {
 		}
 	}
 
-	/// The scene open for editing off air, if one is.
-	fn off_air<'a>(&self, state: &'a State) -> Option<&'a str> {
-		state.cued().filter(|cued| self.editing.as_deref() == Some(*cued))
-	}
-
 	/// The scene Studio edits: the one open off air, or else the one on
 	/// program.
 	fn edited<'a>(&self, state: &'a State) -> Option<&'a str> {
@@ -1563,17 +1479,15 @@ impl Panels {
 	/// The scene Studio edits, and how long it had been on as of the last
 	/// render, the moment of its keyframes the picture shows.
 	fn edited_since<'a>(&self, state: &'a State) -> (Option<&'a str>, Duration) {
-		match self.off_air(state) {
-			Some(cued) => (Some(cued), state.compositor.preview_since()),
+		match state.off_air() {
+			Some(scene) => (Some(scene), state.compositor.preview_since()),
 			None => (state.compositor.program_scene(), state.compositor.program_since()),
 		}
 	}
 
 	/// Open the scene called `scene` for editing off air, on Studio.
 	fn open_off_air(&mut self, scene: &str) -> anyhow::Result<()> {
-		let mut state = self.engine.state.lock().unwrap();
-		let scene = state.open_off_air(scene)?;
-		self.editing = state.cued().is_some().then_some(scene);
+		self.engine.state.lock().unwrap().open_off_air(scene)?;
 		self.page = Page::Studio;
 		Ok(())
 	}
@@ -1694,65 +1608,30 @@ impl Panels {
 	}
 }
 
-/// Who watches one broadcast, how each of its tracks reaches them, and what
-/// each viewer reports.
-fn broadcast_health(ui: &mut Ui, broadcast: &health::Published) {
-	let viewers = &broadcast.viewers;
-	egui::Grid::new(("watching", &broadcast.name)).show(ui, |ui| {
-		ui.label("Watching");
-		match viewers.watching {
-			Some(watching) => ui.label(format!("{watching} sessions, by the relays' stats")),
-			None => ui.weak("unknown; no relay shares its stats with this studio"),
-		};
-		ui.end_row();
-		ui.label("Reporting");
-		ui.label(match viewers.unread {
-			0 => format!("{} viewers", viewers.reports.len()),
-			unread => format!("{} viewers read, {unread} more not", viewers.reports.len()),
-		});
-		ui.end_row();
+/// Packet counters are available even in intervals with no bytes to divide by.
+fn uplink_loss(uplink: &health::Uplink) -> String {
+	let packets = uplink.lost_packets.map(|count| match count {
+		1 => "1 packet".into(),
+		_ => format!("{count} packets"),
 	});
-	tracks_health(ui, ("tracks", &broadcast.name), &broadcast.tracks, false);
-
-	if viewers.reports.is_empty() {
-		return;
+	let bytes = uplink.loss.map(|loss| format!("{:.2}% of bytes", loss * 100.0));
+	match (packets, bytes) {
+		(Some(packets), Some(bytes)) => format!("{packets} · {bytes}"),
+		(packets, bytes) => or_unknown(packets.or(bytes)),
 	}
-	egui::Grid::new(("viewers", &broadcast.name))
-		.striped(true)
-		.show(ui, |ui| {
-			for heading in ["Viewer", "Grade", "Round trip", "Latency"] {
-				ui.strong(heading);
-			}
-			ui.end_row();
-			for viewer in &viewers.reports {
-				ui.label(&viewer.name);
-				match &viewer.error {
-					Some(error) => {
-						ui.colored_label(ui.visuals().error_fg_color, "unreadable")
-							.on_hover_text(error);
-					}
-					None => verdict(ui, viewer.verdict),
-				}
-				ui.label(or_unknown(viewer.rtt.map(millis)));
-				ui.label(or_unknown(viewer.latency.map(millis)));
-				ui.end_row();
-			}
-		});
 }
 
 /// Each of `tracks`, under the source whose own it is when `sources`.
 fn tracks_health(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, tracks: &[health::Track], sources: bool) {
-	egui::Grid::new(id).striped(true).show(ui, |ui| {
-		let headings = [
-			"Track",
-			"Granted",
-			"Sent",
-			"Frames",
-			"Viewers",
-			"Lowest received",
-			"Latency",
-			"Grade",
-		];
+	// The grid uses last frame's widths. Leave room for a changing bitrate.
+	let rate_width = ui
+		.painter()
+		.layout_no_wrap("99.9 Mb/s".into(), egui::TextStyle::Body.resolve(ui.style()), kit::TEXT)
+		.size()
+		.x;
+	let grid = egui::Grid::new(id).min_col_width(rate_width).striped(true);
+	grid.show(ui, |ui| {
+		let headings = ["Track", "Granted", "Sent", "Frames"];
 		if sources {
 			ui.strong("Source");
 		}
@@ -1782,10 +1661,6 @@ fn tracks_health(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, tracks
 			};
 			ui.label(or_unknown(track.sent.map(health::rate)));
 			ui.label(or_unknown(track.framerate.map(|framerate| format!("{framerate:.0}/s"))));
-			ui.label(track.viewers.to_string());
-			ui.label(or_unknown(track.received.map(health::rate)));
-			ui.label(or_unknown(track.latency.map(millis)));
-			verdict(ui, track.verdict);
 			ui.end_row();
 		}
 	});
@@ -1840,10 +1715,6 @@ fn verdict(ui: &mut Ui, verdict: Verdict) {
 
 fn or_unknown(value: Option<String>) -> String {
 	value.unwrap_or_else(|| "-".into())
-}
-
-fn millis(duration: Duration) -> String {
-	format!("{} ms", duration.as_millis())
 }
 
 /// An edit the Scenes panel makes to the scene at an index.
@@ -1928,105 +1799,13 @@ fn on_program(scenes: &[moq_scene::AudioScene], name: &str) -> (Vec<moq_scene::A
 	(next, format!("Put audio scene `{name}` on program"))
 }
 
-/// A sound's mute, gain, pan, and delay, as its Audio panel strip and Graph node
-/// show them, and the change made to `audio` with its label and gesture.
-fn strip_controls(
-	ui: &mut Ui,
-	gestures: &mut Gestures,
-	name: &str,
-	audio: &moq_scene::Audio,
-) -> Option<(moq_scene::Audio, String, Option<u64>)> {
-	let mut change = None;
-	let (icon, verb) = match audio.muted {
-		true => (Icon::Muted, "Unmute"),
-		false => (Icon::Sound, "Mute"),
-	};
-	if ui
-		.add(IconButton::new(icon, verb).lit(audio.muted, kit::CUE).small())
-		.clicked()
-	{
-		let audio = moq_scene::Audio {
-			muted: !audio.muted,
-			..audio.clone()
-		};
-		change = Some((audio, format!("{verb} `{name}`"), None));
-	}
-	// The slider runs over decibels, from silence to 12 dB of boost, and the
-	// field beside it takes an exact level.
-	let db = decibels(audio.gain);
-	let mut at = (db - MUTE_DB) / (12.0 - MUTE_DB);
-	let mut typed = db;
-	// The slider and its field share one cell, so a grid's columns stay
-	// under their headings.
-	let (slid, field) = ui
-		.horizontal(|ui| {
-			let slid = ui.add(kit::Slider::new(&mut at).width(120.0)).on_hover_text("Gain");
-			let field = ui
-				.add(kit::Number::new(gain_field(&mut typed)).unit("dB").width(84.0))
-				.on_hover_text("Gain in decibels: drag, or type a level such as 0");
-			(slid, field)
-		})
-		.inner;
-	for (response, db) in [(slid, MUTE_DB + at * (12.0 - MUTE_DB)), (field, typed)] {
-		let gesture = gestures.of(&response);
-		if response.changed() {
-			let audio = moq_scene::Audio {
-				gain: gain(db),
-				..audio.clone()
-			};
-			change = Some((audio, format!("Set `{name}` gain"), gesture));
-		}
-	}
-	let mut pan = audio.pan;
-	let response = ui
-		.add(
-			egui::Slider::new(&mut pan, -1.0..=1.0)
-				.custom_formatter(|pan, _| match pan {
-					0.0 => "C".to_string(),
-					pan if pan < 0.0 => format!("L{:.0}", -pan * 100.0),
-					pan => format!("R{:.0}", pan * 100.0),
-				})
-				.custom_parser(|text| {
-					let text = text.trim().to_ascii_uppercase();
-					let percent = |side: &str| side.trim().parse::<f64>().ok().map(|n| n / 100.0);
-					match text.as_str() {
-						"C" => Some(0.0),
-						_ if let Some(side) = text.strip_prefix('L') => percent(side).map(|n| -n),
-						_ if let Some(side) = text.strip_prefix('R') => percent(side),
-						_ => text.parse().ok(),
-					}
-				}),
-		)
-		.on_hover_text("Pan: place the sound between left and right; double-click to center");
-	let gesture = gestures.of(&response);
-	if response.double_clicked() {
-		pan = 0.0;
-	}
-	if pan != audio.pan {
-		let audio = moq_scene::Audio { pan, ..audio.clone() };
-		change = Some((audio, format!("Set `{name}` pan"), gesture));
-	}
-	let max = moq_audio::bus::MAX_DELAY.as_millis() as u64;
-	let mut millis = audio.delay.as_millis() as u64;
-	let response = ui
-		.add(kit::Number::new(egui::DragValue::new(&mut millis).range(0..=max)).unit("ms"))
-		.on_hover_text("Delay: hold the source back to line it up with a camera that lags it");
-	let gesture = gestures.of(&response);
-	if response.changed() {
-		let delay = Duration::from_millis(millis);
-		let audio = moq_scene::Audio { delay, ..audio.clone() };
-		change = Some((audio, format!("Set `{name}` delay"), gesture));
-	}
-	change
-}
-
 /// What a scene's settings offer beside Safe, by the mods on: `None` without
 /// Published scenes, or its Publish switch, with the audio scenes and the one
 /// on program to pick what it carries from while Audio scenes & routes is on.
 type Publish<'a> = Option<Option<(&'a [moq_scene::AudioScene], &'a str)>>;
 
 /// A scene's Publish setting, and the audio scene its broadcast carries
-/// while published, as its Scenes panel row and Graph node show them.
+/// while published, as the scene's inspector shows them.
 fn scene_settings(ui: &mut Ui, index: usize, scene: &Scene, publish: Publish<'_>) -> Option<SceneAction> {
 	let mut action = None;
 	let mut safe = scene.safe;
@@ -2381,24 +2160,19 @@ fn color_ui(ui: &mut Ui, color: &mut moq_scene::Rgba) -> egui::Response {
 	response
 }
 
-/// Whether an edit the UI did not make inserted or replaced a layer of the
-/// scene `selection` is in after the UI saw `seen` of the engine's
-/// [shifts](engine::State::shifts).
-fn shifted_since(selection: Option<&Picked>, shifts: &(u64, BTreeMap<String, u64>), seen: u64) -> bool {
-	let (count, scenes) = shifts;
-	let scene = selection.and_then(|picked| picked.layer.scene.as_ref());
-	*count != seen && scene.is_some_and(|scene| scenes.get(scene).is_some_and(|at| *at > seen))
-}
-
 /// The source and video settings of a clone of `name`. A clone of a clone
 /// shows the same capture, so it clones that. It copies the crop and filters,
-/// but not a removed background: the clone already shows the cut-out. For a
-/// role, it copies the source filling it, with that look.
+/// but not a removed background: the clone already shows the cut-out. Text is
+/// no capture to share, so its copy is text with words of its own.
 fn clone_of(collection: &Collection, name: &str) -> (Source, Option<Video>) {
-	let source = Source::Clone {
-		source: collection.capture(name).to_string(),
+	let capture = collection.capture(name);
+	let source = match collection.sources.get(capture) {
+		Some(text @ Source::Text(_)) => text.clone(),
+		_ => Source::Clone {
+			source: capture.to_string(),
+		},
 	};
-	let video = collection.video.get(collection.resolve(name)).map(|video| Video {
+	let video = collection.video.get(name).map(|video| Video {
 		background: Background::Keep,
 		..video.clone()
 	});
@@ -2605,9 +2379,6 @@ impl Default for Snapping {
 struct Drag {
 	picked: Picked,
 	grab: Grab,
-	/// Whether the layer is in a slot, so the drag moves it to another
-	/// slot rather than where the pointer lets go.
-	slotted: bool,
 	/// The layer's rect and crop, and where the pointer was in canvas
 	/// pixels, when the drag started. Each frame drags from these, so snaps
 	/// never accumulate.
@@ -2642,7 +2413,7 @@ fn others(state: &State, scene: Option<&str>, dragged: &Picked, since: Duration,
 	let mut rects = Vec::new();
 	let layers = scene.map(Layer::scene).into_iter().chain(top.then(Layer::top));
 	for shown in layers {
-		let items = slots::placed(state, &shown, format);
+		let items = portrayed(collection, &shown, format);
 		for (at, item) in items.iter().enumerate() {
 			if item.visible && !(shown == dragged.layer && at == dragged.index) {
 				rects.push(item.posed(since).rect);
@@ -2650,6 +2421,14 @@ fn others(state: &State, scene: Option<&str>, dragged: &Picked, since: Duration,
 		}
 	}
 	rects
+}
+
+/// `layer`'s layers at rest as `format`'s picture draws them, in order: each
+/// at its place there, and hidden unless shown there.
+fn portrayed(collection: &Collection, layer: &Layer, format: Format) -> Vec<Item> {
+	let format = collection.format_of(layer, format);
+	let items = collection.items(layer).unwrap_or_default().iter();
+	items.map(|item| collection.portrayed(item, format)).collect()
 }
 
 /// Whether `source` draws a picture of its own shape, as a camera, a screen,
@@ -2873,29 +2652,14 @@ fn describe(source: &Source) -> String {
 		Source::Color { color } => format!("color: {color}"),
 		Source::Broadcast { path } => format!("broadcast: {path}"),
 		Source::Browser { url, width, height } => format!("browser: {url} ({width}x{height})"),
-		Source::Overlay { width, height, .. } => format!("overlay ({width}x{height})"),
+		Source::Text(text) => format!("text: {}", text.text),
 		Source::Clone { source } => format!("clone of {source}"),
-		Source::Role { source: Some(source) } => format!("role: {source}"),
-		Source::Role { source: None } => "role: unfilled".into(),
 		Source::Replay => "replay".into(),
 		Source::Lut { path } => format!("LUT: {}", path.display()),
 		Source::Scene { scene } => format!("scene: {scene}"),
 		Source::Layer { path, .. } => format!("composed: {path}"),
 		Source::Program => "program".into(),
 	}
-}
-
-fn status(ui: &mut Ui, status: &Status) {
-	match status {
-		Status::Starting => ui.weak("starting"),
-		Status::Live => ui.colored_label(kit::OK, "live"),
-		Status::Offline => ui.colored_label(kit::CUE, "offline"),
-		Status::Ended => ui.colored_label(kit::CUE, "ended"),
-		Status::Failed(reason) => ui
-			.colored_label(ui.visuals().error_fg_color, "failed")
-			.on_hover_text(reason),
-		_ => ui.weak("unknown"),
-	};
 }
 
 /// The quietest gain the slider offers, which it treats as silence.
@@ -3075,32 +2839,29 @@ toggle = true
 		use egui::accesskit::Role;
 		use egui_kittest::kittest::Queryable;
 
-		let audio = moq_scene::Audio {
-			gain: 10.0,
-			..Default::default()
-		};
 		// The kit's faces take effect a frame after they are installed.
 		let mut harness = egui_kittest::Harness::new_ui_state(
-			|ui, (audio, gestures, ready): &mut (moq_scene::Audio, Gestures, bool)| {
+			|ui, (held, ready): &mut (f32, bool)| {
 				if !std::mem::replace(ready, true) {
 					kit::install(ui.ctx());
 					return;
 				}
-				if let Some((changed, ..)) = strip_controls(ui, gestures, "tone", audio) {
-					*audio = changed;
+				let mut db = decibels(*held);
+				if ui.add(kit::Number::new(gain_field(&mut db)).unit("dB")).changed() {
+					*held = gain(db);
 				}
 			},
-			(audio, Gestures::default(), false),
+			(10.0, false),
 		);
 		harness.run();
-		assert_eq!(harness.state().0.gain, 10.0, "showing +20 dB changed it");
+		assert_eq!(harness.state().0, 10.0, "showing +20 dB changed it");
 		harness.get_all_by_role(Role::SpinButton).next().unwrap().click();
 		harness.run();
 		harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
 		harness.get_all_by_role(Role::SpinButton).next().unwrap().type_text("0");
 		harness.key_press(egui::Key::Enter);
 		harness.run();
-		assert_eq!(harness.state().0.gain, 1.0);
+		assert_eq!(harness.state().0, 1.0);
 	}
 
 	/// Every edit a slider drag makes, the one its release makes included,
@@ -3183,84 +2944,34 @@ toggle = true
 		);
 	}
 
-	/// A scene duplicated with its own copies keeps an unfilled role as the
-	/// role, as it does a scene drawn in it, and copies a filled one.
+	/// A duplicated scene is laid out as the original in both formats, in
+	/// layers of its own, but is none of the scenes there is one of at most.
 	#[test]
-	fn an_unfilled_role_gets_no_copy_of_its_own() {
-		let mut collection = Collection::new();
-		let color = moq_scene::Rgba([255, 255, 255, 255]);
-		collection.sources.insert("game".into(), Source::Color { color });
-		collection.sources.insert("Main".into(), Source::Role { source: None });
-		assert!(!build::own_copy(&collection, "Main"), "nothing to copy");
-		assert!(build::own_copy(&collection, "game"));
-		let filled = Source::Role {
-			source: Some("game".into()),
+	fn a_duplicated_scene_keeps_its_layout() {
+		let rect = |x| Rect {
+			x,
+			y: 0.0,
+			width: 100.0,
+			height: 100.0,
 		};
-		collection.sources.insert("Main".into(), filled);
-		assert!(build::own_copy(&collection, "Main"), "the source filling it");
-	}
-
-	/// A duplicated scene is laid out as the original in both formats, but is
-	/// none of the scenes there is one of at most.
-	#[test]
-	fn a_duplicated_scene_keeps_its_portrait_arrangement() {
+		let layer = Item {
+			portrait: Some(Placement {
+				rect: rect(20.0),
+				crop: Crop::default(),
+			}),
+			..Item::new("cam", rect(40.0))
+		};
 		let scene = moq_scene::Scene {
 			recorded: true,
 			safe: true,
-			arrangement: moq_scene::Arrangement::Grid,
-			portrait: moq_scene::Portrait {
-				arrangement: moq_scene::Arrangement::Inset,
-			},
+			items: vec![layer],
 			..moq_scene::Scene::new("Interview")
 		};
 		let copy = build::scene_copy(&scene, "Interview copy".into());
 		assert_eq!(copy.name, "Interview copy");
-		assert_eq!((copy.arrangement, copy.portrait), (scene.arrangement, scene.portrait));
+		assert_eq!(copy.items, scene.items, "at the same places in each picture");
+		assert_ne!(copy.items[0].id, scene.items[0].id);
 		assert!(!copy.recorded && !copy.safe);
-	}
-
-	/// A layer the UI picked is let go of once an edit of the engine's own
-	/// inserts or replaces a layer of its scene, and kept for one elsewhere.
-	#[test]
-	fn a_guest_appearing_lets_go_of_a_layer_of_their_scene() {
-		let picked = |scene: &str| Picked {
-			layer: Layer::scene(scene),
-			index: 2,
-		};
-		let mut shifts = (0, BTreeMap::new());
-		assert!(!shifted_since(Some(&picked("Interview")), &shifts, 0));
-		shifts.0 += 1;
-		shifts.1.insert("Interview".to_string(), shifts.0);
-		assert!(shifted_since(Some(&picked("Interview")), &shifts, 0));
-		assert!(!shifted_since(Some(&picked("Solo")), &shifts, 0), "another scene");
-		assert!(!shifted_since(Some(&picked("Interview")), &shifts, 1), "already seen");
-		assert!(!shifted_since(None, &shifts, 0));
-		shifts.0 += 1;
-		shifts.1.insert("Solo".to_string(), shifts.0);
-		assert!(shifted_since(Some(&picked("Interview")), &shifts, 0), "two since");
-		assert!(!shifted_since(Some(&picked("Interview")), &shifts, 1));
-	}
-
-	/// A layer showing a role nothing fills offers no copy of its own, to
-	/// duplicate or make independent, as a clone of it would be refused; one
-	/// it fills copies the source filling it.
-	#[test]
-	fn an_unfilled_role_has_nothing_to_copy() {
-		let mut collection = Collection::new();
-		let color = moq_scene::Rgba([255, 255, 255, 255]);
-		collection.sources.insert("game".into(), Source::Color { color });
-		collection.sources.insert("Main".into(), Source::Role { source: None });
-		let err = build::copy_of(&collection, "Main").unwrap_err();
-		assert_eq!(err.to_string(), build::NOTHING_TO_COPY);
-		let filled = Source::Role {
-			source: Some("game".into()),
-		};
-		collection.sources.insert("Main".into(), filled);
-		let (copy, _) = build::copy_of(&collection, "Main").unwrap();
-		assert!(matches!(&copy, Source::Clone { source } if source == "game"));
-		let mut draft = collection.draft("Duplicate `Main` as its own copy");
-		draft.set_source("Main copy", Some(copy)).unwrap();
-		draft.finish().unwrap();
 	}
 
 	/// A clone of a source with its background removed copies its filters,
@@ -3279,10 +2990,6 @@ framerate = 30
 [sources.cam]
 kind = "camera"
 
-[sources.Camera]
-kind = "role"
-source = "cam"
-
 [video.cam]
 background = "remove"
 filters = [{ kind = "opacity", amount = 0.5 }]
@@ -3290,18 +2997,21 @@ filters = [{ kind = "opacity", amount = 0.5 }]
 		)
 		.unwrap();
 
-		// A role's copy is of the source filling it, with that look.
-		for name in ["cam", "Camera"] {
-			let (source, video) = clone_of(&collection, name);
-			assert_eq!(source, Source::Clone { source: "cam".into() }, "{name}");
-			let video = video.unwrap();
-			assert_eq!(video.background, Background::Keep);
-			assert_eq!(video.filters, collection.video["cam"].filters, "{name}");
+		let (source, video) = clone_of(&collection, "cam");
+		assert_eq!(source, Source::Clone { source: "cam".into() });
+		let video = video.unwrap();
+		assert_eq!(video.background, Background::Keep);
+		assert_eq!(video.filters, collection.video["cam"].filters);
 
-			let mut draft = collection.draft("clone");
-			draft.set_source("clone", Some(source)).unwrap();
-			draft.set_video("clone", Some(video)).unwrap();
-			draft.finish().unwrap();
-		}
+		let mut draft = collection.draft("clone");
+		draft.set_source("clone", Some(source)).unwrap();
+		draft.set_video("clone", Some(video)).unwrap();
+		draft.finish().unwrap();
+
+		// Text's copy has words of its own.
+		let text = Source::Text(Text::new("Ada"));
+		let mut collection = collection.clone();
+		collection.sources.insert("title".into(), text.clone());
+		assert_eq!(clone_of(&collection, "title"), (text, None));
 	}
 }

@@ -1,5 +1,5 @@
 [workspace]
-members = ["rs/moq-scene", "rs/moq-studio", "rs/moq-studio-camera"]
+members = ["rs/moq-scene", "rs/moq-studio", "rs/moq-studio-camera", "rs/moq-studio-v4l2"]
 # The moq submodule is its own cargo workspace; exclude it so this one does not
 # try to adopt its members.
 exclude = ["moq"]
@@ -33,7 +33,7 @@ moq-net = { path = "moq/rs/moq-net" }
 moq-relay = { path = "moq/rs/moq-relay", default-features = false }
 moq-scene = { path = "rs/moq-scene" }
 moq-studio-camera = { path = "rs/moq-studio-camera" }
-moq-stats = { path = "moq/rs/moq-stats" }
+moq-studio-v4l2 = { path = "rs/moq-studio-v4l2" }
 moq-tokio = { path = "moq/rs/moq-tokio", default-features = false }
 # Fork of `v4l` with checked-in videodev2.h bindings, at moq's version.
 kodecs-v4l = "0.1.0"
@@ -49,7 +49,7 @@ pollster = "1.0"
 # The effects the studio UI draws inside egui. Rune is pre-release and asks for
 # a rev pin; its `dev` branch is never rewritten.
 rune-fx = { git = "https://github.com/anomalyco/rune", rev = "b99c7b04e75c0b7587fe8d09ba6a679e11ede9c9" }
-serde = { version = "1", features = ["derive", "rc"] }
+serde = { version = "1", features = ["derive"] }
 serde_with = "3"
 tempfile = "3"
 thiserror = "2"

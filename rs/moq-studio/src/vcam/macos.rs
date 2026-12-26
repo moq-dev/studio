@@ -116,7 +116,7 @@ impl Extension {
 		let id = config.device();
 
 		let program = appear(PROGRAM, None)
-			.with_context(|| format!("the kixel.live Studio camera extension is not running: allow it in {ALLOW}"))?;
+			.with_context(|| format!("macOS does not list the kixel.live Studio camera: check it is on in {ALLOW}"))?;
 		set_string(program, CONFIG, &wanted).context("asking the camera extension for a camera")?;
 		let device = appear(&id, Some(&wanted)).context("the camera extension never listed the camera")?;
 		let stream = sink(device)?;

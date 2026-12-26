@@ -13,18 +13,16 @@ use kio::clock::Instant;
 /// How often a picture is read, at most.
 pub const INTERVAL: Duration = Duration::from_millis(250);
 
-/// A read that came back: its tiles, row by row, when its picture was taken,
-/// and what the reader said it was of.
-pub(crate) struct Read<T> {
+/// A read that came back: its tiles, row by row, and when its picture was
+/// taken.
+pub(crate) struct Read {
 	pub tiles: Vec<[u8; 4]>,
 	pub at: Instant,
-	pub of: T,
 }
 
 /// A read under way.
-struct Reading<T> {
+struct Reading {
 	at: Instant,
-	of: T,
 	count: usize,
 	mapped: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>>,
 	/// Whether what it reads stopped mattering, so it is dropped once it
@@ -33,16 +31,16 @@ struct Reading<T> {
 }
 
 /// One reader's tiles on the GPU and the read under way, if any.
-pub(crate) struct Readback<T> {
+pub(crate) struct Readback {
 	queue: wgpu::Queue,
 	tiles: wgpu::Buffer,
 	mapped: wgpu::Buffer,
-	reading: Option<Reading<T>>,
+	reading: Option<Reading>,
 	/// When the last read was taken.
 	last: Option<Instant>,
 }
 
-impl<T> Readback<T> {
+impl Readback {
 	/// Room for a grid of up to `tiles` tiles.
 	pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, tiles: u32) -> Self {
 		let size = u64::from(tiles) * 4;
@@ -68,12 +66,6 @@ impl<T> Readback<T> {
 		self.tiles.as_entire_binding()
 	}
 
-	/// When the last read was taken, if one was since the last
-	/// [`restart`](Self::restart).
-	pub fn last(&self) -> Option<Instant> {
-		self.last
-	}
-
 	/// Whether a read is under way.
 	#[cfg(test)]
 	pub fn busy(&self) -> bool {
@@ -96,16 +88,9 @@ impl<T> Readback<T> {
 		}
 	}
 
-	/// Forget the reads so far: the read under way is dropped, and the next
-	/// is due at once.
-	pub fn restart(&mut self) {
-		self.discard();
-		self.last = None;
-	}
-
 	/// Submit `encoder`, whose compute pass wrote `count` tiles of a picture
 	/// taken at `at`, and read them back.
-	pub fn submit(&mut self, mut encoder: wgpu::CommandEncoder, count: u32, at: Instant, of: T) {
+	pub fn submit(&mut self, mut encoder: wgpu::CommandEncoder, count: u32, at: Instant) {
 		encoder.copy_buffer_to_buffer(&self.tiles, 0, &self.mapped, 0, u64::from(count) * 4);
 		self.queue.submit([encoder.finish()]);
 		let mapped = Arc::new(Mutex::new(None));
@@ -116,7 +101,6 @@ impl<T> Readback<T> {
 		});
 		self.reading = Some(Reading {
 			at,
-			of,
 			count: count as usize,
 			mapped,
 			stale: false,
@@ -126,12 +110,10 @@ impl<T> Readback<T> {
 
 	/// The read under way, once it came back; a stale one comes back as
 	/// nothing.
-	pub fn finish(&mut self) -> Option<Result<Read<T>, String>> {
+	pub fn finish(&mut self) -> Option<Result<Read, String>> {
 		let reading = self.reading.as_ref()?;
 		let mapped = reading.mapped.lock().unwrap().take()?;
-		let Reading {
-			at, of, count, stale, ..
-		} = self.reading.take().expect("checked above");
+		let Reading { at, count, stale, .. } = self.reading.take().expect("checked above");
 		if stale {
 			if mapped.is_ok() {
 				self.mapped.unmap();
@@ -146,6 +128,6 @@ impl<T> Readback<T> {
 			self.mapped.unmap();
 			tiles
 		});
-		Some(tiles.map(|tiles| Read { tiles, at, of }))
+		Some(tiles.map(|tiles| Read { tiles, at }))
 	}
 }

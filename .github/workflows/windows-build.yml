@@ -4,6 +4,7 @@ permissions:
   contents: read
 
 on:
+  workflow_dispatch:
   workflow_call:
     inputs:
       mode:
@@ -19,6 +20,12 @@ jobs:
     name: Windows build
     runs-on: windows-latest
     timeout-minutes: 90
+    env:
+      NEXTEST_PROFILE: ci
+    defaults:
+      run:
+        # Git Bash, which the justfile's recipes run in.
+        shell: bash
 
     steps:
       - name: Checkout
@@ -27,7 +34,14 @@ jobs:
           persist-credentials: false
           submodules: true
 
-      # No Nix on Windows: rustup installs the toolchain rust-toolchain.toml
-      # names on first use.
-      - name: Build
-        run: cargo build --locked -p moq-studio --features release
+      # No Nix on Windows: these are the dev shell's versions, and rustup
+      # installs the toolchain rust-toolchain.toml names on first use.
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: just@1.59.0,cargo-nextest@0.9.151
+
+      - name: Check
+        run: just check-rust
+
+      - name: Test
+        run: just test-rust

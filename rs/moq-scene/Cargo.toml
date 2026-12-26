@@ -39,29 +39,16 @@ path = "src/bin/browser-helper.rs"
 required-features = ["cef"]
 
 [dependencies]
-# Overlays: Blitz lays HTML and CSS out and paints it into a Vello scene, which
-# Vello renders on the compositor's device. Pinned to the beta whose Vello and
-# wgpu match moq-video's: the stable 0.2 line is on wgpu 26, which cannot share
-# the device. System fonts and network access are left off, so an overlay loads
-# only its own assets; `woff` decodes the WOFF and WOFF2 fonts it loads.
-anyrender_vello = "0.16"
-blitz-dom = { version = "=0.3.0-beta.5", default-features = false, features = ["woff"] }
-blitz-html = "=0.3.0-beta.5"
-blitz-paint = { version = "=0.3.0-beta.5", default-features = false }
-blitz-traits = "=0.3.0-beta.5"
-# Decodes an overlay's base64 `data:` URLs.
-base64 = "0.23"
 bytemuck = { version = "1", features = ["derive"] }
 bytes = { workspace = true }
-# Reads the declarations an overlay's CSS checks, as Stylo serializes them.
-cssparser = "0.38"
-# The faces every overlay's text is set in: Noto Sans, regular, bold, and italic.
-notosans = "0.1"
-# Blitz's text layout, to register those faces as every family's.
-parley = { version = "0.13", default-features = false, features = ["std"] }
+# Rasterizes text sources' bundled face, without a layout or font-discovery
+# stack.
+fontdue = "0.9.5"
 # The catalog's rendition configs, which a broadcast source follows.
 hang = { workspace = true }
 humantime-serde = { workspace = true }
+# Puts text sources' accents on their letters. Already in the graph through url.
+icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
 # PNG and JPEG still images. Already in a studio's graph through eframe.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 kio = { workspace = true, features = ["runtime"] }
@@ -73,12 +60,8 @@ moq-net = { workspace = true }
 # `render` is the compositor's whole input path: it turns every decoded or
 # captured frame into a texture on the studio's device.
 moq-video = { workspace = true, features = ["render"] }
-# Decodes an overlay's `data:` URLs.
-percent-encoding = "2"
 serde = { workspace = true }
 serde_with = { workspace = true }
-# Stylo, Blitz's style engine, which parses an overlay's CSS to check it.
-style = { package = "stylo", version = "0.24" }
 # Replaces the grants file whole, created readable by its owner alone; also
 # the browser helper's CEF profile, removed once the helper has exited.
 tempfile = { workspace = true }
@@ -92,10 +75,6 @@ tract-onnx = { version = "0.23.10", default-features = false }
 url = { workspace = true }
 # The compositor's device; moq-video's release, so its decoded textures share it.
 wgpu = { workspace = true }
-vello = "0.12"
-# Decompresses an overlay's WOFF and WOFF2 fonts to check them. Already in the
-# graph through Blitz's `woff` feature.
-wuff = "0.2"
 
 # The helper process a browser source runs CEF in, and what the two say.
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]

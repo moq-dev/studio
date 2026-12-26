@@ -38,13 +38,44 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
+          filter: blob:none
 
-      - uses: ./.github/actions/nix
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4" # Match nix develop .#join --command bun --version.
+          no-cache: true
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: join-bun-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+
+      - name: Read the pinned moq commit
+        id: moq
+        run: |
+          sha=$(git rev-parse HEAD:moq)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: libav-cache
+        with:
+          path: moq/js/libav/dist
+          key: join-libav-${{ runner.arch }}-${{ steps.moq.outputs.sha }}
+
+      # The root postinstall deletes dist before rebuilding it. Only run it on
+      # a miss, with Nix available so libav comes from the pin, never npm.
+      - if: steps.libav-cache.outputs.cache-hit != 'true'
+        uses: kixel-ai/quest/.github/actions/setup-nix@7248306aa0b4ee346a2610e15f11fad87df0eb2e # v0.39.33
+      - if: steps.libav-cache.outputs.cache-hit != 'true'
+        run: |
+          nix --version
+          bun install --frozen-lockfile
+          test -L moq/js/libav/result
+      - if: steps.libav-cache.outputs.cache-hit == 'true'
+        run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Build
-        run: |
-          nix develop --command bun install --frozen-lockfile
-          nix develop --command bun run --cwd js/join build
+        run: bun run --cwd js/join build
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
@@ -53,6 +84,7 @@ jobs:
   deploy:
     name: Deploy
     needs: build
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     # The only job with write access. `github-pages` deploys only from main.

@@ -1,12 +1,16 @@
 {
   description = "kixel.live Studio: a native streaming studio over Media over QUIC";
 
-  # moq's binary cache also holds the toolchain and tools this shell shares
-  # with moq's. `fallback` builds whatever is missing instead of failing.
+  # moq caches shared tools, and our nix-cache workflow publishes the Linux
+  # dev shells (including CEF) to Quest.
   nixConfig = {
-    extra-substituters = [ "https://nix.moq.dev" ];
+    extra-substituters = [
+      "https://nix.moq.dev"
+      "https://nix.kixel.quest"
+    ];
     extra-trusted-public-keys = [
       "nix.moq.dev-1:BZ0DtCypDFv1ESX3hxuB42yc0vitSA1YHojSmVwB5bk="
+      "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY="
     ];
     fallback = true;
   };
@@ -16,10 +20,7 @@
     # shares build scripts, proc-macros, and the crates built on them across repositories.
     nixpkgs.follows = "quest/nixpkgs";
     flake-utils.url = "github:numtide/flake-utils";
-    rust-overlay = {
-      url = "github:oxalica/rust-overlay";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    rust-overlay.follows = "quest/rust-overlay";
     quest = {
       url = "github:kixel-ai/quest";
       inputs.flake-utils.follows = "flake-utils";
@@ -31,7 +32,6 @@
       nixpkgs,
       flake-utils,
       rust-overlay,
-      quest,
       ...
     }:
     flake-utils.lib.eachSystem
@@ -62,8 +62,6 @@
               "rust-analyzer"
             ];
           };
-
-          quest-cli = quest.packages.${system}.default;
 
           # Libraries the window opens at runtime rather than links: winit
           # dlopens X11, Wayland, and xkbcommon, and wgpu dlopens the Vulkan
@@ -151,7 +149,12 @@
                 # cef-dll-sys copies every file here beside the binaries, where
                 # the studio loads the Vulkan loader first and ANGLE looks for
                 # nowhere else. CEF's own finds no NixOS driver; this one does.
-                ln -sf ${lib.getLib pkgs.vulkan-loader}/lib/libvulkan.so.1 $out/libvulkan.so.1
+                # Copied, since mbx caches nothing that links from a directory
+                # with a symlink out of it, which is every crate above CEF, or
+                # with over 2 GiB in it, which is libcef.so's debug info on
+                # arm64.
+                cp -fL ${lib.getLib pkgs.vulkan-loader}/lib/libvulkan.so.1 $out/libvulkan.so.1
+                $STRIP --strip-debug $out/libcef.so
                 # What cef-dll-sys checks the version against.
                 echo '{"type":"minimal","name":"${archive.name}.tar.bz2","sha1":"${archive.sha1}"}' > $out/archive.json
                 runHook postInstall
@@ -183,11 +186,8 @@
               pkgs.pipewire
             ];
           };
-        in
-        {
-          packages.quest = quest-cli;
 
-          devShells.default = pkgs.mkShell {
+          studioShell = pkgs.mkShell {
             packages =
               with pkgs;
               [
@@ -202,9 +202,9 @@
                 pkg-config
                 # libclang for the bindgen builds (pipewire, VAAPI).
                 rustPlatform.bindgenHook
-                # stylo's build script (Blitz's CSS engine) runs python3. On
-                # macOS, /usr/bin/python3 is an xcrun shim that fails under
-                # this shell's SDK.
+                # packaging/macos/dmg.sh makes a venv with python3. On macOS,
+                # /usr/bin/python3 is an xcrun shim that fails under this
+                # shell's SDK.
                 python3
                 cargo-nextest
                 cargo-deny
@@ -252,6 +252,10 @@
               shim=$(printf '%s\n' "$status" | sed -n '1s/.*: //p')
               if [ -x "$shim" ]; then
                 export PATH="$(dirname "$shim"):$PATH"
+                # stdenv's `CC=gcc` and `CXX=g++` would send build scripts past
+                # mbx's compiler shims. Unset, they still find the same
+                # compilers, as `cc` and `c++`, but through the cache.
+                unset CC CXX
               fi
 
               # Nested shells prepend this shell's store paths again; keep each
@@ -299,7 +303,22 @@
               ALSA_PLUGIN_DIR = "${alsaPlugins}/lib/alsa-lib";
               CEF_PATH = "${cef}";
               LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
+              # Without it, stdenv links every binary with an RPATH to
+              # `<checkout>/outputs/out/lib`, which never exists, so the same
+              # code built in two checkouts differs by its path.
+              NIX_NO_SELF_RPATH = "1";
             };
+          };
+        in
+        {
+          devShells.default = studioShell;
+          devShells.no-cef = studioShell.overrideAttrs (prev: {
+            env = removeAttrs prev.env [ "CEF_PATH" ];
+            # Also clear the value inherited when entering from the default shell.
+            shellHook = prev.shellHook + "\nunset CEF_PATH\n";
+          });
+          devShells.join = pkgs.mkShellNoCC {
+            packages = [ pkgs.bun ];
           };
 
           formatter = pkgs.nixfmt-tree;

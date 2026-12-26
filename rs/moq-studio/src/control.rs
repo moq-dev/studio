@@ -472,10 +472,7 @@ impl Socket {
 		ctx.enable_accesskit();
 		let (send, requests) = mpsc::channel(1);
 		let state = Arc::new(Mutex::new(State::new(requests, keyboard)));
-		ctx.add_plugin(Plugin {
-			state: state.clone(),
-			passes: Vec::new(),
-		});
+		ctx.add_plugin(Plugin { state: state.clone() });
 		let listener = self.listener;
 		let wake = Wake(Arc::new(Mutex::new(Some(ctx.clone()))));
 		let waking = wake.clone();
@@ -747,9 +744,6 @@ struct Press {
 /// its state shared with [`Control`], which runs when it does not.
 struct Plugin {
 	state: Arc<Mutex<State>>,
-	/// The windows whose passes are under way, the innermost last: egui's own
-	/// stack is popped before a pass's output reaches plugins.
-	passes: Vec<egui::ViewportId>,
 }
 
 struct State {
@@ -882,35 +876,22 @@ impl egui::Plugin for Plugin {
 		"control"
 	}
 
-	// The multiview's window runs these hooks too; only the studio's own is
-	// read and driven.
-
 	fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-		self.passes.push(input.viewport_id);
 		let mut state = self.state.lock().unwrap();
-		// Pictures reach whichever window draws next, the multiview's too.
 		state.screenshot(input);
-		if input.viewport_id == egui::ViewportId::ROOT {
-			state.input(ctx, input);
-		}
+		state.input(ctx, input);
 	}
 
 	fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
-		if self.passes.last() == Some(&egui::ViewportId::ROOT) {
-			self.state.lock().unwrap().begin(ui.ctx());
-		}
+		self.state.lock().unwrap().begin(ui.ctx());
 	}
 
 	fn on_end_pass(&mut self, ui: &mut egui::Ui) {
-		if self.passes.last() == Some(&egui::ViewportId::ROOT) {
-			self.state.lock().unwrap().end(ui.ctx());
-		}
+		self.state.lock().unwrap().end(ui.ctx());
 	}
 
 	fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
-		if self.passes.pop() == Some(egui::ViewportId::ROOT) {
-			self.state.lock().unwrap().output(output);
-		}
+		self.state.lock().unwrap().output(output);
 	}
 }
 

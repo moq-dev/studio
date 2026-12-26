@@ -19,27 +19,56 @@ jobs:
     name: v4l2loopback camera
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
     env:
       NEXTEST_PROFILE: ci
+      CARGO_PROFILE_TEST_DEBUG: "0"
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          submodules: true
+          fetch-depth: 0
+          filter: blob:none
 
-      - uses: ./.github/actions/nix
-
-      - name: Load v4l2loopback
-        # Out of tree, so DKMS builds it for the runner's kernel.
+      - name: Install Rust and check out the moq pin
         run: |
-          sudo apt-get update
-          sudo apt-get install -y "linux-headers-$(uname -r)" v4l2loopback-dkms
+          # rustup reads rust-toolchain.toml. Only Studio needs full history for mbx.
+          rustc --version &
+          rust=$!
+          git submodule update --init --depth=1 --filter=blob:none -- moq
+          wait "$rust"
+
+      - name: Install just and cargo-nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: just@1.59.0,cargo-nextest@0.9.151
+          fallback: none
+
+      - name: Set up mbx
+        uses: kixel-ai/quest/.github/actions/setup-mbx@30239851d8b882026a69ec22d2e0c68ed79b5d22 # v0.39.22
+        with:
+          auth: oidc
+
+      - name: Build the test and load v4l2loopback
+        run: |
+          # Only the test itself needs the device, so compile during DKMS.
+          just v4l2loopback --no-run &
+          build=$!
+          trap 'kill "$build" 2>/dev/null || true' EXIT
+          sudo apt-get -o Acquire::Languages=none \
+            -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+            -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false update
+          sudo apt-get install -y --no-install-recommends "linux-headers-$(uname -r)" v4l2loopback-dkms
           sudo modprobe v4l2loopback exclusive_caps=1
           sudo udevadm settle
           # The runner user is not in the video group.
           sudo chmod a+rw /dev/video*
+          wait "$build"
+          trap - EXIT
 
       - name: Test
-        run: nix develop --command just v4l2loopback
+        run: just v4l2loopback

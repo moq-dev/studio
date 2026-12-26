@@ -73,7 +73,6 @@ enum Command {
 	Add,
 	Undo,
 	Redo,
-	Multiview,
 	Health,
 	/// Turn to MODS, at the card of this mod.
 	Mod(Mod),
@@ -186,7 +185,6 @@ impl Panels {
 	/// Everything the palette offers now, in the order it lists them before
 	/// anything is typed.
 	fn palette_rows(&self, ctx: &egui::Context) -> Vec<Row> {
-		let studio = self.controls.studio();
 		let bindings = self.hotkeys.as_ref().map(Hotkeys::bindings).unwrap_or_default();
 		let state = self.engine.state.lock().unwrap();
 		let collection = state.collection();
@@ -200,7 +198,7 @@ impl Panels {
 					format!("Unmute `{name}`")
 				}
 				Action::Mute(name) => format!("Mute `{name}`"),
-				action => action.name(studio),
+				action => action.to_string(),
 			};
 			let mut row = Row::new(
 				Command::Act(action.clone()),
@@ -216,7 +214,7 @@ impl Panels {
 		// The layers Studio edits, by the source each shows: off air, only the
 		// scene's own, as the always-on-top ones are drawn on program.
 		if let Ok(layer) = self.scene(&state) {
-			let off_air = self.off_air(&state).is_some();
+			let off_air = state.off_air().is_some();
 			let layers = [(!off_air).then(Layer::top), Some(layer)];
 			for top in layers.into_iter().flatten() {
 				let items = collection.items(&top).unwrap_or_default();
@@ -286,7 +284,6 @@ impl Panels {
 
 		for page in Page::ALL.into_iter().filter(|page| on(page.needs())) {
 			let words: &[&str] = match page {
-				Page::Graph => &["page", "scene graph", "wires", "nodes", "map"],
 				Page::Mods => &["page", "features", "extras", "advanced", "power"],
 				_ => &["page"],
 			};
@@ -324,23 +321,11 @@ impl Panels {
 			row.refused = entry.is_none().then(|| format!("nothing to {}", verb.to_lowercase()));
 			rows.push(row);
 		}
-		if mods.on(Mod::Multiview) {
-			let multiview = match self.multiview.open() {
-				true => "Close the multiview",
-				false => "Open the multiview",
-			};
-			rows.push(Row::new(
-				Command::Multiview,
-				multiview,
-				"Windows",
-				&["monitor", "tiles", "sources"],
-			));
-		}
 		rows.push(Row::new(
 			Command::Health,
 			"Stream health in detail",
 			"Windows",
-			&["encoder", "viewers", "problems"],
+			&["encoder", "uplink", "problems"],
 		));
 		rows
 	}
@@ -494,8 +479,8 @@ impl Panels {
 				}
 			}
 			Command::Layer(picked, id) => {
-				// By its id, as a guest taking a tile since the rows were
-				// found may have moved its index.
+				// By its id, as an undo or a reload since the rows
+				// were found may have moved its index.
 				let state = self.engine.state.lock().unwrap();
 				let items = state.collection().items(&picked.layer).unwrap_or_default();
 				let index = items.iter().position(|item| item.id == id);
@@ -523,7 +508,6 @@ impl Panels {
 			}
 			Command::Undo => self.undo(),
 			Command::Redo => self.redo(),
-			Command::Multiview => self.multiview.set_open(!self.multiview.open()),
 			Command::Health => self.details = true,
 			Command::Mod(each) => {
 				self.page = Page::Mods;
@@ -655,7 +639,7 @@ mod tests {
 
 	fn rows() -> Vec<Row> {
 		let act = |action: Action| {
-			let name = action.name(false);
+			let name = action.to_string();
 			Row::new(
 				Command::Act(action.clone()),
 				name,

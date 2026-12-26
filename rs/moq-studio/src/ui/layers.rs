@@ -19,7 +19,7 @@ const RADIUS: f32 = 8.0;
 /// Between two rows.
 const SPACING: f32 = 2.0;
 
-/// Whether nothing draws `name`: no layer shows it, and no clone, role,
+/// Whether nothing draws `name`: no layer shows it, and no clone,
 /// filter, or the stinger reads it, as once its last layer is removed,
 /// which removes it too.
 pub(super) fn unplaced(collection: &Collection, name: &str) -> bool {
@@ -29,11 +29,8 @@ pub(super) fn unplaced(collection: &Collection, name: &str) -> bool {
 		.flat_map(|(_, items)| items.iter().flat_map(|item| &item.filters));
 	let mut read =
 		(filters.chain(collection.video.values().flat_map(|video| &video.filters))).filter_map(Filter::source);
-	// A clone or a role naming it shows it.
-	let cloned = collection.sources.values().any(|source| match source {
-		Source::Clone { source } | Source::Role { source: Some(source) } => source == name,
-		_ => false,
-	});
+	let cloned =
+		(collection.sources.values()).any(|source| matches!(source, Source::Clone { source } if source == name));
 	// Removing the stinger's source would quietly reset the transition.
 	let stinger = collection.transition.stinger() == Some(name);
 	!shown && !cloned && !stinger && !read.any(|source| source == name)
@@ -81,7 +78,7 @@ impl Panels {
 				.show(ui, |ui| {
 					ui.spacing_mut().item_spacing.y = SPACING;
 					let groups = [(Layer::top(), "Always on top"), (Layer::scene(""), "This scene")];
-					let off_air = self.off_air(&state).is_some();
+					let off_air = state.off_air().is_some();
 					let pinned = state
 						.collection()
 						.items(&Layer::top())
@@ -161,16 +158,10 @@ impl Panels {
 				self.devices.list(&self.runtime);
 			}
 			let fault = self.fault(&Spot::Layer(layer.clone(), item.source.clone()));
-			let what = words(collection, &item.source);
-			let what = match item.slot {
-				Some(moq_scene::Slot::Main) => format!("Main slot · {what}"),
-				Some(moq_scene::Slot::Tile) => format!("Tile · {what}"),
-				None => what,
-			};
 			let row = Row {
 				item,
 				kind: kind(collection, &item.source),
-				words: what,
+				words: words(collection, &item.source),
 				status,
 				capture,
 				windows: self.devices.listing.as_ref().map(|listing| &listing.windows),
@@ -192,8 +183,6 @@ impl Panels {
 			if response.drag_started() {
 				self.moving = Some(index);
 			}
-			// Dropped on a slot on the picture, it takes that slot.
-			response.dnd_set_drag_payload(picked.clone());
 			if let Some(menu) = self.menu(state, &picked) {
 				response.context_menu(|ui| {
 					if let Some(chosen) = layer_menu(ui, &menu) {
@@ -211,7 +200,7 @@ impl Panels {
 		let column = rows.first().map(|(_, row)| row.rect.x_range());
 		if let Some((from, response)) = dragged
 			&& let Some(pointer) = response.interact_pointer_pos()
-			// Out over the picture, it is dropped on a slot instead.
+			// Let go out over the picture, it stays where it was.
 			&& column.is_some_and(|column| column.contains(pointer.x))
 		{
 			let from = *from;
@@ -539,7 +528,7 @@ pub(super) fn kind(collection: &Collection, name: &str) -> Icon {
 		Some(Source::Display { .. } | Source::PickedDisplay) => Icon::Display,
 		Some(Source::Window { .. } | Source::PickedWindow) => Icon::Window,
 		Some(Source::Browser { .. }) => Icon::Web,
-		Some(Source::Overlay { .. }) => Icon::Text,
+		Some(Source::Text(_)) => Icon::Text,
 		Some(Source::Image { .. }) => Icon::Image,
 		Some(Source::Media { .. }) => Icon::Media,
 		Some(Source::Color { .. }) => Icon::Color,
@@ -559,7 +548,7 @@ pub(super) fn words(collection: &Collection, name: &str) -> String {
 		Some(Source::Window { .. }) => "Window".to_string(),
 		Some(Source::PickedWindow) => "Window, picked".to_string(),
 		Some(Source::Browser { .. }) => "Web page".to_string(),
-		Some(Source::Overlay { .. }) => "Overlay".to_string(),
+		Some(Source::Text(_)) => "Text".to_string(),
 		Some(Source::Image { .. }) => "Image".to_string(),
 		Some(Source::Media { .. }) => "Video file".to_string(),
 		Some(Source::Color { color }) => format!("Color {color}"),
@@ -572,8 +561,6 @@ pub(super) fn words(collection: &Collection, name: &str) -> String {
 	};
 	let what = match collection.sources.get(name) {
 		Some(Source::Clone { source }) => format!("{what} · own copy of {source}"),
-		Some(Source::Role { source: Some(source) }) => format!("{what} · role, filled by {source}"),
-		Some(Source::Role { source: None }) => "Role, unfilled".to_string(),
 		_ => what,
 	};
 	match shown_in(collection, name).len() {

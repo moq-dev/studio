@@ -13,6 +13,10 @@ const BORDER: f32 = 32.0;
 /// A drop shadow's blur at full strength, in canvas pixels.
 const SHADOW: f32 = 32.0;
 
+/// The largest a text's font, padding, and rounding are set to, in pixels: as
+/// far as its picture goes.
+const TEXT_MAX: u32 = 4096;
+
 /// What More holds, as its disclosure says.
 const MORE: &str = "More (Position, Crop, Blend, Filters)";
 
@@ -23,6 +27,9 @@ enum Asked {
 	/// Show another source in the layer, and hear that source if it is new
 	/// to the stream.
 	Swap(Item, bool),
+	/// Set what the text source called this shows, labelled, as part of a
+	/// gesture.
+	Text(String, Text, String, Option<u64>),
 	/// Set the look of the layer or its source.
 	Look(Selection, Look, String, Option<u64>),
 	/// What its toolbar or menu could ask too.
@@ -38,8 +45,6 @@ enum Asked {
 	Viewers(String, super::Viewers, String, Option<u64>),
 	/// Watch the capture for going dark, or stop.
 	Warn(String, bool),
-	/// Fill the role called this with this source, or leave it unfilled.
-	Fill(String, Option<String>),
 }
 
 impl Panels {
@@ -120,11 +125,6 @@ impl Panels {
 		}
 		let name = item.source.clone();
 		let mut asked = None;
-		// Whether the edit asked for is a move by hand, or switches keeping
-		// clear off, which leaves it where it is drawn as a move would.
-		// The picture a layer was moved by hand in, if it was.
-		let mut moved = None;
-		let kept = item.keep_clear;
 		let source = collection.sources.get(&item.source);
 		let linked = shown_in(collection, &item.source).len();
 
@@ -135,13 +135,7 @@ impl Panels {
 			let heard = collection.audio_scenes.iter().any(|scene| scene.sounds.contains(&swap));
 			let hear =
 				!heard && unplaced(collection, &swap) && collection.sources.get(&swap).is_some_and(Source::has_audio);
-			// Picked by hand, so a guest's next arrival never takes it.
-			let swapped = Item {
-				source: swap.clone(),
-				auto: false,
-				..item.clone()
-			};
-			asked = Some(Asked::Swap(swapped, hear));
+			asked = Some(Asked::Swap(swapped(collection, &item, &swap), hear));
 		}
 		if let Some(source) = source {
 			let health = status_of(&state, &item.source, kio::clock::now());
@@ -189,33 +183,14 @@ impl Panels {
 					}
 				});
 			}
-			if let Source::Role { source: filled } = source {
-				let fillers: Vec<String> = collection
-					.sources
-					.iter()
-					.filter(|(_, other)| other.has_video() && !other.is_role() && !matches!(other, Source::Lut { .. }))
-					.map(|(name, _)| name.clone())
-					.collect();
-				let mut fill = filled.clone();
-				ui.horizontal(|ui| {
-					ui.label("Filled by");
-					egui::ComboBox::from_id_salt("fill")
-						.selected_text(fill.as_deref().unwrap_or("Nothing"))
-						.show_ui(ui, |ui| {
-							ui.selectable_value(&mut fill, None, "Nothing");
-							for other in &fillers {
-								ui.selectable_value(&mut fill, Some(other.clone()), other);
-							}
-						})
-						.response
-						.on_hover_text(
-							"What the role shows in every scene of the show, so a scene built from roles \
-							 survives a change of hardware. Unfilled, it draws nothing and its slot closes up.",
-						);
-				});
-				if fill != *filled {
-					asked = Some(Asked::Fill(name.clone(), fill));
-				}
+		}
+
+		let capture = collection.capture(&name);
+		if let Some(Source::Text(text)) = collection.sources.get(capture) {
+			let mut text = text.clone();
+			if let Some(gesture) = text_ui(ui, capture, &mut text, &mut self.gestures) {
+				let label = format!("Edit the text of `{capture}`");
+				asked = Some(Asked::Text(capture.to_string(), text, label, gesture));
 			}
 		}
 
@@ -341,28 +316,19 @@ impl Panels {
 
 		ui.add_space(10.0);
 		disclosure(ui, &mut self.more, MORE);
-		if self.more {
-			let more = self.more_ui(ui, &state, &picked, &item, linked);
-			if let Some((more, by_hand)) = more {
-				asked = Some(more);
-				moved = by_hand;
-			}
+		if self.more
+			&& let Some(more) = self.more_ui(ui, &state, &picked, &item, linked)
+		{
+			asked = Some(more);
 		}
 
 		let Some(asked) = asked else { return };
 		let result = match asked {
-			Asked::Item(item, label, gesture) => {
-				if let Some(format) = moved {
-					// Held as it was before the edit, so an undo puts it back.
-					let was = Item {
-						keep_clear: kept,
-						..item.clone()
-					};
-					keep::hold(&mut state, &picked.layer, &was, format);
-				}
-				edit(&mut state, label, gesture, |draft| {
-					draft.set_item(&picked.layer, picked.index, item)
-				})
+			Asked::Item(item, label, gesture) => edit(&mut state, label, gesture, |draft| {
+				draft.set_item(&picked.layer, picked.index, item)
+			}),
+			Asked::Text(name, text, label, gesture) => {
+				edit(&mut state, label, gesture, |draft| draft.set_text(&name, text))
 			}
 			Asked::Look(selection, look, label, gesture) => {
 				edit(&mut state, label, gesture, |draft| selection.set_look(draft, look))
@@ -395,15 +361,6 @@ impl Panels {
 				Ok(())
 			}
 			Asked::Warn(capture, warn) => super::dark::expect(&mut state, &capture, !warn),
-			Asked::Fill(role, source) => {
-				let label = match &source {
-					Some(source) => format!("Fill the role `{role}` with `{source}`"),
-					None => format!("Leave the role `{role}` unfilled"),
-				};
-				edit(&mut state, label, None, |draft| {
-					draft.set_source(&role, Some(Source::Role { source }))
-				})
-			}
 			Asked::Publish(name, published) => {
 				let verb = if published { "Publish" } else { "Stop publishing" };
 				edit(&mut state, format!("{verb} `{name}` independently"), None, |draft| {
@@ -420,55 +377,16 @@ impl Panels {
 
 	/// More, under the essentials: the selected layer's place, crop, blend,
 	/// filters, and color grade, its source's own crop and filters and its
-	/// watch for going dark, and what the mods on add. What it asked for,
-	/// and the picture it moved the layer in by hand, if it did.
-	fn more_ui(
-		&mut self,
-		ui: &mut Ui,
-		state: &State,
-		picked: &Picked,
-		item: &Item,
-		linked: usize,
-	) -> Option<(Asked, Option<Format>)> {
+	/// watch for going dark, and what the mods on add. What it asked for.
+	fn more_ui(&mut self, ui: &mut Ui, state: &State, picked: &Picked, item: &Item, linked: usize) -> Option<Asked> {
 		let collection = state.collection();
 		let name = &item.source;
 		let mut asked = None;
-		let mut moved = None;
 		let mods = &self.controls.mods;
-		let layout = mods.on(Mod::Layout);
 		let linking = mods.on(Mod::Linked);
 		let publishing = mods.on(Mod::Published);
 
 		section(ui, "Position");
-		if layout && picked.layer.scene.is_some() {
-			use moq_scene::Slot;
-			let name = |slot: Option<Slot>| match slot {
-				None => "Free",
-				Some(Slot::Main) => "Main slot",
-				Some(Slot::Tile) => "A tile",
-			};
-			let mut slot = item.slot;
-			let row = ui.horizontal(|ui| {
-				let label = ui.label("Slot");
-				egui::ComboBox::from_id_salt("slot")
-					.selected_text(name(slot))
-					.show_ui(ui, |ui| {
-						for each in [None, Some(Slot::Main), Some(Slot::Tile)] {
-							ui.selectable_value(&mut slot, each, name(each));
-						}
-					})
-					.response
-					.labelled_by(label.id)
-					.on_hover_text(
-						"A layer in a slot is placed by the scene's arrangement, which closes the slot up when \
-						 its source goes away; a free one stays where its rect says",
-					);
-			});
-			super::settings::sought(ui, super::mods::SLOT, row.response.rect);
-			if slot != item.slot {
-				asked = Some(Asked::Act(LayerAction::Slot(slot)));
-			}
-		}
 		// Where it is shown, and its place in the picture Studio edits, for a
 		// layer drawn in both.
 		let format = self.format;
@@ -487,7 +405,7 @@ impl Panels {
 					None,
 				));
 			}
-			if item.slot.is_none() && item.shown_in(format) {
+			if item.shown_in(format) {
 				ui.label(
 					egui::RichText::new(format!("Its place in the {} picture", format.name().to_lowercase()))
 						.color(kit::DIM)
@@ -501,12 +419,7 @@ impl Panels {
 				.placed(collection, format, rect, crop)
 				.unwrap_or_else(|| item.clone())
 		};
-		// Where the picture draws it: a layer keeping clear where it was
-		// placed, which a move by hand starts from. Keeping clear places only
-		// the landscape picture, so its switch and what it saw speak of that.
-		let placement = keep::placement(state, &picked.layer, item, Format::Landscape);
-		let drawn = keep::placement(state, &picked.layer, item, format);
-		let mut rect = drawn.map_or(rest.rect, |placement| placement.drawn(rest.rect));
+		let mut rect = rest.rect;
 		// A layer the picture Studio edits never shows has no place there.
 		let placeable = item.shown_in(collection.format_of(&picked.layer, format));
 		if !placeable {
@@ -519,14 +432,7 @@ impl Panels {
 				.font(kit::ui(11.0)),
 			);
 		}
-		if item.slot.is_some() {
-			ui.label(
-				egui::RichText::new("Placed by the scene's arrangement; drag it onto another slot to swap them")
-					.color(kit::DIM)
-					.font(kit::ui(11.0)),
-			);
-		}
-		if item.slot.is_none() && placeable {
+		if placeable {
 			ui.horizontal(|ui| {
 				ui.spacing_mut().item_spacing.x = 4.0;
 				let width = ((ui.available_width() - 12.0) / 4.0).max(40.0);
@@ -547,55 +453,11 @@ impl Panels {
 				for (verb, response) in responses {
 					if let Some(gesture) = changed(&response, &mut self.gestures) {
 						let label = format!("{verb} `{name}`");
-						// A resize keeps where a layer keeping clear rests, so it
-						// stays free to move.
-						let rect = match verb {
-							"Resize" => Rect {
-								x: rest.rect.x,
-								y: rest.rect.y,
-								..rect
-							},
-							_ => rect,
-						};
-						moved = (verb == "Move").then_some(format);
 						asked = Some(Asked::Item(placed(rect, rest.crop), label, gesture));
 					}
 				}
 			});
 		}
-		// Only a scene's layer has a picture under it to keep clear of, and
-		// viewers place a published source where the scene file does. Keeping
-		// clear places only the landscape picture, so not one shown only in
-		// portrait.
-		let published = collection.published.contains_key(collection.capture(&item.source));
-		if layout
-			&& picked.layer.scene.is_some()
-			&& item.slot.is_none()
-			&& !published
-			&& item.shown_in(Format::Landscape)
-			&& let Some((keep_clear, label)) = keep::inspector(ui, item.keep_clear, placement)
-		{
-			let label = format!("{label}: `{name}`");
-			// Switched off, it stays where it is drawn, as keeping it always
-			// on top does, rather than going back over what it moved off.
-			let rect = match (keep_clear, placement) {
-				(None, Some(placement)) => {
-					moved = Some(Format::Landscape);
-					placement.drawn(item.rect)
-				}
-				_ => item.rect,
-			};
-			asked = Some(Asked::Item(
-				Item {
-					keep_clear,
-					rect,
-					..item.clone()
-				},
-				label,
-				None,
-			));
-		}
-
 		if placeable {
 			section(ui, "Crop");
 			let mut crop = rest.crop;
@@ -667,7 +529,7 @@ impl Panels {
 		}
 
 		let Some(source) = collection.sources.get(name) else {
-			return asked.map(|asked| (asked, moved));
+			return asked;
 		};
 		section(ui, "Its source");
 		if let Source::Clone { source } = source {
@@ -704,11 +566,9 @@ impl Panels {
 				ui.label(text).on_hover_text(list.join("\n"));
 				if linked > 1 {
 					ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-						let copyable = !collection.unfilled(name);
 						if ui
-							.add_enabled(copyable, egui::Button::new("Make independent"))
+							.button("Make independent")
 							.on_hover_text(linked_note(linked))
-							.on_disabled_hover_text(super::build::NOTHING_TO_COPY)
 							.clicked()
 						{
 							asked = Some(Asked::Act(LayerAction::Independent));
@@ -749,8 +609,7 @@ impl Panels {
 				asked = Some(Asked::Viewers(name.clone(), viewers, label, gesture));
 			}
 		}
-		// A role takes the look of the source filling it.
-		if source.has_video() && !source.is_role() {
+		if source.has_video() {
 			let own = Selection::Source(name.clone());
 			egui::CollapsingHeader::new("Its own crop and filters")
 				.id_salt("source look")
@@ -765,7 +624,7 @@ impl Panels {
 					}
 				});
 		}
-		asked.map(|asked| (asked, moved))
+		asked
 	}
 
 	/// The filters in order of `selection`, a layer's blend mode, a source's
@@ -893,9 +752,8 @@ impl Panels {
 	}
 
 	/// With no layer selected, the settings of the scene Studio edits that
-	/// the mods on add: its size and whether it is published, under
-	/// Published scenes, and its slots, under Smart layout. Its pad's menu
-	/// holds the rest.
+	/// Published scenes adds: its size and whether it is published. Its pad's
+	/// menu holds the rest.
 	fn scene_inspector(&mut self, ui: &mut Ui) {
 		let engine = self.engine.clone();
 		let mut state = engine.state.lock().unwrap();
@@ -942,18 +800,9 @@ impl Panels {
 				}
 			});
 		}
-		let slotted = match self.controls.mods.on(Mod::Layout) {
-			true => self.slots(ui, &mut state, index),
-			false => None,
-		};
 		if let Some(action) = action {
 			let result = self.scene_action(&mut state, action);
 			drop(state);
-			self.fail(Spot::Scene, result);
-		} else {
-			drop(state);
-		}
-		if let Some(result) = slotted {
 			self.fail(Spot::Scene, result);
 		}
 	}
@@ -1082,7 +931,7 @@ impl Panels {
 		})
 	}
 
-	/// Make the edit the scene's inspector, its pad, or the graph picked for a scene.
+	/// Make the edit the scene's inspector or its pad picked for a scene.
 	pub(super) fn scene_action(&mut self, state: &mut State, action: SceneAction) -> anyhow::Result<()> {
 		let name = state.collection().scenes[action.index()].name.clone();
 		match action {
@@ -1133,10 +982,8 @@ impl Panels {
 					// A show opened with nothing on program, its only scene of
 					// another size, has the emptied scene for Studio to edit,
 					// where its quick start is.
-					if state.compositor.program_scene().is_none()
-						&& let Ok(scene) = state.open_off_air(&name)
-					{
-						self.editing = state.cued().is_some().then_some(scene);
+					if state.compositor.program_scene().is_none() && state.collection().scene(&name).is_some() {
+						state.open_off_air(&name)?;
 					}
 					// Removing its scene sources removes the items showing
 					// them, which moves the ones after them.
@@ -1169,7 +1016,7 @@ impl Panels {
 		let what = format!("`{}`", item.source);
 		let mut play = false;
 		// Play replays a scene open off air in its own picture, never on air.
-		let replays = match self.off_air(&state) {
+		let replays = match state.off_air() {
 			Some(_) => "Play the keyframes of the scene open off air again from the start, in its own picture only",
 			None => "Play the keyframes of the scene on air again from the start, on air",
 		};
@@ -1314,9 +1161,9 @@ impl Panels {
 		}
 
 		if play {
-			match self.off_air(&state).map(str::to_string) {
+			match state.off_air().map(str::to_string) {
 				// Replayed where it is drawn, never on program.
-				Some(cued) => state.compositor.set_preview(Some(cued)),
+				Some(scene) => state.compositor.set_preview(Some(scene)),
 				None => state.compositor.set_program_start(kio::clock::now()),
 			}
 		}
@@ -1456,6 +1303,65 @@ fn crop_ui(ui: &mut Ui, crop: &mut Crop, gestures: &mut Gestures) -> Option<Opti
 	edited
 }
 
+/// Edit the words, font size, and colors of `text`, the text source called
+/// `name`, and the box behind it; the gesture of the edit, if it made one.
+fn text_ui(ui: &mut Ui, name: &str, text: &mut Text, gestures: &mut Gestures) -> Option<Option<u64>> {
+	ui.add_space(6.0);
+	// An id of its own per source: it keeps the keyboard as a refusal shows
+	// above it, and its own undo rather than another text's.
+	let words = egui::TextEdit::multiline(&mut text.text)
+		.id_salt(("text", name))
+		.desired_rows(2)
+		.desired_width(f32::INFINITY);
+	let mut edits = vec![kit::named(ui.add(words), "Text")];
+	ui.add_space(6.0);
+	let pixels = |ui: &mut Ui, value: &mut u32, least: u32, label: egui::Response| {
+		let field = egui::DragValue::new(value).range(least..=TEXT_MAX);
+		ui.add(kit::Number::new(field).unit("px").width(84.0))
+			.labelled_by(label.id)
+	};
+	egui::Grid::new("text").num_columns(3).show(ui, |ui| {
+		let label = ui.label("Font size");
+		edits.push(pixels(ui, &mut text.size, 1, label));
+		edits.push(kit::named(color_ui(ui, &mut text.color), "Text color"));
+		ui.end_row();
+		let label = ui.label("Padding");
+		edits.push(pixels(ui, &mut text.padding, 0, label));
+		ui.end_row();
+		ui.label("Background");
+		let mut shown = text.background.is_some();
+		let toggle = ui.add(kit::Toggle::new(&mut shown).named("Background"));
+		if toggle.changed() {
+			text.background = shown.then_some(moq_scene::Rgba([0, 0, 0, 0x99]));
+		}
+		edits.push(toggle);
+		if let Some(background) = &mut text.background {
+			edits.push(kit::named(color_ui(ui, background), "Background color"));
+			ui.end_row();
+			let label = ui.label("Rounding");
+			edits.push(pixels(ui, &mut text.radius, 0, label));
+		}
+		ui.end_row();
+	});
+	// Every field is read, so each one's gesture starts as it takes focus.
+	let edits: Vec<_> = edits.iter().map(|edit| changed(edit, gestures)).collect();
+	edits.into_iter().flatten().next()
+}
+
+/// `item` showing `source` in place of its own, resized if both set their own
+/// size, as texts do, so one's shape never stretches the other.
+fn swapped(collection: &Collection, item: &Item, source: &str) -> Item {
+	let size = |name: &str| collection.sources.get(collection.capture(name)).and_then(Source::size);
+	let mut swapped = Item {
+		source: source.to_string(),
+		..item.clone()
+	};
+	if let (Some(was), Some(is)) = (size(&item.source), size(source)) {
+		swapped.resize(was, is);
+	}
+	swapped
+}
+
 /// The layer's source, `current`, as a dropdown of the show's pictures with
 /// its kind's icon before it; the one picked to show in its place, if
 /// another was.
@@ -1539,6 +1445,27 @@ mod tests {
 		assert_eq!(filters, vec![opacity(0.9), opacity(0.5)]);
 	}
 
+	/// A text shown in another's place keeps its own shape there, at the
+	/// layer's scale.
+	#[test]
+	fn a_swapped_text_is_never_stretched() {
+		let mut collection = Collection::new();
+		for name in ["Ada", "Grace Hopper, live from the studio"] {
+			collection.sources.insert(name.into(), Source::Text(Text::new(name)));
+		}
+		let size = |name: &str| collection.sources[name].size().unwrap();
+		let twice = |(width, height): (u32, u32)| Rect {
+			x: 64.0,
+			y: 32.0,
+			width: width as f32 * 2.0,
+			height: height as f32 * 2.0,
+		};
+		let item = Item::new("Ada", twice(size("Ada")));
+		let other = "Grace Hopper, live from the studio";
+		let swapped = swapped(&collection, &item, other);
+		assert_eq!((swapped.source.as_str(), swapped.rect), (other, twice(size(other))));
+	}
+
 	/// Emptying a scene takes its layers and the sources nothing else uses,
 	/// keeps every setting of its own, and undoes in one step.
 	#[test]
@@ -1559,10 +1486,6 @@ mod tests {
 			recorded: true,
 			safe: true,
 			audio: Some(audio),
-			arrangement: moq_scene::Arrangement::Grid,
-			portrait: moq_scene::Portrait {
-				arrangement: moq_scene::Arrangement::Column,
-			},
 			..collection.scenes[0].clone()
 		};
 		collection.scenes[0] = Scene {

@@ -29,7 +29,7 @@
 //!   edits to them settle, and takes or holds an outside edit to the scene file.
 //! - The UI runs on the main thread and edits [`State`] under its lock.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -140,11 +140,6 @@ pub struct State {
 	/// How many times the collection was reloaded from its files, so the UI
 	/// can let go of what a reload may have removed.
 	pub reloads: u64,
-	/// How many times an edit the UI did not make, such as a guest appearing
-	/// on their own, inserted or replaced a layer of a scene, and the count
-	/// each scene last did so at, so the UI can let go of a layer there whose
-	/// index it may have given to another. See [`shifted`](Self::shifted).
-	pub shifts: (u64, BTreeMap<String, u64>),
 	/// How many times the preview was taken to program, by a cut or a
 	/// transition, so the UI can mark each however it was fired.
 	pub takes: u64,
@@ -258,14 +253,6 @@ impl State {
 		Ok(())
 	}
 
-	/// Note that an edit the UI did not make inserted or replaced a layer of
-	/// `scene`.
-	pub fn shifted(&mut self, scene: &str) {
-		let (count, scenes) = &mut self.shifts;
-		*count += 1;
-		scenes.insert(scene.to_string(), *count);
-	}
-
 	/// Apply `draft`, a change the user did not make, such as a guest joining,
 	/// without recording it: it is not undone, and drops nothing that could be
 	/// redone. See [`History::apply_outside`] for what it may change.
@@ -318,35 +305,10 @@ impl State {
 		} else {
 			entries[from..position].iter().map(|&edit| edit.clone()).collect()
 		};
-		let moved = self.adopt(collection, &made)?;
-		match position < from {
-			true => self.undone(&moved),
-			false => self.hold(&moved),
-		}
+		self.adopt(collection, &made)?;
 		self.history = history;
 		self.edited();
 		Ok(())
-	}
-
-	/// Note each layer keeping clear in `moved`, as [`moved`] lists them, as
-	/// moved by hand: a redo or a reload put it elsewhere, so it stays where
-	/// the scene file has it until the content under it changes.
-	fn hold(&mut self, moved: &[Moved]) {
-		for moved in moved {
-			self.compositor.redone(moved.id, moved.rect);
-		}
-	}
-
-	/// Note each layer keeping clear in `moved`, as [`moved`] lists them, as
-	/// put back by an undo: one back where it was saved before a move by hand
-	/// held it, or before keeping clear was switched off, goes back to where
-	/// it was then, such as the slot it had glided to, so the undo puts back what the streamer saw; any other
-	/// holds, as [`hold`](Self::hold) says.
-	fn undone(&mut self, moved: &[Moved]) {
-		let now = kio::clock::now();
-		for moved in moved {
-			self.compositor.undone(moved.id, moved.rect, now);
-		}
 	}
 
 	/// Make `collection`, which the edits `made` led to from the current one,
@@ -355,9 +317,8 @@ impl State {
 	/// each edit read against the collection it was made to, and any
 	/// `collection` lacks is dropped. Edits that remove a scene on air, leave
 	/// one drawing the program, or make one another size than the program,
-	/// are refused, changing nothing. Returns the layers keeping clear it
-	/// saved elsewhere, as [`moved`] finds them.
-	fn adopt(&mut self, collection: Collection, made: &[Edit]) -> anyhow::Result<Vec<Moved>> {
+	/// are refused, changing nothing.
+	fn adopt(&mut self, collection: Collection, made: &[Edit]) -> anyhow::Result<()> {
 		let mut before = self.collection.clone();
 		let mut renames = Vec::with_capacity(made.len());
 		for edit in made {
@@ -365,18 +326,17 @@ impl State {
 			before.apply(edit)?;
 		}
 		keep_on_air(self.compositor.on_air(), &renames, &collection)?;
-		let moved = moved(&self.collection, &collection);
 		self.compositor.fit(&collection)?;
 		for renames in &renames {
 			self.compositor.rename(renames);
 		}
 		self.compositor.retain(&collection);
 		self.collection = collection;
-		// A removed scene may have been the one cued.
-		self.preview_cued();
+		// A removed scene may have been the one open off air.
+		self.preview_off_air();
 		self.renamed
 			.extend(renames.into_iter().filter(|renames| !renames.is_empty()));
-		Ok(moved)
+		Ok(())
 	}
 
 	/// The scene renames and removals since the last call, oldest first.
@@ -461,7 +421,7 @@ impl State {
 	pub fn cut(&mut self) -> anyhow::Result<()> {
 		self.compositor.cut(&self.collection, &self.sources)?;
 		self.takes += 1;
-		self.preview_cued();
+		self.preview_off_air();
 		Ok(())
 	}
 
@@ -477,22 +437,21 @@ impl State {
 		self.compositor
 			.transition(&self.collection, transition, &self.sources, now)?;
 		self.takes += 1;
-		self.preview_cued();
+		self.preview_off_air();
 		Ok(())
 	}
 
 	/// Take the scene called `scene` on program by the show's transition, as
 	/// its pad or hotkey does, following any rename the window has yet to move
 	/// a key through; the name it went on by. The scene on program stays as it
-	/// is, leaving nothing [cued](Self::cued). The preview follows, so nothing
-	/// is cued after a take either.
+	/// is. Either way, no scene is left open [off air](Self::off_air).
 	///
 	/// Refused, changing nothing, unless the scene can go on program, as
 	/// [`Collection::takes`] says.
 	pub fn take(&mut self, scene: &str, now: Instant) -> anyhow::Result<String> {
 		let scene = self.named(scene)?;
 		if self.compositor.program_scene() == Some(scene.as_str()) {
-			self.uncue();
+			self.back_to_live();
 			return Ok(scene);
 		}
 		self.collection.takes(&scene)?;
@@ -506,32 +465,24 @@ impl State {
 		Ok(scene)
 	}
 
-	/// The scene cued for Studio mode's TAKE and AUTO, or open for editing off
-	/// air: the one in preview, unless it is the one on program.
-	pub fn cued(&self) -> Option<&str> {
+	/// The scene open for editing off air, if one is: the one in preview,
+	/// unless it is the one on program.
+	pub fn off_air(&self) -> Option<&str> {
 		let preview = self.compositor.preview_scene()?;
 		(self.compositor.program_scene() != Some(preview)).then_some(preview)
 	}
 
-	/// Cue the scene called `scene`, as its pad or hotkey does in Studio mode,
-	/// following renames as [`take`](Self::take) does; the name it was cued
-	/// by. Its keyframes and overlays start over, as the audience will see
-	/// them, unless it was cued already. Cueing the scene on program leaves
-	/// nothing cued.
-	///
-	/// Refused, changing nothing, unless the scene can go on program.
-	pub fn cue(&mut self, scene: &str) -> anyhow::Result<String> {
-		let scene = self.named(scene)?;
-		self.collection.takes(&scene)?;
-		self.stage(&scene);
-		Ok(scene)
-	}
-
-	/// Open the scene called `scene` for editing off air: cue it as
-	/// [`cue`](Self::cue) does, even one that cannot go on program.
+	/// Open the scene called `scene` for editing off air, even one that cannot
+	/// go on program, following renames as [`take`](Self::take) does; the name
+	/// it opened by. Its keyframes start over, unless it was open already. The
+	/// scene on program is never open off air: opening it goes
+	/// [back to live](Self::back_to_live).
 	pub fn open_off_air(&mut self, scene: &str) -> anyhow::Result<String> {
 		let scene = self.named(scene)?;
-		self.stage(&scene);
+		if self.compositor.preview_scene() != Some(scene.as_str()) {
+			self.compositor.set_preview(Some(scene.clone()));
+		}
+		self.preview_off_air();
 		Ok(scene)
 	}
 
@@ -569,44 +520,21 @@ impl State {
 		None
 	}
 
-	/// Leave nothing cued, back to editing the scene on program.
-	pub fn uncue(&mut self) {
-		if self.cued().is_some() {
+	/// Leave no scene open off air, back to editing the one on program.
+	pub fn back_to_live(&mut self) {
+		if self.off_air().is_some() {
 			let program = self.compositor.program_scene().map(str::to_string);
 			self.compositor.set_preview(program);
 		}
-		self.preview_cued();
+		self.preview_off_air();
 	}
 
-	/// Put the cued scene on program: at once without a `transition`, or by
-	/// it, starting at its instant. The name it went on by.
-	///
-	/// Refused, changing nothing, while nothing is cued or the cued scene
-	/// cannot go on program.
-	pub fn take_cued(&mut self, transition: Option<(moq_scene::Transition, Instant)>) -> anyhow::Result<String> {
-		let scene = self.cued().context("nothing is cued")?.to_string();
-		match transition {
-			None => self.cut()?,
-			Some((transition, now)) => self.transition(transition, now)?,
-		}
-		Ok(scene)
-	}
-
-	/// Put the scene called `scene` in preview, unless it is there already,
-	/// where its keyframes play on.
-	fn stage(&mut self, scene: &str) {
-		if self.compositor.preview_scene() != Some(scene) {
-			self.compositor.set_preview(Some(scene.to_string()));
-		}
-		self.preview_cued();
-	}
-
-	/// Draw the preview while a scene is cued, which the window shows, and
-	/// not otherwise. Called on every change to what is cued, so a new cue is
-	/// drawn from the next render and never shows the one before, and a take
-	/// from a hotkey while the window is hidden stops drawing it.
-	fn preview_cued(&mut self) {
-		self.compositor.set_previewing(self.cued().is_some());
+	/// Draw the preview while a scene is open off air, which the window shows,
+	/// and not otherwise. Called on every change to which is, so a scene just
+	/// opened is drawn from the next render and never shows the one before,
+	/// and a take from a hotkey while the window is hidden stops drawing it.
+	fn preview_off_air(&mut self) {
+		self.compositor.set_previewing(self.off_air().is_some());
 	}
 
 	/// The scene called `scene`, following any rename the window has yet to
@@ -684,15 +612,6 @@ impl State {
 	fn edited(&mut self) {
 		self.stale = true;
 		self.edits.record();
-		self.remember();
-	}
-
-	/// Keep the placer of each layer that stopped keeping clear or left its
-	/// scene only while an undo or a redo can bring it back.
-	fn remember(&mut self) {
-		let held = self.collection.layers().flat_map(|(_, items)| items);
-		let ids = held.chain(self.history.items()).map(|item| item.id);
-		self.compositor.remember(ids);
 	}
 }
 
@@ -762,55 +681,19 @@ impl autosave::Document for State {
 			mut history,
 			dropped,
 		} = loaded;
-		// Each layer that was here before is the same layer, so its placer
-		// goes on.
+		// Each layer that was here before is the same layer.
 		collection.recognize(&self.collection);
 		history.align(&collection);
 		history.recognize(&self.history, &collection);
 		// A scene in preview or on program that the file no longer has, such as
 		// one renamed by hand, leaves it until another is picked.
-		let moved = self.adopt(collection, &[])?;
-		self.hold(&moved);
+		self.adopt(collection, &[])?;
 		self.history = history;
-		self.remember();
 		self.dropped = dropped;
 		self.reloads += 1;
 		self.stale = true;
 		Ok(())
 	}
-}
-
-/// A scene item keeping clear that an edit saved elsewhere, as [`moved`]
-/// finds it.
-#[derive(Clone, Debug, PartialEq)]
-struct Moved {
-	id: moq_scene::Id,
-	/// Where it is saved now.
-	rect: moq_scene::Rect,
-}
-
-/// Each scene item keeping clear in `after` that `before` saved at another
-/// x or y, had not keeping clear, or lacked, as an undo of its removal or
-/// of Keep always on top brings it back, each matched by its identity. A
-/// change of order alone moves nothing.
-fn moved(before: &Collection, after: &Collection) -> Vec<Moved> {
-	let was: HashMap<moq_scene::Id, &moq_scene::Item> = before
-		.layers()
-		.flat_map(|(_, items)| items)
-		.map(|item| (item.id, item))
-		.collect();
-	let stayed = |item: &moq_scene::Item| {
-		was.get(&item.id)
-			.is_some_and(|old| old.keep_clear.is_some() && (old.rect.x, old.rect.y) == (item.rect.x, item.rect.y))
-	};
-	let keeping = after.scenes.iter().flat_map(|scene| &scene.items);
-	keeping
-		.filter(|item| item.keep_clear.is_some() && !stayed(item))
-		.map(|item| Moved {
-			id: item.id,
-			rect: item.rect,
-		})
-		.collect()
 }
 
 /// Refuse edits, each read as its [`Collection::renames`], that remove a
@@ -1190,14 +1073,11 @@ pub struct Engine {
 	/// The path of every room followed this run, so the panic key still mutes
 	/// a guest added from a room left since.
 	rooms: Mutex<Vec<moq_net::Path>>,
-	/// Whether a guest who joins takes the next tile of the scene on program,
-	/// as the show's settings say.
-	guests_appear: std::sync::atomic::AtomicBool,
 	/// Each guest's return feed, once the studio's session in the room dials.
 	feeds: Mutex<Option<crate::feed::Feeds>>,
 	/// What the program's broadcasts share, on air or not.
 	pub program: Program,
-	/// Where broadcast sources, guests, and viewers' reports arrive from the
+	/// Where broadcast sources and guests arrive from the
 	/// relays the studio [watches](Self::watch), open even while none is.
 	subscribe: moq_net::origin::Producer,
 	/// A session to each relay set for the show, which only subscribes, so
@@ -1318,7 +1198,7 @@ impl Engine {
 			.find(|scene| collection.takes(&scene.name).is_ok());
 		compositor.set_preview(first.map(|scene| scene.name.clone()));
 		compositor.cut(&collection, &sources)?;
-		// Nothing is cued, so nothing shows the preview.
+		// No scene is open off air, so nothing shows the preview.
 		compositor.set_previewing(false);
 
 		let epoch = program.epoch;
@@ -1329,7 +1209,6 @@ impl Engine {
 				history,
 				dropped,
 				reloads: 0,
-				shifts: (0, BTreeMap::new()),
 				takes: 0,
 				sources,
 				compositor,
@@ -1358,7 +1237,6 @@ impl Engine {
 			clips: Default::default(),
 			room: Mutex::default(),
 			rooms: Mutex::default(),
-			guests_appear: Default::default(),
 			feeds: Mutex::default(),
 			program,
 			subscribe,
@@ -1434,17 +1312,6 @@ impl Engine {
 		self.rooms.lock().unwrap().clone()
 	}
 
-	/// Whether a guest who joins takes the next tile of the scene on program
-	/// on their own, rather than waiting under Add.
-	pub fn guests_appear(&self) -> bool {
-		self.guests_appear.load(std::sync::atomic::Ordering::Relaxed)
-	}
-
-	/// Set whether guests appear on their own, as the show's settings say.
-	pub fn set_guests_appear(&self, appear: bool) {
-		self.guests_appear.store(appear, std::sync::atomic::Ordering::Relaxed);
-	}
-
 	/// Set whether the sources on program encode their recent past for a
 	/// replay, as they do until told not to, or only while something reads
 	/// them.
@@ -1480,7 +1347,7 @@ impl Engine {
 		// the two never publish at once.
 		*joined = None;
 		*self.feeds.lock().unwrap() = None;
-		let Some(crate::guests::Joining { room, renewal, remotes }) = joining else {
+		let Some(crate::guests::Joining { room, renewal }) = joining else {
 			return Ok(());
 		};
 		anyhow::ensure!(!*self.stopped.borrow(), "the show is closing");
@@ -1500,9 +1367,6 @@ impl Engine {
 		let mut tasks = vec![self.until_stopped(crate::guests::run(self.clone(), room.clone(), announced))];
 		if let Some(renewal) = renewal {
 			tasks.push(self.until_stopped(renewal.run()));
-		}
-		if let Some(remotes) = remotes {
-			tasks.push(self.until_stopped(remotes.run()));
 		}
 		// Who has a return feed follows who is renewed, synced with the audio,
 		// including any change made since the feeds started.
@@ -2998,13 +2862,6 @@ impl Extras {
 		let path = moq_net::Path::new(name)
 			.and_then(|name| self.path.join(&name))
 			.with_context(|| format!("cannot publish scene `{name}`"))?;
-		if self.live {
-			let (_, echo) = health::echo(&self.path)?;
-			anyhow::ensure!(
-				path != echo,
-				"scene `{name}` would publish where viewers report back; rename it to publish it"
-			);
-		}
 		anyhow::ensure!(
 			name != moq_scene::composition::PATH,
 			"scene `{name}` would publish where the composition is; rename it to publish it"
@@ -3017,7 +2874,7 @@ impl Extras {
 		let config = moq_mux::catalog::Config::default()
 			.with_catalog(Default::default())
 			.with_clock(self.clock.clone());
-		let mut catalog = moq_scene::publish::Catalog::new(&mut broadcast, config)?;
+		let catalog = moq_scene::publish::Catalog::new(&mut broadcast, config)?;
 		let (input, options) = audio_options();
 		let rate = input.sample_rate;
 		let mut audio = moq_audio::encode::Producer::new(&mut broadcast, catalog.clone(), input, &options)?;
@@ -3047,20 +2904,13 @@ impl Extras {
 				}
 			}
 		});
-		// Its viewers report back beneath it, as the program's do.
-		if self.graded.is_some() {
-			health::solicit(&mut catalog, &path)?;
-		}
 		publication
 			.announce()
 			.with_context(|| format!("cannot announce the broadcast of scene `{name}`"))?;
-		let graded = match &self.graded {
-			Some(scenes) => {
-				let observer = hang::health::Observer::new(path.clone(), Some(publication.identity()));
-				Some(scenes.follow(name, observer, catalog.clone())?)
-			}
-			None => None,
-		};
+		let graded = self.graded.as_ref().map(|scenes| {
+			let observer = hang::health::Observer::new(path, Some(publication.identity()));
+			scenes.follow(name, observer, catalog.clone())
+		});
 
 		let renditions = Renditions {
 			gpu: self.gpu.clone(),
@@ -3717,185 +3567,6 @@ mod tests {
 		}
 	}
 
-	/// A layer keeping clear that an undo, a redo, or a reload saved
-	/// elsewhere, switched keeping clear back on, or brought back, as an undo
-	/// of its removal or of Keep always on top does, is listed as moved, by
-	/// its identity; one only resized, reordered, renamed with its scene, or
-	/// that does not keep clear is not.
-	#[test]
-	fn an_undo_or_a_reload_moves_by_hand() {
-		let mut before = red_canvas().collection;
-		let rect = moq_scene::Rect {
-			x: 400.0,
-			y: 200.0,
-			width: 100.0,
-			height: 100.0,
-		};
-		let keeping = || moq_scene::Item {
-			keep_clear: Some(moq_scene::KeepClear::default()),
-			..moq_scene::Item::new("red", rect)
-		};
-		(before.scenes[0].items).extend([keeping(), keeping(), keeping()]);
-		before.scenes[0].items.push(moq_scene::Item::new("red", rect));
-		before.scenes[0].items.push(moq_scene::Item::new("red", rect));
-		let id = |collection: &Collection, index: usize| collection.scenes[0].items[index].id;
-		let moved = |id, rect| Moved { id, rect };
-		let elsewhere = moq_scene::Rect { x: 300.0, ..rect };
-
-		let mut after = before.clone();
-		let items = &mut after.scenes[0].items;
-		items[1].rect.x = 300.0;
-		items[2].rect.width = 50.0;
-		items[4].rect.x = 300.0;
-		items[5].keep_clear = Some(moq_scene::KeepClear::default());
-		assert_eq!(
-			super::moved(&before, &after),
-			[moved(id(&before, 1), elsewhere), moved(id(&before, 5), rect)]
-		);
-
-		// Two keeping clear of the same source swapped, as an undo of a
-		// change of order does, in a renamed scene: neither moved.
-		let mut swapped = before.clone();
-		swapped.scenes[0].items.swap(1, 3);
-		swapped.scenes[0].name = "Renamed".into();
-		assert_eq!(super::moved(&before, &swapped), []);
-
-		// Brought back where it was, by an undo of its removal or of Keep
-		// always on top.
-		let mut removed = before.clone();
-		let gone = removed.scenes[0].items.remove(2);
-		assert_eq!(super::moved(&removed, &before), [moved(gone.id, rect)]);
-		removed.top.push(moq_scene::Item {
-			keep_clear: None,
-			..gone
-		});
-		assert_eq!(super::moved(&removed, &before), [moved(id(&before, 2), rect)]);
-	}
-
-	/// An undo of a move by hand puts a layer keeping clear back as it was
-	/// before the move, and a redo holds it again. An undo of an edit made
-	/// in the collection rather than by a gesture, which held nothing, holds
-	/// it where it puts it.
-	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a GPU device; run by just render-sw"]
-	async fn an_undo_puts_back_a_layer_keeping_clear() {
-		let dir = tempfile::tempdir().unwrap();
-		let mut loaded = red_canvas();
-		let rect = moq_scene::Rect {
-			x: 400.0,
-			y: 200.0,
-			width: 100.0,
-			height: 100.0,
-		};
-		loaded.collection.scenes[0].items.push(moq_scene::Item {
-			keep_clear: Some(moq_scene::KeepClear::default()),
-			..moq_scene::Item::new("red", rect)
-		});
-		loaded.collection.sources.insert(
-			"blue".into(),
-			moq_scene::Source::Color {
-				color: moq_scene::Rgba([0, 0, 255, 255]),
-			},
-		);
-		let slot = moq_scene::Rect { y: 0.0, ..rect };
-		(loaded.collection.scenes[0].items).push(moq_scene::Item::new("blue", slot));
-		let main = loaded.collection.scenes[0].name.clone();
-		let red = loaded.collection.scenes[0].items[1].id;
-		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
-		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
-		let engine = start(gpu, Vec::new(), dir.path(), autosave, loaded)
-			.await
-			.expect("the studio starts");
-		let placed = |at: moq_scene::Rect, held: bool| {
-			let engine = &engine;
-			async move {
-				loop {
-					let placement = engine.state.lock().unwrap().compositor.placement(red).cloned();
-					if placement.is_some_and(|placement| placement.rect == at && placement.held == held) {
-						return;
-					}
-					kio::clock::sleep(Duration::from_millis(10)).await;
-				}
-			}
-		};
-		kio::clock::timeout(TIMEOUT, placed(rect, false))
-			.await
-			.expect("placed where it is saved");
-
-		let commit = |to: moq_scene::Rect, by_hand: bool| {
-			let mut state = engine.state.lock().unwrap();
-			if by_hand {
-				state.compositor.hold(red);
-			}
-			let collection = state.collection();
-			let item = collection.scenes[0].items[1].clone();
-			let mut draft = collection.draft("Move `red`");
-			let layer = moq_scene::Layer::scene(main.as_str());
-			draft.set_item(&layer, 1, moq_scene::Item { rect: to, ..item }).unwrap();
-			state.commit(draft, None).unwrap();
-		};
-
-		let moved = moq_scene::Rect { x: 200.0, ..rect };
-		commit(moved, true);
-		kio::clock::timeout(TIMEOUT, placed(moved, true))
-			.await
-			.expect("a move by hand holds it");
-		engine.state.lock().unwrap().undo().unwrap();
-		kio::clock::timeout(TIMEOUT, placed(rect, false))
-			.await
-			.expect("the undo puts it back as it was");
-		engine.state.lock().unwrap().redo().unwrap();
-		kio::clock::timeout(TIMEOUT, placed(moved, true))
-			.await
-			.expect("the redo holds it");
-		engine.state.lock().unwrap().undo().unwrap();
-		kio::clock::timeout(TIMEOUT, placed(rect, false))
-			.await
-			.expect("undone again, it is back");
-
-		commit(moved, false);
-		kio::clock::timeout(TIMEOUT, placed(moved, false))
-			.await
-			.expect("an edit is no move by hand");
-		engine.state.lock().unwrap().undo().unwrap();
-		kio::clock::timeout(TIMEOUT, placed(rect, true))
-			.await
-			.expect("the undo holds it");
-
-		// Swapped with another layer, as a drop into its slot does, it stops
-		// keeping clear; the undo takes its placer back from where it was
-		// parked rather than starting over.
-		{
-			let mut state = engine.state.lock().unwrap();
-			let collection = state.collection();
-			let items = &collection.scenes[0].items;
-			let (red, blue) = (items[1].clone(), items[2].clone());
-			let mut draft = collection.draft("Swap `red` into the slot");
-			let layer = moq_scene::Layer::scene(main.as_str());
-			draft.set_item(&layer, 1, blue).unwrap();
-			let parked = moq_scene::Item {
-				keep_clear: None,
-				..red
-			};
-			draft.set_item(&layer, 2, parked).unwrap();
-			state.commit(draft, None).unwrap();
-		}
-		// The render that drops its keeper parks it.
-		kio::clock::timeout(TIMEOUT, async {
-			while engine.state.lock().unwrap().compositor.placement(red).is_some() {
-				kio::clock::sleep(Duration::from_millis(10)).await;
-			}
-		})
-		.await
-		.expect("the swap parks it");
-		engine.state.lock().unwrap().undo().unwrap();
-		kio::clock::timeout(TIMEOUT, placed(rect, true))
-			.await
-			.expect("the undo of the swap takes back its held placer");
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
-	}
-
 	/// Frames the recording's own encoder encoded.
 	fn recorded(engine: &Engine) -> u64 {
 		engine.stats.recording.renditions[Role::Record as usize]
@@ -4440,13 +4111,12 @@ mod tests {
 		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
 	}
 
-	/// A cue waits in preview until TAKE or AUTO. Only a scene that can go on
-	/// air is cued, but any opens off air,
-	/// and the scene on program is never cued: cueing it, or taking it,
-	/// clears the cue.
+	/// Any scene opens off air, even one that cannot go on program, and stays
+	/// off program until taken. The scene on program is never open off air:
+	/// opening it, or taking any scene, goes back to live.
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device; run by just render-sw"]
-	async fn a_cue_waits_for_take() {
+	async fn a_scene_opens_off_air_until_taken() {
 		let dir = tempfile::tempdir().unwrap();
 		let mut loaded = red_canvas();
 		let collection = &mut loaded.collection;
@@ -4471,40 +4141,36 @@ mod tests {
 			let mut state = engine.state.lock().unwrap();
 			let now = kio::clock::now();
 			let takes = state.takes;
-			assert_eq!(state.cued(), None);
-			assert!(state.take_cued(None).is_err(), "nothing to take");
+			assert_eq!(state.off_air(), None);
 
-			assert_eq!(state.cue("Guest").unwrap(), "Guest");
-			assert_eq!(state.cued(), Some("Guest"));
+			assert_eq!(state.open_off_air("Guest").unwrap(), "Guest");
+			assert_eq!(state.off_air(), Some("Guest"));
 			assert_eq!(state.compositor.program_scene(), Some(main.as_str()), "still on air");
 			assert_eq!(state.takes, takes);
-			assert!(state.cue("Portrait").is_err(), "it cannot go on air");
-			assert_eq!(state.cued(), Some("Guest"), "a refused cue changes nothing");
-			assert_eq!(state.cue(&main).unwrap(), main);
-			assert_eq!(state.cued(), None, "cueing the scene on air clears the cue");
+			assert_eq!(state.open_off_air(&main).unwrap(), main);
+			assert_eq!(state.off_air(), None, "the scene on air is edited live");
 
 			assert_eq!(state.open_off_air("Portrait").unwrap(), "Portrait");
-			assert_eq!(state.cued(), Some("Portrait"), "any scene opens off air");
-			let refused = state.take_cued(None).unwrap_err();
+			assert_eq!(state.off_air(), Some("Portrait"), "any scene opens off air");
+			let refused = state.take("Portrait", now).unwrap_err();
 			assert!(format!("{refused:#}").contains("cannot go on program"), "{refused:#}");
+			assert_eq!(state.off_air(), Some("Portrait"), "a refused take changes nothing");
 			assert_eq!(state.compositor.program_scene(), Some(main.as_str()));
 			assert_eq!(state.take(&main, now).unwrap(), main);
-			assert_eq!(state.cued(), None, "taking the scene on air goes back to live");
+			assert_eq!(state.off_air(), None, "taking the scene on air goes back to live");
 
-			state.cue("Guest").unwrap();
-			let fade = state.collection().transition.clone();
-			assert_eq!(state.take_cued(Some((fade, now))).unwrap(), "Guest");
+			state.open_off_air("Guest").unwrap();
+			assert_eq!(state.take("Guest", now).unwrap(), "Guest");
 			assert_eq!(state.compositor.program_scene(), Some("Guest"));
-			assert!(state.compositor.transitioning(), "AUTO, by the show's fade");
-			assert_eq!(state.cued(), None);
-			state.cue(&main).unwrap();
-			assert_eq!(state.take_cued(None).unwrap(), main);
-			assert!(!state.compositor.transitioning(), "TAKE, at once");
+			assert!(state.compositor.transitioning(), "by the show's fade");
+			assert_eq!(state.off_air(), None);
+			state.take(&main, now).unwrap();
+			state.end_transition();
 			assert_eq!(state.takes, takes + 2);
 
-			state.cue("Guest").unwrap();
-			state.uncue();
-			assert_eq!(state.cued(), None);
+			state.open_off_air("Guest").unwrap();
+			state.back_to_live();
+			assert_eq!(state.off_air(), None);
 			assert_eq!(state.compositor.program_scene(), Some(main.as_str()));
 
 			// Viewers still see a scene leaving in a transition, a published
@@ -4514,8 +4180,8 @@ mod tests {
 			state.take("Guest", now).unwrap();
 			let leaving = state.seen(&main).expect("leaving in the fade");
 			assert!(leaving.contains("transition"), "{leaving}");
-			state.cue(&main).unwrap();
-			state.take_cued(None).unwrap();
+			state.take(&main, now).unwrap();
+			state.end_transition();
 			let collection = state.collection();
 			let index = collection
 				.scenes
@@ -4544,8 +4210,7 @@ mod tests {
 			assert_eq!(state.seen("Portrait"), Some(format!("`{main}` shows it")));
 		}
 
-		// A scene's key, from the hotkey thread or a button, cues in Studio
-		// mode and takes otherwise.
+		// A scene's key, from the hotkey thread or a button, takes it.
 		let stream = crate::stream::Stream::load(
 			&dir.path().join("show.toml"),
 			Default::default(),
@@ -4559,23 +4224,12 @@ mod tests {
 			stream,
 			tokio::runtime::Handle::current(),
 		));
-		use crate::mods::Mod;
-		for each in [Mod::Studio, Mod::Review, Mod::Remote] {
-			controls.mods.set(each, true);
-		}
-		controls.set_studio(true);
-		controls.scene(&mut engine.state.lock().unwrap(), "Guest").unwrap();
-		{
-			let state = engine.state.lock().unwrap();
-			assert_eq!(state.cued(), Some("Guest"), "Studio mode cues");
-			assert_eq!(state.compositor.program_scene(), Some(main.as_str()));
-		}
-		controls.set_studio(false);
+		controls.mods.set(crate::mods::Mod::Review, true);
 		controls.fire(&crate::controls::Action::Scene("Guest".into())).unwrap();
 		{
 			let state = engine.state.lock().unwrap();
-			assert_eq!(state.compositor.program_scene(), Some("Guest"), "otherwise it takes");
-			assert_eq!(state.cued(), None);
+			assert_eq!(state.compositor.program_scene(), Some("Guest"));
+			assert_eq!(state.off_air(), None);
 		}
 
 		// The palette says why an action cannot run now, and what it says is
@@ -4584,8 +4238,6 @@ mod tests {
 			use crate::controls::Action;
 			let state = engine.state.lock().unwrap();
 			let refused = |action: Action| controls.refused(&state, &action);
-			assert_eq!(refused(Action::Cut).as_deref(), Some("nothing is cued"));
-			assert_eq!(refused(Action::Transition).as_deref(), Some("nothing is cued"));
 			assert_eq!(
 				refused(Action::Scene("Portrait".into())),
 				state.collection().refuses("Portrait")
@@ -4606,56 +4258,8 @@ mod tests {
 			assert!(refused(Action::Mute("nobody".into())).is_some());
 			assert!(Action::listed(&state, &Default::default()).contains(&Action::Scene("Portrait".into())));
 		}
-		for (action, why) in [
-			(crate::controls::Action::Cut, "nothing is cued"),
-			(crate::controls::Action::EndStream, "the program is not on air"),
-		] {
-			let err = controls.fire(&action).unwrap_err();
-			assert_eq!(format!("{err:#}"), why);
-		}
-
-		// A phone paired as a remote shows the pads and mutes the palette
-		// lists, with the tally, and presses as a key does.
-		{
-			use crate::controls::Action;
-			use crate::guests::remote::Board;
-			let desk = controls.desk();
-			let pads: Vec<&str> = desk.scenes.iter().map(|pad| pad.name.as_str()).collect();
-			assert!(pads.contains(&"Guest") && pads.contains(&main.as_str()), "{pads:?}");
-			let portrait = desk.scenes.iter().find(|pad| pad.name == "Portrait").unwrap();
-			assert!(portrait.refused.is_some(), "a pad says why it cannot go on");
-			assert_eq!(desk.program.as_deref(), Some("Guest"));
-			assert_eq!(desk.take_refused.as_deref(), Some("nothing is cued"));
-			let mutes: Vec<String> = Action::listed(&engine.state.lock().unwrap(), &Default::default())
-				.into_iter()
-				.filter_map(|action| match action {
-					Action::Mute(name) => Some(name),
-					_ => None,
-				})
-				.collect();
-			let sounds: Vec<String> = desk.sounds.iter().map(|sound| sound.name.clone()).collect();
-			assert_eq!(sounds, mutes, "the palette's mutes, in its order");
-			assert!(!desk.studio);
-			let take = |scene: &str| controls.clone().press(&Action::Scene(scene.into()));
-			assert_eq!(take(&main), Ok(format!("took `{main}`")));
-			assert_eq!(controls.desk().program.as_deref(), Some(main.as_str()));
-			take("Guest").unwrap();
-
-			// With Studio mode's mod off, a phone cannot TAKE or AUTO what the
-			// off-air banner cued, though the banner itself can.
-			controls.mods.set(Mod::Studio, false);
-			crate::controls::cue(&mut engine.state.lock().unwrap(), &main).unwrap();
-			for action in [Action::Cut, Action::Transition] {
-				assert_eq!(
-					controls.clone().press(&action),
-					Err("Studio mode is off in the studio's MODS page".into())
-				);
-			}
-			assert_eq!(controls.desk().program.as_deref(), Some("Guest"));
-			assert_eq!(controls.fire(&Action::Cut).unwrap(), format!("took `{main}`"));
-			take("Guest").unwrap();
-			controls.mods.set(Mod::Studio, true);
-		}
+		let err = controls.fire(&crate::controls::Action::EndStream).unwrap_err();
+		assert_eq!(format!("{err:#}"), "the program is not on air");
 
 		// A sound's key or palette row flips its mute, an edit undo takes back.
 		let mute = crate::controls::Action::Mute("host".into());
@@ -4669,15 +4273,11 @@ mod tests {
 		);
 		assert!(engine.state.lock().unwrap().collection().audio["host"].muted);
 		assert!(controls.fire(&crate::controls::Action::Mute("nobody".into())).is_err());
-		// A source with no sound has no mute, from a key or a phone.
+		// A source with no sound has no mute.
 		let silent = crate::controls::Action::Mute("red".into());
 		let err = controls.fire(&silent).unwrap_err();
 		assert_eq!(format!("{err:#}"), "`red` has no sound");
 		assert!(!engine.state.lock().unwrap().collection().audio.contains_key("red"));
-		{
-			use crate::guests::remote::Board;
-			assert_eq!(controls.clone().press(&silent), Err("`red` has no sound".into()));
-		}
 		let stopping = engine.clone();
 		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
 	}
@@ -4993,7 +4593,7 @@ mod tests {
 	/// the program's, at its own size, with audio of its own, and holds one
 	/// more encode session.
 	/// What only it shows is shown but not on program. Health grades its
-	/// video beside the program, with its own viewers. Unpublishing
+	/// video beside the program. Unpublishing
 	/// it, or quitting, ends its video and then its catalog cleanly for a
 	/// viewer the relay serves, then its broadcast; unpublishing gives its
 	/// session back.
@@ -5094,7 +4694,7 @@ mod tests {
 			assert!(state.shown().contains("corner"));
 			assert!(!state.on_program().contains("corner"));
 		}
-		assert!(catalog.echo.is_some(), "its viewers are asked for feedback");
+		assert!(catalog.echo.is_none(), "scene catalogs never request viewer reports");
 		// Health grades it beside the program, from what it writes.
 		let graded = |engine: &Engine| {
 			let report = engine.health.lock().unwrap();
@@ -5732,9 +5332,7 @@ mod tests {
 			panic!("the program at both sizes, and only it: {sizes:?}");
 		};
 		let video = video.clone();
-		// Viewers are asked for feedback beneath the broadcast from its first catalog.
-		let echo = catalog.echo.as_ref().expect("the catalog solicits feedback");
-		assert_eq!(echo.path.as_str(), "studio/viewers");
+		assert!(catalog.echo.is_none(), "the program never requests viewer reports");
 		assert_eq!(engine.stats.sessions.open(), 1, "the half size is not watched yet");
 		returned(&engine, &catalog).await;
 		let mut pictures = subscribe(&broadcast, &video, config).await;
@@ -5903,7 +5501,14 @@ mod tests {
 							.iter()
 							.all(|track| track.sent.is_some_and(|sent| sent.as_bps() > 0));
 					let connected = matches!(&report.relays[..], [relay] if relay.state == health::State::Connected);
-					if connected && sending {
+					let uplink = &report.uplink;
+					if connected
+						&& sending && uplink.rtt.is_some()
+						&& uplink.loss.is_some()
+						&& uplink.media.is_some()
+						&& uplink.sent.is_some_and(|sent| sent.as_bps() > 0)
+						&& uplink.lost_packets.is_some()
+					{
 						return;
 					}
 				}
@@ -6392,230 +5997,6 @@ mod tests {
 			url: connect.clone(),
 		}]);
 		assert!(engine.watched().is_empty(), "no relay is watched once stopped");
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
-	}
-
-	/// A guest whose camera comes online in the room takes the next tile of
-	/// the scene on program once the show says guests appear on their own, as
-	/// an edit the host can undo, which a reconnect leaves undone; before
-	/// that, for their screen, once the host removed them, and while four
-	/// guests there fill the tiles, they wait under Add.
-	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a GPU device; run by just render-sw"]
-	async fn a_guest_appears_in_the_next_tile_once_the_show_says_so() {
-		use crate::guests::{Joining, Room, tests};
-
-		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
-		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
-		let mut loaded = red_canvas();
-		let scene = loaded.collection.scenes[0].name.clone();
-		let main = &mut loaded.collection.scenes[0].items[0];
-		main.slot = Some(moq_scene::Slot::Main);
-		main.rect = moq_scene::Rect::default();
-		let engine = start(gpu, Vec::new(), dir.path(), autosave, loaded)
-			.await
-			.expect("the studio starts");
-		let connect = url::Url::parse("https://relay.example/show").unwrap();
-		let page = url::Url::parse("https://studio.example/join/").unwrap();
-		let key = tests::key("show/guests", &[""], &[""]);
-		let room = Room::new(&connect, "guests", key, page, tests::EXPIRY).unwrap();
-		engine.join(Some(Joining::offline(room))).unwrap();
-		let items = |engine: &Engine| -> Vec<(String, Option<moq_scene::Slot>)> {
-			let state = engine.state.lock().unwrap();
-			let items = &state.collection().scene(&scene).unwrap().items;
-			items.iter().map(|item| (item.source.clone(), item.slot)).collect()
-		};
-		let joined = |name: &'static str| {
-			let engine = engine.clone();
-			kio::clock::timeout(TIMEOUT, async move {
-				while !engine.state.lock().unwrap().collection().sources.contains_key(name) {
-					kio::clock::sleep(Duration::from_millis(10)).await;
-				}
-			})
-		};
-
-		let _bob = engine
-			.subscribe
-			.route("guests/bob/camera.hang", Default::default())
-			.unwrap();
-		joined("bob").await.expect("bob joins");
-		assert_eq!(
-			items(&engine),
-			[("red".into(), Some(moq_scene::Slot::Main))],
-			"bob waits under Add"
-		);
-
-		engine.set_guests_appear(true);
-		let _screen = engine
-			.subscribe
-			.route("guests/alice/screen.hang", Default::default())
-			.unwrap();
-		joined("alice screen").await.expect("alice's screen joins");
-		let _camera = engine
-			.subscribe
-			.route("guests/alice/camera.hang", Default::default())
-			.unwrap();
-		kio::clock::timeout(TIMEOUT, async {
-			while items(&engine).len() < 2 {
-				kio::clock::sleep(Duration::from_millis(10)).await;
-			}
-		})
-		.await
-		.expect("alice appears");
-		let tiled = [
-			("red".into(), Some(moq_scene::Slot::Main)),
-			("alice".into(), Some(moq_scene::Slot::Tile)),
-		];
-		assert_eq!(items(&engine), tiled, "alice's camera alone, in a tile");
-		let undone = engine.state.lock().unwrap().undo().unwrap();
-		assert_eq!(undone, Some(format!("`alice` joins `{scene}`")));
-		assert_eq!(items(&engine).len(), 1, "an undo takes her out");
-		assert!(
-			engine.state.lock().unwrap().collection().sources.contains_key("alice"),
-			"and leaves her under Add"
-		);
-
-		// Removed from scenes, a guest whose link still works waits under Add.
-		engine.room().unwrap().stop_renewing("carol").unwrap();
-		let _carol = engine
-			.subscribe
-			.route("guests/carol/camera.hang", Default::default())
-			.unwrap();
-		joined("carol").await.expect("carol joins");
-		assert_eq!(items(&engine).len(), 1, "a removed guest takes no tile");
-
-		let shown = |name: &'static str| {
-			let engine = engine.clone();
-			kio::clock::timeout(TIMEOUT, async move {
-				while !items(&engine).iter().any(|(source, _)| source == name) {
-					kio::clock::sleep(Duration::from_millis(10)).await;
-				}
-			})
-		};
-		let offline = |name: &'static str| {
-			let engine = engine.clone();
-			kio::clock::timeout(TIMEOUT, async move {
-				while engine.room().unwrap().participants()[name].camera {
-					kio::clock::sleep(Duration::from_millis(10)).await;
-				}
-			})
-		};
-		// The host took her off, so rejoining leaves her under Add.
-		drop(_camera);
-		offline("alice").await.expect("alice leaves");
-		let _camera = engine
-			.subscribe
-			.route("guests/alice/camera.hang", Default::default())
-			.unwrap();
-		kio::clock::timeout(TIMEOUT, async {
-			while !engine.room().unwrap().participants()["alice"].camera {
-				kio::clock::sleep(Duration::from_millis(10)).await;
-			}
-		})
-		.await
-		.expect("alice is back");
-		assert_eq!(items(&engine).len(), 1, "an undone appearance stays undone");
-
-		// Four guests there fill the tiles; one leaving frees a place, which
-		// the next takes in his tile, so his coming back makes no fifth.
-		let mut cameras = Vec::new();
-		for name in ["dave", "erin", "frank", "ivy"] {
-			let path = format!("guests/{name}/camera.hang");
-			cameras.push(engine.subscribe.route(path, Default::default()).unwrap());
-			shown(name).await.expect("a guest appears");
-		}
-		let _gus = engine
-			.subscribe
-			.route("guests/gus/camera.hang", Default::default())
-			.unwrap();
-		joined("gus").await.expect("gus joins");
-		assert!(
-			!items(&engine).iter().any(|(source, _)| source == "gus"),
-			"a fifth waits"
-		);
-		// A mix of the host's own holding dave keeps him once his tile goes.
-		{
-			let mut state = engine.state.lock().unwrap();
-			assert!(
-				state
-					.collection()
-					.heard(moq_scene::AudioScene::DEFAULT)
-					.contains("dave"),
-				"dave is heard on program"
-			);
-			let mut scenes = state.collection().audio_scenes.clone();
-			let mut headphones = moq_scene::AudioScene::new("Headphones");
-			headphones.sounds.insert("dave".into());
-			scenes.push(headphones);
-			let mut draft = state.collection().draft("Headphones");
-			draft.set_audio_scenes(scenes).unwrap();
-			// And the host hid dave's tile, which the next guest takes shown.
-			let scene = state.collection().scenes[0].name.clone();
-			let at = (state.collection().scenes[0].items.iter())
-				.position(|item| item.source == "dave")
-				.unwrap();
-			let hidden = moq_scene::Item {
-				visible: false,
-				..state.collection().scenes[0].items[at].clone()
-			};
-			draft.set_item(&moq_scene::Layer::scene(&scene), at, hidden).unwrap();
-			state.commit(draft, None).unwrap();
-		}
-		drop(cameras.remove(0));
-		offline("dave").await.expect("dave leaves");
-		let shifts = engine.state.lock().unwrap().shifts.0;
-		let _hal = engine
-			.subscribe
-			.route("guests/hal/camera.hang", Default::default())
-			.unwrap();
-		shown("hal").await.expect("hal takes the place dave left");
-		{
-			let state = engine.state.lock().unwrap();
-			let shifted = state.shifts.1.get(&scene).is_some_and(|at| *at > shifts);
-			assert!(
-				shifted,
-				"hal's appearance shifted the scene, so the UI lets go of a layer there"
-			);
-			let hal = state.collection().scenes[0]
-				.items
-				.iter()
-				.find(|item| item.source == "hal");
-			assert!(
-				hal.is_some_and(|hal| hal.visible && hal.auto),
-				"shown, in a tile of his own"
-			);
-		}
-		assert!(
-			!items(&engine).iter().any(|(source, _)| source == "dave"),
-			"in dave's tile"
-		);
-		{
-			let state = engine.state.lock().unwrap();
-			let heard = |audio: &str| state.collection().heard(audio).contains("dave");
-			assert!(!heard(moq_scene::AudioScene::DEFAULT), "nor is he heard on program");
-			assert!(heard("Headphones"), "but still in the host's own mix");
-		}
-		let _dave = engine
-			.subscribe
-			.route("guests/dave/camera.hang", Default::default())
-			.unwrap();
-		kio::clock::timeout(TIMEOUT, async {
-			while !engine.room().unwrap().participants()["dave"].camera {
-				kio::clock::sleep(Duration::from_millis(10)).await;
-			}
-		})
-		.await
-		.expect("dave is back");
-		let guests = items(&engine)
-			.iter()
-			.filter(|(_, slot)| *slot == Some(moq_scene::Slot::Tile))
-			.count();
-		assert_eq!(guests, 4, "dave back waits under Add, the tiles full");
-
-		engine.stop();
 		kio::clock::timeout(TIMEOUT, engine.close())
 			.await
 			.expect("the studio closes");

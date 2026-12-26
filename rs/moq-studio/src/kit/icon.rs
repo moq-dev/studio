@@ -18,7 +18,6 @@ pub enum Icon {
 	Shown,
 	Hidden,
 	Panic,
-	StudioMode,
 	Add,
 	Close,
 	Rename,
@@ -77,8 +76,6 @@ pub enum Icon {
 	Search,
 	/// A moment marked in the show.
 	Marker,
-	/// A phone paired as a remote.
-	Phone,
 	/// Opens the menu of what a pad or row can do.
 	More,
 }
@@ -86,7 +83,7 @@ pub enum Icon {
 impl Icon {
 	/// Every icon, for the gallery.
 	#[cfg(test)]
-	pub const ALL: [Self; 67] = [
+	pub const ALL: [Self; 65] = [
 		Self::Undo,
 		Self::Redo,
 		Self::Settings,
@@ -98,7 +95,6 @@ impl Icon {
 		Self::Shown,
 		Self::Hidden,
 		Self::Panic,
-		Self::StudioMode,
 		Self::Add,
 		Self::Close,
 		Self::Rename,
@@ -152,7 +148,6 @@ impl Icon {
 		Self::Info,
 		Self::Search,
 		Self::Marker,
-		Self::Phone,
 		Self::More,
 	];
 
@@ -169,7 +164,6 @@ impl Icon {
 			Self::Shown => include_image!("../../assets/icons/eye.svg"),
 			Self::Hidden => include_image!("../../assets/icons/eye-off.svg"),
 			Self::Panic => include_image!("../../assets/icons/shield.svg"),
-			Self::StudioMode => include_image!("../../assets/icons/columns-2.svg"),
 			Self::Add => include_image!("../../assets/icons/plus.svg"),
 			Self::Close => include_image!("../../assets/icons/x.svg"),
 			Self::Rename => include_image!("../../assets/icons/pencil.svg"),
@@ -223,7 +217,6 @@ impl Icon {
 			Self::Info => include_image!("../../assets/icons/info.svg"),
 			Self::Search => include_image!("../../assets/icons/search.svg"),
 			Self::Marker => include_image!("../../assets/icons/flag.svg"),
-			Self::Phone => include_image!("../../assets/icons/smartphone.svg"),
 			Self::More => include_image!("../../assets/icons/ellipsis.svg"),
 		}
 	}

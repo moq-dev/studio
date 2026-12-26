@@ -1,6 +1,6 @@
 /**
- * What the join page and the remote share: finding their elements, saying what
- * failed, and reading the link they were opened with out of the address bar.
+ * Find join page elements, show failures, and read the guest's link from
+ * the address bar.
  *
  * @module
  */

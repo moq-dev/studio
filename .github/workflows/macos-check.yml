@@ -29,13 +29,19 @@ jobs:
           persist-credentials: false
           submodules: true
 
-      - uses: ./.github/actions/nix
+      - uses: kixel-ai/quest/.github/actions/setup-nix@7248306aa0b4ee346a2610e15f11fad87df0eb2e # v0.39.33
+
+      - name: Install Quest
+        env:
+          NIX_CONFIG: access-tokens = github.com=${{ github.token }}
+        run: |
+          # Unpinned on purpose; the logged revision reproduces a failed run.
+          rev=$(nix flake metadata --accept-flake-config --json github:kixel-ai/quest | jq -er .revision)
+          echo "Quest revision $rev"
+          nix build --accept-flake-config --out-link "$RUNNER_TEMP/quest" "github:kixel-ai/quest/$rev"
+          echo "$RUNNER_TEMP/quest/bin" >> "$GITHUB_PATH"
 
       - name: Check
         run: |
-          rev=$(jq -er '.nodes[.nodes.root.inputs.quest].locked.rev' flake.lock)
-          echo "Quest revision $rev"
-          nix build --out-link "$RUNNER_TEMP/quest" "github:kixel-ai/quest/$rev"
-          "$RUNNER_TEMP/quest/bin/quest" --version
-          export PATH="$RUNNER_TEMP/quest/bin:$PATH"
+          quest --version
           nix develop --command just ci

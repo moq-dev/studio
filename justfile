@@ -2,14 +2,28 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 # The device, codec, and browser features off by default, which every check
 # covers too.
-features := "moq-scene/capture,moq-studio/capture,moq-studio/openh264,moq-studio/pipewire,moq-studio/cef"
+features := "moq-scene/capture,moq-studio/capture,moq-studio/openh264,moq-studio/vaapi,moq-studio/pipewire,moq-studio/cef"
+
+# The ignored tests each recipe runs, as nextest filters.
+# `sh/check-ignored-tests.sh` reads `<recipe>_filter` to find a test its recipe
+# misses, so each names its package, as the recipe's `-p` does.
+render_sw_scene := "package(=moq-scene) & kind(lib) & (test(/^compositor::tests::/) | test(/^dark::tests::/) | test(/^browser::layers::tests::/))"
+render_sw_pipewire := "package(=moq-studio) & test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app)"
+render_sw_studio := "package(=moq-studio) & ((test(/^engine::tests::/) - (" + render_sw_pipewire + ")) | test(/^watch::tests::/) | test(=probe::tests::times_every_canvas) | binary(control))"
+render_sw_browser := "package(=moq-studio) & binary(browser)"
+render_sw_filter := "(" + render_sw_scene + ") | (" + render_sw_studio + ") | (" + render_sw_browser + ") | (" + render_sw_pipewire + ")"
+shots_filter := "package(=moq-studio) & test(/^shots::/)"
+v4l2loopback_filter := "package(=moq-studio-v4l2)"
 
 # List the available development commands.
 default:
     @just --list
 
 # Lint the repository tooling, the quest tree, the join page, and the workspace.
-check:
+check: check-other check-rust
+
+# Lint everything but the Rust workspace.
+check-other:
     sh/check-moq-pin.sh
     sh/check-ignore-recipes.sh
     quest check
@@ -22,7 +36,6 @@ check:
     bun biome check .
     bun run check
     bun run --cwd js/join build
-    just check-rust
 
 # Lint the Rust workspace alone, which needs no Nix, so it runs natively on
 # Windows, where `pipewire` builds as a no-op and `cef` needs Ninja. `test-rust` lints the
@@ -33,6 +46,14 @@ check-rust:
     # The studio as `cargo run -p moq-studio` builds it: alone, so the features
     # only its tests' dependencies turn on cannot hide one it needs.
     cargo check --locked -p moq-studio --features {{ features }}
+    # Without the default `nvidia`, which could hide a missing feature gate.
+    cargo check --locked -p moq-studio --no-default-features
+    # The compositor alone, so nothing the studio turns on can hide a feature
+    # it needs.
+    cargo check --locked -p moq-scene --features capture,pipewire,cef
+    # The virtual camera crate is built by its own CI job, so check it without
+    # workspace feature unification hiding a missing dependency feature.
+    cargo check --locked -p moq-studio-v4l2
 
 # Run the tests.
 [positional-arguments]
@@ -46,15 +67,36 @@ test *args:
 # `CLIPPY_ARGS` is how `cargo clippy` hands clippy-driver its flags, so the
 # deny reaches only workspace members, never the moq path dependencies. The
 # wrapper's artifacts hash apart from a plain build's, so switching to
-# `cargo run` rebuilds nothing on return.
+# `cargo run` rebuilds nothing on return. A run of every test also checks, from
+# the binaries it built, that a recipe runs each ignored one.
 [positional-arguments]
 test-rust *args:
-    RUSTC_WORKSPACE_WRAPPER=clippy-driver CLIPPY_ARGS=-Dwarnings cargo nextest run --locked --workspace --features {{ features }} "$@"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export RUSTC_WORKSPACE_WRAPPER=clippy-driver CLIPPY_ARGS=-Dwarnings
+    cargo nextest run --locked --workspace --features {{ features }} "$@"
+    (($#)) || sh/check-ignored-tests.sh {{ features }}
 
-# Run what CI's Check runs: the lints, then the tests.
+# Run what CI's Check runs: `check` and `test`. Everything but Rust runs in the
+# background of `check-rust`, which takes longer even with a warm cache, and
+# prints once both are done. A failure in either stops before the Rust tests.
 ci:
-    just check
-    just test
+    #!/usr/bin/env bash
+    set -euo pipefail
+    log=$(mktemp)
+    trap 'rm -f "$log"' EXIT
+    (just check-other && bun run test) >"$log" 2>&1 &
+    other=$!
+    failed=()
+    just check-rust || failed+=("just check-rust")
+    wait "$other" || failed+=("just check-other && bun run test")
+    echo "--- just check-other && bun run test"
+    cat "$log"
+    if ((${#failed[@]})); then
+        printf 'just ci: failed: %s\n' "${failed[@]}" >&2
+        exit 1
+    fi
+    just test-rust
 
 # Apply formatters without changing program behavior.
 fix:
@@ -73,12 +115,12 @@ render-sw:
     mesa=$(nix build --inputs-from . --no-link --print-out-paths nixpkgs#mesa)
     icd=("$mesa"/share/vulkan/icd.d/lvp_icd.*.json)
     export VK_DRIVER_FILES="${icd[0]}"
-    cargo nextest run --locked -p moq-scene --lib --run-ignored only -E 'test(/^compositor::tests::/) | test(/^dark::tests::/) | test(/^browser::layers::tests::/)'
+    cargo nextest run --locked -p moq-scene --lib --run-ignored only -E '{{ render_sw_scene }}'
     # The control journey runs here, without `cef` but with OpenH264, as the
     # Flatpak builds: its media file's H.264 needs a software decoder.
-    cargo nextest run --locked -p moq-studio --features openh264 --run-ignored only -E '(test(/^engine::tests::/) - test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app)) | test(/^watch::tests::/) | test(=probe::tests::times_every_canvas) | binary(control)'
-    cargo nextest run --locked -p moq-studio --features cef --run-ignored only -E 'binary(browser)'
-    sh/pipewire-session.sh cargo nextest run --locked -p moq-studio --features pipewire --run-ignored only -E 'test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app)'
+    cargo nextest run --locked -p moq-studio --features openh264 --run-ignored only -E '{{ render_sw_studio }}'
+    cargo nextest run --locked -p moq-studio --features cef --run-ignored only -E '{{ render_sw_browser }}'
+    sh/pipewire-session.sh cargo nextest run --locked -p moq-studio --features pipewire --run-ignored only -E '{{ render_sw_pipewire }}'
 
 # Render named views of the window to PNG in `target/shots`, or in `$SHOTS_DIR`,
 # with no display: every view, or those named (`just shots studio audio`). It
@@ -94,7 +136,7 @@ shots *views:
     custom=${SHOTS_DIR:+1}
     SHOTS_DIR=$(realpath -ms "${SHOTS_DIR:-target/shots}")
     export SHOTS_DIR
-    filter='test(/^shots::/)'
+    filter='{{ shots_filter }}'
     if (($#)); then
         filter=$(printf 'test(=shots::%s) | ' "$@")
         filter=${filter% | }
@@ -117,10 +159,8 @@ mod-pictures:
     #!/usr/bin/env bash
     set -euo pipefail
     declare -A views=(
-        [guests]=add_guests [audio]=mix [review]=review_picked [studio]=build_studio
-        [layout]=build_slots [formats]=build_dual [multiview]=multiview
-        [remote]=settings_remote_paired [published]=build_published [graph]=graph
-        [linked]=build_linked
+        [guests]=add_guests [audio]=mix [review]=review_picked
+        [formats]=build_dual [published]=build_published [linked]=build_linked
     )
     mkdir -p target
     dir=$(mktemp -d -p target)
@@ -133,8 +173,9 @@ mod-pictures:
 
 # Show the program through a v4l2loopback device, which needs the module loaded
 # (`sudo modprobe v4l2loopback exclusive_caps=1`) and the device writable.
-v4l2loopback:
-    cargo nextest run --locked -p moq-studio --run-ignored only -E 'test(=vcam::v4l2::tests::a_v4l2_app_reads_the_program)'
+[positional-arguments]
+v4l2loopback *args:
+    cargo nextest run --locked -p moq-studio-v4l2 --run-ignored only -E '{{ v4l2loopback_filter }}' "$@"
 
 # Move the moq submodule to moq-dev/moq's main tip (FETCH_HEAD after the check fetches it) or a given commit on it, and refresh Cargo.lock and bun.lock.
 upgrade-moq rev="FETCH_HEAD":
