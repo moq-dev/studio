@@ -30,6 +30,9 @@ jobs:
 
   macos:
     name: macOS
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/macos-check.yml
     with:
       mode: ${{ inputs.mode || 'release' }}
@@ -48,6 +51,9 @@ jobs:
 
   macos-app:
     name: macOS app
-    uses: ./.github/workflows/macos.yml
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/macos-cached.yml
     with:
       mode: ${{ inputs.mode || 'release' }}

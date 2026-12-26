@@ -1,0 +1,71 @@
+name: macOS cached
+
+# macos.yml's build, compiled through Kixel Quest's shared mbx cache, for the
+# runs that only check the app: nightly, the release checks, and a release's dry
+# run. Nothing it builds ships. macos.yml builds what does, from source, and
+# stays apart because GitHub holds a caller to every permission a workflow it
+# calls asks for: one file for both would have the release grant `id-token`.
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: Concurrency and artifact suffix, or ship-dry-run for the image a release's dry run checks.
+        type: string
+  workflow_dispatch:
+
+concurrency:
+  # A called run takes its caller's workflow name, keeping its group apart
+  # from the caller's own.
+  group: macos-cached-${{ github.workflow }}-${{ github.ref }}${{ inputs.mode && format('-{0}', inputs.mode) || '' }}
+  cancel-in-progress: true
+
+jobs:
+  bundle:
+    name: Bundle (${{ matrix.arch }})
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      # setup-mbx trades the job's token for a short-lived key to the cache.
+      id-token: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+          # mbx seeds a new Cargo.lock's manifest from earlier ones in history.
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Set up mbx
+        uses: kixel-ai/quest/.github/actions/setup-mbx@30239851d8b882026a69ec22d2e0c68ed79b5d22 # v0.39.22
+        with:
+          auth: oidc
+
+      - name: Bundle
+        uses: ./.github/actions/macos-bundle
+        with:
+          image: moq-studio-macos-${{ matrix.arch }}.dmg
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          # A release's dry run gives its image the final artifact name, to
+          # exercise the release's download without the signing job. No other
+          # takes a name macos.yml's Sign job or the release downloads.
+          name: ${{ inputs.mode == 'ship-dry-run' && format('macos-{0}', matrix.arch) || format('cached-macos-{0}{1}', inputs.mode && format('{0}-', inputs.mode) || '', matrix.arch) }}
+          path: moq-studio-macos-${{ matrix.arch }}.dmg
+          if-no-files-found: error

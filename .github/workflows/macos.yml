@@ -1,15 +1,12 @@
 name: macOS
 
-# Builds the macOS app bundle for Apple silicon, with CEF for browser
-# sources and the virtual camera's extension, signs it ad hoc with the
-# release's hardened runtime and entitlements, less those only the release's
-# provisioning profile grants, runs the browser-source tests against it,
-# packs it into a disk image, and checks the app in the image launches,
-# lists devices, and records a clip that decodes. Nightly and release checks
-# call it.
+# Builds the macOS app bundle for Apple silicon from source, checks it, and
+# packs it into a disk image (.github/actions/macos-bundle says how).
 # release.yml calls it with `sign`, which signs and notarizes the app as the
 # Developer ID, then the disk image holding it, checks them again, and ships
-# the images.
+# the images. What ships never reads a compilation cache, so this takes no
+# `id-token`; macos-cached.yml is the same build with one, for the runs that
+# only check the app.
 
 permissions:
   contents: read
@@ -17,9 +14,6 @@ permissions:
 on:
   workflow_call:
     inputs:
-      mode:
-        description: Concurrency and artifact suffix, or ship (ship-dry-run) for the release image.
-        type: string
       sign:
         description: Sign and notarize the bundles, from the release environment.
         type: boolean
@@ -29,7 +23,7 @@ on:
 concurrency:
   # A called run takes its caller's workflow name, keeping its group apart
   # from the caller's own.
-  group: macos-${{ github.workflow }}-${{ github.ref }}${{ inputs.mode && format('-{0}', inputs.mode) || '' }}
+  group: macos-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -52,59 +46,15 @@ jobs:
           persist-credentials: false
           submodules: true
 
-      # cef-dll-sys builds CEF's C++ wrapper with CMake, which the image has,
-      # and Ninja, which it may lack.
-      - name: Install Ninja
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: command -v ninja || brew install ninja
-
-      # The image's rustup installs the toolchain rust-toolchain.toml names, and
-      # Xcode's own linker and SDK keep the binary free of Nix store paths.
-      - name: Build
-        run: packaging/macos/bundle.sh "kixel.live Studio.app"
-
-      - name: Sign ad hoc
-        run: packaging/macos/sign.sh "kixel.live Studio.app" -
-
-      # Browser sources against the signed bundle, the only place CEF runs
-      # from on macOS: drawn on the GPU, played, clicked, typed into, copied,
-      # kept logged in, and crashing alone. One at a time, since a test finds
-      # its helper among the processes this one started. The harness builds in
-      # the dev profile: only the bundle it drives needs release, and a second
-      # LTO release build of the studio would double the longest step.
-      - name: Browser sources
-        env:
-          MOQ_STUDIO_APP: ${{ github.workspace }}/kixel.live Studio.app
-          MACOSX_DEPLOYMENT_TARGET: "13.0"
-        run: >-
-          cargo test --locked -p moq-studio --features cef --test browser --
-          --include-ignored --test-threads=1
-
-      # dmg.sh's builder needs a newer Python than macOS ships.
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Bundle
+        uses: ./.github/actions/macos-bundle
         with:
-          python-version: "3.13"
-
-      - name: Pack
-        run: packaging/macos/dmg.sh "kixel.live Studio.app" "moq-studio-macos-${{ matrix.arch }}.dmg"
-
-      # smoke.sh checks its recording with FFmpeg, which the image lacks.
-      - name: Install FFmpeg
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: command -v ffmpeg || brew install ffmpeg
-
-      - name: Smoke test
-        run: packaging/macos/smoke.sh "moq-studio-macos-${{ matrix.arch }}.dmg"
+          image: moq-studio-macos-${{ matrix.arch }}.dmg
 
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          # Dry runs give the unsigned ship image the final artifact name so
-          # they can exercise the release download without the signing job.
-          name: ${{ inputs.mode == 'ship-dry-run' && format('macos-{0}', matrix.arch) || format('unsigned-macos-{0}{1}', inputs.mode && inputs.mode != 'ship' && format('{0}-', inputs.mode) || '', matrix.arch) }}
+          name: unsigned-macos-${{ matrix.arch }}
           path: moq-studio-macos-${{ matrix.arch }}.dmg
           if-no-files-found: error
 

@@ -60,9 +60,10 @@ The long pole is the arm64 macOS app. Plan for it (updated 2026-12-24 after
   checks use `mbx-public`.
 - [Speed up Studio CI and releases 4x-8x](/quest/m0/ci-speed/README.md) now
   owns removing the duplicate `macos-app` build in `release.yml`, dropping
-  `codegen-units = 1`, reusing `--release` `moq-scene` for `Browser sources`,
-  and wiring OIDC `mbx` plus `nix.kixel.quest` caching across the hosted
-  suites. This quest focuses on what remains to reach ~20 minutes on
+  `codegen-units = 1`, and wiring OIDC `mbx` plus `nix.kixel.quest` caching
+  across the hosted suites. `Browser sources` builds from `moq-scene` in the
+  dev profile, since its features differ from the bundle's and a `--release`
+  build of it measured slower. This quest focuses on what remains to reach ~20 minutes on
   self-hosted runners: moving eligible release-check suites onto self-hosted
   `public` / `public-macos` / `public-windows` runners, sharding `just shots`
   with `--partition` if needed after `settle()` shrinks, merging `render-sw`'s
