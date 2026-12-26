@@ -17,7 +17,7 @@
 //!   microphone, or system-audio capture (with the `capture` feature), a
 //!   display or window the system picker grants, kept granted by [`Grants`]
 //!   (Linux, with the `pipewire` feature), a still
-//!   image, a video or audio file, a solid color, a broadcast subscribed over MoQ, or a web page
+//!   image, a [`Text`], a video or audio file, a solid color, a broadcast subscribed over MoQ, or a web page
 //!   rendered by a browser engine (the [`browser`] module). Pictures go to the
 //!   compositor and sound goes to a `moq_audio::bus::Bus`, routed into a mix
 //!   for each audio scene that reaches it.
@@ -61,7 +61,6 @@ mod grant;
 mod lut;
 mod matte;
 mod media;
-mod overlay;
 pub mod place;
 mod playout;
 pub mod publish;
@@ -69,6 +68,7 @@ mod readback;
 pub mod replay;
 mod scale;
 pub mod source;
+mod text;
 
 pub use clip::Clip;
 pub use collection::{
@@ -81,6 +81,7 @@ pub use edit::{Change, Draft, Edit, History};
 pub use format::{Format, Placement, Portrait};
 pub use grant::Grants;
 pub use scale::Scaler;
+pub use text::Text;
 
 /// Errors from loading scenes, opening sources, and drawing them.
 #[derive(Debug, thiserror::Error)]
@@ -160,10 +161,9 @@ pub enum Error {
 	#[error("browser: {0}")]
 	Browser(String),
 
-	/// An overlay holds HTML or CSS outside what overlays draw, named, or
-	/// failed to draw.
-	#[error("overlay: {0}")]
-	Overlay(String),
+	/// A text source holds what the bundled face lacks, or is too large.
+	#[error("text: {0}")]
+	Text(String),
 
 	/// Removing a source's background failed: running the model, or reading
 	/// a picture back for it.

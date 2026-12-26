@@ -13,7 +13,7 @@ use moq_scene::browser::Paint;
 use moq_scene::source::{Feed, Status};
 use moq_scene::{
 	Background, Blend, Canvas, Clip, Collection, Crop, Direction, Draft, Ease, Filter, Format, Item, Keyframe, Layer,
-	MaskMode, Placement, Rect, Scene, Source, Thumbnail, Transition, Video,
+	MaskMode, Placement, Rect, Scene, Source, Text, Thumbnail, Transition, Video,
 };
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -1244,11 +1244,15 @@ struct Gestures(u64);
 impl Gestures {
 	/// The gesture `response` is part of, if it lasts across frames.
 	fn of(&mut self, response: &egui::Response) -> Option<u64> {
-		if response.drag_started() || response.gained_focus() {
+		// A button's click opens its popup, whose edits it then reports, such
+		// as a color's: all from one opening are one gesture.
+		let popup = !response.sense.senses_drag();
+		if response.drag_started() || response.gained_focus() || (popup && response.clicked()) {
 			self.0 += 1;
 		}
+		let picked = popup && response.changed() && !response.clicked();
 		// The release is the drag's last frame, and can still edit.
-		(response.dragged() || response.drag_stopped() || response.has_focus()).then_some(self.0)
+		(response.dragged() || response.drag_stopped() || response.has_focus() || picked).then_some(self.0)
 	}
 
 	/// A gesture of its own.
@@ -2185,10 +2189,15 @@ fn shifted_since(selection: Option<&Picked>, shifts: &(u64, BTreeMap<String, u64
 /// The source and video settings of a clone of `name`. A clone of a clone
 /// shows the same capture, so it clones that. It copies the crop and filters,
 /// but not a removed background: the clone already shows the cut-out. For a
-/// role, it copies the source filling it, with that look.
+/// role, it copies the source filling it, with that look. Text is no capture
+/// to share, so its copy is text with words of its own.
 fn clone_of(collection: &Collection, name: &str) -> (Source, Option<Video>) {
-	let source = Source::Clone {
-		source: collection.capture(name).to_string(),
+	let capture = collection.capture(name);
+	let source = match collection.sources.get(capture) {
+		Some(text @ Source::Text(_)) => text.clone(),
+		_ => Source::Clone {
+			source: capture.to_string(),
+		},
 	};
 	let video = collection.video.get(collection.resolve(name)).map(|video| Video {
 		background: Background::Keep,
@@ -2665,7 +2674,7 @@ fn describe(source: &Source) -> String {
 		Source::Color { color } => format!("color: {color}"),
 		Source::Broadcast { path } => format!("broadcast: {path}"),
 		Source::Browser { url, width, height } => format!("browser: {url} ({width}x{height})"),
-		Source::Overlay { width, height, .. } => format!("overlay ({width}x{height})"),
+		Source::Text(text) => format!("text: {}", text.text),
 		Source::Clone { source } => format!("clone of {source}"),
 		Source::Role { source: Some(source) } => format!("role: {source}"),
 		Source::Role { source: None } => "role: unfilled".into(),
@@ -3079,5 +3088,11 @@ filters = [{ kind = "opacity", amount = 0.5 }]
 			draft.set_video("clone", Some(video)).unwrap();
 			draft.finish().unwrap();
 		}
+
+		// Text's copy has words of its own.
+		let text = Source::Text(Text::new("Ada"));
+		let mut collection = collection.clone();
+		collection.sources.insert("title".into(), text.clone());
+		assert_eq!(clone_of(&collection, "title"), (text, None));
 	}
 }

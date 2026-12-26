@@ -514,8 +514,8 @@ impl State {
 
 	/// Open the scene called `scene` for editing off air, even one that cannot
 	/// go on program, following renames as [`take`](Self::take) does; the name
-	/// it opened by. Its keyframes and overlays start over, unless it was open
-	/// already. The scene on program is never open off air: opening it goes
+	/// it opened by. Its keyframes start over, unless it was open already. The
+	/// scene on program is never open off air: opening it goes
 	/// [back to live](Self::back_to_live).
 	pub fn open_off_air(&mut self, scene: &str) -> anyhow::Result<String> {
 		let scene = self.named(scene)?;

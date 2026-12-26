@@ -1841,7 +1841,7 @@ fn aspect(state: &State, item: &Item, cropped: bool, format: Format) -> Option<f
 	let collection = state.collection();
 	let capture = collection.capture(&item.source);
 	let (width, height) = match collection.sources.get(capture)? {
-		Source::Browser { width, height, .. } | Source::Overlay { width, height, .. } => (*width, *height),
+		source @ (Source::Browser { .. } | Source::Text(_)) => source.size()?,
 		// The program, or a scene, as `format`'s picture draws it: turned
 		// in portrait while drawn in both.
 		Source::Scene { scene } => collection

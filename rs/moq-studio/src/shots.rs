@@ -359,6 +359,9 @@ views! {
 	/// The same with the inspector's More open: its place, crop, blend,
 	/// filters, and its source's own.
 	edit_more: Still, on_show(View::More);
+	/// A text's layer selected: its words, font size, and colors in the
+	/// inspector.
+	edit_text: Still, Open::Studio { view: View::Build { side: Side::Layers, inspect: Inspect::Layer, index: Some(0) }, size: SIZE, show: "text.toml", relay: false };
 	/// The selected layer's keyframes.
 	build_animate: Still, on_show(View::Build { side: Side::Layers, inspect: Inspect::Animate, index: Some(1) });
 	/// Add over the stage, as `A` opens it: one row of buttons.
@@ -2249,6 +2252,126 @@ fn the_show_menu_switches_shows() {
 	quit(engine, &started, &runtime);
 }
 
+/// Add's Text adds a lower third, selected, whose words the inspector edits as
+/// they are typed: the layer grows with them at its own shape and place, the
+/// picture shows them, a character the font lacks is refused with the rest
+/// kept and the keyboard still in the field, one undo takes the typing back,
+/// and undo in another text's field never brings this one's words there. One
+/// undo takes a drag in a color's popup back too. It draws no view.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn text_is_edited_as_it_is_typed() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let text = show::first(moq_scene::Canvas::default(), false)
+		.unwrap()
+		.to_toml()
+		.unwrap();
+	std::fs::write("show.toml", text).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started");
+	// The text source and its layer's rect.
+	let shown = || {
+		let state = engine.state.lock().unwrap();
+		let collection = state.collection();
+		let item = collection.scenes[0].items.last().expect("text is added");
+		let Some(Source::Text(text)) = collection.sources.get(&item.source) else {
+			panic!("the layer shows text")
+		};
+		(text.clone(), item.rect)
+	};
+	let fits = |(text, rect): &(moq_scene::Text, moq_scene::Rect)| {
+		let (width, height) = text.bounds().unwrap();
+		assert_eq!(
+			(rect.width, rect.height),
+			(width as f32, height as f32),
+			"{:?}",
+			text.text
+		);
+	};
+
+	harness.key_press(egui::Key::A);
+	harness.run_steps(2);
+	harness.get_by_label("Add text").click();
+	harness.run_steps(4);
+	let added = shown();
+	fits(&added);
+	let canvas = moq_scene::Canvas::default();
+	assert!(
+		added.1.x > 0.0 && added.1.y > canvas.height as f32 / 2.0,
+		"a lower third"
+	);
+
+	harness.get_by_role_and_label(Role::MultilineTextInput, "Text").click();
+	harness.run_steps(2);
+	harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+	for typed in ["Ada", "\u{1f389}"] {
+		harness.event(egui::Event::Text(typed.into()));
+		harness.run_steps(2);
+	}
+	assert_eq!(shown().0.text, "Ada", "what the font lacks is refused");
+	assert!(
+		harness
+			.query_by_label_contains("only Latin, Greek, and Cyrillic")
+			.is_some()
+	);
+	for typed in [" Love", "lace"] {
+		harness.event(egui::Event::Text(typed.into()));
+		harness.run_steps(2);
+	}
+	let typed = shown();
+	assert_eq!(typed.0.text, "Ada Lovelace", "typed on after the refusal");
+	fits(&typed);
+	assert_eq!((typed.1.x, typed.1.y), (added.1.x, added.1.y), "from where it was");
+	{
+		let state = engine.state.lock().unwrap();
+		let name = &state.collection().scenes[0].items.last().unwrap().source;
+		assert_eq!(state.sources.get(name).unwrap().status(), Status::Live);
+	}
+
+	engine.state.lock().unwrap().undo().unwrap();
+	assert_eq!(shown(), added, "one undo takes the typing back");
+
+	harness.run_steps(2);
+	harness.event(egui::Event::Text("Grace".into()));
+	harness.run_steps(2);
+	assert!(shown().0.text.contains("Grace"));
+	harness.get_by_label("Add a layer").click();
+	harness.run_steps(2);
+	harness.get_by_label("Add text").click();
+	harness.run_steps(4);
+	assert_eq!(shown(), added, "another text on top");
+	harness.get_by_role_and_label(Role::MultilineTextInput, "Text").click();
+	harness.run_steps(2);
+	harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+	harness.run_steps(2);
+	assert_eq!(shown(), added, "its field has nothing of the other's to undo");
+
+	// Dragging in a color's popup is one step too.
+	let button = harness.get_by_label("Text color").rect();
+	harness.get_by_label("Text color").click();
+	harness.run_steps(2);
+	// In the square of shades, below the button and ending under its right.
+	let from = button.right_bottom() + egui::vec2(-200.0, 120.0);
+	harness.hover_at(from);
+	harness.run_steps(1);
+	harness.drag_at(from);
+	harness.run_steps(1);
+	let mut colors = std::collections::BTreeSet::new();
+	for step in 1..=4 {
+		harness.hover_at(from + egui::vec2(step as f32 * 15.0, 0.0));
+		harness.run_steps(1);
+		colors.insert(shown().0.color.0);
+	}
+	harness.drop_at(from + egui::vec2(60.0, 0.0));
+	harness.run_steps(2);
+	assert!(colors.len() > 2, "the drag colors the text: {colors:?}");
+	engine.state.lock().unwrap().undo().unwrap();
+	assert_eq!(shown(), added, "one undo takes the color back");
+}
+
 /// On Studio, a layer row's menu hides, locks, reorders, and duplicates its
 /// layer, offering a copy of its own only with Linked layers on; Delete
 /// removes the selected layer but not a locked one, and Escape lets go of
@@ -3894,7 +4017,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 				loop {
 					let landed = {
 						let state = engine.state.lock().unwrap();
-						let item = &state.collection().scenes[0].items[1];
+						let item = state.collection().scenes[0].items.last().unwrap();
 						let placement = state.compositor.placement(item.id);
 						placement.is_some_and(|placement| {
 							let slot = placement
