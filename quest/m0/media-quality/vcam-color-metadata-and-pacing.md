@@ -25,7 +25,7 @@ and mis-tagged colors shipping in `m0`).
 
 Why this matters:
 
-- `rs/moq-studio/src/vcam/v4l2.rs:81,113-135` converts RGBA to `Color::infer`
+- `rs/moq-studio-v4l2/src/lib.rs` converts RGBA to `Color::infer`
   I420 (`BT.709` limited at >=720p) but leaves `v4l2_pix_format` colorspace,
   `ycbcr_enc`, and `quantization` at `V4L2_COLORSPACE_DEFAULT`, causing
   consumers to guess BT.601 vs BT.709.
@@ -51,7 +51,7 @@ Why this matters:
 Implementation steps:
 
 1. **Explicit color metadata on all virtual camera outputs**:
-   - `rs/moq-studio/src/vcam/v4l2.rs`: set `colorspace`, `ycbcr_enc`, and
+   - `rs/moq-studio-v4l2/src/lib.rs`: set `colorspace`, `ycbcr_enc`, and
      `quantization` on the V4L2 output format matching `I420::color()`
      (`V4L2_COLORSPACE_REC709` + `V4L2_QUANTIZATION_LIM_RANGE` for BT.709
      limited; `V4L2_COLORSPACE_SMPTE170M` + limited for BT.601).
@@ -90,4 +90,3 @@ Validation: `just ci` passes on Linux and macOS (including `moq-studio-camera`).
 
 - [Fix macOS virtual camera FFI safety and camera extension concurrency](/quest/m0/resilience/macos-vcam-ffi-and-extension-safety.md) - also modifies `vcam/macos.rs` and `extension.rs`
 - [Zero-copy GPU virtual camera sinks on macOS and Linux](/quest/m1/perf/vcam-zero-copy-gpu.md) - preserves these color tags and stats semantics on the GPU paths
-- [Extract rs/moq-studio-v4l2 crate and run v4l2loopback.yml without Nix or CEF](/quest/m0/ci-speed/v4l2-crate-and-ci.md) - may move `vcam/v4l2.rs` into `rs/moq-studio-v4l2`

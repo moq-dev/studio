@@ -997,7 +997,7 @@ impl Panels {
 		})
 	}
 
-	/// Make the edit the scene's inspector, its pad, or the graph picked for a scene.
+	/// Make the edit the scene's inspector or its pad picked for a scene.
 	pub(super) fn scene_action(&mut self, state: &mut State, action: SceneAction) -> anyhow::Result<()> {
 		let name = state.collection().scenes[action.index()].name.clone();
 		match action {
@@ -1027,10 +1027,8 @@ impl Panels {
 				if result.is_ok() {
 					// With nothing on program, open the emptied scene off air
 					// to show its quick start.
-					if state.compositor.program_scene().is_none()
-						&& let Ok(scene) = state.open_off_air(&name)
-					{
-						self.editing = state.cued().is_some().then_some(scene);
+					if state.compositor.program_scene().is_none() && state.collection().scene(&name).is_some() {
+						state.open_off_air(&name)?;
 					}
 					// Removing its scene sources removes the items showing
 					// them, which moves the ones after them.
@@ -1063,7 +1061,7 @@ impl Panels {
 		let what = format!("`{}`", item.source);
 		let mut play = false;
 		// Play replays a scene open off air in its own picture, never on air.
-		let replays = match self.off_air(&state) {
+		let replays = match state.off_air() {
 			Some(_) => "Play the keyframes of the scene open off air again from the start, in its own picture only",
 			None => "Play the keyframes of the scene on air again from the start, on air",
 		};
@@ -1208,9 +1206,9 @@ impl Panels {
 		}
 
 		if play {
-			match self.off_air(&state).map(str::to_string) {
+			match state.off_air().map(str::to_string) {
 				// Replayed where it is drawn, never on program.
-				Some(cued) => state.compositor.set_preview(Some(cued)),
+				Some(scene) => state.compositor.set_preview(Some(scene)),
 				None => state.compositor.set_program_start(kio::clock::now()),
 			}
 		}

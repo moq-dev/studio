@@ -14,8 +14,7 @@ use eframe::egui_wgpu;
 use egui::{Color32, Rect};
 use rune_fx::{
 	ElectricParams, ElectricStyle, Fx as Effect, FxFrame, FxLayer, FxOptions, FxRenderer, GlowParams, GlowStyle,
-	GradientKind, GrainGradientParams, LiquidMetalParams, PlasticParams, PulseParams, PulseStyle, Rgb, Shape,
-	SparkleParams, Stops,
+	GradientKind, GrainGradientParams, PlasticParams, PulseParams, PulseStyle, Rgb, Shape, SparkleParams, Stops,
 };
 
 use crate::health::Verdict;
@@ -145,29 +144,6 @@ impl Fx {
 		self.draw(&spot.painter, spot.under, [Effect::fill(params).on(spot.shape(4.0))]);
 	}
 
-	/// The text color over a [`button`](Self::button).
-	pub const INK: Color32 = Color32::from_gray(24);
-
-	/// A button of polished metal that ripples while the pointer is on it.
-	pub fn button(&mut self, spot: &Spot) {
-		let hovered = spot
-			.painter
-			.ctx()
-			.pointer_hover_pos()
-			.is_some_and(|pos| spot.rect.contains(pos));
-		let ripple = &mut self.look.ripple;
-		ripple.set(self.time, hovered);
-		let params = LiquidMetalParams {
-			flow: 0.6 * ripple.at(self.time),
-			// Flat, so one reflection lies under the label rather than a
-			// horizon crossing it.
-			dome: 0.0,
-			bevel: 3.0,
-			..LiquidMetalParams::chrome()
-		};
-		self.draw(&spot.painter, spot.under, [Effect::fill(params).on(spot.shape(4.0))]);
-	}
-
 	/// What the effects follow this frame: whether the show is on air, how
 	/// many takes there have been, and the worst health. Called every frame,
 	/// whatever is drawn, so a picture or alert shown again later picks up
@@ -278,8 +254,6 @@ const WRAP: f64 = 3600.0;
 /// The effects' state across frames.
 struct Look {
 	on_air: Light,
-	/// The metal [`button`](Fx::button)'s ripple.
-	ripple: Light,
 	/// The take count last seen, and when each burst it fired started, with
 	/// its seed.
 	takes: Option<u64>,
@@ -306,7 +280,6 @@ impl Default for Look {
 	fn default() -> Self {
 		Self {
 			on_air: Light::new(0.4, 1.2),
-			ripple: Light::new(0.25, 0.8),
 			takes: None,
 			bursts: Vec::new(),
 			alerts: Alerts::default(),

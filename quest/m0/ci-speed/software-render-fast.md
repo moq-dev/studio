@@ -41,8 +41,7 @@ Empirical baseline (`quest gate` profiling on `azure-x64` + run `51602913141`):
   `rendered >= since + framerate` (30 full 1080p / dual 1080p+1080x1920
   llvmpipe frames), even though the slowest thumbnail redraw period in
   `rs/moq-scene/src/compositor.rs:291,1104` is
-  `framerate / Detail::default().rate = 30 / 5 = 6` frames (`multiview.rs:20`
-  uses `REST = 10` Hz -> period 3).
+  `framerate / Detail::default().rate = 30 / 5 = 6` frames.
 
 Implementation steps:
 

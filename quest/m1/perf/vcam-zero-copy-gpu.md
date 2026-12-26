@@ -24,7 +24,7 @@ inside `engine.state.lock()`; `Readback::Pending::wait` allocates a fresh
 IOSurface-backed `CVPixelBuffer` and runs a scalar CPU R<->B swap loop;
 Linux PipeWire (`vcam/pipewire.rs:124,242`) copies into `Slot::picture` under
 a `Mutex` and then again into `MemFd` (4 full-frame copies = 4–16 GB/s at
-1080p120/4K120); and `v4l2loopback` (`vcam/v4l2.rs:77`) runs CPU RGBA-to-I420
+1080p120/4K120); and `v4l2loopback` (`rs/moq-studio-v4l2/src/lib.rs:76`) runs CPU RGBA-to-I420
 with another per-frame allocation.
 
 - **macOS (`rs/moq-studio/src/vcam/macos.rs`)**: Render `program` directly
@@ -38,7 +38,7 @@ with another per-frame allocation.
   `moq-video`) ahead of `SPA_DATA_MemFd`. When a consumer negotiates `MemFd`,
   copy directly from a mapped pooled staging buffer into the PipeWire buffer
   without `Readback`'s extra `Vec<u8>` or `Slot::picture` double copy.
-- **Linux `v4l2loopback` (`rs/moq-studio/src/vcam/v4l2.rs`)**: Convert
+- **Linux `v4l2loopback` (`rs/moq-studio-v4l2/src/lib.rs`)**: Convert
   RGBA-to-I420 on the GPU (or into a reused ring buffer without per-frame
   allocations) before writing to the loopback device.
 - **Batching**: Record GPU vcam blits into the program tick's `CommandEncoder`
@@ -51,10 +51,6 @@ with another per-frame allocation.
 
 - linux - PipeWire `SPA_DATA_DmaBuf` and `v4l2loopback` verification
 - macos - CoreMediaIO Camera Extension Metal/IOSurface verification
-
-## Required
-
-- [Extract rs/moq-studio-v4l2 crate and run v4l2loopback.yml without Nix or CEF](/quest/m0/ci-speed/v4l2-crate-and-ci.md) - extracts `rs/moq-studio-v4l2` so the GPU/pooled v4l2 sink updates the extracted crate rather than conflicting on `vcam/v4l2.rs`
 
 ## Related
 

@@ -81,9 +81,6 @@ const GAP: f32 = 18.0;
 pub(super) const SLOT: &str = "Slot";
 pub(super) const LINKED: &str = "Linked";
 
-/// The scenes' strip, as Studio mode's Show me lights it.
-pub(super) const SCENES: &str = "Scenes";
-
 impl Panels {
 	/// The MODS page: a card for each mod, its picture, name, and who it is
 	/// for, with its switch, and Show me while on.
@@ -217,16 +214,10 @@ impl Panels {
 		let (page, setting, lit) = match each {
 			Mod::Audio => (Some(Page::Mix), None, Page::Mix.name()),
 			Mod::Review => (Some(Page::Review), None, Page::Review.name()),
-			Mod::Graph => (Some(Page::Graph), None, Page::Graph.name()),
-			Mod::Studio => (Some(Page::Studio), None, SCENES),
 			Mod::Layout => (Some(Page::Studio), None, SLOT),
 			Mod::Linked => (Some(Page::Studio), None, LINKED),
 			Mod::Formats => (None, Some(Setting::Show), "Format"),
 			Mod::Guests => (None, Some(Setting::Guests), Setting::Guests.name()),
-			Mod::Multiview => {
-				self.multiview.set_open(true);
-				return;
-			}
 		};
 		if let Some(page) = page {
 			self.page = page;
@@ -297,14 +288,6 @@ impl Panels {
 			Mod::Audio if used => self.audio_off(&mut state, label),
 			Mod::Layout if used => layout_off(&mut state, label),
 			Mod::Formats if used => edit(&mut state, label, None, |draft| draft.set_portrait(false)),
-			Mod::Studio => {
-				// A scene open off air stays cued, for its banner to take live.
-				if self.editing.is_none() {
-					state.uncue();
-				}
-				self.controls.set_studio(false);
-				Ok(())
-			}
 			_ => Ok(()),
 		};
 		drop(state);
@@ -317,10 +300,8 @@ impl Panels {
 
 	/// Close what `each` showed, now that it is off.
 	fn leave(&mut self, each: Mod) {
-		match each {
-			Mod::Multiview => self.multiview.set_open(false),
-			Mod::Layout | Mod::Formats => self.deselect_item(),
-			_ => {}
+		if matches!(each, Mod::Layout | Mod::Formats) {
+			self.deselect_item();
 		}
 	}
 
@@ -350,9 +331,6 @@ impl Panels {
 		}
 		if self.setting.is_some_and(|setting| off(setting.needs())) {
 			self.setting = Some(Setting::Show);
-		}
-		if off(Some(Mod::Multiview)) && self.multiview.open() {
-			self.multiview.set_open(false);
 		}
 		self.controls.follow_mods();
 	}

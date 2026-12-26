@@ -6,6 +6,10 @@
 
 use std::sync::atomic::{AtomicU16, Ordering};
 
+use serde::Deserialize as _;
+use serde::de::IntoDeserializer;
+use serde::de::value::Error;
+
 /// A feature most streamers never use, built in but hidden until switched on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Mod {
@@ -17,12 +21,6 @@ pub enum Mod {
 	Layout,
 	/// Portrait shows, and going out in both formats at once.
 	Formats,
-	/// Cue a scene, then take it.
-	Studio,
-	/// The multiview window.
-	Multiview,
-	/// The GRAPH page.
-	Graph,
 	/// Where a layer's source shows elsewhere, sharing its look, and a copy
 	/// of its own to edit apart.
 	Linked,
@@ -30,18 +28,32 @@ pub enum Mod {
 	Guests,
 }
 
+/// A mod as it is saved, by its name, or one since removed: read as a
+/// [`Mod`], it would lose every mod saved beside it.
+#[derive(serde::Deserialize)]
+#[serde(field_identifier)]
+pub enum Saved {
+	Name(String),
+}
+
+/// The mods `saved` holds, without those since removed.
+pub fn kept(saved: Vec<Saved>) -> Vec<Mod> {
+	let mods = saved.into_iter().map(|Saved::Name(name)| {
+		let name: serde::de::value::StringDeserializer<Error> = name.into_deserializer();
+		Mod::deserialize(name)
+	});
+	mods.filter_map(Result::ok).collect()
+}
+
 impl Mod {
 	/// Each mod, in the order the MODS page lists them.
-	pub const ALL: [Self; 9] = [
+	pub const ALL: [Self; 6] = [
 		Self::Guests,
 		Self::Audio,
 		Self::Review,
-		Self::Studio,
 		Self::Layout,
 		Self::Formats,
-		Self::Multiview,
 		Self::Linked,
-		Self::Graph,
 	];
 
 	pub fn name(self) -> &'static str {
@@ -50,9 +62,6 @@ impl Mod {
 			Self::Review => "Replay & review",
 			Self::Layout => "Smart layout",
 			Self::Formats => "Both formats",
-			Self::Studio => "Studio mode",
-			Self::Multiview => "Multiview",
-			Self::Graph => "Scene graph",
 			Self::Linked => "Linked layers",
 			Self::Guests => "Guest rooms",
 		}
@@ -65,9 +74,6 @@ impl Mod {
 			Self::Review => "For gaming and sports streams that replay the big moment.",
 			Self::Layout => "For talk shows whose guests come and go.",
 			Self::Formats => "For streaming to phones in portrait, alone or beside landscape.",
-			Self::Studio => "For producers who line up the next shot before it airs.",
-			Self::Multiview => "For producers with a second monitor.",
-			Self::Graph => "For tinkerers who want to see and wire everything at once.",
 			Self::Linked => "For shows reusing a camera across many scenes.",
 			Self::Guests => "For podcasts and interviews with people joining from a browser.",
 		}
@@ -81,9 +87,6 @@ impl Mod {
 			Self::Review => include_bytes!("../mods/review.webp"),
 			Self::Layout => include_bytes!("../mods/layout.webp"),
 			Self::Formats => include_bytes!("../mods/formats.webp"),
-			Self::Studio => include_bytes!("../mods/studio.webp"),
-			Self::Multiview => include_bytes!("../mods/multiview.webp"),
-			Self::Graph => include_bytes!("../mods/graph.webp"),
 			Self::Linked => include_bytes!("../mods/linked.webp"),
 			Self::Guests => include_bytes!("../mods/guests.webp"),
 		}
@@ -98,9 +101,6 @@ impl Mod {
 			Self::Review => "A REVIEW page: replay the last moments, save clips, and mark moments of the stream.",
 			Self::Layout => "Slots that tile a scene's guests, and layers that keep out of the way of what matters.",
 			Self::Formats => "A portrait show, or a portrait picture for phones beside the landscape one.",
-			Self::Studio => "Cue a scene off air, then TAKE it or AUTO it live by the transition.",
-			Self::Multiview => "A window of every scene and source, for a second monitor.",
-			Self::Graph => "Every source, scene, and audio scene, drawn as one map you can wire.",
 			Self::Linked => {
 				"Where else a layer's source shows, sharing its look, and a copy of its own to edit it apart."
 			}
@@ -115,9 +115,6 @@ impl Mod {
 			Self::Review => &["replay", "clip", "marker", "instant"],
 			Self::Layout => &["slots", "keep out of the way", "dodge", "tile"],
 			Self::Formats => &["portrait", "vertical", "dual", "phones"],
-			Self::Studio => &["cue", "take", "preview", "next"],
-			Self::Multiview => &["monitor", "tiles"],
-			Self::Graph => &["wires", "nodes", "map"],
 			Self::Linked => &["linked", "independent", "copy", "shared"],
 			Self::Guests => &["guest", "room", "invite", "interview", "podcast"],
 		}
@@ -170,22 +167,37 @@ mod tests {
 			assert!(!mods.on(which), "{which:?} starts off");
 		}
 		mods.set(Mod::Review, true);
-		mods.set(Mod::Graph, true);
+		mods.set(Mod::Linked, true);
 		mods.set(Mod::Review, false);
 		let on: Vec<Mod> = Mod::ALL.into_iter().filter(|which| mods.on(*which)).collect();
-		assert_eq!(on, [Mod::Graph]);
+		assert_eq!(on, [Mod::Linked]);
 	}
 
 	#[test]
 	fn load_replaces() {
 		let mods = Mods::default();
-		mods.set(Mod::Studio, true);
+		mods.set(Mod::Layout, true);
 		mods.load(&[Mod::Formats, Mod::Guests]);
 		assert_eq!(
 			mods.saved(),
 			[Mod::Guests, Mod::Formats],
 			"only those, in the page's order"
 		);
+	}
+
+	/// Mods survive being saved, and one since removed goes alone.
+	#[test]
+	fn a_removed_mod_goes_alone() {
+		#[derive(serde::Serialize)]
+		enum Before {
+			Studio,
+			Guests,
+		}
+		let mut storage = crate::hotkeys::tests::Memory::default();
+		eframe::set_value(&mut storage, "mods", &Mod::ALL.to_vec());
+		assert_eq!(eframe::get_value(&storage, "mods").map(kept), Some(Mod::ALL.to_vec()));
+		eframe::set_value(&mut storage, "mods", &vec![Before::Studio, Before::Guests]);
+		assert_eq!(eframe::get_value(&storage, "mods").map(kept), Some(vec![Mod::Guests]));
 	}
 
 	/// Each picture decodes, at the size `just mod-pictures` makes them.

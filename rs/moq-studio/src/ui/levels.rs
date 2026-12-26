@@ -1,110 +1,67 @@
 //! Each sound's and audio scene's level, taken once a step for every panel
-//! that shows it, with the recent past for waveforms.
+//! that shows it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
-use egui::{Color32, Ui};
 use moq_audio::Level;
 use moq_scene::Collection;
 use moq_scene::source::Sources;
 
 use super::{MUTE_DB, decibels};
-use crate::kit;
 
-/// How often levels are taken. Taking one resets it, so the Audio and Graph
-/// panels read these rather than each take their own and see half of it.
+/// How often levels are taken. Taking one resets it, so the panels read these
+/// rather than each take their own and see half of it.
 const STEP: Duration = Duration::from_millis(50);
 
-/// How many steps a waveform shows: four seconds.
-const KEPT: usize = 80;
-
-/// The most steps missed at once that each hold the level taken after them:
-/// a slow frame's worth.
-const GAP: usize = 4;
-
-/// The levels of the last [`KEPT`] steps, oldest first.
-pub(super) type History = VecDeque<Level>;
-
-/// Every playing sound's and audio scene's recent levels.
+/// Every playing sound's and audio scene's latest level.
 #[derive(Default)]
 pub(super) struct Levels {
 	/// When the last step was taken, or `None` before the first.
 	taken: Option<kio::clock::Instant>,
 	/// By source name.
-	sounds: BTreeMap<String, History>,
+	sounds: BTreeMap<String, Level>,
 	/// By audio scene name.
-	mixes: BTreeMap<String, History>,
+	mixes: BTreeMap<String, Level>,
 }
 
 impl Levels {
-	/// Take the steps due since the last call. A step missed by a slow frame
-	/// holds the loudest level since the last one taken.
+	/// Take the levels if a step is due: the loudest since the last taken.
 	pub fn take(&mut self, sources: &Sources, collection: &Collection) {
 		let now = kio::clock::now();
 		let Some(taken) = self.taken else {
 			self.taken = Some(now);
 			return;
 		};
-		let steps = now.saturating_duration_since(taken).as_nanos() / STEP.as_nanos();
-		if steps == 0 {
+		let elapsed = now.saturating_duration_since(taken);
+		if elapsed < STEP {
 			return;
 		}
-		// The rest of a step carries over, so steps keep their length
-		// whatever the frame rate. After a long gap, such as while the window
-		// was hidden, the waveforms start over rather than hold one level
-		// across it.
-		let steps = match usize::try_from(steps) {
-			Ok(steps) if steps <= GAP => {
-				self.taken = Some(taken.saturating_add(STEP * steps as u32));
-				steps
-			}
-			_ => {
-				self.taken = Some(now);
-				self.sounds.clear();
-				self.mixes.clear();
-				1
-			}
-		};
+		// The rest of a step carries over, so steps keep their length whatever
+		// the frame rate.
+		let rest = elapsed.as_nanos() % STEP.as_nanos();
+		self.taken = Some(now.saturating_sub(Duration::from_nanos(rest as u64)));
 
-		let mut sounds = BTreeMap::new();
-		for (name, feed) in sources.iter() {
-			let Some(strip) = feed.strip() else { continue };
-			let mut history = self.sounds.remove(name).unwrap_or_default();
-			push(&mut history, strip.level(), steps);
-			sounds.insert(name.to_string(), history);
-		}
-		self.sounds = sounds;
+		let sounds = sources.iter();
+		self.sounds = sounds
+			.filter_map(|(name, feed)| Some((name.to_string(), feed.strip()?.level())))
+			.collect();
 
-		let mut mixes = BTreeMap::new();
-		for scene in &collection.audio_scenes {
-			let Some(mix) = sources.mix(&scene.name) else {
-				continue;
-			};
-			let mut history = self.mixes.remove(&scene.name).unwrap_or_default();
-			push(&mut history, mix.level(), steps);
-			mixes.insert(scene.name.clone(), history);
-		}
-		self.mixes = mixes;
+		let mixes = collection.audio_scenes.iter();
+		self.mixes = mixes
+			.filter_map(|scene| Some((scene.name.clone(), sources.mix(&scene.name)?.level())))
+			.collect();
 	}
 
-	/// The source called `name`'s sound, after its gain and mute, if it plays.
-	pub fn sound(&self, name: &str) -> Option<&History> {
-		self.sounds.get(name)
+	/// The source called `name`'s sound, after its gain and mute, or silence
+	/// while it does not play.
+	pub fn sound(&self, name: &str) -> Level {
+		self.sounds.get(name).copied().unwrap_or_default()
 	}
 
-	/// The audio scene called `name`'s mix, if it runs.
-	pub fn mix(&self, name: &str) -> Option<&History> {
-		self.mixes.get(name)
-	}
-}
-
-fn push(history: &mut History, level: Level, steps: usize) {
-	for _ in 0..steps {
-		if history.len() == KEPT {
-			history.pop_front();
-		}
-		history.push_back(level);
+	/// The audio scene called `name`'s mix, or silence while it does not run.
+	pub fn mix(&self, name: &str) -> Level {
+		self.mixes.get(name).copied().unwrap_or_default()
 	}
 }
 
@@ -113,46 +70,9 @@ pub(super) fn position(amplitude: f32) -> f32 {
 	(1.0 - decibels(amplitude) / MUTE_DB).clamp(0.0, 1.0)
 }
 
-/// Green, or red once a level clips at full scale.
-fn color(level: Level) -> Color32 {
-	if level.peak() >= 1.0 { kit::ERR } else { kit::OK }
-}
-
-/// The latest step's level, or silence before the first.
-pub(super) fn latest(history: Option<&History>) -> Level {
-	history.and_then(|history| history.back().copied()).unwrap_or_default()
-}
-
-/// The latest step's RMS and peak where they fall on a meter, from 0 at
-/// [`MUTE_DB`] to 1 at full scale, as [`kit::Meter::new`] takes them.
-pub(super) fn reading(history: Option<&History>) -> (f32, f32) {
-	let level = latest(history);
+/// `level`'s RMS and peak where they fall on a meter, from 0 at [`MUTE_DB`]
+/// to 1 at full scale, as [`kit::Meter::new`](crate::kit::Meter::new) takes
+/// them.
+pub(super) fn reading(level: Level) -> (f32, f32) {
 	(position(level.rms()), position(level.peak()))
-}
-
-/// The last few seconds, newest on the right, mirrored about the middle on a
-/// decibel scale: each step's peak faint, its RMS solid.
-pub(super) fn waveform(ui: &mut Ui, history: Option<&History>) -> egui::Response {
-	let size = egui::vec2(ui.available_width(), 28.0);
-	let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
-	let painter = ui.painter_at(rect);
-	painter.rect_filled(rect, 2.0, kit::BG);
-	let Some(history) = history else {
-		return response;
-	};
-	let width = rect.width() / KEPT as f32;
-	let middle = rect.center().y;
-	let half = rect.height() / 2.0;
-	for (age, level) in history.iter().rev().enumerate() {
-		let x = rect.right() - width * (age as f32 + 0.5);
-		let color = color(*level);
-		for (amplitude, color) in [(level.peak(), color.gamma_multiply(0.4)), (level.rms(), color)] {
-			let reach = half * position(amplitude);
-			if reach > 0.0 {
-				let stroke = egui::Stroke::new(width.max(1.0), color);
-				painter.vline(x, middle - reach..=middle + reach, stroke);
-			}
-		}
-	}
-	response
 }

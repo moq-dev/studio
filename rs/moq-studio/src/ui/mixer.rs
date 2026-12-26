@@ -2,9 +2,9 @@
 //! them, and the same sends as a matrix.
 
 use egui::{Align2, CursorIcon, Rect, Sense, Stroke, StrokeKind, UiBuilder, Vec2, pos2, vec2};
+use moq_audio::Level;
 use moq_scene::{AudioScene, Collection};
 
-use super::levels::{History, latest};
 use super::shell::rename_sheet;
 use super::*;
 
@@ -1115,7 +1115,7 @@ impl Panels {
 	}
 
 	/// A row's label: its icon, name, and meter.
-	fn route_label(&self, ui: &mut Ui, rect: Rect, name: &str, icon: RowIcon<'_>, history: Option<&History>) {
+	fn route_label(&self, ui: &mut Ui, rect: Rect, name: &str, icon: RowIcon<'_>, level: Level) {
 		let painter = ui.painter();
 		let tile = Rect::from_center_size(pos2(rect.left() + 30.0, rect.center().y), Vec2::splat(24.0));
 		let muted = match icon {
@@ -1157,7 +1157,7 @@ impl Panels {
 		}
 		let (level, peak) = match muted {
 			true => (0.0, 0.0),
-			false => reading(history),
+			false => reading(level),
 		};
 		let at = Rect::from_min_size(pos2(meter_left, rect.center().y - 4.0), vec2(along, 8.0));
 		ui.put(at, desk_meter(level, peak).run(kit::Run::Across, along, 8.0));
@@ -1335,9 +1335,8 @@ impl Parts {
 	}
 }
 
-/// The latest step's RMS and peak where they light a strip's meter.
-pub(super) fn reading(history: Option<&History>) -> (f32, f32) {
-	let level = latest(history);
+/// `level`'s RMS and peak where they light a strip's meter.
+pub(super) fn reading(level: Level) -> (f32, f32) {
 	(lit(level.rms()), lit(level.peak()))
 }
 

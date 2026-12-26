@@ -6562,10 +6562,10 @@ mod tests {
 			studio.compositor.set_preview(Some("red".into()));
 			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
 			studio.compositor.set_preview(Some("blue".into()));
-			let cued = Thumbnail::Scene("blue".into());
-			studio.compositor.set_thumbnails([(cued.clone(), Detail::default())]);
+			let blue = Thumbnail::Scene("blue".into());
+			studio.compositor.set_thumbnails([(blue.clone(), Detail::default())]);
 			studio.render(Instant::now());
-			let texture = studio.compositor.thumbnail(&cued).unwrap().clone();
+			let texture = studio.compositor.thumbnail(&blue).unwrap().clone();
 			let rgba = studio.read(&texture);
 			assert_eq!(pixel(&rgba, 1, 1), RED, "the top layer, from the preview");
 			assert_eq!(pixel(&rgba, 1, 6), BLUE);
@@ -6573,9 +6573,9 @@ mod tests {
 			// Named anew, so this render draws it.
 			studio.compositor.set_previewing(false);
 			studio.compositor.set_thumbnails([]);
-			studio.compositor.set_thumbnails([(cued.clone(), Detail::default())]);
+			studio.compositor.set_thumbnails([(blue.clone(), Detail::default())]);
 			studio.render(Instant::now());
-			let texture = studio.compositor.thumbnail(&cued).unwrap().clone();
+			let texture = studio.compositor.thumbnail(&blue).unwrap().clone();
 			let drawn = studio.read(&texture);
 			assert!(drawn.chunks(4).all(|texel| texel == BLUE), "drawn alone");
 		})
@@ -6825,14 +6825,14 @@ mod bench {
 				program.sources.insert("on air".into(), Source::Program);
 				program.scenes.push(crate::Scene {
 					items: vec![Item::new("on air", fill)],
-					..crate::Scene::new("multiview")
+					..crate::Scene::new("outer")
 				});
 				program.validate().unwrap();
 
 				for (case, collection, preview) in [
 					("direct", direct, scene.as_str()),
 					("nested", nested, scene.as_str()),
-					("program", program, "multiview"),
+					("program", program, "outer"),
 				] {
 					let (frame, (passes, copies)) = cost(collection, preview).await;
 					println!("{sources:>7} {case:<8} {frame:>7.2?} {passes:>6} {copies:>6}");
@@ -6909,89 +6909,6 @@ mod bench {
 				let (passes, copies) = ran;
 				let mean = total / FRAMES;
 				println!("{shown:>10} {mean:>7.2?} {worst:>7.2?} {passes:>6} {copies:>6}");
-			}
-		})
-		.await;
-	}
-
-	/// What a multiview's 4x4 grid costs: eight scenes and eight sources, each
-	/// source a 1080p picture, every scene placing four of them. The scene on
-	/// program and the one cued are redrawn every render, the rest at `rest`
-	/// times a second, all at `side` pixels; none is the program and preview
-	/// alone. Prints the mean and worst frame, and the render passes and
-	/// texture copies of the worst.
-	#[tokio::test]
-	#[ignore = "a benchmark; run by hand on a GPU"]
-	async fn multiview() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let mut collection = Collection::new();
-			let canvas = collection.canvas;
-			for index in 0..8u8 {
-				let picture = image::RgbaImage::from_fn(canvas.width, canvas.height, |x, y| {
-					image::Rgba([(x / 8) as u8 ^ index, (y / 8) as u8, index * 30, 255])
-				});
-				let path = format!("picture {index}.png");
-				picture.save(dir.path().join(&path)).unwrap();
-				collection
-					.sources
-					.insert(format!("picture {index}"), Source::Image { path: path.into() });
-			}
-			let quarter = |at: usize| Rect {
-				x: (at % 2) as f32 * canvas.width as f32 / 2.0,
-				y: (at / 2) as f32 * canvas.height as f32 / 2.0,
-				width: canvas.width as f32 / 2.0,
-				height: canvas.height as f32 / 2.0,
-			};
-			collection.scenes = (0..8)
-				.map(|scene| crate::Scene {
-					items: (0..4)
-						.map(|at| Item::new(format!("picture {}", (scene + at) % 8), quarter(at)))
-						.collect(),
-					..crate::Scene::new(format!("scene {scene}"))
-				})
-				.collect();
-			collection.validate().unwrap();
-
-			let mut studio = Studio::with_files(collection, dir).await;
-			studio.compositor.set_preview(Some("scene 0".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			studio.compositor.set_preview(Some("scene 1".into()));
-			let framerate = canvas.framerate;
-			println!("  side rest    mean   worst passes copies");
-			for (side, rest) in [(0, 0), (256, 5), (720, 5), (720, 10), (720, 30), (1080, 10)] {
-				let tiles = (0..8)
-					.map(|scene| {
-						let rate = if scene < 2 { framerate } else { rest };
-						(Thumbnail::Scene(format!("scene {scene}")), Detail { side, rate })
-					})
-					.chain((0..8).map(|source| {
-						let detail = Detail { side, rate: rest };
-						(Thumbnail::Source(format!("picture {source}")), detail)
-					}));
-				studio.compositor.set_thumbnails([]);
-				if side > 0 {
-					studio.compositor.set_thumbnails(tiles);
-				}
-
-				let (mut total, mut worst, mut ran) = (Duration::ZERO, Duration::ZERO, (0, 0));
-				for frame in 0..FRAMES * 2 {
-					let start = Instant::now();
-					studio.render(Instant::now());
-					studio.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-					let took = Instant::now().saturating_duration_since(start);
-					if frame < FRAMES {
-						continue;
-					}
-					total += took;
-					if took > worst {
-						worst = took;
-						ran = studio.compositor.effects.ran;
-					}
-				}
-				let (passes, copies) = ran;
-				let mean = total / FRAMES;
-				println!("{side:>6} {rest:>4} {mean:>7.2?} {worst:>7.2?} {passes:>6} {copies:>6}");
 			}
 		})
 		.await;
