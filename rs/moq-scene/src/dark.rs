@@ -123,7 +123,7 @@ pub(crate) struct Probe {
 	device: wgpu::Device,
 	/// The grid read back, a read under way dropped once the capture stops
 	/// being live, as it is from before and judged neither dark nor good.
-	readback: Readback<()>,
+	readback: Readback,
 	/// A copy of the picture last read, since the capture's own texture is
 	/// drawn over by its next picture before the read comes back.
 	read: Option<wgpu::Texture>,
@@ -254,7 +254,7 @@ impl Probe {
 			pass.set_bind_group(0, &bind, &[]);
 			pass.dispatch_workgroups(TILES.0, TILES.1, 1);
 		}
-		self.readback.submit(encoder, COUNT, now, ());
+		self.readback.submit(encoder, COUNT, now);
 		self.read = Some(read);
 		self.changed = false;
 	}

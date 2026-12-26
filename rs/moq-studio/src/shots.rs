@@ -134,21 +134,12 @@ enum View {
 	},
 	/// A scene, by name, open for editing off air.
 	OffAir(&'static str),
-	/// Studio with the front layer selected, once it kept out of the way:
-	/// moved off what mattered and landed. If `dual`, with the show going
-	/// out in both formats.
-	KeepClear {
-		dual: bool,
-	},
 	/// Studio with the game's window gone dark selected, and what to do about
 	/// it open from its badge.
 	Dark,
 	/// Studio with the host's camera stalled selected, and what to do about it
 	/// open from its badge.
 	Stalled,
-	/// Studio with no layer selected, after the guest `Ibis` appears on their
-	/// own in the scene on program.
-	Joined,
 	/// Add's Guests tab in a room with `Robin`, in a scene and heard, and
 	/// `Sam`, who is neither and shares a screen too, and the link just made
 	/// for `Alex`, who has not joined.
@@ -267,17 +258,6 @@ fn relayed(view: View) -> Open {
 	}
 }
 
-/// The studio on the slot views' show, at the mock-ups' size, turned to
-/// `view`.
-fn slotted(view: View) -> Open {
-	Open::Studio {
-		view,
-		size: SIZE,
-		show: "slots.toml",
-		relay: false,
-	}
-}
-
 /// The studio on the MIX views' show, `size` large, turned to MIX in `view`
 /// with the strip of the sound called `opened` open.
 fn mixing(view: MixView, opened: Option<&'static str>, size: egui::Vec2) -> Open {
@@ -386,17 +366,6 @@ views! {
 	/// Studio in a window snapped beside a game: the inspector is a tab beside
 	/// Layers and Add.
 	build_compact: Still, Open::Studio { view: BUILD, size: HALF, show: "show.toml", relay: false };
-	/// A scene laid out by slots: each slot outlined with the role or guest
-	/// in it, and the inspector's arrangements and slots, the main picture
-	/// and camera filled by roles.
-	build_slots: Still, slotted(View::Build { side: Side::Layers, inspect: Inspect::Layer, index: None });
-	/// The same scene once a second guest appears on their own: the column
-	/// shrinks to take them and the main picture grows, as the `autolayout`
-	/// mock-up frame has it.
-	build_slots_joined: Still, slotted(View::Joined);
-	/// The camera's layer selected in its slot: no handles to resize it, and
-	/// the source filling its role in the inspector.
-	build_slots_layer: Still, slotted(View::Build { side: Side::Layers, inspect: Inspect::Layer, index: Some(2) });
 	/// A scene open off air: its pad and the frame turn amber, and the live
 	/// picture shrinks to a corner beside the banner that takes it live or goes back.
 	/// Layers lists the scene's own alone.
@@ -406,18 +375,6 @@ views! {
 	build_off_air_refused: Still, Open::Studio { view: View::OffAir("Vertical"), size: SIZE, show: "published.toml", relay: false };
 	/// Too narrow for the banner beside the live picture, it goes under it.
 	build_off_air_compact: Still, Open::Studio { view: View::OffAir("Break"), size: HALF, show: "show.toml", relay: false };
-	/// A facecam keeping out of the way of a game: what matters glowing on the
-	/// picture, the places it may go, where it was and the glide to where it
-	/// went, the legend under the picture, and its settings in the
-	/// inspector's More.
-	build_keep_clear: Live, Open::Studio { view: View::KeepClear { dual: false }, size: SIZE, show: "keep.toml", relay: false };
-	/// The same in the smallest window: the legend's labels shortened to fit
-	/// beside the note, or the note left out.
-	build_keep_clear_compact: Live, Open::Studio { view: View::KeepClear { dual: false }, size: crate::ui::MIN_SIZE, show: "keep.toml", relay: false };
-	/// The same going out in both formats: the legend between the landscape
-	/// picture, the only one it moves in, and the tabs, the portrait picture
-	/// beside it showing the facecam where its rect rests, fitted.
-	build_keep_clear_dual: Live, Open::Studio { view: View::KeepClear { dual: true }, size: SIZE, show: "keep.toml", relay: false };
 	/// A window gone dark: its row, the layer on the picture, its scene's
 	/// pad, and the health dot turn amber, and its badge opens what happened
 	/// and the fixes.
@@ -447,9 +404,9 @@ views! {
 	/// Editing the portrait picture: the camera's handles at its portrait
 	/// place, the landscape picture small beside it.
 	build_dual_portrait: Still, dual(moq_scene::Format::Portrait);
-	/// A scene laid out by slots on it, open off air in portrait: its own
-	/// arrangement there, a row, which the inspector picks.
-	build_dual_slots: Still, Open::Studio { view: View::Dual { format: moq_scene::Format::Portrait, index: None, off_air: Some("Guests") }, size: SIZE, show: "dual.toml", relay: false };
+	/// Another scene of it open off air in portrait, its layers at their
+	/// places there.
+	build_dual_off_air: Still, Open::Studio { view: View::Dual { format: moq_scene::Format::Portrait, index: None, off_air: Some("Guests") }, size: SIZE, show: "dual.toml", relay: false };
 	/// Editing the portrait picture of a scene off air, a 16:9 picture just
 	/// added from Add: a picture-in-picture in each, cropped evenly to the
 	/// portrait inset's shape rather than squeezed into it.
@@ -2537,119 +2494,6 @@ fn a_layer_menu_edits_its_layer() {
 	quit(engine, &started, &runtime);
 }
 
-/// A Layers row dragged onto a slot on the picture takes that slot, unless
-/// a guest appears in the scene mid-drag, whose new tile may have taken the
-/// row's index: the drop then does nothing rather than move another layer.
-/// It draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_row_dropped_on_a_slot_after_a_guest_appears_moves_nothing() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	std::fs::copy(fixture.join("shots/slots.toml"), "show.toml").unwrap();
-	let (mut harness, started, _) = window(
-		start(launch(&gpu), stream(None), &runtime),
-		&gpu,
-		&runtime,
-		SIZE,
-		Default::default(),
-	);
-	harness.step();
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		panic!("the studio starts on its first frame")
-	};
-	studio.build(Side::Layers, Inspect::Layer, None);
-	let engine = started.get().expect("the studio started").clone();
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
-		.expect("the sources and pictures settle");
-	let guests = || {
-		let state = engine.state.lock().unwrap();
-		state.collection().scene("Guests").unwrap().items.clone()
-	};
-	let slot_of = |items: &[moq_scene::Item], source: &str| {
-		items
-			.iter()
-			.find(|item| item.source == source)
-			.and_then(|item| item.slot)
-	};
-	let pointer = |harness: &mut Harness<'_, Window>, pos: egui::Pos2, pressed: Option<bool>| {
-		let event = match pressed {
-			None => egui::Event::PointerMoved(pos),
-			Some(pressed) => egui::Event::PointerButton {
-				pos,
-				button: egui::PointerButton::Primary,
-				pressed,
-				modifiers: Default::default(),
-			},
-		};
-		harness.input_mut().events.push(event);
-		harness.run_steps(2);
-	};
-	// The logo's row, and the main slot on the picture.
-	let row = egui::pos2(160.0, 147.0);
-	let main = egui::pos2(574.0, 400.0);
-	let grab = |harness: &mut Harness<'_, Window>| {
-		pointer(harness, row, None);
-		pointer(harness, row, Some(true));
-		pointer(harness, row + egui::vec2(0.0, 12.0), None);
-		pointer(harness, row + egui::vec2(40.0, 40.0), None);
-	};
-	let release = |harness: &mut Harness<'_, Window>| {
-		pointer(harness, main, None);
-		pointer(harness, main, Some(false));
-		pointer(harness, egui::pos2(720.0, 880.0), None);
-	};
-	assert_eq!(slot_of(&guests(), "logo"), None, "the logo starts free");
-
-	// Dropped on the main slot, the logo takes it.
-	grab(&mut harness);
-	release(&mut harness);
-	assert_eq!(
-		slot_of(&guests(), "logo"),
-		Some(moq_scene::Slot::Main),
-		"the row's drop put the logo in the main slot"
-	);
-	harness.get_by_label_contains("Undo: ").click();
-	harness.run_steps(2);
-	assert_eq!(slot_of(&guests(), "logo"), None, "undone");
-	let before = guests();
-
-	// Ibis appears mid-drag, in a tile at the logo's index.
-	grab(&mut harness);
-	{
-		let mut state = engine.state.lock().unwrap();
-		let connect = url::Url::parse("https://relay.example/show").unwrap();
-		let page = url::Url::parse("https://studio.example/join/").unwrap();
-		let key = crate::guests::tests::key("show/room", &[""], &[""]);
-		let room = crate::guests::Room::new(&connect, "room", key, page, crate::guests::tests::EXPIRY).unwrap();
-		let appeared = crate::guests::appear(&mut state, &room, Some("Guests"), "Ibis").unwrap();
-		assert!(appeared, "Ibis takes a tile");
-	}
-	// Drawn in its tile, the others glided to theirs, still held.
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
-		.expect("the new tile settles");
-	release(&mut harness);
-	let after = guests();
-	assert_eq!(after.len(), before.len() + 1);
-	assert_eq!(
-		slot_of(&after, "Ibis"),
-		Some(moq_scene::Slot::Tile),
-		"Ibis keeps the tile"
-	);
-	assert_eq!(
-		slot_of(&after, "Main"),
-		Some(moq_scene::Slot::Main),
-		"Main keeps its slot"
-	);
-	assert_eq!(slot_of(&after, "logo"), None, "the logo stays free");
-
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
 /// Editing off air, driven as a person does: a pad's menu opens its scene off
 /// air, which Back to live leaves. Open again, Studio lists and selects the
 /// scene's own layers, and the banner's Take it live takes it, keeping the
@@ -3191,10 +3035,8 @@ fn a_narrow_window_picks_a_page_from_its_menu() {
 }
 
 /// While a mod is off, its feature is held back where no page shows it: a
-/// key for it does nothing, a layer's menu offers no slot, a guest is not
-/// placed on their own, though the settings ask, and a guest waiting to be
-/// placed by hand, in no scene, does not switch Audio scenes & routes on.
-/// It draws no view.
+/// key for it does nothing, and a guest waiting to be placed, in no scene,
+/// does not switch Audio scenes & routes on. It draws no view.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
 fn a_mod_off_holds_its_feature_back() {
@@ -3210,7 +3052,6 @@ fn a_mod_off_holds_its_feature_back() {
 	);
 	assert!(show.contains("room/waiting"));
 	std::fs::write("show.toml", show).unwrap();
-	std::fs::write("show.stream.toml", "guests_appear = true\n").unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
 	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
@@ -3228,16 +3069,6 @@ fn a_mod_off_holds_its_feature_back() {
 		saved.as_ref().is_err_and(|why| why.contains("Replay & review is off")),
 		"{saved:?}"
 	);
-	assert!(!engine.guests_appear(), "with no slots to place them in");
-	let offered = |harness: &mut Harness<'_, Window>| {
-		harness.get_all_by_label("host").next().unwrap().click_secondary();
-		harness.run_steps(2);
-		let offered = harness.query_by_label("Put in a tile").is_some();
-		harness.key_press(egui::Key::Escape);
-		harness.run_steps(2);
-		offered
-	};
-	assert!(!offered(&mut harness), "no slot in the layer's menu");
 	assert!(
 		crate::controls::sounds(&engine.state.lock().unwrap(), "waiting"),
 		"the waiting guest makes a sound"
@@ -3268,9 +3099,6 @@ fn a_mod_off_holds_its_feature_back() {
 	}
 	assert!(!controls.mods.on(Mod::Audio));
 
-	enable(&mut harness, &[Mod::Layout]);
-	assert!(engine.guests_appear(), "as the settings ask");
-	assert!(offered(&mut harness));
 	drop(controls);
 	drop(harness);
 	quit(engine, &started, &runtime);
@@ -3321,7 +3149,6 @@ fn show_me_goes_where_each_mod_shows() {
 		let (want, lit) = match which {
 			Mod::Audio => ((Page::Mix, None), "Mix"),
 			Mod::Review => ((Page::Review, None), "Review"),
-			Mod::Layout => ((Page::Studio, None), "Slot"),
 			Mod::Linked => ((Page::Studio, None), "Linked"),
 			Mod::Formats => ((Page::Mods, Some(Setting::Show)), "Format"),
 			Mod::Guests => ((Page::Mods, Some(Setting::Guests)), "Guests"),
@@ -3332,7 +3159,7 @@ fn show_me_goes_where_each_mod_shows() {
 		};
 		assert_eq!(shown, want, "{which:?}");
 		assert!(crate::ui::Studio::lit(&harness.ctx, lit), "{which:?} lights {lit}");
-		if matches!(which, Mod::Layout | Mod::Linked) {
+		if which == Mod::Linked {
 			assert!(selected, "{which:?} selects a layer to inspect");
 		}
 		let App::Studio(studio) = &mut harness.state_mut().app else {
@@ -3373,63 +3200,6 @@ fn a_mod_switched_off_audio_with_one_mix() {
 		1,
 	);
 	switched_off(show, Mod::Audio, &["caller", "guest", "mic", "music"]);
-}
-
-/// Switching Audio scenes & routes off on a show of a guest shown through a
-/// role, their sound sent nowhere.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_mod_switched_off_audio_with_a_role() {
-	let show = fixture("show.toml")
-		.replacen(
-			"[sources.caller]",
-			"[sources.Guest]\nkind = \"role\"\nsource = \"guest\"\n\n[sources.caller]",
-			1,
-		)
-		.replacen(r#"{ source = "guest", rect"#, r#"{ source = "Guest", rect"#, 1)
-		.replacen(r#"sounds = ["caller", "guest"]"#, r#"sounds = ["caller"]"#, 1);
-	switched_off(show, Mod::Audio, &["caller", "guest"]);
-}
-
-/// Switching Smart layout off on a show of slots, with a tile whose role nothing
-/// fills, which its arrangement closes.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_mod_switched_off_layout_with_slots() {
-	let show = fixture("slots.toml")
-		.replacen(
-			"[sources.game]",
-			"[sources.Empty]\nkind = \"role\"\n\n[sources.game]",
-			1,
-		)
-		.replacen(
-			r#"{ source = "Dana", slot = "tile" },"#,
-			r#"{ source = "Dana", slot = "tile" }, { source = "Empty", slot = "tile" },"#,
-			1,
-		);
-	switched_off(show, Mod::Layout, &[]);
-}
-
-/// Switching Smart layout off on a show keeping clear, going out in portrait too,
-/// where keeping clear leaves the portrait picture be.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_mod_switched_off_layout_with_keep_clear() {
-	let show = fixture("keep.toml").replacen("version = 1\n", "version = 1\nportrait = true\n", 1);
-	switched_off(show, Mod::Layout, &[]);
-}
-
-/// Switching Smart layout off on a show of slots in both pictures, one tile shown
-/// only in portrait.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_mod_switched_off_layout_in_both_pictures() {
-	let show = fixture("dual.toml").replacen(
-		r#"{ source = "Dana", slot = "tile" },"#,
-		r#"{ source = "Dana", slot = "tile", format = "portrait" },"#,
-		1,
-	);
-	switched_off(show, Mod::Layout, &[]);
 }
 
 /// Switching Both formats off on a show going out in both pictures.
@@ -3484,25 +3254,6 @@ fn switched_off(show: String, which: Mod, sounds: &[&str]) {
 	studio.turn(Page::Mods);
 	harness.run_steps(2);
 	assert!(controls.mods.on(which), "{which:?} switched on, as the show uses it");
-	if which == Mod::Layout {
-		// A frame behind a reorder, held there by the lock, where each slot
-		// is drawn is not known yet: switching off refuses rather than
-		// saving a guess.
-		let mut state = engine.state.lock().unwrap();
-		let slotted = state
-			.collection()
-			.scenes
-			.iter()
-			.find(|scene| scene.items.len() > 1 && scene.items.iter().any(|item| item.slot.is_some()));
-		if let Some(scene) = slotted.map(|scene| moq_scene::Layer::scene(&scene.name)) {
-			let mut draft = state.collection().draft("Reorder");
-			draft.move_item(&scene, 0, 1).unwrap();
-			state.commit(draft, None).unwrap();
-			let err = crate::ui::layout_off(&mut state, "Switch off".into()).unwrap_err();
-			assert!(err.to_string().contains("still settling"), "{err:#}");
-			state.undo().unwrap();
-		}
-	}
 	let before = engine.state.lock().unwrap().collection().clone();
 
 	harness
@@ -3533,33 +3284,6 @@ fn switched_off(show: String, which: Mod, sounds: &[&str]) {
 					.iter()
 					.all(|name| muted(name) == before.audio.get(*name).is_some_and(|a| a.muted))
 			);
-		}
-		Mod::Layout => {
-			assert_eq!(after.scenes.len(), before.scenes.len());
-			for (scene, was) in after.scenes.iter().zip(&before.scenes) {
-				assert_eq!(scene.items.len(), was.items.len(), "{}", scene.name);
-				for (item, was) in scene.items.iter().zip(&was.items) {
-					assert!(
-						item.slot.is_none() && item.keep_clear.is_none(),
-						"{} set free",
-						item.source
-					);
-					if item.source == "Empty" {
-						assert!(!item.visible, "a closed tile stays hidden");
-					} else if was.slot.is_some() {
-						assert!(!item.rect.is_empty(), "{} kept where it was drawn", item.source);
-						assert!(item.visible, "{} still shown", item.source);
-					}
-					if was.keep_clear.is_some() {
-						assert_eq!(
-							after.placement(item, moq_scene::Format::Portrait),
-							before.placement(was, moq_scene::Format::Portrait),
-							"{} keeps its portrait place",
-							item.source
-						);
-					}
-				}
-			}
 		}
 		Mod::Formats => {
 			assert!(!after.portrait, "landscape only");
@@ -3746,9 +3470,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 					.unwrap(),
 				_ => std::fs::read_to_string(shows.join(show)).unwrap(),
 			};
-			if let View::KeepClear { dual: true } = view {
-				text = text.replacen("version = 1\n", "version = 1\nportrait = true\n", 1);
-			}
 			if let View::AddGuests = view {
 				text.push_str(
 					"\n[sources.Robin]\nkind = \"broadcast\"\npath = \"room/Robin/camera.hang\"\n\
@@ -3819,10 +3540,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.seed_devices(add_devices());
 			studio.open_add(Some(AddKind::Guest));
 		}
-		View::KeepClear { .. } => {
-			studio.build(Side::Layers, Inspect::Layer, Some(0));
-			studio.more();
-		}
 		View::Menu => studio.build(Side::Layers, Inspect::Layer, Some(1)),
 		View::More | View::Published => {
 			studio.build(Side::Layers, Inspect::Layer, Some(1));
@@ -3851,7 +3568,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		// The game's window, the back one of three over the black.
 		View::Dark => studio.build(Side::Layers, Inspect::Layer, Some(2)),
 		View::Stalled => studio.build(Side::Layers, Inspect::Layer, Some(1)),
-		View::Joined => studio.build(Side::Layers, Inspect::Layer, None),
 		View::Drop(_) => studio.build(Side::Layers, Inspect::Layer, None),
 		View::Dual { format, index, off_air } => {
 			studio.build(Side::Layers, Inspect::Layer, *index);
@@ -3921,15 +3637,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		let mut draft = state.collection().draft("Hear `Robin`");
 		draft.hear("Robin").unwrap();
 		state.commit(draft, None).unwrap();
-	}
-	if let View::Joined = view {
-		let mut state = engine.state.lock().unwrap();
-		let connect = url::Url::parse("https://relay.example/show").unwrap();
-		let page = url::Url::parse("https://studio.example/join/").unwrap();
-		let key = crate::guests::tests::key("show/room", &[""], &[""]);
-		let room = crate::guests::Room::new(&connect, "room", key, page, crate::guests::tests::EXPIRY).unwrap();
-		let appeared = crate::guests::appear(&mut state, &room, Some("Guests"), "Ibis").unwrap();
-		assert!(appeared, "Ibis takes a tile");
 	}
 	if let View::OnAir
 	| View::EndConfirm
@@ -4012,29 +3719,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 				}
 			}))
 			.expect("the room fails to join at launch"),
-		View::KeepClear { .. } => runtime
-			.block_on(kio::clock::timeout(SETTLE, async {
-				loop {
-					let landed = {
-						let state = engine.state.lock().unwrap();
-						let item = state.collection().scenes[0].items.last().unwrap();
-						let placement = state.compositor.placement(item.id);
-						placement.is_some_and(|placement| {
-							let slot = placement
-								.slot
-								.and_then(|slot| placement.slots.iter().find(|(fits, _)| *fits == slot));
-							placement.left.is_some() && slot.is_some_and(|(_, rect)| *rect == placement.rect)
-						})
-					};
-					if landed {
-						break;
-					}
-					harness.step();
-					kio::clock::sleep(Duration::from_millis(20)).await;
-				}
-				harness.run_steps(2);
-			}))
-			.expect("the facecam moves off the minimap and lands"),
 		View::OnAir if engine.state.lock().unwrap().collection().portrait => runtime
 			.block_on(kio::clock::timeout(SETTLE, async {
 				// Each picture's rate shows once health hears what its video

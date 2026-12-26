@@ -1518,7 +1518,6 @@ fn setting_name(field: &str) -> &str {
 		"room_key" => "room key",
 		"join_page" => "join page",
 		"guest_expiry" => "join link lifetime",
-		"guests_appear" => "guests' tile setting",
 		"earlier" => "show's earlier names",
 		other => other,
 	}

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::Error;
-use crate::format::{Format, Placement, Portrait};
+use crate::format::{Format, Placement};
 use crate::text::Text;
 
 /// Everything a studio composes: the program's canvas, the sources, and the
@@ -29,8 +29,8 @@ pub struct Collection {
 	pub canvas: Canvas,
 	/// Whether the show goes out in portrait too, beside the landscape
 	/// canvas: every scene of the program's size drawn again on the canvas
-	/// turned on its side, as its [`Portrait`] arrangement and each item's
-	/// [`portrait`](Item::portrait) place it. Only a landscape canvas turns.
+	/// turned on its side, each item at its [`portrait`](Item::portrait)
+	/// place. Only a landscape canvas turns.
 	#[serde(default, skip_serializing_if = "is_false")]
 	pub portrait: bool,
 	/// How the preview is taken to program, short of a cut.
@@ -298,10 +298,8 @@ impl Collection {
 		None
 	}
 
-	/// The source whose capture `name` shows: itself, what it clones, or, for
-	/// a role, what the source it names shows.
+	/// The source whose capture `name` shows: itself, or what it clones.
 	pub fn capture<'a>(&'a self, name: &'a str) -> &'a str {
-		let name = self.resolve(name);
 		match self.sources.get(name) {
 			Some(Source::Clone { source }) => source,
 			_ => name,
@@ -316,23 +314,6 @@ impl Collection {
 				*path = dir.join(&path);
 			}
 		}
-	}
-
-	/// The source a [`Source::Role`] called `name` names, or `name` itself
-	/// for any other source and for a role nothing fills.
-	pub fn resolve<'a>(&'a self, name: &'a str) -> &'a str {
-		match self.sources.get(name) {
-			Some(Source::Role { source: Some(source) }) => source,
-			_ => name,
-		}
-	}
-
-	/// Whether `name` is a role nothing fills, which draws nothing.
-	pub fn unfilled(&self, name: &str) -> bool {
-		matches!(
-			self.sources.get(self.resolve(name)),
-			Some(Source::Role { source: None })
-		)
 	}
 
 	/// What the source called `name` draws if it is a scene or program
@@ -464,18 +445,16 @@ impl Collection {
 		Ok(())
 	}
 
-	/// The filters `item` draws through: its source's, through a role, then
-	/// its own.
+	/// The filters `item` draws through: its source's, then its own.
 	pub fn filters<'a>(&'a self, item: &'a Item) -> impl Iterator<Item = &'a Filter> {
-		let source = self.video.get(self.resolve(&item.source));
+		let source = self.video.get(&item.source);
 		let source = source.map(|video| video.filters.as_slice());
 		source.unwrap_or_default().iter().chain(&item.filters)
 	}
 
-	/// What `item` shows of its source's picture: its source's crop, through a
-	/// role, then its own.
+	/// What `item` shows of its source's picture: its source's crop, then its own.
 	pub fn crop(&self, item: &Item) -> Crop {
-		let source = self.video.get(self.resolve(&item.source)).map(|video| video.crop);
+		let source = self.video.get(&item.source).map(|video| video.crop);
 		source.unwrap_or_default().then(&item.crop)
 	}
 
@@ -500,13 +479,6 @@ impl Collection {
 				.canvas(self.canvas)
 				.validate()
 				.map_err(|err| Error::Invalid(format!("scene `{}`: {err}", scene.name)))?;
-			let mains = scene.items.iter().filter(|item| item.slot == Some(Slot::Main)).count();
-			if mains > 1 {
-				return Err(Error::Invalid(format!(
-					"scene `{}` puts {mains} layers in its main slot, which holds one",
-					scene.name
-				)));
-			}
 			if scene.published && (scene.name.contains('/') || moq_net::Path::new(&scene.name).is_err()) {
 				return Err(Error::Invalid(format!(
 					"scene `{}` is published, so its name is one segment of its broadcast's path: no `/`, and a `\\` only before another",
@@ -553,18 +525,6 @@ impl Collection {
 				}
 				item.rect.validate(&layer, &item.source)?;
 				let on = format!("`{}` in {layer}", item.source);
-				if item.slot.is_some() {
-					if layer.scene.is_none() {
-						return Err(Error::Invalid(format!(
-							"{on} is in a slot, but only a scene arranges slots"
-						)));
-					}
-					if item.rect != Rect::default() {
-						return Err(Error::Invalid(format!(
-							"{on} is in a slot, which places it, so it takes no rect"
-						)));
-					}
-				}
 				item.shape
 					.validate()
 					.map_err(|err| Error::Invalid(format!("{on}: {err}")))?;
@@ -572,26 +532,7 @@ impl Collection {
 					.validate()
 					.map_err(|err| Error::Invalid(format!("{on}: {err}")))?;
 				self.validate_chain(&item.filters, &on)?;
-				if let Some(keep) = &item.keep_clear
-					&& keep.glide > KeepClear::LONGEST
-				{
-					return Err(Error::Invalid(format!(
-						"{on} glides for {:?} to keep clear, longer than the {:?} a glide may take",
-						keep.glide,
-						KeepClear::LONGEST
-					)));
-				}
-				if item.keep_clear.is_some() && item.slot.is_some() {
-					return Err(Error::Invalid(format!(
-						"{on} keeps clear in a slot, but its scene's arrangement places it; set it free first"
-					)));
-				}
 				if layer.scene.is_none() {
-					if item.keep_clear.is_some() {
-						return Err(Error::Invalid(format!(
-							"{on} keeps clear, but only a scene's item has a picture under it to keep clear of"
-						)));
-					}
 					if !item.keyframes.is_empty() {
 						return Err(Error::Invalid(format!(
 							"{on} has keyframes, but an always-on-top layer never goes on to start them"
@@ -640,26 +581,11 @@ impl Collection {
 					"`{name}` plays on `{clock}`, which is not a broadcast source"
 				)));
 			}
-			if let Source::Role { source: Some(source) } = source {
-				match self.sources.get(source) {
-					Some(Source::Role { .. }) => {
-						return Err(Error::Invalid(format!(
-							"role `{name}` is filled by `{source}`, which is itself a role"
-						)));
-					}
-					Some(filled) if filled.has_video() && !matches!(filled, Source::Lut { .. }) => {}
-					_ => {
-						return Err(Error::Invalid(format!(
-							"role `{name}` is filled by `{source}`, which is not a source with a picture"
-						)));
-					}
-				}
-			}
 			let Source::Clone { source } = source else { continue };
 			match self.sources.get(source) {
-				Some(Source::Clone { .. } | Source::Role { .. }) => {
+				Some(Source::Clone { .. }) => {
 					return Err(Error::Invalid(format!(
-						"`{name}` clones `{source}`, which is itself a clone or a role"
+						"`{name}` clones `{source}`, which is itself a clone"
 					)));
 				}
 				Some(origin) if origin.has_video() => {}
@@ -675,11 +601,6 @@ impl Collection {
 			if !self.sources.get(name).is_some_and(Source::has_video) {
 				return Err(Error::Invalid(format!(
 					"video settings for `{name}`, which is not a source with a picture"
-				)));
-			}
-			if matches!(self.sources[name], Source::Role { .. }) {
-				return Err(Error::Invalid(format!(
-					"video settings for `{name}`, a role, which shows its source's"
 				)));
 			}
 			if video.background == Background::Remove && !self.sources[name].removes_background() {
@@ -839,9 +760,8 @@ impl Collection {
 
 	/// Refuse an item showing a source published independently that the
 	/// composition cannot carry: one blended or filtered past opacity, which
-	/// not every player can reproduce, one keeping clear, which moves where
-	/// no player sees, or one in a scene another scene draws, which the
-	/// composition cannot place.
+	/// not every player can reproduce, or one in a scene another scene draws,
+	/// which the composition cannot place.
 	fn validate_published(&self) -> Result<(), Error> {
 		let nested: BTreeSet<&str> = self
 			.sources
@@ -866,16 +786,6 @@ impl Collection {
 				{
 					return Err(Error::Invalid(format!(
 						"{on} cannot be in a scene another scene draws, since viewers place it over the program"
-					)));
-				}
-				if item.keep_clear.is_some() {
-					return Err(Error::Invalid(format!(
-						"{on} cannot keep out of the way, since viewers place it where the scene file does"
-					)));
-				}
-				if item.slot.is_some() {
-					return Err(Error::Invalid(format!(
-						"{on} cannot be in a slot, since viewers place it where its rect says"
 					)));
 				}
 				let keyframed = item.keyframes.iter().flat_map(|keyframe| &keyframe.filters);
@@ -1162,7 +1072,7 @@ impl Direction {
 	pub const ALL: [Self; 4] = [Self::Left, Self::Right, Self::Up, Self::Down];
 }
 
-/// One arrangement of sources on a canvas of its own size.
+/// Sources placed on a canvas of its own size.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
@@ -1188,14 +1098,6 @@ pub struct Scene {
 	/// must be able to go on program.
 	#[serde(default, skip_serializing_if = "is_false")]
 	pub safe: bool,
-	/// Where its items in a [`Slot`] go.
-	#[serde(default, skip_serializing_if = "Arrangement::is_default")]
-	pub arrangement: Arrangement,
-	/// How it is arranged in the portrait picture, while the show goes out in
-	/// [portrait](Collection::portrait). Only a scene of the program's size
-	/// has one.
-	#[serde(default, skip_serializing_if = "Portrait::is_default")]
-	pub portrait: Portrait,
 	/// What the scene draws, back to front.
 	#[serde(default)]
 	pub items: Vec<Item>,
@@ -1212,8 +1114,6 @@ impl Scene {
 			recorded: false,
 			audio: None,
 			safe: false,
-			arrangement: Arrangement::default(),
-			portrait: Portrait::default(),
 			items: Vec::new(),
 		}
 	}
@@ -1264,44 +1164,6 @@ impl fmt::Display for Layer {
 	}
 }
 
-/// Where a scene places its items in a [`Slot`]: the main one large and
-/// the tiles beside it, each shaped 16:9 and the picture in it cropped to
-/// cover it unstretched. Without a main item, the tiles share the canvas as
-/// a grid.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Arrangement {
-	/// The main item on the left, the tiles in a column on its right.
-	#[default]
-	Column,
-	/// The main item on top, the tiles in a row under it.
-	Row,
-	/// Every item in a grid of equal cells, the main item first.
-	Grid,
-	/// The main item filling the canvas, the tiles small in its bottom-right
-	/// corner.
-	Inset,
-}
-
-impl Arrangement {
-	/// Every arrangement.
-	pub const ALL: [Self; 4] = [Self::Column, Self::Row, Self::Grid, Self::Inset];
-
-	pub(crate) fn is_default(&self) -> bool {
-		*self == Self::default()
-	}
-}
-
-/// Which of its scene's slots an item fills.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Slot {
-	/// The largest. A scene has one at most.
-	Main,
-	/// One of the tiles beside it, in the order the scene lists them.
-	Tile,
-}
-
 /// What a [`Source::Scene`] or [`Source::Program`] draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Nested<'a> {
@@ -1330,31 +1192,16 @@ pub struct Item {
 	pub id: Id,
 	/// The [`Collection::sources`] entry to draw.
 	pub source: String,
-	/// Where on the canvas, stretched to fill it. Empty, and left out of the
-	/// file, for an item in a [`slot`](Self::slot).
-	#[serde(default, skip_serializing_if = "Rect::is_empty")]
+	/// Where on the canvas, stretched to fill it.
 	pub rect: Rect,
-	/// The slot its scene's [`Arrangement`] places it in, rather than its
-	/// rect, which it then leaves out. The arrangement closes up a slot
-	/// whose item is hidden, a role nothing fills, or a source gone offline
-	/// or failed, and glides the others to their new places.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub slot: Option<Slot>,
 	/// The one format it is shown in, or `None` for both, while the show goes
 	/// out in [portrait](Collection::portrait).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub format: Option<Format>,
 	/// Where it is drawn in the portrait picture, or `None` where it sits on
 	/// the landscape one, scaled to fit, as [`Collection::placement`] has it.
-	/// An item in a slot has none, since the portrait arrangement places it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub portrait: Option<Placement>,
-	/// Whether the studio placed it on its own, as a guest appearing in the
-	/// next tile, rather than the host: once that guest leaves, the next to
-	/// appear may take it. Undo restores it with the rest of the item, and a
-	/// copy is the host's.
-	#[serde(default, skip_serializing_if = "is_false")]
-	pub auto: bool,
 	/// Whether the item is drawn. A hidden item keeps its place.
 	#[serde(default = "yes")]
 	pub visible: bool,
@@ -1383,12 +1230,6 @@ pub struct Item {
 	/// layer never goes on.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub keyframes: Vec<Keyframe>,
-	/// Whether it moves itself off what matters in the picture under it, and
-	/// what that is. Its rect gives its size, and where it rests until it
-	/// first moves; the [`Compositor`](crate::Compositor) chooses where it
-	/// is drawn. Only a scene's item keeps clear.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub keep_clear: Option<KeepClear>,
 }
 
 impl PartialEq for Item {
@@ -1399,10 +1240,8 @@ impl PartialEq for Item {
 			id: _,
 			source,
 			rect,
-			slot,
 			format,
 			portrait,
-			auto,
 			visible,
 			locked,
 			shape,
@@ -1410,14 +1249,11 @@ impl PartialEq for Item {
 			filters,
 			blend,
 			keyframes,
-			keep_clear,
 		} = self;
 		*source == other.source
 			&& *rect == other.rect
-			&& *slot == other.slot
 			&& *format == other.format
 			&& *portrait == other.portrait
-			&& *auto == other.auto
 			&& *visible == other.visible
 			&& *locked == other.locked
 			&& *shape == other.shape
@@ -1425,7 +1261,6 @@ impl PartialEq for Item {
 			&& *filters == other.filters
 			&& *blend == other.blend
 			&& *keyframes == other.keyframes
-			&& *keep_clear == other.keep_clear
 	}
 }
 
@@ -1455,10 +1290,8 @@ impl Item {
 			id: Id::fresh(),
 			source: source.into(),
 			rect,
-			slot: None,
 			format: None,
 			portrait: None,
-			auto: false,
 			visible: true,
 			locked: false,
 			shape: Shape::default(),
@@ -1466,7 +1299,6 @@ impl Item {
 			filters: Vec::new(),
 			blend: Blend::Normal,
 			keyframes: Vec::new(),
-			keep_clear: None,
 		}
 	}
 
@@ -1505,10 +1337,8 @@ impl Item {
 		Cow::Owned(Self {
 			id: self.id,
 			source: self.source.clone(),
-			slot: self.slot,
 			format: self.format,
 			portrait: self.portrait,
-			auto: self.auto,
 			rect: Rect {
 				x: self.rect.x + offset.x,
 				y: self.rect.y + offset.y,
@@ -1523,7 +1353,6 @@ impl Item {
 			filters,
 			blend: self.blend,
 			keyframes: Vec::new(),
-			keep_clear: self.keep_clear,
 		})
 	}
 
@@ -1549,61 +1378,6 @@ impl Item {
 		// `to` is later than `since`, and `from` no later, so the span is not empty.
 		let linear = (since - from.at).as_secs_f32() / (to.at - from.at).as_secs_f32();
 		Some(from.toward(to, to.ease.apply(linear)))
-	}
-}
-
-/// What an item keeping out of the way stays clear of in the picture under
-/// it, and how it moves.
-///
-/// It chooses among the corners and edge middles of the canvas, inside a
-/// margin, and moves when the content under it changes, or when its place
-/// has been the worst of them for a while, never for a single busy moment.
-/// A move by hand holds until the content changes. The choice is made on
-/// this machine from the picture alone.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct KeepClear {
-	/// Whether it stays clear of where the picture moves.
-	#[serde(default = "yes", skip_serializing_if = "is_true")]
-	pub motion: bool,
-	/// Whether it stays clear of text and other dense detail.
-	#[serde(default = "yes", skip_serializing_if = "is_true")]
-	pub text: bool,
-	/// Whether it stays clear of what holds still while the rest moves, such
-	/// as a game's HUD or minimap.
-	#[serde(default = "yes", skip_serializing_if = "is_true")]
-	pub hud: bool,
-	/// How long it takes to glide to a new place.
-	#[serde(
-		default = "KeepClear::default_glide",
-		with = "humantime_serde",
-		skip_serializing_if = "KeepClear::is_default_glide"
-	)]
-	pub glide: Duration,
-}
-
-impl KeepClear {
-	/// The longest glide, so a typo cannot park an item mid-canvas for minutes.
-	pub const LONGEST: Duration = Duration::from_secs(5);
-
-	fn default_glide() -> Duration {
-		Duration::from_millis(400)
-	}
-
-	fn is_default_glide(glide: &Duration) -> bool {
-		*glide == Self::default_glide()
-	}
-}
-
-impl Default for KeepClear {
-	/// Clear of everything it can see, gliding for 0.4 s.
-	fn default() -> Self {
-		Self {
-			motion: true,
-			text: true,
-			hud: true,
-			glide: Self::default_glide(),
-		}
 	}
 }
 
@@ -1780,10 +1554,6 @@ fn yes() -> bool {
 
 fn is_false(value: &bool) -> bool {
 	!value
-}
-
-fn is_true(value: &bool) -> bool {
-	*value
 }
 
 /// What a source or item is drawn through, in order.
@@ -2149,6 +1919,30 @@ impl Crop {
 		}
 	}
 
+	/// The even crop that shows a picture shaped `shown` (width over height)
+	/// in a frame shaped `wanted` without stretching it; none for a shape
+	/// that is not a positive number.
+	pub fn covering(shown: f32, wanted: f32) -> Self {
+		if !shown.is_finite() || shown <= 0.0 || !wanted.is_finite() || wanted <= 0.0 {
+			return Self::default();
+		}
+		if shown > wanted {
+			let trim = (1.0 - wanted / shown) / 2.0;
+			Self {
+				left: trim,
+				right: trim,
+				..Self::default()
+			}
+		} else {
+			let trim = (1.0 - shown / wanted) / 2.0;
+			Self {
+				top: trim,
+				bottom: trim,
+				..Self::default()
+			}
+		}
+	}
+
 	/// `progress` of the way from this crop to `other`, which a mix of two
 	/// valid crops is.
 	pub(crate) fn toward(&self, other: &Self, progress: f32) -> Self {
@@ -2259,11 +2053,6 @@ impl Rect {
 		}
 	}
 
-	/// Whether it is the empty rect at the origin, which an item in a slot has.
-	pub fn is_empty(&self) -> bool {
-		*self == Self::default()
-	}
-
 	pub(crate) fn validate(&self, layer: &Layer, source: &str) -> Result<(), Error> {
 		let finite = [self.x, self.y, self.width, self.height].iter().all(|v| v.is_finite());
 		if !finite || self.width < 0.0 || self.height < 0.0 {
@@ -2359,16 +2148,6 @@ pub enum Source {
 	/// Plain text, such as a title or lower third, drawn by the studio itself
 	/// at the size the text comes to. Anything richer is a web page's.
 	Text(Text),
-	/// A role a show casts once, such as its main camera or main picture: it
-	/// shows the source it names, with that source's crop and filters, so a
-	/// scene built from roles survives a change of hardware. It draws
-	/// nothing while nothing fills it, and its slot closes up. Its sound is
-	/// its source's, not mixed a second time.
-	Role {
-		/// The source filling it: one with a picture, and not itself a role.
-		#[serde(default, skip_serializing_if = "Option::is_none")]
-		source: Option<String>,
-	},
 	/// Another source's picture, captured once, with [`Collection::video`]
 	/// filters of its own. Its sound is not mixed a second time.
 	Clone {
@@ -2443,18 +2222,10 @@ impl Source {
 		}
 	}
 
-	/// Whether it is a [`Source::Role`].
-	pub fn is_role(&self) -> bool {
-		matches!(self, Self::Role { .. })
-	}
-
 	/// Whether the source opens a capture, file, or subscription of its own,
 	/// rather than showing another source's or a scene.
 	pub fn opens(&self) -> bool {
-		!matches!(
-			self,
-			Self::Clone { .. } | Self::Role { .. } | Self::Scene { .. } | Self::Program
-		)
+		!matches!(self, Self::Clone { .. } | Self::Scene { .. } | Self::Program)
 	}
 
 	/// Whether the source is a camera, display, or window capture, which the
@@ -3756,88 +3527,6 @@ background = "remove"
 		assert_eq!(filters(500), Filter::Invert { amount: 1.0 });
 	}
 
-	/// An item keeps clear with `keep_clear = {}`, of everything it can see,
-	/// writing only what differs from that.
-	#[test]
-	fn reads_and_writes_keep_clear() {
-		let text = r#"
-version = 1
-
-[canvas]
-width = 1920
-height = 1080
-framerate = 30
-
-[sources.camera]
-kind = "camera"
-
-[[scenes]]
-name = "Game"
-items = [
-    { source = "camera", rect = { x = 0, y = 0, width = 320, height = 180 }, keep_clear = {} },
-    { source = "camera", rect = { x = 0, y = 0, width = 320, height = 180 }, keep_clear = { hud = false, glide = "1s" } },
-]
-"#;
-		let collection = Collection::from_toml(text).unwrap();
-		let items = &collection.scenes[0].items;
-		assert_eq!(items[0].keep_clear, Some(KeepClear::default()));
-		let partly = KeepClear {
-			hud: false,
-			glide: Duration::from_secs(1),
-			..KeepClear::default()
-		};
-		assert_eq!(items[1].keep_clear, Some(partly));
-		let saved = collection.to_toml().unwrap();
-		assert!(
-			saved.contains("[scenes.items.keep_clear]\nhud = false\nglide = \"1s\"\n"),
-			"{saved}"
-		);
-		assert_eq!(Collection::from_toml(&saved).unwrap(), collection);
-	}
-
-	#[test]
-	fn refuses_keeping_clear_where_it_cannot() {
-		let refused = |collection: &Collection, why: &str| match collection.validate() {
-			Err(Error::Invalid(err)) => assert!(err.contains(why), "{err}"),
-			other => panic!("{why}: {other:?}"),
-		};
-		let mut collection = example();
-		collection.scenes[0].items[1].keep_clear = Some(KeepClear::default());
-		collection.validate().unwrap();
-		collection.scenes[0].items[1].keep_clear = Some(KeepClear {
-			glide: Duration::from_secs(6),
-			..KeepClear::default()
-		});
-		refused(&collection, "longer than");
-		collection.scenes[0].items[1].keep_clear = None;
-		collection.top[0].keep_clear = Some(KeepClear::default());
-		refused(&collection, "only a scene's item");
-		collection.top[0].keep_clear = None;
-		collection.validate().unwrap();
-		// A slot places the item, so it takes no rect of its own.
-		collection.scenes[0].items[1].keep_clear = Some(KeepClear::default());
-		let rect = std::mem::take(&mut collection.scenes[0].items[1].rect);
-		collection.scenes[0].items[1].slot = Some(Slot::Tile);
-		refused(&collection, "keeps clear in a slot");
-		collection.scenes[0].items[1].slot = None;
-		collection.scenes[0].items[1].rect = rect;
-		collection.validate().unwrap();
-
-		// A player of the composition places a published source where the
-		// file does, so it cannot move.
-		let mut published = Collection::new();
-		published.sources.insert("cam".into(), Source::Camera { id: None });
-		published.published.insert("cam".into(), Default::default());
-		published.scenes = vec![Scene {
-			items: vec![Item {
-				keep_clear: Some(KeepClear::default()),
-				..Item::new("cam", Rect::fill(&published.canvas))
-			}],
-			..Scene::new("Main")
-		}];
-		refused(&published, "viewers place it where the scene file does");
-	}
-
 	#[test]
 	fn refuses_keyframes_it_cannot_play() {
 		let at = |millis| Keyframe::new(Duration::from_millis(millis));
@@ -4254,174 +3943,5 @@ items = [
 		for bad in ["102030", "#1020", "#gg0000", "#ééé"] {
 			assert!(bad.parse::<Rgba>().is_err(), "{bad}");
 		}
-	}
-
-	/// A scene of slots by hand: roles name the sources in them, an item in a
-	/// slot leaves its rect out, and a logo keeps its rect beside them.
-	const SLOTS: &str = r##"version = 1
-
-[canvas]
-width = 1920
-height = 1080
-framerate = 30
-
-[sources.Main]
-kind = "role"
-source = "Game"
-
-[sources.Camera]
-kind = "role"
-
-[sources.Game]
-kind = "window"
-id = "42"
-
-[sources.Logo]
-kind = "color"
-color = "#ffffff"
-
-[[scenes]]
-name = "Guests"
-arrangement = "row"
-
-[[scenes.items]]
-source = "Main"
-slot = "main"
-
-[[scenes.items]]
-source = "Camera"
-slot = "tile"
-
-[[scenes.items]]
-source = "Logo"
-rect = { x = 1700, y = 40, width = 160, height = 90 }
-"##;
-
-	#[test]
-	fn a_scene_of_slots_reads_and_writes_by_hand() {
-		let collection = Collection::from_toml(SLOTS).unwrap();
-		let scene = collection.scene("Guests").unwrap();
-		assert_eq!(scene.arrangement, Arrangement::Row);
-		assert_eq!(scene.items[0].slot, Some(Slot::Main));
-		assert_eq!(scene.items[0].rect, Rect::default());
-		assert_eq!(collection.resolve("Main"), "Game");
-		assert_eq!(collection.capture("Main"), "Game");
-		assert!(collection.unfilled("Camera"));
-		assert!(!collection.unfilled("Main"));
-
-		let text = collection.to_toml().unwrap();
-		assert_eq!(Collection::from_toml(&text).unwrap(), collection);
-		assert_eq!(text.matches("rect").count(), 1, "only the logo has a rect:\n{text}");
-		assert!(text.contains("arrangement = \"row\""), "{text}");
-	}
-
-	#[test]
-	fn a_role_shows_its_source_through_that_source_s_crop_and_filters() {
-		let mut collection = Collection::from_toml(SLOTS).unwrap();
-		let video = Video {
-			crop: Crop {
-				left: 0.5,
-				..Crop::default()
-			},
-			filters: vec![Filter::Opacity { amount: 0.5 }],
-			..Video::default()
-		};
-		collection.video.insert("Game".into(), video.clone());
-		collection.validate().unwrap();
-		let item = &collection.scenes[0].items[0];
-		assert_eq!(collection.crop(item), video.crop);
-		assert_eq!(collection.filters(item).collect::<Vec<_>>(), vec![&video.filters[0]]);
-
-		let mut own = collection.clone();
-		own.video.insert("Main".into(), video);
-		assert!(own.validate().is_err(), "a role has no video settings of its own");
-	}
-
-	#[test]
-	fn refuses_slots_and_roles_that_cannot_be_drawn() {
-		let collection = Collection::from_toml(SLOTS).unwrap();
-		let refused = |change: &dyn Fn(&mut Collection), why: &str| {
-			let mut changed = collection.clone();
-			change(&mut changed);
-			let err = changed.validate().unwrap_err().to_string();
-			assert!(err.contains(why), "{why}: {err}");
-		};
-		refused(
-			&|c| c.scenes[0].items[1].rect = Rect::fill(&c.canvas),
-			"so it takes no rect",
-		);
-		refused(&|c| c.scenes[0].items[1].slot = Some(Slot::Main), "which holds one");
-		refused(
-			&|c| {
-				let mut item = c.scenes[0].items[0].clone();
-				item.id = Id::fresh();
-				item.source = "Game".into();
-				c.top.push(item);
-			},
-			"only a scene arranges slots",
-		);
-		refused(
-			&|c| {
-				let filled = Some("Camera".into());
-				c.sources.insert("Main".into(), Source::Role { source: filled });
-			},
-			"itself a role",
-		);
-		refused(
-			&|c| {
-				let filled = Some("Nowhere".into());
-				c.sources.insert("Main".into(), Source::Role { source: filled });
-			},
-			"not a source with a picture",
-		);
-		refused(
-			&|c| {
-				let cloned = "Main".into();
-				c.sources.insert("Copy".into(), Source::Clone { source: cloned });
-			},
-			"a clone or a role",
-		);
-		refused(
-			&|c| {
-				c.sources.insert("Cam".into(), Source::Camera { id: None });
-				c.published.insert("Cam".into(), Default::default());
-				c.scenes[0].items[1].source = "Cam".into();
-			},
-			"cannot be in a slot",
-		);
-	}
-
-	/// Each slot that takes no room closes up, the rest share the canvas,
-	/// and the picture in a slot is cropped to cover it unstretched.
-	#[test]
-	fn closed_slots_leave_their_room_to_the_rest() {
-		let mut collection = Collection::from_toml(SLOTS).unwrap();
-		collection.sources.insert("Cam".into(), Source::Camera { id: None });
-		let mut guest = collection.scenes[0].items[1].clone();
-		guest.id = Id::fresh();
-		guest.source = "Cam".into();
-		collection.scenes[0].items.insert(2, guest);
-		collection.validate().unwrap();
-		let all = |_: &str| true;
-		let square = |_: &str| Some((100, 100));
-		let arranged = collection.arranged("Guests", all, square).unwrap();
-		assert_eq!(arranged.len(), 4);
-		assert!(arranged[0].visible && !arranged[1].visible, "the unfilled role closes");
-		assert_eq!(arranged[3], collection.scenes[0].items[3], "the logo stays");
-		let (main, tiles) = Arrangement::Row.places(collection.canvas, true, 1);
-		assert_eq!(arranged[0].rect, main.unwrap());
-		assert_eq!(arranged[2].rect, tiles[0]);
-		let crop = arranged[0].crop;
-		assert!(
-			crop.top > 0.0 && crop.top == crop.bottom && crop.left == 0.0,
-			"{crop:?}"
-		);
-
-		let away = |name: &str| name != "Cam";
-		let arranged = collection.arranged("Guests", away, square).unwrap();
-		assert!(!arranged[2].visible, "an absent source closes");
-		let (main, _) = Arrangement::Row.places(collection.canvas, true, 0);
-		assert_eq!(arranged[0].rect, main.unwrap(), "the main slot takes the room");
-		assert!(collection.arranged("Scene", all, square).is_none());
 	}
 }

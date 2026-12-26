@@ -222,15 +222,6 @@ impl Change {
 		}
 	}
 
-	/// The items it holds, before and after.
-	fn items(&self) -> Vec<&Item> {
-		match self {
-			Self::Item { before, after, .. } => before.iter().chain(after).map(|item| &**item).collect(),
-			Self::Scene { before, after, .. } => before.iter().chain(after).flat_map(|scene| &scene.items).collect(),
-			_ => Vec::new(),
-		}
-	}
-
 	/// Whether the change leaves its part as it was.
 	fn is_noop(&self) -> bool {
 		match self {
@@ -762,8 +753,7 @@ impl Draft {
 	/// Remove the source called `name` and everything that refers to it: its
 	/// clones, the items showing either, their audio and video settings, the
 	/// audio scenes holding its sound, the filters reading it, such as a mask,
-	/// and a stinger playing it, which becomes the default fade. A role it
-	/// fills is left unfilled.
+	/// and a stinger playing it, which becomes the default fade.
 	pub fn remove_source(&mut self, name: &str) -> Result<(), Error> {
 		let clones: Vec<String> = self
 			.collection
@@ -775,18 +765,6 @@ impl Draft {
 		for clone in clones {
 			self.remove_source(&clone)?;
 		}
-		// A role it fills is left unfilled, its slots closed up.
-		let roles: Vec<String> = self
-			.collection
-			.sources
-			.iter()
-			.filter(|(_, source)| matches!(source, Source::Role { source: Some(source) } if source == name))
-			.map(|(role, _)| role.clone())
-			.collect();
-		for role in roles {
-			self.set_source(&role, Some(Source::Role { source: None }))?;
-		}
-
 		let placed: Vec<(Layer, usize)> = self
 			.collection
 			.layers()
@@ -1440,11 +1418,6 @@ impl History {
 			}
 		}
 	}
-
-	/// Every item an undo or a redo may put back.
-	pub fn items(&self) -> impl Iterator<Item = &Item> {
-		self.entries().flat_map(|edit| &edit.changes).flat_map(Change::items)
-	}
 }
 
 /// Make `edit` to `state`, noting in `renames` the identity `state` has for
@@ -1659,18 +1632,13 @@ mod tests {
 	}
 
 	/// Removing a source removes its clones, every item showing either, and
-	/// their settings, leaves a role it fills unfilled, and one undo puts all
-	/// of it back.
+	/// their settings, and one undo puts all of it back.
 	#[test]
 	fn removing_a_source_cascades_and_undoes_whole() {
 		let mut collection = collection();
 		collection
 			.sources
 			.insert("red copy".into(), Source::Clone { source: "red".into() });
-		let role = Source::Role {
-			source: Some("red".into()),
-		};
-		collection.sources.insert("main".into(), role);
 		collection.video.insert(
 			"red copy".into(),
 			Video {
@@ -1691,8 +1659,7 @@ mod tests {
 		let mut draft = collection.draft("Remove red");
 		draft.remove_source("red").unwrap();
 		commit(&mut collection, &mut history, draft, None);
-		let unfilled = Source::Role { source: None };
-		assert_eq!(collection.sources.values().collect::<Vec<_>>(), vec![&unfilled]);
+		assert!(collection.sources.is_empty());
 		assert!(collection.video.is_empty());
 		assert!(collection.top.is_empty());
 		assert!(collection.scenes[0].items.is_empty());
@@ -2263,8 +2230,7 @@ mod tests {
 					let to = next(items.len());
 					draft.move_item(&main(), at, to).unwrap();
 				}
-				// Two swapped by replacing each with the other, changed, as a
-				// drop into a slot does.
+				// Two swapped by replacing each with the other, changed.
 				3 => {
 					let other = next(items.len());
 					let (mut one, mut two) = (items[other].clone(), items[at].clone());

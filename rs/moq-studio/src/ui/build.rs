@@ -66,9 +66,7 @@ impl Panels {
 		// Where a mod's Show me lights the inspector: its column, or the rail
 		// it is a tab of when narrow.
 		if let Some(column) = right.or(left) {
-			for row in [super::mods::SLOT, super::mods::LINKED] {
-				super::settings::sought(ui, row, column);
-			}
+			super::settings::sought(ui, super::mods::LINKED, column);
 		}
 		kit::wash(ui.painter(), middle);
 		let mut room = middle.shrink(28.0);
@@ -97,22 +95,10 @@ impl Panels {
 				.map(|(registered, portrait)| ((self.program.id, self.program_drawn), (registered.id, portrait))),
 			(None, _) => None,
 		};
-		// A drag that selects a layer keeping clear leaves the picture where
-		// it was until let go, so the pointer stays over what it moves.
-		if self.drag.is_none() {
-			self.legend = self.keeping_clear();
-		}
-		let keeping = self.legend;
-		if keeping {
-			room.max.y -= keep::LEGEND;
-		}
 		let Some((landscape, portrait)) = pictures else {
 			self.format = Format::Landscape;
 			let at = super::layout::fit(room, shape);
 			self.stage(ui, fx, at);
-			if keeping {
-				keep::legend(ui, at);
-			}
 			self.build_keys(ui);
 			self.add_modal(ui, middle);
 			return middle;
@@ -132,13 +118,8 @@ impl Panels {
 		);
 		self.stage(ui, fx, main);
 		self.other_picture(ui, small, other.0, other.1);
-		// Under both pictures: the legend of what a layer keeping clear saw,
-		// then the tabs at the left and the chip at the right.
-		let mut top = main.bottom();
-		if keeping {
-			keep::legend(ui, main);
-			top += keep::LEGEND;
-		}
+		// Under both pictures, the tabs at the left and the chip at the right.
+		let top = main.bottom();
 		let under = egui::Rect::from_min_max(
 			egui::pos2(main.left(), top + 18.0),
 			egui::pos2(main.right().max(small.right()), top + 48.0),
@@ -324,8 +305,8 @@ impl Panels {
 		if (delete || backspace) && !self.locked {
 			let engine = self.engine.clone();
 			let mut state = engine.state.lock().unwrap();
-			// A guest appearing since the picture drew may have moved the
-			// selection's index, which this lets go of.
+			// A reload or a take since the picture drew may have taken the
+			// selection's layer, which this lets go of.
 			self.follow_reloads(&state);
 			let Some(picked) = self.selection.clone() else { return };
 			// Removing it shifts the layers after it, which a drag, a row's
@@ -417,9 +398,11 @@ impl Panels {
 				// `interacted` found the page through the selection, so one is.
 				let picked = self.selection.clone().expect("interacting with the selected layer");
 				let only = Some((&picked.layer, picked.index));
-				let staged = super::slots::staged(&state, scene.map(|(scene, _)| scene), self.format);
-				// A layer keeping clear takes the pointer where it is drawn.
-				let staged = keep::drawn(&state, staged, self.format);
+				let collection = state.collection();
+				let format = scene.map_or(self.format, |(scene, _)| {
+					collection.format_of(&Layer::scene(scene), self.format)
+				});
+				let staged = collection.formatted(format);
 				let delivered = self.interact.update(ui, image, &staged, scene, only);
 				drop(staged);
 				deliver(&state.sources, delivered);
@@ -441,9 +424,7 @@ impl Panels {
 				frame.show(ui, Some(fx), |ui| kit::named(picture(ui, id, canvas, sense), "Canvas"))
 			})
 			.inner;
-		// A card dragged out of Add, let go here. Taken before a layer's row
-		// dropped on a slot is, since taking a drag's payload of any kind
-		// drops it.
+		// A card dragged out of Add, let go here.
 		let card = match self.locked {
 			true => None,
 			false => self.card_on_picture(ui, &state, &response, canvas),
@@ -485,19 +466,6 @@ impl Panels {
 		self.quick_start(ui, response.rect);
 	}
 
-	/// Whether the selected layer keeps out of the way, so the stage explains
-	/// what it saw under the picture.
-	fn keeping_clear(&self) -> bool {
-		let Some(picked) = &self.selection else {
-			return false;
-		};
-		let state = self.engine.state.lock().unwrap();
-		let item = picked.item(state.collection());
-		item.is_some_and(|item| {
-			self.drawn(&state, picked, item) && keep::placement(&state, &picked.layer, item, self.format).is_some()
-		})
-	}
-
 	/// Whether `item`, `picked`, is drawn in the picture Studio edits.
 	fn drawn(&self, state: &State, picked: &Picked, item: &Item) -> bool {
 		let format = state.collection().format_of(&picked.layer, self.format);
@@ -528,16 +496,14 @@ impl Panels {
 
 	/// The layers the picture edits, front last, each with its place: the
 	/// scene's, then the always-on-top ones over it, unless the scene is open
-	/// off air, as they are drawn on program, each in its slot where the
-	/// scene's arrangement put it, and each keeping clear where it was
-	/// placed.
+	/// off air, as they are drawn on program.
 	pub(super) fn shown(&self, state: &State) -> Vec<(Picked, Item)> {
 		let (_, since) = self.edited_since(state);
 		let top = state.off_air().is_none().then(Layer::top);
 		let layers = self.scene(state).ok().into_iter().chain(top);
 		layers
 			.flat_map(|layer| {
-				let items = super::slots::placed(state, &layer, self.format);
+				let items = portrayed(state.collection(), &layer, self.format);
 				let posed = items.into_iter().map(move |item| item.posed(since).into_owned());
 				posed.enumerate().map(move |(index, item)| {
 					let picked = Picked {
@@ -619,8 +585,7 @@ impl Panels {
 			for pos in released {
 				// A double-click starts or ends cropping what its first click
 				// selected, as the toolbar's Crop does, without hitting again:
-				// that selection may have moved the picture under the pointer,
-				// as Smart layout's room for a legend does.
+				// a click on it may land on the layer behind.
 				if self.clicks.second(pos, now, response.rect, &options) && self.selection.is_some() {
 					self.cropping = !self.cropping;
 					continue;
@@ -639,32 +604,13 @@ impl Panels {
 			let picked = shown[index].0.clone();
 			self.select(Some(picked.clone()));
 			let collection = state.collection();
-			// A layer keeping clear moves from where it was placed.
-			let resting = picked
-				.rest(collection, self.format)
-				.map(|item| keep::placed(state, &picked.layer, &item, self.format));
-			if let Some(resting) = resting {
-				let drawn = match resting.slot {
-					Some(_) => super::slots::drawn(state, &picked.layer, picked.index, self.format),
-					None => None,
-				};
-				let drawn = drawn.unwrap_or((resting.rect, resting.crop));
-				let collection = state.collection();
+			if let Some(resting) = picked.rest(collection, self.format) {
 				let source = collection.sources.get(collection.capture(&resting.source));
 				self.drag = Some(Drag {
 					picked,
-					// A layer in a slot moves only to another slot.
-					grab: if resting.slot.is_some() && !self.cropping {
-						Grab::Move
-					} else {
-						grab
-					},
-					slotted: resting.slot.is_some(),
-					// A layer in a slot is cropped in the slot it is drawn in,
-					// from what it shows there; that crop already fits the
-					// slot, so its arrangement crops no further.
-					rect: drawn.0,
-					crop: drawn.1,
+					grab,
+					rect: resting.rect,
+					crop: resting.crop,
 					origin: view.point(origin),
 					fixed: fixed_shape(source),
 					gesture,
@@ -677,43 +623,7 @@ impl Panels {
 		let mut result = Ok(());
 		let (scene, since) = self.edited_since(state);
 		let scene = scene.map(str::to_string);
-		// A layer dragged onto a slot, from the picture or from Layers, swaps
-		// places with the layer in it.
-		let mut target = None;
-		let pointer = response.hover_pos().or(response.interact_pointer_pos());
-		let dropping = response.dnd_hover_payload::<Picked>().is_some();
-		if dropping || self.drag.as_ref().is_some_and(|drag| drag.slotted && !self.cropping) {
-			let dragged = self.drag.as_ref().map(|drag| &drag.picked);
-			target = pointer
-				.and_then(|pos| super::slots::slot_at(&shown, view.point(pos)))
-				.filter(|&at| Some(&shown[at].0) != dragged);
-		}
-		if let Some(dropped) = response.dnd_release_payload::<Picked>() {
-			// Only while the row dropped is still the one picked: an edit of
-			// the engine's own shifting its scene, such as a guest appearing,
-			// let go of it, as its index may now be another layer's.
-			if let Some(at) = target.filter(|_| self.selection.as_ref() == Some(&*dropped)) {
-				let held = shown[at].0.clone();
-				spot = Some(Spot::Layer(held.layer.clone(), shown[at].1.source.clone()));
-				result = super::slots::assign(state, &dropped, &held);
-				if result.is_ok() {
-					self.select(Some(held));
-				}
-			}
-			target = None;
-		}
-		if let Some(drag) = self.drag.as_ref().filter(|drag| drag.slotted && !self.cropping) {
-			if response.drag_stopped()
-				&& let Some(at) = target
-			{
-				let held = shown[at].0.clone();
-				spot = Some(Spot::Layer(held.layer.clone(), shown[at].1.source.clone()));
-				result = super::slots::assign(state, &drag.picked.clone(), &held);
-				if result.is_ok() {
-					self.select(Some(held));
-				}
-			}
-		} else if let Some(drag) = &mut self.drag
+		if let Some(drag) = &mut self.drag
 			&& let Some(pos) = response.interact_pointer_pos()
 		{
 			let point = view.point(pos);
@@ -752,11 +662,6 @@ impl Panels {
 					(rect, drag.crop)
 				}
 			};
-			// Its slot keeps placing a layer in one.
-			let rect = match (&item, drag.slotted) {
-				(Some(item), true) => item.rect,
-				_ => rect,
-			};
 			if let Some(item) = item
 				&& (item.rect != rect || item.crop != crop)
 			{
@@ -768,15 +673,6 @@ impl Panels {
 				let label = format!("{verb} `{}`", item.source);
 				spot = Some(Spot::Layer(drag.picked.layer.clone(), item.source.clone()));
 				let picked = &drag.picked;
-				// A move by hand holds a layer keeping clear where it is put;
-				// a resize or a crop leaves it where it rests.
-				let rect = match verb {
-					"Move" => {
-						keep::hold(state, &picked.layer, &item, self.format);
-						rect
-					}
-					_ => keep::resized(state, &picked.layer, &item, rect, self.format),
-				};
 				if let Some(placed) = picked.placed(state.collection(), self.format, rect, crop) {
 					result = edit(state, label, drag.gesture, |draft| {
 						draft.set_item(&picked.layer, picked.index, placed)
@@ -787,12 +683,6 @@ impl Panels {
 		if !response.dragged() {
 			self.drag = None;
 		}
-		// A layer keeping clear stays put while in hand, which each frame
-		// says again, at least four times a lease, whatever the canvas rate.
-		keep::grab(state, self.drag.as_ref().map(|drag| &drag.picked), self.format);
-		if self.drag.is_some() {
-			ui.ctx().request_repaint_after(moq_scene::place::GRAB / 4);
-		}
 		// Add over the picture holds its keys back.
 		if response.has_focus() && self.drag.is_none() && result.is_ok() && !self.adding.open {
 			(spot, result) = self.nudge(ui, state, response.id);
@@ -800,20 +690,8 @@ impl Panels {
 
 		// Drawn from the collection and selection as this frame left them.
 		let shown = self.shown(state);
-		let room = self.engine.room();
-		let room = room.as_ref().map(|room| room.path());
-		super::slots::outlines(&painter, &view, state, room, &shown, target);
 		let selected = shown.iter().find(|(picked, _)| Some(picked) == self.selection.as_ref());
 		let accent = ui.visuals().selection.stroke.color;
-		// What a layer keeping clear saw, under its handles, unless it is
-		// being dragged, which holds it where it is put.
-		if let Some((picked, item)) = selected.filter(|(_, item)| item.visible && self.drag.is_none())
-			&& let Some(resting) = picked.item(state.collection())
-			&& let Some(placement) = keep::placement(state, &picked.layer, resting, self.format)
-			&& let Some(keep) = resting.keep_clear
-		{
-			keep::overlay(&painter, &view, placement, &item.shape, keep.glide);
-		}
 		// A hidden layer has no handles, as the picture cannot grab it, and a
 		// locked one only its outline.
 		if let Some((picked, item)) = selected.filter(|(_, item)| item.visible) {
@@ -822,8 +700,7 @@ impl Panels {
 				let resting = picked.rest(collection, self.format).map_or(item.crop, |item| item.crop);
 				view.whole(&painter, &item.rect, &resting);
 			}
-			// A layer in a slot has no size of its own to drag.
-			match item.locked || (item.slot.is_some() && !self.cropping) {
+			match item.locked {
 				true => view.hovered(&painter, &item.rect, accent),
 				false => view.selected(&painter, &item.rect, accent, self.cropping),
 			}
@@ -849,21 +726,11 @@ impl Panels {
 					grab
 				}),
 		};
-		let slotted = |index: usize| items[index].slot.is_some() && !self.cropping;
-		let hovered_slot = response
-			.hover_pos()
-			.and_then(|pos| snap::hit(&items, selected, view.point(pos), reach))
-			.is_some_and(|(index, _)| slotted(index));
 		if let Some(grab) = grab {
-			let slot = self
-				.drag
-				.as_ref()
-				.map_or(hovered_slot, |drag| drag.slotted && !self.cropping);
-			ui.ctx()
-				.set_cursor_icon(match (self.cropping && grab == Grab::Move) || slot {
-					true => egui::CursorIcon::Grab,
-					false => cursor(grab),
-				});
+			ui.ctx().set_cursor_icon(match self.cropping && grab == Grab::Move {
+				true => egui::CursorIcon::Grab,
+				false => cursor(grab),
+			});
 		}
 		(spot, result)
 	}
@@ -907,14 +774,9 @@ impl Panels {
 				fresh |= !repeat;
 			}
 		});
-		let Some(item) = picked
-			.rest(state.collection(), self.format)
-			.filter(|item| !item.locked && item.slot.is_none())
-		else {
+		let Some(item) = picked.rest(state.collection(), self.format).filter(|item| !item.locked) else {
 			return (None, Ok(()));
 		};
-		// A layer keeping clear moves from where it was placed.
-		let item = keep::placed(state, &picked.layer, &item, self.format);
 		if delta == [0.0; 2] {
 			return (None, Ok(()));
 		}
@@ -932,7 +794,6 @@ impl Panels {
 		let Some(moved) = picked.placed(state.collection(), self.format, rect, item.crop) else {
 			return (None, Ok(()));
 		};
-		keep::hold(state, &picked.layer, &item, self.format);
 		let result = edit(state, label, Some(gesture), |draft| {
 			draft.set_item(&picked.layer, picked.index, moved)
 		});
@@ -1065,10 +926,6 @@ impl Panels {
 				self.cropping = !self.cropping;
 				Ok(())
 			}
-			LayerAction::Fit | LayerAction::Fill if item.slot.is_some() => Err(anyhow::anyhow!(
-				"`{name}` is in a slot, which places it; set it free to place it yourself"
-			)),
-			LayerAction::Slot(slot) => super::slots::set_slot(state, picked, slot),
 			LayerAction::Fit | LayerAction::Fill => {
 				// In the picture Studio edits.
 				let format = collection.format_of(layer, self.format);
@@ -1146,32 +1003,17 @@ impl Panels {
 				};
 				let count = collection.items(&to).map_or(0, <[Item]>::len);
 				// The always-on-top layers never go on, so they have no
-				// keyframes to play, nor slots, nor a picture under them to
-				// keep clear of; it stays where it was drawn, in each picture
-				// it goes to.
-				let drawn = |format| {
-					let placed = collection.portrayed(&keep::placed(state, layer, &item, format), format);
-					let (rect, crop) =
-						super::slots::drawn(state, layer, index, format).unwrap_or((item.rect, item.crop));
-					match item.slot {
-						None => (placed.rect, placed.crop),
-						Some(_) => (rect, crop),
-					}
-				};
-				let (rect, crop) = drawn(Format::Landscape);
+				// keyframes to play; it stays where it was drawn, in each
+				// picture it goes to.
+				let Placement { rect, crop } = collection.placement(&item, Format::Landscape);
 				let dual = collection.dual(&to) && collection.dual(layer);
-				let portrait = dual.then(|| {
-					let (rect, crop) = drawn(Format::Portrait);
-					Placement { rect, crop }
-				});
+				let portrait = dual && item.shown_in(Format::Portrait);
 				let moved = Item {
 					keyframes: if top { Vec::new() } else { item.keyframes.clone() },
-					slot: None,
-					keep_clear: if top { None } else { item.keep_clear },
 					rect,
 					crop,
 					format: item.format.filter(|_| dual),
-					portrait: portrait.filter(|_| item.shown_in(Format::Portrait)),
+					portrait: portrait.then(|| collection.placement(&item, Format::Portrait)),
 					..item.clone()
 				};
 				let label = match top {
@@ -1193,19 +1035,11 @@ impl Panels {
 			LayerAction::Duplicate { independent } => {
 				let mut copy = Item {
 					id: moq_scene::Id::fresh(),
-					auto: false,
 					..item.clone()
 				};
-				// A scene has one main slot, so the copy takes a tile.
-				if copy.slot == Some(moq_scene::Slot::Main) {
-					copy.slot = Some(moq_scene::Slot::Tile);
-				}
 				let mut source = None;
 				if independent {
-					let (cloned, video) = match copy_of(collection, &name) {
-						Ok(copy) => copy,
-						Err(err) => return (spot, Err(err)),
-					};
+					let (cloned, video) = clone_of(collection, &name);
 					let named = collection.unused_name(&format!("{} copy", collection.capture(&name)));
 					copy.source = named.clone();
 					source = Some((named, cloned, video));
@@ -1272,9 +1106,9 @@ pub(super) fn remove_layer(draft: &mut moq_scene::Draft, layer: &Layer, index: u
 }
 
 /// Remove each of `sources`, and the source each clones, once no layer,
-/// clone, role, filter, or stinger uses it and it is not published on its
-/// own. A broadcast stays, as a guest's does for their card, being one Add
-/// cannot make again; so does a role, which names slots.
+/// clone, filter, or stinger uses it and it is not published on its own. A
+/// broadcast stays, as a guest's does for their card, being one Add cannot
+/// make again.
 pub(super) fn prune(
 	draft: &mut moq_scene::Draft,
 	sources: impl IntoIterator<Item = String>,
@@ -1284,8 +1118,7 @@ pub(super) fn prune(
 		for name in [source, capture] {
 			let collection = draft.collection();
 			let unused = collection.sources.get(&name).is_some_and(|source| {
-				!source.is_role()
-					&& !matches!(source, Source::Broadcast { .. })
+				!matches!(source, Source::Broadcast { .. })
 					&& !collection.published.contains_key(&name)
 					&& super::layers::unplaced(collection, &name)
 			});
@@ -1316,8 +1149,6 @@ pub(super) enum LayerAction {
 	Fit,
 	/// Fill the canvas with its picture, keeping its shape and cropping the rest.
 	Fill,
-	/// Put it in a slot of its scene, or set it free where it is drawn.
-	Slot(Option<moq_scene::Slot>),
 	/// Round its corners so.
 	Shape([f32; 4]),
 	/// Remove its source's background, or stop.
@@ -1362,13 +1193,9 @@ pub(super) struct Menu {
 	web: bool,
 	/// How many lists of layers show its source.
 	linked: usize,
-	/// Whether it can show a copy of its own: not a role nothing fills.
-	copyable: bool,
 	/// Whether its scene is open off air, where nothing goes always on top,
 	/// as that is drawn on program.
 	off_air: bool,
-	/// Whether it can go in a slot, with Smart layout on.
-	slots: bool,
 	/// Whether it offers a copy of its own, with Linked layers on.
 	linking: bool,
 	/// Whether the picture Studio edits shows it, so it can fit or fill it.
@@ -1379,13 +1206,10 @@ impl Panels {
 	/// What `picked` offers, if it is still there.
 	pub(super) fn menu(&self, state: &State, picked: &Picked) -> Option<Menu> {
 		let off_air = state.off_air().is_some();
-		let mods = &self.controls.mods;
-		let slots = mods.on(crate::mods::Mod::Layout);
-		let linking = mods.on(crate::mods::Mod::Linked);
+		let linking = self.controls.mods.on(crate::mods::Mod::Linked);
 		let collection = state.collection();
 		let format = collection.format_of(&picked.layer, self.format);
 		Menu::of(state, picked, off_air).map(|menu| Menu {
-			slots,
 			linking,
 			placeable: menu.item.shown_in(format),
 			..menu
@@ -1405,9 +1229,7 @@ impl Menu {
 			top: picked.layer.scene.is_none(),
 			web: matches!(capture, Some(Source::Browser { .. })),
 			linked: shown_in(collection, &item.source).len(),
-			copyable: !collection.unfilled(&item.source),
 			off_air,
-			slots: false,
 			linking: false,
 			placeable: true,
 			item,
@@ -1439,7 +1261,7 @@ pub(super) fn layer_menu(ui: &mut Ui, menu: &Menu) -> Option<LayerAction> {
 		action = Some(LayerAction::Lock(locked));
 	}
 	// The toolbar offers them on the picture, which a hidden layer is not on.
-	if !item.visible && item.slot.is_none() && menu.placeable {
+	if !item.visible && menu.placeable {
 		if ui
 			.button("Fit")
 			.on_hover_text("As large as fits on the canvas, keeping its shape")
@@ -1464,28 +1286,6 @@ pub(super) fn layer_menu(ui: &mut Ui, menu: &Menu) -> Option<LayerAction> {
 	for (name, enabled, to) in moves {
 		if ui.add_enabled(enabled, egui::Button::new(name)).clicked() {
 			action = Some(LayerAction::Reorder(to));
-		}
-	}
-	if !menu.top && menu.slots {
-		use moq_scene::Slot;
-		ui.separator();
-		let slots = [
-			(
-				Some(Slot::Main),
-				"Put in the main slot",
-				"The largest slot; the layer in it moves to the tiles",
-			),
-			(
-				Some(Slot::Tile),
-				"Put in a tile",
-				"Beside the main slot, in the order of the layers",
-			),
-			(None, "Set free", "Placed where it is now, by its own rect"),
-		];
-		for (slot, name, hover) in slots {
-			if item.slot != slot && ui.button(name).on_hover_text(hover).clicked() {
-				action = Some(LayerAction::Slot(slot));
-			}
 		}
 	}
 	let top = match menu.top {
@@ -1513,18 +1313,16 @@ pub(super) fn layer_menu(ui: &mut Ui, menu: &Menu) -> Option<LayerAction> {
 	}
 	if menu.linking {
 		if ui
-			.add_enabled(menu.copyable, egui::Button::new("Duplicate as its own copy"))
+			.button("Duplicate as its own copy")
 			.on_hover_text("Another layer showing a copy of the source with a look of its own")
-			.on_disabled_hover_text(NOTHING_TO_COPY)
 			.clicked()
 		{
 			action = Some(LayerAction::Duplicate { independent: true });
 		}
 		if menu.linked > 1
 			&& ui
-				.add_enabled(menu.copyable, egui::Button::new("Make independent"))
+				.button("Make independent")
 				.on_hover_text(linked_note(menu.linked))
-				.on_disabled_hover_text(NOTHING_TO_COPY)
 				.clicked()
 		{
 			action = Some(LayerAction::Independent);
@@ -1596,8 +1394,7 @@ fn toolbar(ui: &mut Ui, picture: egui::Rect, at: egui::Rect, menu: &Menu, croppi
 						if crop.clicked() {
 							action = Some(LayerAction::Crop);
 						}
-						// Its slot places a layer in one.
-						if menu.item.slot.is_none() {
+						{
 							let fit = ui
 								.add(egui::Button::selectable(false, "Fit"))
 								.on_hover_text("As large as fits on the canvas, keeping its shape");
@@ -1722,23 +1519,12 @@ pub(super) fn shown_in(collection: &Collection, source: &str) -> Vec<Layer> {
 		.collect()
 }
 
-/// Why a layer showing a role nothing fills offers no copy of its own.
-pub(super) const NOTHING_TO_COPY: &str = "A role nothing fills has nothing to copy";
-
-/// The source and video settings of a copy of its own of `name`, as
-/// [`clone_of`] gives them, or why there is none: a role nothing fills,
-/// which a clone cannot show.
-pub(super) fn copy_of(collection: &Collection, name: &str) -> anyhow::Result<(Source, Option<Video>)> {
-	anyhow::ensure!(!collection.unfilled(name), "{NOTHING_TO_COPY}");
-	Ok(clone_of(collection, name))
-}
-
 /// Point the layer at `index` of `layer` at a copy of its own of what it
 /// shows, which keeps its look, so editing that look no longer changes the
 /// layers it was linked to.
 pub(super) fn make_independent(state: &mut State, layer: &Layer, index: usize, item: &Item) -> anyhow::Result<()> {
 	let collection = state.collection();
-	let (source, video) = copy_of(collection, &item.source)?;
+	let (source, video) = clone_of(collection, &item.source);
 	let name = collection.unused_name(&format!("{} copy", collection.capture(&item.source)));
 	let label = format!("Make `{}` {} independent", item.source, place(layer));
 	let shown = Item {
@@ -1754,14 +1540,10 @@ pub(super) fn make_independent(state: &mut State, layer: &Layer, index: usize, i
 
 /// Whether a layer showing `source` gets a copy of its own in a scene
 /// duplicated with its own copies: not a scene or the program drawn in it,
-/// which stays one picture, nor a role nothing fills, which has nothing to
-/// copy and stays the role.
+/// which stays one picture.
 pub(super) fn own_copy(collection: &Collection, source: &str) -> bool {
 	let shown = collection.sources.get(collection.capture(source));
-	!matches!(
-		shown,
-		Some(Source::Scene { .. } | Source::Program | Source::Role { .. })
-	)
+	!matches!(shown, Some(Source::Scene { .. } | Source::Program))
 }
 
 /// `scene` named `name`, laid out the same in each format, but neither
@@ -1773,13 +1555,11 @@ pub(super) fn scene_copy(scene: &Scene, name: String) -> Scene {
 		recorded: false,
 		audio: None,
 		safe: false,
-		// A copy is the host's, never the studio's to give away.
 		items: scene
 			.items
 			.iter()
 			.map(|item| Item {
 				id: moq_scene::Id::fresh(),
-				auto: false,
 				..item.clone()
 			})
 			.collect(),
@@ -1892,34 +1672,32 @@ source = "cam"
 kind = "broadcast"
 path = "room/guest"
 
-[sources.slot]
-kind = "role"
-
 [[scenes]]
 name = "Main"
 
 [[scenes.items]]
 source = "cam"
+rect = { x = 0, y = 0, width = 1920, height = 1080 }
 
 [[scenes.items]]
 source = "copy"
+rect = { x = 0, y = 0, width = 1920, height = 1080 }
 
 [[scenes.items]]
 source = "guest"
-
-[[scenes.items]]
-source = "slot"
+rect = { x = 0, y = 0, width = 1920, height = 1080 }
 
 [[scenes]]
 name = "Other"
 
 [[scenes.items]]
 source = "cam"
+rect = { x = 0, y = 0, width = 1920, height = 1080 }
 "##;
 
 	/// Removing a layer removes its source, and the one a clone copies, once
 	/// no other layer, clone, or filter uses it and it is not published, but
-	/// never a broadcast or a role.
+	/// never a broadcast.
 	#[test]
 	fn removing_the_last_layer_removes_its_source() {
 		let mut collection = Collection::from_toml(SHOW).unwrap();
@@ -1951,7 +1729,6 @@ source = "cam"
 		assert!(!has(&collection, "cam"), "gone with its last layer");
 
 		remove(&mut collection, &main, "guest");
-		remove(&mut collection, &main, "slot");
-		assert!(has(&collection, "guest") && has(&collection, "slot"), "kept");
+		assert!(has(&collection, "guest"), "kept");
 	}
 }
