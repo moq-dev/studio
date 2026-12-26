@@ -214,14 +214,11 @@ pub(crate) fn pair<A: Borrow<Item>, B: Borrow<Item>>(
 	(left, entered)
 }
 
-/// `old`'s filters `progress` of the way to `new`'s, or `None` if their blend
-/// modes differ or their filters do not pair up by kind, in order, as
+/// `old`'s filters `progress` of the way to `new`'s, or `None` if their
+/// filters do not pair up by kind, in order, as
 /// [`Filter::toward`] mixes them. An opacity one has past the other's last
 /// filter, as a glide under way fades an item, mixes with full opacity.
 pub(crate) fn mixed(old: &Item, new: &Item, progress: f32) -> Option<Vec<Filter>> {
-	if old.blend != new.blend {
-		return None;
-	}
 	let opaque = Filter::Opacity { amount: 1.0 };
 	let padded = |filters: &[Filter], to: usize| -> Option<Vec<Filter>> {
 		let mut filters = filters.to_vec();

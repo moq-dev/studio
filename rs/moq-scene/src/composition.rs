@@ -9,7 +9,7 @@
 //! only what every player can reproduce: a picture's place, crop, opacity,
 //! visibility, and keyframes, and a sound's gain, mute, pan, and delay.
 //! [`Collection::validate`] refuses a published source placed with anything
-//! more, such as a blur or a blend mode.
+//! more, such as a blur.
 //!
 //! Each listed broadcast keeps its own timeline. The composition's media clock
 //! is the program's, and each [`Child`] carries the offset that puts its
@@ -392,7 +392,7 @@ fn steady(composition: &mut Composition, published: &Composition) {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::collection::{Blend, Filter, Keyframe, Rect, Rgba, Scene, Source};
+	use crate::collection::{Filter, Keyframe, Rect, Rgba, Scene, Source};
 
 	fn rect(x: f32) -> Rect {
 		Rect {
@@ -639,9 +639,7 @@ mod tests {
 			edit(&mut collection);
 			assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
 		};
-		refused(&|collection| collection.scenes[0].items[1].blend = Blend::Screen);
 		refused(&|collection| collection.scenes[0].items[1].filters = vec![Filter::Blur { radius: 2.0 }]);
-		refused(&|collection| collection.scenes[0].items[2].blend = Blend::Screen);
 		refused(&|collection| {
 			collection.scenes[0].items[1].keyframes[0].filters = vec![Filter::Grayscale { amount: 1.0 }];
 		});
@@ -667,7 +665,7 @@ mod tests {
 		// Unpublished, the same camera takes them.
 		let mut collection = collection();
 		collection.published.remove("cam");
-		collection.scenes[0].items[1].blend = Blend::Screen;
+		collection.scenes[0].items[1].filters = vec![Filter::Blur { radius: 2.0 }];
 		collection.validate().unwrap();
 	}
 

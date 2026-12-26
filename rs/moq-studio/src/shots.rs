@@ -375,7 +375,7 @@ views! {
 	/// frame has it: its row in Layers, its handles and the toolbar of what
 	/// acts on the picture, and the inspector's essentials with More closed.
 	edit: Still, on_show(BUILD);
-	/// The same with the inspector's More open: its place, crop, blend,
+	/// The same with the inspector's More open: its place, crop,
 	/// filters, and its source's own.
 	edit_more: Still, on_show(View::More);
 	/// The selected layer's keyframes.

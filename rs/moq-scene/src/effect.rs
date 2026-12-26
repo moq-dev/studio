@@ -1,4 +1,4 @@
-//! The GPU passes that draw an item through its crop, filters, and blend mode.
+//! The GPU passes that draw an item through its crop and filters.
 //!
 //! Per-pixel filters (color and chroma key) run in the shader that draws
 //! the item, so an item without a blur or shadow costs one draw however many
@@ -11,7 +11,7 @@
 
 use std::num::NonZeroU64;
 
-use crate::collection::{Blend, Canvas, Crop, Filter, Rect, Rgba, Shape};
+use crate::collection::{Canvas, Crop, Filter, Rect, Rgba, Shape};
 use crate::compositor::FORMAT;
 
 const SHADER: &str = include_str!("effect.wgsl");
@@ -363,7 +363,6 @@ pub(crate) struct Prepared {
 	segment: Segment,
 	item: Area,
 	bounds: Area,
-	blend: Blend,
 }
 
 /// Which pipeline a draw uses.
@@ -373,8 +372,6 @@ enum Kind {
 	Canvas,
 	/// Per-pixel filters, into a raster.
 	Raster,
-	/// Per-pixel filters, mixed with a backdrop by a blend mode.
-	Blend,
 	/// One direction of a blur, or a halving.
 	Blur,
 	/// A picture over its shadow.
@@ -388,15 +385,10 @@ struct Draw {
 	uniform: Uniform,
 }
 
-enum Command {
-	/// Draws into `view`, first cleared to `clear` unless `None`.
-	Pass {
-		view: wgpu::TextureView,
-		clear: Option<wgpu::Color>,
-		draws: Vec<Draw>,
-	},
-	/// Copy `area` of a target into the backdrop, for a blend mode to read.
-	Backdrop { texture: wgpu::Texture, area: Area },
+struct Pass {
+	view: wgpu::TextureView,
+	clear: wgpu::Color,
+	draws: Vec<Draw>,
 }
 
 /// One render's passes: each target's after the rasters its items are
@@ -405,11 +397,11 @@ enum Command {
 #[derive(Default)]
 pub(crate) struct Frame {
 	/// The passes of the targets finished, in order.
-	done: Vec<Command>,
+	done: Vec<Pass>,
 	/// The rasters of the target drawn now.
-	rasters: Vec<Command>,
-	/// The target drawn now: its passes, and the copies a blend mode makes.
-	targets: Vec<Command>,
+	rasters: Vec<Pass>,
+	/// The current target, drawn after its rasters.
+	target: Option<Pass>,
 	/// The canvas of the target drawn now, which items are prepared for.
 	canvas: Canvas,
 }
@@ -418,20 +410,21 @@ impl Frame {
 	/// Start drawing a target the size of `canvas`, cleared to `clear`.
 	pub fn target(&mut self, target: &Picture, canvas: Canvas, clear: wgpu::Color) {
 		self.done.append(&mut self.rasters);
-		self.done.append(&mut self.targets);
+		self.done.extend(self.target.take());
 		self.canvas = canvas;
-		self.targets.push(Command::Pass {
+		self.target = Some(Pass {
 			view: target.view.clone(),
-			clear: Some(clear),
+			clear,
 			draws: Vec::new(),
 		});
 	}
 
 	fn draw(&mut self, draw: Draw) {
-		match self.targets.last_mut() {
-			Some(Command::Pass { draws, .. }) => draws.push(draw),
-			_ => unreachable!("a draw follows its target"),
-		}
+		self.target
+			.as_mut()
+			.expect("a draw follows its target")
+			.draws
+			.push(draw);
 	}
 }
 
@@ -452,8 +445,6 @@ pub(crate) struct Item<'a> {
 	pub crop: Crop,
 	/// Its source's filters, then its own.
 	pub filters: Vec<&'a Filter>,
-	/// How it mixes with what is under it.
-	pub blend: Blend,
 	/// The outline it is cut to, before every filter.
 	pub shape: Shape,
 }
@@ -469,17 +460,14 @@ pub(crate) struct Effects {
 	sampler: wgpu::Sampler,
 	canvas_pipeline: wgpu::RenderPipeline,
 	raster_pipeline: wgpu::RenderPipeline,
-	blend_pipeline: wgpu::RenderPipeline,
 	blur_pipeline: wgpu::RenderPipeline,
 	shadow_pipeline: wgpu::RenderPipeline,
 
 	uniforms: Uniforms,
 	/// Group 2 for a draw that reads no auxiliary texture.
 	none: wgpu::BindGroup,
-	/// What a blend mode mixes with: a copy of its target under it, as wide
-	/// and as tall as the largest canvas.
-	backdrop: wgpu::Texture,
-	backdrop_view: wgpu::TextureView,
+	/// The largest canvas fitted so far.
+	fitted: (u32, u32),
 
 	/// Rasters used by the last render, reused by this one.
 	free: Vec<Raster>,
@@ -490,24 +478,6 @@ pub(crate) struct Effects {
 	/// benchmarks.
 	#[cfg(test)]
 	pub(crate) ran: (usize, usize),
-}
-
-/// What a blend mode mixes with, `width` by `height`.
-fn backdrop(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
-	device.create_texture(&wgpu::TextureDescriptor {
-		label: Some("moq-scene backdrop"),
-		size: wgpu::Extent3d {
-			width,
-			height,
-			depth_or_array_layers: 1,
-		},
-		mip_level_count: 1,
-		sample_count: 1,
-		dimension: wgpu::TextureDimension::D2,
-		format: FORMAT,
-		usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-		view_formats: &[],
-	})
 }
 
 impl Effects {
@@ -617,14 +587,11 @@ impl Effects {
 				view_formats: &[],
 			})
 			.create_view(&Default::default());
-		let backdrop = backdrop(device, width, height);
-
 		let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
 		let stride = (size_of::<Uniform>() as u64).next_multiple_of(alignment);
 		Self {
 			canvas_pipeline: pipeline("fs_effect", FORMAT, over),
 			raster_pipeline: pipeline("fs_effect", RASTER, None),
-			blend_pipeline: pipeline("fs_blend", FORMAT, None),
 			blur_pipeline: pipeline("fs_blur", RASTER, None),
 			shadow_pipeline: pipeline("fs_shadow", RASTER, None),
 			uniforms: Uniforms::new(device, &uniform_layout, stride, 16),
@@ -635,8 +602,7 @@ impl Effects {
 			extra_layout,
 			uniform_layout,
 			sampler,
-			backdrop_view: backdrop.create_view(&Default::default()),
-			backdrop,
+			fitted: (width, height),
 			free: Vec::new(),
 			used: Vec::new(),
 			#[cfg(test)]
@@ -644,18 +610,14 @@ impl Effects {
 		}
 	}
 
-	/// Draw onto canvases that fit in `width` by `height` from the next frame
-	/// on, reallocating what is sized from them.
+	/// Set the canvas limits for the next render.
 	pub fn fit(&mut self, width: u32, height: u32) {
-		if (width, height) != (self.backdrop.width(), self.backdrop.height()) {
-			self.backdrop = backdrop(&self.device, width, height);
-			self.backdrop_view = self.backdrop.create_view(&Default::default());
-		}
+		self.fitted = (width, height);
 	}
 
 	/// The largest canvas [`fit`](Self::fit) last made room for.
 	pub fn fitted(&self) -> (u32, u32) {
-		(self.backdrop.width(), self.backdrop.height())
+		self.fitted
 	}
 
 	/// `texture`, a source's picture or a canvas-sized target with
@@ -695,23 +657,16 @@ impl Effects {
 		let Frame {
 			mut done,
 			rasters,
-			targets,
+			target,
 			..
 		} = frame;
-		done.extend(rasters.into_iter().chain(targets));
+		done.extend(rasters.into_iter().chain(target));
 		let commands = done;
 		#[cfg(test)]
 		{
-			let copies = commands
-				.iter()
-				.filter(|command| matches!(command, Command::Backdrop { .. }))
-				.count();
-			self.ran = (commands.len() - copies, copies);
+			self.ran = (commands.len(), 0);
 		}
-		let draws = commands.iter().flat_map(|command| match command {
-			Command::Pass { draws, .. } => draws.as_slice(),
-			Command::Backdrop { .. } => &[],
-		});
+		let draws = commands.iter().flat_map(|pass| &pass.draws);
 		let count = draws.clone().count();
 		self.uniforms.reserve(&self.device, &self.uniform_layout, count as u64);
 		let stride = self.uniforms.stride as usize;
@@ -728,33 +683,7 @@ impl Effects {
 			label: Some("moq-scene"),
 		});
 		let mut index = 0u32;
-		for command in &commands {
-			let (view, clear, draws) = match command {
-				Command::Pass { view, clear, draws } => (view, clear, draws),
-				Command::Backdrop { texture, area } => {
-					let origin = wgpu::Origin3d {
-						x: area.x0 as u32,
-						y: area.y0 as u32,
-						z: 0,
-					};
-					encoder.copy_texture_to_texture(
-						wgpu::TexelCopyTextureInfo {
-							origin,
-							..texture.as_image_copy()
-						},
-						wgpu::TexelCopyTextureInfo {
-							origin,
-							..self.backdrop.as_image_copy()
-						},
-						wgpu::Extent3d {
-							width: area.width() as u32,
-							height: area.height() as u32,
-							depth_or_array_layers: 1,
-						},
-					);
-					continue;
-				}
-			};
+		for Pass { view, clear, draws } in &commands {
 			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
 				label: Some("moq-scene"),
 				color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -762,7 +691,7 @@ impl Effects {
 					depth_slice: None,
 					resolve_target: None,
 					ops: wgpu::Operations {
-						load: clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
+						load: wgpu::LoadOp::Clear(*clear),
 						store: wgpu::StoreOp::Store,
 					},
 				})],
@@ -775,7 +704,6 @@ impl Effects {
 				pass.set_pipeline(match draw.kind {
 					Kind::Canvas => &self.canvas_pipeline,
 					Kind::Raster => &self.raster_pipeline,
-					Kind::Blend => &self.blend_pipeline,
 					Kind::Blur => &self.blur_pipeline,
 					Kind::Shadow => &self.shadow_pipeline,
 				});
@@ -874,7 +802,6 @@ impl Effects {
 			segment,
 			item: area,
 			bounds,
-			blend: item.blend,
 		})
 	}
 
@@ -900,65 +827,26 @@ impl Effects {
 			},
 			item: area,
 			bounds,
-			blend: Blend::Normal,
 		})
 	}
 
-	/// Draw `prepared` onto the target `frame` last started, which is `texture`.
-	pub fn draw(&self, frame: &mut Frame, texture: &wgpu::Texture, prepared: &Prepared) {
+	/// Draw `prepared` onto the target `frame` last started.
+	pub fn draw(&self, frame: &mut Frame, prepared: &Prepared) {
 		let Prepared {
 			input,
 			segment,
 			item,
 			bounds,
-			blend,
 		} = prepared;
 		let (width, height) = (frame.canvas.width as f32, frame.canvas.height as f32);
 		let x = |px: f32| px / width * 2.0 - 1.0;
 		let y = |px: f32| 1.0 - px / height * 2.0;
 		let mut uniform = self.uniform(input, segment, item, bounds);
 		uniform.rect = [x(bounds.x0), y(bounds.y0), x(bounds.x1), y(bounds.y1)];
-		uniform.mode[2] = *blend as u32;
-
-		if *blend == Blend::Normal {
-			frame.draw(Draw {
-				kind: Kind::Canvas,
-				input: input.picture.bind.clone(),
-				extra: self.none.clone(),
-				uniform,
-			});
-			return;
-		}
-
-		// A blend mode reads what is under it, which a pass cannot while drawing
-		// it: copy that much aside, then carry on in a new pass. The copy is in
-		// the texture's pixels, fewer than the canvas's for a thumbnail.
-		let (texels_x, texels_y) = (texture.width() as f32, texture.height() as f32);
-		let (scale_x, scale_y) = (texels_x / width, texels_y / height);
-		let texels = Area {
-			x0: bounds.x0 * scale_x,
-			y0: bounds.y0 * scale_y,
-			x1: (bounds.x1 * scale_x).min(texels_x),
-			y1: (bounds.y1 * scale_y).min(texels_y),
-		};
-		let area = texels.pixels().expect("prepared bounds are not empty");
-		let Some(Command::Pass { view, .. }) = frame.targets.last() else {
-			unreachable!("a draw follows its target");
-		};
-		let view = view.clone();
-		frame.targets.push(Command::Backdrop {
-			texture: texture.clone(),
-			area,
-		});
-		frame.targets.push(Command::Pass {
-			view,
-			clear: None,
-			draws: Vec::new(),
-		});
 		frame.draw(Draw {
-			kind: Kind::Blend,
+			kind: Kind::Canvas,
 			input: input.picture.bind.clone(),
-			extra: extra_bind(&self.device, &self.extra_layout, &self.backdrop_view),
+			extra: self.none.clone(),
 			uniform,
 		});
 	}
@@ -988,9 +876,9 @@ impl Effects {
 			extra: self.none.clone(),
 			uniform: self.uniform(input, segment, &item, &area),
 		};
-		frame.rasters.push(Command::Pass {
+		frame.rasters.push(Pass {
 			view: raster.picture.view.clone(),
-			clear: Some(wgpu::Color::TRANSPARENT),
+			clear: wgpu::Color::TRANSPARENT,
 			draws: vec![draw],
 		});
 		Input {
@@ -1047,9 +935,9 @@ impl Effects {
 			blur,
 			..Default::default()
 		};
-		frame.rasters.push(Command::Pass {
+		frame.rasters.push(Pass {
 			view: raster.picture.view.clone(),
-			clear: Some(wgpu::Color::TRANSPARENT),
+			clear: wgpu::Color::TRANSPARENT,
 			draws: vec![Draw {
 				kind,
 				input: input.picture.bind.clone(),
@@ -1083,9 +971,9 @@ impl Effects {
 			color: color.0.map(|channel| f32::from(channel) / 255.0),
 			..Default::default()
 		};
-		frame.rasters.push(Command::Pass {
+		frame.rasters.push(Pass {
 			view: raster.picture.view.clone(),
-			clear: Some(wgpu::Color::TRANSPARENT),
+			clear: wgpu::Color::TRANSPARENT,
 			draws: vec![Draw {
 				kind: Kind::Shadow,
 				input: picture.picture.bind.clone(),

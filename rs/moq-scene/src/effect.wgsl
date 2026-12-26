@@ -40,7 +40,7 @@ struct Draw {
 	item: vec4<f32>,
 	// The aux texture's coordinates at the quad's corners.
 	aux: vec4<f32>,
-	// Ops in x, the blend mode in z.
+	// Ops in x.
 	mode: vec4<u32>,
 	// A blur's step between taps in xy, its standard deviation in z, and its
 	// taps each side in w, all in texels.
@@ -53,7 +53,7 @@ struct Draw {
 @group(0) @binding(0) var<uniform> draw: Draw;
 @group(1) @binding(0) var input: texture_2d<f32>;
 @group(1) @binding(1) var bilinear: sampler;
-// A drop shadow's blurred shape, or the backdrop a blend mode mixes with.
+// A drop shadow's blurred shape.
 @group(2) @binding(0) var aux: texture_2d<f32>;
 
 struct Varyings {
@@ -160,151 +160,6 @@ fn apply(start: vec4<f32>, item: vec2<f32>) -> vec4<f32> {
 @fragment fn fs_effect(in: Varyings) -> @location(0) vec4<f32> {
 	let color = apply(straight(in.input), in.item);
 	return vec4<f32>(color.rgb * color.a, color.a);
-}
-
-fn hard_light(backdrop: f32, source: f32) -> f32 {
-	if source <= 0.5 {
-		return backdrop * 2.0 * source;
-	}
-	let screen = 2.0 * source - 1.0;
-	return backdrop + screen - backdrop * screen;
-}
-
-fn soft_light(backdrop: f32, source: f32) -> f32 {
-	if source <= 0.5 {
-		return backdrop - (1.0 - 2.0 * source) * backdrop * (1.0 - backdrop);
-	}
-	var d = sqrt(backdrop);
-	if backdrop <= 0.25 {
-		d = ((16.0 * backdrop - 12.0) * backdrop + 4.0) * backdrop;
-	}
-	return backdrop + (2.0 * source - 1.0) * (d - backdrop);
-}
-
-fn color_dodge(backdrop: f32, source: f32) -> f32 {
-	if backdrop <= 0.0 {
-		return 0.0;
-	}
-	if source >= 1.0 {
-		return 1.0;
-	}
-	return min(1.0, backdrop / (1.0 - source));
-}
-
-fn color_burn(backdrop: f32, source: f32) -> f32 {
-	if backdrop >= 1.0 {
-		return 1.0;
-	}
-	if source <= 0.0 {
-		return 0.0;
-	}
-	return 1.0 - min(1.0, (1.0 - backdrop) / source);
-}
-
-// The non-separable modes' luminosity and saturation, from the Compositing
-// and Blending spec.
-const LUM: vec3<f32> = vec3<f32>(0.3, 0.59, 0.11);
-
-fn clip_color(color: vec3<f32>) -> vec3<f32> {
-	let l = dot(color, LUM);
-	let n = min(color.r, min(color.g, color.b));
-	let x = max(color.r, max(color.g, color.b));
-	var out = color;
-	if n < 0.0 {
-		out = l + (out - l) * l / (l - n);
-	}
-	if x > 1.0 {
-		out = l + (out - l) * (1.0 - l) / (x - l);
-	}
-	return out;
-}
-
-fn set_lum(color: vec3<f32>, l: f32) -> vec3<f32> {
-	return clip_color(color + (l - dot(color, LUM)));
-}
-
-fn sat(color: vec3<f32>) -> f32 {
-	return max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b));
-}
-
-fn set_sat(color: vec3<f32>, s: f32) -> vec3<f32> {
-	let low = min(color.r, min(color.g, color.b));
-	let range = sat(color);
-	if range <= 0.0 {
-		return vec3<f32>(0.0);
-	}
-	return (color - low) * s / range;
-}
-
-fn mix_blend(backdrop: vec3<f32>, source: vec3<f32>, mode: u32) -> vec3<f32> {
-	switch mode {
-		case 1u: { return backdrop * source; }
-		case 2u: { return backdrop + source - backdrop * source; }
-		case 3u: {
-			return vec3<f32>(
-				hard_light(source.r, backdrop.r),
-				hard_light(source.g, backdrop.g),
-				hard_light(source.b, backdrop.b),
-			);
-		}
-		case 4u: { return min(backdrop, source); }
-		case 5u: { return max(backdrop, source); }
-		case 6u: {
-			return vec3<f32>(
-				color_dodge(backdrop.r, source.r),
-				color_dodge(backdrop.g, source.g),
-				color_dodge(backdrop.b, source.b),
-			);
-		}
-		case 7u: {
-			return vec3<f32>(
-				color_burn(backdrop.r, source.r),
-				color_burn(backdrop.g, source.g),
-				color_burn(backdrop.b, source.b),
-			);
-		}
-		case 8u: {
-			return vec3<f32>(
-				hard_light(backdrop.r, source.r),
-				hard_light(backdrop.g, source.g),
-				hard_light(backdrop.b, source.b),
-			);
-		}
-		case 9u: {
-			return vec3<f32>(
-				soft_light(backdrop.r, source.r),
-				soft_light(backdrop.g, source.g),
-				soft_light(backdrop.b, source.b),
-			);
-		}
-		case 10u: { return abs(backdrop - source); }
-		case 11u: { return backdrop + source - 2.0 * backdrop * source; }
-		case 12u: { return set_lum(set_sat(source, sat(backdrop)), dot(backdrop, LUM)); }
-		case 13u: { return set_lum(set_sat(backdrop, sat(source)), dot(backdrop, LUM)); }
-		case 14u: { return set_lum(source, dot(backdrop, LUM)); }
-		case 15u: { return set_lum(backdrop, dot(source, LUM)); }
-		default: { return source; }
-	}
-}
-
-// The input through the ops, mixed with the premultiplied backdrop in `aux`
-// by the draw's blend mode, as the Compositing and Blending spec composites
-// over a backdrop that may be transparent, as a nested scene's is:
-// Cs' = (1 - αb) Cs + αb B(Cb, Cs), then Cs' over the backdrop. Over an opaque
-// backdrop that is (1 - αs) Cb + αs B(Cb, Cs).
-@fragment fn fs_blend(in: Varyings) -> @location(0) vec4<f32> {
-	let source = apply(straight(in.input), in.item);
-	let backdrop = textureLoad(aux, vec2<i32>(in.position.xy), 0);
-	var straight_backdrop = vec3<f32>(0.0);
-	if backdrop.a > 0.0 {
-		straight_backdrop = backdrop.rgb / backdrop.a;
-	}
-	let mixed = mix_blend(straight_backdrop, source.rgb, draw.mode.z);
-	let blended = mix(source.rgb, mixed, backdrop.a);
-	return vec4<f32>(
-		source.a * blended + (1.0 - source.a) * backdrop.rgb,
-		source.a + (1.0 - source.a) * backdrop.a,
-	);
 }
 
 // One direction of a separable Gaussian blur of a premultiplied raster. With

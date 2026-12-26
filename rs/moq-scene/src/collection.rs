@@ -495,7 +495,7 @@ impl Collection {
 	/// recorded and one at most safe, which can go on program, every item,
 	/// clone, audio, and video entry names a source that exists, a stinger
 	/// names a media source, and every crop and filter's settings are in
-	/// range, each filter naming a source of the kind it reads.
+	/// range.
 	pub fn validate(&self) -> Result<(), Error> {
 		self.canvas.validate()?;
 
@@ -843,7 +843,7 @@ impl Collection {
 	}
 
 	/// Refuse an item showing a source published independently that the
-	/// composition cannot carry: one blended or filtered past opacity, which
+	/// composition cannot carry: one filtered past opacity, which
 	/// not every player can reproduce, one keeping clear, which moves where
 	/// no player sees, or one in a scene another scene draws, which the
 	/// composition cannot place.
@@ -885,12 +885,9 @@ impl Collection {
 				}
 				let keyframed = item.keyframes.iter().flat_map(|keyframe| &keyframe.filters);
 				let mut filters = self.filters(item).chain(keyframed);
-				if item.blend != Blend::Normal
-					|| !item.shape.is_square()
-					|| filters.any(|filter| !matches!(filter, Filter::Opacity { .. }))
-				{
+				if !item.shape.is_square() || filters.any(|filter| !matches!(filter, Filter::Opacity { .. })) {
 					return Err(Error::Invalid(format!(
-						"{on} takes no filter but opacity, no blend mode, and no shape, which every player must reproduce"
+						"{on} takes no filter but opacity, and no shape, which every player must reproduce"
 					)));
 				}
 			}
@@ -1350,9 +1347,6 @@ pub struct Item {
 	/// This item's own filters, applied after its source's.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub filters: Vec<Filter>,
-	/// How the filtered picture mixes with what is under it.
-	#[serde(default, skip_serializing_if = "Blend::is_normal")]
-	pub blend: Blend,
 	/// How the item moves away from and back to where it rests, from when its
 	/// scene goes on, in order of time. It plays once: before the first
 	/// keyframe the item holds that one, and after the last it holds the last.
@@ -1385,7 +1379,6 @@ impl PartialEq for Item {
 			shape,
 			crop,
 			filters,
-			blend,
 			keyframes,
 			keep_clear,
 		} = self;
@@ -1400,7 +1393,6 @@ impl PartialEq for Item {
 			&& *shape == other.shape
 			&& *crop == other.crop
 			&& *filters == other.filters
-			&& *blend == other.blend
 			&& *keyframes == other.keyframes
 			&& *keep_clear == other.keep_clear
 	}
@@ -1441,7 +1433,6 @@ impl Item {
 			shape: Shape::default(),
 			crop: Crop::default(),
 			filters: Vec::new(),
-			blend: Blend::Normal,
 			keyframes: Vec::new(),
 			keep_clear: None,
 		}
@@ -1474,7 +1465,6 @@ impl Item {
 			shape: self.shape,
 			crop: self.crop.then(&offset.crop),
 			filters,
-			blend: self.blend,
 			keyframes: Vec::new(),
 			keep_clear: self.keep_clear,
 		})
@@ -1919,58 +1909,6 @@ impl Filter {
 				unit("spill", spill)
 			}
 		}
-	}
-}
-
-/// How an item's picture mixes with what is under it, as CSS
-/// `mix-blend-mode`, by the formulas of the Compositing and Blending spec.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[expect(missing_docs, reason = "each is the CSS blend mode of the same name")]
-pub enum Blend {
-	/// Drawn over, as without a blend mode.
-	#[default]
-	Normal,
-	Multiply,
-	Screen,
-	Overlay,
-	Darken,
-	Lighten,
-	ColorDodge,
-	ColorBurn,
-	HardLight,
-	SoftLight,
-	Difference,
-	Exclusion,
-	Hue,
-	Saturation,
-	Color,
-	Luminosity,
-}
-
-impl Blend {
-	/// Every mode, in the CSS spec's order.
-	pub const ALL: [Self; 16] = [
-		Self::Normal,
-		Self::Multiply,
-		Self::Screen,
-		Self::Overlay,
-		Self::Darken,
-		Self::Lighten,
-		Self::ColorDodge,
-		Self::ColorBurn,
-		Self::HardLight,
-		Self::SoftLight,
-		Self::Difference,
-		Self::Exclusion,
-		Self::Hue,
-		Self::Saturation,
-		Self::Color,
-		Self::Luminosity,
-	];
-
-	fn is_normal(&self) -> bool {
-		*self == Self::Normal
 	}
 }
 
@@ -2816,7 +2754,6 @@ mod tests {
 				left: 0.25,
 				..Crop::default()
 			},
-			blend: Blend::Screen,
 			keyframes: vec![
 				Keyframe {
 					x: -740.0,
@@ -2894,7 +2831,7 @@ items = [
 		{ at = "1.5s", ease = "out", filters = [{ kind = "opacity", amount = 1 }] },
 	] },
 	{ source = "cam-faded", rect = { x = 0, y = 0, width = 640, height = 360 }, filters = [{ kind = "opacity", amount = 0.8 }] },
-	{ source = "cam", rect = { x = 0, y = 0, width = 640, height = 360 }, crop = { left = 0.1, right = 0.1 }, blend = "soft_light", filters = [
+	{ source = "cam", rect = { x = 0, y = 0, width = 640, height = 360 }, crop = { left = 0.1, right = 0.1 }, filters = [
 		{ kind = "chroma_key", color = "#00ff00", similarity = 0.4, smoothness = 0.08, spill = 0.1 },
 		{ kind = "drop_shadow", x = 4, y = 4, blur = 8, color = "#00000080" },
 	] },
@@ -2999,7 +2936,6 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 			"the source's filters, then the item's"
 		);
 		let keyed = &main.items[3];
-		assert_eq!(keyed.blend, Blend::SoftLight);
 		assert_eq!(keyed.crop.right, 0.1);
 		assert!(matches!(
 			keyed.filters.as_slice(),

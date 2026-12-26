@@ -1,5 +1,5 @@
 //! The Studio page's inspector, always shown: the selected layer's source,
-//! shape, cut-out, and opacity first, and under More its place, crop, blend,
+//! shape, cut-out, and opacity first, and under More its place, crop,
 //! filters, and what the mods on add, with its keyframes under Animate. With
 //! no layer selected, the scene's settings that a mod on adds, if any.
 
@@ -14,7 +14,7 @@ const BORDER: f32 = 32.0;
 const SHADOW: f32 = 32.0;
 
 /// What More holds, as its disclosure says.
-const MORE: &str = "More (Position, Crop, Blend, Filters)";
+const MORE: &str = "More (Position, Crop, Filters)";
 
 /// What the inspector asked of the selected layer.
 enum Asked {
@@ -418,7 +418,7 @@ impl Panels {
 		self.fail(spot, result);
 	}
 
-	/// More, under the essentials: the selected layer's place, crop, blend,
+	/// More, under the essentials: the selected layer's place, crop,
 	/// and filters, its source's own crop and filters and its
 	/// watch for going dark, and what the mods on add. What it asked for,
 	/// and the picture it moved the layer in by hand, if it did.
@@ -604,7 +604,7 @@ impl Panels {
 			}
 		}
 
-		section(ui, "Blend and filters");
+		section(ui, "Filters");
 		if let Some(video) = collection.video.get(&item.source)
 			&& !video.filters.is_empty()
 		{
@@ -675,14 +675,14 @@ impl Panels {
 				Source::Broadcast { .. } => {
 					"Leave this broadcast out of the program and list it in the composition, for viewers \
 					 to play from its publisher and place over the program as the studio does. Every \
-					 player must reproduce how it is placed, so it takes no filter but opacity, no blend \
-					 mode, no shape, and not its background removed."
+					 player must reproduce how it is placed, so it takes no filter but opacity, \
+					 no shape, and not its background removed."
 				}
 				_ => {
 					"Publish this source's own track to the relay as a broadcast of its own, for viewers \
 					 to place over the program as the composition says, and leave it out of the program. \
 					 It encodes for as long as it is published. Every player must reproduce how it is \
-					 placed, so it takes no filter but opacity, no blend mode, no shape, and not its \
+					 placed, so it takes no filter but opacity, no shape, and not its \
 					 background removed, since its track keeps the background."
 				}
 			};
@@ -718,7 +718,7 @@ impl Panels {
 		asked.map(|asked| (asked, moved))
 	}
 
-	/// The filters in order of `selection`, a layer's blend mode, a source's
+	/// The filters in order of `selection`, a source's
 	/// crop, and copying and pasting the filters; the look an edit asked for,
 	/// its label, and its gesture. `id` keeps two on one page apart.
 	fn look_ui(
@@ -806,24 +806,6 @@ impl Panels {
 					ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
 				}
 			});
-			if let Some(blend) = &mut next.blend {
-				ui.horizontal(|ui| {
-					let label = ui.label("Blend");
-					let before = *blend;
-					egui::ComboBox::from_id_salt("blend")
-						.selected_text(blend_name(*blend))
-						.show_ui(ui, |ui| {
-							for mode in Blend::ALL {
-								ui.selectable_value(blend, mode, blend_name(mode));
-							}
-						})
-						.response
-						.labelled_by(label.id);
-					if *blend != before {
-						action = Some((format!("Set the blend mode of {what}"), None));
-					}
-				});
-			}
 		});
 		let (label, gesture) = action?;
 		Some((next, label, gesture))

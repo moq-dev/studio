@@ -12,7 +12,7 @@ use egui::{Color32, Ui};
 use moq_scene::browser::Paint;
 use moq_scene::source::{Feed, Status};
 use moq_scene::{
-	Background, Blend, Canvas, Clip, Collection, Crop, Direction, Draft, Ease, Filter, Format, Item, Keyframe, Layer,
+	Background, Canvas, Clip, Collection, Crop, Direction, Draft, Ease, Filter, Format, Item, Keyframe, Layer,
 	Placement, Rect, Scene, Source, Thumbnail, Transition, Video,
 };
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -1199,8 +1199,6 @@ struct Look {
 	background: Option<Background>,
 	crop: Crop,
 	filters: Vec<Filter>,
-	/// An item's blend mode; a source has none.
-	blend: Option<Blend>,
 }
 
 impl Selection {
@@ -1214,7 +1212,6 @@ impl Selection {
 					background: source.removes_background().then_some(video.background),
 					crop: video.crop,
 					filters: video.filters,
-					blend: None,
 				})
 			}
 			Self::Item(layer, index) => {
@@ -1223,7 +1220,6 @@ impl Selection {
 					background: None,
 					crop: item.crop,
 					filters: item.filters.clone(),
-					blend: Some(item.blend),
 				})
 			}
 		}
@@ -1239,7 +1235,6 @@ impl Selection {
 			background,
 			crop,
 			filters,
-			blend,
 		} = look;
 		match self {
 			Self::Source(name) => {
@@ -1268,17 +1263,7 @@ impl Selection {
 					.cloned();
 				let item =
 					item.ok_or_else(|| moq_scene::Error::Conflict(format!("there is no layer {index} in {layer}")))?;
-				let blend = blend.unwrap_or(item.blend);
-				draft.set_item(
-					layer,
-					*index,
-					Item {
-						crop,
-						filters,
-						blend,
-						..item
-					},
-				)
+				draft.set_item(layer, *index, Item { crop, filters, ..item })
 			}
 		}
 	}
@@ -2128,27 +2113,6 @@ fn ease_name(ease: Ease) -> &'static str {
 		Ease::In => "ease in",
 		Ease::Out => "ease out",
 		Ease::InOut => "ease in and out",
-	}
-}
-
-fn blend_name(blend: Blend) -> &'static str {
-	match blend {
-		Blend::Normal => "normal",
-		Blend::Multiply => "multiply",
-		Blend::Screen => "screen",
-		Blend::Overlay => "overlay",
-		Blend::Darken => "darken",
-		Blend::Lighten => "lighten",
-		Blend::ColorDodge => "color dodge",
-		Blend::ColorBurn => "color burn",
-		Blend::HardLight => "hard light",
-		Blend::SoftLight => "soft light",
-		Blend::Difference => "difference",
-		Blend::Exclusion => "exclusion",
-		Blend::Hue => "hue",
-		Blend::Saturation => "saturation",
-		Blend::Color => "color",
-		Blend::Luminosity => "luminosity",
 	}
 }
 
