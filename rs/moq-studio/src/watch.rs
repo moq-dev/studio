@@ -93,7 +93,7 @@ pub fn run(
 	let mut compositor = Compositor::new(&gpu.device, &gpu.queue, collection.canvas)?;
 	compositor.set_previewing(false);
 	compositor.set_preview(Some(SCENE.into()));
-	compositor.cut(&collection, &sources)?;
+	compositor.cut(&collection)?;
 
 	let (read, _) = watch::channel(Read::default());
 	runtime.spawn(follow(origin.consume(), paths.at.clone(), read.clone()));

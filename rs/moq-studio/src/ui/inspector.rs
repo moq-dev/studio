@@ -877,40 +877,16 @@ impl Panels {
 		let mut state = engine.state.lock().unwrap();
 		let transition = state.collection().transition.clone();
 		let mut next = transition.clone();
-		let media: Vec<String> = state
-			.collection()
-			.sources
-			.iter()
-			.filter(|(_, source)| matches!(source, Source::Media { .. }))
-			.map(|(name, _)| name.clone())
-			.collect();
 		match &next {
 			Transition::Slide { direction, .. } | Transition::Wipe { direction, .. } => self.direction = *direction,
-			Transition::Stinger { cut, .. } => self.cut = *cut,
-			_ => {}
+			Transition::Fade { .. } => {}
 		}
-		if let Some(duration) = next.duration() {
-			self.duration = duration;
-		}
-		let (duration, direction) = (self.duration, self.direction);
-		// A stinger plays a media source's clip, so it is offered only once
-		// there is one.
-		let stinger = match &next {
-			Transition::Stinger { .. } => Some(next.clone()),
-			_ => media.first().map(|source| Transition::Stinger {
-				source: source.clone(),
-				cut: self.cut,
-			}),
-		};
-		let kinds: Vec<Transition> = [
+		let (duration, direction) = (next.duration(), self.direction);
+		let kinds = [
 			Transition::Fade { duration },
 			Transition::Slide { duration, direction },
 			Transition::Wipe { duration, direction },
-			Transition::Move { duration },
-		]
-		.into_iter()
-		.chain(stinger)
-		.collect();
+		];
 		let mut gesture = None;
 		// A menu holds no picker of its own, whose popup would close it.
 		if menu {
@@ -933,7 +909,7 @@ impl Panels {
 						}
 					})
 					.response
-					.on_hover_text("How a scene goes on air; a stinger plays a media source's clip over it");
+					.on_hover_text("How a scene goes on air");
 				kit::named(response, "Transition");
 				match &mut next {
 					Transition::Slide { direction, .. } | Transition::Wipe { direction, .. } => {
@@ -947,31 +923,10 @@ impl Panels {
 							.response;
 						kit::named(response, "Direction");
 					}
-					Transition::Stinger { source, cut } => {
-						let response = egui::ComboBox::from_id_salt("stinger")
-							.selected_text(source.as_str())
-							.show_ui(ui, |ui| {
-								for name in &media {
-									ui.selectable_value(source, name.clone(), name);
-								}
-							})
-							.response
-							.on_hover_text("The media source whose clip plays");
-						kit::named(response, "Stinger");
-						let mut millis = cut.as_millis() as u64;
-						let response = ui
-							.add(egui::DragValue::new(&mut millis).prefix("cut at ").suffix(" ms"))
-							.on_hover_text("How far into the clip the scenes switch, while it covers the canvas");
-						let response = kit::named(response, "Stinger cut");
-						let dragging = self.gestures.of(&response);
-						if response.changed() {
-							*cut = Duration::from_millis(millis);
-							gesture = dragging;
-						}
-					}
-					_ => {}
+					Transition::Fade { .. } => {}
 				}
-				if let Some(duration) = next.duration_mut() {
+				{
+					let duration = next.duration_mut();
 					let mut millis = duration.as_millis() as u64;
 					let response = ui
 						.add(egui::DragValue::new(&mut millis).suffix(" ms"))

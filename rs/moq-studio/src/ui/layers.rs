@@ -19,8 +19,7 @@ const RADIUS: f32 = 8.0;
 /// Between two rows.
 const SPACING: f32 = 2.0;
 
-/// Whether nothing draws `name`: no layer shows it, and no clone, role,
-/// or the stinger reads it, as once its last layer is removed,
+/// Whether nothing draws `name`: no layer shows it, and no clone or role reads it, as once its last layer is removed,
 /// which removes it too.
 pub(super) fn unplaced(collection: &Collection, name: &str) -> bool {
 	let shown = (collection.layers()).any(|(_, items)| items.iter().any(|item| item.source == name));
@@ -29,9 +28,7 @@ pub(super) fn unplaced(collection: &Collection, name: &str) -> bool {
 		Source::Clone { source } | Source::Role { source: Some(source) } => source == name,
 		_ => false,
 	});
-	// Removing the stinger's source would quietly reset the transition.
-	let stinger = collection.transition.stinger() == Some(name);
-	!shown && !cloned && !stinger
+	!shown && !cloned
 }
 
 impl Panels {

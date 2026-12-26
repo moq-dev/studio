@@ -694,8 +694,7 @@ impl Draft {
 
 	/// Remove the source called `name` and everything that refers to it: its
 	/// clones, the items showing either, their audio and video settings, the
-	/// audio scenes holding its sound,
-	/// and a stinger playing it, which becomes the default fade. A role it
+	/// audio scenes holding its sound. A role it
 	/// fills is left unfilled.
 	pub fn remove_source(&mut self, name: &str) -> Result<(), Error> {
 		let clones: Vec<String> = self
@@ -743,9 +742,6 @@ impl Draft {
 		self.set_audio_scenes(scenes)?;
 		if self.collection.video.contains_key(name) {
 			self.set_video(name, None)?;
-		}
-		if self.collection.transition.stinger() == Some(name) {
-			self.set_transition(Transition::default())?;
 		}
 		self.set_published(name, None)?;
 		self.set_source(name, None)
@@ -1722,52 +1718,6 @@ mod tests {
 		let mut draft = collection.draft("Resize the canvas");
 		draft.set_canvas(Canvas { width: 1279, ..canvas }).unwrap();
 		assert!(matches!(draft.finish(), Err(Error::Invalid(_))));
-	}
-
-	/// A stinger's clip and cut point are edits, it plays only a media source,
-	/// and removing that source sets the default fade back, undoing whole.
-	#[test]
-	fn a_stinger_follows_its_source() {
-		let mut collection = collection();
-		let media = Source::Media {
-			path: "sting.webm".into(),
-			looping: false,
-			restart: false,
-		};
-		collection.sources.insert("sting".into(), media);
-		let start = collection.clone();
-		let mut history = History::new();
-		let stinger = |millis| Transition::Stinger {
-			source: "sting".into(),
-			cut: std::time::Duration::from_millis(millis),
-		};
-		for millis in [400, 500] {
-			let mut draft = collection.draft("Set the transition");
-			draft.set_transition(stinger(millis)).unwrap();
-			commit(&mut collection, &mut history, draft, None);
-		}
-		assert_eq!(collection.transition, stinger(500));
-
-		let mut draft = collection.draft("Set the transition");
-		draft
-			.set_transition(Transition::Stinger {
-				source: "red".into(),
-				cut: std::time::Duration::ZERO,
-			})
-			.unwrap();
-		let err = draft.finish().unwrap_err().to_string();
-		assert!(err.contains("not a media source"), "{err}");
-
-		let removed = collection.clone();
-		let mut draft = collection.draft("Remove sting");
-		draft.remove_source("sting").unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert_eq!(collection.transition, Transition::default());
-		history.undo(&mut collection).unwrap();
-		assert_eq!(collection, removed);
-		history.undo(&mut collection).unwrap();
-		history.undo(&mut collection).unwrap();
-		assert_eq!(collection, start);
 	}
 
 	/// A scene's size, whether it is published, and the scene recordings hold

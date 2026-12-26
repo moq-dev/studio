@@ -595,7 +595,7 @@ impl Panels {
 		field_row(
 			ui,
 			"Transition",
-			"How every scene goes on air, by its pad's click or key. A stinger plays a video file over the cut.",
+			"How every scene goes on air, by its pad's click or key.",
 			None,
 			|ui| {
 				let result = self.transition(ui, false);

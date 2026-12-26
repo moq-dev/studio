@@ -194,7 +194,7 @@ impl Setting {
 				("Both at once", &["dual", "portrait", "phones"], Some(Mod::Formats)),
 				("Canvas size", &["resolution", "1080p", "720p"], None),
 				("Frame rate", &["fps"], None),
-				("Transition", &["fade", "slide", "wipe", "stinger", "cut"], None),
+				("Transition", &["fade", "slide", "wipe", "cut"], None),
 				(settings::SCENE_SIZES, &[], Some(Mod::Published)),
 			],
 			Self::Destinations => &[
@@ -355,8 +355,6 @@ impl Studio {
 			gestures: Gestures::default(),
 			snapping: Snapping::default(),
 			direction: Direction::Left,
-			duration: Transition::default().duration().unwrap_or_default(),
-			cut: STINGER_CUT,
 			drag: None,
 			legend: false,
 			title_needs: 0.0,
@@ -1006,14 +1004,8 @@ struct Panels {
 	gestures: Gestures,
 	snapping: Snapping,
 	/// The direction a slide or wipe last had, which the transition picker
-	/// offers again after a fade or move.
+	/// offers again after a fade.
 	direction: Direction,
-	/// How long a timed transition last took, which the transition picker
-	/// offers again after a stinger.
-	duration: Duration,
-	/// The cut point a stinger last had, which the transition picker offers
-	/// again after another kind.
-	cut: Duration,
 	/// The layer a drag on the Studio page's picture holds.
 	drag: Option<Drag>,
 	/// Whether the Studio page's picture leaves room for the keep-clear
@@ -2069,13 +2061,8 @@ fn transition_name(transition: &Transition) -> &'static str {
 		Transition::Fade { .. } => "fade",
 		Transition::Slide { .. } => "slide",
 		Transition::Wipe { .. } => "wipe",
-		Transition::Move { .. } => "move",
-		Transition::Stinger { .. } => "stinger",
 	}
 }
-
-/// Where the transition picker puts a new stinger's cut point.
-const STINGER_CUT: Duration = Duration::from_millis(500);
 
 fn direction_name(direction: Direction) -> &'static str {
 	match direction {

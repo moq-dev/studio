@@ -433,12 +433,7 @@ fn big_button(ui: &mut Ui, fx: &mut Fx, rect: Rect, big: Big<'_>) -> egui::Respo
 /// `transition` in a few words, such as "fade, 300 ms".
 pub(super) fn transition_words(transition: &Transition) -> String {
 	let name = transition_name(transition);
-	match transition.duration() {
-		Some(duration) if !matches!(transition, Transition::Stinger { .. }) => {
-			format!("{name}, {} ms", duration.as_millis())
-		}
-		_ => name.to_string(),
-	}
+	format!("{name}, {} ms", transition.duration().as_millis())
 }
 
 #[cfg(test)]

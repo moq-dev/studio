@@ -270,7 +270,7 @@ impl Reach {
 /// The live broadcasts something reaches.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Live {
-	/// The program, the top layer and a stinger included.
+	/// The program, the top layer included.
 	pub program: bool,
 	/// Each published or recorded scene apart from program, by name.
 	pub scenes: Vec<String>,

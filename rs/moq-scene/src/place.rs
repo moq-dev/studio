@@ -508,8 +508,7 @@ pub(crate) struct Placer {
 	/// How long its scene had been on as of the last render that drew it,
 	/// which tells it when the scene goes on again.
 	since: Option<Duration>,
-	/// The item gliding from one place to the next as a move transition
-	/// eases, keyed by how many times it moved.
+	/// The item gliding from one place to the next with easing, keyed by how many times it moved.
 	glide: Glide<u64>,
 	/// How long [`glide`](Self::glide) takes.
 	glides: Duration,

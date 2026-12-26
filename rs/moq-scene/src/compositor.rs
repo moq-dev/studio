@@ -10,19 +10,17 @@ use kio::clock::Instant;
 use moq_video::render::Renderer;
 
 use crate::Error;
-use crate::arrange::cover;
 use crate::collection::{
-	Background, Canvas, Collection, Crop, Direction, Filter, Id, Item, Layer as Place, Nested, Rect, Shape, Source,
-	Transition,
+	Background, Canvas, Collection, Crop, Direction, Filter, Id, Item, Layer as Place, Nested, Rect, Source, Transition,
 };
 use crate::dark::{Probe, Prober};
 use crate::effect::{self, Effects, Frame, Picture, Prepared};
 use crate::format::Format;
-use crate::glide::{Glide, REFLOW, mixed, pair, stack};
+use crate::glide::{Glide, REFLOW};
 use crate::matte::Matte;
 use crate::overlay::{Overlay, Overlays};
 use crate::place::{GRAB, Look, Placement, Placer, Reducer};
-use crate::source::{self, Feed, Sources, Status};
+use crate::source::{self, Sources, Status};
 
 /// The format of every canvas texture: gamma-encoded RGBA, what
 /// `moq_video::render` produces and what its exporter hands an encoder.
@@ -351,24 +349,6 @@ struct Switch {
 	from_start: Instant,
 	start: Instant,
 	transition: Transition,
-	/// The play of its clip a stinger asked for, which the first render does.
-	played: Option<u64>,
-}
-
-impl Switch {
-	/// Stop the clip a stinger played, unless another play took it over
-	/// since, so its sound ends with a stinger cut short, or with a looping
-	/// clip's first pass.
-	fn stop(&self, sources: &Sources) {
-		let (Transition::Stinger { source, .. }, Some(play)) = (&self.transition, self.played) else {
-			return;
-		};
-		if let Some(feed) = sources.get(source).filter(|feed| feed.run().play == play)
-			&& let Err(err) = feed.stop()
-		{
-			tracing::warn!(%source, %err, "cannot stop the stinger");
-		}
-	}
 }
 
 /// A texture drawn into at a canvas's coordinates, and bound to sample:
@@ -842,11 +822,6 @@ impl Compositor {
 		self.switch.is_some()
 	}
 
-	/// The media source a stinger under way plays over the program.
-	pub fn stinger(&self) -> Option<&str> {
-		self.switch.as_ref()?.transition.stinger()
-	}
-
 	/// The scenes program draws: the one on program, and the one a transition
 	/// under way leaves.
 	pub fn on_air(&self) -> impl Iterator<Item = &str> {
@@ -918,28 +893,21 @@ impl Compositor {
 			.chain(leaving)
 	}
 
-	/// Put the preview on program at once, ending any transition, and
-	/// stopping a stinger's clip in `sources`.
+	/// Put the preview on program at once, ending any transition.
 	///
 	/// Refused, changing nothing, unless the preview scene can go on program
 	/// in `collection`, as [`Collection::takes`] says.
-	pub fn cut(&mut self, collection: &Collection, sources: &Sources) -> Result<(), Error> {
+	pub fn cut(&mut self, collection: &Collection) -> Result<(), Error> {
 		self.can_take(collection)?;
-		if let Some(switch) = self.switch.take() {
-			switch.stop(sources);
-		}
+		self.end_transition();
 		self.program_scene = self.preview_scene.clone();
 		self.program_start = None;
 		Ok(())
 	}
 
-	/// End the transition under way at once, leaving the scene on program as
-	/// it is, its timeline included, and stopping a stinger's clip in
-	/// `sources`.
-	pub fn end_transition(&mut self, sources: &Sources) {
-		if let Some(switch) = self.switch.take() {
-			switch.stop(sources);
-		}
+	/// End the transition under way at once, leaving the scene on program as it is.
+	pub fn end_transition(&mut self) {
+		self.switch = None;
 	}
 
 	/// Refuse to take a preview scene to program that cannot go there.
@@ -953,70 +921,30 @@ impl Compositor {
 	/// Take the preview to program by `transition`, starting at `now`.
 	///
 	/// A transition already under way lands on its scene first, so this one
-	/// starts from what that one was heading to, and a stinger's clip in
-	/// `sources` stops. A stinger plays its clip from the start at the next
-	/// [`render`](Self::render), which switches the scenes `cut` into the clip
-	/// as it plays, and ends with the clip's play, leaving the clip holding its
-	/// last picture, or stopping a looping one; a clip that cannot play, or
-	/// fails, cuts at once instead.
+	/// starts from what that one was heading to.
 	///
 	/// Refused, changing nothing, as [`cut`](Self::cut) is.
-	pub fn transition(
-		&mut self,
-		collection: &Collection,
-		transition: Transition,
-		sources: &Sources,
-		now: Instant,
-	) -> Result<(), Error> {
+	pub fn transition(&mut self, collection: &Collection, transition: Transition, now: Instant) -> Result<(), Error> {
 		self.can_take(collection)?;
-		if let Some(switch) = self.switch.take() {
-			switch.stop(sources);
-		}
 		let from = std::mem::replace(&mut self.program_scene, self.preview_scene.clone());
 		let from_start = self.program_start.replace(now).unwrap_or(now);
-		self.switch = (transition.duration() != Some(Duration::ZERO)).then_some(Switch {
+		self.switch = (transition.duration() != Duration::ZERO).then_some(Switch {
 			from,
 			from_start,
 			start: now,
 			transition,
-			played: None,
 		});
 		Ok(())
 	}
 
 	/// How far the transition under way has switched the scenes at `now`,
-	/// from 0 to 1 and eased, ending one that is over. A stinger switches
-	/// them at once at its cut point, its first call plays its clip, and its
-	/// end stops a looping one.
-	fn progress(&mut self, sources: &Sources, now: Instant) -> Option<f32> {
+	/// from 0 to 1 and eased, ending one that is over.
+	fn progress(&mut self, now: Instant) -> Option<f32> {
 		let switch = self.switch.as_mut()?;
-		let progress = match &switch.transition {
-			Transition::Stinger { source, cut } => {
-				let feed = sources.get(source);
-				match stinger(feed, *cut, &mut switch.played, now) {
-					Ok(Some(past)) => Some(if past { 1.0 } else { 0.0 }),
-					// Played to its end, a clip holds its last picture, as any
-					// media file does, but a looping one would play on, sound
-					// and all.
-					Ok(None) => {
-						if feed.is_some_and(|feed| matches!(feed.source(), Source::Media { looping: true, .. })) {
-							switch.stop(sources);
-						}
-						None
-					}
-					Err(err) => {
-						tracing::warn!(%source, %err, "cannot play the stinger; cutting instead");
-						None
-					}
-				}
-			}
-			transition => {
-				let duration = transition.duration().expect("only a stinger is untimed");
-				let elapsed = now.saturating_duration_since(switch.start);
-				let linear = (elapsed.as_secs_f32() / duration.as_secs_f32()).min(1.0);
-				(linear < 1.0).then(|| transition.progress(linear))
-			}
-		};
+		let duration = switch.transition.duration();
+		let elapsed = now.saturating_duration_since(switch.start);
+		let linear = (elapsed.as_secs_f32() / duration.as_secs_f32()).min(1.0);
+		let progress = (linear < 1.0).then(|| switch.transition.progress(linear));
 		if progress.is_none() {
 			self.switch = None;
 		}
@@ -1051,9 +979,7 @@ impl Compositor {
 			));
 		}
 
-		// Before the pictures are pulled, so a stinger's clip starting now is
-		// cleared in this frame rather than showing where its last play ended.
-		let progress = self.progress(sources, now);
+		let progress = self.progress(now);
 		let preview_start = *self.preview_start.get_or_insert(now);
 		let program_start = *self.program_start.get_or_insert(now);
 		for output in self.outputs.values_mut() {
@@ -1556,8 +1482,7 @@ impl Compositor {
 
 	/// The sources whose pictures the next render draws: each visible item's
 	/// of preview, program, and each output drawn, through the scenes they
-	/// draw, in each picture, `collection` and `turned`, the portrait one, a
-	/// stinger's clip under way, through clones.
+	/// draw, in each picture, `collection` and `turned`, the portrait one, through clones.
 	fn shown<'a>(&self, collection: &'a Collection, turned: Option<&'a Collection>) -> HashSet<&'a str> {
 		let mut shown = HashSet::new();
 		for picture in each_picture(collection, turned) {
@@ -1701,8 +1626,7 @@ impl Compositor {
 
 	/// The sources whose pictures program draws: each visible item's in the
 	/// scene on program, the scene a transition leaves, and the top layer, in
-	/// each picture the show goes out in, through the scenes they draw, a
-	/// stinger's clip under way, through clones.
+	/// each picture the show goes out in, through the scenes they draw, through clones.
 	pub fn on_air_sources<'a>(&self, collection: &'a Collection) -> HashSet<&'a str> {
 		let pictures: Vec<_> = match collection.portrait {
 			true => Format::ALL.iter().map(|format| collection.formatted(*format)).collect(),
@@ -1722,13 +1646,7 @@ impl Compositor {
 	/// The sources whose pictures program draws in one picture, as it places
 	/// its scenes, as [`on_air_sources`](Self::on_air_sources) says.
 	fn on_air_in<'a>(&self, pictures: Pictures<'a>) -> HashSet<&'a str> {
-		let collection = pictures.collection;
-		let mut shown = self.drawn(pictures, self.on_air().map(Some).chain([None]));
-		// Drawn through its source's filters alone.
-		if let Some((name, _)) = self.stinger().and_then(|name| collection.sources.get_key_value(name)) {
-			shown.insert(name);
-		}
-		shown
+		self.drawn(pictures, self.on_air().map(Some).chain([None]))
 	}
 
 	/// The sources whose pictures `scenes` draw in one picture, `None` being
@@ -1998,8 +1916,7 @@ struct Keeping<'a> {
 }
 
 /// `staged`, one picture's collection, with each scene's items in slots
-/// where its arrangement puts them at `now`, gliding there as a move
-/// transition does when a slot opens or closes, following `reflows`, that
+/// where its arrangement puts them at `now`, gliding there when a slot opens or closes, following `reflows`, that
 /// picture's; an item hidden in the scene is gone at once instead of fading
 /// out. A slot closes while its source is offline or failed in
 /// `sources`, and the picture in it is cropped to cover it by the size of
@@ -2123,36 +2040,6 @@ fn nested_targets(
 	targets
 }
 
-/// Whether a stinger playing `feed`'s clip is past `cut` into it at `now`, or
-/// `None` once the clip's play has ended. The first call plays the clip from
-/// its start, noting which play it is in `played`. Fails when the clip cannot
-/// play, or another play or a reload of the source cut it off.
-fn stinger(feed: Option<&Feed>, cut: Duration, played: &mut Option<u64>, now: Instant) -> Result<Option<bool>, Error> {
-	let feed = feed.ok_or_else(|| Error::Stopped("the source is not running".into()))?;
-	let play = match *played {
-		Some(play) => play,
-		None => {
-			feed.play()?;
-			*played.insert(feed.run().play)
-		}
-	};
-	if let Status::Failed(reason) = feed.status() {
-		return Err(Error::Stopped(reason));
-	}
-	let run = feed.run();
-	if run.play != play {
-		return Err(Error::Media("the clip was played again or reloaded".into()));
-	}
-	if run.ended.is_some_and(|ended| ended <= now) {
-		return Ok(None);
-	}
-	// A play begins a moment after it is asked, once its first picture and
-	// sound can play together, so even a cut at its start waits for it.
-	Ok(Some(run.begun.is_some_and(|begun| {
-		now.checked_duration_since(begun).is_some_and(|into| into >= cut)
-	})))
-}
-
 /// How far moving `amount` of `canvas`'s width or height in `direction` goes,
 /// in whole pixels so a moving scene stays sharp and two meet without a seam.
 fn offset(direction: Direction, amount: f32, canvas: &Rect) -> (f32, f32) {
@@ -2171,44 +2058,6 @@ fn shifted(rect: Rect, x: f32, y: f32) -> Rect {
 		x: rect.x + x,
 		y: rect.y + y,
 		..rect
-	}
-}
-
-/// Where an item is drawn and how much of it shows: what a move transition
-/// changes as it goes.
-#[derive(Clone, Copy, PartialEq)]
-struct Pose {
-	rect: Rect,
-	crop: Crop,
-	opacity: f32,
-	shape: Shape,
-}
-
-impl Pose {
-	/// `item` where `collection` places it.
-	fn of(collection: &Collection, item: &Item) -> Self {
-		Self {
-			rect: item.rect,
-			crop: collection.crop(item),
-			opacity: 1.0,
-			shape: item.shape,
-		}
-	}
-
-	/// `progress` of the way from `self` to `other`.
-	fn toward(&self, other: &Self, progress: f32) -> Self {
-		let mix = |from: f32, to: f32| crate::collection::mix(from, to, progress);
-		Self {
-			rect: Rect {
-				x: mix(self.rect.x, other.rect.x),
-				y: mix(self.rect.y, other.rect.y),
-				width: mix(self.rect.width, other.rect.width),
-				height: mix(self.rect.height, other.rect.height),
-			},
-			crop: self.crop.toward(&other.crop, progress),
-			opacity: mix(self.opacity, other.opacity),
-			shape: self.shape.toward(&other.shape, progress),
-		}
 	}
 }
 
@@ -2234,10 +2083,6 @@ struct On<'a>(Option<&'a str>, Duration);
 /// to it.
 fn on_program<'a>(program: On<'a>, switch: Option<(&Switch, On<'a>, f32)>) -> Vec<On<'a>> {
 	match switch {
-		// Under its clip, the program switches scenes at once.
-		Some((switch, from, progress)) if switch.transition.stinger().is_some() => {
-			vec![if progress < 1.0 { from } else { program }]
-		}
 		Some((_, from, _)) => vec![from, program],
 		None => vec![program],
 	}
@@ -2561,15 +2406,6 @@ impl Draw<'_> {
 						let entering = shifted(canvas, x - dx, y - dy);
 						self.picture(&output.incoming, entering, canvas, 1.0);
 					}
-					Transition::Move { .. } => {
-						self.target(&output.program);
-						self.moving(from, to, progress);
-					}
-					Transition::Stinger { source, .. } => {
-						self.target(&output.program);
-						self.scene(if progress < 1.0 { from } else { to });
-						self.stinger(source);
-					}
 				}
 			}
 			None => {
@@ -2653,23 +2489,6 @@ impl Draw<'_> {
 		}
 	}
 
-	/// Draw the picture of `source`, a stinger's clip, over the whole of
-	/// the current target, cropped to the shape of the canvas drawn now, through the
-	/// source's crop and filters. Nothing before its first picture.
-	fn stinger(&mut self, source: &str) {
-		let canvas = self.size;
-		let Some(picture) = self.layers.get(source).and_then(|layer| layer.picture.as_ref()) else {
-			return;
-		};
-		let crop = self.collection.video.get(source).map(|video| video.crop);
-		let item = Item {
-			crop: cover(crop.unwrap_or_default(), picture.size(), &Rect::fill(&canvas)),
-			..Item::new(source, Rect::fill(&canvas))
-		};
-		let pose = Pose::of(self.collection, &item);
-		self.posed(&item, pose, Duration::ZERO);
-	}
-
 	/// Draw the picture of the source called `name` over the whole of
 	/// the current target, through the source's crop and filters: its newest, even one
 	/// published, which scenes leave to viewers, or what a scene or program
@@ -2698,13 +2517,13 @@ impl Draw<'_> {
 		}
 	}
 
-	/// Draw `item`, posed `since` its scene went on, where it is placed onto
+	/// Draw `item` where it is placed onto
 	/// the current target, shared with every other draw of it under `key`.
 	fn item(&mut self, key: (Place, usize), item: &Item, since: Duration) {
 		let prepared = match self.prepared.get(&key) {
 			Some(prepared) => prepared.clone(),
 			None => {
-				let prepared = self.prepare(item, Pose::of(self.collection, item), since);
+				let prepared = self.prepare(item, since);
 				self.prepared.insert(key, prepared.clone());
 				prepared
 			}
@@ -2714,120 +2533,18 @@ impl Draw<'_> {
 		}
 	}
 
-	/// Draw `item` onto the current target in `pose` rather than where it is placed,
-	/// `since` its scene went on.
-	fn posed(&mut self, item: &Item, pose: Pose, since: Duration) {
-		if pose.opacity <= 0.0 {
-			return;
-		}
-		if let Some(prepared) = self.prepare(item, pose, since) {
-			self.effects.draw(self.frame, &prepared);
-		}
-	}
-
-	/// Draw `progress` of a move from scene `from` to scene `to` onto
-	/// the current target, in stacking order.
-	///
-	/// Each visible item of `to` is paired with the first visible item of
-	/// `from` showing the same source that no earlier one took, and glides
-	/// from its pose to its own, its filters' settings mixing from its look in
-	/// `from` to its look in `to`. The rest of `from`
-	/// fades out and the rest of `to` fades in, where each was placed. Items
-	/// stack as `from` stacks them until halfway, then as `to` does, each
-	/// unpaired item just over the paired item it was over, so the move
-	/// starts from `from` and lands on `to` as each is drawn. A paired item
-	/// whose kinds of filter differ changes look halfway too.
-	fn moving(&mut self, from: On, to: On, progress: f32) {
-		let collection = self.collection;
-		let items = |scene: Option<&str>| match scene {
-			Some(scene) => collection.items(&Place::scene(scene)).unwrap_or_default(),
-			None => &[],
-		};
-		let (leaving, entering) = (items(from.0), items(to.0));
-
-		// Which item of the other scene each visible item pairs with: one
-		// showing the same source, through a role.
-		let same = |old: &Item, new: &Item| collection.resolve(&old.source) == collection.resolve(&new.source);
-		let (left, entered) = pair(leaving, entering, same);
-
-		// Each slot is an index into `leaving`, `entering`, or both.
-		let slots: Vec<(Option<usize>, Option<usize>)> = if progress < 0.5 {
-			stack(leaving, &left, entering, &entered)
-		} else {
-			let slots = stack(entering, &entered, leaving, &left);
-			slots.into_iter().map(|(to, from)| (from, to)).collect()
-		};
-
-		let place = Place::scene(to.0.unwrap_or_default());
-		for slot in slots {
-			match slot {
-				(Some(at), None) => {
-					let pose = Pose::of(collection, &leaving[at]);
-					let opacity = 1.0 - progress;
-					self.posed(&leaving[at], Pose { opacity, ..pose }, from.1);
-				}
-				(None, Some(index)) => {
-					let pose = Pose::of(collection, &entering[index]);
-					self.posed(
-						&entering[index],
-						Pose {
-							opacity: progress,
-							..pose
-						},
-						to.1,
-					);
-				}
-				(Some(at), Some(index)) => {
-					let (old, new) = (&leaving[at], &entering[index]);
-					let own = Pose::of(collection, new);
-					let pose = Pose::of(collection, old).toward(&own, progress);
-					// A nested scene's picture cannot be mixed between the
-					// moments the two scenes are at, so it changes as the
-					// stacking does.
-					let since = match collection.nested(&new.source) {
-						Some(Nested::Scene(_)) if progress < 0.5 => from.1,
-						_ => to.1,
-					};
-					if old.filters == new.filters {
-						// The preview never draws the incoming scene's item
-						// with the outgoing scene's picture.
-						if pose == own && since == to.1 {
-							// Shared with the preview when it draws the same.
-							let key = (place.clone(), index);
-							self.item(key, new, since);
-						} else {
-							self.posed(new, pose, since);
-						}
-					} else if let Some(filters) = mixed(old, new, progress) {
-						let item = Item { filters, ..new.clone() };
-						self.posed(&item, pose, since);
-					} else {
-						// A look that cannot be mixed changes as the stacking does.
-						let item = if progress < 0.5 { old } else { new };
-						self.posed(item, pose, since);
-					}
-				}
-				(None, None) => unreachable!("a slot holds an item"),
-			}
-		}
-	}
-
-	/// `item` in `pose`, `since` its scene went on, ready to draw: `None`
+	/// `item` `since` its scene went on, ready to draw: `None`
 	/// while it shows nothing yet.
-	fn prepare(&mut self, item: &Item, pose: Pose, since: Duration) -> Option<Prepared> {
+	fn prepare(&mut self, item: &Item, since: Duration) -> Option<Prepared> {
 		let collection = self.collection;
 		let picture = &self.shows(item, since)?;
-		let fade = Filter::Opacity { amount: pose.opacity };
-		let mut filters: Vec<&Filter> = collection.filters(item).collect();
-		if pose.opacity < 1.0 {
-			filters.push(&fade);
-		}
+		let filters: Vec<&Filter> = collection.filters(item).collect();
 		let item = effect::Item {
 			picture,
-			rect: pose.rect,
-			crop: pose.crop,
+			rect: item.rect,
+			crop: collection.crop(item),
 			filters,
-			shape: pose.shape,
+			shape: item.shape,
 		};
 		self.effects.prepare(self.frame, item)
 	}
@@ -2961,7 +2678,7 @@ mod tests {
 
 	use super::*;
 	use crate::collection::{Arrangement, Rgba, Scene, Size, Video};
-	use crate::source::test::{Still, context, local, start, until, until_time};
+	use crate::source::test::{Still, context, local, start, until};
 
 	/// A fade over a second.
 	const FADE: Transition = Transition::Fade {
@@ -3079,17 +2796,6 @@ mod tests {
 			}
 		}
 
-		/// The loudest `mix` gets from now until `until`.
-		async fn hear(mix: &moq_audio::bus::Mix, until: Instant) -> f32 {
-			mix.level();
-			let mut loudest = 0.0f32;
-			while Instant::now() < until {
-				kio::clock::sleep(Duration::from_millis(10)).await;
-				loudest = loudest.max(mix.level().peak());
-			}
-			loudest
-		}
-
 		pub(super) fn render(&mut self, now: Instant) {
 			self.compositor.render(&self.collection, &self.sources, now).unwrap();
 		}
@@ -3198,7 +2904,7 @@ mod tests {
 		local(async {
 			let mut studio = Studio::new(busy()).await;
 			studio.compositor.set_preview(Some("busy".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			let camera = studio.collection.scenes[0].items.len() - 1;
 			let id = studio.collection.scenes[0].items[camera].id;
 			let block = camera - 1;
@@ -3346,7 +3052,7 @@ mod tests {
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.fit(&studio.collection).unwrap();
 			studio.compositor.set_preview(Some("busy".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			let camera = studio.collection.scenes[0].items.len() - 1;
 			let id = studio.collection.scenes[0].items[camera].id;
 			let block = camera - 1;
@@ -3397,7 +3103,7 @@ mod tests {
 			items.push(copy);
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.set_preview(Some("busy".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			let items = &studio.collection.scenes[0].items;
 			// The one under the other sees the block move and leaves it.
 			let (slotted, held) = (items[items.len() - 2].id, items[items.len() - 1].id);
@@ -3505,7 +3211,7 @@ mod tests {
 			collection.validate().unwrap();
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			assert_eq!(pixel(&studio.program(), 6, 1), RED, "left out of the program");
 			let layered = studio.compositor.layered().clone();
@@ -3537,7 +3243,7 @@ mod tests {
 		local(async {
 			let mut studio = Studio::new(collection()).await;
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let program = studio.program();
 			assert_eq!(pixel(&program, 1, 1), RED);
@@ -3565,7 +3271,7 @@ mod tests {
 			collection.validate().unwrap();
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let program = studio.program();
 			for (x, y) in [(0, 0), (7, 0), (7, 7), (0, 7)] {
@@ -3599,7 +3305,7 @@ mod tests {
 			collection.scenes[0].items.truncate(1);
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let actual = pixel(&studio.program(), 1, 1);
 			assert!(near(actual, [128, 0, 0, 255]), "{actual:?}");
@@ -3616,12 +3322,9 @@ mod tests {
 			let mut studio = Studio::new(collection()).await;
 			let start = Instant::now();
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.compositor.set_preview(Some("blue".into()));
-			studio
-				.compositor
-				.transition(&studio.collection, FADE, &studio.sources, start)
-				.unwrap();
+			studio.compositor.transition(&studio.collection, FADE, start).unwrap();
 			assert_eq!(studio.compositor.program_scene(), Some("blue"));
 
 			studio.render(start.saturating_add(Duration::from_millis(500)));
@@ -3672,7 +3375,7 @@ mod tests {
 
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let program = studio.program();
 			let actual = pixel(&program, 1, 6);
@@ -3693,15 +3396,12 @@ mod tests {
 			let mut studio = Studio::new(collection).await;
 			let start = Instant::now();
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(start);
 			assert_eq!(pixel(&studio.program(), 1, 6), BLUE);
 
 			studio.compositor.set_preview(Some("blue".into()));
-			studio
-				.compositor
-				.transition(&studio.collection, FADE, &studio.sources, start)
-				.unwrap();
+			studio.compositor.transition(&studio.collection, FADE, start).unwrap();
 			studio.render(start.saturating_add(Duration::from_millis(500)));
 			let program = studio.program();
 			let actual = pixel(&program, 1, 1);
@@ -3767,7 +3467,7 @@ mod tests {
 			studio.compositor.fit(&studio.collection).unwrap();
 			let start = Instant::now();
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.compositor.set_outputs(BTreeMap::from([("tall", true)]));
 			studio.render(start);
 			let output = studio.compositor.output("tall").unwrap();
@@ -3781,10 +3481,7 @@ mod tests {
 			assert_eq!(studio.compositor.layers.len(), 2, "each source is uploaded once");
 
 			studio.compositor.set_preview(Some("blue".into()));
-			studio
-				.compositor
-				.transition(&studio.collection, FADE, &studio.sources, start)
-				.unwrap();
+			studio.compositor.transition(&studio.collection, FADE, start).unwrap();
 			studio.render(start.saturating_add(Duration::from_millis(500)));
 			let texture = studio.compositor.output("tall").unwrap().texture().unwrap().clone();
 			let rgba = studio.read(&texture);
@@ -3800,7 +3497,7 @@ mod tests {
 				(RED, RED),
 				"its own items, not the top layer"
 			);
-			let err = studio.compositor.cut(&studio.collection, &studio.sources).unwrap_err();
+			let err = studio.compositor.cut(&studio.collection).unwrap_err();
 			assert!(err.to_string().contains("not the program's"), "{err}");
 
 			studio.compositor.set_outputs(BTreeMap::from([("tall", false)]));
@@ -3825,13 +3522,10 @@ mod tests {
 			assert_eq!(pixel(&studio.program(), 1, 1), BLACK);
 
 			studio.compositor.set_preview(Some("blue".into()));
-			studio
-				.compositor
-				.transition(&studio.collection, FADE, &studio.sources, start)
-				.unwrap();
+			studio.compositor.transition(&studio.collection, FADE, start).unwrap();
 			studio.render(start.saturating_add(Duration::from_millis(500)));
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			assert!(!studio.compositor.transitioning());
 			studio.render(start.saturating_add(Duration::from_millis(600)));
 			assert_eq!(pixel(&studio.program(), 1, 1), RED);
@@ -3906,7 +3600,7 @@ mod tests {
 			};
 			let start = Instant::now();
 			studio.compositor.set_preview(Some("a".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(start);
 			let landscape = studio.program();
 			assert_eq!(pixel(&landscape, 1, 1), RED);
@@ -3919,15 +3613,12 @@ mod tests {
 			// "b" fills the landscape picture and is fitted, 4x2, across the
 			// middle of the portrait one.
 			studio.compositor.set_preview(Some("b".into()));
-			studio
-				.compositor
-				.transition(&studio.collection, FADE, &studio.sources, start)
-				.unwrap();
+			studio.compositor.transition(&studio.collection, FADE, start).unwrap();
 			studio.render(start.saturating_add(Duration::from_millis(500)));
 			let turned = portrait(&mut studio);
 			let fading = texel(&turned, 4, 1, 6);
 			assert!((126..=129).contains(&fading[1]) && fading[0] == 0, "{fading:?}");
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(start.saturating_add(Duration::from_millis(600)));
 			let turned = portrait(&mut studio);
 			assert_eq!(texel(&turned, 4, 1, 3), BLUE);
@@ -3960,7 +3651,7 @@ mod tests {
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.fit(&studio.collection).unwrap();
 			studio.compositor.set_preview(Some("c".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let landscape = studio.program();
 			assert_eq!(pixel(&landscape, 1, 1), RED);
@@ -4022,7 +3713,7 @@ mod tests {
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.fit(&studio.collection).unwrap();
 			studio.compositor.set_preview(Some("c".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let (texture, _) = studio.compositor.portrait().unwrap();
 			let texture = texture.clone();
@@ -4173,11 +3864,11 @@ mod tests {
 			] {
 				let start = Instant::now();
 				studio.compositor.set_preview(Some("red".into()));
-				studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+				studio.compositor.cut(&studio.collection).unwrap();
 				studio.compositor.set_preview(Some("blue".into()));
 				studio
 					.compositor
-					.transition(&studio.collection, transition.clone(), &studio.sources, start)
+					.transition(&studio.collection, transition.clone(), start)
 					.unwrap();
 				studio.render(start.saturating_add(Duration::from_millis(500)));
 				let program = studio.program();
@@ -4185,76 +3876,6 @@ mod tests {
 				assert_eq!(actual, expected, "{transition:?}");
 				assert_eq!(pixel(&studio.preview(), 1, 1), GREEN, "preview stays put");
 			}
-		})
-		.await;
-	}
-
-	/// A move glides an item both scenes place from one place to the other,
-	/// fades out what only the outgoing scene places, still over what it was
-	/// over, and fades in what only the incoming one does, landing on the
-	/// incoming scene as drawn.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_move_glides_what_both_scenes_place() {
-		local(async {
-			let mut collection = collection();
-			collection.sources.insert(
-				"green".into(),
-				Source::Color {
-					color: Rgba([0, 255, 0, 255]),
-				},
-			);
-			let tile = Rect {
-				x: 6.0,
-				y: 0.0,
-				width: 2.0,
-				height: 2.0,
-			};
-			collection
-				.sources
-				.insert("white".into(), Source::Color { color: Rgba([255; 4]) });
-			let badge = Rect {
-				x: 4.0,
-				y: 2.0,
-				width: 2.0,
-				height: 2.0,
-			};
-			collection.scenes[0].items.push(Item::new("white", badge));
-			collection.scenes[1].items = vec![Item::new("blue", CORNER), Item::new("green", tile)];
-			let mut studio = Studio::new(collection).await;
-			let start = Instant::now();
-			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			studio.compositor.set_preview(Some("blue".into()));
-			let duration = Duration::from_secs(1);
-			studio
-				.compositor
-				.transition(
-					&studio.collection,
-					Transition::Move { duration },
-					&studio.sources,
-					start,
-				)
-				.unwrap();
-
-			// Eased halfway, blue is at (2, 2) and both fades are at half.
-			studio.render(start.saturating_add(Duration::from_millis(500)));
-			let program = studio.program();
-			assert_eq!(pixel(&program, 3, 3), BLUE, "blue in between");
-			assert_eq!(pixel(&program, 5, 4), BLUE);
-			let actual = pixel(&program, 5, 3);
-			assert!(near(actual, [128, 128, 255, 255]), "white half over blue: {actual:?}");
-			let actual = pixel(&program, 1, 6);
-			assert!(near(actual, [128, 0, 0, 255]), "red half gone: {actual:?}");
-			let actual = pixel(&program, 7, 0);
-			assert!(near(actual, [64, 128, 0, 255]), "green half over half red: {actual:?}");
-
-			studio.render(start.saturating_add(duration));
-			assert!(!studio.compositor.transitioning());
-			let program = studio.program();
-			assert_eq!(pixel(&program, 1, 6), BLUE);
-			assert_eq!(pixel(&program, 6, 6), BLACK);
-			assert_eq!(pixel(&program, 7, 0), GREEN);
 		})
 		.await;
 	}
@@ -4306,7 +3927,7 @@ mod tests {
 		local(async {
 			let mut studio = Studio::new(slotted()).await;
 			studio.compositor.set_preview(Some("slots".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			let start = Instant::now();
 			studio.render(start);
 			let before = studio.compositor.arranged(Format::Landscape, "slots").unwrap().to_vec();
@@ -4459,7 +4080,7 @@ mod tests {
 			collection.scenes[0].items[1].source = "guest".into();
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.set_preview(Some("slots".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let arranged = studio.compositor.arranged(Format::Landscape, "slots").unwrap().to_vec();
 			assert!(!arranged[0].visible, "an unfilled role takes no slot");
@@ -4488,95 +4109,6 @@ mod tests {
 		.await;
 	}
 
-	/// A move starts from the outgoing scene's stacking and switches to the
-	/// incoming scene's halfway, and an item's filter settings mix from one
-	/// scene's to the other's as it goes.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_move_restacks_halfway_and_mixes_filters() {
-		local(async {
-			let mut collection = collection();
-			let fill = Rect::fill(&collection.canvas);
-			let invert = |amount| Item {
-				filters: vec![Filter::Invert { amount }],
-				..Item::new("blue", fill)
-			};
-			collection.scenes[0].items = vec![Item::new("red", CORNER), invert(0.0)];
-			collection.scenes[1].items = vec![invert(1.0), Item::new("red", CORNER)];
-			let mut studio = Studio::new(collection).await;
-			let start = Instant::now();
-			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			studio.compositor.set_preview(Some("blue".into()));
-			let duration = Duration::from_secs(1);
-			studio
-				.compositor
-				.transition(
-					&studio.collection,
-					Transition::Move { duration },
-					&studio.sources,
-					start,
-				)
-				.unwrap();
-
-			studio.render(start);
-			let program = studio.program();
-			assert_eq!(pixel(&program, 1, 6), BLUE, "blue over red, as the outgoing scene");
-			assert_eq!(pixel(&program, 6, 1), BLUE);
-
-			studio.render(start.saturating_add(Duration::from_millis(500)));
-			let program = studio.program();
-			assert_eq!(pixel(&program, 1, 6), RED, "red over blue from halfway");
-			let actual = pixel(&program, 6, 1);
-			assert!(near(actual, [128, 128, 128, 255]), "half inverted: {actual:?}");
-
-			studio.render(start.saturating_add(duration));
-			assert_eq!(pixel(&studio.program(), 6, 1), [255, 255, 0, 255]);
-		})
-		.await;
-	}
-
-	/// A move mixes an item's shape from one scene's to the other's, starting
-	/// at the outgoing scene's.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_move_mixes_shapes() {
-		local(async {
-			let mut collection = collection();
-			let fill = Rect::fill(&collection.canvas);
-			let round = Item {
-				shape: Shape {
-					corners: [0.5; 4],
-					..Shape::default()
-				},
-				..Item::new("blue", fill)
-			};
-			collection.scenes[0].items = vec![Item::new("red", fill), Item::new("blue", fill)];
-			collection.scenes[1].items = vec![Item::new("red", fill), round];
-			let mut studio = Studio::new(collection).await;
-			let start = Instant::now();
-			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			studio.compositor.set_preview(Some("blue".into()));
-			let duration = Duration::from_secs(1);
-			studio
-				.compositor
-				.transition(
-					&studio.collection,
-					Transition::Move { duration },
-					&studio.sources,
-					start,
-				)
-				.unwrap();
-
-			studio.render(start);
-			assert_eq!(pixel(&studio.program(), 0, 0), BLUE, "square, as the outgoing scene");
-			studio.render(start.saturating_add(duration));
-			assert_eq!(pixel(&studio.program(), 0, 0), RED, "round, as the incoming scene");
-		})
-		.await;
-	}
-
 	/// A source with no new picture repeats its last one; an edited source never
 	/// shows the old one's picture, and a removed source disappears.
 	#[tokio::test]
@@ -4585,7 +4117,7 @@ mod tests {
 		local(async {
 			let mut studio = Studio::new(collection()).await;
 			studio.compositor.set_preview(Some("blue".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			assert!(studio.sources.get("blue").unwrap().take().is_none(), "drawn once");
 			studio.render(Instant::now());
@@ -4637,7 +4169,7 @@ mod tests {
 			let mut studio = Studio::new(collection).await;
 			let _still = Still::new(&studio.origin, "room/logo", GREEN);
 			studio.compositor.set_preview(Some("blue".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			until(|| {
 				studio.render(Instant::now());
 				(pixel(&studio.program(), 1, 1) == GREEN).then_some(())
@@ -4655,295 +4187,6 @@ mod tests {
 			);
 		})
 		.await;
-	}
-
-	/// Scenes "red" on program and "blue" in preview, with a stinger playing
-	/// `file` as the media source "sting", cutting 300 ms into it.
-	async fn stinging(file: &[u8]) -> Studio {
-		let dir = tempfile::tempdir().unwrap();
-		std::fs::write(dir.path().join("sting.mkv"), file).unwrap();
-		let mut collection = collection();
-		let media = Source::Media {
-			path: "sting.mkv".into(),
-			looping: false,
-			restart: false,
-		};
-		collection.sources.insert("sting".into(), media);
-		collection.audio_scenes[0].sounds.insert("sting".into());
-		collection.transition = Transition::Stinger {
-			source: "sting".into(),
-			cut: Duration::from_millis(300),
-		};
-		collection.validate().unwrap();
-		let mut studio = Studio::with_files(collection, dir).await;
-		studio.compositor.set_preview(Some("red".into()));
-		studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-		studio.compositor.set_preview(Some("blue".into()));
-		studio
-	}
-
-	/// Darken or hide the stinger's clip, through its source's filters.
-	fn sting(studio: &mut Studio, filter: Filter) {
-		let video = crate::collection::Video {
-			filters: vec![filter],
-			..Default::default()
-		};
-		studio.collection.video.insert("sting".into(), video);
-	}
-
-	/// A stinger plays its clip from its start over the program as it starts,
-	/// switches the scenes under it at its cut point into the clip, and ends
-	/// with the clip, which holds its last picture.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_stinger_cuts_under_its_clip() {
-		local(async {
-			let mut studio = stinging(crate::media::tests::CLIP).await;
-			let feed = studio.sources.get("sting").unwrap();
-			assert_eq!(feed.status(), Status::Ended, "waiting for the stinger");
-			assert_eq!(feed.run(), source::Run::default());
-
-			let transition = studio.collection.transition.clone();
-			studio
-				.compositor
-				.transition(&studio.collection, transition, &studio.sources, Instant::now())
-				.unwrap();
-			assert_eq!(studio.compositor.program_scene(), Some("blue"));
-
-			sting(&mut studio, Filter::Brightness { amount: 0.0 });
-			// Black over the whole canvas once its first picture arrives.
-			loop {
-				studio.render(Instant::now());
-				assert!(studio.compositor.transitioning());
-				assert_eq!(studio.compositor.stinger(), Some("sting"));
-				if studio.program().chunks(4).all(|pixel| pixel == BLACK) {
-					break;
-				}
-				kio::clock::sleep(Duration::from_millis(5)).await;
-			}
-			let begun = studio.sources.get("sting").unwrap().run().begun.unwrap();
-
-			// Seen through, the outgoing scene shows until the cut point.
-			sting(&mut studio, Filter::Opacity { amount: 0.0 });
-			studio.render(begun.saturating_add(Duration::from_millis(299)));
-			assert_eq!(pixel(&studio.program(), 1, 1), RED);
-			studio.render(begun.saturating_add(Duration::from_millis(300)));
-			assert_eq!(pixel(&studio.program(), 1, 1), BLUE);
-			assert!(studio.compositor.transitioning(), "until the clip ends");
-
-			let ended = loop {
-				if let Some(ended) = studio.sources.get("sting").unwrap().run().ended {
-					break ended;
-				}
-				kio::clock::sleep(Duration::from_millis(5)).await;
-			};
-			assert!(
-				ended >= begun.saturating_add(Duration::from_secs(1)),
-				"{:?}",
-				ended - begun
-			);
-			studio.render(ended);
-			assert!(!studio.compositor.transitioning());
-			assert_eq!(studio.compositor.stinger(), None);
-			assert_eq!(pixel(&studio.program(), 1, 1), BLUE);
-
-			// Played to its end, the clip rests ended on its last picture, not
-			// blank, as any media file that played once does.
-			while studio.sources.get("sting").unwrap().status() != Status::Ended {
-				kio::clock::sleep(Duration::from_millis(5)).await;
-			}
-			studio.render(Instant::now());
-			let held = studio.compositor.layers["sting"].picture.as_ref().unwrap().size();
-			assert_eq!(held, (64, 64), "holds its last picture");
-
-			// The next stinger starts blank, never on the last one's end.
-			sting(&mut studio, Filter::Brightness { amount: 0.0 });
-			studio.compositor.set_preview(Some("red".into()));
-			let transition = studio.collection.transition.clone();
-			studio
-				.compositor
-				.transition(&studio.collection, transition, &studio.sources, Instant::now())
-				.unwrap();
-			studio.render(Instant::now());
-			assert!(studio.compositor.transitioning());
-			assert_eq!(pixel(&studio.program(), 1, 1), BLUE);
-		})
-		.await;
-	}
-
-	/// A stinger whose clip cannot play cuts at once, as does one whose clip
-	/// is played again from elsewhere, such as the Sources panel.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_stinger_that_cannot_play_cuts() {
-		local(async {
-			let mut studio = stinging(b"not a video").await;
-			let transition = studio.collection.transition.clone();
-			studio
-				.compositor
-				.transition(&studio.collection, transition, &studio.sources, Instant::now())
-				.unwrap();
-			studio.render(Instant::now());
-			assert!(!studio.compositor.transitioning());
-			assert_eq!(pixel(&studio.program(), 1, 1), BLUE);
-
-			let mut studio = stinging(crate::media::tests::CLIP).await;
-			let transition = studio.collection.transition.clone();
-			studio
-				.compositor
-				.transition(&studio.collection, transition, &studio.sources, Instant::now())
-				.unwrap();
-			studio.render(Instant::now());
-			assert!(studio.compositor.transitioning());
-			studio.sources.get("sting").unwrap().play().unwrap();
-			studio.render(Instant::now());
-			assert!(!studio.compositor.transitioning());
-			assert_eq!(pixel(&studio.program(), 1, 1), BLUE);
-		})
-		.await;
-	}
-
-	/// A **Cut** mid-stinger stops its clip, sound it queued included, so
-	/// nothing of it plays on the program mix. Stopped from elsewhere, the
-	/// clip ends its stinger at once, and a looping clip stops with its
-	/// stinger after one pass.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_stinger_stops_its_clip() {
-		local(async {
-			let mut studio = stinging(crate::media::tests::CLIP).await;
-			let program = studio.sources.mix(crate::AudioScene::DEFAULT).unwrap().clone();
-			let transition = studio.collection.transition.clone();
-			studio
-				.compositor
-				.transition(&studio.collection, transition, &studio.sources, Instant::now())
-				.unwrap();
-			loop {
-				studio.render(Instant::now());
-				if Studio::hear(&program, Instant::now().saturating_add(Duration::from_millis(10))).await > 0.0 {
-					break;
-				}
-			}
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			assert!(!studio.compositor.transitioning());
-			let feed = studio.sources.get("sting").unwrap();
-			while feed.status() != Status::Ended {
-				kio::clock::sleep(Duration::from_millis(5)).await;
-			}
-			let heard = Studio::hear(&program, Instant::now().saturating_add(Duration::from_millis(500))).await;
-			assert_eq!(heard, 0.0, "the clip's sound stops with the cut");
-
-			// Stopped from the Sources panel, the stinger ends with it.
-			studio.compositor.set_preview(Some("red".into()));
-			let transition = studio.collection.transition.clone();
-			studio
-				.compositor
-				.transition(&studio.collection, transition, &studio.sources, Instant::now())
-				.unwrap();
-			studio.render(Instant::now());
-			assert!(studio.compositor.transitioning());
-			studio.sources.get("sting").unwrap().stop().unwrap();
-			studio.render(Instant::now());
-			assert!(!studio.compositor.transitioning());
-			assert_eq!(pixel(&studio.program(), 1, 1), RED);
-
-			// A looping clip plays one pass, then stops with the stinger.
-			let looping = Source::Media {
-				path: "sting.mkv".into(),
-				looping: true,
-				restart: false,
-			};
-			studio.collection.sources.insert("sting".into(), looping);
-			let drivers = studio.sources.sync(&studio.collection);
-			start(&studio.sources, drivers).await;
-			studio.compositor.set_preview(Some("blue".into()));
-			let transition = studio.collection.transition.clone();
-			studio
-				.compositor
-				.transition(&studio.collection, transition, &studio.sources, Instant::now())
-				.unwrap();
-			while studio.compositor.transitioning() {
-				studio.render(Instant::now());
-				Studio::hear(&program, Instant::now().saturating_add(Duration::from_millis(10))).await;
-			}
-			let feed = studio.sources.get("sting").unwrap();
-			assert!(feed.run().ended.is_some(), "after its first pass");
-			while feed.status() != Status::Ended {
-				kio::clock::sleep(Duration::from_millis(5)).await;
-			}
-			let heard = Studio::hear(&program, Instant::now().saturating_add(Duration::from_millis(500))).await;
-			assert_eq!(heard, 0.0, "the loop stops with the stinger");
-		})
-		.await;
-	}
-
-	/// A stinger cut at its clip's very start switches the scenes no sooner
-	/// than the clip's first picture shows, which is a moment after it plays.
-	#[tokio::test(start_paused = true)]
-	async fn a_stinger_cuts_no_sooner_than_its_clip_begins() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			std::fs::write(dir.path().join("sting.mkv"), crate::media::tests::CLIP).unwrap();
-			let (context, _origin) = context(dir.path());
-			let mut sources = crate::source::Sources::new(context);
-			let mut collection = Collection::new();
-			let media = Source::Media {
-				path: "sting.mkv".into(),
-				looping: false,
-				restart: false,
-			};
-			collection.sources.insert("sting".into(), media);
-			collection.transition = Transition::Stinger {
-				source: "sting".into(),
-				cut: Duration::ZERO,
-			};
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-			let feed = sources.get("sting");
-
-			let mut played = None;
-			let cut = |played: &mut Option<u64>| stinger(feed, Duration::ZERO, played, kio::clock::now()).unwrap();
-			assert_eq!(cut(&mut played), Some(false), "it plays the clip");
-			let begun = until(|| feed.unwrap().run().begun).await;
-			assert!(begun > kio::clock::now(), "the clip begins ahead");
-			assert_eq!(cut(&mut played), Some(false), "not before the clip begins");
-			until_time(begun).await;
-			assert_eq!(cut(&mut played), Some(true), "as the clip begins");
-		})
-		.await;
-	}
-
-	/// A stinger's clip covers a canvas of another shape unstretched, trimmed
-	/// evenly from the sides that overflow, after its source's own crop.
-	#[test]
-	fn a_stinger_covers_the_canvas() {
-		let portrait = Canvas {
-			width: 1080,
-			height: 1920,
-			framerate: 30,
-		};
-		let crop = cover(Crop::default(), (1920, 1080), &Rect::fill(&portrait));
-		let kept = 1.0 - crop.left - crop.right;
-		assert!((kept - (1080.0 / 1920.0) / (1920.0 / 1080.0)).abs() < 1e-6, "{crop:?}");
-		assert_eq!((crop.left, crop.top, crop.bottom), (crop.right, 0.0, 0.0));
-
-		let landscape = Canvas::default();
-		let crop = cover(Crop::default(), (1080, 1920), &Rect::fill(&landscape));
-		assert_eq!((crop.left, crop.right), (0.0, 0.0));
-		assert!(crop.top > 0.0 && crop.top == crop.bottom, "{crop:?}");
-		assert_eq!(
-			cover(Crop::default(), (1920, 1080), &Rect::fill(&landscape)),
-			Crop::default()
-		);
-
-		// A source cropped to a square is trimmed from what it leaves.
-		let square = Crop {
-			left: 0.21875,
-			right: 0.21875,
-			..Crop::default()
-		};
-		let crop = cover(square, (1920, 1080), &Rect::fill(&landscape));
-		assert!((crop.top - 0.21875).abs() < 1e-6, "{crop:?}");
 	}
 
 	/// A picture the GPU cannot hold says why, rather than leaving its source
@@ -5004,7 +4247,7 @@ mod tests {
 
 			let mut studio = Studio::with_files(collection, dir).await;
 			studio.compositor.set_preview(Some(scene));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			let at = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
 				let at = (y * 256 + x) * 4;
 				rgba[at..at + 4].try_into().unwrap()
@@ -5230,7 +4473,7 @@ mod tests {
 	async fn drawn(collection: Collection, dir: tempfile::TempDir) -> Vec<u8> {
 		let mut studio = Studio::with_files(collection, dir).await;
 		studio.compositor.set_preview(Some("red".into()));
-		studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+		studio.compositor.cut(&studio.collection).unwrap();
 		studio.render(Instant::now());
 		studio.program()
 	}
@@ -5543,7 +4786,7 @@ mod tests {
 			);
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let old = studio.compositor.program().clone();
 
@@ -5606,12 +4849,9 @@ mod tests {
 			let mut studio = Studio::new(collection()).await;
 			let start = Instant::now();
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.compositor.set_preview(Some("blue".into()));
-			studio
-				.compositor
-				.transition(&studio.collection, FADE, &studio.sources, start)
-				.unwrap();
+			studio.compositor.transition(&studio.collection, FADE, start).unwrap();
 
 			// `blue` takes the name `red` gives up, which is followed once.
 			let mut draft = studio.collection.draft("Rename");
@@ -5694,12 +4934,12 @@ mod tests {
 			collection.scenes[1].items = vec![Item::new("overlay", Rect::fill(&collection.canvas))];
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			// Opened here, but drawn nowhere until the cut.
 			let start = Instant::now();
 			studio.render(start);
 			studio.compositor.set_preview(Some("blue".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 
 			for (at, expected) in [(500, [128, 0, 128, 255]), (750, [64, 0, 191, 255]), (2000, BLUE)] {
 				studio.render(start.saturating_add(Duration::from_millis(at)));
@@ -5754,7 +4994,7 @@ mod tests {
 			let start = Instant::now();
 			studio.compositor.set_outputs(BTreeMap::from([("blue", false)]));
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(start);
 
 			let previewed = start.saturating_add(Duration::from_secs(2));
@@ -5770,7 +5010,7 @@ mod tests {
 			assert_eq!(pixel(&preview, 3, 6), BLUE, "the clock ran on");
 
 			let cut = previewed.saturating_add(Duration::from_secs(3));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(cut);
 			assert_eq!(pixel(&studio.program(), 3, 1), RED, "on program, from the start");
 			studio.render(cut.saturating_add(Duration::from_millis(500)));
@@ -5794,7 +5034,7 @@ mod tests {
 			// Nor does it restart one the top layer shows on program.
 			studio.collection.top = vec![Item::new("third", fill)];
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(cut.saturating_add(Duration::from_secs(1)));
 			studio.compositor.set_preview(Some("blue".into()));
 			studio.render(cut.saturating_add(Duration::from_millis(1100)));
@@ -5839,12 +5079,12 @@ mod tests {
 			// Opened here, drawn nowhere.
 			let start = Instant::now();
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(start);
 
 			let cut = start.saturating_add(Duration::from_secs(2));
 			studio.compositor.set_preview(Some("blue".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(cut);
 			assert_eq!(pixel(&studio.program(), 3, 1), RED, "on program, from the start");
 			studio.render(cut.saturating_add(Duration::from_millis(500)));
@@ -5882,7 +5122,7 @@ mod tests {
 			collection.scenes[1].items = vec![Item::new("overlay", Rect::fill(&collection.canvas))];
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.set_preview(Some("blue".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			until(|| {
 				studio.render(Instant::now());
 				(pixel(&studio.program(), 1, 1) == GREEN).then_some(())
@@ -5901,58 +5141,6 @@ mod tests {
 				unreachable!()
 			};
 			assert!(std::sync::Arc::ptr_eq(html, reloaded));
-		})
-		.await;
-	}
-
-	/// An overlay a move glides is painted on the program clock while both
-	/// scenes are on air, and drawn where the move has it.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_move_glides_an_overlay() {
-		local(async {
-			let mut collection = collection();
-			collection.sources.insert(
-				"overlay".into(),
-				Source::Overlay {
-					html: "<body style=\"margin: 0; background: lime\"></body>".into(),
-					width: 4,
-					height: 4,
-					restart: true,
-				},
-			);
-			let tile = |x, y| Rect {
-				x,
-				y,
-				width: 2.0,
-				height: 2.0,
-			};
-			collection.scenes[0].items = vec![Item::new("overlay", tile(0.0, 0.0))];
-			collection.scenes[1].items = vec![Item::new("overlay", tile(4.0, 4.0))];
-			let mut studio = Studio::new(collection).await;
-			let start = Instant::now();
-			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			studio.compositor.set_preview(Some("blue".into()));
-			let duration = Duration::from_secs(1);
-			studio
-				.compositor
-				.transition(
-					&studio.collection,
-					Transition::Move { duration },
-					&studio.sources,
-					start,
-				)
-				.unwrap();
-
-			studio.render(start.saturating_add(Duration::from_millis(500)));
-			let program = studio.program();
-			assert_eq!(pixel(&program, 2, 2), GREEN, "halfway, at (2, 2)");
-			assert_eq!(pixel(&program, 0, 0), BLACK);
-			assert_eq!(pixel(&program, 5, 5), BLACK);
-
-			studio.render(start.saturating_add(duration));
-			assert_eq!(pixel(&studio.program(), 5, 5), GREEN);
 		})
 		.await;
 	}
@@ -5980,11 +5168,11 @@ mod tests {
 
 			// Paint the aside overlay, then leave it off air.
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(start);
 			assert_eq!(pixel(&studio.program(), 3, 3), [255, 255, 0, 255]);
 			studio.compositor.set_preview(Some("blue".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(start);
 
 			studio.compositor.overlays.as_ref().unwrap().panic();
@@ -5995,7 +5183,7 @@ mod tests {
 			}
 
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(start);
 			assert_eq!(pixel(&studio.program(), 3, 3), RED, "no frozen overlay");
 		})
@@ -6054,7 +5242,7 @@ mod tests {
 			let mut studio = Studio::new(collection).await;
 
 			studio.compositor.set_preview(Some("scene".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let program = studio.program();
 			assert_eq!(pixel(&program, 0, 7), RED, "the red scene's red");
@@ -6064,7 +5252,7 @@ mod tests {
 			assert_eq!(studio.compositor.view.nested.get("red").map(Vec::len), Some(1));
 
 			studio.compositor.set_preview(Some("blue".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let program = studio.program();
 			assert_eq!(pixel(&program, 1, 1), RED, "through the nested scene");
@@ -6085,12 +5273,9 @@ mod tests {
 			let mut studio = Studio::new(nesting(vec![Item::new("on air", CORNER)])).await;
 			let start = Instant::now();
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.compositor.set_preview(Some("blue".into()));
-			studio
-				.compositor
-				.transition(&studio.collection, FADE, &studio.sources, start)
-				.unwrap();
+			studio.compositor.transition(&studio.collection, FADE, start).unwrap();
 			studio.compositor.set_preview(Some("scene".into()));
 
 			studio.render(start.saturating_add(Duration::from_millis(500)));
@@ -6101,11 +5286,11 @@ mod tests {
 			assert_eq!(pixel(&preview, 3, 4), BLUE, "blue under blue");
 			assert_eq!(pixel(&preview, 6, 1), BLACK);
 
-			let err = studio.compositor.cut(&studio.collection, &studio.sources).unwrap_err();
+			let err = studio.compositor.cut(&studio.collection).unwrap_err();
 			assert!(err.to_string().contains("draws the program"), "{err}");
 			let err = studio
 				.compositor
-				.transition(&studio.collection, FADE, &studio.sources, start)
+				.transition(&studio.collection, FADE, start)
 				.unwrap_err();
 			assert!(err.to_string().contains("draws the program"), "{err}");
 			assert_eq!(studio.compositor.program_scene(), Some("blue"));
@@ -6134,7 +5319,7 @@ mod tests {
 			collection.validate().unwrap();
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.set_preview(Some("blue".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.compositor.set_preview(Some("scene".into()));
 			studio.render(Instant::now());
 			assert_eq!(pixel(&studio.preview(), 1, 1), BLUE);
@@ -6155,7 +5340,7 @@ mod tests {
 			};
 			let mut studio = Studio::new(nesting(vec![blurred])).await;
 			studio.compositor.set_preview(Some("scene".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let actual = pixel(&studio.program(), 4, 4);
 			assert!(near(actual, BLUE), "{actual:?}");
@@ -6300,7 +5485,7 @@ mod tests {
 			collection.validate().unwrap();
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			let (on, off) = (Thumbnail::Scene("red".into()), Thumbnail::Scene("blue".into()));
 			studio
 				.compositor
@@ -6333,7 +5518,7 @@ mod tests {
 			collection.validate().unwrap();
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.compositor.set_preview(Some("blue".into()));
 			let cued = Thumbnail::Scene("blue".into());
 			studio.compositor.set_thumbnails([(cued.clone(), Detail::default())]);
@@ -6573,7 +5758,7 @@ mod bench {
 			.set_outputs(published.iter().map(|scene| (scene.as_str(), true)).collect());
 		let scene = studio.collection.scenes[0].name.clone();
 		studio.compositor.set_preview(Some(scene));
-		studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+		studio.compositor.cut(&studio.collection).unwrap();
 		studio.compositor.set_preview(Some(preview.to_string()));
 		let mut total = Duration::ZERO;
 		for frame in 0..FRAMES * 2 {
@@ -6704,7 +5889,7 @@ mod bench {
 				let mut studio = Studio::new(collection).await;
 				let scene = studio.collection.scenes[0].name.clone();
 				studio.compositor.set_preview(Some(scene));
-				studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+				studio.compositor.cut(&studio.collection).unwrap();
 				let thumbnails =
 					(0..shown).map(|scene| (Thumbnail::Scene(format!("scene {scene}")), Detail::default()));
 				studio.compositor.set_thumbnails(thumbnails);
@@ -6773,7 +5958,7 @@ mod bench {
 
 			let mut studio = Studio::with_files(collection, dir).await;
 			studio.compositor.set_preview(Some("scene 0".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
+			studio.compositor.cut(&studio.collection).unwrap();
 			studio.compositor.set_preview(Some("scene 1".into()));
 			let framerate = canvas.framerate;
 			println!("  side rest    mean   worst passes copies");

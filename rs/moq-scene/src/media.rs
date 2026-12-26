@@ -2,7 +2,7 @@
 //! broadcast of their own for a media source to decode.
 //!
 //! The whole file is imported when the source opens, still compressed, so each
-//! play decodes from its first frame at once, as a stinger needs, and a loop
+//! play decodes from its first frame at once, and a loop
 //! never reads the disk again. The source holds the file's size in memory for
 //! as long as it runs.
 

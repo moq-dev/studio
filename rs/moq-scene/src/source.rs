@@ -384,9 +384,7 @@ impl Sources {
 	/// Run exactly the sources and audio scenes `collection` has: start new and edited
 	/// sources and stop removed and edited ones. A clone shares the feed of the
 	/// source it clones rather than opening one. Returns a driver for each
-	/// source started, which does nothing until run. The media source a
-	/// stinger plays opens silent and blank, waiting for its first
-	/// [play](Feed::play), rather than playing once at the start.
+	/// source started, which does nothing until run.
 	///
 	/// Also applies the collection's gain, mute, pan, and delay to every audio
 	/// strip, routes each into the mix of every audio scene that reaches it,
@@ -465,12 +463,11 @@ impl Sources {
 			.partition(|(_, source)| matches!(source, Source::Layer { .. }));
 		for (name, source) in opens.into_iter().chain(layers) {
 			if !self.feeds.contains_key(name) {
-				let held = collection.transition.stinger() == Some(name.as_str());
 				let follows = match source {
 					Source::Layer { clock, .. } => self.feeds[clock].clock.clone(),
 					_ => None,
 				};
-				let (feed, driver) = open(name, source, &self.context, held, follows);
+				let (feed, driver) = open(name, source, &self.context, follows);
 				self.feeds.insert(name.clone(), feed);
 				drivers.push(driver);
 			}
@@ -2720,10 +2717,9 @@ pub(crate) fn pick<'a, C: Reference + Clone + 'a>(
 	}
 }
 
-/// Start the feed for `source`, and the driver that fills it, `held` from
-/// playing a media file until the first [`Feed::play`]. A layer `follows`
+/// Start the feed for `source`. A layer `follows`
 /// the clock of the broadcast source it plays on.
-fn open(name: &str, source: &Source, context: &Context, held: bool, follows: Option<sync::Consumer>) -> (Feed, Driver) {
+fn open(name: &str, source: &Source, context: &Context, follows: Option<sync::Consumer>) -> (Feed, Driver) {
 	let picture = Mailbox::default();
 	let delivered = Delivered::default();
 	let strip = source.has_audio().then(Strip::default);
@@ -2752,7 +2748,10 @@ fn open(name: &str, source: &Source, context: &Context, held: bool, follows: Opt
 	};
 	let (cues, cued) = match source {
 		Source::Media { .. } => {
-			let (cues, cued) = watch::channel(Cue { play: 0, stopped: held });
+			let (cues, cued) = watch::channel(Cue {
+				play: 0,
+				stopped: false,
+			});
 			(Some(cues), Some(cued))
 		}
 		_ => (None, None),
@@ -2770,7 +2769,7 @@ fn open(name: &str, source: &Source, context: &Context, held: bool, follows: Opt
 	let sound = matches!(source, Source::Layer { .. }).then(|| watch::channel(false));
 	let runs = Runs::new(Mutex::new(Latest {
 		run: Run::default(),
-		stopped: held,
+		stopped: false,
 	}));
 
 	let feed = Feed {
@@ -3324,7 +3323,7 @@ mod tests {
 			let (context, _origin) = context(dir.path());
 			let start = kio::clock::now();
 			let opened = |source: Source| {
-				let (feed, driver) = open("source", &source, &context, false, None);
+				let (feed, driver) = open("source", &source, &context, None);
 				set(&driver.status, Status::Live);
 				(feed, driver)
 			};
@@ -4908,83 +4907,6 @@ mod media_tests {
 				.await
 				.expect("given back before the next picture");
 			assert_eq!(sessions.open(), 0);
-		})
-		.await;
-	}
-
-	/// The file a stinger plays opens blank and silent, waiting for its first
-	/// play, and each play reports when it began and ended, never a play it
-	/// cut off.
-	#[tokio::test(start_paused = true)]
-	async fn a_stinger_clip_waits_for_its_play() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (context, _origin) = context(dir.path());
-			let mut sources = Sources::new(context);
-			let mut collection = media(dir.path(), &[("clip.mkv", CLIP, false, false)]);
-			collection.transition = crate::Transition::Stinger {
-				source: "clip.mkv".into(),
-				cut: Duration::from_millis(500),
-			};
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-			let feed = sources.get("clip.mkv").unwrap();
-			assert_eq!(feed.status(), Status::Ended);
-			until_time(kio::clock::now().saturating_add(Duration::from_millis(1_100))).await;
-			assert!(feed.next_picture().is_none(), "nothing plays until asked");
-			assert_eq!(feed.run(), Run::default());
-
-			feed.play().unwrap();
-			assert_eq!(feed.run().play, 1);
-			let (first, shown_at) = shown(feed).await;
-			let begun = feed.run().begun.expect("begun once its first picture is due");
-			assert!(begun <= shown_at, "{begun:?} after {shown_at:?}");
-			assert_eq!(feed.run().ended, None);
-
-			// Cut off halfway, it never ends; the new play starts over.
-			until_time(begun.saturating_add(Duration::from_millis(500))).await;
-			feed.play().unwrap();
-			let forgotten = Run {
-				play: 2,
-				..Run::default()
-			};
-			assert_eq!(feed.run(), forgotten, "the play before is forgotten");
-			let (again, _) = shown(feed).await;
-			assert_eq!(again, first);
-			let begun = feed.run().begun.unwrap();
-
-			until_time(begun.saturating_add(Duration::from_millis(1_100))).await;
-			until_status(&sources, "clip.mkv", Status::Ended).await;
-			let ended = feed.run().ended.expect("ended at its end");
-			assert!(
-				ended >= begun.saturating_add(Duration::from_secs(1)) && ended <= kio::clock::now(),
-				"{:?} after it began",
-				ended - begun
-			);
-		})
-		.await;
-	}
-
-	/// A stinger's file asked to play while it still opens plays once open.
-	#[tokio::test(start_paused = true)]
-	async fn a_stinger_clip_asked_while_opening_plays() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (context, _origin) = context(dir.path());
-			let mut sources = Sources::new(context);
-			let mut collection = media(dir.path(), &[("clip.mkv", CLIP, false, false)]);
-			collection.transition = crate::Transition::Stinger {
-				source: "clip.mkv".into(),
-				cut: Duration::ZERO,
-			};
-			let drivers = sources.sync(&collection);
-			let feed = sources.get("clip.mkv").unwrap();
-			assert_eq!(feed.status(), Status::Starting);
-			feed.play().unwrap();
-			start(&sources, drivers).await;
-			shown(feed).await;
-			assert_eq!(feed.run().play, 1);
-			assert!(feed.run().begun.is_some());
 		})
 		.await;
 	}

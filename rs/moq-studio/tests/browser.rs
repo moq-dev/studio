@@ -114,7 +114,7 @@ impl Studio {
 		}
 		let mut compositor = Compositor::new(&device, &queue, collection.canvas).unwrap();
 		compositor.set_preview(Some("Main".into()));
-		compositor.cut(&collection, &sources).unwrap();
+		compositor.cut(&collection).unwrap();
 		Self {
 			collection,
 			sources,

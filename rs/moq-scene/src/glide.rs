@@ -1,6 +1,4 @@
-//! A glide between two arrangements of one run of items: a
-//! [`Transition::Move`](crate::Transition::Move) within a scene, such as its
-//! slots reflowing, on the program clock.
+//! A glide between arrangements of one scene as its slots reflow.
 
 use std::borrow::Borrow;
 use std::collections::HashMap;
@@ -15,8 +13,7 @@ pub(crate) const REFLOW: Duration = Duration::from_millis(400);
 
 /// A run of items shown as their arrangement changes: once the caller's
 /// `K`, naming what moves the items, changes, those `glides` says it moves
-/// glide from where they were shown to where they now are, as a move
-/// transition takes them; the rest show as they are at once, so one being
+/// glide from where they were shown to where they now are, while the rest show as they are at once, so one being
 /// dragged follows the pointer. Each item glides from where the item of the
 /// same [identity](Item::id) was, so two showing one source keep their own.
 pub(crate) struct Glide<K> {
@@ -93,7 +90,7 @@ impl<K: PartialEq> Glide<K> {
 }
 
 /// `progress` of the way from `from` to `to`, two arrangements of the same
-/// run, as a move transition draws them: each visible item of `to` paired by
+/// run: each visible item of `to` paired by
 /// `same` with the first visible item of `from` no earlier one took glides
 /// from its rect, crop, and shape there to its own, its filters' settings
 /// mixing; the rest of `from` fade out and the rest of `to` fade in where
@@ -187,7 +184,7 @@ fn toward(from: &Rect, to: &Rect, progress: f32) -> Rect {
 /// Which item of `entering` each visible item of `leaving` pairs with, and
 /// the other way: each visible item of `entering` takes the first visible
 /// item of `leaving` that `same` matches and no earlier one took.
-pub(crate) fn pair<A: Borrow<Item>, B: Borrow<Item>>(
+fn pair<A: Borrow<Item>, B: Borrow<Item>>(
 	leaving: &[A],
 	entering: &[B],
 	same: impl Fn(&Item, &Item) -> bool,
@@ -215,7 +212,7 @@ pub(crate) fn pair<A: Borrow<Item>, B: Borrow<Item>>(
 /// filters do not pair up by kind, in order, as
 /// [`Filter::toward`] mixes them. An opacity one has past the other's last
 /// filter, as a glide under way fades an item, mixes with full opacity.
-pub(crate) fn mixed(old: &Item, new: &Item, progress: f32) -> Option<Vec<Filter>> {
+fn mixed(old: &Item, new: &Item, progress: f32) -> Option<Vec<Filter>> {
 	let opaque = Filter::Opacity { amount: 1.0 };
 	let padded = |filters: &[Filter], to: usize| -> Option<Vec<Filter>> {
 		let mut filters = filters.to_vec();
@@ -247,7 +244,7 @@ pub(crate) fn mixed(old: &Item, new: &Item, progress: f32) -> Option<Vec<Filter>
 /// both, as `lead_pairs` and `other_pairs` pair them. An unpaired item of
 /// `other` goes just over the paired item it was over in `other`, or under
 /// every slot if it was under every paired item.
-pub(crate) fn stack<A: Borrow<Item>, B: Borrow<Item>>(
+fn stack<A: Borrow<Item>, B: Borrow<Item>>(
 	lead: &[A],
 	lead_pairs: &[Option<usize>],
 	other: &[B],

@@ -1126,7 +1126,7 @@ pub(super) fn remove_layer(draft: &mut moq_scene::Draft, layer: &Layer, index: u
 }
 
 /// Remove each of `sources`, and the source each clones, once no layer,
-/// clone, role, filter, or stinger uses it and it is not published on its
+/// clone or role uses it and it is not published on its
 /// own. A broadcast stays, as a guest's does for their card, being one Add
 /// cannot make again; so does a role, which names slots.
 pub(super) fn prune(

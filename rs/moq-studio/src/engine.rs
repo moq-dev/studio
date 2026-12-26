@@ -400,17 +400,9 @@ impl State {
 
 	/// The sources whose pictures program draws, through clones: those the
 	/// scenes on air, including one leaving in a transition, and the top layer
-	/// [`place`](Self::placed), and the clip a stinger under way plays.
+	/// [`place`](Self::placed).
 	fn on_program(&self) -> BTreeSet<String> {
-		let collection = &self.collection;
-		let mut shown = self.placed(self.compositor.on_air().map(Some).chain([None]));
-		shown.extend(
-			self.compositor
-				.stinger()
-				.into_iter()
-				.map(|source| collection.capture(source).to_string()),
-		);
-		shown
+		self.placed(self.compositor.on_air().map(Some).chain([None]))
 	}
 
 	/// Each published or recorded scene drawn beside program, not on air, and
@@ -455,7 +447,7 @@ impl State {
 
 	/// Put the preview on program at once; see [`Compositor::cut`].
 	pub fn cut(&mut self) -> anyhow::Result<()> {
-		self.compositor.cut(&self.collection, &self.sources)?;
+		self.compositor.cut(&self.collection)?;
 		self.takes += 1;
 		self.preview_cued();
 		Ok(())
@@ -464,14 +456,13 @@ impl State {
 	/// Finish a transition under way where it is going, the scene on program
 	/// staying as it is.
 	pub fn end_transition(&mut self) {
-		self.compositor.end_transition(&self.sources);
+		self.compositor.end_transition();
 	}
 
 	/// Take the preview to program by `transition`, starting at `now`; see
 	/// [`Compositor::transition`].
 	pub fn transition(&mut self, transition: moq_scene::Transition, now: Instant) -> anyhow::Result<()> {
-		self.compositor
-			.transition(&self.collection, transition, &self.sources, now)?;
+		self.compositor.transition(&self.collection, transition, now)?;
 		self.takes += 1;
 		self.preview_cued();
 		Ok(())
@@ -1303,7 +1294,7 @@ impl Engine {
 			.iter()
 			.find(|scene| collection.takes(&scene.name).is_ok());
 		compositor.set_preview(first.map(|scene| scene.name.clone()));
-		compositor.cut(&collection, &sources)?;
+		compositor.cut(&collection)?;
 		// Nothing is cued, so nothing shows the preview.
 		compositor.set_previewing(false);
 
@@ -1830,10 +1821,6 @@ impl Engine {
 					live.any().then(|| (name.to_string(), dark, live))
 				})
 				.collect();
-			// A stinger's clip rests ended between stingers, unless a live scene
-			// places it.
-			let stinger = state.collection.transition.stinger();
-			let placed = state.placed(state.compositor.live().map(Some).chain([None]));
 			let stopped = state
 				.sources
 				.iter()
@@ -1851,11 +1838,7 @@ impl Engine {
 						Some(err) => Status::Failed(err.to_string()),
 						None => feed.status(),
 					};
-					let stopped = match status {
-						Status::Ended => stinger != Some(name) || placed.contains(name),
-						Status::Failed(_) => true,
-						_ => false,
-					};
+					let stopped = matches!(status, Status::Ended | Status::Failed(_));
 					stopped.then(|| (name.to_string(), status, reach))
 				})
 				.collect();
@@ -4239,95 +4222,6 @@ mod tests {
 		.await
 		.expect("both catalogs end");
 		assert!(engine.stats.error().is_none());
-	}
-
-	/// The clip a stinger plays rests ended between stingers without Health
-	/// counting it, while another media file that ended and is heard counts,
-	/// as does the clip once a scene on air places it. The program shows the
-	/// clip while a stinger plays it.
-	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a GPU device; run by just render-sw"]
-	async fn the_program_rests_a_stinger_clip() {
-		let dir = tempfile::tempdir().unwrap();
-		let clip = include_bytes!("../../moq-scene/src/test_data/clip.mkv");
-		let mut loaded = red_canvas();
-		for name in ["sting", "bed"] {
-			let path = format!("{name}.mkv");
-			std::fs::write(dir.path().join(&path), clip).unwrap();
-			let media = moq_scene::Source::Media {
-				path: path.into(),
-				looping: false,
-				restart: false,
-			};
-			loaded.collection.sources.insert(name.into(), media);
-			loaded.collection.audio_scenes[0].sounds.insert(name.into());
-		}
-		loaded.collection.transition = moq_scene::Transition::Stinger {
-			source: "sting".into(),
-			cut: Duration::from_millis(300),
-		};
-		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
-		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
-		let engine = start(gpu, Vec::new(), dir.path(), autosave, loaded)
-			.await
-			.expect("the studio starts");
-		let status = |name: &str| engine.state.lock().unwrap().sources.get(name).map(source::Feed::status);
-		let ended = || async {
-			while status("bed") != Some(Status::Ended) || status("sting") != Some(Status::Ended) {
-				kio::clock::sleep(Duration::from_millis(10)).await;
-			}
-		};
-		kio::clock::timeout(TIMEOUT, ended()).await.expect("the bed ends");
-		// Both clips are heard on program.
-		let rested = |name: &str, shown| {
-			let live = |program| health::Live {
-				program,
-				scenes: Vec::new(),
-			};
-			let reach = health::Reach {
-				shown: live(shown),
-				heard: live(true),
-			};
-			(name.to_string(), Status::Ended, reach)
-		};
-		let stopped = engine.local(kio::clock::now()).stopped;
-		assert_eq!(stopped, [rested("bed", false)]);
-
-		{
-			let mut state = engine.state.lock().unwrap();
-			let transition = state.collection().transition.clone();
-			let state = &mut *state;
-			state.transition(transition, kio::clock::now()).unwrap();
-			let shown = state.shown();
-			assert!(shown.contains("sting"), "{shown:?}");
-		}
-		let played = || async {
-			while engine.state.lock().unwrap().compositor.transitioning() {
-				kio::clock::sleep(Duration::from_millis(10)).await;
-			}
-		};
-		kio::clock::timeout(TIMEOUT, played()).await.expect("the stinger ends");
-		let shown = engine.state.lock().unwrap().shown();
-		assert!(!shown.contains("sting"), "{shown:?}");
-		kio::clock::timeout(TIMEOUT, ended()).await.expect("the clip rests");
-		let stopped = engine.local(kio::clock::now()).stopped;
-		assert_eq!(stopped, [rested("bed", false)]);
-
-		{
-			let mut state = engine.state.lock().unwrap();
-			let scene = state.compositor.program_scene().unwrap().to_string();
-			let fill = moq_scene::Rect::fill(&state.collection().canvas);
-			let mut draft = state.collection().draft("Place sting");
-			let item = moq_scene::Item::new("sting", fill);
-			draft.insert_item(&moq_scene::Layer::scene(scene), 1, item).unwrap();
-			state.commit(draft, None).unwrap();
-		}
-		let stopped = engine.local(kio::clock::now()).stopped;
-		let both = [rested("bed", false), rested("sting", true)];
-		assert_eq!(stopped, both, "placed, it counts");
-
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
 	}
 
 	/// A pad takes its scene by the show's transition, and takes nothing for

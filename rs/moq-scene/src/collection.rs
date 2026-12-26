@@ -492,8 +492,7 @@ impl Collection {
 	/// Check what the types cannot: every canvas can be encoded, names are
 	/// unique, a published scene's names its broadcast, one scene at most is
 	/// recorded and one at most safe, which can go on program, every item,
-	/// clone, audio, and video entry names a source that exists, a stinger
-	/// names a media source, and every crop and filter's settings are in
+	/// clone, audio, and video entry names a source that exists, and every crop and filter's settings are in
 	/// range.
 	pub fn validate(&self) -> Result<(), Error> {
 		self.canvas.validate()?;
@@ -717,14 +716,6 @@ impl Collection {
 		{
 			return Err(Error::Invalid(format!(
 				"{why}, but it is the safe scene the panic key cuts to"
-			)));
-		}
-
-		if let Some(name) = self.transition.stinger()
-			&& !matches!(self.sources.get(name), Some(Source::Media { .. }))
-		{
-			return Err(Error::Invalid(format!(
-				"the stinger plays `{name}`, which is not a media source"
 			)));
 		}
 
@@ -954,7 +945,7 @@ pub struct Size {
 
 /// How the program changes when the preview is taken to it, short of a cut.
 ///
-/// A fade runs at an even pace; the slide, wipe, and move ease in and out, so
+/// A fade runs at an even pace; the slide and wipe ease in and out, so
 /// motion starts and lands gently. One that takes no time is a cut.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -983,57 +974,20 @@ pub enum Transition {
 		/// Which way the edge moves.
 		direction: Direction,
 	},
-	/// Each item showing a source both scenes place glides from where the
-	/// outgoing scene has it to where the incoming one does, resizing and
-	/// recropping on the way; the other items fade out and in.
-	Move {
-		/// How long it takes.
-		#[serde(with = "humantime_serde")]
-		duration: Duration,
-	},
-	/// A media source's clip plays over the program from its start, and the
-	/// program switches scenes under it at `cut` into the clip, while it
-	/// covers the canvas. It lasts as long as the clip's first play, filling
-	/// the canvas, cropped to its shape, through the source's own crop and
-	/// filters.
-	Stinger {
-		/// The [`Source::Media`] whose clip plays.
-		source: String,
-		/// How far into the clip the scenes switch.
-		#[serde(with = "humantime_serde")]
-		cut: Duration,
-	},
 }
 
 impl Transition {
-	/// How long it takes, or `None` for a stinger, which lasts as long as its
-	/// clip.
-	pub fn duration(&self) -> Option<Duration> {
+	/// How long it takes.
+	pub fn duration(&self) -> Duration {
 		match *self {
-			Self::Fade { duration }
-			| Self::Slide { duration, .. }
-			| Self::Wipe { duration, .. }
-			| Self::Move { duration } => Some(duration),
-			Self::Stinger { .. } => None,
+			Self::Fade { duration } | Self::Slide { duration, .. } | Self::Wipe { duration, .. } => duration,
 		}
 	}
 
-	/// How long it takes, to change, or `None` for a stinger.
-	pub fn duration_mut(&mut self) -> Option<&mut Duration> {
+	/// How long it takes, to change.
+	pub fn duration_mut(&mut self) -> &mut Duration {
 		match self {
-			Self::Fade { duration }
-			| Self::Slide { duration, .. }
-			| Self::Wipe { duration, .. }
-			| Self::Move { duration } => Some(duration),
-			Self::Stinger { .. } => None,
-		}
-	}
-
-	/// The media source a stinger plays.
-	pub fn stinger(&self) -> Option<&str> {
-		match self {
-			Self::Stinger { source, .. } => Some(source),
-			_ => None,
+			Self::Fade { duration } | Self::Slide { duration, .. } | Self::Wipe { duration, .. } => duration,
 		}
 	}
 
@@ -1042,7 +996,7 @@ impl Transition {
 	pub(crate) fn progress(&self, linear: f32) -> f32 {
 		match self {
 			Self::Fade { .. } => Ease::Linear.apply(linear),
-			_ => Ease::InOut.apply(linear),
+			Self::Slide { .. } | Self::Wipe { .. } => Ease::InOut.apply(linear),
 		}
 	}
 }
@@ -2719,44 +2673,6 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 			[Filter::ChromaKey { .. }, Filter::DropShadow { .. }]
 		));
 		assert_eq!(collection.top[0].source, "bg");
-	}
-
-	/// A stinger names its media source and its cut point, and round-trips.
-	#[test]
-	fn reads_a_stinger() {
-		let text = r#"
-version = 1
-
-[canvas]
-width = 1280
-height = 720
-framerate = 30
-
-[transition]
-kind = "stinger"
-source = "sting"
-cut = "800ms"
-
-[sources.sting]
-kind = "media"
-path = "sting.webm"
-"#;
-		let collection = Collection::from_toml(text).unwrap();
-		let stinger = Transition::Stinger {
-			source: "sting".into(),
-			cut: Duration::from_millis(800),
-		};
-		assert_eq!(collection.transition, stinger);
-		assert_eq!(collection.transition.stinger(), Some("sting"));
-		assert_eq!(collection.transition.duration(), None);
-		assert_eq!(
-			Collection::from_toml(&collection.to_toml().unwrap()).unwrap(),
-			collection
-		);
-
-		let missing = text.replace("source = \"sting\"", "source = \"nothing\"");
-		let err = Collection::from_toml(&missing).unwrap_err().to_string();
-		assert!(err.contains("`nothing`, which is not a media source"), "{err}");
 	}
 
 	#[test]
