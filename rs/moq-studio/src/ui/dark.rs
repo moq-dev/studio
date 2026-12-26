@@ -251,7 +251,7 @@ fn popover(ui: &mut Ui, advice: &Advice, windows: Option<&Result<Vec<Pick>, Stri
 	let mut mend = None;
 	ui.add_space(6.0);
 	ui.horizontal_top(|ui| {
-		ui.add(Icon::Warning.image(18.0, kit::CUE));
+		ui.add(Icon::Warning.image(ui.ctx(), 18.0, kit::CUE));
 		ui.vertical(|ui| {
 			ui.add(
 				egui::Label::new(

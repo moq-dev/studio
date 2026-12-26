@@ -1096,7 +1096,7 @@ impl Panels {
 		}
 		let open = ui.put(
 			Rect::from_min_size(footer.left_center() - vec2(0.0, 15.0), vec2(150.0, 30.0)),
-			kit::button(Icon::Folder, "Open the folder"),
+			kit::button(ui.ctx(), Icon::Folder, "Open the folder"),
 		);
 		let open = open.on_hover_text(self.review.shelf.dir().display().to_string());
 		if open.clicked() {

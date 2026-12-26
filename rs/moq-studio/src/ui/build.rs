@@ -862,7 +862,7 @@ impl Panels {
 	/// What a right click on the picture away from every layer offers.
 	fn picture_menu(&mut self, ui: &mut Ui, canvas: Canvas) -> Option<PictureAction> {
 		let mut action = None;
-		if ui.add(kit::button(Icon::Add, "Add a layer")).clicked() {
+		if ui.add(kit::button(ui.ctx(), Icon::Add, "Add a layer")).clicked() {
 			action = Some(PictureAction::Add);
 		}
 		if ui.button("Paste").clicked() {
@@ -1330,7 +1330,7 @@ pub(super) fn layer_menu(ui: &mut Ui, menu: &Menu) -> Option<LayerAction> {
 	}
 	ui.separator();
 	if ui
-		.add(kit::button(Icon::Remove, "Remove"))
+		.add(kit::button(ui.ctx(), Icon::Remove, "Remove"))
 		.on_hover_text("Take it out of this list; its source stays, under Add while nothing shows it")
 		.clicked()
 	{
@@ -1386,7 +1386,8 @@ fn toolbar(ui: &mut Ui, picture: egui::Rect, at: egui::Rect, menu: &Menu, croppi
 					ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
 					ui.horizontal(|ui| {
 						let locked = menu.item.locked;
-						let crop = egui::Button::selectable(cropping, (Icon::Crop.image(13.0, kit::TEXT), "Crop"));
+						let crop =
+							egui::Button::selectable(cropping, (Icon::Crop.image(ui.ctx(), 13.0, kit::TEXT), "Crop"));
 						let crop = ui
 							.add_enabled(!locked, crop)
 							.on_hover_text("Drag an edge to trim the picture, or inside to move it under the frame")
@@ -1410,7 +1411,8 @@ fn toolbar(ui: &mut Ui, picture: egui::Rect, at: egui::Rect, menu: &Menu, croppi
 						}
 						// A page takes the pointer and keyboard; nothing else offers it.
 						if menu.web {
-							let interact = egui::Button::new((Icon::Interact.image(13.0, kit::TEXT), "Interact"));
+							let interact =
+								egui::Button::new((Icon::Interact.image(ui.ctx(), 13.0, kit::TEXT), "Interact"));
 							let interact = ui
 								.add(interact)
 								.on_hover_text("Pass the mouse and keyboard to the page; Escape stops");

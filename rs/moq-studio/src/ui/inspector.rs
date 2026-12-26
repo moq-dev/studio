@@ -159,14 +159,14 @@ impl Panels {
 				ui.horizontal(|ui| {
 					if matches!(source, Source::Media { .. }) {
 						if ui
-							.add(kit::button(Icon::Play, "Play"))
+							.add(kit::button(ui.ctx(), Icon::Play, "Play"))
 							.on_hover_text("Play from the start")
 							.clicked()
 						{
 							asked = Some(Asked::Play(name.clone()));
 						}
 						if ui
-							.add(kit::button(Icon::Stop, "Stop"))
+							.add(kit::button(ui.ctx(), Icon::Stop, "Stop"))
 							.on_hover_text("Blank and silent until played again")
 							.clicked()
 						{
@@ -175,7 +175,7 @@ impl Panels {
 					}
 					if let Some(hover) = reloads
 						&& ui
-							.add(kit::button(Icon::Reload, "Reload"))
+							.add(kit::button(ui.ctx(), Icon::Reload, "Reload"))
 							.on_hover_text(hover)
 							.clicked()
 					{
@@ -697,7 +697,7 @@ impl Panels {
 				action = Some((format!("Remove a filter from {what}"), None));
 			}
 			ui.horizontal(|ui| {
-				let add = ui.add(kit::button(Icon::Add, "Add a filter"));
+				let add = ui.add(kit::button(ui.ctx(), Icon::Add, "Add a filter"));
 				egui::Popup::menu(&add).show(|ui| {
 					for filter in templates(&pictures, &luts) {
 						if ui.button(filter_name(&filter)).clicked() {
@@ -1023,7 +1023,10 @@ impl Panels {
 		ui.horizontal(|ui| {
 			ui.strong(format!("Keyframes of {what}"));
 			ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-				play = ui.add(kit::button(Icon::Play, "Play")).on_hover_text(replays).clicked();
+				play = ui
+					.add(kit::button(ui.ctx(), Icon::Play, "Play"))
+					.on_hover_text(replays)
+					.clicked();
 			});
 		});
 		ui.label(
@@ -1144,7 +1147,7 @@ impl Panels {
 			action = Some((format!("Remove a keyframe from {what}"), None));
 		}
 		if ui
-			.add(kit::button(Icon::Add, "Add a keyframe"))
+			.add(kit::button(ui.ctx(), Icon::Add, "Add a keyframe"))
 			.on_hover_text("Half a second after the last, where the layer rests, with the last one's filters")
 			.clicked()
 		{
@@ -1381,7 +1384,7 @@ fn source_ui(ui: &mut Ui, collection: &Collection, current: &str) -> Option<Stri
 			.width(ui.available_width())
 			.show_ui(ui, |ui| {
 				for name in &pictures {
-					let image = kind(collection, name).image(13.0, kit::TEXT);
+					let image = kind(collection, name).image(ui.ctx(), 13.0, kit::TEXT);
 					let on = name.as_str() == current;
 					if ui.selectable_label(on, (image, name.as_str())).clicked() && !on {
 						picked = Some(name.to_string());

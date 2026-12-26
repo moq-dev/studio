@@ -378,7 +378,7 @@ impl Panels {
 					continue;
 				}
 				let on = self.adding.picking == Some(kind);
-				let button = kit::button(kind.icon(), kind.name())
+				let button = kit::button(ui.ctx(), kind.icon(), kind.name())
 					.selected(on)
 					.min_size(vec2(0.0, 32.0));
 				// One file dialog at a time.
@@ -644,7 +644,7 @@ impl Panels {
 				.filter(|url| matches!(url.scheme(), "http" | "https"));
 			let add = ui.add_enabled(
 				url.is_some(),
-				kit::button(Icon::Web, "Add page").min_size(vec2(button, 0.0)),
+				kit::button(ui.ctx(), Icon::Web, "Add page").min_size(vec2(button, 0.0)),
 			);
 			if let Some(url) = url.filter(|_| missing.is_none() && (add.clicked() || entered)) {
 				asked = Some(Asked::Page(url));
@@ -663,7 +663,7 @@ impl Panels {
 		egui::color_picker::color_picker_color32(ui, &mut color, egui::color_picker::Alpha::Opaque);
 		self.adding.color = color;
 		ui.add_space(8.0);
-		let add = ui.add(kit::button(Icon::Color, "Add color"));
+		let add = ui.add(kit::button(ui.ctx(), Icon::Color, "Add color"));
 		add.clicked().then(|| {
 			Asked::Card(Card::New(Pick {
 				name: "Color".into(),
@@ -778,7 +778,10 @@ impl Panels {
 				Some(failure) => ui.colored_label(kit::ERR, format!("Guests cannot join: {failure}")),
 				None => ui.label("Guests join a room on your relay, which needs a room and its key."),
 			};
-			if ui.add(kit::button(Icon::Settings, "Set up the room")).clicked() {
+			if ui
+				.add(kit::button(ui.ctx(), Icon::Settings, "Set up the room"))
+				.clicked()
+			{
 				self.setting = Some(Setting::Guests);
 			}
 			return None;
@@ -804,7 +807,7 @@ impl Panels {
 			);
 			let field = kit::named(field, "Guest's name");
 			let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-			let invite = ui.add(kit::button(Icon::Add, "Invite").min_size(vec2(button, 0.0)));
+			let invite = ui.add(kit::button(ui.ctx(), Icon::Add, "Invite").min_size(vec2(button, 0.0)));
 			if invite.clicked() || entered {
 				asked = Some(Asked::Guest(Guest::Invite(self.guest.trim().to_string())));
 			}
@@ -1396,7 +1399,7 @@ fn invite_box(ui: &mut Ui, shown: &Shown, now: kio::clock::Wall, reveal: bool) -
 						.color(kit::DIM),
 					);
 					ui.add_space(6.0);
-					if ui.add(kit::button(Icon::Copy, "Copy link")).clicked() {
+					if ui.add(kit::button(ui.ctx(), Icon::Copy, "Copy link")).clicked() {
 						ui.ctx().copy_text(shown.invite.link.to_string());
 					}
 				});
@@ -1846,7 +1849,7 @@ fn unavailable(ui: &mut Ui, err: &str) -> Option<Asked> {
 					egui::Label::new(egui::RichText::new(err).color(kit::DIM)).wrap(),
 				);
 				// A missing build feature is not fixed by asking again.
-				if !err.contains("--features") && ui.add(kit::button(Icon::Reload, "Try again")).clicked() {
+				if !err.contains("--features") && ui.add(kit::button(ui.ctx(), Icon::Reload, "Try again")).clicked() {
 					asked = Some(Asked::Retry);
 				}
 			});

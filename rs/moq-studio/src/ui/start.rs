@@ -212,11 +212,11 @@ impl Panels {
 				.filter(|url| matches!(url.scheme(), "http" | "https"));
 			ui.add_space(6.0);
 			ui.horizontal(|ui| {
-				let add = ui.add_enabled(url.is_some(), kit::button(Icon::Web, "Add the page"));
+				let add = ui.add_enabled(url.is_some(), kit::button(ui.ctx(), Icon::Web, "Add the page"));
 				if let Some(url) = url.filter(|_| add.clicked() || entered) {
 					asked = Some(Some(url));
 				}
-				if ui.add(kit::button(Icon::Text, "Add text")).clicked() {
+				if ui.add(kit::button(ui.ctx(), Icon::Text, "Add text")).clicked() {
 					asked = Some(None);
 				}
 			});

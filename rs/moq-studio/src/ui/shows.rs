@@ -57,7 +57,7 @@ impl Panels {
 			egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
 				for show in &self.shows {
 					let name = crate::show::name(&show.path);
-					let row = ui.add(kit::button(Icon::Open, &name));
+					let row = ui.add(kit::button(ui.ctx(), Icon::Open, &name));
 					let row = match off {
 						true => row.on_hover_text(format!("{}\n{}", recent::said(show, now), show.path.display())),
 						false => why(row),
@@ -70,15 +70,15 @@ impl Panels {
 			if !self.shows.is_empty() {
 				ui.separator();
 			}
-			if why(ui.add(kit::button(Icon::Add, "New show"))).clicked() {
+			if why(ui.add(kit::button(ui.ctx(), Icon::Add, "New show"))).clicked() {
 				leave = Some(Leave::New);
 			}
 			let busy = self.show_dialog.is_some();
-			let open = ui.add_enabled(!busy, kit::button(Icon::Folder, "Open show file…"));
+			let open = ui.add_enabled(!busy, kit::button(ui.ctx(), Icon::Folder, "Open show file…"));
 			if why(open).clicked() {
 				self.show_dialog = Some(Dialog::Open(file_dialog(&self.runtime, None)));
 			}
-			if why(ui.add(kit::button(Icon::Rename, "Rename show…"))).clicked() {
+			if why(ui.add(kit::button(ui.ctx(), Icon::Rename, "Rename show…"))).clicked() {
 				let name = crate::show::name(self.engine.autosave.path());
 				self.renaming_show = Some((name.clone(), name));
 				ui.close();
@@ -86,7 +86,7 @@ impl Panels {
 		});
 		let busy = self.show_dialog.is_some();
 		let export = ui
-			.add_enabled(!busy, kit::button(Icon::Save, "Export show copy…"))
+			.add_enabled(!busy, kit::button(ui.ctx(), Icon::Save, "Export show copy…"))
 			.on_hover_text("Save the scenes as a scene file of their own, to share or keep elsewhere");
 		if export.clicked() {
 			let name = crate::show::name(self.engine.autosave.path());

@@ -861,7 +861,7 @@ impl Panels {
 				}
 				if let Some(refused) = &refused {
 					ui.horizontal(|ui| {
-						ui.add(Icon::Warning.image(16.0, kit::ERR));
+						ui.add(Icon::Warning.image(ui.ctx(), 16.0, kit::ERR));
 						ui.add(egui::Label::new(egui::RichText::new(refused).color(kit::TEXT)).wrap());
 					});
 					ui.add_space(6.0);
@@ -1022,7 +1022,7 @@ impl Panels {
 					.show(ui, |ui| {
 						ui.set_width(ui.available_width());
 						ui.horizontal_top(|ui| {
-							ui.add(Icon::Warning.image(18.0, color));
+							ui.add(Icon::Warning.image(ui.ctx(), 18.0, color));
 							ui.add(
 								egui::Label::new(
 									egui::RichText::new(&problem.cause)
@@ -1654,7 +1654,7 @@ fn check_row(ui: &mut Ui, check: &Check) -> Option<Fix> {
 				);
 				return;
 			}
-			ui.add(check.icon.image(14.0, kit::DIM));
+			ui.add(check.icon.image(ui.ctx(), 14.0, kit::DIM));
 			ui.label(
 				egui::RichText::new(check.name)
 					.font(kit::ui_strong(13.0))

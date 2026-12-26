@@ -759,7 +759,10 @@ impl Panels {
 					changes.push(Change::Speaker(speaker));
 					ui.close();
 				}
-				if ui.add(kit::button(Icon::Reload, "Look for outputs again")).clicked() {
+				if ui
+					.add(kit::button(ui.ctx(), Icon::Reload, "Look for outputs again"))
+					.clicked()
+				{
 					self.speakers.refresh(&self.runtime);
 				}
 			});
@@ -1799,7 +1802,7 @@ mod tests {
 						.width(280.0)
 						.show(|ui| {
 							speakers.menu(ui, speaker);
-							ui.add(kit::button(Icon::Reload, "Look for outputs again"));
+							ui.add(kit::button(ui.ctx(), Icon::Reload, "Look for outputs again"));
 						});
 					*popover = shown.expect("the popover is open").response.rect;
 				});

@@ -299,8 +299,8 @@ impl Widget for Quick<'_> {
 }
 
 /// egui's button, with `icon` before `text`.
-pub fn button(icon: Icon, text: &str) -> egui::Button<'_> {
-	egui::Button::image_and_text(icon.image(14.0, TEXT), text)
+pub fn button<'a>(ctx: &egui::Context, icon: Icon, text: &'a str) -> egui::Button<'a> {
+	egui::Button::image_and_text(icon.image(ctx, 14.0, TEXT), text)
 }
 
 /// Dark ink on a light fill, light on a dark one.

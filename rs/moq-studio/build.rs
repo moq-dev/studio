@@ -1,6 +1,6 @@
 //! Rasterizes the app icon, `packaging/live.kixel.studio.svg`, into the RGBA
 //! pixels the window's icon takes, and for a macOS target into the `.icns`
-//! the app bundle names, so the SVG stays the only drawn copy.
+//! the app bundle names. Packs the kit's Lucide icons into a texture atlas.
 //!
 //! With `cef` on Linux, the binary loads `libcef.so` when it starts: from
 //! beside itself, where a package installs the CEF runtime, or else from
@@ -17,6 +17,7 @@ const ICON_SIZE: u32 = 256;
 
 fn main() {
 	icon();
+	atlas();
 
 	println!("cargo::rerun-if-env-changed=CEF_PATH");
 	let cef = std::env::var_os("CARGO_FEATURE_CEF").is_some();
@@ -33,13 +34,90 @@ fn main() {
 	}
 }
 
+/// Pack a strip of rows per size. egui has no mipmaps, so match the common
+/// small controls exactly and cover the largest (36 points) through 3×.
+fn atlas() {
+	use std::fmt::Write;
+
+	const TIERS: [usize; 14] = [10, 12, 13, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72, 108];
+
+	let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+	let dir = manifest.join("assets/icons");
+	println!("cargo::rerun-if-changed={}", dir.display());
+	let mut icons = std::fs::read_dir(dir)
+		.expect("cannot list Lucide icons")
+		.map(|entry| entry.unwrap().path())
+		.filter(|path| path.extension().is_some_and(|ext| ext == "svg"))
+		.collect::<Vec<_>>();
+	icons.sort();
+	assert!(!icons.is_empty(), "no Lucide icons");
+
+	// A transparent texel on every side keeps linear filtering inside the cell.
+	const COLUMNS: usize = 16;
+	let width = COLUMNS * (TIERS[TIERS.len() - 1] + 2);
+	let mut height = 0;
+	let rows = TIERS.map(|size| {
+		let stride = size + 2;
+		let columns = width / stride;
+		let top = height;
+		height += icons.len().div_ceil(columns) * stride;
+		(top, columns)
+	});
+	// egui's InputState defaults to a maximum texture side of 2048 pixels.
+	assert!(width.max(height) <= 2048, "Lucide atlas too large: {width}×{height}");
+	let mut alpha = vec![0; width * height];
+	let mut table =
+		format!("pub const SIZE: [usize; 2] = [{width}, {height}];\npub const TIERS: &[usize] = &{TIERS:?};\n");
+	for (index, path) in icons.iter().enumerate() {
+		println!("cargo::rerun-if-changed={}", path.display());
+		let tree = svg(path);
+		let name = path
+			.file_stem()
+			.unwrap()
+			.to_str()
+			.unwrap()
+			.replace('-', "_")
+			.to_ascii_uppercase();
+		writeln!(table, "pub static ICON_{name}: [egui::Rect; TIERS.len()] = [").unwrap();
+		for (size, (top, columns)) in TIERS.into_iter().zip(rows) {
+			let x = index % columns * (size + 2) + 1;
+			let y = top + index / columns * (size + 2) + 1;
+			let icon = render(&tree, size as u32);
+			for (row, pixels) in icon.pixels().chunks_exact(size).enumerate() {
+				let start = (y + row) * width + x;
+				for (dst, pixel) in alpha[start..start + size].iter_mut().zip(pixels) {
+					*dst = pixel.alpha();
+				}
+			}
+			writeln!(table, "uv({x}, {y}, {size}),").unwrap();
+		}
+		table.push_str("];\n");
+	}
+
+	// Only coverage varies. Store it as a single grayscale channel.
+	let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+	std::fs::write(out.join("icons.rs"), table).unwrap();
+	let file = std::fs::File::create(out.join("icons.png")).unwrap();
+	let mut encoder = png::Encoder::new(file, width as u32, height as u32);
+	encoder.set_color(png::ColorType::Grayscale);
+	encoder.set_depth(png::BitDepth::Eight);
+	let mut writer = encoder.write_header().unwrap();
+	writer.write_image_data(&alpha).unwrap();
+	writer.finish().unwrap();
+}
+
+fn svg(path: &Path) -> resvg::usvg::Tree {
+	let data = std::fs::read(path).unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
+	resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default())
+		.unwrap_or_else(|err| panic!("invalid SVG {}: {err}", path.display()))
+}
+
 fn icon() {
 	let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
 	let source = manifest.join("../../packaging/live.kixel.studio.svg");
 	println!("cargo::rerun-if-changed={}", source.display());
 
-	let svg = std::fs::read(&source).unwrap_or_else(|err| panic!("cannot read {}: {err}", source.display()));
-	let tree = resvg::usvg::Tree::from_data(&svg, &resvg::usvg::Options::default()).expect("the icon is not valid SVG");
+	let tree = svg(&source);
 	let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
 
 	// tiny-skia keeps premultiplied alpha; the window takes it straight.

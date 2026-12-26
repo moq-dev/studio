@@ -373,7 +373,7 @@ impl Panels {
 				ui.add_space(12.0);
 				ui.horizontal(|ui| {
 					ui.add_space(14.0);
-					ui.add(Icon::Search.image(18.0, kit::DIM));
+					ui.add(Icon::Search.image(ui.ctx(), 18.0, kit::DIM));
 					let field = egui::TextEdit::singleline(&mut palette.query)
 						.hint_text("Run anything: a scene, a sound, an action, a setting")
 						.font(kit::ui(16.0))
