@@ -163,7 +163,26 @@ fn serve() -> Result<(), String> {
 /// Run CEF on the profile `start` names, opening and closing pages as the
 /// studio asks, until it stops the helper and the last page closes.
 fn browse(shared: &Arc<Shared>, start: Start, reader: Channel, painted_tx: mpsc::Sender<()>) -> Result<(), String> {
-	no_dumps()?;
+	// A crashed process is reported only once it is gone, and one dumping
+	// core is not gone yet: systemd-coredump took 20 to 70 seconds over a
+	// renderer, which left its page Starting meanwhile. CEF's subprocesses
+	// inherit the limit. 1, not 0: the kernel ignores the limit for a pipe
+	// core_pattern (systemd-coredump, Apport) except at 1, where it skips the
+	// handler, and a core file needs a page. A socket core_pattern (`@`), or
+	// a pipe under a hard limit of 0, which forbids 1, relies instead on the
+	// handler honouring the limit, as systemd-coredump does.
+	#[cfg(unix)]
+	{
+		let core = getrlimit(Resource::Core);
+		setrlimit(
+			Resource::Core,
+			Rlimit {
+				current: Some(core.maximum.map_or(1, |maximum| maximum.min(1))),
+				maximum: core.maximum,
+			},
+		)
+		.map_err(|err| format!("cannot turn off core dumps: {err}"))?;
+	}
 
 	// Chromium sandboxes every page's renderer, and would abort, not run it
 	// unsandboxed, where it cannot.
@@ -241,42 +260,6 @@ fn browse(shared: &Arc<Shared>, start: Start, reader: Channel, painted_tx: mpsc:
 	PAGES.with_borrow_mut(HashMap::clear);
 	// Saves the profile, such as cookies not yet written.
 	shutdown();
-	Ok(())
-}
-
-/// Have a crashed process of CEF's end at once, dumping no core.
-#[cfg(unix)]
-fn no_dumps() -> Result<(), String> {
-	// A crashed process is reported only once it is gone, and one dumping
-	// core is not gone yet: systemd-coredump took 20 to 70 seconds over a
-	// renderer, which left its page Starting meanwhile. CEF's subprocesses
-	// inherit the limit. 1, not 0: the kernel ignores the limit for a pipe
-	// core_pattern (systemd-coredump, Apport) except at 1, where it skips the
-	// handler, and a core file needs a page. A socket core_pattern (`@`), or
-	// a pipe under a hard limit of 0, which forbids 1, relies instead on the
-	// handler honouring the limit, as systemd-coredump does.
-	let core = getrlimit(Resource::Core);
-	setrlimit(
-		Resource::Core,
-		Rlimit {
-			current: Some(core.maximum.map_or(1, |maximum| maximum.min(1))),
-			maximum: core.maximum,
-		},
-	)
-	.map_err(|err| format!("cannot turn off core dumps: {err}"))
-}
-
-/// Have a crashed process of CEF's end at once. Windows otherwise holds it
-/// while Error Reporting looks it over, which can take a prompt. CEF's
-/// subprocesses inherit the mode.
-#[cfg(windows)]
-fn no_dumps() -> Result<(), String> {
-	use windows_sys::Win32::System::Diagnostics::Debug::{
-		SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode,
-	};
-
-	// SAFETY: sets flags of this process's own, and cannot fail.
-	unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX) };
 	Ok(())
 }
 
