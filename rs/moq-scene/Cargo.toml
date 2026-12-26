@@ -26,9 +26,9 @@ capture = ["moq-video/capture", "moq-audio/capture"]
 # package turns it on where the build host has it.
 pipewire = ["capture", "moq-video/pipewire", "moq-audio/pipewire"]
 # Browser sources, rendered by CEF (the Chromium Embedded Framework) in a helper
-# process, on Linux, macOS, and Windows. Off by default: the build downloads the CEF
-# runtime, or takes it from `CEF_PATH`, and compiles its C++ wrapper. Without
-# it, a browser source reports that this build cannot render web pages.
+# process, on Linux, macOS, and Windows. Off by default: the build downloads
+# the CEF runtime, or takes it from `CEF_PATH`, and compiles its C++ wrapper.
+# Without it, a browser source reports that this build cannot render web pages.
 cef = ["dep:cef", "dep:libc", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 
 # CEF's subprocesses on macOS, which run from helper apps of their own in the

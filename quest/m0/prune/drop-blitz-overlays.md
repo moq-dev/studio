@@ -30,9 +30,8 @@ Shipping two web engines carries 22 crates (including beta `blitz-*` pinned to
   `Cargo.lock` via `epaint`) and one bundled font to an RGBA texture on edit,
   uploaded once to wgpu.
 - Note on packaging parity: the Linux Flatpak currently builds without `cef`
-  (`packaging/flatpak/live.kixel.studio.yml:41`) and Windows browser sources
-  wait on [Browser sources on Windows](/quest/m0/browser-source/windows.md);
-  until CEF ships on those packages, they offer plain native text rather than
+  (`packaging/flatpak/live.kixel.studio.yml:41`), and Windows has no package
+  yet; until CEF ships on those packages, they offer plain native text rather than
   arbitrary HTML graphics. Studio is unreleased, and keeping 22 Blitz/Stylo/Vello
   crates solely as a temporary fallback is not worth the cost.
 - Wire Quick Start's **Web / Text** and Add's **Text** button plus the layer

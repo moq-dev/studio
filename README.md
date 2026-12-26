@@ -81,8 +81,8 @@ cargo run --release -p moq-studio --features capture,openh264
   `libcef.so` from beside itself or from that `CEF_PATH`. On Windows the build
   needs [Ninja](https://ninja-build.org) on `PATH`, such as the one Visual
   Studio's CMake tools include, and copies CEF beside the binary, which needs
-  it there to start. On macOS browser sources run only from the app bundle, which
-  holds CEF's framework and its helper apps: build it with
+  it there to start. On macOS browser sources run only from the app bundle,
+  which holds CEF's framework and its helper apps: build it with
   `packaging/macos/bundle.sh`, which the macOS packages ship with `cef`.
 - On Linux, display and window sources capture X11 and XWayland by id. With
   `pipewire`, a display or window can also be picked in the desktop's
@@ -1113,8 +1113,8 @@ survive a reload and a restart of the studio. They are not encrypted with the
 desktop's keyring or keychain, so a locked keyring never holds a page back and
 no keychain prompt interrupts one, and anything that can read your home
 directory can read them. On Windows they are encrypted for your account, which
-your other programs can still undo without a prompt. One studio at a time can use the profile: a
-second one's browser sources fail saying so. Each page renders in a process of its own, so
+your other programs can still undo without a prompt. One studio at a time can
+use the profile: a second one's browser sources fail saying so. Each page renders in a process of its own, so
 a page that crashes fails only its own source, with the reason, while the
 stream carries on. A crash of the browser itself fails every browser source.
 Either shows at once, since the browser's processes dump no core. On Linux and
@@ -2131,8 +2131,8 @@ CEF paints, through Metal, and on Windows from the D3D11 texture CEF paints on
 the studio's GPU, through Direct3D 12. Every other source, every source on a
 GPU that cannot import, and every still image delivers its frames from the
 CPU, which the compositor uploads. On Linux a browser source takes that path
-with no display at all too, and there renders its page in software, WebGL included, so
-a WebGL page runs slower.
+with no display at all too, and there renders its page in software, WebGL
+included, so a WebGL page runs slower.
 
 ## Hotkeys
 

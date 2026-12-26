@@ -29,7 +29,3 @@ enters the Seatbelt sandbox through CEF's `libcef_sandbox.dylib`
 ## Hosts
 
 - windows - CEF's Windows sandbox
-
-## Required
-
-- [Browser sources on Windows](/quest/m0/browser-source/windows.md) - browser sources run on Windows at all
