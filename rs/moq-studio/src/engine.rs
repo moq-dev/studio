@@ -5435,9 +5435,18 @@ mod tests {
 			})
 			.await
 			.expect("the composed picture arrives");
-			let status = engine.state.lock().unwrap().camera().expect("a camera");
+			let status = kio::clock::timeout(TIMEOUT, async {
+				loop {
+					let status = engine.state.lock().unwrap().camera().expect("a camera");
+					if status.sent > 0 {
+						return status;
+					}
+					kio::clock::sleep(Duration::from_millis(100)).await;
+				}
+			})
+			.await
+			.expect("the camera sends a picture");
 			assert!(status.reading, "the camera does not know an app reads it");
-			assert!(status.sent > 0);
 			assert_eq!(status.error, None);
 			stream
 		}
