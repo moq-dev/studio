@@ -76,6 +76,5 @@ Flatpak manifest causes `just check` to fail cleanly.
 
 ## Related
 
-- [Close feature-matrix, Windows CI, and ignored-test filter blind spots](/quest/m0/dev-quality/ci-feature-and-windows-checks.md) - aligns `justfile` `vaapi` coverage and `AGENTS.md:7` atomically
 - [Delete the MODS page and move Guest rooms and Both formats into Settings](/quest/m0/prune/drop-mods-page.md) - later removes `MODS` references from `AGENTS.md` and `REVIEW.md`
 - [Zero-copy CEF browser texture rings without GPU stalls](/quest/m0/perf/browser-zero-copy-ring.md) - builds on browser startup observability
