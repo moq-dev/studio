@@ -65,7 +65,7 @@ pub const MISSING: Option<&str> = match cfg!(not(any(target_os = "linux", target
 	},
 };
 
-/// A page or overlay the size of `canvas`, scaled down evenly so neither
+/// A page the size of `canvas`, scaled down evenly so neither
 /// side passes the longest a page renders, as a 5K canvas's would.
 pub fn page_size(canvas: crate::Canvas) -> (u32, u32) {
 	let scale = (MAX_SIDE as f32 / canvas.width.max(canvas.height).max(1) as f32).min(1.0);

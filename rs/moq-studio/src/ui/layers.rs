@@ -81,7 +81,7 @@ impl Panels {
 				.show(ui, |ui| {
 					ui.spacing_mut().item_spacing.y = SPACING;
 					let groups = [(Layer::top(), "Always on top"), (Layer::scene(""), "This scene")];
-					let off_air = self.off_air(&state).is_some();
+					let off_air = state.off_air().is_some();
 					let pinned = state
 						.collection()
 						.items(&Layer::top())
@@ -539,7 +539,7 @@ pub(super) fn kind(collection: &Collection, name: &str) -> Icon {
 		Some(Source::Display { .. } | Source::PickedDisplay) => Icon::Display,
 		Some(Source::Window { .. } | Source::PickedWindow) => Icon::Window,
 		Some(Source::Browser { .. }) => Icon::Web,
-		Some(Source::Overlay { .. }) => Icon::Text,
+		Some(Source::Text(_)) => Icon::Text,
 		Some(Source::Image { .. }) => Icon::Image,
 		Some(Source::Media { .. }) => Icon::Media,
 		Some(Source::Color { .. }) => Icon::Color,
@@ -559,7 +559,7 @@ pub(super) fn words(collection: &Collection, name: &str) -> String {
 		Some(Source::Window { .. }) => "Window".to_string(),
 		Some(Source::PickedWindow) => "Window, picked".to_string(),
 		Some(Source::Browser { .. }) => "Web page".to_string(),
-		Some(Source::Overlay { .. }) => "Overlay".to_string(),
+		Some(Source::Text(_)) => "Text".to_string(),
 		Some(Source::Image { .. }) => "Image".to_string(),
 		Some(Source::Media { .. }) => "Video file".to_string(),
 		Some(Source::Color { color }) => format!("Color {color}"),

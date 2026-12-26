@@ -15,9 +15,8 @@ re-opening `wgpu-unpatch` (blocked on `emilk/egui#9018` and
 ## Plan
 
 Split into independent parallel cuts so each PR stays small and verifiable
-without waiting on the rest; `replace-global-hotkey.md` requires
-`dev-quality/ci-feature-and-windows-checks.md` so Windows CI runs tests, and
-`trim-wgpu-backends.md` requires `pin-moq.md` (carrying landed
+without waiting on the rest; `trim-wgpu-backends.md` requires `pin-moq.md`
+(carrying landed
 [moq-dev/moq#14066](https://github.com/moq-dev/moq/pull/14066)) plus the
 prerequisite removals that currently force `wgpu`'s default features on.
 

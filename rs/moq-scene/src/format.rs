@@ -357,8 +357,8 @@ impl Collection {
 	/// cropped to the top of the portrait canvas, or all of it without a
 	/// camera, and the largest camera stacked under it, keeping its shape if
 	/// it has an outline; a backdrop covering the landscape canvas covers the
-	/// portrait one, cropped, or, a page or overlay, which is mostly
-	/// see-through, is fitted whole, never the main picture. What sits on the
+	/// portrait one, cropped, or, a page, which is mostly see-through, is
+	/// fitted whole, never the main picture, nor is text. What sits on the
 	/// main picture keeps its place on it. The rest sit where they are, fitted, until moved there. A layer
 	/// showing a scene drawn in both, or the program, shows its portrait
 	/// picture, shaped for the portrait canvas: covering the landscape canvas,
@@ -380,16 +380,17 @@ impl Collection {
 			among.max_by(|a, b| area(&items[*a]).total_cmp(&area(&items[*b])).then(a.cmp(b)))
 		};
 		let source = |at: usize| self.sources.get(self.capture(&items[at].source));
-		// A page or overlay is mostly see-through, so it is fitted whole
-		// rather than cropped.
-		let see_through = |at: usize| matches!(source(at), Some(Source::Browser { .. } | Source::Overlay { .. }));
+		// A page is mostly see-through, so it is fitted whole rather than
+		// cropped, as is text, which is never the main picture at any size.
+		let see_through = |at: usize| matches!(source(at), Some(Source::Browser { .. } | Source::Text(_)));
+		let text = |at: usize| matches!(source(at), Some(Source::Text(_)));
 		let turned = |at: usize| self.turn(&items[at]) != 1.0;
 		// One covering the landscape canvas that is see-through, or shows its
 		// own portrait picture, covers or fits the portrait canvas whole
 		// rather than being cropped to the main picture.
 		let whole_page = |at: usize| area(&items[at]) >= BACKDROP && (turned(at) || see_through(at));
-		let main =
-			largest(&mut free.iter().copied().filter(|&at| !whole_page(at))).filter(|&at| area(&items[at]) >= 0.25);
+		let main = largest(&mut free.iter().copied().filter(|&at| !whole_page(at) && !text(at)))
+			.filter(|&at| area(&items[at]) >= 0.25);
 		let camera = largest(&mut free.iter().copied().filter(|&at| {
 			Some(at) != main && matches!(source(at), Some(Source::Camera { .. })) && area(&items[at]) < BACKDROP
 		}));
@@ -1135,6 +1136,26 @@ mod tests {
 			"the game is the main picture"
 		);
 		assert_eq!(items[3].portrait, None, "the page is fitted");
+	}
+
+	/// Text is never cropped nor the main picture, covering the canvas or a
+	/// half of it.
+	#[test]
+	fn text_is_never_cropped() {
+		for share in [1.0, 0.5] {
+			let mut show = show();
+			show.sources
+				.insert("card".into(), Source::Text(crate::Text::new("Be right back")));
+			let mut card = Item::new("card", Rect::fill(&show.canvas));
+			card.rect.height *= share;
+			show.scenes[0].items = vec![card];
+			show.validate().unwrap();
+			let turned = turned(&show);
+			assert_eq!(
+				turned.scenes[0].items[0].portrait, None,
+				"{share} of the canvas is fitted"
+			);
+		}
 	}
 
 	#[test]

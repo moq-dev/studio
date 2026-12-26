@@ -480,9 +480,7 @@ fn recorded(dir: &Path, show: &str) -> anyhow::Result<bool> {
 
 /// Write `collection`, the show at `path`'s, to `to` as a scene file of its
 /// own. A copy in another directory names each file it reads from the root,
-/// so it reads the same files, and is refused if an overlay loads a file,
-/// which only its own scene file's directory holds. Its stream settings stay
-/// with the show.
+/// so it reads the same files. Its stream settings stay with the show.
 pub fn export(collection: &Collection, path: &Path, to: &Path) -> anyhow::Result<()> {
 	let to_absolute = std::path::absolute(to)?;
 	// Where the write lands through any links, which may not exist yet.
@@ -509,14 +507,14 @@ pub fn export(collection: &Collection, path: &Path, to: &Path) -> anyhow::Result
 	}
 	let mut copy = collection.clone();
 	if !beside {
-		copy.root(&dir)?;
+		copy.root(&dir);
 	}
 	let text = copy.to_toml()?;
 	autosave::write_file(to, &text).with_context(|| format!("writing {}", to.display()))?;
 	Ok(())
 }
 
-/// Follow broadcast sources, guests, and viewers' reports through `stream`'s
+/// Follow broadcast sources and guests through `stream`'s
 /// relays, read with their tokens. Each relay is set up on its own, so one
 /// that cannot be is logged and the other still followed; going live says
 /// why. Blocks on the credential store: call it off the window's thread,

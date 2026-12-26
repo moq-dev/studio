@@ -13,6 +13,7 @@ use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::Error;
 use crate::format::{Format, Placement, Portrait};
+use crate::text::Text;
 
 /// Everything a studio composes: the program's canvas, the sources, and the
 /// scenes that place them.
@@ -309,24 +310,12 @@ impl Collection {
 
 	/// Join each file a source reads onto `dir`, the scene file's directory,
 	/// so a copy of the collection kept anywhere else reads the same files.
-	/// Refuses, changing nothing, if an overlay loads a file, since an overlay
-	/// reads files only from its own scene file's directory.
-	pub fn root(&mut self, dir: &std::path::Path) -> Result<(), crate::Error> {
-		for (name, source) in &self.sources {
-			let Source::Overlay { html, .. } = source else { continue };
-			// One that cannot load is no worse for the move.
-			if crate::overlay::check(html, dir).is_ok_and(|content| content.loads_files()) {
-				return Err(crate::Error::Overlay(format!(
-					"`{name}` loads files from beside the scene file, which a copy kept elsewhere cannot"
-				)));
-			}
-		}
+	pub fn root(&mut self, dir: &std::path::Path) {
 		for source in self.sources.values_mut() {
 			if let Some(path) = source.path_mut() {
 				*path = dir.join(&path);
 			}
 		}
-		Ok(())
 	}
 
 	/// The source a [`Source::Role`] called `name` names, or `name` itself
@@ -1476,6 +1465,30 @@ impl Item {
 		}
 	}
 
+	/// Resize it, in both pictures and every keyframe, as the picture it
+	/// shows goes from `was` to `is` in pixels, from its top left corner, so
+	/// it is stretched no more than it was.
+	pub fn resize(&mut self, was: (u32, u32), is: (u32, u32)) {
+		let side = |side: &mut f32, was: u32, is: u32| {
+			let (was, is) = (was as f32, is as f32);
+			// One at its own size stays exactly so, however often it is resized.
+			*side = if (*side - was).abs() < 0.01 {
+				is
+			} else {
+				*side * is / was
+			};
+		};
+		let portrait = self.portrait.as_mut().map(|portrait| &mut portrait.rect);
+		for rect in std::iter::once(&mut self.rect).chain(portrait) {
+			side(&mut rect.width, was.0, is.0);
+			side(&mut rect.height, was.1, is.1);
+		}
+		for keyframe in &mut self.keyframes {
+			side(&mut keyframe.width, was.0, is.0);
+			side(&mut keyframe.height, was.1, is.1);
+		}
+	}
+
 	/// The item as it is drawn `since` its scene went on: moved, resized,
 	/// cropped, and filtered by its keyframes, which the result has none of.
 	pub fn posed(&self, since: Duration) -> Cow<'_, Self> {
@@ -2326,7 +2339,7 @@ pub enum Source {
 		/// The broadcast path on that relay.
 		path: String,
 	},
-	/// A web page, such as an overlay, alert box, or chat widget, with its
+	/// A web page, such as an alert box, chat widget, or animated graphic, with its
 	/// sound. Desktop only: viewers cannot render one, so it reaches them
 	/// only as pixels.
 	Browser {
@@ -2338,29 +2351,9 @@ pub enum Source {
 		/// The page's viewport height in pixels.
 		height: u32,
 	},
-	/// A graphic written as HTML and CSS without scripts, such as a title or
-	/// lower third. Its CSS animations run on the program clock, so they land
-	/// on the same frame in the program and everything made from it. It loads
-	/// only images and fonts from `data:` URLs and files under the scene
-	/// file's directory, and HTML, CSS, or an asset outside what overlays draw
-	/// fails the source, naming it.
-	Overlay {
-		/// The document, its CSS in `<style>` elements and `style` attributes.
-		/// Shared, so the compositor's per-frame comparisons and copies stay
-		/// pointer-sized however large it is.
-		html: std::sync::Arc<str>,
-		/// The overlay's viewport width in pixels, independent of where it is
-		/// placed.
-		width: u32,
-		/// The overlay's viewport height in pixels.
-		height: u32,
-		/// Whether its CSS timeline starts over each time a scene showing it
-		/// goes on program, or into preview while program does not show it,
-		/// as keyframes do, rather than running on from when it opened, as a
-		/// clock should.
-		#[serde(default = "yes", skip_serializing_if = "is_true")]
-		restart: bool,
-	},
+	/// Plain text, such as a title or lower third, drawn by the studio itself
+	/// at the size the text comes to. Anything richer is a web page's.
+	Text(Text),
 	/// A role a show casts once, such as its main camera or main picture: it
 	/// shows the source it names, with that source's crop and filters, so a
 	/// scene built from roles survives a change of hardware. It draws
@@ -2500,24 +2493,37 @@ impl Source {
 		)
 	}
 
+	/// The size in pixels of a picture the source itself sets: a page's
+	/// viewport, or what a text comes to. `None` for any other, whose picture
+	/// says once it arrives.
+	pub fn size(&self) -> Option<(u32, u32)> {
+		match self {
+			Self::Browser { width, height, .. } => Some((*width, *height)),
+			Self::Text(text) => text.bounds().ok(),
+			_ => None,
+		}
+	}
+
 	fn validate(&self, name: &str) -> Result<(), Error> {
-		let (kind, width, height) = match self {
+		match self {
 			Self::Browser { url, width, height } => {
 				if url.trim().is_empty() {
 					return Err(Error::Invalid(format!("browser source `{name}` has no url")));
 				}
-				("browser", width, height)
+				let max = crate::browser::MAX_SIDE;
+				if *width == 0 || *height == 0 || *width > max || *height > max {
+					return Err(Error::Invalid(format!(
+						"browser source `{name}` is {width}x{height}; each side must be 1 to {max} pixels"
+					)));
+				}
+				Ok(())
 			}
-			Self::Overlay { width, height, .. } => ("overlay", width, height),
-			_ => return Ok(()),
-		};
-		let max = crate::browser::MAX_SIDE;
-		if *width == 0 || *height == 0 || *width > max || *height > max {
-			return Err(Error::Invalid(format!(
-				"{kind} source `{name}` is {width}x{height}; each side must be 1 to {max} pixels"
-			)));
+			Self::Text(text) => match text.bounds() {
+				Ok(_) => Ok(()),
+				Err(err) => Err(Error::Invalid(format!("source `{name}`: {err}"))),
+			},
+			_ => Ok(()),
 		}
-		Ok(())
 	}
 }
 
@@ -2743,39 +2749,18 @@ impl FromStr for Rgba {
 mod tests {
 	use super::*;
 
-	/// Rooting names each file from `dir`, but refuses an overlay that loads
-	/// a file, which a copy elsewhere could not read, and then changes nothing.
+	/// Rooting names each file a source reads from `dir`.
 	#[test]
-	fn roots_files_but_not_an_overlay_that_loads_one() {
-		let dir = tempfile::tempdir().unwrap();
-		std::fs::write(dir.path().join("face.jpg"), include_bytes!("test_data/person.jpg")).unwrap();
-		let overlay = |html: &str| Source::Overlay {
-			html: html.into(),
-			width: 64,
-			height: 64,
-			restart: true,
-		};
+	fn roots_files() {
 		let mut collection = Collection::new();
-		let image = Source::Image {
-			path: "logo.png".into(),
-		};
-		collection.sources.insert("logo".into(), image);
-		collection.sources.insert("text".into(), overlay("<p>Hello</p>"));
-
-		let mut copy = collection.clone();
-		copy.root(dir.path()).unwrap();
-		let rooted = Source::Image {
-			path: dir.path().join("logo.png"),
-		};
-		assert_eq!(copy.sources["logo"], rooted);
-
-		let mut copy = collection.clone();
-		copy.sources
-			.insert("face".into(), overlay(r#"<img src="face.jpg" alt="">"#));
-		let before = copy.clone();
-		let err = copy.root(dir.path()).unwrap_err();
-		assert!(err.to_string().contains("`face`"), "{err}");
-		assert_eq!(copy, before);
+		let image = |path: &str| Source::Image { path: path.into() };
+		collection.sources.insert("logo".into(), image("logo.png"));
+		collection
+			.sources
+			.insert("text".into(), Source::Text(Text::new("Hello")));
+		collection.root(std::path::Path::new("/show"));
+		assert_eq!(collection.sources["logo"], image("/show/logo.png"));
+		assert_eq!(collection.sources["text"], Source::Text(Text::new("Hello")));
 	}
 
 	/// A reload of an unchanged file gives each item the identity it had,
@@ -2875,18 +2860,16 @@ mod tests {
 				height: 800,
 			},
 		);
-		// Restarting is the default, written by leaving it out.
-		for (name, restart) in [("title", true), ("clock", false)] {
-			collection.sources.insert(
-				name.into(),
-				Source::Overlay {
-					html: "<h1>Live</h1>".into(),
-					width: 1920,
-					height: 1080,
-					restart,
-				},
-			);
-		}
+		collection.sources.insert(
+			"title".into(),
+			Source::Text(Text {
+				size: 64,
+				background: Some(Rgba([0, 0, 0, 0x99])),
+				padding: 24,
+				radius: 12,
+				..Text::new("Ada Lovelace\nLive")
+			}),
+		);
 		collection.audio_scenes = vec![
 			AudioScene {
 				program: true,

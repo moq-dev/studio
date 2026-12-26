@@ -6,8 +6,7 @@ use egui::{
 	Align, Align2, CursorIcon, Rect, ResizeDirection, Sense, Stroke, UiBuilder, Vec2, ViewportCommand, pos2, vec2,
 };
 
-use super::build::duplicate_scene;
-use super::cue::{Cued, transition_words};
+use super::build::{OffAir, duplicate_scene};
 use super::layout::{Arrangement, Holds, Layout, SOUND_ROW, fit};
 use super::levels::reading;
 use super::sound::Sound;
@@ -36,10 +35,8 @@ pub(super) struct Snapshot {
 	pub(super) shape: f32,
 	/// The portrait picture's size as drawn, while the show goes out in both.
 	pub(super) portrait: Option<Canvas>,
-	/// The scene cued, or open off air.
-	pub(super) cued: Option<Cued>,
-	/// Whether Studio mode is on: a scene's pad cues it.
-	pub(super) studio: bool,
+	/// The scene open off air.
+	pub(super) off_air: Option<OffAir>,
 }
 
 impl Snapshot {
@@ -75,10 +72,11 @@ struct ScenePad {
 }
 
 /// A scene's tally, and whether its word tags it, by whether it is `on_air`,
-/// the stream is `live`, and it is `cued`: off air, the scene on program,
-/// the one the stream opens on, is ringed as the one picked, untagged.
-pub(super) fn tally(on_air: bool, live: bool, cued: bool) -> (Tally, bool) {
-	match (on_air, live, cued) {
+/// the stream is `live`, and it is `edited` off air: before the stream, the
+/// scene on program, the one it opens on, is ringed as the one picked,
+/// untagged.
+fn tally(on_air: bool, live: bool, edited: bool) -> (Tally, bool) {
+	match (on_air, live, edited) {
 		(true, live, _) => (Tally::Air, live),
 		(false, _, true) => (Tally::Cue, true),
 		(false, _, false) => (Tally::Off, true),
@@ -107,7 +105,6 @@ const TRAFFIC_LIGHTS: f32 = 64.0;
 /// frame's snapshot, and an edit since may have moved or removed it.
 enum PadAction {
 	Take(String),
-	Cue(String),
 	/// Open it for editing off air.
 	Edit(String),
 	/// Make it the safe scene, or stop.
@@ -162,16 +159,6 @@ impl Panels {
 			for renames in &renames {
 				hotkeys.rename(renames);
 			}
-		}
-		// So does the scene open off air, which stays open while it is cued.
-		for renames in &renames {
-			if let Some(to) = self.editing.as_ref().and_then(|editing| renames.get(editing)) {
-				self.editing = to.clone();
-			}
-		}
-		let cued = state.cued().map(str::to_string);
-		if self.editing != cued {
-			self.editing = None;
 		}
 		// So does a size being typed, a renamed scene's winning its new name.
 		for renames in &renames {
@@ -236,16 +223,12 @@ impl Panels {
 				})
 			})
 			.collect();
-		let cued = cued.map(|name| Cued {
-			refused: collection.refuses(&name),
-			canvas: collection.canvas(Some(name.as_str())).unwrap_or(collection.canvas),
-			portrait: collection
-				.portrait_canvas()
-				.filter(|_| collection.dual(&Layer::scene(&name))),
-			off_air: self.editing.as_ref() == Some(&name),
-			live: state.seen(&name),
+		let off_air = state.off_air().map(|name| OffAir {
+			name: name.to_string(),
+			refused: collection.refuses(name),
+			canvas: collection.canvas(Some(name)).unwrap_or(collection.canvas),
+			live: state.seen(name),
 			transition: transition_words(&collection.transition),
-			name,
 		});
 		let path = self.engine.autosave.path();
 		let show = path
@@ -265,8 +248,7 @@ impl Panels {
 			takes: state.takes,
 			shape: shape(self.program_drawn),
 			portrait: self.portrait_drawn.filter(|_| self.portrait.is_some()),
-			cued,
-			studio: self.controls.studio(),
+			off_air,
 		}
 	}
 
@@ -323,7 +305,6 @@ impl Panels {
 			Page::Mix => self.mix(ui, stage),
 			// The program's card in "replay what" is the live picture.
 			Page::Review => self.review(ui, fx, stage, snapshot.shape),
-			Page::Graph => self.graph_page(ui, stage),
 			Page::Mods => self.mods_page(ui, stage),
 		}
 		stage
@@ -540,19 +521,6 @@ impl Panels {
 				// picture or files read from the clipboard.
 				ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
 				self.dropping.paste_from_window();
-			}
-			if self.controls.mods.on(Mod::Multiview) {
-				let open = self.multiview.open();
-				let text = match open {
-					true => "Close the multiview",
-					false => "Open the multiview",
-				};
-				let multiview = ui
-					.add(kit::button(Icon::Detach, text))
-					.on_hover_text("A window for another monitor with every scene and source, live");
-				if multiview.clicked() {
-					self.multiview.set_open(!open);
-				}
 			}
 		});
 	}
@@ -778,7 +746,6 @@ impl Panels {
 		}
 		let tall = layout.arrangement == Arrangement::Tall;
 		self.scenes_strip(ui, snapshot, layout.scenes, tall);
-		super::settings::sought(ui, super::mods::SCENES, layout.scenes);
 		if let Some(panic) = layout.panic {
 			self.panic_key(ui, snapshot, panic, tall);
 		}
@@ -801,28 +768,6 @@ impl Panels {
 			true => rect.shrink(MARGIN),
 			false => rect.shrink2(vec2(MARGIN, 8.0)),
 		};
-		// Studio mode's switch at the strip's end, while its mod is on: right
-		// of a row, under a column.
-		let (room, switch) = match (self.controls.mods.on(Mod::Studio), column) {
-			(false, _) => (room, None),
-			(true, true) => (
-				room.with_max_y(room.bottom() - 30.0 - GAP),
-				Some(Rect::from_min_size(
-					pos2(room.right() - 30.0, room.bottom() - 30.0),
-					Vec2::splat(30.0),
-				)),
-			),
-			(true, false) => (
-				room.with_max_x(room.right() - 30.0 - GAP),
-				Some(Rect::from_center_size(
-					pos2(room.right() - 15.0, room.center().y),
-					Vec2::splat(30.0),
-				)),
-			),
-		};
-		if let Some(switch) = switch {
-			self.studio_switch(ui, snapshot.studio, switch);
-		}
 		let mut action = None;
 		ui.scope_builder(UiBuilder::new().max_rect(room), |ui| {
 			ui.spacing_mut().item_spacing = Vec2::splat(GAP);
@@ -876,7 +821,6 @@ impl Panels {
 		};
 		let spot = match &action {
 			PadAction::Take(name)
-			| PadAction::Cue(name)
 			| PadAction::Edit(name)
 			| PadAction::Safe(name, _)
 			| PadAction::Remove(name)
@@ -889,7 +833,6 @@ impl Panels {
 		};
 		let result = match action {
 			PadAction::Take(name) => crate::controls::take(&mut state, &name).map(drop),
-			PadAction::Cue(name) => crate::controls::cue(&mut state, &name).map(drop),
 			PadAction::Edit(name) => {
 				drop(state);
 				let result = self.open_off_air(&name);
@@ -988,20 +931,16 @@ impl Panels {
 			return response.clicked().then_some(PadAction::Add);
 		};
 		let on_air = snapshot.program.as_deref() == Some(pad.name.as_str());
-		let cued = snapshot.cued.as_ref().is_some_and(|cued| cued.name == pad.name);
+		let edited = snapshot.off_air.as_ref().is_some_and(|scene| scene.name == pad.name);
 		let live = self.engine.on_air().live().is_some();
-		let (tally, tagged) = tally(on_air, live, cued);
+		let (tally, tagged) = tally(on_air, live, edited);
 		// Keyed by the scene, so the keyboard's focus stays with it, and does not
 		// pass to the scene that takes its place in the strip when it goes.
 		let keyed = egui::UiBuilder::new().id(ui.id().with(("pad", &pad.name)));
 		let response = ui
 			.scope_builder(keyed, |ui| self.pad(ui, pad, tally, tagged, width, snapshot))
 			.inner;
-		let click = match snapshot.studio {
-			true => PadAction::Cue(pad.name.clone()),
-			false => PadAction::Take(pad.name.clone()),
-		};
-		let mut action = (response.clicked() && pad.refused.is_none()).then_some(click);
+		let mut action = (response.clicked() && pad.refused.is_none()).then(|| PadAction::Take(pad.name.clone()));
 		response.context_menu(|ui| {
 			if let Some(chosen) = self.pad_menu(ui, snapshot, index) {
 				action = Some(chosen);
@@ -1126,18 +1065,11 @@ impl Panels {
 	fn pad_menu(&mut self, ui: &mut Ui, snapshot: &Snapshot, index: usize) -> Option<PadAction> {
 		let pad = &snapshot.scenes[index];
 		let on_air = snapshot.program.as_deref() == Some(pad.name.as_str());
-		let cued = snapshot.cued.as_ref().is_some_and(|cued| cued.name == pad.name);
 		let mut action = None;
 		let takeable = pad.refused.is_none() || on_air;
 		let take = ui.add_enabled(!on_air && pad.refused.is_none(), egui::Button::new("Take it on air"));
 		if take.clicked() {
 			action = Some(PadAction::Take(pad.name.clone()));
-		}
-		if snapshot.studio {
-			let cue = ui.add_enabled(!on_air && !cued && pad.refused.is_none(), egui::Button::new("Cue it"));
-			if cue.clicked() {
-				action = Some(PadAction::Cue(pad.name.clone()));
-			}
 		}
 		let edit = ui
 			.add_enabled(!on_air, egui::Button::new("Edit off air"))
@@ -1504,9 +1436,7 @@ impl Panels {
 		}
 	}
 
-	/// How the stream reaches viewers: what is wrong and why, each relay, the
-	/// uplink, each track, and each viewer that reports; and what the
-	/// encoders cost, on air or not.
+	/// Local stream problems, relay connections, tracks, and encoder load.
 	pub(super) fn health(&mut self, ui: &mut Ui) {
 		repairs(ui, &self.engine.recorder.repairs());
 		egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1516,11 +1446,11 @@ impl Panels {
 		});
 	}
 
-	/// How the stream reaches viewers, while on air.
+	/// Local stream health and uplink to the relays.
 	fn delivery(&self, ui: &mut Ui) {
 		let report = self.engine.health.lock().unwrap();
 		if report.relays.is_empty() {
-			ui.label("Off air. Once live, this shows how the stream reaches viewers.");
+			ui.label("Off air. Go live to see relay connections and outgoing tracks.");
 			for problem in &report.problems {
 				ui.colored_label(color(problem.verdict), &problem.cause);
 			}
@@ -1562,7 +1492,7 @@ impl Panels {
 		egui::Grid::new("uplink").show(ui, |ui| {
 			ui.label("Uplink");
 			ui.horizontal(|ui| {
-				verdict(ui, uplink.verdict);
+				verdict(ui, uplink.verdict());
 				match &uplink.relay {
 					Some(relay) => ui.weak(format!("to {relay}")),
 					None => ui.weak("no relay connected"),
@@ -1579,12 +1509,15 @@ impl Panels {
 			ui.label(or_unknown(uplink.media.map(health::rate)))
 				.on_hover_text("By every broadcast: the program's and each published scene's");
 			ui.end_row();
-			ui.label("Lost and resent");
-			ui.label(or_unknown(uplink.loss.map(|loss| format!("{:.2}%", loss * 100.0))));
+			ui.label("Sent to relay");
+			ui.label(or_unknown(uplink.sent.map(health::rate)))
+				.on_hover_text("Wire bytes, including protocol overhead and retransmissions");
+			ui.end_row();
+			ui.label("Uplink loss");
+			ui.label(uplink_loss(uplink));
 			ui.end_row();
 		});
 
-		// Each broadcast, with its own viewers beneath it.
 		for broadcast in &report.broadcasts {
 			ui.separator();
 			if report.broadcasts.len() > 1 {
@@ -1593,7 +1526,7 @@ impl Panels {
 					None => ui.strong("Program"),
 				};
 			}
-			broadcast_health(ui, broadcast);
+			tracks_health(ui, ("tracks", &broadcast.name), &broadcast.tracks, false);
 		}
 		if !report.sources.is_empty() {
 			ui.separator();
@@ -1893,6 +1826,17 @@ fn edges(ui: &mut Ui, window: Rect) {
 }
 
 /// `elapsed` as a clock, hours first.
+/// `transition` in a few words, such as "fade, 300 ms".
+pub(super) fn transition_words(transition: &Transition) -> String {
+	let name = transition_name(transition);
+	match transition.duration() {
+		Some(duration) if !matches!(transition, Transition::Stinger { .. }) => {
+			format!("{name}, {} ms", duration.as_millis())
+		}
+		_ => name.to_string(),
+	}
+}
+
 pub(super) fn clock(elapsed: Duration) -> String {
 	let seconds = elapsed.as_secs();
 	format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)

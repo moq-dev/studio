@@ -52,9 +52,8 @@ Five small fixes from
   `×` is always clickable.
 
 Note: `#368` items 1 and 2 were dropped during triage because
-[Drop niche UI pages](/quest/m0/prune/drop-niche-ui-pages.md) deletes
-multiview and [#456](https://github.com/moq-dev/studio/pull/456) deleted
-`earlier` rename tracking.
+multiview is gone and [#456](https://github.com/moq-dev/studio/pull/456)
+deleted `earlier` rename tracking.
 
 ## Closes
 

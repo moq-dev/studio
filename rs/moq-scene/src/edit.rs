@@ -14,6 +14,7 @@ use crate::Error;
 use crate::collection::{
 	Audio, AudioScene, Canvas, Collection, Filter, Item, Layer, Published, Scene, Source, Transition, Video,
 };
+use crate::text::Text;
 
 /// One part of a collection, before and after an edit.
 ///
@@ -342,6 +343,46 @@ impl Change {
 	}
 }
 
+/// `older` then `newer`, as the changes of one edit, as
+/// [`History::record`] joins them, or `None` if they stay apart.
+fn join(older: &[Change], newer: &[Change]) -> Option<Vec<Change>> {
+	// One that adds or removes an item moves the items another change names.
+	let in_place = |change: &Change| {
+		matches!(
+			change,
+			Change::Source {
+				before: Some(_),
+				after: Some(_),
+				..
+			} | Change::Item {
+				before: Some(_),
+				after: Some(_),
+				..
+			}
+		)
+	};
+	if (older.len(), newer.len()) != (1, 1) && !older.iter().chain(newer).all(in_place) {
+		return None;
+	}
+	let mut joined = older.to_vec();
+	let mut shared = false;
+	for change in newer {
+		let merged = joined
+			.iter()
+			.enumerate()
+			.find_map(|(at, older)| Some((at, older.merge(change)?)));
+		match merged {
+			Some((at, merged)) => {
+				joined[at] = merged;
+				shared = true;
+			}
+			None => joined.push(change.clone()),
+		}
+	}
+	joined.retain(|change| !change.is_noop());
+	shared.then_some(joined)
+}
+
 fn conflict(reason: String) -> Error {
 	Error::Conflict(reason)
 }
@@ -578,6 +619,32 @@ impl Draft {
 			before,
 			after: source,
 		})
+	}
+
+	/// Replace the text of the text source called `name`, and resize every
+	/// layer showing it by as much as its picture grew or shrank, in both
+	/// pictures, from its top left corner, so no edit stretches it.
+	pub fn set_text(&mut self, name: &str, text: Text) -> Result<(), Error> {
+		let Some(Source::Text(before)) = self.collection.sources.get(name) else {
+			return Err(Error::Conflict(format!("`{name}` is no longer text")));
+		};
+		let (was, is) = (before.bounds()?, text.bounds()?);
+		self.set_source(name, Some(Source::Text(text)))?;
+		let mut showing = Vec::new();
+		for (layer, items) in self.collection.layers() {
+			for (index, item) in items.iter().enumerate() {
+				if self.collection.capture(&item.source) != name {
+					continue;
+				}
+				let mut item = item.clone();
+				item.resize(was, is);
+				showing.push((layer.clone(), index, item));
+			}
+		}
+		for (layer, index, item) in showing {
+			self.set_item(&layer, index, item)?;
+		}
+		Ok(())
 	}
 
 	/// Set or clear the gain, mute, pan, and delay of the source called `name`.
@@ -997,8 +1064,10 @@ impl History {
 	/// Record `edit`, which was just applied, dropping whatever could be redone.
 	///
 	/// An edit carrying the `gesture` of the newest entry, such as the next
-	/// step of the same drag, joins that entry when both change the same one
-	/// part, so the gesture undoes at once.
+	/// step of the same drag, joins that entry when both change the same part,
+	/// so the gesture undoes at once: that part alone, or with it only sources
+	/// and items replaced where they are, such as a text and the layers that
+	/// grow with it.
 	pub fn record(&mut self, edit: Edit, gesture: Option<u64>) {
 		if edit.changes.is_empty() {
 			return;
@@ -1007,13 +1076,12 @@ impl History {
 		if let Some(gesture) = gesture
 			&& let Some(last) = self.entries.back_mut()
 			&& last.gesture == Some(gesture)
-			&& let ([older], [newer]) = (last.edit.changes.as_slice(), edit.changes.as_slice())
-			&& let Some(merged) = older.merge(newer)
+			&& let Some(joined) = join(&last.edit.changes, &edit.changes)
 		{
-			if merged.is_noop() {
+			if joined.is_empty() {
 				self.entries.pop_back();
 			} else {
-				last.edit.changes = vec![merged];
+				last.edit.changes = joined;
 			}
 			self.position = self.entries.len();
 			return;
@@ -1136,8 +1204,10 @@ impl History {
 
 #[cfg(test)]
 mod tests {
+	use std::time::Duration;
+
 	use super::*;
-	use crate::collection::{Filter, Rect, Rgba};
+	use crate::collection::{Rect, Rgba};
 
 	fn color(rgba: [u8; 4]) -> Source {
 		Source::Color { color: Rgba(rgba) }
@@ -1170,6 +1240,115 @@ mod tests {
 		item.rect.x = x;
 		draft.set_item(&main(), 0, item).unwrap();
 		commit(collection, history, draft, gesture);
+	}
+
+	/// Editing a text resizes each layer showing it with its picture, at the
+	/// scale each is drawn at and in both pictures, and nothing else, as one
+	/// edit; text the face cannot draw changes nothing.
+	#[test]
+	fn an_edited_text_is_never_stretched() {
+		let mut collection = collection();
+		collection.portrait = true;
+		let was = Text::new("Live");
+		let (width, height) = was.bounds().unwrap();
+		let place = |scale: f32| Rect {
+			x: 64.0,
+			y: 32.0,
+			width: width as f32 * scale,
+			height: height as f32 * scale,
+		};
+		collection.sources.insert("title".into(), Source::Text(was));
+		let copy = Source::Clone { source: "title".into() };
+		collection.sources.insert("copy".into(), copy);
+		// Growing by half from its first keyframe to its second.
+		let keyframes = vec![
+			crate::Keyframe::new(Duration::ZERO),
+			crate::Keyframe {
+				width: width as f32 / 2.0,
+				height: height as f32 / 2.0,
+				..crate::Keyframe::new(Duration::from_secs(1))
+			},
+		];
+		collection.scenes[0].items.push(Item {
+			portrait: Some(crate::Placement {
+				rect: place(2.0),
+				..Default::default()
+			}),
+			keyframes,
+			..Item::new("title", place(1.0))
+		});
+		collection.top.push(Item::new("copy", place(0.5)));
+		collection.validate().unwrap();
+
+		let text = Text::new("Live from the studio\nBack soon");
+		let is = text.bounds().unwrap();
+		assert!(is.0 > width && is.1 > height);
+		let mut draft = collection.draft("Edit the text");
+		draft.set_text("title", text).unwrap();
+		let edit = draft.finish().unwrap();
+		let mut edited = collection.clone();
+		edited.apply(&edit).unwrap();
+		let at = |scale: f32| (64.0, 32.0, is.0 as f32 * scale, is.1 as f32 * scale);
+		let place = |rect: Rect| (rect.x, rect.y, rect.width, rect.height);
+		let title = &edited.scenes[0].items[1];
+		assert_eq!(place(title.rect), at(1.0));
+		assert_eq!(place(title.portrait.unwrap().rect), at(2.0));
+		let grown = &title.keyframes[1];
+		assert_eq!((grown.width, grown.height), (is.0 as f32 / 2.0, is.1 as f32 / 2.0));
+		assert_eq!(place(edited.top[0].rect), at(0.5));
+		assert_eq!(edited.scenes[0].items[0], collection.scenes[0].items[0]);
+
+		edited.apply(&edit.inverse()).unwrap();
+		assert_eq!(edited, collection);
+
+		let mut draft = collection.draft("Edit the text");
+		let err = draft.set_text("title", Text::new("日本")).unwrap_err();
+		assert!(err.to_string().contains("`日`"), "{err}");
+		assert_eq!(*draft.collection(), collection);
+	}
+
+	/// Typing a text, its lines growing or not, is one entry, which undoes back
+	/// to the text before it and redoes to the last typed; typing it back is
+	/// none.
+	#[test]
+	fn typing_a_text_is_one_entry() {
+		let mut start = collection();
+		let text = Text::new("a longer line\n");
+		let (width, height) = text.bounds().unwrap();
+		let place = Rect {
+			x: 64.0,
+			y: 64.0,
+			width: width as f32,
+			height: height as f32,
+		};
+		start.sources.insert("title".into(), Source::Text(text));
+		start.scenes[0].items.push(Item::new("title", place));
+		let mut collection = start.clone();
+		let mut history = History::new();
+		let type_text = |collection: &mut Collection, history: &mut History, text: &str| {
+			let mut draft = collection.draft("Edit the text");
+			draft.set_text("title", Text::new(text)).unwrap();
+			commit(collection, history, draft, Some(1));
+		};
+		for text in [
+			"a longer line\nA",
+			"a longer line\nAd",
+			"a longer line\nAda, on a longer one",
+		] {
+			type_text(&mut collection, &mut history, text);
+		}
+		let typed = collection.clone();
+		assert_ne!(typed.scenes[0].items[1].rect, start.scenes[0].items[1].rect);
+		assert_eq!(history.entries().len(), 1);
+		history.undo(&mut collection).unwrap();
+		assert_eq!(collection, start);
+		history.redo(&mut collection).unwrap();
+		assert_eq!(collection, typed);
+
+		let (mut collection, mut history) = (start.clone(), History::new());
+		type_text(&mut collection, &mut history, "a longer line\nA");
+		type_text(&mut collection, &mut history, "a longer line\n");
+		assert_eq!((collection, history.entries().len()), (start, 0));
 	}
 
 	/// Undo walks back through every edit to the start and redo walks forward

@@ -124,8 +124,10 @@ enum View {
 	OnAir,
 	/// On air, the clock clicked, asking before it ends the stream.
 	EndConfirm,
-	/// On air, with the health dot's popover open.
-	OnAirHealth,
+	/// On air, with the health dot's popover or its Details window open.
+	OnAirHealth {
+		details: bool,
+	},
 	/// REVIEW, with this show's recordings and clips, and if `picked`, the
 	/// last 30 seconds held and a stretch picked. With `replays`, the show
 	/// has two replay sources to pick between, and with `markers`, three
@@ -135,8 +137,6 @@ enum View {
 		replays: bool,
 		markers: bool,
 	},
-	/// Studio in Studio mode, with `Interview` cued.
-	Cued,
 	/// A scene, by name, open for editing off air.
 	OffAir(&'static str),
 	/// Studio with the front layer selected, once it kept out of the way:
@@ -158,25 +158,15 @@ enum View {
 	/// `Sam`, who is neither and shares a screen too, and the link just made
 	/// for `Alex`, who has not joined.
 	AddGuests,
-	/// The multiview, as its own window draws it, with the host and the
-	/// highlight picked beside the guests. If `live`, on air in Studio mode
-	/// with `Interview` cued.
-	Multiview {
-		live: bool,
-		/// Whether the host's picture stalled.
-		stalled: bool,
-	},
 	/// Studio on the drop views' show, with a file dragged or dropped on the
 	/// picture.
 	Drop(Drop),
 	/// On the dual-format show, the layer of the scene on program at
-	/// `index`, front first, selected, Studio editing `format`'s picture, in
-	/// Studio mode with the scene `cued` cued, if any, and the scene `off_air`
-	/// open off air, if any.
+	/// `index`, front first, selected, Studio editing `format`'s picture, with
+	/// the scene `off_air` open off air, if any.
 	Dual {
 		format: moq_scene::Format,
 		index: Option<usize>,
-		cued: Option<&'static str>,
 		off_air: Option<&'static str>,
 	},
 	/// The portrait picture of Break, off air, with a picture just added.
@@ -203,7 +193,6 @@ fn dual(format: moq_scene::Format) -> Open {
 		view: View::Dual {
 			format,
 			index: Some(2),
-			cued: None,
 			off_air: None,
 		},
 		size: SIZE,
@@ -218,11 +207,7 @@ impl View {
 		match self {
 			Self::Mix(..) | Self::MixMenu => vec![Mod::Audio],
 			Self::Review { .. } => vec![Mod::Review],
-			Self::Cued | Self::Dual { cued: Some(_), .. } => vec![Mod::Studio],
-			Self::Multiview { live: false, .. } => vec![Mod::Multiview],
-			Self::Multiview { live: true, .. } => vec![Mod::Multiview, Mod::Studio],
 			Self::Setting(Setting::Guests) | Self::GuestsFailed | Self::AddGuests => vec![Mod::Guests],
-			Self::Page(Page::Graph) => vec![Mod::Graph],
 			Self::Linked => vec![Mod::Linked],
 			Self::ModsOn | Self::PagesMenu => Mod::ALL.to_vec(),
 			_ => Vec::new(),
@@ -379,6 +364,9 @@ views! {
 	/// The same with the inspector's More open: its place, crop, blend,
 	/// filters, and its source's own.
 	edit_more: Still, on_show(View::More);
+	/// A text's layer selected: its words, font size, and colors in the
+	/// inspector.
+	edit_text: Still, Open::Studio { view: View::Build { side: Side::Layers, inspect: Inspect::Layer, index: Some(0) }, size: SIZE, show: "text.toml", relay: false };
 	/// The selected layer's keyframes.
 	build_animate: Still, on_show(View::Build { side: Side::Layers, inspect: Inspect::Animate, index: Some(1) });
 	/// Add over the stage, as `A` opens it: one row of buttons.
@@ -414,11 +402,8 @@ views! {
 	/// The camera's layer selected in its slot: no handles to resize it, and
 	/// the source filling its role in the inspector.
 	build_slots_layer: Still, slotted(View::Build { side: Side::Layers, inspect: Inspect::Layer, index: Some(2) });
-	/// Studio mode: the cued scene's pad turns amber, and NEXT docks on the
-	/// picture, edited on air, with TAKE and AUTO.
-	build_studio: Still, on_show(View::Cued);
-	/// A scene open off air: the frame turns amber, and the live picture
-	/// shrinks to a corner beside the banner that takes it live or goes back.
+	/// A scene open off air: its pad and the frame turn amber, and the live
+	/// picture shrinks to a corner beside the banner that takes it live or goes back.
 	/// Layers lists the scene's own alone.
 	build_off_air: Still, on_show(View::OffAir("Break"));
 	/// A scene that cannot go on air opens off air too, its Take it live
@@ -463,15 +448,13 @@ views! {
 	build_dual: Still, dual(moq_scene::Format::Landscape);
 	/// It in a half-size window: the chip keeps clear of the tabs, or leaves
 	/// the choice to the inspector where there is no room.
-	build_dual_compact: Still, Open::Studio { view: View::Dual { format: moq_scene::Format::Landscape, index: Some(2), cued: None, off_air: None }, size: HALF, show: "dual.toml", relay: false };
-	/// Studio mode on it: NEXT shows the cued scene in both formats.
-	build_dual_studio: Still, Open::Studio { view: View::Dual { format: moq_scene::Format::Landscape, index: None, cued: Some("Guests"), off_air: None }, size: SIZE, show: "dual.toml", relay: false };
+	build_dual_compact: Still, Open::Studio { view: View::Dual { format: moq_scene::Format::Landscape, index: Some(2), off_air: None }, size: HALF, show: "dual.toml", relay: false };
 	/// Editing the portrait picture: the camera's handles at its portrait
 	/// place, the landscape picture small beside it.
 	build_dual_portrait: Still, dual(moq_scene::Format::Portrait);
 	/// A scene laid out by slots on it, open off air in portrait: its own
 	/// arrangement there, a row, which the inspector picks.
-	build_dual_slots: Still, Open::Studio { view: View::Dual { format: moq_scene::Format::Portrait, index: None, cued: None, off_air: Some("Guests") }, size: SIZE, show: "dual.toml", relay: false };
+	build_dual_slots: Still, Open::Studio { view: View::Dual { format: moq_scene::Format::Portrait, index: None, off_air: Some("Guests") }, size: SIZE, show: "dual.toml", relay: false };
 	/// Editing the portrait picture of a scene off air, a 16:9 picture just
 	/// added from Add: a picture-in-picture in each, cropped evenly to the
 	/// portrait inset's shape rather than squeezed into it.
@@ -553,16 +536,13 @@ views! {
 	/// under the destinations, and how viewers may treat a source, as a
 	/// sound alone, with no layer to inspect, sets it.
 	settings_destinations_published: Still, Open::Studio { view: View::SettingAt(Setting::Destinations, "Priority"), size: SIZE, show: "published.toml", relay: false };
-	/// GRAPH: the scene graph, filling the page.
-	graph: Still, on_show(View::Page(Page::Graph));
 	/// Studio with a layer selected and Linked layers on.
 	build_linked: Still, on_show(View::Linked);
 	/// The command palette as its key opens it: every action that can run
 	/// now, each with its key, before the pages, settings, and what can be
 	/// added.
 	palette: Still, on_show(View::Palette(""));
-	/// The palette finding what `take` names: the scenes, as TAKE is Studio
-	/// mode's, off.
+	/// The palette finding what `take` names: the scenes.
 	palette_found: Still, on_show(View::Palette("take"));
 	/// The palette finding a setting by its name.
 	palette_setting: Still, on_show(View::Palette("frame"));
@@ -583,25 +563,16 @@ views! {
 	/// On air, the clock clicked: End stream or Keep live.
 	end_confirm: Live, relayed(View::EndConfirm);
 	/// On air, the health dot's popover: the worst problem, every
-	/// destination, the viewers, and the encoder.
-	on_air_health: Live, relayed(View::OnAirHealth);
+	/// destination, the uplink, and the encoder.
+	on_air_health: Live, relayed(View::OnAirHealth { details: false });
+	/// Details on air, with the relay, uplink, tracks and encoders.
+	on_air_health_details: Live, relayed(View::OnAirHealth { details: true });
 	/// Settings, Destinations: the relay, its token, and the broadcast's
 	/// name, with the failover and on demand under Advanced.
 	settings_destinations: Still, on_show(View::Setting(Setting::Destinations));
 	/// Settings, Destinations with `--connect` set: the flag's relay, locked,
 	/// and the token kept for it.
 	settings_destinations_flagged: Live, relayed(View::Setting(Setting::Destinations));
-	/// The multiview off air: every scene and the sources picked, the scene
-	/// the stream opens on amber, and the clock, which keeps it from being
-	/// still.
-	multiview: Live, on_show(View::Multiview { live: false, stalled: false });
-	/// The multiview with the host's camera stalled: its tile and each scene
-	/// tile showing it carry the amber badge, and its picture says so.
-	multiview_stalled: Live, on_show(View::Multiview { live: false, stalled: true });
-	/// The multiview on air in Studio mode: the scene on air framed in the
-	/// accent, the cued one amber, and the sources the live picture shows
-	/// dotted.
-	multiview_on_air: Live, relayed(View::Multiview { live: true, stalled: false });
 }
 
 /// Draw the view `name` opens into `$SHOTS_DIR/<name>.png`, twice if it is
@@ -1427,16 +1398,10 @@ fn the_palette_finds_and_runs_anything() {
 	run(&mut harness, "unmute mic");
 	assert!(!muted("mic"), "and unmuted it");
 
-	// TAKE with nothing cued says why, and Enter leaves it open, with
-	// Studio mode's mod on, as it is not listed otherwise.
-	run(&mut harness, "take the cued");
-	assert!(harness.query_by_label("Take the cued scene").is_none(), "unlisted");
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-	enable(&mut harness, &[Mod::Studio]);
-	run(&mut harness, "take the cued");
-	let take = harness.get_by_label("Take the cued scene");
-	assert!(take.accesskit_node().is_disabled(), "it cannot run");
+	// End stream off air says why, and Enter leaves the palette open.
+	run(&mut harness, "end stream");
+	let end = harness.get_by_label("End stream");
+	assert!(end.accesskit_node().is_disabled(), "it cannot run");
 	assert_eq!(program().as_deref(), Some("Break"));
 	assert!(harness.query_by_role(Role::TextInput).is_some(), "still open");
 	harness.key_press(egui::Key::Escape);
@@ -1558,8 +1523,8 @@ fn the_palette_finds_and_runs_anything() {
 /// key is missing still opens, and once the key is back, Try again joins its
 /// room. The Guests pane refuses a room guests could not join, saying why,
 /// and moves to the room it saves at once, off air. The recordings folder
-/// moves only once no recording is under way. The scene graph, switched
-/// on in MODS, adds its GRAPH page, where its Show me goes.
+/// moves only once no recording is under way. Audio scenes & routes, switched
+/// on in MODS, adds its MIX page, where its Show me goes.
 /// It draws no view.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
@@ -1735,28 +1700,28 @@ fn settings_change_the_show_and_move_the_guests() {
 	let saved = std::fs::read_to_string("show.stream.toml").unwrap();
 	assert!(!saved.contains("recordings"), "{saved}");
 
-	// MODS, from the title bar, switches the scene graph on, which adds its
-	// GRAPH page, where its Show me goes.
+	// MODS, from the title bar, switches Audio scenes & routes on, which adds
+	// its MIX page, where its Show me goes.
 	harness.key_press(egui::Key::Escape);
 	harness.run_steps(2);
 	assert!(harness.query_by_label("Recording").is_none(), "Settings closed");
-	assert!(harness.query_by_label("Graph").is_none(), "Scene graph is off");
+	assert!(harness.query_by_label("Mix").is_none(), "Audio scenes & routes is off");
 	harness.get_by_label("Mods").click();
 	harness.run_steps(2);
 	harness
-		.get_by_role_and_label(Role::CheckBox, "Scene graph")
+		.get_by_role_and_label(Role::CheckBox, "Audio scenes & routes")
 		.scroll_to_me();
 	harness.run_steps(2);
 	harness
-		.get_by_role_and_label(Role::CheckBox, "Scene graph")
+		.get_by_role_and_label(Role::CheckBox, "Audio scenes & routes")
 		.click_accesskit();
 	harness.run_steps(2);
-	harness.get_by_label("Show me Scene graph").click();
+	harness.get_by_label("Show me Audio scenes & routes").click();
 	harness.run_steps(2);
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		unreachable!("the studio is open")
 	};
-	assert_eq!(studio.shown().0, Page::Graph, "the graph is open");
+	assert_eq!(studio.shown().0, Page::Mix, "the mix is open");
 
 	drop(harness);
 	quit(engine, &started, &runtime);
@@ -2295,6 +2260,126 @@ fn the_show_menu_switches_shows() {
 	quit(engine, &started, &runtime);
 }
 
+/// Add's Text adds a lower third, selected, whose words the inspector edits as
+/// they are typed: the layer grows with them at its own shape and place, the
+/// picture shows them, a character the font lacks is refused with the rest
+/// kept and the keyboard still in the field, one undo takes the typing back,
+/// and undo in another text's field never brings this one's words there. One
+/// undo takes a drag in a color's popup back too. It draws no view.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn text_is_edited_as_it_is_typed() {
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let text = show::first(moq_scene::Canvas::default(), false)
+		.unwrap()
+		.to_toml()
+		.unwrap();
+	std::fs::write("show.toml", text).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started");
+	// The text source and its layer's rect.
+	let shown = || {
+		let state = engine.state.lock().unwrap();
+		let collection = state.collection();
+		let item = collection.scenes[0].items.last().expect("text is added");
+		let Some(Source::Text(text)) = collection.sources.get(&item.source) else {
+			panic!("the layer shows text")
+		};
+		(text.clone(), item.rect)
+	};
+	let fits = |(text, rect): &(moq_scene::Text, moq_scene::Rect)| {
+		let (width, height) = text.bounds().unwrap();
+		assert_eq!(
+			(rect.width, rect.height),
+			(width as f32, height as f32),
+			"{:?}",
+			text.text
+		);
+	};
+
+	harness.key_press(egui::Key::A);
+	harness.run_steps(2);
+	harness.get_by_label("Add text").click();
+	harness.run_steps(4);
+	let added = shown();
+	fits(&added);
+	let canvas = moq_scene::Canvas::default();
+	assert!(
+		added.1.x > 0.0 && added.1.y > canvas.height as f32 / 2.0,
+		"a lower third"
+	);
+
+	harness.get_by_role_and_label(Role::MultilineTextInput, "Text").click();
+	harness.run_steps(2);
+	harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+	for typed in ["Ada", "\u{1f389}"] {
+		harness.event(egui::Event::Text(typed.into()));
+		harness.run_steps(2);
+	}
+	assert_eq!(shown().0.text, "Ada", "what the font lacks is refused");
+	assert!(
+		harness
+			.query_by_label_contains("only Latin, Greek, and Cyrillic")
+			.is_some()
+	);
+	for typed in [" Love", "lace"] {
+		harness.event(egui::Event::Text(typed.into()));
+		harness.run_steps(2);
+	}
+	let typed = shown();
+	assert_eq!(typed.0.text, "Ada Lovelace", "typed on after the refusal");
+	fits(&typed);
+	assert_eq!((typed.1.x, typed.1.y), (added.1.x, added.1.y), "from where it was");
+	{
+		let state = engine.state.lock().unwrap();
+		let name = &state.collection().scenes[0].items.last().unwrap().source;
+		assert_eq!(state.sources.get(name).unwrap().status(), Status::Live);
+	}
+
+	engine.state.lock().unwrap().undo().unwrap();
+	assert_eq!(shown(), added, "one undo takes the typing back");
+
+	harness.run_steps(2);
+	harness.event(egui::Event::Text("Grace".into()));
+	harness.run_steps(2);
+	assert!(shown().0.text.contains("Grace"));
+	harness.get_by_label("Add a layer").click();
+	harness.run_steps(2);
+	harness.get_by_label("Add text").click();
+	harness.run_steps(4);
+	assert_eq!(shown(), added, "another text on top");
+	harness.get_by_role_and_label(Role::MultilineTextInput, "Text").click();
+	harness.run_steps(2);
+	harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+	harness.run_steps(2);
+	assert_eq!(shown(), added, "its field has nothing of the other's to undo");
+
+	// Dragging in a color's popup is one step too.
+	let button = harness.get_by_label("Text color").rect();
+	harness.get_by_label("Text color").click();
+	harness.run_steps(2);
+	// In the square of shades, below the button and ending under its right.
+	let from = button.right_bottom() + egui::vec2(-200.0, 120.0);
+	harness.hover_at(from);
+	harness.run_steps(1);
+	harness.drag_at(from);
+	harness.run_steps(1);
+	let mut colors = std::collections::BTreeSet::new();
+	for step in 1..=4 {
+		harness.hover_at(from + egui::vec2(step as f32 * 15.0, 0.0));
+		harness.run_steps(1);
+		colors.insert(shown().0.color.0);
+	}
+	harness.drop_at(from + egui::vec2(60.0, 0.0));
+	harness.run_steps(2);
+	assert!(colors.len() > 2, "the drag colors the text: {colors:?}");
+	engine.state.lock().unwrap().undo().unwrap();
+	assert_eq!(shown(), added, "one undo takes the color back");
+}
+
 /// On Studio, a layer row's menu hides, locks, reorders, and duplicates its
 /// layer, offering a copy of its own only with Linked layers on; Delete
 /// removes the selected layer but not a locked one, and Escape lets go of
@@ -2573,15 +2658,14 @@ fn a_row_dropped_on_a_slot_after_a_guest_appears_moves_nothing() {
 	quit(engine, &started, &runtime);
 }
 
-/// Studio mode, driven as a person does: its switch turns it on, a pad then
-/// cues its scene rather than taking it, and TAKE puts it on air. NEXT's Edit
-/// opens the cued scene off air on Studio, Back to live keeps it cued, and
-/// the card's close clears it. Off again, a pad's menu opens a scene off air,
-/// whose own layers Studio lists and selects, and the banner's Take it live
-/// takes it, keeping the selection on the scene now live. It draws no view.
+/// Editing off air, driven as a person does: a pad's menu opens its scene off
+/// air, which Back to live leaves. Open again, Studio lists and selects the
+/// scene's own layers, and the banner's Take it live takes it, keeping the
+/// selection on the scene now live. Another pad pressed takes its scene, and
+/// nothing is left open off air. It draws no view.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
-fn studio_mode_cues_and_takes() {
+fn a_scene_is_edited_off_air_and_taken() {
 	let (_show, runtime, gpu) = lavapipe();
 	let _entered = runtime.enter();
 	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -2594,18 +2678,23 @@ fn studio_mode_cues_and_takes() {
 		Default::default(),
 	);
 	harness.step();
-	enable(&mut harness, &[Mod::Studio]);
 	let engine = started.get().expect("the studio started").clone();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
 		.expect("the sources and pictures settle");
-	// The scene on program, and the one cued.
+	// The scene on program, and the one open off air.
 	let staged = || {
 		let state = engine.state.lock().unwrap();
 		let program = state.compositor.program_scene().map(str::to_string);
-		(program, state.cued().map(str::to_string))
+		(program, state.off_air().map(str::to_string))
 	};
-	let scenes = |program: &str, cued: Option<&str>| (Some(program.to_string()), cued.map(str::to_string));
+	let scenes = |program: &str, off_air: Option<&str>| (Some(program.to_string()), off_air.map(str::to_string));
+	let open = |harness: &mut Harness<'_, Window>, scene: &str| {
+		harness.get_by_label(scene).click_secondary();
+		harness.run_steps(2);
+		harness.get_by_label("Edit off air").click();
+		harness.run_steps(2);
+	};
 	let selected = |harness: &mut Harness<'_, Window>| {
 		let App::Studio(studio) = &mut harness.state_mut().app else {
 			unreachable!()
@@ -2614,33 +2703,17 @@ fn studio_mode_cues_and_takes() {
 	};
 	assert_eq!(staged(), scenes("Main", None));
 
-	harness.get_by_label("Studio mode").click();
-	harness.run_steps(2);
-	harness.get_by_label("Interview").click();
-	harness.run_steps(2);
-	assert_eq!(staged(), scenes("Main", Some("Interview")), "the pad cued its scene");
-	harness.get_by_label("TAKE").click();
-	harness.run_steps(2);
-	assert_eq!(staged(), scenes("Interview", None), "TAKE put it on air");
-
-	harness.get_by_label("Main").click();
-	harness.run_steps(2);
-	harness.get_by_label("Edit").click();
-	harness.run_steps(2);
+	open(&mut harness, "Interview");
+	assert_eq!(staged(), scenes("Main", Some("Interview")), "open off air, not taken");
 	harness.get_by_label("Back to live").click();
 	harness.run_steps(2);
-	assert_eq!(staged(), scenes("Interview", Some("Main")), "Studio mode keeps it cued");
-	harness.get_by_label("Clear the cue").click();
-	harness.run_steps(2);
-	assert_eq!(staged(), scenes("Interview", None));
+	assert_eq!(staged(), scenes("Main", None));
 
-	harness.get_by_label("Studio mode").click();
+	harness.get_by_label("Interview").click();
 	harness.run_steps(2);
-	harness.get_by_label("Main").click_secondary();
-	harness.run_steps(2);
-	harness.get_by_label("Edit off air").click();
-	harness.run_steps(2);
-	assert_eq!(staged(), scenes("Interview", Some("Main")), "open off air, not taken");
+	assert_eq!(staged(), scenes("Interview", None), "the pad took its scene");
+	open(&mut harness, "Main");
+	assert_eq!(staged(), scenes("Interview", Some("Main")));
 	// Studio lists the layers of the scene open off air.
 	harness.get_all_by_label("bar").next().unwrap().click();
 	harness.run_steps(2);
@@ -2649,6 +2722,12 @@ fn studio_mode_cues_and_takes() {
 	harness.run_steps(2);
 	assert_eq!(staged(), scenes("Main", None), "taken live");
 	assert!(selected(&mut harness), "the bar stays selected, its scene now live");
+
+	open(&mut harness, "Break");
+	assert_eq!(staged(), scenes("Main", Some("Break")));
+	harness.get_by_label("Interview").click();
+	harness.run_steps(2);
+	assert_eq!(staged(), scenes("Interview", None), "another pad's scene leaves it");
 
 	drop(harness);
 	quit(engine, &started, &runtime);
@@ -3103,7 +3182,7 @@ fn a_narrow_window_picks_a_page_from_its_menu() {
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
 	};
-	for each in [Mod::Audio, Mod::Review, Mod::Graph] {
+	for each in [Mod::Audio, Mod::Review] {
 		studio.switch(each, true);
 	}
 	harness.run_steps(4);
@@ -3111,12 +3190,12 @@ fn a_narrow_window_picks_a_page_from_its_menu() {
 
 	harness.get_by_label(crate::ui::PAGES).click();
 	harness.run_steps(4);
-	harness.get_by_label("Graph").click();
+	harness.get_by_label("Mix").click();
 	harness.run_steps(4);
 	let App::Studio(studio) = &harness.state().app else {
 		panic!("the studio stays open")
 	};
-	assert_eq!(studio.shown().0, Page::Graph);
+	assert_eq!(studio.shown().0, Page::Mix);
 }
 
 /// While a mod is off, its feature is held back where no page shows it: a
@@ -3206,9 +3285,8 @@ fn a_mod_off_holds_its_feature_back() {
 }
 
 /// Each mod's Show me on MODS goes where the mod shows and lights what it
-/// added there: a page's tab, a Settings pane or row, the scenes' strip, or
-/// the inspector of a layer it selects, or opens the multiview. It draws no
-/// view.
+/// added there: a page's tab, a Settings pane or row, or the inspector of a
+/// layer it selects. It draws no view.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
 fn show_me_goes_where_each_mod_shows() {
@@ -3246,36 +3324,29 @@ fn show_me_goes_where_each_mod_shows() {
 		let App::Studio(studio) = &mut harness.state_mut().app else {
 			unreachable!("the studio is open")
 		};
-		let (page, setting, multiview) = studio.shown();
+		let shown = studio.shown();
 		let selected = studio.selected();
 		let (want, lit) = match which {
-			Mod::Audio => ((Page::Mix, None), Some("Mix")),
-			Mod::Review => ((Page::Review, None), Some("Review")),
-			Mod::Graph => ((Page::Graph, None), Some("Graph")),
-			Mod::Studio => ((Page::Studio, None), Some("Scenes")),
-			Mod::Layout => ((Page::Studio, None), Some("Slot")),
-			Mod::Linked => ((Page::Studio, None), Some("Linked")),
-			Mod::Formats => ((Page::Mods, Some(Setting::Show)), Some("Format")),
-			Mod::Guests => ((Page::Mods, Some(Setting::Guests)), Some("Guests")),
+			Mod::Audio => ((Page::Mix, None), "Mix"),
+			Mod::Review => ((Page::Review, None), "Review"),
+			Mod::Layout => ((Page::Studio, None), "Slot"),
+			Mod::Linked => ((Page::Studio, None), "Linked"),
+			Mod::Formats => ((Page::Mods, Some(Setting::Show)), "Format"),
+			Mod::Guests => ((Page::Mods, Some(Setting::Guests)), "Guests"),
 			Mod::Published => (
 				(Page::Mods, Some(Setting::Destinations)),
-				Some("Publish a scene as its own broadcast"),
+				"Publish a scene as its own broadcast",
 			),
-			Mod::Multiview => ((Page::Mods, None), None),
 		};
-		assert_eq!((page, setting), want, "{which:?}");
-		if let Some(lit) = lit {
-			assert!(crate::ui::Studio::lit(&harness.ctx, lit), "{which:?} lights {lit}");
-		} else {
-			assert!(multiview, "{which:?} opens its window");
-		}
+		assert_eq!(shown, want, "{which:?}");
+		assert!(crate::ui::Studio::lit(&harness.ctx, lit), "{which:?} lights {lit}");
 		if matches!(which, Mod::Layout | Mod::Linked) {
 			assert!(selected, "{which:?} selects a layer to inspect");
 		}
 		let App::Studio(studio) = &mut harness.state_mut().app else {
 			unreachable!("the studio is open")
 		};
-		studio.close_windows();
+		studio.close_settings();
 		harness.run_steps(2);
 	}
 	drop(harness);
@@ -3528,90 +3599,6 @@ fn switched_off(show: String, which: Mod, sounds: &[&str]) {
 	assert!(controls.mods.on(which), "{which:?} back on with it");
 
 	drop(controls);
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// The show's menu opens the multiview. On it, a click on
-/// a scene's tile takes it, or cues it in Studio mode, a source's menu leaves
-/// it out, and the sources' popover picks one: on a real engine. It draws no
-/// view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn the_multiview_takes_cues_and_picks() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	// A scene of its own size, which the program refuses.
-	let published = std::fs::read_to_string(fixture.join("shots/published.toml")).unwrap();
-	let vertical = &published[published.find("[[scenes]]\nname = \"Vertical\"").unwrap()..];
-	let show = std::fs::read_to_string(fixture.join("shots/show.toml")).unwrap();
-	std::fs::write("show.toml", format!("{show}\n{vertical}")).unwrap();
-	let (mut harness, started, _) = window(
-		start(launch(&gpu), stream(None), &runtime),
-		&gpu,
-		&runtime,
-		SIZE,
-		Default::default(),
-	);
-	harness.step();
-	enable(&mut harness, &[Mod::Multiview, Mod::Studio]);
-	let engine = started.get().expect("the studio started").clone();
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
-		.expect("the sources and pictures settle");
-	let staged = || {
-		let state = engine.state.lock().unwrap();
-		let program = state.compositor.program_scene().map(str::to_string);
-		(program, state.cued().map(str::to_string))
-	};
-	let scenes = |program: &str, cued: Option<&str>| (Some(program.to_string()), cued.map(str::to_string));
-
-	// Embedded in the window here, as egui draws a viewport where it opens no
-	// native windows.
-	assert!(harness.query_by_label("Sources shown").is_none());
-	harness.get_by_label("The show").click();
-	harness.run_steps(2);
-	harness.get_by_label("Open the multiview").click();
-	harness.run_steps(4);
-	assert!(harness.query_by_label("Sources shown").is_some(), "opened");
-
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		unreachable!("the studio is open")
-	};
-	studio.multiview_alone(&[]);
-	harness.run_steps(2);
-	assert_eq!(staged(), scenes("Main", None));
-	harness.get_by_label("Interview").click();
-	harness.run_steps(2);
-	assert_eq!(staged(), scenes("Interview", None), "the tile took its scene");
-	harness.get_by_label("Vertical").click();
-	harness.run_steps(2);
-	assert_eq!(staged(), scenes("Interview", None), "a refused scene stays off");
-
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		unreachable!("the studio is open")
-	};
-	studio.studio_mode(true);
-	harness.run_steps(2);
-	harness.get_by_label("Break").click();
-	harness.run_steps(2);
-	assert_eq!(staged(), scenes("Interview", Some("Break")), "the tile cued its scene");
-
-	assert!(harness.query_by_label("guest").is_some(), "a guest is shown by default");
-	harness.get_by_label("guest").click_secondary();
-	harness.run_steps(2);
-	harness.get_by_label("Leave out of the multiview").click();
-	harness.run_steps(2);
-	assert!(harness.query_by_label("guest").is_none(), "left out");
-	harness.get_by_label("Sources shown").click();
-	harness.run_steps(2);
-	harness.get_by_label("host").click();
-	harness.run_steps(2);
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-	assert!(harness.query_by_label("host").is_some(), "picked");
-
 	drop(harness);
 	quit(engine, &started, &runtime);
 }
@@ -3871,36 +3858,16 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		| View::ShowMenuLive
 		| View::OnAir
 		| View::EndConfirm
-		| View::OnAirHealth => {}
-		View::Cued => {
-			studio.studio_mode(true);
-			studio.cue("Interview");
-		}
+		| View::OnAirHealth { .. } => {}
 		View::OffAir(scene) => studio.edit_off_air(scene),
 		// The game's window, the back one of three over the black.
 		View::Dark => studio.build(Side::Layers, Inspect::Layer, Some(2)),
 		View::Stalled => studio.build(Side::Layers, Inspect::Layer, Some(1)),
 		View::Joined => studio.build(Side::Layers, Inspect::Layer, None),
-		View::Multiview { live, .. } => {
-			studio.multiview_alone(&["host", "highlight"]);
-			if *live {
-				studio.studio_mode(true);
-				studio.cue("Interview");
-			}
-		}
 		View::Drop(_) => studio.build(Side::Layers, Inspect::Layer, None),
-		View::Dual {
-			format,
-			index,
-			cued,
-			off_air,
-		} => {
+		View::Dual { format, index, off_air } => {
 			studio.build(Side::Layers, Inspect::Layer, *index);
 			studio.edit_format(*format);
-			if let Some(cued) = cued {
-				studio.studio_mode(true);
-				studio.cue(cued);
-			}
 			if let Some(scene) = off_air {
 				studio.edit_off_air(scene);
 			}
@@ -3922,7 +3889,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			use winit::keyboard::KeyCode;
 			studio.bind(&Action::Panic, key(KeyCode::F9, "F9"));
 			studio.bind(&Action::Scene("Main".into()), key(KeyCode::F1, "F1"));
-			studio.bind(&Action::Cut, key(KeyCode::Numpad0, "0"));
+			studio.bind(&Action::Record, key(KeyCode::Numpad0, "0"));
 		}
 		View::Review { picked, markers, .. } => {
 			studio.turn(Page::Review);
@@ -3946,7 +3913,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		let dark = Duration::from_secs(12);
 		engine.state.lock().unwrap().dark.insert("game".into(), dark);
 	}
-	if let View::Stalled | View::Multiview { stalled: true, .. } = view {
+	if let View::Stalled = view {
 		let stalled = Duration::from_secs(4);
 		engine.state.lock().unwrap().stalled.insert("host".into(), stalled);
 	}
@@ -3978,16 +3945,18 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 	}
 	if let View::OnAir
 	| View::EndConfirm
-	| View::OnAirHealth
+	| View::OnAirHealth { .. }
 	| View::OnAirSetting(_)
 	| View::Restart
-	| View::ShowMenuLive
-	| View::Multiview { live: true, .. } = view
+	| View::ShowMenuLive = view
 	{
 		controls.go_live().expect("going live starts");
 		runtime
 			.block_on(kio::clock::timeout(SETTLE, async {
-				while engine.on_air().live().is_none() {
+				// The rate in Health takes two samples of the live stream.
+				while engine.on_air().live().is_none()
+					|| (matches!(view, View::OnAirHealth { .. }) && engine.health.lock().unwrap().uplink.sent.is_none())
+				{
 					kio::clock::sleep(Duration::from_millis(20)).await;
 				}
 			}))
@@ -4060,7 +4029,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 				loop {
 					let landed = {
 						let state = engine.state.lock().unwrap();
-						let item = &state.collection().scenes[0].items[1];
+						let item = state.collection().scenes[0].items.last().unwrap();
 						let placement = state.compositor.placement(item.id);
 						placement.is_some_and(|placement| {
 							let slot = placement
@@ -4108,13 +4077,26 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 				harness.run_steps(2);
 			}))
 			.expect("both pictures send"),
-		View::OnAirHealth => {
+		View::OnAirHealth { details } => {
 			let pill = ["Healthy", "Starting", "Degraded", "Unhealthy"]
 				.into_iter()
 				.find_map(|name| harness.query_by_label(name))
 				.expect("the health dot");
 			pill.click();
 			harness.run_steps(2);
+			if *details {
+				harness.get_by_label("Details").click();
+				harness.run_steps(4);
+				harness.get_by_label("Round trip");
+				harness.get_by_label("Media written");
+			} else {
+				harness.get_by_label("Encoder");
+			}
+			harness.get_by_label("Sent to relay");
+			harness.get_by_label("Uplink loss");
+			for label in ["Watching", "Viewers", "Reporting"] {
+				assert!(harness.query_by_label(label).is_none(), "{label}");
+			}
 		}
 		View::MixMenu => {
 			harness.get_by_label("Audio scene Headphones").click_secondary();

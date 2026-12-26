@@ -31,7 +31,6 @@
       nixpkgs,
       flake-utils,
       rust-overlay,
-      quest,
       ...
     }:
     flake-utils.lib.eachSystem
@@ -62,8 +61,6 @@
               "rust-analyzer"
             ];
           };
-
-          quest-cli = quest.packages.${system}.default;
 
           # Libraries the window opens at runtime rather than links: winit
           # dlopens X11, Wayland, and xkbcommon, and wgpu dlopens the Vulkan
@@ -185,8 +182,6 @@
           };
         in
         {
-          packages.quest = quest-cli;
-
           devShells.default = pkgs.mkShell {
             packages =
               with pkgs;
@@ -202,9 +197,9 @@
                 pkg-config
                 # libclang for the bindgen builds (pipewire, VAAPI).
                 rustPlatform.bindgenHook
-                # stylo's build script (Blitz's CSS engine) runs python3. On
-                # macOS, /usr/bin/python3 is an xcrun shim that fails under
-                # this shell's SDK.
+                # packaging/macos/dmg.sh makes a venv with python3. On macOS,
+                # /usr/bin/python3 is an xcrun shim that fails under this
+                # shell's SDK.
                 python3
                 cargo-nextest
                 cargo-deny

@@ -747,10 +747,6 @@ struct Events<'a> {
 	closed: Arc<AtomicBool>,
 	/// Set once the loop ends, which the window's last save reads.
 	exiting: Arc<AtomicBool>,
-	/// The studio's own window, the first to hear an event: the multiview's
-	/// opens after it, closing that one closes nothing else, and typing into
-	/// the studio's holds back no key pressed in it.
-	root: Option<winit::window::WindowId>,
 	/// The engine once the studio is built, to end on the way out.
 	started: Arc<Started>,
 	runtime: tokio::runtime::Handle,
@@ -772,7 +768,6 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for Events<'_> {
 	}
 
 	fn window_event(&mut self, event_loop: &ActiveEventLoop, id: winit::window::WindowId, event: WindowEvent) {
-		let root = *self.root.get_or_insert(id) == id;
 		match &event {
 			// A synthetic press is a key held as the window gained focus.
 			WindowEvent::KeyboardInput {
@@ -781,12 +776,12 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for Events<'_> {
 				..
 			} if event.state.is_pressed() => {
 				let name = event.key_without_modifiers();
-				if !self.keyboard.pressed(event.physical_key, name, event.repeat, root) {
+				if !self.keyboard.pressed(event.physical_key, name, event.repeat) {
 					return;
 				}
 			}
 			WindowEvent::ModifiersChanged(modifiers) => self.keyboard.modifiers(modifiers.state()),
-			WindowEvent::CloseRequested if root => self.closed.store(true, Ordering::Relaxed),
+			WindowEvent::CloseRequested => self.closed.store(true, Ordering::Relaxed),
 			_ => {}
 		}
 		self.eframe.window_event(event_loop, id, event);
@@ -948,7 +943,6 @@ fn run(
 		keyboard,
 		closed: closed.clone(),
 		exiting,
-		root: None,
 		started,
 		runtime,
 		unsaved: false,

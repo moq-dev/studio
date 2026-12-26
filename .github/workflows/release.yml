@@ -55,6 +55,9 @@ jobs:
   release-checks:
     needs: preflight
     uses: ./.github/workflows/release-checks.yml
+    permissions:
+      contents: read
+      id-token: write
     with:
       mode: ${{ inputs.dry_run && 'release-dry-run' || 'release' }}
 

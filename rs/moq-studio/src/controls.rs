@@ -22,15 +22,8 @@ use crate::stream::{Stream, Switched};
 /// button. Bindings are saved by the variant's name.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Action {
-	/// TAKE: put the cued scene on program at once.
-	Cut,
-	/// AUTO: take the cued scene to program by the show's transition.
-	Transition,
-	/// Take a scene, by name, on program by the show's transition, or cue it
-	/// while Studio mode is on.
+	/// Take a scene, by name, on program by the show's transition.
 	Scene(String),
-	/// Turn Studio mode on or off.
-	StudioMode,
 	/// Play the stretch of the recent past REVIEW picks in its replay source.
 	Replay,
 	/// Save the stretch of the recent past REVIEW picks as a clip.
@@ -54,7 +47,6 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
 	Live,
-	StudioMode,
 	Scenes,
 	Sounds,
 	Review,
@@ -62,12 +54,11 @@ pub enum Group {
 
 impl Group {
 	/// Each group, in the order the Hotkeys pane and the palette list them.
-	pub const ALL: [Self; 5] = [Self::Live, Self::StudioMode, Self::Scenes, Self::Sounds, Self::Review];
+	pub const ALL: [Self; 4] = [Self::Live, Self::Scenes, Self::Sounds, Self::Review];
 
 	pub fn name(self) -> &'static str {
 		match self {
 			Self::Live => "Live",
-			Self::StudioMode => "Studio mode",
 			Self::Scenes => "Scenes",
 			Self::Sounds => "Sounds",
 			Self::Review => "Review",
@@ -96,7 +87,7 @@ struct Fixed {
 /// The actions every show has, each registered once, in the order the
 /// Hotkeys pane and the palette list them within their group. Each scene and
 /// sound adds its own: see [`Action::listed`].
-const FIXED: [Fixed; 10] = [
+const FIXED: [Fixed; 7] = [
 	Fixed {
 		action: Action::GoLive,
 		group: Group::Live,
@@ -128,30 +119,6 @@ const FIXED: [Fixed; 10] = [
 		name: "Start or stop recording",
 		detail: None,
 		words: &["rec"],
-	},
-	Fixed {
-		action: Action::StudioMode,
-		group: Group::StudioMode,
-		id: "studio-mode",
-		name: "Turn Studio mode on or off",
-		detail: None,
-		words: &["preview", "cue"],
-	},
-	Fixed {
-		action: Action::Cut,
-		group: Group::StudioMode,
-		id: "cut",
-		name: "Take the cued scene",
-		detail: None,
-		words: &["cut"],
-	},
-	Fixed {
-		action: Action::Transition,
-		group: Group::StudioMode,
-		id: "transition",
-		name: "Auto: take the cued scene by the transition",
-		detail: None,
-		words: &["fade"],
 	},
 	Fixed {
 		action: Action::Replay,
@@ -215,7 +182,6 @@ impl Action {
 	/// The mod it belongs to, which must be on for it to be listed or run.
 	pub fn needs(&self) -> Option<Mod> {
 		match self {
-			Self::Cut | Self::Transition | Self::StudioMode => Some(Mod::Studio),
 			Self::Replay | Self::SaveClip | Self::Marker => Some(Mod::Review),
 			Self::Scene(_) | Self::Record | Self::Panic | Self::GoLive | Self::EndStream | Self::Mute(_) => None,
 		}
@@ -245,22 +211,10 @@ impl Action {
 		}
 	}
 
-	/// What it does with Studio mode on or off, as the Hotkeys tab, the
-	/// palette, and a hotkey's message name it.
-	pub fn name(&self, studio: bool) -> String {
-		match (self, studio) {
-			(Self::Scene(name), true) => format!("Cue scene `{name}`"),
-			(Self::Scene(name), false) => format!("Take scene `{name}`"),
-			_ => self.to_string(),
-		}
-	}
-
-	/// A word or two the Hotkeys pane shows beside the name, with Studio mode
-	/// on or off.
-	pub fn detail(&self, studio: bool) -> Option<&'static str> {
+	/// A word or two the Hotkeys pane shows beside the name.
+	pub fn detail(&self) -> Option<&'static str> {
 		match self {
-			Self::Scene(_) => studio.then_some("cues"),
-			Self::Mute(_) => None,
+			Self::Scene(_) | Self::Mute(_) => None,
 			fixed => fixed.fixed().detail,
 		}
 	}
@@ -268,7 +222,7 @@ impl Action {
 	/// What else the palette finds it by, besides its name and group.
 	pub fn words(&self) -> &'static [&'static str] {
 		match self {
-			Self::Scene(_) => &["take", "cue", "pad", "switch"],
+			Self::Scene(_) => &["pad", "switch"],
 			Self::Mute(_) => &["unmute", "sound", "audio", "mic", "silence"],
 			fixed => fixed.fixed().words,
 		}
@@ -278,8 +232,7 @@ impl Action {
 impl std::fmt::Display for Action {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		match self {
-			// The desktop's shortcut settings show it whichever mode is on.
-			Self::Scene(name) => write!(f, "Take or cue scene `{name}`"),
+			Self::Scene(name) => write!(f, "Take scene `{name}`"),
 			Self::Mute(name) => write!(f, "Mute or unmute `{name}`"),
 			fixed => f.write_str(fixed.fixed().name),
 		}
@@ -348,9 +301,6 @@ pub struct Controls {
 	pub markers: Markers,
 	/// Whether the next recording gives each source a file of its own too.
 	pub record_sources: AtomicBool,
-	/// Whether Studio mode is switched on, which cues only while its mod is
-	/// on too.
-	studio: AtomicBool,
 	/// The mods switched on, which hotkeys check before they act.
 	pub mods: Mods,
 	/// How the last action a hotkey fired went, until the status bar takes it.
@@ -417,7 +367,6 @@ impl Controls {
 			replay: Mutex::default(),
 			markers,
 			record_sources: AtomicBool::new(false),
-			studio: AtomicBool::new(false),
 			mods: Mods::default(),
 			fired: Arc::default(),
 			#[cfg(test)]
@@ -436,36 +385,10 @@ impl Controls {
 		self.engine.set_replays(self.mods.on(Mod::Review));
 	}
 
-	/// Whether Studio mode is on: a scene's pad or key cues it rather than
-	/// taking it. Never while its mod is off.
-	pub fn studio(&self) -> bool {
-		self.studio.load(Ordering::Relaxed) && self.mods.on(Mod::Studio)
-	}
-
-	/// Turn Studio mode on or off.
-	pub fn set_studio(&self, on: bool) {
-		self.studio.store(on, Ordering::Relaxed);
-	}
-
-	/// Why `action` cannot run while its mod is off, if it is. TAKE and AUTO
-	/// still run, as they take only what is cued, which with Studio mode off
-	/// is a scene opened off air, taken live from its banner; their keys
-	/// are left to other programs.
+	/// Why `action` cannot run while its mod is off, if it is.
 	fn modded(&self, action: &Action) -> Option<String> {
-		if matches!(action, Action::Cut | Action::Transition) {
-			return None;
-		}
 		let needs = action.needs().filter(|needs| !self.mods.on(*needs))?;
 		Some(format!("{} is off; switch it on in MODS", needs.name()))
-	}
-
-	/// Do what a scene's key does to the scene called `name`, under `state`
-	/// locked by the caller: cue it in Studio mode, or else take it.
-	pub fn scene(&self, state: &mut State, name: &str) -> anyhow::Result<String> {
-		match self.studio() {
-			true => cue(state, name),
-			false => take(state, name),
-		}
 	}
 
 	/// Do `action`, saying what it did.
@@ -474,24 +397,7 @@ impl Controls {
 			anyhow::bail!(why);
 		}
 		match action {
-			Action::Cut => {
-				let scene = self.engine.state.lock().unwrap().take_cued(None)?;
-				Ok(format!("took `{scene}`"))
-			}
-			Action::Transition => {
-				let mut state = self.engine.state.lock().unwrap();
-				let transition = state.collection().transition.clone();
-				let scene = state.take_cued(Some((transition, kio::clock::Instant::now())))?;
-				Ok(format!("took `{scene}`"))
-			}
-			Action::Scene(name) => self.scene(&mut self.engine.state.lock().unwrap(), name),
-			Action::StudioMode => {
-				let on = !self.studio.fetch_xor(true, Ordering::Relaxed);
-				Ok(match on {
-					true => "Studio mode on: a scene's pad or key cues it".into(),
-					false => "Studio mode off: a scene's pad or key takes it".into(),
-				})
-			}
+			Action::Scene(name) => take(&mut self.engine.state.lock().unwrap(), name),
 			Action::Panic => {
 				let rooms = self.engine.rooms();
 				self.engine.state.lock().unwrap().panic(&rooms)
@@ -534,10 +440,6 @@ impl Controls {
 			Action::GoLive if self.going() => Some("already going live".into()),
 			Action::GoLive if self.closing.load(Ordering::Acquire) => Some("the show is closing".into()),
 			Action::EndStream if self.engine.on_air().live().is_none() => Some("the program is not on air".into()),
-			Action::Cut | Action::Transition => match state.cued() {
-				None => Some("nothing is cued".into()),
-				Some(scene) => collection.refuses(scene),
-			},
 			Action::Scene(name) => collection.refuses(name),
 			Action::Mute(name) if !collection.sources.contains_key(name) => {
 				Some(format!("there is no source `{name}`"))
@@ -792,7 +694,7 @@ impl Controls {
 		self.rewatch.load(Ordering::Acquire) || self.following.try_lock().is_err()
 	}
 
-	/// Follow broadcast sources, guests, and viewers' reports through the
+	/// Follow broadcast sources and guests through the
 	/// show's relays, as the settings hold them once the follow runs, in the
 	/// background. Ordered with every save and go-live after it, as a save's
 	/// follow is, so it never lands after a later one with relays since
@@ -939,7 +841,6 @@ impl Controls {
 
 	/// Keep how `action`, fired by a hotkey, went for the status bar.
 	pub fn report(&self, action: &Action, result: Result<String, String>) {
-		let action = action.name(self.studio());
 		*self.fired.lock().unwrap() = Some(result.map_err(|err| format!("{action}: {err}")));
 	}
 
@@ -996,16 +897,6 @@ pub fn take(state: &mut State, name: &str) -> anyhow::Result<String> {
 	Ok(format!("took `{scene}`"))
 }
 
-/// Cue the scene called `name`, under `state` locked by the caller, as
-/// [`take`] takes it.
-pub fn cue(state: &mut State, name: &str) -> anyhow::Result<String> {
-	let scene = state.cue(name)?;
-	Ok(match state.cued() {
-		Some(_) => format!("cued `{scene}`; TAKE or AUTO puts it on air"),
-		None => format!("`{scene}` is on air; nothing is cued"),
-	})
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -1017,10 +908,7 @@ mod tests {
 		// Every variant, so a new one fails to build here until it is placed.
 		let registered = |action: &Action| match action {
 			Action::Scene(_) | Action::Mute(_) => false,
-			Action::Cut
-			| Action::Transition
-			| Action::StudioMode
-			| Action::Replay
+			Action::Replay
 			| Action::SaveClip
 			| Action::Marker
 			| Action::Record

@@ -18,7 +18,6 @@ pub enum Icon {
 	Shown,
 	Hidden,
 	Panic,
-	StudioMode,
 	Add,
 	Close,
 	Rename,
@@ -84,7 +83,7 @@ pub enum Icon {
 impl Icon {
 	/// Every icon, for the gallery.
 	#[cfg(test)]
-	pub const ALL: [Self; 66] = [
+	pub const ALL: [Self; 65] = [
 		Self::Undo,
 		Self::Redo,
 		Self::Settings,
@@ -96,7 +95,6 @@ impl Icon {
 		Self::Shown,
 		Self::Hidden,
 		Self::Panic,
-		Self::StudioMode,
 		Self::Add,
 		Self::Close,
 		Self::Rename,
@@ -166,7 +164,6 @@ impl Icon {
 			Self::Shown => include_image!("../../assets/icons/eye.svg"),
 			Self::Hidden => include_image!("../../assets/icons/eye-off.svg"),
 			Self::Panic => include_image!("../../assets/icons/shield.svg"),
-			Self::StudioMode => include_image!("../../assets/icons/columns-2.svg"),
 			Self::Add => include_image!("../../assets/icons/plus.svg"),
 			Self::Close => include_image!("../../assets/icons/x.svg"),
 			Self::Rename => include_image!("../../assets/icons/pencil.svg"),
