@@ -48,7 +48,7 @@ runs:
         MOQ_STUDIO_APP: ${{ github.workspace }}/kixel.live Studio.app
         MACOSX_DEPLOYMENT_TARGET: "13.0"
       run: >-
-        cargo test --locked -p moq-scene --features cef --test browser --
+        cargo test --locked --release -p moq-scene --features capture,cef --test browser --
         --include-ignored --test-threads=1
 
     # dmg.sh's builder needs a newer Python than macOS ships.
