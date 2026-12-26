@@ -295,20 +295,16 @@ impl Studio {
 		// they are registered again only when a resize replaces them, or the
 		// program starts or stops showing layers over it. The engine draws the
 		// preview only while a scene is cued or open off air, which shows it.
-		let (program, preview, dropped) = {
+		let (program, preview) = {
 			let state = engine.state.lock().unwrap();
 			let program = Registered::new(render, state.compositor.layered());
-			(
-				program,
-				Registered::new(render, state.compositor.preview()),
-				state.dropped,
-			)
+			(program, Registered::new(render, state.compositor.preview()))
 		};
-		let review = review::Review::new(&engine, &stream.saved().earlier, &runtime);
+		let review = review::Review::new(&engine, &runtime);
 		let controls = Arc::new(Controls::new(engine.clone(), stream, runtime.clone()));
 		drop(controls.follow_relays());
 		let multiview = multiview::Multiview::new(render.clone(), engine.clone(), controls.clone());
-		let mut panels = Panels {
+		let panels = Panels {
 			engine,
 			runtime,
 			controls,
@@ -380,7 +376,6 @@ impl Studio {
 			shown: None,
 			message: None,
 			faults: Vec::new(),
-			reloads: 0,
 			shifts: 0,
 			leaving: None,
 			shows: Vec::new(),
@@ -395,9 +390,6 @@ impl Studio {
 			keyboard: None,
 			palette: None,
 		};
-		if dropped > 0 {
-			panels.report(Err(anyhow::anyhow!(dropped_message(dropped))));
-		}
 		Self { panels }
 	}
 }
@@ -1058,7 +1050,7 @@ struct Panels {
 	/// The thumbnails this frame shows, which the compositor draws from now on.
 	thumbnails_shown: BTreeSet<Thumbnail>,
 	/// The page `interact` holds state for under each name, so one stopped or
-	/// restarted under it, as an edit or a reload does, is forgotten.
+	/// restarted under it, as an edit does, is forgotten.
 	bound: BTreeMap<String, moq_scene::browser::Page>,
 	/// The name typed for the next guest.
 	guest: String,
@@ -1069,8 +1061,6 @@ struct Panels {
 	message: Option<(Result<String, String>, kio::clock::Instant)>,
 	/// Failures shown where they happened, newest last.
 	faults: Vec<Fault>,
-	/// The engine's reloads seen so far.
-	reloads: u64,
 	/// The engine's [shifts](engine::State::shifts) seen so far.
 	shifts: u64,
 	/// What the Show menu asked the window for, until the window takes it.
@@ -1335,10 +1325,6 @@ fn clip(ctx: &egui::Context, state: &State, item: &Item) -> anyhow::Result<Strin
 	Ok(format!("copied `{}`", item.source))
 }
 
-fn dropped_message(dropped: usize) -> String {
-	format!("{dropped} history entries no longer matched the scene file and were dropped")
-}
-
 impl Panels {
 	/// The keyboard shortcuts, and the clipboard.
 	fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -1400,16 +1386,13 @@ impl Panels {
 		}
 	}
 
-	/// Report a reload, from File > Reload or an outside edit the autosave
-	/// took, and let go of a selected item, a drag, and a scene rename under
-	/// way, whose index it may have given to another. Called under every lock
-	/// that uses one, since the autosave can reload between two.
-	///
-	/// Let go of a layer of a scene Studio no longer edits too, which a pad,
-	/// a hotkey, or opening a scene off air took away from it, so a paste,
-	/// the inspector, and the picture never act on a scene the picture does
-	/// not show. Off air, that includes the always-on-top layers, which are
-	/// drawn on program.
+	/// Let go of a selected item, a drag, and a crop under way whose layer
+	/// Studio no longer edits: one of a scene that a pad, a hotkey, or opening
+	/// a scene off air took away from it, so a paste, the inspector, and the
+	/// picture never act on a scene the picture does not show; off air, the
+	/// always-on-top layers too, which are drawn on program; and one whose
+	/// index an edit of the engine's own may have given to another. Called
+	/// under every lock that uses one, since the engine can edit between two.
 	fn follow_reloads(&mut self, state: &State) {
 		let gone = self.selection.as_ref().is_some_and(|picked| match &picked.layer.scene {
 			Some(scene) => self.edited(state) != Some(scene.as_str()),
@@ -1425,16 +1408,6 @@ impl Panels {
 			self.moving = None;
 			self.cropping = false;
 		}
-		if state.reloads == self.reloads {
-			return;
-		}
-		self.reloads = state.reloads;
-		self.deselect_item();
-		let path = self.engine.autosave.path().display();
-		self.report(Ok(match state.dropped {
-			0 => format!("reloaded {path}"),
-			dropped => format!("reloaded {path}; {}", dropped_message(dropped)),
-		}));
 	}
 
 	fn undo(&mut self) {

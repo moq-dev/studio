@@ -272,7 +272,8 @@ fn shutdown(engine: &engine::Engine, runtime: &tokio::runtime::Handle) -> anyhow
 	// Before the runtime goes, which would drop each relay session with the
 	// tail of the broadcast still on its way.
 	runtime.block_on(async { tokio::join!(engine.close(), engine.recorder.done(), clips) });
-	// Its autosave stopped with the engine, so the show may be renamed now.
+	// Its autosave stopped with the engine, so another studio may open the show
+	// now, or this one rename it.
 	engine.autosave.close();
 	saved
 }
@@ -316,12 +317,8 @@ enum Target {
 	/// A new show in the app's storage.
 	New,
 	/// The closed show at `from`, renamed to `name` first, as
-	/// [`show::rename`] does with its recordings in `recordings`.
-	Rename {
-		from: PathBuf,
-		name: String,
-		recordings: PathBuf,
-	},
+	/// [`show::rename`] does.
+	Rename { from: PathBuf, name: String },
 }
 
 /// What opening a show ends with: where a rename moved it, once it did, and
@@ -476,7 +473,7 @@ impl Window {
 		let (name, renamed) = match &target {
 			Target::Open(path) | Target::Create(path) => (show::name(path), None),
 			Target::New => ("a new show".to_string(), None),
-			Target::Rename { from, name, .. } => (name.trim().to_string(), Some(from.clone())),
+			Target::Rename { from, name } => (name.trim().to_string(), Some(from.clone())),
 		};
 		let opener = self.opener.clone();
 		let shows = self.shows.clone();
@@ -501,8 +498,8 @@ impl Window {
 						let dir = shows.context("this system has no app storage to keep a show in")?;
 						opener.open_new(show::New::In { dir, recordings }).await
 					}
-					Target::Rename { from, name, recordings } => {
-						let to = show::rename(&from, &name, &recordings).context("cannot rename the show")?;
+					Target::Rename { from, name } => {
+						let to = show::rename(&from, &name).context("cannot rename the show")?;
 						moved = Some(to.clone());
 						opener.open(to).await
 					}
@@ -638,7 +635,6 @@ impl Window {
 		// closed show.
 		studio.release(&self.render);
 		let path = engine.autosave.path().to_path_buf();
-		let recordings = engine.recorder.dir();
 		drop(engine);
 		let target = match leave {
 			ui::Leave::Open(path) => Target::Open(path),
@@ -646,7 +642,6 @@ impl Window {
 			ui::Leave::Rename(name) => Target::Rename {
 				from: path.clone(),
 				name,
-				recordings,
 			},
 		};
 		// Itself again, unless that is what failed. After a rename that moved

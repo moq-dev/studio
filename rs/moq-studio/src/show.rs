@@ -3,13 +3,14 @@
 //! and exporting a copy.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::Context;
 use moq_scene::{Canvas, Collection, Source};
 
 use crate::autosave::{self, Autosave};
 use crate::engine::{self, Engine, Launch};
+use crate::inuse::{self, Lock};
 use crate::probe;
 use crate::stream::{self, Stream};
 
@@ -19,60 +20,22 @@ const NAME: &str = "My Show";
 /// What no file name holds on some system.
 const RESERVED: [char; 9] = ['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
 
-/// Held while this studio claims a show's name or moves its files, so
-/// quitting waits for them to land together; true once the studio is
-/// quitting, when no claim starts.
-static MOVING: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+/// Held while this studio makes a show or moves its files, so quitting waits
+/// for them to land together; true once the studio is quitting, when neither
+/// starts.
+static MOVING: Mutex<bool> = Mutex::new(false);
 
-/// Wait for a claim under way, and start no other, so the process never
-/// ends with a show split across two names or half made.
+/// Wait for a show being made or moved, and start no other, so the process
+/// never ends with one split across two names or half made.
 pub fn settle() {
-	*MOVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+	*MOVING.lock().unwrap_or_else(PoisonError::into_inner) = true;
 }
 
-/// The file in a folder of shows that every studio locks while it claims a
-/// name there or moves a show's files, from its checks until its files land
-/// or are put back, and while it saves a show's stream settings.
-const LOCK: &str = ".moq-studio.lock";
-
-/// A folder of shows, held by this studio alone: against every other
-/// studio, through the folder's lock file, and against this one quitting.
-struct Claim {
-	_quitting: std::sync::MutexGuard<'static, bool>,
-	_lock: std::fs::File,
-}
-
-/// Hold `dir`, waiting for any other studio holding it, which does only
-/// while it names, makes, or renames a show there, or saves a show's stream
-/// settings.
-fn claim(dir: &Path) -> anyhow::Result<Claim> {
-	// The folder's lock first, so quitting never waits on another studio.
-	let lock = lock(dir)?;
-	let quitting = MOVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+/// Hold off quitting until what is returned drops.
+fn moving() -> anyhow::Result<MutexGuard<'static, bool>> {
+	let quitting = MOVING.lock().unwrap_or_else(PoisonError::into_inner);
 	anyhow::ensure!(!*quitting, "the studio is quitting");
-	Ok(Claim {
-		_quitting: quitting,
-		_lock: lock,
-	})
-}
-
-/// Hold `dir`'s lock file against every other studio, and every other
-/// holder in this one, until the file returned drops: what a show's stream
-/// settings save under, which quitting need not wait for.
-pub(crate) fn lock(dir: &Path) -> anyhow::Result<std::fs::File> {
-	let dir = match dir.as_os_str().is_empty() {
-		true => Path::new("."),
-		false => dir,
-	};
-	let path = dir.join(LOCK);
-	let lock = std::fs::OpenOptions::new()
-		.create(true)
-		.truncate(false)
-		.write(true)
-		.open(&path)
-		.with_context(|| format!("opening {}", path.display()))?;
-	lock.lock().with_context(|| format!("locking {}", path.display()))?;
-	Ok(lock)
+	Ok(quitting)
 }
 
 /// Where a new show is made.
@@ -125,8 +88,9 @@ impl Opener {
 	/// its guests' room opens with the window, which follows the show's
 	/// relays.
 	pub async fn open(&self, path: PathBuf) -> anyhow::Result<(Arc<Engine>, Stream)> {
-		// First, so its stream settings are read after any rename under way lands.
-		let (autosave, loaded) = Autosave::open(path.clone())?;
+		// First, so its stream settings are read under its lock, which keeps
+		// every other studio from them too.
+		let (autosave, collection) = Autosave::open(path.clone())?;
 		anyhow::ensure!(autosave.exists(), "{} is no longer there", autosave.path().display());
 		let stream = Stream::load(
 			&path,
@@ -140,7 +104,7 @@ impl Opener {
 			recordings: stream.recordings(),
 			sessions: Default::default(),
 		};
-		let engine = Engine::start(launch, autosave, loaded).await?;
+		let engine = Engine::start(launch, autosave, collection).await?;
 		Ok((engine, stream))
 	}
 }
@@ -154,12 +118,16 @@ struct Made {
 }
 
 impl Made {
-	/// Put back the files it wrote, under the folder's claim, unless one
-	/// changed since, such as by another studio that opened the show, which
-	/// keeps them all, as that studio's show. Logs what it cannot put back.
+	/// Put back the files it wrote, unless one changed since, or another
+	/// studio has opened the show, which keeps them all, as that studio's
+	/// show. Logs what it cannot put back.
 	fn undo(self) {
-		let dir = self.path.parent().unwrap_or(Path::new(""));
-		let result = claim(dir).and_then(|_claim| {
+		let result = (|| {
+			let _moving = moving()?;
+			let Some(_lock) = inuse::take(&self.path)? else {
+				tracing::warn!(show = %self.path.display(), "keeping a new show another studio opened");
+				return Ok(());
+			};
 			for (file, _, wrote) in &self.wrote {
 				let now = std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
 				if now != *wrote {
@@ -174,37 +142,34 @@ impl Made {
 				}
 				.with_context(|| format!("putting back {}", file.display()))?;
 			}
-			Ok(())
-		});
+			anyhow::Ok(())
+		})();
 		if let Err(err) = result {
 			tracing::warn!(error = format!("{err:#}"), "cannot take back a show that did not open");
 		}
 	}
 }
 
-/// Make the show [`New`] names holding `collection`, holding its folder from
+/// Make the show [`New`] names holding `collection`, holding its lock from
 /// picking its name until its files are written, so no other studio's show
 /// takes the name meanwhile. Its stream settings go first, sending its
 /// recordings to the Videos folder when it is in the app's storage, then its
-/// scene file, whose being there makes it a show. A show another studio made
-/// at that file meanwhile is left as it is, with nothing written.
+/// scene file, whose being there makes it a show. A show made at that file
+/// meanwhile is left as it is, with nothing written.
 fn make(new: New, collection: &Collection) -> anyhow::Result<Made> {
-	let dir = match &new {
-		New::At(path) => path.parent().unwrap_or(Path::new("")).to_path_buf(),
-		New::In { dir, .. } => {
-			std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-			dir.clone()
+	let moving = moving()?;
+	let (path, lock) = match new {
+		New::At(path) => {
+			let lock = inuse::take(&path)?
+				.with_context(|| format!("{} is open in another window; close it there first", path.display()))?;
+			if exists(&path)? {
+				return Ok(Made {
+					path,
+					wrote: Vec::new(),
+				});
+			}
+			(path, lock)
 		}
-	};
-	let claim = claim(&dir)?;
-	let path = match new {
-		New::At(path) if exists(&path)? => {
-			return Ok(Made {
-				path,
-				wrote: Vec::new(),
-			});
-		}
-		New::At(path) => path,
 		New::In { dir, recordings } => new_path(&dir, &recordings)?,
 	};
 	let mut made = Made {
@@ -213,14 +178,6 @@ fn make(new: New, collection: &Collection) -> anyhow::Result<Made> {
 	};
 	let path = made.path.clone();
 	let result = (|| {
-		// A history beside no scene file is a removed or moved show's, which
-		// the user may still want: theirs to move aside, not ours to delete.
-		let history = autosave::history_path(&path);
-		anyhow::ensure!(
-			!occupied(&history)?,
-			"{} is there without its scene file: move it aside to make a new show here",
-			history.display()
-		);
 		let settings = stream::path(&path);
 		// Kept out of the app's storage, where nobody would find them.
 		if in_storage(&path)
@@ -247,13 +204,15 @@ fn make(new: New, collection: &Collection) -> anyhow::Result<Made> {
 		// What a link there names, which a write makes and an undo removes,
 		// leaving the link.
 		let file = autosave::resolve(&path)?;
-		autosave::write_file(&path, &text).with_context(|| format!("writing {}", path.display()))?;
+		let new = autosave::write_new(&path, &text).with_context(|| format!("writing {}", path.display()))?;
+		anyhow::ensure!(new, "another program made {} meanwhile", path.display());
 		made.wrote.push((file, None, text));
 		Ok(())
 	})();
+	// The undo, or opening the show, takes it again.
+	drop(lock);
 	if let Err(err) = result {
-		// Taken again by the undo.
-		drop(claim);
+		drop(moving);
 		made.undo();
 		return Err(err.context("cannot create the show"));
 	}
@@ -306,11 +265,11 @@ pub fn videos() -> Option<PathBuf> {
 }
 
 /// A scene file in `dir` for a new show recording into `recordings`:
-/// [`NAME`], numbered past any name a show there has or had, or that a
-/// recording there is named after, created with the directory if need be.
-pub fn new_path(dir: &Path, recordings: &[PathBuf]) -> anyhow::Result<PathBuf> {
+/// [`NAME`], numbered past any name a show there has, or that a recording
+/// there is named after, created with the directory if need be; and its lock,
+/// so no other studio takes the name before the show is made.
+fn new_path(dir: &Path, recordings: &[PathBuf]) -> anyhow::Result<(PathBuf, Lock)> {
 	std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-	let claimed = claimed(dir, None)?;
 	for n in 1.. {
 		let name = match n {
 			1 => NAME.to_string(),
@@ -319,10 +278,16 @@ pub fn new_path(dir: &Path, recordings: &[PathBuf]) -> anyhow::Result<PathBuf> {
 		let path = dir.join(format!("{name}.toml"));
 		let mut recorded = false;
 		for recordings in recordings {
-			recorded |= self::recorded(recordings, &name, &[])?;
+			recorded |= self::recorded(recordings, &name)?;
 		}
-		if !taken(&path)? && !claimed.contains(&name) && !recorded {
-			return Ok(path);
+		if recorded || taken(&path)? {
+			continue;
+		}
+		// Another studio making a show there has its lock before its files.
+		if let Some(lock) = inuse::take(&path)?
+			&& !taken(&path)?
+		{
+			return Ok((path, lock));
 		}
 	}
 	unreachable!("a free name")
@@ -336,7 +301,8 @@ pub fn latest(dir: &Path) -> Option<PathBuf> {
 	let scenes = entries.filter_map(|entry| {
 		let entry = entry.ok()?;
 		let name = entry.file_name().into_string().ok()?;
-		// A show recording beside its scene file drops its markers there too.
+		// A show recording beside its scene file drops its markers there too,
+		// and one from before may have a saved history, which nothing reads.
 		let sibling = [".history.toml", ".stream.toml", crate::recording_name::MARKERS]
 			.iter()
 			.any(|suffix| name.ends_with(suffix));
@@ -353,10 +319,10 @@ pub fn latest(dir: &Path) -> Option<PathBuf> {
 	scenes.max().map(|(_, path)| path)
 }
 
-/// The files a show keeps at `path`: its scene file, then the history and
-/// the stream settings beside it.
-fn files(path: &Path) -> [PathBuf; 3] {
-	[path.to_path_buf(), autosave::history_path(path), stream::path(path)]
+/// The files a show keeps at `path`: its scene file, then the stream
+/// settings beside it.
+fn files(path: &Path) -> [PathBuf; 2] {
+	[path.to_path_buf(), stream::path(path)]
 }
 
 /// Whether a show at `path` would meet any file already there.
@@ -377,14 +343,12 @@ pub fn name(path: &Path) -> String {
 		.into_owned()
 }
 
-/// Rename the closed show at `path` to `name`: its scene file, history, and
-/// stream settings, in the same directory. Its recordings and clips in
-/// `recordings`, this run's folder for them, keep their names, which its stream settings note as an
-/// earlier name of its, so REVIEW still lists them and media that reads one
-/// still finds it. Refuses a name that is no file name, or that another show
-/// there has, had, or recorded under; a rename that fails partway puts back
-/// the files it moved. Where it is now.
-pub fn rename(path: &Path, name: &str, recordings: &Path) -> anyhow::Result<PathBuf> {
+/// Rename the closed show at `path` to `name`: its scene file and stream
+/// settings, in the same directory. Its recordings and clips keep their
+/// names. Refuses a name that is no file name, or that another show there
+/// has; a rename that fails partway puts back the files it moved. Where it is
+/// now.
+pub fn rename(path: &Path, name: &str) -> anyhow::Result<PathBuf> {
 	let name = name.trim();
 	anyhow::ensure!(!name.is_empty(), "a show needs a name");
 	anyhow::ensure!(
@@ -395,24 +359,18 @@ pub fn rename(path: &Path, name: &str, recordings: &Path) -> anyhow::Result<Path
 	let lower = name.to_lowercase();
 	anyhow::ensure!(
 		![".history", ".stream"].iter().any(|end| lower.ends_with(end)),
-		"a show's name cannot end in .history or .stream, as its other files' names do"
+		"a show's name cannot end in .history or .stream, as files beside a show do"
 	);
 	let to = path.with_file_name(format!("{name}.toml"));
 	if to == path {
 		return Ok(to);
 	}
-	let dir = path.parent().unwrap_or(Path::new(""));
-	// Held from the checks until the files land or are put back, so no
-	// other studio claims either name meanwhile.
-	let _claim = claim(dir)?;
+	let _moving = moving()?;
 	let old = self::name(path);
 	// Another studio with the show open would write it back under the old
-	// name.
-	let from =
-		crate::inuse::take(path)?.with_context(|| format!("{old} is open in another window; close it there first"))?;
+	// name. Held until the files land or are put back.
+	let from = inuse::take(path)?.with_context(|| format!("{old} is open in another window; close it there first"))?;
 	anyhow::ensure!(exists(path)?, "{} is no longer there", path.display());
-	let mut saved = stream::read(&stream::path(path))?;
-	let ours = saved.earlier.iter().any(|earlier| earlier == name);
 	let vacant = || -> anyhow::Result<()> {
 		for (from, to) in files(path).into_iter().zip(files(&to)) {
 			// A name only cased apart is the show's own on a case-insensitive
@@ -425,20 +383,6 @@ pub fn rename(path: &Path, name: &str, recordings: &Path) -> anyhow::Result<Path
 		Ok(())
 	};
 	vacant()?;
-	anyhow::ensure!(
-		!claimed(dir, Some(path))?.contains(name),
-		"another show was called {name}"
-	);
-	// This run's folder, and the one the show saves, which a `--recordings`
-	// flag only overrides for this run.
-	let own: Vec<String> = saved.earlier.iter().cloned().chain([old.clone()]).collect();
-	for folder in [recordings.to_path_buf(), saved.folder(path)] {
-		anyhow::ensure!(
-			ours || !recorded(&folder, name, &own)?,
-			"{} holds recordings of another show called {name}",
-			folder.display()
-		);
-	}
 	// One with a show open at `to` whose files were deleted would write over
 	// this one. Taken after the checks, so a refused rename makes no lock file
 	// for another show's name, then checked again, as that window may have
@@ -446,22 +390,13 @@ pub fn rename(path: &Path, name: &str, recordings: &Path) -> anyhow::Result<Path
 	// shares the lock file on a case-insensitive system, which is held already.
 	let _to = match from.holds(&to)? {
 		true => None,
-		false => {
-			Some(crate::inuse::take(&to)?.with_context(|| format!("a show called {name} is open in another window"))?)
-		}
+		false => Some(inuse::take(&to)?.with_context(|| format!("a show called {name} is open in another window"))?),
 	};
 	vacant()?;
 	// Taken while the file is there to resolve.
 	let key = engine::grant_key(path).with_context(|| format!("reading {}", path.display()))?;
 
 	let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-	let put_back = |moved: Vec<(PathBuf, PathBuf)>| {
-		for (from, to) in moved.into_iter().rev() {
-			if let Err(err) = std::fs::rename(&to, &from) {
-				tracing::error!(%err, from = %to.display(), to = %from.display(), "cannot put a show's file back");
-			}
-		}
-	};
 	for (from, to) in files(path).into_iter().zip(files(&to)) {
 		let result = exists(&from).and_then(|there| match there {
 			true => std::fs::rename(&from, &to)
@@ -473,23 +408,14 @@ pub fn rename(path: &Path, name: &str, recordings: &Path) -> anyhow::Result<Path
 			Ok(true) => moved.push((from, to)),
 			Ok(false) => {}
 			Err(err) => {
-				put_back(moved);
+				for (from, to) in moved.into_iter().rev() {
+					if let Err(err) = std::fs::rename(&to, &from) {
+						tracing::error!(%err, from = %to.display(), to = %from.display(), "cannot put a show's file back");
+					}
+				}
 				return Err(err);
 			}
 		}
-	}
-	saved.earlier.retain(|earlier| earlier != name && *earlier != old);
-	saved.earlier.push(old);
-	let text = toml::to_string(&saved).context("cannot write the stream settings")?;
-	let settings = stream::path(&to);
-	if let Err(err) = autosave::write_file(&settings, &text) {
-		// It left the old file as it was: only a file this made is there to
-		// take back, and the moves put back the rest.
-		if !moved.iter().any(|(_, to)| *to == settings) {
-			let _ = std::fs::remove_file(&settings);
-		}
-		put_back(moved);
-		return Err(err).with_context(|| format!("writing {}", settings.display()));
 	}
 	// The picker asks again for each screen without them, which is no reason
 	// to undo the rename.
@@ -514,40 +440,8 @@ fn occupied(file: &Path) -> anyhow::Result<bool> {
 	}
 }
 
-/// The names the shows in `dir`, but the one at `except`, had before, whose
-/// recordings are still theirs. A show whose stream settings cannot be read
-/// claims none, and is logged.
-fn claimed(dir: &Path, except: Option<&Path>) -> anyhow::Result<std::collections::HashSet<String>> {
-	let entries = match std::fs::read_dir(if dir.as_os_str().is_empty() {
-		Path::new(".")
-	} else {
-		dir
-	}) {
-		Ok(entries) => entries,
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
-		Err(err) => return Err(err).with_context(|| format!("reading {}", dir.display())),
-	};
-	let except = except.map(stream::path);
-	let mut names = std::collections::HashSet::new();
-	for entry in entries {
-		let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
-		let file = entry.path();
-		let ours = except
-			.as_deref()
-			.is_some_and(|except| same_file::is_same_file(except, &file).unwrap_or(false));
-		if ours || !entry.file_name().to_string_lossy().ends_with(".stream.toml") {
-			continue;
-		}
-		match stream::read(&file) {
-			Ok(saved) => names.extend(saved.earlier),
-			Err(err) => tracing::warn!(error = format!("{err:#}"), "cannot read a show's earlier names"),
-		}
-	}
-	Ok(names)
-}
-
 /// Whether `dir` holds a recording or clip of a show called `show`.
-fn recorded(dir: &Path, show: &str, own: &[String]) -> anyhow::Result<bool> {
+fn recorded(dir: &Path, show: &str) -> anyhow::Result<bool> {
 	let entries = match std::fs::read_dir(dir) {
 		Ok(entries) => entries,
 		// Nothing recorded yet.
@@ -555,16 +449,13 @@ fn recorded(dir: &Path, show: &str, own: &[String]) -> anyhow::Result<bool> {
 		Err(err) => return Err(err).with_context(|| format!("reading {}", dir.display())),
 	};
 	let show = crate::recording_name::Show::new(show);
-	let own: Vec<_> = own.iter().map(|name| crate::recording_name::Show::new(name)).collect();
 	for entry in entries {
 		let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
 		let file = entry.file_name();
 		let file = file.to_string_lossy();
 		// A marker a crash left names a recording, which a launch repairs.
 		let recording = file.strip_suffix(crate::recording_name::UNFINISHED).unwrap_or(&file);
-		// One that reads as any of `own`'s names too is theirs, as a name
-		// holding a stamp makes it.
-		if show.parse(recording).is_some() && !own.iter().any(|name| name.parse(recording).is_some()) {
+		if show.parse(recording).is_some() {
 			return Ok(true);
 		}
 	}
@@ -574,8 +465,8 @@ fn recorded(dir: &Path, show: &str, own: &[String]) -> anyhow::Result<bool> {
 /// Write `collection`, the show at `path`'s, to `to` as a scene file of its
 /// own. A copy in another directory names each file it reads from the root,
 /// so it reads the same files, and is refused if an overlay loads a file,
-/// which only its own scene file's directory holds. Its history and stream
-/// settings stay with the show.
+/// which only its own scene file's directory holds. Its stream settings stay
+/// with the show.
 pub fn export(collection: &Collection, path: &Path, to: &Path) -> anyhow::Result<()> {
 	let to_absolute = std::path::absolute(to)?;
 	// Where the write lands through any links, which may not exist yet.
@@ -646,36 +537,32 @@ pub fn follow(engine: &Engine, stream: &Stream) -> bool {
 mod tests {
 	use super::*;
 
-	/// A new show takes the first name no show in the directory has or had,
-	/// counting a history or stream settings left behind, and no recording is
-	/// named after.
+	/// A new show takes the first name no show in the directory has, counting
+	/// stream settings left behind but not a saved history from before, no
+	/// other studio is making one at, and no recording is named after.
 	#[test]
 	fn names_a_new_show_past_the_taken_ones() {
 		let dir = tempfile::tempdir().unwrap();
 		let shows = dir.path().join("shows");
 		let videos = dir.path().join("videos");
-		assert_eq!(
-			new_path(&shows, std::slice::from_ref(&videos)).unwrap(),
-			shows.join("My Show.toml")
-		);
+		let path = |recordings: &[PathBuf]| new_path(&shows, recordings).unwrap().0;
+		assert_eq!(path(std::slice::from_ref(&videos)), shows.join("My Show.toml"));
 		std::fs::write(shows.join("My Show.toml"), "").unwrap();
 		std::fs::write(shows.join("My Show 2.stream.toml"), "").unwrap();
-		std::fs::write(shows.join("Podcast.stream.toml"), "earlier = [\"My Show 3\"]").unwrap();
+		std::fs::write(shows.join("My Show 3.history.toml"), "").unwrap();
+		assert_eq!(path(&[]), shows.join("My Show 3.toml"));
+		let making = inuse::take(&shows.join("My Show 3.toml")).unwrap().unwrap();
+		assert_eq!(path(&[]), shows.join("My Show 4.toml"));
 		std::fs::create_dir(&videos).unwrap();
 		std::fs::write(videos.join("My Show 4-clip-1.mp4"), "").unwrap();
-		assert_eq!(
-			new_path(&shows, std::slice::from_ref(&videos)).unwrap(),
-			shows.join("My Show 5.toml")
-		);
-		assert_eq!(new_path(&shows, &[]).unwrap(), shows.join("My Show 4.toml"));
+		assert_eq!(path(std::slice::from_ref(&videos)), shows.join("My Show 5.toml"));
+		drop(making);
+		assert_eq!(path(std::slice::from_ref(&videos)), shows.join("My Show 3.toml"));
 		// Every folder a new show's recordings may go to counts.
 		let flagged = dir.path().join("flagged");
 		std::fs::create_dir(&flagged).unwrap();
-		std::fs::write(flagged.join("My Show 5-clip-1.mp4"), "").unwrap();
-		assert_eq!(
-			new_path(&shows, &[flagged, videos]).unwrap(),
-			shows.join("My Show 6.toml")
-		);
+		std::fs::write(flagged.join("My Show 3-clip-1.mp4"), "").unwrap();
+		assert_eq!(path(&[flagged, videos]), shows.join("My Show 5.toml"));
 	}
 
 	/// The latest show is the scene file written last, never a history,
@@ -702,23 +589,20 @@ mod tests {
 		assert_eq!(latest(dir.path()), Some(dir.path().join("My Show 2.toml")));
 	}
 
-	/// A rename moves the show's files, leaves its recordings where they are
-	/// and notes its old name, so they stay its own, and refuses a name
-	/// another show has, had, or recorded under, or that is no file name.
+	/// A rename moves the show's files, leaving a saved history from before
+	/// and its recordings where they are, and refuses a name another show has,
+	/// or that is no file name.
 	#[test]
 	fn renames_a_show_with_its_files() {
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("My Show.toml");
 		std::fs::write(&path, "scene").unwrap();
-		std::fs::write(autosave::history_path(&path), "history").unwrap();
 		std::fs::write(stream::path(&path), "on_demand = true").unwrap();
-		std::fs::write(dir.path().join("Taken.history.toml"), "").unwrap();
-		std::fs::write(dir.path().join("Other.stream.toml"), "earlier = [\"Was\"]").unwrap();
-		let videos = dir.path().join("videos");
-		std::fs::create_dir(&videos).unwrap();
-		let stamp = "2026-11-03T12-00-00Z";
-		std::fs::write(videos.join(format!("My Show {stamp}.mp4")), "").unwrap();
-		std::fs::write(videos.join(format!("Theirs {stamp}.mp4")), "").unwrap();
+		let history = dir.path().join("My Show.history.toml");
+		std::fs::write(&history, "history").unwrap();
+		std::fs::write(dir.path().join("Taken.stream.toml"), "").unwrap();
+		let recording = dir.path().join("My Show 2026-11-03T12-00-00Z.mp4");
+		std::fs::write(&recording, "").unwrap();
 
 		let refused = [
 			"",
@@ -727,71 +611,27 @@ mod tests {
 			"a/b",
 			"a\\b",
 			"Taken",
-			"Was",
-			"Theirs",
 			"Talk.history",
 			"Talk.STREAM",
 		];
 		for refused in refused {
-			assert!(rename(&path, refused, &videos).is_err(), "{refused:?} was taken");
+			assert!(rename(&path, refused).is_err(), "{refused:?} was taken");
 		}
 		assert!(path.exists(), "a refused rename moves nothing");
 
-		let to = rename(&path, " Podcast ", &videos).unwrap();
+		let to = rename(&path, " Podcast ").unwrap();
 		assert_eq!(to, dir.path().join("Podcast.toml"));
 		assert_eq!(std::fs::read_to_string(&to).unwrap(), "scene");
-		let history = std::fs::read_to_string(autosave::history_path(&to)).unwrap();
-		assert_eq!(history, "history");
 		assert!(files(&path).iter().all(|file| !file.exists()));
-		let settings = stream::read(&stream::path(&to)).unwrap();
-		assert!(settings.on_demand, "the other settings stay");
-		assert_eq!(settings.earlier, ["My Show"]);
-		assert!(videos.join(format!("My Show {stamp}.mp4")).exists());
-		assert_eq!(rename(&to, "Podcast", &videos).unwrap(), to, "the same name is no move");
-
-		// Back to the name it recorded under, which is its own.
-		let back = rename(&to, "My Show", &videos).unwrap();
-		assert_eq!(stream::read(&stream::path(&back)).unwrap().earlier, ["Podcast"]);
+		assert!(stream::read(&stream::path(&to)).unwrap().on_demand);
+		assert!(history.exists() && recording.exists());
+		assert_eq!(rename(&to, "Podcast").unwrap(), to, "the same name is no move");
+		assert_eq!(rename(&to, "My Show").unwrap(), path, "and back, recordings and all");
 	}
 
-	/// A name recorded under in the folder the show saves is refused, even
-	/// while this run records elsewhere, as `--recordings` makes it.
-	#[test]
-	fn a_rename_checks_the_saved_recordings_folder() {
-		let dir = tempfile::tempdir().unwrap();
-		let path = dir.path().join("show.toml");
-		std::fs::write(&path, "scene").unwrap();
-		let saved = dir.path().join("saved");
-		std::fs::create_dir(&saved).unwrap();
-		std::fs::write(
-			stream::path(&path),
-			format!("recordings = {:?}", saved.display().to_string()),
-		)
-		.unwrap();
-		std::fs::write(saved.join("Talk 2026-11-03T12-00-00Z.mp4"), "").unwrap();
-		let flagged = dir.path().join("flagged");
-		assert!(
-			rename(&path, "Talk", &flagged).is_err(),
-			"Talk recorded in the saved folder"
-		);
-		assert!(path.exists());
-	}
-
-	/// A claim holds its folder against every other studio until it ends,
-	/// through a lock file there that each studio opens on its own.
-	#[test]
-	fn a_claim_holds_its_folder() {
-		let dir = tempfile::tempdir().unwrap();
-		let other = || std::fs::File::open(dir.path().join(LOCK)).unwrap();
-		let held = claim(dir.path()).unwrap();
-		assert!(matches!(other().try_lock(), Err(std::fs::TryLockError::WouldBlock)));
-		drop(held);
-		other().try_lock().expect("free once the claim ends");
-	}
-
-	/// A new show takes the next free name with its collection, and is
-	/// refused beside a moved show's history; one named on the command line
-	/// that is there is left as it is, with nothing to take back.
+	/// A new show takes the next free name with its collection; one named on
+	/// the command line that is there is left as it is, with nothing to take
+	/// back, and one another studio is making is refused.
 	#[test]
 	fn makes_a_new_show() {
 		let dir = tempfile::tempdir().unwrap();
@@ -810,30 +650,10 @@ mod tests {
 		);
 
 		let named = dir.path().join("Talk.toml");
-		std::fs::write(autosave::history_path(&named), b"\xff not a history").unwrap();
-		assert!(
-			make(New::At(named.clone()), &collection).is_err(),
-			"a moved show's history is not ours to delete"
-		);
-		assert_eq!(
-			std::fs::read(autosave::history_path(&named)).unwrap(),
-			b"\xff not a history"
-		);
+		let making = inuse::take(&named).unwrap().unwrap();
+		assert!(make(New::At(named.clone()), &collection).is_err());
 		assert!(!named.exists(), "nothing is made");
-		std::fs::remove_file(autosave::history_path(&named)).unwrap();
-		// A dangling link is there too: the history's saves would follow it.
-		#[cfg(unix)]
-		{
-			let gone = dir.path().join("gone").join("history");
-			std::os::unix::fs::symlink(&gone, autosave::history_path(&named)).unwrap();
-			assert!(make(New::At(named.clone()), &collection).is_err());
-			std::os::unix::fs::symlink(&gone, autosave::history_path(&dir.path().join("My Show 3.toml"))).unwrap();
-			assert_eq!(
-				make(into(), &collection).unwrap().path,
-				dir.path().join("My Show 4.toml")
-			);
-			std::fs::remove_file(autosave::history_path(&named)).unwrap();
-		}
+		drop(making);
 		assert_eq!(make(New::At(named.clone()), &collection).unwrap().path, named);
 		Autosave::open(named.clone()).expect("the new show opens");
 
@@ -871,7 +691,15 @@ mod tests {
 		assert!(!path.exists(), "the scene file goes");
 		assert_eq!(std::fs::read_to_string(&settings).unwrap(), "on_demand = true");
 
-		// A show changed since is another studio's now, settings and all.
+		// One another studio opened is that studio's now.
+		let made = make(New::At(path.clone()), &collection).unwrap();
+		let theirs = inuse::take(&path).unwrap().unwrap();
+		made.undo();
+		assert!(path.exists());
+		drop(theirs);
+		std::fs::remove_file(&path).unwrap();
+
+		// So is one changed since, settings and all.
 		let made = make(New::At(path.clone()), &collection).unwrap();
 		std::fs::write(&settings, "recordings = \"videos\"").unwrap();
 		let made = Made {
@@ -911,37 +739,15 @@ mod tests {
 		}
 	}
 
-	/// A recording that reads as the new name and as the show's own, as a
-	/// name holding a stamp makes it, is the show's, while one that reads
-	/// only as the new name still refuses it.
-	#[test]
-	fn a_rename_keeps_the_shows_own_recordings() {
-		let dir = tempfile::tempdir().unwrap();
-		let path = dir.path().join("Talk 2026-11-03T12-00-00Z.toml");
-		std::fs::write(&path, "scene").unwrap();
-		let videos = dir.path().join("videos");
-		std::fs::create_dir(&videos).unwrap();
-		let own = videos.join("Talk 2026-11-03T12-00-00Z 2026-11-04T12-00-00Z.mp4");
-		std::fs::write(&own, "").unwrap();
-		let theirs = videos.join("Talk 2026-11-05T12-00-00Z.mp4");
-		std::fs::write(&theirs, "").unwrap();
-		assert!(rename(&path, "Talk", &videos).is_err(), "Talk recorded on its own");
-		std::fs::remove_file(&theirs).unwrap();
-		let to = rename(&path, "Talk", &videos).unwrap();
-		assert_eq!(to, dir.path().join("Talk.toml"));
-	}
-
-	/// A show that never had a history, stream settings, or recordings
-	/// renames too, gaining stream settings that note its old name.
+	/// A show that never had stream settings renames too.
 	#[test]
 	fn renames_a_show_without_its_other_files() {
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("show.toml");
 		std::fs::write(&path, "scene").unwrap();
-		let to = rename(&path, "Talk", &dir.path().join("never made")).unwrap();
+		let to = rename(&path, "Talk").unwrap();
 		assert_eq!(std::fs::read_to_string(&to).unwrap(), "scene");
-		assert!(!autosave::history_path(&to).exists());
-		assert_eq!(stream::read(&stream::path(&to)).unwrap().earlier, ["show"]);
+		assert!(!stream::path(&to).exists());
 	}
 
 	/// Another name for the same file, such as a hard link, is another
@@ -953,7 +759,7 @@ mod tests {
 		let path = dir.path().join("show.toml");
 		std::fs::write(&path, "scene").unwrap();
 		std::fs::hard_link(&path, dir.path().join("Talk.toml")).unwrap();
-		assert!(rename(&path, "Talk", &dir.path().join("never made")).is_err());
+		assert!(rename(&path, "Talk").is_err());
 		assert!(path.exists());
 	}
 
@@ -962,21 +768,20 @@ mod tests {
 	#[test]
 	fn a_rename_of_a_show_open_elsewhere_is_refused() {
 		let dir = tempfile::tempdir().unwrap();
-		let recordings = dir.path().join("never made");
 		let path = dir.path().join("show.toml");
 		std::fs::write(&path, Collection::new().to_toml().unwrap()).unwrap();
 		let (elsewhere, _) = Autosave::open(path.clone()).unwrap();
-		let err = rename(&path, "Talk", &recordings).unwrap_err();
+		let err = rename(&path, "Talk").unwrap_err();
 		assert!(format!("{err:#}").contains("open in another window"), "{err:#}");
 		assert!(path.exists());
 		elsewhere.close();
-		let talk = rename(&path, "Talk", &recordings).unwrap();
+		let talk = rename(&path, "Talk").unwrap();
 
 		// Open as Again with its files deleted, so its autosave would write
 		// over a show renamed there.
 		let again = dir.path().join("Again.toml");
 		let (_elsewhere, _) = Autosave::open(again.clone()).unwrap();
-		assert!(rename(&talk, "Again", &recordings).is_err());
+		assert!(rename(&talk, "Again").is_err());
 		assert!(talk.exists() && !again.exists());
 	}
 
@@ -992,9 +797,9 @@ mod tests {
 		let result = match sensitive {
 			true => {
 				let _elsewhere = Autosave::open(cased.clone()).unwrap();
-				rename(&path, "Talk", &dir.path().join("never made"))
+				rename(&path, "Talk")
 			}
-			false => rename(&path, "Talk", &dir.path().join("never made")),
+			false => rename(&path, "Talk"),
 		};
 		assert_eq!(result.is_err(), sensitive, "{result:?}");
 	}
@@ -1010,14 +815,14 @@ mod tests {
 		let gone = dir.path().join("gone");
 		for file in files(&dir.path().join("Talk.toml")) {
 			std::os::unix::fs::symlink(gone.join("file"), &file).unwrap();
-			assert!(rename(&path, "Talk", &dir.path().join("never made")).is_err());
+			assert!(rename(&path, "Talk").is_err());
 			assert!(path.exists() && !gone.exists());
 			std::fs::remove_file(&file).unwrap();
 		}
 	}
 
-	/// A rename that cannot tell whether a file is there, such as a history
-	/// linked into a folder it may not read, puts back what it moved.
+	/// A rename that cannot tell whether a file is there, such as stream
+	/// settings linked into a folder it may not read, puts back what it moved.
 	#[cfg(unix)]
 	#[test]
 	fn a_rename_that_cannot_read_a_file_moves_nothing() {
@@ -1027,11 +832,11 @@ mod tests {
 		std::fs::write(&path, "scene").unwrap();
 		let locked = dir.path().join("locked");
 		std::fs::create_dir(&locked).unwrap();
-		std::os::unix::fs::symlink(locked.join("history"), autosave::history_path(&path)).unwrap();
+		std::os::unix::fs::symlink(locked.join("settings"), stream::path(&path)).unwrap();
 		std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
 		// Root reads it anyway, which leaves nothing to test.
 		let readable = std::fs::read_dir(&locked).is_ok();
-		let result = (!readable).then(|| rename(&path, "Talk", &dir.path().join("never made")));
+		let result = (!readable).then(|| rename(&path, "Talk"));
 		std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
 		let Some(result) = result else { return };
 		assert!(result.is_err());
@@ -1081,9 +886,7 @@ mod tests {
 		assert_eq!(copy, collection);
 
 		assert!(export(&collection, &show, &show).is_err());
-		for sidecar in [autosave::history_path(&show), stream::path(&show)] {
-			assert!(export(&collection, &show, &sidecar).is_err(), "{}", sidecar.display());
-		}
+		assert!(export(&collection, &show, &stream::path(&show)).is_err());
 		#[cfg(unix)]
 		{
 			// A link beside the show to a file elsewhere roots, as the file is

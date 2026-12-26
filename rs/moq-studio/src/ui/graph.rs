@@ -407,7 +407,7 @@ impl Panels {
 		let mut state = engine.state.lock().unwrap();
 		self.follow_reloads(&state);
 		let graph = Graph::of(state.collection());
-		// An undo or reload can take the picked wire out.
+		// An undo can take the picked wire out.
 		if let Some(picked) = &self.graph.picked
 			&& !graph.edges.iter().any(|edge| edge.wire == *picked)
 		{

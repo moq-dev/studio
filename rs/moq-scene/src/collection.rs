@@ -1451,11 +1451,6 @@ impl Id {
 		static NEXT: AtomicU64 = AtomicU64::new(0);
 		Self(NEXT.fetch_add(1, Ordering::Relaxed))
 	}
-
-	/// The number that names it, unique while the studio runs.
-	pub(crate) fn number(self) -> u64 {
-		self.0
-	}
 }
 
 impl Item {
@@ -2617,7 +2612,7 @@ impl Default for Audio {
 /// the same source, so two alike keep their order; then of the rest, out
 /// of order, as a reorder leaves them, one showing the same source at the
 /// same rect, then one showing the same source, each the nearest.
-pub(crate) fn recognized(old: &[Item], new: &mut [Item]) -> usize {
+fn recognized(old: &[Item], new: &mut [Item]) -> usize {
 	let mut taken = vec![false; old.len()];
 	let mut found = vec![false; new.len()];
 	let same = |same_rect: bool| {
@@ -2654,7 +2649,7 @@ pub(crate) fn recognized(old: &[Item], new: &mut [Item]) -> usize {
 
 /// The pairs of the longest common subsequence of `a` and `b`, as `same`
 /// matches their elements, in order.
-pub(crate) fn common(a: &[usize], b: &[usize], same: impl Fn(usize, usize) -> bool) -> Vec<(usize, usize)> {
+fn common(a: &[usize], b: &[usize], same: impl Fn(usize, usize) -> bool) -> Vec<(usize, usize)> {
 	// How long the common run of `a[i..]` and `b[j..]` is.
 	let mut runs = vec![vec![0usize; b.len() + 1]; a.len() + 1];
 	for i in (0..a.len()).rev() {

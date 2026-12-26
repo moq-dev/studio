@@ -61,7 +61,7 @@ const LIFETIMES: [(Duration, &str); 4] = [
 pub(super) enum Restart {
 	Canvas(Canvas),
 	/// The scene of this name, published, to this size or the program's: by
-	/// name, as an undo or reload while the restart waits may move it.
+	/// name, as an undo while the restart waits may move it.
 	Scene(String, Option<moq_scene::Size>),
 	/// A portrait show turned to this landscape canvas, as switching off
 	/// Both formats does, which then switches the mod off.
@@ -147,14 +147,6 @@ impl<const N: usize> Edits<N> {
 	pub(super) fn drop(&mut self, field: usize) {
 		self.held[field] = false;
 	}
-
-	/// Let go of `field`'s edit if the last save carried it as it is, one
-	/// that did not land.
-	pub(super) fn let_go(&mut self, field: usize) {
-		if self.sent[field] == Some(self.count[field]) {
-			self.held[field] = false;
-		}
-	}
 }
 
 /// The Guests pane's form, holding edits until they save.
@@ -164,11 +156,11 @@ pub(super) struct GuestForm {
 	page: String,
 	expiry: Duration,
 	appear: bool,
-	/// What each held field's edit was made over, which a save refuses to
-	/// replace once another studio changed it; the file as saved for the rest.
+	/// What each held field's edit was made over, so one undone lets go; the
+	/// file as saved for the rest.
 	base: Saved,
 	/// Which fields the streamer edited, in the order above.
-	edits: Edits<5>,
+	edits: Edits<GUEST_FIELDS>,
 	/// The last save it started, which is not tried again until the form
 	/// changes, so one refused waits for the next edit.
 	tried: Option<Saved>,
@@ -178,9 +170,8 @@ pub(super) struct GuestForm {
 /// edited.
 pub(super) type GuestShown = (String, String, String, Duration, bool);
 
-/// The Guests form's fields, by their index in [`Edits`], and the setting
-/// each names, by its [`Saved`] field.
-const GUEST_FIELDS: [&str; 5] = ["room", "room_key", "join_page", "guest_expiry", "guests_appear"];
+/// How many fields the Guests form has, and the room key's index in [`Edits`].
+const GUEST_FIELDS: usize = 5;
 const KEY: usize = 1;
 
 impl GuestForm {
@@ -209,16 +200,9 @@ impl GuestForm {
 		Ok(out)
 	}
 
-	/// What the settings the form edits were when edited, over `saved`.
-	pub(super) fn base(&self, saved: &Saved) -> Saved {
-		let mut out = saved.clone();
-		self.take(&mut out, &self.base);
-		out
-	}
-
 	/// Set each setting of `out` the form holds an edit to as `from` has it.
 	fn take(&self, out: &mut Saved, from: &Saved) {
-		for field in (0..GUEST_FIELDS.len()).filter(|field| self.edits.held(*field)) {
+		for field in (0..GUEST_FIELDS).filter(|field| self.edits.held(*field)) {
 			Self::copy(out, from, field);
 		}
 	}
@@ -335,8 +319,8 @@ impl GuestForm {
 	}
 
 	/// Follow a save that landed `after`. If it was this form's (`own`),
-	/// each edit it carried lets go, one dropped for another studio's too,
-	/// and one edited since is made over `after` from now on.
+	/// each edit it carried lets go, and one edited since is made over
+	/// `after` from now on.
 	pub(super) fn landed(&mut self, after: &Saved, own: bool) {
 		if own {
 			let since = self.edits.landed();
@@ -350,23 +334,12 @@ impl GuestForm {
 		self.settle(after);
 	}
 
-	/// Follow this form's save, refused once it `dropped` edits for another
-	/// studio's: those let go, unless edited since, so what is left can be
-	/// fixed or undone.
-	pub(super) fn refused(&mut self, dropped: &[&str]) {
-		for (field, name) in GUEST_FIELDS.into_iter().enumerate() {
-			if dropped.contains(&name) {
-				self.edits.let_go(field);
-			}
-		}
-	}
-
 	/// Let go of each edit back to what it was made over, so an undone edit
 	/// never saves nor holds the show. Only with no save in flight, as one
 	/// in flight is made over what it lands.
 	fn undone(&mut self) {
 		let Ok(parsed) = self.parsed() else { return };
-		for field in 0..GUEST_FIELDS.len() {
+		for field in 0..GUEST_FIELDS {
 			let mut undone = self.base.clone();
 			Self::copy(&mut undone, &parsed, field);
 			if undone == self.base {
@@ -850,7 +823,7 @@ impl Panels {
 		let result = match restart {
 			Restart::Landscape(canvas) => {
 				let label = format!("Switch off {}", Mod::Formats.name());
-				// A show reloaded while this was asked may go out in portrait.
+				// An undo while this was asked may have it go out in portrait.
 				let result = edit(&mut state, label, None, |draft| {
 					draft.set_portrait(false)?;
 					draft.set_canvas(canvas)
@@ -1377,11 +1350,9 @@ impl Panels {
 			return;
 		}
 		self.saved = None;
-		let base = stream.saved().clone();
 		self.saving = Some(super::live::Saving::start(
 			Setting::Recording,
 			stream,
-			base,
 			saved,
 			Vec::new(),
 			&self.engine,
@@ -1672,7 +1643,7 @@ impl Panels {
 				false => format!("Stop publishing scene `{name}`"),
 			};
 			// The scene as it is under the lock that edits it, found by name,
-			// so a reload since the copy above is kept.
+			// so an edit since the copy above is kept.
 			let mut state = engine.state.lock().unwrap();
 			let result = match state.collection().scenes.iter().position(|scene| scene.name == name) {
 				Some(index) => {
@@ -2155,11 +2126,10 @@ mod tests {
 		assert!(!edits.any());
 	}
 
-	/// A save refused once it dropped the room and key for another studio's
-	/// lets go of them, leaving the join page, which, undone, lets go too,
+	/// An edit undone after its save was refused lets go, leaving the others,
 	/// so nothing holds the show.
 	#[test]
-	fn a_refused_guest_save_lets_go_of_what_it_dropped() {
+	fn an_undone_guest_edit_lets_go() {
 		let saved = Saved {
 			room: Some("room".into()),
 			room_key: Some("room.jwk".into()),
@@ -2168,15 +2138,15 @@ mod tests {
 		let mut form = GuestForm::new(&saved);
 		let shown = form.shown();
 		form.room = "another".into();
-		form.key = "another.jwk".into();
 		form.page = "https://studio.example/join/".into();
 		form.edited_from(&shown);
 		form.next(&saved).expect("the edit saves");
-		form.refused(&["room", "room_key"]);
-		form.settle(&saved);
-		assert_eq!((form.room.as_str(), form.key.as_str()), ("room", "room.jwk"));
-		assert!(form.edited(), "the join page is held");
 
+		let shown = form.shown();
+		form.room = "room".into();
+		form.edited_from(&shown);
+		let next = form.next(&saved).expect("the join page is held");
+		assert_eq!(next.room, saved.room);
 		let shown = form.shown();
 		form.page.clear();
 		form.edited_from(&shown);

@@ -557,7 +557,7 @@ views! {
 	/// The palette finding a setting by its name.
 	palette_setting: Still, on_show(View::Palette("frame"));
 	/// The show's menu: its file, the other recent shows to switch to, New
-	/// show, Open show file, Rename, Export a copy, Reload, Copy, and Paste.
+	/// show, Open show file, Rename, Export a copy, Copy, and Paste.
 	show_menu: Still, on_show(View::ShowMenu);
 	/// On air, switching shows is dimmed, and says to end the stream first.
 	show_menu_live: Live, relayed(View::ShowMenuLive);
@@ -702,14 +702,12 @@ impl Relay {
 	}
 }
 
-/// Start the studio by `launch` on `show.toml`, without the history an
-/// earlier draw's edits left, streaming as `stream` sets.
+/// Start the studio by `launch` on `show.toml`, streaming as `stream` sets.
 fn start(launch: engine::Launch, stream: stream::Stream, runtime: &tokio::runtime::Runtime) -> App {
-	let _ = std::fs::remove_file("show.history.toml");
-	let (autosave, loaded) = autosave::Autosave::open("show.toml".into()).unwrap();
+	let (autosave, collection) = autosave::Autosave::open("show.toml".into()).unwrap();
 	App::Starting(
 		runtime
-			.block_on(engine::Engine::start(launch, autosave, loaded))
+			.block_on(engine::Engine::start(launch, autosave, collection))
 			.unwrap(),
 		Box::new(stream),
 	)

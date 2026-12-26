@@ -471,7 +471,7 @@ mod tests {
 		let long_show = "界".repeat(82);
 		let take = Take::clip(&target, Duration::from_secs(1)).unwrap();
 		let long_clip = save(take, &dir, &long_show).await.unwrap();
-		let (listing, _) = crate::shelf::list(&dir, &[long_show], Default::default());
+		let (listing, _) = crate::shelf::list(&dir, &long_show, Default::default());
 		let [card] = listing.cards.as_slice() else {
 			panic!("expected one card for the long show name, got {:?}", listing.cards);
 		};

@@ -104,7 +104,7 @@ const MESSAGE_ROOM: f32 = 280.0;
 const TRAFFIC_LIGHTS: f32 = 64.0;
 
 /// What a pad asked for, naming its scene: the pads are drawn from the
-/// frame's snapshot, and a reload since may have moved or removed it.
+/// frame's snapshot, and an edit since may have moved or removed it.
 enum PadAction {
 	Take(String),
 	Cue(String),
@@ -532,10 +532,6 @@ impl Panels {
 			});
 			self.show_list(ui);
 			ui.separator();
-			if ui.add(kit::button(Icon::Reload, "Reload the scene file")).clicked() {
-				let result = self.engine.reload();
-				self.check(result);
-			}
 			if ui.add(kit::button(Icon::Copy, "Copy the selected layer")).clicked() {
 				self.copy(ui.ctx());
 			}
@@ -1414,40 +1410,20 @@ impl Panels {
 		self.check(result);
 	}
 
-	/// An outside edit to the scene file the studio has not taken, with the
-	/// choice of which version to keep, and a save that failed, over the top
-	/// of the stage until they are settled.
+	/// A save that failed, over the top of the stage until one succeeds, and
+	/// what to do about it.
 	fn banners(&mut self, ctx: &egui::Context, stage: Rect) {
-		let mut top = stage.top() + 12.0;
+		let Some(error) = self.engine.autosave.error() else {
+			return;
+		};
+		let path = self.engine.autosave.path().display();
 		let width = (stage.width() - 40.0).min(760.0);
-		let path = self.engine.autosave.path().display().to_string();
-		if let Some(conflict) = self.engine.autosave.conflict() {
-			let why = match &conflict.refused {
-				None => "while the studio has unsaved edits".to_string(),
-				Some(refused) => format!("and cannot be loaded: {refused}"),
-			};
-			let shown = banner(ctx, "conflict", pos2(stage.center().x, top), width, kit::CUE, |ui| {
-				ui.label(format!(
-					"{path} changed outside the studio {why}. Nothing is saved until you pick a version."
-				));
-				ui.horizontal(|ui| {
-					if ui.button("Keep the studio's").clicked() {
-						let result = self.engine.keep();
-						self.report(result.map(|()| format!("saved the studio's version over {path}")));
-					}
-					if ui.button("Take the file's").clicked() {
-						let result = self.engine.reload();
-						self.check(result);
-					}
-				});
-			});
-			top = shown.bottom() + 8.0;
-		}
-		if let Some(error) = self.engine.autosave.error() {
-			banner(ctx, "not saved", pos2(stage.center().x, top), width, kit::ERR, |ui| {
-				ui.label(format!("{path} is not saved: {error}"));
-			});
-		}
+		let top = pos2(stage.center().x, stage.top() + 12.0);
+		banner(ctx, "not saved", top, width, kit::ERR, |ui| {
+			ui.label(format!(
+				"{path} is not saved: {error}. Export show copy, in the show's menu, saves this version elsewhere."
+			));
+		});
 	}
 
 	/// The outcome of the last action, at the bottom of the stage for a
@@ -1937,15 +1913,8 @@ pub(crate) fn dashed(painter: &egui::Painter, rect: Rect, stroke: Stroke) {
 }
 
 /// A banner over the stage, hanging from `top`, outlined in `color`, holding
-/// what `add` draws; where it was drawn.
-fn banner(
-	ctx: &egui::Context,
-	id: &str,
-	top: egui::Pos2,
-	width: f32,
-	color: Color32,
-	add: impl FnOnce(&mut Ui),
-) -> Rect {
+/// what `add` draws.
+fn banner(ctx: &egui::Context, id: &str, top: egui::Pos2, width: f32, color: Color32, add: impl FnOnce(&mut Ui)) {
 	egui::Area::new(egui::Id::new(("banner", id)))
 		.order(egui::Order::Foreground)
 		.pivot(Align2::CENTER_TOP)
@@ -1960,9 +1929,7 @@ fn banner(
 					ui.set_max_width(width - margin.sum().x);
 					add(ui)
 				})
-		})
-		.response
-		.rect
+		});
 }
 
 /// A window over the pages, such as Settings.

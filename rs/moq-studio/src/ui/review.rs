@@ -59,13 +59,12 @@ enum Grip {
 }
 
 impl Review {
-	/// REVIEW for `engine`'s show, which was called each of `earlier` before.
-	pub(super) fn new(engine: &Arc<Engine>, earlier: &[String], runtime: &tokio::runtime::Handle) -> Self {
+	/// REVIEW for `engine`'s show.
+	pub(super) fn new(engine: &Arc<Engine>, runtime: &tokio::runtime::Handle) -> Self {
 		let recorder = &engine.recorder;
-		let names = std::iter::once(recorder.show()).chain(earlier.iter().map(String::as_str));
 		Self {
 			past: Past::new(engine.clone()),
-			shelf: Shelf::new(&recorder.dir(), names.map(str::to_string).collect(), runtime.clone()),
+			shelf: Shelf::new(&recorder.dir(), recorder.show().to_string(), runtime.clone()),
 			textures: BTreeMap::new(),
 			head: None,
 			grip: None,
@@ -77,8 +76,8 @@ impl Review {
 
 	/// List the recordings folder `engine` records into now, as it moved.
 	pub(super) fn shelve(&mut self, engine: &Engine, runtime: &tokio::runtime::Handle) {
-		let names = self.shelf.names().to_vec();
-		self.shelf = Shelf::new(&engine.recorder.dir(), names, runtime.clone());
+		let name = self.shelf.name().to_string();
+		self.shelf = Shelf::new(&engine.recorder.dir(), name, runtime.clone());
 	}
 
 	/// Show `listing` as the cards, for the window's views.

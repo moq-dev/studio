@@ -543,7 +543,7 @@ mod tests {
 	use super::*;
 
 	/// A placement the last render left for other layers is never paired
-	/// with these: a reorder or a reload keeps the count but not the layers.
+	/// with these: a reorder keeps the count but not the layers.
 	#[test]
 	fn a_placement_pairs_only_with_the_layers_it_was_rendered_for() {
 		let items: Vec<Item> = ["a", "b", "c"]

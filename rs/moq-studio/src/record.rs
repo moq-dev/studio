@@ -2216,7 +2216,7 @@ mod tests {
 			studio.play(Duration::from_secs(1)).await;
 			let first = b.status().unwrap().files[0].path.clone();
 			let fragment = repair_first.then(|| std::fs::read(&first).unwrap());
-			let (listing, _) = shelf::list(live.path(), &[show.into()], Default::default());
+			let (listing, _) = shelf::list(live.path(), show, Default::default());
 			assert_eq!(listing.cards.len(), 2, "{sequence}: {:?}", listing.cards);
 
 			sequence.push_str(", stop A, split B's program");
@@ -2274,7 +2274,7 @@ mod tests {
 			};
 
 			sequence.push_str(", list");
-			let (listing, _) = shelf::list(crashed.path(), &[show.into()], Default::default());
+			let (listing, _) = shelf::list(crashed.path(), show, Default::default());
 			assert_eq!(listing.cards.len(), 2, "{sequence}: {:?}", listing.cards);
 			let duration = |path: &Path| tracks(path)[0].1;
 			for (run, repair) in [(&a, None), (&running, Some(repaired))] {
