@@ -2126,7 +2126,7 @@ impl Form {
 }
 
 /// The stream's health and dot color, counting stalled pictures even off air.
-pub(super) fn health_word(ui: &Ui, engine: &Engine) -> (String, Color32) {
+fn health_word(ui: &Ui, engine: &Engine) -> (String, Color32) {
 	let live = engine.on_air().live().is_some();
 	let unwatched = engine.watched().is_empty();
 	let report = engine.health.lock().unwrap();

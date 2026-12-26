@@ -178,11 +178,11 @@ the slim strip along the bottom stay on every page, so the scenes and the
 sound never leave the window while you are on air. Beside **STUDIO** in the
 title bar, **MODS** is always there, where you switch on the features most
 streamers never use (see [Mods](#mods)), and a [mod](#mods) adds a page of
-its own: **MIX** with Audio scenes & routes, **REVIEW** with Replay & review,
-and **GRAPH** with Scene graph.
+its own: **MIX** with Audio scenes & routes, and **REVIEW** with Replay &
+review.
 
 Blue, the studio's accent, means on air (and marks what is picked or switched
-on), amber anything cued, off air, muted, or degraded, and red an error, such
+on), amber anything off air, muted, or degraded, and red an error, such
 as a failure or a clipping meter. An icon-only button names itself, and its
 key, under the pointer.
 
@@ -192,13 +192,13 @@ macOS the system's buttons and edges stay. It holds, from the left:
 
 - The show's name. Its menu has the scene file's path, [your
   shows](#your-shows) with New show, Open show file, Rename, and Export a
-  copy, **Reload the scene file**, **Copy the selected layer**, **Paste**, and
-  **Open the multiview** while its mod is on (see [Multiview](#multiview)).
+  copy, **Reload the scene file**, **Copy the selected layer**, and
+  **Paste**.
 - Undo and redo, each naming under the pointer the edit it would step, and
   the history (the clock), which lists every edit, newest first: pick one to
   undo or redo back to just after it.
-- The pages: **STUDIO**, **MIX**, **REVIEW**, and **GRAPH** while their
-  [mods](#mods) are on, and **MODS**. In a window too narrow for their
+- The pages: **STUDIO**, **MIX** and **REVIEW** while their [mods](#mods)
+  are on, and **MODS**. In a window too narrow for their
   tabs, one button showing the page open lists them all.
 - On Studio, **Layers**, which opens and closes the rail of layers, giving the picture its room, and **Editable**, which locks the picture
   against clicks and drags (reading **Locked**) so nothing on air moves by
@@ -226,14 +226,13 @@ The **strip** holds:
 
 - A **pad** for each scene, its picture redrawn a few times a second, with its
   name, its hotkey, an ON AIR tag on the scene on program (before going live,
-  ringed in blue untagged, as the stream opens on it), and a NEXT tag on the
-  scene cued or open off air. Click a pad to take its scene on air by the
-  show's transition (see [Transitions](#transitions)), or to cue it in
-  [Studio mode](#off-air-and-studio-mode); clicking the scene already on air
-  leaves nothing cued. A scene that cannot go on air, of another size or
+  ringed in blue untagged, as the stream opens on it), and an EDITING tag on
+  the scene open off air. Click a pad to take its scene on air by the show's
+  transition (see [Transitions](#transitions)); clicking the scene already on
+  air goes back to editing it live. A scene that cannot go on air, of another size or
   showing the program, has a dimmed pad that says why under the pointer.
   Right-click a pad, or click the **⋯** that shows while the pointer is on
-  it, to take its scene, cue it in Studio mode, **Edit off air**, mark it the
+  it, to take its scene, **Edit off air** (see [Off air](#off-air)), mark it the
   safe scene, rename it, duplicate it, move it left or
   right, or remove it. **Duplicate** adds a scene after it showing the same
   sources, linked, so an edit to a source's look shows in both; **Duplicate
@@ -243,15 +242,13 @@ The **strip** holds:
   adds an empty scene and switches to it, showing its quick start: it takes
   it while nothing uses the program, and opens it off air while the stream,
   a recording, or a virtual camera runs, so nothing blank reaches them.
-  With its mod on, the switch after it turns
-  [Studio mode](#off-air-and-studio-mode) on and off.
 - The **panic key**, shown once a scene is marked safe or the stream is on
   air (or going on), amber and named for the safe scene: it mutes every
   microphone and every guest (their camera's sound and their screen's), hides
   every always-on-top layer, whatever it shows, in one edit undo takes back,
   and cuts at once to the scene marked safe, if one is. Other remote feeds and
   media stay on. Its key works whether it shows or not. Mark one from its
-  pad's menu, or the scene graph. With
+  pad's menu. With
   Replay & review on, the scissors beside it save a replay clip (see
   [Replay](#replay)), and the flag drops a marker (see [Markers](#markers)).
 - A row for each sound the stream carries: its mute, its name, its volume as
@@ -264,7 +261,7 @@ The **strip** holds:
 
 | Page | Use it to |
 | --- | --- |
-| STUDIO | Edit the scene on program, or the one open off air, shown in the middle, with its layers and what can be added on the left and the inspector on the right, and TAKE or AUTO a cued scene (see [Studio](#studio)). |
+| STUDIO | Edit the scene on program, or the one open off air, shown in the middle, with its layers and what can be added on the left and the inspector on the right (see [Studio](#studio)). |
 | MIX | Ride each sound's fader and mute it, open its strip for its pan and delay, and send each sound and audio scene into audio scenes, from dots under the strips or as a matrix under **Routes**. Add, rename, reorder, and remove audio scenes, put one on the stream, and listen to one on the output you pick (see [Audio scenes](#audio-scenes)). The program shows small in the strip's place for the sound. |
 | REVIEW | Pick a stretch of the last 30 seconds of the program or a source from a strip of its pictures, and replay it in a replay source, slowed down if you like, or save it as a clip (see [Replay](#replay)). Beside it, this session's markers, with a clip around each (see [Markers](#markers)), over this show's recordings and clips as cards with their length and size, one repaired after a crash marked so, and **Open the folder**. The program's card is the live picture. |
 
@@ -284,7 +281,7 @@ edit there succeeds.
 ### Studio
 
 Studio edits the scene on air as viewers see it: every change is live at once,
-unless a scene is open [off air](#off-air-and-studio-mode). **Editable** in
+unless a scene is open [off air](#off-air). **Editable** in
 the title bar locks the picture against clicks and drags while you would
 rather not touch it, and **Layers** hides the rail on the left to give the
 picture its room. What a scene draws is a stack of **layers**, each placing one source.
@@ -419,7 +416,7 @@ from layer to layer:
 | Its source | See what the source is and set its own crop and filters, which apply before the layer's on every layer showing it. With Linked layers on, see how many places show it, **Linked in 3 scenes**, and **Make independent**, which points this layer at a copy of the source of its own, keeping its look, so editing that look no longer edits the others. A copy says what it copies. With Published scenes on, publish it independently, then whether viewers may switch it off and its priority for them (see [Published independently](#published-independently)). |
 
 Its **Animate** tab holds the layer's keyframes (see [Keyframes](#keyframes)).
-A scene's own settings are on its pad's menu: take or cue it, edit it off
+A scene's own settings are on its pad's menu: take it, edit it off
 air, mark it **Safe**, pick the show's **Transition**, also in Settings, Show
 (see [Transitions](#transitions)), rename, duplicate, move, or remove it.
 **Remove** takes any scene, the one on air included: that one goes after the
@@ -437,7 +434,7 @@ also shows the edited scene's size and **Publish** with the audio scene it carri
 air, even one an edit added; cut away from it first. In a narrow window, the
 inspector is a tab beside Layers.
 
-### Off air and Studio mode
+### Off air
 
 **Edit off air**, in a pad's menu, opens its scene on Studio without taking it:
 the frame turns amber and reads OFF AIR, and the program shrinks to a corner
@@ -451,16 +448,6 @@ lists the scene's own layers alone: the always-on-top ones are drawn on
 program, so editing them, or keeping a layer always on top, waits for **Back
 to live**.
 
-**Studio mode**, a mod off by default (see [Mods](#mods)), is for an operator running a show: with its
-switch at the end of the scene strip on, a pad or a scene's hotkey cues its
-scene instead of taking it. A NEXT card docks on the program with the cued scene as it will go on air, its keyframes and overlays
-started over. **TAKE** puts it on air at once and **AUTO** by the show's
-transition; **Edit** opens it off air, from where **Back to live** leaves it
-cued; and the close clears the cue. The card moves to the opposite
-corner while the selected layer is under it, so it hides neither the layer
-nor its toolbar, even mid-drag. Studio mode is kept per user, with
-the [hotkeys](#hotkeys), not in the scene file.
-
 ### Command palette
 
 **Ctrl+K** (**Cmd+K** on macOS) opens a search box over any page that runs
@@ -471,9 +458,8 @@ it. It lists:
 
 - Every action a [hotkey](#hotkeys) can do, by what it is for, each with the
   key bound to it: going live, ending the stream, the panic key, recording,
-  Studio mode, TAKE and AUTO, taking or cueing each scene, muting or
-  unmuting each sound, and replay and clips. One that cannot run now, such as
-  **End stream** off air or TAKE with nothing cued, is left out of the list
+  taking each scene, muting or unmuting each sound, and replay and clips. One
+  that cannot run now, such as **End stream** off air, is left out of the list
   as it opens; typed for, it comes last, dimmed, saying why. **Go live** does
   what GO LIVE does and **End stream** asks first, as clicking the clock
   does; the rest act at once, as their keys do.
@@ -483,40 +469,11 @@ it. It lists:
   opens Add.
 - The pages, each Settings pane, and each setting by its name, such as
   **Frame rate** or **Room key**, which opens its pane at that setting.
-- Undo and redo, naming the edit, the multiview, the stream's health in
-  detail, and the scene graph.
+- Undo and redo, naming the edit, and the stream's health in detail.
 
 A row is found by the words of its name, what it is for, and a few more it
 answers to, such as `fps` for the frame rate or `mic` for a mute, so `mute
 desk` finds **Mute `desk`**.
-
-### Multiview
-
-Switch on **Multiview** on the [MODS](#mods) page first. **Open the multiview**, in the show's menu, then opens a window for another
-monitor with every scene and the sources you pick live in one grid, as large
-as the window allows: the scene on program framed in blue (tagged ON AIR while
-live, and untagged off air, as the one the stream opens on), the one cued
-framed in amber, and a blue dot on each source the live picture shows. A
-[stalled picture](#a-picture-that-stalls) has an amber badge on the source
-and each scene showing it. Over the grid are the show's
-name, a clock in this computer's time zone, the stream's health, and how long
-it has been live. Click a scene's tile to take it, or cue it in Studio mode,
-as its pad does; its hotkey shows on the tile and works with the multiview in
-front. The multiview draws on its own, so it stays live while the studio's
-window is minimized or behind a game.
-
-Sources that move on their own (cameras, screens, windows, guests and other
-broadcasts, web pages, video files, and replays) are on it until you leave
-one out, from its tile's right-click menu or the eye in the corner, where you
-can also add a still, a color, or a copy. The tiles on air and cued are
-redrawn at the program's frame rate, and the rest ten times a second.
-
-**F11**, the square in the corner, or a double-click on the header goes full
-screen on the monitor the window is on, and **Escape** comes back. Whether
-it is open, where it was, whether it was full screen, and each show's picks
-are kept per user, with the [hotkeys](#hotkeys), not in the scene file, so it
-opens where you left it next time. Wayland does not let an app place its own
-window, so there the desktop picks where it opens.
 
 ### Going live
 
@@ -607,7 +564,7 @@ closes it.
 | Show | Pick the canvas size as 720p, 1080p, 1440p, or 4K, with the upload each wants, or **Custom** for exact numbers, and the frame rate as 30, 60, or **Custom**. With **Both formats** on, pick the format, landscape or portrait, which swaps the canvas's sides, and **Both at once**, which sends a portrait picture beside a landscape one (see [Both formats at once](#both-formats-at-once)), the canvas size then covering both pictures. With **Published scenes** on, give a scene its own size under **Scene sizes** (see [Published scenes](#published-scenes)). Saved in the scene file, and undone like any edit. |
 | Destinations | Set the relay, its token, and the broadcast's name, and under **Advanced** the failover relay and on demand (see [Destinations](#destinations)), and turn the program's [virtual camera](#virtual-camera) on. With **Published scenes** on, publish scenes and sources on their own, with each published scene's virtual camera (see [Published scenes](#published-scenes)). |
 | Recording | Change or open the recordings folder, and pick the picture a recording holds, and its audio scene with **Audio scenes & routes** on, and whether each source records a file of its own too (see [Recording](#recording)). |
-| Hotkeys | Bind keys, by what they are for: going live, ending the stream, the panic key, and recording; each scene; each sound's mute; and, with their mods on, Studio mode, TAKE, and AUTO, and replay, clips, and markers (see [Hotkeys](#hotkeys)). |
+| Hotkeys | Bind keys, by what they are for: going live, ending the stream, the panic key, and recording; each scene; each sound's mute; and, with Replay & review on, replay, clips, and markers (see [Hotkeys](#hotkeys)). |
 | Guests | With **Guest rooms** on, set the room guests join, its key, the join page, how long a link lasts, and, with **Smart layout** on, whether guests appear on their own (see [Guests](#guests)). |
 
 On air, a new canvas size or frame rate, or a published scene's new size,
@@ -632,13 +589,10 @@ studio carries built in:
 | Guest rooms | Settings, Guests, and Add's **Guest** button (see [Guests](#guests)). It stays on while the show has a room; clear the room to switch it off. |
 | Audio scenes & routes | Audio scenes and their sends, on the MIX page (see [Audio scenes](#audio-scenes)), and the audio scene a recording or a published scene carries. Off, the show has one audio scene, the stream's, which every sound feeds and the recording holds. |
 | Replay & review | The REVIEW page, with the recordings, replays, and clips, the dock's **Save clip** and **Drop a marker**, their keys, and the replay source (see [Replay](#replay) and [Markers](#markers)). On, the sources on program keep encoding their recent past, which a replay of one plays; off, a source encodes only while something reads it, and the recordings are in the folder Settings, Recording opens. |
-| Studio mode | Studio mode's switch, which cues a scene for TAKE and AUTO (see [Off air and Studio mode](#off-air-and-studio-mode)), and their keys. |
 | Smart layout | Slots and roles (see [Slots and roles](#slots-and-roles)), **Keep out of the way** (see [Keeping out of the way](#keeping-out-of-the-way)), and guests appearing on their own, which waits for it to be on. |
 | Both formats | A portrait show, and going out in both formats at once (see [Both formats at once](#both-formats-at-once)). |
-| Multiview | **Open the multiview**, in the show's menu and the palette (see [Multiview](#multiview)). |
 | Published scenes | Publishing a scene or a source on its own, a scene's own size, and each published scene's virtual camera, listed under Settings, Destinations (see [Published scenes](#published-scenes)). |
 | Linked layers | Where a layer's source shows elsewhere, **Make independent**, and **Duplicate as its own copy**, in the inspector's More and a layer's menu (see [Studio](#studio)). Every layer showing one source shares its look either way. |
-| Scene graph | The **GRAPH** page (see [Scene graph](#scene-graph)). |
 
 Switching one off turns its feature off: the show then sends what it would
 without it. An edit it makes to the show is one undo takes back: audio scenes
@@ -647,35 +601,13 @@ even one sent nowhere, muted, so the stream sounds the same; layers in slots or 
 way stay where they are drawn, and one in a tile closed now stays hidden; a portrait show turns to landscape, asking
 first on air as a new canvas does, and a show going out in both stops
 sending the portrait picture; and scenes and sources stop being published,
-and scenes of their own size take the program's. Studio mode turns off, the
-multiview closes, and a page the mod added turns back to Studio.
+and scenes of their own size take the program's. A page the mod added turns back to Studio.
 
 Your mods are kept on this computer, beside your hotkeys, not in the show.
 A show that uses one, such as one with audio scenes, a sound the stream
 leaves out (other than a guest waiting under Add), or slots, switches it on
 as it opens, and so does an undo or reload that brings the feature back, so
 a feature never changes what goes out while its controls are hidden.
-
-### Scene graph
-
-With **Scene graph** on in [MODS](#mods), the **GRAPH** page shows the scene
-graph: the collection as nodes, each source
-with a picture or sound, each scene and the always-on-top layers, and each
-audio scene.
-A wire runs from each source to every scene or layer placing it, and from
-each sound and audio scene to every audio scene holding it; one into a scene
-or clone source shows what it draws, and follows from that source. A wire
-whose layers are all hidden, or whose sound is muted, is dimmed.
-
-Drag from a node's right edge onto a scene's, the always-on-top layers', or an
-audio scene's left edge to wire them: a picture is placed filling the scene,
-and a sound or audio scene is sent into the audio scene. Click a wire, then
-**Remove**, to take every layer of that source out of the scene, or stop the
-send. Each sound's node has its strip's mute, gain, pan, and delay and a waveform
-of its last few seconds, each audio scene's node **On program**, **Listen**,
-and the waveform of its mix, and each scene's node **Safe**, **Publish**, and the audio
-scene it carries. Clicking a scene takes it on air. Every edit lands in the
-history, as from anywhere else.
 
 ### Published scenes
 
@@ -686,7 +618,7 @@ scene of the program's size goes on program: its pad refuses another, saying
 why, and an edit resizing the scene on air is refused.
 
 Switch on **Publish** for a scene, in Studio's inspector with no layer selected,
-in the scene graph, or with the **+** of **Publish a scene as its own
+or with the **+** of **Publish a scene as its own
 broadcast** under Published scenes in Settings, Destinations, to put it live as a broadcast
 of its own beneath the program's, at `<broadcast>/<scene name>`, at its own
 size, with renditions and encoders of its own (see [Output](#output)), while
@@ -1014,8 +946,7 @@ shows small beside it, where a click edits it instead. A drag, Fit, Fill, the
 inspector's X, Y, W, H, and crop all place the layer in the picture edited,
 and leave its place in the other alone, even one fitted there from its
 landscape place. A layer in a slot has one crop in both.
-Each scene's pad shows the pair, and Studio mode's NEXT card shows both
-pictures of the scene cued.
+Each scene's pad shows the pair.
 
 A layer is shown in both pictures, or only in one: **Format** in its
 inspector, and the chip under the pictures naming the selected layer, picks
@@ -2064,12 +1995,10 @@ a WebGL page runs slower.
 
 ## Hotkeys
 
-Settings, Hotkeys binds a key to the **Panic** key, TAKE and AUTO
-for the cued scene, turning [Studio mode](#off-air-and-studio-mode) on or off,
+Settings, Hotkeys binds a key to the **Panic** key,
 **Replay**, **Save clip**, **Drop a marker**, starting or stopping a recording, **Go live**,
-**End stream**, each scene, which its key takes, or cues in Studio mode,
-as its pad does (the tab says which), and each sound, which its key mutes or
-unmutes, as its strip's button does. The [command palette](#command-palette)
+**End stream**, each scene, which its key takes, as its pad does, and each
+sound, which its key mutes or unmutes, as its strip's button does. The [command palette](#command-palette)
 lists the same actions with their keys. Press **Bind**, then the key with any
 modifiers; Escape, or leaving
 the window or the tab, cancels. Every action starts unbound, so no key a game
@@ -2104,8 +2033,7 @@ with, such as a function key, a keypad key, or one with modifiers:
   bound. Without the portal, or if the dialog is declined, bound keys work only
   while the studio has focus, and the tab says so.
 
-The bindings, the snap and grid settings, the
-[multiview](#multiview)'s place and picks, and the output **Listen** plays on
+The bindings, the snap and grid settings, and the output **Listen** plays on
 are kept per user in the app's settings, `~/Library/Application
 Support/moq-studio` on macOS, `$XDG_DATA_HOME/moq-studio` (or
 `~/.local/share/moq-studio`) on Linux, and `%APPDATA%\moq-studio\data` on
@@ -2336,8 +2264,7 @@ A target is a widget's name as `snapshot` lists it, such as `"Add a layer"`
 or `"tone fader"`; `contains:<text>` for a name holding the text; `id:<n>`
 for a node ID from the same layout; or `at:<x>,<y>` for a point in logical
 pixels. A click that matches no widget, several, or a disabled one fails and
-says so, and a widget scrolled out of view is scrolled in first. Commands act
-on the studio's own window, never the multiview's. A minimized window draws
+says so, and a widget scrolled out of view is scrolled in first. A minimized window draws
 nothing to act on, so every command but `quit` fails until it shows again.
 For example:
 

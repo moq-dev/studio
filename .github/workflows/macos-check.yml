@@ -31,11 +31,17 @@ jobs:
 
       - uses: ./.github/actions/nix
 
+      - name: Install Quest
+        env:
+          NIX_CONFIG: access-tokens = github.com=${{ github.token }}
+        run: |
+          # Unpinned on purpose; the logged revision reproduces a failed run.
+          rev=$(nix flake metadata --accept-flake-config --json github:kixel-ai/quest | jq -er .revision)
+          echo "Quest revision $rev"
+          nix build --accept-flake-config --out-link "$RUNNER_TEMP/quest" "github:kixel-ai/quest/$rev"
+          echo "$RUNNER_TEMP/quest/bin" >> "$GITHUB_PATH"
+
       - name: Check
         run: |
-          rev=$(jq -er '.nodes[.nodes.root.inputs.quest].locked.rev' flake.lock)
-          echo "Quest revision $rev"
-          nix build --out-link "$RUNNER_TEMP/quest" "github:kixel-ai/quest/$rev"
-          "$RUNNER_TEMP/quest/bin/quest" --version
-          export PATH="$RUNNER_TEMP/quest/bin:$PATH"
+          quest --version
           nix develop --command just ci

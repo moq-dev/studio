@@ -81,7 +81,7 @@ impl Panels {
 				.show(ui, |ui| {
 					ui.spacing_mut().item_spacing.y = SPACING;
 					let groups = [(Layer::top(), "Always on top"), (Layer::scene(""), "This scene")];
-					let off_air = self.off_air(&state).is_some();
+					let off_air = state.off_air().is_some();
 					let pinned = state
 						.collection()
 						.items(&Layer::top())

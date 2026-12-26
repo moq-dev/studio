@@ -4669,7 +4669,6 @@ dependencies = [
  "humantime",
  "humantime-serde",
  "image",
- "jiff 0.2.37",
  "keyring-core",
  "kio",
  "kodecs-v4l",

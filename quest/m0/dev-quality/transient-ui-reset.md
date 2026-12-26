@@ -56,7 +56,6 @@ Validation: `just ci` passes with the new `TransientUi` reset tests.
 
 ## Required
 
-- [Delete Scene Graph, Studio Mode, and Multiview](/quest/m0/prune/drop-niche-ui-pages.md) - removes `graph`, `multiview`, and Studio Mode fields from `Panels`
 - [Delete Replay, Clips, Markers, and the REVIEW page](/quest/m0/prune/drop-replay-review-markers.md) - removes `review` fields from `Panels`
 - [Delete the MODS page and move Guest rooms and Both formats into Settings](/quest/m0/prune/drop-mods-page.md) - removes `pictures`/Mods fields from `Panels`
 

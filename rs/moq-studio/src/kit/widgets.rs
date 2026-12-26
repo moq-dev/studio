@@ -1030,11 +1030,11 @@ impl Widget for Keycap<'_> {
 /// What a scene pad or the tally frame says about its scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tally {
-	/// Not on air, nor next.
+	/// Not on air, nor open off air.
 	Off,
 	/// On air: the accent.
 	Air,
-	/// Cued, or open off air for editing: amber.
+	/// Open off air for editing: amber.
 	Cue,
 }
 
@@ -1080,37 +1080,6 @@ fn tag(painter: &egui::Painter, at: Pos2, text: &str, tally: Tally, size: f32) -
 	painter.rect_filled(rect, 4, color);
 	painter.galley(rect.center() - galley.size() / 2.0, galley, tally.ink());
 	rect
-}
-
-/// A tally's tag on its own, such as ON AIR beside a scene's name in a list.
-pub struct Tag<'a> {
-	text: &'a str,
-	tally: Tally,
-}
-
-impl<'a> Tag<'a> {
-	pub fn new(text: &'a str, tally: Tally) -> Self {
-		Self { text, tally }
-	}
-}
-
-impl Widget for Tag<'_> {
-	fn ui(self, ui: &mut Ui) -> Response {
-		let galley = caps_galley(
-			ui.painter(),
-			self.text,
-			super::display_bold(11.0),
-			self.tally.ink(),
-			None,
-		);
-		let size = galley.size() + vec2(11.0 * 0.7, 11.0 * 0.3);
-		let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-		response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, self.text));
-		if ui.is_rect_visible(rect) {
-			tag(ui.painter(), rect.min, self.text, self.tally, 11.0);
-		}
-		response
-	}
 }
 
 /// A scene's pad: its live thumbnail, its name, its key, and whether it is
@@ -1282,7 +1251,7 @@ impl Widget for Pad<'_> {
 				_ if !self.tagged => None,
 				Tally::Off => None,
 				Tally::Air => Some("On air"),
-				Tally::Cue => Some("Next"),
+				Tally::Cue => Some("Editing"),
 			};
 			if let Some(text) = tag_text {
 				tag(painter, thumb.min + vec2(4.0, 4.0), text, self.tally, 11.0);

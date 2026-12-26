@@ -128,8 +128,7 @@ fn popover(ui: &mut Ui, advice: &Advice) -> bool {
 
 /// Mark a stalled picture with an amber dashed outline and a pill.
 pub(super) fn on_picture(ui: &Ui, at: Rect, name: &str) {
-	// Nothing spills onto what is beside it, such as a narrow multiview tile's
-	// neighbors.
+	// Nothing spills onto what is beside the picture.
 	let painter = ui.painter().with_clip_rect(at.intersect(ui.clip_rect()));
 	super::dashed(&painter, at.shrink(1.5), Stroke::new(2.0, kit::CUE));
 
