@@ -1765,11 +1765,9 @@ fn covering(collection: &Collection, picture: Picture, format: Format, rect: &mo
 	}
 }
 
-/// How wide for its height `picture` is in `format`'s picture: its listed
-/// size, a page's or overlay's own, a scene's canvas, or else the
-/// program's, as a camera's picture is taken to be, the listing knowing no
-/// size for one; in the portrait picture, the program or a scene drawn in
-/// both shows its portrait one.
+/// The aspect ratio of `picture` in `format`, using its listed size, a page's
+/// or overlay's own size, or the program canvas. Scenes and program sources
+/// use the turned canvas in the portrait picture.
 fn shape(collection: &Collection, picture: Picture, format: Format) -> f32 {
 	let wide = |canvas: Canvas| canvas.width as f32 / canvas.height as f32;
 	let shown = self::picture(collection, picture.source);

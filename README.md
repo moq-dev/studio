@@ -669,11 +669,11 @@ Drag from a node's right edge onto a scene's, the always-on-top layers', or an
 audio scene's left edge to wire them: a picture is placed filling the scene,
 and a sound or audio scene is sent into the audio scene. Click a wire, then
 **Remove**, to take every layer of that source out of the scene, or stop the
-send. Each sound's node has its strip's mute, gain, pan, and delay and a waveform
-of its last few seconds, each audio scene's node **On program**, **Listen**,
-and the waveform of its mix, and each scene's node **Safe**, **Publish**, and the audio
-scene it carries. Clicking a scene takes it on air. Every edit lands in the
-history, as from anywhere else.
+send. Each sound's node has its strip's mute, gain, pan, delay, and a waveform
+of its last few seconds. Each audio scene's node has **On program**, **Listen**,
+and the waveform of its mix. Each scene's node has a **Safe** switch.
+Clicking a scene takes it on air. Every edit lands in the history, as from
+anywhere else.
 
 ### Scene sources
 
@@ -2033,9 +2033,10 @@ out in both formats. The window reports these details for the broadcast.
 Last, **Sources** lists each source's own tracks, grouped by source; a still
 image or color carries no media to grade.
 
-Each catalog asks viewers to report beneath its broadcast, under
-`<broadcast>/viewers/` or `<broadcast>/<scene>/viewers/`: a viewer publishes
-`<broadcast>/viewers/<name>.echo`, as `moq export --echo <name>` does. The relay decides who may publish there, as for any broadcast.
+Landscape and portrait viewers report under the same `<broadcast>/viewers/`
+prefix. A viewer publishes `<broadcast>/viewers/<name>.echo`, as
+`moq export --echo <name>` does. The relay decides who may publish there, as
+for any broadcast.
 
 ## Virtual camera
 

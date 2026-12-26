@@ -127,8 +127,7 @@ impl Page {
 /// The Settings window's panes: what a broadcaster sets once.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Setting {
-	/// The format, the canvas size and frame rate, the transition, and each
-	/// scene's size.
+	/// The format, the canvas size and frame rate, and the transition.
 	#[default]
 	Show,
 	/// Where the show streams: its relays, their tokens, and the broadcast.
@@ -578,6 +577,12 @@ impl Studio {
 	/// Edit `format`'s picture on Studio, as its tab under the picture would.
 	pub(crate) fn edit_format(&mut self, format: Format) {
 		self.panels.format = format;
+	}
+
+	/// The canvas a file dropped outside the picture would land on.
+	pub(crate) fn drop_canvas(&self) -> Canvas {
+		let state = self.panels.engine.state.lock().unwrap();
+		self.panels.landing(&state, None).unwrap().canvas
 	}
 
 	/// Turn to MIX in `view`, with the strip of the sound called `opened`

@@ -2041,9 +2041,8 @@ fn cropped(size: (u32, u32), crop: Crop, framerate: u32) -> Canvas {
 	}
 }
 
-/// A texture of its scene's size in `collection` for each scene `nesting`
-/// draws, reusing those in `pool`, the last render's, and leaving there only
-/// those used now.
+/// A texture the size of `canvas` for each scene `nesting` draws. Reuse
+/// textures from the last render and keep only those used this time.
 fn nested_targets(
 	pool: &mut HashMap<String, Vec<Target>>,
 	device: &wgpu::Device,

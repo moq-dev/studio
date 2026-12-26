@@ -3375,6 +3375,13 @@ fn switched_off(show: String, which: Mod, sounds: &[&str]) {
 		unreachable!("the studio is open")
 	};
 	let controls = studio.controls();
+	let before = engine.state.lock().unwrap().collection().clone();
+	if which == Mod::Formats
+		&& let Some(portrait) = before.portrait_canvas()
+	{
+		studio.edit_format(moq_scene::Format::Portrait);
+		assert_eq!(studio.drop_canvas(), portrait);
+	}
 	studio.turn(Page::Mods);
 	harness.run_steps(2);
 	assert!(controls.mods.on(which), "{which:?} switched on, as the show uses it");
@@ -3397,7 +3404,6 @@ fn switched_off(show: String, which: Mod, sounds: &[&str]) {
 			state.undo().unwrap();
 		}
 	}
-	let before = engine.state.lock().unwrap().collection().clone();
 
 	harness
 		.get_by_role_and_label(Role::CheckBox, which.name())
@@ -3458,6 +3464,10 @@ fn switched_off(show: String, which: Mod, sounds: &[&str]) {
 		Mod::Formats => {
 			assert!(!after.portrait, "landscape only");
 			assert!(after.canvas.width > after.canvas.height, "a landscape canvas");
+			let App::Studio(studio) = &harness.state().app else {
+				unreachable!("the studio is open")
+			};
+			assert_eq!(studio.drop_canvas(), after.canvas, "a drop on MODS lands in landscape");
 		}
 		_ => unreachable!(),
 	}

@@ -601,7 +601,12 @@ impl Panels {
 	pub(super) fn landing(&self, state: &State, at: Option<[f32; 2]>) -> Result<Landing, String> {
 		let layer = self.scene(state)?;
 		let collection = state.collection();
-		let format = self.format;
+		// Both formats can be switched off while the Studio tab is out of view.
+		let format = if collection.portrait {
+			self.format
+		} else {
+			Format::Landscape
+		};
 		let canvas = collection.canvas_of(format);
 		let center = [canvas.width as f32 / 2.0, canvas.height as f32 / 2.0];
 		let onto = at.and_then(|at| {

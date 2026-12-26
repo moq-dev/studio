@@ -7,7 +7,7 @@
 //!   and the serving relay's round trip, estimated capacity, and loss.
 //! - its viewers': the feedback each publishes under the broadcast's
 //!   `echo` path, which the catalog solicits (`moq export --echo` answers it);
-//! - the relay's: how many sessions watch each broadcast, read from the
+//! - the relay's: how many sessions watch the program, read from the
 //!   relay's stats broadcasts when it shares them with this connection.
 //!
 //! It adds what only the studio knows (program frames the encoder had no room
@@ -114,8 +114,8 @@ pub struct Uplink {
 	pub rtt: Option<Duration>,
 	/// What the congestion controller estimates the connection can carry.
 	pub capacity: Option<Rate>,
-	/// The media every broadcast's tracks wrote over the last interval. Source
-	/// tracks are left out: they stay in the studio, and never reach a relay.
+	/// Media the program tracks wrote over the last interval. Source tracks
+	/// stay in the studio and never reach a relay.
 	pub media: Option<Rate>,
 	/// Transport bytes lost per media byte written over the last interval.
 	pub loss: Option<f64>,
@@ -221,28 +221,24 @@ pub struct Local {
 	pub portrait: Option<Video>,
 	/// Each program track's share of the connection's bandwidth, by name.
 	pub grants: BTreeMap<String, Option<Rate>>,
-	/// Sources whose stalled picture or sound a live broadcast carries, what
-	/// stalled, and which broadcasts carry it.
+	/// Sources that stalled, what stalled and which outputs carry it.
 	pub stalled: Vec<(String, Stall, Live)>,
-	/// Cameras, displays, and windows a live broadcast shows that have been
-	/// all dark this long, and which broadcasts show them.
+	/// Cameras, displays and windows that went dark, for how long and where.
 	pub dark: Vec<(String, Duration, Live)>,
-	/// Sources a live broadcast shows or plays that ended or failed, and
-	/// where.
+	/// Sources that ended or failed and where they were in use.
 	pub stopped: Vec<(String, Status, Reach)>,
-	/// Browser sources a live broadcast shows whose pages are uploaded from
-	/// memory, why, and where they are shown.
+	/// Browser sources uploaded from memory, why and where they are shown.
 	pub uploaded: Vec<(String, Arc<str>, Live)>,
 }
 
 impl Local {
-	/// Whether anyone subscribes to any broadcast's video.
+	/// Whether anyone subscribes to either orientation's video.
 	fn watched(&self) -> bool {
 		self.program.watched || self.portrait.as_ref().is_some_and(|video| video.watched)
 	}
 }
 
-/// Where a source's picture and sound reach live broadcasts.
+/// Which outputs use a source's picture and sound.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Reach {
 	/// Where its picture is drawn.
@@ -252,13 +248,13 @@ pub struct Reach {
 }
 
 impl Reach {
-	/// Whether any live broadcast shows or plays it.
+	/// Whether any output shows or plays it.
 	pub fn any(&self) -> bool {
 		self.shown.any() || self.heard.any()
 	}
 }
 
-/// The live broadcasts something reaches.
+/// Where a source appears on program or in a recorded scene.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Live {
 	/// The program, the top layer and a stinger included.
@@ -273,7 +269,7 @@ impl Live {
 		self.program || !self.scenes.is_empty()
 	}
 
-	/// The broadcasts as a sentence's subject, such as "the program and scene
+	/// The outputs as a sentence's subject, such as "the program and scene
 	/// `tall`", and whether that is more than one.
 	fn subject(&self) -> (String, bool) {
 		let program = self.program.then(|| "the program".to_string());
@@ -315,7 +311,7 @@ pub struct Publisher {
 	/// The catalogs' clock, which maps a track's timestamps to the wall time
 	/// the program drew them.
 	pub clock: moq_mux::Clock,
-	/// Each relay the broadcasts go to, the preferred first.
+	/// Each relay the program goes to, the preferred first.
 	pub relays: Vec<Link>,
 	/// Where the sources keep their own tracks, for what those wrote.
 	pub sources: moq_scene::publish::Publish,
@@ -1644,11 +1640,9 @@ mod tests {
 		health::publisher(&sample, &Thresholds::default())
 	}
 
-	/// Each broadcast's tracks are graded from what they wrote under the
-	/// broadcast's prefix, beside its own viewers, and each source's media
-	/// tracks the same way, by source name; a still has no media to grade. A
-	/// source's track stays in the studio, so no viewer report or grant
-	/// applies to it, even when it shares a track name with the program.
+	/// Grade program tracks with their viewers and local media tracks by
+	/// source name. A still has no media to grade. Viewer reports and grants
+	/// never apply to local tracks, even those named like program tracks.
 	#[test]
 	fn tracks_are_graded_by_broadcast_and_source() {
 		let video = |width: u32, height: u32| {
