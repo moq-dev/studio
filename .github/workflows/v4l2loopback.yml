@@ -49,7 +49,7 @@ jobs:
           fallback: none
 
       - name: Set up mbx
-        uses: kixel-ai/quest/.github/actions/setup-mbx@30239851d8b882026a69ec22d2e0c68ed79b5d22 # v0.39.22
+        uses: kixel-ai/quest/.github/actions/setup-mbx@fc4edb82c778ed8ca973d4398f542e490708ab27 # v0.39.24
         with:
           auth: oidc
 
