@@ -753,7 +753,7 @@ impl Panels {
 					// come and go.
 					ui.push_id(&scene.name, |ui| {
 						ui.horizontal(|ui| {
-							ui.add(Icon::Scene.image(14.0, kit::DIM));
+							ui.add(Icon::Scene.image(ui.ctx(), 14.0, kit::DIM));
 							ui.label(&scene.name);
 							ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
 								if ui
@@ -1002,7 +1002,7 @@ impl Panels {
 				}));
 			});
 			ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-				if ui.add(kit::button(Icon::Detach, "Open")).clicked() {
+				if ui.add(kit::button(ui.ctx(), Icon::Detach, "Open")).clicked() {
 					let result = crate::shelf::open(&dir);
 					self.check(result);
 				}
@@ -1472,7 +1472,7 @@ impl Panels {
 			.show(ui, |ui| {
 				ui.set_width(ui.available_width());
 				ui.horizontal(|ui| {
-					ui.add(Icon::Hotkeys.image(16.0, kit::TEXT));
+					ui.add(Icon::Hotkeys.image(ui.ctx(), 16.0, kit::TEXT));
 					ui.vertical(|ui| {
 						ui.label(RichText::new(strong).font(kit::ui_strong(12.5)).color(kit::TEXT));
 						if !said.is_empty() {
@@ -1923,7 +1923,7 @@ fn help(ui: &mut Ui, text: &str) {
 /// A note at the foot of a pane, after an info mark.
 fn note(ui: &mut Ui, text: &str) {
 	ui.horizontal(|ui| {
-		ui.add(Icon::Info.image(14.0, kit::DIM));
+		ui.add(Icon::Info.image(ui.ctx(), 14.0, kit::DIM));
 		ui.add(egui::Label::new(RichText::new(text).font(kit::ui(12.0)).color(kit::DIM)).wrap());
 	});
 }

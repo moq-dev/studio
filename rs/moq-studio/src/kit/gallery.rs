@@ -152,7 +152,7 @@ fn icons(ui: &mut Ui) {
 	ui.horizontal_wrapped(|ui| {
 		ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
 		for icon in Icon::ALL {
-			ui.add(icon.image(18.0, TEXT));
+			ui.add(icon.image(ui.ctx(), 18.0, TEXT));
 		}
 	});
 }

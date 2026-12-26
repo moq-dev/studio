@@ -56,8 +56,6 @@ bytes = { workspace = true }
 # readers, and to `--control`, which drives the window by those descriptions.
 eframe = { version = "0.36", default-features = false, features = ["accesskit", "default_fonts", "persistence", "wayland", "wgpu", "x11"] }
 egui = "0.36"
-# The kit's icons, Lucide's SVGs, drawn at whatever size and scale they are shown.
-egui_extras = { version = "0.36", default-features = false, features = ["svg"] }
 # `--watch` awaits the composition broadcast's catalog.
 hang = { workspace = true, features = ["async"] }
 # The system's Videos folder, where a show kept in the app's storage records:
@@ -198,8 +196,9 @@ windows-sys = { version = "0.61", features = [
 windows-native-keyring-store = { version = "1.1", default-features = false }
 
 [build-dependencies]
-# Rasterizes the app icon's SVG for the window. No text or embedded images, so
-# neither feature.
+# Compress the Lucide atlas with the same PNG crate the app already uses.
+png = "0.18"
+# Rasterize the window and Lucide SVGs. Neither needs text or embedded images.
 resvg = { version = "0.50", default-features = false }
 
 [dev-dependencies]

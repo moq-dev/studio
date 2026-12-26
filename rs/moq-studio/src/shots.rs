@@ -46,7 +46,7 @@ enum Open {
 		relay: bool,
 	},
 	/// The kit's gallery, with a sheet open over it or not.
-	Kit { sheet: bool },
+	Kit { sheet: bool, scale: f32 },
 }
 
 /// Where a view turns the studio.
@@ -310,9 +310,11 @@ macro_rules! views {
 // `Open` variant for a state no existing one reaches.
 views! {
 	/// Every widget of the kit in every state.
-	kit: Still, Open::Kit { sheet: false };
+	kit: Still, Open::Kit { sheet: false, scale: 1.0 };
+	/// The same icons and controls on a 2× display.
+	kit_2x: Still, Open::Kit { sheet: false, scale: 2.0 };
 	/// The kit's sheet, over the gallery.
-	kit_sheet: Still, Open::Kit { sheet: true };
+	kit_sheet: Still, Open::Kit { sheet: true, scale: 1.0 };
 	/// A scene's pad with the pointer on it: its ⋯ button, which opens the menu
 	/// a right click does.
 	pad_hover: Still, on_show(View::PadHover);
@@ -3606,8 +3608,8 @@ fn mix_sends_and_mutes() {
 
 /// Draw what `open` opens on a fresh engine, from a scene file in `shows`.
 fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, shows: &Path) -> image::RgbaImage {
-	if let &Open::Kit { sheet } = open {
-		return gallery(gpu, sheet);
+	if let &Open::Kit { sheet, scale } = open {
+		return gallery(gpu, sheet, scale);
 	}
 	let app = match open {
 		Open::Kit { .. } => unreachable!("drawn without an engine"),
@@ -4113,10 +4115,11 @@ fn quit(engine: Arc<engine::Engine>, started: &crate::Started, runtime: &tokio::
 }
 
 /// Draw the kit's gallery, with a sheet over it if `sheet`.
-fn gallery(gpu: &engine::Gpu, sheet: bool) -> image::RgbaImage {
+fn gallery(gpu: &engine::Gpu, sheet: bool, scale: f32) -> image::RgbaImage {
 	let render = render_state(gpu);
 	let mut harness = Harness::builder()
 		.with_size(SIZE)
+		.with_pixels_per_point(scale)
 		.renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render.clone()))
 		.build_eframe(|cc| {
 			crate::kit::install(&cc.egui_ctx);

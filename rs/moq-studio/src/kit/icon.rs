@@ -1,8 +1,44 @@
-//! The icons, named by what they do: Lucide's, in one stroke weight, drawn
-//! from their SVGs (`assets/icons`, ISC) at whatever size and scale they are
-//! shown. Add one with `sh/kit-assets.sh <lucide name>` and a variant here.
+//! Lucide's icons (`assets/icons`, ISC), baked at build time. Add one with
+//! `sh/kit-assets.sh <lucide name>` and map its role to the generated sprite.
 
-use egui::{Color32, ImageSource, include_image};
+use std::sync::{Arc, OnceLock};
+
+use egui::{Color32, Rect, TextureHandle, Vec2, pos2};
+
+mod atlas {
+	use super::{Rect, pos2};
+
+	const fn uv(x: usize, y: usize, size: usize) -> Rect {
+		let [width, height] = [SIZE[0] as f32, SIZE[1] as f32];
+		Rect::from_min_max(
+			pos2(x as f32 / width, y as f32 / height),
+			pos2((x + size) as f32 / width, (y + size) as f32 / height),
+		)
+	}
+
+	include!(concat!(env!("OUT_DIR"), "/icons.rs"));
+}
+
+fn texture(ctx: &egui::Context) -> egui::TextureId {
+	let atlas = ctx.data_mut(|data| {
+		data.get_temp_mut_or_default::<Arc<OnceLock<TextureHandle>>>(egui::Id::new("Lucide"))
+			.clone()
+	});
+	atlas
+		.get_or_init(|| {
+			let png = include_bytes!(concat!(env!("OUT_DIR"), "/icons.png"));
+			let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+			let mut alpha = vec![0; atlas::SIZE[0] * atlas::SIZE[1]];
+			reader.next_frame(&mut alpha).unwrap();
+			let pixels = alpha.into_iter().map(Color32::from_white_alpha).collect();
+			ctx.load_texture(
+				"Lucide",
+				egui::ColorImage::new(atlas::SIZE, pixels),
+				egui::TextureOptions::LINEAR,
+			)
+		})
+		.id()
+}
 
 /// An icon, by its role in the studio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,86 +187,90 @@ impl Icon {
 		Self::More,
 	];
 
-	fn source(self) -> ImageSource<'static> {
+	fn sprites(self) -> &'static [Rect; atlas::TIERS.len()] {
 		match self {
-			Self::Undo => include_image!("../../assets/icons/undo-2.svg"),
-			Self::Redo => include_image!("../../assets/icons/redo-2.svg"),
-			Self::Settings => include_image!("../../assets/icons/settings.svg"),
-			Self::Mic => include_image!("../../assets/icons/mic.svg"),
-			Self::Sound => include_image!("../../assets/icons/volume-2.svg"),
-			Self::Muted => include_image!("../../assets/icons/volume-x.svg"),
-			Self::Listen => include_image!("../../assets/icons/headphones.svg"),
-			Self::Clip => include_image!("../../assets/icons/scissors.svg"),
-			Self::Shown => include_image!("../../assets/icons/eye.svg"),
-			Self::Hidden => include_image!("../../assets/icons/eye-off.svg"),
-			Self::Panic => include_image!("../../assets/icons/shield.svg"),
-			Self::Add => include_image!("../../assets/icons/plus.svg"),
-			Self::Close => include_image!("../../assets/icons/x.svg"),
-			Self::Rename => include_image!("../../assets/icons/pencil.svg"),
-			Self::Up => include_image!("../../assets/icons/arrow-up.svg"),
-			Self::Down => include_image!("../../assets/icons/arrow-down.svg"),
-			Self::Remove => include_image!("../../assets/icons/trash-2.svg"),
-			Self::Copy => include_image!("../../assets/icons/copy.svg"),
-			Self::Paste => include_image!("../../assets/icons/clipboard-paste.svg"),
-			Self::Hotkeys => include_image!("../../assets/icons/keyboard.svg"),
-			Self::Play => include_image!("../../assets/icons/play.svg"),
-			Self::Stop => include_image!("../../assets/icons/square.svg"),
-			Self::Reload => include_image!("../../assets/icons/rotate-ccw.svg"),
-			Self::Link => include_image!("../../assets/icons/link.svg"),
-			Self::MicMuted => include_image!("../../assets/icons/mic-off.svg"),
-			Self::Minimize => include_image!("../../assets/icons/minus.svg"),
-			Self::Maximize => include_image!("../../assets/icons/square.svg"),
-			Self::Live => include_image!("../../assets/icons/video.svg"),
-			Self::Layers => include_image!("../../assets/icons/layers.svg"),
-			Self::Mix => include_image!("../../assets/icons/sliders-vertical.svg"),
-			Self::Review => include_image!("../../assets/icons/film.svg"),
-			Self::Lock => include_image!("../../assets/icons/lock.svg"),
-			Self::Unlock => include_image!("../../assets/icons/lock-open.svg"),
-			Self::Crop => include_image!("../../assets/icons/crop.svg"),
-			Self::Interact => include_image!("../../assets/icons/mouse-pointer-click.svg"),
-			Self::History => include_image!("../../assets/icons/history.svg"),
-			Self::Camera => include_image!("../../assets/icons/video.svg"),
-			Self::Display => include_image!("../../assets/icons/monitor.svg"),
-			Self::Window => include_image!("../../assets/icons/app-window.svg"),
-			Self::Web => include_image!("../../assets/icons/globe.svg"),
-			Self::Text => include_image!("../../assets/icons/type.svg"),
-			Self::Image => include_image!("../../assets/icons/image.svg"),
-			Self::Media => include_image!("../../assets/icons/film.svg"),
-			Self::Color => include_image!("../../assets/icons/palette.svg"),
-			Self::Broadcast => include_image!("../../assets/icons/radio-tower.svg"),
-			Self::Scene => include_image!("../../assets/icons/layers.svg"),
-			Self::Replay => include_image!("../../assets/icons/rewind.svg"),
-			Self::Folder => include_image!("../../assets/icons/folder.svg"),
-			Self::Save => include_image!("../../assets/icons/download.svg"),
-			Self::Repaired => include_image!("../../assets/icons/shield.svg"),
-			Self::Open => include_image!("../../assets/icons/folder-open.svg"),
-			Self::Check => include_image!("../../assets/icons/check.svg"),
-			Self::Encoder => include_image!("../../assets/icons/cpu.svg"),
-			Self::Warning => include_image!("../../assets/icons/triangle-alert.svg"),
-			Self::Landscape => include_image!("../../assets/icons/rectangle-horizontal.svg"),
-			Self::Portrait => include_image!("../../assets/icons/rectangle-vertical.svg"),
-			Self::Uplink => include_image!("../../assets/icons/upload.svg"),
-			Self::Record => include_image!("../../assets/icons/circle-dot.svg"),
-			Self::Guests => include_image!("../../assets/icons/users.svg"),
-			Self::Advanced => include_image!("../../assets/icons/sliders-horizontal.svg"),
-			Self::Detach => include_image!("../../assets/icons/external-link.svg"),
-			Self::Info => include_image!("../../assets/icons/info.svg"),
-			Self::Search => include_image!("../../assets/icons/search.svg"),
-			Self::Marker => include_image!("../../assets/icons/flag.svg"),
-			Self::More => include_image!("../../assets/icons/ellipsis.svg"),
+			Self::Undo => &atlas::ICON_UNDO_2,
+			Self::Redo => &atlas::ICON_REDO_2,
+			Self::Settings => &atlas::ICON_SETTINGS,
+			Self::Mic => &atlas::ICON_MIC,
+			Self::Sound => &atlas::ICON_VOLUME_2,
+			Self::Muted => &atlas::ICON_VOLUME_X,
+			Self::Listen => &atlas::ICON_HEADPHONES,
+			Self::Clip => &atlas::ICON_SCISSORS,
+			Self::Shown => &atlas::ICON_EYE,
+			Self::Hidden => &atlas::ICON_EYE_OFF,
+			Self::Panic => &atlas::ICON_SHIELD,
+			Self::Add => &atlas::ICON_PLUS,
+			Self::Close => &atlas::ICON_X,
+			Self::Rename => &atlas::ICON_PENCIL,
+			Self::Up => &atlas::ICON_ARROW_UP,
+			Self::Down => &atlas::ICON_ARROW_DOWN,
+			Self::Remove => &atlas::ICON_TRASH_2,
+			Self::Copy => &atlas::ICON_COPY,
+			Self::Paste => &atlas::ICON_CLIPBOARD_PASTE,
+			Self::Hotkeys => &atlas::ICON_KEYBOARD,
+			Self::Play => &atlas::ICON_PLAY,
+			Self::Stop => &atlas::ICON_SQUARE,
+			Self::Reload => &atlas::ICON_ROTATE_CCW,
+			Self::Link => &atlas::ICON_LINK,
+			Self::MicMuted => &atlas::ICON_MIC_OFF,
+			Self::Minimize => &atlas::ICON_MINUS,
+			Self::Maximize => &atlas::ICON_SQUARE,
+			Self::Live => &atlas::ICON_VIDEO,
+			Self::Layers => &atlas::ICON_LAYERS,
+			Self::Mix => &atlas::ICON_SLIDERS_VERTICAL,
+			Self::Review => &atlas::ICON_FILM,
+			Self::Lock => &atlas::ICON_LOCK,
+			Self::Unlock => &atlas::ICON_LOCK_OPEN,
+			Self::Crop => &atlas::ICON_CROP,
+			Self::Interact => &atlas::ICON_MOUSE_POINTER_CLICK,
+			Self::History => &atlas::ICON_HISTORY,
+			Self::Camera => &atlas::ICON_VIDEO,
+			Self::Display => &atlas::ICON_MONITOR,
+			Self::Window => &atlas::ICON_APP_WINDOW,
+			Self::Web => &atlas::ICON_GLOBE,
+			Self::Text => &atlas::ICON_TYPE,
+			Self::Image => &atlas::ICON_IMAGE,
+			Self::Media => &atlas::ICON_FILM,
+			Self::Color => &atlas::ICON_PALETTE,
+			Self::Broadcast => &atlas::ICON_RADIO_TOWER,
+			Self::Scene => &atlas::ICON_LAYERS,
+			Self::Replay => &atlas::ICON_REWIND,
+			Self::Folder => &atlas::ICON_FOLDER,
+			Self::Save => &atlas::ICON_DOWNLOAD,
+			Self::Repaired => &atlas::ICON_SHIELD,
+			Self::Open => &atlas::ICON_FOLDER_OPEN,
+			Self::Check => &atlas::ICON_CHECK,
+			Self::Encoder => &atlas::ICON_CPU,
+			Self::Warning => &atlas::ICON_TRIANGLE_ALERT,
+			Self::Landscape => &atlas::ICON_RECTANGLE_HORIZONTAL,
+			Self::Portrait => &atlas::ICON_RECTANGLE_VERTICAL,
+			Self::Uplink => &atlas::ICON_UPLOAD,
+			Self::Record => &atlas::ICON_CIRCLE_DOT,
+			Self::Guests => &atlas::ICON_USERS,
+			Self::Advanced => &atlas::ICON_SLIDERS_HORIZONTAL,
+			Self::Detach => &atlas::ICON_EXTERNAL_LINK,
+			Self::Info => &atlas::ICON_INFO,
+			Self::Search => &atlas::ICON_SEARCH,
+			Self::Marker => &atlas::ICON_FLAG,
+			Self::More => &atlas::ICON_ELLIPSIS,
 		}
 	}
 
 	/// The icon `size` points square, in `color`.
-	pub fn image(self, size: f32, color: Color32) -> egui::Image<'static> {
-		egui::Image::new(self.source())
-			.fit_to_exact_size(egui::Vec2::splat(size))
+	pub fn image(self, ctx: &egui::Context, size: f32, color: Color32) -> egui::Image<'static> {
+		let pixels = (size * ctx.pixels_per_point()).ceil() as usize;
+		let tier = atlas::TIERS
+			.partition_point(|&side| side < pixels)
+			.min(atlas::TIERS.len() - 1);
+		egui::Image::from_texture((texture(ctx), Vec2::splat(size)))
+			.uv(self.sprites()[tier])
 			.tint(color)
 	}
 
 	/// Draw the icon `size` points square, centered in `rect`, in `color`.
-	pub fn paint(self, ui: &egui::Ui, rect: egui::Rect, size: f32, color: Color32) {
-		let at = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(size));
-		self.image(size, color).paint_at(ui, at);
+	pub fn paint(self, ui: &egui::Ui, rect: Rect, size: f32, color: Color32) {
+		let at = Rect::from_center_size(rect.center(), Vec2::splat(size));
+		self.image(ui.ctx(), size, color).paint_at(ui, at);
 	}
 }

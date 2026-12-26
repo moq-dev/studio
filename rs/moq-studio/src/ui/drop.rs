@@ -928,10 +928,10 @@ impl Panels {
 						0 | 1 => format!("Replace {}'s file", offer.shown),
 						n => format!("Replace {}'s file, on all {n} layers showing it", offer.shown),
 					};
-					if ui.add(kit::button(Icon::Image, &label)).clicked() {
+					if ui.add(kit::button(ui.ctx(), Icon::Image, &label)).clicked() {
 						chosen = Some(true);
 					}
-					if ui.add(kit::button(Icon::Add, "Add a layer")).clicked() {
+					if ui.add(kit::button(ui.ctx(), Icon::Add, "Add a layer")).clicked() {
 						chosen = Some(false);
 					}
 				});

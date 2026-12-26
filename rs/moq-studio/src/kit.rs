@@ -92,11 +92,10 @@ pub fn caps(text: impl AsRef<str>, font: FontId) -> RichText {
 		.extra_letter_spacing(spacing)
 }
 
-/// Give `ctx` the studio's faces, icons, and look, dark whatever the system's
+/// Give `ctx` the studio's faces and look, dark whatever the system's
 /// theme is.
 pub fn install(ctx: &egui::Context) {
 	ctx.set_fonts(fonts::definitions());
-	egui_extras::install_image_loaders(ctx);
 	ctx.set_theme(egui::ThemePreference::Dark);
 	ctx.set_style_of(egui::Theme::Dark, style());
 }

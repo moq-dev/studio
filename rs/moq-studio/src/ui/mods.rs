@@ -186,7 +186,7 @@ impl Panels {
 			let button = Rect::from_min_size(pos2(text.left(), text.bottom() - 30.0), vec2(120.0, 30.0));
 			let builder = egui::UiBuilder::new().max_rect(button);
 			ui.scope_builder(builder, |ui| {
-				let shown = kit::button(Icon::Detach, "Show me").min_size(vec2(0.0, 30.0));
+				let shown = kit::button(ui.ctx(), Icon::Detach, "Show me").min_size(vec2(0.0, 30.0));
 				let label = format!("Show me {}", each.name());
 				if kit::named(ui.add(shown), &label).clicked() {
 					asked = Some(Asked::ShowMe(each));
