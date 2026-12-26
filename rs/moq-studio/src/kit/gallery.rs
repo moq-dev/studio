@@ -5,7 +5,7 @@ use egui::{Color32, RichText, Ui, vec2};
 
 use super::{
 	ACCENT, BG, CUE, DIM, ERR, FAINT, Fader, Icon, IconButton, Keycap, LINE, Look, Meter, Number, OK, P1, P2, P3,
-	POPOVER, Pad, Pill, Pose, Quick, Run, Sheet, Slider, TEXT, Tag, Tally, TallyFrame, Toggle,
+	POPOVER, Pad, Pill, Pose, Quick, Run, Sheet, Slider, TEXT, Tally, TallyFrame, Toggle,
 };
 use crate::fx::Fx;
 
@@ -187,12 +187,6 @@ fn buttons(ui: &mut Ui) {
 		ui.add(Pill::new("Degraded").dot(CUE));
 		ui.add(Pill::new("Unhealthy").dot(ERR));
 		ui.add(Pill::new("Encoder").value("3.1 ms"));
-	});
-	caption(ui, "Tags");
-	ui.horizontal(|ui| {
-		ui.add(Tag::new("On air", Tally::Air));
-		ui.add(Tag::new("Next", Tally::Cue));
-		ui.add(Tag::new("Audio", Tally::Off));
 	});
 }
 

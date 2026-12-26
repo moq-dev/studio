@@ -53,7 +53,7 @@ impl Panels {
 			// Never on the program on air or on its way there, where one click
 			// would put a device straight on the stream.
 			let live = self.engine.on_air() != crate::engine::OnAir::Off || self.controls.going();
-			let shown = !self.locked && (!live || self.off_air(&state).is_some());
+			let shown = !self.locked && (!live || state.off_air().is_some());
 			if !shown || !empty(&layer) || !empty(&Layer::top()) {
 				return;
 			}
