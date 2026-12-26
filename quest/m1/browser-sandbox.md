@@ -22,7 +22,7 @@ enters the Seatbelt sandbox through CEF's `libcef_sandbox.dylib`
   crate's `sandbox` feature, which `moq-scene` leaves off with its other
   defaults, builds CEF's wrapper with it.
 - Prove it the way `a_renderer_cannot_read_the_user_s_files` in
-  `rs/moq-studio/tests/browser.rs` does on Linux and macOS: a Windows
+  `rs/moq-scene/tests/browser.rs` does on Linux and macOS: a Windows
   `can_read` that asks whether the renderer's restricted, untrusted-integrity
   token may open a file the test wrote, where the helper's may.
 

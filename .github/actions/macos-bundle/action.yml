@@ -1,0 +1,77 @@
+name: Bundle the macOS app
+description: >-
+  Build the app bundle with CEF and the virtual camera's extension, sign it ad hoc, run the browser-source tests
+  against it, pack it into a disk image, and check the app in the image launches, lists devices, and records a clip
+  that decodes. Needs the repository checked out with its submodules.
+
+# Shared by macos.yml, which ships what it builds, and macos-cached.yml, which
+# only checks. Whatever Cargo is on PATH builds, so this must never set up a
+# compilation cache itself: macos.yml builds from source.
+
+inputs:
+  image:
+    description: The disk image to write, in the workspace.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # cef-dll-sys builds CEF's C++ wrapper with CMake, which the image has,
+    # and Ninja, which it may lack.
+    - name: Install Ninja
+      shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+      run: command -v ninja || brew install ninja
+
+    # The image's rustup installs the toolchain rust-toolchain.toml names, and
+    # Xcode's own linker and SDK keep the binary free of Nix store paths.
+    - name: Build
+      shell: bash
+      run: packaging/macos/bundle.sh "kixel.live Studio.app"
+
+    # With the release's hardened runtime and entitlements, less those only the
+    # release's provisioning profile grants.
+    - name: Sign ad hoc
+      shell: bash
+      run: packaging/macos/sign.sh "kixel.live Studio.app" -
+
+    # Browser sources against the signed bundle, the only place CEF runs from on
+    # macOS: drawn on the GPU, played, clicked, typed into, copied, kept logged
+    # in, and crashing alone. One at a time, since a test finds its helper among
+    # the processes this one started. The harness builds in the dev profile: its
+    # features differ from the bundle's, so a release build of it would optimize
+    # wgpu, Stylo, and CEF's wrapper again rather than reuse Build's.
+    - name: Browser sources
+      shell: bash
+      env:
+        MOQ_STUDIO_APP: ${{ github.workspace }}/kixel.live Studio.app
+        MACOSX_DEPLOYMENT_TARGET: "13.0"
+      run: >-
+        cargo test --locked -p moq-scene --features cef --test browser --
+        --include-ignored --test-threads=1
+
+    # dmg.sh's builder needs a newer Python than macOS ships.
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.13"
+
+    - name: Pack
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: packaging/macos/dmg.sh "kixel.live Studio.app" "$IMAGE"
+
+    # smoke.sh checks its recording with FFmpeg, which the image lacks.
+    - name: Install FFmpeg
+      shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+      run: command -v ffmpeg || brew install ffmpeg
+
+    - name: Smoke test
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: packaging/macos/smoke.sh "$IMAGE"

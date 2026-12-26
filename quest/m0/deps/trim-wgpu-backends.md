@@ -38,7 +38,7 @@ features).
   `wgsl-in` plus the host's single output backend (`spv-out`, `msl-out`, or
   `hlsl-out`); and run `just ci`, `just render-sw`, plus a branch dispatch of
   `nightly.yml` (which runs `macos-check.yml`, `windows-build.yml`, and
-  `macos.yml` — the individual check/build workflows are `workflow_call`-only).
+  `macos-cached.yml` — the individual check/build workflows are `workflow_call`-only).
 
 ## Required
 
