@@ -1,19 +1,22 @@
 //! The helper process: CEF's browser process, rendering every page offscreen
 //! in one profile and handing each picture and sound to the studio over the
-//! socket on its stdin.
+//! channel it was started with.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::os::fd::BorrowedFd;
-use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use cef::*;
+#[cfg(unix)]
 use rustix::process::{Resource, Rlimit, Signal, getpid, getrlimit, kill_process_group, setrlimit};
 
 use super::outbox::Commands;
+#[cfg(windows)]
+use super::pipe::BorrowedFd;
 use super::protocol::{Area, Channel, Command, Event, Format, Id, Layer, Open, Raster, Start, Texture};
 #[cfg(target_os = "linux")]
 use super::protocol::{Display, Plane};
@@ -121,19 +124,16 @@ thread_local! {
 }
 
 fn serve() -> Result<(), String> {
-	// The studio hands over the socket as stdin. Take it, and leave CEF's
-	// subprocesses a harmless stdin instead.
-	let socket = rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stdin(), 3).map_err(|err| format!("stdin: {err}"))?;
-	let null = std::fs::File::open("/dev/null").map_err(|err| format!("/dev/null: {err}"))?;
-	rustix::stdio::dup2_stdin(&null).map_err(|err| format!("stdin: {err}"))?;
-	let reader = Channel::new(UnixStream::from(socket));
-	let writer = reader.try_clone().map_err(|err| format!("socket: {err}"))?;
+	let reader = Channel::inherited().map_err(|err| format!("the studio's channel: {err}"))?;
+	let writer = reader
+		.try_clone()
+		.map_err(|err| format!("the studio's channel: {err}"))?;
 
 	let start = match reader.recv::<Command>() {
 		Ok(Some((Command::Start(start), _))) => start,
 		Ok(Some((command, _))) => return Err(format!("expected Start, got {command:?}")),
 		Ok(None) => return Ok(()),
-		Err(err) => return Err(format!("socket: {err}")),
+		Err(err) => return Err(format!("the studio's channel: {err}")),
 	};
 
 	#[cfg(target_os = "macos")]
@@ -163,23 +163,7 @@ fn serve() -> Result<(), String> {
 /// Run CEF on the profile `start` names, opening and closing pages as the
 /// studio asks, until it stops the helper and the last page closes.
 fn browse(shared: &Arc<Shared>, start: Start, reader: Channel, painted_tx: mpsc::Sender<()>) -> Result<(), String> {
-	// A crashed process is reported only once it is gone, and one dumping
-	// core is not gone yet: systemd-coredump took 20 to 70 seconds over a
-	// renderer, which left its page Starting meanwhile. CEF's subprocesses
-	// inherit the limit. 1, not 0: the kernel ignores the limit for a pipe
-	// core_pattern (systemd-coredump, Apport) except at 1, where it skips the
-	// handler, and a core file needs a page. A socket core_pattern (`@`), or
-	// a pipe under a hard limit of 0, which forbids 1, relies instead on the
-	// handler honouring the limit, as systemd-coredump does.
-	let core = getrlimit(Resource::Core);
-	setrlimit(
-		Resource::Core,
-		Rlimit {
-			current: Some(core.maximum.map_or(1, |maximum| maximum.min(1))),
-			maximum: core.maximum,
-		},
-	)
-	.map_err(|err| format!("cannot turn off core dumps: {err}"))?;
+	no_dumps()?;
 
 	// Chromium sandboxes every page's renderer, and would abort, not run it
 	// unsandboxed, where it cannot.
@@ -260,6 +244,42 @@ fn browse(shared: &Arc<Shared>, start: Start, reader: Channel, painted_tx: mpsc:
 	Ok(())
 }
 
+/// Have a crashed process of CEF's end at once, dumping no core.
+#[cfg(unix)]
+fn no_dumps() -> Result<(), String> {
+	// A crashed process is reported only once it is gone, and one dumping
+	// core is not gone yet: systemd-coredump took 20 to 70 seconds over a
+	// renderer, which left its page Starting meanwhile. CEF's subprocesses
+	// inherit the limit. 1, not 0: the kernel ignores the limit for a pipe
+	// core_pattern (systemd-coredump, Apport) except at 1, where it skips the
+	// handler, and a core file needs a page. A socket core_pattern (`@`), or
+	// a pipe under a hard limit of 0, which forbids 1, relies instead on the
+	// handler honouring the limit, as systemd-coredump does.
+	let core = getrlimit(Resource::Core);
+	setrlimit(
+		Resource::Core,
+		Rlimit {
+			current: Some(core.maximum.map_or(1, |maximum| maximum.min(1))),
+			maximum: core.maximum,
+		},
+	)
+	.map_err(|err| format!("cannot turn off core dumps: {err}"))
+}
+
+/// Have a crashed process of CEF's end at once. Windows otherwise holds it
+/// while Error Reporting looks it over, which can take a prompt. CEF's
+/// subprocesses inherit the mode.
+#[cfg(windows)]
+fn no_dumps() -> Result<(), String> {
+	use windows_sys::Win32::System::Diagnostics::Debug::{
+		SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode,
+	};
+
+	// SAFETY: sets flags of this process's own, and cannot fail.
+	unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX) };
+	Ok(())
+}
+
 /// Spellcheck in no language. Chromium otherwise fetches the dictionary for
 /// the profile's language from Google, which no switch stops.
 fn no_spellcheck() -> Result<(), String> {
@@ -311,8 +331,8 @@ impl Inbox {
 /// Read the studio's commands until it stops the helper, then close every
 /// page, which ends the message loop.
 ///
-/// The studio holds its end of the socket until the helper has exited, so
-/// the socket ends early only once the studio is gone, crashed or killed.
+/// The studio holds its end of the channel until the helper has exited, so
+/// the channel ends early only once the studio is gone, crashed or killed.
 /// Nobody is left then to show a page to or to wait for the profile, so the
 /// helper exits at once with every process CEF started, wherever CEF is.
 fn commands(shared: Arc<Shared>, reader: Channel, painted: mpsc::Sender<()>, inbox: Arc<Inbox>) {
@@ -356,7 +376,7 @@ fn commands(shared: Arc<Shared>, reader: Channel, painted: mpsc::Sender<()>, inb
 	exit_now();
 }
 
-/// The studio's next command, or [`exit_now`] once the socket ends.
+/// The studio's next command, or [`exit_now`] once the channel ends.
 fn recv(reader: &Channel) -> Command {
 	use std::io::ErrorKind::*;
 
@@ -364,12 +384,26 @@ fn recv(reader: &Channel) -> Command {
 		Ok(Some((command, _))) => return command,
 		Ok(None) => {}
 		Err(err) if matches!(err.kind(), BrokenPipe | ConnectionReset | UnexpectedEof) => {}
-		Err(err) => eprintln!("browser source helper: the studio's socket: {err}"),
+		Err(err) => eprintln!("browser source helper: the studio's channel: {err}"),
 	}
 	exit_now()
 }
 
 /// End the helper and every process CEF started, at once.
+#[cfg(windows)]
+fn exit_now() -> ! {
+	use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+
+	// The rest of the job the studio started the helper in ends with the
+	// studio, or once it reaps the helper.
+	// SAFETY: ends this process without running CEF's exit handlers, which
+	// wait on threads that may be stuck.
+	unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+	std::process::abort()
+}
+
+/// End the helper and every process CEF started, at once.
+#[cfg(unix)]
 fn exit_now() -> ! {
 	// The studio starts the helper leading a group of its own, which CEF's
 	// processes join; a group with the helper's id is only ever that one.
@@ -654,6 +688,10 @@ wrap_app! {
 				// studio's surface lands on, so there is nothing to pick.
 				#[cfg(target_os = "macos")]
 				Raster::Gpu { .. } => {}
+				// Paint on the studio's GPU, the only one it imports from.
+				#[cfg(windows)]
+				Raster::Gpu { adapter: (high, low) } => command_line
+					.append_switch_with_value(Some(&"use-adapter-luid".into()), Some(&format!("{high},{low}").as_str().into())),
 				#[cfg(target_os = "linux")]
 				Raster::Gpu { render_node, display } => {
 					let platform = match display {
@@ -946,6 +984,22 @@ wrap_render_handler! {
 				// this call, which outlasts the send that duplicates them.
 				let fds: Vec<_> = planes.iter().map(|plane| unsafe { BorrowedFd::borrow_raw(plane.fd) }).collect();
 				self.page.shared.paint(&Event::Texture(self.page.id, layer, texture), &fds);
+			}
+			#[cfg(windows)]
+			{
+				if info.shared_texture_handle.is_null() {
+					self.page.fail("CEF painted a shared texture with no handle".into());
+					return;
+				}
+				// CEF keeps the handle open for this call, which outlasts the
+				// studio's duplicating it.
+				let texture = Texture {
+					width: info.extra.coded_size.width as u32,
+					height: info.extra.coded_size.height as u32,
+					format,
+					handle: info.shared_texture_handle as u64,
+				};
+				self.page.shared.paint(&Event::Texture(self.page.id, layer, texture), &[]);
 			}
 			#[cfg(target_os = "macos")]
 			{

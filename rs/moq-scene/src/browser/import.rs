@@ -3,6 +3,9 @@
 #[cfg(target_os = "linux")]
 use std::os::fd::OwnedFd;
 
+#[cfg(windows)]
+use std::os::windows::io::OwnedHandle;
+
 #[cfg(target_os = "macos")]
 use objc2_io_surface::IOSurfaceRef;
 
@@ -91,6 +94,30 @@ pub(super) fn texture(
 		.map_err(|err| format!("cannot import the page's texture: {err}"))
 }
 
+/// Copy the D3D11 texture `texture` describes, shared as `handle`, into a
+/// texture of the studio's own on `device`, waiting until the copy is done.
+#[cfg(all(windows, feature = "cef"))]
+pub(super) fn texture(
+	device: &wgpu::Device,
+	queue: &wgpu::Queue,
+	texture: &Texture,
+	handle: OwnedHandle,
+) -> Result<wgpu::Texture, String> {
+	use std::os::windows::io::AsRawHandle;
+
+	use cef::osr_texture_import::SharedTextureHandle;
+
+	let mut info = paint_info(texture);
+	info.shared_texture_handle = handle.as_raw_handle().cast();
+
+	// SAFETY: the helper keeps the texture out of CEF's hands until it hears
+	// back, and `handle` stays open until this returns. The device is the
+	// studio's, a Direct3D 12 one, as `super::gpu` checked, on the GPU CEF
+	// paints with.
+	unsafe { SharedTextureHandle::new(&info).import_texture(device, queue) }
+		.map_err(|err| format!("cannot import the page's texture: {err}"))
+}
+
 /// CEF's description of `texture`, without its handles.
 #[cfg(feature = "cef")]
 fn paint_info(texture: &Texture) -> cef::AcceleratedPaintInfo {
@@ -125,6 +152,11 @@ pub(super) fn texture(
 	_: &Texture,
 	_: &IOSurfaceRef,
 ) -> Result<wgpu::Texture, String> {
+	Err(UNSUPPORTED.into())
+}
+
+#[cfg(all(windows, not(feature = "cef")))]
+pub(super) fn texture(_: &wgpu::Device, _: &wgpu::Queue, _: &Texture, _: OwnedHandle) -> Result<wgpu::Texture, String> {
 	Err(UNSUPPORTED.into())
 }
 

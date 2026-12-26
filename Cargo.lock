@@ -4744,6 +4744,7 @@ dependencies = [
  "vello",
  "wayland-client",
  "wgpu",
+ "windows-sys 0.61.2",
  "wuff",
  "x11rb 0.13.2",
 ]

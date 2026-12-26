@@ -19,10 +19,13 @@
 //! On macOS the helper is still the studio's executable, but only inside its
 //! app bundle, which holds CEF's framework and the helper apps CEF's
 //! subprocesses run from (the `moq-browser-helper` binary), and a page's
-//! shared texture is an IOSurface sent ahead of its message as a Mach port.
+//! shared texture is an IOSurface sent ahead of its message as a Mach port. On
+//! Windows it is a handle the studio duplicates out of the helper, and pages
+//! render outside Chromium's sandbox, which CEF offers there only to a helper
+//! built as a DLL.
 //!
-//! Linux and macOS only for now, and only with the `cef` feature: elsewhere a
-//! browser source reports that it is unsupported.
+//! Linux, macOS, and Windows only, and only with the `cef` feature: elsewhere
+//! a browser source reports that it is unsupported.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -30,35 +33,41 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod layers;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod outbox;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod protocol;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod run;
 
-#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "cef"))]
+#[cfg(all(any(target_os = "linux", target_os = "macos", windows), feature = "cef"))]
 mod host;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod import;
+#[cfg(windows)]
+mod job;
 #[cfg(target_os = "macos")]
 mod mach;
+#[cfg(windows)]
+mod pipe;
 #[cfg(all(target_os = "linux", feature = "cef"))]
 mod sandbox;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod socket;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) use protocol::Open;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) use run::run;
 
 /// The longest side of a page, in pixels: room for a 4K canvas.
 pub(crate) const MAX_SIDE: u32 = 4096;
 
 /// Why this build cannot render web pages, if it cannot.
-pub const MISSING: Option<&str> = match cfg!(not(any(target_os = "linux", target_os = "macos"))) {
-	true => Some("web pages run on Linux and macOS only for now"),
+pub const MISSING: Option<&str> = match cfg!(not(any(target_os = "linux", target_os = "macos", windows))) {
+	true => Some("web pages run on Linux, macOS, and Windows only"),
 	false => match cfg!(feature = "cef") {
 		true => None,
 		false => Some("this build cannot render web pages (enable the `cef` feature)"),
@@ -75,8 +84,8 @@ pub fn page_size(canvas: crate::Canvas) -> (u32, u32) {
 
 /// The argument that starts the studio's executable as a helper.
 #[cfg_attr(
-	not(any(target_os = "linux", target_os = "macos")),
-	expect(dead_code, reason = "browser sources run on Linux and macOS")
+	not(any(target_os = "linux", target_os = "macos", windows)),
+	expect(dead_code, reason = "browser sources run on Linux, macOS, and Windows")
 )]
 const ARG: &str = "--moq-browser-helper";
 
@@ -86,7 +95,7 @@ const ARG: &str = "--moq-browser-helper";
 /// A binary that offers browser sources calls this before anything else in
 /// `main`, and exits with the code it returns.
 pub fn child() -> Option<ExitCode> {
-	#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "cef"))]
+	#[cfg(all(any(target_os = "linux", target_os = "macos", windows), feature = "cef"))]
 	{
 		if std::env::args_os().nth(1).is_some_and(|arg| arg == ARG) {
 			return Some(host::run());
@@ -103,8 +112,8 @@ pub fn child() -> Option<ExitCode> {
 /// copied to. Clones share one helper.
 #[derive(Clone)]
 #[cfg_attr(
-	not(any(target_os = "linux", target_os = "macos")),
-	expect(dead_code, reason = "browser sources run on Linux and macOS")
+	not(any(target_os = "linux", target_os = "macos", windows)),
+	expect(dead_code, reason = "browser sources run on Linux, macOS, and Windows")
 )]
 pub struct Helper {
 	program: PathBuf,
@@ -112,13 +121,13 @@ pub struct Helper {
 	device: wgpu::Device,
 	queue: wgpu::Queue,
 	/// Where pages paint.
-	#[cfg(any(target_os = "linux", target_os = "macos"))]
+	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 	raster: protocol::Raster,
 	/// Why a page that paints into memory does.
-	#[cfg(any(target_os = "linux", target_os = "macos"))]
+	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 	fallback: Arc<str>,
 	/// The helper, once a page has started it.
-	#[cfg(any(target_os = "linux", target_os = "macos"))]
+	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 	running: Arc<Mutex<Option<Arc<run::Instance>>>>,
 	/// Where every helper sends its pages' IOSurfaces, on the GPU path.
 	#[cfg(target_os = "macos")]
@@ -141,16 +150,16 @@ impl Helper {
 		device: &wgpu::Device,
 		queue: &wgpu::Queue,
 	) -> Self {
-		#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+		#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 		let _ = adapter;
-		#[cfg(target_os = "linux")]
+		#[cfg(any(target_os = "linux", windows))]
 		let gpu = gpu(adapter, device);
 		#[cfg(target_os = "macos")]
 		let (gpu, surfaces) = match gpu(adapter) {
 			Ok((raster, receiver)) => (Ok(raster), Some(Arc::new(receiver))),
 			Err(why) => (Err(why), None),
 		};
-		#[cfg(any(target_os = "linux", target_os = "macos"))]
+		#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 		let (raster, fallback) = match gpu {
 			Ok(raster) => (raster, "its GPU process cannot share textures".into()),
 			Err(why) => (protocol::Raster::Cpu, why.into()),
@@ -160,11 +169,11 @@ impl Helper {
 			profile: profile.into(),
 			device: device.clone(),
 			queue: queue.clone(),
-			#[cfg(any(target_os = "linux", target_os = "macos"))]
+			#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 			raster,
-			#[cfg(any(target_os = "linux", target_os = "macos"))]
+			#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 			fallback,
-			#[cfg(any(target_os = "linux", target_os = "macos"))]
+			#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 			running: Default::default(),
 			#[cfg(target_os = "macos")]
 			surfaces,
@@ -172,23 +181,23 @@ impl Helper {
 	}
 
 	/// Take what a page last copied or cut, once, for the desktop's
-	/// clipboard, which CEF reaches itself only on macOS and through an X
+	/// clipboard, which CEF reaches itself on macOS, Windows, and through an X
 	/// display.
-	#[cfg(any(target_os = "linux", target_os = "macos"))]
+	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 	pub fn copied(&self) -> Option<String> {
 		let running = self.running.lock().unwrap();
 		running.as_ref()?.copied()
 	}
 
 	/// Take what a page last copied or cut: nothing, without browser sources.
-	#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+	#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 	pub fn copied(&self) -> Option<String> {
 		None
 	}
 
 	/// Whether a page's Copy and Cut come back through [`Helper::copied`],
 	/// rather than reaching the desktop's clipboard through CEF itself.
-	#[cfg(any(target_os = "linux", target_os = "macos"))]
+	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 	pub fn relays_copies(&self) -> bool {
 		!self.raster.native_copy()
 	}
@@ -197,7 +206,7 @@ impl Helper {
 	/// profile is saved and free for the next studio. The next page to start
 	/// starts a new helper.
 	pub fn stop(&self) {
-		#[cfg(any(target_os = "linux", target_os = "macos"))]
+		#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 		{
 			// Held throughout, so no page starts another helper on the profile
 			// until this one has exited.
@@ -256,6 +265,34 @@ fn gpu(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Result<protocol::Raste
 		.flatten()
 		.and_then(|node| node.into_os_string().into_string().ok());
 	Ok(Raster::Gpu { render_node, display })
+}
+
+/// The GPU path pages paint on, decided once from the studio's device, or why
+/// they cannot take it.
+#[cfg(windows)]
+fn gpu(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Result<protocol::Raster, String> {
+	if !cfg!(feature = "cef") {
+		return Err("this build cannot share textures".into());
+	}
+	let info = adapter.get_info();
+	if info.device_type == wgpu::DeviceType::Cpu {
+		return Err(format!("the studio's GPU, {}, renders in software", info.name));
+	}
+	// SAFETY: the device outlives the guard, which only reads its ID.
+	let luid = unsafe {
+		device
+			.as_hal::<wgpu::hal::api::Dx12>()
+			.map(|device| device.raw_device().GetAdapterLuid())
+	};
+	let luid = luid.ok_or_else(|| {
+		format!(
+			"the studio's GPU, {}, draws with {}, not Direct3D 12, so it cannot import shared textures",
+			info.name, info.backend
+		)
+	})?;
+	Ok(protocol::Raster::Gpu {
+		adapter: (luid.HighPart, luid.LowPart),
+	})
 }
 
 /// The GPU path pages paint on, and the service their surfaces arrive at,
@@ -396,25 +433,25 @@ pub struct Page {
 
 #[derive(Default)]
 struct PageState {
-	/// The queue to the helper's socket, while the page is open.
-	#[cfg(any(target_os = "linux", target_os = "macos"))]
+	/// The queue to the helper's channel, while the page is open.
+	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 	commands: Option<outbox::Commands>,
 	/// The page's number in the helper.
-	#[cfg(any(target_os = "linux", target_os = "macos"))]
+	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 	id: protocol::Id,
 	/// Whether input is being dropped because the backlog is full.
-	#[cfg(any(target_os = "linux", target_os = "macos"))]
+	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 	backlogged: bool,
 	/// The canvas's frame rate, which the page paints at.
-	#[cfg(any(target_os = "linux", target_os = "macos"))]
+	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 	framerate: u32,
 	/// Whether the helper has yet to hear `framerate`.
-	#[cfg(any(target_os = "linux", target_os = "macos"))]
+	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 	retime: bool,
 	paint: Option<Paint>,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 impl PageState {
 	/// Queue `input`, which past the backlog drops, a release aside.
 	fn send(&mut self, input: Input) {
@@ -463,7 +500,7 @@ impl Page {
 	/// Paint at `rate`, the canvas's frame rate, from now on, without waiting on
 	/// the helper. One that is behind hears it once it catches up.
 	pub(crate) fn set_framerate(&self, rate: u32) {
-		#[cfg(any(target_os = "linux", target_os = "macos"))]
+		#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 		{
 			let mut state = self.state.lock().unwrap();
 			if state.framerate != rate {
@@ -472,7 +509,7 @@ impl Page {
 				state.flush();
 			}
 		}
-		#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+		#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 		let _ = rate;
 	}
 
@@ -482,9 +519,9 @@ impl Page {
 	/// more, as a hung window's would be, except that a release is delivered
 	/// once the helper catches up.
 	pub fn send(&self, input: Input) {
-		#[cfg(any(target_os = "linux", target_os = "macos"))]
+		#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 		self.state.lock().unwrap().send(input);
-		#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+		#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 		let _ = input;
 	}
 }
@@ -525,10 +562,10 @@ pub enum Input {
 	/// Text typed, after the keyboard layout and any input method.
 	Text(String),
 	/// Copy the page's selection to the clipboard, through
-	/// [`Helper::copied`] unless the page paints through an X display.
+	/// [`Helper::copied`] where [`Helper::relays_copies`].
 	Copy,
 	/// Cut the page's selection to the clipboard, through
-	/// [`Helper::copied`] unless the page paints through an X display.
+	/// [`Helper::copied`] where [`Helper::relays_copies`].
 	Cut,
 	/// The page gained or lost keyboard focus.
 	Focus(bool),
@@ -558,8 +595,8 @@ pub struct Modifiers {
 /// The texture a page's pixels are uploaded to: premultiplied BGRA, as CEF
 /// paints, and a copy source for drawing a popup over the page.
 #[cfg_attr(
-	not(any(target_os = "linux", target_os = "macos")),
-	expect(dead_code, reason = "browser sources run on Linux and macOS")
+	not(any(target_os = "linux", target_os = "macos", windows)),
+	expect(dead_code, reason = "browser sources run on Linux, macOS, and Windows")
 )]
 fn upload(
 	device: &wgpu::Device,
@@ -605,7 +642,7 @@ fn upload(
 	Ok(texture)
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
 mod tests {
 	use super::*;
 
