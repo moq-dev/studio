@@ -39,7 +39,7 @@ Decided 2026-12-26 (structural simplification audit):
   write).
 
 Why this matters (verified in code, including after
-[Simplify show storage](/quest/m0/prune/simplify-show-storage.md) removes
+[#456](https://github.com/moq-dev/studio/pull/456) removed
 multi-studio merge):
 
 - `rs/moq-studio/src/stream.rs:70-185, 410-460` mirrors every stream setting
@@ -137,7 +137,6 @@ UI form tests green.
 
 ## Required
 
-- [Simplify show storage: drop history persistence, folder locks, external reload, and multi-studio merge](/quest/m0/prune/simplify-show-storage.md) - removes multi-studio `stream::merge`, `Slot`, and `Refused` from `stream.rs`, `ui/live.rs`, and `ui/settings.rs` first
 - [Fix CLI flag contradictions, upfront validation, and help clarity](/quest/m0/onboarding/cli-flags-and-help-cleanup.md) - finalizes tri-state `--on-demand` and failover-token fields on `stream::Flags` before unifying layered overrides
 
 ## Related

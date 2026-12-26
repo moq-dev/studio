@@ -22,8 +22,8 @@
 //! - **vcam** waits for each copy of the program and hands it to the camera backend.
 //! - **source-***: one per running source, since a capture stream may not
 //!   leave the thread that opened it.
-//! - **autosave** writes the collection and its history to their files once
-//!   edits to them settle, and takes or holds an outside edit to the scene file.
+//! - **autosave** writes the collection to its scene file once edits to it
+//!   settle, and never over an outside edit to the file.
 //! - The UI runs on the main thread and edits [`State`] under its lock.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -131,12 +131,6 @@ pub struct State {
 	/// edit can be undone.
 	collection: Collection,
 	history: History,
-	/// History entries the last load dropped, since they no longer applied to
-	/// the scene file.
-	pub dropped: usize,
-	/// How many times the collection was reloaded from its files, so the UI
-	/// can let go of what a reload may have removed.
-	pub reloads: u64,
 	/// How many times the preview was taken to program, by a cut or a
 	/// transition, so the UI can mark each however it was fired.
 	pub takes: u64,
@@ -588,8 +582,8 @@ impl State {
 		Ok(())
 	}
 
-	/// After any change to the collection or its history, which the autosave
-	/// writes once they settle.
+	/// After any change to the collection, which the autosave writes once it
+	/// settles.
 	fn edited(&mut self) {
 		self.stale = true;
 		self.edits.record();
@@ -649,39 +643,10 @@ fn masks<'a>(filters: impl Iterator<Item = &'a moq_scene::Filter>) -> impl Itera
 	})
 }
 
-impl autosave::Document for State {
-	/// Both under one lock, so the history describes the collection beside it.
-	fn text(&self) -> anyhow::Result<autosave::Text> {
-		autosave::Text::new(&self.collection, &self.history)
-	}
-
-	/// Swap in a collection and history reloaded from their files.
-	fn replace(&mut self, loaded: autosave::Loaded) -> anyhow::Result<()> {
-		let autosave::Loaded {
-			mut collection,
-			mut history,
-			dropped,
-		} = loaded;
-		// Each layer that was here before is the same layer.
-		collection.recognize(&self.collection);
-		history.align(&collection);
-		history.recognize(&self.history, &collection);
-		// A scene in preview or on program that the file no longer has, such as
-		// one renamed by hand, leaves it until another is picked.
-		self.adopt(collection, &[])?;
-		self.history = history;
-		self.dropped = dropped;
-		self.reloads += 1;
-		self.stale = true;
-		Ok(())
-	}
-}
-
 /// Refuse edits, each read as its [`Collection::renames`], that remove a
 /// scene `on_air` program draws, so a slip cannot put black on air, or that
 /// leave one in `collection` unable to go on program, as
 /// [`Collection::refuses`] says, by drawing the program into itself.
-/// A reload that leaves one out still drops it.
 fn keep_on_air<'a>(
 	on_air: impl IntoIterator<Item = &'a str>,
 	renames: &'a [BTreeMap<String, Option<String>>],
@@ -694,10 +659,6 @@ fn keep_on_air<'a>(
 				Some(None) => anyhow::bail!("`{scene}` is on air; cut to another scene before removing it"),
 				None => {}
 			}
-		}
-		// A reload that leaves it out drops it, having nothing to show.
-		if collection.scene(scene).is_none() {
-			continue;
 		}
 		if let Some(why) = collection.refuses(scene) {
 			anyhow::bail!("`{scene}` is on air, so cut to another scene first: {why}");
@@ -1074,14 +1035,14 @@ impl Drop for Joined {
 }
 
 impl Engine {
-	/// Open the `loaded` collection and history on `launch.gpu`, start the
-	/// program clock and the collection's sources, and save both to
-	/// `autosave`'s files as they change, starting at once. Recordings go into
+	/// Open `collection` on `launch.gpu`, start the program clock and the
+	/// collection's sources, and save it to `autosave`'s file as it changes,
+	/// starting at once. Recordings go into
 	/// `launch.recordings`. Guests join once the engine [joins](Self::join) a
 	/// room. Nothing is published until the studio [goes live](Self::go_live).
 	///
 	/// Call inside the tokio runtime that serves the relay connections.
-	pub async fn start(launch: Launch, autosave: Autosave, loaded: autosave::Loaded) -> anyhow::Result<Arc<Self>> {
+	pub async fn start(launch: Launch, autosave: Autosave, collection: Collection) -> anyhow::Result<Arc<Self>> {
 		let Launch {
 			gpu,
 			recordings,
@@ -1090,11 +1051,6 @@ impl Engine {
 		let (bus, driver) = moq_audio::bus::Bus::new(Default::default())?;
 		let subscribe = moq_tokio::origin::spawn();
 		let sources = subscribe.consume();
-		let autosave::Loaded {
-			collection,
-			history,
-			dropped,
-		} = loaded;
 		let canvas = collection.canvas;
 		let stats = Arc::new(Stats {
 			sessions,
@@ -1145,9 +1101,7 @@ impl Engine {
 			gpu,
 			state: Mutex::new(State {
 				collection,
-				history,
-				dropped,
-				reloads: 0,
+				history: History::new(),
 				takes: 0,
 				sources,
 				compositor,
@@ -1227,7 +1181,7 @@ impl Engine {
 		let mut stopped = engine.stopped.subscribe();
 		let thread = clocked("autosave".into(), async move || {
 			tokio::select! {
-				() = save.autosave.run(&save.state) => {}
+				() = save.autosave.run(|| save.scene_file()) => {}
 				// Its last write is the one quitting makes.
 				_ = stopped.wait_for(|stopped| *stopped) => {}
 			}
@@ -1422,21 +1376,15 @@ impl Engine {
 		})
 	}
 
-	/// Write the collection and its history to their files unless they
-	/// already hold them, or the scene file changed outside the studio.
+	/// Write the collection to its scene file, unless that holds it already.
+	/// Fails if the file changed outside the studio, or cannot be written.
 	pub fn save(&self) -> anyhow::Result<()> {
-		self.autosave.save(&self.state)
+		self.autosave.save(|| self.scene_file())
 	}
 
-	/// Replace the collection and its history with what the files hold now,
-	/// dropping any unsaved edit.
-	pub fn reload(&self) -> anyhow::Result<()> {
-		self.autosave.reload(&self.state)
-	}
-
-	/// Write the collection and its history over what the files hold now.
-	pub fn keep(&self) -> anyhow::Result<()> {
-		self.autosave.keep(&self.state)
+	/// The collection, as its scene file holds it.
+	fn scene_file(&self) -> anyhow::Result<String> {
+		Ok(self.state.lock().unwrap().collection.to_toml()?)
 	}
 
 	/// Play an audio scene to an output on `runtime`, from the next frame, or
@@ -3109,14 +3057,14 @@ mod tests {
 		relays: Vec<Relay>,
 		recordings: &Path,
 		autosave: Autosave,
-		loaded: autosave::Loaded,
+		collection: Collection,
 	) -> anyhow::Result<Arc<Engine>> {
 		let launch = Launch {
 			gpu,
 			recordings: recordings.to_path_buf(),
 			sessions: Sessions::default(),
 		};
-		let engine = Engine::start(launch, autosave, loaded).await?;
+		let engine = Engine::start(launch, autosave, collection).await?;
 		if !relays.is_empty() {
 			let destination = Destination {
 				relays,
@@ -3149,7 +3097,7 @@ mod tests {
 	}
 
 	/// A small canvas filled red, at two sizes.
-	fn red_canvas() -> autosave::Loaded {
+	fn red_canvas() -> Collection {
 		let mut collection = Collection::new();
 		collection.canvas = moq_scene::Canvas {
 			width: 640,
@@ -3165,11 +3113,7 @@ mod tests {
 		collection.scenes[0]
 			.items
 			.push(moq_scene::Item::new("red", moq_scene::Rect::fill(&collection.canvas)));
-		autosave::Loaded {
-			collection,
-			history: History::new(),
-			dropped: 0,
-		}
+		collection
 	}
 
 	/// Frames the recording's own encoder encoded.
@@ -3381,17 +3325,17 @@ mod tests {
 				looping: false,
 				restart: false,
 			};
-			loaded.collection.sources.insert(name.into(), media);
-			loaded.collection.audio_scenes[0].sounds.insert(name.into());
+			loaded.sources.insert(name.into(), media);
+			loaded.audio_scenes[0].sounds.insert(name.into());
 		}
-		loaded.collection.transition = moq_scene::Transition::Stinger {
+		loaded.transition = moq_scene::Transition::Stinger {
 			source: "sting".into(),
 			cut: Duration::from_millis(300),
 		};
 		let matte = moq_scene::Source::Color {
 			color: moq_scene::Rgba([255, 255, 255, 255]),
 		};
-		loaded.collection.sources.insert("matte".into(), matte);
+		loaded.sources.insert("matte".into(), matte);
 		let mask = moq_scene::Filter::Mask {
 			source: "matte".into(),
 			mode: moq_scene::MaskMode::Alpha,
@@ -3400,7 +3344,7 @@ mod tests {
 			filters: vec![mask],
 			..Default::default()
 		};
-		loaded.collection.video.insert("sting".into(), video);
+		loaded.video.insert("sting".into(), video);
 		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, loaded)
@@ -3474,7 +3418,7 @@ mod tests {
 	async fn a_pad_takes_and_the_panic_key_cuts_to_safety() {
 		let dir = tempfile::tempdir().unwrap();
 		let mut loaded = red_canvas();
-		let collection = &mut loaded.collection;
+		let collection = &mut loaded;
 		collection.transition = moq_scene::Transition::Fade {
 			duration: Duration::from_secs(60),
 		};
@@ -3556,7 +3500,7 @@ mod tests {
 	async fn a_scene_opens_off_air_until_taken() {
 		let dir = tempfile::tempdir().unwrap();
 		let mut loaded = red_canvas();
-		let collection = &mut loaded.collection;
+		let collection = &mut loaded;
 		collection.transition = moq_scene::Transition::Fade {
 			duration: Duration::from_secs(60),
 		};
@@ -4014,7 +3958,7 @@ mod tests {
 			url: fixture.url.clone(),
 		}];
 		let mut loaded = red_canvas();
-		let collection = &mut loaded.collection;
+		let collection = &mut loaded;
 		// The program's audio scene plays a tone over and over.
 		let tone = moq_scene::Source::Media {
 			path: "tone.webm".into(),
@@ -4281,7 +4225,7 @@ mod tests {
 		// Program starts on the red scene; the cut takes it to green, whose
 		// tone plays from its start as it goes on program.
 		let mut loaded = red_canvas();
-		let collection = &mut loaded.collection;
+		let collection = &mut loaded;
 		let tone = |looping, restart| moq_scene::Source::Media {
 			path: "tone.webm".into(),
 			looping,
@@ -4658,19 +4602,13 @@ mod tests {
 			"the program clock follows the frame rate: {gap:?}"
 		);
 
-		// An edit, and then its undo, reach the scene file and the history
-		// beside it through the autosave the studio runs.
+		// An edit, and then its undo, reach the scene file through the autosave
+		// the studio runs.
 		let path = dir.path().join("show.toml");
-		let history = dir.path().join("show.history.toml");
-		let read = || {
-			let collection = std::fs::read_to_string(&path).ok()?;
-			let history = std::fs::read_to_string(&history).ok()?;
-			Some(autosave::Text { collection, history })
-		};
-		let saved = |text: autosave::Text| {
-			let read = &read;
+		let saved = |text: String| {
+			let path = &path;
 			kio::clock::timeout(TIMEOUT, async move {
-				while read().as_ref() != Some(&text) {
+				while std::fs::read_to_string(path).ok().as_ref() != Some(&text) {
 					kio::clock::sleep(autosave::QUIET / 10).await;
 				}
 			})
@@ -4680,13 +4618,13 @@ mod tests {
 			let mut draft = state.collection().draft("Add scene `Edited`");
 			draft.insert_scene(1, moq_scene::Scene::new("Edited")).unwrap();
 			state.commit(draft, None).unwrap();
-			autosave::Text::new(state.collection(), state.history()).unwrap()
+			state.collection().to_toml().unwrap()
 		};
 		saved(edited).await.expect("the edit is saved");
 		let undone = {
 			let mut state = engine.state.lock().unwrap();
 			state.undo().unwrap().expect("an edit to undo");
-			autosave::Text::new(state.collection(), state.history()).unwrap()
+			state.collection().to_toml().unwrap()
 		};
 		saved(undone).await.expect("the undo is saved");
 
@@ -4927,7 +4865,7 @@ mod tests {
 		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let mut canvas = red_canvas();
-		canvas.collection.canvas.framerate = 1;
+		canvas.canvas.framerate = 1;
 		let engine = start(gpu, vec![relay], dir.path(), autosave, canvas)
 			.await
 			.expect("the studio goes live");
@@ -4975,15 +4913,13 @@ mod tests {
 			looping: true,
 			restart: false,
 		};
-		loaded.collection.sources.insert("clip".into(), media);
+		loaded.sources.insert("clip".into(), media);
 		let corner = moq_scene::Rect {
 			width: 64.0,
 			height: 36.0,
-			..moq_scene::Rect::fill(&loaded.collection.canvas)
+			..moq_scene::Rect::fill(&loaded.canvas)
 		};
-		loaded.collection.scenes[0]
-			.items
-			.push(moq_scene::Item::new("clip", corner));
+		loaded.scenes[0].items.push(moq_scene::Item::new("clip", corner));
 		let sessions = Sessions::capped(1);
 		let launch = Launch {
 			gpu,
@@ -5230,9 +5166,7 @@ mod tests {
 					crate::stream::Credentials::memory(),
 				)
 				.unwrap();
-				stream
-					.save(&stream.saved().clone(), saved, &[], &engine.recorder)
-					.unwrap();
+				stream.save(saved, &[], &engine.recorder).unwrap();
 				crate::show::follow(&engine, &stream)
 			})
 		};
@@ -5292,9 +5226,7 @@ mod tests {
 		};
 		let recording = engine.clone();
 		let saving = tokio::task::spawn_blocking(move || {
-			stream
-				.save(&stream.saved().clone(), relay(9), &[], &recording.recorder)
-				.unwrap();
+			stream.save(relay(9), &[], &recording.recorder).unwrap();
 			stream
 		});
 		let mut stream = saving.await.unwrap();
@@ -5307,9 +5239,7 @@ mod tests {
 		let saving = controls.clone();
 		let recording = engine.clone();
 		let saved = tokio::task::spawn_blocking(move || {
-			stream
-				.save(&stream.saved().clone(), relay(10), &[], &recording.recorder)
-				.unwrap();
+			stream.save(relay(10), &[], &recording.recorder).unwrap();
 			saving.set_stream(stream, true);
 			first.join().expect("the first follow ran");
 		});
