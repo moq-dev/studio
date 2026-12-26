@@ -39,15 +39,16 @@ runs:
     # Browser sources against the signed bundle, the only place CEF runs from on
     # macOS: drawn on the GPU, played, clicked, typed into, copied, kept logged
     # in, and crashing alone. One at a time, since a test finds its helper among
-    # the processes this one started. The harness builds in the bundle's
-    # profile and for its macOS, to reuse the dependencies Build just compiled.
+    # the processes this one started. The harness builds in the dev profile: its
+    # features differ from the bundle's, so a release build of it would optimize
+    # wgpu, Stylo, and CEF's wrapper again rather than reuse Build's.
     - name: Browser sources
       shell: bash
       env:
         MOQ_STUDIO_APP: ${{ github.workspace }}/kixel.live Studio.app
         MACOSX_DEPLOYMENT_TARGET: "13.0"
       run: >-
-        cargo test --locked --release -p moq-scene --features capture,cef --test browser --
+        cargo test --locked -p moq-scene --features cef --test browser --
         --include-ignored --test-threads=1
 
     # dmg.sh's builder needs a newer Python than macOS ships.
