@@ -621,13 +621,13 @@ impl Room {
 	}
 
 	/// Take the guest called `identity` off the program in `draft`: their
-	/// items and clones leave every layer and their sound leaves every audio
+	/// items leave every layer and their sound leaves every audio
 	/// scene. Returns whether that changed anything.
 	pub fn take_off(&self, draft: &mut Draft, identity: &str) -> Result<bool, moq_scene::Error> {
 		let before = draft.collection().clone();
 		let sources = self.sources_of(&before, identity);
 		let ours = |name: &str| sources.iter().any(|source| source == name);
-		let shows = |item: &Item| ours(before.capture(&item.source));
+		let shows = |item: &Item| ours(before.resolve(&item.source));
 
 		let placed: Vec<(Layer, usize)> = before
 			.layers()
@@ -718,13 +718,13 @@ impl Room {
 pub fn tile(collection: &Collection, scene: &str, source: &str) -> Option<usize> {
 	let items = &collection.scene(scene)?.items;
 	let last = items.iter().rposition(|item| item.slot.is_some())?;
-	let broadcast = |name: &str| match collection.sources.get(collection.capture(name)) {
+	let broadcast = |name: &str| match collection.sources.get(collection.resolve(name)) {
 		Some(Source::Broadcast { path }) => Some(path),
 		_ => None,
 	};
 	let wanted = broadcast(source);
 	let showing = |item: &Item| {
-		collection.capture(&item.source) == source || wanted.is_some() && broadcast(&item.source) == wanted
+		collection.resolve(&item.source) == source || wanted.is_some() && broadcast(&item.source) == wanted
 	};
 	if items.iter().any(showing) {
 		return None;
@@ -738,7 +738,7 @@ pub fn tile(collection: &Collection, scene: &str, source: &str) -> Option<usize>
 fn tiled(collection: &Collection, room: &Room, scene: &str) -> usize {
 	let items = collection.scene(scene).map_or(&[][..], |scene| &scene.items);
 	let guests = items.iter().filter(|item| {
-		let shown = collection.sources.get(collection.capture(&item.source));
+		let shown = collection.sources.get(collection.resolve(&item.source));
 		item.slot == Some(Slot::Tile) && shown.is_some_and(|shown| room.here(shown))
 	});
 	guests.count()
@@ -763,7 +763,7 @@ fn place(collection: &Collection, room: &Room, scene: &str) -> Option<Place> {
 	let items = &collection.scene(scene)?.items;
 	let guests: Vec<(usize, &Item, &Source)> = (items.iter().enumerate())
 		.filter(|(_, item)| item.slot == Some(Slot::Tile))
-		.filter_map(|(index, item)| Some((index, item, collection.sources.get(collection.capture(&item.source))?)))
+		.filter_map(|(index, item)| Some((index, item, collection.sources.get(collection.resolve(&item.source))?)))
 		.filter(|(_, _, shown)| room.guest_of(shown).is_some())
 		.collect();
 	if guests.len() < MAX_GUESTS {
@@ -781,14 +781,14 @@ fn place(collection: &Collection, room: &Room, scene: &str) -> Option<Place> {
 /// `None` while a layer elsewhere, in a scene or the top layer, still shows
 /// them. The other mixes stay as the host set them.
 fn unheard(collection: &Collection, scene: &str, index: usize) -> Option<Vec<moq_scene::AudioScene>> {
-	let gone = collection.capture(&collection.scene(scene)?.items.get(index)?.source);
+	let gone = collection.resolve(&collection.scene(scene)?.items.get(index)?.source);
 	let others = collection.scenes.iter().flat_map(|other| {
 		let elsewhere = move |(at, _): &(usize, &Item)| other.name != scene || *at != index;
 		other.items.iter().enumerate().filter(elsewhere).map(|(_, item)| item)
 	});
 	if others
 		.chain(&collection.top)
-		.any(|item| collection.capture(&item.source) == gone)
+		.any(|item| collection.resolve(&item.source) == gone)
 	{
 		return None;
 	}
@@ -1978,9 +1978,6 @@ pub(crate) mod tests {
 				path: "guests/alice/camera.hang".into(),
 			},
 		);
-		collection
-			.sources
-			.insert("alice clone".into(), Source::Clone { source: "alice".into() });
 		collection.audio_scenes[0].sounds.insert("alice".into());
 		collection.audio_scenes.push(moq_scene::AudioScene {
 			sounds: ["alice".to_string()].into(),
@@ -1994,7 +1991,7 @@ pub(crate) mod tests {
 		);
 		let mut bg = Item::new("bg", fill);
 		bg.filters = vec![gray.clone()];
-		collection.scenes[0].items = vec![bg, Item::new("alice", fill), Item::new("alice clone", fill)];
+		collection.scenes[0].items = vec![bg, Item::new("alice", fill), Item::new("alice", fill)];
 		collection.top.push(Item::new("alice", fill));
 		collection.validate().unwrap();
 		let start = collection.clone();
@@ -2013,7 +2010,7 @@ pub(crate) mod tests {
 		for scene in &collection.audio_scenes {
 			assert!(scene.sounds.is_empty(), "{} still holds alice", scene.name);
 		}
-		assert!(collection.sources.contains_key("alice clone"), "a clone stays a source");
+		assert!(collection.sources.contains_key("alice"), "the guest stays a source");
 
 		let mut again = collection.draft("Remove from scenes");
 		assert!(

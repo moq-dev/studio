@@ -143,7 +143,7 @@ mod-pictures:
     declare -A views=(
         [guests]=add_guests [audio]=mix [review]=review_picked
         [layout]=build_slots [formats]=build_dual
-        [published]=build_published [linked]=build_linked
+        [published]=build_published
     )
     mkdir -p target
     dir=$(mktemp -d -p target)

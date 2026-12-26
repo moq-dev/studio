@@ -195,7 +195,7 @@ impl State {
 	/// What stalled of the source `name`, a copy's what it copies, live at
 	/// `now`, once that counts; see [`source::Feed::stalled`].
 	pub fn stalled(&self, name: &str, now: Instant) -> Option<source::Stall> {
-		let capture = self.collection.capture(name);
+		let capture = self.collection.resolve(name);
 		#[cfg(test)]
 		if let Some(stalled) = self.stalled.get(capture) {
 			return Some(source::Stall::Picture(*stalled));
@@ -216,7 +216,7 @@ impl State {
 	/// what it copies, has been all dark while live at `now`, once that is
 	/// long enough to count; see [`Compositor::dark`].
 	pub fn dark(&self, name: &str, now: Instant) -> Option<Duration> {
-		let capture = self.collection.capture(name);
+		let capture = self.collection.resolve(name);
 		#[cfg(test)]
 		if let Some(dark) = self.dark.get(capture) {
 			return Some(*dark);
@@ -398,7 +398,7 @@ impl State {
 		Some(scene)
 	}
 
-	/// The sources whose pictures program draws, through clones: those the
+	/// The sources whose pictures program draws: those the
 	/// scenes on air, including one leaving in a transition, and the top layer
 	/// [`place`](Self::placed).
 	fn on_program(&self) -> BTreeSet<String> {
@@ -422,11 +422,11 @@ impl State {
 	}
 
 	/// The sources whose pictures `scenes` place, `None` being the top layer,
-	/// including nested scenes and clones.
+	/// including nested scenes.
 	fn placed<'a>(&self, scenes: impl IntoIterator<Item = Option<&'a str>>) -> BTreeSet<String> {
 		let collection = &self.collection;
 		let items = scenes.into_iter().flat_map(|scene| self.drawn(scene));
-		items.map(|item| collection.capture(&item.source).to_string()).collect()
+		items.map(|item| collection.resolve(&item.source).to_string()).collect()
 	}
 
 	/// The visible items the scene called `scene`, or the top layer for

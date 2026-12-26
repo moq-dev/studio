@@ -692,21 +692,9 @@ impl Draft {
 		})
 	}
 
-	/// Remove the source called `name` and everything that refers to it: its
-	/// clones, the items showing either, their audio and video settings, the
-	/// audio scenes holding its sound. A role it
-	/// fills is left unfilled.
+	/// Remove the source called `name`, its items, and its audio and video
+	/// settings. Remove its sound from audio scenes and unfill its roles.
 	pub fn remove_source(&mut self, name: &str) -> Result<(), Error> {
-		let clones: Vec<String> = self
-			.collection
-			.sources
-			.iter()
-			.filter(|(_, source)| matches!(source, Source::Clone { source } if source == name))
-			.map(|(clone, _)| clone.clone())
-			.collect();
-		for clone in clones {
-			self.remove_source(&clone)?;
-		}
 		// A role it fills is left unfilled, its slots closed up.
 		let roles: Vec<String> = self
 			.collection
@@ -1143,7 +1131,7 @@ impl History {
 	///
 	/// So it must commute with each of them: it may only add source, audio,
 	/// and video entries, under names no edit here changes, and nothing that
-	/// names another source, such as a clone, which an edit could
+	/// names another source, such as a filled role, which an edit could
 	/// remove. Anything else is refused.
 	pub fn apply_outside(&self, collection: &mut Collection, edit: &Edit) -> Result<(), Error> {
 		for change in &edit.changes {
@@ -1446,29 +1434,23 @@ mod tests {
 		assert!(history.redo(&mut collection).unwrap().is_none());
 	}
 
-	/// Removing a source removes its clones, every item showing either, and
-	/// their settings, leaves a role it fills unfilled, and one undo puts all
-	/// of it back.
+	/// Removing a shared source removes all its items and settings, leaves
+	/// its roles unfilled, and one undo puts all of it back.
 	#[test]
 	fn removing_a_source_cascades_and_undoes_whole() {
 		let mut collection = collection();
-		collection
-			.sources
-			.insert("red copy".into(), Source::Clone { source: "red".into() });
 		let role = Source::Role {
 			source: Some("red".into()),
 		};
 		collection.sources.insert("main".into(), role);
 		collection.video.insert(
-			"red copy".into(),
+			"red".into(),
 			Video {
 				filters: vec![Filter::Opacity { amount: 0.5 }],
 				..Default::default()
 			},
 		);
-		collection
-			.top
-			.push(Item::new("red copy", Rect::fill(&collection.canvas)));
+		collection.top.push(Item::new("red", Rect::fill(&collection.canvas)));
 		collection.scenes[0]
 			.items
 			.push(Item::new("red", Rect::fill(&collection.canvas)));
@@ -2207,9 +2189,14 @@ mod tests {
 
 		let mut taken = collection.draft("Add guest");
 		taken.set_source("blue", Some(color([0, 0, 255, 255]))).unwrap();
-		let mut clone = collection.draft("Add guest");
-		clone
-			.set_source("clone", Some(Source::Clone { source: "red".into() }))
+		let mut filled = collection.draft("Add a role");
+		filled
+			.set_source(
+				"main",
+				Some(Source::Role {
+					source: Some("red".into()),
+				}),
+			)
 			.unwrap();
 		let mut placed = collection.draft("Add guest");
 		placed.set_source("guest", Some(color([0, 255, 0, 255]))).unwrap();
@@ -2217,7 +2204,7 @@ mod tests {
 		placed.insert_item(&main(), 0, item).unwrap();
 		let mut removed = collection.draft("Remove red");
 		removed.remove_source("red").unwrap();
-		for draft in [taken, clone, placed, removed] {
+		for draft in [taken, filled, placed, removed] {
 			let edit = draft.finish().unwrap();
 			assert!(history.apply_outside(&mut collection, &edit).is_err(), "{edit:?}");
 		}

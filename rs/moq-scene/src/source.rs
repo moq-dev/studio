@@ -382,8 +382,7 @@ impl Sources {
 	}
 
 	/// Run exactly the sources and audio scenes `collection` has: start new and edited
-	/// sources and stop removed and edited ones. A clone shares the feed of the
-	/// source it clones rather than opening one. Returns a driver for each
+	/// sources and stop removed and edited ones. Returns a driver for each
 	/// source started, which does nothing until run.
 	///
 	/// Also applies the collection's gain, mute, pan, and delay to every audio
@@ -1114,8 +1113,8 @@ impl Driver {
 				let plays = self.plays.clone().expect("a replay source has plays");
 				self.replays(plays, listing).await
 			}
-			Source::Clone { .. } | Source::Role { .. } | Source::Scene { .. } => {
-				unreachable!("a clone, role, or scene opens no feed")
+			Source::Role { .. } | Source::Scene { .. } => {
+				unreachable!("a role or scene opens no feed")
 			}
 			device => self.device(device, listing).await,
 		}
@@ -1163,7 +1162,6 @@ impl Driver {
 			| Source::Layer { .. }
 			| Source::Browser { .. }
 			| Source::Overlay { .. }
-			| Source::Clone { .. }
 			| Source::Role { .. }
 			| Source::Replay
 			| Source::Scene { .. } => unreachable!("not a device source"),
@@ -2906,8 +2904,7 @@ impl Source {
 	/// mute.
 	///
 	/// A broadcast, or a layer of one, is already published by its own
-	/// publisher, and a clone shows its source's track, its filters carried by
-	/// the composition rather than encoded again. Web pages and overlays are seen
+	/// publisher. Web pages and overlays are seen
 	/// only in the program, since H.264 would encode their transparency over
 	/// black, and a scene is drawn from other
 	/// sources.
@@ -2928,7 +2925,6 @@ impl Source {
 			| Source::Layer { .. }
 			| Source::Browser { .. }
 			| Source::Overlay { .. }
-			| Source::Clone { .. }
 			| Source::Role { .. }
 			| Source::Scene { .. } => false,
 		}

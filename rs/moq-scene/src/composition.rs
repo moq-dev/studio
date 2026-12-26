@@ -142,7 +142,7 @@ pub(crate) fn pictures(collection: &Collection, scene: Option<&str>, top: bool) 
 	let mut pictures = Vec::new();
 	for place in places {
 		for item in collection.items(&place).unwrap_or_default() {
-			let source = collection.capture(&item.source);
+			let source = collection.resolve(&item.source);
 			if !collection.published.contains_key(source) {
 				continue;
 			}
@@ -405,7 +405,7 @@ mod tests {
 	}
 
 	/// A camera, a microphone, and a guest published, the camera placed over
-	/// a color in scene `live`, behind a clone of itself in the top layer, the
+	/// a color in scene `live`, and again in the top layer, the
 	/// guest in scene `live`, and the microphone and the guest in the
 	/// program's audio scene.
 	fn collection() -> Collection {
@@ -417,9 +417,6 @@ mod tests {
 			},
 		);
 		collection.sources.insert("cam".into(), Source::Camera { id: None });
-		collection
-			.sources
-			.insert("pip".into(), Source::Clone { source: "cam".into() });
 		collection.sources.insert("mic".into(), Source::Microphone { id: None });
 		collection.sources.insert(
 			"alice".into(),
@@ -440,7 +437,7 @@ mod tests {
 			],
 			..Scene::new("live")
 		}];
-		collection.top = vec![Item::new("pip", rect(8.0))];
+		collection.top = vec![Item::new("cam", rect(8.0))];
 		collection.audio_scenes[0].sounds.extend(["mic".into(), "alice".into()]);
 		collection.audio.insert(
 			"mic".into(),
@@ -479,7 +476,7 @@ mod tests {
 	}
 
 	/// The composition places each published picture of the scene on
-	/// program, then the top layer's, naming the source a clone shows, and
+	/// program, then the top layer's, and
 	/// plays each published sound the program's audio holds; the rest stay in
 	/// the program.
 	#[test]
@@ -593,8 +590,7 @@ mod tests {
 		assert_eq!(names, ["half", "wide"]);
 	}
 
-	/// Each source's own crop and filters fold into its picture, a clone's
-	/// its own rather than the source's it shows.
+	/// Every placement inherits the source's crop and filters before its own.
 	#[test]
 	fn folds_in_the_sources_crop_and_filters() {
 		let mut collection = collection();
@@ -607,7 +603,6 @@ mod tests {
 			..Default::default()
 		};
 		collection.video.insert("cam".into(), video(0.8));
-		collection.video.insert("pip".into(), video(0.4));
 		collection.validate().unwrap();
 		let composition = Composition::new(&collection, Some("live"), Duration::ZERO, program(), children());
 		let cams = composition.pictures.iter().filter(|item| item.source == "cam");
@@ -616,7 +611,7 @@ mod tests {
 			filters,
 			[
 				&[Filter::Opacity { amount: 0.8 }, Filter::Opacity { amount: 0.5 }][..],
-				&[Filter::Opacity { amount: 0.4 }][..],
+				&[Filter::Opacity { amount: 0.8 }][..],
 			]
 		);
 		assert!(cams.into_iter().all(|item| item.crop.left == 0.25));
@@ -635,7 +630,7 @@ mod tests {
 		refused(&|collection| collection.scenes[0].items[1].filters = vec![Filter::Blur { radius: 2.0 }]);
 		refused(&|collection| {
 			collection.video.insert(
-				"pip".into(),
+				"cam".into(),
 				crate::collection::Video {
 					filters: vec![Filter::Invert { amount: 1.0 }],
 					..Default::default()

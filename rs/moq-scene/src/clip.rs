@@ -33,7 +33,7 @@ pub enum Clip {
 pub struct Items {
 	/// Back to front.
 	pub items: Vec<Item>,
-	/// Every source an item shows or a clone among them clones.
+	/// Every source an item shows, including those filling roles.
 	pub sources: BTreeMap<String, Source>,
 	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
 	pub audio: BTreeMap<String, Audio>,
@@ -67,7 +67,7 @@ impl Clip {
 			audio: BTreeMap::new(),
 			video: BTreeMap::new(),
 		};
-		// Include the capture behind a clone and the source filling a role.
+		// Include the source filling a role.
 		while let Some(name) = names.pop() {
 			let Some(source) = collection.sources.get(&name) else {
 				continue;
@@ -79,9 +79,10 @@ impl Clip {
 			if let Some(path) = source.path_mut() {
 				*path = dir.join(&path);
 			}
+			if let Source::Role { source: Some(filled) } = &source {
+				names.push(filled.clone());
+			}
 			clip.sources.insert(name.clone(), source);
-			names.push(collection.resolve(&name).to_string());
-			names.push(collection.capture(&name).to_string());
 			if let Some(audio) = collection.audio.get(&name) {
 				clip.audio.insert(name.clone(), audio.clone());
 			}
@@ -165,28 +166,19 @@ impl Draft {
 	/// A source the collection has under the same name and definition is the
 	/// one shown, so items pasted within a collection are linked to the ones
 	/// copied. A source whose name is taken by a different one is added under
-	/// a new name, which clones and filters naming it follow, and an added
+	/// a new name, which roles naming it follow, and an added
 	/// source brings its audio and video settings, its sound joining the
 	/// audio scene on program. An image under `dir`
 	/// is named relative to it, as the scene file would.
 	pub fn paste(&mut self, layer: &Layer, items: &Items, dir: &Path) -> Result<(), Error> {
 		let mut names = BTreeMap::new();
 		let mut added = Vec::new();
-		// What clones clone first, then the clones, then the roles, which a
-		// clone may fill, so each names what it was renamed to.
-		let rank = |source: &Source| match source {
-			Source::Clone { .. } => 1,
-			Source::Role { .. } => 2,
-			_ => 0,
-		};
+		// Add roles last so they can follow a renamed source.
 		let mut ordered: Vec<_> = items.sources.iter().collect();
-		ordered.sort_by_key(|(_, source)| rank(source));
+		ordered.sort_by_key(|(_, source)| source.is_role());
 		for (name, source) in ordered {
 			let renamed = |source: &String| names.get(source).cloned().unwrap_or_else(|| source.clone());
 			let mut source = match source {
-				Source::Clone { source } => Source::Clone {
-					source: renamed(source),
-				},
 				Source::Role { source } => Source::Role {
 					source: source.as_ref().map(renamed),
 				},
@@ -273,15 +265,12 @@ mod tests {
 		Source::Color { color: Rgba(rgba) }
 	}
 
-	/// A camera, a faded clone of it, and a scene showing the clone.
+	/// A camera with a source filter and a scene showing it.
 	fn collection() -> Collection {
 		let mut collection = Collection::new();
 		collection.sources.insert("cam".into(), Source::Camera { id: None });
-		collection
-			.sources
-			.insert("cam faded".into(), Source::Clone { source: "cam".into() });
 		collection.video.insert(
-			"cam faded".into(),
+			"cam".into(),
 			Video {
 				filters: vec![Filter::Opacity { amount: 0.5 }],
 				..Default::default()
@@ -289,7 +278,7 @@ mod tests {
 		);
 		collection.scenes[0]
 			.items
-			.push(Item::new("cam faded", Rect::fill(&collection.canvas)));
+			.push(Item::new("cam", Rect::fill(&collection.canvas)));
 		collection.validate().unwrap();
 		collection
 	}
@@ -387,16 +376,14 @@ mod tests {
 		assert!(!items.items[0].auto);
 	}
 
-	/// A layer in the main slot, showing a role filled by a clone, copies
-	/// with the role, the clone, and what it clones. Pasted back, it is
-	/// linked and takes a tile, the main slot being taken; on top, it is set
-	/// free over the canvas; into another collection, the role follows the
-	/// clone it names through a rename.
+	/// Copy a role in the main slot with the source filling it. Pasted back,
+	/// it shares the source and takes a tile. On top it covers the canvas,
+	/// and in another collection it follows its source through a rename.
 	#[test]
 	fn a_role_in_a_slot_copies_with_what_fills_it() {
 		let mut collection = collection();
 		let filled = Source::Role {
-			source: Some("cam faded".into()),
+			source: Some("cam".into()),
 		};
 		collection.sources.insert("Main".into(), filled.clone());
 		collection.scenes[0].items = vec![Item {
@@ -415,18 +402,18 @@ mod tests {
 		assert_eq!(pasted.top[0].rect, Rect::fill(&collection.canvas));
 
 		let mut other = Collection::new();
-		other.sources.insert("cam faded".into(), color([0, 255, 0, 255]));
+		other.sources.insert("cam".into(), color([0, 255, 0, 255]));
 		let pasted = paste(&other, &Layer::scene("Scene"), &text, DIR);
-		assert_eq!(pasted.sources["cam faded 2"], Source::Clone { source: "cam".into() });
+		assert_eq!(pasted.sources["cam 2"], collection.sources["cam"]);
 		let renamed = Source::Role {
-			source: Some("cam faded 2".into()),
+			source: Some("cam 2".into()),
 		};
 		assert_eq!(pasted.sources["Main"], renamed, "the role follows the rename");
 		assert_eq!(pasted.scenes[0].items[0].slot, Some(Slot::Main));
 	}
 
 	/// Into another collection, a clip brings what its items show, renaming a
-	/// source whose name is taken by another, and its clone follows the rename.
+	/// source whose name is taken by another.
 	#[test]
 	fn pastes_into_another_collection() {
 		let source = collection();
@@ -439,9 +426,10 @@ mod tests {
 		let pasted = paste(&other, &Layer::scene("Scene"), &text, DIR);
 		assert_eq!(pasted.sources["cam"], color([0, 255, 0, 255]), "left alone");
 		assert_eq!(pasted.sources["cam 2"], Source::Camera { id: None });
-		assert_eq!(pasted.sources["cam faded"], Source::Clone { source: "cam 2".into() });
-		assert_eq!(pasted.video["cam faded"], source.video["cam faded"]);
-		assert_eq!(pasted.scenes[0].items, source.scenes[0].items);
+		assert_eq!(pasted.video["cam 2"], source.video["cam"]);
+		let mut expected = source.scenes[0].items.clone();
+		expected[0].source = "cam 2".into();
+		assert_eq!(pasted.scenes[0].items, expected);
 	}
 
 	/// A pasted source keeps its sound's settings, and is heard on program

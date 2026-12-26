@@ -19,16 +19,14 @@ const RADIUS: f32 = 8.0;
 /// Between two rows.
 const SPACING: f32 = 2.0;
 
-/// Whether nothing draws `name`: no layer shows it, and no clone or role reads it, as once its last layer is removed,
-/// which removes it too.
+/// Whether no layer shows `name` and it fills no role.
 pub(super) fn unplaced(collection: &Collection, name: &str) -> bool {
 	let shown = (collection.layers()).any(|(_, items)| items.iter().any(|item| item.source == name));
-	// A clone or a role naming it shows it.
-	let cloned = collection.sources.values().any(|source| match source {
-		Source::Clone { source } | Source::Role { source: Some(source) } => source == name,
-		_ => false,
-	});
-	!shown && !cloned
+	let fills = collection
+		.sources
+		.values()
+		.any(|source| matches!(source, Source::Role { source: Some(filled) } if filled == name));
+	!shown && !fills
 }
 
 impl Panels {
@@ -146,7 +144,7 @@ impl Panels {
 			};
 			let selected = self.selection.as_ref() == Some(&picked);
 			let status = status_of(state, &item.source, now);
-			let capture = collection.sources.get(collection.capture(&item.source));
+			let capture = collection.sources.get(collection.resolve(&item.source));
 			// A window chosen by id offers the windows listed now in its place.
 			let window = matches!(status.lost, Some(Lost::Dark(_))) && matches!(capture, Some(Source::Window { .. }));
 			if window {
@@ -473,8 +471,8 @@ pub(super) struct Health {
 /// a broadcast plays.
 pub(super) fn status_of(state: &State, name: &str, now: kio::clock::Instant) -> Health {
 	let collection = state.collection();
-	// A clone is as live as what it clones.
-	let capture = collection.capture(name);
+	// A role follows the source filling it.
+	let capture = collection.resolve(name);
 	let feed = state.sources.get(capture);
 	let dark = state.dark(name, now);
 	let lost = state.lost(name, now);
@@ -496,7 +494,7 @@ pub(super) fn status_of(state: &State, name: &str, now: kio::clock::Instant) -> 
 	};
 	let mut lines = vec![first];
 	// A track can fail while its source still draws, such as on a GPU out of
-	// encode sessions. A clone publishes none, nor does a page or broadcast.
+	// encode sessions. A page or broadcast publishes none.
 	match state.sources.get(name).and_then(Feed::track) {
 		Some(Status::Failed(reason)) => {
 			color = kit::ERR;
@@ -523,10 +521,9 @@ pub(super) fn status_of(state: &State, name: &str, now: kio::clock::Instant) -> 
 	Health { color, lines, lost }
 }
 
-/// The icon for what `name` shows, by its source's kind, or the kind of what
-/// a copy copies.
+/// The icon of the source shown, including one filling a role.
 pub(super) fn kind(collection: &Collection, name: &str) -> Icon {
-	match collection.sources.get(collection.capture(name)) {
+	match collection.sources.get(collection.resolve(name)) {
 		Some(Source::Camera { .. }) => Icon::Camera,
 		Some(Source::Display { .. } | Source::PickedDisplay) => Icon::Display,
 		Some(Source::Window { .. } | Source::PickedWindow) => Icon::Window,
@@ -544,7 +541,7 @@ pub(super) fn kind(collection: &Collection, name: &str) -> Icon {
 
 /// What `name` shows, in words, and how many lists of layers share it.
 pub(super) fn words(collection: &Collection, name: &str) -> String {
-	let what = match collection.sources.get(collection.capture(name)) {
+	let what = match collection.sources.get(collection.resolve(name)) {
 		Some(Source::Camera { .. }) => "Camera".to_string(),
 		Some(Source::Display { .. }) => "Screen".to_string(),
 		Some(Source::PickedDisplay) => "Screen, picked".to_string(),
@@ -562,14 +559,13 @@ pub(super) fn words(collection: &Collection, name: &str) -> String {
 		_ => "Nothing".to_string(),
 	};
 	let what = match collection.sources.get(name) {
-		Some(Source::Clone { source }) => format!("{what} · own copy of {source}"),
 		Some(Source::Role { source: Some(source) }) => format!("{what} · role, filled by {source}"),
 		Some(Source::Role { source: None }) => "Role, unfilled".to_string(),
 		_ => what,
 	};
 	match shown_in(collection, name).len() {
 		0 | 1 => what,
-		linked => format!("{what} · linked ×{linked}"),
+		count => format!("{what} · shared ×{count}"),
 	}
 }
 

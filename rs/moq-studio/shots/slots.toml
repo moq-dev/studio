@@ -26,12 +26,12 @@ path = "person.jpg"
 
 # Guests, as stills: copies of the host, each tinted its own way.
 [sources.Dana]
-kind = "clone"
-source = "host"
+kind = "image"
+path = "person.jpg"
 
 [sources.Ibis]
-kind = "clone"
-source = "host"
+kind = "image"
+path = "person.jpg"
 
 [sources.backdrop]
 kind = "color"

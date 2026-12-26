@@ -66,9 +66,7 @@ impl Panels {
 		// Where a mod's Show me lights the inspector: its column, or the rail
 		// it is a tab of when narrow.
 		if let Some(column) = right.or(left) {
-			for row in [super::mods::SLOT, super::mods::LINKED] {
-				super::settings::sought(ui, row, column);
-			}
+			super::settings::sought(ui, super::mods::SLOT, column);
 		}
 		kit::wash(ui.painter(), middle);
 		let mut room = middle.shrink(28.0);
@@ -513,7 +511,7 @@ impl Panels {
 			Some(scene) => self.edited(state) == Some(scene.as_str()),
 			None => state.off_air().is_none(),
 		};
-		let page = collection.capture(&item.source);
+		let page = collection.resolve(&item.source);
 		let web = matches!(collection.sources.get(page), Some(Source::Browser { .. }));
 		(shown && web).then(|| page.to_string())
 	}
@@ -645,7 +643,7 @@ impl Panels {
 				};
 				let drawn = drawn.unwrap_or((resting.rect, resting.crop));
 				let collection = state.collection();
-				let source = collection.sources.get(collection.capture(&resting.source));
+				let source = collection.sources.get(collection.resolve(&resting.source));
 				self.drag = Some(Drag {
 					picked,
 					// A layer in a slot moves only to another slot.
@@ -1173,7 +1171,7 @@ impl Panels {
 				}
 				result
 			}
-			LayerAction::Duplicate { independent } => {
+			LayerAction::Duplicate => {
 				let mut copy = Item {
 					id: moq_scene::Id::fresh(),
 					auto: false,
@@ -1183,27 +1181,8 @@ impl Panels {
 				if copy.slot == Some(moq_scene::Slot::Main) {
 					copy.slot = Some(moq_scene::Slot::Tile);
 				}
-				let mut source = None;
-				if independent {
-					let (cloned, video) = match copy_of(collection, &name) {
-						Ok(copy) => copy,
-						Err(err) => return (spot, Err(err)),
-					};
-					let named = collection.unused_name(&format!("{} copy", collection.capture(&name)));
-					copy.source = named.clone();
-					source = Some((named, cloned, video));
-				}
-				let label = match independent {
-					true => format!("Duplicate `{name}` as its own copy"),
-					false => format!("Duplicate `{name}`"),
-				};
-				let result = edit(state, label, None, |draft| {
-					if let Some((named, cloned, video)) = source {
-						draft.set_source(&named, Some(cloned))?;
-						draft.set_video(&named, video)?;
-					}
-					draft.insert_item(layer, index + 1, copy)
-				});
+				let label = format!("Duplicate `{name}`");
+				let result = edit(state, label, None, |draft| draft.insert_item(layer, index + 1, copy));
 				if result.is_ok() {
 					self.follow(layer, |at| Some(if at > index { at + 1 } else { at }));
 					self.select(Some(Picked {
@@ -1213,9 +1192,8 @@ impl Panels {
 				}
 				result
 			}
-			LayerAction::Independent => make_independent(state, layer, index, &item),
 			LayerAction::Mend(mend) => {
-				let capture = collection.capture(&name).to_string();
+				let capture = collection.resolve(&name).to_string();
 				match mend {
 					Mend::PickAgain => state
 						.pick_again(&capture)
@@ -1254,27 +1232,23 @@ pub(super) fn remove_layer(draft: &mut moq_scene::Draft, layer: &Layer, index: u
 	prune(draft, [item.source])
 }
 
-/// Remove each of `sources`, and the source each clones, once no layer,
-/// clone or role uses it and it is not published on its
+/// Remove each source once no layer or role uses it and it is not published on its
 /// own. A broadcast stays, as a guest's does for their card, being one Add
 /// cannot make again; so does a role, which names slots.
 pub(super) fn prune(
 	draft: &mut moq_scene::Draft,
 	sources: impl IntoIterator<Item = String>,
 ) -> Result<(), moq_scene::Error> {
-	for source in sources {
-		let capture = draft.collection().capture(&source).to_string();
-		for name in [source, capture] {
-			let collection = draft.collection();
-			let unused = collection.sources.get(&name).is_some_and(|source| {
-				!source.is_role()
-					&& !matches!(source, Source::Broadcast { .. })
-					&& !collection.published.contains_key(&name)
-					&& super::layers::unplaced(collection, &name)
-			});
-			if unused {
-				draft.remove_source(&name)?;
-			}
+	for name in sources {
+		let collection = draft.collection();
+		let unused = collection.sources.get(&name).is_some_and(|source| {
+			!source.is_role()
+				&& !matches!(source, Source::Broadcast { .. })
+				&& !collection.published.contains_key(&name)
+				&& super::layers::unplaced(collection, &name)
+		});
+		if unused {
+			draft.remove_source(&name)?;
 		}
 	}
 	Ok(())
@@ -1311,13 +1285,8 @@ pub(super) enum LayerAction {
 	Reorder(usize),
 	/// Keep it always on top, or move it into the scene.
 	Top(bool),
-	/// Put another layer just in front, showing the same source, or a copy
-	/// of its own.
-	Duplicate {
-		independent: bool,
-	},
-	/// Show a copy of its own of what it shows, so its look is its own.
-	Independent,
+	/// Put another layer just in front, showing the same source.
+	Duplicate,
 	/// Fix what it shows, which went dark or stalled.
 	Mend(Mend),
 	Remove,
@@ -1343,17 +1312,11 @@ pub(super) struct Menu {
 	top: bool,
 	/// Whether its source shows a web page, which it can be interacted with.
 	web: bool,
-	/// How many lists of layers show its source.
-	linked: usize,
-	/// Whether it can show a copy of its own: not a role nothing fills.
-	copyable: bool,
 	/// Whether its scene is open off air, where nothing goes always on top,
 	/// as that is drawn on program.
 	off_air: bool,
 	/// Whether it can go in a slot, with Smart layout on.
 	slots: bool,
-	/// Whether it offers a copy of its own, with Linked layers on.
-	linking: bool,
 	/// Whether the picture Studio edits shows it, so it can fit or fill it.
 	placeable: bool,
 }
@@ -1364,12 +1327,10 @@ impl Panels {
 		let off_air = state.off_air().is_some();
 		let mods = &self.controls.mods;
 		let slots = mods.on(crate::mods::Mod::Layout);
-		let linking = mods.on(crate::mods::Mod::Linked);
 		let collection = state.collection();
 		let format = collection.format_of(&picked.layer, self.format);
 		Menu::of(state, picked, off_air).map(|menu| Menu {
 			slots,
-			linking,
 			placeable: menu.item.shown_in(format),
 			..menu
 		})
@@ -1381,17 +1342,14 @@ impl Menu {
 	fn of(state: &State, picked: &Picked, off_air: bool) -> Option<Self> {
 		let collection = state.collection();
 		let item = picked.item(collection)?.clone();
-		let capture = collection.sources.get(collection.capture(&item.source));
+		let capture = collection.sources.get(collection.resolve(&item.source));
 		Some(Self {
 			index: picked.index,
 			count: collection.items(&picked.layer).map_or(0, <[Item]>::len),
 			top: picked.layer.scene.is_none(),
 			web: matches!(capture, Some(Source::Browser { .. })),
-			linked: shown_in(collection, &item.source).len(),
-			copyable: !collection.unfilled(&item.source),
 			off_air,
 			slots: false,
-			linking: false,
 			placeable: true,
 			item,
 		})
@@ -1492,26 +1450,7 @@ pub(super) fn layer_menu(ui: &mut Ui, menu: &Menu) -> Option<LayerAction> {
 		.on_hover_text("Another layer showing the same source: an edit to the source's look shows in both")
 		.clicked()
 	{
-		action = Some(LayerAction::Duplicate { independent: false });
-	}
-	if menu.linking {
-		if ui
-			.add_enabled(menu.copyable, egui::Button::new("Duplicate as its own copy"))
-			.on_hover_text("Another layer showing a copy of the source with a look of its own")
-			.on_disabled_hover_text(NOTHING_TO_COPY)
-			.clicked()
-		{
-			action = Some(LayerAction::Duplicate { independent: true });
-		}
-		if menu.linked > 1
-			&& ui
-				.add_enabled(menu.copyable, egui::Button::new("Make independent"))
-				.on_hover_text(linked_note(menu.linked))
-				.on_disabled_hover_text(NOTHING_TO_COPY)
-				.clicked()
-		{
-			action = Some(LayerAction::Independent);
-		}
+		action = Some(LayerAction::Duplicate);
 	}
 	ui.separator();
 	if ui
@@ -1522,14 +1461,6 @@ pub(super) fn layer_menu(ui: &mut Ui, menu: &Menu) -> Option<LayerAction> {
 		action = Some(LayerAction::Remove);
 	}
 	action
-}
-
-/// What making a layer linked `linked` times independent does.
-pub(super) fn linked_note(linked: usize) -> String {
-	format!(
-		"Shown in {linked} places, which share its look. Make independent to give this layer a copy of its \
-		 own, with a crop and filters of its own."
-	)
 }
 
 /// The selected layer's toolbar, over the picture at `at` within `picture`:
@@ -1705,45 +1636,6 @@ pub(super) fn shown_in(collection: &Collection, source: &str) -> Vec<Layer> {
 		.collect()
 }
 
-/// Why a layer showing a role nothing fills offers no copy of its own.
-pub(super) const NOTHING_TO_COPY: &str = "A role nothing fills has nothing to copy";
-
-/// The source and video settings of a copy of its own of `name`, as
-/// [`clone_of`] gives them, or why there is none: a role nothing fills,
-/// which a clone cannot show.
-pub(super) fn copy_of(collection: &Collection, name: &str) -> anyhow::Result<(Source, Option<Video>)> {
-	anyhow::ensure!(!collection.unfilled(name), "{NOTHING_TO_COPY}");
-	Ok(clone_of(collection, name))
-}
-
-/// Point the layer at `index` of `layer` at a copy of its own of what it
-/// shows, which keeps its look, so editing that look no longer changes the
-/// layers it was linked to.
-pub(super) fn make_independent(state: &mut State, layer: &Layer, index: usize, item: &Item) -> anyhow::Result<()> {
-	let collection = state.collection();
-	let (source, video) = copy_of(collection, &item.source)?;
-	let name = collection.unused_name(&format!("{} copy", collection.capture(&item.source)));
-	let label = format!("Make `{}` {} independent", item.source, place(layer));
-	let shown = Item {
-		source: name.clone(),
-		..item.clone()
-	};
-	edit(state, label, None, |draft| {
-		draft.set_source(&name, Some(source))?;
-		draft.set_video(&name, video)?;
-		draft.set_item(layer, index, shown)
-	})
-}
-
-/// Whether a layer showing `source` gets a copy of its own in a scene
-/// duplicated with its own copies: not a scene or the program drawn in it,
-/// which stays one picture, nor a role nothing fills, which has nothing to
-/// copy and stays the role.
-pub(super) fn own_copy(collection: &Collection, source: &str) -> bool {
-	let shown = collection.sources.get(collection.capture(source));
-	!matches!(shown, Some(Source::Scene { .. } | Source::Role { .. }))
-}
-
 /// `scene` named `name`, laid out the same in each format, but neither
 /// published, recorded, nor safe, and carrying the audio scene on program.
 pub(super) fn scene_copy(scene: &Scene, name: String) -> Scene {
@@ -1769,48 +1661,17 @@ pub(super) fn scene_copy(scene: &Scene, name: String) -> Scene {
 
 /// Add a scene after the one at `index`, as large and showing the same
 /// layers, named for it, and return its name. Its layers show the same
-/// sources, or with `independent` each a copy of its own, keeping the look,
-/// except where [`own_copy`] says not.
-pub(super) fn duplicate_scene(state: &mut State, index: usize, independent: bool) -> anyhow::Result<String> {
+/// sources and keep their own placements and filters.
+pub(super) fn duplicate_scene(state: &mut State, index: usize) -> anyhow::Result<String> {
 	let collection = state.collection();
 	let scene = collection.scenes.get(index).context("the scene is gone")?;
 	let name = std::iter::once(format!("{} copy", scene.name))
 		.chain((2..).map(|n| format!("{} copy {n}", scene.name)))
 		.find(|name| collection.scene(name).is_none())
 		.expect("an unused name");
-	let mut copy = scene_copy(scene, name.clone());
-	// Each source shown, and the copy of its own each of its layers shows.
-	let mut copies: BTreeMap<String, (String, Source, Option<Video>)> = BTreeMap::new();
-	if independent {
-		let mut taken = BTreeSet::new();
-		for item in &mut copy.items {
-			if !own_copy(collection, &item.source) {
-				continue;
-			}
-			let (named, ..) = copies.entry(item.source.clone()).or_insert_with(|| {
-				let base = format!("{} copy", collection.capture(&item.source));
-				let named = std::iter::once(base.clone())
-					.chain((2..).map(|n| format!("{base} {n}")))
-					.find(|name| !collection.sources.contains_key(name) && !taken.contains(name))
-					.expect("an unused name");
-				taken.insert(named.clone());
-				let (source, video) = clone_of(collection, &item.source);
-				(named, source, video)
-			});
-			item.source = named.clone();
-		}
-	}
-	let label = match independent {
-		true => format!("Duplicate scene `{}` with its own copies", scene.name),
-		false => format!("Duplicate scene `{}`", scene.name),
-	};
-	edit(state, label, None, |draft| {
-		for (named, source, video) in copies.into_values() {
-			draft.set_source(&named, Some(source))?;
-			draft.set_video(&named, video)?;
-		}
-		draft.insert_scene(index + 1, copy)
-	})?;
+	let copy = scene_copy(scene, name.clone());
+	let label = format!("Duplicate scene `{}`", scene.name);
+	edit(state, label, None, |draft| draft.insert_scene(index + 1, copy))?;
 	Ok(name)
 }
 
@@ -1819,7 +1680,7 @@ pub(super) fn duplicate_scene(state: &mut State, index: usize, independent: bool
 /// such as a color.
 fn aspect(state: &State, item: &Item, cropped: bool, format: Format) -> Option<f32> {
 	let collection = state.collection();
-	let capture = collection.capture(&item.source);
+	let capture = collection.resolve(&item.source);
 	let (width, height) = match collection.sources.get(capture)? {
 		Source::Browser { width, height, .. } | Source::Overlay { width, height, .. } => (*width, *height),
 		// A scene as `format`'s picture draws it: turned
@@ -1860,10 +1721,6 @@ framerate = 30
 [sources.cam]
 kind = "camera"
 
-[sources.copy]
-kind = "clone"
-source = "cam"
-
 [sources.guest]
 kind = "broadcast"
 path = "room/guest"
@@ -1878,7 +1735,7 @@ name = "Main"
 source = "cam"
 
 [[scenes.items]]
-source = "copy"
+source = "cam"
 
 [[scenes.items]]
 source = "guest"
@@ -1893,9 +1750,8 @@ name = "Other"
 source = "cam"
 "##;
 
-	/// Removing a layer removes its source, and the one a clone copies, once
-	/// no other layer, clone, or filter uses it and it is not published, but
-	/// never a broadcast or a role.
+	/// A shared source stays until its last layer is gone. A broadcast,
+	/// a role or a published source stays even then.
 	#[test]
 	fn removing_the_last_layer_removes_its_source() {
 		let mut collection = Collection::from_toml(SHOW).unwrap();
@@ -1913,10 +1769,8 @@ source = "cam"
 		};
 		let has = |collection: &Collection, name: &str| collection.sources.contains_key(name);
 
-		// The clone's layer goes, and the clone; its camera stays for the
-		// layers still showing it.
-		remove(&mut collection, &main, "copy");
-		assert!(!has(&collection, "copy") && has(&collection, "cam"));
+		remove(&mut collection, &main, "cam");
+		assert!(has(&collection, "cam"), "a second layer in Main still shows it");
 		remove(&mut collection, &main, "cam");
 		assert!(has(&collection, "cam"), "Other still shows it");
 		let mut published = collection.clone();

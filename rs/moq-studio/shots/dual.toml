@@ -29,8 +29,8 @@ kind = "image"
 path = "person.jpg"
 
 [sources.Dana]
-kind = "clone"
-source = "host"
+kind = "image"
+path = "person.jpg"
 
 [sources.backdrop]
 kind = "color"

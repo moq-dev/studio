@@ -79,11 +79,8 @@ const CARD: f32 = 360.0;
 /// The room between cards.
 const GAP: f32 = 18.0;
 
-/// The inspector's rows Show me scrolls to and lights: Smart layout's slot,
-/// and Linked layers' places. The inspector's column lights too, which
-/// stands for a row the selected layer has none of.
+/// The Smart layout row Show me scrolls to and highlights.
 pub(super) const SLOT: &str = "Slot";
-pub(super) const LINKED: &str = "Linked";
 
 impl Panels {
 	/// The MODS page: a card for each mod, its picture, name, and who it is
@@ -219,7 +216,6 @@ impl Panels {
 			Mod::Audio => (Some(Page::Mix), None, Page::Mix.name()),
 			Mod::Review => (Some(Page::Review), None, Page::Review.name()),
 			Mod::Layout => (Some(Page::Studio), None, SLOT),
-			Mod::Linked => (Some(Page::Studio), None, LINKED),
 			Mod::Formats => (None, Some(Setting::Show), "Format"),
 			Mod::Guests => (None, Some(Setting::Guests), Setting::Guests.name()),
 			Mod::Published => (None, Some(Setting::Destinations), super::settings::PUBLISH),
@@ -227,11 +223,11 @@ impl Panels {
 		if let Some(page) = page {
 			self.page = page;
 		}
-		// What these add shows under More in the inspector of a layer, so the
+		// Smart layout appears under More in the inspector of a layer, so the
 		// front layer of the scene Studio edits is selected if none is, and
 		// the rail opens on the inspector for a window too narrow for its
 		// column.
-		if matches!(each, Mod::Layout | Mod::Linked) {
+		if each == Mod::Layout {
 			self.more = true;
 			self.rail = true;
 			self.side = Side::Inspect;

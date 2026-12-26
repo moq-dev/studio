@@ -3,7 +3,7 @@
 //! filters, and what the mods on add. With
 //! no layer selected, the scene's settings that a mod on adds, if any.
 
-use super::build::{LayerAction, linked_note, shapes, shown_in};
+use super::build::{LayerAction, shapes};
 use super::layers::{kind, section, status_of, unplaced};
 use super::*;
 
@@ -118,7 +118,6 @@ impl Panels {
 		let mut moved = None;
 		let kept = item.keep_clear;
 		let source = collection.sources.get(&item.source);
-		let linked = shown_in(collection, &item.source).len();
 
 		section(ui, "Source");
 		if let Some(swap) = source_ui(ui, collection, &name) {
@@ -279,16 +278,8 @@ impl Panels {
 		if source.is_some_and(Source::removes_background) {
 			let background = collection.video.get(&item.source).map(|video| video.background);
 			let mut removed = background == Some(Background::Remove);
-			let note = match linked {
-				1 => "Cut the person out of the picture, leaving the rest transparent, before the crop and \
-				      every filter. Each picture shows a frame or more late, and the source's own track keeps \
-				      the background."
-					.to_string(),
-				n => format!(
-					"Cut the person out of the picture on all {n} layers showing this source; make it \
-					 independent to cut out here alone."
-				),
-			};
+			let note = "Cut the person out on every layer showing this source, before the crop and filters. \
+				Each picture shows a frame or more late. The source's own track keeps the background.";
 			if ui
 				.add(kit::Toggle::new(&mut removed).label("Remove background"))
 				.on_hover_text(note)
@@ -334,7 +325,7 @@ impl Panels {
 		ui.add_space(10.0);
 		disclosure(ui, &mut self.more, MORE);
 		if self.more {
-			let more = self.more_ui(ui, &state, &picked, &item, linked);
+			let more = self.more_ui(ui, &state, &picked, &item);
 			if let Some((more, by_hand)) = more {
 				asked = Some(more);
 				moved = by_hand;
@@ -414,21 +405,13 @@ impl Panels {
 	/// and filters, its source's own crop and filters and its
 	/// watch for going dark, and what the mods on add. What it asked for,
 	/// and the picture it moved the layer in by hand, if it did.
-	fn more_ui(
-		&mut self,
-		ui: &mut Ui,
-		state: &State,
-		picked: &Picked,
-		item: &Item,
-		linked: usize,
-	) -> Option<(Asked, Option<Format>)> {
+	fn more_ui(&mut self, ui: &mut Ui, state: &State, picked: &Picked, item: &Item) -> Option<(Asked, Option<Format>)> {
 		let collection = state.collection();
 		let name = &item.source;
 		let mut asked = None;
 		let mut moved = None;
 		let mods = &self.controls.mods;
 		let layout = mods.on(Mod::Layout);
-		let linking = mods.on(Mod::Linked);
 		let publishing = mods.on(Mod::Published);
 
 		section(ui, "Position");
@@ -559,7 +542,7 @@ impl Panels {
 		// viewers place a published source where the scene file does. Keeping
 		// clear places only the landscape picture, so not one shown only in
 		// portrait.
-		let published = collection.published.contains_key(collection.capture(&item.source));
+		let published = collection.published.contains_key(collection.resolve(&item.source));
 		if layout
 			&& picked.layer.scene.is_some()
 			&& item.slot.is_none()
@@ -612,11 +595,8 @@ impl Panels {
 			return asked.map(|asked| (asked, moved));
 		};
 		section(ui, "Its source");
-		if let Source::Clone { source } = source {
-			ui.label(format!("Its own copy of `{source}`, with a look of its own"));
-		}
 		ui.label(egui::RichText::new(describe(source)).color(kit::DIM));
-		let capture = collection.capture(name);
+		let capture = collection.resolve(name);
 		if collection.sources.get(capture).is_some_and(Source::may_go_dark) {
 			let mut warn = !collection.video.get(capture).is_some_and(|video| video.expect_dark);
 			if ui
@@ -630,35 +610,6 @@ impl Panels {
 			{
 				asked = Some(Asked::Warn(capture.to_string(), warn));
 			}
-		}
-		if linking {
-			let places = shown_in(collection, name);
-			let row = ui.horizontal(|ui| {
-				let (icon, _) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
-				Icon::Link.paint(ui, icon, 14.0, kit::DIM);
-				let all_scenes = places.iter().all(|layer| layer.scene.is_some());
-				let text = match (places.len(), all_scenes) {
-					(0 | 1, _) => "Only here".to_string(),
-					(n, true) => format!("Linked in {n} scenes"),
-					(n, false) => format!("Linked in {n} places"),
-				};
-				let list: Vec<String> = places.iter().map(place).collect();
-				ui.label(text).on_hover_text(list.join("\n"));
-				if linked > 1 {
-					ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-						let copyable = !collection.unfilled(name);
-						if ui
-							.add_enabled(copyable, egui::Button::new("Make independent"))
-							.on_hover_text(linked_note(linked))
-							.on_disabled_hover_text(super::build::NOTHING_TO_COPY)
-							.clicked()
-						{
-							asked = Some(Asked::Act(LayerAction::Independent));
-						}
-					});
-				}
-			});
-			super::settings::sought(ui, super::mods::LINKED, row.response.rect);
 		}
 		if source.independent() && publishing {
 			let viewers = collection.published.get(name).copied();

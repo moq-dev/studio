@@ -117,12 +117,8 @@ enum PadAction {
 	Rename(String),
 	/// Name it the second.
 	Renamed(String, String),
-	/// A new scene after it showing what it shows: the same sources, linked,
-	/// or each its own copy.
-	Duplicate {
-		name: String,
-		independent: bool,
-	},
+	/// A new scene after it showing the same sources.
+	Duplicate(String),
 	/// Move it this many places along the strip.
 	Move(String, isize),
 	Add,
@@ -831,7 +827,7 @@ impl Panels {
 			| PadAction::Removed(name)
 			| PadAction::Rename(name)
 			| PadAction::Renamed(name, _)
-			| PadAction::Duplicate { name, .. }
+			| PadAction::Duplicate(name)
 			| PadAction::Move(name, _) => Some(Spot::Pad(name.clone())),
 			PadAction::Add => None,
 		};
@@ -876,8 +872,8 @@ impl Panels {
 					false => self.scene_action(&mut state, SceneAction::Move(from, to)),
 				}
 			}),
-			PadAction::Duplicate { name, independent } => at(&state, &name)
-				.and_then(|index| duplicate_scene(&mut state, index, independent))
+			PadAction::Duplicate(name) => at(&state, &name)
+				.and_then(|index| duplicate_scene(&mut state, index))
 				.map(|copy| self.say(Ok(format!("added scene `{copy}`")))),
 			PadAction::Add => {
 				let collection = state.collection();
@@ -1101,21 +1097,9 @@ impl Panels {
 		}
 		let duplicate = ui
 			.button("Duplicate")
-			.on_hover_text("A new scene showing the same sources: editing a layer's look edits both");
+			.on_hover_text("A new scene sharing the same sources, with its own layer settings");
 		if duplicate.clicked() {
-			action = Some(PadAction::Duplicate {
-				name: pad.name.clone(),
-				independent: false,
-			});
-		}
-		let own = ui
-			.button("Duplicate with its own copies")
-			.on_hover_text("A new scene whose layers each show a copy of their own, to edit apart");
-		if own.clicked() {
-			action = Some(PadAction::Duplicate {
-				name: pad.name.clone(),
-				independent: true,
-			});
+			action = Some(PadAction::Duplicate(pad.name.clone()));
 		}
 		let count = snapshot.scenes.len();
 		if ui.add_enabled(index > 0, egui::Button::new("Move left")).clicked() {

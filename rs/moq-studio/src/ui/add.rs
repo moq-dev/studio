@@ -1352,8 +1352,7 @@ fn guest_height(width: f32) -> f32 {
 
 /// The scenes with a layer showing any of `sources`, in the show's order.
 fn shown_in(collection: &Collection, sources: &[String]) -> Vec<String> {
-	// A clone shows the same capture.
-	let ours = |item: &Item| sources.iter().any(|source| source == collection.capture(&item.source));
+	let ours = |item: &Item| sources.iter().any(|source| source == collection.resolve(&item.source));
 	let scenes = collection.scenes.iter();
 	scenes
 		.filter(|scene| scene.items.iter().any(ours))
@@ -1512,7 +1511,7 @@ pub(super) struct Among<'a> {
 pub(super) fn place(collection: &Collection, among: &Among, picture: Picture) -> (usize, moq_scene::Rect) {
 	let Among { items, canvas, .. } = *among;
 	let front = items.len();
-	let shown = self::picture(collection, picture.source);
+	let shown = picture.source;
 	let (width, height) = (canvas.width as f32, canvas.height as f32);
 	if let Some([w, h]) = own(shown) {
 		// At its own size, or shrunk to fit and centered, as a portrait
@@ -1528,7 +1527,7 @@ pub(super) fn place(collection: &Collection, among: &Among, picture: Picture) ->
 		return (front, rect);
 	}
 	let fill = moq_scene::Rect::fill(&canvas);
-	if matches!(shown, Some(Source::Color { .. })) {
+	if matches!(shown, Source::Color { .. }) {
 		return (0, fill);
 	}
 	// An overlay is drawn see-through, and a layer faded out not at all, so
@@ -1544,7 +1543,7 @@ pub(super) fn place(collection: &Collection, among: &Among, picture: Picture) ->
 		item.visible
 			&& opacity > 0.0
 			&& !matches!(
-				collection.sources.get(collection.capture(&item.source)),
+				collection.sources.get(collection.resolve(&item.source)),
 				Some(Source::Overlay { .. })
 			)
 	};
@@ -1582,7 +1581,7 @@ fn dropping(collection: &Collection, landing: &Landing, picture: Picture) -> moq
 /// page's or overlay's own size or its listed one, or else as tall as the
 /// program at the shape [`shape`] gives it there.
 fn size(collection: &Collection, picture: Picture, format: Format) -> [f32; 2] {
-	own(self::picture(collection, picture.source))
+	own(picture.source)
 		.or(picture.size.map(|size| size.map(|side| side as f32)))
 		.map(|size| picture.trimmed(size))
 		.unwrap_or_else(|| {
@@ -1592,9 +1591,9 @@ fn size(collection: &Collection, picture: Picture, format: Format) -> [f32; 2] {
 }
 
 /// A page's or overlay's own size.
-fn own(shown: Option<&Source>) -> Option<[f32; 2]> {
+fn own(shown: &Source) -> Option<[f32; 2]> {
 	match shown {
-		Some(Source::Browser { width, height, .. } | Source::Overlay { width, height, .. }) => {
+		Source::Browser { width, height, .. } | Source::Overlay { width, height, .. } => {
 			Some([*width as f32, *height as f32])
 		}
 		_ => None,
@@ -1726,11 +1725,7 @@ fn both(
 ) -> (usize, Item) {
 	let (index, rect) = place(collection, &landscape, picture);
 	let mut item = Item::new(name.to_string(), rect);
-	let unknown = picture.size.is_none()
-		&& matches!(
-			self::picture(collection, picture.source),
-			Some(Source::PickedDisplay | Source::PickedWindow)
-		);
+	let unknown = picture.size.is_none() && matches!(picture.source, Source::PickedDisplay | Source::PickedWindow);
 	let Some(portrait) = portrait else {
 		if !unknown {
 			item.crop = covering(collection, picture, Format::Landscape, &item.rect);
@@ -1768,7 +1763,7 @@ fn both(
 /// match, or for a color, which has none.
 fn covering(collection: &Collection, picture: Picture, format: Format, rect: &moq_scene::Rect) -> moq_scene::Crop {
 	let (shown, wanted) = (shape(collection, picture, format), rect.width / rect.height);
-	let color = matches!(self::picture(collection, picture.source), Some(Source::Color { .. }));
+	let color = matches!(picture.source, Source::Color { .. });
 	match color || (shown / wanted - 1.0).abs() < 1e-3 {
 		true => moq_scene::Crop::default(),
 		false => moq_scene::Crop::covering(shown, wanted),
@@ -1782,11 +1777,11 @@ fn covering(collection: &Collection, picture: Picture, format: Format, rect: &mo
 /// both shows its portrait one.
 fn shape(collection: &Collection, picture: Picture, format: Format) -> f32 {
 	let wide = |canvas: Canvas| canvas.width as f32 / canvas.height as f32;
-	let shown = self::picture(collection, picture.source);
+	let shown = picture.source;
 	let (own, turns) = match (own(shown), picture.size, shown) {
 		(Some([width, height]), ..) => (width / height, false),
 		(None, Some([width, height]), _) => (width as f32 / height.max(1) as f32, false),
-		(None, None, Some(Source::Scene { scene })) => (
+		(None, None, Source::Scene { scene }) => (
 			wide(collection.canvas(Some(scene)).unwrap_or(collection.canvas)),
 			collection.dual(&Layer::scene(scene)),
 		),
@@ -1798,14 +1793,6 @@ fn shape(collection: &Collection, picture: Picture, format: Format) -> f32 {
 	};
 	let [width, height] = picture.trimmed([shown, 1.0]);
 	width / height
-}
-
-/// The source whose picture `source` shows: itself, or the one it clones.
-fn picture<'a>(collection: &'a Collection, source: &'a Source) -> Option<&'a Source> {
-	match source {
-		Source::Clone { source } => collection.sources.get(source),
-		source => Some(source),
-	}
 }
 
 /// A listed device as its card shows it.

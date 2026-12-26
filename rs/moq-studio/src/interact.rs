@@ -105,7 +105,7 @@ impl Interact {
 			let (x, y) = on_canvas(pos);
 			let item = shown(collection, scene).into_iter().nth(capture.slot);
 			let place = item
-				.filter(|item| collection.capture(&item.source) == capture.page)
+				.filter(|item| collection.resolve(&item.source) == capture.page)
 				.map_or(capture.place, |item| Place::of(collection, item));
 			scale(collection, &capture.page, place, x, y)
 		};
@@ -451,7 +451,7 @@ fn slot(collection: &Collection, scene: Option<&str>, layer: &Layer, index: usiz
 	None
 }
 
-/// The topmost visible browser source, or clone of one, at canvas point (`x`,
+/// The topmost visible browser source at canvas point (`x`,
 /// `y`) in `scene` and the top layer over it, as [`shown`] places
 /// them, and the point on its page.
 fn page_at(collection: &Collection, scene: Option<&str>, only: Option<(&Layer, usize)>, x: f32, y: f32) -> Option<Hit> {
@@ -469,8 +469,7 @@ fn page_at(collection: &Collection, scene: Option<&str>, only: Option<(&Layer, u
 			if !inside {
 				return None;
 			}
-			// A clone shows its source's page, which runs under that name.
-			let page = collection.capture(&item.source);
+			let page = collection.resolve(&item.source);
 			let place = Place::of(collection, item);
 			let (x, y) = scale(collection, page, place, x, y)?;
 			Some(Hit {
@@ -747,12 +746,8 @@ mod tests {
 		collection.scenes[0].items[0] = item("alerts", fill, true);
 		collection.scenes[0].items[1].visible = false;
 
-		// The top layer draws over every scene, and a clone shows its source's
-		// page, which runs under the source's name.
-		collection
-			.sources
-			.insert("chat copy".into(), Source::Clone { source: "chat".into() });
-		collection.top = vec![item("chat copy", corner, true)];
+		// The same page can also be shown on the top layer.
+		collection.top = vec![item("chat", corner, true)];
 		assert_eq!(at(&collection, 1720.0, 680.0), Some(("chat".into(), 200, 400)));
 		assert_eq!(
 			page_at(&collection, None, None, 1720.0, 680.0).map(|hit| hit.page),

@@ -668,7 +668,7 @@ impl Panels {
 				let intent = match onto {
 					Some((_, item)) if !several && same_kind(state.collection(), &item.source, &source) => {
 						let collection = state.collection();
-						let shown = collection.capture(&item.source).to_string();
+						let shown = collection.resolve(&item.source).to_string();
 						let was = collection.sources.get(&shown).cloned().expect("a source of its kind");
 						self.dropping.offer = Some(Offer {
 							source,
@@ -889,7 +889,7 @@ impl Panels {
 		let linked = collection
 			.layers()
 			.flat_map(|(_, items)| items)
-			.filter(|item| collection.capture(&item.source) == offer.shown)
+			.filter(|item| collection.resolve(&item.source) == offer.shown)
 			.count();
 		let mut chosen = None;
 		let area = egui::Area::new(egui::Id::new("drop offer"))
@@ -958,7 +958,7 @@ impl Offer {
 /// Whether the source a layer shows as `shown` reads a file of the same kind
 /// as `dropped`, which a drop on it can replace.
 fn same_kind(collection: &Collection, shown: &str, dropped: &Source) -> bool {
-	let shown = collection.sources.get(collection.capture(shown));
+	let shown = collection.sources.get(collection.resolve(shown));
 	matches!(
 		(shown, dropped),
 		(Some(Source::Image { .. }), Source::Image { .. }) | (Some(Source::Media { .. }), Source::Media { .. })

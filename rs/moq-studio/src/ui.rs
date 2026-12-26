@@ -2070,21 +2070,6 @@ fn shifted_since(selection: Option<&Picked>, shifts: &(u64, BTreeMap<String, u64
 	*count != seen && scene.is_some_and(|scene| scenes.get(scene).is_some_and(|at| *at > seen))
 }
 
-/// The source and video settings of a clone of `name`. A clone of a clone
-/// shows the same capture, so it clones that. It copies the crop and filters,
-/// but not a removed background: the clone already shows the cut-out. For a
-/// role, it copies the source filling it, with that look.
-fn clone_of(collection: &Collection, name: &str) -> (Source, Option<Video>) {
-	let source = Source::Clone {
-		source: collection.capture(name).to_string(),
-	};
-	let video = collection.video.get(collection.resolve(name)).map(|video| Video {
-		background: Background::Keep,
-		..video.clone()
-	});
-	(source, video)
-}
-
 /// A source to add: its name, what it is, and the layers it joins if it
 /// has a picture, where [`add::put`] puts it.
 struct New {
@@ -2554,7 +2539,6 @@ fn describe(source: &Source) -> String {
 		Source::Broadcast { path } => format!("broadcast: {path}"),
 		Source::Browser { url, width, height } => format!("browser: {url} ({width}x{height})"),
 		Source::Overlay { width, height, .. } => format!("overlay ({width}x{height})"),
-		Source::Clone { source } => format!("clone of {source}"),
 		Source::Role { source: Some(source) } => format!("role: {source}"),
 		Source::Role { source: None } => "role: unfilled".into(),
 		Source::Replay => "replay".into(),
@@ -2845,23 +2829,6 @@ toggle = true
 		);
 	}
 
-	/// A scene duplicated with its own copies keeps an unfilled role as the
-	/// role, as it does a scene drawn in it, and copies a filled one.
-	#[test]
-	fn an_unfilled_role_gets_no_copy_of_its_own() {
-		let mut collection = Collection::new();
-		let color = moq_scene::Rgba([255, 255, 255, 255]);
-		collection.sources.insert("game".into(), Source::Color { color });
-		collection.sources.insert("Main".into(), Source::Role { source: None });
-		assert!(!build::own_copy(&collection, "Main"), "nothing to copy");
-		assert!(build::own_copy(&collection, "game"));
-		let filled = Source::Role {
-			source: Some("game".into()),
-		};
-		collection.sources.insert("Main".into(), filled);
-		assert!(build::own_copy(&collection, "Main"), "the source filling it");
-	}
-
 	/// A duplicated scene is laid out as the original in both formats, but is
 	/// none of the scenes there is one of at most.
 	#[test]
@@ -2901,69 +2868,5 @@ toggle = true
 		shifts.1.insert("Solo".to_string(), shifts.0);
 		assert!(shifted_since(Some(&picked("Interview")), &shifts, 0), "two since");
 		assert!(!shifted_since(Some(&picked("Interview")), &shifts, 1));
-	}
-
-	/// A layer showing a role nothing fills offers no copy of its own, to
-	/// duplicate or make independent, as a clone of it would be refused; one
-	/// it fills copies the source filling it.
-	#[test]
-	fn an_unfilled_role_has_nothing_to_copy() {
-		let mut collection = Collection::new();
-		let color = moq_scene::Rgba([255, 255, 255, 255]);
-		collection.sources.insert("game".into(), Source::Color { color });
-		collection.sources.insert("Main".into(), Source::Role { source: None });
-		let err = build::copy_of(&collection, "Main").unwrap_err();
-		assert_eq!(err.to_string(), build::NOTHING_TO_COPY);
-		let filled = Source::Role {
-			source: Some("game".into()),
-		};
-		collection.sources.insert("Main".into(), filled);
-		let (copy, _) = build::copy_of(&collection, "Main").unwrap();
-		assert!(matches!(&copy, Source::Clone { source } if source == "game"));
-		let mut draft = collection.draft("Duplicate `Main` as its own copy");
-		draft.set_source("Main copy", Some(copy)).unwrap();
-		draft.finish().unwrap();
-	}
-
-	/// A clone of a source with its background removed copies its filters,
-	/// and the edit adding it is valid.
-	#[test]
-	fn clones_a_source_with_its_background_removed() {
-		let collection = Collection::from_toml(
-			r#"
-version = 1
-
-[canvas]
-width = 1280
-height = 720
-framerate = 30
-
-[sources.cam]
-kind = "camera"
-
-[sources.Camera]
-kind = "role"
-source = "cam"
-
-[video.cam]
-background = "remove"
-filters = [{ kind = "opacity", amount = 0.5 }]
-"#,
-		)
-		.unwrap();
-
-		// A role's copy is of the source filling it, with that look.
-		for name in ["cam", "Camera"] {
-			let (source, video) = clone_of(&collection, name);
-			assert_eq!(source, Source::Clone { source: "cam".into() }, "{name}");
-			let video = video.unwrap();
-			assert_eq!(video.background, Background::Keep);
-			assert_eq!(video.filters, collection.video["cam"].filters, "{name}");
-
-			let mut draft = collection.draft("clone");
-			draft.set_source("clone", Some(source)).unwrap();
-			draft.set_video("clone", Some(video)).unwrap();
-			draft.finish().unwrap();
-		}
 	}
 }

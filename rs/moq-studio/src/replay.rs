@@ -120,7 +120,7 @@ impl Engine {
 			Of::Source(name) => name,
 		};
 		let state = self.state.lock().unwrap();
-		let capture = state.collection().capture(name);
+		let capture = state.collection().resolve(name);
 		let target = match state.collection().sources.get(capture) {
 			Some(Source::Broadcast { .. }) => state
 				.sources

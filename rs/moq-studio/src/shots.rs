@@ -173,9 +173,6 @@ enum View {
 	PagesMenu,
 	/// Settings at a pane, scrolled to the row of this name.
 	SettingAt(Setting, &'static str),
-	/// Studio with the second layer from the front selected and Linked
-	/// layers on: where else its source shows, and a copy of its own.
-	Linked,
 }
 
 /// The studio on the dual-format views' show, at the mock-ups' size, with
@@ -200,7 +197,6 @@ impl View {
 			Self::Mix(..) | Self::MixMenu => vec![Mod::Audio],
 			Self::Review { .. } => vec![Mod::Review],
 			Self::Setting(Setting::Guests) | Self::GuestsFailed | Self::AddGuests => vec![Mod::Guests],
-			Self::Linked => vec![Mod::Linked],
 			Self::ModsOn | Self::PagesMenu => Mod::ALL.to_vec(),
 			_ => Vec::new(),
 		}
@@ -517,8 +513,6 @@ views! {
 	/// under the destinations, and how viewers may treat a source, as a
 	/// sound alone, with no layer to inspect, sets it.
 	settings_destinations_published: Still, Open::Studio { view: View::SettingAt(Setting::Destinations, "Priority"), size: SIZE, show: "published.toml", relay: false };
-	/// Studio with a layer selected and Linked layers on.
-	build_linked: Still, on_show(View::Linked);
 	/// The command palette as its key opens it: every action that can run
 	/// now, each with its key, before the pages, settings, and what can be
 	/// added.
@@ -2241,13 +2235,10 @@ fn the_show_menu_switches_shows() {
 	quit(engine, &started, &runtime);
 }
 
-/// On Studio, a layer row's menu hides, locks, reorders, and duplicates its
-/// layer, offering a copy of its own only with Linked layers on; Delete
-/// removes the selected layer but not a locked one, and Escape lets go of
-/// it; a scene's pad's menu sets the transition and duplicates the scene
-/// with its own copies; undo
-/// takes each back; and a take lets go of a layer of the scene it leaves.
-/// It draws no view.
+/// A layer menu edits, reorders, and duplicates a layer. Delete removes
+/// the selected layer unless locked. A scene pad sets the transition and
+/// duplicates the scene. Both kinds of duplicate share the original sources.
+/// Undo restores each edit, and a take clears the old scene's selection.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
 fn a_layer_menu_edits_its_layer() {
@@ -2296,38 +2287,17 @@ fn a_layer_menu_edits_its_layer() {
 	assert!(main()[2].locked, "and locked it");
 	menu(&mut harness, "bar", "Send backward");
 	assert_eq!(main()[1].source, "bar", "it went back one");
-	harness.get_all_by_label("host").next().unwrap().click_secondary();
-	harness.run_steps(2);
-	assert!(
-		harness.query_by_label("Duplicate as its own copy").is_none(),
-		"a copy of its own waits for Linked layers"
-	);
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-	enable(&mut harness, &[Mod::Linked]);
-	menu(&mut harness, "host", "Duplicate as its own copy");
+	menu(&mut harness, "host", "Duplicate");
 	let items = main();
 	assert_eq!(items.len(), 4);
-	assert_eq!(items[3].source, "host copy", "the copy went in front of the host");
-	let cloned = engine.state.lock().unwrap().collection().sources["host copy"].clone();
-	assert_eq!(cloned, moq_scene::Source::Clone { source: "host".into() });
-
-	harness.get_all_by_label("host copy").next().unwrap().click();
-	harness.run_steps(2);
+	assert_eq!(items[3].source, "host");
+	assert_ne!(items[2].id, items[3].id);
+	assert!(selected(&mut harness), "the duplicate is selected");
 	harness.key_press(egui::Key::Delete);
 	harness.run_steps(2);
 	let shown: Vec<String> = main().into_iter().map(|item| item.source).collect();
 	assert_eq!(shown, ["backdrop", "bar", "host"], "Delete removed the selected copy");
-	assert!(
-		!engine
-			.state
-			.lock()
-			.unwrap()
-			.collection()
-			.sources
-			.contains_key("host copy"),
-		"and its source, which nothing else shows"
-	);
+	assert!(engine.state.lock().unwrap().collection().sources.contains_key("host"));
 	harness.get_all_by_label("bar").next().unwrap().click();
 	harness.run_steps(2);
 	harness.key_press(egui::Key::Backspace);
@@ -2357,14 +2327,14 @@ fn a_layer_menu_edits_its_layer() {
 
 	harness.get_by_label("Interview").click_secondary();
 	harness.run_steps(2);
-	harness.get_by_label("Duplicate with its own copies").click();
+	harness.get_by_label("Duplicate").click();
 	harness.run_steps(2);
 	{
 		let state = engine.state.lock().unwrap();
 		let collection = state.collection();
 		let copy = collection.scene("Interview copy").expect("the scene was duplicated");
 		let shown: Vec<&str> = copy.items.iter().map(|item| item.source.as_str()).collect();
-		assert_eq!(shown, ["backdrop copy", "host copy", "guest copy"]);
+		assert_eq!(shown, ["backdrop", "host", "guest"]);
 	}
 
 	for _ in 0..7 {
@@ -3191,7 +3161,6 @@ fn show_me_goes_where_each_mod_shows() {
 			Mod::Audio => ((Page::Mix, None), "Mix"),
 			Mod::Review => ((Page::Review, None), "Review"),
 			Mod::Layout => ((Page::Studio, None), "Slot"),
-			Mod::Linked => ((Page::Studio, None), "Linked"),
 			Mod::Formats => ((Page::Mods, Some(Setting::Show)), "Format"),
 			Mod::Guests => ((Page::Mods, Some(Setting::Guests)), "Guests"),
 			Mod::Published => (
@@ -3201,7 +3170,7 @@ fn show_me_goes_where_each_mod_shows() {
 		};
 		assert_eq!(shown, want, "{which:?}");
 		assert!(crate::ui::Studio::lit(&harness.ctx, lit), "{which:?} lights {lit}");
-		if matches!(which, Mod::Layout | Mod::Linked) {
+		if which == Mod::Layout {
 			assert!(selected, "{which:?} selects a layer to inspect");
 		}
 		let App::Studio(studio) = &mut harness.state_mut().app else {
@@ -3701,7 +3670,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		View::ModsOn => studio.turn(Page::Mods),
 		View::PagesMenu => studio.turn(Page::Studio),
 		View::SettingAt(setting, _) => studio.open(*setting),
-		View::Linked => studio.build(Side::Layers, Some(1)),
 		View::Restart | View::CustomCanvas => studio.open(Setting::Show),
 		View::GuestsFailed => studio.open(Setting::Guests),
 		View::Health => studio.details(),
@@ -3733,7 +3701,9 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.build(Side::Layers, None);
 			studio.edit_format(moq_scene::Format::Portrait);
 			studio.edit_off_air("Break");
-			let source = Source::Clone { source: "host".into() };
+			let source = Source::Image {
+				path: "person.jpg".into(),
+			};
 			studio.add_card("Person", source);
 		}
 		View::Palette(_) => {

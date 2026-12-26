@@ -1479,7 +1479,7 @@ impl Compositor {
 
 	/// The sources whose pictures the next render draws: each visible item's
 	/// of preview, program, and each output drawn, through the scenes they
-	/// draw, in each picture, `collection` and `turned`, the portrait one, through clones.
+	/// draw, in each picture, `collection` and `turned`, the portrait one, through roles.
 	fn shown<'a>(&self, collection: &'a Collection, turned: Option<&'a Collection>) -> HashSet<&'a str> {
 		let mut shown = HashSet::new();
 		for picture in each_picture(collection, turned) {
@@ -1508,7 +1508,7 @@ impl Compositor {
 					if let Some(scene) = collection.nested(source) {
 						shown.extend(self.drawn(pictures, [Some(scene)]));
 					}
-					shown.insert(collection.capture(source));
+					shown.insert(collection.resolve(source));
 				}
 				Shows::Program | Shows::Preview(_) | Shows::Output(_) | Shows::Nothing => {}
 			}
@@ -1590,7 +1590,7 @@ impl Compositor {
 							.canvas(Some(scene))
 							.map(|canvas| (canvas.width, canvas.height)),
 						None => {
-							let layer = self.layers.get(collection.capture(source));
+							let layer = self.layers.get(collection.resolve(source));
 							let picture = layer.and_then(|layer| layer.picture.as_ref());
 							picture.map(Picture::size)
 						}
@@ -1622,7 +1622,7 @@ impl Compositor {
 
 	/// The sources whose pictures program draws: each visible item's in the
 	/// scene on program, the scene a transition leaves, and the top layer, in
-	/// each picture the show goes out in, through the scenes they draw, through clones.
+	/// each picture the show goes out in, through the scenes they draw.
 	pub fn on_air_sources<'a>(&self, collection: &'a Collection) -> HashSet<&'a str> {
 		let pictures: Vec<_> = match collection.portrait {
 			true => Format::ALL.iter().map(|format| collection.formatted(*format)).collect(),
@@ -1646,7 +1646,7 @@ impl Compositor {
 	}
 
 	/// The sources whose pictures `scenes` draw in one picture, `None` being
-	/// the top layer, through nested scenes and clones.
+	/// the top layer, through nested scenes and roles.
 	fn drawn<'a, 'b>(
 		&self,
 		pictures: Pictures<'a>,
@@ -1658,7 +1658,7 @@ impl Compositor {
 		});
 		let mut shown = HashSet::new();
 		for item in pictures.drawn(places, false) {
-			shown.insert(collection.capture(&item.source));
+			shown.insert(collection.resolve(&item.source));
 		}
 		shown
 	}
@@ -1916,7 +1916,7 @@ fn reflow<'a>(
 ) -> Cow<'a, Collection> {
 	let collection: &Collection = &staged;
 	let present = |name: &str| {
-		let feed = sources.get(collection.capture(name));
+		let feed = sources.get(collection.resolve(name));
 		!feed.is_some_and(|feed| matches!(feed.status(), Status::Offline | Status::Failed(_)))
 	};
 	let size = |name: &str| match collection.nested(name) {
@@ -1924,7 +1924,7 @@ fn reflow<'a>(
 			.canvas(Some(scene))
 			.map(|canvas| (canvas.width, canvas.height)),
 		None => {
-			let layer = layers.get(collection.capture(name))?;
+			let layer = layers.get(collection.resolve(name))?;
 			layer.picture.as_ref().map(Picture::size)
 		}
 	};
@@ -2464,7 +2464,7 @@ impl Draw<'_> {
 		let picture = match collection.nested(name) {
 			Some(_) => self.shows(&whole, since),
 			None => {
-				let layer = self.layers.get(collection.capture(name));
+				let layer = self.layers.get(collection.resolve(name));
 				layer.and_then(|layer| layer.picture.clone())
 			}
 		};
@@ -2524,18 +2524,16 @@ impl Draw<'_> {
 				let index = self.nesting.drawn.get(&(scene, since, landscaped))?;
 				self.scenes.get(index).cloned()
 			}
-			// Its own track carries a published source to viewers instead,
-			// as it does a clone's, which shows the same capture, and only
-			// `layers` draws it, over the rest.
+			// Only `layers` draws a published source, over the rest.
 			None if self
 				.collection
 				.published
-				.contains_key(self.collection.capture(&item.source)) =>
+				.contains_key(self.collection.resolve(&item.source)) =>
 			{
 				None
 			}
 			None => {
-				let layer = self.layers.get(self.collection.capture(&item.source))?;
+				let layer = self.layers.get(self.collection.resolve(&item.source))?;
 				layer.picture.clone()
 			}
 		}
@@ -3311,26 +3309,15 @@ mod tests {
 		height: 4.0,
 	};
 
-	/// A clone draws its source's picture through its own filters, then the
-	/// item's, and leaves the source it clones as it was.
+	/// Filtering one placement leaves another using the same picture unchanged.
 	#[tokio::test]
 	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_clone_draws_through_its_own_filters() {
+	async fn two_layers_share_a_picture_but_apply_their_own_filters() {
 		local(async {
 			let mut collection = collection();
-			collection
-				.sources
-				.insert("blue faded".into(), Source::Clone { source: "blue".into() });
-			collection.video.insert(
-				"blue faded".into(),
-				crate::Video {
-					filters: vec![Filter::Opacity { amount: 0.5 }],
-					..Default::default()
-				},
-			);
 			collection.scenes[0].items.push(Item {
-				filters: vec![Filter::Opacity { amount: 0.5 }],
-				..Item::new("blue faded", CORNER)
+				filters: vec![Filter::Opacity { amount: 0.5 }, Filter::Opacity { amount: 0.5 }],
+				..Item::new("blue", CORNER)
 			});
 			collection.validate().unwrap();
 

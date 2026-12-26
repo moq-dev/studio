@@ -292,16 +292,6 @@ impl Collection {
 		None
 	}
 
-	/// The source whose capture `name` shows: itself, what it clones, or, for
-	/// a role, what the source it names shows.
-	pub fn capture<'a>(&'a self, name: &'a str) -> &'a str {
-		let name = self.resolve(name);
-		match self.sources.get(name) {
-			Some(Source::Clone { source }) => source,
-			_ => name,
-		}
-	}
-
 	/// Join each file a source reads onto `dir`, the scene file's directory,
 	/// so a copy of the collection kept anywhere else reads the same files.
 	/// Refuses, changing nothing, if an overlay loads a file, since an overlay
@@ -341,9 +331,9 @@ impl Collection {
 		)
 	}
 
-	/// What scene the source called `name` draws, through a clone.
+	/// What scene the source called `name` draws, through a role.
 	pub fn nested(&self, name: &str) -> Option<&str> {
-		match self.sources.get(self.capture(name))? {
+		match self.sources.get(self.resolve(name))? {
 			Source::Scene { scene } => Some(scene),
 			_ => None,
 		}
@@ -443,8 +433,8 @@ impl Collection {
 	/// Check what the types cannot: every canvas can be encoded, names are
 	/// unique, a published scene's names its broadcast, one scene at most is
 	/// recorded and one at most safe, which can go on program, every item,
-	/// clone, audio, and video entry names a source that exists, and every crop and filter's settings are in
-	/// range.
+	/// audio and video entry names a source that exists, and every crop and
+	/// filter's settings are in range.
 	pub fn validate(&self) -> Result<(), Error> {
 		self.canvas.validate()?;
 
@@ -586,20 +576,6 @@ impl Collection {
 					}
 				}
 			}
-			let Source::Clone { source } = source else { continue };
-			match self.sources.get(source) {
-				Some(Source::Clone { .. } | Source::Role { .. }) => {
-					return Err(Error::Invalid(format!(
-						"`{name}` clones `{source}`, which is itself a clone or a role"
-					)));
-				}
-				Some(origin) if origin.has_video() => {}
-				_ => {
-					return Err(Error::Invalid(format!(
-						"`{name}` clones `{source}`, which is not a source with a picture"
-					)));
-				}
-			}
 		}
 
 		for (name, video) in &self.video {
@@ -616,7 +592,7 @@ impl Collection {
 			if video.background == Background::Remove && !self.sources[name].removes_background() {
 				return Err(Error::Invalid(format!(
 					"`{name}` cannot have its background removed: only a camera, display, window, image, media, \
-					 broadcast, browser, or replay source can, and a clone shows its source's"
+						 broadcast, browser, or replay source can"
 				)));
 			}
 			let on = format!("`{name}`");
@@ -776,7 +752,7 @@ impl Collection {
 			.collect();
 		for (layer, items) in self.layers() {
 			for item in items {
-				let source = self.capture(&item.source);
+				let source = self.resolve(&item.source);
 				if !self.published.contains_key(source) {
 					continue;
 				}
@@ -1154,19 +1130,18 @@ pub enum Slot {
 
 /// A source placed in a scene or the top layer.
 ///
-/// Every item naming the same source shows the same capture, with the
-/// source's filters: the items are linked. A [`Source::Clone`] shows another
-/// source's capture with filters of its own.
+/// Items naming the same source share its capture, crop and filters.
+/// Each item applies its own crop and filters on top.
 ///
 /// Two items equal when all but their [`id`](Self::id) does, so a reload or
 /// a change check reads the file's content alone.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Item {
-	/// Who it is while the studio runs: a clone, and so an edit made to it
-	/// or an undo putting it back, is the same item, while a copy that is
-	/// another, such as a duplicate or a paste, takes a [fresh](Id::fresh)
-	/// one. The scene file never saves it, so loading one makes each fresh.
+	/// Who it is while the studio runs, so an edit made to it or an undo
+	/// putting it back is the same item, while a copy that is another, such as
+	/// a duplicate or a paste, takes a [fresh](Id::fresh) one. The scene file
+	/// never saves it, so loading one makes each fresh.
 	#[serde(skip, default = "Id::fresh")]
 	pub id: Id,
 	/// The [`Collection::sources`] entry to draw.
@@ -1905,12 +1880,6 @@ pub enum Source {
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		source: Option<String>,
 	},
-	/// Another source's picture, captured once, with [`Collection::video`]
-	/// filters of its own. Its sound is not mixed a second time.
-	Clone {
-		/// The source cloned: one with a picture, and not itself a clone.
-		source: String,
-	},
 	/// Where instant replays play: the recent past of the program or another
 	/// source, on demand through [`Feed::replay`](crate::source::Feed::replay).
 	/// Transparent while nothing plays.
@@ -1975,7 +1944,7 @@ impl Source {
 	/// Whether the source opens a capture, file, or subscription of its own,
 	/// rather than showing another source's or a scene.
 	pub fn opens(&self) -> bool {
-		!matches!(self, Self::Clone { .. } | Self::Role { .. } | Self::Scene { .. })
+		!matches!(self, Self::Role { .. } | Self::Scene { .. })
 	}
 
 	/// Whether the source is a camera, display, or window capture, which the
@@ -2428,14 +2397,8 @@ mod tests {
 				delay: Duration::from_millis(80),
 			},
 		);
-		collection.sources.insert(
-			"camera faded".into(),
-			Source::Clone {
-				source: "camera".into(),
-			},
-		);
 		collection.video.insert(
-			"camera faded".into(),
+			"camera".into(),
 			Video {
 				filters: vec![Filter::Opacity { amount: 0.5 }],
 				..Default::default()
@@ -2502,11 +2465,7 @@ delay = "120ms"
 kind = "broadcast"
 path = "room/alice"
 
-[sources.cam-faded]
-kind = "clone"
-source = "cam"
-
-[video.cam-faded]
+[video.cam]
 filters = [{ kind = "opacity", amount = 0.5 }]
 
 [[scenes]]
@@ -2515,7 +2474,7 @@ safe = true
 items = [
 	{ source = "bg", rect = { x = 0, y = 0, width = 1280, height = 720 } },
 	{ source = "cam", rect = { x = 10, y = 10, width = 320, height = 180 }, visible = false },
-	{ source = "cam-faded", rect = { x = 0, y = 0, width = 640, height = 360 }, filters = [{ kind = "opacity", amount = 0.8 }] },
+	{ source = "cam", rect = { x = 0, y = 0, width = 640, height = 360 }, filters = [{ kind = "opacity", amount = 0.8 }] },
 	{ source = "cam", rect = { x = 0, y = 0, width = 640, height = 360 }, crop = { left = 0.1, right = 0.1 }, filters = [
 		{ kind = "chroma_key", color = "#00ff00", similarity = 0.4, smoothness = 0.08, spill = 0.1 },
 		{ kind = "drop_shadow", x = 4, y = 4, blur = 8, color = "#00000080" },
@@ -2594,7 +2553,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		assert_eq!(main.size, None, "the program's");
 		assert!(main.items[0].visible);
 		assert!(!main.items[1].visible);
-		assert_eq!(collection.capture("cam-faded"), "cam");
+		assert_eq!(main.items[1].source, main.items[2].source);
 		let filters: Vec<_> = collection.filters(&main.items[2]).collect();
 		assert_eq!(
 			filters,
@@ -2707,31 +2666,9 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		}));
 	}
 
-	/// A clone shows another source's capture, so it must name one with a
-	/// picture that is not itself a clone, and only a picture is filtered.
+	/// Only a picture can have filters.
 	#[test]
-	fn refuses_a_clone_or_filter_with_nothing_to_show() {
-		let clone = |collection: &mut Collection, of: &str| {
-			collection
-				.sources
-				.insert("copy".into(), Source::Clone { source: of.into() });
-		};
-		let mut collection = example();
-		clone(&mut collection, "camera");
-		collection.validate().unwrap();
-
-		for of in ["nobody", "mic"] {
-			let mut collection = example();
-			clone(&mut collection, of);
-			assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "{of}");
-		}
-		let mut collection = example();
-		clone(&mut collection, "camera");
-		collection
-			.sources
-			.insert("copy 2".into(), Source::Clone { source: "copy".into() });
-		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
-
+	fn refuses_a_filter_with_nothing_to_show() {
 		let mut collection = example();
 		collection.video.insert("mic".into(), Video::default());
 		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
@@ -2758,19 +2695,12 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 	fn publishes_only_a_source_with_a_track_of_its_own() {
 		let mut collection = Collection::new();
 		collection.sources.insert("cam".into(), Source::Camera { id: None });
-		collection
-			.sources
-			.insert("cut".into(), Source::Clone { source: "cam".into() });
 		collection.published.insert("cam".into(), Default::default());
 		collection.validate().unwrap();
 
 		let mut missing = collection.clone();
 		missing.published.insert("gone".into(), Default::default());
 		assert!(missing.validate().is_err());
-
-		let mut clone = collection.clone();
-		clone.published.insert("cut".into(), Default::default());
-		assert!(clone.validate().is_err(), "a clone has no track of its own");
 
 		let mut removed = collection.clone();
 		removed.video.insert(
@@ -2851,12 +2781,10 @@ background = "remove"
 		let color = Source::Color {
 			color: Rgba([0, 0, 0, 255]),
 		};
-		for source in [Source::Clone { source: "cam".into() }, color] {
-			let mut collection = collection.clone();
-			collection.sources.insert("other".into(), source.clone());
-			collection.video.insert("other".into(), collection.video["cam"].clone());
-			assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "{source:?}");
-		}
+		let mut collection = collection;
+		collection.sources.insert("other".into(), color);
+		collection.video.insert("other".into(), collection.video["cam"].clone());
+		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
 	}
 
 	#[test]
@@ -3170,11 +3098,8 @@ items = [
 		);
 		refused(
 			&|collection| {
-				collection
-					.sources
-					.insert("a copy".into(), Source::Clone { source: "a".into() });
 				collection.scenes[2].items.push(Item::new("c", fill));
-				collection.scenes[3].items.push(Item::new("a copy", fill));
+				collection.scenes[3].items.push(Item::new("a", fill));
 			},
 			"scene `A` draws itself through `B`, `C`",
 		);
@@ -3470,7 +3395,7 @@ rect = { x = 1700, y = 40, width = 160, height = 90 }
 		assert_eq!(scene.items[0].slot, Some(Slot::Main));
 		assert_eq!(scene.items[0].rect, Rect::default());
 		assert_eq!(collection.resolve("Main"), "Game");
-		assert_eq!(collection.capture("Main"), "Game");
+		assert_eq!(collection.resolve("Main"), "Game");
 		assert!(collection.unfilled("Camera"));
 		assert!(!collection.unfilled("Main"));
 
@@ -3538,13 +3463,6 @@ rect = { x = 1700, y = 40, width = 160, height = 90 }
 				c.sources.insert("Main".into(), Source::Role { source: filled });
 			},
 			"not a source with a picture",
-		);
-		refused(
-			&|c| {
-				let cloned = "Main".into();
-				c.sources.insert("Copy".into(), Source::Clone { source: cloned });
-			},
-			"a clone or a role",
 		);
 		refused(
 			&|c| {

@@ -378,7 +378,7 @@ impl Collection {
 			// The frontmost of two as large, which is the one seen.
 			among.max_by(|a, b| area(&items[*a]).total_cmp(&area(&items[*b])).then(a.cmp(b)))
 		};
-		let source = |at: usize| self.sources.get(self.capture(&items[at].source));
+		let source = |at: usize| self.sources.get(self.resolve(&items[at].source));
 		// A page or overlay is mostly see-through, so it is fitted whole
 		// rather than cropped.
 		let see_through = |at: usize| matches!(source(at), Some(Source::Browser { .. } | Source::Overlay { .. }));
