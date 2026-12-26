@@ -9,6 +9,8 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use anyhow::Context;
 
@@ -46,6 +48,24 @@ pub fn take(path: &Path) -> anyhow::Result<Option<Lock>> {
 		Ok(()) => Ok(Some(Lock(lock))),
 		Err(std::fs::TryLockError::WouldBlock) => Ok(None),
 		Err(std::fs::TryLockError::Error(err)) => Err(err).with_context(|| format!("locking {}", at.display())),
+	}
+}
+
+/// How often [`wait`] looks: soon enough that a show reopens as its last
+/// studio ends, and rarely enough to cost nothing.
+const LOOK: Duration = Duration::from_millis(100);
+
+/// Lock the show at `path` as [`take`] does, waiting while another studio has
+/// it, with `held` set meanwhile. It looks again and again, since a wait in the
+/// system for the lock would keep the process from ending.
+pub async fn wait(path: &Path, held: &AtomicBool) -> anyhow::Result<Lock> {
+	loop {
+		let taken = take(path)?;
+		held.store(taken.is_none(), Ordering::Relaxed);
+		if let Some(lock) = taken {
+			return Ok(lock);
+		}
+		kio::clock::sleep(LOOK).await;
 	}
 }
 
@@ -116,6 +136,23 @@ mod tests {
 		assert!(!held.holds(&dir.path().join("other.toml")).unwrap());
 		drop(held);
 		assert!(take(&path).unwrap().is_some(), "free once let go");
+	}
+
+	/// A wait for a show ends once its holder lets go, saying meanwhile that
+	/// it is held.
+	#[tokio::test(start_paused = true)]
+	async fn waits_for_the_holder() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("show.toml");
+		let waiting = AtomicBool::new(false);
+		let holder = take(&path).unwrap().expect("free");
+		let mut wait = std::pin::pin!(wait(&path, &waiting));
+		assert!(kio::clock::timeout(LOOK * 50, wait.as_mut()).await.is_err(), "held");
+		assert!(waiting.load(Ordering::Relaxed));
+		drop(holder);
+		let _lock = wait.await.unwrap();
+		assert!(!waiting.load(Ordering::Relaxed));
+		assert!(take(&path).unwrap().is_none(), "taken by the wait");
 	}
 
 	/// A file with a long name has a lock.

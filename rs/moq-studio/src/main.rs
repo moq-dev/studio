@@ -312,6 +312,9 @@ impl Started {
 enum Target {
 	/// The scene file at this path, which must be there.
 	Open(PathBuf),
+	/// The same for the last show open, here or before this launch: once no
+	/// other studio has it open, rather than another show in its place.
+	Last(PathBuf),
 	/// The scene file at this path, created as a new show if it is not there.
 	Create(PathBuf),
 	/// A new show in the app's storage.
@@ -330,6 +333,8 @@ struct Opening {
 	task: task::Task<Opened>,
 	/// Its name, while it opens.
 	name: String,
+	/// Whether it waits for another studio to close the show.
+	held: Arc<AtomicBool>,
 	/// What to open if it cannot be, saying why in the studio; with none, the
 	/// window closes with the error.
 	instead: Option<Target>,
@@ -436,7 +441,11 @@ impl Window {
 	#[cfg(unix)]
 	fn describe(&self) -> serde_json::Value {
 		match &self.app {
-			App::Opening(opening) => serde_json::json!({ "app": "opening", "show": opening.name }),
+			App::Opening(opening) => serde_json::json!({
+				"app": "opening",
+				"show": opening.name,
+				"held": opening.held.load(Ordering::Relaxed),
+			}),
 			#[cfg(test)]
 			App::Starting(..) => serde_json::json!({ "app": "starting" }),
 			App::Moving => serde_json::json!({ "app": "starting" }),
@@ -471,12 +480,14 @@ impl Window {
 	/// be.
 	fn open(&mut self, target: Target, instead: Option<Target>) {
 		let (name, renamed) = match &target {
-			Target::Open(path) | Target::Create(path) => (show::name(path), None),
+			Target::Open(path) | Target::Last(path) | Target::Create(path) => (show::name(path), None),
 			Target::New => ("a new show".to_string(), None),
 			Target::Rename { from, name } => (name.trim().to_string(), Some(from.clone())),
 		};
 		let opener = self.opener.clone();
 		let shows = self.shows.clone();
+		let held = Arc::<AtomicBool>::default();
+		let waiting = held.clone();
 		// Where a new show's recordings would go: this run's folder, and Videos,
 		// which its stream settings name for the runs after.
 		let recordings: Vec<PathBuf> = self
@@ -493,6 +504,7 @@ impl Window {
 			let opened = async {
 				match target {
 					Target::Open(path) => opener.open(path).await,
+					Target::Last(path) => opener.reopen(path, &waiting).await,
 					Target::Create(path) => opener.open_new(show::New::At(path)).await,
 					Target::New => {
 						let dir = shows.context("this system has no app storage to keep a show in")?;
@@ -515,6 +527,7 @@ impl Window {
 		self.app = App::Opening(Box::new(Opening {
 			task,
 			name,
+			held,
 			instead,
 			renamed,
 		}));
@@ -525,7 +538,7 @@ impl Window {
 	fn opening(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame, mut opening: Box<Opening>) {
 		ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
 		if opening.task.poll().is_none() {
-			draw_opening(ui, &opening.name);
+			draw_opening(ui, &opening.name, opening.held.load(Ordering::Relaxed));
 			self.app = App::Opening(opening);
 			return;
 		}
@@ -648,7 +661,7 @@ impl Window {
 		// it, its old path is gone, and a new show opens instead.
 		let instead = match &target {
 			Target::Open(opened) if *opened == path => Some(Target::New),
-			_ => Some(Target::Open(path)),
+			_ => Some(Target::Last(path)),
 		};
 		self.open(target, instead);
 		ctx.request_repaint();
@@ -669,10 +682,11 @@ impl Window {
 	}
 }
 
-/// What the window shows while the show called `name` opens: its name, over
-/// the wash the studio opens on, and the window's buttons. Dragging it moves
+/// What the window shows while the show called `name` opens, or waits for
+/// another studio to close it if `held`: its name, over the wash the studio
+/// opens on, and the window's buttons. Dragging it moves
 /// the window, which has no frame of the desktop's.
-fn draw_opening(ui: &mut egui::Ui, name: &str) {
+fn draw_opening(ui: &mut egui::Ui, name: &str, held: bool) {
 	let window = ui.max_rect();
 	kit::wash(ui.painter(), window);
 	let drag = ui.interact(window, ui.id().with("opening"), egui::Sense::drag());
@@ -696,9 +710,11 @@ fn draw_opening(ui: &mut egui::Ui, name: &str) {
 		))
 		.layout(egui::Layout::left_to_right(egui::Align::Center));
 	ui.scope_builder(builder, |ui| {
-		let text = egui::RichText::new(format!("Opening {name}…"))
-			.font(kit::ui(14.0))
-			.color(kit::DIM);
+		let text = match held {
+			true => format!("{name} is open in another window. It opens here once closed there."),
+			false => format!("Opening {name}…"),
+		};
+		let text = egui::RichText::new(text).font(kit::ui(14.0)).color(kit::DIM);
 		let width = 16.0
 			+ 10.0 + ui
 			.painter()
@@ -819,7 +835,8 @@ fn icon() -> egui::IconData {
 /// What a launch opens, and what to open instead if it cannot be: the show
 /// at `scenes`, created if it is not there, and the only one; else the
 /// newest show in `recent` still there, or the last one saved in `shows`,
-/// with a new show if it cannot be opened; else a new show.
+/// waiting while another studio has it open, with a new show if it cannot be
+/// opened; else a new show.
 fn first(scenes: Option<PathBuf>, recent: &recent::Recent, shows: Option<&Path>) -> (Target, Option<Target>) {
 	let last = recent
 		.last()
@@ -827,7 +844,7 @@ fn first(scenes: Option<PathBuf>, recent: &recent::Recent, shows: Option<&Path>)
 		.or_else(|| shows.and_then(show::latest));
 	match (scenes, last) {
 		(Some(scenes), _) => (Target::Create(scenes), None),
-		(None, Some(last)) => (Target::Open(last), Some(Target::New)),
+		(None, Some(last)) => (Target::Last(last), Some(Target::New)),
 		(None, None) => (Target::New, None),
 	}
 }
@@ -945,6 +962,25 @@ mod tests {
 	fn parse(args: &[&str]) -> Config {
 		let args: Vec<_> = args.iter().map(std::ffi::OsStr::new).collect();
 		Config::parse_from(&args).unwrap()
+	}
+
+	/// A launch waits for the last show rather than making another in its
+	/// place while a studio still has it open, and makes one if there is none.
+	#[test]
+	fn a_launch_reopens_the_last_show() {
+		let dir = tempfile::tempdir().unwrap();
+		let recent = recent::Recent::default();
+		let none = first(None, &recent, Some(dir.path()));
+		assert!(matches!(none, (Target::New, None)), "{none:?}");
+		let last = dir.path().join("My Show.toml");
+		std::fs::write(&last, "").unwrap();
+		let again = first(None, &recent, Some(dir.path()));
+		assert!(
+			matches!(&again, (Target::Last(path), Some(Target::New)) if *path == last),
+			"{again:?}"
+		);
+		let named = first(Some("show.toml".into()), &recent, Some(dir.path()));
+		assert!(matches!(named, (Target::Create(_), None)), "{named:?}");
 	}
 
 	/// A scene file and a relay parse as flags over the show's own settings,

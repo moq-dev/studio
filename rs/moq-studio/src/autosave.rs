@@ -122,10 +122,15 @@ impl Autosave {
 	/// another program did meanwhile. Refused while another studio has the show
 	/// open.
 	pub fn open(path: PathBuf) -> anyhow::Result<(Self, Collection)> {
-		// Before the read, so a rename under way lands first, and what is read
-		// is what the last studio to write it left.
 		let lock = crate::inuse::take(&path)?
 			.with_context(|| format!("{} is open in another window; close it there first", path.display()))?;
+		Self::locked(path, lock)
+	}
+
+	/// [`open`](Self::open) the show at `path`, whose `lock` is held already.
+	pub fn locked(path: PathBuf, lock: crate::inuse::Lock) -> anyhow::Result<(Self, Collection)> {
+		// Under the lock, so a rename under way has landed, and what is read is
+		// what the last studio to write it left.
 		let disk = read(&path)?;
 		let (collection, written) = match &disk {
 			Some(bytes) => {

@@ -3,6 +3,7 @@
 //! and exporting a copy.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::Context;
@@ -88,9 +89,24 @@ impl Opener {
 	/// its guests' room opens with the window, which follows the show's
 	/// relays.
 	pub async fn open(&self, path: PathBuf) -> anyhow::Result<(Arc<Engine>, Stream)> {
-		// First, so its stream settings are read under its lock, which keeps
-		// every other studio from them too.
-		let (autosave, collection) = Autosave::open(path.clone())?;
+		self.launch(path.clone(), Autosave::open(path)?).await
+	}
+
+	/// [`open`](Self::open) the show at `path`, once no other studio has it
+	/// open, with `held` set until then: one quitting still ends its
+	/// recordings and relay sessions.
+	pub async fn reopen(&self, path: PathBuf, held: &AtomicBool) -> anyhow::Result<(Arc<Engine>, Stream)> {
+		let lock = inuse::wait(&path, held).await?;
+		self.launch(path.clone(), Autosave::locked(path, lock)?).await
+	}
+
+	/// Start the engine of the show at `path`, whose lock `autosave` holds, so
+	/// no other studio saves the stream settings read here.
+	async fn launch(
+		&self,
+		path: PathBuf,
+		(autosave, collection): (Autosave, Collection),
+	) -> anyhow::Result<(Arc<Engine>, Stream)> {
 		anyhow::ensure!(autosave.exists(), "{} is no longer there", autosave.path().display());
 		let stream = Stream::load(
 			&path,
