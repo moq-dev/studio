@@ -86,6 +86,9 @@ enum View {
 	Published,
 	/// The edit history, under the title bar's undo, after an edit.
 	History,
+	/// Studio after an edit it cannot save, as the scene file changed outside
+	/// it.
+	Unsaved,
 	/// Studio with the pointer on a scene's pad, which shows its ⋯ button.
 	PadHover,
 	/// Studio asking whether to remove a scene holding two sources, from its
@@ -508,6 +511,9 @@ views! {
 	review_markers: Still, on_show(View::Review { picked: true, replays: false, markers: true });
 	/// The edit history, open under undo.
 	history: Still, on_show(View::History);
+	/// An edit that cannot be saved, as the scene file changed outside the
+	/// studio: why, and how to keep it, over the page.
+	unsaved: Still, on_show(View::Unsaved);
 	/// The health dot's details off air: the encoders and their timings.
 	health: Live, on_show(View::Health);
 	/// Settings, Show: the format, the canvas size and frame rate by name,
@@ -3851,6 +3857,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		| View::Going
 		| View::Said(_)
 		| View::History
+		| View::Unsaved
 		| View::PadHover
 		| View::RemovePrompt
 		| View::ShowMenu
@@ -4179,10 +4186,27 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			harness.get_by_label("History").click();
 			harness.run_steps(4);
 		}
+		View::Unsaved => {
+			let theirs = std::fs::read_to_string("show.toml").unwrap() + "\n# Edited by hand.\n";
+			std::fs::write("show.toml", &theirs).unwrap();
+			harness
+				.get_all(by().label_contains("Mute "))
+				.next()
+				.expect("a sound to mute")
+				.click();
+			harness.run_steps(2);
+			engine.save().expect_err("saved over an outside edit");
+			assert_eq!(std::fs::read_to_string("show.toml").unwrap(), theirs);
+			harness.run_steps(4);
+		}
 		_ => {}
 	}
 	fresh_glyphs(&mut harness);
 	let image = harness.render().unwrap();
+	if let View::Unsaved = view {
+		// Out of the way now it is drawn, so quitting saves.
+		std::fs::remove_file("show.toml").unwrap();
+	}
 	drop(controls);
 	drop(harness);
 	quit(engine, &started, runtime);

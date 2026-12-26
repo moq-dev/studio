@@ -5,7 +5,7 @@
 All ephemeral per-show/per-edit UI state on `Panels` (active drags, crop mode,
 in-progress renames, pending confirmations, pane notices, and double-click
 pairing) lives in a single `TransientUi` struct that resets atomically whenever
-the collection generation changes across undo, redo, reload, or show switch,
+the collection generation changes across undo, redo, or show switch,
 eliminating stale UI state bugs across edits.
 
 Non-goals: resetting persistent per-user preferences (such as `locked`, `rail`,
@@ -25,7 +25,7 @@ Why this matters:
 - 44 confirmed-fixed review findings across 29 PRs plus fixes `#16`, `#42`,
   `#240`, `#262`, `#323`, and `#418` came from individual transient fields on
   `Panels` (`rs/moq-studio/src/ui.rs:990-1120`) being forgotten on undo, redo,
-  reload, pane switch, or show switch (e.g., an active rename surviving undo,
+  pane switch, or show switch (e.g., an active rename surviving undo,
   a Settings pane error bleeding onto another pane, or a stale drop fault).
 
 Implementation steps:
@@ -40,7 +40,7 @@ Implementation steps:
      `snapping`, `hotkeys`, `shows`) outside `TransientUi`.
 2. **Bind reset to `collection_generation` (`rs/moq-studio/src/engine.rs`, `rs/moq-studio/src/ui.rs`)**:
    - Expose a monotonic `generation: u64` on `engine::State` incremented on
-     `undo`, `redo`, `reload`, and destructive collection replacement (distinct
+     `undo`, `redo`, and destructive collection replacement (distinct
      from normal live-editing commits where keeping selection/drag is
      intentional).
    - At the start of each UI frame (and on show switch), when `generation`
@@ -48,7 +48,7 @@ Implementation steps:
      method (ending active drags/renames/crop/interact/confirmations atomically
      while preserving any explicit toast message for the reset action itself).
 3. **Unit tests**:
-   - Add tests proving that `undo`, `redo`, and `reload` atomically clear
+   - Add tests proving that `undo` and `redo` atomically clear
      in-progress renames, crop mode, pending delete confirmation, and active
      web interaction without touching persistent user preferences.
 

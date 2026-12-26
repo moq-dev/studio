@@ -7,7 +7,7 @@ compositor/engine/UI/error tables key by `SceneId` and `Id` instead of
 scene-name strings and `Vec` indices, and `Picked` tracks `(LayerId, Id)`,
 deleting manual runtime rename propagation (`Compositor::rename`, `View::rename`,
 `Panels::renamed`) and index-chasing selection code while keeping saved
-per-user hotkeys and external scene reloads intact.
+per-user hotkeys and `watch`'s recognition of a changed composition intact.
 
 Non-goals: persisting `SceneId` or `Item::id` in `show.toml` or saved user
 hotkey storage (both keep human-readable scene and source names).
@@ -19,7 +19,7 @@ Decided 2026-12-25 (maintainer, `/quest-plan`):
 - ✅ Add runtime `SceneId` on `Scene` AND migrate `Picked` to `(LayerId, Id)`
   in one coherent pass, deleting runtime `Compositor::rename`, `View::rename`,
   `Panels::renamed`, and `shifted_since` index chasing while preserving
-  name-keyed saved hotkeys and `Collection::recognize` reload continuity
+  name-keyed saved hotkeys and `Collection::recognize` continuity
   (rejected: migrating `Picked` to existing `Item::id` alone, which leaves
   string-keyed runtime scene maps and rename-propagation bugs intact).
 
@@ -38,7 +38,7 @@ Why this matters:
 
 Implementation steps:
 
-1. **Add `SceneId`, `LayerId`, and reload recognition in `moq-scene` (`rs/moq-scene/src/collection.rs`, `rs/moq-scene/src/edit.rs`, `rs/moq-scene/src/lib.rs`)**:
+1. **Add `SceneId`, `LayerId`, and recognition in `moq-scene` (`rs/moq-scene/src/collection.rs`, `rs/moq-scene/src/edit.rs`, `rs/moq-scene/src/lib.rs`)**:
    - Add `pub struct SceneId(u64)` with `#[serde(skip, default = "SceneId::fresh")]`
      on `Scene::id` (preserving `id` across edits, undo/redo, and renames;
      assigning a fresh ID on duplicate/paste, matching `Item::id`).
@@ -47,10 +47,9 @@ Implementation steps:
      `index_of_item`) so callers resolve by ID in O(n) over small scene/item
      lists without holding stale indices or names.
    - Extend `Collection::recognize` (`collection.rs:169`, called by
-     `State::replace` at `engine.rs:759` on external reload) to carry
-     `Scene::id` across reload alongside `Item::id` (matching by scene name
-     first, then by shared items, so reloading `show.toml` never takes the
-     live program scene off air).
+     `rs/moq-studio/src/watch.rs` for each composition it receives) to carry
+     `Scene::id` alongside `Item::id` (matching by scene name first, then by
+     shared items).
 2. **Key runtime state by `SceneId` and keep persisted hotkeys name-backed (`rs/moq-scene/src/compositor.rs`, `rs/moq-studio/src/engine.rs`, `rs/moq-studio/src/controls.rs`, `rs/moq-studio/src/hotkeys.rs`)**:
    - Switch compositor program/preview/transition/output/thumbnail keys and
      engine scene references from `String` scene names to `SceneId`.
@@ -71,9 +70,9 @@ Implementation steps:
      `shifted_since` at `ui.rs:2387`).
 4. **Tests**:
    - Add unit/compositor tests covering swapping two scenes' names mid-transition
-     and while edited off air, external `State::replace` reload keeping the
-     program scene's `SceneId` on air, saved hotkey persistence surviving a
-     scene rename and reload, reordering/inserting/deleting layers while
+     and while edited off air, `Collection::recognize` keeping each
+     scene's `SceneId`, saved hotkey persistence surviving a
+     scene rename and restart, reordering/inserting/deleting layers while
      another layer is selected, and undo/redo restoring both `SceneId` and
      `Item::id` selection without losing focus.
 
