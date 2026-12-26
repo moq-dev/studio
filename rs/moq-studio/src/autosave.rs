@@ -296,12 +296,16 @@ fn write(path: &Path, text: &str, over: Over) -> std::io::Result<Option<PathBuf>
 		use std::os::unix::fs::PermissionsExt;
 		builder.permissions(std::fs::Permissions::from_mode(0o666));
 	}
-	let mut file = builder.tempfile_in(&dir)?;
+	// Its error names the file, which is another each try, so a save failing
+	// over and over would never read as the same failure.
+	let file = builder
+		.tempfile_in(&dir)
+		.map_err(|err| std::io::Error::from(err.kind()))?;
 	// It replaces the old file, so it takes its permissions.
 	if let Some(permissions) = existing {
 		file.as_file().set_permissions(permissions)?;
 	}
-	file.write_all(text.as_bytes())?;
+	file.as_file().write_all(text.as_bytes())?;
 	// On disk before the rename, so a power loss cannot leave the new name
 	// pointing at an empty file.
 	file.as_file().sync_all()?;
@@ -701,12 +705,17 @@ mod tests {
 		}
 		let mine = collection("Mine");
 		let failed = save(&autosave, &mine);
+		let shown = autosave.error();
+		let retried = save(&autosave, &mine);
+		let still_shown = autosave.error();
 		// The file itself can still be written in place, by another program.
 		let kept = text(&path);
 		std::fs::write(&path, HAND_WRITTEN).unwrap();
 		let failed_again = save(&autosave, &mine);
 		mode(0o755);
 		assert!(format!("{:#}", failed.unwrap_err()).contains("show.toml"));
+		assert!(retried.is_err());
+		assert_eq!(still_shown, shown, "the same failure reads the same each try");
 		assert_eq!(kept, before, "the old file is whole");
 		assert!(failed_again.is_err());
 
