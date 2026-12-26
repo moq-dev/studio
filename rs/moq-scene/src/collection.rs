@@ -590,12 +590,10 @@ impl Collection {
 						"{on} keeps clear in a slot, but its scene's arrangement places it; set it free first"
 					)));
 				}
-				if layer.scene.is_none() {
-					if item.keep_clear.is_some() {
-						return Err(Error::Invalid(format!(
-							"{on} keeps clear, but only a scene's item has a picture under it to keep clear of"
-						)));
-					}
+				if layer.scene.is_none() && item.keep_clear.is_some() {
+					return Err(Error::Invalid(format!(
+						"{on} keeps clear, but only a scene's item has a picture under it to keep clear of"
+					)));
 				}
 			}
 		}
