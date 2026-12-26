@@ -3495,7 +3495,8 @@ fn browser(gpu: &Gpu) -> anyhow::Result<Option<moq_scene::browser::Helper>> {
 
 /// Where browser sources keep their cookies and logins, whichever scene file
 /// is open: `browser` in the studio's own data directory, the user's
-/// (`$XDG_DATA_HOME/moq-studio` on Linux, `Application Support` on macOS).
+/// (`$XDG_DATA_HOME/moq-studio` on Linux, `Application Support` on macOS,
+/// `%APPDATA%` on Windows).
 fn browser_profile() -> anyhow::Result<PathBuf> {
 	let dir = crate::data_dir().context("no home directory to keep the browser profile in")?;
 	Ok(dir.join("browser"))

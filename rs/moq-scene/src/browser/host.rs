@@ -591,7 +591,8 @@ fn copy(browser: &Browser, page: &Paged, cut: bool) {
 
 fn flags(modifiers: Modifiers) -> u32 {
 	use sys::cef_event_flags_t as F;
-	[
+	// The bindings' flags are signed on Windows.
+	let flags = [
 		(modifiers.shift, F::EVENTFLAG_SHIFT_DOWN),
 		(modifiers.ctrl, F::EVENTFLAG_CONTROL_DOWN),
 		(modifiers.alt, F::EVENTFLAG_ALT_DOWN),
@@ -602,7 +603,8 @@ fn flags(modifiers: Modifiers) -> u32 {
 	]
 	.into_iter()
 	.filter(|(held, _)| *held)
-	.fold(0, |flags, (_, flag)| flags | flag.0)
+	.fold(0, |flags, (_, flag)| flags | flag.0);
+	flags as _
 }
 
 /// Run `job` on CEF's UI thread.
