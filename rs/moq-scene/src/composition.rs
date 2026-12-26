@@ -7,9 +7,9 @@
 //! [picture](Composition::pictures) over the program, back to front, and mixes
 //! each [sound](Child::sound) with the program's audio. A composition carries
 //! only what every player can reproduce: a picture's place, crop, opacity,
-//! visibility, and keyframes, and a sound's gain, mute, pan, and delay.
+//! visibility, and a sound's gain, mute, pan, and delay.
 //! [`Collection::validate`] refuses a published source placed with anything
-//! more, such as a blur or a blend mode.
+//! more, such as a blur.
 //!
 //! Each listed broadcast keeps its own timeline. The composition's media clock
 //! is the program's, and each [`Child`] carries the offset that puts its
@@ -63,9 +63,7 @@ pub struct Composition {
 	pub version: Version,
 	/// The program's canvas, which pictures are placed on in pixels.
 	pub canvas: Size,
-	/// When the scene on program went on, on the composition's media clock:
-	/// the moment its pictures' keyframes play from. In microseconds on the
-	/// wire.
+	/// When the scene on program went on, on the composition's media clock, in microseconds on the wire.
 	#[serde_as(as = "DurationMicroSeconds<u64>")]
 	pub start: Duration,
 	/// The program, whose clock the composition's is.
@@ -76,8 +74,7 @@ pub struct Composition {
 	pub sources: BTreeMap<String, Child>,
 	/// Each picture over the program, back to front: the scene on program's,
 	/// then the top layer's. Each is a scene file item whose `source` names a
-	/// key of [`sources`](Self::sources), whose filters are only opacity, and
-	/// whose keyframes play from [`start`](Self::start).
+	/// key of [`sources`](Self::sources), with only opacity filters.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub pictures: Vec<Item>,
 }
@@ -392,7 +389,7 @@ fn steady(composition: &mut Composition, published: &Composition) {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::collection::{Blend, Filter, Keyframe, Rect, Rgba, Scene, Source};
+	use crate::collection::{Filter, Rect, Rgba, Scene, Source};
 
 	fn rect(x: f32) -> Rect {
 		Rect {
@@ -435,10 +432,6 @@ mod tests {
 			.extend(["cam", "mic", "alice"].map(|name| (name.into(), Default::default())));
 		let mut cam = Item::new("cam", rect(0.0));
 		cam.filters = vec![Filter::Opacity { amount: 0.5 }];
-		cam.keyframes = vec![Keyframe {
-			x: 10.0,
-			..Keyframe::new(Duration::from_secs(1))
-		}];
 		collection.scenes = vec![Scene {
 			items: vec![
 				Item::new("bg", Rect::fill(&collection.canvas)),
@@ -639,12 +632,7 @@ mod tests {
 			edit(&mut collection);
 			assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
 		};
-		refused(&|collection| collection.scenes[0].items[1].blend = Blend::Screen);
 		refused(&|collection| collection.scenes[0].items[1].filters = vec![Filter::Blur { radius: 2.0 }]);
-		refused(&|collection| collection.scenes[0].items[2].blend = Blend::Screen);
-		refused(&|collection| {
-			collection.scenes[0].items[1].keyframes[0].filters = vec![Filter::Grayscale { amount: 1.0 }];
-		});
 		refused(&|collection| {
 			collection.video.insert(
 				"pip".into(),
@@ -667,7 +655,7 @@ mod tests {
 		// Unpublished, the same camera takes them.
 		let mut collection = collection();
 		collection.published.remove("cam");
-		collection.scenes[0].items[1].blend = Blend::Screen;
+		collection.scenes[0].items[1].filters = vec![Filter::Blur { radius: 2.0 }];
 		collection.validate().unwrap();
 	}
 

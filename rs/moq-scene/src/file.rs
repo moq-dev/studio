@@ -12,7 +12,7 @@ use crate::{Error, Source};
 pub const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "mp4", "m4v", "mkv", "webm", "ts", "flv"];
 
 /// The source that shows the file at `path`: a PNG or JPEG still, a video or
-/// sound file, or a `.cube` LUT. Reads only the first bytes, and an MP4's
+/// sound file. Reads only the first bytes, and an MP4's
 /// top-level box headers, so a drag can ask on every frame.
 ///
 /// Refuses a file no source shows, saying what the studio does show, and a
@@ -24,12 +24,6 @@ pub fn source(path: &Path) -> Result<Source, Error> {
 	let metadata = std::fs::metadata(path).map_err(|err| failed(err.to_string()))?;
 	if !metadata.is_file() {
 		return Err(failed("not a file".into()));
-	}
-	let cube = path
-		.extension()
-		.is_some_and(|extension| extension.eq_ignore_ascii_case("cube"));
-	if cube {
-		return Ok(Source::Lut { path: path.into() });
 	}
 	let mut file = std::fs::File::open(path).map_err(|err| failed(err.to_string()))?;
 	let mut head = [0; 64];
@@ -59,8 +53,7 @@ pub fn source(path: &Path) -> Result<Source, Error> {
 		// The remux is the fix for a file that is media after all.
 		Err(err) if err.contains("regular MP4") => Err(failed(err)),
 		Err(_) => Err(failed(format!(
-			"not a file the studio shows; it shows PNG or JPEG stills, video or sound in {}, and .cube color \
-			 grades",
+			"not a file the studio shows; it shows PNG or JPEG stills and video or sound in {}",
 			crate::media::READ
 		))),
 	}
@@ -69,7 +62,7 @@ pub fn source(path: &Path) -> Result<Source, Error> {
 /// What a file shows on the picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Picture {
-	/// Nothing to place: a sound alone, or a LUT.
+	/// Nothing to place: a sound alone.
 	None,
 	/// A picture this large.
 	Sized(moq_video::Size),
@@ -79,8 +72,7 @@ pub enum Picture {
 
 /// The picture `source`, as [`source`] made it, shows: an image's size from
 /// its header, or a media file's video, read whole as the source would, which
-/// also checks it holds something the studio plays. A LUT is read whole to
-/// check it parses.
+/// also checks it holds something the studio plays.
 pub fn picture(source: &Source) -> Result<Picture, Error> {
 	match source {
 		Source::Image { path } => {
@@ -105,12 +97,6 @@ pub fn picture(source: &Source) -> Result<Picture, Error> {
 					Some(_) => Picture::Unsized,
 				},
 			)
-		}
-		Source::Lut { path } => {
-			let failed = |err: String| Error::Lut(format!("{}: {err}", path.display()));
-			let text = std::fs::read_to_string(path).map_err(|err| failed(err.to_string()))?;
-			crate::lut::Cube::parse(&text).map_err(failed)?;
-			Ok(Picture::None)
 		}
 		other => Err(Error::Unsupported(format!("{other:?} reads no file"))),
 	}
@@ -145,8 +131,7 @@ mod tests {
 		}
 	}
 
-	/// Each kind is found by what the file holds, not its name, except a LUT,
-	/// which is text with no mark of its own.
+	/// Each kind is found by what the file holds, regardless of its name.
 	#[test]
 	fn each_kind_by_its_bytes() {
 		let dir = tempfile::tempdir().unwrap();
@@ -170,15 +155,6 @@ mod tests {
 			Picture::None,
 			"a sound has no picture"
 		);
-
-		let grade = write(
-			dir.path(),
-			"grade.CUBE",
-			b"LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
-		);
-		let source = super::source(&grade).unwrap();
-		assert_eq!(source, Source::Lut { path: grade });
-		assert_eq!(picture(&source).unwrap(), Picture::None);
 	}
 
 	/// What the studio cannot show says why, with the fix where it has one.
@@ -207,11 +183,8 @@ mod tests {
 		assert!(source(&empty).is_err());
 		assert!(source(&dir.path().join("missing.png")).is_err());
 
-		let broken = write(dir.path(), "broken.cube", b"LUT_1D_SIZE 2\n");
-		assert!(
-			picture(&source(&broken).unwrap()).is_err(),
-			"a LUT is parsed before it is placed"
-		);
+		let grade = write(dir.path(), "grade.cube", b"LUT_3D_SIZE 2\n");
+		assert!(source(&grade).is_err());
 
 		let err = source(dir.path()).unwrap_err().to_string();
 		assert!(err.contains("not a file"), "{err}");
@@ -224,11 +197,9 @@ mod tests {
 	fn a_pipe_is_refused_unopened() {
 		use rustix::fs::{CWD, FileType, Mode, mknodat};
 		let dir = tempfile::tempdir().unwrap();
-		for name in ["pipe.png", "pipe.cube"] {
-			let pipe = dir.path().join(name);
-			mknodat(CWD, &pipe, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
-			let err = source(&pipe).unwrap_err().to_string();
-			assert!(err.contains("not a file"), "{err}");
-		}
+		let pipe = dir.path().join("pipe.png");
+		mknodat(CWD, &pipe, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
+		let err = source(&pipe).unwrap_err().to_string();
+		assert!(err.contains("not a file"), "{err}");
 	}
 }

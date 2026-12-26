@@ -241,7 +241,6 @@ impl Panels {
 		// the rail opens on the inspector for a window too narrow for its
 		// column.
 		if matches!(each, Mod::Layout | Mod::Linked) {
-			self.inspect = Inspect::Layer;
 			self.more = true;
 			self.rail = true;
 			self.side = Side::Inspect;

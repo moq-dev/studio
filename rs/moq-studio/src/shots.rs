@@ -20,7 +20,7 @@ use moq_scene::Source;
 use moq_scene::source::Status;
 
 use crate::mods::Mod;
-use crate::ui::{AddKind, Inspect, MixView, Page, Setting, Side};
+use crate::ui::{AddKind, MixView, Page, Setting, Side};
 use crate::{App, Window, autosave, devices, engine, fx, hotkeys, recent, show, stream};
 
 /// The window's size, the mock-ups'.
@@ -68,11 +68,10 @@ enum View {
 	Mix(MixView, Option<&'static str>),
 	/// MIX with Headphones' menu open, as a right click on its strip opens it.
 	MixMenu,
-	/// The Studio page with `side` and `inspect` shown, and the layer of the
+	/// The Studio page with `side` shown, and the layer of the
 	/// scene on program at `index`, front first, selected.
 	Build {
 		side: Side,
-		inspect: Inspect,
 		index: Option<usize>,
 	},
 	/// Add open on a tab over Studio, listing a few devices.
@@ -254,7 +253,6 @@ fn dropping(drop: Drop) -> Open {
 /// selected, as the mock-up's.
 const BUILD: View = View::Build {
 	side: Side::Layers,
-	inspect: Inspect::Layer,
 	index: Some(1),
 };
 
@@ -371,11 +369,9 @@ views! {
 	/// frame has it: its row in Layers, its handles and the toolbar of what
 	/// acts on the picture, and the inspector's essentials with More closed.
 	edit: Still, on_show(BUILD);
-	/// The same with the inspector's More open: its place, crop, blend,
+	/// The same with the inspector's More open: its place, crop,
 	/// filters, and its source's own.
 	edit_more: Still, on_show(View::More);
-	/// The selected layer's keyframes.
-	build_animate: Still, on_show(View::Build { side: Side::Layers, inspect: Inspect::Animate, index: Some(1) });
 	/// Add over the stage, as `A` opens it: one row of buttons.
 	add: Still, on_show(View::Add(None));
 	/// Add's Camera picker: this machine's cameras, each a card adding it in
@@ -401,14 +397,14 @@ views! {
 	/// A scene laid out by slots: each slot outlined with the role or guest
 	/// in it, and the inspector's arrangements and slots, the main picture
 	/// and camera filled by roles.
-	build_slots: Still, slotted(View::Build { side: Side::Layers, inspect: Inspect::Layer, index: None });
+	build_slots: Still, slotted(View::Build { side: Side::Layers, index: None });
 	/// The same scene once a second guest appears on their own: the column
 	/// shrinks to take them and the main picture grows, as the `autolayout`
 	/// mock-up frame has it.
 	build_slots_joined: Still, slotted(View::Joined);
 	/// The camera's layer selected in its slot: no handles to resize it, and
 	/// the source filling its role in the inspector.
-	build_slots_layer: Still, slotted(View::Build { side: Side::Layers, inspect: Inspect::Layer, index: Some(2) });
+	build_slots_layer: Still, slotted(View::Build { side: Side::Layers, index: Some(2) });
 	/// Studio mode: the cued scene's pad turns amber, and NEXT docks on the
 	/// picture, edited on air, with TAKE and AUTO.
 	build_studio: Still, on_show(View::Cued);
@@ -739,7 +735,7 @@ fn a_scene_removes_from_its_pad() {
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
 	};
-	studio.build(Side::Layers, Inspect::Layer, Some(1));
+	studio.build(Side::Layers, Some(1));
 	let engine = started.get().expect("the studio started").clone();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
@@ -808,7 +804,7 @@ fn a_scene_removes_from_its_pad() {
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		unreachable!()
 	};
-	studio.build(Side::Layers, Inspect::Layer, Some(1));
+	studio.build(Side::Layers, Some(1));
 	harness.run_steps(2);
 	let layers = || {
 		engine
@@ -2312,7 +2308,7 @@ fn a_layer_menu_edits_its_layer() {
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
 	};
-	studio.build(Side::Layers, Inspect::Layer, None);
+	studio.build(Side::Layers, None);
 	let engine = started.get().expect("the studio started").clone();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
@@ -2474,7 +2470,7 @@ fn a_row_dropped_on_a_slot_after_a_guest_appears_moves_nothing() {
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
 	};
-	studio.build(Side::Layers, Inspect::Layer, None);
+	studio.build(Side::Layers, None);
 	let engine = started.get().expect("the studio started").clone();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
@@ -3140,7 +3136,7 @@ fn a_mod_off_holds_its_feature_back() {
 		panic!("the studio starts on its first frame")
 	};
 	let controls = studio.controls();
-	studio.build(Side::Layers, Inspect::Layer, None);
+	studio.build(Side::Layers, None);
 	harness.run_steps(2);
 
 	controls.press(&crate::controls::Action::SaveClip);
@@ -3823,7 +3819,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		View::SoundOptions(name) => studio.sound_options(name),
 		View::Mix(view, opened) => studio.mix(*view, *opened),
 		View::MixMenu => studio.mix(MixView::Strips, None),
-		View::Build { side, inspect, index } => studio.build(*side, *inspect, *index),
+		View::Build { side, index } => studio.build(*side, *index),
 		View::Add(picking) => {
 			studio.seed_devices(add_devices());
 			studio.open_add(*picking);
@@ -3833,19 +3829,19 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.open_add(Some(AddKind::Guest));
 		}
 		View::KeepClear { .. } => {
-			studio.build(Side::Layers, Inspect::Layer, Some(0));
+			studio.build(Side::Layers, Some(0));
 			studio.more();
 		}
-		View::Menu => studio.build(Side::Layers, Inspect::Layer, Some(1)),
+		View::Menu => studio.build(Side::Layers, Some(1)),
 		View::More | View::Published => {
-			studio.build(Side::Layers, Inspect::Layer, Some(1));
+			studio.build(Side::Layers, Some(1));
 			studio.more();
 		}
 		View::Setting(setting) | View::OnAirSetting(setting) => studio.open(*setting),
 		View::ModsOn => studio.turn(Page::Mods),
 		View::PagesMenu => studio.turn(Page::Studio),
 		View::SettingAt(setting, _) => studio.open(*setting),
-		View::Linked => studio.build(Side::Layers, Inspect::Layer, Some(1)),
+		View::Linked => studio.build(Side::Layers, Some(1)),
 		View::Restart | View::CustomCanvas => studio.open(Setting::Show),
 		View::GuestsFailed => studio.open(Setting::Guests),
 		View::Health => studio.details(),
@@ -3866,9 +3862,9 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		}
 		View::OffAir(scene) => studio.edit_off_air(scene),
 		// The game's window, the back one of three over the black.
-		View::Dark => studio.build(Side::Layers, Inspect::Layer, Some(2)),
-		View::Stalled => studio.build(Side::Layers, Inspect::Layer, Some(1)),
-		View::Joined => studio.build(Side::Layers, Inspect::Layer, None),
+		View::Dark => studio.build(Side::Layers, Some(2)),
+		View::Stalled => studio.build(Side::Layers, Some(1)),
+		View::Joined => studio.build(Side::Layers, None),
 		View::Multiview { live, .. } => {
 			studio.multiview_alone(&["host", "highlight"]);
 			if *live {
@@ -3876,14 +3872,14 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 				studio.cue("Interview");
 			}
 		}
-		View::Drop(_) => studio.build(Side::Layers, Inspect::Layer, None),
+		View::Drop(_) => studio.build(Side::Layers, None),
 		View::Dual {
 			format,
 			index,
 			cued,
 			off_air,
 		} => {
-			studio.build(Side::Layers, Inspect::Layer, *index);
+			studio.build(Side::Layers, *index);
 			studio.edit_format(*format);
 			if let Some(cued) = cued {
 				studio.studio_mode(true);
@@ -3894,7 +3890,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			}
 		}
 		View::DualAdded => {
-			studio.build(Side::Layers, Inspect::Layer, None);
+			studio.build(Side::Layers, None);
 			studio.edit_format(moq_scene::Format::Portrait);
 			studio.edit_off_air("Break");
 			let source = Source::Clone { source: "host".into() };

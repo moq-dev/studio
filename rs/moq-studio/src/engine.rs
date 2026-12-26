@@ -400,16 +400,16 @@ impl State {
 
 	/// The sources whose pictures program draws, through clones: those the
 	/// scenes on air, including one leaving in a transition, and the top layer
-	/// [`place`](Self::placed), and the clip a stinger under way plays with
-	/// each mask its source's filters read.
+	/// [`place`](Self::placed), and the clip a stinger under way plays.
 	fn on_program(&self) -> BTreeSet<String> {
 		let collection = &self.collection;
-		let stinger = self.compositor.stinger().into_iter().flat_map(|clip| {
-			let filters = collection.video.get(clip).into_iter().flat_map(|video| &video.filters);
-			std::iter::once(clip).chain(masks(filters).map(String::as_str))
-		});
 		let mut shown = self.placed(self.compositor.on_air().map(Some).chain([None]));
-		shown.extend(stinger.map(|source| collection.capture(source).to_string()));
+		shown.extend(
+			self.compositor
+				.stinger()
+				.into_iter()
+				.map(|source| collection.capture(source).to_string()),
+		);
 		shown
 	}
 
@@ -430,15 +430,11 @@ impl State {
 	}
 
 	/// The sources whose pictures `scenes` place, `None` being the top layer,
-	/// through clones: each visible item's, of the scenes they draw, and each
-	/// mask's it reads.
+	/// including nested scenes and clones.
 	fn placed<'a>(&self, scenes: impl IntoIterator<Item = Option<&'a str>>) -> BTreeSet<String> {
 		let collection = &self.collection;
 		let items = scenes.into_iter().flat_map(|scene| self.drawn(scene));
-		items
-			.flat_map(|item| std::iter::once(&item.source).chain(masks(collection.filters(item))))
-			.map(|source| collection.capture(source).to_string())
-			.collect()
+		items.map(|item| collection.capture(&item.source).to_string()).collect()
 	}
 
 	/// The visible items the scene called `scene`, or the top layer for
@@ -466,7 +462,7 @@ impl State {
 	}
 
 	/// Finish a transition under way where it is going, the scene on program
-	/// staying as it is, keyframes included.
+	/// staying as it is.
 	pub fn end_transition(&mut self) {
 		self.compositor.end_transition(&self.sources);
 	}
@@ -515,7 +511,7 @@ impl State {
 
 	/// Cue the scene called `scene`, as its pad or hotkey does in Studio mode,
 	/// following renames as [`take`](Self::take) does; the name it was cued
-	/// by. Its keyframes and overlays start over, as the audience will see
+	/// by. Its overlays start over, as the audience will see
 	/// them, unless it was cued already. Cueing the scene on program leaves
 	/// nothing cued.
 	///
@@ -592,8 +588,7 @@ impl State {
 		Ok(scene)
 	}
 
-	/// Put the scene called `scene` in preview, unless it is there already,
-	/// where its keyframes play on.
+	/// Put the scene called `scene` in preview, unless it is there already.
 	fn stage(&mut self, scene: &str) {
 		if self.compositor.preview_scene() != Some(scene) {
 			self.compositor.set_preview(Some(scene.to_string()));
@@ -738,15 +733,6 @@ fn silence(
 		}
 	}
 	Ok((draft, muted, hidden))
-}
-
-/// The sources the masks among `filters` read: a mask's picture shapes what
-/// the program draws too.
-fn masks<'a>(filters: impl Iterator<Item = &'a moq_scene::Filter>) -> impl Iterator<Item = &'a String> {
-	filters.filter_map(|filter| match filter {
-		moq_scene::Filter::Mask { source, .. } => Some(source),
-		_ => None,
-	})
 }
 
 impl autosave::Document for State {
@@ -4255,7 +4241,7 @@ mod tests {
 	/// The clip a stinger plays rests ended between stingers without Health
 	/// counting it, while another media file that ended and is heard counts,
 	/// as does the clip once a scene on air places it. The program shows the
-	/// clip, and what its source's mask reads, while a stinger plays it.
+	/// clip while a stinger plays it.
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device; run by just render-sw"]
 	async fn the_program_rests_a_stinger_clip() {
@@ -4277,19 +4263,6 @@ mod tests {
 			source: "sting".into(),
 			cut: Duration::from_millis(300),
 		};
-		let matte = moq_scene::Source::Color {
-			color: moq_scene::Rgba([255, 255, 255, 255]),
-		};
-		loaded.collection.sources.insert("matte".into(), matte);
-		let mask = moq_scene::Filter::Mask {
-			source: "matte".into(),
-			mode: moq_scene::MaskMode::Alpha,
-		};
-		let video = moq_scene::Video {
-			filters: vec![mask],
-			..Default::default()
-		};
-		loaded.collection.video.insert("sting".into(), video);
 		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 		let engine = start(gpu, Vec::new(), dir.path(), autosave, loaded)
@@ -4323,7 +4296,7 @@ mod tests {
 			let state = &mut *state;
 			state.transition(transition, kio::clock::now()).unwrap();
 			let shown = state.shown();
-			assert!(shown.contains("sting") && shown.contains("matte"), "{shown:?}");
+			assert!(shown.contains("sting"), "{shown:?}");
 		}
 		let played = || async {
 			while engine.state.lock().unwrap().compositor.transitioning() {
@@ -4332,7 +4305,7 @@ mod tests {
 		};
 		kio::clock::timeout(TIMEOUT, played()).await.expect("the stinger ends");
 		let shown = engine.state.lock().unwrap().shown();
-		assert!(!shown.contains("sting") && !shown.contains("matte"), "{shown:?}");
+		assert!(!shown.contains("sting"), "{shown:?}");
 		kio::clock::timeout(TIMEOUT, ended()).await.expect("the clip rests");
 		let stopped = engine.local(kio::clock::now()).stopped;
 		assert_eq!(stopped, [rested("bed", false)]);

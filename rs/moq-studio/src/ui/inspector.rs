@@ -1,6 +1,6 @@
 //! The Studio page's inspector, always shown: the selected layer's source,
-//! shape, cut-out, and opacity first, and under More its place, crop, blend,
-//! filters, and what the mods on add, with its keyframes under Animate. With
+//! shape, cut-out, and opacity first, and under More its place, crop,
+//! filters, and what the mods on add. With
 //! no layer selected, the scene's settings that a mod on adds, if any.
 
 use super::build::{LayerAction, linked_note, shapes, shown_in};
@@ -14,7 +14,7 @@ const BORDER: f32 = 32.0;
 const SHADOW: f32 = 32.0;
 
 /// What More holds, as its disclosure says.
-const MORE: &str = "More (Position, Crop, Blend, Filters)";
+const MORE: &str = "More (Position, Crop, Filters)";
 
 /// What the inspector asked of the selected layer.
 enum Asked {
@@ -50,7 +50,7 @@ impl Panels {
 		});
 	}
 
-	/// The inspector's tabs, the layer's name and Animate, with a close
+	/// The inspector's selected layer, with a close
 	/// that clears the selection, or a Scene settings heading with no layer
 	/// selected, which has no accessible name so a scene pad named alike
 	/// still wins lookups by name.
@@ -72,7 +72,7 @@ impl Panels {
 				.show(ui, |ui| self.scene_inspector(ui));
 			return;
 		};
-		// Over the tabs' right end, without taking a row of its own.
+		// At the right end of the heading, without taking a row of its own.
 		let close = egui::Rect::from_min_size(
 			egui::pos2(ui.max_rect().right() - 24.0, ui.cursor().top()),
 			egui::Vec2::splat(24.0),
@@ -86,20 +86,12 @@ impl Panels {
 			self.select(None);
 			return;
 		}
-		let mut inspect = self.inspect;
-		super::shell::tabs(ui, &mut inspect, &[Inspect::Layer, Inspect::Animate], |tab| match tab {
-			Inspect::Layer => name.as_str(),
-			Inspect::Animate => "Animate",
-		});
-		self.inspect = inspect;
+		super::shell::tab_heading(ui, &name);
 		ui.add_space(4.0);
 		egui::ScrollArea::vertical()
 			.id_salt("inspector")
 			.auto_shrink(false)
-			.show(ui, |ui| match self.inspect {
-				Inspect::Layer => self.layer_inspector(ui),
-				Inspect::Animate => self.keyframes(ui),
-			});
+			.show(ui, |ui| self.layer_inspector(ui));
 	}
 
 	/// The selected layer's source, shape, cut-out, and opacity, and under
@@ -193,7 +185,7 @@ impl Panels {
 				let fillers: Vec<String> = collection
 					.sources
 					.iter()
-					.filter(|(_, other)| other.has_video() && !other.is_role() && !matches!(other, Source::Lut { .. }))
+					.filter(|(_, other)| other.has_video() && !other.is_role())
 					.map(|(name, _)| name.clone())
 					.collect();
 				let mut fill = filled.clone();
@@ -418,8 +410,8 @@ impl Panels {
 		self.fail(spot, result);
 	}
 
-	/// More, under the essentials: the selected layer's place, crop, blend,
-	/// filters, and color grade, its source's own crop and filters and its
+	/// More, under the essentials: the selected layer's place, crop,
+	/// and filters, its source's own crop and filters and its
 	/// watch for going dark, and what the mods on add. What it asked for,
 	/// and the picture it moved the layer in by hand, if it did.
 	fn more_ui(
@@ -604,57 +596,7 @@ impl Panels {
 			}
 		}
 
-		section(ui, "Blend and filters");
-		let luts: Vec<String> = collection
-			.sources
-			.iter()
-			.filter(|(_, source)| matches!(source, Source::Lut { .. }))
-			.map(|(name, _)| name.clone())
-			.collect();
-		// Color grade picks from the show's LUTs, so it waits for one.
-		if !luts.is_empty() {
-			let graded = item
-				.filters
-				.iter()
-				.position(|filter| matches!(filter, Filter::Lut { .. }));
-			let mut grade = graded.and_then(|at| match &item.filters[at] {
-				Filter::Lut { source, .. } => Some(source.clone()),
-				_ => None,
-			});
-			let before = grade.clone();
-			ui.horizontal(|ui| {
-				let label = ui.label("Color grade");
-				egui::ComboBox::from_id_salt("grade")
-					.selected_text(grade.as_deref().unwrap_or("None"))
-					.show_ui(ui, |ui| {
-						ui.selectable_value(&mut grade, None, "None");
-						for lut in &luts {
-							ui.selectable_value(&mut grade, Some(lut.clone()), lut);
-						}
-					})
-					.response
-					.labelled_by(label.id)
-					.on_hover_text("A LUT source's look over the layer");
-			});
-			if grade != before {
-				let mut filters = item.filters.clone();
-				match (graded, grade) {
-					(Some(at), Some(source)) => filters[at] = Filter::Lut { source, amount: 1.0 },
-					(Some(at), None) => drop(filters.remove(at)),
-					(None, Some(source)) => filters.push(Filter::Lut { source, amount: 1.0 }),
-					(None, None) => {}
-				}
-				let label = format!("Grade `{name}`");
-				asked = Some(Asked::Item(
-					Item {
-						filters,
-						..item.clone()
-					},
-					label,
-					None,
-				));
-			}
-		}
+		section(ui, "Filters");
 		if let Some(video) = collection.video.get(&item.source)
 			&& !video.filters.is_empty()
 		{
@@ -725,14 +667,14 @@ impl Panels {
 				Source::Broadcast { .. } => {
 					"Leave this broadcast out of the program and list it in the composition, for viewers \
 					 to play from its publisher and place over the program as the studio does. Every \
-					 player must reproduce how it is placed, so it takes no filter but opacity, no blend \
-					 mode, no shape, and not its background removed."
+					 player must reproduce how it is placed, so it takes no filter but opacity, \
+					 no shape, and not its background removed."
 				}
 				_ => {
 					"Publish this source's own track to the relay as a broadcast of its own, for viewers \
 					 to place over the program as the composition says, and leave it out of the program. \
 					 It encodes for as long as it is published. Every player must reproduce how it is \
-					 placed, so it takes no filter but opacity, no blend mode, no shape, and not its \
+					 placed, so it takes no filter but opacity, no shape, and not its \
 					 background removed, since its track keeps the background."
 				}
 			};
@@ -768,7 +710,7 @@ impl Panels {
 		asked.map(|asked| (asked, moved))
 	}
 
-	/// The filters in order of `selection`, a layer's blend mode, a source's
+	/// The filters in order of `selection`, a source's
 	/// crop, and copying and pasting the filters; the look an edit asked for,
 	/// its label, and its gesture. `id` keeps two on one page apart.
 	fn look_ui(
@@ -780,19 +722,6 @@ impl Panels {
 	) -> Option<(Look, String, Option<u64>)> {
 		let look = selection.look(collection)?;
 		let what = selection.describe(collection);
-		// What a mask can show, a picture of its own, and what a LUT reads.
-		let pictures: Vec<String> = collection
-			.sources
-			.iter()
-			.filter(|(_, source)| source.has_video() && source.opens())
-			.map(|(name, _)| name.clone())
-			.collect();
-		let luts: Vec<String> = collection
-			.sources
-			.iter()
-			.filter(|(_, source)| matches!(source, Source::Lut { .. }))
-			.map(|(name, _)| name.clone())
-			.collect();
 		let mut next = look.clone();
 		let mut action: Option<(String, Option<u64>)> = None;
 		ui.push_id(id, |ui| {
@@ -808,7 +737,7 @@ impl Panels {
 			for (index, filter) in next.filters.iter_mut().enumerate() {
 				ui.push_id(index, |ui| {
 					ui.horizontal_wrapped(|ui| {
-						if let Some(gesture) = filter_ui(ui, filter, &pictures, &luts, &mut self.gestures) {
+						if let Some(gesture) = filter_ui(ui, filter, &mut self.gestures) {
 							action = Some((format!("Set {} on {what}", filter_name(filter)), gesture));
 						}
 						if ui
@@ -840,7 +769,7 @@ impl Panels {
 			ui.horizontal(|ui| {
 				let add = ui.add(kit::button(Icon::Add, "Add a filter"));
 				egui::Popup::menu(&add).show(|ui| {
-					for filter in templates(&pictures, &luts) {
+					for filter in templates() {
 						if ui.button(filter_name(&filter)).clicked() {
 							action = Some((format!("Add {} to {what}", filter_name(&filter)), None));
 							next.filters.push(filter);
@@ -869,24 +798,6 @@ impl Panels {
 					ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
 				}
 			});
-			if let Some(blend) = &mut next.blend {
-				ui.horizontal(|ui| {
-					let label = ui.label("Blend");
-					let before = *blend;
-					egui::ComboBox::from_id_salt("blend")
-						.selected_text(blend_name(*blend))
-						.show_ui(ui, |ui| {
-							for mode in Blend::ALL {
-								ui.selectable_value(blend, mode, blend_name(mode));
-							}
-						})
-						.response
-						.labelled_by(label.id);
-					if *blend != before {
-						action = Some((format!("Set the blend mode of {what}"), None));
-					}
-				});
-			}
 		});
 		let (label, gesture) = action?;
 		Some((next, label, gesture))
@@ -1146,194 +1057,6 @@ impl Panels {
 			}
 		}
 	}
-
-	/// The selected layer's keyframes: when each is, how the layer eases into
-	/// it, and how far it takes the layer from where it rests.
-	fn keyframes(&mut self, ui: &mut Ui) {
-		let engine = self.engine.clone();
-		let mut state = engine.state.lock().unwrap();
-		self.follow_reloads(&state);
-		let selected = self.selection.clone().and_then(|picked| {
-			let item = picked.item(state.collection())?.clone();
-			Some((picked, item))
-		});
-		let Some((Picked { layer, index }, item)) = selected else {
-			ui.label("Select a layer to animate it.");
-			return;
-		};
-		if layer.scene.is_none() {
-			ui.label("An always-on-top layer plays over every scene, so it has no keyframes to play.");
-			return;
-		}
-		let spot = Spot::Layer(layer.clone(), item.source.clone());
-		let what = format!("`{}`", item.source);
-		let mut play = false;
-		// Play replays a scene open off air in its own picture, never on air.
-		let replays = match self.off_air(&state) {
-			Some(_) => "Play the keyframes of the scene open off air again from the start, in its own picture only",
-			None => "Play the keyframes of the scene on air again from the start, on air",
-		};
-		ui.horizontal(|ui| {
-			ui.strong(format!("Keyframes of {what}"));
-			ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-				play = ui.add(kit::button(Icon::Play, "Play")).on_hover_text(replays).clicked();
-			});
-		});
-		ui.label(
-			egui::RichText::new(
-				"Each keyframe moves the layer away from where it rests, so dragging it on the picture \
-				 moves its whole animation. They play once, from when its scene goes on, and the last \
-				 one holds.",
-			)
-			.color(kit::DIM)
-			.font(kit::ui(12.0)),
-		);
-
-		let mut next = item.keyframes.clone();
-		let mut action: Option<(String, Option<u64>)> = None;
-		let mut remove = None;
-		{
-			for at in 0..next.len() {
-				// Between its neighbors, so the keyframes stay in order.
-				let earliest = at.checked_sub(1).map_or(0, |before| next[before].at.as_millis() as u64);
-				let latest = next.get(at + 1).map_or(u64::MAX, |after| after.at.as_millis() as u64);
-				let keyframe = &mut next[at];
-				ui.push_id(at, |ui| {
-					ui.horizontal_wrapped(|ui| {
-						let mut millis = keyframe.at.as_millis() as u64;
-						let response = ui
-							.add(egui::DragValue::new(&mut millis).range(earliest..=latest).suffix(" ms"))
-							.on_hover_text("How long after its scene goes on");
-						if let Some(gesture) = changed(&response, &mut self.gestures) {
-							keyframe.at = Duration::from_millis(millis);
-							action = Some((format!("Time a keyframe of {what}"), gesture));
-						}
-						let before = keyframe.ease;
-						egui::ComboBox::from_id_salt("ease")
-							.selected_text(ease_name(keyframe.ease))
-							.show_ui(ui, |ui| {
-								for ease in Ease::ALL {
-									ui.selectable_value(&mut keyframe.ease, ease, ease_name(ease));
-								}
-							})
-							.response
-							.on_hover_text("How the layer eases into this keyframe from the one before");
-						if keyframe.ease != before {
-							action = Some((format!("Ease a keyframe of {what}"), None));
-						}
-						let offsets = [
-							("x", &mut keyframe.x),
-							("y", &mut keyframe.y),
-							("width", &mut keyframe.width),
-							("height", &mut keyframe.height),
-						];
-						for (label, offset) in offsets {
-							ui.weak(label);
-							let response = ui.add(egui::DragValue::new(offset).suffix(" px"));
-							if let Some(gesture) = changed(&response, &mut self.gestures) {
-								action = Some((format!("Move a keyframe of {what}"), gesture));
-							}
-						}
-						let crop = &mut keyframe.crop;
-						let edges = [
-							("crop left", &mut crop.left),
-							("top", &mut crop.top),
-							("right", &mut crop.right),
-							("bottom", &mut crop.bottom),
-						];
-						for (label, edge) in edges {
-							ui.weak(label);
-							let response = ui.add(egui::DragValue::new(edge).range(0.0..=0.95).speed(0.002));
-							if let Some(gesture) = changed(&response, &mut self.gestures) {
-								action = Some((format!("Crop a keyframe of {what}"), gesture));
-							}
-						}
-						if ui.small_button("Remove").clicked() {
-							remove = Some(at);
-						}
-					});
-
-					let mut dropped = None;
-					for (index, filter) in keyframe.filters.iter_mut().enumerate() {
-						ui.push_id(index, |ui| {
-							ui.horizontal_wrapped(|ui| {
-								if let Some(gesture) = filter_ui(ui, filter, &[], &[], &mut self.gestures) {
-									let label = format!("Set {} on a keyframe of {what}", filter_name(filter));
-									action = Some((label, gesture));
-								}
-								if ui.small_button("Remove").clicked() {
-									dropped = Some(index);
-								}
-							});
-						});
-					}
-					if let Some(index) = dropped {
-						keyframe.filters.remove(index);
-						action = Some((format!("Remove a filter from a keyframe of {what}"), None));
-					}
-					// A keyframe's filters read no other source, so no LUT or mask.
-					egui::ComboBox::from_id_salt("add filter")
-						.selected_text("Add filter")
-						.show_ui(ui, |ui| {
-							for filter in templates(&[], &[]) {
-								if ui.selectable_label(false, filter_name(&filter)).clicked() {
-									let label = format!("Add {} to a keyframe of {what}", filter_name(&filter));
-									action = Some((label, None));
-									keyframe.filters.push(filter);
-								}
-							}
-						})
-						.response
-						.on_hover_text(
-							"Applied after the layer's own. Settings mix into the next keyframe's when \
-							 its filters are of the same kinds, in order, and otherwise change halfway.",
-						);
-					ui.separator();
-				});
-			}
-		}
-		if let Some(at) = remove {
-			next.remove(at);
-			action = Some((format!("Remove a keyframe from {what}"), None));
-		}
-		if ui
-			.add(kit::button(Icon::Add, "Add a keyframe"))
-			.on_hover_text("Half a second after the last, where the layer rests, with the last one's filters")
-			.clicked()
-		{
-			let keyframe = match next.last() {
-				Some(last) => Keyframe {
-					ease: last.ease,
-					filters: last.filters.clone(),
-					..Keyframe::new(last.at + Duration::from_millis(500))
-				},
-				None => Keyframe::new(Duration::ZERO),
-			};
-			next.push(keyframe);
-			action = Some((format!("Add a keyframe to {what}"), None));
-		}
-
-		if play {
-			match self.off_air(&state).map(str::to_string) {
-				// Replayed where it is drawn, never on program.
-				Some(cued) => state.compositor.set_preview(Some(cued)),
-				None => state.compositor.set_program_start(kio::clock::now()),
-			}
-		}
-		let Some((label, gesture)) = action else { return };
-		let result = edit(&mut state, label, gesture, |draft| {
-			draft.set_item(
-				&layer,
-				index,
-				Item {
-					keyframes: next,
-					..item
-				},
-			)
-		});
-		drop(state);
-		self.fail(spot, result);
-	}
 }
 
 /// Set the first opacity filter in `filters` to `amount`, the one the
@@ -1374,8 +1097,7 @@ fn remove_scene(state: &mut State, index: usize) -> anyhow::Result<()> {
 		});
 	}
 	if state.compositor.on_air().any(|on| on == name) {
-		// One only leaving in a transition lets the program it goes to finish,
-		// keeping its keyframes where they are.
+		// One only leaving in a transition lets the program it goes to finish.
 		if state.compositor.program_scene() != Some(name.as_str()) {
 			state.end_transition();
 		} else {
@@ -1463,7 +1185,7 @@ fn source_ui(ui: &mut Ui, collection: &Collection, current: &str) -> Option<Stri
 	let pictures: Vec<&String> = collection
 		.sources
 		.iter()
-		.filter(|(_, source)| source.has_video() && !matches!(source, Source::Lut { .. }))
+		.filter(|(_, source)| source.has_video())
 		.map(|(name, _)| name)
 		.collect();
 	let mut picked = None;

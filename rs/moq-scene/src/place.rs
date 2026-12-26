@@ -506,7 +506,7 @@ pub(crate) struct Placer {
 	/// Since the read when its place has been the worst.
 	worst: Option<Instant>,
 	/// How long its scene had been on as of the last render that drew it,
-	/// which tells it going on again and poses it by its keyframes.
+	/// which tells it when the scene goes on again.
 	since: Option<Duration>,
 	/// The item gliding from one place to the next as a move transition
 	/// eases, keyed by how many times it moved.
@@ -725,19 +725,9 @@ impl Placer {
 			return item.rect;
 		};
 		self.saved = Some(saved);
-		// Its keyframes move it from wherever it is placed alike, so a slot
-		// they leave it off the canvas from once they settle is no place to
-		// be, the one it is in included.
-		let settled = item.posed(Duration::MAX).rect;
-		let (w, h) = (canvas.width as f32, canvas.height as f32);
-		let fits = |rect: &Rect| {
-			let (x, y) = (rect.x + settled.x - saved.x, rect.y + settled.y - saved.y);
-			x >= 0.0 && y >= 0.0 && x + settled.width <= w && y + settled.height <= h
-		};
 		let slots: Vec<(Slot, Rect)> = Slot::ALL
 			.into_iter()
 			.filter_map(|slot| Some((slot, slot.rect(saved.width, saved.height, canvas)?)))
-			.filter(|(_, rect)| fits(rect))
 			.collect();
 		if let At::Slot(slot) = self.at
 			&& !slots.iter().any(|(fits, _)| *fits == slot)
@@ -751,8 +741,7 @@ impl Placer {
 			self.placement.heat = self.sight.heat(keep).unwrap_or_default();
 		}
 		if self.watched && !self.grabbed && !slots.is_empty() {
-			let posed = item.posed(self.since.unwrap_or_default()).rect;
-			self.choose(posed, saved, &slots, keep, canvas, now);
+			self.choose(saved, &slots, keep, canvas, now);
 		}
 
 		let target = self.target(saved, &slots);
@@ -820,28 +809,13 @@ impl Placer {
 	}
 
 	/// Move to the slot that matters least, if the time has come, for the
-	/// item saved at `saved` and drawn at `posed` there.
-	fn choose(
-		&mut self,
-		posed: Rect,
-		saved: Rect,
-		slots: &[(Slot, Rect)],
-		keep: &KeepClear,
-		canvas: Canvas,
-		now: Instant,
-	) {
+	/// item saved at `saved`.
+	fn choose(&mut self, saved: Rect, slots: &[(Slot, Rect)], keep: &KeepClear, canvas: Canvas, now: Instant) {
 		// Its place counts as the worst for as long as the reads show it.
 		let Some(seen) = self.sight.last else { return };
 		let heat = &self.placement.heat;
-		// Its keyframes move it from wherever it is placed alike, so a place
-		// covers what the item covers posed there.
-		let drawn = |rect: &Rect| Rect {
-			x: rect.x + posed.x - saved.x,
-			y: rect.y + posed.y - saved.y,
-			..posed
-		};
 		let cost = |slot: Option<Slot>, rect: &Rect| {
-			let (covered, over) = covered(heat, &drawn(rect), canvas);
+			let (covered, over) = covered(heat, rect, canvas);
 			let middle = if slot.is_some_and(|slot| !slot.corner()) {
 				MIDDLE
 			} else {
@@ -1780,63 +1754,6 @@ mod tests {
 			placer.place(&keeping(saved, keep), CANVAS, later.saturating_add(glide)),
 			to
 		);
-	}
-
-	/// What it covers is where its keyframes draw it: saved in the top left
-	/// but drawn over the minimap, it moves to where it is drawn clear of it,
-	/// and saved over the minimap but drawn in the top left, it stays. A slot
-	/// they would draw it off the canvas from is no place to go.
-	#[test]
-	fn it_keeps_clear_where_its_keyframes_draw_it() {
-		let top_left = Slot::TopLeft.rect(288.0, 288.0, CANVAS).unwrap();
-		let top_right = Slot::TopRight.rect(288.0, 288.0, CANVAS).unwrap();
-		for (saved, to, slot) in [
-			(top_left, top_right, Some(Slot::BottomLeft)),
-			(top_right, top_left, None),
-		] {
-			let start = Instant::now();
-			let mut placer = Placer::new(start);
-			let item = Item {
-				keyframes: vec![crate::Keyframe {
-					x: to.x - saved.x,
-					..crate::Keyframe::new(Duration::ZERO)
-				}],
-				..keeping(saved, KeepClear::default())
-			};
-			let mut now = start;
-			for _ in 0..40 {
-				placer.see(&read(MOVING, game), now);
-				placer.place(&item, CANVAS, now);
-				now = now.saturating_add(INTERVAL);
-			}
-			assert_eq!(placer.placement().slot, slot, "saved at {saved:?}");
-		}
-	}
-
-	/// A slot its keyframes, once settled, leave it off the canvas from is
-	/// left for where it is saved, even the one it is in.
-	#[test]
-	fn a_slot_its_keyframes_leave_off_the_canvas_is_left() {
-		let start = Instant::now();
-		let mut placer = Placer::new(start);
-		let saved = camera();
-		let mut now = run(&mut placer, saved, start, (0..8).map(|_| read(MOVING, game)));
-		assert_eq!(placer.placement().slot, Some(Slot::TopLeft));
-		let item = Item {
-			keyframes: vec![crate::Keyframe {
-				x: -350.0,
-				..crate::Keyframe::new(Duration::ZERO)
-			}],
-			..keeping(saved, KeepClear::default())
-		};
-		for _ in 0..8 {
-			placer.see(&read(MOVING, game), now);
-			placer.place(&item, CANVAS, now);
-			now = now.saturating_add(INTERVAL);
-		}
-		assert_eq!(placer.placement().slot, None);
-		assert_eq!(placer.place(&item, CANVAS, now), saved);
-		assert!(!placer.placement().slots.iter().any(|(slot, _)| *slot == Slot::TopLeft));
 	}
 
 	/// A gap in the reads while it looks starts the look over: it chooses

@@ -137,7 +137,6 @@ impl Engine {
 					"`{name}` is an overlay, which publishes no track of its own, so it has no past to replay"
 				)
 			}
-			Some(Source::Lut { .. }) => anyhow::bail!("`{name}` has no picture or sound to replay"),
 			// A local source's track is kept with or without a relay.
 			Some(_) => self
 				.program

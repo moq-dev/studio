@@ -421,7 +421,7 @@ impl Panels {
 		let fillers: Vec<String> = collection
 			.sources
 			.iter()
-			.filter(|(_, source)| source.has_video() && !source.is_role() && !matches!(source, Source::Lut { .. }))
+			.filter(|(_, source)| source.has_video() && !source.is_role())
 			.map(|(name, _)| name.clone())
 			.collect();
 		let slotted: Vec<&Item> = scene.items.iter().filter(|item| item.slot.is_some()).collect();

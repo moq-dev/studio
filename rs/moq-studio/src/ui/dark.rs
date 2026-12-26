@@ -196,18 +196,11 @@ pub(super) fn counted(dark: usize, stalled: usize) -> Option<String> {
 }
 
 /// Whether the scene called `scene` draws a layer that `lost` its picture,
-/// as `lost` says of a source: through the scenes it nests, and the masks
-/// its layers read, in either picture, and not one it hides.
+/// including nested scenes in either picture and excluding hidden items.
 pub(super) fn draws_lost(collection: &Collection, scene: &str, lost: impl Fn(&str) -> bool) -> bool {
 	let formats = moq_scene::Format::ALL.into_iter();
 	let mut drawn = formats.flat_map(|format| collection.drawn([Layer::scene(scene)], format));
-	drawn.any(|item| {
-		let masks = collection.filters(item).filter_map(|filter| match filter {
-			Filter::Mask { source, .. } => Some(source.as_str()),
-			_ => None,
-		});
-		std::iter::once(item.source.as_str()).chain(masks).any(&lost)
-	})
+	drawn.any(|item| lost(&item.source))
 }
 
 /// The amber badge in `rect`: a warning sign on amber.
@@ -441,22 +434,12 @@ mod tests {
 				color: moq_scene::Rgba([255, 0, 0, 255]),
 			},
 		);
-		let mut masked = Scene::new("Masked");
-		masked.items.push(Item {
-			filters: vec![Filter::Mask {
-				source: "cam".into(),
-				mode: MaskMode::default(),
-			}],
-			..Item::new("red", fill)
-		});
-		collection.scenes.push(masked);
 		let outer = collection.scenes[0].name.clone();
 		collection.validate().unwrap();
 		let lost = |name: &str| name == "cam";
 		assert!(draws_lost(&collection, "Inner", lost));
 		assert!(draws_lost(&collection, &outer, lost), "through the scene it nests");
 		assert!(!draws_lost(&collection, "Hidden", lost), "not what it hides");
-		assert!(draws_lost(&collection, "Masked", lost), "through the mask it reads");
 	}
 
 	/// The health dot names what the layers lost, and counts them.

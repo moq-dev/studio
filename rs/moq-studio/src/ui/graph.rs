@@ -191,7 +191,6 @@ impl Graph {
 			shown,
 		};
 		for (name, source) in &collection.sources {
-			// A LUT is only a filter's.
 			let group = match (source.has_video(), source.has_audio()) {
 				(false, false) => continue,
 				(true, false) => 0,
@@ -843,9 +842,6 @@ kind = "microphone"
 [sources.clip]
 kind = "media"
 path = "clip.mp4"
-[sources.grade]
-kind = "lut"
-path = "grade.cube"
 [sources.inset]
 kind = "scene"
 scene = "Inset"
@@ -902,13 +898,12 @@ sounds = ["clip"]
 				vec![r#"Scene("Main")"#],
 			]
 		);
-		// A hidden item keeps its wire, dimmed; the LUT has none.
+		// A hidden item keeps its wire, dimmed.
 		let hidden = graph
 			.edges
 			.iter()
 			.find(|edge| edge.wire.to == Node::Scene("Inset".into()));
 		assert!(!hidden.unwrap().shown);
-		assert!(graph.edges.iter().all(|edge| edge.wire.from != source("grade")));
 		// Only wires into scenes, the top layer, and audio scenes are made by hand.
 		let fixed = wire(Node::Scene("Inset".into()), source("inset"), Kind::Picture);
 		assert!(graph.edges.iter().any(|edge| edge.wire == fixed));

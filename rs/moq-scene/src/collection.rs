@@ -1,6 +1,5 @@
 //! The scene graph, and the TOML file a [`Collection`] saves to.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
@@ -495,7 +494,7 @@ impl Collection {
 	/// recorded and one at most safe, which can go on program, every item,
 	/// clone, audio, and video entry names a source that exists, a stinger
 	/// names a media source, and every crop and filter's settings are in
-	/// range, each filter naming a source of the kind it reads.
+	/// range.
 	pub fn validate(&self) -> Result<(), Error> {
 		self.canvas.validate()?;
 
@@ -550,15 +549,9 @@ impl Collection {
 						item.source
 					)));
 				}
-				let Some(source) = self.sources.get(&item.source) else {
+				if !self.sources.contains_key(&item.source) {
 					return Err(Error::Invalid(format!(
 						"{layer} places `{}`, which is not a source",
-						item.source
-					)));
-				};
-				if matches!(source, Source::Lut { .. }) {
-					return Err(Error::Invalid(format!(
-						"{layer} places `{}`, a LUT, which only a filter can name",
 						item.source
 					)));
 				}
@@ -582,7 +575,7 @@ impl Collection {
 				item.crop
 					.validate()
 					.map_err(|err| Error::Invalid(format!("{on}: {err}")))?;
-				self.validate_chain(&item.filters, &on)?;
+				validate_filters(&item.filters, &on)?;
 				if let Some(keep) = &item.keep_clear
 					&& keep.glide > KeepClear::LONGEST
 				{
@@ -597,33 +590,10 @@ impl Collection {
 						"{on} keeps clear in a slot, but its scene's arrangement places it; set it free first"
 					)));
 				}
-				if layer.scene.is_none() {
-					if item.keep_clear.is_some() {
-						return Err(Error::Invalid(format!(
-							"{on} keeps clear, but only a scene's item has a picture under it to keep clear of"
-						)));
-					}
-					if !item.keyframes.is_empty() {
-						return Err(Error::Invalid(format!(
-							"{on} has keyframes, but an always-on-top layer never goes on to start them"
-						)));
-					}
-					if let Some(Nested::Scene(scene)) = self.nested(&item.source)
-						&& let Some(keyed) = self.reached(scene).into_iter().find(|item| !item.keyframes.is_empty())
-					{
-						return Err(Error::Invalid(format!(
-							"{on} draws `{}` with keyframes, but an always-on-top layer never goes on to start them",
-							keyed.source
-						)));
-					}
-				}
-				if !item.keyframes.is_sorted_by_key(|keyframe| keyframe.at) {
-					return Err(Error::Invalid(format!("{on} has keyframes out of order")));
-				}
-				for keyframe in &item.keyframes {
-					keyframe
-						.validate()
-						.map_err(|err| Error::Invalid(format!("{on}: {err}")))?;
+				if layer.scene.is_none() && item.keep_clear.is_some() {
+					return Err(Error::Invalid(format!(
+						"{on} keeps clear, but only a scene's item has a picture under it to keep clear of"
+					)));
 				}
 			}
 		}
@@ -658,7 +628,7 @@ impl Collection {
 							"role `{name}` is filled by `{source}`, which is itself a role"
 						)));
 					}
-					Some(filled) if filled.has_video() && !matches!(filled, Source::Lut { .. }) => {}
+					Some(filled) if filled.has_video() => {}
 					_ => {
 						return Err(Error::Invalid(format!(
 							"role `{name}` is filled by `{source}`, which is not a source with a picture"
@@ -704,7 +674,7 @@ impl Collection {
 				.crop
 				.validate()
 				.map_err(|err| Error::Invalid(format!("{on}: {err}")))?;
-			self.validate_chain(&video.filters, &on)?;
+			validate_filters(&video.filters, &on)?;
 		}
 
 		for name in self.published.keys() {
@@ -849,7 +819,7 @@ impl Collection {
 	}
 
 	/// Refuse an item showing a source published independently that the
-	/// composition cannot carry: one blended or filtered past opacity, which
+	/// composition cannot carry: one filtered past opacity, which
 	/// not every player can reproduce, one keeping clear, which moves where
 	/// no player sees, or one in a scene another scene draws, which the
 	/// composition cannot place.
@@ -889,44 +859,12 @@ impl Collection {
 						"{on} cannot be in a slot, since viewers place it where its rect says"
 					)));
 				}
-				let keyframed = item.keyframes.iter().flat_map(|keyframe| &keyframe.filters);
-				let mut filters = self.filters(item).chain(keyframed);
-				if item.blend != Blend::Normal
-					|| !item.shape.is_square()
-					|| filters.any(|filter| !matches!(filter, Filter::Opacity { .. }))
-				{
+				let mut filters = self.filters(item);
+				if !item.shape.is_square() || filters.any(|filter| !matches!(filter, Filter::Opacity { .. })) {
 					return Err(Error::Invalid(format!(
-						"{on} takes no filter but opacity, no blend mode, and no shape, which every player must reproduce"
+						"{on} takes no filter but opacity, and no shape, which every player must reproduce"
 					)));
 				}
-			}
-		}
-		Ok(())
-	}
-
-	/// Check `filters` are in range and name sources of the kind they read.
-	fn validate_chain(&self, filters: &[Filter], on: &str) -> Result<(), Error> {
-		validate_filters(filters, on)?;
-		for filter in filters {
-			let (name, ok, wanted) = match filter {
-				Filter::Lut { source, .. } => (
-					source,
-					matches!(self.sources.get(source), Some(Source::Lut { .. })),
-					"a LUT",
-				),
-				Filter::Mask { source, .. } => (
-					source,
-					self.sources
-						.get(source)
-						.is_some_and(|source| source.has_video() && source.opens()),
-					"a source with a picture of its own",
-				),
-				_ => continue,
-			};
-			if !ok {
-				return Err(Error::Invalid(format!(
-					"{on}: a filter names `{name}`, which is not {wanted}"
-				)));
 			}
 		}
 		Ok(())
@@ -1139,10 +1077,6 @@ impl Ease {
 			Self::InOut if linear < 0.5 => 4.0 * linear.powi(3),
 			Self::InOut => 1.0 - (2.0 - 2.0 * linear).powi(3) / 2.0,
 		}
-	}
-
-	fn is_default(&self) -> bool {
-		*self == Self::default()
 	}
 }
 
@@ -1384,16 +1318,6 @@ pub struct Item {
 	/// This item's own filters, applied after its source's.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub filters: Vec<Filter>,
-	/// How the filtered picture mixes with what is under it.
-	#[serde(default, skip_serializing_if = "Blend::is_normal")]
-	pub blend: Blend,
-	/// How the item moves away from and back to where it rests, from when its
-	/// scene goes on, in order of time. It plays once: before the first
-	/// keyframe the item holds that one, and after the last it holds the last.
-	/// A top-layer item has none, nor does a scene it draws, since the top
-	/// layer never goes on.
-	#[serde(default, skip_serializing_if = "Vec::is_empty")]
-	pub keyframes: Vec<Keyframe>,
 	/// Whether it moves itself off what matters in the picture under it, and
 	/// what that is. Its rect gives its size, and where it rests until it
 	/// first moves; the [`Compositor`](crate::Compositor) chooses where it
@@ -1419,8 +1343,6 @@ impl PartialEq for Item {
 			shape,
 			crop,
 			filters,
-			blend,
-			keyframes,
 			keep_clear,
 		} = self;
 		*source == other.source
@@ -1434,8 +1356,6 @@ impl PartialEq for Item {
 			&& *shape == other.shape
 			&& *crop == other.crop
 			&& *filters == other.filters
-			&& *blend == other.blend
-			&& *keyframes == other.keyframes
 			&& *keep_clear == other.keep_clear
 	}
 }
@@ -1475,67 +1395,8 @@ impl Item {
 			shape: Shape::default(),
 			crop: Crop::default(),
 			filters: Vec::new(),
-			blend: Blend::Normal,
-			keyframes: Vec::new(),
 			keep_clear: None,
 		}
-	}
-
-	/// The item as it is drawn `since` its scene went on: moved, resized,
-	/// cropped, and filtered by its keyframes, which the result has none of.
-	pub fn posed(&self, since: Duration) -> Cow<'_, Self> {
-		let Some(offset) = self.offset(since) else {
-			return Cow::Borrowed(self);
-		};
-		let mut filters = self.filters.clone();
-		filters.extend(offset.filters);
-		Cow::Owned(Self {
-			id: self.id,
-			source: self.source.clone(),
-			slot: self.slot,
-			format: self.format,
-			portrait: self.portrait,
-			auto: self.auto,
-			rect: Rect {
-				x: self.rect.x + offset.x,
-				y: self.rect.y + offset.y,
-				// A size shrunk past nothing draws nothing.
-				width: (self.rect.width + offset.width).max(0.0),
-				height: (self.rect.height + offset.height).max(0.0),
-			},
-			visible: self.visible,
-			locked: self.locked,
-			shape: self.shape,
-			crop: self.crop.then(&offset.crop),
-			filters,
-			blend: self.blend,
-			keyframes: Vec::new(),
-			keep_clear: self.keep_clear,
-		})
-	}
-
-	/// Where `since` falls among the keyframes, so two times that settle the
-	/// same pose the item the same.
-	pub(crate) fn settled(&self, since: Duration) -> Settled {
-		match (self.keyframes.first(), self.keyframes.last()) {
-			(Some(first), _) if since < first.at => Settled::Before,
-			(Some(_), Some(last)) if since < last.at => Settled::At(since),
-			_ => Settled::After,
-		}
-	}
-
-	/// How far the keyframes take the item from where it rests `since` its
-	/// scene went on, or `None` if it has none.
-	fn offset(&self, since: Duration) -> Option<Keyframe> {
-		let next = self.keyframes.iter().position(|keyframe| keyframe.at > since);
-		let (from, to) = match next {
-			None => return self.keyframes.last().cloned(),
-			Some(0) => return self.keyframes.first().cloned(),
-			Some(next) => (&self.keyframes[next - 1], &self.keyframes[next]),
-		};
-		// `to` is later than `since`, and `from` no later, so the span is not empty.
-		let linear = (since - from.at).as_secs_f32() / (to.at - from.at).as_secs_f32();
-		Some(from.toward(to, to.ease.apply(linear)))
 	}
 }
 
@@ -1592,16 +1453,6 @@ impl Default for KeepClear {
 			glide: Self::default_glide(),
 		}
 	}
-}
-
-/// Where a moment falls among an item's keyframes: holding the first, between
-/// two at that moment, or holding the last. Keyframes at the same moment jump,
-/// so the first keyframe's moment is not the same as before it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Settled {
-	Before,
-	At(Duration),
-	After,
 }
 
 /// The outline an item is cut to, and a border drawn inside it.
@@ -1673,90 +1524,6 @@ fn is_white(color: &Rgba) -> bool {
 	*color == white()
 }
 
-/// Where an item is at a moment after its scene goes on, as an offset from
-/// where it rests, so moving the item moves its whole animation.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Keyframe {
-	/// How long after the item's scene goes on.
-	#[serde(with = "humantime_serde")]
-	pub at: Duration,
-	/// How the item eases into this keyframe from the one before.
-	#[serde(default, skip_serializing_if = "Ease::is_default")]
-	pub ease: Ease,
-	/// Canvas pixels added to the item's left edge.
-	#[serde(default, skip_serializing_if = "is_zero")]
-	pub x: f32,
-	/// Canvas pixels added to the item's top edge.
-	#[serde(default, skip_serializing_if = "is_zero")]
-	pub y: f32,
-	/// Canvas pixels added to the item's width.
-	#[serde(default, skip_serializing_if = "is_zero")]
-	pub width: f32,
-	/// Canvas pixels added to the item's height.
-	#[serde(default, skip_serializing_if = "is_zero")]
-	pub height: f32,
-	/// Trimmed from what the item's crop leaves, as a push-in does.
-	#[serde(default, skip_serializing_if = "Crop::is_none")]
-	pub crop: Crop,
-	/// Applied after the item's own. Each one's settings mix into the next
-	/// keyframe's when the two lists pair up by kind, in order, and otherwise
-	/// change halfway. None reads another source.
-	#[serde(default, skip_serializing_if = "Vec::is_empty")]
-	pub filters: Vec<Filter>,
-}
-
-impl Keyframe {
-	/// The item where it rests, `at` after its scene goes on.
-	pub fn new(at: Duration) -> Self {
-		Self {
-			at,
-			ease: Ease::default(),
-			x: 0.0,
-			y: 0.0,
-			width: 0.0,
-			height: 0.0,
-			crop: Crop::default(),
-			filters: Vec::new(),
-		}
-	}
-
-	/// `progress` of the way from this keyframe's offset to `to`'s.
-	fn toward(&self, to: &Self, progress: f32) -> Self {
-		let mix = |from: f32, to: f32| mix(from, to, progress);
-		let paired = self.filters.len() == to.filters.len();
-		let pairs = self.filters.iter().zip(&to.filters);
-		let filters = paired.then(|| pairs.map(|(from, to)| from.toward(to, progress)).collect());
-		Self {
-			at: to.at,
-			ease: to.ease,
-			x: mix(self.x, to.x),
-			y: mix(self.y, to.y),
-			width: mix(self.width, to.width),
-			height: mix(self.height, to.height),
-			crop: self.crop.toward(&to.crop, progress),
-			filters: filters
-				.flatten()
-				.unwrap_or_else(|| if progress < 0.5 { &self.filters } else { &to.filters }.clone()),
-		}
-	}
-
-	fn validate(&self) -> Result<(), String> {
-		let offsets = [self.x, self.y, self.width, self.height];
-		if !offsets.iter().all(|offset| offset.is_finite()) {
-			return Err(format!("a keyframe at {:?} offsets by {offsets:?}", self.at));
-		}
-		self.crop.validate()?;
-		if let Some(source) = self.filters.iter().find_map(Filter::source) {
-			return Err(format!(
-				"a keyframe at {:?} has a filter reading `{source}`; a keyframe's filters read no other source",
-				self.at
-			));
-		}
-		self.filters.iter().try_for_each(Filter::validate)
-	}
-}
-
 fn is_zero(value: &f32) -> bool {
 	*value == 0.0
 }
@@ -1779,8 +1546,7 @@ fn is_true(value: &bool) -> bool {
 /// a scene with moq-scene draws it the same way, and it travels in a composition as
 /// its name and settings. The CSS ones mean what the CSS Filter Effects
 /// function of the same name does, in the gamma-encoded sRGB the canvas holds,
-/// with lengths in canvas pixels. A filter naming another source uses that
-/// source's picture as it arrives, without its filters.
+/// with lengths in canvas pixels.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Filter {
@@ -1859,59 +1625,11 @@ pub enum Filter {
 		/// From 0 to 1.
 		spill: f32,
 	},
-	/// Make what is too dark or too bright transparent, by Rec. 709 luma.
-	///
-	/// Luma from `min` to `max` stays opaque, and over `smoothness` past
-	/// either end fades out.
-	LumaKey {
-		/// From 0 to 1.
-		min: f32,
-		/// From `min` to 1.
-		max: f32,
-		/// From 0 to 1.
-		smoothness: f32,
-	},
-	/// Look each color up in a [`Source::Lut`]'s table, as a color grade does.
-	Lut {
-		/// The [`Source::Lut`].
-		source: String,
-		/// From 0 (the picture as it is) to 1 (fully graded).
-		amount: f32,
-	},
-	/// Keep the picture only where another source's picture, stretched over
-	/// the item, is opaque, as CSS `mask-image` does.
-	Mask {
-		/// A source with a picture of its own: not a clone.
-		source: String,
-		/// What of the mask's picture counts.
-		#[serde(default)]
-		mode: MaskMode,
-	},
-}
-
-/// What of a mask's picture keeps the picture under it, as CSS `mask-mode`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MaskMode {
-	/// Its opacity.
-	#[default]
-	Alpha,
-	/// Its Rec. 709 luma times its opacity, so white keeps and black hides.
-	Luminance,
 }
 
 impl Filter {
-	/// The source whose picture or table this filter reads, if any.
-	pub fn source(&self) -> Option<&str> {
-		match self {
-			Self::Lut { source, .. } | Self::Mask { source, .. } => Some(source),
-			_ => None,
-		}
-	}
-
 	/// `progress` of the way from this filter's settings to `other`'s, or
-	/// `None` if they are of different kinds or read different sources or
-	/// mask modes. A mix of valid settings is valid.
+	/// `None` if they are of different kinds. A mix of valid settings is valid.
 	pub(crate) fn toward(&self, other: &Self, progress: f32) -> Option<Self> {
 		let mix = |from: f32, to: f32| mix(from, to, progress);
 		let color = |from: Rgba, to: Rgba| from.toward(&to, progress);
@@ -1962,33 +1680,8 @@ impl Filter {
 				smoothness: mix(*smoothness, *smoothness2),
 				spill: mix(*spill, *spill2),
 			},
-			(
-				Self::LumaKey { min, max, smoothness },
-				Self::LumaKey {
-					min: min2,
-					max: max2,
-					smoothness: smoothness2,
-				},
-			) => Self::LumaKey {
-				min: mix(*min, *min2),
-				max: mix(*max, *max2),
-				smoothness: mix(*smoothness, *smoothness2),
-			},
-			(Self::Lut { source, amount: a }, Self::Lut { source: to, amount: b }) if source == to => Self::Lut {
-				source: source.clone(),
-				amount: mix(*a, *b),
-			},
-			(Self::Mask { .. }, Self::Mask { .. }) if self == other => self.clone(),
 			_ => return None,
 		})
-	}
-
-	/// The source this filter reads, to rename it.
-	pub(crate) fn source_mut(&mut self) -> Option<&mut String> {
-		match self {
-			Self::Lut { source, .. } | Self::Mask { source, .. } => Some(source),
-			_ => None,
-		}
 	}
 
 	fn validate(&self) -> Result<(), String> {
@@ -2032,67 +1725,7 @@ impl Filter {
 				unit("smoothness", smoothness)?;
 				unit("spill", spill)
 			}
-			Self::LumaKey { min, max, smoothness } => {
-				unit("luma min", min)?;
-				unit("luma max", max)?;
-				unit("smoothness", smoothness)?;
-				check(min <= max, || format!("luma min {min} is over max {max}"))
-			}
-			Self::Lut { amount, .. } => unit("LUT amount", amount),
-			Self::Mask { .. } => Ok(()),
 		}
-	}
-}
-
-/// How an item's picture mixes with what is under it, as CSS
-/// `mix-blend-mode`, by the formulas of the Compositing and Blending spec.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[expect(missing_docs, reason = "each is the CSS blend mode of the same name")]
-pub enum Blend {
-	/// Drawn over, as without a blend mode.
-	#[default]
-	Normal,
-	Multiply,
-	Screen,
-	Overlay,
-	Darken,
-	Lighten,
-	ColorDodge,
-	ColorBurn,
-	HardLight,
-	SoftLight,
-	Difference,
-	Exclusion,
-	Hue,
-	Saturation,
-	Color,
-	Luminosity,
-}
-
-impl Blend {
-	/// Every mode, in the CSS spec's order.
-	pub const ALL: [Self; 16] = [
-		Self::Normal,
-		Self::Multiply,
-		Self::Screen,
-		Self::Overlay,
-		Self::Darken,
-		Self::Lighten,
-		Self::ColorDodge,
-		Self::ColorBurn,
-		Self::HardLight,
-		Self::SoftLight,
-		Self::Difference,
-		Self::Exclusion,
-		Self::Hue,
-		Self::Saturation,
-		Self::Color,
-		Self::Luminosity,
-	];
-
-	fn is_normal(&self) -> bool {
-		*self == Self::Normal
 	}
 }
 
@@ -2361,7 +1994,7 @@ pub enum Source {
 		height: u32,
 		/// Whether its CSS timeline starts over each time a scene showing it
 		/// goes on program, or into preview while program does not show it,
-		/// as keyframes do, rather than running on from when it opened, as a
+		/// rather than running on from when it opened, as a
 		/// clock should.
 		#[serde(default = "yes", skip_serializing_if = "is_true")]
 		restart: bool,
@@ -2382,19 +2015,11 @@ pub enum Source {
 		/// The source cloned: one with a picture, and not itself a clone.
 		source: String,
 	},
-	/// A 3D color lookup table for [`Filter::Lut`], from an Adobe or Resolve
-	/// `.cube` file. It has no picture or sound of its own.
-	Lut {
-		/// The file, relative to the scene file's directory unless absolute.
-		path: PathBuf,
-	},
 	/// Where instant replays play: the recent past of the program or another
 	/// source, on demand through [`Feed::replay`](crate::source::Feed::replay).
 	/// Transparent while nothing plays.
 	Replay,
-	/// Another scene, drawn whole at its own size, as a picture. Its
-	/// items' keyframes play from when the scene drawing it goes on, as that
-	/// scene's own items' do, so the top layer cannot draw one with keyframes.
+	/// Another scene, drawn whole at its own size, as a picture.
 	/// A scene cannot draw itself, even through other scenes.
 	Scene {
 		/// The scene drawn.
@@ -2431,13 +2056,13 @@ pub enum Source {
 impl Source {
 	/// Whether the source has a picture to place in a scene.
 	pub fn has_video(&self) -> bool {
-		!matches!(self, Self::Microphone { .. } | Self::SystemAudio | Self::Lut { .. })
+		!matches!(self, Self::Microphone { .. } | Self::SystemAudio)
 	}
 
-	/// The file an image, media, or LUT source reads.
+	/// The file an image or media source reads.
 	pub(crate) fn path(&self) -> Option<&std::path::Path> {
 		match self {
-			Self::Image { path } | Self::Media { path, .. } | Self::Lut { path } => Some(path),
+			Self::Image { path } | Self::Media { path, .. } => Some(path),
 			_ => None,
 		}
 	}
@@ -2445,7 +2070,7 @@ impl Source {
 	/// The file the source reads, to resolve or relativize it.
 	pub(crate) fn path_mut(&mut self) -> Option<&mut PathBuf> {
 		match self {
-			Self::Image { path } | Self::Media { path, .. } | Self::Lut { path } => Some(path),
+			Self::Image { path } | Self::Media { path, .. } => Some(path),
 			_ => None,
 		}
 	}
@@ -2944,23 +2569,6 @@ mod tests {
 				left: 0.25,
 				..Crop::default()
 			},
-			blend: Blend::Screen,
-			keyframes: vec![
-				Keyframe {
-					x: -740.0,
-					crop: Crop {
-						right: 0.5,
-						..Crop::default()
-					},
-					filters: vec![Filter::Blur { radius: 8.0 }],
-					..Keyframe::new(Duration::ZERO)
-				},
-				Keyframe {
-					ease: Ease::Out,
-					filters: vec![Filter::Blur { radius: 0.0 }],
-					..Keyframe::new(Duration::from_millis(400))
-				},
-			],
 			..Item::new("camera", rect)
 		});
 		collection
@@ -3012,24 +2620,15 @@ source = "cam"
 [video.cam-faded]
 filters = [{ kind = "opacity", amount = 0.5 }]
 
-[sources.grade]
-kind = "lut"
-path = "grade.cube"
-
 [[scenes]]
 name = "Main"
 safe = true
 items = [
 	{ source = "bg", rect = { x = 0, y = 0, width = 1280, height = 720 } },
-	{ source = "cam", rect = { x = 10, y = 10, width = 320, height = 180 }, visible = false, keyframes = [
-		{ at = "0s", x = -330, crop = { left = 0.2 }, filters = [{ kind = "opacity", amount = 0 }] },
-		{ at = "1.5s", ease = "out", filters = [{ kind = "opacity", amount = 1 }] },
-	] },
+	{ source = "cam", rect = { x = 10, y = 10, width = 320, height = 180 }, visible = false },
 	{ source = "cam-faded", rect = { x = 0, y = 0, width = 640, height = 360 }, filters = [{ kind = "opacity", amount = 0.8 }] },
-	{ source = "cam", rect = { x = 0, y = 0, width = 640, height = 360 }, crop = { left = 0.1, right = 0.1 }, blend = "soft_light", filters = [
+	{ source = "cam", rect = { x = 0, y = 0, width = 640, height = 360 }, crop = { left = 0.1, right = 0.1 }, filters = [
 		{ kind = "chroma_key", color = "#00ff00", similarity = 0.4, smoothness = 0.08, spill = 0.1 },
-		{ kind = "lut", source = "grade", amount = 0.7 },
-		{ kind = "mask", source = "bg", mode = "luminance" },
 		{ kind = "drop_shadow", x = 4, y = 4, blur = 8, color = "#00000080" },
 	] },
 ]
@@ -3106,25 +2705,6 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		assert_eq!(main.size, None, "the program's");
 		assert!(main.items[0].visible);
 		assert!(!main.items[1].visible);
-		assert_eq!(
-			main.items[1].keyframes,
-			[
-				Keyframe {
-					x: -330.0,
-					crop: Crop {
-						left: 0.2,
-						..Crop::default()
-					},
-					filters: vec![Filter::Opacity { amount: 0.0 }],
-					..Keyframe::new(Duration::ZERO)
-				},
-				Keyframe {
-					ease: Ease::Out,
-					filters: vec![Filter::Opacity { amount: 1.0 }],
-					..Keyframe::new(Duration::from_millis(1500))
-				},
-			]
-		);
 		assert_eq!(collection.capture("cam-faded"), "cam");
 		let filters: Vec<_> = collection.filters(&main.items[2]).collect();
 		assert_eq!(
@@ -3133,15 +2713,11 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 			"the source's filters, then the item's"
 		);
 		let keyed = &main.items[3];
-		assert_eq!(keyed.blend, Blend::SoftLight);
 		assert_eq!(keyed.crop.right, 0.1);
-		assert_eq!(
-			keyed.filters[2],
-			Filter::Mask {
-				source: "bg".into(),
-				mode: MaskMode::Luminance
-			}
-		);
+		assert!(matches!(
+			keyed.filters.as_slice(),
+			[Filter::ChromaKey { .. }, Filter::DropShadow { .. }]
+		));
 		assert_eq!(collection.top[0].source, "bg");
 	}
 
@@ -3313,27 +2889,12 @@ path = "sting.webm"
 		collection.top.push(Item::new("nobody", Rect::fill(&collection.canvas)));
 		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
 
-		// A LUT is only looked up, and a file source needs a file.
-		let mut collection = example();
-		collection.sources.insert(
-			"grade".into(),
-			Source::Lut {
-				path: "grade.cube".into(),
-			},
-		);
-		collection.validate().unwrap();
-		collection.top.push(Item::new("grade", Rect::fill(&collection.canvas)));
-		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
 		let media = Source::Media {
 			path: "".into(),
 			looping: true,
 			restart: false,
 		};
-		for source in [
-			Source::Lut { path: "".into() },
-			Source::Image { path: "".into() },
-			media,
-		] {
+		for source in [Source::Image { path: "".into() }, media] {
 			let mut collection = example();
 			collection.sources.insert("blank".into(), source.clone());
 			assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "{source:?}");
@@ -3470,56 +3031,10 @@ background = "remove"
 				smoothness: 0.1,
 				spill: 0.1,
 			},
-			Filter::LumaKey {
-				min: 0.8,
-				max: 0.2,
-				smoothness: 0.0,
-			},
 		];
 		for filter in bad {
 			let mut collection = example();
 			collection.scenes[0].items[0].filters = vec![filter.clone()];
-			assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "{filter:?}");
-		}
-	}
-
-	/// A LUT filter names a LUT, and a mask a source with a picture of its own,
-	/// since a mask draws its source's picture as it arrives.
-	#[test]
-	fn refuses_a_filter_reading_the_wrong_source() {
-		let lut = |source: &str| Filter::Lut {
-			source: source.into(),
-			amount: 1.0,
-		};
-		let mask = |source: &str| Filter::Mask {
-			source: source.into(),
-			mode: MaskMode::Alpha,
-		};
-		let mut collection = example();
-		collection.sources.insert(
-			"grade".into(),
-			Source::Lut {
-				path: "grade.cube".into(),
-			},
-		);
-		collection.scenes[0].items[0].filters = vec![lut("grade"), mask("logo")];
-		collection.validate().unwrap();
-
-		for filter in [
-			lut("logo"),
-			lut("nobody"),
-			mask("grade"),
-			mask("mic"),
-			mask("camera faded"),
-		] {
-			let mut collection = collection.clone();
-			collection.video.insert(
-				"camera".into(),
-				Video {
-					filters: vec![filter.clone()],
-					..Default::default()
-				},
-			);
 			assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "{filter:?}");
 		}
 	}
@@ -3654,125 +3169,6 @@ background = "remove"
 		assert_eq!(Crop::default().then(&item), item);
 	}
 
-	/// An item with keyframes `keyframes`, resting at (100, 50), 200x100.
-	fn animated(keyframes: Vec<Keyframe>) -> Item {
-		let rect = Rect {
-			x: 100.0,
-			y: 50.0,
-			width: 200.0,
-			height: 100.0,
-		};
-		Item {
-			filters: vec![Filter::Grayscale { amount: 1.0 }],
-			keyframes,
-			..Item::new("camera", rect)
-		}
-	}
-
-	/// Keyframes offset the item from where it rests, ease between each other,
-	/// and hold the first before it and the last after it.
-	#[test]
-	fn keyframes_offset_the_item_and_hold_at_the_ends() {
-		let item = animated(vec![
-			Keyframe {
-				x: -300.0,
-				width: -250.0,
-				crop: Crop {
-					left: 0.5,
-					..Crop::default()
-				},
-				filters: vec![Filter::Opacity { amount: 0.0 }],
-				..Keyframe::new(Duration::from_secs(1))
-			},
-			Keyframe {
-				ease: Ease::Linear,
-				filters: vec![Filter::Opacity { amount: 1.0 }],
-				..Keyframe::new(Duration::from_secs(2))
-			},
-		]);
-		let at = |millis| item.posed(Duration::from_millis(millis)).into_owned();
-
-		let first = at(0);
-		assert_eq!(first, at(1000), "held before the first keyframe");
-		assert_eq!(first.rect.x, -200.0);
-		assert_eq!(first.rect.width, 0.0, "a size shrunk past nothing is nothing");
-		assert_eq!(first.crop.left, 0.5);
-		assert_eq!(
-			first.filters,
-			[Filter::Grayscale { amount: 1.0 }, Filter::Opacity { amount: 0.0 }],
-			"after the item's own"
-		);
-		assert!(first.keyframes.is_empty());
-
-		let half = at(1500);
-		assert_eq!(half.rect.x, -50.0);
-		assert_eq!(half.rect.width, 75.0);
-		assert_eq!(half.crop.left, 0.25);
-		assert_eq!(half.filters[1], Filter::Opacity { amount: 0.5 });
-
-		let last = at(5000);
-		assert_eq!(last, at(2000), "held after the last keyframe");
-		assert_eq!(last.rect, item.rect);
-		assert_eq!(item.settled(Duration::from_secs(5)), Settled::After);
-		assert_eq!(item.settled(Duration::from_secs(2)), Settled::After);
-		assert_eq!(item.settled(Duration::ZERO), Settled::Before);
-		assert_eq!(
-			item.settled(Duration::from_secs(1)),
-			Settled::At(Duration::from_secs(1))
-		);
-
-		let still = Item::new("camera", item.rect);
-		assert!(matches!(still.posed(Duration::from_secs(1)), Cow::Borrowed(_)));
-	}
-
-	/// Keyframes at the same moment jump there, so the moment itself poses the
-	/// item as the later one, and before it as the earlier one.
-	#[test]
-	fn keyframes_at_one_moment_jump() {
-		let at = Duration::from_secs(1);
-		let item = animated(vec![
-			Keyframe {
-				x: -300.0,
-				..Keyframe::new(at)
-			},
-			Keyframe::new(at),
-		]);
-		assert_eq!(item.posed(Duration::ZERO).rect.x, -200.0);
-		assert_eq!(item.posed(at).rect.x, 100.0);
-		assert_ne!(item.settled(Duration::ZERO), item.settled(at));
-	}
-
-	#[test]
-	fn eases_start_and_land_slowly() {
-		assert_eq!(Ease::Linear.apply(0.5), 0.5);
-		assert_eq!(Ease::In.apply(0.5), 0.125);
-		assert_eq!(Ease::Out.apply(0.5), 0.875);
-		assert_eq!(Ease::InOut.apply(0.25), 0.0625);
-		assert_eq!(Ease::InOut.apply(0.5), 0.5);
-		for ease in Ease::ALL {
-			assert_eq!((ease.apply(-1.0), ease.apply(2.0)), (0.0, 1.0), "{ease:?}");
-		}
-	}
-
-	/// Filters that do not pair up by kind change halfway rather than mixing.
-	#[test]
-	fn unpaired_keyframe_filters_change_halfway() {
-		let item = animated(vec![
-			Keyframe {
-				filters: vec![Filter::Sepia { amount: 1.0 }],
-				..Keyframe::new(Duration::ZERO)
-			},
-			Keyframe {
-				ease: Ease::Linear,
-				filters: vec![Filter::Invert { amount: 1.0 }],
-				..Keyframe::new(Duration::from_secs(1))
-			},
-		]);
-		let filters = |millis| item.posed(Duration::from_millis(millis)).filters[1].clone();
-		assert_eq!(filters(499), Filter::Sepia { amount: 1.0 });
-		assert_eq!(filters(500), Filter::Invert { amount: 1.0 });
-	}
-
 	/// An item keeps clear with `keep_clear = {}`, of everything it can see,
 	/// writing only what differs from that.
 	#[test]
@@ -3856,53 +3252,6 @@ items = [
 	}
 
 	#[test]
-	fn refuses_keyframes_it_cannot_play() {
-		let at = |millis| Keyframe::new(Duration::from_millis(millis));
-		let cases = [
-			vec![at(500), at(100)],
-			vec![Keyframe { x: f32::NAN, ..at(0) }],
-			vec![Keyframe {
-				crop: Crop {
-					left: 0.6,
-					right: 0.6,
-					..Crop::default()
-				},
-				..at(0)
-			}],
-			vec![Keyframe {
-				filters: vec![Filter::Opacity { amount: 2.0 }],
-				..at(0)
-			}],
-			vec![Keyframe {
-				filters: vec![Filter::Lut {
-					source: "grade".into(),
-					amount: 1.0,
-				}],
-				..at(0)
-			}],
-		];
-		for keyframes in cases {
-			let mut collection = example();
-			collection.sources.insert(
-				"grade".into(),
-				Source::Lut {
-					path: "grade.cube".into(),
-				},
-			);
-			collection.scenes[0].items[0].keyframes = keyframes.clone();
-			assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "{keyframes:?}");
-		}
-
-		let mut collection = example();
-		collection.top[0].keyframes = vec![at(0)];
-		assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "the top layer");
-		// The same moment twice jumps.
-		collection.top[0].keyframes.clear();
-		collection.scenes[0].items[0].keyframes = vec![at(100), at(100)];
-		collection.validate().unwrap();
-	}
-
-	#[test]
 	fn refuses_duplicate_scenes() {
 		let mut collection = example();
 		collection.scenes.push(Scene::new("Scene"));
@@ -3945,8 +3294,7 @@ items = [
 
 	/// A scene source names a scene, and no scene draws itself, even through
 	/// others or a clone, shown or hidden. The top layer, drawn over the
-	/// program, cannot show it, nor a scene with keyframes, which it never
-	/// starts, and a mask cannot read a scene.
+	/// program, cannot show it.
 	#[test]
 	fn refuses_a_scene_drawing_itself() {
 		let fill = Rect::fill(&Canvas::default());
@@ -3993,27 +3341,6 @@ items = [
 				collection.top.push(Item::new("a", fill));
 			},
 			"an always-on-top layer shows `a`, which draws the program",
-		);
-		refused(
-			&|collection| {
-				let source = collection.scenes[0].items[0].source.clone();
-				collection.scenes[2].items.push(Item {
-					keyframes: vec![Keyframe::new(Duration::ZERO)],
-					..Item::new(source, fill)
-				});
-				collection.top.push(Item::new("a", fill));
-			},
-			"with keyframes, but an always-on-top layer never goes on to start them",
-		);
-		refused(
-			&|collection| {
-				let mask = Filter::Mask {
-					source: "b".into(),
-					mode: MaskMode::Alpha,
-				};
-				collection.scenes[0].items[0].filters.push(mask);
-			},
-			"which is not a source with a picture of its own",
 		);
 
 		// Showing a scene is not drawing it: `B` and `C` both show `C`.

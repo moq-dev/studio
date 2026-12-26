@@ -367,7 +367,7 @@ impl Panels {
 		let collection = state.collection();
 		// What a source shows or plays, a clone its source's, has a past only
 		// if something encodes it: not an image, a color, a web page, an
-		// overlay, a LUT, or a scene or the program drawn into another.
+		// overlay, or a scene or the program drawn into another.
 		collection
 			.sources
 			.keys()
@@ -378,7 +378,6 @@ impl Panels {
 					| Source::Color { .. }
 					| Source::Browser { .. }
 					| Source::Overlay { .. }
-					| Source::Lut { .. }
 					| Source::Scene { .. }
 					| Source::Program
 					| Source::Replay => None,

@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use moq_net::Path;
-use moq_scene::{Collection, Draft, Filter, History, Item, Layer, Slot, Source, Video};
+use moq_scene::{Collection, Draft, History, Item, Layer, Slot, Source};
 use url::Url;
 
 use crate::engine::{Engine, State};
@@ -621,16 +621,13 @@ impl Room {
 	}
 
 	/// Take the guest called `identity` off the program in `draft`: their
-	/// items, the items showing a clone of their sources, and the masks
-	/// reading them leave every layer, and their sound leaves every audio
+	/// items and clones leave every layer and their sound leaves every audio
 	/// scene. Returns whether that changed anything.
 	pub fn take_off(&self, draft: &mut Draft, identity: &str) -> Result<bool, moq_scene::Error> {
 		let before = draft.collection().clone();
 		let sources = self.sources_of(&before, identity);
 		let ours = |name: &str| sources.iter().any(|source| source == name);
-		// A clone shows the same capture, and a mask puts their picture on air.
 		let shows = |item: &Item| ours(before.capture(&item.source));
-		let reads = |filter: &Filter| filter.source().is_some_and(ours);
 
 		let placed: Vec<(Layer, usize)> = before
 			.layers()
@@ -642,33 +639,6 @@ impl Room {
 		// Back to front, so each index still names the item found.
 		for (layer, index) in placed.into_iter().rev() {
 			draft.remove_item(&layer, index)?;
-		}
-
-		let masked: Vec<(Layer, usize, Item)> = draft
-			.collection()
-			.layers()
-			.flat_map(|(layer, items)| {
-				let at = items
-					.iter()
-					.enumerate()
-					.filter(|(_, item)| item.filters.iter().any(reads));
-				at.map(move |(index, item)| (layer.clone(), index, item.clone()))
-					.collect::<Vec<_>>()
-			})
-			.collect();
-		for (layer, index, mut item) in masked {
-			item.filters.retain(|filter| !reads(filter));
-			draft.set_item(&layer, index, item)?;
-		}
-		let masked: Vec<(String, Video)> = before
-			.video
-			.iter()
-			.filter(|(_, video)| video.filters.iter().any(reads))
-			.map(|(name, video)| (name.clone(), video.clone()))
-			.collect();
-		for (name, mut video) in masked {
-			video.filters.retain(|filter| !reads(filter));
-			draft.set_video(&name, Some(video))?;
 		}
 
 		let mut scenes = draft.collection().audio_scenes.clone();
@@ -2001,11 +1971,7 @@ pub(crate) mod tests {
 		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		let mut collection = Collection::new();
 		let fill = moq_scene::Rect::fill(&collection.canvas);
-		let mask = Filter::Mask {
-			source: "alice".into(),
-			mode: Default::default(),
-		};
-		let gray = Filter::Grayscale { amount: 1.0 };
+		let gray = moq_scene::Filter::Grayscale { amount: 1.0 };
 		collection.sources.insert(
 			"alice".into(),
 			Source::Broadcast {
@@ -2027,14 +1993,9 @@ pub(crate) mod tests {
 			},
 		);
 		let mut bg = Item::new("bg", fill);
-		bg.filters = vec![mask.clone(), gray.clone()];
+		bg.filters = vec![gray.clone()];
 		collection.scenes[0].items = vec![bg, Item::new("alice", fill), Item::new("alice clone", fill)];
 		collection.top.push(Item::new("alice", fill));
-		let video = Video {
-			filters: vec![mask],
-			..Default::default()
-		};
-		collection.video.insert("bg".into(), video);
 		collection.validate().unwrap();
 		let start = collection.clone();
 
@@ -2049,7 +2010,6 @@ pub(crate) mod tests {
 			("bg", [gray].as_slice())
 		);
 		assert!(collection.top.is_empty());
-		assert!(!collection.video.contains_key("bg"));
 		for scene in &collection.audio_scenes {
 			assert!(scene.sounds.is_empty(), "{} still holds alice", scene.name);
 		}
