@@ -42,10 +42,11 @@ Implementation steps:
      `windows-build.yml`'s `windows` job and on its caller jobs
      (`nightly.yml`'s `windows`, `release-checks.yml`'s `windows`, and
      `release.yml`'s `release-checks`; keep workflow-level `contents: read`;
-     `windows-build.yml` is `workflow_call` only, never `pull_request`).
+     `windows-build.yml` runs by `workflow_call` or a writer's
+     `workflow_dispatch`, never `pull_request`).
    - Set `fetch-depth: 0` + `filter: blob:none` on checkout, and add pinned
      `kixel-ai/quest/.github/actions/setup-mbx@30239851d8b882026a69ec22d2e0c68ed79b5d22 # v0.39.22`
-     (`auth: oidc`) before `cargo build`.
+     (`auth: oidc`) before `just check-rust`.
 2. **Isolate OIDC `mbx` in `flatpak-cached.yml` via `.github/actions/flatpak-bundle`:**
    - Extract the shared Flatpak `apt-get`, Flathub SDK cache, `flatpak-builder`,
      `flatpak build-bundle`, `flatpak install`, and `packaging/flatpak/smoke.sh`
@@ -110,5 +111,4 @@ and `flatpak-cached.yml`.
 ## Related
 
 - [Parallelize release codegen-units and drop duplicate release macOS build](/quest/m0/ci-speed/release-codegen-and-dedup.md) - cuts the 6.5m single-core tail inside both Flatpak builds
-- [Close feature-matrix, Windows CI, and ignored-test filter blind spots](/quest/m0/dev-quality/ci-feature-and-windows-checks.md) - upgrades `windows-build.yml` from `cargo build` to `just check-rust && just test-rust`
 - [Studio's release checks finish in about 20 minutes](/quest/m0/release-checks-fast.md) - tracks future `public-windows` runner on the `windows` PC
