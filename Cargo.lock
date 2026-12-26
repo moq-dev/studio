@@ -4789,7 +4789,6 @@ dependencies = [
  "image",
  "keyring-core",
  "kio",
- "kodecs-v4l",
  "moq-audio",
  "moq-auth",
  "moq-json",
@@ -4799,6 +4798,7 @@ dependencies = [
  "moq-scene",
  "moq-stats",
  "moq-studio-camera",
+ "moq-studio-v4l2",
  "moq-tokio",
  "moq-video",
  "mp4-atom",
@@ -4848,6 +4848,15 @@ dependencies = [
  "objc2-core-media-io",
  "objc2-core-video",
  "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "moq-studio-v4l2"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "kodecs-v4l",
+ "moq-video",
 ]
 
 [[package]]

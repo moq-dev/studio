@@ -2376,7 +2376,8 @@ run on Linux only, where that driver builds. `SHOTS_DIR` picks another output
 directory; a full run clears old PNGs only from the default one.
 
 `rs/moq-scene` is the UI-free compositor, `rs/moq-studio` the app,
-`rs/moq-studio-camera` the macOS virtual camera's extension, and
+`rs/moq-studio-camera` the macOS virtual camera's extension,
+`rs/moq-studio-v4l2` the Linux v4l2loopback backend, and
 `js/join` the join page, built on `@moq/room`, `@moq/publish`, and
 `@moq/watch`. Like the
 Rust crates, those come from the `moq` submodule rather than npm, so
