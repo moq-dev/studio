@@ -897,7 +897,6 @@ impl Effects {
 			},
 			segment: Segment {
 				ops: ops.into_iter().collect(),
-				..Default::default()
 			},
 			item: area,
 			bounds,
