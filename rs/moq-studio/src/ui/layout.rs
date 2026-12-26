@@ -47,7 +47,7 @@ const SOUND_ROWS: usize = 4;
 /// wide arrangement: two pads and the one that adds a scene.
 const SCENES_MIN: f32 = 2.0 * 124.0 + 10.0 + 52.0 + 32.0;
 
-/// Room around the picture for its tally frame, its glow, and its tag.
+/// Room around the picture for its tally frame and tag.
 const FRAME: f32 = 20.0;
 
 /// The narrowest and shortest the stage gets before an arrangement is out.

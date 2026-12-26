@@ -12,15 +12,14 @@ use egui::{Color32, Ui};
 use moq_scene::browser::Paint;
 use moq_scene::source::{Feed, Status};
 use moq_scene::{
-	Background, Blend, Canvas, Clip, Collection, Crop, Direction, Draft, Ease, Filter, Format, Item, Keyframe, Layer,
-	MaskMode, Placement, Rect, Scene, Source, Text, Thumbnail, Transition, Video,
+	Blend, Canvas, Clip, Collection, Crop, Direction, Draft, Ease, Filter, Format, Item, Keyframe, Layer, MaskMode,
+	Placement, Rect, Scene, Source, Text, Thumbnail, Transition, Video,
 };
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::controls::{Action, Controls, Group};
 use crate::devices::{self, Listing, Pick};
-use crate::engine::{Engine, Lost, State};
-use crate::fx::{Fx, Mark};
+use crate::engine::{Engine, State};
 use crate::health::{self, Verdict};
 use crate::hotkeys::{self, Bindings, Hotkeys, Reach};
 use crate::interact::Interact;
@@ -33,7 +32,6 @@ use crate::{mix, record};
 mod add;
 mod build;
 mod clicks;
-mod dark;
 mod drop;
 mod formats;
 mod inspector;
@@ -51,6 +49,7 @@ mod shell;
 mod shows;
 mod slots;
 mod sound;
+mod stalled;
 mod start;
 
 #[cfg(test)]
@@ -764,8 +763,8 @@ impl Studio {
 		self.panels.follow_ready();
 	}
 
-	/// Draw the window, with `fx` drawing its effects.
-	pub fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame, fx: &mut Fx) {
+	/// Draw the window.
+	pub fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
 		let panels = &mut self.panels;
 		// Everything the title bar, the strip, and the live picture show,
 		// under one short lock, so drawing them never holds the engine's
@@ -786,15 +785,7 @@ impl Studio {
 		// Add opened this frame from another page, as the palette's Add a
 		// source does, shows once Studio draws next frame.
 		let adding = panels.adding.open;
-		let verdict = {
-			let report = panels.engine.health.lock().unwrap();
-			report
-				.problems
-				.first()
-				.map_or(Verdict::Healthy, |problem| problem.verdict)
-		};
-		fx.follow(panels.engine.on_air().live().is_some(), snapshot.takes, verdict);
-		panels.window(ui, fx, &snapshot);
+		panels.window(ui, &snapshot);
 		panels.palette(ui.ctx());
 		panels.drops_elsewhere(ui.ctx());
 		// A stage not shown hears no input, so it lets go of the pages, as
@@ -1129,8 +1120,6 @@ enum Selection {
 /// What a look editor sets on a selection.
 #[derive(Clone, Debug, PartialEq)]
 struct Look {
-	/// A source's background, where it can be removed; an item has none.
-	background: Option<Background>,
 	crop: Crop,
 	filters: Vec<Filter>,
 	/// An item's blend mode; a source has none.
@@ -1142,10 +1131,9 @@ impl Selection {
 	fn look(&self, collection: &Collection) -> Option<Look> {
 		match self {
 			Self::Source(name) => {
-				let source = collection.sources.get(name).filter(|source| source.has_video())?;
+				collection.sources.get(name).filter(|source| source.has_video())?;
 				let video = collection.video.get(name).cloned().unwrap_or_default();
 				Some(Look {
-					background: source.removes_background().then_some(video.background),
 					crop: video.crop,
 					filters: video.filters,
 					blend: None,
@@ -1154,7 +1142,6 @@ impl Selection {
 			Self::Item(layer, index) => {
 				let item = collection.items(layer)?.get(*index)?;
 				Some(Look {
-					background: None,
 					crop: item.crop,
 					filters: item.filters.clone(),
 					blend: Some(item.blend),
@@ -1169,31 +1156,9 @@ impl Selection {
 	}
 
 	fn set_look(&self, draft: &mut Draft, look: Look) -> Result<(), moq_scene::Error> {
-		let Look {
-			background,
-			crop,
-			filters,
-			blend,
-		} = look;
+		let Look { crop, filters, blend } = look;
 		match self {
-			Self::Source(name) => {
-				// Not part of the look, so it stays as it was.
-				let expect_dark = draft
-					.collection()
-					.video
-					.get(name)
-					.is_some_and(|video| video.expect_dark);
-				draft.set_video(
-					name,
-					Some(Video {
-						background: background.unwrap_or_default(),
-						crop,
-						filters,
-						expect_dark,
-					}),
-				)
-			}
-
+			Self::Source(name) => draft.set_video(name, Some(Video { crop, filters })),
 			Self::Item(layer, index) => {
 				let item = draft
 					.collection()
@@ -2187,10 +2152,9 @@ fn shifted_since(selection: Option<&Picked>, shifts: &(u64, BTreeMap<String, u64
 }
 
 /// The source and video settings of a clone of `name`. A clone of a clone
-/// shows the same capture, so it clones that. It copies the crop and filters,
-/// but not a removed background: the clone already shows the cut-out. For a
-/// role, it copies the source filling it, with that look. Text is no capture
-/// to share, so its copy is text with words of its own.
+/// shows the same capture, with its own crop and filters. A role copies
+/// the look of the source filling it.
+/// Text layers get independent copies of their words.
 fn clone_of(collection: &Collection, name: &str) -> (Source, Option<Video>) {
 	let capture = collection.capture(name);
 	let source = match collection.sources.get(capture) {
@@ -2199,10 +2163,7 @@ fn clone_of(collection: &Collection, name: &str) -> (Source, Option<Video>) {
 			source: capture.to_string(),
 		},
 	};
-	let video = collection.video.get(collection.resolve(name)).map(|video| Video {
-		background: Background::Keep,
-		..video.clone()
-	});
+	let video = collection.video.get(collection.resolve(name)).cloned();
 	(source, video)
 }
 
@@ -3048,10 +3009,9 @@ toggle = true
 		draft.finish().unwrap();
 	}
 
-	/// A clone of a source with its background removed copies its filters,
-	/// and the edit adding it is valid.
+	/// A clone copies the source's crop and filters, including through a role.
 	#[test]
-	fn clones_a_source_with_its_background_removed() {
+	fn clones_the_sources_look() {
 		let collection = Collection::from_toml(
 			r#"
 version = 1
@@ -3069,7 +3029,7 @@ kind = "role"
 source = "cam"
 
 [video.cam]
-background = "remove"
+crop = { left = 0.1 }
 filters = [{ kind = "opacity", amount = 0.5 }]
 "#,
 		)
@@ -3080,8 +3040,7 @@ filters = [{ kind = "opacity", amount = 0.5 }]
 			let (source, video) = clone_of(&collection, name);
 			assert_eq!(source, Source::Clone { source: "cam".into() }, "{name}");
 			let video = video.unwrap();
-			assert_eq!(video.background, Background::Keep);
-			assert_eq!(video.filters, collection.video["cam"].filters, "{name}");
+			assert_eq!(video, collection.video["cam"], "{name}");
 
 			let mut draft = collection.draft("clone");
 			draft.set_source("clone", Some(source)).unwrap();

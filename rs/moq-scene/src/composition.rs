@@ -611,7 +611,6 @@ mod tests {
 				..Default::default()
 			},
 			filters: vec![Filter::Opacity { amount }],
-			..Default::default()
 		};
 		collection.video.insert("cam".into(), video(0.8));
 		collection.video.insert("pip".into(), video(0.4));

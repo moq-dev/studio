@@ -17,7 +17,7 @@ Today:
   GPU-renders *every* source in `collection.sources` before visibility is
   computed, wasting decoder, DMA-BUF import, and GPU render work on off-air
   scenes.
-- `Layer::develop` (`compositor.rs:456`) calls `effects.picture(raw)` on every
+- `Compositor::take` in `compositor.rs` calls `effects.picture(&texture)` on every
   fresh frame, creating a brand-new `TextureView` + `BindGroup` even when the
   underlying `wgpu::Texture` object did not change.
 - `Compositor::render` (`compositor.rs:1117`) calls
@@ -71,7 +71,6 @@ Implementation:
 
 - [Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md) - removes published-scene render targets from `compositor.rs`
 - [Trim visual FX, keyframes, advanced transitions, clones, and program sources](/quest/m0/prune/trim-scene-fx.md) - removes keyframes, clones, program sources, and advanced transitions from `compositor.rs`
-- [Delete CPU background removal, Capture Gone Dark, and rune-fx shaders](/quest/m0/prune/drop-matte-dark-and-fx.md) - removes `matte` and `dark` passes from `compositor.rs`
 - [Delete Keep out of the way, Slots, Roles, and Auto-reflow](/quest/m0/prune/drop-smart-layout.md) - removes `reflow` and `place` `Cow<Collection>` portrait staging from `compositor.rs` so `Format::Portrait` can resolve zero-copy without cloning `Collection`
 
 ## Related

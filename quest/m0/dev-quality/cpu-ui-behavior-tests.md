@@ -36,8 +36,7 @@ Why this matters:
   12+ shipped UI bugs (`#355`, `#414`, `#416`, `#417`, `#418`, `#366`, `#368`)
   that local/queue CI missed.
 - `rs/moq-studio/src/ui.rs:300-320` only uses `eframe::egui_wgpu::RenderState`
-  for `Registered` texture IDs (plus `fx::Fx`, slated for deletion in
-  `quest/m0/prune/`), and `ui/add.rs:2753`, `ui/mixer.rs:1787`,
+  for `Registered` texture IDs, and `ui/add.rs:2753`, `ui/mixer.rs:1787`,
   `interact.rs:667`, and `kit/widgets.rs:1498` already run headless CPU
   `egui_kittest::Harness` tests in `just ci`.
 
@@ -56,7 +55,7 @@ Implementation steps:
      on the no-op adapter, introduce a minimal `Textures` abstraction
      (`Textures::Wgpu(RenderState)` vs `Textures::Null`) and a `#[cfg(test)]`
      no-GPU `Engine` constructor backed by in-memory `Collection`/`History`/
-     `Autosave`, allowing a no-op `fx::Fx` until `quest/m0/prune/` deletes it.
+     `Autosave`.
 3. **Move non-pixel UI behavior tests out of `shots.rs` into `just test-rust`**:
    - Split interactive behavior tests (e.g., `a_scene_removes_from_its_pad`,
      `a_click_takes_and_the_panic_key_cuts`, `the_palette_finds_and_runs_anything`,
@@ -82,5 +81,4 @@ visual views.
 ## Related
 
 - [Speed up Software render: faster shots settle, parallel Render/Shots, and OIDC mbx](/quest/m0/ci-speed/software-render-fast.md) - speeds up the remaining Lavapipe `just shots` visual suite
-- [Delete CPU background removal, Capture Gone Dark, and rune-fx shaders](/quest/m0/prune/drop-matte-dark-and-fx.md) - removes `fx::Fx`, simplifying `Textures::Null`
 - [Decouple Engine state into actor, ArcSwap snapshot, and output ring](/quest/m1/perf/engine-actor-and-output-ring.md) - later replaces `State` locking with `Arc<UiSnapshot>`

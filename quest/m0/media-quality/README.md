@@ -11,8 +11,7 @@ audio underruns over multi-hour live streams.
 Non-goals: duplicating work slated for deletion in
 [Prune Studio to a lean m0](/quest/m0/prune/README.md) (such as per-source
 H.264/Opus tracks, viewer-side composition, `--watch`, Replay, Blitz HTML
-overlays, CPU `Matte` background removal, Capture Gone Dark, or Keep out of
-the way), duplicating repaint/browser/export batching work in
+overlays, or Keep out of the way), duplicating repaint/browser/export batching work in
 [Studio runtime performance](/quest/m0/perf/README.md) and
 [m1 runtime performance](/quest/m1/perf/README.md), duplicating monolithic
 audio-bus skip bounds in

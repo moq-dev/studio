@@ -29,8 +29,6 @@ pub(super) struct Snapshot {
 	sounds: Vec<Sound>,
 	/// The audio scene the stream carries.
 	stream: Option<String>,
-	/// How many scenes have been taken, which the effects burst on.
-	pub(super) takes: u64,
 	/// The program's shape, width over height.
 	pub(super) shape: f32,
 	/// The portrait picture's size as drawn, while the show goes out in both.
@@ -67,8 +65,8 @@ struct ScenePad {
 	dual: bool,
 	/// Why it cannot go on program, if it cannot.
 	refused: Option<String>,
-	/// Whether a layer it shows went dark or stalled.
-	dark: bool,
+	/// Whether a picture this scene shows stalled.
+	stalled: bool,
 }
 
 /// A scene's tally, and whether its word tags it, by whether it is `on_air`,
@@ -204,7 +202,7 @@ impl Panels {
 				canvas: scene.canvas(collection.canvas),
 				dual: collection.dual(&Layer::scene(&scene.name)),
 				refused: collection.refuses(&scene.name),
-				dark: super::dark::draws_lost(collection, &scene.name, |name| state.lost(name, now).is_some()),
+				stalled: super::stalled::draws(collection, &scene.name, |name| state.picture_stalled(name, now)),
 			})
 			.collect();
 		let stream = collection.program_audio().map(str::to_string);
@@ -245,7 +243,6 @@ impl Panels {
 			safe: collection.safe().map(str::to_string),
 			sounds,
 			stream,
-			takes: state.takes,
 			shape: shape(self.program_drawn),
 			portrait: self.portrait_drawn.filter(|_| self.portrait.is_some()),
 			off_air,
@@ -255,7 +252,7 @@ impl Panels {
 	/// Draw the window: the title bar, the page, and the strip, in the
 	/// arrangement that gives the picture the most room, and the windows and
 	/// messages over them.
-	pub(super) fn window(&mut self, ui: &mut Ui, fx: &mut Fx, snapshot: &Snapshot) {
+	pub(super) fn window(&mut self, ui: &mut Ui, snapshot: &Snapshot) {
 		let window = ui.max_rect();
 		let (size, shape) = (window.size(), snapshot.shape);
 		let holds = Holds {
@@ -270,22 +267,22 @@ impl Panels {
 		};
 		let layout = layout.translate(window.min.to_vec2());
 		ui.painter().rect_filled(window, 0, kit::BG);
-		let free = self.page(ui, fx, snapshot, &layout);
+		let free = self.page(ui, snapshot, &layout);
 		let free = if free.width() >= MESSAGE_ROOM {
 			free
 		} else {
 			layout.stage
 		};
-		self.title(ui, fx, snapshot, &layout);
+		self.title(ui, snapshot, &layout);
 		if let Some(sidebar) = layout.sidebar {
-			self.sidebar(ui, fx, sidebar);
+			self.sidebar(ui, sidebar);
 		}
-		self.strip(ui, fx, snapshot, &layout);
+		self.strip(ui, snapshot, &layout);
 		// Banners stay at the top, clear of the columns' controls, and wide
 		// enough that a long diagnostic leaves their buttons in the window.
 		self.banners(ui.ctx(), layout.stage);
 		self.toast(ui.ctx(), free);
-		self.settings(ui.ctx(), fx);
+		self.settings(ui.ctx());
 		self.details(ui.ctx(), layout.stage);
 		self.follow_shows(ui.ctx());
 		self.follow_media_dialog(ui.ctx());
@@ -297,39 +294,26 @@ impl Panels {
 
 	/// The page in the stage's room; returns the part of the stage its
 	/// columns leave free, where messages show.
-	fn page(&mut self, ui: &mut Ui, fx: &mut Fx, snapshot: &Snapshot, layout: &Layout) -> Rect {
+	fn page(&mut self, ui: &mut Ui, snapshot: &Snapshot, layout: &Layout) -> Rect {
 		let stage = layout.stage;
 		match self.page {
-			Page::Studio => return self.build(ui, fx, stage, snapshot),
+			Page::Studio => return self.build(ui, stage, snapshot),
 			// The sound slot holds the live picture instead.
 			Page::Mix => self.mix(ui, stage),
 			// The program's card in "replay what" is the live picture.
-			Page::Review => self.review(ui, fx, stage, snapshot.shape),
+			Page::Review => self.review(ui, stage, snapshot.shape),
 			Page::Mods => self.mods_page(ui, stage),
 		}
 		stage
 	}
 
 	/// The live picture in its tally frame, filling `picture`.
-	pub(super) fn on_air(&mut self, ui: &mut Ui, fx: Option<&mut Fx>, picture: Rect) -> egui::Response {
+	pub(super) fn on_air(&mut self, ui: &mut Ui, picture: Rect) -> egui::Response {
 		let (id, canvas) = (self.program.id, self.program_drawn);
-		self.framed(ui, fx, picture, id, canvas)
-	}
-
-	/// The picture `id` of `canvas` in the program's tally frame, filling
-	/// `picture`.
-	fn framed(
-		&self,
-		ui: &mut Ui,
-		fx: Option<&mut Fx>,
-		picture: Rect,
-		id: egui::TextureId,
-		canvas: Canvas,
-	) -> egui::Response {
 		let builder = UiBuilder::new().max_rect(picture.expand(10.0));
 		let frame = self.program_frame();
 		ui.scope_builder(builder, |ui| {
-			frame.show(ui, fx, |ui| super::picture(ui, id, canvas, Sense::hover()))
+			frame.show(ui, |ui| super::picture(ui, id, canvas, Sense::hover()))
 		})
 		.inner
 	}
@@ -338,9 +322,9 @@ impl Panels {
 	/// are several, Studio's Layers and Editable switches, the health dot,
 	/// record, the live control, Settings, and the window's buttons. Its empty
 	/// room moves the window.
-	fn title(&mut self, ui: &mut Ui, fx: &mut Fx, snapshot: &Snapshot, layout: &Layout) {
+	fn title(&mut self, ui: &mut Ui, snapshot: &Snapshot, layout: &Layout) {
 		let rect = layout.title;
-		bar(ui, fx, rect);
+		bar(ui, rect);
 		ui.painter()
 			.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, kit::LINE));
 		// Under every control on the bar, so each takes its own clicks.
@@ -388,8 +372,8 @@ impl Panels {
 							};
 						}
 						self.live_control(ui);
-						self.record_button(ui, fx);
-						self.health_dot(ui, fx, compact);
+						self.record_button(ui);
+						self.health_dot(ui, compact);
 						ui.min_rect().left()
 					})
 					.inner;
@@ -636,8 +620,8 @@ impl Panels {
 	}
 
 	/// The pages, down a sidebar, as a portrait show has them.
-	fn sidebar(&mut self, ui: &mut Ui, fx: &mut Fx, rect: Rect) {
-		bar(ui, fx, rect);
+	fn sidebar(&mut self, ui: &mut Ui, rect: Rect) {
+		bar(ui, rect);
 		ui.painter()
 			.vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, kit::LINE));
 		for (index, page) in self.pages().into_iter().enumerate() {
@@ -667,8 +651,8 @@ impl Panels {
 	}
 
 	/// Start or stop recording, from any page: `● REC` while stopped, and
-	/// `■` with its clock while recording, the square pulsing.
-	fn record_button(&mut self, ui: &mut Ui, fx: &mut Fx) {
+	/// `■` with its clock and a pulsing ring while recording.
+	fn record_button(&mut self, ui: &mut Ui) {
 		let status = self.engine.recorder.status().filter(|status| !status.done);
 		let key = self.key(&Action::Record, ui.ctx());
 		let elapsed = status
@@ -703,14 +687,14 @@ impl Panels {
 		);
 		let mark = Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), Vec2::splat(9.0));
 		match recording {
-			// Stop, as a player's square is.
 			true => {
-				let pulse = Mark::new(ui.painter());
-				ui.painter().rect_filled(mark, 2, kit::ACCENT);
-				fx.recording(&pulse.around(mark));
+				// Keep the stop square solid as the ring pulses around it.
+				let ring = kit::ACCENT.gamma_multiply(pulse(ui, 1.6));
+				painter.circle_stroke(mark.center(), 8.0, Stroke::new(1.5, ring));
+				painter.rect_filled(mark, 2, kit::ACCENT);
 			}
 			false => {
-				ui.painter().circle_filled(mark.center(), 4.5, kit::ERR);
+				painter.circle_filled(mark.center(), 4.5, kit::ERR);
 			}
 		}
 		let at = pos2(mark.right() + 8.0, rect.center().y - text.size().y / 2.0);
@@ -722,13 +706,13 @@ impl Panels {
 
 	/// The strip: the scene pads, the panic key, and the sound, along the
 	/// bottom, or in columns beside a portrait picture.
-	fn strip(&mut self, ui: &mut Ui, fx: &mut Fx, snapshot: &Snapshot, layout: &Layout) {
+	fn strip(&mut self, ui: &mut Ui, snapshot: &Snapshot, layout: &Layout) {
 		let line = Stroke::new(1.0, kit::LINE);
 		match layout.arrangement {
 			Arrangement::Wide | Arrangement::Stacked => {
 				let strip = layout.scenes.union(layout.sound);
 				let strip = layout.panic.map_or(strip, |panic| strip.union(panic));
-				bar(ui, fx, strip);
+				bar(ui, strip);
 				let painter = ui.painter();
 				painter.hline(strip.x_range(), strip.top() + 0.5, line);
 				if let Some(panic) = layout.panic {
@@ -741,8 +725,8 @@ impl Panels {
 			}
 			Arrangement::Tall => {
 				let column = layout.panic.map_or(layout.sound, |panic| layout.sound.union(panic));
-				bar(ui, fx, layout.scenes);
-				bar(ui, fx, column);
+				bar(ui, layout.scenes);
+				bar(ui, column);
 				let painter = ui.painter();
 				painter.vline(layout.scenes.right() - 0.5, layout.scenes.y_range(), line);
 				painter.vline(column.left() + 0.5, column.y_range(), line);
@@ -757,7 +741,7 @@ impl Panels {
 			// MIX is the sound, so its slot holds a small live picture.
 			Page::Mix => {
 				let room = layout.sound.shrink(MARGIN + 10.0);
-				self.on_air(ui, None, fit(room, snapshot.shape));
+				self.on_air(ui, fit(room, snapshot.shape));
 			}
 			_ => self.sound(ui, snapshot, layout.sound, tall),
 		}
@@ -955,7 +939,7 @@ impl Panels {
 		let more_id = response.id.with("more");
 		let menu_open = egui::Popup::is_id_open(ui.ctx(), more_id.with("popup"));
 		if menu_open || ui.rect_contains_pointer(response.rect) {
-			let badge = if pad.dark { 22.0 } else { 0.0 };
+			let badge = if pad.stalled { 22.0 } else { 0.0 };
 			let center = pos2(response.rect.right() - 20.0 - badge, response.rect.bottom() - 14.5);
 			let room = Rect::from_center_size(center, vec2(24.0, 24.0));
 			let more = ui.interact(room, more_id, Sense::click());
@@ -1176,7 +1160,7 @@ impl Panels {
 			.tally(tally)
 			.tagged(tagged)
 			.refused(pad.refused.as_deref())
-			.dark(pad.dark)
+			.stalled(pad.stalled)
 			.fault(fault)
 			.width(width)
 			.shape(shape);
@@ -1681,12 +1665,15 @@ impl Panels {
 const LOGO: Color32 = Color32::from_rgb(0xff, 0x4a, 0x3d);
 const LOGO_INNER: Color32 = Color32::from_rgb(0xff, 0x8a, 0x3d);
 
-/// A bar's or column's fill, with the effects' faint grain over it, under
-/// whatever is drawn on it next.
-pub(super) fn bar(ui: &Ui, fx: &mut Fx, rect: Rect) {
+/// Vary a title bar indicator from zero to full intensity and back.
+pub(super) fn pulse(ui: &Ui, seconds: f64) -> f32 {
+	let phase = ui.input(|input| input.time / seconds * std::f64::consts::TAU);
+	0.5 + 0.5 * phase.sin() as f32
+}
+
+/// Fill a bar or column before drawing its controls.
+pub(super) fn bar(ui: &Ui, rect: Rect) {
 	ui.painter().rect_filled(rect, 0, kit::P1);
-	let mark = Mark::new(ui.painter());
-	fx.panel(&mark.around(rect));
 }
 
 /// The sheet renaming what `renaming` names, while it names one, as the name

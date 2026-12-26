@@ -145,7 +145,6 @@ impl Panels {
 		let now = kio::clock::now();
 		let mut action = None;
 		let mut rows = Vec::new();
-		self.devices.poll(&self.runtime);
 		for index in (0..items.len()).rev() {
 			let item = &items[index];
 			let picked = Picked {
@@ -155,11 +154,6 @@ impl Panels {
 			let selected = self.selection.as_ref() == Some(&picked);
 			let status = status_of(state, &item.source, now);
 			let capture = collection.sources.get(collection.capture(&item.source));
-			// A window chosen by id offers the windows listed now in its place.
-			let window = matches!(status.lost, Some(Lost::Dark(_))) && matches!(capture, Some(Source::Window { .. }));
-			if window {
-				self.devices.list(&self.runtime);
-			}
 			let fault = self.fault(&Spot::Layer(layer.clone(), item.source.clone()));
 			let what = words(collection, &item.source);
 			let what = match item.slot {
@@ -173,16 +167,10 @@ impl Panels {
 				words: what,
 				status,
 				capture,
-				windows: self.devices.listing.as_ref().map(|listing| &listing.windows),
 				fault,
 				selected,
 			};
-			let (response, asked, opened) = row.show(ui, ui.id().with(("layer", layer.scene.as_deref(), index)));
-			// Its popover, opened, lists the windows afresh: the listing kept
-			// may be from before the window went, or another opened.
-			if opened && window {
-				self.devices.renew(&self.runtime);
-			}
+			let (response, asked) = row.show(ui, ui.id().with(("layer", layer.scene.as_deref(), index)));
 			if let Some(asked) = asked {
 				action = Some((picked.clone(), asked));
 			}
@@ -265,16 +253,13 @@ struct Row<'a> {
 	status: Health,
 	/// The source it captures, a copy's what it copies.
 	capture: Option<&'a Source>,
-	/// The windows this machine lists, once listed.
-	windows: Option<&'a Result<Vec<Pick>, String>>,
 	fault: Option<&'a str>,
 	selected: bool,
 }
 
 impl Row<'_> {
-	/// Draw the row with `id`; its response, what its lock, eye, or badge
-	/// asked, and whether its badge was clicked open.
-	fn show(self, ui: &mut Ui, id: egui::Id) -> (egui::Response, Option<LayerAction>, bool) {
+	/// Draw the row and return its response and any action from its controls.
+	fn show(self, ui: &mut Ui, id: egui::Id) -> (egui::Response, Option<LayerAction>) {
 		let width = ui.available_width();
 		let dim = !self.item.visible;
 		let ink = if dim { kit::FAINT } else { kit::TEXT };
@@ -290,10 +275,10 @@ impl Row<'_> {
 			text_width,
 			egui::TextStyle::Body,
 		);
-		let (below, color) = match (self.fault, self.status.lost) {
+		let (below, color) = match (self.fault, self.status.stalled) {
 			(Some(fault), _) => (fault.to_string(), kit::ERR),
 			// Its icon says what kind it is.
-			(None, Some(lost)) => (super::dark::words(lost), kit::CUE),
+			(None, Some(since)) => (super::stalled::words(since), kit::CUE),
 			(None, None) => (self.words, kit::DIM),
 		};
 		let small = egui::RichText::new(below).font(kit::ui(11.0)).color(color);
@@ -346,30 +331,18 @@ impl Row<'_> {
 		);
 
 		let mut asked = None;
-		let mut opened = false;
-		// A source live and well needs no mark; the inspector says so. One
-		// gone dark or stalled has a badge in its place, which opens what to do.
+		// A stalled picture has a badge in place of the status dot.
 		let marked = self.status.color != kit::OK || self.fault.is_some();
-		let lost = self.status.lost.filter(|_| self.fault.is_none());
-		let dark = lost.is_some();
+		let stalled = self.status.stalled.is_some() && self.fault.is_none();
 		let badge = Rect::from_center_size(dot.center() - vec2(4.0, 0.0), Vec2::splat(20.0));
-		if let Some(lost) = lost
+		if stalled
 			&& let Some(capture) = self.capture
+			&& super::stalled::badge_button(ui, badge, id.with("stalled"), &self.item.source, capture)
 		{
-			let mend;
-			(opened, mend) = super::dark::badge_button(
-				ui,
-				badge,
-				id.with("dark"),
-				&self.item.source,
-				capture,
-				lost,
-				self.windows,
-			);
-			asked = mend.map(LayerAction::Mend);
+			asked = Some(LayerAction::Reopen);
 		}
 		let status = ui.interact(dot, id.with("status"), Sense::hover());
-		if marked && !dark {
+		if marked && !stalled {
 			let color = if self.fault.is_some() {
 				kit::ERR
 			} else {
@@ -379,7 +352,7 @@ impl Row<'_> {
 		}
 		// A failure besides, such as its track's, keeps its red dot beside
 		// the badge, with the words on hover.
-		if dark && self.status.color == kit::ERR {
+		if stalled && self.status.color == kit::ERR {
 			let beside = Rect::from_center_size(pos2(badge.left() - 8.0, dot.center().y), Vec2::splat(12.0));
 			painter.circle_filled(beside.center(), 3.5, kit::ERR);
 			let failed = ui.interact(beside, id.with("failed"), Sense::hover());
@@ -387,7 +360,7 @@ impl Row<'_> {
 				failed.on_hover_text(self.status.lines.join("\n"));
 			}
 		}
-		if marked && !dark && (status.hovered() || self.fault.is_some()) {
+		if marked && !stalled && (status.hovered() || self.fault.is_some()) {
 			let mut lines = self.status.lines.clone();
 			if let Some(fault) = self.fault {
 				lines.insert(0, fault.to_string());
@@ -421,7 +394,7 @@ impl Row<'_> {
 		if kit::named(eye, &format!("{name} {}", self.item.source)).clicked() {
 			asked = Some(LayerAction::Show(!self.item.visible));
 		}
-		(response, asked, opened)
+		(response, asked)
 	}
 }
 
@@ -472,8 +445,8 @@ impl egui::Widget for AddLayer {
 pub(super) struct Health {
 	pub(super) color: Color32,
 	pub(super) lines: Vec<String>,
-	/// Why it shows no new picture, once that counts: gone dark or stalled.
-	pub(super) lost: Option<Lost>,
+	/// How long its picture has stalled.
+	stalled: Option<Duration>,
 }
 
 /// How `name` is doing: live, starting, stalled, ended, or failed with its
@@ -484,12 +457,14 @@ pub(super) fn status_of(state: &State, name: &str, now: kio::clock::Instant) -> 
 	// A clone is as live as what it clones.
 	let capture = collection.capture(name);
 	let feed = state.sources.get(capture);
-	let dark = state.dark(name, now);
-	let lost = state.lost(name, now);
-	let (mut color, first) = match (state.compositor.error(capture), feed, state.stalled(name, now)) {
+	let stall = state.stalled(name, now);
+	let stalled = match stall {
+		Some(moq_scene::source::Stall::Picture(since)) => Some(since),
+		_ => None,
+	};
+	let (mut color, first) = match (state.compositor.error(capture), feed, stall) {
 		(Some(err), _, _) => (kit::ERR, format!("Failed: {err}")),
 		(None, _, Some(stall)) => (kit::CUE, format!("Stalled: {}", health::without(stall))),
-		(None, _, None) if let Some(dark) = dark => (kit::CUE, format!("All dark for {:.0} s", dark.as_secs_f64())),
 		(None, Some(feed), None) => match feed.status() {
 			Status::Starting => (kit::DIM, "Starting".to_string()),
 			Status::Live => (kit::OK, "Live".to_string()),
@@ -528,7 +503,7 @@ pub(super) fn status_of(state: &State, name: &str, now: kio::clock::Instant) -> 
 			None => {}
 		},
 	}
-	Health { color, lines, lost }
+	Health { color, lines, stalled }
 }
 
 /// The icon for what `name` shows, by its source's kind, or the kind of what

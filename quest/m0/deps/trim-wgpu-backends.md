@@ -12,8 +12,8 @@
 
 Decided 2026-12-25 (maintainer, /quest-plan): ✅ trim `wgpu` to per-OS native
 backends and switch `eframe` from `"wgpu"` to `"wgpu_no_default_features"` once
-upstream `moq` drops `wgpu` default features and Studio removes `vello`,
-`rune-fx`, and runtime `egui_kittest` (rejected: keeping `wgpu` default
+upstream `moq` drops `wgpu` default features and Studio removes `vello`
+and runtime `egui_kittest` (rejected: keeping `wgpu` default
 features).
 
 - Update root `Cargo.toml:62` `wgpu` to
@@ -43,5 +43,4 @@ features).
 ## Required
 
 - [Pin current moq](/quest/m0/pin-moq.md) - brings in [moq-dev/moq#14066](https://github.com/moq-dev/moq/pull/14066) (`wgpu` `default-features = false` in `moq/Cargo.toml`, closing [moq-dev/moq#14048](https://github.com/moq-dev/moq/issues/14048))
-- [Delete CPU background removal, Capture Gone Dark, and rune-fx shaders](/quest/m0/prune/drop-matte-dark-and-fx.md) - removes `rune-fx`, which enables `wgpu/{dx12,metal,vulkan}`
 - [Zero-copy CEF browser texture ring, non-blocking GPU completion, and shared-memory fallback](/quest/m0/perf/browser-zero-copy-ring.md) - replaces `cef::osr_texture_import::SharedTextureHandle::import_texture` so `cef`'s `accelerated_osr` feature (which enables `wgpu/default`) can be dropped

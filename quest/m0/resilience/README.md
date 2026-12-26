@@ -12,7 +12,7 @@ local pipeline diagnostics for diagnosing live studio glitches quickly.
 
 Non-goals: duplicating work slated for deletion in
 [Prune Studio to a lean m0](/quest/m0/prune/README.md) (such as Blitz
-overlays, CPU `Matte`, Phone Remote, published scenes, `--watch`, `.echo`
+overlays, Phone Remote, published scenes, `--watch`, `.echo`
 viewer telemetry, Replay/`Past`, `record/repair.rs`, `show.history.toml`,
 or per-source H.264/Opus publishing),
 duplicating test-teardown work in

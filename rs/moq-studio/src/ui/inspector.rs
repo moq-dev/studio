@@ -1,5 +1,5 @@
 //! The Studio page's inspector, always shown: the selected layer's source,
-//! shape, cut-out, and opacity first, and under More its place, crop, blend,
+//! shape and opacity first, and under More its place, crop, blend,
 //! filters, and what the mods on add, with its keyframes under Animate. With
 //! no layer selected, the scene's settings that a mod on adds, if any.
 
@@ -43,8 +43,6 @@ enum Asked {
 	/// Set how viewers may treat the source published independently,
 	/// labelled, as part of a gesture.
 	Viewers(String, super::Viewers, String, Option<u64>),
-	/// Watch the capture for going dark, or stop.
-	Warn(String, bool),
 	/// Fill the role called this with this source, or leave it unfilled.
 	Fill(String, Option<String>),
 }
@@ -109,7 +107,7 @@ impl Panels {
 			});
 	}
 
-	/// The selected layer's source, shape, cut-out, and opacity, and under
+	/// The selected layer's source, shape and opacity, and under
 	/// More the rest.
 	fn layer_inspector(&mut self, ui: &mut Ui) {
 		let engine = self.engine.clone();
@@ -299,27 +297,6 @@ impl Panels {
 		});
 
 		ui.add_space(10.0);
-		if source.is_some_and(Source::removes_background) {
-			let background = collection.video.get(&item.source).map(|video| video.background);
-			let mut removed = background == Some(Background::Remove);
-			let note = match linked {
-				1 => "Cut the person out of the picture, leaving the rest transparent, before the crop and \
-				      every filter. Each picture shows a frame or more late, and the source's own track keeps \
-				      the background."
-					.to_string(),
-				n => format!(
-					"Cut the person out of the picture on all {n} layers showing this source; make it \
-					 independent to cut out here alone."
-				),
-			};
-			if ui
-				.add(kit::Toggle::new(&mut removed).label("Remove background"))
-				.on_hover_text(note)
-				.changed()
-			{
-				asked = Some(Asked::Act(LayerAction::CutOut(removed)));
-			}
-		}
 		let faded = item
 			.filters
 			.iter()
@@ -412,7 +389,6 @@ impl Panels {
 				state.restart(&name);
 				Ok(())
 			}
-			Asked::Warn(capture, warn) => super::dark::expect(&mut state, &capture, !warn),
 			Asked::Fill(role, source) => {
 				let label = match &source {
 					Some(source) => format!("Fill the role `{role}` with `{source}`"),
@@ -437,9 +413,8 @@ impl Panels {
 	}
 
 	/// More, under the essentials: the selected layer's place, crop, blend,
-	/// filters, and color grade, its source's own crop and filters and its
-	/// watch for going dark, and what the mods on add. What it asked for,
-	/// and the picture it moved the layer in by hand, if it did.
+	/// filters and color grade, its source's crop and filters, and any mod
+	/// controls. Returns the edit requested and the picture it moved in.
 	fn more_ui(
 		&mut self,
 		ui: &mut Ui,
@@ -692,21 +667,6 @@ impl Panels {
 			ui.label(format!("Its own copy of `{source}`, with a look of its own"));
 		}
 		ui.label(egui::RichText::new(describe(source)).color(kit::DIM));
-		let capture = collection.capture(name);
-		if collection.sources.get(capture).is_some_and(Source::may_go_dark) {
-			let mut warn = !collection.video.get(capture).is_some_and(|video| video.expect_dark);
-			if ui
-				.add(kit::Toggle::new(&mut warn).label("Warn when it goes dark"))
-				.on_hover_text(
-					"Badge it in amber when its picture stays all dark, holding its last picture over \
-					 a moment of dark. Turn off for a capture meant to go dark, such as a camera whose \
-					 shutter closes between segments.",
-				)
-				.changed()
-			{
-				asked = Some(Asked::Warn(capture.to_string(), warn));
-			}
-		}
 		if linking {
 			let places = shown_in(collection, name);
 			let row = ui.horizontal(|ui| {
@@ -744,14 +704,13 @@ impl Panels {
 					"Leave this broadcast out of the program and list it in the composition, for viewers \
 					 to play from its publisher and place over the program as the studio does. Every \
 					 player must reproduce how it is placed, so it takes no filter but opacity, no blend \
-					 mode, no shape, and not its background removed."
+					 mode, and no shape."
 				}
 				_ => {
 					"Publish this source's own track to the relay as a broadcast of its own, for viewers \
 					 to place over the program as the composition says, and leave it out of the program. \
 					 It encodes for as long as it is published. Every player must reproduce how it is \
-					 placed, so it takes no filter but opacity, no blend mode, no shape, and not its \
-					 background removed, since its track keeps the background."
+					 placed, so it takes no filter but opacity, no blend mode, and no shape."
 				}
 			};
 			if ui

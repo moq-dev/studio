@@ -26,11 +26,9 @@
 //!   device, from one upload of each source's picture, cutting or running a
 //!   [`Transition`] on program, and plays each item's [`Keyframe`]s from when
 //!   its scene went on. A scene source shows another scene, drawn first into a
-//!   texture of its own, or the program itself. A
-//!   source whose [`Background`] is removed is cut out first, by a
-//!   segmentation model on the CPU. `moq_video::render::export` hands the
-//!   program to an encoder, on the GPU where the platform allows, and a
-//!   [`Scaler`] draws it smaller for a smaller rendition.
+//!   texture of its own, or the program itself. `moq_video::render::export`
+//!   hands the program to an encoder, on the GPU where the platform allows,
+//!   and a [`Scaler`] draws it smaller for a smaller rendition.
 //! - [`file`] says which source shows a file, such as one dropped on the
 //!   picture, and how large its picture is.
 //! - [`publish`] gives each local source its own track, in a broadcast the
@@ -51,7 +49,6 @@ pub mod clip;
 mod collection;
 pub mod composition;
 mod compositor;
-mod dark;
 mod edit;
 mod effect;
 pub mod file;
@@ -59,7 +56,6 @@ mod format;
 mod glide;
 mod grant;
 mod lut;
-mod matte;
 mod media;
 pub mod place;
 mod playout;
@@ -72,9 +68,8 @@ mod text;
 
 pub use clip::Clip;
 pub use collection::{
-	Arrangement, Audio, AudioScene, Background, Blend, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item,
-	KeepClear, Keyframe, Layer, MaskMode, Nested, Published, Rect, Rgba, Scene, Shape, Size, Slot, Source, Transition,
-	Video,
+	Arrangement, Audio, AudioScene, Blend, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item, KeepClear,
+	Keyframe, Layer, MaskMode, Nested, Published, Rect, Rgba, Scene, Shape, Size, Slot, Source, Transition, Video,
 };
 pub use compositor::{Compositor, Detail, FORMAT, Output, Thumbnail};
 pub use edit::{Change, Draft, Edit, History};
@@ -164,11 +159,6 @@ pub enum Error {
 	/// A text source holds what the bundled face lacks, or is too large.
 	#[error("text: {0}")]
 	Text(String),
-
-	/// Removing a source's background failed: running the model, or reading
-	/// a picture back for it.
-	#[error("background removal: {0}")]
-	Matte(String),
 
 	/// The screen-sharing grants file could not be read or written.
 	#[error("screen-sharing grants: {0}")]

@@ -74,12 +74,6 @@ impl<T> Readback<T> {
 		self.last
 	}
 
-	/// Whether a read is under way.
-	#[cfg(test)]
-	pub fn busy(&self) -> bool {
-		self.reading.is_some()
-	}
-
 	/// Whether a read may start at `now`: none is under way, and the last
 	/// was at least [`INTERVAL`] ago.
 	pub fn due(&self, now: Instant) -> bool {
@@ -89,17 +83,12 @@ impl<T> Readback<T> {
 				.is_none_or(|last| now.saturating_duration_since(last) >= INTERVAL)
 	}
 
-	/// Drop the read under way once it comes back.
-	pub fn discard(&mut self) {
-		if let Some(reading) = &mut self.reading {
-			reading.stale = true;
-		}
-	}
-
 	/// Forget the reads so far: the read under way is dropped, and the next
 	/// is due at once.
 	pub fn restart(&mut self) {
-		self.discard();
+		if let Some(reading) = &mut self.reading {
+			reading.stale = true;
+		}
 		self.last = None;
 	}
 

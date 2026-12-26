@@ -2,7 +2,6 @@
 //! it shows unless locked, with the scene's layers in a rail on the left,
 //! while it is open, and the inspector on the right.
 
-use super::dark::Mend;
 use super::shell::Snapshot;
 use super::*;
 
@@ -40,7 +39,7 @@ impl Panels {
 	/// the window is narrow. The inspector stays whether or not a layer is
 	/// selected, so selecting one never resizes the picture. Returns the
 	/// middle, which messages keep to so they cover neither column.
-	pub(super) fn build(&mut self, ui: &mut Ui, fx: &mut Fx, stage: egui::Rect, snapshot: &Snapshot) -> egui::Rect {
+	pub(super) fn build(&mut self, ui: &mut Ui, stage: egui::Rect, snapshot: &Snapshot) -> egui::Rect {
 		let side = (stage.width() * 0.22).clamp(*SIDE.start(), *SIDE.end());
 		let wide = stage.width() >= side * 2.0 + 360.0;
 		let left = self.rail.then(|| stage.with_max_x(stage.left() + side));
@@ -50,11 +49,11 @@ impl Panels {
 			.with_max_x(right.map_or(stage.right(), |right| right.left()));
 		let line = egui::Stroke::new(1.0, kit::LINE);
 		if let Some(left) = left {
-			super::shell::bar(ui, fx, left);
+			super::shell::bar(ui, left);
 			ui.painter().vline(left.right() - 0.5, left.y_range(), line);
 		}
 		if let Some(right) = right {
-			super::shell::bar(ui, fx, right);
+			super::shell::bar(ui, right);
 			ui.painter().vline(right.left() + 0.5, right.y_range(), line);
 		}
 		if let Some(left) = left {
@@ -109,7 +108,7 @@ impl Panels {
 		let Some((landscape, portrait)) = pictures else {
 			self.format = Format::Landscape;
 			let at = super::layout::fit(room, shape);
-			self.stage(ui, fx, at);
+			self.stage(ui, at);
 			if keeping {
 				keep::legend(ui, at);
 			}
@@ -130,7 +129,7 @@ impl Panels {
 			beside.min,
 			egui::vec2(beside.width(), beside.width() / super::shell::shape(other.1)),
 		);
-		self.stage(ui, fx, main);
+		self.stage(ui, main);
 		self.other_picture(ui, small, other.0, other.1);
 		// Under both pictures: the legend of what a layer keeping clear saw,
 		// then the tabs at the left and the chip at the right.
@@ -160,7 +159,7 @@ impl Panels {
 		let size = egui::vec2(width, width / shape.max(0.1));
 		let size = size * (room.height() * 0.2 / size.y).min(1.0);
 		let live = egui::Rect::from_min_size(egui::pos2(room.right() - size.x, room.top()), size);
-		self.on_air(ui, None, live);
+		self.on_air(ui, live);
 
 		let painter = ui.painter();
 		let font = kit::display_bold(14.0);
@@ -354,7 +353,7 @@ impl Panels {
 	/// and a right click offers what applies there. While interacting, the
 	/// pointer and keyboard pass to the selected layer's web page instead,
 	/// until Escape.
-	fn stage(&mut self, ui: &mut Ui, fx: &mut Fx, at: egui::Rect) {
+	fn stage(&mut self, ui: &mut Ui, at: egui::Rect) {
 		self.staged = true;
 		let engine = self.engine.clone();
 		let mut state = engine.state.lock().unwrap();
@@ -404,7 +403,7 @@ impl Panels {
 			if let Some(page) = page.filter(|_| !escape) {
 				let image = ui
 					.scope_builder(builder, |ui| {
-						frame.show(ui, Some(fx), |ui| picture(ui, id, canvas, egui::Sense::hover()))
+						frame.show(ui, |ui| picture(ui, id, canvas, egui::Sense::hover()))
 					})
 					.inner
 					.rect;
@@ -438,7 +437,7 @@ impl Panels {
 		};
 		let response = ui
 			.scope_builder(builder, |ui| {
-				frame.show(ui, Some(fx), |ui| kit::named(picture(ui, id, canvas, sense), "Canvas"))
+				frame.show(ui, |ui| kit::named(picture(ui, id, canvas, sense), "Canvas"))
 			})
 			.inner;
 		// A card dragged out of Add, let go here. Taken before a layer's row
@@ -464,14 +463,12 @@ impl Panels {
 		let now = kio::clock::now();
 		let scale = response.rect.size() / egui::vec2(width, height);
 		for (_, item) in self.shown(&state) {
-			if item.visible
-				&& let Some(lost) = state.lost(&item.source, now)
-			{
+			if item.visible && state.picture_stalled(&item.source, now) {
 				let at = egui::Rect::from_min_size(
 					response.rect.min + egui::vec2(item.rect.x, item.rect.y) * scale,
 					egui::vec2(item.rect.width, item.rect.height) * scale,
 				);
-				super::dark::on_picture(ui, at.intersect(response.rect), &item.source, lost);
+				super::stalled::on_picture(ui, at.intersect(response.rect), &item.source);
 			}
 		}
 
@@ -1106,22 +1103,6 @@ impl Panels {
 				let shape = moq_scene::Shape { corners, ..item.shape };
 				set(state, format!("Shape `{name}`"), Item { shape, ..item })
 			}
-			LayerAction::CutOut(removed) => {
-				let selection = Selection::Source(name.clone());
-				match selection.look(collection) {
-					Some(look) if look.background.is_some() => {
-						let background = Some(match removed {
-							true => Background::Remove,
-							false => Background::Keep,
-						});
-						let verb = if removed { "Cut out" } else { "Stop cutting out" };
-						edit(state, format!("{verb} `{name}`"), None, |draft| {
-							selection.set_look(draft, Look { background, ..look })
-						})
-					}
-					_ => Err(anyhow::anyhow!("`{name}` has no background to remove")),
-				}
-			}
 			LayerAction::Interact => {
 				self.interacting = true;
 				Ok(())
@@ -1231,21 +1212,10 @@ impl Panels {
 				result
 			}
 			LayerAction::Independent => make_independent(state, layer, index, &item),
-			LayerAction::Mend(mend) => {
+			LayerAction::Reopen => {
 				let capture = collection.capture(&name).to_string();
-				match mend {
-					Mend::PickAgain => state
-						.pick_again(&capture)
-						.with_context(|| format!("cannot pick `{capture}` again")),
-					Mend::Reopen => {
-						state.restart(&capture);
-						Ok(())
-					}
-					Mend::Replace(source) => edit(state, format!("Change what `{capture}` captures"), None, |draft| {
-						draft.set_source(&capture, Some(source))
-					}),
-					Mend::Expected => super::dark::expect(state, &capture, true),
-				}
+				state.restart(&capture);
+				Ok(())
 			}
 			LayerAction::Remove => {
 				let label = format!("Remove `{name}` {}", place(layer));
@@ -1320,8 +1290,6 @@ pub(super) enum LayerAction {
 	Slot(Option<moq_scene::Slot>),
 	/// Round its corners so.
 	Shape([f32; 4]),
-	/// Remove its source's background, or stop.
-	CutOut(bool),
 	/// Pass the pointer and keyboard to its web page.
 	Interact,
 	/// Move it to this index of its list, back to front.
@@ -1335,8 +1303,8 @@ pub(super) enum LayerAction {
 	},
 	/// Show a copy of its own of what it shows, so its look is its own.
 	Independent,
-	/// Fix what it shows, which went dark or stalled.
-	Mend(Mend),
+	/// Reopen the camera or resubscribe to a stalled broadcast.
+	Reopen,
 	Remove,
 }
 
