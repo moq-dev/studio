@@ -52,8 +52,7 @@ fn atlas() {
 	icons.sort();
 	assert!(!icons.is_empty(), "no Lucide icons");
 
-	// Keep both dimensions within egui and common GPU texture limits, with a
-	// transparent texel on every side for linear filtering.
+	// A transparent texel on every side keeps linear filtering inside the cell.
 	const COLUMNS: usize = 16;
 	let width = COLUMNS * (TIERS[TIERS.len() - 1] + 2);
 	let mut height = 0;
@@ -64,6 +63,8 @@ fn atlas() {
 		height += icons.len().div_ceil(columns) * stride;
 		(top, columns)
 	});
+	// egui's InputState defaults to a maximum texture side of 2048 pixels.
+	assert!(width.max(height) <= 2048, "Lucide atlas too large: {width}×{height}");
 	let mut alpha = vec![0; width * height];
 	let mut table =
 		format!("pub const SIZE: [usize; 2] = [{width}, {height}];\npub const TIERS: &[usize] = &{TIERS:?};\n");

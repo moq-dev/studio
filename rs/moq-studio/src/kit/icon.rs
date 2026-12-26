@@ -5,6 +5,9 @@ use std::sync::{Arc, OnceLock};
 
 use egui::{Color32, Rect, TextureHandle, Vec2, pos2};
 
+#[cfg(test)]
+mod test;
+
 mod atlas {
 	use super::{Rect, pos2};
 
@@ -20,6 +23,7 @@ mod atlas {
 }
 
 fn texture(ctx: &egui::Context) -> egui::TextureId {
+	// Release the context lock before load_texture takes it again.
 	let atlas = ctx.data_mut(|data| {
 		data.get_temp_mut_or_default::<Arc<OnceLock<TextureHandle>>>(egui::Id::new("Lucide"))
 			.clone()
