@@ -269,13 +269,12 @@ impl Panels {
 				if self.locked {
 					self.drops_on_locked(ui, image);
 				}
-				let (scene, since) = self.edited_since(&state);
-				let scene = scene.map(|scene| (scene, since));
+				let scene = self.edited(&state);
 				self.rebind(&state.sources);
 				// `interacted` found the page through the selection, so one is.
 				let picked = self.selection.clone().expect("interacting with the selected layer");
 				let only = Some((&picked.layer, picked.index));
-				let staged = super::slots::staged(&state, scene.map(|(scene, _)| scene), self.format);
+				let staged = super::slots::staged(&state, scene, self.format);
 				// A layer keeping clear takes the pointer where it is drawn.
 				let staged = keep::drawn(&state, staged, self.format);
 				let delivered = self.interact.update(ui, image, &staged, scene, only);
@@ -403,14 +402,12 @@ impl Panels {
 	/// scene's arrangement put it, and each keeping clear where it was
 	/// placed.
 	pub(super) fn shown(&self, state: &State) -> Vec<(Picked, Item)> {
-		let (_, since) = self.edited_since(state);
 		let top = self.off_air(state).is_none().then(Layer::top);
 		let layers = self.scene(state).ok().into_iter().chain(top);
 		layers
 			.flat_map(|layer| {
 				let items = super::slots::placed(state, &layer, self.format);
-				let posed = items.into_iter().map(move |item| item.posed(since).into_owned());
-				posed.enumerate().map(move |(index, item)| {
+				items.into_iter().enumerate().map(move |(index, item)| {
 					let picked = Picked {
 						layer: layer.clone(),
 						index,
@@ -422,9 +419,7 @@ impl Panels {
 	}
 
 	/// Select, move, resize, and crop the layers by dragging them on the live
-	/// picture, snapping as they go. A layer is grabbed where its keyframes
-	/// have it on the picture, and a drag moves where it rests, which carries
-	/// its keyframes along. Where a failure shows, and the result.
+	/// picture, snapping as they go. Where a failure shows, and the result.
 	pub(super) fn arrange(
 		&mut self,
 		ui: &Ui,
@@ -546,8 +541,7 @@ impl Panels {
 
 		let mut spot = None;
 		let mut result = Ok(());
-		let (scene, since) = self.edited_since(state);
-		let scene = scene.map(str::to_string);
+		let scene = self.edited(state).map(str::to_string);
 		// A layer dragged onto a slot, from the picture or from Layers, swaps
 		// places with the layer in it.
 		let mut target = None;
@@ -602,21 +596,12 @@ impl Panels {
 					let aspect = (drag.fixed != held.shift).then(|| snap::aspect(&drag.rect)).flatten();
 					let rect = drag.grab.drag(drag.rect, delta, aspect);
 					drag.hints = (self.snapping.on && !held.command).then(|| {
-						// How far the keyframes have the layer from where it rests.
-						let shown = item.as_ref().map_or(drag.rect, |item| item.posed(since).rect);
-						let rest = item.as_ref().map_or(drag.rect, |item| item.rect);
 						let snap = Snap {
 							reach,
 							grid: self.snapping.grid.then_some(self.snapping.spacing as f32),
 							aspect,
-							posed: Rect {
-								x: shown.x - rest.x,
-								y: shown.y - rest.y,
-								width: shown.width - rest.width,
-								height: shown.height - rest.height,
-							},
 						};
-						let others = others(state, scene.as_deref(), &drag.picked, since, self.format);
+						let others = others(state, scene.as_deref(), &drag.picked, self.format);
 						snap.apply(drag.grab, rect, &others, &canvas)
 					});
 					let rect = drag.hints.as_ref().map_or(rect, |snapped| snapped.rect);
@@ -1016,8 +1001,7 @@ impl Panels {
 					},
 				};
 				let count = collection.items(&to).map_or(0, <[Item]>::len);
-				// The always-on-top layers never go on, so they have no
-				// keyframes to play, nor slots, nor a picture under them to
+				// The always-on-top layers have no slots or picture under them to
 				// keep clear of; it stays where it was drawn, in each picture
 				// it goes to.
 				let drawn = |format| {
@@ -1036,7 +1020,6 @@ impl Panels {
 					Placement { rect, crop }
 				});
 				let moved = Item {
-					keyframes: if top { Vec::new() } else { item.keyframes.clone() },
 					slot: None,
 					keep_clear: if top { None } else { item.keep_clear },
 					rect,
@@ -1365,7 +1348,7 @@ pub(super) fn layer_menu(ui: &mut Ui, menu: &Menu) -> Option<LayerAction> {
 	};
 	let hover = match menu.top {
 		true => "Show it in the scene on program alone, under the always-on-top layers",
-		false => "Draw it over every scene on program, through every cut; it loses its keyframes",
+		false => "Draw it over every scene on program, through every cut",
 	};
 	let button = ui
 		.add_enabled(!menu.off_air, egui::Button::new(top))

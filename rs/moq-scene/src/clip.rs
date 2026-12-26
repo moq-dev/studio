@@ -125,8 +125,6 @@ impl Clip {
 					sources: items.sources.clone(),
 					audio: items.audio.clone(),
 					video: items.video.clone(),
-					// In a scene, where keyframes play; pasting into the top
-					// layer checks it holds none.
 					scenes: std::iter::once(Scene {
 						items: items.items.clone(),
 						..Scene::new(clip)
@@ -387,28 +385,6 @@ mod tests {
 			panic!("not items")
 		};
 		assert!(!items.items[0].auto);
-	}
-
-	/// An animated item copies with its keyframes into a scene, and the top
-	/// layer, which never goes on to play them, refuses it.
-	#[test]
-	fn pastes_keyframes_into_a_scene_only() {
-		let mut collection = collection();
-		collection.scenes[0].items[0].keyframes = vec![crate::Keyframe {
-			x: -100.0,
-			..crate::Keyframe::new(std::time::Duration::ZERO)
-		}];
-		let clip = Clip::items(&collection, collection.scenes[0].items.clone(), Path::new(DIR));
-		let text = clip.to_toml().unwrap();
-		let pasted = paste(&collection, &Layer::scene("Scene"), &text, DIR);
-		assert_eq!(pasted.scenes[0].items[1], collection.scenes[0].items[0]);
-
-		let Clip::Items(items) = Clip::from_toml(&text).unwrap() else {
-			panic!("not items")
-		};
-		let mut draft = collection.draft("Paste");
-		draft.paste(&Layer::top(), &items, Path::new(DIR)).unwrap();
-		assert!(matches!(draft.finish(), Err(Error::Invalid(_))));
 	}
 
 	/// A layer in the main slot, showing a role filled by a clone, copies

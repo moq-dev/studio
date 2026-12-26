@@ -1,7 +1,6 @@
 //! Interaction with browser sources through the preview: the pointer goes to
 //! the page under it, and the keyboard to the page last clicked.
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::time::Duration;
 
@@ -41,8 +40,7 @@ struct Press {
 struct Capture {
 	page: String,
 	/// The pressed item, by its index among the scene's items then the top
-	/// layer's, since the same page can be in several, and its keyframes move
-	/// it during the drag.
+	/// layer's, since the same page can be in several.
 	slot: usize,
 	/// Where the pressed item placed the page, for when the slot no longer
 	/// shows it.
@@ -73,9 +71,7 @@ struct Place {
 impl Interact {
 	/// Turn this frame's input over `image`, which shows `scene` of
 	/// `collection` at its size, under the top layer when it is the program's,
-	/// into what each page it touches should receive, by page name. `scene` is
-	/// the scene's name and how long it has been in the preview, which places
-	/// its items where their keyframes have them. With `only`, a layer by its
+	/// into what each page it touches should receive, by page name. With `only`, a layer by its
 	/// list and index, the pointer reaches that layer's page alone, through any
 	/// in front of it.
 	pub fn update(
@@ -83,10 +79,10 @@ impl Interact {
 		ui: &egui::Ui,
 		image: egui::Rect,
 		collection: &Collection,
-		scene: Option<(&str, Duration)>,
+		scene: Option<&str>,
 		only: Option<(&Layer, usize)>,
 	) -> Vec<(String, Input)> {
-		let Some(size) = collection.canvas(scene.map(|(name, _)| name)) else {
+		let Some(size) = collection.canvas(scene) else {
 			return Vec::new();
 		};
 		let on_canvas = |pos: egui::Pos2| {
@@ -110,7 +106,7 @@ impl Interact {
 			let item = shown(collection, scene).into_iter().nth(capture.slot);
 			let place = item
 				.filter(|item| collection.capture(&item.source) == capture.page)
-				.map_or(capture.place, |item| Place::of(collection, &item));
+				.map_or(capture.place, |item| Place::of(collection, item));
 			scale(collection, &capture.page, place, x, y)
 		};
 		let out = RefCell::new(Vec::new());
@@ -174,7 +170,7 @@ impl Interact {
 						};
 						capture.held.retain(|held| *held != button);
 						// Every press hears its release, at the last point the page
-						// heard if keyframes have since shrunk it to nothing.
+						// heard if the layer has shrunk to nothing.
 						let (x, y) = on_page(capture, pos).unwrap_or(capture.at);
 						capture.at = (x, y);
 						let page = capture.page.clone();
@@ -423,13 +419,11 @@ impl Interact {
 
 /// The items of `scene`, given as a scene's name and how long it has been on,
 /// then of the top layer when the scene is the program's size, as the preview
-/// draws them, back to front, each where its keyframes have it.
-fn shown<'a>(collection: &'a Collection, scene: Option<(&str, Duration)>) -> Vec<Cow<'a, Item>> {
-	let since = scene.map_or(Duration::ZERO, |(_, since)| since);
-	layers(collection, scene.map(|(name, _)| name))
+/// draws them, back to front.
+fn shown<'a>(collection: &'a Collection, scene: Option<&str>) -> Vec<&'a Item> {
+	layers(collection, scene)
 		.iter()
 		.flat_map(|layer| collection.items(layer).unwrap_or_default())
-		.map(|item| item.posed(since))
 		.collect()
 }
 
@@ -460,15 +454,8 @@ fn slot(collection: &Collection, scene: Option<&str>, layer: &Layer, index: usiz
 /// The topmost visible browser source, or clone of one, at canvas point (`x`,
 /// `y`) in `scene` and the top layer over it, as [`shown`] places
 /// them, and the point on its page.
-fn page_at(
-	collection: &Collection,
-	scene: Option<(&str, Duration)>,
-	only: Option<(&Layer, usize)>,
-	x: f32,
-	y: f32,
-) -> Option<Hit> {
-	let name = scene.map(|(name, _)| name);
-	let only = only.map(|(layer, index)| slot(collection, name, layer, index));
+fn page_at(collection: &Collection, scene: Option<&str>, only: Option<(&Layer, usize)>, x: f32, y: f32) -> Option<Hit> {
+	let only = only.map(|(layer, index)| slot(collection, scene, layer, index));
 	let items = shown(collection, scene);
 	items
 		.iter()
@@ -667,7 +654,7 @@ mod tests {
 		let mut harness = Harness::new_ui_state(
 			|ui, (interact, sent): &mut (Interact, Vec<(String, Input)>)| {
 				let image = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 360.0));
-				let scene = Some(("Main", Duration::ZERO));
+				let scene = Some("Main");
 				sent.extend(interact.update(ui, image, &collection, scene, Some((&layer, 0))));
 				egui::Area::new(egui::Id::new("banner"))
 					.fixed_pos(egui::pos2(100.0, 100.0))
@@ -723,7 +710,7 @@ mod tests {
 			items: vec![item("alerts", fill, true), item("chat", corner, true)],
 			..Scene::new("Main")
 		}];
-		let main = Some(("Main", Duration::ZERO));
+		let main = Some("Main");
 		let at =
 			|collection: &Collection, x, y| page_at(collection, main, None, x, y).map(|hit| (hit.page, hit.x, hit.y));
 
@@ -736,7 +723,7 @@ mod tests {
 			Some(("alerts".into(), 716, 377)),
 			"a hidden page takes no input"
 		);
-		assert!(page_at(&collection, Some(("Other", Duration::ZERO)), None, 1.0, 1.0).is_none());
+		assert!(page_at(&collection, Some("Other"), None, 1.0, 1.0).is_none());
 
 		// Interacting with one layer's page passes input to it alone, even
 		// where another page is over it.
@@ -808,19 +795,6 @@ mod tests {
 		};
 		assert_eq!(at(&collection, 1520.0, 280.0), Some(("chat".into(), 200, 400)));
 		assert_eq!(at(&collection, 1720.0, 680.0), Some(("chat".into(), 300, 600)));
-
-		// A keyframed item takes input where its keyframes have it.
-		collection.scenes[0].items[1].keyframes = vec![moq_scene::Keyframe {
-			x: -400.0,
-			..moq_scene::Keyframe::new(Duration::ZERO)
-		}];
-		assert_eq!(at(&collection, 1320.0, 680.0), Some(("chat".into(), 300, 600)));
-		let later = page_at(&collection, Some(("Main", Duration::from_secs(9))), None, 1320.0, 680.0);
-		assert_eq!(
-			later.map(|hit| hit.page),
-			Some("chat".into()),
-			"the last keyframe holds"
-		);
 	}
 
 	/// One frame of `events` over a preview showing the canvas at its own
@@ -840,7 +814,7 @@ mod tests {
 		};
 		let mut delivered = Vec::new();
 		let mut output = ctx.run_ui(input, |ui| {
-			delivered = interact.update(ui, image, collection, Some(("Main", Duration::ZERO)), None);
+			delivered = interact.update(ui, image, collection, Some("Main"), None);
 		});
 		// Nothing renders, so the font atlas egui uploaded goes nowhere.
 		output.textures_delta.clear();
@@ -902,97 +876,6 @@ mod tests {
 			})
 			.collect();
 		assert_eq!(xs, [50, 60, 60]);
-	}
-
-	/// A drag follows its item as the item's keyframes move it: a point held
-	/// still on the moving page stays the same point on it, and a page shrunk
-	/// to nothing still hears the release, where it last heard the pointer.
-	#[test]
-	fn a_drag_follows_its_moving_item() {
-		let mut collection = Collection::new();
-		collection.canvas.width = 400;
-		collection.canvas.height = 100;
-		collection.sources.insert(
-			"chat".into(),
-			Source::Browser {
-				url: "https://example.com".into(),
-				width: 100,
-				height: 100,
-			},
-		);
-		let rect = Rect {
-			x: 200.0,
-			y: 0.0,
-			width: 100.0,
-			height: 100.0,
-		};
-		let keyframes = vec![
-			moq_scene::Keyframe {
-				x: -200.0,
-				..moq_scene::Keyframe::new(Duration::ZERO)
-			},
-			moq_scene::Keyframe {
-				ease: moq_scene::Ease::Linear,
-				..moq_scene::Keyframe::new(Duration::from_secs(2))
-			},
-			moq_scene::Keyframe {
-				width: -100.0,
-				..moq_scene::Keyframe::new(Duration::from_secs(3))
-			},
-		];
-		collection.scenes = vec![Scene {
-			items: vec![Item {
-				keyframes,
-				..Item::new("chat", rect)
-			}],
-			..Scene::new("Main")
-		}];
-		let ctx = egui::Context::default();
-		let mut interact = Interact::default();
-		let image = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 100.0));
-		let mut run = |since, events| {
-			let input = egui::RawInput {
-				screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 200.0))),
-				events,
-				..Default::default()
-			};
-			let mut delivered = Vec::new();
-			let mut output = ctx.run_ui(input, |ui| {
-				delivered = interact.update(ui, image, &collection, Some(("Main", since)), None);
-			});
-			output.textures_delta.clear();
-			delivered
-		};
-		let button = |x, pressed| egui::Event::PointerButton {
-			pos: egui::pos2(x, 50.0),
-			button: egui::PointerButton::Primary,
-			pressed,
-			modifiers: Default::default(),
-		};
-
-		// Pressed 50 px into the page while it is at x = 0.
-		run(Duration::ZERO, vec![button(50.0, true)]);
-		// A second later the page is at x = 100, and the pointer followed it.
-		let delivered = run(
-			Duration::from_secs(1),
-			vec![egui::Event::PointerMoved(egui::pos2(150.0, 50.0)), button(150.0, false)],
-		);
-		let xs = |delivered: Vec<(String, Input)>| -> Vec<i32> {
-			delivered
-				.iter()
-				.filter_map(|(_, input)| match input {
-					Input::Move { x, .. } | Input::Button { x, .. } => Some(*x),
-					_ => None,
-				})
-				.collect()
-		};
-		assert_eq!(xs(delivered), [50, 50]);
-
-		// Pressed 50 px into the page where it rests, then released once it has
-		// shrunk to nothing.
-		run(Duration::from_secs(2), vec![button(250.0, true)]);
-		let delivered = run(Duration::from_secs(3), vec![button(250.0, false)]);
-		assert_eq!(xs(delivered), [50]);
 	}
 
 	/// A drag that starts on a page stays with it: the moves and the release

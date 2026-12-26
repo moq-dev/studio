@@ -24,8 +24,7 @@
 //! - [`Compositor`] draws the scene in preview, the scene on program, and each
 //!   scene an output reads on its own into textures on the caller's `wgpu`
 //!   device, from one upload of each source's picture, cutting or running a
-//!   [`Transition`] on program, and plays each item's [`Keyframe`]s from when
-//!   its scene went on. A scene source shows another scene, drawn first into a
+//!   [`Transition`] on program. A scene source shows another scene, drawn first into a
 //!   texture of its own, or the program itself. A
 //!   source whose [`Background`] is removed is cut out first, by a
 //!   segmentation model on the CPU. `moq_video::render::export` hands the
@@ -72,7 +71,7 @@ pub mod source;
 pub use clip::Clip;
 pub use collection::{
 	Arrangement, Audio, AudioScene, Background, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item, KeepClear,
-	Keyframe, Layer, Nested, Published, Rect, Rgba, Scene, Shape, Size, Slot, Source, Transition, Video,
+	Layer, Nested, Published, Rect, Rgba, Scene, Shape, Size, Slot, Source, Transition, Video,
 };
 pub use compositor::{Compositor, Detail, FORMAT, Output, Thumbnail};
 pub use edit::{Change, Draft, Edit, History};

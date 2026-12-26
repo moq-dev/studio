@@ -12,8 +12,8 @@ use egui::{Color32, Ui};
 use moq_scene::browser::Paint;
 use moq_scene::source::{Feed, Status};
 use moq_scene::{
-	Background, Canvas, Clip, Collection, Crop, Direction, Draft, Ease, Filter, Format, Item, Keyframe, Layer,
-	Placement, Rect, Scene, Source, Thumbnail, Transition, Video,
+	Background, Canvas, Clip, Collection, Crop, Direction, Draft, Filter, Format, Item, Layer, Placement, Rect, Scene,
+	Source, Thumbnail, Transition, Video,
 };
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -279,15 +279,6 @@ impl Side {
 	}
 }
 
-/// The inspector's tabs: the selected layer, or the scene with none, and the
-/// layer's keyframes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Inspect {
-	#[default]
-	Layer,
-	Animate,
-}
-
 /// The studio window.
 pub struct Studio {
 	panels: Panels,
@@ -344,7 +335,6 @@ impl Studio {
 			setting: None,
 			details: false,
 			side: Side::default(),
-			inspect: Inspect::default(),
 			more: false,
 			going: None,
 			confirm_end: false,
@@ -714,14 +704,13 @@ impl Studio {
 		self.panels.adding.picking = picking;
 	}
 
-	/// Turn to Studio with `side` and `inspect` shown, and the layer at
+	/// Turn to Studio with `side` shown, and the layer at
 	/// `index` of the scene on program selected, front first, as a click on
 	/// its row would.
-	pub(crate) fn build(&mut self, side: Side, inspect: Inspect, index: Option<usize>) {
+	pub(crate) fn build(&mut self, side: Side, index: Option<usize>) {
 		let panels = &mut self.panels;
 		panels.page = Page::Studio;
 		panels.side = side;
-		panels.inspect = inspect;
 		let state = panels.engine.state.lock().unwrap();
 		let layer = state.compositor.program_scene().map(Layer::scene);
 		let count = layer
@@ -972,9 +961,8 @@ struct Panels {
 	setting: Option<Setting>,
 	/// Whether the stream's health shows in detail.
 	details: bool,
-	/// The Studio page's left column and inspector tabs.
+	/// The Studio page's left column.
 	side: Side,
-	inspect: Inspect,
 	/// Whether the inspector's More is open, for every layer alike.
 	more: bool,
 	/// The Go live popover, while open.
@@ -1542,16 +1530,7 @@ impl Panels {
 	/// The scene Studio edits: the one open off air, or else the one on
 	/// program.
 	fn edited<'a>(&self, state: &'a State) -> Option<&'a str> {
-		self.edited_since(state).0
-	}
-
-	/// The scene Studio edits, and how long it had been on as of the last
-	/// render, the moment of its keyframes the picture shows.
-	fn edited_since<'a>(&self, state: &'a State) -> (Option<&'a str>, Duration) {
-		match self.off_air(state) {
-			Some(cued) => (Some(cued), state.compositor.preview_since()),
-			None => (state.compositor.program_scene(), state.compositor.program_since()),
-		}
+		self.off_air(state).or_else(|| state.compositor.program_scene())
 	}
 
 	/// Open the scene called `scene` for editing off air, on Studio.
@@ -2107,15 +2086,6 @@ fn direction_name(direction: Direction) -> &'static str {
 	}
 }
 
-fn ease_name(ease: Ease) -> &'static str {
-	match ease {
-		Ease::Linear => "linear",
-		Ease::In => "ease in",
-		Ease::Out => "ease out",
-		Ease::InOut => "ease in and out",
-	}
-}
-
 /// A new filter of each kind, as the Add menu offers it: one that leaves the
 /// picture as it is where the kind allows.
 fn templates() -> [Filter; 11] {
@@ -2516,11 +2486,11 @@ struct Drag {
 const REACH: f32 = 8.0;
 
 /// Where the visible layers of `scene` and the always-on-top ones over it,
-/// if they are drawn over that scene, show `since` the scene went on, other
+/// if they are drawn over that scene, show, other
 /// than `dragged`: what a dragged layer snaps to. A scene open off air still
 /// snaps to the always-on-top ones: its picture draws them, as the program
 /// will, though Studio leaves them to the program to edit.
-fn others(state: &State, scene: Option<&str>, dragged: &Picked, since: Duration, format: Format) -> Vec<Rect> {
+fn others(state: &State, scene: Option<&str>, dragged: &Picked, format: Format) -> Vec<Rect> {
 	let collection = state.collection();
 	// The top layer goes over a scene of the program's size, as the
 	// compositor draws it.
@@ -2533,7 +2503,7 @@ fn others(state: &State, scene: Option<&str>, dragged: &Picked, since: Duration,
 		let items = slots::placed(state, &shown, format);
 		for (at, item) in items.iter().enumerate() {
 			if item.visible && !(shown == dragged.layer && at == dragged.index) {
-				rects.push(item.posed(since).rect);
+				rects.push(item.rect);
 			}
 		}
 	}

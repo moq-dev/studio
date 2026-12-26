@@ -8,8 +8,7 @@
 //! under each picture's [`Source::Layer`]. Each layer plays its own
 //! broadcast on the program's playout clock, its timestamps moved by the
 //! offset the composition gives it, each composition takes effect when the
-//! program reaches the media time it is stamped with, and its pictures'
-//! keyframes play from its `start` on that clock. A composition of another
+//! program reaches the media time it is stamped with. A composition of another
 //! version, or one this player cannot place, is refused loudly, and the
 //! program plays alone. The viewer may switch off each source the
 //! composition lets them, which then has no layer, so nothing fetches it.
@@ -562,17 +561,6 @@ impl Watch {
 			self.synced = true;
 		}
 
-		// The keyframes play from when the program plays `start`, following
-		// the clock as it moves.
-		if let (Some(composition), Some(schedule)) = (self.composition.as_ref().filter(|_| self.applied), &schedule) {
-			let went_on = moq_net::Timestamp::try_from(composition.start)
-				.ok()
-				.and_then(|start| schedule.due(start));
-			if let Some(went_on) = went_on {
-				self.compositor.set_program_start(went_on);
-			}
-		}
-
 		self.compositor.render(&self.collection, &self.sources, now)?;
 		Ok(())
 	}
@@ -671,7 +659,7 @@ mod tests {
 	use std::collections::BTreeMap;
 
 	use moq_scene::composition::{Child, Program, Version};
-	use moq_scene::{Audio, Filter, Keyframe, Size};
+	use moq_scene::{Audio, Filter, Size};
 
 	use super::*;
 
@@ -699,10 +687,6 @@ mod tests {
 			},
 		);
 		cam.filters = vec![Filter::Opacity { amount: 0.5 }];
-		cam.keyframes = vec![Keyframe {
-			x: 100.0,
-			..Keyframe::new(Duration::from_secs(1))
-		}];
 		let mut guest = Child::new(relative("../guests/alice"), Some("abc".parse().unwrap()), -1_500);
 		guest.priority = -3;
 		guest.sound = Some(Audio {
@@ -746,7 +730,7 @@ mod tests {
 		let items = &driven.scene(SCENE).unwrap().items;
 		let sources: Vec<&str> = items.iter().map(|item| item.source.as_str()).collect();
 		assert_eq!(sources, [PROGRAM, "layer/program", "layer/program"]);
-		assert_eq!(items[1].keyframes, composition.pictures[0].keyframes);
+		assert_eq!(items[1].filters, composition.pictures[0].filters);
 		assert_eq!(driven.sources[PROGRAM], Source::Broadcast { path: "show".into() });
 		assert_eq!(
 			driven.sources["layer/program"],
@@ -794,6 +778,7 @@ mod tests {
 		let items = &driven.scene(SCENE).unwrap().items;
 		let sources: Vec<&str> = items.iter().map(|item| item.source.as_str()).collect();
 		assert_eq!(sources, [PROGRAM, "layer/program", "layer/program"]);
+		assert_eq!(items[1].filters, composition.pictures[0].filters);
 		assert_eq!(driven.heard(AudioScene::DEFAULT), BTreeSet::from([PROGRAM]));
 	}
 

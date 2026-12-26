@@ -133,10 +133,7 @@ pub(crate) fn between(
 					let look = match mixed(old, new, progress) {
 						Some(filters) => Item { filters, ..new.clone() },
 						// A look that cannot be mixed changes as the stacking does.
-						None if progress < 0.5 => Item {
-							keyframes: new.keyframes.clone(),
-							..old.clone()
-						},
+						None if progress < 0.5 => old.clone(),
 						None => new.clone(),
 					};
 					Item {

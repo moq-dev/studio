@@ -462,7 +462,7 @@ impl State {
 	}
 
 	/// Finish a transition under way where it is going, the scene on program
-	/// staying as it is, keyframes included.
+	/// staying as it is.
 	pub fn end_transition(&mut self) {
 		self.compositor.end_transition(&self.sources);
 	}
@@ -511,7 +511,7 @@ impl State {
 
 	/// Cue the scene called `scene`, as its pad or hotkey does in Studio mode,
 	/// following renames as [`take`](Self::take) does; the name it was cued
-	/// by. Its keyframes and overlays start over, as the audience will see
+	/// by. Its overlays start over, as the audience will see
 	/// them, unless it was cued already. Cueing the scene on program leaves
 	/// nothing cued.
 	///
@@ -588,8 +588,7 @@ impl State {
 		Ok(scene)
 	}
 
-	/// Put the scene called `scene` in preview, unless it is there already,
-	/// where its keyframes play on.
+	/// Put the scene called `scene` in preview, unless it is there already.
 	fn stage(&mut self, scene: &str) {
 		if self.compositor.preview_scene() != Some(scene) {
 			self.compositor.set_preview(Some(scene.to_string()));
