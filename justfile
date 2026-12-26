@@ -57,13 +57,14 @@ test *args:
     just test-rust "$@"
 
 # Lint and run the Rust tests alone, which, like `check-rust`, run natively on
-# Windows. Clippy lints the workspace as it compiles the tests, so the
-# full-feature build happens once rather than again for `cargo clippy`.
-# `CLIPPY_ARGS` is how `cargo clippy` hands clippy-driver its flags, so the
-# deny reaches only workspace members, never the moq path dependencies. The
-# wrapper's artifacts hash apart from a plain build's, so switching to
-# `cargo run` rebuilds nothing on return. A run of every test also checks, from
-# the binaries it built, that a recipe runs each ignored one.
+# macOS, with its Bash 3.2 and BSD tools, and on Windows. Clippy lints the
+# workspace as it compiles the tests, so the full-feature build happens once
+# rather than again for `cargo clippy`. `CLIPPY_ARGS` is how `cargo clippy`
+# hands clippy-driver its flags, so the deny reaches only workspace members,
+# never the moq path dependencies. The wrapper's artifacts hash apart from a
+# plain build's, so switching to `cargo run` rebuilds nothing on return. A run
+# of every test also checks, from the binaries it built, that a recipe runs
+# each ignored one.
 [positional-arguments]
 test-rust *args:
     #!/usr/bin/env bash
@@ -100,8 +101,9 @@ render-sw:
     cargo nextest run --locked -p moq-studio --features openh264 --run-ignored only -E '{{ render_sw_studio }}'
     # The browser tests run the studio as their helper. Named by its absolute
     # path, since nextest runs a test from its package's directory.
+    studio=$(realpath -ms "${CARGO_TARGET_DIR:-target}")/debug/moq-studio
     cargo build --locked -p moq-studio --bin moq-studio --features cef
-    MOQ_STUDIO_BIN="$PWD/target/debug/moq-studio" cargo nextest run --locked -p moq-scene --features cef --run-ignored only -E '{{ render_sw_browser }}'
+    MOQ_STUDIO_BIN=$studio cargo nextest run --locked -p moq-scene --features cef --run-ignored only -E '{{ render_sw_browser }}'
     sh/pipewire-session.sh cargo nextest run --locked -p moq-studio --features pipewire --run-ignored only -E '{{ render_sw_pipewire }}'
 
 # Render named views of the window to PNG in `target/shots`, or in `$SHOTS_DIR`,
