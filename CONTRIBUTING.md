@@ -26,7 +26,7 @@ Every other PR has at least these sections:
 # Landing
 
 Pull requests run no CI, so run `just ci` before pushing. The merge queue runs it on each candidate before landing.
-The queue checks x86_64 Linux only, and builds no packages. For a change to `packaging/`, `rs/moq-studio/build.rs`, `flatpak.yml`, `macos.yml`, or `.github/actions/macos-bundle`, dispatch the affected workflow on its branch (`gh workflow run flatpak.yml --ref <branch>`) before landing. Files both packages use, such as `packaging/recording.sh`, need both `flatpak.yml` and `macos.yml`.
+The queue checks aarch64 Linux only, and builds no packages. For x86_64-specific changes (such as x86_64 Nix hashes or drivers), run `just ci` on an x86_64 Linux host too. For a change to `packaging/`, `rs/moq-studio/build.rs`, `flatpak.yml`, `macos.yml`, or `.github/actions/macos-bundle`, dispatch the affected workflow on its branch (`gh workflow run flatpak.yml --ref <branch>`) before landing. Files both packages use, such as `packaging/recording.sh`, need both `flatpak.yml` and `macos.yml`.
 `macos.yml` builds from source, as a release does; `macos-cached.yml` is the same build through the shared cache, and only `main`'s nightly writes that cache.
 `--ref` only accepts branches in this repository. For an outside contributor's fork PR, whoever lands it reviews the code first, pushes the reviewed head to a temporary branch here, and dispatches on that branch.
 Queue the reviewed head with `/quest-merge` once the maintainer has approved merging that PR.
