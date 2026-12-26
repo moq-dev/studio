@@ -842,6 +842,7 @@ kind = "microphone"
 [sources.clip]
 kind = "media"
 path = "clip.mp4"
+[sources.inset]
 kind = "scene"
 scene = "Inset"
 
