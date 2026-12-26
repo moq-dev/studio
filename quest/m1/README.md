@@ -17,3 +17,8 @@ low-value features (viewer-side composition, web studio, phone remote,
 markers/clips, private panels, mini controller, pop-out, auto-place, and
 per-app capture exclusion) were dropped; see
 [Prune Studio to a lean m0](/quest/m0/prune/README.md).
+
+Changed 2026-12-26 (maintainer, /quest-plan): [m2](/quest/m2/README.md) was
+revived for the clean-room network-native studio foundation (show state/ops
+over `moq-json`, UI-free `rs/moq-compositor` with warm-standby failover, and
+desktop adoption).

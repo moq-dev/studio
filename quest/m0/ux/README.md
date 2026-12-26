@@ -85,7 +85,9 @@ shows those pictures beside the frames they implement.
   do; red or amber for both a mute and a clip). Decided by the maintainer in
   [moq-dev/studio#164](https://github.com/moq-dev/studio/pull/164#issuecomment-6887308961).
 - **Milestones:** ✅ redesigning what exists is m0, here. Features that do not
-  exist yet are [m1](/quest/m1/README.md) (m2 and m3 were retired 2026-12-10).
+  exist yet are [m1](/quest/m1/README.md) (m2 and m3 were retired 2026-12-10;
+  [m2](/quest/m2/README.md) was revived 2026-12-26 for the network-native
+  studio architecture).
 - **Mods:** originally hid niche features behind Settings > Mods and then a
   `MODS` page; superseded 2026-12-10 by [Prune Studio to a lean m0](/quest/m0/prune/README.md)
   and [Delete the MODS page](/quest/m0/prune/drop-mods-page.md), which delete
