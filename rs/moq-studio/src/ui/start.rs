@@ -47,6 +47,17 @@ enum Card {
 	Web,
 }
 
+impl Card {
+	/// What macOS must allow for it.
+	fn privacy(self) -> Option<Privacy> {
+		match self {
+			Self::Camera => Some(Privacy::Camera),
+			Self::Screen => Some(Privacy::Screen),
+			Self::Media | Self::Web => None,
+		}
+	}
+}
+
 impl Panels {
 	/// Over `picture`, while the scene it shows has no layers, the picture is
 	/// editable, and either the stream is off air or the scene is open off
@@ -73,6 +84,7 @@ impl Panels {
 		};
 		self.devices.poll(&self.runtime);
 		self.devices.list(&self.runtime);
+		self.devices.refocus(ui.ctx(), &self.runtime);
 		if self.devices.pending.is_some() {
 			ui.ctx().request_repaint_after(Duration::from_millis(100));
 		}
@@ -97,14 +109,16 @@ impl Panels {
 				kit::ui_strong(26.0),
 				kit::TEXT,
 			);
-			let line = painter.layout(
-				"Your show is ready and saved as you go. Pick a source below, or drop any image, video, or web \
-				 address onto the picture."
-					.into(),
-				kit::ui(14.0),
-				kit::DIM,
-				row.min(480.0),
-			);
+			// What to do about a refused screen, which its card has no room for.
+			let refused = self.devices.blocked(Privacy::Screen).filter(|_| self.devices.asked);
+			let line = match refused {
+				Some((_, why)) => why,
+				None => {
+					"Your show is ready and saved as you go. Pick a source below, or drop any image, video, or web \
+					 address onto the picture."
+				}
+			};
+			let line = painter.layout(line.into(), kit::ui(14.0), kit::DIM, row.min(480.0));
 			let at = pos2(picture.center().x - line.size().x / 2.0, top + 54.0);
 			painter.galley(at, line, kit::DIM);
 		}
@@ -127,48 +141,47 @@ impl Panels {
 	/// Whether `card` can add anything now, the line under its name, and its
 	/// hover when that says more: the device it adds, or why there is none.
 	fn card_line(&self, card: Card, own: Option<&str>) -> (bool, String, Option<String>) {
-		let line = |devices: &Option<&Result<Vec<Pick>, String>>| match devices {
-			None => (false, "Looking…".to_string(), None),
-			Some(Ok(devices)) => match first(devices, own) {
-				Some(device) => (true, device.name.clone(), None),
-				None => (false, "None found".to_string(), None),
-			},
-			// An error is too long for the card, so it goes in the hover.
-			Some(Err(err)) => (false, "Unavailable".to_string(), Some(err.clone())),
-		};
+		if let Some((button, why)) = card.privacy().and_then(|privacy| self.devices.blocked(privacy)) {
+			return (true, button.to_string(), Some(why.to_string()));
+		}
 		let listing = self.devices.listing.as_ref();
 		match card {
-			Card::Camera => line(&listing.map(|listing| &listing.cameras)),
-			Card::Screen => match line(&listing.map(|listing| &listing.displays)) {
-				(true, _, _) => (true, "Display or app".to_string(), None),
-				_ if listing.is_some_and(|listing| display(&listing.displays).is_some()) => (
-					true,
-					"Main display".to_string(),
-					Some("Asks for Screen Recording access first".to_string()),
-				),
-				not => not,
-			},
+			Card::Camera => device_line(listing.map(|listing| &listing.cameras), own, None),
+			Card::Screen => device_line(listing.map(|listing| &listing.displays), own, Some("Display or app")),
 			Card::Media => (self.quick.dialog.is_none(), "Image or video".to_string(), None),
 			Card::Web => (true, "Web page or text".to_string(), None),
 		}
 	}
 
-	/// Add the first layer of the scene, excluding the program camera.
+	/// Add the first layer of the scene, excluding the program camera, or get
+	/// back what macOS withholds from `card`.
 	fn quick_add(&mut self, card: Card, layer: &Layer, own: Option<&str>) {
+		if let Some(privacy) = card
+			.privacy()
+			.filter(|privacy| self.devices.blocked(*privacy).is_some())
+		{
+			let result = self.devices.unblock(&self.runtime, privacy);
+			self.check(result);
+			return;
+		}
 		let device = |devices: &Result<Vec<Pick>, String>| {
 			devices.as_ref().ok().and_then(|devices| first(devices, own)).cloned()
 		};
 		let listing = self.devices.listing.as_ref();
 		let pick = match card {
 			Card::Camera => listing.and_then(|listing| device(&listing.cameras)),
-			Card::Screen => listing.and_then(|listing| display(&listing.displays)),
+			Card::Screen => listing.and_then(|listing| device(&listing.displays)),
 			Card::Media => {
 				self.quick.dialog = Some(media_dialog(&self.runtime));
 				return;
 			}
 			Card::Web => return,
 		};
-		let Some(pick) = pick else { return };
+		// A click on a card whose listing failed.
+		let Some(pick) = pick else {
+			self.devices.renew(&self.runtime);
+			return;
+		};
 		self.quick_add_source(layer, pick);
 	}
 
@@ -245,25 +258,33 @@ impl Panels {
 	}
 }
 
+/// What [`Panels::card_line`] says of the card adding the first of `devices`,
+/// calling it `named`, or else by its own name.
+fn device_line(
+	devices: Option<&Result<Vec<Pick>, String>>,
+	own: Option<&str>,
+	named: Option<&str>,
+) -> (bool, String, Option<String>) {
+	match devices {
+		None => (false, "Looking…".to_string(), None),
+		Some(Ok(devices)) => match first(devices, own) {
+			Some(device) => (true, named.unwrap_or(&device.name).to_string(), None),
+			None => (false, "None found".to_string(), None),
+		},
+		// An error is too long for the card, so it goes in the hover. A missing
+		// build feature is not fixed by asking again.
+		Some(Err(err)) => match err.contains("--features") {
+			true => (false, "Unavailable".to_string(), Some(err.clone())),
+			false => (true, "Try again".to_string(), Some(err.clone())),
+		},
+	}
+}
+
 /// The first device other than the program camera.
 fn first<'a>(devices: &'a [Pick], own: Option<&str>) -> Option<&'a Pick> {
 	devices
 		.iter()
 		.find(|pick| !matches!(&pick.source, Source::Camera { id: Some(id) } if own == Some(id.as_str())))
-}
-
-/// The display the Screen card adds: the first listed, or on macOS with
-/// capture, the main display when none is, since listing them needs the
-/// Screen Recording access that only opening one asks for.
-pub(super) fn display(displays: &Result<Vec<Pick>, String>) -> Option<Pick> {
-	let listed = displays.as_ref().ok().and_then(|displays| displays.first()).cloned();
-	listed.or_else(|| {
-		cfg!(all(target_os = "macos", feature = "capture")).then(|| Pick {
-			name: "Display".into(),
-			source: Source::Display { id: None },
-			size: None,
-		})
-	})
 }
 
 /// The system's dialog for an image or video file.
@@ -349,3 +370,6 @@ fn draw_card(ui: &mut Ui, rect: Rect, card: Card, line: &str, enabled: bool, sca
 	);
 	response
 }
+
+#[cfg(test)]
+mod test;

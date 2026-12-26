@@ -58,8 +58,8 @@ Implementation steps:
        promises something that fails silently.
    - Change `Card::Screen`'s subtitle (`start.rs:138`) to match what clicking
      actually does: the primary display name (or `"Pick a display"` on Wayland
-     portal sessions, and `"Main display"` when macOS Screen Recording is not
-     yet granted) instead of `"Display or app"`.
+     portal sessions) instead of `"Display or app"`. Keep what it says while
+     macOS withholds Screen Recording.
 2. **Respect `moq_scene::browser::MISSING` on Quick Start's 4th card (`rs/moq-studio/src/ui/start.rs`)**:
    - When `moq_scene::browser::MISSING.is_some()` (non-`cef` builds such as the
      Linux Flatpak and Windows), render the 4th card as a direct 1-click

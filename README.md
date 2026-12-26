@@ -26,7 +26,8 @@ Open the disk image and drag **kixel.live Studio** to Applications.
 Opened from Finder or the Dock, it opens
 [your shows](#your-shows). macOS asks you to grant it the camera, microphone, and Screen &
 System Audio Recording permissions, the last in System Settings > Privacy &
-Security. Run it from a terminal with the flags below as
+Security, and only once you ask for a screen, a window, or system audio; quit
+and reopen the studio after allowing that one. Run it from a terminal with the flags below as
 `"/Applications/kixel.live Studio.app/Contents/MacOS/moq-studio"`.
 
 Elsewhere, build it from source. The moq crates come from the `moq`
@@ -120,8 +121,7 @@ Recording (except from the Flatpak's menu entry).
 
 While the scene has no layers and the picture is editable, it shows the quick
 start (on air, only on a scene open off air): one click on **Camera** (naming the camera it adds), **Screen**
-(on macOS before Screen Recording is allowed, the main display, which asks for
-it), **Media** (an image or video file; its dialog lists only the types the studio shows, while a dropped file is
+(on macOS before Screen Recording is allowed, it asks for that first), **Media** (an image or video file; its dialog lists only the types the studio shows, while a dropped file is
 checked by what it holds), or **Web / Text** (a web address, or a
 text to edit) adds the scene's first layer, and the picture becomes the scene. Anything dropped or
 pasted on the picture lands there too (see
@@ -329,8 +329,9 @@ it, in the same undo step. A broadcast, such as a guest's, stays.
   desktop's own picker instead, the only way to capture one there, and add a
   layer called **Screen** or **Window** (see
   [Picked displays and windows](#picked-displays-and-windows)). A kind that
-  cannot be listed, such as without a permission, says why, with **Try
-  again** to list it once fixed.
+  cannot be listed says why, with **Try again** to list it once fixed. On
+  macOS, Screen, Window, and Microphone's system audio offer **Allow Screen
+  Recording** until it is allowed, and a permission you refused offers **Open System Settings**.
 - **File** opens the system's file dialog, and the file lands as a dropped
   one does (see [Dropping and pasting](#dropping-and-pasting)).
 - **Web page:** a web address adds the page, in a build with `cef` (others

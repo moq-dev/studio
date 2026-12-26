@@ -32,6 +32,8 @@
 	<string>Cameras you add appear in your scenes.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Studio connects to relays and guests on your own network.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Microphones you add are mixed into your stream and recordings.</string>
 	<key>NSScreenCaptureUsageDescription</key>

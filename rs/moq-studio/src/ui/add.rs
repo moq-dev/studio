@@ -189,6 +189,8 @@ enum Asked {
 	Page(url::Url),
 	/// List the devices again, after the user fixed what stopped them.
 	Retry,
+	/// Get back what macOS withholds.
+	Unblock(Privacy),
 	/// Something asked of a guest or the room.
 	Guest(Guest),
 }
@@ -217,6 +219,7 @@ impl Panels {
 		}
 		let ctx = ui.ctx().clone();
 		self.devices.poll(&self.runtime);
+		self.devices.refocus(&ctx, &self.runtime);
 		if self.devices.pending.is_some() {
 			ctx.request_repaint_after(Duration::from_millis(100));
 		}
@@ -360,6 +363,10 @@ impl Panels {
 			Some(Asked::Retry) => {
 				self.devices.listing = None;
 				self.devices.renew(&self.runtime);
+			}
+			Some(Asked::Unblock(privacy)) => {
+				let result = self.devices.unblock(&self.runtime, privacy);
+				self.fail(Spot::Add, result);
 			}
 			Some(Asked::Guest(action)) => self.guest_action(&ctx, action),
 			None => {}
@@ -562,11 +569,12 @@ impl Panels {
 			return None;
 		};
 		let is_own = |pick: &Pick| matches!(&pick.source, Source::Camera { id: Some(id) } if own.as_ref() == Some(id));
-		let (heading, picks) = match kind {
-			Kind::Screen => ("Screens", &listing.displays),
-			Kind::Window => ("Windows", &listing.windows),
-			_ => ("Cameras", &listing.cameras),
+		let (heading, picks, privacy) = match kind {
+			Kind::Screen => ("Screens", &listing.displays, Privacy::Screen),
+			Kind::Window => ("Windows", &listing.windows, Privacy::Screen),
+			_ => ("Cameras", &listing.cameras, Privacy::Camera),
 		};
+		let blocked = self.devices.blocked(privacy);
 		// While the listing asked for as Add opened is under way, the one
 		// before it shows but takes no pick: a display is chosen by its place
 		// in the list, which a monitor unplugged since can give another.
@@ -579,6 +587,9 @@ impl Panels {
 				ui.disable();
 			}
 			caption(ui, heading, None);
+			if let Some(remedy) = blocked {
+				return withheld(ui, privacy, remedy);
+			}
 			match picks {
 				Ok(picks) if picks.iter().all(is_own) => {
 					ui.label(egui::RichText::new("None found").color(kit::FAINT));
@@ -592,21 +603,7 @@ impl Panels {
 						.collect();
 					cards(ui, heading, &shown)
 				}
-				Err(err) => {
-					// Listing displays on macOS needs the Screen Recording access
-					// only opening one asks for, so the main display is offered
-					// anyway.
-					let mut asked = None;
-					if kind == Kind::Screen
-						&& let Some(pick) = super::start::display(picks)
-					{
-						let mut shown = device(kind.icon(), &pick);
-						shown.name = "Main display".into();
-						shown.line = "Asks for Screen Recording access first".into();
-						asked = cards(ui, heading, &[shown]);
-					}
-					asked.or(unavailable(ui, err))
-				}
+				Err(err) => unavailable(ui, err),
 			}
 		})
 		.inner
@@ -747,13 +744,30 @@ impl Panels {
 				};
 			}
 		};
-		let inputs: Vec<Input> = picks.iter().filter_map(|pick| Input::of(&pick.source)).collect();
+		// Nor is one macOS withholds, which metering would have it ask for.
+		let mut inputs: Vec<Input> = picks.iter().filter_map(|pick| Input::of(&pick.source)).collect();
+		inputs.retain(|input| self.devices.blocked(input.privacy()).is_none());
 		self.adding.meters.follow(&self.runtime, &inputs);
 		ui.ctx().request_repaint_after(Duration::from_millis(33));
-		caption(ui, "Microphones", Some("Talk, and watch which one moves"));
+		let blocked = self.devices.blocked(Privacy::Microphone);
+		let note = blocked.is_none().then_some("Talk, and watch which one moves");
+		caption(ui, "Microphones", note);
 		let mut asked = None;
+		let mut told = Vec::new();
 		for pick in picks {
-			let level = Input::of(&pick.source).and_then(|input| self.adding.meters.level(&input));
+			let input = Input::of(&pick.source);
+			// What gets back the inputs macOS withholds, once in their place.
+			let privacy = input.as_ref().map(Input::privacy);
+			if let Some(privacy) = privacy
+				&& let Some(remedy) = self.devices.blocked(privacy)
+			{
+				if !told.contains(&privacy) {
+					told.push(privacy);
+					asked = asked.or(withheld(ui, privacy, remedy));
+				}
+				continue;
+			}
+			let level = input.and_then(|input| self.adding.meters.level(&input));
 			if sound_row(ui, &pick, level).clicked() {
 				asked = Some(Asked::Card(Card::New(pick)));
 			}
@@ -1816,7 +1830,21 @@ fn looking(ui: &mut Ui) {
 /// Why a kind of device cannot be listed, and the way to list it again once
 /// that is fixed.
 fn unavailable(ui: &mut Ui, err: &str) -> Option<Asked> {
-	let mut asked = None;
+	// A missing build feature is not fixed by asking again.
+	let again = (!err.contains("--features")).then(|| kit::button(ui.ctx(), Icon::Reload, "Try again"));
+	notice(ui, err, 110.0, again).then_some(Asked::Retry)
+}
+
+/// Why macOS withholds `privacy`, and the button that gets it back.
+fn withheld(ui: &mut Ui, privacy: Privacy, (button, why): (&str, &str)) -> Option<Asked> {
+	let button = kit::button(ui.ctx(), Icon::Settings, button);
+	notice(ui, why, 200.0, Some(button)).then_some(Asked::Unblock(privacy))
+}
+
+/// `text` under a warning sign, with `button` in the `room` beside it;
+/// whether it was clicked.
+fn notice(ui: &mut Ui, text: &str, room: f32, button: Option<egui::Button<'_>>) -> bool {
+	let mut clicked = false;
 	egui::Frame::new()
 		.fill(kit::P2)
 		.stroke(Stroke::new(1.0, kit::LINE))
@@ -1824,21 +1852,19 @@ fn unavailable(ui: &mut Ui, err: &str) -> Option<Asked> {
 		.inner_margin(egui::Margin::same(10))
 		.show(ui, |ui| {
 			ui.set_width(ui.available_width());
-			ui.horizontal(|ui| {
+			ui.horizontal_top(|ui| {
 				let (icon, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
 				Icon::Warning.paint(ui, icon, 15.0, kit::CUE);
-				let text = ui.available_width() - 110.0;
-				ui.add_sized(
-					vec2(text.max(80.0), 0.0),
-					egui::Label::new(egui::RichText::new(err).color(kit::DIM)).wrap(),
-				);
-				// A missing build feature is not fixed by asking again.
-				if !err.contains("--features") && ui.add(kit::button(ui.ctx(), Icon::Reload, "Try again")).clicked() {
-					asked = Some(Asked::Retry);
-				}
+				let width = ui.available_width() - room;
+				let left = egui::Layout::top_down(egui::Align::Min);
+				ui.allocate_ui_with_layout(vec2(width.max(80.0), 0.0), left, |ui| {
+					ui.set_width(ui.available_width());
+					ui.add(egui::Label::new(egui::RichText::new(text).color(kit::DIM)).wrap());
+				});
+				clicked = button.is_some_and(|button| ui.add(button).clicked());
 			});
 		});
-	asked
+	clicked
 }
 
 /// `shown` as rows of cards, under `id`, each draggable onto the picture;
@@ -2027,6 +2053,14 @@ impl Input {
 			Source::Microphone { id: Some(id) } => Some(Self::Microphone(id.clone())),
 			Source::SystemAudio => Some(Self::System),
 			_ => None,
+		}
+	}
+
+	/// What macOS must allow to hear it.
+	fn privacy(&self) -> Privacy {
+		match self {
+			Self::Microphone(_) => Privacy::Microphone,
+			Self::System => Privacy::Screen,
 		}
 	}
 }

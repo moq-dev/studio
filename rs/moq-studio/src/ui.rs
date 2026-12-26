@@ -18,7 +18,7 @@ use moq_scene::{
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::controls::{Action, Controls, Group};
-use crate::devices::{self, Listing, Pick};
+use crate::devices::{self, Listing, Pick, Privacy};
 use crate::engine::{Engine, Lost, State};
 use crate::fx::{Fx, Mark};
 use crate::health::{self, Verdict};
@@ -2542,8 +2542,10 @@ struct Devices {
 	/// Whether to list again once the listing under way arrives, asked for
 	/// while it ran, so a camera plugged in since shows.
 	again: bool,
-	/// A listing a test seeded, which [`Self::renew`] keeps.
+	/// A listing a test seeded, which [`Self::start`] keeps.
 	fixed: bool,
+	/// Whether the user had macOS asked for Screen Recording since launch.
+	asked: bool,
 }
 
 impl Devices {
@@ -2553,7 +2555,43 @@ impl Devices {
 		!self.fixed && devices::system_picker()
 	}
 
-	fn refresh(&mut self, runtime: &tokio::runtime::Handle) -> std::io::Result<()> {
+	/// The button that gets back `privacy`, and why it is needed, while macOS
+	/// withholds it.
+	fn blocked(&self, privacy: Privacy) -> Option<(&'static str, &'static str)> {
+		let blocked = self.listing.as_ref()?.blocked.contains(&privacy);
+		blocked.then(|| privacy.remedy(self.asked))
+	}
+
+	/// Do what [`Self::blocked`]'s button says: have macOS ask for Screen
+	/// Recording and list afresh with its answer, or open `privacy`'s pane in
+	/// System Settings.
+	fn unblock(&mut self, runtime: &tokio::runtime::Handle, privacy: Privacy) -> anyhow::Result<()> {
+		if privacy == Privacy::Screen && !self.asked {
+			self.asked = true;
+			self.start(runtime, true);
+			return Ok(());
+		}
+		crate::shelf::open(std::path::Path::new(&privacy.pane()))
+	}
+
+	/// List afresh as the window comes back to the front once what macOS
+	/// withholds has changed, as the user answers its prompt or changes System
+	/// Settings.
+	fn refocus(&mut self, ctx: &egui::Context, runtime: &tokio::runtime::Handle) {
+		let focused = ctx.input(|input| input.events.contains(&egui::Event::WindowFocused(true)));
+		if focused && self.stale(&devices::blocked()) {
+			self.renew(runtime);
+		}
+	}
+
+	/// Whether the listing kept is from when macOS withheld something other
+	/// than `blocked`.
+	fn stale(&self, blocked: &[Privacy]) -> bool {
+		self.listing.as_ref().is_some_and(|listing| listing.blocked != blocked)
+	}
+
+	/// List on a thread, first having macOS `ask` for Screen Recording.
+	fn refresh(&mut self, runtime: &tokio::runtime::Handle, ask: bool) -> std::io::Result<()> {
 		let (send, recv) = std::sync::mpsc::channel();
 		// The capture backends' listing futures are `!Send` on macOS, as their
 		// capture futures are (which is why each source runs on its own thread),
@@ -2562,6 +2600,9 @@ impl Devices {
 		// on a permission prompt cannot hold the studio open once it closes.
 		let handle = runtime.clone();
 		std::thread::Builder::new().name("devices".into()).spawn(move || {
+			if ask {
+				devices::ask_for_screen();
+			}
 			let _ = send.send(handle.block_on(devices::list()));
 		})?;
 		self.pending = Some(recv);
@@ -2585,24 +2626,31 @@ impl Devices {
 		}
 	}
 
-	/// List afresh, or once the listing under way arrives, reporting why one
-	/// cannot start as the failure of every kind.
+	/// List afresh, or once the listing under way arrives.
 	fn renew(&mut self, runtime: &tokio::runtime::Handle) {
-		if self.fixed {
-			return;
-		}
 		self.poll(runtime);
 		if self.pending.is_some() {
 			self.again = true;
 			return;
 		}
-		if let Err(err) = self.refresh(runtime) {
+		self.start(runtime, false);
+	}
+
+	/// List afresh in place of any listing under way, first having macOS `ask`
+	/// for Screen Recording, reporting why it cannot start as the failure of
+	/// every kind.
+	fn start(&mut self, runtime: &tokio::runtime::Handle, ask: bool) {
+		if self.fixed {
+			return;
+		}
+		if let Err(err) = self.refresh(runtime, ask) {
 			let failed = || Err(format!("cannot list devices: {err}"));
 			self.listing = Some(Listing {
 				cameras: failed(),
 				displays: failed(),
 				windows: failed(),
 				audio: failed(),
+				blocked: Vec::new(),
 			});
 		}
 	}
@@ -2629,6 +2677,48 @@ mod tests {
 			places.sort();
 			assert_eq!(places, [0, 1, 2, 3, 4]);
 		}
+	}
+
+	/// A listing of a Mac withholding `blocked`, kept as a test's own.
+	fn withholding(blocked: Vec<Privacy>) -> Devices {
+		let withheld = || Err("withheld".to_string());
+		Devices {
+			listing: Some(Listing {
+				cameras: Ok(Vec::new()),
+				displays: withheld(),
+				windows: withheld(),
+				audio: Ok(Vec::new()),
+				blocked,
+			}),
+			fixed: true,
+			..Devices::default()
+		}
+	}
+
+	/// Nothing asks macOS for Screen Recording until the button is pressed,
+	/// after which it leads to System Settings, and what is not withheld has
+	/// no button.
+	#[test]
+	fn screen_recording_is_asked_for_once_on_a_press() {
+		let runtime = tokio::runtime::Runtime::new().unwrap();
+		let mut devices = withholding(vec![Privacy::Screen]);
+		assert!(!devices.asked);
+		assert_eq!(devices.blocked(Privacy::Camera), None);
+		assert_eq!(devices.blocked(Privacy::Screen), Some(Privacy::Screen.remedy(false)));
+		devices.unblock(runtime.handle(), Privacy::Screen).unwrap();
+		assert!(devices.asked);
+		assert_eq!(devices.blocked(Privacy::Screen), Some(Privacy::Screen.remedy(true)));
+	}
+
+	/// A first refusal, of what was not withheld as the devices were listed,
+	/// outdates the listing as much as an allowance does.
+	#[test]
+	fn an_answer_to_macos_outdates_the_listing() {
+		let screen = withholding(vec![Privacy::Screen]);
+		assert!(!screen.stale(&[Privacy::Screen]));
+		assert!(screen.stale(&[]));
+		assert!(withholding(Vec::new()).stale(&[Privacy::Microphone]));
+		assert!(!Devices::default().stale(&[Privacy::Screen]), "nothing is listed yet");
 	}
 
 	/// The gain field shows a boost past its range without cutting it, and

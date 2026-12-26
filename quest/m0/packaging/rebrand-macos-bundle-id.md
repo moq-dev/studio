@@ -100,5 +100,4 @@ Implementation steps:
 
 - [Rebrand Studio surfaces, Flatpak, and Keychain to MoQ Studio (dev.moq.studio)](/quest/m0/packaging/rebrand-moq-studio.md) - first half of `#471` covering all non-signing surfaces
 - [The Apple signing identity is renewed](/quest/m1/signing-renew.md) - tracks the Developer ID certificate and provisioning profile ID replaced by this quest
-- [Fix macOS fullscreen chrome, first-launch TCC prompt, and notarization packaging](/quest/m0/cross-platform/macos-chrome-permissions-and-bundle-hardening.md) - open PR `#485` edits `packaging/macos/Info.plist` and `packaging/macos/notarize.sh`
 - [The macOS virtual camera reaches apps on a Mac](/quest/m1/try-vcam-macos.md) - verifies the signed macOS Camera Extension under the new name and bundle ID

@@ -2,10 +2,8 @@
 
 ## Goal
 
-Fix the verified cross-platform runtime and UX gaps across Windows, macOS, and
-Linux: Windows DPI manifest, GUI subsystem, and `ShellExecuteW` folder open;
-macOS native fullscreen title-bar alignment, first-launch Screen Recording TCC
-avoidance, Local Network plist entry, and `notarize.sh` resilience; Windows
+Fix the verified cross-platform runtime and UX gaps across Windows and Linux:
+Windows DPI manifest, GUI subsystem, and `ShellExecuteW` folder open; Windows
 WASAPI and Linux PipeWire system audio enablement; and Linux/Windows
 `Super`/`Win` hotkeys, unfocused hotkey repaints, and Wayland clipboard paste.
 
@@ -32,9 +30,8 @@ Non-goals:
 
 ## Plan
 
-Two of the three remaining child quests are immediately implementable on `main`;
+One of the two remaining child quests is immediately implementable on `main`;
 system audio enablement waits on [Pin current moq](/quest/m0/pin-moq.md):
 
 - [Embed Windows DPI manifest, GUI subsystem, and ShellExecuteW folder open](/quest/m0/cross-platform/windows-manifest-paths-and-shell-open.md)
-- [Fix macOS fullscreen chrome, first-launch TCC prompt, and notarization packaging](/quest/m0/cross-platform/macos-chrome-permissions-and-bundle-hardening.md)
 - [Enable Windows WASAPI and Linux PipeWire system audio in Studio](/quest/m0/cross-platform/enable-windows-linux-system-audio.md)

@@ -22,8 +22,10 @@ fi
 
 result=$(xcrun notarytool submit "$submission" "${notary[@]}" --wait --timeout 1h --output-format json)
 echo "$result"
-# The log lists every issue, warnings included, even when accepted.
-xcrun notarytool log "$(jq -r .id <<<"$result")" "${notary[@]}"
+# The log lists every issue, warnings included, even when accepted, but only
+# the status decides: Apple can fail to serve the log of one it accepted.
+xcrun notarytool log "$(jq -r .id <<<"$result")" "${notary[@]}" ||
+    echo "notarize.sh: could not fetch the notary log" >&2
 [[ $(jq -r .status <<<"$result") == Accepted ]]
 xcrun stapler staple "$target"
 xcrun stapler validate "$target"

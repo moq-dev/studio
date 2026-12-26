@@ -20,7 +20,7 @@ default = ["nvidia"]
 # mix to the speakers. Off by default like moq-cli's `capture`: on Linux the
 # microphone and the speakers link libasound at build time. Enable with
 # `cargo run -p moq-studio --features capture,openh264`.
-capture = ["moq-scene/capture", "moq-audio/playback"]
+capture = ["moq-scene/capture", "moq-audio/playback", "dep:objc2-av-foundation", "dep:objc2-core-graphics"]
 # NVIDIA hardware codecs (NVENC + NVDEC) on Linux, as in moq-cli.
 nvidia = ["moq-video/nvidia"]
 # The vendored OpenH264 software H.264 fallback, opt-in like moq-video's.
@@ -171,6 +171,10 @@ block2 = "0.6"
 dispatch2 = "0.3"
 moq-studio-camera = { workspace = true }
 objc2 = "0.6"
+# Whether macOS lets the studio capture, read before listing devices so that
+# listing never prompts. moq-video's capture already builds both.
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat"], optional = true }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow"], optional = true }
 objc2-core-foundation = "0.3"
 objc2-core-media = "0.3"
 objc2-core-media-io = "0.3"

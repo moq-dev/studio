@@ -57,6 +57,11 @@ enum View {
 	/// Studio on a new show, as the first launch opens it: one empty scene,
 	/// with a camera and a screen to add.
 	FirstLaunch,
+	/// The first launch on a Mac that has not allowed Screen Recording, after
+	/// its card `asked` for it or before.
+	FirstLaunchWithheld {
+		asked: bool,
+	},
 	/// The first launch after a file no source shows was picked: its refusal
 	/// under the cards.
 	Refused,
@@ -79,6 +84,8 @@ enum View {
 	},
 	/// Add open on a tab over Studio, listing a few devices.
 	Add(Option<AddKind>),
+	/// The same on a Mac withholding the screen and the microphone.
+	AddWithheld(AddKind),
 	/// Studio with the host's layer selected and its row's menu open.
 	Menu,
 	/// Studio with the host's layer selected and the inspector's More open.
@@ -307,6 +314,12 @@ views! {
 	/// A new show, as the first launch opens it: the quick start on the empty
 	/// picture, its cards naming the camera and screen they add.
 	first_launch: Still, on_show(View::FirstLaunch);
+	/// The first launch on a Mac: its Screen card asks for Screen Recording,
+	/// which nothing has asked for yet.
+	first_launch_withheld: Still, on_show(View::FirstLaunchWithheld { asked: false });
+	/// The same once refused: the card opens System Settings, and the line
+	/// over the cards says to quit and reopen after.
+	first_launch_refused_screen: Still, on_show(View::FirstLaunchWithheld { asked: true });
 	/// The first launch after the Media card's dialog picked a regular MP4: why
 	/// it cannot play, clear of the cards.
 	first_launch_refused: Still, on_show(View::Refused);
@@ -357,6 +370,11 @@ views! {
 	add_show: Still, on_show(View::Add(Some(AddKind::Show)));
 	/// Add's Microphone picker, each with its level.
 	add_microphones: Still, on_show(View::Add(Some(AddKind::Microphone)));
+	/// Add's Screen picker on a Mac that has not allowed Screen Recording.
+	add_screens_withheld: Still, on_show(View::AddWithheld(AddKind::Screen));
+	/// Add's Microphone picker on a Mac that also refused the microphone: what
+	/// gets back each, in place of the microphones and the system's sound.
+	add_microphones_withheld: Still, on_show(View::AddWithheld(AddKind::Microphone));
 	/// Add's Color picker.
 	add_color: Still, on_show(View::Add(Some(AddKind::Color)));
 	/// Add's guests: the link just made, and who joined. Not still, as the
@@ -3447,10 +3465,12 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		Open::Kit { .. } | Open::Held => unreachable!("drawn without an engine"),
 		Open::Studio { show, view, relay, .. } => {
 			let mut text = match view {
-				View::FirstLaunch | View::Refused => show::first(moq_scene::Canvas::default(), true)
-					.unwrap()
-					.to_toml()
-					.unwrap(),
+				View::FirstLaunch | View::FirstLaunchWithheld { .. } | View::Refused => {
+					show::first(moq_scene::Canvas::default(), true)
+						.unwrap()
+						.to_toml()
+						.unwrap()
+				}
 				_ => std::fs::read_to_string(shows.join(show)).unwrap(),
 			};
 			if let View::AddGuests = view {
@@ -3509,6 +3529,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 	match view {
 		View::Page(page) => studio.turn(*page),
 		View::FirstLaunch => studio.seed_devices(first_devices()),
+		View::FirstLaunchWithheld { .. } => studio.seed_devices(withheld_devices()),
 		View::Refused => {
 			studio.seed_devices(first_devices());
 			let path = picks.path().join("intro.mp4");
@@ -3526,6 +3547,10 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		View::Add(picking) => {
 			studio.seed_devices(add_devices());
 			studio.open_add(*picking);
+		}
+		View::AddWithheld(picking) => {
+			studio.seed_devices(withheld_devices());
+			studio.open_add(Some(*picking));
 		}
 		View::AddGuests => {
 			studio.seed_devices(add_devices());
@@ -3687,6 +3712,13 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		}
 		View::EndConfirm => {
 			harness.get_by_label("Live: end the stream").click();
+			harness.run_steps(4);
+		}
+		View::FirstLaunchWithheld { asked: true } => {
+			harness.get_by_label("Screen").click();
+			harness.run_steps(4);
+			// Clear of the card, which the pointer would light.
+			harness.hover_at(egui::Pos2::ZERO);
 			harness.run_steps(4);
 		}
 		View::Restart => {
@@ -4141,6 +4173,33 @@ fn first_devices() -> devices::Listing {
 		displays: Ok(vec![pick("Built-in display", Source::Display { id: Some("1".into()) })]),
 		windows: Ok(Vec::new()),
 		audio: Ok(Vec::new()),
+		blocked: Vec::new(),
+	}
+}
+
+/// The devices of a Mac whose user has not allowed Screen Recording and
+/// refused the microphone.
+fn withheld_devices() -> devices::Listing {
+	let withheld = || Err("macOS has not allowed Screen Recording".to_string());
+	let pick = |name: &str, source| devices::Pick {
+		name: name.into(),
+		source,
+		size: None,
+	};
+	devices::Listing {
+		displays: withheld(),
+		windows: withheld(),
+		audio: Ok(vec![
+			pick(
+				"Desk mic (CoreAudio)",
+				Source::Microphone {
+					id: Some("desk".into()),
+				},
+			),
+			pick("System audio", Source::SystemAudio),
+		]),
+		blocked: vec![devices::Privacy::Screen, devices::Privacy::Microphone],
+		..first_devices()
 	}
 }
 
@@ -4170,6 +4229,7 @@ fn add_devices() -> devices::Listing {
 			pick("Desk mic (PipeWire)", mic("desk")),
 			pick("Headset (PipeWire)", mic("headset")),
 		]),
+		blocked: Vec::new(),
 	}
 }
 

@@ -101,6 +101,15 @@ const MESSAGE_ROOM: f32 = 280.0;
 /// Room on the title bar's left for macOS's own window buttons.
 const TRAFFIC_LIGHTS: f32 = 64.0;
 
+/// The room the title bar leaves them, if this window has them on it: none
+/// in full screen, where macOS hides them.
+fn traffic_lights(has: bool, fullscreen: bool) -> f32 {
+	match has && !fullscreen {
+		true => TRAFFIC_LIGHTS,
+		false => 0.0,
+	}
+}
+
 /// What a pad asked for, naming its scene: the pads are drawn from the
 /// frame's snapshot, and an edit since may have moved or removed it.
 enum PadAction {
@@ -338,9 +347,8 @@ impl Panels {
 		}
 		let mut inner = rect.shrink2(vec2(MARGIN, 0.0));
 		let mac = cfg!(target_os = "macos");
-		if mac && self.framed {
-			inner.min.x += TRAFFIC_LIGHTS;
-		}
+		let fullscreen = ui.ctx().input(|input| input.viewport().fullscreen.unwrap_or(false));
+		inner.min.x += traffic_lights(mac && self.framed, fullscreen);
 		// Compact while stacked, or where the full controls last needed more
 		// room than the bar has, such as for a long show name.
 		let compact = layout.arrangement == Arrangement::Stacked || self.title_needs > inner.width();
@@ -1934,3 +1942,6 @@ fn switch(ui: &mut Ui, at: egui::Pos2, icon: Icon, text: &str, on: bool, tip: &s
 	}
 	response
 }
+
+#[cfg(test)]
+mod test;
