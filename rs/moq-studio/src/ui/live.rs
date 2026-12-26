@@ -951,7 +951,7 @@ impl Panels {
 	}
 
 	/// The stream's health as one dot, its name beside it unless `compact`,
-	/// opening the worst problem, every destination, the viewers, and the
+	/// opening the worst problem, every destination, the uplink, and the
 	/// encoder, and the details from there. Off air, a failed check going
 	/// live waits on is the worst problem, with its fix.
 	pub(super) fn health_dot(&mut self, ui: &mut Ui, compact: bool) {
@@ -1074,20 +1074,18 @@ impl Panels {
 					}
 				}
 			}
-			heading(ui, "Tracks and viewers");
+			heading(ui, "Stream");
 			let uplink = &report.uplink;
-			let media = uplink.media.map(health::rate).unwrap_or_default();
-			row(ui, None, "Sent", "every track, to the relay", &media);
-			let watching = report
-				.broadcasts
-				.first()
-				.and_then(|program| program.viewers.watching)
-				.map(|watching| watching.to_string());
-			let watching_note = match on_air.live() {
-				Some(_) => "",
-				None => "off air",
-			};
-			row(ui, None, "Watching", watching_note, watching.as_deref().unwrap_or("-"));
+			if on_air.live().is_some() {
+				row(
+					ui,
+					None,
+					"Sent to relay",
+					"",
+					&or_unknown(uplink.sent.map(health::rate)),
+				);
+				row(ui, None, "Uplink loss", "", &uplink_loss(uplink));
+			}
 			let encoder = self.engine.stats.video.encoder();
 			let encoder_note = match &encoder {
 				Some(_) => "",

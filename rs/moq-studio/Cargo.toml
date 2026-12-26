@@ -85,7 +85,6 @@ moq-json = { workspace = true, features = ["async"] }
 moq-mux = { workspace = true }
 moq-net = { workspace = true }
 moq-scene = { workspace = true }
-moq-stats = { workspace = true, features = ["async"] }
 moq-tokio = { workspace = true }
 moq-video = { workspace = true }
 # A recording's length, from its movie header; the version moq-mux writes it
@@ -129,9 +128,8 @@ winit = { version = "0.30", default-features = false, features = ["serde"] }
 # backend as moq-video's PipeWire capture so they share one D-Bus stack.
 ashpd = { version = "0.13", default-features = false, features = ["global_shortcuts", "async-io"] }
 futures-util = "0.3"
-# The virtual camera's v4l2loopback fallback. Pure Rust with its kernel bindings
-# checked in, and already in the graph through moq-video's capture.
-kodecs-v4l = { workspace = true }
+# The virtual camera's v4l2loopback fallback.
+moq-studio-v4l2 = { workspace = true }
 # The virtual camera's PipeWire node, behind `pipewire`. moq-video links the
 # same release; `v0_3_34` adds the trigger a driving stream paces frames with.
 pipewire = { version = "0.10", optional = true, features = ["v0_3_34"] }
@@ -198,7 +196,7 @@ kio = { workspace = true, features = ["manual"] }
 # The auth server a test relay verifies guest tokens with.
 moq-auth = { workspace = true, features = ["serve"] }
 moq-relay = { workspace = true, features = ["test-support"] }
-# A paused clock, so health tests sample without waiting.
+# A paused clock for tests that advance time.
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

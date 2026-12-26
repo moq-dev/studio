@@ -18,7 +18,6 @@ use crate::collection::{
 use crate::effect::{self, Effects, Frame, Lut, Picture, Prepared};
 use crate::format::Format;
 use crate::glide::{Glide, REFLOW, mixed, pair, stack};
-use crate::overlay::{Overlay, Overlays};
 use crate::place::{GRAB, Look, Placement, Placer, Reducer};
 use crate::source::{self, Feed, Sources, Status};
 
@@ -89,8 +88,6 @@ pub struct Compositor {
 	outputs: BTreeMap<String, Output>,
 
 	layers: HashMap<String, Layer>,
-	/// Lays out and paints overlays, started with the first one.
-	overlays: Option<Overlays>,
 	/// The thumbnails shown, by what they show.
 	thumbnails: BTreeMap<Thumbnail, Thumb>,
 	/// How many renders have run, which picks the thumbnails each draws.
@@ -394,8 +391,6 @@ struct Layer {
 	picture: Option<Picture>,
 	/// A LUT source's table; `None` until it is read.
 	lut: Option<Lut>,
-	/// An overlay's document, which paints `picture`.
-	overlay: Option<Overlay>,
 	/// Why the newest picture failed to draw, logged when it first does.
 	error: Option<String>,
 }
@@ -433,7 +428,6 @@ impl Compositor {
 			queue: queue.clone(),
 			effects,
 			layers: HashMap::new(),
-			overlays: None,
 			thumbnails: BTreeMap::new(),
 			renders: 0,
 			named: 0,
@@ -990,7 +984,7 @@ impl Compositor {
 			thumb.start.get_or_insert(now);
 		}
 		self.renders += 1;
-		self.update(collection, sources, now);
+		self.update(collection, sources);
 		// Every draw below reads the items keeping clear where they are placed
 		// in the landscape picture, and the scenes as arranged around them,
 		// each in its own picture. Keeping clear places only the landscape
@@ -1005,8 +999,6 @@ impl Compositor {
 		});
 		let collection = &*staged;
 		let turned = turned.as_deref();
-		self.restart(collection, turned, preview_start, program_start);
-		self.paint(collection, turned, now);
 		let thumbnails = self.thumbnail_targets(collection, turned, now);
 
 		let preview_since = now.saturating_duration_since(preview_start);
@@ -1196,9 +1188,8 @@ impl Compositor {
 	}
 
 	/// Pull the newest picture from every source onto the GPU, and forget the
-	/// sources the collection no longer has or has since edited. An overlay
-	/// that arrives now starts its CSS timeline at `now`.
-	fn update(&mut self, collection: &Collection, sources: &Sources, now: Instant) {
+	/// sources the collection no longer has or has since edited.
+	fn update(&mut self, collection: &Collection, sources: &Sources) {
 		// A layer only moved on its clock keeps its picture until the next.
 		self.layers.retain(|name, layer| {
 			collection
@@ -1219,40 +1210,29 @@ impl Compositor {
 					renderer: None,
 					picture: None,
 					lut: None,
-					overlay: None,
 					error: None,
 				},
 				None => continue,
 			};
-			// A layer moved on its clock differs here. A reloaded overlay's equal
-			// HTML arrives in a new buffer, which it takes so later frames
-			// compare pointers rather than the whole document.
-			let current = match (&layer.source, source) {
-				(Source::Overlay { html, .. }, Source::Overlay { html: other, .. }) => {
-					std::sync::Arc::ptr_eq(html, other) && layer.source == *source
-				}
-				_ => layer.source == *source,
-			};
-			if !current {
+			// A layer moved on its clock differs here.
+			if layer.source != *source {
 				layer.source = source.clone();
 			}
 			if let Some(taken) = taken {
 				if taken.cleared {
 					layer.picture = None;
 				}
-				self.take(name, source, &mut layer, taken.picture, now);
+				self.take(name, &mut layer, taken.picture);
 			}
 			self.layers.insert(name.clone(), layer);
 		}
 	}
 
-	/// Put `picture` from source `name` on the GPU as `layer`'s newest. An
-	/// overlay that arrives now starts its CSS timeline at `now`.
-	fn take(&mut self, name: &str, source: &Source, layer: &mut Layer, picture: source::Picture, now: Instant) {
+	/// Put `picture` from source `name` on the GPU as `layer`'s newest.
+	fn take(&mut self, name: &str, layer: &mut Layer, picture: source::Picture) {
 		// Every picture lands premultiplied, so scaling it mixes no
 		// transparent texel's color: a page arrives so, moq-video renders
-		// a frame opaque, a still is premultiplied here, and an overlay's
-		// paint as it lands.
+		// a frame opaque, and a still or text is premultiplied here.
 		let texture = match picture {
 			source::Picture::Frame(frame) => {
 				let renderer = match layer.renderer.as_mut() {
@@ -1273,24 +1253,6 @@ impl Compositor {
 				layer.lut = Some(self.effects.lut(&cube));
 				return;
 			}
-			source::Picture::Overlay(content) => {
-				let Source::Overlay { width, height, .. } = source else {
-					unreachable!("only an overlay source shows an overlay")
-				};
-				let overlays = match &mut self.overlays {
-					Some(overlays) => Ok(overlays),
-					None => Overlays::new(&self.device, &self.queue).map(|overlays| self.overlays.insert(overlays)),
-				};
-				match overlays {
-					Ok(overlays) => {
-						let overlay = overlays.open(content, *width, *height, now);
-						layer.picture = Some(self.effects.picture(overlay.texture()));
-						layer.overlay = Some(overlay);
-					}
-					Err(err) => layer.error = Some(err.to_string()),
-				}
-				return;
-			}
 		};
 
 		match texture {
@@ -1305,160 +1267,6 @@ impl Compositor {
 				layer.error = Some(err.to_string());
 			}
 		}
-	}
-
-	/// Start each overlay set to restart over when a scene showing it went on
-	/// since its timeline started: the program scene, which `program_start`
-	/// went on at, or else the output that went on first among those drawn
-	/// showing it, or else the preview scene, at `preview_start`, as their keyframes
-	/// do. Program, outputs, and preview share one timeline, so a preview
-	/// never restarts an overlay program or an output shows, through the scene
-	/// a transition leaves, the top layer, or a stinger's masks included, nor
-	/// does an output going on restart one program shows. Program and preview
-	/// are both pictures', `collection` and `turned`, the portrait one.
-	fn restart(
-		&mut self,
-		collection: &Collection,
-		turned: Option<&Collection>,
-		preview_start: Instant,
-		program_start: Instant,
-	) {
-		let restarts = |layer: &Layer| matches!(layer.source, Source::Overlay { restart: true, .. });
-		if !self
-			.layers
-			.values()
-			.any(|layer| layer.overlay.is_some() && restarts(layer))
-		{
-			return;
-		}
-		let (mut program, mut on_air, mut preview) = (HashSet::new(), HashSet::new(), HashSet::new());
-		for picture in each_picture(collection, turned) {
-			program.extend(self.drawn(picture, self.program_scene.as_deref().map(Some)));
-			on_air.extend(self.on_air_in(picture));
-			preview.extend(self.drawn(picture, self.preview_scene.as_deref().map(Some)));
-		}
-		// One not drawn shows nothing, so it leaves the overlay to the preview.
-		let outputs: Vec<(HashSet<&str>, Instant)> = self
-			.outputs
-			.iter()
-			.filter(|(_, output)| output.draw)
-			.filter_map(|(scene, output)| {
-				let shown = self.drawn(Pictures::single(collection), [Some(scene.as_str())]);
-				Some((shown, output.start?))
-			})
-			.collect();
-		for (name, layer) in &mut self.layers {
-			let name = name.as_str();
-			let output = outputs
-				.iter()
-				.filter(|(shown, _)| shown.contains(name))
-				.map(|(_, start)| *start)
-				.min();
-			let start = if program.contains(name) {
-				program_start
-			} else if let Some(start) = output.filter(|_| !on_air.contains(name)) {
-				start
-			} else if preview.contains(name) && !on_air.contains(name) {
-				preview_start
-			} else {
-				continue;
-			};
-			if !restarts(layer) {
-				continue;
-			}
-			if let Some(overlay) = layer.overlay.as_mut().filter(|overlay| overlay.start() < start) {
-				overlay.restart(start);
-			}
-		}
-	}
-
-	/// Paint each overlay preview, program, or an output draws as of `now`,
-	/// where it moved since its last paint. One drawn nowhere waits: its CSS
-	/// runs on the program clock, so it lands where it should whenever it is
-	/// drawn again.
-	fn paint(&mut self, collection: &Collection, turned: Option<&Collection>, now: Instant) {
-		let Some(overlays) = &self.overlays else { return };
-		let shown = self.shown(collection, turned);
-		let painting: Vec<_> = self
-			.layers
-			.iter()
-			.filter(|(name, _)| shown.contains(name.as_str()))
-			.filter_map(|(_, layer)| layer.overlay.as_ref().map(Overlay::id))
-			.collect();
-		if painting.is_empty() {
-			return;
-		}
-
-		let failed = overlays.paint(now, painting.clone());
-		for (name, layer) in &mut self.layers {
-			let Some(overlay) = &layer.overlay else { continue };
-			let error = match &failed {
-				// The thread is gone, and with it every overlay it held, drawn or
-				// not, until each is edited.
-				Err(err) => {
-					layer.overlay = None;
-					layer.picture = None;
-					Some(err.to_string())
-				}
-				Ok(_) if !painting.contains(&overlay.id()) => continue,
-				Ok(failed) => failed.get(&overlay.id()).cloned(),
-			};
-			if let Some(err) = &error
-				&& layer.error.is_none()
-			{
-				tracing::warn!(source = %name, %err, "cannot paint overlay");
-			}
-			layer.error = error;
-		}
-		if failed.is_err() {
-			self.overlays = None;
-		}
-	}
-
-	/// The sources whose pictures the next render draws: each visible item's
-	/// of preview, program, and each output drawn, through the scenes they
-	/// draw, in each picture, `collection` and `turned`, the portrait one, a
-	/// stinger's clip under way, and each mask's, through clones.
-	fn shown<'a>(&self, collection: &'a Collection, turned: Option<&'a Collection>) -> HashSet<&'a str> {
-		let mut shown = HashSet::new();
-		for picture in each_picture(collection, turned) {
-			shown.extend(self.on_air_in(picture));
-			if self.previewing {
-				shown.extend(self.drawn(picture, [self.preview_scene.as_deref(), None]));
-			}
-		}
-		let outputs = self.outputs.iter().filter(|(_, output)| output.draw);
-		let landscape = Pictures::single(collection);
-		shown.extend(self.drawn(landscape, outputs.map(|(scene, _)| Some(scene.as_str()))));
-		let thumbnails = self.thumbnails.iter().filter(|(_, thumb)| thumb.due);
-		for (thumbnail, _) in thumbnails {
-			let (format, shows) = self.shows(collection, turned, thumbnail);
-			let pictures = match (format, turned) {
-				(Format::Portrait, Some(turned)) => Pictures {
-					collection: turned,
-					landscape: Some(collection),
-				},
-				_ => landscape,
-			};
-			let collection = pictures.collection;
-			match shows {
-				Shows::Scene(scene) => shown.extend(self.drawn(pictures, [Some(scene)])),
-				Shows::Source(source) => {
-					if let Some(Nested::Scene(scene)) = collection.nested(source) {
-						shown.extend(self.drawn(pictures, [Some(scene)]));
-					}
-					shown.insert(collection.capture(source));
-					let video = collection.video.get(source);
-					masks(
-						collection,
-						&mut shown,
-						video.into_iter().flat_map(|video| &video.filters),
-					);
-				}
-				Shows::Program | Shows::Preview(_) | Shows::Output(_) | Shows::Nothing => {}
-			}
-		}
-		shown
 	}
 
 	/// What `thumbnail` shows this render, and in which picture: a scene on
@@ -4846,23 +4654,6 @@ mod tests {
 				.unwrap();
 			assert_eq!(studio.compositor.program_scene(), Some("blue"));
 
-			// What the clip's filters read is drawn too, such as an overlay to paint.
-			let mask = Filter::Mask {
-				source: "red".into(),
-				mode: MaskMode::Alpha,
-			};
-			let mut collection = studio.collection.clone();
-			collection.scenes.retain(|scene| scene.name == "blue");
-			collection.video.insert(
-				"sting".into(),
-				crate::collection::Video {
-					filters: vec![mask],
-					..Default::default()
-				},
-			);
-			let shown = studio.compositor.shown(&collection, None);
-			assert!(shown.contains("sting") && shown.contains("red"), "{shown:?}");
-
 			sting(&mut studio, Filter::Brightness { amount: 0.0 });
 			// Black over the whole canvas once its first picture arrives.
 			loop {
@@ -5486,8 +5277,8 @@ mod tests {
 	}
 
 	/// A scaled picture mixes its texels premultiplied, so the color of a
-	/// transparent texel bleeds into no edge, of a still, an overlay's
-	/// straight paint, or a luminance mask, while the edge still fades.
+	/// transparent texel bleeds into no edge, of a still or a luminance mask,
+	/// while the edge still fades.
 	#[tokio::test]
 	#[ignore = "needs a Vulkan device; run by just render-sw"]
 	async fn scaling_bleeds_no_transparent_color() {
@@ -5514,20 +5305,6 @@ mod tests {
 					},
 				);
 			}
-			// White beside transparent, painted straight.
-			collection.sources.insert(
-				"overlay".into(),
-				Source::Overlay {
-					html: "<style>
-						body { margin: 0 }
-						div { width: 1px; height: 1px; background: white }
-					</style><div></div>"
-						.into(),
-					width: 2,
-					height: 1,
-					restart: true,
-				},
-			);
 			let row = |source: &str, y| {
 				Item::new(
 					source,
@@ -5541,7 +5318,6 @@ mod tests {
 			};
 			collection.scenes[0].items = vec![
 				row("logo", 0.0),
-				row("overlay", 2.0),
 				Item {
 					filters: vec![Filter::Mask {
 						source: "mask".into(),
@@ -5555,12 +5331,6 @@ mod tests {
 			for x in 0..8 {
 				let logo = pixel(&program, x, 0);
 				assert_eq!(logo[1..3], [0, 0], "logo at {x}: {logo:?}");
-				// The overlay's edge fades as the logo's does.
-				let overlay = pixel(&program, x, 2);
-				assert!(
-					near(overlay, rgb([logo[0]; 3])),
-					"overlay at {x}: {overlay:?}, logo {logo:?}"
-				);
 			}
 			assert_eq!(pixel(&program, 0, 0), RED);
 			let edge = pixel(&program, 3, 0)[0];
@@ -5731,413 +5501,40 @@ mod tests {
 		.await;
 	}
 
-	/// An overlay's image, a file beside the scene file, is on the first
-	/// frame that shows the overlay.
+	/// Text shows where its layer is, over a box of its own, and an edit
+	/// shows on the next frame, with none blank between.
 	#[tokio::test]
 	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn an_overlay_draws_its_image_on_its_first_frame() {
+	async fn an_edited_text_shows_on_the_next_frame() {
 		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			image::RgbaImage::from_pixel(1, 1, image::Rgba(BLUE))
-				.save(dir.path().join("logo.png"))
-				.unwrap();
+			// Spaces, so the picture is the box alone.
+			let text = |background| {
+				Source::Text(crate::Text {
+					size: 8,
+					background: Some(crate::Rgba(background)),
+					..crate::Text::new("   ")
+				})
+			};
 			let mut collection = collection();
-			collection.sources.insert(
-				"overlay".into(),
-				Source::Overlay {
-					html: "<style>
-						body { margin: 0 }
-						div { width: 4px; height: 4px; background: url(logo.png) 0 0 / 100% 100% }
-					</style><div></div>"
-						.into(),
-					width: 4,
-					height: 4,
-					restart: true,
-				},
-			);
+			collection.sources.insert("title".into(), text(GREEN));
+			let left = Rect {
+				width: 4.0,
+				..Rect::fill(&collection.canvas)
+			};
 			let fill = Rect::fill(&collection.canvas);
-			collection.scenes[0].items = vec![Item::new("red", fill), Item::new("overlay", fill)];
-			let program = drawn(collection, dir).await;
-			assert_eq!(pixel(&program, 3, 3), BLUE);
-		})
-		.await;
-	}
-
-	/// An overlay's CSS animation runs on the program clock from when the
-	/// overlay opens: a frame shows it where the program time says, however late
-	/// that frame is drawn, even the first one to show it. This one does not
-	/// restart, so going on program does not start it over.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn an_overlay_animates_on_the_program_clock() {
-		local(async {
-			let mut collection = collection();
-			collection.sources.insert(
-				"overlay".into(),
-				Source::Overlay {
-					html: "<style>
-						body { margin: 0 }
-						div { width: 8px; height: 4px; animation: fade 1s linear both }
-						@keyframes fade { from { background: red } to { background: blue } }
-					</style><div></div>"
-						.into(),
-					width: 8,
-					height: 8,
-					restart: false,
-				},
-			);
-			collection.scenes[1].items = vec![Item::new("overlay", Rect::fill(&collection.canvas))];
+			collection.scenes[0].items = vec![Item::new("red", fill), Item::new("title", left)];
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.set_preview(Some("red".into()));
 			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			// Opened here, but drawn nowhere until the cut.
-			let start = Instant::now();
-			studio.render(start);
-			studio.compositor.set_preview(Some("blue".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-
-			for (at, expected) in [(500, [128, 0, 128, 255]), (750, [64, 0, 191, 255]), (2000, BLUE)] {
-				studio.render(start.saturating_add(Duration::from_millis(at)));
-				let program = studio.program();
-				let actual = pixel(&program, 3, 1);
-				assert!(
-					actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 2),
-					"{at} ms: {actual:?}"
-				);
-				assert_eq!(pixel(&program, 3, 6), BLACK, "{at} ms: the rest is transparent");
-			}
-		})
-		.await;
-	}
-
-	/// An overlay set to restart starts its CSS timeline over when its scene
-	/// goes into preview while program does not show it, and when it goes on
-	/// program, but a preview never restarts it under program, the top layer
-	/// included. One that does
-	/// not restart runs on from when it opened.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn an_overlay_restarts_going_on() {
-		local(async {
-			let mut collection = collection();
-			// A bar fading from red to blue over a second, in the top half or
-			// the bottom half.
-			let overlay = |top: u32, restart| Source::Overlay {
-				html: format!(
-					"<style>
-						body {{ margin: 0 }}
-						div {{ margin-top: {top}px; width: 8px; height: 4px; animation: fade 1s linear both }}
-						@keyframes fade {{ from {{ background: red }} to {{ background: blue }} }}
-					</style><div></div>"
-				)
-				.into(),
-				width: 8,
-				height: 8,
-				restart,
-			};
-			collection.sources.insert("third".into(), overlay(0, true));
-			collection.sources.insert("clock".into(), overlay(4, false));
-			let fill = Rect::fill(&collection.canvas);
-			collection.scenes[1].items = vec![Item::new("third", fill), Item::new("clock", fill)];
-			let mut studio = Studio::new(collection).await;
-			let half = [128, 0, 128, 255];
-			let near =
-				|actual: [u8; 4], expected: [u8; 4]| actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 2);
-
-			// Both open here, drawn nowhere, an output not drawn included: its
-			// clock running from here leaves the preview to restart them.
-			let start = Instant::now();
-			studio.compositor.set_outputs(BTreeMap::from([("blue", false)]));
-			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			studio.render(start);
-
-			let previewed = start.saturating_add(Duration::from_secs(2));
-			studio.compositor.set_preview(Some("blue".into()));
-			studio.render(previewed);
-			studio.render(previewed.saturating_add(Duration::from_millis(500)));
-			let preview = studio.preview();
-			assert!(
-				near(pixel(&preview, 3, 1), half),
-				"in preview: {:?}",
-				pixel(&preview, 3, 1)
-			);
-			assert_eq!(pixel(&preview, 3, 6), BLUE, "the clock ran on");
-
-			let cut = previewed.saturating_add(Duration::from_secs(3));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			studio.render(cut);
-			assert_eq!(pixel(&studio.program(), 3, 1), RED, "on program, from the start");
-			studio.render(cut.saturating_add(Duration::from_millis(500)));
-			let program = studio.program();
-			assert!(
-				near(pixel(&program, 3, 1), half),
-				"on program: {:?}",
-				pixel(&program, 3, 1)
-			);
-			assert_eq!(pixel(&program, 3, 6), BLUE, "the clock ran on");
-
-			// Into preview again, but program shows it, so it runs on in both.
-			studio.compositor.set_preview(Some("blue".into()));
-			studio.render(cut.saturating_add(Duration::from_millis(750)));
-			let quarter = [64, 0, 191, 255];
-			for (output, picture) in [("program", studio.program()), ("preview", studio.preview())] {
-				let actual = pixel(&picture, 3, 1);
-				assert!(near(actual, quarter), "{output}: {actual:?}");
-			}
-
-			// Nor does it restart one the top layer shows on program.
-			studio.collection.top = vec![Item::new("third", fill)];
-			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			studio.render(cut.saturating_add(Duration::from_secs(1)));
-			studio.compositor.set_preview(Some("blue".into()));
-			studio.render(cut.saturating_add(Duration::from_millis(1100)));
-			assert_eq!(pixel(&studio.program(), 3, 1), BLUE, "the top layer's ran on");
-		})
-		.await;
-	}
-
-	/// An overlay set to restart in a nested scene restarts when the scene
-	/// showing it goes on program, and a preview showing it directly never
-	/// restarts it while program shows it through that scene.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn an_overlay_in_a_nested_scene_restarts_going_on() {
-		local(async {
-			let mut collection = collection();
-			let overlay = Source::Overlay {
-				html: "<style>
-					body { margin: 0 }
-					div { width: 8px; height: 4px; animation: fade 1s linear both }
-					@keyframes fade { from { background: red } to { background: blue } }
-				</style><div></div>"
-					.into(),
-				width: 8,
-				height: 8,
-				restart: true,
-			};
-			collection.sources.insert("third".into(), overlay);
-			let fill = Rect::fill(&collection.canvas);
-			collection.scenes.push(Scene {
-				items: vec![Item::new("third", fill)],
-				..Scene::new("lower")
-			});
-			let lower = Source::Scene { scene: "lower".into() };
-			collection.sources.insert("lower scene".into(), lower);
-			collection.scenes[1].items = vec![Item::new("lower scene", fill)];
-			collection.validate().unwrap();
-			let mut studio = Studio::new(collection).await;
-			let near =
-				|actual: [u8; 4], expected: [u8; 4]| actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 2);
-
-			// Opened here, drawn nowhere.
-			let start = Instant::now();
-			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			studio.render(start);
-
-			let cut = start.saturating_add(Duration::from_secs(2));
-			studio.compositor.set_preview(Some("blue".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			studio.render(cut);
-			assert_eq!(pixel(&studio.program(), 3, 1), RED, "on program, from the start");
-			studio.render(cut.saturating_add(Duration::from_millis(500)));
-			let program = studio.program();
-			assert!(
-				near(pixel(&program, 3, 1), [128, 0, 128, 255]),
-				"{:?}",
-				pixel(&program, 3, 1)
-			);
-
-			studio.compositor.set_preview(Some("lower".into()));
-			studio.render(cut.saturating_add(Duration::from_millis(750)));
-			for (output, picture) in [("program", studio.program()), ("preview", studio.preview())] {
-				let actual = pixel(&picture, 3, 1);
-				assert!(near(actual, [64, 0, 191, 255]), "{output} ran on: {actual:?}");
-			}
-		})
-		.await;
-	}
-
-	/// A preview never restarts an overlay a stinger under way masks its clip
-	/// with on program, though no scene on air shows it.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_stinger_mask_runs_on_under_a_preview() {
-		local(async {
-			let mut studio = stinging(crate::media::tests::CLIP).await;
-			let overlay = Source::Overlay {
-				html: "<body style=\"margin: 0; background: lime\"></body>".into(),
-				width: 8,
-				height: 8,
-				restart: true,
-			};
-			studio.collection.sources.insert("third".into(), overlay);
-			let fill = Rect::fill(&studio.collection.canvas);
-			studio.collection.scenes.push(Scene {
-				items: vec![Item::new("third", fill)],
-				..Scene::new("third")
-			});
-			let mask = Filter::Mask {
-				source: "third".into(),
-				mode: MaskMode::Alpha,
-			};
-			sting(&mut studio, mask);
-			let drivers = studio.sources.sync(&studio.collection);
-			start(&studio.sources, drivers).await;
-
-			let now = Instant::now();
-			let transition = studio.collection.transition.clone();
-			studio
-				.compositor
-				.transition(&studio.collection, transition, &studio.sources, now)
-				.unwrap();
-			studio.render(now);
-			let opened = studio.compositor.layers["third"].overlay.as_ref().unwrap().start();
-
-			studio.compositor.set_preview(Some("third".into()));
-			studio.render(now.saturating_add(Duration::from_millis(100)));
-			assert_eq!(studio.compositor.stinger(), Some("sting"));
-			let overlay = studio.compositor.layers["third"].overlay.as_ref().unwrap();
-			assert_eq!(overlay.start(), opened, "the stinger's mask ran on");
-		})
-		.await;
-	}
-
-	/// An overlay reloaded with the same HTML keeps its layer and takes the
-	/// new buffer, so later frames compare pointers, not whole documents.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_reloaded_overlay_shares_its_html() {
-		local(async {
-			let mut collection = collection();
-			let overlay = || Source::Overlay {
-				html: "<body style=\"margin: 0; background: lime\"></body>".into(),
-				width: 8,
-				height: 8,
-				restart: true,
-			};
-			collection.sources.insert("overlay".into(), overlay());
-			collection.scenes[1].items = vec![Item::new("overlay", Rect::fill(&collection.canvas))];
-			let mut studio = Studio::new(collection).await;
-			studio.compositor.set_preview(Some("blue".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			until(|| {
-				studio.render(Instant::now());
-				(pixel(&studio.program(), 1, 1) == GREEN).then_some(())
-			})
-			.await;
-			let opened = studio.compositor.layers["overlay"].overlay.as_ref().unwrap().start();
-
-			studio.collection.sources.insert("overlay".into(), overlay());
-			assert!(studio.sources.sync(&studio.collection).is_empty(), "it plays on");
 			studio.render(Instant::now());
-			let layer = &studio.compositor.layers["overlay"];
-			assert_eq!(layer.overlay.as_ref().unwrap().start(), opened, "the same overlay");
-			let (Source::Overlay { html, .. }, Source::Overlay { html: reloaded, .. }) =
-				(&layer.source, &studio.collection.sources["overlay"])
-			else {
-				unreachable!()
-			};
-			assert!(std::sync::Arc::ptr_eq(html, reloaded));
-		})
-		.await;
-	}
+			assert_eq!(pixel(&studio.program(), 1, 1), GREEN);
+			assert_eq!(pixel(&studio.program(), 6, 1), RED);
 
-	/// An overlay a move glides is painted on the program clock while both
-	/// scenes are on air, and drawn where the move has it.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_move_glides_an_overlay() {
-		local(async {
-			let mut collection = collection();
-			collection.sources.insert(
-				"overlay".into(),
-				Source::Overlay {
-					html: "<body style=\"margin: 0; background: lime\"></body>".into(),
-					width: 4,
-					height: 4,
-					restart: true,
-				},
-			);
-			let tile = |x, y| Rect {
-				x,
-				y,
-				width: 2.0,
-				height: 2.0,
-			};
-			collection.scenes[0].items = vec![Item::new("overlay", tile(0.0, 0.0))];
-			collection.scenes[1].items = vec![Item::new("overlay", tile(4.0, 4.0))];
-			let mut studio = Studio::new(collection).await;
-			let start = Instant::now();
-			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			studio.compositor.set_preview(Some("blue".into()));
-			let duration = Duration::from_secs(1);
-			studio
-				.compositor
-				.transition(
-					&studio.collection,
-					Transition::Move { duration },
-					&studio.sources,
-					start,
-				)
-				.unwrap();
-
-			studio.render(start.saturating_add(Duration::from_millis(500)));
-			let program = studio.program();
-			assert_eq!(pixel(&program, 2, 2), GREEN, "halfway, at (2, 2)");
-			assert_eq!(pixel(&program, 0, 0), BLACK);
-			assert_eq!(pixel(&program, 5, 5), BLACK);
-
-			studio.render(start.saturating_add(duration));
-			assert_eq!(pixel(&studio.program(), 5, 5), GREEN);
-		})
-		.await;
-	}
-
-	/// When the overlay thread stops, every overlay it held fails, including
-	/// one off air, rather than showing its last paint when cut to.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_stopped_overlay_thread_fails_every_overlay() {
-		local(async {
-			let mut collection = collection();
-			let overlay = |color: &str| Source::Overlay {
-				html: format!("<body style=\"margin: 0; background: {color}\"></body>").into(),
-				width: 8,
-				height: 8,
-				restart: true,
-			};
-			collection.sources.insert("shown".into(), overlay("lime"));
-			collection.sources.insert("aside".into(), overlay("yellow"));
-			let fill = Rect::fill(&collection.canvas);
-			collection.scenes[0].items = vec![Item::new("red", fill), Item::new("aside", fill)];
-			collection.scenes[1].items = vec![Item::new("blue", fill), Item::new("shown", fill)];
-			let mut studio = Studio::new(collection).await;
-			let start = Instant::now();
-
-			// Paint the aside overlay, then leave it off air.
-			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			studio.render(start);
-			assert_eq!(pixel(&studio.program(), 3, 3), [255, 255, 0, 255]);
-			studio.compositor.set_preview(Some("blue".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			studio.render(start);
-
-			studio.compositor.overlays.as_ref().unwrap().panic();
-			studio.render(start);
-			for name in ["shown", "aside"] {
-				let err = studio.compositor.error(name).unwrap_or_else(|| panic!("{name} fails"));
-				assert!(err.contains("overlay thread stopped"), "{name}: {err}");
-			}
-
-			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			studio.render(start);
-			assert_eq!(pixel(&studio.program(), 3, 3), RED, "no frozen overlay");
+			studio.collection.sources.insert("title".into(), text(BLUE));
+			// Its driver need not run first.
+			let _drivers = studio.sources.sync(&studio.collection);
+			studio.render(Instant::now());
+			assert_eq!(pixel(&studio.program(), 1, 1), BLUE);
 		})
 		.await;
 	}

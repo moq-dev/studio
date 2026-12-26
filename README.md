@@ -1,8 +1,8 @@
 # kixel.live Studio
 
 `moq-studio` is a native streaming studio for Linux, macOS, and Windows. It
-composes cameras, screens, windows, images, colors, web pages, HTML and CSS
-overlays, and broadcasts from a relay into scenes on the GPU, mixes their audio, and publishes the result to a
+composes cameras, screens, windows, images, colors, text, web pages,
+and broadcasts from a relay into scenes on the GPU, mixes their audio, and publishes the result to a
 [MoQ](https://github.com/moq-dev/moq) relay. It is early.
 
 On Linux, each [release](https://github.com/moq-dev/studio/releases) ships a
@@ -146,9 +146,8 @@ last live under the pointer, and:
   take one back.
 - **Export show copy…** saves the scenes as a scene file of its own, to share
   or keep under version control. In another folder, each file a source reads
-  is named from the root, so the copy reads the same files; an overlay that
-  loads files from beside the show cannot be copied there. Its history and
-  stream settings stay with the show.
+  is named from the root, so the copy reads the same files. Its
+  history and stream settings stay with the show.
 
 Each but the export ends the open show as quitting does (saving it, finishing
 a recording, and letting go of its relays, sources, and keys) before opening
@@ -206,7 +205,7 @@ macOS the system's buttons and edges stay. It holds, from the left:
   are kept on this computer.
 - The health dot shows the stream's worst grade at a glance. It pulses
   amber while the stream is degraded. Click it for the
-  worst problem first, then each destination, who is watching, and the
+  worst problem first, then each destination, the uplink, and the
   encoder, and **Details** for the [Health](#health) window. Off air it reads
   **Ready** once the show has a relay, and **No relay** until then; when the
   check going live waits on fails, it says what failed in amber, such as
@@ -331,7 +330,7 @@ such as a guest's, and a role stay.
   one does (see [Dropping and pasting](#dropping-and-pasting)).
 - **Web page:** a web address adds the page, in a build with `cef` (others
   say they cannot).
-- **Text** adds a lower third to edit at once; **Color** picks a color to
+- **Text** adds a lower third to edit in the inspector at once; **Color** picks a color to
   add behind everything.
 - **Microphone:** each microphone, and on macOS the system's sound, with a
   level meter so the one that moves when you talk is the one to pick. A sound
@@ -354,9 +353,9 @@ nothing covers the canvas fills it behind the smaller layers already there;
 one added over a layer covering the canvas lands as a picture-in-picture,
 30% of its width, in the first corner clear of the others (bottom right,
 bottom left, top right, then top left), or bottom right if none is clear; a
-color goes behind everything; and
-a web page or overlay lands at its own size, or, if larger than the canvas,
-shrunk to fit and centered. With **Both at once** on, it is placed so in
+color goes behind everything;
+a web page lands at its own size, or, if larger than the canvas, shrunk to fit
+and centered; and text lands as a lower third, in from the bottom left corner. With **Both at once** on, it is placed so in
 each picture, whichever is edited; where one would put it behind and the
 other in front, it goes in front as a picture-in-picture in both, in each
 picture's first clear corner. Either way its picture is cropped evenly to the
@@ -401,7 +400,7 @@ essentials first:
 
 | Control | Use it to |
 | --- | --- |
-| Source | Show another of the show's sources in the layer's place, keeping its place, shape, and look, from a dropdown of each with its kind's icon. Under it, whether the source is live: a camera or broadcast without a new picture, or a microphone or system audio without new sound, for a second reads as stalled; a broadcast says how far behind it plays, and a web page whether it is copied on the GPU or, as a fallback, uploaded from memory, saying why. A media file reads as ended once it plays to its end without looping: **Play** plays it from its start, **Stop** stops it at once, blank and silent, until played again, and **Reload** reads the file again; **Reload** restarts a web page, and opens a picked display or window again, as after the picker was cancelled or sharing stopped. For a role, pick the source filling it. |
+| Source | Show another of the show's sources in the layer's place, keeping its place, shape, and look, from a dropdown of each with its kind's icon. Under it, whether the source is live: a camera or broadcast without a new picture, or a microphone or system audio without new sound, for a second reads as stalled; a broadcast says how far behind it plays, and a web page whether it is copied on the GPU or, as a fallback, uploaded from memory, saying why. A media file reads as ended once it plays to its end without looping: **Play** plays it from its start, **Stop** stops it at once, blank and silent, until played again, and **Reload** reads the file again; **Reload** restarts a web page, and opens a picked display or window again, as after the picker was cancelled or sharing stopped. For a role, pick the source filling it. For text, its words, font size, colors, padding, and background. |
 | Shape | Pick its outline, square, rounded, circle, or arch, give it a **Border** inside that outline and the border's color, and give it a soft **Shadow**, which follows the outline and is the layer's first drop shadow filter. |
 | Opacity | Fade the layer, as its first opacity filter. |
 
@@ -631,8 +630,7 @@ on program, or the one picked beside its **Publish** box, encoded as audio of
 its own, so picking another never changes the track its viewers play.
 Unticking it, or removing the scene, ends
 its broadcast. A published scene's name is one segment of its broadcast path,
-so it holds no `/`, and a `\` only before another `\`. A scene named `viewers`, where viewers report back,
-does not publish while live.
+so it holds no `/`, and a `\` only before another `\`.
 
 A source captures or decodes once however many scenes show it. A published
 scene is drawn only while one of its encoders takes the frame, so with
@@ -655,7 +653,7 @@ A nested scene is drawn at its own size, transparent where it draws
 nothing, once per frame however many layers show it, and only while something
 drawn shows it. Its layers' keyframes play from when the scene showing it goes
 on, as that scene's own layers' do, so an always-on-top layer, which never
-goes on, cannot show a scene with keyframes. A media file or overlay in a nested scene
+goes on, cannot show a scene with keyframes. A media file in a nested scene
 set to restart starts over when the scene showing it goes on program.
 
 A scene cannot draw itself, even through other scenes, so an edit that would
@@ -739,7 +737,8 @@ Layers showing the same source are **linked**: one capture, with the source's
 look, wherever it is shown. A **clone** is a new source showing another's
 capture with a look of its own, so a camera can be shown faded in one scene
 and plain in another while being opened once: **Make independent** and
-**Duplicate as its own copy** make one. A layer's own crop and filters apply
+**Duplicate as its own copy** make one. A text's copy is text of its own, so
+its words can differ. A layer's own crop and filters apply
 after its source's.
 
 Undo (Ctrl+Z) and redo (Ctrl+Shift+Z or Ctrl+Y), in the title bar, step
@@ -924,9 +923,9 @@ or more, is the main one: it is cropped to the top 60% of the portrait canvas,
 with the largest camera stacked under it, cropped to fill the rest, or fitted
 there keeping its outline if it has a round or rounded shape. Without a
 camera, the main picture covers the whole portrait canvas. A backdrop covering
-the landscape canvas covers the portrait one, cropped, but a web page or
-overlay covering it, mostly see-through, is fitted whole and is never the main
-picture. What sits on the main picture, such as a lower third or a logo, keeps
+the landscape canvas covers the portrait one, cropped, but a web page
+covering it, mostly see-through, is fitted whole and is never the main
+picture, nor is text, which is never cropped. What sits on the main picture, such as a lower third or a logo, keeps
 its place on it. A layer set anywhere else keeps its place on the turned
 canvas, scaled to fit. A scene laid out by slots arranges them in a row in
 portrait, or in a grid or inset if that is how it arranges them in landscape,
@@ -1023,8 +1022,8 @@ Each audio scene is mixed on the program clock, and each output reads its
 audio scene on its own, so an output that falls behind skips ahead in its own
 audio rather than holding up the mixing or another output.
 
-A browser source renders a web page, such as an overlay, alert box, or chat
-widget, at the canvas frame rate (CEF caps it at 60) over a transparent
+A browser source renders a web page, such as an alert box, chat widget, or
+animated graphic, at the canvas frame rate (CEF caps it at 60) over a transparent
 background, and its sound joins the audio scenes that hold it. Every page shares one
 browser profile, kept in `$XDG_DATA_HOME/moq-studio/browser`
 (`~/.local/share/moq-studio/browser` by default) on Linux and in
@@ -1070,58 +1069,20 @@ EOF
 apparmor_parser -r /etc/apparmor.d/moq-studio
 ```
 
-An overlay is a title, lower third, or other graphic written as HTML and CSS,
-drawn by the studio itself (through [Blitz](https://github.com/DioxusLabs/blitz))
-rather than a browser, on every platform. Its CSS animations and transitions
-run on the program clock, so they land on the same frame in the program and in
-a recording or replay of it, whatever the studio's load. It runs no scripts
-and never touches the network. Its text is set in the bundled Noto Sans,
-regular, bold, or italic, unless it loads a face of its own, and never in the
-machine's fonts, so it looks the same on every machine.
+A text source is a title, lower third, or other plain text the studio draws
+itself, on every platform, in the bundled Noto Sans SemiBold, so it looks the
+same on every machine. Its words, font size, and color, and a background behind
+them with its padding and rounding, are set in the inspector, and show as you
+type, on air too. Its picture is as large as its text, so its layers grow and
+shrink with it, from their top left corner, rather than stretching. Lines break
+only where you break them.
 
-An overlay's own images and fonts, such as a logo or a brand face, come from
-`data:` URLs or from files in the scene file's directory, named relative to
-it (`url(brand/logo.png)`), never from the web or anywhere else on disk. The
-studio reads them all as the overlay opens, so its first frame has them, and
-a file changed on disk changes nothing on air until the overlay opens again,
-as when it is edited; a restart on program reuses what it read. Images are PNG or JPEG, at most 4096 pixels a side;
-fonts are TrueType, OpenType, WOFF, or WOFF2, loaded with `@font-face`:
-
-```css
-@font-face { font-family: Brand; src: url(brand/face.woff2); font-weight: bold }
-.title { font-family: Brand; background: url(brand/logo.png) no-repeat }
-```
-
-An overlay outside what overlays draw fails to start, naming the first
-element, attribute, rule, property, or asset it refused:
-
-- Elements: text and the boxes around it (`div`, `span`, `p`, headings,
-  lists, tables, and the like), `img`, plus `style`, `title`, and `meta`. Not
-  `script`, `link`, `iframe`, `svg`, `canvas`, or form controls.
-- Attributes: `id`, `class`, `style`, `lang`, `dir`, `title`, `hidden`,
-  table and list numbering ones, `data-*` and `aria-*`, and an `img`'s `src`
-  and `alt`.
-- CSS rules: style rules, nested ones included, `@media`, `@keyframes`, and
-  `@font-face` with `font-family`, `src`, `font-weight`, `font-style`, and
-  `font-display`. Not `@import`, nor `local()` or `image-set()`.
-- CSS properties: box layout, flexbox, grid, positioning, margins and
-  padding, colors, opacity, gradients, borders and their radii, `box-shadow`,
-  outlines, transforms, `clip-path`, fonts and text layout, text decoration,
-  `content`, and animations and transitions, by their usual shorthands too.
-  Not yet `filter`, `backdrop-filter`, `mix-blend-mode`, `text-shadow`,
-  `mask`, `text-overflow`, or multi-column layout; the list grows as Blitz
-  draws more.
-
-An overlay's animation starts when the overlay does: when the studio opens
-it, and again whenever it is edited. It also starts over each time a scene
-showing it goes on program, as a layer's keyframes do, so a lower third plays
-its entrance at every cut.
-Set `restart = false` on the overlay in the scene file for one
-that runs on across cuts, such as a clock or a ticker. One that program does
-not show costs nothing until it is shown again, where its animation has
-carried on unless it restarts.
-Overlays publish no track of their own, so viewers see them only in the
-program.
+The font covers Latin, Greek, and Cyrillic. An edit to any other character, such
+as an emoji, or to text over 4096 pixels on a side, is refused, leaving what
+shows as it was. For anything richer, such as other scripts, fonts, or
+animation, use a browser source, which is built for Linux and macOS but not
+yet in the Flatpak or on Windows. A text publishes no track of its own, so
+viewers see it only in the program.
 
 ### Media files
 
@@ -1352,19 +1313,13 @@ width = 800 # the page's own size, whatever its layers stretch it to
 height = 600
 
 [sources.name]
-kind = "overlay"
-width = 1920 # the overlay's own size, like a page's
-height = 1080
-restart = true # start over each time it goes on program, the default
-html = '''
-<style>
-  .third { position: absolute; left: 80px; bottom: 120px; padding: 16px 32px;
-    background: linear-gradient(90deg, #1e3a8a, #2563eb); border-radius: 12px;
-    font: bold 48px sans-serif; color: white; animation: in 400ms ease-out both; }
-  @keyframes in { from { transform: translateX(-40px); opacity: 0 } }
-</style>
-<div class="third">Ada Lovelace</div>
-'''
+kind = "text"
+text = "Ada Lovelace" # all it needs; "\n" breaks a line
+size = 48 # the font size, 48 pixels by default
+color = "#ffffff" # white by default
+background = "#1e3a8acc" # none by default
+padding = 24 # around the text, none by default
+radius = 12 # the background's corners, square by default
 
 [sources.music]
 kind = "media"
@@ -1476,7 +1431,7 @@ Source kinds are `camera`, `display`, and `microphone` (each with an optional
 (macOS), `image` (PNG or JPEG), `media` (a video or audio file; see
 [Media files](#media-files)), `color` (`#rrggbb` or `#rrggbbaa`),
 `broadcast`, `browser` (a `url`, and a `width` and `height` up to 4096),
-`overlay` (its `html`, a `width` and `height` up to 4096, and whether it `restart`s, true by default), `clone` (with the `source` it shows), `role` (with the `source` filling it, if any; see [Slots and roles](#slots-and-roles)), `lut` (a 3D Adobe or Resolve `.cube`
+`text` (its `text`, and optionally a `size`, `color`, `background`, `padding`, and `radius`), `clone` (with the `source` it shows), `role` (with the `source` filling it, if any; see [Slots and roles](#slots-and-roles)), `lut` (a 3D Adobe or Resolve `.cube`
 file, which no layer places, but which grades what a `lut` filter names it in),
 `replay`, where REVIEW plays replays, `scene` (with the `scene` it
 draws), and `program` (see [Scene sources](#scene-sources)). Studio's Add fills in
@@ -1675,8 +1630,8 @@ changes size or color space moves to a new track, which its catalog entry
 follows. Images and colors keep their picture once, as the image file and as a
 one-pixel PNG. Removing or editing a source ends its track. A track carries the
 plain capture, before any filter, and a clone has none, since it shows its
-source's capture. A browser source or an overlay has no track of its own,
-and a broadcast source is already its publisher's.
+source's capture. A browser or text source has no track of its own, and a
+broadcast source is already its publisher's.
 
 A microphone, system audio, or media file's sound encodes its track as Opus,
 from the same sound the audio scenes hear, only while it is used: while the audio scene on program plays it
@@ -2132,57 +2087,31 @@ picture, so Studio skips this check for both.
 
 ## Health
 
-The Health window, from the health dot's **Details**, grades the stream every second on the thresholds moq's
-`hang::health` shares with the rest of the stack, and lists each problem
-with its cause in plain words: a relay is unreachable, the uplink is
-congested or losing packets, the relay is far away, the encoder is behind or
-stuck, a source stalled (a camera or broadcast the program or a published
-scene draws, or a microphone or system audio that the audio scene on program
-or one a published scene carries plays: unmuted and held by it), a source
-one of them shows or plays failed or, as a media file that does not loop,
-played to its end, a browser source one of them shows is uploaded from memory
-rather than copied on the GPU, or viewers are late, stalling, or cannot decode
-a track. A relay lost while the other serves is
-degraded, since viewers have nothing left to fall back to; with none serving
-it is unhealthy. A problem with a published scene's broadcast, or a source
-only it shows or plays, names the scene.
-Below that it shows:
+Click the health dot to see the most urgent problem, each destination's
+connection state, the round trip to the first connected relay, the bitrate
+sent to it, packet loss, and the encoder in use. Open **Details** for the
+full report. Studio grades the local stream once a second using the thresholds
+in moq's `hang::health`.
 
-- **Relays**: each relay's state, and the protocol its session negotiated.
-- **Uplink**: the round trip to the first connected relay, the bandwidth the
-  connection estimates it can carry, the media every broadcast's tracks write, and
-  the share lost and resent. Loss and headroom are graded only while someone
-  watches, since the relay pulls nothing otherwise. Source tracks never reach
-  the relay, so they are left out of the media.
+If one relay fails while another serves, the stream is degraded. If none
+serve, it is unhealthy. Health also warns when an encoder drops frames or
+stops, a source on air stalls or fails, a file ends, or the studio has to
+upload a browser source from memory. If only a published scene shows or
+plays the affected source, the warning names that scene.
 
-Then, for the program's broadcast, whose tracks include the portrait
-picture's renditions while the show goes out in both, and each published
-scene's, each with its own viewers:
-
-- **Watching**: the sessions subscribed to it, from the relays'
-  `.stats` broadcasts. A relay shares those only with a connection allowed to
-  read them, so most show "unknown". In a cluster, a relay forwarding the
-  stream to another counts as one session. Two relays whose stats use the
-  same node name publish them at the same path, so only one of them counts:
-  the first relay's while it has them.
-- **Tracks**: each track's share of the connection's bandwidth (**Granted**,
-  or "off" for a rendition the share cannot fund), its bitrate and frame rate,
-  and, from viewers that report, the lowest bitrate any received, its worst
-  grade, and the latency from the program clock to the slowest viewer. A
-  published scene lists the program's audio, graded where the program writes
-  it. Latency compares the two hosts' wall
-  clocks, so keep both synced.
-- **Viewers**: each viewer that reports, with its round trip and latency.
-  The studio reads 64 at most per broadcast, a sample the grades
-  rest on: it counts the rest, and a reader one frees goes to the next viewer
-  to arrive.
-
-Last, **Sources** lists each source's own tracks, grouped by source; a still
-image or color carries no media to grade.
-
-Each catalog asks viewers to report beneath its broadcast, under
-`<broadcast>/viewers/` or `<broadcast>/<scene>/viewers/`: a viewer publishes
-`<broadcast>/viewers/<name>.echo`, as `moq export --echo <name>` does. The relay decides who may publish there, as for any broadcast.
+- **Relays** lists each connection and its negotiated protocol.
+- **Uplink** shows estimated capacity, packets lost, and the percentage of
+  sent bytes lost. **Sent to relay** includes overhead and retransmissions.
+  **Media written** counts the program and published scenes' media, even
+  when the relay pulls only some tracks. Studio grades loss while the relay
+  pulls video. The capacity estimate alone cannot tell you how much room
+  is left on the link.
+- **Tracks** shows each track's bandwidth grant, bitrate, and frame rate
+  for the program and each published scene. A rendition is off when its
+  grant cannot fund it.
+- **Sources** groups local tracks by source. They do not count toward the
+  outgoing media rate. Still images and colors carry no media to grade.
+- **Encoders** shows open sessions, frame counts, timings, and drops.
 
 ## Virtual camera
 
@@ -2310,7 +2239,8 @@ run on Linux only, where that driver builds. `SHOTS_DIR` picks another output
 directory; a full run clears old PNGs only from the default one.
 
 `rs/moq-scene` is the UI-free compositor, `rs/moq-studio` the app,
-`rs/moq-studio-camera` the macOS virtual camera's extension, and
+`rs/moq-studio-camera` the macOS virtual camera's extension,
+`rs/moq-studio-v4l2` the Linux v4l2loopback backend, and
 `js/join` the join page, built on `@moq/room`, `@moq/publish`, and
 `@moq/watch`. Like the
 Rust crates, those come from the `moq` submodule rather than npm, so

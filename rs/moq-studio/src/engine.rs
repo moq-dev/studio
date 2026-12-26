@@ -481,8 +481,8 @@ impl State {
 
 	/// Open the scene called `scene` for editing off air, even one that cannot
 	/// go on program, following renames as [`take`](Self::take) does; the name
-	/// it opened by. Its keyframes and overlays start over, unless it was open
-	/// already. The scene on program is never open off air: opening it goes
+	/// it opened by. Its keyframes start over, unless it was open already. The
+	/// scene on program is never open off air: opening it goes
 	/// [back to live](Self::back_to_live).
 	pub fn open_off_air(&mut self, scene: &str) -> anyhow::Result<String> {
 		let scene = self.named(scene)?;
@@ -1124,7 +1124,7 @@ pub struct Engine {
 	feeds: Mutex<Option<crate::feed::Feeds>>,
 	/// What the program's broadcasts share, on air or not.
 	pub program: Program,
-	/// Where broadcast sources, guests, and viewers' reports arrive from the
+	/// Where broadcast sources and guests arrive from the
 	/// relays the studio [watches](Self::watch), open even while none is.
 	subscribe: moq_net::origin::Producer,
 	/// A session to each relay set for the show, which only subscribes, so
@@ -2908,13 +2908,6 @@ impl Extras {
 		let path = moq_net::Path::new(name)
 			.and_then(|name| self.path.join(&name))
 			.with_context(|| format!("cannot publish scene `{name}`"))?;
-		if self.live {
-			let (_, echo) = health::echo(&self.path)?;
-			anyhow::ensure!(
-				path != echo,
-				"scene `{name}` would publish where viewers report back; rename it to publish it"
-			);
-		}
 		anyhow::ensure!(
 			name != moq_scene::composition::PATH,
 			"scene `{name}` would publish where the composition is; rename it to publish it"
@@ -2927,7 +2920,7 @@ impl Extras {
 		let config = moq_mux::catalog::Config::default()
 			.with_catalog(Default::default())
 			.with_clock(self.clock.clone());
-		let mut catalog = moq_scene::publish::Catalog::new(&mut broadcast, config)?;
+		let catalog = moq_scene::publish::Catalog::new(&mut broadcast, config)?;
 		let (input, options) = audio_options();
 		let rate = input.sample_rate;
 		let mut audio = moq_audio::encode::Producer::new(&mut broadcast, catalog.clone(), input, &options)?;
@@ -2957,20 +2950,13 @@ impl Extras {
 				}
 			}
 		});
-		// Its viewers report back beneath it, as the program's do.
-		if self.graded.is_some() {
-			health::solicit(&mut catalog, &path)?;
-		}
 		publication
 			.announce()
 			.with_context(|| format!("cannot announce the broadcast of scene `{name}`"))?;
-		let graded = match &self.graded {
-			Some(scenes) => {
-				let observer = hang::health::Observer::new(path.clone(), Some(publication.identity()));
-				Some(scenes.follow(name, observer, catalog.clone())?)
-			}
-			None => None,
-		};
+		let graded = self.graded.as_ref().map(|scenes| {
+			let observer = hang::health::Observer::new(path, Some(publication.identity()));
+			scenes.follow(name, observer, catalog.clone())
+		});
 
 		let renditions = Renditions {
 			gpu: self.gpu.clone(),
@@ -4824,7 +4810,7 @@ mod tests {
 	/// the program's, at its own size, with audio of its own, and holds one
 	/// more encode session.
 	/// What only it shows is shown but not on program. Health grades its
-	/// video beside the program, with its own viewers. Unpublishing
+	/// video beside the program. Unpublishing
 	/// it, or quitting, ends its video and then its catalog cleanly for a
 	/// viewer the relay serves, then its broadcast; unpublishing gives its
 	/// session back.
@@ -4925,7 +4911,7 @@ mod tests {
 			assert!(state.shown().contains("corner"));
 			assert!(!state.on_program().contains("corner"));
 		}
-		assert!(catalog.echo.is_some(), "its viewers are asked for feedback");
+		assert!(catalog.echo.is_none(), "scene catalogs never request viewer reports");
 		// Health grades it beside the program, from what it writes.
 		let graded = |engine: &Engine| {
 			let report = engine.health.lock().unwrap();
@@ -5563,9 +5549,7 @@ mod tests {
 			panic!("the program at both sizes, and only it: {sizes:?}");
 		};
 		let video = video.clone();
-		// Viewers are asked for feedback beneath the broadcast from its first catalog.
-		let echo = catalog.echo.as_ref().expect("the catalog solicits feedback");
-		assert_eq!(echo.path.as_str(), "studio/viewers");
+		assert!(catalog.echo.is_none(), "the program never requests viewer reports");
 		assert_eq!(engine.stats.sessions.open(), 1, "the half size is not watched yet");
 		returned(&engine, &catalog).await;
 		let mut pictures = subscribe(&broadcast, &video, config).await;
@@ -5734,7 +5718,14 @@ mod tests {
 							.iter()
 							.all(|track| track.sent.is_some_and(|sent| sent.as_bps() > 0));
 					let connected = matches!(&report.relays[..], [relay] if relay.state == health::State::Connected);
-					if connected && sending {
+					let uplink = &report.uplink;
+					if connected
+						&& sending && uplink.rtt.is_some()
+						&& uplink.loss.is_some()
+						&& uplink.media.is_some()
+						&& uplink.sent.is_some_and(|sent| sent.as_bps() > 0)
+						&& uplink.lost_packets.is_some()
+					{
 						return;
 					}
 				}

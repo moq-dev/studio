@@ -20,6 +20,9 @@ jobs:
   v4l2loopback:
     name: v4l2loopback camera
     uses: ./.github/workflows/v4l2loopback.yml
+    permissions:
+      contents: read
+      id-token: write
 
   macos:
     name: macOS

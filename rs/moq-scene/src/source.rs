@@ -7,7 +7,7 @@
 //!
 //! With [`Context::publish`] set, each local source that shows a picture,
 //! and each microphone and system audio, also publishes it as its own track in
-//! the studio's local broadcast, web pages and overlays aside; see
+//! the studio's local broadcast, web pages and text aside; see
 //! [`crate::publish`].
 
 use std::cell::{Cell, RefCell};
@@ -51,9 +51,6 @@ pub(crate) enum Picture {
 	Texture(wgpu::Texture),
 	/// A LUT source's table, which is not drawn but looked up.
 	Lut(Cube),
-	/// An overlay's HTML and assets, which the compositor lays out and paints
-	/// itself, on the program clock.
-	Overlay(crate::overlay::Content),
 }
 
 /// The one picture a source holds for the compositor, and whether it cleared
@@ -266,7 +263,7 @@ pub struct Context {
 	pub mixed: Mixed,
 	/// Where broadcast sources are announced: the studio's relay connection.
 	pub origin: moq_net::origin::Consumer,
-	/// What a relative image, LUT, or overlay asset path is relative to: the
+	/// What a relative image, media, or LUT path is relative to: the
 	/// scene file's directory.
 	pub dir: PathBuf,
 	/// What cameras, screens, and broadcasts deliver video as:
@@ -828,7 +825,7 @@ impl Feed {
 
 	/// What the source's own track is doing, or `None` when it publishes none:
 	/// nothing is published, or the source is another broadcast, a web page,
-	/// an overlay, or a LUT.
+	/// a text, or a LUT.
 	///
 	/// A failed track leaves the source drawing and playing in the studio's
 	/// own scenes and audio scenes.
@@ -1091,11 +1088,8 @@ impl Driver {
 				self.show(Picture::Lut(cube));
 				std::future::pending().await
 			}
-			Source::Overlay { html, .. } => {
-				let content = crate::overlay::check(html, &self.context.dir)?;
-				self.show(Picture::Overlay(content));
-				std::future::pending().await
-			}
+			// Drawn as it opened.
+			Source::Text(_) => std::future::pending().await,
 			Source::Media { path, looping, .. } => {
 				let cues = self.cues.clone().expect("a media source has cues");
 				self.media(&self.context.dir.join(path), *looping, cues, listing).await
@@ -1155,7 +1149,7 @@ impl Driver {
 			| Source::Broadcast { .. }
 			| Source::Layer { .. }
 			| Source::Browser { .. }
-			| Source::Overlay { .. }
+			| Source::Text(_)
 			| Source::Clone { .. }
 			| Source::Role { .. }
 			| Source::Lut { .. }
@@ -2811,6 +2805,14 @@ fn open(name: &str, source: &Source, context: &Context, held: bool, follows: Opt
 			_ => None,
 		},
 	};
+	// Drawn here rather than by its driver, so an edit's picture shows on the
+	// frame that resizes its layers, with none blank between.
+	if let Source::Text(text) = source {
+		match text.draw() {
+			Ok((size, pixels)) => driver.show(Picture::Rgba { size, pixels }),
+			Err(err) => driver.stop(err.to_string()),
+		}
+	}
 	(feed, driver)
 }
 
@@ -2899,7 +2901,7 @@ impl Source {
 	///
 	/// A broadcast, or a layer of one, is already published by its own
 	/// publisher, and a clone shows its source's track, its filters carried by
-	/// the composition rather than encoded again. Web pages and overlays are seen
+	/// the composition rather than encoded again. Web pages and text are seen
 	/// only in the program, since H.264 would encode their transparency over
 	/// black, a LUT is looked up, never shown, and a scene is drawn from other
 	/// sources.
@@ -2919,7 +2921,7 @@ impl Source {
 			Source::Broadcast { .. }
 			| Source::Layer { .. }
 			| Source::Browser { .. }
-			| Source::Overlay { .. }
+			| Source::Text(_)
 			| Source::Clone { .. }
 			| Source::Role { .. }
 			| Source::Lut { .. }
@@ -4489,36 +4491,30 @@ mod tests {
 		.await;
 	}
 
-	/// An overlay goes live for the compositor to paint, and one outside what
-	/// overlays draw fails the source, naming what.
+	/// A text shows its picture as soon as it is synced, before its driver
+	/// runs, so an edit never leaves a frame without it.
 	#[tokio::test]
-	async fn an_overlay_fails_on_what_it_cannot_draw() {
+	async fn a_text_shows_as_it_opens() {
 		local(async {
 			let dir = tempfile::tempdir().unwrap();
-			let overlay = |html: &str| Source::Overlay {
-				html: html.into(),
-				width: 640,
-				height: 360,
-				restart: true,
-			};
-			let mut collection = Collection::new();
-			collection.sources.insert("title".into(), overlay("<h1>Live</h1>"));
-			collection.sources.insert(
-				"shadow".into(),
-				overlay(r#"<h1 style="text-shadow: 0 0 4px">Live</h1>"#),
-			);
 			let (context, _origin) = context(dir.path());
 			let mut sources = Sources::new(context);
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-
-			let title = sources.get("title").unwrap();
-			assert_eq!(title.status(), Status::Live);
-			assert!(matches!(title.next_picture(), Some(Picture::Overlay(_))));
-			let Status::Failed(reason) = sources.get("shadow").unwrap().status() else {
-				panic!("an overlay outside the subset fails");
-			};
-			assert!(reason.contains("`text-shadow`"), "{reason}");
+			let mut collection = Collection::new();
+			for words in ["Live", "Back soon"] {
+				let text = crate::Text::new(words);
+				let bounds = text.bounds().unwrap();
+				collection.sources.insert("title".into(), Source::Text(text));
+				let drivers = sources.sync(&collection);
+				let title = sources.get("title").unwrap();
+				assert_eq!(title.status(), Status::Live);
+				let Some(Picture::Rgba { size, .. }) = title.next_picture() else {
+					panic!("{words} shows");
+				};
+				assert_eq!((size.width, size.height), bounds);
+				start(&sources, drivers).await;
+				assert_eq!(sources.get("title").unwrap().status(), Status::Live);
+				assert!(sources.sync(&collection).is_empty(), "it is drawn once");
+			}
 		})
 		.await;
 	}

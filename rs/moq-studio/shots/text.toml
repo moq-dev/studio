@@ -1,0 +1,29 @@
+# The show the text view renders: a host over a title and a lower third.
+version = 1
+
+[canvas]
+width = 1920
+height = 1080
+framerate = 30
+
+[sources.host]
+kind = "image"
+path = "person.jpg"
+
+[sources.title]
+kind = "text"
+text = "Ada Lovelace\nLive from the studio"
+background = "#1e3a8acc"
+padding = 24
+radius = 12
+
+[[scenes]]
+name = "Main"
+items = [
+    { source = "host", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
+    { source = "title", rect = { x = 65, y = 836, width = 520, height = 179 } },
+]
+
+[[audio_scenes]]
+name = "Program"
+program = true

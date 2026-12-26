@@ -25,6 +25,9 @@ const PIP: f32 = 0.3;
 const MARGIN: f32 = 0.025;
 /// How much of the canvas a layer must cover to hide what is behind it.
 const COVERS: f32 = 0.9;
+/// How far new text sits from the canvas's edges, as a part of its shorter
+/// side: 65 pixels in from 1080p's, inside its title-safe area.
+const TEXT_INSET: f32 = 0.06;
 
 /// Add's buttons, each a kind of thing to add.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -393,30 +396,10 @@ impl Panels {
 		let system = |source| Asked::Card(Card::New(devices::picker(source)));
 		match kind {
 			Kind::File => Asked::Media,
-			Kind::Text => Asked::Card(Card::New(self.text())),
+			Kind::Text => Asked::Card(Card::New(super::start::text())),
 			Kind::Screen if self.devices.system() => system(Source::PickedDisplay),
 			Kind::Window if self.devices.system() => system(Source::PickedWindow),
 			kind => Asked::Pick(kind),
-		}
-	}
-
-	/// A lower third to edit, laid out for the edited picture's canvas.
-	fn text(&self) -> Pick {
-		let canvas = {
-			let state = self.engine.state.lock().unwrap();
-			let collection = state.collection();
-			collection.canvas(self.edited(&state)).unwrap_or(collection.canvas)
-		};
-		let (width, height) = moq_scene::browser::page_size(canvas);
-		Pick {
-			name: "Text".into(),
-			source: Source::Overlay {
-				html: super::start::TEXT.into(),
-				width,
-				height,
-				restart: true,
-			},
-			size: None,
 		}
 	}
 
@@ -1507,14 +1490,26 @@ pub(super) struct Among<'a> {
 /// index, back first, and its place. The first picture fills the canvas,
 /// behind any smaller layers; one over layers already covering it lands as
 /// a picture-in-picture in the first corner clear of the others; a color
-/// goes behind everything; and a page or overlay lands at its own size,
-/// shrunk to fit the canvas and centered if larger.
+/// goes behind everything; a page lands at its own size, shrunk to fit the
+/// canvas and centered if larger; and text lands at its own size as a lower
+/// third, in from the bottom left corner.
 pub(super) fn place(collection: &Collection, among: &Among, picture: Picture) -> (usize, moq_scene::Rect) {
 	let Among { items, canvas, .. } = *among;
 	let front = items.len();
 	let shown = self::picture(collection, picture.source);
 	let (width, height) = (canvas.width as f32, canvas.height as f32);
 	if let Some([w, h]) = own(shown) {
+		if let Some(Source::Text(_)) = shown {
+			let inset = (width.min(height) * TEXT_INSET).round();
+			let fit = ((width - 2.0 * inset) / w).min((height - 2.0 * inset) / h).min(1.0);
+			let rect = moq_scene::Rect {
+				x: inset,
+				y: height - inset - h * fit,
+				width: w * fit,
+				height: h * fit,
+			};
+			return (front, rect);
+		}
 		// At its own size, or shrunk to fit and centered, as a portrait
 		// page is in the landscape picture.
 		let fit = (width / w).min(height / h).min(1.0);
@@ -1531,7 +1526,7 @@ pub(super) fn place(collection: &Collection, among: &Among, picture: Picture) ->
 	if matches!(shown, Some(Source::Color { .. })) {
 		return (0, fill);
 	}
-	// An overlay is drawn see-through, and a layer faded out not at all, so
+	// Text leaves what is around it to see, and a layer faded out not at all, so
 	// neither hides anything behind it.
 	let opaque = |item: &&Item| {
 		let opacity: f32 = collection
@@ -1545,7 +1540,7 @@ pub(super) fn place(collection: &Collection, among: &Among, picture: Picture) ->
 			&& opacity > 0.0
 			&& !matches!(
 				collection.sources.get(collection.capture(&item.source)),
-				Some(Source::Overlay { .. })
+				Some(Source::Text(_))
 			)
 	};
 	// Together, as two halves of a split screen do.
@@ -1579,7 +1574,7 @@ fn dropping(collection: &Collection, landing: &Landing, picture: Picture) -> moq
 }
 
 /// How large `picture` is in `format`'s picture, in canvas pixels: a
-/// page's or overlay's own size or its listed one, or else as tall as the
+/// page's or text's own size or its listed one, or else as tall as the
 /// program at the shape [`shape`] gives it there.
 fn size(collection: &Collection, picture: Picture, format: Format) -> [f32; 2] {
 	own(self::picture(collection, picture.source))
@@ -1591,14 +1586,10 @@ fn size(collection: &Collection, picture: Picture, format: Format) -> [f32; 2] {
 		})
 }
 
-/// A page's or overlay's own size.
+/// A page's or text's own size.
 fn own(shown: Option<&Source>) -> Option<[f32; 2]> {
-	match shown {
-		Some(Source::Browser { width, height, .. } | Source::Overlay { width, height, .. }) => {
-			Some([*width as f32, *height as f32])
-		}
-		_ => None,
-	}
+	let (width, height) = shown?.size()?;
+	Some([width as f32, height as f32])
 }
 
 /// Whether `rect` covers nearly all of `canvas`.
@@ -1776,7 +1767,7 @@ fn covering(collection: &Collection, picture: Picture, format: Format, rect: &mo
 }
 
 /// How wide for its height `picture` is in `format`'s picture: its listed
-/// size, a page's or overlay's own, a scene's canvas, or else the
+/// size, a page's or text's own, a scene's canvas, or else the
 /// program's, as a camera's picture is taken to be, the listing knowing no
 /// size for one; in the portrait picture, the program or a scene drawn in
 /// both shows its portrait one.
@@ -2220,10 +2211,8 @@ kind = "color"
 color = "#ffffff"
 
 [sources.text]
-kind = "overlay"
-html = "<p>hi</p>"
-width = 1920
-height = 1080
+kind = "text"
+text = "hi"
 
 [[scenes]]
 name = "Main"
@@ -2632,16 +2621,16 @@ name = "Main"
 	}
 
 	/// With nothing covering the canvas, a new picture fills it behind what
-	/// is there, which it would otherwise hide; a see-through overlay covers
-	/// nothing.
+	/// is there, which it would otherwise hide; text covers nothing.
 	#[test]
 	fn a_full_picture_goes_behind_smaller_ones() {
 		let small = scene(&[("logo", [0.0, 0.0, 200.0, 100.0]), ("text", FULL)]);
 		assert_eq!(placed(&small, CAMERA, None), (0, FULL));
 	}
 
-	/// A color goes behind everything, a page or overlay lands at its own
-	/// size, and a drop lands centered where it was let go.
+	/// A color goes behind everything, a page lands at its own size, text as a
+	/// lower third at its own size, or as wide as the picture allows, and a
+	/// drop lands centered where it was let go.
 	#[test]
 	fn colors_pages_and_drops() {
 		let screen = scene(&[("screen", FULL)]);
@@ -2665,6 +2654,16 @@ name = "Main"
 			(1, [656.0, 0.0, 608.0, 1080.0]),
 			"a portrait page fits the landscape picture, centered"
 		);
+		let words = moq_scene::Text::new("Ada Lovelace");
+		let (width, height) = words.bounds().unwrap();
+		let (width, height) = (width as f32, height as f32);
+		let third = [65.0, 1080.0 - 65.0 - height, width, height];
+		assert_eq!(placed(&screen, Source::Text(words), None), (1, third));
+		let wide = Source::Text(moq_scene::Text::new("Ada Lovelace ".repeat(10)));
+		let (_, [x, _, width, height]) = placed(&screen, wide.clone(), None);
+		assert_eq!((x, width.round()), (65.0, 1790.0), "shrunk to the room there is");
+		let (w, h) = wide.size().unwrap();
+		assert!((width / height - w as f32 / h as f32).abs() < 0.1, "at its own shape");
 		assert_eq!(
 			placed(&screen, CAMERA, Some([1500.0, 300.0])),
 			(1, [960.0, 30.0, 960.0, 540.0]),

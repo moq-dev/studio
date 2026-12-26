@@ -13,6 +13,10 @@ const BORDER: f32 = 32.0;
 /// A drop shadow's blur at full strength, in canvas pixels.
 const SHADOW: f32 = 32.0;
 
+/// The largest a text's font, padding, and rounding are set to, in pixels: as
+/// far as its picture goes.
+const TEXT_MAX: u32 = 4096;
+
 /// What More holds, as its disclosure says.
 const MORE: &str = "More (Position, Crop, Blend, Filters)";
 
@@ -23,6 +27,9 @@ enum Asked {
 	/// Show another source in the layer, and hear that source if it is new
 	/// to the stream.
 	Swap(Item, bool),
+	/// Set what the text source called this shows, labelled, as part of a
+	/// gesture.
+	Text(String, Text, String, Option<u64>),
 	/// Set the look of the layer or its source.
 	Look(Selection, Look, String, Option<u64>),
 	/// What its toolbar or menu could ask too.
@@ -135,9 +142,8 @@ impl Panels {
 				!heard && unplaced(collection, &swap) && collection.sources.get(&swap).is_some_and(Source::has_audio);
 			// Picked by hand, so a guest's next arrival never takes it.
 			let swapped = Item {
-				source: swap.clone(),
 				auto: false,
-				..item.clone()
+				..swapped(collection, &item, &swap)
 			};
 			asked = Some(Asked::Swap(swapped, hear));
 		}
@@ -214,6 +220,15 @@ impl Panels {
 				if fill != *filled {
 					asked = Some(Asked::Fill(name.clone(), fill));
 				}
+			}
+		}
+
+		let capture = collection.capture(&name);
+		if let Some(Source::Text(text)) = collection.sources.get(capture) {
+			let mut text = text.clone();
+			if let Some(gesture) = text_ui(ui, capture, &mut text, &mut self.gestures) {
+				let label = format!("Edit the text of `{capture}`");
+				asked = Some(Asked::Text(capture.to_string(), text, label, gesture));
 			}
 		}
 
@@ -340,6 +355,9 @@ impl Panels {
 				edit(&mut state, label, gesture, |draft| {
 					draft.set_item(&picked.layer, picked.index, item)
 				})
+			}
+			Asked::Text(name, text, label, gesture) => {
+				edit(&mut state, label, gesture, |draft| draft.set_text(&name, text))
 			}
 			Asked::Look(selection, look, label, gesture) => {
 				edit(&mut state, label, gesture, |draft| selection.set_look(draft, look))
@@ -1413,6 +1431,65 @@ fn crop_ui(ui: &mut Ui, crop: &mut Crop, gestures: &mut Gestures) -> Option<Opti
 	edited
 }
 
+/// Edit the words, font size, and colors of `text`, the text source called
+/// `name`, and the box behind it; the gesture of the edit, if it made one.
+fn text_ui(ui: &mut Ui, name: &str, text: &mut Text, gestures: &mut Gestures) -> Option<Option<u64>> {
+	ui.add_space(6.0);
+	// An id of its own per source: it keeps the keyboard as a refusal shows
+	// above it, and its own undo rather than another text's.
+	let words = egui::TextEdit::multiline(&mut text.text)
+		.id_salt(("text", name))
+		.desired_rows(2)
+		.desired_width(f32::INFINITY);
+	let mut edits = vec![kit::named(ui.add(words), "Text")];
+	ui.add_space(6.0);
+	let pixels = |ui: &mut Ui, value: &mut u32, least: u32, label: egui::Response| {
+		let field = egui::DragValue::new(value).range(least..=TEXT_MAX);
+		ui.add(kit::Number::new(field).unit("px").width(84.0))
+			.labelled_by(label.id)
+	};
+	egui::Grid::new("text").num_columns(3).show(ui, |ui| {
+		let label = ui.label("Font size");
+		edits.push(pixels(ui, &mut text.size, 1, label));
+		edits.push(kit::named(color_ui(ui, &mut text.color), "Text color"));
+		ui.end_row();
+		let label = ui.label("Padding");
+		edits.push(pixels(ui, &mut text.padding, 0, label));
+		ui.end_row();
+		ui.label("Background");
+		let mut shown = text.background.is_some();
+		let toggle = ui.add(kit::Toggle::new(&mut shown).named("Background"));
+		if toggle.changed() {
+			text.background = shown.then_some(moq_scene::Rgba([0, 0, 0, 0x99]));
+		}
+		edits.push(toggle);
+		if let Some(background) = &mut text.background {
+			edits.push(kit::named(color_ui(ui, background), "Background color"));
+			ui.end_row();
+			let label = ui.label("Rounding");
+			edits.push(pixels(ui, &mut text.radius, 0, label));
+		}
+		ui.end_row();
+	});
+	// Every field is read, so each one's gesture starts as it takes focus.
+	let edits: Vec<_> = edits.iter().map(|edit| changed(edit, gestures)).collect();
+	edits.into_iter().flatten().next()
+}
+
+/// `item` showing `source` in place of its own, resized if both set their own
+/// size, as texts do, so one's shape never stretches the other.
+fn swapped(collection: &Collection, item: &Item, source: &str) -> Item {
+	let size = |name: &str| collection.sources.get(collection.capture(name)).and_then(Source::size);
+	let mut swapped = Item {
+		source: source.to_string(),
+		..item.clone()
+	};
+	if let (Some(was), Some(is)) = (size(&item.source), size(source)) {
+		swapped.resize(was, is);
+	}
+	swapped
+}
+
 /// The layer's source, `current`, as a dropdown of the show's pictures with
 /// its kind's icon before it; the one picked to show in its place, if
 /// another was.
@@ -1494,6 +1571,27 @@ mod tests {
 		);
 		set_opacity(&mut filters, 0.9);
 		assert_eq!(filters, vec![opacity(0.9), opacity(0.5)]);
+	}
+
+	/// A text shown in another's place keeps its own shape there, at the
+	/// layer's scale.
+	#[test]
+	fn a_swapped_text_is_never_stretched() {
+		let mut collection = Collection::new();
+		for name in ["Ada", "Grace Hopper, live from the studio"] {
+			collection.sources.insert(name.into(), Source::Text(Text::new(name)));
+		}
+		let size = |name: &str| collection.sources[name].size().unwrap();
+		let twice = |(width, height): (u32, u32)| Rect {
+			x: 64.0,
+			y: 32.0,
+			width: width as f32 * 2.0,
+			height: height as f32 * 2.0,
+		};
+		let item = Item::new("Ada", twice(size("Ada")));
+		let other = "Grace Hopper, live from the studio";
+		let swapped = swapped(&collection, &item, other);
+		assert_eq!((swapped.source.as_str(), swapped.rect), (other, twice(size(other))));
 	}
 
 	/// Emptying a scene takes its layers and the sources nothing else uses,

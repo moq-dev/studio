@@ -1,5 +1,5 @@
 [workspace]
-members = ["rs/moq-scene", "rs/moq-studio", "rs/moq-studio-camera"]
+members = ["rs/moq-scene", "rs/moq-studio", "rs/moq-studio-camera", "rs/moq-studio-v4l2"]
 # The moq submodule is its own cargo workspace; exclude it so this one does not
 # try to adopt its members.
 exclude = ["moq"]
@@ -33,7 +33,7 @@ moq-net = { path = "moq/rs/moq-net" }
 moq-relay = { path = "moq/rs/moq-relay", default-features = false }
 moq-scene = { path = "rs/moq-scene" }
 moq-studio-camera = { path = "rs/moq-studio-camera" }
-moq-stats = { path = "moq/rs/moq-stats" }
+moq-studio-v4l2 = { path = "rs/moq-studio-v4l2" }
 moq-tokio = { path = "moq/rs/moq-tokio", default-features = false }
 # Fork of `v4l` with checked-in videodev2.h bindings, at moq's version.
 kodecs-v4l = "0.1.0"
@@ -46,7 +46,7 @@ bytes = "1"
 humantime = "2.4"
 humantime-serde = "1.1.1"
 pollster = "1.0"
-serde = { version = "1", features = ["derive", "rc"] }
+serde = { version = "1", features = ["derive"] }
 serde_with = "3"
 tempfile = "3"
 thiserror = "2"
