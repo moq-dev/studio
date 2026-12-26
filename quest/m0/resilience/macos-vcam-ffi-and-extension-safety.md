@@ -11,8 +11,6 @@ cameras before removing the program camera.
 
 Non-goals: zero-copy Metal-to-IOSurface pixel delivery (owned by
 [Zero-copy GPU virtual camera sinks on macOS and Linux](/quest/m1/perf/vcam-zero-copy-gpu.md)),
-removing per-scene virtual cameras (owned by
-[Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md)),
 or cross-platform `vcam` teardown drain (owned by
 [Fix vcam teardown drain, zombie vcam nodes, and mid-opening quit leaks](/quest/m0/resilience/ordered-shutdown-and-thread-joins.md)).
 
@@ -74,9 +72,7 @@ Implementation steps:
      before removing any existing device; if removing the old program camera
      and calling `provider.addDevice_error(new_device)` fails, restore the
      previous program camera so the extension never loses its control device.
-   - Where CoreMediaIO exposes client context (or once
-     `drop-compose-and-published` simplifies `CONFIG` to program geometry
-     only), restrict/rate-limit unauthenticated `CONFIG` churn so non-studio
+   - Restrict/rate-limit unauthenticated `CONFIG` churn so non-studio
      processes cannot repeatedly cycle the program camera while the studio
      is resizing.
 4. **Tests**:
@@ -95,5 +91,4 @@ Validation: `just ci` on macOS (including `moq-studio-camera` and
 
 - [Virtual camera](/quest/m0/vcam/README.md) - shared virtual camera design
 - [Zero-copy GPU virtual camera sinks on macOS and Linux](/quest/m1/perf/vcam-zero-copy-gpu.md) - replaces pixel copy path in `vcam/macos.rs`
-- [Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md) - removes per-scene virtual cameras from `extension.rs` and `vcam/macos.rs`
 - [Fix vcam teardown drain, zombie vcam nodes, and mid-opening quit leaks](/quest/m0/resilience/ordered-shutdown-and-thread-joins.md) - drains `vcam` threads on shutdown and tears down failed nodes

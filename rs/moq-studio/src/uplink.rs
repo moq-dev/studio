@@ -25,11 +25,9 @@ const RATE: u32 = 30;
 /// The probe's one track.
 const TRACK: &str = "probe";
 
-/// The start of the path the probe publishes at beneath the broadcast, with a
-/// random suffix: a path of its own, so neither a viewer of the show nor one
-/// of a scene published beneath it resolves the probe, yet one the relay's
-/// token for the broadcast covers. Not dot-prefixed, which moq hides from
-/// subscribers that do not opt in.
+/// The probe publishes beneath the broadcast with a random suffix, so the
+/// broadcast's token covers it and viewers still resolve the program.
+/// A dot prefix would hide the probe from subscribers that do not opt in.
 const PROBE: &str = "probe";
 
 /// Publish a probe beneath the broadcast at `path` on the relay at `url` for

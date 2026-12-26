@@ -253,7 +253,7 @@ impl Collection {
 		};
 		let main = slotted(Slot::Main).next().is_some();
 		let tiles = slotted(Slot::Tile).count();
-		let (main, tiles) = places(scene.arrangement, scene.canvas(self.canvas), main, tiles);
+		let (main, tiles) = places(scene.arrangement, self.canvas, main, tiles);
 		let mut tiles = tiles.into_iter();
 		let arranged = scene.items.iter().zip(takes).map(|(item, takes)| {
 			let Some(slot) = item.slot else {

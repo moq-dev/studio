@@ -23,11 +23,10 @@ use crate::format::{Format, Placement, Portrait};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Collection {
-	/// The program's size and frame rate: the size of every scene that sets
-	/// none, and the frame rate every scene is drawn at.
+	/// The size and frame rate shared by every scene.
 	pub canvas: Canvas,
 	/// Whether the show goes out in portrait too, beside the landscape
-	/// canvas: every scene of the program's size drawn again on the canvas
+	/// canvas: every scene drawn again on the canvas
 	/// turned on its side, as its [`Portrait`] arrangement and each item's
 	/// [`portrait`](Item::portrait) place it. Only a landscape canvas turns.
 	#[serde(default, skip_serializing_if = "is_false")]
@@ -48,29 +47,15 @@ pub struct Collection {
 	/// wherever the source is placed. A source without an entry is unfiltered.
 	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
 	pub video: BTreeMap<String, Video>,
-	/// The sources published independently, by name: each reaches viewers
-	/// as a broadcast of its own, a local source's track in one the studio
-	/// publishes and a broadcast source as its publisher's, and the
-	/// [composition](crate::composition) says where viewers show it over the
-	/// program and how they play its sound. The program and every audio
-	/// scene's encoded mix leave it out, but the mix people in the studio
-	/// hear holds it ([`Sources::listened`](crate::source::Sources::listened)). Only a broadcast or a source with a track of
-	/// its own can be, and not one with its background removed, since its
-	/// track would show the background. Wherever it is placed, it takes only what every
-	/// player can reproduce, and no scene that another scene draws holds it.
-	/// Each says how viewers may treat it.
-	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-	pub published: BTreeMap<String, Published>,
 	/// The scenes, in the order the scene list shows them.
 	#[serde(default)]
 	pub scenes: Vec<Scene>,
 	/// The audio scenes, in the order the scene list shows them after the
-	/// scenes: one on program, and any others for recordings, published
-	/// scenes, headphones, or to nest. Independent of cuts.
+	/// scenes: one on program, and any others for recordings, headphones, or to nest.
 	#[serde(default = "AudioScene::defaults", skip_serializing_if = "AudioScene::are_default")]
 	pub audio_scenes: Vec<AudioScene>,
 	/// The top layer: items drawn over whichever scene is on program, and in
-	/// preview over one of the program's size, back to front, so they stay on
+	/// preview, back to front, so they stay on
 	/// across scene switches (a downstream keyer). They do not fade with a
 	/// transition.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -93,7 +78,6 @@ impl Collection {
 			sources: BTreeMap::new(),
 			audio: BTreeMap::new(),
 			video: BTreeMap::new(),
-			published: BTreeMap::new(),
 			scenes: vec![Scene::new("Scene")],
 			audio_scenes: AudioScene::defaults(),
 			top: Vec::new(),
@@ -118,16 +102,6 @@ impl Collection {
 	/// The scene called `name`.
 	pub fn scene(&self, name: &str) -> Option<&Scene> {
 		self.scenes.iter().find(|scene| scene.name == name)
-	}
-
-	/// The canvas the scene called `scene` is drawn on, or the top layer for
-	/// `None`: its own size, or the program's, at the program's frame rate.
-	/// `None` for a scene that does not exist.
-	pub fn canvas(&self, scene: Option<&str>) -> Option<Canvas> {
-		match scene {
-			None => Some(self.canvas),
-			Some(name) => self.scene(name).map(|scene| scene.canvas(self.canvas)),
-		}
 	}
 
 	/// The items of `layer`, or `None` for a scene that does not exist.
@@ -221,13 +195,6 @@ impl Collection {
 			.or_else(|| self.program_audio())
 	}
 
-	/// The audio scene the scene called `scene` carries while published: the
-	/// one it picks, or the one on program.
-	pub fn published_audio(&self, scene: &str) -> Option<&str> {
-		let picked = self.scene(scene).and_then(|scene| scene.audio.as_deref());
-		picked.or_else(|| self.program_audio())
-	}
-
 	/// The sources whose sound the audio scene called `scene` plays: those it
 	/// holds, and those of the audio scenes it holds, and so on, each once.
 	pub fn heard(&self, scene: &str) -> BTreeSet<&str> {
@@ -261,10 +228,7 @@ impl Collection {
 		reached
 	}
 
-	/// Whether the scene called `scene` can go on program: it is the
-	/// program's size, following it while the show goes out in portrait too,
-	/// and draws no program source, which it would draw into itself. Refused
-	/// with the reason otherwise, or for a scene that does not exist.
+	/// A scene can go on program if it exists and does not draw the program.
 	pub fn takes(&self, scene: &str) -> Result<(), Error> {
 		match self.refuses(scene) {
 			Some(why) => Err(Error::Invalid(why)),
@@ -275,21 +239,8 @@ impl Collection {
 	/// Why the scene called `scene` cannot go on program, if it cannot, as
 	/// its pad says.
 	pub fn refuses(&self, scene: &str) -> Option<String> {
-		let Some(canvas) = self.canvas(Some(scene)) else {
+		if self.scene(scene).is_none() {
 			return Some(format!("there is no scene `{scene}`"));
-		};
-		if canvas.size() != self.canvas.size() {
-			return Some(format!(
-				"`{scene}` is {}x{}, not the program's {}x{}, so it cannot go on program",
-				canvas.width, canvas.height, self.canvas.width, self.canvas.height
-			));
-		}
-		// Only a scene that follows the program's size has a portrait picture.
-		if self.portrait && self.scene(scene).is_some_and(|scene| scene.size.is_some()) {
-			return Some(format!(
-				"`{scene}` has a size of its own, so it has no portrait picture and cannot go on program while \
-				 the show goes out in portrait too"
-			));
 		}
 		if self.draws_program(scene) {
 			return Some(format!("`{scene}` draws the program, so it cannot go on program"));
@@ -358,37 +309,35 @@ impl Collection {
 
 	/// The visible items `layers` draw in `format`'s picture, then those of
 	/// each scene they draw through a scene source, and so on, each scene
-	/// once, leaving out those shown only in the other picture. In the
-	/// portrait picture, a scene of its own size and all it draws are drawn as
-	/// the landscape picture draws them. The portrait picture draws nothing
-	/// unless the show goes out in it.
+	/// once, leaving out those shown only in the other picture.
 	pub fn drawn(&self, layers: impl IntoIterator<Item = Layer>, format: Format) -> Vec<&Item> {
 		if format == Format::Portrait && !self.portrait {
 			return Vec::new();
 		}
-		let shown = |format: Format| move |item: &&Item| item.visible && item.shown_in(format);
-		let mut items: Vec<(&Item, Format)> = Vec::new();
+		self.visible(layers, Some(format))
+	}
+
+	/// Follow nested scenes, using the visibility already resolved by
+	/// [`Self::formatted`] when no format is specified.
+	pub(crate) fn visible(&self, layers: impl IntoIterator<Item = Layer>, format: Option<Format>) -> Vec<&Item> {
+		let shown = |item: &&Item| item.visible && format.is_none_or(|format| item.shown_in(format));
+		let mut items = Vec::new();
 		for layer in layers {
-			let format = self.format_of(&layer, format);
 			let found = self.items(&layer).unwrap_or_default();
-			items.extend(found.iter().filter(shown(format)).map(|item| (item, format)));
+			items.extend(found.iter().filter(shown));
 		}
 		let mut nested = BTreeSet::new();
 		let mut next = 0;
-		while let Some(&(item, outer)) = items.get(next) {
+		while let Some(item) = items.get(next) {
 			if let Some(Nested::Scene(name)) = self.nested(&item.source)
 				&& let Some(scene) = self.scene(name)
+				&& nested.insert(name)
 			{
-				// Drawn as the landscape picture draws it, a scene draws all it
-				// shows so.
-				let format = self.format_of(&Layer::scene(name), outer);
-				if nested.insert((name, format)) {
-					items.extend(scene.items.iter().filter(shown(format)).map(|item| (item, format)));
-				}
+				items.extend(scene.items.iter().filter(shown));
 			}
 			next += 1;
 		}
-		items.into_iter().map(|(item, _)| item).collect()
+		items
 	}
 
 	/// Whether the scene called `scene` places a program source, itself or in
@@ -490,8 +439,8 @@ impl Collection {
 		source.unwrap_or_default().then(&item.crop)
 	}
 
-	/// Check what the types cannot: every canvas can be encoded, names are
-	/// unique, a published scene's names its broadcast, one scene at most is
+	/// Check what the types cannot: the canvas can be encoded, names are
+	/// unique, one scene at most is
 	/// recorded and one at most safe, which can go on program, every item,
 	/// clone, audio, and video entry names a source that exists, a stinger
 	/// names a media source, and every crop and filter's settings are in
@@ -507,20 +456,10 @@ impl Collection {
 			if !names.insert(scene.name.as_str()) {
 				return Err(Error::Invalid(format!("two scenes are named `{}`", scene.name)));
 			}
-			scene
-				.canvas(self.canvas)
-				.validate()
-				.map_err(|err| Error::Invalid(format!("scene `{}`: {err}", scene.name)))?;
 			let mains = scene.items.iter().filter(|item| item.slot == Some(Slot::Main)).count();
 			if mains > 1 {
 				return Err(Error::Invalid(format!(
 					"scene `{}` puts {mains} layers in its main slot, which holds one",
-					scene.name
-				)));
-			}
-			if scene.published && (scene.name.contains('/') || moq_net::Path::new(&scene.name).is_err()) {
-				return Err(Error::Invalid(format!(
-					"scene `{}` is published, so its name is one segment of its broadcast's path: no `/`, and a `\\` only before another",
 					scene.name
 				)));
 			}
@@ -644,13 +583,6 @@ impl Collection {
 					"`{name}` draws scene `{scene}`, which is not a scene"
 				)));
 			}
-			if let Source::Layer { clock, .. } = source
-				&& !matches!(self.sources.get(clock), Some(Source::Broadcast { .. }))
-			{
-				return Err(Error::Invalid(format!(
-					"`{name}` plays on `{clock}`, which is not a broadcast source"
-				)));
-			}
 			if let Source::Role { source: Some(source) } = source {
 				match self.sources.get(source) {
 					Some(Source::Role { .. }) => {
@@ -707,39 +639,7 @@ impl Collection {
 			self.validate_chain(&video.filters, &on)?;
 		}
 
-		for name in self.published.keys() {
-			let Some(source) = self.sources.get(name) else {
-				return Err(Error::Invalid(format!(
-					"`{name}` is published, but there is no such source"
-				)));
-			};
-			if !source.independent() {
-				return Err(Error::Invalid(format!(
-					"`{name}` cannot be published independently: only a broadcast, or a camera, display, window, \
-					 microphone, system audio, color, image, media, or replay source with a track of its own, can be"
-				)));
-			}
-			let segment = !name.contains('/') && moq_net::Path::new(name).is_ok() && name != "." && name != "..";
-			if source.publishes() && !segment {
-				return Err(Error::Invalid(format!(
-					"`{name}` is published independently, so its name is one segment of its broadcast's path: no \
-					 `/`, not `.` or `..`, and a `\\` only before another"
-				)));
-			}
-			if self
-				.video
-				.get(name)
-				.is_some_and(|video| video.background == Background::Remove)
-			{
-				return Err(Error::Invalid(format!(
-					"`{name}` cannot be published independently with its background removed, since its track \
-					 carries no transparency and would show the background"
-				)));
-			}
-		}
-
 		self.validate_nesting()?;
-		self.validate_published()?;
 		self.validate_formats()?;
 		// Checked once the scenes it draws are, so a panic never finds out.
 		if let Some(safe) = self.safe()
@@ -833,72 +733,6 @@ impl Collection {
 			}
 			if self.nests(on, on) {
 				return Err(Error::Invalid(format!("audio scene `{on}` holds itself")));
-			}
-		}
-		for scene in &self.scenes {
-			if let Some(audio) = &scene.audio
-				&& !names.contains(audio.as_str())
-			{
-				return Err(Error::Invalid(format!(
-					"scene `{}` carries `{audio}`, which is not an audio scene",
-					scene.name
-				)));
-			}
-		}
-		Ok(())
-	}
-
-	/// Refuse an item showing a source published independently that the
-	/// composition cannot carry: one blended or filtered past opacity, which
-	/// not every player can reproduce, one keeping clear, which moves where
-	/// no player sees, or one in a scene another scene draws, which the
-	/// composition cannot place.
-	fn validate_published(&self) -> Result<(), Error> {
-		let nested: BTreeSet<&str> = self
-			.sources
-			.values()
-			.filter_map(|source| match source {
-				Source::Scene { scene } => Some(scene.as_str()),
-				_ => None,
-			})
-			.collect();
-		for (layer, items) in self.layers() {
-			for item in items {
-				let source = self.capture(&item.source);
-				if !self.published.contains_key(source) {
-					continue;
-				}
-				let on = format!(
-					"`{}` in {layer} shows `{source}`, which is published independently, so it",
-					item.source
-				);
-				if let Some(scene) = &layer.scene
-					&& nested.contains(scene.as_str())
-				{
-					return Err(Error::Invalid(format!(
-						"{on} cannot be in a scene another scene draws, since viewers place it over the program"
-					)));
-				}
-				if item.keep_clear.is_some() {
-					return Err(Error::Invalid(format!(
-						"{on} cannot keep out of the way, since viewers place it where the scene file does"
-					)));
-				}
-				if item.slot.is_some() {
-					return Err(Error::Invalid(format!(
-						"{on} cannot be in a slot, since viewers place it where its rect says"
-					)));
-				}
-				let keyframed = item.keyframes.iter().flat_map(|keyframe| &keyframe.filters);
-				let mut filters = self.filters(item).chain(keyframed);
-				if item.blend != Blend::Normal
-					|| !item.shape.is_square()
-					|| filters.any(|filter| !matches!(filter, Filter::Opacity { .. }))
-				{
-					return Err(Error::Invalid(format!(
-						"{on} takes no filter but opacity, no blend mode, and no shape, which every player must reproduce"
-					)));
-				}
 			}
 		}
 		Ok(())
@@ -1002,16 +836,6 @@ impl Default for Canvas {
 			framerate: 30,
 		}
 	}
-}
-
-/// A scene's own size, in pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Size {
-	/// Width in pixels. Even, since the encoder subsamples chroma.
-	pub width: u32,
-	/// Height in pixels. Even, since the encoder subsamples chroma.
-	pub height: u32,
 }
 
 /// How the program changes when the preview is taken to it, short of a cut.
@@ -1173,28 +997,16 @@ impl Direction {
 	pub const ALL: [Self; 4] = [Self::Left, Self::Right, Self::Up, Self::Down];
 }
 
-/// One arrangement of sources on a canvas of its own size.
+/// One arrangement of sources on the show's canvas.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
 	/// Unique among the collection's scenes.
 	pub name: String,
-	/// Its size, or `None` for the program's. Only a scene of the program's
-	/// size goes on program.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub size: Option<Size>,
-	/// Whether it is always live as a broadcast of its own, beneath the
-	/// program's and named after it, whatever is on program.
-	#[serde(default, skip_serializing_if = "is_false")]
-	pub published: bool,
 	/// Whether recordings hold it rather than the program. One scene at most
 	/// is recorded.
 	#[serde(default, skip_serializing_if = "is_false")]
 	pub recorded: bool,
-	/// The audio scene its broadcast carries while published, or `None` for
-	/// the one on program.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub audio: Option<String>,
 	/// Whether the panic key cuts to it. One scene at most is safe, and it
 	/// must be able to go on program.
 	#[serde(default, skip_serializing_if = "is_false")]
@@ -1203,8 +1015,7 @@ pub struct Scene {
 	#[serde(default, skip_serializing_if = "Arrangement::is_default")]
 	pub arrangement: Arrangement,
 	/// How it is arranged in the portrait picture, while the show goes out in
-	/// [portrait](Collection::portrait). Only a scene of the program's size
-	/// has one.
+	/// [portrait](Collection::portrait).
 	#[serde(default, skip_serializing_if = "Portrait::is_default")]
 	pub portrait: Portrait,
 	/// What the scene draws, back to front.
@@ -1213,32 +1024,15 @@ pub struct Scene {
 }
 
 impl Scene {
-	/// An empty scene of the program's size, neither published, recorded,
-	/// nor safe, carrying the audio scene on program.
+	/// An empty scene.
 	pub fn new(name: impl Into<String>) -> Self {
 		Self {
 			name: name.into(),
-			size: None,
-			published: false,
 			recorded: false,
-			audio: None,
 			safe: false,
 			arrangement: Arrangement::default(),
 			portrait: Portrait::default(),
 			items: Vec::new(),
-		}
-	}
-
-	/// The canvas it is drawn on: its own size, or `program`'s, at
-	/// `program`'s frame rate.
-	pub fn canvas(&self, program: Canvas) -> Canvas {
-		match self.size {
-			Some(Size { width, height }) => Canvas {
-				width,
-				height,
-				framerate: program.framerate,
-			},
-			None => program,
 		}
 	}
 }
@@ -1776,8 +1570,7 @@ fn is_true(value: &bool) -> bool {
 /// What a source or item is drawn through, in order.
 ///
 /// Every filter is a pure function of the picture, so every host that composes
-/// a scene with moq-scene draws it the same way, and it travels in a composition as
-/// its name and settings. The CSS ones mean what the CSS Filter Effects
+/// a scene with moq-scene draws it the same way. The CSS ones mean what the CSS Filter Effects
 /// function of the same name does, in the gamma-encoded sRGB the canvas holds,
 /// with lengths in canvas pixels. A filter naming another source uses that
 /// source's picture as it arrives, without its filters.
@@ -2392,7 +2185,7 @@ pub enum Source {
 	/// source, on demand through [`Feed::replay`](crate::source::Feed::replay).
 	/// Transparent while nothing plays.
 	Replay,
-	/// Another scene, drawn whole at its own size, as a picture. Its
+	/// Another scene, drawn whole as a picture. Its
 	/// items' keyframes play from when the scene drawing it goes on, as that
 	/// scene's own items' do, so the top layer cannot draw one with keyframes.
 	/// A scene cannot draw itself, even through other scenes.
@@ -2404,28 +2197,6 @@ pub enum Source {
 	/// same frame. A scene drawing it cannot go on program, and the top layer
 	/// cannot draw it, since either would draw the program into itself.
 	Program,
-	/// A broadcast a [composition](crate::composition) lists, played on the
-	/// playout clock of the [`Source::Broadcast`] called `clock`, its
-	/// timestamps moved `offset` onto that clock's, so it lands with the
-	/// program as the composition places it. Never in a scene file: only a
-	/// player of the composition makes one.
-	#[serde(skip)]
-	Layer {
-		/// The broadcast source whose clock it plays on: the program.
-		clock: String,
-		/// Its broadcast's path.
-		path: String,
-		/// The stream `offset` is for, or `None` for whichever serves the
-		/// path: another stream shows nothing, unless a relay minted it.
-		instance: Option<moq_net::Identity>,
-		/// Microseconds added to its timestamps to put them on `clock`'s
-		/// timeline. A change plays on without opening the broadcast again.
-		offset: i64,
-		/// Added, saturating, to hang's priority for each of its tracks' kind
-		/// to fetch it at, as the composition ranks it. A change moves its
-		/// subscriptions in place.
-		priority: i8,
-	},
 }
 
 impl Source {
@@ -2501,7 +2272,6 @@ impl Source {
 				| Self::Broadcast { .. }
 				| Self::Browser { .. }
 				| Self::Replay
-				| Self::Layer { .. }
 		)
 	}
 
@@ -2682,24 +2452,6 @@ pub(crate) fn common(a: &[usize], b: &[usize], same: impl Fn(usize, usize) -> bo
 
 fn is_center(pan: &f32) -> bool {
 	*pan == 0.0
-}
-
-/// How viewers may treat a source published independently.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Published {
-	/// How far ahead of the program's tracks viewers fetch its own under
-	/// congestion, as a [`Child::priority`](crate::composition::Child::priority)
-	/// does: 0 ranks with the program, below it degrades first.
-	#[serde(default, skip_serializing_if = "is_level")]
-	pub priority: i8,
-	/// Whether a viewer may switch it off, so their player stops fetching it.
-	#[serde(default, skip_serializing_if = "is_false")]
-	pub toggle: bool,
-}
-
-fn is_level(priority: &i8) -> bool {
-	*priority == 0
 }
 
 /// An sRGB color with straight alpha, written `#rrggbb` or `#rrggbbaa`.
@@ -3036,10 +2788,7 @@ items = [
 
 [[scenes]]
 name = "Portrait"
-size = { width = 720, height = 1280 }
-published = true
 recorded = true
-audio = "Recording"
 items = [{ source = "cam", rect = { x = 0, y = 0, width = 720, height = 1280 } }]
 
 [[audio_scenes]]
@@ -3087,23 +2836,10 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		);
 		assert_eq!(collection.program_audio(), Some("Stream"));
 		assert_eq!(collection.recorded_audio(), Some("Recording"));
-		assert_eq!(collection.published_audio("Portrait"), Some("Recording"));
-		assert_eq!(collection.published_audio("Main"), Some("Stream"));
 		// Reached two ways, played once.
 		assert_eq!(collection.heard("Recording"), ["cam2"].into());
-		let portrait = collection.scene("Portrait").unwrap();
-		assert!(portrait.published);
 		assert_eq!(collection.recorded(), Some("Portrait"));
-		assert_eq!(
-			collection.canvas(Some("Portrait")),
-			Some(Canvas {
-				width: 720,
-				height: 1280,
-				framerate: 60
-			})
-		);
 		let main = collection.scene("Main").unwrap();
-		assert_eq!(main.size, None, "the program's");
 		assert!(main.items[0].visible);
 		assert!(!main.items[1].visible);
 		assert_eq!(
@@ -3266,10 +3002,6 @@ path = "sting.webm"
 		assert!(refused(|collection| {
 			scene(collection, "Stream").scenes.insert("Recording".into());
 		}));
-		assert!(refused(|collection| collection.scenes[0].audio = Some("Monitor".into())));
-		assert!(!refused(
-			|collection| collection.scenes[0].audio = Some("Recording".into())
-		));
 		assert!(refused(|collection| {
 			let mic = collection.audio.get_mut("mic").unwrap();
 			mic.delay = moq_audio::bus::MAX_DELAY + Duration::from_millis(1);
@@ -3340,75 +3072,21 @@ path = "sting.webm"
 		}
 	}
 
-	/// Only a source with a track of its own, its background kept, is
-	/// published independently.
+	/// Loading an old show must never silently change what reaches viewers.
 	#[test]
-	fn publishes_only_a_source_with_a_track_of_its_own() {
-		let mut collection = Collection::new();
-		collection.sources.insert("cam".into(), Source::Camera { id: None });
-		collection
-			.sources
-			.insert("cut".into(), Source::Clone { source: "cam".into() });
-		collection.published.insert("cam".into(), Default::default());
-		collection.validate().unwrap();
-
-		let mut missing = collection.clone();
-		missing.published.insert("gone".into(), Default::default());
-		assert!(missing.validate().is_err());
-
-		let mut clone = collection.clone();
-		clone.published.insert("cut".into(), Default::default());
-		assert!(clone.validate().is_err(), "a clone has no track of its own");
-
-		let mut removed = collection.clone();
-		removed.video.insert(
-			"cam".into(),
-			Video {
-				background: Background::Remove,
-				..Default::default()
-			},
-		);
-		assert!(removed.validate().is_err(), "its track would show the background");
-	}
-
-	/// Each published source's table says how viewers may treat it, and an
-	/// empty one ranks it with the program and keeps it on for them.
-	#[test]
-	fn reads_how_viewers_may_treat_a_published_source() {
-		let text = r#"
-version = 1
-
-[canvas]
-width = 1280
-height = 720
-framerate = 30
-
-[sources.cam]
-kind = "camera"
-
-[sources.mic]
-kind = "microphone"
-
-[published.cam]
-priority = -10
-toggle = true
-
-[published.mic]
-"#;
-		let collection = Collection::from_toml(text).unwrap();
-		let cam = Published {
-			priority: -10,
-			toggle: true,
-		};
-		assert_eq!(collection.published["cam"], cam);
-		assert_eq!(collection.published["mic"], Published::default());
-		assert_eq!(
-			Collection::from_toml(&collection.to_toml().unwrap()).unwrap(),
-			collection
-		);
-
-		let unknown = text.replace("toggle = true", "hidden = true");
-		assert!(matches!(Collection::from_toml(&unknown), Err(Error::Format(_))));
+	fn rejects_removed_output_settings() {
+		for (field, settings) in [
+			("published", "[published.cam]"),
+			("published", "[[scenes]]\nname = 'Main'\npublished = true"),
+			(
+				"size",
+				"[[scenes]]\nname = 'Main'\nsize = { width = 720, height = 1280 }",
+			),
+			("audio", "[[scenes]]\nname = 'Main'\naudio = 'Stream'"),
+		] {
+			let err = Collection::from_toml(&format!("version = 1\n{settings}")).unwrap_err();
+			assert!(matches!(&err, Error::Format(why) if why.contains(field)), "{err}");
+		}
 	}
 
 	/// A background is removed only from a picture of the source's own that
@@ -3572,7 +3250,7 @@ background = "remove"
 	}
 
 	/// An item's lock and shape are written only when set, read back, and
-	/// refused out of range or on a source published independently.
+	/// refused out of range.
 	#[test]
 	fn an_item_keeps_its_lock_and_shape() {
 		let mut collection = example();
@@ -3614,21 +3292,6 @@ background = "remove"
 			wrong.scenes[0].items[0].shape = shape;
 			assert!(matches!(wrong.validate(), Err(Error::Invalid(_))), "{shape:?}");
 		}
-
-		let mut published = Collection::new();
-		published.sources.insert("cam".into(), Source::Camera { id: None });
-		published.published.insert("cam".into(), Default::default());
-		let shaped = Item {
-			shape: collection.scenes[0].items[0].shape,
-			..Item::new("cam", Rect::fill(&published.canvas))
-		};
-		published.scenes = vec![Scene {
-			items: vec![shaped],
-			..Scene::new("Main")
-		}];
-		assert!(published.validate().is_err(), "every player would have to cut it");
-		published.scenes[0].items[0].shape = Shape::default();
-		published.validate().unwrap();
 	}
 
 	/// A source's crop then an item's is one crop of the original picture.
@@ -3839,20 +3502,6 @@ items = [
 		collection.scenes[0].items[1].slot = None;
 		collection.scenes[0].items[1].rect = rect;
 		collection.validate().unwrap();
-
-		// A player of the composition places a published source where the
-		// file does, so it cannot move.
-		let mut published = Collection::new();
-		published.sources.insert("cam".into(), Source::Camera { id: None });
-		published.published.insert("cam".into(), Default::default());
-		published.scenes = vec![Scene {
-			items: vec![Item {
-				keep_clear: Some(KeepClear::default()),
-				..Item::new("cam", Rect::fill(&published.canvas))
-			}],
-			..Scene::new("Main")
-		}];
-		refused(&published, "viewers place it where the scene file does");
 	}
 
 	#[test]
@@ -4091,62 +3740,13 @@ items = [
 			["b", "b", "logo", "c", "background"]
 		);
 		assert_eq!(drawn(&landscape_only, Format::Portrait), ["camera"]);
-
-		// Of its own size, B, and C through it, are drawn in portrait as the
-		// landscape picture draws them.
-		collection.scenes[2].size = Some(Size {
-			width: 1280,
-			height: 720,
-		});
-		collection.validate().unwrap();
-		assert_eq!(
-			drawn(&collection, Format::Portrait),
-			["b", "b", "camera", "logo", "c", "background"]
-		);
 	}
 
-	/// A scene's own size is one the encoder can take, a published scene is
-	/// named as a path segment, since it names its broadcast, and recordings
-	/// hold one scene at most. Only a scene of the program's size that draws
-	/// no program goes on program.
+	/// Recordings hold one scene at most.
 	#[test]
-	fn a_scene_has_a_size_and_outputs() {
+	fn records_one_scene() {
 		let mut collection = example();
-		collection.scenes.push(Scene::new("a/b"));
-		collection.validate().unwrap();
-		collection.scenes[1].published = true;
-		assert!(
-			matches!(collection.validate(), Err(Error::Invalid(_))),
-			"a / in a published name"
-		);
-		collection.scenes[1].name = r"cam\one".into();
-		assert!(
-			matches!(collection.validate(), Err(Error::Invalid(_))),
-			r"a \ escaping nothing in a published name"
-		);
-		collection.scenes[1].name = "Tall".into();
-		collection.scenes[1].size = Some(Size {
-			width: 1081,
-			height: 1920,
-		});
-		assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "an odd width");
-		collection.scenes[1].size = Some(Size {
-			width: 1080,
-			height: 1920,
-		});
-		collection.validate().unwrap();
-		assert_eq!(
-			collection.canvas(Some("Tall")).unwrap().size(),
-			moq_video::Size::new(1080, 1920)
-		);
-		assert_eq!(
-			collection.canvas(Some("Tall")).unwrap().framerate,
-			collection.canvas.framerate
-		);
-		assert!(
-			matches!(collection.takes("Tall"), Err(Error::Invalid(_))),
-			"another size"
-		);
+		collection.scenes.push(Scene::new("Tall"));
 		collection.takes("Scene").unwrap();
 
 		assert_eq!(collection.recorded(), None, "the program");
@@ -4156,7 +3756,7 @@ items = [
 		assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "two recorded");
 	}
 
-	/// One scene at most is safe, and it goes on program: the program's size,
+	/// One scene at most is safe, and it goes on program,
 	/// drawing no program source. Marking another moves the mark, and the
 	/// file names it once.
 	#[test]
@@ -4193,13 +3793,6 @@ items = [
 			matches!(collection.validate(), Err(Error::Invalid(_)))
 		};
 		assert!(refused(|collection| collection.scenes[0].safe = true), "two safe");
-		assert!(
-			refused(|collection| collection.scenes[1].size = Some(Size {
-				width: 1080,
-				height: 1920
-			})),
-			"another size"
-		);
 		assert!(
 			refused(|collection| {
 				collection.sources.insert("program".into(), Source::Program);
@@ -4397,14 +3990,6 @@ rect = { x = 1700, y = 40, width = 160, height = 90 }
 				c.sources.insert("Copy".into(), Source::Clone { source: cloned });
 			},
 			"a clone or a role",
-		);
-		refused(
-			&|c| {
-				c.sources.insert("Cam".into(), Source::Camera { id: None });
-				c.published.insert("Cam".into(), Default::default());
-				c.scenes[0].items[1].source = "Cam".into();
-			},
-			"cannot be in a slot",
 		);
 	}
 

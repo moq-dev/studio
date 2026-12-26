@@ -4,10 +4,9 @@
 //! windowed app, a headless renderer, or a test:
 //!
 //! - [`Collection`] is the scene graph: the program's [`Canvas`], named
-//!   [`Source`]s, and [`Scene`]s placing them, each at its own [`Size`] or
-//!   the program's, under a top layer that stays on across scene switches. A
-//!   scene can draw another, or the program, and can be published or recorded
-//!   on its own. [`AudioScene`]s hold sounds and other audio scenes, apart
+//!   [`Source`]s, and [`Scene`]s placing them under a top layer that stays on
+//!   across scene switches. A scene can draw another, or the program, and
+//!   can be recorded on its own. [`AudioScene`]s hold sounds and other audio scenes, apart
 //!   from cuts. It saves to a versioned TOML file that holds no credentials.
 //! - [`Edit`] is every change to a collection, built with a [`Draft`]. Each
 //!   one undoes itself, so a [`History`] undoes and redoes them and saves
@@ -35,10 +34,6 @@
 //!   picture, and how large its picture is.
 //! - [`publish`] gives each local source its own track, in a broadcast the
 //!   studio keeps to itself, to replay or record the source on its own.
-//! - [`composition`] lists the program and each source published
-//!   independently as a broadcast of its own, and says where and when each
-//!   shows over the program and how its sound plays, for viewers to place
-//!   them themselves.
 //!
 //! Every picture is drawn on the program clock the caller ticks
 //! [`Compositor::render`] with, from whatever each source delivered last: a
@@ -49,7 +44,6 @@ mod arrange;
 pub mod browser;
 pub mod clip;
 mod collection;
-pub mod composition;
 mod compositor;
 mod dark;
 mod edit;
@@ -73,8 +67,7 @@ pub mod source;
 pub use clip::Clip;
 pub use collection::{
 	Arrangement, Audio, AudioScene, Background, Blend, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item,
-	KeepClear, Keyframe, Layer, MaskMode, Nested, Published, Rect, Rgba, Scene, Shape, Size, Slot, Source, Transition,
-	Video,
+	KeepClear, Keyframe, Layer, MaskMode, Nested, Rect, Rgba, Scene, Shape, Slot, Source, Transition, Video,
 };
 pub use compositor::{Compositor, Detail, FORMAT, Output, Thumbnail};
 pub use edit::{Change, Draft, Edit, History};

@@ -77,4 +77,3 @@ Validation: `just ci` and `just render-sw` pass.
 - [Clean up Engine::lift partial-init leaks and add Controls::go_live panic guard](/quest/m0/resilience/lift-rollback-and-go-live-guard.md) - sibling `engine/air.rs` and `controls.rs` rollback/unwind guards
 - [Follow all connected failover relays with Allocator::lowest](/quest/m0/resilience/failover-bandwidth-allocator.md) - sibling dual-relay failover fix in `engine/air.rs`
 - [Fix vcam teardown drain, zombie vcam nodes, and mid-opening quit leaks](/quest/m0/resilience/ordered-shutdown-and-thread-joins.md) - sibling shutdown drain fixes
-- [Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md) - trims `Composed`/`forward` inside `air.rs`

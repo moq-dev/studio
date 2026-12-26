@@ -1,15 +1,12 @@
 //! Studio writes I420 frames to an existing v4l2loopback device on Linux.
 //!
 //! v4l2loopback is a kernel module, so the studio never creates a device; it
-//! takes the first one it finds that accepts the picture's size and that none
-//! of its other cameras holds.
+//! takes the first one it finds that accepts the program's size.
 
 #![cfg(target_os = "linux")]
 
-use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 use anyhow::Context;
 use kodecs_v4l::video::Output;
@@ -21,10 +18,6 @@ const DRIVER: &str = "v4l2 loopback";
 /// I420, which every V4L2 camera reader takes.
 const FOURCC: &[u8; 4] = b"YU12";
 
-/// The devices this process's cameras write to. The kernel lets a second
-/// writer set the same format, which would show two cameras' pictures in turn.
-static HELD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
-
 /// A v4l2loopback device held until the camera is dropped.
 pub struct Loopback {
 	device: kodecs_v4l::Device,
@@ -33,13 +26,9 @@ pub struct Loopback {
 }
 
 impl Loopback {
-	/// Open the first v4l2loopback device that takes `size` I420 frames and
-	/// that no other camera holds.
+	/// Open the first v4l2loopback device that takes `size` I420 frames.
 	pub fn open(size: Size, framerate: u32) -> anyhow::Result<Self> {
 		let mut refused = Vec::new();
-		// Held across the search, so two cameras opening at once never pick
-		// the same device.
-		let mut held = HELD.lock().unwrap();
 		for path in devices()? {
 			let Ok(device) = kodecs_v4l::Device::with_path(&path) else {
 				continue;
@@ -48,15 +37,8 @@ impl Loopback {
 				Ok(caps) if caps.driver == DRIVER => {}
 				_ => continue,
 			}
-			if held.contains(&path) {
-				refused.push(format!("{}: another virtual camera holds it", path.display()));
-				continue;
-			}
 			match configure(&device, size, framerate) {
-				Ok(()) => {
-					held.insert(path.clone());
-					return Ok(Self { device, path, size });
-				}
+				Ok(()) => return Ok(Self { device, path, size }),
 				Err(err) => refused.push(format!("{}: {err:#}", path.display())),
 			}
 		}
@@ -86,12 +68,6 @@ impl Loopback {
 			i420.data().len()
 		);
 		Ok(())
-	}
-}
-
-impl Drop for Loopback {
-	fn drop(&mut self) {
-		HELD.lock().unwrap().remove(&self.path);
 	}
 }
 

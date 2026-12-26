@@ -9,7 +9,7 @@ features := "moq-scene/capture,moq-studio/capture,moq-studio/openh264,moq-studio
 # misses, so each names its package, as the recipe's `-p` does.
 render_sw_scene := "package(=moq-scene) & kind(lib) & (test(/^compositor::tests::/) | test(/^dark::tests::/) | test(/^browser::layers::tests::/))"
 render_sw_pipewire := "package(=moq-studio) & test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app)"
-render_sw_studio := "package(=moq-studio) & ((test(/^engine::tests::/) - (" + render_sw_pipewire + ")) | test(/^watch::tests::/) | test(=probe::tests::times_every_canvas) | binary(control))"
+render_sw_studio := "package(=moq-studio) & ((test(/^engine::tests::/) - (" + render_sw_pipewire + ")) | test(=probe::tests::times_every_canvas) | binary(control))"
 render_sw_browser := "package(=moq-studio) & binary(browser)"
 render_sw_filter := "(" + render_sw_scene + ") | (" + render_sw_studio + ") | (" + render_sw_browser + ") | (" + render_sw_pipewire + ")"
 shots_filter := "package(=moq-studio) & test(/^shots::/)"
@@ -143,7 +143,7 @@ mod-pictures:
     declare -A views=(
         [guests]=add_guests [audio]=mix [review]=review_picked
         [layout]=build_slots [formats]=build_dual
-        [published]=build_published [linked]=build_linked
+        [linked]=build_linked
     )
     mkdir -p target
     dir=$(mktemp -d -p target)

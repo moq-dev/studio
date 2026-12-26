@@ -1,5 +1,5 @@
 //! Outputs that read the mix of one of the collection's audio scenes: the
-//! program audio, the recording's, each published scene's, the headphone
+//! program audio, the recording's, the headphone
 //! monitor, and each guest's return feed, which reads a mix-minus.
 //!
 //! Each output follows a [`Pick`], which the program clock sets from the
@@ -180,8 +180,7 @@ impl Follow {
 }
 
 /// Encode what `follow` reads into `audio`, stamped `epoch` past the bus's
-/// start at `rate`, as the program audio is, until the bus stops: a guest's
-/// return feed or a published scene's own audio.
+/// start at `rate`, until the bus stops. The program and guest returns use it.
 pub async fn encode(
 	follow: &mut Follow,
 	audio: &mut moq_audio::encode::Producer,

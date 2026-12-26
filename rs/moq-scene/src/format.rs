@@ -1,5 +1,5 @@
 //! Landscape and portrait at once: while a show goes out in
-//! [portrait](Collection::portrait), each scene of the program's size has a
+//! [portrait](Collection::portrait), each scene has a
 //! portrait arrangement of the same layers, drawn on the canvas turned on its
 //! side.
 
@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
-use crate::collection::{Arrangement, Canvas, Collection, Crop, Item, Layer, Nested, Rect, Scene, Size, Source};
+use crate::collection::{Arrangement, Canvas, Collection, Crop, Item, Layer, Rect, Scene, Source};
 use crate::edit::{Change, Draft};
 
 /// How much of the portrait canvas's height the main picture takes when a
@@ -221,32 +221,16 @@ impl Collection {
 	/// turns, for one showing the program or a scene drawn in both, which
 	/// shows its portrait picture there; as wide for any other.
 	pub fn turn(&self, item: &Item) -> f32 {
-		let turns = match self.nested(&item.source) {
-			Some(Nested::Program) => self.portrait,
-			Some(Nested::Scene(scene)) => self.dual(&Layer::scene(scene)),
-			None => false,
-		};
+		let turns = self.portrait && self.nested(&item.source).is_some();
 		match turns {
 			true => (self.canvas.height as f32 / self.canvas.width as f32).powi(2),
 			false => 1.0,
 		}
 	}
 
-	/// Whether `layer` is drawn in both pictures: the top layer, or a scene of
-	/// the program's size, while the show goes out in portrait.
-	pub fn dual(&self, layer: &Layer) -> bool {
-		self.portrait
-			&& match &layer.scene {
-				None => true,
-				Some(scene) => self.scene(scene).is_some_and(|scene| scene.size.is_none()),
-			}
-	}
-
 	/// The collection as `format`'s picture draws it, while the show goes out
-	/// in portrait: in portrait, on the canvas turned, each scene of the
-	/// program's size arranged as its portrait arrangement says and each item
-	/// at its portrait place; in either, an item shown only in the other is
-	/// hidden. A scene of its own size is drawn as it is. Itself otherwise.
+	/// in portrait, turn the canvas and apply each portrait arrangement.
+	/// In either picture, hide items shown only in the other.
 	pub fn formatted(&self, format: Format) -> Cow<'_, Self> {
 		if !self.portrait {
 			return Cow::Borrowed(self);
@@ -262,9 +246,6 @@ impl Collection {
 		let mut view = self.clone();
 		view.canvas = self.canvas_of(format);
 		for (scene, at) in view.scenes.iter_mut().zip(&self.scenes) {
-			if scene.size.is_some() {
-				continue;
-			}
 			if format == Format::Portrait {
 				scene.arrangement = scene.portrait.arrangement;
 			}
@@ -278,19 +259,8 @@ impl Collection {
 		Cow::Owned(view)
 	}
 
-	/// The picture `layer` is edited in when `format` is asked for: `format`
-	/// while the layer is drawn in both, landscape otherwise.
-	pub fn format_of(&self, layer: &Layer, format: Format) -> Format {
-		match self.dual(layer) {
-			true => format,
-			false => Format::Landscape,
-		}
-	}
-
-	/// Check the portrait picture's rules: only a landscape canvas turns, and
-	/// only a scene of the program's size, or the top layer, says anything
-	/// about it, an item in a slot or shown only in landscape taking no place
-	/// there; nor does a scene publish where it goes out.
+	/// Only a landscape canvas turns. Items in slots or shown only in
+	/// landscape take no portrait placement.
 	pub(crate) fn validate_formats(&self) -> Result<(), Error> {
 		if self.portrait && self.canvas.width <= self.canvas.height {
 			return Err(Error::Invalid(format!(
@@ -298,35 +268,28 @@ impl Collection {
 				self.canvas.width, self.canvas.height
 			)));
 		}
-		for scene in &self.scenes {
-			let why = match (self.portrait, scene.size) {
-				(false, _) => "the show does not go out in portrait",
-				(true, Some(_)) => "it has a size of its own, so it is drawn in one format",
-				(true, None) => "",
-			};
-			if why.is_empty() {
-				continue;
+		if !self.portrait {
+			let why = "the show does not go out in portrait";
+			for scene in &self.scenes {
+				if !scene.portrait.is_default() {
+					return Err(Error::Invalid(format!(
+						"scene `{}` has a portrait arrangement, but {why}",
+						scene.name
+					)));
+				}
+				if let Some(item) = scene.items.iter().find(|item| item.formats()) {
+					return Err(Error::Invalid(format!(
+						"`{}` in scene `{}` says where it shows in portrait, but {why}",
+						item.source, scene.name
+					)));
+				}
 			}
-			if !scene.portrait.is_default() {
+			if let Some(item) = self.top.iter().find(|item| item.formats()) {
 				return Err(Error::Invalid(format!(
-					"scene `{}` has a portrait arrangement, but {why}",
-					scene.name
+					"always-on-top `{}` says where it shows in portrait, but the show does not go out in portrait",
+					item.source
 				)));
 			}
-			if let Some(item) = scene.items.iter().find(|item| item.formats()) {
-				return Err(Error::Invalid(format!(
-					"`{}` in scene `{}` says where it shows in portrait, but {why}",
-					item.source, scene.name
-				)));
-			}
-		}
-		if !self.portrait
-			&& let Some(item) = self.top.iter().find(|item| item.formats())
-		{
-			return Err(Error::Invalid(format!(
-				"always-on-top `{}` says where it shows in portrait, but the show does not go out in portrait",
-				item.source
-			)));
 		}
 		for (layer, items) in self.layers() {
 			for item in items {
@@ -443,17 +406,6 @@ impl Collection {
 }
 
 impl Scene {
-	/// The scene at `size`, its own, or the program's for `None`. A scene of
-	/// its own size is drawn in one picture, so it keeps no portrait
-	/// arrangement or place, and its layers shown only in portrait are
-	/// removed, as turning portrait off removes them.
-	pub fn sized(mut self, size: Option<Size>) -> Self {
-		if size.is_some() {
-			self.single();
-		}
-		Self { size, ..self }
-	}
-
 	/// Forget the portrait picture: its arrangement, each layer's place
 	/// there, and the layers shown only there.
 	fn single(&mut self) {
@@ -467,57 +419,10 @@ impl Scene {
 }
 
 impl Draft {
-	/// Give the scene at `index` a size of its own, or the program's with
-	/// `None`, as [`Scene::sized`] does. While the show goes out in both, a
-	/// layer elsewhere showing it shows its portrait picture as long as it
-	/// follows the program's size, and its own size otherwise, so one placed
-	/// in the portrait picture, whose picture changes shape there, is fitted
-	/// where it was placed, as wide for its height as the picture became.
-	pub fn set_size(&mut self, index: usize, size: Option<Size>) -> Result<(), Error> {
-		let before = self.collection().clone();
-		let scene = self.scene_at(index)?;
-		let name = scene.name.clone();
-		self.set_scene(index, scene.sized(size))?;
-		let after = self.collection().clone();
-		let (Some(from), Some(to)) = (before.portrait_shape_of(&name), after.portrait_shape_of(&name)) else {
-			return Ok(());
-		};
-		if from == to {
-			return Ok(());
-		}
-		for (layer, items) in after.layers() {
-			for (index, item) in items.iter().enumerate() {
-				let Some(placement) = item.portrait else { continue };
-				// A place shrunk to nothing has no shape to keep.
-				if placement.rect.width <= 0.0 || placement.rect.height <= 0.0 {
-					continue;
-				}
-				if after.nested(&item.source) != Some(Nested::Scene(&name)) {
-					continue;
-				}
-				// Cropped as it was, the picture shown there changes shape as
-				// the whole does.
-				let shape = placement.rect.width / placement.rect.height * to / from;
-				let placement = Placement {
-					rect: fit(shape, placement.rect),
-					crop: placement.crop,
-				};
-				let item = Item {
-					portrait: Some(placement),
-					..item.clone()
-				};
-				self.set_item(&layer, index, item)?;
-			}
-		}
-		Ok(())
-	}
-
 	/// Send the show out in portrait too, or no longer. Turned on, each
 	/// layer's portrait arrangement starts from its landscape one: the main
 	/// picture cropped to the top, the camera stacked under it, and slots in
-	/// a row unless they were in a grid or inset. A scene given the program's
-	/// size as its own follows the program's instead, so it has a portrait
-	/// picture and can stay on program. Turned off, the layers shown only in
+	/// a row unless they were in a grid or inset. Turned off, the layers shown only in
 	/// portrait are removed and every portrait place dropped.
 	pub fn set_portrait(&mut self, on: bool) -> Result<(), Error> {
 		let before = self.collection().portrait;
@@ -525,23 +430,10 @@ impl Draft {
 			return Ok(());
 		}
 		let collection = self.collection().clone();
-		let program = (collection.canvas.width, collection.canvas.height);
-		let pinned = |scene: &Scene| on && scene.size.is_some_and(|size| (size.width, size.height) == program);
-		// The show as it goes out in both, so a layer showing a scene that
-		// will be drawn in both is placed for its portrait picture.
 		let mut turning = collection.clone();
 		turning.portrait = true;
-		for scene in turning.scenes.iter_mut().filter(|scene| pinned(scene)) {
-			scene.size = None;
-		}
 		for (index, scene) in collection.scenes.iter().enumerate() {
-			if scene.size.is_some() && !pinned(scene) {
-				continue;
-			}
-			let mut after = Scene {
-				size: None,
-				..scene.clone()
-			};
+			let mut after = scene.clone();
 			match on {
 				true => {
 					after.items = turning.turned_on(&scene.items);
@@ -621,18 +513,6 @@ impl Collection {
 			crop: item.crop,
 		}
 	}
-
-	/// How many times as wide for its height the portrait picture draws the
-	/// scene called `scene`, whole: as the turned canvas while it is drawn in
-	/// both, as its own size otherwise; `None` while the show does not go out
-	/// in portrait, or the scene is gone.
-	fn portrait_shape_of(&self, scene: &str) -> Option<f32> {
-		let canvas = match self.dual(&Layer::scene(scene)) {
-			true => self.portrait_canvas()?,
-			false => self.portrait.then(|| self.canvas(Some(scene))).flatten()?,
-		};
-		Some(canvas.width as f32 / canvas.height as f32)
-	}
 }
 
 /// As large as a picture `shape` times as wide for its height fits in
@@ -651,7 +531,7 @@ fn fit(shape: f32, rect: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::collection::{Rgba, Scene, Shape, Size, Slot};
+	use crate::collection::{Rgba, Scene, Shape, Slot};
 
 	fn color() -> Source {
 		Source::Color {
@@ -758,21 +638,12 @@ mod tests {
 	/// 9:16, in the portrait one: covering the landscape canvas, such as a
 	/// scene of overlays, it covers the portrait canvas whole rather than
 	/// being the main picture; a smaller one is shaped for it wherever it
-	/// goes, set or fitted. A scene of its own size shows one picture.
+	/// goes, set or fitted.
 	#[test]
 	fn a_scene_source_is_placed_for_its_portrait_picture() {
 		let mut show = show();
 		show.sources
 			.insert("overlays".into(), Source::Scene { scene: "Guests".into() });
-		show.sources
-			.insert("wide".into(), Source::Scene { scene: "Wide".into() });
-		show.scenes.push(Scene {
-			size: Some(Size {
-				width: 1280,
-				height: 720,
-			}),
-			..Scene::new("Wide")
-		});
 		let fill = Rect::fill(&show.canvas);
 		let pip = Rect {
 			x: 0.0,
@@ -782,7 +653,6 @@ mod tests {
 		};
 		let items = &mut show.scenes[0].items;
 		items.push(Item::new("overlays", fill));
-		items.push(Item::new("wide", pip));
 		show.validate().unwrap();
 		let turned = turned(&show);
 		let items = &turned.scenes[0].items;
@@ -794,10 +664,6 @@ mod tests {
 		);
 		let overlays = items[3].portrait.unwrap();
 		assert_eq!((overlays.rect, overlays.crop), (whole, Crop::default()));
-		// On the game, the scene of its own size keeps its 16:9 shape.
-		let wide = items[4].portrait.unwrap().rect;
-		assert!((wide.width / wide.height - 16.0 / 9.0).abs() < 0.01, "{wide:?}");
-
 		// Without a place of its own, a scene drawn in both is fitted turned:
 		// a quarter of the landscape canvas is a quarter of the portrait one.
 		let quarter = Item::new("overlays", pip);
@@ -815,7 +681,6 @@ mod tests {
 		let mut with_program = turned.clone();
 		with_program.sources.insert("program".into(), Source::Program);
 		assert_eq!(with_program.placement(&program, Format::Portrait).rect, fitted);
-		assert_eq!(turned.turn(&Item::new("wide", pip)), 1.0);
 		assert_eq!(turned.turn(&Item::new("camera", pip)), 1.0);
 	}
 
@@ -875,43 +740,6 @@ mod tests {
 		assert_eq!(turned.scenes[1].portrait.arrangement, Arrangement::Grid);
 		assert_eq!(turned.scenes[2].portrait.arrangement, Arrangement::Row);
 		assert!(turned.scenes[1].items.iter().all(|item| item.portrait.is_none()));
-	}
-
-	#[test]
-	fn a_scene_of_its_own_size_is_left_alone() {
-		let mut show = show();
-		show.scenes[0].size = Some(Size {
-			width: 1080,
-			height: 1920,
-		});
-		let turned = turned(&show);
-		assert_eq!(turned.scenes[0], show.scenes[0]);
-	}
-
-	/// A scene of its own size has no portrait picture, so it does not go on
-	/// program while the show goes out in both, even at the program's size;
-	/// one given the program's size before turning on follows it instead.
-	#[test]
-	fn only_a_scene_following_the_program_goes_on_in_both() {
-		let mut show = show();
-		let program = Size {
-			width: 1920,
-			height: 1080,
-		};
-		show.scenes[0].size = Some(program);
-		show.takes("Game").unwrap();
-		let mut turned = turned(&show);
-		assert_eq!(
-			turned.scenes[0].size, None,
-			"pinned at the program's size, so it follows it"
-		);
-		assert!(turned.scenes[0].items[0].portrait.is_some());
-		turned.takes("Game").unwrap();
-
-		turned.scenes[0] = turned.scenes[0].clone().sized(Some(program));
-		turned.validate().unwrap();
-		let why = turned.refuses("Game").unwrap();
-		assert!(why.contains("size of its own"), "{why}");
 	}
 
 	#[test]
@@ -1001,116 +829,6 @@ mod tests {
 			})
 			.contains("does not go out in portrait")
 		);
-		// The portrait picture goes out in the program's broadcast, so a
-		// published scene may take any name.
-		let mut named = turned(&show());
-		named.scenes[0].name = "portrait".into();
-		named.scenes[0].published = true;
-		named.validate().unwrap();
-	}
-
-	/// A scene given its own size is drawn in one picture, so it forgets the
-	/// portrait one in the same edit, which validates.
-	#[test]
-	fn a_scene_given_its_own_size_forgets_the_portrait_picture() {
-		let mut turned = turned(&show());
-		turned.scenes[0].items[2].format = Some(Format::Portrait);
-		turned.validate().unwrap();
-		let size = Size {
-			width: 1080,
-			height: 1920,
-		};
-		let sized = turned.scenes[0].clone().sized(Some(size));
-		assert_eq!(sized.size, Some(size));
-		assert_eq!(sized.items.len(), 2, "the portrait-only logo removed");
-		assert!(sized.items.iter().all(|item| !item.formats()));
-		turned.scenes[0] = sized;
-		turned.validate().unwrap();
-	}
-
-	/// While the show goes out in both, a scene of overlays given a size of
-	/// its own shows one 16:9 picture, so a layer covering the portrait
-	/// canvas with its portrait picture is fitted there instead; given the
-	/// program's size back, its 9:16 picture is fitted in the box it was
-	/// placed in. Each is one edit with the resize.
-	#[test]
-	fn resizing_a_scene_fits_the_layers_showing_it_in_portrait() {
-		let mut show = show();
-		show.sources
-			.insert("overlays".into(), Source::Scene { scene: "Guests".into() });
-		show.scenes[0]
-			.items
-			.push(Item::new("overlays", Rect::fill(&show.canvas)));
-		let turned = turned(&show);
-		let whole = Rect::fill(&show.canvas.turned());
-		assert_eq!(turned.scenes[0].items[3].portrait.unwrap().rect, whole);
-		let resize = |collection: &Collection, size: Option<Size>| {
-			let mut draft = collection.draft("Size");
-			draft.set_size(1, size).unwrap();
-			let edit = draft.finish().unwrap();
-			let mut resized = collection.clone();
-			resized.apply(&edit).unwrap();
-			resized.validate().unwrap();
-			resized
-		};
-		let own = resize(
-			&turned,
-			Some(Size {
-				width: 1280,
-				height: 720,
-			}),
-		);
-		let banner = Rect {
-			x: 0.0,
-			y: 656.0,
-			width: 1080.0,
-			height: 608.0,
-		};
-		let overlays = own.scenes[0].items[3].portrait.unwrap();
-		assert_eq!(overlays.rect, banner, "its 16:9 picture fitted unstretched");
-		assert_eq!(
-			own.scenes[0].items[0], turned.scenes[0].items[0],
-			"the game is left alone"
-		);
-
-		// Given a 9:16 size of its own, its picture keeps its shape there.
-		let tall = resize(
-			&turned,
-			Some(Size {
-				width: 1080,
-				height: 1920,
-			}),
-		);
-		assert_eq!(tall.scenes[0].items[3].portrait.unwrap().rect, whole);
-
-		let back = resize(&own, None);
-		assert_eq!(
-			back.scenes[0].items[3].portrait.unwrap().rect,
-			Rect {
-				x: 369.0,
-				y: 656.0,
-				width: 342.0,
-				height: 608.0
-			},
-			"its 9:16 picture fitted in the box it was placed in"
-		);
-
-		// A place shrunk to nothing has no shape to keep, so it stays as is.
-		for (width, height) in [(0.0, 608.0), (1080.0, 0.0), (0.0, 0.0)] {
-			let mut empty = turned.clone();
-			let placement = empty.scenes[0].items[3].portrait.as_mut().unwrap();
-			placement.rect.width = width;
-			placement.rect.height = height;
-			let rect = placement.rect;
-			let own = resize(
-				&empty,
-				Some(Size {
-					width: 1280,
-					height: 720,
-				}),
-			);
-			assert_eq!(own.scenes[0].items[3].portrait.unwrap().rect, rect);
-		}
 	}
 
 	/// A web page covering the canvas in front of the game is mostly

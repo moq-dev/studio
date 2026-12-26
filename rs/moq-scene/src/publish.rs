@@ -1,9 +1,7 @@
 //! Each local source's own track, kept in a broadcast of the studio's own.
 //!
 //! A source's track is for the studio's own use, such as replaying the source
-//! or recording it on its own, and is never announced to a relay unless the
-//! source is published independently ([`Publish::forward`]), which keeps the
-//! studio within the encode sessions a GPU allows. Its renditions are listed in
+//! or recording it on its own. Its renditions are listed in
 //! a hang catalog of its own, nested by source name under the local catalog's
 //! [`SECTION`] section.
 //!
@@ -241,14 +239,7 @@ pub struct Publish {
 	owners: Arc<Mutex<Owners>>,
 	/// The sources on program, which each source's track follows.
 	on_program: Arc<tokio::sync::watch::Sender<OnProgram>>,
-	/// The bandwidth granted each source published independently, by name,
-	/// which its video encodes at.
-	grants: Grants,
 }
-
-/// The bandwidth granted each source published independently, by name, with
-/// the forwarded video track it was reserved for.
-type Grants = Arc<Mutex<BTreeMap<String, (String, moq_net::bandwidth::Consumer)>>>;
 
 /// The sources on program, by name, apart for pictures and sound: a media
 /// file heard in the program mix but shown in no scene on air encodes its
@@ -291,7 +282,6 @@ impl Publish {
 			sessions,
 			owners: Default::default(),
 			on_program: Default::default(),
-			grants: Default::default(),
 		})
 	}
 
@@ -323,89 +313,6 @@ impl Publish {
 		});
 	}
 
-	/// Publish each source `forward.published` names as a broadcast of its
-	/// own at `<base>/<name>` on `origin`, as long as it stays named, until
-	/// `published` closes or `stop` is dropped: its tracks are copied in, and
-	/// its catalog published there on the program's clock, so a
-	/// [composition](crate::composition) lists it at offset zero. Reading its
-	/// tracks keeps each source encoding while it is published. Each copied
-	/// audio or video track claims its bitrate from `bandwidth` while
-	/// subscribed, as the program's tracks do. A copied track that ends, once
-	/// its source is no longer named or forwarding stops, is finished after
-	/// what it copied, and then its catalog, so its viewers see it end rather
-	/// than cut off; this returns once every one has.
-	pub async fn forward(&self, forward: Forward) -> Result<(), Error> {
-		let Forward {
-			mut published,
-			origin,
-			base,
-			bandwidth,
-			mut stop,
-		} = forward;
-		let mut updates = self.catalog.consume()?;
-		let mut local = self.catalog.snapshot();
-		// Each source's broadcast, by name.
-		let mut broadcasts: BTreeMap<String, Independent> = BTreeMap::new();
-		// The broadcasts of sources no longer published, still finishing.
-		let mut retiring: Vec<tokio::task::JoinHandle<()>> = Vec::new();
-		loop {
-			let listed: BTreeMap<String, hang::Catalog> = {
-				let published = published.borrow_and_update();
-				let sources = local.ext.studio.sources.iter();
-				let sources = sources.filter(|(name, _)| published.contains(*name));
-				sources.map(|(name, source)| (name.clone(), source.clone())).collect()
-			};
-			retiring.retain(|retired| !retired.is_finished());
-			let gone: Vec<String> = broadcasts
-				.keys()
-				.filter(|name| !listed.contains_key(*name))
-				.cloned()
-				.collect();
-			for name in gone {
-				if let Some(independent) = broadcasts.remove(&name) {
-					retiring.push(tokio::spawn(independent.retire()));
-				}
-			}
-			for (name, source) in listed {
-				let independent = match broadcasts.entry(name.clone()) {
-					std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-					std::collections::btree_map::Entry::Vacant(entry) => {
-						match Independent::new(&origin, &base, &name, self.catalog.clock()) {
-							Ok(independent) => entry.insert(independent),
-							Err(err) => {
-								tracing::warn!(source = %name, %err, "cannot publish a source independently");
-								continue;
-							}
-						}
-					}
-				};
-				if let Err(err) = independent.sync(&name, &source, self, &bandwidth) {
-					tracing::warn!(source = %name, %err, "cannot publish a source independently");
-					let independent = broadcasts.remove(&name).expect("synced above");
-					retiring.push(tokio::spawn(independent.retire()));
-				}
-			}
-
-			tokio::select! {
-				next = updates.next() => match next? {
-					Some(next) => local = next.value,
-					None => break,
-				},
-				changed = published.changed() => if changed.is_err() { break },
-				_ = stop.changed() => break,
-			}
-		}
-		// Each finished after what it copied, so the relay holds every
-		// track's end before its broadcast goes.
-		for independent in broadcasts.into_values() {
-			independent.retire().await;
-		}
-		for retired in retiring {
-			let _ = retired.await;
-		}
-		Ok(())
-	}
-
 	/// What each source track the local catalog lists has written, keyed by
 	/// rendition ID, as [`Catalog::stats`](moq_mux::catalog::Producer::stats)
 	/// reports the program's. The broadcast names every track uniquely, so all
@@ -429,319 +336,6 @@ impl Publish {
 			id,
 			owners: self.owners.clone(),
 		}
-	}
-}
-
-/// What [`Publish::forward`] publishes into, and how long.
-pub struct Forward {
-	/// The names of the sources to publish.
-	pub published: tokio::sync::watch::Receiver<BTreeSet<String>>,
-	/// Where each source's broadcast is announced.
-	pub origin: moq_net::origin::Producer,
-	/// The path each source's broadcast is beneath, under its name.
-	pub base: moq_net::Path,
-	/// What each copied audio or video track claims its bitrate from.
-	pub bandwidth: moq_net::bandwidth::Allocator,
-	/// Forwarding stops once its sender is dropped.
-	pub stop: tokio::sync::watch::Receiver<()>,
-}
-
-/// A source published independently: its broadcast, announced once its
-/// catalog lists what it carries, and the copy of each of its tracks, by
-/// name, with what stops it, finishing its track, once dropped.
-struct Independent {
-	route: moq_net::origin::Route,
-	catalog: moq_mux::catalog::Producer,
-	copies: BTreeMap<String, (tokio::task::JoinHandle<()>, tokio::sync::watch::Sender<()>)>,
-	/// The copies of tracks no longer listed, still finishing them.
-	retiring: Vec<tokio::task::JoinHandle<()>>,
-	announced: bool,
-}
-
-impl Independent {
-	/// A broadcast at `<base>/<name>` on `origin`, its catalog on `clock`.
-	fn new(
-		origin: &moq_net::origin::Producer,
-		base: &moq_net::Path,
-		name: &str,
-		clock: moq_mux::Clock,
-	) -> Result<Self, Error> {
-		let path = moq_net::Path::new(name)
-			.and_then(|name| base.join(&name))
-			.map_err(moq_net::Error::from)?;
-		let route = origin.route(path, moq_net::origin::RouteOptions::hidden())?;
-		let mut broadcast = route.broadcast().clone();
-		let config = moq_mux::catalog::Config::default().with_clock(clock);
-		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, config)?;
-		Ok(Self {
-			route,
-			catalog,
-			copies: BTreeMap::new(),
-			retiring: Vec::new(),
-			announced: false,
-		})
-	}
-
-	/// Carry what `source`, the local catalog's entry for the source called
-	/// `name`, lists: copy each track it names from `publish`'s local
-	/// broadcast, finish each it no longer does, and list them.
-	fn sync(
-		&mut self,
-		name: &str,
-		source: &hang::Catalog,
-		publish: &Publish,
-		bandwidth: &moq_net::bandwidth::Allocator,
-	) -> Result<(), Error> {
-		let tracks: BTreeMap<String, Option<(moq_net::bandwidth::Rate, bool)>> = tracks(source).collect();
-		// Its stopper dropped, a copy finishes its track on its own.
-		self.retiring.retain(|copy| !copy.is_finished());
-		let gone: Vec<String> = self
-			.copies
-			.keys()
-			.filter(|track| !tracks.contains_key(*track))
-			.cloned()
-			.collect();
-		for track in gone {
-			if let Some((copy, _stopper)) = self.copies.remove(&track) {
-				self.retiring.push(copy);
-			}
-		}
-		for (track, rate) in tracks {
-			if self.copies.contains_key(&track) {
-				continue;
-			}
-			let grant = rate.map(|(rate, video)| Grant {
-				bandwidth: bandwidth.clone(),
-				rate,
-				video,
-				grants: publish.grants.clone(),
-				source: name.to_string(),
-			});
-			let (stopper, stopped) = tokio::sync::watch::channel(());
-			let copy = copy(
-				publish.consume(),
-				self.route.broadcast().clone(),
-				track.clone(),
-				grant,
-				stopped,
-			);
-			self.copies.insert(track, (tokio::spawn(copy), stopper));
-		}
-		edit(&mut self.catalog, |root| {
-			root.video = source.video.clone();
-			root.audio = source.audio.clone();
-			root.binary = source.binary.clone();
-		})?;
-		if !self.announced {
-			self.route.announce()?;
-			self.announced = true;
-		}
-		Ok(())
-	}
-
-	/// Finish each copied track after what it copied, then the catalog, and
-	/// take the broadcast down.
-	async fn retire(mut self) {
-		let copies = std::mem::take(&mut self.copies);
-		let copies = copies.into_values().map(|(copy, _stopper)| copy);
-		for copy in copies.chain(std::mem::take(&mut self.retiring)) {
-			let _ = copy.await;
-		}
-		// Fails only once the catalog failed, which ended its tracks already.
-		let _ = self.catalog.finish();
-	}
-}
-
-/// What a source's video claims of the connection when its catalog names
-/// no bitrate.
-const VIDEO_BITRATE: moq_net::bandwidth::Rate = moq_net::bandwidth::Rate::from_kbps(6000);
-
-/// What a source's sound claims when its catalog names no bitrate.
-const AUDIO_BITRATE: moq_net::bandwidth::Rate = moq_net::bandwidth::Rate::from_kbps(128);
-
-/// Every track `source`'s catalog lists, by its name in the local broadcast,
-/// with the bitrate it claims of the connection: none for a still, sent once.
-/// Video is marked, since only its grant is followed: Opus at this rate is
-/// never what congests the uplink, as the program's audio.
-fn tracks(source: &hang::Catalog) -> impl Iterator<Item = (String, Option<(moq_net::bandwidth::Rate, bool)>)> + '_ {
-	let rate = |bitrate: Option<u64>, default| bitrate.map_or(default, moq_net::bandwidth::Rate::from_bps);
-	let video = source.video.renditions.iter();
-	let video = video.map(move |(name, config)| (name.clone(), Some((rate(config.bitrate, VIDEO_BITRATE), true))));
-	let audio = source.audio.renditions.iter();
-	let audio = audio.map(move |(name, config)| (name.clone(), Some((rate(config.bitrate, AUDIO_BITRATE), false))));
-	let binary = source.binary.tracks.keys().map(|name| (name.clone(), None));
-	video.chain(audio).chain(binary)
-}
-
-/// How a copied track claims its bitrate of the connection, and where its
-/// source's video finds what it was granted.
-struct Grant {
-	bandwidth: moq_net::bandwidth::Allocator,
-	rate: moq_net::bandwidth::Rate,
-	/// Whether the track is video, whose source follows the grant.
-	video: bool,
-	grants: Grants,
-	source: String,
-}
-
-/// A copy's reservation, and for a video, its listing for the source to
-/// follow, taken out once the copy ends unless a newer copy replaced it.
-struct Granted {
-	_reservation: moq_net::bandwidth::Reservation,
-	grants: Grants,
-	/// The source and the copied track, for a video.
-	listed: Option<(String, String)>,
-}
-
-impl Drop for Granted {
-	fn drop(&mut self) {
-		let Some((source, track)) = &self.listed else { return };
-		let mut grants = self.grants.lock().unwrap();
-		if grants.get(source).is_some_and(|(listed, _)| listed == track) {
-			grants.remove(source);
-		}
-	}
-}
-
-/// Copy the local track `name` into `broadcast`, under the same name, group
-/// by group, until it ends or `stop`'s sender is dropped, when the copy
-/// finishes the group it is on and then its track. A failure ends the copy,
-/// failed, with the reason.
-async fn copy(
-	local: moq_net::broadcast::Consumer,
-	broadcast: moq_net::broadcast::Producer,
-	name: String,
-	grant: Option<Grant>,
-	mut stop: tokio::sync::watch::Receiver<()>,
-) {
-	let copied = async {
-		let mut track = tokio::select! {
-			track = async { local.track(&name)?.subscribe(None).await } => track?,
-			_ = stop.changed() => return Ok(()),
-		};
-		let out = broadcast
-			.create_track(name.clone(), track.info().clone())
-			.ok_or(moq_net::Error::Duplicate)?;
-		// Held for as long as the copy runs. A video's grant is what its source
-		// encodes at, so the source follows the connection as the program does.
-		let _grant = grant.map(|grant| {
-			let reservation = grant.bandwidth.reserve(&out.demand(), grant.rate);
-			let listed = grant.video.then(|| {
-				let entry = (out.name().to_string(), reservation.consume());
-				grant.grants.lock().unwrap().insert(grant.source.clone(), entry);
-				(grant.source, out.name().to_string())
-			});
-			Granted {
-				_reservation: reservation,
-				grants: grant.grants,
-				listed,
-			}
-		});
-		let result: Result<(), moq_net::Error> = async {
-			// Groups arrive in the source's order, not the live one, so the copy
-			// creates them through the track's request handle.
-			let requests = out.requests();
-			// Past the last group copied, from where a skip the source declared
-			// is carried over.
-			let mut below = 0;
-			// The starts between groups the source did not say were skipped, by
-			// start and end, which stay owed while the copy runs, as a late group
-			// may still fill them.
-			let mut holes = std::collections::BTreeMap::<u64, u64>::new();
-			'groups: loop {
-				let group = tokio::select! {
-					group = track.recv_group() => group?,
-					// The copy holds no history: a reader missing a group is
-					// told it is not here, and still gets it if it arrives.
-					fill = requests.requested_fill() => {
-						drop(fill?);
-						continue;
-					}
-					_ = stop.changed() => break,
-				};
-				let Some(mut group) = group else { break };
-				// Creating a group says nothing of the starts below it, so the
-				// copy repeats the source's skips: one before its first group
-				// marks the encoder's first, and one between groups says the
-				// media runs on across them.
-				if below < group.start {
-					match track.is_skipped(below..group.start) {
-						true => requests.skip_groups(below..group.start),
-						false => drop(holes.insert(below, group.start)),
-					}
-				} else if let Some((&start, &end)) = holes.range(..=group.start).next_back()
-					&& group.start < end
-				{
-					// A late group fills part of a hole.
-					holes.remove(&start);
-					if start < group.start {
-						holes.insert(start, group.start);
-					}
-					if group.start + 1 < end {
-						holes.insert(group.start + 1, end);
-					}
-				}
-				below = below.max(group.start + 1);
-				// A group is created with its first frame. Fills are answered
-				// meanwhile, or a reader's miss waits on this group.
-				let first = loop {
-					tokio::select! {
-						frame = group.read_frame() => break frame?,
-						fill = requests.requested_fill() => drop(fill?),
-						_ = stop.changed() => break 'groups,
-					}
-				};
-				let Some(first) = first else {
-					// A group that ended without a frame is lost, not media
-					// running on.
-					holes.insert(group.start, group.start + 1);
-					continue;
-				};
-				let mut copy = requests.create_group(first)?;
-				loop {
-					let frame = tokio::select! {
-						frame = group.read_frame() => frame?,
-						fill = requests.requested_fill() => {
-							drop(fill?);
-							continue;
-						}
-						// The group ends at what it holds, where the source
-						// has not said.
-						_ = stop.changed() => {
-							drop(copy.finish()?);
-							break 'groups;
-						}
-					};
-					let Some(frame) = frame else { break };
-					copy.write_frame(frame)?;
-				}
-				// The copy ends where the source ended its group, when it said,
-				// so a paused source's last picture ages out of the copy too.
-				match group.end() {
-					Some(end) => drop(copy.finish_at(end)?),
-					None => drop(copy.finish()?),
-				}
-			}
-			// The requests handle skips whatever is still owed as it drops, so
-			// the holes are settled first: a skip the source declared since
-			// carries over, and the rest are dropped, which readers pass as the
-			// gaps they are rather than media running on across them.
-			for (start, end) in holes {
-				match track.is_skipped(start..end) {
-					true => requests.skip_groups(start..end),
-					false => requests.drop_groups(start..end),
-				}
-			}
-			out.clone().finish().map(drop)
-		}
-		.await;
-		if let Err(err) = &result {
-			let _ = out.clone().abort(err.clone());
-		}
-		result
-	};
-	if let Err(err) = copied.await {
-		tracing::warn!(track = %name, %err, "cannot publish a source's track");
 	}
 }
 
@@ -780,7 +374,6 @@ pub(crate) struct Listing<'a> {
 	kind: moq_video::encode::Backend,
 	sessions: Sessions,
 	on_program: tokio::sync::watch::Receiver<OnProgram>,
-	grants: Grants,
 	broadcast: moq_net::broadcast::Producer,
 	studio: Catalog,
 	catalog: moq_mux::catalog::Producer,
@@ -801,7 +394,6 @@ impl<'a> Listing<'a> {
 			kind: publish.kind.clone(),
 			sessions: publish.sessions.clone(),
 			on_program: publish.on_program.subscribe(),
-			grants: publish.grants.clone(),
 			broadcast: publish.broadcast.clone(),
 			studio: publish.catalog.clone(),
 			catalog,
@@ -1090,10 +682,6 @@ impl<E: Encode> Drop for Encoding<E> {
 pub(crate) struct Video<'a> {
 	track: Encoding,
 	claim: &'a Claim,
-	/// Where a grant is listed while the source is published independently.
-	grants: Grants,
-	/// The grant the open encoder encodes at, if any.
-	granted: Option<moq_net::bandwidth::Rate>,
 	/// The sources on program.
 	on_program: tokio::sync::watch::Receiver<OnProgram>,
 	config: moq_video::encode::Config,
@@ -1135,8 +723,6 @@ impl<'a> Video<'a> {
 		Ok(Self {
 			track: Encoding::new(producer, listing.sessions.clone()),
 			claim: listing.claim,
-			grants: listing.grants.clone(),
-			granted: None,
 			on_program: listing.on_program.clone(),
 			config,
 			clock: listing.studio.clock(),
@@ -1199,7 +785,6 @@ impl<'a> Video<'a> {
 				Ok(()) => {
 					self.reclaimed = false;
 					self.refused = None;
-					self.granted = None;
 				}
 				// A reclaim began since it was wanted: it stays closed for the
 				// program, and reopens once the reclaim ends.
@@ -1218,27 +803,6 @@ impl<'a> Video<'a> {
 			}
 		}
 		self.track.set_spare(!self.track.watched());
-		// Published independently, it encodes at what the connection grants.
-		let grant = self
-			.grants
-			.lock()
-			.unwrap()
-			.get(&self.claim.name)
-			.and_then(|(_, grant)| grant.peek());
-		if let Some(rate) = grant
-			&& self.granted != Some(rate)
-		{
-			self.granted = Some(rate);
-			match self.track.set_bitrate(rate) {
-				Ok(()) => {}
-				// Not fatal: it keeps encoding at its ceiling, and only stops
-				// following the grant, as the program does.
-				Err(Error::Video(moq_video::Error::BitrateUnsupported(name))) => {
-					tracing::warn!(source = %self.claim.name, encoder = name, "the encoder cannot follow the bandwidth grant");
-				}
-				Err(err) => return Err(err),
-			}
-		}
 		if frame.size() == size {
 			self.track.encode(frame)
 		} else {
@@ -1641,138 +1205,6 @@ mod tests {
 			assert!(snapshot.ext.studio.sources.contains_key("logo"));
 		})
 		.await;
-	}
-
-	/// A source published independently is a broadcast of its own beneath
-	/// the given path, announced with its catalog on the program's clock and
-	/// its tracks readable there, for as long as it is published; another
-	/// stays in the studio.
-	#[tokio::test]
-	async fn a_published_source_is_a_broadcast_of_its_own() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (publish, _, _) = studio();
-			let (mut context, origin) = context(dir.path());
-			context.publish = Some(publish.clone());
-			let mut collection = Collection::new();
-			for (name, color) in [("red", [255, 0, 0, 255]), ("blue", [0, 0, 255, 255])] {
-				collection
-					.sources
-					.insert(name.into(), Source::Color { color: Rgba(color) });
-			}
-			collection.published.insert("red".into(), Default::default());
-			collection.validate().unwrap();
-			let mut sources = Sources::new(context);
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-
-			let (published, follow) = tokio::sync::watch::channel(collection.published.keys().cloned().collect());
-			let (stop, stopped) = tokio::sync::watch::channel(());
-			let forward = Forward {
-				published: follow,
-				origin: origin.clone(),
-				base: moq_net::Path::new("show/source").unwrap(),
-				bandwidth: moq_net::bandwidth::Allocator::unlimited(),
-				stop: stopped,
-			};
-			let forwarding = {
-				let publish = publish.clone();
-				tokio::spawn(async move { publish.forward(forward).await.unwrap() })
-			};
-
-			let consumer = origin.consume();
-			let mut announced = consumer.announced();
-			let Some(moq_net::announce::Event::Present(first)) = announced.next().await else {
-				panic!("nothing announced");
-			};
-			assert_eq!(first.prefix.as_str(), "show/source/red", "only what is published");
-			let mut following = consumer.follow("show/source/red", None).unwrap();
-			let broadcast = following.available().await.unwrap().expect("the broadcast");
-			let mut catalogs = moq_mux::catalog::Consumer::<()>::new(&broadcast, Default::default())
-				.await
-				.unwrap();
-			let listed = catalogs.next().await.unwrap().expect("a catalog").value;
-			assert_eq!(listed.sync.clock, publish.catalog.clock().wall(), "the program's clock");
-			let (payload, mime) = still(&broadcast, &listed).await;
-			assert_eq!(mime, "image/png");
-			let red = image::load_from_memory(&payload).unwrap().into_rgba8();
-			assert_eq!(red.into_raw(), [255, 0, 0, 255]);
-			let name = listed.binary.tracks.keys().next().unwrap();
-			let mut track = broadcast.track(name).unwrap().subscribe(None).await.unwrap();
-
-			published.send(BTreeSet::new()).unwrap();
-			// No longer published, its copy ends after what it copied rather
-			// than being cut off, and then its catalog.
-			let mut group = track.recv_group().await.unwrap().expect("the still");
-			while group.read_frame().await.unwrap().is_some() {}
-			assert!(track.recv_group().await.unwrap().is_none(), "the copy finished");
-			assert!(
-				catalogs.next().await.unwrap().is_none(),
-				"unpublished, its catalog ends"
-			);
-
-			drop(stop);
-			forwarding.await.expect("forwarding stops once told to");
-		})
-		.await;
-	}
-
-	/// A forwarded track says what its source said of the starts it skipped:
-	/// those before its first group, which mark the encoder's first, and those
-	/// between its groups, but not a hole the source left. Its groups end where
-	/// the source said they end.
-	#[tokio::test(start_paused = true)]
-	async fn a_forwarded_track_keeps_its_skips() {
-		let local = moq_net::broadcast::Info::new().produce();
-		let source = local
-			.create_track("audio", hang::container::track_info(hang::catalog::PRIORITY.audio))
-			.unwrap();
-		let program = moq_net::broadcast::Info::new().produce();
-		// Held to the end, so the copy runs until its source finishes.
-		let (_stop, stopped) = tokio::sync::watch::channel(());
-		let copied = copy(local.consume(), program.clone(), "audio".into(), None, stopped);
-		let checked = async {
-			// The copy's track lasts as long as the copy, so it is read while
-			// the source is written.
-			let mut forwarded = loop {
-				match program.consume().track("audio") {
-					Ok(track) => break track.subscribe(None).await.unwrap(),
-					Err(_) => tokio::task::yield_now().await,
-				}
-			};
-			// Held to the end, so the hole stays owed rather than skipped.
-			let requests = source.requests();
-			requests.skip_groups(0..1_000);
-			let mut groups = Vec::new();
-			for (start, appended) in [(1_000, true), (3_000, true), (5_000, false)] {
-				let frame = moq_net::frame::Frame::new(moq_net::Timestamp::from_micros(start).unwrap(), Vec::new());
-				// Nothing says what lies between 3 000 and 5 000.
-				let group = match appended {
-					true => source.append_group(frame),
-					false => requests.create_group(frame),
-				};
-				// The first group says where it ends; the others only close.
-				let group = group.unwrap();
-				drop(
-					match start {
-						1_000 => group.finish_at(2_000),
-						_ => group.finish(),
-					}
-					.unwrap(),
-				);
-				let mut copied = forwarded.recv_group().await.unwrap().unwrap();
-				assert!(copied.read_frame().await.unwrap().is_some());
-				assert!(copied.read_frame().await.unwrap().is_none());
-				groups.push((copied.start, copied.end()));
-			}
-			drop(source.clone().finish().unwrap());
-			assert!(forwarded.recv_group().await.unwrap().is_none());
-			assert_eq!(groups, [(1_000, Some(2_000)), (3_000, None), (5_000, None)]);
-			assert!(forwarded.is_skipped(0..1_000), "the encoder's first group");
-			assert!(forwarded.is_skipped(1_001..3_000), "the media runs on");
-			assert!(!forwarded.is_skipped(3_001..5_000), "a hole stays one");
-		};
-		tokio::join!(copied, checked);
 	}
 
 	/// Stopping the sources, as quitting does, ends each source's own track

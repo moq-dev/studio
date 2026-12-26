@@ -93,8 +93,6 @@ cargo run --release -p moq-studio --features capture,openh264
   Privacy & Security.
 - The `--connect-*`, `--quic-*`, and `--log-level` flags are
   [moq-cli's](https://doc.moq.dev/bin/cli); see `moq-studio --help`.
-- `moq-studio --watch <url>` opens no scene file and plays a studio broadcast
-  instead, as a viewer sees it; see [Watching](#watching).
 - `moq-studio --control <socket>` lets a script or an AI agent drive the
   window, and `--headless` runs it with no window at all; see
   [Driving the studio](#driving-the-studio).
@@ -229,9 +227,9 @@ The **strip** holds:
   name, its hotkey, an ON AIR tag on the scene on program (before going live,
   ringed in blue untagged, as the stream opens on it), and an EDITING tag on
   the scene open off air. Click a pad to take its scene on air by the show's
-  transition (see [Transitions](#transitions)); clicking the scene already on
-  air goes back to editing it live. A scene that cannot go on air, of another size or
-  showing the program, has a dimmed pad that says why under the pointer.
+  transition (see [Transitions](#transitions)). Clicking the scene already on
+  air goes back to editing it live. A scene showing the program cannot go on
+  air. Its dimmed pad says why under the pointer.
   Right-click a pad, or click the **⋯** that shows while the pointer is on
   it, to take its scene, **Edit off air** (see [Off air](#off-air)), mark it the
   safe scene, rename it, duplicate it, move it left or
@@ -319,7 +317,7 @@ beside it closes Add. Adding a camera, screen, window, or microphone the show
 already has, by its device id, adds a layer of that source rather than a
 copy. Removing a layer from its menu or with Delete, or removing the scene
 holding it, also removes its source once no other layer, clone, or mask uses
-it and it is not published on its own, in the same undo step; a broadcast,
+it, in the same undo step. A broadcast,
 such as a guest's, and a role stay.
 
 - **Camera**, **Screen**, **Window:** this machine's devices, listed afresh
@@ -416,7 +414,7 @@ from layer to layer:
 | Position | Type or drag its position and size (**X**, **Y**, **W**, **H**). With Smart layout on, pick its [slot](#slots-and-roles), or none, and switch on **Keep out of the way** (see [Keeping out of the way](#keeping-out-of-the-way)); a layer in a slot has no position or size of its own to type, and keeps out of the way only when set free. |
 | Crop | Trim it, in percent off the top, right, bottom, and left (**T**, **R**, **B**, **L**). |
 | Blend and filters | Grade its color through a LUT source, offered once the show has one; add, order, set, and remove its filters, copy them, or paste copied filters after its own; and set its blend mode. |
-| Its source | See what the source is; **Warn when it goes dark**, on by default for a camera, display, or window, watches it for [going dark](#a-capture-gone-dark); and set its own crop and filters, before the layer's, on every layer showing it. With Linked layers on, see how many places show it, **Linked in 3 scenes**, and **Make independent**, which points this layer at a copy of the source of its own, keeping its look, so editing that look no longer edits the others; a copy says what it copies. With Published scenes on, publish it independently, then whether viewers may switch it off and its priority for them (see [Published independently](#published-independently)). |
+| Its source | See what the source is; **Warn when it goes dark**, on by default for a camera, display, or window, watches it for [going dark](#a-capture-gone-dark); and set its own crop and filters, before the layer's, on every layer showing it. With Linked layers on, see how many places show it, **Linked in 3 scenes**, and **Make independent**, which points this layer at a copy of the source of its own, keeping its look, so editing that look no longer edits the others; a copy says what it copies. |
 
 Its **Animate** tab holds the layer's keyframes (see [Keyframes](#keyframes)).
 A scene's own settings are on its pad's menu: take it, edit it off
@@ -430,9 +428,7 @@ undo brings it back. Removing the show's last scene empties it instead, keeping
 its settings, so a show always has one scene, and its quick start. Tab to a
 pad and press Delete or Backspace to remove its scene the same way; with a pad
 focused, the keys leave the selected layer alone. With
-Published scenes or Smart layout on, the inspector with no layer selected
-also shows the edited scene's size and **Publish** with the audio scene it carries
-(see [Published scenes](#published-scenes)), or its slots and their roles
+Smart layout on, the inspector with no layer selected also shows the edited scene's slots and their roles
 (see [Slots and roles](#slots-and-roles)). An undo never removes a scene on
 air, even one an edit added; cut away from it first. In a narrow window, the
 inspector is a tab beside Layers.
@@ -444,7 +440,7 @@ the frame turns amber and reads OFF AIR, and the program shrinks to a corner
 beside a banner. **Take it live** puts the scene on air by the show's
 transition; **Back to live** goes back to editing the scene on air. Any scene
 opens off air, even one that cannot go on air. One viewers see anyway, still
-leaving program in a transition, published or recorded on its own, or shown
+leaving program in a transition, recorded on its own, or shown
 by a scene they see through a scene source, reads NOT ON PROGRAM instead, and
 the banner says how they see it, since an edit reaches them. Off air, Layers
 lists the scene's own layers alone: the always-on-top ones are drawn on
@@ -483,8 +479,7 @@ desk` finds **Mute `desk`**.
 Off air, the studio checks in the background what going live needs: whether
 the encoder keeps up with the canvas (timed over a short burst of moving
 frames, keeping up when a frame takes at most three quarters of its period),
-and whether the connection to the relay carries what it sends (published
-scenes and sources share what is left). A show going out in both formats
+and whether the relay connection can carry the stream. A show going out in both formats
 times both encoders at once, each its own picture, and needs two videos'
 bitrate. The check runs again whenever the canvas, the relays, a token, or
 the network path changes (a relay's session reconnecting), never on a timer,
@@ -564,13 +559,13 @@ closes it.
 
 | Pane | Use it to |
 | --- | --- |
-| Show | Pick the canvas size as 720p, 1080p, 1440p, or 4K, with the upload each wants, or **Custom** for exact numbers, and the frame rate as 30, 60, or **Custom**. With **Both formats** on, pick the format, landscape or portrait, which swaps the canvas's sides, and **Both at once**, which sends a portrait picture beside a landscape one (see [Both formats at once](#both-formats-at-once)), the canvas size then covering both pictures. With **Published scenes** on, give a scene its own size under **Scene sizes** (see [Published scenes](#published-scenes)). Saved in the scene file, and undone like any edit. |
-| Destinations | Set the relay, its token, and the broadcast's name, and under **Advanced** the failover relay and on demand (see [Destinations](#destinations)), and turn the program's [virtual camera](#virtual-camera) on. With **Published scenes** on, publish scenes and sources on their own, with each published scene's virtual camera (see [Published scenes](#published-scenes)). |
+| Show | Pick the canvas size as 720p, 1080p, 1440p, or 4K, with the upload each wants, or **Custom** for exact numbers, and the frame rate as 30, 60, or **Custom**. With **Both formats** on, pick the format, landscape or portrait, which swaps the canvas's sides, and **Both at once**, which sends a portrait picture beside a landscape one (see [Both formats at once](#both-formats-at-once)), the canvas size then covering both pictures. Saved in the scene file, and undone like any edit. |
+| Destinations | Set the relay, its token, and the broadcast's name, and under **Advanced** the failover relay and on demand (see [Destinations](#destinations)), and turn the program's [virtual camera](#virtual-camera) on. |
 | Recording | Change or open the recordings folder, and pick the picture a recording holds, and its audio scene with **Audio scenes & routes** on, and whether each source records a file of its own too (see [Recording](#recording)). |
 | Hotkeys | Bind keys, by what they are for: going live, ending the stream, the panic key, and recording; each scene; each sound's mute; and, with Replay & review on, replay, clips, and markers (see [Hotkeys](#hotkeys)). |
 | Guests | With **Guest rooms** on, set the room guests join, its key, the join page, how long a link lasts, and, with **Smart layout** on, whether guests appear on their own (see [Guests](#guests)). |
 
-On air, a new canvas size or frame rate, or a published scene's new size,
+On air, a new canvas size or frame rate
 asks before it applies, since the video pauses while the new encoders open.
 The encoders themselves, the sessions open, and each one's work are in the
 [Health](#health) window.
@@ -590,11 +585,10 @@ studio carries built in:
 | Mod | Adds |
 | --- | --- |
 | Guest rooms | Settings, Guests, and Add's **Guest** button (see [Guests](#guests)). It stays on while the show has a room; clear the room to switch it off. |
-| Audio scenes & routes | Audio scenes and their sends, on the MIX page (see [Audio scenes](#audio-scenes)), and the audio scene a recording or a published scene carries. Off, the show has one audio scene, the stream's, which every sound feeds and the recording holds. |
+| Audio scenes & routes | Audio scenes and their sends, on the MIX page (see [Audio scenes](#audio-scenes)), and the audio scene a recording carries. Off, the show has one audio scene, the stream's, which every sound feeds and the recording holds. |
 | Replay & review | The REVIEW page, with the recordings, replays, and clips, the dock's **Save clip** and **Drop a marker**, their keys, and the replay source (see [Replay](#replay) and [Markers](#markers)). On, the sources on program keep encoding their recent past, which a replay of one plays; off, a source encodes only while something reads it, and the recordings are in the folder Settings, Recording opens. |
 | Smart layout | Slots and roles (see [Slots and roles](#slots-and-roles)), **Keep out of the way** (see [Keeping out of the way](#keeping-out-of-the-way)), and guests appearing on their own, which waits for it to be on. |
 | Both formats | A portrait show, and going out in both formats at once (see [Both formats at once](#both-formats-at-once)). |
-| Published scenes | Publishing a scene or a source on its own, a scene's own size, and each published scene's virtual camera, listed under Settings, Destinations (see [Published scenes](#published-scenes)). |
 | Linked layers | Where a layer's source shows elsewhere, **Make independent**, and **Duplicate as its own copy**, in the inspector's More and a layer's menu (see [Studio](#studio)). Every layer showing one source shares its look either way. |
 
 Switching one off turns its feature off: the show then sends what it would
@@ -603,46 +597,13 @@ fold into the stream's, which keeps what it plays and takes every other sound,
 even one sent nowhere, muted, so the stream sounds the same; layers in slots or keeping out of the
 way stay where they are drawn, and one in a tile closed now stays hidden; a portrait show turns to landscape, asking
 first on air as a new canvas does, and a show going out in both stops
-sending the portrait picture; and scenes and sources stop being published,
-and scenes of their own size take the program's. A page the mod added turns back to Studio.
+sending the portrait picture. A page the mod added turns back to Studio.
 
 Your mods are kept on this computer, beside your hotkeys, not in the show.
 A show that uses one, such as one with audio scenes, a sound the stream
 leaves out (other than a guest waiting under Add), or slots, switches it on
 as it opens, and so does an undo or reload that brings the feature back, so
 a feature never changes what goes out while its controls are hidden.
-
-### Published scenes
-
-Switch on **Published scenes** on the [MODS](#mods) page first. Every scene has a
-size, the program's unless **Scene sizes**, in Settings, Show, gives it its own, such as 1080x1920 for a portrait scene beside a
-1920x1080 program. Every scene is drawn at the program's frame rate. Only a
-scene of the program's size goes on program: its pad refuses another, saying
-why, and an edit resizing the scene on air is refused.
-
-Switch on **Publish** for a scene, in Studio's inspector with no layer selected,
-or with the **+** of **Publish a scene as its own
-broadcast** under Published scenes in Settings, Destinations, to put it live as a broadcast
-of its own beneath the program's, at `<broadcast>/<scene name>`, at its own
-size, with renditions and encoders of its own (see [Output](#output)), while
-the program is on air. A published scene is never switched: it shows what its layers
-show, whatever is on program. For a portrait stream that follows the program,
-publish a portrait scene drawing the program through a program source (see
-[Scene sources](#scene-sources)), with any overlay of its own placed beside
-it; the always-on-top layers go over the program alone. It carries the audio scene
-on program, or the one picked beside its **Publish** box, encoded as audio of
-its own, so picking another never changes the track its viewers play.
-Unticking it, or removing the scene, ends
-its broadcast. A published scene's name is one segment of its broadcast path,
-so it holds no `/`, and a `\` only before another `\`. A scene named `viewers`, where viewers report back,
-does not publish while live.
-
-A source captures or decodes once however many scenes show it. A published
-scene is drawn only while one of its encoders takes the frame, so with
-on demand, or off air, one nobody watches costs no drawing. A
-layer's keyframes play in a published scene from when it was published, picked
-for recording, or the studio started, whichever came first: a recording and a
-broadcast of one scene share one picture.
 
 ### Scene sources
 
@@ -651,10 +612,9 @@ scales, crops, filters, and blends like any other: a lower third built once
 and shown in every scene, or a whole layout shrunk into a corner. Add one
 from Add's **From the show**: a card per other
 scene, or **Program**, which shows whatever is on air, a transition under way
-included, on the same frame, such as for a portrait scene that follows the
-program, cropped.
+included, so a recording can show the program alongside other layers.
 
-A nested scene is drawn at its own size, transparent where it draws
+A nested scene is drawn at the canvas size, transparent where it draws
 nothing, once per frame however many layers show it, and only while something
 drawn shows it. Its layers' keyframes play from when the scene showing it goes
 on, as that scene's own layers' do, so an always-on-top layer, which never
@@ -797,8 +757,7 @@ best video and audio its catalog lists, switches when the catalog changes, and
 comes back on its own when the publisher restarts. While it is offline, or
 once a new stream replaces the one it played, it shows nothing until the new
 stream's first picture, rather than freezing on the last one. A broadcast
-without video but with an image, such as a studio's image or color published
-independently, shows that image, and never reads as stalled, since it sends
+without video but with an image shows that image and never reads as stalled, since it sends
 a picture only when it changes.
 
 A broadcast source, a guest's included, plays on its publisher's timestamps,
@@ -845,8 +804,7 @@ role shows its source, through that source's crop and filters, and filling
 the role with another source, from the scene inspector's Slots or the
 layer's Source section, changes it in every scene at once. A role filled by
 nothing draws nothing, and its slot closes up. Removing the source filling a
-role leaves the role unfilled. A role takes no look of its own, and is not
-cloned or published; its layers take their own.
+role leaves the role unfilled. A role cannot be cloned. Each layer sets its own look.
 
 The scene inspector's **Slots** section picks the arrangement, lists the
 slots with the role or source in each and what fills each role, and adds a
@@ -903,9 +861,7 @@ that move and it goes back to where it was, such as the corner it had
 glided to. A resize keeps it free to move. Switched off, it stays where it
 is drawn, and undoing that puts it back keeping clear where it was. Only a
 scene's layer set free of its [slots](#slots-and-roles) keeps out of the
-way, and not one showing a source
-[published independently](#published-independently), which viewers place
-themselves; putting one in a slot switches it off. While the show goes out in
+way. Putting one in a slot switches it off. While the show goes out in
 [both formats at once](#both-formats-at-once), it moves only in the landscape
 picture: in the portrait one it stays at the place set there, or fitted from
 where its rect rests.
@@ -914,12 +870,8 @@ where its rect rests.
 
 A landscape show can go out in portrait too, for phones, beside the
 landscape picture for desks and TVs: switch on **Both formats** on the
-[MODS](#mods) page, then **Both at once** in Settings, Show. Each scene of the show's size then has two arrangements of the same
-layers, and the studio draws, encodes, and sends both pictures. A scene of its
-own size, such as a published portrait scene, stays one picture, in its own
-shape, the same in both down to the scenes it shows, so it cannot go on
-program meanwhile. A scene given the show's size as
-its own follows the show's size instead when you turn it on.
+[MODS](#mods) page, then **Both at once** in Settings, Show. Each scene then has two
+arrangements of the same layers, and the studio draws, encodes, and sends both pictures.
 
 Turning it on is one edit you can undo, and starts each portrait arrangement
 from the landscape one. The largest picture, covering a quarter of the canvas
@@ -934,15 +886,12 @@ its place on it. A layer set anywhere else keeps its place on the turned
 canvas, scaled to fit. A scene laid out by slots arranges them in a row in
 portrait, or in a grid or inset if that is how it arranges them in landscape,
 and picks its own portrait arrangement in Studio's scene inspector. A layer
-showing another scene of the show's size, or the program, shows that scene's
+showing another scene or the program shows that scene's
 portrait arrangement in the portrait picture, tall as the portrait canvas is,
 so its place there is shaped for it: one covering the landscape canvas, such
 as a scene of overlays, covers the portrait canvas whole rather than being the
 main picture, and one set anywhere else keeps its place, as wide and as much
-taller as its picture turned. Giving that scene a size of its own in Settings,
-or the show's back, changes the shape of its picture there, so each layer
-showing it is fitted inside the place it had in the portrait picture, in the
-same edit.
+taller as its picture turned.
 
 Studio edits one picture at a time: **Landscape** or **Portrait** under the picture picks which, and the other
 shows small beside it, where a click edits it instead. A drag, Fit, Fill, the
@@ -982,7 +931,7 @@ name to open its strip to its gain, pan (a double click centers it), and
 delay, and the audio scenes it is heard in; the other strips narrow beside it
 rather than hide. Each audio scene has a strip after the sounds with
 **Listen** and its meter, on the same scale, which reads the audio scene as
-**Listen** plays it, published sources included. A meter's top is full scale,
+**Listen** plays it. A meter's top is full scale,
 where its last segment turns red: the sound clips.
 
 Under each strip is a dot for each audio scene, marked with its initial:
@@ -990,10 +939,7 @@ filled where the strip is sent into it, the accent's color for the one the
 stream carries; ringed where it is heard there only through another audio
 scene; and faint where it is not heard. A click sends it in or takes it out.
 An audio scene shows a dash under its own strip and under any it holds, which
-it cannot be sent back into. A sound [published independently](#published-independently)
-keeps its dots and sends: they say where people in the studio hear it, while
-viewers hear it from its own broadcast and the audio the studio encodes
-leaves it out. **Routes** shows the same sends as a matrix, a
+it cannot be sent back into. **Routes** shows the same sends as a matrix, a
 row for each sound and audio scene and a column for each audio scene, with
 what each one holds at its foot.
 
@@ -1005,11 +951,9 @@ drops or repeats audio. **+** after the audio scenes adds one, holding
 nothing. Right-click an audio scene's strip, or its column under **Routes**,
 to rename it, move it left or right, or remove it. A recording holds the
 audio scene on program unless Settings, Recording picks another, such as one keeping music the stream leaves out, which is tagged
-**In the recording**, and each published scene carries the one on program
-unless Studio's inspector picks another beside its **Publish** switch; switching
-either while it runs never drops or repeats audio either. The audio scene on
-program cannot be removed; removing one a recording or published scene picks
-returns it to the one on program.
+**In the recording**. Switching it while recording never drops or repeats audio.
+The audio scene on program cannot be removed. Removing the recording's audio scene
+returns the recording to the one on program.
 
 **Listen** on an audio scene's strip plays it to an audio output, from the
 `capture` feature's build: the system default, or the one picked from the tag
@@ -1151,7 +1095,7 @@ loop = true          # start over at the end
 ```
 
 Without `loop`, it plays once, then holds its last picture, silent, and reads
-as ended on its layer and in the inspector and, while the program or a published scene shows or
+as ended on its layer and in the inspector and, while the program shows or
 plays it, in Health.
 **Play** in the inspector plays it from its start again, as does going on program
 with `restart`, in a scene on air or always on top, when it was not on program
@@ -1270,11 +1214,8 @@ before it expires, and is then renewed for as long as they stay, until you
 remove them. A guest's broadcasts become sources named after them (`alice`,
 `alice screen`) when they first appear, in no scene or audio scene: place
 them from Studio's Add and send them to the audio scene on program on MIX
-to put them on air, have them [appear on their own](#slots-and-roles) in
-the next tile of the scene on program, or switch on **Published
-independently** to have viewers fetch them from the guest instead of through
-the program (see [Published independently](#published-independently)). That
-includes a
+to put them on air, or have them [appear on their own](#slots-and-roles) in
+the next tile of the scene on program. That includes a
 guest invited before a restart whose link still works. A guest's source is
 saved to the scene file but is not your edit: it stays out of History, so undo
 never removes it and a guest joining never loses what you could redo, unless
@@ -1442,12 +1383,10 @@ items = [
 ]
 
 [[scenes]]
-name = "Portrait"
-size = { width = 1080, height = 1920 } # its own size; the program's without one
-published = true # live at <broadcast>/Portrait
+name = "Recording"
 recorded = true  # recordings hold this scene rather than the program
 items = [
-    { source = "on-air", rect = { x = 0, y = 0, width = 1080, height = 1920 }, crop = { left = 0.34, right = 0.34 } },
+    { source = "on-air", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
     { source = "logo", rect = { x = 780, y = 40, width = 280, height = 120 } },
 ]
 
@@ -1484,15 +1423,12 @@ file, which no layer places, but which grades what a `lut` filter names it in),
 draws), and `program` (see [Scene sources](#scene-sources)). Studio's Add fills in
 ids.
 
-A scene's `size` gives it a `width` and `height` of its own; without one it is
-the program's. `published = true` puts it live as its own broadcast (see
-[Published scenes](#published-scenes)), so its name is one path segment, and
-`recorded = true` has recordings hold it rather than the program, on one scene
-at most. `safe = true` marks the scene the panic key cuts to, on one scene at
+All scenes share the show's canvas and frame rate.
+Set `recorded = true` on at most one scene to record that scene instead of the
+program. `safe = true` marks the scene the panic key cuts to, on one scene at
 most, which must be able to go on program.
 
-A scene's `audio` names the audio scene it carries while published, the
-one on program without it, and its `arrangement` how it places its slots:
+A scene's `arrangement` sets how it places its slots,
 `column`, the default, `row`, `grid`, or `inset` (see
 [Slots and roles](#slots-and-roles)).
 
@@ -1505,19 +1441,15 @@ program and holding nothing. `[audio.<source>]` sets a source's linear `gain`,
 `muted` (which the strip's mute and the panic key set), `pan` (`-1.0` hard left to `1.0` hard right, centered by
 default), and `delay`, in every audio scene holding it.
 
-`[published.<source>]` publishes a source
-[published independently](#published-independently), even empty: its
-`priority` (0 by default) ranks its tracks against the program's for
-viewers, and `toggle = true` lets each viewer switch it off.
-Scene files from before named them in a `published = [...]` list, which no
-longer loads: write a `[published.<name>]` table for each. A history saved
-before then that holds a publish edit fails to load the same way, naming
-`show.history.toml` beside the scene file: delete it to start a new history,
-so undo no longer reaches the edits before. A history without one loads.
+Older shows with `[published.<source>]` tables or scene `published`, `size`, or
+`audio` fields fail to load. Remove those tables and fields, then adjust any
+layers that used a different canvas. Use **Both at once** for portrait and
+landscape renditions of the program. If the error names `show.history.toml`,
+move that file aside before reopening the show to start a fresh undo history.
 
 `portrait = true`, a top-level key, sends a portrait picture beside the
 landscape one (see [Both formats at once](#both-formats-at-once)). Meanwhile,
-in a scene of the show's size or `[[top]]`, a layer's `format`, `landscape`
+in a scene or `[[top]]`, a layer's `format`, `landscape`
 or `portrait`, shows it only in that picture, both without one, and its
 `portrait`, a `rect` and `crop`, places it in the portrait picture, where it
 sits on the landscape canvas, fitted to the turned one, without one. A layer
@@ -1541,8 +1473,7 @@ A layer's `shape` cuts it to an outline, before its filters, so a drop shadow
 follows it: `corners`, how round each corner is (top-left, top-right,
 bottom-right, then bottom-left) as a fraction of the layer's shorter side,
 from 0, square, to 0.5, and a `border` that many canvas pixels wide inside the
-outline, white unless its `color` says otherwise. A layer showing a source
-published independently takes no shape.
+outline, white unless its `color` says otherwise.
 
 `[video.<source>]` sets a source's `background`, `crop`, and `filters`,
 wherever it is shown, and a layer's `crop`, `filters`, and `blend` its own.
@@ -1621,19 +1552,13 @@ before sharing.
 The program publishes as two H.264 renditions, at the canvas size and at half
 of it, at the canvas frame rate, with the audio scene on program as Opus stereo audio,
 under the broadcast's path, while on air. A canvas under 360 lines has no
-half size. Each published scene publishes the same way at
-`<broadcast>/<scene name>`, at
-its own size and half of it, its tracks sharing the connection's bandwidth
-with the program's, and its own encode of the audio scene it carries. A show
+half size. A show
 going out in both formats adds its portrait picture's renditions to the
 program's broadcast, at the canvas turned and half of it, beside the
 landscape ones and sharing their audio. The catalog ranks them below the
 landscape ones (`preference` -1): a player with a screen first keeps the
 renditions shaped like it, and one without, such as a recorder or a restream,
-takes landscape. The sources published independently are drawn into the
-portrait picture, and the [composition](#composition) places them over the
-landscape one only. GO LIVE's checks time the encoder and size the connection
-for both.
+takes landscape. GO LIVE's checks time the encoder and size the connection for both.
 Timestamps come from the studio's own clock, so a source that stalls repeats
 its last picture instead of holding up the stream.
 
@@ -1672,12 +1597,12 @@ stream.
 
 Each camera, display, window, image, media file, color, microphone, and system
 audio also has a track of its own, so the studio can replay or record it on its
-own. These tracks stay in the studio unless a source is [published independently](#published-independently): otherwise the program and its composition are all it publishes to a relay. They are listed in a local
+own. These tracks stay in the studio. They are listed in a local
 catalog under the `live.kixel.studio` section's `sources`, by source name, each
 as a hang catalog of its own on the program's clock.
 
 A captured source encodes its track as H.264 only while it is used: while it
-is shown on program or in a published or recorded scene being drawn, so a
+is shown on program or in a recorded scene being drawn, so a
 replay of it has its recent past, or while a recording reads its track. Otherwise it holds no encoder. A display or window
 that goes into use while its screen stands still, and so delivers nothing new,
 restarts its capture, so its track starts with the picture as it is. A capture that
@@ -1707,230 +1632,28 @@ encode engine for them all. The Health window counts the sessions open:
 |---|---|
 | The program's canvas size | 1 while on air |
 | Its half size | 1 while someone watches it |
-| Each published scene's own size and half size | as the program's |
 | The portrait picture's, while the show goes out in both | as the program's |
-| The recording's own size | 1 while recording |
+| The recording at canvas size | 1 while recording |
 | Each captured source or media file | 1 while used, as [above](#source-tracks) |
 
 So a live scene showing a camera, a display, and a window holds 4 sessions, 5
-with the half size watched, and 6 while recording too. A published portrait
-scene drawing the program beside it adds 1 more, 2 with its half size watched,
-plus 1 for each captured source it shows that program does not. When the program
+with the half size watched, and 6 while recording too. When the program
 encodes on hardware, so do the sources, and a
 session the GPU refuses fails that source's track with the encoder's reason on
 its layer rather than falling back to software. The source keeps
 drawing in the studio's own scenes. The program comes first: when the GPU
-refuses the program or a published scene an encoder, such as going live while
+refuses the program an encoder, such as going live while
 the sources on program hold every session, the studio closes the encoders those
 sources keep only for a replay of their recent past and opens the program's in
 their sessions. Each such source reopens once a session is given back, such as
 when the stream ends, its replay starting over; one whose track something reads,
-such as a recording, keeps its encoder. A scene published past the cap with no
-replay left to close publishes without video and says why in the Health
-window. When the program encodes in software, a source takes hardware where it can
+such as a recording, keeps its encoder. When the program encodes in software, a source takes hardware where it can
 and software otherwise.
-
-### Published independently
-
-A broadcast source, such as a guest's camera, or a source with a track of its
-own can be **Published independently**, a switch in the inspector's More,
-under Its source, while **Published scenes** is on in [MODS](#mods), off by default and kept in the scene file's `[published.<name>]`
-table. Viewers then fetch it as a broadcast of its own and place it over the
-program themselves, as the [composition](#composition) says:
-
-- A local source's track goes to the relay as a broadcast of its own at
-  `<broadcast>/source/<name>`, with a hang catalog on the program's clock,
-  so its name is one segment of that path: no `/`, not `.` or `..`, and a `\`
-  only before another `\`.
-- A broadcast source is already its publisher's, so viewers read it where the
-  studio does, which their relay must let them: a guest's, under the room.
-  The studio publishes nothing more of it.
-
-The program leaves a published source out, wherever it or a clone of it is
-placed, and so does every audio scene's mix the studio encodes: the
-program's audio, recordings, and published scenes. People in the studio
-still hear it as viewers do: **Listen** and guests' return feeds mix it in
-where its audio scene reaches it, at its gain, mute, pan, and delay. The
-studio draws it only as viewers will: over the program, on every page and in
-the program's virtual camera, so both show what viewers see. It goes over
-every other layer of its scene, and over the always-on-top layers, however
-the scene stacks it. Recordings hold the program as published, without it,
-and recording **Each source too** gives a published camera, display, window,
-or microphone a file of its own. Published and recorded scenes, and a scene
-that shows the program, leave it out too. While viewers read a local
-source's track, it claims its bitrate of the connection beside the
-program's, and its video encodes at what the connection grants it. Its track
-carries one rendition, the plain capture before any filter or gain, and
-encodes for as long as it is published, holding an encode session as one on
-program does.
-
-Once it is published, two more controls say how viewers may treat it, which
-the composition carries. They sit under the switch, and in Settings,
-Destinations, under Published scenes, under each published source, which is where a sound alone, with no layer to
-inspect, sets them:
-
-- **Viewers may switch it off**, off by default, lets each viewer turn it
-  off in their player, which then stops fetching it, such as a facecam or a
-  screen share they can do without. The studio encodes it either way.
-- **Priority**, 0 by default, ranks its tracks against the program's when a
-  viewer's connection cannot carry everything: its picture and sound are
-  fetched at hang's priority for each, 60 and 80, plus this, so below 0 it
-  degrades before the program and above 0 after. Within 19 either way, its
-  sound still goes ahead of the program's picture, and its picture behind
-  the program's sound.
-
-Every player must reproduce how it is placed, so a layer showing it takes no
-filter but opacity, no blend mode, and no shape, nor do its source's filters or
-its keyframes, it does not keep out of the way, and no scene that another scene
-draws can place it. A source with
-its background removed cannot be published, since H.264 carries no
-transparency and its track would show the background.
-
-#### Composition
-
-While on air, beside the program, the studio publishes a composition at
-`<broadcast>/composition`, a broadcast of its own whose hang catalog carries
-it in the `live.kixel.studio.composition` section, on the program's clock.
-Each change is a new catalog, stamped with the program frame it takes effect
-on, so a player applies it when it plays that frame, and a viewer who joins
-late reads the composition in force. The catalog also lists the program's
-video and audio renditions, each with `"broadcast": "."`, so a player that
-knows no compositions plays the program from it, as it does at
-`<broadcast>`. The section's format is the studio's own until hang specifies
-a composition:
-
-```json
-{
-  "video": {
-    "renditions": {
-      "video": { "broadcast": ".", "codec": "avc1.640028", "codedWidth": 1920, "codedHeight": 1080 }
-    }
-  },
-  "audio": {
-    "renditions": {
-      "audio": { "broadcast": ".", "codec": "opus", "sampleRate": 48000, "numberOfChannels": 2 }
-    }
-  },
-  "sync": { "clock": { "wall": 1751846400000000, "timescale": 1000000 }, "interval": 2000 },
-  "live.kixel.studio.composition": {
-    "version": 2,
-    "canvas": { "width": 1920, "height": 1080 },
-    "start": 10000000,
-    "program": { "broadcast": ".", "instance": "5c1f0e3a9b7d4e21a8f6c0d3b2e19f47" },
-    "sources": {
-      "camera": { "broadcast": "source/camera", "priority": -10, "toggle": true },
-      "mic": { "broadcast": "source/mic", "sound": { "gain": 1.0, "delay": "80ms" } },
-      "alice": {
-        "broadcast": "../guests/alice/camera.hang",
-        "instance": "9e4b7c21d0a3f6e85b1c2d4f7a9e0b36",
-        "offset": -1500000,
-        "sound": { "gain": 0.8, "pan": -0.5 }
-      }
-    },
-    "pictures": [
-      {
-        "source": "camera",
-        "rect": { "x": 1440.0, "y": 760.0, "width": 400.0, "height": 225.0 },
-        "filters": [{ "kind": "opacity", "amount": 0.9 }],
-        "keyframes": [{ "at": "1s", "x": 600.0 }]
-      },
-      { "source": "alice", "rect": { "x": 40.0, "y": 760.0, "width": 400.0, "height": 225.0 } }
-    ]
-  }
-}
-```
-
-- `version` is 2. A player refuses any other loudly and plays the program
-  alone, as it does a composition in a catalog whose track has no timescale,
-  which says nothing of when an update applies. Version 1 was the layer
-  layout, a track of the program's broadcast naming its tracks.
-- `canvas` is the program's size, which pictures are placed on in pixels.
-- `start` is when the scene on program went on, in microseconds on the media
-  clock: the moment its pictures' keyframes play from.
-- `program` names the program's broadcast, and `sources` each source
-  published independently that a picture shows or the program's audio plays,
-  by source name. Each `broadcast` is relative to the composition's path, as
-  hang's references are, so `.` is the program and `..` walks up a segment.
-  An `instance` names the stream it describes, left out when the relay minted
-  the one the studio reads.
-- A source's `offset`, in microseconds (0 if absent), is added to its
-  broadcast's timestamps to put them on the program's clock. A local source
-  is stamped on that clock, at 0. A guest keeps a timeline of its own, so its
-  offset is where the studio played it: a new composition follows it once it
-  moves more than 10 ms, and a guest who joins again, as a new instance, gets
-  a new one. A guest the studio shows nothing of, such as one offline, is
-  left out with its pictures until it shows again. A still,
-  such as another studio's published image, has no moment, so without sound
-  its offset is 0.
-- A source's `sound`, when the audio scene on program holds it, is the
-  `gain`, `muted`, `pan`, and `delay` it plays at.
-- A source's `priority` (0 if absent) ranks its tracks against the
-  program's: a player subscribes to each of them at hang's priority for its
-  kind (60 for video, 80 for audio) plus it, saturating, so under congestion
-  one below 0 degrades first. `toggle` (`false` if absent) lets a viewer
-  switch the source off, which unsubscribes it and drops its pictures and
-  sound.
-- `pictures` lists each layer of the scene on program, then of the
-  always-on-top ones, showing a published source, back to front over the
-  program, shown or hidden. Each is a layer as the scene file writes it: its
-  `source` names a key of `sources` (the source a clone shows), and its
-  `crop` and `filters` fold in its source's own. While the show goes out in
-  both formats, each is placed as the landscape picture places it, hidden
-  when shown in portrait alone: the composition lists only the program's
-  landscape renditions. The portrait picture's renditions draw the published
-  sources in, and carry the program's audio, without the sources' own sound.
-
-A take changes the composition on the frame the program starts showing the
-new scene, so the published sources of the scene leaving go off and those of
-the scene coming in go on at once, even through a transition. A published
-scene named `composition` would publish where the composition is, so it does
-not publish.
-
-#### Watching
-
-`moq-studio --watch https://relay.example/anon --broadcast my-show` plays a
-studio's composition in a window as a viewer sees it: the program at
-`my-show`, with each picture over it and each sound mixed with it. The URL
-names the relay as `--connect` does, and must reach every broadcast the
-composition lists, guests' included; `--connect-token` and the `--quic-*`
-flags apply to it, and `--connect`, `--failover`, and `--room` are refused
-beside it. It is a prototype for settling the composition's format, which
-goes once `moq play` plays compositions.
-
-- Each catalog's composition takes effect when the program plays the frame
-  the catalog is stamped with, a catalog without one plays the program alone
-  from there, as does a catalog that ends or fails at once, and a
-  composition's pictures' keyframes play from its `start`.
-- Each source plays its own broadcast on the program's clock, its timestamps
-  moved by its `offset`: a picture shows when the program's picture stamped
-  alike does, and a sound plays with the program's sound stamped alike, at
-  its `gain`, `muted`, `pan`, and `delay`. A frame too late for its moment is
-  dropped. A new offset plays on without fetching the broadcast again. A
-  source's sound is fetched only while the composition gives it a `sound`,
-  and gaining or losing one does not fetch its picture again.
-- A source whose `instance` another stream replaced shows nothing until a
-  composition names the new one, and a composition naming another program
-  stream waits for it, so neither plays on a timeline its offset is not for.
-- A broadcast without a composition, or with one of another `version`, in an
-  untimed catalog, or one it cannot place, such as one listing a broadcast
-  above the relay URL's path, plays its program alone; the window says why
-  for the latter.
-- Each source the composition lets a viewer `toggle` has a switch in the
-  window's top-right corner, on until switched off. Off, it is not fetched,
-  and neither its pictures nor its sound play; the switch holds across
-  compositions, and a source the composition no longer lets a viewer toggle
-  plays, whatever its switch said.
-- Each source is fetched at its `priority`: hang's priority for each of its
-  tracks' kinds plus it, so under congestion the lowest-ranked sources
-  degrade first. A new composition changing only a priority moves the
-  fetch in place, never opening the broadcast again.
-- Sound needs a build with `capture`; without it the window says so in the
-  log and plays the pictures alone.
 
 ### Recording
 
-The record button in the title bar, on any page, saves the program at the
-canvas size, or the scene picked in Settings, Recording at its own size,
+The record button in the title bar, on any page, saves the program or the
+scene picked in Settings, Recording at the show's canvas size
 to `<show> <UTC start time> [<recording ID>].mp4` in the `--recordings` directory,
 live or not. The recording has an encoder of its own, opened only while it
 records, at full quality whatever the uplink grants the live stream, as OBS's
@@ -1950,7 +1673,7 @@ guest who leaves finishes their file, and one who joins again goes on in a new
 one, numbered after the first, since each join is a new broadcast with a
 timeline of its own. A source added while recording
 starts its file then, and one removed finishes its file then. A new canvas
-size or frame rate, a recorded scene of another size, or a capture that
+size or frame rate, or a capture that
 changes size or color space, moves the video to a new track, so the recording
 or that source goes on in a new file,
 numbered after the first, since players show only one video track. Every
@@ -2057,8 +1780,7 @@ the studio.
 
 ## Effects
 
-The window draws effects of its own, which never reach the program, a
-published scene, or a recording:
+The window draws effects of its own, which never reach the program or a recording.
 
 - The program's tally frame glows blue while the studio is connected to a
   relay, the record dot pulses, and each cut or transition, from a pad, the
@@ -2179,9 +1901,6 @@ do and where. **It is meant to go dark** stops watching it, as
 `expect_dark` in its `[video]` table, and **Warn when it goes dark** in the
 inspector's More, under Its source, watches it again.
 
-A source published independently reaches viewers on its own track, which
-shows the dark at once.
-
 ### A picture that stalls
 
 A camera or broadcast can also stop sending pictures, so the program repeats
@@ -2201,29 +1920,24 @@ The Health window, from the health dot's **Details**, grades the stream every se
 `hang::health` shares with the rest of the stack, and lists each problem
 with its cause in plain words: a relay is unreachable, the uplink is
 congested or losing packets, the relay is far away, the encoder is behind or
-stuck, a source stalled (a camera or broadcast the program or a published
-scene draws, or a microphone or system audio that the audio scene on program
-or one a published scene carries plays: unmuted and held by it), a source
-one of them shows or plays failed or, as a media file that does not loop,
-played to its end, a camera, display, or window one of them shows
-[went dark](#a-capture-gone-dark), a browser source one of them shows is uploaded from memory
+stuck, a camera or broadcast the program draws has stalled, a microphone or
+system audio in the program mix has stalled, a source on air failed or played
+to its end, a camera, display, or window on air
+[went dark](#a-capture-gone-dark), a browser source on air is uploaded from memory
 rather than copied on the GPU, or viewers are late, stalling, or cannot decode
 a track. A relay lost while the other serves is
 degraded, since viewers have nothing left to fall back to; with none serving
-it is unhealthy. A problem with a published scene's broadcast, or a source
-only it shows or plays, names the scene.
-Below that it shows:
+it is unhealthy. The window also shows the following details.
 
 - **Relays**: each relay's state, and the protocol its session negotiated.
 - **Uplink**: the round trip to the first connected relay, the bandwidth the
-  connection estimates it can carry, the media every broadcast's tracks write, and
+  connection estimates it can carry, the media the program sends, and
   the share lost and resent. Loss and headroom are graded only while someone
   watches, since the relay pulls nothing otherwise. Source tracks never reach
   the relay, so they are left out of the media.
 
-Then, for the program's broadcast, whose tracks include the portrait
-picture's renditions while the show goes out in both, and each published
-scene's, each with its own viewers:
+The program's broadcast includes the portrait renditions when the show goes
+out in both formats. The window reports these details for the broadcast.
 
 - **Watching**: the sessions subscribed to it, from the relays'
   `.stats` broadcasts. A relay shares those only with a connection allowed to
@@ -2234,10 +1948,8 @@ scene's, each with its own viewers:
 - **Tracks**: each track's share of the connection's bandwidth (**Granted**,
   or "off" for a rendition the share cannot fund), its bitrate and frame rate,
   and, from viewers that report, the lowest bitrate any received, its worst
-  grade, and the latency from the program clock to the slowest viewer. A
-  published scene lists the program's audio, graded where the program writes
-  it. Latency compares the two hosts' wall
-  clocks, so keep both synced.
+  grade, and the latency from the program clock to the slowest viewer.
+  Latency compares the two hosts' wall clocks, so keep both synced.
 - **Viewers**: each viewer that reports, with its round trip and latency.
   The studio reads 64 at most per broadcast, a sample the grades
   rest on: it counts the rest, and a reader one frees goes to the next viewer
@@ -2246,46 +1958,34 @@ scene's, each with its own viewers:
 Last, **Sources** lists each source's own tracks, grouped by source; a still
 image or color carries no media to grade.
 
-Each catalog asks viewers to report beneath its broadcast, under
-`<broadcast>/viewers/` or `<broadcast>/<scene>/viewers/`: a viewer publishes
-`<broadcast>/viewers/<name>.echo`, as `moq export --echo <name>` does. The relay decides who may publish there, as for any broadcast.
+Landscape and portrait viewers report under the same `<broadcast>/viewers/`
+prefix. A viewer publishes `<broadcast>/viewers/<name>.echo`, as
+`moq export --echo <name>` does. The relay decides who may publish there, as
+for any broadcast.
 
 ## Virtual camera
 
 The **Virtual camera** toggle in Settings, Destinations, shows the program as a
 camera that video-call and conferencing apps can pick, at the canvas size and
-frame rate, with each [published source](#published-independently) drawn
-over it as viewers see it. Each published scene has a toggle of its own in
-Settings, Destinations, under Published scenes,
-showing that scene at its own size as a camera of its own, so an app
-can pick the program or any published scene. A camera stays on until you
-turn it off or quit; it is not saved in the scene file. A scene's camera
-turns off when you stop publishing or rename the scene. A picture is copied
-for a camera only while an app reads it, and a scene's camera has the scene
-drawn only then. Changing the size or frame rate of what a camera
-shows reopens it at the new one, so an app reading it opens it again. Studio's
-Add leaves the studio's cameras out while they are on, so one
-cannot be added as a source of the picture it shows.
+frame rate. The camera stays on until you turn it off or quit. Studio copies
+frames only while an app reads the camera. Changing the canvas size or frame
+rate reopens the camera, so the app must open it again. Studio hides the
+camera in Add while it is on to prevent a feedback loop.
 
-- **Linux:** a PipeWire camera named "kixel.live Studio" for the program, and
-  "kixel.live Studio: <scene>" for a scene (needs the `pipewire` feature), which
-  browsers and other PipeWire-aware apps list beside your other cameras.
-  Without PipeWire, each camera writes to the first
+- **Linux** offers a PipeWire camera named "kixel.live Studio" with the
+  `pipewire` feature. Without PipeWire, Studio writes to the first
   [v4l2loopback](https://github.com/v4l2loopback/v4l2loopback) device that
-  takes its size and that no other camera of the studio holds, for apps that
-  open `/dev/video*` directly. The studio never loads that module, since it
-  needs root. Load a device for each camera you turn on, such as two:
-  `sudo modprobe v4l2loopback devices=2 exclusive_caps=1,1 card_label="kixel.live Studio","kixel.live Studio 2"`.
+  accepts the canvas size, for apps that open `/dev/video*` directly.
+  Loading the module needs root. To create one device, run
+  `sudo modprobe v4l2loopback devices=1 exclusive_caps=1 card_label="kixel.live Studio"`.
 - **macOS:** a camera extension the app carries. The first time you turn a
   camera on, macOS asks you to allow it in System Settings > General > Login
   Items & Extensions > Camera Extensions, which needs the app in
   Applications; then turn the camera off and on again. From then on apps list
-  "kixel.live Studio", the program's camera, even while the studio is closed,
-  when it shows nothing, and "kixel.live Studio: <scene>" while a scene's
-  camera is on. A newer app replaces the extension, without a restart, the
-  first time you turn a camera on after updating. Only the app feeds the
-  extension's cameras, so the studio run from a build outside the app has no
-  virtual camera.
+  "kixel.live Studio" even while Studio is closed, when it shows nothing. A
+  newer app replaces the extension the first time you turn the camera on
+  after updating. Only the app feeds the extension, so Studio run from a
+  build outside the app has no virtual camera.
 - **Windows:** not available yet.
 
 ## Driving the studio

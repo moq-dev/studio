@@ -58,8 +58,7 @@ eframe = { version = "0.36", default-features = false, features = ["accesskit", 
 egui = "0.36"
 # The kit's icons, Lucide's SVGs, drawn at whatever size and scale they are shown.
 egui_extras = { version = "0.36", default-features = false, features = ["svg"] }
-# `--watch` awaits the composition broadcast's catalog.
-hang = { workspace = true, features = ["async"] }
+hang = { workspace = true }
 # The system's Videos folder, where a show kept in the app's storage records:
 # XDG user dirs on Linux, Movies on macOS, the known folder on Windows.
 dirs = "6.0"
@@ -204,6 +203,7 @@ resvg = { version = "0.50", default-features = false }
 
 [dev-dependencies]
 egui_kittest = { version = "0.36", features = ["eframe", "wgpu"] }
+hang = { workspace = true, features = ["async"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # A clock that moves wall time too, which renewed tokens' expiries read.
 kio = { workspace = true, features = ["manual"] }

@@ -86,9 +86,10 @@ impl Interact {
 		scene: Option<(&str, Duration)>,
 		only: Option<(&Layer, usize)>,
 	) -> Vec<(String, Input)> {
-		let Some(size) = collection.canvas(scene.map(|(name, _)| name)) else {
+		if scene.is_some_and(|(name, _)| collection.scene(name).is_none()) {
 			return Vec::new();
-		};
+		}
+		let size = collection.canvas;
 		let on_canvas = |pos: egui::Pos2| {
 			let x = (pos.x - image.min.x) / image.width() * size.width as f32;
 			let y = (pos.y - image.min.y) / image.height() * size.height as f32;
@@ -422,32 +423,24 @@ impl Interact {
 }
 
 /// The items of `scene`, given as a scene's name and how long it has been on,
-/// then of the top layer when the scene is the program's size, as the preview
-/// draws them, back to front, each where its keyframes have it.
+/// then of the top layer, back to front, each where its keyframes have it.
 fn shown<'a>(collection: &'a Collection, scene: Option<(&str, Duration)>) -> Vec<Cow<'a, Item>> {
 	let since = scene.map_or(Duration::ZERO, |(_, since)| since);
-	layers(collection, scene.map(|(name, _)| name))
-		.iter()
-		.flat_map(|layer| collection.items(layer).unwrap_or_default())
+	layers(scene.map(|(name, _)| name))
+		.flat_map(|layer| collection.items(&layer).unwrap_or_default())
 		.map(|item| item.posed(since))
 		.collect()
 }
 
-/// The lists [`shown`] draws, back to front: `scene`'s, then the top layer's
-/// when the scene is the program's size.
-fn layers(collection: &Collection, scene: Option<&str>) -> Vec<Layer> {
-	let mut layers: Vec<Layer> = scene.map(Layer::scene).into_iter().collect();
-	if collection.canvas(scene).map(|canvas| canvas.size()) == Some(collection.canvas.size()) {
-		layers.push(Layer::top());
-	}
-	layers
+fn layers(scene: Option<&str>) -> impl Iterator<Item = Layer> {
+	scene.map(Layer::scene).into_iter().chain([Layer::top()])
 }
 
 /// Where the item at `index` of `layer` is among those [`shown`] draws, if
 /// it is drawn.
 fn slot(collection: &Collection, scene: Option<&str>, layer: &Layer, index: usize) -> Option<usize> {
 	let mut before = 0;
-	for drawn in layers(collection, scene) {
+	for drawn in layers(scene) {
 		let items = collection.items(&drawn).unwrap_or_default();
 		if drawn == *layer {
 			return (index < items.len()).then_some(before + index);
@@ -696,8 +689,7 @@ mod tests {
 	}
 
 	/// The pointer lands on the topmost visible page, scaled into its own
-	/// pixels however it is stretched on the canvas, the top layer's only over
-	/// a scene of the program's size.
+	/// pixels however it is stretched on the canvas, including on the top layer.
 	#[test]
 	fn the_pointer_lands_on_the_topmost_page() {
 		let mut collection = Collection::new();
@@ -771,14 +763,6 @@ mod tests {
 			page_at(&collection, None, None, 1720.0, 680.0).map(|hit| hit.page),
 			Some("chat".into())
 		);
-		// But not over a scene of another size, which the preview draws
-		// without it.
-		collection.scenes[0].size = Some(moq_scene::Size {
-			width: 1920,
-			height: 1200,
-		});
-		assert_eq!(at(&collection, 1720.0, 680.0), Some(("alerts".into(), 716, 377)));
-		collection.scenes[0].size = None;
 
 		// A captured pointer maps onto its page past the edges.
 		let place = Place {

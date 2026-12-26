@@ -60,9 +60,6 @@ const LIFETIMES: [(Duration, &str); 4] = [
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Restart {
 	Canvas(Canvas),
-	/// The scene of this name, published, to this size or the program's: by
-	/// name, as an undo or reload while the restart waits may move it.
-	Scene(String, Option<moq_scene::Size>),
 	/// A portrait show turned to this landscape canvas, as switching off
 	/// Both formats does, which then switches the mod off.
 	Landscape(Canvas),
@@ -448,9 +445,6 @@ impl Panels {
 							Setting::Show => self.show_pane(ui),
 							Setting::Destinations => {
 								self.destinations_pane(ui);
-								if self.controls.mods.on(Mod::Published) {
-									self.published(ui);
-								}
 							}
 							Setting::Recording => self.recording(ui),
 							Setting::Hotkeys => self.hotkeys(ui, fx),
@@ -527,12 +521,12 @@ impl Panels {
 	}
 
 	/// Settings, Show: the format, the canvas size and frame rate by name or
-	/// by number, how every scene goes on air, and each scene's own size.
+	/// by number, and how every scene goes on air.
 	fn show_pane(&mut self, ui: &mut Ui) {
-		let (current, scenes, both) = {
+		let (current, both) = {
 			let state = self.engine.state.lock().unwrap();
 			let collection = state.collection();
-			(collection.canvas, collection.scenes.clone(), collection.portrait)
+			(collection.canvas, collection.portrait)
 		};
 		let shown = self.canvas.unwrap_or(current);
 		let mut wanted = None;
@@ -595,15 +589,6 @@ impl Panels {
 			},
 		);
 
-		let resized = match self.controls.mods.on(Mod::Published) {
-			true => {
-				rule(ui);
-				ui.add_space(10.0);
-				self.scene_sizes(ui, current, &scenes)
-			}
-			false => None,
-		};
-
 		let on_air = self.engine.on_air() != crate::engine::OnAir::Off;
 		if on_air {
 			ui.add_space(16.0);
@@ -613,21 +598,7 @@ impl Panels {
 			);
 		}
 
-		let restart = match (wanted, resized) {
-			(Some(canvas), _) if canvas != current => Some(Restart::Canvas(canvas)),
-			(_, Some((index, size))) => {
-				// Only a published scene encodes, so only its size restarts anything.
-				let name = scenes[index].name.clone();
-				match scenes[index].published && on_air {
-					true => Some(Restart::Scene(name, size)),
-					false => {
-						self.apply_restart(Restart::Scene(name, size));
-						None
-					}
-				}
-			}
-			_ => None,
-		};
+		let restart = wanted.filter(|canvas| *canvas != current).map(Restart::Canvas);
 		match (restart, on_air) {
 			(Some(restart), true) => self.restart = Some(restart),
 			(Some(restart), false) => self.apply_restart(restart),
@@ -714,99 +685,6 @@ impl Panels {
 		apply
 	}
 
-	/// Each scene with a size of its own, editable, and a way to give one
-	/// its own; the scene whose size changed, if any, by index.
-	fn scene_sizes(
-		&mut self,
-		ui: &mut Ui,
-		program: Canvas,
-		scenes: &[Scene],
-	) -> Option<(usize, Option<moq_scene::Size>)> {
-		let own = scenes.iter().filter(|scene| scene.size.is_some()).count();
-		let count = match own {
-			0 => "Every scene is the program's size".to_string(),
-			1 => "1 scene has its own size".to_string(),
-			own => format!("{own} scenes have their own size"),
-		};
-		let mut action = None;
-		let id = ui.make_persistent_id("scene sizes");
-		let top = ui.cursor().top();
-		let mut sizes = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
-		// Found by the palette, it opens to show what it holds.
-		if seeking(ui.ctx(), SCENE_SIZES) {
-			sizes.set_open(true);
-		}
-		let (toggle, label, _) = sizes
-			.show_header(ui, |ui| {
-				let label = ui.label(RichText::new(SCENE_SIZES).font(kit::ui_strong(13.5)).color(kit::TEXT));
-				ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-					ui.label(RichText::new(count).font(kit::ui(12.0)).color(kit::DIM));
-				});
-				label.id
-			})
-			.body(|ui| {
-				for (index, scene) in scenes.iter().enumerate() {
-					let Some(size) = scene.size else { continue };
-					let current = (size.width, size.height);
-					let (mut width, mut height) = self.sizes.get(&scene.name).copied().unwrap_or(current);
-					// By name, so an edit under way stays on its scene as others
-					// come and go.
-					ui.push_id(&scene.name, |ui| {
-						ui.horizontal(|ui| {
-							ui.add(Icon::Scene.image(14.0, kit::DIM));
-							ui.label(&scene.name);
-							ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-								if ui
-									.add(IconButton::new(Icon::Close, "Back to the program's size").small())
-									.clicked()
-								{
-									action = Some((index, None));
-								}
-								let edited = (width, height) != current;
-								if ui.add_enabled(edited, egui::Button::new("Apply")).clicked() {
-									action = Some((index, Some(moq_scene::Size { width, height })));
-								}
-								ui.add(kit::Number::new(egui::DragValue::new(&mut height).range(2..=16384)).label("H"));
-								ui.add(kit::Number::new(egui::DragValue::new(&mut width).range(2..=16384)).label("W"));
-							});
-						})
-					});
-					match (width, height) == current {
-						true => self.sizes.remove(&scene.name),
-						false => self.sizes.insert(scene.name.clone(), (width, height)),
-					};
-				}
-				let others: Vec<(usize, &Scene)> = scenes
-					.iter()
-					.enumerate()
-					.filter(|(_, scene)| scene.size.is_none())
-					.collect();
-				if !others.is_empty() {
-					ui.menu_button("Give a scene its own size", |ui| {
-						for (index, scene) in others {
-							if ui.button(&scene.name).clicked() {
-								// The other format's, the size a second picture most
-								// often wants.
-								let turned = moq_scene::Size {
-									width: program.height,
-									height: program.width,
-								};
-								action = Some((index, Some(turned)));
-							}
-						}
-					});
-				}
-				help(
-					ui,
-					"A scene of another size cannot go on air. Publish it as its own broadcast instead, under Destinations, with Published scenes on in MODS.",
-				);
-			});
-		toggle.labelled_by(label.inner);
-		let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
-		sought(ui, SCENE_SIZES, rect);
-		action
-	}
-
 	/// Ask before a change that restarts encoders applies on air.
 	fn confirm_restart(&mut self, ctx: &egui::Context) {
 		let Some(restart) = self.restart.clone() else { return };
@@ -815,7 +693,6 @@ impl Panels {
 				"The program goes to {}x{} at {} fps.",
 				canvas.width, canvas.height, canvas.framerate
 			),
-			Restart::Scene(name, _) => format!("Scene `{name}` publishes at its new size."),
 			Restart::Landscape(canvas) => format!(
 				"The show turns to landscape, {}x{} at {} fps, as {} goes off.",
 				canvas.width,
@@ -881,31 +758,6 @@ impl Panels {
 				}
 				result
 			}
-			Restart::Scene(name, size) => match state.collection().scenes.iter().position(|scene| scene.name == name) {
-				Some(index) => {
-					// The program's size, while the show goes out in portrait
-					// too, follows the program's, so the scene keeps its
-					// portrait picture and can still go on program.
-					let program = state.collection().canvas;
-					let size = size.filter(|size| {
-						!state.collection().portrait || (size.width, size.height) != (program.width, program.height)
-					});
-					let label = match size {
-						Some(size) => format!("Size scene `{name}` {}x{}", size.width, size.height),
-						None => format!("Size scene `{name}` as the program"),
-					};
-					let result = edit(&mut state, label, None, |draft| draft.set_size(index, size));
-					if result.is_ok() {
-						self.sizes.remove(&name);
-						// Given its own size, its layers shown only in portrait go.
-						if size.is_some() {
-							self.deselect_item();
-						}
-					}
-					result
-				}
-				None => Err(anyhow::anyhow!("the scene is gone")),
-			},
 		};
 		drop(state);
 		self.check(result);
@@ -1129,7 +981,7 @@ impl Panels {
 		row(
 			ui,
 			"Picture",
-			"The program is what viewers see. A scene records at its own size, in a new file when it changes.",
+			"Record the program or a single scene at the show's size.",
 			|ui| {
 				egui::ComboBox::from_id_salt("recorded scene")
 					.selected_text(picked.as_deref().unwrap_or("The program"))
@@ -1581,147 +1433,9 @@ impl Panels {
 		}
 	}
 
-	/// What Published scenes keeps under Settings, Destinations, while on:
-	/// scenes and sources published on their own, and each published scene's
-	/// virtual camera.
-	pub(super) fn published(&mut self, ui: &mut Ui) {
-		let engine = self.engine.clone();
-		let (scenes, sources, published) = {
-			let state = engine.state.lock().unwrap();
-			let collection = state.collection();
-			let sources: Vec<String> = collection
-				.sources
-				.iter()
-				.filter(|(_, source)| source.independent())
-				.map(|(name, _)| name.clone())
-				.collect();
-			(collection.scenes.clone(), sources, collection.published.clone())
-		};
-
-		let mut scene_publish = None;
-		row(
-			ui,
-			PUBLISH,
-			"It stays live whatever is on air, at its own size. Each one costs an encoder of its own.",
-			|ui| {
-				let others: Vec<(usize, &Scene)> = scenes
-					.iter()
-					.enumerate()
-					.filter(|(_, scene)| !scene.published)
-					.collect();
-				add_menu(
-					ui,
-					"Publish a scene",
-					others.iter().map(|(index, scene)| (*index, scene.name.as_str())),
-					|index| {
-						scene_publish = Some((index, true));
-					},
-				);
-				for (index, scene) in scenes.iter().enumerate().rev().filter(|(_, scene)| scene.published) {
-					if chip(ui, &scene.name, "Stop publishing it") {
-						scene_publish = Some((index, false));
-					}
-				}
-			},
-		);
-		let mut source_publish = None;
-		row(
-			ui,
-			"Publish a source independently",
-			"Viewers and services fetch it on its own. It leaves the program and the audio the studio encodes, though Listen still hears it.",
-			|ui| {
-				let others = sources.iter().filter(|name| !published.contains_key(*name));
-				add_menu(
-					ui,
-					"Publish a source",
-					others.map(|name| (name.clone(), name.as_str())),
-					|name| {
-						source_publish = Some((name, true));
-					},
-				);
-				for name in published.keys().rev() {
-					if chip(ui, name, "Stop publishing it independently") {
-						source_publish = Some((name.clone(), false));
-					}
-				}
-			},
-		);
-		// Here too, as a sound alone has no layer to inspect.
-		let mut viewers_asked = None;
-		for (name, viewers) in &published {
-			labeled(
-				ui,
-				name,
-				"How viewers may treat it, published independently.",
-				NAME,
-				|ui| {
-					ui.vertical(|ui| {
-						if let Some(asked) = viewers_ui(ui, name, *viewers, &mut self.gestures) {
-							viewers_asked = Some((name.clone(), asked));
-						}
-					});
-				},
-			);
-		}
-		if let Some((index, published)) = scene_publish {
-			let name = scenes[index].name.clone();
-			let label = match published {
-				true => format!("Publish scene `{name}`"),
-				false => format!("Stop publishing scene `{name}`"),
-			};
-			// The scene as it is under the lock that edits it, found by name,
-			// so a reload since the copy above is kept.
-			let mut state = engine.state.lock().unwrap();
-			let result = match state.collection().scenes.iter().position(|scene| scene.name == name) {
-				Some(index) => {
-					let scene = state.collection().scenes[index].clone();
-					edit(&mut state, label, None, |draft| {
-						draft.set_scene(index, Scene { published, ..scene })
-					})
-				}
-				None => Err(anyhow::anyhow!("the scene is gone")),
-			};
-			drop(state);
-			self.check(result);
-		}
-		if let Some((name, (viewers, label, gesture))) = viewers_asked {
-			let mut state = engine.state.lock().unwrap();
-			let result = edit(&mut state, label, gesture, |draft| viewers.apply(draft, &name));
-			drop(state);
-			self.check(result);
-		}
-		if let Some((name, published)) = source_publish {
-			let verb = if published { "Publish" } else { "Stop publishing" };
-			let mut state = engine.state.lock().unwrap();
-			let result = edit(&mut state, format!("{verb} `{name}` independently"), None, |draft| {
-				draft.set_published(&name, published.then(Default::default))
-			});
-			drop(state);
-			self.check(result);
-		}
-
-		for scene in scenes.iter().filter(|scene| scene.published) {
-			self.camera(ui, Some(&scene.name));
-		}
-	}
-
-	/// The virtual camera of the program, or of the published scene `scene`:
-	/// a toggle, and how it is doing while on.
-	pub(super) fn camera(&mut self, ui: &mut Ui, scene: Option<&str>) {
-		let camera = self.engine.state.lock().unwrap().camera(scene);
+	pub(super) fn camera(&mut self, ui: &mut Ui) {
+		let camera = self.engine.state.lock().unwrap().camera();
 		let mut on = camera.is_some();
-		let (title, help, named) = match scene {
-			None => (
-				"Virtual camera".to_string(),
-				"Shows the program as a camera that video-call apps can pick.".to_string(),
-				"virtual camera".to_string(),
-			),
-			Some(scene) => (
-				format!("`{scene}` as a camera"),
-				format!("Shows the published scene `{scene}` as a camera of its own."),
-				format!("scene `{scene}`'s virtual camera"),
-			),
-		};
 		let help = match &camera {
 			Some(camera) if camera.backend.is_empty() => match camera.error {
 				Some(_) => "It could not open.".to_string(),
@@ -1741,18 +1455,18 @@ impl Panels {
 				camera.sent,
 				camera.dropped,
 			),
-			None => help,
+			None => "Shows the program as a camera that video-call apps can pick.".to_string(),
 		};
 		let mut toggled = false;
-		row(ui, &title, &help, |ui| {
+		row(ui, "Virtual camera", &help, |ui| {
 			toggled = ui.add(kit::Toggle::new(&mut on)).changed();
 		});
 		if let Some(error) = camera.as_ref().and_then(|camera| camera.error.as_ref()) {
 			ui.label(RichText::new(error).font(kit::ui(12.0)).color(kit::ERR));
 		}
 		if toggled {
-			let result = self.engine.set_camera(scene, on);
-			let message = format!("{named} {}", if on { "on" } else { "off" });
+			let result = self.engine.set_camera(on);
+			let message = format!("virtual camera {}", if on { "on" } else { "off" });
 			self.report(result.map(|()| message));
 		}
 	}
@@ -1839,12 +1553,6 @@ struct Sought {
 	scrolled: bool,
 }
 
-/// The Show pane's disclosure of each scene's own size, by its name.
-pub(super) const SCENE_SIZES: &str = "Scene sizes";
-
-/// Destinations' row publishing a scene, which Published scenes adds.
-pub(super) const PUBLISH: &str = "Publish a scene as its own broadcast";
-
 /// Whether the palette found the setting called `name`, which has yet to
 /// light.
 pub(super) fn seeking(ctx: &egui::Context, name: &str) -> bool {
@@ -1914,12 +1622,6 @@ fn help_label(ui: &mut Ui, text: &str) {
 	ui.add(egui::Label::new(RichText::new(text).font(kit::ui(12.0)).color(kit::DIM)).wrap());
 }
 
-/// Words under a group of rows.
-fn help(ui: &mut Ui, text: &str) {
-	ui.add_space(6.0);
-	help_label(ui, text);
-}
-
 /// A note at the foot of a pane, after an info mark.
 fn note(ui: &mut Ui, text: &str) {
 	ui.horizontal(|ui| {
@@ -1948,46 +1650,6 @@ fn format_card(ui: &mut Ui, icon: Icon, name: &str, says: &str, on: bool) -> egu
 	painter.galley(pos2(x, rect.center().y - name.size().y - 2.0), name, kit::TEXT);
 	painter.galley(pos2(x, rect.center().y + 4.0), says, kit::DIM);
 	response
-}
-
-/// A published thing's tag, with a cross that stops it: whether the cross
-/// was clicked.
-fn chip(ui: &mut Ui, name: &str, stop: &str) -> bool {
-	let mut stopped = false;
-	egui::Frame::new()
-		.fill(kit::P2)
-		.stroke(Stroke::new(1.0, kit::LINE))
-		.corner_radius(8)
-		.inner_margin(egui::Margin {
-			left: 10,
-			right: 4,
-			top: 2,
-			bottom: 2,
-		})
-		.show(ui, |ui| {
-			ui.horizontal(|ui| {
-				ui.label(RichText::new(name).font(kit::ui(12.0)).color(kit::TEXT));
-				stopped = ui.add(IconButton::new(Icon::Close, stop).small()).clicked();
-			});
-		});
-	stopped
-}
-
-/// A plus that opens a menu of `items`, calling `picked` with the one picked.
-fn add_menu<'a, T>(ui: &mut Ui, name: &str, items: impl Iterator<Item = (T, &'a str)>, picked: impl FnOnce(T)) {
-	let items: Vec<(T, &str)> = items.collect();
-	let button = ui.add_enabled(!items.is_empty(), IconButton::new(Icon::Add, name).small());
-	let mut chosen = None;
-	egui::Popup::menu(&button).show(|ui| {
-		for (value, label) in items {
-			if ui.button(label).clicked() {
-				chosen = Some(value);
-			}
-		}
-	});
-	if let Some(chosen) = chosen {
-		picked(chosen);
-	}
 }
 
 /// One action's row: its name and what it does, and its keys on keycaps

@@ -30,15 +30,14 @@ pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Draws a [`Collection`]'s scenes: one texture for the scene in preview, one
 /// for the program, which a [`Transition`] takes from one scene to another,
-/// and one for each scene an output, such as a published broadcast or a
-/// recording, reads on its own.
+/// and one for a scene recorded on its own.
 ///
 /// The textures are plain [`wgpu::Texture`]s on the caller's device, so a UI
 /// shows them without a copy and an encoder reads them from the same memory.
 /// [`render`](Self::render) redraws them from the newest picture each source
 /// has, so a source that stalls repeats its last picture rather than holding
 /// up the canvas. Each source's picture is uploaded once however many scenes
-/// show it, and each scene is drawn at its own size.
+/// show it.
 ///
 /// Pixels are blended in the gamma-encoded space sources arrive in, as a
 /// broadcast switcher and CSS do, so a 50% fade is a 50% mix of the stored
@@ -50,7 +49,7 @@ pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// scene goes on program, separately when it goes into preview, for the
 /// preview, and when an output starts reading it, for that output.
 ///
-/// A scene a [`Source::Scene`] draws is drawn first, at its own size, into a
+/// A scene a [`Source::Scene`] draws is drawn first into a
 /// texture of its own that is transparent where it draws nothing, once per
 /// render however many items show it, and only while one that is drawn does.
 /// Its keyframes play from when the scene drawing it went on, so where two
@@ -58,16 +57,11 @@ pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// A [`Source::Program`] shows the program texture itself, drawn before
 /// anything showing it.
 ///
-/// A source published independently is left out of every texture, and drawn
-/// only as its [composition](crate::composition) places it: over the program, in
-/// [`layered`](Self::layered), and over the scene in preview, so each shows
-/// what viewers see.
-///
 /// A [`Thumbnail`] is drawn only while [`set_thumbnails`](Self::set_thumbnails)
 /// names it, into a texture of its own as large as its [`Detail`] asks,
 /// redrawn as often as it asks on the program clock, each on a render of its
 /// own so a strip of them spreads its cost. A scene on program is sampled
-/// from [`layered`](Self::layered), the one in preview from the preview while
+/// from [`program`](Self::program), the one in preview from the preview while
 /// it is drawn, and one drawn for an output from that output's texture,
 /// rather than drawn again. Thumbnails reach nothing else, and open no
 /// source: one shows what the collection's sources already deliver.
@@ -134,14 +128,12 @@ pub struct Compositor {
 /// preview, and the scenes they draw.
 struct View {
 	program: Program,
-	/// The scene in preview, at its own size.
+	/// The scene in preview.
 	preview: Target,
 	/// The textures scenes drawn through scene sources are drawn into, by
 	/// scene: as many as the last render drew it at different moments,
 	/// reused by the next.
 	nested: HashMap<String, Vec<Target>>,
-	/// Whether the last render drew layers over the program.
-	layered: bool,
 	/// Each scene with items in slots, by name: where its arrangement put
 	/// them as of the last render, and their glide there.
 	reflows: HashMap<String, Reflow>,
@@ -153,7 +145,6 @@ impl View {
 			program: Program::new(device, effects, canvas),
 			preview: Target::new(device, effects, canvas, "moq-scene preview"),
 			nested: HashMap::new(),
-			layered: false,
 			reflows: HashMap::new(),
 		}
 	}
@@ -165,15 +156,6 @@ impl View {
 			self.program.canvas = canvas;
 		} else {
 			self.program = Program::new(device, effects, canvas);
-		}
-	}
-
-	/// The program as viewers see it: with the layers of each source
-	/// published independently over it, while it has any showing.
-	fn layered(&self) -> &Target {
-		match &self.program.layered {
-			Some(layered) if self.layered => layered,
-			_ => &self.program.program,
 		}
 	}
 
@@ -228,9 +210,6 @@ struct Program {
 	incoming: Target,
 	/// The scene going out, drawn whole to slide it off the canvas.
 	outgoing: Target,
-	/// The program with the layers of each source published independently
-	/// over it, made once a render first draws one.
-	layered: Option<Target>,
 }
 
 impl Program {
@@ -241,12 +220,11 @@ impl Program {
 			program: target("moq-scene program"),
 			incoming: target("moq-scene incoming"),
 			outgoing: target("moq-scene outgoing"),
-			layered: None,
 		}
 	}
 }
 
-/// A scene an output, such as a broadcast or a recording, reads on its own,
+/// A scene an output reads on its own,
 /// as of the last [`render`](Compositor::render).
 pub struct Output {
 	/// What it was last drawn into, at its size then.
@@ -315,7 +293,7 @@ pub enum Thumbnail {
 	/// filters, or what a scene or program source shows.
 	Source(String),
 	/// The scene called this as the portrait picture shows it, while the
-	/// show goes out in portrait and the scene is the program's size.
+	/// show goes out in portrait.
 	Portrait(String),
 }
 
@@ -343,7 +321,7 @@ enum Shows<'a> {
 	/// The program, sampled.
 	Program,
 	/// The preview, showing the scene called this, sampled.
-	Preview(&'a str),
+	Preview,
 	/// The output reading the scene called this, sampled.
 	Output(&'a str),
 	/// The source called this.
@@ -516,7 +494,7 @@ impl effect::Library for Library<'_> {
 
 impl Compositor {
 	/// A compositor drawing a program of `canvas` on `device`, and every
-	/// scene at the program's size until [`fit`](Self::fit) says otherwise.
+	/// scene at the program's size.
 	///
 	/// Fails if the canvas is invalid or the device cannot hold a texture that
 	/// large.
@@ -558,7 +536,7 @@ impl Compositor {
 		self.view.program.canvas
 	}
 
-	/// Draw `collection`'s program and scenes at their sizes from the next
+	/// Draw `collection` on its canvas from the next
 	/// [`render`](Self::render) on. A program of a new size gets new textures
 	/// of that size, blank until drawn. A transition under way carries on.
 	///
@@ -566,15 +544,15 @@ impl Compositor {
 	/// hold a texture that large.
 	pub fn fit(&mut self, collection: &Collection) -> Result<(), Error> {
 		let program = collection.canvas;
-		let scenes = collection.scenes.iter().map(|scene| scene.canvas(program));
 		let portrait = collection.portrait_canvas();
-		let canvases: Vec<Canvas> = std::iter::once(program).chain(portrait).chain(scenes).collect();
-		for canvas in &canvases {
-			fits(&self.device, *canvas)?;
+		fits(&self.device, program)?;
+		let mut width = program.width;
+		let mut height = program.height;
+		if let Some(canvas) = portrait {
+			fits(&self.device, canvas)?;
+			width = width.max(canvas.width);
+			height = height.max(canvas.height);
 		}
-
-		let width = canvases.iter().map(|canvas| canvas.width).max().unwrap_or_default();
-		let height = canvases.iter().map(|canvas| canvas.height).max().unwrap_or_default();
 		self.effects.fit(width, height);
 		self.view.fit(&self.device, &self.effects, program);
 		self.portrait = match (portrait, self.portrait.take()) {
@@ -588,10 +566,7 @@ impl Compositor {
 		Ok(())
 	}
 
-	/// The scene in preview, at its own size, as of the last
-	/// [`render`](Self::render), under the top layer when it is the program's
-	/// size, with the pictures of their [composition](crate::composition) over
-	/// both.
+	/// The scene in preview under the top layer, as of the last [`render`](Self::render).
 	pub fn preview(&self) -> &wgpu::Texture {
 		&self.view.preview.texture
 	}
@@ -628,29 +603,19 @@ impl Compositor {
 		&self.view.program.program.texture
 	}
 
-	/// The program as viewers see it, as of the last [`render`](Self::render):
-	/// with each picture of its [composition](crate::composition) over it, or the
-	/// [`program`](Self::program) itself while it has none showing. Created
-	/// as the program is.
-	pub fn layered(&self) -> &wgpu::Texture {
-		&self.view.layered().texture
-	}
-
 	/// The portrait picture as viewers see it, as of the last
 	/// [`render`](Self::render), with its canvas, while the show goes out in
 	/// portrait: the scene on program, or the transition under way, as its
-	/// portrait arrangement places it. It carries no
-	/// [composition](crate::composition), so the pictures of sources published
-	/// independently are drawn into it, as in [`layered`](Self::layered).
+	/// portrait arrangement places it.
 	/// Created as the program is.
 	pub fn portrait(&self) -> Option<(&wgpu::Texture, Canvas)> {
 		let view = self.portrait.as_ref()?;
-		Some((&view.layered().texture, view.program.canvas))
+		Some((&view.program.program.texture, view.program.canvas))
 	}
 
 	/// How long the program scene had been on program as of the last
 	/// [`render`](Self::render): the moment of its items' keyframes the
-	/// program shows, and the composition's pictures play from.
+	/// program shows.
 	pub fn program_since(&self) -> Duration {
 		self.program_shown
 	}
@@ -1072,17 +1037,8 @@ impl Compositor {
 	/// through [`error`](Self::error); this fails only when a canvas itself
 	/// cannot be drawn.
 	pub fn render(&mut self, collection: &Collection, sources: &Sources, now: Instant) -> Result<(), Error> {
-		// A scene grown since the last `fit` would overrun what it sized.
-		let (width, height) = self.effects.fitted();
-		let grown = collection.scenes.iter().find(|scene| {
-			let canvas = scene.canvas(self.view.program.canvas);
-			canvas.width > width || canvas.height > height
-		});
-		if let Some(scene) = grown {
-			return Err(Error::Invalid(format!(
-				"scene `{}` is larger than the canvases the compositor was fit to",
-				scene.name
-			)));
+		if collection.canvas.size() != self.view.program.canvas.size() {
+			return Err(Error::Invalid("the canvas changed since the compositor was fit".into()));
 		}
 		let turned = collection.portrait_canvas();
 		if turned.map(|canvas| canvas.size()) != self.portrait.as_ref().map(|view| view.program.canvas.size()) {
@@ -1145,7 +1101,7 @@ impl Compositor {
 			if !output.draw {
 				continue;
 			}
-			let canvas = collection.canvas(Some(scene)).unwrap_or(program_canvas);
+			let canvas = program_canvas;
 			match &mut output.target {
 				Some(target) => resize(target, &self.device, &self.effects, canvas, "moq-scene output"),
 				None => output.target = Some(Target::new(&self.device, &self.effects, canvas, "moq-scene output")),
@@ -1176,17 +1132,9 @@ impl Compositor {
 			watched: &watched,
 			now,
 		};
-		let reads = pass.draw(
-			&mut self.view,
-			collection,
-			None,
-			&outputs,
-			&strip(landscape),
-			Some(keeping),
-		);
+		let reads = pass.draw(&mut self.view, collection, &outputs, &strip(landscape), Some(keeping));
 		if let (Some(view), Some(turned)) = (&mut self.portrait, turned) {
-			let program = self.view.program.program.picture.clone();
-			pass.draw(view, turned, Some((collection, program)), &[], &strip(portrait), None);
+			pass.draw(view, turned, &[], &strip(portrait), None);
 		}
 		self.previewed = self.previewing;
 
@@ -1238,8 +1186,7 @@ impl Compositor {
 			.iter()
 			.filter_map(|On(scene, since)| Some((collection.items(&Place::scene((*scene)?))?, *since)));
 		let top = (collection.items(&Place::top()).unwrap_or_default(), Duration::ZERO);
-		let roots = items.chain([top]).map(|(items, since)| (items, since, false));
-		for nest in &Nesting::of(Pictures::single(collection), roots).order {
+		for nest in &Nesting::of(collection, items.chain([top])).order {
 			let shown = Watched {
 				since: nest.since,
 				nested: true,
@@ -1263,7 +1210,7 @@ impl Compositor {
 		let mut left = std::mem::take(&mut self.keepers);
 		let mut keepers = HashMap::new();
 		for (number, scene) in collection.scenes.iter().enumerate() {
-			let canvas = scene.canvas(collection.canvas);
+			let canvas = collection.canvas;
 			for (index, item) in scene.items.iter().enumerate() {
 				if item.keep_clear.is_none() {
 					continue;
@@ -1321,11 +1268,11 @@ impl Compositor {
 			collection
 				.sources
 				.get(name)
-				.is_some_and(|source| source.plays_alike(&layer.source))
+				.is_some_and(|source| source == &layer.source)
 		});
 
 		for (name, source) in &collection.sources {
-			let Some(feed) = sources.get(name).filter(|feed| feed.source().plays_alike(source)) else {
+			let Some(feed) = sources.get(name).filter(|feed| feed.source() == source) else {
 				continue;
 			};
 			let taken = feed.take();
@@ -1529,7 +1476,7 @@ impl Compositor {
 			.iter()
 			.filter(|(_, output)| output.draw)
 			.filter_map(|(scene, output)| {
-				let shown = self.drawn(Pictures::single(collection), [Some(scene.as_str())]);
+				let shown = self.drawn(collection, [Some(scene.as_str())]);
 				Some((shown, output.start?))
 			})
 			.collect();
@@ -1614,24 +1561,19 @@ impl Compositor {
 			}
 		}
 		let outputs = self.outputs.iter().filter(|(_, output)| output.draw);
-		let landscape = Pictures::single(collection);
-		shown.extend(self.drawn(landscape, outputs.map(|(scene, _)| Some(scene.as_str()))));
+		shown.extend(self.drawn(collection, outputs.map(|(scene, _)| Some(scene.as_str()))));
 		let thumbnails = self.thumbnails.iter().filter(|(_, thumb)| thumb.due);
 		for (thumbnail, _) in thumbnails {
 			let (format, shows) = self.shows(collection, turned, thumbnail);
-			let pictures = match (format, turned) {
-				(Format::Portrait, Some(turned)) => Pictures {
-					collection: turned,
-					landscape: Some(collection),
-				},
-				_ => landscape,
+			let collection = match (format, turned) {
+				(Format::Portrait, Some(turned)) => turned,
+				_ => collection,
 			};
-			let collection = pictures.collection;
 			match shows {
-				Shows::Scene(scene) => shown.extend(self.drawn(pictures, [Some(scene)])),
+				Shows::Scene(scene) => shown.extend(self.drawn(collection, [Some(scene)])),
 				Shows::Source(source) => {
 					if let Some(Nested::Scene(scene)) = collection.nested(source) {
-						shown.extend(self.drawn(pictures, [Some(scene)]));
+						shown.extend(self.drawn(collection, [Some(scene)]));
 					}
 					shown.insert(collection.capture(source));
 					let video = collection.video.get(source);
@@ -1641,7 +1583,7 @@ impl Compositor {
 						video.into_iter().flat_map(|video| &video.filters),
 					);
 				}
-				Shows::Program | Shows::Preview(_) | Shows::Output(_) | Shows::Nothing => {}
+				Shows::Program | Shows::Preview | Shows::Output(_) | Shows::Nothing => {}
 			}
 		}
 		shown
@@ -1660,7 +1602,6 @@ impl Compositor {
 		let (format, collection, scene) = match thumbnail {
 			Thumbnail::Scene(scene) => (Format::Landscape, collection, scene),
 			Thumbnail::Portrait(scene) => {
-				let turned = turned.filter(|turned| turned.dual(&Place::scene(scene.as_str())));
 				let Some(turned) = turned else {
 					return (Format::Portrait, Shows::Nothing);
 				};
@@ -1680,7 +1621,7 @@ impl Compositor {
 		let shows = if self.program_scene.as_deref() == Some(scene) {
 			Shows::Program
 		} else if self.previewing && self.preview_scene.as_deref() == Some(scene) {
-			Shows::Preview(scene)
+			Shows::Preview
 		} else if format == Format::Landscape && self.outputs.get(scene).is_some_and(|output| output.draw) {
 			Shows::Output(scene)
 		} else {
@@ -1713,14 +1654,10 @@ impl Compositor {
 			let thumb = self.thumbnails.get_mut(&thumbnail).expect("listed above");
 			let since = now.saturating_duration_since(thumb.start.unwrap_or(now));
 			let canvas = match shows {
-				Shows::Scene(scene) | Shows::Output(scene) | Shows::Preview(scene) => collection.canvas(Some(scene)),
-				Shows::Program => Some(program),
+				Shows::Scene(_) | Shows::Output(_) | Shows::Preview | Shows::Program => Some(program),
 				Shows::Source(source) => {
 					let size = match collection.nested(source) {
-						Some(Nested::Scene(scene)) => collection
-							.canvas(Some(scene))
-							.map(|canvas| (canvas.width, canvas.height)),
-						Some(Nested::Program) => Some((program.width, program.height)),
+						Some(_) => Some((program.width, program.height)),
 						None => {
 							let layer = self.layers.get(collection.capture(source));
 							let picture = layer.and_then(|layer| layer.picture.as_ref());
@@ -1762,8 +1699,7 @@ impl Compositor {
 			false => vec![Cow::Borrowed(collection)],
 		};
 		let mut shown = HashSet::new();
-		let (landscape, turned) = (&pictures[0], pictures.get(1).map(|turned| &**turned));
-		for picture in each_picture(landscape, turned) {
+		for picture in &pictures {
 			// Named as `collection` names them, rather than as the pictures do.
 			let names = self.on_air_in(picture).into_iter();
 			let names = names.filter_map(|name| collection.sources.get_key_value(name));
@@ -1774,9 +1710,8 @@ impl Compositor {
 
 	/// The sources whose pictures program draws in one picture, as it places
 	/// its scenes, as [`on_air_sources`](Self::on_air_sources) says.
-	fn on_air_in<'a>(&self, pictures: Pictures<'a>) -> HashSet<&'a str> {
-		let collection = pictures.collection;
-		let mut shown = self.drawn(pictures, self.on_air().map(Some).chain([None]));
+	fn on_air_in<'a>(&self, collection: &'a Collection) -> HashSet<&'a str> {
+		let mut shown = self.drawn(collection, self.on_air().map(Some).chain([None]));
 		// Drawn through its source's filters alone.
 		if let Some((name, _)) = self.stinger().and_then(|name| collection.sources.get_key_value(name)) {
 			shown.insert(name);
@@ -1795,15 +1730,14 @@ impl Compositor {
 	/// each mask's, through clones.
 	fn drawn<'a, 'b>(
 		&self,
-		pictures: Pictures<'a>,
+		collection: &'a Collection,
 		scenes: impl IntoIterator<Item = Option<&'b str>>,
 	) -> HashSet<&'a str> {
-		let collection = pictures.collection;
 		let places = scenes.into_iter().map(|scene| Place {
 			scene: scene.map(str::to_string),
 		});
 		let mut shown = HashSet::new();
-		for item in pictures.drawn(places, false) {
+		for item in collection.visible(places, None) {
 			shown.insert(collection.capture(&item.source));
 			masks(collection, &mut shown, collection.filters(item));
 		}
@@ -1813,12 +1747,11 @@ impl Compositor {
 
 /// The landscape picture, `collection`, then the portrait one, `turned`,
 /// while the show goes out in it.
-fn each_picture<'a>(collection: &'a Collection, turned: Option<&'a Collection>) -> impl Iterator<Item = Pictures<'a>> {
-	let turned = turned.map(|turned| Pictures {
-		collection: turned,
-		landscape: Some(collection),
-	});
-	std::iter::once(Pictures::single(collection)).chain(turned)
+fn each_picture<'a>(
+	collection: &'a Collection,
+	turned: Option<&'a Collection>,
+) -> impl Iterator<Item = &'a Collection> {
+	std::iter::once(collection).chain(turned)
 }
 
 /// `thumbnails` without the picture each is in.
@@ -1847,36 +1780,25 @@ impl Pass<'_, '_> {
 	/// `outputs`, and `thumbnails`, from `collection` as that picture places
 	/// its scenes, the scenes they draw through scene sources included: in
 	/// the portrait picture, a scene source shows that scene's portrait
-	/// picture. In the portrait one, `landscape` is the landscape picture's
-	/// collection and drawn program, which a scene of its own size shows
-	/// what it draws from. With `keeping`, it also draws the picture under
+	/// picture. With `keeping`, it also draws the picture under
 	/// each item keeping clear that is due a read, and returns which.
 	fn draw(
 		&mut self,
 		view: &mut View,
 		collection: &Collection,
-		landscape: Option<(&Collection, Picture)>,
 		outputs: &[(On, Target)],
 		thumbnails: &[(Shows, Duration, Target)],
 		keeping: Option<Keeping>,
 	) -> Vec<Id> {
-		let (landscape, landscape_program) = landscape.unzip();
-		let pictures = Pictures { collection, landscape };
 		let (preview, program, switch) = (self.preview, self.program, self.switch);
-		// Each texture at its scene's size: a scene that does not exist, or no
-		// scene, at the program's.
 		let program_canvas = view.program.canvas;
-		let canvas_of = |scene: Option<&str>| collection.canvas(scene).unwrap_or(program_canvas);
 		let previewing = self.previewing;
-		let preview_canvas = canvas_of(preview.0);
-		// The top layer goes over a preview of what could go on program.
-		let preview_top = preview_canvas.size() == program_canvas.size();
 		if previewing {
 			resize(
 				&mut view.preview,
 				self.device,
 				self.effects,
-				preview_canvas,
+				program_canvas,
 				"moq-scene preview",
 			);
 		}
@@ -1885,9 +1807,6 @@ impl Pass<'_, '_> {
 		let mut roots = Vec::new();
 		if previewing {
 			roots.extend(preview.0.map(|scene| (Place::scene(scene), preview.1)));
-			if preview_top {
-				roots.push((Place::top(), Duration::ZERO));
-			}
 		}
 		for On(scene, since) in on_program(program, switch) {
 			roots.extend(scene.map(|scene| (Place::scene(scene), since)));
@@ -1909,35 +1828,15 @@ impl Pass<'_, '_> {
 				_ => None,
 			})
 			.collect();
-		let roots = roots.iter().map(|(place, since)| {
-			let landscaped = place
-				.scene
-				.as_deref()
-				.is_some_and(|scene| pictures.landscaped(false, scene));
-			let items = pictures.of(landscaped).items(place).unwrap_or_default();
-			(items, *since, landscaped)
-		});
-		let wholes = wholes
+		let roots = roots
 			.iter()
-			.map(|(item, since)| (std::slice::from_ref(item), *since, false));
-		let nesting = Nesting::of(pictures, roots.chain(wholes));
-		let targets = nested_targets(&mut view.nested, self.device, self.effects, pictures, &nesting);
-
-		// The pictures viewers draw over the program, which the preview draws
-		// over its scene too, so both show what viewers would see.
-		let program_layers = crate::composition::pictures(collection, program.0, true);
-		let preview_layers = crate::composition::pictures(collection, preview.0, preview_top);
-		view.layered = program_layers.iter().any(|item| item.visible);
-		if view.layered && view.program.layered.is_none() {
-			let target = Target::new(self.device, self.effects, program_canvas, "moq-scene layered");
-			view.program.layered = Some(target);
-		}
+			.map(|(place, since)| (collection.items(place).unwrap_or_default(), *since));
+		let wholes = wholes.iter().map(|(item, since)| (std::slice::from_ref(item), *since));
+		let nesting = Nesting::of(collection, roots.chain(wholes));
+		let targets = nested_targets(&mut view.nested, self.device, self.effects, program_canvas, &nesting);
 
 		let mut draw = Draw {
 			collection,
-			pictures,
-			landscaped: false,
-			prepared_landscaped: HashMap::new(),
 			effects: self.effects,
 			library: Library(self.layers),
 			frame: self.frame,
@@ -1946,7 +1845,6 @@ impl Pass<'_, '_> {
 			nesting: &nesting,
 			scenes: HashMap::new(),
 			program: None,
-			landscape_program,
 		};
 		// What the program shows is drawn first, then the program, then what
 		// shows it, then everything else.
@@ -1960,16 +1858,8 @@ impl Pass<'_, '_> {
 		for (index, (nest, target)) in late {
 			draw.nest(index, nest, target);
 		}
-		if let Some(layered) = view.program.layered.as_ref().filter(|_| view.layered) {
-			draw.size = program_canvas;
-			draw.target(layered);
-			let canvas = Rect::fill(&program_canvas);
-			draw.picture(layered, &view.program.program, canvas, canvas, 1.0);
-			draw.layers(layered, &program_layers, program.1);
-		}
 		if previewing {
-			draw.draw_preview(&view.preview, preview, preview_top);
-			draw.layers(&view.preview, &preview_layers, preview.1);
+			draw.draw_preview(&view.preview, preview);
 		}
 		for (on, target) in outputs {
 			draw.size = target.canvas;
@@ -1985,12 +1875,10 @@ impl Pass<'_, '_> {
 					draw.scene(target, On(Some(scene), *since));
 				}
 				Shows::Program => {
-					// What viewers see, as the Program panel shows it: with the
-					// published layers over it.
 					draw.target(target);
-					draw.picture(target, view.layered(), fill, fill, 1.0);
+					draw.picture(target, &view.program.program, fill, fill, 1.0);
 				}
-				Shows::Preview(_) => {
+				Shows::Preview => {
 					draw.target(target);
 					draw.picture(target, &view.preview, fill, fill, 1.0);
 				}
@@ -2034,7 +1922,7 @@ impl Pass<'_, '_> {
 				if !keeper.look.due(now) {
 					continue;
 				}
-				let canvas = canvas_of(Some(&scene.name));
+				let canvas = program_canvas;
 				let target = keeper.look.target(draw.effects, canvas);
 				draw.size = canvas;
 				// What a scene source draws starts transparent, as its nest does.
@@ -2078,10 +1966,7 @@ fn reflow<'a>(
 		!feed.is_some_and(|feed| matches!(feed.status(), Status::Offline | Status::Failed(_)))
 	};
 	let size = |name: &str| match collection.nested(name) {
-		Some(Nested::Scene(scene)) => collection
-			.canvas(Some(scene))
-			.map(|canvas| (canvas.width, canvas.height)),
-		Some(Nested::Program) => Some((collection.canvas.width, collection.canvas.height)),
+		Some(_) => Some((collection.canvas.width, collection.canvas.height)),
 		None => {
 			let layer = layers.get(collection.capture(name))?;
 			layer.picture.as_ref().map(Picture::size)
@@ -2156,27 +2041,22 @@ fn cropped(size: (u32, u32), crop: Crop, framerate: u32) -> Canvas {
 	}
 }
 
-/// A texture of its scene's size in `collection` for each scene `nesting`
-/// draws, reusing those in `pool`, the last render's, and leaving there only
-/// those used now.
+/// A texture the size of `canvas` for each scene `nesting` draws. Reuse
+/// textures from the last render and keep only those used this time.
 fn nested_targets(
 	pool: &mut HashMap<String, Vec<Target>>,
 	device: &wgpu::Device,
 	effects: &Effects,
-	pictures: Pictures,
+	canvas: Canvas,
 	nesting: &Nesting,
 ) -> Vec<Target> {
 	let mut free = std::mem::take(pool);
 	let mut targets = Vec::with_capacity(nesting.order.len());
 	for nest in &nesting.order {
-		let collection = pictures.of(nest.landscaped);
-		let canvas = collection.canvas(Some(nest.scene)).unwrap_or(collection.canvas);
-		// One of its size: the portrait picture may draw a scene both turned
-		// and, through a scene of its own size, as the landscape one does.
-		let reused = free.get_mut(nest.scene).and_then(|free| {
-			let at = free.iter().position(|target| target.canvas.size() == canvas.size())?;
-			Some(free.swap_remove(at))
-		});
+		let reused = free
+			.get_mut(nest.scene)
+			.and_then(Vec::pop)
+			.filter(|target| target.canvas.size() == canvas.size());
 		let target = reused.unwrap_or_else(|| Target::new(device, effects, canvas, "moq-scene nested"));
 		pool.entry(nest.scene.to_string()).or_default().push(target.clone());
 		targets.push(target);
@@ -2314,87 +2194,14 @@ fn on_program<'a>(program: On<'a>, switch: Option<(&Switch, On<'a>, f32)>) -> Ve
 	}
 }
 
-/// The scenes one picture draws: `collection`, as that picture places them,
-/// and, in the portrait picture, `landscape`, the landscape one. A scene of
-/// its own size is drawn in one picture, the same in both, so in the portrait
-/// picture it and every scene it draws, the program included, are drawn as
-/// the landscape picture draws them.
-#[derive(Clone, Copy)]
-struct Pictures<'a> {
-	collection: &'a Collection,
-	landscape: Option<&'a Collection>,
-}
-
-impl<'a> Pictures<'a> {
-	/// The landscape picture, or a picture of one format alone.
-	fn single(collection: &'a Collection) -> Self {
-		Self {
-			collection,
-			landscape: None,
-		}
-	}
-
-	/// Whether the scene called `scene` is drawn as the landscape picture
-	/// draws it, drawn by one that is, as `outer` says: in the portrait
-	/// picture, a scene of its own size and all it draws.
-	fn landscaped(&self, outer: bool, scene: &str) -> bool {
-		self.landscape.is_some() && (outer || !self.collection.dual(&Place::scene(scene)))
-	}
-
-	/// The collection a scene drawn as `landscaped` says is read from.
-	fn of(&self, landscaped: bool) -> &'a Collection {
-		match (landscaped, self.landscape) {
-			(true, Some(landscape)) => landscape,
-			_ => self.collection,
-		}
-	}
-
-	/// The visible items `places` draw, drawn by one drawn as the landscape
-	/// picture draws it if `outer`, then those of each scene they draw
-	/// through a scene source, and so on, each scene once, as
-	/// [`Collection::drawn`] has them, read as [`of`](Self::of) says.
-	fn drawn(&self, places: impl IntoIterator<Item = Place>, outer: bool) -> Vec<&'a Item> {
-		let mut items: Vec<(&'a Item, bool)> = Vec::new();
-		for place in places {
-			let landscaped = match place.scene.as_deref() {
-				Some(scene) => self.landscaped(outer, scene),
-				None => outer && self.landscape.is_some(),
-			};
-			let found = self.of(landscaped).items(&place).unwrap_or_default();
-			items.extend(found.iter().filter(|item| item.visible).map(|item| (item, landscaped)));
-		}
-		let mut nested = HashSet::new();
-		let mut next = 0;
-		while let Some(&(item, outer)) = items.get(next) {
-			if let Some(Nested::Scene(scene)) = self.collection.nested(&item.source) {
-				let landscaped = self.landscaped(outer, scene);
-				if nested.insert((scene, landscaped))
-					&& let Some(found) = self.of(landscaped).scene(scene)
-				{
-					items.extend(
-						found
-							.items
-							.iter()
-							.filter(|item| item.visible)
-							.map(|item| (item, landscaped)),
-					);
-				}
-			}
-			next += 1;
-		}
-		items.into_iter().map(|(item, _)| item).collect()
-	}
-}
-
 /// The scenes a render draws through scene sources, each at the moment of its
 /// keyframes it is shown at.
 struct Nesting<'a> {
 	/// In an order that draws each after the scenes it shows.
 	order: Vec<Nest<'a>>,
 	/// Which of `order` draws a scene shown in a scene that went on a while
-	/// ago, by the scene's name, that while, and whether it is drawn as the
-	/// landscape picture draws it.
-	drawn: HashMap<(&'a str, Duration, bool), usize>,
+	/// ago, by the scene's name and that while.
+	drawn: HashMap<(&'a str, Duration), usize>,
 }
 
 /// A scene drawn through a scene source.
@@ -2408,16 +2215,11 @@ struct Nest<'a> {
 	moment: Option<Duration>,
 	/// Whether it shows the program, itself or through the scenes it draws.
 	program: bool,
-	/// Whether it is drawn as the landscape picture draws it, as
-	/// [`Pictures::landscaped`] says.
-	landscaped: bool,
 }
 
 impl<'a> Nesting<'a> {
-	/// The scenes each of `roots`, a run of `pictures`' items, draws, from
-	/// when the scene they are in went on, and those they draw in turn, each
-	/// with whether the run is drawn as the landscape picture draws it.
-	fn of<'r>(pictures: Pictures<'a>, roots: impl IntoIterator<Item = (&'r [Item], Duration, bool)>) -> Self
+	/// Each scene the roots draw, directly or through other scenes.
+	fn of<'r>(collection: &'a Collection, roots: impl IntoIterator<Item = (&'r [Item], Duration)>) -> Self
 	where
 		'a: 'r,
 	{
@@ -2426,23 +2228,20 @@ impl<'a> Nesting<'a> {
 			drawn: HashMap::new(),
 		};
 		let mut walked = HashMap::new();
-		for (items, since, landscaped) in roots {
-			nesting.walk(pictures, items, since, landscaped, &mut walked);
+		for (items, since) in roots {
+			nesting.walk(collection, items, since, &mut walked);
 		}
 		nesting
 	}
 
 	/// Add the scenes `items` show, from when the scene they are in went on
-	/// `since` ago, drawn as the landscape picture draws them if
-	/// `landscaped`. `walked` holds each scene and moment added, or being
-	/// walked.
+	/// `since` ago. `walked` holds each scene and moment added or being walked.
 	fn walk<'r>(
 		&mut self,
-		pictures: Pictures<'a>,
+		collection: &'a Collection,
 		items: &'r [Item],
 		since: Duration,
-		landscaped: bool,
-		walked: &mut HashMap<(&'a str, Option<Duration>, bool), Option<usize>>,
+		walked: &mut HashMap<(&'a str, Option<Duration>), Option<usize>>,
 	) where
 		'a: 'r,
 	{
@@ -2454,8 +2253,6 @@ impl<'a> Nesting<'a> {
 			next: usize,
 			/// Whether any item walked shows the program.
 			program: bool,
-			/// Whether it is drawn as the landscape picture draws it.
-			landscaped: bool,
 		}
 
 		// A stack of its own rather than the call stack, which a long enough
@@ -2465,7 +2262,6 @@ impl<'a> Nesting<'a> {
 			items,
 			next: 0,
 			program: false,
-			landscaped,
 		}];
 		while let Some(walk) = stack.last_mut() {
 			let items = walk.items;
@@ -2473,7 +2269,6 @@ impl<'a> Nesting<'a> {
 				let Some(Walk {
 					nest: Some((scene, moment)),
 					program,
-					landscaped,
 					..
 				}) = stack.pop()
 				else {
@@ -2484,11 +2279,10 @@ impl<'a> Nesting<'a> {
 					since,
 					moment,
 					program,
-					landscaped,
 				});
 				let index = self.order.len() - 1;
-				walked.insert((scene, moment, landscaped), Some(index));
-				self.drawn.insert((scene, since, landscaped), index);
+				walked.insert((scene, moment), Some(index));
+				self.drawn.insert((scene, since), index);
 				stack.last_mut().expect("a nest is walked from items").program |= program;
 				continue;
 			};
@@ -2496,7 +2290,7 @@ impl<'a> Nesting<'a> {
 			if !item.visible {
 				continue;
 			}
-			let scene = match pictures.collection.nested(&item.source) {
+			let scene = match collection.nested(&item.source) {
 				Some(Nested::Scene(scene)) => scene,
 				Some(Nested::Program) => {
 					walk.program = true;
@@ -2504,31 +2298,29 @@ impl<'a> Nesting<'a> {
 				}
 				None => continue,
 			};
-			let landscaped = pictures.landscaped(walk.landscaped, scene);
-			if let Some(&index) = self.drawn.get(&(scene, since, landscaped)) {
+			if let Some(&index) = self.drawn.get(&(scene, since)) {
 				walk.program |= self.order[index].program;
 				continue;
 			}
-			let moment = moment(pictures, scene, landscaped, since);
-			match walked.get(&(scene, moment, landscaped)) {
+			let moment = moment(collection, scene, since);
+			match walked.get(&(scene, moment)) {
 				Some(Some(index)) => {
 					let index = *index;
-					self.drawn.insert((scene, since, landscaped), index);
+					self.drawn.insert((scene, since), index);
 					walk.program |= self.order[index].program;
 				}
 				// A scene drawing itself, which validation refuses: it shows
 				// nothing there rather than walking forever.
 				Some(None) => {}
 				None => {
-					walked.insert((scene, moment, landscaped), None);
-					let found = pictures.of(landscaped).scene(scene);
+					walked.insert((scene, moment), None);
+					let found = collection.scene(scene);
 					let items = found.map_or(&[][..], |scene| scene.items.as_slice());
 					stack.push(Walk {
 						nest: Some((scene, moment)),
 						items,
 						next: 0,
 						program: false,
-						landscaped,
 					});
 				}
 			}
@@ -2539,23 +2331,15 @@ impl<'a> Nesting<'a> {
 /// The moment of its keyframes the scene called `scene` is drawn at, `since`
 /// the scene drawing it went on, or `None` once every item it draws, through
 /// the scenes it draws, holds its last keyframe.
-fn moment(pictures: Pictures, scene: &str, landscaped: bool, since: Duration) -> Option<Duration> {
-	let items = pictures.drawn([Place::scene(scene)], landscaped);
+fn moment(collection: &Collection, scene: &str, since: Duration) -> Option<Duration> {
+	let items = collection.visible([Place::scene(scene)], None);
 	let moving = items.iter().any(|item| item.settled(since) != Settled::After);
 	moving.then_some(since)
 }
 
 /// One render's draws onto its targets.
 struct Draw<'a> {
-	/// The collection the items drawn now are read from: one of `pictures`.
 	collection: &'a Collection,
-	pictures: Pictures<'a>,
-	/// Whether the items drawn now are drawn as the landscape picture draws
-	/// them, as [`Pictures::landscaped`] says.
-	landscaped: bool,
-	/// `prepared` for the items drawn while `landscaped` swaps, so an item
-	/// placed differently in each picture is not shared.
-	prepared_landscaped: HashMap<(Place, usize, Settled), Option<Prepared>>,
 	effects: &'a mut Effects,
 	library: Library<'a>,
 	frame: &'a mut Frame,
@@ -2572,45 +2356,26 @@ struct Draw<'a> {
 	scenes: HashMap<usize, Picture>,
 	/// The program, once drawn.
 	program: Option<Picture>,
-	/// The landscape picture's program, which the portrait picture shows
-	/// through a scene of its own size.
-	landscape_program: Option<Picture>,
 }
 
 impl Draw<'_> {
 	/// Draw the scene `nest` names, the `index`th of the nesting, into
 	/// `target`, transparent where it draws nothing, for items to show.
 	fn nest(&mut self, index: usize, nest: &Nest, target: &Target) {
-		let outer = self.landscape(nest.landscaped);
 		self.size = target.canvas;
 		self.frame.target(&target.picture, self.size, wgpu::Color::TRANSPARENT);
 		self.layer(target, Place::scene(nest.scene), nest.since);
 		self.scenes.insert(index, target.picture.clone());
-		self.landscape(outer);
 	}
 
-	/// Read the items drawn from now on as the landscape picture draws them,
-	/// or not, as [`Pictures::landscaped`] says; whether they were.
-	fn landscape(&mut self, landscaped: bool) -> bool {
-		let was = self.landscaped;
-		if landscaped != was {
-			self.landscaped = landscaped;
-			self.collection = self.pictures.of(landscaped);
-			std::mem::swap(&mut self.prepared, &mut self.prepared_landscaped);
-		}
-		was
-	}
-
-	/// Draw `preview` showing the scene `on`, under the top layer if `top`.
-	fn draw_preview(&mut self, preview: &Target, on: On, top: bool) {
+	/// Draw `preview` showing the scene `on` under the top layer.
+	fn draw_preview(&mut self, preview: &Target, on: On) {
 		self.size = preview.canvas;
 		self.target(preview);
 		self.scene(preview, on);
 		// The top layer goes over both preview and program, and over a
 		// transition rather than through it, so it stays on across the switch.
-		if top {
-			self.layer(preview, Place::top(), Duration::ZERO);
-		}
+		self.layer(preview, Place::top(), Duration::ZERO);
 	}
 
 	/// Draw `output`'s program, showing `program`, or `switch` to it from the
@@ -2705,41 +2470,11 @@ impl Draw<'_> {
 	/// Draw `place`'s items under its `index`th onto `target`, as
 	/// [`layer`](Self::layer) draws them: what that item covers.
 	fn under(&mut self, target: &Target, place: Place, index: usize, since: Duration) {
-		let landscaped = place
-			.scene
-			.as_deref()
-			.is_some_and(|scene| self.pictures.landscaped(self.landscaped, scene));
-		let outer = self.landscape(landscaped);
 		let items = self.collection.items(&place).unwrap_or_default();
 		let under = items.iter().enumerate().take(index);
 		for (index, item) in under.filter(|(_, item)| item.visible) {
 			let key = (place.clone(), index, self.settled(item, since));
 			self.item(target, key, &item.posed(since), since);
-		}
-		self.landscape(outer);
-	}
-
-	/// Draw `layers`, pictures of the composition, onto `target`, back to
-	/// front, each posed `since` its scene went on. Each names the source it
-	/// shows and carries its source's crop and filters already, so it draws as
-	/// a player reading the composition would.
-	fn layers(&mut self, target: &Target, layers: &[Item], since: Duration) {
-		for item in layers.iter().filter(|item| item.visible) {
-			let item = item.posed(since);
-			let Some(picture) = effect::Library::picture(&self.library, &item.source) else {
-				continue;
-			};
-			let item = effect::Item {
-				picture: &picture,
-				rect: item.rect,
-				crop: item.crop,
-				filters: item.filters.iter().collect(),
-				blend: item.blend,
-				shape: item.shape,
-			};
-			if let Some(prepared) = self.effects.prepare(self.frame, item, &self.library) {
-				self.effects.draw(self.frame, &target.texture, &prepared);
-			}
 		}
 	}
 
@@ -2751,7 +2486,7 @@ impl Draw<'_> {
 			Some(Nested::Scene(scene)) => self
 				.nesting
 				.drawn
-				.get(&(scene, since, self.pictures.landscaped(self.landscaped, scene)))
+				.get(&(scene, since))
 				.is_some_and(|&index| self.nesting.order[index].moment.is_some()),
 			_ => false,
 		};
@@ -2780,21 +2515,15 @@ impl Draw<'_> {
 	}
 
 	/// Draw the picture of the source called `name` over the whole of
-	/// `target`, through the source's crop and filters: its newest, even one
-	/// published, which scenes leave to viewers, or what a scene or program
+	/// `target`, through the source's crop and filters: its newest, or what a scene or program
 	/// source shows, `since` the thumbnail was named. Nothing before its first
 	/// picture.
 	fn source(&mut self, target: &Target, name: &str, since: Duration) {
 		let collection = self.collection;
 		let whole = Item::new(name, Rect::fill(&target.canvas));
-		let picture = match collection.nested(name) {
-			Some(_) => self.shows(&whole, since),
-			None => {
-				let layer = self.library.0.get(collection.capture(name));
-				layer.and_then(|layer| layer.picture.clone())
-			}
+		let Some(picture) = self.shows(&whole, since) else {
+			return;
 		};
-		let Some(picture) = picture else { return };
 		let item = effect::Item {
 			picture: &picture,
 			rect: whole.rect,
@@ -2954,22 +2683,10 @@ impl Draw<'_> {
 	fn shows(&self, item: &Item, since: Duration) -> Option<Picture> {
 		match self.collection.nested(&item.source) {
 			Some(Nested::Scene(scene)) => {
-				let landscaped = self.pictures.landscaped(self.landscaped, scene);
-				let index = self.nesting.drawn.get(&(scene, since, landscaped))?;
+				let index = self.nesting.drawn.get(&(scene, since))?;
 				self.scenes.get(index).cloned()
 			}
-			Some(Nested::Program) if self.landscaped => self.landscape_program.clone(),
 			Some(Nested::Program) => self.program.clone(),
-			// Its own track carries a published source to viewers instead,
-			// as it does a clone's, which shows the same capture, and only
-			// `layers` draws it, over the rest.
-			None if self
-				.collection
-				.published
-				.contains_key(self.collection.capture(&item.source)) =>
-			{
-				None
-			}
 			None => {
 				let layer = self.library.0.get(self.collection.capture(&item.source))?;
 				layer.picture.clone()
@@ -3075,8 +2792,8 @@ mod tests {
 	use std::time::Duration;
 
 	use super::*;
-	use crate::collection::{Arrangement, Blend, MaskMode, Rgba, Scene, Size, Video};
-	use crate::source::test::{Still, context, local, start, until, until_time};
+	use crate::collection::{Arrangement, Blend, MaskMode, Rgba, Scene, Video};
+	use crate::source::test::{context, local, start, until, until_time};
 
 	/// A fade over a second.
 	const FADE: Transition = Transition::Fade {
@@ -3160,7 +2877,7 @@ mod tests {
 		pub(super) compositor: Compositor,
 		pub(super) device: wgpu::Device,
 		queue: wgpu::Queue,
-		origin: moq_net::origin::Producer,
+		_origin: moq_net::origin::Producer,
 		_dir: tempfile::TempDir,
 	}
 
@@ -3189,7 +2906,7 @@ mod tests {
 				queue,
 				collection,
 				sources,
-				origin,
+				_origin: origin,
 				_dir: dir,
 			}
 		}
@@ -3606,44 +3323,6 @@ mod tests {
 		.await;
 	}
 
-	/// A source published independently is left out of the program and drawn
-	/// over it as its layer, as it is over the scene in preview, wherever its
-	/// scene stacks it; without one showing, the layered program is the
-	/// program itself.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_published_source_draws_over_the_program() {
-		local(async {
-			let mut collection = collection();
-			collection.scenes[0].items.reverse();
-			collection.published.insert("blue".into(), Default::default());
-			collection.validate().unwrap();
-			let mut studio = Studio::new(collection).await;
-			studio.compositor.set_preview(Some("red".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			studio.render(Instant::now());
-			assert_eq!(pixel(&studio.program(), 6, 1), RED, "left out of the program");
-			let layered = studio.compositor.layered().clone();
-			let layered = studio.read(&layered);
-			assert_eq!(pixel(&layered, 6, 1), BLUE, "over the red it is under");
-			assert_eq!(pixel(&layered, 1, 1), RED);
-			assert_eq!(studio.preview(), layered, "preview shows what viewers see");
-			let thumbnail = Thumbnail::Scene(studio.collection.scenes[0].name.clone());
-			studio
-				.compositor
-				.set_thumbnails([(thumbnail.clone(), Detail::default())]);
-			studio.render(Instant::now());
-			let texture = studio.compositor.thumbnail(&thumbnail).unwrap().clone();
-			assert_eq!(studio.read(&texture), layered, "its thumbnail shows what viewers see");
-
-			studio.collection.scenes[0].items[0].visible = false;
-			studio.render(Instant::now());
-			assert_eq!(studio.compositor.layered(), studio.compositor.program());
-			assert_eq!(pixel(&studio.preview(), 6, 1), RED);
-		})
-		.await;
-	}
-
 	/// Items draw where their rect says, later items over earlier ones, and
 	/// a hidden item not at all.
 	#[tokio::test]
@@ -3830,8 +3509,7 @@ mod tests {
 		.await;
 	}
 
-	/// `collection()` with `tall`, a 4x8 scene showing the program over its
-	/// top half and `items` under it, through the program source `on air`.
+	/// A scene showing the program in the top left with `items` below it.
 	fn tall(items: Vec<Item>) -> Collection {
 		let mut collection = collection();
 		collection.sources.insert("on air".into(), Source::Program);
@@ -3842,7 +3520,6 @@ mod tests {
 			height: 4.0,
 		};
 		collection.scenes.push(Scene {
-			size: Some(Size { width: 4, height: 8 }),
 			items: [Item::new("on air", top)].into_iter().chain(items).collect(),
 			..Scene::new("tall")
 		});
@@ -3850,7 +3527,7 @@ mod tests {
 		collection
 	}
 
-	/// The bottom half of the 4x8 scene `tall`.
+	/// The bottom left of the scene.
 	const BOTTOM: Rect = Rect {
 		x: 0.0,
 		y: 4.0,
@@ -3858,23 +3535,18 @@ mod tests {
 		height: 4.0,
 	};
 
-	/// Two pixels of `texture`, a 4x8 one: on the left and on the right, a row
-	/// from the bottom.
+	/// Two pixels from the bottom left of the output.
 	fn tall_pixels(studio: &mut Studio, texture: &wgpu::Texture) -> ([u8; 4], [u8; 4]) {
 		let rgba = studio.read(texture);
-		let pixel = |x: usize, y: usize| -> [u8; 4] { rgba[(y * 4 + x) * 4..][..4].try_into().unwrap() };
+		let pixel = |x: usize, y: usize| -> [u8; 4] { rgba[(y * 8 + x) * 4..][..4].try_into().unwrap() };
 		(pixel(1, 6), pixel(3, 6))
 	}
 
-	/// An output draws its scene at its own size, from the same upload of
-	/// each source as the program, following the program's fade through a
-	/// program source. The preview shows a scene of another size at that
-	/// size, without the top layer, and it cannot go on program. An output
-	/// not drawn has no picture, one left out is forgotten, and a preview no
-	/// one looks at is not drawn.
+	/// A recording follows the program fade through a program source.
+	/// The preview adds the top layer while the recording draws the scene alone.
 	#[tokio::test]
 	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn an_output_draws_its_scene_at_its_own_size() {
+	async fn an_output_draws_its_scene_without_the_top_layer() {
 		local(async {
 			let mut collection = tall(vec![Item::new("red", BOTTOM)]);
 			collection.top.push(Item::new("blue", BOTTOM));
@@ -3886,10 +3558,10 @@ mod tests {
 			studio.compositor.set_outputs(BTreeMap::from([("tall", true)]));
 			studio.render(start);
 			let output = studio.compositor.output("tall").unwrap();
-			assert_eq!(output.canvas().unwrap().size(), moq_video::Size::new(4, 8));
+			assert_eq!(output.canvas().unwrap(), studio.collection.canvas);
 			let texture = output.texture().unwrap().clone();
 			let rgba = studio.read(&texture);
-			let pixel = |x: usize, y: usize| -> [u8; 4] { rgba[(y * 4 + x) * 4..][..4].try_into().unwrap() };
+			let pixel = |x: usize, y: usize| -> [u8; 4] { rgba[(y * 8 + x) * 4..][..4].try_into().unwrap() };
 			assert_eq!(pixel(0, 0), RED, "the program's red, shrunk");
 			assert_eq!(pixel(3, 0), BLUE, "and its corner");
 			assert_eq!(tall_pixels(&mut studio, &texture), (RED, RED), "its own item");
@@ -3908,15 +3580,11 @@ mod tests {
 
 			studio.compositor.set_preview(Some("tall".into()));
 			studio.render(start.saturating_add(Duration::from_secs(1)));
-			assert_eq!(studio.compositor.preview_canvas().size(), moq_video::Size::new(4, 8));
+			assert_eq!(studio.compositor.preview_canvas(), studio.collection.canvas);
 			let preview = studio.compositor.preview().clone();
-			assert_eq!(
-				tall_pixels(&mut studio, &preview),
-				(RED, RED),
-				"its own items, not the top layer"
-			);
+			assert_eq!(tall_pixels(&mut studio, &preview), (BLUE, BLUE), "the top layer");
 			let err = studio.compositor.cut(&studio.collection, &studio.sources).unwrap_err();
-			assert!(err.to_string().contains("not the program's"), "{err}");
+			assert!(err.to_string().contains("draws the program"), "{err}");
 
 			studio.compositor.set_outputs(BTreeMap::from([("tall", false)]));
 			studio.compositor.set_previewing(false);
@@ -4089,7 +3757,7 @@ mod tests {
 		.await;
 	}
 
-	/// A layer showing a scene of the program's size shows the scene's
+	/// A layer showing a nested scene shows the scene's
 	/// portrait arrangement in the portrait picture, 9:16, at a place shaped
 	/// for it: one covering the landscape canvas covers the portrait one.
 	/// The landscape picture shows its landscape arrangement.
@@ -4130,124 +3798,6 @@ mod tests {
 			assert!(!turned.as_chunks::<4>().0.contains(&BLUE), "a's landscape-only layer");
 		})
 		.await;
-	}
-
-	/// A scene of its own size is drawn in one picture, the same in both: in
-	/// the portrait picture, a scene it shows is drawn as the landscape
-	/// picture draws it, rather than turned and squeezed into its place.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_scene_of_its_own_size_shows_the_landscape_picture_in_portrait() {
-		local(async {
-			let mut collection = dual();
-			for (name, scene) in [("scene a", "a"), ("scene w", "w")] {
-				let scene = scene.into();
-				collection.sources.insert(name.into(), Source::Scene { scene });
-			}
-			let size = crate::Size { width: 16, height: 8 };
-			let wide = Canvas {
-				width: 16,
-				height: 8,
-				framerate: 30,
-			};
-			collection.scenes.push(Scene {
-				size: Some(size),
-				items: vec![Item::new("scene a", Rect::fill(&wide))],
-				..Scene::new("w")
-			});
-			// "a" shown directly too, behind "w", so the portrait picture draws
-			// it both turned and as the landscape picture does.
-			let behind = Rect {
-				x: 3.0,
-				y: 1.5,
-				width: 2.0,
-				height: 0.5,
-			};
-			collection.scenes.push(Scene {
-				items: vec![
-					Item::new("scene a", behind),
-					Item::new("scene w", Rect::fill(&collection.canvas)),
-				],
-				..Scene::new("c")
-			});
-			collection.validate().unwrap();
-			let mut studio = Studio::new(collection).await;
-			studio.compositor.fit(&studio.collection).unwrap();
-			studio.compositor.set_preview(Some("c".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			studio.render(Instant::now());
-			let (texture, _) = studio.compositor.portrait().unwrap();
-			let texture = texture.clone();
-			let turned = studio.read(&texture);
-			// "w" fitted, 4x2, across the middle: "a" in landscape, red with
-			// blue over its right half.
-			assert_eq!(texel(&turned, 4, 0, 3), RED);
-			assert_eq!(texel(&turned, 4, 3, 4), BLUE);
-			assert_eq!(texel(&turned, 4, 1, 1), BLACK);
-			assert!(!turned.as_chunks::<4>().0.contains(&GREEN), "a's portrait-only layer");
-
-			// Each of "a"'s two pictures keeps its texture from one render to
-			// the next.
-			let nested = |studio: &Studio| {
-				let view = studio.compositor.portrait.as_ref().unwrap();
-				let mut targets: Vec<wgpu::Texture> =
-					view.nested["a"].iter().map(|target| target.texture.clone()).collect();
-				targets.sort_by_key(|texture| texture.width());
-				targets
-			};
-			let drawn = nested(&studio);
-			assert_eq!(drawn.len(), 2, "turned and as in landscape");
-			for _ in 0..2 {
-				studio.render(Instant::now());
-				assert_eq!(nested(&studio), drawn);
-			}
-		})
-		.await;
-	}
-
-	/// In the portrait picture, a scene of its own size moves as the
-	/// landscape picture draws what it shows: a layer moving in landscape
-	/// alone keeps it moving, so its draws at two moments are not shared.
-	#[test]
-	fn a_scene_of_its_own_size_moves_as_the_landscape_picture_does() {
-		let mut collection = dual();
-		for (name, scene) in [("scene a", "a"), ("scene w", "w")] {
-			let scene = scene.into();
-			collection.sources.insert(name.into(), Source::Scene { scene });
-		}
-		collection.scenes.push(Scene {
-			size: Some(crate::Size { width: 16, height: 8 }),
-			items: vec![Item::new(
-				"scene a",
-				Rect {
-					x: 0.0,
-					y: 0.0,
-					width: 16.0,
-					height: 8.0,
-				},
-			)],
-			..Scene::new("w")
-		});
-		// "d", drawn in both, shows "w".
-		collection.scenes.push(Scene {
-			items: vec![Item::new("scene w", Rect::fill(&collection.canvas))],
-			..Scene::new("d")
-		});
-		// Blue, shown in landscape alone, slides in.
-		collection.scenes[0].items[1].keyframes = slide_in();
-		collection.validate().unwrap();
-		let landscape = collection.formatted(Format::Landscape);
-		let portrait = collection.formatted(Format::Portrait);
-		let pictures = Pictures {
-			collection: &portrait,
-			landscape: Some(&landscape),
-		};
-		let since = Duration::from_millis(500);
-		assert!(pictures.landscaped(false, "w"));
-		assert_eq!(moment(pictures, "w", true, since), Some(since));
-		assert_eq!(moment(pictures, "d", false, since), Some(since), "through `w`");
-		assert_eq!(moment(pictures, "a", false, since), None, "still in portrait");
-		assert_eq!(moment(Pictures::single(&landscape), "a", false, since), Some(since));
 	}
 
 	/// A slot showing a scene in the portrait picture is cropped for the
@@ -4929,52 +4479,6 @@ mod tests {
 			studio.collection.scenes.clear();
 			studio.render(Instant::now());
 			assert_eq!(pixel(&studio.program(), 1, 1), BLACK);
-		})
-		.await;
-	}
-
-	/// A layer whose offset alone changes keeps showing its picture, rather
-	/// than going blank until its broadcast sends another.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_layer_moved_on_its_clock_keeps_its_picture() {
-		local(async {
-			let mut collection = collection();
-			collection.sources.insert(
-				"guest".into(),
-				Source::Broadcast {
-					path: "room/offline".into(),
-				},
-			);
-			let layer = |offset| Source::Layer {
-				clock: "guest".into(),
-				path: "room/logo".into(),
-				instance: None,
-				offset,
-				priority: 0,
-			};
-			collection.sources.insert("logo".into(), layer(0));
-			collection.scenes[1].items = vec![Item::new("logo", Rect::fill(&collection.canvas))];
-			collection.validate().unwrap();
-			let mut studio = Studio::new(collection).await;
-			let _still = Still::new(&studio.origin, "room/logo", GREEN);
-			studio.compositor.set_preview(Some("blue".into()));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			until(|| {
-				studio.render(Instant::now());
-				(pixel(&studio.program(), 1, 1) == GREEN).then_some(())
-			})
-			.await;
-
-			studio.collection.sources.insert("logo".into(), layer(250_000));
-			assert!(studio.sources.sync(&studio.collection).is_empty(), "it plays on");
-			studio.render(Instant::now());
-			assert_eq!(pixel(&studio.program(), 1, 1), GREEN);
-			assert_eq!(
-				studio.compositor.layers["logo"].source,
-				layer(250_000),
-				"it follows the move"
-			);
 		})
 		.await;
 	}
@@ -6085,9 +5589,9 @@ mod tests {
 			assert!(matches!(studio.compositor.fit(&refused(empty)), Err(Error::Invalid(_))));
 			assert_eq!(studio.compositor.canvas(), wide);
 
-			// A scene grown without a fit is refused rather than overrunning it.
+			// A canvas grown without a fit is refused.
 			let mut grown = studio.collection.clone();
-			grown.scenes[0].size = Some(Size { width: 32, height: 8 });
+			grown.canvas.width = 32;
 			let render = studio.compositor.render(&grown, &studio.sources, Instant::now());
 			assert!(matches!(render, Err(Error::Invalid(_))));
 		})
@@ -6893,10 +6397,8 @@ mod tests {
 	/// right half, which mixes in by `blend`.
 	fn wide(blend: Blend) -> Collection {
 		let mut collection = collection();
-		let size = Size {
-			width: 512,
-			height: 256,
-		};
+		collection.canvas.width = 512;
+		collection.canvas.height = 256;
 		let right = Rect {
 			x: 256.0,
 			y: 0.0,
@@ -6910,7 +6412,6 @@ mod tests {
 			height: 256.0,
 		};
 		collection.scenes.push(Scene {
-			size: Some(size),
 			items: vec![
 				Item::new("red", fill),
 				Item {
@@ -7232,8 +6733,7 @@ mod tests {
 	}
 }
 
-/// What drawing more published scenes costs, against how many sources the
-/// collection has and how many each published scene places. Run by hand:
+/// What drawing the program costs. Run by hand:
 /// `cargo nextest run -p moq-scene --run-ignored only --no-capture -E 'test(/^compositor::bench::/)'`.
 #[cfg(test)]
 mod bench {
@@ -7241,17 +6741,14 @@ mod bench {
 
 	use super::tests::Studio;
 	use super::*;
-	use crate::collection::{Rgba, Size};
+	use crate::collection::Rgba;
 	use crate::source::test::local;
 
 	/// Frames timed per case, after as many to warm up.
 	const FRAMES: u32 = 60;
 
-	/// A collection of `sources` color sources on a 1080p program and
-	/// `published` portrait scenes. The program's scene places every source,
-	/// and each portrait scene the first `placed`, each item a quarter of the
-	/// scene at half opacity, so every one draws.
-	fn collection(sources: usize, published: usize, placed: usize) -> Collection {
+	/// A 1080p program with each color covering a quarter at half opacity.
+	fn collection(sources: usize) -> Collection {
 		let mut collection = Collection::new();
 		let item = |index: usize, canvas: &Canvas| {
 			let quarter = Rect {
@@ -7273,49 +6770,16 @@ mod bench {
 		}
 		let main = collection.canvas;
 		collection.scenes[0].items = (0..sources).map(|index| item(index, &main)).collect();
-		for scene in 0..published {
-			let portrait = Canvas {
-				width: 1080,
-				height: 1920,
-				..main
-			};
-			collection.scenes.push(crate::Scene {
-				size: Some(Size {
-					width: portrait.width,
-					height: portrait.height,
-				}),
-				published: true,
-				items: (0..placed.min(sources)).map(|index| item(index, &portrait)).collect(),
-				..crate::Scene::new(format!("portrait {scene}"))
-			});
-		}
 		collection.validate().unwrap();
 		collection
 	}
 
-	/// The mean time to draw and finish the program and every published scene
-	/// once.
-	async fn frame(collection: Collection) -> Duration {
-		let scene = collection.scenes[0].name.clone();
-		cost(collection, &scene).await.0
-	}
-
-	/// The mean time to draw and finish the program and every published scene
+	/// The mean time to draw and finish the program
 	/// once with the first scene on program and `preview` in preview, and the
 	/// render passes and texture copies each frame runs.
 	async fn cost(collection: Collection, preview: &str) -> (Duration, (usize, usize)) {
 		let mut studio = Studio::new(collection).await;
 		studio.compositor.fit(&studio.collection).unwrap();
-		let published: Vec<String> = studio
-			.collection
-			.scenes
-			.iter()
-			.filter(|scene| scene.published)
-			.map(|scene| scene.name.clone())
-			.collect();
-		studio
-			.compositor
-			.set_outputs(published.iter().map(|scene| (scene.as_str(), true)).collect());
 		let scene = studio.collection.scenes[0].name.clone();
 		studio.compositor.set_preview(Some(scene));
 		studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
@@ -7342,7 +6806,7 @@ mod bench {
 		local(async {
 			println!("sources case     frame   passes copies");
 			for sources in [4, 16, 64] {
-				let direct = collection(sources, 0, sources);
+				let direct = collection(sources);
 				let scene = direct.scenes[0].name.clone();
 
 				let mut nested = direct.clone();
@@ -7379,48 +6843,21 @@ mod bench {
 	}
 
 	/// What going out in portrait too costs, over the program and the same
-	/// scene in preview: landscape only, both formats at once, and the long
-	/// way before it, a published portrait scene placing every source.
+	/// scene in preview, in landscape only and in both formats at once.
 	#[tokio::test]
 	#[ignore = "a benchmark; run by hand on a GPU"]
 	async fn both_formats() {
 		local(async {
 			println!("sources case        frame   passes copies");
 			for sources in [4, 16] {
-				let landscape = collection(sources, 0, sources);
+				let landscape = collection(sources);
 				let mut both = landscape.clone();
 				both.portrait = true;
 				both.validate().unwrap();
-				let published = collection(sources, 1, sources);
 				let scene = landscape.scenes[0].name.clone();
-				for (case, collection) in [("landscape", landscape), ("both", both), ("published", published)] {
+				for (case, collection) in [("landscape", landscape), ("both", both)] {
 					let (frame, (passes, copies)) = cost(collection, &scene).await;
 					println!("{sources:>7} {case:<10} {frame:>7.2?} {passes:>6} {copies:>6}");
-				}
-			}
-		})
-		.await;
-	}
-
-	/// What drawing sources published independently as layers costs, over the
-	/// program and the same scene in preview: none, then the last of the
-	/// sources, then the last four.
-	#[tokio::test]
-	#[ignore = "a benchmark; run by hand on a GPU"]
-	async fn published_layers() {
-		local(async {
-			println!("sources published  frame   passes copies");
-			for sources in [4, 16] {
-				for published in [0, 1, 4] {
-					let mut collection = collection(sources, 0, sources);
-					let names = (sources - published..sources).map(|index| format!("color {index}"));
-					collection
-						.published
-						.extend(names.map(|name| (name, Default::default())));
-					collection.validate().unwrap();
-					let scene = collection.scenes[0].name.clone();
-					let (frame, (passes, copies)) = cost(collection, &scene).await;
-					println!("{sources:>7} {published:>9} {frame:>7.2?} {passes:>6} {copies:>6}");
 				}
 			}
 		})
@@ -7437,7 +6874,7 @@ mod bench {
 		local(async {
 			println!("thumbnails    mean   worst passes copies");
 			for shown in [0, 6, 30] {
-				let mut collection = collection(16, 0, 16);
+				let mut collection = collection(16);
 				let items = collection.scenes[0].items.clone();
 				for scene in 0..30 {
 					collection.scenes.push(crate::Scene {
@@ -7472,25 +6909,6 @@ mod bench {
 				let (passes, copies) = ran;
 				let mean = total / FRAMES;
 				println!("{shown:>10} {mean:>7.2?} {worst:>7.2?} {passes:>6} {copies:>6}");
-			}
-		})
-		.await;
-	}
-
-	/// Sources against published scenes, each placing every source (dense) or
-	/// two (sparse). A sparse scene should cost about the same however many
-	/// sources the collection has.
-	#[tokio::test]
-	#[ignore = "a benchmark; run by hand on a GPU"]
-	async fn sources_against_published_scenes() {
-		local(async {
-			println!("sources published  dense   sparse");
-			for sources in [4, 16, 64] {
-				for published in [0, 1, 3] {
-					let dense = frame(collection(sources, published, sources)).await;
-					let sparse = frame(collection(sources, published, 2)).await;
-					println!("{sources:>7} {published:>9} {dense:>7.2?} {sparse:>7.2?}");
-				}
 			}
 		})
 		.await;

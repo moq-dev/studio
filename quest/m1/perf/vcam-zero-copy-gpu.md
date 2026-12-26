@@ -52,10 +52,6 @@ with another per-frame allocation.
 - linux - PipeWire `SPA_DATA_DmaBuf` and `v4l2loopback` verification
 - macos - CoreMediaIO Camera Extension Metal/IOSurface verification
 
-## Required
-
-- [Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md) - removes per-scene virtual cameras from `vcam.rs`, `vcam/macos.rs`, `vcam/pipewire.rs`, and `rs/moq-studio-v4l2` before rewriting sinks for zero-copy GPU delivery
-
 ## Related
 
 - [Virtual camera](/quest/m0/vcam/README.md) - shared virtual camera design
