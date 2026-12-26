@@ -160,7 +160,8 @@ beside any show.
 Two studios can share a folder of shows, but only one at a time has a show
 open. A second one neither opens, writes, nor renames it, and says it is open
 in another window; launched with no show named, it waits for the last show to
-close there, then opens it. Each locks a `.<show file>.open` file beside the show
+close there, then opens it, or closes if the show was renamed or deleted
+there: launch again to open it under its new name. Each locks a `.<show file>.open` file beside the show
 while it has it open, which the system unlocks when the studio ends, even in a
 crash; the file itself stays, and needs no cleaning up. So Studio refuses to
 open a show from a folder it cannot write unless that lock file is already
