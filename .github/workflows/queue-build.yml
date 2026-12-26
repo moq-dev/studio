@@ -42,4 +42,8 @@ jobs:
             sh/check-moq-main.sh
           fi
       - run: mbx setup --yes
-      - run: nix develop --command just ci
+      # Root the shell and CEF across the runner's store collections.
+      - run: |
+          profiles="${XDG_CACHE_HOME:-$HOME/.cache}/nix-profiles"
+          mkdir -p "$profiles"
+          nix develop --profile "$profiles/studio-devshell" --command just ci

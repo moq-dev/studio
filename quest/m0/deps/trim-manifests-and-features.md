@@ -104,5 +104,4 @@ runs under `--features cef`), `cargo tree` checks confirming no
 
 ## Related
 
-- [Fix Nix cache config, publish CEF/devShells to nix.kixel.quest, and speed up join.yml](/quest/m0/ci-speed/nix-and-join-cache.md) - sibling `flake.nix` cleanup (`rust-overlay.follows` and slim devShells)
 - [Replace full-frame postcard pixel copies with shared memory](/quest/m0/perf/browser-zero-copy-ring.md) - once pixel payloads leave the browser socket, `postcard` can also be reconsidered

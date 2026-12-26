@@ -1,12 +1,16 @@
 {
   description = "kixel.live Studio: a native streaming studio over Media over QUIC";
 
-  # moq's binary cache also holds the toolchain and tools this shell shares
-  # with moq's. `fallback` builds whatever is missing instead of failing.
+  # moq caches shared tools, and our nix-cache workflow publishes the Linux
+  # dev shells (including CEF) to Quest.
   nixConfig = {
-    extra-substituters = [ "https://nix.moq.dev" ];
+    extra-substituters = [
+      "https://nix.moq.dev"
+      "https://nix.kixel.quest"
+    ];
     extra-trusted-public-keys = [
       "nix.moq.dev-1:BZ0DtCypDFv1ESX3hxuB42yc0vitSA1YHojSmVwB5bk="
+      "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY="
     ];
     fallback = true;
   };
@@ -16,10 +20,7 @@
     # shares build scripts, proc-macros, and the crates built on them across repositories.
     nixpkgs.follows = "quest/nixpkgs";
     flake-utils.url = "github:numtide/flake-utils";
-    rust-overlay = {
-      url = "github:oxalica/rust-overlay";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    rust-overlay.follows = "quest/rust-overlay";
     quest = {
       url = "github:kixel-ai/quest";
       inputs.flake-utils.follows = "flake-utils";
@@ -185,9 +186,8 @@
               pkgs.pipewire
             ];
           };
-        in
-        {
-          devShells.default = pkgs.mkShell {
+
+          studioShell = pkgs.mkShell {
             packages =
               with pkgs;
               [
@@ -308,6 +308,17 @@
               # code built in two checkouts differs by its path.
               NIX_NO_SELF_RPATH = "1";
             };
+          };
+        in
+        {
+          devShells.default = studioShell;
+          devShells.no-cef = studioShell.overrideAttrs (prev: {
+            env = removeAttrs prev.env [ "CEF_PATH" ];
+            # Also clear the value inherited when entering from the default shell.
+            shellHook = prev.shellHook + "\nunset CEF_PATH\n";
+          });
+          devShells.join = pkgs.mkShellNoCC {
+            packages = [ pkgs.bun ];
           };
 
           formatter = pkgs.nixfmt-tree;

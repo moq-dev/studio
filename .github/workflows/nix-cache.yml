@@ -1,0 +1,66 @@
+name: Nix cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/nix-cache.yml"
+  schedule:
+    # Refresh reused paths before the public CI cache's 30-day expiry.
+    - cron: "41 7 * * 0"
+  workflow_dispatch:
+
+# Let uploads finish before another run publishes the same paths.
+concurrency:
+  group: nix-cache-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Actions compares refs without regard to case.
+      - run: test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: kixel-ai/quest/.github/actions/setup-nix@7248306aa0b4ee346a2610e15f11fad87df0eb2e # v0.39.33
+      - name: Publish the dev shells and their closures
+        shell: bash
+        run: |
+          nix develop --profile "$RUNNER_TEMP/default" .#default --command true
+          nix develop --profile "$RUNNER_TEMP/no-cef" .#no-cef --command true
+          full=$(readlink -e "$RUNNER_TEMP/default")
+          slim=$(readlink -e "$RUNNER_TEMP/no-cef")
+          # Update this CLI pin alongside setup-nix. Dependabot only sees the action.
+          publish() {
+            nix run --accept-flake-config github:kixel-ai/quest/7248306aa0b4ee346a2610e15f11fad87df0eb2e -- cache push "$full" "$slim"
+          }
+          publish
+
+          # Weekly and manual runs also verify idempotency and substitution
+          # into an empty store trusting only Quest's signing key.
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then exit 0; fi
+          set -o pipefail
+          out=$(publish 2>&1 | tee /dev/stderr)
+          grep -q ' 0 for public-ci to upload$' <<< "$out" || {
+            echo "::error::a second quest cache push still found paths to upload" >&2
+            exit 1
+          }
+          nix copy --from https://nix.kixel.quest --to "$RUNNER_TEMP/fresh" \
+            --option trusted-public-keys "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=" \
+            "$full" "$slim"

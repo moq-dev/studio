@@ -47,8 +47,8 @@ In [`.github/workflows/queue-build.yml`](/.github/workflows/queue-build.yml):
    [`queue.yml`](/.github/workflows/queue.yml) turns into the required
    `Queue / Check`.
 
-The quests under Related edit the same file. Preserve whatever landed first: the
-GC-rooted `nix develop --profile ...` goes in the `exec` line, and
+Preserve what `queue-build.yml` already has: the GC-rooted
+`nix develop --profile ...`, with its `mkdir -p`, goes in the `exec` line, and
 `STUDIO_NO_CEF_RPATH=1` stays in the job's `env`.
 
 Validation: `actionlint`, `zizmor --offline .github`, and reading the pinned
@@ -62,7 +62,3 @@ confirmation at merge.
 ## Closes
 
 - [#433](https://github.com/moq-dev/studio/issues/433)
-
-## Related
-
-- [Fix Nix cache config, publish CEF/devShells to nix.kixel.quest, and speed up join.yml](/quest/m0/ci-speed/nix-and-join-cache.md) - GC-roots the `nix develop` call in the same `queue-build.yml`
