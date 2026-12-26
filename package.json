@@ -6,12 +6,12 @@
 	"//workspaces": "The join page builds on the moq submodule's packages, like the Rust crates, so it never waits on a moq release. Every @moq package it reaches is listed, since a workspace resolves only workspace packages.",
 	"workspaces": [
 		"js/join",
+		"moq/js/browser",
 		"moq/js/clock",
 		"moq/js/common",
 		"moq/js/hang",
 		"moq/js/json",
 		"moq/js/libav",
-		"moq/js/loc",
 		"moq/js/msf",
 		"moq/js/net",
 		"moq/js/publish",

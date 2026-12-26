@@ -408,7 +408,7 @@ impl Engine {
 
 		let (input, options) = audio_options();
 		let rate = input.sample_rate;
-		let mut audio = moq_audio::encode::Producer::new(&mut broadcast, catalog.clone(), input, &options)?;
+		let mut audio = moq_audio::encode::Producer::new(&broadcast, catalog.clone(), input, &options)?;
 		let audio_grant = bandwidth.reserve(&audio.demand(), AUDIO_BITRATE);
 		let audio_track = audio.track_name().to_string();
 		self.stats
@@ -492,8 +492,8 @@ impl Engine {
 				Ok(()) => drop(audio.finish()),
 				Err(err) => {
 					stats.fail_audio(format!("{err:#}"));
-					// Readers see the audio fail rather than go away unfinished.
-					audio.abort(moq_net::StreamError::Internal.into());
+					// Dropped unfinished: nothing can attach the failure to the track.
+					drop(audio);
 				}
 			}
 		});
@@ -704,9 +704,12 @@ impl Engine {
 	pub fn dialing(&self) -> bool {
 		use moq_tokio::connection::Phase;
 		let watching = self.watching.lock().unwrap();
-		watching
-			.first()
-			.is_some_and(|watch| matches!(watch.link.monitor.state().phase, Phase::Connecting { failure: None }))
+		watching.first().is_some_and(|watch| {
+			matches!(
+				watch.link.monitor.state().phase,
+				Phase::Connecting { failure: None, .. }
+			)
+		})
 	}
 
 	/// How many sessions the relays [watched](Self::watch) have connected,
@@ -953,7 +956,10 @@ mod tests {
 		let err = dial(&connections, &links).await.expect_err("no relay answers");
 		let err = format!("{err:#}");
 		assert!(err.contains("no relay took the session"), "{err}");
-		assert!(err.contains("ftp://127.0.0.1:1: url scheme must be"), "{err}");
+		assert!(
+			err.contains("ftp://127.0.0.1:1: can't dial ftp://: no transport carries it"),
+			"{err}"
+		);
 		assert!(err.contains("no answer"), "the failover hung: {err}");
 	}
 

@@ -381,10 +381,14 @@ impl Broadcast {
 
 /// Have the broadcast at `path`, which `catalog` lists, ask its viewers for
 /// feedback beneath it.
+#[expect(
+	deprecated,
+	reason = "the pinned hang still solicits viewer feedback through catalog.echo"
+)]
 pub fn solicit(catalog: &mut moq_scene::publish::Catalog, path: &moq_net::Path) -> anyhow::Result<()> {
 	let (echo, _) = echo(path)?;
 	let echo = hang::catalog::Echo::new(echo);
-	moq_scene::publish::edit(catalog, |section| section.echo = Some(echo.clone()))?;
+	moq_scene::publish::edit(catalog, |section| section.echo = Some(echo))?;
 	Ok(())
 }
 
@@ -685,7 +689,7 @@ pub(crate) async fn failed_dial(monitor: &moq_tokio::connection::Monitor) -> Opt
 	loop {
 		match seen.phase {
 			Phase::Connecting { .. } => {}
-			Phase::Closed { failure } if seen.connects == 0 => return failure,
+			Phase::Closed { failure, .. } if seen.connects == 0 => return failure,
 			_ => return None,
 		}
 		seen = match monitor.state_changed(seen.revision).await {
@@ -702,8 +706,10 @@ pub(crate) fn relay(link: &Link) -> Relay {
 	let (state, version) = match link.monitor.state().phase {
 		Phase::Connecting { .. } => (State::Connecting, None),
 		Phase::Connected { version, .. } | Phase::Migrating { version, .. } => (State::Connected, Some(version)),
-		Phase::Disconnected { failure } => (State::Disconnected(reason(failure)), None),
-		Phase::Closed { failure } => (State::Failed(reason(failure)), None),
+		Phase::Disconnected { failure, .. } => (State::Disconnected(reason(failure)), None),
+		Phase::Closed { failure, .. } => (State::Failed(reason(failure)), None),
+		// A phase this build doesn't know is not serving yet.
+		_ => (State::Connecting, None),
 	};
 	Relay {
 		endpoint: link.endpoint.clone(),
@@ -1339,7 +1345,7 @@ impl Feedback {
 			match event {
 				moq_net::announce::Event::Present(announce) => {
 					let path = announce.prefix;
-					let Some(name) = name(&prefix, &path).filter(|_| hang::echo::is_echo(&path)) else {
+					let Some(name) = name(&prefix, &path) else {
 						continue;
 					};
 					if readers.len() < MAX_VIEWERS {
@@ -1350,7 +1356,7 @@ impl Feedback {
 					}
 				}
 				moq_net::announce::Event::Absent(announce)
-					if readers.remove(&announce.prefix).is_none() && hang::echo::is_echo(&announce.prefix) =>
+					if readers.remove(&announce.prefix).is_none() && name(&prefix, &announce.prefix).is_some() =>
 				{
 					unread = unread.saturating_sub(1);
 				}
@@ -1406,6 +1412,10 @@ impl Feedback {
 
 /// The name a viewer publishes feedback under: its path beneath `prefix`,
 /// without the `.echo` suffix.
+#[expect(
+	deprecated,
+	reason = "hang 0.22 uses .echo broadcasts until LISTEN/PUBLISH feedback ships"
+)]
 fn name(prefix: &moq_net::Path, path: &moq_net::Path) -> Option<String> {
 	let name = path.strip_prefix(prefix)?;
 	name.as_str().strip_suffix(hang::echo::SUFFIX).map(str::to_string)
@@ -2337,7 +2347,7 @@ mod tests {
 		config.listen.tls.generate = vec!["localhost".into()];
 		config.web.http.listen = Some("127.0.0.1:0".parse().unwrap());
 		config.auth.public = vec![moq_auth::Prefix::all()];
-		config.stats.enabled = true;
+		config.stats.mode = Some(moq_relay::stats::Mode::Full);
 		let relay = moq_relay::Relay::load(config).await.unwrap().with_signals(false);
 		let url: url::Url = format!("https://{}/", relay.quic_addr().unwrap()).parse().unwrap();
 		let ready = relay.ready();
@@ -2383,7 +2393,7 @@ mod tests {
 			track
 				.append_group(moq_net::frame::Frame::new(moq_net::Timestamp::unscaled(0), Vec::new()))
 				.unwrap()
-				.finish()
+				.finish_at(1)
 				.unwrap();
 			video.recv_group().await.unwrap();
 			while watching.get() != Some(1) {

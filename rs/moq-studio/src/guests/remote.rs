@@ -669,7 +669,10 @@ impl Paired {
 		let _reading = self.reading()?;
 		let (token, _) = self.room.sign_remote(&self.name, self.generation)?;
 		let at = moq_net::Timestamp::unscaled(published.next);
-		published.tokens.write_frame(moq_net::frame::Frame::new(at, token))?;
+		published
+			.tokens
+			.append_group(moq_net::frame::Frame::new(at, token))?
+			.finish_at(published.next + 1)?;
 		published.next += 1;
 		Ok(())
 	}
@@ -910,7 +913,7 @@ mod tests {
 			for payload in rest {
 				group.write_frame(frame(payload)).unwrap();
 			}
-			group.finish().unwrap();
+			group.finish_at(self.next).unwrap();
 		}
 	}
 

@@ -17,8 +17,7 @@ relays that failed their initial dial.
 
 Decided 2026-12-25 (maintainer delegated `/quest-plan`): ✅ adopt upstream
 `moq_net::bandwidth::Allocator::lowest` (already landed on `moq-dev/moq`
-`main` at `rs/moq-net/src/model/bandwidth.rs:495`) once
-[Pin current moq](/quest/m0/pin-moq.md) lands, instead of building a custom
+`main` at `rs/moq-net/src/model/bandwidth.rs:495`) instead of building a custom
 multi-relay wrapper inside `moq-studio` (rejected: duplicating allocator
 aggregation locally).
 
@@ -53,10 +52,6 @@ Implementation steps:
      failover relay, and health reports the serving relay.
 
 Validation: `just ci` passes.
-
-## Required
-
-- [Pin current moq](/quest/m0/pin-moq.md) - brings in `moq_net::bandwidth::Allocator::lowest` from `moq-dev/moq` `main`
 
 ## Related
 

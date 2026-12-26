@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use moq_mux::catalog::Stream as _;
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
@@ -43,8 +44,6 @@ pub struct Ext {
 	pub studio: Section,
 }
 
-impl moq_mux::catalog::hang::CatalogExt for Ext {}
-
 /// What the local catalog lists.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,21 +63,14 @@ impl Section {
 /// The catalog of the program's broadcast, or of the sources' local one.
 pub type Catalog = moq_mux::catalog::Producer<Ext>;
 
-/// Edit `catalog` with `f` for a change no frame times, as
-/// [`mutate`](moq_mux::catalog::Producer::mutate) does at its
-/// [`next_timestamp`](moq_mux::catalog::Producer::next_timestamp), taking a
-/// fresh timestamp when another thread published past the one taken.
+/// Edit `catalog` with `f` for a change no frame times, which
+/// [`mutate`](moq_mux::catalog::Producer::mutate) stamps under the catalog's
+/// lock with the clock's reading now.
 pub fn edit<E: moq_mux::catalog::hang::CatalogExt>(
 	catalog: &mut moq_mux::catalog::Producer<E>,
-	mut f: impl FnMut(&mut moq_mux::catalog::hang::Catalog<E>),
+	f: impl FnOnce(&mut moq_mux::catalog::hang::Catalog<E>),
 ) -> moq_mux::Result<()> {
-	loop {
-		let at = catalog.next_timestamp();
-		match catalog.mutate(&mut f, at) {
-			Err(moq_mux::Error::TimestampRewind(_)) => continue,
-			result => return result,
-		}
-	}
+	catalog.mutate(f, None)
 }
 
 /// The video encoders open, each holding a session on a hardware encoder,
@@ -605,8 +597,8 @@ impl Drop for Granted {
 
 /// Copy the local track `name` into `broadcast`, under the same name, group
 /// by group, until it ends or `stop`'s sender is dropped, when the copy
-/// finishes the group it is on and then its track. A failure ends the copy,
-/// failed, with the reason.
+/// finishes the group it is on and then its track. A failure ends the copy
+/// unfinished.
 async fn copy(
 	local: moq_net::broadcast::Consumer,
 	broadcast: moq_net::broadcast::Producer,
@@ -637,7 +629,7 @@ async fn copy(
 				listed,
 			}
 		});
-		let result: Result<(), moq_net::Error> = async {
+		{
 			// Groups arrive in the source's order, not the live one, so the copy
 			// creates them through the track's request handle.
 			let requests = out.requests();
@@ -708,7 +700,7 @@ async fn copy(
 						// The group ends at what it holds, where the source
 						// has not said.
 						_ = stop.changed() => {
-							drop(copy.finish()?);
+							finish_copy(copy, None)?;
 							break 'groups;
 						}
 					};
@@ -717,10 +709,7 @@ async fn copy(
 				}
 				// The copy ends where the source ended its group, when it said,
 				// so a paused source's last picture ages out of the copy too.
-				match group.end() {
-					Some(end) => drop(copy.finish_at(end)?),
-					None => drop(copy.finish()?),
-				}
+				finish_copy(copy, group.end())?;
 			}
 			// The requests handle skips whatever is still owed as it drops, so
 			// the holes are settled first: a skip the source declared since
@@ -729,20 +718,29 @@ async fn copy(
 			for (start, end) in holes {
 				match track.is_skipped(start..end) {
 					true => requests.skip_groups(start..end),
-					false => requests.drop_groups(start..end),
+					false => requests.drop_groups(start..end)?,
 				}
 			}
-			out.clone().finish().map(drop)
+			out.finish().map(drop)
 		}
-		.await;
-		if let Err(err) = &result {
-			let _ = out.clone().abort(err.clone());
-		}
-		result
 	};
 	if let Err(err) = copied.await {
 		tracing::warn!(track = %name, %err, "cannot publish a source's track");
 	}
+}
+
+/// A copied group inherits its source's end only when copied whole. A frame's
+/// timestamp alone cannot tell how long its last picture was shown.
+pub(crate) fn finish_copy(group: moq_net::group::Producer, end: Option<u64>) -> moq_net::Result<()> {
+	match end {
+		Some(end) => drop(group.finish_at(end)?),
+		#[expect(
+			deprecated,
+			reason = "as in moq-mux, do not invent a GROUP_END for a partial or unbounded group"
+		)]
+		None => drop(group.finish()?),
+	}
+	Ok(())
 }
 
 /// A source's hold on its name's entry in the local catalog, until a newer
@@ -903,8 +901,7 @@ fn publish_ready<E: Encode>(encoder: &mut E, producer: &mut moq_video::encode::P
 /// A pipelined backend still holds its last pictures when its encoder is
 /// replaced, the track pauses, or the track ends, so each of those publishes
 /// them first. Dropping this ends the track cleanly rather than leaving
-/// subscribers with a dropped one, and a drain that fails aborts the track with
-/// the reason.
+/// subscribers with a dropped one, and a drain that fails ends it unfinished.
 pub struct Encoding<E: Encode = moq_video::encode::Encoder> {
 	/// Taken only to abort or finish it, as the track ends.
 	producer: Option<moq_video::encode::Publisher>,
@@ -1050,18 +1047,15 @@ impl<E: Encode> Encoding<E> {
 	}
 
 	/// End the track cleanly, after publishing what the encoder still holds.
-	/// A failure aborts the track with the reason.
+	/// A failure ends the track unfinished.
 	pub fn finish(mut self) -> Result<(), Error> {
 		self.end()
 	}
 
-	/// End the track, failed with `err` so viewers see why, dropping what the
-	/// encoder still holds.
-	pub fn abort(mut self, err: moq_net::Error) {
+	/// End the track unfinished, dropping what the encoder still holds.
+	pub fn abort(mut self) {
 		self.encoder = None;
-		if let Some(producer) = self.producer.take() {
-			producer.abort(err);
-		}
+		self.producer = None;
 	}
 
 	fn end(&mut self) -> Result<(), Error> {
@@ -1069,10 +1063,7 @@ impl<E: Encode> Encoding<E> {
 		let Some(producer) = self.producer.take() else {
 			return drained;
 		};
-		if let Err(err) = drained {
-			producer.abort(moq_net::Error::Transport(err.to_string()));
-			return Err(err);
-		}
+		drained?;
 		// Released as the encoding ends, as it was when it borrowed the producer.
 		drop(producer.finish()?);
 		Ok(())
@@ -1341,9 +1332,9 @@ impl<'a> Video<'a> {
 		self.track.discontinuity()
 	}
 
-	/// End the track, failed with `err` so viewers see why.
-	pub(crate) fn abort(self, err: &Error) {
-		self.track.abort(moq_net::Error::Transport(err.to_string()));
+	/// End the track unfinished.
+	pub(crate) fn abort(self) {
+		self.track.abort();
 	}
 }
 
@@ -1374,8 +1365,8 @@ impl<'a> Audio<'a> {
 	pub(crate) fn new(listing: &Listing<'a>, input: moq_audio::encode::Input) -> Result<Self, Error> {
 		let mut options = moq_audio::encode::Options::default();
 		options.config = moq_audio::encode::Config::from_input(moq_audio::encode::Codec::Opus, &input);
-		let mut broadcast = listing.broadcast.clone();
-		let producer = moq_audio::encode::Producer::new(&mut broadcast, listing.catalog.clone(), input, &options)?;
+		let broadcast = listing.broadcast.clone();
+		let producer = moq_audio::encode::Producer::new(&broadcast, listing.catalog.clone(), input, &options)?;
 		Ok(Self {
 			producer: Some(producer),
 			claim: listing.claim,
@@ -1420,19 +1411,16 @@ impl<'a> Audio<'a> {
 		Ok(())
 	}
 
-	/// End the track, failed with `err` so viewers see why.
-	pub(crate) fn abort(mut self, err: &Error) {
-		if let Some(producer) = self.producer.take() {
-			producer.abort(moq_net::Error::Transport(err.to_string()));
-		}
+	/// End the track unfinished.
+	pub(crate) fn abort(mut self) {
+		self.producer = None;
 	}
 }
 
 impl Drop for Audio<'_> {
-	/// End the track cleanly, after publishing what the encoder still holds,
-	/// or failed with the reason that could not be done.
+	/// End the track cleanly, after publishing what the encoder still holds.
 	fn drop(&mut self) {
-		// A finish that fails ends the track with an error itself.
+		// A finish that fails leaves the track unfinished.
 		if let Some(producer) = self.producer.take() {
 			let _ = producer.finish();
 		}
@@ -1454,19 +1442,17 @@ impl Still {
 			other => return Err(Error::Image(format!("{other:?} is not a format the studio publishes"))),
 		};
 		let info = listing.studio.track_info(hang::catalog::PRIORITY.video);
-		let mut track = listing.broadcast.unique_track(suffix, info);
+		let track = listing.broadcast.unique_track(suffix, info);
 		let mut config = hang::catalog::BinaryConfig::new(hang::catalog::Mode::Snapshot);
 		config.mime = Some(format.to_mime_type().to_string());
 		let mut catalog = listing.catalog.clone();
-		let at = catalog.next_timestamp();
-		catalog.mutate(
-			|catalog| {
-				catalog.binary.tracks.insert(track.name().to_string(), config);
-			},
-			at,
-		)?;
+		edit(&mut catalog, |catalog| {
+			catalog.binary.tracks.insert(track.name().to_string(), config);
+		})?;
 		// The newest group never goes stale, so this one serves every viewer.
-		track.write_frame(moq_net::frame::Frame::new(listing.studio.clock().now(), bytes))?;
+		let group = track.append_group(moq_net::frame::Frame::new(listing.studio.clock().now(), bytes))?;
+		let end = group.start;
+		group.finish_at(end)?;
 		Ok(Self { track })
 	}
 
@@ -1752,14 +1738,7 @@ mod tests {
 					false => requests.create_group(frame),
 				};
 				// The first group says where it ends; the others only close.
-				let group = group.unwrap();
-				drop(
-					match start {
-						1_000 => group.finish_at(2_000),
-						_ => group.finish(),
-					}
-					.unwrap(),
-				);
+				finish_copy(group.unwrap(), (start == 1_000).then_some(2_000)).unwrap();
 				let mut copied = forwarded.recv_group().await.unwrap().unwrap();
 				assert!(copied.read_frame().await.unwrap().is_some());
 				assert!(copied.read_frame().await.unwrap().is_none());

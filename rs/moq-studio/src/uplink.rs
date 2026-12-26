@@ -177,7 +177,7 @@ async fn fill(
 		let key = moq_net::Timestamp::unscaled(u64::from(frames / RATE));
 		if frames % RATE == 0 {
 			if let Some(done) = group.take() {
-				moq_net::group::Producer::finish(done)?;
+				done.finish_at(key.value())?;
 			}
 			group = Some(track.append_group(moq_net::frame::Frame::new(key, payload))?);
 		} else {

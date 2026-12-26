@@ -32,7 +32,3 @@ Decided 2026-11-09 (maintainer, /quest-audit): ✅ the Goal covers
 microphones and system audio only (rejected: widening moq's chain to bus
 channels). moq's chain runs on the capture producer, so only captured sources
 have one; sound that reaches the bus another way never passes through it.
-
-## Required
-
-- [Pin current moq](/quest/m0/pin-moq.md) - the chain this configures

@@ -51,7 +51,7 @@ const CANVAS: Canvas = Canvas {
 /// Play the composition of the studio broadcast at `broadcast` on the relay
 /// `client` dials at `url`, until the window closes.
 pub fn run(
-	client: moq_tokio::connect::Config,
+	client: moq_tokio::connect::Peer,
 	quic: moq_tokio::quic::Config,
 	url: url::Url,
 	broadcast: &str,
@@ -956,9 +956,11 @@ mod tests {
 		catalog.update(&first, stamp(1)).unwrap();
 		pending(&read, 1).await;
 
-		track
-			.abort(moq_net::Error::Stream(moq_net::StreamError::Cancel))
-			.unwrap();
+		// The publisher goes away without finishing, as a relay dropping the
+		// subscription ends it.
+		drop(catalog);
+		drop(track);
+		drop(broadcast);
 		alone(&read).await;
 		assert!(reader.await.unwrap().is_err(), "a transport failure");
 	}

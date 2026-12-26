@@ -39,10 +39,6 @@ Implementation steps:
   moments" tests onto the library path, or delete duplicates already covered by
   `moq-audio`'s `playout` tests.
 
-## Required
-
-- [Pin current moq](/quest/m0/pin-moq.md) - brings in moq_audio::playout
-
 ## Closes
 
 - [#384](https://github.com/moq-dev/studio/issues/384)

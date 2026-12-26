@@ -62,5 +62,5 @@ with another per-frame allocation.
 - [Virtual camera](/quest/m0/vcam/README.md) - shared virtual camera design
 - [Windows virtual camera](/quest/m0/vcam/windows.md) - aligned on GPU zero-copy DXGI/NV12 delivery
 - [Decouple Engine state into actor, ArcSwap snapshot, and output ring](/quest/m1/perf/engine-actor-and-output-ring.md) - removes the state mutex around `vcam.offer()`
-- [Pin current moq](/quest/m0/pin-moq.md) - brings in [moq-dev/moq#13957](https://github.com/moq-dev/moq/pull/13957) (`readback::Pending::wait_into` reusable CPU buffer for `MemFd`/`v4l2` fallback)
+- [moq-dev/moq#13957](https://github.com/moq-dev/moq/pull/13957) - pinned `readback::Pending::wait_into` reusable CPU buffer for `MemFd`/`v4l2` fallback
 - [moq-video's batched Exporter and GPU-side timeline signaling are pinned](/quest/m1/perf/pin-batched-export.md) - planned staged command-buffer `Readback` path in [moq-dev/moq#13820](https://github.com/moq-dev/moq/issues/13820) for batching CPU fallback copies into the tick submit

@@ -531,7 +531,7 @@ mod tests {
 		let hang::catalog::VideoCodec::H264(h264) = &mut video.codec else {
 			unreachable!("the software encoder makes H.264")
 		};
-		h264.inline = false;
+		h264.in_band = false;
 		video.description = Some(bytes::Bytes::from_static(&[0xff]));
 		let view = Decoding::default().read(&Of::Program, &take, Instant::now());
 		let held = view.held.expect("sampled").expect("the past is held");

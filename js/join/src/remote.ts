@@ -88,7 +88,7 @@ function drive(link: Link): void {
 			effect.cleanup(() => consumer.close());
 			effect.spawn(async () => {
 				for (;;) {
-					const latest = await effect.race(consumer.latest());
+					const latest = await effect.race([consumer.latest()]);
 					if (!latest) return;
 					desk.set(latest.value);
 				}

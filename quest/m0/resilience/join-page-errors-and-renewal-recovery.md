@@ -18,8 +18,7 @@ transient drops), or adding microphone/screen-audio encoder errors to
 ## Plan
 
 Decided 2026-12-25 (maintainer delegated `/quest-plan`, refined in `/quest-review`):
-✅ require [Pin current moq](/quest/m0/pin-moq.md) so `js/join` builds
-directly on `moq` `main`'s `@moq/room` `local.camera.error`/`retry`,
+✅ build `js/join` directly on the pinned `@moq/room` `local.camera.error`/`retry`,
 `local.screen.error`/`retry`, and automatic `screenEnabled.set(false)` on
 share end, and focus on renewal stream recovery plus WebCodecs/playback error
 surfacing (rejected: patching `screen.enabled` against the stale pin, or
@@ -51,7 +50,7 @@ Implementation steps:
      non-`Old` stream error retries and delivers subsequent tokens.
 2. **Surface WebCodecs, playback, and screen-share errors (`js/join/src/index.ts`)**:
    - Subscribe to `local.camera.error`, `local.screen.error` (from updated
-     `@moq/room` via `pin-moq`, plus `local.microphone.error` once
+     `@moq/room`, plus `local.microphone.error` once
      [moq-dev/moq#14077](https://github.com/moq-dev/moq/issues/14077) lands),
      `show.video.source.out.error`, `show.video.out.error`,
      `show.audio.source.out.error`, and `show.renderer.out.error`, displaying
@@ -66,10 +65,6 @@ Implementation steps:
      the new `renew.test.ts` recovery test passing.
 
 Validation: `just ci` and `js/join` `bun test` / `bun run check` / `bun run build` pass.
-
-## Required
-
-- [Pin current moq](/quest/m0/pin-moq.md) - brings in `@moq/room` `local.camera.error`/`retry`, `local.screen.error`/`retry`, and `screen.source.out.state` auto-disable
 
 ## Related
 
