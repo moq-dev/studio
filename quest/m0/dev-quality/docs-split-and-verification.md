@@ -36,11 +36,53 @@ Why this matters:
 
 Implementation steps:
 
-1. **Split `README.md` into `README.md` + `doc/` (`README.md`, `doc/*.md`, `AGENTS.md`, `REVIEW.md`)**:
-   - Keep `README.md` concise: what Studio is, platform install (Flatpak,
-     macOS DMG, build from source), quickstart, and an index linking topic
-     guides under `doc/` (e.g., `doc/studio.md`, `doc/scene-file.md`,
-     `doc/destinations.md`, `doc/guests.md`, `doc/cli.md`, `doc/development.md`).
+1. **Split `README.md` into an outsider-first `README.md` + `doc/` (`README.md`, `doc/*.md`, `AGENTS.md`, `REVIEW.md`)**:
+   - Design `README.md` for a brand-new creator with zero MoQ/Rust/Nix background
+     (fitting concisely before the topic index):
+     - Plain-English one-paragraph pitch (what Studio does, no protocol jargon).
+     - Honest **Platform support matrix** upfront (Linux Flatpak, macOS Apple
+       Silicon DMG, Windows, Source build) explicitly marking Hardware Encode,
+       Browser Sources (`cef`), Virtual Camera, and Wayland/macOS permissions so
+       no one discovers Flatpak lacks browser sources or Windows lacks virtual
+       camera *after* installing.
+     - **Install** (binary packages first; source build with the full working
+       Linux feature set `--features capture,pipewire,vaapi,openh264` or
+       `--features release,pipewire` rather than bare `capture,openh264`).
+     - **First 5 minutes (local recording first)**: Launch -> add Camera/Screen
+       from Quick Start -> verify Mic -> click **● REC** -> inspect saved file,
+       so a new user succeeds before ever needing a relay.
+     - **Going live**: brief 3-step summary linking to `doc/going-live.md`
+       (including RTMP(S)/WHIP once
+       [RTMP(S) and WHIP destinations](/quest/m0/destinations.md) lands, and
+       how to get/run a MoQ relay).
+     - **Documentation index** linking focused guides under `doc/`:
+       - `doc/studio.md` (scenes, layers, audio, recording, shortcuts, virtual camera)
+       - `doc/going-live.md` (destinations, MoQ relays, tokens, failover, preflight, health)
+       - `doc/guests.md` (room keys, join links, host controls, guest greenroom)
+       - `doc/scene-file.md` (`show.toml` reference and validated examples)
+       - `doc/cli.md` (flags, environment variables, `moq-studio ctl`, headless mode)
+       - `doc/troubleshooting.md` (Wayland portals, macOS permissions, Linux AppArmor/userns for CEF, missing Secret Service keyring, `v4l2loopback`)
+       - `doc/development.md` (building from source, feature flags, Nix dev shell, `just ci`, packaging)
+   - Fix verified factual drift currently in `README.md` while splitting:
+     - `README.md:38`: source-build command (`--features capture,openh264`) omits
+       `pipewire` (needed on Linux for Wayland screen/window picking, PipeWire
+       cameras/audio, and PipeWire vcam) and `vaapi` (needed for Linux hardware
+       encode on Intel/AMD GPUs).
+     - `README.md:72-76`: omits that `pipewire` also enables PipeWire audio
+       (`rs/moq-studio/Cargo.toml:30-32`) and separates Wayland screen picking
+       12 lines later (`README.md:85-88`).
+     - `README.md:63-64`: states fixed `--connect-bind` is refused when going
+       live, whereas `rs/moq-studio/src/stream.rs:493` refuses a fixed port
+       whenever both relay and failover are set (and `guests.rs:1070` refuses
+       it for guests) even off air.
+     - `README.md:57, 113`: calls the default recording folder `"Videos folder"`
+       on all platforms, whereas macOS uses `~/Movies`.
+     - `README.md:8-21`: omits that the Linux Flatpak currently ships without
+       `cef` browser sources (and update the desktop-menu recording note once
+       [Surface recording completion and failures and unlock Flatpak folder choice](/quest/m0/onboarding/recording-feedback-and-flatpak-folder.md)
+       lands).
+     - `README.md:94-95`: omits `--websocket-*`, `--completion`, and `MOQ_*`
+       environment variable behavior.
    - Update `AGENTS.md` and `REVIEW.md` references from `README.md` to
      `README.md`/`doc/` (keeping `AGENTS.md` concise).
 2. **Add doc-TOML validation test (`rs/moq-scene`)**:
@@ -68,3 +110,7 @@ undocumented CLI flag fails `just test-rust` cleanly with an actionable error.
 ## Required
 
 - [Prune Studio to a lean m0](/quest/m0/prune/README.md) - removes cut features from `README.md` first so `doc/` splits only the lean `m0` surface without conflicting with all 13 prune PRs
+
+## Related
+
+- [Make first-launch, going live, recording, and troubleshooting self-explanatory](/quest/m0/onboarding/README.md) - pairs the outsider-first `README.md`/`doc/` split with the code-level onboarding fixes
