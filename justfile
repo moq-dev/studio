@@ -113,9 +113,7 @@ fix:
 render-sw:
     #!/usr/bin/env bash
     set -euo pipefail
-    mesa=$(nix build --inputs-from . --no-link --print-out-paths nixpkgs#mesa)
-    icd=("$mesa"/share/vulkan/icd.d/lvp_icd.*.json)
-    export VK_DRIVER_FILES="${icd[0]}"
+    export VK_DRIVER_FILES="${MESA_LVP_ICD:-/run/opengl-driver/share/vulkan/icd.d/lvp_icd.$(uname -m).json}"
     cargo nextest run --locked -p moq-scene --lib --run-ignored only -E '{{ render_sw_scene }}'
     # The control journey runs here, without `cef` but with OpenH264, as the
     # Flatpak builds: its media file's H.264 needs a software decoder.
@@ -135,9 +133,7 @@ render-sw:
 shots *views:
     #!/usr/bin/env bash
     set -euo pipefail
-    mesa=$(nix build --inputs-from . --no-link --print-out-paths nixpkgs#mesa)
-    icd=("$mesa"/share/vulkan/icd.d/lvp_icd.*.json)
-    export VK_DRIVER_FILES="${icd[0]}"
+    export VK_DRIVER_FILES="${MESA_LVP_ICD:-/run/opengl-driver/share/vulkan/icd.d/lvp_icd.$(uname -m).json}"
     custom=${SHOTS_DIR:+1}
     SHOTS_DIR=$(realpath -ms "${SHOTS_DIR:-target/shots}")
     export SHOTS_DIR

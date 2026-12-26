@@ -16,6 +16,9 @@ jobs:
   render:
     name: Software render
     uses: ./.github/workflows/software-render.yml
+    permissions:
+      contents: read
+      id-token: write
 
   v4l2loopback:
     name: v4l2loopback camera

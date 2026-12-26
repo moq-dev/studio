@@ -174,6 +174,18 @@
             ) "ln -s ${pkgs.intel-media-driver}/lib/dri/iHD_drv_video.so $out/"}
           '';
 
+          # The software-render recipes use Lavapipe on every Linux host. Resolve
+          # Mesa's architecture-specific ICD once when the shell is evaluated,
+          # rather than running a Nix build for every recipe invocation.
+          lavapipeIcd =
+            if isLinux then
+              pkgs.runCommand "studio-lavapipe-icd" { } ''
+                mkdir -p $out
+                ln -s ${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json $out/lvp_icd.json
+              ''
+            else
+              null;
+
           # Where the shell's libasound looks for PCM plugins. ALSA's default
           # device is a plugin on any desktop running a sound server, and the
           # shell's alsa-lib only searches its own store path, so without this
@@ -303,6 +315,7 @@
               ALSA_PLUGIN_DIR = "${alsaPlugins}/lib/alsa-lib";
               CEF_PATH = "${cef}";
               LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
+              MESA_LVP_ICD = "${lavapipeIcd}/lvp_icd.json";
               # Without it, stdenv links every binary with an RPATH to
               # `<checkout>/outputs/out/lib`, which never exists, so the same
               # code built in two checkouts differs by its path.

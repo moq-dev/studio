@@ -4236,8 +4236,8 @@ fn shelf() -> crate::shelf::Listing {
 	}
 }
 
-/// Wait until every source has started and the program has drawn a second of
-/// frames since, enough to redraw every thumbnail the window shows, then draw.
+/// Wait until every source has started, health has reported that state, and the
+/// program has drawn every thumbnail phase once, then draw.
 ///
 /// The window is not drawn while it waits: egui's clock moves a step a frame,
 /// and the effects with it, so a still view takes the same steps however
@@ -4259,9 +4259,15 @@ async fn settle(harness: &mut Harness<'_, Window>, engine: &engine::Engine) {
 			});
 			(started, u64::from(state.compositor.canvas().framerate))
 		};
+		let period = (framerate / u64::from(moq_scene::Detail::default().rate.max(1))).max(1);
 		match since {
-			None if started => since = Some(rendered),
-			Some(since) if rendered >= since + framerate => break,
+			None if started => {
+				since = Some(rendered);
+				if engine.on_air().live().is_none() {
+					engine.grade_now(kio::clock::now());
+				}
+			}
+			Some(since) if rendered > since + period => break,
 			_ => {}
 		}
 		// The program draws on a clock of its own, at the canvas rate.

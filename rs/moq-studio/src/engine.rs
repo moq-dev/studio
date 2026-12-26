@@ -1526,10 +1526,16 @@ impl Engine {
 		interval.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
 		loop {
 			let now = interval.tick().await;
-			let local = self.local(now);
-			let report = self.sampler.lock().unwrap().sample(now, local);
-			*self.health.lock().unwrap() = report;
+			self.grade_now(now);
 		}
+	}
+
+	/// Grade immediately after a source transition, so the window never draws
+	/// the pre-transition health state while it settles.
+	pub(crate) fn grade_now(&self, now: Instant) {
+		let local = self.local(now);
+		let report = self.sampler.lock().unwrap().sample(now, local);
+		*self.health.lock().unwrap() = report;
 	}
 
 	/// What only the studio knows about its stream at `now`.

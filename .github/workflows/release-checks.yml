@@ -16,6 +16,9 @@ jobs:
   render:
     name: Software render
     uses: ./.github/workflows/software-render.yml
+    permissions:
+      contents: read
+      id-token: write
     with:
       mode: ${{ inputs.mode || 'release' }}
 
