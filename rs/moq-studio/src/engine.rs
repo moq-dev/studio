@@ -6640,7 +6640,7 @@ mod tests {
 	/// each track's last group whole and then its end, and the broadcast is
 	/// withdrawn. Each last group is still on its way as the close starts, so
 	/// dropping the session instead cuts it.
-	#[tokio::test(start_paused = true)]
+	#[tokio::test]
 	async fn closing_delivers_every_tail() {
 		use moq_net::announce::Event;
 
@@ -6648,6 +6648,9 @@ mod tests {
 		const FRAMES: usize = 10;
 		const PADDING: usize = 50_000;
 
+		// The relay and publisher use real QUIC sockets, so their close deadline
+		// must run on the host clock rather than a paused test clock.
+		kio::clock::host_time();
 		moq_tokio::crypto::install_default();
 		let fixture = moq_relay::test_relay().await.expect("test relay");
 		let ready = fixture.relay.ready();
