@@ -167,9 +167,6 @@ struct Channel {
 	/// What kind of source it is, such as a microphone.
 	kind: &'static str,
 	microphone: bool,
-	/// Whether it is published independently, so viewers hear it from its
-	/// own broadcast rather than through a mix the studio encodes.
-	published: bool,
 	audio: moq_scene::Audio,
 	/// How it reaches each audio scene, in their order.
 	reach: Vec<Reach>,
@@ -213,7 +210,6 @@ impl Board {
 					name: name.to_string(),
 					kind: kind(source),
 					microphone: matches!(source, Some(Source::Microphone { .. })),
-					published: collection.published.contains_key(name),
 					audio: collection.audio.get(name).cloned().unwrap_or_default(),
 					reach: reach(Strip::Sound(name)),
 				}
@@ -886,15 +882,6 @@ impl Panels {
 			ui.add_space(10.0);
 			ui.separator();
 			ui.label(kit::caps("Heard in", kit::display(11.0)).color(kit::DIM));
-			if sound.published {
-				ui.label(
-					egui::RichText::new(
-						"Published independently: viewers hear it from its own broadcast, so the stream, \
-						 recordings, and published scenes leave it out; Listen and guests hear it where it is sent",
-					)
-					.color(kit::DIM),
-				);
-			}
 			for (master, reach) in board.masters.iter().zip(&sound.reach) {
 				ui.horizontal(|ui| {
 					let (at, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
@@ -1976,23 +1963,6 @@ mod tests {
 		assert_eq!(reach(&collection, music, "Headphones"), Reach::Through("Stream".into()));
 		assert_eq!(reach(&collection, music, "Mics"), Reach::Not);
 		assert!(!reach(&collection, Strip::Sound("other"), "Stream").heard());
-	}
-
-	/// A sound published independently reaches each audio scene as it is
-	/// sent, which is where people in the studio hear it, though the mixes
-	/// the studio encodes leave it out.
-	#[test]
-	fn a_published_sound_reaches_where_it_is_sent() {
-		let unpublished = collection();
-		let mut collection = collection();
-		collection.published.insert("mic".into(), Default::default());
-		for to in ["Mics", "Stream", "Headphones", "Recording"] {
-			assert_eq!(
-				reach(&collection, Strip::Sound("mic"), to),
-				reach(&unpublished, Strip::Sound("mic"), to),
-				"{to}"
-			);
-		}
 	}
 
 	/// An audio scene cannot be sent into itself, nor into one it holds,

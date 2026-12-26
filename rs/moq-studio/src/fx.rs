@@ -1,6 +1,6 @@
 //! Effects in the studio's own window: glows, pulses, bursts, and fills from
 //! rune-fx, drawn inside egui's render pass through paint callbacks. They
-//! never reach the program, a published scene, or any encode.
+//! never reach the program or any encode.
 //!
 //! A widget marks where its effect goes as it draws ([`Mark`], [`Spot`]) and
 //! hands the spot to its effect at once; the effects are filled in once the

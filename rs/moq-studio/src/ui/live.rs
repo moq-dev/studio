@@ -237,8 +237,6 @@ impl Ready {
 			},
 		};
 
-		// The connection carries the program. Published scenes and sources
-		// share what is left, following the connection as it changes.
 		let again = ("Check again".to_string(), Fix::Again);
 		let task = self.uplink.as_ref().map(|uplink| &uplink.task);
 		let connection = match (task, &self.encoder) {
@@ -1489,7 +1487,7 @@ impl Panels {
 		self.saved_note(ui, Setting::Destinations);
 		// On at once, as every setting here is.
 		ui.add_space(16.0);
-		self.camera(ui, None);
+		self.camera(ui);
 	}
 }
 

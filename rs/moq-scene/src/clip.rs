@@ -248,7 +248,7 @@ impl Draft {
 			let filters = rename(&item.filters);
 			// Where it shows in portrait means nothing to a layer drawn in one
 			// format.
-			let dual = self.collection().dual(layer);
+			let dual = self.collection().portrait;
 			let format = item.format.filter(|_| dual);
 			let portrait = item.portrait.filter(|_| dual);
 			self.insert_item(

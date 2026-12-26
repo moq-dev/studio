@@ -261,11 +261,8 @@ impl Panels {
 	/// The portrait picture's canvas while Studio edits a scene drawn in both,
 	/// the one open off air or else the one on program.
 	pub(super) fn edits_both(&self, state: &State) -> Option<Canvas> {
-		let collection = state.collection();
-		let scene = self.edited(state)?;
-		collection
-			.portrait_canvas()
-			.filter(|_| collection.dual(&Layer::scene(scene)))
+		self.edited(state)?;
+		state.collection().portrait_canvas()
 	}
 
 	/// The page's keys, unless a field, a page, or a modal such as Settings
@@ -345,8 +342,7 @@ impl Panels {
 		// snapshot.
 		let off_air = state.off_air().map(|scene| {
 			let collection = state.collection();
-			let canvas = collection.canvas(Some(scene)).unwrap_or(collection.canvas);
-			// Viewers may see it anyway, such as a published scene.
+			let canvas = collection.canvas;
 			let tag = match state.seen(scene) {
 				Some(_) => "Not on program",
 				None => "Off air",
@@ -399,10 +395,7 @@ impl Panels {
 				let picked = self.selection.clone().expect("interacting with the selected layer");
 				let only = Some((&picked.layer, picked.index));
 				let collection = state.collection();
-				let format = scene.map_or(self.format, |(scene, _)| {
-					collection.format_of(&Layer::scene(scene), self.format)
-				});
-				let staged = collection.formatted(format);
+				let staged = collection.formatted(self.format);
 				let delivered = self.interact.update(ui, image, &staged, scene, only);
 				drop(staged);
 				deliver(&state.sources, delivered);
@@ -466,10 +459,9 @@ impl Panels {
 		self.quick_start(ui, response.rect);
 	}
 
-	/// Whether `item`, `picked`, is drawn in the picture Studio edits.
-	fn drawn(&self, state: &State, picked: &Picked, item: &Item) -> bool {
-		let format = state.collection().format_of(&picked.layer, self.format);
-		item.visible && item.shown_in(format)
+	/// Whether the layer is drawn in the picture Studio edits.
+	fn drawn(&self, item: &Item) -> bool {
+		item.visible && item.shown_in(self.format)
 	}
 
 	/// The web page the selected layer shows, while it is a layer drawn in
@@ -477,7 +469,7 @@ impl Panels {
 	fn interacted(&self, state: &State) -> Option<String> {
 		let picked = self.selection.as_ref()?;
 		let collection = state.collection();
-		let item = picked.item(collection).filter(|item| self.drawn(state, picked, item))?;
+		let item = picked.item(collection).filter(|item| self.drawn(item))?;
 		let shown = match &picked.layer.scene {
 			Some(scene) => self.edited(state) == Some(scene.as_str()),
 			None => state.off_air().is_none(),
@@ -928,11 +920,8 @@ impl Panels {
 			}
 			LayerAction::Fit | LayerAction::Fill => {
 				// In the picture Studio edits.
-				let format = collection.format_of(layer, self.format);
-				let canvas = match collection.dual(layer) {
-					true => collection.canvas_of(format),
-					false => collection.canvas(layer.scene.as_deref()).unwrap_or(collection.canvas),
-				};
+				let format = self.format;
+				let canvas = collection.canvas_of(format);
 				if !item.shown_in(format) {
 					let why = format!("`{name}` is not shown in the {} picture", format.name().to_lowercase());
 					return (spot, Err(anyhow::anyhow!(why)));
@@ -1006,7 +995,7 @@ impl Panels {
 				// keyframes to play; it stays where it was drawn, in each
 				// picture it goes to.
 				let Placement { rect, crop } = collection.placement(&item, Format::Landscape);
-				let dual = collection.dual(&to) && collection.dual(layer);
+				let dual = collection.portrait;
 				let portrait = dual && item.shown_in(Format::Portrait);
 				let moved = Item {
 					keyframes: if top { Vec::new() } else { item.keyframes.clone() },
@@ -1106,9 +1095,8 @@ pub(super) fn remove_layer(draft: &mut moq_scene::Draft, layer: &Layer, index: u
 }
 
 /// Remove each of `sources`, and the source each clones, once no layer,
-/// clone, filter, or stinger uses it and it is not published on its own. A
-/// broadcast stays, as a guest's does for their card, being one Add cannot
-/// make again.
+/// clone, filter, or stinger uses it. A broadcast stays, as a guest's
+/// does for their card, being one Add cannot make again.
 pub(super) fn prune(
 	draft: &mut moq_scene::Draft,
 	sources: impl IntoIterator<Item = String>,
@@ -1118,9 +1106,7 @@ pub(super) fn prune(
 		for name in [source, capture] {
 			let collection = draft.collection();
 			let unused = collection.sources.get(&name).is_some_and(|source| {
-				!matches!(source, Source::Broadcast { .. })
-					&& !collection.published.contains_key(&name)
-					&& super::layers::unplaced(collection, &name)
+				!matches!(source, Source::Broadcast { .. }) && super::layers::unplaced(collection, &name)
 			});
 			if unused {
 				draft.remove_source(&name)?;
@@ -1207,8 +1193,7 @@ impl Panels {
 	pub(super) fn menu(&self, state: &State, picked: &Picked) -> Option<Menu> {
 		let off_air = state.off_air().is_some();
 		let linking = self.controls.mods.on(crate::mods::Mod::Linked);
-		let collection = state.collection();
-		let format = collection.format_of(&picked.layer, self.format);
+		let format = self.format;
 		Menu::of(state, picked, off_air).map(|menu| Menu {
 			linking,
 			placeable: menu.item.shown_in(format),
@@ -1546,14 +1531,11 @@ pub(super) fn own_copy(collection: &Collection, source: &str) -> bool {
 	!matches!(shown, Some(Source::Scene { .. } | Source::Program))
 }
 
-/// `scene` named `name`, laid out the same in each format, but neither
-/// published, recorded, nor safe, and carrying the audio scene on program.
+/// A copy of the scene with the same layout in each format, with Safe and recording off.
 pub(super) fn scene_copy(scene: &Scene, name: String) -> Scene {
 	Scene {
 		name,
-		published: false,
 		recorded: false,
-		audio: None,
 		safe: false,
 		items: scene
 			.items
@@ -1563,14 +1545,12 @@ pub(super) fn scene_copy(scene: &Scene, name: String) -> Scene {
 				..item.clone()
 			})
 			.collect(),
-		..scene.clone()
 	}
 }
 
-/// Add a scene after the one at `index`, as large and showing the same
-/// layers, named for it, and return its name. Its layers show the same
-/// sources, or with `independent` each a copy of its own, keeping the look,
-/// except where [`own_copy`] says not.
+/// Add a scene after the one at `index` with the same layers and return
+/// its name. Its layers show the same sources, or with `independent` each
+/// a copy of its own, except where [`own_copy`] says otherwise.
 pub(super) fn duplicate_scene(state: &mut State, index: usize, independent: bool) -> anyhow::Result<String> {
 	let collection = state.collection();
 	let scene = collection.scenes.get(index).context("the scene is gone")?;
@@ -1624,11 +1604,7 @@ fn aspect(state: &State, item: &Item, cropped: bool, format: Format) -> Option<f
 		source @ (Source::Browser { .. } | Source::Text(_)) => source.size()?,
 		// The program, or a scene, as `format`'s picture draws it: turned
 		// in portrait while drawn in both.
-		Source::Scene { scene } => collection
-			.formatted(format)
-			.canvas(Some(scene))
-			.map(|canvas| (canvas.width, canvas.height))?,
-		Source::Program => {
+		Source::Scene { .. } | Source::Program => {
 			let canvas = collection.canvas_of(format);
 			(canvas.width, canvas.height)
 		}
@@ -1696,8 +1672,7 @@ rect = { x = 0, y = 0, width = 1920, height = 1080 }
 "##;
 
 	/// Removing a layer removes its source, and the one a clone copies, once
-	/// no other layer, clone, or filter uses it and it is not published, but
-	/// never a broadcast.
+	/// no other layer, clone, or filter uses it. Broadcasts stay.
 	#[test]
 	fn removing_the_last_layer_removes_its_source() {
 		let mut collection = Collection::from_toml(SHOW).unwrap();
@@ -1721,10 +1696,6 @@ rect = { x = 0, y = 0, width = 1920, height = 1080 }
 		assert!(!has(&collection, "copy") && has(&collection, "cam"));
 		remove(&mut collection, &main, "cam");
 		assert!(has(&collection, "cam"), "Other still shows it");
-		let mut published = collection.clone();
-		published.published.insert("cam".into(), Default::default());
-		remove(&mut published, &other, "cam");
-		assert!(has(&published, "cam"), "published on its own");
 		remove(&mut collection, &other, "cam");
 		assert!(!has(&collection, "cam"), "gone with its last layer");
 

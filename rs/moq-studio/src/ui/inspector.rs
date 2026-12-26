@@ -1,7 +1,6 @@
 //! The Studio page's inspector, always shown: the selected layer's source,
 //! shape, cut-out, and opacity first, and under More its place, crop, blend,
-//! filters, and what the mods on add, with its keyframes under Animate. With
-//! no layer selected, the scene's settings that a mod on adds, if any.
+//! filters, and what the mods on add, with its keyframes under Animate.
 
 use super::build::{LayerAction, linked_note, shapes, shown_in};
 use super::layers::{kind, section, status_of, unplaced};
@@ -38,11 +37,6 @@ enum Asked {
 	Play(String),
 	Stop(String),
 	Reload(String),
-	/// Publish the source independently, or stop.
-	Publish(String, bool),
-	/// Set how viewers may treat the source published independently,
-	/// labelled, as part of a gesture.
-	Viewers(String, super::Viewers, String, Option<u64>),
 	/// Watch the capture for going dark, or stop.
 	Warn(String, bool),
 }
@@ -56,9 +50,7 @@ impl Panels {
 	}
 
 	/// The inspector's tabs, the layer's name and Animate, with a close
-	/// that clears the selection, or a Scene settings heading with no layer
-	/// selected, which has no accessible name so a scene pad named alike
-	/// still wins lookups by name.
+	/// that clears the selection, or a hint when no layer is selected.
 	pub(super) fn inspector_body(&mut self, ui: &mut Ui) {
 		let layer = {
 			let engine = self.engine.clone();
@@ -69,12 +61,13 @@ impl Panels {
 			layer.map(|item| item.source.clone())
 		};
 		let Some(name) = layer else {
-			super::shell::tab_heading(ui, "Scene settings");
+			super::shell::tab_heading(ui, "Inspector");
 			ui.add_space(4.0);
-			egui::ScrollArea::vertical()
-				.id_salt("inspector")
-				.auto_shrink(false)
-				.show(ui, |ui| self.scene_inspector(ui));
+			ui.label(
+				egui::RichText::new("No layer selected. Select one, on the picture or in Layers, to edit it.")
+					.color(kit::DIM)
+					.font(kit::ui(12.0)),
+			);
 			return;
 		};
 		// Over the tabs' right end, without taking a row of its own.
@@ -361,15 +354,6 @@ impl Panels {
 				Ok(())
 			}
 			Asked::Warn(capture, warn) => super::dark::expect(&mut state, &capture, !warn),
-			Asked::Publish(name, published) => {
-				let verb = if published { "Publish" } else { "Stop publishing" };
-				edit(&mut state, format!("{verb} `{name}` independently"), None, |draft| {
-					draft.set_published(&name, published.then(Default::default))
-				})
-			}
-			Asked::Viewers(name, viewers, label, gesture) => {
-				edit(&mut state, label, gesture, |draft| viewers.apply(draft, &name))
-			}
 		};
 		drop(state);
 		self.fail(spot, result);
@@ -384,13 +368,12 @@ impl Panels {
 		let mut asked = None;
 		let mods = &self.controls.mods;
 		let linking = mods.on(Mod::Linked);
-		let publishing = mods.on(Mod::Published);
 
 		section(ui, "Position");
 		// Where it is shown, and its place in the picture Studio edits, for a
 		// layer drawn in both.
 		let format = self.format;
-		if collection.dual(&picked.layer) {
+		if collection.portrait {
 			let mut shown = item.format;
 			ui.horizontal(|ui| {
 				ui.label("Format");
@@ -421,7 +404,7 @@ impl Panels {
 		};
 		let mut rect = rest.rect;
 		// A layer the picture Studio edits never shows has no place there.
-		let placeable = item.shown_in(collection.format_of(&picked.layer, format));
+		let placeable = item.shown_in(format);
 		if !placeable {
 			ui.label(
 				egui::RichText::new(format!(
@@ -578,37 +561,6 @@ impl Panels {
 			});
 			super::settings::sought(ui, super::mods::LINKED, row.response.rect);
 		}
-		if source.independent() && publishing {
-			let viewers = collection.published.get(name).copied();
-			let mut published = viewers.is_some();
-			let hover = match source {
-				Source::Broadcast { .. } => {
-					"Leave this broadcast out of the program and list it in the composition, for viewers \
-					 to play from its publisher and place over the program as the studio does. Every \
-					 player must reproduce how it is placed, so it takes no filter but opacity, no blend \
-					 mode, no shape, and not its background removed."
-				}
-				_ => {
-					"Publish this source's own track to the relay as a broadcast of its own, for viewers \
-					 to place over the program as the composition says, and leave it out of the program. \
-					 It encodes for as long as it is published. Every player must reproduce how it is \
-					 placed, so it takes no filter but opacity, no blend mode, no shape, and not its \
-					 background removed, since its track keeps the background."
-				}
-			};
-			if ui
-				.add(kit::Toggle::new(&mut published).label("Published independently"))
-				.on_hover_text(hover)
-				.changed()
-			{
-				asked = Some(Asked::Publish(name.clone(), published));
-			}
-			if let Some(viewers) = viewers
-				&& let Some((viewers, label, gesture)) = viewers_ui(ui, name, viewers, &mut self.gestures)
-			{
-				asked = Some(Asked::Viewers(name.clone(), viewers, label, gesture));
-			}
-		}
 		if source.has_video() {
 			let own = Selection::Source(name.clone());
 			egui::CollapsingHeader::new("Its own crop and filters")
@@ -751,62 +703,6 @@ impl Panels {
 		Some((next, label, gesture))
 	}
 
-	/// With no layer selected, the settings of the scene Studio edits that
-	/// Published scenes adds: its size and whether it is published. Its pad's
-	/// menu holds the rest.
-	fn scene_inspector(&mut self, ui: &mut Ui) {
-		let engine = self.engine.clone();
-		let mut state = engine.state.lock().unwrap();
-		self.follow_reloads(&state);
-		let collection = state.collection();
-		let program = self.edited(&state).map(str::to_string);
-		let found = program
-			.as_deref()
-			.and_then(|name| collection.scenes.iter().position(|scene| scene.name == name));
-		let Some(index) = found else {
-			ui.label("Take a scene to edit it.");
-			return;
-		};
-		if let Some(fault) = self.fault(&Spot::Scene) {
-			ui.add_space(6.0);
-			ui.colored_label(kit::ERR, fault);
-		}
-		ui.label(
-			egui::RichText::new("No layer selected. Select one, on the picture or in Layers, to edit it.")
-				.color(kit::DIM)
-				.font(kit::ui(12.0)),
-		);
-		let mods = &self.controls.mods;
-		let mut action = None;
-		if mods.on(Mod::Published) {
-			let scene = collection.scenes[index].clone();
-			section(ui, "Published");
-			let size = match scene.size {
-				Some(size) => format!("{}x{}, a size of its own", size.width, size.height),
-				None => format!(
-					"{}x{}, the show's size",
-					collection.canvas.width, collection.canvas.height
-				),
-			};
-			ui.label(egui::RichText::new(size).color(kit::DIM));
-			let audio_scenes = collection.audio_scenes.clone();
-			let program_audio = collection.program_audio().unwrap_or_default().to_string();
-			ui.horizontal_wrapped(|ui| {
-				let audio = mods
-					.on(Mod::Audio)
-					.then_some((audio_scenes.as_slice(), program_audio.as_str()));
-				if let Some(settings) = scene_settings(ui, index, &scene, Some(audio)) {
-					action = Some(settings);
-				}
-			});
-		}
-		if let Some(action) = action {
-			let result = self.scene_action(&mut state, action);
-			drop(state);
-			self.fail(Spot::Scene, result);
-		}
-	}
-
 	/// How every scene goes on air, which a pad's click or key takes it by,
 	/// as Settings, Show offers it, or as a pad's menu does if `menu`: each
 	/// kind in a list, whose timing Settings sets. Whether its edit went.
@@ -947,16 +843,6 @@ impl Panels {
 			SceneAction::Move(from, to) => edit(state, format!("Reorder scene `{name}`"), None, |draft| {
 				draft.move_scene(from, to)
 			}),
-			SceneAction::Publish(index, published) => {
-				let scene = state.collection().scenes[index].clone();
-				let label = match published {
-					true => format!("Publish scene `{name}`"),
-					false => format!("Stop publishing scene `{name}`"),
-				};
-				edit(state, label, None, |draft| {
-					draft.set_scene(index, Scene { published, ..scene })
-				})
-			}
 			SceneAction::Safe(_, safe) => {
 				let label = match safe {
 					true => format!("Make scene `{name}` the safe scene"),
@@ -966,22 +852,11 @@ impl Panels {
 					draft.set_safe(safe.then_some(name.as_str()))
 				})
 			}
-			SceneAction::Audio(index, audio) => {
-				let scene = state.collection().scenes[index].clone();
-				let label = match &audio {
-					Some(audio) => format!("Have scene `{name}` carry audio scene `{audio}`"),
-					None => format!("Have scene `{name}` carry the audio scene on program"),
-				};
-				edit(state, label, None, |draft| {
-					draft.set_scene(index, Scene { audio, ..scene })
-				})
-			}
 			SceneAction::Remove(index) => {
 				let result = remove_scene(state, index);
 				if result.is_ok() {
-					// A show opened with nothing on program, its only scene of
-					// another size, has the emptied scene for Studio to edit,
-					// where its quick start is.
+					// With nothing on program, open the emptied scene off air
+					// to show its quick start.
 					if state.compositor.program_scene().is_none() && state.collection().scene(&name).is_some() {
 						state.open_off_air(&name)?;
 					}
@@ -1480,12 +1355,9 @@ mod tests {
 			collection.sources.insert(name.into(), source);
 		}
 		collection.top = vec![Item::new("on top", fill)];
-		let audio = collection.audio_scenes[0].name.clone();
 		let settings = Scene {
-			published: true,
 			recorded: true,
 			safe: true,
-			audio: Some(audio),
 			..collection.scenes[0].clone()
 		};
 		collection.scenes[0] = Scene {

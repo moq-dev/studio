@@ -104,9 +104,7 @@ impl Feeds {
 			renewed.contains(&(identity.clone(), feed.generation)) && !feed.task.is_finished()
 		});
 		let on_program = collection.program_audio().unwrap_or_default();
-		// As the studio hears it, so a guest hears every other guest, even one
-		// published independently.
-		let program = sources.listened(on_program);
+		let program = sources.mix(on_program);
 		for (identity, generation) in renewed {
 			if !self.feeds.contains_key(&identity) {
 				match self.open(&identity, generation) {

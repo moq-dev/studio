@@ -65,7 +65,7 @@ impl Panels {
 		self.follow_reloads(&state);
 		let Some(picked) = self.selection.clone() else { return };
 		let collection = state.collection();
-		if !collection.dual(&picked.layer) {
+		if !collection.portrait {
 			return;
 		}
 		let Some(item) = picked.item(collection).cloned() else {

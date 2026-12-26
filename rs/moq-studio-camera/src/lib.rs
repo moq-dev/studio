@@ -1,16 +1,14 @@
 //! What the studio and its macOS camera extension agree on.
 //!
 //! The extension (this crate's binary) is a CoreMediaIO Camera Extension the
-//! app bundle carries. It always lists one camera, the program's, and adds a
-//! camera for a published scene when the studio asks. Each camera has a source
-//! stream, which apps read, and a sink stream, which only the studio may feed:
-//! the extension passes each picture the studio puts on the sink to the source.
+//! app bundle carries. Its program camera has a source stream for apps and
+//! a sink stream that only the studio may feed.
+//! The extension passes each picture the studio puts on the sink to the source.
 //!
 //! The studio talks to the extension through two custom properties on a
 //! camera, the only channel CoreMediaIO offers a sandboxed extension:
-//! [`CONFIG`], which reads as what the camera shows and, written on the
-//! program's camera, asks for a camera; and [`READING`], whether an app reads
-//! the camera, so the studio copies pictures only then.
+//! [`CONFIG`] sets the picture size and frame rate. [`READING`] says whether an
+//! app reads the camera, so the studio copies pictures only then.
 
 use std::fmt;
 use std::str::FromStr;
@@ -27,7 +25,7 @@ pub const TEAM: &str = "D7D5SDDB5Z";
 /// activate.
 pub const EXTENSION: &str = "live.kixel.studio.camera";
 
-/// What apps list the program's camera as. A scene's camera adds `: <scene>`.
+/// The name apps list for the program camera.
 pub const NAME: &str = "kixel.live Studio";
 
 /// The program camera's device id, fixed so apps remember it across launches
@@ -64,17 +62,9 @@ const MAX_SIZE: u32 = 8192;
 /// The highest frame rate a camera shows.
 const MAX_FRAMERATE: u32 = 240;
 
-/// The longest scene name a camera is named after, in bytes.
-const MAX_SCENE: usize = 256;
-
-/// What a camera shows: the program or a scene, at a size and frame rate.
-///
-/// As text, `1920x1080@30` for the program and `1920x1080@30 Scene` for the
-/// scene called `Scene`.
+/// The program's picture size and frame rate, written as `1920x1080@30`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
-	/// The published scene, or `None` for the program.
-	pub scene: Option<String>,
 	pub width: u32,
 	pub height: u32,
 	pub framerate: u32,
@@ -85,38 +75,16 @@ impl Config {
 	/// for anything else.
 	pub fn program() -> Self {
 		Self {
-			scene: None,
 			width: 1920,
 			height: 1080,
 			framerate: 30,
-		}
-	}
-
-	/// The device id of the camera showing it: [`PROGRAM`], or one derived
-	/// from the scene's name, so an app remembers a scene's camera too.
-	pub fn device(&self) -> String {
-		match &self.scene {
-			None => PROGRAM.to_string(),
-			Some(scene) => scene_device(scene),
-		}
-	}
-
-	/// What apps list the camera as.
-	pub fn name(&self) -> String {
-		match &self.scene {
-			None => NAME.to_string(),
-			Some(scene) => format!("{NAME}: {scene}"),
 		}
 	}
 }
 
 impl fmt::Display for Config {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		write!(f, "{}x{}@{}", self.width, self.height, self.framerate)?;
-		if let Some(scene) = &self.scene {
-			write!(f, " {scene}")?;
-		}
-		Ok(())
+		write!(f, "{}x{}@{}", self.width, self.height, self.framerate)
 	}
 }
 
@@ -139,11 +107,7 @@ impl FromStr for Config {
 	/// property, so this refuses anything the studio would not ask for.
 	fn from_str(text: &str) -> Result<Self, Self::Err> {
 		let invalid = || Invalid(text.chars().take(64).collect());
-		let (format, scene) = match text.split_once(' ') {
-			Some((format, scene)) => (format, Some(scene)),
-			None => (text, None),
-		};
-		let (size, framerate) = format.split_once('@').ok_or_else(invalid)?;
+		let (size, framerate) = text.split_once('@').ok_or_else(invalid)?;
 		let (width, height) = size.split_once('x').ok_or_else(invalid)?;
 		let number = |text: &str, max: u32| {
 			// `parse` takes a leading `+`, which `Display` never writes.
@@ -154,43 +118,12 @@ impl FromStr for Config {
 				.filter(|&value| (1..=max).contains(&value))
 				.ok_or_else(invalid)
 		};
-		let scene = match scene {
-			Some(scene) if scene.is_empty() || scene.len() > MAX_SCENE || scene.chars().any(char::is_control) => {
-				return Err(invalid());
-			}
-			scene => scene.map(str::to_string),
-		};
 		Ok(Self {
-			scene,
 			width: number(width, MAX_SIZE)?,
 			height: number(height, MAX_SIZE)?,
 			framerate: number(framerate, MAX_FRAMERATE)?,
 		})
 	}
-}
-
-/// A scene camera's device id: a UUID (version 8, custom) from the 128-bit
-/// FNV-1a hash of its name. Never change it: apps remember cameras by it.
-fn scene_device(scene: &str) -> String {
-	const OFFSET: u128 = 0x6c62272e07bb014262b821756295c58d;
-	const PRIME: u128 = 0x0000000001000000000000000000013b;
-	let mut hash = OFFSET;
-	for byte in scene.bytes() {
-		hash ^= u128::from(byte);
-		hash = hash.wrapping_mul(PRIME);
-	}
-	// The version and variant bits RFC 9562 puts in every UUID.
-	hash = (hash & !(0xf << 76)) | (0x8 << 76);
-	hash = (hash & !(0x3 << 62)) | (0x2 << 62);
-	let hex = format!("{hash:032X}");
-	format!(
-		"{}-{}-{}-{}-{}",
-		&hex[..8],
-		&hex[8..12],
-		&hex[12..16],
-		&hex[16..20],
-		&hex[20..]
-	)
 }
 
 #[cfg(test)]
@@ -199,15 +132,14 @@ mod tests {
 
 	#[test]
 	fn configs_round_trip() {
-		for text in ["1920x1080@30", "1280x720@60 Main", "1x1@1 a scene: with spaces"] {
+		for text in ["1920x1080@30", "1280x720@60", "1x1@1"] {
 			let config: Config = text.parse().unwrap();
 			assert_eq!(config.to_string(), text);
 		}
-		let config: Config = "640x480@25 Interview".parse().unwrap();
+		let config: Config = "640x480@25".parse().unwrap();
 		assert_eq!(
 			config,
 			Config {
-				scene: Some("Interview".to_string()),
 				width: 640,
 				height: 480,
 				framerate: 25,
@@ -228,33 +160,10 @@ mod tests {
 			"1920x1080@241",
 			"+1920x1080@30",
 			"1920x1080@30 ",
-			"1920x1080@30 a\nb",
+			"1920x1080@30 Main",
 			"99999999999999999999x1080@30",
 		] {
 			assert!(text.parse::<Config>().is_err(), "{text:?}");
-		}
-		let long = format!("1920x1080@30 {}", "a".repeat(MAX_SCENE + 1));
-		assert!(long.parse::<Config>().is_err());
-	}
-
-	#[test]
-	fn scene_cameras_keep_their_ids() {
-		let scene = |name: &str| Config {
-			scene: Some(name.to_string()),
-			..Config::program()
-		};
-		// Pinned: apps remember a camera by its id, so it must never change.
-		assert_eq!(scene("Main").device(), "6828B994-E175-8277-B806-E911DE48E2B8");
-		assert_eq!(scene("Main").device(), scene("Main").device());
-		assert_ne!(scene("Main").device(), scene("main").device());
-		assert_eq!(Config::program().device(), PROGRAM);
-		for id in [scene("Main").device(), scene("").device(), PROGRAM.to_string()] {
-			let groups: Vec<_> = id.split('-').map(str::len).collect();
-			assert_eq!(groups, [8, 4, 4, 4, 12], "{id}");
-			assert!(
-				id.chars()
-					.all(|c| c == '-' || c.is_ascii_hexdigit() && !c.is_ascii_lowercase())
-			);
 		}
 	}
 

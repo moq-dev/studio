@@ -18,16 +18,11 @@ Decided 2026-10-22:
 - **macOS:** a CoreMediaIO Camera Extension, which needs signing.
 - **Order:** the first backend to land adds the studio toggle.
 
-The Linux backend landed the toggles in Settings > Destinations (originally
-one for the program and one per published scene; per-scene virtual cameras are
-removed by
-[Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md)).
+The Linux backend landed the program camera toggle in Settings > Destinations.
 Each OS backend is a `vcam::backend` in `rs/moq-studio`, fed tightly packed
 RGBA frames of the program on a `vcam` thread only while an app reads the
 camera.
 
 The macOS backend is a CoreMediaIO Camera Extension the app bundle carries
 (`rs/moq-studio-camera`). It exposes the program's camera ("kixel.live Studio")
-and takes pictures on its sink stream only from the signed app (extra
-per-scene cameras are removed by
-[Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md)).
+and takes pictures on its sink stream only from the signed app.

@@ -28,10 +28,7 @@ Implementation steps:
 - Delete `Hold` (`rs/moq-scene/src/playout.rs:71`), `follow` (`:134`), `gone`
   (`:151`), and the broadcast path of `Writer` (`:161`). Replace `play_video`'s
   (`rs/moq-scene/src/source.rs:1858`) use of `Hold` with `sync::Track` directly
-  (or `sync`'s own notification if provided) and update or remove
-  `follow_audio` (`:1670`) if
-  [Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md)
-  has not removed it yet. Keep `Writer`'s exact path only if media/replay
+  (or `sync`'s own notification if provided). Keep `Writer`'s exact path only if media/replay
   sources still need it (noting
   [Delete Replay, Clips, Markers, and the REVIEW page](/quest/m0/prune/drop-replay-review-markers.md)
   removes replay sources).

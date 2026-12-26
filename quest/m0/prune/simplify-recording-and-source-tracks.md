@@ -53,5 +53,4 @@ and `source.rs`.
 
 ## Required
 
-- [Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md) - removes published-source consumers of per-source tracks
 - [Delete Replay, Clips, Markers, and the REVIEW page](/quest/m0/prune/drop-replay-review-markers.md) - removes replay and REVIEW consumers of per-source tracks and recording cards

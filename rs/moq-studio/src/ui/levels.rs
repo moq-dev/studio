@@ -47,10 +47,9 @@ impl Levels {
 			.filter_map(|(name, feed)| Some((name.to_string(), feed.strip()?.level())))
 			.collect();
 
-		// As Listen plays it and viewers hear it, published sources included.
 		let mixes = collection.audio_scenes.iter();
 		self.mixes = mixes
-			.filter_map(|scene| Some((scene.name.clone(), sources.listened(&scene.name)?.level())))
+			.filter_map(|scene| Some((scene.name.clone(), sources.mix(&scene.name)?.level())))
 			.collect();
 	}
 

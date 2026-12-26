@@ -3,7 +3,7 @@
 //! readings with relay states, encoder drops and source failures.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub use hang::health::Verdict;
@@ -30,11 +30,10 @@ pub struct Report {
 	/// Each relay the broadcast goes to, the preferred first; empty when the
 	/// studio publishes nothing.
 	pub relays: Vec<Relay>,
-	/// The connection every broadcast shares.
+	/// The connection carrying the program.
 	pub uplink: Uplink,
-	/// Each broadcast, the program's first; empty when the studio
-	/// publishes nothing.
-	pub broadcasts: Vec<Published>,
+	/// Program tracks in catalog order while live.
+	pub program: Vec<Track>,
 	/// Each source's own local track, by source name.
 	pub sources: Vec<Track>,
 	/// What is wrong, worst first, each naming its cause.
@@ -45,15 +44,6 @@ pub struct Report {
 	/// How many cameras and broadcasts a live broadcast shows stopped
 	/// sending pictures, which the health dot counts too.
 	pub stalled: usize,
-}
-
-/// One broadcast and each of its local tracks.
-#[derive(Debug, Default)]
-pub struct Published {
-	/// The published scene's name, or `None` for the program's.
-	pub name: Option<String>,
-	/// Each track it lists, in catalog order.
-	pub tracks: Vec<Track>,
 }
 
 /// One relay connection.
@@ -92,8 +82,8 @@ pub struct Uplink {
 	pub sent: Option<Rate>,
 	/// Packets lost on this connection over the last interval.
 	pub lost_packets: Option<u64>,
-	/// The media every broadcast's tracks wrote over the last interval. Source
-	/// tracks are left out: they stay in the studio, and never reach a relay.
+	/// Media the program tracks wrote over the last interval. Source tracks
+	/// stay in the studio and never reach a relay.
 	pub media: Option<Rate>,
 	/// Fraction of bytes sent on the connection that were lost over the last interval.
 	pub loss: Option<f64>,
@@ -145,40 +135,31 @@ pub struct Problem {
 pub struct Local {
 	/// Canvas frames drawn.
 	pub rendered: u64,
-	/// Each broadcast's video: the program's as `None`, then each
-	/// published scene's by name.
-	pub broadcasts: BTreeMap<Option<String>, Video>,
+	/// The main picture's video.
+	pub program: Video,
 	/// The portrait picture's video, renditions in the program's broadcast,
 	/// while the show goes out in both.
 	pub portrait: Option<Video>,
-	/// Each program track's share of the connection's bandwidth, by name: a
-	/// published scene's prefixed with its name and a slash.
+	/// Each program track's share of the connection's bandwidth, by name.
 	pub grants: BTreeMap<String, Option<Rate>>,
-	/// Sources whose stalled picture or sound a live broadcast carries, what
-	/// stalled, and which broadcasts carry it.
+	/// Sources that stalled, what stalled and which outputs carry it.
 	pub stalled: Vec<(String, Stall, Live)>,
-	/// Cameras, displays, and windows a live broadcast shows that have been
-	/// all dark this long, and which broadcasts show them.
+	/// Cameras, displays and windows that went dark, for how long and where.
 	pub dark: Vec<(String, Duration, Live)>,
-	/// Sources a live broadcast shows or plays that ended or failed, and
-	/// where.
+	/// Sources that ended or failed and where they were in use.
 	pub stopped: Vec<(String, Status, Reach)>,
-	/// Browser sources a live broadcast shows whose pages are uploaded from
-	/// memory, why, and where they are shown.
+	/// Browser sources uploaded from memory, why and where they are shown.
 	pub uploaded: Vec<(String, Arc<str>, Live)>,
 }
 
 impl Local {
-	/// Whether anyone subscribes to any broadcast's video.
+	/// Whether anyone subscribes to either orientation's video.
 	fn watched(&self) -> bool {
-		self.broadcasts
-			.values()
-			.chain(&self.portrait)
-			.any(|video| video.watched)
+		self.program.watched || self.portrait.as_ref().is_some_and(|video| video.watched)
 	}
 }
 
-/// Where a source's picture and sound reach live broadcasts.
+/// Which outputs use a source's picture and sound.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Reach {
 	/// Where its picture is drawn.
@@ -188,18 +169,18 @@ pub struct Reach {
 }
 
 impl Reach {
-	/// Whether any live broadcast shows or plays it.
+	/// Whether any output shows or plays it.
 	pub fn any(&self) -> bool {
 		self.shown.any() || self.heard.any()
 	}
 }
 
-/// The live broadcasts something reaches.
+/// Where a source appears on program or in a recorded scene.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Live {
 	/// The program, the top layer and a stinger included.
 	pub program: bool,
-	/// Each published or recorded scene apart from program, by name.
+	/// Recorded scenes drawn apart from program, by name.
 	pub scenes: Vec<String>,
 }
 
@@ -209,7 +190,7 @@ impl Live {
 		self.program || !self.scenes.is_empty()
 	}
 
-	/// The broadcasts as a sentence's subject, such as "the program and scene
+	/// The outputs as a sentence's subject, such as "the program and scene
 	/// `tall`", and whether that is more than one.
 	fn subject(&self) -> (String, bool) {
 		let program = self.program.then(|| "the program".to_string());
@@ -240,76 +221,19 @@ pub struct Video {
 	pub encoder: Option<String>,
 	/// Why the output stopped, if it did.
 	pub failed: Option<String>,
-	/// Which video this is: a scene published again under its name counts
-	/// afresh, as another.
+	/// A restarted portrait encoder counts its frames afresh.
 	pub generation: u64,
 }
 
 /// What the studio publishes, for grading its delivery.
 pub struct Publisher {
 	/// The program's broadcast.
-	pub main: Broadcast,
-	/// Each published scene's, while it is published.
-	pub scenes: Scenes,
-	/// Each relay the broadcasts go to, the preferred first.
+	pub observer: Observer,
+	pub catalog: moq_scene::publish::Catalog,
+	/// Each relay the program goes to, the preferred first.
 	pub relays: Vec<Link>,
 	/// Where the sources keep their own tracks, for what those wrote.
 	pub sources: moq_scene::publish::Publish,
-}
-
-/// A broadcast's local catalog and the instance publishing it.
-#[derive(Clone)]
-pub struct Broadcast {
-	pub observer: Observer,
-	pub catalog: moq_scene::publish::Catalog,
-}
-
-/// Published scene catalogs shared with the program clock.
-#[derive(Clone, Default)]
-pub struct Scenes {
-	graded: Arc<Mutex<BTreeMap<String, Broadcast>>>,
-}
-
-impl Scenes {
-	/// Grade this scene until its broadcast ends or another takes its place.
-	pub fn follow(&self, name: &str, observer: Observer, catalog: moq_scene::publish::Catalog) -> Graded {
-		let broadcast = Broadcast {
-			observer: observer.clone(),
-			catalog,
-		};
-		self.graded.lock().unwrap().insert(name.to_string(), broadcast);
-		Graded {
-			graded: self.graded.clone(),
-			name: name.to_string(),
-			observer,
-		}
-	}
-
-	fn snapshot(&self) -> Vec<(String, Broadcast)> {
-		let graded = self.graded.lock().unwrap();
-		graded
-			.iter()
-			.map(|(name, broadcast)| (name.clone(), broadcast.clone()))
-			.collect()
-	}
-}
-
-/// A published scene's broadcast being graded, until dropped.
-pub struct Graded {
-	graded: Arc<Mutex<BTreeMap<String, Broadcast>>>,
-	name: String,
-	/// A scene can be published again before the previous instance ends.
-	observer: Observer,
-}
-
-impl Drop for Graded {
-	fn drop(&mut self) {
-		let mut graded = self.graded.lock().unwrap();
-		let ours = graded.get(&self.name);
-		if ours.is_some_and(|broadcast| broadcast.observer == self.observer) {
-			graded.remove(&self.name);
-		}
-	}
 }
 
 /// The connection to one relay.
@@ -361,15 +285,9 @@ impl Sampler {
 			report.relays = publisher.relays.iter().map(relay).collect();
 			serving = report.relays.iter().position(|relay| relay.state == State::Connected);
 			let link = serving.map(|index| &publisher.relays[index]);
-			let extras = publisher.scenes.snapshot().into_iter();
-			let broadcasts: Vec<(Option<String>, Broadcast)> = std::iter::once((None, publisher.main.clone()))
-				.chain(extras.map(|(name, broadcast)| (Some(name), broadcast)))
-				.collect();
-			// Every broadcast's tracks share the connection, so the uplink is graded
-			// on all of them.
 			let ours = health::Report::new(
-				publisher.main.observer.clone(),
-				snapshot(&broadcasts, link.map(|link| &link.monitor)),
+				publisher.observer.clone(),
+				snapshot(publisher, link.map(|link| &link.monitor)),
 			);
 			// Another relay's link counted its transport from another start.
 			let previous_ours = previous
@@ -388,28 +306,20 @@ impl Sampler {
 			// uplink's; see [`Uplink::media`].
 			let mut snapshot = hang::stats::Snapshot::default();
 			snapshot.renditions = publisher.sources.stats();
-			let theirs = health::Report::new(publisher.main.observer.clone(), snapshot);
+			let theirs = health::Report::new(publisher.observer.clone(), snapshot);
 			let previous_theirs = previous.as_ref().and_then(|previous| previous.sources.as_ref());
 			let graded_theirs = self.grade(&theirs, previous_theirs.zip(interval));
 
-			for (name, broadcast) in broadcasts {
-				let listed = Listed {
-					renditions: renditions(&broadcast.catalog.snapshot()).collect(),
-					prefix: prefix(name.as_deref()),
-					source: None,
-					sent: &graded_ours,
-					grants: &local.grants,
-				};
-				report.broadcasts.push(Published {
-					tracks: tracks(&listed),
-					name,
-				});
-			}
+			report.program = tracks(&Listed {
+				renditions: renditions(&publisher.catalog.snapshot()).collect(),
+				source: None,
+				sent: &graded_ours,
+				grants: &local.grants,
+			});
 			let listed = publisher.sources.catalog();
 			for (name, catalog) in &listed.ext.studio.sources {
 				let listed = Listed {
 					renditions: renditions(catalog).collect(),
-					prefix: String::new(),
 					source: Some(name),
 					sent: &graded_theirs,
 					grants: &local.grants,
@@ -434,14 +344,7 @@ impl Sampler {
 			})
 		};
 		let earlier = previous.as_ref().map(|previous| &previous.local);
-		let drops = local
-			.broadcasts
-			.iter()
-			.filter_map(|(name, video)| {
-				let before = earlier.and_then(|earlier| earlier.broadcasts.get(name));
-				Some((name.clone(), since(video, before)?))
-			})
-			.collect();
+		let drops = since(&local.program, earlier.map(|earlier| &earlier.program));
 		let portrait = local.portrait.as_ref().and_then(|video| {
 			let before = earlier.and_then(|earlier| earlier.portrait.as_ref());
 			since(video, before)
@@ -534,27 +437,10 @@ pub(crate) fn relay(link: &Link) -> Relay {
 	}
 }
 
-/// What a published scene's tracks are graded under, before each ID, since
-/// two broadcasts can list the same one: its name and a slash, as its grants
-/// are listed; nothing for the program's.
-fn prefix(scene: Option<&str>) -> String {
-	scene.map(|name| format!("{name}/")).unwrap_or_default()
-}
-
-/// What every broadcast's tracks have written, each graded under its
-/// [`prefix`], and the transport of the link `monitor` watches.
-fn snapshot(
-	broadcasts: &[(Option<String>, Broadcast)],
-	monitor: Option<&moq_tokio::connection::Monitor>,
-) -> hang::stats::Snapshot {
+/// What the program's tracks have written and the transport of the serving relay.
+fn snapshot(publisher: &Publisher, monitor: Option<&moq_tokio::connection::Monitor>) -> hang::stats::Snapshot {
 	let mut snapshot = hang::stats::Snapshot::default();
-	for (name, broadcast) in broadcasts {
-		let prefix = prefix(name.as_deref());
-		let renditions = broadcast.catalog.stats().into_iter();
-		snapshot
-			.renditions
-			.extend(renditions.map(|(id, rendition)| (format!("{prefix}{id}"), rendition)));
-	}
+	snapshot.renditions = publisher.catalog.stats();
 	if let Some(stats) = monitor.and_then(moq_tokio::connection::Monitor::stats) {
 		snapshot.transport.rtt = stats.rtt;
 		snapshot.transport.rate = stats.estimated_send_rate.map(Rate::as_bps);
@@ -608,8 +494,6 @@ fn uplink(snapshot: &hang::stats::Snapshot, previous_sent: Option<u64>, graded: 
 struct Listed<'a> {
 	/// Each video and audio rendition, as [`renditions`] reads them.
 	renditions: Vec<Rendition>,
-	/// What its tracks are graded and granted under, before each ID.
-	prefix: String,
 	/// The source whose own catalog it is, or `None` for a broadcast's.
 	source: Option<&'a String>,
 	/// What its tracks wrote, as graded.
@@ -624,38 +508,25 @@ fn tracks(listed: &Listed) -> Vec<Track> {
 	listed
 		.renditions
 		.iter()
-		.map(
-			|Rendition {
-			     id,
-			     label,
-			     enabled,
-			     main,
-			 }| {
-				// One listed by reference to the program's broadcast, as a published
-				// scene lists the audio, is graded and granted there.
-				let graded = match main {
-					Some(track) => track.clone(),
-					None => format!("{}{id}", listed.prefix),
-				};
-				let ours = listed.sent.renditions.get(&graded);
-				let interval = listed.sent.interval;
-				// A source's track is in the local broadcast, whose names can repeat
-				// the program's, and no relay viewer or grant reaches it.
-				let program = listed.source.is_none();
-				Track {
-					source: listed.source.cloned(),
-					id: id.clone(),
-					label: label.clone(),
-					granted: listed.grants.get(&graded).copied().flatten().filter(|_| program),
-					enabled: *enabled,
-					sent: ours.and_then(|rendition| rendition.bitrate).map(Rate::from_bps),
-					framerate: ours
-						.and_then(|rendition| rendition.frames)
-						.zip(interval)
-						.map(|(frames, interval)| frames as f64 / interval.as_secs_f64()),
-				}
-			},
-		)
+		.map(|Rendition { id, label, enabled }| {
+			let ours = listed.sent.renditions.get(id);
+			let interval = listed.sent.interval;
+			// A source's track is in the local broadcast, whose names can repeat
+			// the program's, and has no bandwidth grant.
+			let program = listed.source.is_none();
+			Track {
+				source: listed.source.cloned(),
+				id: id.clone(),
+				label: label.clone(),
+				granted: listed.grants.get(id).copied().flatten().filter(|_| program),
+				enabled: *enabled,
+				sent: ours.and_then(|rendition| rendition.bitrate).map(Rate::from_bps),
+				framerate: ours
+					.and_then(|rendition| rendition.frames)
+					.zip(interval)
+					.map(|(frames, interval)| frames as f64 / interval.as_secs_f64()),
+			}
+		})
 		.collect()
 }
 
@@ -665,17 +536,11 @@ struct Rendition {
 	/// What it carries, such as `video H.264 1920x1080`.
 	label: String,
 	enabled: bool,
-	/// Its track in the main broadcast, when listed there by reference: the
-	/// only broadcast the studio's catalogs refer to.
-	main: Option<String>,
 }
 
 /// Each video and audio rendition `catalog` lists, by ID, with what it
 /// carries and whether it is enabled.
 fn renditions<E>(catalog: &hang::Catalog<E>) -> impl Iterator<Item = Rendition> {
-	let main = |id: &String, broadcast: bool, track: &Option<String>| {
-		broadcast.then(|| track.clone().unwrap_or_else(|| id.clone()))
-	};
 	let video = catalog.video.renditions.iter().map(move |(id, config)| {
 		let size = match (config.coded_width, config.coded_height) {
 			(Some(width), Some(height)) => format!(" {width}x{height}"),
@@ -685,14 +550,12 @@ fn renditions<E>(catalog: &hang::Catalog<E>) -> impl Iterator<Item = Rendition> 
 			id: id.clone(),
 			label: format!("video {}{size}", config.codec),
 			enabled: config.enabled,
-			main: main(id, config.broadcast.is_some(), &config.track),
 		}
 	});
 	let audio = catalog.audio.renditions.iter().map(move |(id, config)| Rendition {
 		id: id.clone(),
 		label: format!("audio {} {} ch", config.codec, config.channel_count),
 		enabled: config.enabled,
-		main: main(id, config.broadcast.is_some(), &config.track),
 	});
 	video.chain(audio)
 }
@@ -709,21 +572,12 @@ struct Drops {
 struct Facts<'a> {
 	relays: &'a [Relay],
 	local: &'a Local,
-	/// Each broadcast's frames over the last interval, once there was
-	/// one.
-	drops: BTreeMap<Option<String>, Drops>,
+	/// Main picture frames over the last interval.
+	drops: Option<Drops>,
 	/// The portrait picture's frames over the last interval, likewise.
 	portrait: Option<Drops>,
 	uplink: &'a Uplink,
 	thresholds: &'a Thresholds,
-}
-
-/// `cause` said of the broadcast `scene` names: a published scene's names it.
-fn on(scene: Option<&str>, cause: String) -> String {
-	match scene {
-		Some(name) => prefixed(&format!("On scene `{name}`"), cause),
-		None => cause,
-	}
 }
 
 /// `cause` after `prefix` and a comma, lowercased to follow it.
@@ -808,13 +662,8 @@ fn problems(facts: &Facts<'_>) -> Vec<Problem> {
 			(State::Connected, _) => {}
 		}
 	}
-	for (name, video) in &local.broadcasts {
-		if let Some(failed) = &video.failed {
-			add(
-				Verdict::Unhealthy,
-				on(name.as_deref(), format!("The output stopped: {failed}.")),
-			);
-		}
+	if let Some(failed) = &local.program.failed {
+		add(Verdict::Unhealthy, format!("The output stopped: {failed}."));
 	}
 	if let Some(failed) = local.portrait.as_ref().and_then(|video| video.failed.as_ref()) {
 		add(
@@ -883,13 +732,10 @@ fn problems(facts: &Facts<'_>) -> Vec<Problem> {
 	}
 
 	let limits = &facts.thresholds.publisher.skipped;
-	for (name, drops) in &facts.drops {
-		let Some(video) = local.broadcasts.get(name) else {
-			continue;
-		};
-		if let Some(problem) = encoder_problem(video, drops, limits, |cause| on(name.as_deref(), cause)) {
-			add(problem.verdict, problem.cause);
-		}
+	if let Some(drops) = &facts.drops
+		&& let Some(problem) = encoder_problem(&local.program, drops, limits, std::convert::identity)
+	{
+		add(problem.verdict, problem.cause);
 	}
 	if let (Some(video), Some(drops)) = (&local.portrait, &facts.portrait)
 		&& let Some(problem) = encoder_problem(video, drops, limits, in_portrait)
@@ -958,19 +804,17 @@ mod tests {
 		Facts {
 			relays: &[],
 			local,
-			drops: BTreeMap::new(),
+			drops: None,
 			portrait: None,
 			uplink,
 			thresholds: &THRESHOLDS,
 		}
 	}
 
-	/// A studio whose program video is `main`, and the published scene
-	/// `tall`'s, if any, `tall`.
-	fn local(main: Video, tall: Option<Video>) -> Local {
-		let tall = tall.map(|video| (Some("tall".to_string()), video));
+	fn local(program: Video, portrait: Option<Video>) -> Local {
 		Local {
-			broadcasts: std::iter::once((None, main)).chain(tall).collect(),
+			program,
+			portrait,
 			..Default::default()
 		}
 	}
@@ -1058,30 +902,32 @@ mod tests {
 			dropped,
 			encoded,
 		};
-		facts.drops = BTreeMap::from([(None, drops(3, 27)), (Some("tall".into()), drops(0, 0))]);
+		facts.drops = Some(drops(3, 27));
+		facts.portrait = Some(drops(0, 0));
 		let problems = problems(&facts);
 		assert_eq!(problems[0].verdict, Verdict::Unhealthy);
 		assert_eq!(
 			causes(problems),
 			[
 				"The encoder is behind: nvenc had no room for 3 of 30 program frames in the last second.",
-				"On scene `tall`, the encoder is stuck: vaapi produced nothing in the last second.",
+				"In the portrait picture, the encoder is stuck: vaapi produced nothing in the last second.",
 			]
 		);
 
-		facts.drops = BTreeMap::from([(None, drops(0, 30)), (Some("tall".into()), drops(0, 30))]);
+		facts.drops = Some(drops(0, 30));
+		facts.portrait = Some(drops(0, 30));
 		assert!(super::problems(&facts).is_empty());
 
 		let stopped = Video {
 			failed: Some("video: the encoder failed".into()),
 			..encoding("vaapi")
 		};
-		let local = super::tests::local(Video::default(), Some(stopped));
+		let local = super::tests::local(stopped, None);
 		let mut facts = super::tests::facts(&local, &uplink);
-		facts.drops = BTreeMap::from([(None, drops(0, 0)), (Some("tall".into()), drops(0, 0))]);
+		facts.drops = Some(drops(0, 0));
 		assert_eq!(
 			causes(super::problems(&facts)),
-			["On scene `tall`, the output stopped: video: the encoder failed."]
+			["The output stopped: video: the encoder failed."]
 		);
 
 		// The portrait picture's renditions, in the program's broadcast, are
@@ -1089,7 +935,7 @@ mod tests {
 		let mut local = super::tests::local(encoding("nvenc"), None);
 		local.portrait = Some(encoding("nvenc"));
 		let mut facts = super::tests::facts(&local, &uplink);
-		facts.drops = BTreeMap::from([(None, drops(0, 30))]);
+		facts.drops = Some(drops(0, 30));
 		facts.portrait = Some(drops(15, 15));
 		assert_eq!(
 			causes(super::problems(&facts)),
@@ -1133,31 +979,9 @@ mod tests {
 		assert_eq!((report.dark, report.stalled), (1, 1));
 	}
 
+	/// Turning both formats off and back on starts the portrait counters afresh.
 	#[test]
-	fn ending_a_scene_keeps_its_replacement_in_health() {
-		let scenes = Scenes::default();
-		let start = || {
-			let mut broadcast = moq_net::broadcast::Info::new().produce();
-			let config = moq_mux::catalog::Config::default().with_catalog(Default::default());
-			let catalog = moq_scene::publish::Catalog::new(&mut broadcast, config).unwrap();
-			let observer = Observer::new(
-				moq_net::Path::new("show/tall").unwrap(),
-				Some(moq_net::Identity::random()),
-			);
-			scenes.follow("tall", observer, catalog)
-		};
-		let previous = start();
-		let current = start();
-		drop(previous);
-		assert_eq!(scenes.snapshot().len(), 1);
-		drop(current);
-		assert!(scenes.snapshot().is_empty());
-	}
-
-	/// A scene published again under its name counts its frames afresh,
-	/// rather than from the counters of the one before.
-	#[test]
-	fn a_scene_published_again_counts_afresh() {
+	fn portrait_restarts_with_fresh_counters() {
 		let mut sampler = Sampler::new(None);
 		let start = kio::clock::now();
 		let mut sample = |seconds: u32, generation: u64| {
@@ -1177,7 +1001,7 @@ mod tests {
 		assert!(republished.is_empty(), "{republished:?}");
 		assert_eq!(
 			sample(12, 1),
-			["On scene `tall`, the encoder is stuck: vaapi produced nothing in the last second."]
+			["In the portrait picture, the encoder is stuck: vaapi produced nothing in the last second."]
 		);
 	}
 
@@ -1200,9 +1024,8 @@ mod tests {
 		health::publisher(&sample, &Thresholds::default())
 	}
 
-	/// Each broadcast has its own grants and counters, even for a repeated
-	/// track name. Audio linked from the program is counted there. A local
-	/// source has no grant, and a still has no media to grade.
+	/// Program and source tracks with the same name have independent counters.
+	/// A local source has no grant, and a still has no media to grade.
 	#[test]
 	fn tracks_are_graded_by_broadcast_and_source() {
 		let video = |width: u32, height: u32| {
@@ -1218,44 +1041,26 @@ mod tests {
 		half.enabled = false;
 		main.video.renditions.insert("3.avc3".into(), half);
 		let opus = hang::catalog::AudioConfig::new(hang::catalog::AudioCodec::Opus, 48_000, 2);
-		main.audio.renditions.insert("audio".into(), opus.clone());
-		let mut tall = hang::Catalog::<moq_scene::publish::Ext>::default();
-		tall.video.renditions.insert("0.avc3".into(), video(1080, 1920));
-		// The main broadcast's audio, listed by reference.
-		let mut shared = opus;
-		shared.broadcast = Some(moq_net::path::Relative::new("..").unwrap());
-		shared.track = Some("audio".into());
-		tall.audio.renditions.insert("audio".into(), shared);
+		main.audio.renditions.insert("audio".into(), opus);
 		let mut camera = hang::Catalog::<()>::default();
 		camera.video.renditions.insert("0.avc3".into(), video(1280, 720));
 		let mut logo = hang::Catalog::<()>::default();
 		let png = hang::catalog::BinaryConfig::new(hang::catalog::Mode::Snapshot);
 		logo.binary.tracks.insert("1.png".into(), png);
-		let grants = [
-			("0.avc3".to_string(), Some(Rate::from_mbps(4))),
-			("tall/0.avc3".to_string(), Some(Rate::from_mbps(2))),
-		]
-		.into();
+		let grants = [("0.avc3".to_string(), Some(Rate::from_mbps(4)))].into();
 
-		// 375 kB in a second is 3 Mb/s, 250 kB is 2 Mb/s, 125 kB is 1 Mb/s,
-		// and 16 kB is 128 kb/s.
-		let ours = wrote(&[("0.avc3", 375_000), ("tall/0.avc3", 250_000), ("audio", 16_000)]);
+		// In one second 375 kB is 3 Mb/s, 125 kB is 1 Mb/s and 16 kB is 128 kb/s.
+		let ours = wrote(&[("0.avc3", 375_000), ("audio", 16_000)]);
 		let theirs = wrote(&[("0.avc3", 125_000)]);
-		let broadcast = |catalog: &hang::Catalog<moq_scene::publish::Ext>, prefix: &str| {
-			tracks(&Listed {
-				renditions: renditions(catalog).collect(),
-				prefix: prefix.into(),
-				source: None,
-				sent: &ours,
-				grants: &grants,
-			})
-		};
-		let main = broadcast(&main, "");
-		let tall = broadcast(&tall, "tall/");
+		let main = tracks(&Listed {
+			renditions: renditions(&main).collect(),
+			source: None,
+			sent: &ours,
+			grants: &grants,
+		});
 		let source = |name: &String, catalog: &hang::Catalog<()>| {
 			tracks(&Listed {
 				renditions: renditions(catalog).collect(),
-				prefix: String::new(),
 				source: Some(name),
 				sent: &theirs,
 				grants: &grants,
@@ -1268,7 +1073,6 @@ mod tests {
 
 		let rows: Vec<_> = main
 			.iter()
-			.chain(&tall)
 			.chain(&sources)
 			.map(|track| {
 				(
@@ -1286,8 +1090,6 @@ mod tests {
 				(None, "0.avc3", Some("3.0 Mb/s".into()), Some("4.0 Mb/s".into()), true),
 				(None, "3.avc3", None, None, false),
 				(None, "audio", Some("128 kb/s".into()), None, true),
-				(None, "0.avc3", Some("2.0 Mb/s".into()), Some("2.0 Mb/s".into()), true),
-				(None, "audio", Some("128 kb/s".into()), None, true),
 				(Some("camera"), "0.avc3", Some("1.0 Mb/s".into()), None, true),
 			]
 		);
@@ -1296,8 +1098,7 @@ mod tests {
 
 	/// Problems list worst first: an unreachable relay and a frozen or silent
 	/// source above a slow round trip. A frozen, silent, dark, ended, or uploaded
-	/// source names the broadcasts that show or play it, including a published
-	/// scene that alone plays it.
+	/// source names the outputs that show or play it.
 	#[test]
 	fn problems_list_worst_first() {
 		let program = Live {

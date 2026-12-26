@@ -1,4 +1,4 @@
-//! The program, or a published scene, as a system camera, for video-call and
+//! The program as a system camera for video-call and
 //! conferencing apps that offer no ingest.
 //!
 //! On Linux the camera is a PipeWire video node (with the `pipewire` feature),
@@ -26,7 +26,7 @@ mod pipewire;
 #[cfg(target_os = "linux")]
 mod v4l2;
 
-/// The program, or a published scene, as a camera other apps can open.
+/// The program as a camera other apps can open.
 ///
 /// Dropping it removes the camera, on its own thread.
 pub struct Camera {
@@ -123,23 +123,16 @@ trait Sink: Send {
 }
 
 impl Camera {
-	/// Publish the program, or the published scene called `scene`, drawn on
-	/// `device` at `canvas`, as a camera named after it.
+	/// Share the program drawn on `device` at `canvas` as a system camera.
 	///
 	/// The `vcam` thread opens the backend, since one may wait seconds on the
 	/// system, as macOS installing the camera extension does, and this runs
 	/// on the UI's thread. Until it has, [`Status::backend`] is empty; a
 	/// machine with no way to publish a camera reports why each backend
 	/// refused in [`Status::error`].
-	pub fn open(
-		device: &wgpu::Device,
-		queue: &wgpu::Queue,
-		scene: Option<&str>,
-		canvas: Canvas,
-	) -> anyhow::Result<Self> {
+	pub fn open(device: &wgpu::Device, queue: &wgpu::Queue, canvas: Canvas) -> anyhow::Result<Self> {
 		let readback = Readback::new(device, queue, size(canvas))?;
 		let shared = Arc::new(Shared::default());
-		let scene = scene.map(str::to_string);
 
 		let (work, pending) = mpsc::channel();
 		let ended = Arc::new(Ended::default());
@@ -161,8 +154,8 @@ impl Camera {
 					for camera in closing {
 						camera.wait();
 					}
-					match open(scene.as_deref(), canvas, &shared) {
-						Ok(sink) => run(pending, sink, scene.as_deref(), &shared),
+					match open(canvas, &shared) {
+						Ok(sink) => run(pending, sink, &shared),
 						Err(err) => shared.fail(format!("{err:#}")),
 					}
 				})
@@ -179,21 +172,14 @@ impl Camera {
 		})
 	}
 
-	/// Whether an app reads the camera, so what it shows is worth drawing.
-	pub fn wanted(&self) -> bool {
-		self.shared.wanted()
-	}
-
-	/// Copy `picture`, what the camera shows as drawn at `canvas`, to the
-	/// camera if an app reads it, or show nothing new for `None`, when it was
-	/// not drawn.
+	/// Copy the program to the camera if an app reads it.
 	///
 	/// A canvas of a new size or frame rate reopens the camera for it, so an
 	/// app reading it opens it again.
 	///
 	/// The copy is submitted before this returns, so the caller draws into
 	/// `picture` again freely. Never waits on the GPU.
-	pub fn offer(&mut self, picture: Option<&wgpu::Texture>, canvas: Canvas) {
+	pub fn offer(&mut self, picture: &wgpu::Texture, canvas: Canvas) {
 		let Some(work) = &self.work else { return };
 		if canvas != self.canvas {
 			self.canvas = canvas;
@@ -204,9 +190,9 @@ impl Camera {
 			// A send fails only once the thread stopped, having said why.
 			let _ = work.send(Work::Reopen(canvas));
 		}
-		let Some(picture) = picture.filter(|_| self.shared.wanted()) else {
+		if !self.shared.wanted() {
 			return;
-		};
+		}
 		match self.readback.copy(picture) {
 			Ok(Some(pending)) => {
 				let _ = work.send(Work::Picture(pending));
@@ -243,11 +229,8 @@ impl Drop for Camera {
 	}
 }
 
-/// The cameras turned off whose threads may still be closing their backends.
-/// A camera waits for each before it opens, on its own thread, so it finds
-/// every device they held free, such as a v4l2loopback device or a scene's
-/// camera of the macOS extension. A camera waits only for those turned off
-/// before it turned on, so no two wait for each other.
+/// Wait for earlier opens to release the device before reopening it.
+/// Only the camera thread waits, so turning the camera off never blocks the UI.
 static CLOSING: Mutex<Vec<Arc<Ended>>> = Mutex::new(Vec::new());
 
 /// Whether a camera's thread has ended.
@@ -284,26 +267,23 @@ fn size(canvas: Canvas) -> moq_video::Size {
 	moq_video::Size::new(canvas.width, canvas.height)
 }
 
-/// Open the first backend that takes `canvas` for the camera of the program,
-/// or of `scene`, and say where it lives in `shared`.
-fn open(scene: Option<&str>, canvas: Canvas, shared: &Arc<Shared>) -> anyhow::Result<Box<dyn Sink>> {
-	let (sink, backend, id) = backend(scene, size(canvas), canvas.framerate, shared)?;
+/// Open the program camera and say where it lives in `shared`.
+fn open(canvas: Canvas, shared: &Arc<Shared>) -> anyhow::Result<Box<dyn Sink>> {
+	let (sink, backend, id) = backend(size(canvas), canvas.framerate, shared)?;
 	tracing::info!(%backend, "virtual camera on");
 	*shared.opened.lock().unwrap() = Opened { backend, id, canvas };
 	Ok(sink)
 }
 
-/// The first backend that takes a `size` camera of the program, or of
-/// `scene`, at `framerate`, with where it lives and its capture id.
+/// The first backend that takes the program, with its location and capture id.
 #[cfg(target_os = "linux")]
 fn backend(
-	scene: Option<&str>,
 	size: moq_video::Size,
 	framerate: u32,
 	shared: &Arc<Shared>,
 ) -> anyhow::Result<(Box<dyn Sink>, String, String)> {
 	#[cfg(feature = "pipewire")]
-	let pipewire = match pipewire::Node::open(scene, size, framerate, shared.clone()) {
+	let pipewire = match pipewire::Node::open(size, framerate, shared.clone()) {
 		Ok(node) => {
 			let id = node.id();
 			return Ok((Box::new(node), "PipeWire".to_string(), id));
@@ -314,11 +294,7 @@ fn backend(
 		}
 	};
 	#[cfg(not(feature = "pipewire"))]
-	let pipewire = {
-		// A loopback device is named when its module loads, not by the studio.
-		let _ = scene;
-		"this build has no `pipewire` feature".to_string()
-	};
+	let pipewire = "this build has no `pipewire` feature".to_string();
 
 	match v4l2::Loopback::open(size, framerate) {
 		Ok(loopback) => {
@@ -333,29 +309,26 @@ fn backend(
 
 #[cfg(target_os = "macos")]
 fn backend(
-	scene: Option<&str>,
 	size: moq_video::Size,
 	framerate: u32,
 	shared: &Arc<Shared>,
 ) -> anyhow::Result<(Box<dyn Sink>, String, String)> {
-	let (extension, id) = macos::Extension::open(scene, size, framerate, shared.clone())?;
+	let (extension, id) = macos::Extension::open(size, framerate, shared.clone())?;
 	Ok((Box::new(extension), "Camera extension".to_string(), id))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn backend(
-	scene: Option<&str>,
 	size: moq_video::Size,
 	framerate: u32,
 	shared: &Arc<Shared>,
 ) -> anyhow::Result<(Box<dyn Sink>, String, String)> {
-	let _ = (scene, size, framerate, shared);
+	let _ = (size, framerate, shared);
 	anyhow::bail!("the virtual camera is not available on this platform yet")
 }
 
-/// Hand each copy to `sink`, the camera of the program or of `scene`, as it
-/// lands, until the camera is dropped or fails.
-fn run(pending: mpsc::Receiver<Work>, mut sink: Box<dyn Sink>, scene: Option<&str>, shared: &Arc<Shared>) {
+/// Hand each copy to the camera until it is dropped or fails.
+fn run(pending: mpsc::Receiver<Work>, mut sink: Box<dyn Sink>, shared: &Arc<Shared>) {
 	while let Ok(work) = pending.recv() {
 		let result = match work {
 			Work::Picture(pending) => pending
@@ -366,7 +339,7 @@ fn run(pending: mpsc::Receiver<Work>, mut sink: Box<dyn Sink>, scene: Option<&st
 				// Closed first, so the new one finds the device free.
 				drop(sink);
 				shared.reading.store(false, Ordering::Relaxed);
-				match open(scene, canvas, shared) {
+				match open(canvas, shared) {
 					Ok(opened) => {
 						sink = opened;
 						continue;

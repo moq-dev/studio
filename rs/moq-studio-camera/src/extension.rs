@@ -1,8 +1,7 @@
-//! The CoreMediaIO provider: the program's camera, a camera per scene the
-//! studio asks for, and each camera's two streams.
+//! The CoreMediaIO provider for the program camera and its two streams.
 //!
 //! CoreMediaIO holds a source only weakly, so each object here keeps the
-//! sources below it alive: the [`Provider`] its cameras, and each [`Camera`]
+//! sources below it alive: the [`Provider`] its camera, and the [`Camera`]
 //! its device, its streams, and their [`Stream`] sources.
 
 use std::ffi::c_void;
@@ -43,7 +42,7 @@ const SINK_QUEUE: u32 = 2;
 /// `kIOAudioDeviceTransportTypeVirtual`, what apps show a software camera as.
 const VIRTUAL: u32 = u32::from_be_bytes(*b"virt");
 
-/// Serve the cameras until the system stops the extension.
+/// Serve the camera until the system stops the extension.
 pub fn run() -> ! {
 	let source = Provider::new();
 	let provider =
@@ -71,7 +70,7 @@ impl<T> Queued<T> {
 	}
 }
 
-/// The current host time, the clock every camera runs on, in nanoseconds.
+/// The current host time, the camera's clock, in nanoseconds.
 fn now() -> u64 {
 	let time = unsafe { CMClock::host_time_clock().time() };
 	let nanos = i128::from(time.value) * 1_000_000_000 / i128::from(time.timescale.max(1));
@@ -157,12 +156,7 @@ fn state(value: &AnyObject) -> Retained<CMIOExtensionPropertyState> {
 
 struct ProviderIvars {
 	provider: OnceLock<Weak<CMIOExtensionProvider>>,
-	/// Every camera, the program's first.
-	cameras: Mutex<Vec<Retained<Camera>>>,
-	/// The device id of the scene camera added last that no client feeds yet.
-	/// Any app can write [`CONFIG`], so a new ask removes it: one never holds
-	/// more than one camera the studio does not feed.
-	pending: Mutex<Option<String>>,
+	camera: Mutex<Option<Retained<Camera>>>,
 }
 
 define_class!(
@@ -225,8 +219,7 @@ impl Provider {
 	fn new() -> Retained<Self> {
 		let this = Self::alloc().set_ivars(ProviderIvars {
 			provider: OnceLock::new(),
-			cameras: Mutex::new(Vec::new()),
-			pending: Mutex::new(None),
+			camera: Mutex::new(None),
 		});
 		unsafe { msg_send![super(this), init] }
 	}
@@ -246,42 +239,28 @@ impl Provider {
 		self.ivars().provider.get().and_then(Weak::load)
 	}
 
-	/// Show `config` on a camera of its own, replacing the camera with its
-	/// device id if that shows something else and the studio does not feed
-	/// it. Called on the provider's queue, never from inside a property
-	/// setter of the camera it replaces.
+	/// Replace the program camera on the provider's queue after its setter
+	/// returns. Any app can write CONFIG, so never interrupt an active sink.
 	fn ask(&self, config: Config) {
-		let id = config.device();
-		let replaced: Vec<_> = {
-			let cameras = self.ivars().cameras.lock().unwrap();
-			if cameras.iter().any(|camera| camera.ivars().config == config) {
+		let current = self.ivars().camera.lock().unwrap().clone();
+		if let Some(camera) = current {
+			if camera.ivars().config == config {
 				return;
 			}
-			let pending = self.ivars().pending.lock().unwrap().clone();
-			let replaced: Vec<_> = cameras
-				.iter()
-				.filter(|camera| {
-					let other = camera.ivars().config.device();
-					other == id || (config.scene.is_some() && pending.as_ref() == Some(&other))
-				})
-				.cloned()
-				.collect();
-			// Any app may write the config, so none may pull a camera out from
-			// under the studio's feed. The studio's own reopen stops its sink
-			// before it asks, so this refuses only someone else's ask.
-			if replaced.iter().any(|camera| camera.fed()) {
+			if camera.fed() {
 				log(&format!("refused to replace a fed camera with {config}"));
 				return;
 			}
-			replaced
-		};
-		for camera in replaced {
-			self.remove(&camera);
+			let Some(provider) = self.provider() else { return };
+			let device = camera.ivars().device.get().expect("set by Camera::new");
+			if let Err(err) = unsafe { provider.removeDevice_error(device) } {
+				log(&format!("cannot remove the program camera: {err}"));
+				return;
+			}
+			self.ivars().camera.lock().unwrap().take();
 		}
-		match self.add(config.clone()) {
-			Ok(()) if config.scene.is_some() => *self.ivars().pending.lock().unwrap() = Some(id),
-			Ok(()) => {}
-			Err(err) => log(&format!("cannot add a camera for {config}: {err}")),
+		if let Err(err) = self.add(config) {
+			log(&format!("cannot add the program camera: {err}"));
 		}
 	}
 
@@ -290,43 +269,8 @@ impl Provider {
 		let camera = Camera::new(config, self)?;
 		let device = camera.ivars().device.get().expect("set by Camera::new");
 		unsafe { provider.addDevice_error(device) }.map_err(|err| err.to_string())?;
-		self.ivars().cameras.lock().unwrap().push(camera);
+		*self.ivars().camera.lock().unwrap() = Some(camera);
 		Ok(())
-	}
-
-	fn remove(&self, camera: &Camera) {
-		let id = camera.ivars().config.device();
-		if let Some(provider) = self.provider()
-			&& let Some(device) = camera.ivars().device.get()
-			&& let Err(err) = unsafe { provider.removeDevice_error(device) }
-		{
-			log(&format!("cannot remove the camera {id}: {err}"));
-		}
-		self.ivars()
-			.cameras
-			.lock()
-			.unwrap()
-			.retain(|other| !std::ptr::eq(&**other, camera));
-		let mut pending = self.ivars().pending.lock().unwrap();
-		if pending.as_ref() == Some(&id) {
-			*pending = None;
-		}
-	}
-
-	/// The studio started feeding `camera`.
-	fn fed(&self, camera: &Camera) {
-		let mut pending = self.ivars().pending.lock().unwrap();
-		if pending.as_ref() == Some(&camera.ivars().config.device()) {
-			*pending = None;
-		}
-	}
-
-	/// The studio stopped feeding `camera`, having turned it off or quit: a
-	/// scene's camera goes with it. The program's stays, so apps keep it.
-	fn starved(&self, camera: &Camera) {
-		if camera.ivars().config.scene.is_some() {
-			self.remove(camera);
-		}
 	}
 
 	/// Run `work` on the provider's queue, where CoreMediaIO calls every
@@ -412,12 +356,7 @@ define_class!(
 			let config = unsafe { asked.value() }
 				.and_then(|value| value.downcast::<NSString>().ok())
 				.ok_or_else(|| "a camera config is text".to_string())
-				.and_then(|text| text.to_string().parse::<Config>().map_err(|err| err.to_string()))
-				.and_then(|config| match self.ivars().config.scene {
-					// Only the program's camera, which is always there, takes asks.
-					None => Ok(config),
-					Some(_) => Err("only the program's camera takes a camera config".to_string()),
-				});
+				.and_then(|text| text.to_string().parse::<Config>().map_err(|err| err.to_string()));
 			match (config, self.ivars().provider.load()) {
 				(Ok(config), Some(provider)) => {
 					// Replacing this very camera from inside its own setter
@@ -442,9 +381,9 @@ impl Camera {
 	/// A camera showing `config`, with its streams, not yet added.
 	fn new(config: Config, provider: &Provider) -> Result<Retained<Self>, String> {
 		let format = format(&config)?;
-		let uid = NSString::from_str(&config.device());
+		let uid = NSString::from_str(moq_studio_camera::PROGRAM);
 		let id = NSUUID::from_string(&uid).ok_or("a bad device id")?;
-		let name = NSString::from_str(&config.name());
+		let name = NSString::from_str(moq_studio_camera::NAME);
 		let framerate = config.framerate;
 		let this = Self::alloc().set_ivars(CameraIvars {
 			config,
@@ -673,9 +612,6 @@ define_class!(
 			};
 			if self.ivars().sink {
 				self.ivars().running.store(true, Ordering::Relaxed);
-				if let Some(provider) = camera.ivars().provider.load() {
-					provider.fed(&camera);
-				}
 				self.consume();
 			} else {
 				camera.read(true);
@@ -691,11 +627,6 @@ define_class!(
 			if self.ivars().sink {
 				self.ivars().running.store(false, Ordering::Relaxed);
 				self.ivars().client.lock().unwrap().take();
-				if let Some(provider) = camera.ivars().provider.load() {
-					// Removing the camera stops this stream, so not from inside
-					// its own stop.
-					provider.later(move |provider| provider.starved(&camera));
-				}
 			} else {
 				camera.read(false);
 			}

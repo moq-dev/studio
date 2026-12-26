@@ -315,12 +315,11 @@ fn reason(err: &moq_scene::Error, path: &Path) -> String {
 /// its layers stopped being drawn in both, such as while its file was read,
 /// lands centered in their one.
 pub(super) fn landed(collection: &Collection, landing: &Landing, name: &str, rect: Rect) -> Item {
-	let layer = &landing.layer;
 	let centered = |canvas: Canvas, rect: Rect| {
 		let center = [canvas.width as f32 / 2.0, canvas.height as f32 / 2.0];
 		land(canvas, [rect.width, rect.height], center)
 	};
-	match (landing.format, collection.dual(layer)) {
+	match (landing.format, collection.portrait) {
 		(Format::Landscape, _) => Item::new(name.to_string(), rect),
 		(Format::Portrait, true) => Item {
 			portrait: Some(Placement {
@@ -330,7 +329,7 @@ pub(super) fn landed(collection: &Collection, landing: &Landing, name: &str, rec
 			..Item::new(name.to_string(), centered(collection.canvas, rect))
 		},
 		(Format::Portrait, false) => {
-			let canvas = collection.canvas(layer.scene.as_deref()).unwrap_or(collection.canvas);
+			let canvas = collection.canvas;
 			Item::new(name.to_string(), centered(canvas, rect))
 		}
 	}
@@ -602,11 +601,13 @@ impl Panels {
 	pub(super) fn landing(&self, state: &State, at: Option<[f32; 2]>) -> Result<Landing, String> {
 		let layer = self.scene(state)?;
 		let collection = state.collection();
-		let format = collection.format_of(&layer, self.format);
-		let canvas = match collection.dual(&layer) {
-			true => collection.canvas_of(format),
-			false => collection.canvas(layer.scene.as_deref()).unwrap_or(collection.canvas),
+		// Both formats can be switched off while the Studio tab is out of view.
+		let format = if collection.portrait {
+			self.format
+		} else {
+			Format::Landscape
 		};
+		let canvas = collection.canvas_of(format);
 		let center = [canvas.width as f32 / 2.0, canvas.height as f32 / 2.0];
 		let onto = at.and_then(|at| {
 			let shown = self.shown(state);

@@ -2,8 +2,7 @@ use std::io::Read;
 
 use super::*;
 
-/// A V4L2 app reading the loopback device gets the picture written to it,
-/// and another camera never writes to the same device.
+/// A V4L2 app reading the loopback device gets the picture written to it.
 #[test]
 #[ignore = "needs a v4l2loopback device; run by just v4l2loopback"]
 fn a_v4l2_app_reads_the_program() {
@@ -32,9 +31,6 @@ fn a_v4l2_app_reads_the_program() {
 		"the reader got y={y} u={u} v={v}, not red"
 	);
 
-	if let Ok(other) = Loopback::open(size, 30) {
-		assert_ne!(other.path, loopback.path, "two cameras share a device");
-	}
 	let path = loopback.path.clone();
 	drop(loopback);
 	assert_eq!(Loopback::open(size, 30).expect("the device is free again").path, path);

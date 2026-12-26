@@ -4341,7 +4341,6 @@ dependencies = [
  "libc",
  "mach2",
  "moq-audio",
- "moq-json",
  "moq-mux",
  "moq-net",
  "moq-video",

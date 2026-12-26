@@ -10,10 +10,7 @@ instead of advancing from a one-shot startup `epoch` on raw monotonic
 host clock slew and host suspend while keeping `bus::Driver` sample-exact on
 `start: Instant` for `moq_audio::playout::Mix` and media clips.
 
-Non-goals: per-source track encoding or viewer-side composition offsets
-(removed by
-[Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md)
-and
+Non-goals: per-source track encoding (removed by
 [Simplify local recording to single-program fMP4 and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md)),
 or changing `bus::Driver`'s monotonic sample-exact contract required by
 `moq_audio::playout::Mix`.
@@ -83,4 +80,3 @@ Validation: `just ci` passes.
 
 - [Bound audio bus advance per tick and skip cleanly across host sleep jumps](/quest/m0/resilience/bounded-audio-clock-advance.md) - skips `bus::Driver` cleanly across suspend jumps
 - [Play broadcast audio through moq_audio::playout](/quest/m0/audio-playout.md) - relies on `bus::Driver` staying sample-exact from `start: Instant`
-- [Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md) - removes viewer composition's `offset: 0` path

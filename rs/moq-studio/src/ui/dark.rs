@@ -71,16 +71,6 @@ fn stalled(name: &str, source: &Source) -> Option<Advice> {
 			windows: false,
 			expected: false,
 		},
-		Source::Layer { path, .. } => Advice {
-			title: "This layer stopped sending pictures.",
-			cause: format!(
-				"`{name}` comes from the broadcast `{path}`, whose sender may have stopped or lost its connection. Viewers see its last picture, frozen."
-			),
-			hint: None,
-			fixes: vec![again],
-			windows: false,
-			expected: false,
-		},
 		_ => return None,
 	};
 	Some(advice)
@@ -383,17 +373,7 @@ mod tests {
 	/// subscribe again, and never to stop watching it.
 	#[test]
 	fn every_stalling_kind_has_advice() {
-		let kinds = [
-			Source::Camera { id: None },
-			Source::Broadcast { path: "guest".into() },
-			Source::Layer {
-				clock: "guest".into(),
-				path: "remote/cam".into(),
-				instance: None,
-				offset: 0,
-				priority: 0,
-			},
-		];
+		let kinds = [Source::Camera { id: None }, Source::Broadcast { path: "guest".into() }];
 		for source in kinds {
 			let advice = advice("cam", &source, STALLED).expect("advice");
 			assert!(advice.cause.contains("`cam`"), "{source:?}");

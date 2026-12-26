@@ -10,9 +10,7 @@ guest flags fail fast on self-contained errors and report pairing errors clearly
 after merging with the opened show, and `MOQ_*` environment handling does not
 trap users running `moq-relay` in the same shell.
 
-Non-goals: removing `--watch` (handled by
-[Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md)),
-rewriting `moq-tokio`'s shared CLI types upstream, or rewriting `README.md`
+Non-goals: rewriting `moq-tokio`'s shared CLI types upstream or rewriting `README.md`
 (handled by
 [Split monolithic README.md into doc/ and test-verify TOML and CLI flag docs](/quest/m0/dev-quality/docs-split-and-verification.md)).
 
@@ -133,5 +131,4 @@ Validation: `just ci` passes; `moq-studio --help` documents `ctl` and accurate
 
 ## Related
 
-- [Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md) - removes `--watch` from `Config`
 - [Split monolithic README.md into doc/ and test-verify TOML and CLI flag docs](/quest/m0/dev-quality/docs-split-and-verification.md) - enforces CLI flag docs match `Config` automatically

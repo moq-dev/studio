@@ -111,10 +111,6 @@ impl Drop for Hold<'_> {
 	}
 }
 
-/// How soon a sound waiting on another broadcast's clock looks at it again:
-/// that clock moves without telling anyone reading it.
-pub(crate) const RECHECK: Duration = Duration::from_millis(10);
-
 /// What to do with a sound at a moment.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Follow {
@@ -641,7 +637,7 @@ mod tests {
 					}
 					// The schedule moves without telling anyone, as another
 					// broadcast's clock does.
-					Follow::Wait(at) => kio::clock::sleep_until(at.min(now.saturating_add(RECHECK))).await,
+					Follow::Wait(at) => kio::clock::sleep_until(at).await,
 					Follow::Drop => {
 						dropped += 1;
 						index += 1;
