@@ -954,7 +954,7 @@ impl Panels {
 	/// opening the worst problem, every destination, the viewers, and the
 	/// encoder, and the details from there. Off air, a failed check going
 	/// live waits on is the worst problem, with its fix.
-	pub(super) fn health_dot(&mut self, ui: &mut Ui, fx: &mut Fx, compact: bool) {
+	pub(super) fn health_dot(&mut self, ui: &mut Ui, compact: bool) {
 		let on_air = self.engine.on_air();
 		let watched = self.engine.watched();
 		let failed: Vec<Check> = match on_air {
@@ -976,12 +976,10 @@ impl Panels {
 		};
 		let name = name.as_str();
 		let report = self.engine.health.lock().unwrap();
-		let mark = crate::fx::Mark::new(ui.painter());
 		let text = if compact { "" } else { name };
 		let pill = ui.add(kit::Pill::new(text).dot(dot).clickable());
 
 		let pill = kit::tip(pill, &format!("Health: {name}"), None);
-		fx.health(&mark.around(pill.rect).inset(2.0));
 		let mut details = false;
 		let mut settings = false;
 		let mut fixes = Vec::new();
@@ -2127,9 +2125,7 @@ impl Form {
 	}
 }
 
-/// The stream's health in a word, and its dot's color, or how many layers
-/// went dark or stalled when they are among the worst problems. A problem
-/// shows even off air, such as a failed source.
+/// The stream's health and dot color, counting stalled pictures even off air.
 pub(super) fn health_word(engine: &Engine) -> (String, Color32) {
 	let live = engine.on_air().live().is_some();
 	let unwatched = engine.watched().is_empty();
@@ -2146,18 +2142,13 @@ pub(super) fn health_word(engine: &Engine) -> (String, Color32) {
 		(Verdict::Healthy, true, _) => ("Healthy", kit::OK),
 		(Verdict::Unknown, true, _) => ("Starting", kit::DIM),
 	};
-	// When layers gone dark or stalled are among the worst problems, the
-	// word counts them, as the streamer can see and fix them on Studio. A
-	// stalled picture is unhealthy, a dark one degraded.
-	let among = match worst {
-		Verdict::Unhealthy => report.stalled > 0,
-		Verdict::Degraded => report.dark > 0,
-		_ => false,
-	};
-	let counted = among
-		.then(|| super::dark::counted(report.dark, report.stalled))
-		.flatten();
-	(counted.unwrap_or_else(|| word.to_string()), dot)
+	// A stalled picture is unhealthy. Name the layers the streamer can fix.
+	if worst == Verdict::Unhealthy
+		&& let Some(count) = super::stalled::counted(report.stalled)
+	{
+		return (count, dot);
+	}
+	(word.to_string(), dot)
 }
 
 #[cfg(test)]

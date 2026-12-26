@@ -396,7 +396,7 @@ impl GuestForm {
 impl Panels {
 	/// The Settings window, while open: the categories down the left, and
 	/// the one picked on the right.
-	pub(super) fn settings(&mut self, ctx: &egui::Context, fx: &mut Fx) {
+	pub(super) fn settings(&mut self, ctx: &egui::Context) {
 		self.follow_picker(ctx);
 		// Set again by the pane drawn, while one of its fields has the keyboard.
 		self.typing = false;
@@ -453,7 +453,7 @@ impl Panels {
 								}
 							}
 							Setting::Recording => self.recording(ui),
-							Setting::Hotkeys => self.hotkeys(ui, fx),
+							Setting::Hotkeys => self.hotkeys(ui),
 							Setting::Guests => self.guest_settings(ui),
 							Setting::Remote => self.remote_settings(ui),
 						});
@@ -1448,7 +1448,7 @@ impl Panels {
 	/// Settings, Hotkeys: each action by what it is for, with its keys on
 	/// keycaps, heard even while another app has focus where the platform
 	/// lets the studio hear them.
-	pub(super) fn hotkeys(&mut self, ui: &mut Ui, fx: &mut Fx) {
+	pub(super) fn hotkeys(&mut self, ui: &mut Ui) {
 		let Some(hotkeys) = &mut self.hotkeys else {
 			return;
 		};
@@ -1555,7 +1555,7 @@ impl Panels {
 						};
 						let caps = bindings.get(action).map(|bound| bound.caps(&ctx));
 						let waiting = self.binding.as_ref() == Some(action);
-						match hotkey_row(column, fx, &name, detail, caps.as_deref(), waiting) {
+						match hotkey_row(column, &name, detail, caps.as_deref(), waiting) {
 							Some(true) => bind = Some(action.clone()),
 							Some(false) => clear = Some(action.clone()),
 							None => {}
@@ -2003,14 +2003,7 @@ fn add_menu<'a, T>(ui: &mut Ui, name: &str, items: impl Iterator<Item = (T, &'a 
 /// One action's row: its name and what it does, and its keys on keycaps
 /// with a cross that clears them, a Bind button, or the wait for a key.
 /// `Some(true)` asks to bind it, `Some(false)` to clear it.
-fn hotkey_row(
-	ui: &mut Ui,
-	fx: &mut Fx,
-	name: &str,
-	detail: Option<&str>,
-	caps: Option<&[String]>,
-	waiting: bool,
-) -> Option<bool> {
+fn hotkey_row(ui: &mut Ui, name: &str, detail: Option<&str>, caps: Option<&[String]>, waiting: bool) -> Option<bool> {
 	let mut asked = None;
 	let top = ui.cursor().top();
 	ui.painter()
@@ -2049,7 +2042,7 @@ fn hotkey_row(
 						// Right to left, so the last key first.
 						let mut clicked = false;
 						for cap in caps.iter().rev() {
-							let keycap = ui.add(kit::Keycap::new(cap).fx(fx)).interact(Sense::click());
+							let keycap = ui.add(kit::Keycap::new(cap)).interact(Sense::click());
 							clicked |= kit::named(keycap, &format!("Rebind {name}: {cap}"))
 								.on_hover_text("Bind another key")
 								.clicked();

@@ -12,14 +12,12 @@ use moq_video::render::Renderer;
 use crate::Error;
 use crate::arrange::cover;
 use crate::collection::{
-	Background, Canvas, Collection, Crop, Direction, Filter, Id, Item, Layer as Place, Nested, Rect, Settled, Shape,
-	Source, Transition,
+	Canvas, Collection, Crop, Direction, Filter, Id, Item, Layer as Place, Nested, Rect, Settled, Shape, Source,
+	Transition,
 };
-use crate::dark::{Probe, Prober};
 use crate::effect::{self, Effects, Frame, Lut, Picture, Prepared};
 use crate::format::Format;
 use crate::glide::{Glide, REFLOW, mixed, pair, stack};
-use crate::matte::Matte;
 use crate::overlay::{Overlay, Overlays};
 use crate::place::{GRAB, Look, Placement, Placer, Reducer};
 use crate::source::{self, Feed, Sources, Status};
@@ -93,9 +91,6 @@ pub struct Compositor {
 	layers: HashMap<String, Layer>,
 	/// Lays out and paints overlays, started with the first one.
 	overlays: Option<Overlays>,
-	/// Reduces captures' pictures to see if they went dark, built with the
-	/// first probe's first read.
-	prober: Option<Prober>,
 	/// The thumbnails shown, by what they show.
 	thumbnails: BTreeMap<Thumbnail, Thumb>,
 	/// How many renders have run, which picks the thumbnails each draws.
@@ -395,21 +390,7 @@ struct Layer {
 	source: Source,
 	/// Converts video frames, created on the first one.
 	renderer: Option<Renderer>,
-	/// The newest picture as the source delivered it, and whether it is newer
-	/// than what `picture` shows or `matte` started on.
-	raw: Option<wgpu::Texture>,
-	fresh: bool,
-	/// Whether the source cleared its picture since `matte` last looked, such
-	/// as a media source stopped or played again, so nothing from before may
-	/// show.
-	cleared: bool,
-	/// Cuts the person out of each picture, while the source's background is
-	/// removed, or why it cannot. A failure stays until the background is kept
-	/// or the source edited, since retrying the model would fail the same way,
-	/// and is reported over `error`.
-	matte: Option<Result<Matte, String>>,
-	/// The newest picture drawn; `None` until the first arrives, and while the
-	/// first cut-out is under way.
+	/// The newest picture drawn, if one has arrived since the last clear.
 	picture: Option<Picture>,
 	/// A LUT source's table; `None` until it is read.
 	lut: Option<Lut>,
@@ -417,88 +398,6 @@ struct Layer {
 	overlay: Option<Overlay>,
 	/// Why the newest picture failed to draw, logged when it first does.
 	error: Option<String>,
-	/// Watches a camera, display, or window for going dark, unless it is
-	/// expected to.
-	probe: Option<Probe>,
-	/// Whether `picture` is the probe's last good one, held over the dark.
-	holding: bool,
-}
-
-impl Layer {
-	/// Forget every picture from before a clear, so none may show, even if
-	/// the picture after it fails to draw: the newest, and the probe's last
-	/// good one and the read it has in flight.
-	fn clear(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-		self.cleared = true;
-		self.raw = None;
-		self.fresh = true;
-		if let Some(probe) = &mut self.probe {
-			*probe = Probe::new(device, queue);
-		}
-	}
-
-	/// Bring the picture drawn up to date with the newest one delivered,
-	/// through its matte while `background` is removed.
-	fn develop(
-		&mut self,
-		name: &str,
-		background: Background,
-		device: &wgpu::Device,
-		queue: &wgpu::Queue,
-		effects: &Effects,
-	) {
-		let cleared = std::mem::take(&mut self.cleared);
-		if background == Background::Keep {
-			// One switched back shows the picture it held back.
-			if self.matte.take().is_none() && !self.fresh {
-				return;
-			}
-			self.fresh = false;
-			self.picture = self.raw.as_ref().map(|raw| effects.picture(raw));
-			return;
-		}
-
-		if self.matte.is_none() {
-			// What was drawn shows the background, so nothing is until the
-			// first cut-out.
-			self.picture = None;
-			self.fresh = self.raw.is_some();
-			self.matte = Some(Matte::new(device, queue).map_err(|err| err.to_string()));
-		} else if let Some(Err(_)) = &self.matte {
-			return;
-		}
-		// The cut-out in hand is from before the clear, such as a media
-		// source's last play, so it never shows.
-		if cleared && let Some(Ok(matte)) = &mut self.matte {
-			matte.discard();
-			self.picture = None;
-		}
-		let failed = match self.matte.as_mut().expect("set above") {
-			Err(err) => Some(err.clone()),
-			Ok(matte) => match matte.finish() {
-				Some(Ok(cut)) => {
-					self.picture = Some(effects.picture(cut));
-					None
-				}
-				Some(Err(err)) => Some(err.to_string()),
-				None => None,
-			},
-		};
-		if let Some(err) = failed {
-			tracing::warn!(source = %name, %err, "cannot remove the background");
-			self.picture = None;
-			self.matte = Some(Err(err));
-			return;
-		}
-		if let Some(Ok(matte)) = &mut self.matte
-			&& self.fresh
-			&& !matte.busy()
-			&& let Some(raw) = &self.raw
-		{
-			matte.start(raw);
-			self.fresh = false;
-		}
-	}
 }
 
 /// The pictures and tables of the compositor's layers, for filters to read.
@@ -535,7 +434,6 @@ impl Compositor {
 			effects,
 			layers: HashMap::new(),
 			overlays: None,
-			prober: None,
 			thumbnails: BTreeMap::new(),
 			renders: 0,
 			named: 0,
@@ -807,24 +705,9 @@ impl Compositor {
 		self.program_scene.as_deref()
 	}
 
-	/// Why `source`'s newest picture could not be drawn, until one is, or why
-	/// its background cannot be removed.
+	/// Why `source`'s newest picture could not be drawn, until one is.
 	pub fn error(&self, source: &str) -> Option<&str> {
-		let layer = self.layers.get(source)?;
-		match &layer.matte {
-			Some(Err(err)) => Some(err),
-			_ => layer.error.as_deref(),
-		}
-	}
-
-	/// How long the camera, display, or window called `source` has shown a
-	/// picture all one dark color while live, once that is at least
-	/// [`DARK`](crate::dark::DARK) at `now`. Until then the compositor draws
-	/// the last picture it showed that was not dark in its place, if any;
-	/// after, the dark picture as it is. Never for a source expected to go
-	/// dark, nor any other kind.
-	pub fn dark(&self, source: &str, now: Instant) -> Option<Duration> {
-		self.layers.get(source)?.probe.as_ref()?.dark(now)
+		self.layers.get(source)?.error.as_deref()
 	}
 
 	/// The width and height in pixels of `source`'s newest picture, a capture
@@ -1334,16 +1217,10 @@ impl Compositor {
 				None if taken.is_some() => Layer {
 					source: source.clone(),
 					renderer: None,
-					raw: None,
-					fresh: false,
-					cleared: false,
-					matte: None,
 					picture: None,
 					lut: None,
 					overlay: None,
 					error: None,
-					probe: None,
-					holding: false,
 				},
 				None => continue,
 			};
@@ -1359,66 +1236,13 @@ impl Compositor {
 			if !current {
 				layer.source = source.clone();
 			}
-			let probed = source.may_go_dark() && !collection.video.get(name).is_some_and(|video| video.expect_dark);
-			match (&layer.probe, probed) {
-				(None, true) => layer.probe = Some(Probe::new(&self.device, &self.queue)),
-				(Some(_), false) => layer.probe = None,
-				_ => {}
-			}
-			// A feed started again, even between two renders, holds nothing
-			// from the one before.
-			if let Some(probe) = &mut layer.probe {
-				probe.follow(feed.generation());
-			}
 			if let Some(taken) = taken {
 				if taken.cleared {
-					layer.clear(&self.device, &self.queue);
+					layer.picture = None;
 				}
 				self.take(name, source, &mut layer, taken.picture, now);
 			}
-			let background = collection
-				.video
-				.get(name)
-				.map(|video| video.background)
-				.unwrap_or_default();
-			layer.develop(name, background, &self.device, &self.queue, &self.effects);
-			let live = feed.status() == Status::Live;
-			self.watch(&mut layer, background, live, now);
 			self.layers.insert(name.clone(), layer);
-		}
-	}
-
-	/// Have `layer`'s probe read its newest picture, and draw the probe's last
-	/// good picture in its place while it holds one over the dark. A picture
-	/// cut out of its background is never held, since the good one is not.
-	/// A picture is drawn before it is judged, so black shows until the next
-	/// read, up to [`INTERVAL`](crate::readback::INTERVAL) and its readback:
-	/// judging each one first would hold every capture's picture back by a
-	/// readback, or read every picture, and the maintainer took this bounded
-	/// flash over either on moq-dev/studio#192.
-	/// Without a probe, such as once its warning is turned off, or a picture,
-	/// it holds nothing.
-	fn watch(&mut self, layer: &mut Layer, background: Background, live: bool, now: Instant) {
-		let (Some(probe), Some(raw)) = (&mut layer.probe, &layer.raw) else {
-			if std::mem::take(&mut layer.holding) && background == Background::Keep {
-				layer.picture = layer.raw.as_ref().map(|raw| self.effects.picture(raw));
-			}
-			return;
-		};
-		let prober = self.prober.get_or_insert_with(|| Prober::new(&self.device));
-		probe.step(prober, &self.effects, raw, live, now);
-		match probe.held(now).filter(|_| background == Background::Keep) {
-			Some(held) => {
-				layer.picture = Some(held.clone());
-				layer.holding = true;
-			}
-			None if layer.holding => {
-				layer.holding = false;
-				if background == Background::Keep {
-					layer.picture = layer.raw.as_ref().map(|raw| self.effects.picture(raw));
-				}
-			}
-			None => {}
 		}
 	}
 
@@ -1433,14 +1257,8 @@ impl Compositor {
 			source::Picture::Frame(frame) => {
 				let renderer = match layer.renderer.as_mut() {
 					Some(renderer) => Ok(renderer),
-					None => {
-						// A probe copies each picture it reads.
-						let mut config = moq_video::render::Config::default();
-						if source.may_go_dark() {
-							config.usage = wgpu::TextureUsages::COPY_SRC;
-						}
-						Renderer::new(&self.device, &self.queue, config).map(|renderer| layer.renderer.insert(renderer))
-					}
+					None => Renderer::new(&self.device, &self.queue, Default::default())
+						.map(|renderer| layer.renderer.insert(renderer)),
 				};
 				renderer
 					.and_then(|renderer| renderer.render(&frame))
@@ -1478,11 +1296,7 @@ impl Compositor {
 		match texture {
 			Ok(texture) => {
 				layer.error = None;
-				layer.raw = Some(texture);
-				layer.fresh = true;
-				if let Some(probe) = &mut layer.probe {
-					probe.changed();
-				}
+				layer.picture = Some(self.effects.picture(&texture));
 			}
 			Err(err) => {
 				if layer.error.is_none() {
@@ -5314,260 +5128,6 @@ mod tests {
 		.await;
 	}
 
-	/// A source with its background removed draws only the person, each
-	/// picture once the model has it, and its whole picture again once kept,
-	/// in its scene or a scene that scene shows.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn removes_the_background() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			std::fs::write(dir.path().join("person.jpg"), include_bytes!("test_data/person.jpg")).unwrap();
-			let mut collection = Collection::new();
-			collection.canvas.width = 256;
-			collection.canvas.height = 144;
-			collection.sources.insert(
-				"person".into(),
-				Source::Image {
-					path: "person.jpg".into(),
-				},
-			);
-			let removed = Video {
-				background: Background::Remove,
-				..Video::default()
-			};
-			collection.video.insert("person".into(), removed.clone());
-			collection.scenes[0].items = vec![Item::new("person", Rect::fill(&collection.canvas))];
-			collection.validate().unwrap();
-			let scene = collection.scenes[0].name.clone();
-
-			let mut studio = Studio::with_files(collection, dir).await;
-			studio.compositor.set_preview(Some(scene));
-			studio.compositor.cut(&studio.collection, &studio.sources).unwrap();
-			let at = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
-				let at = (y * 256 + x) * 4;
-				rgba[at..at + 4].try_into().unwrap()
-			};
-			let face = (128, 50);
-			let flag = (30, 100);
-			let cut = |studio: &mut Studio| {
-				studio.render(Instant::now());
-				let program = studio.program();
-				// Nothing shows until the cut-out is ready, not even the background.
-				assert_eq!(at(&program, face.0, face.1), BLACK);
-				let layer = studio.compositor.layers.get_mut("person").unwrap();
-				let Some(Ok(matte)) = &mut layer.matte else {
-					panic!("not removing the background")
-				};
-				matte.wait();
-				studio.render(Instant::now());
-				let program = studio.program();
-				assert_ne!(at(&program, face.0, face.1), BLACK);
-				assert_eq!(at(&program, flag.0, flag.1), BLACK);
-			};
-			cut(&mut studio);
-			assert!(studio.compositor.error("person").is_none());
-
-			studio.collection.video.remove("person");
-			studio.render(Instant::now());
-			let program = studio.program();
-			assert_ne!(at(&program, flag.0, flag.1), BLACK);
-
-			studio.collection.video.insert("person".into(), removed);
-			cut(&mut studio);
-
-			// Shown through a nested scene, the cut-out in hand draws at once.
-			let items = studio.collection.scenes[0].items.clone();
-			studio.collection.scenes.push(Scene {
-				items,
-				..Scene::new("person")
-			});
-			let nested = Source::Scene { scene: "person".into() };
-			studio.collection.sources.insert("person scene".into(), nested);
-			studio.collection.scenes[0].items = vec![Item::new("person scene", Rect::fill(&studio.collection.canvas))];
-			studio.collection.validate().unwrap();
-			studio.render(Instant::now());
-			let program = studio.program();
-			assert_ne!(at(&program, face.0, face.1), BLACK, "through the nested scene");
-			assert_eq!(at(&program, flag.0, flag.1), BLACK);
-		})
-		.await;
-	}
-
-	/// A camera that goes dark for a moment draws its last good picture in
-	/// place of the dark, unless its background is removed; dark for
-	/// [`DARK`](crate::dark::DARK), it draws its own again and counts as
-	/// gone dark.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_moment_of_dark_draws_the_last_good_picture() {
-		let (device, queue) = gpu().await;
-		let mut compositor = Compositor::new(&device, &queue, collection().canvas).unwrap();
-		let size = wgpu::Extent3d {
-			width: 64,
-			height: 36,
-			depth_or_array_layers: 1,
-		};
-		let raw = device.create_texture(&wgpu::TextureDescriptor {
-			label: None,
-			size,
-			mip_level_count: 1,
-			sample_count: 1,
-			dimension: wgpu::TextureDimension::D2,
-			format: FORMAT,
-			usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
-			view_formats: &[],
-		});
-		let show = |rgba: [u8; 4]| {
-			queue.write_texture(
-				raw.as_image_copy(),
-				&rgba.repeat(64 * 36),
-				wgpu::TexelCopyBufferLayout {
-					offset: 0,
-					bytes_per_row: Some(64 * 4),
-					rows_per_image: None,
-				},
-				size,
-			);
-		};
-		let mut layer = Layer {
-			source: Source::Camera { id: None },
-			renderer: None,
-			raw: Some(raw.clone()),
-			fresh: true,
-			cleared: false,
-			matte: None,
-			picture: None,
-			lut: None,
-			overlay: None,
-			error: None,
-			probe: Some(Probe::new(&device, &queue)),
-			holding: false,
-		};
-		let start = Instant::now();
-		let at = |offset: Duration| start.saturating_add(offset);
-		// Each picture is read, then judged on the next watch once the GPU is done.
-		let read = |compositor: &mut Compositor, layer: &mut Layer, rgba, when, background| {
-			show(rgba);
-			layer.probe.as_mut().unwrap().changed();
-			compositor.watch(layer, background, true, when);
-			device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-			compositor.watch(layer, background, true, when);
-		};
-
-		read(&mut compositor, &mut layer, RED, at(Duration::ZERO), Background::Keep);
-		assert!(!layer.holding);
-		let dark = crate::readback::INTERVAL;
-		read(&mut compositor, &mut layer, BLACK, at(dark), Background::Keep);
-		assert!(layer.holding, "the last good picture is drawn");
-		assert_eq!(layer.probe.as_ref().unwrap().dark(at(dark)), None);
-
-		// A cut-out never shows the held picture, which has its background.
-		compositor.watch(&mut layer, Background::Remove, true, at(dark));
-		assert!(!layer.holding);
-		compositor.watch(&mut layer, Background::Keep, true, at(dark));
-		assert!(layer.holding);
-
-		// Turning its warning off draws its own picture again at once, with
-		// no new picture to replace the held one.
-		let probe = layer.probe.take();
-		compositor.watch(&mut layer, Background::Keep, true, at(dark));
-		assert!(!layer.holding, "no probe holds a picture");
-		assert!(layer.picture.is_some());
-		layer.probe = probe;
-		compositor.watch(&mut layer, Background::Keep, true, at(dark));
-		assert!(layer.holding);
-
-		// A clear forgets the last good picture: black after it is drawn
-		// as it is, never the red from before it.
-		let mut cleared = Layer {
-			source: Source::Camera { id: None },
-			renderer: None,
-			raw: Some(raw.clone()),
-			fresh: true,
-			cleared: false,
-			matte: None,
-			picture: None,
-			lut: None,
-			overlay: None,
-			error: None,
-			probe: Some(Probe::new(&device, &queue)),
-			holding: false,
-		};
-		read(&mut compositor, &mut cleared, RED, at(Duration::ZERO), Background::Keep);
-		read(&mut compositor, &mut cleared, BLACK, at(dark), Background::Keep);
-		assert!(cleared.holding, "the red is held over the black");
-		cleared.clear(&device, &queue);
-		compositor.watch(&mut cleared, Background::Keep, true, at(dark));
-		assert!(!cleared.holding, "nothing from before the clear is held");
-		assert!(cleared.picture.is_none(), "nothing from before the clear is drawn");
-		cleared.raw = Some(raw.clone());
-		read(&mut compositor, &mut cleared, BLACK, at(dark * 2), Background::Keep);
-		assert!(!cleared.holding, "the red from before the clear is never held again");
-
-		let gone = dark + crate::dark::DARK;
-		compositor.watch(&mut layer, Background::Keep, true, at(gone));
-		assert!(!layer.holding, "the dark is drawn as it is");
-		assert!(layer.picture.is_some());
-		assert_eq!(layer.probe.as_ref().unwrap().dark(at(gone)), Some(crate::dark::DARK));
-	}
-
-	/// A source that clears its picture, such as a media source played
-	/// again, never shows the cut-out of a picture from before, even when its
-	/// next picture overtakes the clear.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_clear_drops_the_cut_out_in_hand() {
-		let (device, queue) = gpu().await;
-		let effects = Effects::new(&device, &queue, 256, 144);
-		let person = image::load_from_memory(include_bytes!("test_data/person.jpg")).unwrap();
-		let picture = |width: u32, height: u32| {
-			let rgba = person.resize_exact(width, height, image::imageops::FilterType::Triangle);
-			upload(
-				&device,
-				&queue,
-				moq_video::Size::new(width, height),
-				rgba.to_rgba8().as_raw(),
-			)
-			.unwrap()
-		};
-		let mut layer = Layer {
-			source: Source::Replay,
-			renderer: None,
-			raw: Some(picture(256, 144)),
-			fresh: true,
-			cleared: false,
-			matte: None,
-			picture: None,
-			lut: None,
-			overlay: None,
-			error: None,
-			probe: None,
-			holding: false,
-		};
-		let develop = |layer: &mut Layer| layer.develop("replay", Background::Remove, &device, &queue, &effects);
-		let wait = |layer: &mut Layer| {
-			let Some(Ok(matte)) = &mut layer.matte else {
-				panic!("not removing the background")
-			};
-			matte.wait();
-		};
-		develop(&mut layer);
-		assert!(layer.picture.is_none(), "until the cut-out");
-		wait(&mut layer);
-
-		// The next play's first picture, smaller, replaced the clear unseen.
-		layer.raw = Some(picture(128, 72));
-		layer.fresh = true;
-		layer.cleared = true;
-		develop(&mut layer);
-		assert!(layer.picture.is_none(), "the old play's cut-out is dropped");
-		wait(&mut layer);
-		develop(&mut layer);
-		assert_eq!(layer.picture.as_ref().map(Picture::size), Some((128, 72)));
-		assert!(layer.error.is_none());
-	}
-
 	/// The program of `collection` with scene "red" cut to it, its files in `dir`.
 	async fn drawn(collection: Collection, dir: tempfile::TempDir) -> Vec<u8> {
 		let mut studio = Studio::with_files(collection, dir).await;
@@ -7186,7 +6746,6 @@ mod tests {
 					..Crop::default()
 				},
 				filters: vec![Filter::Opacity { amount: 0.5 }],
-				..Video::default()
 			};
 			collection.video.insert("halves".into(), video.clone());
 			collection.video.insert("red scene".into(), video);

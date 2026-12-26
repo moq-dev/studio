@@ -73,7 +73,7 @@ render-sw:
     mesa=$(nix build --inputs-from . --no-link --print-out-paths nixpkgs#mesa)
     icd=("$mesa"/share/vulkan/icd.d/lvp_icd.*.json)
     export VK_DRIVER_FILES="${icd[0]}"
-    cargo nextest run --locked -p moq-scene --lib --run-ignored only -E 'test(/^compositor::tests::/) | test(/^dark::tests::/) | test(/^browser::layers::tests::/)'
+    cargo nextest run --locked -p moq-scene --lib --run-ignored only -E 'test(/^compositor::tests::/) | test(/^browser::layers::tests::/)'
     # The control journey runs here, without `cef` but with OpenH264, as the
     # Flatpak builds: its media file's H.264 needs a software decoder.
     cargo nextest run --locked -p moq-studio --features openh264 --run-ignored only -E '(test(/^engine::tests::/) - test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app)) | test(/^watch::tests::/) | test(=probe::tests::times_every_canvas) | binary(control)'

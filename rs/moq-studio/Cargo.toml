@@ -115,8 +115,6 @@ serde = { workspace = true }
 # `--control`'s requests and replies, a JSON object a line. Already in the
 # graph.
 serde_json = "1.0.154"
-# Glows, pulses, bursts, and fills in the UI, drawn on its wgpu device.
-rune-fx = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 toml = { workspace = true }
@@ -132,10 +130,9 @@ wgpu = { workspace = true }
 winit = { version = "0.30", default-features = false, features = ["serde"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# The GlobalShortcuts portal for hotkeys on Wayland, and the Settings portal's
-# reduced motion for the effects. 0.13 on `async-io`, as moq-video's PipeWire
-# capture uses, so the two share one D-Bus stack; ashpd refuses both backends.
-ashpd = { version = "0.13", default-features = false, features = ["global_shortcuts", "settings", "async-io"] }
+# The GlobalShortcuts portal for hotkeys on Wayland. Use the same async-io
+# backend as moq-video's PipeWire capture so they share one D-Bus stack.
+ashpd = { version = "0.13", default-features = false, features = ["global_shortcuts", "async-io"] }
 futures-util = "0.3"
 # The virtual camera's v4l2loopback fallback. Pure Rust with its kernel bindings
 # checked in, and already in the graph through moq-video's capture.
@@ -162,16 +159,8 @@ rustix = { version = "1", features = ["fs", "process"] }
 global-hotkey = "0.9"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Whether the system asks apps to reduce motion, for the effects. eframe's
-# version, already in the graph through winit.
-objc2-app-kit = { version = "0.3", default-features = false, features = [
-    "std",
-    "NSAccessibility",
-    "NSResponder",
-    "NSView",
-    "NSWindow",
-    "NSWorkspace",
-] }
+# Read the pointer position in the window's content view.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow"] }
 # Relay tokens in the login keychain.
 apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
 # The virtual camera: activating the camera extension the app bundle carries,
@@ -190,9 +179,7 @@ objc2-system-extensions = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 # Which virtual key the foreground window's layout puts on each key, so a
-# hotkey registers the key pressed, and whether the system asks apps to
-# reduce motion, for the effects, and the room left on the recordings folder's
-# disk.
+# hotkey registers the key pressed, and the room left on the recordings disk.
 windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",

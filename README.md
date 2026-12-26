@@ -209,14 +209,12 @@ macOS the system's buttons and edges stay. It holds, from the left:
   encoder, and **Details** for the [Health](#health) window. Off air it reads
   **Ready** once the show has a relay, and **No relay** until then; when the
   check going live waits on fails, it says what failed in amber, such as
-  **Encoder too slow**, and its popover offers the fix. While a
-  capture a live scene shows has [gone dark](#a-capture-gone-dark), or a
-  camera or broadcast it shows [stopped sending pictures](#a-picture-that-stalls),
-  and those are among the worst problems, it counts them, as **1 layer dark**,
-  **1 layer stalled**, or **2 layers dark or stalled**.
+  **Encoder too slow**, and its popover offers the fix. If a camera or
+  broadcast in a live scene [stops sending pictures](#a-picture-that-stalls),
+  the dot counts affected layers, for example **1 layer stalled**.
 - **● REC**, which starts or stops a [recording](#recording) from any page,
   with the picks in Settings, Recording. While recording it reads **■** and
-  how long it has been recording, the square pulsing.
+  how long it has been recording, with a pulsing ring around the square.
 - The live control: **GO LIVE** off air (see [Going live](#going-live)); on
   air, **LIVE** and how long the stream has run, which asks before it ends
   the stream.
@@ -298,11 +296,10 @@ kind, its name, what it shows (and **linked ×3** when three layers show the
 source), and its eye, which shows or hides it. A lock shows on a locked row,
 and on the selected or pointed-at one to lock it. A dot says a source is not
 live, such as starting, stalled, offline, ended, or failed, with the words on
-hover, and an error on the layer replaces what it shows, in red. A capture
-[gone dark](#a-capture-gone-dark), or a camera or broadcast whose picture
-[stalled](#a-picture-that-stalls), has an amber badge instead, which opens
-what happened and the fix. Click a row
-to select its layer, drag it up or down its group to restack it, and
+hover, and an error on the layer replaces what it shows, in red. A camera or
+broadcast whose picture [stalled](#a-picture-that-stalls) has an amber badge.
+Click the badge to see what happened and how to fix it. Click a row to
+select its layer, drag it up or down its group to restack it, and
 right-click it for its menu: hide or show, lock or unlock, bring it forward
 or send it backward, keep it always on top or move it into this scene,
 duplicate it, or remove it. With **Linked layers** on in
@@ -408,7 +405,6 @@ essentials first:
 | --- | --- |
 | Source | Show another of the show's sources in the layer's place, keeping its place, shape, and look, from a dropdown of each with its kind's icon. Under it, whether the source is live: a camera or broadcast without a new picture, or a microphone or system audio without new sound, for a second reads as stalled; a broadcast says how far behind it plays, and a web page whether it is copied on the GPU or, as a fallback, uploaded from memory, saying why. A media file reads as ended once it plays to its end without looping: **Play** plays it from its start, **Stop** stops it at once, blank and silent, until played again, and **Reload** reads the file again; **Reload** restarts a web page, and opens a picked display or window again, as after the picker was cancelled or sharing stopped. For a role, pick the source filling it. |
 | Shape | Pick its outline, square, rounded, circle, or arch, give it a **Border** inside that outline and the border's color, and give it a soft **Shadow**, which follows the outline and is the layer's first drop shadow filter. |
-| Remove background | Cut the person out of a source that can lose its background, on every layer showing the source. |
 | Opacity | Fade the layer, as its first opacity filter. |
 
 **More**, closed until you open it, holds the rest, and stays as you left it
@@ -419,7 +415,7 @@ from layer to layer:
 | Position | Type or drag its position and size (**X**, **Y**, **W**, **H**). With Smart layout on, pick its [slot](#slots-and-roles), or none, and switch on **Keep out of the way** (see [Keeping out of the way](#keeping-out-of-the-way)); a layer in a slot has no position or size of its own to type, and keeps out of the way only when set free. |
 | Crop | Trim it, in percent off the top, right, bottom, and left (**T**, **R**, **B**, **L**). |
 | Blend and filters | Grade its color through a LUT source, offered once the show has one; add, order, set, and remove its filters, copy them, or paste copied filters after its own; and set its blend mode. |
-| Its source | See what the source is; **Warn when it goes dark**, on by default for a camera, display, or window, watches it for [going dark](#a-capture-gone-dark); and set its own crop and filters, before the layer's, on every layer showing it. With Linked layers on, see how many places show it, **Linked in 3 scenes**, and **Make independent**, which points this layer at a copy of the source of its own, keeping its look, so editing that look no longer edits the others; a copy says what it copies. With Published scenes on, publish it independently, then whether viewers may switch it off and its priority for them (see [Published independently](#published-independently)). |
+| Its source | See what the source is and set its own crop and filters, which apply before the layer's on every layer showing it. With Linked layers on, see how many places show it, **Linked in 3 scenes**, and **Make independent**, which points this layer at a copy of the source of its own, keeping its look, so editing that look no longer edits the others. A copy says what it copies. With Published scenes on, publish it independently, then whether viewers may switch it off and its priority for them (see [Published independently](#published-independently)). |
 
 Its **Animate** tab holds the layer's keyframes (see [Keyframes](#keyframes)).
 A scene's own settings are on its pad's menu: take or cue it, edit it off
@@ -499,11 +495,9 @@ Switch on **Multiview** on the [MODS](#mods) page first. **Open the multiview**,
 monitor with every scene and the sources you pick live in one grid, as large
 as the window allows: the scene on program framed in blue (tagged ON AIR while
 live, and untagged off air, as the one the stream opens on), the one cued
-framed in amber, and a
-blue dot on each source the live picture shows. A source
-[gone dark](#a-capture-gone-dark) or [stalled](#a-picture-that-stalls), and
-each scene showing it, carries the amber badge, and the source's picture says
-so. Over the grid are the show's
+framed in amber, and a blue dot on each source the live picture shows. A
+[stalled picture](#a-picture-that-stalls) has an amber badge on the source
+and each scene showing it. Over the grid are the show's
 name, a clock in this computer's time zone, the stream's health, and how long
 it has been live. Click a scene's tile to take it, or cue it in Studio mode,
 as its pad does; its hotkey shows on the tile and works with the multiview in
@@ -1516,7 +1510,6 @@ kind = "lut"
 path = "teal-orange.cube"
 
 [video.camera]
-background = "remove" # cut the person out, leaving the rest transparent
 crop = { left = 0.1, right = 0.1 } # trim 10% of the picture off each side
 filters = [
     { kind = "chroma_key", color = "#00ff00", similarity = 0.4, smoothness = 0.08, spill = 0.1 },
@@ -1664,18 +1657,15 @@ from 0, square, to 0.5, and a `border` that many canvas pixels wide inside the
 outline, white unless its `color` says otherwise. A layer showing a source
 published independently takes no shape.
 
-`[video.<source>]` sets a source's `background`, `crop`, and `filters`,
-wherever it is shown, and a layer's `crop`, `filters`, and `blend` its own.
-`expect_dark = true` on a camera, display, or window says it is meant to go
-dark at times, so the studio never flags it [gone dark](#a-capture-gone-dark).
-`background = "remove"` cuts the person out of a camera, display, window,
-image, media, broadcast, browser, or replay source's picture before its crop
-and filters, leaving the rest transparent. A segmentation model finds them in
-each picture on the CPU, so each picture shows only once its cut-out is
-ready, a frame or more late, and a model that falls behind skips pictures
-rather than queue them. It is MediaPipe's selfie segmentation model, made for
-one or two people near the camera. A clone shows its source's cut-out, so it
-cannot remove a background of its own. A `crop` trims a fraction
+`[video.<source>]` sets a source's `crop` and `filters` wherever it is shown.
+Each layer can also set its own `crop`, `filters`, and `blend`.
+
+**Older scene files** must drop `background` and `expect_dark` from each
+`[video.<source>]` table before opening. Studio now shows the full capture,
+including its background and any black frames. Check the preview before
+going live.
+
+A `crop` trims a fraction
 (0 to 1) of the picture off its `left`, `top`, `right`, and `bottom`, opposite
 sides together trimming less than the whole, and stretches the rest over the
 layer; a layer's crop trims what its source's
@@ -1805,10 +1795,8 @@ changes size or color space moves to a new track, which its catalog entry
 follows. Images and colors keep their picture once, as the image file and as a
 one-pixel PNG. Removing or editing a source ends its track. A track carries the
 plain capture, before any filter, and a clone has none, since it shows its
-source's capture. A removed background stays in the track, since H.264 carries
-no transparency, so a replay of the source shows it unless the replay source
-removes it too. A browser source or an overlay has no track of its own, and a
-broadcast source is already its publisher's.
+source's capture. A browser source or an overlay has no track of its own,
+and a broadcast source is already its publisher's.
 
 A microphone, system audio, or media file's sound encodes its track as Opus,
 from the same sound the audio scenes hear, only while it is used: while the audio scene on program plays it
@@ -1902,9 +1890,7 @@ inspect, sets them:
 Every player must reproduce how it is placed, so a layer showing it takes no
 filter but opacity, no blend mode, and no shape, nor do its source's filters or
 its keyframes, it does not keep out of the way, and no scene that another scene
-draws can place it. A source with
-its background removed cannot be published, since H.264 carries no
-transparency and its track would show the background.
+draws can place it.
 
 #### Composition
 
@@ -2178,24 +2164,6 @@ Windows, apart from the scene file, so a scene file moves between machines
 without one operator's keys. A key bound to a scene follows it when renamed in
 the studio.
 
-## Effects
-
-The window draws effects of its own, which never reach the program, a
-published scene, or a recording:
-
-- The program's tally frame glows blue while the studio is connected to a
-  relay, the record dot pulses, and each cut or transition, from a pad, the
-  panic key, or a hotkey, bursts on the frame. Studio mode's TAKE is polished
-  metal that ripples under the pointer.
-- Settings, Hotkeys shows each bound key on a dark plastic keycap, and the
-  title bar, the strip, and Studio's columns have a faint grain.
-- The health dot pulses amber while the worst problem is degraded, and
-  flickers red with electricity while it is unhealthy.
-
-While the system asks apps to reduce motion, each holds one still pose: Reduce
-motion on macOS, animation effects on Windows, and on Linux the desktop's,
-through its Settings portal.
-
 ## Replay
 
 Switch on **Replay & review** on the [MODS](#mods) page first. Add a `replay` source and place it like any other, such as full screen in a
@@ -2270,54 +2238,20 @@ and removed once no marker is left, in the background, so a slow disk never
 holds up a key. A marker the folder refuses is kept for the session anyway, and
 REVIEW says why until a write succeeds. A session holds at most 255 markers.
 
-## A capture gone dark
+## A picture that stalls
 
-A camera, display, or window can go black while its capture still runs: a
-window closed, minimized, or switched to exclusive full screen, a screen
-locked or showing protected video, a camera behind its shutter, or a
-permission the system took away. Four times a second at most, and only when
-it delivers a picture (a Linux screen capture repeats its last one while the
-screen stands still, so it is read every time), the studio shrinks each
-one's picture on the GPU to a grid of 64 by 36 tiles and reads the grid
-back. A picture dark in every
-tile but a mouse pointer's few, and all one color, is dark.
+When a camera or broadcast stops sending pictures, Studio repeats the last
+one. After one second it marks the layer in amber on the canvas and on
+each scene pad that shows it. The row shows how long the picture has been
+frozen, for example **No new picture for 3 s**. The health dot counts
+stalled pictures on the program, even off air, and in published or recorded
+scenes.
 
-For its first 3 seconds of dark the studio draws the capture's last picture
-that was not dark in its place, on program and everywhere else but where its
-background is removed, which shows the dark at once, so a moment
-of black barely reaches viewers: the black shows until its picture is next
-read and that read comes back from the GPU, up to a quarter second, plus GPU
-readback time, as each picture is drawn before it is read, never held back for
-it. After that it shows the dark as it is, so a
-stale picture never passes for live, and the capture's layer row, its
-layer on the picture, and each scene pad showing it turn amber, and the
-health dot counts it. The row's badge says what may have happened and offers
-the fixes the studio can take: pick a picked window or display again in the
-system picker, capture another listed window or the whole screen in its
-place, or open a camera or display again. As with **Reload**, picking or
-opening it again leaves its last picture on program until it delivers a new
-one, even while the picker is open, so cut away first if that picture should
-not show. Where only you can fix it, such as
-a permission macOS took away or a game that refuses capture, it says what to
-do and where. **It is meant to go dark** stops watching it, as
-`expect_dark` in its `[video]` table, and **Warn when it goes dark** in the
-inspector's More, under Its source, watches it again.
-
-A source published independently reaches viewers on its own track, which
-shows the dark at once.
-
-### A picture that stalls
-
-A camera or broadcast can also stop sending pictures, so the program repeats
-its last one: a camera unplugged or taken by another app, or a broadcast
-whose sender stopped or lost its connection. A second without a new picture
-counts. Its layer row reads **No new picture for 3 s**, and its layer on the
-picture, each scene pad showing it, and the health dot turn amber as for a
-capture gone dark. The badge offers to open the camera or subscribe to the
-broadcast again, and says what to check where only you can: the camera's
-cable and any other app using it, or the broadcast's sender. A window or
-display that stands still is not stalled, as nothing new to draw sends no
-new picture.
+Click the layer's badge and choose **Open it again** for a camera or
+**Subscribe again** for a broadcast. If the picture stays frozen, check the
+camera cable and close any other app using it, or ask the sender to check
+their connection. A window or display can stay still without sending a new
+picture, so Studio skips this check for both.
 
 ## Health
 
@@ -2329,8 +2263,7 @@ stuck, a source stalled (a camera or broadcast the program or a published
 scene draws, or a microphone or system audio that the audio scene on program
 or one a published scene carries plays: unmuted and held by it), a source
 one of them shows or plays failed or, as a media file that does not loop,
-played to its end, a camera, display, or window one of them shows
-[went dark](#a-capture-gone-dark), a browser source one of them shows is uploaded from memory
+played to its end, a browser source one of them shows is uploaded from memory
 rather than copied on the GPU, or viewers are late, stalling, or cannot decode
 a track. A relay lost while the other serves is
 degraded, since viewers have nothing left to fall back to; with none serving

@@ -7,7 +7,6 @@ use egui::{
 };
 
 use super::{ACCENT, BG, CUE, DIM, ERR, FAINT, Icon, LINE, OK, ON_CUE, P1, P2, P3, POPOVER, RADIUS, TEXT};
-use crate::fx::{Fx, Mark};
 
 /// How a control is being touched, which picks how it is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -997,24 +996,16 @@ impl<'a> Sheet<'a> {
 /// A key on a cap, as tooltips and pads show it.
 pub struct Keycap<'a> {
 	key: &'a str,
-	fx: Option<&'a mut Fx>,
 }
 
 impl<'a> Keycap<'a> {
 	pub fn new(key: &'a str) -> Self {
-		Self { key, fx: None }
-	}
-
-	/// A plastic cap drawn by `fx`, while it draws.
-	pub fn fx(mut self, fx: &'a mut Fx) -> Self {
-		self.fx = Some(fx);
-		self
+		Self { key }
 	}
 }
 
 impl Widget for Keycap<'_> {
 	fn ui(self, ui: &mut Ui) -> Response {
-		let mark = self.fx.is_some().then(|| Mark::new(ui.painter()));
 		let font = super::mono(10.0);
 		let text = ui
 			.painter()
@@ -1023,19 +1014,14 @@ impl Widget for Keycap<'_> {
 		let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
 		if ui.is_rect_visible(rect) {
 			let painter = ui.painter();
-			if mark.is_none() {
-				painter.rect(
-					rect,
-					4,
-					Color32::from_black_alpha(0x66),
-					Stroke::new(1.0, Color32::from_white_alpha(0x22)),
-					StrokeKind::Inside,
-				);
-			}
+			painter.rect(
+				rect,
+				4,
+				Color32::from_black_alpha(0x66),
+				Stroke::new(1.0, Color32::from_white_alpha(0x22)),
+				StrokeKind::Inside,
+			);
 			painter.galley(rect.center() - text.size() / 2.0, text, TEXT);
-		}
-		if let (Some(fx), Some(mark)) = (self.fx, mark) {
-			fx.keycap(&mark.around(rect));
 		}
 		response
 	}
@@ -1141,8 +1127,8 @@ pub struct Pad<'a> {
 	refused: Option<&'a str>,
 	/// What just failed on it, such as a rename.
 	fault: Option<&'a str>,
-	/// Whether a capture it shows went dark.
-	dark: bool,
+	/// Whether a picture it shows stalled.
+	stalled: bool,
 	width: f32,
 	/// The thumbnail's shape, width over height: the show's.
 	shape: f32,
@@ -1162,7 +1148,7 @@ impl<'a> Pad<'a> {
 			tagged: true,
 			refused: None,
 			fault: None,
-			dark: false,
+			stalled: false,
 			width: 124.0,
 			shape: 16.0 / 9.0,
 			portrait: None,
@@ -1216,9 +1202,9 @@ impl<'a> Pad<'a> {
 		self
 	}
 
-	/// Badged in amber beside its name: a capture it shows went dark.
-	pub fn dark(mut self, dark: bool) -> Self {
-		self.dark = dark;
+	/// Badge the pad in amber for a stalled picture.
+	pub fn stalled(mut self, stalled: bool) -> Self {
+		self.stalled = stalled;
 		self
 	}
 
@@ -1317,7 +1303,7 @@ impl Widget for Pad<'_> {
 				painter.galley(cap.center() - text.size() / 2.0, text, Color32::from_white_alpha(0xbb));
 			}
 			let ink = if self.refused.is_some() { DIM } else { TEXT };
-			let badge = if self.dark { 20.0 } else { 0.0 };
+			let badge = if self.stalled { 20.0 } else { 0.0 };
 			let galley = caps_galley(
 				painter,
 				self.name,
@@ -1330,7 +1316,7 @@ impl Widget for Pad<'_> {
 				thumb.bottom() + (rect.bottom() - thumb.bottom() - galley.size().y) / 2.0,
 			);
 			painter.galley(at, galley, TEXT);
-			if self.dark {
+			if self.stalled {
 				let center = pos2(
 					rect.right() - 16.0,
 					thumb.bottom() + (rect.bottom() - thumb.bottom()) / 2.0,
@@ -1386,28 +1372,15 @@ impl<'a> TallyFrame<'a> {
 		self
 	}
 
-	/// Draw the frame around what `picture` draws, and `fx`'s on-air glow
-	/// and take bursts around it while it draws.
-	pub fn show(self, ui: &mut Ui, fx: Option<&mut Fx>, picture: impl FnOnce(&mut Ui) -> Response) -> Response {
-		let mark = fx.is_some().then(|| Mark::new(ui.painter()));
-		let glow = ui.painter().add(Shape::Noop);
+	/// Draw the tally border and tag around the picture.
+	pub fn show(self, ui: &mut Ui, picture: impl FnOnce(&mut Ui) -> Response) -> Response {
 		let band = ui.painter().add(Shape::Noop);
-		// Room for the outline and its glow, which a panel's edge would cut.
+		// Leave room for the outline and the cue stripes.
 		let response = Frame::new().inner_margin(10).show(ui, picture).inner;
 		let rect = response.rect;
 		let painter = ui.painter();
 		if let Some(color) = self.tally.color() {
 			let outline = rect.expand(4.5);
-			// Without effects, a plain glow stands in for the neon one.
-			if mark.is_none() {
-				let shadow = egui::Shadow {
-					offset: [0, 0],
-					blur: 60,
-					spread: 0,
-					color: color.gamma_multiply(0.2),
-				};
-				painter.set(glow, shadow.as_shape(outline, CornerRadius::same(12)));
-			}
 			if self.tally == Tally::Cue {
 				// Clipped to the band around the picture: a setter's clip
 				// is the one a shape keeps.
@@ -1421,9 +1394,6 @@ impl<'a> TallyFrame<'a> {
 		}
 		if let Some((text, tally)) = self.tag {
 			tag(painter, rect.min + vec2(12.0, 12.0), text, tally, 15.0);
-		}
-		if let (Some(fx), Some(mark)) = (fx, mark) {
-			fx.program(&mark.around(rect));
 		}
 		response
 	}

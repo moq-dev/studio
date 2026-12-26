@@ -69,7 +69,6 @@ intermediate VRAM.
 
 - [moq-video's direct planar GPU import and shared completion are pinned](/quest/m1/perf/pin-planar-import.md) - brings in [moq-dev/moq#13961](https://github.com/moq-dev/moq/pull/13961) (`render::Importer`, `Imported`, `Upload`, `Conversion`, and `Importer::retain`)
 - [Trim visual FX, keyframes, advanced transitions, clones, and program sources](/quest/m0/prune/trim-scene-fx.md) - trims `effect.rs` and `effect.wgsl` first so planar sampling is not wired into deleted shader paths
-- [Delete CPU background removal, Capture Gone Dark, and rune-fx shaders](/quest/m0/prune/drop-matte-dark-and-fx.md) - removes `Matte::start` and `dark::Probe::step` consumers of each layer's intermediate RGBA texture from `compositor.rs`
 
 ## Related
 

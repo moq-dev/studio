@@ -83,6 +83,5 @@ visual views.
 ## Related
 
 - [Speed up Software render: faster shots settle, parallel Render/Shots, and OIDC mbx](/quest/m0/ci-speed/software-render-fast.md) - speeds up the remaining Lavapipe `just shots` visual suite
-- [Delete CPU background removal, Capture Gone Dark, and rune-fx shaders](/quest/m0/prune/drop-matte-dark-and-fx.md) - removes `fx::Fx`, simplifying `Textures::Null`
 - [Delete Scene Graph, Studio Mode, and Multiview](/quest/m0/prune/drop-niche-ui-pages.md) - removes `multiview` and its `RenderState` clone
 - [Decouple Engine state into actor, ArcSwap snapshot, and output ring](/quest/m1/perf/engine-actor-and-output-ring.md) - later replaces `State` locking with `Arc<UiSnapshot>`

@@ -145,12 +145,12 @@ impl Panels {
 	/// The page in `stage`: the strip and its actions, and the markers over
 	/// the recordings in the column on the right. `shape` is the program's,
 	/// width over height.
-	pub(super) fn review(&mut self, ui: &mut Ui, fx: &mut Fx, stage: Rect, shape: f32) {
+	pub(super) fn review(&mut self, ui: &mut Ui, stage: Rect, shape: f32) {
 		let side = SHELF.min(stage.width() * 0.34);
 		let shelf = stage.with_min_x(stage.right() - side);
 		let main = stage.with_max_x(shelf.left());
 		kit::wash(ui.painter(), main);
-		shell::bar(ui, fx, shelf);
+		shell::bar(ui, shelf);
 		ui.painter()
 			.vline(shelf.left() + 0.5, shelf.y_range(), Stroke::new(1.0, kit::LINE));
 		let held = self.replays(ui, main.shrink2(vec2(24.0, 14.0)), shape);

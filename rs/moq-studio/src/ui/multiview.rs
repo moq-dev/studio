@@ -257,8 +257,8 @@ struct SourceTile {
 	on_air: bool,
 	/// Whether it has a tile.
 	shown: bool,
-	/// Why it shows no new picture, if it went dark or stalled.
-	lost: Option<Lost>,
+	/// Whether the picture stopped updating.
+	stalled: bool,
 }
 
 /// A scene as its tile shows it.
@@ -271,8 +271,8 @@ struct SceneTile {
 	tally: Tally,
 	/// Whether its tally's word tags it.
 	tagged: bool,
-	/// Whether it draws a layer gone dark or stalled.
-	lost: bool,
+	/// Whether it draws a stalled picture.
+	stalled: bool,
 }
 
 /// What the multiview shows this frame, copied under one short lock.
@@ -428,7 +428,7 @@ impl Inner {
 					key: self.bindings.get(&action).map(|binding| binding.shown(ctx)),
 					tally,
 					tagged,
-					lost: super::dark::draws_lost(collection, name, |name| state.lost(name, now).is_some()),
+					stalled: super::stalled::draws(collection, name, |name| state.picture_stalled(name, now)),
 				}
 			})
 			.collect();
@@ -443,7 +443,7 @@ impl Inner {
 				// The compositor names a copy by the source it copies.
 				on_air: on_air.contains(collection.capture(name)),
 				shown: self.saved.shows(&show, name, source),
-				lost: state.lost(name, now),
+				stalled: state.picture_stalled(name, now),
 			})
 			.collect();
 		let canvas = state.compositor.canvas();
@@ -784,9 +784,9 @@ fn tile_ui(
 	if refused.is_some() {
 		painter.rect_filled(thumb, top, kit::BG.gamma_multiply(0.6));
 	}
-	// A source gone dark or stalled is marked on its picture, as on Studio's.
-	if let Tile::Source(SourceTile { lost: Some(lost), .. }) = shows {
-		super::dark::on_picture(ui, thumb, name, *lost);
+	// Mark a stalled source on its picture as well as in the name bar.
+	if let Tile::Source(SourceTile { stalled: true, .. }) = shows {
+		super::stalled::on_picture(ui, thumb, name);
 	}
 	painter.rect_stroke(rect, radius, outline, StrokeKind::Outside);
 
@@ -834,15 +834,14 @@ fn tile_ui(
 		painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
 		right = rect.left() - 9.0 * scale;
 	}
-	// The amber badge for a picture gone dark or stalled, as on a scene pad.
-	let lost = match shows {
-		Tile::Scene(scene) => scene.lost,
-		Tile::Source(source) => source.lost.is_some(),
+	let stalled = match shows {
+		Tile::Scene(scene) => scene.stalled,
+		Tile::Source(source) => source.stalled,
 	};
-	if lost {
+	if stalled {
 		let size = 18.0 * scale;
 		let badge = Rect::from_center_size(pos2(right - size / 2.0, middle), Vec2::splat(size));
-		super::dark::badge(ui, badge);
+		super::stalled::badge(ui, badge);
 		right = badge.left() - 9.0 * scale;
 	}
 	if let Tile::Source(source) = shows

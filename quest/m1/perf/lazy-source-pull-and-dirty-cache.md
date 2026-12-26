@@ -71,7 +71,6 @@ Implementation:
 
 - [Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md) - removes published-scene render targets from `compositor.rs`
 - [Trim visual FX, keyframes, advanced transitions, clones, and program sources](/quest/m0/prune/trim-scene-fx.md) - removes keyframes, clones, program sources, and advanced transitions from `compositor.rs`
-- [Delete CPU background removal, Capture Gone Dark, and rune-fx shaders](/quest/m0/prune/drop-matte-dark-and-fx.md) - removes `matte` and `dark` passes from `compositor.rs`
 - [Replace Blitz/Vello HTML overlays with a simple native text layer](/quest/m0/prune/drop-blitz-overlays.md) - removes Blitz overlay worker hooks from `compositor.rs`
 - [Delete Keep out of the way, Slots, Roles, and Auto-reflow](/quest/m0/prune/drop-smart-layout.md) - removes `reflow` and `place` `Cow<Collection>` portrait staging from `compositor.rs` so `Format::Portrait` can resolve zero-copy without cloning `Collection`
 

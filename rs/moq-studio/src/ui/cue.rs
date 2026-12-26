@@ -85,7 +85,7 @@ const INSET: f32 = 12.0;
 impl Panels {
 	/// The NEXT card docked in `corner` of `picture`: the cued scene's own
 	/// picture, with TAKE, AUTO, Edit, and a close that clears the cue.
-	pub(super) fn next(&mut self, ui: &mut Ui, fx: &mut Fx, cued: &Cued, picture: Rect, corner: Corner) {
+	pub(super) fn next(&mut self, ui: &mut Ui, cued: &Cued, picture: Rect, corner: Corner) {
 		let width = (picture.width() * 0.26).clamp(200.0, 300.0);
 		let inner = width - 2.0 * PADDING;
 		// The rest of the card is about 120 points tall; the picture gets what
@@ -185,9 +185,9 @@ impl Panels {
 			note: why.unwrap_or("Put it on air at once"),
 			key: take_key.as_deref(),
 			enabled,
-			metal: true,
+			primary: true,
 		};
-		if big_button(ui, fx, take_at, take).clicked() {
+		if big_button(ui, take_at, take).clicked() {
 			ask = Some(Ask::Take);
 		}
 		let auto_note = format!("Put it on air by the show's transition: {}", cued.transition);
@@ -196,9 +196,9 @@ impl Panels {
 			note: why.unwrap_or(&auto_note),
 			key: auto_key.as_deref(),
 			enabled,
-			metal: false,
+			primary: false,
 		};
-		if big_button(ui, fx, auto_at, auto).clicked() {
+		if big_button(ui, auto_at, auto).clicked() {
 			ask = Some(Ask::Auto);
 		}
 		y = take_at.bottom() + 6.0;
@@ -229,7 +229,7 @@ impl Panels {
 		let size = vec2(width, width / shape.max(0.1));
 		let size = size * (room.height() * 0.2 / size.y).min(1.0);
 		let live = Rect::from_min_size(pos2(room.right() - size.x, room.top()), size);
-		self.on_air(ui, None, live);
+		self.on_air(ui, live);
 
 		let painter = ui.painter();
 		let font = kit::display_bold(14.0);
@@ -387,31 +387,34 @@ struct Big<'a> {
 	note: &'a str,
 	key: Option<&'a str>,
 	enabled: bool,
-	/// Polished metal, as TAKE is, rather than plain.
-	metal: bool,
+	/// Highlight TAKE as the primary action.
+	primary: bool,
 }
 
 /// `big` at `rect`.
-fn big_button(ui: &mut Ui, fx: &mut Fx, rect: Rect, big: Big<'_>) -> egui::Response {
+fn big_button(ui: &mut Ui, rect: Rect, big: Big<'_>) -> egui::Response {
 	let Big {
 		text,
 		note,
 		key,
 		enabled,
-		metal,
+		primary,
 	} = big;
 	let sense = if enabled { Sense::click() } else { Sense::hover() };
 	let response = ui.interact(rect, ui.id().with(("big button", text)), sense);
 	response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, text.to_uppercase()));
 	let response = kit::tip(response, &format!("{text}: {note}"), key);
-	let mark = (metal && enabled).then(|| Mark::new(ui.painter()));
 	let painter = ui.painter();
-	let ink = match (metal, enabled) {
+	let ink = match (primary, enabled) {
 		(_, false) => {
 			painter.rect(rect, 8, kit::P2, Stroke::new(1.0, kit::LINE), egui::StrokeKind::Inside);
 			kit::FAINT
 		}
-		(true, true) => Fx::INK,
+		(true, true) => {
+			let fill = if response.hovered() { Color32::WHITE } else { kit::TEXT };
+			painter.rect_filled(rect, 8, fill);
+			kit::BG
+		}
 		(false, true) => {
 			let fill = if response.hovered() {
 				kit::P3.gamma_multiply(1.3)
@@ -424,9 +427,6 @@ fn big_button(ui: &mut Ui, fx: &mut Fx, rect: Rect, big: Big<'_>) -> egui::Respo
 	};
 	let galley = kit::caps_galley(painter, text, kit::display_bold(17.0), ink, None);
 	painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
-	if let Some(mark) = mark {
-		fx.button(&mark.around(rect));
-	}
 	response
 }
 

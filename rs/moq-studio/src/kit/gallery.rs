@@ -7,38 +7,29 @@ use super::{
 	ACCENT, BG, CUE, DIM, ERR, FAINT, Fader, Icon, IconButton, Keycap, LINE, Look, Meter, Number, OK, P1, P2, P3,
 	POPOVER, Pad, Pill, Pose, Quick, Run, Sheet, Slider, TEXT, Tag, Tally, TallyFrame, Toggle,
 };
-use crate::fx::Fx;
 
 /// The gallery as a window of its own.
 pub struct Gallery {
-	pub fx: Fx,
 	/// Whether a sheet is open over it.
 	pub sheet: bool,
 	picture: Option<egui::TextureHandle>,
 }
 
 impl Gallery {
-	pub fn new(fx: Fx, sheet: bool) -> Self {
-		Self {
-			fx,
-			sheet,
-			picture: None,
-		}
+	pub fn new(sheet: bool) -> Self {
+		Self { sheet, picture: None }
 	}
 }
 
 impl eframe::App for Gallery {
 	fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-		self.fx.begin(ui.ctx());
-		// A take long ago, on air: the glow lit and no burst in flight.
-		self.fx.follow(true, 0, crate::health::Verdict::Healthy);
 		let picture = self
 			.picture
 			.get_or_insert_with(|| ui.ctx().load_texture("gallery", sunset(), egui::TextureOptions::LINEAR))
 			.id();
 		egui::CentralPanel::default()
 			.frame(egui::Frame::new().fill(BG).inner_margin(20))
-			.show(ui, |ui| show(ui, &mut self.fx, picture, !self.sheet));
+			.show(ui, |ui| show(ui, picture, !self.sheet));
 		if self.sheet {
 			let _ = Sheet::new(egui::Id::new("gallery sheet"), "Go live").show(ui.ctx(), |ui| {
 				ui.label("Where the stream goes, and what it carries.");
@@ -52,7 +43,6 @@ impl eframe::App for Gallery {
 				ui.add(Toggle::new(&mut on).label("Record while live"));
 			});
 		}
-		self.fx.finish();
 	}
 }
 
@@ -84,15 +74,15 @@ fn caption(ui: &mut Ui, text: &str) {
 }
 
 /// Draw every widget, with a tooltip and a popover open if `overlays`.
-fn show(ui: &mut Ui, fx: &mut Fx, picture: egui::TextureId, overlays: bool) {
+fn show(ui: &mut Ui, picture: egui::TextureId, overlays: bool) {
 	ui.columns_const(|[left, middle, right]| {
 		tokens(left);
 		type_scale(left);
 		icons(left);
 		buttons(left);
-		controls(middle, fx);
+		controls(middle);
 		pads(middle, picture);
-		stage(right, fx, picture);
+		stage(right, picture);
 		if overlays {
 			self::overlays(right);
 		}
@@ -196,7 +186,7 @@ fn buttons(ui: &mut Ui) {
 	});
 }
 
-fn controls(ui: &mut Ui, fx: &mut Fx) {
+fn controls(ui: &mut Ui) {
 	caption(ui, "Toggles: off, on, disabled");
 	ui.horizontal(|ui| {
 		ui.add(Toggle::new(&mut false).label("Snap"));
@@ -226,12 +216,10 @@ fn controls(ui: &mut Ui, fx: &mut Fx) {
 		ui.add(Number::new(egui::DragValue::new(&mut 1080)).label("H").width(80.0));
 		ui.add(Number::new(egui::DragValue::new(&mut 300)).unit("ms").width(80.0));
 	});
-	caption(ui, "Keycaps: flat, and drawn by the effects");
+	caption(ui, "Keycaps");
 	ui.horizontal(|ui| {
 		ui.add(Keycap::new("F1"));
 		ui.add(Keycap::new("Ctrl Z"));
-		ui.add(Keycap::new("F2").fx(fx));
-		ui.add(Keycap::new("Shift F5").fx(fx));
 	});
 }
 
@@ -268,7 +256,7 @@ fn pads(ui: &mut Ui, picture: egui::TextureId) {
 	});
 }
 
-fn stage(ui: &mut Ui, fx: &mut Fx, picture: egui::TextureId) {
+fn stage(ui: &mut Ui, picture: egui::TextureId) {
 	caption(ui, "Stage wash, and the tally frame on air");
 	let height = 190.0;
 	let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
@@ -276,9 +264,9 @@ fn stage(ui: &mut Ui, fx: &mut Fx, picture: egui::TextureId) {
 	let mut stage = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(18.0)));
 	let size = vec2(stage.available_height() * 16.0 / 9.0, stage.available_height());
 	stage.vertical_centered(|ui| {
-		TallyFrame::new(Tally::Air).tag("On air").show(ui, Some(fx), |ui| {
-			ui.add(egui::Image::new((picture, size)).corner_radius(10))
-		});
+		TallyFrame::new(Tally::Air)
+			.tag("On air")
+			.show(ui, |ui| ui.add(egui::Image::new((picture, size)).corner_radius(10)));
 	});
 	caption(ui, "Off air, and plain");
 	ui.horizontal(|ui| {
@@ -289,7 +277,7 @@ fn stage(ui: &mut Ui, fx: &mut Fx, picture: egui::TextureId) {
 				ui.cursor().min + vec2(0.0, 12.0),
 				size + vec2(24.0, 24.0),
 			)));
-			TallyFrame::new(tally).tag(tag).show(&mut frame, None, |ui| {
+			TallyFrame::new(tally).tag(tag).show(&mut frame, |ui| {
 				ui.add(egui::Image::new((picture, size)).corner_radius(10))
 			});
 			ui.allocate_space(size + vec2(24.0, 24.0));
