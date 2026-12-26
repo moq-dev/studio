@@ -205,7 +205,7 @@ macOS the system's buttons and edges stay. It holds, from the left:
   accident; the inspector, the layers' rows, and the keys still edit. Both
   are kept on this computer.
 - The health dot, the stream's worst grade at a glance. Click it for the
-  worst problem first, then each destination, who is watching, and the
+  worst problem first, then each destination, the uplink, and the
   encoder, and **Details** for the [Health](#health) window. Off air it reads
   **Ready** once the show has a relay, and **No relay** until then; when the
   check going live waits on fails, it says what failed in amber, such as
@@ -634,8 +634,7 @@ on program, or the one picked beside its **Publish** box, encoded as audio of
 its own, so picking another never changes the track its viewers play.
 Unticking it, or removing the scene, ends
 its broadcast. A published scene's name is one segment of its broadcast path,
-so it holds no `/`, and a `\` only before another `\`. A scene named `viewers`, where viewers report back,
-does not publish while live.
+so it holds no `/`, and a `\` only before another `\`.
 
 A source captures or decodes once however many scenes show it. A published
 scene is drawn only while one of its encoders takes the frame, so with
@@ -2197,58 +2196,32 @@ new picture.
 
 ## Health
 
-The Health window, from the health dot's **Details**, grades the stream every second on the thresholds moq's
-`hang::health` shares with the rest of the stack, and lists each problem
-with its cause in plain words: a relay is unreachable, the uplink is
-congested or losing packets, the relay is far away, the encoder is behind or
-stuck, a source stalled (a camera or broadcast the program or a published
-scene draws, or a microphone or system audio that the audio scene on program
-or one a published scene carries plays: unmuted and held by it), a source
-one of them shows or plays failed or, as a media file that does not loop,
-played to its end, a camera, display, or window one of them shows
-[went dark](#a-capture-gone-dark), a browser source one of them shows is uploaded from memory
-rather than copied on the GPU, or viewers are late, stalling, or cannot decode
-a track. A relay lost while the other serves is
-degraded, since viewers have nothing left to fall back to; with none serving
-it is unhealthy. A problem with a published scene's broadcast, or a source
-only it shows or plays, names the scene.
-Below that it shows:
+Click the health dot to see the most urgent problem, each destination's
+connection state, the round trip to the first connected relay, the bitrate
+sent to it, packet loss, and the encoder in use. Open **Details** for the
+full report. Studio grades the local stream once a second using the thresholds
+in moq's `hang::health`.
 
-- **Relays**: each relay's state, and the protocol its session negotiated.
-- **Uplink**: the round trip to the first connected relay, the bandwidth the
-  connection estimates it can carry, the media every broadcast's tracks write, and
-  the share lost and resent. Loss and headroom are graded only while someone
-  watches, since the relay pulls nothing otherwise. Source tracks never reach
-  the relay, so they are left out of the media.
+If one relay fails while another serves, the stream is degraded. If none
+serve, it is unhealthy. Health also warns when an encoder drops frames or
+stops, a source on air stalls or fails, a file ends, a capture
+[goes dark](#a-capture-gone-dark), or the studio has to upload a browser
+source from memory. If only a published scene shows or plays the affected
+source, the warning names that scene.
 
-Then, for the program's broadcast, whose tracks include the portrait
-picture's renditions while the show goes out in both, and each published
-scene's, each with its own viewers:
-
-- **Watching**: the sessions subscribed to it, from the relays'
-  `.stats` broadcasts. A relay shares those only with a connection allowed to
-  read them, so most show "unknown". In a cluster, a relay forwarding the
-  stream to another counts as one session. Two relays whose stats use the
-  same node name publish them at the same path, so only one of them counts:
-  the first relay's while it has them.
-- **Tracks**: each track's share of the connection's bandwidth (**Granted**,
-  or "off" for a rendition the share cannot fund), its bitrate and frame rate,
-  and, from viewers that report, the lowest bitrate any received, its worst
-  grade, and the latency from the program clock to the slowest viewer. A
-  published scene lists the program's audio, graded where the program writes
-  it. Latency compares the two hosts' wall
-  clocks, so keep both synced.
-- **Viewers**: each viewer that reports, with its round trip and latency.
-  The studio reads 64 at most per broadcast, a sample the grades
-  rest on: it counts the rest, and a reader one frees goes to the next viewer
-  to arrive.
-
-Last, **Sources** lists each source's own tracks, grouped by source; a still
-image or color carries no media to grade.
-
-Each catalog asks viewers to report beneath its broadcast, under
-`<broadcast>/viewers/` or `<broadcast>/<scene>/viewers/`: a viewer publishes
-`<broadcast>/viewers/<name>.echo`, as `moq export --echo <name>` does. The relay decides who may publish there, as for any broadcast.
+- **Relays** lists each connection and its negotiated protocol.
+- **Uplink** shows estimated capacity, packets lost, and the percentage of
+  sent bytes lost. **Sent to relay** includes overhead and retransmissions.
+  **Media written** counts the program and published scenes' media, even
+  when the relay pulls only some tracks. Studio grades loss while the relay
+  pulls video. The capacity estimate alone cannot tell you how much room
+  is left on the link.
+- **Tracks** shows each track's bandwidth grant, bitrate, and frame rate
+  for the program and each published scene. A rendition is off when its
+  grant cannot fund it.
+- **Sources** groups local tracks by source. They do not count toward the
+  outgoing media rate. Still images and colors carry no media to grade.
+- **Encoders** shows open sessions, frame counts, timings, and drops.
 
 ## Virtual camera
 

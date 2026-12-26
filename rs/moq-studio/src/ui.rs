@@ -1621,65 +1621,30 @@ impl Panels {
 	}
 }
 
-/// Who watches one broadcast, how each of its tracks reaches them, and what
-/// each viewer reports.
-fn broadcast_health(ui: &mut Ui, broadcast: &health::Published) {
-	let viewers = &broadcast.viewers;
-	egui::Grid::new(("watching", &broadcast.name)).show(ui, |ui| {
-		ui.label("Watching");
-		match viewers.watching {
-			Some(watching) => ui.label(format!("{watching} sessions, by the relays' stats")),
-			None => ui.weak("unknown; no relay shares its stats with this studio"),
-		};
-		ui.end_row();
-		ui.label("Reporting");
-		ui.label(match viewers.unread {
-			0 => format!("{} viewers", viewers.reports.len()),
-			unread => format!("{} viewers read, {unread} more not", viewers.reports.len()),
-		});
-		ui.end_row();
+/// Packet counters are available even in intervals with no bytes to divide by.
+fn uplink_loss(uplink: &health::Uplink) -> String {
+	let packets = uplink.lost_packets.map(|count| match count {
+		1 => "1 packet".into(),
+		_ => format!("{count} packets"),
 	});
-	tracks_health(ui, ("tracks", &broadcast.name), &broadcast.tracks, false);
-
-	if viewers.reports.is_empty() {
-		return;
+	let bytes = uplink.loss.map(|loss| format!("{:.2}% of bytes", loss * 100.0));
+	match (packets, bytes) {
+		(Some(packets), Some(bytes)) => format!("{packets} · {bytes}"),
+		(packets, bytes) => or_unknown(packets.or(bytes)),
 	}
-	egui::Grid::new(("viewers", &broadcast.name))
-		.striped(true)
-		.show(ui, |ui| {
-			for heading in ["Viewer", "Grade", "Round trip", "Latency"] {
-				ui.strong(heading);
-			}
-			ui.end_row();
-			for viewer in &viewers.reports {
-				ui.label(&viewer.name);
-				match &viewer.error {
-					Some(error) => {
-						ui.colored_label(ui.visuals().error_fg_color, "unreadable")
-							.on_hover_text(error);
-					}
-					None => verdict(ui, viewer.verdict),
-				}
-				ui.label(or_unknown(viewer.rtt.map(millis)));
-				ui.label(or_unknown(viewer.latency.map(millis)));
-				ui.end_row();
-			}
-		});
 }
 
 /// Each of `tracks`, under the source whose own it is when `sources`.
 fn tracks_health(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, tracks: &[health::Track], sources: bool) {
-	egui::Grid::new(id).striped(true).show(ui, |ui| {
-		let headings = [
-			"Track",
-			"Granted",
-			"Sent",
-			"Frames",
-			"Viewers",
-			"Lowest received",
-			"Latency",
-			"Grade",
-		];
+	// The grid uses last frame's widths. Leave room for a changing bitrate.
+	let rate_width = ui
+		.painter()
+		.layout_no_wrap("99.9 Mb/s".into(), egui::TextStyle::Body.resolve(ui.style()), kit::TEXT)
+		.size()
+		.x;
+	let grid = egui::Grid::new(id).min_col_width(rate_width).striped(true);
+	grid.show(ui, |ui| {
+		let headings = ["Track", "Granted", "Sent", "Frames"];
 		if sources {
 			ui.strong("Source");
 		}
@@ -1709,10 +1674,6 @@ fn tracks_health(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, tracks
 			};
 			ui.label(or_unknown(track.sent.map(health::rate)));
 			ui.label(or_unknown(track.framerate.map(|framerate| format!("{framerate:.0}/s"))));
-			ui.label(track.viewers.to_string());
-			ui.label(or_unknown(track.received.map(health::rate)));
-			ui.label(or_unknown(track.latency.map(millis)));
-			verdict(ui, track.verdict);
 			ui.end_row();
 		}
 	});
@@ -1767,10 +1728,6 @@ fn verdict(ui: &mut Ui, verdict: Verdict) {
 
 fn or_unknown(value: Option<String>) -> String {
 	value.unwrap_or_else(|| "-".into())
-}
-
-fn millis(duration: Duration) -> String {
-	format!("{} ms", duration.as_millis())
 }
 
 /// An edit the Scenes panel makes to the scene at an index.

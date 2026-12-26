@@ -34,7 +34,6 @@ moq-relay = { path = "moq/rs/moq-relay", default-features = false }
 moq-scene = { path = "rs/moq-scene" }
 moq-studio-camera = { path = "rs/moq-studio-camera" }
 moq-studio-v4l2 = { path = "rs/moq-studio-v4l2" }
-moq-stats = { path = "moq/rs/moq-stats" }
 moq-tokio = { path = "moq/rs/moq-tokio", default-features = false }
 # Fork of `v4l` with checked-in videodev2.h bindings, at moq's version.
 kodecs-v4l = "0.1.0"

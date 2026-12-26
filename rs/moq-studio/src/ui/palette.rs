@@ -325,7 +325,7 @@ impl Panels {
 			Command::Health,
 			"Stream health in detail",
 			"Windows",
-			&["encoder", "viewers", "problems"],
+			&["encoder", "uplink", "problems"],
 		));
 		rows
 	}

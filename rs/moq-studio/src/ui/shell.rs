@@ -1460,9 +1460,7 @@ impl Panels {
 		}
 	}
 
-	/// How the stream reaches viewers: what is wrong and why, each relay, the
-	/// uplink, each track, and each viewer that reports; and what the
-	/// encoders cost, on air or not.
+	/// Local stream problems, relay connections, tracks, and encoder load.
 	pub(super) fn health(&mut self, ui: &mut Ui) {
 		repairs(ui, &self.engine.recorder.repairs());
 		egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1472,11 +1470,11 @@ impl Panels {
 		});
 	}
 
-	/// How the stream reaches viewers, while on air.
+	/// Local stream health and uplink to the relays.
 	fn delivery(&self, ui: &mut Ui) {
 		let report = self.engine.health.lock().unwrap();
 		if report.relays.is_empty() {
-			ui.label("Off air. Once live, this shows how the stream reaches viewers.");
+			ui.label("Off air. Go live to see relay connections and outgoing tracks.");
 			for problem in &report.problems {
 				ui.colored_label(color(problem.verdict), &problem.cause);
 			}
@@ -1518,7 +1516,7 @@ impl Panels {
 		egui::Grid::new("uplink").show(ui, |ui| {
 			ui.label("Uplink");
 			ui.horizontal(|ui| {
-				verdict(ui, uplink.verdict);
+				verdict(ui, uplink.verdict());
 				match &uplink.relay {
 					Some(relay) => ui.weak(format!("to {relay}")),
 					None => ui.weak("no relay connected"),
@@ -1535,12 +1533,15 @@ impl Panels {
 			ui.label(or_unknown(uplink.media.map(health::rate)))
 				.on_hover_text("By every broadcast: the program's and each published scene's");
 			ui.end_row();
-			ui.label("Lost and resent");
-			ui.label(or_unknown(uplink.loss.map(|loss| format!("{:.2}%", loss * 100.0))));
+			ui.label("Sent to relay");
+			ui.label(or_unknown(uplink.sent.map(health::rate)))
+				.on_hover_text("Wire bytes, including protocol overhead and retransmissions");
+			ui.end_row();
+			ui.label("Uplink loss");
+			ui.label(uplink_loss(uplink));
 			ui.end_row();
 		});
 
-		// Each broadcast, with its own viewers beneath it.
 		for broadcast in &report.broadcasts {
 			ui.separator();
 			if report.broadcasts.len() > 1 {
@@ -1549,7 +1550,7 @@ impl Panels {
 					None => ui.strong("Program"),
 				};
 			}
-			broadcast_health(ui, broadcast);
+			tracks_health(ui, ("tracks", &broadcast.name), &broadcast.tracks, false);
 		}
 		if !report.sources.is_empty() {
 			ui.separator();

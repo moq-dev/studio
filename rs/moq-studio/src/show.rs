@@ -609,7 +609,7 @@ pub fn export(collection: &Collection, path: &Path, to: &Path) -> anyhow::Result
 	Ok(())
 }
 
-/// Follow broadcast sources, guests, and viewers' reports through `stream`'s
+/// Follow broadcast sources and guests through `stream`'s
 /// relays, read with their tokens. Each relay is set up on its own, so one
 /// that cannot be is logged and the other still followed; going live says
 /// why. Blocks on the credential store: call it off the window's thread,

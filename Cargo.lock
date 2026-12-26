@@ -4796,7 +4796,6 @@ dependencies = [
  "moq-net",
  "moq-relay",
  "moq-scene",
- "moq-stats",
  "moq-studio-camera",
  "moq-studio-v4l2",
  "moq-tokio",

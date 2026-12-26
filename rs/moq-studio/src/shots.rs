@@ -119,8 +119,10 @@ enum View {
 	OnAir,
 	/// On air, the clock clicked, asking before it ends the stream.
 	EndConfirm,
-	/// On air, with the health dot's popover open.
-	OnAirHealth,
+	/// On air, with the health dot's popover or its Details window open.
+	OnAirHealth {
+		details: bool,
+	},
 	/// REVIEW, with this show's recordings and clips, and if `picked`, the
 	/// last 30 seconds held and a stretch picked. With `replays`, the show
 	/// has two replay sources to pick between, and with `markers`, three
@@ -548,8 +550,10 @@ views! {
 	/// On air, the clock clicked: End stream or Keep live.
 	end_confirm: Live, relayed(View::EndConfirm);
 	/// On air, the health dot's popover: the worst problem, every
-	/// destination, the viewers, and the encoder.
-	on_air_health: Live, relayed(View::OnAirHealth);
+	/// destination, the uplink, and the encoder.
+	on_air_health: Live, relayed(View::OnAirHealth { details: false });
+	/// Details on air, with the relay, uplink, tracks and encoders.
+	on_air_health_details: Live, relayed(View::OnAirHealth { details: true });
 	/// Settings, Destinations: the relay, its token, and the broadcast's
 	/// name, with the failover and on demand under Advanced.
 	settings_destinations: Still, on_show(View::Setting(Setting::Destinations));
@@ -3719,7 +3723,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		| View::ShowMenuLive
 		| View::OnAir
 		| View::EndConfirm
-		| View::OnAirHealth => {}
+		| View::OnAirHealth { .. } => {}
 		View::OffAir(scene) => studio.edit_off_air(scene),
 		// The game's window, the back one of three over the black.
 		View::Dark => studio.build(Side::Layers, Inspect::Layer, Some(2)),
@@ -3806,7 +3810,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 	}
 	if let View::OnAir
 	| View::EndConfirm
-	| View::OnAirHealth
+	| View::OnAirHealth { .. }
 	| View::OnAirSetting(_)
 	| View::Restart
 	| View::ShowMenuLive = view
@@ -3814,7 +3818,10 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		controls.go_live().expect("going live starts");
 		runtime
 			.block_on(kio::clock::timeout(SETTLE, async {
-				while engine.on_air().live().is_none() {
+				// The rate in Health takes two samples of the live stream.
+				while engine.on_air().live().is_none()
+					|| (matches!(view, View::OnAirHealth { .. }) && engine.health.lock().unwrap().uplink.sent.is_none())
+				{
 					kio::clock::sleep(Duration::from_millis(20)).await;
 				}
 			}))
@@ -3935,13 +3942,26 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 				harness.run_steps(2);
 			}))
 			.expect("both pictures send"),
-		View::OnAirHealth => {
+		View::OnAirHealth { details } => {
 			let pill = ["Healthy", "Starting", "Degraded", "Unhealthy"]
 				.into_iter()
 				.find_map(|name| harness.query_by_label(name))
 				.expect("the health dot");
 			pill.click();
 			harness.run_steps(2);
+			if *details {
+				harness.get_by_label("Details").click();
+				harness.run_steps(4);
+				harness.get_by_label("Round trip");
+				harness.get_by_label("Media written");
+			} else {
+				harness.get_by_label("Encoder");
+			}
+			harness.get_by_label("Sent to relay");
+			harness.get_by_label("Uplink loss");
+			for label in ["Watching", "Viewers", "Reporting"] {
+				assert!(harness.query_by_label(label).is_none(), "{label}");
+			}
 		}
 		View::MixMenu => {
 			harness.get_by_label("Audio scene Headphones").click_secondary();

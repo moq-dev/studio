@@ -86,4 +86,3 @@ Validation: `just ci` passes.
 
 - [Bound audio bus advance per tick and skip cleanly across host sleep jumps](/quest/m0/resilience/bounded-audio-clock-advance.md) - handles `run_audio` catch-up chunking and host-sleep `Driver::skip`
 - [Add bounded local pipeline diagnostics and frame-budget telemetry](/quest/m0/resilience/local-pipeline-diagnostics.md) - provides the `Diagnostics` ring buffer and `--control` exposure
-- [Simplify Health to local stream health only](/quest/m0/prune/simplify-health.md) - simplifies `rs/moq-studio/src/health.rs`
