@@ -20,15 +20,10 @@ const RADIUS: f32 = 8.0;
 const SPACING: f32 = 2.0;
 
 /// Whether nothing draws `name`: no layer shows it, and no clone, role,
-/// filter, or the stinger reads it, as once its last layer is removed,
+/// or the stinger reads it, as once its last layer is removed,
 /// which removes it too.
 pub(super) fn unplaced(collection: &Collection, name: &str) -> bool {
 	let shown = (collection.layers()).any(|(_, items)| items.iter().any(|item| item.source == name));
-	let filters = collection
-		.layers()
-		.flat_map(|(_, items)| items.iter().flat_map(|item| &item.filters));
-	let mut read =
-		(filters.chain(collection.video.values().flat_map(|video| &video.filters))).filter_map(Filter::source);
 	// A clone or a role naming it shows it.
 	let cloned = collection.sources.values().any(|source| match source {
 		Source::Clone { source } | Source::Role { source: Some(source) } => source == name,
@@ -36,7 +31,7 @@ pub(super) fn unplaced(collection: &Collection, name: &str) -> bool {
 	});
 	// Removing the stinger's source would quietly reset the transition.
 	let stinger = collection.transition.stinger() == Some(name);
-	!shown && !cloned && !stinger && !read.any(|source| source == name)
+	!shown && !cloned && !stinger
 }
 
 impl Panels {

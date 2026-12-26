@@ -499,15 +499,6 @@ impl Layer {
 	}
 }
 
-/// The pictures of the compositor's layers, for filters to read.
-struct Library<'a>(&'a HashMap<String, Layer>);
-
-impl effect::Library for Library<'_> {
-	fn picture(&self, name: &str) -> Option<Picture> {
-		self.0.get(name)?.picture.clone()
-	}
-}
-
 impl Compositor {
 	/// A compositor drawing a program of `canvas` on `device`, and every
 	/// scene at the program's size until [`fit`](Self::fit) says otherwise.
@@ -1488,7 +1479,7 @@ impl Compositor {
 	/// showing it, or else the preview scene, at `preview_start`, as their keyframes
 	/// do. Program, outputs, and preview share one timeline, so a preview
 	/// never restarts an overlay program or an output shows, through the scene
-	/// a transition leaves, the top layer, or a stinger's masks included, nor
+	/// a transition leaves, or the top layer included, nor
 	/// does an output going on restart one program shows. Program and preview
 	/// are both pictures', `collection` and `turned`, the portrait one.
 	fn restart(
@@ -1593,7 +1584,7 @@ impl Compositor {
 	/// The sources whose pictures the next render draws: each visible item's
 	/// of preview, program, and each output drawn, through the scenes they
 	/// draw, in each picture, `collection` and `turned`, the portrait one, a
-	/// stinger's clip under way, and each mask's, through clones.
+	/// stinger's clip under way, through clones.
 	fn shown<'a>(&self, collection: &'a Collection, turned: Option<&'a Collection>) -> HashSet<&'a str> {
 		let mut shown = HashSet::new();
 		for picture in each_picture(collection, turned) {
@@ -1623,12 +1614,6 @@ impl Compositor {
 						shown.extend(self.drawn(pictures, [Some(scene)]));
 					}
 					shown.insert(collection.capture(source));
-					let video = collection.video.get(source);
-					masks(
-						collection,
-						&mut shown,
-						video.into_iter().flat_map(|video| &video.filters),
-					);
 				}
 				Shows::Program | Shows::Preview(_) | Shows::Output(_) | Shows::Nothing => {}
 			}
@@ -1744,7 +1729,7 @@ impl Compositor {
 	/// The sources whose pictures program draws: each visible item's in the
 	/// scene on program, the scene a transition leaves, and the top layer, in
 	/// each picture the show goes out in, through the scenes they draw, a
-	/// stinger's clip under way, and each mask's, through clones.
+	/// stinger's clip under way, through clones.
 	pub fn on_air_sources<'a>(&self, collection: &'a Collection) -> HashSet<&'a str> {
 		let pictures: Vec<_> = match collection.portrait {
 			true => Format::ALL.iter().map(|format| collection.formatted(*format)).collect(),
@@ -1769,19 +1754,12 @@ impl Compositor {
 		// Drawn through its source's filters alone.
 		if let Some((name, _)) = self.stinger().and_then(|name| collection.sources.get_key_value(name)) {
 			shown.insert(name);
-			let video = collection.video.get(name);
-			masks(
-				collection,
-				&mut shown,
-				video.into_iter().flat_map(|video| &video.filters),
-			);
 		}
 		shown
 	}
 
 	/// The sources whose pictures `scenes` draw in one picture, `None` being
-	/// the top layer: each visible item's, through the scenes they draw, and
-	/// each mask's, through clones.
+	/// the top layer, through nested scenes and clones.
 	fn drawn<'a, 'b>(
 		&self,
 		pictures: Pictures<'a>,
@@ -1794,7 +1772,6 @@ impl Compositor {
 		let mut shown = HashSet::new();
 		for item in pictures.drawn(places, false) {
 			shown.insert(collection.capture(&item.source));
-			masks(collection, &mut shown, collection.filters(item));
 		}
 		shown
 	}
@@ -1928,7 +1905,7 @@ impl Pass<'_, '_> {
 			landscaped: false,
 			prepared_landscaped: HashMap::new(),
 			effects: self.effects,
-			library: Library(self.layers),
+			layers: self.layers,
 			frame: self.frame,
 			size: program_canvas,
 			prepared: HashMap::new(),
@@ -2171,15 +2148,6 @@ fn nested_targets(
 		targets.push(target);
 	}
 	targets
-}
-
-/// Add the sources the masks among `filters` read to `shown`, through clones.
-fn masks<'a>(collection: &'a Collection, shown: &mut HashSet<&'a str>, filters: impl Iterator<Item = &'a Filter>) {
-	for filter in filters {
-		if let Filter::Mask { source, .. } = filter {
-			shown.insert(collection.capture(source));
-		}
-	}
 }
 
 /// Whether a stinger playing `feed`'s clip is past `cut` into it at `now`, or
@@ -2546,7 +2514,7 @@ struct Draw<'a> {
 	/// placed differently in each picture is not shared.
 	prepared_landscaped: HashMap<(Place, usize, Settled), Option<Prepared>>,
 	effects: &'a mut Effects,
-	library: Library<'a>,
+	layers: &'a HashMap<String, Layer>,
 	frame: &'a mut Frame,
 	/// The size of the target drawn now.
 	size: Canvas,
@@ -2715,18 +2683,18 @@ impl Draw<'_> {
 	fn layers(&mut self, target: &Target, layers: &[Item], since: Duration) {
 		for item in layers.iter().filter(|item| item.visible) {
 			let item = item.posed(since);
-			let Some(picture) = effect::Library::picture(&self.library, &item.source) else {
+			let Some(picture) = self.layers.get(&item.source).and_then(|layer| layer.picture.as_ref()) else {
 				continue;
 			};
 			let item = effect::Item {
-				picture: &picture,
+				picture,
 				rect: item.rect,
 				crop: item.crop,
 				filters: item.filters.iter().collect(),
 				blend: item.blend,
 				shape: item.shape,
 			};
-			if let Some(prepared) = self.effects.prepare(self.frame, item, &self.library) {
+			if let Some(prepared) = self.effects.prepare(self.frame, item) {
 				self.effects.draw(self.frame, &target.texture, &prepared);
 			}
 		}
@@ -2756,7 +2724,7 @@ impl Draw<'_> {
 	/// source's crop and filters. Nothing before its first picture.
 	fn stinger(&mut self, target: &Target, source: &str) {
 		let canvas = self.size;
-		let Some(picture) = self.library.0.get(source).and_then(|layer| layer.picture.as_ref()) else {
+		let Some(picture) = self.layers.get(source).and_then(|layer| layer.picture.as_ref()) else {
 			return;
 		};
 		let crop = self.collection.video.get(source).map(|video| video.crop);
@@ -2779,7 +2747,7 @@ impl Draw<'_> {
 		let picture = match collection.nested(name) {
 			Some(_) => self.shows(&whole, since),
 			None => {
-				let layer = self.library.0.get(collection.capture(name));
+				let layer = self.layers.get(collection.capture(name));
 				layer.and_then(|layer| layer.picture.clone())
 			}
 		};
@@ -2792,7 +2760,7 @@ impl Draw<'_> {
 			blend: whole.blend,
 			shape: whole.shape,
 		};
-		if let Some(prepared) = self.effects.prepare(self.frame, item, &self.library) {
+		if let Some(prepared) = self.effects.prepare(self.frame, item) {
 			self.effects.draw(self.frame, &target.texture, &prepared);
 		}
 	}
@@ -2932,7 +2900,7 @@ impl Draw<'_> {
 			blend: item.blend,
 			shape: pose.shape,
 		};
-		self.effects.prepare(self.frame, item, &self.library)
+		self.effects.prepare(self.frame, item)
 	}
 }
 
@@ -2960,7 +2928,7 @@ impl Draw<'_> {
 				None
 			}
 			None => {
-				let layer = self.library.0.get(self.collection.capture(&item.source))?;
+				let layer = self.layers.get(self.collection.capture(&item.source))?;
 				layer.picture.clone()
 			}
 		}
@@ -3064,7 +3032,7 @@ mod tests {
 	use std::time::Duration;
 
 	use super::*;
-	use crate::collection::{Arrangement, Blend, MaskMode, Rgba, Scene, Size, Video};
+	use crate::collection::{Arrangement, Blend, Rgba, Scene, Size, Video};
 	use crate::source::test::{Still, context, local, start, until, until_time};
 
 	/// A fade over a second.
@@ -5021,23 +4989,6 @@ mod tests {
 				.unwrap();
 			assert_eq!(studio.compositor.program_scene(), Some("blue"));
 
-			// What the clip's filters read is drawn too, such as an overlay to paint.
-			let mask = Filter::Mask {
-				source: "red".into(),
-				mode: MaskMode::Alpha,
-			};
-			let mut collection = studio.collection.clone();
-			collection.scenes.retain(|scene| scene.name == "blue");
-			collection.video.insert(
-				"sting".into(),
-				crate::collection::Video {
-					filters: vec![mask],
-					..Default::default()
-				},
-			);
-			let shown = studio.compositor.shown(&collection, None);
-			assert!(shown.contains("sting") && shown.contains("red"), "{shown:?}");
-
 			sting(&mut studio, Filter::Brightness { amount: 0.0 });
 			// Black over the whole canvas once its first picture arrives.
 			loop {
@@ -5749,27 +5700,21 @@ mod tests {
 		.await;
 	}
 
-	/// A chroma key hides its color and keeps the rest; a luma key hides what
-	/// is out of its range.
+	/// A chroma key hides its color and keeps the rest.
 	#[tokio::test]
 	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn keys_hide_what_they_key() {
+	async fn chroma_key_hides_green_and_keeps_blue() {
 		local(async {
 			let mut collection = collection();
 			let green = Rgba([0, 255, 0, 255]);
-			for (name, color) in [("green", green), ("white", Rgba([255; 4]))] {
-				collection.sources.insert(name.into(), Source::Color { color });
-			}
+			collection
+				.sources
+				.insert("green".into(), Source::Color { color: green });
 			let chroma = Filter::ChromaKey {
 				color: green,
 				similarity: 0.4,
 				smoothness: 0.08,
 				spill: 0.1,
-			};
-			let luma = Filter::LumaKey {
-				min: 0.0,
-				max: 0.5,
-				smoothness: 0.0,
 			};
 			let left = Rect {
 				x: 0.0,
@@ -5786,77 +5731,17 @@ mod tests {
 				Item::new("red", Rect::fill(&collection.canvas)),
 				keyed("green", left, &chroma),
 				keyed("blue", right, &chroma),
-				keyed("white", Rect { height: 4.0, ..left }, &luma),
 			];
 			let program = drawn(collection, tempfile::tempdir().unwrap()).await;
 			assert_eq!(pixel(&program, 1, 6), RED, "green is keyed out");
 			assert_eq!(pixel(&program, 6, 6), BLUE, "blue is kept");
-			assert_eq!(pixel(&program, 1, 1), RED, "white is too bright");
-		})
-		.await;
-	}
-
-	/// A mask keeps the picture where its source is opaque, or bright in
-	/// luminance mode, and an item whose mask has no picture yet draws nothing.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_mask_keeps_what_it_covers() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			image::RgbaImage::from_fn(8, 8, |x, _| {
-				image::Rgba(if x < 4 { [255; 4] } else { [255, 255, 255, 0] })
-			})
-			.save(dir.path().join("alpha.png"))
-			.unwrap();
-			image::RgbaImage::from_fn(8, 8, |x, _| image::Rgba(if x < 4 { [255; 4] } else { BLACK }))
-				.save(dir.path().join("luma.png"))
-				.unwrap();
-			let mut collection = collection();
-			for (name, path) in [("alpha", "alpha.png"), ("luma", "luma.png")] {
-				collection
-					.sources
-					.insert(name.into(), Source::Image { path: path.into() });
-			}
-			collection.sources.insert(
-				"offline".into(),
-				Source::Broadcast {
-					path: "room/offline".into(),
-				},
-			);
-			let masked = |mask: &str, mode, y| Item {
-				filters: vec![Filter::Mask {
-					source: mask.into(),
-					mode,
-				}],
-				..Item::new(
-					"blue",
-					Rect {
-						x: 0.0,
-						y,
-						width: 8.0,
-						height: 2.0,
-					},
-				)
-			};
-			collection.scenes[0].items = vec![
-				Item::new("red", Rect::fill(&collection.canvas)),
-				masked("alpha", MaskMode::Alpha, 0.0),
-				masked("luma", MaskMode::Luminance, 2.0),
-				masked("offline", MaskMode::Alpha, 4.0),
-			];
-			let program = drawn(collection, dir).await;
-			for y in [0, 2] {
-				assert_eq!(pixel(&program, 1, y), BLUE, "row {y}");
-				assert_eq!(pixel(&program, 6, y), RED, "row {y}");
-			}
-			assert_eq!(pixel(&program, 1, 4), RED, "an offline mask hides the item");
 		})
 		.await;
 	}
 
 	/// A scaled picture mixes its texels premultiplied, so the color of a
-	/// transparent texel bleeds into no edge, of a still, an overlay's
-	/// straight paint, or a luminance mask, while the edge still fades.
+	/// transparent texel bleeds into no edge, of a still or an overlay's
+	/// straight paint, while the edge still fades.
 	#[tokio::test]
 	#[ignore = "needs a Vulkan device; run by just render-sw"]
 	async fn scaling_bleeds_no_transparent_color() {
@@ -5867,22 +5752,13 @@ mod tests {
 			image::RgbaImage::from_fn(2, 1, |x, _| image::Rgba(if x == 0 { RED } else { [0, 255, 0, 0] }))
 				.save(dir.path().join("logo.png"))
 				.unwrap();
-			// White, black, then a transparent white, which straight mixing
-			// lets show through where the mask is black.
-			image::RgbaImage::from_fn(3, 1, |x, _| {
-				image::Rgba([[255; 4], BLACK, [255, 255, 255, 0]][x as usize])
-			})
-			.save(dir.path().join("mask.png"))
-			.unwrap();
 			let mut collection = collection();
-			for name in ["logo", "mask"] {
-				collection.sources.insert(
-					name.into(),
-					Source::Image {
-						path: format!("{name}.png").into(),
-					},
-				);
-			}
+			collection.sources.insert(
+				"logo".into(),
+				Source::Image {
+					path: "logo.png".into(),
+				},
+			);
 			// White beside transparent, painted straight.
 			collection.sources.insert(
 				"overlay".into(),
@@ -5908,17 +5784,7 @@ mod tests {
 					},
 				)
 			};
-			collection.scenes[0].items = vec![
-				row("logo", 0.0),
-				row("overlay", 2.0),
-				Item {
-					filters: vec![Filter::Mask {
-						source: "mask".into(),
-						mode: MaskMode::Luminance,
-					}],
-					..row("blue", 4.0)
-				},
-			];
+			collection.scenes[0].items = vec![row("logo", 0.0), row("overlay", 2.0)];
 			let program = drawn(collection, dir).await;
 
 			for x in 0..8 {
@@ -5935,11 +5801,6 @@ mod tests {
 			let edge = pixel(&program, 3, 0)[0];
 			assert!(0 < edge && edge < 255, "the logo's edge fades: {edge}");
 			assert_eq!(pixel(&program, 7, 0), BLACK);
-
-			assert_eq!(pixel(&program, 0, 4), BLUE);
-			for x in 4..8 {
-				assert_eq!(pixel(&program, x, 4), BLACK, "mask at {x}");
-			}
 		})
 		.await;
 	}
@@ -6325,51 +6186,6 @@ mod tests {
 				let actual = pixel(&picture, 3, 1);
 				assert!(near(actual, [64, 0, 191, 255]), "{output} ran on: {actual:?}");
 			}
-		})
-		.await;
-	}
-
-	/// A preview never restarts an overlay a stinger under way masks its clip
-	/// with on program, though no scene on air shows it.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_stinger_mask_runs_on_under_a_preview() {
-		local(async {
-			let mut studio = stinging(crate::media::tests::CLIP).await;
-			let overlay = Source::Overlay {
-				html: "<body style=\"margin: 0; background: lime\"></body>".into(),
-				width: 8,
-				height: 8,
-				restart: true,
-			};
-			studio.collection.sources.insert("third".into(), overlay);
-			let fill = Rect::fill(&studio.collection.canvas);
-			studio.collection.scenes.push(Scene {
-				items: vec![Item::new("third", fill)],
-				..Scene::new("third")
-			});
-			let mask = Filter::Mask {
-				source: "third".into(),
-				mode: MaskMode::Alpha,
-			};
-			sting(&mut studio, mask);
-			let drivers = studio.sources.sync(&studio.collection);
-			start(&studio.sources, drivers).await;
-
-			let now = Instant::now();
-			let transition = studio.collection.transition.clone();
-			studio
-				.compositor
-				.transition(&studio.collection, transition, &studio.sources, now)
-				.unwrap();
-			studio.render(now);
-			let opened = studio.compositor.layers["third"].overlay.as_ref().unwrap().start();
-
-			studio.compositor.set_preview(Some("third".into()));
-			studio.render(now.saturating_add(Duration::from_millis(100)));
-			assert_eq!(studio.compositor.stinger(), Some("sting"));
-			let overlay = studio.compositor.layers["third"].overlay.as_ref().unwrap();
-			assert_eq!(overlay.start(), opened, "the stinger's mask ran on");
 		})
 		.await;
 	}

@@ -730,13 +730,6 @@ impl Panels {
 	) -> Option<(Look, String, Option<u64>)> {
 		let look = selection.look(collection)?;
 		let what = selection.describe(collection);
-		// A mask can show a source with its own picture.
-		let pictures: Vec<String> = collection
-			.sources
-			.iter()
-			.filter(|(_, source)| source.has_video() && source.opens())
-			.map(|(name, _)| name.clone())
-			.collect();
 		let mut next = look.clone();
 		let mut action: Option<(String, Option<u64>)> = None;
 		ui.push_id(id, |ui| {
@@ -752,7 +745,7 @@ impl Panels {
 			for (index, filter) in next.filters.iter_mut().enumerate() {
 				ui.push_id(index, |ui| {
 					ui.horizontal_wrapped(|ui| {
-						if let Some(gesture) = filter_ui(ui, filter, &pictures, &mut self.gestures) {
+						if let Some(gesture) = filter_ui(ui, filter, &mut self.gestures) {
 							action = Some((format!("Set {} on {what}", filter_name(filter)), gesture));
 						}
 						if ui
@@ -784,7 +777,7 @@ impl Panels {
 			ui.horizontal(|ui| {
 				let add = ui.add(kit::button(Icon::Add, "Add a filter"));
 				egui::Popup::menu(&add).show(|ui| {
-					for filter in templates(&pictures) {
+					for filter in templates() {
 						if ui.button(filter_name(&filter)).clicked() {
 							action = Some((format!("Add {} to {what}", filter_name(&filter)), None));
 							next.filters.push(filter);
@@ -1201,7 +1194,7 @@ impl Panels {
 					for (index, filter) in keyframe.filters.iter_mut().enumerate() {
 						ui.push_id(index, |ui| {
 							ui.horizontal_wrapped(|ui| {
-								if let Some(gesture) = filter_ui(ui, filter, &[], &mut self.gestures) {
+								if let Some(gesture) = filter_ui(ui, filter, &mut self.gestures) {
 									let label = format!("Set {} on a keyframe of {what}", filter_name(filter));
 									action = Some((label, gesture));
 								}
@@ -1215,11 +1208,10 @@ impl Panels {
 						keyframe.filters.remove(index);
 						action = Some((format!("Remove a filter from a keyframe of {what}"), None));
 					}
-					// A keyframe's filters read no other source, so no mask.
 					egui::ComboBox::from_id_salt("add filter")
 						.selected_text("Add filter")
 						.show_ui(ui, |ui| {
-							for filter in templates(&[]) {
+							for filter in templates() {
 								if ui.selectable_label(false, filter_name(&filter)).clicked() {
 									let label = format!("Add {} to a keyframe of {what}", filter_name(&filter));
 									action = Some((label, None));

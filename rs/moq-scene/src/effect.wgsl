@@ -9,9 +9,7 @@ const OPS: u32 = 8u;
 // Kinds of `Op`.
 const MATRIX: u32 = 0u;
 const CHROMA_KEY: u32 = 1u;
-const LUMA_KEY: u32 = 2u;
-const MASK: u32 = 4u;
-const SHAPE: u32 = 5u;
+const SHAPE: u32 = 2u;
 
 // Rec. 709 luma.
 const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -20,7 +18,6 @@ const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 struct Op {
 	kind: vec4<u32>,
 	// MATRIX: unused. CHROMA_KEY: key Cb, key Cr, similarity, smoothness.
-	// LUMA_KEY: min, max, smoothness. MASK: mode.
 	// SHAPE: each corner's radius over the shorter side, clockwise from the
 	// top-left.
 	params: vec4<f32>,
@@ -56,9 +53,8 @@ struct Draw {
 @group(0) @binding(0) var<uniform> draw: Draw;
 @group(1) @binding(0) var input: texture_2d<f32>;
 @group(1) @binding(1) var bilinear: sampler;
-@group(2) @binding(0) var mask: texture_2d<f32>;
 // A drop shadow's blurred shape, or the backdrop a blend mode mixes with.
-@group(2) @binding(1) var aux: texture_2d<f32>;
+@group(2) @binding(0) var aux: texture_2d<f32>;
 
 struct Varyings {
 	@builtin(position) position: vec4<f32>,
@@ -112,27 +108,6 @@ fn chroma_key(color: vec4<f32>, op: Op) -> vec4<f32> {
 	return vec4<f32>(mix(gray, color.rgb, kept), color.a * alpha);
 }
 
-fn luma_key(color: vec4<f32>, op: Op) -> vec4<f32> {
-	let luma = dot(color.rgb, LUMA);
-	let soft = max(op.params.z, 1e-4);
-	let low = clamp((luma - op.params.x + soft) / soft, 0.0, 1.0);
-	let high = clamp((op.params.y + soft - luma) / soft, 0.0, 1.0);
-	return vec4<f32>(color.rgb, color.a * low * high);
-}
-
-// The mask's coverage at `item`, stretched over the item and empty outside it.
-// Luminance is of the premultiplied color, so a transparent texel covers none.
-fn coverage(item: vec2<f32>, op: Op) -> f32 {
-	if !within(item, vec2<f32>(0.0), vec2<f32>(1.0)) {
-		return 0.0;
-	}
-	let color = textureSampleLevel(mask, bilinear, item, 0.0);
-	if op.params.x > 0.5 {
-		return dot(color.rgb, LUMA);
-	}
-	return color.a;
-}
-
 // `color` at `item` cut to the shape's outline, with its border over it.
 fn shape(color: vec4<f32>, item: vec2<f32>, op: Op) -> vec4<f32> {
 	let size = op.matrix[0].xy;
@@ -171,12 +146,6 @@ fn apply(start: vec4<f32>, item: vec2<f32>) -> vec4<f32> {
 			}
 			case CHROMA_KEY: {
 				color = chroma_key(color, op);
-			}
-			case LUMA_KEY: {
-				color = luma_key(color, op);
-			}
-			case MASK: {
-				color.a *= coverage(item, op);
 			}
 			case SHAPE: {
 				color = shape(color, item, op);

@@ -576,7 +576,7 @@ impl Collection {
 				item.crop
 					.validate()
 					.map_err(|err| Error::Invalid(format!("{on}: {err}")))?;
-				self.validate_chain(&item.filters, &on)?;
+				validate_filters(&item.filters, &on)?;
 				if let Some(keep) = &item.keep_clear
 					&& keep.glide > KeepClear::LONGEST
 				{
@@ -698,7 +698,7 @@ impl Collection {
 				.crop
 				.validate()
 				.map_err(|err| Error::Invalid(format!("{on}: {err}")))?;
-			self.validate_chain(&video.filters, &on)?;
+			validate_filters(&video.filters, &on)?;
 		}
 
 		for name in self.published.keys() {
@@ -893,29 +893,6 @@ impl Collection {
 						"{on} takes no filter but opacity, no blend mode, and no shape, which every player must reproduce"
 					)));
 				}
-			}
-		}
-		Ok(())
-	}
-
-	/// Check `filters` are in range and name sources of the kind they read.
-	fn validate_chain(&self, filters: &[Filter], on: &str) -> Result<(), Error> {
-		validate_filters(filters, on)?;
-		for filter in filters {
-			let (name, ok, wanted) = match filter {
-				Filter::Mask { source, .. } => (
-					source,
-					self.sources
-						.get(source)
-						.is_some_and(|source| source.has_video() && source.opens()),
-					"a source with a picture of its own",
-				),
-				_ => continue,
-			};
-			if !ok {
-				return Err(Error::Invalid(format!(
-					"{on}: a filter names `{name}`, which is not {wanted}"
-				)));
 			}
 		}
 		Ok(())
@@ -1736,12 +1713,6 @@ impl Keyframe {
 			return Err(format!("a keyframe at {:?} offsets by {offsets:?}", self.at));
 		}
 		self.crop.validate()?;
-		if let Some(source) = self.filters.iter().find_map(Filter::source) {
-			return Err(format!(
-				"a keyframe at {:?} has a filter reading `{source}`; a keyframe's filters read no other source",
-				self.at
-			));
-		}
 		self.filters.iter().try_for_each(Filter::validate)
 	}
 }
@@ -1768,8 +1739,7 @@ fn is_true(value: &bool) -> bool {
 /// a scene with moq-scene draws it the same way, and it travels in a composition as
 /// its name and settings. The CSS ones mean what the CSS Filter Effects
 /// function of the same name does, in the gamma-encoded sRGB the canvas holds,
-/// with lengths in canvas pixels. A filter naming another source uses that
-/// source's picture as it arrives, without its filters.
+/// with lengths in canvas pixels.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Filter {
@@ -1848,52 +1818,11 @@ pub enum Filter {
 		/// From 0 to 1.
 		spill: f32,
 	},
-	/// Make what is too dark or too bright transparent, by Rec. 709 luma.
-	///
-	/// Luma from `min` to `max` stays opaque, and over `smoothness` past
-	/// either end fades out.
-	LumaKey {
-		/// From 0 to 1.
-		min: f32,
-		/// From `min` to 1.
-		max: f32,
-		/// From 0 to 1.
-		smoothness: f32,
-	},
-	/// Keep the picture only where another source's picture, stretched over
-	/// the item, is opaque, as CSS `mask-image` does.
-	Mask {
-		/// A source with a picture of its own: not a clone.
-		source: String,
-		/// What of the mask's picture counts.
-		#[serde(default)]
-		mode: MaskMode,
-	},
-}
-
-/// What of a mask's picture keeps the picture under it, as CSS `mask-mode`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MaskMode {
-	/// Its opacity.
-	#[default]
-	Alpha,
-	/// Its Rec. 709 luma times its opacity, so white keeps and black hides.
-	Luminance,
 }
 
 impl Filter {
-	/// The source whose picture or table this filter reads, if any.
-	pub fn source(&self) -> Option<&str> {
-		match self {
-			Self::Mask { source, .. } => Some(source),
-			_ => None,
-		}
-	}
-
 	/// `progress` of the way from this filter's settings to `other`'s, or
-	/// `None` if they are of different kinds or read different sources or
-	/// mask modes. A mix of valid settings is valid.
+	/// `None` if they are of different kinds. A mix of valid settings is valid.
 	pub(crate) fn toward(&self, other: &Self, progress: f32) -> Option<Self> {
 		let mix = |from: f32, to: f32| mix(from, to, progress);
 		let color = |from: Rgba, to: Rgba| from.toward(&to, progress);
@@ -1944,29 +1873,8 @@ impl Filter {
 				smoothness: mix(*smoothness, *smoothness2),
 				spill: mix(*spill, *spill2),
 			},
-			(
-				Self::LumaKey { min, max, smoothness },
-				Self::LumaKey {
-					min: min2,
-					max: max2,
-					smoothness: smoothness2,
-				},
-			) => Self::LumaKey {
-				min: mix(*min, *min2),
-				max: mix(*max, *max2),
-				smoothness: mix(*smoothness, *smoothness2),
-			},
-			(Self::Mask { .. }, Self::Mask { .. }) if self == other => self.clone(),
 			_ => return None,
 		})
-	}
-
-	/// The source this filter reads, to rename it.
-	pub(crate) fn source_mut(&mut self) -> Option<&mut String> {
-		match self {
-			Self::Mask { source, .. } => Some(source),
-			_ => None,
-		}
 	}
 
 	fn validate(&self) -> Result<(), String> {
@@ -2010,13 +1918,6 @@ impl Filter {
 				unit("smoothness", smoothness)?;
 				unit("spill", spill)
 			}
-			Self::LumaKey { min, max, smoothness } => {
-				unit("luma min", min)?;
-				unit("luma max", max)?;
-				unit("smoothness", smoothness)?;
-				check(min <= max, || format!("luma min {min} is over max {max}"))
-			}
-			Self::Mask { .. } => Ok(()),
 		}
 	}
 }
@@ -2995,7 +2896,6 @@ items = [
 	{ source = "cam-faded", rect = { x = 0, y = 0, width = 640, height = 360 }, filters = [{ kind = "opacity", amount = 0.8 }] },
 	{ source = "cam", rect = { x = 0, y = 0, width = 640, height = 360 }, crop = { left = 0.1, right = 0.1 }, blend = "soft_light", filters = [
 		{ kind = "chroma_key", color = "#00ff00", similarity = 0.4, smoothness = 0.08, spill = 0.1 },
-		{ kind = "mask", source = "bg", mode = "luminance" },
 		{ kind = "drop_shadow", x = 4, y = 4, blur = 8, color = "#00000080" },
 	] },
 ]
@@ -3101,13 +3001,10 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		let keyed = &main.items[3];
 		assert_eq!(keyed.blend, Blend::SoftLight);
 		assert_eq!(keyed.crop.right, 0.1);
-		assert_eq!(
-			keyed.filters[1],
-			Filter::Mask {
-				source: "bg".into(),
-				mode: MaskMode::Luminance
-			}
-		);
+		assert!(matches!(
+			keyed.filters.as_slice(),
+			[Filter::ChromaKey { .. }, Filter::DropShadow { .. }]
+		));
 		assert_eq!(collection.top[0].source, "bg");
 	}
 
@@ -3421,40 +3318,10 @@ background = "remove"
 				smoothness: 0.1,
 				spill: 0.1,
 			},
-			Filter::LumaKey {
-				min: 0.8,
-				max: 0.2,
-				smoothness: 0.0,
-			},
 		];
 		for filter in bad {
 			let mut collection = example();
 			collection.scenes[0].items[0].filters = vec![filter.clone()];
-			assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "{filter:?}");
-		}
-	}
-
-	/// A mask names a source with a picture of its own,
-	/// since a mask draws its source's picture as it arrives.
-	#[test]
-	fn refuses_a_filter_reading_the_wrong_source() {
-		let mask = |source: &str| Filter::Mask {
-			source: source.into(),
-			mode: MaskMode::Alpha,
-		};
-		let mut collection = example();
-		collection.scenes[0].items[0].filters = vec![mask("logo")];
-		collection.validate().unwrap();
-
-		for filter in [mask("nobody"), mask("mic"), mask("camera faded")] {
-			let mut collection = collection.clone();
-			collection.video.insert(
-				"camera".into(),
-				Video {
-					filters: vec![filter.clone()],
-					..Default::default()
-				},
-			);
 			assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "{filter:?}");
 		}
 	}
@@ -3868,7 +3735,7 @@ items = [
 	/// A scene source names a scene, and no scene draws itself, even through
 	/// others or a clone, shown or hidden. The top layer, drawn over the
 	/// program, cannot show it, nor a scene with keyframes, which it never
-	/// starts, and a mask cannot read a scene.
+	/// starts.
 	#[test]
 	fn refuses_a_scene_drawing_itself() {
 		let fill = Rect::fill(&Canvas::default());
@@ -3926,16 +3793,6 @@ items = [
 				collection.top.push(Item::new("a", fill));
 			},
 			"with keyframes, but an always-on-top layer never goes on to start them",
-		);
-		refused(
-			&|collection| {
-				let mask = Filter::Mask {
-					source: "b".into(),
-					mode: MaskMode::Alpha,
-				};
-				collection.scenes[0].items[0].filters.push(mask);
-			},
-			"which is not a source with a picture of its own",
 		);
 
 		// Showing a scene is not drawing it: `B` and `C` both show `C`.

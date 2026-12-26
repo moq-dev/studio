@@ -1,6 +1,6 @@
 //! The GPU passes that draw an item through its crop, filters, and blend mode.
 //!
-//! Per-pixel filters (color, keys, masks) run in the shader that draws
+//! Per-pixel filters (color and chroma key) run in the shader that draws
 //! the item, so an item without a blur or shadow costs one draw however many
 //! it has. A blur or drop shadow needs the pixels around each one, so the
 //! picture up to it is drawn into a raster first. A raster covers only what
@@ -11,7 +11,7 @@
 
 use std::num::NonZeroU64;
 
-use crate::collection::{Blend, Canvas, Crop, Filter, MaskMode, Rect, Rgba, Shape};
+use crate::collection::{Blend, Canvas, Crop, Filter, Rect, Rgba, Shape};
 use crate::compositor::FORMAT;
 
 const SHADER: &str = include_str!("effect.wgsl");
@@ -46,9 +46,7 @@ struct Op {
 impl Op {
 	const MATRIX: u32 = 0;
 	const CHROMA_KEY: u32 = 1;
-	const LUMA_KEY: u32 = 2;
-	const MASK: u32 = 4;
-	const SHAPE: u32 = 5;
+	const SHAPE: u32 = 2;
 
 	/// `shape` cut over an item `width` by `height` canvas pixels, or `None`
 	/// if it leaves the item as it is.
@@ -176,12 +174,7 @@ impl Op {
 					..Default::default()
 				}
 			}
-			Filter::LumaKey { min, max, smoothness } => Self {
-				kind: [Self::LUMA_KEY, 0, 0, 0],
-				params: [min, max, smoothness, 0.0],
-				..Default::default()
-			},
-			Filter::Blur { .. } | Filter::DropShadow { .. } | Filter::Mask { .. } => return None,
+			Filter::Blur { .. } | Filter::DropShadow { .. } => return None,
 		})
 	}
 }
@@ -360,7 +353,6 @@ struct Input {
 #[derive(Clone, Default)]
 struct Segment {
 	ops: Vec<Op>,
-	mask: Option<wgpu::TextureView>,
 }
 
 /// An item ready to draw onto a canvas-sized target: its last input, the
@@ -466,12 +458,6 @@ pub(crate) struct Item<'a> {
 	pub shape: Shape,
 }
 
-/// The pictures filters read, by source name.
-pub(crate) trait Library {
-	/// The newest picture of the source called `name`.
-	fn picture(&self, name: &str) -> Option<Picture>;
-}
-
 /// The GPU objects every effect draws with.
 pub(crate) struct Effects {
 	device: wgpu::Device,
@@ -488,9 +474,8 @@ pub(crate) struct Effects {
 	shadow_pipeline: wgpu::RenderPipeline,
 
 	uniforms: Uniforms,
-	/// Group 2 for a draw that reads no mask, or aux texture.
+	/// Group 2 for a draw that reads no auxiliary texture.
 	none: wgpu::BindGroup,
-	empty_2d: wgpu::TextureView,
 	/// What a blend mode mixes with: a copy of its target under it, as wide
 	/// and as tall as the largest canvas.
 	backdrop: wgpu::Texture,
@@ -553,10 +538,7 @@ impl Effects {
 		});
 		let extra_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 			label: Some("moq-scene extra"),
-			entries: &[
-				texture(0, float, wgpu::TextureViewDimension::D2),
-				texture(1, float, wgpu::TextureViewDimension::D2),
-			],
+			entries: &[texture(0, float, wgpu::TextureViewDimension::D2)],
 		});
 		let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 			label: Some("moq-scene draw"),
@@ -619,25 +601,22 @@ impl Effects {
 			..Default::default()
 		});
 
-		let empty = |dimension, format| {
-			device
-				.create_texture(&wgpu::TextureDescriptor {
-					label: Some("moq-scene empty"),
-					size: wgpu::Extent3d {
-						width: 1,
-						height: 1,
-						depth_or_array_layers: 1,
-					},
-					mip_level_count: 1,
-					sample_count: 1,
-					dimension,
-					format,
-					usage: wgpu::TextureUsages::TEXTURE_BINDING,
-					view_formats: &[],
-				})
-				.create_view(&Default::default())
-		};
-		let empty_2d = empty(wgpu::TextureDimension::D2, FORMAT);
+		let empty_2d = device
+			.create_texture(&wgpu::TextureDescriptor {
+				label: Some("moq-scene empty"),
+				size: wgpu::Extent3d {
+					width: 1,
+					height: 1,
+					depth_or_array_layers: 1,
+				},
+				mip_level_count: 1,
+				sample_count: 1,
+				dimension: wgpu::TextureDimension::D2,
+				format: FORMAT,
+				usage: wgpu::TextureUsages::TEXTURE_BINDING,
+				view_formats: &[],
+			})
+			.create_view(&Default::default());
 		let backdrop = backdrop(device, width, height);
 
 		let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
@@ -649,14 +628,13 @@ impl Effects {
 			blur_pipeline: pipeline("fs_blur", RASTER, None),
 			shadow_pipeline: pipeline("fs_shadow", RASTER, None),
 			uniforms: Uniforms::new(device, &uniform_layout, stride, 16),
-			none: extra_bind(device, &extra_layout, [&empty_2d, &empty_2d]),
+			none: extra_bind(device, &extra_layout, &empty_2d),
 			device: device.clone(),
 			queue: queue.clone(),
 			input_layout,
 			extra_layout,
 			uniform_layout,
 			sampler,
-			empty_2d,
 			backdrop_view: backdrop.create_view(&Default::default()),
 			backdrop,
 			free: Vec::new(),
@@ -812,9 +790,8 @@ impl Effects {
 	}
 
 	/// `item` through its crop and filters, ready to draw onto targets: `None`
-	/// if nothing of it reaches the canvas, or a source a filter reads has
-	/// nothing in `library` yet.
-	pub fn prepare(&mut self, frame: &mut Frame, item: Item<'_>, library: &dyn Library) -> Option<Prepared> {
+	/// if nothing of it reaches the canvas.
+	pub fn prepare(&mut self, frame: &mut Frame, item: Item<'_>) -> Option<Prepared> {
 		let area = Area::of(item.rect);
 		let canvas = Area::canvas(frame.canvas);
 		if area.is_empty() {
@@ -850,34 +827,14 @@ impl Effects {
 		for (index, stage) in stages.iter().enumerate() {
 			match *stage {
 				Stage::Pixel(filter) => {
-					let (op, mask) = match filter {
-						Filter::Mask { source, mode } => {
-							let mode = match mode {
-								MaskMode::Alpha => 0.0,
-								MaskMode::Luminance => 1.0,
-							};
-							let picture = library.picture(source)?;
-							let op = Op {
-								kind: [Op::MASK, 0, 0, 0],
-								params: [mode, 0.0, 0.0, 0.0],
-								..Default::default()
-							};
-							(op, Some(picture.view))
-						}
-						filter => (Op::of(filter).expect("a per-pixel filter"), None),
-					};
-					let full = segment.ops.len() == OPS || (mask.is_some() && segment.mask.is_some());
+					let op = Op::of(filter).expect("a per-pixel filter");
+					let full = segment.ops.len() == OPS;
 					if full {
 						let region = bounds.intersect(&clip(index)).pixels()?;
 						input = self.raster(frame, &input, &segment, area, region);
 						segment = Segment::default();
 					}
 					segment.ops.push(op);
-					if mask.is_some() {
-						// Nothing shows outside the mask, which covers the item.
-						bounds = bounds.intersect(&area);
-						segment.mask = mask;
-					}
 				}
 				Stage::Blur(sigma) => {
 					if sigma == 0.0 {
@@ -968,7 +925,7 @@ impl Effects {
 			frame.draw(Draw {
 				kind: Kind::Canvas,
 				input: input.picture.bind.clone(),
-				extra: self.extra(segment.mask.as_ref(), None),
+				extra: self.none.clone(),
 				uniform,
 			});
 			return;
@@ -1002,7 +959,7 @@ impl Effects {
 		frame.draw(Draw {
 			kind: Kind::Blend,
 			input: input.picture.bind.clone(),
-			extra: self.extra(segment.mask.as_ref(), Some(&self.backdrop_view)),
+			extra: extra_bind(&self.device, &self.extra_layout, &self.backdrop_view),
 			uniform,
 		});
 	}
@@ -1029,7 +986,7 @@ impl Effects {
 		let draw = Draw {
 			kind: Kind::Raster,
 			input: input.picture.bind.clone(),
-			extra: self.extra(segment.mask.as_ref(), None),
+			extra: self.none.clone(),
 			uniform: self.uniform(input, segment, &item, &area),
 		};
 		frame.rasters.push(Command::Pass {
@@ -1133,7 +1090,7 @@ impl Effects {
 			draws: vec![Draw {
 				kind: Kind::Shadow,
 				input: picture.picture.bind.clone(),
-				extra: self.extra(None, Some(&shape.picture.view)),
+				extra: extra_bind(&self.device, &self.extra_layout, &shape.picture.view),
 				uniform,
 			}],
 		});
@@ -1186,37 +1143,16 @@ impl Effects {
 		self.used.push(raster.clone());
 		raster
 	}
-
-	/// Group 2: the mask, and aux textures a draw reads.
-	fn extra(&self, mask: Option<&wgpu::TextureView>, aux: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
-		if mask.is_none() && aux.is_none() {
-			return self.none.clone();
-		}
-		extra_bind(
-			&self.device,
-			&self.extra_layout,
-			[mask.unwrap_or(&self.empty_2d), aux.unwrap_or(&self.empty_2d)],
-		)
-	}
 }
 
-fn extra_bind(
-	device: &wgpu::Device,
-	layout: &wgpu::BindGroupLayout,
-	views: [&wgpu::TextureView; 2],
-) -> wgpu::BindGroup {
-	let entries: Vec<wgpu::BindGroupEntry> = views
-		.iter()
-		.enumerate()
-		.map(|(binding, view)| wgpu::BindGroupEntry {
-			binding: binding as u32,
-			resource: wgpu::BindingResource::TextureView(view),
-		})
-		.collect();
+fn extra_bind(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, view: &wgpu::TextureView) -> wgpu::BindGroup {
 	device.create_bind_group(&wgpu::BindGroupDescriptor {
 		label: Some("moq-scene extra"),
 		layout,
-		entries: &entries,
+		entries: &[wgpu::BindGroupEntry {
+			binding: 0,
+			resource: wgpu::BindingResource::TextureView(view),
+		}],
 	})
 }
 

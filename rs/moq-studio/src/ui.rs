@@ -13,7 +13,7 @@ use moq_scene::browser::Paint;
 use moq_scene::source::{Feed, Status};
 use moq_scene::{
 	Background, Blend, Canvas, Clip, Collection, Crop, Direction, Draft, Ease, Filter, Format, Item, Keyframe, Layer,
-	MaskMode, Placement, Rect, Scene, Source, Thumbnail, Transition, Video,
+	Placement, Rect, Scene, Source, Thumbnail, Transition, Video,
 };
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -2080,7 +2080,6 @@ fn describe_filter(filter: &Filter) -> String {
 		| Filter::Invert { amount } => format!("{name} {:.0}%", amount * 100.0),
 		Filter::HueRotate { degrees } => format!("{name} {degrees:.0}°"),
 		Filter::Blur { radius } => format!("{name} {radius:.1} px"),
-		Filter::Mask { source, .. } => format!("{name} `{source}`"),
 		_ => name.to_string(),
 	}
 }
@@ -2098,8 +2097,6 @@ fn filter_name(filter: &Filter) -> &'static str {
 		Filter::Blur { .. } => "blur",
 		Filter::DropShadow { .. } => "drop shadow",
 		Filter::ChromaKey { .. } => "chroma key",
-		Filter::LumaKey { .. } => "luma key",
-		Filter::Mask { .. } => "mask",
 	}
 }
 
@@ -2156,10 +2153,9 @@ fn blend_name(blend: Blend) -> &'static str {
 }
 
 /// A new filter of each kind, as the Add menu offers it: one that leaves the
-/// picture as it is where the kind allows. A mask names the first
-/// source it can read, and is left out without one.
-fn templates(pictures: &[String]) -> Vec<Filter> {
-	let mut filters = vec![
+/// picture as it is where the kind allows.
+fn templates() -> [Filter; 11] {
+	[
 		Filter::Opacity { amount: 1.0 },
 		Filter::Brightness { amount: 1.0 },
 		Filter::Contrast { amount: 1.0 },
@@ -2181,19 +2177,7 @@ fn templates(pictures: &[String]) -> Vec<Filter> {
 			smoothness: 0.08,
 			spill: 0.1,
 		},
-		Filter::LumaKey {
-			min: 0.0,
-			max: 1.0,
-			smoothness: 0.05,
-		},
-	];
-	if let Some(source) = pictures.first() {
-		filters.push(Filter::Mask {
-			source: source.clone(),
-			mode: MaskMode::Alpha,
-		});
-	}
-	filters
+	]
 }
 
 /// One change to how viewers may treat a published source.
@@ -2270,7 +2254,7 @@ fn changed(response: &egui::Response, gestures: &mut Gestures) -> Option<Option<
 }
 
 /// Edit `filter`'s settings; the gesture of the edit, if it made one.
-fn filter_ui(ui: &mut Ui, filter: &mut Filter, pictures: &[String], gestures: &mut Gestures) -> Option<Option<u64>> {
+fn filter_ui(ui: &mut Ui, filter: &mut Filter, gestures: &mut Gestures) -> Option<Option<u64>> {
 	ui.label(filter_name(filter));
 	let mut edits = Vec::new();
 	let slider = |ui: &mut Ui, value: &mut f32, range| ui.add(egui::Slider::new(value, range));
@@ -2306,51 +2290,8 @@ fn filter_ui(ui: &mut Ui, filter: &mut Filter, pictures: &[String], gestures: &m
 				edits.push(slider(ui, value, 0.0..=1.0));
 			}
 		}
-		Filter::LumaKey { min, max, smoothness } => {
-			for (label, value) in [("min", &mut *min), ("max", &mut *max), ("smoothness", smoothness)] {
-				ui.weak(label);
-				edits.push(slider(ui, value, 0.0..=1.0));
-			}
-			// Dragging one end past the other moves both.
-			*max = max.max(*min);
-		}
-		Filter::Mask { source, mode } => {
-			edits.push(pick(ui, "mask", source, pictures));
-			let before = *mode;
-			let mut response = egui::ComboBox::from_id_salt("mode")
-				.selected_text(match mode {
-					MaskMode::Alpha => "alpha",
-					MaskMode::Luminance => "luminance",
-				})
-				.show_ui(ui, |ui| {
-					ui.selectable_value(mode, MaskMode::Alpha, "alpha");
-					ui.selectable_value(mode, MaskMode::Luminance, "luminance");
-				})
-				.response;
-			if *mode != before {
-				response.mark_changed();
-			}
-			edits.push(response);
-		}
 	}
 	edits.iter().find_map(|response| changed(response, gestures))
-}
-
-/// Pick one of `names` for `value`.
-fn pick(ui: &mut Ui, id: &str, value: &mut String, names: &[String]) -> egui::Response {
-	let before = value.clone();
-	let mut response = egui::ComboBox::from_id_salt(id)
-		.selected_text(value.as_str())
-		.show_ui(ui, |ui| {
-			for name in names {
-				ui.selectable_value(value, name.clone(), name);
-			}
-		})
-		.response;
-	if *value != before {
-		response.mark_changed();
-	}
-	response
 }
 
 /// Edit `color` with straight alpha.

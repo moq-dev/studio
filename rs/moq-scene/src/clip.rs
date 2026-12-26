@@ -50,8 +50,8 @@ pub struct Filters {
 }
 
 impl Clip {
-	/// A copy of `items` of `collection`, with what they show and what their
-	/// filters read. Relative image paths are resolved against `dir`,
+	/// A copy of the items and their sources, with relative image paths
+	/// resolved against `dir`,
 	/// the absolute directory of the collection's scene file, so they name the
 	/// same file wherever the clip is pasted.
 	pub fn items(collection: &Collection, mut items: Vec<Item>, dir: &Path) -> Self {
@@ -60,7 +60,6 @@ impl Clip {
 			item.auto = false;
 		}
 		let mut names: Vec<String> = items.iter().map(|item| item.source.clone()).collect();
-		names.extend(items.iter().flat_map(|item| &item.filters).filter_map(read));
 
 		let mut clip = Items {
 			items,
@@ -68,8 +67,7 @@ impl Clip {
 			audio: BTreeMap::new(),
 			video: BTreeMap::new(),
 		};
-		// Each source brings what it clones, what fills it if it is a role,
-		// and what its own filters read.
+		// Include the capture behind a clone and the source filling a role.
 		while let Some(name) = names.pop() {
 			let Some(source) = collection.sources.get(&name) else {
 				continue;
@@ -88,7 +86,6 @@ impl Clip {
 				clip.audio.insert(name.clone(), audio.clone());
 			}
 			if let Some(video) = collection.video.get(&name) {
-				names.extend(video.filters.iter().filter_map(read));
 				clip.video.insert(name, video.clone());
 			}
 		}
@@ -151,11 +148,6 @@ impl Clip {
 		}
 		Ok(clip)
 	}
-}
-
-/// The source `filter` reads, if any.
-fn read(filter: &Filter) -> Option<String> {
-	filter.source().map(str::to_string)
 }
 
 impl Collection {
@@ -225,16 +217,6 @@ impl Draft {
 			added.push((name, renamed));
 		}
 
-		// Filters name sources by their pasted names, once every one is known.
-		let rename = |filters: &[Filter]| -> Vec<Filter> {
-			let mut filters = filters.to_vec();
-			for name in filters.iter_mut().filter_map(Filter::source_mut) {
-				if let Some(renamed) = names.get(name) {
-					*name = renamed.clone();
-				}
-			}
-			filters
-		};
 		for (name, renamed) in added {
 			if let Some(audio) = items.audio.get(name) {
 				self.set_audio(&renamed, Some(audio.clone()))?;
@@ -243,14 +225,7 @@ impl Draft {
 				self.hear(&renamed)?;
 			}
 			if let Some(video) = items.video.get(name) {
-				let filters = rename(&video.filters);
-				self.set_video(
-					&renamed,
-					Some(Video {
-						filters,
-						..video.clone()
-					}),
-				)?;
+				self.set_video(&renamed, Some(video.clone()))?;
 			}
 		}
 		for item in &items.items {
@@ -268,7 +243,6 @@ impl Draft {
 				Some(Slot::Main) if main => (Some(Slot::Tile), item.rect),
 				slot => (slot, item.rect),
 			};
-			let filters = rename(&item.filters);
 			// Where it shows in portrait means nothing to a layer drawn in one
 			// format, and a slot places it there too.
 			let dual = self.collection().dual(layer);
@@ -280,7 +254,6 @@ impl Draft {
 				Item {
 					id: Id::fresh(),
 					source,
-					filters,
 					slot,
 					rect,
 					format,
@@ -296,7 +269,7 @@ impl Draft {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::collection::{MaskMode, Rect, Rgba};
+	use crate::collection::{Rect, Rgba};
 
 	fn color(rgba: [u8; 4]) -> Source {
 		Source::Color { color: Rgba(rgba) }
@@ -572,34 +545,6 @@ mod tests {
 				path: "/shows/one/logo.png".into()
 			}
 		);
-	}
-
-	/// Copied items bring the sources their filters read, and a renamed one is
-	/// renamed in the filters too.
-	#[test]
-	fn filters_bring_what_they_read() {
-		let mut collection = collection();
-		collection.sources.insert(
-			"matte".into(),
-			Source::Image {
-				path: "matte.png".into(),
-			},
-		);
-		let mask = |source: &str| Filter::Mask {
-			source: source.into(),
-			mode: MaskMode::Luminance,
-		};
-		collection.scenes[0].items[0].filters = vec![mask("matte")];
-		collection.validate().unwrap();
-		let text = Clip::items(&collection, collection.scenes[0].items.clone(), Path::new(DIR))
-			.to_toml()
-			.unwrap();
-
-		let mut other = Collection::new();
-		other.sources.insert("matte".into(), color([0, 255, 0, 255]));
-		let pasted = paste(&other, &Layer::top(), &text, "/shows/two");
-		assert_eq!(pasted.top[0].filters, [mask("matte 2")]);
-		assert_eq!(pasted.video["cam faded"], collection.video["cam faded"]);
 	}
 
 	#[test]

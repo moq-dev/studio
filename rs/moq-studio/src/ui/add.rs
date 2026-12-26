@@ -1379,7 +1379,7 @@ fn guest_menu(ui: &mut Ui, guest: &GuestCard) -> Option<Guest> {
 		let remove = ui
 			.button("Remove from scenes")
 			.on_hover_text(
-				"Take their camera and screen, and any mask reading them, out of every scene and mute them. Their token stops renewing, so they leave within the link lifetime in Settings, Guests. Undo puts them back in the scenes; only New link renews them again.",
+				"Take their camera and screen out of every scene and mute them. Their token stops renewing, so they leave within the link lifetime in Settings, Guests. Undo puts them back in the scenes; only New link renews them again.",
 			);
 		if remove.clicked() {
 			chosen = Some(Guest::Remove(guest.guest.clone()));
