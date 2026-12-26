@@ -33,7 +33,7 @@ Empirical findings:
 - `.github/actions/nix/action.yml:7-9` omits `accept-flake-config = true`, so
   Nix on hosted runners prints `ignoring untrusted flake configuration setting
   'extra-substituters'` and never queries `https://nix.moq.dev`.
-- `flake.nix:6-11` omits `https://nix.kixel.quest` (which serves `packages.quest`
+- `flake.nix:6-11` omits `https://nix.kixel.quest` (which serves `github:kixel-ai/quest`
   with HTTP 200 on Linux x64/arm64) and duplicates `rust-overlay` instead of
   `rust-overlay.follows = "quest/rust-overlay"`.
 - `cef-156.0.15` (1.5 GiB) is 404 on both caches and is evicted from
@@ -79,7 +79,9 @@ Implementation steps:
    - Build `devShells.default` (which closes over `cef-156.0.15`, `vaDrivers`,
      `alsaPlugins`, `rust-toolchain`) and `devShells.no-cef` with
      `nix develop --profile`, then publish their store paths with
-     `quest cache push` (from `.#quest` or `nix run .#quest -- cache push`).
+     `quest cache push` (from `nix run --accept-flake-config github:kixel-ai/quest/7248306aa0b4ee346a2610e15f11fad87df0eb2e -- cache push`).
+   - Update the publisher CLI pin separately when upgrading `setup-nix`.
+     Dependabot only updates the action reference.
    - On non-push runs (`schedule` / `workflow_dispatch`), verify idempotency
      (second `quest cache push` uploads 0 paths) and empty-store substitution
      via `nix copy --from https://nix.kixel.quest --to "$RUNNER_TEMP/fresh"`.
