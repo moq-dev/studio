@@ -1,8 +1,8 @@
 //! Mods: the features most streamers never use, each off until switched on
 //! on the MODS page. While one is off, no page, menu, hotkey list, palette,
-//! or Settings pane shows it, its hotkeys and a phone's presses do nothing,
-//! and the show does not use it. They are kept per user, beside the hotkeys,
-//! since most are about how the operator works rather than the show.
+//! or Settings pane shows it, its hotkeys do nothing, and the show does not
+//! use it. They are kept per user, beside the hotkeys, since most are about
+//! how the operator works rather than the show.
 
 use std::sync::atomic::{AtomicU16, Ordering};
 
@@ -21,8 +21,6 @@ pub enum Mod {
 	Studio,
 	/// The multiview window.
 	Multiview,
-	/// Phones paired as remotes.
-	Remote,
 	/// The GRAPH page.
 	Graph,
 	/// Where a layer's source shows elsewhere, sharing its look, and a copy
@@ -34,7 +32,7 @@ pub enum Mod {
 
 impl Mod {
 	/// Each mod, in the order the MODS page lists them.
-	pub const ALL: [Self; 10] = [
+	pub const ALL: [Self; 9] = [
 		Self::Guests,
 		Self::Audio,
 		Self::Review,
@@ -42,7 +40,6 @@ impl Mod {
 		Self::Layout,
 		Self::Formats,
 		Self::Multiview,
-		Self::Remote,
 		Self::Linked,
 		Self::Graph,
 	];
@@ -55,7 +52,6 @@ impl Mod {
 			Self::Formats => "Both formats",
 			Self::Studio => "Studio mode",
 			Self::Multiview => "Multiview",
-			Self::Remote => "Phone remote",
 			Self::Graph => "Scene graph",
 			Self::Linked => "Linked layers",
 			Self::Guests => "Guest rooms",
@@ -71,7 +67,6 @@ impl Mod {
 			Self::Formats => "For streaming to phones in portrait, alone or beside landscape.",
 			Self::Studio => "For producers who line up the next shot before it airs.",
 			Self::Multiview => "For producers with a second monitor.",
-			Self::Remote => "For streamers away from the desk, or a co-host on a phone.",
 			Self::Graph => "For tinkerers who want to see and wire everything at once.",
 			Self::Linked => "For shows reusing a camera across many scenes.",
 			Self::Guests => "For podcasts and interviews with people joining from a browser.",
@@ -88,7 +83,6 @@ impl Mod {
 			Self::Formats => include_bytes!("../mods/formats.webp"),
 			Self::Studio => include_bytes!("../mods/studio.webp"),
 			Self::Multiview => include_bytes!("../mods/multiview.webp"),
-			Self::Remote => include_bytes!("../mods/remote.webp"),
 			Self::Graph => include_bytes!("../mods/graph.webp"),
 			Self::Linked => include_bytes!("../mods/linked.webp"),
 			Self::Guests => include_bytes!("../mods/guests.webp"),
@@ -106,7 +100,6 @@ impl Mod {
 			Self::Formats => "A portrait show, or a portrait picture for phones beside the landscape one.",
 			Self::Studio => "Cue a scene off air, then TAKE it or AUTO it live by the transition.",
 			Self::Multiview => "A window of every scene and source, for a second monitor.",
-			Self::Remote => "Phones paired by a QR code drive the scenes, TAKE, and the mutes.",
 			Self::Graph => "Every source, scene, and audio scene, drawn as one map you can wire.",
 			Self::Linked => {
 				"Where else a layer's source shows, sharing its look, and a copy of its own to edit it apart."
@@ -124,7 +117,6 @@ impl Mod {
 			Self::Formats => &["portrait", "vertical", "dual", "phones"],
 			Self::Studio => &["cue", "take", "preview", "next"],
 			Self::Multiview => &["monitor", "tiles"],
-			Self::Remote => &["phone", "pair", "qr"],
 			Self::Graph => &["wires", "nodes", "map"],
 			Self::Linked => &["linked", "independent", "copy", "shared"],
 			Self::Guests => &["guest", "room", "invite", "interview", "podcast"],
@@ -188,10 +180,10 @@ mod tests {
 	fn load_replaces() {
 		let mods = Mods::default();
 		mods.set(Mod::Studio, true);
-		mods.load(&[Mod::Remote, Mod::Audio]);
+		mods.load(&[Mod::Formats, Mod::Guests]);
 		assert_eq!(
 			mods.saved(),
-			[Mod::Audio, Mod::Remote],
+			[Mod::Guests, Mod::Formats],
 			"only those, in the page's order"
 		);
 	}

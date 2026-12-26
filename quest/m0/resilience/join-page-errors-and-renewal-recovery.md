@@ -7,9 +7,7 @@ errors instead of silently stopping renewals until JWT expiry and surfaces
 WebCodecs camera/screen encoder errors alongside `Watch.Player` video/audio
 decoder and renderer failures.
 
-Non-goals: fixing `js/join/src/remote.ts` or `rs/moq-studio/src/guests/remote.rs`
-(scheduled for deletion in [Delete Phone Remote](/quest/m0/prune/drop-phone-remote.md)),
-clearing `connection.error` on transient disconnects (`@moq/net` only sets
+Non-goals: clearing `connection.error` on transient disconnects (`@moq/net` only sets
 `connection.error` after retrying stops permanently for a URL, not on
 transient drops), or adding microphone/screen-audio encoder errors to
 `@moq/room` inside this repository (tracked upstream in
@@ -70,7 +68,3 @@ Validation: `just ci` and `js/join` `bun test` / `bun run check` / `bun run buil
 ## Required
 
 - [Pin current moq](/quest/m0/pin-moq.md) - brings in `@moq/room` `local.camera.error`/`retry`, `local.screen.error`/`retry`, and `screen.source.out.state` auto-disable
-
-## Related
-
-- [Delete Phone Remote](/quest/m0/prune/drop-phone-remote.md) - removes `js/join/src/remote.ts` and `desk.ts`

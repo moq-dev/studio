@@ -119,8 +119,7 @@ mod-pictures:
     declare -A views=(
         [guests]=add_guests [audio]=mix [review]=review_picked [studio]=build_studio
         [layout]=build_slots [formats]=build_dual [multiview]=multiview
-        [remote]=settings_remote_paired [graph]=graph
-        [linked]=build_linked
+        [graph]=graph [linked]=build_linked
     )
     mkdir -p target
     dir=$(mktemp -d -p target)
