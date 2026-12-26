@@ -39,15 +39,11 @@ adapter plus global `static ROUTE` workaround in `hotkeys/native.rs`.
   from `rs/moq-studio/Cargo.toml:162`.
 - Verify `cargo tree --locked --target x86_64-pc-windows-msvc -p moq-studio --features release -i windows-sys@0.59.0`
   and `-i crossbeam-channel` print nothing, run `just ci`, and dispatch
-  `nightly.yml` on the PR branch (calling `macos-check.yml` and
-  `windows-build.yml`, which are `workflow_call`-only) so both platform
+  `nightly.yml` on the PR branch (calling `windows-build.yml` and
+  `macos-check.yml`, which is `workflow_call`-only) so both platform
   implementations compile and pass tests.
 
 ## Hosts
 
 - macos - compiles and tests Carbon global hotkey FFI
 - windows - compiles and tests Win32 `RegisterHotKey` FFI
-
-## Required
-
-- [Close feature-matrix, Windows CI, and ignored-test filter blind spots](/quest/m0/dev-quality/ci-feature-and-windows-checks.md) - makes `windows-build.yml` run `just check-rust && just test-rust` instead of only `cargo build` so `nightly.yml` verifies Windows hotkey tests
