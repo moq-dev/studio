@@ -69,5 +69,5 @@ Validation: `just ci` and `just render-sw` pass.
 
 ## Related
 
-- [Follow all connected failover relays with Allocator::lowest](/quest/m0/resilience/failover-bandwidth-allocator.md) - sibling `engine/air.rs` quest gated on `pin-moq`
+- [Follow all connected failover relays with Allocator::lowest](/quest/m0/resilience/failover-bandwidth-allocator.md) - sibling `engine/air.rs` quest
 - [Delete viewer-side composition, --watch, and Published scenes](/quest/m0/prune/drop-compose-and-published.md) - trims `Composed`/`forward` inside `air.rs`

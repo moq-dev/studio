@@ -19,7 +19,7 @@ Vulkan encode forward, from its m5 to m3 with the studio as its consumer
 accepting 30 fps on AMD until then). This machine's RADV (Nix Mesa 26.3,
 RDNA2 iGPU) exposes `VK_KHR_video_encode_h264` and `_h265`.
 
-[Pin current moq](/quest/m0/pin-moq.md) brings in moq-video's AMD Vulkan Video
+The pinned moq includes moq-video's AMD Vulkan Video
 encoder ([6e9e4cb2a3](https://github.com/moq-dev/moq/commit/6e9e4cb2a3)). The
 encoder is behind its own moq-video feature, and the studio takes moq-video
 without default features, so this quest forwards the feature (beside `vaapi`
@@ -31,7 +31,3 @@ encoder reading the canvas on the GPU, not the readback route.
 ## Hosts
 
 - linux - the Radeon is on the maintainer's Fedora desktop
-
-## Required
-
-- [Pin current moq](/quest/m0/pin-moq.md) - brings in moq-video's AMD Vulkan encoder

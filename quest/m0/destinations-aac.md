@@ -26,4 +26,3 @@ Decided 2026-10-22 with the maintainer, carried from that quest:
 ## Required
 
 - [Destinations](/quest/m0/destinations.md) - the egress library and the per-destination codec choice AAC joins
-- [Pin current moq](/quest/m0/pin-moq.md) - AAC on macOS and Windows

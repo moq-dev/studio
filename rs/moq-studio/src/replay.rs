@@ -257,7 +257,7 @@ pub async fn save(take: Take, dir: &Path, show: &str) -> anyhow::Result<PathBuf>
 		let source = moq_mux::Source::new(moq_tokio::origin::spawn().consume(), broadcast);
 		// A take is history, so nothing in it is late.
 		let mut export = moq_mux::container::mp4::Export::new(source, catalog)
-			.with_delay(moq_mux::container::Delay { min: None, max: None });
+			.with_delay(moq_mux::container::Delay::default().with_max(None));
 		while let Some(data) = export.next().await? {
 			file.write_all(&data).await?;
 		}
@@ -402,7 +402,9 @@ mod tests {
 		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
 		let mut config = moq_video::encode::Config::new(64, 64, moq_video::FrameRate::new(30, 1).unwrap());
 		config.backend = moq_video::encode::Backend::Software;
-		let rendition = config.probe().await.unwrap();
+		let mut rendition = config.probe().await.unwrap();
+		// The synthetic timestamps below swap each P frame with one B frame.
+		rendition.reorder = Some(1);
 		let reserved = catalog.reserve().with_interval(config.effective_join());
 		let track = broadcast.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
 		let mut producer = moq_video::encode::Publisher::new(track, reserved, rendition).unwrap();

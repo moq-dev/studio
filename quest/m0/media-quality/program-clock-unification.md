@@ -75,10 +75,6 @@ Implementation steps:
 
 Validation: `just ci` passes.
 
-## Required
-
-- [Pin current moq](/quest/m0/pin-moq.md) - brings in `moq_audio::encode::Clock::Host`
-
 ## Related
 
 - [Bound audio bus advance per tick and skip cleanly across host sleep jumps](/quest/m0/resilience/bounded-audio-clock-advance.md) - skips `bus::Driver` cleanly across suspend jumps

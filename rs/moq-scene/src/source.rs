@@ -1300,8 +1300,8 @@ impl Driver {
 			Ok(())
 		}
 		.await;
-		if let (Some(video), Err(err)) = (track, &result) {
-			video.abort(err);
+		if let (Some(video), Err(_)) = (track, &result) {
+			video.abort();
 		}
 		result
 	}
@@ -1312,7 +1312,7 @@ impl Driver {
 		tracing::warn!(source = %self.name, %err, "cannot encode the source");
 		self.fail_track(Status::Failed(err.to_string()));
 		if let Some(video) = track.take() {
-			video.abort(&err);
+			video.abort();
 		}
 	}
 
@@ -1334,8 +1334,8 @@ impl Driver {
 			async { channel.run().await.map_err(Error::from) },
 			heard
 		);
-		if let (Some(audio), Err(err)) = (track, &result) {
-			audio.abort(err);
+		if let (Some(audio), Err(_)) = (track, &result) {
+			audio.abort();
 		}
 		result.map(|_| ())
 	}
@@ -1357,7 +1357,7 @@ impl Driver {
 			{
 				tracing::warn!(source = %self.name, %err, "cannot encode the source");
 				self.fail_track(Status::Failed(err.to_string()));
-				track.take().expect("encoding").abort(&err);
+				track.take().expect("encoding").abort();
 			}
 		}
 	}
@@ -1614,10 +1614,7 @@ impl Driver {
 		let mut options = moq_video::decode::Options::new();
 		options.start = moq_video::decode::Start::Latest;
 		options.decoder.output = self.context.output;
-		options.delay = moq_video::decode::Delay {
-			min: Some(VIDEO_DELAY),
-			max: Some(LAYER_DELAY),
-		};
+		options.delay.max = Some(LAYER_DELAY);
 		let mut priorities = self.priority.clone();
 		let video = |priority: i8| hang::catalog::PRIORITY.video.saturating_add(priority);
 		options.priority = video(*priorities.borrow_and_update());
@@ -1679,10 +1676,7 @@ impl Driver {
 		let bus = self.context.bus.config();
 		let mut options = moq_audio::decode::Options::new();
 		options.start = moq_audio::decode::Start::Latest;
-		options.delay = moq_audio::decode::Delay {
-			min: None,
-			max: Some(LAYER_DELAY),
-		};
+		options.delay.max = Some(LAYER_DELAY);
 		options.output.format = moq_audio::Format::F32;
 		options.output.sample_rate = Some(bus.sample_rate);
 		options.output.layout = Some(bus.layout);
@@ -1848,10 +1842,7 @@ impl Driver {
 		let mut options = moq_video::decode::Options::new();
 		options.start = moq_video::decode::Start::Latest;
 		options.decoder.output = self.context.output;
-		options.delay = moq_video::decode::Delay {
-			min: Some(VIDEO_DELAY),
-			max: Some(max),
-		};
+		options.delay.max = Some(max);
 		let mut consumer = moq_video::decode::Consumer::new(broadcast, &config, name, options).await?;
 		// A replacement track's stamps need not continue the old one's: its
 		// hold starts afresh.
@@ -1907,10 +1898,7 @@ impl Driver {
 		let bus = self.context.bus.config();
 		let mut options = moq_audio::decode::Options::new();
 		options.start = moq_audio::decode::Start::Latest;
-		options.delay = moq_audio::decode::Delay {
-			min: None,
-			max: Some(MAX_DELAY),
-		};
+		options.delay.max = Some(MAX_DELAY);
 		options.output.format = moq_audio::Format::F32;
 		options.output.sample_rate = Some(bus.sample_rate);
 		options.output.layout = Some(bus.layout);
@@ -2514,7 +2502,7 @@ impl Driver {
 					if let Err(err) = track.write(&samples, due, gap) {
 						tracing::warn!(source = %self.name, %err, "cannot encode the source");
 						self.fail_track(Status::Failed(err.to_string()));
-						sound.track.take().expect("encoding").abort(&err);
+						sound.track.take().expect("encoding").abort();
 					}
 				}
 				samples = next_samples(consumer).await?;
@@ -2577,7 +2565,8 @@ impl Driver {
 	fn pictures(&self) -> moq_video::decode::Options {
 		let mut options = moq_video::decode::Options::new();
 		options.decoder.output = self.context.output;
-		options.delay = REPLAY;
+		// Read history in full, skipping nothing as late.
+		options.delay.max = None;
 		options
 	}
 
@@ -2586,7 +2575,7 @@ impl Driver {
 	fn sounds(&self) -> moq_audio::decode::Options {
 		let bus = self.context.bus.config();
 		let mut options = moq_audio::decode::Options::new();
-		options.delay = REPLAY;
+		options.delay.max = None;
 		options.output.format = moq_audio::Format::F32;
 		options.output.sample_rate = Some(bus.sample_rate);
 		options.output.layout = Some(bus.layout);
@@ -2700,13 +2689,6 @@ fn framerate(config: &VideoConfig) -> moq_video::FrameRate {
 		.and_then(|rate| moq_video::FrameRate::new(rate.round() as u32, 1).ok())
 		.unwrap_or_else(|| moq_video::FrameRate::new(30, 1).expect("a valid frame rate"))
 }
-
-/// How a replay or media source reads its broadcast: from the first group,
-/// where its tracks declare they start, skipping nothing as late, since all of
-/// it is history.
-/// Neither bound stated, so a range from the oldest group stays history,
-/// delivered in full, rather than joining live.
-const REPLAY: moq_mux::container::Delay = moq_mux::container::Delay { min: None, max: None };
 
 /// The best enabled rendition the broadcast serves itself, of `renditions`
 /// ranked best first.
@@ -3225,25 +3207,26 @@ pub(crate) mod test {
 			let publication = origin.route(path, moq_net::origin::RouteOptions::hidden()).unwrap();
 			let mut broadcast = publication.broadcast().clone();
 			let mut catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
-			let mut track = broadcast.create_track("still.png", None).unwrap();
+			let track = broadcast.create_track("still.png", None).unwrap();
 			let pixel = image::RgbaImage::from_raw(1, 1, rgba.to_vec()).unwrap();
 			let mut png = std::io::Cursor::new(Vec::new());
 			pixel.write_to(&mut png, image::ImageFormat::Png).unwrap();
 			track
-				.write_frame(moq_net::frame::Frame::new(
+				.append_group(moq_net::frame::Frame::new(
 					moq_net::Timestamp::unscaled(0),
 					bytes::Bytes::from(png.into_inner()),
 				))
+				.unwrap()
+				.finish_at(1)
 				.unwrap();
 			let mut still = hang::catalog::BinaryConfig::new(hang::catalog::Mode::Snapshot);
 			still.mime = Some("image/png".into());
-			let at = catalog.next_timestamp();
 			catalog
 				.mutate(
 					|root| {
 						root.binary.tracks.insert("still.png".into(), still);
 					},
-					at,
+					None,
 				)
 				.unwrap();
 			publication.announce().unwrap();
@@ -3641,13 +3624,12 @@ mod tests {
 			let point = |catalog: &mut moq_mux::catalog::Producer, track: &str| {
 				let mut config = hang::catalog::AudioConfig::new(hang::catalog::AudioCodec::Opus, 48_000, 2);
 				config.track = Some(track.into());
-				let at = catalog.next_timestamp();
 				catalog
 					.mutate(
 						|catalog| {
 							catalog.audio.renditions.insert("audio".into(), config);
 						},
-						at,
+						None,
 					)
 					.unwrap();
 			};
@@ -3684,13 +3666,12 @@ mod tests {
 			let mut catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
 			let mut config = hang::catalog::AudioConfig::new(hang::catalog::AudioCodec::Opus, 48_000, 2);
 			config.broadcast = Some(moq_net::path::Relative::new("../other").unwrap());
-			let at = catalog.next_timestamp();
 			catalog
 				.mutate(
 					|catalog| {
 						catalog.audio.renditions.insert("audio".into(), config);
 					},
-					at,
+					None,
 				)
 				.unwrap();
 			publication.announce().unwrap();
@@ -3751,7 +3732,7 @@ mod tests {
 			let input = moq_audio::encode::Input::default();
 			let mut options = moq_audio::encode::Options::default();
 			options.config = moq_audio::encode::Config::from_input(moq_audio::encode::Codec::Pcm, &input);
-			moq_audio::encode::Producer::new(&mut broadcast, catalog.clone(), input, &options).unwrap()
+			moq_audio::encode::Producer::new(&broadcast, catalog.clone(), input, &options).unwrap()
 		});
 		publication.announce().unwrap();
 		Live {

@@ -11,7 +11,7 @@ import * as Net from "@moq/net";
 import { Effect, type Getter } from "@moq/signals";
 
 /** The version that presents a token on a live session, and the only one the page offers. */
-export const VERSION = "moq-lite-07-wip";
+export const VERSION = "moq-lite-07";
 
 /**
  * Where the studio publishes `name`'s tokens in `generation`: `Room::renewal_path` in
@@ -47,11 +47,12 @@ export function follow(
 			effect.cleanup(() => track.close());
 			effect.spawn(async () => {
 				for (;;) {
-					const group = await effect.race(track.recvGroup());
+					const group = await effect.race([track.recvGroup()]);
 					if (!group) return;
 					let token: string | undefined;
 					try {
-						token = await effect.race(group.readString());
+						const frame = await effect.race([group.readFrame()]);
+						token = frame && new TextDecoder().decode(frame.payload);
 					} catch (err) {
 						// A group a newer token superseded before it completed: read that one.
 						if (err instanceof Net.Errors.Stream && err.code === Net.StreamCode.Old) continue;

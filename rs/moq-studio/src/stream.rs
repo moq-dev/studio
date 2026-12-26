@@ -466,12 +466,10 @@ impl Stream {
 		}
 	}
 
-	/// The client flags with the relay's address, for the guests' room, which
-	/// takes none of its credentials.
+	/// The client flags, for the guests' room, which takes none of the
+	/// relay's address or credentials.
 	pub fn client(&self) -> moq_tokio::connect::Config {
-		let mut client = self.client.clone();
-		client.url = self.relay().cloned();
-		client
+		self.client.clone()
 	}
 
 	/// The QUIC tuning every relay is dialed with.
@@ -512,11 +510,11 @@ impl Stream {
 					});
 				}
 				clients.retain(|cached| cached.url != url);
-				let mut config = self.client.clone();
-				config.url = Some(url.clone());
-				config.tokens = tokens.clone();
-				let client = config
+				let client = self
+					.client
+					.clone()
 					.init(self.quic.clone())
+					.map(|client| client.with_credentials(tokens.clone()))
 					.with_context(|| format!("cannot set up the relay {}", crate::engine::air::endpoint(&url)))?;
 				clients.push(Cached {
 					url: url.clone(),
