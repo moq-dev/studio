@@ -10,6 +10,13 @@ fixed here.
 
 ## Plan
 
+Tried 2026-12-26 (maintainer and agent, on an M5 Pro with macOS 27.2.1 and
+v0.0.1): one approval installed the extension without a reboot, macOS listed
+the camera, and `kcfg` and `krdg` read back. Turning the camera on again then
+failed with `no camera 6B1D0F4E-...`: the extension named no legacy device id,
+so macOS listed the camera by one it made up. That is fixed, and no picture
+has reached an app yet.
+
 moq-dev/studio#217 added the extension without running it: installing a
 system extension takes the release's Developer ID profile and a person's
 approval, which no runner has. Check first what it assumed:
@@ -33,4 +40,4 @@ approval, which no runner has. Check first what it assumed:
 
 ## Waiting
 
-- Maintainer: on an Apple silicon Mac, install the [latest release](https://github.com/moq-dev/studio/releases/latest) (v0.0.1 or later) to Applications, turn on Settings > Destinations > Virtual camera (Settings > Advanced in v0.0.1), allow the extension in System Settings > General > Login Items & Extensions > Camera Extensions, turn the camera on again, and pick "kixel.live Studio" in FaceTime or Photo Booth, and report what it showed. Only a person can approve a system extension (System Settings asks for the user's password or Touch ID), and no CI runner can install one. Check: `systemextensionsctl list` shows `live.kixel.studio.camera` as `[activated enabled]`.
+- Maintainer: on an Apple silicon Mac, install the first release after v0.0.1 to Applications, turn on Settings > Destinations > Virtual camera, allow the extension in System Settings > General > Login Items & Extensions > Camera Extensions if asked, turn the camera off and on again, and pick "kixel.live Studio" in FaceTime or Photo Booth, and report what it showed. Only a person can approve a system extension (System Settings asks for the user's password or Touch ID), and only a release's signature lets it install. `mini` already allows v0.0.1's, so updating there also tests the replacement. Check: `systemextensionsctl list` shows the new version of `live.kixel.studio.camera` as `[activated enabled]`, and the app shows the program.
