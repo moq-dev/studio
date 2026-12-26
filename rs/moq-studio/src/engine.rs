@@ -1007,7 +1007,7 @@ pub(crate) const AUDIO_PERIOD: Duration = Duration::from_millis(10);
 /// The longest [`Engine::close`] waits for the sources to stop and the relays
 /// to drain, so a source or relay that never answers cannot hold up quitting.
 /// Each relay session bounds its own drain at about a second.
-const CLOSE: Duration = Duration::from_secs(3);
+pub(crate) const CLOSE: Duration = Duration::from_secs(3);
 
 /// Everything starting the engine takes besides the scene file.
 #[derive(Clone)]
@@ -1299,11 +1299,17 @@ impl Engine {
 		}
 		self.program.finish();
 		// Taken out first, so the wait holds no lock the window draws with.
-		let browser = {
+		let (camera, browser) = {
 			let mut state = self.state.lock().unwrap();
 			state.sources.stop();
-			state.sources.context().browser.clone()
+			(state.camera.take(), state.sources.context().browser.clone())
 		};
+		// Include cameras already turned off in Settings. Only shutdown
+		// waits for the threads to release their GPU readbacks.
+		drop(camera);
+		if !crate::vcam::drain_closing(CLOSE) {
+			tracing::warn!(timeout = ?CLOSE, "quitting before the virtual camera stopped");
+		}
 		if let Some(browser) = browser {
 			browser.stop();
 		}
@@ -3183,6 +3189,56 @@ mod tests {
 				handlers
 			})
 			.collect()
+	}
+
+	/// Exit owns an unpolled opening, even if its result arrives after the
+	/// wait expired. The real quit path must run outside the task's block_on.
+	#[test]
+	#[ignore = "needs a GPU device; run by just render-sw"]
+	fn quitting_during_opening_releases_the_show() {
+		let runtime = tokio::runtime::Runtime::new().unwrap();
+		let _entered = runtime.enter();
+		let gpu = runtime.block_on(Gpu::new(Gpu::BACKENDS)).expect("a GPU");
+		for late in [false, true] {
+			let dir = tempfile::tempdir().unwrap();
+			let path = dir.path().join("show.toml");
+			let (autosave, _) = Autosave::open(path.clone()).unwrap();
+			let engine = runtime
+				.block_on(start(gpu.clone(), Vec::new(), dir.path(), autosave, red_canvas()))
+				.unwrap();
+			let mut dropped = engine.dropped.subscribe();
+			let stopped = engine.stopped.subscribe();
+			let stream = crate::stream::Stream::load(
+				&path,
+				Default::default(),
+				Default::default(),
+				Default::default(),
+				crate::stream::Credentials::memory(),
+			)
+			.unwrap();
+			let started = crate::Started::default();
+			let (send, receive) = tokio::sync::oneshot::channel();
+			started.open(runtime.handle(), move || async move {
+				receive.await.unwrap();
+				(None, Ok((engine, stream)))
+			});
+			assert!(started.poll().is_none());
+			if late {
+				assert!(started.finish_opening(Duration::ZERO).is_none());
+				send.send(()).unwrap();
+			} else {
+				send.send(()).unwrap();
+				started.opening.lock().unwrap().as_mut().unwrap().wait();
+				crate::quit(started.take().expect("the unpolled engine"), runtime.handle()).unwrap();
+			}
+			assert!(started.take().is_none());
+			let closed = runtime
+				.block_on(kio::clock::timeout(TIMEOUT, dropped.changed()))
+				.unwrap();
+			assert!(closed.is_err(), "the engine dropped");
+			assert!(*stopped.borrow(), "quit stopped the engine");
+			assert!(crate::inuse::take(&path).unwrap().is_some(), "the show is free");
+		}
 	}
 
 	/// A source on program whose picture went dark and then stalled is
@@ -5503,6 +5559,9 @@ mod tests {
 		drop(shows(&engine, moq_video::Size::new(320, 180), RED).await);
 		engine.set_camera(false).expect("the camera turns off");
 		assert!(engine.state.lock().unwrap().camera().is_none());
+		engine.set_camera(true).expect("the camera turns back on");
 		engine.stop();
+		assert!(engine.state.lock().unwrap().camera().is_none());
+		assert!(crate::vcam::drain_closing(Duration::ZERO), "both cameras ended");
 	}
 }

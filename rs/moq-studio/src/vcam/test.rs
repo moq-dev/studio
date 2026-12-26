@@ -1,0 +1,52 @@
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use super::*;
+
+struct SinkThatShouldNotWrite;
+
+impl Sink for SinkThatShouldNotWrite {
+	fn write(&mut self, _: &[u8]) -> anyhow::Result<()> {
+		panic!("a failed camera must stop before writing another picture")
+	}
+}
+
+#[test]
+fn backend_failure_wakes_run_and_ends_the_thread() {
+	let (work, pending) = mpsc::channel();
+	let work = Arc::new(work);
+	let shared = Arc::new(Shared {
+		wake: Arc::downgrade(&work),
+		..Default::default()
+	});
+	let ended = Arc::new(Ended::default());
+	let thread_ended = ended.clone();
+	let thread_shared = shared.clone();
+	let thread = std::thread::spawn(move || {
+		let _ended = EndOnDrop(thread_ended);
+		run(pending, Box::new(SinkThatShouldNotWrite), &thread_shared);
+	});
+
+	shared.fail("the backend failed");
+	assert!(
+		ended.wait_timeout(crate::engine::CLOSE),
+		"no further frame or drop is needed"
+	);
+	thread.join().expect("the camera thread exits");
+	assert!(ended.done(), "the failure signals the camera thread's end");
+}
+
+#[test]
+fn drain_closing_keeps_a_thread_after_its_bound() {
+	let ended = Arc::new(Ended::default());
+	CLOSING.lock().unwrap().push(ended.clone());
+	assert!(!drain_closing(Duration::ZERO));
+	assert_eq!(CLOSING.lock().unwrap().len(), 1);
+
+	{
+		let _ended = EndOnDrop(ended);
+	}
+	assert!(drain_closing(Duration::ZERO));
+	assert!(CLOSING.lock().unwrap().is_empty());
+}

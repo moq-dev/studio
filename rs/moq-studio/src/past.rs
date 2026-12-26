@@ -156,6 +156,14 @@ impl Past {
 	}
 }
 
+impl Drop for Past {
+	fn drop(&mut self) {
+		// No page can ask again. Release its engine without waiting out LINGER.
+		self.shared.watch.lock().unwrap().running = false;
+		self.shared.wake.notify_one();
+	}
+}
+
 /// Take the window of `of` once, on a decoder of its own, as the thread does.
 #[cfg(test)]
 pub fn sample(engine: &Engine, of: &Of) -> View {
@@ -167,7 +175,7 @@ fn run(shared: &Shared) {
 	let mut decoding = Decoding::default();
 	let mut watch = shared.watch.lock().unwrap();
 	loop {
-		if watch.seen.elapsed() > LINGER {
+		if !watch.running || watch.seen.elapsed() > LINGER {
 			watch.running = false;
 			return;
 		}
@@ -176,7 +184,7 @@ fn run(shared: &Shared) {
 		let view = decoding.sample(&shared.engine, &of);
 		watch = shared.watch.lock().unwrap();
 		watch.view = Arc::new(view);
-		if watch.of == of {
+		if watch.running && watch.of == of {
 			watch = shared.wake.wait_timeout(watch, PERIOD).unwrap().0;
 		}
 	}

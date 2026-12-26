@@ -2111,9 +2111,11 @@ fn the_show_menu_switches_shows() {
 	studio.controls().go_live().expect("going live starts");
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, async {
-			while engine.on_air().live().is_none() {
-				kio::clock::sleep(Duration::from_millis(20)).await;
-			}
+			engine
+				.on_air_changes()
+				.wait_for(|air| air.live().is_some())
+				.await
+				.unwrap();
 		}))
 		.expect("the studio goes live");
 
@@ -2128,28 +2130,20 @@ fn the_show_menu_switches_shows() {
 
 	// Each switch ends the open show, and opens the next.
 	let switch = |harness: &mut Harness<'_, Window>, closed: Arc<engine::Engine>| {
+		// The opening screen can draw while the previous show is still held.
+		let weak = Arc::downgrade(&closed);
 		// Outside the runtime, which ending the show blocks on.
 		harness.run_steps(2);
-		runtime
-			.block_on(kio::clock::timeout(SETTLE, async {
-				while started.get().is_none_or(|open| Arc::ptr_eq(&open, &closed)) {
-					harness.step();
-					kio::clock::sleep(Duration::from_millis(20)).await;
-				}
-			}))
-			.expect("the next show opens");
-		harness.step();
-		assert!(matches!(harness.state().app, App::Studio(_)));
-		// Nothing of the show outlives it: not its tasks, its threads, its hotkeys.
-		let weak = Arc::downgrade(&closed);
+		assert!(matches!(harness.state().app, App::Opening(_)));
 		drop(closed);
-		runtime
-			.block_on(kio::clock::timeout(SETTLE, async {
-				while weak.upgrade().is_some() {
-					kio::clock::sleep(Duration::from_millis(20)).await;
-				}
-			}))
-			.expect("something still holds the closed show's engine");
+		started.opening.lock().unwrap().as_mut().expect("opening").wait();
+		// One frame installs the studio and the next draws its controls.
+		harness.run_steps(2);
+		assert!(
+			weak.upgrade().is_none(),
+			"something still holds the closed show's engine"
+		);
+		assert!(matches!(harness.state().app, App::Studio(_)));
 		started.get().unwrap()
 	};
 

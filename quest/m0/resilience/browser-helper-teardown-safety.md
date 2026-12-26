@@ -52,6 +52,5 @@ Validation: `just ci` and `just render-sw` pass.
 
 ## Related
 
-- [Fix vcam teardown drain, zombie vcam nodes, and mid-opening quit leaks](/quest/m0/resilience/ordered-shutdown-and-thread-joins.md) - sibling teardown safety quest
 - [Fix CEF audio channel-count OOB read in browser helper](/quest/m0/resilience/cef-audio-bounds.md) - sibling `browser/host.rs` safety fix
 - [Zero-copy CEF browser texture ring, non-blocking GPU completion, and shared-memory fallback](/quest/m0/perf/browser-zero-copy-ring.md) - future browser IPC redesign

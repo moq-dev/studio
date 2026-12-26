@@ -13,7 +13,8 @@
 //! the backend.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
+use std::time::Duration;
 
 use anyhow::Context;
 use moq_scene::Canvas;
@@ -23,6 +24,8 @@ use moq_video::render::readback::{Pending, Readback};
 mod macos;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 mod pipewire;
+#[cfg(test)]
+mod test;
 #[cfg(target_os = "linux")]
 mod v4l2;
 
@@ -35,8 +38,7 @@ pub struct Camera {
 	/// The canvas the backend was opened for.
 	canvas: Canvas,
 	readback: Readback,
-	/// `None` once dropping.
-	work: Option<mpsc::Sender<Work>>,
+	work: Option<Arc<mpsc::Sender<Work>>>,
 	/// Set once the `vcam` thread, and the backend with it, has ended.
 	ended: Arc<Ended>,
 	shared: Arc<Shared>,
@@ -44,6 +46,8 @@ pub struct Camera {
 
 /// What the program clock hands the `vcam` thread.
 enum Work {
+	/// Wake the camera thread after its backend reports a failure.
+	Failed,
 	/// A copy on its way back from the GPU. Unbounded in the channel
 	/// only in name: the readback lends out at most [`Readback::DEPTH`] at once.
 	Picture(Pending),
@@ -67,13 +71,20 @@ struct Shared {
 	failed: AtomicBool,
 	/// Why the camera stopped, if it did.
 	error: Mutex<Option<String>>,
+	/// Wake a stalled receiver on callback failure without keeping the
+	/// channel open after the camera drops.
+	wake: Weak<mpsc::Sender<Work>>,
 }
 
 impl Shared {
 	fn fail(&self, err: impl std::fmt::Display) {
 		tracing::error!(%err, "virtual camera stopped");
 		self.error.lock().unwrap().get_or_insert_with(|| err.to_string());
-		self.failed.store(true, Ordering::Relaxed);
+		if !self.failed.swap(true, Ordering::Relaxed)
+			&& let Some(work) = self.wake.upgrade()
+		{
+			let _ = work.send(Work::Failed);
+		}
 	}
 
 	fn failed(&self) -> bool {
@@ -132,17 +143,16 @@ impl Camera {
 	/// refused in [`Status::error`].
 	pub fn open(device: &wgpu::Device, queue: &wgpu::Queue, canvas: Canvas) -> anyhow::Result<Self> {
 		let readback = Readback::new(device, queue, size(canvas))?;
-		let shared = Arc::new(Shared::default());
-
 		let (work, pending) = mpsc::channel();
+		let work = Arc::new(work);
+		let shared = Arc::new(Shared {
+			wake: Arc::downgrade(&work),
+			..Default::default()
+		});
 		let ended = Arc::new(Ended::default());
 		// Taken here, before this camera can be dropped itself, so it waits
 		// only for cameras turned off before it turned on.
-		let closing = {
-			let mut closing = CLOSING.lock().unwrap();
-			closing.retain(|ended| !ended.done());
-			closing.clone()
-		};
+		let closing = closing();
 		{
 			let shared = shared.clone();
 			let ended = ended.clone();
@@ -220,7 +230,7 @@ impl Camera {
 
 impl Drop for Camera {
 	fn drop(&mut self) {
-		// Ends the thread, which removes the camera once its backend returns.
+		// Dropping the sender ends the thread once its backend returns.
 		// That may wait on the system for seconds, as macOS finding the camera
 		// extension's does, and this runs on the UI's thread, so the next
 		// camera to open waits for it instead.
@@ -229,9 +239,24 @@ impl Drop for Camera {
 	}
 }
 
-/// Wait for earlier opens to release the device before reopening it.
-/// Only the camera thread waits, so turning the camera off never blocks the UI.
+/// Threads whose devices must close before the next open or studio exit.
 static CLOSING: Mutex<Vec<Arc<Ended>>> = Mutex::new(Vec::new());
+
+/// Never hold the list across a wait. A drop can still register, and a
+/// concurrent open must see every unfinished close, even after a timeout.
+fn closing() -> Vec<Arc<Ended>> {
+	let mut closing = CLOSING.lock().unwrap();
+	closing.retain(|ended| !ended.done());
+	closing.clone()
+}
+
+/// Give all the cameras still closing one shutdown budget.
+pub(crate) fn drain_closing(timeout: Duration) -> bool {
+	let start = kio::clock::now();
+	closing()
+		.iter()
+		.all(|ended| ended.wait_timeout(timeout.saturating_sub(start.elapsed())))
+}
 
 /// Whether a camera's thread has ended.
 #[derive(Default)]
@@ -250,6 +275,12 @@ impl Ended {
 		while !*done {
 			done = self.changed.wait(done).unwrap();
 		}
+	}
+
+	fn wait_timeout(&self, timeout: Duration) -> bool {
+		let done = self.done.lock().unwrap();
+		let (done, _) = self.changed.wait_timeout_while(done, timeout, |done| !*done).unwrap();
+		*done
 	}
 }
 
@@ -330,7 +361,12 @@ fn backend(
 /// Hand each copy to the camera until it is dropped or fails.
 fn run(pending: mpsc::Receiver<Work>, mut sink: Box<dyn Sink>, shared: &Arc<Shared>) {
 	while let Ok(work) = pending.recv() {
+		// A callback may have failed with a picture or reopen already queued.
+		if shared.failed() {
+			return;
+		}
 		let result = match work {
+			Work::Failed => return,
 			Work::Picture(pending) => pending
 				.wait()
 				.context("reading the picture back")

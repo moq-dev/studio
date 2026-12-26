@@ -67,7 +67,7 @@ pub fn run(scenes: Option<PathBuf>, opener: show::Opener, socket: Socket) -> any
 		exiting: Default::default(),
 		control: Some(control),
 	};
-	window.open(target, instead);
+	window.open(target, instead, None);
 	let result = drive(&mut window, ctx, woken);
 
 	// A settings edit still being typed saves on the way out, as on quit.
@@ -75,10 +75,11 @@ pub fn run(scenes: Option<PathBuf>, opener: show::Opener, socket: Socket) -> any
 		App::Studio(studio) => studio.flush_settings(),
 		_ => Ok(()),
 	};
-	let engine = window.started.take();
+	let started = window.started.clone();
 	let failed = window.failed.lock().unwrap().take();
+	// Dropping Opening cancels a wait for another studio's show lock.
 	drop(window);
-	let saved = engine.map(|engine| crate::quit(engine, &runtime));
+	let saved = started.take().map(|engine| crate::quit(engine, &runtime));
 	// As a window's exit does, so a rename under way lands before the
 	// process ends, and none starts.
 	show::settle();

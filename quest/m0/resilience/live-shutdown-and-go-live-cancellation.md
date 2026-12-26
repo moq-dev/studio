@@ -16,8 +16,7 @@ Non-goals: partial-init `LiftScope` rollback inside `Engine::lift` and the
 [Clean up Engine::lift partial-init leaks and add Controls::go_live panic guard](/quest/m0/resilience/lift-rollback-and-go-live-guard.md)),
 multi-relay failover bandwidth allocation (owned by
 [Follow all connected failover relays with Allocator::lowest](/quest/m0/resilience/failover-bandwidth-allocator.md)),
-`vcam` / `App::Opening` shutdown (owned by
-[Fix vcam teardown drain, zombie vcam nodes, and mid-opening quit leaks](/quest/m0/resilience/ordered-shutdown-and-thread-joins.md)),
+`vcam` / `App::Opening` shutdown,
 or `Weak<Controls>`-across-keyring-prompt dances and deferred `flush_settings`
 rollback state machines (dropped as over-hardening; `Controls` follow threads
 are replaced cleanly by structural lifecycle simplification).
@@ -90,4 +89,3 @@ Validation: `just ci` and `just render-sw` pass.
 
 - [Clean up Engine::lift partial-init leaks and add Controls::go_live panic guard](/quest/m0/resilience/lift-rollback-and-go-live-guard.md) - sibling `engine/air.rs` and `controls.rs` rollback/unwind guards
 - [Follow all connected failover relays with Allocator::lowest](/quest/m0/resilience/failover-bandwidth-allocator.md) - sibling dual-relay failover fix in `engine/air.rs`
-- [Fix vcam teardown drain, zombie vcam nodes, and mid-opening quit leaks](/quest/m0/resilience/ordered-shutdown-and-thread-joins.md) - sibling shutdown drain fixes

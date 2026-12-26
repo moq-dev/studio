@@ -9,14 +9,11 @@ and recording-starting action (including the hotkey thread's `Action::Scene`
 path) once closing begins, and off-air encoder probes (`probe::probe`) cancel
 promptly on `Ready::drop` or `Engine::stop` and hold `Arc<Engine>` so
 `Engine::release` waits for them on quit (and automatically on show switches
-once
-[Fix vcam teardown drain, zombie vcam nodes, and mid-opening quit leaks](/quest/m0/resilience/ordered-shutdown-and-thread-joins.md)
-adds `Engine::release()` to `Window::leave`) without any detached probe thread
+once `Engine::release()` is in `Window::leave`) without any detached probe thread
 submitting GPU/encoder work after `main()` exits.
 
 Non-goals: calling `Engine::release()` inside `Window::leave` or draining
-`App::Opening` on exit (owned by
-[Fix vcam teardown drain, zombie vcam nodes, and mid-opening quit leaks](/quest/m0/resilience/ordered-shutdown-and-thread-joins.md)),
+`App::Opening` on exit,
 or cancelling in-flight `Engine::go_live` / `"follow"` threads (owned by
 [Cancel in-flight go-live on stop, guarantee unwatch on close, and block post-stop relay follows](/quest/m0/resilience/live-shutdown-and-go-live-cancellation.md)).
 
@@ -42,7 +39,7 @@ Implementation steps:
 3. **Make off-air `probe::probe` cancellable and tie its lifetime to `Engine::release()` (`rs/moq-studio/src/engine.rs`, `rs/moq-studio/src/probe.rs`, `rs/moq-studio/src/ui/live.rs`)**:
    - Add `pub fn is_stopped(&self) -> bool { *self.stopped.borrow() }` on `Engine` (if not already added by [Cancel in-flight go-live on stop, guarantee unwatch on close, and block post-stop relay follows](/quest/m0/resilience/live-shutdown-and-go-live-cancellation.md)).
    - Add a cancellation predicate/flag (`probe::probe_cancellable(gpu, canvases, cancel)` — keeping `probe::probe(gpu, canvases)` delegating with a never-cancelled flag so `probe::first_canvas` at `probe.rs:72-73`, which has neither a `Ready` nor an `Engine`, stays unchanged) checked in `Lane::open` and between frames in `probe::time`'s burst loop, wired in `Ready::new` to both a `Ready::drop` `Arc<AtomicBool>` and `engine.is_stopped()`.
-   - Keep an `Arc<Engine>` clone inside `Ready::new`'s probe task (dropped after `probe::probe_cancellable` returns and its scoped worker threads join) so `Engine::release()` waits for the cancelled probe to release `wgpu::Device` on quit (`Events::exiting`, headless exit) immediately, and automatically on show switches once [Fix vcam teardown drain, zombie vcam nodes, and mid-opening quit leaks](/quest/m0/resilience/ordered-shutdown-and-thread-joins.md) adds `Engine::release()` to `Window::leave` (currently `main.rs:642` only calls `drop(engine)`).
+   - Keep an `Arc<Engine>` clone inside `Ready::new`'s probe task (dropped after `probe::probe_cancellable` returns and its scoped worker threads join) so `Engine::release()` waits for the cancelled probe to release `wgpu::Device` on quit (`Events::exiting`, headless exit) immediately, and automatically on show switches once `Engine::release()` is in `Window::leave` (currently `main.rs:642` only calls `drop(engine)`).
 4. **Tests**:
    - Unit test: call `Controls::reserve_close()` and verify `Controls::fire`, `Controls::press`, and the hotkey thread's `Action::Scene` path (`hotkeys.rs:464-468`) refuse `Action::Record`, `Action::Scene`, `Action::Mute`, `Action::Panic`, `Action::SaveClip`, and `Action::Marker`; verify `Recorder::start()` fails after `Recorder::close()` even when no recording was active.
    - Unit test: start `probe::probe_cancellable` mid-burst and simulate quitting (`engine.stop()` + `engine.release()` without calling `Studio::release`), verifying the probe cancels promptly without completing all `BURST` frames and `Engine::release()` waits until the probe drops `Gpu` and `Arc<Engine>`.
@@ -51,6 +48,5 @@ Validation: `just ci` and `just render-sw` pass.
 
 ## Related
 
-- [Fix vcam teardown drain, zombie vcam nodes, and mid-opening quit leaks](/quest/m0/resilience/ordered-shutdown-and-thread-joins.md) - adds `Engine::release()` to `Window::leave`
 - [Cancel in-flight go-live on stop, guarantee unwatch on close, and block post-stop relay follows](/quest/m0/resilience/live-shutdown-and-go-live-cancellation.md) - sibling teardown race fixes in `controls.rs` and `ui/live.rs`
 - [Simplify local recording to single-program fMP4 and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md) - simplifies `record.rs` while keeping `Recorder::start` / `close`

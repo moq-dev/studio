@@ -10,8 +10,7 @@ errors, and creates replacement cameras before removing the program camera.
 
 Non-goals: zero-copy Metal-to-IOSurface pixel delivery (owned by
 [Zero-copy GPU virtual camera sinks on macOS and Linux](/quest/m1/perf/vcam-zero-copy-gpu.md)),
-or cross-platform `vcam` teardown drain (owned by
-[Fix vcam teardown drain, zombie vcam nodes, and mid-opening quit leaks](/quest/m0/resilience/ordered-shutdown-and-thread-joins.md)).
+or cross-platform `vcam` teardown drain.
 
 ## Plan
 
@@ -85,4 +84,3 @@ Validation: `just ci` on macOS (including `moq-studio-camera` and
 
 - [Virtual camera](/quest/m0/vcam/README.md) - shared virtual camera design
 - [Zero-copy GPU virtual camera sinks on macOS and Linux](/quest/m1/perf/vcam-zero-copy-gpu.md) - replaces pixel copy path in `vcam/macos.rs`
-- [Fix vcam teardown drain, zombie vcam nodes, and mid-opening quit leaks](/quest/m0/resilience/ordered-shutdown-and-thread-joins.md) - drains `vcam` threads on shutdown and tears down failed nodes

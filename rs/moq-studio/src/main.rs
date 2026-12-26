@@ -303,22 +303,76 @@ fn quit(engine: Arc<engine::Engine>, runtime: &tokio::runtime::Handle) -> anyhow
 	saved
 }
 
-/// The engine of the show open, to end on quit or when it is closed.
+/// Shared with the event loop, which must end the show even if eframe
+/// drops the window before it polls the opening task.
 #[derive(Default)]
-struct Started(Mutex<Option<Arc<engine::Engine>>>);
+struct Started {
+	opening: Mutex<Option<task::Task<OpenedResult>>>,
+	engine: Mutex<Option<Arc<engine::Engine>>>,
+}
 
 impl Started {
 	fn get(&self) -> Option<Arc<engine::Engine>> {
-		self.0.lock().unwrap().clone()
+		self.engine.lock().unwrap().clone()
 	}
 
 	fn set(&self, engine: Arc<engine::Engine>) {
-		*self.0.lock().unwrap() = Some(engine);
+		*self.engine.lock().unwrap() = Some(engine);
+	}
+
+	fn open<F: Future<Output = Opened>>(
+		&self,
+		runtime: &tokio::runtime::Handle,
+		open: impl FnOnce() -> F + Send + 'static,
+	) {
+		let handle = runtime.clone();
+		let task = task::Task::spawn(runtime, move || async move { OpenedResult::new(open().await, handle) })
+			.unwrap_or_else(|err| {
+				let err = anyhow::Error::new(err).context("cannot open the show");
+				task::Task::Done(OpenedResult::new((None, Err(err)), runtime.clone()))
+			});
+		*self.opening.lock().unwrap() = Some(task);
+	}
+
+	/// Only the window polls, on the same thread that handles exit.
+	fn poll(&self) -> Option<Opened> {
+		let mut opening = self.opening.lock().unwrap();
+		opening.as_mut().expect("a show is opening").poll()?;
+		let Some(task::Task::Done(opened)) = opening.take() else {
+			unreachable!("polled done")
+		};
+		Some(opened.take())
 	}
 
 	/// Take the engine, so a quit after it is closed ends nothing twice.
 	fn take(&self) -> Option<Arc<engine::Engine>> {
-		self.0.lock().unwrap().take()
+		if let Some(engine) = self.engine.lock().unwrap().take() {
+			return Some(engine);
+		}
+		self.finish_opening(engine::CLOSE)
+	}
+
+	fn finish_opening(&self, timeout: std::time::Duration) -> Option<Arc<engine::Engine>> {
+		// Quit can land during an open or after its result arrived. Wait
+		// here, outside the opening thread's block_on, before calling quit.
+		let task = self.opening.lock().unwrap().take()?;
+		let (_, opened) = match task {
+			task::Task::Done(done) => done.take(),
+			task::Task::Running(recv) => match recv.recv_timeout(timeout) {
+				Ok(done) => done.take(),
+				Err(err) => {
+					tracing::warn!(%err, "could not finish opening the show on quit");
+					return None;
+				}
+			},
+		};
+		match opened {
+			Ok((engine, _)) => Some(engine),
+			Err(err) => {
+				tracing::warn!(error = format!("{err:#}"), "the show failed to open on quit");
+				None
+			}
+		}
 	}
 }
 
@@ -343,9 +397,39 @@ enum Target {
 /// the show opened.
 type Opened = (Option<PathBuf>, anyhow::Result<(Arc<engine::Engine>, stream::Stream)>);
 
+/// If exit times out, the result drops either in the channel or on the
+/// opening thread after `Task::spawn` returns from `block_on`. Both can quit.
+struct OpenedResult {
+	value: Option<Opened>,
+	runtime: tokio::runtime::Handle,
+}
+
+impl OpenedResult {
+	fn new(value: Opened, runtime: tokio::runtime::Handle) -> Self {
+		Self {
+			value: Some(value),
+			runtime,
+		}
+	}
+
+	fn take(mut self) -> Opened {
+		self.value.take().expect("an opening result is taken once")
+	}
+}
+
+impl Drop for OpenedResult {
+	fn drop(&mut self) {
+		let Some((_, Ok((engine, _)))) = self.value.take() else {
+			return;
+		};
+		if let Err(err) = quit(engine, &self.runtime) {
+			tracing::error!(error = format!("{err:#}"), "cannot save an abandoned show opening");
+		}
+	}
+}
+
 /// A show being opened off the window's thread.
 struct Opening {
-	task: task::Task<Opened>,
 	/// Its name, while it opens.
 	name: String,
 	/// Whether it waits for another studio to close the show, until this drops.
@@ -380,7 +464,7 @@ struct Window {
 	app: App,
 	render: eframe::egui_wgpu::RenderState,
 	opener: show::Opener,
-	/// The engine once the studio is built, until the show is closed.
+	/// The show from the start of opening until it is closed.
 	started: Arc<Started>,
 	/// The shows this user has opened.
 	recent: recent::Recent,
@@ -493,9 +577,9 @@ impl Window {
 		}
 	}
 
-	/// Start opening `target` off this thread, to open `instead` if it cannot
-	/// be.
-	fn open(&mut self, target: Target, instead: Option<Target>) {
+	/// Release the previous show before opening `target`, off the window's
+	/// thread so a lingering reference cannot stall drawing the opening screen.
+	fn open(&mut self, target: Target, instead: Option<Target>, previous: Option<Arc<engine::Engine>>) {
 		let (name, renamed) = match &target {
 			Target::Open(path) | Target::Last(path) | Target::Create(path) => (show::name(path), None),
 			Target::New => ("a new show".to_string(), None),
@@ -519,9 +603,15 @@ impl Window {
 			.chain(show::videos())
 			.collect();
 		// Naming a new show, or renaming one, reads its folders too.
-		let spawned = task::Task::spawn(&self.opener.runtime, move || async move {
+		self.started.open(&self.opener.runtime, move || async move {
+			if let Some(engine) = previous
+				&& let Err(err) = engine.release().await
+			{
+				tracing::warn!(error = format!("{err:#}"), "closing with the studio still held");
+			}
 			let mut moved = None;
 			let opened = async {
+				anyhow::ensure!(!waiting.is_closed(), "the window closed");
 				match target {
 					Target::Open(path) => opener.open(path).await,
 					Target::Last(path) => opener.reopen(path, &waiting).await,
@@ -540,12 +630,7 @@ impl Window {
 			.await;
 			(moved, opened)
 		});
-		let task = spawned.unwrap_or_else(|err| {
-			let err = anyhow::Error::new(err).context("cannot open the show");
-			task::Task::Done((None, Err(err)))
-		});
 		self.app = App::Opening(Box::new(Opening {
-			task,
 			name,
 			held,
 			last,
@@ -556,15 +641,12 @@ impl Window {
 
 	/// Wait for the show opening, then build its studio; if it cannot open,
 	/// open what it names instead and say why there, or end the window.
-	fn opening(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame, mut opening: Box<Opening>) {
+	fn opening(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame, opening: Box<Opening>) {
 		ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
-		if opening.task.poll().is_none() {
+		let Some((moved, opened)) = self.started.poll() else {
 			draw_opening(ui, &opening.name, *opening.held.borrow());
 			self.app = App::Opening(opening);
 			return;
-		}
-		let task::Task::Done((moved, opened)) = opening.task else {
-			unreachable!("polled done")
 		};
 		ui.ctx().request_repaint();
 		// A rename that moved the files stands, whether or not the show opens.
@@ -595,7 +677,7 @@ impl Window {
 						// Why the show asked for did not open, rather than why
 						// what was tried instead did not either.
 						self.notice.get_or_insert(err);
-						self.open(instead, then);
+						self.open(instead, then, None);
 					}
 					None => {
 						*self.failed.lock().unwrap() = Some(err);
@@ -672,7 +754,6 @@ impl Window {
 		// closed show.
 		studio.release(&self.render);
 		let path = engine.autosave.path().to_path_buf();
-		drop(engine);
 		let target = match leave {
 			ui::Leave::Open(path) => Target::Open(path),
 			ui::Leave::New => Target::New,
@@ -687,7 +768,7 @@ impl Window {
 			Target::Open(opened) if *opened == path => Some(Target::New),
 			_ => Some(Target::Last(path)),
 		};
-		self.open(target, instead);
+		self.open(target, instead, Some(engine));
 		ctx.request_repaint();
 	}
 
@@ -761,7 +842,7 @@ struct Events<'a> {
 	closed: Arc<AtomicBool>,
 	/// Set once the loop ends, which the window's last save reads.
 	exiting: Arc<AtomicBool>,
-	/// The engine once the studio is built, to end on the way out.
+	/// The show to end on the way out, even while it's still opening.
 	started: Arc<Started>,
 	runtime: tokio::runtime::Handle,
 	/// Whether ending the studio could not save it.
@@ -947,7 +1028,7 @@ fn run(
 				#[cfg(unix)]
 				control,
 			};
-			window.open(target, instead);
+			window.open(target, instead, None);
 			Ok(Box::new(window))
 		}),
 		&event_loop,
