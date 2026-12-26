@@ -204,8 +204,8 @@ fn data_dir() -> Option<PathBuf> {
 
 fn main() -> anyhow::Result<ExitCode> {
 	// A browser source's helper is this executable started again, as are
-	// CEF's subprocesses on Linux and Windows; on macOS they run from the bundle's helper
-	// apps.
+	// CEF's subprocesses on Linux and Windows; on macOS they run from the
+	// bundle's helper apps.
 	if let Some(code) = moq_scene::browser::child() {
 		return Ok(code);
 	}

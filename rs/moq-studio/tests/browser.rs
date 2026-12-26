@@ -35,6 +35,18 @@ fn program() -> PathBuf {
 		.join("Contents/MacOS/moq-studio")
 }
 
+/// The backends the studio draws with: on Windows Direct3D 12 alone, which a
+/// page's texture reaches there.
+fn instance() -> wgpu::Instance {
+	wgpu::Instance::new(wgpu::InstanceDescriptor {
+		backends: match cfg!(windows) {
+			true => wgpu::Backends::DX12,
+			false => wgpu::Backends::all(),
+		},
+		..wgpu::InstanceDescriptor::new_without_display_handle()
+	})
+}
+
 /// A studio of one scene, "Main", drawing `sources` back to front over the
 /// whole of a small canvas. Dropping it stops its helper.
 struct Studio {
@@ -68,20 +80,16 @@ impl Studio {
 	/// A studio whose helper is `program`, with its pages' cookies in
 	/// `profile`.
 	async fn start(program: &Path, profile: &Path, sources: &[(&str, Source)]) -> Self {
-		// The backend the studio opens on Windows, and the one a page's texture
-		// reaches there.
-		let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-			backends: match cfg!(windows) {
-				true => wgpu::Backends::DX12,
-				false => wgpu::Backends::all(),
-			},
-			..wgpu::InstanceDescriptor::new_without_display_handle()
-		});
-		let adapter = instance
+		let adapter = instance()
 			.request_adapter(&wgpu::RequestAdapterOptions::default())
 			.await
 			.expect("a GPU adapter");
-		let (device, queue) = moq_video::render::request_device(&adapter, &Default::default())
+		Self::on_adapter(&adapter, program, profile, sources).await
+	}
+
+	/// The same, drawing on `adapter`.
+	async fn on_adapter(adapter: &wgpu::Adapter, program: &Path, profile: &Path, sources: &[(&str, Source)]) -> Self {
+		let (device, queue) = moq_video::render::request_device(adapter, &Default::default())
 			.await
 			.expect("a GPU device");
 
@@ -106,7 +114,7 @@ impl Studio {
 		tokio::spawn(moq_net::clock::run(driver));
 		let (bus, driver) = moq_audio::bus::Bus::new(Default::default()).unwrap();
 		let (mixer, mixed) = moq_scene::source::Mixer::new(driver, kio::clock::now());
-		let helper = Helper::new(program, profile, &adapter, &device, &queue);
+		let helper = Helper::new(program, profile, adapter, &device, &queue);
 		let mut sources = Sources::new(Context {
 			bus,
 			mixed,
@@ -317,6 +325,33 @@ async fn a_page_keeps_its_layout() {
 				_ => continue,
 			};
 			assert!(near(pixel, expected), "({x}, {y}) is {pixel:?}, not {expected:?}");
+		}
+	})
+	.await;
+}
+
+/// A page paints on whichever GPU the studio draws on, the only one that can
+/// import its texture, and into memory for the software one every Windows
+/// machine has.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(windows)]
+#[ignore = "needs CEF and a GPU"]
+async fn a_page_paints_on_the_studio_s_gpu() {
+	use moq_scene::browser::Paint;
+
+	local(async {
+		for adapter in instance().enumerate_adapters(wgpu::Backends::DX12).await {
+			let info = adapter.get_info();
+			let profile = tempfile::tempdir().unwrap();
+			let red = page("<body style='background:red'></body>");
+			let mut studio = Studio::on_adapter(&adapter, &program(), profile.path(), &[("page", red)]).await;
+			studio.until_center([255, 0, 0, 255], &[]).await;
+			let paint = studio.sources.get("page").unwrap().page().unwrap().paint();
+			println!("{}: {paint:?}", info.name);
+			match info.device_type {
+				wgpu::DeviceType::Cpu => assert!(matches!(paint, Some(Paint::Cpu(_))), "{}: {paint:?}", info.name),
+				_ => assert_eq!(paint, Some(Paint::Gpu), "{}", info.name),
+			}
 		}
 	})
 	.await;
