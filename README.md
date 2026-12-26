@@ -53,15 +53,20 @@ cargo run --release -p moq-studio --features capture,openh264
   for a single run, over the show's own, and is never saved: `--connect` (the
   relay) with `--connect-token`, `--failover`, `--broadcast`, `--on-demand`,
   `--recordings <dir>`, where recordings and clips go (by default beside the
-  show, or your Videos folder for a show in the app's storage), and the guest
-  flags.
+  show, or your Videos/Movies folder for a show in the app's storage), and
+  the guest flags. Use `--on-demand=false` to turn off a show's on-demand
+  encoding for one run. Bare `--on-demand` turns it on.
 - A failover relay publishes the same broadcast to a second relay under the
   same broadcast identity, so a viewer linked to both resumes from it when the
   first fails. A relay whose first dial fails when going live is not dialed
   again until the next Go Live: the health panel marks it failed, in red, and
   the log says why. Going live with both refuses a fixed `--connect-bind` port,
-  since each relay's connection binds its own. Each relay's token is its own:
-  `--connect-token` goes to the `--connect` relay only. The stream's tracks claim their bitrate on the first
+  since each relay's connection binds its own. To keep tokens off the command
+  line, set `MOQ_CONNECT_TOKEN` for the primary relay and `MOQ_FAILOVER_TOKEN`
+  for the failover. The failover token overrides the stored token only for
+  the failover address in effect at startup. Switching to a different address
+  uses that relay's own credentials.
+  The stream's tracks claim their bitrate on the first
   relay's link alone, so only that link is probed toward the stream's rate,
   and the video follows that link's estimate alone.
 - Quitting while live ends the stream as **End stream** does: every track
@@ -91,7 +96,9 @@ cargo run --release -p moq-studio --features capture,openh264
   window, and system-audio sources need the last, granted in System Settings >
   Privacy & Security.
 - The `--connect-*`, `--quic-*`, and `--log-level` flags are
-  [moq-cli's](https://doc.moq.dev/bin/cli); see `moq-studio --help`.
+  [moq-cli's](https://doc.moq.dev/bin/cli). See `moq-studio --help`.
+  Studio warns about unrecognized `MOQ_*` variable names and keeps starting,
+  so it can share a shell with `moq-relay`.
 - `moq-studio --control <socket>` lets a script or an AI agent drive the
   window, and `--headless` runs it with no window at all; see
   [Driving the studio](#driving-the-studio).
@@ -1015,9 +1022,10 @@ could not join, saying why, before it saves. Like every pane, it saves as you
 change it. A saved room is joined at once
 off air; on air, the guests already in the old room stay until the stream
 ends, and the new room is joined then. The guest flags set the room for one
-run instead, and the pane shows a field a flag sets as the flag's. A room
-that fails to load no longer stops the show from opening: Studio's Add says
-why under Guest, with a button to the pane.
+run instead, and the pane shows a field a flag sets as the flag's. Studio
+checks the join page URL, link lifetime, and key file readability supplied
+on the command line before opening a window. If the resulting room fails to
+load, the show still opens and Studio's Add says why under Guest.
 
 - `--room` is a path under the relay's URL, here `show/guests` on the
   relay. The studio's own token must let it subscribe there. A guest's browser

@@ -39,14 +39,13 @@ Non-goals:
 
 ## Plan
 
-All six child quests are independently landable and scoped so none conflict
+The remaining child quests are independently landable and scoped so none conflict
 with in-flight pruning PRs:
 
 - [Make Quick Start honest across platforms and recoverable on failed sources](/quest/m0/onboarding/quick-start-and-platform-honesty.md)
 - [Surface recording completion and failures and unlock Flatpak folder choice](/quest/m0/onboarding/recording-feedback-and-flatpak-folder.md)
 - [Make Go Live URL validation, publish-only probes, and live address copy clear](/quest/m0/onboarding/go-live-setup-and-probe-clarity.md)
 - [Show startup error dialogs, plain-English errors, and accurate vcam states](/quest/m0/onboarding/actionable-errors-and-startup-dialog.md)
-- [Fix CLI flag contradictions, upfront validation, and help clarity](/quest/m0/onboarding/cli-flags-and-help-cleanup.md)
 - [Add in-app guest key generation, relay protocol feedback, and join-page pre-flight](/quest/m0/onboarding/guided-guest-setup-and-greenroom.md)
 
 Documentation restructuring and verified `README.md` factual drift fixes are

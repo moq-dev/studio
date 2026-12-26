@@ -6,8 +6,7 @@
 //! beside itself, where a package installs the CEF runtime, or else from
 //! `CEF_PATH` when the build has one, as the dev shell does. mbx cannot cache a
 //! link given those rpaths, so `STUDIO_NO_CEF_RPATH=1` leaves them out in
-//! the dev shell, whose linker already adds one for each Nix store library. The
-//! studio refuses to start with an unknown `MOQ_*` variable, hence the name.
+//! the dev shell, whose linker already adds one for each Nix store library.
 
 use std::path::{Path, PathBuf};
 

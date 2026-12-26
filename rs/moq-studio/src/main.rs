@@ -51,10 +51,16 @@ mod ui;
 mod uplink;
 mod vcam;
 
+const FAILOVER_TOKEN: &str = "MOQ_FAILOVER_TOKEN";
+
+/// Compose scenes, record, and go live over MoQ.
+///
+/// Drive a running studio on Unix with `moq-studio ctl --socket <path> <command>`.
+/// Run `moq-studio ctl --help` for commands.
 #[derive(usage_rs::Cli, Clone)]
 #[usage(unknown_flags = "error", args_override_self = false)]
 #[usage(name = "moq-studio")]
-#[usage(completion, settings, unknown_env(prefix = "MOQ_"))]
+#[usage(completion, settings)]
 pub struct Config {
 	/// The show to open: its scene file, saved as it changes, and created as
 	/// a new show if it does not exist. Without one, the window reopens the
@@ -71,12 +77,13 @@ pub struct Config {
 	/// watches it, as the half size always is, for this run. This saves the
 	/// work while nobody does, but leaves a late viewer nothing from before
 	/// they arrived. Audio is always encoded, and a recording has an encoder
-	/// of its own.
-	#[usage(long)]
-	pub on_demand: bool,
+	/// of its own. Use `--on-demand=false` to turn it off for this run.
+	#[usage(long, require_equals, default_missing = "true", choices("true", "false"))]
+	pub on_demand: Option<bool>,
 
-	/// The directory recordings and clips are saved in, for this run.
-	/// Defaults to the scene file's.
+	/// Override the show's recording and clip folder for this run. New shows
+	/// in app storage default to Videos/Movies (or your home folder if unavailable).
+	/// Standalone shows save beside the scene file by default.
 	#[usage(long, value_hint = usage_rs::ValueHint::DirPath)]
 	pub recordings: Option<PathBuf>,
 
@@ -91,7 +98,9 @@ pub struct Config {
 	pub client: moq_tokio::connect::Config,
 
 	/// A second relay to publish the same broadcast to, for this run, so a
-	/// viewer linked to both resumes from it when the first fails. Its credential is its own, from Settings or its URL's `?jwt=`.
+	/// viewer linked to both resumes from it when the first fails. Set
+	/// `MOQ_FAILOVER_TOKEN` to override the stored token for the failover
+	/// address in effect at startup without putting it on the command line.
 	#[usage(long)]
 	pub failover: Option<url::Url>,
 
@@ -116,6 +125,38 @@ pub struct Config {
 }
 
 impl Config {
+	/// Refuse guest flags that can be checked before a show or window opens.
+	fn check_guests(&self) -> anyhow::Result<()> {
+		if let Some(expiry) = self.guests.guest_expiry.map(std::time::Duration::from) {
+			anyhow::ensure!(expiry >= guests::MIN_EXPIRY, "--guest-expiry must be at least a minute");
+		}
+		if let Some(page) = &self.guests.join_page {
+			anyhow::ensure!(
+				guests::join_page_is_secure(page),
+				"--join-page must use https://, or http:// on localhost"
+			);
+		}
+		if let Some(path) = &self.guests.room_key {
+			anyhow::ensure!(path.is_file(), "--room-key must name a file: {}", path.display());
+			std::fs::File::open(path).with_context(|| format!("cannot read --room-key {}", path.display()))?;
+		}
+		Ok(())
+	}
+
+	/// Warn about `MOQ_*` settings owned by another command, while allowing a
+	/// relay and the studio to share a shell.
+	fn warn_unknown_env() {
+		let names: Vec<_> = std::env::vars_os().map(|(name, _)| name).collect();
+		for name in usage_rs::argv::env::unknown(
+			Self::spec().root,
+			"MOQ_",
+			&[FAILOVER_TOKEN],
+			names.iter().map(|name| name.as_os_str()),
+		) {
+			tracing::warn!(name, "unknown MOQ_* environment variable");
+		}
+	}
+
 	/// Refuse `--headless` without a socket to drive it through, and
 	/// `--control` where the control socket isn't supported.
 	fn check_control(&self) -> anyhow::Result<()> {
@@ -142,16 +183,26 @@ impl Config {
 	}
 
 	/// What the flags set for every show this run opens.
-	fn flags(&self) -> stream::Flags {
-		stream::Flags {
+	fn flags(&self, failover_token: Option<std::ffi::OsString>) -> anyhow::Result<stream::Flags> {
+		let failover_token = failover_token
+			.map(|value| {
+				let value = value
+					.into_string()
+					.map_err(|_| anyhow::anyhow!("MOQ_FAILOVER_TOKEN must be UTF-8"))?;
+				moq_net::auth::Token::try_from(value).context("invalid MOQ_FAILOVER_TOKEN")
+			})
+			.transpose()?;
+		Ok(stream::Flags {
 			relay: self.client.url.clone(),
 			tokens: self.client.tokens.clone(),
 			failover: self.failover.clone(),
+			failover_token,
+			initial_failover: Default::default(),
 			broadcast: self.broadcast.clone(),
 			on_demand: self.on_demand,
 			recordings: self.recordings.clone(),
 			guests: self.guests.clone(),
-		}
+		})
 	}
 
 	/// Every other client flag, which each relay is dialed with: the relay and
@@ -187,8 +238,11 @@ fn main() -> anyhow::Result<ExitCode> {
 
 	let config = Config::parse();
 	config.log.init()?;
+	Config::warn_unknown_env();
 	config.check_deprecated()?;
 	config.check_control()?;
+	config.check_guests()?;
+	let flags = config.flags(std::env::var_os(FAILOVER_TOKEN))?;
 
 	let runtime = tokio::runtime::Runtime::new()?;
 	// The QUIC client binds its socket on the current runtime.
@@ -200,7 +254,7 @@ fn main() -> anyhow::Result<ExitCode> {
 	let opener = show::Opener {
 		gpu: gpu.clone(),
 		runtime: runtime.handle().clone(),
-		flags: config.flags(),
+		flags,
 		client: config.client(),
 		quic: config.quic.clone(),
 		credentials: stream::Credentials::system(),
@@ -961,14 +1015,82 @@ mod tests {
 		]);
 		config.check_deprecated().unwrap();
 		assert_eq!(config.scenes.as_deref(), Some(std::path::Path::new("show.toml")));
-		let flags = config.flags();
+		let flags = config.flags(None).unwrap();
 		assert_eq!(flags.broadcast, None, "the show's broadcast name stands");
-		assert!(!flags.on_demand, "the program encodes whatever the demand by default");
+		assert!(flags.on_demand.is_none(), "the show's on-demand setting stands");
 		assert!(flags.guests.room.is_none(), "guests are opt-in");
 		assert_eq!(flags.relay.unwrap().port(), Some(4443));
 		assert_eq!(flags.tokens.len(), 1);
 		let client = config.client();
 		assert!(client.url.is_none() && client.tokens.is_empty());
+	}
+
+	#[test]
+	fn on_demand_overrides_the_show_in_both_directions() {
+		let dir = tempfile::tempdir().unwrap();
+		let scene = dir.path().join("show.toml");
+		std::fs::write(stream::path(&scene), "on_demand = true\n").unwrap();
+		let config = parse(&["--on-demand", "show.toml"]);
+		assert_eq!(config.scenes.as_deref(), Some(Path::new("show.toml")));
+		assert_eq!(config.on_demand, Some(true));
+		for (args, expected) in [(&[][..], true), (&["--on-demand=false"][..], false)] {
+			let config = parse(args);
+			let stream = stream::Stream::load(
+				&scene,
+				config.flags(None).unwrap(),
+				config.client(),
+				config.quic,
+				stream::Credentials::memory(),
+			)
+			.unwrap();
+			assert_eq!(stream.on_demand(), expected);
+			assert_eq!(stream.overridden().on_demand, !args.is_empty());
+			assert!(stream.saved().on_demand);
+		}
+	}
+
+	#[test]
+	fn failover_token_is_parsed_without_argv() {
+		let config = parse(&[
+			"--failover",
+			"https://backup.example/",
+			"--connect-token",
+			"primary-fixture",
+		]);
+		let flags = config.flags(Some("fixture".into())).unwrap();
+		assert!(flags.failover_token.is_some());
+		assert_eq!(flags.tokens.len(), 1, "the explicit primary token remains separate");
+		assert!(config.client().tokens.is_empty());
+		assert!(Config::parse_from(&[std::ffi::OsStr::new("--failover-token")]).is_err());
+	}
+
+	#[test]
+	fn guest_flags_fail_before_opening_a_window() {
+		let dir = tempfile::tempdir().unwrap();
+		let key = dir.path().join("room.jwk");
+		for (flag, value) in [
+			("--guest-expiry", "59s"),
+			("--join-page", "http://example.com/"),
+			("--room-key", key.to_str().unwrap()),
+			("--room-key", dir.path().to_str().unwrap()),
+		] {
+			let err = parse(&[flag, value]).check_guests().unwrap_err();
+			assert!(err.to_string().contains(flag));
+		}
+		std::fs::File::create(&key).unwrap();
+		parse(&["--room-key", key.to_str().unwrap()]).check_guests().unwrap();
+		parse(&["--guest-expiry", "1m", "--join-page", "http://localhost/"])
+			.check_guests()
+			.unwrap();
+	}
+
+	#[test]
+	fn help_mentions_ctl_and_recording_defaults() {
+		let help = Config::render_help_styled(Config::command(), true, usage_rs::argv::help::Style::PLAIN).unwrap();
+		let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+		assert!(help.contains("moq-studio ctl --help"));
+		assert!(help.contains("Videos/Movies") && help.contains("Standalone shows"));
+		assert!(help.contains(FAILOVER_TOKEN) && !help.contains("--failover-token"));
 	}
 
 	/// With no arguments the studio opens the last show, or a new one.

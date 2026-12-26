@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -73,9 +73,14 @@ pub struct Flags {
 	/// Credentials for the relay, over the one in the credential store.
 	pub tokens: Vec<moq_net::auth::Token>,
 	pub failover: Option<Url>,
+	/// A one-run failover credential from `MOQ_FAILOVER_TOKEN`.
+	pub failover_token: Option<moq_net::auth::Token>,
+	/// The first show's effective failover, even when absent. Opening another
+	/// show or editing the address must never redirect the environment token.
+	pub(crate) initial_failover: Arc<OnceLock<Option<Url>>>,
 	pub broadcast: Option<String>,
-	/// Set only to turn it on; off leaves the show's setting.
-	pub on_demand: bool,
+	/// An optional value overriding the saved setting for this run.
+	pub on_demand: Option<bool>,
 	pub recordings: Option<PathBuf>,
 	pub guests: guests::Config,
 }
@@ -87,6 +92,7 @@ pub struct Overridden {
 	pub relay: bool,
 	pub token: bool,
 	pub failover: bool,
+	pub failover_token: bool,
 	pub broadcast: bool,
 	pub on_demand: bool,
 	pub recordings: bool,
@@ -150,6 +156,11 @@ impl Stream {
 	) -> anyhow::Result<Self> {
 		let path = path(scene);
 		let saved = read(&path)?;
+		if flags.failover_token.is_some() {
+			flags
+				.initial_failover
+				.get_or_init(|| flags.failover.as_ref().or(saved.failover.as_ref()).cloned());
+		}
 		Ok(Self {
 			path,
 			saved,
@@ -178,8 +189,9 @@ impl Stream {
 			relay: flags.relay.is_some(),
 			token: !flags.tokens.is_empty(),
 			failover: flags.failover.is_some(),
+			failover_token: !self.failover_tokens().is_empty(),
 			broadcast: flags.broadcast.is_some(),
-			on_demand: flags.on_demand,
+			on_demand: flags.on_demand.is_some(),
 			recordings: flags.recordings.is_some(),
 			room: flags.guests.room.is_some(),
 			room_key: flags.guests.room_key.is_some(),
@@ -273,6 +285,14 @@ impl Stream {
 		self.flags.failover.as_ref().or(self.saved.failover.as_ref())
 	}
 
+	/// Only the failover address resolved at startup may use the override.
+	fn failover_tokens(&self) -> &[moq_net::auth::Token] {
+		match self.flags.initial_failover.get() {
+			Some(Some(url)) if self.failover() == Some(url) => self.flags.failover_token.as_slice(),
+			_ => &[],
+		}
+	}
+
 	/// The broadcast path on the relays.
 	pub fn broadcast(&self) -> &str {
 		let set = self.flags.broadcast.as_deref().or(self.saved.broadcast.as_deref());
@@ -281,7 +301,7 @@ impl Stream {
 
 	/// Whether the canvas size encodes only while someone watches.
 	pub fn on_demand(&self) -> bool {
-		self.flags.on_demand || self.saved.on_demand
+		self.flags.on_demand.unwrap_or(self.saved.on_demand)
 	}
 
 	/// Where recordings are saved.
@@ -391,24 +411,21 @@ impl Stream {
 	/// one relay's never reach another.
 	fn dials(&self, switched: Switched) -> anyhow::Result<Vec<(Url, Vec<moq_net::auth::Token>)>> {
 		let picked = [
-			(switched.relay, self.relay(), !self.flags.tokens.is_empty()),
-			(switched.failover, self.failover(), false),
+			(switched.relay, self.relay(), self.flags.tokens.as_slice()),
+			(switched.failover, self.failover(), self.failover_tokens()),
 		];
-		let picked: Vec<(&Url, bool)> = picked
-			.into_iter()
-			.filter_map(|(on, url, flagged)| Some((on.then_some(url?)?, flagged)))
-			.collect();
 		picked
 			.into_iter()
+			.filter_map(|(on, url, flagged)| Some((on.then_some(url?)?, flagged)))
 			.map(|(url, flagged)| {
 				let carried = url.query_pairs().any(|(key, _)| key == "jwt");
 				let tokens = match (flagged, carried) {
-					(true, _) => self.flags.tokens.clone(),
-					(false, true) => Vec::new(),
-					(false, false) => match self.credentials.get(url)? {
+					([], true) => Vec::new(),
+					([], false) => match self.credentials.get(url)? {
 						Some(token) => vec![token.parse().map_err(|err| anyhow::anyhow!("{err}"))?],
 						None => Vec::new(),
 					},
+					(tokens, _) => tokens.to_vec(),
 				};
 				Ok((url.clone(), tokens))
 			})
@@ -681,7 +698,7 @@ mod tests {
 			.unwrap();
 		let flags = Flags {
 			relay: Some("https://flag.example/".parse().unwrap()),
-			on_demand: true,
+			on_demand: Some(true),
 			..Default::default()
 		};
 		let mut flagged = stream(dir.path(), flags);
@@ -836,12 +853,56 @@ mod tests {
 			relay: false,
 			failover: true,
 		};
-		assert_eq!(stream.dials(alone).unwrap(), [(failover, token("b-token"))]);
+		assert_eq!(stream.dials(alone).unwrap(), [(failover.clone(), token("b-token"))]);
+		let env_stream = Stream::load(
+			&dir.path().join("show.toml"),
+			Flags {
+				failover_token: Some("fixture".parse().unwrap()),
+				..flags
+			},
+			Default::default(),
+			Default::default(),
+			credentials,
+		)
+		.unwrap();
+		assert!(env_stream.overridden().failover_token);
+		let with_override = env_stream.dials(Switched::default()).unwrap();
+		assert_eq!(with_override[0], dials[0]);
+		assert_eq!(with_override[1], (failover, token("fixture")));
 		let none = Switched {
 			relay: false,
 			failover: false,
 		};
 		assert!(stream.destination(none).is_err(), "nothing to send");
+	}
+
+	#[test]
+	fn the_failover_token_stays_with_the_initial_address() {
+		let first = tempfile::tempdir().unwrap();
+		let second = tempfile::tempdir().unwrap();
+		let flags = || Flags {
+			failover_token: Some("fixture".parse().unwrap()),
+			..Default::default()
+		};
+		let without_address = flags();
+		let empty = stream(first.path(), without_address.clone());
+		assert!(!empty.overridden().failover_token);
+
+		let a: Url = "https://a.example/".parse().unwrap();
+		let b: Url = "https://b.example/".parse().unwrap();
+		for (dir, url) in [(&first, &a), (&second, &b)] {
+			std::fs::write(dir.path().join("show.stream.toml"), format!("failover = '{url}'")).unwrap();
+		}
+		let run = flags();
+		let mut show = stream(first.path(), run.clone());
+		assert!(show.overridden().failover_token);
+		assert!(show.dials(Switched::default()).unwrap()[0].1 == ["fixture".parse().unwrap()]);
+		show.saved.failover = Some(b.clone());
+		for other in [show, stream(second.path(), run), stream(second.path(), without_address)] {
+			other.credentials.set(&b, Some("stored")).unwrap();
+			assert!(!other.overridden().failover_token);
+			assert!(other.dials(Switched::default()).unwrap()[0].1 == ["stored".parse().unwrap()]);
+		}
 	}
 
 	/// An address carries a token wherever saving would take one out of it,

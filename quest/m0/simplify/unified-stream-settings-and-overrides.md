@@ -13,9 +13,7 @@ the Go Live popover), deleting the duplicated `Form` / `GuestForm` /
 reconciliation while preserving per-pane saving and existing auto-save UX.
 
 Non-goals: changing the `<show>.stream.toml` TOML schema, changing CLI flag
-names or validation rules (owned by
-[Fix CLI flag contradictions, upfront validation, and help clarity](/quest/m0/onboarding/cli-flags-and-help-cleanup.md)),
-or changing user-visible auto-save UX in Settings.
+names or validation rules, or changing user-visible auto-save UX in Settings.
 
 ## Plan
 
@@ -134,10 +132,6 @@ Implementation steps:
 
 Validation: `just ci` and `just render-sw` pass with all stream-settings and
 UI form tests green.
-
-## Required
-
-- [Fix CLI flag contradictions, upfront validation, and help clarity](/quest/m0/onboarding/cli-flags-and-help-cleanup.md) - finalizes tri-state `--on-demand` and failover-token fields on `stream::Flags` before unifying layered overrides
 
 ## Related
 

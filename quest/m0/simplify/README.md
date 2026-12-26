@@ -31,8 +31,7 @@ Non-goals:
   [Eliminate recurring Studio development friction](/quest/m0/dev-quality/README.md)).
 - Pipeline crash/shutdown leak fixes (owned by
   [Harden Studio pipeline safety, teardown, and failure recovery](/quest/m0/resilience/README.md)),
-  CLI help/flag contradiction fixes (owned by
-  [Fix CLI flag contradictions, upfront validation, and help clarity](/quest/m0/onboarding/cli-flags-and-help-cleanup.md)),
+  CLI help/flag changes,
   replacing `global-hotkey` (owned by
   [Replace global-hotkey with direct Win32 and macOS Carbon calls](/quest/m0/deps/replace-global-hotkey.md)),
   or rewriting `Monitor` / audio routing (owned by

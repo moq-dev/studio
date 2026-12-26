@@ -100,6 +100,8 @@ enum View {
 	ShowMenuLive,
 	/// Settings, at a pane.
 	Setting(Setting),
+	/// The Destinations pane with one-run overrides, Advanced expanded.
+	FlaggedDestinations,
 	/// On air, Settings at a pane.
 	OnAirSetting(Setting),
 	/// On air, Settings' Show pane asking before 720p restarts the video.
@@ -515,9 +517,9 @@ views! {
 	/// Settings, Destinations: the relay, its token, and the broadcast's
 	/// name, with the failover and on demand under Advanced.
 	settings_destinations: Still, on_show(View::Setting(Setting::Destinations));
-	/// Settings, Destinations with `--connect` set: the flag's relay, locked,
-	/// and the token kept for it.
-	settings_destinations_flagged: Live, relayed(View::Setting(Setting::Destinations));
+	/// Settings, Destinations with the relay, failover token and on-demand
+	/// encoding overridden for this run.
+	settings_destinations_flagged: Live, relayed(View::FlaggedDestinations);
 }
 
 /// Draw the view `name` opens into `$SHOTS_DIR/<name>.png`, twice if it is
@@ -596,7 +598,10 @@ fn launch(gpu: &engine::Gpu) -> engine::Launch {
 /// `show.toml`'s stream settings, on `relay` if given, with tokens in a store
 /// of the test's own.
 fn stream(relay: Option<&Relay>) -> stream::Stream {
-	let mut flags = stream::Flags::default();
+	stream_with_flags(relay, stream::Flags::default())
+}
+
+fn stream_with_flags(relay: Option<&Relay>, mut flags: stream::Flags) -> stream::Stream {
 	let mut client = moq_tokio::connect::Config::default();
 	if let Some(relay) = relay {
 		flags.relay = Some(relay.url.clone());
@@ -3465,7 +3470,14 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 				std::fs::write("show.stream.toml", "room = \"guests\"\nroom_key = \"guests.jwk\"\n").unwrap();
 			}
 			let relay = relay.then(|| Relay::start(runtime));
-			start(launch(gpu), stream(relay.as_ref()), runtime)
+			let mut flags = stream::Flags::default();
+			if let View::FlaggedDestinations = view {
+				std::fs::write("show.stream.toml", "on_demand = true\n").unwrap();
+				flags.on_demand = Some(false);
+				flags.failover = Some(relay.as_ref().unwrap().url.join("/backup").unwrap());
+				flags.failover_token = Some("fixture".parse().unwrap());
+			}
+			start(launch(gpu), stream_with_flags(relay.as_ref(), flags), runtime)
 		}
 	};
 	let size = match open {
@@ -3486,6 +3498,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		unreachable!("drawn without an engine")
 	};
 	harness.step();
+	let ctx = harness.ctx.clone();
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
 	};
@@ -3535,6 +3548,10 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.open(Setting::Hotkeys);
 		}
 		View::Setting(setting) | View::OnAirSetting(setting) => studio.open(*setting),
+		View::FlaggedDestinations => {
+			studio.open(Setting::Destinations);
+			studio.seek(&ctx, "Failover relay");
+		}
 		View::ModsOn => studio.turn(Page::Mods),
 		View::PagesMenu => studio.turn(Page::Studio),
 		View::Linked => studio.build(Side::Layers, Inspect::Layer, Some(1)),

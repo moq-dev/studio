@@ -1384,7 +1384,7 @@ impl Panels {
 							failover_flag.map(|url| ("--failover", url)),
 						);
 						typing |= kit::named(field, "Failover relay address").has_focus();
-						ui.add_enabled_ui(!failover_carries, |ui| {
+						ui.add_enabled_ui(!overridden.failover_token && !failover_carries, |ui| {
 							token(
 								ui,
 								"Failover relay",
@@ -1393,7 +1393,9 @@ impl Panels {
 								&mut typing,
 							);
 						});
-						if failover_carries {
+						if overridden.failover_token {
+							super::settings::flag_note(ui, crate::FAILOVER_TOKEN);
+						} else if failover_carries {
 							super::settings::cue_note(
 								ui,
 								"The --failover address carries its own token, used over any kept",
@@ -1407,7 +1409,12 @@ impl Panels {
 					"Spares the encoder while nobody watches the full size. A late viewer then gets nothing from \
 					 before they arrived.",
 					|ui| {
-						ui.add_enabled(!overridden.on_demand, kit::Toggle::new(&mut form.on_demand));
+						if overridden.on_demand {
+							let mut on_demand = stream.on_demand();
+							ui.add_enabled(false, kit::Toggle::new(&mut on_demand));
+						} else {
+							ui.add(kit::Toggle::new(&mut form.on_demand));
+						}
 					},
 				);
 				if overridden.on_demand {

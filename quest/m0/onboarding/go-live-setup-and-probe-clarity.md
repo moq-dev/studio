@@ -72,10 +72,8 @@ Implementation steps:
    - Wrap missing-keyring errors in `stream.rs:740, 758` with a concise hint
      telling the user to start a system keyring and restart Studio (since
      `Credentials::system()` opens once at startup), or pass `--connect-token`
-     / `MOQ_CONNECT_TOKEN` for the primary relay (noting failover tokens use
-     `MOQ_FAILOVER_TOKEN` once
-     [Fix CLI flag contradictions, upfront validation, and help clarity](/quest/m0/onboarding/cli-flags-and-help-cleanup.md)
-     lands).
+     / `MOQ_CONNECT_TOKEN` for the primary relay or `MOQ_FAILOVER_TOKEN` for
+     the failover relay.
 4. **Show live broadcast destination with Copy in the LIVE popover (`rs/moq-studio/src/ui/live.rs`)**:
    - Above `"End stream"` / `"Keep live"`, show the active redacted relay +
      broadcast path with a **Copy** button confirming `"Copied"` briefly.

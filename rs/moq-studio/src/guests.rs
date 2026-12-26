@@ -57,7 +57,7 @@ pub const PROGRAM: &str = ".program";
 
 /// The shortest `--guest-expiry`: half of it must leave room for a renewal to
 /// reach the guest and the relay before the token it replaces expires.
-const MIN_EXPIRY: Duration = Duration::from_secs(60);
+pub const MIN_EXPIRY: Duration = Duration::from_secs(60);
 
 /// Why a room the studio is leaving refuses a change to what is kept beside its key.
 const LEFT: &str = "the studio is leaving this room; try again once it has joined the next";
@@ -261,8 +261,8 @@ impl Room {
 			connect.host_str().unwrap_or_default()
 		);
 		anyhow::ensure!(
-			page.scheme() == "https" || (page.scheme() == "http" && loopback(&page)),
-			"browsers open the camera only on a secure page, so the join page {page} must be https://, \
+			join_page_is_secure(&page),
+			"browsers open the camera only on a secure page, so the join page must be https://, \
 			 or http:// on localhost"
 		);
 		anyhow::ensure!(
@@ -713,6 +713,11 @@ fn guest_in(room: &Path, source: &Source) -> Option<(Path, Kind)> {
 		return None;
 	};
 	guest(&Path::new(path).ok()?.strip_prefix(room)?)
+}
+
+/// Whether a browser can open the camera on this join page.
+pub fn join_page_is_secure(page: &Url) -> bool {
+	page.scheme() == "https" || (page.scheme() == "http" && loopback(page))
 }
 
 /// Whether `url` names this machine, so a browser treats an `http://` page
