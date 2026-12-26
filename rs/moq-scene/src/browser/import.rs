@@ -110,8 +110,9 @@ pub(super) fn texture(
 	let mut info = paint_info(texture);
 	info.shared_texture_handle = handle.as_raw_handle().cast();
 
-	// SAFETY: the helper keeps the texture out of CEF's hands until it hears
-	// back, and `handle` stays open until this returns. The device is the
+	// SAFETY: `handle` stays open until this returns, and one that is no
+	// texture is refused. The helper keeps the texture out of CEF's hands
+	// until it hears back, or until it is told to stop. The device is the
 	// studio's, a Direct3D 12 one, as `super::gpu` checked, on the GPU CEF
 	// paints with.
 	unsafe { SharedTextureHandle::new(&info).import_texture(device, queue) }

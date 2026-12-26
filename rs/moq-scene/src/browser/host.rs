@@ -977,7 +977,9 @@ wrap_render_handler! {
 					return;
 				}
 				// CEF keeps the handle open for this call, which outlasts the
-				// studio's duplicating it.
+				// studio's duplicating it. Only a helper told to stop returns
+				// sooner, when the studio may fail to take the handle, and
+				// its page is closing anyway.
 				let texture = Texture {
 					width: info.extra.coded_size.width as u32,
 					height: info.extra.coded_size.height as u32,
