@@ -717,7 +717,7 @@ impl Panels {
 		cards(ui, "show", &shown)
 	}
 
-	/// What the show has to put inside the edited scene: the program, every
+	/// What the show has to put inside the edited scene: every
 	/// other scene, with their mods on, the replay and an unfilled role, and
 	/// each broadcast no layer shows but a joined room's guest's, which the
 	/// Guest picker holds.
@@ -735,7 +735,7 @@ impl Panels {
 				size: None,
 			}),
 		};
-		let mut shown = vec![new(Icon::Live, "Program", "Whatever is on air", Source::Program)];
+		let mut shown = Vec::new();
 		for scene in &collection.scenes {
 			if Some(scene.name.as_str()) != edited {
 				let source = Source::Scene {
@@ -1778,7 +1778,7 @@ fn covering(collection: &Collection, picture: Picture, format: Format, rect: &mo
 /// How wide for its height `picture` is in `format`'s picture: its listed
 /// size, a page's or overlay's own, a scene's canvas, or else the
 /// program's, as a camera's picture is taken to be, the listing knowing no
-/// size for one; in the portrait picture, the program or a scene drawn in
+/// size for one; in the portrait picture, a scene drawn in
 /// both shows its portrait one.
 fn shape(collection: &Collection, picture: Picture, format: Format) -> f32 {
 	let wide = |canvas: Canvas| canvas.width as f32 / canvas.height as f32;
@@ -1790,7 +1790,6 @@ fn shape(collection: &Collection, picture: Picture, format: Format) -> f32 {
 			wide(collection.canvas(Some(scene)).unwrap_or(collection.canvas)),
 			collection.dual(&Layer::scene(scene)),
 		),
-		(None, None, Some(Source::Program)) => (wide(collection.canvas), collection.portrait),
 		_ => (wide(collection.canvas), false),
 	};
 	let shown = match (format, turns) {

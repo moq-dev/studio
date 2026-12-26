@@ -1612,10 +1612,7 @@ pub(super) fn make_independent(state: &mut State, layer: &Layer, index: usize, i
 /// copy and stays the role.
 pub(super) fn own_copy(collection: &Collection, source: &str) -> bool {
 	let shown = collection.sources.get(collection.capture(source));
-	!matches!(
-		shown,
-		Some(Source::Scene { .. } | Source::Program | Source::Role { .. })
-	)
+	!matches!(shown, Some(Source::Scene { .. } | Source::Role { .. }))
 }
 
 /// `scene` named `name`, laid out the same in each format, but neither
@@ -1696,16 +1693,12 @@ fn aspect(state: &State, item: &Item, cropped: bool, format: Format) -> Option<f
 	let capture = collection.capture(&item.source);
 	let (width, height) = match collection.sources.get(capture)? {
 		Source::Browser { width, height, .. } | Source::Overlay { width, height, .. } => (*width, *height),
-		// The program, or a scene, as `format`'s picture draws it: turned
+		// A scene as `format`'s picture draws it: turned
 		// in portrait while drawn in both.
 		Source::Scene { scene } => collection
 			.formatted(format)
 			.canvas(Some(scene))
 			.map(|canvas| (canvas.width, canvas.height))?,
-		Source::Program => {
-			let canvas = collection.canvas_of(format);
-			(canvas.width, canvas.height)
-		}
 		Source::Color { .. } => return None,
 		_ => state.compositor.picture_size(capture)?,
 	};

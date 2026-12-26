@@ -2725,7 +2725,6 @@ fn describe(source: &Source) -> String {
 		Source::Replay => "replay".into(),
 		Source::Scene { scene } => format!("scene: {scene}"),
 		Source::Layer { path, .. } => format!("composed: {path}"),
-		Source::Program => "program".into(),
 	}
 }
 

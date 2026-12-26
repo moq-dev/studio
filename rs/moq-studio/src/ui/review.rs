@@ -379,7 +379,6 @@ impl Panels {
 					| Source::Browser { .. }
 					| Source::Overlay { .. }
 					| Source::Scene { .. }
-					| Source::Program
 					| Source::Replay => None,
 					Source::Microphone { .. } | Source::SystemAudio => Some((name.clone(), true)),
 					_ => Some((name.clone(), false)),

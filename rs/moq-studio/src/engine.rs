@@ -353,8 +353,8 @@ impl State {
 	/// the one drawn, once the compositor fits its scenes' sizes. The scenes
 	/// in preview and on program follow the renames and removals `made` holds,
 	/// each edit read against the collection it was made to, and any
-	/// `collection` lacks is dropped. Edits that remove a scene on air, leave
-	/// one drawing the program, or make one another size than the program,
+	/// `collection` lacks is dropped. Edits that remove a scene on air
+	/// or change its size so it cannot go on program
 	/// are refused, changing nothing. Returns the layers keeping clear it
 	/// saved elsewhere, as [`moved`] finds them.
 	fn adopt(&mut self, collection: Collection, made: &[Edit]) -> anyhow::Result<Vec<Moved>> {
@@ -543,10 +543,7 @@ impl State {
 		let roots = roots.map(Some).chain([None]);
 		for root in roots {
 			let items = self.drawn(root);
-			if items
-				.iter()
-				.any(|item| collection.nested(&item.source) == Some(moq_scene::Nested::Scene(scene)))
-			{
+			if items.iter().any(|item| collection.nested(&item.source) == Some(scene)) {
 				return Some(match root {
 					Some(root) => format!("`{root}` shows it"),
 					None => "an always-on-top layer shows it".into(),
@@ -793,7 +790,7 @@ fn moved(before: &Collection, after: &Collection) -> Vec<Moved> {
 /// Refuse edits, each read as its [`Collection::renames`], that remove a
 /// scene `on_air` program draws, so a slip cannot put black on air, or that
 /// leave one in `collection` unable to go on program, as
-/// [`Collection::refuses`] says: drawing the program into itself, another
+/// [`Collection::refuses`] says: another
 /// size than the program, or of its own size while the show goes out in
 /// portrait too, with no portrait picture. A reload that leaves one out
 /// still drops it, having nothing to show instead.
@@ -4690,23 +4687,6 @@ mod tests {
 		assert!(err.to_string().contains("`Other` is on air"), "{err}");
 		keep_on_air([live.as_str()], &undo, &collection).unwrap();
 
-		// Nor does one leave a scene on air drawing the program, which only a
-		// scene off air may.
-		let mut draft = collection.draft("Show the program");
-		draft.set_source("on air", Some(moq_scene::Source::Program)).unwrap();
-		let fill = moq_scene::Rect::fill(&collection.canvas);
-		let item = moq_scene::Item::new("on air", fill);
-		draft
-			.insert_item(&moq_scene::Layer::scene(live.clone()), 0, item)
-			.unwrap();
-		let edit = draft.finish().unwrap();
-		let mut drawing = collection.clone();
-		drawing.apply(&edit).unwrap();
-		let renames = [collection.renames(&edit)];
-		let err = keep_on_air([live.as_str()], &renames, &drawing).unwrap_err();
-		assert!(err.to_string().contains("draws the program"), "{err}");
-		keep_on_air(["Renamed"], &renames, &drawing).unwrap();
-
 		// Nor, while the show goes out in portrait too, one given a size of
 		// its own, even the program's, which has no portrait picture.
 		let mut both = collection.clone();
@@ -5289,7 +5269,7 @@ mod tests {
 	}
 
 	/// One studio goes live with the program at its broadcast and, beneath
-	/// it, a portrait scene drawing the program, each carrying the audio
+	/// it, a portrait scene drawing a nested scene, each carrying the audio
 	/// scene it picks. A cut reaches a viewer of each on the same frame, and
 	/// the tone that restarts with it at the same moment. The portrait's
 	/// audio scene nests the program's and adds a quiet bed, so only its
@@ -5339,7 +5319,12 @@ mod tests {
 		collection.sources.insert("green".into(), green);
 		collection.sources.insert("tone".into(), tone(false, true));
 		collection.sources.insert("bed".into(), tone(true, false));
-		collection.sources.insert("program".into(), moq_scene::Source::Program);
+		collection.sources.insert(
+			"inset".into(),
+			moq_scene::Source::Scene {
+				scene: collection.scenes[0].name.clone(),
+			},
+		);
 		let bed = moq_scene::Audio {
 			gain: BED,
 			..Default::default()
@@ -5364,7 +5349,7 @@ mod tests {
 			size: Some(portrait),
 			published: true,
 			audio: Some("Portrait".into()),
-			items: vec![moq_scene::Item::new("program", tall)],
+			items: vec![moq_scene::Item::new("inset", tall)],
 			..moq_scene::Scene::new("tall")
 		});
 		collection.audio_scenes[0].sounds.insert("tone".into());
@@ -5413,6 +5398,12 @@ mod tests {
 
 		{
 			let mut state = engine.state.lock().unwrap();
+			// Switch the nested scene and program in the same frame.
+			let mut draft = state.collection().draft("Switch portrait to Cut");
+			draft
+				.set_source("inset", Some(moq_scene::Source::Scene { scene: "Cut".into() }))
+				.unwrap();
+			state.commit(draft, None).unwrap();
 			state.compositor.set_preview(Some("Cut".into()));
 			state.cut().unwrap();
 		}

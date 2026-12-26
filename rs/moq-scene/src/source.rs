@@ -1114,7 +1114,7 @@ impl Driver {
 				let plays = self.plays.clone().expect("a replay source has plays");
 				self.replays(plays, listing).await
 			}
-			Source::Clone { .. } | Source::Role { .. } | Source::Scene { .. } | Source::Program => {
+			Source::Clone { .. } | Source::Role { .. } | Source::Scene { .. } => {
 				unreachable!("a clone, role, or scene opens no feed")
 			}
 			device => self.device(device, listing).await,
@@ -1166,8 +1166,7 @@ impl Driver {
 			| Source::Clone { .. }
 			| Source::Role { .. }
 			| Source::Replay
-			| Source::Scene { .. }
-			| Source::Program => unreachable!("not a device source"),
+			| Source::Scene { .. } => unreachable!("not a device source"),
 		};
 
 		let mut config = moq_video::capture::Config::default();
@@ -2931,8 +2930,7 @@ impl Source {
 			| Source::Overlay { .. }
 			| Source::Clone { .. }
 			| Source::Role { .. }
-			| Source::Scene { .. }
-			| Source::Program => false,
+			| Source::Scene { .. } => false,
 		}
 	}
 

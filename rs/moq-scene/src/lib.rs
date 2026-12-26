@@ -71,7 +71,7 @@ pub mod source;
 pub use clip::Clip;
 pub use collection::{
 	Arrangement, Audio, AudioScene, Background, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item, KeepClear,
-	Layer, Nested, Published, Rect, Rgba, Scene, Shape, Size, Slot, Source, Transition, Video,
+	Layer, Published, Rect, Rgba, Scene, Shape, Size, Slot, Source, Transition, Video,
 };
 pub use compositor::{Compositor, Detail, FORMAT, Output, Thumbnail};
 pub use edit::{Change, Draft, Edit, History};

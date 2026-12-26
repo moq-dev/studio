@@ -261,9 +261,8 @@ impl Collection {
 	}
 
 	/// Whether the scene called `scene` can go on program: it is the
-	/// program's size, following it while the show goes out in portrait too,
-	/// and draws no program source, which it would draw into itself. Refused
-	/// with the reason otherwise, or for a scene that does not exist.
+	/// program's size and follows it while the show goes out in portrait too.
+	/// Refused with the reason otherwise, or for a scene that does not exist.
 	pub fn takes(&self, scene: &str) -> Result<(), Error> {
 		match self.refuses(scene) {
 			Some(why) => Err(Error::Invalid(why)),
@@ -289,9 +288,6 @@ impl Collection {
 				"`{scene}` has a size of its own, so it has no portrait picture and cannot go on program while \
 				 the show goes out in portrait too"
 			));
-		}
-		if self.draws_program(scene) {
-			return Some(format!("`{scene}` draws the program, so it cannot go on program"));
 		}
 		None
 	}
@@ -345,12 +341,10 @@ impl Collection {
 		)
 	}
 
-	/// What the source called `name` draws if it is a scene or program
-	/// source, through a clone.
-	pub fn nested(&self, name: &str) -> Option<Nested<'_>> {
+	/// What scene the source called `name` draws, through a clone.
+	pub fn nested(&self, name: &str) -> Option<&str> {
 		match self.sources.get(self.capture(name))? {
-			Source::Scene { scene } => Some(Nested::Scene(scene)),
-			Source::Program => Some(Nested::Program),
+			Source::Scene { scene } => Some(scene),
 			_ => None,
 		}
 	}
@@ -375,7 +369,7 @@ impl Collection {
 		let mut nested = BTreeSet::new();
 		let mut next = 0;
 		while let Some(&(item, outer)) = items.get(next) {
-			if let Some(Nested::Scene(name)) = self.nested(&item.source)
+			if let Some(name) = self.nested(&item.source)
 				&& let Some(scene) = self.scene(name)
 			{
 				// Drawn as the landscape picture draws it, a scene draws all it
@@ -388,36 +382,6 @@ impl Collection {
 			next += 1;
 		}
 		items.into_iter().map(|(item, _)| item).collect()
-	}
-
-	/// Whether the scene called `scene` places a program source, itself or in
-	/// a scene it draws, shown or hidden. It then cannot go on program, which
-	/// it would draw into itself.
-	pub fn draws_program(&self, scene: &str) -> bool {
-		let items = self.reached(scene);
-		items
-			.iter()
-			.any(|item| self.nested(&item.source) == Some(Nested::Program))
-	}
-
-	/// Every item of the scene called `scene` and of the scenes it draws,
-	/// shown or hidden, each scene once.
-	fn reached(&self, scene: &str) -> Vec<&Item> {
-		let mut scenes = vec![scene];
-		let mut seen = BTreeSet::new();
-		let mut items = Vec::new();
-		while let Some(scene) = scenes.pop() {
-			let Some(scene) = self.scene(scene).filter(|scene| seen.insert(&scene.name)) else {
-				continue;
-			};
-			for item in &scene.items {
-				if let Some(Nested::Scene(scene)) = self.nested(&item.source) {
-					scenes.push(scene);
-				}
-				items.push(item);
-			}
-		}
-		items
 	}
 
 	/// Refuse a scene that draws itself, directly or through other scenes,
@@ -440,7 +404,7 @@ impl Collection {
 					continue;
 				};
 				*walked += 1;
-				let Some(Nested::Scene(nested)) = self.nested(&item.source) else {
+				let Some(nested) = self.nested(&item.source) else {
 					continue;
 				};
 				let Some(nested) = self.scene(nested).filter(|nested| !done.contains(nested.name.as_str())) else {
@@ -458,19 +422,6 @@ impl Collection {
 			}
 		}
 
-		for item in &self.top {
-			let draws = match self.nested(&item.source) {
-				Some(Nested::Program) => true,
-				Some(Nested::Scene(scene)) => self.draws_program(scene),
-				None => false,
-			};
-			if draws {
-				return Err(Error::Invalid(format!(
-					"an always-on-top layer shows `{}`, which draws the program the always-on-top layers are drawn over",
-					item.source
-				)));
-			}
-		}
 		Ok(())
 	}
 
@@ -1199,15 +1150,6 @@ pub enum Slot {
 	Main,
 	/// One of the tiles beside it, in the order the scene lists them.
 	Tile,
-}
-
-/// What a [`Source::Scene`] or [`Source::Program`] draws.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Nested<'a> {
-	/// The scene by this name.
-	Scene(&'a str),
-	/// The program.
-	Program,
 }
 
 /// A source placed in a scene or the top layer.
@@ -1979,10 +1921,6 @@ pub enum Source {
 		/// The scene drawn.
 		scene: String,
 	},
-	/// What the program shows, transitions included, on the
-	/// same frame. A scene drawing it cannot go on program, and the top layer
-	/// cannot draw it, since either would draw the program into itself.
-	Program,
 	/// A broadcast a [composition](crate::composition) lists, played on the
 	/// playout clock of the [`Source::Broadcast`] called `clock`, its
 	/// timestamps moved `offset` onto that clock's, so it lands with the
@@ -2037,10 +1975,7 @@ impl Source {
 	/// Whether the source opens a capture, file, or subscription of its own,
 	/// rather than showing another source's or a scene.
 	pub fn opens(&self) -> bool {
-		!matches!(
-			self,
-			Self::Clone { .. } | Self::Role { .. } | Self::Scene { .. } | Self::Program
-		)
+		!matches!(self, Self::Clone { .. } | Self::Role { .. } | Self::Scene { .. })
 	}
 
 	/// Whether the source is a camera, display, or window capture, which the
@@ -3175,7 +3110,7 @@ items = [
 	}
 
 	/// `example()` with scenes `A`, `B`, and `C`, where `A` shows `B` through
-	/// the scene source `b`, and `on air` a program source placed nowhere.
+	/// the scene source `b`.
 	fn nesting() -> Collection {
 		let mut collection = example();
 		let fill = Rect::fill(&collection.canvas);
@@ -3184,33 +3119,29 @@ items = [
 			collection.sources.insert(name.into(), scene);
 			collection.scenes.push(Scene::new(source));
 		}
-		collection.sources.insert("on air".into(), Source::Program);
 		collection.scenes[1].items.push(Item::new("b", fill));
 		collection.validate().unwrap();
 		collection
 	}
 
-	/// The scene and program sources read as written.
+	/// A scene source reads as written.
 	#[test]
 	fn reads_a_scene_source() {
 		let text = "version = 1\n\n\
 			[canvas]\nwidth = 1920\nheight = 1080\nframerate = 30\n\n\
 			[sources.wide]\nkind = \"scene\"\nscene = \"Wide\"\n\n\
-			[sources.\"on air\"]\nkind = \"program\"\n\n\
 			[[scenes]]\nname = \"Wide\"\n";
 		let collection = Collection::from_toml(text).unwrap();
 		assert_eq!(collection.sources["wide"], Source::Scene { scene: "Wide".into() });
-		assert_eq!(collection.sources["on air"], Source::Program);
 		assert_eq!(
 			Collection::from_toml(&collection.to_toml().unwrap()).unwrap(),
 			collection
 		);
-		assert_eq!(collection.nested("wide"), Some(Nested::Scene("Wide")));
+		assert_eq!(collection.nested("wide"), Some("Wide"));
 	}
 
 	/// A scene source names a scene, and no scene draws itself, even through
-	/// others or a clone, shown or hidden. The top layer, drawn over the
-	/// program, cannot show it.
+	/// others, shown or hidden.
 	#[test]
 	fn refuses_a_scene_drawing_itself() {
 		let fill = Rect::fill(&Canvas::default());
@@ -3247,17 +3178,6 @@ items = [
 			},
 			"scene `A` draws itself through `B`, `C`",
 		);
-		refused(
-			&|collection| collection.top.push(Item::new("on air", fill)),
-			"an always-on-top layer shows `on air`, which draws the program",
-		);
-		refused(
-			&|collection| {
-				collection.scenes[2].items.push(Item::new("on air", fill));
-				collection.top.push(Item::new("a", fill));
-			},
-			"an always-on-top layer shows `a`, which draws the program",
-		);
 
 		// Showing a scene is not drawing it: `B` and `C` both show `C`.
 		let mut collection = nesting();
@@ -3268,8 +3188,7 @@ items = [
 	}
 
 	/// What layers draw reaches through the scenes they show, each once, and
-	/// leaves hidden items out; whether a scene draws the program counts hidden
-	/// ones too, since showing one is an edit away.
+	/// leaves hidden items out.
 	#[test]
 	fn drawn_reaches_through_scenes() {
 		let fill = Rect::fill(&Canvas::default());
@@ -3280,7 +3199,7 @@ items = [
 			Item::new("background", fill),
 			Item {
 				visible: false,
-				..Item::new("on air", fill)
+				..Item::new("logo", fill)
 			},
 		];
 		collection.validate().unwrap();
@@ -3293,9 +3212,6 @@ items = [
 			["b", "b", "logo", "c", "background"]
 		);
 		assert!(drawn(&collection, Format::Portrait).is_empty(), "no portrait picture");
-		assert!(collection.draws_program("A"));
-		assert!(collection.draws_program("C"));
-		assert!(!collection.draws_program("Scene"));
 
 		// While the show goes out in both, each picture draws the layers
 		// shown in it, in a scene drawn whole or through a scene source,
@@ -3350,8 +3266,7 @@ items = [
 
 	/// A scene's own size is one the encoder can take, a published scene is
 	/// named as a path segment, since it names its broadcast, and recordings
-	/// hold one scene at most. Only a scene of the program's size that draws
-	/// no program goes on program.
+	/// hold one scene at most. Only a scene of the program's size goes on program.
 	#[test]
 	fn a_scene_has_a_size_and_outputs() {
 		let mut collection = example();
@@ -3399,9 +3314,8 @@ items = [
 		assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "two recorded");
 	}
 
-	/// One scene at most is safe, and it goes on program: the program's size,
-	/// drawing no program source. Marking another moves the mark, and the
-	/// file names it once.
+	/// One scene at most is safe, and it must be able to go on program.
+	/// Marking another moves the mark, and the file names it once.
 	#[test]
 	fn the_safe_scene_goes_on_program() {
 		let mut collection = example();
@@ -3442,15 +3356,6 @@ items = [
 				height: 1920
 			})),
 			"another size"
-		);
-		assert!(
-			refused(|collection| {
-				collection.sources.insert("program".into(), Source::Program);
-				collection.scenes[1]
-					.items
-					.push(Item::new("program", Rect::fill(&collection.canvas)));
-			}),
-			"drawing the program"
 		);
 	}
 

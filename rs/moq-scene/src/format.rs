@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
-use crate::collection::{Arrangement, Canvas, Collection, Crop, Item, Layer, Nested, Rect, Scene, Size, Source};
+use crate::collection::{Arrangement, Canvas, Collection, Crop, Item, Layer, Rect, Scene, Size, Source};
 use crate::edit::{Change, Draft};
 
 /// How much of the portrait canvas's height the main picture takes when a
@@ -218,12 +218,11 @@ impl Collection {
 
 	/// How many times as wide for its height `item`'s picture is in the
 	/// portrait picture as in the landscape one: narrower, as the canvas
-	/// turns, for one showing the program or a scene drawn in both, which
+	/// turns, for one showing a scene drawn in both, which
 	/// shows its portrait picture there; as wide for any other.
 	pub fn turn(&self, item: &Item) -> f32 {
 		let turns = match self.nested(&item.source) {
-			Some(Nested::Program) => self.portrait,
-			Some(Nested::Scene(scene)) => self.dual(&Layer::scene(scene)),
+			Some(scene) => self.dual(&Layer::scene(scene)),
 			None => false,
 		};
 		match turns {
@@ -360,7 +359,7 @@ impl Collection {
 	/// portrait one, cropped, or, a page or overlay, which is mostly
 	/// see-through, is fitted whole, never the main picture. What sits on the
 	/// main picture keeps its place on it. The rest sit where they are, fitted, until moved there. A layer
-	/// showing a scene drawn in both, or the program, shows its portrait
+	/// showing a scene drawn in both shows its portrait
 	/// picture, shaped for the portrait canvas: covering the landscape canvas,
 	/// it covers the portrait one whole, rather than being the main picture.
 	fn turned_on(&self, items: &[Item]) -> Vec<Item> {
@@ -492,7 +491,7 @@ impl Draft {
 				if placement.rect.width <= 0.0 || placement.rect.height <= 0.0 {
 					continue;
 				}
-				if after.nested(&item.source) != Some(Nested::Scene(&name)) {
+				if after.nested(&item.source) != Some(name.as_str()) {
 					continue;
 				}
 				// Cropped as it was, the picture shown there changes shape as
@@ -811,10 +810,6 @@ mod tests {
 				height: 960.0
 			}
 		);
-		let program = Item::new("program", pip);
-		let mut with_program = turned.clone();
-		with_program.sources.insert("program".into(), Source::Program);
-		assert_eq!(with_program.placement(&program, Format::Portrait).rect, fitted);
 		assert_eq!(turned.turn(&Item::new("wide", pip)), 1.0);
 		assert_eq!(turned.turn(&Item::new("camera", pip)), 1.0);
 	}
