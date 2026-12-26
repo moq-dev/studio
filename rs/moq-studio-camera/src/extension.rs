@@ -442,7 +442,8 @@ impl Camera {
 	/// A camera showing `config`, with its streams, not yet added.
 	fn new(config: Config, provider: &Provider) -> Result<Retained<Self>, String> {
 		let format = format(&config)?;
-		let id = NSUUID::from_string(&NSString::from_str(&config.device())).ok_or("a bad device id")?;
+		let uid = NSString::from_str(&config.device());
+		let id = NSUUID::from_string(&uid).ok_or("a bad device id")?;
 		let name = NSString::from_str(&config.name());
 		let framerate = config.framerate;
 		let this = Self::alloc().set_ivars(CameraIvars {
@@ -455,7 +456,14 @@ impl Camera {
 		});
 		let this: Retained<Self> = unsafe { msg_send![super(this), init] };
 		let device = unsafe {
-			CMIOExtensionDevice::deviceWithLocalizedName_deviceID_source(&name, &id, ProtocolObject::from_ref(&*this))
+			// The legacy id is the one apps and the studio list the camera by.
+			// Left out, macOS makes one up, and the studio never finds the camera.
+			CMIOExtensionDevice::deviceWithLocalizedName_deviceID_legacyDeviceID_source(
+				&name,
+				&id,
+				Some(&uid),
+				ProtocolObject::from_ref(&*this),
+			)
 		};
 		for direction in [CMIOExtensionStreamDirection::Source, CMIOExtensionStreamDirection::Sink] {
 			let sink = direction == CMIOExtensionStreamDirection::Sink;
@@ -774,3 +782,6 @@ impl Stream {
 		unsafe { sink.notifyScheduledOutputChanged(&output) };
 	}
 }
+
+#[cfg(test)]
+mod test;

@@ -609,7 +609,6 @@ closes it.
 | Recording | Change or open the recordings folder, and pick the picture a recording holds, and its audio scene with **Audio scenes & routes** on, and whether each source records a file of its own too (see [Recording](#recording)). |
 | Hotkeys | Bind keys, by what they are for: going live, ending the stream, the panic key, and recording; each scene; each sound's mute; and, with their mods on, Studio mode, TAKE, and AUTO, and replay, clips, and markers (see [Hotkeys](#hotkeys)). |
 | Guests | With **Guest rooms** on, set the room guests join, its key, the join page, how long a link lasts, and, with **Smart layout** on, whether guests appear on their own (see [Guests](#guests)). |
-| Remote | With **Phone remote** on, pair a phone as a remote by its QR code, see which are connected, and remove one (see [Phone remote](#phone-remote)). |
 
 On air, a new canvas size or frame rate, or a published scene's new size,
 asks before it applies, since the video pauses while the new encoders open.
@@ -637,7 +636,6 @@ studio carries built in:
 | Smart layout | Slots and roles (see [Slots and roles](#slots-and-roles)), **Keep out of the way** (see [Keeping out of the way](#keeping-out-of-the-way)), and guests appearing on their own, which waits for it to be on. |
 | Both formats | A portrait show, and going out in both formats at once (see [Both formats at once](#both-formats-at-once)). |
 | Multiview | **Open the multiview**, in the show's menu and the palette (see [Multiview](#multiview)). |
-| Phone remote | Settings, Remote (see [Phone remote](#phone-remote)). Off, phones paired stay paired, but their presses do nothing. |
 | Published scenes | Publishing a scene or a source on its own, a scene's own size, and each published scene's virtual camera, listed under Settings, Destinations (see [Published scenes](#published-scenes)). |
 | Linked layers | Where a layer's source shows elsewhere, **Make independent**, and **Duplicate as its own copy**, in the inspector's More and a layer's menu (see [Studio](#studio)). Every layer showing one source shares its look either way. |
 | Scene graph | The **GRAPH** page (see [Scene graph](#scene-graph)). |
@@ -1262,12 +1260,11 @@ grant. Studios open at once share the file safely.
 
 ## Guests
 
-Switch on **Guest rooms** on the [MODS](#mods) page first; a show that
-already has a room switches it on as it opens, and **Set up the room** in
-Settings, Remote does too. Guests and phones join a room the studio owns on
-its relay, from a web page, and their camera and screen appear as broadcast
-sources. The page plays the
-show back to them, without their own voice. The room follows
+Switch on **Guest rooms** on the [MODS](#mods) page first. A show that
+already has a room switches it on as it opens. Guests join the studio's
+room on its relay from a web page. Their camera and screen appear as
+broadcast sources, and the page plays the show back to them without their
+own voice. The room follows
 [`@moq/room`](https://github.com/moq-dev/moq/tree/main/js/room): a guest
 named `alice` publishes `alice/camera.hang` and `alice/screen.hang` under it.
 Guests need a relay that verifies tokens, so run your own with
@@ -1315,9 +1312,7 @@ why under Guest, with a button to the pane.
   return feed, at `.renew/<name>/<generation>` and `.return/<name>/<generation>`
   in the room, and the program at `.program`, but anything else the relay lets
   subscribe there can read every guest's, so grant that only to the studio.
-  The same session publishes each [phone remote](#phone-remote)'s desk under
-  `.remote` and reads their presses under `.press`. A guest who
-  leaves needs a link, or a renewed token, that has not expired to come back.
+  A guest who leaves needs an unexpired link or renewed token to come back.
   Studio's Add says, under Guest, when renewal is failing.
 - **Upgrading from a studio without renewal:** generate a new room key, drop
   the old one's public half from `--key-dir`, then restart the relay (or wait
@@ -1378,50 +1373,6 @@ encode as any viewer does. Each guest in the room costs one 64 kbps Opus
 encode of their mix-minus. A guest's
 screen share stays in their feed, since only their camera's microphone is
 taken out.
-
-## Phone remote
-
-Switch on **Phone remote** on the [MODS](#mods) page first. A phone paired as a remote drives the show from wherever it reaches the
-relay, with nothing installed: its page shows the scene pads with their
-tally (ON AIR, the one the stream opens on, or NEXT, as the studio's own
-pads), TAKE and AUTO in
-Studio mode, each sound's mute, and the live clock, and the whole page is
-framed in the accent while the program is on air. A pad the studio cannot
-take now is greyed out. Each press shows in the studio's status
-bar, as a key's does, and on the phone.
-
-Settings, Remote, pairs one: name it, **Pair a phone**, and scan the QR code
-with the phone's camera, or **Copy link** to send it. A remote joins the
-[guests' room](#guests), so it needs the room, its key, and the join page set
-there first; its page is `remote.html` beside the join page, so a join page
-in a directory ends with `/` (`https://example.com/join/`), and the link
-lasts as long as a guest's (`--guest-expiry`). The pane lists each phone
-paired, whether it is connected, and its link, with **Show link** while that
-link still works, **New link**, and **Remove**. Treat the link like a
-password: anyone holding it can drive the show until you remove it.
-
-- A remote presses only what is safe to press by mistake from a pocket: a
-  scene's pad, TAKE, AUTO, and the mute of a source with sound. Going live,
-  ending the stream, the panic key, recording, and replay stay on the studio.
-- A remote's token, signed by the room key like a guest's, may publish only
-  its presses, at `.press/<name>/<generation>` in the room, and read only the
-  desk the studio publishes it at `.remote/<name>/<generation>`, which carries
-  its renewed tokens. Remote names are their own, apart from guests'.
-- The studio reads a remote's newest press only, at most one a program frame,
-  and refuses one that is not a single action of at most 4 KiB, so a page
-  pressing faster costs the studio nothing more. The page sends its next
-  press once the desk says how the last went, and the desk catches up with
-  what changed at the studio four times a second. A press the phone made
-  before the studio restarted or rejoined the room is not done again, since
-  it was most likely done before: the page asks you to check it first.
-- **Remove** stops reading its presses at once, and stops renewing its token,
-  so it is disconnected within `--guest-expiry`, and no press of it is done
-  once Remove says it is removed; **New link** pairs it again
-  under a new generation, which a link from before cannot reach. Pairings and
-  removals outlast a restart, kept beside the room key as
-  `room.remotes.toml` for `room.jwk`. While the studio moves to another room,
-  or rejoins this one with new settings, pairing, removing, and inviting
-  guests are refused until it has joined, so the next room misses none.
 
 ## Scene file
 

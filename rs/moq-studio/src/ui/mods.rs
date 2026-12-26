@@ -226,7 +226,6 @@ impl Panels {
 			Mod::Layout => (Some(Page::Studio), None, SLOT),
 			Mod::Linked => (Some(Page::Studio), None, LINKED),
 			Mod::Formats => (None, Some(Setting::Show), "Format"),
-			Mod::Remote => (None, Some(Setting::Remote), Setting::Remote.name()),
 			Mod::Guests => (None, Some(Setting::Guests), Setting::Guests.name()),
 			Mod::Published => (None, Some(Setting::Destinations), super::settings::PUBLISH),
 			Mod::Multiview => {

@@ -13,8 +13,7 @@ use kio::clock::{Instant, Wall};
 
 use crate::recording_name;
 
-/// The most markers a session holds, which bounds what a key held down, or a
-/// remote firing actions, can make the studio keep.
+/// The most markers a session holds, bounding what a key held down can add.
 pub const MAX: usize = 255;
 
 /// The longest name a marker takes, in characters.

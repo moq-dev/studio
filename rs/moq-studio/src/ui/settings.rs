@@ -455,21 +455,13 @@ impl Panels {
 							Setting::Recording => self.recording(ui),
 							Setting::Hotkeys => self.hotkeys(ui),
 							Setting::Guests => self.guest_settings(ui),
-							Setting::Remote => self.remote_settings(ui),
 						});
-					// A pane closes the window by clearing it, or opens another
-					// by naming it, as Remote's Set up the room does.
-					match self.setting {
-						None => closed = true,
-						Some(asked) => setting = asked,
-					}
 				});
 			});
 		// Escape while a key is being bound cancels the binding instead.
 		let escaped = modal.should_close() && self.binding.is_none();
-		self.setting = (!closed && !escaped).then_some(setting);
-		if self.setting.is_none() {
-			self.restart = None;
+		if closed || escaped {
+			self.close_settings();
 		}
 		self.confirm_restart(ctx);
 	}
