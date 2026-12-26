@@ -108,7 +108,7 @@ Implementation steps:
    - Add `net`, `io-util`, and `rt-multi-thread` to `tokio` under
      `rs/moq-scene/Cargo.toml`'s `[dev-dependencies]` (confirm whether gating
      `tokio/test-util` improves `--release` dependency reuse; `cef-dll-sys`,
-     `wgpu`, `naga`, `blitz`, `stylo`, `tract`, `openh264`, and `sonora` do not
+     `wgpu`, `naga`, `blitz`, `stylo`, `openh264`, and `sonora` do not
      depend on `tokio` and reuse `bundle.sh`'s `--release` build directly).
    - Update `.github/actions/macos-bundle`'s `Browser sources` step to run:
      `cargo test --locked --release -p moq-scene --features capture,cef --test browser -- --include-ignored --test-threads=1`
