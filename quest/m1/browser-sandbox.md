@@ -16,11 +16,12 @@ refuses the user namespaces Chromium needs, and on macOS each helper app
 enters the Seatbelt sandbox through CEF's `libcef_sandbox.dylib`
 (`cef::sandbox::Sandbox`) before it loads CEF's framework.
 
-- CEF's Windows sandbox needs `cef_sandbox.lib` linked into the executable
-  that runs the subprocesses, with its sandbox info passed to
-  `execute_process` and `initialize`, and `bootstrap.exe`'s layout. The `cef`
-  crate's `sandbox` feature, which `moq-scene` leaves off with its other
-  defaults, builds CEF's wrapper with it.
+- CEF 156 ships no `cef_sandbox.lib`. Its `bootstrap.exe` holds the sandbox
+  and starts the studio's helper from a DLL that exports `RunWinMain`
+  (`include/cef_sandbox_win.h`), which hands it the sandbox info to pass to
+  `execute_process` and `initialize`. So the helper becomes a DLL beside a
+  copy of that executable, and not the studio started again. The `cef`
+  crate's `build_util::win` lays that out.
 - Prove it the way `a_renderer_cannot_read_the_user_s_files` in
   `rs/moq-studio/tests/browser.rs` does on Linux and macOS: a Windows
   `can_read` that asks whether the renderer's restricted, untrusted-integrity
