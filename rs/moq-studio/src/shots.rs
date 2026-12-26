@@ -1346,7 +1346,8 @@ fn a_marker_is_clipped_around() {
 		length <= span + Duration::from_secs(3),
 		"{length:?} is more than a keyframe past {span:?}"
 	);
-	// Sound, a keyframe every packet, holds the span itself.
+	// Audio packets are independently decodable, but the default group can
+	// include up to its 100 ms of media before the span's start.
 	let sound = moov
 		.trak
 		.iter()
@@ -1354,10 +1355,8 @@ fn a_marker_is_clipped_around() {
 		.expect("the program's sound");
 	let mdhd = &sound.mdia.mdhd;
 	let heard = Duration::from_secs_f64(mdhd.duration as f64 / f64::from(mdhd.timescale));
-	assert!(
-		heard.abs_diff(span) < Duration::from_millis(100),
-		"{heard:?} heard of {span:?}"
-	);
+	let group = moq_mux::container::Join::DEFAULT;
+	assert!(heard.abs_diff(span) <= group, "{heard:?} heard of {span:?}");
 
 	drop(controls);
 	drop(harness);
