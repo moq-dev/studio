@@ -25,8 +25,8 @@
 //!   camera's backend.
 //! - **source-***: one per running source, since a capture stream may not
 //!   leave the thread that opened it.
-//! - **autosave** writes the collection to its scene file once
-//!   edits to them settle, and takes or holds an outside edit to the scene file.
+//! - **autosave** writes the collection to its scene file once edits to it
+//!   settle, and never over an outside edit to the file.
 //! - The UI runs on the main thread and edits [`State`] under its lock.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
