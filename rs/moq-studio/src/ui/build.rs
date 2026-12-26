@@ -159,7 +159,7 @@ impl Panels {
 		let size = egui::vec2(width, width / shape.max(0.1));
 		let size = size * (room.height() * 0.2 / size.y).min(1.0);
 		let live = egui::Rect::from_min_size(egui::pos2(room.right() - size.x, room.top()), size);
-		self.on_air(ui, None, live);
+		self.on_air(ui, live);
 
 		let painter = ui.painter();
 		let font = kit::display_bold(14.0);
