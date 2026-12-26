@@ -721,9 +721,8 @@ impl Panels {
 		match recording {
 			true => {
 				// Keep the stop square solid as the ring pulses around it.
-				let phase = ui.input(|input| input.time / 1.6 * std::f64::consts::TAU);
-				let pulse = 0.5 + 0.5 * phase.sin() as f32;
-				painter.circle_stroke(mark.center(), 8.0, Stroke::new(1.5, kit::ACCENT.gamma_multiply(pulse)));
+				let ring = kit::ACCENT.gamma_multiply(pulse(ui, 1.6));
+				painter.circle_stroke(mark.center(), 8.0, Stroke::new(1.5, ring));
 				painter.rect_filled(mark, 2, kit::ACCENT);
 			}
 			false => {
@@ -1732,6 +1731,12 @@ impl Panels {
 /// The logo's colors.
 const LOGO: Color32 = Color32::from_rgb(0xff, 0x4a, 0x3d);
 const LOGO_INNER: Color32 = Color32::from_rgb(0xff, 0x8a, 0x3d);
+
+/// Vary a title bar indicator from zero to full intensity and back.
+pub(super) fn pulse(ui: &Ui, seconds: f64) -> f32 {
+	let phase = ui.input(|input| input.time / seconds * std::f64::consts::TAU);
+	0.5 + 0.5 * phase.sin() as f32
+}
 
 /// Fill a bar or column before drawing its controls.
 pub(super) fn bar(ui: &Ui, rect: Rect) {

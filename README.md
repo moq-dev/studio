@@ -204,7 +204,8 @@ macOS the system's buttons and edges stay. It holds, from the left:
   against clicks and drags (reading **Locked**) so nothing on air moves by
   accident; the inspector, the layers' rows, and the keys still edit. Both
   are kept on this computer.
-- The health dot, the stream's worst grade at a glance. Click it for the
+- The health dot shows the stream's worst grade at a glance. It pulses
+  amber while the stream is degraded. Click it for the
   worst problem first, then each destination, who is watching, and the
   encoder, and **Details** for the [Health](#health) window. Off air it reads
   **Ready** once the show has a relay, and **No relay** until then; when the

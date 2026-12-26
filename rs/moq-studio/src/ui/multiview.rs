@@ -664,7 +664,7 @@ impl Inner {
 			});
 			ui.add_space(8.0);
 			on_air(ui, &self.engine);
-			let (word, dot) = live::health_word(&self.engine);
+			let (word, dot) = live::health_word(ui, &self.engine);
 			ui.add(kit::Pill::new(&word).dot(dot));
 		});
 		picked

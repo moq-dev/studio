@@ -972,7 +972,7 @@ impl Panels {
 		};
 		let (name, dot) = match failed.first() {
 			Some(check) => (check.word.to_string(), kit::CUE),
-			None => health_word(&self.engine),
+			None => health_word(ui, &self.engine),
 		};
 		let name = name.as_str();
 		let report = self.engine.health.lock().unwrap();
@@ -2126,7 +2126,7 @@ impl Form {
 }
 
 /// The stream's health and dot color, counting stalled pictures even off air.
-pub(super) fn health_word(engine: &Engine) -> (String, Color32) {
+pub(super) fn health_word(ui: &Ui, engine: &Engine) -> (String, Color32) {
 	let live = engine.on_air().live().is_some();
 	let unwatched = engine.watched().is_empty();
 	let report = engine.health.lock().unwrap();
@@ -2136,7 +2136,11 @@ pub(super) fn health_word(engine: &Engine) -> (String, Color32) {
 		.map_or(Verdict::Healthy, |problem| problem.verdict);
 	let (word, dot) = match (worst, live, unwatched) {
 		(Verdict::Unhealthy, ..) => ("Unhealthy", kit::ERR),
-		(Verdict::Degraded, ..) => ("Degraded", kit::CUE),
+		(Verdict::Degraded, ..) => {
+			// Keep the warning visible even at the dimmest point of the pulse.
+			let dot = kit::CUE.lerp_to_gamma(Color32::from_rgb(0xff, 0xf1, 0xc4), shell::pulse(ui, 1.8));
+			("Degraded", dot)
+		}
 		(_, false, true) => ("No relay", kit::DIM),
 		(_, false, false) => ("Ready", kit::OK),
 		(Verdict::Healthy, true, _) => ("Healthy", kit::OK),
