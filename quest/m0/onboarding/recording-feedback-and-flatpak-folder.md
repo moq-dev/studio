@@ -131,4 +131,4 @@ surfaces the failure message visibly.
 
 - [Delete Replay, Clips, Markers, and the REVIEW page](/quest/m0/prune/drop-replay-review-markers.md) - removes the only current reader of `Finished::Failed` (`ui/review.rs:1054`)
 - [Simplify local recording to single-program fMP4 and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md) - simplifies recording muxing and file naming underneath `record::Status`
-- [Split monolithic README.md into doc/ and test-verify TOML and CLI flag docs](/quest/m0/dev-quality/docs-split-and-verification.md) - updates docs after Flatpak's desktop wrapper is removed
+- [Split monolithic README.md into doc/ and verify TOML scene examples](/quest/m0/dev-quality/docs-split-and-verification.md) - updates docs after Flatpak's desktop wrapper is removed

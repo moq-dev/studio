@@ -49,9 +49,7 @@ Implementation steps:
        buffers past a single period.
      - When `frames > MAX_CATCHUP`, call `mixer.skip(frames)` to jump the
        bus timeline in O(1), advance `written = due`, and emit a structured
-       `tracing::warn!` (and diagnostic event if
-       [Add bounded local pipeline diagnostics and frame-budget telemetry](/quest/m0/resilience/local-pipeline-diagnostics.md)
-       has landed) reporting the skipped duration.
+       `tracing::warn!` reporting the skipped duration.
 2. **Tests**:
    - Add a paused-clock (`kio::clock`) unit test advancing time by 1 hour on
      `Engine::run_audio` (or the extracted tick helper) and asserting it
@@ -69,6 +67,3 @@ Validation: `just ci` passes.
   `moq/rs/moq-audio/src/bus.rs` exposes `pub fn skip(&mut self, frames: u64)`
   on `Driver` advancing `position` in O(1) without allocating `frames * channels`.
 
-## Related
-
-- [Add bounded local pipeline diagnostics and frame-budget telemetry](/quest/m0/resilience/local-pipeline-diagnostics.md) - surfaces audio clock jumps in local diagnostics

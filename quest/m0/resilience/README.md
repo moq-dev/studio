@@ -5,10 +5,8 @@
 Eliminate the verified teardown leaks, blocking compositor sends, partial-init
 `Engine::lift` leaks, failover bandwidth blindness, sleep-jump audio
 allocations, FFI safety bugs, guest join-page blind spots, live-quit / go-live
-shutdown races, browser helper teardown hangs, `Window::leave` /
-encoder-probe GPU leaks, and blocking/unsynced grant and guest persistence
-bugs uncovered in the resilience and concurrency audits, while adding bounded
-local pipeline diagnostics for diagnosing live studio glitches quickly.
+shutdown races, browser helper teardown hangs, and `Window::leave` /
+encoder-probe GPU leaks uncovered in the resilience and concurrency audits.
 
 Non-goals: duplicating work slated for deletion in
 [Prune Studio to a lean m0](/quest/m0/prune/README.md) (such as Blitz

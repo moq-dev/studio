@@ -4,11 +4,13 @@
 
 A streamer can set up a guest room from Settings > Guests with one click to
 generate a room key (and copy the public key + relay setup snippet) without
-installing `moq-cli`, gets an actionable error when the relay does not support
-the guest token-renewal protocol version, sees confirmation when copying a
-guest link (with no stale "Mix" labels), and guests get a pre-join camera/mic
-preview, device selector, and clear waiting state on `js/join` before going
-live into the show.
+installing `moq-cli`, `room.guests.toml` updates write durably through
+`autosave::write_file` so power loss cannot wipe removed-guest bans, the
+streamer gets an actionable error when the relay does not support the guest
+token-renewal protocol version, sees confirmation when copying a guest link
+(with no stale "Mix" labels), and guests get a pre-join camera/mic preview,
+device selector, and clear waiting state on `js/join` before going live into
+the show.
 
 Non-goals: fixing join-page renewal stream retries or WebCodecs/playback error
 reporting (handled in
@@ -72,6 +74,11 @@ Implementation steps:
      and the exact relay authorization note (including `--listen-version
      moq-lite-07-wip` while `LITE_07` is required), so a streamer or their
      relay operator can finish setup without hunting through `README.md`.
+   - Also replace the duplicate unsynced `guests::replace` helper
+     (`rs/moq-studio/src/guests.rs:164-174`) with `crate::autosave::write_file`
+     so `room.guests.toml` updates fsync file and parent directory metadata
+     atomically (preventing power loss from leaving a 0-byte file that clears
+     removed guest bans).
 2. **Actionable error when relay lacks `moq-lite-07-wip` (`rs/moq-studio/src/guests.rs`, `rs/moq-studio/src/ui/settings.rs`)**:
    - When the guest room's session dial fails due to ALPN/version negotiation
      mismatch against `LITE_07`, wrap the surfaced room error with a plain

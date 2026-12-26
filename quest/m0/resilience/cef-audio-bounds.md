@@ -8,9 +8,7 @@ when CEF delivers fewer audio channels than requested in
 
 Non-goals: rewriting CEF GPU texture import or shared-memory fallback (owned
 by
-[Zero-copy CEF browser texture ring, non-blocking GPU completion, and shared-memory fallback](/quest/m0/perf/browser-zero-copy-ring.md)),
-or startup preflight summary logging (owned by
-[Truth-sync AGENTS.md/REVIEW.md, add Flatpak env-leak check, and log CEF GPU preflight](/quest/m0/dev-quality/agents-flatpak-env-and-cef-diag.md)).
+[Zero-copy CEF browser texture ring, non-blocking GPU completion, and shared-memory fallback](/quest/m0/perf/browser-zero-copy-ring.md)).
 
 ## Plan
 
@@ -49,4 +47,3 @@ Validation: `just ci` and `just render-sw` pass (plus
 ## Related
 
 - [Zero-copy CEF browser texture ring, non-blocking GPU completion, and shared-memory fallback](/quest/m0/perf/browser-zero-copy-ring.md) - touches the same `browser/` module
-- [Truth-sync AGENTS.md/REVIEW.md, add Flatpak env-leak check, and log CEF GPU preflight](/quest/m0/dev-quality/agents-flatpak-env-and-cef-diag.md) - adds startup preflight logging on helper launch

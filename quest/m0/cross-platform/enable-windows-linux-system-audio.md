@@ -37,10 +37,9 @@ Implementation steps:
      `system_audio_supported()` helper:
      - `macos`: `true` (ScreenCaptureKit, requires `capture`).
      - `windows`: `true` (WASAPI process loopback, requires `capture`).
-     - `linux`: `cfg!(feature = "pipewire")` AND PipeWire is reachable (e.g.,
-       detected via PipeWire audio host presence or `PIPEWIRE_RUNTIME_DIR` /
-       `$XDG_RUNTIME_DIR/pipewire-0` so PulseAudio-only/ALSA-only systems do
-       not advertise a source guaranteed to fail).
+     - `linux`: `cfg!(feature = "pipewire")` (letting `moq-audio` surface a
+       clear error if PipeWire is not running on the host rather than sniffing
+       runtime socket env vars).
    - Ensure `Source::SystemAudio` is still offered even if no physical
      microphone is attached (when `audio` is `Ok(vec![])`), and verify it
      never feeds Studio's own monitoring playback back into capture (WASAPI

@@ -6,8 +6,7 @@
 listener deterministically on every error path via an RAII guard and stops
 leaking Objective-C activation delegates, and `rs/moq-studio-camera`
 eliminates concurrent `consume()` loop multiplication, logs CoreMediaIO sink
-errors, verifies `studio(pid)` on `CONFIG` updates, and creates replacement
-cameras before removing the program camera.
+errors, and creates replacement cameras before removing the program camera.
 
 Non-goals: zero-copy Metal-to-IOSurface pixel delivery (owned by
 [Zero-copy GPU virtual camera sinks on macOS and Linux](/quest/m1/perf/vcam-zero-copy-gpu.md)),
@@ -41,12 +40,10 @@ Why this matters:
   2. `consumeSampleBufferFromClient_completionHandler` ignores `_error: *mut NSError`
      (`extension.rs:599-623`), silently spinning forever on CoreMediaIO
      errors.
-  3. `set_device_properties` (`extension.rs:344-367`) accepts `CONFIG`
-     writes without validating caller identity, and `Provider::ask`
-     (`extension.rs:281-287`) removes the existing camera **before** calling
-     `self.add(config)`: if `add` fails while replacing the program camera,
-     the program camera is permanently removed and the extension can no
-     longer receive `CONFIG` writes until restarted.
+  3. `Provider::ask` (`extension.rs:281-287`) removes the existing camera
+     **before** calling `self.add(config)`: if `add` fails while replacing the
+     program camera, the program camera is permanently removed and the
+     extension can no longer receive `CONFIG` writes until restarted.
 
 Implementation steps:
 
@@ -72,9 +69,6 @@ Implementation steps:
      before removing any existing device; if removing the old program camera
      and calling `provider.addDevice_error(new_device)` fails, restore the
      previous program camera so the extension never loses its control device.
-   - Restrict/rate-limit unauthenticated `CONFIG` churn so non-studio
-     processes cannot repeatedly cycle the program camera while the studio
-     is resizing.
 4. **Tests**:
    - Add unit tests in `moq-studio-camera` for generation-token invalidation
      preventing duplicate `consume` scheduling, and run macOS `cargo test`

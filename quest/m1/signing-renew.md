@@ -62,4 +62,4 @@ Chrome:
 
 ## Waiting
 
-- Maintainer: before 2027-12-11, sign in to developer.apple.com in the agent Chrome (two-factor) and approve 1Password, so an agent can drive the renewal above; only the Account Holder can create a Developer ID certificate, and the `apple-api` key's role cannot. Check: `GET /v1/profiles/DXZWM6R3S2?include=certificates` with the `apple-api` key reports an expiration after 2027-12-25. (`/v1/certificates?filter[certificateType]=DEVELOPER_ID_APPLICATION` omits G2 certificates.)
+- Maintainer (action): before 2027-12-11, sign in to developer.apple.com in the agent Chrome (two-factor) and approve 1Password, so an agent can drive the renewal above; only the Account Holder can create a Developer ID certificate, and the `apple-api` key's role cannot. Check: `GET /v1/profiles/DXZWM6R3S2?include=certificates` with the `apple-api` key reports an expiration after 2027-12-25. (`/v1/certificates?filter[certificateType]=DEVELOPER_ID_APPLICATION` omits G2 certificates.)

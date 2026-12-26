@@ -94,7 +94,3 @@ Implementation steps:
      produces a `Verdict::Unhealthy` problem and clears when resolved.
 
 Validation: `just ci` and `just render-sw` pass.
-
-## Related
-
-- [Add bounded local pipeline diagnostics and frame-budget telemetry](/quest/m0/resilience/local-pipeline-diagnostics.md) - records render errors in the diagnostic ring buffer too

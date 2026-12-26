@@ -102,4 +102,4 @@ confirms Quick Start makes zero false claims and bare-domain entry works.
 ## Related
 
 - [Editor leftovers](/quest/m0/ux/editor-leftovers.md) - already handles the Wayland Screen card `"Looking…"` bypass
-- [Show startup error dialogs, plain-English errors, and actionable platform recovery](/quest/m0/onboarding/actionable-errors-and-startup-dialog.md) - replaces the underlying Cargo-feature error strings with typed retryability
+- [Show startup error dialogs, plain-English errors, and accurate vcam states](/quest/m0/onboarding/actionable-errors-and-startup-dialog.md) - replaces the underlying Cargo-feature error strings with typed retryability

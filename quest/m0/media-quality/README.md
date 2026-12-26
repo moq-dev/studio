@@ -5,8 +5,8 @@
 Eliminate the silent media-quality and timing degradations uncovered in the
 media-quality audit where Studio stays up with no crashes or error banners
 while viewers see A/V lip-sync drift, color/gamut shifts, washed-out HDR,
-darkened downscales, crop-edge seams, virtual-camera judder, or unreported
-audio underruns over multi-hour live streams.
+darkened downscales, crop-edge seams, or virtual-camera judder over
+multi-hour live streams.
 
 Non-goals: duplicating work slated for deletion in
 [Prune Studio to a lean m0](/quest/m0/prune/README.md) (such as per-source
