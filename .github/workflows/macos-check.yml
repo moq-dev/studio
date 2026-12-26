@@ -1,5 +1,8 @@
 name: macOS
 
+# Lints and tests the Rust workspace natively with Xcode's SDK. Everything else
+# `just ci` checks is the same on every platform, and the queue runs it on Linux.
+
 permissions:
   contents: read
 
@@ -19,6 +22,10 @@ jobs:
     name: macOS
     runs-on: macos-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
+      # setup-mbx trades the job's token for a short-lived key to the cache.
+      id-token: write
     env:
       NEXTEST_PROFILE: ci
 
@@ -28,14 +35,30 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
+          # mbx seeds a new Cargo.lock's manifest from earlier ones in history.
+          fetch-depth: 0
+          filter: blob:none
 
-      - uses: ./.github/actions/nix
+      # cef-dll-sys builds CEF's C++ wrapper with CMake, which the image has,
+      # and Ninja, which it may lack.
+      - name: Install Ninja
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: command -v ninja || brew install ninja
+
+      # The dev shell's versions. The image's rustup installs the toolchain
+      # rust-toolchain.toml names on first use.
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: just@1.59.0,cargo-nextest@0.9.151
+
+      - name: Set up mbx
+        uses: kixel-ai/quest/.github/actions/setup-mbx@30239851d8b882026a69ec22d2e0c68ed79b5d22 # v0.39.22
+        with:
+          auth: oidc
 
       - name: Check
-        run: |
-          rev=$(jq -er '.nodes[.nodes.root.inputs.quest].locked.rev' flake.lock)
-          echo "Quest revision $rev"
-          nix build --out-link "$RUNNER_TEMP/quest" "github:kixel-ai/quest/$rev"
-          "$RUNNER_TEMP/quest/bin/quest" --version
-          export PATH="$RUNNER_TEMP/quest/bin:$PATH"
-          nix develop --command just ci
+        run: just check-rust
+
+      - name: Test
+        run: just test-rust

@@ -54,27 +54,43 @@ jobs:
   # match, and cancel, a real release's suites on the same ref.
   release-checks:
     needs: preflight
+    # For the macOS suites' compilation cache. Nothing they build ships, and the
+    # Flatpak, which does, is granted only `contents: read`.
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/release-checks.yml
     with:
       mode: ${{ inputs.dry_run && 'release-dry-run' || 'release' }}
 
+  # What ships, built from source with no compilation cache.
   macos:
     needs: preflight
+    if: ${{ !inputs.dry_run }}
     uses: ./.github/workflows/macos.yml
     with:
-      mode: ${{ inputs.dry_run && 'ship-dry-run' || 'ship' }}
-      sign: ${{ !inputs.dry_run }}
+      sign: true
     # The Sign job reads the release environment's secrets, which a called
     # workflow sees only when its caller passes secrets; otherwise each is "".
     secrets: inherit
 
+  macos-dry-run:
+    needs: preflight
+    if: ${{ inputs.dry_run }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/macos-cached.yml
+    with:
+      mode: ship-dry-run
+
   publish:
     name: Publish
-    needs: &publish-needs [preflight, release-checks, macos]
+    needs: [preflight, release-checks, macos]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
-    # The only job with a write token, and the environment admits protected
-    # branches only.
+    # The only job that can write to the repository, and the environment admits
+    # protected branches only.
     environment: release
     permissions:
       contents: write
@@ -126,7 +142,7 @@ jobs:
 
   dry-run:
     name: Publish dry run
-    needs: *publish-needs
+    needs: [preflight, release-checks, macos-dry-run]
     if: inputs.dry_run
     runs-on: ubuntu-24.04
     steps:

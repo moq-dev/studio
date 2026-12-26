@@ -1,6 +1,6 @@
-//! Browser sources against the real helper: this package's binary, built with
-//! `cef`, rendering `data:` pages, or pages served on loopback, with nothing
-//! fetched from the network. On macOS the binary is the one in the app bundle
+//! Browser sources against the real helper: the studio's binary, built with
+//! `cef`, that `MOQ_STUDIO_BIN` names, rendering `data:` pages, or pages served
+//! on loopback, with nothing fetched from the network. On macOS the binary is the one in the app bundle
 //! `MOQ_STUDIO_APP` names, since CEF runs only from there.
 
 #![cfg(all(any(target_os = "linux", target_os = "macos"), feature = "cef"))]
@@ -22,7 +22,8 @@ const BLUE: [u8; 4] = [0, 0, 255, 255];
 /// The studio's executable, which becomes the helper.
 #[cfg(target_os = "linux")]
 fn program() -> PathBuf {
-	PathBuf::from(env!("CARGO_BIN_EXE_moq-studio"))
+	let program = std::env::var_os("MOQ_STUDIO_BIN");
+	PathBuf::from(program.expect("MOQ_STUDIO_BIN names the studio built with cef; `just render-sw` builds and sets it"))
 }
 
 /// The studio's executable in the app bundle `MOQ_STUDIO_APP` names, as
