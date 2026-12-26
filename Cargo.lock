@@ -4363,6 +4363,7 @@ dependencies = [
  "url",
  "wayland-client",
  "wgpu",
+ "windows-sys 0.61.2",
  "x11rb 0.13.2",
 ]
 

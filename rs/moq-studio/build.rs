@@ -8,6 +8,8 @@
 //! link given those rpaths, so `STUDIO_NO_CEF_RPATH=1` leaves them out in
 //! the dev shell, whose linker already adds one for each Nix store library. The
 //! studio refuses to start with an unknown `MOQ_*` variable, hence the name.
+//!
+//! With `cef` on Windows, it links with the stack CEF needs.
 
 use std::path::{Path, PathBuf};
 
@@ -19,9 +21,19 @@ fn main() {
 	icon();
 
 	println!("cargo::rerun-if-env-changed=CEF_PATH");
-	let cef = std::env::var_os("CARGO_FEATURE_CEF").is_some();
-	if !cef || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
+	if std::env::var_os("CARGO_FEATURE_CEF").is_none() {
 		return;
+	}
+	match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+		Ok("linux") => {}
+		// Pages render on this binary's main thread, which CEF's own build
+		// (`cmake/cef_variables.cmake`) gives 8 MiB. On MSVC's default of
+		// 1 MiB, a page of 500 nested elements crashes.
+		Ok("windows") => {
+			println!("cargo::rustc-link-arg-bins=/STACK:0x800000");
+			return;
+		}
+		_ => return,
 	}
 	println!("cargo::rerun-if-env-changed=STUDIO_NO_CEF_RPATH");
 	if std::env::var_os("STUDIO_NO_CEF_RPATH").is_some_and(|value| value == "1") {

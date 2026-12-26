@@ -26,9 +26,9 @@ capture = ["moq-video/capture", "moq-audio/capture"]
 # package turns it on where the build host has it.
 pipewire = ["capture", "moq-video/pipewire", "moq-audio/pipewire"]
 # Browser sources, rendered by CEF (the Chromium Embedded Framework) in a helper
-# process, on Linux and macOS. Off by default: the build downloads the CEF
-# runtime, or takes it from `CEF_PATH`, and compiles its C++ wrapper. Without
-# it, a browser source reports that this build cannot render web pages.
+# process, on Linux, macOS, and Windows. Off by default: the build downloads
+# the CEF runtime, or takes it from `CEF_PATH`, and compiles its C++ wrapper.
+# Without it, a browser source reports that this build cannot render web pages.
 cef = ["dep:cef", "dep:libc", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 
 # CEF's subprocesses on macOS, which run from helper apps of their own in the
@@ -76,11 +76,14 @@ url = { workspace = true }
 # The compositor's device; moq-video's release, so its decoded textures share it.
 wgpu = { workspace = true }
 
-# The helper process a browser source runs CEF in, and the socket between them.
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# The helper process a browser source runs CEF in, and what the two say.
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 # `accelerated_osr` copies the page's shared texture into the studio's device.
 cef = { version = "156.3", default-features = false, features = ["accelerated_osr"], optional = true }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# The socket between them, and the helper's process group.
 rustix = { version = "1", features = ["fs", "net", "process", "stdio"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -94,6 +97,17 @@ wayland-client = "0.31"
 # rustix leaves out, since the child of a threaded process may make only raw
 # system calls. Already in the graph.
 libc = { version = "0.2", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+# The job object the helper runs in, the pipes it is started with, and the
+# texture handles duplicated out of it. The studio's release.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 # Each is the release already in the graph through wgpu and winit.
 [target.'cfg(target_os = "macos")'.dependencies]

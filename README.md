@@ -76,11 +76,13 @@ cargo run --release -p moq-studio --features capture,openh264
   encoder.
 - `release` is what the packages build: `capture`, `openh264`, and the
   hardware codecs. The Flatpak adds `pipewire`.
-- `cef` adds browser sources, on Linux and macOS. The build takes CEF from
-  `CEF_PATH`, which the dev shell sets on Linux, or else downloads it. On
-  Linux the binary loads `libcef.so` from beside itself or from that
-  `CEF_PATH`. On macOS browser sources run only from the app bundle, which
-  holds CEF's framework and its helper apps: build it with
+- `cef` adds browser sources. The build takes CEF from `CEF_PATH`, which the
+  dev shell sets on Linux, or else downloads it. On Linux the binary loads
+  `libcef.so` from beside itself or from that `CEF_PATH`. On Windows the build
+  needs [Ninja](https://ninja-build.org) on `PATH`, such as the one Visual
+  Studio's CMake tools include, and copies CEF beside the binary, which needs
+  it there to start. On macOS browser sources run only from the app bundle,
+  which holds CEF's framework and its helper apps: build it with
   `packaging/macos/bundle.sh`, which the macOS packages ship with `cef`.
 - On Linux, display and window sources capture X11 and XWayland by id. With
   `pipewire`, a display or window can also be picked in the desktop's
@@ -920,19 +922,22 @@ A browser source renders a web page, such as an alert box, chat widget, or
 animated graphic, at the canvas frame rate (CEF caps it at 60) over a transparent
 background, and its sound joins the audio scenes that hold it. Every page shares one
 browser profile, kept in `$XDG_DATA_HOME/moq-studio/browser`
-(`~/.local/share/moq-studio/browser` by default) on Linux and in
-`~/Library/Application Support/moq-studio/browser` on macOS, rather than
+(`~/.local/share/moq-studio/browser` by default) on Linux, in
+`~/Library/Application Support/moq-studio/browser` on macOS, and in
+`%APPDATA%\moq-studio\data\browser` on Windows, rather than
 beside the scene file, so cookies and logins, such as an alert service's,
 survive a reload and a restart of the studio. They are not encrypted with the
 desktop's keyring or keychain, so a locked keyring never holds a page back and
 no keychain prompt interrupts one, and anything that can read your home
-directory can read them. One studio at a time can use the profile: a
-second one's browser sources fail saying so. Each page renders in a process of its own, so
+directory can read them. On Windows they are encrypted for your account, which
+your other programs can still undo without a prompt. One studio at a time can
+use the profile: a second one's browser sources fail saying so. Each page renders in a process of its own, so
 a page that crashes fails only its own source, with the reason, while the
 stream carries on. A crash of the browser itself fails every browser source.
-Either shows at once, since the browser's processes dump no core. Each page
-renders in Chromium's sandbox, so a page that exploits a browser bug still
-cannot read your files, keys, or stream credentials.
+Either shows at once, since the browser's processes dump no core. On Linux and
+macOS each page renders in Chromium's sandbox, so a page that exploits a
+browser bug still cannot read your files, keys, or stream credentials. On
+Windows pages are not sandboxed yet, so there add only pages you trust.
 The browser requests only what its pages load, never asking Google for
 updates, the time, or autofill suggestions on its own, so pages are not
 spellchecked, which would need a dictionary from Google. Nor does it run
@@ -943,7 +948,8 @@ lists, such as a `<select>`'s, draw over it and take clicks under
 do nothing). Copy and Cut there put the page's selected text on the clipboard,
 and nothing from a password field. On Linux, except for a page copied on the
 GPU through an X display, the text goes as plain text that the page's own copy
-handlers cannot change; on macOS the page copies as it would in a browser.
+handlers cannot change; on macOS and Windows the page copies as it would in a
+browser.
 
 On Linux the sandbox needs unprivileged user namespaces, and a studio run by
 a user other than root. Where either is missing, browser sources fail saying
@@ -1820,11 +1826,12 @@ the Wayland one when `$WAYLAND_DISPLAY` is set and has an output, such as a
 monitor, needing no XWayland, or else
 the X one in `$DISPLAY`, when the X server runs on the studio's GPU, since
 CEF paints on the X server's there. On macOS it is copied from the IOSurface
-CEF paints, through Metal. Every other source, every source on Windows or on a
+CEF paints, through Metal, and on Windows from the D3D11 texture CEF paints on
+the studio's GPU, through Direct3D 12. Every other source, every source on a
 GPU that cannot import, and every still image delivers its frames from the
-CPU, which the compositor uploads. A browser source takes that path with no
-display at all too, and there renders its page in software, WebGL included, so
-a WebGL page runs slower.
+CPU, which the compositor uploads. On Linux a browser source takes that path
+with no display at all too, and there renders its page in software, WebGL
+included, so a WebGL page runs slower.
 
 ## Hotkeys
 
@@ -2160,7 +2167,10 @@ just shots   # Render views of the window to PNG in target/shots
 ```
 
 Windows has no Nix, so there `just check-rust` and `just test-rust` run the
-Rust half of `just check` and `just test` natively, from Git Bash.
+Rust half of `just check` and `just test` natively, from Git Bash, given the
+Ninja `cef` needs. The browser sources' own tests need a GPU, and either
+Developer Mode or an elevated shell to make symbolic links, so run them apart:
+`cargo nextest run -p moq-studio --features cef --run-ignored only -E 'binary(browser)'`.
 
 `just shots studio audio` renders only the views named, each a test in
 `rs/moq-studio/src/shots.rs` that draws one state of the window, the studio

@@ -3,7 +3,7 @@
 //! fetched from the network. On macOS the binary is the one in the app bundle
 //! `MOQ_STUDIO_APP` names, since CEF runs only from there.
 
-#![cfg(all(any(target_os = "linux", target_os = "macos"), feature = "cef"))]
+#![cfg(all(any(target_os = "linux", target_os = "macos", windows), feature = "cef"))]
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -20,7 +20,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 
 /// The studio's executable, which becomes the helper.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn program() -> PathBuf {
 	PathBuf::from(env!("CARGO_BIN_EXE_moq-studio"))
 }
@@ -33,6 +33,18 @@ fn program() -> PathBuf {
 	std::fs::canonicalize(app)
 		.expect("the app bundle")
 		.join("Contents/MacOS/moq-studio")
+}
+
+/// The backends the studio draws with: on Windows Direct3D 12 alone, which a
+/// page's texture reaches there.
+fn instance() -> wgpu::Instance {
+	wgpu::Instance::new(wgpu::InstanceDescriptor {
+		backends: match cfg!(windows) {
+			true => wgpu::Backends::DX12,
+			false => wgpu::Backends::all(),
+		},
+		..wgpu::InstanceDescriptor::new_without_display_handle()
+	})
 }
 
 /// A studio of one scene, "Main", drawing `sources` back to front over the
@@ -68,12 +80,16 @@ impl Studio {
 	/// A studio whose helper is `program`, with its pages' cookies in
 	/// `profile`.
 	async fn start(program: &Path, profile: &Path, sources: &[(&str, Source)]) -> Self {
-		let instance = wgpu::Instance::default();
-		let adapter = instance
+		let adapter = instance()
 			.request_adapter(&wgpu::RequestAdapterOptions::default())
 			.await
 			.expect("a GPU adapter");
-		let (device, queue) = moq_video::render::request_device(&adapter, &Default::default())
+		Self::on_adapter(&adapter, program, profile, sources).await
+	}
+
+	/// The same, drawing on `adapter`.
+	async fn on_adapter(adapter: &wgpu::Adapter, program: &Path, profile: &Path, sources: &[(&str, Source)]) -> Self {
+		let (device, queue) = moq_video::render::request_device(adapter, &Default::default())
 			.await
 			.expect("a GPU device");
 
@@ -98,7 +114,7 @@ impl Studio {
 		tokio::spawn(moq_net::clock::run(driver));
 		let (bus, driver) = moq_audio::bus::Bus::new(Default::default()).unwrap();
 		let (mixer, mixed) = moq_scene::source::Mixer::new(driver, kio::clock::now());
-		let helper = Helper::new(program, profile, &adapter, &device, &queue);
+		let helper = Helper::new(program, profile, adapter, &device, &queue);
 		let mut sources = Sources::new(Context {
 			bus,
 			mixed,
@@ -264,8 +280,9 @@ async fn a_page_draws_and_plays() {
 		assert_eq!(feed.status(), Status::Live);
 		let paint = feed.page().unwrap().paint();
 		assert!(paint.is_some(), "the paint path shows");
-		// Every Mac draws with Metal, which imports the page's IOSurface.
-		#[cfg(target_os = "macos")]
+		// Every Mac draws with Metal, which imports the page's IOSurface, and
+		// Windows with Direct3D 12, which imports its D3D11 texture.
+		#[cfg(any(target_os = "macos", windows))]
 		assert_eq!(
 			paint,
 			Some(moq_scene::browser::Paint::Gpu),
@@ -313,6 +330,33 @@ async fn a_page_keeps_its_layout() {
 	.await;
 }
 
+/// A page paints on whichever GPU the studio draws on, the only one that can
+/// import its texture, and into memory for the software one every Windows
+/// machine has.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(windows)]
+#[ignore = "needs CEF and a GPU"]
+async fn a_page_paints_on_the_studio_s_gpu() {
+	use moq_scene::browser::Paint;
+
+	local(async {
+		for adapter in instance().enumerate_adapters(wgpu::Backends::DX12).await {
+			let info = adapter.get_info();
+			let profile = tempfile::tempdir().unwrap();
+			let red = page("<body style='background:red'></body>");
+			let mut studio = Studio::on_adapter(&adapter, &program(), profile.path(), &[("page", red)]).await;
+			studio.until_center([255, 0, 0, 255], &[]).await;
+			let paint = studio.sources.get("page").unwrap().page().unwrap().paint();
+			println!("{}: {paint:?}", info.name);
+			match info.device_type {
+				wgpu::DeviceType::Cpu => assert!(matches!(paint, Some(Paint::Cpu(_))), "{}: {paint:?}", info.name),
+				_ => assert_eq!(paint, Some(Paint::Gpu), "{}", info.name),
+			}
+		}
+	})
+	.await;
+}
+
 /// A page gets WebGL and WebGL2 contexts, and what it draws with them shows.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs CEF and a GPU; run by just render-sw, and on macOS by macos.yml"]
@@ -324,6 +368,26 @@ async fn a_webgl_page_draws() {
 			const gl = document.getElementById('c').getContext('webgl2');\
 			const gl1 = document.createElement('canvas').getContext('webgl');\
 			if (gl && gl1) { gl.clearColor(0, 1, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); }\
+			</script></body>";
+		let mut studio = Studio::new(&[("page", page(html))]).await;
+		studio.until_center(GREEN, &[]).await;
+	})
+	.await;
+}
+
+/// A page of deeply nested elements draws: Chromium lays them out recursively,
+/// so its renderer needs the 8 MiB stack CEF asks for.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs CEF and a GPU; run by just render-sw, and on macOS by macos.yml"]
+async fn a_deeply_nested_page_draws() {
+	local(async {
+		// Built by script, since the HTML parser stops nesting at 512.
+		let html = "<body style='background:red'><script>\
+			let inner = document.body;\
+			for (let depth = 0; depth < 500; depth++)\
+				inner = inner.appendChild(document.createElement('div'));\
+			inner.textContent = 'x';\
+			document.body.style.background = 'lime';\
 			</script></body>";
 		let mut studio = Studio::new(&[("page", page(html))]).await;
 		studio.until_center(GREEN, &[]).await;
@@ -571,8 +635,8 @@ async fn copy_and_cut_reach_the_clipboard() {
 }
 
 /// Where a page's copies land: the desktop's clipboard, where CEF copies
-/// itself on macOS and through an X display, or else the studio's, through
-/// the helper.
+/// itself on macOS, on Windows, and through an X display, or else the
+/// studio's, through the helper.
 enum Clipboard {
 	Relay(Helper),
 	/// With the text it held when last read.
@@ -621,6 +685,27 @@ fn desktop_clipboard() -> Option<String> {
 	let pasted = std::process::Command::new("pbpaste").output().unwrap();
 	assert!(pasted.status.success());
 	Some(String::from_utf8(pasted.stdout).unwrap()).filter(|text| !text.is_empty())
+}
+
+/// The clipboard's text, as a paste takes it: none when it holds no text.
+#[cfg(windows)]
+fn desktop_clipboard() -> Option<String> {
+	let deadline = Instant::now().saturating_add(TIMEOUT);
+	loop {
+		match arboard::Clipboard::new().unwrap().get_text() {
+			Ok(text) => return Some(text),
+			Err(arboard::Error::ContentNotAvailable) => return None,
+			// The page is copying to it, or another program is. Each read
+			// already waits a while for it.
+			Err(arboard::Error::ClipboardOccupied) => {
+				assert!(
+					Instant::now() < deadline,
+					"another program, or a locked desktop, holds the clipboard"
+				);
+			}
+			Err(err) => panic!("cannot read the clipboard: {err}"),
+		}
+	}
 }
 
 /// The X clipboard's text, as a paste takes it: none with no owner, or one
@@ -709,10 +794,7 @@ async fn a_crash_while_loading_drops_only_its_source() {
 
 		studio.until_center([255, 0, 0, 255], &["renderer"]).await;
 		let helper = helper(std::process::id()).expect("the page's helper is running");
-		let killed = std::process::Command::new("kill")
-			.args(["-KILL", &helper.to_string()])
-			.status();
-		assert!(killed.unwrap().success());
+		kill(helper, "-KILL");
 		let reason = studio.until_failed("browser").await;
 		assert!(reason.contains("browser process exited"), "{reason}");
 
@@ -743,10 +825,7 @@ async fn a_crash_after_drawing_leaves_the_canvas() {
 		let renderers = renderers(helper);
 		assert!(!renderers.is_empty(), "the page has a renderer");
 		for renderer in renderers {
-			let crashed = std::process::Command::new("kill")
-				.args(["-ABRT", &renderer.to_string()])
-				.status();
-			assert!(crashed.unwrap().success());
+			kill(renderer, "-ABRT");
 		}
 		let reason = studio.until_failed("page").await;
 		assert!(reason.contains("renderer"), "{reason}");
@@ -760,9 +839,29 @@ async fn a_crash_after_drawing_leaves_the_canvas() {
 	.await;
 }
 
+/// Send process `pid` `signal`.
+#[cfg(unix)]
+fn kill(pid: u32, signal: &str) {
+	let killed = std::process::Command::new("kill")
+		.args([signal, &pid.to_string()])
+		.status();
+	assert!(killed.unwrap().success());
+}
+
+/// End process `pid` at once, there being no signals.
+#[cfg(windows)]
+fn kill(pid: u32, _: &str) {
+	let killed = std::process::Command::new("taskkill")
+		.args(["/F", "/PID", &pid.to_string()])
+		.stdout(std::process::Stdio::null())
+		.status();
+	assert!(killed.unwrap().success());
+}
+
 /// A page's renderer runs in Chromium's sandbox, so a page that exploits it
 /// still cannot read a file of the studio's user, which the helper can.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
 #[ignore = "needs CEF and a GPU; run by just render-sw, and on macOS by macos.yml"]
 async fn a_renderer_cannot_read_the_user_s_files() {
 	local(async {
@@ -918,7 +1017,6 @@ async fn serve(html: &'static str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs CEF and a GPU; run by just render-sw, and on macOS by macos.yml"]
 async fn the_helper_requests_only_its_pages() {
-	use std::os::unix::fs::PermissionsExt;
 	use tokio::io::AsyncBufReadExt;
 
 	// Everything off loopback goes through this proxy, which answers nothing
@@ -939,15 +1037,9 @@ async fn the_helper_requests_only_its_pages() {
 			}
 		}
 	});
-	// The helper, told to use the proxy.
 	let dir = tempfile::tempdir().unwrap();
-	let wrapper = dir.path().join("helper");
-	let script = format!(
-		"#!/bin/sh\nexec '{}' \"$@\" --proxy-server=http://{proxy}\n",
-		program().display()
-	);
-	std::fs::write(&wrapper, script).unwrap();
-	std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+	let profile = dir.path().join("profile");
+	let program = proxied(&proxy.to_string(), dir.path(), &profile);
 
 	local(async {
 		let url = serve("<body style='margin:0;background:lime'><textarea autofocus></textarea></body>").await;
@@ -956,14 +1048,62 @@ async fn the_helper_requests_only_its_pages() {
 			width: 320,
 			height: 240,
 		};
-		let mut studio = Studio::start(&wrapper, &dir.path().join("profile"), &[("page", page)]).await;
+		let mut studio = Studio::start(&program, &profile, &[("page", page)]).await;
 		studio.until_center(GREEN, &[]).await;
 		// The browser asks for what it wants as it starts and as the page
 		// loads, so every request seen had begun by the time the page drew.
 		kio::clock::sleep(Duration::from_secs(2)).await;
 	})
 	.await;
-	assert_eq!(*requests.lock().unwrap(), Vec::<String>::new());
+	assert_eq!(std::mem::take(&mut *requests.lock().unwrap()), Vec::<String>::new());
+
+	// A page off loopback does reach the proxy, so silence means something.
+	local(async {
+		let page = Source::Browser {
+			url: "http://moq.invalid/".into(),
+			width: 320,
+			height: 240,
+		};
+		let studio = Studio::start(&program, &profile, &[("page", page)]).await;
+		studio.until_failed("page").await;
+	})
+	.await;
+	let requests = requests.lock().unwrap();
+	assert!(
+		requests.iter().any(|request| request.contains("moq.invalid")),
+		"the helper passed the proxy by: {requests:?}"
+	);
+}
+
+/// A helper on `profile` that sends its requests to `proxy`: a script in
+/// `dir` that adds the switch.
+#[cfg(unix)]
+fn proxied(proxy: &str, dir: &Path, _: &Path) -> PathBuf {
+	use std::os::unix::fs::PermissionsExt;
+
+	let wrapper = dir.join("helper");
+	let script = format!(
+		"#!/bin/sh\nexec '{}' \"$@\" --proxy-server=http://{proxy}\n",
+		program().display()
+	);
+	std::fs::write(&wrapper, script).unwrap();
+	std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+	wrapper
+}
+
+/// A helper on `profile` that sends its requests to `proxy`, by the profile's
+/// own setting: a script between the two would be the process the studio
+/// takes textures from.
+#[cfg(windows)]
+fn proxied(proxy: &str, _: &Path, profile: &Path) -> PathBuf {
+	let preferences = profile.join("Default");
+	std::fs::create_dir_all(&preferences).unwrap();
+	std::fs::write(
+		preferences.join("Preferences"),
+		format!(r#"{{"proxy":{{"mode":"fixed_servers","server":"{proxy}"}}}}"#),
+	)
+	.unwrap();
+	program()
 }
 
 /// Where [`a_studio_that_dies`] keeps its pages' profile, which also tells it
@@ -978,32 +1118,67 @@ const DYING: &str = "MOQ_STUDIO_TEST_DYING_PROFILE";
 #[ignore = "needs CEF and a GPU; run by just render-sw, and on macOS by macos.yml"]
 async fn a_helper_exits_with_its_studio() {
 	let profile = tempfile::tempdir().unwrap();
-	let _stall = stall(profile.path());
-	/// Killed and reaped once dropped, so a failing test leaves no studio
-	/// waiting forever.
-	struct Dying(std::process::Child);
-	impl Drop for Dying {
-		fn drop(&mut self) {
-			let _ = self.0.kill();
-			let _ = self.0.wait();
-		}
-	}
-
-	let studio = Dying(
-		std::process::Command::new(std::env::current_exe().unwrap())
-			.args(["--exact", "a_studio_that_dies", "--ignored"])
-			.env(DYING, profile.path())
-			.stdout(std::process::Stdio::null())
-			.spawn()
-			.unwrap(),
-	);
-	let helper = until_stalled(studio.0.id(), profile.path()).await;
+	let stall = stall(profile.path());
+	let studio = Dying::start(profile.path());
+	let helper = until_stalled(&stall, studio.0.id(), profile.path()).await;
 	drop(studio);
+	until_gone(helper).await;
+}
 
-	// The helper leads a process group CEF's processes join.
+/// The same once a page is up, when CEF has started every process it does.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs CEF and a GPU; run by just render-sw, and on macOS by macos.yml"]
+async fn a_helper_exits_with_its_studio_and_its_pages() {
+	let profile = tempfile::tempdir().unwrap();
+	let studio = Dying::start(profile.path());
 	let deadline = Instant::now().saturating_add(TIMEOUT);
-	while processes().iter().any(|process| process.group == helper) {
-		assert!(Instant::now() < deadline, "the helper outlived its studio");
+	let helper = loop {
+		if let Some(helper) = helper(studio.0.id())
+			&& !renderers(helper).is_empty()
+		{
+			break helper;
+		}
+		assert!(Instant::now() < deadline, "the page never got a renderer");
+		kio::clock::sleep(Duration::from_millis(30)).await;
+	};
+	assert!(group(helper).len() > 1, "the helper leads CEF's processes");
+	drop(studio);
+	until_gone(helper).await;
+}
+
+/// A studio of its own process, running [`a_studio_that_dies`]. Killed and
+/// reaped once dropped, so a failing test leaves none waiting forever.
+struct Dying(std::process::Child);
+
+impl Dying {
+	fn start(profile: &Path) -> Self {
+		Self(
+			std::process::Command::new(std::env::current_exe().unwrap())
+				.args(["--exact", "a_studio_that_dies", "--ignored"])
+				.env(DYING, profile)
+				.stdout(std::process::Stdio::null())
+				.spawn()
+				.unwrap(),
+		)
+	}
+}
+
+impl Drop for Dying {
+	fn drop(&mut self) {
+		let _ = self.0.kill();
+		let _ = self.0.wait();
+	}
+}
+
+/// Wait until `helper` and every process CEF started for it are gone.
+async fn until_gone(helper: u32) {
+	let deadline = Instant::now().saturating_add(TIMEOUT);
+	loop {
+		let left = group(helper);
+		if left.is_empty() {
+			return;
+		}
+		assert!(Instant::now() < deadline, "{left:?} outlived the studio");
 		kio::clock::sleep(Duration::from_millis(30)).await;
 	}
 }
@@ -1030,9 +1205,9 @@ async fn a_studio_that_dies() {
 async fn a_helper_stops_while_starting() {
 	local(async {
 		let profile = tempfile::tempdir().unwrap();
-		let _stall = stall(profile.path());
+		let stall = stall(profile.path());
 		let studio = Studio::on(profile.path(), &[("page", page("<body></body>"))]).await;
-		until_stalled(std::process::id(), profile.path()).await;
+		until_stalled(&stall, std::process::id(), profile.path()).await;
 		drop(studio);
 	})
 	.await;
@@ -1041,6 +1216,7 @@ async fn a_helper_stops_while_starting() {
 /// Leave CEF stuck starting on `profile` while the returned file is open: it
 /// reads the profile's `Local State` before `initialize` returns, and a FIFO
 /// with a writer and nothing written blocks that read.
+#[cfg(unix)]
 fn stall(profile: &Path) -> std::fs::File {
 	let state = profile.join("Local State");
 	let made = std::process::Command::new("mkfifo").arg(&state).status().unwrap();
@@ -1051,7 +1227,8 @@ fn stall(profile: &Path) -> std::fs::File {
 
 /// Wait until `studio`'s helper is stuck reading [`stall`]'s FIFO in
 /// `profile`, and return the helper.
-async fn until_stalled(studio: u32, profile: &Path) -> u32 {
+#[cfg(unix)]
+async fn until_stalled(_: &std::fs::File, studio: u32, profile: &Path) -> u32 {
 	let state = std::fs::canonicalize(profile).unwrap().join("Local State");
 	let deadline = Instant::now().saturating_add(TIMEOUT);
 	loop {
@@ -1061,6 +1238,64 @@ async fn until_stalled(studio: u32, profile: &Path) -> u32 {
 			return helper;
 		}
 		assert!(Instant::now() < deadline, "no helper reads {}", state.display());
+		kio::clock::sleep(Duration::from_millis(30)).await;
+	}
+}
+
+/// How many readers a pipe standing in for the profile's `Local State` holds.
+#[cfg(windows)]
+type Stall = Arc<std::sync::atomic::AtomicUsize>;
+
+/// Leave CEF stuck starting on `profile` for this test: it reads the
+/// profile's `Local State` before `initialize` returns, and a link to a pipe
+/// nothing is written to blocks that read.
+#[cfg(windows)]
+fn stall(profile: &Path) -> Stall {
+	use std::sync::atomic::Ordering;
+
+	use tokio::io::AsyncReadExt;
+	use tokio::net::windows::named_pipe::ServerOptions;
+
+	static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+	let name = format!(
+		r"\\.\pipe\moq-studio-stall-{}-{}",
+		std::process::id(),
+		NEXT.fetch_add(1, Ordering::Relaxed)
+	);
+	let held = Stall::default();
+	// CEF opens the file more than once, first to see that it is there.
+	for _ in 0..8 {
+		let mut pipe = ServerOptions::new().create(&name).unwrap();
+		let held = held.clone();
+		tokio::spawn(async move {
+			while pipe.connect().await.is_ok() {
+				held.fetch_add(1, Ordering::Relaxed);
+				// Ends once the reader closes its end.
+				let _ = pipe.read(&mut [0]).await;
+				held.fetch_sub(1, Ordering::Relaxed);
+				pipe.disconnect().unwrap();
+			}
+		});
+	}
+	std::os::windows::fs::symlink_file(&name, profile.join("Local State")).unwrap();
+	held
+}
+
+/// Wait until `studio`'s helper is stuck reading [`stall`]'s pipe, and return
+/// the helper.
+#[cfg(windows)]
+async fn until_stalled(stall: &Stall, studio: u32, _: &Path) -> u32 {
+	let held = || stall.load(std::sync::atomic::Ordering::Relaxed) > 0;
+	let deadline = Instant::now().saturating_add(TIMEOUT);
+	loop {
+		// Held across the listing, not only opened to see that it is there.
+		if held()
+			&& let Some(helper) = helper(studio)
+			&& held()
+		{
+			return helper;
+		}
+		assert!(Instant::now() < deadline, "no helper reads the profile's Local State");
 		kio::clock::sleep(Duration::from_millis(30)).await;
 	}
 }
@@ -1102,6 +1337,35 @@ fn helper(studio: u32) -> Option<u32> {
 /// The renderers under `helper`.
 fn renderers(helper: u32) -> Vec<u32> {
 	let processes = processes();
+	family(helper, &processes)
+		.into_iter()
+		.filter(|&pid| is_renderer(pid, &processes))
+		.collect()
+}
+
+/// `helper` and every process under it that still runs: its process group,
+/// which CEF's processes join.
+#[cfg(unix)]
+fn group(helper: u32) -> Vec<u32> {
+	let processes = processes().into_iter();
+	processes
+		.filter(|process| process.group == helper)
+		.map(|process| process.pid)
+		.collect()
+}
+
+/// `helper` and every process under it that still runs. A process on Windows
+/// keeps its parent's ID once the parent is gone.
+#[cfg(windows)]
+fn group(helper: u32) -> Vec<u32> {
+	let processes = processes();
+	let mut family = family(helper, &processes);
+	family.retain(|pid| processes.iter().any(|process| process.pid == *pid));
+	family
+}
+
+/// `helper`, then every process under it.
+fn family(helper: u32, processes: &[Process]) -> Vec<u32> {
 	let mut family = vec![helper];
 	let mut at = 0;
 	while let Some(&parent) = family.get(at) {
@@ -1113,7 +1377,7 @@ fn renderers(helper: u32) -> Vec<u32> {
 		);
 		at += 1;
 	}
-	family.into_iter().filter(|&pid| is_renderer(pid, &processes)).collect()
+	family
 }
 
 /// Whether `pid` is a renderer. CEF forks them from its zygote, whose
@@ -1130,9 +1394,9 @@ fn is_renderer(pid: u32, _: &[Process]) -> bool {
 		.any(|name| name.trim_end() == "Compositor")
 }
 
-/// Whether `pid` is a renderer, which macOS starts with its type in its
-/// arguments, having no zygote.
-#[cfg(target_os = "macos")]
+/// Whether `pid` is a renderer, which macOS and Windows start with its type in
+/// its arguments, having no zygote.
+#[cfg(any(target_os = "macos", windows))]
 fn is_renderer(pid: u32, processes: &[Process]) -> bool {
 	processes
 		.iter()
@@ -1142,6 +1406,7 @@ fn is_renderer(pid: u32, processes: &[Process]) -> bool {
 struct Process {
 	pid: u32,
 	parent: u32,
+	#[cfg(unix)]
 	group: u32,
 	args: Vec<Vec<u8>>,
 }
@@ -1170,6 +1435,29 @@ fn processes() -> Vec<Process> {
 				parent,
 				group,
 				args,
+			})
+		})
+		.collect()
+}
+
+/// Every process running. A path with a space splits into several arguments,
+/// which no test looks at.
+#[cfg(windows)]
+fn processes() -> Vec<Process> {
+	let script = "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)\" }";
+	let listed = std::process::Command::new("powershell")
+		.args(["-NoProfile", "-NonInteractive", "-Command", script])
+		.output()
+		.unwrap();
+	assert!(listed.status.success());
+	String::from_utf8_lossy(&listed.stdout)
+		.lines()
+		.filter_map(|line| {
+			let mut fields = line.split_whitespace();
+			Some(Process {
+				pid: fields.next()?.parse().ok()?,
+				parent: fields.next()?.parse().ok()?,
+				args: fields.map(|arg| arg.as_bytes().to_vec()).collect(),
 			})
 		})
 		.collect()
