@@ -10,7 +10,6 @@ const OPS: u32 = 8u;
 const MATRIX: u32 = 0u;
 const CHROMA_KEY: u32 = 1u;
 const LUMA_KEY: u32 = 2u;
-const LUT: u32 = 3u;
 const MASK: u32 = 4u;
 const SHAPE: u32 = 5u;
 
@@ -21,14 +20,14 @@ const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 struct Op {
 	kind: vec4<u32>,
 	// MATRIX: unused. CHROMA_KEY: key Cb, key Cr, similarity, smoothness.
-	// LUMA_KEY: min, max, smoothness. LUT: amount, size. MASK: mode.
+	// LUMA_KEY: min, max, smoothness. MASK: mode.
 	// SHAPE: each corner's radius over the shorter side, clockwise from the
 	// top-left.
 	params: vec4<f32>,
-	// MATRIX: applied to straight RGBA. LUT: the domain's max in column 0.
+	// MATRIX: applied to straight RGBA.
 	// SHAPE: the item's width, height, and border in canvas pixels in column 0.
 	matrix: mat4x4<f32>,
-	// MATRIX: added after. CHROMA_KEY: spill in x. LUT: the domain's min.
+	// MATRIX: added after. CHROMA_KEY: spill in x.
 	// SHAPE: the border's straight color.
 	offset: vec4<f32>,
 }
@@ -57,10 +56,9 @@ struct Draw {
 @group(0) @binding(0) var<uniform> draw: Draw;
 @group(1) @binding(0) var input: texture_2d<f32>;
 @group(1) @binding(1) var bilinear: sampler;
-@group(2) @binding(0) var lut: texture_3d<f32>;
-@group(2) @binding(1) var mask: texture_2d<f32>;
+@group(2) @binding(0) var mask: texture_2d<f32>;
 // A drop shadow's blurred shape, or the backdrop a blend mode mixes with.
-@group(2) @binding(2) var aux: texture_2d<f32>;
+@group(2) @binding(1) var aux: texture_2d<f32>;
 
 struct Varyings {
 	@builtin(position) position: vec4<f32>,
@@ -122,24 +120,6 @@ fn luma_key(color: vec4<f32>, op: Op) -> vec4<f32> {
 	return vec4<f32>(color.rgb, color.a * low * high);
 }
 
-// The table's color for `rgb`, interpolated between its eight nearest points.
-fn lookup(rgb: vec3<f32>, op: Op) -> vec3<f32> {
-	let size = i32(op.params.y);
-	let low = op.offset.xyz;
-	let high = op.matrix[0].xyz;
-	let at = clamp((rgb - low) / (high - low), vec3<f32>(0.0), vec3<f32>(1.0)) * f32(size - 1);
-	let base = min(vec3<i32>(floor(at)), vec3<i32>(size - 2));
-	let fraction = at - vec3<f32>(base);
-	var out = vec3<f32>(0.0);
-	for (var corner = 0u; corner < 8u; corner++) {
-		let corner_step = vec3<u32>(corner & 1u, (corner >> 1u) & 1u, (corner >> 2u) & 1u);
-		let weights = select(1.0 - fraction, fraction, corner_step == vec3<u32>(1u));
-		let weight = weights.x * weights.y * weights.z;
-		out += weight * textureLoad(lut, base + vec3<i32>(corner_step), 0).rgb;
-	}
-	return out;
-}
-
 // The mask's coverage at `item`, stretched over the item and empty outside it.
 // Luminance is of the premultiplied color, so a transparent texel covers none.
 fn coverage(item: vec2<f32>, op: Op) -> f32 {
@@ -194,9 +174,6 @@ fn apply(start: vec4<f32>, item: vec2<f32>) -> vec4<f32> {
 			}
 			case LUMA_KEY: {
 				color = luma_key(color, op);
-			}
-			case LUT: {
-				color = vec4<f32>(mix(color.rgb, lookup(color.rgb, op), op.params.x), color.a);
 			}
 			case MASK: {
 				color.a *= coverage(item, op);

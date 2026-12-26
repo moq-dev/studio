@@ -58,7 +58,6 @@ pub mod file;
 mod format;
 mod glide;
 mod grant;
-mod lut;
 mod matte;
 mod media;
 mod overlay;
@@ -117,10 +116,6 @@ pub enum Error {
 	/// plays.
 	#[error("media: {0}")]
 	Media(String),
-
-	/// A LUT source could not be read or parsed.
-	#[error("LUT: {0}")]
-	Lut(String),
 
 	/// This build or platform cannot open the source.
 	#[error("unsupported source: {0}")]

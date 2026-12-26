@@ -51,7 +51,7 @@ pub struct Filters {
 
 impl Clip {
 	/// A copy of `items` of `collection`, with what they show and what their
-	/// filters read. Relative image and LUT paths are resolved against `dir`,
+	/// filters read. Relative image paths are resolved against `dir`,
 	/// the absolute directory of the collection's scene file, so they name the
 	/// same file wherever the clip is pasted.
 	pub fn items(collection: &Collection, mut items: Vec<Item>, dir: &Path) -> Self {
@@ -177,7 +177,7 @@ impl Draft {
 	/// copied. A source whose name is taken by a different one is added under
 	/// a new name, which clones and filters naming it follow, and an added
 	/// source brings its audio and video settings, its sound joining the
-	/// audio scene on program. An image or LUT under `dir`
+	/// audio scene on program. An image under `dir`
 	/// is named relative to it, as the scene file would.
 	pub fn paste(&mut self, layer: &Layer, items: &Items, dir: &Path) -> Result<(), Error> {
 		let mut names = BTreeMap::new();
@@ -585,26 +585,11 @@ mod tests {
 				path: "matte.png".into(),
 			},
 		);
-		collection.sources.insert(
-			"grade".into(),
-			Source::Lut {
-				path: "grade.cube".into(),
-			},
-		);
 		let mask = |source: &str| Filter::Mask {
 			source: source.into(),
 			mode: MaskMode::Luminance,
 		};
 		collection.scenes[0].items[0].filters = vec![mask("matte")];
-		collection
-			.video
-			.get_mut("cam faded")
-			.unwrap()
-			.filters
-			.push(Filter::Lut {
-				source: "grade".into(),
-				amount: 0.5,
-			});
 		collection.validate().unwrap();
 		let text = Clip::items(&collection, collection.scenes[0].items.clone(), Path::new(DIR))
 			.to_toml()
@@ -614,12 +599,6 @@ mod tests {
 		other.sources.insert("matte".into(), color([0, 255, 0, 255]));
 		let pasted = paste(&other, &Layer::top(), &text, "/shows/two");
 		assert_eq!(pasted.top[0].filters, [mask("matte 2")]);
-		assert_eq!(
-			pasted.sources["grade"],
-			Source::Lut {
-				path: "/shows/one/grade.cube".into()
-			}
-		);
 		assert_eq!(pasted.video["cam faded"], collection.video["cam faded"]);
 	}
 

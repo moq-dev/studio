@@ -550,15 +550,9 @@ impl Collection {
 						item.source
 					)));
 				}
-				let Some(source) = self.sources.get(&item.source) else {
+				if !self.sources.contains_key(&item.source) {
 					return Err(Error::Invalid(format!(
 						"{layer} places `{}`, which is not a source",
-						item.source
-					)));
-				};
-				if matches!(source, Source::Lut { .. }) {
-					return Err(Error::Invalid(format!(
-						"{layer} places `{}`, a LUT, which only a filter can name",
 						item.source
 					)));
 				}
@@ -658,7 +652,7 @@ impl Collection {
 							"role `{name}` is filled by `{source}`, which is itself a role"
 						)));
 					}
-					Some(filled) if filled.has_video() && !matches!(filled, Source::Lut { .. }) => {}
+					Some(filled) if filled.has_video() => {}
 					_ => {
 						return Err(Error::Invalid(format!(
 							"role `{name}` is filled by `{source}`, which is not a source with a picture"
@@ -909,11 +903,6 @@ impl Collection {
 		validate_filters(filters, on)?;
 		for filter in filters {
 			let (name, ok, wanted) = match filter {
-				Filter::Lut { source, .. } => (
-					source,
-					matches!(self.sources.get(source), Some(Source::Lut { .. })),
-					"a LUT",
-				),
 				Filter::Mask { source, .. } => (
 					source,
 					self.sources
@@ -1871,13 +1860,6 @@ pub enum Filter {
 		/// From 0 to 1.
 		smoothness: f32,
 	},
-	/// Look each color up in a [`Source::Lut`]'s table, as a color grade does.
-	Lut {
-		/// The [`Source::Lut`].
-		source: String,
-		/// From 0 (the picture as it is) to 1 (fully graded).
-		amount: f32,
-	},
 	/// Keep the picture only where another source's picture, stretched over
 	/// the item, is opaque, as CSS `mask-image` does.
 	Mask {
@@ -1904,7 +1886,7 @@ impl Filter {
 	/// The source whose picture or table this filter reads, if any.
 	pub fn source(&self) -> Option<&str> {
 		match self {
-			Self::Lut { source, .. } | Self::Mask { source, .. } => Some(source),
+			Self::Mask { source, .. } => Some(source),
 			_ => None,
 		}
 	}
@@ -1974,10 +1956,6 @@ impl Filter {
 				max: mix(*max, *max2),
 				smoothness: mix(*smoothness, *smoothness2),
 			},
-			(Self::Lut { source, amount: a }, Self::Lut { source: to, amount: b }) if source == to => Self::Lut {
-				source: source.clone(),
-				amount: mix(*a, *b),
-			},
 			(Self::Mask { .. }, Self::Mask { .. }) if self == other => self.clone(),
 			_ => return None,
 		})
@@ -1986,7 +1964,7 @@ impl Filter {
 	/// The source this filter reads, to rename it.
 	pub(crate) fn source_mut(&mut self) -> Option<&mut String> {
 		match self {
-			Self::Lut { source, .. } | Self::Mask { source, .. } => Some(source),
+			Self::Mask { source, .. } => Some(source),
 			_ => None,
 		}
 	}
@@ -2038,7 +2016,6 @@ impl Filter {
 				unit("smoothness", smoothness)?;
 				check(min <= max, || format!("luma min {min} is over max {max}"))
 			}
-			Self::Lut { amount, .. } => unit("LUT amount", amount),
 			Self::Mask { .. } => Ok(()),
 		}
 	}
@@ -2382,12 +2359,6 @@ pub enum Source {
 		/// The source cloned: one with a picture, and not itself a clone.
 		source: String,
 	},
-	/// A 3D color lookup table for [`Filter::Lut`], from an Adobe or Resolve
-	/// `.cube` file. It has no picture or sound of its own.
-	Lut {
-		/// The file, relative to the scene file's directory unless absolute.
-		path: PathBuf,
-	},
 	/// Where instant replays play: the recent past of the program or another
 	/// source, on demand through [`Feed::replay`](crate::source::Feed::replay).
 	/// Transparent while nothing plays.
@@ -2431,13 +2402,13 @@ pub enum Source {
 impl Source {
 	/// Whether the source has a picture to place in a scene.
 	pub fn has_video(&self) -> bool {
-		!matches!(self, Self::Microphone { .. } | Self::SystemAudio | Self::Lut { .. })
+		!matches!(self, Self::Microphone { .. } | Self::SystemAudio)
 	}
 
-	/// The file an image, media, or LUT source reads.
+	/// The file an image or media source reads.
 	pub(crate) fn path(&self) -> Option<&std::path::Path> {
 		match self {
-			Self::Image { path } | Self::Media { path, .. } | Self::Lut { path } => Some(path),
+			Self::Image { path } | Self::Media { path, .. } => Some(path),
 			_ => None,
 		}
 	}
@@ -2445,7 +2416,7 @@ impl Source {
 	/// The file the source reads, to resolve or relativize it.
 	pub(crate) fn path_mut(&mut self) -> Option<&mut PathBuf> {
 		match self {
-			Self::Image { path } | Self::Media { path, .. } | Self::Lut { path } => Some(path),
+			Self::Image { path } | Self::Media { path, .. } => Some(path),
 			_ => None,
 		}
 	}
@@ -3012,10 +2983,6 @@ source = "cam"
 [video.cam-faded]
 filters = [{ kind = "opacity", amount = 0.5 }]
 
-[sources.grade]
-kind = "lut"
-path = "grade.cube"
-
 [[scenes]]
 name = "Main"
 safe = true
@@ -3028,7 +2995,6 @@ items = [
 	{ source = "cam-faded", rect = { x = 0, y = 0, width = 640, height = 360 }, filters = [{ kind = "opacity", amount = 0.8 }] },
 	{ source = "cam", rect = { x = 0, y = 0, width = 640, height = 360 }, crop = { left = 0.1, right = 0.1 }, blend = "soft_light", filters = [
 		{ kind = "chroma_key", color = "#00ff00", similarity = 0.4, smoothness = 0.08, spill = 0.1 },
-		{ kind = "lut", source = "grade", amount = 0.7 },
 		{ kind = "mask", source = "bg", mode = "luminance" },
 		{ kind = "drop_shadow", x = 4, y = 4, blur = 8, color = "#00000080" },
 	] },
@@ -3136,7 +3102,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		assert_eq!(keyed.blend, Blend::SoftLight);
 		assert_eq!(keyed.crop.right, 0.1);
 		assert_eq!(
-			keyed.filters[2],
+			keyed.filters[1],
 			Filter::Mask {
 				source: "bg".into(),
 				mode: MaskMode::Luminance
@@ -3313,27 +3279,12 @@ path = "sting.webm"
 		collection.top.push(Item::new("nobody", Rect::fill(&collection.canvas)));
 		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
 
-		// A LUT is only looked up, and a file source needs a file.
-		let mut collection = example();
-		collection.sources.insert(
-			"grade".into(),
-			Source::Lut {
-				path: "grade.cube".into(),
-			},
-		);
-		collection.validate().unwrap();
-		collection.top.push(Item::new("grade", Rect::fill(&collection.canvas)));
-		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
 		let media = Source::Media {
 			path: "".into(),
 			looping: true,
 			restart: false,
 		};
-		for source in [
-			Source::Lut { path: "".into() },
-			Source::Image { path: "".into() },
-			media,
-		] {
+		for source in [Source::Image { path: "".into() }, media] {
 			let mut collection = example();
 			collection.sources.insert("blank".into(), source.clone());
 			assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "{source:?}");
@@ -3483,35 +3434,19 @@ background = "remove"
 		}
 	}
 
-	/// A LUT filter names a LUT, and a mask a source with a picture of its own,
+	/// A mask names a source with a picture of its own,
 	/// since a mask draws its source's picture as it arrives.
 	#[test]
 	fn refuses_a_filter_reading_the_wrong_source() {
-		let lut = |source: &str| Filter::Lut {
-			source: source.into(),
-			amount: 1.0,
-		};
 		let mask = |source: &str| Filter::Mask {
 			source: source.into(),
 			mode: MaskMode::Alpha,
 		};
 		let mut collection = example();
-		collection.sources.insert(
-			"grade".into(),
-			Source::Lut {
-				path: "grade.cube".into(),
-			},
-		);
-		collection.scenes[0].items[0].filters = vec![lut("grade"), mask("logo")];
+		collection.scenes[0].items[0].filters = vec![mask("logo")];
 		collection.validate().unwrap();
 
-		for filter in [
-			lut("logo"),
-			lut("nobody"),
-			mask("grade"),
-			mask("mic"),
-			mask("camera faded"),
-		] {
+		for filter in [mask("nobody"), mask("mic"), mask("camera faded")] {
 			let mut collection = collection.clone();
 			collection.video.insert(
 				"camera".into(),
@@ -3873,22 +3808,9 @@ items = [
 				filters: vec![Filter::Opacity { amount: 2.0 }],
 				..at(0)
 			}],
-			vec![Keyframe {
-				filters: vec![Filter::Lut {
-					source: "grade".into(),
-					amount: 1.0,
-				}],
-				..at(0)
-			}],
 		];
 		for keyframes in cases {
 			let mut collection = example();
-			collection.sources.insert(
-				"grade".into(),
-				Source::Lut {
-					path: "grade.cube".into(),
-				},
-			);
 			collection.scenes[0].items[0].keyframes = keyframes.clone();
 			assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "{keyframes:?}");
 		}

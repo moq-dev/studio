@@ -2080,7 +2080,7 @@ fn describe_filter(filter: &Filter) -> String {
 		| Filter::Invert { amount } => format!("{name} {:.0}%", amount * 100.0),
 		Filter::HueRotate { degrees } => format!("{name} {degrees:.0}°"),
 		Filter::Blur { radius } => format!("{name} {radius:.1} px"),
-		Filter::Lut { source, .. } | Filter::Mask { source, .. } => format!("{name} `{source}`"),
+		Filter::Mask { source, .. } => format!("{name} `{source}`"),
 		_ => name.to_string(),
 	}
 }
@@ -2099,7 +2099,6 @@ fn filter_name(filter: &Filter) -> &'static str {
 		Filter::DropShadow { .. } => "drop shadow",
 		Filter::ChromaKey { .. } => "chroma key",
 		Filter::LumaKey { .. } => "luma key",
-		Filter::Lut { .. } => "LUT",
 		Filter::Mask { .. } => "mask",
 	}
 }
@@ -2157,9 +2156,9 @@ fn blend_name(blend: Blend) -> &'static str {
 }
 
 /// A new filter of each kind, as the Add menu offers it: one that leaves the
-/// picture as it is where the kind allows. A LUT or mask names the first
+/// picture as it is where the kind allows. A mask names the first
 /// source it can read, and is left out without one.
-fn templates(pictures: &[String], luts: &[String]) -> Vec<Filter> {
+fn templates(pictures: &[String]) -> Vec<Filter> {
 	let mut filters = vec![
 		Filter::Opacity { amount: 1.0 },
 		Filter::Brightness { amount: 1.0 },
@@ -2188,12 +2187,6 @@ fn templates(pictures: &[String], luts: &[String]) -> Vec<Filter> {
 			smoothness: 0.05,
 		},
 	];
-	if let Some(source) = luts.first() {
-		filters.push(Filter::Lut {
-			source: source.clone(),
-			amount: 1.0,
-		});
-	}
 	if let Some(source) = pictures.first() {
 		filters.push(Filter::Mask {
 			source: source.clone(),
@@ -2277,13 +2270,7 @@ fn changed(response: &egui::Response, gestures: &mut Gestures) -> Option<Option<
 }
 
 /// Edit `filter`'s settings; the gesture of the edit, if it made one.
-fn filter_ui(
-	ui: &mut Ui,
-	filter: &mut Filter,
-	pictures: &[String],
-	luts: &[String],
-	gestures: &mut Gestures,
-) -> Option<Option<u64>> {
+fn filter_ui(ui: &mut Ui, filter: &mut Filter, pictures: &[String], gestures: &mut Gestures) -> Option<Option<u64>> {
 	ui.label(filter_name(filter));
 	let mut edits = Vec::new();
 	let slider = |ui: &mut Ui, value: &mut f32, range| ui.add(egui::Slider::new(value, range));
@@ -2326,10 +2313,6 @@ fn filter_ui(
 			}
 			// Dragging one end past the other moves both.
 			*max = max.max(*min);
-		}
-		Filter::Lut { source, amount } => {
-			edits.push(pick(ui, "lut", source, luts));
-			edits.push(slider(ui, amount, 0.0..=1.0));
 		}
 		Filter::Mask { source, mode } => {
 			edits.push(pick(ui, "mask", source, pictures));
@@ -2878,7 +2861,6 @@ fn describe(source: &Source) -> String {
 		Source::Role { source: Some(source) } => format!("role: {source}"),
 		Source::Role { source: None } => "role: unfilled".into(),
 		Source::Replay => "replay".into(),
-		Source::Lut { path } => format!("LUT: {}", path.display()),
 		Source::Scene { scene } => format!("scene: {scene}"),
 		Source::Layer { path, .. } => format!("composed: {path}"),
 		Source::Program => "program".into(),

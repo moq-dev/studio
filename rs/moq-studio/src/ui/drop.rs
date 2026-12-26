@@ -1,6 +1,6 @@
 //! Dropping and pasting onto the picture: a file dragged from a file manager
 //! becomes the kind of layer it holds where it lands, an image, a video or
-//! sound file, or a color grade on the layer under it, and a pasted file,
+//! sound file, and a pasted file,
 //! picture, or web address does the same at the pointer. While a drag is
 //! over the window, the picture shows where the layer will land and what it
 //! will become.
@@ -60,7 +60,7 @@ pub(super) struct Landing {
 	/// Its center, in canvas pixels.
 	pub(super) at: [f32; 2],
 	/// The layer under it on the picture, which a file can replace the file
-	/// of or a color grade grades, with that layer as it was.
+	/// of, with that layer as it was.
 	pub(super) onto: Option<(Picked, Item)>,
 }
 
@@ -72,8 +72,6 @@ enum Intent {
 	/// The new file of the source called this, which was the source given
 	/// when the read began.
 	Replace(String, Source),
-	/// A grade on this layer, which was the item given when the read began.
-	Grade(Picked, Item),
 }
 
 /// A source read and copied beside the scene file, ready to add.
@@ -467,7 +465,7 @@ fn same(a: &Path, b: &Path) -> bool {
 fn prepare(source: Source, dir: &Path) -> anyhow::Result<Prepared> {
 	let mut source = source;
 	let read = file::picture(&source);
-	let (Source::Image { path } | Source::Media { path, .. } | Source::Lut { path }) = &mut source else {
+	let (Source::Image { path } | Source::Media { path, .. }) = &mut source else {
 		anyhow::bail!("{source:?} reads no file");
 	};
 	let file_name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -667,22 +665,8 @@ impl Panels {
 				};
 				let onto = landing.onto.clone();
 				let landing_at = landing.at;
-				let intent = match (&source, onto) {
-					// As the scene file has it, not as posed for the picture.
-					(Source::Lut { .. }, Some((picked, _))) => match picked.item(state.collection()) {
-						Some(stored) => Intent::Grade(picked.clone(), stored.clone()),
-						None => {
-							let err = anyhow::anyhow!("the layer dropped on is gone");
-							self.check(Err(err));
-							return;
-						}
-					},
-					(Source::Lut { .. }, None) => {
-						let err = anyhow::anyhow!("drop a color grade on the layer it grades");
-						self.check(Err(err));
-						return;
-					}
-					(_, Some((_, item))) if !several && same_kind(state.collection(), &item.source, &source) => {
+				let intent = match onto {
+					Some((_, item)) if !several && same_kind(state.collection(), &item.source, &source) => {
 						let collection = state.collection();
 						let shown = collection.capture(&item.source).to_string();
 						let was = collection.sources.get(&shown).cloned().expect("a source of its kind");
@@ -740,7 +724,6 @@ impl Panels {
 			let result = result.and_then(|prepared| match intent {
 				Intent::Add(landing) => self.add_prepared(&mut state, &landing, prepared),
 				Intent::Replace(name, was) => replace(&mut state, &name, &was, prepared.source),
-				Intent::Grade(picked, item) => grade(&mut state, &picked, &item, prepared),
 			});
 			self.check(result);
 		}
@@ -852,14 +835,6 @@ impl Panels {
 				);
 				return;
 			}
-			Ok(Source::Lut { .. }) => match &landing.onto {
-				Some((_, item)) => (item.rect, format!("Color grade for {}", item.source), Icon::Color),
-				None => {
-					let why = "Drop a color grade on the layer it grades";
-					chip(ui, painter, chip_at + CHIP, why, Icon::Color, kit::ERR);
-					return;
-				}
-			},
 			Ok(source) => {
 				let icon = match source {
 					Source::Image { .. } => Icon::Image,
@@ -972,7 +947,7 @@ impl Offer {
 	/// The dropped file's name.
 	fn source_name(&self) -> String {
 		match &self.source {
-			Source::Image { path } | Source::Media { path, .. } | Source::Lut { path } => {
+			Source::Image { path } | Source::Media { path, .. } => {
 				path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 			}
 			_ => String::new(),
@@ -1008,44 +983,6 @@ fn replace(state: &mut State, name: &str, was: &Source, source: Source) -> anyho
 	};
 	edit(state, format!("Replace `{name}`'s file"), None, |draft| {
 		draft.set_source(name, Some(source))
-	})
-}
-
-/// Grade the layer `picked`, if it is still `item`, with the LUT `prepared`,
-/// reusing a LUT source of the same file, in place of any grade it has.
-fn grade(state: &mut State, picked: &Picked, item: &Item, prepared: Prepared) -> anyhow::Result<()> {
-	let collection = state.collection();
-	let shown = &item.source;
-	let item = picked
-		.item(collection)
-		.filter(|now| *now == item)
-		.cloned()
-		.context("the layer dropped on changed while the file was read")?;
-	let existing = collection
-		.sources
-		.iter()
-		.find(|(_, source)| **source == prepared.source);
-	let (lut, added) = match existing {
-		Some((name, _)) => (name.clone(), None),
-		None => {
-			let name = collection.unused_name(&prepared.name);
-			(name, Some(prepared.source))
-		}
-	};
-	let mut filters = item.filters.clone();
-	let grade = Filter::Lut {
-		source: lut.clone(),
-		amount: 1.0,
-	};
-	match filters.iter().position(|filter| matches!(filter, Filter::Lut { .. })) {
-		Some(at) => filters[at] = grade,
-		None => filters.push(grade),
-	}
-	edit(state, format!("Grade `{shown}` with `{lut}`"), None, |draft| {
-		if let Some(source) = added {
-			draft.set_source(&lut, Some(source))?;
-		}
-		draft.set_item(&picked.layer, picked.index, Item { filters, ..item })
 	})
 }
 

@@ -16,7 +16,7 @@ use crate::collection::{
 	Source, Transition,
 };
 use crate::dark::{Probe, Prober};
-use crate::effect::{self, Effects, Frame, Lut, Picture, Prepared};
+use crate::effect::{self, Effects, Frame, Picture, Prepared};
 use crate::format::Format;
 use crate::glide::{Glide, REFLOW, mixed, pair, stack};
 use crate::matte::Matte;
@@ -388,7 +388,7 @@ pub(crate) struct Target {
 	pub picture: Picture,
 }
 
-/// One source's newest picture or table on the GPU.
+/// One source's newest picture on the GPU.
 struct Layer {
 	/// What the picture came from. An edited source starts a new layer, so it
 	/// never shows the old source's last picture.
@@ -411,8 +411,6 @@ struct Layer {
 	/// The newest picture drawn; `None` until the first arrives, and while the
 	/// first cut-out is under way.
 	picture: Option<Picture>,
-	/// A LUT source's table; `None` until it is read.
-	lut: Option<Lut>,
 	/// An overlay's document, which paints `picture`.
 	overlay: Option<Overlay>,
 	/// Why the newest picture failed to draw, logged when it first does.
@@ -501,16 +499,12 @@ impl Layer {
 	}
 }
 
-/// The pictures and tables of the compositor's layers, for filters to read.
+/// The pictures of the compositor's layers, for filters to read.
 struct Library<'a>(&'a HashMap<String, Layer>);
 
 impl effect::Library for Library<'_> {
 	fn picture(&self, name: &str) -> Option<Picture> {
 		self.0.get(name)?.picture.clone()
-	}
-
-	fn lut(&self, name: &str) -> Option<Lut> {
-		self.0.get(name)?.lut.clone()
 	}
 }
 
@@ -1339,7 +1333,6 @@ impl Compositor {
 					cleared: false,
 					matte: None,
 					picture: None,
-					lut: None,
 					overlay: None,
 					error: None,
 					probe: None,
@@ -1451,10 +1444,6 @@ impl Compositor {
 				upload(&self.device, &self.queue, size, &pixels)
 			}
 			source::Picture::Texture(texture) => Ok(texture),
-			source::Picture::Lut(cube) => {
-				layer.lut = Some(self.effects.lut(&cube));
-				return;
-			}
 			source::Picture::Overlay(content) => {
 				let Source::Overlay { width, height, .. } = source else {
 					unreachable!("only an overlay source shows an overlay")
@@ -5438,7 +5427,6 @@ mod tests {
 			cleared: false,
 			matte: None,
 			picture: None,
-			lut: None,
 			overlay: None,
 			error: None,
 			probe: Some(Probe::new(&device, &queue)),
@@ -5488,7 +5476,6 @@ mod tests {
 			cleared: false,
 			matte: None,
 			picture: None,
-			lut: None,
 			overlay: None,
 			error: None,
 			probe: Some(Probe::new(&device, &queue)),
@@ -5539,7 +5526,6 @@ mod tests {
 			cleared: false,
 			matte: None,
 			picture: None,
-			lut: None,
 			overlay: None,
 			error: None,
 			probe: None,
@@ -5806,63 +5792,6 @@ mod tests {
 			assert_eq!(pixel(&program, 1, 6), RED, "green is keyed out");
 			assert_eq!(pixel(&program, 6, 6), BLUE, "blue is kept");
 			assert_eq!(pixel(&program, 1, 1), RED, "white is too bright");
-		})
-		.await;
-	}
-
-	/// A LUT maps each color through its table, interpolating between points.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_lut_grades() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let mut cube = String::from("LUT_3D_SIZE 2\n");
-			for b in 0..2 {
-				for g in 0..2 {
-					for r in 0..2 {
-						cube += &format!("{} {} {}\n", 1 - r, 1 - g, 1 - b);
-					}
-				}
-			}
-			std::fs::write(dir.path().join("invert.cube"), cube).unwrap();
-			let mut collection = collection();
-			collection.sources.insert(
-				"invert".into(),
-				Source::Lut {
-					path: "invert.cube".into(),
-				},
-			);
-			collection.sources.insert(
-				"tan".into(),
-				Source::Color {
-					color: Rgba([200, 100, 50, 255]),
-				},
-			);
-			let lut = |amount| Filter::Lut {
-				source: "invert".into(),
-				amount,
-			};
-			let half = Rect {
-				x: 0.0,
-				y: 0.0,
-				width: 8.0,
-				height: 4.0,
-			};
-			collection.scenes[0].items = vec![
-				Item {
-					filters: vec![lut(1.0)],
-					..Item::new("tan", half)
-				},
-				Item {
-					filters: vec![lut(0.5)],
-					..Item::new("blue", Rect { y: 4.0, ..half })
-				},
-			];
-			let program = drawn(collection, dir).await;
-			let actual = pixel(&program, 3, 1);
-			assert!(near(actual, rgb([55, 155, 205])), "{actual:?}");
-			let actual = pixel(&program, 3, 6);
-			assert!(near(actual, rgb([128, 128, 128])), "half graded: {actual:?}");
 		})
 		.await;
 	}

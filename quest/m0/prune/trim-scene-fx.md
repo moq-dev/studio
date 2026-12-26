@@ -34,9 +34,3 @@ transitions (99 mentions) heavily inflate `compositor.rs`, `engine.rs`,
   controls, and `Mod::Linked`.
 - Update `README.md`, `rs/moq-studio/src/shots.rs`, and tests (mark breaking
   scene-file removals with `!` in the PR title).
-
-## Waiting
-
-- Maintainer: choose an implementation split before this quest is resumed
-  - Keep the full trim in this PR (Recommended) - update `moq-scene`'s model, compositor, effect pipeline, editor, and studio consumers together, then run the gated checks
-  - Split the trim into independent model, compositor, and studio PRs - reduces per-PR compile surface but changes the parallel-quest merge plan and requires coordination

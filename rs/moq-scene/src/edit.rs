@@ -1562,25 +1562,16 @@ mod tests {
 	fn removing_a_source_removes_the_filters_reading_it() {
 		let mut collection = collection();
 		collection.sources.insert("matte".into(), color([0, 0, 0, 128]));
-		collection.sources.insert(
-			"grade".into(),
-			Source::Lut {
-				path: "grade.cube".into(),
-			},
-		);
 		let mask = Filter::Mask {
 			source: "matte".into(),
 			mode: Default::default(),
 		};
-		let lut = Filter::Lut {
-			source: "grade".into(),
-			amount: 1.0,
-		};
-		collection.scenes[0].items[0].filters = vec![mask.clone(), lut.clone()];
+		let opacity = Filter::Opacity { amount: 0.5 };
+		collection.scenes[0].items[0].filters = vec![mask.clone(), opacity.clone()];
 		collection.video.insert(
 			"red".into(),
 			Video {
-				filters: vec![lut.clone(), mask],
+				filters: vec![opacity.clone(), mask],
 				..Default::default()
 			},
 		);
@@ -1589,8 +1580,8 @@ mod tests {
 		let mut draft = collection.draft("Remove matte");
 		draft.remove_source("matte").unwrap();
 		collection.apply(&draft.finish().unwrap()).unwrap();
-		assert_eq!(collection.scenes[0].items[0].filters, std::slice::from_ref(&lut));
-		assert_eq!(collection.video["red"].filters, [lut]);
+		assert_eq!(collection.scenes[0].items[0].filters, std::slice::from_ref(&opacity));
+		assert_eq!(collection.video["red"].filters, [opacity]);
 	}
 
 	/// An edit that leaves the collection invalid is refused whole.

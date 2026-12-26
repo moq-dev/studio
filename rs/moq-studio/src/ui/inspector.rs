@@ -193,7 +193,7 @@ impl Panels {
 				let fillers: Vec<String> = collection
 					.sources
 					.iter()
-					.filter(|(_, other)| other.has_video() && !other.is_role() && !matches!(other, Source::Lut { .. }))
+					.filter(|(_, other)| other.has_video() && !other.is_role())
 					.map(|(name, _)| name.clone())
 					.collect();
 				let mut fill = filled.clone();
@@ -419,7 +419,7 @@ impl Panels {
 	}
 
 	/// More, under the essentials: the selected layer's place, crop, blend,
-	/// filters, and color grade, its source's own crop and filters and its
+	/// and filters, its source's own crop and filters and its
 	/// watch for going dark, and what the mods on add. What it asked for,
 	/// and the picture it moved the layer in by hand, if it did.
 	fn more_ui(
@@ -605,56 +605,6 @@ impl Panels {
 		}
 
 		section(ui, "Blend and filters");
-		let luts: Vec<String> = collection
-			.sources
-			.iter()
-			.filter(|(_, source)| matches!(source, Source::Lut { .. }))
-			.map(|(name, _)| name.clone())
-			.collect();
-		// Color grade picks from the show's LUTs, so it waits for one.
-		if !luts.is_empty() {
-			let graded = item
-				.filters
-				.iter()
-				.position(|filter| matches!(filter, Filter::Lut { .. }));
-			let mut grade = graded.and_then(|at| match &item.filters[at] {
-				Filter::Lut { source, .. } => Some(source.clone()),
-				_ => None,
-			});
-			let before = grade.clone();
-			ui.horizontal(|ui| {
-				let label = ui.label("Color grade");
-				egui::ComboBox::from_id_salt("grade")
-					.selected_text(grade.as_deref().unwrap_or("None"))
-					.show_ui(ui, |ui| {
-						ui.selectable_value(&mut grade, None, "None");
-						for lut in &luts {
-							ui.selectable_value(&mut grade, Some(lut.clone()), lut);
-						}
-					})
-					.response
-					.labelled_by(label.id)
-					.on_hover_text("A LUT source's look over the layer");
-			});
-			if grade != before {
-				let mut filters = item.filters.clone();
-				match (graded, grade) {
-					(Some(at), Some(source)) => filters[at] = Filter::Lut { source, amount: 1.0 },
-					(Some(at), None) => drop(filters.remove(at)),
-					(None, Some(source)) => filters.push(Filter::Lut { source, amount: 1.0 }),
-					(None, None) => {}
-				}
-				let label = format!("Grade `{name}`");
-				asked = Some(Asked::Item(
-					Item {
-						filters,
-						..item.clone()
-					},
-					label,
-					None,
-				));
-			}
-		}
 		if let Some(video) = collection.video.get(&item.source)
 			&& !video.filters.is_empty()
 		{
@@ -780,17 +730,11 @@ impl Panels {
 	) -> Option<(Look, String, Option<u64>)> {
 		let look = selection.look(collection)?;
 		let what = selection.describe(collection);
-		// What a mask can show, a picture of its own, and what a LUT reads.
+		// A mask can show a source with its own picture.
 		let pictures: Vec<String> = collection
 			.sources
 			.iter()
 			.filter(|(_, source)| source.has_video() && source.opens())
-			.map(|(name, _)| name.clone())
-			.collect();
-		let luts: Vec<String> = collection
-			.sources
-			.iter()
-			.filter(|(_, source)| matches!(source, Source::Lut { .. }))
 			.map(|(name, _)| name.clone())
 			.collect();
 		let mut next = look.clone();
@@ -808,7 +752,7 @@ impl Panels {
 			for (index, filter) in next.filters.iter_mut().enumerate() {
 				ui.push_id(index, |ui| {
 					ui.horizontal_wrapped(|ui| {
-						if let Some(gesture) = filter_ui(ui, filter, &pictures, &luts, &mut self.gestures) {
+						if let Some(gesture) = filter_ui(ui, filter, &pictures, &mut self.gestures) {
 							action = Some((format!("Set {} on {what}", filter_name(filter)), gesture));
 						}
 						if ui
@@ -840,7 +784,7 @@ impl Panels {
 			ui.horizontal(|ui| {
 				let add = ui.add(kit::button(Icon::Add, "Add a filter"));
 				egui::Popup::menu(&add).show(|ui| {
-					for filter in templates(&pictures, &luts) {
+					for filter in templates(&pictures) {
 						if ui.button(filter_name(&filter)).clicked() {
 							action = Some((format!("Add {} to {what}", filter_name(&filter)), None));
 							next.filters.push(filter);
@@ -1257,7 +1201,7 @@ impl Panels {
 					for (index, filter) in keyframe.filters.iter_mut().enumerate() {
 						ui.push_id(index, |ui| {
 							ui.horizontal_wrapped(|ui| {
-								if let Some(gesture) = filter_ui(ui, filter, &[], &[], &mut self.gestures) {
+								if let Some(gesture) = filter_ui(ui, filter, &[], &mut self.gestures) {
 									let label = format!("Set {} on a keyframe of {what}", filter_name(filter));
 									action = Some((label, gesture));
 								}
@@ -1271,11 +1215,11 @@ impl Panels {
 						keyframe.filters.remove(index);
 						action = Some((format!("Remove a filter from a keyframe of {what}"), None));
 					}
-					// A keyframe's filters read no other source, so no LUT or mask.
+					// A keyframe's filters read no other source, so no mask.
 					egui::ComboBox::from_id_salt("add filter")
 						.selected_text("Add filter")
 						.show_ui(ui, |ui| {
-							for filter in templates(&[], &[]) {
+							for filter in templates(&[]) {
 								if ui.selectable_label(false, filter_name(&filter)).clicked() {
 									let label = format!("Add {} to a keyframe of {what}", filter_name(&filter));
 									action = Some((label, None));
@@ -1463,7 +1407,7 @@ fn source_ui(ui: &mut Ui, collection: &Collection, current: &str) -> Option<Stri
 	let pictures: Vec<&String> = collection
 		.sources
 		.iter()
-		.filter(|(_, source)| source.has_video() && !matches!(source, Source::Lut { .. }))
+		.filter(|(_, source)| source.has_video())
 		.map(|(name, _)| name)
 		.collect();
 	let mut picked = None;
