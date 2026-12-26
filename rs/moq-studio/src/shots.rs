@@ -47,6 +47,8 @@ enum Open {
 	},
 	/// The kit's gallery, with a sheet open over it or not.
 	Kit { sheet: bool },
+	/// The page a show opens from, waiting for another studio to close it.
+	Held,
 }
 
 /// Where a view turns the studio.
@@ -511,6 +513,8 @@ views! {
 	review_markers: Still, on_show(View::Review { picked: true, replays: false, markers: true });
 	/// The edit history, open under undo.
 	history: Still, on_show(View::History);
+	/// A second launch, waiting for the first to close the show.
+	held: Still, Open::Held;
 	/// An edit that cannot be saved, as the scene file changed outside the
 	/// studio: why, and how to keep it, over the page.
 	unsaved: Still, on_show(View::Unsaved);
@@ -3753,8 +3757,11 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 	if let &Open::Kit { sheet } = open {
 		return gallery(gpu, sheet);
 	}
+	if let Open::Held = open {
+		return waiting(gpu);
+	}
 	let app = match open {
-		Open::Kit { .. } => unreachable!("drawn without an engine"),
+		Open::Kit { .. } | Open::Held => unreachable!("drawn without an engine"),
 		Open::Studio { show, view, relay, .. } => {
 			let mut text = match view {
 				View::FirstLaunch | View::Refused => show::first(moq_scene::Canvas::default(), true)
@@ -4307,6 +4314,22 @@ fn gallery(gpu: &engine::Gpu, sheet: bool) -> image::RgbaImage {
 			crate::kit::gallery::Gallery::new(fx, sheet)
 		});
 	// Enough for the popover and the sheet to settle where they open.
+	harness.run_steps(4);
+	harness.render().unwrap()
+}
+
+/// Draw the page a show opens from, waiting for another studio to close it.
+fn waiting(gpu: &engine::Gpu) -> image::RgbaImage {
+	let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render_state(gpu));
+	let mut installed = false;
+	let mut harness = Harness::builder().with_size(SIZE).renderer(renderer).build_ui(|ui| {
+		// Its fonts are there from the next frame.
+		if !std::mem::replace(&mut installed, true) {
+			crate::kit::install(ui.ctx());
+			return;
+		}
+		crate::draw_opening(ui, "My Show", true);
+	});
 	harness.run_steps(4);
 	harness.render().unwrap()
 }

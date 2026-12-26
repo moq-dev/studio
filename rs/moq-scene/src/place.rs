@@ -678,7 +678,7 @@ impl Placer {
 		}
 	}
 
-	/// Moved by an edit already made, such as a redo or a reload, that saved
+	/// Moved by an edit already made, such as a redo, that saved
 	/// it at `saved`: it holds, as [`hold`](Self::hold) says, and another
 	/// undo or redo before the next [`place`](Self::place) starts from
 	/// there.

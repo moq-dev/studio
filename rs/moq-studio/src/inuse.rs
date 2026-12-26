@@ -9,10 +9,10 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Context;
+use tokio::sync::watch;
 
 /// Held while this studio alone may write a show.
 #[derive(Debug)]
@@ -56,22 +56,28 @@ pub fn take(path: &Path) -> anyhow::Result<Option<Lock>> {
 const LOOK: Duration = Duration::from_millis(100);
 
 /// Lock the show at `path` as [`take`] does, waiting while another studio has
-/// it, with `held` set meanwhile. It looks again and again, since a wait in the
-/// system for the lock would keep the process from ending.
-pub async fn wait(path: &Path, held: &AtomicBool) -> anyhow::Result<Lock> {
+/// it, with `held` true meanwhile, until nothing receives `held`. It looks
+/// again and again, since a wait in the system for the lock could not end then.
+pub async fn wait(path: &Path, held: &watch::Sender<bool>) -> anyhow::Result<Lock> {
 	loop {
 		let taken = take(path)?;
-		held.store(taken.is_none(), Ordering::Relaxed);
+		held.send_replace(taken.is_none());
 		if let Some(lock) = taken {
 			return Ok(lock);
 		}
-		kio::clock::sleep(LOOK).await;
+		tokio::select! {
+			// First, since the clock may be gone once the window is.
+			biased;
+			() = held.closed() => anyhow::bail!("{} is no longer waited for", path.display()),
+			() = kio::clock::sleep(LOOK) => {}
+		}
 	}
 }
 
 /// Opens `at`'s lock file, making it if missing.
-/// One it cannot write is opened to read, which locks just the same; with no
-/// lock file to open, the first error stands.
+/// One it cannot write is opened to read, which locks just the same, but on
+/// NFS, where the lock then fails; with no lock file to open, the first error
+/// stands.
 fn create(at: &Path) -> std::io::Result<File> {
 	let err = match std::fs::OpenOptions::new()
 		.create(true)
@@ -139,20 +145,23 @@ mod tests {
 	}
 
 	/// A wait for a show ends once its holder lets go, saying meanwhile that
-	/// it is held.
+	/// it is held, or once nobody waits any more.
 	#[tokio::test(start_paused = true)]
 	async fn waits_for_the_holder() {
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("show.toml");
-		let waiting = AtomicBool::new(false);
+		let (waiting, held) = watch::channel(false);
 		let holder = take(&path).unwrap().expect("free");
 		let mut wait = std::pin::pin!(wait(&path, &waiting));
 		assert!(kio::clock::timeout(LOOK * 50, wait.as_mut()).await.is_err(), "held");
-		assert!(waiting.load(Ordering::Relaxed));
+		assert!(*held.borrow());
 		drop(holder);
 		let _lock = wait.await.unwrap();
-		assert!(!waiting.load(Ordering::Relaxed));
+		assert!(!*held.borrow());
 		assert!(take(&path).unwrap().is_none(), "taken by the wait");
+
+		drop(held);
+		assert!(super::wait(&path, &waiting).await.is_err(), "nobody waits");
 	}
 
 	/// A file with a long name has a lock.

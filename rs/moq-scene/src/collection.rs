@@ -160,7 +160,7 @@ impl Collection {
 	}
 
 	/// Give each item the [identity](Item::id) of the one it was in `before`,
-	/// as a reload of the scene file, which makes each fresh, needs. Each
+	/// as a collection made anew, whose items are each fresh, needs. Each
 	/// layer is matched with the one of its name, or a renamed scene with
 	/// the scene no longer there it shares the most items with, and their
 	/// items in order, as [`recognized`] matches them: a layer added or
@@ -934,8 +934,8 @@ impl Collection {
 }
 
 /// Parse a TOML file of this build's [`Collection::VERSION`], without its
-/// `version` key: the scene file, and the history and clipboard formats that
-/// carry its sources and items.
+/// `version` key: the scene file, and the clipboard format that carries its
+/// sources and items.
 pub(crate) fn versioned(text: &str) -> Result<toml::Table, Error> {
 	let mut table: toml::Table = toml::from_str(text).map_err(|err| Error::Format(err.to_string()))?;
 	let version = match table.remove("version") {

@@ -3,11 +3,11 @@
 //! and exporting a copy.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::Context;
 use moq_scene::{Canvas, Collection, Source};
+use tokio::sync::watch;
 
 use crate::autosave::{self, Autosave};
 use crate::engine::{self, Engine, Launch};
@@ -93,9 +93,9 @@ impl Opener {
 	}
 
 	/// [`open`](Self::open) the show at `path`, once no other studio has it
-	/// open, with `held` set until then: one quitting still ends its
-	/// recordings and relay sessions.
-	pub async fn reopen(&self, path: PathBuf, held: &AtomicBool) -> anyhow::Result<(Arc<Engine>, Stream)> {
+	/// open, as [`inuse::wait`] does: one quitting still ends its recordings
+	/// and relay sessions.
+	pub async fn reopen(&self, path: PathBuf, held: &watch::Sender<bool>) -> anyhow::Result<(Arc<Engine>, Stream)> {
 		let lock = inuse::wait(&path, held).await?;
 		self.launch(path.clone(), Autosave::locked(path, lock)?).await
 	}

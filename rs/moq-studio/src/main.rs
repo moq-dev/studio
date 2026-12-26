@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
+use tokio::sync::watch as watched;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
@@ -333,8 +334,10 @@ struct Opening {
 	task: task::Task<Opened>,
 	/// Its name, while it opens.
 	name: String,
-	/// Whether it waits for another studio to close the show.
-	held: Arc<AtomicBool>,
+	/// Whether it waits for another studio to close the show, until this drops.
+	held: watched::Receiver<bool>,
+	/// The [last](Target::Last) show, if that is what opens.
+	last: Option<PathBuf>,
 	/// What to open if it cannot be, saying why in the studio; with none, the
 	/// window closes with the error.
 	instead: Option<Target>,
@@ -444,7 +447,7 @@ impl Window {
 			App::Opening(opening) => serde_json::json!({
 				"app": "opening",
 				"show": opening.name,
-				"held": opening.held.load(Ordering::Relaxed),
+				"held": *opening.held.borrow(),
 			}),
 			#[cfg(test)]
 			App::Starting(..) => serde_json::json!({ "app": "starting" }),
@@ -486,8 +489,11 @@ impl Window {
 		};
 		let opener = self.opener.clone();
 		let shows = self.shows.clone();
-		let held = Arc::<AtomicBool>::default();
-		let waiting = held.clone();
+		let (waiting, held) = watched::channel(false);
+		let last = match &target {
+			Target::Last(path) => Some(path.clone()),
+			_ => None,
+		};
 		// Where a new show's recordings would go: this run's folder, and Videos,
 		// which its stream settings name for the runs after.
 		let recordings: Vec<PathBuf> = self
@@ -528,6 +534,7 @@ impl Window {
 			task,
 			name,
 			held,
+			last,
 			instead,
 			renamed,
 		}));
@@ -538,7 +545,7 @@ impl Window {
 	fn opening(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame, mut opening: Box<Opening>) {
 		ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
 		if opening.task.poll().is_none() {
-			draw_opening(ui, &opening.name, opening.held.load(Ordering::Relaxed));
+			draw_opening(ui, &opening.name, *opening.held.borrow());
 			self.app = App::Opening(opening);
 			return;
 		}
@@ -559,6 +566,9 @@ impl Window {
 				// The show's old name is gone once a rename moved it.
 				let instead = match moved {
 					Some(_) => opening.instead.map(|_| Target::New),
+					// The studio it waited for moved or deleted it, so a new show
+					// would open in place of one that is only elsewhere.
+					None if (opening.last).is_some_and(|last| !last.try_exists().unwrap_or(true)) => None,
 					None => opening.instead,
 				};
 				match instead {
