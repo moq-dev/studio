@@ -1493,12 +1493,36 @@ impl Panels {
 	/// uplink, each track, and each viewer that reports; and what the
 	/// encoders cost, on air or not.
 	pub(super) fn health(&mut self, ui: &mut Ui) {
+		Self::failed_recordings(ui, self.engine.recorder.status().as_ref());
 		repairs(ui, &self.engine.recorder.repairs());
 		egui::ScrollArea::vertical().show(ui, |ui| {
 			self.delivery(ui);
 			ui.separator();
 			self.encoders(ui);
 		});
+	}
+
+	/// Report files from the last recording that stopped with an error.
+	fn failed_recordings(ui: &mut Ui, status: Option<&record::Status>) {
+		let failed =
+			status
+				.into_iter()
+				.flat_map(|status| &status.files)
+				.filter_map(|file| match file.finished.as_ref() {
+					Some(record::Finished::Failed(reason)) => Some((&file.path, reason)),
+					_ => None,
+				});
+		let mut shown = false;
+		for (path, reason) in failed {
+			shown = true;
+			ui.colored_label(
+				ui.visuals().error_fg_color,
+				format!("Recording failed for {}: {reason}", path.display()),
+			);
+		}
+		if shown {
+			ui.separator();
+		}
 	}
 
 	/// How the stream reaches viewers, while on air.

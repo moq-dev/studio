@@ -80,7 +80,7 @@ pub struct Config {
 	#[usage(long)]
 	pub on_demand: bool,
 
-	/// The directory recordings and clips are saved in, for this run.
+	/// The directory recordings are saved in, for this run.
 	/// Defaults to the scene file's.
 	#[usage(long, value_hint = usage_rs::ValueHint::DirPath)]
 	pub recordings: Option<PathBuf>,

@@ -423,6 +423,7 @@ impl State {
 
 	/// The sources whose pictures program or a scene [beside](Self::beside)
 	/// it shows.
+	#[cfg(test)]
 	fn shown(&self) -> BTreeSet<String> {
 		let mut shown = self.on_program();
 		shown.extend(self.beside().into_iter().flat_map(|(_, placed)| placed));
@@ -1094,16 +1095,10 @@ impl Program {
 		let _ = self.recorded.clone().finish();
 	}
 
-	/// Encode the local sources' tracks needed by the current program or by a
-	/// published source. A media file heard and not shown encodes only its sound.
-	fn on_program(&self, state: &State, mut shown: BTreeSet<String>) {
-		let program = state.collection.program_audio().unwrap_or_default();
-		let mut heard: BTreeSet<String> = state
-			.sources
-			.iter()
-			.filter(|(name, _)| state.sources.plays(program, name))
-			.map(|(name, _)| name.to_string())
-			.collect();
+	/// Keep independently published source tracks encoding even when no viewer
+	/// or recording is reading them. Recordings keep their tracks encoding by
+	/// subscribing to the local source broadcast.
+	fn on_program(&self, state: &State) {
 		let published = &state.collection.published;
 		self.published.send_if_modified(|current| {
 			let changed = !current.iter().eq(published.keys());
@@ -1112,11 +1107,11 @@ impl Program {
 			}
 			changed
 		});
-		// Published, a source encodes as though on program.
-		shown.extend(published.keys().cloned());
-		heard.extend(published.keys().cloned());
-		self.sources
-			.set_on_program(moq_scene::publish::OnProgram { shown, heard });
+		let published: BTreeSet<String> = published.keys().cloned().collect();
+		self.sources.set_on_program(moq_scene::publish::OnProgram {
+			shown: published.clone(),
+			heard: published,
+		});
 	}
 }
 
@@ -2080,12 +2075,11 @@ impl Engine {
 				// scene beside program starting to draw restarts none: its
 				// sound would start over in the program mix too.
 				state.sources.set_on_program(&state.on_program());
-				let shown = state.shown();
 				if let Err(err) = state.compositor.render(&state.collection, &state.sources, tick) {
 					tracing::error!(%err, "cannot draw the canvas");
 					continue;
 				}
-				self.program.on_program(state, shown);
+				self.program.on_program(state);
 				if let Some(air) = &mut air {
 					air.composition.compose(state, at, tick);
 				}

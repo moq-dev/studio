@@ -121,18 +121,10 @@ pub struct Status {
 	pub stopping: bool,
 	/// Every file has finished.
 	pub done: bool,
-	#[cfg_attr(
-		not(test),
-		expect(dead_code, reason = "recording details are inspected by recording tests")
-	)]
 	pub files: Vec<FileStatus>,
 }
 
 pub struct FileStatus {
-	#[cfg_attr(
-		not(test),
-		expect(dead_code, reason = "recording details are inspected by recording tests")
-	)]
 	pub path: PathBuf,
 	/// Bytes written so far.
 	#[cfg_attr(
@@ -141,10 +133,6 @@ pub struct FileStatus {
 	)]
 	pub written: u64,
 	/// `None` while it is being written.
-	#[cfg_attr(
-		not(test),
-		expect(dead_code, reason = "recording details are inspected by recording tests")
-	)]
 	pub finished: Option<Finished>,
 }
 
