@@ -59,10 +59,6 @@ it needs a maintainer to bypass `Queue / Check`; say so in the PR. Pinning a
 cross-repository action on the self-hosted runner may need the maintainer's
 confirmation at merge.
 
-## Waiting
-
-- kixel-ai/quest: a release ships `.github/actions/queue-run` (from [kixel-ai/quest#2583](https://github.com/kixel-ai/quest/pull/2583)) and Quest's own queue has landed a candidate through it. Check: `gh api repos/kixel-ai/quest/releases/latest` points to a tag containing `.github/actions/queue-run/action.yml`, and `gh run list -R kixel-ai/quest -w queue.yml --status success` shows a successful run after that commit.
-
 ## Closes
 
 - [#433](https://github.com/moq-dev/studio/issues/433)

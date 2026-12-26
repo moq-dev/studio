@@ -51,15 +51,6 @@ Implementation steps:
 
 Validation: `just ci` and `just render-sw` pass.
 
-## Waiting
-
-- moq-dev/moq: allow `render::Exporter` to convert into explicit
-  `encode::Config::color`
-  ([moq-dev/moq#14156](https://github.com/moq-dev/moq/issues/14156)) and pin
-  the updated `moq` commit via `just upgrade-moq`. Check:
-  `Exporter::new` accepts `config.color = Some(Color::BT709)` at `960x540`
-  without returning `Error::Unsupported`.
-
 ## Related
 
 - [Downscale half-size simulcast renditions in linear light](/quest/m0/media-quality/linear-simulcast-downscale.md) - eliminates the ~22% darkening on the same half-size rung
