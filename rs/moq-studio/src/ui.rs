@@ -48,7 +48,6 @@ mod mixer;
 mod mods;
 mod multiview;
 mod palette;
-mod remotes;
 mod review;
 mod settings;
 mod shell;
@@ -139,24 +138,20 @@ pub(crate) enum Setting {
 	Hotkeys,
 	/// The room guests join, its key, the join page, and how long a link lasts.
 	Guests,
-	/// The phones paired as remotes.
-	Remote,
 }
 
 impl Setting {
-	pub(crate) const ALL: [Self; 6] = [
+	pub(crate) const ALL: [Self; 5] = [
 		Self::Show,
 		Self::Destinations,
 		Self::Recording,
 		Self::Hotkeys,
 		Self::Guests,
-		Self::Remote,
 	];
 
 	/// The mod that must be on for the pane to be listed, if any.
 	pub(crate) fn needs(self) -> Option<Mod> {
 		match self {
-			Self::Remote => Some(Mod::Remote),
 			Self::Guests => Some(Mod::Guests),
 			_ => None,
 		}
@@ -169,7 +164,6 @@ impl Setting {
 			Self::Recording => "Recording",
 			Self::Hotkeys => "Hotkeys",
 			Self::Guests => "Guests",
-			Self::Remote => "Remote",
 		}
 	}
 
@@ -180,7 +174,6 @@ impl Setting {
 			Self::Recording => Icon::Record,
 			Self::Hotkeys => Icon::Hotkeys,
 			Self::Guests => Icon::Guests,
-			Self::Remote => Icon::Phone,
 		}
 	}
 
@@ -218,7 +211,6 @@ impl Setting {
 				("Link lifetime", &["expiry", "expires"], None),
 				("Appear on their own", &["tile"], Some(Mod::Layout)),
 			],
-			Self::Remote => &[],
 		}
 	}
 
@@ -230,7 +222,6 @@ impl Setting {
 			Self::Recording => &["folder", "record"],
 			Self::Hotkeys => &["keys", "shortcuts", "bind"],
 			Self::Guests => &["invite", "join", "room"],
-			Self::Remote => &["phone", "pair", "qr", "control"],
 		}
 	}
 
@@ -246,9 +237,6 @@ impl Setting {
 			Self::Hotkeys => "Kept on this computer, not in the show.",
 			Self::Guests => {
 				"People who join from a web page, appearing as sources. Saved as you change it, beside the show."
-			}
-			Self::Remote => {
-				"Phones that drive the show from a page their code opens: the scenes, TAKE, and the mutes. Kept beside the room key."
 			}
 		}
 	}
@@ -390,8 +378,6 @@ impl Studio {
 			bound: BTreeMap::new(),
 			guest: String::new(),
 			shown: None,
-			phone: String::new(),
-			paired: None,
 			message: None,
 			faults: Vec::new(),
 			reloads: 0,
@@ -1078,10 +1064,6 @@ struct Panels {
 	guest: String,
 	/// The join link on screen.
 	shown: Option<Shown>,
-	/// The name typed for the next remote.
-	phone: String,
-	/// The remote's link on screen.
-	paired: Option<Shown>,
 	/// The outcome of the last action that happened nowhere in particular,
 	/// and when, shown for a while.
 	message: Option<(Result<String, String>, kio::clock::Instant)>,

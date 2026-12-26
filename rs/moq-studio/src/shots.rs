@@ -107,9 +107,6 @@ enum View {
 	/// Settings' Guests pane, its room unable to join at launch, as its key
 	/// file is missing.
 	GuestsFailed,
-	/// Settings' Remote pane in a room, one phone paired and removed, and
-	/// another just paired by its name and Pair a phone.
-	Paired,
 	/// The stream's health in detail.
 	Health,
 	/// Studio after a mute, with the health dot's popover open and the
@@ -219,7 +216,6 @@ impl View {
 			Self::Cued | Self::Dual { cued: Some(_), .. } => vec![Mod::Studio],
 			Self::Multiview { live: false, .. } => vec![Mod::Multiview],
 			Self::Multiview { live: true, .. } => vec![Mod::Multiview, Mod::Studio],
-			Self::Setting(Setting::Remote) | Self::Paired => vec![Mod::Remote],
 			Self::Setting(Setting::Guests) | Self::GuestsFailed | Self::AddGuests => vec![Mod::Guests],
 			Self::Page(Page::Graph) => vec![Mod::Graph],
 			Self::Linked => vec![Mod::Linked],
@@ -535,12 +531,6 @@ views! {
 	/// Settings, Guests, when the room saved cannot be joined, such as when
 	/// its key file is gone: why, and Try again.
 	settings_guests_failed: Live, relayed(View::GuestsFailed);
-	/// Settings, Remote with no room yet, which a remote joins.
-	settings_remote: Still, on_show(View::Setting(Setting::Remote));
-	/// Settings, Remote with a phone just paired: the code its camera scans,
-	/// when its link expires, and every phone paired, one removed. Live, as
-	/// each link carries a token of its own.
-	settings_remote_paired: Live, on_show(View::Paired);
 	/// MODS: a card for each feature most streamers never use, each off.
 	mods: Still, on_show(View::Page(Page::Mods));
 	/// MODS with each switched on, each card with its Show me.
@@ -1559,8 +1549,7 @@ fn the_palette_finds_and_runs_anything() {
 /// the format turn the program, keeping its frame rate. A show whose room
 /// key is missing still opens, and once the key is back, Try again joins its
 /// room. The Guests pane refuses a room guests could not join, saying why,
-/// and moves to the room it saves at once, off air, dropping a phone's link
-/// into the room it left. The recordings folder
+/// and moves to the room it saves at once, off air. The recordings folder
 /// moves only once no recording is under way. The scene graph, switched
 /// on in MODS, adds its GRAPH page, where its Show me goes.
 /// It draws no view.
@@ -1665,13 +1654,6 @@ fn settings_change_the_show_and_move_the_guests() {
 		engine.state.lock().unwrap().collection().audio["alice"].muted,
 		"{muted}"
 	);
-	// Remote, with no room to pair in, sends the host to the room's pane.
-	assert!(harness.query_by_label("Remote").is_none(), "Phone remote is off");
-	enable(&mut harness, &[Mod::Remote]);
-	harness.get_by_label("Remote").click();
-	harness.run_steps(2);
-	harness.get_by_label("Set up the room").click();
-	harness.run_steps(2);
 	assert!(harness.query_by_label("Try again").is_some(), "Guests is open");
 	// The key is back in place, under the same name; the relay's path is the
 	// room's parent.
@@ -1682,16 +1664,7 @@ fn settings_change_the_show_and_move_the_guests() {
 	}
 	harness.get_by_label("Try again").click();
 	joined(&mut harness, "guests");
-	// A phone paired in this room, whose link stays on screen...
-	harness.get_by_label("Remote").click();
-	harness.run_steps(2);
-	fill(&mut harness, 0, "phone");
-	harness.get_by_label("Pair a phone").click();
-	harness.run_steps(2);
-	assert!(harness.query_by_label("Copy link").is_some(), "the phone's link shows");
 	let left = engine.room().unwrap();
-	harness.get_by_label("Guests").click();
-	harness.run_steps(2);
 	// Saved once no field has the keyboard, which a click away takes.
 	fill(&mut harness, 0, "other");
 	fill(&mut harness, 1, "");
@@ -1712,16 +1685,9 @@ fn settings_change_the_show_and_move_the_guests() {
 	harness.get_by_label("Guests").click();
 	joined(&mut harness, "other");
 	// The room left changes nothing the next could have missed.
-	assert!(left.unpair("phone").is_err(), "the room left removes a remote");
+	assert!(left.stop_renewing("alice").is_err(), "the room left removes a guest");
 	let saved = std::fs::read_to_string("show.stream.toml").unwrap();
 	assert!(saved.contains("room = \"other\""), "{saved}");
-	// ...until the room is another, which its link cannot join.
-	harness.get_by_label("Remote").click();
-	harness.run_steps(2);
-	assert!(
-		harness.query_by_label("Copy link").is_none(),
-		"a link into the room left shows"
-	);
 
 	// The recordings folder stays put while a recording is under way, then
 	// moves with the file naming it.
@@ -3282,7 +3248,6 @@ fn show_me_goes_where_each_mod_shows() {
 			Mod::Layout => ((Page::Studio, None), Some("Slot")),
 			Mod::Linked => ((Page::Studio, None), Some("Linked")),
 			Mod::Formats => ((Page::Mods, Some(Setting::Show)), Some("Format")),
-			Mod::Remote => ((Page::Mods, Some(Setting::Remote)), Some("Remote")),
 			Mod::Guests => ((Page::Mods, Some(Setting::Guests)), Some("Guests")),
 			Mod::Published => (
 				(Page::Mods, Some(Setting::Destinations)),
@@ -3883,7 +3848,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		View::Linked => studio.build(Side::Layers, Inspect::Layer, Some(1)),
 		View::Restart | View::CustomCanvas => studio.open(Setting::Show),
 		View::GuestsFailed => studio.open(Setting::Guests),
-		View::Paired => studio.open(Setting::Remote),
 		View::Health => studio.details(),
 		View::Hover
 		| View::Going
@@ -3973,15 +3937,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 	if let View::Stalled | View::Multiview { stalled: true, .. } = view {
 		let stalled = Duration::from_secs(4);
 		engine.state.lock().unwrap().stalled.insert("host".into(), stalled);
-	}
-	if let View::Paired = view {
-		let connect = url::Url::parse("https://relay.example/show").unwrap();
-		let page = url::Url::parse("https://join.studio.moq.dev/").unwrap();
-		let key = crate::guests::tests::key("show/room", &[""], &[""]);
-		let room = crate::guests::Room::new(&connect, "room", key, page, crate::guests::tests::EXPIRY).unwrap();
-		room.pair("tablet").unwrap();
-		room.unpair("tablet").unwrap();
-		engine.join(Some(crate::guests::Joining::offline(room))).unwrap();
 	}
 	if let View::AddGuests = view {
 		let connect = url::Url::parse("https://relay.example/show").unwrap();
@@ -4078,14 +4033,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			harness.get_by_role(Role::TextInput).type_text("Alex");
 			harness.run_steps(2);
 			harness.get_by_label("Invite").click();
-			harness.run_steps(4);
-		}
-		View::Paired => {
-			harness.get_by_role(Role::TextInput).click();
-			harness.run_steps(2);
-			harness.get_by_role(Role::TextInput).type_text("Phone");
-			harness.run_steps(2);
-			harness.get_by_label("Pair a phone").click();
 			harness.run_steps(4);
 		}
 		View::GuestsFailed => runtime

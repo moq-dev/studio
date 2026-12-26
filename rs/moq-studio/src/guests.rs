@@ -22,10 +22,6 @@
 //! A renewed guest also gets a return feed, the program with a mix-minus, at
 //! `.return/<identity>/<generation>`, which only their token may read either;
 //! see [`crate::feed`].
-//!
-//! A phone paired as a [remote] drives the show from the same room.
-
-pub mod remote;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -120,8 +116,7 @@ pub struct Config {
 
 	/// The join page a guest opens, `js/join` hosted anywhere. Its link carries
 	/// the room's relay URL, the guest's name, and its token in the fragment.
-	/// A remote's page is beside it, so a directory ends with `/`. Defaults to
-	/// `https://join.studio.moq.dev/`.
+	/// Defaults to `https://join.studio.moq.dev/`.
 	#[usage(long)]
 	pub join_page: Option<Url>,
 
@@ -156,25 +151,12 @@ impl Config {
 			.clone()
 			.unwrap_or_else(|| Url::parse(JOIN_PAGE).expect("the default join page is a URL"));
 		let connect = connect.context("guests join through the relay; set one in Settings, Destinations")?;
-		let removals = beside(key, "guests");
-		let remotes = beside(key, "remotes");
+		let removals = key.with_extension("guests.toml");
 		let key = moq_auth::Key::from_file(key).with_context(|| format!("reading the room key {}", key.display()))?;
 		let expiry = self.guest_expiry.map_or(DEFAULT_EXPIRY, Duration::from);
 		let room = Room::new(connect, room, key, page, expiry)?;
-		let mut room = room.remember(removals)?;
-		room.remotes = remote::Remotes::load(remotes)?;
-		Ok(Some(room))
+		Ok(Some(room.remember(removals)?))
 	}
-}
-
-/// Where what the room key's tokens bound is kept beside it, whichever scene
-/// file the studio opens: `room.<what>.toml` for `room.jwk`. The guests removed
-/// from scenes, how often each was let back in, and who appeared on their own
-/// are in `guests`, and the phones paired as remotes in `remotes`.
-fn beside(key: &std::path::Path, what: &str) -> PathBuf {
-	let mut name = key.file_stem().unwrap_or_default().to_os_string();
-	name.push(format!(".{what}.toml"));
-	key.with_file_name(name)
 }
 
 /// Replace the file at `path` with `text` whole, so a crash never leaves half
@@ -191,7 +173,7 @@ fn replace(path: &std::path::Path, text: &str) -> anyhow::Result<()> {
 	Ok(())
 }
 
-/// The guests' file [`beside`] the key.
+/// The guests' file beside the room key, `room.guests.toml` for `room.jwk`.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Removals {
@@ -230,10 +212,6 @@ pub struct Room {
 	session: OnceLock<moq_tokio::connection::Monitor>,
 	/// What that session publishes, once it dials.
 	origin: OnceLock<moq_net::origin::Producer>,
-	/// What that session reads, once it dials: the remotes' presses.
-	heard: OnceLock<moq_net::origin::Producer>,
-	/// The phones paired as remotes.
-	remotes: remote::Remotes,
 }
 
 /// One guest the studio knows of.
@@ -335,14 +313,11 @@ impl Room {
 			changed: Default::default(),
 			session: Default::default(),
 			origin: Default::default(),
-			heard: Default::default(),
-			remotes: Default::default(),
 		};
 		// Sign once now, so a key that cannot sign for guests or for the studio's
 		// own session fails at startup.
 		room.sign("guest", 0)?;
 		room.sign_session()?;
-		room.sign_remote("remote", 0)?;
 		Ok(room)
 	}
 
@@ -368,14 +343,11 @@ impl Room {
 		Ok(self)
 	}
 
-	/// Refuse every change to what is kept beside the key from now on, once
-	/// any under way is kept, as the studio leaves the room: the room it
-	/// joins next reads the files after this, so it misses none, such as a
-	/// remote's removal, which it would otherwise undo.
+	/// Finish pending writes and refuse new ones before the next room reads
+	/// the guest file, so it sees every removal.
 	pub fn leave(&self) {
 		self.left.store(true, Ordering::SeqCst);
 		drop(self.participants.lock().unwrap());
-		self.remotes.leave();
 	}
 
 	/// Apply `change` to `identity` once the file holds it, so a failed write
@@ -467,7 +439,7 @@ impl Room {
 				participant.generation += 1;
 			})?;
 		}
-		let link = self.link(self.page.clone(), name, &token, generation + u64::from(removed));
+		let link = self.link(name, &token, generation + u64::from(removed));
 		let invite = Invite { link, expires };
 		// A new link may appear on its own again.
 		if appeared {
@@ -479,9 +451,10 @@ impl Room {
 		Ok(invite)
 	}
 
-	/// `page` with the room's relay, `name`, its `token`, and its `generation`
-	/// in the fragment, which the browser never sends to a server.
-	fn link(&self, mut page: Url, name: &str, token: &str, generation: u64) -> Url {
+	/// The join page with the room's relay, `name`, its `token`, and its
+	/// `generation` in the fragment, which the browser never sends to a server.
+	fn link(&self, name: &str, token: &str, generation: u64) -> Url {
+		let mut page = self.page.clone();
 		let fragment = url::form_urlencoded::Serializer::new(String::new())
 			.append_pair("url", self.url.as_str())
 			.append_pair("name", name)
@@ -568,18 +541,13 @@ impl Room {
 	}
 
 	/// A token for the studio's own session in the room, which publishes the
-	/// renewals, the return feeds, the program they show, and the remotes'
-	/// desks, and reads only the remotes' presses.
+	/// renewals, the return feeds, and the program they show.
 	fn sign_session(&self) -> anyhow::Result<(String, kio::clock::Wall)> {
-		let claims = moq_auth::Claims::default()
-			.with_root(self.root.as_str())
-			.with_publish([
-				RENEW.parse::<moq_auth::Prefix>()?,
-				RETURN.parse::<moq_auth::Prefix>()?,
-				PROGRAM.parse::<moq_auth::Prefix>()?,
-				(remote::DESK).parse::<moq_auth::Prefix>()?,
-			])
-			.with_subscribe([(remote::PRESS).parse::<moq_auth::Prefix>()?]);
+		let claims = moq_auth::Claims::default().with_root(self.root.as_str()).with_publish([
+			RENEW.parse::<moq_auth::Prefix>()?,
+			RETURN.parse::<moq_auth::Prefix>()?,
+			PROGRAM.parse::<moq_auth::Prefix>()?,
+		]);
 		self.sign_claims(claims)
 			.context("the room key cannot sign the studio's own session in the room")
 	}
@@ -1044,12 +1012,10 @@ pub async fn run(engine: Arc<Engine>, room: Arc<Room>, origin: moq_net::origin::
 }
 
 /// A room ready for the engine to [join](Engine::join), with the studio's
-/// session in it, which renews its guests' tokens, and what its remotes
-/// drive, if any.
+/// session in it, which renews its guests' tokens.
 pub struct Joining {
 	pub(crate) room: Arc<Room>,
 	pub(crate) renewal: Option<Renewal>,
-	pub(crate) remotes: Option<remote::Service>,
 }
 
 impl Joining {
@@ -1069,18 +1035,7 @@ impl Joining {
 		Ok(Some(Self {
 			room,
 			renewal: Some(renewal),
-			remotes: None,
 		}))
-	}
-
-	/// Let the room's remotes drive `board` for as long as the engine
-	/// follows the room.
-	pub fn driving(self, board: std::sync::Weak<dyn remote::Board>) -> Self {
-		let remotes = remote::Service::new(self.room.clone(), board);
-		Self {
-			remotes: Some(remotes),
-			..self
-		}
 	}
 
 	/// `room` with no session in it, so no guest is renewed or fed.
@@ -1089,7 +1044,6 @@ impl Joining {
 		Self {
 			room: Arc::new(room),
 			renewal: None,
-			remotes: None,
 		}
 	}
 }
@@ -1129,16 +1083,11 @@ impl Renewal {
 			.init(quic)
 			.context("cannot set up the studio's session in the room")?;
 		let origin = moq_tokio::origin::spawn();
-		let heard = moq_tokio::origin::spawn();
-		let connection = client
-			.with_publisher(&origin)
-			.with_subscriber(heard.clone())
-			.connect(room.url.clone());
+		let connection = client.with_publisher(&origin).connect(room.url.clone());
 		let endpoint = crate::engine::air::endpoint(&room.url);
 		crate::health::report_failed_dial("joining the guests' room", endpoint, connection.monitor());
 		let _ = room.session.set(connection.monitor());
 		let _ = room.origin.set(origin.clone());
-		let _ = room.heard.set(heard);
 		let renewals = Renewals::new(room, origin);
 		Ok(Self { renewals, connection })
 	}
@@ -1289,7 +1238,7 @@ pub(crate) mod tests {
 		Room::new(&Url::parse(connect).unwrap(), "guests", key, page, EXPIRY)
 	}
 
-	pub(crate) fn fragment(link: &Url) -> BTreeMap<String, String> {
+	fn fragment(link: &Url) -> BTreeMap<String, String> {
 		url::form_urlencoded::parse(link.fragment().unwrap().as_bytes())
 			.into_owned()
 			.collect()
@@ -1433,6 +1382,17 @@ pub(crate) mod tests {
 			let err = Room::new(&connect, "guests", key, page.clone(), expiry).err().unwrap();
 			assert!(err.to_string().contains("at least a minute"), "{expiry:?}: {err}");
 		}
+	}
+
+	#[test]
+	fn the_room_session_only_publishes_guest_feeds_and_renewals() {
+		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
+		let (token, _) = room.sign_session().unwrap();
+		let claims = room.key.verify(&token).unwrap();
+		assert_eq!(claims.root, "show/guests");
+		let published = [".renew", ".return", ".program"].map(|path| path.parse().unwrap());
+		assert_eq!(claims.publish.path, published.into_iter().collect());
+		assert!(claims.subscribe.path.is_empty());
 	}
 
 	#[test]
