@@ -155,7 +155,6 @@ pub(super) struct GuestForm {
 	key: String,
 	page: String,
 	expiry: Duration,
-	appear: bool,
 	/// What each held field's edit was made over, so one undone lets go; the
 	/// file as saved for the rest.
 	base: Saved,
@@ -168,10 +167,10 @@ pub(super) struct GuestForm {
 
 /// What the Guests form shows of each field, to tell which the streamer
 /// edited.
-pub(super) type GuestShown = (String, String, String, Duration, bool);
+pub(super) type GuestShown = (String, String, String, Duration);
 
 /// How many fields the Guests form has, and the room key's index in [`Edits`].
-const GUEST_FIELDS: usize = 5;
+const GUEST_FIELDS: usize = 4;
 const KEY: usize = 1;
 
 impl GuestForm {
@@ -182,7 +181,6 @@ impl GuestForm {
 			key: String::new(),
 			page: String::new(),
 			expiry: crate::guests::DEFAULT_EXPIRY,
-			appear: false,
 			base: saved.clone(),
 			edits: Edits::new(),
 			tried: None,
@@ -227,7 +225,6 @@ impl GuestForm {
 			room_key: text(&self.key).map(PathBuf::from),
 			join_page: page,
 			guest_expiry: expiry,
-			guests_appear: self.appear,
 			..Saved::default()
 		})
 	}
@@ -235,13 +232,7 @@ impl GuestForm {
 	/// What the form shows, before the streamer's input, which
 	/// [`Self::edited_from`] compares against.
 	pub(super) fn shown(&self) -> GuestShown {
-		(
-			self.room.clone(),
-			self.key.clone(),
-			self.page.clone(),
-			self.expiry,
-			self.appear,
-		)
+		(self.room.clone(), self.key.clone(), self.page.clone(), self.expiry)
 	}
 
 	/// Mark each field the streamer changed since it showed `before` edited.
@@ -252,7 +243,6 @@ impl GuestForm {
 			now.1 != before.1,
 			now.2 != before.2,
 			now.3 != before.3,
-			now.4 != before.4,
 		];
 		for (field, changed) in changed.into_iter().enumerate() {
 			if changed {
@@ -283,10 +273,6 @@ impl GuestForm {
 		if !self.edits.held(3) {
 			self.expiry = saved.guest_expiry.unwrap_or(crate::guests::DEFAULT_EXPIRY);
 			self.base.guest_expiry = saved.guest_expiry;
-		}
-		if !self.edits.held(4) {
-			self.appear = saved.guests_appear;
-			self.base.guests_appear = saved.guests_appear;
 		}
 	}
 
@@ -354,8 +340,7 @@ impl GuestForm {
 			0 => out.room = from.room.clone(),
 			1 => out.room_key = from.room_key.clone(),
 			2 => out.join_page = from.join_page.clone(),
-			3 => out.guest_expiry = from.guest_expiry,
-			_ => out.guests_appear = from.guests_appear,
+			_ => out.guest_expiry = from.guest_expiry,
 		}
 	}
 
@@ -1178,7 +1163,6 @@ impl Panels {
 		let stream = self.controls.stream.lock().unwrap().clone();
 		let overridden = stream.overridden();
 		let busy = self.picker.is_some();
-		let layout = self.controls.mods.on(Mod::Layout);
 		let saved = stream.saved().clone();
 		let form = self.guests_form.get_or_insert_with(|| GuestForm::new(&saved));
 		form.settle(&saved);
@@ -1295,16 +1279,6 @@ impl Panels {
 					ui.add(kit::Segmented::new(&mut form.expiry, &options));
 				},
 			);
-			// Tiles are Smart layout's slots.
-			if layout {
-				field_row(ui, "Appear on their own", "", None, |ui| {
-					ui.add(kit::Toggle::new(&mut form.appear).label("In the next tile on program"))
-						.on_hover_text(
-							"A guest who joins takes the next tile of the scene on program, rather than waiting under \
-							 Add",
-						);
-				});
-			}
 		});
 
 		form.edited_from(&shown);

@@ -44,7 +44,6 @@
 //! source that stalls repeats its last picture rather than holding up the
 //! canvas.
 
-mod arrange;
 pub mod browser;
 pub mod clip;
 mod collection;
@@ -60,7 +59,6 @@ mod grant;
 mod lut;
 mod matte;
 mod media;
-pub mod place;
 mod playout;
 pub mod publish;
 mod readback;
@@ -71,13 +69,12 @@ mod text;
 
 pub use clip::Clip;
 pub use collection::{
-	Arrangement, Audio, AudioScene, Background, Blend, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item,
-	KeepClear, Keyframe, Layer, MaskMode, Nested, Published, Rect, Rgba, Scene, Shape, Size, Slot, Source, Transition,
-	Video,
+	Audio, AudioScene, Background, Blend, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item, Keyframe, Layer,
+	MaskMode, Nested, Published, Rect, Rgba, Scene, Shape, Size, Source, Transition, Video,
 };
 pub use compositor::{Compositor, Detail, FORMAT, Output, Thumbnail};
 pub use edit::{Change, Draft, Edit, History};
-pub use format::{Format, Placement, Portrait};
+pub use format::{Format, Placement};
 pub use grant::Grants;
 pub use scale::Scaler;
 pub use text::Text;

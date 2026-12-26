@@ -376,12 +376,10 @@ impl Controls {
 		controls
 	}
 
-	/// Let the engine do only what the mods switched on allow: place guests
-	/// on their own with Smart layout, and keep the sources' recent past for
-	/// replays with Replay & review. Called as the mods or settings change.
+	/// Let the engine do only what the mods switched on allow: keep the
+	/// sources' recent past for replays with Replay & review. Called as the
+	/// mods change.
 	pub fn follow_mods(&self) {
-		let appear = self.stream.lock().unwrap().guests_appear() && self.mods.on(Mod::Layout);
-		self.engine.set_guests_appear(appear);
 		self.engine.set_replays(self.mods.on(Mod::Review));
 	}
 

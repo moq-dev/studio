@@ -18,6 +18,9 @@ jobs:
     timeout-minutes: 60
     env:
       NEXTEST_PROFILE: ci
+      # Nix's linker finds libcef.so itself, and mbx caches no link given the
+      # build script's rpaths.
+      STUDIO_NO_CEF_RPATH: 1
       # Keep automatic maintenance out of the submodule's history fetch.
       GIT_CONFIG_COUNT: 1
       GIT_CONFIG_KEY_0: maintenance.auto

@@ -17,8 +17,6 @@ pub enum Mod {
 	Audio,
 	/// The REVIEW page, the replay buffer, clips, and markers.
 	Review,
-	/// Scene slots and layers keeping out of the way.
-	Layout,
 	/// Portrait shows, and going out in both formats at once.
 	Formats,
 	/// Scenes and sources published on their own, and scenes of their own size.
@@ -49,11 +47,10 @@ pub fn kept(saved: Vec<Saved>) -> Vec<Mod> {
 
 impl Mod {
 	/// Each mod, in the order the MODS page lists them.
-	pub const ALL: [Self; 7] = [
+	pub const ALL: [Self; 6] = [
 		Self::Guests,
 		Self::Audio,
 		Self::Review,
-		Self::Layout,
 		Self::Formats,
 		Self::Published,
 		Self::Linked,
@@ -63,7 +60,6 @@ impl Mod {
 		match self {
 			Self::Audio => "Audio scenes & routes",
 			Self::Review => "Replay & review",
-			Self::Layout => "Smart layout",
 			Self::Formats => "Both formats",
 			Self::Published => "Published scenes",
 			Self::Linked => "Linked layers",
@@ -76,7 +72,6 @@ impl Mod {
 		match self {
 			Self::Audio => "For shows whose headphones or recording need a mix of their own.",
 			Self::Review => "For gaming and sports streams that replay the big moment.",
-			Self::Layout => "For talk shows whose guests come and go.",
 			Self::Formats => "For streaming to phones in portrait, alone or beside landscape.",
 			Self::Published => "For feeding other apps and studios a scene or source of their own.",
 			Self::Linked => "For shows reusing a camera across many scenes.",
@@ -90,7 +85,6 @@ impl Mod {
 		match self {
 			Self::Audio => include_bytes!("../mods/audio.webp"),
 			Self::Review => include_bytes!("../mods/review.webp"),
-			Self::Layout => include_bytes!("../mods/layout.webp"),
 			Self::Formats => include_bytes!("../mods/formats.webp"),
 			Self::Published => include_bytes!("../mods/published.webp"),
 			Self::Linked => include_bytes!("../mods/linked.webp"),
@@ -105,7 +99,6 @@ impl Mod {
 				"Separate mixes for the stream, headphones, and the recording, on a MIX page with sends and routes."
 			}
 			Self::Review => "A REVIEW page: replay the last moments, save clips, and mark moments of the stream.",
-			Self::Layout => "Slots that tile a scene's guests, and layers that keep out of the way of what matters.",
 			Self::Formats => "A portrait show, or a portrait picture for phones beside the landscape one.",
 			Self::Published => {
 				"Scenes and sources as broadcasts of their own, at their own size, with their own virtual camera."
@@ -122,7 +115,6 @@ impl Mod {
 		match self {
 			Self::Audio => &["mix", "bus", "sends", "headphones", "monitor"],
 			Self::Review => &["replay", "clip", "marker", "instant"],
-			Self::Layout => &["slots", "keep out of the way", "dodge", "tile"],
 			Self::Formats => &["portrait", "vertical", "dual", "phones"],
 			Self::Published => &["publish", "broadcast", "scene size", "virtual camera"],
 			Self::Linked => &["linked", "independent", "copy", "shared"],
@@ -186,7 +178,7 @@ mod tests {
 	#[test]
 	fn load_replaces() {
 		let mods = Mods::default();
-		mods.set(Mod::Layout, true);
+		mods.set(Mod::Review, true);
 		mods.load(&[Mod::Formats, Mod::Guests]);
 		assert_eq!(
 			mods.saved(),

@@ -20,7 +20,10 @@ default:
     @just --list
 
 # Lint the repository tooling, the quest tree, the join page, and the workspace.
-check:
+check: check-other check-rust
+
+# Lint everything but the Rust workspace.
+check-other:
     sh/check-moq-pin.sh
     sh/check-ignore-recipes.sh
     quest check
@@ -33,7 +36,6 @@ check:
     bun biome check .
     bun run check
     bun run --cwd js/join build
-    just check-rust
 
 # Lint the Rust workspace alone, which needs no Nix, so it runs natively on
 # Windows, where `pipewire` and `cef` build as no-ops. `test-rust` lints the
@@ -75,10 +77,26 @@ test-rust *args:
     cargo nextest run --locked --workspace --features {{ features }} "$@"
     (($#)) || sh/check-ignored-tests.sh {{ features }}
 
-# Run what CI's Check runs: the lints, then the tests.
+# Run what CI's Check runs: `check` and `test`. Everything but Rust runs in the
+# background of `check-rust`, which takes longer even with a warm cache, and
+# prints once both are done. A failure in either stops before the Rust tests.
 ci:
-    just check
-    just test
+    #!/usr/bin/env bash
+    set -euo pipefail
+    log=$(mktemp)
+    trap 'rm -f "$log"' EXIT
+    (just check-other && bun run test) >"$log" 2>&1 &
+    other=$!
+    failed=()
+    just check-rust || failed+=("just check-rust")
+    wait "$other" || failed+=("just check-other && bun run test")
+    echo "--- just check-other && bun run test"
+    cat "$log"
+    if ((${#failed[@]})); then
+        printf 'just ci: failed: %s\n' "${failed[@]}" >&2
+        exit 1
+    fi
+    just test-rust
 
 # Apply formatters without changing program behavior.
 fix:
@@ -142,8 +160,7 @@ mod-pictures:
     set -euo pipefail
     declare -A views=(
         [guests]=add_guests [audio]=mix [review]=review_picked
-        [layout]=build_slots [formats]=build_dual
-        [published]=build_published [linked]=build_linked
+        [formats]=build_dual [published]=build_published [linked]=build_linked
     )
     mkdir -p target
     dir=$(mktemp -d -p target)

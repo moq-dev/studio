@@ -148,7 +148,12 @@
                 # cef-dll-sys copies every file here beside the binaries, where
                 # the studio loads the Vulkan loader first and ANGLE looks for
                 # nowhere else. CEF's own finds no NixOS driver; this one does.
-                ln -sf ${lib.getLib pkgs.vulkan-loader}/lib/libvulkan.so.1 $out/libvulkan.so.1
+                # Copied, since mbx caches nothing that links from a directory
+                # with a symlink out of it, which is every crate above CEF, or
+                # with over 2 GiB in it, which is libcef.so's debug info on
+                # arm64.
+                cp -fL ${lib.getLib pkgs.vulkan-loader}/lib/libvulkan.so.1 $out/libvulkan.so.1
+                $STRIP --strip-debug $out/libcef.so
                 # What cef-dll-sys checks the version against.
                 echo '{"type":"minimal","name":"${archive.name}.tar.bz2","sha1":"${archive.sha1}"}' > $out/archive.json
                 runHook postInstall
@@ -247,6 +252,10 @@
               shim=$(printf '%s\n' "$status" | sed -n '1s/.*: //p')
               if [ -x "$shim" ]; then
                 export PATH="$(dirname "$shim"):$PATH"
+                # stdenv's `CC=gcc` and `CXX=g++` would send build scripts past
+                # mbx's compiler shims. Unset, they still find the same
+                # compilers, as `cc` and `c++`, but through the cache.
+                unset CC CXX
               fi
 
               # Nested shells prepend this shell's store paths again; keep each
@@ -294,6 +303,10 @@
               ALSA_PLUGIN_DIR = "${alsaPlugins}/lib/alsa-lib";
               CEF_PATH = "${cef}";
               LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
+              # Without it, stdenv links every binary with an RPATH to
+              # `<checkout>/outputs/out/lib`, which never exists, so the same
+              # code built in two checkouts differs by its path.
+              NIX_NO_SELF_RPATH = "1";
             };
           };
 

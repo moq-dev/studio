@@ -482,8 +482,7 @@ impl Panels {
 
 	/// Put `name`, a source the show has, in the edited scene: dropped at
 	/// `landing`, as [`Self::take_card`] says, or else where [`place`] puts
-	/// it, or in the next guest tile of a scene with slots if it is a guest's.
-	/// One with no picture is heard on the stream instead. `size` is its
+	/// it. One with no picture is heard on the stream instead. `size` is its
 	/// picture's as the listing knows it now.
 	fn place_existing(
 		&mut self,
@@ -514,23 +513,6 @@ impl Panels {
 		if let Some(landing) = landing {
 			item = dropped(collection, landing, name, picture);
 			index = collection.items(&layer).map_or(0, <[Item]>::len);
-		}
-		// A guest takes the next tile of a scene with slots.
-		let room = self.engine.room();
-		let guest = room
-			.as_ref()
-			.is_some_and(|room| crate::guests::plays_guest(room.path(), source));
-		let tile = layer
-			.scene
-			.as_deref()
-			.and_then(|scene| crate::guests::tile(collection, scene, name));
-		// Only for a click: a card dropped on the picture lands where it was let go.
-		if let Some(at) = tile.filter(|_| guest && landing.is_none()) {
-			index = at;
-			item = Item {
-				slot: Some(moq_scene::Slot::Tile),
-				..Item::new(name.to_string(), moq_scene::Rect::default())
-			};
 		}
 		// Its sound joins the stream with it, as a new source's does.
 		let heard = source.has_audio();
@@ -701,8 +683,7 @@ impl Panels {
 	}
 
 	/// What the show has to put inside the edited scene: the program, every
-	/// other scene, with their mods on, the replay and an unfilled role, and
-	/// each broadcast no layer shows but a joined room's guest's, which the
+	/// other scene, the replay with its mod on, and each broadcast no layer shows but a joined room's guest's, which the
 	/// Guest picker holds.
 	fn the_show(&self) -> Vec<Entry> {
 		let state = self.engine.state.lock().unwrap();
@@ -730,14 +711,6 @@ impl Panels {
 		let mods = &self.controls.mods;
 		if mods.on(Mod::Review) {
 			shown.push(new(Icon::Replay, "Replay", "The replay as it plays", Source::Replay));
-		}
-		if mods.on(Mod::Layout) {
-			shown.push(new(
-				Icon::Layers,
-				"Role",
-				"A slot another source fills",
-				Source::Role { source: None },
-			));
 		}
 		// Such as a guest's while the room is down, which removing its last
 		// layer keeps, since nothing else in Add makes it again.
@@ -1459,7 +1432,7 @@ impl<'a> Picture<'a> {
 	/// The show's source `name`, through its own crop.
 	fn shown(collection: &'a Collection, name: &str) -> Option<Self> {
 		let source = collection.sources.get(name)?;
-		let crop = collection.video.get(collection.resolve(name)).map(|video| video.crop);
+		let crop = collection.video.get(name).map(|video| video.crop);
 		Some(Self {
 			crop: crop.unwrap_or_default(),
 			..Self::of(source)
@@ -1676,11 +1649,11 @@ pub(super) fn put(state: &State, layer: &Layer, name: &str, picture: Picture) ->
 	let collection = state.collection();
 	let canvas = collection.canvas(layer.scene.as_deref()).unwrap_or(collection.canvas);
 	let drawn = |format| {
-		let items = super::slots::placed(state, layer, format);
+		let items = portrayed(collection, layer, format);
 		// Drawn over a scene of the program's size, as the compositor draws
 		// them, not over themselves.
 		let pinned = match layer.scene.is_some() && canvas.size() == collection.canvas.size() {
-			true => super::slots::placed(state, &Layer::top(), format),
+			true => portrayed(collection, &Layer::top(), format),
 			false => Vec::new(),
 		};
 		(items, pinned)

@@ -19,4 +19,4 @@ PRs target `main`. Run `just ci` before pushing. Update `README.md` in the same 
 
 Install [Quest](https://github.com/kixel-ai/quest/blob/main/SETUP.md) on the host so `quest` is on `PATH` before entering the dev shell.
 Quests: before any work, run `quest context` and follow it, unless this session already holds its rules.
-Change skills upstream in kixel-ai/quest.
+Change skills upstream in kixel-ai/quest and bump the flake input.

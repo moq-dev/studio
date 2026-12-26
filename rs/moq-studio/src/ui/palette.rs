@@ -479,8 +479,8 @@ impl Panels {
 				}
 			}
 			Command::Layer(picked, id) => {
-				// By its id, as a guest taking a tile since the rows were
-				// found may have moved its index.
+				// By its id, as an undo or a reload since the rows
+				// were found may have moved its index.
 				let state = self.engine.state.lock().unwrap();
 				let items = state.collection().items(&picked.layer).unwrap_or_default();
 				let index = items.iter().position(|item| item.id == id);
