@@ -49,9 +49,8 @@ shows those pictures beside the frames they implement.
   frame turns amber, the live picture shrinks to a corner, and one button
   takes it live or goes back.
 - **Studio mode:** originally planned as cue and take off by default;
-  superseded 2026-12-10 by
-  [Delete Scene Graph, Studio Mode, and Multiview](/quest/m0/prune/drop-niche-ui-pages.md)
-  (direct scene switching plus Edit off air only).
+  superseded 2026-12-10 (deleted: direct scene switching plus Edit off air
+  only).
 - **One control per state:** the live control reads LIVE with the clock,
   which asks before it ends the stream. One health dot stands for every
   destination, the viewers, and the encoder, which its hover lists. Undo,

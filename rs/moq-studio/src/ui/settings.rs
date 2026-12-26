@@ -455,21 +455,13 @@ impl Panels {
 							Setting::Recording => self.recording(ui),
 							Setting::Hotkeys => self.hotkeys(ui, fx),
 							Setting::Guests => self.guest_settings(ui),
-							Setting::Remote => self.remote_settings(ui),
 						});
-					// A pane closes the window by clearing it, or opens another
-					// by naming it, as Remote's Set up the room does.
-					match self.setting {
-						None => closed = true,
-						Some(asked) => setting = asked,
-					}
 				});
 			});
 		// Escape while a key is being bound cancels the binding instead.
 		let escaped = modal.should_close() && self.binding.is_none();
-		self.setting = (!closed && !escaped).then_some(setting);
-		if self.setting.is_none() {
-			self.restart = None;
+		if closed || escaped {
+			self.close_settings();
 		}
 		self.confirm_restart(ctx);
 	}
@@ -1517,8 +1509,6 @@ impl Panels {
 
 		let mut bind = None;
 		let mut clear = None;
-		// A scene's key takes it, or cues it in Studio mode.
-		let studio = self.controls.studio();
 		let ctx = ui.ctx().clone();
 		for (caption, actions) in groups {
 			if actions.is_empty() {
@@ -1533,12 +1523,12 @@ impl Panels {
 					for action in actions {
 						let name = match action {
 							Action::Scene(name) | Action::Mute(name) => name.clone(),
-							action => action.name(studio),
+							action => action.to_string(),
 						};
 						let detail = match action {
 							Action::Scene(_) if unlisted.contains(action) => Some("no such scene"),
 							Action::Mute(name) if !sources.contains(name) => Some("no such sound"),
-							action => action.detail(studio),
+							action => action.detail(),
 						};
 						let refusal = self
 							.refusal

@@ -372,8 +372,8 @@ impl State {
 		}
 		self.compositor.retain(&collection);
 		self.collection = collection;
-		// A removed scene may have been the one cued.
-		self.preview_cued();
+		// A removed scene may have been the one open off air.
+		self.preview_off_air();
 		self.renamed
 			.extend(renames.into_iter().filter(|renames| !renames.is_empty()));
 		Ok(moved)
@@ -449,7 +449,7 @@ impl State {
 	pub fn cut(&mut self) -> anyhow::Result<()> {
 		self.compositor.cut(&self.collection)?;
 		self.takes += 1;
-		self.preview_cued();
+		self.preview_off_air();
 		Ok(())
 	}
 
@@ -464,22 +464,21 @@ impl State {
 	pub fn transition(&mut self, transition: moq_scene::Transition, now: Instant) -> anyhow::Result<()> {
 		self.compositor.transition(&self.collection, transition, now)?;
 		self.takes += 1;
-		self.preview_cued();
+		self.preview_off_air();
 		Ok(())
 	}
 
 	/// Take the scene called `scene` on program by the show's transition, as
 	/// its pad or hotkey does, following any rename the window has yet to move
 	/// a key through; the name it went on by. The scene on program stays as it
-	/// is, leaving nothing [cued](Self::cued). The preview follows, so nothing
-	/// is cued after a take either.
+	/// is. Either way, no scene is left open [off air](Self::off_air).
 	///
 	/// Refused, changing nothing, unless the scene can go on program, as
 	/// [`Collection::takes`] says.
 	pub fn take(&mut self, scene: &str, now: Instant) -> anyhow::Result<String> {
 		let scene = self.named(scene)?;
 		if self.compositor.program_scene() == Some(scene.as_str()) {
-			self.uncue();
+			self.back_to_live();
 			return Ok(scene);
 		}
 		self.collection.takes(&scene)?;
@@ -493,32 +492,24 @@ impl State {
 		Ok(scene)
 	}
 
-	/// The scene cued for Studio mode's TAKE and AUTO, or open for editing off
-	/// air: the one in preview, unless it is the one on program.
-	pub fn cued(&self) -> Option<&str> {
+	/// The scene open for editing off air, if one is: the one in preview,
+	/// unless it is the one on program.
+	pub fn off_air(&self) -> Option<&str> {
 		let preview = self.compositor.preview_scene()?;
 		(self.compositor.program_scene() != Some(preview)).then_some(preview)
 	}
 
-	/// Cue the scene called `scene`, as its pad or hotkey does in Studio mode,
-	/// following renames as [`take`](Self::take) does; the name it was cued
-	/// by. Its overlays start over, as the audience will see
-	/// them, unless it was cued already. Cueing the scene on program leaves
-	/// nothing cued.
-	///
-	/// Refused, changing nothing, unless the scene can go on program.
-	pub fn cue(&mut self, scene: &str) -> anyhow::Result<String> {
-		let scene = self.named(scene)?;
-		self.collection.takes(&scene)?;
-		self.stage(&scene);
-		Ok(scene)
-	}
-
-	/// Open the scene called `scene` for editing off air: cue it as
-	/// [`cue`](Self::cue) does, even one that cannot go on program.
+	/// Open the scene called `scene` for editing off air, even one that cannot
+	/// go on program, following renames as [`take`](Self::take) does; the name
+	/// it opened by. Its overlays start over, unless it was open
+	/// already. The scene on program is never open off air: opening it goes
+	/// [back to live](Self::back_to_live).
 	pub fn open_off_air(&mut self, scene: &str) -> anyhow::Result<String> {
 		let scene = self.named(scene)?;
-		self.stage(&scene);
+		if self.compositor.preview_scene() != Some(scene.as_str()) {
+			self.compositor.set_preview(Some(scene.clone()));
+		}
+		self.preview_off_air();
 		Ok(scene)
 	}
 
@@ -553,43 +544,21 @@ impl State {
 		None
 	}
 
-	/// Leave nothing cued, back to editing the scene on program.
-	pub fn uncue(&mut self) {
-		if self.cued().is_some() {
+	/// Leave no scene open off air, back to editing the one on program.
+	pub fn back_to_live(&mut self) {
+		if self.off_air().is_some() {
 			let program = self.compositor.program_scene().map(str::to_string);
 			self.compositor.set_preview(program);
 		}
-		self.preview_cued();
+		self.preview_off_air();
 	}
 
-	/// Put the cued scene on program: at once without a `transition`, or by
-	/// it, starting at its instant. The name it went on by.
-	///
-	/// Refused, changing nothing, while nothing is cued or the cued scene
-	/// cannot go on program.
-	pub fn take_cued(&mut self, transition: Option<(moq_scene::Transition, Instant)>) -> anyhow::Result<String> {
-		let scene = self.cued().context("nothing is cued")?.to_string();
-		match transition {
-			None => self.cut()?,
-			Some((transition, now)) => self.transition(transition, now)?,
-		}
-		Ok(scene)
-	}
-
-	/// Put the scene called `scene` in preview, unless it is there already.
-	fn stage(&mut self, scene: &str) {
-		if self.compositor.preview_scene() != Some(scene) {
-			self.compositor.set_preview(Some(scene.to_string()));
-		}
-		self.preview_cued();
-	}
-
-	/// Draw the preview while a scene is cued, which the window shows, and
-	/// not otherwise. Called on every change to what is cued, so a new cue is
-	/// drawn from the next render and never shows the one before, and a take
-	/// from a hotkey while the window is hidden stops drawing it.
-	fn preview_cued(&mut self) {
-		self.compositor.set_previewing(self.cued().is_some());
+	/// Draw the preview while a scene is open off air, which the window shows,
+	/// and not otherwise. Called on every change to which is, so a scene just
+	/// opened is drawn from the next render and never shows the one before,
+	/// and a take from a hotkey while the window is hidden stops drawing it.
+	fn preview_off_air(&mut self) {
+		self.compositor.set_previewing(self.off_air().is_some());
 	}
 
 	/// The scene called `scene`, following any rename the window has yet to
@@ -1292,7 +1261,7 @@ impl Engine {
 			.find(|scene| collection.takes(&scene.name).is_ok());
 		compositor.set_preview(first.map(|scene| scene.name.clone()));
 		compositor.cut(&collection)?;
-		// Nothing is cued, so nothing shows the preview.
+		// No scene is open off air, so nothing shows the preview.
 		compositor.set_previewing(false);
 
 		let epoch = program.epoch;
@@ -1454,7 +1423,7 @@ impl Engine {
 		// the two never publish at once.
 		*joined = None;
 		*self.feeds.lock().unwrap() = None;
-		let Some(crate::guests::Joining { room, renewal, remotes }) = joining else {
+		let Some(crate::guests::Joining { room, renewal }) = joining else {
 			return Ok(());
 		};
 		anyhow::ensure!(!*self.stopped.borrow(), "the show is closing");
@@ -1474,9 +1443,6 @@ impl Engine {
 		let mut tasks = vec![self.until_stopped(crate::guests::run(self.clone(), room.clone(), announced))];
 		if let Some(renewal) = renewal {
 			tasks.push(self.until_stopped(renewal.run()));
-		}
-		if let Some(remotes) = remotes {
-			tasks.push(self.until_stopped(remotes.run()));
 		}
 		// Who has a return feed follows who is renewed, synced with the audio,
 		// including any change made since the feeds started.
@@ -4303,13 +4269,12 @@ mod tests {
 		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
 	}
 
-	/// A cue waits in preview until TAKE or AUTO. Only a scene that can go on
-	/// air is cued, but any opens off air,
-	/// and the scene on program is never cued: cueing it, or taking it,
-	/// clears the cue.
+	/// Any scene opens off air, even one that cannot go on program, and stays
+	/// off program until taken. The scene on program is never open off air:
+	/// opening it, or taking any scene, goes back to live.
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device; run by just render-sw"]
-	async fn a_cue_waits_for_take() {
+	async fn a_scene_opens_off_air_until_taken() {
 		let dir = tempfile::tempdir().unwrap();
 		let mut loaded = red_canvas();
 		let collection = &mut loaded.collection;
@@ -4334,40 +4299,36 @@ mod tests {
 			let mut state = engine.state.lock().unwrap();
 			let now = kio::clock::now();
 			let takes = state.takes;
-			assert_eq!(state.cued(), None);
-			assert!(state.take_cued(None).is_err(), "nothing to take");
+			assert_eq!(state.off_air(), None);
 
-			assert_eq!(state.cue("Guest").unwrap(), "Guest");
-			assert_eq!(state.cued(), Some("Guest"));
+			assert_eq!(state.open_off_air("Guest").unwrap(), "Guest");
+			assert_eq!(state.off_air(), Some("Guest"));
 			assert_eq!(state.compositor.program_scene(), Some(main.as_str()), "still on air");
 			assert_eq!(state.takes, takes);
-			assert!(state.cue("Portrait").is_err(), "it cannot go on air");
-			assert_eq!(state.cued(), Some("Guest"), "a refused cue changes nothing");
-			assert_eq!(state.cue(&main).unwrap(), main);
-			assert_eq!(state.cued(), None, "cueing the scene on air clears the cue");
+			assert_eq!(state.open_off_air(&main).unwrap(), main);
+			assert_eq!(state.off_air(), None, "the scene on air is edited live");
 
 			assert_eq!(state.open_off_air("Portrait").unwrap(), "Portrait");
-			assert_eq!(state.cued(), Some("Portrait"), "any scene opens off air");
-			let refused = state.take_cued(None).unwrap_err();
+			assert_eq!(state.off_air(), Some("Portrait"), "any scene opens off air");
+			let refused = state.take("Portrait", now).unwrap_err();
 			assert!(format!("{refused:#}").contains("cannot go on program"), "{refused:#}");
+			assert_eq!(state.off_air(), Some("Portrait"), "a refused take changes nothing");
 			assert_eq!(state.compositor.program_scene(), Some(main.as_str()));
 			assert_eq!(state.take(&main, now).unwrap(), main);
-			assert_eq!(state.cued(), None, "taking the scene on air goes back to live");
+			assert_eq!(state.off_air(), None, "taking the scene on air goes back to live");
 
-			state.cue("Guest").unwrap();
-			let fade = state.collection().transition.clone();
-			assert_eq!(state.take_cued(Some((fade, now))).unwrap(), "Guest");
+			state.open_off_air("Guest").unwrap();
+			assert_eq!(state.take("Guest", now).unwrap(), "Guest");
 			assert_eq!(state.compositor.program_scene(), Some("Guest"));
-			assert!(state.compositor.transitioning(), "AUTO, by the show's fade");
-			assert_eq!(state.cued(), None);
-			state.cue(&main).unwrap();
-			assert_eq!(state.take_cued(None).unwrap(), main);
-			assert!(!state.compositor.transitioning(), "TAKE, at once");
+			assert!(state.compositor.transitioning(), "by the show's fade");
+			assert_eq!(state.off_air(), None);
+			state.take(&main, now).unwrap();
+			state.end_transition();
 			assert_eq!(state.takes, takes + 2);
 
-			state.cue("Guest").unwrap();
-			state.uncue();
-			assert_eq!(state.cued(), None);
+			state.open_off_air("Guest").unwrap();
+			state.back_to_live();
+			assert_eq!(state.off_air(), None);
 			assert_eq!(state.compositor.program_scene(), Some(main.as_str()));
 
 			// Viewers still see a scene leaving in a transition, a published
@@ -4377,8 +4338,8 @@ mod tests {
 			state.take("Guest", now).unwrap();
 			let leaving = state.seen(&main).expect("leaving in the fade");
 			assert!(leaving.contains("transition"), "{leaving}");
-			state.cue(&main).unwrap();
-			state.take_cued(None).unwrap();
+			state.take(&main, now).unwrap();
+			state.end_transition();
 			let collection = state.collection();
 			let index = collection
 				.scenes
@@ -4407,8 +4368,7 @@ mod tests {
 			assert_eq!(state.seen("Portrait"), Some(format!("`{main}` shows it")));
 		}
 
-		// A scene's key, from the hotkey thread or a button, cues in Studio
-		// mode and takes otherwise.
+		// A scene's key, from the hotkey thread or a button, takes it.
 		let stream = crate::stream::Stream::load(
 			&dir.path().join("show.toml"),
 			Default::default(),
@@ -4422,23 +4382,12 @@ mod tests {
 			stream,
 			tokio::runtime::Handle::current(),
 		));
-		use crate::mods::Mod;
-		for each in [Mod::Studio, Mod::Review, Mod::Remote] {
-			controls.mods.set(each, true);
-		}
-		controls.set_studio(true);
-		controls.scene(&mut engine.state.lock().unwrap(), "Guest").unwrap();
-		{
-			let state = engine.state.lock().unwrap();
-			assert_eq!(state.cued(), Some("Guest"), "Studio mode cues");
-			assert_eq!(state.compositor.program_scene(), Some(main.as_str()));
-		}
-		controls.set_studio(false);
+		controls.mods.set(crate::mods::Mod::Review, true);
 		controls.fire(&crate::controls::Action::Scene("Guest".into())).unwrap();
 		{
 			let state = engine.state.lock().unwrap();
-			assert_eq!(state.compositor.program_scene(), Some("Guest"), "otherwise it takes");
-			assert_eq!(state.cued(), None);
+			assert_eq!(state.compositor.program_scene(), Some("Guest"));
+			assert_eq!(state.off_air(), None);
 		}
 
 		// The palette says why an action cannot run now, and what it says is
@@ -4447,8 +4396,6 @@ mod tests {
 			use crate::controls::Action;
 			let state = engine.state.lock().unwrap();
 			let refused = |action: Action| controls.refused(&state, &action);
-			assert_eq!(refused(Action::Cut).as_deref(), Some("nothing is cued"));
-			assert_eq!(refused(Action::Transition).as_deref(), Some("nothing is cued"));
 			assert_eq!(
 				refused(Action::Scene("Portrait".into())),
 				state.collection().refuses("Portrait")
@@ -4469,56 +4416,8 @@ mod tests {
 			assert!(refused(Action::Mute("nobody".into())).is_some());
 			assert!(Action::listed(&state, &Default::default()).contains(&Action::Scene("Portrait".into())));
 		}
-		for (action, why) in [
-			(crate::controls::Action::Cut, "nothing is cued"),
-			(crate::controls::Action::EndStream, "the program is not on air"),
-		] {
-			let err = controls.fire(&action).unwrap_err();
-			assert_eq!(format!("{err:#}"), why);
-		}
-
-		// A phone paired as a remote shows the pads and mutes the palette
-		// lists, with the tally, and presses as a key does.
-		{
-			use crate::controls::Action;
-			use crate::guests::remote::Board;
-			let desk = controls.desk();
-			let pads: Vec<&str> = desk.scenes.iter().map(|pad| pad.name.as_str()).collect();
-			assert!(pads.contains(&"Guest") && pads.contains(&main.as_str()), "{pads:?}");
-			let portrait = desk.scenes.iter().find(|pad| pad.name == "Portrait").unwrap();
-			assert!(portrait.refused.is_some(), "a pad says why it cannot go on");
-			assert_eq!(desk.program.as_deref(), Some("Guest"));
-			assert_eq!(desk.take_refused.as_deref(), Some("nothing is cued"));
-			let mutes: Vec<String> = Action::listed(&engine.state.lock().unwrap(), &Default::default())
-				.into_iter()
-				.filter_map(|action| match action {
-					Action::Mute(name) => Some(name),
-					_ => None,
-				})
-				.collect();
-			let sounds: Vec<String> = desk.sounds.iter().map(|sound| sound.name.clone()).collect();
-			assert_eq!(sounds, mutes, "the palette's mutes, in its order");
-			assert!(!desk.studio);
-			let take = |scene: &str| controls.clone().press(&Action::Scene(scene.into()));
-			assert_eq!(take(&main), Ok(format!("took `{main}`")));
-			assert_eq!(controls.desk().program.as_deref(), Some(main.as_str()));
-			take("Guest").unwrap();
-
-			// With Studio mode's mod off, a phone cannot TAKE or AUTO what the
-			// off-air banner cued, though the banner itself can.
-			controls.mods.set(Mod::Studio, false);
-			crate::controls::cue(&mut engine.state.lock().unwrap(), &main).unwrap();
-			for action in [Action::Cut, Action::Transition] {
-				assert_eq!(
-					controls.clone().press(&action),
-					Err("Studio mode is off in the studio's MODS page".into())
-				);
-			}
-			assert_eq!(controls.desk().program.as_deref(), Some("Guest"));
-			assert_eq!(controls.fire(&Action::Cut).unwrap(), format!("took `{main}`"));
-			take("Guest").unwrap();
-			controls.mods.set(Mod::Studio, true);
-		}
+		let err = controls.fire(&crate::controls::Action::EndStream).unwrap_err();
+		assert_eq!(format!("{err:#}"), "the program is not on air");
 
 		// A sound's key or palette row flips its mute, an edit undo takes back.
 		let mute = crate::controls::Action::Mute("host".into());
@@ -4532,15 +4431,11 @@ mod tests {
 		);
 		assert!(engine.state.lock().unwrap().collection().audio["host"].muted);
 		assert!(controls.fire(&crate::controls::Action::Mute("nobody".into())).is_err());
-		// A source with no sound has no mute, from a key or a phone.
+		// A source with no sound has no mute.
 		let silent = crate::controls::Action::Mute("red".into());
 		let err = controls.fire(&silent).unwrap_err();
 		assert_eq!(format!("{err:#}"), "`red` has no sound");
 		assert!(!engine.state.lock().unwrap().collection().audio.contains_key("red"));
-		{
-			use crate::guests::remote::Board;
-			assert_eq!(controls.clone().press(&silent), Err("`red` has no sound".into()));
-		}
 		let stopping = engine.clone();
 		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
 	}

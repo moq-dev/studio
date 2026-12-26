@@ -29,6 +29,44 @@ mod x11;
 /// another app, such as a game, uses is never taken unasked.
 pub type Bindings = BTreeMap<Action, Binding>;
 
+/// An action as saved bindings name it, or one since removed: without it, a
+/// key saved for a removed action would lose every key saved beside it.
+#[derive(PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+pub enum Saved {
+	Scene(String),
+	Replay,
+	SaveClip,
+	Marker,
+	Record,
+	Panic,
+	GoLive,
+	EndStream,
+	Mute(String),
+	#[serde(other)]
+	Removed,
+}
+
+/// The bindings `saved` holds, without those of actions since removed.
+pub fn kept(saved: BTreeMap<Saved, Binding>) -> Bindings {
+	let action = |saved| {
+		Some(match saved {
+			Saved::Scene(name) => Action::Scene(name),
+			Saved::Replay => Action::Replay,
+			Saved::SaveClip => Action::SaveClip,
+			Saved::Marker => Action::Marker,
+			Saved::Record => Action::Record,
+			Saved::Panic => Action::Panic,
+			Saved::GoLive => Action::GoLive,
+			Saved::EndStream => Action::EndStream,
+			Saved::Mute(name) => Action::Mute(name),
+			Saved::Removed => return None,
+		})
+	};
+	let kept = saved.into_iter();
+	kept.filter_map(|(saved, bound)| Some((action(saved)?, bound)))
+		.collect()
+}
+
 /// A key bound to an action.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Binding {
@@ -157,8 +195,7 @@ enum Taking {
 	/// key binds rather than acts.
 	Binding(Option<Binding>),
 	/// Bound keys fire instead of reaching egui, where nothing hears them
-	/// outside the window, unless `typing` into the studio's window: there
-	/// they reach egui, while another window, the multiview, fires them.
+	/// outside the window, unless `typing` into it.
 	Firing {
 		bound: Arc<Mutex<Bindings>>,
 		fire: mpsc::Sender<Binding>,
@@ -192,13 +229,12 @@ impl Keyboard {
 		};
 	}
 
-	/// Hear `key` pressed in a window, the studio's own if `studio`, where
-	/// the layout puts `name` on it, returning whether egui hears it too.
-	pub fn pressed(&self, key: PhysicalKey, name: Key, repeat: bool, studio: bool) -> bool {
+	/// Hear `key` pressed in the window, where the layout puts `name` on it,
+	/// returning whether egui hears it too.
+	pub fn pressed(&self, key: PhysicalKey, name: Key, repeat: bool) -> bool {
 		let mut pressing = self.0.lock().unwrap();
-		// A paste lands in the studio's window, never from the multiview's.
-		let paste = studio && !repeat && paste(pressing.modifiers, key, &name);
-		let heard = Self::hear(&mut pressing, key, name, repeat, studio);
+		let paste = !repeat && paste(pressing.modifiers, key, &name);
+		let heard = Self::hear(&mut pressing, key, name, repeat);
 		if heard && paste {
 			pressing.pasted = Some(Pasted::Read);
 		}
@@ -222,7 +258,7 @@ impl Keyboard {
 				};
 				!fired(bound, fire, pressed, false)
 			}
-			_ => Self::hear(&mut pressing, key, name, false, true),
+			_ => Self::hear(&mut pressing, key, name, false),
 		};
 		// `--control` asks the window for the clipboard's text.
 		if heard && paste {
@@ -237,7 +273,7 @@ impl Keyboard {
 		self.0.lock().unwrap().pasted.take()
 	}
 
-	fn hear(pressing: &mut Pressing, key: PhysicalKey, name: Key, repeat: bool, studio: bool) -> bool {
+	fn hear(pressing: &mut Pressing, key: PhysicalKey, name: Key, repeat: bool) -> bool {
 		let pressed = Binding {
 			modifiers: pressing.modifiers,
 			key,
@@ -253,7 +289,7 @@ impl Keyboard {
 				}
 				false
 			}
-			Taking::Firing { typing: true, .. } if studio => true,
+			Taking::Firing { typing: true, .. } => true,
 			Taking::Firing { bound, fire, .. } => !fired(bound, fire, pressed, repeat),
 		}
 	}
@@ -426,7 +462,7 @@ impl Hotkeys {
 				};
 				match &action {
 					Action::Scene(name) => {
-						let result = controls.scene(&mut state, name);
+						let result = crate::controls::take(&mut state, name);
 						drop(state);
 						controls.report(&action, result.map_err(|err| format!("{err:#}")));
 					}
@@ -659,10 +695,26 @@ fn renamed(bindings: &Bindings, renames: &BTreeMap<String, Option<String>>) -> B
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
 	use winit::keyboard::NamedKey;
 
 	use super::*;
+
+	/// Saved settings, as eframe keeps them.
+	#[derive(Default)]
+	pub struct Memory(std::collections::HashMap<String, String>);
+	impl eframe::Storage for Memory {
+		fn get_string(&self, key: &str) -> Option<String> {
+			self.0.get(key).cloned()
+		}
+		fn set_string(&mut self, key: &str, value: String) {
+			self.0.insert(key.into(), value);
+		}
+		fn remove_string(&mut self, key: &str) {
+			self.0.remove(key);
+		}
+		fn flush(&mut self) {}
+	}
 
 	fn key(code: KeyCode, name: &str) -> Binding {
 		Binding {
@@ -721,9 +773,8 @@ mod tests {
 	#[test]
 	fn the_panel_takes_the_key_pressed() {
 		let keyboard = Keyboard::default();
-		let press = |code, name: &str, repeat| {
-			keyboard.pressed(PhysicalKey::Code(code), Key::Character(name.into()), repeat, true)
-		};
+		let press =
+			|code, name: &str, repeat| keyboard.pressed(PhysicalKey::Code(code), Key::Character(name.into()), repeat);
 		// Nothing is taken unless the panel waits for a key.
 		assert!(press(KeyCode::KeyA, "a", false));
 		keyboard.take(Taking::Binding(None));
@@ -732,8 +783,7 @@ mod tests {
 		assert!(keyboard.pressed(
 			PhysicalKey::Code(KeyCode::ControlLeft),
 			Key::Named(NamedKey::Control),
-			false,
-			true
+			false
 		));
 		assert!(!press(KeyCode::Numpad1, "1", false));
 		assert!(!press(KeyCode::Digit1, "1", false));
@@ -757,42 +807,34 @@ mod tests {
 			fire,
 			typing: false,
 		});
-		let press = |code, repeat| keyboard.pressed(PhysicalKey::Code(code), Key::Character("1".into()), repeat, true);
+		let press = |code, repeat| keyboard.pressed(PhysicalKey::Code(code), Key::Character("1".into()), repeat);
 		assert!(press(KeyCode::Digit1, false), "an unbound key reaches egui");
 		assert!(!press(KeyCode::Numpad1, false));
 		assert!(!press(KeyCode::Numpad1, true));
 		assert_eq!(fired.try_iter().count(), 1);
 	}
 
-	/// A paste pressed in the multiview pastes nothing into the studio.
+	/// A paste says how it reads the clipboard: with the key, or asked of the
+	/// window by `--control`.
 	#[test]
-	fn only_the_studios_window_pastes() {
+	fn a_paste_says_how_it_reads_the_clipboard() {
 		let keyboard = Keyboard::default();
 		keyboard.modifiers(match cfg!(target_os = "macos") {
 			true => ModifiersState::SUPER,
 			false => ModifiersState::CONTROL,
 		});
-		let paste = |studio| {
-			keyboard.pressed(
-				PhysicalKey::Code(KeyCode::KeyV),
-				Key::Character("v".into()),
-				false,
-				studio,
-			)
-		};
-		assert!(paste(false));
-		assert_eq!(keyboard.pasted(), None, "the multiview pasted");
-		assert!(paste(true));
-		assert_eq!(keyboard.pasted(), Some(Pasted::Read), "the studio's window pasted");
-		let v = (PhysicalKey::Code(KeyCode::KeyV), Key::Character("v".into()));
-		assert!(keyboard.injected(v.0, v.1));
+		let v = || (PhysicalKey::Code(KeyCode::KeyV), Key::Character("v".into()));
+		let (code, name) = v();
+		assert!(keyboard.pressed(code, name, false));
+		assert_eq!(keyboard.pasted(), Some(Pasted::Read), "the window pasted");
+		let (code, name) = v();
+		assert!(keyboard.injected(code, name));
 		assert_eq!(keyboard.pasted(), Some(Pasted::Asked), "--control asked the window");
 	}
 
-	/// Typing into the studio's window holds its keys back, not those the
-	/// multiview hears, whichever window drew last.
+	/// Typing into the window holds its bound keys back.
 	#[test]
-	fn typing_holds_back_only_the_studios_keys() {
+	fn typing_holds_keys_back() {
 		let keyboard = Keyboard::default();
 		let (fire, fired) = mpsc::channel();
 		let bound = Arc::new(Mutex::new(Bindings::from([(
@@ -804,18 +846,9 @@ mod tests {
 			fire,
 			typing: true,
 		});
-		let press = |studio| {
-			keyboard.pressed(
-				PhysicalKey::Code(KeyCode::Numpad1),
-				Key::Character("1".into()),
-				false,
-				studio,
-			)
-		};
-		assert!(press(true), "typed into the studio's field");
+		let one = (PhysicalKey::Code(KeyCode::Numpad1), Key::Character("1".into()));
+		assert!(keyboard.pressed(one.0, one.1, false), "typed into the field");
 		assert_eq!(fired.try_iter().count(), 0);
-		assert!(!press(false), "fired in the multiview");
-		assert_eq!(fired.try_iter().count(), 1);
 	}
 
 	/// Where the platform hears bound keys, the window's own presses of them
@@ -828,16 +861,57 @@ mod tests {
 		keyboard.take(Taking::Global { bound, fire });
 		let f9 = || (PhysicalKey::Code(KeyCode::F9), Key::Named(NamedKey::F9));
 		let (code, name) = f9();
-		assert!(
-			keyboard.pressed(code, name, false, true),
-			"the desktop's press reached egui"
-		);
+		assert!(keyboard.pressed(code, name, false), "the desktop's press reached egui");
 		assert_eq!(fired.try_iter().count(), 0);
 		let (code, name) = f9();
 		assert!(!keyboard.injected(code, name), "the injected press fired instead");
 		assert_eq!(fired.try_iter().count(), 1);
 		let unbound = keyboard.injected(PhysicalKey::Code(KeyCode::F8), Key::Named(NamedKey::F8));
 		assert!(unbound, "an unbound key reaches egui");
+	}
+
+	/// Bindings survive being saved, and a key saved for an action since
+	/// removed goes alone, leaving every other.
+	#[test]
+	fn a_removed_actions_key_goes_alone() {
+		#[derive(PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+		enum Before {
+			Cut,
+			Panic,
+			Scene(String),
+		}
+		let mut storage = Memory::default();
+		let loaded = |storage: &Memory| eframe::get_value(storage, "hotkeys").map(kept);
+
+		let every = [
+			Action::Scene("Main".into()),
+			Action::Replay,
+			Action::SaveClip,
+			Action::Marker,
+			Action::Record,
+			Action::Panic,
+			Action::GoLive,
+			Action::EndStream,
+			Action::Mute("mic".into()),
+		];
+		let every: Bindings = every
+			.into_iter()
+			.map(|action| (action, key(KeyCode::F1, "F1")))
+			.collect();
+		eframe::set_value(&mut storage, "hotkeys", &every);
+		assert_eq!(loaded(&storage), Some(every));
+
+		let before = BTreeMap::from([
+			(Before::Cut, key(KeyCode::F1, "F1")),
+			(Before::Panic, key(KeyCode::F2, "F2")),
+			(Before::Scene("Main".into()), key(KeyCode::F3, "F3")),
+		]);
+		eframe::set_value(&mut storage, "hotkeys", &before);
+		let left = Bindings::from([
+			(Action::Panic, key(KeyCode::F2, "F2")),
+			(Action::Scene("Main".into()), key(KeyCode::F3, "F3")),
+		]);
+		assert_eq!(loaded(&storage), Some(left));
 	}
 
 	#[test]

@@ -52,8 +52,7 @@ Five small fixes from
   `×` is always clickable.
 
 Note: `#368` items 1 and 2 were dropped during triage because
-[Drop niche UI pages](/quest/m0/prune/drop-niche-ui-pages.md) deletes
-multiview and [Simplify show storage](/quest/m0/prune/simplify-show-storage.md)
+multiview is gone and [Simplify show storage](/quest/m0/prune/simplify-show-storage.md)
 deletes `earlier` rename tracking.
 
 ## Closes

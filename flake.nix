@@ -31,7 +31,6 @@
       nixpkgs,
       flake-utils,
       rust-overlay,
-      quest,
       ...
     }:
     flake-utils.lib.eachSystem
@@ -62,8 +61,6 @@
               "rust-analyzer"
             ];
           };
-
-          quest-cli = quest.packages.${system}.default;
 
           # Libraries the window opens at runtime rather than links: winit
           # dlopens X11, Wayland, and xkbcommon, and wgpu dlopens the Vulkan
@@ -185,8 +182,6 @@
           };
         in
         {
-          packages.quest = quest-cli;
-
           devShells.default = pkgs.mkShell {
             packages =
               with pkgs;

@@ -33,11 +33,9 @@ use crate::{mix, record};
 mod add;
 mod build;
 mod clicks;
-mod cue;
 mod dark;
 mod drop;
 mod formats;
-mod graph;
 mod inspector;
 mod keep;
 mod layers;
@@ -46,9 +44,7 @@ mod levels;
 mod live;
 mod mixer;
 mod mods;
-mod multiview;
 mod palette;
-mod remotes;
 mod review;
 mod settings;
 mod shell;
@@ -85,14 +81,12 @@ pub(crate) enum Page {
 	Mix,
 	/// Replays, clips, and recordings.
 	Review,
-	/// Every source, scene, and audio scene, as one map to wire.
-	Graph,
 	/// Each feature most streamers never use, as a card to switch it on.
 	Mods,
 }
 
 impl Page {
-	const ALL: [Self; 5] = [Self::Studio, Self::Mix, Self::Review, Self::Graph, Self::Mods];
+	const ALL: [Self; 4] = [Self::Studio, Self::Mix, Self::Review, Self::Mods];
 
 	/// The mod that must be on for the page to be listed, if any.
 	fn needs(self) -> Option<Mod> {
@@ -100,7 +94,6 @@ impl Page {
 			Self::Studio | Self::Mods => None,
 			Self::Mix => Some(Mod::Audio),
 			Self::Review => Some(Mod::Review),
-			Self::Graph => Some(Mod::Graph),
 		}
 	}
 
@@ -109,7 +102,6 @@ impl Page {
 			Self::Studio => "Studio",
 			Self::Mix => "Mix",
 			Self::Review => "Review",
-			Self::Graph => "Graph",
 			Self::Mods => "Mods",
 		}
 	}
@@ -119,7 +111,6 @@ impl Page {
 			Self::Studio => Icon::Live,
 			Self::Mix => Icon::Mix,
 			Self::Review => Icon::Review,
-			Self::Graph => Icon::Link,
 			Self::Mods => Icon::Advanced,
 		}
 	}
@@ -139,24 +130,20 @@ pub(crate) enum Setting {
 	Hotkeys,
 	/// The room guests join, its key, the join page, and how long a link lasts.
 	Guests,
-	/// The phones paired as remotes.
-	Remote,
 }
 
 impl Setting {
-	pub(crate) const ALL: [Self; 6] = [
+	pub(crate) const ALL: [Self; 5] = [
 		Self::Show,
 		Self::Destinations,
 		Self::Recording,
 		Self::Hotkeys,
 		Self::Guests,
-		Self::Remote,
 	];
 
 	/// The mod that must be on for the pane to be listed, if any.
 	pub(crate) fn needs(self) -> Option<Mod> {
 		match self {
-			Self::Remote => Some(Mod::Remote),
 			Self::Guests => Some(Mod::Guests),
 			_ => None,
 		}
@@ -169,7 +156,6 @@ impl Setting {
 			Self::Recording => "Recording",
 			Self::Hotkeys => "Hotkeys",
 			Self::Guests => "Guests",
-			Self::Remote => "Remote",
 		}
 	}
 
@@ -180,7 +166,6 @@ impl Setting {
 			Self::Recording => Icon::Record,
 			Self::Hotkeys => Icon::Hotkeys,
 			Self::Guests => Icon::Guests,
-			Self::Remote => Icon::Phone,
 		}
 	}
 
@@ -218,7 +203,6 @@ impl Setting {
 				("Link lifetime", &["expiry", "expires"], None),
 				("Appear on their own", &["tile"], Some(Mod::Layout)),
 			],
-			Self::Remote => &[],
 		}
 	}
 
@@ -230,7 +214,6 @@ impl Setting {
 			Self::Recording => &["folder", "record"],
 			Self::Hotkeys => &["keys", "shortcuts", "bind"],
 			Self::Guests => &["invite", "join", "room"],
-			Self::Remote => &["phone", "pair", "qr", "control"],
 		}
 	}
 
@@ -246,9 +229,6 @@ impl Setting {
 			Self::Hotkeys => "Kept on this computer, not in the show.",
 			Self::Guests => {
 				"People who join from a web page, appearing as sources. Saved as you change it, beside the show."
-			}
-			Self::Remote => {
-				"Phones that drive the show from a page their code opens: the scenes, TAKE, and the mutes. Kept beside the room key."
 			}
 		}
 	}
@@ -297,7 +277,7 @@ impl Studio {
 		// egui samples whatever the compositor's textures hold each frame, so
 		// they are registered again only when a resize replaces them, or the
 		// program starts or stops showing layers over it. The engine draws the
-		// preview only while a scene is cued or open off air, which shows it.
+		// preview only while a scene is open off air, which shows it.
 		let (program, preview, dropped) = {
 			let state = engine.state.lock().unwrap();
 			let program = Registered::new(render, state.compositor.layered());
@@ -310,7 +290,6 @@ impl Studio {
 		let review = review::Review::new(&engine, &stream.saved().earlier, &runtime);
 		let controls = Arc::new(Controls::new(engine.clone(), stream, runtime.clone()));
 		drop(controls.follow_relays());
-		let multiview = multiview::Multiview::new(render.clone(), engine.clone(), controls.clone());
 		let mut panels = Panels {
 			engine,
 			runtime,
@@ -326,7 +305,6 @@ impl Studio {
 			portrait_drawn: None,
 			portrait_preview: None,
 			format: Format::Landscape,
-			editing: None,
 			framed,
 			page: Page::default(),
 			locked: false,
@@ -378,8 +356,6 @@ impl Studio {
 			bound: BTreeMap::new(),
 			guest: String::new(),
 			shown: None,
-			phone: String::new(),
-			paired: None,
 			message: None,
 			faults: Vec::new(),
 			reloads: 0,
@@ -390,9 +366,7 @@ impl Studio {
 			renaming_show: None,
 			quick: start::QuickStart::default(),
 			levels: Levels::default(),
-			graph: graph::View::default(),
 			review,
-			multiview,
 			dropping: drop::Dropping::default(),
 			keyboard: None,
 			palette: None,
@@ -411,7 +385,7 @@ impl Studio {
 	}
 
 	/// What `--control` reports of the studio: the page, what is on program
-	/// and cued, the selected layer, each source's status and level, whether
+	/// and open off air, the selected layer, each source's status and level, whether
 	/// it is on air or recording, and the show's whole scene document.
 	#[cfg(unix)]
 	pub fn describe(&self) -> serde_json::Value {
@@ -430,7 +404,7 @@ impl Studio {
 			.sources
 			.iter()
 			.map(|(name, feed)| {
-				let peak = levels::latest(panels.levels.sound(name)).peak();
+				let peak = panels.levels.sound(name).peak();
 				let value = serde_json::json!({
 					"status": status(feed.status()),
 					"track": feed.track().map(status),
@@ -468,7 +442,7 @@ impl Studio {
 		serde_json::json!({
 			"page": panels.page.name(),
 			"program": state.compositor.program_scene(),
-			"cued": state.cued(),
+			"off_air": state.off_air(),
 			"selection": selection,
 			"on_air": on_air,
 			"recording": recording,
@@ -507,7 +481,6 @@ impl Studio {
 	/// otherwise keep alive.
 	pub fn release(self, render: &eframe::egui_wgpu::RenderState) {
 		let panels = self.panels;
-		panels.multiview.release();
 		let mut renderer = render.renderer.write();
 		for registered in [&panels.program, &panels.preview]
 			.into_iter()
@@ -527,19 +500,16 @@ impl Studio {
 		self.panels.page = page;
 	}
 
-	/// The page shown, the Settings pane open, if any, and whether the
-	/// multiview is open.
+	/// The page shown, and the Settings pane open, if any.
 	#[cfg(test)]
-	pub(crate) fn shown(&self) -> (Page, Option<Setting>, bool) {
-		let panels = &self.panels;
-		(panels.page, panels.setting, panels.multiview.open())
+	pub(crate) fn shown(&self) -> (Page, Option<Setting>) {
+		(self.panels.page, self.panels.setting)
 	}
 
-	/// Close Settings and the multiview, as their close buttons would.
+	/// Close Settings, as its close button would.
 	#[cfg(test)]
-	pub(crate) fn close_windows(&mut self) {
+	pub(crate) fn close_settings(&mut self) {
 		self.panels.close_settings();
-		self.panels.multiview.set_open(false);
 	}
 
 	/// Whether what is called `name` was sought and drawn lit.
@@ -611,12 +581,6 @@ impl Studio {
 		self.panels.setting = Some(setting);
 	}
 
-	/// Draw the multiview as the window itself, in place of the studio, with
-	/// the sources called `picked` on it.
-	pub(crate) fn multiview_alone(&mut self, picked: &[&str]) {
-		self.panels.multiview.set_alone(picked);
-	}
-
 	/// Open the stream's health in detail, as the health dot's popover would.
 	pub(crate) fn details(&mut self) {
 		self.panels.details = true;
@@ -672,17 +636,6 @@ impl Studio {
 		self.panels.switch(which, on);
 	}
 
-	/// Turn Studio mode on or off, as its switch would.
-	pub(crate) fn studio_mode(&mut self, on: bool) {
-		self.panels.controls.set_studio(on);
-	}
-
-	/// Cue the scene called `scene`, as its pad would in Studio mode.
-	pub(crate) fn cue(&mut self, scene: &str) {
-		let mut state = self.panels.engine.state.lock().unwrap();
-		state.cue(scene).expect("a scene that can go on air");
-	}
-
 	/// Open the scene called `scene` off air on Studio, as its pad's menu would.
 	pub(crate) fn edit_off_air(&mut self, scene: &str) {
 		let result = self.panels.open_off_air(scene);
@@ -732,8 +685,6 @@ impl Studio {
 const SPEAKER: &str = "speaker";
 const SNAPPING: &str = "snapping";
 const HOTKEYS: &str = "hotkeys";
-/// How this operator runs a show, not part of the show.
-const STUDIO_MODE: &str = "studio_mode";
 const LOCKED: &str = "locked";
 const RAIL: &str = "layers_rail";
 const MODS: &str = "mods";
@@ -747,15 +698,15 @@ impl Studio {
 			let panels = &mut self.panels;
 			panels.speaker = eframe::get_value::<Option<String>>(storage, SPEAKER).flatten();
 			panels.snapping = eframe::get_value(storage, SNAPPING).unwrap_or_default();
-			bindings = eframe::get_value(storage, HOTKEYS).unwrap_or_default();
-			let mods: Vec<Mod> = eframe::get_value(storage, MODS).unwrap_or_default();
+			bindings = eframe::get_value(storage, HOTKEYS)
+				.map(hotkeys::kept)
+				.unwrap_or_default();
+			let mods = eframe::get_value(storage, MODS)
+				.map(crate::mods::kept)
+				.unwrap_or_default();
 			panels.controls.mods.load(&mods);
 			panels.locked = eframe::get_value(storage, LOCKED).unwrap_or_default();
 			panels.rail = eframe::get_value(storage, RAIL).unwrap_or(true);
-			let studio = eframe::get_value(storage, STUDIO_MODE).unwrap_or_default();
-			panels.controls.set_studio(studio);
-			let multiview = eframe::get_value(storage, multiview::KEY).unwrap_or_default();
-			panels.multiview.load(multiview);
 		}
 		// The show as it opens switches on what it uses without a word.
 		self.panels.follow_mods(false);
@@ -768,11 +719,9 @@ impl Studio {
 		let panels = &self.panels;
 		eframe::set_value(storage, SPEAKER, &panels.speaker);
 		eframe::set_value(storage, SNAPPING, &panels.snapping);
-		eframe::set_value(storage, STUDIO_MODE, &panels.controls.studio());
 		eframe::set_value(storage, LOCKED, &panels.locked);
 		eframe::set_value(storage, RAIL, &panels.rail);
 		eframe::set_value(storage, MODS, &panels.controls.mods.saved());
-		panels.multiview.save(storage);
 		if let Some(hotkeys) = &panels.hotkeys {
 			eframe::set_value(storage, HOTKEYS, &hotkeys.bindings());
 		}
@@ -832,15 +781,9 @@ impl Studio {
 				.map_or(Verdict::Healthy, |problem| problem.verdict)
 		};
 		fx.follow(panels.engine.on_air().live().is_some(), snapshot.takes, verdict);
-		match panels.multiview.alone() {
-			true => panels.multiview.ui(ui),
-			false => {
-				panels.window(ui, fx, &snapshot);
-				panels.palette(ui.ctx());
-				panels.drops_elsewhere(ui.ctx());
-				panels.multiview.show(ui.ctx());
-			}
-		}
+		panels.window(ui, fx, &snapshot);
+		panels.palette(ui.ctx());
+		panels.drops_elsewhere(ui.ctx());
 		// A stage not shown hears no input, so it lets go of the pages, as
 		// turning Interact off does, and Add over it closes.
 		if !panels.staged {
@@ -850,8 +793,9 @@ impl Studio {
 			}
 		}
 		// A thumbnail nothing shows is not drawn, until it is again.
-		let bindings = panels.hotkeys.as_ref().map(Hotkeys::bindings).unwrap_or_default();
-		panels.multiview.share(&panels.thumbnails_shown, bindings);
+		let shown = panels.thumbnails_shown.iter().cloned();
+		let shown = shown.map(|thumbnail| (thumbnail, moq_scene::Detail::default()));
+		panels.engine.state.lock().unwrap().compositor.set_thumbnails(shown);
 	}
 }
 
@@ -929,8 +873,7 @@ struct Panels {
 	program: Registered,
 	/// The program's size this frame, as its texture was drawn.
 	program_drawn: Canvas,
-	/// The cued scene, or the one open off air, which the compositor draws
-	/// while there is one.
+	/// The scene open off air, which the compositor draws while there is one.
 	preview: Registered,
 	/// The portrait picture as viewers see it, while the show goes out in
 	/// portrait.
@@ -941,8 +884,6 @@ struct Panels {
 	portrait_preview: Option<Registered>,
 	/// The picture Studio edits a scene drawn in both in.
 	format: Format,
-	/// The scene open for editing off air on Studio, while it is the one cued.
-	editing: Option<String>,
 	/// Whether the title bar is the window's frame, which moves, resizes,
 	/// and closes it.
 	framed: bool,
@@ -1058,10 +999,6 @@ struct Panels {
 	guest: String,
 	/// The join link on screen.
 	shown: Option<Shown>,
-	/// The name typed for the next remote.
-	phone: String,
-	/// The remote's link on screen.
-	paired: Option<Shown>,
 	/// The outcome of the last action that happened nowhere in particular,
 	/// and when, shown for a while.
 	message: Option<(Result<String, String>, kio::clock::Instant)>,
@@ -1083,11 +1020,8 @@ struct Panels {
 	quick: start::QuickStart,
 	/// Each sound's and audio scene's recent levels, for the meters.
 	levels: Levels,
-	graph: graph::View,
 	/// The REVIEW page's strip, cards, and what is dragged on it.
 	review: review::Review,
-	/// The multiview's window, and this user's picks for it.
-	multiview: multiview::Multiview,
 	/// The files and pastes landing on the picture.
 	dropping: drop::Dropping,
 	/// The keys the window hears before egui, which say when a paste was
@@ -1396,7 +1330,7 @@ impl Panels {
 	fn follow_reloads(&mut self, state: &State) {
 		let gone = self.selection.as_ref().is_some_and(|picked| match &picked.layer.scene {
 			Some(scene) => self.edited(state) != Some(scene.as_str()),
-			None => self.off_air(state).is_some(),
+			None => state.off_air().is_some(),
 		});
 		// A layer of its scene that an edit of the engine's own, such as a
 		// guest appearing, inserted or replaced may have taken its index.
@@ -1514,22 +1448,15 @@ impl Panels {
 		}
 	}
 
-	/// The scene open for editing off air, if one is.
-	fn off_air<'a>(&self, state: &'a State) -> Option<&'a str> {
-		state.cued().filter(|cued| self.editing.as_deref() == Some(*cued))
-	}
-
 	/// The scene Studio edits: the one open off air, or else the one on
 	/// program.
 	fn edited<'a>(&self, state: &'a State) -> Option<&'a str> {
-		self.off_air(state).or_else(|| state.compositor.program_scene())
+		state.off_air().or_else(|| state.compositor.program_scene())
 	}
 
 	/// Open the scene called `scene` for editing off air, on Studio.
 	fn open_off_air(&mut self, scene: &str) -> anyhow::Result<()> {
-		let mut state = self.engine.state.lock().unwrap();
-		let scene = state.open_off_air(scene)?;
-		self.editing = state.cued().is_some().then_some(scene);
+		self.engine.state.lock().unwrap().open_off_air(scene)?;
 		self.page = Page::Studio;
 		Ok(())
 	}
@@ -1884,105 +1811,13 @@ fn on_program(scenes: &[moq_scene::AudioScene], name: &str) -> (Vec<moq_scene::A
 	(next, format!("Put audio scene `{name}` on program"))
 }
 
-/// A sound's mute, gain, pan, and delay, as its Audio panel strip and Graph node
-/// show them, and the change made to `audio` with its label and gesture.
-fn strip_controls(
-	ui: &mut Ui,
-	gestures: &mut Gestures,
-	name: &str,
-	audio: &moq_scene::Audio,
-) -> Option<(moq_scene::Audio, String, Option<u64>)> {
-	let mut change = None;
-	let (icon, verb) = match audio.muted {
-		true => (Icon::Muted, "Unmute"),
-		false => (Icon::Sound, "Mute"),
-	};
-	if ui
-		.add(IconButton::new(icon, verb).lit(audio.muted, kit::CUE).small())
-		.clicked()
-	{
-		let audio = moq_scene::Audio {
-			muted: !audio.muted,
-			..audio.clone()
-		};
-		change = Some((audio, format!("{verb} `{name}`"), None));
-	}
-	// The slider runs over decibels, from silence to 12 dB of boost, and the
-	// field beside it takes an exact level.
-	let db = decibels(audio.gain);
-	let mut at = (db - MUTE_DB) / (12.0 - MUTE_DB);
-	let mut typed = db;
-	// The slider and its field share one cell, so a grid's columns stay
-	// under their headings.
-	let (slid, field) = ui
-		.horizontal(|ui| {
-			let slid = ui.add(kit::Slider::new(&mut at).width(120.0)).on_hover_text("Gain");
-			let field = ui
-				.add(kit::Number::new(gain_field(&mut typed)).unit("dB").width(84.0))
-				.on_hover_text("Gain in decibels: drag, or type a level such as 0");
-			(slid, field)
-		})
-		.inner;
-	for (response, db) in [(slid, MUTE_DB + at * (12.0 - MUTE_DB)), (field, typed)] {
-		let gesture = gestures.of(&response);
-		if response.changed() {
-			let audio = moq_scene::Audio {
-				gain: gain(db),
-				..audio.clone()
-			};
-			change = Some((audio, format!("Set `{name}` gain"), gesture));
-		}
-	}
-	let mut pan = audio.pan;
-	let response = ui
-		.add(
-			egui::Slider::new(&mut pan, -1.0..=1.0)
-				.custom_formatter(|pan, _| match pan {
-					0.0 => "C".to_string(),
-					pan if pan < 0.0 => format!("L{:.0}", -pan * 100.0),
-					pan => format!("R{:.0}", pan * 100.0),
-				})
-				.custom_parser(|text| {
-					let text = text.trim().to_ascii_uppercase();
-					let percent = |side: &str| side.trim().parse::<f64>().ok().map(|n| n / 100.0);
-					match text.as_str() {
-						"C" => Some(0.0),
-						_ if let Some(side) = text.strip_prefix('L') => percent(side).map(|n| -n),
-						_ if let Some(side) = text.strip_prefix('R') => percent(side),
-						_ => text.parse().ok(),
-					}
-				}),
-		)
-		.on_hover_text("Pan: place the sound between left and right; double-click to center");
-	let gesture = gestures.of(&response);
-	if response.double_clicked() {
-		pan = 0.0;
-	}
-	if pan != audio.pan {
-		let audio = moq_scene::Audio { pan, ..audio.clone() };
-		change = Some((audio, format!("Set `{name}` pan"), gesture));
-	}
-	let max = moq_audio::bus::MAX_DELAY.as_millis() as u64;
-	let mut millis = audio.delay.as_millis() as u64;
-	let response = ui
-		.add(kit::Number::new(egui::DragValue::new(&mut millis).range(0..=max)).unit("ms"))
-		.on_hover_text("Delay: hold the source back to line it up with a camera that lags it");
-	let gesture = gestures.of(&response);
-	if response.changed() {
-		let delay = Duration::from_millis(millis);
-		let audio = moq_scene::Audio { delay, ..audio.clone() };
-		change = Some((audio, format!("Set `{name}` delay"), gesture));
-	}
-	change
-}
-
 /// What a scene's settings offer beside Safe, by the mods on: `None` without
 /// Published scenes, or its Publish switch, with the audio scenes and the one
 /// on program to pick what it carries from while Audio scenes & routes is on.
 type Publish<'a> = Option<Option<(&'a [moq_scene::AudioScene], &'a str)>>;
 
 /// A scene's Publish setting, and the audio scene its broadcast carries
-/// while published, as its Scenes panel row and Graph node show them.
+/// while published, as the scene's inspector shows them.
 fn scene_settings(ui: &mut Ui, index: usize, scene: &Scene, publish: Publish<'_>) -> Option<SceneAction> {
 	let mut action = None;
 	let mut safe = scene.safe;
@@ -2728,19 +2563,6 @@ fn describe(source: &Source) -> String {
 	}
 }
 
-fn status(ui: &mut Ui, status: &Status) {
-	match status {
-		Status::Starting => ui.weak("starting"),
-		Status::Live => ui.colored_label(kit::OK, "live"),
-		Status::Offline => ui.colored_label(kit::CUE, "offline"),
-		Status::Ended => ui.colored_label(kit::CUE, "ended"),
-		Status::Failed(reason) => ui
-			.colored_label(ui.visuals().error_fg_color, "failed")
-			.on_hover_text(reason),
-		_ => ui.weak("unknown"),
-	};
-}
-
 /// The quietest gain the slider offers, which it treats as silence.
 const MUTE_DB: f32 = -60.0;
 
@@ -2918,32 +2740,29 @@ toggle = true
 		use egui::accesskit::Role;
 		use egui_kittest::kittest::Queryable;
 
-		let audio = moq_scene::Audio {
-			gain: 10.0,
-			..Default::default()
-		};
 		// The kit's faces take effect a frame after they are installed.
 		let mut harness = egui_kittest::Harness::new_ui_state(
-			|ui, (audio, gestures, ready): &mut (moq_scene::Audio, Gestures, bool)| {
+			|ui, (held, ready): &mut (f32, bool)| {
 				if !std::mem::replace(ready, true) {
 					kit::install(ui.ctx());
 					return;
 				}
-				if let Some((changed, ..)) = strip_controls(ui, gestures, "tone", audio) {
-					*audio = changed;
+				let mut db = decibels(*held);
+				if ui.add(kit::Number::new(gain_field(&mut db)).unit("dB")).changed() {
+					*held = gain(db);
 				}
 			},
-			(audio, Gestures::default(), false),
+			(10.0, false),
 		);
 		harness.run();
-		assert_eq!(harness.state().0.gain, 10.0, "showing +20 dB changed it");
+		assert_eq!(harness.state().0, 10.0, "showing +20 dB changed it");
 		harness.get_all_by_role(Role::SpinButton).next().unwrap().click();
 		harness.run();
 		harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
 		harness.get_all_by_role(Role::SpinButton).next().unwrap().type_text("0");
 		harness.key_press(egui::Key::Enter);
 		harness.run();
-		assert_eq!(harness.state().0.gain, 1.0);
+		assert_eq!(harness.state().0, 1.0);
 	}
 
 	/// Every edit a slider drag makes, the one its release makes included,

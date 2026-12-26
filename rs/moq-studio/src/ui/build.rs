@@ -2,7 +2,6 @@
 //! it shows unless locked, with the scene's layers in a rail on the left,
 //! while it is open, and the inspector on the right.
 
-use super::cue::Corner;
 use super::dark::Mend;
 use super::shell::Snapshot;
 use super::*;
@@ -16,6 +15,23 @@ const TOOLBAR_GAP: f32 = 8.0;
 /// Why nothing goes always on top, or comes off it, while a scene is open
 /// off air.
 pub(super) const OFF_AIR_TOP: &str = "Always on top is drawn on program; go back to live to change it";
+
+/// The least room the off-air banner's words get beside the live picture
+/// before it moves under it.
+const MIN_TEXT: f32 = 160.0;
+
+/// The scene open off air, as a frame shows it.
+pub(super) struct OffAir {
+	pub(super) name: String,
+	/// Why it cannot go on air, if it cannot.
+	pub(super) refused: Option<String>,
+	/// Its size, which its picture is drawn at.
+	pub(super) canvas: Canvas,
+	/// Why viewers see it anyway, if they do, such as being published.
+	pub(super) live: Option<String>,
+	/// The show's transition, which Take it live takes it by, in words.
+	pub(super) transition: String,
+}
 
 impl Panels {
 	/// The Studio page: the layers on the left while the rail is open, the
@@ -57,10 +73,10 @@ impl Panels {
 		kit::wash(ui.painter(), middle);
 		let mut room = middle.shrink(28.0);
 		let mut shape = snapshot.shape;
-		let off_air = snapshot.cued.as_ref().filter(|cued| cued.off_air);
-		if let Some(cued) = off_air {
-			room.min.y = self.off_air_header(ui, cued, room, snapshot.shape);
-			shape = cued.shape();
+		let off_air = snapshot.off_air.as_ref();
+		if let Some(scene) = off_air {
+			room.min.y = self.off_air_header(ui, scene, room, snapshot.shape);
+			shape = super::shell::shape(scene.canvas);
 		}
 		// A scene drawn in both: the picture edited large, the other small
 		// beside it, and under them which is edited and where the selected
@@ -70,8 +86,8 @@ impl Panels {
 			self.edits_both(&state)
 		};
 		let pictures = match (dual, off_air) {
-			(Some(portrait), Some(cued)) => self.portrait_preview.as_ref().map(|portrait_preview| {
-				let landscape = (self.preview.id, cued.canvas);
+			(Some(portrait), Some(scene)) => self.portrait_preview.as_ref().map(|portrait_preview| {
+				let landscape = (self.preview.id, scene.canvas);
 				(landscape, (portrait_preview.id, portrait))
 			}),
 			(Some(_), None) => self
@@ -93,7 +109,7 @@ impl Panels {
 		let Some((landscape, portrait)) = pictures else {
 			self.format = Format::Landscape;
 			let at = super::layout::fit(room, shape);
-			self.stage(ui, fx, snapshot, at);
+			self.stage(ui, fx, at);
 			if keeping {
 				keep::legend(ui, at);
 			}
@@ -114,7 +130,7 @@ impl Panels {
 			beside.min,
 			egui::vec2(beside.width(), beside.width() / super::shell::shape(other.1)),
 		);
-		self.stage(ui, fx, snapshot, main);
+		self.stage(ui, fx, main);
 		self.other_picture(ui, small, other.0, other.1);
 		// Under both pictures: the legend of what a layer keeping clear saw,
 		// then the tabs at the left and the chip at the right.
@@ -132,6 +148,133 @@ impl Panels {
 		self.build_keys(ui);
 		self.add_modal(ui, middle);
 		middle
+	}
+
+	/// Over the picture of a scene open off air, in `room`'s top: the banner
+	/// saying so, with Back to live and Take it live, and the live picture
+	/// small at its right. Where the room left for the picture starts.
+	pub(super) fn off_air_header(&mut self, ui: &mut Ui, scene: &OffAir, room: egui::Rect, shape: f32) -> f32 {
+		// No taller than a fifth of the room, so a portrait show's picture
+		// leaves the scene open off air most of it.
+		let width = (room.width() * 0.24).clamp(140.0, 240.0);
+		let size = egui::vec2(width, width / shape.max(0.1));
+		let size = size * (room.height() * 0.2 / size.y).min(1.0);
+		let live = egui::Rect::from_min_size(egui::pos2(room.right() - size.x, room.top()), size);
+		self.on_air(ui, None, live);
+
+		let painter = ui.painter();
+		let font = kit::display_bold(14.0);
+		let back = kit::caps_galley(painter, "Back to live", kit::ui_strong(12.5), kit::CUE, None);
+		let take = kit::caps_galley(painter, "Take it live", kit::ui_strong(12.5), Color32::WHITE, None);
+		let buttons = back.size().x + take.size().x + 2.0 * 20.0 + 8.0;
+		// One row beside the live picture where it fits; or else under it, the
+		// words over the buttons, as in a narrow window.
+		let beside = egui::Rect::from_min_max(room.left_top(), egui::pos2(live.left() - 24.0, live.bottom()));
+		let one_row = beside.width() >= 12.0 + MIN_TEXT + 12.0 + buttons + 6.0;
+		let area = match one_row {
+			true => beside,
+			false => egui::Rect::from_min_size(
+				egui::pos2(room.left(), live.bottom() + 18.0),
+				egui::vec2(room.width(), 68.0),
+			),
+		};
+		let room_for_text = match one_row {
+			true => area.width() - buttons - 12.0 - 12.0 - 6.0,
+			false => area.width() - 24.0,
+		};
+		let text = match scene.live {
+			None => format!("Editing {}, not on air", scene.name),
+			Some(_) => format!("Editing {}, not on program", scene.name),
+		};
+		let text = kit::caps_galley(painter, &text, font, kit::ON_CUE, Some(room_for_text.max(40.0)));
+		let width = match one_row {
+			true => 12.0 + text.size().x + 12.0 + buttons + 6.0,
+			false => (12.0 + text.size().x + 12.0).max(buttons + 12.0),
+		};
+		let height = if one_row { 38.0 } else { 68.0 };
+		let banner = egui::Rect::from_center_size(area.center(), egui::vec2(width.min(area.width()), height));
+		painter.rect_filled(banner, 8, kit::CUE);
+		// An edit here reaches viewers anyway, so say how.
+		let mut bottom = banner.bottom().max(live.bottom());
+		if let Some(why) = &scene.live {
+			let why = painter.layout(
+				format!("Viewers still see it: {why}."),
+				kit::ui(12.0),
+				kit::CUE,
+				area.width(),
+			);
+			let at = egui::pos2(banner.center().x - why.size().x / 2.0, banner.bottom() + 6.0);
+			bottom = bottom.max(at.y + why.size().y);
+			painter.galley(at, why, kit::CUE);
+		}
+		let (text_at, buttons_right, buttons_top) = match one_row {
+			true => (
+				egui::pos2(banner.left() + 12.0, banner.center().y - text.size().y / 2.0),
+				banner.right() - 6.0,
+				banner.top() + 6.0,
+			),
+			false => (
+				egui::pos2(
+					banner.center().x - text.size().x / 2.0,
+					banner.top() + 15.0 - text.size().y / 2.0,
+				),
+				banner.center().x + buttons / 2.0,
+				banner.top() + 32.0,
+			),
+		};
+		painter.galley(text_at, text, kit::ON_CUE);
+		let mut take_live = None;
+		let take_at = egui::Rect::from_min_size(
+			egui::pos2(buttons_right - take.size().x - 20.0, buttons_top),
+			egui::vec2(take.size().x + 20.0, 26.0),
+		);
+		let back_at = egui::Rect::from_min_size(
+			egui::pos2(take_at.left() - 8.0 - back.size().x - 20.0, take_at.top()),
+			egui::vec2(back.size().x + 20.0, take_at.height()),
+		);
+		let enabled = scene.refused.is_none();
+		let (fill, ink) = match enabled {
+			true => (kit::ACCENT, Color32::WHITE),
+			false => (kit::ACCENT.gamma_multiply(0.4), Color32::from_white_alpha(0x99)),
+		};
+		for (at, galley, label, fill, ink) in [
+			(back_at, back, "Back to live", kit::ON_CUE, kit::CUE),
+			(take_at, take, "Take it live", fill, ink),
+		] {
+			let live = label == "Take it live";
+			let sense = if live && !enabled {
+				egui::Sense::hover()
+			} else {
+				egui::Sense::click()
+			};
+			let response = ui.interact(at, ui.id().with(("off air", label)), sense);
+			response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !live || enabled, label));
+			let note = match (live, scene.refused.as_deref()) {
+				(true, Some(why)) => why.to_string(),
+				(true, None) => format!("Put it on air by the show's transition: {}", scene.transition),
+				(false, _) => "Stop editing it and edit the scene on air".to_string(),
+			};
+			let response = kit::tip(response, &note, None);
+			let fill = if response.hovered() {
+				fill.gamma_multiply(0.85)
+			} else {
+				fill
+			};
+			ui.painter().rect_filled(at, 6, fill);
+			ui.painter().galley(at.center() - galley.size() / 2.0, galley, ink);
+			if response.clicked() {
+				take_live = Some(live);
+			}
+		}
+		match take_live {
+			Some(true) => {
+				let result = crate::controls::take(&mut self.engine.state.lock().unwrap(), &scene.name);
+				self.say(result.map_err(|err| format!("{err:#}")));
+			}
+			Some(false) => self.engine.state.lock().unwrap().back_to_live(),
+			None => {}
+		}
+		bottom + 22.0
 	}
 
 	/// The portrait picture's canvas while Studio edits a scene drawn in both,
@@ -210,9 +353,8 @@ impl Panels {
 	/// cropping it, a drag moves, resizes, or crops it,
 	/// and a right click offers what applies there. While interacting, the
 	/// pointer and keyboard pass to the selected layer's web page instead,
-	/// until Escape. The NEXT card docks on the live picture while a scene is
-	/// cued.
-	fn stage(&mut self, ui: &mut Ui, fx: &mut Fx, snapshot: &Snapshot, at: egui::Rect) {
+	/// until Escape.
+	fn stage(&mut self, ui: &mut Ui, fx: &mut Fx, at: egui::Rect) {
 		self.staged = true;
 		let engine = self.engine.clone();
 		let mut state = engine.state.lock().unwrap();
@@ -220,11 +362,11 @@ impl Panels {
 		// Decided under this lock, as the edits below are, so the picture
 		// shown is the one they edit even if a key took a scene since the
 		// snapshot.
-		let off_air = self.off_air(&state).map(|cued| {
+		let off_air = state.off_air().map(|scene| {
 			let collection = state.collection();
-			let canvas = collection.canvas(Some(cued)).unwrap_or(collection.canvas);
+			let canvas = collection.canvas(Some(scene)).unwrap_or(collection.canvas);
 			// Viewers may see it anyway, such as a published scene.
-			let tag = match state.seen(cued) {
+			let tag = match state.seen(scene) {
 				Some(_) => "Not on program",
 				None => "Off air",
 			};
@@ -317,8 +459,6 @@ impl Panels {
 				acted.unwrap_or(arranged)
 			}
 		};
-		// Docked on the live picture, away from the selected layer and its
-		// toolbar, which a drag moves with it.
 		let (width, height) = (canvas.width.max(1) as f32, canvas.height.max(1) as f32);
 		let now = kio::clock::now();
 		let scale = response.rect.size() / egui::vec2(width, height);
@@ -334,14 +474,6 @@ impl Panels {
 			}
 		}
 
-		let selected = self.shown(&state).into_iter().find_map(|(picked, item)| {
-			(Some(&picked) == self.selection.as_ref()).then(|| {
-				[
-					(item.rect.x + item.rect.width / 2.0) / width,
-					(item.rect.y + item.rect.height / 2.0) / height,
-				]
-			})
-		});
 		drop(state);
 		if let Some(spot) = spot {
 			self.fail(spot, result);
@@ -350,9 +482,6 @@ impl Panels {
 			self.take_card(&card, Some(landing));
 		}
 		self.quick_start(ui, response.rect);
-		if let Some(cued) = snapshot.cued.as_ref().filter(|_| off_air.is_none()) {
-			self.next(ui, fx, cued, response.rect, Corner::away_from(selected));
-		}
 	}
 
 	/// Whether the selected layer keeps out of the way, so the stage explains
@@ -382,7 +511,7 @@ impl Panels {
 		let item = picked.item(collection).filter(|item| self.drawn(state, picked, item))?;
 		let shown = match &picked.layer.scene {
 			Some(scene) => self.edited(state) == Some(scene.as_str()),
-			None => self.off_air(state).is_none(),
+			None => state.off_air().is_none(),
 		};
 		let page = collection.capture(&item.source);
 		let web = matches!(collection.sources.get(page), Some(Source::Browser { .. }));
@@ -402,7 +531,7 @@ impl Panels {
 	/// scene's arrangement put it, and each keeping clear where it was
 	/// placed.
 	pub(super) fn shown(&self, state: &State) -> Vec<(Picked, Item)> {
-		let top = self.off_air(state).is_none().then(Layer::top);
+		let top = state.off_air().is_none().then(Layer::top);
 		let layers = self.scene(state).ok().into_iter().chain(top);
 		layers
 			.flat_map(|layer| {
@@ -991,7 +1120,7 @@ impl Panels {
 				}
 				result
 			}
-			LayerAction::Top(_) if self.off_air(state).is_some() => Err(anyhow::anyhow!(OFF_AIR_TOP)),
+			LayerAction::Top(_) if state.off_air().is_some() => Err(anyhow::anyhow!(OFF_AIR_TOP)),
 			LayerAction::Top(top) => {
 				let to = match top {
 					true => Layer::top(),
@@ -1232,7 +1361,7 @@ pub(super) struct Menu {
 impl Panels {
 	/// What `picked` offers, if it is still there.
 	pub(super) fn menu(&self, state: &State, picked: &Picked) -> Option<Menu> {
-		let off_air = self.off_air(state).is_some();
+		let off_air = state.off_air().is_some();
 		let mods = &self.controls.mods;
 		let slots = mods.on(crate::mods::Mod::Layout);
 		let linking = mods.on(crate::mods::Mod::Linked);

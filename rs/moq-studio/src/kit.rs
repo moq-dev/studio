@@ -42,7 +42,7 @@ pub const FAINT: Color32 = Color32::from_rgb(0x5b, 0x5b, 0x69);
 pub const ACCENT: Color32 = Color32::from_rgb(0x4f, 0x8c, 0xff);
 /// An error, and nothing else: a failure, a clipping meter.
 pub const ERR: Color32 = Color32::from_rgb(0xff, 0x2d, 0x46);
-/// Everything not on air that is not an error: cued, off air, muted,
+/// Everything not on air that is not an error: off air, muted,
 /// degraded, or needing attention.
 pub const CUE: Color32 = Color32::from_rgb(0xff, 0xb0, 0x20);
 /// Text on [`CUE`], which white does not read on.

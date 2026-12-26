@@ -54,5 +54,4 @@ a game.
 
 ## Related
 
-- [Delete Scene Graph, Studio Mode, and Multiview](/quest/m0/prune/drop-niche-ui-pages.md) - removes `ui/multiview.rs`, which currently forwards `set_thumbnails`
 - [Decouple Engine state into actor, ArcSwap snapshot, and output ring](/quest/m1/perf/engine-actor-and-output-ring.md) - later replaces the remaining UI state lock with lock-free snapshots

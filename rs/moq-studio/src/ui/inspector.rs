@@ -948,7 +948,7 @@ impl Panels {
 		})
 	}
 
-	/// Make the edit the scene's inspector, its pad, or the graph picked for a scene.
+	/// Make the edit the scene's inspector or its pad picked for a scene.
 	pub(super) fn scene_action(&mut self, state: &mut State, action: SceneAction) -> anyhow::Result<()> {
 		let name = state.collection().scenes[action.index()].name.clone();
 		match action {
@@ -999,10 +999,8 @@ impl Panels {
 					// A show opened with nothing on program, its only scene of
 					// another size, has the emptied scene for Studio to edit,
 					// where its quick start is.
-					if state.compositor.program_scene().is_none()
-						&& let Ok(scene) = state.open_off_air(&name)
-					{
-						self.editing = state.cued().is_some().then_some(scene);
+					if state.compositor.program_scene().is_none() && state.collection().scene(&name).is_some() {
+						state.open_off_air(&name)?;
 					}
 					// Removing its scene sources removes the items showing
 					// them, which moves the ones after them.
