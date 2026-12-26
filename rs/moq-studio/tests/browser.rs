@@ -375,6 +375,26 @@ async fn a_webgl_page_draws() {
 	.await;
 }
 
+/// A page of deeply nested elements draws: Chromium lays them out recursively,
+/// so its renderer needs the 8 MiB stack CEF asks for.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs CEF and a GPU; run by just render-sw, and on macOS by macos.yml"]
+async fn a_deeply_nested_page_draws() {
+	local(async {
+		// Built by script, since the HTML parser stops nesting at 512.
+		let html = "<body style='background:red'><script>\
+			let inner = document.body;\
+			for (let depth = 0; depth < 500; depth++)\
+				inner = inner.appendChild(document.createElement('div'));\
+			inner.textContent = 'x';\
+			document.body.style.background = 'lime';\
+			</script></body>";
+		let mut studio = Studio::new(&[("page", page(html))]).await;
+		studio.until_center(GREEN, &[]).await;
+	})
+	.await;
+}
+
 /// A click reaches the page where the preview put it, and a popup it asks for
 /// opens nothing.
 #[tokio::test(flavor = "multi_thread")]
@@ -615,8 +635,8 @@ async fn copy_and_cut_reach_the_clipboard() {
 }
 
 /// Where a page's copies land: the desktop's clipboard, where CEF copies
-/// itself on macOS and through an X display, or else the studio's, through
-/// the helper.
+/// itself on macOS, on Windows, and through an X display, or else the
+/// studio's, through the helper.
 enum Clipboard {
 	Relay(Helper),
 	/// With the text it held when last read.
@@ -670,12 +690,21 @@ fn desktop_clipboard() -> Option<String> {
 /// The clipboard's text, as a paste takes it: none when it holds no text.
 #[cfg(windows)]
 fn desktop_clipboard() -> Option<String> {
-	match arboard::Clipboard::new().unwrap().get_text() {
-		Ok(text) => Some(text),
-		Err(arboard::Error::ContentNotAvailable) => None,
-		// The page is copying to it, or another program is.
-		Err(arboard::Error::ClipboardOccupied) => None,
-		Err(err) => panic!("cannot read the clipboard: {err}"),
+	let deadline = Instant::now().saturating_add(TIMEOUT);
+	loop {
+		match arboard::Clipboard::new().unwrap().get_text() {
+			Ok(text) => return Some(text),
+			Err(arboard::Error::ContentNotAvailable) => return None,
+			// The page is copying to it, or another program is. Each read
+			// already waits a while for it.
+			Err(arboard::Error::ClipboardOccupied) => {
+				assert!(
+					Instant::now() < deadline,
+					"another program, or a locked desktop, holds the clipboard"
+				);
+			}
+			Err(err) => panic!("cannot read the clipboard: {err}"),
+		}
 	}
 }
 

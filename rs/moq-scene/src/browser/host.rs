@@ -184,8 +184,8 @@ fn browse(shared: &Arc<Shared>, start: Start, reader: Channel, painted_tx: mpsc:
 		.map_err(|err| format!("cannot turn off core dumps: {err}"))?;
 	}
 
-	// Chromium sandboxes every page's renderer, and would abort, not run it
-	// unsandboxed, where it cannot.
+	// Chromium sandboxes every page's renderer on Linux, and would abort, not
+	// run it unsandboxed, where it cannot.
 	#[cfg(target_os = "linux")]
 	super::sandbox::check()?;
 
@@ -545,8 +545,8 @@ fn deliver(id: Id, input: Input) {
 /// may be an iframe, to the desktop's clipboard.
 fn copy(browser: &Browser, page: &Paged, cut: bool) {
 	let Some(frame) = browser.focused_frame() else { return };
-	// Through an X display, CEF's clipboard is the desktop's, and the page's
-	// copy and cut handlers decide what lands there.
+	// On macOS, on Windows, and through an X display, CEF's clipboard is the
+	// desktop's, and the page's copy and cut handlers decide what lands there.
 	if page.shared.native_copy {
 		match cut {
 			true => frame.cut(),

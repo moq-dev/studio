@@ -2500,8 +2500,8 @@ just shots   # Render views of the window to PNG in target/shots
 
 Windows has no Nix, so there `just check-rust` and `just test-rust` run the
 Rust half of `just check` and `just test` natively, from Git Bash, given the
-Ninja `cef` needs. The browser sources' own tests need a GPU, so run them
-apart:
+Ninja `cef` needs. The browser sources' own tests need a GPU, and either
+Developer Mode or an elevated shell to make symbolic links, so run them apart:
 `cargo nextest run -p moq-studio --features cef --run-ignored only -E 'binary(browser)'`.
 
 `just shots studio audio` renders only the views named, each a test in

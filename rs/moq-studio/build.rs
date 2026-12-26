@@ -4,7 +4,8 @@
 //!
 //! With `cef` on Linux, the binary loads `libcef.so` when it starts: from
 //! beside itself, where a package installs the CEF runtime, or else from
-//! `CEF_PATH` when the build has one, as the dev shell does.
+//! `CEF_PATH` when the build has one, as the dev shell does. On Windows it
+//! links with the stack CEF needs.
 
 use std::path::{Path, PathBuf};
 
@@ -16,9 +17,19 @@ fn main() {
 	icon();
 
 	println!("cargo::rerun-if-env-changed=CEF_PATH");
-	let cef = std::env::var_os("CARGO_FEATURE_CEF").is_some();
-	if !cef || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
+	if std::env::var_os("CARGO_FEATURE_CEF").is_none() {
 		return;
+	}
+	match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+		Ok("linux") => {}
+		// Pages render on this binary's main thread, which CEF's own build
+		// (`cmake/cef_variables.cmake`) gives 8 MiB. On MSVC's default of
+		// 1 MiB, a page of 500 nested elements crashes.
+		Ok("windows") => {
+			println!("cargo::rustc-link-arg-bins=/STACK:0x800000");
+			return;
+		}
+		_ => return,
 	}
 	println!("cargo::rustc-link-arg-bins=-Wl,-rpath,$ORIGIN");
 	if let Some(dir) = std::env::var_os("CEF_PATH").filter(|dir| Path::new(dir).join("libcef.so").exists()) {
