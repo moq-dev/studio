@@ -1001,8 +1001,8 @@ impl Panels {
 				);
 				let said = match (flagged, stream.saved().recordings.is_some()) {
 					(true, _) => "--recordings sets this for this run.".to_string(),
-					(false, true) => "Clips are saved here too.".to_string(),
-					(false, false) => "Beside the show file, by default. Clips are saved here too.".to_string(),
+					(false, true) => "The recordings folder for this run.".to_string(),
+					(false, false) => "Beside the show file, by default.".to_string(),
 				};
 				ui.label(RichText::new(said).font(kit::ui(12.0)).color(match flagged {
 					true => kit::CUE,
@@ -1011,7 +1011,7 @@ impl Panels {
 			});
 			ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
 				if ui.add(kit::button(Icon::Detach, "Open")).clicked() {
-					let result = crate::shelf::open(&dir);
+					let result = open_folder(&dir);
 					self.check(result);
 				}
 				let button = |ui: &mut Ui, name: &str, enabled: bool| {
@@ -1863,6 +1863,21 @@ pub(super) fn seeking(ctx: &egui::Context, name: &str) -> bool {
 }
 
 /// Whether what is called `name` was sought and drawn, so lit.
+/// Open a folder in the system file manager.
+fn open_folder(path: &Path) -> anyhow::Result<()> {
+	let program = match () {
+		_ if cfg!(target_os = "macos") => "open",
+		_ if cfg!(windows) => "explorer",
+		_ => "xdg-open",
+	};
+	let mut child = std::process::Command::new(program)
+		.arg(path)
+		.spawn()
+		.map_err(|err| anyhow::anyhow!("cannot run {program} to open {}: {err}", path.display()))?;
+	std::thread::spawn(move || child.wait());
+	Ok(())
+}
+
 #[cfg(test)]
 pub(super) fn lit(ctx: &egui::Context, name: &str) -> bool {
 	let sought = ctx.data(|data| data.get_temp::<Sought>(egui::Id::new("sought setting")));

@@ -61,8 +61,7 @@ pub struct Holds {
 	/// Whether more than one page is listed, which a portrait show's sidebar
 	/// holds.
 	pub pages: bool,
-	/// Whether the panic key, or Replay & review's clip and marker, have a
-	/// slot.
+	/// Whether the panic key has a slot.
 	pub panic: bool,
 }
 

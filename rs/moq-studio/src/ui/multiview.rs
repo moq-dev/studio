@@ -98,7 +98,7 @@ impl Saved {
 
 /// Whether a source's picture moves on its own, which puts it on the
 /// multiview unless the operator leaves it out: a camera, a screen, a
-/// window, a guest, a web page, a video file, or a replay. A still or a
+/// window, a guest, a web page, or a video file. A still or a
 /// color, a copy, and a scene, which has a tile of its own, are left out
 /// unless picked.
 fn live(source: &Source) -> bool {
@@ -113,7 +113,6 @@ fn live(source: &Source) -> bool {
 			| Source::Layer { .. }
 			| Source::Browser { .. }
 			| Source::Media { .. }
-			| Source::Replay
 	)
 }
 

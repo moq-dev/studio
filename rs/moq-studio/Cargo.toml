@@ -66,9 +66,6 @@ hang = { workspace = true, features = ["async"] }
 # The system's Videos folder, where a show kept in the app's storage records:
 # XDG user dirs on Linux, Movies on macOS, the known folder on Windows.
 dirs = "6.0"
-# A marker session's name, so two studios on one show never share a file.
-# Already in the graph.
-getrandom = "0.4"
 # Stamps a recording's file name with when it started. Already in the graph
 # through moq-scene's humantime-serde.
 humantime = { workspace = true }
@@ -152,9 +149,8 @@ x11rb = { version = "0.13", features = ["xkb"] }
 zbus-secret-service-keyring-store = { version = "1.0", features = ["rt-tokio-crypto-rust"] }
 
 [target.'cfg(unix)'.dependencies]
-# The room left on the recordings folder's disk, and whose process is on the
-# other end of `--control`'s socket. moq-scene's release.
-rustix = { version = "1", features = ["fs", "process"] }
+# The process is on the other end of `--control`'s socket.
+rustix = { version = "1", features = ["process"] }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 # System-wide hotkeys on macOS and Windows; X11 grabs keys itself, and Wayland
@@ -193,12 +189,7 @@ objc2-system-extensions = "0.3"
 # hotkey registers the key pressed, and whether the system asks apps to
 # reduce motion, for the effects, and the room left on the recordings folder's
 # disk.
-windows-sys = { version = "0.61", features = [
-    "Win32_Graphics_Gdi",
-    "Win32_Storage_FileSystem",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_WindowsAndMessaging",
-] }
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 # Relay tokens in the Windows Credential Manager. Without `search`, which the
 # studio never does, so no regex.
 windows-native-keyring-store = { version = "1.1", default-features = false }

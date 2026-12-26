@@ -220,7 +220,6 @@ impl Panels {
 	pub(super) fn show_me(&mut self, ctx: &egui::Context, each: Mod) {
 		let (page, setting, lit) = match each {
 			Mod::Audio => (Some(Page::Mix), None, Page::Mix.name()),
-			Mod::Review => (Some(Page::Review), None, Page::Review.name()),
 			Mod::Graph => (Some(Page::Graph), None, Page::Graph.name()),
 			Mod::Studio => (Some(Page::Studio), None, SCENES),
 			Mod::Layout => (Some(Page::Studio), None, SLOT),

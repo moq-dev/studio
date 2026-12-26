@@ -29,17 +29,13 @@ mod interact;
 mod inuse;
 mod kit;
 mod ladder;
-mod markers;
 mod mix;
 mod mods;
-mod past;
 mod pointer;
 mod probe;
 mod recent;
 mod record;
 mod recording_name;
-mod replay;
-mod shelf;
 #[cfg(test)]
 mod shots;
 mod show;
@@ -259,10 +255,9 @@ fn main() -> anyhow::Result<ExitCode> {
 	Ok(ExitCode::SUCCESS)
 }
 
-/// End the studio on the way out: finish recordings and clips, save the edits since
+/// End the studio on the way out: finish recordings, save the edits since
 /// the last autosave, and close each relay session.
 fn shutdown(engine: &engine::Engine, runtime: &tokio::runtime::Handle) -> anyhow::Result<()> {
-	let clips = engine.clips.finish();
 	// A recording still running reads the program until stopping ends its
 	// tracks, so it holds what the encoders publish on the way out, and then
 	// finishes as a regular MP4.
@@ -271,7 +266,7 @@ fn shutdown(engine: &engine::Engine, runtime: &tokio::runtime::Handle) -> anyhow
 	engine.stop();
 	// Before the runtime goes, which would drop each relay session with the
 	// tail of the broadcast still on its way.
-	runtime.block_on(async { tokio::join!(engine.close(), engine.recorder.done(), clips) });
+	runtime.block_on(async { tokio::join!(engine.close(), engine.recorder.done()) });
 	// Its autosave stopped with the engine, so the show may be renamed now.
 	engine.autosave.close();
 	saved

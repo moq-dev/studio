@@ -389,7 +389,6 @@ impl Engine {
 			broadcast: broadcast.clone(),
 			catalog: catalog.clone(),
 			record: false,
-			reclaim: self.program.reclaim.clone(),
 			bandwidth: bandwidth.clone(),
 			on_demand,
 			live: true,
@@ -472,7 +471,6 @@ impl Engine {
 			on_demand,
 			live: true,
 			stats: self.stats.clone(),
-			reclaim: self.program.reclaim.clone(),
 			graded: Some(publisher.scenes.clone()),
 		};
 		// The audio scene on program, encoded on the runtime, never the
@@ -630,45 +628,6 @@ impl Engine {
 		*self.sampler.lock().unwrap() = health::Sampler::new(None);
 
 		close(&air.connections).await
-	}
-
-	/// What a replay of the program could copy: its video at each size,
-	/// largest first, with its audio, up to now. It has a past only on air,
-	/// as the relay's copy of it.
-	pub fn program_targets(&self) -> anyhow::Result<Vec<moq_scene::replay::Target>> {
-		let slot = self.air.lock().unwrap();
-		let Slot::Live(air) = &*slot else {
-			anyhow::bail!("the program has a past to replay only while on air");
-		};
-		let catalog = air.catalog.snapshot();
-		let broadcast = air.publication.broadcast().consume();
-		let end = self.program.clock.now();
-		let target = |video, audio| moq_scene::replay::Target {
-			broadcast: broadcast.clone(),
-			video,
-			audio,
-			end,
-		};
-		let audio = catalog.audio.renditions.into_iter().next();
-		// The show's main format alone: a replay of the program copies the
-		// landscape picture, not the portrait one beside it.
-		let mut video: Vec<_> = catalog
-			.video
-			.renditions
-			.into_iter()
-			.filter(|(_, config)| config.preference > PORTRAIT_PREFERENCE)
-			.collect();
-		video.sort_by_key(|(_, config)| {
-			let pixels = u64::from(config.coded_width.unwrap_or(0)) * u64::from(config.coded_height.unwrap_or(0));
-			std::cmp::Reverse(pixels)
-		});
-		Ok(match video.is_empty() {
-			true => vec![target(None, audio)],
-			false => video
-				.into_iter()
-				.map(|video| target(Some(video), audio.clone()))
-				.collect(),
-		})
 	}
 
 	/// Subscribe to broadcast sources, guests, and viewers' reports through

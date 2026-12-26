@@ -1,4 +1,4 @@
-//! Keys the operator binds to studio actions, heard system-wide, so a replay
+//! Keys the operator binds to studio actions, heard system-wide, so an action
 //! fires from inside a game: through the platform's global hotkeys on macOS
 //! and Windows, a key grab on X11, and the desktop's GlobalShortcuts portal on
 //! Wayland. Where neither is there, they work only while the studio has focus.

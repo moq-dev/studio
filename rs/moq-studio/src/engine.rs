@@ -39,7 +39,7 @@ use anyhow::Context;
 use bytes::Bytes;
 use kio::clock::Instant;
 use moq_net::bandwidth;
-use moq_scene::publish::{Encoding, Reclaim, Sessions};
+use moq_scene::publish::{Encoding, Sessions};
 use moq_scene::source::{self, Driver, Sources, Status};
 use moq_scene::{Canvas, Collection, Compositor, Draft, Edit, History, Scaler};
 use moq_video::render::export::{Exporter, Pending, Route};
@@ -1073,8 +1073,6 @@ pub struct Program {
 	epoch: Duration,
 	/// Where the local sources keep their own tracks, on the same clock.
 	sources: moq_scene::publish::Publish,
-	/// [`Renditions::reclaim`].
-	reclaim: Option<Sessions>,
 	/// The sources published independently, whose tracks the broadcast on air
 	/// carries beside the program's.
 	published: tokio::sync::watch::Sender<BTreeSet<String>>,
@@ -1086,9 +1084,6 @@ pub struct Program {
 	/// The origin the studio's own broadcasts are read through, which no relay
 	/// connection carries.
 	local: moq_net::origin::Producer,
-	/// Whether the sources on program encode for replays, with nothing
-	/// reading them.
-	replays: std::sync::atomic::AtomicBool,
 }
 
 impl Program {
@@ -1099,32 +1094,11 @@ impl Program {
 		let _ = self.recorded.clone().finish();
 	}
 
-	/// What a replay of the local source `name` copies: the video or sound of
-	/// its own track, up to now, or `None` while it publishes neither.
-	pub fn source(&self, name: &str) -> Option<moq_scene::replay::Target> {
-		let mut catalog = self.sources.catalog();
-		let listed = catalog.ext.studio.sources.remove(name)?;
-		let video = listed.video.renditions.into_iter().next();
-		let audio = listed.audio.renditions.into_iter().next();
-		if video.is_none() && audio.is_none() {
-			return None;
-		}
-		Some(moq_scene::replay::Target {
-			broadcast: self.sources.consume(),
-			video,
-			audio,
-			end: self.clock.now(),
-		})
-	}
-
-	/// Encode the local sources' tracks on program, whether or not anything
-	/// reads them, so a replay of one has its past: the pictures `shown` in a
-	/// scene on air or a published or recorded scene drawn, and the sound the
-	/// audio scene on program plays. A media file heard and not shown encodes
-	/// only its sound.
-	fn on_program(&self, state: &State, shown: BTreeSet<String>) {
+	/// Encode the local sources' tracks needed by the current program or by a
+	/// published source. A media file heard and not shown encodes only its sound.
+	fn on_program(&self, state: &State, mut shown: BTreeSet<String>) {
 		let program = state.collection.program_audio().unwrap_or_default();
-		let heard = state
+		let mut heard: BTreeSet<String> = state
 			.sources
 			.iter()
 			.filter(|(name, _)| state.sources.plays(program, name))
@@ -1138,12 +1112,6 @@ impl Program {
 			}
 			changed
 		});
-		// Without replays, only what reads a source encodes it.
-		let (mut shown, mut heard): (BTreeSet<String>, BTreeSet<String>) =
-			match self.replays.load(std::sync::atomic::Ordering::Relaxed) {
-				true => (shown, heard),
-				false => Default::default(),
-			};
 		// Published, a source encodes as though on program.
 		shown.extend(published.keys().cloned());
 		heard.extend(published.keys().cloned());
@@ -1183,8 +1151,6 @@ pub struct Engine {
 	on_air_program: tokio::sync::watch::Sender<Option<moq_net::broadcast::Consumer>>,
 	/// Records the program, and each source too if asked.
 	pub recorder: record::Recorder,
-	/// Saves replay clips while this show is open.
-	pub clips: crate::replay::Saves,
 	/// The room guests join, while the show has one, and what follows it.
 	room: Mutex<Option<Joined>>,
 	/// The path of every room followed this run, so the panic key still mutes
@@ -1355,7 +1321,6 @@ impl Engine {
 			handoff: Mutex::default(),
 			on_air_program: tokio::sync::watch::Sender::new(None),
 			recorder,
-			clips: Default::default(),
 			room: Mutex::default(),
 			rooms: Mutex::default(),
 			guests_appear: Default::default(),
@@ -1443,15 +1408,6 @@ impl Engine {
 	/// Set whether guests appear on their own, as the show's settings say.
 	pub fn set_guests_appear(&self, appear: bool) {
 		self.guests_appear.store(appear, std::sync::atomic::Ordering::Relaxed);
-	}
-
-	/// Set whether the sources on program encode their recent past for a
-	/// replay, as they do until told not to, or only while something reads
-	/// them.
-	pub fn set_replays(&self, replays: bool) {
-		self.program
-			.replays
-			.store(replays, std::sync::atomic::Ordering::Relaxed);
 	}
 
 	/// Keep `room` among the [rooms](Self::rooms) Panic mutes the guests of,
@@ -2348,15 +2304,12 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, canvas: Canvas, start: Instant) 
 			moq_video::encode::Backend::Hardware
 		}
 	};
-	let capped = matches!(kind, moq_video::encode::Backend::Hardware) || stats.sessions.is_capped();
-	let reclaim = capped.then(|| stats.sessions.clone());
 	let sources = moq_scene::publish::Publish::new(clock.clone(), kind, stats.sessions.clone())?;
 	let recorded_video = Renditions {
 		gpu: gpu.clone(),
 		broadcast: recorder.clone(),
 		catalog: recorded.clone(),
 		record: true,
-		reclaim: reclaim.clone(),
 		bandwidth: moq_net::bandwidth::Allocator::unlimited(),
 		on_demand: true,
 		live: false,
@@ -2374,12 +2327,10 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, canvas: Canvas, start: Instant) 
 			clock,
 			epoch,
 			sources: sources.clone(),
-			reclaim,
 			published,
 			recording,
 			recorded,
 			local,
-			replays: std::sync::atomic::AtomicBool::new(true),
 		},
 		Publish {
 			recording: recorded_video,
@@ -2440,11 +2391,6 @@ struct Renditions {
 	/// full quality whatever the grant, rather than the published full and
 	/// half sizes.
 	record: bool,
-	/// Where the program reclaims the sources' replay encoders' sessions when
-	/// the GPU refuses it the hardware encoder it found at launch, or `None`
-	/// when it found none and the sessions are not
-	/// [capped](Sessions::capped), so the sources' encoders hold none either.
-	reclaim: Option<Sessions>,
 	/// The connection's bandwidth, which each published rendition follows its
 	/// share of.
 	bandwidth: bandwidth::Allocator,
@@ -2468,7 +2414,6 @@ struct Renditions {
 impl Renditions {
 	/// Probe for `canvas`'s renditions and [`start`](Self::start) them, waiting
 	/// for the full size's encoder to open, so a canvas the GPU cannot encode
-	/// fails here, even after reclaiming the sources' replay encoders.
 	async fn open(&self, canvas: Canvas) -> anyhow::Result<Ladder> {
 		let probe = Probe::new(self, canvas).await?;
 		let (ladder, opened) = self.start(probe)?;
@@ -2502,7 +2447,6 @@ impl Renditions {
 			.collect();
 		let (opened, open) = tokio::sync::oneshot::channel();
 		let mut opened = Some(opened);
-		let mut reclaim = probe.reclaim;
 		let number = self.video.rendition();
 		let mut rungs = Vec::with_capacity(probe.rungs.len());
 		for probed in probe.rungs {
@@ -2563,10 +2507,6 @@ impl Renditions {
 			};
 			let job = Job {
 				sessions: self.stats.sessions.clone(),
-				reclaim_from: self.reclaim.clone(),
-				// Kept from the probe until the canvas size opens, so no source
-				// takes back a session meanwhile.
-				reclaim: opened.is_some().then(|| reclaim.take()).flatten(),
 				video: self.video.clone(),
 				role,
 				rendition: (role == Role::Canvas).then_some(number),
@@ -2606,8 +2546,6 @@ struct Probe {
 	rungs: Vec<Probed>,
 	/// Why the encoder refused a rendition the program does without.
 	refused: Vec<(Role, String)>,
-	/// The sources' replay encoders' sessions, reclaimed for these encoders.
-	reclaim: Option<Reclaim>,
 }
 
 /// One rendition of a [`Probe`].
@@ -2619,29 +2557,9 @@ struct Probed {
 }
 
 impl Probe {
-	/// [`open`](Self::open) `renditions` of `canvas`. When the GPU refuses
-	/// them the hardware encoder found at launch, as one at its session cap
-	/// does, the program comes first: this closes the sources' replay
-	/// encoders, which replay a source's recent past, and probes again in
-	/// their sessions, holding them until the full size's encoder opens.
+	/// [`open`](Self::open) `renditions` of `canvas`.
 	async fn new(renditions: &Renditions, canvas: Canvas) -> anyhow::Result<Self> {
-		let probe = Self::open(&renditions.gpu, canvas, renditions.record).await;
-		let Some(sessions) = renditions.reclaim.as_ref().filter(|sessions| sessions.spare() > 0) else {
-			return probe;
-		};
-		if probe.as_ref().is_ok_and(Self::hardware) {
-			return probe;
-		}
-		match &probe {
-			Ok(_) => tracing::warn!("closing the sources' replay encoders for the program's hardware encoder"),
-			Err(err) => tracing::warn!(%err, "closing the sources' replay encoders for the program's encoder"),
-		}
-		drop(probe);
-		let reclaim = sessions.reclaim();
-		reclaim.closed().await;
-		let mut probe = Self::open(&renditions.gpu, canvas, renditions.record).await?;
-		probe.reclaim = Some(reclaim);
-		Ok(probe)
+		Self::open(&renditions.gpu, canvas, renditions.record).await
 	}
 
 	/// Whether the canvas size took a hardware encoder.
@@ -2690,11 +2608,7 @@ impl Probe {
 				video,
 			});
 		}
-		Ok(Self {
-			rungs,
-			refused,
-			reclaim: None,
-		})
+		Ok(Self { rungs, refused })
 	}
 
 	/// [`new`](Self::new) on a thread of its own, off the program clock, once
@@ -2972,8 +2886,6 @@ struct Extras {
 	on_demand: bool,
 	live: bool,
 	stats: Arc<Stats>,
-	/// [`Renditions::reclaim`].
-	reclaim: Option<Sessions>,
 	/// Where each published scene's broadcast is graded, while live.
 	graded: Option<health::Scenes>,
 }
@@ -3067,7 +2979,6 @@ impl Extras {
 			broadcast,
 			catalog: catalog.clone(),
 			record: false,
-			reclaim: self.reclaim.clone(),
 			bandwidth: self.bandwidth.clone(),
 			on_demand: self.on_demand,
 			live: self.live,
@@ -3227,10 +3138,6 @@ enum Video {
 /// What an encode thread runs.
 struct Job {
 	sessions: Sessions,
-	/// [`Renditions::reclaim`].
-	reclaim_from: Option<Sessions>,
-	/// The sources' replay encoders' sessions, held until the encoder opens.
-	reclaim: Option<Reclaim>,
 	/// How its canvas's video is doing.
 	video: Arc<VideoStats>,
 	/// Which of the program's renditions it is.
@@ -3251,8 +3158,6 @@ struct Job {
 /// One rendition's encoder and track, doing what its gate decided.
 struct Encoder {
 	track: Encoding,
-	/// [`Renditions::reclaim`].
-	reclaim_from: Option<Sessions>,
 	config: moq_video::encode::Config,
 	joins: Joins,
 	/// Where to report each encoder opened as its canvas's, under the
@@ -3271,25 +3176,13 @@ struct Encoder {
 }
 
 impl Encoder {
-	/// Open an encoder. When the GPU refuses it one, the program comes first:
-	/// this closes the sources' replay encoders and opens it in their
-	/// sessions.
+	/// Open an encoder.
 	fn open(&mut self) -> anyhow::Result<()> {
-		match self.try_open() {
-			Err(err) if let Some(sessions) = self.reclaim_from.clone().filter(|sessions| sessions.spare() > 0) => {
-				tracing::warn!(err = %format!("{err:#}"), "closing the sources' replay encoders for the program's");
-				let reclaim = sessions.reclaim();
-				// Each source closes its own at its next picture, or at once
-				// when it delivers none.
-				pollster::block_on(reclaim.closed());
-				self.try_open()
-			}
-			result => result,
-		}
+		self.try_open()
 	}
 
 	fn try_open(&mut self) -> anyhow::Result<()> {
-		let session = self.track.hold(false)?;
+		let session = self.track.hold()?;
 		let mut encoder = moq_video::encode::Encoder::new(&self.config)?;
 		// Asked of a fresh encoder, whose first picture is a keyframe anyway, so
 		// the cut it queues costs nothing.
@@ -3378,8 +3271,6 @@ impl Encoder {
 fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<()>>>, video: mpsc::Receiver<Video>) {
 	let Job {
 		sessions,
-		reclaim_from,
-		reclaim,
 		video: stats,
 		role,
 		rendition,
@@ -3393,7 +3284,6 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 	// Built here, since an encoder stays on the thread that opened it.
 	let mut encoder = Encoder {
 		track: Encoding::new(producer, sessions),
-		reclaim_from,
 		joins: Joins::new(track),
 		report: rendition.map(|rendition| (stats.clone(), rendition)),
 		config,
@@ -3412,7 +3302,6 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 	};
 	if let Some(opened) = opened {
 		let open = encoder.open();
-		drop(reclaim);
 		match open {
 			Ok(()) => {
 				let _ = opened.send(Ok(()));
@@ -4559,7 +4448,7 @@ mod tests {
 			tokio::runtime::Handle::current(),
 		));
 		use crate::mods::Mod;
-		for each in [Mod::Studio, Mod::Review, Mod::Remote] {
+		for each in [Mod::Studio, Mod::Remote] {
 			controls.mods.set(each, true);
 		}
 		controls.set_studio(true);
@@ -4593,10 +4482,6 @@ mod tests {
 			assert_eq!(refused(Action::Scene("Guest".into())), None);
 			assert_eq!(refused(Action::EndStream).as_deref(), Some("the program is not on air"));
 			assert_eq!(refused(Action::GoLive), None);
-			assert_eq!(
-				refused(Action::Replay).as_deref(),
-				Some("no replay source; add one in Sources")
-			);
 			assert_eq!(refused(Action::Mute("host".into())), None);
 			assert_eq!(
 				refused(Action::Mute("red".into())).as_deref(),
@@ -5922,47 +5807,6 @@ mod tests {
 		assert_eq!(files, [["soun", "vide"]]);
 		assert!(engine.stats.error().is_none());
 
-		// The program's recent past saves as a clip, from the groups it holds.
-		let of = crate::replay::Of::Program;
-		let take = crate::replay::take(&engine, &of, Duration::ZERO, Duration::from_secs(1), false)
-			.expect("the program's past");
-		assert!(take.video.is_some(), "the canvas size holds video");
-		let (folder, show) = (engine.recorder.dir(), engine.recorder.show());
-		let clip = kio::clock::timeout(TIMEOUT, crate::replay::save(take, &folder, show))
-			.await
-			.expect("the clip saves")
-			.expect("a clip");
-		assert_eq!(clip, dir.path().join("show-clip-1.mp4"));
-
-		// REVIEW's strip decodes the keyframe each held group opens with, small,
-		// and it is the picture composed: the red canvas.
-		let view = tokio::task::spawn_blocking({
-			let engine = engine.clone();
-			move || crate::past::sample(&engine, &of)
-		})
-		.await
-		.unwrap();
-		let held = view.held.expect("sampled").expect("the program's past");
-		assert!(held.video);
-		let pictures = view.pictures.expect("the past's pictures");
-		assert!(!pictures.is_empty(), "a keyframe of the past");
-		for picture in &pictures {
-			assert_eq!(picture.size[0], 480, "decoded small");
-			assert!(held.oldest <= picture.at && picture.at <= kio::clock::Instant::now());
-			let middle = (picture.size[1] / 2 * picture.size[0] + picture.size[0] / 2) * 4;
-			let [r, g, b, _] = picture.rgba[middle..middle + 4] else {
-				unreachable!()
-			};
-			assert!(r > 200 && g < 60 && b < 60, "red, not {r} {g} {b}");
-		}
-		let times: Vec<_> = pictures.iter().map(|picture| picture.at).collect();
-		assert!(times.is_sorted(), "oldest first");
-		// And its sound, a packet at a time: the program's mix, silent here.
-		let sound = view.sound.expect("the program's sound");
-		assert!(sound.len() > 10, "{} packets", sound.len());
-		assert!(sound.iter().all(|(_, peak)| (0.0..=1.0).contains(peak)));
-		assert!(sound.iter().map(|(at, _)| *at).is_sorted(), "oldest first");
-
 		// Quitting ends the program's video and audio cleanly once the encoders
 		// published what they were handed, then its catalog in each format, and
 		// closes the relay session only once the relay has them, rather than
@@ -6146,95 +5990,8 @@ mod tests {
 			.expect("the studio closes");
 	}
 
-	/// Going live on a GPU whose sessions the sources' replay encoders took
-	/// all of closes them for the program's encoder, and each replay waits for
-	/// a session given back, rather than failing, then starts over. A cap of
-	/// one stands in for a GeForce card's.
-	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
-	async fn going_live_takes_the_replays_sessions() {
-		let (relay, _routes, _config) = test_relay().await;
-		let dir = tempfile::tempdir().unwrap();
-		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
-		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
-		let mut loaded = red_canvas();
-		std::fs::write(
-			dir.path().join("clip.mkv"),
-			include_bytes!("../../moq-scene/src/test_data/clip.mkv"),
-		)
-		.unwrap();
-		let media = moq_scene::Source::Media {
-			path: "clip.mkv".into(),
-			looping: true,
-			restart: false,
-		};
-		loaded.collection.sources.insert("clip".into(), media);
-		let corner = moq_scene::Rect {
-			width: 64.0,
-			height: 36.0,
-			..moq_scene::Rect::fill(&loaded.collection.canvas)
-		};
-		loaded.collection.scenes[0]
-			.items
-			.push(moq_scene::Item::new("clip", corner));
-		let sessions = Sessions::capped(1);
-		let launch = Launch {
-			gpu,
-			recordings: dir.path().to_path_buf(),
-			sessions: sessions.clone(),
-		};
-		let engine = Engine::start(launch, autosave, loaded)
-			.await
-			.expect("the studio starts");
-		let replaying = || async {
-			while (sessions.open(), sessions.spare()) != (1, 1) {
-				kio::clock::sleep(Duration::from_millis(10)).await;
-			}
-		};
-		kio::clock::timeout(TIMEOUT, replaying())
-			.await
-			.expect("the clip on program keeps a replay");
-
-		let destination = Destination {
-			relays: vec![relay],
-			broadcast: "studio".into(),
-			on_demand: false,
-		};
-		kio::clock::timeout(TIMEOUT, engine.go_live(destination))
-			.await
-			.expect("going live in time")
-			.expect("the program takes the replay's session");
-		assert!(engine.stats.video.error().is_none());
-		assert_eq!((sessions.open(), sessions.spare()), (1, 0), "the program's");
-		let track = || {
-			engine
-				.state
-				.lock()
-				.unwrap()
-				.sources
-				.get("clip")
-				.and_then(source::Feed::track)
-		};
-		assert!(!matches!(track(), Some(Status::Failed(_))), "{:?}", track());
-
-		kio::clock::timeout(TIMEOUT, engine.end_stream())
-			.await
-			.expect("the stream ends in time")
-			.expect("each relay takes the stream's end");
-		kio::clock::timeout(TIMEOUT, replaying())
-			.await
-			.expect("the replay starts over off air");
-		assert!(!matches!(track(), Some(Status::Failed(_))), "{:?}", track());
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
-	}
-
 	/// Ending the stream ends the program's video and then its catalog cleanly
-	/// for a viewer at the relay, rather than cutting them, and the studio
-	/// runs on off air, where a replay of the program has nothing to copy and
-	/// says so. Going live again announces the program anew.
+	/// for a viewer at the relay, rather than cutting them, and the studio Going live again announces the program anew.
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn ending_the_stream_delivers_its_end_and_goes_live_again() {
@@ -6248,7 +6005,6 @@ mod tests {
 			.expect("the studio goes live");
 		let since = engine.on_air().live().expect("on air").since;
 		assert_eq!(engine.aired(), None, "nothing has gone off air yet");
-		assert!(engine.program_targets().is_ok(), "the program has a past on air");
 		let (broadcast, catalogs, catalog) = routed(&routes, "studio").await;
 		let video = catalog.video.renditions.keys().next().expect("its video").clone();
 		let viewer = served(&broadcast, &video).await;
@@ -6263,11 +6019,6 @@ mod tests {
 		assert_eq!(aired.since, since);
 		assert!(aired.lasted <= since.elapsed(), "{aired:?}");
 		ended(catalogs, viewer).await;
-		let refused = engine
-			.program_targets()
-			.err()
-			.expect("off air, the program has no past");
-		assert!(format!("{refused:#}").contains("on air"), "{refused:#}");
 		assert!(engine.end_stream().await.is_err(), "nothing is on air to end");
 
 		// The show's client outlives the stream: the next one dials from it.

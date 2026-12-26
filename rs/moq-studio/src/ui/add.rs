@@ -6,7 +6,6 @@
 use egui::{Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
 use super::drop::Landing;
-use super::review::cover;
 use super::*;
 
 /// A card's height.
@@ -718,7 +717,7 @@ impl Panels {
 	}
 
 	/// What the show has to put inside the edited scene: the program, every
-	/// other scene, with their mods on, the replay and an unfilled role, and
+	/// other scene, with their mods on, and an unfilled role, and
 	/// each broadcast no layer shows but a joined room's guest's, which the
 	/// Guest picker holds.
 	fn the_show(&self) -> Vec<Entry> {
@@ -745,9 +744,6 @@ impl Panels {
 			}
 		}
 		let mods = &self.controls.mods;
-		if mods.on(Mod::Review) {
-			shown.push(new(Icon::Replay, "Replay", "The replay as it plays", Source::Replay));
-		}
 		if mods.on(Mod::Layout) {
 			shown.push(new(
 				Icon::Layers,
@@ -1213,6 +1209,21 @@ impl Panels {
 		}
 		let card = picture.dnd_release_payload::<Card>()?;
 		Some(((*card).clone(), landing))
+	}
+}
+
+/// The part of a texture that covers a room of a different shape, centered.
+fn cover(texture: Vec2, room: Vec2) -> Rect {
+	let (texture, room) = (texture.x / texture.y.max(1.0), room.x / room.y.max(1.0));
+	match texture > room {
+		true => {
+			let width = room / texture;
+			Rect::from_min_max(pos2((1.0 - width) / 2.0, 0.0), pos2((1.0 + width) / 2.0, 1.0))
+		}
+		false => {
+			let height = texture / room;
+			Rect::from_min_max(pos2(0.0, (1.0 - height) / 2.0), pos2(1.0, (1.0 + height) / 2.0))
+		}
 	}
 }
 

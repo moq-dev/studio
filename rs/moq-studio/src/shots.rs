@@ -124,15 +124,6 @@ enum View {
 	EndConfirm,
 	/// On air, with the health dot's popover open.
 	OnAirHealth,
-	/// REVIEW, with this show's recordings and clips, and if `picked`, the
-	/// last 30 seconds held and a stretch picked. With `replays`, the show
-	/// has two replay sources to pick between, and with `markers`, three
-	/// markers were dropped, two still on the strip.
-	Review {
-		picked: bool,
-		replays: bool,
-		markers: bool,
-	},
 	/// Studio in Studio mode, with `Interview` cued.
 	Cued,
 	/// A scene, by name, open for editing off air.
@@ -215,7 +206,6 @@ impl View {
 	fn mods(&self) -> Vec<Mod> {
 		match self {
 			Self::Mix(..) | Self::MixMenu => vec![Mod::Audio],
-			Self::Review { .. } => vec![Mod::Review],
 			Self::Cued | Self::Dual { cued: Some(_), .. } => vec![Mod::Studio],
 			Self::Multiview { live: false, .. } => vec![Mod::Multiview],
 			Self::Multiview { live: true, .. } => vec![Mod::Multiview, Mod::Studio],
@@ -496,20 +486,6 @@ views! {
 	/// MIX in a stacked window, its strips scrolling, its live picture as
 	/// tall as the sound's slot allows.
 	mix_compact: Still, mixing(MixView::Strips, None, HALF);
-	/// REVIEW off air: the program keeps no past until it goes live, which the
-	/// strip and both actions say, beside this show's recordings and clips.
-	review: Still, on_show(View::Review { picked: false, replays: false, markers: false });
-	/// REVIEW with the last 30 seconds held: a stretch picked between the
-	/// handles, the head inside it, the picture under the head large, and
-	/// Replay saying why it cannot play without a replay source.
-	review_picked: Still, on_show(View::Review { picked: true, replays: false, markers: false });
-	/// REVIEW on a show with two replay sources: which one Replay plays in is
-	/// picked under the speed, in place of its note.
-	review_into: Still, on_show(View::Review { picked: true, replays: true, markers: false });
-	/// REVIEW with markers: each still in the last 30 seconds a numbered
-	/// pennant on the strip, and the list over the recordings, the newest
-	/// first, one named, and the oldest too old to clip around.
-	review_markers: Still, on_show(View::Review { picked: true, replays: false, markers: true });
 	/// The edit history, open under undo.
 	history: Still, on_show(View::History);
 	/// The health dot's details off air: the encoders and their timings.
@@ -1063,84 +1039,6 @@ fn a_click_takes_and_the_panic_key_cuts() {
 	quit(engine, &started, &runtime);
 }
 
-/// A name typed into a marker's row on REVIEW names that marker: when
-/// another marker's name is clicked next, and when a key drops a new marker
-/// above it while it is being typed. Off air, the program keeps no past, so
-/// no marker can be clipped around. It draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_marker_is_named_where_it_is_typed() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
-	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
-	harness.step();
-	enable(&mut harness, &[Mod::Review]);
-	let engine = started.get().expect("the studio started").clone();
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
-		.expect("the sources and pictures settle");
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		panic!("the studio starts on its first frame")
-	};
-	let controls = studio.controls();
-	studio.turn(Page::Review);
-	let dir = engine.recorder.dir();
-	for _ in 0..2 {
-		controls.markers.mark(&dir, kio::clock::Instant::now()).unwrap();
-	}
-	harness.run_steps(2);
-	let name = |number| controls.markers.get(number).unwrap().name;
-	// The newest first: marker 2's name, then marker 1's.
-	let field = |harness: &Harness<'_, Window>, index: usize| {
-		harness.get_all_by_role(Role::TextInput).nth(index).unwrap().focus();
-	};
-
-	field(&harness, 1);
-	harness.run_steps(1);
-	harness.event(egui::Event::Text("Opening".into()));
-	harness.run_steps(1);
-	field(&harness, 0);
-	harness.run_steps(2);
-	assert_eq!(
-		name(1).as_deref(),
-		Some("Opening"),
-		"kept when marker 2 took the typing"
-	);
-
-	harness.event(egui::Event::Text("Come".into()));
-	harness.run_steps(1);
-	// A key drops marker 3 over the row being typed in.
-	controls.press(&crate::controls::Action::Marker);
-	harness.run_steps(2);
-	harness.event(egui::Event::Text("back".into()));
-	harness.run_steps(1);
-	harness.key_press(egui::Key::Enter);
-	harness.run_steps(2);
-	assert_eq!(name(2).as_deref(), Some("Comeback"), "the typing stayed on marker 2");
-	assert_eq!(name(3), None);
-
-	// Until the strip's thread first samples the program, nothing refuses.
-	let refused = |harness: &Harness<'_, Window>| {
-		let scissors: Vec<_> = harness.get_all_by_label("Clip around it").collect();
-		scissors.len() == 3 && scissors.iter().all(|clip| clip.accesskit_node().is_disabled())
-	};
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, async {
-			while !refused(&harness) {
-				harness.step();
-				kio::clock::sleep(Duration::from_millis(20)).await;
-			}
-		}))
-		.expect("no marker is clipped around off air");
-
-	drop(controls);
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
 /// GO LIVE on a show with no relay asks for one in its popover, and Go
 /// live now saves it, waits on the check, and goes live once it passes,
 /// with no further press. A click on the
@@ -1259,106 +1157,6 @@ fn go_live_from_no_relay_and_end_on_confirm() {
 			}
 		}))
 		.expect("the stream ends");
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// A marker dropped by the flag beside the panic key, on air, shows on
-/// REVIEW, and a click on its row saves the seconds around it as a clip:
-/// from [`replay::BEFORE`] it to [`replay::AFTER`] it, its video starting up
-/// to a keyframe interval early. The window as a person uses it, on a real
-/// engine going live to a relay. It draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_marker_is_clipped_around() {
-	use crate::replay;
-
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
-	let relay = Relay::start(&runtime);
-	let app = start(launch(&gpu), stream(Some(&relay)), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
-	harness.step();
-	enable(&mut harness, &[Mod::Review]);
-	let engine = started.get().expect("the studio started").clone();
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
-		.expect("the sources and pictures settle");
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		panic!("the studio starts on its first frame")
-	};
-	let controls = studio.controls();
-	controls.go_live().expect("going live starts");
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, async {
-			while engine.on_air().live().is_none() {
-				kio::clock::sleep(Duration::from_millis(20)).await;
-			}
-		}))
-		.expect("the studio goes live");
-	// On air long enough before the marker for all of its clip to be held.
-	let wait = |seconds: Duration| runtime.block_on(kio::clock::sleep(seconds));
-	wait(replay::BEFORE + Duration::from_secs(1));
-
-	harness.get_by_label("Drop a marker").click();
-	harness.run_steps(2);
-	assert_eq!(controls.markers.list().len(), 1, "the flag dropped a marker");
-	// Past the seconds after it, so the clip is the whole span around it.
-	wait(replay::AFTER + Duration::from_secs(1));
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		unreachable!("still the studio")
-	};
-	studio.turn(Page::Review);
-	harness.run_steps(2);
-	harness.get_by_label("Clip around it").click();
-	harness.run_steps(2);
-	let outcome = controls.replay.lock().unwrap().outcome.clone();
-	let saved = runtime
-		.block_on(kio::clock::timeout(SETTLE, async {
-			loop {
-				match outcome.lock().unwrap().clone() {
-					Some(Ok(saved)) if saved.starts_with("saved") => return Ok(saved),
-					Some(Err(err)) => return Err(err),
-					_ => {}
-				}
-				kio::clock::sleep(Duration::from_millis(50)).await;
-			}
-		}))
-		.expect("the clip is written in real time");
-	saved.expect("the clip saves");
-
-	let mut file = std::fs::File::open("show-clip-1.mp4").expect("the clip is in the recordings folder");
-	let moov = std::iter::from_fn(|| mp4_atom::ReadFrom::read_from(&mut file).unwrap())
-		.find_map(|atom| match atom {
-			mp4_atom::Any::Moov(moov) => Some(moov),
-			_ => None,
-		})
-		.expect("a regular MP4");
-	let length = Duration::from_secs_f64(moov.mvhd.duration as f64 / f64::from(moov.mvhd.timescale));
-	let span = replay::BEFORE + replay::AFTER;
-	assert!(
-		length >= span - Duration::from_millis(200),
-		"{length:?} is short of {span:?}"
-	);
-	assert!(
-		length <= span + Duration::from_secs(3),
-		"{length:?} is more than a keyframe past {span:?}"
-	);
-	// Audio packets are independently decodable, but the default group can
-	// include up to its 100 ms of media before the span's start.
-	let sound = moov
-		.trak
-		.iter()
-		.find(|trak| trak.mdia.hdlr.handler == b"soun".into())
-		.expect("the program's sound");
-	let mdhd = &sound.mdia.mdhd;
-	let heard = Duration::from_secs_f64(mdhd.duration as f64 / f64::from(mdhd.timescale));
-	let group = moq_mux::container::Join::DEFAULT;
-	assert!(heard.abs_diff(span) <= group, "{heard:?} heard of {span:?}");
-
-	drop(controls);
 	drop(harness);
 	quit(engine, &started, &runtime);
 }
@@ -3129,7 +2927,7 @@ fn a_narrow_window_picks_a_page_from_its_menu() {
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
 	};
-	for each in [Mod::Audio, Mod::Review, Mod::Graph] {
+	for each in [Mod::Audio, Mod::Graph] {
 		studio.switch(each, true);
 	}
 	harness.run_steps(4);
@@ -3177,12 +2975,6 @@ fn a_mod_off_holds_its_feature_back() {
 	studio.build(Side::Layers, Inspect::Layer, None);
 	harness.run_steps(2);
 
-	controls.press(&crate::controls::Action::SaveClip);
-	let saved = controls.fired().expect("the key says how it went");
-	assert!(
-		saved.as_ref().is_err_and(|why| why.contains("Replay & review is off")),
-		"{saved:?}"
-	);
 	assert!(!engine.guests_appear(), "with no slots to place them in");
 	let offered = |harness: &mut Harness<'_, Window>| {
 		harness.get_all_by_label("host").next().unwrap().click_secondary();
@@ -3253,10 +3045,6 @@ fn show_me_goes_where_each_mod_shows() {
 	};
 	studio.turn(Page::Mods);
 	harness.run_steps(2);
-	assert!(
-		harness.query_by_label("Show me Replay & review").is_none(),
-		"no Show me on a card switched off"
-	);
 	enable(&mut harness, &Mod::ALL);
 	for which in Mod::ALL {
 		let App::Studio(studio) = &mut harness.state_mut().app else {
@@ -3276,7 +3064,6 @@ fn show_me_goes_where_each_mod_shows() {
 		let selected = studio.selected();
 		let (want, lit) = match which {
 			Mod::Audio => ((Page::Mix, None), Some("Mix")),
-			Mod::Review => ((Page::Review, None), Some("Review")),
 			Mod::Graph => ((Page::Graph, None), Some("Graph")),
 			Mod::Studio => ((Page::Studio, None), Some("Scenes")),
 			Mod::Layout => ((Page::Studio, None), Some("Slot")),
@@ -3806,9 +3593,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 					 { source = \"Robin\", rect = { x = 0, y = 0, width = 1920, height = 1080 } },\n]\n",
 				);
 			}
-			if let View::Review { replays: true, .. } = view {
-				text.push_str("\n[sources.replay]\nkind = \"replay\"\n\n[sources.slowmo]\nkind = \"replay\"\n");
-			}
 			std::fs::write("show.toml", text).unwrap();
 			if let View::GuestsFailed = view {
 				std::fs::write("show.stream.toml", "room = \"guests\"\nroom_key = \"guests.jwk\"\n").unwrap();
@@ -3947,22 +3731,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.bind(&Action::Panic, key(KeyCode::F9, "F9"));
 			studio.bind(&Action::Scene("Main".into()), key(KeyCode::F1, "F1"));
 			studio.bind(&Action::Cut, key(KeyCode::Numpad0, "0"));
-		}
-		View::Review { picked, markers, .. } => {
-			studio.turn(Page::Review);
-			studio.seed_shelf(shelf());
-			let secs = Duration::from_secs;
-			let now = kio::clock::Instant::now();
-			if *picked {
-				studio.seed_past(past(now), now, (secs(14), secs(6)), secs(9));
-			}
-			if *markers {
-				let dir = controls.engine.recorder.dir();
-				for ago in [secs(3 * 60 + 5), secs(22), secs(4)] {
-					controls.markers.mark(&dir, now.saturating_sub(ago)).unwrap();
-				}
-				controls.markers.rename(&dir, 2, "The comeback").unwrap();
-			}
 		}
 	}
 	let engine = started.get().expect("the studio started").clone();
@@ -4533,97 +4301,6 @@ fn add_devices() -> devices::Listing {
 	}
 }
 
-/// The last 30 seconds as of `now`: a keyframe every 2.5 s, a sun setting
-/// across a gradient, drawn rather than decoded so the view is the same on
-/// every machine.
-fn past(now: kio::clock::Instant) -> crate::past::View {
-	let (width, height) = (480usize, 270usize);
-	let pictures = (0..12u64)
-		.map(|index| {
-			let mut rgba = vec![0u8; width * height * 4];
-			let sun = (60.0 + index as f32 * 30.0, 70.0 + index as f32 * 6.0);
-			for (at, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-				let (x, y) = ((at % width) as f32, (at / width) as f32);
-				let sky = y / height as f32;
-				let mut color = [
-					(40.0 + 160.0 * sky) as u8,
-					(20.0 + 40.0 * sky) as u8,
-					(90.0 - 40.0 * sky) as u8,
-				];
-				if (x - sun.0).powi(2) + (y - sun.1).powi(2) < 45.0_f32.powi(2) {
-					color = [255, 170, 80];
-				}
-				pixel.copy_from_slice(&[color[0], color[1], color[2], 255]);
-			}
-			Arc::new(crate::past::Picture {
-				id: index + 1,
-				at: now.saturating_sub(Duration::from_millis(29_000 - index * 2_500)),
-				size: [width, height],
-				rgba,
-			})
-		})
-		.collect::<Vec<_>>();
-	// A packet each 20 ms, swelling and fading as speech does.
-	let sound = (0..1450u64)
-		.map(|index| {
-			let at = now.saturating_sub(Duration::from_millis(29_000 - index * 20));
-			let t = index as f32 / 50.0;
-			let peak = ((t * 1.3).sin() * (t * 0.17).cos() * (t * 0.049 + 1.0).sin()).abs();
-			(at, peak)
-		})
-		.collect();
-	crate::past::View {
-		of: crate::replay::Of::Program,
-		held: Some(Ok(crate::past::Held {
-			oldest: pictures[0].at,
-			video: true,
-		})),
-		pictures: Ok(pictures),
-		sound: Ok(sound),
-	}
-}
-
-/// This show's recordings and clips, as the mock-up lists them.
-fn shelf() -> crate::shelf::Listing {
-	use crate::shelf::{Card, Kind, Listing};
-	let wall = kio::clock::wall();
-	let ago = |seconds: u64| Some(wall - Duration::from_secs(seconds));
-	let length = |seconds: u64| Some(Duration::from_secs(seconds));
-	let recording = |sources, repaired| Kind::Recording {
-		id: crate::recording_name::Show::new("show").recording(crate::recording_name::stamp(wall), 0),
-		sources,
-		repaired,
-	};
-	let card = |kind, modified, bytes, length| Card {
-		kind,
-		path: "show.mp4".into(),
-		modified,
-		bytes,
-		length,
-	};
-	Listing {
-		cards: vec![
-			card(Kind::Clip(3), ago(150), 11_000_000, length(8)),
-			card(Kind::Clip(2), ago(41 * 60), 18_000_000, length(12)),
-			card(
-				recording(0, true),
-				ago(2 * 86_400 + 600),
-				14_200_000_000,
-				length(2 * 3600 + 10 * 60 + 44),
-			),
-			card(
-				recording(4, false),
-				ago(6 * 86_400 + 600),
-				21_000_000_000,
-				length(3 * 3600 + 2 * 60 + 10),
-			),
-			card(Kind::Clip(1), ago(6 * 86_400 + 900), 22_000_000, length(15)),
-		],
-		error: None,
-		free: Some(212_000_000_000),
-	}
-}
-
 /// Wait until every source has started and the program has drawn a second of
 /// frames since, enough to redraw every thumbnail the window shows, then draw.
 ///
@@ -4639,11 +4316,8 @@ async fn settle(harness: &mut Harness<'_, Window>, engine: &engine::Engine) {
 		let rendered = engine.stats.rendered.load(Ordering::Relaxed);
 		let (started, framerate) = {
 			let state = engine.state.lock().unwrap();
-			// A replay source's track starts with its first replay, so one that
-			// idles has nothing to wait for.
 			let started = state.sources.iter().all(|(_, feed)| {
-				!matches!(feed.status(), Status::Starting)
-					&& (matches!(feed.source(), Source::Replay) || !matches!(feed.track(), Some(Status::Starting)))
+				!matches!(feed.status(), Status::Starting) && !matches!(feed.track(), Some(Status::Starting))
 			});
 			(started, u64::from(state.compositor.canvas().framerate))
 		};

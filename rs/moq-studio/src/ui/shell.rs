@@ -279,7 +279,7 @@ impl Panels {
 		let holds = Holds {
 			sounds: snapshot.sounds.len(),
 			pages: self.pages().len() > 1,
-			panic: self.panic_key_shown(snapshot) || self.controls.mods.on(Mod::Review),
+			panic: self.panic_key_shown(snapshot),
 		};
 		let layout = match self.page {
 			// MIX puts a live picture in the sound's slot.
@@ -321,8 +321,6 @@ impl Panels {
 			Page::Studio => return self.build(ui, fx, stage, snapshot),
 			// The sound slot holds the live picture instead.
 			Page::Mix => self.mix(ui, stage),
-			// The program's card in "replay what" is the live picture.
-			Page::Review => self.review(ui, fx, stage, snapshot.shape),
 			Page::Graph => self.graph_page(ui, stage),
 			Page::Mods => self.mods_page(ui, stage),
 		}
@@ -705,7 +703,7 @@ impl Panels {
 		let key = self.key(&Action::Record, ui.ctx());
 		let elapsed = status
 			.as_ref()
-			.map(|status| super::review::clock(kio::clock::now().saturating_duration_since(status.started)));
+			.map(|status| clock(kio::clock::now().saturating_duration_since(status.started)));
 		let text = match &elapsed {
 			Some(elapsed) => ui.painter().layout_no_wrap(elapsed.clone(), kit::mono(12.0), kit::TEXT),
 			None => kit::caps_galley(ui.painter(), "Rec", kit::display_bold(13.0), kit::TEXT, None),
@@ -1267,8 +1265,7 @@ impl Panels {
 		Some(bindings.get(action)?.shown(ctx))
 	}
 
-	/// The panic key, named for the scene it cuts to, while it shows, and
-	/// with Replay & review on, saving a clip and dropping a marker.
+	/// The panic key, named for the scene it cuts to, while it shows.
 	fn panic_key(&mut self, ui: &mut Ui, snapshot: &Snapshot, rect: Rect, tall: bool) {
 		let room = rect.shrink(MARGIN);
 		let note = match &snapshot.safe {
@@ -1276,55 +1273,19 @@ impl Panels {
 			None => "Mute every microphone and guest and hide the always-on-top layers. Mark a scene safe in its pad's menu to cut to it too.".into(),
 		};
 		let key = self.key(&Action::Panic, ui.ctx());
-		let clip_key = self.key(&Action::SaveClip, ui.ctx());
-		let marker_key = self.key(&Action::Marker, ui.ctx());
 		let text = snapshot.safe.as_deref().unwrap_or("Panic");
 		let panic = kit::Quick::new(Icon::Panic, text, "Panic", room.width())
 			.look(kit::Look::Cue)
 			.key(key.as_deref())
 			.note(Some(&note));
-		let clip = IconButton::new(Icon::Clip, "Save clip")
-			.look(kit::Look::Boxed)
-			.key(clip_key.as_deref())
-			.note(Some(
-				"Save the last seconds, as many as REVIEW picks, as a clip into the recordings folder",
-			));
-		let marker = IconButton::new(Icon::Marker, "Drop a marker")
-			.look(kit::Look::Boxed)
-			.key(marker_key.as_deref())
-			.note(Some("Mark this moment, which REVIEW lists and cuts a clip around"));
-		// Clips and markers are Replay & review's, so with it off the panic
-		// key is alone, and without the panic key they are.
-		let review = self.controls.mods.on(Mod::Review);
 		let shown = self.panic_key_shown(snapshot);
-		let (panic_at, clip_at) = match (tall, review, shown) {
-			(true, _, true) => (
-				Rect::from_min_size(room.min, vec2(room.width(), 30.0)),
-				Rect::from_min_size(room.min + vec2(0.0, 38.0), Vec2::splat(30.0)),
-			),
-			(true, _, false) => (Rect::NOTHING, Rect::from_min_size(room.min, Vec2::splat(30.0))),
-			(false, true, true) => (
-				Rect::from_center_size(room.center() - vec2(0.0, 19.0), vec2(room.width(), 30.0)),
-				Rect::from_center_size(room.center() + vec2(-19.0, 19.0), Vec2::splat(30.0)),
-			),
-			(false, _, true) => (
-				Rect::from_center_size(room.center(), vec2(room.width(), 30.0)),
-				Rect::NOTHING,
-			),
-			(false, _, false) => (
-				Rect::NOTHING,
-				Rect::from_center_size(room.center() - vec2(19.0, 0.0), Vec2::splat(30.0)),
-			),
+		let panic_at = match (tall, shown) {
+			(true, true) => Rect::from_min_size(room.min, vec2(room.width(), 30.0)),
+			(false, true) => Rect::from_center_size(room.center(), vec2(room.width(), 30.0)),
+			(_, false) => Rect::NOTHING,
 		};
-		let marker_at = clip_at.translate(vec2(38.0, 0.0));
 		if shown && ui.put(panic_at, panic).clicked() {
 			self.controls.press(&Action::Panic);
-		}
-		if review && ui.put(clip_at, clip).clicked() {
-			self.controls.press(&Action::SaveClip);
-		}
-		if review && ui.put(marker_at, marker).clicked() {
-			self.controls.press(&Action::Marker);
 		}
 	}
 

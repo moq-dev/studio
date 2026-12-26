@@ -5532,7 +5532,7 @@ mod tests {
 			.unwrap()
 		};
 		let mut layer = Layer {
-			source: Source::Replay,
+			source: Source::Camera { id: None },
 			renderer: None,
 			raw: Some(picture(256, 144)),
 			fresh: true,
@@ -5545,7 +5545,7 @@ mod tests {
 			probe: None,
 			holding: false,
 		};
-		let develop = |layer: &mut Layer| layer.develop("replay", Background::Remove, &device, &queue, &effects);
+		let develop = |layer: &mut Layer| layer.develop("camera", Background::Remove, &device, &queue, &effects);
 		let wait = |layer: &mut Layer| {
 			let Some(Ok(matte)) = &mut layer.matte else {
 				panic!("not removing the background")

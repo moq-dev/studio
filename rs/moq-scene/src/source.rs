@@ -34,7 +34,6 @@ use crate::media::Clip;
 pub use crate::playout::MAX_DELAY;
 use crate::playout::{Follow, Hold, RECHECK, STRETCH, VIDEO_DELAY, WRITE_LEAD, Writer, gone};
 use crate::publish::{Claim, Listing, Publish, Still};
-use crate::replay::{MIN_SPEED, Take, Target};
 
 /// A source's newest picture, waiting for the compositor to draw it.
 pub(crate) enum Picture {
@@ -102,14 +101,14 @@ pub(crate) struct Taken {
 /// audio, a buffer of sound. `None` before its first.
 type Delivered = Arc<Mutex<Option<Instant>>>;
 
-/// What a broadcast source plays, for a replay of it to copy.
+/// What a broadcast source plays.
 #[derive(Default)]
 struct Played {
 	/// The instance of the broadcast online now.
 	broadcast: Option<moq_net::broadcast::Consumer>,
 	video: Option<(String, VideoConfig)>,
 	audio: Option<(String, AudioConfig)>,
-	/// The newest picture shown from it, where a replay of it ends.
+	/// The newest picture shown from it.
 	newest: Option<moq_net::Timestamp>,
 	/// Whether it shows a still, which has no moment, rather than video.
 	still: bool,
@@ -119,34 +118,19 @@ struct Played {
 
 type Playback = Arc<Mutex<Played>>;
 
-/// A take for a replay source to play, how fast, and which play it is, as
-/// [`Run::play`] counts them.
-struct Play {
-	take: Take,
-	speed: f32,
-	play: u64,
-}
-
-/// A replay source's next replay, until its driver takes it, so a replay that
-/// ended holds its take no longer.
-type Next = Arc<Mutex<Option<Play>>>;
-
-/// A media or replay source's latest play: which it is, and when it began and
+/// A media source's latest play: which it is, and when it began and
 /// ended on the program clock.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Run {
-	/// Which play it is: 0 for the one the source opens with, in which a
-	/// replay source plays nothing, and one more for each [`Feed::play`] or
-	/// [`Feed::replay`] since.
+	/// Which play it is: 0 for the one the source opens with, and one more
+	/// for each [`Feed::play`] since.
 	pub play: u64,
-	/// When it begins, or `None` until its first picture and sound are
-	/// decoded: a media file's earlier of the two shows or sounds then, and a
-	/// replay's span starts then, even where it starts in a gap. Set a little
-	/// ahead: the bus sounds a write 50 ms later, so a play begins that long
-	/// after it is decoded.
+	/// When it begins, or `None` until a media file's first picture or sound
+	/// is decoded. Set a little ahead: the bus sounds a write 50 ms later, so
+	/// a play begins that long after it is decoded.
 	pub begun: Option<Instant>,
 	/// When its last picture or sound finishes, a looping one's first pass
-	/// does, a replay's span does, or [`Feed::stop`] stopped it, or `None`
+	/// does, or [`Feed::stop`] stopped it, or `None`
 	/// until known. A looping one's is known 50 ms ahead. A play cut off by
 	/// the next never ends.
 	pub ended: Option<Instant>,
@@ -173,7 +157,7 @@ struct Latest {
 /// driver takes to show a picture, so a play cut off never shows over that.
 type Runs = Arc<Mutex<Latest>>;
 
-/// A picture that shows nothing, for a replay source between replays.
+/// A picture that shows nothing while a media source is stopped.
 fn clear() -> Picture {
 	Picture::Rgba {
 		size: moq_video::Size::new(1, 1),
@@ -261,8 +245,8 @@ pub struct Context {
 	/// Where microphones, system audio, and broadcasts feed their sound, and
 	/// where each of the collection's audio scenes is mixed.
 	pub bus: Bus,
-	/// How far `bus`'s [`Mixer`] has mixed it, on which broadcast, media, and
-	/// replay sources place their sound.
+	/// How far `bus`'s [`Mixer`] has mixed it, on which broadcast and media
+	/// sources place their sound.
 	pub mixed: Mixed,
 	/// Where broadcast sources are announced: the studio's relay connection.
 	pub origin: moq_net::origin::Consumer,
@@ -665,8 +649,6 @@ pub struct Feed {
 	page: Option<Page>,
 	track: Option<kio::Consumer<Status>>,
 	played: Playback,
-	/// A replay source's next replay.
-	plays: Option<watch::Sender<Next>>,
 	/// Sent each play or stop a media source is asked for.
 	cues: Option<watch::Sender<Cue>>,
 	/// A media source's latest play.
@@ -708,65 +690,6 @@ impl Feed {
 	pub fn generation(&self) -> u64 {
 		self.generation
 	}
-	/// What a replay of this broadcast source copies: the broadcast it plays,
-	/// up to the newest picture it showed, which is what was just seen.
-	///
-	/// `None` until a broadcast source shows a picture, and for every other
-	/// kind of source, whose recent past is on its own track if anywhere.
-	pub fn target(&self) -> Option<Target> {
-		let played = self.played.lock().unwrap();
-		Some(Target {
-			broadcast: played.broadcast.clone()?,
-			video: played.video.clone(),
-			audio: played.audio.clone(),
-			end: played.newest?,
-		})
-	}
-
-	/// Play `take` at `speed`, from [`MIN_SPEED`] to 1 for real time, in place
-	/// of whatever this replay source plays now. Its sound plays only in real
-	/// time.
-	///
-	/// Refused by any other kind of source, by a replay source that stopped,
-	/// and for a take of sound alone, slowed down, which would play nothing.
-	pub fn replay(&self, take: Take, speed: f32) -> Result<(), Error> {
-		let Some(plays) = &self.plays else {
-			return Err(Error::Unsupported("only a replay source plays replays".into()));
-		};
-		if !(MIN_SPEED..=1.0).contains(&speed) {
-			return Err(Error::Invalid(format!(
-				"a replay plays at {MIN_SPEED} to 1 times real time, not {speed}"
-			)));
-		}
-		if take.video.is_none() && speed != 1.0 {
-			return Err(Error::Unsupported(
-				"a replay of sound alone plays only in real time".into(),
-			));
-		}
-		if plays.is_closed() {
-			return Err(self.stopped());
-		}
-		// Counted before the driver hears of it, so whatever the replay before
-		// still reports or shows is not taken for this one's.
-		let mut latest = self.runs.lock().unwrap();
-		*latest = Latest {
-			run: Run {
-				play: latest.run.play + 1,
-				..Run::default()
-			},
-			stopped: false,
-		};
-		// Cleared before the driver hears of it, so the replay cut off leaves
-		// nothing up until the new one's first picture.
-		self.picture.lock().unwrap().clear();
-		let play = Play {
-			take,
-			speed,
-			play: latest.run.play,
-		};
-		plays.send(Arc::new(Mutex::new(Some(play)))).map_err(|_| self.stopped())
-	}
-
 	/// Play a media source from its start, now, cutting off wherever it is.
 	/// One that ended or stopped plays again, and one that loops loops from
 	/// there.
@@ -823,8 +746,7 @@ impl Feed {
 	}
 
 	/// A media source's latest play, from its start or the latest
-	/// [`play`](Self::play), or a replay source's latest
-	/// [`replay`](Self::replay). Never begins for any other source.
+	/// [`play`](Self::play). Never begins for any other source.
 	pub fn run(&self) -> Run {
 		self.runs.lock().unwrap().run
 	}
@@ -988,7 +910,6 @@ pub struct Driver {
 	/// The source's own track, when it publishes one.
 	track: Option<Track>,
 	played: Playback,
-	plays: Option<watch::Receiver<Next>>,
 	cues: Option<watch::Receiver<Cue>>,
 	runs: Runs,
 	silent: Arc<AtomicBool>,
@@ -1124,10 +1045,6 @@ impl Driver {
 			Source::Broadcast { path } => self.broadcast(path).await,
 			Source::Layer { path, instance, .. } => self.layer(path, instance.as_ref()).await,
 			Source::Browser { url, width, height } => self.browser(url, *width, *height).await,
-			Source::Replay => {
-				let plays = self.plays.clone().expect("a replay source has plays");
-				self.replays(plays, listing).await
-			}
 			Source::Clone { .. } | Source::Role { .. } | Source::Scene { .. } | Source::Program => {
 				unreachable!("a clone, role, or scene opens no feed")
 			}
@@ -1180,7 +1097,6 @@ impl Driver {
 			| Source::Clone { .. }
 			| Source::Role { .. }
 			| Source::Lut { .. }
-			| Source::Replay
 			| Source::Scene { .. }
 			| Source::Program => unreachable!("not a device source"),
 		};
@@ -2001,194 +1917,6 @@ impl Driver {
 		Ok(())
 	}
 
-	/// Play each replay [`Feed::replay`] hands over, showing nothing between
-	/// them. A new one cuts off the one playing.
-	async fn replays(&self, mut plays: watch::Receiver<Next>, listing: Option<&Listing<'_>>) -> Result<(), Error> {
-		self.picture.lock().unwrap().clear();
-		set(&self.status, Status::Live);
-
-		let mut playing: Option<Playing<'_>> = None;
-		loop {
-			tokio::select! {
-				changed = plays.changed() => {
-					// The feed is gone, which stops this driver anyway.
-					if changed.is_err() {
-						return std::future::pending().await;
-					}
-					let play = plays.borrow_and_update().lock().unwrap().take();
-					playing =play.map(|play| Box::pin(self.replay(play, listing)) as Playing<'_>);
-				}
-				result = async { playing.as_mut().expect("guarded").await }, if playing.is_some() => {
-					playing = None;
-					self.picture.lock().unwrap().clear();
-					set(&self.status, match result {
-						Ok(()) => Status::Live,
-						Err(err) => Status::Failed(err.to_string()),
-					});
-				}
-			}
-		}
-	}
-
-	/// Play one take at its speed, each picture and sound at its moment: one
-	/// `t` into the span plays `t / speed` after the replay begins, once the
-	/// first of each is decoded and the bus can sound it. Ends once the whole
-	/// span has played.
-	///
-	/// Each sound is handed to the bus [`WRITE_LEAD`] ahead of its moment.
-	///
-	/// With `listing`, the pictures are also encoded onto the source's own
-	/// track as they show, while it is used.
-	async fn replay(&self, play: Play, listing: Option<&Listing<'_>>) -> Result<(), Error> {
-		set(&self.status, Status::Live);
-		let take = &play.take;
-		let broadcast = take.consume();
-		let mut video = match &take.video {
-			Some((name, config)) => {
-				let consumer = moq_video::decode::Consumer::new(&broadcast, config, name, self.pictures()).await?;
-				Some((consumer, config))
-			}
-			None => None,
-		};
-		// Slowed down, sound would need stretching, so it plays only in real time.
-		let mut audio = match (&take.audio, &self.strip) {
-			(Some((name, config)), Some(strip)) if play.speed == 1.0 => {
-				let consumer =
-					moq_audio::decode::Consumer::new(&broadcast, config, name.clone(), self.sounds()).await?;
-				Some((consumer, self.writer(strip.clone(), Duration::ZERO)?))
-			}
-			_ => None,
-		};
-
-		// The first of each from the start on is decoded before the clock
-		// starts, so neither is late. The group in progress at the start
-		// decodes from its keyframe, but plays only from the start on. A gap
-		// or end before the first picture leaves nothing to clear or mark.
-		let mut picture = None;
-		if let Some((consumer, _)) = &mut video {
-			while let Some(read) = consumer.read().await? {
-				if let moq_video::decode::Read::Frame(frame) = &read
-					&& frame.timestamp >= take.start
-				{
-					picture = Some(read);
-					break;
-				}
-			}
-		}
-		// A sound across the start plays from where the replay begins.
-		let mut samples = None;
-		if let Some((consumer, _)) = &mut audio {
-			let bus = self.context.bus.config();
-			let stride = bus.layout.channels() as usize * size_of::<f32>();
-			while let Some(frame) = next_samples(consumer).await? {
-				let length = (frame.data.len() / stride) as f64 / f64::from(bus.sample_rate);
-				if elapsed(frame.timestamp)? + Duration::from_secs_f64(length) > elapsed(take.start)? {
-					samples = Some(frame);
-					break;
-				}
-			}
-		}
-		// The pictures' track opens before the clock starts too, so the
-		// encoder's probe holds back neither the first picture nor the sound
-		// beside it.
-		let mut own = Own::new(listing, kio::clock::now());
-		if let (Some(moq_video::decode::Read::Frame(frame)), Some((_, config))) = (&picture, &video) {
-			self.open(&mut own, frame, config).await;
-		}
-		let begin = kio::clock::now().saturating_add(WRITE_LEAD);
-		self.ran(play.play, |run| {
-			run.begun.get_or_insert(begin);
-		});
-		let start = elapsed(take.start)?;
-		let at = |timestamp: moq_net::Timestamp| -> Result<Instant, Error> {
-			let timestamp = elapsed(timestamp)?;
-			Ok(match timestamp.checked_sub(start) {
-				Some(into) => begin.saturating_add(into.div_f32(play.speed)),
-				None => begin.saturating_sub((start - timestamp).div_f32(play.speed)),
-			})
-		};
-
-		let pictures = async {
-			let Some((consumer, config)) = &mut video else {
-				return Ok(());
-			};
-			while let Some(read) = picture.take() {
-				match read {
-					moq_video::decode::Read::Frame(frame) if frame.timestamp < take.start => {}
-					// One at the end would show for no time at all.
-					moq_video::decode::Read::Frame(frame) if frame.timestamp >= take.end => break,
-					moq_video::decode::Read::Frame(mut frame) => {
-						kio::clock::sleep_until(at(frame.timestamp)?).await;
-						self.encode(&mut own, &mut frame, config, kio::clock::now()).await?;
-						self.show_play(play.play, Picture::Frame(frame));
-					}
-					// A stretch the broadcast was offline, paused, or lost
-					// replays as the gap it was, on its own track too. Past
-					// the end, the replay is over anyway.
-					moq_video::decode::Read::Gap { timestamp, .. }
-					| moq_video::decode::Read::End { end: timestamp, .. } => {
-						let timestamp = if timestamp < take.start {
-							take.start
-						} else if timestamp > take.end {
-							take.end
-						} else {
-							timestamp
-						};
-						kio::clock::sleep_until(at(timestamp)?).await;
-						self.picture.lock().unwrap().clear();
-						if let Some(video) = &mut own.track
-							&& let Err(err) = video.discontinuity()
-						{
-							self.fail_encoding(&mut own.track, err);
-						}
-					}
-					_ => {}
-				}
-				picture = consumer.read().await?;
-			}
-			Ok::<_, Error>(())
-		};
-		let sounds = async {
-			let Some((consumer, writer)) = &mut audio else {
-				return Ok(());
-			};
-			let bus = self.context.bus.config();
-			let stride = bus.layout.channels() as usize * size_of::<f32>();
-			while let Some(frame) = samples.take()
-				&& frame.timestamp < take.end
-			{
-				let due = at(frame.timestamp)?;
-				ahead(due).await;
-				let before = begin.saturating_duration_since(due).as_nanos() * u128::from(bus.sample_rate);
-				let cut = (before / 1_000_000_000) as usize * stride;
-				writer
-					.write(due.max(begin), frame.data.get(cut..).unwrap_or_default())
-					.await?;
-				samples = next_samples(consumer).await?;
-			}
-			// The bus drops what a closed channel has not played, so it stays
-			// open until the replay ends, by when the last sound has played.
-			std::future::pending().await
-		};
-
-		// The span ends where it does even when its tracks have not ended yet.
-		let played = async {
-			tokio::try_join!(pictures, sounds)?;
-			std::future::pending().await
-		};
-		let end = at(take.end)?;
-		// Played first, so a picture due at the very end shows before it does.
-		tokio::select! {
-			biased;
-			result = played => return result,
-			() = kio::clock::sleep_until(end) => {}
-		}
-		self.ran(play.play, |run| {
-			run.ended.get_or_insert(end);
-		});
-		Ok(())
-	}
-
 	/// Play the media file at `path` as `cues` asks: from its start for each
 	/// play, cutting off the play under way, and blank and silent while
 	/// stopped. At its end it starts over when `looping`, or holds its last
@@ -2333,7 +2061,7 @@ impl Driver {
 		}
 	}
 
-	/// Note how a media or replay source's `play` runs, unless the feed has
+	/// Note how a media source's `play` runs, unless the feed has
 	/// asked for another since or stopped it.
 	fn ran(&self, play: u64, note: impl FnOnce(&mut Run)) {
 		let mut latest = self.runs.lock().unwrap();
@@ -2342,7 +2070,7 @@ impl Driver {
 		}
 	}
 
-	/// Show a picture of a media or replay source's `play`, unless the feed
+	/// Show a picture of a media source's `play`, unless the feed
 	/// has asked for another or stopped it since.
 	fn show_play(&self, play: u64, picture: Picture) {
 		let latest = self.runs.lock().unwrap();
@@ -2362,7 +2090,7 @@ impl Driver {
 	}
 
 	/// Wait for `until`, meanwhile releasing the source's open encoder once
-	/// nothing wants it, such as when the program reclaims its session, rather
+	/// nothing wants it, rather
 	/// than at the next picture, which may be far off or never come.
 	async fn serve<T>(&self, own: &mut Own<'_, '_>, until: impl Future<Output = T>) -> T {
 		let mut until = std::pin::pin!(until);
@@ -2572,21 +2300,21 @@ impl Driver {
 		Ok(())
 	}
 
-	/// How a replay or media source decodes pictures: from the first group,
+	/// How a media source decodes pictures: from the first group,
 	/// for the compositor's device.
 	fn pictures(&self) -> moq_video::decode::Options {
 		let mut options = moq_video::decode::Options::new();
 		options.decoder.output = self.context.output;
-		options.delay = REPLAY;
+		options.delay = FROM_START;
 		options
 	}
 
-	/// How a replay or media source decodes sound: from the first group, as
+	/// How a media source decodes sound: from the first group, as
 	/// the bus mixes it.
 	fn sounds(&self) -> moq_audio::decode::Options {
 		let bus = self.context.bus.config();
 		let mut options = moq_audio::decode::Options::new();
-		options.delay = REPLAY;
+		options.delay = FROM_START;
 		options.output.format = moq_audio::Format::F32;
 		options.output.sample_rate = Some(bus.sample_rate);
 		options.output.layout = Some(bus.layout);
@@ -2701,12 +2429,9 @@ fn framerate(config: &VideoConfig) -> moq_video::FrameRate {
 		.unwrap_or_else(|| moq_video::FrameRate::new(30, 1).expect("a valid frame rate"))
 }
 
-/// How a replay or media source reads its broadcast: from the first group,
-/// where its tracks declare they start, skipping nothing as late, since all of
-/// it is history.
-/// Neither bound stated, so a range from the oldest group stays history,
-/// delivered in full, rather than joining live.
-const REPLAY: moq_mux::container::Delay = moq_mux::container::Delay { min: None, max: None };
+/// How a media source reads its broadcast: from the first group, where its
+/// tracks declare they start, skipping nothing as late.
+const FROM_START: moq_mux::container::Delay = moq_mux::container::Delay { min: None, max: None };
 
 /// The best enabled rendition the broadcast serves itself, of `renditions`
 /// ranked best first.
@@ -2755,13 +2480,6 @@ fn open(name: &str, source: &Source, context: &Context, held: bool, follows: Opt
 
 	let played = Playback::default();
 	let clock = matches!(source, Source::Broadcast { .. }).then(|| sync::Producer::new(VIDEO_DELAY));
-	let (plays, replays) = match source {
-		Source::Replay => {
-			let (plays, replays) = watch::channel(Next::default());
-			(Some(plays), Some(replays))
-		}
-		_ => (None, None),
-	};
 	let (cues, cued) = match source {
 		Source::Media { .. } => {
 			let (cues, cued) = watch::channel(Cue { play: 0, stopped: held });
@@ -2794,7 +2512,6 @@ fn open(name: &str, source: &Source, context: &Context, held: bool, follows: Opt
 		page: page.clone(),
 		track: track.as_ref().map(|track| track.status.consume()),
 		played: played.clone(),
-		plays,
 		cues,
 		runs: runs.clone(),
 		silent: silent.clone(),
@@ -2818,7 +2535,6 @@ fn open(name: &str, source: &Source, context: &Context, held: bool, follows: Opt
 		page,
 		track,
 		played,
-		plays: replays,
 		cues: cued,
 		runs,
 		silent,
@@ -2936,8 +2652,7 @@ impl Source {
 			| Source::SystemAudio
 			| Source::Color { .. }
 			| Source::Image { .. }
-			| Source::Media { .. }
-			| Source::Replay => true,
+			| Source::Media { .. } => true,
 			Source::Broadcast { .. }
 			| Source::Layer { .. }
 			| Source::Browser { .. }
@@ -3102,50 +2817,6 @@ pub(crate) mod test {
 		panic!("sources never started");
 	}
 
-	/// Three seconds of 30 fps H.264 with a keyframe each second, but for the
-	/// second `skip` the broadcast paused through, its track open for as long
-	/// as the returned producer lives, as a live one is.
-	pub(crate) async fn video(
-		skip: Option<u64>,
-	) -> (
-		moq_net::broadcast::Producer,
-		(String, VideoConfig),
-		moq_video::encode::Publisher,
-	) {
-		let mut broadcast = moq_net::broadcast::Info::new().produce();
-		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
-		let mut config = moq_video::encode::Config::new(64, 64, moq_video::FrameRate::new(30, 1).unwrap());
-		config.backend = moq_video::encode::Backend::Software;
-		let rendition = config.probe().await.unwrap();
-		let reserved = catalog.reserve().with_interval(config.effective_join());
-		let track = broadcast.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
-		let mut producer = moq_video::encode::Publisher::new(track, reserved, rendition).unwrap();
-		let mut encoder = moq_video::encode::Encoder::new(&config).unwrap();
-		let gray = vec![0x80; 64 * 64 * 4];
-		for index in 0..90u64 {
-			if skip == Some(index / 30) {
-				if index % 30 == 0 {
-					producer.discontinuity().unwrap();
-				}
-				continue;
-			}
-			if index % 30 == 0 {
-				encoder.cut().unwrap();
-			}
-			let surface = moq_video::Surface::rgba(&gray, moq_video::Size::new(64, 64)).unwrap();
-			let frame = moq_video::Frame::new(
-				moq_net::Timestamp::from_micros(index * 1_000_000 / 30).unwrap(),
-				surface,
-			);
-			encoder.encode(&frame).unwrap();
-			while let Some(encoded) = encoder.receive().unwrap() {
-				producer.publish(&encoded).unwrap();
-			}
-		}
-		let video = catalog.snapshot().video.renditions.into_iter().next().unwrap();
-		(broadcast, video, producer)
-	}
-
 	/// Wait until `f` returns something, without letting a paused clock move.
 	///
 	/// Decoding and probing an encoder run on moq-video's own threads off Apple
@@ -3162,7 +2833,7 @@ pub(crate) mod test {
 			if let Some(value) = f() {
 				return value;
 			}
-			// Through the timer driver, so the replay's due timers fire, but
+			// Through the timer driver, so due timers fire, but
 			// due now, so a paused clock has nowhere later to jump to.
 			#[expect(clippy::disallowed_methods, reason = "a zero sleep that holds the paused clock")]
 			tokio::time::sleep(Duration::ZERO).await;
@@ -3258,7 +2929,7 @@ pub(crate) mod test {
 
 #[cfg(test)]
 mod tests {
-	use super::test::{Still, context, listen, local, start, until, until_time, video};
+	use super::test::{Still, context, listen, local, start, until, until_time};
 	use super::*;
 	use crate::collection::{Audio, Rgba};
 
@@ -4635,156 +4306,11 @@ mod tests {
 		})
 		.await;
 	}
-
-	/// A replay shows the span's pictures, and only those, at its speed: half
-	/// speed spreads a second of them over two. Then it shows nothing.
-	#[tokio::test(start_paused = true)]
-	async fn a_replay_plays_its_span_at_its_speed() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (context, _origin) = context(dir.path());
-			let mut sources = Sources::new(context);
-			let mut collection = Collection::new();
-			collection.sources.insert("replay".into(), Source::Replay);
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-			let feed = sources.get("replay").unwrap();
-			assert!(matches!(feed.next_picture(), Some(Picture::Rgba { pixels, .. }) if pixels == [0; 4]));
-
-			let (broadcast, video, _live) = video(None).await;
-			let target = Target {
-				broadcast: broadcast.consume(),
-				video: Some(video),
-				audio: None,
-				end: moq_net::Timestamp::from_micros(2_500_000).unwrap(),
-			};
-			let take = Take::new(&target, Duration::from_secs(1)).unwrap();
-			let speed = 0.5;
-			feed.replay(take, speed).unwrap();
-			assert!(
-				matches!(feed.next_picture(), Some(Picture::Rgba { .. })),
-				"cleared as it is asked"
-			);
-			let begin = until(|| feed.run().begun).await;
-
-			// From the start, not from the keyframe of its group at 1 s, each
-			// picture `t / speed` into the replay, and none sooner. The clock
-			// is held until the replay begins, then moves only to each
-			// picture's moment, which the timer wheel rounds up to its
-			// millisecond.
-			let start = moq_net::Timestamp::from_micros(1_500_000).unwrap();
-			for index in 45..75u64 {
-				let timestamp = moq_net::Timestamp::from_micros(index * 1_000_000 / 30).unwrap();
-				let due = begin.saturating_add(
-					(Duration::try_from(timestamp).unwrap() - Duration::try_from(start).unwrap()).div_f32(speed),
-				);
-				assert!(feed.next_picture().is_none(), "a picture before {timestamp:?} is due");
-				until_time(due).await;
-				let shown = until(|| match feed.next_picture() {
-					Some(Picture::Frame(frame)) => Some(frame.timestamp),
-					Some(_) => panic!("cleared before {timestamp:?}"),
-					None => None,
-				})
-				.await;
-				assert_eq!(shown, timestamp);
-			}
-
-			// Nothing more, and the replay ends once the span's second has
-			// played over two.
-			assert!(
-				feed.next_picture().is_none(),
-				"the picture at the end shows for no time"
-			);
-			let end = begin.saturating_add(Duration::from_secs(2));
-			until_time(end.saturating_sub(Duration::from_millis(1))).await;
-			assert!(feed.next_picture().is_none(), "cleared before the end");
-			until_time(end).await;
-			until(|| matches!(feed.next_picture(), Some(Picture::Rgba { .. })).then_some(())).await;
-			assert_eq!(feed.run().ended, Some(end));
-			assert_eq!(feed.status(), Status::Live, "ready for the next replay");
-		})
-		.await;
-	}
-
-	/// A new replay cuts off the one playing, whose picture does not linger
-	/// until the new one's first is due.
-	#[tokio::test(start_paused = true)]
-	async fn a_new_replay_clears_the_one_playing() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (context, _origin) = context(dir.path());
-			let mut sources = Sources::new(context);
-			let mut collection = Collection::new();
-			collection.sources.insert("replay".into(), Source::Replay);
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-			let feed = sources.get("replay").unwrap();
-
-			let (broadcast, video, _live) = video(None).await;
-			let take = |end| {
-				let target = Target {
-					broadcast: broadcast.consume(),
-					video: Some(video.clone()),
-					audio: None,
-					end: moq_net::Timestamp::from_micros(end).unwrap(),
-				};
-				Take::new(&target, Duration::from_secs(1)).unwrap()
-			};
-			// Its first picture, at 1.5 s, is due as it begins.
-			feed.replay(take(2_500_000), 1.0).unwrap();
-			until_time(until(|| feed.run().begun).await).await;
-			until(|| matches!(feed.next_picture(), Some(Picture::Frame(_))).then_some(())).await;
-			// This one's first picture, at the same 1.5 s, is due 20 ms in. The
-			// one playing is cleared as it is asked, before the driver hears
-			// of it, so nothing it shows meanwhile is drawn.
-			feed.replay(take(2_480_000), 1.0).unwrap();
-			let shown = feed.next_picture().expect("cleared at once");
-			assert!(matches!(shown, Picture::Rgba { pixels, .. } if pixels == [0; 4]));
-		})
-		.await;
-	}
-
-	/// A replay that starts in a gap, just before the broadcast resumed,
-	/// decodes the first picture after it before it begins, so that picture
-	/// shows on time.
-	#[tokio::test(start_paused = true)]
-	async fn a_replay_from_a_gap_shows_its_first_picture_on_time() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (context, _origin) = context(dir.path());
-			let mut sources = Sources::new(context);
-			let mut collection = Collection::new();
-			collection.sources.insert("replay".into(), Source::Replay);
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-			let feed = sources.get("replay").unwrap();
-
-			// Paused through its second second, resuming with a picture at 2 s,
-			// a millisecond after the span starts.
-			let (broadcast, video, _live) = video(Some(1)).await;
-			let target = Target {
-				broadcast: broadcast.consume(),
-				video: Some(video),
-				audio: None,
-				end: moq_net::Timestamp::from_micros(2_500_000).unwrap(),
-			};
-			let take = Take::new(&target, Duration::from_micros(501_000)).unwrap();
-			feed.replay(take, 1.0).unwrap();
-			let begun = until(|| feed.run().begun).await;
-			// Past its moment, without holding the clock for a decode.
-			until_time(begun.saturating_add(Duration::from_millis(2))).await;
-			let Some(Picture::Frame(frame)) = feed.next_picture() else {
-				panic!("the first picture is not up on time");
-			};
-			assert_eq!(frame.timestamp, moq_net::Timestamp::from_micros(2_000_000).unwrap());
-		})
-		.await;
-	}
 }
 
 #[cfg(test)]
 mod media_tests {
-	use super::test::{context, listen, local, start, until, until_published, until_time};
+	use super::test::{context, listen, local, start, until, until_time};
 	use super::*;
 	use crate::media::tests::{CLIP, SILENT, TONE};
 
@@ -4884,43 +4410,6 @@ mod media_tests {
 			let (again, _) = shown(feed).await;
 			assert_eq!(again, first, "from the start");
 			assert_eq!(feed.status(), Status::Live);
-		})
-		.await;
-	}
-
-	/// A playing file on program gives its replay encoder's session back as
-	/// soon as the program reclaims it, not at its next picture, which may be
-	/// far off, or never come while its sound plays on.
-	#[tokio::test(start_paused = true)]
-	async fn a_playing_media_file_gives_its_session_back_at_once() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (mut context, _origin) = context(dir.path());
-			let sessions = crate::publish::Sessions::capped(1);
-			let publish = crate::publish::Publish::new(
-				moq_mux::Clock::new(),
-				moq_video::encode::Backend::Auto,
-				sessions.clone(),
-			)
-			.unwrap();
-			publish.set_on_program(crate::publish::OnProgram {
-				shown: ["clip.mkv".to_string()].into(),
-				..Default::default()
-			});
-			context.publish = Some(publish);
-			let mut sources = Sources::new(context);
-			let collection = media(dir.path(), &[("clip.mkv", CLIP, false, false)]);
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-			let feed = sources.get("clip.mkv").unwrap();
-			until_published(feed, || (sessions.spare() == 1).then_some(())).await;
-
-			// Its pictures come every 100 ms.
-			let reclaim = sessions.reclaim();
-			kio::clock::timeout(Duration::from_millis(10), reclaim.closed())
-				.await
-				.expect("given back before the next picture");
-			assert_eq!(sessions.open(), 0);
 		})
 		.await;
 	}
@@ -5233,91 +4722,6 @@ mod media_tests {
 			let mut ear = Ear::new(mixer, &sources, &program);
 			start(&sources, drivers).await;
 			in_step(&mut ear, sources.get("clip.mkv").unwrap()).await;
-		})
-		.await;
-	}
-
-	/// A replay's first picture shows as its first sound is heard, within a
-	/// bus block, rather than ahead of it.
-	#[tokio::test(start_paused = true)]
-	async fn a_replays_sound_plays_with_its_pictures() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (mut context, _origin) = context(dir.path());
-			let (bus, driver) = Bus::new(Default::default()).unwrap();
-			let (mixer, mixed) = Mixer::new(driver, kio::clock::now());
-			context.bus = bus;
-			context.mixed = mixed;
-			let mut sources = Sources::new(context);
-			let mut collection = Collection::new();
-			collection.sources.insert("replay".into(), Source::Replay);
-			collection.audio_scenes[0].sounds.insert("replay".into());
-			let drivers = sources.sync(&collection);
-			let program = sources.mix(crate::AudioScene::DEFAULT).unwrap().clone();
-			let mut ear = Ear::new(mixer, &sources, &program);
-			start(&sources, drivers).await;
-
-			// The clip's whole second, pictures and sound from its start.
-			std::fs::write(dir.path().join("clip.mkv"), CLIP).unwrap();
-			let clip = Clip::open(&dir.path().join("clip.mkv")).unwrap();
-			let target = Target {
-				broadcast: clip.consume(),
-				video: clip.video.clone(),
-				audio: clip.audio.clone(),
-				end: moq_net::Timestamp::from_secs(1).unwrap(),
-			};
-			let take = Take::new(&target, Duration::from_secs(1)).unwrap();
-			let feed = sources.get("replay").unwrap();
-			feed.replay(take, 1.0).unwrap();
-			in_step(&mut ear, feed).await;
-		})
-		.await;
-	}
-
-	/// A replay that starts part way through a sound plays the rest of it as
-	/// it begins, rather than silence until the next.
-	#[tokio::test(start_paused = true)]
-	async fn a_replay_plays_the_sound_across_its_start() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (mut context, _origin) = context(dir.path());
-			let (bus, driver) = Bus::new(Default::default()).unwrap();
-			let (mixer, mixed) = Mixer::new(driver, kio::clock::now());
-			context.bus = bus;
-			context.mixed = mixed;
-			let mut sources = Sources::new(context);
-			let mut collection = Collection::new();
-			collection.sources.insert("replay".into(), Source::Replay);
-			collection.audio_scenes[0].sounds.insert("replay".into());
-			let drivers = sources.sync(&collection);
-			let program = sources.mix(crate::AudioScene::DEFAULT).unwrap().clone();
-			let mut ear = Ear::new(mixer, &sources, &program);
-			start(&sources, drivers).await;
-
-			// The clip's sound alone, from 5 ms in: inside its first 20 ms frame.
-			std::fs::write(dir.path().join("clip.mkv"), CLIP).unwrap();
-			let clip = Clip::open(&dir.path().join("clip.mkv")).unwrap();
-			let target = Target {
-				broadcast: clip.consume(),
-				video: None,
-				audio: clip.audio.clone(),
-				end: moq_net::Timestamp::from_millis(505).unwrap(),
-			};
-			let take = Take::new(&target, Duration::from_millis(500)).unwrap();
-			let feed = sources.get("replay").unwrap();
-			feed.replay(take, 1.0).unwrap();
-			// Held until it begins, so the first sound is written as the bus
-			// last mixed, and is heard just as the replay begins.
-			let begun = until(|| feed.run().begun).await;
-			while ear.at < begun.saturating_add(Duration::from_millis(50)) {
-				ear.step().await;
-			}
-			let onset = ear.onset().expect("it sounds");
-			assert!(
-				onset < begun.saturating_add(Duration::from_millis(2)),
-				"heard as it begins: {:?} after",
-				onset.saturating_duration_since(begun)
-			);
 		})
 		.await;
 	}

@@ -14,7 +14,6 @@ pub enum Icon {
 	Sound,
 	Muted,
 	Listen,
-	Clip,
 	Shown,
 	Hidden,
 	Panic,
@@ -38,7 +37,6 @@ pub enum Icon {
 	Live,
 	Layers,
 	Mix,
-	Review,
 	Lock,
 	Unlock,
 	Crop,
@@ -56,10 +54,8 @@ pub enum Icon {
 	Color,
 	Broadcast,
 	Scene,
-	Replay,
 	Folder,
 	Save,
-	Repaired,
 	Open,
 	Check,
 	Encoder,
@@ -75,8 +71,6 @@ pub enum Icon {
 	Info,
 	/// Opens the command palette.
 	Search,
-	/// A moment marked in the show.
-	Marker,
 	/// A phone paired as a remote.
 	Phone,
 	/// Opens the menu of what a pad or row can do.
@@ -86,7 +80,7 @@ pub enum Icon {
 impl Icon {
 	/// Every icon, for the gallery.
 	#[cfg(test)]
-	pub const ALL: [Self; 67] = [
+	pub const ALL: [Self; 62] = [
 		Self::Undo,
 		Self::Redo,
 		Self::Settings,
@@ -94,7 +88,6 @@ impl Icon {
 		Self::Sound,
 		Self::Muted,
 		Self::Listen,
-		Self::Clip,
 		Self::Shown,
 		Self::Hidden,
 		Self::Panic,
@@ -118,7 +111,6 @@ impl Icon {
 		Self::Live,
 		Self::Layers,
 		Self::Mix,
-		Self::Review,
 		Self::Lock,
 		Self::Unlock,
 		Self::Crop,
@@ -134,10 +126,8 @@ impl Icon {
 		Self::Color,
 		Self::Broadcast,
 		Self::Scene,
-		Self::Replay,
 		Self::Folder,
 		Self::Save,
-		Self::Repaired,
 		Self::Open,
 		Self::Check,
 		Self::Encoder,
@@ -151,7 +141,6 @@ impl Icon {
 		Self::Detach,
 		Self::Info,
 		Self::Search,
-		Self::Marker,
 		Self::Phone,
 		Self::More,
 	];
@@ -165,7 +154,6 @@ impl Icon {
 			Self::Sound => include_image!("../../assets/icons/volume-2.svg"),
 			Self::Muted => include_image!("../../assets/icons/volume-x.svg"),
 			Self::Listen => include_image!("../../assets/icons/headphones.svg"),
-			Self::Clip => include_image!("../../assets/icons/scissors.svg"),
 			Self::Shown => include_image!("../../assets/icons/eye.svg"),
 			Self::Hidden => include_image!("../../assets/icons/eye-off.svg"),
 			Self::Panic => include_image!("../../assets/icons/shield.svg"),
@@ -189,7 +177,6 @@ impl Icon {
 			Self::Live => include_image!("../../assets/icons/video.svg"),
 			Self::Layers => include_image!("../../assets/icons/layers.svg"),
 			Self::Mix => include_image!("../../assets/icons/sliders-vertical.svg"),
-			Self::Review => include_image!("../../assets/icons/film.svg"),
 			Self::Lock => include_image!("../../assets/icons/lock.svg"),
 			Self::Unlock => include_image!("../../assets/icons/lock-open.svg"),
 			Self::Crop => include_image!("../../assets/icons/crop.svg"),
@@ -205,10 +192,8 @@ impl Icon {
 			Self::Color => include_image!("../../assets/icons/palette.svg"),
 			Self::Broadcast => include_image!("../../assets/icons/radio-tower.svg"),
 			Self::Scene => include_image!("../../assets/icons/layers.svg"),
-			Self::Replay => include_image!("../../assets/icons/rewind.svg"),
 			Self::Folder => include_image!("../../assets/icons/folder.svg"),
 			Self::Save => include_image!("../../assets/icons/download.svg"),
-			Self::Repaired => include_image!("../../assets/icons/shield.svg"),
 			Self::Open => include_image!("../../assets/icons/folder-open.svg"),
 			Self::Check => include_image!("../../assets/icons/check.svg"),
 			Self::Encoder => include_image!("../../assets/icons/cpu.svg"),
@@ -222,7 +207,6 @@ impl Icon {
 			Self::Detach => include_image!("../../assets/icons/external-link.svg"),
 			Self::Info => include_image!("../../assets/icons/info.svg"),
 			Self::Search => include_image!("../../assets/icons/search.svg"),
-			Self::Marker => include_image!("../../assets/icons/flag.svg"),
 			Self::Phone => include_image!("../../assets/icons/smartphone.svg"),
 			Self::More => include_image!("../../assets/icons/ellipsis.svg"),
 		}

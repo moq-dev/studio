@@ -545,7 +545,6 @@ pub(super) fn kind(collection: &Collection, name: &str) -> Icon {
 		Some(Source::Color { .. }) => Icon::Color,
 		Some(Source::Broadcast { .. } | Source::Layer { .. }) => Icon::Broadcast,
 		Some(Source::Scene { .. } | Source::Program) => Icon::Scene,
-		Some(Source::Replay) => Icon::Replay,
 		_ => Icon::Image,
 	}
 }
@@ -567,7 +566,6 @@ pub(super) fn words(collection: &Collection, name: &str) -> String {
 		Some(Source::Layer { path, .. }) => format!("Composed {path}"),
 		Some(Source::Scene { scene }) => format!("Scene {scene}"),
 		Some(Source::Program) => "The program".to_string(),
-		Some(Source::Replay) => "Replay".to_string(),
 		_ => "Nothing".to_string(),
 	};
 	let what = match collection.sources.get(name) {

@@ -696,7 +696,7 @@ impl Collection {
 			if video.background == Background::Remove && !self.sources[name].removes_background() {
 				return Err(Error::Invalid(format!(
 					"`{name}` cannot have its background removed: only a camera, display, window, image, media, \
-					 broadcast, browser, or replay source can, and a clone shows its source's"
+					 broadcast, or browser source can, and a clone shows its source's"
 				)));
 			}
 			let on = format!("`{name}`");
@@ -716,7 +716,7 @@ impl Collection {
 			if !source.independent() {
 				return Err(Error::Invalid(format!(
 					"`{name}` cannot be published independently: only a broadcast, or a camera, display, window, \
-					 microphone, system audio, color, image, media, or replay source with a track of its own, can be"
+					 microphone, system audio, color, image, or media source with a track of its own, can be"
 				)));
 			}
 			let segment = !name.contains('/') && moq_net::Path::new(name).is_ok() && name != "." && name != "..";
@@ -2388,10 +2388,6 @@ pub enum Source {
 		/// The file, relative to the scene file's directory unless absolute.
 		path: PathBuf,
 	},
-	/// Where instant replays play: the recent past of the program or another
-	/// source, on demand through [`Feed::replay`](crate::source::Feed::replay).
-	/// Transparent while nothing plays.
-	Replay,
 	/// Another scene, drawn whole at its own size, as a picture. Its
 	/// items' keyframes play from when the scene drawing it goes on, as that
 	/// scene's own items' do, so the top layer cannot draw one with keyframes.
@@ -2487,7 +2483,6 @@ impl Source {
 				| Self::Media { .. }
 				| Self::Broadcast { .. }
 				| Self::Browser { .. }
-				| Self::Replay
 		)
 	}
 
@@ -2500,7 +2495,6 @@ impl Source {
 				| Self::Media { .. }
 				| Self::Broadcast { .. }
 				| Self::Browser { .. }
-				| Self::Replay
 				| Self::Layer { .. }
 		)
 	}

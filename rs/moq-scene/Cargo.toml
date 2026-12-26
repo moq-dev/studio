@@ -138,7 +138,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [dev-dependencies]
 # Reads the composition broadcast's catalog back as a player would.
 hang = { workspace = true, features = ["async"] }
-# An encoder on every machine, for the source track and replay tests.
+# An encoder on every machine, for the source track tests.
 moq-video = { workspace = true, features = ["openh264"] }
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 

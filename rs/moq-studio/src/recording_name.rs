@@ -1,4 +1,4 @@
-//! Filenames shared by recordings, repairs, replay clips, and REVIEW.
+//! Filenames shared by recordings and repairs.
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,7 +8,6 @@ use kio::clock::Wall;
 pub const MAX_NAME: usize = 255;
 pub const UNFINISHED: &str = ".unfinished";
 const MP4: &str = ".mp4";
-pub(crate) const MARKERS: &str = ".markers.toml";
 const REPAIRED: &str = ".repaired";
 const STAMP: &str = "2026-11-03T12-00-00Z";
 const RUN_BYTES: usize = 32;
@@ -66,27 +65,9 @@ impl<'a> Show<'a> {
 		format!("{} {stamp} [{token:032x}]", self.prefix)
 	}
 
-	/// The file of one studio session's markers, beside the recordings. The
-	/// show prefix is cut to fit [`MAX_NAME`] with the stamp and session.
-	pub fn markers(&self, stamp: &str, session: u64) -> String {
-		format!("{} {stamp}-{session:016x}{MARKERS}", self.prefix)
-	}
-
-	/// The final name of this show's numbered replay clip.
-	pub fn clip(&self, number: u32) -> String {
-		format!("{}-clip-{number}{MP4}", self.prefix)
-	}
-
-	/// The recording or clip this show's filename names, including old names.
+	/// The recording this show's filename names, including old names.
 	pub fn parse(&self, name: &str) -> Option<File> {
 		let stem = name.strip_suffix(MP4)?;
-		for show in [self.prefix.as_ref(), self.name] {
-			if let Some(number) = stem.strip_prefix(show).and_then(|tail| tail.strip_prefix("-clip-"))
-				&& let Some(number) = positive(number)
-			{
-				return Some(File::Clip(number));
-			}
-		}
 		let (original, repaired) = match stem.strip_suffix(REPAIRED) {
 			Some(original) => (strip_number(original, " (copy ").0, true),
 			None => (stem, false),
@@ -137,7 +118,7 @@ impl<'a> Show<'a> {
 	}
 }
 
-/// A recording as REVIEW identifies it, independent of the file opened.
+/// A recording independent of the file opened.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Id {
 	show: String,
@@ -155,7 +136,6 @@ pub enum File {
 		segment: u32,
 		repaired: bool,
 	},
-	Clip(u32),
 }
 
 /// The stem of a source's files, with a distinct key even after sanitizing
@@ -266,8 +246,8 @@ fn strip_number<'a>(text: &'a str, open: &str) -> (&'a str, u32) {
 mod tests {
 	use super::*;
 
-	/// Every name the recorder, a repair, and a clip give is read back as the
-	/// recording or clip it belongs to, and another show's, or a stranger's,
+	/// Every name the recorder and a repair give is read back as the
+	/// recording it belongs to, and another show's, or a stranger's,
 	/// is not.
 	#[test]
 	fn names_read_back() {
@@ -301,9 +281,6 @@ mod tests {
 				Some(source("desk mic", 2, false)),
 			),
 			(format!("show {stamp} mic.repaired.mp4"), Some(source("mic", 1, true))),
-			("show-clip-3.mp4".into(), Some(File::Clip(3))),
-			("show-clip-0.mp4".into(), None),
-			("show-clip-x.mp4".into(), None),
 			(format!("show 2 {stamp}.mp4"), None),
 			(format!("showtime {stamp}.mp4"), None),
 			(format!("show {stamp}.mp4.unfinished"), None),
@@ -344,14 +321,10 @@ mod tests {
 		let first = Show::new(&one);
 		let second = Show::new(&two);
 		for (show, other) in [(&first, &second), (&second, &first)] {
-			let clip = show.clip(1);
-			assert_eq!(show.parse(&clip), Some(File::Clip(1)));
-			assert_eq!(other.parse(&clip), None);
 			let program = segment(&show.program(STAMP, 1), 1);
 			assert!(show.parse(&program).is_some());
 			assert_eq!(other.parse(&program), None);
 		}
-		assert_eq!(first.parse(&format!("{one}-clip-3.mp4")), Some(File::Clip(3)));
 		assert!(first.parse(&format!("{one} {STAMP}.mp4")).is_some());
 	}
 

@@ -109,22 +109,42 @@ pub enum Finished {
 	Failed(String),
 }
 
-/// A recording, for the Output panel.
+/// A recording status snapshot used by the studio and recording tests.
 pub struct Status {
+	#[cfg_attr(
+		not(test),
+		expect(dead_code, reason = "recording details are inspected by recording tests")
+	)]
 	pub id: Id,
 	pub started: Instant,
 	/// Asked to stop, and finishing its files.
 	pub stopping: bool,
 	/// Every file has finished.
 	pub done: bool,
+	#[cfg_attr(
+		not(test),
+		expect(dead_code, reason = "recording details are inspected by recording tests")
+	)]
 	pub files: Vec<FileStatus>,
 }
 
 pub struct FileStatus {
+	#[cfg_attr(
+		not(test),
+		expect(dead_code, reason = "recording details are inspected by recording tests")
+	)]
 	pub path: PathBuf,
 	/// Bytes written so far.
+	#[cfg_attr(
+		not(test),
+		expect(dead_code, reason = "recording details are inspected by recording tests")
+	)]
 	pub written: u64,
 	/// `None` while it is being written.
+	#[cfg_attr(
+		not(test),
+		expect(dead_code, reason = "recording details are inspected by recording tests")
+	)]
 	pub finished: Option<Finished>,
 }
 
@@ -225,11 +245,6 @@ impl Recorder {
 		);
 		self.moving.store(true, Ordering::Relaxed);
 		Ok(Moving { recorder: self, dir })
-	}
-
-	/// The show's name, which each file's starts with: the scene file's.
-	pub fn show(&self) -> &str {
-		&self.name
 	}
 
 	/// Record the broadcast sources `collection` has from now on, as each
@@ -2175,134 +2190,6 @@ mod tests {
 		names
 	}
 
-	/// Two recorders share a wall stamp and a folder. The first finishes,
-	/// the second splits and crashes, and REVIEW reconstructs both runs.
-	#[tokio::test(start_paused = true)]
-	async fn review_round_trips_recordings() {
-		use crate::shelf::{self, Kind};
-
-		let long_show = format!("{} premiere", "é".repeat(90));
-		let long_source = "界".repeat(55);
-		let long_source_a = format!("{long_source} A");
-		let long_source_b = format!("{long_source} B");
-		for (show, sources, repair_first) in [
-			("show", ["(2)", "Camera (2)", "Camera"], false),
-			("show [live]~", ["cam.repaired.left", "cam.repaired", "cam"], true),
-			(long_show.as_str(), ["a/b", "a_b", "A_B"], true),
-			(
-				long_show.as_str(),
-				[long_source_a.as_str(), long_source_b.as_str(), "mic"],
-				false,
-			),
-		] {
-			// Each case starts from an empty folder, so this sequence alone
-			// can reproduce a mismatch without replaying the other cases.
-			let mut sequence = format!("{show:?}, {sources:?}: start A and B at the same wall time");
-			let live = tempfile::tempdir().unwrap();
-			let crashed = tempfile::tempdir().unwrap();
-			let mut studio = Studio::new();
-			for name in sources {
-				studio.add(name);
-			}
-			let (a, b) = (
-				studio.recorder_named(live.path(), show),
-				studio.recorder_named(live.path(), show),
-			);
-			let wall = kio::clock::Manual::new().wall();
-			a.start_at(true, wall)
-				.unwrap_or_else(|err| panic!("{sequence}: {err:#}"));
-			b.start_at(true, wall)
-				.unwrap_or_else(|err| panic!("{sequence}: {err:#}"));
-			studio.play(Duration::from_secs(1)).await;
-			let first = b.status().unwrap().files[0].path.clone();
-			let fragment = repair_first.then(|| std::fs::read(&first).unwrap());
-			let (listing, _) = shelf::list(live.path(), &[show.into()], Default::default());
-			assert_eq!(listing.cards.len(), 2, "{sequence}: {:?}", listing.cards);
-
-			sequence.push_str(", stop A, split B's program");
-			a.finish().await;
-			studio.replace_program();
-			studio.play(Duration::from_secs(1)).await;
-
-			let (a, running) = (a.status().unwrap(), b.status().unwrap());
-			assert_ne!(a.id, running.id, "{sequence}");
-			assert_eq!(a.files.len(), 1 + sources.len(), "{sequence}");
-			assert_eq!(running.files.len(), 2 + sources.len(), "{sequence}");
-			assert_eq!(running.files[0].finished, Some(Finished::Saved), "{sequence}");
-			let later = running.files.last().unwrap();
-			assert!(later.written > 0 && later.finished.is_none(), "{sequence}");
-			let in_crash = |path: &Path| crashed.path().join(path.file_name().unwrap());
-			if repair_first {
-				b.finish().await;
-			}
-			for name in names(live.path()) {
-				std::fs::copy(live.path().join(&name), crashed.path().join(&name))
-					.unwrap_or_else(|err| panic!("{sequence}: copy {name}: {err}"));
-			}
-			b.finish().await;
-			let damaged = if let Some(fragment) = fragment {
-				// Restore the crash image of segment 1 beside an intact segment 2.
-				let first = in_crash(&first);
-				std::fs::write(&first, fragment).unwrap();
-				std::fs::File::create(marker(&first)).unwrap();
-				sequence.push_str(", restore B's first segment from a crash image, repair");
-				first
-			} else {
-				sequence.push_str(", repair B's later segment and sources after a crash");
-				in_crash(&later.path)
-			};
-
-			let launch = studio.recorder_named(crashed.path(), show);
-			kio::clock::timeout(Duration::from_secs(5), launch.repaired())
-				.await
-				.unwrap_or_else(|err| panic!("{sequence}: {err}"));
-			let repairs = launch.repairs();
-			let expected_repairs = if repair_first { 1 } else { 1 + sources.len() };
-			assert_eq!(repairs.len(), expected_repairs, "{sequence}: {repairs:?}");
-			assert!(
-				repairs
-					.iter()
-					.all(|repair| matches!(repair.outcome, Some(Repaired::Saved(_)))),
-				"{sequence}: {repairs:?}"
-			);
-			let Some(Repaired::Saved(repaired)) = repairs
-				.iter()
-				.find(|repair| repair.path == damaged)
-				.and_then(|repair| repair.outcome.as_ref())
-			else {
-				panic!("{sequence}: the damaged program segment was not repaired: {repairs:?}");
-			};
-
-			sequence.push_str(", list");
-			let (listing, _) = shelf::list(crashed.path(), &[show.into()], Default::default());
-			assert_eq!(listing.cards.len(), 2, "{sequence}: {:?}", listing.cards);
-			let duration = |path: &Path| tracks(path)[0].1;
-			for (run, repair) in [(&a, None), (&running, Some(repaired))] {
-				let first = in_crash(&run.files[0].path);
-				let (start, expected_length) = match (repair, repair_first) {
-					(None, _) => (first.clone(), duration(&first)),
-					(Some(repaired), true) => (repaired.clone(), duration(repaired) + duration(&in_crash(&later.path))),
-					(Some(repaired), false) => (first.clone(), duration(&first) + duration(repaired)),
-				};
-				let expected = Kind::Recording {
-					id: run.id.clone(),
-					sources: sources.len(),
-					repaired: repair.is_some(),
-				};
-				let card = listing
-					.cards
-					.iter()
-					.find(|card| card.kind == expected)
-					.unwrap_or_else(|| panic!("{sequence}: missing {expected:?} in {:?}", listing.cards));
-				assert_eq!(card.path, start, "{sequence}");
-				assert!(
-					card.length.is_some_and(|length| about(length, expected_length)),
-					"{sequence}: {card:?}"
-				);
-			}
-		}
-	}
-
 	/// A recording a crash left unfinished, the program's file and each
 	/// source's, is repaired at the next launch into a regular MP4 beside it
 	/// holding what was written, leaving the original as it was, and only once.
@@ -2477,7 +2364,7 @@ mod tests {
 			let (path, ..) = create_segment(dir.path(), &source, &mut (u32::MAX - 1)).unwrap();
 			let stem = path.file_stem().unwrap().to_str().unwrap();
 			let repaired = dir.path().join(recording_name::repair(stem, u32::MAX));
-			for path in [marker(&path), repaired, path, dir.path().join(show.clip(u32::MAX))] {
+			for path in [marker(&path), repaired, path, dir.path().join(format!("{program}.mp4"))] {
 				let name = path.file_name().unwrap().len();
 				assert!(name <= recording_name::MAX_NAME, "{name} bytes: {}", path.display());
 			}

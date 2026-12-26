@@ -13,7 +13,7 @@
 //! A [`Writer`] hands each sound to the bus [`WRITE_LEAD`] ahead of its
 //! moment, at the bus position that moment maps to. A broadcast's sound glides
 //! onto a moment that moves, as `moq play`'s does: a step of the jitter target
-//! speeds it up or slows it down rather than skipping it or leaving a silence. A media or replay source's sound goes
+//! speeds it up or slows it down rather than skipping it or leaving a silence. A media source's sound goes
 //! through a [`Writer`] too, placed exactly, so it sounds with the pictures it
 //! shows.
 
