@@ -14,7 +14,7 @@ Five small fixes from
 
 - **Refuse leftover settings on export** (`#368` item 3): `show::export`
   (`rs/moq-studio/src/show.rs:579-589`) checks only that `to` does not collide
-  with the source show's own `files(path)` (`.toml`, `.history.toml`,
+  with the source show's own `files(path)` (`.toml`,
   `.stream.toml`). Also refuse when the destination already has a leftover
   `stream::path(to)` (`.stream.toml`) sidecar so an exported copy never
   inherits another show's stream settings.
@@ -52,8 +52,8 @@ Five small fixes from
   `×` is always clickable.
 
 Note: `#368` items 1 and 2 were dropped during triage because
-multiview is gone and [Simplify show storage](/quest/m0/prune/simplify-show-storage.md)
-deletes `earlier` rename tracking.
+multiview is gone and [#456](https://github.com/moq-dev/studio/pull/456)
+deleted `earlier` rename tracking.
 
 ## Closes
 

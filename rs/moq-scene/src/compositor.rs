@@ -759,8 +759,8 @@ impl Compositor {
 	}
 
 	/// Drop each scene `collection` does not have from preview, program, a
-	/// transition under way, and the outputs, such as one a reloaded file left
-	/// out, so a scene that later takes its name does not go on program
+	/// transition under way, and the outputs, such as one an edit removed,
+	/// so a scene that later takes its name does not go on program
 	/// without a cut.
 	pub fn retain(&mut self, collection: &Collection) {
 		for scene in self.scenes() {

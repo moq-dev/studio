@@ -1106,12 +1106,7 @@ mod tests {
 			recordings: dir.path().to_path_buf(),
 			sessions: Default::default(),
 		};
-		let loaded = crate::autosave::Loaded {
-			collection: studio,
-			history: moq_scene::History::new(),
-			dropped: 0,
-		};
-		let engine = engine::Engine::start(launch, autosave, loaded)
+		let engine = engine::Engine::start(launch, autosave, studio)
 			.await
 			.expect("the studio starts");
 		let relays = vec![engine::Relay {

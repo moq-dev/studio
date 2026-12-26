@@ -1,34 +1,29 @@
-//! Which studios have a file open, through a dot-file lock beside it: each
-//! holds a shared lock while it has the file open, and a change that would
-//! pull the file out from under them, such as a rename, takes it alone.
+//! Which studio has a show open, through a dot-file lock beside its scene
+//! file: one at a time holds it, from before it reads the file until it
+//! closes the show, and so does a rename. The system lets go of it when the
+//! process ends, however it ends, so a crash leaves nothing locked.
 //!
 //! The lock is on a file of its own, not the file it guards, since a save
 //! replaces that file's inode. Lock files stay once made: deleting one while
-//! another studio waits on it would let two studios lock different files.
+//! another studio opens it would let two studios lock different files.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::Context;
+use tokio::sync::watch;
 
-/// Held while this studio has a file open.
+/// Held while this studio alone may write a show.
 #[derive(Debug)]
-pub struct Shared {
-	_lock: File,
-}
+pub struct Lock(File);
 
-/// Held while this studio alone may change a file that no other has open.
-#[derive(Debug)]
-pub struct Exclusive {
-	lock: File,
-}
-
-impl Exclusive {
-	/// Whether this holds `path`'s lock too, as another name for the same
-	/// file does on a case-insensitive system.
+impl Lock {
+	/// Whether this is `path`'s lock too, as another name for the same
+	/// file has on a case-insensitive system.
 	pub fn holds(&self, path: &Path) -> anyhow::Result<bool> {
 		let at = at(path)?;
-		let ours = same_file::Handle::from_file(self.lock.try_clone()?)?;
+		let ours = same_file::Handle::from_file(self.0.try_clone()?)?;
 		match same_file::Handle::from_path(&at) {
 			Ok(theirs) => Ok(ours == theirs),
 			Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -37,11 +32,10 @@ impl Exclusive {
 	}
 }
 
-/// Hold the file at `path` open, waiting for any studio changing it alone,
-/// which does only briefly. Refuses a file with no lock file yet in a folder
-/// this studio cannot write, where it could not keep another from renaming
-/// the file away.
-pub fn share(path: &Path) -> anyhow::Result<Shared> {
+/// Lock the show at `path`, or `None` while another studio, or another
+/// holder in this one, has it. Refuses one with no lock file yet in a folder
+/// this studio cannot write, where it could not keep another from it.
+pub fn take(path: &Path) -> anyhow::Result<Option<Lock>> {
 	let at = at(path)?;
 	let lock = match create(&at) {
 		Ok(lock) => lock,
@@ -50,25 +44,40 @@ pub fn share(path: &Path) -> anyhow::Result<Shared> {
 		}
 		Err(err) => return Err(err).with_context(|| format!("opening {}", at.display())),
 	};
-	lock.lock_shared()
-		.with_context(|| format!("locking {}", at.display()))?;
-	Ok(Shared { _lock: lock })
-}
-
-/// Hold the file at `path` alone, or `None` if another studio has it open.
-pub fn take(path: &Path) -> anyhow::Result<Option<Exclusive>> {
-	let at = at(path)?;
-	let lock = create(&at).with_context(|| format!("opening {}", at.display()))?;
 	match lock.try_lock() {
-		Ok(()) => Ok(Some(Exclusive { lock })),
+		Ok(()) => Ok(Some(Lock(lock))),
 		Err(std::fs::TryLockError::WouldBlock) => Ok(None),
 		Err(std::fs::TryLockError::Error(err)) => Err(err).with_context(|| format!("locking {}", at.display())),
 	}
 }
 
-/// Opens `at`'s lock file, making it if missing, like the folder claim's.
-/// One it cannot write is opened to read, which locks just the same; with no
-/// lock file to open, the first error stands.
+/// How often [`wait`] looks: soon enough that a show reopens as its last
+/// studio ends, and rarely enough to cost nothing.
+const LOOK: Duration = Duration::from_millis(100);
+
+/// Lock the show at `path` as [`take`] does, waiting while another studio has
+/// it, with `held` true meanwhile, until nothing receives `held`. It looks
+/// again and again, since a wait in the system for the lock could not end then.
+pub async fn wait(path: &Path, held: &watch::Sender<bool>) -> anyhow::Result<Lock> {
+	loop {
+		let taken = take(path)?;
+		held.send_replace(taken.is_none());
+		if let Some(lock) = taken {
+			return Ok(lock);
+		}
+		tokio::select! {
+			// First, since the clock may be gone once the window is.
+			biased;
+			() = held.closed() => anyhow::bail!("{} is no longer waited for", path.display()),
+			() = kio::clock::sleep(LOOK) => {}
+		}
+	}
+}
+
+/// Opens `at`'s lock file, making it if missing.
+/// One it cannot write is opened to read, which locks just the same, but on
+/// NFS, where the lock then fails; with no lock file to open, the first error
+/// stands.
 fn create(at: &Path) -> std::io::Result<File> {
 	let err = match std::fs::OpenOptions::new()
 		.create(true)
@@ -93,7 +102,7 @@ fn read_only(err: &std::io::Error) -> bool {
 /// Where `path`'s lock file is: `.{name}.open` beside the file every link
 /// at `path` ends in, in its folder with links resolved, so each way of naming
 /// the file finds the same lock. It never ends in `.toml`, so it is never read
-/// as a show, nor names the folder claim's `.moq-studio.lock`.
+/// as a show.
 fn at(path: &Path) -> anyhow::Result<PathBuf> {
 	let file = crate::autosave::resolve(path).with_context(|| format!("reading {}", path.display()))?;
 	let name = file
@@ -116,83 +125,78 @@ fn at(path: &Path) -> anyhow::Result<PathBuf> {
 mod tests {
 	use super::*;
 
-	/// A file shared by any number of studios cannot be taken until each
-	/// lets go, through any link to it.
+	/// One holder at a time has a show, through any link to it.
 	#[test]
-	fn shares_until_taken() {
+	fn one_holder_at_a_time() {
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("show.toml");
-		let first = share(&path).unwrap();
-		let second = share(&path).unwrap();
+		let held = take(&path).unwrap().expect("free");
 		assert!(take(&path).unwrap().is_none());
-		drop(first);
 		#[cfg(unix)]
 		{
 			let link = dir.path().join("link.toml");
 			std::os::unix::fs::symlink(&path, &link).unwrap();
 			assert!(take(&link).unwrap().is_none(), "the link finds the same lock");
+			assert!(held.holds(&link).unwrap());
 		}
-		drop(second);
-		let taken = take(&path).unwrap().expect("free once no studio has it open");
-		assert!(take(&path).unwrap().is_none(), "held alone");
-		drop(taken);
+		assert!(!held.holds(&dir.path().join("other.toml")).unwrap());
+		drop(held);
+		assert!(take(&path).unwrap().is_some(), "free once let go");
 	}
 
-	/// A file with a long name has a lock, apart from the folder's claim.
+	/// A wait for a show ends once its holder lets go, saying meanwhile that
+	/// it is held, or once nobody waits any more.
+	#[tokio::test(start_paused = true)]
+	async fn waits_for_the_holder() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("show.toml");
+		let (waiting, held) = watch::channel(false);
+		let holder = take(&path).unwrap().expect("free");
+		let mut wait = std::pin::pin!(wait(&path, &waiting));
+		assert!(kio::clock::timeout(LOOK * 50, wait.as_mut()).await.is_err(), "held");
+		assert!(*held.borrow());
+		drop(holder);
+		let _lock = wait.await.unwrap();
+		assert!(!*held.borrow());
+		assert!(take(&path).unwrap().is_none(), "taken by the wait");
+
+		drop(held);
+		assert!(super::wait(&path, &waiting).await.is_err(), "nobody waits");
+	}
+
+	/// A file with a long name has a lock.
 	#[test]
-	fn locks_any_name() {
+	fn locks_a_long_name() {
 		let dir = tempfile::tempdir().unwrap();
 		let long = format!("{}.toml", "a".repeat(235));
-		std::fs::write(dir.path().join(&long), "").unwrap();
-		let _long = share(&dir.path().join(long)).unwrap();
-		let _shared = share(&dir.path().join("moq-studio")).unwrap();
-		let claim = File::create(dir.path().join(".moq-studio.lock")).unwrap();
-		claim.try_lock().expect("the folder claim is free");
+		assert!(take(&dir.path().join(long)).unwrap().is_some());
 	}
 
 	/// A lock file this account cannot write, as another account's under a
-	/// strict umask, is shared through a read-only handle, which still blocks
-	/// a rename.
+	/// strict umask, still locks, even in a folder it cannot write, where a
+	/// show with no lock file is refused.
 	#[cfg(unix)]
 	#[test]
-	fn shares_a_read_only_lock_file() {
+	fn locks_through_a_read_only_lock_file() {
 		use std::os::unix::fs::PermissionsExt;
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("show.toml");
-		drop(share(&path).unwrap());
-		let lock = at(&path).unwrap();
-		std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o444)).unwrap();
-		let shared = share(&path).unwrap();
-		assert!(take(&path).unwrap().is_none());
-		drop(shared);
-		assert!(take(&path).unwrap().is_some());
-	}
-
-	/// In a folder no studio may write, a file with no lock file is refused,
-	/// but one whose read-only lock file another studio made still opens and
-	/// still blocks a rename.
-	#[cfg(unix)]
-	#[test]
-	fn refuses_a_read_only_folder() {
-		use std::os::unix::fs::PermissionsExt;
-		let dir = tempfile::tempdir().unwrap();
-		let path = dir.path().join("show.toml");
-		drop(share(&path).unwrap());
+		drop(take(&path).unwrap());
 		let other = dir.path().join("other.toml");
 		std::fs::set_permissions(at(&path).unwrap(), std::fs::Permissions::from_mode(0o444)).unwrap();
 		std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
 		// Root writes it anyway, which leaves nothing to test.
 		let writable = std::fs::write(dir.path().join("probe"), "").is_ok();
 		let checked = (!writable).then(|| {
-			let shared = share(&path);
-			let taken = take(&path).map(|taken| taken.is_some());
-			(shared, taken, share(&other))
+			let held = take(&path);
+			let again = take(&path).map(|taken| taken.is_some());
+			(held, again, take(&other))
 		});
 		std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-		if let Some((shared, taken, other)) = checked {
-			let _shared = shared.expect("opens an existing lock file it cannot write");
-			assert!(!taken.unwrap(), "its lock still blocks a rename");
-			let err = other.expect_err("refuses with no lock file to share");
+		if let Some((held, again, other)) = checked {
+			let _held = held.unwrap().expect("opens an existing lock file it cannot write");
+			assert!(!again.unwrap(), "held");
+			let err = other.expect_err("refuses with no lock file");
 			assert!(format!("{err:#}").contains("read-only"), "{err:#}");
 		}
 	}

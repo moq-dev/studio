@@ -160,35 +160,6 @@ impl Collection {
 		scenes.chain([(Layer::top(), self.top.as_slice())])
 	}
 
-	/// Give each item the [identity](Item::id) of the one it was in `before`,
-	/// as a reload of the scene file, which makes each fresh, needs. Each
-	/// layer is matched with the one of its name, or a renamed scene with
-	/// the scene no longer there it shares the most items with, and their
-	/// items in order, as [`recognized`] matches them: a layer added or
-	/// removed among them, or one edited, leaves the rest themselves, even
-	/// two alike. An item none matches stays new.
-	pub fn recognize(&mut self, before: &Collection) {
-		recognized(&before.top, &mut self.top);
-		let mut gone: Vec<&Scene> = (before.scenes.iter())
-			.filter(|was| self.scene(&was.name).is_none())
-			.collect();
-		for scene in &mut self.scenes {
-			let was = match before.scene(&scene.name) {
-				Some(was) => was,
-				None => {
-					let shared = |was: &&Scene| recognized(&was.items, &mut scene.items.clone());
-					let most = (gone.iter().enumerate())
-						.map(|(at, was)| (shared(was), at))
-						.filter(|(shared, _)| *shared > 0)
-						.min_by_key(|(shared, at)| (std::cmp::Reverse(*shared), *at));
-					let Some((_, at)) = most else { continue };
-					gone.remove(at)
-				}
-			};
-			recognized(&was.items, &mut scene.items);
-		}
-	}
-
 	/// The scene recordings hold, or `None` for the program.
 	pub fn recorded(&self) -> Option<&str> {
 		let recorded = self.scenes.iter().find(|scene| scene.recorded);
@@ -833,8 +804,8 @@ impl Collection {
 }
 
 /// Parse a TOML file of this build's [`Collection::VERSION`], without its
-/// `version` key: the scene file, and the history and clipboard formats that
-/// carry its sources and items.
+/// `version` key: the scene file, and the clipboard format that carries its
+/// sources and items.
 pub(crate) fn versioned(text: &str) -> Result<toml::Table, Error> {
 	let mut table: toml::Table = toml::from_str(text).map_err(|err| Error::Format(err.to_string()))?;
 	let version = match table.remove("version") {
@@ -1274,11 +1245,6 @@ impl Id {
 	pub fn fresh() -> Self {
 		static NEXT: AtomicU64 = AtomicU64::new(0);
 		Self(NEXT.fetch_add(1, Ordering::Relaxed))
-	}
-
-	/// The number that names it, unique while the studio runs.
-	pub(crate) fn number(self) -> u64 {
-		self.0
 	}
 }
 
@@ -2388,75 +2354,6 @@ impl Default for Audio {
 	}
 }
 
-/// Give each item of `new` the identity of the one of `old` it was,
-/// returning how many it found: the longest run of items in order showing
-/// the same source at the same rect, then of the rest, the longest showing
-/// the same source, so two alike keep their order; then of the rest, out
-/// of order, as a reorder leaves them, one showing the same source at the
-/// same rect, then one showing the same source, each the nearest.
-pub(crate) fn recognized(old: &[Item], new: &mut [Item]) -> usize {
-	let mut taken = vec![false; old.len()];
-	let mut found = vec![false; new.len()];
-	let same = |same_rect: bool| {
-		move |was: &Item, item: &Item| was.source == item.source && (!same_rect || was.rect == item.rect)
-	};
-	for same_rect in [true, false] {
-		let left: Vec<usize> = (0..old.len()).filter(|&at| !taken[at]).collect();
-		let missing: Vec<usize> = (0..new.len()).filter(|&at| !found[at]).collect();
-		let same = same(same_rect);
-		for (was, at) in common(&left, &missing, |was, at| same(&old[was], &new[at])) {
-			new[at].id = old[was].id;
-			taken[was] = true;
-			found[at] = true;
-		}
-	}
-	for same_rect in [true, false] {
-		let same = same(same_rect);
-		for at in 0..new.len() {
-			if found[at] {
-				continue;
-			}
-			let was = (0..old.len())
-				.filter(|&was| !taken[was] && same(&old[was], &new[at]))
-				.min_by_key(|was| was.abs_diff(at));
-			if let Some(was) = was {
-				new[at].id = old[was].id;
-				taken[was] = true;
-				found[at] = true;
-			}
-		}
-	}
-	found.iter().filter(|&&found| found).count()
-}
-
-/// The pairs of the longest common subsequence of `a` and `b`, as `same`
-/// matches their elements, in order.
-pub(crate) fn common(a: &[usize], b: &[usize], same: impl Fn(usize, usize) -> bool) -> Vec<(usize, usize)> {
-	// How long the common run of `a[i..]` and `b[j..]` is.
-	let mut runs = vec![vec![0usize; b.len() + 1]; a.len() + 1];
-	for i in (0..a.len()).rev() {
-		for j in (0..b.len()).rev() {
-			runs[i][j] = match same(a[i], b[j]) {
-				true => runs[i + 1][j + 1] + 1,
-				false => runs[i + 1][j].max(runs[i][j + 1]),
-			};
-		}
-	}
-	let (mut i, mut j) = (0, 0);
-	let mut pairs = Vec::new();
-	while i < a.len() && j < b.len() {
-		if same(a[i], b[j]) && runs[i][j] == runs[i + 1][j + 1] + 1 {
-			pairs.push((a[i], b[j]));
-			(i, j) = (i + 1, j + 1);
-		} else if runs[i + 1][j] >= runs[i][j + 1] {
-			i += 1;
-		} else {
-			j += 1;
-		}
-	}
-	pairs
-}
-
 fn is_center(pan: &f32) -> bool {
 	*pan == 0.0
 }
@@ -2537,60 +2434,6 @@ mod tests {
 		collection.root(std::path::Path::new("/show"));
 		assert_eq!(collection.sources["logo"], image("/show/logo.png"));
 		assert_eq!(collection.sources["text"], Source::Text(Text::new("Hello")));
-	}
-
-	/// A reload of an unchanged file gives each item the identity it had,
-	/// two showing one source at one rect included; one the file adds under
-	/// them, or a rename of their scene, takes none from another.
-	#[test]
-	fn a_reload_recognizes_each_item() {
-		let mut before = Collection::new();
-		let color = Source::Color { color: Rgba([0; 4]) };
-		before.sources.insert("camera".into(), color.clone());
-		before.sources.insert("logo".into(), color);
-		let corner = Rect {
-			x: 10.0,
-			y: 10.0,
-			width: 20.0,
-			height: 20.0,
-		};
-		let camera = Item::new("camera", corner);
-		let copy = Item {
-			id: Id::fresh(),
-			..camera.clone()
-		};
-		let moved = Item::new("camera", Rect { x: 50.0, ..corner });
-		before.scenes[0].items = vec![camera, copy, moved];
-		before.top.push(Item::new("logo", corner));
-		let ids = |collection: &Collection| -> Vec<Id> {
-			let layers = collection.layers().flat_map(|(_, items)| items);
-			layers.map(|item| item.id).collect()
-		};
-
-		let mut reloaded = Collection::from_toml(&before.to_toml().unwrap()).unwrap();
-		assert!(
-			ids(&reloaded).iter().all(|id| !ids(&before).contains(id)),
-			"loaded fresh"
-		);
-		reloaded.recognize(&before);
-		assert_eq!(ids(&reloaded), ids(&before));
-
-		let mut edited = Collection::from_toml(&before.to_toml().unwrap()).unwrap();
-		edited.scenes[0].name = "Renamed".into();
-		edited.scenes[0].items.insert(0, Item::new("logo", corner));
-		edited.scenes[0].items[3].rect.y = 70.0;
-		edited.recognize(&before);
-		let added = edited.scenes[0].items[0].id;
-		assert!(!ids(&before).contains(&added), "an added layer is new");
-		assert_eq!(ids(&edited)[1..], ids(&before)[..]);
-
-		// Reordered by hand, the moved one is still itself, and the two alike
-		// keep their order, being indistinguishable.
-		let mut reversed = Collection::from_toml(&before.to_toml().unwrap()).unwrap();
-		reversed.scenes[0].items.reverse();
-		reversed.recognize(&before);
-		let was = ids(&before);
-		assert_eq!(ids(&reversed), [was[2], was[0], was[1], was[3]]);
 	}
 
 	fn example() -> Collection {

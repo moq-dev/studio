@@ -42,8 +42,7 @@ cargo run --release -p moq-studio --features capture,openh264
   [first launch](#first-launch) creates one in the app's storage, and opens
   straight into the studio. Name a show to open it instead:
   `moq-studio show.toml`. A show is its scene file, created as a new show if
-  it does not exist yet (unless a `show.history.toml` is still beside it,
-  which the studio leaves for you to move aside). Changes are saved to it a second after you stop
+  it does not exist yet. Changes are saved to it a second after you stop
   editing, with no save step.
 - Nothing is published until you [go live](#going-live) from the window, and
   you end the stream from it too. Until then the studio composes, previews,
@@ -139,15 +138,13 @@ last live under the pointer, and:
 - **New show** creates another show in the app's storage, named **My Show 2**
   and so on, and opens it.
 - **Open show file…** opens any scene file, where it is.
-- **Rename show…** renames the show's scene file, its history, and its
-  stream settings, and opens it again. Its recordings and clips keep their
-  names, and REVIEW still lists them: the stream settings note the show's
-  earlier names (`earlier`), which no other show takes, though the show can
-  take one back.
+- **Rename show…** renames the show's scene file and its stream settings, and
+  opens it again. Its recordings and clips keep their names, so REVIEW lists
+  them again only if the show takes its old name back.
 - **Export show copy…** saves the scenes as a scene file of its own, to share
   or keep under version control. In another folder, each file a source reads
-  is named from the root, so the copy reads the same files. Its
-  history and stream settings stay with the show.
+  is named from the root, so the copy reads the same files. Its stream
+  settings stay with the show.
 
 Each but the export ends the open show as quitting does (saving it, finishing
 a recording, and letting go of its relays, sources, and keys) before opening
@@ -159,13 +156,16 @@ renamed show that cannot open keeps its new name, and a new show opens in its
 place, saying why. The list is yours, kept with the app's settings rather than
 beside any show.
 
-Two studios can share a folder of shows: each locks `.moq-studio.lock` there
-while it names, makes, or renames a show, so neither takes a name the other is
-using or moves a file onto one of the other's. Both can edit the same show at
-once, but it is renamed only once no other studio has it open: each locks a
-`.<show file>.open` file beside the show while it has it open. So Studio
-refuses to open a show from a folder it cannot write unless that lock file is
-already there.
+Two studios can share a folder of shows, but only one at a time has a show
+open. A second one neither opens, writes, nor renames it, and says it is open
+in another window; launched with no show named, it waits for the last show to
+close there, then opens it, or closes if the show was renamed or deleted
+there: launch again to open it under its new name. Each locks a `.<show file>.open` file beside the show
+while it has it open, which the system unlocks when the studio ends, even in a
+crash; the file itself stays, and needs no cleaning up. So Studio refuses to
+open a show from a folder it cannot write unless that lock file is already
+there. A studio from before this kept a `.moq-studio.lock` in the folder too,
+which nothing uses now.
 
 ## The window
 
@@ -191,11 +191,10 @@ macOS the system's buttons and edges stay. It holds, from the left:
 
 - The show's name. Its menu has the scene file's path, [your
   shows](#your-shows) with New show, Open show file, Rename, and Export a
-  copy, **Reload the scene file**, **Copy the selected layer**, and
-  **Paste**.
+  copy, **Copy the selected layer**, and **Paste**.
 - Undo and redo, each naming under the pointer the edit it would step, and
-  the history (the clock), which lists every edit, newest first: pick one to
-  undo or redo back to just after it.
+  the history (the clock), which lists the last 100 edits since the show
+  opened, newest first: pick one to undo or redo back to just after it.
 - The pages: **STUDIO**, **MIX** and **REVIEW** while their [mods](#mods)
   are on, and **MODS**. In a window too narrow for their
   tabs, one button showing the page open lists them all.
@@ -272,8 +271,9 @@ left and the scenes and sound to columns beside the picture; and a narrow
 window stacks the scenes, the panic key, and the sound under the picture. The window is at least 640x600.
 
 A message about what the last action did shows over the bottom of the page
-for a few seconds, an error a little longer. A conflict with an outside edit
-to the scene file, or a failed save, shows over its top until it is settled.
+for a few seconds, an error a little longer. A failed save, such as one
+refused because the scene file changed outside the studio, shows over its top
+until one succeeds.
 An error with a place shows there instead: on the layer's row and in the
 inspector, on a scene's pad, or in Add, for ten seconds or until the next
 edit there succeeds.
@@ -536,13 +536,9 @@ you go live. A new relay or token is followed for broadcast sources and
 guests at once off air, and once the stream ends on air. The recordings
 folder (Settings, Recording) and the guests' room (Settings, Guests) are kept
 in the same file, as `recordings`, `room`, `room_key`, `join_page`, and
-`guest_expiry`, beside `earlier`, the names a renamed
-show had, whose recordings are still its own.
-
-Two studios with the same show open each save only the settings they
-changed, so neither overwrites the other's. When both change the same
-setting, the first save wins: the other studio's pane shows the winning
-value and a note saying its own change was not saved.
+`guest_expiry`. Studio reads the file as the show opens
+and replaces it as you change a setting, so edit it by hand only while the
+show is closed.
 
 ### Settings
 
@@ -596,7 +592,7 @@ and scenes of their own size take the program's. A page the mod added turns back
 Your mods are kept on this computer, beside your hotkeys, not in the show.
 A show that uses one, such as one with audio scenes or a sound the stream
 leaves out (other than a guest waiting under Add), switches it on
-as it opens, and so does an undo or reload that brings the feature back, so
+as it opens, and so does an undo that brings the feature back, so
 a feature never changes what goes out while its controls are hidden.
 
 ### Published scenes
@@ -1337,10 +1333,7 @@ default), and `delay`, in every audio scene holding it.
 `priority` (0 by default) ranks its tracks against the program's for
 viewers, and `toggle = true` lets each viewer switch it off.
 Scene files from before named them in a `published = [...]` list, which no
-longer loads: write a `[published.<name>]` table for each. A history saved
-before then that holds a publish edit fails to load the same way, naming
-`show.history.toml` beside the scene file: delete it to start a new history,
-so undo no longer reaches the edits before. A history without one loads.
+longer loads: write a `[published.<name>]` table for each.
 
 `portrait = true`, a top-level key, sends a portrait picture beside the
 landscape one (see [Both formats at once](#both-formats-at-once)). Meanwhile,
@@ -1415,25 +1408,21 @@ studio. A failed write shows over the page and
 is retried every second; until one succeeds, a crash loses every edit since the
 last write.
 
-The file can be edited by hand, or by another studio, while the studio runs.
-The studio looks at it every second and before each write. With no edits of
-its own unsaved, it reloads the change, as **Reload the scene file** does, which
-replaces even unsaved edits. If both sides changed, or the change cannot be
-loaded, the studio saves nothing until you pick **Keep the studio's**, which
-writes its version over the file, or **Take the file's**; quitting before you
-pick saves nothing. A file deleted while the studio runs is written again. One
-overwrite remains possible: a change saved in the instant between the studio's
-last look and its write replacing the file.
+Edit the file by hand only while the show is closed. Studio reads it once, as
+the show opens, and never writes over a change made outside it since: before
+each write it checks that the file still holds what it last read or wrote, and
+if not, it leaves the file alone and says it changed outside the studio. Until
+that is settled nothing you edit in the window is saved. To keep the file's
+version, quit and open the show again. To keep the window's, save it with
+**Export show copy…**, or move the changed file aside, and Studio writes its
+own in its place within a second, as it does for a file deleted while the show
+is open. One overwrite remains possible: a change saved in the instant between
+the studio's last check and its write replacing the file.
 
-The last 100 edits are written the same way beside the scene file, as
-`show.history.toml` for `show.toml`, after the scene file, and opening the
-scene file restores them, so undo reaches back past a restart. An undo or redo
-is saved like any other edit. An edit that no longer matches the scene file,
-such as after editing it by hand, is dropped with every older one, and the
-studio says how many as it opens. A history file that cannot be read stops the
-studio, naming the file; delete it to start a new history. The history holds
-whatever the scene file held, including removed sources, so check it too
-before sharing.
+Undo reaches back through the last 100 edits since the show opened, and is
+forgotten when it closes. A `show.history.toml` beside a show, from a studio
+that saved them, is neither read nor written, and can be deleted. It may hold
+sources since removed from the show, so check it before sharing the folder.
 
 ## Output
 
@@ -1465,7 +1454,7 @@ disabled and viewers move to the half size until the uplink recovers. A viewer
 joining a track whose newest group has grown heavy asks for a keyframe, and
 the encoder cuts one, so later viewers start near it.
 
-A new canvas size or frame rate, from Settings, an undo, or a reload,
+A new canvas size or frame rate, from Settings or an undo,
 takes effect live. A track never changes what it carries, so the old
 renditions' tracks end and new ones are listed in their place in a catalog
 update, on the same timeline, and viewers switch to them; the video pauses

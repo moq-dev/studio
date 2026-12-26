@@ -10,8 +10,7 @@
 //!   on its own. [`AudioScene`]s hold sounds and other audio scenes, apart
 //!   from cuts. It saves to a versioned TOML file that holds no credentials.
 //! - [`Edit`] is every change to a collection, built with a [`Draft`]. Each
-//!   one undoes itself, so a [`History`] undoes and redoes them and saves
-//!   beside the scene file. A [`Clip`] carries items or filters between
+//!   one undoes itself, so a [`History`] undoes and redoes them. A [`Clip`] carries items or filters between
 //!   scenes and collections as text.
 //! - [`source::Sources`] runs each source: a camera, display, window,
 //!   microphone, or system-audio capture (with the `capture` feature), a

@@ -11,8 +11,8 @@ and `room.guests.toml` writes durably sync file contents and parent directory
 metadata before/after atomic rename so power loss cannot wipe guest bans
 (`removed`/`generation`) or corrupt the room config.
 
-Non-goals: changing `show.toml` / `show.history.toml` storage (owned by
-[Simplify show storage to atomic show.toml and in-memory undo](/quest/m0/prune/simplify-show-storage.md))
+Non-goals: changing `show.toml` storage (done in
+[#456](https://github.com/moq-dev/studio/pull/456))
 or decoupling `Engine::state` into an actor (owned by
 [Decouple Engine state into actor, ArcSwap snapshot, and output ring](/quest/m1/perf/engine-actor-and-output-ring.md)).
 
@@ -61,5 +61,5 @@ Validation: `just ci` passes.
 
 ## Related
 
-- [Simplify show storage to atomic show.toml and in-memory undo](/quest/m0/prune/simplify-show-storage.md) - simplifies `autosave.rs` while keeping `autosave::write_file`
+- [#456](https://github.com/moq-dev/studio/pull/456) - simplified `autosave.rs` while keeping `autosave::write_file`
 - [Decouple Engine state into actor, ArcSwap snapshot, and output ring](/quest/m1/perf/engine-actor-and-output-ring.md) - future `Engine::state` lock redesign

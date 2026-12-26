@@ -3,58 +3,46 @@
 //! Every change to a collection is an [`Edit`]: a labelled list of
 //! [`Change`]s, each naming what it replaces as well as what replaces it. That
 //! makes an edit its own undo ([`Edit::inverse`]) and lets it refuse to apply
-//! to a collection that no longer holds what it expects, which is how a
-//! history saved beside an edited file finds the entries it can still replay.
+//! to a collection that no longer holds what it expects.
 //!
 //! Build an edit with a [`Draft`], which reads what each change replaces from
 //! the collection as the earlier changes left it.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-
-use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::Error;
 use crate::collection::{
-	Audio, AudioScene, Canvas, Collection, Filter, Id, Item, Layer, Published, Scene, Source, Transition, Video, common,
+	Audio, AudioScene, Canvas, Collection, Filter, Item, Layer, Published, Scene, Source, Transition, Video,
 };
 use crate::text::Text;
 
 /// One part of a collection, before and after an edit.
 ///
 /// `None` is absent: a change from `None` adds, and one to `None` removes.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "target", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Change {
 	/// A [`Collection::sources`] entry.
 	Source {
 		name: String,
-		#[serde(default, skip_serializing_if = "Option::is_none")]
 		before: Option<Source>,
-		#[serde(default, skip_serializing_if = "Option::is_none")]
 		after: Option<Source>,
 	},
 	/// A [`Collection::audio`] entry.
 	Audio {
 		name: String,
-		#[serde(default, skip_serializing_if = "Option::is_none")]
 		before: Option<Audio>,
-		#[serde(default, skip_serializing_if = "Option::is_none")]
 		after: Option<Audio>,
 	},
 	/// A [`Collection::video`] entry.
 	Video {
 		name: String,
-		#[serde(default, skip_serializing_if = "Option::is_none")]
 		before: Option<Video>,
-		#[serde(default, skip_serializing_if = "Option::is_none")]
 		after: Option<Video>,
 	},
 	/// A [`Collection::published`] entry.
 	Published {
 		name: String,
-		#[serde(default, skip_serializing_if = "Option::is_none")]
 		before: Option<Published>,
-		#[serde(default, skip_serializing_if = "Option::is_none")]
 		after: Option<Published>,
 	},
 	/// The scene at `index` of [`Collection::scenes`]. Adding one inserts it
@@ -62,9 +50,7 @@ pub enum Change {
 	/// name renames it.
 	Scene {
 		index: usize,
-		#[serde(default, skip_serializing_if = "Option::is_none")]
 		before: Option<Scene>,
-		#[serde(default, skip_serializing_if = "Option::is_none")]
 		after: Option<Scene>,
 	},
 	/// The item at `index` of `layer`. Adding one inserts it there, in front of
@@ -73,9 +59,7 @@ pub enum Change {
 	Item {
 		layer: Layer,
 		index: usize,
-		#[serde(default, skip_serializing_if = "Option::is_none")]
 		before: Option<Box<Item>>,
-		#[serde(default, skip_serializing_if = "Option::is_none")]
 		after: Option<Box<Item>>,
 	},
 	/// [`Collection::transition`].
@@ -163,62 +147,6 @@ impl Change {
 			| Self::Canvas { .. }
 			| Self::Portrait { .. }
 			| Self::AudioScenes { .. } => None,
-		}
-	}
-
-	/// The items it holds before, or after.
-	fn items_on(&self, before: bool) -> Vec<&Item> {
-		match self {
-			Self::Item { before: b, after, .. } => {
-				let side = if before { b } else { after };
-				side.iter().map(|item| &**item).collect()
-			}
-			Self::Scene { before: b, after, .. } => {
-				let side = if before { b } else { after };
-				side.iter().flat_map(|scene| &scene.items).collect()
-			}
-			_ => Vec::new(),
-		}
-	}
-
-	/// The items it holds before, then after, to give identities.
-	fn sides_mut(&mut self) -> (Vec<&mut Item>, Vec<&mut Item>) {
-		match self {
-			Self::Item { before, after, .. } => (
-				before.iter_mut().map(|item| &mut **item).collect(),
-				after.iter_mut().map(|item| &mut **item).collect(),
-			),
-			Self::Scene { before, after, .. } => (
-				before.iter_mut().flat_map(|scene| &mut scene.items).collect(),
-				after.iter_mut().flat_map(|scene| &mut scene.items).collect(),
-			),
-			_ => (Vec::new(), Vec::new()),
-		}
-	}
-
-	/// The identities `collection` holds where the items it replaces or
-	/// removes are, in their order.
-	fn held(&self, collection: &Collection) -> Vec<Id> {
-		match self {
-			Self::Item {
-				layer,
-				index,
-				before: Some(_),
-				..
-			} => {
-				let at = collection.items(layer).and_then(|items| items.get(*index));
-				at.map(|item| item.id).into_iter().collect()
-			}
-			Self::Scene {
-				index, before: Some(_), ..
-			} => {
-				let at = collection.scenes.get(*index);
-				at.into_iter()
-					.flat_map(|scene| &scene.items)
-					.map(|item| item.id)
-					.collect()
-			}
-			_ => Vec::new(),
 		}
 	}
 
@@ -488,8 +416,7 @@ fn splice<T: Clone + PartialEq>(
 }
 
 /// A labelled set of changes that is applied, undone, and redone whole.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Edit {
 	/// What the edit does, as the history lists it.
 	pub label: String,
@@ -498,14 +425,6 @@ pub struct Edit {
 }
 
 impl Edit {
-	/// Every item its changes hold, each change's before, then after.
-	fn items_mut(&mut self) -> impl Iterator<Item = &mut Item> {
-		self.changes.iter_mut().flat_map(|change| {
-			let (befores, afters) = change.sides_mut();
-			befores.into_iter().chain(afters)
-		})
-	}
-
 	/// The edit that undoes this one.
 	pub fn inverse(&self) -> Self {
 		Self {
@@ -1084,10 +1003,7 @@ impl Draft {
 
 /// What a collection was edited by, to undo and redo.
 ///
-/// Holds at most [`LIMIT`](Self::LIMIT) edits, dropping the oldest. Saved
-/// with [`to_toml`](Self::to_toml) beside the scene file and loaded with
-/// [`from_toml`](Self::from_toml), which keeps only the entries that still
-/// replay against the collection the file holds.
+/// Holds at most [`LIMIT`](Self::LIMIT) edits, dropping the oldest.
 #[derive(Clone, Debug, Default)]
 pub struct History {
 	entries: VecDeque<Entry>,
@@ -1101,21 +1017,6 @@ struct Entry {
 	edit: Edit,
 	/// The interaction that made it, so a drag is one entry.
 	gesture: Option<u64>,
-}
-
-/// The saved form of a [`History`].
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct File {
-	position: usize,
-	/// The identity of each item of each entry, in the order
-	/// [`Change::sides_mut`] lists them, as numbers that name one item
-	/// within the file, so a load tells an item moved or swapped from another
-	/// alike. A file without them loads each item as a new one.
-	#[serde(default, skip_serializing_if = "Vec::is_empty")]
-	ids: Vec<Vec<u64>>,
-	#[serde(default)]
-	entries: Vec<Edit>,
 }
 
 impl History {
@@ -1272,179 +1173,6 @@ impl History {
 			.find(|name| !collection.sources.contains_key(name) && !self.touches(name))
 			.expect("an unused name")
 	}
-
-	/// Serialize to the history file format, in the scene file's version,
-	/// since entries hold its sources, scenes, and items.
-	pub fn to_toml(&self) -> Result<String, Error> {
-		let mut entries: Vec<Edit> = self.entries().cloned().collect();
-		let ids = entries
-			.iter_mut()
-			.map(|edit| edit.items_mut().map(|item| item.id.number()).collect())
-			.collect();
-		let file = File {
-			position: self.position,
-			ids,
-			entries,
-		};
-		let body = toml::to_string(&file).map_err(|err| Error::Format(err.to_string()))?;
-		Ok(format!("version = {}\n\n{body}", Collection::VERSION))
-	}
-
-	/// Parse a history file saved beside the scene file that holds `collection`.
-	///
-	/// Keeps the entries that still replay against `collection`: an entry to
-	/// undo that no longer applies, such as after a hand edit of the scene
-	/// file, is dropped with every older one, and an entry to redo that no
-	/// longer applies is dropped with every newer one. Returns the history and
-	/// how many entries were dropped. A file that is not a history of this
-	/// version fails.
-	pub fn from_toml(text: &str, collection: &Collection) -> Result<(Self, usize), Error> {
-		let table = crate::collection::versioned(text)?;
-		let mut file = File::deserialize(table).map_err(|err| Error::Format(err.to_string()))?;
-		// Each number one item, under one new identity wherever it appears.
-		let mut ids: HashMap<u64, Id> = HashMap::new();
-		for (edit, numbers) in file.entries.iter_mut().zip(&file.ids) {
-			for (item, number) in edit.items_mut().zip(numbers) {
-				item.id = *ids.entry(*number).or_insert_with(Id::fresh);
-			}
-		}
-		if file.position > file.entries.len() {
-			return Err(Error::Format(format!(
-				"position {} is past the history's {} entries",
-				file.position,
-				file.entries.len()
-			)));
-		}
-		let total = file.entries.len();
-		let (undo, redo) = file.entries.split_at(file.position);
-
-		// Newest first, back to the first that no longer applies.
-		let mut state = collection.clone();
-		let undo = undo
-			.iter()
-			.rev()
-			.take(Self::LIMIT)
-			.take_while(|edit| state.apply(&edit.inverse()).is_ok())
-			.collect::<Vec<_>>();
-		let mut state = collection.clone();
-		let redo = redo
-			.iter()
-			.take(Self::LIMIT - undo.len())
-			.take_while(|edit| state.apply(edit).is_ok())
-			.collect::<Vec<_>>();
-
-		let entry = |edit: &Edit| Entry {
-			edit: edit.clone(),
-			gesture: None,
-		};
-		let mut history = Self {
-			position: undo.len(),
-			entries: undo.iter().rev().chain(&redo).map(|edit| entry(edit)).collect(),
-		};
-		history.align(collection);
-		let dropped = total - history.entries.len();
-		Ok((history, dropped))
-	}
-
-	/// Give the items each entry holds the [identities](Item::id) of the
-	/// items of `collection` they are, as a loaded history, whose items are
-	/// each fresh, needs, so an undo or a redo keeps each item's own: each
-	/// item an entry replaces or removes takes the identity the collection
-	/// has there, undone or redone to that entry, and so does every other
-	/// mention of it. It stops at an entry that no longer applies.
-	pub fn align(&mut self, collection: &Collection) {
-		let mut renames: HashMap<Id, Id> = HashMap::new();
-		let (undo, redo) = self.entries.make_contiguous().split_at_mut(self.position);
-		let mut state = collection.clone();
-		for entry in undo.iter().rev() {
-			if aligned(&mut state, &entry.edit.inverse(), &mut renames).is_err() {
-				break;
-			}
-		}
-		let mut state = collection.clone();
-		for entry in redo.iter() {
-			if aligned(&mut state, &entry.edit, &mut renames).is_err() {
-				break;
-			}
-		}
-		for entry in &mut self.entries {
-			for item in entry.edit.items_mut() {
-				if let Some(&id) = renames.get(&item.id) {
-					item.id = id;
-				}
-			}
-		}
-	}
-
-	/// Give the items of each entry here that `before` holds too, alike,
-	/// the identities they have there, as a reload of a history saved from
-	/// `before`, already [aligned](Self::align) with its collection, needs
-	/// for the items no layer shows, such as one removed, so an undo that
-	/// brings it back brings back the same item. Entries are matched in
-	/// order.
-	pub fn recognize(&mut self, before: &History, collection: &Collection) {
-		let shown: HashSet<Id> = collection
-			.layers()
-			.flat_map(|(_, items)| items)
-			.map(|item| item.id)
-			.collect();
-		let now: Vec<usize> = (0..self.entries.len()).collect();
-		let was: Vec<usize> = (0..before.entries.len()).collect();
-		let pairs = common(&was, &now, |was, now| {
-			before.entries[was].edit == self.entries[now].edit
-		});
-		let mut ids = HashMap::new();
-		for (was, now) in pairs {
-			let changes = before.entries[was]
-				.edit
-				.changes
-				.iter()
-				.zip(&self.entries[now].edit.changes);
-			for (old, new) in changes {
-				for side in [true, false] {
-					for (old, new) in old.items_on(side).into_iter().zip(new.items_on(side)) {
-						if !shown.contains(&new.id) {
-							ids.insert(new.id, old.id);
-						}
-					}
-				}
-			}
-		}
-		for entry in &mut self.entries {
-			for item in entry.edit.items_mut() {
-				if let Some(&id) = ids.get(&item.id) {
-					item.id = id;
-				}
-			}
-		}
-	}
-}
-
-/// Make `edit` to `state`, noting in `renames` the identity `state` has for
-/// each item it replaces or removes that the edit names otherwise.
-fn aligned(state: &mut Collection, edit: &Edit, renames: &mut HashMap<Id, Id>) -> Result<(), Error> {
-	for change in &edit.changes {
-		let mut change = change.clone();
-		let held = change.held(state);
-		let (befores, afters) = change.sides_mut();
-		for (item, id) in befores.into_iter().zip(held) {
-			// An item an earlier change put in place under the file's
-			// identity, before a later one named it, is the item named.
-			let id = renames.get(&id).copied().unwrap_or(id);
-			let named = *renames.entry(item.id).or_insert(id);
-			if named != id {
-				return Err(conflict(format!("`{}` is two items", item.source)));
-			}
-			item.id = id;
-		}
-		for item in afters {
-			if let Some(&id) = renames.get(&item.id) {
-				item.id = id;
-			}
-		}
-		change.apply(state)?;
-	}
-	Ok(())
 }
 
 #[cfg(test)]
@@ -2136,7 +1864,7 @@ mod tests {
 
 	/// Publishing a source and how viewers may treat it undo apart, a drag of
 	/// its priority is one entry, and removing the source stops publishing
-	/// it, all through a saved history.
+	/// it.
 	#[test]
 	fn publishing_undoes() {
 		let mut collection = collection();
@@ -2156,46 +1884,17 @@ mod tests {
 		commit(&mut collection, &mut history, draft, None);
 		assert!(collection.published.is_empty());
 
-		let text = history.to_toml().unwrap();
-		let (mut loaded, dropped) = History::from_toml(&text, &collection).unwrap();
-		assert_eq!(dropped, 0);
-		loaded.undo(&mut collection).unwrap();
-		assert_eq!(collection.published["red"], viewers(3));
-		loaded.undo(&mut collection).unwrap();
-		assert_eq!(collection.published["red"], Published::default());
-		loaded.undo(&mut collection).unwrap();
-		assert!(collection.published.is_empty());
-	}
-
-	/// A saved history reloads against the collection saved with it, undo and
-	/// redo intact.
-	#[test]
-	fn round_trips() {
-		let mut collection = collection();
-		let mut history = History::new();
-		for x in [1.0, 2.0, 3.0] {
-			drag(&mut collection, &mut history, x, None);
-		}
-		let mut draft = collection.draft("Remove red");
-		draft.remove_source("red").unwrap();
-		commit(&mut collection, &mut history, draft, None);
 		history.undo(&mut collection).unwrap();
-
-		let text = history.to_toml().unwrap();
-		assert!(text.starts_with("version = 1\n"), "{text}");
-		let (mut loaded, dropped) = History::from_toml(&text, &collection).unwrap();
-		assert_eq!(dropped, 0);
-		assert_eq!(loaded.position(), 3);
-		assert!(loaded.entries().eq(history.entries()));
-
-		loaded.redo(&mut collection).unwrap();
-		assert!(collection.sources.is_empty());
+		assert_eq!(collection.published["red"], viewers(3));
+		history.undo(&mut collection).unwrap();
+		assert_eq!(collection.published["red"], Published::default());
+		history.undo(&mut collection).unwrap();
+		assert!(collection.published.is_empty());
 	}
 
 	/// Over many edits of one layer, alike and not, moves, swaps, and changes
 	/// of source among them, an undo or a redo back to
-	/// any point brings back the items it had, each under its own identity,
-	/// before a reload and after one, whose history keeps those it loads.
+	/// any point brings back the items it had, each under its own identity.
 	#[test]
 	fn every_point_of_a_history_keeps_its_identities() {
 		let mut collection = collection();
@@ -2261,169 +1960,10 @@ mod tests {
 			history.seek(&mut collection, to).unwrap();
 			assert_eq!(ids(&collection), seen[to], "at {to}");
 		}
-
-		// After a reload every identity is new, but each item is still one
-		// item: each point holds the items it held, under one new identity
-		// each, an item moved or removed and put back included.
-		let text = history.to_toml().unwrap();
-		let mut collection = Collection::from_toml(&collection.to_toml().unwrap()).unwrap();
-		let (mut loaded, _) = History::from_toml(&text, &collection).unwrap();
-		let mut renamed: HashMap<crate::Id, crate::Id> = HashMap::new();
-		let mut taken: HashSet<crate::Id> = HashSet::new();
-		for _ in 0..80 {
-			let to = next(total + 1);
-			loaded.seek(&mut collection, to).unwrap();
-			for (was, now) in seen[to].iter().zip(ids(&collection)) {
-				match renamed.get(was) {
-					Some(&had) => assert_eq!(had, now, "at {to} after a reload"),
-					None => {
-						assert!(taken.insert(now), "at {to}, two items under one identity");
-						renamed.insert(*was, now);
-					}
-				}
-			}
-		}
-	}
-
-	/// A history loaded beside a reloaded scene file gives each item the
-	/// identity its collection gives it, so an undo or a redo keeps it: a
-	/// moved item stays itself, and a removed or added one comes back the
-	/// same each time.
-	#[test]
-	fn a_loaded_history_keeps_each_identity() {
-		let mut collection = collection();
-		let mut history = History::new();
-		drag(&mut collection, &mut history, 1.0, None);
-		let mut draft = collection.draft("Add blue");
-		draft.set_source("blue", Some(color([0, 0, 255, 255]))).unwrap();
-		let blue = Item::new("blue", Rect::fill(&collection.canvas));
-		draft.insert_item(&main(), 1, blue).unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		let mut draft = collection.draft("Remove red");
-		draft.remove_item(&main(), 0).unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		history.undo(&mut collection).unwrap();
-
-		let mut reloaded = Collection::from_toml(&collection.to_toml().unwrap()).unwrap();
-		let (mut loaded, dropped) = History::from_toml(&history.to_toml().unwrap(), &reloaded).unwrap();
-		assert_eq!(dropped, 0);
-		let ids = |collection: &Collection| {
-			collection.scenes[0]
-				.items
-				.iter()
-				.map(|item| item.id)
-				.collect::<Vec<_>>()
-		};
-		let (red, blue) = (ids(&reloaded)[0], ids(&reloaded)[1]);
-		loaded.undo(&mut reloaded).unwrap();
-		assert_eq!(ids(&reloaded), [red], "blue undone");
-		loaded.undo(&mut reloaded).unwrap();
-		assert_eq!(ids(&reloaded), [red], "the move undone");
-		loaded.seek(&mut reloaded, 3).unwrap();
-		assert_eq!(ids(&reloaded), [blue], "red removed, blue added back");
-		loaded.undo(&mut reloaded).unwrap();
-		assert_eq!(ids(&reloaded), [red, blue], "red back");
-	}
-
-	/// Aligning past a swap, whose first replacement puts an item in place
-	/// before the second names it, goes on to the edits before it.
-	#[test]
-	fn a_loaded_history_aligns_past_a_swap() {
-		let mut collection = collection();
-		collection.sources.insert("blue".into(), color([0, 0, 255, 255]));
-		let fill = Rect::fill(&collection.canvas);
-		let items = &mut collection.scenes[0].items;
-		items.push(Item::new("blue", fill));
-		items.push(Item::new("red", Rect { x: 1.0, ..fill }));
-		let mut history = History::new();
-		let set = |collection: &mut Collection, history: &mut History, at: usize, x: f32| {
-			let mut draft = collection.draft("Edit");
-			let mut item = collection.scenes[0].items[at].clone();
-			item.rect.y = x;
-			draft.set_item(&main(), at, item).unwrap();
-			commit(collection, history, draft, None);
-		};
-		set(&mut collection, &mut history, 2, 5.0);
-		set(&mut collection, &mut history, 1, 5.0);
-		let mut draft = collection.draft("Swap");
-		let items = &collection.scenes[0].items;
-		let (one, two) = (items[0].clone(), items[1].clone());
-		draft.set_item(&main(), 0, Item { rect: one.rect, ..two }).unwrap();
-		draft
-			.set_item(
-				&main(),
-				1,
-				Item {
-					rect: Rect { y: 9.0, ..one.rect },
-					..one
-				},
-			)
-			.unwrap();
-		commit(&mut collection, &mut history, draft, None);
-
-		let mut reloaded = Collection::from_toml(&collection.to_toml().unwrap()).unwrap();
-		let (mut loaded, _) = History::from_toml(&history.to_toml().unwrap(), &reloaded).unwrap();
-		let third = reloaded.scenes[0].items[2].id;
-		for _ in 0..3 {
-			loaded.undo(&mut reloaded).unwrap();
-		}
-		assert_eq!(
-			reloaded.scenes[0].items[2].id, third,
-			"the first edit undone keeps its item"
-		);
-	}
-
-	/// A history reloaded unchanged takes the identities of the items it
-	/// held before that no layer shows, so an undo of a removal after a
-	/// reload brings back the same item.
-	#[test]
-	fn a_reloaded_history_keeps_what_it_removed() {
-		let mut collection = collection();
-		let mut history = History::new();
-		let red = collection.scenes[0].items[0].id;
-		let mut draft = collection.draft("Remove red");
-		draft.remove_item(&main(), 0).unwrap();
-		commit(&mut collection, &mut history, draft, None);
-
-		let mut reloaded = Collection::from_toml(&collection.to_toml().unwrap()).unwrap();
-		reloaded.recognize(&collection);
-		let (mut loaded, _) = History::from_toml(&history.to_toml().unwrap(), &reloaded).unwrap();
-		loaded.recognize(&history, &reloaded);
-		loaded.undo(&mut reloaded).unwrap();
-		assert_eq!(reloaded.scenes[0].items[0].id, red);
-	}
-
-	/// After a hand edit, an entry the scene file no longer matches is dropped
-	/// with everything older, and the newer ones still undo.
-	#[test]
-	fn drops_what_no_longer_replays() {
-		let mut collection = collection();
-		let mut history = History::new();
-		drag(&mut collection, &mut history, 1.0, None);
-		let mut draft = collection.draft("Add blue");
-		draft.set_source("blue", Some(color([0, 0, 255, 255]))).unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		let mut draft = collection.draft("Add green");
-		draft.set_source("green", Some(color([0, 255, 0, 255]))).unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		history.undo(&mut collection).unwrap();
-		let text = history.to_toml().unwrap();
-
-		// By hand: red moved again, and green added, so neither the first
-		// entry nor the one to redo replays.
-		let mut edited = collection.clone();
-		edited.scenes[0].items[0].rect.x = 50.0;
-		edited.sources.insert("green".into(), color([0, 255, 0, 255]));
-		let (mut loaded, dropped) = History::from_toml(&text, &edited).unwrap();
-		assert_eq!(dropped, 2);
-		assert_eq!(loaded.position(), 1);
-		assert_eq!(loaded.entries().next().unwrap().label, "Add blue");
-		loaded.undo(&mut edited).unwrap();
-		assert!(!edited.sources.contains_key("blue"));
 	}
 
 	/// A change from outside, such as a guest joining, drops nothing to redo,
-	/// and undo and redo pass over it, here or after a reload.
+	/// and undo and redo pass over it.
 	#[test]
 	fn an_outside_edit_keeps_the_history_around_it() {
 		let mut collection = collection();
@@ -2444,13 +1984,6 @@ mod tests {
 		assert_eq!(collection.scenes[0].items[0].rect.x, 2.0);
 		history.seek(&mut collection, 0).unwrap();
 		assert_eq!(collection.scenes[0].items[0].rect.x, 0.0);
-		assert!(collection.sources.contains_key("guest"));
-
-		// The scene file now holds the guest, and the whole history still replays.
-		let (mut loaded, dropped) = History::from_toml(&history.to_toml().unwrap(), &collection).unwrap();
-		assert_eq!(dropped, 0);
-		loaded.seek(&mut collection, 2).unwrap();
-		assert_eq!(collection.scenes[0].items[0].rect.x, 2.0);
 		assert!(collection.sources.contains_key("guest"));
 	}
 
@@ -2496,18 +2029,5 @@ mod tests {
 		assert_eq!(collection, before);
 		assert_eq!(history.unused_name(&collection, "blue"), "blue 2");
 		assert_eq!(history.unused_name(&collection, "red"), "red 2");
-	}
-
-	#[test]
-	fn refuses_a_file_that_is_not_a_history() {
-		let collection = collection();
-		for text in [
-			"",
-			"version = 2\nposition = 0",
-			"version = 1\nposition = 1",
-			"version = 1",
-		] {
-			assert!(History::from_toml(text, &collection).is_err(), "{text}");
-		}
 	}
 }

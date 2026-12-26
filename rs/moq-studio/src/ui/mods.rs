@@ -306,8 +306,8 @@ impl Panels {
 
 	/// Switch on each mod the show uses, saying so if `say`, and turn from a
 	/// page or pane whose mod is off. Run as the show opens, and before each
-	/// frame draws, so an undo, a reload, or an outside edit that brings a
-	/// feature back brings its UI.
+	/// frame draws, so an undo that brings a feature back brings
+	/// its UI.
 	pub(super) fn follow_mods(&mut self, say: bool) {
 		let mut used = used(&self.engine.state.lock().unwrap());
 		if self.room_set() {

@@ -47,6 +47,8 @@ enum Open {
 	},
 	/// The kit's gallery, with a sheet open over it or not.
 	Kit { sheet: bool },
+	/// The page a show opens from, waiting for another studio to close it.
+	Held,
 }
 
 /// Where a view turns the studio.
@@ -86,6 +88,9 @@ enum View {
 	Published,
 	/// The edit history, under the title bar's undo, after an edit.
 	History,
+	/// Studio after an edit it cannot save, as the scene file changed outside
+	/// it.
+	Unsaved,
 	/// Studio with the pointer on a scene's pad, which shows its ⋯ button.
 	PadHover,
 	/// Studio asking whether to remove a scene holding two sources, from its
@@ -448,6 +453,11 @@ views! {
 	review_markers: Still, on_show(View::Review { picked: true, replays: false, markers: true });
 	/// The edit history, open under undo.
 	history: Still, on_show(View::History);
+	/// A second launch, waiting for the first to close the show.
+	held: Still, Open::Held;
+	/// An edit that cannot be saved, as the scene file changed outside the
+	/// studio: why, and how to keep it, over the page.
+	unsaved: Still, on_show(View::Unsaved);
 	/// The health dot's details off air: the encoders and their timings.
 	health: Live, on_show(View::Health);
 	/// Settings, Show: the format, the canvas size and frame rate by name,
@@ -494,7 +504,7 @@ views! {
 	/// The palette finding a setting by its name.
 	palette_setting: Still, on_show(View::Palette("frame"));
 	/// The show's menu: its file, the other recent shows to switch to, New
-	/// show, Open show file, Rename, Export a copy, Reload, Copy, and Paste.
+	/// show, Open show file, Rename, Export a copy, Copy, and Paste.
 	show_menu: Still, on_show(View::ShowMenu);
 	/// On air, switching shows is dimmed, and says to end the stream first.
 	show_menu_live: Live, relayed(View::ShowMenuLive);
@@ -630,14 +640,12 @@ impl Relay {
 	}
 }
 
-/// Start the studio by `launch` on `show.toml`, without the history an
-/// earlier draw's edits left, streaming as `stream` sets.
+/// Start the studio by `launch` on `show.toml`, streaming as `stream` sets.
 fn start(launch: engine::Launch, stream: stream::Stream, runtime: &tokio::runtime::Runtime) -> App {
-	let _ = std::fs::remove_file("show.history.toml");
-	let (autosave, loaded) = autosave::Autosave::open("show.toml".into()).unwrap();
+	let (autosave, collection) = autosave::Autosave::open("show.toml".into()).unwrap();
 	App::Starting(
 		runtime
-			.block_on(engine::Engine::start(launch, autosave, loaded))
+			.block_on(engine::Engine::start(launch, autosave, collection))
 			.unwrap(),
 		Box::new(stream),
 	)
@@ -3460,8 +3468,11 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 	if let &Open::Kit { sheet } = open {
 		return gallery(gpu, sheet);
 	}
+	if let Open::Held = open {
+		return waiting(gpu);
+	}
 	let app = match open {
-		Open::Kit { .. } => unreachable!("drawn without an engine"),
+		Open::Kit { .. } | Open::Held => unreachable!("drawn without an engine"),
 		Open::Studio { show, view, relay, .. } => {
 			let mut text = match view {
 				View::FirstLaunch | View::Refused => show::first(moq_scene::Canvas::default(), true)
@@ -3557,6 +3568,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		| View::Going
 		| View::Said(_)
 		| View::History
+		| View::Unsaved
 		| View::PadHover
 		| View::RemovePrompt
 		| View::ShowMenu
@@ -3847,10 +3859,27 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			harness.get_by_label("History").click();
 			harness.run_steps(4);
 		}
+		View::Unsaved => {
+			let theirs = std::fs::read_to_string("show.toml").unwrap() + "\n# Edited by hand.\n";
+			std::fs::write("show.toml", &theirs).unwrap();
+			harness
+				.get_all(by().label_contains("Mute "))
+				.next()
+				.expect("a sound to mute")
+				.click();
+			harness.run_steps(2);
+			engine.save().expect_err("saved over an outside edit");
+			assert_eq!(std::fs::read_to_string("show.toml").unwrap(), theirs);
+			harness.run_steps(4);
+		}
 		_ => {}
 	}
 	fresh_glyphs(&mut harness);
 	let image = harness.render().unwrap();
+	if let View::Unsaved = view {
+		// Out of the way now it is drawn, so quitting saves.
+		std::fs::remove_file("show.toml").unwrap();
+	}
 	drop(controls);
 	drop(harness);
 	quit(engine, &started, runtime);
@@ -3951,6 +3980,22 @@ fn gallery(gpu: &engine::Gpu, sheet: bool) -> image::RgbaImage {
 			crate::kit::gallery::Gallery::new(fx, sheet)
 		});
 	// Enough for the popover and the sheet to settle where they open.
+	harness.run_steps(4);
+	harness.render().unwrap()
+}
+
+/// Draw the page a show opens from, waiting for another studio to close it.
+fn waiting(gpu: &engine::Gpu) -> image::RgbaImage {
+	let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render_state(gpu));
+	let mut installed = false;
+	let mut harness = Harness::builder().with_size(SIZE).renderer(renderer).build_ui(|ui| {
+		// Its fonts are there from the next frame.
+		if !std::mem::replace(&mut installed, true) {
+			crate::kit::install(ui.ctx());
+			return;
+		}
+		crate::draw_opening(ui, "My Show", true);
+	});
 	harness.run_steps(4);
 	harness.render().unwrap()
 }
