@@ -60,6 +60,10 @@ struct Studio {
 	queue: wgpu::Queue,
 	/// Advances the bus, which meters each source's strip.
 	mixer: moq_scene::source::Mixer,
+	/// How far it has.
+	mixed: u64,
+	/// When the bus mixes its first frame.
+	start: Instant,
 	helper: Helper,
 	_origin: moq_net::origin::Producer,
 	_dir: tempfile::TempDir,
@@ -116,7 +120,8 @@ impl Studio {
 		let (origin, driver) = moq_net::origin::Producer::new(Default::default());
 		tokio::spawn(moq_net::clock::run(driver));
 		let (bus, driver) = moq_audio::bus::Bus::new(Default::default()).unwrap();
-		let (mixer, mixed) = moq_scene::source::Mixer::new(driver, kio::clock::now());
+		let start = kio::clock::now();
+		let (mixer, mixed) = moq_scene::source::Mixer::new(driver, start);
 		let helper = Helper::new(program, profile, adapter, &device, &queue);
 		let mut sources = Sources::new(Context {
 			bus,
@@ -141,11 +146,20 @@ impl Studio {
 			device,
 			queue,
 			mixer,
+			mixed: 0,
+			start,
 			helper,
 			_origin: origin,
 			_dir: dir,
 			_profile: None,
 		}
+	}
+
+	/// Mix the bus up to now, as the studio's audio clock does.
+	fn mix(&mut self) {
+		let due = self.start.elapsed().as_millis() as u64 * 48;
+		self.mixer.advance((due - self.mixed) as usize);
+		self.mixed = due;
 	}
 
 	/// Restart the source `name`, as its Reload button does.
@@ -296,7 +310,7 @@ async fn a_page_draws_and_plays() {
 		let deadline = Instant::now().saturating_add(TIMEOUT);
 		while strip.level().peak() <= 0.0 {
 			assert!(Instant::now() < deadline, "the page's tone never reached the bus");
-			studio.mixer.advance(480);
+			studio.mix();
 			kio::clock::sleep(Duration::from_millis(10)).await;
 		}
 	})

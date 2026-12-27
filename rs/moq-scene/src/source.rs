@@ -1081,10 +1081,8 @@ impl Driver {
 			channels: bus.layout.channels(),
 			..Default::default()
 		};
-		let mut input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
-		input.format = moq_audio::Format::F32;
 		let strip = self.strip.clone().expect("browser sources have a strip");
-		let sound = self.context.bus.live(input, strip)?;
+		let sound = crate::browser::Sound::new(self.writer(strip, STRETCH)?);
 		crate::browser::run(helper, open, page, &self.picture, Some(sound), &self.status).await
 	}
 
@@ -1798,9 +1796,9 @@ impl Driver {
 		options
 	}
 
-	/// A writer into the bus for decoded sound, as [`sounds`](Self::sounds)
-	/// and broadcasts decode it, through `strip`, whose sound may trail its
-	/// moments by `stretch`.
+	/// A writer into the bus for a page's sound, or for decoded sound, as
+	/// [`sounds`](Self::sounds) and broadcasts decode it, through `strip`, whose
+	/// sound may trail its moments by `stretch`.
 	fn writer(&self, strip: Strip, stretch: Duration) -> Result<Writer, Error> {
 		let bus = self.context.bus.config();
 		let mut input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);

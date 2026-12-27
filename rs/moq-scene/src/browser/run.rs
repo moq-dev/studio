@@ -13,11 +13,10 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use moq_audio::bus::Live as Sound;
-
 use super::layers::{Gpu, Layers, Surface};
 use super::outbox::Commands;
 use super::protocol::{Area, Channel, Command, Event, Id, Layer, Open, Start};
+use super::sound::Sound;
 use super::{ARG, Helper, Page, Paint};
 use crate::Error;
 use crate::source::{Mailbox, Status};
@@ -171,11 +170,11 @@ impl Routes {
 		}
 	}
 
-	/// Play page `id`'s `samples`.
-	fn play(&mut self, id: Id, samples: &[f32]) {
+	/// Play page `id`'s `samples`, stamped `pts` milliseconds.
+	fn play(&mut self, id: Id, pts: i64, samples: &[f32]) {
 		let Some(route) = self.pages.get_mut(&id) else { return };
 		if let Some(sound) = &mut route.sound
-			&& let Err(err) = sound.write(bytemuck::cast_slice(samples))
+			&& let Err(err) = sound.play(pts, samples)
 		{
 			self.end(id, format!("the page's sound: {err}"));
 		}
@@ -723,7 +722,7 @@ fn deliver(
 				});
 			}
 			Event::Popup(id, area) => routes.lock().unwrap().place(id, area),
-			Event::Audio(id, samples) => routes.lock().unwrap().play(id, &samples),
+			Event::Audio(id, pts, samples) => routes.lock().unwrap().play(id, pts, &samples),
 			Event::Copied(text) => routes.lock().unwrap().copied = Some(text),
 			Event::Failed(id, reason) => routes.lock().unwrap().end(id, reason),
 			Event::Fatal(reason) => return Err(reason),

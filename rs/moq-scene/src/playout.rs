@@ -172,6 +172,8 @@ pub(crate) struct Writer {
 	/// channel glides onto, so a channel that sped up is never thought fuller
 	/// than it is.
 	end: i128,
+	/// The latest bus position the sound [offered](Self::offer) so far runs to.
+	tail: i128,
 }
 
 impl Writer {
@@ -185,6 +187,7 @@ impl Writer {
 			mixed,
 			stretch,
 			end: 0,
+			tail: 0,
 		}
 	}
 
@@ -252,6 +255,37 @@ impl Writer {
 				return Ok(());
 			}
 		}
+	}
+
+	/// Write as much of `data` to sound at `sounds` as fits now, dropping the
+	/// rest, for a stretching channel fed by a caller that cannot wait.
+	///
+	/// Its sound follows and glides as [`write`](Self::write)'s does. What is
+	/// past the bus's reach does not fit, nor what would leave more waiting
+	/// than a channel trailing by its stretch holds, as a flood would.
+	pub(crate) fn offer(&mut self, sounds: Instant, data: &[u8]) -> Result<(), moq_audio::Error> {
+		let position = self.position(sounds);
+		let reach = self.frames(bus::REACH) as i128;
+		// The bus cannot advance while its position is borrowed, so the room
+		// counted here is still there for the write.
+		let next = self.mixed.position.borrow();
+		let mixed = *next as i128;
+		let tail = self.tail.max(mixed).max(position);
+		let held = self.frames(self.stretch) as i128 + reach;
+		let room = (mixed + reach - position).min(mixed + held - tail);
+		let take = room.min((data.len() / self.stride) as i128);
+		if take > 0 {
+			self.channel
+				.write(position.max(0) as u64, &data[..take as usize * self.stride])?;
+			self.tail = tail + take;
+		}
+		Ok(())
+	}
+
+	/// How long `data` sounds.
+	pub(crate) fn duration(&self, data: &[u8]) -> Duration {
+		let frames = (data.len() / self.stride) as u64;
+		Duration::from_nanos(frames * 1_000_000_000 / u64::from(self.rate))
 	}
 
 	/// Write `data` to sound exactly at `sounds`, handed over [`WRITE_LEAD`] ahead.

@@ -145,8 +145,9 @@ pub(crate) enum Event {
 	Pixels(Id, Layer, Pixels),
 	/// A page's popup opened or moved to this area of its view, or closed.
 	Popup(Id, Option<Area>),
-	/// Interleaved samples at the [`Open`] rate and channel count.
-	Audio(Id, Vec<f32>),
+	/// When the page presents these samples, in milliseconds on CEF's clock,
+	/// and the samples, interleaved at the [`Open`] rate and channel count.
+	Audio(Id, i64, Vec<f32>),
 	/// The text a [`Input::Copy`] or [`Input::Cut`] took from a page, for the
 	/// studio's clipboard.
 	Copied(String),
