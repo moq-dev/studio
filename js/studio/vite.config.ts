@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { defineConfig } from "vite";
 import { worklet } from "../../moq/js/common/vite-plugin-worklet.ts";
 
@@ -10,6 +11,12 @@ export default defineConfig({
 		target: "esnext",
 		// @moq/publish's capture and encode pipeline is most of the page, in one chunk.
 		chunkSizeWarningLimit: 1024,
+		rolldownOptions: {
+			input: {
+				producer: resolve(import.meta.dirname, "index.html"),
+				join: resolve(import.meta.dirname, "join/index.html"),
+			},
+		},
 	},
 	optimizeDeps: {
 		// A prebuilt wasm module, which the dev server's dependency scan cannot bundle.

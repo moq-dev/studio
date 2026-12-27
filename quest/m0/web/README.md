@@ -2,9 +2,9 @@
 
 ## Goal
 
-One lean TypeScript + `@moq/signals` + Vite web application (`js/studio`,
-evolving `js/join`) serves both **producers** (`/`) and **remote guests**
-(`/join`), giving creators and teams a fast, zero-install live production
+One lean TypeScript + `@moq/signals` + Vite web application (`js/studio`)
+serves both **producers** (`/`) and **remote guests** (`/join`), giving
+creators and teams a fast, zero-install live production
 console over the mixer's HTTP/WS control API and MoQ media tracks.
 
 Non-goals: heavy frontend frameworks (React/Solid), offline WASM video
@@ -13,5 +13,5 @@ browser `getUserMedia` / `getDisplayMedia` + `@moq/room`.
 
 ## Plan
 
-Preserve and harden the working guest join page first, then build the
-producer console around the mixer's HTTP/WS API and `@moq/watch` / `@moq/room`.
+Keep the guest join page at `/join/` and build the producer console at
+`/` around the mixer's HTTP/WS API and `@moq/watch` / `@moq/room`.

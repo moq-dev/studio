@@ -14,7 +14,7 @@ import { Effect, Signal } from "@moq/signals";
 import * as Watch from "@moq/watch";
 import * as Feed from "./feed.ts";
 import type { Link } from "./link.ts";
-import { element, fail, forget, read, remember } from "./page.ts";
+import { element, fail, forget, read, remember, sessionErrors } from "./page.ts";
 import * as Renew from "./renew.ts";
 
 /** Where the fragment is kept once it leaves the address bar, so a reload rejoins. */
@@ -53,13 +53,23 @@ function join(link: Link, preferences: JoinPreferences): () => void {
 	const tokens = new Signal<readonly string[]>([link.jwt]);
 	const connection = new Net.Connection({ url: link.url, versions: [Renew.VERSION], tokens, enabled: true });
 	signals.cleanup(() => connection.close());
+	const renewalError = new Signal<Error | undefined>(undefined);
 
-	const renewal = Renew.follow(connection.origin, Renew.path(link.name, link.generation), (jwt) => {
-		tokens.set([jwt]);
-		// So joining again, or a reload, uses the newest token once the link's has expired.
-		link.jwt = jwt;
-		remember(STORED, link);
-	});
+	const renewal = Renew.follow(
+		connection.origin,
+		Renew.path(link.name, link.generation),
+		(jwt) => {
+			renewalError.set(undefined);
+			tokens.set([jwt]);
+			// So joining again, or a reload, uses the newest token once the link's has expired.
+			link.jwt = jwt;
+			remember(STORED, link);
+		},
+		{
+			onError: (error) => renewalError.set(error instanceof Error ? error : new Error(String(error))),
+			onClose: () => renewalError.set(undefined),
+		},
+	);
 	signals.cleanup(() => renewal.close());
 
 	// The program, with everyone's sound but the guest's own, so they hear no echo of themselves.
@@ -142,24 +152,15 @@ function join(link: Link, preferences: JoinPreferences): () => void {
 		const status = effect.get(connection.status);
 		element("status").textContent = status.charAt(0).toUpperCase() + status.slice(1);
 		element("status-dot").className = `dot ${status}`;
-		const failures = [
-			["video source", effect.get(show.video.source.out.error)],
-			["video decoder", effect.get(show.video.out.error)],
-			["audio source", effect.get(show.audio.source.out.error)],
-			["audio decoder", effect.get(show.audio.out.error)],
-			["video renderer", effect.get(show.renderer.out.error)],
-		] as const;
-		const connectionError = effect.get(connection.error);
-		const playback = failures.find(([, error]) => error);
-		const error = connectionError
-			? `Connection failed: ${connectionError.message}`
-			: playback
-				? `Return feed ${playback[0]} failed: ${playback[1]?.message}. Leave and rejoin to try again.`
-				: undefined;
-		const pageError = element("error");
-		pageError.textContent = error ?? "";
-		pageError.hidden = error === undefined;
 	});
+	sessionErrors(signals, connection.error, renewalError, [
+		["broadcast", show.broadcast.out.error],
+		["video source", show.video.source.out.error],
+		["video decoder", show.video.out.error],
+		["audio source", show.audio.source.out.error],
+		["audio decoder", show.audio.out.error],
+		["video renderer", show.renderer.out.error],
+	]);
 
 	const toggles = [
 		["camera", local.camera.enabled],

@@ -73,7 +73,7 @@ Settled 2026-12-27 (delegated by the maintainer with "you decide"):
   show isolates GPU/encoder failures and scales horizontally in containers.
 - **Crate & package layout:** ✅ keep `rs/moq-studio` as the headless daemon
   binary, `rs/moq-scene` and `rs/moq-egress` as reusable libraries, and
-  evolve `js/join` into `js/studio` serving both `/` (producer) and `/join`
+  build `js/studio` serving both `/` (producer) and `/join`
   (guest) using TypeScript + `@moq/signals` + Vite, matching `moq/js/*`
   (rejected: renaming the daemon `moq-mixer`; adopting React/Solid).
 - **Audio model:** ✅ collapse multi-bus `[[audio_scenes]]` DAG routing and

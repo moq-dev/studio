@@ -37,19 +37,19 @@ use url::Url;
 
 use crate::engine::Engine;
 
-/// The domain `.github/workflows/join.yml` deploys `js/join` to.
+/// The domain `.github/workflows/join.yml` deploys `js/studio` to.
 const JOIN_PAGE: &str = "https://join.studio.moq.dev/";
 
 /// The prefix of each guest's renewed tokens, which the room's announcements
-/// hide; [`Room::renewal_path`] names the rest. `js/join` reads the same path.
+/// hide; [`Room::renewal_path`] names the rest. `js/studio` reads the same path.
 const RENEW: &str = ".renew";
 
-/// The track holding a guest's renewed tokens, one group each. `js/join` reads
+/// The track holding a guest's renewed tokens, one group each. `js/studio` reads
 /// the same name.
 const TOKEN_TRACK: &str = "token";
 
 /// The prefix of each guest's return feed, which the room's announcements hide;
-/// [`Room::feed_path`] names the rest. `js/join` reads the same path.
+/// [`Room::feed_path`] names the rest. `js/studio` reads the same path.
 const RETURN: &str = ".return";
 
 /// Where the studio's session in the room serves the program, which every
@@ -112,7 +112,7 @@ pub struct Config {
 	#[usage(long, value_hint = usage_rs::ValueHint::FilePath, extensions("jwk", "json"))]
 	pub room_key: Option<PathBuf>,
 
-	/// The join page a guest opens, `js/join` hosted anywhere. Its link carries
+	/// The guest page URL (use `/join/` when self-hosting). Its link carries
 	/// the room's relay URL, the guest's name, and its token in the fragment.
 	/// Defaults to `https://join.studio.moq.dev/`.
 	#[usage(long)]

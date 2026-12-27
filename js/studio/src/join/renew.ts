@@ -33,6 +33,8 @@ const RETRY_MAX = 5000;
 export interface FollowOptions {
 	/** Report a stream error before following it again. */
 	onError?: (error: unknown) => void;
+	/** Report that the followed broadcast ended or the effect was closed. */
+	onClose?: () => void;
 }
 
 /**
@@ -46,6 +48,7 @@ export function follow(
 	options: FollowOptions = {},
 ): Effect {
 	const onError = options.onError ?? ((error: unknown) => console.warn("guest token renewal stream reset", error));
+	const onClose = options.onClose ?? (() => {});
 	const signals = new Effect();
 	signals.run((effect) => {
 		const reader = effect.get(origin);
@@ -56,61 +59,56 @@ export function follow(
 		effect.run((effect) => {
 			const broadcast = effect.get(request.active);
 			if (!broadcast) return;
-			let track = broadcast.track(TRACK).subscribe();
-			effect.cleanup(() => track.close());
+			const active = () => !effect.abort.aborted && request.active.peek() === broadcast;
+			let track: Net.Track.Subscriber | undefined;
+			effect.cleanup(() => track?.close());
+			effect.cleanup(() => {
+				try {
+					onClose();
+				} catch (error) {
+					console.error("guest token renewal close reporter failed", error);
+				}
+			});
 			effect.spawn(async () => {
 				let delay = RETRY_INITIAL;
-				const recover = async (error: unknown): Promise<boolean> => {
-					if (effect.abort.aborted) return false;
-					try {
-						onError(error);
-					} catch (reportError) {
-						console.error("guest token renewal error reporter failed", reportError);
-					}
-					const retry = await effect.race([
-						new Promise<true>((resolve) => effect.timer(() => resolve(true), Duration.millis(delay))),
-					]);
-					if (!retry || effect.abort.aborted) return false;
-					if (request.active.peek() !== broadcast) return false;
-					track.close();
-					try {
-						track = broadcast.track(TRACK).subscribe();
-					} catch (resubscribeError) {
-						if (!effect.abort.aborted) {
-							try {
-								onError(resubscribeError);
-							} catch (reportError) {
-								console.error("guest token renewal error reporter failed", reportError);
-							}
-						}
-						return false;
-					}
-					delay = Math.min(delay * 2, RETRY_MAX);
-					return true;
-				};
-				for (;;) {
-					let group: Net.Group.Consumer | undefined;
-					try {
-						group = await effect.race([track.recvGroup()]);
-						if (effect.abort.aborted) return;
-					} catch (err) {
-						if (!(await recover(err))) return;
-						continue;
-					}
-					if (!group) return;
+				while (active()) {
 					let frame: Net.Group.Frame | undefined;
 					try {
-						frame = await effect.race([group.readFrame()]);
-						if (effect.abort.aborted) return;
-					} catch (err) {
-						// A group a newer token superseded before it completed: read that one.
-						if (err instanceof Net.Errors.Stream && err.code === Net.StreamCode.Old) continue;
-						if (!(await recover(err))) return;
+						track ??= broadcast.track(TRACK).subscribe();
+						// The effect cleanup closes the track and releases a pending read.
+						const group = await track.recvGroup();
+						if (!group) return;
+						try {
+							if (!active()) return;
+							frame = await effect.race([group.readFrame()]);
+						} catch (error) {
+							// A newer token superseded this one. Stay on the same track.
+							if (error instanceof Net.Errors.Stream && error.code === Net.StreamCode.Old) continue;
+							throw error;
+						} finally {
+							group.close();
+						}
+					} catch (error) {
+						if (!active()) return;
+						track?.close();
+						track = undefined;
+						try {
+							onError(error);
+						} catch (reportError) {
+							console.error("guest token renewal error reporter failed", reportError);
+						}
+						await effect.race([
+							new Promise<void>((resolve) => effect.timer(resolve, Duration.millis(delay))),
+						]);
+						delay = Math.min(delay * 2, RETRY_MAX);
 						continue;
 					}
+					if (!active()) return;
 					const token = frame && new TextDecoder().decode(frame.payload);
-					if (token) renewed(token);
-					delay = RETRY_INITIAL;
+					if (token) {
+						delay = RETRY_INITIAL;
+						renewed(token);
+					}
 				}
 			});
 		});

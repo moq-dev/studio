@@ -1080,7 +1080,7 @@ through a relay without it.
 moq auth generate --algorithm ES256 --out room.jwk --public-dir keys \
     --root show/guests --publish '' --subscribe ''
 moq-studio show.toml --connect 'https://relay.example.com/show?jwt=...' \
-    --room guests --room-key room.jwk --join-page https://join.example.com/
+    --room guests --room-key room.jwk --join-page https://join.example.com/join/
 ```
 
 Settings, Guests, sets the room, its key, the join page, and how long a link
@@ -1107,10 +1107,13 @@ also shows **Waiting for host…** until the return feed has video.
 - `--room-key` signs each guest's token. The studio refuses a key whose scope
   reaches outside the room, so a stolen key cannot sign for the rest of the
   relay. Put its public half in the directory `moq auth serve --key-dir` reads.
-- `--join-page` is where the join page (`js/join`, `bun run --cwd js/join
-  build`) is hosted. Browsers open the camera only on an `https://` page or
-  `localhost`, so the studio refuses any other. It defaults to
-  `https://join.studio.moq.dev/`, which this repository deploys from `main`.
+- `--join-page` defaults to `https://join.studio.moq.dev/`. On this host,
+  valid guest links at the root redirect to `/join/` with the fragment intact.
+  Producer links stay at `/`, which is reserved for the producer console.
+  To self-host, run `bun run --cwd js/studio build`, serve all of
+  `js/studio/dist` with directory indexes enabled, and set `--join-page` to
+  the full URL ending in `/join/`. Update any custom URL that served the old
+  guest page at the root. Camera access requires HTTPS or localhost.
 - `--guest-expiry` (default `4h`, at least `1m`) is how long a link works,
   and each token the studio renews it with. While a guest is in the room, the
   studio signs them a fresh token every half of it, over a session of its own
@@ -1120,7 +1123,8 @@ also shows **Waiting for host…** until the return feed has video.
   in the room, and the program at `.program`, but anything else the relay lets
   subscribe there can read every guest's, so grant that only to the studio.
   A guest who leaves needs an unexpired link or renewed token to come back.
-  Studio's Add says, under Guest, when renewal is failing.
+  Studio's Add says, under Guest, when renewal is failing. Guests see
+  renewal and return feed errors until they recover or leave.
 - **Upgrading from a studio without renewal:** generate a new room key, drop
   the old one's public half from `--key-dir`, then restart the relay (or wait
   out the old links' `--guest-expiry`) before starting the upgraded studio.
@@ -1795,7 +1799,7 @@ just check   # Lint everything, including the quest tree
 just test    # Run the tests, under Clippy for the full-feature Rust build
 just ci      # Both, as CI runs them
 just fix     # Auto-fix formatting
-just join    # Serve the join page locally
+just join    # Serve the web app locally, with guest invites at /join/
 just shots   # Render views of the window to PNG in target/shots
 ```
 
@@ -1822,7 +1826,7 @@ directory; a full run clears old PNGs only from the default one.
 `rs/moq-scene` is the UI-free compositor, `rs/moq-studio` the app,
 `rs/moq-studio-camera` the macOS virtual camera's extension,
 `rs/moq-studio-v4l2` the Linux v4l2loopback backend, and
-`js/join` the join page, built on `@moq/room`, `@moq/publish`, and
+`js/studio` the producer and guest web app, built on `@moq/room`, `@moq/publish`, and
 `@moq/watch`. Like the
 Rust crates, those come from the `moq` submodule rather than npm, so
 `bun install` needs it checked out, and Nix to build `@moq/libav`. See

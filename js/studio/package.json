@@ -1,9 +1,9 @@
 {
-	"name": "@moq/studio-join",
+	"name": "@moq/studio-web",
 	"private": true,
 	"type": "module",
 	"version": "0.0.0",
-	"description": "The page a guest opens to join a kixel.live Studio room",
+	"description": "The web UI for MoQ Studio producers and guests",
 	"license": "(MIT OR Apache-2.0)",
 	"repository": "github:moq-dev/studio",
 	"scripts": {

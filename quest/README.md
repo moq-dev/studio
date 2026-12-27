@@ -9,7 +9,7 @@ grouped into milestones ordered by priority.
 
 MoQ Studio is a headless GPU live mixer (`rs/moq-studio`, built on UI-free
 `rs/moq-scene` and `rs/moq-egress`) with a thin web producer and guest UI
-(`js/studio`, evolving `js/join`). Native desktop capture stays in
+(`js/studio`). Native desktop capture stays in
 `moq-dev/obs` and `moq-cli`.
 
 The studio moved here from `moq-dev/moq` on 2026-11-02 and pivoted from a

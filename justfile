@@ -21,10 +21,10 @@ v4l2loopback_filter := "package(=moq-studio-v4l2)"
 default:
     @just --list
 
-# Lint the repository tooling, the quest tree, the join page, and the workspace.
+# Lint the repository tooling, the quest tree, the web app, and the workspace.
 check: check-other check-rust
 
-# Check dependency policy, repository tooling, quests, and the join page.
+# Check dependency policy, repository tooling, quests, and the web app.
 check-other:
     sh/check-moq-pin.sh
     sh/check-ignore-recipes.sh
@@ -35,12 +35,12 @@ check-other:
     shfmt -d sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh packaging/windows/*.sh
     taplo format --check
     nixfmt --check flake.nix
-    # Join uses setup-bun on cache hits without Nix. Keep its pin in sync.
+    # Pages uses setup-bun on cache hits without Nix. Keep its pin in sync.
     bun --version | diff -u .bun-version -
     bun install --frozen-lockfile
     bun biome check .
     bun run check
-    bun run --cwd js/join build
+    bun run --cwd js/studio build
 
 # Check RustSec and yanked crates nightly and on every release candidate.
 audit:
@@ -198,7 +198,7 @@ v4l2loopback *args:
 upgrade-moq rev="FETCH_HEAD":
     sh/upgrade-moq.sh {{ rev }}
 
-# Serve the join page locally while working on it.
+# Serve the web app locally (guest invites use /join/).
 join:
     bun install --frozen-lockfile
-    bun run --cwd js/join dev
+    bun run --cwd js/studio dev

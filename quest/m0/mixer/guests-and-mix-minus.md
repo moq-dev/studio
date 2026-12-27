@@ -11,8 +11,7 @@ restarts, and publishing `.program` video plus per-guest `.return/<name>/<gen>`
 mix-minus audio (program audio bus minus that guest's own microphone).
 
 Non-goals: multi-relay failover room tracking (failover relays dropped from
-`m0`), or the guest browser page itself (owned by
-[Unify js/join into js/studio and fix renewal/error bugs](/quest/m0/web/guest-join-and-fixes.md)).
+`m0`), or the guest browser page itself (`js/studio`).
 
 ## Plan
 
@@ -70,5 +69,4 @@ per-source audio bus:
 
 ## Related
 
-- [Unify js/join into js/studio and fix renewal/error bugs](/quest/m0/web/guest-join-and-fixes.md) - browser guest client connecting to this room
 - [Build Web Producer Studio UI](/quest/m0/web/producer-studio-ui.md) - consumes `/api/v1/guests/*` and guest roster state

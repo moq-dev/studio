@@ -5,6 +5,7 @@
  * @module
  */
 
+import type { Effect, Getter } from "@moq/signals";
 import { format, type Link, parse } from "./link.ts";
 
 /** The element with `id`, which the page's HTML always has. */
@@ -14,11 +15,46 @@ export function element<T extends HTMLElement>(id: string): T {
 	return found as T;
 }
 
-/** Show `err` in the page's `#error`. */
+/** Show a link or device error in the page's banner. */
 export function fail(err: unknown): void {
 	const error = element("error");
 	error.textContent = err instanceof Error ? err.message : String(err);
 	error.hidden = false;
+}
+
+type Failure = Getter<Error | undefined>;
+
+/** Keep the banner in sync with the joined session, clearing it on recovery or Leave. */
+export function sessionErrors(
+	session: Effect,
+	connection: Failure,
+	renewal: Failure,
+	playback: [string, Failure][],
+): void {
+	const banner = element("error");
+	session.run((effect) => {
+		const disconnected = effect.get(connection);
+		if (disconnected) {
+			fail(`Connection failed: ${disconnected.message}`);
+			return;
+		}
+		const messages = [];
+		const renewalError = effect.get(renewal);
+		if (renewalError) messages.push(`Token renewal failed: ${renewalError.message}.`);
+		for (const [source, failure] of playback) {
+			const error = effect.get(failure);
+			if (error) {
+				messages.push(`Return feed ${source} failed: ${error.message}. Leave and rejoin to try again.`);
+				break;
+			}
+		}
+		banner.textContent = messages.join(" ");
+		banner.hidden = messages.length === 0;
+	});
+	session.cleanup(() => {
+		banner.hidden = true;
+		banner.textContent = "";
+	});
 }
 
 /**

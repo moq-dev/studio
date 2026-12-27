@@ -25,7 +25,7 @@ Implementation steps:
      retired desktop packaging/release instructions.
 2. **Finish the MoQ Studio rebrand (`#471`)**:
    - Replace remaining `kixel.live Studio` / `live.kixel.studio` strings across
-     `AGENTS.md`, `flake.nix`, `js/join/package.json`, `README.md`, and
+     `AGENTS.md`, `flake.nix`, `README.md`, and
      remaining Rust crate descriptions/comments with **MoQ Studio** /
      **`dev.moq.studio`** (leaving `kixel-ai/quest` / `nix.kixel.quest` /
      `alerts.kixel.quest` infrastructure URLs untouched).

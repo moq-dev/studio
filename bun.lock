@@ -8,8 +8,8 @@
         "@biomejs/biome": "^2.6.4",
       },
     },
-    "js/join": {
-      "name": "@moq/studio-join",
+    "js/studio": {
+      "name": "@moq/studio-web",
       "version": "0.0.0",
       "dependencies": {
         "@moq/clock": "workspace:*",
@@ -266,7 +266,7 @@
 
     "@moq/signals": ["@moq/signals@workspace:moq/js/signals"],
 
-    "@moq/studio-join": ["@moq/studio-join@workspace:js/join"],
+    "@moq/studio-web": ["@moq/studio-web@workspace:js/studio"],
 
     "@moq/watch": ["@moq/watch@workspace:moq/js/watch"],
 

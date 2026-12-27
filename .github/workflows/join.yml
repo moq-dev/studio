@@ -1,6 +1,6 @@
 name: Join page
 
-# Deploys the join page (js/join) to GitHub Pages from main, at the domain
+# Deploys the Studio web app (js/studio) to GitHub Pages from main, at the domain
 # `--join-page` defaults to. `just check` builds it.
 
 permissions:
@@ -10,12 +10,12 @@ on:
   push:
     branches: [main]
     paths:
-      - "js/join/**"
+      - "js/studio/**"
       - "package.json"
       - ".bun-version"
       - "bun.lock"
       - "bunfig.toml"
-      # The join page builds on the submodule's JS packages.
+      # The web app builds on the submodule's JS packages.
       - "moq"
       - "flake.lock"
       - ".github/workflows/join.yml"
@@ -76,11 +76,11 @@ jobs:
         run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Build
-        run: bun run --cwd js/join build
+        run: bun run --cwd js/studio build
 
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
-          path: js/join/dist
+          path: js/studio/dist
 
   deploy:
     name: Deploy
