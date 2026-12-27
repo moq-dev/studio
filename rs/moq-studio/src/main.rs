@@ -1234,21 +1234,30 @@ mod tests {
 	#[test]
 	fn the_manifest_is_embedded() {
 		use windows_sys::Win32::Globalization::{CP_UTF8, GetACP};
-		use windows_sys::Win32::UI::HiDpi::{
-			AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetThreadDpiAwarenessContext,
-		};
+		use windows_sys::Win32::System::LibraryLoader::{FindResourceW, LoadResource, LockResource, SizeofResource};
+		use windows_sys::Win32::UI::WindowsAndMessaging::RT_MANIFEST;
 
-		// SAFETY: none takes a pointer to our memory.
-		unsafe {
+		// Over SSH the thread's DPI context can differ without a desktop.
+		// Read the settings the linker embedded in the executable itself.
+		// SAFETY: a null module selects this executable and 1 is a resource id.
+		// LockResource exposes SizeofResource bytes until the executable unloads.
+		let bytes = unsafe {
 			assert_eq!(GetACP(), CP_UTF8);
-			assert_ne!(
-				AreDpiAwarenessContextsEqual(
-					GetThreadDpiAwarenessContext(),
-					DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
-				),
-				0
-			);
-		}
+			let module = std::ptr::null_mut();
+			let resource = FindResourceW(module, std::ptr::without_provenance(1), RT_MANIFEST);
+			assert!(!resource.is_null());
+			let data = LoadResource(module, resource);
+			assert!(!data.is_null());
+			let size = SizeofResource(module, resource);
+			assert_ne!(size, 0);
+			let ptr = LockResource(data);
+			assert!(!ptr.is_null());
+			std::slice::from_raw_parts(ptr.cast::<u8>(), size as usize)
+		};
+		let manifest = std::str::from_utf8(bytes).unwrap();
+		assert!(manifest.contains(">PerMonitorV2</dpiAwareness>"));
+		assert!(manifest.contains(">UTF-8</activeCodePage>"));
+		assert!(manifest.contains(">true</longPathAware>"));
 	}
 
 	/// The icon is embedded under the id build.rs gives it.
