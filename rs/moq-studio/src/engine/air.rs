@@ -927,8 +927,9 @@ impl Engine {
 		// dropping the live producer leaves no forced encoder behind.
 		let private = self.program.recording_video.clone();
 		let control = match private.control() {
-			Some(control) => control,
-			None => {
+			Some(control) if private.control_ready.borrow().is_some() => control,
+			_ => {
+				private.set_forced(true);
 				private.request_retry();
 				let mut ready = private.control_ready.subscribe();
 				match kio::clock::timeout(DIAL, ready.wait_for(|control| control.is_some())).await {

@@ -1995,7 +1995,11 @@ impl Renditions {
 
 	fn set_control(&self, control: Option<EncoderControl>) {
 		*self.control.lock().unwrap() = control.clone();
-		self.control_ready.send_replace(control);
+		if control.is_some() {
+			self.startup_error.lock().unwrap().take();
+		} else {
+			self.control_ready.send_replace(None);
+		}
 	}
 
 	fn set_startup_error(&self, error: anyhow::Error) {
@@ -2008,17 +2012,27 @@ impl Renditions {
 	}
 
 	fn request_retry(&self) {
-		self.startup_error.lock().unwrap().take();
 		self.retry.store(true, Ordering::Release);
 	}
 
 	/// Probe for `canvas`'s renditions and [`start`](Self::start) them, waiting
 	/// for the full size to open so any failure reaches the caller.
 	async fn open(&self, canvas: Canvas) -> anyhow::Result<Ladder> {
-		let probe = Probe::new(self, canvas).await?;
-		let (ladder, opened) = self.start(probe)?;
-		opened.await.context("the encode thread stopped")??;
-		Ok(ladder)
+		let result = async {
+			let probe = Probe::new(self, canvas).await?;
+			let (ladder, opened) = self.start(probe)?;
+			opened.await.context("the encode thread stopped")??;
+			Ok(ladder)
+		}
+		.await;
+		match result {
+			Ok(ladder) => Ok(ladder),
+			Err(err) => {
+				let message = format!("{err:#}");
+				self.set_startup_error(err);
+				Err(anyhow::anyhow!("{message}"))
+			}
+		}
 	}
 
 	/// List each of `probe`'s renditions in its catalog under a new track, and
@@ -2118,6 +2132,8 @@ impl Renditions {
 				Role::Canvas if self.live => opened.take(),
 				_ => None,
 			};
+			let mut ready = None;
+			let mut startup_error = None;
 			if role == Role::Program {
 				let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
 				let control = EncoderControl {
@@ -2127,6 +2143,8 @@ impl Renditions {
 					video: control_video,
 				};
 				self.set_control(Some(control.clone()));
+				ready = Some((self.control_ready.clone(), control));
+				startup_error = Some(self.startup_error.clone());
 			}
 			let job = Job {
 				sessions: self.stats.sessions.clone(),
@@ -2137,6 +2155,8 @@ impl Renditions {
 				producer,
 				track,
 				config,
+				ready,
+				startup_error,
 				// The canvas size holds its session while it skips frames.
 				hold: role == Role::Canvas || (role == Role::Program && self.live),
 			};
@@ -2809,6 +2829,10 @@ struct Job {
 	/// The producer's track, to see who joins it.
 	track: moq_net::track::Producer,
 	config: moq_video::encode::Config,
+	/// Notifies go-live once the private program encoder has opened.
+	ready: Option<(watch::Sender<Option<EncoderControl>>, EncoderControl)>,
+	/// Receives a typed error when the private program encoder cannot open.
+	startup_error: Option<Arc<Mutex<Option<anyhow::Error>>>>,
 	/// Keep the encoder, and its session, while skipping frames.
 	hold: bool,
 }
@@ -2831,6 +2855,9 @@ struct Encoder {
 	encoding: bool,
 	/// The catalog advertises the rendition as encoding.
 	enabled: bool,
+	/// Notifies go-live once the private program encoder has opened.
+	program_ready: Option<(watch::Sender<Option<EncoderControl>>, EncoderControl)>,
+	startup_error: Option<Arc<Mutex<Option<anyhow::Error>>>>,
 	/// Go-live callers waiting for the private encoder to open.
 	ready: Vec<tokio::sync::oneshot::Sender<anyhow::Result<()>>>,
 	/// A live output's grant can lower the private encoder while no recording
@@ -2861,6 +2888,9 @@ impl Encoder {
 			stats.opened_encoder(*rendition, encoder.name());
 		}
 		self.track.open(session, encoder)?;
+		if let Some((ready, control)) = self.program_ready.take() {
+			ready.send_replace(Some(control));
+		}
 		for ready in self.ready.drain(..) {
 			let _ = ready.send(Ok(()));
 		}
@@ -2870,8 +2900,18 @@ impl Encoder {
 	/// Encode `frame` at `bitrate`, opening an encoder if none is.
 	fn encode(&mut self, frame: &moq_video::Frame, bitrate: bandwidth::Rate) -> anyhow::Result<()> {
 		let resumed = !self.encoding;
-		if !self.track.is_open() {
-			self.open().context("video encoder")?;
+		if !self.track.is_open()
+			&& let Err(err) = self.open()
+		{
+			if let Some(startup) = &self.startup_error {
+				let message = format!("{err:#}");
+				*startup.lock().unwrap() = Some(err);
+				if let Some((ready, _)) = &self.program_ready {
+					ready.send_replace(None);
+				}
+				return Err(anyhow::anyhow!("video encoder: {message}"));
+			}
+			return Err(err).context("video encoder");
 		}
 		if !self.enabled {
 			// With the keyframe that resumes it.
@@ -2941,6 +2981,8 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 		producer,
 		track,
 		config,
+		ready,
+		startup_error,
 		hold,
 	} = job;
 	let size = config.size();
@@ -2955,6 +2997,8 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 		fixed: false,
 		encoding: false,
 		enabled: true,
+		program_ready: ready,
+		startup_error,
 		ready: Vec::new(),
 		bitrate_override: None,
 	};
