@@ -45,6 +45,7 @@ pub enum Repaired {
 /// The repairs a launch started, running in the background.
 pub struct Repairs {
 	list: Arc<Mutex<Vec<Repair>>>,
+	done: tokio::sync::watch::Receiver<()>,
 }
 
 impl Repairs {
@@ -62,16 +63,24 @@ impl Repairs {
 			})
 			.collect();
 		let list = Arc::new(Mutex::new(list));
+		let (running, done) = tokio::sync::watch::channel(());
 		if !claimed.is_empty() {
 			let list = list.clone();
 			runtime.spawn_blocking(move || {
+				let _running = running;
 				for (index, (path, marker)) in claimed.into_iter().enumerate() {
 					let outcome = repair(&path, marker);
 					list.lock().unwrap()[index].outcome = Some(outcome);
 				}
 			});
 		}
-		Self { list }
+		Self { list, done }
+	}
+
+	/// Wait for the worker to release its staging files and markers.
+	pub async fn done(&self) {
+		// Nothing sends. The channel closes when the last repair ends.
+		let _ = self.done.clone().changed().await;
 	}
 
 	/// Every recording found unfinished at launch, in name order.

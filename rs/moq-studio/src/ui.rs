@@ -2378,7 +2378,7 @@ impl Devices {
 	fn refresh(&mut self, runtime: &tokio::runtime::Handle, ask: bool) -> std::io::Result<()> {
 		let (send, recv) = std::sync::mpsc::channel();
 		// The capture backends' listing futures are `!Send` on macOS, as their
-		// capture futures are (which is why each source runs on its own thread),
+		// capture futures are (which is why each device gets its own thread),
 		// so poll the listing on a thread rather than spawn it. Not the runtime's
 		// blocking pool, which dropping the runtime waits out, so a listing stuck
 		// on a permission prompt cannot hold the studio open once it closes.

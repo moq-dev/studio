@@ -67,8 +67,8 @@ pub enum Picture {
 }
 
 /// The picture `source`, as [`source`] made it, shows: an image's size from
-/// its header, or a media file's video, read whole as the source would, which
-/// also checks it holds something the studio plays.
+/// its header, or a media file's video from the same initial packet window
+/// the source reads to select its tracks.
 pub fn picture(source: &Source) -> Result<Picture, Error> {
 	match source {
 		Source::Image { path } => {

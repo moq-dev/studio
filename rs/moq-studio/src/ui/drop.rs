@@ -113,8 +113,8 @@ struct Offer {
 struct Guess {
 	/// The source it would become, or why it cannot.
 	source: Result<Source, String>,
-	/// The picture's size, where its header says it; a media file's needs the
-	/// whole file read, which waits for the drop.
+	/// The picture's size from its header. Opening a media file to find
+	/// its video track waits for the drop.
 	size: Option<[f32; 2]>,
 }
 
