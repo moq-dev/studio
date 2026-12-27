@@ -198,8 +198,11 @@ objc2-core-video = { version = "0.3", default-features = false, features = [
     "CVImageBuffer",
     "CVPixelBuffer",
     "CVPixelBufferPool",
+    "CVMetalTexture",
+    "CVMetalTextureCache",
     "CVReturn",
 ] }
+objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLPixelFormat", "MTLTexture"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSError", "NSObject", "NSString"] }
 objc2-system-extensions = { version = "0.3", default-features = false, features = ["std", "dispatch2"] }
 

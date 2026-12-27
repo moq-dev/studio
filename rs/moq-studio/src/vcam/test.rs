@@ -23,8 +23,14 @@ impl Sink for SinkThatQueues {
 #[test]
 fn dropped_sink_frames_are_not_counted_as_sent() {
 	let shared = Shared::default();
-	write(&mut SinkThatQueues(true), &[0; 4], &shared).unwrap();
-	write(&mut SinkThatQueues(false), &[0; 4], &shared).unwrap();
+	let (_, sent) = SinkThatQueues(true).write_owned(vec![0; 4]).unwrap();
+	if sent {
+		shared.sent.fetch_add(1, Ordering::Relaxed);
+	}
+	let (_, sent) = SinkThatQueues(false).write_owned(vec![0; 4]).unwrap();
+	if sent {
+		shared.sent.fetch_add(1, Ordering::Relaxed);
+	}
 	assert_eq!(shared.sent.load(Ordering::Relaxed), 1);
 }
 
@@ -41,7 +47,7 @@ fn backend_failure_wakes_run_and_ends_the_thread() {
 	let thread_shared = shared.clone();
 	let thread = std::thread::spawn(move || {
 		let _ended = EndOnDrop(thread_ended);
-		run(pending, Box::new(SinkThatShouldNotWrite), &thread_shared);
+		run(pending, Box::new(SinkThatShouldNotWrite), &thread_shared, None, None);
 	});
 
 	shared.fail("the backend failed");

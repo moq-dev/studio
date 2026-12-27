@@ -11,7 +11,9 @@ use std::path::PathBuf;
 use anyhow::Context;
 use kodecs_v4l::video::Output;
 use kodecs_v4l::{sys, v4l2};
+use moq_video::color::{Matrix, Range};
 use moq_video::{Color, I420, Size};
+use yuv::{BufferStoreMut, YuvConversionMode, YuvPlanarImageMut, YuvRange, YuvStandardMatrix};
 
 /// The driver name v4l2loopback devices report.
 const DRIVER: &str = "v4l2 loopback";
@@ -24,6 +26,9 @@ pub struct Loopback {
 	device: kodecs_v4l::Device,
 	path: PathBuf,
 	size: Size,
+	/// Reused tightly packed I420 output. Conversion writes into this ring slot
+	/// before the complete frame is handed to v4l2loopback.
+	i420: Vec<u8>,
 }
 
 impl Loopback {
@@ -39,7 +44,14 @@ impl Loopback {
 				_ => continue,
 			}
 			match configure(&device, size, framerate) {
-				Ok(()) => return Ok(Self { device, path, size }),
+				Ok(()) => {
+					return Ok(Self {
+						device,
+						path,
+						size,
+						i420: vec![0; I420::len(size)?],
+					});
+				}
 				Err(err) => refused.push(format!("{}: {err:#}", path.display())),
 			}
 		}
@@ -56,20 +68,69 @@ impl Loopback {
 
 	/// Convert and write one tightly packed RGBA frame to the loopback device.
 	pub fn write(&mut self, rgba: &[u8]) -> anyhow::Result<()> {
-		let i420 = moq_video::Surface::rgba(rgba, self.size)?.into_i420()?;
+		convert_rgba_to_i420(rgba, self.size, &mut self.i420)?;
 		// v4l2loopback takes one frame per write, so a short one would split it.
 		let written = self
 			.device
-			.write(i420.data())
+			.write(&self.i420)
 			.with_context(|| format!("writing to {}", self.path.display()))?;
 		anyhow::ensure!(
-			written == i420.data().len(),
+			written == self.i420.len(),
 			"{} took {written} of a frame's {} bytes",
 			self.path.display(),
-			i420.data().len()
+			self.i420.len()
 		);
 		Ok(())
 	}
+}
+
+/// Convert directly into the loopback's persistent I420 ring slot. This keeps
+/// the SIMD conversion from allocating the temporary `Surface` and output
+/// vector that the generic `Surface::rgba(...).into_i420()` path creates.
+fn convert_rgba_to_i420(rgba: &[u8], size: Size, target: &mut [u8]) -> anyhow::Result<()> {
+	let required = (size.width as usize)
+		.checked_mul(size.height as usize)
+		.and_then(|pixels| pixels.checked_mul(4))
+		.context("RGBA picture is too large")?;
+	anyhow::ensure!(
+		rgba.len() >= required,
+		"RGBA picture has {} bytes, need {required}",
+		rgba.len()
+	);
+	anyhow::ensure!(target.len() == I420::len(size)?, "I420 ring has the wrong size");
+	let color = Color::infer(size);
+	let range = match color.range {
+		Range::Limited => YuvRange::Limited,
+		Range::Full => YuvRange::Full,
+	};
+	let matrix = match color.matrix {
+		Matrix::Bt601 => YuvStandardMatrix::Bt601,
+		Matrix::Bt709 => YuvStandardMatrix::Bt709,
+		Matrix::Bt2020 => YuvStandardMatrix::Bt2020,
+		matrix => anyhow::bail!("unsupported I420 matrix {matrix:?}"),
+	};
+	let luma = size.width as usize * size.height as usize;
+	let (y, chroma) = target.split_at_mut(luma);
+	let (u, v) = chroma.split_at_mut(luma / 4);
+	let mut planar = YuvPlanarImageMut {
+		y_plane: BufferStoreMut::Borrowed(y),
+		y_stride: size.width,
+		u_plane: BufferStoreMut::Borrowed(u),
+		u_stride: size.width / 2,
+		v_plane: BufferStoreMut::Borrowed(v),
+		v_stride: size.width / 2,
+		width: size.width,
+		height: size.height,
+	};
+	yuv::rgba_to_yuv420(
+		&mut planar,
+		rgba,
+		size.width * 4,
+		range,
+		matrix,
+		YuvConversionMode::Balanced,
+	)
+	.map_err(|error| anyhow::anyhow!("RGBA to I420: {error}"))
 }
 
 /// Every `/dev/videoN`, in number order.

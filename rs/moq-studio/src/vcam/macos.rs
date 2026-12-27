@@ -20,7 +20,7 @@ use moq_video::Size;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, DefinedClass, Message, define_class, msg_send};
-use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_media::{
 	CMClock, CMSampleBuffer, CMSampleTimingInfo, CMSimpleQueue, CMTime, CMVideoFormatDescription,
 	CMVideoFormatDescriptionCreateForImageBuffer, kCMTimeInvalid,
@@ -33,13 +33,16 @@ use objc2_core_media_io::{
 	kCMIOObjectSystemObject, kCMIOStreamPropertyDirection,
 };
 use objc2_core_video::{
-	CVAttachmentMode, CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
-	CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferPool, CVPixelBufferUnlockBaseAddress,
-	kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferColorPrimariesKey, kCVImageBufferTransferFunction_sRGB,
-	kCVImageBufferTransferFunctionKey, kCVPixelBufferHeightKey, kCVPixelBufferIOSurfacePropertiesKey,
-	kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelFormatType_32BGRA,
+	CVAttachmentMode, CVMetalTexture, CVMetalTextureCache, CVMetalTextureGetTexture, CVPixelBuffer,
+	CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
+	CVPixelBufferPool, CVPixelBufferUnlockBaseAddress, kCVImageBufferColorPrimaries_ITU_R_709_2,
+	kCVImageBufferColorPrimariesKey, kCVImageBufferTransferFunction_sRGB, kCVImageBufferTransferFunctionKey,
+	kCVMetalTextureUsage, kCVPixelBufferHeightKey, kCVPixelBufferIOSurfacePropertiesKey,
+	kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey,
+	kCVPixelFormatType_32BGRA,
 };
 use objc2_foundation::{NSBundle, NSError, NSObject, NSObjectProtocol, NSString};
+use objc2_metal::{MTLPixelFormat, MTLTextureType, MTLTextureUsage};
 use objc2_system_extensions::{
 	OSSystemExtensionManager, OSSystemExtensionProperties, OSSystemExtensionReplacementAction,
 	OSSystemExtensionRequest, OSSystemExtensionRequestDelegate, OSSystemExtensionRequestResult,
@@ -73,14 +76,26 @@ pub struct Extension {
 
 struct Pictures {
 	/// The sink's queue: the studio enqueues, the extension dequeues.
-	queue: CFRetained<CMSimpleQueue>,
+	sink_queue: CFRetained<CMSimpleQueue>,
 	pool: CFRetained<CVPixelBufferPool>,
 	/// Made from the first picture, as every later one matches it.
 	format: Option<CFRetained<CMVideoFormatDescription>>,
 	size: Size,
 	framerate: u32,
 	shared: Arc<Shared>,
+	device: Option<wgpu::Device>,
+	gpu_queue: Option<wgpu::Queue>,
+	cache: Option<CFRetained<CVMetalTextureCache>>,
+	pipeline: Option<wgpu::RenderPipeline>,
+	layout: Option<wgpu::BindGroupLayout>,
 }
+
+struct MetalKeepalive {
+	_texture: CFRetained<CVMetalTexture>,
+}
+
+unsafe impl Send for MetalKeepalive {}
+unsafe impl Sync for MetalKeepalive {}
 
 // SAFETY: CoreMediaIO's, CoreMedia's, and CoreVideo's objects are reference
 // counted with atomics and safe to use from any thread; the `vcam` thread is
@@ -90,7 +105,13 @@ unsafe impl Send for Extension {}
 
 impl Extension {
 	/// Start feeding the program and return its camera id.
-	pub fn open(size: Size, framerate: u32, shared: Arc<Shared>) -> anyhow::Result<(Self, String)> {
+	pub fn open(
+		size: Size,
+		framerate: u32,
+		shared: Arc<Shared>,
+		device: &wgpu::Device,
+		queue: &wgpu::Queue,
+	) -> anyhow::Result<(Self, String)> {
 		let mut activated = OPENING.lock().unwrap();
 		if !*activated {
 			activate()?;
@@ -106,36 +127,44 @@ impl Extension {
 		let program = appear(PROGRAM, None)
 			.with_context(|| format!("macOS does not list the kixel.live Studio camera: check it is on in {ALLOW}"))?;
 		set_string(program, CONFIG, &wanted).context("setting the program camera format")?;
-		let device = appear(PROGRAM, Some(&wanted)).context("the camera never took the new format")?;
-		let stream = sink(device)?;
+		let camera = appear(PROGRAM, Some(&wanted)).context("the camera never took the new format")?;
+		let stream = sink(camera)?;
 
 		let reading = {
 			let shared = shared.clone();
-			Listener::new(device, READING.selector(), "live.kixel.studio.vcam", move || {
-				read(device, &shared);
+			Listener::new(camera, READING.selector(), "live.kixel.studio.vcam", move || {
+				read(camera, &shared);
 			})
 			.context("cannot listen to the camera")?
 		};
-		read(device, &shared);
+		read(camera, &shared);
 
-		let mut queue: *mut CMSimpleQueue = std::ptr::null_mut();
-		let status = unsafe { CMIOStreamCopyBufferQueue(stream, Some(altered), std::ptr::null_mut(), &mut queue) };
-		let queue = NonNull::new(queue)
+		let mut sink_queue_ptr: *mut CMSimpleQueue = std::ptr::null_mut();
+		let status =
+			unsafe { CMIOStreamCopyBufferQueue(stream, Some(altered), std::ptr::null_mut(), &mut sink_queue_ptr) };
+		let sink_queue = NonNull::new(sink_queue_ptr)
 			.filter(|_| status == 0)
 			.map(|queue| unsafe { CFRetained::from_raw(queue) })
 			.with_context(|| format!("cannot reach the camera's sink: {status}"))?;
 		let pool = pool(size)?;
-		let feeding = Feeding::start(device, stream)?;
+		let cache = texture_cache(device)?;
+		let (layout, pipeline) = blit_pipeline(device);
+		let feeding = Feeding::start(camera, stream)?;
 		let this = Self {
 			_reading: reading,
 			_feeding: feeding,
 			pictures: Pictures {
-				queue,
+				sink_queue,
 				pool,
 				format: None,
 				size,
 				framerate,
 				shared,
+				device: Some(device.clone()),
+				gpu_queue: Some(queue.clone()),
+				cache: Some(cache),
+				pipeline: Some(pipeline),
+				layout: Some(layout),
 			},
 		};
 		Ok((this, PROGRAM.to_string()))
@@ -146,25 +175,181 @@ impl Sink for Extension {
 	fn write(&mut self, rgba: &[u8]) -> anyhow::Result<bool> {
 		self.pictures.enqueue(rgba)
 	}
+
+	fn write_texture(&mut self, texture: wgpu::Texture) -> anyhow::Result<bool> {
+		self.pictures.enqueue_texture(&texture)
+	}
 }
 
 impl Pictures {
+	fn available(&self) -> bool {
+		unsafe { self.sink_queue.count() < self.sink_queue.capacity() }
+	}
+
+	#[allow(dead_code, reason = "CPU fallback is retained for camera-extension regression tests")]
 	fn enqueue(&mut self, rgba: &[u8]) -> anyhow::Result<bool> {
 		// The extension has not taken the last pictures yet: this one would
 		// only wait behind them.
-		if unsafe { self.queue.count() >= self.queue.capacity() } {
+		if !self.available() {
 			self.shared.dropped.fetch_add(1, Ordering::Relaxed);
 			return Ok(false);
 		}
+		let buffer = self.buffer()?;
+		swizzle(&buffer, rgba, self.size)?;
+		self.enqueue_buffer(buffer)
+	}
+
+	/// Render an RGBA program texture into an IOSurface-backed BGRA target. The
+	/// channel layout conversion is performed by the Metal render target, so the
+	/// source never reaches the CPU and there is no scalar swizzle loop.
+	fn enqueue_texture(&mut self, source: &wgpu::Texture) -> anyhow::Result<bool> {
+		if !self.available() {
+			self.shared.dropped.fetch_add(1, Ordering::Relaxed);
+			return Ok(false);
+		}
+		anyhow::ensure!(
+			source.width() == self.size.width && source.height() == self.size.height,
+			"a program texture of {}x{} is not {}x{}",
+			source.width(),
+			source.height(),
+			self.size.width,
+			self.size.height
+		);
+		anyhow::ensure!(
+			source.format() == wgpu::TextureFormat::Rgba8Unorm,
+			"the program texture is {:?}, not RGBA8",
+			source.format()
+		);
+		let (device, cache, pipeline, layout) = self
+			.device
+			.as_ref()
+			.zip(self.cache.as_ref())
+			.zip(self.pipeline.as_ref())
+			.zip(self.layout.as_ref())
+			.map(|(((device, cache), pipeline), layout)| (device, cache, pipeline, layout))
+			.context("the macOS virtual camera has no GPU blit state")?;
+		let queue = self
+			.gpu_queue
+			.as_ref()
+			.context("the macOS virtual camera has no GPU queue")?;
+
+		let buffer = self.buffer()?;
+		let alias = self.alias(&buffer, cache)?;
+		let raw = CVMetalTextureGetTexture(&alias).context("CVMetalTexture has no Metal texture")?;
+		let keepalive = MetalKeepalive { _texture: alias };
+		let descriptor = wgpu::TextureDescriptor {
+			label: Some("moq-studio vcam Metal target"),
+			size: wgpu::Extent3d {
+				width: self.size.width,
+				height: self.size.height,
+				depth_or_array_layers: 1,
+			},
+			mip_level_count: 1,
+			sample_count: 1,
+			dimension: wgpu::TextureDimension::D2,
+			format: wgpu::TextureFormat::Bgra8Unorm,
+			usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+			view_formats: &[],
+		};
+		// SAFETY: CoreVideo created this 2D BGRA texture on the Metal device. The
+		// drop callback keeps the CoreVideo wrapper and pixel buffer alive until
+		// wgpu has retired the draw using it.
+		let target = unsafe {
+			let hal = wgpu::hal::metal::Device::texture_from_raw(
+				raw,
+				wgpu::TextureFormat::Bgra8Unorm,
+				MTLTextureType::Type2D,
+				1,
+				1,
+				wgpu::hal::CopyExtent {
+					width: self.size.width,
+					height: self.size.height,
+					depth: 1,
+				},
+				Some(Box::new(move || drop(keepalive))),
+			);
+			device.create_texture_from_hal::<wgpu::hal::api::Metal>(hal, &descriptor, wgpu::TextureUses::UNINITIALIZED)
+		};
+		let target = target.create_view(&Default::default());
+		let source_view = source.create_view(&Default::default());
+		let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+			label: Some("moq-studio vcam Metal blit"),
+			layout,
+			entries: &[wgpu::BindGroupEntry {
+				binding: 0,
+				resource: wgpu::BindingResource::TextureView(&source_view),
+			}],
+		});
+		let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+			label: Some("moq-studio virtual camera"),
+		});
+		{
+			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+				label: Some("moq-studio vcam Metal blit"),
+				color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+					view: &target,
+					depth_slice: None,
+					resolve_target: None,
+					ops: wgpu::Operations {
+						load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+						store: wgpu::StoreOp::Store,
+					},
+				})],
+				depth_stencil_attachment: None,
+				timestamp_writes: None,
+				occlusion_query_set: None,
+				multiview_mask: None,
+			});
+			pass.set_pipeline(pipeline);
+			pass.set_bind_group(0, &bind, &[]);
+			pass.draw(0..3, 0..1);
+		}
+		let submission = queue.submit([encoder.finish()]);
+		// CoreMedia can consume the sample as soon as it enters the sink queue.
+		// Wait on this worker thread until Metal has finished writing the
+		// IOSurface, while keeping the UI/program tick non-blocking.
+		device
+			.poll(wgpu::PollType::Wait {
+				submission_index: Some(submission),
+				timeout: None,
+			})
+			.context("waiting for the virtual camera blit")?;
+		self.enqueue_buffer(buffer)
+	}
+
+	fn buffer(&self) -> anyhow::Result<CFRetained<CVPixelBuffer>> {
 		let mut buffer: *mut CVPixelBuffer = std::ptr::null_mut();
 		let status = unsafe { CVPixelBufferPool::create_pixel_buffer(None, &self.pool, NonNull::from(&mut buffer)) };
-		let buffer = NonNull::new(buffer)
+		NonNull::new(buffer)
 			.filter(|_| status == 0)
 			.map(|buffer| unsafe { CFRetained::from_raw(buffer) })
-			.with_context(|| format!("cannot get a picture buffer: {status}"))?;
-		swizzle(&buffer, rgba, self.size)?;
-		// The swizzle preserves sRGB. Set both strings on every checkout
-		// from the pool, before CoreMedia derives the sample description.
+			.with_context(|| format!("cannot get a picture buffer: {status}"))
+	}
+
+	fn alias(&self, buffer: &CVPixelBuffer, cache: &CVMetalTextureCache) -> anyhow::Result<CFRetained<CVMetalTexture>> {
+		let mut texture: *mut CVMetalTexture = std::ptr::null_mut();
+		let status = unsafe {
+			CVMetalTextureCache::create_texture_from_image(
+				None,
+				cache,
+				buffer,
+				None,
+				MTLPixelFormat::BGRA8Unorm,
+				self.size.width as usize,
+				self.size.height as usize,
+				0,
+				NonNull::from(&mut texture),
+			)
+		};
+		NonNull::new(texture)
+			.filter(|_| status == 0)
+			.map(|texture| unsafe { CFRetained::from_raw(texture) })
+			.with_context(|| format!("CVMetalTextureCacheCreateTextureFromImage failed: {status}"))
+	}
+
+	fn enqueue_buffer(&mut self, buffer: CFRetained<CVPixelBuffer>) -> anyhow::Result<bool> {
+		// The swizzle and GPU render paths set the same metadata before CoreMedia
+		// derives the sample description.
 		unsafe {
 			buffer.set_attachment(
 				kCVImageBufferColorPrimariesKey,
@@ -213,7 +398,7 @@ impl Pictures {
 			.filter(|_| status == 0)
 			.with_context(|| format!("cannot wrap the picture: {status}"))?;
 		// The queue takes the reference; the extension's side releases it.
-		let status = unsafe { self.queue.enqueue(sample.cast::<c_void>()) };
+		let status = unsafe { self.sink_queue.enqueue(sample.cast::<c_void>()) };
 		if status != 0 {
 			drop(unsafe { CFRetained::from_raw(sample) });
 			anyhow::bail!("cannot hand the camera a picture: {status}");
@@ -300,6 +485,7 @@ impl Drop for Listener {
 unsafe extern "C-unwind" fn altered(_stream: CMIOObjectID, _token: *mut c_void, _context: *mut c_void) {}
 
 /// Copy `rgba`, tightly packed `size` rows, into `buffer` as BGRA.
+#[allow(dead_code, reason = "CPU fallback is retained for camera-extension regression tests")]
 fn swizzle(buffer: &CVPixelBuffer, rgba: &[u8], size: Size) -> anyhow::Result<()> {
 	let width = size.width as usize * 4;
 	anyhow::ensure!(
@@ -327,6 +513,7 @@ fn swizzle(buffer: &CVPixelBuffer, rgba: &[u8], size: Size) -> anyhow::Result<()
 
 /// Copy `rgba` rows of `width` bytes into `target` rows of `stride` bytes,
 /// swapping red and blue.
+#[allow(dead_code, reason = "CPU fallback is retained for camera-extension regression tests")]
 fn bgra(target: &mut [u8], stride: usize, rgba: &[u8], width: usize) {
 	for (to, from) in target.chunks_exact_mut(stride).zip(rgba.chunks_exact(width)) {
 		let (to, _) = to[..width].as_chunks_mut::<4>();
@@ -337,6 +524,88 @@ fn bgra(target: &mut [u8], stride: usize, rgba: &[u8], width: usize) {
 	}
 }
 
+/// A cache bound to wgpu's Metal device, retained for the camera lifetime.
+fn texture_cache(device: &wgpu::Device) -> anyhow::Result<CFRetained<CVMetalTextureCache>> {
+	let metal = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.context("the compositor is not using Metal")?;
+	let usage = CFNumber::new_i64((MTLTextureUsage::ShaderRead | MTLTextureUsage::RenderTarget).0 as i64);
+	let textures = unsafe { CFDictionary::<CFString, CFType>::from_slices(&[kCVMetalTextureUsage], &[&usage]) };
+	let mut cache: *mut CVMetalTextureCache = std::ptr::null_mut();
+	let status = unsafe {
+		CVMetalTextureCache::create(
+			None,
+			None,
+			metal.raw_device(),
+			Some(textures.as_opaque()),
+			NonNull::from(&mut cache),
+		)
+	};
+	NonNull::new(cache)
+		.filter(|_| status == 0)
+		.map(|cache| unsafe { CFRetained::from_raw(cache) })
+		.with_context(|| format!("CVMetalTextureCacheCreate failed: {status}"))
+}
+
+/// Sample the program's RGBA texture into the IOSurface's BGRA render target.
+fn blit_pipeline(device: &wgpu::Device) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+	let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+		label: Some("moq-studio vcam Metal blit"),
+		entries: &[wgpu::BindGroupLayoutEntry {
+			binding: 0,
+			visibility: wgpu::ShaderStages::FRAGMENT,
+			ty: wgpu::BindingType::Texture {
+				sample_type: wgpu::TextureSampleType::Float { filterable: false },
+				view_dimension: wgpu::TextureViewDimension::D2,
+				multisampled: false,
+			},
+			count: None,
+		}],
+	});
+	let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+		label: Some("moq-studio vcam Metal blit"),
+		source: wgpu::ShaderSource::Wgsl(
+			r#"
+@group(0) @binding(0) var source: texture_2d<f32>;
+
+@vertex fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+	let corner = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+	return vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+	return textureLoad(source, vec2<i32>(position.xy), 0);
+}
+"#
+			.into(),
+		),
+	});
+	let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+		label: Some("moq-studio vcam Metal blit"),
+		layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+			label: Some("moq-studio vcam Metal blit"),
+			bind_group_layouts: &[Some(&layout)],
+			immediate_size: 0,
+		})),
+		vertex: wgpu::VertexState {
+			module: &shader,
+			entry_point: Some("vs_main"),
+			compilation_options: Default::default(),
+			buffers: &[],
+		},
+		primitive: Default::default(),
+		depth_stencil: None,
+		multisample: Default::default(),
+		fragment: Some(wgpu::FragmentState {
+			module: &shader,
+			entry_point: Some("fs_main"),
+			compilation_options: Default::default(),
+			targets: &[Some(wgpu::TextureFormat::Bgra8Unorm.into())],
+		}),
+		multiview_mask: None,
+		cache: None,
+	});
+	(layout, pipeline)
+}
+
 /// Reusable IOSurface-backed BGRA buffers at `size`, which reach the
 /// extension without a copy.
 fn pool(size: Size) -> anyhow::Result<CFRetained<CVPixelBufferPool>> {
@@ -344,6 +613,7 @@ fn pool(size: Size) -> anyhow::Result<CFRetained<CVPixelBufferPool>> {
 	let width = CFNumber::new_i32(size.width as i32);
 	let height = CFNumber::new_i32(size.height as i32);
 	let surface = CFDictionary::<CFString, CFType>::empty();
+	let metal = CFBoolean::new(true);
 	let attributes = unsafe {
 		CFDictionary::<CFString, CFType>::from_slices(
 			&[
@@ -351,8 +621,9 @@ fn pool(size: Size) -> anyhow::Result<CFRetained<CVPixelBufferPool>> {
 				kCVPixelBufferWidthKey,
 				kCVPixelBufferHeightKey,
 				kCVPixelBufferIOSurfacePropertiesKey,
+				kCVPixelBufferMetalCompatibilityKey,
 			],
-			&[&format, &width, &height, &surface],
+			&[&format, &width, &height, &surface, metal],
 		)
 	};
 	let mut pool: *mut CVPixelBufferPool = std::ptr::null_mut();

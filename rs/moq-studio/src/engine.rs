@@ -141,6 +141,12 @@ pub struct State {
 	pub sources: Sources,
 	pub compositor: Compositor,
 	camera: Option<crate::vcam::Camera>,
+	/// Whether Settings still wants the camera after a frame temporarily takes
+	/// ownership of it outside the state lock.
+	camera_wanted: bool,
+	/// A frame currently owns the camera while offering it outside the state
+	/// lock, so Settings does not open a second backend in that interval.
+	camera_offering: bool,
 	/// Edited since the sources were last synced.
 	stale: bool,
 	/// For the autosave, which writes the collection once edits settle.
@@ -1011,6 +1017,8 @@ impl Engine {
 				sources,
 				compositor,
 				camera: None,
+				camera_wanted: false,
+				camera_offering: false,
 				stale: false,
 				edits: autosave.edits(),
 				renamed: Vec::new(),
@@ -1553,13 +1561,16 @@ impl Engine {
 	/// for the system to open or close the device.
 	pub fn set_camera(&self, on: bool) -> anyhow::Result<()> {
 		let mut state = self.state.lock().unwrap();
-		if on && state.camera.is_none() {
-			state.camera = Some(crate::vcam::Camera::open(
-				&self.gpu.device,
-				&self.gpu.queue,
-				state.compositor.canvas(),
-			)?);
+		if on {
+			if state.camera.is_some() || state.camera_offering {
+				state.camera_wanted = true;
+				return Ok(());
+			}
+			let camera = crate::vcam::Camera::open(&self.gpu.device, &self.gpu.queue, state.compositor.canvas())?;
+			state.camera_wanted = true;
+			state.camera = Some(camera);
 		} else if !on {
+			state.camera_wanted = false;
 			state.camera = None;
 		}
 		Ok(())
@@ -1656,20 +1667,30 @@ impl Engine {
 				}
 				self.stats.render_succeeded();
 				let compositor = &state.compositor;
-				if let Some(camera) = &mut state.camera {
-					camera.offer(compositor.program(), compositor.canvas());
-				}
+				let camera = state.camera.take();
+				state.camera_offering = camera.is_some();
 				let program = (compositor.program().clone(), compositor.canvas());
 				let recording = match recorded {
 					Some(scene) => compositor.output(scene).and_then(moq_scene::Output::texture).cloned(),
 					None => Some(program.0.clone()),
 				};
 				Drawn {
+					camera,
 					portrait: compositor.portrait().map(|(texture, canvas)| (texture.clone(), canvas)),
 					recorded: recording,
 					program,
 				}
 			};
+			// The backend can wait or allocate a sink slot. Keep that outside the
+			// UI/state lock, and only restore a camera Settings still wants.
+			if let Some(mut camera) = drawn.camera {
+				camera.offer(&drawn.program.0, drawn.program.1);
+				let mut state = self.state.lock().unwrap();
+				state.camera_offering = false;
+				if state.camera_wanted && state.camera.is_none() {
+					state.camera = Some(camera);
+				}
+			}
 			self.stats.rendered.fetch_add(1, Ordering::Relaxed);
 
 			let timestamp = moq_net::Timestamp::try_from(at).ok();
@@ -2365,6 +2386,8 @@ impl Line {
 
 /// What one tick drew, for the encoders.
 struct Drawn {
+	/// Extracted from state while this frame is offered to its sink.
+	camera: Option<crate::vcam::Camera>,
 	/// The program, at its canvas.
 	program: (wgpu::Texture, Canvas),
 	/// The portrait picture, at its canvas, while the show goes out in

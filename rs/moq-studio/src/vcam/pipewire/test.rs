@@ -12,6 +12,35 @@ fn offers_full_range_srgb() {
 }
 
 #[test]
+fn offers_dma_buf_before_shared_memory() {
+	let dma = format_dmabuf(Size::new(1280, 720), 30);
+	let object = spa::pod::Pod::from_bytes(&dma).unwrap().as_object().unwrap();
+	assert!(
+		object
+			.find_prop(spa::utils::Id(FormatProperties::VideoModifier.as_raw()))
+			.is_some()
+	);
+	let shared = format(Size::new(1280, 720), 30);
+	let object = spa::pod::Pod::from_bytes(&shared).unwrap().as_object().unwrap();
+	assert!(
+		object
+			.find_prop(spa::utils::Id(FormatProperties::VideoModifier.as_raw()))
+			.is_none()
+	);
+}
+
+#[test]
+fn owned_picture_reuses_the_previous_slot() {
+	let shared = Shared::default();
+	let mut picture = Picture::default();
+	let first = picture.replace_owned(vec![1; 4], &shared);
+	assert!(first.is_empty());
+	let pointer = picture.rgba.as_ptr();
+	let second = picture.replace_owned(vec![2; 4], &shared);
+	assert_eq!(second.as_ptr(), pointer);
+}
+
+#[test]
 fn accounts_once_per_picture_even_when_the_graph_repeats_or_skips_one() {
 	let shared = Arc::new(Shared::default());
 	let (wake, _messages) = pw::channel::channel();
@@ -27,9 +56,15 @@ fn accounts_once_per_picture_even_when_the_graph_repeats_or_skips_one() {
 			shared.dropped.load(Ordering::Relaxed),
 		)
 	};
-	super::super::write(&mut node, &[1; 4], &shared).unwrap();
+	let (_, sent) = node.write_owned(vec![1; 4]).unwrap();
+	if sent {
+		shared.sent.fetch_add(1, Ordering::Relaxed);
+	}
 	assert_eq!(counts(), (0, 0));
-	super::super::write(&mut node, &[2; 4], &shared).unwrap();
+	let (_, sent) = node.write_owned(vec![2; 4]).unwrap();
+	if sent {
+		shared.sent.fetch_add(1, Ordering::Relaxed);
+	}
 	assert_eq!(counts(), (0, 1));
 	{
 		let mut picture = node.slot.picture.lock().unwrap();
@@ -38,7 +73,10 @@ fn accounts_once_per_picture_even_when_the_graph_repeats_or_skips_one() {
 		picture.sent(&shared);
 	}
 	assert_eq!(counts(), (1, 1));
-	super::super::write(&mut node, &[3; 4], &shared).unwrap();
+	let (_, sent) = node.write_owned(vec![3; 4]).unwrap();
+	if sent {
+		shared.sent.fetch_add(1, Ordering::Relaxed);
+	}
 	assert_eq!(counts(), (1, 1));
 	drop(node);
 	assert_eq!(counts(), (1, 2));

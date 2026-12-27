@@ -14,7 +14,3 @@ GPU-resident DXGI / NV12 textures (`IMFDXGIBuffer` / `MFCreateDXGISurfaceBuffer`
 directly into Media Foundation where the virtual camera source accepts them;
 if a software buffer is required, convert to NV12 on the GPU and reuse a
 pooled staging buffer instead of allocating a fresh RGBA `Vec<u8>` per frame.
-
-## Related
-
-- [Zero-copy GPU virtual camera sinks on macOS and Linux](/quest/m1/perf/vcam-zero-copy-gpu.md) - aligns macOS and Linux virtual cameras on zero-copy GPU output

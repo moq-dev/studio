@@ -23,6 +23,19 @@ fn format_names_the_inferred_color() {
 	assert_eq!(hd.xfer_func, sys::v4l2_xfer_func_V4L2_XFER_FUNC_709);
 }
 
+#[test]
+fn conversion_writes_into_a_reused_i420_slot() {
+	let size = Size::new(4, 2);
+	let rgba = [255, 0, 0, 255].repeat((size.width * size.height) as usize);
+	let mut output = vec![0; I420::len(size).unwrap()];
+	convert_rgba_to_i420(&rgba, size, &mut output).unwrap();
+	let pointer = output.as_ptr();
+	let reference = moq_video::Surface::rgba(&rgba, size).unwrap().into_i420().unwrap();
+	assert_eq!(output, reference.data());
+	convert_rgba_to_i420(&rgba, size, &mut output).unwrap();
+	assert_eq!(output.as_ptr(), pointer);
+}
+
 /// A V4L2 app reading the loopback device gets the picture written to it.
 #[test]
 #[ignore = "needs a v4l2loopback device; run by just v4l2loopback"]

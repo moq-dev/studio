@@ -18,7 +18,9 @@ use std::time::Duration;
 
 use anyhow::Context;
 use moq_scene::Canvas;
-use moq_video::render::readback::{Pending, Readback};
+#[cfg(not(target_os = "macos"))]
+use moq_video::render::readback::Pending;
+use moq_video::render::readback::Readback;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -50,7 +52,12 @@ enum Work {
 	Failed,
 	/// A copy on its way back from the GPU. Unbounded in the channel
 	/// only in name: the readback lends out at most [`Readback::DEPTH`] at once.
+	#[cfg(not(target_os = "macos"))]
 	Picture(Pending),
+	/// A clone of the program texture for a GPU-native sink. The texture stays
+	/// on the device and the sink aliases its destination surface directly.
+	#[cfg(target_os = "macos")]
+	Texture(wgpu::Texture),
 	/// What the camera shows changed size or frame rate: close the backend
 	/// and open it again for this canvas.
 	Reopen(Canvas),
@@ -132,7 +139,29 @@ trait Sink: Send {
 	/// Show one picture: tightly packed RGBA rows at the canvas size.
 	/// True once the system has the picture. On false the backend accounts
 	/// for it itself (a full queue, or PipeWire's asynchronous handoff).
+	#[allow(
+		dead_code,
+		reason = "CPU sink method is selected on Linux; macOS uses its GPU texture path"
+	)]
 	fn write(&mut self, rgba: &[u8]) -> anyhow::Result<bool>;
+
+	/// Take ownership of a reusable CPU picture. The returned buffer is reused
+	/// by the caller for the next readback, so an asynchronous sink can swap it
+	/// into its slot without a second full-frame allocation or copy.
+	#[allow(
+		dead_code,
+		reason = "CPU sink method is selected on Linux; macOS uses its GPU texture path"
+	)]
+	fn write_owned(&mut self, rgba: Vec<u8>) -> anyhow::Result<(Vec<u8>, bool)> {
+		let sent = self.write(&rgba)?;
+		Ok((rgba, sent))
+	}
+
+	/// Hand a program texture to a GPU-native sink.
+	#[cfg(target_os = "macos")]
+	fn write_texture(&mut self, _texture: wgpu::Texture) -> anyhow::Result<bool> {
+		anyhow::bail!("the virtual camera sink has no GPU texture path")
+	}
 }
 
 impl Camera {
@@ -158,6 +187,8 @@ impl Camera {
 		{
 			let shared = shared.clone();
 			let ended = ended.clone();
+			let device = device.clone();
+			let queue = queue.clone();
 			std::thread::Builder::new()
 				.name("vcam".into())
 				.spawn(move || {
@@ -166,8 +197,8 @@ impl Camera {
 					for camera in closing {
 						camera.wait();
 					}
-					match open(canvas, &shared) {
-						Ok(sink) => run(pending, sink, &shared),
+					match open(canvas, &shared, &device, &queue) {
+						Ok(sink) => run(pending, sink, &shared, Some(device), Some(queue)),
 						Err(err) => shared.fail(format!("{err:#}")),
 					}
 				})
@@ -189,15 +220,18 @@ impl Camera {
 	/// A canvas of a new size or frame rate reopens the camera for it, so an
 	/// app reading it opens it again.
 	///
-	/// The copy is submitted before this returns, so the caller draws into
-	/// `picture` again freely. Never waits on the GPU.
+	/// The GPU-native path submits its blit without a CPU readback. Other
+	/// backends enqueue an asynchronous readback and never wait here.
 	pub fn offer(&mut self, picture: &wgpu::Texture, canvas: Canvas) {
 		let Some(work) = &self.work else { return };
 		if canvas != self.canvas {
 			self.canvas = canvas;
 			match Readback::new(&self.device, &self.queue, size(canvas)) {
 				Ok(readback) => self.readback = readback,
-				Err(err) => return self.shared.fail(format!("{err:#}")),
+				Err(err) => {
+					self.shared.fail(format!("{err:#}"));
+					return;
+				}
 			}
 			// A send fails only once the thread stopped, having said why.
 			let _ = work.send(Work::Reopen(canvas));
@@ -205,6 +239,14 @@ impl Camera {
 		if !self.shared.wanted() {
 			return;
 		}
+		#[cfg(target_os = "macos")]
+		{
+			// CoreVideo owns an IOSurface-backed destination. The macOS sink aliases
+			// it as a Metal texture and performs the channel conversion on the GPU.
+			// No CPU mapping or full-frame allocation is involved.
+			let _ = work.send(Work::Texture(picture.clone()));
+		}
+		#[cfg(not(target_os = "macos"))]
 		match self.readback.copy(picture) {
 			Ok(Some(pending)) => {
 				let _ = work.send(Work::Picture(pending));
@@ -301,8 +343,13 @@ fn size(canvas: Canvas) -> moq_video::Size {
 }
 
 /// Open the program camera and say where it lives in `shared`.
-fn open(canvas: Canvas, shared: &Arc<Shared>) -> anyhow::Result<Box<dyn Sink>> {
-	let (sink, backend, id) = backend(size(canvas), canvas.framerate, shared)?;
+fn open(
+	canvas: Canvas,
+	shared: &Arc<Shared>,
+	device: &wgpu::Device,
+	queue: &wgpu::Queue,
+) -> anyhow::Result<Box<dyn Sink>> {
+	let (sink, backend, id) = backend(size(canvas), canvas.framerate, shared, device, queue)?;
 	tracing::info!(%backend, "virtual camera on");
 	*shared.opened.lock().unwrap() = Opened { backend, id, canvas };
 	Ok(sink)
@@ -314,7 +361,10 @@ fn backend(
 	size: moq_video::Size,
 	framerate: u32,
 	shared: &Arc<Shared>,
+	device: &wgpu::Device,
+	queue: &wgpu::Queue,
 ) -> anyhow::Result<(Box<dyn Sink>, String, String)> {
+	let _ = (device, queue);
 	#[cfg(feature = "pipewire")]
 	let pipewire = match pipewire::Node::open(size, framerate, shared.clone()) {
 		Ok(node) => {
@@ -345,8 +395,10 @@ fn backend(
 	size: moq_video::Size,
 	framerate: u32,
 	shared: &Arc<Shared>,
+	device: &wgpu::Device,
+	queue: &wgpu::Queue,
 ) -> anyhow::Result<(Box<dyn Sink>, String, String)> {
-	let (extension, id) = macos::Extension::open(size, framerate, shared.clone())?;
+	let (extension, id) = macos::Extension::open(size, framerate, shared.clone(), device, queue)?;
 	Ok((Box::new(extension), "Camera extension".to_string(), id))
 }
 
@@ -355,13 +407,25 @@ fn backend(
 	size: moq_video::Size,
 	framerate: u32,
 	shared: &Arc<Shared>,
+	device: &wgpu::Device,
+	queue: &wgpu::Queue,
 ) -> anyhow::Result<(Box<dyn Sink>, String, String)> {
-	let _ = (size, framerate, shared);
+	let _ = (size, framerate, shared, device, queue);
 	anyhow::bail!("the virtual camera is not available on this platform yet")
 }
 
 /// Hand each copy to the camera until it is dropped or fails.
-fn run(pending: mpsc::Receiver<Work>, mut sink: Box<dyn Sink>, shared: &Arc<Shared>) {
+fn run(
+	pending: mpsc::Receiver<Work>,
+	mut sink: Box<dyn Sink>,
+	shared: &Arc<Shared>,
+	device: Option<wgpu::Device>,
+	queue: Option<wgpu::Queue>,
+) {
+	// Reused for every CPU fallback frame. `Pending::wait_into` grows this only
+	// for the first picture, avoiding the old 8.3--33.2 MB allocation per frame.
+	#[cfg(not(target_os = "macos"))]
+	let mut rgba = Vec::new();
 	while let Ok(work) = pending.recv() {
 		// A callback may have failed with a picture or reopen already queued.
 		if shared.failed() {
@@ -369,15 +433,32 @@ fn run(pending: mpsc::Receiver<Work>, mut sink: Box<dyn Sink>, shared: &Arc<Shar
 		}
 		let result = match work {
 			Work::Failed => return,
+			#[cfg(not(target_os = "macos"))]
 			Work::Picture(pending) => pending
-				.wait()
+				.wait_into(&mut rgba)
 				.context("reading the picture back")
-				.and_then(|rgba| write(&mut *sink, rgba.data(), shared)),
+				.and_then(|()| {
+					let (reused, sent) = sink.write_owned(std::mem::take(&mut rgba))?;
+					rgba = reused;
+					if sent {
+						shared.sent.fetch_add(1, Ordering::Relaxed);
+					}
+					Ok(())
+				}),
+			#[cfg(target_os = "macos")]
+			Work::Texture(texture) => sink.write_texture(texture).map(|sent| {
+				if sent {
+					shared.sent.fetch_add(1, Ordering::Relaxed);
+				}
+			}),
 			Work::Reopen(canvas) => {
 				// Closed first, so the new one finds the device free.
 				drop(sink);
 				shared.reading.store(false, Ordering::Relaxed);
-				match open(canvas, shared) {
+				let Some((device, queue)) = device.as_ref().zip(queue.as_ref()) else {
+					return shared.fail("cannot reopen the virtual camera without its GPU device");
+				};
+				match open(canvas, shared, device, queue) {
 					Ok(opened) => {
 						sink = opened;
 						continue;
@@ -390,11 +471,4 @@ fn run(pending: mpsc::Receiver<Work>, mut sink: Box<dyn Sink>, shared: &Arc<Shar
 			return shared.fail(format!("{err:#}"));
 		}
 	}
-}
-
-fn write(sink: &mut dyn Sink, rgba: &[u8], shared: &Shared) -> anyhow::Result<()> {
-	if sink.write(rgba)? {
-		shared.sent.fetch_add(1, Ordering::Relaxed);
-	}
-	Ok(())
 }

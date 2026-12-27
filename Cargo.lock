@@ -4131,6 +4131,7 @@ dependencies = [
  "objc2-core-media-io",
  "objc2-core-video",
  "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
  "objc2-system-extensions",
  "pipewire",
  "png",
@@ -4179,6 +4180,7 @@ dependencies = [
  "kodecs-v4l 0.1.0",
  "moq-video",
  "tracing",
+ "yuv",
 ]
 
 [[package]]

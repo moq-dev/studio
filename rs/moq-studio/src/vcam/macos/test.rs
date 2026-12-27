@@ -8,12 +8,17 @@ fn the_queue_carries_srgb_samples_and_rejects_a_picture_when_full() {
 	assert_eq!(unsafe { CMSimpleQueue::create(None, 1, NonNull::from(&mut queue)) }, 0);
 	let size = Size::new(16, 16);
 	let mut pictures = Pictures {
-		queue: unsafe { CFRetained::from_raw(NonNull::new(queue).unwrap()) },
+		sink_queue: unsafe { CFRetained::from_raw(NonNull::new(queue).unwrap()) },
 		pool: pool(size).unwrap(),
 		format: None,
 		size,
 		framerate: 30,
 		shared: Arc::default(),
+		device: None,
+		gpu_queue: None,
+		cache: None,
+		pipeline: None,
+		layout: None,
 	};
 	let rgba = [0; 16 * 16 * 4];
 	// Check the first sample and another using the cached description.
@@ -22,7 +27,9 @@ fn the_queue_carries_srgb_samples_and_rejects_a_picture_when_full() {
 		assert!(!pictures.enqueue(&rgba).unwrap());
 		assert_eq!(pictures.shared.dropped.load(Ordering::Relaxed), dropped);
 		// SAFETY: enqueue transfers the sample's create reference to the queue.
-		let ptr = unsafe { pictures.queue.dequeue() }.cast_mut().cast::<CMSampleBuffer>();
+		let ptr = unsafe { pictures.sink_queue.dequeue() }
+			.cast_mut()
+			.cast::<CMSampleBuffer>();
 		let sample = unsafe { CFRetained::from_raw(NonNull::new(ptr).unwrap()) };
 		let image = unsafe { sample.image_buffer() }.unwrap();
 		let format = unsafe { sample.format_description() }.unwrap();
