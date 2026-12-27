@@ -1345,7 +1345,9 @@ landscape ones (`preference` -1): a player with a screen first keeps the
 renditions shaped like it, and one without, such as a recorder or a restream,
 takes landscape. GO LIVE's checks time the encoder and size the connection for both.
 Timestamps come from the studio's own clock, so a source that stalls repeats
-its last picture instead of holding up the stream.
+its last picture instead of holding up the stream. If the audio clock jumps
+by more than 200 ms, for example when the computer wakes, Studio
+leaves a gap in the stream and recording so audio resumes in sync with video.
 
 Each rendition follows its share of the lowest bandwidth estimate among the
 relay connections serving it: a closing uplink lowers its bitrate at once, and

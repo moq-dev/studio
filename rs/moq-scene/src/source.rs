@@ -255,12 +255,27 @@ impl Mixer {
 
 	/// Mix the next `frames` of every mix, as the clock moves by that much.
 	pub fn advance(&mut self, frames: usize) {
-		// Under the position's lock, so no source writes in between reading
-		// it and the bus moving past it.
+		self.update(|driver| driver.advance(frames));
+	}
+
+	/// Jump the bus forward without publishing blocks, as the clock does after
+	/// a discontinuity such as host sleep.
+	pub fn skip(&mut self, frames: u64) {
+		self.update(|driver| driver.skip(frames));
+	}
+
+	// Hold the position's lock so no source writes between reading it and
+	// the bus moving past it, including across a discontinuity.
+	fn update(&mut self, move_bus: impl FnOnce(&mut moq_audio::bus::Driver)) {
 		self.position.send_modify(|position| {
-			self.driver.advance(frames);
+			move_bus(&mut self.driver);
 			*position = self.driver.position();
 		});
+	}
+
+	/// The position of the next frame the bus will mix.
+	pub fn position(&self) -> u64 {
+		*self.position.borrow()
 	}
 }
 

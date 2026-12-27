@@ -880,6 +880,38 @@ pub const AUDIO_BITRATE: moq_net::bandwidth::Rate = moq_net::bandwidth::Rate::fr
 /// close to the bus's buffering, long enough to cost nothing.
 pub(crate) const AUDIO_PERIOD: Duration = Duration::from_millis(10);
 
+/// Limit each mix buffer to one period (480 frames at 48 kHz).
+const MAX_ADVANCE_STEP: Duration = AUDIO_PERIOD;
+
+/// A whole burst must fit in the 200 ms history of a moq_audio::bus::Reader
+/// even if the encoder only runs after the last block is published.
+const MAX_CATCHUP: Duration = Duration::from_millis(200);
+
+/// Count samples from the program clock's start, so rounding never accumulates.
+fn advance_audio(mixer: &mut source::Mixer, elapsed: Duration, rate: u32) {
+	let samples = |time: Duration| {
+		u64::try_from(time.as_nanos() * u128::from(rate) / 1_000_000_000).expect("audio clock exceeds the bus position")
+	};
+	let due = samples(elapsed);
+	let mut frames = due.saturating_sub(mixer.position());
+	if frames > samples(MAX_CATCHUP) {
+		mixer.skip(frames);
+		tracing::warn!(
+			frames,
+			duration_ms = u128::from(frames) * 1_000 / u128::from(rate),
+			"skipped audio after a clock jump"
+		);
+		return;
+	}
+
+	let limit = samples(MAX_ADVANCE_STEP).max(1);
+	while frames > 0 {
+		let step = frames.min(limit);
+		mixer.advance(step as usize);
+		frames -= step;
+	}
+}
+
 /// The longest [`Engine::close`] waits for the sources to stop and the relays
 /// to drain, so a source or relay that never answers cannot hold up quitting.
 /// Each relay session bounds its own drain at about a second.
@@ -1667,10 +1699,8 @@ impl Engine {
 	/// until the studio [stops](Self::stop), which ends every mix, so each
 	/// output reads its mix to the end.
 	async fn run_audio(&self, start: Instant, config: moq_audio::bus::Config, mut mixer: source::Mixer) {
-		let rate = u128::from(config.sample_rate);
 		let mut clock = kio::clock::interval_at(start, AUDIO_PERIOD);
 		clock.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
-		let mut written: u128 = 0;
 
 		loop {
 			let tick = clock.tick().await;
@@ -1680,15 +1710,7 @@ impl Engine {
 				self.recorded_audio.close();
 				return;
 			}
-			// Sample-exact against the program clock, so audio and video stay
-			// aligned however the ticks jitter.
-			let due = tick.saturating_duration_since(start).as_nanos() * rate / 1_000_000_000;
-			let frames = (due - written) as usize;
-			if frames == 0 {
-				continue;
-			}
-			mixer.advance(frames);
-			written = due;
+			advance_audio(&mut mixer, tick.saturating_duration_since(start), config.sample_rate);
 		}
 	}
 
@@ -2934,6 +2956,7 @@ pub(crate) mod tests {
 
 	use super::*;
 
+	mod audio_clock;
 	#[path = "closing_test.rs"]
 	mod closing_test;
 	#[path = "color_test.rs"]
