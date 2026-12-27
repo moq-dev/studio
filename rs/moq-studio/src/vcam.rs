@@ -7,10 +7,10 @@
 //! needs root to load and so is never the first choice. On macOS it is a
 //! camera of the CoreMediaIO camera extension the app bundle carries.
 //!
-//! The program clock offers every frame it draws of what a camera shows;
-//! [`Camera::offer`] has moq-video read it back only while an app reads the
-//! camera, and the `vcam` thread waits for the copy and hands the pixels to
-//! the backend.
+//! The program clock offers every frame it draws of what a camera shows.
+//! macOS snapshots the texture on the GPU, while Linux uses a pooled CPU
+//! readback until its GPU export path lands. The `vcam` thread waits for each
+//! handoff and delivers it to the backend only while an app reads the camera.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};

@@ -19,9 +19,9 @@ Decided 2026-10-22:
 - **Order:** the first backend to land adds the studio toggle.
 
 The Linux backend landed the program camera toggle in Settings > Destinations.
-Each OS backend is a `vcam::backend` in `rs/moq-studio`, fed tightly packed
-RGBA frames of the program on a `vcam` thread only while an app reads the
-camera.
+Each OS backend is a `vcam::backend` in `rs/moq-studio`, fed by the program
+texture on macOS and by tightly packed RGBA readback frames on Linux, on a
+`vcam` thread only while an app reads the camera.
 
 The macOS backend is a CoreMediaIO Camera Extension the app bundle carries
 (`rs/moq-studio-camera`). It exposes the program's camera ("kixel.live Studio")
