@@ -23,6 +23,8 @@ default = ["nvidia"]
 capture = ["moq-scene/capture", "moq-audio/playback", "dep:objc2-av-foundation", "dep:objc2-core-graphics"]
 # NVIDIA hardware codecs (NVENC + NVDEC) on Linux, as in moq-cli.
 nvidia = ["moq-video/nvidia"]
+# AMD Vulkan Video hardware encoding of external images on Linux.
+vulkan-video = ["moq-video/vulkan-video"]
 # The vendored OpenH264 software H.264 fallback, opt-in like moq-video's.
 openh264 = ["moq-video/openh264"]
 # Intel/AMD VAAPI hardware codecs (Linux), with libva loaded at runtime.
@@ -34,7 +36,7 @@ pipewire = ["capture", "moq-scene/pipewire", "dep:pipewire"]
 # What every packaged build ships: each backend its platform loads without a
 # system library at startup. `pipewire` is not one; the Flatpak, which bundles
 # libpipewire, adds it.
-release = ["capture", "nvidia", "openh264", "vaapi"]
+release = ["capture", "nvidia", "openh264", "vaapi", "vulkan-video"]
 # Browser sources, rendered by CEF in a helper process. Off by default: the
 # build downloads the CEF runtime (or takes it from `CEF_PATH`). On Linux and
 # Windows it copies it beside the binary, where the binary looks for it when it

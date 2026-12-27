@@ -1945,12 +1945,11 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, canvas: Canvas, start: Instant) 
 	// Probed now, so a machine that cannot encode the canvas says so before
 	// going live, which tries it again. Sources take the program's tier:
 	// hardware when the program found it, so a session the GPU refuses fails
-	// that source loudly instead of falling to software. When the program could
-	// not use hardware, such as NVENC beside an integrated GPU it cannot read, a
-	// source may still reach it from the CPU.
+	// that source loudly instead of falling to software. Vulkan Video is the
+	// exception: it accepts only external GPU images, while captured sources
+	// arrive from the CPU, so `sources_backend` selects their normal fallback.
 	let kind = match Probe::open(gpu, canvas, false).await {
-		Ok(probe) if !probe.hardware() => moq_video::encode::Backend::Auto,
-		Ok(_) => moq_video::encode::Backend::Hardware,
+		Ok(probe) => probe.sources_backend(),
 		Err(err) => {
 			stats.video.fail(format!("{err:#}"));
 			moq_video::encode::Backend::Hardware
@@ -2248,6 +2247,18 @@ impl Probe {
 	/// Whether the canvas size took a hardware encoder.
 	fn hardware(&self) -> bool {
 		!matches!(&self.rungs[0].config.backend, moq_video::encode::Backend::Named(name) if name == "openh264")
+	}
+
+	/// The backend sources can use for their CPU-captured frames. Vulkan Video
+	/// accepts only external GPU images, so sources let the normal hardware and
+	/// software fallback choose a backend that accepts their input.
+	fn sources_backend(&self) -> moq_video::encode::Backend {
+		match &self.rungs[0].config.backend {
+			moq_video::encode::Backend::Named(name) if name == "openh264" || name == "vulkan" => {
+				moq_video::encode::Backend::Auto
+			}
+			_ => moq_video::encode::Backend::Hardware,
+		}
 	}
 
 	/// Open a throwaway encoder of each of `canvas`'s renditions on what `gpu`

@@ -1480,7 +1480,9 @@ So a live scene showing a camera, a display, and a window holds 4 sessions, 5
 with the half size watched, and 6 while recording too. When the program
 encodes on hardware, so do the sources, and a
 session the GPU refuses fails that source's track with the encoder's reason on
-its layer rather than falling back to software. The source keeps
+its layer rather than falling back to software. Vulkan Video accepts only the
+program's external GPU image, so its captured sources use the normal hardware
+or software fallback. The source keeps
 drawing in the studio's own scenes. The program comes first: when the GPU
 refuses the program an encoder, such as going live while
 the sources on program hold every session, the studio closes the encoders those

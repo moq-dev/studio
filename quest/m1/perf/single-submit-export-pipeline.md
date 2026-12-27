@@ -73,4 +73,3 @@ signal the encoder's timeline semaphore.
 ## Related
 
 - [Direct planar compositing and shared GPU completion](/quest/m1/perf/direct-planar-compositing.md) - removes the remaining per-source ingestion submits so the entire tick is one submit
-- [moq's AMD Vulkan encoder is pinned](/quest/m0/pin-amd-encode.md) - pairs with GPU-side timeline signaling for zero-copy AMD encoding

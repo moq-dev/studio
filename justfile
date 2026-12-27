@@ -2,7 +2,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 # The device, codec, and browser features off by default, which every check
 # covers too.
-features := "moq-scene/capture,moq-studio/capture,moq-studio/openh264,moq-studio/vaapi,moq-studio/pipewire,moq-studio/cef"
+features := "moq-scene/capture,moq-studio/capture,moq-studio/openh264,moq-studio/vaapi,moq-studio/vulkan-video,moq-studio/pipewire,moq-studio/cef"
 
 # The ignored tests each recipe runs, as nextest filters.
 # `sh/check-ignored-tests.sh` reads `<recipe>_filter` to find a test its recipe
