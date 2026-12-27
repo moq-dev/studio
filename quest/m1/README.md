@@ -1,19 +1,14 @@
-# m1: after the studio ships
+# m1: after headless MoQ Studio ships
 
 ## Goal
 
-The work held until m0 ships: what the redesigned studio gains that no
-streaming app has today, and the shortest way in for someone leaving OBS.
-Each builds on [Broadcaster UX](/quest/m0/ux/README.md).
+High-density GPU compositing and export performance work held until headless
+`m0` ships and runs real multi-guest shows end-to-end.
 
 ## Plan
 
-m1 holds studio work deferred until m0 ships: the runtime performance and
-GPU-copy overhaul, Studio window self-exclusion,
-macOS virtual camera bring-up, and annual Apple signing renewal.
-
-Changed 2026-12-10 (maintainer, /quest-plan): m2 and m3 were retired and
-low-value features (viewer-side composition, web studio, phone remote,
-markers/clips, private panels, mini controller, pop-out, auto-place, and
-per-app capture exclusion) were dropped; see
-[Prune Studio to a lean m0](/quest/m0/prune/README.md).
+`m1` holds the GPU rendering and export pipeline optimizations in `moq-scene`
+and `moq-studio`: direct planar compositing and single-submit batched export.
+Desktop-only `m1` work (Apple signing renewal, macOS virtual camera bring-up,
+and zero-copy virtual camera sinks) was retired on 2026-12-27 with the
+headless mixer pivot.

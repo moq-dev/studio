@@ -2,9 +2,9 @@
 
 ## Goal
 
-Every `program` tick in `moq-studio` collects command buffers from scene
-compositing (landscape and portrait into `Compositor`'s `OutputRing`),
-simulcast downscaling (`moq-scene::Scaler`), and all active encoder exports
+Every `program` tick in headless `moq-studio` collects command buffers from
+scene compositing (`moq-scene::Compositor`), simulcast downscaling
+(`moq-scene::Scaler`), and all active encoder exports
 (`moq-video::render::Exporter`) into **one work-carrying `queue.submit()`**
 (plus at most one trailing signal-only submit per tick on Linux Vulkan for
 GPU-side timeline semaphore signaling per `moq`'s batched export design),
@@ -26,14 +26,6 @@ Updated 2026-12-25 (per [moq-dev/studio#424](https://github.com/moq-dev/studio/i
 acquire barriers (`VK_QUEUE_FAMILY_EXTERNAL -> self.family`) must live in a
 preceding command buffer before `wgpu` inserts its own layout barriers.
 
-Today each 8.3 ms tick at 120 fps with Both formats and half-size simulcast
-issues up to 7 separate `queue.submit()` calls: `compositor.render` (#1), 2x
-`Scaler::scale` (`rs/moq-scene/src/scale.rs:147-189`, each creating a fresh
-`TextureView`, `BindGroup`, and `CommandEncoder`, #2–#3), and up to 4x
-`Exporter::copy` (`rs/moq-studio/src/engine.rs:3171-3195`, #4–#7), plus
-host-blocking `device.poll(Wait)` on Linux Vulkan (`export/vulkan.rs:519`) to
-signal the encoder's timeline semaphore.
-
 - **Composable command-buffer recording (`rs/moq-scene/src/compositor.rs`, `scale.rs`)**:
   Expose `Compositor::encode_into(&mut encoder, ...)` and
   `Scaler::encode_into(&mut encoder, ...)` (keeping convenience wrappers where
@@ -41,12 +33,11 @@ signal the encoder's timeline semaphore.
   `wgpu::CommandEncoder` whose finished `CommandBuffer` precedes the export
   command buffers. Cache `Scaler`'s source `BindGroup` keyed by texture
   identity.
-- **Keep `OutputRing` ownership cleanly decoupled from encoder backpressure (`rs/moq-studio/src/engine.rs`)**:
-  `Compositor` continues rendering `program` and `portrait` into its own
-  `OutputRing` (never directly into an encoder-owned export slot, so a slow or
-  full encoder drops only its own frame without starving preview, virtual
-  camera, half-res simulcast, or dirty-frame texture reuse). On each `program`
-  tick:
+- **Decouple program targets from encoder backpressure (`rs/moq-studio/src/engine.rs`)**:
+  `Compositor` renders `program` into its own texture target (never directly
+  into an encoder-owned export slot, so a slow or full encoder drops only its
+  own frame without starving half-res simulcast or dirty-frame texture reuse).
+  On each `program` tick:
   1. Record compositing and half-size downscaling into one `CommandEncoder`
      and finish it into the leading `CommandBuffer`.
   2. Prepare each active rendition via `Exporter`'s staged command-buffer API,
@@ -59,12 +50,11 @@ signal the encoder's timeline semaphore.
      to flush `add_signal_semaphore` timeline signals so hardware encoders
      start on GPU completion without a host `device.poll(Wait)` round-trip).
 - **Verification**: Add tests verifying one work-carrying `queue.submit()` per
-  tick across landscape + portrait + simulcast rungs (allowing at most one
-  trailing signal-only submit on Linux Vulkan), cached `Scaler` bind groups on
+  tick across full + half simulcast rungs (allowing at most one trailing
+  signal-only submit on Linux Vulkan), cached `Scaler` bind groups on
   steady-state ticks, cancel-safe slot return when an export is not submitted,
-  encoder backpressure dropping only the full rung without affecting
-  preview/vcam/half-res, and end-to-end encode output parity on
-  Linux/macOS/Windows.
+  encoder backpressure dropping only the full rung without affecting half-res,
+  and end-to-end encode output parity.
 
 ## Required
 

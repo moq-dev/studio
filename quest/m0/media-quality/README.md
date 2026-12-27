@@ -1,17 +1,12 @@
-# Eliminate silent A/V drift, color fidelity bugs, and pacing glitches
+# Eliminate silent A/V drift, rotation, and color fidelity bugs
 
 ## Goal
 
-Eliminate the silent media-quality and timing degradations uncovered in the
-media-quality audit where Studio stays up with no crashes or error banners
-while viewers see A/V lip-sync drift, color/gamut shifts, washed-out HDR,
-darkened downscales, crop-edge seams, or virtual-camera judder over
-multi-hour live streams.
+Eliminate silent media-quality and timing degradations in `moq-scene` where
+the headless mixer stays up with no errors while viewers see late media audio,
+sideways rotated clips/broadcasts, or washed-out HDR sources.
 
-Non-goals: duplicating work slated for deletion in
-[Prune Studio to a lean m0](/quest/m0/prune/README.md) (such as per-source
-H.264/Opus tracks, viewer-side composition, `--watch`, Replay, Blitz HTML
-overlays, or Keep out of the way), duplicating repaint/browser/export batching work in
-Studio runtime performance and
-[m1 runtime performance](/quest/m1/perf/README.md),
-or adding persistent default window chrome.
+Non-goals: program clock unification (built directly into
+[Build actor-owned headless Engine on moq_mux::Clock](/quest/m0/mixer/actor-engine-and-program-clock.md))
+or `m1` GPU compositing/export batching (owned by
+[m1](/quest/m1/perf/README.md)).
