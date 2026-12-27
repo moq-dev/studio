@@ -15,6 +15,8 @@ Decided 2026-12-25 (maintainer, /quest-plan):
 - ✅ Remove `cargo-deny`, `cargo-sort`, and `cargo-shear` from
   `flake.nix`'s `devShells.default` (rejected: keeping for ad-hoc local use;
   wiring them into `just check`).
+  Superseded for `cargo-deny` by [#464](https://github.com/moq-dev/studio/issues/464).
+  Both `just check-other` and `just audit` now require it.
 - ✅ Keep `eframe`'s `default_fonts` feature (1.41 MB) for emoji/Unicode
   fallback in user-typed scene and guest names (rejected: dropping
   `default_fonts` completely; bundling a custom fallback font).
@@ -87,7 +89,7 @@ Changes (all independently verifiable in one clean PR):
      refresh `bun.lock` (`bun install`) so the 3rd `rolldown` copy and 15
      duplicate native binding entries drop out of `bun.lock`.
 6. **Clean `flake.nix:203,210-212`:**
-   - Remove `cargo-deny`, `cargo-sort`, and `cargo-shear` from
+   - Remove `cargo-sort` and `cargo-shear` from
      `devShells.default`, and update the stale comment on `flake.nix:203`
      (`rustPlatform.bindgenHook` is needed only for `pipewire`, since
      `kodecs-vaapi` checks in its bindings).

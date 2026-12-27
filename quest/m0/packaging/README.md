@@ -24,12 +24,12 @@ three quests shaped the macOS app bundle with no link between them. The
 macOS app owns that bundle, which `packaging/macos/` now holds.
 
 A release is cut by dispatching `.github/workflows/release.yml` on `main`.
-Publish waits for `.github/workflows/release-checks.yml` and the signed macOS
-images from the same commit. It verifies the full asset set and attaches it
-from the `release` environment. The release checks produce the shipped
-Flatpaks. Add each new artifact's suite to the checks, name its artifact to match
-Publish's download pattern, and add its filenames to Publish's
-verification step. `packaging/flatpak/smoke.sh` is the Linux
+Attest waits for `.github/workflows/release-checks.yml` and the signed macOS
+images from the same commit. It attests the Flatpaks from the checks, the
+images and `SHA256SUMS`. Publish verifies the same files before attaching
+them from the `release` environment. Add each new artifact's suite to the
+checks, name its artifact to match the shared download pattern, and add its
+filenames to `verify-assets`. `packaging/flatpak/smoke.sh` is the Linux
 launch-and-list check the other platforms mirror.
 
 ## Related

@@ -49,24 +49,31 @@ The suite IDs are `render`, `v4l2loopback`, `macos`, `windows`, `flatpak` and
 `macos-app`. Measurements use a separate concurrency group and never alert.
 Neither kind of manual run changes the schedule's checkpoints.
 
+[Audit](.github/workflows/audit.yml) runs `just audit` on the same schedule
+in a separate workflow so a cancelled batch cannot hide a new RustSec
+advisory or yanked crate. Alert reports failures on `main`. `just check-other`
+checks licenses, bans and sources against [deny.toml](deny.toml).
+
 # Cutting a release
 
 Bump the version in `rs/moq-studio/Cargo.toml`, land the bump, then dispatch
 the [Release workflow](.github/workflows/release.yml) on `main`. It runs the
 [release checks](.github/workflows/release-checks.yml) on the selected commit
-and builds signed macOS images in parallel. Publish waits for both jobs,
-verifies the complete set of assets, and tags that commit in the protected
-`release` environment. It ships the Flatpak bundles from the checks.
+and builds signed macOS images in parallel. Attest verifies the Flatpaks
+and disk images and signs build provenance for them and `SHA256SUMS`.
+Publish checks its download against the attested checksums before tagging
+that commit and uploading the files in the protected `release` environment.
 
 Dispatch with `dry_run` enabled to test the same dependencies, download, and
-asset check on a branch. It uses unsigned macOS images, cached Flatpaks and
+checksum generation and verification on a branch. It skips Attest and
+Publish. It uses unsigned macOS images, cached Flatpaks and
 read-only repository permissions. The Software render, macOS, v4l2loopback,
 Windows and cached Flatpak jobs also receive the OIDC permission their public
 compile cache needs.
 
 When adding a release artifact, wire its suite into the release checks, name
 its artifact to match Publish's download pattern, and add its filenames to
-Publish's verification step. Update Nightly's suite inputs when changing
+the shared asset verification step. Update Nightly's suite inputs when changing
 what a suite reads.
 
 # Bumping moq

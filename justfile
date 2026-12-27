@@ -22,10 +22,11 @@ default:
 # Lint the repository tooling, the quest tree, the join page, and the workspace.
 check: check-other check-rust
 
-# Lint everything but the Rust workspace.
+# Check dependency policy, repository tooling, quests, and the join page.
 check-other:
     sh/check-moq-pin.sh
     sh/check-ignore-recipes.sh
+    cargo deny --locked check licenses bans sources
     quest check
     actionlint
     shellcheck sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
@@ -36,6 +37,10 @@ check-other:
     bun biome check .
     bun run check
     bun run --cwd js/join build
+
+# Check RustSec and yanked crates nightly, independently of code changes.
+audit:
+    cargo deny --locked check advisories
 
 # Lint the Rust workspace alone, which needs no Nix, so it runs natively on
 # Windows, where `pipewire` builds as a no-op and `cef` needs Ninja. `test-rust` lints the

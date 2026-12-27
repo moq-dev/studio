@@ -5,8 +5,17 @@ composes cameras, screens, windows, images, colors, text, web pages,
 and broadcasts from a relay into scenes on the GPU, mixes their audio, and publishes the result to a
 [MoQ](https://github.com/moq-dev/moq) relay. It is early.
 
-On Linux, each [release](https://github.com/moq-dev/studio/releases) ships a
-Flatpak bundle for x86_64 and aarch64:
+Each [release](https://github.com/moq-dev/studio/releases) includes
+`SHA256SUMS` with the SHA-256 digest of each package. To verify that a download
+came from Studio's Release workflow on `main`, use the GitHub CLI with the
+filename of your Flatpak, disk image, or `SHA256SUMS` itself.
+
+```bash
+gh attestation verify moq-studio-x86_64.flatpak --repo moq-dev/studio \
+  --signer-workflow moq-dev/studio/.github/workflows/release.yml --source-ref refs/heads/main
+```
+
+On Linux, each release ships a Flatpak bundle for x86_64 and aarch64:
 
 ```bash
 flatpak install --user moq-studio-x86_64.flatpak

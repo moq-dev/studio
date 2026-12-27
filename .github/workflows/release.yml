@@ -1,8 +1,8 @@
 name: Release
 
 # Cuts a release from main. Bump the version in rs/moq-studio/Cargo.toml first.
-# Preflight rejects a used version before builds. Publish waits for release
-# checks and the signed macOS images. A rerun can reuse its own unpublished tag.
+# Preflight rejects a used version before builds. Publish waits for provenance
+# over the checked assets. A rerun can reuse its own unpublished tag.
 
 permissions:
   contents: read
@@ -85,16 +85,18 @@ jobs:
     with:
       mode: ship-dry-run
 
-  publish:
-    name: Publish
+  # Keep the attestation grant separate from builds and the release writer.
+  attest:
+    name: Attest
     needs: [preflight, release-checks, macos]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
-    # The only job that can write to the repository, and the environment admits
-    # protected branches only.
-    environment: release
     permissions:
-      contents: write
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      manifest: ${{ steps.verify.outputs.manifest }}
 
     steps:
       - &checkout
@@ -119,6 +121,8 @@ jobs:
 
       - &verify-assets
         name: Verify release assets
+        id: verify
+        shell: bash
         run: |
           # Use the candidate's configured build matrices so a missing artifact
           # cannot silently shrink the release's architecture list.
@@ -131,13 +135,44 @@ jobs:
             fi
           done <<< "$flatpaks"$'\n'"$images"
 
+          # Reject extras and hash bare filenames in byte order on every runner.
+          cd dist
+          export LC_ALL=C
+          diff -u <(printf '%s\n' "$flatpaks" "$images" | sort) <(printf '%s\n' *)
+          sha256sum -- * > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          echo "manifest=$(sha256sum SHA256SUMS)" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+
+  publish:
+    name: Publish
+    needs: [preflight, release-checks, macos, attest]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    # Only Publish can write repository contents, from a protected branch.
+    environment: release
+    permissions:
+      contents: write
+
+    steps:
+      - *checkout
+      - *download
+      - *verify-assets
+
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.preflight.outputs.version }}
           BUILD_SHA: ${{ needs.preflight.outputs.sha }}
+          ATTESTED_MANIFEST: ${{ needs.attest.outputs.manifest }}
         run: |
           [[ "$BUILD_SHA" == "$GITHUB_SHA" ]]
+          # Require this download to match the files Attest signed.
+          (cd dist && sha256sum -c - <<< "$ATTESTED_MANIFEST")
           bash sh/release-tag.sh claim "$VERSION" "$BUILD_SHA"
           gh release create "v$VERSION" --verify-tag --target "$BUILD_SHA" --title "kixel.live Studio $VERSION" --generate-notes dist/*
 
