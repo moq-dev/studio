@@ -213,6 +213,28 @@ impl Drop for Probing {
 	}
 }
 
+/// One go-live, from the press through the worker's return or unwind.
+pub(crate) struct GoingGuard(Arc<Controls>);
+
+impl GoingGuard {
+	pub(crate) fn claim(controls: &Arc<Controls>) -> anyhow::Result<Self> {
+		anyhow::ensure!(!controls.going.swap(true, Ordering::AcqRel), "already going live");
+		Ok(Self(controls.clone()))
+	}
+}
+
+impl Drop for GoingGuard {
+	fn drop(&mut self) {
+		// Release probes before admitting the next go-live, whose own gate
+		// this would otherwise lift.
+		self.0.probes.send_modify(|probes| probes.starting = false);
+		self.0.going.store(false, Ordering::Release);
+		// Follow relays saved during startup now if it failed, or when the
+		// stream ends if it succeeded.
+		drop(self.0.follow_saved_relays());
+	}
+}
+
 /// The engine as panels and hotkeys drive it, with the picks both share.
 pub struct Controls {
 	pub engine: Arc<Engine>,
@@ -381,7 +403,7 @@ impl Controls {
 		if let Some(why) = self.unsaved.lock().unwrap().clone() {
 			anyhow::bail!(why);
 		}
-		anyhow::ensure!(!self.going.swap(true, Ordering::AcqRel), "already going live");
+		let going = GoingGuard::claim(self)?;
 		*self.refused.lock().unwrap() = None;
 		let controls = self.clone();
 		let spawned = std::thread::Builder::new().name("go live".into()).spawn(move || {
@@ -408,20 +430,10 @@ impl Controls {
 			if let Err(err) = &result {
 				*controls.refused.lock().unwrap() = Some(err.clone());
 			}
-			// Before `going`, which admits the next go-live, whose own gate this
-			// would otherwise lift.
-			controls.probes.send_modify(|probes| probes.starting = false);
-			controls.going.store(false, Ordering::Release);
-			// Relays saved while this started, followed now if it failed;
-			// once live, when it ends. Whichever of a save and this runs
-			// last follows them.
-			drop(controls.follow_saved_relays());
+			drop(going);
 			controls.report(&Action::GoLive, result);
 		});
-		if let Err(err) = spawned {
-			self.going.store(false, Ordering::Release);
-			return Err(err).context("cannot go live");
-		}
+		spawned.context("cannot go live")?;
 		Ok("going live".into())
 	}
 

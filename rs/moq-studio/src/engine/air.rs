@@ -121,6 +121,50 @@ impl Drop for Air {
 	}
 }
 
+/// What a go-live owns until the program clock and the stream take over.
+pub(super) struct LiftScope {
+	main: Option<Line>,
+	audio_track: Option<String>,
+	pub(super) audio: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl LiftScope {
+	pub(super) async fn open(renditions: Renditions, canvas: Canvas) -> anyhow::Result<Self> {
+		let mut scope = Self {
+			main: Some(Line::new(renditions, canvas, true)),
+			audio_track: None,
+			audio: None,
+		};
+		scope.main.as_mut().unwrap().open_ladder().await?;
+		Ok(scope)
+	}
+
+	pub(super) fn register_audio(&mut self, track: String, grant: bandwidth::Consumer) {
+		let stats = &self.main.as_ref().unwrap().renditions.stats;
+		stats.grants.lock().unwrap().insert(track.clone(), grant);
+		self.audio_track = Some(track);
+	}
+
+	fn commit(mut self) -> (Line, String, tokio::task::JoinHandle<()>) {
+		let audio_track = self.audio_track.take().expect("registered audio");
+		let audio = self.audio.take().expect("started audio");
+		(self.main.take().unwrap(), audio_track, audio)
+	}
+}
+
+impl Drop for LiftScope {
+	fn drop(&mut self) {
+		let Some(main) = self.main.take() else { return };
+		if let Some(audio) = &self.audio {
+			audio.abort();
+		}
+		if let Some(track) = &self.audio_track {
+			main.renditions.stats.grants.lock().unwrap().remove(track);
+		}
+		main.end().join();
+	}
+}
+
 /// How far a go-live has come, where a test can stop the studio.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -164,7 +208,7 @@ impl Lines {
 					preference: PORTRAIT_PREFERENCE,
 					..self.main.renditions.clone()
 				};
-				self.portrait = Some(Line::new(renditions, canvas, None, false));
+				self.portrait = Some(Line::new(renditions, canvas, false));
 				None
 			}
 		}
@@ -426,9 +470,9 @@ impl Engine {
 		// fails going live rather than going live without a picture. The
 		// program clock probes again if the canvas changes meanwhile.
 		let canvas = self.state.lock().unwrap().compositor.canvas();
-		let ladder = renditions.open(canvas).await;
-		let ladder = ladder.inspect_err(|err| self.stats.video.fail(format!("{err:#}")))?;
-		let main = Line::new(renditions, canvas, Some(ladder), true);
+		let mut scope = LiftScope::open(renditions, canvas)
+			.await
+			.inspect_err(|err| self.stats.video.fail(format!("{err:#}")))?;
 		#[cfg(test)]
 		self.reached(Stage::Opened);
 
@@ -436,27 +480,14 @@ impl Engine {
 		let rate = input.sample_rate;
 		let mut audio = moq_audio::encode::Producer::new(&broadcast, catalog.clone(), input, &options)?;
 		let audio_grant = bandwidth.reserve(&audio.demand(), AUDIO_BITRATE);
-		let audio_track = audio.track_name().to_string();
-		self.stats
-			.grants
-			.lock()
-			.unwrap()
-			.insert(audio_track.clone(), audio_grant.consume());
+		scope.register_audio(audio.track_name().to_string(), audio_grant.consume());
 		drop(reserved);
 
 		// One identity on every relay, so a viewer moving between them resumes
 		// mid-group rather than restarting.
 		let instance = publication.identity();
-		let announced = match self.is_stopped() {
-			true => Err(anyhow::anyhow!(QUITTING)),
-			false => publication.announce().context("cannot announce the broadcast"),
-		};
-		if let Err(err) = announced {
-			// Taken back, as ending does, before saying why.
-			self.stats.grants.lock().unwrap().remove(&audio_track);
-			main.end().join();
-			return Err(err);
-		}
+		anyhow::ensure!(!self.is_stopped(), QUITTING);
+		publication.announce().context("cannot announce the broadcast")?;
 		#[cfg(test)]
 		self.reached(Stage::Announced);
 
@@ -473,7 +504,7 @@ impl Engine {
 		*self.stats.audio_error.lock().unwrap() = None;
 		let (audio_stop, stopped) = tokio::sync::oneshot::channel::<()>();
 		let (stats, epoch) = (self.stats.clone(), self.program.epoch);
-		let audio = tokio::spawn(async move {
+		scope.audio = Some(tokio::spawn(async move {
 			let encoded = tokio::select! {
 				encoded = mix::encode(&mut follow, &mut audio, epoch, rate) => encoded,
 				_ = stopped => Ok(()),
@@ -487,8 +518,9 @@ impl Engine {
 					drop(audio);
 				}
 			}
-		});
+		}));
 
+		let (main, audio_track, audio) = scope.commit();
 		let lines = Lines { main, portrait: None };
 		let unfed = {
 			let mut handoff = self.handoff.lock().unwrap();

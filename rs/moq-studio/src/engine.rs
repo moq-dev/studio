@@ -1934,20 +1934,16 @@ struct Renditions {
 }
 
 impl Renditions {
-	/// Probe for `canvas`'s renditions and [`start`](Self::start) them, waiting
-	/// for the full size to open so any failure reaches the caller.
-	async fn open(&self, canvas: Canvas) -> anyhow::Result<Ladder> {
-		let probe = Probe::new(self, canvas).await?;
-		let (ladder, opened) = self.start(probe)?;
-		opened.await.context("the encode thread stopped")??;
-		Ok(ladder)
-	}
-
 	/// List each of `probe`'s renditions in its catalog under a new track, and
-	/// start their encode threads. The receiver reports once the canvas size's
+	/// add each started thread to `ladder` even if a later rendition fails.
+	/// The receiver reports once the canvas size's
 	/// encoder opens; the half size opens its own once watched, and the
 	/// recording's once recorded.
-	fn start(&self, probe: Probe) -> anyhow::Result<(Ladder, tokio::sync::oneshot::Receiver<anyhow::Result<()>>)> {
+	fn start(
+		&self,
+		probe: Probe,
+		ladder: &mut Ladder,
+	) -> anyhow::Result<tokio::sync::oneshot::Receiver<anyhow::Result<()>>> {
 		// Before the encode threads start, which report their own failures.
 		*self.video.error.lock().unwrap() = None;
 		for (role, load) in [Role::Half, Role::Record]
@@ -1970,7 +1966,7 @@ impl Renditions {
 		let (opened, open) = tokio::sync::oneshot::channel();
 		let mut opened = Some(opened);
 		let number = self.video.rendition();
-		let mut rungs = Vec::with_capacity(probe.rungs.len());
+		ladder.rungs.reserve(probe.rungs.len());
 		for probed in probe.rungs {
 			let Probed {
 				role,
@@ -2013,7 +2009,6 @@ impl Renditions {
 						role == Role::Canvas && !self.on_demand,
 					);
 					let grant = track.name().to_string();
-					self.stats.grants.lock().unwrap().insert(grant.clone(), gate.grant());
 					(gate, Some(grant))
 				}
 			};
@@ -2038,11 +2033,14 @@ impl Renditions {
 				// The canvas size holds its session while it skips frames.
 				hold: role == Role::Canvas,
 			};
+			let scaler = (role == Role::Half).then(|| Scaler::new(&self.gpu.device, &self.gpu.queue, exporter.size()));
 			let thread = std::thread::Builder::new()
 				.name("encode".into())
 				.spawn(move || encode(job, opened, pending))?;
-			let scaler = (role == Role::Half).then(|| Scaler::new(&self.gpu.device, &self.gpu.queue, exporter.size()));
-			rungs.push(Rung {
+			if let Some(name) = &grant {
+				self.stats.grants.lock().unwrap().insert(name.clone(), gate.grant());
+			}
+			ladder.rungs.push(Rung {
 				role,
 				gate,
 				grant,
@@ -2056,7 +2054,7 @@ impl Renditions {
 		if let Some(opened) = opened {
 			let _ = opened.send(Ok(()));
 		}
-		Ok((Ladder { rungs }, open))
+		Ok(open)
 	}
 }
 
@@ -2209,9 +2207,25 @@ impl Line {
 	/// `renditions` of `canvas`, opened at once, as at startup. One whose
 	/// encoder cannot open draws on without video, saying why.
 	async fn open(renditions: Renditions, canvas: Canvas) -> Self {
-		let ladder = renditions.open(canvas).await;
-		let ladder = ladder.inspect_err(|err| renditions.video.fail(format!("{err:#}")));
-		Self::new(renditions, canvas, ladder.ok(), true)
+		let mut line = Self::new(renditions, canvas, true);
+		if let Err(err) = line.open_ladder().await {
+			line.renditions.video.fail(format!("{err:#}"));
+			if let Some(ladder) = line.ladder.take() {
+				line.ending.extend(ladder.end(&line.renditions));
+			}
+		}
+		line
+	}
+
+	/// Own each encoder as it starts, before waiting for the full size to
+	/// open, so even a refused open leaves every thread for `end` to join.
+	async fn open_ladder(&mut self) -> anyhow::Result<()> {
+		let probe = Probe::new(&self.renditions, self.canvas).await?;
+		let ladder = self.ladder.insert(Ladder::default());
+		let opened = self.renditions.start(probe, ladder)?;
+		opened.await.context("the encode thread stopped")??;
+		ladder.adopted(&self.renditions.video);
+		Ok(())
 	}
 
 	/// Whether any rendition would take the next frame: one its grant funds
@@ -2224,16 +2238,11 @@ impl Line {
 		opening || rungs.into_iter().any(|rung| rung.gate.wanted())
 	}
 
-	/// `renditions` of `canvas`: `ladder` when already open, or `None` to probe
-	/// for them on the first feed unless `settled`, as a canvas that failed
-	/// to open at startup is.
-	fn new(renditions: Renditions, canvas: Canvas, ladder: Option<Ladder>, settled: bool) -> Self {
-		if let Some(ladder) = &ladder {
-			ladder.adopted(&renditions.video);
-		}
+	/// Probe on the first feed unless the caller opens the ladder itself.
+	fn new(renditions: Renditions, canvas: Canvas, settled: bool) -> Self {
 		Self {
 			renditions,
-			ladder,
+			ladder: None,
 			canvas,
 			probing: None,
 			ending: Vec::new(),
@@ -2266,12 +2275,16 @@ impl Line {
 			// One for a canvas since left is dropped unlisted.
 			if probed == self.canvas {
 				self.settled = true;
-				match probe.and_then(|probe| renditions.start(probe)) {
-					Ok((started, _)) => {
+				let mut started = Ladder::default();
+				match probe.and_then(|probe| renditions.start(probe, &mut started)) {
+					Ok(_) => {
 						started.adopted(video);
 						self.ladder = Some(started);
 					}
-					Err(err) => video.fail(format!("{err:#}")),
+					Err(err) => {
+						self.ending.extend(started.end(renditions));
+						video.fail(format!("{err:#}"));
+					}
 				}
 			}
 		}
@@ -2351,6 +2364,7 @@ struct Drawn {
 
 /// The program video of one canvas: each of its renditions, the canvas size
 /// first.
+#[derive(Default)]
 struct Ladder {
 	rungs: Vec<Rung>,
 }
@@ -2939,6 +2953,7 @@ mod tests {
 	mod closing_test;
 	#[path = "color_test.rs"]
 	mod color_test;
+	mod lift_test;
 
 	/// Bounds each step, so a stall fails rather than hangs.
 	const TIMEOUT: Duration = Duration::from_secs(30);
