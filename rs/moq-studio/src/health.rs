@@ -69,8 +69,8 @@ pub enum State {
 	Failed(String),
 }
 
-/// The link to the first connected relay, which serves as the publisher's
-/// transport for the stream.
+/// The first connected relay, whose transport serves the publisher's health
+/// report for the stream.
 #[derive(Debug, Default)]
 pub struct Uplink {
 	/// The relay it reaches, `None` while none is connected.
@@ -94,7 +94,7 @@ pub struct Uplink {
 
 impl Uplink {
 	/// Capacity is an estimate that can follow the send rate even on a healthy
-	/// link. The first relay is probed only up to track demand, the others never.
+	/// link. The serving relay is probed up to the tracks' demand.
 	pub fn verdict(&self) -> Verdict {
 		self.rtt_grade.max(self.loss_grade)
 	}

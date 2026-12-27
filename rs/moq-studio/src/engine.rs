@@ -4963,6 +4963,73 @@ mod tests {
 			.expect("the studio closes");
 	}
 
+	/// A live failover relay funds the program when the preferred relay cannot
+	/// establish its first session, and health reports that serving relay.
+	#[tokio::test(flavor = "multi_thread")]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
+	async fn going_live_uses_the_failover_allocator() {
+		kio::clock::host_time();
+		let (backup, routes, _config) = test_relay().await;
+		let backup_endpoint = air::endpoint(&backup.url);
+		// Keep the port bound without listening so the first dial is refused.
+		let refusing = tokio::net::TcpSocket::new_v4().unwrap();
+		refusing.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+		let primary = Relay {
+			client: backup.client.clone(),
+			url: format!("tcp://{}/", refusing.local_addr().unwrap()).parse().unwrap(),
+		};
+		let dir = tempfile::tempdir().unwrap();
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
+		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
+		let engine = start(gpu, vec![primary, backup], dir.path(), autosave, red_canvas())
+			.await
+			.expect("the failover relay takes the session");
+
+		let (broadcast, catalogs, catalog) = routed(&routes, "studio").await;
+		let (video, _) = catalog.video.enabled().next().expect("video");
+		let (audio, _) = catalog.audio.enabled().next().expect("audio");
+		let _picture = served(&broadcast, video).await;
+		let _sound = served(&broadcast, audio).await;
+		kio::clock::timeout(TIMEOUT, async {
+			for name in [video, audio] {
+				let mut grant = engine.stats.grants.lock().unwrap()[name].clone();
+				while !grant.peek().is_some_and(|rate| rate > bandwidth::Rate::ZERO) {
+					grant.changed().await.expect("the failover grant stays live");
+				}
+			}
+		})
+		.await
+		.expect("the failover grants settle");
+
+		engine.grade_now(kio::clock::now());
+		{
+			let report = engine.health.lock().unwrap();
+			assert!(matches!(report.relays[0].state, health::State::Failed(_)), "{report:?}");
+			assert_eq!(report.relays[1].state, health::State::Connected);
+			assert_eq!(report.uplink.relay.as_ref(), Some(&backup_endpoint));
+			assert!(
+				report.uplink.rtt.is_some() && report.uplink.capacity.is_some(),
+				"{report:?}"
+			);
+			for name in [video, audio] {
+				let track = report.program.iter().find(|track| track.id == *name).unwrap();
+				assert!(
+					track.granted.is_some_and(|rate| rate > bandwidth::Rate::ZERO),
+					"{track:?}"
+				);
+			}
+		}
+
+		drop(_picture);
+		drop(_sound);
+		drop(catalogs);
+		engine.stop();
+		kio::clock::timeout(TIMEOUT, engine.close())
+			.await
+			.expect("the studio closes");
+		engine.release().await.expect("the studio releases");
+	}
+
 	/// Wait until what `monitor` watches has stopped for good.
 	async fn hung_up(monitor: &moq_tokio::connection::Monitor) {
 		use moq_tokio::connection::Phase;

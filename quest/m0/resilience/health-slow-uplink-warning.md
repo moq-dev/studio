@@ -99,5 +99,4 @@ Implementation steps:
 
 ## Related
 
-- [Follow all connected failover relays with Allocator::lowest](/quest/m0/resilience/failover-bandwidth-allocator.md) - keeps `Local::grants` bound to the serving failover relay's allocator
 - [Simplify local recording to single-program fMP4 and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md) - keeps recording on the canvas encoder even when a low grant sets `enabled = false` in the live catalog, which still triggers this live-uplink warning

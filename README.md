@@ -82,9 +82,9 @@ studio.
   for the failover. The failover token overrides the stored token only for
   the failover address in effect at startup. Switching to a different address
   uses that relay's own credentials.
-  The stream's tracks claim their bitrate on the first
-  relay's link alone, so only that link is probed toward the stream's rate,
-  and the video follows that link's estimate alone.
+  The stream's tracks claim their bitrate across every relay link, so the
+  video follows the lowest estimate among relays still serving it and moves
+  to the surviving relay's estimate when the first fails.
 - Quitting while live ends the stream as **End stream** does: every track
   ends after its last pictures and sound, then each relay session closes once
   the relay has them, waiting up to about a second, so viewers and recordings
@@ -1341,10 +1341,11 @@ takes landscape. GO LIVE's checks time the encoder and size the connection for b
 Timestamps come from the studio's own clock, so a source that stalls repeats
 its last picture instead of holding up the stream.
 
-Each rendition follows its share of the bandwidth the first relay's connection
-estimates: a closing uplink lowers its bitrate at once, and an opening one
-raises it back over a few seconds, up to 0.07 bits per pixel (about 4.4 Mb/s
-for 1080p at 30 fps). The half size is funded first. When the share left for
+Each rendition follows its share of the lowest bandwidth estimate among the
+relay connections serving it: a closing uplink lowers its bitrate at once, and
+an opening one raises it back over a few seconds, up to 0.07 bits per pixel
+(about 4.4 Mb/s for 1080p at 30 fps). The half size is funded first. When
+the share left for
 the canvas size cannot fund it over the half size, the catalog lists it as
 disabled and viewers move to the half size until the uplink recovers. A viewer
 joining a track whose newest group has grown heavy asks for a keyframe, and

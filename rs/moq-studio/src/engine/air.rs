@@ -392,12 +392,13 @@ impl Engine {
 		// Before the encoders, whose opening nothing cuts short.
 		anyhow::ensure!(!self.is_stopped(), QUITTING);
 
-		// Each track reserves its ceiling on the first relay's estimate, which
-		// that connection then probes to fund: the bandwidth the stream is
-		// granted. An allocator spans one connection, so the failover's link is
-		// never probed. The catalog claims nothing itself, which would count
-		// each track twice.
-		let bandwidth = connections[0].allocator();
+		// Reserve on every relay so each link probes for its tracks. A track
+		// follows the lowest grant among the relays reading it. The catalog
+		// claims nothing itself, which would count each track twice.
+		let bandwidth = match connections.as_slice() {
+			[connection] => connection.allocator(),
+			connections => bandwidth::Allocator::lowest(connections.iter().map(moq_tokio::Connecting::allocator)),
+		};
 		let publication = origin
 			.route(&path, moq_net::origin::RouteOptions::hidden())
 			.context("cannot create the broadcast")?;

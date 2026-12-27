@@ -23,8 +23,6 @@ Non-goals:
   [Swapping a layer's source fits the new picture](/quest/m0/ux/swap-source-fit.md)).
 - Always-shown Inspector panel layout (settled in
   [Broadcaster UX](/quest/m0/ux/README.md) via `#323`).
-- Failover bandwidth allocation (handled in
-  [Fix failover bandwidth allocator](/quest/m0/resilience/failover-bandwidth-allocator.md)).
 - Deleting cut features and splitting `README.md` into `doc/` (handled in
   [Prune Studio to a lean m0](/quest/m0/prune/README.md) and
   [Split monolithic README.md into doc/ and verify TOML scene examples](/quest/m0/dev-quality/docs-split-and-verification.md)).

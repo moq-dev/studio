@@ -11,8 +11,7 @@ streaming or encoder probes.
 
 Non-goals: adding future-cancellation machinery for `Engine::go_live` or
 `Engine::end_stream` (no production caller drops those futures while keeping
-the engine alive), multi-relay failover bandwidth allocation (split into
-[Follow all connected failover relays with Allocator::lowest](/quest/m0/resilience/failover-bandwidth-allocator.md)),
+the engine alive), multi-relay failover bandwidth allocation,
 or adding new stream UI states.
 
 ## Plan
@@ -60,7 +59,3 @@ Implementation steps:
      `probes.starting` on drop/unwind.
 
 Validation: `just ci` and `just render-sw` pass.
-
-## Related
-
-- [Follow all connected failover relays with Allocator::lowest](/quest/m0/resilience/failover-bandwidth-allocator.md) - sibling `engine/air.rs` quest
