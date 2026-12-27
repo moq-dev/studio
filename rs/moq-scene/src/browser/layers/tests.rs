@@ -155,7 +155,7 @@ async fn a_popup_blends_over_the_page_where_placed() {
 		panic!("no page")
 	};
 	assert_eq!(shown, view, "no intermediate texture");
-	let mut effects = crate::effect::Effects::new(&gpu.device, &gpu.queue, 4, 4);
+	let mut effects = crate::effect::Effects::new(&gpu.device, &gpu.queue);
 	let canvas = crate::Canvas {
 		width: 4,
 		height: 4,

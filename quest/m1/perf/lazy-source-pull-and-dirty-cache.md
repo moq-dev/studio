@@ -71,4 +71,3 @@ Implementation:
 ## Related
 
 - [Direct planar compositing and shared GPU completion](/quest/m1/perf/direct-planar-compositing.md) - builds directly on visibility-first pull to sample planar frames with zero intermediate RGBA pass
-- [Effects raster pool, physical thumbnail scaling, R8 shadows, and fast-path shading](/quest/m0/perf/effects-pool-and-shadows.md) - shares the transient raster/target pool
