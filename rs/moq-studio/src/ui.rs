@@ -30,9 +30,9 @@ use crate::{mix, record};
 
 mod add;
 mod build;
-mod clicks;
 mod drop;
 mod formats;
+mod input;
 mod inspector;
 mod layers;
 mod layout;
@@ -51,6 +51,7 @@ mod start;
 
 #[cfg(test)]
 pub(crate) use add::Kind as AddKind;
+use input::InputOwner;
 use levels::Levels;
 #[cfg(test)]
 pub(crate) use mixer::View as MixView;
@@ -310,7 +311,7 @@ impl Studio {
 			pictures: Default::default(),
 			selection: None,
 			cropping: false,
-			clicks: Default::default(),
+			double_click: Default::default(),
 			gestures: Gestures::default(),
 			snapping: Snapping::default(),
 			direction: Direction::Left,
@@ -319,7 +320,6 @@ impl Studio {
 			renaming_audio: None,
 			renaming_pad: None,
 			removing_pad: None,
-			pad_focused: false,
 			speaker: None,
 			speakers: mixer::Speakers::default(),
 			desk: mixer::Desk::default(),
@@ -327,6 +327,7 @@ impl Studio {
 			adding: add::Adding::default(),
 			devices: Devices::default(),
 			interacting: false,
+			input_owner: InputOwner::Global,
 			interact: Interact::default(),
 			moving: None,
 			staged: false,
@@ -754,10 +755,7 @@ impl Studio {
 		if let Some(fired) = panels.controls.fired() {
 			panels.say(fired);
 		}
-		if let Some(hotkeys) = &panels.hotkeys {
-			hotkeys.focused(panels.interact.has_keyboard() || ui.ctx().text_edit_focused());
-		}
-		panels.take_binding(ui.ctx());
+		panels.begin_input(ui.ctx());
 		panels.dropping.follow(ui.ctx(), frame);
 		panels.shortcuts(ui.ctx());
 		panels.drops_read();
@@ -767,6 +765,7 @@ impl Studio {
 		let adding = panels.adding.open;
 		panels.window(ui, &snapshot);
 		panels.palette(ui.ctx());
+		panels.input_owner.finish(ui.ctx());
 		panels.drops_elsewhere(ui.ctx());
 		// A stage not shown hears no input, so it lets go of the pages, as
 		// turning Interact off does, and Add over it closes.
@@ -929,8 +928,8 @@ struct Panels {
 	/// Whether a drag on the selected layer's edges crops it rather than
 	/// resizing it.
 	cropping: bool,
-	/// The picture's clicks, paired into the double-clicks that crop.
-	clicks: clicks::Clicks,
+	/// One unpaired click, keyed by the control it hit.
+	double_click: kit::DoubleClick,
 	gestures: Gestures,
 	snapping: Snapping,
 	/// The direction a slide or wipe last had, which the transition picker
@@ -950,9 +949,6 @@ struct Panels {
 	renaming_pad: Option<(SceneId, String)>,
 	/// The scene its pad's sheet asks whether to remove.
 	removing_pad: Option<SceneId>,
-	/// Whether a scene pad had the keyboard's focus when last drawn, which
-	/// Delete and Backspace then remove, rather than the selected layer.
-	pad_focused: bool,
 	/// The output Listen plays on, by [`mix::Speaker::id`], or `None` for the
 	/// system default. Saved per user, not in the shared scene file.
 	speaker: Option<String>,
@@ -968,6 +964,8 @@ struct Panels {
 	/// Whether the Studio page's picture passes the mouse and keyboard to the
 	/// selected layer's web page, until Escape.
 	interacting: bool,
+	/// The owner chosen once at the start of the current frame's dispatch.
+	input_owner: InputOwner,
 	interact: Interact,
 	/// Whether this frame drew the Studio page's picture, which hears input.
 	staged: bool,
@@ -1226,16 +1224,15 @@ fn clip(ctx: &egui::Context, state: &State, item: &Item) -> anyhow::Result<Strin
 impl Panels {
 	/// The keyboard shortcuts, and the clipboard.
 	fn shortcuts(&mut self, ctx: &egui::Context) {
-		// From anywhere, a text field included, and while the palette's own
-		// search box has the keyboard, where it closes it again.
-		if ctx.input_mut(|input| input.consume_shortcut(&palette::OPEN)) {
-			self.toggle_palette();
-		}
-		// egui pastes only text, so a paste it does not report may be a picture;
-		// one asked of the window waits for its text as a menu's Paste does.
+		// Drain the window's paste notification even if another owner took
+		// its text, so a paste cannot arrive in the workspace a frame late.
 		let pasted = self.keyboard.as_ref().and_then(hotkeys::Keyboard::pasted);
-		// Add holds the workspace's undo, copy, and paste back while open.
-		if self.adding.open {
+		if self.input_owner.palette_key(ctx, self.palette.is_some()) {
+			self.toggle_palette();
+			return;
+		}
+		if !self.input_owner.workspace() {
+			self.dropping.forget_paste();
 			return;
 		}
 		if pasted == Some(hotkeys::Pasted::Asked) {
@@ -1244,12 +1241,6 @@ impl Panels {
 		let pressed = pasted == Some(hotkeys::Pasted::Read);
 		let text = ctx.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Paste(_))));
 		let menu = self.dropping.menu_pasted(ctx, text);
-		// A focused text field, or a page the picture passes the keyboard to,
-		// keeps its own undo, copy, and paste; any other focused widget, such
-		// as a slider, leaves them to the studio.
-		if ctx.text_edit_focused() || self.interact.has_keyboard() {
-			return;
-		}
 		// Shift first, since the plain shortcut also matches with it held.
 		let redo = ctx.input_mut(|input| {
 			input.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z)

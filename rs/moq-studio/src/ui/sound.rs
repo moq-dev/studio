@@ -110,7 +110,7 @@ impl Panels {
 			at = ((pointer.x - track.min) / track.span()).clamp(0.0, 1.0);
 			moved = true;
 		}
-		let reset = mixer::double_clicked(ui, &response);
+		let reset = self.double_click.response(&response);
 		if moved || reset {
 			let db = if reset { 0.0 } else { mixer::untaper(at) };
 			changes.push(Change::Audio {
@@ -304,7 +304,7 @@ impl Panels {
 					.on_hover_text("Place the sound between left and right; double-click to center");
 				let slid = kit::named(slid, &format!("{name} pan"));
 				let gesture = self.gestures.of(&slid);
-				let reset = mixer::double_clicked(ui, &slid);
+				let reset = self.double_click.response(&slid);
 				if slid.changed() || reset {
 					let pan = if reset { 0.0 } else { at * 2.0 - 1.0 };
 					changes.push(Change::Audio {

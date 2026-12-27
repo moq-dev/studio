@@ -7,12 +7,14 @@
 
 use egui::{Color32, FontFamily, FontId, RichText};
 
+mod double_click;
 mod fonts;
 #[cfg(test)]
 pub(crate) mod gallery;
 mod icon;
 mod widgets;
 
+pub use double_click::DoubleClick;
 pub use icon::Icon;
 pub use widgets::*;
 

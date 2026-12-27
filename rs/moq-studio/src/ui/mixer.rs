@@ -389,8 +389,13 @@ impl Panels {
 			View::Routes => self.routes(ui, body, &board, &mut changes),
 		}
 		if let Some((from, _)) = self.renaming_audio.clone()
-			&& let Some((from, to)) = rename_sheet(ui.ctx(), "rename audio scene", &from, &mut self.renaming_audio)
-		{
+			&& let Some((from, to)) = rename_sheet(
+				self.input_owner,
+				ui.ctx(),
+				"rename audio scene",
+				&from,
+				&mut self.renaming_audio,
+			) {
 			changes.push(Change::Renamed { from, to });
 		}
 		self.apply(changes);
@@ -608,7 +613,7 @@ impl Panels {
 				.on_hover_text("Gain: drag; double-click for unity");
 			let response = kit::named(response, &format!("{name} fader"));
 			let gesture = self.gestures.of(&response);
-			let reset = double_clicked(ui, &response);
+			let reset = self.double_click.response(&response);
 			if response.changed() || reset {
 				let db = if reset { 0.0 } else { untaper(at) };
 				changes.push(gain_change(sound, db, gesture));
@@ -791,7 +796,7 @@ impl Panels {
 					let mut at = taper(db);
 					let slid = kit::named(ui.add(kit::Slider::new(&mut at).width(130.0)), &format!("{name} gain"));
 					let gesture = self.gestures.of(&slid);
-					let reset = double_clicked(ui, &slid);
+					let reset = self.double_click.response(&slid);
 					if slid.changed() || reset {
 						let db = if reset { 0.0 } else { untaper(at) };
 						changes.push(gain_change(sound, db, gesture));
@@ -815,7 +820,7 @@ impl Panels {
 						.on_hover_text("Place the sound between left and right; double-click to center");
 					let slid = kit::named(slid, &format!("{name} pan"));
 					let gesture = self.gestures.of(&slid);
-					let reset = double_clicked(ui, &slid);
+					let reset = self.double_click.response(&slid);
 					let mut pan = audio.pan;
 					if slid.changed() {
 						pan = at * 2.0 - 1.0;
@@ -1421,12 +1426,6 @@ pub(super) fn pan_words(pan: f32) -> String {
 	}
 }
 
-/// Whether the pointer double-clicked on `response`, which senses drags
-/// alone, so a press starts a drag at once.
-pub(super) fn double_clicked(ui: &Ui, response: &egui::Response) -> bool {
-	response.contains_pointer() && ui.input(|input| input.pointer.button_double_clicked(egui::PointerButton::Primary))
-}
-
 /// A caption over a group of strips at `at`.
 fn caption(ui: &Ui, at: egui::Pos2, text: &str) {
 	let galley = kit::caps_galley(ui.painter(), text, kit::display(11.0), kit::DIM, None);
@@ -1730,12 +1729,9 @@ impl Speakers {
 					.auto_shrink([false, true])
 					.show(ui, |ui| {
 						for found in speakers {
-							let row = ui.selectable_value(speaker, Some(found.id.clone()), &found.name);
-							// egui leaves a row Tab focuses where it is, which may be
-							// clipped, so Enter would pick an output out of sight.
-							if row.gained_focus() {
-								row.scroll_to_me(None);
-							}
+							kit::scroll_row(ui, &found.id, |ui| {
+								ui.selectable_value(speaker, Some(found.id.clone()), &found.name)
+							});
 						}
 					});
 			}

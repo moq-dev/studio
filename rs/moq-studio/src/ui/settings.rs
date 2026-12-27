@@ -748,11 +748,19 @@ impl Panels {
 					if index >= position {
 						label = label.color(kit::FAINT);
 					}
-					if ui.add(egui::Button::selectable(position == index + 1, label)).clicked() {
+					if kit::scroll_row(ui, index + 1, |ui| {
+						ui.add(egui::Button::selectable(position == index + 1, label))
+					})
+					.clicked()
+					{
 						seek = Some(index + 1);
 					}
 				}
-				if ui.add(egui::Button::selectable(position == 0, "Start")).clicked() {
+				if kit::scroll_row(ui, 0usize, |ui| {
+					ui.add(egui::Button::selectable(position == 0, "Start"))
+				})
+				.clicked()
+				{
 					seek = Some(0);
 				}
 			});

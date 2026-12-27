@@ -267,7 +267,7 @@ impl Panels {
 					.hint_text("https://")
 					.desired_width(f32::INFINITY),
 			);
-			let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+			let entered = self.input_owner.entered(&field);
 			let parsed = parse_web_url(&self.quick.url);
 			let url = parsed.as_ref().ok().and_then(|url| url.clone());
 			ui.add_space(6.0);
