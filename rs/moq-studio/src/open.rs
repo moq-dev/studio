@@ -1,6 +1,8 @@
 //! Open the recording directory or a macOS System Settings pane.
 
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
+use std::process::Command;
 
 use anyhow::Context;
 
@@ -25,24 +27,33 @@ pub fn open_url(url: &str) -> anyhow::Result<()> {
 		"expected a System Settings URL"
 	);
 	#[cfg(target_os = "macos")]
-	return launch("open", url.as_ref());
+	return launch(Command::new("open").arg(url));
 	#[cfg(not(target_os = "macos"))]
 	anyhow::bail!("System Settings is only available on macOS")
 }
 
 #[cfg(not(windows))]
 fn explore(dir: &Path) -> anyhow::Result<()> {
-	let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-	// xdg-open does not accept --. The absolute path begins with /.
-	launch(program, dir.as_os_str())
+	launch(&mut folder_command(dir, cfg!(target_os = "macos")))
 }
 
 #[cfg(not(windows))]
-fn launch(program: &str, arg: &std::ffi::OsStr) -> anyhow::Result<()> {
-	let mut child = std::process::Command::new(program)
-		.arg(arg)
+fn folder_command(dir: &Path, macos: bool) -> Command {
+	let mut command = Command::new(if macos { "open" } else { "xdg-open" });
+	if macos {
+		// An application bundle is a directory too. Only reveal it in Finder.
+		command.arg("-R");
+	}
+	// xdg-open rejects --. The absolute path begins with /.
+	command.arg(dir);
+	command
+}
+
+#[cfg(not(windows))]
+fn launch(command: &mut Command) -> anyhow::Result<()> {
+	let mut child = command
 		.spawn()
-		.with_context(|| format!("cannot run {program}"))?;
+		.with_context(|| format!("cannot run {}", command.get_program().to_string_lossy()))?;
 	// Reap the child so it leaves no zombie.
 	std::thread::spawn(move || child.wait());
 	Ok(())

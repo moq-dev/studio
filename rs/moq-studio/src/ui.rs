@@ -1281,10 +1281,12 @@ impl Panels {
 			None => ctx.pointer_latest_pos(),
 		};
 		let other = menu.is_some_and(|(_, other)| other);
-		if (paste.is_some() || pressed || other)
-			&& let Some(clip) = self.dropping.paste(frame, paste.as_deref(), at)
-		{
-			self.paste(clip);
+		if paste.is_some() || pressed || other {
+			match self.dropping.paste(frame, paste.as_deref(), at) {
+				Ok(Some(clip)) => self.paste(clip),
+				Ok(None) => {}
+				Err(err) => self.report(Err(err)),
+			}
 		}
 	}
 
@@ -2424,7 +2426,8 @@ impl Devices {
 				cameras: failed(),
 				displays: failed(),
 				windows: failed(),
-				audio: failed(),
+				microphones: failed(),
+				system_audio: None,
 				blocked: Vec::new(),
 			});
 		}
@@ -2443,7 +2446,8 @@ mod tests {
 				cameras: Ok(Vec::new()),
 				displays: withheld(),
 				windows: withheld(),
-				audio: Ok(Vec::new()),
+				microphones: Ok(Vec::new()),
+				system_audio: None,
 				blocked,
 			}),
 			fixed: true,

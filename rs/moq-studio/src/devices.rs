@@ -82,12 +82,19 @@ pub struct Listing {
 	pub cameras: Picks,
 	pub displays: Picks,
 	pub windows: Picks,
-	/// Microphones and other inputs, plus system audio where it can be captured.
-	pub audio: Picks,
+	pub microphones: Picks,
+	/// Independent of whether microphone enumeration succeeded.
+	pub system_audio: Option<Pick>,
 	/// What macOS withholds: a camera or microphone the user refused, listed
 	/// all the same, and Screen Recording until it is allowed, without which
 	/// displays and windows are not listed.
 	pub blocked: Vec<Privacy>,
+}
+
+impl Listing {
+	pub fn audio(&self) -> impl Iterator<Item = &Pick> {
+		self.microphones.iter().flatten().chain(&self.system_audio)
+	}
 }
 
 /// List every kind of device, logging what each listing found.
@@ -101,7 +108,8 @@ pub async fn list() -> Listing {
 		cameras = ?found(&listing.cameras),
 		displays = ?found(&listing.displays),
 		windows = ?found(&listing.windows),
-		audio = ?found(&listing.audio),
+		microphones = ?found(&listing.microphones),
+		system_audio = listing.system_audio.is_some(),
 		blocked = ?listing.blocked,
 		"listed devices"
 	);
@@ -217,40 +225,24 @@ async fn find() -> Listing {
 		source: Source::Microphone { id: Some(device.id) },
 		size: None,
 	});
-	let audio = with_system_audio(
-		microphones,
-		system_audio(std::env::consts::OS, cfg!(feature = "pipewire")),
-	);
 
 	Listing {
 		cameras,
 		displays,
 		windows,
-		audio,
+		microphones,
+		system_audio: system_audio(std::env::consts::OS, cfg!(feature = "pipewire")).then(system_pick),
 		blocked,
 	}
 }
 
-/// Include system audio even when microphone enumeration failed. The
-/// backends are independent, so one unavailable input must not hide the other.
 #[cfg(any(test, feature = "capture"))]
-fn with_system_audio(mut audio: Picks, offered: bool) -> Picks {
-	if !offered {
-		return audio;
-	}
-	let system = Pick {
+pub fn system_pick() -> Pick {
+	Pick {
 		name: "System audio".into(),
 		source: Source::SystemAudio,
 		size: None,
-	};
-	match &mut audio {
-		Ok(audio) => audio.push(system),
-		Err(error) => {
-			tracing::warn!(error = %error.message, "microphone enumeration failed");
-			audio = Ok(vec![system]);
-		}
 	}
-	audio
 }
 
 /// Whether a build for `os` can capture the system's sound: on Linux only
@@ -298,7 +290,8 @@ async fn find() -> Listing {
 		cameras: unsupported(),
 		displays: unsupported(),
 		windows: unsupported(),
-		audio: unsupported(),
+		microphones: unsupported(),
+		system_audio: None,
 		blocked: blocked(),
 	}
 }

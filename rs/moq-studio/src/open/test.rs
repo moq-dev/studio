@@ -50,11 +50,25 @@ fn rejects_regular_files() {
 
 #[cfg(unix)]
 #[test]
+fn finder_only_reveals_application_bundles() {
+	let dir = tempfile::tempdir().unwrap();
+	let app = dir.path().join("Recordings.app");
+	std::fs::create_dir(&app).unwrap();
+	let command = folder_command(&directory(&app).unwrap(), true);
+	assert_eq!(command.get_program(), "open");
+	assert!(command.get_args().eq([std::ffi::OsStr::new("-R"), app.as_os_str()]));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_leading_dash_is_part_of_an_absolute_path() {
 	let dir = tempfile::Builder::new().prefix("--help").tempdir_in(".").unwrap();
 	let name = Path::new(dir.path().file_name().unwrap());
 	assert!(name.is_relative());
-	assert_eq!(directory(name).unwrap(), std::env::current_dir().unwrap().join(name));
+	let path = std::env::current_dir().unwrap().join(name);
+	let command = folder_command(&directory(name).unwrap(), false);
+	assert_eq!(command.get_program(), "xdg-open");
+	assert!(command.get_args().eq([path.as_os_str()]));
 }
 
 #[test]

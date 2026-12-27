@@ -370,8 +370,10 @@ uses it. A broadcast, such as a guest's, stays.
 - **Text** adds a lower third to edit in the inspector at once; **Color** picks a color to
   add behind everything.
 - **Microphone:** each microphone, and [system audio](#system-audio), with a
-  level meter so the one that moves when you talk is the one to pick. A sound
-  has no layer: it joins the audio scene on program.
+  level meter so the one that moves when you talk is the one to pick. If
+  Studio cannot list microphones, **Try again** refreshes the list and
+  **System audio** stays available where supported. A sound joins the audio
+  scene on program without adding a layer.
 - **From the show** puts another scene inside this one. It also offers
   broadcasts no layer shows, such as a guest's while the room is down.
 - **Guest:** with a room, type a name and **Invite** to show that guest's
@@ -627,7 +629,7 @@ closes it.
 | --- | --- |
 | Show | Pick the canvas size as 720p, 1080p, 1440p, or 4K, with the upload each wants, or **Custom** for exact numbers, and the frame rate as 30, 60, or **Custom**. With **Both formats** on, pick the format, landscape or portrait, which swaps the canvas's sides, and **Both at once**, which sends a portrait picture beside a landscape one (see [Both formats at once](#both-formats-at-once)), the canvas size then covering both pictures. Saved in the scene file, and undone like any edit. |
 | Destinations | Set the relay, its token, and the broadcast's name, add [RTMP and WHIP servers](#more-destinations), and under **Advanced** the failover relay and on demand (see [Destinations](#destinations)), and turn the program's [virtual camera](#virtual-camera) on. |
-| Recording | Change or open the recordings folder (Open accepts only a directory), and pick the picture a recording holds, and its audio scene with **Audio scenes & routes** on, and whether each source records a file of its own too (see [Recording](#recording)). |
+| Recording | Change or open the recordings folder. **Open** accepts only directories and reveals the folder in Finder on macOS. Pick the picture a recording holds, its audio scene with **Audio scenes & routes** on, and whether each source records a file of its own too (see [Recording](#recording)). |
 | Hotkeys | Bind keys to go live, end the stream, cut to safety, record, take scenes, and mute sounds (see [Hotkeys](#hotkeys)). |
 | Guests | With **Guest rooms** on, set the room guests join, its key, the join page, and how long a link lasts (see [Guests](#guests)). |
 

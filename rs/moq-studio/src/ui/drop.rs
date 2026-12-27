@@ -170,6 +170,8 @@ const CASCADE: f32 = 0.04;
 /// arrives two frames on; a third spares a slow clipboard.
 const MENU_PASTE_FRAMES: u32 = 3;
 
+const EMPTY_CLIPBOARD: &str = "the clipboard holds no layers, filters, files, picture, or web address";
+
 /// Where a chip sits from the pointer it labels, clear of the cursor.
 const CHIP: egui::Vec2 = egui::vec2(14.0, 18.0);
 
@@ -206,26 +208,31 @@ impl Dropping {
 	/// Queue files or a page and return any Studio clip for the editor.
 	/// Finder can supply plain text alongside a file list. Only a native
 	/// window can ask the desktop for that list or a picture.
-	pub(super) fn paste(&mut self, frame: &eframe::Frame, text: Option<&str>, at: Option<egui::Pos2>) -> Option<Clip> {
+	pub(super) fn paste(
+		&mut self,
+		frame: &eframe::Frame,
+		text: Option<&str>,
+		at: Option<egui::Pos2>,
+	) -> anyhow::Result<Option<Clip>> {
 		use raw_window_handle::HasWindowHandle;
 
 		if let Some(text) = text {
 			if let Some(arrivals) = Arrival::of_text(text) {
 				self.arrived.extend(arrivals.into_iter().map(|arrival| (arrival, at)));
-				return None;
+				return Ok(None);
 			}
 			if let Ok(clip) = Clip::from_toml(text) {
-				return Some(clip);
+				return Ok(Some(clip));
 			}
 		}
-		frame.window_handle().ok()?;
+		anyhow::ensure!(frame.window_handle().is_ok(), EMPTY_CLIPBOARD);
 		match clipboard_files() {
 			Some(files) => self
 				.arrived
 				.extend(files.into_iter().map(|path| (Arrival::File(path), at))),
 			None => self.arrived.push((Arrival::Clipboard, at)),
 		}
-		None
+		Ok(None)
 	}
 
 	/// Take this frame's arrivals, and whether they are several files, which
@@ -498,9 +505,7 @@ fn clipboard_files() -> Option<Vec<PathBuf>> {
 /// `dir`.
 fn pasted(dir: &Path) -> anyhow::Result<Prepared> {
 	let mut clipboard = arboard::Clipboard::new().context("cannot read the clipboard")?;
-	let image = clipboard
-		.get_image()
-		.map_err(|_| anyhow::anyhow!("the clipboard holds no layers, filters, files, picture, or web address"))?;
+	let image = clipboard.get_image().map_err(|_| anyhow::anyhow!(EMPTY_CLIPBOARD))?;
 	let (width, height) = (u32::try_from(image.width)?, u32::try_from(image.height)?);
 	let mut png = Vec::new();
 	image::codecs::png::PngEncoder::new(&mut png).write_image(

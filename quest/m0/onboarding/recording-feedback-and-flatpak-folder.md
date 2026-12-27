@@ -61,7 +61,7 @@ Implementation steps:
        `Finished::Empty` files): show a toast naming the saved file (or saved
        file count on rollover/multi-file recordings) and destination folder,
        with a one-click **Open folder** button that opens the recordings
-       directory in the OS file manager with `crate::open::open`, falling back
+       directory in the OS file manager with `crate::open::open_dir`, falling back
        to copying the path if launching the file manager fails.
      - **No failures and zero `Finished::Saved`** (all `Finished::Empty` or
        empty list): show a warning/error toast explaining that nothing was

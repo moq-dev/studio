@@ -89,6 +89,8 @@ enum View {
 	},
 	/// Add open on a tab over Studio, listing a few devices.
 	Add(Option<AddKind>),
+	/// A microphone listing failure with system audio still available.
+	AddMicrophonesFailed,
 	/// The same on a Mac withholding the screen and the microphone.
 	AddWithheld(AddKind),
 	/// Studio with the host's layer selected and its row's menu open.
@@ -375,6 +377,8 @@ views! {
 	add_show: Still, on_show(View::Add(Some(AddKind::Show)));
 	/// Add's Microphone picker, each with its level.
 	add_microphones: Still, on_show(View::Add(Some(AddKind::Microphone)));
+	/// A retry for the failed microphones beside a working System audio pick.
+	add_microphones_failed: Still, on_show(View::AddMicrophonesFailed);
 	/// Add's Screen picker on a Mac that has not allowed Screen Recording.
 	add_screens_withheld: Still, on_show(View::AddWithheld(AddKind::Screen));
 	/// Add's Microphone picker on a Mac that also refused the microphone: what
@@ -1259,6 +1263,13 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.seed_devices(add_devices());
 			studio.open_add(*picking);
 		}
+		View::AddMicrophonesFailed => {
+			studio.seed_devices(devices::Listing {
+				microphones: Err(devices::Error::retryable("Could not list microphones")),
+				..add_devices()
+			});
+			studio.open_add(Some(AddKind::Microphone));
+		}
 		View::AddWithheld(picking) => {
 			studio.seed_devices(withheld_devices());
 			studio.open_add(Some(*picking));
@@ -1635,6 +1646,11 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		harness.get_by_label(text);
 	}
 	let image = harness.render().unwrap();
+	if let View::AddMicrophonesFailed = view {
+		harness.get_by_label("Could not list microphones");
+		harness.get_by_label("Try again");
+		harness.get_by_label("Add System audio");
+	}
 	if let View::FirstLaunchWayland = view {
 		harness.get_by_label("Screen").click();
 		harness.run_steps(2);
@@ -1963,7 +1979,8 @@ pub(crate) fn first_devices() -> devices::Listing {
 		)]),
 		displays: Ok(vec![pick("Built-in display", Source::Display { id: Some("1".into()) })]),
 		windows: Ok(Vec::new()),
-		audio: Ok(Vec::new()),
+		microphones: Ok(Vec::new()),
+		system_audio: None,
 		blocked: Vec::new(),
 	}
 }
@@ -1974,7 +1991,8 @@ fn failed_devices() -> devices::Listing {
 		cameras: Err(devices::Error::retryable("Camera access was denied")),
 		displays: Err(devices::Error::retryable("The screen-sharing portal did not respond")),
 		windows: Ok(Vec::new()),
-		audio: Ok(Vec::new()),
+		microphones: Ok(Vec::new()),
+		system_audio: None,
 		blocked: Vec::new(),
 	}
 }
@@ -1991,15 +2009,13 @@ fn withheld_devices() -> devices::Listing {
 	devices::Listing {
 		displays: withheld(),
 		windows: withheld(),
-		audio: Ok(vec![
-			pick(
-				"Desk mic (CoreAudio)",
-				Source::Microphone {
-					id: Some("desk".into()),
-				},
-			),
-			pick("System audio", Source::SystemAudio),
-		]),
+		microphones: Ok(vec![pick(
+			"Desk mic (CoreAudio)",
+			Source::Microphone {
+				id: Some("desk".into()),
+			},
+		)]),
+		system_audio: Some(devices::system_pick()),
 		blocked: vec![devices::Privacy::Screen, devices::Privacy::Microphone],
 		..first_devices()
 	}
@@ -2027,11 +2043,11 @@ pub(crate) fn add_devices() -> devices::Listing {
 			pick("Season 4 (Neon Drift)", window("41")),
 			pick("Run of show (Notes)", window("42")),
 		]),
-		audio: Ok(vec![
+		microphones: Ok(vec![
 			pick("Desk mic (PipeWire)", mic("desk")),
 			pick("Headset (PipeWire)", mic("headset")),
-			pick("System audio", Source::SystemAudio),
 		]),
+		system_audio: Some(devices::system_pick()),
 		blocked: Vec::new(),
 	}
 }

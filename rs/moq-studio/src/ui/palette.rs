@@ -241,17 +241,18 @@ impl Panels {
 		let devices = &["device", "source", "layer"];
 		if let Some(listing) = self.devices.listing.as_ref().filter(|_| self.devices.pending.is_none()) {
 			let kinds = [
-				("Cameras", &listing.cameras),
-				("Displays", &listing.displays),
-				("Windows", &listing.windows),
-				("Audio inputs", &listing.audio),
+				("Cameras", listing.cameras.as_deref().unwrap_or_default()),
+				("Displays", listing.displays.as_deref().unwrap_or_default()),
+				("Windows", listing.windows.as_deref().unwrap_or_default()),
+				("Audio inputs", listing.microphones.as_deref().unwrap_or_default()),
+				("Audio inputs", listing.system_audio.as_slice()),
 			];
 			// Exclude the program camera to avoid a feedback loop.
 			let own = state.camera().map(|camera| camera.id);
 			let own =
 				|pick: &&Pick| matches!(&pick.source, Source::Camera { id: Some(id) } if own.as_ref() == Some(id));
 			for (kind, picks) in kinds {
-				for pick in picks.iter().flatten().filter(|pick| !own(pick)) {
+				for pick in picks.iter().filter(|pick| !own(pick)) {
 					let name = format!("Add `{}`", pick.name);
 					rows.push(Row::new(
 						Command::Device(pick.clone()),

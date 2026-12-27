@@ -38,7 +38,8 @@ async fn a_withheld_screen_is_never_listed() {
 #[tokio::test]
 async fn missing_capture_explains_what_is_unavailable() {
 	let listing = list().await;
-	for picks in [listing.cameras, listing.displays, listing.windows, listing.audio] {
+	assert!(listing.system_audio.is_none());
+	for picks in [listing.cameras, listing.displays, listing.windows, listing.microphones] {
 		let err = picks.unwrap_err();
 		assert!(!err.retryable);
 		assert!(
@@ -60,16 +61,24 @@ fn system_audio_is_offered_where_it_can_be_captured() {
 		assert_eq!(system_audio("linux", pipewire), pipewire);
 		assert!(!system_audio("freebsd", pipewire));
 	}
-	let error = || Err(Error::retryable("microphones unavailable"));
-	assert_eq!(
-		with_system_audio(error(), false).unwrap_err().message,
-		"microphones unavailable"
-	);
-	let failed = with_system_audio(error(), true).unwrap();
-	assert_eq!(failed.len(), 1);
-	assert_eq!(failed[0].source, Source::SystemAudio);
-	let kept = with_system_audio(Ok(vec![]), true).unwrap();
-	assert_eq!(kept.len(), 1);
+}
+
+#[test]
+fn a_microphone_failure_keeps_the_retry_and_system_audio() {
+	let mut listing = Listing {
+		cameras: Ok(vec![]),
+		displays: Ok(vec![]),
+		windows: Ok(vec![]),
+		microphones: Err(Error::retryable("microphones unavailable")),
+		system_audio: Some(system_pick()),
+		blocked: vec![],
+	};
+	assert!(listing.audio().map(|pick| &pick.source).eq([&Source::SystemAudio]));
+	let error = listing.microphones.as_ref().unwrap_err();
+	assert_eq!(error.message, "microphones unavailable");
+	assert!(error.retryable);
+	listing.system_audio = None;
+	assert_eq!(listing.audio().count(), 0);
 }
 
 /// The studio hears another program and never its own speakers: it listens to
@@ -119,8 +128,7 @@ async fn system_audio_hears_other_programs_but_not_the_monitor() {
 	}
 
 	let listing = list().await;
-	let offered = listing.audio.expect("audio inputs");
-	assert!(offered.iter().any(|pick| pick.source == Source::SystemAudio));
+	assert!(listing.audio().any(|pick| pick.source == Source::SystemAudio));
 
 	let dir = tempfile::tempdir().unwrap();
 	let tone = dir.path().join("tone.raw");

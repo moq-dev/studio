@@ -731,34 +731,30 @@ impl Panels {
 	fn microphone_picker(&mut self, ui: &mut Ui) -> Option<Asked> {
 		// The meters follow the inputs listed now, so one no longer listed,
 		// or a listing that failed, stops capturing.
-		let picks = match self.devices.listing.as_ref().map(|listing| &listing.audio) {
-			Some(Ok(picks)) if !picks.is_empty() => picks.clone(),
-			listed => {
-				self.adding.meters.follow(&self.runtime, &[]);
-				return match listed {
-					None => {
-						looking(ui);
-						None
-					}
-					Some(Err(err)) => unavailable(ui, err),
-					Some(Ok(_)) => {
-						ui.label(egui::RichText::new("No microphones found").color(kit::FAINT));
-						None
-					}
-				};
-			}
+		let Some(listing) = self.devices.listing.as_ref() else {
+			self.adding.meters.follow(&self.runtime, &[]);
+			looking(ui);
+			return None;
 		};
+		let error = listing.microphones.as_ref().err();
+		let mut asked = error.and_then(|error| unavailable(ui, error));
+		if listing.audio().next().is_none() {
+			self.adding.meters.follow(&self.runtime, &[]);
+			if error.is_none() {
+				ui.label(egui::RichText::new("No microphones found").color(kit::FAINT));
+			}
+			return asked;
+		}
 		// Nor is one macOS withholds, which metering would have it ask for.
-		let mut inputs: Vec<Input> = picks.iter().filter_map(|pick| Input::of(&pick.source)).collect();
+		let mut inputs: Vec<Input> = listing.audio().filter_map(|pick| Input::of(&pick.source)).collect();
 		inputs.retain(|input| self.devices.blocked(input.privacy()).is_none());
 		self.adding.meters.follow(&self.runtime, &inputs);
 		ui.ctx().request_repaint_after(Duration::from_millis(33));
 		let blocked = self.devices.blocked(Privacy::Microphone);
-		let note = blocked.is_none().then_some("Talk, and watch which one moves");
+		let note = (blocked.is_none() && error.is_none()).then_some("Talk, and watch which one moves");
 		caption(ui, "Microphones", note);
-		let mut asked = None;
 		let mut told = Vec::new();
-		for pick in picks {
+		for pick in listing.audio() {
 			let input = Input::of(&pick.source);
 			// What gets back the inputs macOS withholds, once in their place.
 			let privacy = input.as_ref().map(Input::privacy);
@@ -772,8 +768,8 @@ impl Panels {
 				continue;
 			}
 			let level = input.as_ref().and_then(|input| self.adding.meters.level(input));
-			if kit::scroll_row(ui, ("audio input", input), |ui| sound_row(ui, &pick, level)).clicked() {
-				asked = Some(Asked::Card(Card::New(pick)));
+			if kit::scroll_row(ui, ("audio input", input), |ui| sound_row(ui, pick, level)).clicked() {
+				asked = Some(Asked::Card(Card::New(pick.clone())));
 			}
 		}
 		asked
