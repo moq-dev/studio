@@ -12,8 +12,8 @@ rejecting undo-restored scenes (`#486`).
 
 Non-goals: moving `Engine::state` onto an actor / `ArcSwap<UiSnapshot>` (owned
 by [Decouple Engine state into actor, ArcSwap snapshot, and output ring](/quest/m1/perf/engine-actor-and-output-ring.md)),
-or simplifying local recording tracks (owned by
-[Simplify local recording to single-program fMP4 and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md)).
+or simplifying local recording tracks, which is covered by the merged recording
+simplification change.
 
 ## Plan
 
@@ -85,5 +85,4 @@ four real concurrency/teardown bugs open:
 
 ## Related
 
-- [Simplify local recording to single-program fMP4 and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md) - touches `engine.rs` / `engine/air.rs`
 - [Decouple Engine state into actor, ArcSwap snapshot, and output ring](/quest/m1/perf/engine-actor-and-output-ring.md) - future `m1` actor rewrite of `Engine::state`
