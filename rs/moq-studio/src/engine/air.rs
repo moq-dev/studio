@@ -926,11 +926,18 @@ impl Engine {
 		// opening the private encoder fails, ending the half-size line and
 		// dropping the live producer leaves no forced encoder behind.
 		let private = self.program.recording_video.clone();
-		let control = match private.control() {
+		let existing = private.control();
+		let control = match existing.clone() {
 			Some(control) if private.control_ready.borrow().is_some() => control,
 			_ => {
 				private.set_forced(true);
-				private.request_retry();
+				// An existing control belongs to the current ladder. Forcing it
+				// open is enough, and avoids replacing its track while this
+				// publication is being attached. A retry is needed only when the
+				// previous ladder failed before it could create a control.
+				if existing.is_none() {
+					private.request_retry();
+				}
 				let mut ready = private.control_ready.subscribe();
 				match kio::clock::timeout(DIAL, ready.wait_for(|control| control.is_some())).await {
 					Ok(Ok(_)) => {}
