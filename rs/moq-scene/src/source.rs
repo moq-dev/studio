@@ -21,7 +21,9 @@ use std::time::Duration;
 use hang::catalog::{Reference, VideoConfig};
 use kio::clock::Instant;
 use moq_audio::bus::{Bus, Mix, Strip};
+use moq_audio::playout::{self, Sink as _};
 use moq_mux::catalog::Stream;
+pub use moq_mux::container::DELAY_MAX as MAX_DELAY;
 use moq_mux::sync;
 use tokio::sync::{Notify, watch};
 
@@ -29,8 +31,7 @@ use crate::Error;
 use crate::browser::Page;
 use crate::collection::{Collection, Source};
 use crate::media::{Clip, Pictures};
-pub use crate::playout::MAX_DELAY;
-use crate::playout::{Follow, Hold, STRETCH, VIDEO_DELAY, WRITE_LEAD, Writer, gone};
+use crate::playout::{WRITE_LEAD, Writer};
 use crate::publish::{Claim, Listing, Publish, Still};
 
 /// A source's newest picture, waiting for the compositor to draw it.
@@ -176,11 +177,21 @@ impl Stall {
 /// One instance of a broadcast being decoded.
 type Playing<'a> = Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>>;
 
-/// The playout clock one instance of a broadcast's audio and video share.
-struct Clock {
-	schedule: sync::Producer,
-	/// Sent whenever a track's [`Hold`] may have moved the schedule.
-	moved: watch::Sender<()>,
+/// How far a broadcast without audio plays behind its arrivals. With audio,
+/// the clock takes the larger of the two tracks' playout targets.
+const VIDEO_DELAY: Duration = Duration::from_millis(100);
+
+/// Catalog encoder delays only grow within a rendition. As in moq-watch,
+/// ignore stale snapshots and let a replacement start with its own delay.
+fn encoder_delay(held: &watch::Sender<Option<Duration>>, next: Option<Duration>, replaced: bool) {
+	let next = next.map(|delay| delay.min(MAX_DELAY));
+	held.send_if_modified(|current| {
+		if !replaced && next <= *current {
+			return false;
+		}
+		*current = next;
+		true
+	});
 }
 
 /// Decoded pictures a broadcast source holds until they are due. The rest wait
@@ -727,9 +738,8 @@ impl Feed {
 		(since >= STALL).then(|| stall(since))
 	}
 
-	/// How far a live broadcast source plays behind what arrives, to ride out
-	/// network jitter: its audio's playout target and the bus's write lead,
-	/// which video follows, or without audio, video's own short delay. `None`
+	/// How far a live broadcast plays behind its arrivals. The tracks share
+	/// the larger target or, without audio, video's own short delay. `None`
 	/// for any other source.
 	pub fn delay(&self) -> Option<Duration> {
 		let clock = self.clock.as_ref()?;
@@ -1197,7 +1207,7 @@ impl Driver {
 			..Default::default()
 		};
 		let strip = self.strip.clone().expect("browser sources have a strip");
-		let sound = crate::browser::Sound::new(self.writer(strip, STRETCH)?);
+		let sound = crate::browser::Sound::new(self.writer(strip, playout::DEFAULT_STRETCH)?);
 		crate::browser::run(helper, open, page, &self.picture, Some(sound), &self.status).await
 	}
 
@@ -1279,10 +1289,6 @@ impl Driver {
 	) -> Result<(), Error> {
 		let format = moq_mux::catalog::CatalogFormat::detect(path).unwrap_or_default();
 		let mut catalogs = moq_mux::catalog::Consumer::<()>::new(&broadcast, format).await?;
-		let clock = Clock {
-			schedule: clock,
-			moved: watch::Sender::new(()),
-		};
 
 		// A track name always means the same content, so only a new track
 		// restarts a decoder. That is the track an entry resolves to, not its
@@ -1292,6 +1298,9 @@ impl Driver {
 		// restarts when audio comes or goes, which changes how long it waits.
 		let mut video: Option<(String, bool)> = None;
 		let mut audio: Option<String> = None;
+		// A publisher can measure its encoder delay after the track starts.
+		let audio_delay = watch::Sender::new(None);
+		let video_delay = watch::Sender::new(None);
 		let mut video_playing: Playing<'_> = Box::pin(std::future::pending());
 		let mut audio_playing: Playing<'_> = Box::pin(std::future::pending());
 
@@ -1303,21 +1312,22 @@ impl Driver {
 					};
 					let next_video = pick(catalog.video.enabled())?;
 					let next_audio = pick(catalog.audio.enabled())?;
+					let paired = next_audio.is_some();
 					// A broadcast without video can still carry an image.
 					let still = still(&catalog.binary);
 					let track = match &next_video {
-						Some((id, config)) => Some((Reference::track(config, id).to_string(), next_audio.is_some())),
+						Some((id, config)) => Some((Reference::track(config, id).to_string(), paired)),
 						None => still.clone().map(|still| (still, false)),
 					};
+					let replaced = track.as_ref().map(|(name, _)| name) != video.as_ref().map(|(name, _)| name);
+					encoder_delay(&video_delay, next_video.as_ref().and_then(|(_, config)| config.delay), replaced);
 					if track != video {
 						video = track;
 						self.still.store(next_video.is_none() && still.is_some(), Ordering::Relaxed);
-						// Video plays as far behind as audio's target can grow,
-						// so its subscription holds that long; alone, only its
-						// own delay.
-						let max = if next_audio.is_some() { MAX_DELAY } else { VIDEO_DELAY };
 						video_playing = match (next_video, still) {
-							(Some((id, config)), _) => Box::pin(self.play_video(&broadcast, id, config, &clock, max)),
+							(Some((id, config)), _) => Box::pin(self.play_video(
+								&broadcast, id, config, &clock, paired, video_delay.subscribe(),
+							)),
 							(None, Some(still)) => Box::pin(self.follow_still(&broadcast, still)),
 							(None, None) => {
 								self.picture.lock().unwrap().clear();
@@ -1326,10 +1336,11 @@ impl Driver {
 						};
 					}
 					let track = next_audio.as_ref().map(|(id, config)| Reference::track(config, id).to_string());
+					encoder_delay(&audio_delay, next_audio.as_ref().and_then(|(_, config)| config.delay), track != audio);
 					if track != audio {
 						audio = track;
 						audio_playing = match next_audio {
-							Some((id, config)) => Box::pin(self.play_audio(&broadcast, id, config, &clock)),
+							Some((id, config)) => Box::pin(self.play_audio(&broadcast, id, config, &clock, audio_delay.subscribe())),
 							None => Box::pin(std::future::pending()),
 						};
 					}
@@ -1355,24 +1366,37 @@ impl Driver {
 		broadcast: &moq_net::broadcast::Consumer,
 		name: String,
 		config: hang::catalog::VideoConfig,
-		clock: &Clock,
-		max: Duration,
+		clock: &sync::Producer,
+		paired: bool,
+		mut delay: watch::Receiver<Option<Duration>>,
 	) -> Result<(), Error> {
+		let schedule = clock.consume();
 		let mut options = moq_video::decode::Options::new();
 		options.start = moq_video::decode::Start::Latest;
 		options.decoder.output = self.context.output;
-		options.delay.max = Some(max);
+		options.delay.max = Some(schedule.delay());
 		let mut consumer = moq_video::decode::Consumer::new(broadcast, &config, name, options).await?;
-		// A replacement track's stamps need not continue the old one's: its
-		// hold starts afresh.
-		let hold = Hold::new(&clock.schedule, moq_mux::container::Kind::Video, &clock.moved);
-		let mut moved = clock.moved.subscribe();
-		let schedule = clock.schedule.consume();
+		// A replacement's timestamps can start a new timeline.
+		let track = clock.track(moq_mux::container::Kind::Video);
 		let mut queue = VecDeque::<moq_video::Frame>::new();
 		let mut ended = false;
 		loop {
 			let now = kio::clock::now();
-			if let Some(index) = schedule.present(queue.iter().map(|frame| frame.timestamp), now) {
+			if paired {
+				let target = sync::Delay {
+					network: consumer.delay(),
+					extra: delay.borrow_and_update().unwrap_or_default(),
+				};
+				track.set_estimated_delay(target, Duration::ZERO, now);
+			}
+			// A blocked group is worth waiting for only as long as the
+			// current schedule needs, even when the clock can grow much deeper.
+			let seen = schedule.video();
+			let shared = schedule.delay();
+			if consumer.options().delay.max != Some(shared) {
+				consumer.set_max_delay(shared);
+			}
+			if let Some(index) = schedule.present_video(queue.iter().map(|frame| frame.timestamp), now) {
 				let frame = queue.drain(..=index).next_back().expect("an index into the queue");
 				self.show(Picture::Frame(Arc::new(frame)));
 			}
@@ -1381,130 +1405,56 @@ impl Driver {
 			}
 			let due = queue
 				.front()
-				.and_then(|frame| schedule.due(frame.timestamp))
+				.and_then(|frame| seen.due(frame.timestamp))
 				.filter(|due| *due > now);
 			tokio::select! {
 				read = consumer.read(), if !ended && queue.len() < QUEUED => match read? {
 					Some(moq_video::decode::Read::Frame(frame)) => {
-						hold.received(frame.timestamp, kio::clock::now());
+						track.received(frame.timestamp, consumer.arrival().unwrap_or_else(kio::clock::now));
 						queue.push_back(frame);
 					}
-					Some(moq_video::decode::Read::Gap { .. } | moq_video::decode::Read::End { .. }) => hold.reset(),
+					Some(moq_video::decode::Read::Gap { .. } | moq_video::decode::Read::End { .. }) => track.reset(),
 					Some(_) => {}
 					None => ended = true,
 				},
 				() = kio::clock::sleep_until(due.unwrap_or(now)), if due.is_some() => {}
-				// The sender lives in `clock`, past this track.
-				_ = moved.changed() => {}
+				_ = schedule.video_changed(seen) => {}
+				_ = delay.changed(), if paired => {}
 			}
 		}
 	}
 
-	/// Play the broadcast's sound into the bus on its timestamps, each frame
-	/// when `clock` says it is due, holding the jitter estimate moq-audio's
-	/// decoder makes on it.
+	/// Play the broadcast through its strip on the same clock as its pictures.
 	async fn play_audio(
 		&self,
 		broadcast: &moq_net::broadcast::Consumer,
 		name: String,
 		config: hang::catalog::AudioConfig,
-		clock: &Clock,
+		clock: &sync::Producer,
+		mut delay: watch::Receiver<Option<Duration>>,
 	) -> Result<(), Error> {
 		let Some(strip) = self.strip.clone() else {
 			return Ok(());
 		};
-		let bus = self.context.bus.config();
-		let mut options = moq_audio::decode::Options::new();
+		let mut options = self.sounds();
 		options.start = moq_audio::decode::Start::Latest;
-		options.delay.max = Some(MAX_DELAY);
-		options.output.format = moq_audio::Format::F32;
-		options.output.sample_rate = Some(bus.sample_rate);
-		options.output.layout = Some(bus.layout);
-		let mut consumer = moq_audio::decode::Consumer::new(broadcast, &config, name, options).await?;
-
-		let mut writer = self.writer(strip, STRETCH)?;
-		let hold = Hold::new(&clock.schedule, moq_mux::container::Kind::Audio, &clock.moved);
-		let schedule = &clock.schedule;
-
-		// Frames wait here for their moment while every arrival is read at
-		// once: the jitter estimate times each one as `read` hands it over. A
-		// frame is due no later than the delay after it arrives, and one that
-		// sounded through more than the stretch ago by the time another
-		// arrives is dropped, so however long a write waits on the bus, this
-		// holds only what is still to sound within the longest delay.
-		//
-		// Each frame sounds when the clock says, or at the moment frozen for it
-		// when the timeline broke after it, which the clock no longer holds.
-		let queue = Mutex::new(VecDeque::<(moq_audio::Frame, Option<Instant>)>::new());
-		let due =
-			|(frame, frozen): &(moq_audio::Frame, Option<Instant>)| frozen.or_else(|| schedule.due(frame.timestamp));
-		let queued = Notify::new();
-		let received = AtomicBool::new(false);
-		let receive = async {
-			// The stamps after lost media or an encoder restart need not
-			// continue the ones before. The hold resets only once the next frame
-			// arrives, so the clock keeps the moments of the tail still queued
-			// for as long as nothing replaces it.
-			let mut broke = false;
-			while let Some(next) = consumer.read().await? {
-				let moq_audio::decode::Read::Frame(frame) = next else {
-					broke = true;
-					continue;
-				};
-				let now = kio::clock::now();
-				let mut queue = queue.lock().unwrap();
-				if std::mem::take(&mut broke) {
-					for queued in queue.iter_mut() {
-						queued.1 = due(queued);
-					}
-					hold.reset();
-				}
-				hold.received(frame.timestamp, now);
-				hold.set_target(consumer.delay());
-				while queue
-					.front()
-					.is_some_and(|front| gone(due(front), length(&front.0, bus), now, STRETCH))
-				{
-					queue.pop_front();
-				}
-				queue.push_back((frame, None));
-				queued.notify_one();
-			}
-			received.store(true, Ordering::Relaxed);
-			queued.notify_one();
-			Ok::<_, Error>(())
-		};
-		// Writes each frame its lead ahead of when the clock says it sounds now,
-		// which a move of the schedule changes.
-		let write = async {
-			let mut moved = clock.moved.subscribe();
-			loop {
-				let now = kio::clock::now();
-				let next = queue
-					.lock()
-					.unwrap()
-					.front()
-					.map(|front| writer.follow(due(front), length(&front.0, bus), now));
-				match next {
-					Some(Follow::Write(sounds)) => {
-						let (frame, _) = queue.lock().unwrap().pop_front().expect("peeked");
-						writer.write(sounds, &frame.data).await?;
-					}
-					Some(Follow::Drop) => {
-						queue.lock().unwrap().pop_front();
-					}
-					Some(Follow::Wait(at)) => tokio::select! {
-						() = kio::clock::sleep_until(at) => {}
-						() = queued.notified() => {}
-						// The sender lives in `clock`, past this track.
-						_ = moved.changed() => {}
-					},
-					None if received.load(Ordering::Relaxed) => return Ok::<_, Error>(()),
-					None => queued.notified().await,
-				}
+		// MoQ's audio-jitter spec observes arrivals up to 2 s late. Playout
+		// adds the shared delay and separately limits how long playback waits.
+		options.delay.max = Some(Duration::from_secs(2));
+		let consumer = moq_audio::decode::Consumer::new(broadcast, &config, name, options).await?;
+		let output = playout::Mix::new(self.context.bus.clone(), strip, self.context.mixed.start());
+		let playout = playout::Playout::new(consumer, clock.clone(), output, playout::Config::default())?;
+		let control = playout.control();
+		let mut playing = std::pin::pin!(playout.run());
+		let tail = loop {
+			control.set_delay(*delay.borrow_and_update());
+			tokio::select! {
+				result = &mut playing => break result?,
+				Ok(()) = delay.changed() => {}
 			}
 		};
-		tokio::try_join!(receive, write)?;
+		// Keep the audio delay on the clock while the bus mixes the last samples.
+		tail.sink.finish().await;
 		Ok(())
 	}
 
@@ -1897,8 +1847,7 @@ impl Driver {
 		}
 	}
 
-	/// How a media source decodes sound: from the first group, as
-	/// the bus mixes it.
+	/// Decode to the bus format, from the first group for a media file.
 	fn sounds(&self) -> moq_audio::decode::Options {
 		let bus = self.context.bus.config();
 		let mut options = moq_audio::decode::Options::new();
@@ -1909,9 +1858,7 @@ impl Driver {
 		options
 	}
 
-	/// A writer into the bus for a page's sound, or for decoded sound, as
-	/// [`sounds`](Self::sounds) and broadcasts decode it, through `strip`, whose
-	/// sound may trail its moments by `stretch`.
+	/// A positioned channel for a media file (exact) or browser page (stretching).
 	fn writer(&self, strip: Strip, stretch: Duration) -> Result<Writer, Error> {
 		let bus = self.context.bus.config();
 		let mut input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
@@ -1922,7 +1869,6 @@ impl Driver {
 			self.context.mixed.clone(),
 			bus.sample_rate,
 			bus.layout.channels(),
-			stretch,
 		))
 	}
 }
@@ -2304,12 +2250,6 @@ fn image(path: &Path) -> Result<(Picture, bytes::Bytes), Error> {
 	Ok((picture, bytes.into()))
 }
 
-/// How long a frame of interleaved `f32` at `bus`'s rate and layout sounds.
-fn length(frame: &moq_audio::Frame, bus: &moq_audio::bus::Config) -> Duration {
-	let stride = bus.layout.channels() as usize * size_of::<f32>();
-	Duration::from_secs_f64((frame.data.len() / stride) as f64 / f64::from(bus.sample_rate))
-}
-
 /// A PNG or JPEG file's picture, within the image crate's default limits.
 fn decode(bytes: &[u8]) -> Result<Picture, image::ImageError> {
 	let image = image::load_from_memory(bytes)?.into_rgba8();
@@ -2473,6 +2413,7 @@ pub(crate) mod test {
 
 #[cfg(test)]
 mod tests {
+	mod broadcast_audio;
 	use super::test::{Still, context, local, start, until, until_time};
 	use super::*;
 	use crate::collection::{Audio, Rgba};
@@ -2932,6 +2873,7 @@ mod tests {
 		_publication: moq_net::origin::Route,
 		broadcast: moq_net::broadcast::Producer,
 		catalog: moq_mux::catalog::Producer,
+		video_track: moq_net::track::Producer,
 		video: moq_video::encode::Publisher,
 		encoder: moq_video::encode::Encoder,
 		audio: Option<moq_audio::encode::Producer>,
@@ -2941,14 +2883,18 @@ mod tests {
 	async fn rendition<E: moq_mux::catalog::hang::CatalogExt>(
 		broadcast: &moq_net::broadcast::Producer,
 		catalog: &moq_mux::catalog::Producer<E>,
-	) -> (moq_video::encode::Publisher, moq_video::encode::Encoder) {
+	) -> (
+		moq_video::encode::Publisher,
+		moq_video::encode::Encoder,
+		moq_net::track::Producer,
+	) {
 		let mut config = moq_video::encode::Config::new(64, 64, moq_video::FrameRate::new(30, 1).unwrap());
 		config.backend = moq_video::encode::Backend::Software;
 		let rendition = config.probe().await.unwrap();
 		let reserved = catalog.reserve().with_interval(config.effective_join());
 		let track = broadcast.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
-		let video = moq_video::encode::Publisher::new(track, reserved, rendition).unwrap();
-		(video, moq_video::encode::Encoder::new(&config).unwrap())
+		let video = moq_video::encode::Publisher::new(track.clone(), reserved, rendition).unwrap();
+		(video, moq_video::encode::Encoder::new(&config).unwrap(), track)
 	}
 
 	/// A broadcast with a video track, and an audio one with `audio`.
@@ -2957,7 +2903,7 @@ mod tests {
 		let publication = origin.route(path, moq_net::origin::RouteOptions::hidden()).unwrap();
 		let mut broadcast = publication.broadcast().clone();
 		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
-		let (video, encoder) = rendition(&broadcast, &catalog).await;
+		let (video, encoder, video_track) = rendition(&broadcast, &catalog).await;
 		let audio = audio.then(|| {
 			let input = moq_audio::encode::Input::default();
 			let mut options = moq_audio::encode::Options::default();
@@ -2969,6 +2915,7 @@ mod tests {
 			_publication: publication,
 			broadcast,
 			catalog,
+			video_track,
 			video,
 			encoder,
 			audio,
@@ -3066,7 +3013,7 @@ mod tests {
 			until_time(due).await;
 			assert_eq!(shown(feed).await, Duration::try_from(first).unwrap());
 
-			let (video, mut encoder) = rendition(&live.broadcast, &live.catalog).await;
+			let (video, mut encoder, _) = rendition(&live.broadcast, &live.catalog).await;
 			// Finished before it goes, as a publisher retires a rendition: one
 			// dropped unfinished aborts its track, which fails the source if
 			// that reaches it before the catalog naming the replacement does.
@@ -3099,8 +3046,7 @@ mod tests {
 		.await;
 	}
 
-	/// A picture shows with the sound stamped alike, the jitter estimate and
-	/// the bus's write lead after both arrive, rather than on its own delay.
+	/// A picture shows with the sound stamped alike, on the audio target.
 	/// Through a sound stall the pictures play on, each on its moment, and the
 	/// sound's late backlog holds none back.
 	#[tokio::test(start_paused = true)]
@@ -3122,11 +3068,11 @@ mod tests {
 			until_time(kio::clock::now()).await;
 			let arrived = kio::clock::now();
 			live.audio.as_mut().unwrap().write(&silence(1_000)).unwrap();
+			let due = until(|| clock.due(stamp(1_000))).await;
+			let delay = clock.delay();
+			assert_eq!(delay, Duration::from_millis(60), "cold jitter target plus a PCM frame");
+			assert_eq!(due, arrived.saturating_add(delay));
 			picture(&mut live.video, &mut live.encoder, 1_000);
-			let delay = until(|| Some(clock.delay()).filter(|delay| *delay != VIDEO_DELAY)).await;
-			assert!(delay > crate::playout::WRITE_LEAD, "{delay:?}");
-			let due = arrived.saturating_add(delay);
-			until(|| (clock.due(stamp(1_000)) == Some(due)).then_some(())).await;
 			until_time(due.saturating_sub(Duration::from_millis(1))).await;
 			assert!(feed.next_picture().is_none(), "shown before its sound");
 			until_time(due).await;

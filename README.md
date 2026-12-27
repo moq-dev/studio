@@ -771,20 +771,18 @@ stream's first picture, rather than freezing on the last one. A broadcast
 without video but with an image shows that image and never reads as stalled, since it sends
 a picture only when it changes.
 
-A broadcast source, a guest's included, plays on its publisher's timestamps,
-so its sound and picture stay in sync through network jitter. It plays as far
-behind what arrives as the network's jitter needs, measured as it goes as
-`moq play --delay auto` does, plus 50 ms to hand its sound to the mix, up to
-2 s in all. When that delay moves, the sound speeds up or slows down by about
-a tenth until it is back on schedule, as `moq play`'s does, rather than
-skipping or falling silent: a move of 100 ms takes about a second. A move
-earlier by more than 200 ms skips, and one later by more than about 130 ms
-falls silent until the sound is due. Sound and picture each keep that
-schedule on their own: a sound stall leaves the picture playing, and the
-sound comes back on the clock, skipping what it missed by more than 200 ms
-and speeding up through the rest; a picture stall leaves the sound playing,
-with the canvas showing the last picture meanwhile. Without audio, the picture plays 100 ms behind. The inspector's Source section shows how
-far behind each broadcast plays.
+A broadcast source, including a guest, uses the publisher's timestamps to
+keep sound and picture in sync. Like `moq play --delay auto`, Studio adjusts
+the delay for network jitter and encoder timing, up to 10 seconds. Without
+audio, the picture plays 100 ms behind. The inspector's Source section shows
+the current delay.
+
+When the delay changes, audio can speed up or slow down by up to 10%.
+If sound stalls, the picture keeps playing. When sound returns, Studio skips
+audio more than 200 ms late and plays the rest a little faster to restore
+lip sync. When the publisher marks a pause, Studio carries the quiet background
+sound through the pause until speech resumes. If the picture stalls,
+the canvas holds the last picture and sound keeps playing.
 
 ### Both formats at once
 
