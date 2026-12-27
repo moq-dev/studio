@@ -8,8 +8,12 @@ callbacks (`#496`), multi-client sink hijack, and reopen race in
 `moq-studio-camera`, and fix the two minor Linux virtual camera buffer/color
 defects (`vcam/pipewire.rs` and `moq-studio-v4l2`).
 
-Non-goals: zero-copy Metal/IOSurface or PipeWire DMA-BUF frame export (owned by
-[Zero-copy GPU virtual camera sinks on macOS and Linux](/quest/m1/perf/vcam-zero-copy-gpu.md)).
+Non-goals: Linux PipeWire DMA-BUF export, direct mapped MemFd staging, shared
+program-tick submission, and removing the extra macOS snapshot submission.
+The working macOS IOSurface handoff and Linux allocation improvements land in
+[Studio PR #546](https://github.com/moq-dev/studio/pull/546). The remaining
+work is tracked by [Export PipeWire camera frames and batch camera work with
+the program](/quest/m1/perf/vcam-zero-copy-gpu.md).
 
 ## Plan
 
@@ -61,5 +65,5 @@ Implementation steps:
 
 ## Related
 
-- [Zero-copy GPU virtual camera sinks on macOS and Linux](/quest/m1/perf/vcam-zero-copy-gpu.md) - `m1` GPU export work on `vcam/`
+- [Export PipeWire camera frames and batch camera work with the program](/quest/m1/perf/vcam-zero-copy-gpu.md) - remaining `m1` GPU export and batching work on `vcam/`
 - [The macOS virtual camera reaches apps on a Mac](/quest/m1/try-vcam-macos.md) - end-to-end signed macOS Camera Extension verification
