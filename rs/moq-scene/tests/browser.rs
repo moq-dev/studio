@@ -817,19 +817,22 @@ async fn a_crash_while_loading_drops_only_its_source() {
 #[ignore = "needs CEF and a GPU; run by just render-sw, and on macOS by macos.yml"]
 async fn a_crash_after_drawing_leaves_the_canvas() {
 	local(async {
-		let red = page("<body style='background:red'></body>");
+		// Red once all its workers run, which mark its renderer.
+		let red = page(&format!(
+			"<body><script>let left = {WORKERS};\
+			for (let i = left; i > 0; i--) new Worker('data:text/javascript,postMessage(0)').onmessage = () => {{\
+				if (--left == 0) document.body.style.background = 'red';\
+			}};</script></body>"
+		));
 		let mut studio = Studio::new(&[("blue", blue()), ("page", red)]).await;
 		studio.until_center([255, 0, 0, 255], &[]).await;
 
-		// Abort the page's renderer, and any spare one CEF keeps ready, which
-		// shows no page, as a failed assertion would: a crash that dumps core.
-		// (V8 takes a SIGSEGV that no fault raised and carries on.)
+		// Abort the page's renderer as a failed assertion would: a crash that
+		// dumps core. (V8 takes a SIGSEGV that no fault raised and carries on.)
+		// Leave alone the spare one CEF keeps ready, which the reload may get:
+		// were it aborted too, the new page would fail with that crash.
 		let helper = helper(std::process::id()).expect("the page's helper is running");
-		let renderers = renderers(helper);
-		assert!(!renderers.is_empty(), "the page has a renderer");
-		for renderer in renderers {
-			kill(renderer, "-ABRT");
-		}
+		kill(crowded(helper), "-ABRT");
 		let reason = studio.until_failed("page").await;
 		assert!(reason.contains("renderer"), "{reason}");
 		studio.until_center(BLUE, &["page"]).await;
@@ -840,6 +843,47 @@ async fn a_crash_after_drawing_leaves_the_canvas() {
 		studio.until_center([255, 0, 0, 255], &[]).await;
 	})
 	.await;
+}
+
+/// How many workers a page starts for [`crowded`] to find its renderer, more
+/// than the threads a renderer runs by itself.
+const WORKERS: usize = 32;
+
+/// The renderer under `helper` of the page that started [`WORKERS`], each a
+/// thread of its own.
+fn crowded(helper: u32) -> u32 {
+	let renderers = renderers(helper).into_iter().map(|pid| (threads(pid), pid));
+	let (threads, pid) = renderers.max().expect("the page has a renderer");
+	assert!(threads > WORKERS, "renderer {pid} runs only {threads} threads");
+	pid
+}
+
+/// How many threads process `pid` runs.
+#[cfg(target_os = "linux")]
+fn threads(pid: u32) -> usize {
+	std::fs::read_dir(format!("/proc/{pid}/task")).map_or(0, Iterator::count)
+}
+
+/// How many threads process `pid` runs.
+#[cfg(target_os = "macos")]
+fn threads(pid: u32) -> usize {
+	// A line for each thread, after the header.
+	let listed = std::process::Command::new("ps")
+		.args(["-M", "-p", &pid.to_string()])
+		.output()
+		.unwrap();
+	String::from_utf8_lossy(&listed.stdout).lines().skip(1).count()
+}
+
+/// How many threads process `pid` runs.
+#[cfg(windows)]
+fn threads(pid: u32) -> usize {
+	let script = format!("(Get-Process -Id {pid}).Threads.Count");
+	let listed = std::process::Command::new("powershell")
+		.args(["-NoProfile", "-NonInteractive", "-Command", &script])
+		.output()
+		.unwrap();
+	String::from_utf8_lossy(&listed.stdout).trim().parse().unwrap_or(0)
 }
 
 /// Send process `pid` `signal`.
