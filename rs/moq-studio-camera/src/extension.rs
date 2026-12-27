@@ -6,8 +6,9 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchQueueGlobalPriority, DispatchTime, GlobalQueueIdentifier};
@@ -38,6 +39,10 @@ use objc2_foundation::{
 /// The pictures a sink holds before the extension takes them. Two lets the
 /// studio queue the next picture while the extension forwards one.
 const SINK_QUEUE: u32 = 2;
+
+/// The longest wait before asking a failing sink again, which is how late the
+/// first picture may show once it recovers.
+const MAX_BACKOFF: Duration = Duration::from_secs(1);
 
 /// `kIOAudioDeviceTransportTypeVirtual`, what apps show a software camera as.
 const VIRTUAL: u32 = u32::from_be_bytes(*b"virt");
@@ -242,33 +247,53 @@ impl Provider {
 	/// Replace the program camera on the provider's queue after its setter
 	/// returns. Any app can write CONFIG, so never interrupt an active sink.
 	fn ask(&self, config: Config) {
-		let current = self.ivars().camera.lock().unwrap().clone();
-		if let Some(camera) = current {
-			if camera.ivars().config == config {
-				return;
-			}
-			if camera.fed() {
-				log(&format!("refused to replace a fed camera with {config}"));
-				return;
-			}
-			let Some(provider) = self.provider() else { return };
-			let device = camera.ivars().device.get().expect("set by Camera::new");
-			if let Err(err) = unsafe { provider.removeDevice_error(device) } {
-				log(&format!("cannot remove the program camera: {err}"));
-				return;
-			}
-			self.ivars().camera.lock().unwrap().take();
+		let camera = self.ivars().camera.lock().unwrap().clone();
+		let camera = camera.expect("start adds a camera, and a replacement leaves one");
+		if camera.ivars().config == config {
+			return;
 		}
-		if let Err(err) = self.add(config) {
-			log(&format!("cannot add the program camera: {err}"));
+		if camera.fed() {
+			log(&format!("refused to replace a fed camera with {config}"));
+			return;
+		}
+		if let Err(err) = self.replace(&camera, config) {
+			log(&format!("cannot replace the program camera: {err}"));
+			if self.ivars().camera.lock().unwrap().is_none() {
+				// As in `start`: the studio has nothing left to ask through.
+				std::process::exit(1);
+			}
+		}
+	}
+
+	/// Replace `old` with a camera showing `config`. On an error the program
+	/// still has a camera showing what `old` did, unless macOS refused that
+	/// one too.
+	fn replace(&self, old: &Camera, config: Config) -> Result<(), String> {
+		let provider = self.provider().ok_or("the provider is gone")?;
+		// Made while the old one is still listed, so a config macOS refuses
+		// costs nothing.
+		let new = Camera::new(config, self)?;
+		// A provider lists a device id once, so the old one goes first.
+		unsafe { provider.removeDevice_error(old.device()) }.map_err(|err| err.to_string())?;
+		self.ivars().camera.lock().unwrap().take();
+		let Err(err) = self.list(&provider, new) else {
+			return Ok(());
+		};
+		// A new camera, since `old` may still count apps that lost it as readers.
+		match self.add(old.ivars().config.clone()) {
+			Ok(()) => Err(err),
+			Err(again) => Err(format!("{err}, nor restore the last one: {again}")),
 		}
 	}
 
 	fn add(&self, config: Config) -> Result<(), String> {
 		let provider = self.provider().ok_or("the provider is gone")?;
-		let camera = Camera::new(config, self)?;
-		let device = camera.ivars().device.get().expect("set by Camera::new");
-		unsafe { provider.addDevice_error(device) }.map_err(|err| err.to_string())?;
+		self.list(&provider, Camera::new(config, self)?)
+	}
+
+	/// Add `camera` to `provider` as the program's.
+	fn list(&self, provider: &CMIOExtensionProvider, camera: Retained<Camera>) -> Result<(), String> {
+		unsafe { provider.addDevice_error(camera.device()) }.map_err(|err| err.to_string())?;
 		*self.ivars().camera.lock().unwrap() = Some(camera);
 		Ok(())
 	}
@@ -429,12 +454,16 @@ impl Camera {
 		Ok(this)
 	}
 
+	fn device(&self) -> &CMIOExtensionDevice {
+		self.ivars().device.get().expect("set by Camera::new")
+	}
+
 	/// Whether the studio feeds the camera.
 	fn fed(&self) -> bool {
 		self.ivars()
 			.sink
 			.get()
-			.is_some_and(|(_, stream)| stream.ivars().running.load(Ordering::Relaxed))
+			.is_some_and(|(_, stream)| stream.ivars().runs.running())
 	}
 
 	/// Whether an app reads the camera.
@@ -500,6 +529,44 @@ fn frame(framerate: u32) -> CMTime {
 	unsafe { CMTime::new(1, framerate as i32) }
 }
 
+/// The runs of a sink, one from each start until the next stop or start.
+#[derive(Default)]
+struct Runs {
+	/// Whether the sink takes pictures.
+	running: AtomicBool,
+	/// Counts every start and stop. The value a start leaves names its run.
+	generation: AtomicU64,
+}
+
+impl Runs {
+	/// Begin a run, ending any before it, and return its name.
+	fn start(&self) -> u64 {
+		self.running.store(true, Ordering::Release);
+		self.generation.fetch_add(1, Ordering::AcqRel) + 1
+	}
+
+	fn stop(&self) {
+		self.running.store(false, Ordering::Release);
+		self.generation.fetch_add(1, Ordering::AcqRel);
+	}
+
+	fn running(&self) -> bool {
+		self.running.load(Ordering::Acquire)
+	}
+
+	/// Whether nothing started or stopped the sink since `run` began.
+	fn current(&self, run: u64) -> bool {
+		self.generation.load(Ordering::Acquire) == run
+	}
+}
+
+/// How long to wait before asking a sink again that failed `failures` times
+/// in a row: a frame, twice as long each time, up to [`MAX_BACKOFF`].
+fn backoff(frame: Duration, failures: u32) -> Duration {
+	let doubled = 2u32.saturating_pow(failures.saturating_sub(1));
+	frame.saturating_mul(doubled).min(MAX_BACKOFF)
+}
+
 struct StreamIvars {
 	camera: Weak<Camera>,
 	/// Whether the studio feeds it, rather than apps reading it.
@@ -508,8 +575,7 @@ struct StreamIvars {
 	framerate: u32,
 	/// The studio, once it is allowed to feed the sink.
 	client: Mutex<Option<Retained<CMIOExtensionClient>>>,
-	/// Whether the sink takes pictures.
-	running: AtomicBool,
+	runs: Runs,
 }
 
 define_class!(
@@ -611,8 +677,7 @@ define_class!(
 				return Bool::YES;
 			};
 			if self.ivars().sink {
-				self.ivars().running.store(true, Ordering::Relaxed);
-				self.consume();
+				self.consume(self.ivars().runs.start(), 0);
 			} else {
 				camera.read(true);
 			}
@@ -625,7 +690,7 @@ define_class!(
 				return Bool::YES;
 			};
 			if self.ivars().sink {
-				self.ivars().running.store(false, Ordering::Relaxed);
+				self.ivars().runs.stop();
 				self.ivars().client.lock().unwrap().take();
 			} else {
 				camera.read(false);
@@ -643,15 +708,18 @@ impl Stream {
 			format,
 			framerate,
 			client: Mutex::new(None),
-			running: AtomicBool::new(false),
+			runs: Runs::default(),
 		});
 		unsafe { msg_send![super(this), init] }
 	}
 
 	/// Take the studio's next picture off the sink and show it on the
-	/// source, then take the one after, until the sink stops.
-	fn consume(&self) {
-		if !self.ivars().running.load(Ordering::Relaxed) {
+	/// source, then take the one after, until `run` ends. The sink failed
+	/// the last `failures` times in a row.
+	fn consume(&self, run: u64, failures: u32) {
+		// A sink stopped and started again within a retry's wait has a loop
+		// of its own already.
+		if !self.ivars().runs.current(run) {
 			return;
 		}
 		let Some(client) = self.ivars().client.lock().unwrap().clone() else {
@@ -664,35 +732,45 @@ impl Stream {
 			return;
 		};
 		let this = Weak::from(self);
-		let framerate = self.ivars().framerate;
 		let done = RcBlock::new(
 			move |picture: *mut CMSampleBuffer,
 			      sequence: u64,
 			      discontinuity: CMIOExtensionStreamDiscontinuityFlags,
 			      _more: Bool,
-			      _error: *mut NSError| {
+			      error: *mut NSError| {
 				let Some(this) = this.load() else { return };
-				match unsafe { picture.as_ref() } {
-					Some(picture) => {
+				let frame = Duration::from_secs(1) / this.ivars().framerate;
+				match unsafe { (picture.as_ref(), error.as_ref()) } {
+					(Some(picture), _) => {
 						this.forward(picture, sequence, discontinuity);
-						this.consume();
+						this.consume(run, 0);
 					}
-					None => {
-						// Nothing to take yet: look again a frame later
-						// rather than spin.
-						let this = Queued(this);
-						let when = DispatchTime::NOW.time(1_000_000_000 / i64::from(framerate));
-						let _ = DispatchQueue::global_queue(GlobalQueueIdentifier::Priority(
-							DispatchQueueGlobalPriority::Default,
-						))
-						.after(when, move || {
-							this.take().consume();
-						});
+					// Nothing to take yet: look again a frame later
+					// rather than spin.
+					(None, None) => this.consume_after(frame, run, 0),
+					(None, Some(error)) => {
+						// Not over for good: only a stop ends a run, and the
+						// studio cannot tell the extension gave up.
+						let failures = failures.saturating_add(1);
+						if failures.is_power_of_two() && this.ivars().runs.current(run) {
+							log(&format!(
+								"cannot take a picture off the sink, {failures} in a row: {error}"
+							));
+						}
+						this.consume_after(backoff(frame, failures), run, failures);
 					}
 				}
 			},
 		);
 		unsafe { sink.consumeSampleBufferFromClient_completionHandler(&client, &done) };
+	}
+
+	/// [`consume`](Self::consume) once `wait` passes.
+	fn consume_after(&self, wait: Duration, run: u64, failures: u32) {
+		let this = Queued(self.retain());
+		let when = DispatchTime::NOW.time(wait.as_nanos() as i64);
+		let _ = DispatchQueue::global_queue(GlobalQueueIdentifier::Priority(DispatchQueueGlobalPriority::Default))
+			.after(when, move || this.take().consume(run, failures));
 	}
 
 	/// Show `picture`, sink sample `sequence`, to the apps reading the camera.

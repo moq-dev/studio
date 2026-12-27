@@ -11,9 +11,7 @@ arrival instead of sleeping a full frame interval when the sink queue is
 momentarily empty.
 
 Non-goals: zero-copy GPU pixel transport for virtual cameras (owned by
-[Zero-copy GPU virtual camera sinks on macOS and Linux](/quest/m1/perf/vcam-zero-copy-gpu.md)),
-or macOS CoreMediaIO listener/generation FFI safety (owned by
-[Fix macOS virtual camera FFI safety and camera extension concurrency](/quest/m0/resilience/macos-vcam-ffi-and-extension-safety.md)).
+[Zero-copy GPU virtual camera sinks on macOS and Linux](/quest/m1/perf/vcam-zero-copy-gpu.md)).
 
 ## Plan
 
@@ -88,5 +86,4 @@ Validation: `just ci` passes on Linux and macOS (including `moq-studio-camera`).
 
 ## Related
 
-- [Fix macOS virtual camera FFI safety and camera extension concurrency](/quest/m0/resilience/macos-vcam-ffi-and-extension-safety.md) - also modifies `vcam/macos.rs` and `extension.rs`
 - [Zero-copy GPU virtual camera sinks on macOS and Linux](/quest/m1/perf/vcam-zero-copy-gpu.md) - preserves these color tags and stats semantics on the GPU paths

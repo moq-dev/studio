@@ -19,7 +19,7 @@ use moq_studio_camera::{CONFIG, Config, EXTENSION, PROGRAM, Property, READING};
 use moq_video::Size;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{AnyThread, DefinedClass, define_class, msg_send};
+use objc2::{AnyThread, DefinedClass, Message, define_class, msg_send};
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_media::{
 	CMClock, CMSampleBuffer, CMSampleTimingInfo, CMSimpleQueue, CMTime, CMVideoFormatDescription,
@@ -60,9 +60,13 @@ const ALLOW: &str = "System Settings > General > Login Items & Extensions > Came
 static OPENING: Mutex<bool> = Mutex::new(false);
 
 /// A camera of the extension, fed from the `vcam` thread.
+///
+/// Dropped in order: it stops listening before it stops feeding, since the
+/// extension may replace a camera nothing feeds.
 pub struct Extension {
-	device: CMIOObjectID,
-	stream: CMIOObjectID,
+	/// Says whether an app reads the camera.
+	_reading: Listener,
+	_feeding: Feeding,
 	/// The sink's queue: the studio enqueues, the extension dequeues.
 	queue: CFRetained<CMSimpleQueue>,
 	pool: CFRetained<CVPixelBufferPool>,
@@ -70,16 +74,13 @@ pub struct Extension {
 	format: Option<CFRetained<CMVideoFormatDescription>>,
 	size: Size,
 	framerate: u32,
-	/// Says whether an app reads the camera, on `listening`.
-	reading: RcBlock<dyn Fn(u32, *mut CMIOObjectPropertyAddress)>,
-	listening: DispatchRetained<DispatchQueue>,
 	shared: Arc<Shared>,
 }
 
 // SAFETY: CoreMediaIO's, CoreMedia's, and CoreVideo's objects are reference
 // counted with atomics and safe to use from any thread; the `vcam` thread is
-// the only one that uses them through this. The listener block captures only
-// a `Shared` and a device id, both `Send`.
+// the only one that uses them through this. `Listener::new` takes only a
+// `Send` closure.
 unsafe impl Send for Extension {}
 
 impl Extension {
@@ -103,18 +104,13 @@ impl Extension {
 		let device = appear(PROGRAM, Some(&wanted)).context("the camera never took the new format")?;
 		let stream = sink(device)?;
 
-		let listening = DispatchQueue::new("live.kixel.studio.vcam", None);
 		let reading = {
 			let shared = shared.clone();
-			RcBlock::new(move |_count: u32, _addresses: *mut CMIOObjectPropertyAddress| {
+			Listener::new(device, READING.selector(), "live.kixel.studio.vcam", move || {
 				read(device, &shared);
 			})
+			.context("cannot listen to the camera")?
 		};
-		let address = address(READING.selector());
-		let status = unsafe {
-			CMIOObjectAddPropertyListenerBlock(device, &address, Some(&listening), RcBlock::as_ptr(&reading))
-		};
-		anyhow::ensure!(status == 0, "cannot listen to the camera: {status}");
 		read(device, &shared);
 
 		let mut queue: *mut CMSimpleQueue = std::ptr::null_mut();
@@ -124,20 +120,17 @@ impl Extension {
 			.map(|queue| unsafe { CFRetained::from_raw(queue) })
 			.with_context(|| format!("cannot reach the camera's sink: {status}"))?;
 		let pool = pool(size)?;
+		let feeding = Feeding::start(device, stream)?;
 		let this = Self {
-			device,
-			stream,
+			_reading: reading,
+			_feeding: feeding,
 			queue,
 			pool,
 			format: None,
 			size,
 			framerate,
-			reading,
-			listening,
 			shared,
 		};
-		let status = unsafe { CMIODeviceStartStream(device, stream) };
-		anyhow::ensure!(status == 0, "cannot start feeding the camera: {status}");
 		Ok((this, PROGRAM.to_string()))
 	}
 }
@@ -202,18 +195,76 @@ impl Sink for Extension {
 	}
 }
 
-impl Drop for Extension {
+/// The camera's sink taking pictures, until this drops.
+struct Feeding {
+	device: CMIOObjectID,
+	stream: CMIOObjectID,
+}
+
+impl Feeding {
+	fn start(device: CMIOObjectID, stream: CMIOObjectID) -> anyhow::Result<Self> {
+		let status = unsafe { CMIODeviceStartStream(device, stream) };
+		anyhow::ensure!(status == 0, "cannot start feeding the camera: {status}");
+		Ok(Self { device, stream })
+	}
+}
+
+impl Drop for Feeding {
 	fn drop(&mut self) {
-		let address = address(READING.selector());
-		unsafe {
+		unsafe { CMIODeviceStopStream(self.device, self.stream) };
+	}
+}
+
+/// A callback CoreMediaIO makes each time a property changes, until this
+/// drops. CoreMediaIO keeps the block and its queue until they are removed, so
+/// a listener left behind would go on reporting for a camera nobody holds.
+struct Listener {
+	object: CMIOObjectID,
+	address: CMIOObjectPropertyAddress,
+	queue: DispatchRetained<DispatchQueue>,
+	block: RcBlock<dyn Fn(u32, *mut CMIOObjectPropertyAddress)>,
+}
+
+impl Listener {
+	/// Call `changed` on a queue named `label` each time the property
+	/// `selector` of `object` changes.
+	fn new(
+		object: CMIOObjectID,
+		selector: u32,
+		label: &str,
+		changed: impl Fn() + Send + 'static,
+	) -> anyhow::Result<Self> {
+		let queue = DispatchQueue::new(label, None);
+		let block = RcBlock::new(move |_count: u32, _addresses: *mut CMIOObjectPropertyAddress| changed());
+		let address = address(selector);
+		let status =
+			unsafe { CMIOObjectAddPropertyListenerBlock(object, &address, Some(&queue), RcBlock::as_ptr(&block)) };
+		anyhow::ensure!(status == 0, "cannot watch property {selector:#x}: {status}");
+		Ok(Self {
+			object,
+			address,
+			queue,
+			block,
+		})
+	}
+}
+
+impl Drop for Listener {
+	fn drop(&mut self) {
+		let status = unsafe {
 			CMIOObjectRemovePropertyListenerBlock(
-				self.device,
-				&address,
-				Some(&self.listening),
-				RcBlock::as_ptr(&self.reading),
+				self.object,
+				&self.address,
+				Some(&self.queue),
+				RcBlock::as_ptr(&self.block),
 			)
 		};
-		unsafe { CMIODeviceStopStream(self.device, self.stream) };
+		if status != 0 {
+			tracing::warn!(status, "cannot stop watching a camera property");
+		}
+		// A call queued before the removal still runs. Wait for it, so none
+		// reports on this camera once the next one opens.
+		self.queue.exec_sync(|| {});
 	}
 }
 
@@ -312,11 +363,11 @@ fn activate() -> anyhow::Result<()> {
 		let request =
 			OSSystemExtensionRequest::activationRequestForExtension_queue(&NSString::from_str(EXTENSION), &queue);
 		request.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+		// The request holds its delegate weakly, and still finishes once the
+		// user allows the extension after this run stopped waiting on it.
+		delegate.hold();
 		OSSystemExtensionManager::sharedManager().submitRequest(&request);
 	}
-	// The request holds its delegate weakly, and still finishes once the user
-	// allows the extension after this run stopped waiting on it.
-	std::mem::forget(delegate);
 
 	match rx.recv_timeout(ACTIVATE) {
 		Ok(Activated::Done) => Ok(()),
@@ -337,10 +388,16 @@ enum Activated {
 	Failed(String),
 }
 
+struct ActivationIvars {
+	tx: Mutex<mpsc::Sender<Activated>>,
+	/// Itself, from its request's submission until the request ends.
+	held: Mutex<Option<Retained<Activation>>>,
+}
+
 define_class!(
 	#[unsafe(super(NSObject))]
 	#[name = "MoqStudioCameraActivation"]
-	#[ivars = Mutex<mpsc::Sender<Activated>>]
+	#[ivars = ActivationIvars]
 	struct Activation;
 
 	unsafe impl NSObjectProtocol for Activation {}
@@ -368,24 +425,42 @@ define_class!(
 				OSSystemExtensionRequestResult::Completed => Activated::Done,
 				_ => Activated::Reboot,
 			});
+			self.release();
 		}
 
 		#[unsafe(method(request:didFailWithError:))]
 		fn failed(&self, _request: &OSSystemExtensionRequest, error: &NSError) {
 			self.send(Activated::Failed(error.localizedDescription().to_string()));
+			self.release();
 		}
 	}
 );
 
 impl Activation {
 	fn new(tx: mpsc::Sender<Activated>) -> Retained<Self> {
-		let this = Self::alloc().set_ivars(Mutex::new(tx));
+		let this = Self::alloc().set_ivars(ActivationIvars {
+			tx: Mutex::new(tx),
+			held: Mutex::new(None),
+		});
 		unsafe { msg_send![super(this), init] }
 	}
 
 	fn send(&self, activated: Activated) {
 		// Nobody waits once the toggle reported the first answer.
-		let _ = self.ivars().lock().unwrap().send(activated);
+		let _ = self.ivars().tx.lock().unwrap().send(activated);
+	}
+
+	/// Stay alive until the request ends.
+	fn hold(&self) {
+		*self.ivars().held.lock().unwrap() = Some(self.retain());
+	}
+
+	/// Let go once the request ended. The caller may hold no reference of its
+	/// own, so this one outlives the call that ends the request.
+	fn release(&self) {
+		if let Some(held) = self.ivars().held.lock().unwrap().take() {
+			let _ = Retained::autorelease_ptr(held);
+		}
 	}
 }
 
@@ -407,40 +482,26 @@ fn appear(id: &str, config: Option<&str>) -> anyhow::Result<CMIOObjectID> {
 /// the list changes, for at most [`APPEAR`]; `None` once that passes.
 fn watch<T>(mut check: impl FnMut() -> anyhow::Result<Option<T>>) -> anyhow::Result<Option<T>> {
 	let (tx, rx) = mpsc::channel();
-	let changed = RcBlock::new(move |_count: u32, _addresses: *mut CMIOObjectPropertyAddress| {
-		let _ = tx.send(());
-	});
-	let queue = DispatchQueue::new("live.kixel.studio.vcam.devices", None);
-	let address = address(kCMIOHardwarePropertyDevices);
-	let status = unsafe {
-		CMIOObjectAddPropertyListenerBlock(
-			kCMIOObjectSystemObject,
-			&address,
-			Some(&queue),
-			RcBlock::as_ptr(&changed),
-		)
-	};
-	anyhow::ensure!(status == 0, "cannot watch the cameras: {status}");
+	let _listener = Listener::new(
+		kCMIOObjectSystemObject,
+		kCMIOHardwarePropertyDevices,
+		"live.kixel.studio.vcam.devices",
+		move || {
+			let _ = tx.send(());
+		},
+	)
+	.context("cannot watch the cameras")?;
 	let start = kio::clock::now();
-	let found = loop {
+	loop {
 		match check() {
 			Ok(None) => {}
-			found => break found,
+			found => return found,
 		}
 		let left = APPEAR.saturating_sub(start.elapsed());
 		if left.is_zero() || rx.recv_timeout(left).is_err() {
-			break Ok(None);
+			return Ok(None);
 		}
-	};
-	unsafe {
-		CMIOObjectRemovePropertyListenerBlock(
-			kCMIOObjectSystemObject,
-			&address,
-			Some(&queue),
-			RcBlock::as_ptr(&changed),
-		)
-	};
-	found
+	}
 }
 
 /// The listed camera with the device id `id`, showing `config` if given.
@@ -542,20 +603,4 @@ fn set_string(object: CMIOObjectID, property: Property, value: &str) -> anyhow::
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-
-	#[test]
-	fn swaps_red_and_blue_into_padded_rows() {
-		// Two pixels a row, two rows, into rows padded to 12 bytes.
-		let rgba = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
-		let mut target = [0xff; 24];
-		bgra(&mut target, 12, &rgba, 8);
-		assert_eq!(
-			target,
-			[
-				3, 2, 1, 4, 7, 6, 5, 8, 0xff, 0xff, 0xff, 0xff, 11, 10, 9, 12, 15, 14, 13, 16, 0xff, 0xff, 0xff, 0xff
-			]
-		);
-	}
-}
+mod test;
