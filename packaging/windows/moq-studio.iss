@@ -35,6 +35,7 @@ CloseApplications=no
 
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Vcam}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\kixel.live Studio"; Filename: "{app}\moq-studio.exe"

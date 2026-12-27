@@ -4118,6 +4118,7 @@ dependencies = [
  "moq-scene",
  "moq-studio-camera",
  "moq-studio-v4l2",
+ "moq-studio-vcam",
  "moq-tokio",
  "moq-video",
  "mp4-atom 0.17.1",
@@ -4149,6 +4150,7 @@ dependencies = [
  "url",
  "usage-rs",
  "wgpu",
+ "windows",
  "windows-native-keyring-store",
  "windows-sys 0.61.2",
  "winit",
@@ -4179,6 +4181,16 @@ dependencies = [
  "kodecs-v4l 0.1.0",
  "moq-video",
  "tracing",
+]
+
+[[package]]
+name = "moq-studio-vcam"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "tracing",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

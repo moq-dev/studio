@@ -87,6 +87,9 @@ moq-json = { workspace = true }
 moq-mux = { workspace = true }
 moq-net = { workspace = true }
 moq-scene = { workspace = true }
+# The Windows Media Foundation software-camera source. The crate is also built
+# as a cdylib beside Studio so Frame Server can activate its COM class.
+moq-studio-vcam = { workspace = true }
 # `--log-format json`, which its flags offer whether or not this is on.
 moq-tokio = { workspace = true, features = ["json"] }
 moq-video = { workspace = true }
@@ -186,6 +189,12 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
+] }
+# DX12 and Media Foundation handles used by the Windows virtual-camera sink.
+windows = { version = "0.62", default-features = false, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
+    "Win32_System_Threading",
 ] }
 # Relay tokens in the Windows Credential Manager. Without `search`, which the
 # studio never does, so no regex.

@@ -18,13 +18,18 @@ use std::time::Duration;
 
 use anyhow::Context;
 use moq_scene::Canvas;
+#[cfg(not(target_os = "windows"))]
 use moq_video::render::readback::{Pending, Readback};
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+use windows::GpuCopies;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 mod pipewire;
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "windows")))]
 mod test;
 #[cfg(target_os = "linux")]
 mod v4l2;
@@ -33,11 +38,18 @@ mod v4l2;
 ///
 /// Dropping it removes the camera, on its own thread.
 pub struct Camera {
+	#[cfg(not(target_os = "windows"))]
 	device: wgpu::Device,
+	#[cfg(not(target_os = "windows"))]
 	queue: wgpu::Queue,
 	/// The canvas the backend was opened for.
 	canvas: Canvas,
+	#[cfg(not(target_os = "windows"))]
 	readback: Readback,
+	#[cfg(target_os = "windows")]
+	gpu: GpuCopies,
+	#[cfg(target_os = "windows")]
+	reader: windows::Reader,
 	work: Option<Arc<mpsc::Sender<Work>>>,
 	/// Set once the `vcam` thread, and the backend with it, has ended.
 	ended: Arc<Ended>,
@@ -50,7 +62,11 @@ enum Work {
 	Failed,
 	/// A copy on its way back from the GPU. Unbounded in the channel
 	/// only in name: the readback lends out at most [`Readback::DEPTH`] at once.
+	#[cfg(not(target_os = "windows"))]
 	Picture(Pending),
+	#[cfg(target_os = "windows")]
+	/// A GPU copy retained until the camera thread has handed it to DXGI.
+	Texture(GpuPicture),
 	/// What the camera shows changed size or frame rate: close the backend
 	/// and open it again for this canvas.
 	Reopen(Canvas),
@@ -127,12 +143,52 @@ pub struct Status {
 	pub error: Option<String>,
 }
 
+#[cfg(target_os = "windows")]
+struct Slot {
+	texture: wgpu::Texture,
+	available: Arc<AtomicBool>,
+}
+
+#[cfg(target_os = "windows")]
+struct SlotLease(Arc<AtomicBool>);
+
+#[cfg(target_os = "windows")]
+impl Drop for SlotLease {
+	fn drop(&mut self) {
+		self.0.store(true, Ordering::Release);
+	}
+}
+
+#[cfg(target_os = "windows")]
+struct GpuPicture {
+	texture: wgpu::Texture,
+	_lease: SlotLease,
+}
+
 /// Where the camera's frames go, on the `vcam` thread.
 trait Sink: Send {
 	/// Show one picture: tightly packed RGBA rows at the canvas size.
 	/// True once the system has the picture. On false the backend accounts
 	/// for it itself (a full queue, or PipeWire's asynchronous handoff).
+	#[cfg(not(target_os = "windows"))]
 	fn write(&mut self, rgba: &[u8]) -> anyhow::Result<bool>;
+	#[cfg(target_os = "windows")]
+	fn write_texture(&mut self, picture: GpuPicture) -> anyhow::Result<bool>;
+}
+
+#[derive(Clone)]
+struct GpuHandle {
+	device: wgpu::Device,
+	queue: wgpu::Queue,
+}
+
+impl GpuHandle {
+	fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+		Self {
+			device: device.clone(),
+			queue: queue.clone(),
+		}
+	}
 }
 
 impl Camera {
@@ -144,7 +200,12 @@ impl Camera {
 	/// machine with no way to publish a camera reports why each backend
 	/// refused in [`Status::error`].
 	pub fn open(device: &wgpu::Device, queue: &wgpu::Queue, canvas: Canvas) -> anyhow::Result<Self> {
+		#[cfg(not(target_os = "windows"))]
 		let readback = Readback::new(device, queue, size(canvas))?;
+		#[cfg(target_os = "windows")]
+		let gpu = GpuCopies::new(device, queue, canvas)?;
+		#[cfg(target_os = "windows")]
+		let reader = windows::Reader::new()?;
 		let (work, pending) = mpsc::channel();
 		let work = Arc::new(work);
 		let shared = Arc::new(Shared {
@@ -152,6 +213,7 @@ impl Camera {
 			..Default::default()
 		});
 		let ended = Arc::new(Ended::default());
+		let gpu_handle = GpuHandle::new(device, queue);
 		// Taken here, before this camera can be dropped itself, so it waits
 		// only for cameras turned off before it turned on.
 		let closing = closing();
@@ -166,18 +228,25 @@ impl Camera {
 					for camera in closing {
 						camera.wait();
 					}
-					match open(canvas, &shared) {
-						Ok(sink) => run(pending, sink, &shared),
+					match open(canvas, &shared, &gpu_handle) {
+						Ok(sink) => run(pending, sink, &shared, gpu_handle),
 						Err(err) => shared.fail(format!("{err:#}")),
 					}
 				})
 				.context("cannot start the virtual camera thread")?;
 		}
 		Ok(Self {
+			#[cfg(not(target_os = "windows"))]
 			device: device.clone(),
+			#[cfg(not(target_os = "windows"))]
 			queue: queue.clone(),
 			canvas,
+			#[cfg(not(target_os = "windows"))]
 			readback,
+			#[cfg(target_os = "windows")]
+			gpu,
+			#[cfg(target_os = "windows")]
+			reader,
 			work: Some(work),
 			ended,
 			shared,
@@ -195,6 +264,11 @@ impl Camera {
 		let Some(work) = &self.work else { return };
 		if canvas != self.canvas {
 			self.canvas = canvas;
+			#[cfg(target_os = "windows")]
+			if let Err(err) = self.gpu.resize(canvas) {
+				return self.shared.fail(format!("{err:#}"));
+			}
+			#[cfg(not(target_os = "windows"))]
 			match Readback::new(&self.device, &self.queue, size(canvas)) {
 				Ok(readback) => self.readback = readback,
 				Err(err) => return self.shared.fail(format!("{err:#}")),
@@ -202,9 +276,22 @@ impl Camera {
 			// A send fails only once the thread stopped, having said why.
 			let _ = work.send(Work::Reopen(canvas));
 		}
+		#[cfg(target_os = "windows")]
+		self.reader.poll(&self.shared);
 		if !self.shared.wanted() {
 			return;
 		}
+		#[cfg(target_os = "windows")]
+		match self.gpu.copy(picture) {
+			Ok(Some(picture)) => {
+				let _ = work.send(Work::Texture(picture));
+			}
+			Ok(None) => {
+				self.shared.dropped.fetch_add(1, Ordering::Relaxed);
+			}
+			Err(err) => self.shared.fail(format!("{err:#}")),
+		}
+		#[cfg(not(target_os = "windows"))]
 		match self.readback.copy(picture) {
 			Ok(Some(pending)) => {
 				let _ = work.send(Work::Picture(pending));
@@ -301,8 +388,8 @@ fn size(canvas: Canvas) -> moq_video::Size {
 }
 
 /// Open the program camera and say where it lives in `shared`.
-fn open(canvas: Canvas, shared: &Arc<Shared>) -> anyhow::Result<Box<dyn Sink>> {
-	let (sink, backend, id) = backend(size(canvas), canvas.framerate, shared)?;
+fn open(canvas: Canvas, shared: &Arc<Shared>, gpu: &GpuHandle) -> anyhow::Result<Box<dyn Sink>> {
+	let (sink, backend, id) = backend(size(canvas), canvas.framerate, shared, gpu)?;
 	tracing::info!(%backend, "virtual camera on");
 	*shared.opened.lock().unwrap() = Opened { backend, id, canvas };
 	Ok(sink)
@@ -314,6 +401,7 @@ fn backend(
 	size: moq_video::Size,
 	framerate: u32,
 	shared: &Arc<Shared>,
+	_gpu: &GpuHandle,
 ) -> anyhow::Result<(Box<dyn Sink>, String, String)> {
 	#[cfg(feature = "pipewire")]
 	let pipewire = match pipewire::Node::open(size, framerate, shared.clone()) {
@@ -345,23 +433,40 @@ fn backend(
 	size: moq_video::Size,
 	framerate: u32,
 	shared: &Arc<Shared>,
+	_gpu: &GpuHandle,
 ) -> anyhow::Result<(Box<dyn Sink>, String, String)> {
 	let (extension, id) = macos::Extension::open(size, framerate, shared.clone())?;
 	Ok((Box::new(extension), "Camera extension".to_string(), id))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "windows")]
 fn backend(
 	size: moq_video::Size,
 	framerate: u32,
 	shared: &Arc<Shared>,
+	gpu: &GpuHandle,
+) -> anyhow::Result<(Box<dyn Sink>, String, String)> {
+	let sink = windows::Sink::open(size, framerate, shared.clone(), &gpu.device, &gpu.queue)?;
+	Ok((
+		Box::new(sink),
+		"Media Foundation virtual camera".into(),
+		windows::CAMERA_ID.into(),
+	))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn backend(
+	size: moq_video::Size,
+	framerate: u32,
+	shared: &Arc<Shared>,
+	_gpu: &GpuHandle,
 ) -> anyhow::Result<(Box<dyn Sink>, String, String)> {
 	let _ = (size, framerate, shared);
 	anyhow::bail!("the virtual camera is not available on this platform yet")
 }
 
 /// Hand each copy to the camera until it is dropped or fails.
-fn run(pending: mpsc::Receiver<Work>, mut sink: Box<dyn Sink>, shared: &Arc<Shared>) {
+fn run(pending: mpsc::Receiver<Work>, mut sink: Box<dyn Sink>, shared: &Arc<Shared>, gpu: GpuHandle) {
 	while let Ok(work) = pending.recv() {
 		// A callback may have failed with a picture or reopen already queued.
 		if shared.failed() {
@@ -369,15 +474,22 @@ fn run(pending: mpsc::Receiver<Work>, mut sink: Box<dyn Sink>, shared: &Arc<Shar
 		}
 		let result = match work {
 			Work::Failed => return,
+			#[cfg(not(target_os = "windows"))]
 			Work::Picture(pending) => pending
 				.wait()
 				.context("reading the picture back")
 				.and_then(|rgba| write(&mut *sink, rgba.data(), shared)),
+			#[cfg(target_os = "windows")]
+			Work::Texture(picture) => sink.write_texture(picture).map(|sent| {
+				if sent {
+					shared.sent.fetch_add(1, Ordering::Relaxed);
+				}
+			}),
 			Work::Reopen(canvas) => {
 				// Closed first, so the new one finds the device free.
 				drop(sink);
 				shared.reading.store(false, Ordering::Relaxed);
-				match open(canvas, shared) {
+				match open(canvas, shared, &gpu) {
 					Ok(opened) => {
 						sink = opened;
 						continue;
@@ -392,6 +504,7 @@ fn run(pending: mpsc::Receiver<Work>, mut sink: Box<dyn Sink>, shared: &Arc<Shar
 	}
 }
 
+#[cfg(not(target_os = "windows"))]
 fn write(sink: &mut dyn Sink, rgba: &[u8], shared: &Shared) -> anyhow::Result<()> {
 	if sink.write(rgba)? {
 		shared.sent.fetch_add(1, Ordering::Relaxed);

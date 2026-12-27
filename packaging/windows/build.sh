@@ -35,16 +35,17 @@ fi
 
 # The C runtime linked in, since a fresh Windows lacks Visual C++'s DLLs.
 export RUSTFLAGS="-C target-feature=+crt-static"
-json=$(cargo build --locked --release -p moq-studio --bin moq-studio --features release \
+json=$(cargo build --locked --release -p moq-studio -p moq-studio-vcam --bin moq-studio --features release \
     --message-format=json-render-diagnostics)
 executable=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "moq-studio" and .executable != null) | .executable' <<<"$json")
+vcam=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "moq-studio-vcam") | .filenames[]? | select(test("\\.dll$"))' <<<"$json")
 # The build script's output, which holds the icon it drew.
 out=$(jq -r 'select(.reason == "build-script-executed" and (.package_id | test("/rs/moq-studio#"))) | .out_dir' <<<"$json")
 version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "moq-studio") | .version')
-[[ -f $executable && -f $out/moq-studio.ico && -n $version ]] || fail "the build left no executable, icon, or version"
+[[ -f $executable && -f $vcam && -f $out/moq-studio.ico && -n $version ]] || fail "the build left no executable, virtual-camera DLL, icon, or version"
 # A DLL is named in the executable that needs it. A runner has these, so
 # launching there would not notice.
 ! grep -aqiE '(vcruntime|msvcp)[0-9_]+\.dll' "$executable" || fail "$executable needs Visual C++'s runtime DLLs"
 
-MSYS2_ARG_CONV_EXCL='*' "$inno/ISCC.exe" /Qp "/DVersion=$version" "/DExe=$executable" "/DIcon=$out\\moq-studio.ico" \
+MSYS2_ARG_CONV_EXCL='*' "$inno/ISCC.exe" /Qp "/DVersion=$version" "/DExe=$executable" "/DVcam=$vcam" "/DIcon=$out\\moq-studio.ico" \
     "/O$(cygpath -w "$output")" "/F$(basename "$installer" .exe)" "$(cygpath -w "$packaging/moq-studio.iss")"

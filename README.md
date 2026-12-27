@@ -1621,7 +1621,12 @@ replacing an unread one counts as a drop.
   newer app replaces the extension the first time you turn the camera on
   after updating. Only the app feeds the extension, so Studio run from a
   build outside the app has no virtual camera.
-- **Windows:** not available yet.
+- **Windows 11:** a session-lifetime Media Foundation software camera backed
+  by DX12 textures. Apps list **kixel.live Studio** while Studio is running,
+  and Studio copies frames only when the camera requests one. Studio registers
+  the source per user first. If Windows requires machine-wide registration,
+  enabling the camera asks for UAC approval at that time. The installer itself
+  remains per user.
 
 ## Driving the studio
 
@@ -1722,7 +1727,8 @@ run on Linux only, where that driver builds. `SHOTS_DIR` picks another output
 directory; a full run clears old PNGs only from the default one.
 
 `rs/moq-scene` is the UI-free compositor, `rs/moq-studio` the app,
-`rs/moq-studio-camera` the macOS virtual camera's extension,
+`rs/moq-studio-camera` the macOS virtual camera's extension, and
+`rs/moq-studio-vcam` the Windows Media Foundation virtual camera source,
 `rs/moq-studio-v4l2` the Linux v4l2loopback backend, and
 `js/join` the join page, built on `@moq/room`, `@moq/publish`, and
 `@moq/watch`. Like the
