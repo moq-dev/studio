@@ -162,7 +162,7 @@ async fn a_popup_blends_over_the_page_where_placed() {
 		framerate: 30,
 	};
 	let fill = crate::Rect::fill(&canvas);
-	let page = effects.page(&shown, popup.as_ref());
+	let page = effects.page_from_with_popup(effects.picture(&shown), &shown, popup.as_ref(), None);
 	let shown = gpu.allocate(extent(4, 4), crate::compositor::FORMAT);
 	let mut frame = effects.frame();
 	frame.target(&effects.picture(&shown), canvas, wgpu::Color::TRANSPARENT);
@@ -313,9 +313,9 @@ async fn software_updates_only_dirty_pixels() {
 		let descriptor = fd.as_ref().map(AsFd::as_fd);
 		#[cfg(windows)]
 		let descriptor = None;
-		a.send(&Event::Pixels(1, Layer::View, pixels), descriptor.as_slice())
+		a.send(&Event::Pixels(1, 7, Layer::View, pixels), descriptor.as_slice())
 			.unwrap();
-		let (Event::Pixels(_, _, update), fds) = b.recv::<Event>().unwrap().unwrap() else {
+		let (Event::Pixels(1, 7, Layer::View, update), fds) = b.recv::<Event>().unwrap().unwrap() else {
 			panic!()
 		};
 		#[cfg(windows)]

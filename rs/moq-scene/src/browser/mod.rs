@@ -472,6 +472,8 @@ pub struct Page {
 
 #[derive(Default)]
 struct PageState {
+	#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
+	visibility: Visibility,
 	/// The queue to the helper's channel, while the page is open.
 	#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 	commands: Option<outbox::Commands>,
@@ -491,7 +493,54 @@ struct PageState {
 }
 
 #[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
+#[derive(Default)]
+struct Visibility {
+	/// Open starts sequence zero with a baseline due, even off air.
+	sequence: protocol::Sequence,
+	/// A short thumbnail request can end before the helper even sees it.
+	wanted: bool,
+	/// The mailbox has received a full picture since the last show.
+	ready: bool,
+}
+
+#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
+impl Visibility {
+	fn accepts(&self, sequence: protocol::Sequence) -> bool {
+		self.sequence == sequence && (self.wanted || !self.ready)
+	}
+}
+
+#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 impl PageState {
+	/// While awaiting a baseline only update demand. Even if the helper is
+	/// slower than the thumbnails, repeated requests let this one finish.
+	fn set_visible(&mut self, wanted: bool) {
+		if self.visibility.wanted != wanted {
+			self.visibility.wanted = wanted;
+			if self.visibility.ready {
+				self.change_visibility();
+			}
+		}
+	}
+
+	fn presented(&mut self) {
+		if !self.visibility.ready {
+			self.visibility.ready = true;
+			if !self.visibility.wanted {
+				self.change_visibility();
+			}
+		}
+	}
+
+	fn change_visibility(&mut self) {
+		let visibility = &mut self.visibility;
+		visibility.sequence = visibility.sequence.wrapping_add(1);
+		visibility.ready = !visibility.wanted;
+		if let Some(commands) = &self.commands {
+			commands.visible(self.id, visibility.sequence, visibility.wanted);
+		}
+	}
+
 	/// Queue `input`, which past the backlog drops, a release aside.
 	fn send(&mut self, input: Input) {
 		self.flush();
@@ -534,6 +583,22 @@ impl Page {
 	/// How the newest picture arrived, while the page shows one.
 	pub fn paint(&self) -> Option<Paint> {
 		self.state.lock().unwrap().paint.clone()
+	}
+
+	/// Request paints while sampled. Return whether the requested baseline
+	/// has already reached the mailbox, under the same lock as publication.
+	pub(crate) fn set_visible(&self, visible: bool) -> bool {
+		#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
+		{
+			let mut state = self.state.lock().unwrap();
+			state.set_visible(visible);
+			state.visibility.ready
+		}
+		#[cfg(not(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows))))]
+		{
+			let _ = visible;
+			true
+		}
 	}
 
 	/// Paint at `rate`, the canvas's frame rate, from now on, without waiting on

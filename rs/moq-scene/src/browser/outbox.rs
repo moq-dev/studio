@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 
-use super::protocol::{Command, Id, Open};
+use super::protocol::{Command, Id, Open, Sequence};
 use super::{Button, Input};
 
 /// Input waiting for the helper to read it. A helper this far behind is hung,
@@ -64,6 +64,8 @@ struct Outbox {
 	open: HashSet<Id>,
 	/// The newest frame rate per page.
 	rates: HashMap<Id, u32>,
+	/// The newest visibility per page.
+	visible: HashMap<Id, (Sequence, bool)>,
 	/// Input, at most [`BACKLOG`].
 	input: VecDeque<(Id, Input)>,
 	/// Releases past the backlog, oldest first, at most one per page and
@@ -113,6 +115,7 @@ impl Commands {
 			outbox.input.retain(|(page, _)| *page != id);
 			outbox.owed.retain(|(page, _)| *page != id);
 			outbox.rates.remove(&id);
+			outbox.visible.remove(&id);
 			match outbox.opens.iter().position(|(page, _)| *page == id) {
 				Some(at) => _ = outbox.opens.remove(at),
 				None if outbox.open.contains(&id) => outbox.closes.push(id),
@@ -124,6 +127,11 @@ impl Commands {
 	/// Paint page `id` at `rate`; false once the helper hears no more.
 	pub(crate) fn rate(&self, id: Id, rate: u32) -> bool {
 		self.push(|outbox| _ = outbox.rates.insert(id, rate))
+	}
+
+	/// Tell the helper that page `id` is visible or hidden, coalescing updates.
+	pub(crate) fn visible(&self, id: Id, sequence: Sequence, visible: bool) -> bool {
+		self.push(|outbox| _ = outbox.visible.insert(id, (sequence, visible)))
 	}
 
 	#[cfg(any(feature = "cef", test))]
@@ -226,6 +234,7 @@ impl Commands {
 		let outbox = self.0.0.lock().unwrap();
 		outbox.opens.is_empty()
 			&& outbox.rates.is_empty()
+			&& outbox.visible.is_empty()
 			&& outbox.input.is_empty()
 			&& outbox.owed.is_empty()
 			&& outbox.painted == 0
@@ -250,6 +259,11 @@ impl Outbox {
 			batch.push(Command::Open(id, open));
 		}
 		batch.extend(self.rates.drain().map(|(id, rate)| Command::FrameRate(id, rate)));
+		batch.extend(
+			self.visible
+				.drain()
+				.map(|(id, (sequence, visible))| Command::Visible(id, sequence, visible)),
+		);
 		batch.extend(self.input.drain(..).map(|(id, input)| Command::Input(id, input)));
 		batch.extend(self.owed.drain(..).map(|(id, input)| Command::Input(id, input)));
 		batch.extend(std::iter::repeat_n(Command::Painted, std::mem::take(&mut self.painted)));

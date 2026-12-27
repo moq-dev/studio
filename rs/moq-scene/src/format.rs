@@ -200,30 +200,33 @@ impl Collection {
 		}
 	}
 
-	/// The collection as `format`'s picture draws it, while the show goes out
-	/// in portrait, turn the canvas and apply each portrait arrangement.
-	/// In either picture, hide items shown only in the other.
+	/// The crop `item` uses in `format`'s picture, including its source crop.
+	/// A portrait placement already includes the item's own crop.
+	pub(crate) fn crop_in(&self, item: &Item, format: Format) -> Crop {
+		let source = self.video.get(&item.source).map(|video| video.crop).unwrap_or_default();
+		source.then(&self.placement(item, format).crop)
+	}
+
+	/// The collection as `format`'s picture draws it. Compositors resolve this
+	/// placement lazily, while editors can still request an owned view.
 	pub fn formatted(&self, format: Format) -> Cow<'_, Self> {
-		if !self.portrait {
+		if !self.portrait
+			|| (format == Format::Landscape
+				&& self
+					.layers()
+					.all(|(_, items)| items.iter().all(|item| item.shown_in(format))))
+		{
 			return Cow::Borrowed(self);
-		}
-		if format == Format::Landscape {
-			let hides = self
-				.layers()
-				.any(|(_, items)| items.iter().any(|item| !item.shown_in(format)));
-			if !hides {
-				return Cow::Borrowed(self);
-			}
 		}
 		let mut view = self.clone();
 		view.canvas = self.canvas_of(format);
 		for (scene, at) in view.scenes.iter_mut().zip(&self.scenes) {
-			for (item, at) in scene.items.iter_mut().zip(&at.items) {
-				*item = self.portrayed(at, format);
+			for (item, source) in scene.items.iter_mut().zip(&at.items) {
+				*item = self.portrayed(source, format);
 			}
 		}
-		for (item, at) in view.top.iter_mut().zip(&self.top) {
-			*item = self.portrayed(at, format);
+		for (item, source) in view.top.iter_mut().zip(&self.top) {
+			*item = self.portrayed(source, format);
 		}
 		Cow::Owned(view)
 	}

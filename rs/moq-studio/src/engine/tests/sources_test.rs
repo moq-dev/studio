@@ -61,7 +61,6 @@ fn a_large_show_shares_one_source_runtime() {
 		dir: dir.path().into(),
 		output: moq_video::Output::Cpu,
 		browser: None,
-		publish: None,
 		grants: None,
 	});
 	let mut running = BTreeMap::new();

@@ -13,7 +13,7 @@ async fn downscales_checkerboard_in_linear_light() {
 		.expect("a GPU adapter");
 	let (device, queue) = adapter.request_device(&Default::default()).await.expect("a GPU device");
 	let size = Size::new(1, 1);
-	let scaler = Scaler::new(&device, &queue, size);
+	let mut scaler = Scaler::new(&device, &queue, size);
 	let mut readback = Readback::new(&device, &queue, size).unwrap();
 
 	// The checkerboard averages to half the light (sRGB 187.5). A flat
@@ -39,7 +39,12 @@ async fn downscales_checkerboard_in_linear_light() {
 			Default::default(),
 			pixels.as_flattened(),
 		);
-		let pixel = readback.copy(scaler.scale(&source)).unwrap().unwrap().wait().unwrap();
+		let pixel = readback
+			.copy(scaler.scale(&source, 0))
+			.unwrap()
+			.unwrap()
+			.wait()
+			.unwrap();
 		let rgba = pixel.data();
 		assert!(
 			rgba[..3].iter().all(|channel| channel.abs_diff(expected) <= 2),

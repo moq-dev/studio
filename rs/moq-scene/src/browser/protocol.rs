@@ -32,12 +32,16 @@ pub(crate) const MAX_MESSAGE: usize = (super::MAX_SIDE * super::MAX_SIDE * 4) as
 /// A page's number, unique among those one helper opens.
 pub(crate) type Id = u64;
 
+/// Monotonically increasing visibility request for one page. Every paint and
+/// popup event carries the request applied by the helper when it emitted it.
+pub(crate) type Sequence = u64;
+
 /// What the studio asks of the helper.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Command {
 	/// The first message: how the helper runs every page.
 	Start(Start),
-	/// Open a page.
+	/// Open a page and prime a complete picture at sequence zero, even off air.
 	Open(Id, Open),
 	/// Close a page.
 	Close(Id),
@@ -47,6 +51,9 @@ pub(crate) enum Command {
 	Input(Id, Input),
 	/// The canvas's frame rate changed, so the page paints at this one.
 	FrameRate(Id, u32),
+	/// Suppress hidden paints. On show, send current popup bounds and
+	/// repaint both layers with fresh baselines for this sequence.
+	Visible(Id, Sequence, bool),
 	/// Close every page, save the profile, and exit. Only [`Painted`](Self::Painted)
 	/// follows, for each picture painted before the pages close. The studio
 	/// holds the channel open until the helper exits, so the helper reads its
@@ -140,11 +147,11 @@ pub(crate) struct Open {
 pub(crate) enum Event {
 	/// A page painted a layer into a shared texture. Valid until the studio
 	/// answers [`Command::Painted`].
-	Texture(Id, Layer, Texture),
-	/// The first update for a size carries its shared memory descriptor.
-	Pixels(Id, Layer, Pixels),
+	Texture(Id, Sequence, Layer, Texture),
+	/// The first update for a size or visibility sequence carries its mapping.
+	Pixels(Id, Sequence, Layer, Pixels),
 	/// A page's popup opened or moved to this area of its view, or closed.
-	Popup(Id, Option<Area>),
+	Popup(Id, Sequence, Option<Area>),
 	/// When the page presents these samples, in milliseconds on CEF's clock,
 	/// and the samples, interleaved at the [`Open`] rate and channel count.
 	Audio(Id, i64, Vec<f32>),

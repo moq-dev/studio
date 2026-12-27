@@ -681,7 +681,16 @@ struct Raster {
 	lease: Lease,
 	/// Whether this render drew into it.
 	used: bool,
+	/// Clean frames since the raster was last used. A short grace period keeps
+	/// scratch textures available across a source's cadence gap without making
+	/// unused effects permanent.
+	age: u8,
 }
+
+/// Keep an unused raster for half a second at the compositor's 60 Hz default.
+/// This also covers the five clean ticks between a 24 fps source and a 120 Hz
+/// compositor, with room for scheduling jitter.
+const RASTER_IDLE_FRAMES: u8 = 30;
 
 /// The side of the pooled texture that holds `texels`: up to an eighth of the
 /// next power of two longer, 16 to 256 texels, so rasters of nearly the same
@@ -853,10 +862,15 @@ impl Effects {
 		}
 	}
 
-	/// Bind a browser popup separately. Moving or closing it never writes
-	/// the underlying view.
-	pub fn page(&self, texture: &wgpu::Texture, popup: Option<&crate::source::Popup>) -> Picture {
-		let mut picture = self.picture(texture);
+	/// Bind a page's optional popup, reusing its cached texture binding when one
+	/// is supplied. The popup's placement may still change between frames.
+	pub fn page_from_with_popup(
+		&self,
+		mut picture: Picture,
+		texture: &wgpu::Texture,
+		popup: Option<&crate::source::Popup>,
+		popup_picture: Option<&Picture>,
+	) -> Picture {
 		if let Some(popup) = popup {
 			let rect = |origin: wgpu::Origin3d, texture: &wgpu::Texture| {
 				let (w, h) = (texture.width() as f32, texture.height() as f32);
@@ -870,7 +884,7 @@ impl Effects {
 			let source = rect(popup.from, &popup.texture);
 			let uv = [source.x0, source.y0, source.x1, source.y1];
 			picture.popup = Some(Arc::new(Input {
-				picture: self.picture(&popup.texture),
+				picture: popup_picture.cloned().unwrap_or_else(|| self.picture(&popup.texture)),
 				area: rect(popup.to, texture),
 				uv,
 				valid: uv,
@@ -882,8 +896,12 @@ impl Effects {
 
 	/// Start a render's passes.
 	pub fn frame(&mut self) -> Frame {
-		// Rasters the last render did not use are dropped.
-		self.pool.retain_mut(|raster| std::mem::take(&mut raster.used));
+		// Do not reclaim a raster before this frame gets a chance to reuse it.
+		// A source may deliver its next picture on this tick after a clean cache
+		// hit on the preceding one.
+		for raster in &mut self.pool {
+			raster.used = false;
+		}
 		Frame::default()
 	}
 
@@ -943,6 +961,18 @@ impl Effects {
 			}
 		}
 		self.queue.submit([encoder.finish()]);
+		// Keep unused scratch textures through ordinary source cadence gaps.
+		// Cached Prepared values keep the final raster alive through longer clean
+		// runs via their lease.
+		self.pool.retain_mut(|raster| {
+			if raster.used || Arc::strong_count(&raster.lease) > 1 {
+				raster.age = 0;
+				true
+			} else {
+				raster.age = raster.age.saturating_add(1);
+				raster.age < RASTER_IDLE_FRAMES
+			}
+		});
 	}
 
 	/// `item` through its crop and filters, ready to draw onto targets: `None`
@@ -1242,6 +1272,7 @@ impl Effects {
 				picture: self.picture(&texture),
 				lease: Lease::default(),
 				used: false,
+				age: 0,
 			});
 			self.pool.len() - 1
 		});

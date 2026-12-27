@@ -980,6 +980,8 @@ pub struct Engine {
 	/// The program clock's and the audio's threads, which [`stop`](Self::stop)
 	/// waits on.
 	threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+	/// Also used by edits and source drivers that can share the runtime.
+	runtime: tokio::runtime::Handle,
 	/// Each source thread's end, which [`close`](Self::close) waits on.
 	running: Mutex<Vec<tokio::sync::oneshot::Receiver<()>>>,
 	/// Never sent: its receivers see it close once the engine drops, which
@@ -1163,6 +1165,7 @@ impl Engine {
 			#[cfg(test)]
 			lifting: Mutex::default(),
 			threads: Mutex::default(),
+			runtime: tokio::runtime::Handle::current(),
 			running: Mutex::default(),
 			dropped: tokio::sync::watch::Sender::new(()),
 		});
@@ -1540,7 +1543,7 @@ impl Engine {
 			let mut running = self.running.lock().unwrap();
 			// Forgets the threads that have ended.
 			running.retain_mut(|ended| ended.try_recv() == Err(TryRecvError::Empty));
-			running.extend(drivers.into_iter().map(spawn));
+			running.extend(drivers.into_iter().map(|driver| spawn(&self.runtime, driver)));
 		}
 		self.pick_audio(state);
 	}
@@ -1843,6 +1846,8 @@ impl Engine {
 				}
 				let program = (compositor.program().clone(), compositor.canvas());
 				Drawn {
+					program_revision: compositor.program_revision(),
+					portrait_revision: compositor.portrait_revision(),
 					portrait: compositor.portrait().map(|(texture, canvas)| (texture.clone(), canvas)),
 					program,
 				}
@@ -1870,16 +1875,27 @@ impl Engine {
 				recording.renditions.request_retry();
 				recording_retry_requested = true;
 			}
-			recording.feed(Some(&program), canvas, timestamp);
+			recording.feed(Some(&program), canvas, timestamp, drawn.program_revision);
 			if let Some(air) = &mut air {
-				air.main.feed(Some(&program), canvas, timestamp);
+				air.main.feed(Some(&program), canvas, timestamp, drawn.program_revision);
 				air.feed_shared();
 				if let (Some(line), Some((texture, canvas))) = (&mut air.portrait, &drawn.portrait) {
-					line.feed(Some(texture), *canvas, timestamp);
+					line.feed(
+						Some(texture),
+						*canvas,
+						timestamp,
+						drawn.portrait_revision.unwrap_or(drawn.program_revision),
+					);
 				}
-				let tall = (canvas.height > canvas.width).then_some(&program);
-				let portrait = drawn.portrait.as_ref().map(|(texture, _)| texture).or(tall);
-				air.outputs.feed(&program, portrait, canvas.framerate, timestamp);
+				let landscape = (&program, drawn.program_revision);
+				let tall = (canvas.height > canvas.width).then_some(landscape);
+				let portrait = drawn
+					.portrait
+					.as_ref()
+					.zip(drawn.portrait_revision)
+					.map(|((texture, _), revision)| (texture, revision))
+					.or(tall);
+				air.outputs.feed(landscape, portrait, canvas.framerate, timestamp);
 			}
 		}
 	}
@@ -2615,7 +2631,13 @@ impl Line {
 	/// drawn since none [wanted](Self::wants) it, each skips the frame. A new
 	/// canvas size or frame rate ends the renditions and probes for others,
 	/// since a track never changes what it carries.
-	fn feed(&mut self, program: Option<&wgpu::Texture>, drawn: Canvas, timestamp: Option<moq_net::Timestamp>) {
+	fn feed(
+		&mut self,
+		program: Option<&wgpu::Texture>,
+		drawn: Canvas,
+		timestamp: Option<moq_net::Timestamp>,
+		revision: u64,
+	) {
 		let renditions = &self.renditions;
 		let video = &renditions.video;
 		let requested = renditions.retry.load(Ordering::Acquire);
@@ -2711,7 +2733,7 @@ impl Line {
 		let mut failed = Vec::new();
 		for (index, rung) in current.rungs.iter_mut().enumerate() {
 			let role = rung.role;
-			match rung.feed(&video.renditions[role as usize], program, timestamp) {
+			match rung.feed(&video.renditions[role as usize], program, timestamp, revision) {
 				Some(step) => {
 					encoding |= matches!(role, Role::Canvas | Role::Program) && matches!(step, Step::Encode(_))
 				}
@@ -2759,6 +2781,10 @@ impl Line {
 
 /// What one tick drew, for the encoders.
 struct Drawn {
+	/// The revision of the program texture in this frame.
+	program_revision: u64,
+	/// The revision of the portrait texture, if present.
+	portrait_revision: Option<u64>,
 	/// The program, at its canvas.
 	program: (wgpu::Texture, Canvas),
 	/// The portrait picture, at its canvas, while the show goes out in
@@ -2895,7 +2921,13 @@ impl Rung {
 	/// Hand the encoder `program` at `timestamp`, or tell it why not, counting
 	/// in `load`: with no `program`, it hears nothing new. Returns what the gate decided,
 	/// or `None` once the encoder stopped, having reported why.
-	fn feed(&mut self, load: &Load, program: Option<&wgpu::Texture>, timestamp: moq_net::Timestamp) -> Option<Step> {
+	fn feed(
+		&mut self,
+		load: &Load,
+		program: Option<&wgpu::Texture>,
+		timestamp: moq_net::Timestamp,
+		revision: u64,
+	) -> Option<Step> {
 		if self.frames.consumer_gone() {
 			return None;
 		}
@@ -2909,10 +2941,10 @@ impl Rung {
 				self.skipped = None;
 				let same =
 					program.width() == self.exporter.size().width && program.height() == self.exporter.size().height;
-				let texture = match &self.scaler {
+				let texture = match &mut self.scaler {
 					Some(_) if same => program,
-					Some(scaler) if self.role == Role::Sent => scaler.fit(program),
-					Some(scaler) => scaler.scale(program),
+					Some(scaler) if self.role == Role::Sent => scaler.fit(program, revision),
+					Some(scaler) => scaler.scale(program, revision),
 					None => program,
 				};
 				match self.exporter.copy(texture, timestamp) {
@@ -3514,14 +3546,23 @@ fn xdg(var: &str, fallback: &str) -> anyhow::Result<PathBuf> {
 	}
 }
 
-/// Run a source on its own thread until its feed is dropped, or fail the
-/// source when its thread cannot start. Returns what closes as the source
-/// ends.
-pub(crate) fn spawn(driver: Driver) -> tokio::sync::oneshot::Receiver<()> {
+/// Share the engine runtime except where a capture device needs its own
+/// thread. The receiver closes once the driver has finished.
+fn spawn(runtime: &tokio::runtime::Handle, driver: Driver) -> tokio::sync::oneshot::Receiver<()> {
+	let (running, ended) = tokio::sync::oneshot::channel::<()>();
+	let driver = match driver.into_task() {
+		Ok(task) => {
+			runtime.spawn(async move {
+				let _running = running;
+				task.await;
+			});
+			return ended;
+		}
+		Err(driver) => *driver,
+	};
 	// Handed over once the thread exists, since a failed spawn drops what it
 	// was given and the driver must stay here to report why.
 	let (handoff, received) = mpsc::sync_channel::<Driver>(1);
-	let (running, ended) = tokio::sync::oneshot::channel::<()>();
 	let name = format!("source-{}", driver.name());
 	let started = clocked(name, async move || {
 		let _running = running;
@@ -3588,6 +3629,8 @@ pub(crate) mod tests {
 
 	#[path = "audio_clock.rs"]
 	mod audio_clock;
+	#[path = "sources_test.rs"]
+	mod sources_test;
 
 	/// Bounds each step, so a stall fails rather than hangs.
 	const TIMEOUT: Duration = Duration::from_secs(30);
@@ -3721,7 +3764,7 @@ pub(crate) mod tests {
 		};
 		let canvas = red_canvas().canvas;
 		let mut line = Line::open(renditions, canvas).await;
-		let feed = |line: &mut Line| line.feed(None, canvas, Some(moq_net::Timestamp::unscaled(0)));
+		let feed = |line: &mut Line| line.feed(None, canvas, Some(moq_net::Timestamp::unscaled(0)), 0);
 		let roles = |line: &Line| -> Vec<Role> {
 			let rungs = &line.ladder.as_ref().expect("the renditions carry on").rungs;
 			rungs.iter().map(|rung| rung.role).collect()

@@ -67,5 +67,4 @@ intermediate VRAM.
 
 ## Related
 
-- [Visibility-first source pull, cross-frame dirty caching, and zero-copy portrait resolution](/quest/m1/perf/lazy-source-pull-and-dirty-cache.md) - ensures off-air sources are not imported at all
 - [Single-submit fused compositor, downscale, and simulcast export pipeline](/quest/m1/perf/single-submit-export-pipeline.md) - folds the remaining export/scale command buffers into the same single tick `queue.submit()`

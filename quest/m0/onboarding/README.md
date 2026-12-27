@@ -36,6 +36,7 @@ with in-flight pruning PRs:
 - Make Quick Start honest across platforms and recoverable on failed sources
 - [Surface recording completion and failures and unlock Flatpak folder choice](/quest/m0/onboarding/recording-feedback-and-flatpak-folder.md)
 - Show startup error dialogs, plain-English errors, and accurate vcam states
+- [Keep macOS blocked-device state consistent across Quick Start, Add, and palette](/quest/m0/onboarding/macos-permissions-consistency.md)
 
 Documentation restructuring and verified `README.md` factual drift fixes are
 folded into

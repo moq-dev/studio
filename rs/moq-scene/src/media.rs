@@ -1,108 +1,559 @@
-//! Media files, such as an intro clip or a music bed, demuxed by moq-mux into a
-//! broadcast of their own for a media source to decode.
-//!
-//! The whole file is imported when the source opens, still compressed, so each
-//! play decodes from its first frame at once, and a loop
-//! never reads the disk again. The source holds the file's size in memory for
-//! as long as it runs.
+//! Each play demuxes into its own short-lived local broadcast. Replays
+//! share the open file and MP4 index, never a cursor or compressed packets.
 
-use std::io::Read;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use bytes::Bytes;
-use hang::catalog::{AudioConfig, PRIORITY, VideoConfig};
+use hang::catalog::{AudioConfig, PRIORITY, Reference, VideoConfig};
+use kio::clock::Instant;
 use moq_mux::catalog::hang::Wire;
 use moq_mux::container::{Frame, mp4};
 use moq_mux::import::ContainerFormat;
 
 use crate::Error;
 
-/// A media file's video and audio, held in a broadcast of their own.
-pub(crate) struct Clip {
-	broadcast: moq_net::broadcast::Producer,
-	/// Keeps the imported tracks readable.
-	_import: Import,
-	_catalog: moq_mux::catalog::Producer,
-	/// The video rendition, by catalog name.
-	pub video: Option<(String, VideoConfig)>,
-	/// The audio rendition, by catalog name.
-	pub audio: Option<(String, AudioConfig)>,
+/// Read one audio group ahead of the next, as in moq-mux's MP4 import.
+const AUDIO_GROUP: Duration = Duration::from_secs(1);
+const AHEAD: Duration = AUDIO_GROUP.saturating_mul(2);
+/// The default capacity of std::io::BufReader. Read at most this much
+/// between checks for cancellation, or through one full indexed sample.
+const BATCH: usize = 8192;
+/// moq-mux's streaming MP4 importer accepts a single sample up to 32 MiB
+/// and stages up to 64 MiB before the index (container/fmp4/mod.rs).
+/// Apply the same sample limit and use the staging budget for the local
+/// packet cache. A live group's own rolling tail is 32 MiB in moq-net
+/// (model/group.rs, MAX_CACHE_BYTES), even for an endless GOP.
+const SAMPLE: u32 = 32 * 1024 * 1024;
+const CACHE: u64 = 64 * 1024 * 1024;
+
+/// A seekable file. Only blocking pool jobs take these locks. A cancelled
+/// read can finish after a cue, so every read supplies its own position.
+#[derive(Clone)]
+pub(crate) enum Input {
+	Indexed(Arc<Mutex<mp4::Reader<File>>>),
+	Stream(Arc<Mutex<File>>, ContainerFormat),
 }
 
-/// The imported tracks, held so they stay readable.
-#[expect(dead_code, reason = "held only to be dropped")]
+/// One play from the start, including the first window for file inspection.
+pub(crate) struct Clip {
+	pub input: Input,
+	pub video: Option<(String, VideoConfig)>,
+	pub audio: Option<(String, AudioConfig)>,
+	pub stream: Box<Stream>,
+}
+
+pub(crate) struct Stream {
+	broadcast: moq_net::broadcast::Producer,
+	catalog: moq_mux::catalog::Producer,
+	import: Import,
+	keep: Vec<(moq_net::track::Consumer, u64)>,
+	latest: Duration,
+}
+
 enum Import {
-	Demuxed(moq_mux::import::container::Finished),
-	Mp4 {
-		video: Vec<moq_mux::container::Finished<Wire, VideoConfig>>,
-		audio: Vec<moq_mux::container::Finished<Wire, AudioConfig>>,
+	Indexed {
+		reader: Arc<Mutex<mp4::Reader<File>>>,
+		outputs: Vec<Output>,
+		done: Vec<Done>,
+	},
+	Stream {
+		file: Arc<Mutex<File>>,
+		offset: u64,
+		demuxer: moq_mux::import::Demuxer,
+		headers: Vec<Headers>,
+	},
+	// Keep the tracks readable until both decoders have drained.
+	Finished {
+		_tracks: moq_mux::import::container::Finished,
 	},
 }
 
+#[expect(dead_code, reason = "holding the producers keeps the tracks readable")]
+enum Done {
+	Video(moq_mux::container::Finished<Wire, VideoConfig>),
+	Audio(moq_mux::container::Finished<Wire, AudioConfig>),
+}
+
 impl Clip {
-	/// Read and demux the file at `path`. Refuses a container moq-mux does not
-	/// read, saying which it does, and a file with neither video nor audio in
-	/// it that moq-mux reads.
 	pub fn open(path: &Path) -> Result<Self, Error> {
-		let failed = |err: String| Error::Media(format!("{}: {err}", path.display()));
-		let bytes = Bytes::from(std::fs::read(path).map_err(|err| failed(err.to_string()))?);
-		let format = container(&mut bytes.as_ref()).map_err(failed)?;
-
-		let mut broadcast = moq_net::broadcast::Info::new().produce();
-		// The file is written whole before anything reads it, so nothing in it
-		// may go stale behind the newest frame.
-		let config = moq_mux::catalog::Config::default().with_max_age(None);
-		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, config)?;
-		let import = match format {
-			ContainerFormat::Mp4 => import_mp4(&broadcast, &catalog, bytes).map_err(failed)?,
-			format => {
-				let init = moq_mux::import::ContainerInit::new(format, bytes);
-				let import = moq_mux::import::Demuxer::new(broadcast.clone(), catalog.reserve(), &init)
-					.map_err(|err| failed(err.to_string()))?;
-				Import::Demuxed(import.finish().map_err(|err| failed(err.to_string()))?)
-			}
-		};
-
-		let listed = catalog.snapshot();
-		let video = crate::source::pick(listed.video.enabled())?;
-		let audio = crate::source::pick(listed.audio.enabled())?;
-		if video.is_none() && audio.is_none() {
-			return Err(failed("it holds no video or audio the studio plays".into()));
-		}
-		Ok(Self {
-			broadcast,
-			_import: import,
-			_catalog: catalog,
-			video,
-			audio,
-		})
+		Self::inspect(path, || false)
 	}
 
-	/// The clip's broadcast, to decode from its start.
+	fn inspect(path: &Path, cancelled: impl Fn() -> bool) -> Result<Self, Error> {
+		let failed = |err: String| Error::Media(format!("{}: {err}", path.display()));
+		let metadata = path.metadata().map_err(|err| failed(err.to_string()))?;
+		if !metadata.is_file() {
+			return Err(failed("not a regular file".into()));
+		}
+		let mut file = File::open(path).map_err(|err| failed(err.to_string()))?;
+		let format = container(&mut file).map_err(failed)?;
+		let input = match format {
+			ContainerFormat::Mp4 => {
+				let reader = mp4::Reader::new(file).map_err(|err| failed(err.to_string()))?;
+				validate(&reader, metadata.len()).map_err(failed)?;
+				Input::Indexed(Arc::new(Mutex::new(reader)))
+			}
+			format => Input::Stream(Arc::new(Mutex::new(file)), format),
+		};
+		input.start(cancelled).map_err(|err| failed(err.to_string()))
+	}
+
+	pub async fn load(path: &Path) -> Result<Self, Error> {
+		let path = path.to_owned();
+		let (loading, _interest) = tokio::sync::oneshot::channel::<()>();
+		blocking(move || Self::inspect(&path, || loading.is_closed())).await
+	}
+
 	pub fn consume(&self) -> moq_net::broadcast::Consumer {
-		self.broadcast.consume()
+		self.stream.broadcast.consume()
 	}
 }
 
-/// How long a group of sound spans, as moq-mux's own MP4 import groups it.
-const AUDIO_GROUP: Duration = Duration::from_secs(1);
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, Error> + Send + 'static) -> Result<T, Error> {
+	tokio::task::spawn_blocking(work)
+		.await
+		.map_err(|err| Error::Media(err.to_string()))?
+}
 
-/// Publish the MP4 in `bytes`, regular or fragmented, into `broadcast`.
-///
-/// moq-mux's streaming import holds little of a file whose index comes last,
-/// so a whole one is read through its seekable index instead. Refuses a file
-/// with video or sound the studio would leave out, rather than playing the
-/// rest without a word.
-fn import_mp4(
-	broadcast: &moq_net::broadcast::Producer,
-	catalog: &moq_mux::catalog::Producer,
-	bytes: Bytes,
-) -> Result<Import, String> {
-	let failed = |err: moq_mux::Error| err.to_string();
-	let mut reader = mp4::Reader::new(std::io::Cursor::new(bytes.clone())).map_err(failed)?;
-	let tracks = reader.tracks().to_vec();
+impl Input {
+	pub async fn replay(&self) -> Result<Clip, Error> {
+		let input = self.clone();
+		let (loading, _interest) = tokio::sync::oneshot::channel::<()>();
+		blocking(move || input.start(|| loading.is_closed())).await
+	}
 
+	fn start(self, cancelled: impl Fn() -> bool) -> Result<Clip, Error> {
+		let mut info = moq_net::broadcast::Info::new();
+		// Apply byte pressure only between writes, when the groups
+		// playback still needs can be pinned against eviction.
+		info.pool = moq_net::cache::Pool::new(moq_net::cache::Config::default().with_expiry(AHEAD + AUDIO_GROUP));
+		let mut broadcast = info.produce();
+		// Track freshness is independent of cache eviction. A file has no
+		// live edge to catch up to. A slow decoder open must never skip the
+		// first packets, even if it takes longer than hang's default max age.
+		let config = moq_mux::catalog::Config::default().with_max_age(None);
+		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, config)?;
+		let import = match &self {
+			Self::Indexed(reader) => {
+				let outputs = reader
+					.lock()
+					.unwrap()
+					.tracks()
+					.iter()
+					.enumerate()
+					// Empty tracks have no first sample to prime a decoder.
+					.filter(|(_, track)| !track.samples.is_empty())
+					.map(|(index, track)| Output::new(&broadcast, &catalog, index, track))
+					.collect::<Result<_, _>>()?;
+				Import::Indexed {
+					reader: reader.clone(),
+					outputs,
+					done: Vec::new(),
+				}
+			}
+			Self::Stream(file, format) => {
+				let init = moq_mux::import::ContainerInit::new(*format, Bytes::new());
+				Import::Stream {
+					file: file.clone(),
+					offset: 0,
+					demuxer: moq_mux::import::Demuxer::new(broadcast.clone(), catalog.reserve(), &init)?,
+					headers: Vec::new(),
+				}
+			}
+		};
+		let mut stream = Box::new(Stream {
+			broadcast,
+			catalog,
+			import,
+			keep: Vec::new(),
+			latest: Duration::ZERO,
+		});
+		// Wait for the importer's initial reservation to resolve. A TS
+		// recording can have several seconds of sound before the first SPS
+		// configures its video. A snapshot alone may still be incomplete.
+		let mut announced = stream.broadcast.consume().track(hang::Catalog::DEFAULT_NAME)?;
+		while matches!(stream.import, Import::Stream { .. })
+			&& !matches!(announced.poll_largest(&kio::Waiter::noop()), Poll::Ready(Some(_)))
+		{
+			stream.check_startup()?;
+			// A blocking job can outlive its caller. Stop scanning even if
+			// the file has endless padding and no timestamp to pace by.
+			if cancelled() {
+				return Err(Error::Media("playback cancelled".into()));
+			}
+			stream = stream.advance()?;
+		}
+		stream.check_startup()?;
+		let listed = stream.catalog.snapshot();
+		let video = crate::source::pick(listed.video.enabled())?;
+		let audio = crate::source::pick(listed.audio.enabled())?;
+		if video.is_none() && audio.is_none() {
+			return Err(Error::Media("it holds no video or audio the studio plays".into()));
+		}
+		let mut keep = |name: &str| -> Result<(), Error> {
+			stream.keep.push((stream.broadcast.consume().track(name)?, 0));
+			Ok(())
+		};
+		if let Some((id, config)) = &video {
+			keep(Reference::track(config, id))?;
+		}
+		if let Some((id, config)) = &audio {
+			keep(Reference::track(config, id))?;
+		}
+		Ok(Clip {
+			input: self,
+			video,
+			audio,
+			stream,
+		})
+	}
+}
+
+impl Stream {
+	fn finished(&self) -> bool {
+		match &self.import {
+			Import::Indexed { outputs, .. } => outputs.is_empty(),
+			Import::Stream { .. } => false,
+			Import::Finished { .. } => true,
+		}
+	}
+
+	// Before the first handoff no group is safe to evict. Charge all the
+	// input, including packets the pool would already have reclaimed.
+	fn check_startup(&self) -> Result<(), Error> {
+		if self.broadcast.info().pool.charged() > CACHE {
+			return Err(Error::Media("more than 64 MiB before playback can start".into()));
+		}
+		Ok(())
+	}
+
+	/// During startup, drive only reads that wait for local packets. Stop
+	/// between access units while the codec worker decodes. A slow first
+	/// picture cannot race a cached file to the startup budget, and a
+	/// decoder that reorders can request as many units as it needs.
+	pub async fn prime<T, E: Into<Error>>(
+		mut self: Box<Self>,
+		read: impl Future<Output = Result<T, E>>,
+	) -> Result<(Box<Self>, T), Error> {
+		let mut read = std::pin::pin!(read);
+		while !self.finished() {
+			if let Poll::Ready(result) = kio::Waiter::noop().poll_future(read.as_mut()) {
+				return Ok((self, result.map_err(Into::into)?));
+			}
+			self = blocking(move || self.advance()).await?;
+			self.check_startup()?;
+		}
+		Ok((self, read.await.map_err(Into::into)?))
+	}
+
+	pub async fn pump(self: Box<Self>, begin: Instant, first: Duration) -> Result<Box<Self>, Error> {
+		self.read_ahead(begin, first, CACHE).await
+	}
+
+	async fn read_ahead(mut self: Box<Self>, begin: Instant, first: Duration, budget: u64) -> Result<Box<Self>, Error> {
+		let mut window = Window::default();
+		while !self.finished() {
+			let charged = self.broadcast.info().pool.charged();
+			let (through, rotate) = window.through(self.latest, charged, budget);
+			kio::clock::sleep_until(begin.saturating_add(through.saturating_sub(first))).await;
+			self.reclaim(rotate.then_some(budget));
+			self = blocking(move || self.advance()).await?;
+		}
+		// The tracks must live until both decoders have drained.
+		Ok(self)
+	}
+
+	fn reclaim(&mut self, budget: Option<u64>) {
+		let pool = &self.broadcast.info().pool;
+		pool.poll(kio::clock::now(), &kio::Waiter::noop());
+		let Some(budget) = budget else { return };
+		// The preceding half has played. Keep its last (possibly still
+		// open) group and everything since. Recency alone would favor
+		// recently decoded groups over unread ones.
+		if pool.used() > budget {
+			let pins: Option<Vec<_>> = self.keep.iter().map(|(track, from)| track.pin(*from..)).collect();
+			if let Some(_pins) = pins {
+				pool.resize(budget);
+				pool.resize(None);
+			}
+		}
+		for (track, from) in &mut self.keep {
+			if let Poll::Ready(Some(at)) = track.poll_largest(&kio::Waiter::noop()) {
+				*from = at.group;
+			}
+		}
+	}
+
+	/// One bounded batch. Even a file full of padding or identical stamps
+	/// yields to cancellation between reads.
+	fn advance(mut self: Box<Self>) -> Result<Box<Self>, Error> {
+		self.import = self.import.read(&self.broadcast, &self.catalog, &mut self.latest)?;
+		Ok(self)
+	}
+}
+
+/// Read the local track and submit to the same codec worker used by
+/// moq-video's network consumer. Keeping the two waits separate lets
+/// startup distinguish a missing packet from a busy decoder.
+pub(crate) struct Pictures {
+	track: moq_mux::container::Consumer<Wire>,
+	decoder: moq_video::decode::Sink,
+	ended: bool,
+	recover: bool,
+	floor: Option<moq_net::Timestamp>,
+}
+
+impl Pictures {
+	pub async fn new(
+		broadcast: &moq_net::broadcast::Consumer,
+		id: &str,
+		config: &VideoConfig,
+		output: moq_video::Output,
+	) -> Result<Self, Error> {
+		let mut options = moq_video::decode::Config::default();
+		options.output = output;
+		let decoder = moq_video::decode::Sink::open(config, &options).await?;
+		let subscription = moq_net::track::Subscription::default().with_ranges([moq_net::track::Start::Oldest.into()]);
+		let subscriber = broadcast
+			.track(Reference::track(config, id))?
+			.subscribe(subscription)
+			.await?;
+		Ok(Self {
+			track: moq_mux::container::Consumer::new(subscriber, Wire::try_from(config)?),
+			decoder,
+			ended: false,
+			recover: true,
+			floor: None,
+		})
+	}
+
+	pub async fn first(&mut self, mut stream: Box<Stream>) -> Result<(Box<Stream>, Option<moq_video::Frame>), Error> {
+		loop {
+			let (next, packet) = stream.prime(self.track.read()).await?;
+			stream = next;
+			self.submit(packet).await?;
+			let picture = self.decoder.receive()?;
+			if picture.is_some() || self.ended {
+				return Ok((stream, picture));
+			}
+		}
+	}
+
+	pub async fn next(&mut self) -> Result<Option<moq_video::Frame>, Error> {
+		loop {
+			let picture = self.decoder.receive()?;
+			if picture.is_some() || self.ended {
+				return Ok(picture);
+			}
+			let packet = self.track.read().await?;
+			self.submit(packet).await?;
+		}
+	}
+
+	async fn submit(&mut self, packet: Option<moq_mux::container::Read>) -> Result<(), Error> {
+		use moq_mux::container::Read;
+		match packet {
+			Some(Read::Frame { frame, .. }) => {
+				// As in moq-video, skip leading pictures that reference
+				// frames from before the initial or recovery keyframe.
+				if frame.keyframe {
+					self.floor = self.recover.then_some(frame.timestamp);
+					self.recover = false;
+				}
+				if self.floor.is_none_or(|floor| frame.timestamp >= floor) {
+					self.decoder
+						.decode(frame.payload, frame.timestamp, frame.keyframe)
+						.await?;
+				}
+			}
+			Some(Read::Gap { .. }) => {
+				self.decoder.flush().await?;
+				self.recover = true;
+			}
+			Some(Read::End { .. }) => self.decoder.flush().await?,
+			Some(_) => {}
+			None => {
+				self.decoder.flush().await?;
+				self.ended = true;
+			}
+		}
+		Ok(())
+	}
+}
+
+/// Bound the reader by time and by bytes. Let it fill one half of a
+/// group's live tail while the other plays. At each half-window boundary
+/// wait until playback has taken the preceding half before reading again.
+/// Cumulative charges include metadata, even after cache eviction.
+#[derive(Default)]
+struct Window {
+	charged: u64,
+	previous: Duration,
+}
+
+impl Window {
+	fn through(&mut self, latest: Duration, charged: u64, budget: u64) -> (Duration, bool) {
+		let through = latest.saturating_sub(AHEAD);
+		// Half the 32 MiB live tail, one quarter of the 64 MiB budget.
+		if charged - self.charged < budget / 4 {
+			return (through, false);
+		}
+		self.charged = charged;
+		let previous = std::mem::replace(&mut self.previous, latest);
+		(through.max(previous), true)
+	}
+}
+
+impl Import {
+	fn read(
+		mut self,
+		broadcast: &moq_net::broadcast::Producer,
+		catalog: &moq_mux::catalog::Producer,
+		latest: &mut Duration,
+	) -> Result<Self, Error> {
+		match &mut self {
+			Import::Stream {
+				file,
+				offset,
+				demuxer,
+				headers,
+			} => {
+				let mut buffer = [0; BATCH];
+				let read = {
+					let mut file = file.lock().unwrap();
+					file.seek(SeekFrom::Start(*offset)).map_err(io)?;
+					fill(&mut *file, &mut buffer).map_err(io)?
+				};
+				*offset += read as u64;
+				demuxer.decode(&buffer[..read])?;
+				if headers.len() < 2 {
+					let listed = catalog.snapshot();
+					let mut watch = |name: &str| -> Result<(), Error> {
+						if !headers.iter().any(|h| h.track.name() == name) {
+							headers.push(Headers::new(&broadcast.consume(), name)?);
+						}
+						Ok(())
+					};
+					if let Some((id, config)) = listed.video.enabled().next() {
+						watch(Reference::track(config, id))?;
+					}
+					if let Some((id, config)) = listed.audio.enabled().next() {
+						watch(Reference::track(config, id))?;
+					}
+				}
+				for header in headers {
+					header.scan(latest)?;
+				}
+				if read < buffer.len() {
+					let Self::Stream { demuxer, .. } = self else {
+						unreachable!()
+					};
+					return Ok(Self::Finished {
+						_tracks: demuxer.finish()?,
+					});
+				}
+			}
+			Import::Indexed { reader, outputs, done } => {
+				let mut reader = reader.lock().unwrap();
+				// Keep decode order within a track, interleave tracks by
+				// their next timestamp even when stored separately on disk.
+				let mut bytes = 0;
+				loop {
+					let next = outputs
+						.iter()
+						.enumerate()
+						.map(|(index, output)| {
+							let track = &reader.tracks()[output.index];
+							(index, track.samples[output.next], track.timescale, track.samples.len())
+						})
+						.min_by_key(|(_, sample, scale, _)| {
+							i128::from(sample.dts) * 1_000_000_000 / i128::from(scale.as_u64())
+						});
+					let Some((index, sample, scale, count)) = next else {
+						break;
+					};
+					let at = sample.timestamp(scale).map_err(moq_video::Error::from)?;
+					*latest = (*latest).max(Duration::try_from(at).map_err(moq_video::Error::from)?);
+					let mut frame = Frame::new(at, reader.read(&sample)?);
+					if sample.duration > 0 {
+						frame.duration = Some(
+							moq_net::Timestamp::new(sample.duration.into(), scale).map_err(moq_video::Error::from)?,
+						);
+					}
+					outputs[index].write(frame, sample, scale)?;
+					if outputs[index].next == count {
+						// The shorter decoder can drain immediately, even
+						// if the other track still has minutes to play.
+						done.push(outputs.swap_remove(index).finish()?);
+					}
+					bytes += sample.size;
+					if bytes >= BATCH as u32 {
+						break;
+					}
+				}
+			}
+			Import::Finished { .. } => unreachable!("already finished"),
+		}
+		Ok(self)
+	}
+}
+
+fn io(err: std::io::Error) -> Error {
+	Error::Media(err.to_string())
+}
+
+/// Read only headers to pace the incremental importers even on variable
+/// bitrate input. A partially written frame is readable by its header.
+struct Headers {
+	track: moq_net::meta::Ordered,
+	group: Option<moq_net::meta::Group>,
+}
+
+impl Headers {
+	fn new(broadcast: &moq_net::broadcast::Consumer, name: &str) -> Result<Self, Error> {
+		let subscription = moq_net::track::Subscription::default().with_ranges([moq_net::track::Start::Oldest.into()]);
+		let Poll::Ready(track) = broadcast
+			.meta(name)?
+			.subscribe(subscription)
+			.poll_ok(&kio::Waiter::noop())
+		else {
+			return Err(Error::Media(format!("no local track for {name}")));
+		};
+		Ok(Self {
+			track: track?.ordered(),
+			group: None,
+		})
+	}
+
+	fn scan(&mut self, latest: &mut Duration) -> Result<(), Error> {
+		let now = kio::Waiter::noop();
+		loop {
+			if self.group.is_none() {
+				let Poll::Ready(Some(group)) = self.track.poll_next_group(&now)? else {
+					return Ok(());
+				};
+				self.group = Some(group);
+			}
+			let group = self.group.as_mut().unwrap();
+			match group.poll_next_header(&now)? {
+				Poll::Ready(Some(frame)) => {
+					*latest = (*latest).max(Duration::try_from(frame.timestamp).map_err(moq_video::Error::from)?)
+				}
+				Poll::Ready(None) => self.group = None,
+				Poll::Pending => return Ok(()),
+			}
+		}
+	}
+}
+
+/// Validate the seekable index before publishing any part of the file.
+fn validate(reader: &mp4::Reader<File>, len: u64) -> Result<(), String> {
+	let tracks = reader.tracks();
 	// A camera's extra thumbnail track may be skipped, but not its only video.
 	let video = tracks.iter().any(|track| matches!(track.config, mp4::Config::Video(_)));
 	let audio = tracks.iter().any(|track| matches!(track.config, mp4::Config::Audio(_)));
@@ -118,59 +569,70 @@ fn import_mp4(
 		.flat_map(|track| &track.samples)
 		.map(|sample| u64::from(sample.size))
 		.sum();
-	if listed > bytes.len() as u64 {
+	if listed > len {
 		return Err("its samples overlap".into());
 	}
 
-	let (mut videos, mut audios) = (Vec::new(), Vec::new());
-	for track in &tracks {
-		match &track.config {
+	if tracks.iter().flat_map(|t| &t.samples).any(|s| s.size > SAMPLE) {
+		return Err("a sample exceeds 32 MiB".into());
+	}
+	Ok(())
+}
+
+struct Output {
+	index: usize,
+	next: usize,
+	track: Track,
+}
+
+enum Track {
+	Video(moq_mux::container::Producer<Wire, VideoConfig>),
+	Audio(moq_mux::container::Producer<Wire, AudioConfig>, Option<u64>),
+}
+
+impl Output {
+	fn new(
+		broadcast: &moq_net::broadcast::Producer,
+		catalog: &moq_mux::catalog::Producer,
+		index: usize,
+		track: &mp4::Track,
+	) -> Result<Self, Error> {
+		let track = match &track.config {
 			mp4::Config::Video(config) => {
 				let output = broadcast.unique_track(".mp4-v", catalog.track_info(PRIORITY.video));
-				let wire = Wire::try_from(config).map_err(failed)?;
-				let mut output = catalog.video(output, wire, config.clone()).map_err(failed)?;
-				for sample in &track.samples {
-					let frame = frame(&mut reader, track, sample).map_err(failed)?;
-					output.write(frame.with_keyframe(sample.keyframe)).map_err(failed)?;
-				}
-				videos.push(output.finish().map_err(failed)?);
+				Track::Video(catalog.video(output, Wire::try_from(config)?, config.clone())?)
 			}
 			mp4::Config::Audio(config) => {
 				let output = broadcast.unique_track(".mp4-a", catalog.track_info(PRIORITY.audio));
-				let wire = Wire::try_from(config).map_err(failed)?;
-				let mut output = catalog.audio(output, wire, config.clone()).map_err(failed)?;
-				let span = AUDIO_GROUP.as_secs() * track.timescale.as_u64();
-				let mut group = None;
-				for sample in &track.samples {
-					let opens = group.is_none_or(|start| sample.pts.saturating_sub(start) >= span);
-					if opens {
-						group = Some(sample.pts);
-					}
-					let frame = frame(&mut reader, track, sample).map_err(failed)?;
-					output.write(frame.with_keyframe(opens)).map_err(failed)?;
-				}
-				audios.push(output.finish().map_err(failed)?);
+				Track::Audio(catalog.audio(output, Wire::try_from(config)?, config.clone())?, None)
 			}
-			_ => return Err("it holds a track the studio does not know".into()),
-		}
+			_ => return Err(Error::Media("it holds a track the studio does not know".into())),
+		};
+		Ok(Self { index, next: 0, track })
 	}
-	Ok(Import::Mp4 {
-		video: videos,
-		audio: audios,
-	})
-}
 
-/// The frame `sample` of `track` holds.
-fn frame(
-	reader: &mut mp4::Reader<std::io::Cursor<Bytes>>,
-	track: &mp4::Track,
-	sample: &mp4::Sample,
-) -> Result<Frame, moq_mux::Error> {
-	let mut frame = Frame::new(sample.timestamp(track.timescale)?, reader.read(sample)?);
-	if sample.duration > 0 {
-		frame.duration = Some(moq_net::Timestamp::new(sample.duration.into(), track.timescale)?);
+	fn finish(self) -> Result<Done, Error> {
+		Ok(match self.track {
+			Track::Video(track) => Done::Video(track.finish()?),
+			Track::Audio(track, _) => Done::Audio(track.finish()?),
+		})
 	}
-	Ok(frame)
+
+	fn write(&mut self, frame: Frame, sample: mp4::Sample, scale: moq_net::Timescale) -> Result<(), Error> {
+		match &mut self.track {
+			Track::Video(output) => output.write(frame.with_keyframe(sample.keyframe))?,
+			Track::Audio(output, group) => {
+				let span = AUDIO_GROUP.as_secs() * scale.as_u64();
+				let opens = group.is_none_or(|start| sample.pts.saturating_sub(start) >= span);
+				if opens {
+					*group = Some(sample.pts);
+				}
+				output.write(frame.with_keyframe(opens))?;
+			}
+		};
+		self.next += 1;
+		Ok(())
+	}
 }
 
 /// The containers a media file may be in, as moq-mux reads them.
@@ -228,7 +690,7 @@ pub(crate) mod tests {
 	pub(crate) const CLIP: &[u8] = include_bytes!("test_data/clip.mkv");
 
 	/// The same second, remuxed with `-c copy -movflags frag_keyframe+empty_moov`.
-	const FRAGMENTED: &[u8] = include_bytes!("test_data/clip.mp4");
+	pub(crate) const FRAGMENTED: &[u8] = include_bytes!("test_data/clip.mp4");
 
 	/// [`CLIP`]'s command, writing a regular MP4 instead: its samples are
 	/// indexed at its end, as most recorders leave them.
@@ -243,6 +705,9 @@ pub(crate) mod tests {
 
 	/// The first half second of [`CLIP`]'s pictures alone.
 	pub(crate) const SILENT: &[u8] = include_bytes!("test_data/silent.mkv");
+
+	/// [`CLIP`]'s second of pictures with [`TONE`]'s half second of sound.
+	pub(crate) const UNEVEN: &[u8] = include_bytes!("test_data/uneven.mkv");
 
 	fn container(mut bytes: &[u8]) -> Result<ContainerFormat, String> {
 		super::container(&mut bytes)
@@ -357,12 +822,20 @@ pub(crate) mod tests {
 			.find(|at| REGULAR[*at..].starts_with(b"moov"))
 			.unwrap() - 4;
 		let more = 64 * 1024 * 1024u32;
-		let mut mp4 = REGULAR[..moov].to_vec();
-		mp4.extend_from_slice(&more.to_be_bytes());
-		mp4.extend_from_slice(b"mdat");
-		mp4.resize(moov + more as usize, 0);
-		mp4.extend_from_slice(&REGULAR[moov..]);
-		let clip = open(&mp4).unwrap();
+		use std::io::Write;
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("sparse.mp4");
+		let mut mp4 = File::create(&path).unwrap();
+		mp4.write_all(&REGULAR[..moov]).unwrap();
+		mp4.write_all(&more.to_be_bytes()).unwrap();
+		mp4.write_all(b"mdat").unwrap();
+		mp4.seek(SeekFrom::Start(moov as u64 + u64::from(more))).unwrap();
+		mp4.write_all(&REGULAR[moov..]).unwrap();
+		drop(mp4);
+		let clip = Clip::open(&path).unwrap();
 		assert!(clip.video.is_some() && clip.audio.is_some());
 	}
 }
+
+#[cfg(test)]
+pub(crate) mod test;

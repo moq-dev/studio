@@ -14,7 +14,7 @@ use std::time::Duration;
 use kio::clock::Instant;
 use moq_scene::browser::{Button, Helper, Input, Modifiers};
 use moq_scene::source::{Context, Sources, Status};
-use moq_scene::{Canvas, Collection, Compositor, Item, Rect, Rgba, Scene, Source};
+use moq_scene::{Canvas, Collection, Compositor, Detail, Item, Rect, Rgba, Scene, Source, Thumbnail};
 
 /// Bounds each wait: CEF's first start on a cold disk takes seconds.
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -180,12 +180,14 @@ impl Studio {
 		self.compositor
 			.render(&self.collection, &self.sources, Instant::now())
 			.unwrap();
-		let texture = self.compositor.program().clone();
-		let canvas = self.collection.canvas;
-		let row = (canvas.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+		self.pixels(self.compositor.program())
+	}
+
+	fn pixels(&self, texture: &wgpu::Texture) -> Vec<[u8; 4]> {
+		let row = (texture.width() * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
 		let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
 			label: None,
-			size: u64::from(row * canvas.height),
+			size: u64::from(row * texture.height()),
 			usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
 			mapped_at_creation: false,
 		});
@@ -208,7 +210,7 @@ impl Studio {
 		let mapped = buffer.slice(..).get_mapped_range().unwrap();
 		mapped
 			.chunks(row as usize)
-			.flat_map(|line| line[..(canvas.width * 4) as usize].chunks(4))
+			.flat_map(|line| line[..(texture.width() * 4) as usize].chunks(4))
 			.map(|pixel| pixel.try_into().unwrap())
 			.collect()
 	}
@@ -407,6 +409,33 @@ async fn a_deeply_nested_page_draws() {
 			</script></body>";
 		let mut studio = Studio::new(&[("page", page(html))]).await;
 		studio.until_center(GREEN, &[]).await;
+	})
+	.await;
+}
+
+/// Program waits for the current paint, but a scene pad that samples for
+/// just one tick can show the completed sample while asking for another.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs CEF and a GPU; run by just render-sw, and on macOS by macos.yml"]
+async fn restoring_a_page_on_program_and_in_a_thumbnail() {
+	local(async {
+		let red = [255, 0, 0, 255];
+		let mut studio = Studio::new(&[("back", blue()), ("page", page("<body style='background:red'>"))]).await;
+		studio.until_center(red, &[]).await;
+		studio.collection.scenes[0].items[1].visible = false;
+		assert_eq!(studio.center(), BLUE);
+		studio.collection.scenes[0].items[1].visible = true;
+		assert_eq!(studio.center(), BLUE, "a retained alert must not flash on program");
+		studio.until_center(red, &[]).await;
+
+		studio.compositor.cut(&studio.collection, None).unwrap();
+		studio.frame();
+		let pad = Thumbnail::Scene(studio.collection.scene_id("Main").unwrap());
+		studio.compositor.set_thumbnails([(pad.clone(), Detail::default())]);
+		studio.frame();
+		let texture = studio.compositor.thumbnail(&pad).unwrap();
+		let center = (texture.height() / 2 * texture.width() + texture.width() / 2) as usize;
+		assert_eq!(studio.pixels(texture)[center], red);
 	})
 	.await;
 }

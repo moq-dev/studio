@@ -570,6 +570,46 @@ in the same file, as `recordings`, `room`, `room_key`, `join_page`, and
 and replaces it as you change a setting, so edit it by hand only while the
 show is closed.
 
+### More destinations
+
+The show can go live to any number of RTMP, RTMPS, and WHIP servers along with
+its relay, all at once. **RTMP** or **WHIP** in Settings, Destinations adds one:
+
+- **Server address** and **Stream key** for RTMP. An address pasted with its key
+  on the end is split. A WHIP server has one **Address**, all of which is kept
+  as a secret, so the window and the stream file show only its host. A server
+  that wants a bearer token beside its address does not work yet.
+- **Quality**, a size, frame rate, and bitrate that common servers take, from
+  720p30 at 3 Mb/s to 1080p60 at 6 Mb/s, each with a keyframe every two seconds
+  and a constant bitrate. **Adjust** changes any of them, and the codec: H.264
+  unless you pick HEVC or AV1 for a server that says it takes them.
+- **Picture**, with **Both formats** on or a show with a portrait picture:
+  landscape, or portrait, which waits until the show has one.
+
+The sound is Opus. Many RTMP servers still take only AAC, which the studio does
+not encode yet, so check that yours takes Opus.
+
+Its switch, there and in the Go live popover, says whether going live sends to
+it. A show must still have a relay to go live, and a server never holds that up:
+each is dialed once the stream is live, and one that cannot be reached is
+dialed again until it can. One that refuses the stream before it ever took any,
+such as for a wrong key, is not: it says why in the health dot and in Settings,
+and is tried again once you change it, or switch it off and on. On air, adding,
+changing, switching, or removing one applies at once, and leaves the rest alone.
+A server that stops reading drops its own frames only.
+
+Servers with the same quality and picture share one encoder, and it runs only
+while one of them reads it. A picture of another shape than the canvas gets
+black bars rather than stretching. The frame rate is at most the canvas's. A
+constant bitrate is held by spending more on easy pictures, so a still one can
+still come in under it, and NVENC only caps it.
+
+Keys are in the system's credential store, like tokens, and removing a
+destination forgets its key. If the store cannot be read while on air, such as
+once it is locked, each server goes on with the key it had. Two shows whose
+stream files are copies of each other name the same keys, so removing a
+destination from one forgets its key for both.
+
 ### Settings
 
 The gear opens Settings, one window over the pages: the categories down the
@@ -723,20 +763,18 @@ stream's first picture, rather than freezing on the last one. A broadcast
 without video but with an image shows that image and never reads as stalled, since it sends
 a picture only when it changes.
 
-A broadcast source, a guest's included, plays on its publisher's timestamps,
-so its sound and picture stay in sync through network jitter. It plays as far
-behind what arrives as the network's jitter needs, measured as it goes as
-`moq play --delay auto` does, plus 50 ms to hand its sound to the mix, up to
-2 s in all. When that delay moves, the sound speeds up or slows down by about
-a tenth until it is back on schedule, as `moq play`'s does, rather than
-skipping or falling silent: a move of 100 ms takes about a second. A move
-earlier by more than 200 ms skips, and one later by more than about 130 ms
-falls silent until the sound is due. Sound and picture each keep that
-schedule on their own: a sound stall leaves the picture playing, and the
-sound comes back on the clock, skipping what it missed by more than 200 ms
-and speeding up through the rest; a picture stall leaves the sound playing,
-with the canvas showing the last picture meanwhile. Without audio, the picture plays 100 ms behind. The inspector's Source section shows how
-far behind each broadcast plays.
+A broadcast source, including a guest, uses the publisher's timestamps to
+keep sound and picture in sync. Like `moq play --delay auto`, Studio adjusts
+the delay for network jitter and encoder timing, up to 10 seconds. Without
+audio, the picture plays 100 ms behind. The inspector's Source section shows
+the current delay.
+
+When the delay changes, audio can speed up or slow down by up to 10%.
+If sound stalls, the picture keeps playing. When sound returns, Studio skips
+audio more than 200 ms late and plays the rest a little faster to restore
+lip sync. When the publisher marks a pause, Studio carries the quiet background
+sound through the pause until speech resumes. If the picture stalls,
+the canvas holds the last picture and sound keeps playing.
 
 ### Both formats at once
 
@@ -905,8 +943,8 @@ The font covers Latin, Greek, and Cyrillic. An edit to any other character, such
 as an emoji, or to text over 4096 pixels on a side, is refused, leaving what
 shows as it was. For anything richer, such as other scripts, fonts, or
 animation, use a browser source, which only a build with `cef` has: the macOS
-packages, but not yet the Flatpak or the Windows installer. A text publishes no track of its own, so
-viewers see it only in the program.
+packages, but not yet the Flatpak or the Windows installer. A text source is
+visible only in the program.
 
 ### Media files
 
@@ -942,11 +980,9 @@ before. Either clears its picture at once, so the end of the last play never
 shows on program. **Stop** in the inspector stops it at once: blank, silent, sound
 already queued included, and reading as ended until played again. A file that
 cannot be read or decoded fails, with the reason.
-Its pictures and sound each have a track of their own (see [Source
-tracks](#source-tracks)), used apart as a camera's and a microphone's are: the
-pictures while a scene on air shows it, the sound while the audio scene on
-program plays it, and either while read. So a music bed that no scene shows
-encodes its sound alone. A file with no sound has no strip on the MIX page.
+Its pictures and sound feed the compositor and audio scenes while it plays. A
+music bed that no scene shows still feeds its sound when its audio scene is on
+program. A file with no sound has no strip on the MIX page.
 
 ### System audio
 
@@ -1270,8 +1306,8 @@ and `makeup_db`, `limiter` with `threshold_db` and `release`, or `duck` with
 `under`, `threshold_db`, `depth_db`, `attack`, and `release`. Durations use
 strings such as `"25ms"`; `under` names another microphone or system-audio
 source. Filters run before bus gain and mute, so a muted ducking source can
-still trigger another source, and the source's own encoded track carries the
-filtered sound too. Guest, broadcast, media, and browser sound stays unfiltered.
+still trigger another source. Guest, broadcast, media, and browser sound stays
+unfiltered.
 
 Studio still reads and writes version 1. If a show uses a removed field or
 kind, Studio names it when opening the file. To update an older show, edit a
@@ -1553,8 +1589,6 @@ memory. A warning names the affected program or recorded scene.
   uplink has turned off or the only remaining size if its grant falls below
   the encoder's minimum. It waits a full second to confirm the shortfall
   and holds off while the initial grant climbs.
-- **Sources** groups local tracks by source. They do not count toward the
-  outgoing media rate. Still images and colors carry no media to grade.
 - **Encoders** shows open sessions, frame counts, timings, and drops.
 
 ## Virtual camera
