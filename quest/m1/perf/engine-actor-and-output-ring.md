@@ -59,4 +59,4 @@ unbuffered `program`/`preview` textures sampled on the same queue by egui.
 
 ## Related
 
-- [Export PipeWire camera frames and batch camera work with the program](/quest/m1/perf/vcam-export-and-batching.md) - shares the program submission with the camera
+- [Export PipeWire camera frames and batch camera work with the program](/quest/m1/perf/vcam-zero-copy-gpu.md) - shares the program submission with the camera

@@ -17,4 +17,4 @@ pooled staging buffer instead of allocating a fresh RGBA `Vec<u8>` per frame.
 
 ## Related
 
-- [Export PipeWire camera frames and batch camera work with the program](/quest/m1/perf/vcam-export-and-batching.md) - aligns GPU delivery across platforms
+- [Export PipeWire camera frames and batch camera work with the program](/quest/m1/perf/vcam-zero-copy-gpu.md) - aligns GPU delivery across platforms
