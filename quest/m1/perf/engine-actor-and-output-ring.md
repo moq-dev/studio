@@ -59,4 +59,4 @@ unbuffered `program`/`preview` textures sampled on the same queue by egui.
 
 ## Related
 
-- [Complete Linux GPU virtual camera delivery](/quest/m1/perf/vcam-zero-copy-gpu.md) - moves the remaining camera submission work into the program actor
+- [Export PipeWire camera frames and batch camera work with the program](/quest/m1/perf/vcam-export-and-batching.md) - shares the program submission with the camera
