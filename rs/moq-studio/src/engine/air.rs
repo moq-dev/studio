@@ -841,6 +841,7 @@ impl Engine {
 			preference: 0,
 			control: Arc::default(),
 			control_ready: tokio::sync::watch::Sender::new(None),
+			startup_error: Arc::default(),
 			forced: Arc::default(),
 			generation: Arc::default(),
 			shared: true,
@@ -930,10 +931,21 @@ impl Engine {
 			None => {
 				private.request_retry();
 				let mut ready = private.control_ready.subscribe();
-				kio::clock::timeout(DIAL, ready.wait_for(|control| control.is_some()))
-					.await
-					.context("the program encoder did not start")?
-					.context("the program encoder stopped")?;
+				match kio::clock::timeout(DIAL, ready.wait_for(|control| control.is_some())).await {
+					Ok(Ok(_)) => {}
+					Ok(Err(err)) => {
+						if let Some(startup) = private.startup_error.lock().unwrap().take() {
+							return Err(startup);
+						}
+						return Err(anyhow::Error::from(err).context("the program encoder stopped"));
+					}
+					Err(err) => {
+						if let Some(startup) = private.startup_error.lock().unwrap().take() {
+							return Err(startup);
+						}
+						return Err(anyhow::Error::from(err).context("the program encoder did not start"));
+					}
+				}
 				ready.borrow().clone().context("the program encoder is not running")?
 			}
 		};

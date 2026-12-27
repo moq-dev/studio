@@ -1833,6 +1833,7 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, start: Instant) -> anyhow::Resul
 		retry: Arc::default(),
 		control: Arc::default(),
 		control_ready: watch::Sender::new(None),
+		startup_error: Arc::default(),
 		forced: Arc::default(),
 		generation: Arc::default(),
 	};
@@ -1968,6 +1969,8 @@ struct Renditions {
 	control: Arc<Mutex<Option<EncoderControl>>>,
 	/// Notifies go-live callers when the private program encoder opens.
 	control_ready: watch::Sender<Option<EncoderControl>>,
+	/// The typed error from the most recent private encoder probe.
+	startup_error: Arc<Mutex<Option<anyhow::Error>>>,
 	/// A live relay can force the private program encoder to stay open while it
 	/// receives the same encoded frames.
 	forced: Arc<AtomicBool>,
@@ -1995,11 +1998,17 @@ impl Renditions {
 		self.control_ready.send_replace(control);
 	}
 
+	fn set_startup_error(&self, error: anyhow::Error) {
+		*self.startup_error.lock().unwrap() = Some(error);
+		self.control_ready.send_replace(None);
+	}
+
 	fn set_forced(&self, forced: bool) {
 		self.forced.store(forced, Ordering::Relaxed);
 	}
 
 	fn request_retry(&self) {
+		self.startup_error.lock().unwrap().take();
 		self.retry.store(true, Ordering::Release);
 	}
 
@@ -2368,7 +2377,9 @@ impl Line {
 						// A failed probe is settled until a new recording or
 						// go-live demand explicitly requests another attempt.
 						self.settled = true;
-						video.fail(format!("{err:#}"));
+						let message = format!("{err:#}");
+						renditions.set_startup_error(err);
+						video.fail(message);
 					}
 				}
 			}
@@ -2386,7 +2397,9 @@ impl Line {
 				Ok(probe) => self.probing = Some((self.canvas, probe)),
 				Err(err) => {
 					self.settled = true;
-					video.fail(format!("cannot start an encoder probe: {err}"));
+					let message = format!("cannot start an encoder probe: {err}");
+					renditions.set_startup_error(anyhow::anyhow!("{message}"));
+					video.fail(message);
 				}
 			}
 		}
@@ -3348,6 +3361,7 @@ pub(crate) mod tests {
 			preference: 0,
 			control: Arc::default(),
 			control_ready: watch::Sender::new(None),
+			startup_error: Arc::default(),
 			forced: Arc::default(),
 			shared: false,
 			recording_watched: Arc::default(),

@@ -94,6 +94,7 @@ async fn a_failed_lift_takes_back_video_and_audio() {
 			preference: 0,
 			control: Arc::default(),
 			control_ready: tokio::sync::watch::Sender::new(None),
+			startup_error: Arc::default(),
 			forced: Arc::default(),
 			shared: false,
 			recording_watched: Arc::default(),
