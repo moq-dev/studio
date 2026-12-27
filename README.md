@@ -1020,6 +1020,11 @@ run instead, and the pane shows a field a flag sets as the flag's. Studio
 checks the join page URL, link lifetime, and key file readability supplied
 on the command line before opening a window. If the resulting room fails to
 load, the show still opens and Studio's Add says why under Guest.
+**Generate key** creates a scoped ES256 key in Studio's private app storage.
+The **Relay setup** block shows its public key and the relay's required
+`--listen-version moq-lite-07` setting. A guest can use **Check camera & mic**
+on the join page to choose devices and preview them before joining. The page
+also shows **Waiting for host…** until the return feed has video.
 
 - `--room` is a path under the relay's URL, here `show/guests` on the
   relay. The studio's own token must let it subscribe there. A guest's browser

@@ -300,6 +300,7 @@ impl Studio {
 			dialing: None,
 			stream_form: None,
 			guests_form: None,
+			guest_key_confirmation: false,
 			typing: false,
 			saving: None,
 			saved: None,
@@ -868,6 +869,8 @@ struct Panels {
 	stream_form: Option<live::Form>,
 	/// The Guests pane's form, holding edits until they save.
 	guests_form: Option<settings::GuestForm>,
+	/// Whether generating over an existing room key needs confirmation.
+	guest_key_confirmation: bool,
 	/// Whether a field of the Settings pane shown had the keyboard last
 	/// frame, which holds its edits from saving.
 	typing: bool,

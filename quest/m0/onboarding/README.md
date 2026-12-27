@@ -39,7 +39,6 @@ with in-flight pruning PRs:
 - [Surface recording completion and failures and unlock Flatpak folder choice](/quest/m0/onboarding/recording-feedback-and-flatpak-folder.md)
 - [Make Go Live URL validation, publish-only probes, and live address copy clear](/quest/m0/onboarding/go-live-setup-and-probe-clarity.md)
 - [Show startup error dialogs, plain-English errors, and accurate vcam states](/quest/m0/onboarding/actionable-errors-and-startup-dialog.md)
-- [Add in-app guest key generation, relay protocol feedback, and join-page pre-flight](/quest/m0/onboarding/guided-guest-setup-and-greenroom.md)
 
 Documentation restructuring and verified `README.md` factual drift fixes are
 folded into

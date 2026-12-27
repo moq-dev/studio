@@ -123,6 +123,8 @@ pub(super) struct Adding {
 	meters: Meters,
 	/// Whether a guest's link was just put on screen, to scroll to once.
 	reveal: bool,
+	/// Whether the visible guest link was copied this frame.
+	copied: bool,
 }
 
 impl Default for Adding {
@@ -134,6 +136,7 @@ impl Default for Adding {
 			color: Color32::from_rgb(0x1f, 0x24, 0x33),
 			meters: Meters::default(),
 			reveal: false,
+			copied: false,
 		}
 	}
 }
@@ -144,6 +147,7 @@ impl Adding {
 		self.open = false;
 		self.picking = None;
 		self.meters = Meters::default();
+		self.copied = false;
 	}
 }
 
@@ -824,8 +828,13 @@ impl Panels {
 		});
 		ui.add_space(10.0);
 		if let Some(shown) = &self.shown
-			&& invite_box(ui, shown, now, std::mem::take(&mut self.adding.reveal))
-		{
+			&& invite_box(
+				ui,
+				shown,
+				now,
+				std::mem::take(&mut self.adding.reveal),
+				&mut self.adding.copied,
+			) {
 			asked = Some(Asked::Guest(Guest::Hide));
 		}
 		if guests.is_empty() {
@@ -835,7 +844,7 @@ impl Panels {
 			);
 			return asked;
 		}
-		let failure = room.renewal_failure();
+		let failure = room.actionable_renewal_failure();
 		let width = ui.available_width();
 		let columns = ((width + GAP) / (CARD_MIN + GAP)).floor().clamp(1.0, 3.0) as usize;
 		let card_width = (width - GAP * (columns - 1) as f32) / columns as f32;
@@ -999,7 +1008,7 @@ impl Panels {
 				)),
 				_,
 			) => ("Not heard, muted", kit::CUE),
-			(Some((_, Sound { muted: true, .. })), _) => ("Muted in Mix", kit::CUE),
+			(Some((_, Sound { muted: true, .. })), _) => ("Muted in audio", kit::CUE),
 			(Some(_), _) => ("Heard on the stream", kit::DIM),
 			(None, Some(_)) => ("Screen share", kit::DIM),
 			(None, None) => ("Waiting to join", kit::DIM),
@@ -1037,7 +1046,7 @@ impl Panels {
 				kit::TEXT,
 			);
 			let button = button.on_hover_text(format!(
-				"Send {}'s sound to the stream, leaving Mix's mute as it is. Placing them in a scene does too.",
+				"Send {}'s sound to the stream, leaving its mute state as it is. Placing them in a scene does too.",
 				guest.guest
 			));
 			if button.clicked() {
@@ -1204,6 +1213,7 @@ impl Panels {
 		name: String,
 		invite: crate::guests::Invite,
 	) {
+		self.adding.copied = false;
 		self.adding.reveal = true;
 		let qr = qr(ctx, invite.link.as_str());
 		let room = Arc::downgrade(room);
@@ -1380,7 +1390,7 @@ fn guest_menu(ui: &mut Ui, guest: &GuestCard) -> Option<Guest> {
 /// The link just made, as a code to scan and a button to copy it, which
 /// shows only as a code since the link is the guest's credential. `reveal`
 /// scrolls to it. Whether the host put it away.
-fn invite_box(ui: &mut Ui, shown: &Shown, now: kio::clock::Wall, reveal: bool) -> bool {
+fn invite_box(ui: &mut Ui, shown: &Shown, now: kio::clock::Wall, reveal: bool, copied: &mut bool) -> bool {
 	let mut hide = false;
 	let drawn = egui::Frame::new()
 		.fill(kit::P2)
@@ -1418,8 +1428,10 @@ fn invite_box(ui: &mut Ui, shown: &Shown, now: kio::clock::Wall, reveal: bool) -
 						.color(kit::DIM),
 					);
 					ui.add_space(6.0);
-					if ui.add(kit::button(ui.ctx(), Icon::Copy, "Copy link")).clicked() {
+					let label = if *copied { "Copied" } else { "Copy link" };
+					if ui.add(kit::button(ui.ctx(), Icon::Copy, label)).clicked() {
 						ui.ctx().copy_text(shown.invite.link.to_string());
+						*copied = true;
 					}
 				});
 			});
@@ -2741,21 +2753,28 @@ name = "Main"
 		let view = Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0));
 		// The kit's faces take effect a frame after they are installed.
 		let mut harness = egui_kittest::Harness::builder().with_size(view.size()).build_ui_state(
-			|ui, (reveal, ready): &mut (bool, bool)| {
+			|ui, (reveal, ready, copied): &mut (bool, bool, bool)| {
 				if !std::mem::replace(ready, true) {
 					kit::install(ui.ctx());
 					return;
 				}
 				egui::ScrollArea::vertical().show(ui, |ui| {
-					invite_box(ui, &shown, kio::clock::wall(), std::mem::take(reveal));
+					invite_box(ui, &shown, kio::clock::wall(), std::mem::take(reveal), copied);
 					ui.add_space(1000.0);
 					ui.label("Last guest");
 				});
 			},
-			(false, false),
+			(false, false, false),
 		);
-		let seen = |harness: &egui_kittest::Harness<'_, (bool, bool)>| {
-			["Hide link", "Copy link"].map(|label| view.contains_rect(harness.get_by_label(label).rect()))
+		let seen = |harness: &egui_kittest::Harness<'_, (bool, bool, bool)>| {
+			let copy = harness
+				.query_by_label("Copy link")
+				.or_else(|| harness.query_by_label("Copied"))
+				.expect("invite copy button");
+			[
+				view.contains_rect(harness.get_by_label("Hide link").rect()),
+				view.contains_rect(copy.rect()),
+			]
 		};
 		harness.run();
 		harness.get_by_label("Last guest").scroll_to_me();
@@ -2764,6 +2783,9 @@ name = "Main"
 		harness.state_mut().0 = true;
 		harness.run();
 		assert_eq!(seen(&harness), [true, true]);
+		harness.get_by_label("Copy link").click();
+		harness.run();
+		assert!(harness.query_by_label("Copied").is_some(), "copying gives feedback");
 		harness.get_by_label("Last guest").scroll_to_me();
 		harness.run();
 		assert_eq!(seen(&harness), [false, false], "it scrolls once");

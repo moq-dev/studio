@@ -24,7 +24,8 @@
 //! see [`crate::feed`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path as StdPath, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -158,16 +159,85 @@ impl Config {
 
 /// Replace the file at `path` with `text` whole, so a crash never leaves half
 /// a file.
-fn replace(path: &std::path::Path, text: &str) -> anyhow::Result<()> {
-	let context = || format!("writing {}", path.display());
-	let dir = match path.parent() {
-		Some(dir) if !dir.as_os_str().is_empty() => dir,
-		_ => std::path::Path::new("."),
-	};
-	let mut file = tempfile::NamedTempFile::new_in(dir).with_context(context)?;
-	std::io::Write::write_all(&mut file, text.as_bytes()).with_context(context)?;
-	file.persist(path).map_err(|err| err.error).with_context(context)?;
+fn replace(path: &StdPath, text: &str) -> anyhow::Result<()> {
+	crate::autosave::write_file(path, text).with_context(|| format!("writing {}", path.display()))?;
 	Ok(())
+}
+
+/// Generate and exclusively persist a scoped ES256 room key in app storage.
+/// The filename includes a random ID so two shows using the same room never collide.
+pub fn generate_room_key(room: &str, relay: &Url) -> anyhow::Result<PathBuf> {
+	let data = crate::data_dir().context("this system has no app storage for room keys")?;
+	generate_room_key_at(&data, room, relay)
+}
+
+/// Preserve removed-guest state while rotating a room key.
+pub(crate) fn carry_removals(from_key: &StdPath, to_key: &StdPath) -> anyhow::Result<()> {
+	let from = from_key.with_extension("guests.toml");
+	let to = to_key.with_extension("guests.toml");
+	carry_removal_file(&from, &to)
+}
+
+fn carry_removal_file(from: &StdPath, to: &StdPath) -> anyhow::Result<()> {
+	match std::fs::read_to_string(from) {
+		Ok(text) => crate::autosave::write_file(to, &text)
+			.with_context(|| format!("writing removed guests to {}", to.display())),
+		Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+		Err(err) => Err(err).with_context(|| format!("reading removed guests from {}", from.display())),
+	}
+}
+
+fn generate_room_key_at(data: &StdPath, room: &str, relay: &Url) -> anyhow::Result<PathBuf> {
+	let room_path = Path::new(room).context("invalid room")?;
+	anyhow::ensure!(!room_path.is_empty(), "the room needs a path");
+	let keys = data.join("keys");
+	std::fs::create_dir_all(&keys).with_context(|| format!("creating {}", keys.display()))?;
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt;
+		std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700))?;
+	}
+	let stem = room
+		.chars()
+		.map(|c| {
+			if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+				c
+			} else {
+				'_'
+			}
+		})
+		.collect::<String>();
+	let base = Path::new(relay.path().trim_matches('/')).context("the relay path is too long")?;
+	let root = base.join(&room_path).context("the room path is too long")?;
+	for _ in 0..8 {
+		let scope = moq_auth::Scope::new(root.as_str(), moq_auth::Prefix::all(), moq_auth::Prefix::all());
+		let key =
+			moq_auth::Key::generate(moq_auth::Algorithm::ES256, Some(moq_auth::KeyId::random()))?.with_scope(scope)?;
+		let encoded = key.to_base64()?;
+		let path = keys.join(format!(
+			"{stem}-{}.jwk",
+			&key.kid.as_ref().expect("generated key ID").encode()[..8]
+		));
+		let mut options = std::fs::OpenOptions::new();
+		options.write(true).create_new(true);
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::OpenOptionsExt;
+			options.mode(0o600);
+		}
+		match options.open(&path) {
+			Ok(mut file) => {
+				file.write_all(encoded.as_bytes())?;
+				file.sync_all()?;
+				#[cfg(unix)]
+				std::fs::File::open(&keys)?.sync_all()?;
+				return Ok(path);
+			}
+			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+			Err(err) => return Err(err).with_context(|| format!("creating {}", path.display())),
+		}
+	}
+	anyhow::bail!("could not create a unique room key")
 }
 
 /// The guests' file beside the room key, `room.guests.toml` for `room.jwk`.
@@ -377,6 +447,32 @@ impl Room {
 		&self.path
 	}
 
+	/// Whether `config` names this same room, including its relay origin.
+	pub(crate) fn matches(&self, connect: Option<&Url>, config: &Config) -> bool {
+		let Some(connect) = connect else { return false };
+		let Some(room) = config.path() else { return false };
+		let Ok(base) = Path::new(connect.path().trim_matches('/')) else {
+			return false;
+		};
+		let Ok(root) = base.join(&room) else { return false };
+		let mut url = connect.clone();
+		url.set_query(None);
+		url.set_fragment(None);
+		let _ = url.set_username("");
+		let _ = url.set_password(None);
+		url.set_path(root.as_str());
+		self.url == url
+	}
+
+	/// Carry the latest removed-guest state after this room has finished its writes.
+	pub(crate) fn carry_removals_to(&self, to_key: &StdPath) -> anyhow::Result<()> {
+		if let Some(from_key) = &self.removals {
+			let to = to_key.with_extension("guests.toml");
+			carry_removal_file(from_key, &to)?;
+		}
+		Ok(())
+	}
+
 	/// Every guest the studio knows of, by name.
 	pub fn participants(&self) -> BTreeMap<String, Participant> {
 		self.participants.lock().unwrap().clone()
@@ -490,6 +586,13 @@ impl Room {
 			_ => return None,
 		};
 		Some(format!("{:#}", anyhow::Error::from(failure)))
+	}
+
+	/// Add the relay setting needed when the renewal session cannot negotiate the
+	/// protocol that carries guest token updates.
+	pub fn actionable_renewal_failure(&self) -> Option<String> {
+		let failure = self.renewal_failure()?;
+		Some(explain_renewal_failure(failure))
 	}
 
 	/// Whether the session publishing guests' renewed tokens stopped for good,
@@ -876,6 +979,24 @@ impl Renewal {
 /// The moq-lite version that carries a token on a live session.
 const LITE_07: &str = "moq-lite-07";
 
+fn explain_renewal_failure(failure: String) -> String {
+	let lower = failure.to_ascii_lowercase();
+	if lower.contains("version negotiation")
+		|| lower.contains("unsupported version")
+		|| lower.contains("unsupported versions")
+		|| lower.contains("unknown alpn")
+		|| lower.contains("no supported protocol")
+		|| lower.contains("upgrade refused with http 400")
+		|| lower.contains("alpn")
+	{
+		format!(
+			"{failure}. The relay does not support guest token renewal yet. Enable `--listen-version {LITE_07}` on the relay."
+		)
+	} else {
+		failure
+	}
+}
+
 /// Each renewed guest's token track, in the origin the studio's session in the
 /// room publishes.
 struct Renewals {
@@ -998,6 +1119,73 @@ pub(crate) mod tests {
 		url::form_urlencoded::parse(link.fragment().unwrap().as_bytes())
 			.into_owned()
 			.collect()
+	}
+
+	#[test]
+	fn generated_room_keys_are_scoped_private_and_never_overwrite_another_show() {
+		let dir = tempfile::tempdir().unwrap();
+		let relay = Url::parse("https://relay.example/show").unwrap();
+		let first = generate_room_key_at(dir.path(), "guests", &relay).unwrap();
+		let second = generate_room_key_at(dir.path(), "guests", &relay).unwrap();
+		assert_ne!(first, second);
+		assert_eq!(first.parent(), Some(dir.path().join("keys").as_path()));
+		let key = moq_auth::Key::from_file(&first).unwrap();
+		assert_eq!(key.algorithm, moq_auth::Algorithm::ES256);
+		let root = Path::new("show/guests").unwrap();
+		check_scope(&key, &root).unwrap();
+		assert!(key.public().is_ok());
+		assert!(moq_auth::Key::from_file(&second).is_ok());
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			assert_eq!(std::fs::metadata(&first).unwrap().permissions().mode() & 0o777, 0o600);
+			assert_eq!(
+				std::fs::metadata(first.parent().unwrap()).unwrap().permissions().mode() & 0o777,
+				0o700
+			);
+		}
+		let root_relay = Url::parse("https://relay.example").unwrap();
+		let root_key = generate_room_key_at(dir.path(), "guests", &root_relay).unwrap();
+		let root_key = moq_auth::Key::from_file(root_key).unwrap();
+		check_scope(&root_key, &Path::new("guests").unwrap()).unwrap();
+	}
+
+	#[test]
+	fn carrying_removals_after_leaving_keeps_the_latest_guest_state() {
+		let dir = tempfile::tempdir().unwrap();
+		let old_key = dir.path().join("old.jwk");
+		let new_key = dir.path().join("new.jwk");
+		let old = key("guests", &[""], &[""]);
+		let new = key("guests", &[""], &[""]);
+		old.to_file(&old_key).unwrap();
+		new.to_file(&new_key).unwrap();
+		let sidecar = old_key.with_extension("guests.toml");
+		let active_room = room("https://relay.example", old)
+			.unwrap()
+			.remember(sidecar.clone())
+			.unwrap();
+		active_room.stop_renewing("alice").unwrap();
+		active_room.leave();
+		active_room.carry_removals_to(&new_key).unwrap();
+
+		let reloaded = room("https://relay.example", new)
+			.unwrap()
+			.remember(new_key.with_extension("guests.toml"))
+			.unwrap();
+		assert!(reloaded.participants()["alice"].removed);
+	}
+
+	#[test]
+	fn renewal_version_mismatch_names_the_relay_flag() {
+		let message = explain_renewal_failure("ALPN protocol version negotiation failed".into());
+		assert!(message.contains("guest token renewal"));
+		assert!(message.contains("--listen-version moq-lite-07"));
+		assert!(explain_renewal_failure("unsupported versions".into()).contains("guest token renewal"));
+		assert!(explain_renewal_failure("upgrade refused with HTTP 400".into()).contains("guest token renewal"));
+		assert_eq!(
+			explain_renewal_failure("connection refused".into()),
+			"connection refused"
+		);
 	}
 
 	#[test]

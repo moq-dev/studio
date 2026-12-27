@@ -3545,6 +3545,8 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			harness.run_steps(2);
 			harness.get_by_label("Invite").click();
 			harness.run_steps(4);
+			harness.get_by_label("Copy link").click();
+			harness.run_steps(1);
 		}
 		View::GuestsFailed => runtime
 			.block_on(kio::clock::timeout(SETTLE, async {
