@@ -14,8 +14,7 @@ staging (`#504`).
 Non-goals: changing `outbox.rs`'s interruptible 1 ms `PollType::Poll` wait into
 blocking `PollType::Wait` (settled in `#488`: `wgpu-core 30`'s `PollType::Wait`
 holds `snatchable_lock` across the fence wait and stalls UI `present`/`submit`),
-or redesigning browser visibility protocols (tracked in
-[Lazy source pull and dirty cache](/quest/m1/perf/lazy-source-pull-and-dirty-cache.md)).
+or redesigning browser visibility protocols, which were completed in PR #553.
 
 ## Plan
 
@@ -95,4 +94,4 @@ Implementation steps:
 
 ## Related
 
-- [Lazy source pull and dirty cache](/quest/m1/perf/lazy-source-pull-and-dirty-cache.md) - touches `rs/moq-scene/src/browser/` for visibility gating
+- PR #553 - touched `rs/moq-scene/src/browser/` for visibility gating

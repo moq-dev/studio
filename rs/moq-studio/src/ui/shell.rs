@@ -135,7 +135,7 @@ impl Panels {
 		self.program_drawn = state.compositor.canvas();
 		if let Some(render) = frame.wgpu_render_state() {
 			self.program.follow(render, state.compositor.program());
-			self.preview.follow(render, state.compositor.preview());
+			Registered::follow_while(&mut self.preview, render, state.compositor.preview());
 			let portrait = state.compositor.portrait();
 			Registered::follow_while(&mut self.portrait, render, portrait.map(|(texture, _)| texture));
 			let preview = state.compositor.portrait_preview();

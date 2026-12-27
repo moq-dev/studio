@@ -82,6 +82,7 @@ pub struct Scaler {
 	sampler: wgpu::Sampler,
 	output: wgpu::Texture,
 	view: wgpu::TextureView,
+	last: Option<(wgpu::Texture, u64, [u32; 4])>,
 	view_format: wgpu::TextureFormat,
 }
 
@@ -180,6 +181,7 @@ impl Scaler {
 			sampler,
 			output,
 			view,
+			last: None,
 			view_format,
 		}
 	}
@@ -189,22 +191,29 @@ impl Scaler {
 	/// created with `TEXTURE_BINDING`. Include `Rgba8UnormSrgb` in `view_formats`
 	/// except on GL, where the list must be empty.
 	///
-	/// Bound per call rather than once, since the compositor replaces its
-	/// program texture when the canvas changes size.
-	pub fn scale(&self, source: &wgpu::Texture) -> &wgpu::Texture {
+	/// Change `revision` whenever the pixels in `source` change. Reusing the
+	/// same texture, revision and destination rectangle skips the draw.
+	pub fn scale(&mut self, source: &wgpu::Texture, revision: u64) -> &wgpu::Texture {
 		let size = self.output.size();
-		self.draw(source, [0, 0, size.width, size.height])
+		self.draw(source, revision, [0, 0, size.width, size.height])
 	}
 
-	/// [`Self::scale`], but keeping `source`'s shape: centered between black
-	/// bars where the target's differs.
-	pub fn fit(&self, source: &wgpu::Texture) -> &wgpu::Texture {
+	/// [`Self::scale`], but keeping `source`'s shape with black bars.
+	pub fn fit(&mut self, source: &wgpu::Texture, revision: u64) -> &wgpu::Texture {
 		let size = |texture: &wgpu::Texture| moq_video::Size::new(texture.width(), texture.height());
-		self.draw(source, fitted(size(source), size(&self.output)))
+		self.draw(source, revision, fitted(size(source), size(&self.output)))
 	}
 
-	/// Draw `source` into `[x, y, width, height]` of the target, on black.
-	fn draw(&self, source: &wgpu::Texture, [x, y, width, height]: [u32; 4]) -> &wgpu::Texture {
+	fn draw(&mut self, source: &wgpu::Texture, revision: u64, rect: [u32; 4]) -> &wgpu::Texture {
+		if self
+			.last
+			.as_ref()
+			.is_some_and(|(cached, last, old_rect)| cached == source && *last == revision && *old_rect == rect)
+		{
+			return &self.output;
+		}
+		let source_texture = source.clone();
+		let [x, y, width, height] = rect;
 		let source = scale_view(source, self.view_format);
 		let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
 			label: Some("moq-scene scale"),
@@ -246,6 +255,7 @@ impl Scaler {
 			pass.draw(0..3, 0..1);
 		}
 		self.queue.submit([encoder.finish()]);
+		self.last = Some((source_texture, revision, rect));
 		&self.output
 	}
 }

@@ -5,8 +5,9 @@
 use std::time::Duration;
 
 use kio::clock::Instant;
+use moq_audio::playout::DEFAULT_STRETCH as STRETCH;
 
-use crate::playout::{STRETCH, WRITE_LEAD, Writer, gone};
+use crate::playout::{WRITE_LEAD, Writer};
 
 #[cfg(test)]
 mod test;
@@ -38,7 +39,7 @@ impl Sound {
 		let now = kio::clock::now();
 		let due = self.timeline.due(pts, now);
 		let data = bytemuck::cast_slice(samples);
-		if gone(Some(due), self.writer.duration(data), now, STRETCH) {
+		if due.saturating_add(self.writer.duration(data)).saturating_add(STRETCH) <= now {
 			return Ok(());
 		}
 		self.writer.offer(due, data)

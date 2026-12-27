@@ -174,3 +174,202 @@ fn watch(mut process: Process, read: bool) -> (Instance, std::sync::mpsc::Receiv
 	};
 	(instance, rx)
 }
+
+// Drive the real route and shared-memory reader, without a helper process.
+// The test controls exactly when a paint races the visibility commands.
+struct Browser {
+	page: Page,
+	instance: Arc<Instance>,
+	gpu: Gpu,
+	status: kio::Consumer<Status>,
+	_opened: Opened,
+}
+
+impl Browser {
+	fn new() -> Self {
+		let page = Page::default();
+		let instance = Arc::new(Instance {
+			commands: Commands::default(),
+			routes: Default::default(),
+			next: AtomicU64::new(0),
+			reader: Mutex::new(None),
+		});
+		let route = Route {
+			page: page.clone(),
+			picture: Mailbox::default(),
+			sound: None,
+			status: kio::Producer::new(Status::Starting),
+			layers: Layers::default(),
+			sequence: 0,
+			live: false,
+			end: kio::Producer::new(None),
+		};
+		let status = route.status.consume();
+		let opened = instance.open(Open::default(), route).unwrap();
+		assert!(matches!(instance.commands.take()[..], [Command::Open(0, _)]));
+		let (device, queue) = wgpu::Device::noop(&Default::default());
+		Self {
+			page,
+			instance,
+			gpu: Gpu { device, queue },
+			status,
+			_opened: opened,
+		}
+	}
+
+	fn draw(&self, sequence: Sequence, layer: Layer, writer: &mut crate::browser::pixels::Writer) -> bool {
+		let (pixels, fd) = writer.write(2, 2, &[42; 16], vec![AREA]).unwrap();
+		let mut imported = false;
+		paint(
+			&self.instance.routes,
+			&self.instance.commands,
+			0,
+			sequence,
+			layer,
+			|surface| {
+				imported = true;
+				surface.upload(&self.gpu, &pixels, fd.into_iter().collect())?;
+				Ok(Paint::Cpu("test".into()))
+			},
+		);
+		assert!(self.instance.routes.lock().unwrap().pages.contains_key(&0));
+		imported
+	}
+
+	fn commands(&self) -> Vec<Command> {
+		self.instance.commands.take()
+	}
+}
+
+const AREA: Area = Area {
+	x: 0,
+	y: 0,
+	width: 1,
+	height: 1,
+};
+
+#[test]
+fn an_off_air_page_publishes_one_baseline_before_hiding() {
+	let browser = Browser::new();
+	let mut writer = Default::default();
+	browser.page.set_visible(false);
+	assert!(browser.draw(0, Layer::View, &mut writer));
+	assert_eq!(*browser.status.read(), Status::Live);
+	assert_eq!(browser.commands(), [Command::Visible(0, 1, false), Command::Painted]);
+	assert!(!browser.draw(0, Layer::View, &mut writer));
+	assert_eq!(browser.commands(), [Command::Painted]);
+}
+
+#[test]
+fn a_descriptorless_update_cannot_complete_a_thumbnail_refresh() {
+	let browser = Browser::new();
+	assert!(browser.draw(0, Layer::View, &mut Default::default()));
+	// The old writer replaces its mapping while hidden. Drop it, then
+	// deliver its partial, descriptor-less update during the next show.
+	let mut old = Default::default();
+	assert!(!browser.draw(0, Layer::View, &mut old));
+	browser.page.set_visible(true);
+	browser.page.set_visible(false);
+	assert!(!browser.draw(0, Layer::View, &mut old));
+	assert_eq!(
+		browser.commands(),
+		[
+			Command::Visible(0, 2, true),
+			Command::Painted,
+			Command::Painted,
+			Command::Painted
+		]
+	);
+	assert!(browser.draw(2, Layer::View, &mut Default::default()));
+	assert_eq!(browser.commands(), [Command::Visible(0, 3, false), Command::Painted]);
+}
+
+#[test]
+fn a_show_during_import_waits_for_the_new_sequence() {
+	let browser = Browser::new();
+	assert!(!browser.page.set_visible(true));
+	assert!(browser.draw(0, Layer::View, &mut Default::default()));
+	assert!(browser.page.set_visible(true));
+	assert_eq!(browser.commands(), [Command::Painted]);
+	paint(
+		&browser.instance.routes,
+		&browser.instance.commands,
+		0,
+		0,
+		Layer::View,
+		|_| {
+			browser.page.set_visible(false);
+			browser.page.set_visible(true);
+			browser.page.set_visible(false);
+			Ok(Paint::Cpu("stale".into()))
+		},
+	);
+	assert_eq!(browser.page.paint(), Some(Paint::Cpu("test".into())));
+	paint(
+		&browser.instance.routes,
+		&browser.instance.commands,
+		0,
+		0,
+		Layer::View,
+		|_| panic!("old GPU loan imported before the helper applied visibility"),
+	);
+	assert_eq!(
+		browser.commands(),
+		[Command::Visible(0, 2, true), Command::Painted, Command::Painted]
+	);
+	assert!(browser.draw(2, Layer::View, &mut Default::default()));
+	assert_eq!(browser.commands(), [Command::Visible(0, 3, false), Command::Painted]);
+}
+
+#[test]
+fn a_restored_popup_and_view_reach_the_mailbox_together_in_either_order() {
+	for first in [Layer::Popup, Layer::View] {
+		let browser = Browser::new();
+		let place = |sequence, area| browser.instance.routes.lock().unwrap().place(0, sequence, area);
+		place(0, Some(AREA));
+		assert!(browser.draw(0, Layer::Popup, &mut Default::default()));
+		assert!(browser.draw(0, Layer::View, &mut Default::default()));
+		browser.page.set_visible(true);
+		browser.page.set_visible(false);
+		assert_eq!(
+			browser.commands(),
+			[Command::Visible(0, 2, true), Command::Painted, Command::Painted]
+		);
+		place(2, Some(AREA));
+		place(0, None);
+		assert!(!browser.draw(0, Layer::Popup, &mut Default::default()));
+		assert!(browser.draw(2, first, &mut Default::default()));
+		assert_eq!(browser.commands(), [Command::Painted, Command::Painted]);
+		let last = if first == Layer::View {
+			Layer::Popup
+		} else {
+			Layer::View
+		};
+		assert!(browser.draw(2, last, &mut Default::default()));
+		assert_eq!(browser.commands(), [Command::Visible(0, 3, false), Command::Painted]);
+		assert!(matches!(
+			browser.instance.routes.lock().unwrap().pages[&0].layers.picture(),
+			Some(crate::source::Picture::Texture { popup: Some(_), .. })
+		));
+	}
+}
+
+#[test]
+fn closing_a_popup_while_restoring_releases_the_waiting_view() {
+	let browser = Browser::new();
+	let place = |sequence, area| browser.instance.routes.lock().unwrap().place(0, sequence, area);
+	assert!(browser.draw(0, Layer::View, &mut Default::default()));
+	assert_eq!(browser.commands(), [Command::Visible(0, 1, false), Command::Painted]);
+	browser.page.set_visible(true);
+	assert_eq!(browser.commands(), [Command::Visible(0, 2, true)]);
+	place(2, Some(AREA));
+	place(2, None);
+	assert!(browser.draw(2, Layer::View, &mut Default::default()));
+	assert_eq!(browser.commands(), [Command::Painted]);
+	assert!(matches!(
+		browser.instance.routes.lock().unwrap().pages[&0].layers.picture(),
+		Some(crate::source::Picture::Texture { popup: None, .. })
+	));
+	browser.page.set_visible(false);
+	assert_eq!(browser.commands(), [Command::Visible(0, 3, false)]);
+}

@@ -79,4 +79,4 @@ Implementation steps:
 
 ## Related
 
-- [Lazy source pull and dirty cache](/quest/m1/perf/lazy-source-pull-and-dirty-cache.md) - `m1` compositor frame & prepared-draw caching
+- PR #553 - `m1` compositor frame and prepared-draw caching
