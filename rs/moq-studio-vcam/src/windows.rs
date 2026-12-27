@@ -500,22 +500,22 @@ fn known_folder(folder: &GUID) -> Result<String> {
 }
 
 fn elevate_registration(path: &[u16]) -> Result<()> {
-	// Never let an elevated regsvr32 load the user-writable DLL in place. The
-	// trusted cmd.exe first copies it to an ACL-protected, unique ProgramData
-	// path, then regsvr32 loads only that copy. A new name also lets updates
-	// proceed while Frame Server still has an older source image mapped.
+	// Never let an elevated process load the user-writable DLL. The trusted
+	// cmd.exe first copies it to an ACL-protected, unique ProgramData path, then
+	// reg.exe writes the COM registration without loading the DLL. A new name
+	// also lets updates proceed while Frame Server still has an older image.
 	let source = String::from_utf16_lossy(&path[..path.len().saturating_sub(1)]);
 	let directory = format!(r"{}\kixel.live\Studio\vcam", known_folder(&FOLDERID_ProgramData)?);
 	let destination = format!(r"{}\moq_studio_vcam-{}.dll", directory, unsafe { GetTickCount64() });
-	let regsvr = system_executable("regsvr32.exe")?;
-	let regsvr = String::from_utf16_lossy(&regsvr[..regsvr.len().saturating_sub(1)]);
+	let reg = system_executable("reg.exe")?;
+	let reg = String::from_utf16_lossy(&reg[..reg.len().saturating_sub(1)]);
 	let icacls = system_executable("icacls.exe")?;
 	let icacls = String::from_utf16_lossy(&icacls[..icacls.len().saturating_sub(1)]);
 	if [
 		source.as_str(),
 		directory.as_str(),
 		destination.as_str(),
-		regsvr.as_str(),
+		reg.as_str(),
 		icacls.as_str(),
 	]
 	.iter()
@@ -527,8 +527,8 @@ fn elevate_registration(path: &[u16]) -> Result<()> {
 		return Err(err(E_INVALIDARG));
 	}
 	let command = format!(
-		"/D /S /C \"if not exist \"{}\" mkdir \"{}\" && \"{}\" \"{}\" /inheritance:r /grant:r \"*S-1-5-18:(OI)(CI)(F)\" \"*S-1-5-32-544:(OI)(CI)(F)\" \"*S-1-5-19:(OI)(CI)(RX)\" >NUL && copy /Y \"{}\" \"{}\" >NUL && \"{}\" /s \"{}\"\"",
-		directory, directory, icacls, directory, source, destination, regsvr, destination,
+		"/D /S /C \"(if not exist \"{}\" mkdir \"{}\") && \"{}\" \"{}\" /inheritance:r /grant:r \"*S-1-5-18:(OI)(CI)(F)\" \"*S-1-5-32-544:(OI)(CI)(F)\" \"*S-1-5-19:(OI)(CI)(RX)\" >NUL && copy /Y \"{}\" \"{}\" >NUL && \"{}\" ADD \"HKLM\\Software\\Classes\\CLSID\\{}\\InprocServer32\" /ve /t REG_SZ /d \"{}\" /f && \"{}\" ADD \"HKLM\\Software\\Classes\\CLSID\\{}\\InprocServer32\" /v ThreadingModel /t REG_SZ /d Both /f\"",
+		directory, directory, icacls, directory, source, destination, reg, CLSID_TEXT, destination, reg, CLSID_TEXT,
 	);
 	let module = system_executable("cmd.exe")?;
 	let verb = wide("runas");
