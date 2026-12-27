@@ -26,7 +26,6 @@ use crate::hotkeys::{self, Bindings, Hotkeys, Reach};
 use crate::interact::Interact;
 use crate::kit::{self, Icon, IconButton, Tally, TallyFrame};
 use crate::mods::Mod;
-use crate::replay::{self, Of};
 use crate::snap::{self, Grab, Snap};
 use crate::{mix, record};
 
@@ -44,7 +43,6 @@ mod live;
 mod mixer;
 mod mods;
 mod palette;
-mod review;
 mod settings;
 mod shell;
 mod shows;
@@ -75,21 +73,18 @@ pub(crate) enum Page {
 	Studio,
 	/// Every sound and audio scene, with its sends.
 	Mix,
-	/// Replays, clips, and recordings.
-	Review,
 	/// Each feature most streamers never use, as a card to switch it on.
 	Mods,
 }
 
 impl Page {
-	const ALL: [Self; 4] = [Self::Studio, Self::Mix, Self::Review, Self::Mods];
+	const ALL: [Self; 3] = [Self::Studio, Self::Mix, Self::Mods];
 
 	/// The mod that must be on for the page to be listed, if any.
 	fn needs(self) -> Option<Mod> {
 		match self {
 			Self::Studio | Self::Mods => None,
 			Self::Mix => Some(Mod::Audio),
-			Self::Review => Some(Mod::Review),
 		}
 	}
 
@@ -97,7 +92,6 @@ impl Page {
 		match self {
 			Self::Studio => "Studio",
 			Self::Mix => "Mix",
-			Self::Review => "Review",
 			Self::Mods => "Mods",
 		}
 	}
@@ -106,7 +100,6 @@ impl Page {
 		match self {
 			Self::Studio => Icon::Live,
 			Self::Mix => Icon::Mix,
-			Self::Review => Icon::Review,
 			Self::Mods => Icon::Advanced,
 		}
 	}
@@ -275,7 +268,6 @@ impl Studio {
 			let program = Registered::new(render, state.compositor.program());
 			(program, Registered::new(render, state.compositor.preview()))
 		};
-		let review = review::Review::new(&engine, &runtime);
 		let controls = Arc::new(Controls::new(engine.clone(), stream, runtime.clone()));
 		drop(controls.follow_relays());
 		let panels = Panels {
@@ -350,7 +342,6 @@ impl Studio {
 			renaming_show: None,
 			quick: start::QuickStart::default(),
 			levels: Levels::default(),
-			review,
 			dropping: drop::Dropping::default(),
 			keyboard: None,
 			palette: None,
@@ -394,14 +385,12 @@ impl Studio {
 				(name, value)
 			})
 			.collect();
-		// As a view settles: a replay source's track starts only with its
-		// first replay.
+		// As a view settles, a source's track starts with its first frame.
 		let starting: Vec<&str> = state
 			.sources
 			.iter()
 			.filter(|(_, feed)| {
-				matches!(feed.status(), Status::Starting)
-					|| (!matches!(feed.source(), Source::Replay) && matches!(feed.track(), Some(Status::Starting)))
+				matches!(feed.status(), Status::Starting) || matches!(feed.track(), Some(Status::Starting))
 			})
 			.map(|(name, _)| name)
 			.collect();
@@ -590,26 +579,6 @@ impl Studio {
 	/// What the buttons and hotkeys do, such as going live.
 	pub(crate) fn controls(&self) -> Arc<Controls> {
 		self.panels.controls.clone()
-	}
-
-	/// Show `listing` as REVIEW's cards, as if the folder held them.
-	pub(crate) fn seed_shelf(&mut self, listing: crate::shelf::Listing) {
-		self.panels.review.seed_shelf(listing);
-	}
-
-	/// Show `view` as REVIEW's strip, as if the window held it, still at
-	/// `now`, with the stretch `picked` ago, from and to, and the head `head`
-	/// ago.
-	pub(crate) fn seed_past(
-		&mut self,
-		view: crate::past::View,
-		now: kio::clock::Instant,
-		picked: (Duration, Duration),
-		head: Duration,
-	) {
-		self.panels.review.seed_past(view, now, head);
-		self.panels.controls.replay.lock().unwrap().stretch =
-			replay::Stretch::Between(now.saturating_sub(picked.0), now.saturating_sub(picked.1));
 	}
 
 	/// Bind `key` to `action`, as the Hotkeys pane would.
@@ -997,8 +966,6 @@ struct Panels {
 	quick: start::QuickStart,
 	/// Each sound's and audio scene's recent levels, for the meters.
 	levels: Levels,
-	/// The REVIEW page's strip, cards, and what is dragged on it.
-	review: review::Review,
 	/// The files and pastes landing on the picture.
 	dropping: drop::Dropping,
 	/// The keys the window hears before egui, which say when a paste was
@@ -2106,7 +2073,6 @@ fn fixed_shape(source: Option<&Source>) -> bool {
 				| Source::Image { .. }
 				| Source::Media { .. }
 				| Source::Broadcast { .. }
-				| Source::Replay
 		)
 	)
 }
@@ -2314,7 +2280,6 @@ fn describe(source: &Source) -> String {
 		Source::Broadcast { path } => format!("broadcast: {path}"),
 		Source::Browser { url, width, height } => format!("browser: {url} ({width}x{height})"),
 		Source::Text(text) => format!("text: {}", text.text),
-		Source::Replay => "replay".into(),
 		Source::Scene { scene } => format!("scene: {scene}"),
 	}
 }

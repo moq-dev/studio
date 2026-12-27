@@ -31,7 +31,7 @@
 //! - [`file`] says which source shows a file, such as one dropped on the
 //!   picture, and how large its picture is.
 //! - [`publish`] gives each local source its own track, in a broadcast the
-//!   studio keeps to itself, to replay or record the source on its own.
+//!   studio keeps to itself, to record the source on its own.
 //!
 //! Every picture is drawn on the program clock the caller ticks
 //! [`Compositor::render`] with, from whatever each source delivered last: a
@@ -53,7 +53,6 @@ mod media;
 mod playout;
 pub mod publish;
 mod readback;
-pub mod replay;
 mod scale;
 pub mod source;
 mod text;
@@ -134,11 +133,6 @@ pub enum Error {
 	/// allows is open.
 	#[error("all {0} encode sessions are open")]
 	Sessions(usize),
-
-	/// A replay encoder may not open while the program reclaims their
-	/// sessions.
-	#[error("the program is reclaiming the replay encoders' sessions")]
-	Reclaimed,
 
 	/// A browser source's page failed, or its helper process stopped.
 	#[error("browser: {0}")]

@@ -1,16 +1,10 @@
 //! Each local source's own track, kept in a broadcast of the studio's own.
 //!
-//! A source's track is for the studio's own use, such as replaying the source
-//! or recording it on its own. Its renditions are listed in
-//! a hang catalog of its own, nested by source name under the local catalog's
-//! [`SECTION`] section.
-//!
-//! A track encodes only while it is used: while it is on program
-//! ([`Publish::set_on_program`]), a picture shown in a scene on air or a sound
-//! heard in the program mix, so a replay of it has its recent past, or while
-//! something in the studio subscribes to it, such as a recording.
+//! The local catalog lists each source's renditions by name under
+//! [`SECTION`]. Only a subscriber, such as a recording, keeps a source's
+//! video or audio encoding. Showing the source on program needs neither.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use moq_mux::catalog::Stream as _;
@@ -74,154 +68,55 @@ pub fn edit<E: moq_mux::catalog::hang::CatalogExt>(
 /// The video encoders open, each holding a session on a hardware encoder,
 /// which a GPU caps, such as at 8 on a GeForce card, refusing an open past it.
 ///
-/// The program's encoders come first: one the GPU refuses
-/// [reclaims](Self::reclaim) the sessions of the sources' replay encoders,
-/// those open only so a replay of a source on program has its recent past.
-#[derive(Clone, Debug)]
-pub struct Sessions(Arc<tokio::sync::watch::Sender<State>>);
+/// The session count lets source and program encoders share a GPU's hardware
+/// encoder cap and report a useful error when it is exceeded.
+#[derive(Clone, Debug, Default)]
+pub struct Sessions(Arc<Mutex<State>>);
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Default)]
 struct State {
 	open: usize,
-	/// Those of `open` held by a replay encoder, which the program may take.
-	spare: usize,
-	/// How many encoders have closed, so one refused waits for any given back
-	/// after it tried, however many are open by then.
-	closed: u64,
-	/// The program's reclaims under way: while any is, a replay encoder
-	/// closes and none opens.
-	reclaims: usize,
-	/// Refuse an open past this many, as a capped GPU does.
 	cap: Option<usize>,
 }
 
-impl Default for Sessions {
-	fn default() -> Self {
-		Self(Arc::new(tokio::sync::watch::Sender::new(State::default())))
-	}
-}
-
 impl Sessions {
-	/// Sessions that refuse an encoder past `cap` open at once, as a GPU with
-	/// that cap does, to stand in for one on a machine without it.
+	/// Simulate a GPU that refuses to open more than `cap` encoders.
 	pub fn capped(cap: usize) -> Self {
-		let state = State {
+		Self(Arc::new(Mutex::new(State {
+			open: 0,
 			cap: Some(cap),
-			..Default::default()
-		};
-		Self(Arc::new(tokio::sync::watch::Sender::new(state)))
-	}
-
-	/// Whether these stand in for a capped GPU, made by [`capped`](Self::capped).
-	pub fn is_capped(&self) -> bool {
-		self.0.borrow().cap.is_some()
+		})))
 	}
 
 	/// How many encoders are open now.
 	pub fn open(&self) -> usize {
-		self.0.borrow().open
+		self.0.lock().unwrap().open
 	}
 
-	/// How many of those are the sources' replay encoders, which a
-	/// [reclaim](Self::reclaim) would close.
-	pub fn spare(&self) -> usize {
-		self.0.borrow().spare
-	}
-
-	/// Close every replay encoder and open none until the returned guard
-	/// drops, so the program's encoder can open in their sessions. A replay
-	/// starts over once its encoder reopens, which waits for a session given
-	/// back if the GPU refuses it.
-	pub fn reclaim(&self) -> Reclaim {
-		self.0.send_modify(|state| state.reclaims += 1);
-		Reclaim(self.clone())
-	}
-
-	/// Count a session before its encoder asks the GPU for one, so the program
-	/// sees a replay's session, `spare`, while it is still opening. A replay's
-	/// is refused while a reclaim is under way.
-	fn hold(&self, spare: bool) -> Result<Session, Error> {
-		let mut refused = None;
-		self.0.send_if_modified(|state| match state.cap {
-			_ if spare && state.reclaims > 0 => {
-				refused = Some(Error::Reclaimed);
-				false
-			}
-			Some(cap) if state.open >= cap => {
-				refused = Some(Error::Sessions(cap));
-				false
-			}
-			_ => {
-				state.open += 1;
-				state.spare += usize::from(spare);
-				true
-			}
-		});
-		match refused {
-			Some(err) => Err(err),
-			None => Ok(Session {
-				sessions: self.clone(),
-				spare,
-				opened: false,
-			}),
+	/// Count a session before its encoder asks the GPU for one.
+	fn hold(&self) -> Result<Session, Error> {
+		let mut state = self.0.lock().unwrap();
+		if let Some(cap) = state.cap
+			&& state.open >= cap
+		{
+			return Err(Error::Sessions(cap));
 		}
-	}
-}
-
-/// The program's claim on the replay encoders' sessions, from
-/// [`Sessions::reclaim`] until dropped.
-pub struct Reclaim(Sessions);
-
-impl Reclaim {
-	/// Wait until every replay encoder has closed.
-	pub async fn closed(&self) {
-		let mut state = (self.0).0.subscribe();
-		// Fails only once the sender drops, which this holds.
-		let _ = state.wait_for(|state| state.spare == 0).await;
-	}
-}
-
-impl Drop for Reclaim {
-	fn drop(&mut self) {
-		(self.0).0.send_modify(|state| state.reclaims -= 1);
+		state.open += 1;
+		Ok(Session(self.clone()))
 	}
 }
 
 /// One open encoder's place in its [`Sessions`], given back when dropped.
-pub struct Session {
-	sessions: Sessions,
-	/// Held by a replay encoder.
-	spare: bool,
-	/// An encoder opened in it, rather than failing to: only then does it
-	/// give a session back that one refused could take.
-	opened: bool,
-}
-
-impl Session {
-	fn set_spare(&mut self, spare: bool) {
-		if self.spare != spare {
-			self.spare = spare;
-			self.sessions.0.send_modify(|state| match spare {
-				true => state.spare += 1,
-				false => state.spare -= 1,
-			});
-		}
-	}
-}
+pub struct Session(Sessions);
 
 impl Drop for Session {
 	fn drop(&mut self) {
-		let Self { spare, opened, .. } = *self;
-		self.sessions.0.send_modify(|state| {
-			state.open -= 1;
-			state.spare -= usize::from(spare);
-			state.closed += u64::from(opened);
-		});
+		let Self(sessions) = self;
+		sessions.0.lock().unwrap().open -= 1;
 	}
 }
 
-/// Where sources publish: a broadcast the studio keeps to itself, and its
-/// catalog.
+/// A local broadcast of source tracks and its catalog.
 #[derive(Clone)]
 pub struct Publish {
 	broadcast: moq_net::broadcast::Producer,
@@ -229,19 +124,6 @@ pub struct Publish {
 	kind: moq_video::encode::Backend,
 	sessions: Sessions,
 	owners: Arc<Mutex<Owners>>,
-	/// The sources on program, which each source's track follows.
-	on_program: Arc<tokio::sync::watch::Sender<OnProgram>>,
-}
-
-/// The sources on program, by name, apart for pictures and sound: a media
-/// file heard in the program mix but shown in no scene on air encodes its
-/// sound and not its pictures.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct OnProgram {
-	/// Those whose picture a scene on air shows.
-	pub shown: BTreeSet<String>,
-	/// Those whose sound the program mix plays.
-	pub heard: BTreeSet<String>,
 }
 
 /// Which [`Claim`] owns each source name's entry in the local catalog, and
@@ -273,7 +155,6 @@ impl Publish {
 			kind,
 			sessions,
 			owners: Default::default(),
-			on_program: Default::default(),
 		})
 	}
 
@@ -291,18 +172,6 @@ impl Publish {
 	/// it reaches its end rather than a cut.
 	pub fn finish(&self) -> Result<(), Error> {
 		Ok(self.catalog.clone().finish()?)
-	}
-
-	/// Encode the picture of each source `on_program` shows and the sound of
-	/// each it hears, whether or not anything reads their tracks; any other
-	/// track encodes only while read.
-	pub fn set_on_program(&self, on_program: OnProgram) {
-		// Only a change wakes the sources, since this runs every frame.
-		self.on_program.send_if_modified(|current| {
-			let changed = *current != on_program;
-			*current = on_program;
-			changed
-		});
 	}
 
 	/// What each source track the local catalog lists has written, keyed by
@@ -365,7 +234,6 @@ pub(crate) struct Listing<'a> {
 	claim: &'a Claim,
 	kind: moq_video::encode::Backend,
 	sessions: Sessions,
-	on_program: tokio::sync::watch::Receiver<OnProgram>,
 	broadcast: moq_net::broadcast::Producer,
 	studio: Catalog,
 	catalog: moq_mux::catalog::Producer,
@@ -385,7 +253,6 @@ impl<'a> Listing<'a> {
 			claim,
 			kind: publish.kind.clone(),
 			sessions: publish.sessions.clone(),
-			on_program: publish.on_program.subscribe(),
 			broadcast: publish.broadcast.clone(),
 			studio: publish.catalog.clone(),
 			catalog,
@@ -524,33 +391,19 @@ impl<E: Encode> Encoding<E> {
 	}
 
 	/// Drain the open encoder, then count a session for the next one before it
-	/// asks the GPU, `spare` when only a replay would use it, to
-	/// [open](Self::open) it in. Fails when [capped](Sessions::capped)
-	/// sessions are all open, or, for a spare one, while the program reclaims.
-	pub fn hold(&mut self, spare: bool) -> Result<Session, Error> {
+	/// asks the GPU to [open](Self::open) it in. Fails when
+	/// [capped](Sessions::capped) sessions are all open.
+	pub fn hold(&mut self) -> Result<Session, Error> {
 		self.drain()?;
-		self.sessions.hold(spare)
+		self.sessions.hold()
 	}
 
 	/// Encode with `encoder`, in the `session` [held](Self::hold) for it, from
 	/// here on.
-	pub fn open(&mut self, mut session: Session, encoder: E) -> Result<(), Error> {
+	pub fn open(&mut self, session: Session, encoder: E) -> Result<(), Error> {
 		self.drain()?;
-		session.opened = true;
 		self.encoder = Some((encoder, session));
 		Ok(())
-	}
-
-	/// Whether the open encoder is a replay's, which the program may reclaim.
-	fn spare(&self) -> bool {
-		self.encoder.as_ref().is_some_and(|(_, session)| session.spare)
-	}
-
-	/// Mark the open encoder as a replay's, or not.
-	fn set_spare(&mut self, spare: bool) {
-		if let Some((_, session)) = &mut self.encoder {
-			session.set_spare(spare);
-		}
 	}
 
 	/// Encode `frame` and publish what the encoder hands back.
@@ -601,8 +454,7 @@ impl<E: Encode> Encoding<E> {
 			.flush()
 			.map_err(Error::from)
 			.and_then(|()| publish_ready(&mut encoder, producer));
-		// The GPU takes the session back before it counts as given back, so a
-		// replay that the count wakes to reopen finds it free.
+		// Drop the encoder before giving its session back to the pool.
 		drop(encoder);
 		drop(session);
 		drained
@@ -662,34 +514,22 @@ impl<E: Encode> Drop for Encoding<E> {
 	}
 }
 
-/// A captured or replayed source's video, encoded frame by frame as it is
-/// shown, while it is used.
-pub(crate) struct Video<'a> {
+/// A captured or decoded source's video, encoded while its track is read.
+pub(crate) struct Video {
 	track: Encoding,
-	claim: &'a Claim,
-	/// The sources on program.
-	on_program: tokio::sync::watch::Receiver<OnProgram>,
 	config: moq_video::encode::Config,
 	clock: moq_mux::Clock,
 	/// Where the capture's private timeline starts on the studio clock, in
 	/// microseconds, taken at the first frame unless [anchored](Self::anchor).
 	epoch: Option<u128>,
-	/// The encoder closed for the program's [reclaim](Sessions::reclaim),
-	/// until it reopens.
-	reclaimed: bool,
-	/// How many encoders had closed before the GPU refused a reclaimed one
-	/// reopening, which waits until another closes. Not how many were open:
-	/// another replay's session the GPU already holds counts only once its
-	/// open returns, so the refused one could wait for fewer than ever are.
-	refused: Option<u64>,
 }
 
-impl<'a> Video<'a> {
+impl Video {
 	/// Advertise a rendition for pictures of `size`. Opens a throwaway encoder
 	/// to learn exactly what the real one will write, so a machine that cannot
 	/// encode the picture at all fails here with the reason.
 	pub(crate) async fn new(
-		listing: &Listing<'a>,
+		listing: &Listing<'_>,
 		size: moq_video::Size,
 		framerate: moq_video::FrameRate,
 		color: Option<moq_video::Color>,
@@ -707,13 +547,9 @@ impl<'a> Video<'a> {
 		let producer = moq_video::encode::Publisher::new(track, reserved, rendition)?;
 		Ok(Self {
 			track: Encoding::new(producer, listing.sessions.clone()),
-			claim: listing.claim,
-			on_program: listing.on_program.clone(),
 			config,
 			clock: listing.studio.clock(),
 			epoch: None,
-			reclaimed: false,
-			refused: None,
 		})
 	}
 
@@ -731,10 +567,9 @@ impl<'a> Video<'a> {
 	}
 
 	/// Restamp `frame` onto the program's clock, and encode and publish it
-	/// while the source is used: shown on program, or its track read. The
-	/// encoder opens on the first frame used and closes while none is, marking
-	/// the gap, and reopens when the picture's size or color space changes,
-	/// which moves the rendition to a new track.
+	/// while something reads its track. The encoder opens on the first frame
+	/// a reader wants and closes when the last reader leaves, marking the gap.
+	/// A change of size or color space reopens it on a new track.
 	pub(crate) fn encode(&mut self, frame: &mut moq_video::Frame) -> Result<(), Error> {
 		let captured = frame.timestamp.as_micros().map_err(moq_video::Error::from)?;
 		let epoch = match self.epoch {
@@ -746,7 +581,7 @@ impl<'a> Video<'a> {
 		};
 		frame.timestamp = moq_net::Timestamp::from_micros((epoch + captured) as u64).map_err(moq_video::Error::from)?;
 
-		if !self.wanted() {
+		if !self.track.watched() {
 			return self.release();
 		}
 
@@ -760,64 +595,15 @@ impl<'a> Video<'a> {
 			self.track.drain()?;
 		}
 		if !self.track.is_open() {
-			let closed = self.track.sessions.0.borrow().closed;
-			let spare = !self.track.watched();
-			let opened = self.track.hold(spare).and_then(|session| {
-				let encoder = moq_video::encode::Encoder::new(&self.config)?;
-				self.track.open(session, encoder)
-			});
-			match opened {
-				Ok(()) => {
-					self.reclaimed = false;
-					self.refused = None;
-				}
-				// A reclaim began since it was wanted: it stays closed for the
-				// program, and reopens once the reclaim ends.
-				Err(Error::Reclaimed) => {
-					self.reclaimed = true;
-					return Ok(());
-				}
-				// Its session went to the program, so it waits for one given
-				// back rather than failing.
-				Err(err) if self.reclaimed => {
-					tracing::warn!(source = %self.claim.name, %err, "waiting for an encode session");
-					self.refused = Some(closed);
-					return Ok(());
-				}
-				Err(err) => return Err(err),
-			}
+			let session = self.track.hold()?;
+			let encoder = moq_video::encode::Encoder::new(&self.config)?;
+			self.track.open(session, encoder)?;
 		}
-		self.track.set_spare(!self.track.watched());
 		if frame.size() == size {
 			self.track.encode(frame)
 		} else {
 			self.track.encode(&frame.resize(size, &Default::default())?)
 		}
-	}
-
-	/// Whether the source is used: shown on program, or its track read.
-	fn used(&self) -> bool {
-		self.on_program.borrow().shown.contains(&self.claim.name) || self.track.watched()
-	}
-
-	/// Whether the encoder is to be open: while the source is used, but not
-	/// for a replay alone while the program reclaims its session, nor while
-	/// waiting for a session given back since the GPU refused one.
-	fn wanted(&self) -> bool {
-		let watched = self.track.watched();
-		if !watched && !self.on_program.borrow().shown.contains(&self.claim.name) {
-			return false;
-		}
-		let sessions = self.track.sessions.0.borrow();
-		(watched || sessions.reclaims == 0) && self.refused.is_none_or(|closed| sessions.closed > closed)
-	}
-
-	/// Whether the encoder is not as [`wanted`](Self::wanted): open or closed
-	/// when it should not be, or open and marked a replay's while read, or
-	/// the other way around, which a reclaim would misjudge.
-	fn unsettled(&self) -> bool {
-		let wanted = self.wanted();
-		wanted != self.track.is_open() || (wanted && self.track.spare() == self.track.watched())
 	}
 
 	/// Wait until the encoder is not as wanted, so a source that delivers
@@ -828,18 +614,14 @@ impl<'a> Video<'a> {
 	/// [`release`]: Self::release
 	pub(crate) async fn settle(&self) {
 		let mut demand = self.track.demand();
-		let mut on_program = self.on_program.clone();
-		on_program.mark_unchanged();
-		let mut sessions = self.track.sessions.0.subscribe();
-		while !self.unsettled() {
-			// The first look at the demand reports it as it is now.
-			tokio::select! {
-				changed = on_program.changed() => if changed.is_err() { std::future::pending::<()>().await },
-				wanted = demand.wanted_changed() => if wanted.is_err() { std::future::pending::<()>().await },
-				// Never fails: the track holds the sender.
-				_ = sessions.changed() => {}
+		// The first change reports the current demand. Once closed, the
+		// track cannot gain another reader.
+		while let Ok(wanted) = demand.wanted_changed().await {
+			if wanted != self.track.is_open() {
+				return;
 			}
 		}
+		std::future::pending().await
 	}
 
 	/// Whether the encoder is open.
@@ -857,19 +639,11 @@ impl<'a> Video<'a> {
 		self.epoch = None;
 	}
 
-	/// Close the encoder while it is not [wanted](Self::wanted), marking the
-	/// gap, which gives the encode session back, or else mark it a replay's
-	/// or not, as whether its track is read says.
+	/// Close the encoder once the last reader leaves, marking the gap.
 	pub(crate) fn release(&mut self) -> Result<(), Error> {
-		if !self.track.is_open() {
+		if !self.track.is_open() || self.track.watched() {
 			return Ok(());
 		}
-		if self.wanted() {
-			self.track.set_spare(!self.track.watched());
-			return Ok(());
-		}
-		// Still used, so it closed for the program.
-		self.reclaimed = self.used();
 		self.track.discontinuity()
 	}
 
@@ -881,13 +655,6 @@ impl<'a> Video<'a> {
 			self.track.cut()?;
 		}
 		Ok(())
-	}
-
-	/// Mark a break, such as a gap in a replay: what follows does not continue
-	/// what came before, and a viewer arriving during it waits for what follows
-	/// rather than being served the last picture as if it were live.
-	pub(crate) fn discontinuity(&mut self) -> Result<(), Error> {
-		self.track.discontinuity()
 	}
 
 	/// End the track unfinished.
@@ -905,44 +672,37 @@ fn encodable(size: moq_video::Size) -> moq_video::Size {
 /// A captured or played source's sound, encoded as Opus while the source is
 /// used, as captured or decoded: before the gain and mute the program mix
 /// applies to it.
-pub(crate) struct Audio<'a> {
+pub(crate) struct Audio {
 	/// Taken only as the track ends.
 	producer: Option<moq_audio::encode::Producer>,
-	claim: &'a Claim,
-	/// The sources on program.
-	on_program: tokio::sync::watch::Receiver<OnProgram>,
 	clock: moq_mux::Clock,
 	/// Whether sound went to the encoder since the source last went out of
 	/// use, so leaving use marks one gap.
 	encoding: bool,
 }
 
-impl<'a> Audio<'a> {
+impl Audio {
 	/// Advertise an Opus rendition of interleaved `f32` sound in `input`'s
 	/// sample rate and layout.
-	pub(crate) fn new(listing: &Listing<'a>, input: moq_audio::encode::Input) -> Result<Self, Error> {
+	pub(crate) fn new(listing: &Listing<'_>, input: moq_audio::encode::Input) -> Result<Self, Error> {
 		let mut options = moq_audio::encode::Options::default();
 		options.config = moq_audio::encode::Config::from_input(moq_audio::encode::Codec::Opus, &input);
 		let broadcast = listing.broadcast.clone();
 		let producer = moq_audio::encode::Producer::new(&broadcast, listing.catalog.clone(), input, &options)?;
 		Ok(Self {
 			producer: Some(producer),
-			claim: listing.claim,
-			on_program: listing.on_program.clone(),
 			clock: listing.studio.clock(),
 			encoding: false,
 		})
 	}
 
 	/// Encode and publish `samples`, whose first was captured or sounds at
-	/// `captured`, while the source is used: heard on program, or its track
-	/// read. `gap` says sound was lost just before them. Leaving use marks a
-	/// gap, and the sound after one is stamped afresh, so the track's timeline
-	/// holds it.
+	/// `captured`, while its track is read. `gap` says sound was lost just
+	/// before them. Losing the last reader also marks a gap. The next sound
+	/// gets a fresh timestamp so the track's timeline includes the gap.
 	pub(crate) fn write(&mut self, samples: &[f32], captured: kio::clock::Instant, gap: bool) -> Result<(), Error> {
 		let producer = self.producer.as_mut().expect("open until it ends");
-		let used = self.on_program.borrow().heard.contains(&self.claim.name) || producer.demand().wanted();
-		if !used {
+		if !producer.demand().wanted() {
 			if std::mem::take(&mut self.encoding) {
 				producer.discontinuity()?;
 			}
@@ -975,7 +735,7 @@ impl<'a> Audio<'a> {
 	}
 }
 
-impl Drop for Audio<'_> {
+impl Drop for Audio {
 	/// End the track cleanly, after publishing what the encoder still holds.
 	fn drop(&mut self) {
 		// A finish that fails leaves the track unfinished.
@@ -1037,7 +797,7 @@ mod tests {
 
 	use super::*;
 	use crate::collection::{Collection, Rgba, Source};
-	use crate::source::test::{context, local, start, until, until_published, until_time, video};
+	use crate::source::test::{context, local, start, until, until_published, until_time};
 	use crate::source::{Sources, Status};
 
 	/// Where sources publish, its catalog, and a reader of its broadcast.
@@ -1046,30 +806,6 @@ mod tests {
 		let publish = Publish::new(clock, moq_video::encode::Backend::Auto, Sessions::default()).unwrap();
 		let (catalog, consumer) = (publish.catalog.clone(), publish.consume());
 		(publish, catalog, consumer)
-	}
-
-	/// A session an encoder opened in, such as the program's, standing in for
-	/// one held on the GPU.
-	fn opened(sessions: &Sessions) -> Session {
-		let mut session = sessions.hold(false).unwrap();
-		session.opened = true;
-		session
-	}
-
-	/// On program with only `name`'s picture shown.
-	fn shown(name: &str) -> OnProgram {
-		OnProgram {
-			shown: [name.to_string()].into(),
-			..Default::default()
-		}
-	}
-
-	/// On program with only `name`'s sound heard.
-	fn heard(name: &str) -> OnProgram {
-		OnProgram {
-			heard: [name.to_string()].into(),
-			..Default::default()
-		}
 	}
 
 	/// Walk a media source playing a 10 fps clip through `count` of its play's
@@ -1224,10 +960,6 @@ mod tests {
 			let dir = tempfile::tempdir().unwrap();
 			std::fs::write(dir.path().join("bed.mkv"), crate::media::tests::CLIP).unwrap();
 			let (publish, catalog, consumer) = studio();
-			publish.set_on_program(OnProgram {
-				shown: ["bed".to_string()].into(),
-				heard: ["bed".to_string()].into(),
-			});
 			let (mut context, _origin) = context(dir.path());
 			context.publish = Some(publish.clone());
 			let mut collection = Collection::new();
@@ -1286,10 +1018,8 @@ mod tests {
 		moq_video::Frame::new(timestamp, moq_video::Surface::I420(i420))
 	}
 
-	/// A captured picture encodes into its source's own listing only while the
-	/// source is used, shown on program or its track read, holding an encode
-	/// session only then, and one that changes size reopens the encoder rather
-	/// than failing the track.
+	/// A capture holds an encoder only while its track is read. A change of
+	/// size reopens the encoder without failing the track.
 	#[tokio::test]
 	async fn a_video_encodes_while_used() {
 		local(async {
@@ -1317,11 +1047,12 @@ mod tests {
 					let snapshot = listed(&catalog, |sources| width(sources) == Some(64)).await;
 					assert!(snapshot.video.renditions.is_empty(), "no source is a program rendition");
 
-					publish.set_on_program(shown("camera"));
+					let name = snapshot.ext.studio.sources["camera"].video.renditions.keys().next().unwrap();
+					let reader = consumer.track(name).unwrap().subscribe(None).await.unwrap();
 					for millis in [66, 100, 133] {
 						video.encode(&mut gray(small, millis)).unwrap();
 					}
-					assert_eq!((written(), publish.sessions.open()), (3, 1), "on program");
+					assert_eq!((written(), publish.sessions.open()), (3, 1), "subscribed");
 
 					let large = moq_video::Size::new(80, 60);
 					for millis in [166, 200] {
@@ -1330,11 +1061,12 @@ mod tests {
 					let snapshot = listed(&catalog, |sources| width(sources) == Some(80)).await;
 					assert_eq!(publish.sessions.open(), 1, "the resize closed the old encoder");
 
-					publish.set_on_program(Default::default());
+					drop(reader);
+					video.settle().await;
 					video.encode(&mut gray(large, 233)).unwrap();
-					assert_eq!((written(), publish.sessions.open()), (5, 0), "off program");
+					assert_eq!((written(), publish.sessions.open()), (5, 0), "unsubscribed");
 
-					// A reader, such as a recording, uses it too.
+					// A new recording opens the resized track.
 					let name = snapshot.ext.studio.sources["camera"].video.renditions.keys().next().unwrap();
 					let mut track = consumer.track(name).unwrap().subscribe(None).await.unwrap();
 					video.encode(&mut gray(large, 266)).unwrap();
@@ -1361,13 +1093,12 @@ mod tests {
 		.await;
 	}
 
-	/// A source leaving program gives its encode session back without waiting
-	/// on a picture, since a still screen delivers none, and one going on
-	/// program while closed says so, so its capture can bring a picture.
+	/// A still screen delivers no pictures while idle. Demand alone must
+	/// wake it to send a picture or give the encoder back.
 	#[tokio::test(start_paused = true)]
 	async fn a_video_follows_its_use_without_a_picture() {
 		local(async {
-			let (publish, _catalog, _consumer) = studio();
+			let (publish, _catalog, consumer) = studio();
 			let claim = publish.claim("display");
 			let listing = Listing::new(&claim, &publish).unwrap();
 			let framerate = moq_video::FrameRate::new(30, 1).unwrap();
@@ -1379,16 +1110,18 @@ mod tests {
 				kio::clock::timeout(wait, video.settle()).await.is_err(),
 				"unused and closed"
 			);
-			publish.set_on_program(shown("display"));
+			let catalog = listing.catalog.snapshot();
+			let name = catalog.video.renditions.keys().next().unwrap();
+			let reader = consumer.track(name).unwrap().subscribe(None).await.unwrap();
 			kio::clock::timeout(wait, video.settle())
 				.await
-				.expect("on program without a picture, so the capture brings one");
+				.expect("subscribed without a picture, so the capture brings one");
 			video.encode(&mut gray(size, 0)).unwrap();
 			assert_eq!(publish.sessions.open(), 1);
-			assert!(kio::clock::timeout(wait, video.settle()).await.is_err(), "on program");
+			assert!(kio::clock::timeout(wait, video.settle()).await.is_err(), "subscribed");
 
-			publish.set_on_program(Default::default());
-			kio::clock::timeout(wait, video.settle()).await.expect("off program");
+			drop(reader);
+			kio::clock::timeout(wait, video.settle()).await.expect("unsubscribed");
 			video.release().unwrap();
 			assert_eq!(publish.sessions.open(), 0);
 			assert!(kio::clock::timeout(wait, video.settle()).await.is_err(), "closed");
@@ -1397,7 +1130,7 @@ mod tests {
 			// lands on the program's clock now rather than a minute back.
 			kio::clock::sleep(std::time::Duration::from_secs(60)).await;
 			video.reopened();
-			publish.set_on_program(shown("display"));
+			let _reader = consumer.track(name).unwrap().subscribe(None).await.unwrap();
 			let now = publish.catalog.clock().now();
 			let mut picture = gray(size, 0);
 			video.encode(&mut picture).unwrap();
@@ -1406,76 +1139,7 @@ mod tests {
 		.await;
 	}
 
-	/// On a GPU at its session cap, the program reclaims a replay encoder's
-	/// session, even from a still screen that delivers no picture, and the
-	/// replay waits for a session given back rather than failing, then starts
-	/// over. One whose track is read keeps its encoder.
-	#[tokio::test(start_paused = true)]
-	async fn the_program_reclaims_a_replays_session() {
-		local(async {
-			let clock = moq_mux::Clock::new();
-			let sessions = Sessions::capped(1);
-			let publish = Publish::new(clock, moq_video::encode::Backend::Auto, sessions.clone()).unwrap();
-			let claim = publish.claim("display");
-			let listing = Listing::new(&claim, &publish).unwrap();
-			let framerate = moq_video::FrameRate::new(30, 1).unwrap();
-			let size = moq_video::Size::new(64, 48);
-			let mut video = Video::new(&listing, size, framerate, None).await.unwrap();
-			let wait = std::time::Duration::from_secs(1);
-			let settled = async |video: &Video<'_>| kio::clock::timeout(wait, video.settle()).await;
-
-			publish.set_on_program(shown("display"));
-			video.encode(&mut gray(size, 0)).unwrap();
-			assert_eq!((sessions.open(), sessions.spare()), (1, 1), "a replay's");
-			assert!(sessions.hold(false).is_err(), "at the cap");
-
-			let reclaim = sessions.reclaim();
-			settled(&video).await.expect("asked to close without a picture");
-			video.release().unwrap();
-			kio::clock::timeout(wait, reclaim.closed())
-				.await
-				.expect("the replay closed");
-			assert_eq!(sessions.open(), 0);
-			video.encode(&mut gray(size, 33)).unwrap();
-			assert_eq!(sessions.open(), 0, "none opens while the program reclaims");
-
-			let program = opened(&sessions);
-			drop(reclaim);
-			settled(&video).await.expect("wanted again");
-			video.encode(&mut gray(size, 66)).unwrap();
-			assert!(!video.is_open(), "refused, so it waits");
-			assert!(settled(&video).await.is_err(), "until a session is given back");
-			// Given back and taken again before the replay looks, as by another
-			// replay reopening first: it still tries, and waits again.
-			drop(program);
-			let sibling = opened(&sessions);
-			settled(&video)
-				.await
-				.expect("a session given back, even if taken again");
-			video.encode(&mut gray(size, 80)).unwrap();
-			assert!(!video.is_open(), "refused again, so it waits");
-			assert!(settled(&video).await.is_err(), "until another is given back");
-			drop(sibling);
-			settled(&video).await.expect("a session given back");
-			video.encode(&mut gray(size, 100)).unwrap();
-			assert_eq!((sessions.open(), sessions.spare()), (1, 1), "the replay starts over");
-
-			// Read, such as by a recording, it is no replay's alone.
-			let snapshot = listing.catalog.snapshot();
-			let name = snapshot.video.renditions.keys().next().unwrap();
-			let _track = publish.consume().track(name).unwrap().subscribe(None).await.unwrap();
-			let reclaim = sessions.reclaim();
-			settled(&video).await.expect("marked read without a picture");
-			video.release().unwrap();
-			kio::clock::timeout(wait, reclaim.closed())
-				.await
-				.expect("nothing to close");
-			assert_eq!((sessions.open(), sessions.spare()), (1, 0), "kept");
-		})
-		.await;
-	}
-
-	/// A source off program encodes only while its track is subscribed, such
+	/// A source encodes only while its track is subscribed, such
 	/// as by a recording, holding no encoder between subscribers.
 	#[tokio::test]
 	async fn an_unshown_video_encodes_while_subscribed() {
@@ -1508,9 +1172,7 @@ mod tests {
 
 					drop(group);
 					drop(track);
-					for _ in 0..100 {
-						tokio::task::yield_now().await;
-					}
+					video.settle().await;
 					video.encode(&mut gray(size, 66)).unwrap();
 					assert!(!video.track.is_open(), "the encoder closes once nobody subscribes");
 
@@ -1538,46 +1200,14 @@ mod tests {
 			.collect()
 	}
 
-	/// What a viewer of a finished track reads, in order: each packet's
-	/// timestamp, and `None` where the media stops for a gap.
-	async fn packets(
-		broadcast: &moq_net::broadcast::Consumer,
-		name: &str,
-		config: &hang::catalog::AudioConfig,
-	) -> Vec<Option<moq_net::Timestamp>> {
-		let subscription =
-			moq_net::track::Subscription::default()
-				.with_ranges([moq_net::track::Start::Live { min: None, max: None }.into()]);
-		let track = broadcast
-			.track(hang::catalog::Reference::track(config, name))
-			.unwrap()
-			.subscribe(subscription)
-			.await
-			.unwrap();
-		let container = moq_mux::catalog::hang::Wire::try_from(config).unwrap();
-		let mut reader = moq_mux::container::Consumer::new(track, container);
-		let mut read = Vec::new();
-		while let Some(next) = reader.read().await.unwrap() {
-			read.push(match next {
-				moq_mux::container::Read::Frame { frame, .. } => Some(frame.timestamp),
-				_ => None,
-			});
-		}
-		read
-	}
-
-	/// A microphone's sound encodes into its own listing only while the
-	/// source is used, heard on program or its track read, stamped on the
-	/// program's clock as it was captured. A gap in the capture, or the
-	/// source leaving use, is a gap on the track too, and a replay of it holds
-	/// what was encoded, refusing a span with nothing in it.
+	/// A microphone encodes only while its track is read, and starts
+	/// encoding again for the next subscriber after a gap.
 	#[tokio::test(start_paused = true)]
 	async fn an_audio_encodes_while_used() {
 		local(async {
 			let (publish, catalog, consumer) = studio();
 			let claim = publish.claim("mic");
 			let listing = Listing::new(&claim, &publish).unwrap();
-			let clock = publish.catalog.clock();
 			let written = || publish.stats().values().map(|rendition| rendition.frames).sum::<u64>();
 			let samples = tone();
 			let tick = std::time::Duration::from_millis(10);
@@ -1588,7 +1218,7 @@ mod tests {
 					let input = moq_audio::encode::Input::new(48_000, moq_audio::Layout::Stereo);
 					let mut audio = Audio::new(&listing, input).unwrap();
 					// A tenth of a second, captured as the clock goes.
-					let capture = async |audio: &mut Audio<'_>, gap: bool| {
+					let capture = async |audio: &mut Audio, gap: bool| {
 						for index in 0..10 {
 							audio.write(&samples, kio::clock::now(), gap && index == 0).unwrap();
 							kio::clock::sleep(tick).await;
@@ -1603,36 +1233,25 @@ mod tests {
 					let (name, config) = snapshot.ext.studio.sources["mic"].audio.renditions.first_key_value().unwrap();
 					assert_eq!(config.codec, hang::catalog::AudioCodec::Opus);
 					assert!(snapshot.audio.renditions.is_empty(), "no source is a program rendition");
-					let target = || crate::replay::Target {
-						broadcast: consumer.clone(),
-						video: None,
-						audio: Some((name.clone(), config.clone())),
-						end: clock.now(),
-					};
 
 					capture(&mut audio, false).await;
 					assert_eq!(written(), 0, "unused");
-					let refused = crate::replay::Take::new(&target(), std::time::Duration::from_secs(1));
-					assert!(refused.is_err(), "nothing to replay");
 
-					publish.set_on_program(heard("mic"));
-					let heard = clock.now();
+					let reader = consumer.track(name).unwrap().subscribe(None).await.unwrap();
 					capture(&mut audio, false).await;
-					assert!(written() > 0, "on program");
+					assert!(written() > 0, "subscribed");
 					// The capture lost half a second, which the track keeps.
 					kio::clock::sleep(std::time::Duration::from_millis(500)).await;
-					let resumed = clock.now();
 					capture(&mut audio, true).await;
-					let take = crate::replay::Take::new(&target(), std::time::Duration::from_secs(5)).unwrap();
 
-					// Off program, past the gap the first buffer marks.
-					publish.set_on_program(Default::default());
+					// The first buffer after the last reader leaves marks the gap.
+					drop(reader);
 					capture(&mut audio, false).await;
 					let before = written();
 					capture(&mut audio, false).await;
-					assert_eq!(written(), before, "off program");
+					assert_eq!(written(), before, "unsubscribed");
 
-					// A reader, such as a recording, uses it too.
+					// A new recording starts.
 					let mut track = consumer.track(name).unwrap().subscribe(None).await.unwrap();
 					capture(&mut audio, false).await;
 					assert!(written() > before, "read");
@@ -1643,20 +1262,6 @@ mod tests {
 						while group.read_frame().await.unwrap().is_some() {}
 					}
 
-					// The replay holds the sound from where the source went on
-					// program, a codec frame of priming aside, with the lost half
-					// second kept as a gap.
-					let (_, config) = take.audio.as_ref().unwrap();
-					let read = packets(&take.consume(), name, config).await;
-					let near = |at: moq_net::Timestamp, to: moq_net::Timestamp| {
-						at.as_micros().unwrap().abs_diff(to.as_micros().unwrap()) <= 20_000
-					};
-					let first = read.first().copied().flatten().expect("a packet first");
-					assert!(near(first, heard), "{first:?} for {heard:?}");
-					let gap = read.iter().position(Option::is_none).expect("a gap");
-					let after = read[gap + 1].expect("a packet after the gap");
-					assert!(near(after, resumed), "{after:?} for {resumed:?}");
-					assert!(read[..gap].iter().all(|at| at.is_some_and(|at| at < resumed)));
 				} => {}
 			}
 		})
@@ -1712,33 +1317,6 @@ mod tests {
 		}
 	}
 
-	/// A replay's session counts as spare from before its encoder asks the GPU,
-	/// so the program, on another thread, reclaims it and waits for it to
-	/// close, and none starts opening once a reclaim is under way.
-	#[tokio::test(start_paused = true)]
-	async fn a_replay_is_counted_before_it_opens() {
-		let sessions = Sessions::default();
-		let opening = sessions.hold(true).unwrap();
-		assert_eq!((sessions.open(), sessions.spare()), (1, 1), "a replay's, still opening");
-
-		let reclaim = sessions.reclaim();
-		assert!(matches!(sessions.hold(true), Err(Error::Reclaimed)), "no replay starts");
-		let program = sessions.hold(false).expect("the program's opens");
-		let wait = std::time::Duration::from_millis(10);
-		assert!(
-			kio::clock::timeout(wait, reclaim.closed()).await.is_err(),
-			"the opening replay is waited for"
-		);
-		// Refused by the GPU, say: it gives back nothing one refused could take,
-		// so a replay waiting for a session does not retry on its own failure.
-		drop(opening);
-		assert_eq!(sessions.0.borrow().closed, 0, "nothing given back");
-		kio::clock::timeout(wait, reclaim.closed()).await.expect("then closed");
-		drop(reclaim);
-		drop(sessions.hold(true).expect("a replay opens again"));
-		drop(program);
-	}
-
 	/// Records how many sessions are counted open as it closes.
 	struct Closing {
 		encoder: moq_video::encode::Encoder,
@@ -1774,8 +1352,8 @@ mod tests {
 		}
 	}
 
-	/// An encoder closes before its session counts as given back, so a replay
-	/// that the count wakes to reopen finds the GPU's session free.
+	/// An encoder closes before its session counts as given back, so another
+	/// encoder finds the GPU session free.
 	#[tokio::test]
 	async fn an_encoder_closes_before_its_session_is_given_back() {
 		let (publish, _catalog, _consumer) = studio();
@@ -1791,10 +1369,10 @@ mod tests {
 			.broadcast
 			.unique_track(".avc3", reserved.track_info(hang::catalog::PRIORITY.video));
 		let producer = moq_video::encode::Publisher::new(track, reserved, rendition).unwrap();
-		let sessions = Sessions::default();
+		let sessions = Sessions::capped(1);
 		let mut track = Encoding::new(producer, sessions.clone());
 		let open = Arc::new(Mutex::new(None));
-		let session = track.hold(false).unwrap();
+		let session = track.hold().unwrap();
 		track
 			.open(
 				session,
@@ -1806,9 +1384,11 @@ mod tests {
 			)
 			.unwrap();
 		track.encode(&gray(size, 0)).unwrap();
+		assert!(matches!(sessions.hold(), Err(Error::Sessions(1))));
 		track.drain().unwrap();
 		assert_eq!(*open.lock().unwrap(), Some(1), "still counted as it closed");
 		assert_eq!(sessions.open(), 0, "given back after");
+		assert!(sessions.hold().is_ok());
 	}
 
 	/// A pipelined encoder's last pictures land before a pause's gap rather
@@ -1841,7 +1421,7 @@ mod tests {
 		let mut reader = moq_mux::container::Consumer::new(subscriber, container);
 
 		let mut track = Encoding::new(producer, Sessions::default());
-		let session = track.hold(false).unwrap();
+		let session = track.hold().unwrap();
 		let encoder = moq_video::encode::Encoder::new(&config).unwrap();
 		track
 			.open(
@@ -1950,75 +1530,7 @@ mod tests {
 		.await;
 	}
 
-	/// A replay source on program encodes each replay onto its own track as it
-	/// shows, gaps included.
-	#[tokio::test(start_paused = true)]
-	async fn a_replay_is_published_as_it_plays() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (publish, catalog, consumer) = studio();
-			// On program, so its track encodes.
-			publish.set_on_program(shown("replay"));
-			let (mut context, _origin) = context(dir.path());
-			context.publish = Some(publish);
-			let mut collection = Collection::new();
-			collection.sources.insert("replay".into(), Source::Replay);
-			let mut sources = Sources::new(context);
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-
-			// The broadcast left out its second second, a gap in the span.
-			let (broadcast, video, _live) = video(Some(1)).await;
-			let target = crate::replay::Target {
-				broadcast: broadcast.consume(),
-				video: Some(video),
-				audio: None,
-				end: moq_net::Timestamp::from_micros(2_500_000).unwrap(),
-			};
-			let take = crate::replay::Take::new(&target, std::time::Duration::from_millis(2_500)).unwrap();
-			let feed = sources.get("replay").unwrap();
-			feed.replay(take, 1.0).unwrap();
-			// The track opens before the replay begins, so the clock stays put
-			// while the encoder opens.
-			let listed = until_published(feed, || {
-				let listed = catalog.snapshot().ext.studio.sources.remove("replay");
-				listed.filter(|listed| !listed.video.renditions.is_empty())
-			})
-			.await;
-			assert_eq!(feed.track(), Some(Status::Live));
-
-			// Into the gap, before the replay ends, a viewer reads the break.
-			let (name, config) = listed.video.renditions.iter().next().unwrap();
-			let track = consumer
-				.track(hang::catalog::Reference::track(config, name))
-				.unwrap()
-				.subscribe(
-					moq_net::track::Subscription::default().with_ranges([moq_net::track::Start::Live {
-						min: None,
-						max: None,
-					}
-					.into()]),
-				)
-				.await
-				.unwrap();
-			let container = moq_mux::catalog::hang::Wire::try_from(config).unwrap();
-			let mut track = moq_mux::container::Consumer::new(track, container);
-			let begin = until(|| feed.run().begun).await;
-			until_time(begin.saturating_add(std::time::Duration::from_millis(1_500))).await;
-			let now = kio::Waiter::noop();
-			until_published(feed, || match track.poll_read(&now) {
-				std::task::Poll::Ready(read) => match read.unwrap().expect("open while the replay plays") {
-					moq_mux::container::Read::End { .. } | moq_mux::container::Read::Gap { .. } => Some(()),
-					_ => None,
-				},
-				std::task::Poll::Pending => None,
-			})
-			.await;
-		})
-		.await;
-	}
-
-	/// A media source on program encodes its pictures onto its own track as
+	/// A subscribed media source encodes its pictures onto its own track as
 	/// they show, on one timeline when it plays again from its start.
 	#[tokio::test(start_paused = true)]
 	async fn a_media_file_is_published_on_one_timeline() {
@@ -2026,7 +1538,6 @@ mod tests {
 			let dir = tempfile::tempdir().unwrap();
 			std::fs::write(dir.path().join("clip.mkv"), crate::media::tests::CLIP).unwrap();
 			let (publish, catalog, consumer) = studio();
-			publish.set_on_program(shown("clip"));
 			let sessions = publish.sessions.clone();
 			let (mut context, _origin) = context(dir.path());
 			context.publish = Some(publish.clone());
@@ -2065,6 +1576,9 @@ mod tests {
 				.unwrap();
 			let container = moq_mux::catalog::hang::Wire::try_from(config).unwrap();
 			let mut track = moq_mux::container::Consumer::new(track, container);
+			// The first play may already have handed its first picture to
+			// the compositor before the recording subscribed.
+			feed.play().unwrap();
 
 			// Half way, five pictures in, it starts over, and plays to its end.
 			let first = pictures(feed, 0, 5).await;
@@ -2099,25 +1613,21 @@ mod tests {
 				stamps[0]
 			);
 
-			// Ended, it shows nothing new, yet gives its session back once off
-			// program and unread.
-			assert_eq!(sessions.open(), 1, "on program");
+			// Even with no new pictures, it releases its session when the reader leaves.
+			assert_eq!(sessions.open(), 1, "subscribed");
 			drop(track);
-			publish.set_on_program(Default::default());
 			until(|| (sessions.open() == 0).then_some(())).await;
 		})
 		.await;
 	}
 
-	/// A music bed the program mix plays encodes its sound, while its
-	/// pictures, which no scene on air shows, encode nothing until one does.
+	/// Subscribing to a media file's sound alone starts no video encoder.
 	#[tokio::test(start_paused = true)]
-	async fn a_heard_media_file_encodes_only_its_sound() {
+	async fn audio_and_video_follow_their_own_subscribers() {
 		local(async {
 			let dir = tempfile::tempdir().unwrap();
 			std::fs::write(dir.path().join("bed.mkv"), crate::media::tests::CLIP).unwrap();
-			let (publish, catalog, _consumer) = studio();
-			publish.set_on_program(heard("bed"));
+			let (publish, catalog, consumer) = studio();
 			let sessions = publish.sessions.clone();
 			let (mut context, _origin) = context(dir.path());
 			context.publish = Some(publish.clone());
@@ -2142,18 +1652,13 @@ mod tests {
 			let audio = listed.audio.renditions.keys().next().unwrap().clone();
 			let video = listed.video.renditions.keys().next().unwrap().clone();
 			let written = |id: &str| publish.stats().get(id).map_or(0, |rendition| rendition.frames);
-
+			let _sound = consumer.track(&audio).unwrap().subscribe(None).await.unwrap();
 			pictures(feed, 0, 4).await;
 			until_published(feed, || (written(&audio) > 0).then_some(())).await;
-			assert_eq!(written(&video), 0, "heard, not shown");
+			assert_eq!(written(&video), 0, "only audio subscribed");
 			assert_eq!(sessions.open(), 0, "no encoder for the pictures");
 
-			// Shown too, its pictures encode as they play, past what a
-			// pipelined encoder holds back.
-			publish.set_on_program(OnProgram {
-				shown: ["bed".to_string()].into(),
-				heard: ["bed".to_string()].into(),
-			});
+			let _pictures = consumer.track(&video).unwrap().subscribe(None).await.unwrap();
 			pictures(feed, 4, 6).await;
 			until_published(feed, || (written(&video) > 0).then_some(())).await;
 		})
@@ -2169,7 +1674,6 @@ mod tests {
 			let dir = tempfile::tempdir().unwrap();
 			std::fs::write(dir.path().join("bed.mkv"), crate::media::tests::UNEVEN).unwrap();
 			let (publish, catalog, consumer) = studio();
-			publish.set_on_program(heard("bed"));
 			let (mut context, _origin) = context(dir.path());
 			context.publish = Some(publish.clone());
 			let mut collection = Collection::new();
@@ -2204,6 +1708,7 @@ mod tests {
 			let container = moq_mux::catalog::hang::Wire::try_from(config).unwrap();
 			let mut track = moq_mux::container::Consumer::new(track, container);
 			// Two and a half loops of a second, each with half a second of sound.
+			sources.get("bed").unwrap().play().unwrap();
 			let begun = pictures(sources.get("bed").unwrap(), 0, 25).await;
 			let now = kio::Waiter::noop();
 			let mut stamps = Vec::new();

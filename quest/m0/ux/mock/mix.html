@@ -170,7 +170,6 @@ const SND=[
  {id:'music',n:'Music',ic:I('music','sm'),bg:'#23a468',l:38,r:41,pk:48,t:45,db:'-14.0',s:'dv-'},
  {id:'voice',n:'Voice chat',ic:I('bubble','sm'),bg:'#6b5cf0',m:1,l:0,r:0,pk:-1,t:14,db:'0.0',s:'-d-'},
  {id:'guest',n:'Guest',ic:I('users','sm'),bg:'#c2569b',l:54,r:52,pk:63,t:10,db:'+1.5',s:'dvd'},
- {id:'replay',n:'Replay',ic:I('rewind','sm'),bg:'#3a3a46',l:0,r:0,pk:-1,t:14,db:'0.0',s:'dvd'},
 ];
 const MS=[
  {id:'S',n:'Stream',pg:1,tag:'<span class="mtag air">Stream hears this</span>',l:74,r:72,pk:84,t:14,db:'0.0',s:'xd-'},
@@ -245,7 +244,7 @@ const matrix=()=>`<div class="mxw"><div class="mx">
   <div class="dv"><span class="cap">Audio scenes</span><span class="help">An audio scene can be sent into another. A sound still plays once, however it gets there.</span></div>
   ${MS.map(m=>mrow({...m,ms:1})).join('')}
   <div class="ft nm" style="font-weight:500">Hears</div><div class="ft"></div>
-  <div class="ft c pg">5 sounds</div><div class="ft c">1 sound and Stream</div><div class="ft c">4 sounds</div><div class="ft c"></div>
+  <div class="ft c pg">4 sounds</div><div class="ft c">1 sound and Stream</div><div class="ft c">3 sounds</div><div class="ft c"></div>
 </div></div>`;
 
 const V={

@@ -28,10 +28,8 @@ Implementation steps:
 - Delete `Hold` (`rs/moq-scene/src/playout.rs:71`), `follow` (`:134`), `gone`
   (`:151`), and the broadcast path of `Writer` (`:161`). Replace `play_video`'s
   (`rs/moq-scene/src/source.rs:1858`) use of `Hold` with `sync::Track` directly
-  (or `sync`'s own notification if provided). Keep `Writer`'s exact path only if media/replay
-  sources still need it (noting
-  [Delete Replay, Clips, Markers, and the REVIEW page](/quest/m0/prune/drop-replay-review-markers.md)
-  removes replay sources).
+  (or `sync`'s own notification if provided). Keep `Writer`'s exact path only
+  if media sources still need it.
 - Move the stretch, write-lead, and "a sound stall leaves the pictures on their
   moments" tests onto the library path, or delete duplicates already covered by
   `moq-audio`'s `playout` tests.

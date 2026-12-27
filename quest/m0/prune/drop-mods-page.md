@@ -19,7 +19,7 @@ niche features are deleted, `MODS` is unnecessary indirection.
   `justfile`. Drop `image`'s `webp` feature from `rs/moq-studio/Cargo.toml` if
   unused elsewhere.
 - Remove `Page::Mods` from the title bar (leaving the unified Studio workspace
-  with no top-level page tabs once MIX, REVIEW, and GRAPH are also gone).
+  with no top-level page tabs once MIX is also gone).
 - Expose **Guest rooms** directly in Settings > Guests (showing Add's **Guest**
   button whenever a room is configured, or always available to invite once set
   up) and **Both formats** directly in Settings > Show. Put
@@ -35,4 +35,3 @@ niche features are deleted, `MODS` is unnecessary indirection.
 ## Required
 
 - [Audio is layers](/quest/m0/ux/audio-layers.md) - removes Audio scenes and the MIX page
-- [Delete Replay, Clips, Markers, and the REVIEW page](/quest/m0/prune/drop-replay-review-markers.md) - removes Replay and REVIEW mod

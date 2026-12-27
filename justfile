@@ -165,7 +165,7 @@ mod-pictures:
     #!/usr/bin/env bash
     set -euo pipefail
     declare -A views=(
-        [guests]=add_guests [audio]=mix [review]=review_picked
+        [guests]=add_guests [audio]=mix
         [formats]=build_dual
     )
     mkdir -p target

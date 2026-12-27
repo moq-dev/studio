@@ -521,7 +521,6 @@ pub(super) fn kind(collection: &Collection, name: &str) -> Icon {
 		Some(Source::Color { .. }) => Icon::Color,
 		Some(Source::Broadcast { .. }) => Icon::Broadcast,
 		Some(Source::Scene { .. }) => Icon::Scene,
-		Some(Source::Replay) => Icon::Replay,
 		_ => Icon::Image,
 	}
 }
@@ -541,7 +540,6 @@ pub(super) fn words(collection: &Collection, name: &str) -> String {
 		Some(Source::Color { color }) => format!("Color {color}"),
 		Some(Source::Broadcast { path }) => format!("Broadcast {path}"),
 		Some(Source::Scene { scene }) => format!("Scene {scene}"),
-		Some(Source::Replay) => "Replay".to_string(),
 		_ => "Nothing".to_string(),
 	};
 	let count = collection

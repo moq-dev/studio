@@ -68,9 +68,6 @@ hang = { workspace = true }
 # The system's Videos folder, where a show kept in the app's storage records:
 # XDG user dirs on Linux, Movies on macOS, the known folder on Windows.
 dirs = "6.0"
-# A marker session's name, so two studios on one show never share a file.
-# Already in the graph.
-getrandom = "0.4"
 # Stamps a recording's file name with when it started. Already in the graph
 # through moq-scene's humantime-serde.
 humantime = { workspace = true }
@@ -92,9 +89,6 @@ moq-net = { workspace = true }
 moq-scene = { workspace = true }
 moq-tokio = { workspace = true }
 moq-video = { workspace = true }
-# A recording's length, from its movie header; the version moq-mux writes it
-# with.
-mp4-atom = "0.17.0"
 # A picture pasted from the clipboard, kept as a file beside the show.
 png = "0.18"
 pollster = { workspace = true }
@@ -152,9 +146,8 @@ x11rb = { version = "0.13", features = ["xkb"] }
 zbus-secret-service-keyring-store = { version = "1.0", features = ["rt-tokio-crypto-rust"] }
 
 [target.'cfg(unix)'.dependencies]
-# The room left on the recordings folder's disk, and whose process is on the
-# other end of `--control`'s socket. moq-scene's release.
-rustix = { version = "1", features = ["fs", "process"] }
+# The process is on the other end of `--control`'s socket.
+rustix = { version = "1", features = ["process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Whether the system asks apps to reduce motion, for the effects. eframe's
@@ -193,8 +186,8 @@ objc2-system-extensions = "0.3"
 cef-dll-sys = { version = "156.3", features = ["sandbox"], optional = true }
 # Which virtual key the foreground window's layout puts on each key, so a
 # hotkey registers the key pressed, and whether the system asks apps to
-# reduce motion, for the effects, the room left on the recordings folder's
-# disk, opening that folder, and writing to the terminal it was started from.
+# reduce motion for the effects, plus opening a folder and writing to the
+# terminal the studio was started from.
 windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
@@ -218,6 +211,8 @@ png = "0.18"
 resvg = { version = "0.50", default-features = false }
 
 [dev-dependencies]
+# Inspect the MP4 files that recording tests write.
+mp4-atom = "0.17.0"
 egui_kittest = { version = "0.36", features = ["eframe", "wgpu"] }
 hang = { workspace = true, features = ["async"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

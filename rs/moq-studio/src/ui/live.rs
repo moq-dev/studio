@@ -1132,10 +1132,6 @@ impl Panels {
 			(_, _) => "Saved. The next recording goes there.",
 		}
 		.to_string();
-		// The recorder moved with the save, which REVIEW's shelf follows.
-		if before.recordings() != saved.recordings() {
-			self.review.shelve(&self.engine, &self.runtime);
-		}
 		// Each form takes the file as saved into every field it holds no edit
 		// to, and tries its edits again, since what refused one, such as a
 		// relay guests join through, may have changed. The form whose save

@@ -6,7 +6,6 @@
 use egui::{Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
 use super::drop::Landing;
-use super::review::cover;
 use super::*;
 
 /// A card's height.
@@ -675,7 +674,7 @@ impl Panels {
 		cards(ui, "show", &shown)
 	}
 
-	/// Other scenes, replay if enabled, and broadcasts no layer shows.
+	/// Other scenes and broadcasts no layer shows.
 	/// The exception is a joined room's guest, whose broadcasts the
 	/// Guest picker holds.
 	fn the_show(&self) -> Vec<Entry> {
@@ -700,10 +699,6 @@ impl Panels {
 				};
 				shown.push(new(Icon::Scene, &scene.name, "Scene", source));
 			}
-		}
-		let mods = &self.controls.mods;
-		if mods.on(Mod::Review) {
-			shown.push(new(Icon::Replay, "Replay", "The replay as it plays", Source::Replay));
 		}
 		// Such as a guest's while the room is down, which removing its last
 		// layer keeps, since nothing else in Add makes it again.
@@ -1182,6 +1177,21 @@ impl Panels {
 		}
 		let card = picture.dnd_release_payload::<Card>()?;
 		Some(((*card).clone(), landing))
+	}
+}
+
+/// The part of a texture that covers a room of a different shape, centered.
+fn cover(texture: Vec2, room: Vec2) -> Rect {
+	let (texture, room) = (texture.x / texture.y.max(1.0), room.x / room.y.max(1.0));
+	match texture > room {
+		true => {
+			let width = room / texture;
+			Rect::from_min_max(pos2((1.0 - width) / 2.0, 0.0), pos2((1.0 + width) / 2.0, 1.0))
+		}
+		false => {
+			let height = texture / room;
+			Rect::from_min_max(pos2(0.0, (1.0 - height) / 2.0), pos2(1.0, (1.0 + height) / 2.0))
+		}
 	}
 }
 

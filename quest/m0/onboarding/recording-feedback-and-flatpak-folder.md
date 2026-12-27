@@ -4,16 +4,12 @@
 
 Every recording end state (`Saved`, `Empty`, or `Failed`) is visibly reported
 in the studio window — showing the saved filename with an **Open folder**
-action on success and an explicit error message on failure or empty output —
-without depending on the `REVIEW` page, and Linux Flatpak desktop launches use
+action on success and an explicit error message on failure or empty output.
+Linux Flatpak desktop launches use
 the app-storage default recording folder without permanently locking Settings >
 Recording's **Change** button.
 
-Non-goals: simplifying local recording internals to single-program fMP4
-(handled by
-[Simplify local recording to single-program fMP4 and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md))
-or deleting the `REVIEW` page itself (handled by
-[Delete Replay, Clips, Markers, and the REVIEW page](/quest/m0/prune/drop-replay-review-markers.md)).
+[Simplify local recording](/quest/m0/prune/simplify-recording-and-source-tracks.md) owns the move to single-program fMP4.
 
 ## Plan
 
@@ -25,18 +21,15 @@ migrating older `show.stream.toml` files on open).
 
 Why this matters (verified in code):
 
-- **Silent recording failures and zero completion feedback**: Across all of
-  `rs/moq-studio/src/ui*`, `record::Finished::Failed(why)` is currently read
-  only in `rs/moq-studio/src/ui/review.rs:1054` (off by default behind the
-  `REVIEW` mod, and slated for complete deletion in
-  [Delete Replay, Clips, Markers, and the REVIEW page](/quest/m0/prune/drop-replay-review-markers.md)).
+- **No completion feedback in the main window**. The Health window shows
+  failed files, but the user has to open it to check.
   The title-bar record button (`rs/moq-studio/src/ui/shell.rs:704`) filters out
   `status.done`, so whether a recording succeeded, produced no frames
   (`Finished::Empty`, deleting the file), or failed mid-session (disk full,
   encoder error, write failure -> `Finished::Failed`), the button silently
   flips from `■ 00:12` back to `● REC`. Clicking stop only toasts
   `"stopping the recording"` (`rs/moq-studio/src/controls.rs:511`); the user
-  never sees where the file landed or whether it failed.
+  gets no notification of the final outcome.
 - **Flatpak desktop menu permanently locks Settings > Recording**:
   `packaging/flatpak/live.kixel.studio.desktop:6` runs `moq-studio-desktop`
   (`packaging/flatpak/moq-studio-desktop.sh:6`:
@@ -68,16 +61,12 @@ Implementation steps:
        `Finished::Empty` files): show a toast naming the saved file (or saved
        file count on rollover/multi-file recordings) and destination folder,
        with a one-click **Open folder** button that opens the recordings
-       directory in the OS file manager (extracting/using a small folder-open
-       helper independent of `rs/moq-studio/src/shelf.rs`, which
-       `drop-replay-review-markers.md` deletes, and falling back to copying the
-       path if launching the file manager fails).
+       directory in the OS file manager with `crate::open::open`, falling back
+       to copying the path if launching the file manager fails.
      - **No failures and zero `Finished::Saved`** (all `Finished::Empty` or
        empty list): show a warning/error toast explaining that nothing was
        written (e.g., recording stopped before a video or audio frame was
        encoded) so the user is not left hunting for a deleted file.
-   - Ensure this reporting has zero dependency on `ui/review.rs`, `shelf.rs`,
-     or `Mod::Review` so it survives `drop-replay-review-markers.md` cleanly.
 2. **Default app-storage shows to `show::videos()` in `Saved::folder`, fix Settings > Recording copy, and remove the Flatpak wrapper (`rs/moq-studio/src/stream.rs`, `rs/moq-studio/src/show.rs`, `rs/moq-studio/src/ui/settings.rs`, `packaging/flatpak/*`)**:
    - Make `show::in_storage` `pub(crate)` and update `Saved::folder(&self, scene: &Path)`
      (`rs/moq-studio/src/stream.rs:109`) so when `self.recordings` is `None`
@@ -114,8 +103,7 @@ Implementation steps:
      and without `recordings` set) and standalone scene files, Settings >
      Recording hiding `"Beside the show"` for app-storage shows, plus UI
      harness tests verifying `Finished::Saved`, mixed `Saved` + `Empty`, all
-     `Empty`, and `Finished::Failed` notifications appear with `Mod::Review`
-     off.
+     `Empty`, and `Finished::Failed` notifications appear with all mods off.
    - Because `packaging/flatpak/*` changes, dispatch `flatpak.yml` on the PR
      branch before landing per `CONTRIBUTING.md`.
 
@@ -129,6 +117,5 @@ surfaces the failure message visibly.
 
 ## Related
 
-- [Delete Replay, Clips, Markers, and the REVIEW page](/quest/m0/prune/drop-replay-review-markers.md) - removes the only current reader of `Finished::Failed` (`ui/review.rs:1054`)
 - [Simplify local recording to single-program fMP4 and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md) - simplifies recording muxing and file naming underneath `record::Status`
 - [Split monolithic README.md into doc/ and verify TOML scene examples](/quest/m0/dev-quality/docs-split-and-verification.md) - updates docs after Flatpak's desktop wrapper is removed

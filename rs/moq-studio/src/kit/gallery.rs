@@ -179,7 +179,6 @@ fn buttons(ui: &mut Ui) {
 		for pose in [Pose::Rest, Pose::Hover, Pose::Press] {
 			ui.add(Quick::new(Icon::Panic, "BRB", "Panic", 96.0).look(Look::Cue).pose(pose));
 		}
-		ui.add(Quick::new(Icon::Clip, "Clip", "Save clip", 96.0).pose(Pose::Rest));
 	});
 	caption(ui, "Pills");
 	ui.horizontal_wrapped(|ui| {

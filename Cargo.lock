@@ -4240,7 +4240,6 @@ dependencies = [
  "egui_kittest",
  "find-msvc-tools",
  "futures-util",
- "getrandom 0.4.4",
  "hang",
  "humantime",
  "humantime-serde",

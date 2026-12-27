@@ -192,7 +192,7 @@ impl Panels {
 		let mods = &self.controls.mods;
 		let on = |needs: Option<Mod>| needs.is_none_or(|needs| mods.on(needs));
 
-		for action in Action::listed(&state, &self.controls.mods) {
+		for action in Action::listed(&state) {
 			let name = match &action {
 				Action::Mute(name) if collection.audio.get(name).is_some_and(|audio| audio.muted) => {
 					format!("Unmute `{name}`")

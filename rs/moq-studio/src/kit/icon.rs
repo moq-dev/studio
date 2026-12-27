@@ -54,7 +54,6 @@ pub enum Icon {
 	Sound,
 	Muted,
 	Listen,
-	Clip,
 	Shown,
 	Hidden,
 	Panic,
@@ -76,7 +75,6 @@ pub enum Icon {
 	Live,
 	Layers,
 	Mix,
-	Review,
 	Lock,
 	Unlock,
 	Crop,
@@ -94,10 +92,8 @@ pub enum Icon {
 	Color,
 	Broadcast,
 	Scene,
-	Replay,
 	Folder,
 	Save,
-	Repaired,
 	Open,
 	Check,
 	Encoder,
@@ -113,8 +109,6 @@ pub enum Icon {
 	Info,
 	/// Opens the command palette.
 	Search,
-	/// A moment marked in the show.
-	Marker,
 	/// Opens the menu of what a pad or row can do.
 	More,
 }
@@ -122,7 +116,7 @@ pub enum Icon {
 impl Icon {
 	/// Every icon, for the gallery.
 	#[cfg(test)]
-	pub const ALL: [Self; 64] = [
+	pub const ALL: [Self; 59] = [
 		Self::Undo,
 		Self::Redo,
 		Self::Settings,
@@ -130,7 +124,6 @@ impl Icon {
 		Self::Sound,
 		Self::Muted,
 		Self::Listen,
-		Self::Clip,
 		Self::Shown,
 		Self::Hidden,
 		Self::Panic,
@@ -152,7 +145,6 @@ impl Icon {
 		Self::Live,
 		Self::Layers,
 		Self::Mix,
-		Self::Review,
 		Self::Lock,
 		Self::Unlock,
 		Self::Crop,
@@ -168,10 +160,8 @@ impl Icon {
 		Self::Color,
 		Self::Broadcast,
 		Self::Scene,
-		Self::Replay,
 		Self::Folder,
 		Self::Save,
-		Self::Repaired,
 		Self::Open,
 		Self::Check,
 		Self::Encoder,
@@ -185,7 +175,6 @@ impl Icon {
 		Self::Detach,
 		Self::Info,
 		Self::Search,
-		Self::Marker,
 		Self::More,
 	];
 
@@ -198,7 +187,6 @@ impl Icon {
 			Self::Sound => &atlas::ICON_VOLUME_2,
 			Self::Muted => &atlas::ICON_VOLUME_X,
 			Self::Listen => &atlas::ICON_HEADPHONES,
-			Self::Clip => &atlas::ICON_SCISSORS,
 			Self::Shown => &atlas::ICON_EYE,
 			Self::Hidden => &atlas::ICON_EYE_OFF,
 			Self::Panic => &atlas::ICON_SHIELD,
@@ -220,7 +208,6 @@ impl Icon {
 			Self::Live => &atlas::ICON_VIDEO,
 			Self::Layers => &atlas::ICON_LAYERS,
 			Self::Mix => &atlas::ICON_SLIDERS_VERTICAL,
-			Self::Review => &atlas::ICON_FILM,
 			Self::Lock => &atlas::ICON_LOCK,
 			Self::Unlock => &atlas::ICON_LOCK_OPEN,
 			Self::Crop => &atlas::ICON_CROP,
@@ -236,10 +223,8 @@ impl Icon {
 			Self::Color => &atlas::ICON_PALETTE,
 			Self::Broadcast => &atlas::ICON_RADIO_TOWER,
 			Self::Scene => &atlas::ICON_LAYERS,
-			Self::Replay => &atlas::ICON_REWIND,
 			Self::Folder => &atlas::ICON_FOLDER,
 			Self::Save => &atlas::ICON_DOWNLOAD,
-			Self::Repaired => &atlas::ICON_SHIELD,
 			Self::Open => &atlas::ICON_FOLDER_OPEN,
 			Self::Check => &atlas::ICON_CHECK,
 			Self::Encoder => &atlas::ICON_CPU,
@@ -253,7 +238,6 @@ impl Icon {
 			Self::Detach => &atlas::ICON_EXTERNAL_LINK,
 			Self::Info => &atlas::ICON_INFO,
 			Self::Search => &atlas::ICON_SEARCH,
-			Self::Marker => &atlas::ICON_FLAG,
 			Self::More => &atlas::ICON_ELLIPSIS,
 		}
 	}

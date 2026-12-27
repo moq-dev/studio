@@ -65,14 +65,12 @@ Changes (all independently verifiable in one clean PR):
      now-redundant `[dev-dependencies]` `image` entry (`:212`), and use
      `image::codecs::png::PngEncoder` at `rs/moq-studio/src/ui/drop.rs:497` and
      `rs/moq-studio/src/control.rs:1498`.
-   - Remove direct `pollster` (`Cargo.toml:48`, `rs/moq-studio/Cargo.toml:101`)
-     and replace the 5 call sites without triggering Tokio's nested-runtime
-     panic: call `runtime.block_on(...)` before `runtime.enter()` at
-     `main.rs:238` and `watch.rs:68` (if still present), call
-     `runtime.block_on(...)` at `shots.rs:660`, make `Gpu::render_state`
-     (`engine.rs:122`) async or call it outside `runtime.enter()`, and pass a
-     `tokio::runtime::Handle` into the dedicated encoder OS thread for
-     `engine.rs:3284` (`reclaim.closed()`).
+   - Remove direct `pollster` (`Cargo.toml:48`, `rs/moq-studio/Cargo.toml:86`)
+     and replace the four calls without nesting Tokio runtimes. Use
+     `runtime.block_on(...)` outside `runtime.enter()` at `main.rs:282` and
+     `shots.rs:559`, make `Gpu::render_state` (`engine.rs:119`) async or call
+     it outside `runtime.enter()`, and use Tokio for the screen test at
+     `devices/test.rs:32`.
    - Set `futures-util = { version = "0.3", default-features = false }`
      (`rs/moq-studio/Cargo.toml:139`) so Studio stops enabling `std`, `alloc`
      (`slab`), and `async-await-macro` (`futures-macro`) on `futures-util`

@@ -5,7 +5,6 @@ document.body.insertAdjacentHTML('afterbegin',String.raw`<svg width="0" height="
 <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
 <symbol id="sliders" viewBox="0 0 24 24"><path d="M6 4v8m0 4v4M12 4v3m0 4v9M18 4v10m0 4v2M4 14h4m2-5h4m2 7h4"/></symbol>
 <symbol id="users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.900 6.500 5.500M16 4.800a3.500 3.500 0 0 1 0 6.400M18.500 14.800c1.700.800 2.700 2.500 3 5.200"/></symbol>
-<symbol id="rewind" viewBox="0 0 24 24"><path d="M11 6 3 12l8 6V6ZM21 6l-8 6 8 6V6Z"/></symbol>
 <symbol id="wand" viewBox="0 0 24 24"><path d="m4 20 11-11m2-5v3m-1.500-1.500h3M20 11v2m-1-1h2M9 4v2M8 5h2"/></symbol>
 <symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/></symbol>
 <symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
@@ -16,7 +15,6 @@ document.body.insertAdjacentHTML('afterbegin',String.raw`<svg width="0" height="
 <symbol id="phones" viewBox="0 0 24 24"><path d="M4 14a8 8 0 0 1 16 0v4a2 2 0 0 1-2 2h-1v-6h3M4 14h3v6H6a2 2 0 0 1-2-2v-4Z"/></symbol>
 <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12s3.500-7 10-7 10 7 10 7-3.500 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
 <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
-<symbol id="clip" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.500 8 20 19M8.500 16 20 5"/></symbol>
 <symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.500"/><path d="m16 16 5 5"/></symbol>
 <symbol id="undo" viewBox="0 0 24 24"><path d="M9 7 4 12l5 5M4 12h10a6 6 0 0 1 0 12h-2" transform="translate(0 -3)"/></symbol>
 <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.500 8 8 9 4.500-1 8-4 8-9V6l-8-3Z"/></symbol>
@@ -128,7 +126,7 @@ document.body.insertAdjacentHTML('afterbegin',String.raw`<svg width="0" height="
 const T=id=>document.getElementById('t-'+id).innerHTML;
 const pic=k=>T(k);
 const I=(n,c='')=>`<svg class="i ${c}"><use href="#${n}"/></svg>`;
-const NAV=p=>`<div class="nav">${['LIVE','BUILD','MIX','REVIEW'].map(n=>`<span class="${n==p?'on':''}">${n}</span>`).join('')}</div>`;
+const NAV=p=>`<div class="nav">${['LIVE','BUILD','MIX'].map(n=>`<span class="${n==p?'on':''}">${n}</span>`).join('')}</div>`;
 function topbar(page,o={}){return `<div class="top">
   <div class="logo"></div>${o.compact?'':'<div class="show">Friday Night Ranked <span class="dim">▾</span></div>'}
   ${o.compact?'':`<div class="ib" style="margin-left:6px">${I('undo')}</div><div class="ib" style="transform:scaleX(-1)">${I('undo')}</div>`}
@@ -142,11 +140,11 @@ function stage(o={}){
   const k=o.pic||'game', cue=o.cue;
   return `<div class="stagewrap">${o.extra||''}<div class="stage"><div class="tally ${cue?'cue':''} ${o.port?'port':''}"><span class="tag ${cue?'cue':''}">${cue?'OFF AIR':'ON AIR'}</span>${pic(k)}${o.sel?'<div class="guide"></div><div class="selbox"><i></i><i></i><i></i><i></i></div><div class="ctx"><span>'+I('crop','sm')+'Crop</span><span>Fit</span><span>Fill</span><span class="on">Shape</span><span>'+I('wand','sm')+'Cut out</span><span>⋯</span></div>':''}</div></div></div>`;
 }
-const quick=`<div style="display:flex;flex-direction:column;gap:6px;justify-content:center;padding:0 14px;border-left:1px solid var(--line)"><div class="q panic sm">${I('shield')}BRB</div><div class="row" style="gap:6px"><div class="ib b">${I('clip')}</div><div class="ib b">${I('eyeoff')}</div></div></div>`;
+const quick=`<div style="display:flex;flex-direction:column;gap:6px;justify-content:center;padding:0 14px;border-left:1px solid var(--line)"><div class="q panic sm">${I('shield')}BRB</div><div class="row" style="gap:6px"><div class="ib b">${I('eyeoff')}</div></div></div>`;
 const scenes=(studio)=>T('scenes').replace('<div class="tr"><div class="chip">Fade · 300 ms ▾</div></div>',`<div class="ib b ${studio?'cue':''}">${I('cue')}</div>`);
 const dock=(studio)=>`<div class="dock">${scenes(studio)}${quick}${T('mix')}</div>`;
 const layersCol=()=>`<div class="side l"><div class="tabs"><span class="on">Layers</span><span>Add</span></div>${T('layers').replace('class="drawer"','style="display:contents"').replace(/<div class="tabs">.*?<\/div>/s,'')}</div>`;
-const snav=p=>`<div class="snav">${[['LIVE','cam'],['BUILD','layers'],['MIX','sliders'],['REVIEW','film']].map(([n,i])=>`<span class="${n==p?'on':''}">${I(i)}${n}</span>`).join('')}</div>`;
+const snav=p=>`<div class="snav">${[['LIVE','cam'],['BUILD','layers'],['MIX','sliders']].map(([n,i])=>`<span class="${n==p?'on':''}">${I(i)}${n}</span>`).join('')}</div>`;
 
 function air(f,s){const p=f.querySelector(`.pad[data-s=${s}]`);if(p){p.classList.add('air');p.insertAdjacentHTML('afterbegin','<span class="tg">ON AIR</span>')}}
 function cue(f,s){const p=f.querySelector(`.pad[data-s=${s}]`);if(p){p.classList.add('cued');p.insertAdjacentHTML('afterbegin','<span class="tg">NEXT</span>')}}

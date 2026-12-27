@@ -803,8 +803,8 @@ impl Panels {
 				);
 				let said = match (flagged, stream.saved().recordings.is_some()) {
 					(true, _) => "--recordings sets this for this run.".to_string(),
-					(false, true) => "Clips are saved here too.".to_string(),
-					(false, false) => "Beside the show file, by default. Clips are saved here too.".to_string(),
+					(false, true) => "Saved with this show.".to_string(),
+					(false, false) => "Beside the show file, by default.".to_string(),
 				};
 				ui.label(RichText::new(said).font(kit::ui(12.0)).color(match flagged {
 					true => kit::CUE,
@@ -1283,15 +1283,13 @@ impl Panels {
 		let (listed, sources): (Vec<Action>, HashSet<String>) = {
 			let state = self.engine.state.lock().unwrap();
 			let sources = state.collection().sources.keys().cloned().collect();
-			(Action::listed(&state, &self.controls.mods), sources)
+			(Action::listed(&state), sources)
 		};
 		let bindings = hotkeys.bindings();
-		// A key bound to an action not listed, so it can still be seen and
-		// cleared, unless its mod is off, which hides it until switched on.
-		let mods = &self.controls.mods;
+		// Keep unlisted bindings visible so the user can clear them.
 		let unlisted: Vec<Action> = bindings
 			.keys()
-			.filter(|action| !listed.contains(action) && action.needs().is_none_or(|needs| mods.on(needs)))
+			.filter(|action| !listed.contains(action))
 			.cloned()
 			.collect();
 		let groups = Group::ALL.map(|group| {

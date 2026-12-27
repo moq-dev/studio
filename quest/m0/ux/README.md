@@ -192,7 +192,7 @@ extra top-level pages (`MIX`, `REVIEW`, `GRAPH`, `MODS`).
 | [popovers](/quest/m0/ux/mock/overhaul-popovers.webp), [mods](/quest/m0/ux/mock/overhaul-mods.webp) | Inline per-source audio options and inline Go Live setup, and the MODS page |
 | [studio](/quest/m0/ux/mock/shell-studio.webp), [portrait](/quest/m0/ux/mock/shell-portrait.webp), [compact](/quest/m0/ux/mock/shell-compact.webp) | Reference layouts when Studio mode or portrait/compact modes are active |
 
-`add.html`, `firstrun.html`, `mix.html`, `settings.html`, `review.html`, and
+`add.html`, `firstrun.html`, `mix.html`, `settings.html`, and
 `golive.html` hold the other m0 pages, and `later.html` the m1 features; each
 quest links its own.
 

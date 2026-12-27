@@ -203,7 +203,6 @@ impl Panels {
 	pub(super) fn show_me(&mut self, ctx: &egui::Context, each: Mod) {
 		let (page, setting, lit) = match each {
 			Mod::Audio => (Some(Page::Mix), None, Page::Mix.name()),
-			Mod::Review => (Some(Page::Review), None, Page::Review.name()),
 			Mod::Formats => (None, Some(Setting::Show), "Format"),
 			Mod::Guests => (None, Some(Setting::Guests), Setting::Guests.name()),
 		};
@@ -294,7 +293,6 @@ impl Panels {
 		if self.setting.is_some_and(|setting| off(setting.needs())) {
 			self.setting = Some(Setting::Show);
 		}
-		self.controls.follow_mods();
 	}
 
 	/// Whether the show has a guests' room set, joined or failing.

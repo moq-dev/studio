@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
@@ -28,7 +28,7 @@ use moq_mux::container::mp4;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 
-use crate::recording_name::{self, Id, UNFINISHED};
+use crate::recording_name::{self, UNFINISHED};
 
 mod repair;
 pub use repair::{Repair, Repaired};
@@ -73,7 +73,6 @@ pub struct Recorder {
 }
 
 struct Session {
-	id: Id,
 	started: Instant,
 	stop: Arc<watch::Sender<bool>>,
 	/// Set by [`Recorder::close`].
@@ -88,7 +87,6 @@ type Files = Arc<Mutex<Vec<Arc<File>>>>;
 /// One file a recording writes.
 struct File {
 	path: PathBuf,
-	written: AtomicU64,
 	/// `None` while it is being written.
 	finished: Mutex<Option<Finished>>,
 	/// Marks the file unfinished until it is a regular MP4 or removed. A file
@@ -109,9 +107,8 @@ pub enum Finished {
 	Failed(String),
 }
 
-/// A recording, for the Output panel.
+/// A recording, for the record button and Health.
 pub struct Status {
-	pub id: Id,
 	pub started: Instant,
 	/// Asked to stop, and finishing its files.
 	pub stopping: bool,
@@ -122,8 +119,6 @@ pub struct Status {
 
 pub struct FileStatus {
 	pub path: PathBuf,
-	/// Bytes written so far.
-	pub written: u64,
 	/// `None` while it is being written.
 	pub finished: Option<Finished>,
 }
@@ -227,11 +222,6 @@ impl Recorder {
 		Ok(Moving { recorder: self, dir })
 	}
 
-	/// The show's name, which each file's starts with: the scene file's.
-	pub fn show(&self) -> &str {
-		&self.name
-	}
-
 	/// Record the broadcast sources `collection` has from now on, as each
 	/// recording that gives sources files of their own follows them.
 	pub fn set_sources(&self, collection: &moq_scene::Collection) {
@@ -273,12 +263,12 @@ impl Recorder {
 		// Here so a directory that cannot take it fails the starting action.
 		let dir = self.dir();
 		std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-		let (id, stem, path, file, marker) = loop {
+		let (stem, path, file, marker) = loop {
 			let token = recording_name::token();
 			let stem = show.program(&stamp, token);
 			let path = dir.join(recording_name::segment(&stem, 1));
 			if let Some((file, marker)) = create_marked(&path)? {
-				break (show.recording(stamp, token), stem, path, file, marker);
+				break (stem, path, file, marker);
 			}
 		};
 		let program = Arc::new(File::new(path, Some(marker)));
@@ -306,7 +296,6 @@ impl Recorder {
 		});
 
 		*session = Some(Session {
-			id,
 			started: kio::clock::now(),
 			stop,
 			closing,
@@ -377,7 +366,6 @@ impl Recorder {
 		let session = session.as_ref()?;
 		let files = session.files.lock().unwrap();
 		Some(Status {
-			id: session.id.clone(),
 			started: session.started,
 			stopping: *session.stop.borrow(),
 			done: *session.done.borrow(),
@@ -385,7 +373,6 @@ impl Recorder {
 				.iter()
 				.map(|file| FileStatus {
 					path: file.path.clone(),
-					written: file.written.load(Ordering::Relaxed),
 					finished: file.finished.lock().unwrap().clone(),
 				})
 				.collect(),
@@ -397,7 +384,6 @@ impl File {
 	fn new(path: PathBuf, marker: Option<Marker>) -> Self {
 		Self {
 			path,
-			written: AtomicU64::new(0),
 			finished: Mutex::new(None),
 			marker: Mutex::new(marker),
 		}
@@ -1023,7 +1009,6 @@ async fn record<S: Stream>(
 					let file = Err(anyhow::Error::from(err).context("writing the recording"));
 					return Outcome { file, read: Ok(()) };
 				}
-				entry.written.fetch_add(data.len() as u64, Ordering::Relaxed);
 			}
 			Ok(None) => break Ok(()),
 			Err(err) => break Err(anyhow::Error::from(err).context("reading the broadcast")),
@@ -1041,24 +1026,19 @@ async fn finish<S: Stream>(export: mp4::Export<S>, file: tokio::fs::File, entry:
 	let Some(finish) = export.finish(&[]).context("finishing the recording")? else {
 		return remove(file, entry).await;
 	};
-	let written = apply(finish, file).await?;
+	apply(finish, file).await?;
 	entry.settle();
-	entry.written.store(written, Ordering::Relaxed);
 	Ok(Finished::Saved)
 }
 
-/// Make `file`, which an export wrote, the regular MP4 `finish` says, returning
-/// its length.
-pub(crate) async fn apply(finish: mp4::Finish, mut file: tokio::fs::File) -> std::io::Result<u64> {
+/// Make `file`, which an export wrote, the regular MP4 `finish` says.
+async fn apply(finish: mp4::Finish, mut file: tokio::fs::File) -> std::io::Result<()> {
 	// A buffered media write that failed reports here, which `into_std` drops.
 	tokio::io::AsyncWriteExt::flush(&mut file).await?;
 	let mut file = file.into_std().await;
-	tokio::task::spawn_blocking(move || {
-		finish.write(&mut file)?;
-		Ok(file.metadata()?.len())
-	})
-	.await
-	.map_err(std::io::Error::other)?
+	tokio::task::spawn_blocking(move || finish.write(&mut file))
+		.await
+		.map_err(std::io::Error::other)?
 }
 
 /// Wait until the recording is asked to stop, or its recorder is gone.
@@ -1685,6 +1665,7 @@ mod tests {
 			}
 		}
 		assert_eq!(kinds, ["ftyp", "mdat", "moov"], "a regular MP4");
+		assert_eq!(cursor.position(), data.len() as u64, "the atoms fill the file");
 		tracks
 	}
 
@@ -1705,7 +1686,8 @@ mod tests {
 		assert!(recorder.status().is_none());
 
 		studio.play(Duration::from_secs(5)).await;
-		recorder.start(false).unwrap();
+		let wall = kio::clock::wall();
+		recorder.start_at(false, wall).unwrap();
 		assert!(recorder.start(false).is_err(), "one recording at a time");
 		studio.play(Duration::from_secs(1)).await;
 		recorder.stop();
@@ -1719,12 +1701,21 @@ mod tests {
 		assert_eq!(file.finished, Some(Finished::Saved));
 		let name = file.path.file_name().unwrap().to_string_lossy();
 		assert!(
-			matches!(recording_name::Show::new("show").parse(&name),
-				Some(recording_name::File::Recording { id, source: None, segment: 1, repaired: false })
-				if id == status.id),
+			name.starts_with(&format!("show {} [", recording_name::stamp(wall))),
 			"{name}"
 		);
-		assert_eq!(file.written, std::fs::metadata(&file.path).unwrap().len());
+		assert!(
+			matches!(
+				recording_name::Show::new("show").parse(&name),
+				Some(recording_name::File::Recording {
+					source: None,
+					segment: 1,
+					repaired: false,
+					..
+				})
+			),
+			"{name}"
+		);
 		let [(handler, duration)] = tracks(&file.path).try_into().unwrap();
 		assert_eq!(handler, "soun");
 		assert!(about(duration, Duration::from_secs(1)), "{duration:?}");
@@ -2188,134 +2179,6 @@ mod tests {
 		names
 	}
 
-	/// Two recorders share a wall stamp and a folder. The first finishes,
-	/// the second splits and crashes, and REVIEW reconstructs both runs.
-	#[tokio::test(start_paused = true)]
-	async fn review_round_trips_recordings() {
-		use crate::shelf::{self, Kind};
-
-		let long_show = format!("{} premiere", "é".repeat(90));
-		let long_source = "界".repeat(55);
-		let long_source_a = format!("{long_source} A");
-		let long_source_b = format!("{long_source} B");
-		for (show, sources, repair_first) in [
-			("show", ["(2)", "Camera (2)", "Camera"], false),
-			("show [live]~", ["cam.repaired.left", "cam.repaired", "cam"], true),
-			(long_show.as_str(), ["a/b", "a_b", "A_B"], true),
-			(
-				long_show.as_str(),
-				[long_source_a.as_str(), long_source_b.as_str(), "mic"],
-				false,
-			),
-		] {
-			// Each case starts from an empty folder, so this sequence alone
-			// can reproduce a mismatch without replaying the other cases.
-			let mut sequence = format!("{show:?}, {sources:?}: start A and B at the same wall time");
-			let live = tempfile::tempdir().unwrap();
-			let crashed = tempfile::tempdir().unwrap();
-			let mut studio = Studio::new();
-			for name in sources {
-				studio.add(name);
-			}
-			let (a, b) = (
-				studio.recorder_named(live.path(), show),
-				studio.recorder_named(live.path(), show),
-			);
-			let wall = kio::clock::Manual::new().wall();
-			a.start_at(true, wall)
-				.unwrap_or_else(|err| panic!("{sequence}: {err:#}"));
-			b.start_at(true, wall)
-				.unwrap_or_else(|err| panic!("{sequence}: {err:#}"));
-			studio.play(Duration::from_secs(1)).await;
-			let first = b.status().unwrap().files[0].path.clone();
-			let fragment = repair_first.then(|| std::fs::read(&first).unwrap());
-			let (listing, _) = shelf::list(live.path(), show, Default::default());
-			assert_eq!(listing.cards.len(), 2, "{sequence}: {:?}", listing.cards);
-
-			sequence.push_str(", stop A, split B's program");
-			a.finish().await;
-			studio.replace_program();
-			studio.play(Duration::from_secs(1)).await;
-
-			let (a, running) = (a.status().unwrap(), b.status().unwrap());
-			assert_ne!(a.id, running.id, "{sequence}");
-			assert_eq!(a.files.len(), 1 + sources.len(), "{sequence}");
-			assert_eq!(running.files.len(), 2 + sources.len(), "{sequence}");
-			assert_eq!(running.files[0].finished, Some(Finished::Saved), "{sequence}");
-			let later = running.files.last().unwrap();
-			assert!(later.written > 0 && later.finished.is_none(), "{sequence}");
-			let in_crash = |path: &Path| crashed.path().join(path.file_name().unwrap());
-			if repair_first {
-				b.finish().await;
-			}
-			for name in names(live.path()) {
-				std::fs::copy(live.path().join(&name), crashed.path().join(&name))
-					.unwrap_or_else(|err| panic!("{sequence}: copy {name}: {err}"));
-			}
-			b.finish().await;
-			let damaged = if let Some(fragment) = fragment {
-				// Restore the crash image of segment 1 beside an intact segment 2.
-				let first = in_crash(&first);
-				std::fs::write(&first, fragment).unwrap();
-				std::fs::File::create(marker(&first)).unwrap();
-				sequence.push_str(", restore B's first segment from a crash image, repair");
-				first
-			} else {
-				sequence.push_str(", repair B's later segment and sources after a crash");
-				in_crash(&later.path)
-			};
-
-			let launch = studio.recorder_named(crashed.path(), show);
-			kio::clock::timeout(Duration::from_secs(5), launch.repaired())
-				.await
-				.unwrap_or_else(|err| panic!("{sequence}: {err}"));
-			let repairs = launch.repairs();
-			let expected_repairs = if repair_first { 1 } else { 1 + sources.len() };
-			assert_eq!(repairs.len(), expected_repairs, "{sequence}: {repairs:?}");
-			assert!(
-				repairs
-					.iter()
-					.all(|repair| matches!(repair.outcome, Some(Repaired::Saved(_)))),
-				"{sequence}: {repairs:?}"
-			);
-			let Some(Repaired::Saved(repaired)) = repairs
-				.iter()
-				.find(|repair| repair.path == damaged)
-				.and_then(|repair| repair.outcome.as_ref())
-			else {
-				panic!("{sequence}: the damaged program segment was not repaired: {repairs:?}");
-			};
-
-			sequence.push_str(", list");
-			let (listing, _) = shelf::list(crashed.path(), show, Default::default());
-			assert_eq!(listing.cards.len(), 2, "{sequence}: {:?}", listing.cards);
-			let duration = |path: &Path| tracks(path)[0].1;
-			for (run, repair) in [(&a, None), (&running, Some(repaired))] {
-				let first = in_crash(&run.files[0].path);
-				let (start, expected_length) = match (repair, repair_first) {
-					(None, _) => (first.clone(), duration(&first)),
-					(Some(repaired), true) => (repaired.clone(), duration(repaired) + duration(&in_crash(&later.path))),
-					(Some(repaired), false) => (first.clone(), duration(&first) + duration(repaired)),
-				};
-				let expected = Kind::Recording {
-					id: run.id.clone(),
-					sources: sources.len(),
-					repaired: repair.is_some(),
-				};
-				let card = listing
-					.cards
-					.iter()
-					.find(|card| card.kind == expected)
-					.unwrap_or_else(|| panic!("{sequence}: missing {expected:?} in {:?}", listing.cards));
-				assert_eq!(card.path, start, "{sequence}");
-				assert!(
-					card.length.is_some_and(|length| about(length, expected_length)),
-					"{sequence}: {card:?}"
-				);
-			}
-		}
-	}
-
 	/// A recording a crash left unfinished, the program's file and each
 	/// source's, is repaired at the next launch into a regular MP4 beside it
 	/// holding what was written, leaving the original as it was, and only once.
@@ -2490,7 +2353,7 @@ mod tests {
 			let (path, ..) = create_segment(dir.path(), &source, &mut (u32::MAX - 1)).unwrap();
 			let stem = path.file_stem().unwrap().to_str().unwrap();
 			let repaired = dir.path().join(recording_name::repair(stem, u32::MAX));
-			for path in [marker(&path), repaired, path, dir.path().join(show.clip(u32::MAX))] {
+			for path in [marker(&path), repaired, path, dir.path().join(format!("{program}.mp4"))] {
 				let name = path.file_name().unwrap().len();
 				assert!(name <= recording_name::MAX_NAME, "{name} bytes: {}", path.display());
 			}

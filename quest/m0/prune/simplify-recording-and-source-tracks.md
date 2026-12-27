@@ -20,11 +20,9 @@ per-source ISO recording, dedicated recording video encoder, and `.unfinished`
 crash-repair remuxing (rejected: keeping a dedicated recording video encoder;
 keeping all).
 
-Once viewer-side composition/Published independently and Replay are removed,
-per-source ISO recording is the final consumer of per-source H.264/Opus tracks,
-so removing it also eliminates per-source track encoding, local source
-catalogs, and encode-session eviction logic in `rs/moq-scene/src/publish.rs`
-and `source.rs`.
+Per-source ISO recording is the final consumer of per-source H.264/Opus tracks,
+so removing it also eliminates per-source track encoding and local source
+catalogs in `rs/moq-scene/src/publish.rs` and `source.rs`.
 
 - Make the program's canvas video encoder run whenever it has any subscriber
   (live relay or local recorder) so going live or ending a stream mid-recording
@@ -45,12 +43,8 @@ and `source.rs`.
   `<show>-<timestamp>.mp4` name opened with `create_new` and numeric suffixing
   (`-2.mp4`, etc.) so same-second starts and special characters or long show
   names never collide or fail.
-- Remove per-source H.264/Opus track publishing, local `sources` catalog
-  generation, and session-eviction code from `rs/moq-scene/src/publish.rs`,
+- Remove per-source H.264/Opus track publishing and local `sources` catalog
+  generation from `rs/moq-scene/src/publish.rs`,
   `source.rs`, and `rs/moq-studio/src/engine.rs`.
 - Update `README.md`, packaging smoke tests (`packaging/*/smoke.sh`),
   `rs/moq-studio/src/shots.rs`, and tests.
-
-## Required
-
-- [Delete Replay, Clips, Markers, and the REVIEW page](/quest/m0/prune/drop-replay-review-markers.md) - removes replay and REVIEW consumers of per-source tracks and recording cards

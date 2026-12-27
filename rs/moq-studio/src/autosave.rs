@@ -514,6 +514,18 @@ mod tests {
 
 	const HAND_WRITTEN: &str = "# my show\nversion = 1\ncanvas = { width = 1280, height = 720, framerate = 30 }\n\n[[scenes]]\nname = \"Main\"\n";
 
+	#[test]
+	fn a_removed_source_refuses_the_show_without_rewriting_it() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("show.toml");
+		let show = format!("{HAND_WRITTEN}\n[sources.highlights]\nkind = \"replay\"\n");
+		std::fs::write(&path, &show).unwrap();
+
+		let error = format!("{:#}", Autosave::open(path.clone()).err().expect("unsupported source"));
+		assert!(error.contains("show.toml") && error.contains("replay"), "{error}");
+		assert_eq!(text(&path), show);
+	}
+
 	/// A hand-written file keeps its comments and layout until the collection
 	/// it describes changes.
 	#[test]

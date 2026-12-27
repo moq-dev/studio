@@ -88,7 +88,6 @@ const hk=(n,keys,em='')=>`<div class="hk"><span class="n">${n}${em?`<em>${em}</e
 
 const MODS=[
  ['Audio scenes & routes','Separate mixes for the stream, headphones, and the recording, on a MIX page with sends and routes.'],
- ['Replay & review','A REVIEW page: replay the last moments, save clips, and mark moments of the stream.'],
  ['Studio mode','Cue a scene off air, then TAKE it or AUTO it live by the transition.',1],
  ['Smart layout','Slots that tile a scene\'s guests, and layers that keep out of the way of what matters.'],
  ['Both formats','A portrait show, or a portrait picture for phones beside the landscape one.'],
@@ -129,7 +128,7 @@ const P={
     <div class="dr"><i class="dot idle"></i><b class="dim">WHIP 1</b><span class="url grow">https://whip.example.com/in</span><span class="hl">Off</span><i class="tog"></i></div>
     <div class="dr dim">${I('plus','sm')}<span class="grow">Add a destination</span><span class="chip" style="height:22px">RTMP</span><span class="chip" style="height:22px">WHIP</span></div>
   </div>`+
-  sr('Encode only while someone watches','Spares the encoder when nobody is watching. A replay then has no past from before the first viewer.','<i class="tog"></i>')+
+  sr('Encode only while someone watches','Spares the encoder when nobody is watching.','<i class="tog"></i>')+
   sr('Virtual camera','Shows the program as a camera that video-call apps can pick.','<i class="tog"></i>','border:0;padding-bottom:0')),
 
  recording:()=>win('recording','RECORDING','What the record button saves, from any page.',
@@ -146,8 +145,6 @@ const P={
   <div class="hkgrid"><div>${hk('Go live',['Ctrl','Shift','L'])}${hk('End stream','', 'held')}</div><div>${hk('Panic',['F9'],'safe scene, mics muted')}${hk('Start or stop recording',['Ctrl','Shift','R'])}</div></div>
   <span class="cap hkcap">Scenes</span>
   <div class="hkgrid"><div>${hk('Starting soon',['F1'])}${hk('Gameplay',['F2'])}${hk('Just chatting',['F3'])}</div><div>${hk('Guest duo',['F4'])}${hk('BRB',['F5'])}${hk('Phone cut','')}</div></div>
-  <span class="cap hkcap">Review</span>
-  <div class="hkgrid"><div><div class="hk"><span class="n">Replay</span><div class="inp bind" style="height:26px">Press the keys now<span class="kc" style="height:18px;min-width:0;padding:0 5px;font-size:10px;box-shadow:none">Esc</span>cancels</div></div></div><div>${hk('Save clip',['Ctrl','Shift','C'])}</div></div>
   <div class="grow"></div><div class="row hl">${I('info','sm')}A key bound to one action is refused for another until it is cleared there.</div>`),
 
  guests:()=>win('guests','GUESTS','People who join from a web page, appearing as sources. Kept beside the show.',

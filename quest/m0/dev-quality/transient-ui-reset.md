@@ -16,7 +16,7 @@ hotkeys, or Listen output) or redesigning UI pages.
 Decided 2026-12-25 (maintainer, `/quest-plan`):
 
 - ✅ Sequence `TransientUi` extraction after the major UI `prune/` cuts
-  (`drop-niche-ui-pages`, `drop-replay-review-markers`, `drop-mods-page`) so it
+  (`drop-niche-ui-pages`, `drop-mods-page`) so it
   operates on the lean `Panels` struct instead of churning ~20 fields slated
   for deletion (rejected: extracting `TransientUi` before pruning).
 
@@ -56,7 +56,6 @@ Validation: `just ci` passes with the new `TransientUi` reset tests.
 
 ## Required
 
-- [Delete Replay, Clips, Markers, and the REVIEW page](/quest/m0/prune/drop-replay-review-markers.md) - removes `review` fields from `Panels`
 - [Delete the MODS page and move Guest rooms and Both formats into Settings](/quest/m0/prune/drop-mods-page.md) - removes `pictures`/Mods fields from `Panels`
 
 ## Related

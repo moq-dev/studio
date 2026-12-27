@@ -407,7 +407,7 @@ impl Collection {
 			if video.background == Background::Remove && !self.sources[name].removes_background() {
 				return Err(Error::Invalid(format!(
 					"`{name}` cannot have its background removed: only a camera, display, window, image, media, \
-						 broadcast, browser, or replay source can"
+						 broadcast, or browser source can"
 				)));
 			}
 			let on = format!("`{name}`");
@@ -1341,10 +1341,6 @@ pub enum Source {
 	/// Plain text, such as a title or lower third, drawn by the studio itself
 	/// at the size the text comes to. Anything richer is a web page's.
 	Text(Text),
-	/// Where instant replays play: the recent past of the program or another
-	/// source, on demand through [`Feed::replay`](crate::source::Feed::replay).
-	/// Transparent while nothing plays.
-	Replay,
 	/// Another scene, drawn whole as a picture.
 	/// A scene cannot draw itself, even through other scenes.
 	Scene {
@@ -1404,7 +1400,6 @@ impl Source {
 				| Self::Media { .. }
 				| Self::Broadcast { .. }
 				| Self::Browser { .. }
-				| Self::Replay
 		)
 	}
 
@@ -1417,7 +1412,6 @@ impl Source {
 				| Self::Media { .. }
 				| Self::Broadcast { .. }
 				| Self::Browser { .. }
-				| Self::Replay
 		)
 	}
 

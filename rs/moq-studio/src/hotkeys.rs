@@ -1,4 +1,4 @@
-//! Keys the operator binds to studio actions, heard system-wide, so a replay
+//! Keys the operator binds to studio actions, heard system-wide, so an action
 //! fires from inside a game: through the platform's global hotkeys on macOS
 //! and Windows, a key grab on X11, and the desktop's GlobalShortcuts portal on
 //! Wayland. Where neither is there, they work only while the studio has focus.
@@ -35,9 +35,6 @@ pub type Bindings = BTreeMap<Action, Binding>;
 #[derive(PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
 pub enum Saved {
 	Scene(String),
-	Replay,
-	SaveClip,
-	Marker,
 	Record,
 	Panic,
 	GoLive,
@@ -52,9 +49,6 @@ pub fn kept(saved: BTreeMap<Saved, Binding>) -> Bindings {
 	let action = |saved| {
 		Some(match saved {
 			Saved::Scene(name) => Action::Scene(name),
-			Saved::Replay => Action::Replay,
-			Saved::SaveClip => Action::SaveClip,
-			Saved::Marker => Action::Marker,
 			Saved::Record => Action::Record,
 			Saved::Panic => Action::Panic,
 			Saved::GoLive => Action::GoLive,
@@ -359,9 +353,6 @@ pub struct Hotkeys {
 	/// The key bound to each action, which the thread firing them reads as
 	/// each key fires.
 	bound: Arc<Mutex<Bindings>>,
-	/// Those of [`bound`](Self::bound) whose mod is on, which the window's
-	/// keyboard takes when only it hears them.
-	live: Arc<Mutex<Bindings>>,
 	backend: Backend,
 	/// The keys last handed to the backend.
 	heard: Vec<Binding>,
@@ -372,8 +363,6 @@ pub struct Hotkeys {
 	suspended: Arc<AtomicBool>,
 	keyboard: Keyboard,
 	fire: mpsc::Sender<Binding>,
-	/// Which mods are on, whose actions' keys are heard only then.
-	controls: Arc<Controls>,
 }
 
 /// Where bound keys are heard.
@@ -463,9 +452,7 @@ impl Hotkeys {
 					.iter()
 					.find(|(_, bound)| bound.same(&key))
 					.map(|(action, _)| action.clone());
-				// A key of a mod switched off since it was heard does nothing.
-				let Some(action) = action.filter(|action| action.needs().is_none_or(|needs| controls.mods.on(needs)))
-				else {
+				let Some(action) = action else {
 					continue;
 				};
 				match &action {
@@ -485,14 +472,12 @@ impl Hotkeys {
 		let backend = Backend::new(&window, runtime, fire.clone());
 		let mut hotkeys = Self {
 			bound,
-			live: Arc::default(),
 			backend,
 			heard: Vec::new(),
 			refused: Vec::new(),
 			suspended,
 			keyboard: window.keyboard,
 			fire,
-			controls,
 		};
 		hotkeys.set(bindings);
 		hotkeys
@@ -562,12 +547,7 @@ impl Hotkeys {
 	/// in use where the platform matches keys through one. Called before each
 	/// frame too, so the keys follow a layout change.
 	pub fn hear(&mut self) {
-		// A key bound to an action of a mod switched off is left to other
-		// programs until it is back on.
-		let mods = &self.controls.mods;
-		let mut live = self.bindings();
-		live.retain(|action, _| action.needs().is_none_or(|needs| mods.on(needs)));
-		*self.live.lock().unwrap() = live.clone();
+		let live = self.bindings();
 		let heard: Vec<Binding> = match self.suspended.load(Ordering::Relaxed) {
 			true => Vec::new(),
 			false => live.values().cloned().collect(),
@@ -636,7 +616,7 @@ impl Hotkeys {
 		if self.suspended.load(Ordering::Relaxed) {
 			return;
 		}
-		let (bound, fire) = (self.live.clone(), self.fire.clone());
+		let (bound, fire) = (self.bound.clone(), self.fire.clone());
 		self.keyboard.take(match self.reach() {
 			Reach::Focused(_) => Taking::Firing { bound, fire, typing },
 			_ => Taking::Global {
@@ -925,6 +905,9 @@ pub mod tests {
 		#[derive(PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 		enum Before {
 			Cut,
+			Replay,
+			SaveClip,
+			Marker,
 			Panic,
 			Scene(String),
 		}
@@ -933,9 +916,6 @@ pub mod tests {
 
 		let every = [
 			Action::Scene("Main".into()),
-			Action::Replay,
-			Action::SaveClip,
-			Action::Marker,
 			Action::Record,
 			Action::Panic,
 			Action::GoLive,
@@ -951,6 +931,9 @@ pub mod tests {
 
 		let before = BTreeMap::from([
 			(Before::Cut, key(KeyCode::F1, "F1")),
+			(Before::Replay, key(KeyCode::F4, "F4")),
+			(Before::SaveClip, key(KeyCode::F5, "F5")),
+			(Before::Marker, key(KeyCode::F6, "F6")),
 			(Before::Panic, key(KeyCode::F2, "F2")),
 			(Before::Scene("Main".into()), key(KeyCode::F3, "F3")),
 		]);

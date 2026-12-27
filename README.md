@@ -68,7 +68,7 @@ studio.
   [Destinations](#destinations)), kept beside the show. A flag sets one
   for a single run, over the show's own, and is never saved: `--connect` (the
   relay) with `--connect-token`, `--failover`, `--broadcast`, `--on-demand`,
-  `--recordings <dir>`, where recordings and clips go (by default beside the
+  `--recordings <dir>`, where recordings go (by default beside the
   show, or your Videos/Movies folder for a show in the app's storage), and
   the guest flags. Use `--on-demand=false` to turn off a show's on-demand
   encoding for one run. Bare `--on-demand` turns it on.
@@ -161,8 +161,7 @@ last live under the pointer, and:
   and so on, and opens it.
 - **Open show file…** opens any scene file, where it is.
 - **Rename show…** renames the show's scene file and its stream settings, and
-  opens it again. Its recordings and clips keep their names, so REVIEW lists
-  them again only if the show takes its old name back.
+  opens it again. Its recordings keep their names.
 - **Export show copy…** saves the scenes as a scene file of its own, to share
   or keep under version control. In another folder, each file a source reads
   is named from the root, so the copy reads the same files. Its stream
@@ -198,9 +197,7 @@ the left and the inspector on the right. The title bar and
 the slim strip along the bottom stay on every page, so the scenes and the
 sound never leave the window while you are on air. Beside **STUDIO** in the
 title bar, **MODS** is always there, where you switch on the features most
-streamers never use (see [Mods](#mods)), and a [mod](#mods) adds a page of
-its own: **MIX** with Audio scenes & routes, and **REVIEW** with Replay &
-review.
+streamers never use (see [Mods](#mods)). Audio scenes & routes adds the **MIX** page.
 
 Blue, the studio's accent, means on air (and marks what is picked or switched
 on), amber anything off air, muted, or degraded, and red an error, such
@@ -217,9 +214,9 @@ macOS the system's buttons and edges stay. It holds, from the left:
 - Undo and redo, each naming under the pointer the edit it would step, and
   the history (the clock), which lists the last 100 edits since the show
   opened, newest first: pick one to undo or redo back to just after it.
-- The pages: **STUDIO**, **MIX** and **REVIEW** while their [mods](#mods)
-  are on, and **MODS**. In a window too narrow for their
-  tabs, one button showing the page open lists them all.
+- **STUDIO**, **MIX** when Audio scenes & routes is on, and **MODS**.
+  In a window too narrow for tabs, one button names the current page and
+  lists all the pages.
 - On Studio, **Layers**, which opens and closes the rail of layers, giving the picture its room, and **Editable**, which locks the picture
   against clicks and drags (reading **Locked**) so nothing on air moves by
   accident; the inspector, the layers' rows, and the keys still edit. Both
@@ -267,9 +264,7 @@ The **strip** holds:
   every always-on-top layer, whatever it shows, in one edit undo takes back,
   and cuts at once to the scene marked safe, if one is. Other remote feeds and
   media stay on. Its key works whether it shows or not. Mark one from its
-  pad's menu. With
-  Replay & review on, the scissors beside it save a replay clip (see
-  [Replay](#replay)), and the flag drops a marker (see [Markers](#markers)).
+  pad's menu.
 - A row for each sound the stream carries: its mute, its name, its volume as
   a slider over its meter (double-click for 0 dB), its level in dB, and a
   gear opening its options, saved as they change: **Monitor in headphones**,
@@ -282,7 +277,6 @@ The **strip** holds:
 | --- | --- |
 | STUDIO | Edit the scene on program, or the one open off air, shown in the middle, with its layers and what can be added on the left and the inspector on the right (see [Studio](#studio)). |
 | MIX | Ride each sound's fader and mute it, open its strip for its pan and delay, and send each sound and audio scene into audio scenes, from dots under the strips or as a matrix under **Routes**. Add, rename, reorder, and remove audio scenes, put one on the stream, and listen to one on the output you pick (see [Audio scenes](#audio-scenes)). The program shows small in the strip's place for the sound. |
-| REVIEW | Pick a stretch of the last 30 seconds of the program or a source from a strip of its pictures, and replay it in a replay source, slowed down if you like, or save it as a clip (see [Replay](#replay)). Beside it, this session's markers, with a clip around each (see [Markers](#markers)), over this show's recordings and clips as cards with their length and size, one repaired after a crash marked so, and **Open the folder**. The program's card is the live picture. |
 
 The layout follows the program's shape and the window's size, giving the
 picture the most room it can. A landscape program sits above the strip; a
@@ -354,9 +348,8 @@ uses it. A broadcast, such as a guest's, stays.
 - **Microphone:** each microphone, and on macOS the system's sound, with a
   level meter so the one that moves when you talk is the one to pick. A sound
   has no layer: it joins the audio scene on program.
-- **From the show** puts another scene inside this one. It also offers replay
-  when enabled and broadcasts no layer shows, such as a guest's while the
-  room is down.
+- **From the show** puts another scene inside this one. It also offers
+  broadcasts no layer shows, such as a guest's while the room is down.
 - **Guest:** with a room, type a name and **Invite** to show that guest's
   join link as a QR code to scan, with a button to copy it. Each guest is a
   card with their live picture, which a click adds to the scene or a drag
@@ -464,7 +457,7 @@ it. It lists:
 
 - Every action a [hotkey](#hotkeys) can do, by what it is for, each with the
   key bound to it: going live, ending the stream, the panic key, recording,
-  taking each scene, muting or unmuting each sound, and replay and clips. One
+  taking each scene, and muting or unmuting each sound. One
   that cannot run now, such as **End stream** off air, is left out of the list
   as it opens; typed for, it comes last, dimmed, saying why. **Go live** does
   what GO LIVE does and **End stream** asks first, as clicking the clock
@@ -516,8 +509,6 @@ and **End stream** hotkeys act at once, going live without waiting on the
 check, though never to a destination edit that has not saved yet: the Go live
 hotkey refuses, saying why, until it does.
 
-Off air, the program has no past to replay, and a replay of it says so.
-
 ### Destinations
 
 Settings, Destinations holds where the show streams, saved in
@@ -565,7 +556,7 @@ closes it.
 | Show | Pick the canvas size as 720p, 1080p, 1440p, or 4K, with the upload each wants, or **Custom** for exact numbers, and the frame rate as 30, 60, or **Custom**. With **Both formats** on, pick the format, landscape or portrait, which swaps the canvas's sides, and **Both at once**, which sends a portrait picture beside a landscape one (see [Both formats at once](#both-formats-at-once)), the canvas size then covering both pictures. Saved in the scene file, and undone like any edit. |
 | Destinations | Set the relay, its token, and the broadcast's name, and under **Advanced** the failover relay and on demand (see [Destinations](#destinations)), and turn the program's [virtual camera](#virtual-camera) on. |
 | Recording | Change or open the recordings folder, and pick the picture a recording holds, and its audio scene with **Audio scenes & routes** on, and whether each source records a file of its own too (see [Recording](#recording)). |
-| Hotkeys | Bind keys, by what they are for: going live, ending the stream, the panic key, and recording; each scene; each sound's mute; and, with Replay & review on, replay, clips, and markers (see [Hotkeys](#hotkeys)). |
+| Hotkeys | Bind keys to go live, end the stream, cut to safety, record, take scenes, and mute sounds (see [Hotkeys](#hotkeys)). |
 | Guests | With **Guest rooms** on, set the room guests join, its key, the join page, and how long a link lasts (see [Guests](#guests)). |
 
 On air, a new canvas size or frame rate
@@ -578,9 +569,8 @@ The encoders themselves, the sessions open, and each one's work are in the
 The **MODS** page, always in the title bar, has a card for each feature most
 streamers never use: a picture of what it adds, its name, who it is for, and
 its switch, each off until you switch it on. While one is off, no page, menu,
-hotkey list, palette, or Settings pane shows it, and a key bound to one of its
-actions is left to other programs. Switching it on shows its UI at once, and
-its card's **Show me** goes where it shows and lights what it added for a
+hotkey list, palette, or Settings pane shows it. Switching it on shows its
+UI at once, and its card's **Show me** goes where it shows and lights what it added for a
 moment. The palette finds each mod by name, turning to its card.
 `just mod-pictures` renders the pictures from the window's views, which the
 studio carries built in:
@@ -589,7 +579,6 @@ studio carries built in:
 | --- | --- |
 | Guest rooms | Settings, Guests, and Add's **Guest** button (see [Guests](#guests)). It stays on while the show has a room; clear the room to switch it off. |
 | Audio scenes & routes | Audio scenes and their sends, on the MIX page (see [Audio scenes](#audio-scenes)), and the audio scene a recording carries. Off, the show has one audio scene, the stream's, which every sound feeds and the recording holds. |
-| Replay & review | The REVIEW page, with the recordings, replays, and clips, the dock's **Save clip** and **Drop a marker**, their keys, and the replay source (see [Replay](#replay) and [Markers](#markers)). On, the sources on program keep encoding their recent past, which a replay of one plays; off, a source encodes only while something reads it, and the recordings are in the folder Settings, Recording opens. |
 | Both formats | A portrait show, and going out in both formats at once (see [Both formats at once](#both-formats-at-once)). |
 
 Switching one off turns its feature off: the show then sends what it would
@@ -644,7 +633,7 @@ layers shown, and to the grid while **Grid** is on, drawing a guide through
 what it lines up with. A moved layer also snaps to the spacing of its
 neighbors, marking the equal spaces. Hold Ctrl (Cmd on macOS) to drag without
 snapping, or turn **Snap** off, in the picture's right-click menu. Resizing a
-camera, display, window, image, media file, broadcast, or replay keeps its
+camera, display, window, image, media file, or broadcast keeps its
 shape, and resizing anything else does not; hold Shift to flip that. Click the
 picture, then the arrow keys nudge the selected layer a pixel, or ten with
 Shift held, and a held key undoes as one step; a locked layer stays put. The
@@ -785,7 +774,7 @@ delay, and the audio scenes it is heard in; the other strips narrow beside it
 rather than hide. Each audio scene has a strip after the sounds with
 **Listen** and its meter, on the same scale, which reads the audio scene as
 **Listen** plays it. A meter's top is full scale,
-where its last segment turns red: the sound clips.
+where its last segment turns red to warn of clipping.
 
 Under each strip is a dot for each audio scene, marked with its initial:
 filled where the strip is sent into it, the accent's color for the one the
@@ -891,15 +880,14 @@ viewers see it only in the program.
 
 ### Media files
 
-A `media` source plays a video or audio file, such as an intro clip or a music
+A `media` source plays a video or audio file, such as an intro video or a music
 bed, on the program clock, and its sound joins the audio scenes like any other
 source's. It reads MP4, regular or fragmented, MKV or WebM, MPEG-TS, and FLV, as
 moq's importers do, and fails to start on a codec this machine cannot decode.
 A video turned by its file, as a phone held upright records it, plays unturned.
-The whole file is read
-into memory, compressed, when the source starts, so it plays from its start at
-once and loops without reading the disk again; keep it to clips and music, not
-hours of video.
+The whole file is read into memory, compressed, when the source starts, so it
+plays from its start at once and loops without reading the disk again. Keep it
+to short videos and music.
 
 ```toml
 [sources.intro]
@@ -1186,9 +1174,11 @@ Source kinds are `camera`, `display`, and `microphone` (each with an optional
 [Media files](#media-files)), `color` (`#rrggbb` or `#rrggbbaa`),
 `broadcast`, `browser` (a `url`, and a `width` and `height` up to 4096),
 `text` (its `text`, and optionally a `size`, `color`, `background`, `padding`, and
-`radius`), `replay`, where REVIEW plays replays, and `scene` (with the `scene`
-it draws). Studio's Add fills in
-ids.
+`radius`), and `scene` (with the `scene` it draws). Studio's Add fills in ids.
+
+Studio refuses to open an older scene file containing `kind = "replay"` and
+reports the unknown source kind. It leaves the file untouched. Remove that
+source and the layers and audio references that use it before reopening the show.
 
 All scenes share the show's canvas and frame rate.
 Set `recorded = true` on at most one scene to record that scene instead of the
@@ -1255,7 +1245,7 @@ wherever it is shown, and a layer's `crop` and `filters` its own.
 `expect_dark = true` on a camera, display, or window says it is meant to go
 dark at times, so the studio never flags it [gone dark](#a-capture-gone-dark).
 `background = "remove"` cuts the person out of a camera, display, window,
-image, media, broadcast, browser, or replay source's picture before its crop
+image, media, broadcast, or browser source's picture before its crop
 and filters, leaving the rest transparent. A segmentation model finds them in
 each picture on the CPU, so each picture shows only once its cut-out is
 ready, a frame or more late, and a model that falls behind skips pictures
@@ -1351,36 +1341,28 @@ stream.
 
 ### Source tracks
 
-Each camera, display, window, image, media file, color, microphone, and system
-audio also has a track of its own, so the studio can replay or record it on its
-own. These tracks stay in the studio. They are listed in a local
-catalog under the `live.kixel.studio` section's `sources`, by source name, each
-as a hang catalog of its own on the program's clock.
+Studio keeps a local track for each camera, display, window, image, media
+file, color, microphone, and system audio source. The local catalog lists them
+by name under `live.kixel.studio`'s `sources`, each as a hang catalog on the
+program's clock. Only the program goes to the relay.
 
-A captured source encodes its track as H.264 only while it is used: while it
-is shown on program or in a recorded scene being drawn, so a
-replay of it has its recent past, or while a recording reads its track. Otherwise it holds no encoder. A display or window
-that goes into use while its screen stands still, and so delivers nothing new,
-restarts its capture, so its track starts with the picture as it is. A capture that
-changes size or color space moves to a new track, which its catalog entry
-follows. Images and colors keep their picture once, as the image file and as a
-one-pixel PNG. Removing or editing a source ends its track. A track carries the plain capture, before any filter. A removed background stays in the track, since H.264 carries
-no transparency, so a replay of the source shows it unless the replay source
-removes it too. A browser or text source has no track of its own, and a
-broadcast source is already its publisher's.
+Showing or hearing a source on program costs no extra encode session. With
+**Each source too**, a recording subscribes to the source's own tracks.
+Only while subscribed, captured video and media files encode their pictures
+as H.264, before filters or background removal. A display or window with a
+still picture restarts its capture to supply the first frame. A change in
+size or color space moves the picture to a new track. Images and colors
+keep one picture, the image file or a one-pixel PNG. A browser or text
+source has no track of its own. A broadcast source already has its publisher's
+tracks.
 
-A microphone, system audio, or media file's sound encodes its track as Opus,
-from the same sound the audio scenes hear, only while it is used: while the audio scene on program plays it
-(unmuted and held by it), so a replay of it has its recent past, or
-while a recording reads its track. The track carries the sound as captured,
-before its gain, mute, and delay, which stay the audio scenes'. A buffer the capture
-lost, or a stretch the source was out of use, is a gap on its track. Opus
-encodes on the CPU, about 1% of one Apple M4 core for a stereo source and
-half that for mono, and holds no encode session.
+A microphone, system audio, or media file encodes its sound as Opus while
+the recording reads it, before gain, mute, and delay. A lost buffer or a
+break between subscriptions leaves a gap. Opus runs on the CPU and uses no
+video encode session.
 
-Every encoder holds an encode session, and consumer GPUs allow only a few
-hardware sessions at once: 8 on a GeForce card, while a base Apple M4 has one
-encode engine for them all. The Health window counts the sessions open:
+The Health window counts open video encode sessions. Hardware limits vary
+by GPU.
 
 | Encoder | Sessions |
 |---|---|
@@ -1388,23 +1370,19 @@ encode engine for them all. The Health window counts the sessions open:
 | Its half size | 1 while someone watches it |
 | The portrait picture's, while the show goes out in both | as the program's |
 | The recording at canvas size | 1 while recording |
-| Each captured source or media file | 1 while used, as [above](#source-tracks) |
+| Each camera, display, window or media file with video | 1 while its own video track is being recorded |
 
-So a live scene showing a camera, a display, and a window holds 4 sessions, 5
-with the half size watched, and 6 while recording too. When the program
-encodes on hardware, so do the sources, and a
-session the GPU refuses fails that source's track with the encoder's reason on
-its layer rather than falling back to software. Vulkan Video accepts only the
-program's external GPU image, so its captured sources use the normal hardware
-or software fallback. The source keeps
-drawing in the studio's own scenes. The program comes first: when the GPU
-refuses the program an encoder, such as going live while
-the sources on program hold every session, the studio closes the encoders those
-sources keep only for a replay of their recent past and opens the program's in
-their sessions. Each such source reopens once a session is given back, such as
-when the stream ends, its replay starting over; one whose track something reads,
-such as a recording, keeps its encoder. When the program encodes in software, a source takes hardware where it can
-and software otherwise.
+For example, a live landscape show with a camera, a display, and a window
+uses one session at canvas size. A viewer watching the half size adds one.
+Recording the program adds another, bringing the total to three. With
+**Each source too**, recording all three sources brings it to six.
+
+If the GPU refuses a source encoder, the source keeps drawing and its layer
+reports the track failure. Going live leaves recording sessions in place,
+so it can fail if no encoder is available. When the program uses hardware,
+sources also use hardware, except with Vulkan Video, which takes the
+program's external GPU images. With Vulkan Video or a software program
+encoder, sources use hardware when available and software otherwise.
 
 ### Recording
 
@@ -1415,8 +1393,8 @@ live or not. The recording has an encoder of its own, opened only while it
 records, at full quality whatever the uplink grants the live stream, as OBS's
 advanced output mode records apart from streaming. It costs one more encode
 session and one more copy of each program frame while recording. With
-**Each source too** in Settings, Recording, every camera, display, window, microphone, and system
-audio records its own track into a file of its own beside it,
+**Each source too** in Settings, Recording, every camera, display, window,
+media file, microphone, and system audio source records into a file beside it,
 `<show> <UTC start time> [<recording ID>] [<source>].mp4`, holding the capture before
 any filter, or the sound before its gain and mute; a source being recorded
 encodes whether or not it is on program.
@@ -1436,7 +1414,7 @@ numbered after the first, since players show only one video track. Every
 segment and source file carries the same recording ID, and each new start
 gets its own ID even within the same second. Studio shortens long show and
 source names and includes a fingerprint so names with the same prefix stay
-distinct in REVIEW. Older names still appear in REVIEW. A new recording
+distinct in the recordings folder. A new recording
 starts at the live edge, at the first group that covers the moment it opened,
 so it starts at most one group early rather than with the seconds before it,
 and a file that goes on from another, after its tracks were replaced, starts
@@ -1455,7 +1433,8 @@ Each file plays while it grows, so a crash leaves a playable fragmented MP4,
 and becomes a regular MP4 when the recording stops or the studio quits.
 Quitting first lets the recording's encoders publish what they still hold, and
 the program's file keeps it. A file nothing reached before the recording
-stopped is removed.
+stopped is removed. If a file failed, the Health window shows its name
+and the reason until the next recording.
 
 While a file is written, a sidecar `<name>.mp4.unfinished` sits beside it. A
 crash, a power loss, or a write that failed leaves the sidecar, and the next
@@ -1463,11 +1442,9 @@ launch repairs that file without asking: it writes `<name>.repaired.mp4`
 beside it, numbered if a file already has that name, a regular MP4 of
 everything the file holds up to its last complete fragment, leaves the
 original untouched, and removes the sidecar, so the file is repaired
-only once. The repair runs in the background and appears at the top of the
-Health window and in the log, and REVIEW marks its card **Repaired after a crash**.
-The card opens the first program segment, using its repaired copy if present.
-A file another studio is still recording into the
-same directory is left alone.
+only once. The repair runs in the background. Its result appears in the
+Health window and in the log. Studio leaves files that another studio is
+still recording alone.
 
 ### Source frames
 
@@ -1493,17 +1470,14 @@ studio, which uploads only the changed rectangles after the first paint.
 ## Hotkeys
 
 Settings, Hotkeys binds a key to the **Panic** key,
-**Replay**, **Save clip**, **Drop a marker**, starting or stopping a recording, **Go live**,
+starting or stopping a recording, **Go live**,
 **End stream**, each scene, which its key takes, as its pad does, and each
 sound, which its key mutes or unmutes, as its strip's button does. The [command palette](#command-palette)
 lists the same actions with their keys. Press **Bind**, then the key with any
 modifiers, including **Super** on Linux, **Win** on Windows or **Cmd** on macOS.
 Escape or leaving the window or tab cancels. Every action starts unbound, so
 no key a game uses is taken unasked, and a key bound to one action is refused for another
-until it is cleared there. Replay and Save clip use REVIEW's picks, but take
-the last seconds as long as the stretch picked there, so a key pressed from
-another page acts on what just happened, as the clip button beside the panic
-key does; a recording uses Settings, Recording.
+until it is cleared there. Recording uses the choices in Settings, Recording.
 
 The key pressed is the key that fires, wherever it sits, on any keyboard layout
 and after a layout change: the tab names it as the layout printed it when it
@@ -1553,80 +1527,6 @@ The window draws effects of its own, which never reach the program or a recordin
 While the system asks apps to reduce motion, each holds one still pose: Reduce
 motion on macOS, animation effects on Windows, and on Linux the desktop's,
 through its Settings portal.
-
-## Replay
-
-Switch on **Replay & review** on the [MODS](#mods) page first. Add a `replay` source and place it like any other, such as full screen in a
-scene of its own. On REVIEW, pick what to replay, the program or a source, by
-its card, and a speed of 100%, 50%, or 25%. The strip shows the last 30
-seconds of what is picked, a picture each time its track starts a group,
-which is each keyframe. Drag the amber handles to pick any stretch of it,
-and click or drag elsewhere on the strip to move the scrub head: the large
-picture is the one under the head. With the right handle at the strip's right
-edge, the stretch is the last that many seconds up to the click; dragged
-left of it, the stretch stays on the moments picked as time goes on, until it
-ages out of the 30 seconds. **Replay** plays the stretch in the replay source,
-which is transparent before and after; with more than one replay source,
-pick which one under the speed. Take its scene to put it on program.
-Sound replays only at 100%, through the replay source's strip on MIX, so a
-replay of a microphone or system audio, which has only sound, plays only at
-100%. A new replay cuts off the one playing, and a stretch the source was
-offline or paused replays as the gap it was. When Replay or Save clip cannot
-act, such as on the program off air or for a source with no past, it says why
-in place of what it would do.
-
-**Save clip** writes the same stretch, in real time, to the recordings folder,
-creating it if needed. The finished MP4 appears as `show-clip-1.mp4` for
-`show.toml`, then `show-clip-2.mp4`, and so on. Long show names use the same
-shortened prefix as recordings. The studio finishes any clips still saving
-before it quits or closes the show. Nothing is re-encoded, so a clip starts at
-the keyframe before those seconds, up to one keyframe interval earlier. It shows
-nothing after them, so video with B-frames can end early. Pictures shown before
-the end that refer to a picture shown after it are left out, along with
-everything decoded after that picture. That is usually a fraction of a second,
-but it can reach back as far as
-the keyframe for a slow or deeply reordered source. The studio says where
-once it is written, shortly after the click.
-
-Nothing records in the background for this. The program's tracks keep their
-last 30 seconds for late viewers anyway, and each source's track while it is on
-program (a picture shown in a scene on air, or a sound played by the audio
-scene on program) or recorded, and a replay copies from those, so a replay
-goes back at most that far. A replay of the program needs it on air, and
-reaches back no further than going live; a local source keeps its track off
-air. With on demand, the program has
-no past from before someone watched it, and a source has none from before it
-was last on program or recorded; a replay of nothing is refused, saying why. A
-broadcast source replays from what the studio received of it, and only over a
-relay connection whose protocol version can address a track by time; an older
-one refuses with the reason on REVIEW. An image, a color, or a web page has
-no past to replay: a page publishes no track of its own, so replay the program
-to show it. A replay source on program encodes each replay as its own track
-while it plays, like a camera.
-
-## Markers
-
-With **Replay & review** on in [MODS](#mods), drop a marker on a moment as the show runs, on air or off, with the flag
-beside the panic key or a key bound to **Drop a marker** (see
-[Hotkeys](#hotkeys)). REVIEW lists this session's markers, the newest first,
-each numbered in the order dropped, with how long ago it was. Type a name in
-its row, or remove it. Each marker still within the last 30 seconds shows on
-the strip as a numbered flag.
-
-The scissors in a marker's row save a clip around it, as **Save clip** does,
-of what REVIEW has picked to replay: from 10 seconds before the marker to 5
-after, or up to now while those 5 have yet to pass. The same keyframe limits
-apply. A clip reaches back only 30 seconds, so a marker older than that has
-no clip; its scissors say so.
-
-The markers are kept beside the recordings, not in the scene file:
-`show 2026-11-18T12-00-00Z-1a2b3c4d5e6f7a8b.markers.toml` for `show.toml`,
-named for when the studio opened the show and the session that did, so two
-studios on the same show keep their own files, lists each marker's number, the
-UTC moment it was dropped, and its name. It is written again on every change
-and removed once no marker is left, in the background, so a slow disk never
-holds up a key. A marker the folder refuses is kept for the session anyway, and
-REVIEW says why until a write succeeds. A session holds at most 255 markers.
 
 ## A capture gone dark
 

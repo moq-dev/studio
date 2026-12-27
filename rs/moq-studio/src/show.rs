@@ -317,9 +317,8 @@ pub fn latest(dir: &Path) -> Option<PathBuf> {
 	let scenes = entries.filter_map(|entry| {
 		let entry = entry.ok()?;
 		let name = entry.file_name().into_string().ok()?;
-		// A show recording beside its scene file drops its markers there too,
-		// and one from before may have a saved history, which nothing reads.
-		let sibling = [".history.toml", ".stream.toml", crate::recording_name::MARKERS]
+		// Older versions also saved histories and session markers beside the show.
+		let sibling = [".history.toml", ".stream.toml", ".markers.toml"]
 			.iter()
 			.any(|suffix| name.ends_with(suffix));
 		if !name.ends_with(".toml") || sibling {
@@ -360,7 +359,7 @@ pub fn name(path: &Path) -> String {
 }
 
 /// Rename the closed show at `path` to `name`: its scene file and stream
-/// settings, in the same directory. Its recordings and clips keep their
+/// settings, in the same directory. Its recordings keep their
 /// names. Refuses a name that is no file name, or that another show there
 /// has; a rename that fails partway puts back the files it moved. Where it is
 /// now.
@@ -460,7 +459,7 @@ fn occupied(file: &Path) -> anyhow::Result<bool> {
 	}
 }
 
-/// Whether `dir` holds a recording or clip of a show called `show`.
+/// Whether `dir` holds a recording of a show called `show`.
 fn recorded(dir: &Path, show: &str) -> anyhow::Result<bool> {
 	let entries = match std::fs::read_dir(dir) {
 		Ok(entries) => entries,
@@ -629,19 +628,19 @@ mod tests {
 		let making = inuse::take(&shows.join("My Show 3.toml")).unwrap().unwrap();
 		assert_eq!(path(&[]), shows.join("My Show 4.toml"));
 		std::fs::create_dir(&videos).unwrap();
-		std::fs::write(videos.join("My Show 4-clip-1.mp4"), "").unwrap();
+		std::fs::write(videos.join("My Show 4 2026-11-03T12-00-00Z.mp4"), "").unwrap();
 		assert_eq!(path(std::slice::from_ref(&videos)), shows.join("My Show 5.toml"));
 		drop(making);
 		assert_eq!(path(std::slice::from_ref(&videos)), shows.join("My Show 3.toml"));
 		// Every folder a new show's recordings may go to counts.
 		let flagged = dir.path().join("flagged");
 		std::fs::create_dir(&flagged).unwrap();
-		std::fs::write(flagged.join("My Show 3-clip-1.mp4"), "").unwrap();
+		std::fs::write(flagged.join("My Show 3 2026-11-03T12-00-00Z.mp4"), "").unwrap();
 		assert_eq!(path(&[flagged, videos]), shows.join("My Show 5.toml"));
 	}
 
-	/// The latest show is the scene file written last, never a history,
-	/// stream settings, or markers beside one.
+	/// The latest show is the scene file written last, never a history or stream
+	/// settings beside one.
 	#[test]
 	#[expect(clippy::disallowed_types, reason = "a file's modified time, which std sets")]
 	fn finds_the_latest_show() {

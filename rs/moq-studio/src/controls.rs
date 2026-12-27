@@ -1,7 +1,7 @@
 //! What the operator does from a button, a hotkey, or the command palette:
-//! take a scene, mute a sound, panic, replay, save a clip, drop a marker,
-//! record, and go live and end the stream, each registered once in the table
-//! here. Hotkeys fire from outside the window's frames, so a key pressed while
+//! take a scene, mute a sound, panic, record, and go live and end the stream,
+//! each registered once in the table here. Hotkeys fire from outside the
+//! window's frames, so a key pressed while
 //! a game has focus acts at once, even while the window is hidden and draws
 //! nothing.
 
@@ -9,14 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
-use kio::clock::Instant;
-use moq_scene::Source;
 
 use crate::engine::air::QUITTING;
 use crate::engine::{Engine, OnAir, State};
-use crate::markers::Markers;
-use crate::mods::{Mod, Mods};
-use crate::replay;
+use crate::mods::Mods;
 use crate::stream::{Stream, Switched};
 
 /// Something the studio does, from a hotkey, the command palette, or a
@@ -25,12 +21,6 @@ use crate::stream::{Stream, Switched};
 pub enum Action {
 	/// Take a scene, by name, on program by the show's transition.
 	Scene(String),
-	/// Play the stretch of the recent past REVIEW picks in its replay source.
-	Replay,
-	/// Save the stretch of the recent past REVIEW picks as a clip.
-	SaveClip,
-	/// Mark this moment of the show.
-	Marker,
 	/// Start recording, or stop the recording under way.
 	Record,
 	/// Cut to the safe scene and mute every microphone and guest.
@@ -50,19 +40,17 @@ pub enum Group {
 	Live,
 	Scenes,
 	Sounds,
-	Review,
 }
 
 impl Group {
 	/// Each group, in the order the Hotkeys pane and the palette list them.
-	pub const ALL: [Self; 4] = [Self::Live, Self::Scenes, Self::Sounds, Self::Review];
+	pub const ALL: [Self; 3] = [Self::Live, Self::Scenes, Self::Sounds];
 
 	pub fn name(self) -> &'static str {
 		match self {
 			Self::Live => "Live",
 			Self::Scenes => "Scenes",
 			Self::Sounds => "Sounds",
-			Self::Review => "Review",
 		}
 	}
 }
@@ -88,7 +76,7 @@ struct Fixed {
 /// The actions every show has, each registered once, in the order the
 /// Hotkeys pane and the palette list them within their group. Each scene and
 /// sound adds its own: see [`Action::listed`].
-const FIXED: [Fixed; 7] = [
+const FIXED: [Fixed; 4] = [
 	Fixed {
 		action: Action::GoLive,
 		group: Group::Live,
@@ -121,37 +109,13 @@ const FIXED: [Fixed; 7] = [
 		detail: None,
 		words: &["rec"],
 	},
-	Fixed {
-		action: Action::Replay,
-		group: Group::Review,
-		id: "replay",
-		name: "Replay",
-		detail: None,
-		words: &["instant", "play back"],
-	},
-	Fixed {
-		action: Action::SaveClip,
-		group: Group::Review,
-		id: "save-clip",
-		name: "Save clip",
-		detail: None,
-		words: &["highlight"],
-	},
-	Fixed {
-		action: Action::Marker,
-		group: Group::Review,
-		id: "marker",
-		name: "Drop a marker",
-		detail: None,
-		words: &["mark", "flag", "bookmark", "moment"],
-	},
 ];
 
 impl Action {
 	/// Every action `state`'s show has, by group, in the order the Hotkeys
 	/// pane and the palette list them: the table's, a scene's for each scene,
 	/// and a mute for each sound.
-	pub fn listed(state: &State, mods: &Mods) -> Vec<Self> {
+	pub fn listed(state: &State) -> Vec<Self> {
 		let scenes = state
 			.collection()
 			.scenes
@@ -162,11 +126,7 @@ impl Action {
 			.iter()
 			.filter(|(name, _)| sounds(state, name))
 			.map(|(name, _)| Self::Mute(name.to_string()));
-		let mut listed: Vec<Self> = FIXED
-			.iter()
-			.map(|fixed| fixed.action.clone())
-			.filter(|action| action.needs().is_none_or(|needs| mods.on(needs)))
-			.collect();
+		let mut listed: Vec<Self> = FIXED.iter().map(|fixed| fixed.action.clone()).collect();
 		listed.extend(scenes.chain(sounds));
 		// Stable, so each group keeps its order.
 		listed.sort_by_key(|action| Group::ALL.iter().position(|group| *group == action.group()));
@@ -178,14 +138,6 @@ impl Action {
 			.iter()
 			.find(|fixed| fixed.action == *self)
 			.expect("every action without a name is in the table")
-	}
-
-	/// The mod it belongs to, which must be on for it to be listed or run.
-	pub fn needs(&self) -> Option<Mod> {
-		match self {
-			Self::Replay | Self::SaveClip | Self::Marker => Some(Mod::Review),
-			Self::Scene(_) | Self::Record | Self::Panic | Self::GoLive | Self::EndStream | Self::Mute(_) => None,
-		}
 	}
 
 	/// What it is for.
@@ -296,13 +248,9 @@ pub struct Controls {
 	/// included, which runs to its end, and admits no more of until it is
 	/// live or refused.
 	probes: Arc<tokio::sync::watch::Sender<Probes>>,
-	/// REVIEW's replay picks, which a replay or clip from a hotkey takes too.
-	pub replay: Mutex<Replay>,
-	/// The moments marked this session.
-	pub markers: Markers,
 	/// Whether the next recording gives each source a file of its own too.
 	pub record_sources: AtomicBool,
-	/// The mods switched on, which hotkeys check before they act.
+	/// The mods switched on.
 	pub mods: Mods,
 	/// How the last action a hotkey fired went, until the status bar takes it.
 	fired: Arc<Mutex<Option<Result<String, String>>>>,
@@ -327,33 +275,9 @@ pub(crate) struct Fed {
 /// What a guests' room is joined by: the relay, and the guest settings.
 type JoinedAt = (Option<url::Url>, crate::guests::Config);
 
-/// REVIEW's replay choices, and how the last replay or clip went.
-pub struct Replay {
-	pub of: replay::Of,
-	pub stretch: replay::Stretch,
-	pub speed: f32,
-	/// The replay source a replay plays in.
-	pub into: Option<String>,
-	/// Set by the replay or save running in the background.
-	pub outcome: Arc<Mutex<Option<Result<String, String>>>>,
-}
-
-impl Default for Replay {
-	fn default() -> Self {
-		Self {
-			of: replay::Of::Program,
-			stretch: replay::Stretch::default(),
-			speed: replay::SPEEDS[0],
-			into: None,
-			outcome: Arc::default(),
-		}
-	}
-}
-
 impl Controls {
 	pub fn new(engine: Arc<Engine>, stream: Stream, runtime: tokio::runtime::Handle) -> Self {
-		let markers = Markers::new(engine.recorder.show());
-		let controls = Self {
+		Self {
 			engine,
 			runtime,
 			stream: Mutex::new(stream),
@@ -365,47 +289,21 @@ impl Controls {
 			following: Mutex::new(()),
 			joined: Mutex::default(),
 			probes: Arc::new(tokio::sync::watch::Sender::new(Probes::default())),
-			replay: Mutex::default(),
-			markers,
 			record_sources: AtomicBool::new(false),
 			mods: Mods::default(),
 			fired: Arc::default(),
 			#[cfg(test)]
 			fed: Mutex::default(),
-		};
-		controls.follow_mods();
-		controls
-	}
-
-	/// Let the engine do only what the mods switched on allow: keep the
-	/// sources' recent past for replays with Replay & review. Called as the
-	/// mods change.
-	pub fn follow_mods(&self) {
-		self.engine.set_replays(self.mods.on(Mod::Review));
-	}
-
-	/// Why `action` cannot run while its mod is off, if it is.
-	fn modded(&self, action: &Action) -> Option<String> {
-		let needs = action.needs().filter(|needs| !self.mods.on(*needs))?;
-		Some(format!("{} is off; switch it on in MODS", needs.name()))
+		}
 	}
 
 	/// Do `action`, saying what it did.
 	pub fn fire(self: &Arc<Self>, action: &Action) -> anyhow::Result<String> {
-		if let Some(why) = self.modded(action) {
-			anyhow::bail!(why);
-		}
 		match action {
 			Action::Scene(name) => take(&mut self.engine.state.lock().unwrap(), name),
 			Action::Panic => {
 				let rooms = self.engine.rooms();
 				self.engine.state.lock().unwrap().panic(&rooms)
-			}
-			Action::Replay => self.replay(true, false, None),
-			Action::SaveClip => self.replay(false, false, None),
-			Action::Marker => {
-				let number = self.markers.mark(&self.engine.recorder.dir(), Instant::now())?;
-				Ok(format!("dropped marker {number}"))
 			}
 			Action::Record => {
 				let recorder = &self.engine.recorder;
@@ -430,9 +328,6 @@ impl Controls {
 	/// Why `action` cannot run now, under `state` locked by the caller, if it
 	/// cannot, as the palette shows it beside the action.
 	pub fn refused(&self, state: &State, action: &Action) -> Option<String> {
-		if let Some(why) = self.modded(action) {
-			return Some(why);
-		}
 		let collection = state.collection();
 		match action {
 			Action::GoLive if self.engine.on_air() != OnAir::Off => Some("the program is already on air".into()),
@@ -444,9 +339,6 @@ impl Controls {
 				Some(format!("there is no source `{name}`"))
 			}
 			Action::Mute(name) if !sounds(state, name) => Some(format!("`{name}` has no sound")),
-			Action::Marker => self.markers.refused(),
-			// Whichever is picked, any replay source plays it.
-			Action::Replay => replay_source(collection, None).err().map(|err| err.to_string()),
 			Action::Record => self
 				.engine
 				.recorder
@@ -594,7 +486,6 @@ impl Controls {
 				self.rewatch.store(true, Ordering::Release);
 			}
 		}
-		self.follow_mods();
 		if !followed_changed {
 			// A room that failed is tried again on any save, such as once its
 			// key file is back, off air.
@@ -749,103 +640,7 @@ impl Controls {
 
 	/// Do `action` for a hotkey, keeping how it went for the status bar.
 	pub fn press(self: &Arc<Self>, action: &Action) {
-		if let Some(why) = self.modded(action) {
-			return self.report(action, Err(why));
-		}
-		match action {
-			Action::Replay => drop(self.replay(true, true, None)),
-			Action::SaveClip => drop(self.replay(false, true, None)),
-			action => self.report(action, self.fire(action).map_err(|err| format!("{err:#}"))),
-		}
-	}
-
-	/// Save a clip of what REVIEW picks around marker `number`, as Save clip
-	/// does, saying how it went in REVIEW.
-	pub fn clip_marker(&self, number: u32) -> anyhow::Result<String> {
-		let marker = self
-			.markers
-			.get(number)
-			.with_context(|| format!("there is no marker {number}"))?;
-		let stretch = replay::Stretch::around(marker.at, Instant::now());
-		let stretch = stretch.with_context(|| format!("cannot clip around {}", marker.title()))?;
-		self.replay(false, false, Some(stretch))
-	}
-
-	/// Play REVIEW's pick in its replay source, or save it as a clip, over
-	/// the stretch `around` a marker, if given. Copied now, without waiting
-	/// on anything, so the span ends here and replays apply in the order they
-	/// were asked for. How it went shows in REVIEW, and in the status bar too
-	/// when a hotkey `pressed` it, since the panel may be hidden.
-	fn replay(&self, play: bool, pressed: bool, around: Option<replay::Stretch>) -> anyhow::Result<String> {
-		let replay = self.replay.lock().unwrap();
-		let action = if play { Action::Replay } else { Action::SaveClip };
-		let stretch = match (around, pressed) {
-			(Some(around), _) => around,
-			(None, true) => replay.stretch.last(),
-			(None, false) => replay.stretch,
-		};
-		let taken = self.take(&replay, play, stretch);
-		// The save cannot report its result before the initial message is set.
-		let mut outcome = replay.outcome.lock().unwrap();
-		let result = taken.and_then(|(message, save)| {
-			if let Some(save) = save {
-				let (outcome, fired, action) = (replay.outcome.clone(), self.fired.clone(), action.clone());
-				self.engine.clips.spawn(&self.runtime, async move {
-					let result = save
-						.await
-						.inspect_err(|err| tracing::error!(error = format!("{err:#}"), "cannot save replay clip"))
-						.map_err(|err| format!("{err:#}"));
-					*outcome.lock().unwrap() = Some(result.clone());
-					if pressed {
-						*fired.lock().unwrap() = Some(result.map_err(|err| format!("{action}: {err}")));
-					}
-				})?;
-			}
-			Ok(message)
-		});
-		let message = result.as_ref().cloned().map_err(|err| format!("{err:#}"));
-		*outcome = Some(message.clone());
-		if pressed {
-			self.report(&action, message);
-		}
-		result
-	}
-
-	/// What a replay or clip of `stretch` does at once, and the save a clip
-	/// still runs. One pressed from outside REVIEW's own buttons, by a hotkey
-	/// or the shell's clip button, takes the last stretch as long as the one
-	/// picked.
-	fn take(
-		&self,
-		replay: &Replay,
-		play: bool,
-		stretch: replay::Stretch,
-	) -> anyhow::Result<(String, Option<impl Future<Output = anyhow::Result<String>> + use<>>)> {
-		let into = match play {
-			true => Some(self.replay_source(replay.into.as_deref())?),
-			false => None,
-		};
-		let (ago, length) = stretch.span(kio::clock::Instant::now())?;
-		let take = replay::take(&self.engine, &replay.of, ago, length, into.is_some())?;
-		let of = replay.of.clone();
-		if let Some(into) = into {
-			replay::play(&self.engine, take, replay.speed, &into)?;
-			return Ok((format!("replaying {of} in `{into}`"), None));
-		}
-		let saving = format!("saving {of}");
-		let recorder = &self.engine.recorder;
-		let dir = recorder.dir();
-		let show = recorder.show().to_owned();
-		let save = async move {
-			let path = replay::save(take, &dir, &show).await?;
-			Ok(format!("saved {of} to {}", path.display()))
-		};
-		Ok((saving, Some(save)))
-	}
-
-	/// The replay source a replay plays in, as [`replay_source`] picks it.
-	fn replay_source(&self, picked: Option<&str>) -> anyhow::Result<String> {
-		replay_source(self.engine.state.lock().unwrap().collection(), picked)
+		self.report(action, self.fire(action).map_err(|err| format!("{err:#}")));
 	}
 
 	/// Keep how `action`, fired by a hotkey, went for the status bar.
@@ -857,23 +652,6 @@ impl Controls {
 	pub fn fired(&self) -> Option<Result<String, String>> {
 		self.fired.lock().unwrap().take()
 	}
-}
-
-/// The replay source a replay plays in: `picked`, or the first there is
-/// while REVIEW has picked none, or one since removed.
-fn replay_source(collection: &moq_scene::Collection, picked: Option<&str>) -> anyhow::Result<String> {
-	let replays = || {
-		collection
-			.sources
-			.iter()
-			.filter(|(_, source)| matches!(source, Source::Replay))
-			.map(|(name, _)| name)
-	};
-	let name = replays()
-		.find(|name| Some(name.as_str()) == picked)
-		.or_else(|| replays().next())
-		.context("no replay source; add one in Sources")?;
-	Ok(name.clone())
 }
 
 /// Mute the sound called `name`, or unmute it, under `state` locked by the
@@ -917,13 +695,7 @@ mod tests {
 		// Every variant, so a new one fails to build here until it is placed.
 		let registered = |action: &Action| match action {
 			Action::Scene(_) | Action::Mute(_) => false,
-			Action::Replay
-			| Action::SaveClip
-			| Action::Marker
-			| Action::Record
-			| Action::Panic
-			| Action::GoLive
-			| Action::EndStream => true,
+			Action::Record | Action::Panic | Action::GoLive | Action::EndStream => true,
 		};
 		for (index, fixed) in FIXED.iter().enumerate() {
 			assert!(registered(&fixed.action), "{:?}", fixed.action);
