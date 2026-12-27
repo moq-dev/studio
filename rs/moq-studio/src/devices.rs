@@ -194,7 +194,7 @@ async fn find() -> Listing {
 		source: Source::Microphone { id: Some(device.id) },
 		size: None,
 	});
-	if cfg!(target_os = "macos")
+	if system_audio(std::env::consts::OS, cfg!(feature = "pipewire"))
 		&& let Ok(audio) = &mut audio
 	{
 		audio.push(Pick {
@@ -210,6 +210,18 @@ async fn find() -> Listing {
 		windows,
 		audio,
 		blocked,
+	}
+}
+
+/// Whether a build for `os` can capture the system's sound: on Linux only
+/// with `pipewire`. Decided from the build alone, so a Linux desktop that does
+/// not run PipeWire is offered it too, and the source says what is missing.
+#[cfg(any(test, feature = "capture"))]
+fn system_audio(os: &str, pipewire: bool) -> bool {
+	match os {
+		"macos" | "windows" => true,
+		"linux" => pipewire,
+		_ => false,
 	}
 }
 

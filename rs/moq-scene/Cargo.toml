@@ -15,14 +15,14 @@ keywords = ["quic", "media", "video", "compositing", "live"]
 categories = ["multimedia", "multimedia::video", "rendering"]
 
 [features]
-# Camera, display, window, and microphone sources. Off by default for the same
+# Camera, display, window, microphone, and system audio sources. Off by default for the same
 # reason as moq-video's and moq-audio's `capture`: on Linux the microphone links
 # libasound at build time, and a workspace build would otherwise unify it on for
 # every crate. Without it, those sources report that the build cannot capture.
 capture = ["moq-video/capture", "moq-audio/capture"]
 # PipeWire cameras on Linux, whose DMA-BUFs the compositor imports rather than
-# uploads, and audio devices through the sound server. Off by default like
-# moq-video's `pipewire`: it links libpipewire-0.3 at build time, so a Linux
+# uploads, audio devices through the sound server, and system audio. Off by
+# default like moq-video's `pipewire`: it links libpipewire-0.3 at build time, so a Linux
 # package turns it on where the build host has it.
 pipewire = ["capture", "moq-video/pipewire", "moq-audio/pipewire"]
 # Browser sources, rendered by CEF (the Chromium Embedded Framework) in a helper

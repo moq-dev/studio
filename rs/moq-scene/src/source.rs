@@ -880,6 +880,11 @@ impl Driver {
 			Source::Window { id } => Video::Window(id.clone()),
 			Source::PickedDisplay | Source::PickedWindow => return self.picked(source, listing).await,
 			Source::Microphone { id } => return self.listen(Audio::Microphone(id.clone()), listing).await,
+			Source::SystemAudio if cfg!(all(target_os = "linux", not(feature = "pipewire"))) => {
+				return Err(Error::Unsupported(
+					"system audio on Linux needs PipeWire, which this build does not include".into(),
+				));
+			}
 			Source::SystemAudio => return self.listen(Audio::System, listing).await,
 			Source::Color { .. }
 			| Source::Image { .. }
@@ -1026,7 +1031,11 @@ impl Driver {
 	#[cfg(feature = "capture")]
 	async fn listen(&self, source: moq_audio::capture::Source, listing: Option<&Listing<'_>>) -> Result<(), Error> {
 		let strip = self.strip.clone().expect("audio sources have a strip");
-		let capture = capture(source).await?;
+		let desktop = cfg!(target_os = "linux") && source == moq_audio::capture::Source::System;
+		let capture = capture(source).await.map_err(|err| match desktop {
+			true => needs_pipewire(err),
+			false => err,
+		})?;
 		let channel = self.context.bus.capture(capture.consume(), strip)?;
 		let mut track = listing.and_then(|listing| {
 			let input = capture.consume().input().clone();
@@ -2177,6 +2186,18 @@ async fn capture(source: moq_audio::capture::Source) -> Result<moq_audio::captur
 	}
 }
 
+/// `err` from opening system audio on Linux, saying what it needs: the
+/// backend's own reason, such as a refused connection, does not.
+#[cfg(feature = "capture")]
+fn needs_pipewire(err: moq_audio::Error) -> moq_audio::Error {
+	match err {
+		moq_audio::Error::Capture(reason) => moq_audio::Error::Capture(format!(
+			"system audio on Linux comes through PipeWire, which is not running or cannot capture it: {reason}"
+		)),
+		err => err,
+	}
+}
+
 /// Read a still image, decoded to straight-alpha RGBA, and the file it came from.
 fn image(path: &Path) -> Result<(Picture, bytes::Bytes), Error> {
 	let bytes = std::fs::read(path).map_err(|err| Error::Image(format!("{}: {err}", path.display())))?;
@@ -2470,6 +2491,43 @@ mod tests {
 			);
 		})
 		.await;
+	}
+
+	/// A Linux build without PipeWire opens a show with system audio, and says
+	/// what the source needs without naming a Cargo feature.
+	#[cfg(all(feature = "capture", target_os = "linux", not(feature = "pipewire")))]
+	#[tokio::test]
+	async fn system_audio_without_pipewire_says_what_it_needs() {
+		local(async {
+			let dir = tempfile::tempdir().unwrap();
+			let (context, _origin) = context(dir.path());
+			let mut sources = Sources::new(context);
+			let mut collection = collection();
+			collection.sources.insert("music".into(), Source::SystemAudio);
+			let drivers = sources.sync(&collection);
+			start(&sources, drivers).await;
+			assert_eq!(
+				sources.get("music").unwrap().status(),
+				Status::Failed(
+					"unsupported source: system audio on Linux needs PipeWire, which this build does not include"
+						.into()
+				)
+			);
+		})
+		.await;
+	}
+
+	/// A desktop not running PipeWire is told that system audio needs it, with
+	/// the backend's reason kept.
+	#[cfg(feature = "capture")]
+	#[test]
+	fn system_audio_on_linux_names_pipewire() {
+		let refused = needs_pipewire(moq_audio::Error::Capture("connection refused".into()));
+		assert_eq!(
+			refused.to_string(),
+			"audio capture: system audio on Linux comes through PipeWire, which is not running or cannot capture it: \
+			 connection refused"
+		);
 	}
 
 	/// An audio scene plays a source with sound that it reaches and that is

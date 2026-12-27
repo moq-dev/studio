@@ -8,7 +8,7 @@ features := "moq-scene/capture,moq-studio/capture,moq-studio/openh264,moq-studio
 # `sh/check-ignored-tests.sh` reads `<recipe>_filter` to find a test its recipe
 # misses, so each names its package, as the recipe's `-p` does.
 render_sw_scene := "package(=moq-scene) & kind(lib) & (test(/^compositor::tests::/) | test(/^dark::tests::/) | test(/^browser::layers::tests::/))"
-render_sw_pipewire := "package(=moq-studio) & test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app)"
+render_sw_pipewire := "package(=moq-studio) & (test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app) | test(=devices::test::system_audio_hears_other_programs_but_not_the_monitor))"
 render_sw_studio := "package(=moq-studio) & ((test(/^engine::tests::/) - (" + render_sw_pipewire + ")) | test(=probe::tests::times_every_canvas) | binary(control))"
 render_sw_browser := "package(=moq-scene) & binary(browser)"
 render_sw_filter := "(" + render_sw_scene + ") | (" + render_sw_studio + ") | (" + render_sw_browser + ") | (" + render_sw_pipewire + ")"
@@ -112,9 +112,9 @@ fix:
     bun biome check --write .
     cargo fmt --all
 
-# Composite scenes, render browser sources, publish a program, and show it as a
-# PipeWire camera through wgpu on Mesa's software Vulkan driver, so no GPU is
-# needed.
+# Composite scenes, render browser sources, publish a program, show it as a
+# PipeWire camera, and capture system audio, through wgpu on Mesa's software
+# Vulkan driver, so no GPU is needed.
 render-sw:
     #!/usr/bin/env bash
     set -euo pipefail
