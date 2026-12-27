@@ -328,7 +328,7 @@ pub(super) struct LiftScope {
 }
 
 impl LiftScope {
-	#[cfg(any(feature = "pipewire", test))]
+	#[cfg(test)]
 	pub(super) async fn open(renditions: Renditions, canvas: Canvas) -> anyhow::Result<Self> {
 		let stats = renditions.stats.clone();
 		let main = Line::open(renditions, canvas).await;
