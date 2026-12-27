@@ -82,3 +82,19 @@ fn package_digest_detects_same_size_replacement_and_missing_pin() -> Result<()> 
 	assert!(verify(&source, Some(hash)).is_err());
 	Ok(())
 }
+
+#[test]
+fn legacy_cleanup_removes_only_staged_dlls() -> Result<()> {
+	let temp = tempfile::tempdir()?;
+	let stale = temp.path().join("moq_studio_vcam-123.dll");
+	let unrelated = temp.path().join("keep.dll");
+	let wrong_extension = temp.path().join("moq_studio_vcam-123.exe");
+	fs::write(&stale, b"old")?;
+	fs::write(&unrelated, b"keep")?;
+	fs::write(&wrong_extension, b"keep")?;
+	remove_legacy_staged_in(temp.path())?;
+	assert!(!stale.exists());
+	assert!(unrelated.exists());
+	assert!(wrong_extension.exists());
+	Ok(())
+}

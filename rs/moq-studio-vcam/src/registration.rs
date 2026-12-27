@@ -277,36 +277,63 @@ fn remove_stale(dir: &Path, keep: Option<&Path>) -> Result<()> {
 	Ok(())
 }
 
-fn remove_legacy_staged() -> Result<()> {
-	let dir = legacy_directory()?;
-	let Ok(entries) = fs::read_dir(&dir) else { return Ok(()) };
+fn remove_legacy_staged_in(dir: &Path) -> Result<()> {
+	let Ok(entries) = fs::read_dir(dir) else { return Ok(()) };
 	for entry in entries {
 		let path = entry?.path();
 		let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
 			continue;
 		};
-		if path.is_file()
-			&& name
+		if !regular(&path, false).unwrap_or(false)
+			|| !name
 				.strip_prefix("moq_studio_vcam-")
 				.is_some_and(|name| name.ends_with(".dll"))
-			&& let Err(error) = fs::remove_file(&path)
 		{
-				if error.kind() != io::ErrorKind::PermissionDenied
-					&& error.raw_os_error() != Some(ERROR_SHARING_VIOLATION.0 as i32)
-				{
-					return Err(error.into());
-				}
-				unsafe {
-					MoveFileExW(
-						PCWSTR(path_wide(&path).as_ptr()),
-						PCWSTR::null(),
-						MOVEFILE_DELAY_UNTIL_REBOOT,
-					)?;
-				}
+			continue;
+		}
+		if let Err(error) = fs::remove_file(&path) {
+			if error.kind() != io::ErrorKind::PermissionDenied
+				&& error.raw_os_error() != Some(ERROR_SHARING_VIOLATION.0 as i32)
+			{
+				return Err(error.into());
+			}
+			unsafe {
+				MoveFileExW(
+					PCWSTR(path_wide(&path).as_ptr()),
+					PCWSTR::null(),
+					MOVEFILE_DELAY_UNTIL_REBOOT,
+				)?;
 			}
 		}
 	}
 	Ok(())
+}
+
+fn remove_legacy_staged() -> Result<()> {
+	remove_legacy_staged_in(&legacy_directory()?)
+}
+
+fn has_file(dir: &Path, predicate: impl Fn(&Path, &str) -> bool) -> bool {
+	fs::read_dir(dir).is_ok_and(|entries| {
+		entries.filter_map(|entry| entry.ok()).any(|entry| {
+			let path = entry.path();
+			let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+				return false;
+			};
+			regular(&path, false).unwrap_or(false) && predicate(&path, name)
+		})
+	})
+}
+
+fn has_staged(dir: &Path) -> bool {
+	has_file(dir, |path, _| is_staged(path, dir))
+}
+
+fn has_legacy_staged(dir: &Path) -> bool {
+	has_file(dir, |_, name| {
+		name.strip_prefix("moq_studio_vcam-")
+			.is_some_and(|name| name.ends_with(".dll"))
+	})
 }
 
 fn verify(path: &Path, expected: Option<&str>) -> Result<()> {
@@ -373,8 +400,16 @@ fn stage(
 fn uninstall(owner: Option<&Path>) -> Result<()> {
 	let dir = directory()?;
 	let _lock = lock_directory(&dir, &ObjectSecurity::from_sddl(STAGING_ACL)?)?;
-	if owner.is_some() && registered(HKEY_LOCAL_MACHINE, SOURCE)?.as_deref() != owner {
-		return Ok(());
+	if let Some(owner) = owner {
+		// New registrations record their source so an old install cannot remove
+		// a newer one. Legacy registrations had no source value, but their class
+		// registration and staged generations still belong to this installer and
+		// must be retired during uninstall.
+		if let Some(registered_owner) = registered(HKEY_LOCAL_MACHINE, SOURCE)?
+			&& registered_owner != owner
+		{
+			return Ok(());
+		}
 	}
 	unregister(HKEY_LOCAL_MACHINE)?;
 	remove_stale(&dir, None)?;
@@ -423,7 +458,9 @@ pub fn setup(action: &str, expected: Option<&str>) -> Result<()> {
 			if registered(HKEY_CURRENT_USER, PCWSTR::null())?.as_ref() == Some(&source) {
 				unregister(HKEY_CURRENT_USER)?;
 			}
-			if registered(HKEY_LOCAL_MACHINE, PCWSTR::null())?.is_some() {
+			let machine = registered(HKEY_LOCAL_MACHINE, PCWSTR::null())?.is_some();
+			let stale = has_staged(&directory()?) || has_legacy_staged(&legacy_directory()?);
+			if machine || stale {
 				elevate(w!("--unregister"))?;
 			}
 			Ok(())

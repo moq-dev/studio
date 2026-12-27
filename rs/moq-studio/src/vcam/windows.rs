@@ -309,6 +309,18 @@ impl SinkTrait for Sink {
 	}
 }
 
+impl Drop for Sink {
+	fn drop(&mut self) {
+		// A resize or shutdown can discard a claimed request before the source
+		// has received a sample. Return every slot and clear its ready state so
+		// a later source instance cannot inherit an in-flight request or stale
+		// frame from this sink.
+		for channel in &self.channels {
+			let _ = channel.cancel();
+		}
+	}
+}
+
 pub(super) struct Reader([moq_studio_vcam::Channel; 2]);
 
 impl Reader {

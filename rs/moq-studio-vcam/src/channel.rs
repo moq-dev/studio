@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Media::MediaFoundation::MF_E_NOT_INITIALIZED;
-use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+	CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+};
 use windows::core::{Error, PCWSTR, Result};
 
 use super::{ObjectSecurity, err, wide};
@@ -57,6 +59,7 @@ impl Channel {
 
 	pub fn cancel(&self) -> Result<()> {
 		unsafe {
+			ResetEvent(raw(&self.ready))?;
 			SetEvent(raw(&self.free))?;
 			SetEvent(raw(&self.request))
 		}
