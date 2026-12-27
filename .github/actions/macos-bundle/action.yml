@@ -41,7 +41,7 @@ runs:
     # in, and crashing alone. One at a time, since a test finds its helper among
     # the processes this one started. The harness builds in the dev profile: its
     # features differ from the bundle's, so a release build of it would optimize
-    # wgpu, Tract, and CEF's wrapper again rather than reuse Build's.
+    # wgpu and CEF's wrapper again rather than reuse Build's.
     - name: Browser sources
       shell: bash
       env:

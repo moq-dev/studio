@@ -22,10 +22,8 @@
 //! - [`Compositor`] draws the scene in preview, the scene on program, and each
 //!   scene an output reads on its own into textures on the caller's `wgpu`
 //!   device, from one upload of each source's picture, cutting or running a
-//!   [`Transition`] on program. A scene source shows another scene, drawn first into a
-//!   texture of its own. A
-//!   source whose [`Background`] is removed is cut out first, by a
-//!   segmentation model on the CPU. `moq_video::render::export` hands the
+//!   [`Transition`] on program. A scene source shows another scene, drawn
+//!   first into a texture of its own. `moq_video::render::export` hands the
 //!   program to an encoder, on the GPU where the platform allows, and a
 //!   [`Scaler`] draws it smaller for a smaller rendition.
 //! - [`file`] says which source shows a file, such as one dropped on the
@@ -42,25 +40,22 @@ pub mod browser;
 pub mod clip;
 mod collection;
 mod compositor;
-mod dark;
 mod edit;
 mod effect;
 pub mod file;
 mod format;
 mod grant;
-mod matte;
 mod media;
 mod playout;
 pub mod publish;
-mod readback;
 mod scale;
 pub mod source;
 mod text;
 
 pub use clip::Clip;
 pub use collection::{
-	Audio, AudioScene, Background, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item, Layer, Rect, Rgba,
-	Scene, Shape, Source, Transition, Video,
+	Audio, AudioScene, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item, Layer, Rect, Rgba, Scene, Shape,
+	Source, Transition, Video,
 };
 pub use compositor::{Compositor, Detail, FORMAT, Output, Thumbnail};
 pub use edit::{Change, Draft, Edit, History};
@@ -141,11 +136,6 @@ pub enum Error {
 	/// A text source holds what the bundled face lacks, or is too large.
 	#[error("text: {0}")]
 	Text(String),
-
-	/// Removing a source's background failed: running the model, or reading
-	/// a picture back for it.
-	#[error("background removal: {0}")]
-	Matte(String),
 
 	/// The screen-sharing grants file could not be read or written.
 	#[error("screen-sharing grants: {0}")]

@@ -131,9 +131,9 @@ pub struct State {
 	/// edit can be undone.
 	collection: Collection,
 	history: History,
-	/// How many times the preview was taken to program, by a cut or a
-	/// transition, so the UI can mark each however it was fired.
-	pub takes: u64,
+	/// Counts cuts and transitions so tests can detect duplicate takes.
+	#[cfg(test)]
+	takes: u64,
 	pub sources: Sources,
 	pub compositor: Compositor,
 	camera: Option<crate::vcam::Camera>,
@@ -146,33 +146,10 @@ pub struct State {
 	/// [`Collection::renames`] reads it, so what the window follows a scene by
 	/// name with, such as a hotkey, follows it too.
 	renamed: Vec<BTreeMap<String, Option<String>>>,
-	/// Sources a view shows gone dark for so long, as no capture can be in
-	/// a view's headless build.
-	#[cfg(test)]
-	pub dark: BTreeMap<String, Duration>,
 	/// Sources a view shows stalled for so long, as no camera or broadcast
 	/// can be in a view's headless build.
 	#[cfg(test)]
 	pub stalled: BTreeMap<String, Duration>,
-}
-
-/// Why a layer shows no new picture, once that counts: what its badge says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Lost {
-	/// A camera, display, or window all dark this long.
-	Dark(Duration),
-	/// A camera or broadcast without a new picture this long, so its last
-	/// one repeats.
-	Stalled(Duration),
-}
-
-impl Lost {
-	/// How long it has gone without a picture.
-	pub fn since(&self) -> Duration {
-		match self {
-			Self::Dark(since) | Self::Stalled(since) => *since,
-		}
-	}
 }
 
 impl State {
@@ -185,22 +162,9 @@ impl State {
 		self.sources.get(name)?.stalled(now)
 	}
 
-	/// Whether the picture from `name` has stalled or gone dark at `now`.
-	pub fn lost(&self, name: &str, now: Instant) -> Option<Lost> {
-		if let Some(source::Stall::Picture(since)) = self.stalled(name, now) {
-			return Some(Lost::Stalled(since));
-		}
-		self.dark(name, now).map(Lost::Dark)
-	}
-
-	/// How long the live camera, display or window `name` has been dark
-	/// at `now`, per [`Compositor::dark`].
-	pub fn dark(&self, name: &str, now: Instant) -> Option<Duration> {
-		#[cfg(test)]
-		if let Some(dark) = self.dark.get(name) {
-			return Some(*dark);
-		}
-		self.compositor.dark(name, now)
+	/// Whether the picture from `name` has stalled at `now`.
+	pub fn picture_stalled(&self, name: &str, now: Instant) -> bool {
+		matches!(self.stalled(name, now), Some(source::Stall::Picture(_)))
 	}
 
 	/// How the program's virtual camera is doing, if enabled.
@@ -373,7 +337,10 @@ impl State {
 	/// Put the preview on program at once; see [`Compositor::cut`].
 	pub fn cut(&mut self) -> anyhow::Result<()> {
 		self.compositor.cut(&self.collection)?;
-		self.takes += 1;
+		#[cfg(test)]
+		{
+			self.takes += 1;
+		}
 		self.preview_off_air();
 		Ok(())
 	}
@@ -388,7 +355,10 @@ impl State {
 	/// [`Compositor::transition`].
 	pub fn transition(&mut self, transition: moq_scene::Transition, now: Instant) -> anyhow::Result<()> {
 		self.compositor.transition(&self.collection, transition, now)?;
-		self.takes += 1;
+		#[cfg(test)]
+		{
+			self.takes += 1;
+		}
 		self.preview_off_air();
 		Ok(())
 	}
@@ -540,14 +510,6 @@ impl State {
 	pub fn restart(&mut self, name: &str) {
 		self.sources.restart(name);
 		self.stale = true;
-	}
-
-	/// Restart the display or window called `name`, asking the system picker
-	/// afresh rather than reopening what it was granted.
-	pub fn pick_again(&mut self, name: &str) -> anyhow::Result<()> {
-		self.sources.pick_again(name)?;
-		self.stale = true;
-		Ok(())
 	}
 
 	/// After any change to the collection, which the autosave writes once it
@@ -1032,6 +994,7 @@ impl Engine {
 			state: Mutex::new(State {
 				collection,
 				history: History::new(),
+				#[cfg(test)]
 				takes: 0,
 				sources,
 				compositor,
@@ -1039,8 +1002,6 @@ impl Engine {
 				stale: false,
 				edits: autosave.edits(),
 				renamed: Vec::new(),
-				#[cfg(test)]
-				dark: BTreeMap::new(),
 				#[cfg(test)]
 				stalled: BTreeMap::new(),
 			}),
@@ -1487,7 +1448,7 @@ impl Engine {
 		// A stalled picture matters where a live scene draws it: a scene on air,
 		// including one leaving in a transition, the top layer over them, or a
 		// recorded scene. Only the program mix goes out to viewers.
-		let (stalled, dark, stopped, uploaded) = {
+		let (stalled, stopped, uploaded) = {
 			let state = self.state.lock().unwrap();
 			let on_program = state.on_program();
 			let beside = state.beside();
@@ -1517,18 +1478,6 @@ impl Engine {
 					live.any().then(|| (name.to_string(), stall, live))
 				})
 				.collect();
-			let dark = state
-				.sources
-				.iter()
-				.filter_map(|(name, _)| {
-					// A stalled picture is reported as stalled, as its row says, never also as dark.
-					let Some(Lost::Dark(dark)) = state.lost(name, now) else {
-						return None;
-					};
-					let live = shown(name);
-					live.any().then(|| (name.to_string(), dark, live))
-				})
-				.collect();
 			let stopped = state
 				.sources
 				.iter()
@@ -1537,8 +1486,8 @@ impl Engine {
 						shown: shown(name),
 						heard: heard(name),
 					};
-					// A dark or stalled source is reported so, as its layer's row says.
-					if !reach.any() || state.lost(name, now).is_some() {
+					// A stalled picture is already reported above.
+					if !reach.any() || state.picture_stalled(name, now) {
 						return None;
 					}
 					// A picture that fails to draw fails the source as the Sources panel shows it.
@@ -1561,7 +1510,7 @@ impl Engine {
 					moq_scene::browser::Paint::Gpu => None,
 				})
 				.collect();
-			(stalled, dark, stopped, uploaded)
+			(stalled, stopped, uploaded)
 		};
 		let video = |video: &VideoStats, failed: Option<String>| {
 			let full = &video.renditions[Role::Canvas as usize];
@@ -1583,7 +1532,6 @@ impl Engine {
 			portrait: stats.portrait().map(|portrait| video(&portrait, portrait.error())),
 			grants: stats.grants(),
 			stalled,
-			dark,
 			stopped,
 			uploaded,
 		}
@@ -3346,12 +3294,11 @@ mod tests {
 		}
 	}
 
-	/// A source on program whose picture went dark and then stalled is
-	/// reported once, as stalled, as its layer's row says; one dark only is
-	/// reported as dark.
+	/// A picture stalled on program is reported once, with the duration
+	/// shown on the layer's row.
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device; run by just render-sw"]
-	async fn a_lost_picture_is_reported_once() {
+	async fn a_stalled_picture_is_reported_once() {
 		let dir = tempfile::tempdir().unwrap();
 		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
 		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
@@ -3363,20 +3310,14 @@ mod tests {
 			"the source starts"
 		);
 		let secs = Duration::from_secs;
-		engine.state.lock().unwrap().dark.insert("red".into(), secs(12));
-		let local = engine.local(kio::clock::now());
-		assert_eq!(local.dark.len(), 1, "{local:?}");
-		assert!(local.stalled.is_empty(), "{local:?}");
-
 		engine.state.lock().unwrap().stalled.insert("red".into(), secs(4));
 		let now = kio::clock::now();
 		let local = engine.local(now);
-		assert!(local.dark.is_empty(), "{local:?}");
 		assert_eq!(local.stalled.len(), 1, "{local:?}");
-		assert_eq!(
-			engine.state.lock().unwrap().lost("red", now),
-			Some(Lost::Stalled(secs(4)))
-		);
+		assert_eq!(local.stalled[0].0, "red");
+		assert_eq!(local.stalled[0].1, source::Stall::Picture(secs(4)));
+		assert!(local.stopped.is_empty(), "{local:?}");
+		assert!(engine.state.lock().unwrap().picture_stalled("red", now));
 		engine.stop();
 	}
 

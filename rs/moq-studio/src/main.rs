@@ -26,7 +26,6 @@ mod controls;
 mod devices;
 mod engine;
 mod feed;
-mod fx;
 mod guests;
 mod health;
 mod hotkeys;
@@ -500,8 +499,6 @@ struct Window {
 	/// The open show's last stream off air that [`Self::recent`] has noted.
 	aired: Option<engine::Aired>,
 	keyboard: hotkeys::Keyboard,
-	/// The window's own effects, in the studio.
-	fx: fx::Fx,
 	/// Why the show that opens next is not the one asked for, to say in its
 	/// studio.
 	notice: Option<anyhow::Error>,
@@ -534,9 +531,7 @@ impl eframe::App for Window {
 	}
 
 	fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-		self.fx.begin(ui.ctx());
 		self.show(ui, frame);
-		self.fx.finish();
 	}
 
 	fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -587,7 +582,7 @@ impl Window {
 	fn show(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
 		match std::mem::replace(&mut self.app, App::Moving) {
 			App::Studio(mut studio) => {
-				studio.ui(ui, frame, &mut self.fx);
+				studio.ui(ui, frame);
 				match studio.leaving() {
 					Some(leave) => self.leave(studio, leave, ui.ctx(), frame),
 					None => self.app = App::Studio(studio),
@@ -1032,7 +1027,6 @@ fn run(
 				.clone()
 				.context("the window is not drawn with wgpu")?;
 			kit::install(&cc.egui_ctx);
-			let fx = fx::Fx::new(&render, &cc.egui_ctx, &opener.runtime);
 			let recent = recent::Recent::load(cc.storage);
 			let shows = show::dir();
 			let (target, instead) = first(scenes, &recent, shows.as_deref());
@@ -1047,7 +1041,6 @@ fn run(
 				shows,
 				aired: None,
 				keyboard: window_keyboard,
-				fx,
 				notice: None,
 				failed: window_failed,
 				closed: window_closed,

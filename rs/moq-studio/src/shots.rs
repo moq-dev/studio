@@ -21,7 +21,7 @@ use moq_scene::source::Status;
 
 use crate::mods::Mod;
 use crate::ui::{AddKind, MixView, Page, Setting, Side};
-use crate::{App, Window, autosave, devices, engine, fx, hotkeys, recent, show, stream};
+use crate::{App, Window, autosave, devices, engine, hotkeys, recent, show, stream};
 
 /// The window's size, the mock-ups'.
 const SIZE: egui::Vec2 = egui::vec2(1440.0, 900.0);
@@ -127,6 +127,8 @@ enum View {
 	Going,
 	/// On air, at the Studio page.
 	OnAir,
+	/// Recording the program locally.
+	Recording,
 	/// On air, the clock clicked, asking before it ends the stream.
 	EndConfirm,
 	/// On air, with the health dot's popover or its Details window open.
@@ -135,9 +137,6 @@ enum View {
 	},
 	/// A scene, by name, open for editing off air.
 	OffAir(&'static str),
-	/// Studio with the game's window gone dark selected, and what to do about
-	/// it open from its badge.
-	Dark,
 	/// Studio with the host's camera stalled selected, and what to do about it
 	/// open from its badge.
 	Stalled,
@@ -373,12 +372,8 @@ views! {
 	build_off_air: Still, on_show(View::OffAir("Break"));
 	/// Too narrow for the banner beside the live picture, it goes under it.
 	build_off_air_compact: Still, Open::Studio { view: View::OffAir("Break"), size: HALF, show: "show.toml", relay: false };
-	/// A window gone dark: its row, the layer on the picture, its scene's
-	/// pad, and the health dot turn amber, and its badge opens what happened
-	/// and the fixes.
-	build_dark: Live, Open::Studio { view: View::Dark, size: SIZE, show: "dark.toml", relay: false };
-	/// A camera that stopped sending pictures: the same amber badge, saying
-	/// its picture froze, and offering to open it again.
+	/// A stalled camera marked on the row, picture, scene pad and health
+	/// dot, with the badge open to offer to open the camera again.
 	build_stalled: Live, Open::Studio { view: View::Stalled, size: SIZE, show: "stalled.toml", relay: false };
 	/// A logo dragged over the picture: where it lands, outlined and named
 	/// for the kind of layer it becomes, and Add's row for that kind lit.
@@ -488,6 +483,8 @@ views! {
 	golive_checking: Live, relayed(View::Going);
 	/// On air: the accent frame, ON AIR, and the clock.
 	on_air: Live, relayed(View::OnAir);
+	/// The stop control and recording clock in the title bar.
+	recording: Live, on_show(View::Recording);
 	/// On air, the clock clicked: End stream or Keep live.
 	end_confirm: Live, relayed(View::EndConfirm);
 	/// On air, the health dot's popover: the worst problem, every
@@ -3389,11 +3386,10 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		| View::ShowMenu
 		| View::ShowMenuLive
 		| View::OnAir
+		| View::Recording
 		| View::EndConfirm
 		| View::OnAirHealth { .. } => {}
 		View::OffAir(scene) => studio.edit_off_air(scene),
-		// The game's window, the back one of three over the black.
-		View::Dark => studio.build(Side::Layers, Some(2)),
 		View::Stalled => studio.build(Side::Layers, Some(1)),
 		View::Drop(_) => studio.build(Side::Layers, None),
 		View::Dual { format, index, off_air } => {
@@ -3426,10 +3422,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		}
 	}
 	let engine = started.get().expect("the studio started").clone();
-	if let View::Dark = view {
-		let dark = Duration::from_secs(12);
-		engine.state.lock().unwrap().dark.insert("game".into(), dark);
-	}
 	if let View::Stalled = view {
 		let stalled = Duration::from_secs(4);
 		engine.state.lock().unwrap().stalled.insert("host".into(), stalled);
@@ -3475,6 +3467,11 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		.expect("the sources and pictures settle");
 	match view {
 		View::Hover => hover(&mut harness),
+		View::Recording => {
+			engine.recorder.start(false).expect("start recording the program");
+			harness.step();
+			harness.get_by_label_contains("Stop recording");
+		}
 		// Pressed once the window settled, which the check, started over,
 		// would otherwise pass in, going live.
 		View::Going => {
@@ -3575,19 +3572,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			harness.get_by_label("Audio scene Headphones").click_secondary();
 			harness.run_steps(4);
 		}
-		View::Dark => {
-			// The health dot counts it once the stream is graded again.
-			runtime
-				.block_on(kio::clock::timeout(SETTLE, async {
-					while engine.health.lock().unwrap().dark == 0 {
-						kio::clock::sleep(Duration::from_millis(20)).await;
-					}
-				}))
-				.expect("the health dot counts the dark window");
-			harness.run_steps(2);
-			harness.get_by_label("What happened to game").click();
-			harness.run_steps(4);
-		}
 		View::Stalled => {
 			runtime
 				.block_on(kio::clock::timeout(SETTLE, async {
@@ -3599,6 +3583,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			harness.run_steps(2);
 			harness.get_by_label("What happened to host").click();
 			harness.run_steps(4);
+			harness.get_by_label("Open it again");
 		}
 		View::Menu => {
 			// The row comes before the inspector's tab of the same name.
@@ -3732,8 +3717,6 @@ fn window<'a>(
 		.renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render.clone()))
 		.build_eframe(move |cc| {
 			crate::kit::install(&cc.egui_ctx);
-			// Not the system's reduced motion, which differs between machines.
-			let fx = fx::Fx::moving(&render);
 			Window {
 				app,
 				render: render.clone(),
@@ -3744,7 +3727,6 @@ fn window<'a>(
 				shows: Some(std::path::absolute("shows").unwrap()),
 				aired: None,
 				keyboard: hotkeys::Keyboard::default(),
-				fx,
 				notice: None,
 				failed: Default::default(),
 				closed: window_closed,
@@ -3775,11 +3757,10 @@ fn gallery(gpu: &engine::Gpu, sheet: bool, scale: f32) -> image::RgbaImage {
 	let mut harness = Harness::builder()
 		.with_size(SIZE)
 		.with_pixels_per_point(scale)
-		.renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render.clone()))
+		.renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render))
 		.build_eframe(|cc| {
 			crate::kit::install(&cc.egui_ctx);
-			let fx = fx::Fx::moving(&render);
-			crate::kit::gallery::Gallery::new(fx, sheet)
+			crate::kit::gallery::Gallery::new(sheet)
 		});
 	// Enough for the popover and the sheet to settle where they open.
 	harness.run_steps(4);
@@ -4016,9 +3997,8 @@ fn add_devices() -> devices::Listing {
 /// Wait until every source has started, health has reported that state, and the
 /// program has drawn every thumbnail phase once, then draw.
 ///
-/// The window is not drawn while it waits: egui's clock moves a step a frame,
-/// and the effects with it, so a still view takes the same steps however
-/// long the program takes.
+/// egui's clock advances with each step, so draw a fixed number of frames
+/// regardless of how long the program takes to settle.
 async fn settle(harness: &mut Harness<'_, Window>, engine: &engine::Engine) {
 	// The thumbnails and preview the view shows, which the compositor draws
 	// only once a frame asks for them.

@@ -404,12 +404,6 @@ impl Collection {
 					"video settings for `{name}`, which is not a source with a picture"
 				)));
 			}
-			if video.background == Background::Remove && !self.sources[name].removes_background() {
-				return Err(Error::Invalid(format!(
-					"`{name}` cannot have its background removed: only a camera, display, window, image, media, \
-						 broadcast, or browser source can"
-				)));
-			}
 			let on = format!("`{name}`");
 			video
 				.crop
@@ -1182,43 +1176,12 @@ pub(crate) fn validate_filters(filters: &[Filter], on: &str) -> Result<(), Error
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Video {
-	/// What happens behind the person in the picture, before the crop and
-	/// every filter.
-	#[serde(default, skip_serializing_if = "Background::is_kept")]
-	pub background: Background,
 	/// Trimmed before every filter and each item's own crop.
 	#[serde(default, skip_serializing_if = "Crop::is_none")]
 	pub crop: Crop,
 	/// Applied in order, before each item's own.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub filters: Vec<Filter>,
-	/// Whether a camera, display, or window is meant to go all dark at
-	/// times, such as a camera whose shutter closes between segments: the
-	/// compositor never judges it gone dark, nor holds its last picture over
-	/// the dark.
-	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
-	pub expect_dark: bool,
-}
-
-/// What happens to the background behind a person in a source's picture.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Background {
-	/// Shown as captured.
-	#[default]
-	Keep,
-	/// Made transparent, leaving the person a segmentation model finds in each
-	/// picture. Each picture draws once its own cut-out is ready, a frame or
-	/// more late, skipping pictures while the model is behind. The
-	/// source's own track keeps the background, since its encoding carries no
-	/// transparency.
-	Remove,
-}
-
-impl Background {
-	fn is_kept(&self) -> bool {
-		*self == Self::Keep
-	}
 }
 
 /// A rectangle in canvas pixels, from the top-left corner.
@@ -1375,32 +1338,6 @@ impl Source {
 	/// rather than showing another source's or a scene.
 	pub fn opens(&self) -> bool {
 		!matches!(self, Self::Scene { .. })
-	}
-
-	/// Whether the source is a camera, display, or window capture, which the
-	/// compositor watches for going dark; see [`Compositor::dark`](crate::Compositor::dark).
-	pub fn may_go_dark(&self) -> bool {
-		matches!(
-			self,
-			Self::Camera { .. } | Self::Display { .. } | Self::Window { .. } | Self::PickedDisplay | Self::PickedWindow
-		)
-	}
-
-	/// Whether the source's picture can have its background removed: a
-	/// picture of its own that may show a person.
-	pub fn removes_background(&self) -> bool {
-		matches!(
-			self,
-			Self::Camera { .. }
-				| Self::Display { .. }
-				| Self::Window { .. }
-				| Self::PickedDisplay
-				| Self::PickedWindow
-				| Self::Image { .. }
-				| Self::Media { .. }
-				| Self::Broadcast { .. }
-				| Self::Browser { .. }
-		)
 	}
 
 	/// Whether the source feeds the program audio.
@@ -1956,38 +1893,20 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		}
 	}
 
-	/// A background is removed only from a picture of the source's own that
-	/// may show a person.
+	/// Refuse obsolete settings instead of silently showing a background
+	/// the streamer expected to hide or dropping a capture warning.
 	#[test]
-	fn removes_a_background_only_from_a_picture_of_its_own() {
-		let text = r#"
-version = 1
-
-[canvas]
-width = 1280
-height = 720
-framerate = 30
-
-[sources.cam]
-kind = "camera"
-
-[video.cam]
-background = "remove"
-"#;
-		let collection = Collection::from_toml(text).unwrap();
-		assert_eq!(collection.video["cam"].background, Background::Remove);
-		assert_eq!(
-			Collection::from_toml(&collection.to_toml().unwrap()).unwrap(),
-			collection
-		);
-
-		let color = Source::Color {
-			color: Rgba([0, 0, 0, 255]),
-		};
-		let mut collection = collection;
-		collection.sources.insert("other".into(), color);
-		collection.video.insert("other".into(), collection.video["cam"].clone());
-		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
+	fn rejects_removed_video_settings() {
+		let mut collection = Collection::new();
+		collection.sources.insert("cam".into(), Source::Camera { id: None });
+		let text = collection.to_toml().unwrap();
+		for setting in [r#"background = "remove""#, "expect_dark = true"] {
+			let scene = format!("{text}\n[video.cam]\n{setting}");
+			assert!(
+				matches!(Collection::from_toml(&scene), Err(Error::Format(_))),
+				"{setting}"
+			);
+		}
 	}
 
 	#[test]

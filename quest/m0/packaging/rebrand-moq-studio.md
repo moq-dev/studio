@@ -42,9 +42,6 @@ Triage notes against `#471`:
 - `rs/moq-scene/src/composition.rs`, `rs/moq-studio/src/watch.rs`, and
   `rs/moq-studio/src/ui/multiview.rs` were already deleted by PR `#441`, so no
   wire catalog migration (`live.kixel.studio.composition`) exists.
-- `rs/moq-studio/src/ui/dark.rs` is deleted by open PR `#446`; update its two
-  macOS permission hints (`dark.rs:119,137`) only if the file still exists when
-  this quest runs.
 - `rs/moq-scene/src/publish.rs:34,40` (`SECTION = "live.kixel.studio"`) is
   local-only (never sent on the wire) and slated for deletion in
   [Simplify local recording to single-program fMP4 and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md);
@@ -71,8 +68,6 @@ Implementation steps:
      (no legacy fallback read).
    - `rs/moq-scene/src/publish.rs:34,40`: rename `SECTION` and `#[serde(rename)]`
      to `"dev.moq.studio"` if the local catalog section still exists.
-   - `rs/moq-studio/src/ui/dark.rs:119,137`: update `"kixel.live Studio"` to
-     `"MoQ Studio"` if the file still exists.
    - Update any tests referencing the old strings.
 3. **Linux Flatpak packaging and workflows**:
    - `git mv packaging/flatpak/live.kixel.studio.yml packaging/flatpak/dev.moq.studio.yml`.
@@ -110,7 +105,6 @@ Implementation steps:
 
 - [#471](https://github.com/moq-dev/studio/issues/471) - parent rebrand issue (`## Closes` is owned by [rebrand-macos-bundle-id](/quest/m0/packaging/rebrand-macos-bundle-id.md) so the issue stays open until macOS bundle/extension IDs flip too)
 - [Flip macOS app bundle, Camera Extension, and signing identifiers to dev.moq.studio](/quest/m0/packaging/rebrand-macos-bundle-id.md) - second half of `#471` gated on the new Apple Developer ID provisioning profile
-- [Delete CPU background removal, Capture Gone Dark, and rune-fx shaders](/quest/m0/prune/drop-matte-dark-and-fx.md) - open PR `#446` deletes `rs/moq-studio/src/ui/dark.rs`
 - [Simplify local recording to single-program fMP4 and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md) - removes `rs/moq-scene/src/publish.rs`'s local `SECTION`
 - [Surface recording completion and failures and unlock Flatpak folder choice](/quest/m0/onboarding/recording-feedback-and-flatpak-folder.md) - edits `packaging/flatpak/*.desktop` and `*.yml`
 - [feat(studio): pre-bake Lucide icons and remove egui_extras](https://github.com/moq-dev/studio/pull/467) - already merged on `main`; moved `rs/moq-studio/build.rs` icon paths to lines 117 and 136

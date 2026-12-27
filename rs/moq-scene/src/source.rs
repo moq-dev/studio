@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -436,16 +436,6 @@ impl Sources {
 		}
 	}
 
-	/// Forget the grant of the display or window called `name` and
-	/// [restart](Self::restart) it, so it asks the system picker afresh.
-	pub fn pick_again(&mut self, name: &str) -> Result<(), Error> {
-		if let Some(grants) = &self.context.grants {
-			grants.forget(name)?;
-		}
-		self.restart(name);
-		Ok(())
-	}
-
 	/// Stop every source, as removing it would: each [`Driver`] returns and
 	/// its own track finishes cleanly with what it published. The mixes stay,
 	/// and the next [`sync`](Self::sync) starts the sources again.
@@ -548,20 +538,9 @@ pub struct Feed {
 	silent: Arc<AtomicBool>,
 	/// A broadcast source's playout clock.
 	clock: Option<sync::Consumer>,
-	/// Which start of its source this is, unique across feeds.
-	generation: u64,
 }
 
-/// The next feed's [`Feed::generation`].
-static GENERATION: AtomicU64 = AtomicU64::new(0);
-
 impl Feed {
-	/// Which start of its source this is: a feed restarted, or started again
-	/// under the same name, has a new one, so what was drawn from the one
-	/// before can be told apart and forgotten.
-	pub fn generation(&self) -> u64 {
-		self.generation
-	}
 	/// Play a media source from its start, now, cutting off wherever it is.
 	/// One that ended or stopped plays again, and one that loops loops from
 	/// there.
@@ -2002,7 +1981,6 @@ fn open(name: &str, source: &Source, context: &Context) -> (Feed, Driver) {
 		runs: runs.clone(),
 		silent: silent.clone(),
 		clock: clock.as_ref().map(sync::Producer::consume),
-		generation: GENERATION.fetch_add(1, Ordering::Relaxed),
 	};
 	let driver = Driver {
 		name: name.to_string(),
@@ -3224,32 +3202,6 @@ mod tests {
 				assert_eq!(sources.get("title").unwrap().status(), Status::Live);
 				assert!(sources.sync(&collection).is_empty(), "it is drawn once");
 			}
-		})
-		.await;
-	}
-
-	/// A source started again has a feed of a new generation, so the
-	/// compositor forgets what it read from the one before.
-	#[tokio::test]
-	async fn a_restarted_feed_is_a_new_generation() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (context, _origin) = context(dir.path());
-			let mut sources = Sources::new(context);
-			let mut collection = Collection::new();
-			collection.sources.insert(
-				"red".into(),
-				Source::Color {
-					color: crate::Rgba([255, 0, 0, 255]),
-				},
-			);
-			drop(sources.sync(&collection));
-			let first = sources.get("red").unwrap().generation();
-			drop(sources.sync(&collection));
-			assert_eq!(sources.get("red").unwrap().generation(), first, "a sync keeps the feed");
-			sources.restart("red");
-			drop(sources.sync(&collection));
-			assert_ne!(sources.get("red").unwrap().generation(), first);
 		})
 		.await;
 	}
