@@ -279,6 +279,19 @@ impl<E: Encode> Encoding<E> {
 		drained
 	}
 
+	/// Flush the current encoder while keeping its session open for more
+	/// frames. Shared outputs use this when they leave, so detaching one output
+	/// does not reopen the private encoder that feeds the remaining tracks.
+	pub fn flush(&mut self) -> Result<(), Error> {
+		let Some((encoder, _)) = &mut self.encoder else {
+			return Ok(());
+		};
+		encoder.flush().map_err(Error::from).and_then(|()| {
+			let producer = self.producer.as_mut().expect("open until it ends");
+			publish_ready(encoder, producer, &mut self.outputs)
+		})
+	}
+
 	pub fn discontinuity(&mut self) -> Result<(), Error> {
 		self.drain()?;
 		self.producer.as_mut().expect("open until it ends").discontinuity()?;

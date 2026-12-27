@@ -160,6 +160,12 @@ impl Gate {
 		self.demand.wanted() || self.forced.load(Ordering::Relaxed)
 	}
 
+	/// Whether a consumer is watching this track, without a local encoder
+	/// force keeping it alive for another output.
+	pub fn reader_wanted(&self) -> bool {
+		self.demand.wanted()
+	}
+
 	#[cfg(test)]
 	fn wanted(&self) -> bool {
 		self.control.target() != rate::Target::Disabled && (self.always || self.watched())

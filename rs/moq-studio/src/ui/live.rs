@@ -1069,7 +1069,12 @@ impl Panels {
 				);
 				row(ui, None, "Uplink loss", "", &uplink_loss(uplink));
 			}
-			let encoder = self.engine.stats.video.encoder();
+			let video = if on_air.live().is_some() {
+				&self.engine.stats.recording
+			} else {
+				&self.engine.stats.video
+			};
+			let encoder = video.encoder();
 			let encoder_note = match &encoder {
 				Some(_) => "",
 				None => "opens on air",

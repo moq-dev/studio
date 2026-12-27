@@ -139,6 +139,75 @@ pub(super) enum Stage {
 #[cfg(test)]
 pub(super) type Lifting = Box<dyn FnMut(Stage) + Send>;
 
+/// What a go-live owns until its encoders, audio, and announcement all
+/// succeed. Dropping it rolls every partial setup back, including grants and
+/// encoder threads.
+pub(super) struct LiftScope {
+	main: Option<Line>,
+	shared: Option<Shared>,
+	audio_track: Option<String>,
+	pub(super) audio: Option<tokio::task::JoinHandle<()>>,
+	stats: Arc<Stats>,
+}
+
+impl LiftScope {
+	#[cfg(feature = "pipewire")]
+	pub(super) async fn open(renditions: Renditions, canvas: Canvas) -> anyhow::Result<Self> {
+		let stats = renditions.stats.clone();
+		let main = Line::open(renditions, canvas).await;
+		if main.ladder.is_none() {
+			let err = stats
+				.video
+				.error()
+				.unwrap_or_else(|| "the canvas encoder did not open".into());
+			main.end().join();
+			anyhow::bail!(err);
+		}
+		Ok(Self::new(main, stats))
+	}
+
+	fn new(main: Line, stats: Arc<Stats>) -> Self {
+		Self {
+			main: Some(main),
+			shared: None,
+			audio_track: None,
+			audio: None,
+			stats,
+		}
+	}
+
+	pub(super) fn register_audio(&mut self, track: String, grant: bandwidth::Consumer) {
+		self.stats.grants.lock().unwrap().insert(track.clone(), grant);
+		self.audio_track = Some(track);
+	}
+
+	fn commit(mut self) -> (Line, Shared, String, tokio::task::JoinHandle<()>) {
+		(
+			self.main.take().expect("lift has a main line"),
+			self.shared.take().expect("lift has a shared line"),
+			self.audio_track.take().expect("lift registered audio"),
+			self.audio.take().expect("lift started audio"),
+		)
+	}
+}
+
+impl Drop for LiftScope {
+	fn drop(&mut self) {
+		if let Some(audio) = &self.audio {
+			audio.abort();
+		}
+		if let Some(track) = &self.audio_track {
+			self.stats.grants.lock().unwrap().remove(track);
+		}
+		if let Some(shared) = self.shared.take() {
+			let _ = shared.end(&self.stats);
+		}
+		if let Some(main) = self.main.take() {
+			main.end().join();
+		}
+	}
+}
+
 /// What the program clock feeds while on air.
 pub(super) struct Lines {
 	/// The program's.
@@ -157,6 +226,9 @@ pub(super) struct Lines {
 pub(super) struct Shared {
 	control: EncoderControl,
 	private: Renditions,
+	/// The live allocator, retained separately from the private recording's
+	/// unlimited allocator for canvas rollovers.
+	bandwidth: bandwidth::Allocator,
 	broadcast: moq_net::broadcast::Producer,
 	catalog: moq_scene::publish::Catalog,
 	id: u64,
@@ -165,6 +237,7 @@ pub(super) struct Shared {
 	enabled: bool,
 	grant: String,
 	active: bool,
+	bitrate: Option<bandwidth::Rate>,
 }
 
 impl Shared {
@@ -172,7 +245,7 @@ impl Shared {
 		let old = self.control.clone();
 		let old_id = self.id;
 		let old_grant = self.grant.clone();
-		let _ = old.send(EncoderCommand::Detach { id: old_id });
+		let _ = old.send(EncoderCommand::Detach { id: old_id, done: None });
 		self.private.stats.grants.lock().unwrap().remove(&old_grant);
 
 		let config = control.config.clone();
@@ -188,7 +261,7 @@ impl Shared {
 			.get(1)
 			.map(|size| ladder::ceiling(*size, config.framerate));
 		let gate = Gate::new(
-			&self.private.bandwidth,
+			&self.bandwidth,
 			track.demand(),
 			ladder::ceiling(size, config.framerate),
 			lower,
@@ -214,6 +287,7 @@ impl Shared {
 		self.grant = grant;
 		self.enabled = false;
 		self.active = true;
+		self.bitrate = None;
 		Ok(())
 	}
 
@@ -235,6 +309,17 @@ impl Shared {
 		// regular destination keeps it running while it is live.
 		self.private.set_forced(!self.on_demand || self.gate.watched());
 		let step = self.gate.step();
+		let recording = self.private.recording_watched.load(Ordering::Acquire);
+		let bitrate = (!recording).then_some(step).and_then(|step| match step {
+			Step::Encode(rate) => Some(rate),
+			Step::Idle | Step::Disabled => None,
+		});
+		if bitrate != self.bitrate {
+			if let Err(err) = self.control.send(EncoderCommand::SetBitrate { bitrate }) {
+				tracing::warn!(%err, "the shared program encoder stopped");
+			}
+			self.bitrate = bitrate;
+		}
 		// Idle means that no viewer is reading yet. Keep the rendition listed so
 		// the first viewer can select it. Disable it only when the grant makes it
 		// unusable and viewers should move to the half-size rung.
@@ -252,10 +337,19 @@ impl Shared {
 		}
 	}
 
-	fn end(self, stats: &Stats) {
-		let _ = self.control.send(EncoderCommand::Detach { id: self.id });
+	fn end(mut self, stats: &Stats) -> Option<tokio::sync::oneshot::Receiver<anyhow::Result<()>>> {
+		let (done, reply) = tokio::sync::oneshot::channel();
+		let sent = self
+			.control
+			.send(EncoderCommand::Detach {
+				id: self.id,
+				done: Some(done),
+			})
+			.is_ok();
 		self.private.set_forced(false);
 		stats.grants.lock().unwrap().remove(&self.grant);
+		self.active = false;
+		sent.then_some(reply)
 	}
 }
 
@@ -286,10 +380,14 @@ impl Lines {
 	/// Stop handing every line frames, so each encode thread publishes what
 	/// it holds and finishes its track.
 	pub fn end(self) -> Ending {
+		let stats = self.main.renditions.stats.clone();
+		let mut main = self.main.end();
 		if let Some(shared) = self.shared {
-			shared.end(&self.main.renditions.stats);
+			if let Some(detached) = shared.end(&stats) {
+				main.detached.push(detached);
+			}
 		}
-		let mut ended = vec![self.main.end()];
+		let mut ended = vec![main];
 		ended.extend(self.portrait.map(Line::end));
 		ended
 	}
@@ -549,6 +647,8 @@ impl Engine {
 			forced: Arc::default(),
 			generation: Arc::default(),
 			shared: true,
+			recording_watched: self.program.recording_video.recording_watched.clone(),
+			retry: self.program.recording_video.retry.clone(),
 		};
 		// Probe the live catalog's full and half renditions. The full-size
 		// rendition is attached to the already-running private program encoder,
@@ -565,7 +665,14 @@ impl Engine {
 		let full_reserved = catalog.reserve().with_interval(full.config.effective_join());
 		let full_suffix = moq_scene::publish::suffix(&full_video.codec)?;
 		let full_info = full_reserved
-			.track_info(hang::catalog::PRIORITY.video)
+			.track_info(ladder::priority(
+				0,
+				1 + if half.rungs.iter().any(|probed| probed.role == Role::Half) {
+					1
+				} else {
+					0
+				},
+			))
 			.with_refresh(moq_net::track::Refresh::default().with_ratio(ladder::REFRESH));
 		let full_track = broadcast.unique_track(full_suffix, full_info);
 		let full_producer = moq_video::encode::Publisher::new(full_track.clone(), full_reserved, full_video)?;
@@ -579,8 +686,9 @@ impl Engine {
 		let full_grant = full_track.name().to_string();
 
 		let (ladder, opened) = renditions.start(half)?;
-		opened.await.context("the half-size encoder stopped")??;
 		let main = Line::new(renditions, canvas, Some(ladder), true);
+		let mut scope = LiftScope::new(main, self.stats.clone());
+		opened.await.context("the half-size encoder stopped")??;
 		#[cfg(test)]
 		self.reached(Stage::Opened);
 
@@ -589,15 +697,9 @@ impl Engine {
 		let mut audio = moq_audio::encode::Producer::new(&broadcast, catalog.clone(), input, &options)?;
 		let audio_grant = bandwidth.reserve(&audio.demand(), AUDIO_BITRATE);
 		let audio_track = audio.track_name().to_string();
-		self.stats
-			.grants
-			.lock()
-			.unwrap()
-			.insert(audio_track.clone(), audio_grant.consume());
+		scope.register_audio(audio_track.clone(), audio_grant.consume());
 		drop(reserved);
 		if self.state.lock().unwrap().compositor.canvas() != canvas {
-			self.stats.grants.lock().unwrap().remove(&audio_track);
-			main.end().join();
 			anyhow::bail!("the canvas changed while going live; try again");
 		}
 
@@ -605,47 +707,30 @@ impl Engine {
 		// opening the private encoder fails, ending the half-size line and
 		// dropping the live producer leaves no forced encoder behind.
 		let private = self.program.recording_video.clone();
+		private.set_forced(!on_demand);
 		let control = match private.control() {
 			Some(control) => control,
 			None => {
-				self.stats.grants.lock().unwrap().remove(&audio_track);
-				main.end().join();
+				private.request_retry();
 				anyhow::bail!("the program encoder is not running")
 			}
 		};
 		let id = next_shared_output();
-		private.set_forced(!on_demand);
 		let (opened, wait_opened) = if on_demand {
 			(None, None)
 		} else {
 			let (sender, receiver) = tokio::sync::oneshot::channel();
 			(Some(sender), Some(receiver))
 		};
-		if let Err(err) = control.send(EncoderCommand::Attach {
-			id,
-			producer: Box::new(full_producer),
-			demand: full_track.demand(),
-			opened,
-		}) {
-			private.set_forced(false);
-			self.stats.grants.lock().unwrap().remove(&audio_track);
-			main.end().join();
-			if self.is_stopped() {
-				return Err(anyhow::anyhow!(QUITTING));
-			}
-			return Err(err).context("cannot attach the live program track");
-		}
-		if let Some(receiver) = wait_opened {
-			receiver.await.context("the program encoder stopped")??;
-		}
 		self.stats
 			.grants
 			.lock()
 			.unwrap()
 			.insert(full_grant.clone(), full_gate.grant());
 		let shared = Shared {
-			control,
+			control: control.clone(),
 			private,
+			bandwidth: bandwidth.clone(),
 			broadcast: broadcast.clone(),
 			catalog: catalog.clone(),
 			id,
@@ -654,7 +739,23 @@ impl Engine {
 			enabled: false,
 			grant: full_grant,
 			active: true,
+			bitrate: None,
 		};
+		scope.shared = Some(shared);
+		if let Err(err) = control.send(EncoderCommand::Attach {
+			id,
+			producer: Box::new(full_producer),
+			demand: full_track.demand(),
+			opened,
+		}) {
+			if self.is_stopped() {
+				return Err(anyhow::anyhow!(QUITTING));
+			}
+			return Err(err).context("cannot attach the live program track");
+		}
+		if let Some(receiver) = wait_opened {
+			receiver.await.context("the program encoder stopped")??;
+		}
 
 		// One identity on every relay, so a viewer moving between them resumes
 		// mid-group rather than restarting.
@@ -664,10 +765,6 @@ impl Engine {
 			false => publication.announce().context("cannot announce the broadcast"),
 		};
 		if let Err(err) = announced {
-			// Taken back, as ending does, before saying why.
-			shared.end(&self.stats);
-			self.stats.grants.lock().unwrap().remove(&audio_track);
-			main.end().join();
 			return Err(err);
 		}
 		#[cfg(test)]
@@ -685,7 +782,7 @@ impl Engine {
 		*self.stats.audio_error.lock().unwrap() = None;
 		let (audio_stop, stopped) = tokio::sync::oneshot::channel::<()>();
 		let (stats, epoch) = (self.stats.clone(), self.program.epoch);
-		let audio = tokio::spawn(async move {
+		scope.audio = Some(tokio::spawn(async move {
 			let encoded = tokio::select! {
 				encoded = mix::encode(&mut follow, &mut audio, epoch, rate) => encoded,
 				_ = stopped => Ok(()),
@@ -699,8 +796,9 @@ impl Engine {
 					drop(audio);
 				}
 			}
-		});
+		}));
 
+		let (main, shared, audio_track, audio) = scope.commit();
 		let lines = Lines {
 			main,
 			shared: Some(shared),
@@ -806,12 +904,36 @@ impl Engine {
 	/// sessions.
 	async fn land(&self, mut air: Air, ended: Ending) -> anyhow::Result<()> {
 		let joined = tokio::task::spawn_blocking(move || {
+			let mut detached = Vec::new();
 			for ended in ended {
-				ended.join();
+				let Ended {
+					threads,
+					probe,
+					detached: mut waiting,
+				} = ended;
+				detached.append(&mut waiting);
+				Ended {
+					threads,
+					probe,
+					detached: Vec::new(),
+				}
+				.join();
 			}
+			detached
 		});
-		if joined.await.is_err() {
-			tracing::error!("waiting on the encoders panicked");
+		let detached = match joined.await {
+			Ok(detached) => detached,
+			Err(_) => {
+				tracing::error!("waiting on the encoders panicked");
+				Vec::new()
+			}
+		};
+		for detached in detached {
+			match detached.await {
+				Ok(Ok(())) => {}
+				Ok(Err(err)) => tracing::warn!(%err, "shared video output did not finish cleanly"),
+				Err(_) => tracing::warn!("shared video output stopped before finishing"),
+			}
 		}
 		// Dropped, so the audio finishes its track.
 		let (stop, _) = tokio::sync::oneshot::channel();

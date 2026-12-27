@@ -275,10 +275,10 @@ impl Run {
 		let mut entry = entry;
 		let mut file = file;
 		loop {
-			let (wrote, replaced, read) = self.record_file(file).await;
+			let (next, wrote, replaced, read) = self.record_file(file).await;
 			let stopped = *self.stop.borrow();
 			let closing = *self.close.borrow();
-			self.finish(entry, read, wrote).await;
+			self.finish(entry, next, read, wrote).await;
 			if !replaced || stopped || closing {
 				break;
 			}
@@ -300,17 +300,18 @@ impl Run {
 		}
 	}
 
-	async fn record_file(&self, mut file: tokio::fs::File) -> (bool, bool, anyhow::Result<()>) {
+	async fn record_file(&self, mut file: tokio::fs::File) -> (tokio::fs::File, bool, bool, anyhow::Result<()>) {
 		let mut stop = self.stop.subscribe();
 		let mut close = self.close.subscribe();
 		let catalog = tokio::select! {
 			catalog = self.program.catalog::<()>(CatalogFormat::Hang) => catalog,
-			() = stopped(&mut stop) => return (false, false, Ok(())),
+			() = stopped(&mut stop) => return (file, false, false, Ok(())),
 		};
 		let catalog = match catalog {
 			Ok(catalog) => catalog,
 			Err(err) => {
 				return (
+					file,
 					false,
 					false,
 					Err(anyhow::Error::from(err).context("reading the program catalog")),
@@ -360,19 +361,10 @@ impl Run {
 				}
 			}
 		}
-		(wrote, *replaced.borrow(), read)
+		(file, wrote, *replaced.borrow(), read)
 	}
 
-	async fn finish(&self, entry: Arc<File>, read: anyhow::Result<()>, wrote: bool) {
-		let file = tokio::fs::OpenOptions::new().write(true).open(&entry.path).await;
-		let mut file = match file {
-			Ok(file) => file,
-			Err(err) => {
-				*entry.finished.lock().unwrap() =
-					Some(Finished::Failed(format!("opening {}: {err}", entry.path.display())));
-				return;
-			}
-		};
+	async fn finish(&self, entry: Arc<File>, mut file: tokio::fs::File, read: anyhow::Result<()>, wrote: bool) {
 		let result = async {
 			file.flush().await.context("flushing the recording")?;
 			file.sync_all().await.context("syncing the recording")?;

@@ -1466,7 +1466,12 @@ impl Panels {
 			ui.label(format!("{} frames", count(&stats.rendered)));
 			ui.end_row();
 			ui.label("Encoder");
-			ui.label(stats.video.encoder().unwrap_or_else(|| "not open".into()));
+			let video = if on_air.live().is_some() {
+				&stats.recording
+			} else {
+				&stats.video
+			};
+			ui.label(video.encoder().unwrap_or_else(|| "not open".into()));
 			ui.end_row();
 			ui.label("Encoder sessions");
 			ui.label(format!("{} open", stats.sessions.open()))

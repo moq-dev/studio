@@ -1508,7 +1508,10 @@ impl Engine {
 			program: video(
 				program_stats,
 				program_load,
-				program_stats.error().or_else(|| stats.error()),
+				program_load
+					.error()
+					.or_else(|| program_stats.error())
+					.or_else(|| stats.error()),
 			),
 			portrait: stats
 				.portrait()
@@ -1644,6 +1647,13 @@ impl Engine {
 			if canvas.framerate != framerate {
 				framerate = canvas.framerate;
 				clock = program_clock(tick.saturating_add(period(framerate)), framerate);
+			}
+			if self
+				.recorder
+				.status()
+				.is_some_and(|status| !status.done && recording.renditions.control().is_none())
+			{
+				recording.renditions.request_retry();
 			}
 			recording.feed(Some(&program), canvas, timestamp);
 			if let Some(air) = &mut air {
@@ -1808,6 +1818,8 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, start: Instant) -> anyhow::Resul
 		video: stats.recording.clone(),
 		preference: 0,
 		shared: false,
+		recording_watched: Arc::default(),
+		retry: Arc::default(),
 		control: Arc::default(),
 		forced: Arc::default(),
 		generation: Arc::default(),
@@ -1876,8 +1888,12 @@ enum EncoderCommand {
 		enabled: bool,
 		cut: bool,
 	},
+	SetBitrate {
+		bitrate: Option<bandwidth::Rate>,
+	},
 	Detach {
 		id: u64,
+		done: Option<tokio::sync::oneshot::Sender<anyhow::Result<()>>>,
 	},
 }
 
@@ -1943,6 +1959,13 @@ struct Renditions {
 	/// A live line that shares the private canvas encoder probes only its
 	/// independent half-size rung after the initial attachment.
 	shared: bool,
+	/// Whether the private recording track currently has a reader. This is
+	/// separate from the live force, since a live output may keep the same
+	/// encoder running while a recording is idle.
+	recording_watched: Arc<AtomicBool>,
+	/// A failed private encoder is retried only after an explicit recording or
+	/// go-live demand asks for it.
+	retry: Arc<AtomicBool>,
 	/// Changes whenever a canvas resize replaces the private encoder thread.
 	generation: Arc<AtomicU64>,
 }
@@ -1954,6 +1977,10 @@ impl Renditions {
 
 	fn set_forced(&self, forced: bool) {
 		self.forced.store(forced, Ordering::Relaxed);
+	}
+
+	fn request_retry(&self) {
+		self.retry.store(true, Ordering::Release);
 	}
 
 	/// Probe for `canvas`'s renditions and [`start`](Self::start) them, waiting
@@ -1999,7 +2026,7 @@ impl Renditions {
 			.enumerate()
 			.map(|(rank, probed)| (probed.role, rank))
 			.collect();
-		let mut rungs = Vec::with_capacity(probe.rungs.len());
+		let mut started = StartGuard::new(self.stats.clone(), self.control.clone());
 		for probed in probe.rungs {
 			let Probed {
 				role,
@@ -2093,7 +2120,7 @@ impl Renditions {
 				.name("encode".into())
 				.spawn(move || encode(job, opened, pending))?;
 			let scaler = (role == Role::Half).then(|| Scaler::new(&self.gpu.device, &self.gpu.queue, exporter.size()));
-			rungs.push(Rung {
+			started.rungs.push(Rung {
 				role,
 				gate,
 				grant,
@@ -2107,7 +2134,7 @@ impl Renditions {
 		if let Some(opened) = opened {
 			let _ = opened.send(Ok(()));
 		}
-		Ok((Ladder { rungs }, open))
+		Ok((Ladder { rungs: started.finish() }, open))
 	}
 }
 
@@ -2229,6 +2256,9 @@ struct Ended {
 	threads: Vec<std::thread::JoinHandle<()>>,
 	/// Holds the encode threads it was waiting on.
 	probe: Option<std::thread::JoinHandle<anyhow::Result<Probe>>>,
+	/// Shared live outputs finish on the private encoder thread. The stream
+	/// teardown waits for these acknowledgements before closing its relays.
+	detached: Vec<tokio::sync::oneshot::Receiver<anyhow::Result<()>>>,
 }
 
 impl Ended {
@@ -2284,6 +2314,10 @@ impl Line {
 	fn feed(&mut self, program: Option<&wgpu::Texture>, drawn: Canvas, timestamp: Option<moq_net::Timestamp>) {
 		let renditions = &self.renditions;
 		let video = &renditions.video;
+		let requested = renditions.retry.swap(false, Ordering::AcqRel);
+		if requested {
+			self.settled = false;
+		}
 		if drawn != self.canvas {
 			self.canvas = drawn;
 			self.settled = false;
@@ -2307,13 +2341,22 @@ impl Line {
 						self.ladder = Some(started);
 					}
 					Err(err) => {
-						self.settled = false;
+						// A failed probe is settled until a new recording or
+						// go-live demand explicitly requests another attempt.
+						self.settled = true;
 						video.fail(format!("{err:#}"));
 					}
 				}
 			}
 		}
 		if self.probing.is_none() && !self.settled {
+			if renditions.record
+				&& !renditions.forced.load(Ordering::Acquire)
+				&& !renditions.recording_watched.load(Ordering::Acquire)
+				&& !requested
+			{
+				return;
+			}
 			let ending = std::mem::take(&mut self.ending);
 			match Probe::spawn(renditions.clone(), self.canvas, ending) {
 				Ok(probe) => self.probing = Some((self.canvas, probe)),
@@ -2334,6 +2377,13 @@ impl Line {
 			.iter()
 			.any(|rung| (rung.role.published() || rung.role == Role::Program) && rung.gate.watched());
 		video.watched.store(watched, Ordering::Relaxed);
+		if renditions.record {
+			let recording = current
+				.rungs
+				.iter()
+				.any(|rung| rung.role == Role::Program && rung.gate.reader_wanted());
+			renditions.recording_watched.store(recording, Ordering::Release);
+		}
 		let Some(timestamp) = timestamp else { return };
 		let mut encoding = false;
 		let mut failed = Vec::new();
@@ -2353,8 +2403,12 @@ impl Line {
 			self.ending
 				.extend(self.ladder.take().into_iter().flat_map(|ladder| ladder.end(renditions)));
 		} else {
-			for (index, _) in failed.into_iter().rev() {
+			for (index, role) in failed.into_iter().rev() {
 				self.ending.push(current.remove(index, renditions));
+				if role == Role::Program {
+					self.renditions.control.lock().unwrap().take();
+					self.settled = false;
+				}
 			}
 		}
 	}
@@ -2374,6 +2428,7 @@ impl Line {
 		Ended {
 			threads,
 			probe: self.probing.map(|(_, probe)| probe),
+			detached: Vec::new(),
 		}
 	}
 }
@@ -2458,6 +2513,43 @@ struct Rung {
 	/// What the encoder was last told while skipping, so it is told once.
 	skipped: Option<Step>,
 	thread: std::thread::JoinHandle<()>,
+}
+
+/// Rolls back encode threads and bandwidth grants if a multi-rung startup
+/// fails after one of its earlier threads has already opened.
+struct StartGuard {
+	rungs: Vec<Rung>,
+	stats: Arc<Stats>,
+	control: Arc<Mutex<Option<EncoderControl>>>,
+}
+
+impl StartGuard {
+	fn new(stats: Arc<Stats>, control: Arc<Mutex<Option<EncoderControl>>>) -> Self {
+		Self {
+			rungs: Vec::new(),
+			stats,
+			control,
+		}
+	}
+
+	fn finish(mut self) -> Vec<Rung> {
+		std::mem::take(&mut self.rungs)
+	}
+}
+
+impl Drop for StartGuard {
+	fn drop(&mut self) {
+		self.control.lock().unwrap().take();
+		for rung in self.rungs.drain(..) {
+			if let Some(grant) = rung.grant {
+				self.stats.grants.lock().unwrap().remove(&grant);
+			}
+			drop(rung.frames);
+			if rung.thread.join().is_err() {
+				tracing::error!("an encode thread panicked during startup rollback");
+			}
+		}
+	}
 }
 
 impl Rung {
@@ -2658,6 +2750,9 @@ struct Encoder {
 	enabled: bool,
 	/// Go-live callers waiting for the private encoder to open.
 	ready: Vec<tokio::sync::oneshot::Sender<anyhow::Result<()>>>,
+	/// A live output's grant can lower the private encoder while no recording
+	/// reads it. Recording clears this override to retain full quality.
+	bitrate_override: Option<bandwidth::Rate>,
 }
 
 impl Encoder {
@@ -2701,7 +2796,7 @@ impl Encoder {
 			self.enabled = true;
 		}
 		self.encoding = true;
-		self.retune(bitrate)?;
+		self.retune(self.bitrate_override.unwrap_or(bitrate))?;
 		if self.cuts && (resumed || self.joins.due()) {
 			self.track.cut()?;
 		}
@@ -2779,6 +2874,7 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 		encoding: false,
 		enabled: true,
 		ready: Vec::new(),
+		bitrate_override: None,
 	};
 	// The canvas size failing stops the video; another rendition failing
 	// leaves it to the canvas size.
@@ -2822,6 +2918,59 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 	}
 }
 
+fn handle_encoder_command(encoder: &mut Encoder, command: EncoderCommand) {
+	match command {
+		EncoderCommand::Attach {
+			id,
+			producer,
+			demand,
+			opened,
+		} => match encoder.track.attach(id, *producer, demand) {
+			Ok(()) if encoder.track.is_open() => {
+				if let Some(opened) = opened {
+					let _ = opened.send(Ok(()));
+				}
+			}
+			Ok(()) => {
+				if let Some(opened) = opened {
+					encoder.ready.push(opened);
+				}
+			}
+			Err(err) => {
+				let detail = format!("{err}");
+				if let Some(opened) = opened {
+					let _ = opened.send(Err(anyhow::anyhow!(detail.clone())));
+				}
+				tracing::warn!(output = id, error = %detail, "cannot attach shared video output");
+			}
+		},
+		EncoderCommand::SetOutput { id, enabled, cut } => {
+			if let Err(err) = encoder.track.set_output(id, enabled, cut) {
+				tracing::warn!(output = id, %err, "cannot update shared video output");
+			}
+		}
+		EncoderCommand::SetBitrate { bitrate } => {
+			encoder.bitrate_override = bitrate;
+		}
+		EncoderCommand::Detach { id, done } => {
+			// Flush the shared output without taking the private encoder
+			// session. The recording can continue encoding after live ends.
+			let flushed = encoder.track.flush();
+			if let Err(err) = &flushed {
+				tracing::warn!(output = id, %err, "cannot flush shared video output");
+			}
+			let detached = encoder.track.detach(id);
+			if let Err(err) = &detached {
+				tracing::warn!(output = id, %err, "cannot detach shared video output");
+			}
+			if let Some(done) = done {
+				let result = flushed.and(detached).map_err(|err| anyhow::Error::from(err));
+				let _ = done.send(result);
+			}
+		}
+	}
+}
+
 fn encode_frames(
 	load: &Load,
 	video: MailboxReceiver,
@@ -2832,45 +2981,7 @@ fn encode_frames(
 	while let Some(video) = video.recv() {
 		if let Some(commands) = &mut commands {
 			while let Ok(command) = commands.try_recv() {
-				match command {
-					EncoderCommand::Attach {
-						id,
-						producer,
-						demand,
-						opened,
-					} => match encoder.track.attach(id, *producer, demand) {
-						Ok(()) if encoder.track.is_open() => {
-							if let Some(opened) = opened {
-								let _ = opened.send(Ok(()));
-							}
-						}
-						Ok(()) => {
-							if let Some(opened) = opened {
-								encoder.ready.push(opened);
-							}
-						}
-						Err(err) => {
-							let detail = format!("{err}");
-							if let Some(opened) = opened {
-								let _ = opened.send(Err(anyhow::anyhow!(detail.clone())));
-							}
-							tracing::warn!(output = id, error = %detail, "cannot attach shared video output");
-						}
-					},
-					EncoderCommand::SetOutput { id, enabled, cut } => {
-						if let Err(err) = encoder.track.set_output(id, enabled, cut) {
-							tracing::warn!(output = id, %err, "cannot update shared video output");
-						}
-					}
-					EncoderCommand::Detach { id } => {
-						if let Err(err) = encoder.track.drain() {
-							tracing::warn!(output = id, %err, "cannot flush shared video output");
-						}
-						if let Err(err) = encoder.track.detach(id) {
-							tracing::warn!(output = id, %err, "cannot detach shared video output");
-						}
-					}
-				}
+				handle_encoder_command(encoder, command);
 			}
 		}
 		let (pending, bitrate) = match video {
@@ -2897,6 +3008,11 @@ fn encode_frames(
 		load.encode_us
 			.store(start.elapsed().as_micros() as u64, Ordering::Relaxed);
 		load.encoded.fetch_add(1, Ordering::Relaxed);
+	}
+	if let Some(commands) = &mut commands {
+		while let Ok(command) = commands.try_recv() {
+			handle_encoder_command(encoder, command);
+		}
 	}
 	Ok(())
 }
@@ -3043,6 +3159,14 @@ pub(crate) mod tests {
 	#[path = "color_test.rs"]
 	mod color_test;
 
+	#[cfg(feature = "pipewire")]
+	#[path = "lift_test.rs"]
+	mod lift_test;
+
+	#[cfg(feature = "pipewire")]
+	#[path = "closing_test.rs"]
+	mod closing_test;
+
 	/// Bounds each step, so a stall fails rather than hangs.
 	const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -3162,6 +3286,8 @@ pub(crate) mod tests {
 			control: Arc::default(),
 			forced: Arc::default(),
 			shared: false,
+			recording_watched: Arc::default(),
+			retry: Arc::default(),
 			generation: Arc::default(),
 		};
 		let canvas = red_canvas().canvas;
