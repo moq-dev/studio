@@ -20,9 +20,8 @@ Why this matters (verified in code):
 
 - `rs/moq-studio/src/devices.rs:91-98` hardcodes `Source::SystemAudio` behind
   `if cfg!(target_os = "macos")`, hiding system audio completely on Windows
-  and Linux even after [Pin current moq](/quest/m0/pin-moq.md) brings in
-  upstream Windows WASAPI process-loopback (`4f5880452f`) and Linux PipeWire
-  system audio (`4533b4c168`).
+  and Linux. The pinned moq already supports Windows WASAPI process loopback
+  (`4f5880452f`) and Linux PipeWire system audio (`4533b4c168`).
 - `moq-scene`'s `Source::SystemAudio` (`rs/moq-scene/src/source.rs`) already
   forwards directly to `moq_audio::capture::Source::System` on all platforms,
   so Studio only needs `devices.rs` (plus availability detection and error
@@ -67,10 +66,6 @@ audio, excludes Studio's own audio playback, and records cleanly.
 
 - windows - verifies WASAPI process-loopback system audio in Studio
 - linux - verifies PipeWire system audio availability detection and capture in Studio
-
-## Required
-
-- [Pin current moq](/quest/m0/pin-moq.md) - brings in Windows WASAPI process loopback (`4f5880452f`) and Linux PipeWire system audio (`4533b4c168`)
 
 ## Related
 

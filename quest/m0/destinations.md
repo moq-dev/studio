@@ -68,8 +68,8 @@ Decided 2026-11-09 (maintainer, /quest-audit):
   wait on moq's platform encoders moved to
   [AAC for destinations](/quest/m0/destinations-aac.md).
 - ✅ **The two moq changes are moq's quests** (rejected: planning them inline
-  here, with no moq quest or pin). This quest uses them through
-  [Pin current moq](/quest/m0/pin-moq.md).
+  here, with no moq quest or pin). The pinned moq keeps the RTMPS `tcUrl`
+  and accepts a caller-supplied dial policy.
 
 Changed 2026-11-09 (maintainer, /quest-plan): going live and stopping, as
 actions and as hotkeys, are
@@ -84,7 +84,3 @@ its portrait renditions in the program's broadcast, beside the landscape
 ones. Each destination here names the format it takes, landscape by default,
 so a phone-first platform takes the portrait picture. That picture is another
 encoder-sharing key: two destinations taking it share its encoder.
-
-## Required
-
-- [Pin current moq](/quest/m0/pin-moq.md) - RTMPS that keeps `tcUrl`, and a dial policy the caller supplies

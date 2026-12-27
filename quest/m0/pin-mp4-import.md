@@ -9,8 +9,7 @@ without asking the user to remux them with `ffmpeg`.
 
 ## Plan
 
-Once [Pin current moq](/quest/m0/pin-moq.md) lands, wire regular MP4 playback
-in Studio:
+Wire regular MP4 playback in Studio:
 
 - Update `container()` in `rs/moq-scene/src/media.rs:78-102` to accept regular
   non-fragmented MP4 files via `moq-mux`'s regular MP4 importer instead of
@@ -23,7 +22,3 @@ in Studio:
 Decided 2026-12-10 (maintainer, /quest-plan): ✅ promoted from m3 to m0 so
 regular MP4 files play without a manual `ffmpeg` remux, and retired m3
 (rejected: leaving in m3; moving to m1; dropping regular MP4 support).
-
-## Required
-
-- [Pin current moq](/quest/m0/pin-moq.md) - brings in moq-mux's regular MP4 importer

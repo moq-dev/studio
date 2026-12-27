@@ -1853,7 +1853,7 @@ impl Engine {
 			if !wanted {
 				if was && let Err(err) = audio.discontinuity() {
 					fail(err);
-					audio.abort(moq_net::StreamError::Internal.into());
+					drop(audio);
 					return;
 				}
 				next = None;
@@ -1873,8 +1873,8 @@ impl Engine {
 			let data: Vec<u8> = block.data.iter().flat_map(|sample| sample.to_le_bytes()).collect();
 			if let Err(err) = audio.write(&moq_audio::Frame::new(timestamp, Bytes::from(data))) {
 				fail(err);
-				// Readers see the audio fail rather than go away unfinished.
-				audio.abort(moq_net::StreamError::Internal.into());
+				// Dropped unfinished: nothing can attach the failure to the track.
+				drop(audio);
 				return;
 			}
 		}
@@ -1973,7 +1973,7 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, canvas: Canvas, start: Instant) 
 		preference: 0,
 	};
 	let (input, options) = audio_options();
-	let recorded_audio = moq_audio::encode::Producer::new(&mut recorder, recorded.clone(), input, &options)?;
+	let recorded_audio = moq_audio::encode::Producer::new(&recorder, recorded.clone(), input, &options)?;
 
 	Ok((
 		Program {
@@ -2836,7 +2836,7 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 			Err(err) => {
 				let err = err.context("video encoder");
 				fail(&err);
-				encoder.track.abort(moq_net::StreamError::Internal.into());
+				encoder.track.abort();
 				let _ = opened.send(Err(err));
 				return;
 			}
@@ -2854,7 +2854,7 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 		}
 		Err(err) => {
 			fail(&err);
-			encoder.track.abort(moq_net::StreamError::Internal.into());
+			encoder.track.abort();
 		}
 	}
 }
@@ -4540,7 +4540,9 @@ mod tests {
 			panic!("the program at both sizes, and only it: {sizes:?}");
 		};
 		let video = video.clone();
-		assert!(catalog.echo.is_none(), "the program never requests viewer reports");
+		#[expect(deprecated, reason = "hang 0.22 still supports echo requests")]
+		let echo = catalog.echo.as_ref();
+		assert!(echo.is_none(), "the program never requests viewer reports");
 		assert_eq!(engine.stats.sessions.open(), 1, "the half size is not watched yet");
 		returned(&engine, &catalog).await;
 		let mut pictures = subscribe(&broadcast, &video, config).await;
@@ -4807,7 +4809,7 @@ mod tests {
 	#[tokio::test(flavor = "multi_thread")]
 	async fn every_relay_routes_one_instance() {
 		moq_tokio::crypto::install_default();
-		let version: moq_net::Version = "moq-lite-07-wip".parse().unwrap();
+		let version: moq_net::Version = "moq-lite-07".parse().unwrap();
 		let mut relays = Vec::new();
 		let mut routes = Vec::new();
 		let mut guests = Vec::new();
@@ -5387,7 +5389,7 @@ mod tests {
 			let mut subscription = broadcast.track(name).unwrap().subscribe(None).await.unwrap();
 			// A head group read through the relay, so only the tail is at stake.
 			let head = moq_net::frame::Frame::new(moq_net::Timestamp::from_millis(0).unwrap(), vec![0; 1]);
-			track.append_group(head).unwrap().finish().unwrap();
+			track.append_group(head).unwrap().finish_at(1).unwrap();
 			let mut head = kio::clock::timeout(TIMEOUT, subscription.recv_group())
 				.await
 				.expect("the head group arrives")
@@ -5424,7 +5426,7 @@ mod tests {
 			for _ in 1..FRAMES {
 				group.write_frame(frame()).unwrap();
 			}
-			group.finish().unwrap();
+			group.finish_at(1).unwrap();
 			// The kept producer holds the finished track listed.
 			drop(track.clone().finish().unwrap());
 		}

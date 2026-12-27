@@ -100,7 +100,7 @@ pub struct Config {
 	/// on for this run, over the show's own, and `--connect-token` goes to it
 	/// alone. Nothing is published until you go live.
 	#[usage(flatten)]
-	pub client: moq_tokio::connect::Config,
+	pub client: moq_tokio::connect::Peer,
 
 	/// A second relay to publish the same broadcast to, for this run, so a
 	/// viewer linked to both resumes from it when the first fails. Set
@@ -198,8 +198,8 @@ impl Config {
 			})
 			.transpose()?;
 		Ok(stream::Flags {
-			relay: self.client.url.clone(),
-			tokens: self.client.tokens.clone(),
+			relay: self.client.target.url.clone(),
+			tokens: self.client.target.tokens.clone(),
 			failover: self.failover.clone(),
 			failover_token,
 			initial_failover: Default::default(),
@@ -213,10 +213,7 @@ impl Config {
 	/// Every other client flag, which each relay is dialed with: the relay and
 	/// its tokens come from the show, or the flags over it.
 	fn client(&self) -> moq_tokio::connect::Config {
-		let mut client = self.client.clone();
-		client.url = None;
-		client.tokens.clear();
-		client
+		self.client.config.clone()
 	}
 }
 
@@ -1160,8 +1157,9 @@ mod tests {
 		assert!(flags.guests.room.is_none(), "guests are opt-in");
 		assert_eq!(flags.relay.unwrap().port(), Some(4443));
 		assert_eq!(flags.tokens.len(), 1);
-		let client = config.client();
-		assert!(client.url.is_none() && client.tokens.is_empty());
+		let serialized = serde_json::to_value(config.client()).unwrap();
+		assert!(serialized.get("url").is_none());
+		assert!(serialized.get("tokens").is_none());
 	}
 
 	#[test]
@@ -1197,9 +1195,9 @@ mod tests {
 			"primary-fixture",
 		]);
 		let flags = config.flags(Some("fixture".into())).unwrap();
-		assert!(flags.failover_token.is_some());
+		assert_eq!(flags.failover_token.unwrap().as_str(), "fixture");
 		assert_eq!(flags.tokens.len(), 1, "the explicit primary token remains separate");
-		assert!(config.client().tokens.is_empty());
+		assert_eq!(flags.tokens[0].as_str(), "primary-fixture");
 		assert!(Config::parse_from(&[std::ffi::OsStr::new("--failover-token")]).is_err());
 	}
 

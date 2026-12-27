@@ -17,11 +17,8 @@ only (rejected: a user-managed per-app private-apps list; dropping Studio
 self-exclusion completely, which Desktop Overlay Frame also relies on).
 
 - **Studio's own macOS display capture:** ScreenCaptureKit ignores
-  `NSWindowSharingNone` and `moq-video`'s `open_display` currently passes an
-  empty exclusion list to `SCContentFilter::initWithDisplay_excludingWindows`
-  (`moq/rs/moq-video/src/capture/screencapture.rs:55-57`). Pass Studio's own
-  windows (main window and desktop overlay) to `moq-video`'s exclusion list
-  once [moq-video's capture self-exclusion is pinned](/quest/m1/pin-capture-exclude.md).
+  `NSWindowSharingNone`. Pass Studio's own windows (main window and desktop
+  overlay) to `moq-video`'s `DisplaySelection::exclude_self` option.
 - **OS window flags:** set `WDA_EXCLUDEFROMCAPTURE` (display affinity) on
   Windows, which excludes Studio's windows from both Studio's own and
   third-party captures, and `NSWindowSharingNone` on macOS for legacy
@@ -32,7 +29,3 @@ self-exclusion completely, which Desktop Overlay Frame also relies on).
 Human check: capture the display with Studio itself and with a second capture
 tool on macOS and Windows to confirm Studio's window does not appear in
 Studio's display capture (or in third-party Windows capture).
-
-## Required
-
-- [moq-video's capture self-exclusion is pinned](/quest/m1/pin-capture-exclude.md) - excludes Studio's own windows from its macOS ScreenCaptureKit display capture

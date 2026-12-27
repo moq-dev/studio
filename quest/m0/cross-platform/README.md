@@ -11,7 +11,7 @@ Non-goals:
 
 - Editing `moq/` in this repository (media, capture, codec, audio, catalog,
   and transport fixes land upstream in `moq-dev/moq` first per `AGENTS.md`
-  and arrive via [Pin current moq](/quest/m0/pin-moq.md)).
+  and arrive via the upstream pin bump).
 - Duplicating concurrency, teardown, and macOS CoreMediaIO FFI safety work
   owned by [Harden Studio pipeline safety, teardown, and failure recovery](/quest/m0/resilience/README.md).
 - Duplicating virtual camera color metadata, frame accounting, or CMIO
@@ -29,8 +29,5 @@ Non-goals:
   (dropped as over-hardening on 2026-12-26).
 
 ## Plan
-
-The remaining child quest, system audio enablement, waits on
-[Pin current moq](/quest/m0/pin-moq.md):
 
 - [Enable Windows WASAPI and Linux PipeWire system audio in Studio](/quest/m0/cross-platform/enable-windows-linux-system-audio.md)

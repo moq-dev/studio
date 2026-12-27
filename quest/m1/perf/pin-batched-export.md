@@ -8,7 +8,7 @@ API (plus the matching staged command-buffer path on `Readback` planned in
 work-carrying caller `queue.submit()` and GPU-side Vulkan timeline semaphore
 signaling. (Separate CPU readback buffer reuse, `readback::Pending::wait_into`,
 already landed in [moq-dev/moq#13957](https://github.com/moq-dev/moq/pull/13957)
-and is carried by [Pin current moq](/quest/m0/pin-moq.md).)
+and is pinned.)
 
 ## Plan
 
@@ -17,8 +17,7 @@ Decided 2026-12-24 with the maintainer (`/quest-plan`): ✅ split upstream
 and pin quests (rejected: one combined `moq-video` v2 issue/pin quest).
 Updated 2026-12-25 (per [moq-dev/studio#424](https://github.com/moq-dev/studio/issues/424)):
 reusable CPU `Readback` (`readback::Pending::wait_into`) already landed in
-[moq-dev/moq#13957](https://github.com/moq-dev/moq/pull/13957) (carried by
-[Pin current moq](/quest/m0/pin-moq.md)), and upstream
+[moq-dev/moq#13957](https://github.com/moq-dev/moq/pull/13957) and is pinned. Upstream
 [moq-dev/moq#13820](https://github.com/moq-dev/moq/issues/13820) settled on a
 staged command-buffer API + GPU-side Vulkan timeline signaling (dropping
 `Exporter::encode_into(&mut CommandEncoder)`, single-pass Metal/Vulkan NV12

@@ -92,7 +92,10 @@ impl<'a> Hold<'a> {
 	/// Hold the audio's jitter `target`, plus the lead its writes need so a
 	/// frame on time is handed to the bus whole, up to [`MAX_DELAY`].
 	pub(crate) fn set_target(&self, target: Duration) {
-		if self.track.set_target(target.saturating_add(WRITE_LEAD).min(MAX_DELAY)) {
+		if self.track.set_delay(sync::Delay {
+			network: target.min(MAX_DELAY - WRITE_LEAD),
+			extra: WRITE_LEAD,
+		}) {
 			self.moved.send_replace(());
 		}
 	}

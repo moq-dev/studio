@@ -34,10 +34,10 @@ Why this matters (verified in code):
   an external CLI — even though `moq-studio` already depends on `moq-auth`
   directly (`rs/moq-studio/Cargo.toml:94`)! Worse, the inline hint omits
   `--algorithm ES256`, `--public-dir` / `moq auth serve`, and the relay's
-  required `--listen-version moq-lite-07-wip` flag.
-- **Unexplained `moq-lite-07-wip` version mismatch (`rs/moq-studio/src/guests.rs:1080-1085`)**:
+  required `--listen-version moq-lite-07` flag.
+- **Unexplained `moq-lite-07` version mismatch (`rs/moq-studio/src/guests.rs:1080-1085`)**:
   Studio hardcodes `client.version = vec![LITE_07.parse()?]` for the guest room
-  session. Connecting to a relay that does not enable `moq-lite-07-wip` fails
+  session. Connecting to a relay that does not enable `moq-lite-07` fails
   with a raw transport version-negotiation error that never tells the user what
   relay flag or relay version is missing.
 - **Zero copy feedback and stale Mix copy (`rs/moq-studio/src/ui/add.rs:1033, 1071, 1443`)**:
@@ -72,18 +72,18 @@ Implementation steps:
    - Show a collapsible/compact **"Relay setup"** block whenever a room key is
      configured, displaying the public key (with a **Copy public key** button)
      and the exact relay authorization note (including `--listen-version
-     moq-lite-07-wip` while `LITE_07` is required), so a streamer or their
+     moq-lite-07` while `LITE_07` is required), so a streamer or their
      relay operator can finish setup without hunting through `README.md`.
    - Also replace the duplicate unsynced `guests::replace` helper
      (`rs/moq-studio/src/guests.rs:164-174`) with `crate::autosave::write_file`
      so `room.guests.toml` updates fsync file and parent directory metadata
      atomically (preventing power loss from leaving a 0-byte file that clears
      removed guest bans).
-2. **Actionable error when relay lacks `moq-lite-07-wip` (`rs/moq-studio/src/guests.rs`, `rs/moq-studio/src/ui/settings.rs`)**:
+2. **Actionable error when relay lacks `moq-lite-07` (`rs/moq-studio/src/guests.rs`, `rs/moq-studio/src/ui/settings.rs`)**:
    - When the guest room's session dial fails due to ALPN/version negotiation
      mismatch against `LITE_07`, wrap the surfaced room error with a plain
      explanation that the relay does not support guest token renewal yet
-     (`moq-lite-07-wip`).
+     (`moq-lite-07`).
 3. **Copy link confirmation and clean guest audio copy (`rs/moq-studio/src/ui/add.rs`)**:
    - Show brief `"Copied"` button feedback (or toast) when **Copy link**
      (`ui/add.rs:1443`) is clicked.
@@ -124,4 +124,3 @@ build` pass; a new user can configure a guest room end-to-end without running
 
 - [Fix guest join-page renewal recovery and WebCodecs/playback error reporting](/quest/m0/resilience/join-page-errors-and-renewal-recovery.md) - handles token renewal retries and WebCodecs/playback errors on `js/join`
 - [Audio is layers](/quest/m0/ux/audio-layers.md) - removes the Mix page referenced by `ui/add.rs:1033, 1071`
-- [Pin current moq](/quest/m0/pin-moq.md) - updates `@moq/room` used by `js/join`

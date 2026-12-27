@@ -21,11 +21,5 @@ merged on `moq`'s `main` via
 ([4484fc0527](https://github.com/moq-dev/moq/commit/4484fc0527)), exposing
 `render::{Importer, Imported, Upload, Conversion, Keepalive}` and
 `Importer::retain` (per [moq-dev/studio#424](https://github.com/moq-dev/studio/issues/424)).
-Wait for [Pin current moq](/quest/m0/pin-moq.md) first so two `just upgrade-moq`
-PRs do not race; if `pin-moq` already pins at or past `4484fc0527`, verify
-`moq-video` exposes `render::Importer` and retire this quest, otherwise advance
-via `just upgrade-moq` and keep `just ci` green.
-
-## Required
-
-- [Pin current moq](/quest/m0/pin-moq.md) - advances the overdue `moq` submodule first so the two bumps do not race
+The pin includes `4484fc0527`. Verify `moq-video` exposes `render::Importer`
+and retire this quest.

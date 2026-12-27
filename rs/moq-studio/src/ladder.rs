@@ -308,7 +308,7 @@ mod tests {
 		let _second = consumer.track("video").unwrap().subscribe(None).await.unwrap();
 		assert!(joins.due(), "a join past the newest group");
 		assert!(!joins.due(), "the keyframe is still in the encoder");
-		group.finish().unwrap();
+		group.finish_at(1).unwrap();
 		let _group = write(1, 100);
 		assert!(!joins.due(), "group 1 answered it");
 	}
