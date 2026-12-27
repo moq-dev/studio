@@ -289,8 +289,8 @@ fn remove_legacy_staged() -> Result<()> {
 			&& name
 				.strip_prefix("moq_studio_vcam-")
 				.is_some_and(|name| name.ends_with(".dll"))
+			&& let Err(error) = fs::remove_file(&path)
 		{
-			if let Err(error) = fs::remove_file(&path) {
 				if error.kind() != io::ErrorKind::PermissionDenied
 					&& error.raw_os_error() != Some(ERROR_SHARING_VIOLATION.0 as i32)
 				{
