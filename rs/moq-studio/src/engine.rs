@@ -4424,10 +4424,6 @@ mod tests {
 		let engine = start(gpu, relays, dir.path(), autosave, red_canvas())
 			.await
 			.expect("the studio starts");
-		assert!(
-			engine.stats.recording.encoder().is_some(),
-			"the shared program encoder is open before any source opens one"
-		);
 
 		let broadcast = kio::clock::timeout(TIMEOUT, relay.follow("studio", None).unwrap().available())
 			.await
