@@ -31,8 +31,6 @@ const SWIZZLE_SHADER: &str = r#"
   return c;
 }
 "#;
-pub(super) const CAMERA_ID: &str = "mf:{6f1b9a7c-ef4c-4db0-8d0e-8c6b9a6a9f27}";
-
 pub(super) struct ComGuard;
 
 impl ComGuard {
@@ -142,6 +140,7 @@ pub(super) struct Sink {
 	layout: wgpu::BindGroupLayout,
 	_size: Size,
 	_framerate: u32,
+	camera_id: String,
 	ready: usize,
 	_camera: moq_studio_vcam::Camera,
 }
@@ -154,7 +153,12 @@ impl Sink {
 		device: &wgpu::Device,
 		queue: &wgpu::Queue,
 	) -> anyhow::Result<Self> {
-		let config = moq_studio_vcam::write_config(size.width, size.height, framerate)
+		let hal = unsafe { device.as_hal::<Dx12>() }
+			.ok_or_else(|| anyhow::anyhow!("Windows virtual camera requires a Direct3D 12 device"))?;
+		let raw_device = hal.raw_device();
+		let luid = unsafe { raw_device.GetAdapterLuid() };
+		let adapter_luid = u64::from(luid.LowPart) | (u64::from(luid.HighPart as u32) << 32);
+		let config = moq_studio_vcam::write_config(size.width, size.height, framerate, adapter_luid)
 			.map_err(|error| anyhow::anyhow!("publishing the camera format: {error}"))?;
 		let path = std::env::current_exe()
 			.context("finding the Studio executable")?
@@ -165,17 +169,13 @@ impl Sink {
 			.encode_utf16()
 			.chain(std::iter::once(0))
 			.collect::<Vec<_>>();
-		let (destination, surface) = unsafe {
-			let hal = device
-				.as_hal::<Dx12>()
-				.ok_or_else(|| anyhow::anyhow!("Windows virtual camera requires a Direct3D 12 device"))?;
-			let surface = moq_studio_vcam::create_surface(hal.raw_device(), size.width, size.height)
-				.map_err(|error| anyhow::anyhow!("creating the shared DXGI surface: {error}"))?;
-			Ok::<_, anyhow::Error>((wrap_surface(device, surface.resource(), size)?, surface))
-		}?;
+		let surface = moq_studio_vcam::create_surface(raw_device, size.width, size.height)
+			.map_err(|error| anyhow::anyhow!("creating the shared DXGI surface: {error}"))?;
+		let destination = wrap_surface(device, surface.resource(), size)?;
 		let ready =
 			moq_studio_vcam::ready_event().map_err(|error| anyhow::anyhow!("creating camera ready event: {error}"))?;
 		let camera = moq_studio_vcam::open_camera(&path).context("starting the Windows virtual camera")?;
+		let camera_id = camera.id().to_owned();
 		let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 			label: Some("virtual camera swizzle"),
 			entries: &[wgpu::BindGroupLayoutEntry {
@@ -234,9 +234,14 @@ impl Sink {
 			layout,
 			_size: size,
 			_framerate: framerate,
+			camera_id,
 			ready: ready.0 as usize,
 			_camera: camera,
 		})
+	}
+
+	pub(super) fn camera_id(&self) -> &str {
+		&self.camera_id
 	}
 }
 

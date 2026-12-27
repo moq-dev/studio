@@ -455,11 +455,8 @@ fn backend(
 	gpu: &GpuHandle,
 ) -> anyhow::Result<(Box<dyn Sink>, String, String)> {
 	let sink = windows::Sink::open(size, framerate, shared.clone(), &gpu.device, &gpu.queue)?;
-	Ok((
-		Box::new(sink),
-		"Media Foundation virtual camera".into(),
-		windows::CAMERA_ID.into(),
-	))
+	let id = sink.camera_id().to_owned();
+	Ok((Box::new(sink), "Media Foundation virtual camera".into(), id))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
