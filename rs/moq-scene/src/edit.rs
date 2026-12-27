@@ -999,11 +999,6 @@ mod tests {
 		history.record(edit, gesture);
 	}
 
-	/// What `scene` is called, if there is one.
-	fn called(scene: Option<&Scene>) -> Option<&str> {
-		scene.map(|scene| scene.name.as_str())
-	}
-
 	/// Move red to `x`.
 	fn drag(collection: &mut Collection, history: &mut History, x: f32, gesture: Option<u64>) {
 		let mut draft = collection.draft("Move red");
