@@ -38,8 +38,8 @@ use objc2_core_video::{
 	CVPixelBufferPool, CVPixelBufferUnlockBaseAddress, kCVImageBufferColorPrimaries_ITU_R_709_2,
 	kCVImageBufferColorPrimariesKey, kCVImageBufferTransferFunction_sRGB, kCVImageBufferTransferFunctionKey,
 	kCVMetalTextureUsage, kCVPixelBufferHeightKey, kCVPixelBufferIOSurfacePropertiesKey,
-	kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey,
-	kCVPixelFormatType_32BGRA,
+	kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferPoolAllocationThresholdKey,
+	kCVPixelBufferWidthKey, kCVPixelFormatType_32BGRA, kCVReturnWouldExceedAllocationThreshold,
 };
 use objc2_foundation::{NSBundle, NSError, NSObject, NSObjectProtocol, NSString};
 use objc2_metal::{MTLPixelFormat, MTLTextureType, MTLTextureUsage};
@@ -78,6 +78,8 @@ struct Pictures {
 	/// The sink's queue: the studio enqueues, the extension dequeues.
 	sink_queue: CFRetained<CMSimpleQueue>,
 	pool: CFRetained<CVPixelBufferPool>,
+	/// Bounds IOSurface allocations when a client retains queued samples.
+	threshold: CFRetained<CFDictionary<CFString, CFType>>,
 	/// Made from the first picture, as every later one matches it.
 	format: Option<CFRetained<CMVideoFormatDescription>>,
 	size: Size,
@@ -156,6 +158,7 @@ impl Extension {
 			_reading: reading,
 			_feeding: feeding,
 			pictures: Pictures {
+				threshold: allocation_threshold(&sink_queue),
 				sink_queue,
 				pool,
 				format: None,
@@ -196,7 +199,10 @@ impl Pictures {
 			self.shared.dropped.fetch_add(1, Ordering::Relaxed);
 			return Ok(false);
 		}
-		let buffer = self.buffer()?;
+		let Some(buffer) = self.buffer()? else {
+			self.shared.dropped.fetch_add(1, Ordering::Relaxed);
+			return Ok(false);
+		};
 		swizzle(&buffer, rgba, self.size)?;
 		self.enqueue_buffer(buffer)
 	}
@@ -236,7 +242,10 @@ impl Pictures {
 			.context("the macOS virtual camera has no GPU queue")?;
 
 		cache.flush(0);
-		let buffer = self.buffer()?;
+		let Some(buffer) = self.buffer()? else {
+			self.shared.dropped.fetch_add(1, Ordering::Relaxed);
+			return Ok(false);
+		};
 		let alias = self.alias(&buffer, cache)?;
 		let raw = CVMetalTextureGetTexture(&alias).context("CVMetalTexture has no Metal texture")?;
 		let keepalive = MetalKeepalive { _texture: alias };
@@ -320,12 +329,22 @@ impl Pictures {
 		self.enqueue_buffer(buffer)
 	}
 
-	fn buffer(&self) -> anyhow::Result<CFRetained<CVPixelBuffer>> {
+	fn buffer(&self) -> anyhow::Result<Option<CFRetained<CVPixelBuffer>>> {
 		let mut buffer: *mut CVPixelBuffer = std::ptr::null_mut();
-		let status = unsafe { CVPixelBufferPool::create_pixel_buffer(None, &self.pool, NonNull::from(&mut buffer)) };
+		let status = unsafe {
+			CVPixelBufferPool::create_pixel_buffer_with_aux_attributes(
+				None,
+				&self.pool,
+				Some(self.threshold.as_opaque()),
+				NonNull::from(&mut buffer),
+			)
+		};
+		if status == kCVReturnWouldExceedAllocationThreshold {
+			return Ok(None);
+		}
 		NonNull::new(buffer)
 			.filter(|_| status == 0)
-			.map(|buffer| unsafe { CFRetained::from_raw(buffer) })
+			.map(|buffer| Some(unsafe { CFRetained::from_raw(buffer) }))
 			.with_context(|| format!("cannot get a picture buffer: {status}"))
 	}
 
@@ -636,6 +655,13 @@ fn pool(size: Size) -> anyhow::Result<CFRetained<CVPixelBufferPool>> {
 		.filter(|_| status == 0)
 		.map(|pool| unsafe { CFRetained::from_raw(pool) })
 		.with_context(|| format!("cannot make picture buffers: {status}"))
+}
+
+/// Allow a full queue and the one sample the extension is forwarding.
+/// The worker only checks out a new buffer when the queue has space.
+fn allocation_threshold(queue: &CMSimpleQueue) -> CFRetained<CFDictionary<CFString, CFType>> {
+	let threshold = CFNumber::new_i32(unsafe { queue.capacity() } + 1);
+	unsafe { CFDictionary::<CFString, CFType>::from_slices(&[kCVPixelBufferPoolAllocationThresholdKey], &[&threshold]) }
 }
 
 /// Store whether an app reads the camera `device` in `shared`.

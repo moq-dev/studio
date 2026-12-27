@@ -2,6 +2,18 @@ use objc2::rc::{Weak, autoreleasepool};
 
 use super::*;
 
+fn sink_queue() -> CFRetained<CMSimpleQueue> {
+	let mut queue = std::ptr::null_mut();
+	assert_eq!(unsafe { CMSimpleQueue::create(None, 1, NonNull::from(&mut queue)) }, 0);
+	unsafe { CFRetained::from_raw(NonNull::new(queue).unwrap()) }
+}
+
+fn dequeue(queue: &CMSimpleQueue) -> CFRetained<CMSampleBuffer> {
+	let ptr = unsafe { queue.dequeue() }.cast_mut().cast::<CMSampleBuffer>();
+	// SAFETY: the queue transferred its create reference to this consumer.
+	unsafe { CFRetained::from_raw(NonNull::new(ptr).unwrap()) }
+}
+
 /// Read the sample as the extension would, independently of the CPU swizzle.
 #[tokio::test]
 #[ignore = "needs a Metal device; run by just vcam-metal"]
@@ -15,11 +27,11 @@ async fn metal_delivers_bgra_rows_to_the_sink_queue() {
 	let size = super::super::size(canvas);
 	let snapshots = super::super::TexturePool::new(&gpu.device, canvas);
 	let texture = snapshots.take().unwrap();
-	let mut queue = std::ptr::null_mut();
-	assert_eq!(unsafe { CMSimpleQueue::create(None, 1, NonNull::from(&mut queue)) }, 0);
+	let sink_queue = sink_queue();
 	let (layout, pipeline) = blit_pipeline(&gpu.device);
 	let mut pictures = Pictures {
-		sink_queue: unsafe { CFRetained::from_raw(NonNull::new(queue).unwrap()) },
+		threshold: allocation_threshold(&sink_queue),
+		sink_queue,
 		pool: pool(size).unwrap(),
 		format: None,
 		size,
@@ -31,6 +43,7 @@ async fn metal_delivers_bgra_rows_to_the_sink_queue() {
 		pipeline: Some(pipeline),
 		layout: Some(layout),
 	};
+	let mut held = Vec::new();
 	// A different value in every channel catches flips and stale pool contents.
 	for first in [1, 81] {
 		let rgba: [u8; 16] = std::array::from_fn(|i| first + i as u8);
@@ -46,11 +59,7 @@ async fn metal_delivers_bgra_rows_to_the_sink_queue() {
 		);
 		assert!(pictures.enqueue_texture(&texture).unwrap());
 		assert!(!pictures.enqueue_texture(&texture).unwrap());
-		let ptr = unsafe { pictures.sink_queue.dequeue() }
-			.cast_mut()
-			.cast::<CMSampleBuffer>();
-		// SAFETY: the queue transferred its create reference to this consumer.
-		let sample = unsafe { CFRetained::from_raw(NonNull::new(ptr).unwrap()) };
+		let sample = dequeue(&pictures.sink_queue);
 		let image = unsafe { sample.image_buffer() }.unwrap();
 		let flags = CVPixelBufferLockFlags::ReadOnly;
 		assert_eq!(unsafe { CVPixelBufferLockBaseAddress(&image, flags) }, 0);
@@ -65,17 +74,25 @@ async fn metal_delivers_bgra_rows_to_the_sink_queue() {
 				assert_eq!(*pixel, [b, g, r, a]);
 			}
 		}
+		held.push(sample);
 	}
 	assert_eq!(pictures.shared.dropped.load(Ordering::Relaxed), 2);
+	// Both buffers are retained by a client even though the queue is empty.
+	assert!(pictures.available());
+	assert!(!pictures.enqueue_texture(&texture).unwrap());
+	assert_eq!(pictures.shared.dropped.load(Ordering::Relaxed), 3);
+	drop(held.remove(0));
+	assert!(pictures.enqueue_texture(&texture).unwrap());
+	drop(dequeue(&pictures.sink_queue));
 }
 
 #[test]
 fn the_queue_carries_srgb_samples_and_rejects_a_picture_when_full() {
-	let mut queue = std::ptr::null_mut();
-	assert_eq!(unsafe { CMSimpleQueue::create(None, 1, NonNull::from(&mut queue)) }, 0);
+	let sink_queue = sink_queue();
 	let size = Size::new(16, 16);
 	let mut pictures = Pictures {
-		sink_queue: unsafe { CFRetained::from_raw(NonNull::new(queue).unwrap()) },
+		threshold: allocation_threshold(&sink_queue),
+		sink_queue,
 		pool: pool(size).unwrap(),
 		format: None,
 		size,
@@ -93,11 +110,7 @@ fn the_queue_carries_srgb_samples_and_rejects_a_picture_when_full() {
 		assert!(pictures.enqueue(&rgba).unwrap());
 		assert!(!pictures.enqueue(&rgba).unwrap());
 		assert_eq!(pictures.shared.dropped.load(Ordering::Relaxed), dropped);
-		// SAFETY: enqueue transfers the sample's create reference to the queue.
-		let ptr = unsafe { pictures.sink_queue.dequeue() }
-			.cast_mut()
-			.cast::<CMSampleBuffer>();
-		let sample = unsafe { CFRetained::from_raw(NonNull::new(ptr).unwrap()) };
+		let sample = dequeue(&pictures.sink_queue);
 		let image = unsafe { sample.image_buffer() }.unwrap();
 		let format = unsafe { sample.format_description() }.unwrap();
 		let tags = unsafe {

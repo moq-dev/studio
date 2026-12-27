@@ -13,7 +13,8 @@ preview or encoders.
 
 [Studio PR #546](https://github.com/moq-dev/studio/pull/546) covers the Metal
 IOSurface handoff, reusable Linux readback and I420 storage, and PipeWire
-buffer swaps. The maintainer split the remaining work into this quest.
+buffer swaps. The maintainer recorded the scope split on 2026-12-27 in
+[the PR decision comment](https://github.com/moq-dev/studio/pull/546#issuecomment-8125010192).
 
 - Land any missing Vulkan export, mapped readback and completion APIs with
   tests in `moq-dev/moq` first. Pin them from upstream main in a separate
