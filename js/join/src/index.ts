@@ -86,6 +86,10 @@ function join(link: Link): () => void {
 		const messages = failures.flatMap(([device, state]) =>
 			state.kind === "ended" ? [`No ${device}: ${endMessage(state)}`] : [],
 		);
+		const cameraError = local.camera.error ? effect.get(local.camera.error) : undefined;
+		const screenError = local.screen.error ? effect.get(local.screen.error) : undefined;
+		if (cameraError) messages.push(`Camera encoder stopped: ${cameraError.message}`);
+		if (screenError) messages.push(`Screen encoder stopped: ${screenError.message}`);
 		const share = effect.get(local.screen.source.out.state);
 		// The room turns sharing off as soon as the picker or the share ends.
 		if (share.kind === "ended" && share.reason !== "stopped") {
@@ -98,14 +102,39 @@ function join(link: Link): () => void {
 		const capture = element("capture");
 		capture.textContent = messages.join(" ");
 		capture.hidden = messages.length === 0;
+		const retryCamera = element<HTMLButtonElement>("retry-camera");
+		retryCamera.hidden = !cameraError;
+		const retryScreen = element<HTMLButtonElement>("retry-screen");
+		retryScreen.hidden = !screenError;
+		element("capture-actions").hidden = !cameraError && !screenError;
 	});
+
+	const retryCamera = element<HTMLButtonElement>("retry-camera");
+	signals.event(retryCamera, "click", () => local.camera.retry?.());
+	const retryScreen = element<HTMLButtonElement>("retry-screen");
+	signals.event(retryScreen, "click", () => local.screen.retry?.());
 
 	signals.run((effect) => {
 		const status = effect.get(connection.status);
 		element("status").textContent = status.charAt(0).toUpperCase() + status.slice(1);
 		element("status-dot").className = `dot ${status}`;
-		const error = effect.get(connection.error);
-		if (error) fail(error);
+		const failures = [
+			["video source", effect.get(show.video.source.out.error)],
+			["video decoder", effect.get(show.video.out.error)],
+			["audio source", effect.get(show.audio.source.out.error)],
+			["audio decoder", effect.get(show.audio.out.error)],
+			["video renderer", effect.get(show.renderer.out.error)],
+		] as const;
+		const connectionError = effect.get(connection.error);
+		const playback = failures.find(([, error]) => error);
+		const error = connectionError
+			? `Connection failed: ${connectionError.message}`
+			: playback
+				? `Return feed ${playback[0]} failed: ${playback[1]?.message}. Leave and rejoin to try again.`
+				: undefined;
+		const pageError = element("error");
+		pageError.textContent = error ?? "";
+		pageError.hidden = error === undefined;
 	});
 
 	const toggles = [
@@ -144,6 +173,9 @@ function main(): void {
 		element("joined").hidden = false;
 		// Leaving forgot the link, so a reload after joining again needs it back.
 		remember(STORED, link);
+		leave?.();
+		const show = element<HTMLCanvasElement>("show");
+		show.replaceWith(show.cloneNode());
 		leave = join(link);
 	});
 	element("leave").addEventListener("click", () => {

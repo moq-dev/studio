@@ -1,4 +1,6 @@
-import { expect, test } from "bun:test";
+import { expect, onTestFinished, test } from "bun:test";
+import { Duration } from "@moq/clock";
+import { Manual } from "@moq/clock/test";
 import * as Net from "@moq/net";
 import { Signal } from "@moq/signals";
 import { follow, path } from "./renew.ts";
@@ -76,6 +78,39 @@ test("a group superseded before it completes does not end the renewals", async (
 	expect(await received(tokens, 3)).toEqual(["first", "next", "last"]);
 
 	partial.abort();
+	renewal.close();
+	origin.close();
+});
+
+test("a transient stream error resubscribes before the next token", async () => {
+	const clock = new Manual();
+	onTestFinished(clock.install().close);
+	const origin = new Net.Origin.Producer();
+	const tokens = new Signal<string[]>([]);
+	const errors: unknown[] = [];
+	const renewal = follow(
+		new Signal<Net.Origin.Reader | undefined>(origin),
+		path("alice", 0),
+		(token) => tokens.update((all) => [...all, token]),
+		{ onError: (error) => errors.push(error) },
+	);
+
+	const publication = origin.route(path("alice", 0), { hidden: true });
+	const first = track_(publication);
+	first.writeFrame(frame("first", 0));
+	publication.announce();
+	expect(await received(tokens, 1)).toEqual(["first"]);
+
+	first.close();
+	const replacement = track_(publication);
+	replacement.writeFrame(frame("second", 1));
+	await clock.advance(Duration.millis(199));
+	expect(tokens.peek()).toEqual(["first"]);
+	await clock.advance(Duration.millis(1));
+	expect(await received(tokens, 2)).toEqual(["first", "second"]);
+	expect(errors).toHaveLength(1);
+	expect(errors[0]).toBeInstanceOf(Error);
+
 	renewal.close();
 	origin.close();
 });

@@ -12,10 +12,7 @@ token-renewal protocol version, sees confirmation when copying a guest link
 device selector, and clear waiting state on `js/join` before going live into
 the show.
 
-Non-goals: fixing join-page renewal stream retries or WebCodecs/playback error
-reporting (handled in
-[Fix guest join-page renewal recovery and WebCodecs/playback error reporting](/quest/m0/resilience/join-page-errors-and-renewal-recovery.md)),
-hosting a turnkey relay service outside this repository, or removing the Mix
+Non-goals: hosting a turnkey relay service outside this repository, or removing the Mix
 page itself (handled in [Audio is layers](/quest/m0/ux/audio-layers.md)).
 
 ## Plan
@@ -122,5 +119,4 @@ build` pass; a new user can configure a guest room end-to-end without running
 
 ## Related
 
-- [Fix guest join-page renewal recovery and WebCodecs/playback error reporting](/quest/m0/resilience/join-page-errors-and-renewal-recovery.md) - handles token renewal retries and WebCodecs/playback errors on `js/join`
 - [Audio is layers](/quest/m0/ux/audio-layers.md) - removes the Mix page referenced by `ui/add.rs:1033, 1071`

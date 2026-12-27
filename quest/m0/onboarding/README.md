@@ -25,9 +25,6 @@ Non-goals:
   [Swapping a layer's source fits the new picture](/quest/m0/ux/swap-source-fit.md)).
 - Always-shown Inspector panel layout (settled in
   [Broadcaster UX](/quest/m0/ux/README.md) via `#323`).
-- Guest join-page token renewal recovery and WebCodecs/playback error reporting
-  (handled in
-  [Fix guest join-page renewal recovery and WebCodecs/playback error reporting](/quest/m0/resilience/join-page-errors-and-renewal-recovery.md)).
 - Failover bandwidth allocation (handled in
   [Fix failover bandwidth allocator](/quest/m0/resilience/failover-bandwidth-allocator.md)).
 - Deleting cut features and splitting `README.md` into `doc/` (handled in
