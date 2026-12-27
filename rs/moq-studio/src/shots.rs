@@ -611,6 +611,12 @@ impl Relay {
 	}
 }
 
+/// What `scene` is called in `state`, if there is one.
+fn named(state: &engine::State, scene: Option<moq_scene::SceneId>) -> Option<String> {
+	let scene = state.collection().scene_by_id(scene?)?;
+	Some(scene.name.clone())
+}
+
 /// Start the studio by `launch` on `show.toml`, streaming as `stream` sets.
 fn start(launch: engine::Launch, stream: stream::Stream, runtime: &tokio::runtime::Runtime) -> App {
 	let (autosave, collection) = autosave::Autosave::open("show.toml".into()).unwrap();
@@ -659,7 +665,7 @@ fn a_scene_removes_from_its_pad() {
 			.iter()
 			.map(|scene| scene.name.clone())
 			.collect();
-		(names, state.compositor.program_scene().map(str::to_string))
+		(names, named(&state, state.compositor.program_scene()))
 	};
 	let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
 	// The menu's or the sheet's, which comes after the layers' own Remove.
@@ -752,7 +758,11 @@ fn a_scene_removes_from_its_pad() {
 	// so the program clock holds it at its start rather than ending it while
 	// the pad works, which would also shorten the sheet under its Remove.
 	let later = kio::clock::Instant::now().saturating_add(Duration::from_secs(3600));
-	engine.state.lock().unwrap().take("Interview", later).unwrap();
+	{
+		let mut state = engine.state.lock().unwrap();
+		let interview = state.named("Interview").unwrap();
+		state.take(interview, later).unwrap();
+	}
 	assert!(engine.state.lock().unwrap().compositor.transitioning());
 	more(&mut harness, "Main");
 	harness.get_all_by_label("Remove").last().unwrap().click();
@@ -861,13 +871,8 @@ fn a_click_takes_and_the_panic_key_cuts() {
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
 		.expect("the sources and pictures settle");
 	let program = || {
-		engine
-			.state
-			.lock()
-			.unwrap()
-			.compositor
-			.program_scene()
-			.map(str::to_string)
+		let state = engine.state.lock().unwrap();
+		named(&state, state.compositor.program_scene())
 	};
 	let muted = |name: &str| {
 		let state = engine.state.lock().unwrap();
@@ -1057,7 +1062,7 @@ fn the_palette_finds_and_runs_anything() {
 		.expect("the sources and pictures settle");
 	let program = || {
 		let state = engine.state.lock().unwrap();
-		state.compositor.program_scene().map(str::to_string)
+		named(&state, state.compositor.program_scene())
 	};
 	let muted = |name: &str| {
 		let state = engine.state.lock().unwrap();
@@ -2300,6 +2305,37 @@ fn a_layer_menu_edits_its_layer() {
 			.is_none()
 	);
 
+	// The selected layer stays the one selected as an edit, its undo, and its
+	// redo move it, and as its scene is renamed.
+	let selection = |harness: &mut Harness<'_, Window>| {
+		let App::Studio(studio) = &mut harness.state_mut().app else {
+			unreachable!()
+		};
+		studio.describe()["selection"].clone()
+	};
+	let bar = |scene: &str, index| serde_json::json!({ "scene": scene, "index": index, "source": "bar" });
+	menu(&mut harness, "bar", "Send backward");
+	assert_eq!(selection(&mut harness), bar("Main", 1));
+	harness.get_by_label_contains("Undo: ").click();
+	harness.run_steps(2);
+	assert_eq!(selection(&mut harness), bar("Main", 2), "undone");
+	harness.get_by_label_contains("Redo: ").click();
+	harness.run_steps(2);
+	assert_eq!(selection(&mut harness), bar("Main", 1), "redone");
+	{
+		let mut state = engine.state.lock().unwrap();
+		let mut draft = state.collection().draft("Rename");
+		draft.rename_scene(0, "Renamed").unwrap();
+		state.commit(draft, None).unwrap();
+	}
+	harness.run_steps(2);
+	assert_eq!(selection(&mut harness), bar("Renamed", 1));
+	for _ in 0..2 {
+		harness.get_by_label_contains("Undo: ").click();
+		harness.run_steps(2);
+	}
+	assert_eq!(selection(&mut harness), bar("Main", 2));
+
 	// A row's eye hides its layer, though the lock the pointer brings in
 	// is drawn ahead of it.
 	harness.get_by_label("Hide host").click();
@@ -2348,8 +2384,8 @@ fn a_scene_is_edited_off_air_and_taken() {
 	// The scene on program, and the one open off air.
 	let staged = || {
 		let state = engine.state.lock().unwrap();
-		let program = state.compositor.program_scene().map(str::to_string);
-		(program, state.off_air().map(str::to_string))
+		let program = named(&state, state.compositor.program_scene());
+		(program, named(&state, state.off_air()))
 	};
 	let scenes = |program: &str, off_air: Option<&str>| (Some(program.to_string()), off_air.map(str::to_string));
 	let open = |harness: &mut Harness<'_, Window>, scene: &str| {
@@ -2592,13 +2628,10 @@ fn the_studio_locks_adds_and_mutes() {
 	assert!(harness.query_by_label("Panic").is_none(), "no safe scene off air");
 	harness.get_by_label("Add a scene").click();
 	harness.run_steps(2);
-	let program = engine
-		.state
-		.lock()
-		.unwrap()
-		.compositor
-		.program_scene()
-		.map(str::to_string);
+	let program = {
+		let state = engine.state.lock().unwrap();
+		named(&state, state.compositor.program_scene())
+	};
 	assert_eq!(program.as_deref(), Some("Scene 4"), "+ took the new scene");
 	assert!(harness.query_by_label("Screen").is_some(), "its quick start shows");
 

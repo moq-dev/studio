@@ -67,35 +67,26 @@ impl Panels {
 				.auto_shrink(false)
 				.show(ui, |ui| {
 					ui.spacing_mut().item_spacing.y = SPACING;
-					let groups = [(Layer::top(), "Always on top"), (Layer::scene(""), "This scene")];
-					let off_air = state.off_air().is_some();
-					let pinned = state
-						.collection()
-						.items(&Layer::top())
-						.is_some_and(|items| !items.is_empty());
-					for (layer, caption) in groups.into_iter().filter(|(layer, _)| pinned || layer.scene.is_some()) {
-						if off_air && layer.scene.is_none() {
-							caption_row(ui, caption);
+					if !state.collection().top.is_empty() {
+						caption_row(ui, "Always on top");
+						if state.off_air().is_some() {
 							ui.label(egui::RichText::new(OFF_AIR_TOP).color(kit::DIM));
-							ui.add_space(8.0);
-							continue;
-						}
-						let layer = match layer.scene {
-							None => layer,
-							Some(_) => match self.scene(&state) {
-								Ok(scene) => scene,
-								Err(why) => {
-									caption_row(ui, caption);
-									ui.label(egui::RichText::new(why).color(kit::DIM));
-									continue;
-								}
-							},
-						};
-						caption_row(ui, caption);
-						if let Some(group) = self.group(ui, &state, &layer) {
-							acted = Some(group);
+						} else if let Some(asked) = self.group(ui, &state, LayerId::Top) {
+							acted = Some(asked);
 						}
 						ui.add_space(8.0);
+					}
+					caption_row(ui, "This scene");
+					match self.scene(&state) {
+						Ok(scene) => {
+							if let Some(asked) = self.group(ui, &state, scene) {
+								acted = Some(asked);
+							}
+							ui.add_space(8.0);
+						}
+						Err(why) => {
+							ui.label(egui::RichText::new(why).color(kit::DIM));
+						}
 					}
 				});
 		});
@@ -107,7 +98,7 @@ impl Panels {
 			self.open_add();
 		}
 		let Some((picked, action)) = acted else { return };
-		let (spot, result) = self.act(&mut state, &picked, action);
+		let (spot, result) = self.act(&mut state, picked, action);
 		drop(state);
 		if let Some(spot) = spot {
 			self.fail(spot, result);
@@ -116,13 +107,13 @@ impl Panels {
 
 	/// The rows of `layer`'s layers, front first; a row's action, if one was
 	/// asked for.
-	fn group(&mut self, ui: &mut Ui, state: &State, layer: &Layer) -> Option<(Picked, LayerAction)> {
+	fn group(&mut self, ui: &mut Ui, state: &State, layer: LayerId) -> Option<(Picked, LayerAction)> {
 		let collection = state.collection();
-		let items = collection.items(layer).unwrap_or_default();
+		let items = collection.items_by_id(layer).unwrap_or_default();
 		if items.is_empty() {
-			let empty = match layer.scene {
-				None => "Nothing; a layer's menu keeps it on top of every scene",
-				Some(_) => "Nothing yet; add a layer",
+			let empty = match layer {
+				LayerId::Top => "Nothing; a layer's menu keeps it on top of every scene",
+				LayerId::Scene(_) => "Nothing yet; add a layer",
 			};
 			ui.add_space(4.0);
 			ui.label(egui::RichText::new(empty).color(kit::FAINT).font(kit::ui(12.0)));
@@ -134,14 +125,11 @@ impl Panels {
 		let mut rows = Vec::new();
 		for index in (0..items.len()).rev() {
 			let item = &items[index];
-			let picked = Picked {
-				layer: layer.clone(),
-				index,
-			};
-			let selected = self.selection.as_ref() == Some(&picked);
+			let picked = Picked { layer, item: item.id };
+			let selected = self.selection == Some(picked);
 			let status = status_of(state, &item.source, now);
 			let capture = collection.sources.get(&item.source);
-			let fault = self.fault(&Spot::Layer(layer.clone(), item.source.clone()));
+			let fault = self.fault(&Spot::Layer(layer, item.source.clone()));
 			let row = Row {
 				item,
 				kind: kind(collection, &item.source),
@@ -151,32 +139,32 @@ impl Panels {
 				fault,
 				selected,
 			};
-			let (response, asked) = row.show(ui, ui.id().with(("layer", layer.scene.as_deref(), index)));
+			let (response, asked) = row.show(ui, ui.id().with(("layer", item.id)));
 			if let Some(asked) = asked {
-				action = Some((picked.clone(), asked));
+				action = Some((picked, asked));
 			}
 			if response.clicked() || response.secondary_clicked() || response.drag_started() {
-				self.select(Some(picked.clone()));
+				self.select(Some(picked));
 			}
 			if response.drag_started() {
-				self.moving = Some(index);
+				self.moving = Some(item.id);
 			}
-			if let Some(menu) = self.menu(state, &picked) {
+			if let Some(menu) = self.menu(state, picked) {
 				response.context_menu(|ui| {
 					if let Some(chosen) = layer_menu(ui, &menu) {
-						action = Some((picked.clone(), chosen));
+						action = Some((picked, chosen));
 						ui.close();
 					}
 				});
 			}
-			rows.push((index, response));
+			rows.push((index, picked, response));
 		}
 		// A dragged row lands where the pointer lets go among the others.
 		let dragged = rows
 			.iter()
-			.find(|(index, response)| Some(*index) == self.moving && (response.dragged() || response.drag_stopped()));
-		let column = rows.first().map(|(_, row)| row.rect.x_range());
-		if let Some((from, response)) = dragged
+			.find(|(_, picked, row)| Some(picked.item) == self.moving && (row.dragged() || row.drag_stopped()));
+		let column = rows.first().map(|(.., row)| row.rect.x_range());
+		if let Some((from, picked, response)) = dragged
 			&& let Some(pointer) = response.interact_pointer_pos()
 			// Let go out over the picture, it stays where it was.
 			&& column.is_some_and(|column| column.contains(pointer.x))
@@ -186,13 +174,13 @@ impl Panels {
 			// index counted from the back.
 			let slot = rows
 				.iter()
-				.position(|(_, row)| pointer.y < row.rect.center().y)
+				.position(|(.., row)| pointer.y < row.rect.center().y)
 				.unwrap_or(rows.len());
 			let y = match rows.get(slot) {
-				Some((_, row)) => row.rect.top(),
-				None => rows.last().map_or(pointer.y, |(_, row)| row.rect.bottom()),
+				Some((.., row)) => row.rect.top(),
+				None => rows.last().map_or(pointer.y, |(.., row)| row.rect.bottom()),
 			};
-			let line = rows[0].1.rect.x_range();
+			let line = rows[0].2.rect.x_range();
 			ui.painter().hline(line, y, Stroke::new(2.0, kit::ACCENT));
 			ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
 			if response.drag_stopped() {
@@ -202,13 +190,7 @@ impl Panels {
 				let above = items.len() - slot;
 				let to = if above > from { above - 1 } else { above };
 				if to != from {
-					action = Some((
-						Picked {
-							layer: layer.clone(),
-							index: from,
-						},
-						LayerAction::Reorder(to),
-					));
+					action = Some((*picked, LayerAction::Reorder(to)));
 				}
 			}
 		}

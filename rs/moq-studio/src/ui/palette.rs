@@ -64,8 +64,8 @@ enum Command {
 	Page(Page),
 	/// Open Settings at a pane, at the row named, if any.
 	Setting(Setting, Option<&'static str>),
-	/// Select a layer on Studio, the item of this id there.
-	Layer(Picked, moq_scene::Id),
+	/// Select a layer on Studio.
+	Layer(Picked),
 	/// Add a device the last listing found as a layer of the scene Studio
 	/// edits.
 	Device(Pick),
@@ -100,7 +100,7 @@ impl Row {
 	fn id(&self) -> String {
 		match &self.command {
 			Command::Device(pick) => format!("{:?}", pick.source),
-			Command::Layer(_, id) => format!("{id:?}"),
+			Command::Layer(picked) => format!("{:?}", picked.item),
 			_ => format!("{} {}", self.name, self.group),
 		}
 	}
@@ -215,21 +215,18 @@ impl Panels {
 		// scene's own, as the always-on-top ones are drawn on program.
 		if let Ok(layer) = self.scene(&state) {
 			let off_air = state.off_air().is_some();
-			let layers = [(!off_air).then(Layer::top), Some(layer)];
-			for top in layers.into_iter().flatten() {
-				let items = collection.items(&top).unwrap_or_default();
-				for (index, item) in items.iter().enumerate().rev() {
-					let picked = Picked {
-						layer: top.clone(),
-						index,
-					};
-					let group = match top.scene {
-						Some(_) => "Layers",
-						None => "Layers, always on top",
+			let layers = [(!off_air).then_some(LayerId::Top), Some(layer)];
+			for layer in layers.into_iter().flatten() {
+				let items = collection.items_by_id(layer).unwrap_or_default();
+				for item in items.iter().rev() {
+					let picked = Picked { layer, item: item.id };
+					let group = match layer {
+						LayerId::Scene(_) => "Layers",
+						LayerId::Top => "Layers, always on top",
 					};
 					let name = format!("Select `{}`", item.source);
 					rows.push(Row::new(
-						Command::Layer(picked, item.id),
+						Command::Layer(picked),
 						name,
 						group,
 						&["layer", "source", "inspect"],
@@ -478,21 +475,19 @@ impl Panels {
 					super::settings::seek(ctx, row);
 				}
 			}
-			Command::Layer(picked, id) => {
-				// By its id, as an undo or a reload since the rows
-				// were found may have moved its index.
+			Command::Layer(picked) => {
+				// An undo since the rows were found may have removed it.
 				let state = self.engine.state.lock().unwrap();
-				let items = state.collection().items(&picked.layer).unwrap_or_default();
-				let index = items.iter().position(|item| item.id == id);
+				let gone = picked.item(state.collection()).is_none();
 				drop(state);
-				let Some(index) = index else {
+				if gone {
 					self.report(Err(anyhow::anyhow!("that layer is gone")));
 					return;
-				};
+				}
 				self.page = Page::Studio;
 				self.side = Side::Layers;
 				self.rail = true;
-				self.select(Some(Picked { index, ..picked }));
+				self.select(Some(picked));
 			}
 			Command::Device(pick) => {
 				self.page = Page::Studio;
@@ -613,19 +608,11 @@ mod tests {
 		assert_eq!(palette.picked, Some(0));
 
 		// A duplicated layer shares its source's name; its row is its own.
-		let layer = |index: usize| {
-			let picked = Picked {
-				layer: Layer::scene("Main"),
-				index,
-			};
-			Row::new(
-				Command::Layer(picked, moq_scene::Id::fresh()),
-				"Select `cam`",
-				"Layers",
-				&[],
-			)
-		};
-		let layers = [layer(1), layer(0)];
+		let scene = LayerId::Scene(SceneId::fresh());
+		let layers = [Id::fresh(), Id::fresh()].map(|item| {
+			let picked = Picked { layer: scene, item };
+			Row::new(Command::Layer(picked), "Select `cam`", "Layers", &[])
+		});
 		palette.repick(&layers, false, true);
 		palette.repick(&layers, false, true);
 		assert_eq!(palette.picked, Some(1));

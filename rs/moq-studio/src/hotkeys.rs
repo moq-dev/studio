@@ -457,7 +457,8 @@ impl Hotkeys {
 				};
 				match &action {
 					Action::Scene(name) => {
-						let result = controls.open().and_then(|()| crate::controls::take(&mut state, name));
+						let scene = controls.open().and_then(|()| state.named(name));
+						let result = scene.and_then(|scene| crate::controls::take(&mut state, scene));
 						drop(state);
 						controls.report(&action, result.map_err(|err| format!("{err:#}")));
 					}
@@ -970,6 +971,77 @@ pub mod tests {
 		let moved = renamed(&bindings, &onto);
 		assert_eq!(moved[&scene("B")], f1);
 		assert!(!moved.contains_key(&scene("A")));
+	}
+
+	/// A scene's key, saved by the scene's name, takes that scene through
+	/// renames, a swap of two names, a removal undone, and jumps over them all
+	/// in the history, and after a restart, which loads the show and the keys
+	/// anew.
+	#[test]
+	fn a_scenes_key_follows_it_through_renames_and_a_restart() {
+		use moq_scene::{Collection, Draft, Error, History, Scene};
+
+		let mut collection = Collection::new();
+		collection.scenes = ["A", "B", "Break"].map(Scene::new).into();
+		collection.scenes[2].safe = true;
+		let ids = [0, 1].map(|index: usize| collection.scenes[index].id);
+		let keys = [key(KeyCode::F1, "F1"), key(KeyCode::F2, "F2")];
+		let mut bindings = Bindings::from([
+			(Action::Scene("A".into()), keys[0].clone()),
+			(Action::Scene("B".into()), keys[1].clone()),
+		]);
+		// The scene `key` takes now, if it is there.
+		let takes = |collection: &Collection, bindings: &Bindings, key: &Binding| {
+			let (action, _) = bindings.iter().find(|(_, bound)| bound.same(key))?;
+			let Action::Scene(name) = action else { return None };
+			collection.scene_id(name)
+		};
+		let mut history = History::new();
+		type Build = fn(&mut Draft) -> Result<(), Error>;
+		let edits: [Build; 5] = [
+			|draft| draft.rename_scene(0, "First"),
+			|draft| {
+				draft.rename_scene(0, "swap")?;
+				draft.rename_scene(1, "First")?;
+				draft.rename_scene(0, "B")
+			},
+			|draft| draft.move_scene(0, 2),
+			|draft| draft.rename_scene(2, "Last"),
+			|draft| draft.remove_scene(2),
+		];
+		for build in edits {
+			let mut draft = collection.draft("Edit");
+			build(&mut draft).unwrap();
+			let edit = draft.finish().unwrap();
+			let before = collection.clone();
+			collection.apply(&edit).unwrap();
+			history.record(edit, None);
+			bindings = renamed(&bindings, &crate::engine::renames(&before, &collection));
+		}
+		assert_eq!(takes(&collection, &bindings, &keys[0]), None, "its scene is removed");
+		assert_eq!(takes(&collection, &bindings, &keys[1]), Some(ids[1]));
+
+		for position in [0, 5, 3, 5, 1, 4, 2, 0, 4] {
+			for renames in crate::engine::seek(&mut history, &mut collection, position).unwrap() {
+				bindings = renamed(&bindings, &renames);
+			}
+			for (key, id) in keys.iter().zip(ids) {
+				let there = collection.scene_by_id(id).map(|scene| scene.id);
+				assert_eq!(takes(&collection, &bindings, key), there, "after {position}");
+			}
+		}
+
+		let mut storage = Memory::default();
+		eframe::set_value(&mut storage, "hotkeys", &bindings);
+		let show = collection.to_toml().unwrap();
+		let loaded = Collection::from_toml(&show).unwrap();
+		let bindings = eframe::get_value(&storage, "hotkeys").map(kept).unwrap();
+		for (key, id) in keys.iter().zip(ids) {
+			let scene = takes(&loaded, &bindings, key).and_then(|scene| loaded.scene_by_id(scene));
+			let scene = scene.expect("the key still takes a scene");
+			assert_eq!(scene.name, collection.scene_by_id(id).unwrap().name);
+			assert_ne!(scene.id, id, "a scene's identity is not saved");
+		}
 	}
 
 	/// The paste key is V by name, or the key V sits on where the layout

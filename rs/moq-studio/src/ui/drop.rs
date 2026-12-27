@@ -52,7 +52,7 @@ impl Arrival {
 #[derive(Clone, Debug)]
 pub(super) struct Landing {
 	/// The layers it joins.
-	pub(super) layer: Layer,
+	pub(super) layer: LayerId,
 	/// The picture it lands in, Studio's while it edits a scene drawn in both,
 	/// and that picture's canvas.
 	pub(super) format: Format,
@@ -774,29 +774,29 @@ impl Panels {
 		source: Source,
 		item: Option<Item>,
 	) -> anyhow::Result<()> {
-		let layer = &landing.layer;
+		let collection = state.collection();
+		let layer = collection.layer_by_id(landing.layer).context("the scene is gone")?;
 		let heard = source.has_audio();
-		let index = state.collection().items(layer).map_or(0, <[Item]>::len);
-		let shown = item.is_some();
-		edit(state, format!("Drop `{name}` {}", place(layer)), None, |draft| {
+		let index = collection.items(&layer).map_or(0, <[Item]>::len);
+		let shown = item.as_ref().map(|item| item.id);
+		let label = format!("Drop `{name}` {}", place(collection, landing.layer));
+		edit(state, label, None, |draft| {
 			draft.set_source(&name, Some(source))?;
 			if heard {
 				draft.hear(&name)?;
 			}
 			if let Some(item) = item {
-				draft.insert_item(layer, index, item)?;
+				draft.insert_item(&layer, index, item)?;
 			}
 			Ok(())
 		})?;
 		match shown {
-			true => {
-				self.select(Some(Picked {
-					layer: layer.clone(),
-					index,
-				}));
+			Some(item) => {
+				let layer = landing.layer;
+				self.select(Some(Picked { layer, item }));
 				self.side = Side::Layers;
 			}
-			false => self.say(Ok(format!("`{name}` has no picture, so it is heard on program alone"))),
+			None => self.say(Ok(format!("`{name}` has no picture, so it is heard on program alone"))),
 		}
 		Ok(())
 	}

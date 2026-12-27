@@ -56,11 +56,11 @@ pub(super) fn counted(count: usize) -> Option<String> {
 	}
 }
 
-/// Whether the scene called `scene` draws a stalled picture, including
-/// nested scenes in either picture and excluding hidden items.
-pub(super) fn draws(collection: &Collection, scene: &str, stalled: impl Fn(&str) -> bool) -> bool {
+/// Whether `scene` draws a stalled picture, including nested scenes in either
+/// picture and excluding hidden items.
+pub(super) fn draws(collection: &Collection, scene: SceneId, stalled: impl Fn(&str) -> bool) -> bool {
 	let formats = moq_scene::Format::ALL.into_iter();
-	let mut drawn = formats.flat_map(|format| collection.drawn([Layer::scene(scene)], format));
+	let mut drawn = formats.flat_map(|format| collection.drawn([LayerId::Scene(scene)], format));
 	drawn.any(|item| stalled(&item.source))
 }
 
@@ -190,12 +190,12 @@ mod tests {
 		});
 		collection.scenes.push(hidden);
 		collection.scenes[0].items.push(Item::new("inner", fill));
-		let outer = collection.scenes[0].name.clone();
 		collection.validate().unwrap();
+		let [outer, inner, hidden] = [0, 1, 2].map(|index| collection.scenes[index].id);
 		let stalled = |name: &str| name == "cam";
-		assert!(draws(&collection, "Inner", stalled));
-		assert!(draws(&collection, &outer, stalled), "through the scene it nests");
-		assert!(!draws(&collection, "Hidden", stalled), "not what it hides");
+		assert!(draws(&collection, inner, stalled));
+		assert!(draws(&collection, outer, stalled), "through the scene it nests");
+		assert!(!draws(&collection, hidden, stalled), "not what it hides");
 	}
 
 	/// The health dot names what the layers lost, and counts them.

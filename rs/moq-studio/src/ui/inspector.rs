@@ -1,7 +1,7 @@
 //! The Studio page's inspector, always shown: the selected layer's source,
 //! shape and opacity first, and under More its place, crop, and filters.
 
-use super::build::{LayerAction, shapes};
+use super::build::{LayerAction, duplicate_scene, shapes};
 use super::layers::{kind, section, status_of, unplaced};
 use super::*;
 
@@ -53,7 +53,7 @@ impl Panels {
 			let state = engine.state.lock().unwrap();
 			self.follow_reloads(&state);
 			let collection = state.collection();
-			let layer = self.selection.as_ref().and_then(|picked| picked.item(collection));
+			let layer = self.selection.and_then(|picked| picked.item(collection));
 			layer.map(|item| item.source.clone())
 		};
 		let Some(name) = layer else {
@@ -94,12 +94,12 @@ impl Panels {
 		let engine = self.engine.clone();
 		let mut state = engine.state.lock().unwrap();
 		self.follow_reloads(&state);
-		let Some(picked) = self.selection.clone() else { return };
+		let Some(picked) = self.selection else { return };
 		let collection = state.collection();
 		let Some(item) = picked.item(collection).cloned() else {
 			return;
 		};
-		let spot = Spot::Layer(picked.layer.clone(), item.source.clone());
+		let spot = Spot::Layer(picked.layer, item.source.clone());
 		if let Some(fault) = self.fault(&spot) {
 			ui.add_space(6.0);
 			ui.colored_label(kit::ERR, fault);
@@ -276,16 +276,14 @@ impl Panels {
 		ui.add_space(10.0);
 		disclosure(ui, &mut self.more, MORE);
 		if self.more
-			&& let Some(more) = self.more_ui(ui, &state, &picked, &item)
+			&& let Some(more) = self.more_ui(ui, &state, picked, &item)
 		{
 			asked = Some(more);
 		}
 
 		let Some(asked) = asked else { return };
 		let result = match asked {
-			Asked::Item(item, label, gesture) => edit(&mut state, label, gesture, |draft| {
-				draft.set_item(&picked.layer, picked.index, item)
-			}),
+			Asked::Item(item, label, gesture) => edit(&mut state, label, gesture, |draft| picked.set(draft, item)),
 			Asked::Text(name, text, label, gesture) => {
 				edit(&mut state, label, gesture, |draft| draft.set_text(&name, text))
 			}
@@ -296,7 +294,7 @@ impl Panels {
 				let label = format!("Show `{}` in place of `{name}`", swapped.source);
 				let source = swapped.source.clone();
 				edit(&mut state, label, None, |draft| {
-					draft.set_item(&picked.layer, picked.index, swapped)?;
+					picked.set(draft, swapped)?;
 					if hear {
 						draft.hear(&source)?;
 					}
@@ -304,7 +302,7 @@ impl Panels {
 				})
 			}
 			Asked::Act(action) => {
-				let (_, result) = self.act(&mut state, &picked, action);
+				let (_, result) = self.act(&mut state, picked, action);
 				result
 			}
 			Asked::Play(name) => match state.sources.get(&name) {
@@ -325,7 +323,7 @@ impl Panels {
 	}
 
 	/// The layer's placement, crop and filters, and its source settings.
-	fn more_ui(&mut self, ui: &mut Ui, state: &State, picked: &Picked, item: &Item) -> Option<Asked> {
+	fn more_ui(&mut self, ui: &mut Ui, state: &State, picked: Picked, item: &Item) -> Option<Asked> {
 		let collection = state.collection();
 		let name = &item.source;
 		let mut asked = None;
@@ -418,8 +416,9 @@ impl Panels {
 			let note = format!("After its source's own: {}", own.join(", "));
 			ui.label(egui::RichText::new(note).color(kit::DIM).font(kit::ui(11.0)));
 		}
-		if let Some((look, label, gesture)) = self.look_ui(ui, collection, &picked.look(), "layer") {
-			asked = Some(Asked::Look(picked.look(), look, label, gesture));
+		let layer = Selection::Item(picked);
+		if let Some((look, label, gesture)) = self.look_ui(ui, collection, &layer, "layer") {
+			asked = Some(Asked::Look(layer, look, label, gesture));
 		}
 
 		let Some(source) = collection.sources.get(name) else {
@@ -526,7 +525,7 @@ impl Panels {
 					}
 				}
 				// Pasted filters land on the selected layer.
-				if let Selection::Item(..) = selection
+				if let Selection::Item(_) = selection
 					&& ui.add(IconButton::new(Icon::Paste, "Paste filters").small()).clicked()
 				{
 					// Arrives as a paste event on a later frame, adding the filters.
@@ -617,23 +616,29 @@ impl Panels {
 		})
 	}
 
-	/// Make the edit the scene's inspector or its pad picked for a scene.
-	pub(super) fn scene_action(&mut self, state: &mut State, action: SceneAction) -> anyhow::Result<()> {
-		let name = state.collection().scenes[action.index()].name.clone();
+	/// Make the edit its pad picked for `scene`.
+	pub(super) fn scene_action(
+		&mut self,
+		state: &mut State,
+		scene: SceneId,
+		action: SceneAction,
+	) -> anyhow::Result<()> {
+		let scenes = &state.collection().scenes;
+		let index = scenes.iter().position(|each| each.id == scene);
+		let index = index.context("the scene is gone")?;
+		let (name, count) = (scenes[index].name.clone(), scenes.len());
 		match action {
-			SceneAction::Rename(index, to) => {
-				let result = edit(state, format!("Rename scene `{name}` to `{to}`"), None, |draft| {
-					draft.rename_scene(index, to.clone())
-				});
-				if result.is_ok() {
-					self.renamed(&name, &to);
-				}
-				result
-			}
-			SceneAction::Move(from, to) => edit(state, format!("Reorder scene `{name}`"), None, |draft| {
-				draft.move_scene(from, to)
+			SceneAction::Rename(to) if to == name => Ok(()),
+			SceneAction::Rename(to) => edit(state, format!("Rename scene `{name}` to `{to}`"), None, |draft| {
+				draft.rename_scene(index, to)
 			}),
-			SceneAction::Safe(_, safe) => {
+			SceneAction::Move(by) => match index.saturating_add_signed(by).min(count - 1) {
+				to if to == index => Ok(()),
+				to => edit(state, format!("Reorder scene `{name}`"), None, |draft| {
+					draft.move_scene(index, to)
+				}),
+			},
+			SceneAction::Safe(safe) => {
 				let label = match safe {
 					true => format!("Make scene `{name}` the safe scene"),
 					false => format!("Stop cutting to scene `{name}` on panic"),
@@ -642,19 +647,19 @@ impl Panels {
 					draft.set_safe(safe.then_some(name.as_str()))
 				})
 			}
-			SceneAction::Remove(index) => {
-				let result = remove_scene(state, index);
-				if result.is_ok() {
-					// With nothing on program, open the emptied scene off air
-					// to show its quick start.
-					if state.compositor.program_scene().is_none() && state.collection().scene(&name).is_some() {
-						state.open_off_air(&name)?;
-					}
-					// Removing its scene sources removes the items showing
-					// them, which moves the ones after them.
-					self.deselect_item();
+			SceneAction::Duplicate => {
+				let copy = duplicate_scene(state, index)?;
+				self.say(Ok(format!("added scene `{copy}`")));
+				Ok(())
+			}
+			SceneAction::Remove => {
+				remove_scene(state, index)?;
+				// With nothing on program, open the emptied scene off air to
+				// show its quick start.
+				if state.compositor.program_scene().is_none() && state.collection().scene_by_id(scene).is_some() {
+					state.open_off_air(scene)?;
 				}
-				result
+				Ok(())
 			}
 		}
 	}
@@ -686,36 +691,37 @@ fn set_opacity(filters: &mut Vec<Filter>, amount: f32) {
 fn remove_scene(state: &mut State, index: usize) -> anyhow::Result<()> {
 	// Its layers' sources go with it once nothing else uses them, as a
 	// removed layer's do.
-	let (count, name, shown) = {
+	let (count, id, name, shown) = {
 		let collection = state.collection();
 		let scene = &collection.scenes[index];
 		let shown: Vec<String> = scene.items.iter().map(|item| item.source.clone()).collect();
-		(collection.scenes.len(), scene.name.clone(), shown)
+		(collection.scenes.len(), scene.id, scene.name.clone(), shown)
 	};
 	if count == 1 {
 		return edit(state, format!("Empty scene `{name}`"), None, |draft| {
 			empty_scene(draft, index, shown)
 		});
 	}
-	if state.compositor.on_air().any(|on| on == name) {
+	if state.compositor.on_air().any(|on| on == id) {
 		// One only leaving in a transition lets the program it goes to finish.
-		if state.compositor.program_scene() != Some(name.as_str()) {
+		if state.compositor.program_scene() != Some(id) {
 			state.end_transition();
 		} else {
 			let collection = state.collection();
-			let mut others = (1..count).map(|step| &collection.scenes[(index + step) % count].name);
-			let next = match others.find(|other| collection.takes(other).is_ok()).cloned() {
+			let mut others = (1..count).map(|step| collection.scenes[(index + step) % count].id);
+			let next = match others.find(|other| collection.takes(*other).is_ok()) {
 				Some(next) => next,
 				None => {
 					let free = (count + 1..).find(|number| collection.scene(&format!("Scene {number}")).is_none());
-					let next = format!("Scene {}", free.expect("a free name"));
-					edit(state, format!("Add scene `{next}`"), None, |draft| {
-						draft.insert_scene(count, Scene::new(next.clone()))
+					let scene = Scene::new(format!("Scene {}", free.expect("a free name")));
+					let next = scene.id;
+					edit(state, format!("Add scene `{}`", scene.name), None, |draft| {
+						draft.insert_scene(count, scene)
 					})?;
 					next
 				}
 			};
-			state.collection().takes(&next)?;
+			state.collection().takes(next)?;
 			state.compositor.set_preview(Some(next));
 			state.cut()?;
 		}

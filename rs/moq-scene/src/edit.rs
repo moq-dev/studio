@@ -11,7 +11,9 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::Error;
-use crate::collection::{Audio, AudioScene, Canvas, Collection, Item, Layer, Scene, Source, Transition, Video};
+use crate::collection::{
+	Audio, AudioScene, Canvas, Collection, Item, Layer, Scene, SceneId, Source, Transition, Video,
+};
 use crate::text::Text;
 
 /// One part of a collection, before and after an edit.
@@ -415,34 +417,10 @@ impl Collection {
 		Ok(())
 	}
 
-	/// What becomes of each scene `edit` renames or removes, by its name here,
-	/// before the edit: its new name, or `None` once removed. A scene is
-	/// followed by its place in the list rather than by name, so an edit that
-	/// reuses a name it just freed, such as renaming `A` to `B` and the old `B`
-	/// to `C`, maps each scene to its own new name, and a scene taking a removed
-	/// one's name is not mistaken for it. A scene removed and put back unchanged
-	/// is the same one moved. Whatever follows a scene by name, such as the one
-	/// in preview, looks its name up here once.
-	pub fn renames(&self, edit: &Edit) -> BTreeMap<String, Option<String>> {
-		let mut places = Places::new(self);
-		for change in &edit.changes {
-			places.change(change);
-		}
-		let now = self
-			.scenes
-			.iter()
-			.enumerate()
-			.map(|(id, scene)| (scene, places.name(id)));
-		now.filter(|(scene, now)| *now != Some(scene.name.as_str()))
-			.map(|(scene, now)| (scene.name.clone(), now.map(str::to_string)))
-			.collect()
-	}
-
 	/// Start an edit labelled `label` against this collection.
 	pub fn draft(&self, label: impl Into<String>) -> Draft {
-		let places = Places::new(self);
 		let drawing = self.sources.iter().filter_map(|(name, source)| match source {
-			Source::Scene { scene } => Some((name.clone(), places.id(scene)?)),
+			Source::Scene { scene } => Some((name.clone(), self.only_scene(scene)?)),
 			_ => None,
 		});
 		Draft {
@@ -452,76 +430,15 @@ impl Collection {
 				changes: Vec::new(),
 			},
 			drawing: drawing.collect(),
-			places,
-		}
-	}
-}
-
-/// Which scene each place of a collection's scene list holds through a run of
-/// changes, by an id that follows it through renames and moves: its index in
-/// the list the run started from, or one past those for a scene the run adds.
-struct Places {
-	/// The id and name of the scene at each place.
-	scenes: Vec<(usize, String)>,
-	/// Scenes taken out, until one is put back unchanged, which is then the
-	/// same scene moved.
-	removed: Vec<(usize, Scene)>,
-	/// The id the next scene added takes.
-	next: usize,
-}
-
-impl Places {
-	fn new(collection: &Collection) -> Self {
-		let scenes: Vec<_> = collection
-			.scenes
-			.iter()
-			.map(|scene| scene.name.clone())
-			.enumerate()
-			.collect();
-		Self {
-			next: scenes.len(),
-			scenes,
-			removed: Vec::new(),
 		}
 	}
 
-	/// Follow `change`, which leaves the places alone unless it is a scene's.
-	fn change(&mut self, change: &Change) {
-		let Change::Scene { index, before, after } = change else {
-			return;
-		};
-		match (before, after) {
-			(None, Some(after)) if *index <= self.scenes.len() => {
-				let back = self.removed.iter().position(|(_, scene)| scene == after);
-				let id = match back {
-					Some(back) => self.removed.remove(back).0,
-					None => {
-						self.next += 1;
-						self.next - 1
-					}
-				};
-				self.scenes.insert(*index, (id, after.name.clone()));
-			}
-			(Some(before), None) if *index < self.scenes.len() => {
-				let (id, _) = self.scenes.remove(*index);
-				self.removed.push((id, before.clone()));
-			}
-			(Some(_), Some(after)) if *index < self.scenes.len() => self.scenes[*index].1 = after.name.clone(),
-			_ => {}
-		}
-	}
-
-	/// The name of scene `id`, or `None` once it is removed.
-	fn name(&self, id: usize) -> Option<&str> {
-		let scene = self.scenes.iter().find(|(at, _)| *at == id);
-		scene.map(|(_, name)| name.as_str())
-	}
-
-	/// The id of the scene called `name`, unless no scene or more than one is.
-	fn id(&self, name: &str) -> Option<usize> {
-		let mut called = self.scenes.iter().filter(|(_, at)| at == name);
+	/// The scene called `name`, unless no scene or more than one is, as an
+	/// edit part way through can leave them.
+	fn only_scene(&self, name: &str) -> Option<SceneId> {
+		let mut called = self.scenes.iter().filter(|scene| scene.name == name);
 		match (called.next(), called.next()) {
-			(Some((id, _)), None) => Some(*id),
+			(Some(scene), None) => Some(scene.id),
 			_ => None,
 		}
 	}
@@ -532,11 +449,9 @@ impl Places {
 pub struct Draft {
 	collection: Collection,
 	edit: Edit,
-	places: Places,
-	/// The scene each scene source draws, by its id in `places`, so renaming
-	/// or removing one reaches its own sources even while another scene has
-	/// the name it had or takes.
-	drawing: BTreeMap<String, usize>,
+	/// The scene each scene source draws, so renaming or removing one reaches
+	/// its own sources even while another scene has the name it had or takes.
+	drawing: BTreeMap<String, SceneId>,
 }
 
 impl Draft {
@@ -548,15 +463,16 @@ impl Draft {
 	/// Make `change` and record it.
 	pub fn change(&mut self, change: Change) -> Result<(), Error> {
 		change.apply(&mut self.collection)?;
-		self.places.change(&change);
 		if let Change::Source { name, after, .. } = &change {
 			// A source still naming the scene it follows keeps following it;
 			// otherwise it follows the one scene by the name it gives.
-			let kept =
-				|id: &usize| matches!(after, Some(Source::Scene { scene }) if self.places.name(*id) == Some(scene));
+			let kept = |id: &SceneId| {
+				let drawn = self.collection.scene_by_id(*id);
+				matches!((after, drawn), (Some(Source::Scene { scene }), Some(drawn)) if drawn.name == *scene)
+			};
 			if !self.drawing.get(name).is_some_and(kept) {
 				let id = match after {
-					Some(Source::Scene { scene }) => self.places.id(scene),
+					Some(Source::Scene { scene }) => self.collection.only_scene(scene),
 					_ => None,
 				};
 				match id {
@@ -692,7 +608,7 @@ impl Draft {
 
 	/// The scene sources drawing the scene at `index`.
 	fn drawing(&self, index: usize) -> Vec<String> {
-		let id = self.places.scenes[index].0;
+		let id = self.collection.scenes[index].id;
 		let drawing = self.drawing.iter().filter(|(_, drawn)| **drawn == id);
 		drawing.map(|(name, _)| name.clone()).collect()
 	}
@@ -1083,6 +999,11 @@ mod tests {
 		history.record(edit, gesture);
 	}
 
+	/// What `scene` is called, if there is one.
+	fn called(scene: Option<&Scene>) -> Option<&str> {
+		scene.map(|scene| scene.name.as_str())
+	}
+
 	/// Move red to `x`.
 	fn drag(collection: &mut Collection, history: &mut History, x: f32, gesture: Option<u64>) {
 		let mut draft = collection.draft("Move red");
@@ -1335,20 +1256,14 @@ mod tests {
 		assert_eq!(history.entries().len(), 2, "a drag back to the start is no edit");
 	}
 
-	fn renamed(pairs: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<String>> {
-		pairs
-			.iter()
-			.map(|(was, now)| (was.to_string(), now.map(str::to_string)))
-			.collect()
-	}
-
-	/// A rename keeps the scene's items and place, a move keeps its name, and
-	/// each scene maps to its own new name, even through names the edit
-	/// frees and reuses, as the scene sources drawing it follow it.
+	/// A rename keeps the scene's identity, items, and place, and a move its
+	/// name, even through names the edit frees and reuses, as the scene
+	/// sources drawing it follow it.
 	#[test]
 	fn renames_and_reorders_scenes() {
 		let mut collection = collection();
 		collection.scenes.push(Scene::new("Other"));
+		let (first, second) = (collection.scenes[0].id, collection.scenes[1].id);
 		for (source, scene) in [("first", "Scene"), ("second", "Other")] {
 			let scene = scene.to_string();
 			collection.sources.insert(source.into(), Source::Scene { scene });
@@ -1357,6 +1272,10 @@ mod tests {
 			Some(Source::Scene { scene }) => Some(scene.clone()),
 			_ => None,
 		};
+		let scenes = |collection: &Collection| -> Vec<(SceneId, String)> {
+			let scenes = collection.scenes.iter();
+			scenes.map(|scene| (scene.id, scene.name.clone())).collect()
+		};
 		let start = collection.clone();
 		let mut history = History::new();
 
@@ -1364,60 +1283,47 @@ mod tests {
 		draft.rename_scene(0, "swap").unwrap();
 		draft.rename_scene(1, "Scene").unwrap();
 		draft.rename_scene(0, "Other").unwrap();
-		let edit = draft.finish().unwrap();
-		let renames = collection.renames(&edit);
-		assert_eq!(renames, renamed(&[("Scene", Some("Other")), ("Other", Some("Scene"))]));
-		collection.apply(&edit).unwrap();
-		history.record(edit, None);
-		assert_eq!(collection.scenes[0].name, "Other");
+		commit(&mut collection, &mut history, draft, None);
+		assert_eq!(scenes(&collection), [(first, "Other".into()), (second, "Scene".into())]);
 		assert_eq!(collection.scenes[0].items, start.scenes[0].items);
 		assert_eq!(draws(&collection, "first").as_deref(), Some("Other"));
 		assert_eq!(draws(&collection, "second").as_deref(), Some("Scene"));
 
 		let mut draft = collection.draft("Move `Other` down");
 		draft.move_scene(0, 1).unwrap();
-		let edit = draft.finish().unwrap();
-		assert!(collection.renames(&edit).is_empty(), "a move is no rename");
-		collection.apply(&edit).unwrap();
-		history.record(edit, None);
-		let names: Vec<_> = collection.scenes.iter().map(|scene| scene.name.as_str()).collect();
-		assert_eq!(names, ["Scene", "Other"]);
+		commit(&mut collection, &mut history, draft, None);
+		assert_eq!(scenes(&collection), [(second, "Scene".into()), (first, "Other".into())]);
 		assert_eq!(collection.scenes[1].items, start.scenes[0].items);
 
 		history.seek(&mut collection, 0).unwrap();
 		assert_eq!(collection, start);
+		assert_eq!(scenes(&collection), scenes(&start), "each scene is itself again");
 
-		// The second rename takes the name the first freed, so read one after
-		// the other, `Scene` would land on `Next`, the other scene.
+		// The second rename takes the name the first freed.
 		let mut draft = collection.draft("Chain");
 		draft.rename_scene(0, "Other").unwrap();
 		draft.rename_scene(1, "Next").unwrap();
-		draft.insert_scene(0, Scene::new("New")).unwrap();
+		let new = Scene::new("New");
+		let added = new.id;
+		draft.insert_scene(0, new).unwrap();
 		let edit = draft.finish().unwrap();
-		assert_eq!(
-			collection.renames(&edit),
-			renamed(&[("Scene", Some("Other")), ("Other", Some("Next"))]),
-			"an added scene renames nothing"
-		);
 		collection.apply(&edit).unwrap();
+		assert_eq!(
+			scenes(&collection),
+			[(added, "New".into()), (first, "Other".into()), (second, "Next".into())]
+		);
 		assert_eq!(draws(&collection, "first").as_deref(), Some("Other"));
 		assert_eq!(draws(&collection, "second").as_deref(), Some("Next"));
-		assert_eq!(
-			collection.renames(&edit.inverse()),
-			renamed(&[("Other", Some("Scene")), ("Next", Some("Other")), ("New", None)]),
-			"the undo maps each back and removes the added scene"
-		);
+		let mut undone = collection.clone();
+		undone.apply(&edit.inverse()).unwrap();
+		assert_eq!(scenes(&undone), scenes(&start));
 
-		// A removed scene maps to nothing, even when another takes its name.
+		// A removed scene is gone, even when another takes its name.
 		let mut draft = collection.draft("Replace");
 		draft.remove_scene(1).unwrap();
 		draft.rename_scene(1, "Other").unwrap();
-		let edit = draft.finish().unwrap();
-		assert_eq!(
-			collection.renames(&edit),
-			renamed(&[("Other", None), ("Next", Some("Other"))])
-		);
-		collection.apply(&edit).unwrap();
+		collection.apply(&draft.finish().unwrap()).unwrap();
+		assert_eq!(scenes(&collection), [(added, "New".into()), (second, "Other".into())]);
 		assert_eq!(draws(&collection, "first"), None, "it went with its scene");
 		assert_eq!(draws(&collection, "second").as_deref(), Some("Other"));
 
@@ -1566,6 +1472,76 @@ mod tests {
 		assert_eq!(history.position(), History::LIMIT);
 		while history.undo(&mut collection).unwrap().is_some() {}
 		assert_eq!(collection.scenes[0].items[0].rect.x, 5.0);
+	}
+
+	/// Over many edits of the scene list, two swapping names among them, each
+	/// scene is still the one it was under whatever name it has, and an undo
+	/// or a redo back to any point brings back the scenes it had.
+	#[test]
+	fn every_point_of_a_history_keeps_its_scenes() {
+		let mut collection = collection();
+		collection.scenes.push(Scene::new("Other"));
+		let mut history = History::new();
+		let scenes = |collection: &Collection| -> Vec<(SceneId, String)> {
+			let scenes = collection.scenes.iter();
+			scenes.map(|scene| (scene.id, scene.name.clone())).collect()
+		};
+		let mut seed = 11u64;
+		let mut next = |below: usize| {
+			seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+			(seed >> 33) as usize % below
+		};
+		// What each edit should leave, kept beside the collection.
+		let mut expected = scenes(&collection);
+		let mut seen = vec![expected.clone()];
+		for step in 0..100 {
+			let at = next(expected.len());
+			let mut draft = collection.draft("Edit");
+			match next(5) {
+				0 => {
+					let scene = Scene::new(format!("scene {step}"));
+					let to = next(expected.len() + 1);
+					expected.insert(to, (scene.id, scene.name.clone()));
+					draft.insert_scene(to, scene).unwrap();
+				}
+				1 if expected.len() > 1 => {
+					expected.remove(at);
+					draft.remove_scene(at).unwrap();
+				}
+				2 => {
+					let to = next(expected.len());
+					let moved = expected.remove(at);
+					expected.insert(to, moved);
+					draft.move_scene(at, to).unwrap();
+				}
+				3 => {
+					let other = next(expected.len());
+					let (one, two) = (expected[at].1.clone(), expected[other].1.clone());
+					draft.rename_scene(at, "swap").unwrap();
+					draft.rename_scene(other, one.clone()).unwrap();
+					draft.rename_scene(at, two.clone()).unwrap();
+					expected[other].1 = one;
+					expected[at].1 = two;
+				}
+				_ => {
+					expected[at].1 = format!("renamed {step}");
+					draft.rename_scene(at, &expected[at].1).unwrap();
+				}
+			}
+			commit(&mut collection, &mut history, draft, None);
+			assert_eq!(scenes(&collection), expected);
+			seen.truncate(history.position());
+			seen.push(expected.clone());
+
+			let to = next(seen.len());
+			history.seek(&mut collection, to).unwrap();
+			expected = scenes(&collection);
+			assert_eq!(expected, seen[history.position()]);
+			for (id, name) in &expected {
+				assert_eq!(collection.scene_id(name), Some(*id));
+				assert_eq!(collection.scene_by_id(*id).map(|scene| &scene.name), Some(name));
+			}
+		}
 	}
 
 	/// Over many edits of one layer, alike and not, moves, swaps, and changes
