@@ -70,12 +70,12 @@ impl Panels {
 			let state = engine.state.lock().unwrap();
 			let Ok(layer) = self.scene(&state) else { return };
 			let collection = state.collection();
-			let empty = |layer: &Layer| collection.items(layer).is_none_or(<[Item]>::is_empty);
+			let empty = |layer| collection.items_by_id(layer).is_none_or(<[Item]>::is_empty);
 			// Never on the program on air or on its way there, where one click
 			// would put a device straight on the stream.
 			let live = self.engine.on_air() != crate::engine::OnAir::Off || self.controls.going();
 			let shown = !self.locked && (!live || state.off_air().is_some());
-			if !shown || !empty(&layer) || !empty(&Layer::top()) {
+			if !shown || !empty(layer) || !empty(LayerId::Top) {
 				return;
 			}
 			// Exclude the program camera to avoid a feedback loop.
@@ -131,8 +131,8 @@ impl Panels {
 			let response = draw_card(ui, rect, kind, &line, enabled, scale);
 			let response = response.on_hover_text(tip.unwrap_or(line));
 			match kind {
-				Card::Web => self.web_popover(&response, &layer),
-				_ if response.clicked() => self.quick_add(kind, &layer, own.as_deref()),
+				Card::Web => self.web_popover(&response, layer),
+				_ if response.clicked() => self.quick_add(kind, layer, own.as_deref()),
 				_ => {}
 			}
 		}
@@ -155,7 +155,7 @@ impl Panels {
 
 	/// Add the first layer of the scene, excluding the program camera, or get
 	/// back what macOS withholds from `card`.
-	fn quick_add(&mut self, card: Card, layer: &Layer, own: Option<&str>) {
+	fn quick_add(&mut self, card: Card, layer: LayerId, own: Option<&str>) {
 		if let Some(privacy) = card
 			.privacy()
 			.filter(|privacy| self.devices.blocked(*privacy).is_some())
@@ -187,13 +187,13 @@ impl Panels {
 
 	/// Add `pick` under its name, numbered past any source called that, as a
 	/// layer of `layer`, and select it.
-	fn quick_add_source(&mut self, layer: &Layer, pick: Pick) {
+	fn quick_add_source(&mut self, layer: LayerId, pick: Pick) {
 		let mut state = self.engine.state.lock().unwrap();
 		let name = state.collection().unused_name(&pick.name);
 		let new = New {
 			name,
 			source: pick.source,
-			layer: Some(layer.clone()),
+			layer: Some(layer),
 			size: pick.size,
 		};
 		let result = add(&mut state, new);
@@ -206,7 +206,7 @@ impl Panels {
 
 	/// The Web / Text card's popover: a web address to show, or a text over
 	/// the picture.
-	fn web_popover(&mut self, response: &egui::Response, layer: &Layer) {
+	fn web_popover(&mut self, response: &egui::Response, layer: LayerId) {
 		// A page to add, or `None` for text.
 		let mut asked: Option<Option<url::Url>> = None;
 		kit::popover(response).align(egui::RectAlign::BOTTOM).show(|ui| {

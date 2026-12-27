@@ -21,6 +21,7 @@ const MIN_TEXT: f32 = 160.0;
 
 /// The scene open off air, as a frame shows it.
 pub(super) struct OffAir {
+	pub(super) scene: SceneId,
 	pub(super) name: String,
 	/// Why it cannot go on air, if it cannot.
 	pub(super) refused: Option<String>,
@@ -245,7 +246,7 @@ impl Panels {
 		}
 		match take_live {
 			Some(true) => {
-				let result = crate::controls::take(&mut self.engine.state.lock().unwrap(), &scene.name);
+				let result = crate::controls::take(&mut self.engine.state.lock().unwrap(), scene.scene);
 				self.say(result.map_err(|err| format!("{err:#}")));
 			}
 			Some(false) => self.engine.state.lock().unwrap().back_to_live(),
@@ -301,19 +302,14 @@ impl Panels {
 			// A reload or a take since the picture drew may have taken the
 			// selection's layer, which this lets go of.
 			self.follow_reloads(&state);
-			let Some(picked) = self.selection.clone() else { return };
-			// Removing it shifts the layers after it, which a drag, a row's
-			// drag, or a crop under way would then hold the wrong one of.
-			self.drag = None;
-			self.moving = None;
-			self.cropping = false;
+			let Some(picked) = self.selection else { return };
 			let (spot, result) = match picked.item(state.collection()) {
 				None => (None, Ok(())),
 				Some(item) if item.locked => (
-					Some(Spot::Layer(picked.layer.clone(), item.source.clone())),
+					Some(Spot::Layer(picked.layer, item.source.clone())),
 					Err(anyhow::anyhow!("`{}` is locked; unlock it to remove it", item.source)),
 				),
-				Some(_) => self.act(&mut state, &picked, LayerAction::Remove),
+				Some(_) => self.act(&mut state, picked, LayerAction::Remove),
 			};
 			drop(state);
 			if let Some(spot) = spot {
@@ -387,11 +383,10 @@ impl Panels {
 				let scene = self.edited(&state);
 				self.rebind(&state.sources);
 				// `interacted` found the page through the selection, so one is.
-				let picked = self.selection.clone().expect("interacting with the selected layer");
-				let only = Some((&picked.layer, picked.index));
+				let picked = self.selection.expect("interacting with the selected layer");
 				let collection = state.collection();
 				let staged = collection.formatted(self.format);
-				let delivered = self.interact.update(ui, image, &staged, scene, only);
+				let delivered = self.interact.update(ui, image, &staged, scene, Some(picked.item));
 				drop(staged);
 				deliver(&state.sources, delivered);
 				self.rebind(&state.sources);
@@ -460,12 +455,12 @@ impl Panels {
 	/// The web page the selected layer shows, while it is a layer drawn in
 	/// the picture edited that shows one.
 	fn interacted(&self, state: &State) -> Option<String> {
-		let picked = self.selection.as_ref()?;
+		let picked = self.selection?;
 		let collection = state.collection();
 		let item = picked.item(collection).filter(|item| self.drawn(item))?;
-		let shown = match &picked.layer.scene {
-			Some(scene) => self.edited(state) == Some(scene.as_str()),
-			None => state.off_air().is_none(),
+		let shown = match picked.layer {
+			LayerId::Scene(scene) => self.edited(state) == Some(scene),
+			LayerId::Top => state.off_air().is_none(),
 		};
 		let page = &item.source;
 		let web = matches!(collection.sources.get(page), Some(Source::Browser { .. }));
@@ -479,22 +474,18 @@ impl Panels {
 		deliver(&state.sources, self.interact.release());
 	}
 
-	/// The layers the picture edits, front last, each with its place: the
+	/// The layers the picture edits, front last, each with its identity: the
 	/// scene's, then the always-on-top ones over it, unless the scene is open
 	/// off air, as they are drawn on program.
 	pub(super) fn shown(&self, state: &State) -> Vec<(Picked, Item)> {
-		let top = state.off_air().is_none().then(Layer::top);
+		let top = state.off_air().is_none().then_some(LayerId::Top);
 		let layers = self.scene(state).ok().into_iter().chain(top);
 		layers
 			.flat_map(|layer| {
-				let items = portrayed(state.collection(), &layer, self.format);
-				items.into_iter().enumerate().map(move |(index, item)| {
-					let picked = Picked {
-						layer: layer.clone(),
-						index,
-					};
-					(picked, item)
-				})
+				let items = portrayed(state.collection(), layer, self.format);
+				items
+					.into_iter()
+					.map(move |item| (Picked { layer, item: item.id }, item))
 			})
 			.collect()
 	}
@@ -525,9 +516,7 @@ impl Panels {
 
 		let shown = self.shown(state);
 		let items: Vec<Item> = shown.iter().map(|(_, item)| item.clone()).collect();
-		let selected = shown
-			.iter()
-			.position(|(picked, _)| Some(picked) == self.selection.as_ref());
+		let selected = shown.iter().position(|(picked, _)| Some(*picked) == self.selection);
 		let reach = view.canvas(REACH);
 		let hit = |pos: egui::Pos2| snap::hit(&items, selected, view.point(pos), reach);
 
@@ -543,7 +532,7 @@ impl Panels {
 				pos.is_some_and(|pos| snap::Grab::at(&items[index].rect, view.point(pos), reach).is_some())
 			});
 			if !held {
-				self.select(pos.and_then(hit).map(|(index, _)| shown[index].0.clone()));
+				self.select(pos.and_then(hit).map(|(index, _)| shown[index].0));
 			}
 			self.clicks.clear();
 		}
@@ -571,7 +560,7 @@ impl Panels {
 					self.cropping = !self.cropping;
 					continue;
 				}
-				self.select(hit(pos).map(|(index, _)| shown[index].0.clone()));
+				self.select(hit(pos).map(|(index, _)| shown[index].0));
 				// A click on nothing starts no pair.
 				if self.selection.is_none() {
 					self.clicks.clear();
@@ -582,8 +571,8 @@ impl Panels {
 			&& let Some(origin) = ui.input(|input| input.pointer.press_origin())
 			&& let Some((index, grab)) = hit(origin)
 		{
-			let picked = shown[index].0.clone();
-			self.select(Some(picked.clone()));
+			let picked = shown[index].0;
+			self.select(Some(picked));
 			let collection = state.collection();
 			if let Some(resting) = picked.rest(collection, self.format) {
 				let source = collection.sources.get(&resting.source);
@@ -602,7 +591,7 @@ impl Panels {
 
 		let mut spot = None;
 		let mut result = Ok(());
-		let scene = self.edited(state).map(str::to_string);
+		let scene = self.edited(state);
 		if let Some(drag) = &mut self.drag
 			&& let Some(pos) = response.interact_pointer_pos()
 		{
@@ -626,7 +615,7 @@ impl Panels {
 							grid: self.snapping.grid.then_some(self.snapping.spacing as f32),
 							aspect,
 						};
-						let others = others(state, scene.as_deref(), &drag.picked, self.format);
+						let others = others(state, scene, drag.picked.item, self.format);
 						snap.apply(drag.grab, rect, &others, &canvas)
 					});
 					let rect = drag.hints.as_ref().map_or(rect, |snapped| snapped.rect);
@@ -642,12 +631,10 @@ impl Panels {
 					(false, _) => "Resize",
 				};
 				let label = format!("{verb} `{}`", item.source);
-				spot = Some(Spot::Layer(drag.picked.layer.clone(), item.source.clone()));
-				let picked = &drag.picked;
+				let picked = drag.picked;
+				spot = Some(Spot::Layer(picked.layer, item.source.clone()));
 				if let Some(placed) = picked.placed(state.collection(), self.format, rect, crop) {
-					result = edit(state, label, drag.gesture, |draft| {
-						draft.set_item(&picked.layer, picked.index, placed)
-					});
+					result = edit(state, label, drag.gesture, |draft| picked.set(draft, placed));
 				}
 			}
 		}
@@ -661,7 +648,7 @@ impl Panels {
 
 		// Drawn from the collection and selection as this frame left them.
 		let shown = self.shown(state);
-		let selected = shown.iter().find(|(picked, _)| Some(picked) == self.selection.as_ref());
+		let selected = shown.iter().find(|(picked, _)| Some(*picked) == self.selection);
 		let accent = ui.visuals().selection.stroke.color;
 		// A hidden layer has no handles, as the picture cannot grab it, and a
 		// locked one only its outline.
@@ -677,9 +664,7 @@ impl Panels {
 			}
 		}
 		let items: Vec<Item> = shown.iter().map(|(_, item)| item.clone()).collect();
-		let selected = shown
-			.iter()
-			.position(|(picked, _)| Some(picked) == self.selection.as_ref());
+		let selected = shown.iter().position(|(picked, _)| Some(*picked) == self.selection);
 		let grab = match &self.drag {
 			Some(drag) => {
 				if let Some(snapped) = &drag.hints {
@@ -716,7 +701,7 @@ impl Panels {
 			..Default::default()
 		};
 		ui.memory_mut(|memory| memory.set_focus_lock_filter(id, arrows));
-		let Some(picked) = self.selection.clone() else {
+		let Some(picked) = self.selection else {
 			return (None, Ok(()));
 		};
 		let mut delta = [0.0_f32; 2];
@@ -761,13 +746,11 @@ impl Panels {
 			..item.rect
 		};
 		let label = format!("Move `{}`", item.source);
-		let spot = Spot::Layer(picked.layer.clone(), item.source.clone());
+		let spot = Spot::Layer(picked.layer, item.source.clone());
 		let Some(moved) = picked.placed(state.collection(), self.format, rect, item.crop) else {
 			return (None, Ok(()));
 		};
-		let result = edit(state, label, Some(gesture), |draft| {
-			draft.set_item(&picked.layer, picked.index, moved)
-		});
+		let result = edit(state, label, Some(gesture), |draft| picked.set(draft, moved));
 		(Some(spot), result)
 	}
 
@@ -785,12 +768,12 @@ impl Panels {
 		let shown = self.shown(state);
 		let selected = shown
 			.iter()
-			.find(|(picked, item)| Some(picked) == self.selection.as_ref() && item.visible);
+			.find(|(picked, item)| Some(*picked) == self.selection && item.visible);
 		let mut action = None;
 		if let Some((picked, item)) = selected
 			&& self.drag.is_none()
 			&& response.rect.is_positive()
-			&& let Some(menu) = self.menu(state, picked)
+			&& let Some(menu) = self.menu(state, *picked)
 		{
 			let at = view.screen(&item.rect).intersect(response.rect);
 			let cropping = self.cropping;
@@ -798,8 +781,7 @@ impl Panels {
 		}
 		let context = self
 			.selection
-			.as_ref()
-			.filter(|selected| shown.iter().any(|(shown, _)| shown == *selected))
+			.filter(|selected| shown.iter().any(|(shown, _)| shown == selected))
 			.and_then(|selected| self.menu(state, selected));
 		let mut picture = None;
 		response.context_menu(|ui| match &context {
@@ -826,8 +808,8 @@ impl Panels {
 			None => {}
 		}
 		let action = action?;
-		let picked = self.selection.clone()?;
-		Some(self.act(state, &picked, action))
+		let picked = self.selection?;
+		Some(self.act(state, picked, action))
 	}
 
 	/// What a right click on the picture away from every layer offers.
@@ -867,19 +849,17 @@ impl Panels {
 	pub(super) fn act(
 		&mut self,
 		state: &mut State,
-		picked: &Picked,
+		picked: Picked,
 		action: LayerAction,
 	) -> (Option<Spot>, anyhow::Result<()>) {
 		let collection = state.collection();
-		let Some(item) = picked.item(collection).cloned() else {
+		let (Some(item), Some((layer, index))) = (picked.item(collection).cloned(), picked.at(collection)) else {
 			return (None, Ok(()));
 		};
-		let layer = &picked.layer;
-		let index = picked.index;
-		let spot = Some(Spot::Layer(layer.clone(), item.source.clone()));
+		let spot = Some(Spot::Layer(picked.layer, item.source.clone()));
 		let name = item.source.clone();
 		let set = |state: &mut State, label: String, item: Item| {
-			edit(state, label, None, |draft| draft.set_item(layer, index, item))
+			edit(state, label, None, |draft| draft.set_item(&layer, index, item))
 		};
 		let result = match action {
 			LayerAction::Show(visible) => {
@@ -935,23 +915,19 @@ impl Panels {
 				self.interacting = true;
 				Ok(())
 			}
-			LayerAction::Reorder(to) => {
-				let result = edit(state, format!("Reorder `{name}`"), None, |draft| {
-					draft.move_item(layer, index, to)
-				});
-				if result.is_ok() {
-					self.follow(layer, |at| Some(reordered(at, index, to)));
-				}
-				result
-			}
+			LayerAction::Reorder(to) => edit(state, format!("Reorder `{name}`"), None, |draft| {
+				draft.move_item(&layer, index, to)
+			}),
 			LayerAction::Top(_) if state.off_air().is_some() => Err(anyhow::anyhow!(OFF_AIR_TOP)),
 			LayerAction::Top(top) => {
-				let to = match top {
-					true => Layer::top(),
-					false => match self.scene(state) {
-						Ok(scene) => scene,
-						Err(why) => return (spot, Err(anyhow::anyhow!(why))),
-					},
+				let into = match top {
+					true => Ok(LayerId::Top),
+					false => self.scene(state),
+				};
+				let (into, to) = match into.map(|into| (into, collection.layer_by_id(into))) {
+					Ok((into, Some(to))) => (into, to),
+					Ok((_, None)) => return (spot, Err(anyhow::anyhow!("the scene is gone"))),
+					Err(why) => return (spot, Err(anyhow::anyhow!(why))),
 				};
 				let count = collection.items(&to).map_or(0, <[Item]>::len);
 				let Placement { rect, crop } = collection.placement(&item, Format::Landscape);
@@ -966,17 +942,14 @@ impl Panels {
 				};
 				let label = match top {
 					true => format!("Keep `{name}` always on top"),
-					false => format!("Move `{name}` into {}", place(&to)),
+					false => format!("Move `{name}` into {}", place(collection, into)),
 				};
 				let result = edit(state, label, None, |draft| {
-					draft.remove_item(layer, index)?;
+					draft.remove_item(&layer, index)?;
 					draft.insert_item(&to, count, moved)
 				});
 				if result.is_ok() {
-					self.select(Some(Picked {
-						layer: to,
-						index: count,
-					}));
+					self.select(Some(Picked { layer: into, ..picked }));
 				}
 				result
 			}
@@ -985,14 +958,11 @@ impl Panels {
 					id: moq_scene::Id::fresh(),
 					..item.clone()
 				};
+				let copied = copy.id;
 				let label = format!("Duplicate `{name}`");
-				let result = edit(state, label, None, |draft| draft.insert_item(layer, index + 1, copy));
+				let result = edit(state, label, None, |draft| draft.insert_item(&layer, index + 1, copy));
 				if result.is_ok() {
-					self.follow(layer, |at| Some(if at > index { at + 1 } else { at }));
-					self.select(Some(Picked {
-						layer: layer.clone(),
-						index: index + 1,
-					}));
+					self.select(Some(Picked { item: copied, ..picked }));
 				}
 				result
 			}
@@ -1001,14 +971,10 @@ impl Panels {
 				Ok(())
 			}
 			LayerAction::Remove => {
-				let label = format!("Remove `{name}` {}", place(layer));
-				let result = edit(state, label, None, |draft| remove_layer(draft, layer, index));
-				if result.is_ok() {
-					self.follow(layer, |selected| match selected.cmp(&index) {
-						std::cmp::Ordering::Less => Some(selected),
-						std::cmp::Ordering::Equal => None,
-						std::cmp::Ordering::Greater => Some(selected - 1),
-					});
+				let label = format!("Remove `{name}` {}", place(collection, picked.layer));
+				let result = edit(state, label, None, |draft| remove_layer(draft, &layer, index));
+				if result.is_ok() && self.selection == Some(picked) {
+					self.deselect_item();
 				}
 				result
 			}
@@ -1075,16 +1041,6 @@ pub(super) enum LayerAction {
 	Remove,
 }
 
-/// Where `at` lands once the layer at `from` moves to `to` of the same list.
-pub(super) fn reordered(at: usize, from: usize, to: usize) -> usize {
-	match at {
-		at if at == from => to,
-		at if from < to && (from + 1..=to).contains(&at) => at - 1,
-		at if to < from && (to..from).contains(&at) => at + 1,
-		at => at,
-	}
-}
-
 /// What a layer's menu and toolbar offer, from the collection as it is.
 pub(super) struct Menu {
 	item: Item,
@@ -1104,7 +1060,7 @@ pub(super) struct Menu {
 
 impl Panels {
 	/// What `picked` offers, if it is still there.
-	pub(super) fn menu(&self, state: &State, picked: &Picked) -> Option<Menu> {
+	pub(super) fn menu(&self, state: &State, picked: Picked) -> Option<Menu> {
 		let off_air = state.off_air().is_some();
 		let format = self.format;
 		Menu::of(state, picked, off_air).map(|menu| Menu {
@@ -1116,14 +1072,14 @@ impl Panels {
 
 impl Menu {
 	/// What `picked` offers, if it is still there, `off_air` or not, with no mods.
-	fn of(state: &State, picked: &Picked, off_air: bool) -> Option<Self> {
+	fn of(state: &State, picked: Picked, off_air: bool) -> Option<Self> {
 		let collection = state.collection();
 		let item = picked.item(collection)?.clone();
 		let capture = collection.sources.get(&item.source);
 		Some(Self {
-			index: picked.index,
-			count: collection.items(&picked.layer).map_or(0, <[Item]>::len),
-			top: picked.layer.scene.is_none(),
+			index: collection.index_of_item(picked.layer, picked.item)?,
+			count: collection.items_by_id(picked.layer).map_or(0, <[Item]>::len),
+			top: picked.layer == LayerId::Top,
 			web: matches!(capture, Some(Source::Browser { .. })),
 			off_air,
 			placeable: true,
@@ -1385,6 +1341,7 @@ fn interacting_banner(ui: &mut Ui, image: egui::Rect, page: &str) -> bool {
 /// A copy of the scene with the same layout in each format, with Safe and recording off.
 pub(super) fn scene_copy(scene: &Scene, name: String) -> Scene {
 	Scene {
+		id: SceneId::fresh(),
 		name,
 		recorded: false,
 		safe: false,

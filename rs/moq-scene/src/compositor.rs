@@ -10,7 +10,9 @@ use kio::clock::Instant;
 use moq_video::render::Renderer;
 
 use crate::Error;
-use crate::collection::{Canvas, Collection, Crop, Direction, Filter, Item, Layer as Place, Rect, Source, Transition};
+use crate::collection::{
+	Canvas, Collection, Crop, Direction, Filter, Id, Item, LayerId, Rect, SceneId, Source, Transition,
+};
 use crate::effect::{self, Effects, Frame, Picture, Prepared};
 use crate::format::Format;
 use crate::source::{self, Sources};
@@ -66,8 +68,8 @@ pub struct Compositor {
 	previewing: bool,
 	/// Whether the last render drew the preview.
 	previewed: bool,
-	/// The scenes drawn on their own for outputs, by name.
-	outputs: BTreeMap<String, Output>,
+	/// The scenes drawn on their own for outputs.
+	outputs: BTreeMap<SceneId, Output>,
 
 	layers: HashMap<String, Layer>,
 	/// The thumbnails shown, by what they show.
@@ -77,8 +79,8 @@ pub struct Compositor {
 	/// How many thumbnails have been named, which spreads a strip named at
 	/// once over the renders between redraws.
 	named: u64,
-	preview_scene: Option<String>,
-	program_scene: Option<String>,
+	preview_scene: Option<SceneId>,
+	program_scene: Option<SceneId>,
 	/// When the preview scene went into preview, or `None` until the next
 	/// render, which starts it.
 	preview_start: Option<Instant>,
@@ -98,7 +100,7 @@ struct View {
 	/// The textures scenes drawn through scene sources are drawn into, by
 	/// scene: as many as the last render drew it at different moments,
 	/// reused by the next.
-	nested: HashMap<String, Vec<Target>>,
+	nested: HashMap<SceneId, Vec<Target>>,
 }
 
 impl View {
@@ -208,14 +210,14 @@ impl Detail {
 /// A small live picture the UI shows, by what it shows.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Thumbnail {
-	/// The scene called this, at its own shape.
-	Scene(String),
+	/// This scene, at its own shape.
+	Scene(SceneId),
 	/// The source called this: its newest picture through its own crop and
 	/// filters, or what a scene source shows.
 	Source(String),
-	/// The scene called this as the portrait picture shows it, while the
-	/// show goes out in portrait.
-	Portrait(String),
+	/// This scene as the portrait picture shows it, while the show goes out
+	/// in portrait.
+	Portrait(SceneId),
 }
 
 /// A thumbnail named by [`Compositor::set_thumbnails`].
@@ -237,14 +239,14 @@ struct Thumb {
 
 /// What a thumbnail shows this render.
 enum Shows<'a> {
-	/// The scene called this, drawn on its own.
-	Scene(&'a str),
+	/// This scene, drawn on its own.
+	Scene(SceneId),
 	/// The program, sampled.
 	Program,
-	/// The preview, showing the scene called this, sampled.
+	/// The preview, showing the scene, sampled.
 	Preview,
-	/// The output reading the scene called this, sampled.
-	Output(&'a str),
+	/// The output reading this scene, sampled.
+	Output(SceneId),
 	/// The source called this.
 	Source(&'a str),
 	Nothing,
@@ -252,7 +254,7 @@ enum Shows<'a> {
 
 /// A transition under way from `from` to the program scene.
 struct Switch {
-	from: Option<String>,
+	from: Option<SceneId>,
 	/// When `from` went on program.
 	from_start: Instant,
 	start: Instant,
@@ -404,24 +406,24 @@ impl Compositor {
 	/// Keep the scenes `outputs` names as outputs from now on, each with
 	/// whether the next [`render`](Self::render) draws it, as it does while an
 	/// output reads it. An output left out is forgotten.
-	pub fn set_outputs(&mut self, outputs: BTreeMap<&str, bool>) {
+	pub fn set_outputs(&mut self, outputs: BTreeMap<SceneId, bool>) {
 		let mut kept = BTreeMap::new();
 		for (scene, draw) in outputs {
-			let output = self.outputs.remove(scene).unwrap_or(Output {
+			let output = self.outputs.remove(&scene).unwrap_or(Output {
 				target: None,
 				start: None,
 				draw,
 				drawn: false,
 			});
-			kept.insert(scene.to_string(), Output { draw, ..output });
+			kept.insert(scene, Output { draw, ..output });
 		}
 		self.outputs = kept;
 	}
 
-	/// The output reading the scene called `scene`, as of the last
-	/// [`render`](Self::render), or `None` if it is not one.
-	pub fn output(&self, scene: &str) -> Option<&Output> {
-		self.outputs.get(scene)
+	/// The output reading `scene`, as of the last [`render`](Self::render), or
+	/// `None` if it is not one.
+	pub fn output(&self, scene: SceneId) -> Option<&Output> {
+		self.outputs.get(&scene)
 	}
 
 	/// Draw a thumbnail of each of `shown` at its detail from now on, and
@@ -470,13 +472,13 @@ impl Compositor {
 	}
 
 	/// The scene in preview.
-	pub fn preview_scene(&self) -> Option<&str> {
-		self.preview_scene.as_deref()
+	pub fn preview_scene(&self) -> Option<SceneId> {
+		self.preview_scene
 	}
 
 	/// The scene on program, or the one a transition brings in.
-	pub fn program_scene(&self) -> Option<&str> {
-		self.program_scene.as_deref()
+	pub fn program_scene(&self) -> Option<SceneId> {
+		self.program_scene
 	}
 
 	/// Why `source`'s newest picture could not be drawn, until one is.
@@ -498,69 +500,36 @@ impl Compositor {
 
 	/// The scenes program draws: the one on program, and the one a transition
 	/// under way leaves.
-	pub fn on_air(&self) -> impl Iterator<Item = &str> {
-		let leaving = self.switch.as_ref().and_then(|switch| switch.from.as_deref());
-		self.program_scene.as_deref().into_iter().chain(leaving)
+	pub fn on_air(&self) -> impl Iterator<Item = SceneId> + use<> {
+		let leaving = self.switch.as_ref().and_then(|switch| switch.from);
+		self.program_scene.into_iter().chain(leaving)
 	}
 
 	/// The scenes drawn this render: those the program draws, and each output
 	/// drawn, each once.
-	pub fn live(&self) -> impl Iterator<Item = &str> {
+	pub fn live(&self) -> impl Iterator<Item = SceneId> {
 		let outputs = self.outputs.iter().filter(|(_, output)| output.draw);
-		let outputs = outputs.map(|(scene, _)| scene.as_str());
-		let on_air: Vec<&str> = self.on_air().collect();
-		let outputs = outputs.filter(move |scene| !on_air.contains(scene));
+		let outputs = outputs.map(|(scene, _)| *scene);
+		let outputs = outputs.filter(|scene| self.on_air().all(|on| on != *scene));
 		self.on_air().chain(outputs)
 	}
 
-	/// Put the scene called `scene` in preview, restarting its timeline.
-	pub fn set_preview(&mut self, scene: Option<String>) {
+	/// Put `scene` in preview, or nothing, restarting its timeline.
+	pub fn set_preview(&mut self, scene: Option<SceneId>) {
 		self.preview_scene = scene;
 		self.preview_start = None;
 	}
 
-	/// Follow each renamed scene to its new name, wherever it is: in preview,
-	/// on program, leaving in a transition, or read by an output, and drop each
-	/// removed one, so a scene that later takes its name does not go on
-	/// program without a cut. `renames` maps each old name to its new one, or
-	/// `None`, as [`Collection::renames`] reads them, and each scene is looked
-	/// up once, so a name one scene gave up and another took is not followed
-	/// twice.
-	pub fn rename(&mut self, renames: &BTreeMap<String, Option<String>>) {
-		for scene in self.scenes() {
-			if let Some(to) = scene.as_ref().and_then(|name| renames.get(name)) {
-				*scene = to.clone();
-			}
-		}
-		let outputs = std::mem::take(&mut self.outputs);
-		for (scene, output) in outputs {
-			match renames.get(&scene) {
-				Some(Some(to)) => self.outputs.insert(to.clone(), output),
-				Some(None) => None,
-				None => self.outputs.insert(scene, output),
-			};
-		}
-	}
-
 	/// Drop each scene `collection` does not have from preview, program, a
-	/// transition under way, and the outputs, such as one an edit removed,
-	/// so a scene that later takes its name does not go on program
-	/// without a cut.
+	/// transition under way, and the outputs, such as one an edit removed.
 	pub fn retain(&mut self, collection: &Collection) {
-		for scene in self.scenes() {
-			if scene.as_deref().is_some_and(|name| collection.scene(name).is_none()) {
-				*scene = None;
-			}
+		let gone = |scene: &mut SceneId| collection.scene_by_id(*scene).is_none();
+		self.preview_scene.take_if(gone);
+		self.program_scene.take_if(gone);
+		if let Some(switch) = &mut self.switch {
+			switch.from.take_if(gone);
 		}
-		self.outputs.retain(|scene, _| collection.scene(scene).is_some());
-	}
-
-	/// The scenes followed by name: in preview, on program, and leaving.
-	fn scenes(&mut self) -> impl Iterator<Item = &mut Option<String>> {
-		let leaving = self.switch.as_mut().map(|switch| &mut switch.from);
-		[&mut self.preview_scene, &mut self.program_scene]
-			.into_iter()
-			.chain(leaving)
+		self.outputs.retain(|scene, _| collection.scene_by_id(*scene).is_some());
 	}
 
 	/// Put the preview on program at once, ending any transition.
@@ -570,7 +539,7 @@ impl Compositor {
 	pub fn cut(&mut self, collection: &Collection) -> Result<(), Error> {
 		self.can_take(collection)?;
 		self.end_transition();
-		self.program_scene = self.preview_scene.clone();
+		self.program_scene = self.preview_scene;
 		self.program_start = None;
 		Ok(())
 	}
@@ -582,7 +551,7 @@ impl Compositor {
 
 	/// Refuse to take a preview scene to program that cannot go there.
 	fn can_take(&self, collection: &Collection) -> Result<(), Error> {
-		match self.preview_scene.as_deref() {
+		match self.preview_scene {
 			Some(scene) => collection.takes(scene),
 			None => Ok(()),
 		}
@@ -596,7 +565,7 @@ impl Compositor {
 	/// Refused, changing nothing, as [`cut`](Self::cut) is.
 	pub fn transition(&mut self, collection: &Collection, transition: Transition, now: Instant) -> Result<(), Error> {
 		self.can_take(collection)?;
-		let from = std::mem::replace(&mut self.program_scene, self.preview_scene.clone());
+		let from = std::mem::replace(&mut self.program_scene, self.preview_scene);
 		let from_start = self.program_start.replace(now).unwrap_or(now);
 		self.switch = (transition.duration() != Duration::ZERO).then_some(Switch {
 			from,
@@ -666,10 +635,10 @@ impl Compositor {
 		let program_since = now.saturating_duration_since(program_start);
 		self.program_shown = program_since;
 
-		let preview = On(self.preview_scene.as_deref(), preview_since);
-		let program = On(self.program_scene.as_deref(), program_since);
+		let preview = On(self.preview_scene, preview_since);
+		let program = On(self.program_scene, program_since);
 		let switch = self.switch.as_ref().zip(progress).map(|(switch, progress)| {
-			let from = On(switch.from.as_deref(), now.saturating_duration_since(switch.from_start));
+			let from = On(switch.from, now.saturating_duration_since(switch.from_start));
 			(switch, from, progress)
 		});
 
@@ -686,10 +655,7 @@ impl Compositor {
 				None => output.target = Some(Target::new(&self.device, &self.effects, canvas, "moq-scene output")),
 			}
 			let since = now.saturating_duration_since(output.start.unwrap_or(now));
-			outputs.push((
-				On(Some(scene.as_str()), since),
-				output.target.clone().expect("made above"),
-			));
+			outputs.push((On(Some(*scene), since), output.target.clone().expect("made above")));
 		}
 
 		let (landscape, portrait): (Vec<_>, Vec<_>) = thumbnails
@@ -803,12 +769,12 @@ impl Compositor {
 		thumbnail: &Thumbnail,
 	) -> (Format, Shows<'a>) {
 		let (format, collection, scene) = match thumbnail {
-			Thumbnail::Scene(scene) => (Format::Landscape, collection, scene),
+			Thumbnail::Scene(scene) => (Format::Landscape, collection, *scene),
 			Thumbnail::Portrait(scene) => {
 				let Some(turned) = turned else {
 					return (Format::Portrait, Shows::Nothing);
 				};
-				(Format::Portrait, turned, scene)
+				(Format::Portrait, turned, *scene)
 			}
 			Thumbnail::Source(source) => {
 				let shows = match collection.sources.get_key_value(source) {
@@ -818,14 +784,13 @@ impl Compositor {
 				return (Format::Landscape, shows);
 			}
 		};
-		let Some(scene) = collection.scene(scene).map(|scene| scene.name.as_str()) else {
-			return (format, Shows::Nothing);
-		};
-		let shows = if self.program_scene.as_deref() == Some(scene) {
+		let shows = if collection.scene_by_id(scene).is_none() {
+			Shows::Nothing
+		} else if self.program_scene == Some(scene) {
 			Shows::Program
-		} else if self.previewing && self.preview_scene.as_deref() == Some(scene) {
+		} else if self.previewing && self.preview_scene == Some(scene) {
 			Shows::Preview
-		} else if format == Format::Landscape && self.outputs.get(scene).is_some_and(|output| output.draw) {
+		} else if format == Format::Landscape && self.outputs.get(&scene).is_some_and(|output| output.draw) {
 			Shows::Output(scene)
 		} else {
 			Shows::Scene(scene)
@@ -913,21 +878,14 @@ impl Compositor {
 	/// The sources whose pictures program draws in one picture, as it places
 	/// its scenes, as [`on_air_sources`](Self::on_air_sources) says.
 	fn on_air_in<'a>(&self, collection: &'a Collection) -> HashSet<&'a str> {
-		self.drawn(collection, self.on_air().map(Some).chain([None]))
+		self.drawn(collection, self.on_air().map(LayerId::Scene).chain([LayerId::Top]))
 	}
 
-	/// The sources whose pictures `scenes` draw in one picture, `None` being
-	/// the top layer, through nested scenes.
-	fn drawn<'a, 'b>(
-		&self,
-		collection: &'a Collection,
-		scenes: impl IntoIterator<Item = Option<&'b str>>,
-	) -> HashSet<&'a str> {
-		let places = scenes.into_iter().map(|scene| Place {
-			scene: scene.map(str::to_string),
-		});
+	/// The sources whose pictures `layers` draw in one picture, through nested
+	/// scenes.
+	fn drawn<'a>(&self, collection: &'a Collection, layers: impl IntoIterator<Item = LayerId>) -> HashSet<&'a str> {
 		let mut shown = HashSet::new();
-		for item in collection.visible(places, None) {
+		for item in collection.visible(layers, None) {
 			shown.insert(item.source.as_str());
 		}
 		shown
@@ -944,18 +902,18 @@ fn strip<'a>(thumbnails: Vec<(Format, Shows<'a>, Duration, Target)>) -> Vec<(Sho
 
 /// What a render draws in each picture: the same scenes on program and in
 /// preview, onto that picture's textures.
-struct Pass<'a, 's> {
+struct Pass<'a> {
 	device: &'a wgpu::Device,
 	effects: &'a mut Effects,
 	layers: &'a HashMap<String, Layer>,
 	frame: &'a mut Frame,
 	previewing: bool,
-	preview: On<'s>,
-	program: On<'s>,
-	switch: Option<(&'a Switch, On<'s>, f32)>,
+	preview: On,
+	program: On,
+	switch: Option<(&'a Switch, On, f32)>,
 }
 
-impl Pass<'_, '_> {
+impl Pass<'_> {
 	/// Draw `view`'s program, its preview unless no one looks at it,
 	/// `outputs`, and `thumbnails`, from `collection` as that picture places
 	/// its scenes, the scenes they draw through scene sources included: in
@@ -984,18 +942,18 @@ impl Pass<'_, '_> {
 		// Each texture's scenes and top layer, and the scenes they draw.
 		let mut roots = Vec::new();
 		if previewing {
-			roots.extend(preview.0.map(|scene| (Place::scene(scene), preview.1)));
+			roots.extend(preview.0.map(|scene| (LayerId::Scene(scene), preview.1)));
 		}
 		for On(scene, since) in on_program(program, switch) {
-			roots.extend(scene.map(|scene| (Place::scene(scene), since)));
+			roots.extend(scene.map(|scene| (LayerId::Scene(scene), since)));
 		}
-		roots.push((Place::top(), Duration::ZERO));
+		roots.push((LayerId::Top, Duration::ZERO));
 		for (On(scene, since), _) in outputs {
-			roots.extend(scene.map(|scene| (Place::scene(scene), *since)));
+			roots.extend(scene.map(|scene| (LayerId::Scene(scene), *since)));
 		}
 		for (shows, since, _) in thumbnails {
 			if let Shows::Scene(scene) = shows {
-				roots.push((Place::scene(*scene), *since));
+				roots.push((LayerId::Scene(*scene), *since));
 			}
 		}
 		// A source's thumbnail draws it whole, as an item of its own.
@@ -1008,7 +966,7 @@ impl Pass<'_, '_> {
 			.collect();
 		let roots = roots
 			.iter()
-			.map(|(place, since)| (collection.items(place).unwrap_or_default(), *since));
+			.map(|(layer, since)| (collection.items_by_id(*layer).unwrap_or_default(), *since));
 		let wholes = wholes.iter().map(|(item, since)| (std::slice::from_ref(item), *since));
 		let nesting = Nesting::of(collection, roots.chain(wholes));
 		let targets = nested_targets(&mut view.nested, self.device, self.effects, program_canvas, &nesting);
@@ -1101,7 +1059,7 @@ fn cropped(size: (u32, u32), crop: Crop, framerate: u32) -> Canvas {
 /// A texture the size of `canvas` for each scene `nesting` draws. Reuse
 /// textures from the last render and keep only those used this time.
 fn nested_targets(
-	pool: &mut HashMap<String, Vec<Target>>,
+	pool: &mut HashMap<SceneId, Vec<Target>>,
 	device: &wgpu::Device,
 	effects: &Effects,
 	canvas: Canvas,
@@ -1111,11 +1069,11 @@ fn nested_targets(
 	let mut targets = Vec::with_capacity(nesting.order.len());
 	for nest in &nesting.order {
 		let reused = free
-			.get_mut(nest.scene)
+			.get_mut(&nest.scene)
 			.and_then(Vec::pop)
 			.filter(|target| target.canvas.size() == canvas.size());
 		let target = reused.unwrap_or_else(|| Target::new(device, effects, canvas, "moq-scene nested"));
-		pool.entry(nest.scene.to_string()).or_default().push(target.clone());
+		pool.entry(nest.scene).or_default().push(target.clone());
 		targets.push(target);
 	}
 	targets
@@ -1158,11 +1116,11 @@ fn fits(device: &wgpu::Device, canvas: Canvas) -> Result<(), Error> {
 
 /// A scene to draw, or none, and how long it has been on.
 #[derive(Clone, Copy)]
-struct On<'a>(Option<&'a str>, Duration);
+struct On(Option<SceneId>, Duration);
 
 /// The scenes program draws: `program`, or those `switch` draws as it goes
 /// to it.
-fn on_program<'a>(program: On<'a>, switch: Option<(&Switch, On<'a>, f32)>) -> Vec<On<'a>> {
+fn on_program(program: On, switch: Option<(&Switch, On, f32)>) -> Vec<On> {
 	match switch {
 		Some((_, from, _)) => vec![from, program],
 		None => vec![program],
@@ -1170,27 +1128,24 @@ fn on_program<'a>(program: On<'a>, switch: Option<(&Switch, On<'a>, f32)>) -> Ve
 }
 
 /// The scenes a render draws through scene sources.
-struct Nesting<'a> {
+struct Nesting {
 	/// In an order that draws each after the scenes it shows.
-	order: Vec<Nest<'a>>,
+	order: Vec<Nest>,
 	/// Which of `order` draws a scene shown in a scene that went on a while
-	/// ago, by the scene's name and that while.
-	drawn: HashMap<(&'a str, Duration), usize>,
+	/// ago, by the scene and that while.
+	drawn: HashMap<(SceneId, Duration), usize>,
 }
 
 /// A scene drawn through a scene source.
-struct Nest<'a> {
-	scene: &'a str,
+struct Nest {
+	scene: SceneId,
 	/// How long ago the scene drawing it went on.
 	since: Duration,
 }
 
-impl<'a> Nesting<'a> {
+impl Nesting {
 	/// Each scene the roots draw, directly or through other scenes.
-	fn of<'r>(collection: &'a Collection, roots: impl IntoIterator<Item = (&'r [Item], Duration)>) -> Self
-	where
-		'a: 'r,
-	{
+	fn of<'a>(collection: &'a Collection, roots: impl IntoIterator<Item = (&'a [Item], Duration)>) -> Self {
 		let mut nesting = Self {
 			order: Vec::new(),
 			drawn: HashMap::new(),
@@ -1204,20 +1159,18 @@ impl<'a> Nesting<'a> {
 
 	/// Add the scenes `items` show, from when the scene they are in went on
 	/// `walked` holds the scenes already added or being walked.
-	fn walk<'r>(
+	fn walk<'a>(
 		&mut self,
 		collection: &'a Collection,
-		items: &'r [Item],
+		items: &'a [Item],
 		since: Duration,
-		walked: &mut HashMap<&'a str, Option<usize>>,
-	) where
-		'a: 'r,
-	{
+		walked: &mut HashMap<SceneId, Option<usize>>,
+	) {
 		/// A run of items being walked, with the scene they draw
 		/// unless they are the root's.
-		struct Walk<'a, 'r> {
-			nest: Option<&'a str>,
-			items: &'r [Item],
+		struct Walk<'a> {
+			nest: Option<SceneId>,
+			items: &'a [Item],
 			next: usize,
 		}
 
@@ -1244,10 +1197,12 @@ impl<'a> Nesting<'a> {
 			if !item.visible {
 				continue;
 			}
-			let Some(scene) = collection.nested(&item.source) else {
+			let nested = collection.nested(&item.source);
+			let Some(found) = nested.and_then(|scene| collection.scene(scene)) else {
 				continue;
 			};
-			match walked.get(scene) {
+			let scene = found.id;
+			match walked.get(&scene) {
 				Some(Some(index)) => {
 					self.drawn.insert((scene, since), *index);
 				}
@@ -1256,11 +1211,9 @@ impl<'a> Nesting<'a> {
 				Some(None) => {}
 				None => {
 					walked.insert(scene, None);
-					let found = collection.scene(scene);
-					let items = found.map_or(&[][..], |scene| scene.items.as_slice());
 					stack.push(Walk {
 						nest: Some(scene),
-						items,
+						items: &found.items,
 						next: 0,
 					});
 				}
@@ -1278,10 +1231,10 @@ struct Draw<'a> {
 	/// The size of the target drawn now.
 	size: Canvas,
 	/// Each item, filtered once though it is drawn onto several targets, by
-	/// layer and index.
-	prepared: HashMap<(Place, usize), Option<Prepared>>,
+	/// identity.
+	prepared: HashMap<Id, Option<Prepared>>,
 	/// The scenes drawn through scene sources this render.
-	nesting: &'a Nesting<'a>,
+	nesting: &'a Nesting,
 	/// The picture of each of `nesting`'s scenes drawn so far, by its place
 	/// in the order.
 	scenes: HashMap<usize, Picture>,
@@ -1293,7 +1246,7 @@ impl Draw<'_> {
 	fn nest(&mut self, index: usize, nest: &Nest, target: &Target) {
 		self.size = target.canvas;
 		self.frame.target(&target.picture, self.size, wgpu::Color::TRANSPARENT);
-		self.layer(Place::scene(nest.scene), nest.since);
+		self.layer(LayerId::Scene(nest.scene), nest.since);
 		self.scenes.insert(index, target.picture.clone());
 	}
 
@@ -1304,14 +1257,13 @@ impl Draw<'_> {
 		self.scene(on);
 		// The top layer goes over both preview and program, and over a
 		// transition rather than through it, so it stays on across the switch.
-		self.layer(Place::top(), Duration::ZERO);
+		self.layer(LayerId::Top, Duration::ZERO);
 	}
 
 	/// Draw `output`'s program, showing `program`, or `switch` to it from the
 	/// scene it leaves, `progress` of the way there, under the top layer.
 	fn draw_program(&mut self, output: &Program, program: On, switch: Option<(&Switch, On, f32)>) {
 		self.size = output.canvas;
-		let top = Place::top();
 		let to = program;
 		match switch {
 			Some((switch, from, progress)) => {
@@ -1350,7 +1302,7 @@ impl Draw<'_> {
 				self.scene(to);
 			}
 		}
-		self.layer(top, Duration::ZERO);
+		self.layer(LayerId::Top, Duration::ZERO);
 	}
 
 	/// Start drawing `target`, a canvas, opaque black where nothing is drawn.
@@ -1360,8 +1312,8 @@ impl Draw<'_> {
 
 	/// Draw `on`'s items onto the current target. A missing scene draws nothing.
 	fn scene(&mut self, on: On) {
-		if let Some(scene) = on.0.filter(|name| self.collection.scene(name).is_some()) {
-			self.layer(Place::scene(scene), on.1);
+		if let Some(scene) = on.0 {
+			self.layer(LayerId::Scene(scene), on.1);
 		}
 	}
 
@@ -1380,11 +1332,10 @@ impl Draw<'_> {
 	}
 
 	/// Draw visible items with a picture back to front through their crop and filters.
-	fn layer(&mut self, place: Place, since: Duration) {
-		let items = self.collection.items(&place).unwrap_or_default();
-		for (index, item) in items.iter().enumerate().filter(|(_, item)| item.visible) {
-			let key = (place.clone(), index);
-			self.item(key, item, since);
+	fn layer(&mut self, layer: LayerId, since: Duration) {
+		let items = self.collection.items_by_id(layer).unwrap_or_default();
+		for item in items.iter().filter(|item| item.visible) {
+			self.item(item, since);
 		}
 	}
 	/// Draw the latest picture of `name` through its source crop and filters,
@@ -1409,14 +1360,14 @@ impl Draw<'_> {
 		}
 	}
 
-	/// Draw `item` where it is placed onto
-	/// the current target, shared with every other draw of it under `key`.
-	fn item(&mut self, key: (Place, usize), item: &Item, since: Duration) {
-		let prepared = match self.prepared.get(&key) {
+	/// Draw `item` where it is placed onto the current target, shared with
+	/// every other draw of it this render.
+	fn item(&mut self, item: &Item, since: Duration) {
+		let prepared = match self.prepared.get(&item.id) {
 			Some(prepared) => prepared.clone(),
 			None => {
 				let prepared = self.prepare(item, since);
-				self.prepared.insert(key, prepared.clone());
+				self.prepared.insert(item.id, prepared.clone());
 				prepared
 			}
 		};
@@ -1443,13 +1394,20 @@ impl Draw<'_> {
 }
 
 impl Draw<'_> {
+	/// Which of the nesting draws the scene called `scene`, as a source names
+	/// it, shown in a scene that went on `since` ago.
+	fn nested(&self, scene: &str, since: Duration) -> Option<usize> {
+		let scene = self.collection.scene_id(scene)?;
+		self.nesting.drawn.get(&(scene, since)).copied()
+	}
+
 	/// The picture `item` shows, `since` its scene went on: its source's
 	/// newest picture or the nested scene drawn this render.
 	fn shows(&self, item: &Item, since: Duration) -> Option<Picture> {
 		match self.collection.nested(&item.source) {
 			Some(scene) => {
-				let index = self.nesting.drawn.get(&(scene, since))?;
-				self.scenes.get(index).cloned()
+				let index = self.nested(scene, since)?;
+				self.scenes.get(&index).cloned()
 			}
 			None => {
 				let layer = self.layers.get(&item.source)?;
@@ -1555,7 +1513,7 @@ mod tests {
 	use std::time::Duration;
 
 	use super::*;
-	use crate::collection::{Id, Rgba, Scene, Video};
+	use crate::collection::{Rgba, Scene, Video};
 	use crate::source::test::{context, local, start};
 
 	/// A fade over a second.
@@ -1674,6 +1632,16 @@ mod tests {
 			}
 		}
 
+		/// The scene called `name`, which there is.
+		pub(super) fn scene(&self, name: &str) -> SceneId {
+			self.collection.scene_id(name).expect(name)
+		}
+
+		/// Put the scene called `name` in preview.
+		pub(super) fn preview_scene(&mut self, name: &str) {
+			self.compositor.set_preview(Some(self.scene(name)));
+		}
+
 		pub(super) fn render(&mut self, now: Instant) {
 			self.compositor.render(&self.collection, &self.sources, now).unwrap();
 		}
@@ -1740,7 +1708,7 @@ mod tests {
 	async fn items_draw_in_place_and_in_order() {
 		local(async {
 			let mut studio = Studio::new(collection()).await;
-			studio.compositor.set_preview(Some("red".into()));
+			studio.preview_scene("red");
 			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let program = studio.program();
@@ -1768,7 +1736,7 @@ mod tests {
 			blue.shape.corners = [0.5; 4];
 			collection.validate().unwrap();
 			let mut studio = Studio::new(collection).await;
-			studio.compositor.set_preview(Some("red".into()));
+			studio.preview_scene("red");
 			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let program = studio.program();
@@ -1802,7 +1770,7 @@ mod tests {
 			);
 			collection.scenes[0].items.truncate(1);
 			let mut studio = Studio::new(collection).await;
-			studio.compositor.set_preview(Some("red".into()));
+			studio.preview_scene("red");
 			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let actual = pixel(&studio.program(), 1, 1);
@@ -1819,11 +1787,11 @@ mod tests {
 		local(async {
 			let mut studio = Studio::new(collection()).await;
 			let start = Instant::now();
-			studio.compositor.set_preview(Some("red".into()));
+			studio.preview_scene("red");
 			studio.compositor.cut(&studio.collection).unwrap();
-			studio.compositor.set_preview(Some("blue".into()));
+			studio.preview_scene("blue");
 			studio.compositor.transition(&studio.collection, FADE, start).unwrap();
-			assert_eq!(studio.compositor.program_scene(), Some("blue"));
+			assert_eq!(studio.compositor.program_scene(), Some(studio.scene("blue")));
 
 			studio.render(start.saturating_add(Duration::from_millis(500)));
 			assert!(studio.compositor.transitioning());
@@ -1861,7 +1829,7 @@ mod tests {
 			collection.validate().unwrap();
 
 			let mut studio = Studio::new(collection).await;
-			studio.compositor.set_preview(Some("red".into()));
+			studio.preview_scene("red");
 			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let program = studio.program();
@@ -1882,12 +1850,12 @@ mod tests {
 			collection.top.push(Item::new("blue", CORNER));
 			let mut studio = Studio::new(collection).await;
 			let start = Instant::now();
-			studio.compositor.set_preview(Some("red".into()));
+			studio.preview_scene("red");
 			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(start);
 			assert_eq!(pixel(&studio.program(), 1, 6), BLUE);
 
-			studio.compositor.set_preview(Some("blue".into()));
+			studio.preview_scene("blue");
 			studio.compositor.transition(&studio.collection, FADE, start).unwrap();
 			studio.render(start.saturating_add(Duration::from_millis(500)));
 			let program = studio.program();
@@ -1948,11 +1916,13 @@ mod tests {
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.fit(&studio.collection).unwrap();
 			let start = Instant::now();
-			studio.compositor.set_preview(Some("red".into()));
+			studio.preview_scene("red");
 			studio.compositor.cut(&studio.collection).unwrap();
-			studio.compositor.set_outputs(BTreeMap::from([("tall", true)]));
+			studio
+				.compositor
+				.set_outputs(BTreeMap::from([(studio.scene("tall"), true)]));
 			studio.render(start);
-			let output = studio.compositor.output("tall").unwrap();
+			let output = studio.compositor.output(studio.scene("tall")).unwrap();
 			assert_eq!(output.canvas().unwrap(), studio.collection.canvas);
 			let texture = output.texture().unwrap().clone();
 			let rgba = studio.read(&texture);
@@ -1962,26 +1932,41 @@ mod tests {
 			assert_eq!(tall_pixels(&mut studio, &texture), (RED, RED), "its own item");
 			assert_eq!(studio.compositor.layers.len(), 2, "each source is uploaded once");
 
-			studio.compositor.set_preview(Some("blue".into()));
+			studio.preview_scene("blue");
 			studio.compositor.transition(&studio.collection, FADE, start).unwrap();
 			studio.render(start.saturating_add(Duration::from_millis(500)));
-			let texture = studio.compositor.output("tall").unwrap().texture().unwrap().clone();
+			let texture = studio
+				.compositor
+				.output(studio.scene("tall"))
+				.unwrap()
+				.texture()
+				.unwrap()
+				.clone();
 			let rgba = studio.read(&texture);
 			assert_eq!(&rgba[..4], &RED, "the nested scene stays red during the fade");
 
-			studio.compositor.set_preview(Some("tall".into()));
+			studio.preview_scene("tall");
 			studio.render(start.saturating_add(Duration::from_secs(1)));
 			assert_eq!(studio.compositor.preview_canvas(), studio.collection.canvas);
 			let preview = studio.compositor.preview().clone();
 			assert_eq!(tall_pixels(&mut studio, &preview), (BLUE, BLUE), "the top layer");
 
-			studio.compositor.set_outputs(BTreeMap::from([("tall", false)]));
+			studio
+				.compositor
+				.set_outputs(BTreeMap::from([(studio.scene("tall"), false)]));
 			studio.compositor.set_previewing(false);
 			studio.render(start.saturating_add(Duration::from_secs(1)));
-			assert!(studio.compositor.output("tall").unwrap().texture().is_none());
+			assert!(
+				studio
+					.compositor
+					.output(studio.scene("tall"))
+					.unwrap()
+					.texture()
+					.is_none()
+			);
 			assert!(!studio.compositor.previewed());
 			studio.compositor.set_outputs(BTreeMap::new());
-			assert!(studio.compositor.output("tall").is_none());
+			assert!(studio.compositor.output(studio.scene("tall")).is_none());
 		})
 		.await;
 	}
@@ -1996,10 +1981,10 @@ mod tests {
 			studio.render(start);
 			assert_eq!(pixel(&studio.program(), 1, 1), BLACK);
 
-			studio.compositor.set_preview(Some("blue".into()));
+			studio.preview_scene("blue");
 			studio.compositor.transition(&studio.collection, FADE, start).unwrap();
 			studio.render(start.saturating_add(Duration::from_millis(500)));
-			studio.compositor.set_preview(Some("red".into()));
+			studio.preview_scene("red");
 			studio.compositor.cut(&studio.collection).unwrap();
 			assert!(!studio.compositor.transitioning());
 			studio.render(start.saturating_add(Duration::from_millis(600)));
@@ -2074,7 +2059,7 @@ mod tests {
 				studio.read(&texture)
 			};
 			let start = Instant::now();
-			studio.compositor.set_preview(Some("a".into()));
+			studio.preview_scene("a");
 			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(start);
 			let landscape = studio.program();
@@ -2087,7 +2072,7 @@ mod tests {
 
 			// "b" fills the landscape picture and is fitted, 4x2, across the
 			// middle of the portrait one.
-			studio.compositor.set_preview(Some("b".into()));
+			studio.preview_scene("b");
 			studio.compositor.transition(&studio.collection, FADE, start).unwrap();
 			studio.render(start.saturating_add(Duration::from_millis(500)));
 			let turned = portrait(&mut studio);
@@ -2125,7 +2110,7 @@ mod tests {
 			assert_eq!(placed.rect, Rect::fill(&collection.canvas.turned()));
 			let mut studio = Studio::new(collection).await;
 			studio.compositor.fit(&studio.collection).unwrap();
-			studio.compositor.set_preview(Some("c".into()));
+			studio.preview_scene("c");
 			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let landscape = studio.program();
@@ -2156,14 +2141,14 @@ mod tests {
 			studio.compositor.fit(&studio.collection).unwrap();
 			let detail = Detail { side: 8, rate: 30 };
 			studio.compositor.set_thumbnails([
-				(Thumbnail::Portrait("a".into()), detail),
-				(Thumbnail::Scene("a".into()), detail),
+				(Thumbnail::Portrait(studio.scene("a")), detail),
+				(Thumbnail::Scene(studio.scene("a")), detail),
 			]);
-			studio.compositor.set_preview(Some("a".into()));
+			studio.preview_scene("a");
 			studio.render(Instant::now());
 			let texture = studio
 				.compositor
-				.thumbnail(&Thumbnail::Portrait("a".into()))
+				.thumbnail(&Thumbnail::Portrait(studio.scene("a")))
 				.unwrap()
 				.clone();
 			assert_eq!((texture.width(), texture.height()), (4, 8));
@@ -2172,7 +2157,7 @@ mod tests {
 			assert_eq!(texel(&thumbnail, 4, 1, 6), GREEN);
 			let texture = studio
 				.compositor
-				.thumbnail(&Thumbnail::Scene("a".into()))
+				.thumbnail(&Thumbnail::Scene(studio.scene("a")))
 				.unwrap()
 				.clone();
 			assert_eq!((texture.width(), texture.height()), (8, 4));
@@ -2234,9 +2219,9 @@ mod tests {
 				),
 			] {
 				let start = Instant::now();
-				studio.compositor.set_preview(Some("red".into()));
+				studio.preview_scene("red");
 				studio.compositor.cut(&studio.collection).unwrap();
-				studio.compositor.set_preview(Some("blue".into()));
+				studio.preview_scene("blue");
 				studio
 					.compositor
 					.transition(&studio.collection, transition.clone(), start)
@@ -2258,7 +2243,7 @@ mod tests {
 	async fn a_stalled_source_repeats_its_last_picture() {
 		local(async {
 			let mut studio = Studio::new(collection()).await;
-			studio.compositor.set_preview(Some("blue".into()));
+			studio.preview_scene("blue");
 			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			assert!(studio.sources.get("blue").unwrap().take().is_none(), "drawn once");
@@ -2317,7 +2302,7 @@ mod tests {
 	/// The program of `collection` with scene "red" cut to it, its files in `dir`.
 	async fn drawn(collection: Collection, dir: tempfile::TempDir) -> Vec<u8> {
 		let mut studio = Studio::with_files(collection, dir).await;
-		studio.compositor.set_preview(Some("red".into()));
+		studio.preview_scene("red");
 		studio.compositor.cut(&studio.collection).unwrap();
 		studio.render(Instant::now());
 		studio.program()
@@ -2609,7 +2594,7 @@ mod tests {
 				},
 			);
 			let mut studio = Studio::new(collection).await;
-			studio.compositor.set_preview(Some("red".into()));
+			studio.preview_scene("red");
 			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let old = studio.compositor.program().clone();
@@ -2663,36 +2648,49 @@ mod tests {
 		.await;
 	}
 
-	/// A renamed scene stays in preview, on program, and in the fade under way,
-	/// even when another scene takes its old name in the same edit, and a scene
-	/// the collection lost leaves them.
+	/// Two scenes that swap names mid-fade stay where they are, one leaving
+	/// the program for the other, now in preview, and undoing the swap moves
+	/// neither; a scene the collection lost leaves them all, even while
+	/// another has its name.
 	#[tokio::test]
 	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_renamed_scene_stays_where_it_is() {
+	async fn scenes_swapping_names_stay_where_they_are() {
 		local(async {
 			let mut studio = Studio::new(collection()).await;
 			let start = Instant::now();
-			studio.compositor.set_preview(Some("red".into()));
+			let (red, blue) = (studio.scene("red"), studio.scene("blue"));
+			studio.preview_scene("red");
 			studio.compositor.cut(&studio.collection).unwrap();
-			studio.compositor.set_preview(Some("blue".into()));
+			studio.compositor.set_outputs(BTreeMap::from([(red, false)]));
+			studio.preview_scene("blue");
 			studio.compositor.transition(&studio.collection, FADE, start).unwrap();
 
-			// `blue` takes the name `red` gives up, which is followed once.
-			let mut draft = studio.collection.draft("Rename");
-			draft.rename_scene(0, "crimson").unwrap();
+			let mut draft = studio.collection.draft("Swap names");
+			draft.rename_scene(0, "swap").unwrap();
 			draft.rename_scene(1, "red").unwrap();
+			draft.rename_scene(0, "blue").unwrap();
 			let edit = draft.finish().unwrap();
-			studio.compositor.rename(&studio.collection.renames(&edit));
-			studio.collection.apply(&edit).unwrap();
-			assert_eq!(studio.compositor.preview_scene(), Some("red"));
-			assert_eq!(studio.compositor.program_scene(), Some("red"));
-			studio.render(start.saturating_add(Duration::from_millis(500)));
-			let actual = pixel(&studio.program(), 1, 1);
-			assert!(near(actual, [128, 0, 127, 255]), "still fading from red: {actual:?}");
+			for (edit, name) in [(edit.inverse(), "red"), (edit, "blue")].into_iter().rev() {
+				studio.collection.apply(&edit).unwrap();
+				studio.compositor.retain(&studio.collection);
+				assert_eq!(studio.scene(name), red);
+				assert_eq!(studio.compositor.preview_scene(), Some(blue));
+				assert_eq!(studio.compositor.on_air().collect::<Vec<_>>(), [blue, red]);
+				assert!(studio.compositor.output(red).is_some());
+				studio.render(start.saturating_add(Duration::from_millis(500)));
+				let actual = pixel(&studio.program(), 1, 1);
+				assert!(near(actual, [128, 0, 127, 255]), "still fading from red: {actual:?}");
+				assert_eq!(pixel(&studio.preview(), 1, 1), BLUE);
+			}
 
 			// A scene the collection no longer has, as a reload can leave, is
-			// dropped, so one that later takes its name is not drawn unasked.
-			studio.collection.scenes.retain(|scene| scene.name != "red");
+			// dropped, though another now has its name.
+			studio.collection.scenes.remove(0);
+			studio.collection.scenes[0].name = "red".into();
+			studio.compositor.retain(&studio.collection);
+			assert_eq!(studio.compositor.on_air().collect::<Vec<_>>(), [blue]);
+			assert!(studio.compositor.output(red).is_none());
+			studio.collection.scenes[0] = Scene::new("red");
 			studio.compositor.retain(&studio.collection);
 			assert_eq!(studio.compositor.preview_scene(), None);
 			assert_eq!(studio.compositor.program_scene(), None);
@@ -2723,7 +2721,7 @@ mod tests {
 			let fill = Rect::fill(&collection.canvas);
 			collection.scenes[0].items = vec![Item::new("red", fill), Item::new("title", left)];
 			let mut studio = Studio::new(collection).await;
-			studio.compositor.set_preview(Some("red".into()));
+			studio.preview_scene("red");
 			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			assert_eq!(pixel(&studio.program(), 1, 1), GREEN);
@@ -2787,7 +2785,7 @@ mod tests {
 			collection.validate().unwrap();
 			let mut studio = Studio::new(collection).await;
 
-			studio.compositor.set_preview(Some("scene".into()));
+			studio.preview_scene("scene");
 			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let program = studio.program();
@@ -2795,16 +2793,19 @@ mod tests {
 			assert_eq!(pixel(&program, 3, 4), BLUE, "the red scene's corner");
 			assert_eq!(pixel(&program, 6, 6), BLUE, "under it");
 			assert_eq!(pixel(&program, 0, 0), RED, "shown twice");
-			assert_eq!(studio.compositor.view.nested.get("red").map(Vec::len), Some(1));
+			assert_eq!(
+				studio.compositor.view.nested.get(&studio.scene("red")).map(Vec::len),
+				Some(1)
+			);
 
-			studio.compositor.set_preview(Some("blue".into()));
+			studio.preview_scene("blue");
 			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let program = studio.program();
 			assert_eq!(pixel(&program, 1, 1), RED, "through the nested scene");
 			assert_eq!(pixel(&program, 6, 1), BLUE);
-			let drawn: Vec<&String> = studio.compositor.view.nested.keys().collect();
-			assert_eq!(drawn, ["corner"], "only what is drawn");
+			let drawn: Vec<&SceneId> = studio.compositor.view.nested.keys().collect();
+			assert_eq!(drawn, [&studio.scene("corner")], "only what is drawn");
 		})
 		.await;
 	}
@@ -2821,7 +2822,7 @@ mod tests {
 				..Item::new("blue scene", fill)
 			};
 			let mut studio = Studio::new(nesting(vec![blurred])).await;
-			studio.compositor.set_preview(Some("scene".into()));
+			studio.preview_scene("scene");
 			studio.compositor.cut(&studio.collection).unwrap();
 			studio.render(Instant::now());
 			let actual = pixel(&studio.program(), 4, 4);
@@ -2871,8 +2872,8 @@ mod tests {
 		local(async {
 			let mut studio = Studio::new(wide()).await;
 			studio.compositor.fit(&studio.collection).unwrap();
-			let wide = Thumbnail::Scene("wide".into());
-			let missing = Thumbnail::Scene("missing".into());
+			let wide = Thumbnail::Scene(studio.scene("wide"));
+			let missing = Thumbnail::Scene(SceneId::fresh());
 			studio
 				.compositor
 				.set_thumbnails([wide.clone(), missing.clone()].map(|thumbnail| (thumbnail, Detail::default())));
@@ -2904,7 +2905,10 @@ mod tests {
 			let mut studio = Studio::new(collection()).await;
 			let period = (studio.collection.canvas.framerate / Detail::default().rate) as usize;
 			assert!(period > 2, "a period long enough to tell the renders apart");
-			let (first, second) = (Thumbnail::Scene("blue".into()), Thumbnail::Scene("red".into()));
+			let (first, second) = (
+				Thumbnail::Scene(studio.scene("blue")),
+				Thumbnail::Scene(studio.scene("red")),
+			);
 			studio
 				.compositor
 				.set_thumbnails([first.clone(), second.clone()].map(|thumbnail| (thumbnail, Detail::default())));
@@ -2963,9 +2967,12 @@ mod tests {
 			collection.top.push(Item::new("blue", corner));
 			collection.validate().unwrap();
 			let mut studio = Studio::new(collection).await;
-			studio.compositor.set_preview(Some("red".into()));
+			studio.preview_scene("red");
 			studio.compositor.cut(&studio.collection).unwrap();
-			let (on, off) = (Thumbnail::Scene("red".into()), Thumbnail::Scene("blue".into()));
+			let (on, off) = (
+				Thumbnail::Scene(studio.scene("red")),
+				Thumbnail::Scene(studio.scene("blue")),
+			);
 			studio
 				.compositor
 				.set_thumbnails([on.clone(), off.clone()].map(|thumbnail| (thumbnail, Detail::default())));
@@ -2996,10 +3003,10 @@ mod tests {
 			collection.top.push(Item::new("red", corner));
 			collection.validate().unwrap();
 			let mut studio = Studio::new(collection).await;
-			studio.compositor.set_preview(Some("red".into()));
+			studio.preview_scene("red");
 			studio.compositor.cut(&studio.collection).unwrap();
-			studio.compositor.set_preview(Some("blue".into()));
-			let blue = Thumbnail::Scene("blue".into());
+			studio.preview_scene("blue");
+			let blue = Thumbnail::Scene(studio.scene("blue"));
 			studio.compositor.set_thumbnails([(blue.clone(), Detail::default())]);
 			studio.render(Instant::now());
 			let texture = studio.compositor.thumbnail(&blue).unwrap().clone();
@@ -3027,7 +3034,7 @@ mod tests {
 		local(async {
 			let mut studio = Studio::new(wide()).await;
 			studio.compositor.fit(&studio.collection).unwrap();
-			let wide = Thumbnail::Scene("wide".into());
+			let wide = Thumbnail::Scene(studio.scene("wide"));
 			let detail = |side| Detail {
 				side,
 				..Detail::default()
@@ -3061,7 +3068,10 @@ mod tests {
 	async fn a_thumbnail_at_the_program_rate_redraws_every_render() {
 		local(async {
 			let mut studio = Studio::new(collection()).await;
-			let (live, slow) = (Thumbnail::Scene("blue".into()), Thumbnail::Scene("red".into()));
+			let (live, slow) = (
+				Thumbnail::Scene(studio.scene("blue")),
+				Thumbnail::Scene(studio.scene("red")),
+			);
 			let rate = studio.collection.canvas.framerate;
 			studio.compositor.set_thumbnails([
 				(
@@ -3197,10 +3207,9 @@ mod bench {
 	async fn cost(collection: Collection, preview: &str) -> (Duration, (usize, usize)) {
 		let mut studio = Studio::new(collection).await;
 		studio.compositor.fit(&studio.collection).unwrap();
-		let scene = studio.collection.scenes[0].name.clone();
-		studio.compositor.set_preview(Some(scene));
+		studio.compositor.set_preview(Some(studio.collection.scenes[0].id));
 		studio.compositor.cut(&studio.collection).unwrap();
-		studio.compositor.set_preview(Some(preview.to_string()));
+		studio.preview_scene(preview);
 		let mut total = Duration::ZERO;
 		for frame in 0..FRAMES * 2 {
 			let start = Instant::now();
@@ -3283,18 +3292,23 @@ mod bench {
 				let mut collection = collection(16);
 				let items = collection.scenes[0].items.clone();
 				for scene in 0..30 {
+					let copy = |at: usize| crate::Item {
+						id: Id::fresh(),
+						..items[(scene + at * 4) % items.len()].clone()
+					};
 					collection.scenes.push(crate::Scene {
-						items: (0..4).map(|at| items[(scene + at * 4) % items.len()].clone()).collect(),
+						items: (0..4).map(copy).collect(),
 						..crate::Scene::new(format!("scene {scene}"))
 					});
 				}
 				collection.validate().unwrap();
 				let mut studio = Studio::new(collection).await;
-				let scene = studio.collection.scenes[0].name.clone();
-				studio.compositor.set_preview(Some(scene));
+				studio.compositor.set_preview(Some(studio.collection.scenes[0].id));
 				studio.compositor.cut(&studio.collection).unwrap();
-				let thumbnails =
-					(0..shown).map(|scene| (Thumbnail::Scene(format!("scene {scene}")), Detail::default()));
+				let scenes = &studio.collection.scenes[1..=shown];
+				let thumbnails = scenes
+					.iter()
+					.map(|scene| (Thumbnail::Scene(scene.id), Detail::default()));
 				studio.compositor.set_thumbnails(thumbnails);
 
 				let (mut total, mut worst, mut ran) = (Duration::ZERO, Duration::ZERO, (0, 0));

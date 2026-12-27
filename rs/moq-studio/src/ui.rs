@@ -12,8 +12,8 @@ use egui::{Color32, Ui};
 use moq_scene::browser::Paint;
 use moq_scene::source::{Feed, Status};
 use moq_scene::{
-	Canvas, Clip, Collection, Crop, Direction, Draft, Filter, Format, Item, Layer, Placement, Rect, Scene, Source,
-	Text, Thumbnail, Transition, Video,
+	Canvas, Clip, Collection, Crop, Direction, Draft, Filter, Format, Id, Item, Layer, LayerId, Placement, Rect, Scene,
+	SceneId, Source, Text, Thumbnail, Transition, Video,
 };
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -358,7 +358,7 @@ impl Studio {
 	/// What `--control` reports of the studio: the page, what is on program
 	/// and open off air, the selected layer, each source's status and level, whether
 	/// it is on air or recording, and the show's whole scene document.
-	#[cfg(unix)]
+	#[cfg(any(unix, test))]
 	pub fn describe(&self) -> serde_json::Value {
 		let panels = &self.panels;
 		let state = panels.engine.state.lock().unwrap();
@@ -393,14 +393,16 @@ impl Studio {
 			})
 			.map(|(name, _)| name)
 			.collect();
-		let selection = panels.selection.as_ref().and_then(|picked| {
+		let selection = panels.selection.and_then(|picked| {
 			let item = picked.item(collection)?;
+			let (layer, index) = picked.at(collection)?;
 			Some(serde_json::json!({
-				"scene": picked.layer.scene,
-				"index": picked.index,
+				"scene": layer.scene,
+				"index": index,
 				"source": item.source,
 			}))
 		});
+		let name = |scene: SceneId| collection.scene_by_id(scene).map(|scene| &scene.name);
 		let on_air = match panels.engine.on_air() {
 			crate::engine::OnAir::Off => "off",
 			crate::engine::OnAir::Starting => "starting",
@@ -410,8 +412,8 @@ impl Studio {
 		let recording = panels.engine.recorder.status().is_some_and(|status| !status.done);
 		serde_json::json!({
 			"page": panels.page.name(),
-			"program": state.compositor.program_scene(),
-			"off_air": state.off_air(),
+			"program": state.compositor.program_scene().and_then(name),
+			"off_air": state.off_air().and_then(name),
 			"selection": selection,
 			"on_air": on_air,
 			"recording": recording,
@@ -593,7 +595,8 @@ impl Studio {
 
 	/// Open the scene called `scene` off air on Studio, as its pad's menu would.
 	pub(crate) fn edit_off_air(&mut self, scene: &str) {
-		let result = self.panels.open_off_air(scene);
+		let scene = self.panels.engine.state.lock().unwrap().named(scene);
+		let result = scene.and_then(|scene| self.panels.open_off_air(scene));
 		result.expect("a scene to open");
 	}
 
@@ -618,14 +621,11 @@ impl Studio {
 		panels.page = Page::Studio;
 		panels.side = side;
 		let state = panels.engine.state.lock().unwrap();
-		let layer = state.compositor.program_scene().map(Layer::scene);
-		let count = layer
-			.as_ref()
-			.and_then(|layer| state.collection().items(layer))
-			.map_or(0, <[Item]>::len);
+		let layer = state.compositor.program_scene().map(LayerId::Scene);
+		let items = layer.and_then(|layer| state.collection().items_by_id(layer));
 		panels.selection = index.zip(layer).map(|(index, layer)| Picked {
 			layer,
-			index: count - 1 - index,
+			item: items.unwrap_or_default().iter().rev().nth(index).expect("a layer").id,
 		});
 	}
 
@@ -896,18 +896,18 @@ struct Panels {
 	direction: Direction,
 	/// The layer a drag on the Studio page's picture holds.
 	drag: Option<Drag>,
-	/// The layer row being dragged to a new place, by its index.
-	moving: Option<usize>,
+	/// The layer whose row is being dragged to a new place.
+	moving: Option<Id>,
 	/// The width the title bar's full controls took when last drawn, past
 	/// which it draws them compact.
 	title_needs: f32,
 	/// The audio scene its strip's sheet renames, by name, and the name typed
 	/// so far.
 	renaming_audio: Option<(String, String)>,
-	/// The scene its pad's sheet renames, by name, and the name typed so far.
-	renaming_pad: Option<(String, String)>,
-	/// The scene its pad's sheet asks whether to remove, by name.
-	removing_pad: Option<String>,
+	/// The scene its pad's sheet renames, and the name typed so far.
+	renaming_pad: Option<(SceneId, String)>,
+	/// The scene its pad's sheet asks whether to remove.
+	removing_pad: Option<SceneId>,
 	/// Whether a scene pad had the keyboard's focus when last drawn, which
 	/// Delete and Backspace then remove, rather than the selected layer.
 	pad_focused: bool,
@@ -966,17 +966,44 @@ struct Panels {
 	palette: Option<palette::Palette>,
 }
 
-/// A layer, by the list it is in and its place there, back to front.
-#[derive(Clone, Debug, PartialEq)]
+/// A layer, by the list it is in and its identity, so it is still that layer
+/// however its list or the scenes are reordered or renamed.
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Picked {
-	layer: Layer,
-	index: usize,
+	layer: LayerId,
+	item: Id,
 }
 
 impl Picked {
 	/// The layer as `collection` has it, if it is still there.
 	fn item<'a>(&self, collection: &'a Collection) -> Option<&'a Item> {
-		collection.items(&self.layer)?.get(self.index)
+		collection.item_by_id(self.layer, self.item)
+	}
+
+	/// Its list and its place there, back to front, as `collection` has them
+	/// and an edit to it names them, if it is still there.
+	fn at(&self, collection: &Collection) -> Option<(Layer, usize)> {
+		let index = collection.index_of_item(self.layer, self.item)?;
+		Some((collection.layer_by_id(self.layer)?, index))
+	}
+
+	/// The layer in the list `collection` has it in now, as an undo can move
+	/// it between two, if Studio edits it there: in `scene`, or always on top
+	/// unless `off_air`, as those are drawn on program.
+	fn follow(self, collection: &Collection, scene: Option<SceneId>, off_air: bool) -> Option<Self> {
+		let layer = collection.layer_of_item(self.item)?;
+		let edited = match layer {
+			LayerId::Scene(within) => scene == Some(within),
+			LayerId::Top => !off_air,
+		};
+		edited.then_some(Self { layer, ..self })
+	}
+
+	/// Make the layer `item` in `draft`, wherever that has it.
+	fn set(&self, draft: &mut Draft, item: Item) -> Result<(), moq_scene::Error> {
+		let gone = || moq_scene::Error::Conflict("the layer is gone".into());
+		let (layer, index) = self.at(draft.collection()).ok_or_else(gone)?;
+		draft.set_item(&layer, index, item)
 	}
 
 	/// The layer at rest in `format`'s picture, at its place there, if it is
@@ -1001,20 +1028,15 @@ impl Picked {
 		}
 		Some(item.placed(format, Placement { rect, crop }))
 	}
-
-	/// What its look edits.
-	fn look(&self) -> Selection {
-		Selection::Item(self.layer.clone(), self.index)
-	}
 }
 
 /// Where a failure happened, which shows it there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Spot {
-	/// The rows and the inspector of the layers of `Layer` showing a source.
-	Layer(Layer, String),
-	/// A scene's pad, by its name.
-	Pad(String),
+	/// The rows and the inspector of the layers of a list showing a source.
+	Layer(LayerId, String),
+	/// A scene's pad.
+	Pad(SceneId),
 	/// Add, over the stage.
 	Add,
 }
@@ -1034,7 +1056,7 @@ const FAULT: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug, PartialEq)]
 enum Selection {
 	Source(String),
-	Item(Layer, usize),
+	Item(Picked),
 }
 
 /// What a look editor sets on a selection.
@@ -1056,8 +1078,8 @@ impl Selection {
 					filters: video.filters,
 				})
 			}
-			Self::Item(layer, index) => {
-				let item = collection.items(layer)?.get(*index)?;
+			Self::Item(picked) => {
+				let item = picked.item(collection)?;
 				Some(Look {
 					crop: item.crop,
 					filters: item.filters.clone(),
@@ -1075,15 +1097,10 @@ impl Selection {
 		let Look { crop, filters } = look;
 		match self {
 			Self::Source(name) => draft.set_video(name, Some(Video { crop, filters })),
-			Self::Item(layer, index) => {
-				let item = draft
-					.collection()
-					.items(layer)
-					.and_then(|items| items.get(*index))
-					.cloned();
-				let item =
-					item.ok_or_else(|| moq_scene::Error::Conflict(format!("there is no layer {index} in {layer}")))?;
-				draft.set_item(layer, *index, Item { crop, filters, ..item })
+			Self::Item(picked) => {
+				let item = picked.item(draft.collection()).cloned();
+				let item = item.ok_or_else(|| moq_scene::Error::Conflict("the layer is gone".into()))?;
+				picked.set(draft, Item { crop, filters, ..item })
 			}
 		}
 	}
@@ -1098,10 +1115,9 @@ impl Selection {
 	fn describe(&self, collection: &Collection) -> String {
 		match self {
 			Self::Source(name) => format!("source `{name}`"),
-			Self::Item(layer, index) => {
-				let item = collection.items(layer).and_then(|items| items.get(*index));
-				let source = item.map_or("nothing", |item| item.source.as_str());
-				format!("`{source}` {}", place(layer))
+			Self::Item(picked) => {
+				let source = picked.item(collection).map_or("nothing", |item| item.source.as_str());
+				format!("`{source}` {}", place(collection, picked.layer))
 			}
 		}
 	}
@@ -1135,10 +1151,11 @@ impl Gestures {
 
 /// Where `layer`'s layers are, as an edit's label says it: in a scene, or
 /// always on top.
-fn place(layer: &Layer) -> String {
-	match &layer.scene {
-		Some(scene) => format!("in scene `{scene}`"),
-		None => "always on top".into(),
+fn place(collection: &Collection, layer: LayerId) -> String {
+	match collection.layer_by_id(layer) {
+		Some(Layer { scene: Some(scene) }) => format!("in scene `{scene}`"),
+		Some(Layer { scene: None }) => "always on top".into(),
+		None => "in a scene that is gone".into(),
 	}
 }
 
@@ -1223,27 +1240,25 @@ impl Panels {
 		}
 	}
 
-	/// Let go of a selected item, a drag, and a crop under way whose layer
-	/// Studio no longer edits: one of a scene that a pad, a hotkey, or opening
-	/// a scene off air took away from it, so a paste, the inspector, and the
-	/// picture never act on a scene the picture does not show; off air, the
-	/// always-on-top layers too, which are drawn on program. Called under every
-	/// lock that uses one, since a take can land between two.
+	/// [Follow](Picked::follow) the selected layer, or let go of it, a drag,
+	/// and a crop under way once Studio no longer edits it: an edit or an undo
+	/// removed it, or a pad, a hotkey, or opening a scene off air took its
+	/// scene away, so a paste, the inspector, and the picture never act on a
+	/// scene the picture does not show. Called under every lock that uses one,
+	/// since a take can land between two.
 	fn follow_reloads(&mut self, state: &State) {
-		let gone = self.selection.as_ref().is_some_and(|picked| match &picked.layer.scene {
-			Some(scene) => self.edited(state) != Some(scene.as_str()),
-			None => state.off_air().is_some(),
-		});
-		if gone {
-			self.selection = None;
-			self.drag = None;
-			self.moving = None;
-			self.cropping = false;
+		let Some(picked) = self.selection else { return };
+		let off_air = state.off_air().is_some();
+		match picked.follow(state.collection(), self.edited(state), off_air) {
+			Some(picked) => self.selection = Some(picked),
+			None => self.deselect_item(),
 		}
 	}
 
+	/// Undo the newest edit, keeping the selected layer while it is still
+	/// there; a drag under way ends, as it moves from where the layer was.
 	fn undo(&mut self) {
-		self.deselect_item();
+		self.drag = None;
 		let result = self.engine.state.lock().unwrap().undo();
 		self.report(result.map(|label| match label {
 			Some(label) => format!("undid: {label}"),
@@ -1251,8 +1266,9 @@ impl Panels {
 		}));
 	}
 
+	/// Redo the newest edit undone, as [`undo`](Self::undo) undoes one.
 	fn redo(&mut self) {
-		self.deselect_item();
+		self.drag = None;
 		let result = self.engine.state.lock().unwrap().redo();
 		self.report(result.map(|label| match label {
 			Some(label) => format!("redid: {label}"),
@@ -1296,21 +1312,7 @@ impl Panels {
 		(now.saturating_duration_since(fault.at) < FAULT).then_some(fault.text.as_str())
 	}
 
-	/// Keep a selected layer of `layer` on the one it named, now at `moved`'s
-	/// index, or deselect it if `moved` says it is gone.
-	fn follow(&mut self, layer: &Layer, moved: impl FnOnce(usize) -> Option<usize>) {
-		if let Some(picked) = &self.selection
-			&& picked.layer == *layer
-		{
-			self.selection = moved(picked.index).map(|index| Picked {
-				layer: layer.clone(),
-				index,
-			});
-		}
-	}
-
-	/// Deselect the layer, after an edit that may have moved any of them, and
-	/// let go of any drag and crop under way.
+	/// Deselect the layer, and let go of any drag and crop under way.
 	fn deselect_item(&mut self) {
 		self.selection = None;
 		self.drag = None;
@@ -1328,22 +1330,22 @@ impl Panels {
 
 	/// The layers Studio edits, and new sources go in: the scene open off
 	/// air's, or else the scene on program's. The always-on-top layers over
-	/// the program are [`Layer::top`].
-	fn scene(&self, state: &State) -> Result<Layer, String> {
+	/// the program are [`LayerId::Top`].
+	fn scene(&self, state: &State) -> Result<LayerId, String> {
 		match self.edited(state) {
-			Some(name) => Ok(Layer::scene(name)),
+			Some(scene) => Ok(LayerId::Scene(scene)),
 			None => Err("Take a scene to edit what it shows.".into()),
 		}
 	}
 
 	/// The scene Studio edits: the one open off air, or else the one on
 	/// program.
-	fn edited<'a>(&self, state: &'a State) -> Option<&'a str> {
+	fn edited(&self, state: &State) -> Option<SceneId> {
 		state.off_air().or_else(|| state.compositor.program_scene())
 	}
 
-	/// Open the scene called `scene` for editing off air, on Studio.
-	fn open_off_air(&mut self, scene: &str) -> anyhow::Result<()> {
+	/// Open `scene` for editing off air, on Studio.
+	fn open_off_air(&mut self, scene: SceneId) -> anyhow::Result<()> {
 		self.engine.state.lock().unwrap().open_off_air(scene)?;
 		self.page = Page::Studio;
 		Ok(())
@@ -1389,21 +1391,22 @@ impl Panels {
 		let mut spot = None;
 		let result = (|| match clip {
 			Clip::Items(items) => {
-				let layer = match &self.selection {
-					Some(picked) => picked.layer.clone(),
+				let into = match self.selection {
+					Some(picked) => picked.layer,
 					None => self.scene(&state).map_err(anyhow::Error::msg)?,
 				};
 				let dir = state.sources.context().dir.clone();
-				edit(&mut state, format!("Paste into {}", place(&layer)), None, |draft| {
-					draft.paste(&layer, &items, &dir)
-				})?;
+				let collection = state.collection();
+				let layer = collection.layer_by_id(into).context("the scene is gone")?;
+				let label = format!("Paste into {}", place(collection, into));
+				edit(&mut state, label, None, |draft| draft.paste(&layer, &items, &dir))?;
 				Ok(())
 			}
 			Clip::Filters(pasted) => {
-				let picked = self.selection.clone().context("select a layer to paste filters onto")?;
+				let picked = self.selection.context("select a layer to paste filters onto")?;
 				let item = picked.item(state.collection()).context("the selected layer is gone")?;
-				spot = Some(Spot::Layer(picked.layer.clone(), item.source.clone()));
-				let selection = picked.look();
+				spot = Some(Spot::Layer(picked.layer, item.source.clone()));
+				let selection = Selection::Item(picked);
 				let mut filters = selection
 					.filters(state.collection())
 					.context("the layer has no picture to filter")?;
@@ -1449,18 +1452,6 @@ impl Panels {
 					self.bound.remove(&name);
 				}
 			}
-		}
-	}
-
-	/// Keep a selected layer of the scene renamed from `from` selected.
-	fn renamed(&mut self, from: &str, to: &str) {
-		if let Some(Picked {
-			layer: Layer { scene: Some(scene) },
-			..
-		}) = &mut self.selection
-			&& scene == from
-		{
-			*scene = to.to_string();
 		}
 	}
 }
@@ -1574,22 +1565,16 @@ fn or_unknown(value: Option<String>) -> String {
 	value.unwrap_or_else(|| "-".into())
 }
 
-/// An edit the Scenes panel makes to the scene at an index.
+/// An edit a scene's pad makes to it.
 enum SceneAction {
-	Rename(usize, String),
-	/// From one index to the other, counted after the removal.
-	Move(usize, usize),
-	Remove(usize),
+	Rename(String),
+	/// Move it this many places along the strip.
+	Move(isize),
+	Remove,
 	/// Make it the scene the panic key cuts to, or stop.
-	Safe(usize, bool),
-}
-
-impl SceneAction {
-	fn index(&self) -> usize {
-		match self {
-			Self::Rename(index, _) | Self::Move(index, _) | Self::Remove(index) | Self::Safe(index, _) => *index,
-		}
-	}
+	Safe(bool),
+	/// A new scene after it showing the same sources.
+	Duplicate,
 }
 
 /// A strip of the mixer, which sends into audio scenes: a source's sound, or
@@ -1786,7 +1771,7 @@ fn color_ui(ui: &mut Ui, color: &mut moq_scene::Rgba) -> egui::Response {
 struct New {
 	name: String,
 	source: Source,
-	layer: Option<Layer>,
+	layer: Option<LayerId>,
 	/// Its picture's size, where the listing knew it.
 	size: Option<[u32; 2]>,
 }
@@ -1806,14 +1791,16 @@ fn add(state: &mut State, new: New) -> anyhow::Result<String> {
 		"there is already a source named `{name}`"
 	);
 	let heard = source.has_audio();
-	let placed = layer.filter(|_| source.has_video()).map(|layer| {
+	let placed = layer.filter(|_| source.has_video()).map(|into| {
+		let layer = state.collection().layer_by_id(into).context("the scene is gone")?;
 		let picture = add::Picture {
 			size,
 			..add::Picture::of(&source)
 		};
-		let (index, item) = add::put(state, &layer, &name, picture);
-		(layer, index, item)
+		let (index, item) = add::put(state, into, &name, picture);
+		anyhow::Ok((layer, index, item))
 	});
+	let placed = placed.transpose()?;
 	edit(state, format!("Add `{name}`"), None, |draft| {
 		draft.set_source(&name, Some(source))?;
 		if heard {
@@ -2004,24 +1991,17 @@ const REACH: f32 = 8.0;
 /// excluding `dragged`. A layer dragged in an
 /// off-air scene still snaps to the always-on-top ones because its preview
 /// draws them as the program will.
-fn others(state: &State, scene: Option<&str>, dragged: &Picked, format: Format) -> Vec<Rect> {
-	let mut rects = Vec::new();
-	let layers = scene.map(Layer::scene).into_iter().chain([Layer::top()]);
-	for shown in layers {
-		let items = portrayed(state.collection(), &shown, format);
-		for (at, item) in items.iter().enumerate() {
-			if item.visible && !(shown == dragged.layer && at == dragged.index) {
-				rects.push(item.rect);
-			}
-		}
-	}
-	rects
+fn others(state: &State, scene: Option<SceneId>, dragged: Id, format: Format) -> Vec<Rect> {
+	let layers = scene.map(LayerId::Scene).into_iter().chain([LayerId::Top]);
+	let items = layers.flat_map(|layer| portrayed(state.collection(), layer, format));
+	let others = items.filter(|item| item.visible && item.id != dragged);
+	others.map(|item| item.rect).collect()
 }
 
 /// `layer`'s layers at rest as `format`'s picture draws them, in order: each
 /// at its place there, and hidden unless shown there.
-fn portrayed(collection: &Collection, layer: &Layer, format: Format) -> Vec<Item> {
-	let items = collection.items(layer).unwrap_or_default().iter();
+fn portrayed(collection: &Collection, layer: LayerId, format: Format) -> Vec<Item> {
+	let items = collection.items_by_id(layer).unwrap_or_default().iter();
 	items.map(|item| collection.portrayed(item, format)).collect()
 }
 
@@ -2414,25 +2394,6 @@ impl Devices {
 mod tests {
 	use super::*;
 
-	/// A selection follows its layer as another moves past it in the list.
-	#[test]
-	fn a_reorder_moves_the_layers_between() {
-		let moved = |from, to| (0..5).map(|at| build::reordered(at, from, to)).collect::<Vec<_>>();
-		assert_eq!(moved(1, 3), [0, 3, 1, 2, 4], "to the front, the ones passed step back");
-		assert_eq!(
-			moved(3, 1),
-			[0, 2, 3, 1, 4],
-			"to the back, the ones passed step forward"
-		);
-		assert_eq!(moved(2, 2), [0, 1, 2, 3, 4]);
-		// Each layer lands on a place of its own.
-		for (from, to) in [(0, 4), (4, 0), (2, 3)] {
-			let mut places = moved(from, to);
-			places.sort();
-			assert_eq!(places, [0, 1, 2, 3, 4]);
-		}
-	}
-
 	/// A listing of a Mac withholding `blocked`, kept as a test's own.
 	fn withholding(blocked: Vec<Privacy>) -> Devices {
 		let withheld = || Err("withheld".to_string());
@@ -2566,9 +2527,10 @@ mod tests {
 			},
 		];
 		collection.validate().unwrap();
-		let picked = |index| Picked {
-			layer: Layer::scene("Scene"),
-			index,
+		let scene = &collection.scenes[0];
+		let picked = |index: usize| Picked {
+			layer: LayerId::Scene(scene.id),
+			item: scene.items[index].id,
 		};
 		let fitted = collection.placement(&collection.scenes[0].items[0], Format::Portrait);
 		let moved = picked(0).placed(&collection, Format::Landscape, rect(400.0), Crop::default());
@@ -2584,6 +2546,88 @@ mod tests {
 		assert_eq!(
 			(tall.rect, tall.portrait.map(|placed| placed.rect)),
 			(rect(40.0), Some(rect(0.0)))
+		);
+	}
+
+	/// The selected layer stays the one selected as layers are reordered,
+	/// added, and removed around it, its scene is moved and renamed, it goes
+	/// always on top and back, and any of that is undone and redone; it is let
+	/// go of only while it is not there, or not drawn where Studio edits.
+	#[test]
+	fn a_selection_follows_its_layer() {
+		let mut collection = Collection::new();
+		for name in ["cam", "logo", "chat"] {
+			let color = moq_scene::Rgba([255, 255, 255, 255]);
+			collection.sources.insert(name.into(), Source::Color { color });
+		}
+		let fill = Rect::fill(&collection.canvas);
+		collection.scenes[0].items = ["cam", "logo", "chat"].map(|name| Item::new(name, fill)).into();
+		collection.scenes.push(Scene::new("Other"));
+		let scene = collection.scenes[0].id;
+		let picked = Picked {
+			layer: LayerId::Scene(scene),
+			item: collection.scenes[0].items[1].id,
+		};
+		let mut history = moq_scene::History::new();
+		let mut at = vec![picked.at(&collection)];
+		let mut edit = |collection: &mut Collection, build: &dyn Fn(&mut Draft) -> Result<(), moq_scene::Error>| {
+			let mut draft = collection.draft("Edit");
+			build(&mut draft).unwrap();
+			let edit = draft.finish().unwrap();
+			collection.apply(&edit).unwrap();
+			history.record(edit, None);
+			let followed = picked.follow(collection, Some(scene), false);
+			at.push(followed.and_then(|picked| picked.at(collection)));
+			at.last().unwrap().clone()
+		};
+		let main = Layer::scene("Scene");
+		let moved = edit(&mut collection, &|draft| draft.move_item(&main, 0, 2));
+		assert_eq!(moved, Some((main.clone(), 0)), "the one behind went in front");
+		let moved = edit(&mut collection, &|draft| {
+			draft.insert_item(&main, 0, Item::new("logo", fill))
+		});
+		assert_eq!(moved, Some((main.clone(), 1)), "its twin went behind it");
+		let moved = edit(&mut collection, &|draft| draft.remove_item(&main, 0).map(drop));
+		assert_eq!(moved, Some((main.clone(), 0)), "and was removed");
+		// The other scene takes the name its own gives up.
+		let moved = edit(&mut collection, &|draft| {
+			draft.rename_scene(0, "Renamed")?;
+			draft.rename_scene(1, "Scene")?;
+			draft.move_scene(0, 1)
+		});
+		assert_eq!(moved, Some((Layer::scene("Renamed"), 0)));
+		let item = Item {
+			crop: Crop {
+				left: 0.5,
+				..Crop::default()
+			},
+			..picked.item(&collection).unwrap().clone()
+		};
+		edit(&mut collection, &|draft| picked.set(draft, item.clone()));
+		assert_eq!(collection.scenes[1].items[0].crop.left, 0.5, "an edit reaches it");
+		let renamed = Layer::scene("Renamed");
+		let moved = edit(&mut collection, &|draft| {
+			let item = draft.remove_item(&renamed, 0)?;
+			draft.insert_item(&Layer::top(), 0, item)
+		});
+		assert_eq!(moved, Some((Layer::top(), 0)));
+		assert_eq!(picked.follow(&collection, Some(scene), true), None, "drawn on program");
+		let gone = edit(&mut collection, &|draft| draft.remove_item(&Layer::top(), 0).map(drop));
+		assert_eq!(gone, None);
+
+		// Back to the start and forward again, one at a time and in jumps.
+		let last = at.len() - 1;
+		for position in (0..=last).rev().chain(0..=last).chain([2, 5, 0, last, 1]) {
+			history.seek(&mut collection, position).unwrap();
+			let followed = picked.follow(&collection, Some(scene), false);
+			let now = followed.and_then(|picked| picked.at(&collection));
+			assert_eq!(now, at[position], "after {position}");
+		}
+		let other = collection.scene_id("Other");
+		assert_eq!(
+			picked.follow(&collection, other, false),
+			None,
+			"another scene is edited"
 		);
 	}
 
@@ -2613,6 +2657,7 @@ mod tests {
 		let copy = build::scene_copy(&scene, "Interview copy".into());
 		assert_eq!(copy.name, "Interview copy");
 		assert_eq!(copy.items, scene.items, "at the same places in each picture");
+		assert_ne!(copy.id, scene.id);
 		assert_ne!(copy.items[0].id, scene.items[0].id);
 		assert!(!copy.recorded && !copy.safe);
 	}

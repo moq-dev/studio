@@ -68,10 +68,6 @@ Implementation steps:
 
 Validation: `just ci` and `just render-sw` pass.
 
-## Required
-
-- [Add runtime SceneId and migrate UI Picked selection to Id](/quest/m0/dev-quality/scene-id-and-picked.md) - moves `Compositor` scene references to `SceneId` before changing its stage and take API
-
 ## Related
 
 - [Decouple Engine state into actor, ArcSwap snapshot, and output ring](/quest/m1/perf/engine-actor-and-output-ring.md) - builds on the simplified `Compositor` off-air stage model

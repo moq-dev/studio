@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::Context;
+use moq_scene::SceneId;
 
 use crate::engine::air::QUITTING;
 use crate::engine::{Engine, OnAir, State};
@@ -325,7 +326,11 @@ impl Controls {
 	pub fn fire(self: &Arc<Self>, action: &Action) -> anyhow::Result<String> {
 		self.open()?;
 		match action {
-			Action::Scene(name) => take(&mut *self.editing()?, name),
+			Action::Scene(name) => {
+				let mut state = self.editing()?;
+				let scene = state.named(name)?;
+				take(&mut state, scene)
+			}
 			Action::Panic => {
 				let rooms = self.engine.rooms();
 				self.editing()?.panic(&rooms)
@@ -375,7 +380,7 @@ impl Controls {
 			Action::GoLive if self.engine.on_air() != OnAir::Off => Some("the program is already on air".into()),
 			Action::GoLive if self.going() => Some("already going live".into()),
 			Action::EndStream if self.engine.on_air().live().is_none() => Some("the program is not on air".into()),
-			Action::Scene(name) => collection.refuses(name),
+			Action::Scene(name) => state.named(name).err().map(|err| err.to_string()),
 			Action::Mute(name) if !collection.sources.contains_key(name) => {
 				Some(format!("there is no source `{name}`"))
 			}
@@ -710,11 +715,11 @@ pub(crate) fn sounds(state: &State, name: &str) -> bool {
 	state.sources.get(name).is_some_and(|feed| feed.strip().is_some())
 }
 
-/// Take the scene called `name` on program, under `state` locked by the
-/// caller, following any rename the window has yet to move its key through.
-pub fn take(state: &mut State, name: &str) -> anyhow::Result<String> {
-	let scene = state.take(name, kio::clock::Instant::now())?;
-	Ok(format!("took `{scene}`"))
+/// Take `scene` on program, under `state` locked by the caller.
+pub fn take(state: &mut State, scene: SceneId) -> anyhow::Result<String> {
+	state.take(scene, kio::clock::Instant::now())?;
+	let name = state.collection().scene_by_id(scene).map(|scene| &scene.name);
+	Ok(format!("took `{}`", name.context("the scene is gone")?))
 }
 
 #[cfg(test)]

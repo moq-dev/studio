@@ -254,8 +254,9 @@ impl Panels {
 			});
 		let title = {
 			let state = self.engine.state.lock().unwrap();
-			match self.edited(&state) {
-				Some(scene) => format!("Add to {scene}"),
+			let edited = self.edited(&state);
+			match edited.and_then(|scene| state.collection().scene_by_id(scene)) {
+				Some(scene) => format!("Add to {}", scene.name),
 				None => "Add".to_string(),
 			}
 		};
@@ -511,18 +512,20 @@ impl Panels {
 			);
 			return edit(state, format!("Hear `{name}`"), None, |draft| draft.hear(name));
 		}
-		let layer = match landing {
-			Some(landing) => landing.layer.clone(),
+		let into = match landing {
+			Some(landing) => landing.layer,
 			None => self.scene(state).map_err(|why| anyhow::anyhow!(why))?,
 		};
-		let (mut index, mut item) = put(state, &layer, name, picture);
+		let layer = collection.layer_by_id(into).context("the scene is gone")?;
+		let (mut index, mut item) = put(state, into, name, picture);
 		if let Some(landing) = landing {
 			item = dropped(collection, landing, name, picture);
 			index = collection.items(&layer).map_or(0, <[Item]>::len);
 		}
 		// Its sound joins the stream with it, as a new source's does.
 		let heard = source.has_audio();
-		edit(state, format!("Add `{name}` {}", super::place(&layer)), None, |draft| {
+		let label = format!("Add `{name}` {}", super::place(collection, into));
+		edit(state, label, None, |draft| {
 			draft.insert_item(&layer, index, item)?;
 			if heard {
 				draft.hear(name)?;
@@ -538,9 +541,9 @@ impl Panels {
 			Ok(name) => {
 				let state = self.engine.state.lock().unwrap();
 				let picked = self.scene(&state).ok().and_then(|layer| {
-					let items = state.collection().items(&layer)?;
-					let index = items.iter().rposition(|item| item.source == name)?;
-					Some(Picked { layer, index })
+					let mut items = state.collection().items_by_id(layer)?.iter().rev();
+					let item = items.find(|item| item.source == name)?.id;
+					Some(Picked { layer, item })
 				});
 				drop(state);
 				match picked {
@@ -693,7 +696,7 @@ impl Panels {
 		};
 		let mut shown = Vec::new();
 		for scene in &collection.scenes {
-			if Some(scene.name.as_str()) != edited {
+			if Some(scene.id) != edited {
 				let source = Source::Scene {
 					scene: scene.name.clone(),
 				};
@@ -1110,7 +1113,6 @@ impl Panels {
 					None,
 					|draft| draft.remove_source(&source),
 				);
-				self.deselect_item();
 				self.fail(Spot::Add, result);
 			}
 			Guest::Remove(name) => {
@@ -1121,11 +1123,7 @@ impl Panels {
 				let mut draft = state.collection().draft(format!("Remove `{name}` from scenes"));
 				let result = match room.take_off(&mut draft, &name) {
 					Ok(false) => Ok(()),
-					Ok(true) => {
-						// Removing items moves the ones after them.
-						self.deselect_item();
-						state.commit(draft, None)
-					}
+					Ok(true) => state.commit(draft, None),
 					Err(err) => Err(err.into()),
 				};
 				drop(state);
@@ -1662,14 +1660,14 @@ fn corner(among: &Among, shape: Option<f32>) -> moq_scene::Rect {
 /// layers as each picture draws them, under those always on top, in the
 /// landscape picture and, for a layer drawn in both, in the portrait one
 /// too, as [`both`] says, whichever picture is edited.
-pub(super) fn put(state: &State, layer: &Layer, name: &str, picture: Picture) -> (usize, Item) {
+pub(super) fn put(state: &State, layer: LayerId, name: &str, picture: Picture) -> (usize, Item) {
 	let collection = state.collection();
 	let canvas = collection.canvas;
 	let drawn = |format| {
 		let items = portrayed(collection, layer, format);
-		let pinned = match layer.scene.is_some() {
-			true => portrayed(collection, &Layer::top(), format),
-			false => Vec::new(),
+		let pinned = match layer {
+			LayerId::Scene(_) => portrayed(collection, LayerId::Top, format),
+			LayerId::Top => Vec::new(),
 		};
 		(items, pinned)
 	};
@@ -2442,7 +2440,7 @@ name = "Main"
 
 		let landing = |picture| {
 			let landing = super::super::drop::Landing {
-				layer: Layer::scene("Main"),
+				layer: LayerId::Scene(collection.scenes[0].id),
 				format: Format::Portrait,
 				canvas: collection.canvas.turned(),
 				at: [540.0, 960.0],
@@ -2468,7 +2466,7 @@ name = "Main"
 		collection.scenes.push(moq_scene::Scene::new("Guest"));
 		let guest = Source::Scene { scene: "Guest".into() };
 		let landing = super::super::drop::Landing {
-			layer: Layer::scene("Main"),
+			layer: LayerId::Scene(collection.scenes[0].id),
 			format: Format::Portrait,
 			canvas: collection.canvas.turned(),
 			at: [540.0, 960.0],

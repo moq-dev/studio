@@ -16,9 +16,9 @@ use crate::task::Task;
 async fn closing_refuses_every_action_until_given_back() {
 	let dir = tempfile::tempdir().unwrap();
 	let mut collection = red_canvas();
-	let main = collection.scenes[0].name.clone();
 	collection.scenes.push(moq_scene::Scene::new("Guest"));
 	collection.scenes[1].safe = true;
+	let [main, guest] = [0, 1].map(|index| collection.scenes[index].id);
 	let host = moq_scene::Source::Broadcast { path: "host".into() };
 	collection.sources.insert("host".into(), host);
 	let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
@@ -79,7 +79,7 @@ async fn closing_refuses_every_action_until_given_back() {
 	};
 	let shown = || {
 		let state = engine.state.lock().unwrap();
-		let program = state.compositor.program_scene().unwrap().to_string();
+		let program = state.compositor.program_scene().unwrap();
 		(program, state.collection().clone())
 	};
 
@@ -102,7 +102,7 @@ async fn closing_refuses_every_action_until_given_back() {
 	// Given back, such as when the show cannot be saved, the same keys act.
 	controls.release_close();
 	assert_eq!(press(codes[0]).unwrap(), "took `Guest`");
-	assert_eq!(shown().0, "Guest");
+	assert_eq!(shown().0, guest);
 	assert_eq!(controls.fire(&Action::Mute("host".into())).unwrap(), "muted `host`");
 
 	drop(controls);

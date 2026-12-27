@@ -63,7 +63,7 @@ impl Panels {
 		let engine = self.engine.clone();
 		let mut state = engine.state.lock().unwrap();
 		self.follow_reloads(&state);
-		let Some(picked) = self.selection.clone() else { return };
+		let Some(picked) = self.selection else { return };
 		let collection = state.collection();
 		if !collection.portrait {
 			return;
@@ -116,9 +116,9 @@ impl Panels {
 		}
 		let name = item.source.clone();
 		let shown = shown(&item, format);
-		let spot = Spot::Layer(picked.layer.clone(), name.clone());
+		let spot = Spot::Layer(picked.layer, name.clone());
 		let result = edit(&mut state, shown_label(&name, format), None, |draft| {
-			draft.set_item(&picked.layer, picked.index, shown)
+			picked.set(draft, shown)
 		});
 		drop(state);
 		self.fail(spot, result);

@@ -61,4 +61,3 @@ Validation: `just ci` passes with the new `TransientUi` reset tests.
 ## Related
 
 - [Add kit egui interaction guardrails and centralized InputOwner](/quest/m0/dev-quality/kit-guardrails-and-input-owner.md) - sibling egui guardrail quest
-- [Add runtime SceneId and migrate UI Picked selection to Id](/quest/m0/dev-quality/scene-id-and-picked.md) - keeps valid selection stable across normal edits without manual index chasing

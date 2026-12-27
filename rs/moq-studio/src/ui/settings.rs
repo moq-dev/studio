@@ -692,7 +692,6 @@ impl Panels {
 				});
 				if result.is_ok() {
 					self.controls.mods.set(Mod::Formats, false);
-					self.deselect_item();
 				}
 				result
 			}
@@ -702,19 +701,12 @@ impl Panels {
 					canvas.width, canvas.height, canvas.framerate
 				);
 				// Only a landscape canvas goes out in portrait too.
-				let turning_off = canvas.height >= canvas.width && state.collection().portrait;
-				let result = edit(&mut state, label, None, |draft| {
+				edit(&mut state, label, None, |draft| {
 					if canvas.height >= canvas.width {
 						draft.set_portrait(false)?;
 					}
 					draft.set_canvas(canvas)
-				});
-				// As turning Both off does, it removes the layers shown only in
-				// portrait, which may move the selected layer's index.
-				if result.is_ok() && turning_off {
-					self.deselect_item();
-				}
-				result
+				})
 			}
 		};
 		drop(state);
@@ -731,11 +723,6 @@ impl Panels {
 		};
 		let result = edit(&mut state, label.to_string(), None, |draft| draft.set_portrait(on));
 		drop(state);
-		// Turned off, the layers shown only in portrait go, which may move
-		// the selected layer's index.
-		if result.is_ok() && !on {
-			self.deselect_item();
-		}
 		self.check(result);
 	}
 
@@ -774,7 +761,6 @@ impl Panels {
 			ui.close();
 			let result = state.seek(seek);
 			drop(state);
-			self.deselect_item();
 			self.check(result);
 		}
 	}
@@ -932,7 +918,7 @@ impl Panels {
 	fn recorded_scene(&mut self, ui: &mut Ui) {
 		let engine = self.engine.clone();
 		let mut state = engine.state.lock().unwrap();
-		let current = state.collection().recorded().map(str::to_string);
+		let current = state.collection().recorded().map(|scene| scene.name.clone());
 		let scenes = state.collection().scenes.iter();
 		let names: Vec<String> = scenes.map(|scene| scene.name.clone()).collect();
 		let mut picked = current.clone();

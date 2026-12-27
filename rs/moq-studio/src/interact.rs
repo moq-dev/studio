@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use kio::clock::Instant;
 use moq_scene::browser::{Button, Input, Modifiers};
-use moq_scene::{Collection, Crop, Item, Layer, Rect, Source};
+use moq_scene::{Collection, Crop, Id, Item, LayerId, Rect, SceneId, Source};
 
 /// How close in time and space a press must follow the last to count toward a
 /// double or triple click.
@@ -39,11 +39,10 @@ struct Press {
 
 struct Capture {
 	page: String,
-	/// The pressed item, by its index among the scene's items then the top
-	/// layer's, since the same page can be in several.
-	slot: usize,
-	/// Where the pressed item placed the page, for when the slot no longer
-	/// shows it.
+	/// The pressed item, since the same page can be in several.
+	item: Id,
+	/// Where the pressed item placed the page, for when it no longer shows
+	/// it.
 	place: Place,
 	/// The last point the page heard, where a release lands that comes from
 	/// no pointer.
@@ -52,10 +51,10 @@ struct Capture {
 	held: Vec<Button>,
 }
 
-/// A point on one page, placed on the canvas by `place`, the item at `slot`.
+/// A point on one page, placed on the canvas by `place`, that of `item`.
 struct Hit {
 	page: String,
-	slot: usize,
+	item: Id,
 	place: Place,
 	x: i32,
 	y: i32,
@@ -71,18 +70,18 @@ struct Place {
 impl Interact {
 	/// Turn this frame's input over `image`, which shows `scene` of
 	/// `collection` at its size, under the top layer when it is the program's,
-	/// into what each page it touches should receive, by page name. With `only`, a layer by its
-	/// list and index, the pointer reaches that layer's page alone, through any
-	/// in front of it.
+	/// into what each page it touches should receive, by page name. With `only`,
+	/// a layer, the pointer reaches that layer's page alone, through any in
+	/// front of it.
 	pub fn update(
 		&mut self,
 		ui: &egui::Ui,
 		image: egui::Rect,
 		collection: &Collection,
-		scene: Option<&str>,
-		only: Option<(&Layer, usize)>,
+		scene: Option<SceneId>,
+		only: Option<Id>,
 	) -> Vec<(String, Input)> {
-		if scene.is_some_and(|name| collection.scene(name).is_none()) {
+		if scene.is_some_and(|scene| collection.scene_by_id(scene).is_none()) {
 			return Vec::new();
 		}
 		let size = collection.canvas;
@@ -104,7 +103,9 @@ impl Interact {
 		// pressed item shows it now.
 		let on_page = |capture: &Capture, pos: egui::Pos2| -> Option<(i32, i32)> {
 			let (x, y) = on_canvas(pos);
-			let item = shown(collection, scene).into_iter().nth(capture.slot);
+			let item = shown(collection, scene)
+				.into_iter()
+				.find(|item| item.id == capture.item);
 			let place = item
 				.filter(|item| item.source == capture.page)
 				.map_or(capture.place, |item| Place::of(collection, item));
@@ -196,7 +197,7 @@ impl Interact {
 					let target = match &self.captured {
 						Some(capture) => on_page(capture, pos).map(|(x, y)| Hit {
 							page: capture.page.clone(),
-							slot: capture.slot,
+							item: capture.item,
 							place: capture.place,
 							x,
 							y,
@@ -205,7 +206,7 @@ impl Interact {
 					};
 					let Some(Hit {
 						page,
-						slot,
+						item,
 						place,
 						x,
 						y,
@@ -224,7 +225,7 @@ impl Interact {
 					}
 					let capture = self.captured.get_or_insert_with(|| Capture {
 						page: page.clone(),
-						slot,
+						item,
 						place,
 						at: (x, y),
 						held: Vec::new(),
@@ -418,45 +419,25 @@ impl Interact {
 	}
 }
 
-/// The items of `scene`, given as a scene's name and how long it has been on,
-/// The items of the scene, then the top layer, back to front.
-fn shown<'a>(collection: &'a Collection, scene: Option<&str>) -> Vec<&'a Item> {
-	layers(scene)
-		.flat_map(|layer| collection.items(&layer).unwrap_or_default())
+/// The items of `scene`, then of the top layer, back to front.
+fn shown(collection: &Collection, scene: Option<SceneId>) -> Vec<&Item> {
+	let layers = scene.map(LayerId::Scene).into_iter().chain([LayerId::Top]);
+	layers
+		.flat_map(|layer| collection.items_by_id(layer).unwrap_or_default())
 		.collect()
-}
-
-fn layers(scene: Option<&str>) -> impl Iterator<Item = Layer> {
-	scene.map(Layer::scene).into_iter().chain([Layer::top()])
-}
-
-/// Where the item at `index` of `layer` is among those [`shown`] draws, if
-/// it is drawn.
-fn slot(collection: &Collection, scene: Option<&str>, layer: &Layer, index: usize) -> Option<usize> {
-	let mut before = 0;
-	for drawn in layers(scene) {
-		let items = collection.items(&drawn).unwrap_or_default();
-		if drawn == *layer {
-			return (index < items.len()).then_some(before + index);
-		}
-		before += items.len();
-	}
-	None
 }
 
 /// The topmost visible browser source at canvas point (`x`,
 /// `y`) in `scene` and the top layer over it, as [`shown`] places
 /// them, and the point on its page.
-fn page_at(collection: &Collection, scene: Option<&str>, only: Option<(&Layer, usize)>, x: f32, y: f32) -> Option<Hit> {
-	let only = only.map(|(layer, index)| slot(collection, scene, layer, index));
+fn page_at(collection: &Collection, scene: Option<SceneId>, only: Option<Id>, x: f32, y: f32) -> Option<Hit> {
 	let items = shown(collection, scene);
 	items
 		.iter()
-		.enumerate()
 		.rev()
-		.filter(|(_, item)| item.visible)
-		.filter(|(at, _)| only.is_none_or(|only| only == Some(*at)))
-		.find_map(|(slot, item)| {
+		.filter(|item| item.visible)
+		.filter(|item| only.is_none_or(|only| only == item.id))
+		.find_map(|item| {
 			let rect = item.rect;
 			let inside = x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height;
 			if !inside {
@@ -467,7 +448,7 @@ fn page_at(collection: &Collection, scene: Option<&str>, only: Option<(&Layer, u
 			let (x, y) = scale(collection, page, place, x, y)?;
 			Some(Hit {
 				page: page.to_string(),
-				slot,
+				item: item.id,
 				place,
 				x,
 				y,
@@ -642,12 +623,11 @@ mod tests {
 			items: vec![Item::new("chat", Rect::fill(&collection.canvas))],
 			..Scene::new("Main")
 		}];
-		let layer = Layer::scene("Main");
+		let (main, chat) = (collection.scenes[0].id, collection.scenes[0].items[0].id);
 		let mut harness = Harness::new_ui_state(
 			|ui, (interact, sent): &mut (Interact, Vec<(String, Input)>)| {
 				let image = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 360.0));
-				let scene = Some("Main");
-				sent.extend(interact.update(ui, image, &collection, scene, Some((&layer, 0))));
+				sent.extend(interact.update(ui, image, &collection, Some(main), Some(chat)));
 				egui::Area::new(egui::Id::new("banner"))
 					.fixed_pos(egui::pos2(100.0, 100.0))
 					.show(ui.ctx(), |ui| ui.button("Stop"));
@@ -701,7 +681,7 @@ mod tests {
 			items: vec![item("alerts", fill, true), item("chat", corner, true)],
 			..Scene::new("Main")
 		}];
-		let main = Some("Main");
+		let main = Some(collection.scenes[0].id);
 		let at =
 			|collection: &Collection, x, y| page_at(collection, main, None, x, y).map(|hit| (hit.page, hit.x, hit.y));
 
@@ -714,14 +694,14 @@ mod tests {
 			Some(("alerts".into(), 716, 377)),
 			"a hidden page takes no input"
 		);
-		assert!(page_at(&collection, Some("Other"), None, 1.0, 1.0).is_none());
+		assert!(page_at(&collection, Some(SceneId::fresh()), None, 1.0, 1.0).is_none());
 
 		// Interacting with one layer's page passes input to it alone, even
 		// where another page is over it.
 		collection.scenes[0].items[1].visible = true;
-		let layer = Layer::scene("Main");
-		let only = |collection: &Collection, index, x, y| {
-			page_at(collection, main, Some((&layer, index)), x, y).map(|hit| (hit.page, hit.x, hit.y))
+		let only = |collection: &Collection, index: usize, x, y| {
+			let item = collection.scenes[0].items[index].id;
+			page_at(collection, main, Some(item), x, y).map(|hit| (hit.page, hit.x, hit.y))
 		};
 		assert_eq!(
 			only(&collection, 0, 1720.0, 680.0),
@@ -734,7 +714,10 @@ mod tests {
 		collection.scenes[0].items[0] = item("chat", fill, true);
 		assert_eq!(only(&collection, 0, 1720.0, 680.0), Some(("chat".into(), 358, 503)));
 		assert_eq!(only(&collection, 1, 1720.0, 680.0), Some(("chat".into(), 200, 400)));
-		assert_eq!(only(&collection, 2, 1720.0, 680.0), None, "no such layer");
+		assert!(
+			page_at(&collection, main, Some(Id::fresh()), 1720.0, 680.0).is_none(),
+			"no such layer"
+		);
 		collection.scenes[0].items[0] = item("alerts", fill, true);
 		collection.scenes[0].items[1].visible = false;
 
@@ -793,7 +776,7 @@ mod tests {
 		};
 		let mut delivered = Vec::new();
 		let mut output = ctx.run_ui(input, |ui| {
-			delivered = interact.update(ui, image, collection, Some("Main"), None);
+			delivered = interact.update(ui, image, collection, Some(collection.scenes[0].id), None);
 		});
 		// Nothing renders, so the font atlas egui uploaded goes nowhere.
 		output.textures_delta.clear();
