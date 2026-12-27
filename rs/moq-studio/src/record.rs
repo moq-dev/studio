@@ -511,14 +511,34 @@ impl Stream for Listing {
 		}
 		let closing = *self.closing.borrow();
 		loop {
+			let mut allow_audio = false;
 			let snapshot = if self.pending.is_some() {
-				match self.video_failed.poll(waiter, |failed| Poll::Ready(**failed)) {
-					Poll::Ready(Ok(true)) | Poll::Ready(Err(_)) => self.pending.take(),
-					Poll::Ready(Ok(false)) | Poll::Pending => return Poll::Pending,
+				match self.catalog.poll_next(waiter) {
+					Poll::Ready(snapshot) => match snapshot? {
+						Some(snapshot) => Some(snapshot),
+						None => {
+							allow_audio = true;
+							self.pending.take()
+						}
+					},
+					Poll::Pending => {
+						let failed = self
+							.video_failed
+							.poll(waiter, |failed| if **failed { Poll::Ready(()) } else { Poll::Pending });
+						if closing || matches!(failed, Poll::Ready(Ok(())) | Poll::Ready(Err(_))) {
+							allow_audio = true;
+							self.pending.take()
+						} else {
+							return Poll::Pending;
+						}
+					}
 				}
 			} else {
 				match self.catalog.poll_next(waiter) {
-					Poll::Ready(snapshot) => snapshot?,
+					Poll::Ready(snapshot) => match snapshot? {
+						Some(snapshot) => Some(snapshot),
+						None => return Poll::Ready(Ok(None)),
+					},
 					Poll::Pending => {
 						if closing
 							&& self.last.as_ref().is_some_and(|last| {
@@ -533,6 +553,9 @@ impl Stream for Listing {
 			let Some(moq_json::Timed { value: listing, at }) = snapshot else {
 				return Poll::Ready(Ok(None));
 			};
+			if !listing.video.renditions.is_empty() {
+				self.pending = None;
+			}
 			// Wait through a completely empty rollover catalog. If video remains
 			// unavailable after the old segment, an audio-only file is still a
 			// useful recording and keeps the written media visible.
@@ -542,14 +565,15 @@ impl Stream for Listing {
 			{
 				continue;
 			}
-			if self.last.is_none() && !closing && listing.video.renditions.is_empty() {
+			if self.last.is_none() && !closing && !allow_audio && listing.video.renditions.is_empty() {
 				// A replacement catalog is normally audio-only for the short
 				// interval while the new video probe runs. Keep waiting so a
 				// crash cannot make the continued file permanently audio-only.
 				// Accept audio alone only after the probe has reported failure.
 				if matches!(
-					self.video_failed.poll(waiter, |failed| Poll::Ready(**failed)),
-					Poll::Ready(Ok(false)) | Poll::Pending
+					self.video_failed
+						.poll(waiter, |failed| if **failed { Poll::Ready(()) } else { Poll::Pending }),
+					Poll::Pending
 				) {
 					self.pending = Some(moq_json::Timed::new(listing, at));
 					continue;

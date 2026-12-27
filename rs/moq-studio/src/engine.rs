@@ -5,7 +5,7 @@
 //! the program, on air or not.
 //!
 //! Threads:
-//! - **program** draws preview and program once per canvas frame and hands each
+//! - **program** draws the off-air stage and program once per canvas frame and hands each
 //!   to each rendition's encoder its gate lets encode, scaled to the rendition
 //!   and stamped with the program clock.
 //! - **audio** advances the audio bus, and with it each audio scene's mix, on
@@ -99,7 +99,7 @@ impl Gpu {
 		})
 	}
 
-	/// egui's renderer on this device, so the window's preview and program
+	/// egui's renderer on this device, so the window's off-air stage and program
 	/// reach the screen without leaving the GPU.
 	pub fn egui(&self) -> eframe::egui_wgpu::WgpuConfiguration {
 		eframe::egui_wgpu::WgpuConfiguration {
@@ -133,7 +133,7 @@ pub struct State {
 	/// edit can be undone.
 	collection: Collection,
 	history: History,
-	/// How many times the preview was taken to program in tests.
+	/// Counts cuts and transitions so tests can detect duplicate takes.
 	#[cfg(test)]
 	pub takes: u64,
 	pub sources: Sources,
@@ -242,7 +242,7 @@ impl State {
 
 	/// Make `collection` the one drawn, once the compositor fits its canvas,
 	/// by the changes that made `renames`, oldest first. Any scene it lacks is
-	/// dropped from preview and program. Refuse one that lacks a scene on air.
+	/// dropped from off-air and program. Refuse one that lacks a scene on air.
 	fn adopt(
 		&mut self,
 		collection: Collection,
@@ -331,7 +331,7 @@ impl State {
 		self.compositor.end_transition();
 	}
 
-	/// Take the preview to program by `transition`, starting at `now`; see
+	/// Take `scene` to program by `transition`, starting at `now`; see
 	/// [`Compositor::transition`].
 	pub fn transition(
 		&mut self,
@@ -363,8 +363,7 @@ impl State {
 		self.transition(Some(scene), transition, now)
 	}
 
-	/// The scene open for editing off air, if one is: the one in preview,
-	/// unless it is the one on program.
+	/// The scene open for editing off air, if one is.
 	pub fn off_air(&self) -> Option<SceneId> {
 		self.compositor.off_air()
 	}
@@ -963,7 +962,7 @@ impl Engine {
 		});
 		let mut compositor = Compositor::new(&gpu.device, &gpu.queue, collection.canvas)?;
 		compositor.fit(&collection)?;
-		// The first scene that can go on program starts there, and in preview.
+		// The first scene that can go on program starts there.
 		let first = collection
 			.scenes
 			.iter()
@@ -1516,18 +1515,22 @@ impl Engine {
 		} else {
 			&program_stats.renditions[Role::Canvas as usize]
 		};
+		let mut program = video(
+			program_stats,
+			program_load,
+			program_load
+				.error()
+				.or_else(|| program_stats.error())
+				.or_else(|| stats.error()),
+		);
+		if shared_program {
+			program.watched |= stats.video.watched.load(Ordering::Relaxed);
+		}
 		// The program's output stops with the audio too.
 		health::Local {
 			rendered: stats.rendered.load(Ordering::Relaxed),
 			render_error: stats.render_error(),
-			program: video(
-				program_stats,
-				program_load,
-				program_load
-					.error()
-					.or_else(|| program_stats.error())
-					.or_else(|| stats.error()),
-			),
+			program,
 			portrait: stats
 				.portrait()
 				.map(|portrait| video(&portrait, &portrait.renditions[Role::Canvas as usize], portrait.error())),
@@ -2395,7 +2398,7 @@ impl Line {
 	fn feed(&mut self, program: Option<&wgpu::Texture>, drawn: Canvas, timestamp: Option<moq_net::Timestamp>) {
 		let renditions = &self.renditions;
 		let video = &renditions.video;
-		let requested = renditions.retry.swap(false, Ordering::AcqRel);
+		let requested = renditions.retry.load(Ordering::Acquire);
 		if requested {
 			self.settled = false;
 		}
@@ -2439,6 +2442,7 @@ impl Line {
 			}
 		}
 		if self.probing.is_none() && !self.settled {
+			let requested = renditions.retry.swap(false, Ordering::AcqRel);
 			if renditions.record
 				&& !renditions.forced.load(Ordering::Acquire)
 				&& !renditions.recording_watched.load(Ordering::Acquire)
@@ -3921,8 +3925,7 @@ pub(crate) mod tests {
 			assert!(!state.compositor.transitioning(), "a cut, at once");
 			assert_eq!(state.takes, takes + 5);
 		}
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
+		shutdown_engine(engine).await;
 	}
 
 	/// Two scenes that swap names keep their places, one on program in a
@@ -3979,8 +3982,7 @@ pub(crate) mod tests {
 			state.take(main, kio::clock::now()).unwrap();
 			assert_eq!(staged(&state), (Some(main), None));
 		}
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
+		shutdown_engine(engine).await;
 	}
 
 	/// Any scene opens off air and stays
@@ -4010,6 +4012,13 @@ pub(crate) mod tests {
 			let now = kio::clock::now();
 			let takes = state.takes;
 			assert_eq!(state.off_air(), None);
+
+			// Panic without a safe scene leaves an off-air edit staged.
+			state.open_off_air(guest).unwrap();
+			let said = state.panic(&[]).unwrap();
+			assert!(said.ends_with("no scene is marked safe to cut to"));
+			assert_eq!(state.off_air(), Some(guest));
+			state.back_to_live();
 
 			state.open_off_air(guest).unwrap();
 			assert_eq!(state.off_air(), Some(guest));
@@ -4119,8 +4128,7 @@ pub(crate) mod tests {
 		let err = controls.fire(&silent).unwrap_err();
 		assert_eq!(format!("{err:#}"), "`red` has no sound");
 		assert!(!engine.state.lock().unwrap().collection().audio.contains_key("red"));
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
+		shutdown_engine(engine).await;
 	}
 
 	/// The panic key's edit mutes each microphone and each source playing a
@@ -4518,11 +4526,7 @@ pub(crate) mod tests {
 		.expect("the portrait renditions end");
 		assert_eq!(engine.stats.sessions.open(), 1, "the shared private encoder remains");
 		assert!(engine.stats.portrait().is_none());
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		shutdown_engine(engine).await;
 		program_ended.await.expect("the program video finishes");
 		kio::clock::timeout(TIMEOUT, async {
 			while catalogs.next().await.expect("the catalog finishes").is_some() {}
@@ -4839,12 +4843,9 @@ pub(crate) mod tests {
 			"both hear the tone within a block of the bus: {heard:?} and {also:?}"
 		);
 
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
-		let failed = engine.stats.error();
+		let stats = engine.stats.clone();
+		shutdown_engine(engine).await;
+		let failed = stats.error();
 		assert!(failed.is_none(), "{failed:?}");
 	}
 
@@ -5152,11 +5153,8 @@ pub(crate) mod tests {
 		let mut listed = moq_mux::catalog::Consumer::<()>::new(&broadcast, msf)
 			.await
 			.expect("the MSF catalog");
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		let stats = engine.stats.clone();
+		shutdown_engine(engine).await;
 		kio::clock::timeout(TIMEOUT, async {
 			while let Some(mut group) = sound.recv_group().await.expect("the audio finishes") {
 				while group.read_frame().await.expect("the audio finishes").is_some() {}
@@ -5166,7 +5164,7 @@ pub(crate) mod tests {
 		.await
 		.expect("the audio and the MSF catalog end");
 		ended(catalogs, video).await;
-		let failed = engine.stats.error();
+		let failed = stats.error();
 		assert!(failed.is_none(), "{failed:?}");
 	}
 
@@ -5319,10 +5317,7 @@ pub(crate) mod tests {
 		.expect("the program draws on off air");
 		assert_eq!(engine.on_air(), OnAir::Off);
 		assert_eq!(engine.stats.sessions.open(), 0, "no encoder runs off air");
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		shutdown_engine(engine).await;
 	}
 
 	/// Ending the stream ends the program's video and then its catalog cleanly
@@ -5366,11 +5361,9 @@ pub(crate) mod tests {
 		engine.go_live(destination).await.expect("the studio goes live again");
 		let (_, _, again) = routed(&routes, "studio").await;
 		assert!(!again.video.renditions.is_empty(), "the program is announced anew");
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
-		let failed = engine.stats.error();
+		let stats = engine.stats.clone();
+		shutdown_engine(engine).await;
+		let failed = stats.error();
 		assert!(failed.is_none(), "{failed:?}");
 	}
 
@@ -5405,10 +5398,7 @@ pub(crate) mod tests {
 			.expect_err("nothing answers");
 		assert!(format!("{refused:#}").contains("127.0.0.1:9"), "{refused:#}");
 		assert_eq!(engine.on_air(), OnAir::Off);
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		shutdown_engine(engine).await;
 	}
 
 	/// A live failover relay funds the program when the preferred relay cannot
@@ -5534,7 +5524,7 @@ pub(crate) mod tests {
 		hung_up(&watched).await;
 		let refused = going.await.unwrap().expect_err("the go-live is given up");
 		assert_eq!(refused.to_string(), air::QUITTING);
-		engine.release().await.expect("nothing holds the engine");
+		shutdown_engine(engine).await;
 	}
 
 	/// The engine stopping at any stage of a go-live refuses it, before it
@@ -5585,12 +5575,9 @@ pub(crate) mod tests {
 			assert!(engine.stats.grants.lock().unwrap().is_empty(), "{at:?}");
 			assert_eq!(engine.stats.sessions.open(), 0, "{at:?}");
 			assert!(engine.on_air_program.borrow().is_none(), "{at:?}");
-			kio::clock::timeout(TIMEOUT, engine.close())
-				.await
-				.expect("the studio closes");
 			// The stream's audio and its encode threads each hold these.
 			let stats = Arc::downgrade(&engine.stats);
-			engine.release().await.expect("nothing holds the engine");
+			shutdown_engine(engine).await;
 			assert_eq!(stats.strong_count(), 0, "{at:?} leaves something running");
 		}
 	}
@@ -5617,6 +5604,7 @@ pub(crate) mod tests {
 			.expect("the studio closes");
 		assert!(engine.watched().is_empty(), "nothing is watched");
 		hung_up(&watched).await;
+		shutdown_engine(engine).await;
 	}
 
 	/// The engine stopping gives up the wait for an encoder check, and a show
@@ -5661,10 +5649,7 @@ pub(crate) mod tests {
 		}
 		assert!(controls.follow_relays().is_none(), "no follow once stopped");
 		drop(controls);
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
-		engine.release().await.expect("nothing holds the engine");
+		shutdown_engine(engine).await;
 	}
 
 	/// A go-live, from a hotkey as from GO LIVE, waits out an encoder check
@@ -5734,9 +5719,7 @@ pub(crate) mod tests {
 			url: connect.clone(),
 		}]);
 		assert!(engine.watched().is_empty(), "no relay is watched once stopped");
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		shutdown_engine(engine).await;
 	}
 
 	/// A follow that can set up none of the show's relays, such as a relay
@@ -5857,10 +5840,7 @@ pub(crate) mod tests {
 		})
 		.await;
 		assert!(followed.is_ok(), "watched {:?}", engine.watched());
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		shutdown_engine(engine).await;
 	}
 
 	/// Closing the sessions as ending the stream does delivers the tail of every finished
@@ -6102,5 +6082,6 @@ pub(crate) mod tests {
 		engine.stop();
 		assert!(engine.state.lock().unwrap().camera().is_none());
 		assert!(crate::vcam::drain_closing(Duration::ZERO), "both cameras ended");
+		shutdown_engine(engine).await;
 	}
 }

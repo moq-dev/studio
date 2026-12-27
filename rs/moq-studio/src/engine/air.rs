@@ -324,6 +324,7 @@ pub(super) struct LiftScope {
 	shared: Option<Shared>,
 	audio_track: Option<String>,
 	pub(super) audio: Option<tokio::task::JoinHandle<()>>,
+	forced: Option<Arc<AtomicBool>>,
 	stats: Arc<Stats>,
 }
 
@@ -349,8 +350,14 @@ impl LiftScope {
 			shared: None,
 			audio_track: None,
 			audio: None,
+			forced: None,
 			stats,
 		}
+	}
+
+	fn force(&mut self, renditions: &Renditions) {
+		renditions.set_forced(true);
+		self.forced = Some(renditions.forced.clone());
 	}
 
 	pub(super) fn register_audio(&mut self, track: String, grant: bandwidth::Consumer) {
@@ -370,6 +377,9 @@ impl LiftScope {
 
 impl Drop for LiftScope {
 	fn drop(&mut self) {
+		if let Some(forced) = &self.forced {
+			forced.store(false, Ordering::Relaxed);
+		}
 		if let Some(audio) = &self.audio {
 			audio.abort();
 		}
@@ -966,7 +976,7 @@ impl Engine {
 		let control = match existing.clone() {
 			Some(control) if private.control_ready.borrow().is_some() => control,
 			_ => {
-				private.set_forced(true);
+				scope.force(&private);
 				// An existing control belongs to the current ladder. Forcing it
 				// open is enough, and avoids replacing its track while this
 				// publication is being attached. A retry is needed only when the
@@ -1032,7 +1042,11 @@ impl Engine {
 			retry_requested: false,
 		};
 		scope.shared = Some(shared);
-		self.program.recording_video.set_forced(!on_demand);
+		if on_demand {
+			self.program.recording_video.set_forced(false);
+		} else {
+			scope.force(&self.program.recording_video);
+		}
 		if let Err(err) = control.send(EncoderCommand::Attach {
 			id,
 			producer: Box::new(full_producer),
