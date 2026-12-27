@@ -112,6 +112,11 @@ impl Follow {
 	pub fn poll_read(&mut self, waiter: &kio::Waiter) -> Poll<Option<Block>> {
 		let block = ready!(self.poll_next(waiter));
 		if let Some(block) = &block {
+			// Zero before the first block, which starts wherever the bus is.
+			if self.end != 0 && block.position > self.end {
+				let frames = block.position - self.end;
+				tracing::warn!(frames, "an output skipped audio: it or the audio clock stalled");
+			}
 			self.end = block.position + block.frames() as u64;
 		}
 		Poll::Ready(block)

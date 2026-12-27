@@ -258,6 +258,10 @@ pub struct Context {
 	pub grants: Option<crate::Grants>,
 }
 
+/// The most a [`Mixer`] mixes at once as it catches up: how often the program's
+/// audio clock advances it.
+const BLOCK: Duration = Duration::from_millis(10);
+
 /// Advances a bus sample-exact on the clock from its start, as the clock's
 /// owner moves it, telling the sources how far it has mixed.
 pub struct Mixer {
@@ -282,10 +286,37 @@ impl Mixer {
 		self.update(|driver| driver.advance(frames));
 	}
 
-	/// Jump the bus forward without publishing blocks, as the clock does after
-	/// a discontinuity such as host sleep.
-	pub fn skip(&mut self, frames: u64) {
-		self.update(|driver| driver.skip(frames));
+	/// Mix up to `elapsed` past the bus's start at `rate`, the bus's own, as
+	/// the clock does. Counting from the start never accumulates rounding.
+	///
+	/// A clock that stalled first mixes [`bus::REACH`](moq_audio::bus::REACH),
+	/// the furthest ahead a sound is handed over, so what was handed over before
+	/// the stall still sounds at its moment. That is also as much as a
+	/// [`Reader`](moq_audio::bus::Reader) keeps, so one that kept up until then
+	/// reads it all. The rest of the stall, such as while the host slept, is
+	/// jumped without publishing blocks, which bounds the work.
+	pub fn advance_to(&mut self, elapsed: Duration, rate: u32) {
+		let samples = |time: Duration| {
+			u64::try_from(time.as_nanos() * u128::from(rate) / 1_000_000_000)
+				.expect("audio clock exceeds the bus position")
+		};
+		let behind = samples(elapsed).saturating_sub(self.position());
+		let mut queued = behind.min(samples(moq_audio::bus::REACH));
+		let gap = behind - queued;
+		let block = samples(BLOCK).max(1);
+		while queued > 0 {
+			let step = queued.min(block);
+			self.advance(step as usize);
+			queued -= step;
+		}
+		if gap > 0 {
+			self.update(|driver| driver.skip(gap));
+			tracing::warn!(
+				stalled_ms = u128::from(behind) * 1_000 / u128::from(rate),
+				skipped_ms = u128::from(gap) * 1_000 / u128::from(rate),
+				"skipped audio after the audio clock stalled"
+			);
+		}
 	}
 
 	// Hold the position's lock so no source writes between reading it and
@@ -1681,8 +1712,10 @@ impl Driver {
 	/// `begin`, or as soon as the bus can sound it, as part of the feed's
 	/// `play`.
 	///
-	/// Each sound is handed to the bus [`WRITE_LEAD`] ahead of its moment, and
-	/// each picture to `shows` then too, to show at the same moment.
+	/// It begins [`WRITE_LEAD`] after its first picture and sound are decoded.
+	/// Each picture is handed to `shows` that long ahead of its moment, and each
+	/// sound to the bus as soon as the bus holds it, so this driver may stall
+	/// for most of [`bus::REACH`](moq_audio::bus::REACH) before the clip skips.
 	///
 	/// Returns where it ends, once all is handed over and the lead before the
 	/// end has come, so a loop's next play hands its own first over
@@ -1740,12 +1773,28 @@ impl Driver {
 		}
 		// A cut's play begins after the last picture already published, even
 		// one cut off before it showed, so the track's time never repeats.
-		let begin = begin.unwrap_or_else(|| {
+		let stamped = own.stamped;
+		let soonest = || {
 			let soonest = kio::clock::now().saturating_add(WRITE_LEAD);
-			own.stamped.map_or(soonest, |stamped| {
+			stamped.map_or(soonest, |stamped| {
 				soonest.max(stamped.saturating_add(Duration::from_millis(1)))
 			})
-		});
+		};
+		// Its first sound is on the bus before anything says when it begins, so
+		// a stall right after cannot leave the sound behind its pictures.
+		let (begin, queued) = match (begin, &samples, &mut sound) {
+			(Some(begin), ..) => (begin, 0),
+			(None, Some(frame), Some(sound)) => {
+				let after = elapsed(frame.timestamp)?.saturating_sub(start);
+				sound
+					.writer
+					.as_mut()
+					.expect("a channel while playing")
+					.begin(soonest, after, &frame.data)
+					.await?
+			}
+			(None, ..) => (soonest(), 0),
+		};
 		self.ran(play, |run| {
 			run.begun.get_or_insert(begin);
 		});
@@ -1766,7 +1815,7 @@ impl Driver {
 				while let Some(frame) = picture.take() {
 					let mut frame = Arc::new(frame);
 					let due = at(frame.timestamp)?;
-					self.serve(own, ahead(due)).await;
+					self.serve(own, ahead(due, WRITE_LEAD)).await;
 					end = end.max(due.saturating_add(previous.map_or(Duration::ZERO, |previous| due - previous)));
 					previous = Some(due);
 					self.encode(own, &mut frame, config, due).await;
@@ -1777,51 +1826,67 @@ impl Driver {
 				self.serve(own, sounded.notified()).await;
 				Ok::<_, Error>(end)
 			};
-			let handing = async {
-				let (Some(consumer), Some(sound)) = (&mut audio, &mut sound) else {
+			// Sounds on the bus, on their way to the source's own track.
+			let (tracked, mut tracking) = tokio::sync::mpsc::unbounded_channel();
+			let (writer, track, ended) = match sound {
+				Some(Sound { writer, track, ended }) => (writer.as_mut(), Some(track), Some(ended)),
+				None => (None, None, None),
+			};
+			let handing = async move {
+				let (Some(consumer), Some(writer), Some(ended)) = (&mut audio, writer, ended) else {
 					return Ok(begin);
 				};
 				let bus = self.context.bus.config();
 				let bytes = std::mem::size_of::<f32>() * bus.layout.channels() as usize;
+				let length = |data: &[u8]| {
+					let frames = (data.len() / bytes) as u64;
+					Duration::from_nanos(frames * 1_000_000_000 / u64::from(bus.sample_rate))
+				};
 				// The track's timeline runs on by its samples only from a sound
 				// that starts right where the last one ended, as a loop's does
 				// when its sound is its longest track: any other start, such as
 				// after a loop's silence while its pictures play on, is a gap.
 				let mut end = begin;
 				let mut first = true;
+				let mut queued = queued;
 				while let Some(frame) = samples.take() {
 					let due = at(frame.timestamp)?;
-					ahead(due).await;
-					let length = (frame.data.len() / bytes) as u64 * 1_000_000_000 / u64::from(bus.sample_rate);
-					end = end.max(due.saturating_add(Duration::from_nanos(length)));
-					let gap = std::mem::take(&mut first) && sound.ended != Some(due);
-					sound.ended = Some(due.saturating_add(Duration::from_nanos(length)));
-					sound
-						.writer
-						.as_mut()
-						.expect("a channel while playing")
-						.write(due, &frame.data)
-						.await?;
-					if let Some(track) = &mut sound.track {
-						let samples: Vec<f32> = bytemuck::pod_collect_to_vec(&frame.data);
-						if let Err(err) = track.write(&samples, due, gap) {
-							tracing::warn!(source = %self.name, %err, "cannot encode the source");
-							self.fail_track(Status::Failed(err.to_string()));
-							sound.track.take().expect("encoding").abort();
-						}
-					}
+					ahead(due, moq_audio::bus::REACH).await;
+					let over = due.saturating_add(length(&frame.data));
+					end = end.max(over);
+					let gap = std::mem::take(&mut first) && *ended != Some(due);
+					*ended = Some(over);
+					let queued = std::mem::take(&mut queued);
+					let (before, rest) = frame.data.split_at(queued);
+					writer.write(due.saturating_add(length(before)), rest).await?;
+					// Fails only once the track has, or without one.
+					let _ = tracked.send((due, frame.data, gap));
 					samples = next_samples(consumer).await?;
 				}
 				Ok::<_, Error>(end)
 			};
+			let tracks = async move {
+				let Some(track) = track else { return };
+				while let Some((due, data, gap)) = tracking.recv().await {
+					let Some(open) = track.as_mut() else { return };
+					// With its pictures, so a cut has nothing later to take back.
+					ahead(due, WRITE_LEAD).await;
+					let samples: Vec<f32> = bytemuck::pod_collect_to_vec(&data);
+					if let Err(err) = open.write(&samples, due, gap) {
+						tracing::warn!(source = %self.name, %err, "cannot encode the source");
+						self.fail_track(Status::Failed(err.to_string()));
+						track.take().expect("encoding").abort();
+					}
+				}
+			};
 			let sounds = async {
-				let handed = handing.await;
+				let (handed, ()) = tokio::join!(handing, tracks);
 				sounded.notify_one();
 				handed
 			};
 			let (picture_end, sound_end) = tokio::try_join!(pictures, sounds)?;
 			let end = picture_end.max(sound_end);
-			self.serve(own, ahead(end)).await;
+			self.serve(own, ahead(end, WRITE_LEAD)).await;
 			Ok(end)
 		};
 		// Once the last packet is in, use the rest of this play to read
@@ -1934,12 +1999,11 @@ impl<'a> Own<'a> {
 	}
 }
 
-/// Wait to hand over what is due at `due`: [`WRITE_LEAD`] ahead, so a sound
-/// written then is mixed whole when due. One due at once is handed over without a
-/// timer, which the timer wheel would round up to its next millisecond, a
-/// moment too late.
-async fn ahead(due: Instant) {
-	let at = due.saturating_sub(WRITE_LEAD);
+/// Wait to hand over what is due at `due`, `lead` ahead. One due within it is
+/// handed over without a timer, which the timer wheel would round up to its next
+/// millisecond, a moment too late.
+async fn ahead(due: Instant, lead: Duration) {
+	let at = due.saturating_sub(lead);
 	if at > kio::clock::now() {
 		kio::clock::sleep_until(at).await;
 	}
@@ -2433,6 +2497,7 @@ pub(crate) mod test {
 #[cfg(test)]
 mod tests {
 	mod broadcast_audio;
+	mod mixer;
 	use super::test::{Still, context, local, start, until, until_time};
 	use super::*;
 	use crate::collection::{Audio, Rgba};
@@ -3367,6 +3432,7 @@ mod tests {
 
 #[cfg(test)]
 mod media_tests {
+	mod stall_test;
 	mod stream_test;
 	use super::test::{context, listen, local, start, until, until_time};
 	use super::*;
@@ -3615,10 +3681,6 @@ mod media_tests {
 		})
 		.await;
 	}
-
-	/// One bus block: how often the bus mixes, and so how finely a mix places
-	/// a sound in time.
-	const BLOCK: Duration = Duration::from_millis(10);
 
 	/// The bus mixed along with a paused clock a block at a time, each once
 	/// the clock has passed it, as the program's audio clock mixes it, keeping

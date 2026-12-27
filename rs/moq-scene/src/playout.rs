@@ -12,7 +12,7 @@ use crate::source::Mixed;
 ///
 /// The bus mixes a block at a time, on a clock thread that may wake late, and
 /// fails a write any part of which it has already mixed, so a sound is handed
-/// over this long before its moment to be mixed whole.
+/// over at least this long before its moment to be mixed whole.
 pub(crate) const WRITE_LEAD: Duration = Duration::from_millis(50);
 
 const _: () = assert!(
@@ -79,7 +79,41 @@ impl Writer {
 		Duration::from_nanos(frames * 1_000_000_000 / u64::from(self.rate))
 	}
 
-	/// Write `data` to sound exactly at `sounds`, handed over [`WRITE_LEAD`] ahead.
+	/// Choose when a play begins and queue its first sound, `after` that, with
+	/// the bus held still between the two, so however long the caller stalls
+	/// before or after, the sound is heard at the moment chosen. Returns that
+	/// moment and how many bytes of `data` were queued, the rest to
+	/// [`write`](Self::write) on from there.
+	///
+	/// `soonest` is the soonest it may begin, as of when it is called. While the
+	/// bus lags the clock too far to hold [`WRITE_LEAD`] of the play, it waits
+	/// for the bus to catch up, which may skip what it lagged by.
+	pub(crate) async fn begin(
+		&mut self,
+		soonest: impl Fn() -> Instant,
+		after: Duration,
+		data: &[u8],
+	) -> Result<(Instant, usize), moq_audio::Error> {
+		let mut mixed = self.mixed.position.clone();
+		loop {
+			{
+				// The bus cannot advance while its position is borrowed.
+				let next = mixed.borrow_and_update();
+				let begin = soonest();
+				if self.position(begin.saturating_add(WRITE_LEAD)) <= self.reach(*next) {
+					let position = self.position(begin.saturating_add(after));
+					let until = self.fill(*next, position, data)?;
+					return Ok((begin, (until - position).max(0) as usize * self.stride));
+				}
+			}
+			// The mixer is gone, so nothing will sound.
+			if mixed.changed().await.is_err() {
+				return Ok((soonest(), 0));
+			}
+		}
+	}
+
+	/// Write `data` to sound exactly at `sounds`, handed over ahead of it.
 	///
 	/// A frame that starts within [`CONTIGUOUS`] of where the last one ended
 	/// continues it. The part the bus has already mixed, or overlapping the
@@ -93,28 +127,39 @@ impl Writer {
 			position = self.end;
 		}
 		let end = position + (data.len() / self.stride) as i128;
-		let reach = self.frames(bus::REACH) as i128;
+		let mut mixed = self.mixed.position.clone();
 		loop {
 			// The bus cannot advance while its position is borrowed, so what
 			// is written lands where it has not mixed.
-			let until = {
-				let next = self.mixed.position.borrow_and_update();
-				let from = position.max(self.end).max(*next as i128);
-				if from >= end {
-					return Ok(());
-				}
-				let until = end.min(*next as i128 + reach);
-				if from < until {
-					let bytes = |at: i128| (at - position) as usize * self.stride;
-					self.channel.write(from as u64, &data[bytes(from)..bytes(until)])?;
-					self.end = until;
-				}
-				until
-			};
-			if until >= end || self.mixed.position.changed().await.is_err() {
+			let until = self.fill(*mixed.borrow_and_update(), position, data)?;
+			if until >= end || mixed.changed().await.is_err() {
 				return Ok(());
 			}
 		}
+	}
+
+	/// Queue what of `data`, sounding from `position`, the bus still holds with
+	/// `next` the next frame it mixes, returning where that ends. The caller
+	/// keeps the bus there meanwhile.
+	fn fill(&mut self, next: u64, position: i128, data: &[u8]) -> Result<i128, moq_audio::Error> {
+		let end = position + (data.len() / self.stride) as i128;
+		let until = end.min(self.reach(next));
+		let wanted = position.max(self.end);
+		let from = wanted.max(i128::from(next));
+		if from > wanted && wanted < end {
+			tracing::debug!(frames = from.min(end) - wanted, "cut sound handed over late");
+		}
+		if from < until {
+			let bytes = |at: i128| (at - position) as usize * self.stride;
+			self.channel.write(from as u64, &data[bytes(from)..bytes(until)])?;
+			self.end = until;
+		}
+		Ok(until)
+	}
+
+	/// The end of what the bus holds with `next` the next frame it mixes.
+	fn reach(&self, next: u64) -> i128 {
+		i128::from(next) + self.frames(bus::REACH) as i128
 	}
 
 	/// The bus position sounding at `at`, to the nearest frame.
@@ -282,5 +327,67 @@ mod tests {
 				(48 * 6_010, 0.0),
 			]
 		);
+	}
+
+	/// A play begins the lead after the clock while the bus keeps up with it,
+	/// and once the bus catches up otherwise, its first sound heard whole there:
+	/// after the play begins, or longer than the bus holds, written on from
+	/// what was queued.
+	#[tokio::test(start_paused = true)]
+	async fn a_play_begins_where_the_bus_sounds_it() {
+		for (lag, after, millis) in [
+			(0, 0, 20),
+			(90, 0, 20),
+			(0, 30, 20),
+			(0, 500, 20),
+			(0, 0, 300),
+			(400, 0, 300),
+		] {
+			let (bus, driver) = bus::Bus::new(Default::default()).unwrap();
+			let config = bus.config().clone();
+			let strip = bus::Strip::default();
+			let mut input = moq_audio::encode::Input::new(config.sample_rate, config.layout);
+			input.format = moq_audio::Format::F32;
+			let channel = bus.positioned(input, strip.clone(), Duration::ZERO).unwrap();
+			let mix = bus.mix();
+			mix.route(&strip);
+			let start = kio::clock::now();
+			let (mixer, mixed) = Mixer::new(driver, start);
+			let mut writer = Writer::new(channel, mixed, config.sample_rate, config.layout.channels());
+			let mut ear = Ear {
+				mixer,
+				next: 0,
+				reader: mix.reader(),
+				start,
+				rate: u64::from(config.sample_rate),
+				heard: Vec::new(),
+			};
+			let data = bytemuck::cast_slice::<f32, u8>(&vec![1.0; 2 * 48 * millis as usize]).to_vec();
+			kio::clock::sleep_until(start.saturating_add(ms(lag))).await;
+
+			let soonest = || kio::clock::now().saturating_add(WRITE_LEAD);
+			let play = async {
+				let (begin, queued) = writer.begin(soonest, ms(after), &data).await.unwrap();
+				let sounded = (queued / writer.stride) as u64;
+				let rest = begin
+					.saturating_add(ms(after))
+					.saturating_add(Duration::from_nanos(sounded * 1_000_000_000 / u64::from(writer.rate)));
+				writer.write(rest, &data[queued..]).await.unwrap();
+				begin
+			};
+			let begin = tokio::join!(play, async {
+				// The bus resumes once the play had its chance to begin.
+				tokio::task::yield_now().await;
+				ear.until(start.saturating_add(ms(1_500))).await;
+			})
+			.0;
+			let sounds = (begin - start + ms(after)).as_millis() as u64;
+			assert!(sounds >= lag + 50 + after, "no sooner than the lead");
+			assert_eq!(
+				ear.heard,
+				[(48 * sounds, 1.0), (48 * (sounds + millis), 0.0)],
+				"{lag} ms behind, {millis} ms sounding {after} ms in"
+			);
+		}
 	}
 }

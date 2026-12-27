@@ -1002,38 +1002,6 @@ pub const AUDIO_BITRATE: moq_net::bandwidth::Rate = moq_net::bandwidth::Rate::fr
 /// close to the bus's buffering, long enough to cost nothing.
 pub(crate) const AUDIO_PERIOD: Duration = Duration::from_millis(10);
 
-/// Limit each mix buffer to one period (480 frames at 48 kHz).
-const MAX_ADVANCE_STEP: Duration = AUDIO_PERIOD;
-
-/// A whole burst must fit in the 200 ms history of a moq_audio::bus::Reader
-/// even if the encoder only runs after the last block is published.
-const MAX_CATCHUP: Duration = Duration::from_millis(200);
-
-/// Count samples from the program clock's start, so rounding never accumulates.
-fn advance_audio(mixer: &mut source::Mixer, elapsed: Duration, rate: u32) {
-	let samples = |time: Duration| {
-		u64::try_from(time.as_nanos() * u128::from(rate) / 1_000_000_000).expect("audio clock exceeds the bus position")
-	};
-	let due = samples(elapsed);
-	let mut frames = due.saturating_sub(mixer.position());
-	if frames > samples(MAX_CATCHUP) {
-		mixer.skip(frames);
-		tracing::warn!(
-			frames,
-			duration_ms = u128::from(frames) * 1_000 / u128::from(rate),
-			"skipped audio after a clock jump"
-		);
-		return;
-	}
-
-	let limit = samples(MAX_ADVANCE_STEP).max(1);
-	while frames > 0 {
-		let step = frames.min(limit);
-		mixer.advance(step as usize);
-		frames -= step;
-	}
-}
-
 /// The longest [`Engine::close`] waits for the sources to stop and the relays
 /// to drain, so a source or relay that never answers cannot hold up quitting.
 /// Each relay session bounds its own drain at about a second.
@@ -1917,7 +1885,7 @@ impl Engine {
 				self.recorded_audio.close();
 				return;
 			}
-			advance_audio(&mut mixer, tick.saturating_duration_since(start), config.sample_rate);
+			mixer.advance_to(tick.saturating_duration_since(start), config.sample_rate);
 		}
 	}
 

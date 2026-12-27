@@ -121,4 +121,3 @@ Implementation steps:
 ## Related
 
 - [Expose authenticated HTTP and WebSocket JSON control API](/quest/m0/mixer/http-ws-control-api.md) - drives this actor engine over HTTP/WS
-- [Fix media-clip audio timing under concurrent software rendering](/quest/m0/media-quality/media-audio-timing.md) - `moq-scene` clip timing contention on the same program bus
