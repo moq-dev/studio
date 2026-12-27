@@ -1,4 +1,5 @@
-//! Scale a texture down on the GPU, for the program's smaller rendition.
+//! Scale a texture on the GPU, for the program's smaller rendition and for a
+//! destination that takes another size.
 
 use crate::compositor::FORMAT;
 
@@ -70,9 +71,9 @@ fn tap(uv: vec2<f32>) -> vec4<f32> {
 }
 "#;
 
-/// Averages program pixels in linear light. The sRGB views (or the shader
-/// on GL) decode before filtering and encode on store, leaving [`FORMAT`]
-/// for [`moq_video::render::export`].
+/// Averages program pixels in linear light and draws them at another size.
+/// The sRGB views (or the shader on GL) decode before filtering and encode on
+/// store, leaving [`FORMAT`] for [`moq_video::render::export`].
 pub struct Scaler {
 	queue: wgpu::Queue,
 	device: wgpu::Device,
@@ -191,6 +192,19 @@ impl Scaler {
 	/// Bound per call rather than once, since the compositor replaces its
 	/// program texture when the canvas changes size.
 	pub fn scale(&self, source: &wgpu::Texture) -> &wgpu::Texture {
+		let size = self.output.size();
+		self.draw(source, [0, 0, size.width, size.height])
+	}
+
+	/// [`Self::scale`], but keeping `source`'s shape: centered between black
+	/// bars where the target's differs.
+	pub fn fit(&self, source: &wgpu::Texture) -> &wgpu::Texture {
+		let size = |texture: &wgpu::Texture| moq_video::Size::new(texture.width(), texture.height());
+		self.draw(source, fitted(size(source), size(&self.output)))
+	}
+
+	/// Draw `source` into `[x, y, width, height]` of the target, on black.
+	fn draw(&self, source: &wgpu::Texture, [x, y, width, height]: [u32; 4]) -> &wgpu::Texture {
 		let source = scale_view(source, self.view_format);
 		let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
 			label: Some("moq-scene scale"),
@@ -228,11 +242,28 @@ impl Scaler {
 			});
 			pass.set_pipeline(&self.pipeline);
 			pass.set_bind_group(0, &bind, &[]);
+			pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
 			pass.draw(0..3, 0..1);
 		}
 		self.queue.submit([encoder.finish()]);
 		&self.output
 	}
+}
+
+/// Where a picture of size `source` sits in one of size `target`, as large as
+/// it goes in its own shape, centered: `[x, y, width, height]`. Each bar is an
+/// even number of pixels, so no pixel of chroma straddles its edge, and one
+/// thinner than that, as an uneven scale rounds to, is filled instead.
+fn fitted(source: moq_video::Size, target: moq_video::Size) -> [u32; 4] {
+	// How thick each of the two bars is that `length` leaves of `limit`.
+	let bar = |length: u64, limit: u32| (limit.saturating_sub(length.max(1) as u32) / 2) & !1;
+	let [source_width, source_height] = [source.width, source.height].map(u64::from);
+	let [width, height] = [target.width, target.height].map(u64::from);
+	let (x, y) = match source_width * height >= width * source_height {
+		true => (0, bar(width * source_height / source_width, target.height)),
+		false => (bar(height * source_width / source_height, target.width), 0),
+	};
+	[x, y, target.width - 2 * x, target.height - 2 * y]
 }
 
 fn scale_view(texture: &wgpu::Texture, format: wgpu::TextureFormat) -> wgpu::TextureView {

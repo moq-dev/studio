@@ -1,5 +1,5 @@
 [workspace]
-members = ["rs/moq-scene", "rs/moq-studio", "rs/moq-studio-camera", "rs/moq-studio-v4l2", "rs/moq-studio-vcam"]
+members = ["rs/moq-egress", "rs/moq-scene", "rs/moq-studio", "rs/moq-studio-camera", "rs/moq-studio-v4l2", "rs/moq-studio-vcam"]
 # The moq submodule is its own cargo workspace; exclude it so this one does not
 # try to adopt its members.
 exclude = ["moq"]
@@ -25,17 +25,22 @@ allow_attributes_without_reason = "warn"
 [workspace.dependencies]
 hang = { path = "moq/rs/hang" }
 kio = { path = "moq/rs/kio" }
+kuic-sock = { path = "moq/rs/kuic-sock" }
 moq-auth = { path = "moq/rs/moq-auth", default-features = false }
 moq-audio = { path = "moq/rs/moq-audio", default-features = false }
+moq-egress = { path = "rs/moq-egress" }
 moq-json = { path = "moq/rs/moq-json" }
 moq-mux = { path = "moq/rs/moq-mux" }
 moq-net = { path = "moq/rs/moq-net" }
 moq-relay = { path = "moq/rs/moq-relay", default-features = false }
+moq-rtmp = { path = "moq/rs/moq-rtmp" }
 moq-scene = { path = "rs/moq-scene" }
 moq-studio-camera = { path = "rs/moq-studio-camera" }
 moq-studio-v4l2 = { path = "rs/moq-studio-v4l2" }
 moq-studio-vcam = { path = "rs/moq-studio-vcam" }
 moq-tokio = { path = "moq/rs/moq-tokio", default-features = false }
+# Only the client, without its HTTP servers.
+moq-webrtc = { path = "moq/rs/moq-webrtc", default-features = false }
 # Fork of `v4l` with checked-in videodev2.h bindings, at moq's version.
 kodecs-v4l = "0.1.0"
 # Default features off, as in moq: each consumer opts into native codecs and
@@ -46,8 +51,10 @@ anyhow = "1"
 bytes = "1"
 humantime = "2.4"
 humantime-serde = "1.1.1"
+rand = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_with = "3"
+swole = "0.4"
 tempfile = "3"
 thiserror = "2"
 tokio = "1.48"

@@ -1,0 +1,52 @@
+[package]
+# Unpublished until something outside this repository runs it.
+publish = false
+name = "moq-egress"
+description = "Fan one MoQ broadcast out to many RTMP, RTMPS and WHIP destinations"
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+keywords = ["moq", "rtmp", "whip", "restream", "live"]
+categories = ["multimedia", "network-programming"]
+
+# Only remuxes, so nothing here decodes, encodes, or links a system library.
+[dependencies]
+kio = { workspace = true, features = ["async", "runtime"] }
+# `DialPolicy`, which a server host narrows to public addresses.
+kuic-sock = { workspace = true }
+moq-mux = { workspace = true, features = ["async"] }
+moq-net = { workspace = true, features = ["async"] }
+moq-rtmp = { workspace = true }
+# The TLS roots `rtmps://` trusts, and URLs printed without their secrets.
+moq-tokio = { workspace = true }
+moq-webrtc = { workspace = true }
+# Spreads the redials of many broadcasts whose ingest dropped them together.
+rand = { workspace = true }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+bytes = { workspace = true }
+hang = { workspace = true }
+# The WHIP endpoint the tests publish to.
+moq-webrtc = { workspace = true, features = ["server"] }
+swole = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "test-util", "time"] }
+# Reads back what the library and the crates under it log.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+
+[[bench]]
+name = "egress"
+harness = false
+
+[lints]
+workspace = true

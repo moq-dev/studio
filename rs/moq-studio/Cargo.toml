@@ -89,6 +89,8 @@ kio = { workspace = true, features = ["async", "runtime"] }
 moq-audio = { workspace = true }
 # Signs guest tokens with the room key.
 moq-auth = { workspace = true }
+# Sends the program on to RTMP and WHIP servers.
+moq-egress = { workspace = true }
 moq-json = { workspace = true }
 moq-mux = { workspace = true }
 moq-net = { workspace = true }
@@ -104,6 +106,8 @@ moq-video = { workspace = true }
 raw-window-handle = "0.6"
 # The join link's QR code. No dependencies of its own.
 qrcodegen = "1.8"
+# Names each destination's stream key in the credential store.
+rand = { workspace = true }
 # The system's own dialog for opening a show file or saving a new one: the
 # desktop portal on Linux, so it works in the Flatpak.
 rfd = "0.18"
@@ -258,8 +262,12 @@ kio = { workspace = true, features = ["manual"] }
 # The auth server a test relay verifies guest tokens with.
 moq-auth = { workspace = true, features = ["serve"] }
 moq-relay = { workspace = true, features = ["test-support"] }
+# The server a test's destination publishes to.
+moq-rtmp = { workspace = true }
 # The allocator test helper tags a local reader with its serving relay.
 moq-net = { workspace = true, features = ["_fuzz"] }
+# Times finding the encoder a destination shares.
+swole = { workspace = true }
 # Let CPU-only UI behavior tests use wgpu's stub backend without a display or
 # Vulkan/Lavapipe driver.
 wgpu = { workspace = true, features = ["noop"] }
@@ -269,6 +277,10 @@ tokio = { workspace = true, features = ["test-util"] }
 [target.'cfg(windows)'.dev-dependencies]
 # What the embedded manifest sets, and the embedded icon.
 windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_System_LibraryLoader"] }
+
+[[bench]]
+name = "sharing"
+harness = false
 
 [lints]
 workspace = true

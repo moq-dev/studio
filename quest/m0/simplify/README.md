@@ -8,7 +8,7 @@ pruning without dropping user-facing capabilities or breaking `show.toml`:
 1. **Stream settings indirection**: collapse the dual hand-indexed
    `Form`/`GuestForm`/`Edits<N>` state machines (orphaned once multi-studio
    merge is removed) and mirrored `Overridden` booleans into one `StreamEditor`
-   and `Layered<T>` config ahead of RTMP/WHIP destinations.
+   and `Layered<T>` config.
 2. **Dead Studio Mode preview split**: replace `Compositor`'s leftover
    Preview/Program split (`preview_scene`, `set_previewing`, `preview_off_air`,
    and save/mutate/rollback workarounds in `take`/`panic`) with explicit
