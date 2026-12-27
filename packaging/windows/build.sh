@@ -38,7 +38,7 @@ export RUSTFLAGS="-C target-feature=+crt-static"
 json=$(cargo build --locked --release -p moq-studio -p moq-studio-vcam --bin moq-studio --features release \
     --message-format=json-render-diagnostics)
 executable=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "moq-studio" and .executable != null) | .executable' <<<"$json")
-vcam=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "moq-studio-vcam") | .filenames[]? | select(test("\\.dll$"))' <<<"$json")
+vcam=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "moq_studio_vcam") | .filenames[]? | select(test("\\.dll$"))' <<<"$json")
 # The build script's output, which holds the icon it drew.
 out=$(jq -r 'select(.reason == "build-script-executed" and (.package_id | test("/rs/moq-studio#"))) | .out_dir' <<<"$json")
 version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "moq-studio") | .version')
