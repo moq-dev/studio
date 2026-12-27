@@ -11,7 +11,7 @@ mixed into the program bus, removing dual-format (`portrait = true`), multi-bus
 Non-goals: deleting OS capture / CEF / `publish.rs` (owned by
 [Drop CEF, OS capture, grants, and per-source tracks from moq-scene](/quest/m0/scene/drop-cef-capture-and-publish.md)),
 or changing `Source::Text` / `Effects` / `set_off_air` (owned by
-[Fix moq-scene text DoS, effects pool pinning/NaN uniforms, and fail-loud set_off_air](/quest/m0/scene/fix-text-dos-effects-and-off-air.md)).
+Fix moq-scene text DoS, effects pool pinning/NaN uniforms, and fail-loud set_off_air).
 
 ## Plan
 

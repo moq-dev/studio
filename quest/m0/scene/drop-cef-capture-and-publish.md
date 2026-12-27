@@ -11,7 +11,7 @@ Non-goals: removing dual-format (`portrait`) or `AudioScene` DAG routing
 (owned by
 [Simplify moq-scene Collection model for single-canvas per-source mixing](/quest/m0/scene/simplify-collection-model.md)),
 or changing `Source::Text` / `Effects` behavior (owned by
-[Fix moq-scene text DoS, effects pool pinning/NaN uniforms, and fail-loud set_off_air](/quest/m0/scene/fix-text-dos-effects-and-off-air.md)).
+Fix moq-scene text DoS, effects pool pinning/NaN uniforms, and fail-loud set_off_air).
 
 ## Plan
 
