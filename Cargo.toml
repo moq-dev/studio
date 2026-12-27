@@ -45,7 +45,6 @@ anyhow = "1"
 bytes = "1"
 humantime = "2.4"
 humantime-serde = "1.1.1"
-pollster = "1.0"
 serde = { version = "1", features = ["derive"] }
 serde_with = "3"
 tempfile = "3"
@@ -54,7 +53,7 @@ tokio = "1.48"
 toml = "1.1"
 tracing = "0.1"
 url = "2"
-usage-rs = "7.1.0"
+usage-rs = "7.3.0"
 # moq-video's release, so its textures and the compositor's are one type. Its
 # defaults build every backend; each crate's target tables add the native one.
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }

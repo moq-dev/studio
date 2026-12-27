@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use egui::accesskit;
+use image::ImageEncoder;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
@@ -1476,12 +1477,12 @@ fn png(image: &egui::ColorImage) -> anyhow::Result<Vec<u8>> {
 		rgb.extend_from_slice(&pixel.to_srgba_unmultiplied()[..3]);
 	}
 	let mut bytes = Vec::new();
-	let mut encoder = png::Encoder::new(&mut bytes, width.try_into()?, height.try_into()?);
-	encoder.set_color(png::ColorType::Rgb);
-	encoder.set_depth(png::BitDepth::Eight);
-	let mut writer = encoder.write_header()?;
-	writer.write_image_data(&rgb)?;
-	writer.finish()?;
+	image::codecs::png::PngEncoder::new(&mut bytes).write_image(
+		&rgb,
+		width.try_into()?,
+		height.try_into()?,
+		image::ExtendedColorType::Rgb8,
+	)?;
 	Ok(bytes)
 }
 

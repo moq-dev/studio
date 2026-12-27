@@ -553,7 +553,9 @@ fn lavapipe() -> (tempfile::TempDir, tokio::runtime::Runtime, engine::Gpu) {
 	let runtime = tokio::runtime::Runtime::new().unwrap();
 	// Vulkan only, where `just shots` names lavapipe the sole driver: any other
 	// backend would find the host's hardware and draw a different picture.
-	let gpu = pollster::block_on(engine::Gpu::new(wgpu::Backends::VULKAN)).expect("a GPU");
+	let gpu = runtime
+		.block_on(engine::Gpu::new(wgpu::Backends::VULKAN))
+		.expect("a GPU");
 	let info = gpu.adapter.get_info();
 	assert_eq!(
 		info.device_type,
@@ -3286,10 +3288,10 @@ fn mix_sends_and_mutes() {
 /// Draw what `open` opens on a fresh engine, from a scene file in `shows`.
 fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, shows: &Path) -> image::RgbaImage {
 	if let &Open::Kit { sheet, scale } = open {
-		return gallery(gpu, sheet, scale);
+		return gallery(runtime.block_on(gpu.render_state()).unwrap(), sheet, scale);
 	}
 	if let Open::Held = open {
-		return waiting(gpu);
+		return waiting(runtime.block_on(gpu.render_state()).unwrap());
 	}
 	let app = match open {
 		Open::Kit { .. } | Open::Held => unreachable!("drawn without an engine"),
@@ -3740,7 +3742,7 @@ fn window<'a>(
 		quic: Default::default(),
 		credentials: stream::Credentials::memory(),
 	};
-	let render = render_state(gpu);
+	let render = runtime.block_on(gpu.render_state()).unwrap();
 	let started = Arc::<crate::Started>::default();
 	let kept = started.clone();
 	let closed = Arc::new(AtomicBool::new(false));
@@ -3785,8 +3787,7 @@ fn quit(engine: Arc<engine::Engine>, started: &crate::Started, runtime: &tokio::
 }
 
 /// Draw the kit's gallery, with a sheet over it if `sheet`.
-fn gallery(gpu: &engine::Gpu, sheet: bool, scale: f32) -> image::RgbaImage {
-	let render = render_state(gpu);
+fn gallery(render: egui_wgpu::RenderState, sheet: bool, scale: f32) -> image::RgbaImage {
 	let mut harness = Harness::builder()
 		.with_size(SIZE)
 		.with_pixels_per_point(scale)
@@ -3801,8 +3802,8 @@ fn gallery(gpu: &engine::Gpu, sheet: bool, scale: f32) -> image::RgbaImage {
 }
 
 /// Draw the page a show opens from, waiting for another studio to close it.
-fn waiting(gpu: &engine::Gpu) -> image::RgbaImage {
-	let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render_state(gpu));
+fn waiting(render: egui_wgpu::RenderState) -> image::RgbaImage {
+	let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render);
 	let mut installed = false;
 	let mut harness = Harness::builder().with_size(SIZE).renderer(renderer).build_ui(|ui| {
 		// Its fonts are there from the next frame.
@@ -4063,9 +4064,4 @@ async fn settle(harness: &mut Harness<'_, Window>, engine: &engine::Engine) {
 	}
 	// Twice: once for egui to lay out what it learned, once to draw it.
 	harness.run_steps(2);
-}
-
-/// A renderer on `gpu`'s device, as the window's is.
-fn render_state(gpu: &engine::Gpu) -> egui_wgpu::RenderState {
-	gpu.render_state().unwrap()
 }

@@ -1,4 +1,4 @@
-# Trim Studio dependencies and duplicate crates
+# [M] Trim Studio dependencies and duplicate crates
 
 ## Goal
 
