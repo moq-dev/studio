@@ -1847,7 +1847,7 @@ impl Role {
 enum EncoderCommand {
 	Attach {
 		id: u64,
-		producer: moq_video::encode::Publisher,
+		producer: Box<moq_video::encode::Publisher>,
 	},
 	SetOutput {
 		id: u64,
@@ -2782,7 +2782,7 @@ fn encode_frames(
 			while let Ok(command) = commands.try_recv() {
 				match command {
 					EncoderCommand::Attach { id, producer } => {
-						if let Err(err) = encoder.track.attach(id, producer) {
+						if let Err(err) = encoder.track.attach(id, *producer) {
 							tracing::warn!(output = id, %err, "cannot attach shared video output");
 						}
 					}

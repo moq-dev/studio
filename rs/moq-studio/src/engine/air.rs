@@ -549,7 +549,7 @@ impl Engine {
 		private.set_forced(true);
 		if let Err(err) = control.send(EncoderCommand::Attach {
 			id,
-			producer: full_producer,
+			producer: Box::new(full_producer),
 		}) {
 			private.set_forced(false);
 			self.stats.grants.lock().unwrap().remove(&audio_track);

@@ -887,7 +887,7 @@ impl Driver {
 	#[cfg(feature = "capture")]
 	async fn hear(&self, mut capture: moq_audio::capture::Consumer) -> Result<(), Error> {
 		loop {
-			let buffer = capture.read().await?;
+			let _buffer = capture.read().await?;
 			*self.delivered.lock().unwrap() = Some(kio::clock::now());
 		}
 	}
