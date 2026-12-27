@@ -84,7 +84,13 @@ fn fetch(uv: vec2<f32>) -> vec4<f32> {
 	if !within(uv, draw.valid.xy, draw.valid.zw) {
 		return vec4<f32>(0.0);
 	}
-	return textureSampleLevel(input, bilinear, uv, 0.0);
+	// Keep the bilinear footprint inside the crop. Where less than a texel
+	// remains on an axis, sample its midpoint instead of reversing the bounds.
+	let half = 0.5 / vec2<f32>(textureDimensions(input));
+	let mid = (draw.valid.xy + draw.valid.zw) * 0.5;
+	let low = min(draw.valid.xy + half, mid);
+	let high = max(draw.valid.zw - half, mid);
+	return textureSampleLevel(input, bilinear, clamp(uv, low, high), 0.0);
 }
 
 // The input at `uv`, with straight alpha.

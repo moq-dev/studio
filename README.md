@@ -1290,8 +1290,9 @@ Each layer can also set its own `crop` and `filters`.
 A `crop` trims a fraction
 (0 to 1) of the picture off its `left`, `top`, `right`, and `bottom`, opposite
 sides together trimming less than the whole, and stretches the rest over the
-layer; a layer's crop trims what its source's
-leaves. Filters apply in order, the source's then the layer's, with lengths in
+layer. A layer's crop trims what its source's crop leaves. Scaling and blur
+keep trimmed pixels out of the picture's edges. Filters apply in order,
+the source's then the layer's, with lengths in
 canvas pixels:
 
 | Filter | Settings |

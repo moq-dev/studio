@@ -1510,6 +1510,8 @@ impl Target {
 
 #[cfg(test)]
 mod tests {
+	mod crop;
+
 	use std::time::Duration;
 
 	use super::*;
