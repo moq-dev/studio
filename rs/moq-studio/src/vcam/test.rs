@@ -61,7 +61,7 @@ fn backend_failure_wakes_run_and_ends_the_thread() {
 	let thread_shared = shared.clone();
 	let thread = std::thread::spawn(move || {
 		let _ended = EndOnDrop(thread_ended);
-		run(pending, Box::new(SinkThatShouldNotWrite), &thread_shared);
+		run(pending, Box::new(SinkThatShouldNotWrite), &thread_shared, GpuHandle);
 	});
 
 	shared.fail("the backend failed");

@@ -37,7 +37,7 @@ mod test;
 mod v4l2;
 
 /// Whether this build can publish the program as a system camera.
-pub const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+pub const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos", windows));
 
 /// The program as a camera other apps can open.
 ///
@@ -95,6 +95,8 @@ struct Shared {
 	/// Wake a stalled receiver on callback failure without keeping the
 	/// channel open after the camera drops.
 	wake: Weak<mpsc::Sender<Work>>,
+	/// Wakes the window when opening or the backend fails off-thread.
+	repaint: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Shared {
@@ -105,6 +107,15 @@ impl Shared {
 			&& let Some(work) = self.wake.upgrade()
 		{
 			let _ = work.send(Work::Failed);
+		}
+		if let Some(repaint) = &self.repaint {
+			repaint();
+		}
+	}
+
+	fn opened(&self) {
+		if let Some(repaint) = &self.repaint {
+			repaint();
 		}
 	}
 
@@ -168,6 +179,7 @@ impl Drop for SlotLease {
 struct GpuPicture {
 	texture: wgpu::Texture,
 	_lease: SlotLease,
+	slot: usize,
 }
 
 /// Where the camera's frames go, on the `vcam` thread.
@@ -181,12 +193,15 @@ trait Sink: Send {
 	fn write_texture(&mut self, picture: GpuPicture) -> anyhow::Result<bool>;
 }
 
-#[derive(Clone)]
+#[cfg(not(windows))]
+struct GpuHandle;
+#[cfg(windows)]
 struct GpuHandle {
 	device: wgpu::Device,
 	queue: wgpu::Queue,
 }
 
+#[cfg(windows)]
 impl GpuHandle {
 	fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
 		Self {
@@ -204,7 +219,12 @@ impl Camera {
 	/// on the UI's thread. Until it has, [`Status::backend`] is empty; a
 	/// machine with no way to publish a camera reports why each backend
 	/// refused in [`Status::error`].
-	pub fn open(device: &wgpu::Device, queue: &wgpu::Queue, canvas: Canvas) -> anyhow::Result<Self> {
+	pub fn open(
+		device: &wgpu::Device,
+		queue: &wgpu::Queue,
+		canvas: Canvas,
+		repaint: Arc<dyn Fn() + Send + Sync>,
+	) -> anyhow::Result<Self> {
 		#[cfg(not(target_os = "windows"))]
 		let readback = Readback::new(device, queue, size(canvas))?;
 		#[cfg(target_os = "windows")]
@@ -215,10 +235,14 @@ impl Camera {
 		let work = Arc::new(work);
 		let shared = Arc::new(Shared {
 			wake: Arc::downgrade(&work),
+			repaint: Some(repaint),
 			..Default::default()
 		});
 		let ended = Arc::new(Ended::default());
+		#[cfg(windows)]
 		let gpu_handle = GpuHandle::new(device, queue);
+		#[cfg(not(windows))]
+		let gpu_handle = GpuHandle;
 		// Taken here, before this camera can be dropped itself, so it waits
 		// only for cameras turned off before it turned on.
 		let closing = closing();
@@ -290,16 +314,28 @@ impl Camera {
 			let _ = work.send(Work::Reopen(canvas));
 		}
 		#[cfg(target_os = "windows")]
-		self.reader.poll(&self.shared);
+		let requested_slot = {
+			let slot = match self.reader.poll() {
+				Ok(slot) => slot,
+				Err(err) => return self.shared.fail(err),
+			};
+			self.shared.reading.store(slot.is_some(), Ordering::Release);
+			let Some(slot) = slot else { return };
+			slot
+		};
+		#[cfg(not(windows))]
 		if !self.shared.wanted() {
 			return;
 		}
 		#[cfg(target_os = "windows")]
-		match self.gpu.copy(picture) {
+		match self.gpu.copy(picture, requested_slot) {
 			Ok(Some(picture)) => {
 				let _ = work.send(Work::Texture(picture));
 			}
 			Ok(None) => {
+				if let Err(err) = self.reader.cancel(requested_slot) {
+					return self.shared.fail(err);
+				}
 				self.shared.dropped.fetch_add(1, Ordering::Relaxed);
 			}
 			Err(err) => self.shared.fail(format!("{err:#}")),
@@ -405,6 +441,7 @@ fn open(canvas: Canvas, shared: &Arc<Shared>, gpu: &GpuHandle) -> anyhow::Result
 	let (sink, backend, id) = backend(size(canvas), canvas.framerate, shared, gpu)?;
 	tracing::info!(%backend, "virtual camera on");
 	*shared.opened.lock().unwrap() = Opened { backend, id, canvas };
+	shared.opened();
 	Ok(sink)
 }
 
@@ -437,7 +474,7 @@ fn backend(
 }
 
 /// Flatpak has no access to loopback devices. Keep the original cause in both cases.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, not(windows))))]
 fn after_pipewire<T>(
 	flatpak: bool,
 	error: anyhow::Error,

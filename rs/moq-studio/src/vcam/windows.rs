@@ -1,9 +1,9 @@
 //! The Windows 11 Media Foundation virtual-camera sink.
 //!
-//! Studio keeps three reusable RGBA textures on its DX12 device. Each frame is
-//! copied into one slot and handed to this thread. The sink copies that slot
-//! into the named DXGI resource, waits for the submission to complete, and
-//! only then releases the slot. No frame is mapped or swizzled on the CPU.
+//! Studio keeps three reusable RGBA textures on its DX12 device and two named
+//! DXGI surfaces. Frame Server alternates the surfaces and copies each ready
+//! surface into a private sample texture before the next reuse. No frame is
+//! mapped or swizzled on the CPU on the same adapter.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +14,6 @@ use moq_video::Size;
 use wgpu::hal::{self, api::Dx12};
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
-use windows::Win32::System::Threading::{SetEvent, WaitForSingleObject};
 
 use super::{GpuPicture, Shared, Sink as SinkTrait, Slot, SlotLease};
 
@@ -71,7 +70,7 @@ impl GpuCopies {
 		Ok(())
 	}
 
-	pub(super) fn copy(&mut self, source: &wgpu::Texture) -> anyhow::Result<Option<GpuPicture>> {
+	pub(super) fn copy(&mut self, source: &wgpu::Texture, requested_slot: usize) -> anyhow::Result<Option<GpuPicture>> {
 		if source.size() != self.size || source.format() != FORMAT {
 			anyhow::bail!(
 				"virtual camera source is {}x{} {:?}, expected {}x{} {:?}",
@@ -98,6 +97,7 @@ impl GpuCopies {
 		Ok(Some(GpuPicture {
 			texture: slot.texture.clone(),
 			_lease: SlotLease(slot.available.clone()),
+			slot: requested_slot,
 		}))
 	}
 }
@@ -133,15 +133,15 @@ fn make_slots(device: &wgpu::Device, size: wgpu::Extent3d) -> Vec<Slot> {
 pub(super) struct Sink {
 	device: wgpu::Device,
 	queue: wgpu::Queue,
-	shared: wgpu::Texture,
-	_surface: moq_studio_vcam::Surface,
+	shared: [wgpu::Texture; 2],
+	_surface: [moq_studio_vcam::Surface; 2],
 	_config: moq_studio_vcam::ConfigMapping,
 	pipeline: wgpu::RenderPipeline,
 	layout: wgpu::BindGroupLayout,
 	_size: Size,
 	_framerate: u32,
 	camera_id: String,
-	ready: usize,
+	channels: [moq_studio_vcam::Channel; 2],
 	_camera: moq_studio_vcam::Camera,
 }
 
@@ -149,7 +149,7 @@ impl Sink {
 	pub(super) fn open(
 		size: Size,
 		framerate: u32,
-		shared: Arc<Shared>,
+		_shared: Arc<Shared>,
 		device: &wgpu::Device,
 		queue: &wgpu::Queue,
 	) -> anyhow::Result<Self> {
@@ -169,11 +169,17 @@ impl Sink {
 			.encode_utf16()
 			.chain(std::iter::once(0))
 			.collect::<Vec<_>>();
-		let surface = moq_studio_vcam::create_surface(raw_device, size.width, size.height)
-			.map_err(|error| anyhow::anyhow!("creating the shared DXGI surface: {error}"))?;
-		let destination = wrap_surface(device, surface.resource(), size)?;
-		let ready =
-			moq_studio_vcam::ready_event().map_err(|error| anyhow::anyhow!("creating camera ready event: {error}"))?;
+		let surfaces = [
+			moq_studio_vcam::create_surface(raw_device, size.width, size.height, 0)
+				.map_err(|error| anyhow::anyhow!("creating the shared DXGI surface: {error}"))?,
+			moq_studio_vcam::create_surface(raw_device, size.width, size.height, 1)
+				.map_err(|error| anyhow::anyhow!("creating the shared DXGI surface: {error}"))?,
+		];
+		let shared_surfaces = [
+			wrap_surface(device, surfaces[0].resource(), size)?,
+			wrap_surface(device, surfaces[1].resource(), size)?,
+		];
+		let channels = moq_studio_vcam::Channel::pair()?;
 		let camera = moq_studio_vcam::open_camera(&path).context("starting the Windows virtual camera")?;
 		let camera_id = camera.id().to_owned();
 		let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -223,19 +229,18 @@ impl Sink {
 			multiview_mask: None,
 			cache: None,
 		});
-		let _ = shared;
 		Ok(Self {
 			device: device.clone(),
 			queue: queue.clone(),
-			shared: destination,
-			_surface: surface,
+			shared: shared_surfaces,
+			_surface: surfaces,
 			_config: config,
 			pipeline,
 			layout,
 			_size: size,
 			_framerate: framerate,
 			camera_id,
-			ready: ready.0 as usize,
+			channels,
 			_camera: camera,
 		})
 	}
@@ -269,8 +274,9 @@ fn wrap_surface(device: &wgpu::Device, resource: ID3D12Resource, size: Size) -> 
 
 impl SinkTrait for Sink {
 	fn write_texture(&mut self, picture: GpuPicture) -> anyhow::Result<bool> {
+		let slot = picture.slot;
 		let input = picture.texture.create_view(&Default::default());
-		let output = self.shared.create_view(&Default::default());
+		let output = self.shared[slot].create_view(&Default::default());
 		let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
 			label: Some("virtual camera swizzle"),
 			layout: &self.layout,
@@ -307,44 +313,28 @@ impl SinkTrait for Sink {
 				timeout: None,
 			})
 			.map_err(|error| anyhow::anyhow!("waiting for the DXGI copy: {error}"))?;
-		let ready = windows::Win32::Foundation::HANDLE(self.ready as *mut std::ffi::c_void);
-		unsafe {
-			SetEvent(ready).map_err(|error| anyhow::anyhow!("signaling camera frame: {error}"))?;
-		}
+		self.channels[slot].publish().context("signaling camera frame")?;
 		Ok(true)
 	}
 }
 
-impl Drop for Sink {
-	fn drop(&mut self) {
-		let ready = windows::Win32::Foundation::HANDLE(self.ready as *mut std::ffi::c_void);
-		let _ = unsafe { windows::Win32::Foundation::CloseHandle(ready) };
-	}
-}
-
-pub(super) struct Reader {
-	event: usize,
-}
+pub(super) struct Reader([moq_studio_vcam::Channel; 2]);
 
 impl Reader {
 	pub(super) fn new() -> anyhow::Result<Self> {
-		let event = moq_studio_vcam::request_event()
-			.map_err(|error| anyhow::anyhow!("creating camera request event: {error}"))?;
-		Ok(Self {
-			event: event.0 as usize,
-		})
+		Ok(Self(moq_studio_vcam::Channel::pair()?))
 	}
 
-	pub(super) fn poll(&self, shared: &Shared) {
-		let event = windows::Win32::Foundation::HANDLE(self.event as *mut std::ffi::c_void);
-		let reading = unsafe { WaitForSingleObject(event, 0) == windows::Win32::Foundation::WAIT_OBJECT_0 };
-		shared.reading.store(reading, Ordering::Release);
+	pub(super) fn poll(&self) -> anyhow::Result<Option<usize>> {
+		for (index, channel) in self.0.iter().enumerate() {
+			if channel.claim()? {
+				return Ok(Some(index));
+			}
+		}
+		Ok(None)
 	}
-}
 
-impl Drop for Reader {
-	fn drop(&mut self) {
-		let event = windows::Win32::Foundation::HANDLE(self.event as *mut std::ffi::c_void);
-		let _ = unsafe { windows::Win32::Foundation::CloseHandle(event) };
+	pub(super) fn cancel(&self, index: usize) -> anyhow::Result<()> {
+		Ok(self.0[index].cancel()?)
 	}
 }

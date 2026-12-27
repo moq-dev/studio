@@ -1,5 +1,6 @@
 //! COM source and DXGI hand-off used by the Windows 11 frame server.
 
+use super::SURFACE_SLOTS;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,8 +11,8 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
-	D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11Device1,
-	ID3D11Texture2D,
+	D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+	D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11Device1, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Direct3D12::{
 	D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_HEAP_FLAG_SHARED, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT,
@@ -45,7 +46,7 @@ use windows::Win32::System::Registry::{
 	RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
 };
 use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetTickCount64};
-use windows::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent};
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
 use windows::Win32::UI::Shell::{
 	FOLDERID_ProgramData, KNOWN_FOLDER_FLAG, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath,
 	ShellExecuteExW,
@@ -59,10 +60,8 @@ pub const CLSID: GUID = GUID::from_u128(0x6f1b9a7c_ef4c_4db0_8d0e_8c6b9a6a9f27);
 /// The names are global so the Frame Server services can open the resources
 /// even though they run outside Studio's user session. The source DLL is copied
 /// to an ACL-protected ProgramData path before any elevated registration.
-const SURFACE_NAME: &str = "Global\\moq-studio-vcam-surface";
+const SURFACE_NAME_PREFIX: &str = "Global\\moq-studio-vcam-surface-";
 const CONFIG_NAME: &str = "Global\\moq-studio-vcam-config";
-const REQUEST_NAME: &str = "Global\\moq-studio-vcam-request";
-const READY_NAME: &str = "Global\\moq-studio-vcam-ready";
 const PIPE_NAME: &str = r"\\.\pipe\moq-studio-vcam-config";
 const FRIENDLY_NAME: &str = "kixel.live Studio";
 const CLSID_TEXT: &str = "{6f1b9a7c-ef4c-4db0-8d0e-8c6b9a6a9f27}";
@@ -135,19 +134,12 @@ impl Drop for ObjectSecurity {
 	}
 }
 
-/// The event is auto-reset. Every `RequestSample` wakes Studio's producer for
-/// one frame, which keeps the copy path idle while no application is reading.
-pub fn request_event() -> Result<windows::Win32::Foundation::HANDLE> {
-	let name = wide(REQUEST_NAME);
-	let security = ObjectSecurity::new()?;
-	unsafe { CreateEventW(Some(security.pointer()), false, false, PCWSTR(name.as_ptr())) }
-}
+#[path = "channel.rs"]
+mod channel;
+pub use channel::Channel;
 
-/// Open the auto-reset event Studio signals after copying a requested frame.
-pub fn ready_event() -> Result<windows::Win32::Foundation::HANDLE> {
-	let name = wide(READY_NAME);
-	let security = ObjectSecurity::new()?;
-	unsafe { CreateEventW(Some(security.pointer()), false, false, PCWSTR(name.as_ptr())) }
+fn surface_name(slot: usize) -> String {
+	format!("{SURFACE_NAME_PREFIX}{slot}")
 }
 
 #[derive(Clone, Copy)]
@@ -527,8 +519,19 @@ fn elevate_registration(path: &[u16]) -> Result<()> {
 		return Err(err(E_INVALIDARG));
 	}
 	let command = format!(
-		"/D /S /C \"(if not exist \"{}\" mkdir \"{}\") && \"{}\" \"{}\" /inheritance:r /grant:r \"*S-1-5-18:(OI)(CI)(F)\" \"*S-1-5-32-544:(OI)(CI)(F)\" \"*S-1-5-19:(OI)(CI)(RX)\" >NUL && copy /Y \"{}\" \"{}\" >NUL && \"{}\" ADD \"HKLM\\Software\\Classes\\CLSID\\{}\\InprocServer32\" /ve /t REG_SZ /d \"{}\" /f && \"{}\" ADD \"HKLM\\Software\\Classes\\CLSID\\{}\\InprocServer32\" /v ThreadingModel /t REG_SZ /d Both /f\"",
-		directory, directory, icacls, directory, source, destination, reg, CLSID_TEXT, destination, reg, CLSID_TEXT,
+		"/D /S /C \"(if not exist \"{}\" mkdir \"{}\") && \"{}\" \"{}\" /inheritance:r /grant:r \"*S-1-5-18:(OI)(CI)(F)\" \"*S-1-5-32-544:(OI)(CI)(F)\" \"*S-1-5-19:(OI)(CI)(RX)\" >NUL && del /f /q \"{}\\moq_studio_vcam-*.dll\" >NUL 2>NUL && copy /Y \"{}\" \"{}\" >NUL && \"{}\" ADD \"HKLM\\Software\\Classes\\CLSID\\{}\\InprocServer32\" /ve /t REG_SZ /d \"{}\" /f && \"{}\" ADD \"HKLM\\Software\\Classes\\CLSID\\{}\\InprocServer32\" /v ThreadingModel /t REG_SZ /d Both /f\"",
+		directory,
+		directory,
+		icacls,
+		directory,
+		directory,
+		source,
+		destination,
+		reg,
+		CLSID_TEXT,
+		destination,
+		reg,
+		CLSID_TEXT,
 	);
 	let module = system_executable("cmd.exe")?;
 	let verb = wide("runas");
@@ -671,6 +674,7 @@ pub fn open_camera(path: &[u16]) -> Result<Camera> {
 				E_ACCESSDENIED | REGDB_E_CLASSNOTREG | windows::Win32::Foundation::CO_E_SERVER_EXEC_FAILURE
 			) =>
 		{
+			let _ = unsafe { unregister_com(HKEY_CURRENT_USER) };
 			match elevate_registration(&path) {
 				Ok(()) => create(),
 				Err(error) => Err(error),
@@ -850,10 +854,10 @@ struct SourceState {
 	queue: IMFMediaEventQueue,
 	stream_queue: IMFMediaEventQueue,
 	manager: Mutex<Option<IMFDXGIDeviceManager>>,
-	request: windows::Win32::Foundation::HANDLE,
-	ready: windows::Win32::Foundation::HANDLE,
+	slots: [Channel; SURFACE_SLOTS],
 	duration: i64,
 	adapter_luid: u64,
+	next_slot: AtomicUsize,
 }
 
 // Media Foundation invokes the source from Frame Server threads. The Windows
@@ -899,26 +903,17 @@ impl SourceState {
 		unsafe {
 			presentation.SelectStream(0)?;
 		}
-		let request = request_event()?;
-		let ready = ready_event()?;
 		Ok(Self {
 			attributes,
 			descriptor: presentation,
 			queue,
 			stream_queue,
 			manager: Mutex::new(None),
-			request,
-			ready,
+			slots: Channel::pair()?,
 			duration: HNS_PER_SECOND / i64::from(framerate),
 			adapter_luid: config.adapter_luid,
+			next_slot: AtomicUsize::new(0),
 		})
-	}
-}
-
-impl Drop for SourceState {
-	fn drop(&mut self) {
-		let _ = unsafe { CloseHandle(self.request) };
-		let _ = unsafe { CloseHandle(self.ready) };
 	}
 }
 
@@ -1156,15 +1151,10 @@ impl IMFMediaStream_Impl for MediaStream_Impl {
 		descriptor.ok_or_else(|| err(E_NOINTERFACE))
 	}
 	fn RequestSample(&self, token: Ref<IUnknown>) -> Result<()> {
-		unsafe {
-			ResetEvent(self.state.ready)?;
-			SetEvent(self.state.request)?;
-		}
-		let result = unsafe { windows::Win32::System::Threading::WaitForSingleObject(self.state.ready, 1000) };
-		if result != windows::Win32::Foundation::WAIT_OBJECT_0 {
-			return Err(err(MF_E_NOT_INITIALIZED));
-		}
-		let texture = open_surface(&self.state)?.ok_or_else(|| err(MF_E_NOT_INITIALIZED))?;
+		let slot = self.state.next_slot.fetch_add(1, Ordering::Relaxed) % SURFACE_SLOTS;
+		let read = self.state.slots[slot].sample()?;
+		let texture = open_surface(&self.state, slot)?.ok_or_else(|| err(MF_E_NOT_INITIALIZED))?;
+		drop(read);
 		let buffer = unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &texture, 0, false)? };
 		let length = unsafe { buffer.GetMaxLength()? };
 		unsafe {
@@ -1266,7 +1256,7 @@ fn create_device(adapter_luid: u64) -> Result<ID3D11Device> {
 	device.ok_or_else(|| err(E_NOINTERFACE))
 }
 
-fn open_surface(state: &SourceState) -> Result<Option<ID3D11Texture2D>> {
+fn open_surface(state: &SourceState, slot: usize) -> Result<Option<ID3D11Texture2D>> {
 	let device: ID3D11Device = if let Some(manager) = state.manager.lock().unwrap().clone() {
 		let handle = unsafe { manager.OpenDeviceHandle()? };
 		let device = (|| {
@@ -1284,10 +1274,9 @@ fn open_surface(state: &SourceState) -> Result<Option<ID3D11Texture2D>> {
 		}
 		let device = device?;
 		if state.adapter_luid != 0 && adapter_luid(&device).ok() != Some(state.adapter_luid) {
-			tracing::warn!(
-				"Media Foundation selected a different adapter, opening the Studio adapter for the shared surface"
-			);
-			create_device(state.adapter_luid)?
+			tracing::warn!("Media Foundation selected a different adapter, using the cross-adapter camera copy");
+			let source_device = create_device(state.adapter_luid)?;
+			return cross_adapter_copy(&source_device, &device, slot);
 		} else {
 			device
 		}
@@ -1295,12 +1284,93 @@ fn open_surface(state: &SourceState) -> Result<Option<ID3D11Texture2D>> {
 		create_device(state.adapter_luid)?
 	};
 	let device1: ID3D11Device1 = device.cast()?;
-	let name = wide(SURFACE_NAME);
+	let name = wide(&surface_name(slot));
 	match unsafe { device1.OpenSharedResourceByName::<_, ID3D11Texture2D>(PCWSTR(name.as_ptr()), 0x8000_0000) } {
-		Ok(resource) => Ok(Some(resource.cast()?)),
+		Ok(resource) => {
+			let resource: ID3D11Texture2D = resource.cast()?;
+			Ok(Some(copy_on_device(&device, resource)?))
+		}
 		Err(error) if error.code() == windows::core::HRESULT(0x80070002u32 as i32) => Ok(None),
 		Err(error) => Err(error),
 	}
+}
+
+fn copy_on_device(device: &ID3D11Device, source: ID3D11Texture2D) -> Result<ID3D11Texture2D> {
+	let mut desc = D3D11_TEXTURE2D_DESC::default();
+	unsafe { source.GetDesc(&mut desc) };
+	desc.Usage = D3D11_USAGE_DEFAULT;
+	desc.CPUAccessFlags = 0;
+	desc.MiscFlags = 0;
+	let mut destination = None;
+	unsafe { device.CreateTexture2D(&desc, None, Some(&mut destination))? };
+	let destination = destination.ok_or_else(|| err(E_NOINTERFACE))?;
+	let context = unsafe { device.GetImmediateContext()? };
+	// CopyResource enqueues work. Hold the read lease until the GPU signals completion.
+	let context: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext3 = context.cast()?;
+	let complete = unsafe { CreateEventW(None, false, false, PCWSTR::null())? };
+	unsafe {
+		context.CopyResource(&destination, &source);
+		context.Flush1(
+			windows::Win32::Graphics::Direct3D11::D3D11_CONTEXT_TYPE_ALL,
+			Some(complete),
+		);
+		let status = WaitForSingleObject(complete, INFINITE);
+		CloseHandle(complete)?;
+		if status != windows::Win32::Foundation::WAIT_OBJECT_0 {
+			return Err(windows::core::Error::from_thread());
+		}
+		device.GetDeviceRemovedReason()?;
+	}
+	Ok(destination)
+}
+
+/// CPU-mediated fallback for a dual-GPU system. The shared DXGI resource is
+/// opened on Studio's adapter, copied through a staging texture, and uploaded
+/// to a texture owned by Frame Server's adapter. This keeps the MF sample on
+/// its device even when cross-adapter shared handles are unavailable.
+fn cross_adapter_copy(
+	source: &ID3D11Device,
+	destination: &ID3D11Device,
+	slot: usize,
+) -> Result<Option<ID3D11Texture2D>> {
+	let source1: ID3D11Device1 = source.cast()?;
+	let name = wide(&surface_name(slot));
+	let shared: ID3D11Texture2D =
+		match unsafe { source1.OpenSharedResourceByName::<_, ID3D11Texture2D>(PCWSTR(name.as_ptr()), 0x8000_0000) } {
+			Ok(texture) => texture.cast()?,
+			Err(error) if error.code() == windows::core::HRESULT(0x80070002u32 as i32) => return Ok(None),
+			Err(error) => return Err(error),
+		};
+	let mut desc = D3D11_TEXTURE2D_DESC::default();
+	unsafe { shared.GetDesc(&mut desc) };
+	let mut staging_desc = desc;
+	staging_desc.Usage = D3D11_USAGE_STAGING;
+	staging_desc.BindFlags = 0;
+	staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+	staging_desc.MiscFlags = 0;
+	let mut staging = None;
+	unsafe { source.CreateTexture2D(&staging_desc, None, Some(&mut staging))? };
+	let staging = staging.ok_or_else(|| err(E_NOINTERFACE))?;
+	let source_context = unsafe { source.GetImmediateContext()? };
+	unsafe {
+		source_context.CopyResource(&staging, &shared);
+	}
+
+	let mut output = None;
+	let mut output_desc = desc;
+	output_desc.Usage = D3D11_USAGE_DEFAULT;
+	output_desc.CPUAccessFlags = 0;
+	output_desc.MiscFlags = 0;
+	unsafe { destination.CreateTexture2D(&output_desc, None, Some(&mut output))? };
+	let output = output.ok_or_else(|| err(E_NOINTERFACE))?;
+	let destination_context = unsafe { destination.GetImmediateContext()? };
+	unsafe {
+		let mut mapped = Default::default();
+		source_context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+		destination_context.UpdateSubresource(&output, 0, None, mapped.pData, mapped.RowPitch, 0);
+		source_context.Unmap(&staging, 0);
+	}
+	Ok(Some(output))
 }
 
 #[implement(IClassFactory)]
@@ -1377,9 +1447,6 @@ pub extern "system" fn DllUnregisterServer() -> HRESULT {
 /// Names exposed to Studio's native hand-off. The actual resource allocation
 /// remains in `moq-studio`, which owns the wgpu device and can create a D3D12
 /// texture from its HAL safely.
-pub fn surface_name() -> &'static str {
-	SURFACE_NAME
-}
 pub fn config_name() -> &'static str {
 	CONFIG_NAME
 }
@@ -1407,7 +1474,7 @@ impl Drop for Surface {
 /// simultaneous-access because the frame-server D3D11 device reads it after
 /// Studio's queue submission has completed. The named handle stays open for
 /// the camera lifetime so the source can resolve the name reliably.
-pub fn create_surface(device: &ID3D12Device, width: u32, height: u32) -> Result<Surface> {
+pub fn create_surface(device: &ID3D12Device, width: u32, height: u32, slot: usize) -> Result<Surface> {
 	let heap = D3D12_HEAP_PROPERTIES {
 		Type: D3D12_HEAP_TYPE_DEFAULT,
 		CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
@@ -1439,7 +1506,7 @@ pub fn create_surface(device: &ID3D12Device, width: u32, height: u32) -> Result<
 		)?;
 	}
 	let resource = resource.ok_or_else(|| err(E_NOINTERFACE))?;
-	let name = wide(SURFACE_NAME);
+	let name = wide(&surface_name(slot));
 	let security = ObjectSecurity::new()?;
 	let handle = unsafe {
 		device.CreateSharedHandle(
