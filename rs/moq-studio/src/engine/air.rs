@@ -526,9 +526,7 @@ impl Shared {
 		// encoder. On-demand destinations should open it only for a viewer. A
 		// regular destination keeps it running while it is live.
 		self.private.set_forced(!self.on_demand || watched);
-		if !self.private.record {
-			self.private.video.watched.store(watched, Ordering::Relaxed);
-		}
+		self.private.stats.live_watched.store(watched, Ordering::Release);
 		if watched && self.private.control().is_none() {
 			self.private.request_retry();
 		}
@@ -575,11 +573,8 @@ impl Shared {
 			.is_ok();
 		self.private.set_forced(false);
 		stats.grants.lock().unwrap().remove(&self.grant);
+		stats.live_watched.store(false, Ordering::Release);
 		self.active = false;
-		self.private.video.watched.store(
-			self.private.recording_watched.load(Ordering::Acquire),
-			Ordering::Relaxed,
-		);
 		sent.then_some(reply)
 	}
 }

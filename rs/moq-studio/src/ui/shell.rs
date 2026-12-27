@@ -1437,11 +1437,16 @@ impl Panels {
 		let count = |value: &std::sync::atomic::AtomicU64| value.load(Ordering::Relaxed);
 		// Either picture: a phone may watch the portrait one alone.
 		let portrait = stats.portrait();
-		let watched = [&stats.video, &stats.recording]
-			.into_iter()
-			.chain(portrait.iter())
-			.any(|video| video.watched.load(Ordering::Relaxed));
 		let on_air = self.engine.on_air();
+		let watched = if on_air.live().is_some() {
+			stats.live_watched.load(Ordering::Relaxed)
+				|| stats.video.watched.load(Ordering::Relaxed)
+				|| portrait.iter().any(|video| video.watched.load(Ordering::Relaxed))
+		} else {
+			stats.recording.watched.load(Ordering::Relaxed)
+				|| stats.video.watched.load(Ordering::Relaxed)
+				|| portrait.iter().any(|video| video.watched.load(Ordering::Relaxed))
+		};
 		ui.strong("Encoders");
 		egui::Grid::new("encoders").show(ui, |ui| {
 			match on_air.live() {

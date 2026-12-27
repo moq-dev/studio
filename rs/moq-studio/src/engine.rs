@@ -662,6 +662,8 @@ pub struct Stats {
 	pub video: Arc<VideoStats>,
 	/// The recording's own video of the program.
 	pub recording: Arc<VideoStats>,
+	/// Whether a live relay currently has a viewer of the shared full-size track.
+	pub live_watched: AtomicBool,
 	/// The portrait picture's renditions in the program's broadcast, while on
 	/// air and the show goes out in both.
 	portrait: Mutex<Option<Arc<VideoStats>>>,
@@ -1675,7 +1677,7 @@ impl Engine {
 				.or_else(|| stats.error()),
 		);
 		if shared_program {
-			program.watched |= stats.video.watched.load(Ordering::Relaxed);
+			program.watched = stats.live_watched.load(Ordering::Relaxed) || stats.video.watched.load(Ordering::Relaxed);
 		}
 		// The program's output stops with the audio too.
 		health::Local {
