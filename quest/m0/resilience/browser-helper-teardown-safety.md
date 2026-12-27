@@ -11,10 +11,8 @@ against reaping so a recycled process-group ID can never be signaled) so
 missing `browser.host()` handles or a stalled CEF UI thread can never hang
 Studio exit indefinitely.
 
-Non-goals: adding a blocking `Drop` on `browser::Helper`, fixing CEF audio
-packet channel bounds (owned by
-[Fix CEF audio channel-count OOB read in browser helper](/quest/m0/resilience/cef-audio-bounds.md)),
-or zero-copy ring buffering.
+Non-goals: adding a blocking `Drop` on `browser::Helper` or zero-copy ring
+buffering.
 
 ## Plan
 
@@ -50,7 +48,3 @@ Implementation steps:
    - Add a unit test exercising `Instance::stop()` against a mock helper subprocess that ignores `Command::Stop`, verifying `Instance::stop()` kills the process group (the job object on Windows) after the grace deadline without racing reaping and joins `"browser-events"` instead of hanging forever.
 
 Validation: `just ci` and `just render-sw` pass.
-
-## Related
-
-- [Fix CEF audio channel-count OOB read in browser helper](/quest/m0/resilience/cef-audio-bounds.md) - sibling `browser/host.rs` safety fix

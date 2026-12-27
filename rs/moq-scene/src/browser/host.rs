@@ -136,6 +136,7 @@ struct Paged {
 	open: Open,
 	view: Mutex<Writer>,
 	popup: Mutex<Writer>,
+	audio: AudioStream,
 }
 
 impl Paged {
@@ -470,6 +471,7 @@ fn open(shared: Arc<Shared>, id: Id, open: Open) {
 		open,
 		view: Default::default(),
 		popup: Default::default(),
+		audio: Default::default(),
 	});
 	let mut client = HelperClient::new(
 		paged.clone(),
@@ -1098,6 +1100,49 @@ fn layer(type_: PaintElementType) -> Option<Layer> {
 	}
 }
 
+/// CEF starts and delivers packets on the audio thread, but stops on the UI
+/// thread. A page can start another stream after a stop.
+#[derive(Default)]
+struct AudioStream {
+	channels: Mutex<Option<usize>>,
+}
+
+impl AudioStream {
+	fn start(&self, open: &Open, channels: i32, rate: Option<i32>) -> bool {
+		let valid = channels > 0 && channels as u32 == open.channels && rate == Some(open.sample_rate as i32);
+		// Reporting a failed start to the studio does not stop CEF's callbacks.
+		*self.channels.lock().unwrap() = valid.then_some(channels as usize);
+		valid
+	}
+
+	fn stop(&self) {
+		*self.channels.lock().unwrap() = None;
+	}
+
+	/// Interleave one CEF packet for the program bus.
+	///
+	/// # Safety
+	/// For an active stream and positive `frames`, non-null `data` must point
+	/// to one readable plane of `frames` samples per channel CEF started.
+	unsafe fn packet(&self, data: *const *const f32, frames: i32) -> Option<Vec<f32>> {
+		let channels = (*self.channels.lock().unwrap())?;
+		if data.is_null() || frames <= 0 {
+			return None;
+		}
+		let frames = frames as usize;
+		// SAFETY: Only a successful start supplies a count, so the packet
+		// has exactly this many plane pointers, each valid for this call.
+		let planes: Vec<&[f32]> = (0..channels)
+			.map(|channel| unsafe { std::slice::from_raw_parts(*data.add(channel), frames) })
+			.collect();
+		Some(
+			(0..frames)
+				.flat_map(|frame| planes.iter().map(move |plane| plane[frame]))
+				.collect(),
+		)
+	}
+}
+
 wrap_audio_handler! {
 	struct HelperAudio {
 		page: Arc<Paged>,
@@ -1126,7 +1171,7 @@ wrap_audio_handler! {
 			channels: ::std::os::raw::c_int,
 		) {
 			let rate = params.map(|params| params.sample_rate);
-			if channels as u32 != self.page.open.channels || rate != Some(self.page.open.sample_rate as _) {
+			if !self.page.audio.start(&self.page.open, channels, rate) {
 				self.page.fail(format!(
 					"the page's sound arrived as {channels} channels at {rate:?} Hz, not the bus's {} at {} Hz",
 					self.page.open.channels, self.page.open.sample_rate
@@ -1141,23 +1186,19 @@ wrap_audio_handler! {
 			frames: ::std::os::raw::c_int,
 			_pts: i64,
 		) {
-			if data.is_null() || frames <= 0 {
-				return;
+			// SAFETY: CEF supplies one plane per channel of this stream for
+			// the duration of the callback.
+			if let Some(samples) = unsafe { self.page.audio.packet(data, frames) } {
+				self.page.shared.send(&Event::Audio(self.page.id, samples), &[]);
 			}
-			let channels = self.page.open.channels as usize;
-			let frames = frames as usize;
-			// SAFETY: CEF hands over one plane of `frames` samples per
-			// channel it started the stream with, which is the bus's count.
-			let planes: Vec<&[f32]> = (0..channels)
-				.map(|channel| unsafe { std::slice::from_raw_parts(*data.add(channel), frames) })
-				.collect();
-			let samples = (0..frames)
-				.flat_map(|frame| planes.iter().map(move |plane| plane[frame]))
-				.collect();
-			self.page.shared.send(&Event::Audio(self.page.id, samples), &[]);
+		}
+
+		fn on_audio_stream_stopped(&self, _browser: Option<&mut Browser>) {
+			self.page.audio.stop();
 		}
 
 		fn on_audio_stream_error(&self, _browser: Option<&mut Browser>, message: Option<&CefString>) {
+			self.page.audio.stop();
 			let message = message.map(|message| message.to_string()).unwrap_or_default();
 			self.page.fail(format!("the page's sound failed: {message}"));
 		}

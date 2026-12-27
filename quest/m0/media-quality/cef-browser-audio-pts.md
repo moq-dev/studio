@@ -14,9 +14,7 @@ windows (ITU-R BT.1359's detectability limit is asymmetric — ~45 ms sound
 early vs. ~125 ms sound late — so adding universal preview/program video
 latency and GPU frame buffering for 60–90 ms late audio is not justified
 without measured per-source end-to-end offsets; cameras commonly lag mics
-instead per `README.md:1093-1094`), or fixing CEF's channel-count OOB guard
-(owned by
-[Fix CEF audio channel-count OOB read in browser helper](/quest/m0/resilience/cef-audio-bounds.md)).
+instead per `README.md:1093-1094`).
 
 ## Plan
 
@@ -63,6 +61,5 @@ Validation: `just ci` and `just render-sw` pass (plus
 
 ## Related
 
-- [Fix CEF audio channel-count OOB read in browser helper](/quest/m0/resilience/cef-audio-bounds.md) - also touches `browser/host.rs:on_audio_stream_packet`
 - [Play broadcast audio through moq_audio::playout](/quest/m0/audio-playout.md) - also uses `bus.positioned` in `rs/moq-scene/src/source.rs`
 - [Audio is layers](/quest/m0/ux/audio-layers.md) - also touches `rs/moq-scene/src/source.rs`
