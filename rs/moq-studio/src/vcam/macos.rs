@@ -38,8 +38,8 @@ use objc2_core_video::{
 	CVPixelBufferPool, CVPixelBufferUnlockBaseAddress, kCVImageBufferColorPrimaries_ITU_R_709_2,
 	kCVImageBufferColorPrimariesKey, kCVImageBufferTransferFunction_sRGB, kCVImageBufferTransferFunctionKey,
 	kCVMetalTextureUsage, kCVPixelBufferHeightKey, kCVPixelBufferIOSurfacePropertiesKey,
-	kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferPoolAllocationThresholdKey,
-	kCVPixelBufferWidthKey, kCVPixelFormatType_32BGRA, kCVReturnWouldExceedAllocationThreshold,
+	kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey,
+	kCVPixelFormatType_32BGRA,
 };
 use objc2_foundation::{NSBundle, NSError, NSObject, NSObjectProtocol, NSString};
 use objc2_metal::{MTLPixelFormat, MTLTextureType, MTLTextureUsage};
@@ -194,10 +194,7 @@ impl Pictures {
 			self.shared.dropped.fetch_add(1, Ordering::Relaxed);
 			return Ok(false);
 		}
-		let Some(buffer) = self.buffer()? else {
-			self.shared.dropped.fetch_add(1, Ordering::Relaxed);
-			return Ok(false);
-		};
+		let buffer = self.buffer()?;
 		swizzle(&buffer, rgba, self.size)?;
 		self.enqueue_buffer(buffer)
 	}
@@ -237,10 +234,7 @@ impl Pictures {
 			.context("the macOS virtual camera has no GPU queue")?;
 
 		cache.flush(0);
-		let Some(buffer) = self.buffer()? else {
-			self.shared.dropped.fetch_add(1, Ordering::Relaxed);
-			return Ok(false);
-		};
+		let buffer = self.buffer()?;
 		let alias = self.alias(&buffer, cache)?;
 		let raw = CVMetalTextureGetTexture(&alias).context("CVMetalTexture has no Metal texture")?;
 		let keepalive = MetalKeepalive { _texture: alias };
@@ -324,15 +318,12 @@ impl Pictures {
 		self.enqueue_buffer(buffer)
 	}
 
-	fn buffer(&self) -> anyhow::Result<Option<CFRetained<CVPixelBuffer>>> {
+	fn buffer(&self) -> anyhow::Result<CFRetained<CVPixelBuffer>> {
 		let mut buffer: *mut CVPixelBuffer = std::ptr::null_mut();
 		let status = unsafe { CVPixelBufferPool::create_pixel_buffer(None, &self.pool, NonNull::from(&mut buffer)) };
-		if status == kCVReturnWouldExceedAllocationThreshold {
-			return Ok(None);
-		}
 		NonNull::new(buffer)
 			.filter(|_| status == 0)
-			.map(|buffer| Some(unsafe { CFRetained::from_raw(buffer) }))
+			.map(|buffer| unsafe { CFRetained::from_raw(buffer) })
 			.with_context(|| format!("cannot get a picture buffer: {status}"))
 	}
 
@@ -622,7 +613,6 @@ fn pool(size: Size) -> anyhow::Result<CFRetained<CVPixelBufferPool>> {
 	let format = CFNumber::new_i32(kCVPixelFormatType_32BGRA as i32);
 	let width = CFNumber::new_i32(size.width as i32);
 	let height = CFNumber::new_i32(size.height as i32);
-	let threshold = CFNumber::new_i32(3);
 	let surface = CFDictionary::<CFString, CFType>::empty();
 	let metal = CFBoolean::new(true);
 	let attributes = unsafe {
@@ -631,11 +621,10 @@ fn pool(size: Size) -> anyhow::Result<CFRetained<CVPixelBufferPool>> {
 				kCVPixelBufferPixelFormatTypeKey,
 				kCVPixelBufferWidthKey,
 				kCVPixelBufferHeightKey,
-				kCVPixelBufferPoolAllocationThresholdKey,
 				kCVPixelBufferIOSurfacePropertiesKey,
 				kCVPixelBufferMetalCompatibilityKey,
 			],
-			&[&format, &width, &height, &threshold, &surface, metal],
+			&[&format, &width, &height, &surface, metal],
 		)
 	};
 	let mut pool: *mut CVPixelBufferPool = std::ptr::null_mut();
