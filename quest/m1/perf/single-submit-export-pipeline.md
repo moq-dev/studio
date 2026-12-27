@@ -59,7 +59,3 @@ preceding command buffer before `wgpu` inserts its own layout barriers.
 ## Required
 
 - [moq-video's batched Exporter and GPU-side timeline signaling are pinned](/quest/m1/perf/pin-batched-export.md) - provides staged command-buffer `Exporter` batching and GPU-side Vulkan timeline signaling
-
-## Related
-
-- [Direct planar compositing and shared GPU completion](/quest/m1/perf/direct-planar-compositing.md) - removes the remaining per-source ingestion submits so the entire tick is one submit

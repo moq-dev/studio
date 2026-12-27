@@ -5,11 +5,10 @@
 Propagate normalized clockwise quarter-turn video rotation from
 `catalog.video.rotation` (and `mp4::Track::rotation` once
 `moq-dev/moq#13160` lands and `moq/` is bumped) through media inspection,
-layer sizing, and upstream `moq_video::render::Renderer` (once
-`moq-dev/moq#14619` lands) in one unified path for both media clips and
-`Source::Broadcast` (including mid-stream rotation-only catalog updates), so
-rotated clips and phone broadcasts render upright at their displayed
-dimensions.
+layer sizing, and the direct planar compositor path in one unified path for
+both media clips and `Source::Broadcast` (including mid-stream rotation-only
+catalog updates), so rotated clips and phone broadcasts render upright at
+their displayed dimensions.
 
 Non-goals: arbitrary non-quarter-turn rotation angles (the catalog normalizes
 to the nearest quarter turn), or adding manual rotation controls.
@@ -37,8 +36,7 @@ Implementation steps (once upstream `## Waiting` clears):
 
 1. **Bump `moq/` once upstream lands**:
    - Run `just upgrade-moq` after `moq-dev/moq#13160` exposes
-     `mp4::Track::rotation` and `moq-dev/moq#14619` implements clockwise
-     quarter-turn rotation in `moq_video::render::Renderer`.
+     `mp4::Track::rotation`.
 2. **Propagate normalized rotation through `Clip` and media inspection (`rs/moq-scene/src/media.rs`, `rs/moq-scene/src/file.rs`)**:
    - Publish `mp4::Track::rotation` into `Clip`'s catalog `video.rotation`
      for indexed MP4 playback so regular MP4, fragmented MP4, and MKV follow
@@ -46,9 +44,10 @@ Implementation steps (once upstream `## Waiting` clears):
    - Update `file::picture` to swap width and height for 90° and 270°
      clockwise rotations so new layers adopt the upright displayed aspect
      ratio.
-3. **Render upright via `moq_video::render::Renderer` for both media clips and `Source::Broadcast` (`rs/moq-scene/src/compositor.rs`, `rs/moq-scene/src/source.rs`)**:
-   - Pass normalized `catalog.video.rotation` into `moq_video::render::Renderer`
-     in one unified path covering both media clips and `Source::Broadcast`.
+3. **Render upright in the direct planar compositor for both media clips and `Source::Broadcast` (`rs/moq-scene/src/compositor.rs`, `rs/moq-scene/src/effect.rs`, `rs/moq-scene/src/effect.wgsl`, `rs/moq-scene/src/source.rs`)**:
+   - Carry normalized `catalog.video.rotation` with the imported picture and
+     rotate its sampling coordinates in the compositor shader in one unified
+     path covering both media clips and `Source::Broadcast`.
    - Apply mid-stream rotation-only catalog updates live on `Source::Broadcast`
      so a turning phone camera updates cleanly.
    - Ensure `Compositor::picture_size` and crop/fit math observe turned
@@ -65,7 +64,6 @@ Validation: `just ci` and `just render-sw` pass.
 ## Waiting
 
 - moq-dev/moq: [moq-mux: fMP4 Muxer (HLS export) and mp4 Reader do not carry video rotation](https://github.com/moq-dev/moq/issues/13160) (`moq/quest/0.24/hls-and-mp4-reader-rotation.md`, or [moq-dev/moq#14602](https://github.com/moq-dev/moq/issues/14602) seekable MP4 importer) lands `mp4::Track::rotation` on moq's `main`, and Studio bumps the `moq` submodule via `just upgrade-moq`. Check: `moq-dev/moq#13160` is closed and `mp4::Track` exposes `rotation`.
-- moq-dev/moq: [moq_video::render::Renderer clockwise quarter-turn rotation](https://github.com/moq-dev/moq/issues/14619) lands on moq's `main` (`moq/rs/moq-video/src/render/renderer.rs`, `shader.wgsl`), and Studio bumps the `moq` submodule via `just upgrade-moq`. Check: `moq-dev/moq#14619` is closed and `moq_video::render::Renderer` applies clockwise quarter-turn rotation.
 
 ## Closes
 

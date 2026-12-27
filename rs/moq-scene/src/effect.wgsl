@@ -40,7 +40,7 @@ struct Draw {
 	valid: vec4<f32>,
 	// The item's own coordinates at the quad's corners, 0 to 1 over the item.
 	item: vec4<f32>,
-	// Ops in x, a blur's taps each side in y.
+	// Ops in x, a blur's taps each side in y, Sampling in z.
 	count: vec4<u32>,
 	// A shadow's color, premultiplied.
 	color: vec4<f32>,
@@ -48,13 +48,16 @@ struct Draw {
 	blur: vec4<f32>,
 	// A blur's taps past its center: how many steps away in x, weight in y.
 	taps: array<vec4<f32>, TAPS>,
+	conversion: MoqConversion,
 	// Last, since a draw uploads only the ops it has.
 	ops: array<Op, OPS>,
 }
 
 @group(0) @binding(0) var<uniform> draw: Draw;
 @group(1) @binding(0) var input: texture_2d<f32>;
-@group(1) @binding(1) var bilinear: sampler;
+@group(1) @binding(1) var chroma: texture_2d<f32>;
+@group(1) @binding(2) var plane_v: texture_2d<f32>;
+@group(1) @binding(3) var bilinear: sampler;
 
 struct Varyings {
 	@builtin(position) position: vec4<f32>,
@@ -74,7 +77,19 @@ struct Varyings {
 
 // The input at `uv`, premultiplied.
 fn fetch(uv: vec2<f32>) -> vec4<f32> {
-	return textureSampleLevel(input, bilinear, inside(uv), 0.0);
+	let at = inside(uv);
+	let first = textureSampleLevel(input, bilinear, at, 0.0);
+	switch draw.count.z {
+		case 0u: { return first; } // Premultiplied image, page or raster.
+		case 1u: { return vec4<f32>(first.rgb, 1.0); } // Video may have undefined alpha.
+		default: {
+			var cbcr = textureSampleLevel(chroma, bilinear, at, 0.0).rg;
+			if draw.count.z == 3u { // I420 stores V separately, NV12 interleaves UV.
+				cbcr.y = textureSampleLevel(plane_v, bilinear, at, 0.0).r;
+			}
+			return vec4<f32>(moq_yuv_to_rgb(vec3<f32>(first.r, cbcr), draw.conversion), 1.0);
+		}
+	}
 }
 
 // The nearest to `uv` whose bilinear footprint is inside the crop. Where less

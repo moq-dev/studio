@@ -7,8 +7,8 @@ High-density GPU compositing and export performance work held until headless
 
 ## Plan
 
-`m1` holds the GPU rendering and export pipeline optimizations in `moq-scene`
-and `moq-studio`: direct planar compositing and single-submit batched export.
+`m1` holds the remaining GPU export pipeline optimization in `moq-studio`.
+Direct planar compositing in `moq-scene` is complete.
 Desktop-only `m1` work (Apple signing renewal, macOS virtual camera bring-up,
 and zero-copy virtual camera sinks) was retired on 2026-12-27 with the
 headless mixer pivot.

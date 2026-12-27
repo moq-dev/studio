@@ -18,7 +18,7 @@ tone-mapping and BT.2020 gamut conversion upstream inside
 ([moq-dev/moq#14157](https://github.com/moq-dev/moq/issues/14157)) and verify
 it end-to-end in `moq-scene` on pin bump (rejected: adding duplicate PQ/HLG
 shader code in `moq-scene`, which diverges from `moq-video`'s `Renderer` and
-upcoming `Conversion::WGSL` direct planar compositing).
+the compositor’s use of `Conversion::WGSL`).
 
 Why this matters:
 
@@ -32,8 +32,8 @@ Implementation steps:
 
 1. **Bump `moq` pin** via `just upgrade-moq` once
    [moq-dev/moq#14157](https://github.com/moq-dev/moq/issues/14157) lands on
-   `moq`'s `main` (fixing any minor `Conversion` API changes if
-   `direct-planar-compositing.md` has already landed).
+   `moq`'s `main`. Update the compositor’s `Conversion` uniform and WGSL bindings
+   for any API changes.
 2. **Tests**:
    - Add a `moq-scene` GPU render-sw test feeding synthetic `I420` frames
      tagged `(Matrix::Bt2020, Primaries::Bt2020, Transfer::Pq)` and
@@ -51,7 +51,3 @@ Validation: `just ci` and `just render-sw` pass.
   the updated `moq` commit via `just upgrade-moq`. Check:
   `moq/rs/moq-video/src/render/color.rs` and `color.wgsl` apply PQ/HLG EOTF,
   BT.2020 -> BT.709 primaries conversion, and SDR tone-mapping.
-
-## Related
-
-- [Direct planar compositing and shared GPU completion](/quest/m1/perf/direct-planar-compositing.md) - consumes `moq_video::render::Conversion::WGSL` directly in `effect.wgsl`

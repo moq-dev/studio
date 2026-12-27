@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use kio::clock::Instant;
-use moq_video::render::Renderer;
+use moq_video::render::{Importer, Upload};
 
 use crate::Error;
 use crate::collection::{
@@ -63,6 +63,8 @@ pub struct Compositor {
 	device: wgpu::Device,
 	queue: wgpu::Queue,
 	effects: Effects,
+	/// All video sources share a single GPU completion worker.
+	importer: Importer,
 
 	/// The program picture.
 	view: View,
@@ -327,8 +329,8 @@ struct Layer {
 	/// What the picture came from. An edited source starts a new layer, so it
 	/// never shows the old source's last picture.
 	source: Source,
-	/// Converts video frames, created on the first one.
-	renderer: Option<Renderer>,
+	/// Independent CPU planes for uploads queued before the same submit.
+	upload: Upload,
 	/// The newest picture drawn, if one has arrived since the last clear.
 	picture: Option<Picture>,
 	bound: Vec<(wgpu::Texture, Picture)>,
@@ -355,6 +357,7 @@ impl Compositor {
 			device: device.clone(),
 			queue: queue.clone(),
 			effects,
+			importer: Importer::new(device, queue),
 			layers: HashMap::new(),
 			thumbnails: BTreeMap::new(),
 			renders: 0,
@@ -809,7 +812,8 @@ impl Compositor {
 				target.draw_gen = Some(self.generation);
 			}
 		}
-		self.effects.submit(frame);
+		let (submission, keepalives) = self.effects.submit(frame);
+		self.importer.retain(submission, keepalives);
 		self.retain_prepared(collection);
 		if self.switch.is_none() && self.off_air.is_none() {
 			self.transient.clear();
@@ -876,7 +880,7 @@ impl Compositor {
 				Some(layer) => layer,
 				None if taken.is_some() => Layer {
 					source: source.clone(),
-					renderer: None,
+					upload: Upload::new(),
 					picture: None,
 					bound: Vec::new(),
 					bound_popup: Vec::new(),
@@ -1023,47 +1027,35 @@ impl Compositor {
 
 	/// Put `picture` from source `name` on the GPU as `layer`'s newest.
 	fn take(&mut self, name: &str, layer: &mut Layer, picture: source::Picture) {
-		// Every picture lands premultiplied, so scaling it mixes no
-		// transparent texel's color: a page arrives so, moq-video renders
-		// a frame opaque, and a still or text is premultiplied here.
-		let mut overlay = None;
-		let texture = match picture {
-			source::Picture::Frame(frame) => {
-				let renderer = match layer.renderer.as_mut() {
-					Some(renderer) => Ok(renderer),
-					None => Renderer::new(&self.device, &self.queue, Default::default())
-						.map(|renderer| layer.renderer.insert(renderer)),
-				};
-				renderer
-					.and_then(|renderer| renderer.render(&frame))
-					.map_err(Error::from)
-			}
+		let result = match picture {
+			source::Picture::Frame(frame) => self
+				.importer
+				.import(&frame, &mut layer.upload)
+				.map_err(Error::from)
+				.and_then(|frame| self.effects.imported(frame)),
 			source::Picture::Rgba { size, mut pixels } => {
+				// Scaling premultiplied pixels mixes no transparent texel's color.
 				premultiply(&mut pixels);
-				upload(&self.device, &self.queue, size, &pixels)
+				upload(&self.device, &self.queue, size, &pixels).map(|texture| self.effects.picture(&texture))
 			}
 			source::Picture::Texture { view, popup } => {
-				overlay = popup;
-				Ok(view)
+				let picture = cached_picture(&self.effects, &mut layer.bound, &view);
+				let popup_picture = popup
+					.as_ref()
+					.map(|popup| cached_picture(&self.effects, &mut layer.bound_popup, &popup.texture));
+				if popup.is_none() {
+					layer.bound_popup.clear();
+				}
+				Ok(self
+					.effects
+					.page_from_with_popup(picture, &view, popup.as_ref(), popup_picture.as_ref()))
 			}
 		};
 
-		match texture {
-			Ok(texture) => {
+		match result {
+			Ok(picture) => {
 				layer.error = None;
-				let picture = cached_picture(&self.effects, &mut layer.bound, &texture);
-				let popup_picture = overlay
-					.as_ref()
-					.map(|popup| cached_picture(&self.effects, &mut layer.bound_popup, &popup.texture));
-				if overlay.is_none() {
-					layer.bound_popup.clear();
-				}
-				layer.picture = Some(self.effects.page_from_with_popup(
-					picture,
-					&texture,
-					overlay.as_ref(),
-					popup_picture.as_ref(),
-				));
+				layer.picture = Some(picture);
 				layer.content_gen = layer.content_gen.wrapping_add(1);
 			}
 			Err(err) => {
@@ -2050,6 +2042,7 @@ impl Target {
 mod tests {
 	mod crop;
 	mod effects;
+	mod video;
 
 	use std::time::Duration;
 

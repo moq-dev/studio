@@ -2283,6 +2283,13 @@ fn decode(bytes: &[u8]) -> Result<Picture, image::ImageError> {
 pub(crate) mod test {
 	use super::*;
 
+	/// Replace a test feed's mailbox with a decoded frame. Production drivers
+	/// use the same mailbox, so this exercises the compositor's normal take path
+	/// without a capture or decoder dependency.
+	pub(crate) fn show_frame(feed: &Feed, frame: moq_video::Frame) {
+		feed.picture.lock().unwrap().show(Picture::Frame(Arc::new(frame)));
+	}
+
 	/// A context with no relay or device behind it, so broadcasts stay offline
 	/// while the returned origin lives, whose bus starts now. Call from a
 	/// [`tokio::task::LocalSet`].

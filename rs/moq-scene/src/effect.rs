@@ -19,6 +19,8 @@ use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::sync::{Arc, Weak};
 
+use moq_video::render::{Conversion, Imported, Keepalive, Layout};
+
 use crate::collection::{Canvas, Crop, Filter, Rect, Rgba, Shape};
 use crate::compositor::FORMAT;
 
@@ -264,6 +266,7 @@ struct Uniform {
 	color: [f32; 4],
 	blur: [f32; 4],
 	taps: [[f32; 4]; TAPS],
+	conversion: [f32; 16],
 }
 
 /// How much of the uniform buffer a draw binds: its uniform and the most ops.
@@ -445,11 +448,25 @@ fn reach(sigma: f32) -> f32 {
 	(3.0 * sigma).ceil()
 }
 
+/// Matches the selector in `fetch`. Only video ignores the alpha byte.
+#[derive(Clone, Copy)]
+#[repr(u32)]
+enum Sampling {
+	Premultiplied,
+	Opaque,
+	Nv12,
+	I420,
+}
+
 /// A source's newest picture, bound to sample.
 #[derive(Clone)]
 pub(crate) struct Picture {
 	view: wgpu::TextureView,
 	bind: wgpu::BindGroup,
+	sampling: Sampling,
+	color: Option<moq_video::Color>,
+	/// Keep producer storage while the layer can draw this picture again.
+	keepalive: Option<Keepalive>,
 	/// A second quad in normalized view coordinates, before crop.
 	popup: Option<Arc<Input>>,
 	/// Its width and height in pixels.
@@ -637,6 +654,7 @@ impl Kind {
 struct Draw {
 	kind: Kind,
 	input: wgpu::BindGroup,
+	keepalive: Option<Keepalive>,
 	uniform: Uniform,
 	ops: Vec<Op>,
 }
@@ -655,12 +673,14 @@ impl Draw {
 				false => Kind::Effect,
 			},
 			input: input.picture.bind.clone(),
+			keepalive: input.picture.keepalive.clone(),
 			uniform: Uniform {
 				rect: onto.map(FULL, &quad),
 				input: input.area.map(input.uv, &quad),
 				valid: input.valid,
 				item: item.map(UNIT, &quad),
-				count: [segment.ops.len() as u32, 0, 0, 0],
+				count: [segment.ops.len() as u32, 0, input.picture.sampling as u32, 0],
+				conversion: bytemuck::cast(input.picture.color.map(Conversion::new).unwrap_or_default().to_bytes()),
 				..Default::default()
 			},
 			ops: segment.ops.clone(),
@@ -798,21 +818,24 @@ impl Effects {
 
 	/// Effects drawn on `device`.
 	pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+		let plane = |binding| wgpu::BindGroupLayoutEntry {
+			binding,
+			visibility: wgpu::ShaderStages::FRAGMENT,
+			ty: wgpu::BindingType::Texture {
+				sample_type: wgpu::TextureSampleType::Float { filterable: true },
+				view_dimension: wgpu::TextureViewDimension::D2,
+				multisampled: false,
+			},
+			count: None,
+		};
 		let input_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 			label: Some("moq-scene input"),
 			entries: &[
+				plane(0),
+				plane(1),
+				plane(2),
 				wgpu::BindGroupLayoutEntry {
-					binding: 0,
-					visibility: wgpu::ShaderStages::FRAGMENT,
-					ty: wgpu::BindingType::Texture {
-						sample_type: wgpu::TextureSampleType::Float { filterable: true },
-						view_dimension: wgpu::TextureViewDimension::D2,
-						multisampled: false,
-					},
-					count: None,
-				},
-				wgpu::BindGroupLayoutEntry {
-					binding: 1,
+					binding: 3,
 					visibility: wgpu::ShaderStages::FRAGMENT,
 					ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
 					count: None,
@@ -839,7 +862,7 @@ impl Effects {
 		});
 		let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
 			label: Some("moq-scene"),
-			source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+			source: wgpu::ShaderSource::Wgsl([Conversion::WGSL, SHADER].concat().into()),
 		});
 		let pipelines = Kind::ALL.map(|(kind, format)| {
 			let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -899,26 +922,58 @@ impl Effects {
 	/// premultiplied alpha, bound to sample.
 	pub fn picture(&self, texture: &wgpu::Texture) -> Picture {
 		let view = texture.create_view(&Default::default());
-		let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-			label: Some("moq-scene input"),
-			layout: &self.input_layout,
-			entries: &[
-				wgpu::BindGroupEntry {
-					binding: 0,
-					resource: wgpu::BindingResource::TextureView(&view),
-				},
-				wgpu::BindGroupEntry {
-					binding: 1,
-					resource: wgpu::BindingResource::Sampler(&self.sampler),
-				},
-			],
-		});
 		Picture {
+			bind: self.bind([&view; 3]),
 			view,
-			bind,
+			sampling: Sampling::Premultiplied,
+			color: None,
+			keepalive: None,
 			popup: None,
 			size: (texture.width(), texture.height()),
 		}
+	}
+
+	/// The importer repeats the last view of a one- or two-plane frame.
+	/// Only the bind group needs to retain the extra views.
+	pub fn imported(&self, frame: Imported) -> Result<Picture, crate::Error> {
+		let sampling = match (frame.layout, frame.color) {
+			(Layout::Rgba, _) => Sampling::Opaque,
+			(Layout::Nv12, Some(_)) => Sampling::Nv12,
+			(Layout::I420, Some(_)) => Sampling::I420,
+			other => return Err(crate::Error::Unsupported(format!("video layout and color {other:?}"))),
+		};
+		let bind = self.bind(frame.planes.each_ref());
+		let [view, ..] = frame.planes;
+		let texture = view.texture();
+		Ok(Picture {
+			size: (texture.width(), texture.height()),
+			view,
+			bind,
+			sampling,
+			color: frame.color,
+			keepalive: frame.keepalive,
+			popup: None,
+		})
+	}
+
+	fn bind(&self, views: [&wgpu::TextureView; 3]) -> wgpu::BindGroup {
+		let plane = |binding: u32| wgpu::BindGroupEntry {
+			binding,
+			resource: wgpu::BindingResource::TextureView(views[binding as usize]),
+		};
+		self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+			label: Some("moq-scene input"),
+			layout: &self.input_layout,
+			entries: &[
+				plane(0),
+				plane(1),
+				plane(2),
+				wgpu::BindGroupEntry {
+					binding: 3,
+					resource: wgpu::BindingResource::Sampler(&self.sampler),
+				},
+			],
+		})
 	}
 
 	/// Bind a page's optional popup, reusing its cached texture binding when one
@@ -965,7 +1020,7 @@ impl Effects {
 	}
 
 	/// Run `frame`'s passes.
-	pub fn submit(&mut self, frame: Frame) {
+	pub fn submit(&mut self, frame: Frame) -> (wgpu::SubmissionIndex, Vec<Keepalive>) {
 		let Frame {
 			mut done,
 			rasters,
@@ -1019,7 +1074,7 @@ impl Effects {
 				offset += self.uniforms.stride(draw) as u32;
 			}
 		}
-		self.queue.submit([encoder.finish()]);
+		let submission = self.queue.submit([encoder.finish()]);
 		// Keep unused scratch textures through ordinary source cadence gaps.
 		self.pool.retain_mut(|raster| {
 			if raster.used || Arc::strong_count(&raster.lease) > 1 {
@@ -1030,6 +1085,14 @@ impl Effects {
 				raster.age < RASTER_IDLE_FRAMES
 			}
 		});
+		// Include draws into rasters, even when the final pass reads only
+		// the finished effect. Cached targets that didn't draw hold no lease here.
+		let keepalives = commands
+			.into_iter()
+			.flat_map(|pass| pass.draws)
+			.filter_map(|draw| draw.keepalive)
+			.collect();
+		(submission, keepalives)
 	}
 
 	/// `item` through its crop and filters, ready to draw onto targets: `None`
@@ -1288,6 +1351,7 @@ impl Effects {
 		let draw = Draw {
 			kind: Kind::Blur,
 			input: input.picture.bind.clone(),
+			keepalive: input.picture.keepalive.clone(),
 			uniform: Uniform {
 				rect: FULL,
 				input: input.uv,
