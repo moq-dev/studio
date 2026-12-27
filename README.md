@@ -1342,8 +1342,9 @@ sources since removed from the show, so check it before sharing the folder.
 The program publishes as two H.264 renditions, at the canvas size and at half
 of it, at the canvas frame rate, with the audio scene on program as Opus stereo audio,
 under the broadcast's path, while on air. A canvas under 360 lines has no
-half size. A show
-going out in both formats adds its portrait picture's renditions to the
+half size. Studio averages pixels in linear light for the half-size picture
+so fine details like thin text and borders keep their brightness.
+A show going out in both formats adds its portrait picture's renditions to the
 program's broadcast, at the canvas turned and half of it, beside the
 landscape ones and sharing their audio. The catalog ranks them below the
 landscape ones (`preference` -1): a player with a screen first keeps the
