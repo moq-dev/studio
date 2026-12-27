@@ -578,6 +578,7 @@ pub(crate) fn launch(gpu: &engine::Gpu) -> engine::Launch {
 		gpu: gpu.clone(),
 		recordings: ".".into(),
 		sessions: Default::default(),
+		windowed: false,
 	}
 }
 
@@ -1365,6 +1366,7 @@ pub(crate) fn window<'a>(
 		client: Default::default(),
 		quic: Default::default(),
 		credentials: stream::Credentials::memory(),
+		windowed: false,
 	};
 	let render = runtime.block_on(gpu.render_state()).unwrap();
 	let started = Arc::<crate::Started>::default();
@@ -1391,6 +1393,7 @@ pub(crate) fn window<'a>(
 				failed: Default::default(),
 				closed: Default::default(),
 				exiting: Default::default(),
+				protected: false,
 				#[cfg(unix)]
 				control: None,
 			}

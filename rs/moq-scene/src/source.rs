@@ -298,6 +298,9 @@ impl Mixed {
 /// The running sources of a collection, and the mix of each audio scene.
 pub struct Sources {
 	context: Context,
+	/// Whether display captures leave out this process's windows on a backend
+	/// that supports it.
+	exclude_self: bool,
 	feeds: BTreeMap<String, Feed>,
 	/// Each audio scene's mix, by name.
 	mixes: BTreeMap<String, Mix>,
@@ -316,6 +319,7 @@ impl Sources {
 	pub fn new(context: Context) -> Self {
 		Self {
 			context,
+			exclude_self: false,
 			feeds: BTreeMap::new(),
 			mixes: BTreeMap::new(),
 			solo: BTreeMap::new(),
@@ -345,6 +349,12 @@ impl Sources {
 	/// What every source shares.
 	pub fn context(&self) -> &Context {
 		&self.context
+	}
+
+	/// Leave out this process's windows from display captures where the backend
+	/// can enforce it. Studio enables this only for a windowed macOS run.
+	pub fn set_display_exclude_self(&mut self, exclude_self: bool) {
+		self.exclude_self = exclude_self;
 	}
 
 	/// Run exactly the sources and audio scenes `collection` has: start new and edited
@@ -384,7 +394,7 @@ impl Sources {
 		let mut drivers = Vec::new();
 		for (name, source) in collection.sources.iter().filter(|(_, source)| source.opens()) {
 			if !self.feeds.contains_key(name) {
-				let (feed, driver) = open(name, source, &self.context);
+				let (feed, driver) = open(name, source, &self.context, self.exclude_self);
 				self.feeds.insert(name.clone(), feed);
 				drivers.push(driver);
 			}
@@ -705,6 +715,8 @@ pub struct Driver {
 	name: String,
 	source: Source,
 	context: Context,
+	#[cfg(feature = "capture")]
+	exclude_self: bool,
 	picture: Mailbox,
 	delivered: Delivered,
 	strip: Option<Strip>,
@@ -867,7 +879,11 @@ impl Driver {
 
 		let video = match source {
 			Source::Camera { id } => Video::Camera(id.clone()),
-			Source::Display { id } => Video::Display(id.clone().map(DisplaySelection::new).unwrap_or_default()),
+			Source::Display { id } => {
+				let mut selection = id.clone().map(DisplaySelection::new).unwrap_or_default();
+				selection.exclude_self = self.exclude_self;
+				Video::Display(selection)
+			}
 			Source::Window { id } => Video::Window(id.clone()),
 			Source::PickedDisplay | Source::PickedWindow => return self.picked(source, listing).await,
 			Source::Microphone { id } => return self.listen(Audio::Microphone(id.clone()), listing).await,
@@ -1941,7 +1957,9 @@ pub(crate) fn pick<'a, C: Reference + Clone + 'a>(
 }
 
 /// Start the feed for `source` and the driver that fills it.
-fn open(name: &str, source: &Source, context: &Context) -> (Feed, Driver) {
+fn open(name: &str, source: &Source, context: &Context, exclude_self: bool) -> (Feed, Driver) {
+	#[cfg(not(feature = "capture"))]
+	let _ = exclude_self;
 	let picture = Mailbox::default();
 	let delivered = Delivered::default();
 	let strip = source.has_audio().then(Strip::default);
@@ -1996,6 +2014,8 @@ fn open(name: &str, source: &Source, context: &Context) -> (Feed, Driver) {
 		name: name.to_string(),
 		source: source.clone(),
 		context: context.clone(),
+		#[cfg(feature = "capture")]
+		exclude_self,
 		picture,
 		delivered,
 		strip,
@@ -2440,7 +2460,7 @@ mod tests {
 			let (context, _origin) = context(dir.path());
 			let start = kio::clock::now();
 			let opened = |source: Source| {
-				let (feed, driver) = open("source", &source, &context);
+				let (feed, driver) = open("source", &source, &context, false);
 				set(&driver.status, Status::Live);
 				(feed, driver)
 			};

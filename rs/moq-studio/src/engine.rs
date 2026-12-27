@@ -964,6 +964,9 @@ pub struct Launch {
 	pub recordings: PathBuf,
 	/// Where the video encoders count the encode sessions they hold.
 	pub sessions: Sessions,
+	/// Whether this engine owns a native window that should be excluded from
+	/// its own display captures.
+	pub windowed: bool,
 }
 
 /// The room the engine follows, until dropped: the guests who join it, their
@@ -994,6 +997,7 @@ impl Engine {
 			gpu,
 			recordings,
 			sessions,
+			windowed,
 		} = launch;
 		let (bus, driver) = moq_audio::bus::Bus::new(Default::default())?;
 		let subscribe = moq_tokio::origin::spawn();
@@ -1021,7 +1025,7 @@ impl Engine {
 		let dir = autosave.path().parent().filter(|dir| !dir.as_os_str().is_empty());
 		let dir = std::path::absolute(dir.unwrap_or(Path::new(".")))?;
 		let (mixer, mixed) = source::Mixer::new(driver, start);
-		let sources = Sources::new(source::Context {
+		let mut sources = Sources::new(source::Context {
 			bus: bus.clone(),
 			mixed,
 			origin: sources,
@@ -1031,6 +1035,7 @@ impl Engine {
 			browser: browser(&gpu)?,
 			grants: grants(autosave.path())?,
 		});
+		sources.set_display_exclude_self(cfg!(target_os = "macos") && windowed);
 		let mut compositor = Compositor::new(&gpu.device, &gpu.queue, collection.canvas)?;
 		compositor.fit(&collection)?;
 		// The first scene that can go on program starts there.
@@ -3186,6 +3191,7 @@ pub(crate) mod tests {
 			gpu,
 			recordings: recordings.to_path_buf(),
 			sessions: Sessions::default(),
+			windowed: false,
 		};
 		let engine = Engine::start(launch, autosave, collection).await?;
 		if !relays.is_empty() {

@@ -62,6 +62,8 @@ pub struct Opener {
 	pub client: moq_tokio::connect::Config,
 	pub quic: moq_tokio::quic::Config,
 	pub credentials: stream::Credentials,
+	/// Whether the opened engine has a native window to protect.
+	pub windowed: bool,
 }
 
 impl Opener {
@@ -119,6 +121,7 @@ impl Opener {
 			gpu: self.gpu.clone(),
 			recordings: stream.recordings(),
 			sessions: Default::default(),
+			windowed: self.windowed,
 		};
 		let engine = Engine::start(launch, autosave, collection).await?;
 		Ok((engine, stream))

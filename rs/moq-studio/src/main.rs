@@ -308,6 +308,7 @@ fn main() -> anyhow::Result<ExitCode> {
 		client: config.client(),
 		quic: config.quic.clone(),
 		credentials: stream::Credentials::system(),
+		windowed: true,
 	};
 	#[cfg(unix)]
 	if config.headless {
@@ -531,6 +532,8 @@ struct Window {
 	closed: Arc<AtomicBool>,
 	/// Set once the event loop ends, for any reason, as [`Events::exiting`] is.
 	exiting: Arc<AtomicBool>,
+	/// Set once the native window has received its platform capture exclusion.
+	protected: bool,
 	/// The control socket's window side, with `--control`.
 	#[cfg(unix)]
 	control: Option<control::Control>,
@@ -538,6 +541,13 @@ struct Window {
 
 impl eframe::App for Window {
 	fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+		// winit maps this to WDA_EXCLUDEFROMCAPTURE on Windows and
+		// NSWindowSharingNone on macOS. X11 and Wayland have no window exclusion
+		// primitive, so they never receive this command.
+		if !self.protected && cfg!(any(target_os = "macos", windows)) && frame.winit_window().is_some() {
+			ctx.send_viewport_cmd(egui::ViewportCommand::ContentProtected(true));
+			self.protected = true;
+		}
 		// The title bar's Close asks egui rather than the desktop, so no
 		// window event says so.
 		if ctx.input(|input| input.viewport().close_requested()) {
@@ -1068,6 +1078,7 @@ fn run(
 				failed: window_failed,
 				closed: window_closed,
 				exiting: window_exiting,
+				protected: false,
 				#[cfg(unix)]
 				control,
 			};
