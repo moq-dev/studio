@@ -64,6 +64,8 @@ enum Fix {
 	Send(Canvas),
 	/// Check again, such as once the relay is back.
 	Again,
+	/// Open the saved relay addresses and tokens.
+	Destinations,
 }
 
 /// A check's line.
@@ -162,6 +164,14 @@ impl Ready {
 			_ if marks.contains(&Outcome::Waiting) => Outcome::Waiting,
 			_ => Outcome::Passed,
 		}
+	}
+
+	/// Whether the relay accepted publishing but refused the probe viewer.
+	fn publish_only(&self) -> bool {
+		matches!(
+			self.uplink.as_ref().map(|uplink| &uplink.task),
+			Some(Task::Done(Err(uplink::Failure::ViewerRejected(_))))
+		)
 	}
 
 	/// The encoder and what it encodes, such as `nvenc 1080p at 60`, once it
@@ -270,17 +280,33 @@ impl Ready {
 					},
 				}
 			}
-			(Some(Task::Done(Err(err))), _) => Check {
-				mark: Outcome::Failed,
+			(Some(Task::Done(Err(uplink::Failure::ViewerRejected(_)))), _) => Check {
+				mark: Outcome::Passed,
 				icon: Icon::Uplink,
 				name: "Connection",
-				said: format!("The connection was not measured: {err}."),
-				word: match err {
-					uplink::Failure::Unreached(_) => "Relay not reached",
-					uplink::Failure::Unmeasured(_) => "Connection not measured",
-				},
-				fixes: vec![again],
+				said: "Speed test skipped (publish-only token)".into(),
+				word: "",
+				fixes: Vec::new(),
 			},
+			(Some(Task::Done(Err(err))), _) => {
+				let (word, fixes) = match err {
+					uplink::Failure::PublishRejected(_) => (
+						"Publisher rejected",
+						vec![("Open Destinations".to_string(), Fix::Destinations), again],
+					),
+					uplink::Failure::Unreached(_) => ("Relay not reached", vec![again]),
+					uplink::Failure::Unmeasured(_) => ("Connection not measured", vec![again]),
+					uplink::Failure::ViewerRejected(_) => unreachable!("handled as a passed check above"),
+				};
+				Check {
+					mark: Outcome::Failed,
+					icon: Icon::Uplink,
+					name: "Connection",
+					said: format!("The connection was not measured: {err}."),
+					word,
+					fixes,
+				}
+			}
 			// Measuring, or about to once the encoder says what it sends.
 			_ => Check {
 				mark: Outcome::Waiting,
@@ -535,6 +561,11 @@ impl Panels {
 				self.check(result);
 			}
 			Fix::Again => self.ready = None,
+			Fix::Destinations => {
+				self.going = None;
+				self.setting = Some(Setting::Destinations);
+				return;
+			}
 		}
 		if let Some(going) = &mut self.going {
 			going.armed = true;
@@ -626,6 +657,12 @@ impl Panels {
 				let relays = live.relays.join(" and ");
 				let note = format!("Live at {} on {relays}. Click to end the stream.", live.path);
 				let response = kit::tip(response, &note, key.as_deref());
+				let broadcast_addresses: Vec<_> = live
+					.addresses
+					.iter()
+					.map(|relay| broadcast_address(relay, &live.path))
+					.collect();
+				let broadcast_address = broadcast_addresses.join("\n");
 				let glow = egui::Shadow {
 					offset: [0, 0],
 					blur: 22,
@@ -651,37 +688,74 @@ impl Panels {
 					egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&response));
 				}
 				let mut end = false;
-				kit::popover(&response).width(280.0).show(|ui| {
-					ui.label(
-						egui::RichText::new("End the stream?")
-							.font(kit::ui_strong(15.0))
-							.color(kit::TEXT),
-					);
-					ui.add(
-						egui::Label::new(
-							egui::RichText::new("Viewers see it end. The relays get its last seconds first.")
-								.font(kit::ui(12.5))
-								.color(kit::DIM),
-						)
-						.wrap(),
-					);
-					ui.add_space(8.0);
-					ui.horizontal(|ui| {
-						let stop = egui::Button::new(
-							egui::RichText::new("End stream")
+				let popover = kit::popover(&response)
+					.width(280.0)
+					.close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+					.show(|ui| {
+						ui.label(
+							egui::RichText::new("End the stream?")
+								.font(kit::ui_strong(15.0))
+								.color(kit::TEXT),
+						);
+						ui.add(
+							egui::Label::new(
+								egui::RichText::new("Viewers see it end. The relays get its last seconds first.")
+									.font(kit::ui(12.5))
+									.color(kit::DIM),
+							)
+							.wrap(),
+						);
+						ui.add_space(8.0);
+						ui.label(
+							egui::RichText::new("Broadcast address")
 								.font(kit::ui_strong(13.0))
-								.color(Color32::WHITE),
-						)
-						.fill(kit::ERR);
-						if ui.add(stop).clicked() {
-							end = true;
-							ui.close();
-						}
-						if ui.button("Keep live").clicked() {
-							ui.close();
-						}
+								.color(kit::TEXT),
+						);
+						ui.horizontal_top(|ui| {
+							ui.add(
+								egui::Label::new(
+									egui::RichText::new(&broadcast_address)
+										.font(kit::mono(11.5))
+										.color(kit::DIM),
+								)
+								.wrap(),
+							);
+							let copied = self.live_copied.is_some_and(|at| {
+								kio::clock::now().saturating_duration_since(at) < Duration::from_secs(2)
+							});
+							if ui.button(if copied { "Copied" } else { "Copy" }).clicked() {
+								ui.ctx().copy_text(broadcast_address.clone());
+								self.live_copied = Some(kio::clock::now());
+								ui.ctx().request_repaint_after(Duration::from_secs(2));
+							}
+						});
+						ui.add_space(8.0);
+						ui.horizontal(|ui| {
+							let stop = egui::Button::new(
+								egui::RichText::new("End stream")
+									.font(kit::ui_strong(13.0))
+									.color(Color32::WHITE),
+							)
+							.fill(kit::ERR);
+							if ui.add(stop).clicked() {
+								end = true;
+								ui.close();
+							}
+							if ui.button("Keep live").clicked() {
+								ui.close();
+							}
+						});
 					});
-				});
+				if let Some(popup) = popover
+					&& response.ctx.input(|input| {
+						input.pointer.any_click()
+							&& input
+								.pointer
+								.interact_pos()
+								.is_some_and(|pos| !popup.response.rect.contains(pos) && !response.rect.contains(pos))
+					}) {
+					egui::Popup::close_id(&response.ctx, egui::Popup::default_response_id(&response));
+				}
 				if end && let Err(err) = self.controls.end_stream() {
 					self.report(Err(err));
 				}
@@ -705,6 +779,7 @@ impl Panels {
 		let set = relays.iter().any(|(_, url)| url.is_some());
 		let fresh = self.fresh();
 		let checks = fresh.map(Ready::checks);
+		let publish_only = fresh.is_some_and(Ready::publish_only);
 		let outcome = fresh.map(Ready::outcome);
 		let encoded = fresh.and_then(Ready::encoded);
 		let refused = self.controls.refused.lock().unwrap().clone();
@@ -757,14 +832,14 @@ impl Panels {
 					// What was submitted stays as it was until it saves or fails.
 					let waiting = saving || going.armed;
 					ui.label(egui::RichText::new("Relay address").font(kit::ui(12.5)).color(kit::DIM));
-					ui.add_enabled(
+					let address = ui.add_enabled(
 						!waiting,
 						egui::TextEdit::singleline(&mut going.address)
 							.id_salt("go live address")
 							.hint_text("https://relay.example/anon")
 							.desired_width(f32::INFINITY),
 					);
-					ui.add_enabled(
+					let token = ui.add_enabled(
 						!waiting,
 						egui::TextEdit::singleline(&mut going.token)
 							.id_salt("go live token")
@@ -777,7 +852,12 @@ impl Panels {
 					}
 					ui.add_space(4.0);
 					let enabled = !waiting && !going.address.trim().is_empty();
-					now = wide_button(ui, "Go live now", enabled, waiting).clicked();
+					let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
+					now = wide_button(ui, "Go live now", enabled, waiting).clicked()
+						|| (enabled
+							&& enter && (address.has_focus()
+							|| address.lost_focus()
+							|| token.has_focus() || token.lost_focus()));
 					ui.add_space(2.0);
 					ui.vertical_centered(|ui| {
 						ui.label(
@@ -796,6 +876,15 @@ impl Panels {
 					let endpoint = crate::engine::air::endpoint(url);
 					let state = watched.iter().find(|(relay, _)| relay.endpoint == endpoint);
 					let (dot, said) = match state {
+						Some((relay, _))
+							if publish_only
+								&& *name == "Relay" && matches!(
+								&relay.state,
+								health::State::Failed(_) | health::State::Disconnected(_)
+							) =>
+						{
+							(kit::OK, "Ready to publish".to_string())
+						}
 						None => (kit::DIM, "Not dialed yet".to_string()),
 						Some((relay, rtt)) => match &relay.state {
 							health::State::Connected => (
@@ -884,8 +973,8 @@ impl Panels {
 			});
 		if now {
 			going.invalid = None;
-			match going.address.trim().parse::<url::Url>() {
-				Err(err) => going.invalid = Some(format!("This is not an address: {err}.")),
+			match crate::stream::relay_url(&going.address) {
+				Err(err) => going.invalid = Some(err),
 				Ok(url) => {
 					let stream = self.controls.stream.lock().unwrap().clone();
 					let saved = Saved {
@@ -1555,6 +1644,11 @@ fn heading(ui: &mut Ui, text: &str) {
 	ui.add_space(2.0);
 }
 
+/// Append the broadcast path to a redacted relay URL without duplicating a slash.
+fn broadcast_address(relay: &str, path: &str) -> String {
+	format!("{}/{}", relay.trim_end_matches('/'), path.trim_start_matches('/'))
+}
+
 /// A check's line: its mark, its icon and name, what it found, and a button
 /// for each fix; the fix pressed, if any.
 fn check_row(ui: &mut Ui, check: &Check) -> Option<Fix> {
@@ -1789,10 +1883,9 @@ impl Form {
 		let url = |text: &str, name: &str| -> Result<Option<url::Url>, String> {
 			match text.trim() {
 				"" => Ok(None),
-				text => text
-					.parse()
+				text => crate::stream::relay_url(text)
 					.map(Some)
-					.map_err(|err| format!("The {name} address is not a URL: {err}.")),
+					.map_err(|err| format!("The {name} address is invalid. {err}")),
 			}
 		};
 		let broadcast = self.broadcast.trim();
@@ -2065,6 +2158,14 @@ mod tests {
 		assert_eq!(smaller(canvas(1080, 1920, 30)), Some(canvas(720, 1280, 30)));
 		assert_eq!(smaller(canvas(1082, 1080, 60)), Some(canvas(1082, 1080, 30)));
 		assert_eq!(smaller(canvas(1082, 1080, 30)), None);
+	}
+
+	#[test]
+	fn a_broadcast_address_keeps_the_relay_path() {
+		assert_eq!(
+			broadcast_address("https://relay.example/anon", "/studio"),
+			"https://relay.example/anon/studio"
+		);
 	}
 
 	/// Change `form` as the streamer would, through its pane.

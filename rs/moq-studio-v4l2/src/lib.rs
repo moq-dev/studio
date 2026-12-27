@@ -44,7 +44,7 @@ impl Loopback {
 			}
 		}
 		match refused.is_empty() {
-			true => anyhow::bail!("no device; load the v4l2loopback module to create one"),
+			true => anyhow::bail!("no device; load it with `sudo modprobe v4l2loopback exclusive_caps=1`"),
 			false => anyhow::bail!("no device takes the picture ({})", refused.join("; ")),
 		}
 	}

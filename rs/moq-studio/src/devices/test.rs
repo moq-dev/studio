@@ -30,8 +30,24 @@ fn a_refusal_leads_to_system_settings() {
 #[tokio::test]
 async fn a_withheld_screen_is_never_listed() {
 	let (displays, windows) = screens(&[Privacy::Screen]).await;
-	assert_eq!(displays.unwrap_err(), "macOS has not allowed Screen Recording");
-	assert_eq!(windows.unwrap_err(), "macOS has not allowed Screen Recording");
+	assert_eq!(displays.unwrap_err().message, "macOS has not allowed Screen Recording");
+	assert_eq!(windows.unwrap_err().message, "macOS has not allowed Screen Recording");
+}
+
+#[cfg(not(feature = "capture"))]
+#[tokio::test]
+async fn missing_capture_explains_what_is_unavailable() {
+	let listing = list().await;
+	for picks in [listing.cameras, listing.displays, listing.windows, listing.audio] {
+		let err = picks.unwrap_err();
+		assert!(!err.retryable);
+		assert!(
+			err.message.contains("capture") && !err.message.contains("feature"),
+			"{err:?}"
+		);
+	}
+	let why = crate::mix::speakers().await.unwrap_err();
+	assert!(!why.contains("feature"), "{why}");
 }
 
 /// System audio is offered wherever the build can capture it, and on Linux

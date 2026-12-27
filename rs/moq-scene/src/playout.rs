@@ -310,18 +310,20 @@ impl Writer {
 		loop {
 			// The bus cannot advance while its position is borrowed, so what
 			// is written lands where it has not mixed.
-			let next = self.mixed.position.borrow_and_update();
-			let from = position.max(self.end).max(*next as i128);
-			if from >= end {
-				return Ok(());
-			}
-			let until = end.min(*next as i128 + reach);
-			if from < until {
-				let bytes = |at: i128| (at - position) as usize * self.stride;
-				self.channel.write(from as u64, &data[bytes(from)..bytes(until)])?;
-				self.end = until;
-			}
-			drop(next);
+			let until = {
+				let next = self.mixed.position.borrow_and_update();
+				let from = position.max(self.end).max(*next as i128);
+				if from >= end {
+					return Ok(());
+				}
+				let until = end.min(*next as i128 + reach);
+				if from < until {
+					let bytes = |at: i128| (at - position) as usize * self.stride;
+					self.channel.write(from as u64, &data[bytes(from)..bytes(until)])?;
+					self.end = until;
+				}
+				until
+			};
 			if until >= end || self.mixed.position.changed().await.is_err() {
 				return Ok(());
 			}

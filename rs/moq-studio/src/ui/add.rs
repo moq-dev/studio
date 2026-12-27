@@ -286,13 +286,10 @@ impl Panels {
 				ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
 					frame.show(ui, |ui| {
 						ui.set_width(width);
-						ui.horizontal(|ui| {
-							ui.label(egui::RichText::new(&title).font(kit::ui_strong(17.0)).color(kit::TEXT));
-							ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-								let close = ui.add(IconButton::new(Icon::Close, "Close").key(Some("Esc")));
-								closed |= kit::named(close, "Close Add").clicked();
-							});
-						});
+						let title = egui::RichText::new(&title).font(kit::ui_strong(17.0)).color(kit::TEXT);
+						let close =
+							kit::header_with_action(ui, title, IconButton::new(Icon::Close, "Close").key(Some("Esc")));
+						closed |= kit::named(close, "Close Add").clicked();
 						ui.add_space(12.0);
 						asked = self.buttons(ui, guests);
 						if let Some(fault) = self.fault(&Spot::Add) {
@@ -415,10 +412,10 @@ impl Panels {
 	}
 
 	/// The page's keys while Add is open: Escape closes it, and no other
-	/// reaches the picture under it. Whether it is open.
-	pub(super) fn add_keys(&mut self, ui: &Ui) -> bool {
+	/// reaches the picture under it.
+	pub(super) fn add_keys(&mut self, ui: &Ui) {
 		if !self.adding.open {
-			return false;
+			return;
 		}
 		// Not while a modal over it, such as the palette, takes Escape.
 		let over = ui
@@ -431,7 +428,6 @@ impl Panels {
 		{
 			self.close_add();
 		}
-		true
 	}
 
 	/// Add what `card` adds to the edited scene, then close Add with its
@@ -632,7 +628,7 @@ impl Panels {
 					.desired_width(ui.available_width() - button - 8.0),
 			);
 			let field = kit::named(field, "Web page URL");
-			let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+			let entered = self.input_owner.entered(&field);
 			// After the field, so Enter adds what it holds this frame.
 			let parsed = super::start::parse_web_url(&self.adding.url);
 			let url = parsed.as_ref().ok().and_then(|url| url.clone());
@@ -775,8 +771,8 @@ impl Panels {
 				}
 				continue;
 			}
-			let level = input.and_then(|input| self.adding.meters.level(&input));
-			if sound_row(ui, &pick, level).clicked() {
+			let level = input.as_ref().and_then(|input| self.adding.meters.level(input));
+			if kit::scroll_row(ui, ("audio input", input), |ui| sound_row(ui, &pick, level)).clicked() {
 				asked = Some(Asked::Card(Card::New(pick)));
 			}
 		}
@@ -820,7 +816,7 @@ impl Panels {
 					.desired_width(ui.available_width() - button - 8.0),
 			);
 			let field = kit::named(field, "Guest's name");
-			let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+			let entered = self.input_owner.entered(&field);
 			let invite = ui.add(kit::button(ui.ctx(), Icon::Add, "Invite").min_size(vec2(button, 0.0)));
 			if invite.clicked() || entered {
 				asked = Some(Asked::Guest(Guest::Invite(self.guest.trim().to_string())));
@@ -871,8 +867,11 @@ impl Panels {
 			(None, true) => Sense::click(),
 			(None, false) => Sense::hover(),
 		};
-		let id = ui.id().with(("guest card", &guest.guest, &guest.title));
-		let response = ui.interact(at, id, sense);
+		let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(at));
+		let response = kit::scroll_row(&mut cell, ("guest card", &guest.guest, &guest.title), |ui| {
+			ui.interact(at, ui.id().with("card"), sense)
+		});
+		let id = response.id;
 		let label = format!("Add {}", guest.title);
 		response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, guest.source.is_some(), &label));
 		if let Some(source) = &guest.source {
@@ -1409,16 +1408,10 @@ fn invite_box(ui: &mut Ui, shown: &Shown, now: kio::clock::Wall, reveal: bool, c
 					}
 				}
 				ui.vertical(|ui| {
-					ui.horizontal(|ui| {
-						ui.label(
-							egui::RichText::new(format!("Invite {}", shown.name))
-								.font(kit::ui_strong(14.0))
-								.color(kit::TEXT),
-						);
-						ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-							hide = ui.add(IconButton::new(Icon::Close, "Hide link")).clicked();
-						});
-					});
+					let title = egui::RichText::new(format!("Invite {}", shown.name))
+						.font(kit::ui_strong(14.0))
+						.color(kit::TEXT);
+					hide = kit::header_with_action(ui, title, IconButton::new(Icon::Close, "Hide link")).clicked();
 					ui.label(
 						egui::RichText::new(format!(
 							"They scan this or open the link in any browser. Nothing to install. Their link {}.",
@@ -1837,10 +1830,9 @@ fn looking(ui: &mut Ui) {
 
 /// Why a kind of device cannot be listed, and the way to list it again once
 /// that is fixed.
-fn unavailable(ui: &mut Ui, err: &str) -> Option<Asked> {
-	// A missing build feature is not fixed by asking again.
-	let again = (!err.contains("--features")).then(|| kit::button(ui.ctx(), Icon::Reload, "Try again"));
-	notice(ui, err, 110.0, again).then_some(Asked::Retry)
+fn unavailable(ui: &mut Ui, err: &devices::Error) -> Option<Asked> {
+	let again = err.retryable.then(|| kit::button(ui.ctx(), Icon::Reload, "Try again"));
+	notice(ui, &err.message, 110.0, again).then_some(Asked::Retry)
 }
 
 /// Why macOS withholds `privacy`, and the button that gets it back.
@@ -1891,8 +1883,10 @@ fn cards(ui: &mut Ui, id: &str, shown: &[Entry]) -> Option<Asked> {
 			);
 			// Not by its name, which two devices can share, nor its place,
 			// which a listing arriving under a press can give another.
-			let key = ui.id().with(("add card", id, shown.key()));
-			let response = card(ui, at, key, shown);
+			let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(at));
+			let response = kit::scroll_row(&mut cell, ("add card", id, shown.key()), |ui| {
+				card(ui, at, ui.id().with("card"), shown)
+			});
 			if response.drag_started() {
 				egui::DragAndDrop::set_payload(ui.ctx(), shown.card.clone());
 			}
@@ -2197,6 +2191,28 @@ async fn peaks(
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn add_offers_retry_only_when_listing_can_recover() {
+		use egui_kittest::kittest::Queryable;
+		for retryable in [false, true] {
+			let error = devices::Error {
+				message: "Cannot list devices".into(),
+				retryable,
+			};
+			let mut ready = false;
+			let mut harness = egui_kittest::Harness::new_ui(|ui| {
+				if !std::mem::replace(&mut ready, true) {
+					kit::install(ui.ctx());
+					return;
+				}
+				unavailable(ui, &error);
+			});
+			harness.run();
+			harness.get_by_label(&error.message);
+			assert_eq!(harness.query_by_label("Try again").is_some(), retryable);
+		}
+	}
 
 	const SHOW: &str = r##"
 version = 1

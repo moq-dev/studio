@@ -2215,6 +2215,7 @@ mod tests {
 					muted: true,
 					pan: -0.5,
 					delay: Duration::from_millis(120),
+					filters: Vec::new(),
 				},
 			);
 			assert!(sources.sync(&collection).is_empty());

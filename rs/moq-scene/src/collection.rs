@@ -459,12 +459,18 @@ impl Collection {
 		}
 
 		self.validate_audio_scenes()?;
+		let filter_keys: BTreeMap<String, moq_audio::filter::Key> = self
+			.sources
+			.iter()
+			.filter(|(_, source)| matches!(source, Source::Microphone { .. } | Source::SystemAudio))
+			.map(|(name, _)| (name.clone(), moq_audio::filter::Chain::default().key()))
+			.collect();
 		for (name, audio) in &self.audio {
-			if !self.sources.contains_key(name) {
+			let Some(source) = self.sources.get(name) else {
 				return Err(Error::Invalid(format!(
 					"audio settings for `{name}`, which is not a source"
 				)));
-			}
+			};
 			if !audio.gain.is_finite() || audio.gain < 0.0 {
 				return Err(Error::Invalid(format!("`{name}` has gain {}", audio.gain)));
 			}
@@ -481,6 +487,26 @@ impl Collection {
 					moq_audio::bus::MAX_DELAY
 				)));
 			}
+			if audio.filters.is_empty() {
+				continue;
+			}
+			if !matches!(source, Source::Microphone { .. } | Source::SystemAudio) {
+				return Err(Error::Invalid(format!(
+					"audio filters for `{name}`, which is not a microphone or system-audio source"
+				)));
+			}
+			let filters = audio
+				.filters
+				.iter()
+				.map(|filter| {
+					filter
+						.runtime(name, &filter_keys)
+						.map_err(|err| Error::Invalid(format!("audio filter on `{name}`: {err}")))
+				})
+				.collect::<Result<Vec<_>, _>>()?;
+			moq_audio::filter::Chain::default()
+				.set(filters)
+				.map_err(|err| Error::Invalid(format!("audio filters on `{name}`: {err}")))?;
 		}
 
 		Ok(())
@@ -1543,6 +1569,10 @@ pub struct Audio {
 	/// [`MAX_DELAY`](moq_audio::bus::MAX_DELAY).
 	#[serde(default, with = "humantime_serde", skip_serializing_if = "Duration::is_zero")]
 	pub delay: Duration,
+	/// The capture filters, in processing order. Only microphones and system audio
+	/// run these filters. Other sounds stay unfiltered.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub filters: Vec<AudioFilter>,
 }
 
 impl Default for Audio {
@@ -1552,6 +1582,143 @@ impl Default for Audio {
 			muted: false,
 			pan: 0.0,
 			delay: Duration::ZERO,
+			filters: Vec::new(),
+		}
+	}
+}
+
+/// One built-in filter on a microphone or system-audio capture source.
+///
+/// The scene file stores the settings and the name a ducking filter listens to.
+/// Runtime filter chains resolve that name to the other source's activity key.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AudioFilter {
+	/// Remove background noise.
+	Suppress,
+	/// Silence a source while it is below a level.
+	Gate {
+		/// The level that opens the gate, in dBFS.
+		open_db: f32,
+		/// The level below which the gate starts closing, in dBFS.
+		close_db: f32,
+		/// How long opening fades in.
+		#[serde(with = "humantime_serde")]
+		attack: Duration,
+		/// How long the level must stay low before closing.
+		#[serde(with = "humantime_serde")]
+		hold: Duration,
+		/// How long closing fades out.
+		#[serde(with = "humantime_serde")]
+		release: Duration,
+	},
+	/// Even out a source's level.
+	Compressor {
+		/// The level compression starts at, in dBFS.
+		threshold_db: f32,
+		/// dB in per dB out above the threshold.
+		ratio: f32,
+		/// How fast it turns down a level crossing the threshold.
+		#[serde(with = "humantime_serde")]
+		attack: Duration,
+		/// How fast it lets go once the level falls back.
+		#[serde(with = "humantime_serde")]
+		release: Duration,
+		/// Gain added after compression, in dB.
+		makeup_db: f32,
+	},
+	/// Never let a source past a ceiling.
+	Limiter {
+		/// The ceiling, in dBFS.
+		threshold_db: f32,
+		/// How fast the gain recovers after a peak.
+		#[serde(with = "humantime_serde")]
+		release: Duration,
+	},
+	/// Turn this source down while another capture source is active.
+	Duck {
+		/// The microphone or system-audio source whose activity triggers ducking.
+		under: String,
+		/// The level that counts as active, in dBFS.
+		threshold_db: f32,
+		/// How far this source goes down while active, in dB.
+		depth_db: f32,
+		/// How fast it goes down.
+		#[serde(with = "humantime_serde")]
+		attack: Duration,
+		/// How fast it comes back up.
+		#[serde(with = "humantime_serde")]
+		release: Duration,
+	},
+}
+
+impl AudioFilter {
+	/// Resolve a scene filter into the matching moq-audio filter.
+	pub(crate) fn runtime(
+		&self,
+		source: &str,
+		keys: &BTreeMap<String, moq_audio::filter::Key>,
+	) -> Result<moq_audio::filter::Filter, String> {
+		use moq_audio::filter::{Compressor, Duck, Filter, Gate, Limiter, Suppress};
+
+		match self {
+			Self::Suppress => Ok(Filter::Suppress(Suppress::default())),
+			Self::Gate {
+				open_db,
+				close_db,
+				attack,
+				hold,
+				release,
+			} => {
+				let mut gate = Gate::default();
+				gate.open_db = *open_db;
+				gate.close_db = *close_db;
+				gate.attack = *attack;
+				gate.hold = *hold;
+				gate.release = *release;
+				Ok(Filter::Gate(gate))
+			}
+			Self::Compressor {
+				threshold_db,
+				ratio,
+				attack,
+				release,
+				makeup_db,
+			} => {
+				let mut compressor = Compressor::default();
+				compressor.threshold_db = *threshold_db;
+				compressor.ratio = *ratio;
+				compressor.attack = *attack;
+				compressor.release = *release;
+				compressor.makeup_db = *makeup_db;
+				Ok(Filter::Compressor(compressor))
+			}
+			Self::Limiter { threshold_db, release } => {
+				let mut limiter = Limiter::default();
+				limiter.threshold_db = *threshold_db;
+				limiter.release = *release;
+				Ok(Filter::Limiter(limiter))
+			}
+			Self::Duck {
+				under,
+				threshold_db,
+				depth_db,
+				attack,
+				release,
+			} => {
+				if under == source {
+					return Err(format!("`{source}` cannot duck under itself"));
+				}
+				let key = keys
+					.get(under)
+					.ok_or_else(|| format!("`{source}` ducks under unknown capture source `{under}`"))?;
+				let mut duck = Duck::new(key.clone());
+				duck.threshold_db = *threshold_db;
+				duck.depth_db = *depth_db;
+				duck.attack = *attack;
+				duck.release = *release;
+				Ok(Filter::Duck(duck))
+			}
 		}
 	}
 }
@@ -1687,6 +1854,7 @@ mod tests {
 				muted: true,
 				pan: 0.25,
 				delay: Duration::from_millis(80),
+				filters: Vec::new(),
 			},
 		);
 		collection.video.insert(
@@ -1724,6 +1892,72 @@ mod tests {
 		let text = collection.to_toml().unwrap();
 		assert!(text.starts_with("version = 1\n"), "{text}");
 		assert_eq!(Collection::from_toml(&text).unwrap(), collection);
+	}
+
+	#[test]
+	fn audio_filters_round_trip_and_reject_invalid_targets() {
+		let mut collection = Collection::new();
+		collection.sources.insert("mic".into(), Source::Microphone { id: None });
+		collection.sources.insert("music".into(), Source::SystemAudio);
+		collection.audio.insert(
+			"mic".into(),
+			Audio {
+				filters: vec![AudioFilter::Gate {
+					open_db: -26.0,
+					close_db: -32.0,
+					attack: Duration::from_millis(25),
+					hold: Duration::from_millis(200),
+					release: Duration::from_millis(150),
+				}],
+				..Default::default()
+			},
+		);
+		collection.audio.insert(
+			"music".into(),
+			Audio {
+				filters: vec![AudioFilter::Duck {
+					under: "mic".into(),
+					threshold_db: -40.0,
+					depth_db: 15.0,
+					attack: Duration::from_millis(50),
+					release: Duration::from_millis(500),
+				}],
+				..Default::default()
+			},
+		);
+		let text = collection.to_toml().unwrap();
+		assert!(text.contains("kind = \"duck\""), "{text}");
+		assert_eq!(Collection::from_toml(&text).unwrap(), collection);
+
+		let mut invalid = collection.clone();
+		invalid.audio.get_mut("music").unwrap().filters = vec![AudioFilter::Duck {
+			under: "missing".into(),
+			threshold_db: -40.0,
+			depth_db: 15.0,
+			attack: Duration::from_millis(50),
+			release: Duration::from_millis(500),
+		}];
+		assert!(
+			matches!(invalid.validate(), Err(Error::Invalid(message)) if message.contains("unknown capture source"))
+		);
+
+		invalid.audio.remove("music");
+		invalid.sources.insert(
+			"guest".into(),
+			Source::Broadcast {
+				path: "room/guest".into(),
+			},
+		);
+		invalid.audio.insert(
+			"guest".into(),
+			Audio {
+				filters: vec![AudioFilter::Suppress],
+				..Default::default()
+			},
+		);
+		assert!(
+			matches!(invalid.validate(), Err(Error::Invalid(message)) if message.contains("not a microphone or system-audio"))
+		);
 	}
 
 	/// The file is meant to be read and diffed by people, so pin what it looks like.
@@ -1819,6 +2053,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 				muted: false,
 				pan: 0.0,
 				delay: Duration::from_millis(120),
+				filters: Vec::new(),
 			}
 		);
 		assert_eq!(collection.program_audio(), Some("Stream"));

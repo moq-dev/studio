@@ -188,15 +188,21 @@ a recording, and letting go of its relays, sources, and keys) before opening
 the next, so they are dimmed while the stream is on air or going on or off:
 end the stream first, or while a copy is being written. A show that cannot be
 saved, because its scene file changed outside the studio, stays open and says
-so, and one that cannot open brings back the show you left, saying why. A
-renamed show that cannot open keeps its new name, and a new show opens in its
-place, saying why. The list is yours, kept with the app's settings rather than
-beside any show.
+so, and one that cannot open brings back the show you left, saying why. If no
+show can be opened, Studio keeps the window open with the full error and
+**Copy error** and **Quit** buttons. A renamed show that cannot open keeps its
+new name, and a new show opens in its place, saying why. The list is yours,
+kept with the app's settings rather than beside any show.
+
+When Studio cannot start before it has a window, macOS and Windows show the
+full error in a native alert when launched from their desktop. A terminal,
+redirected log, headless launch, or control client gets the error on stderr and
+never waits for an alert.
 
 Two studios can share a folder of shows, but only one at a time has a show
 open. A second one neither opens, writes, nor renames it, and says it is open
 in another window; launched with no show named, it waits for the last show to
-close there, then opens it, or closes if the show was renamed or deleted
+close there, then opens it, or shows an error if the show was renamed or deleted
 there. Each locks a `.<show file>.open` file beside the show
 while it has it open, which the system unlocks when the studio ends, even in a
 crash; the file itself stays, and needs no cleaning up. So Studio refuses to
@@ -284,8 +290,10 @@ The **strip** holds:
   a slider over its meter (double-click for 0 dB), its level in dB, and a
   gear opening its options, saved as they change: **Monitor in headphones**,
   which plays that sound alone on Listen's output in place of anything else
-  Listen plays (a build with `capture`), its **Delay**, and its **Pan**. Then
-  the **STREAM** meter of the audio scene on program, with **Listen** (the
+  Listen plays (a build with `capture`), its **Delay**, and its **Pan**. A
+  microphone or system-audio sound's gear options also have **Filters** for noise suppression,
+  a noise gate, a compressor, a limiter, and ducking. These run before bus gain
+  and mute, and other sounds stay unfiltered. Then the **STREAM** meter of the audio scene on program, with **Listen** (the
   headphones) to hear it (see [Audio scenes](#audio-scenes)).
 
 | Page | Use it to |
@@ -507,7 +515,9 @@ and its result stays quiet in the health dot unless it fails.
   finishes, and goes live as soon as it passes;
 - opens the popover with what failed when it fails, as one sentence and its
   fix, such as **Send 720p instead**, which changes the canvas and checks
-  again, or **Check again**. A failed check never stops you: **Go live
+  again, **Open Destinations** for a rejected publisher token, or **Check again**.
+  A publish-only token skips the viewer speed test and says so while keeping
+  **Go live** available. A failed check never stops you: **Go live
   anyway** goes live past it;
 - on a show with no relay yet, asks for one in the popover: its address and
   token, then **Go live now**, which saves them to Settings, Destinations,
@@ -518,7 +528,8 @@ The popover also shows each relay and its state, such as *Connected, 18 ms
 away*. Going live dials each relay, failing with why if none answers within
 15 seconds, then opens the program's encoders and announces its broadcast.
 Each time on air is a broadcast of its own. On air, the live control is the
-clock; click it, then **End stream** to end the stream, handing the relays its
+clock; click it to see the redacted relay and broadcast path, which **Copy**
+puts on the clipboard, then **End stream** to end the stream, handing the relays its
 tail first, as quitting does, or **Keep live** to stay on air. The **Go live**
 and **End stream** hotkeys act at once, going live without waiting on the
 check, though never to a destination edit that has not saved yet: the Go live
@@ -784,8 +795,9 @@ The MIX page is a mixing desk. Each sound has a strip: its name, a meter, a
 fader for its gain in decibels (unity is marked, and a double click returns
 to it), its gain to read or type, and its mute, which turns amber while it
 is on. These apply in every audio scene holding the sound. Click a sound's
-name to open its strip to its gain, pan (a double click centers it), and
-delay, and the audio scenes it is heard in; the other strips narrow beside it
+name to open its strip to its gain, pan (a double click centers it), delay,
+capture filters, and the audio scenes it is heard in; the other strips narrow
+beside it
 rather than hide. Each audio scene has a strip after the sounds with
 **Listen** and its meter, on the same scale, which reads the audio scene as
 **Listen** plays it. A meter's top is full scale,
@@ -903,9 +915,11 @@ bed, on the program clock, and its sound joins the audio scenes like any other
 source's. It reads MP4, regular or fragmented, MKV or WebM, MPEG-TS, and FLV, as
 moq's importers do, and fails to start on a codec this machine cannot decode.
 A video turned by its file, as a phone held upright records it, plays unturned.
-The whole file is read into memory, compressed, when the source starts, so it
-plays from its start at once and loops without reading the disk again. Keep it
-to short videos and music.
+Studio reads about two seconds ahead and rereads the file on each loop or
+restart. Keep the file available and unchanged while it plays. MP4 also keeps
+an index of sample locations and times in memory. The packet cache targets
+64 MiB per play. Studio reports an error if an MP4 sample exceeds 32 MiB or
+if it needs over 64 MiB of packets and metadata to start playback.
 
 ```toml
 [sources.intro]
@@ -1248,7 +1262,16 @@ audio `scenes` it holds. Exactly one is on `program = true`, and
 Without `[[audio_scenes]]`, the collection has one audio scene, `Program`, on
 program and holding nothing. `[audio.<source>]` sets a source's linear `gain`,
 `muted` (which the strip's mute and the panic key set), `pan` (`-1.0` hard left to `1.0` hard right, centered by
-default), and `delay`, in every audio scene holding it.
+default), and `delay`, in every audio scene holding it. Its optional `filters`
+array applies only to microphone and system-audio sources, in this order:
+`{ kind = "suppress" }`, `gate` with `open_db`, `close_db`, `attack`, `hold`,
+and `release`, `compressor` with `threshold_db`, `ratio`, `attack`, `release`,
+and `makeup_db`, `limiter` with `threshold_db` and `release`, or `duck` with
+`under`, `threshold_db`, `depth_db`, `attack`, and `release`. Durations use
+strings such as `"25ms"`; `under` names another microphone or system-audio
+source. Filters run before bus gain and mute, so a muted ducking source can
+still trigger another source, and the source's own encoded track carries the
+filtered sound too. Guest, broadcast, media, and browser sound stays unfiltered.
 
 Studio still reads and writes version 1. If a show uses a removed field or
 kind, Studio names it when opening the file. To update an older show, edit a
@@ -1550,12 +1573,14 @@ apps may show slightly different colors. The sent count includes each picture on
 Studio hands it to the system camera. A full queue or a newer picture
 replacing an unread one counts as a drop.
 
-- **Linux** offers a PipeWire camera named "kixel.live Studio" with the
-  `pipewire` feature. Without PipeWire, Studio writes to the first
+- **Linux** offers a PipeWire camera named "kixel.live Studio" when PipeWire
+  support is installed. Without PipeWire, Studio writes to the first
   [v4l2loopback](https://github.com/v4l2loopback/v4l2loopback) device that
   accepts the canvas size, for apps that open `/dev/video*` directly.
   Loading the module needs root. To create one device, run
   `sudo modprobe v4l2loopback devices=1 exclusive_caps=1 card_label="kixel.live Studio"`.
+- **Flatpak** cannot access a kernel loopback device. It uses PipeWire for the
+  virtual camera and reports that requirement if PipeWire is unavailable.
 - **macOS:** a camera extension the app carries. The first time you turn a
   camera on, macOS asks you to allow it in System Settings > General > Login
   Items & Extensions > Camera Extensions, which needs the app in
@@ -1564,7 +1589,7 @@ replacing an unread one counts as a drop.
   newer app replaces the extension the first time you turn the camera on
   after updating. Only the app feeds the extension, so Studio run from a
   build outside the app has no virtual camera.
-- **Windows:** not available yet.
+- **Windows:** virtual camera output is not available yet.
 
 ## Driving the studio
 

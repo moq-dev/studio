@@ -67,12 +67,14 @@ pub(crate) use {protocol::Open, run::run, sound::Sound};
 /// The longest side of a page, in pixels: room for a 4K canvas.
 pub(crate) const MAX_SIDE: u32 = 4096;
 
+pub(crate) const NO_BROWSER: &str = "This installation cannot render web pages.";
+
 /// Why this build cannot render web pages, if it cannot.
 pub const MISSING: Option<&str> = match cfg!(not(any(target_os = "linux", target_os = "macos", windows))) {
 	true => Some("web pages run on Linux, macOS, and Windows only"),
 	false => match cfg!(feature = "cef") {
 		true => None,
-		false => Some("this build cannot render web pages (enable the `cef` feature)"),
+		false => Some(NO_BROWSER),
 	},
 };
 

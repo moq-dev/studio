@@ -10,21 +10,19 @@ fn a_failed_listing_never_looks_ready() {
 		size: None,
 	};
 	for named in [None, Some("Display")] {
-		let line = |devices: Option<Result<Vec<Pick>, String>>| device_line(devices.as_ref(), None, named);
+		let line = |devices: Option<devices::Picks>| device_line(devices.as_ref(), None, named);
 		let found = named.unwrap_or("Built-in display").to_string();
 		assert_eq!(line(Some(Ok(vec![display.clone()]))), (true, found, None));
 		assert_eq!(line(Some(Ok(Vec::new()))), (false, "None found".into(), None));
 		assert_eq!(line(None), (false, "Looking…".into(), None));
-		let failed = "timed out".to_string();
-		assert_eq!(
-			line(Some(Err(failed.clone()))),
-			(true, "Try again".into(), Some(failed))
-		);
-		let unbuilt = "rebuild with `--features capture`".to_string();
-		assert_eq!(
-			line(Some(Err(unbuilt.clone()))),
-			(false, "Unavailable".into(), Some(unbuilt))
-		);
+		for (retryable, label) in [(true, "Try again"), (false, "Unavailable")] {
+			let message = "Cannot list devices".to_string();
+			let error = devices::Error {
+				message: message.clone(),
+				retryable,
+			};
+			assert_eq!(line(Some(Err(error))), (retryable, label.into(), Some(message)));
+		}
 	}
 }
 

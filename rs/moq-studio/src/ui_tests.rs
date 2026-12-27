@@ -861,7 +861,7 @@ fn an_edit_being_typed_saves_on_the_way_out() {
 		unreachable!("still the studio")
 	};
 	let refused = studio.flush_settings().expect_err("an address that is not one");
-	assert!(format!("{refused:#}").contains("not a URL"), "says why: {refused:#}");
+	assert!(format!("{refused:#}").contains("invalid"), "says why: {refused:#}");
 }
 
 /// Add, opened by its key over a new show, adds a card in one click and
@@ -2425,6 +2425,7 @@ fn mix_sends_and_mutes() {
 	harness.get_by_label("Open mic").click();
 	harness.run_steps(2);
 	assert!(harness.query_by_label("Delay").is_some(), "opened");
+	harness.get_by_label("Add Filter");
 	harness.get_by_label("Close mic").click();
 	harness.run_steps(2);
 	assert!(harness.query_by_label("Delay").is_none(), "closed");
@@ -2486,4 +2487,72 @@ fn mix_sends_and_mutes() {
 	assert!(harness.get_by_label("Remove").accesskit_node().is_disabled());
 	harness.key_press(egui::Key::Escape);
 	harness.run_steps(2);
+}
+
+/// Add a gate to an empty microphone chain, then use the same editor on
+/// system audio heard only in the recording.
+#[test]
+fn edit_capture_filters() {
+	let (_show, runtime, gpu) = noop();
+	let _entered = runtime.enter();
+	let mut show = moq_scene::Collection::from_toml(&fixture("audio-filters.toml")).unwrap();
+	show.audio.get_mut("mic").unwrap().filters.clear();
+	show.audio.get_mut("music").unwrap().filters.truncate(1);
+	std::fs::write("show.toml", show.to_toml().unwrap()).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let mut harness = window(app, &gpu, &runtime, SIZE, Default::default());
+	harness.step();
+	let engine = harness.engine();
+	runtime
+		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
+		.expect("the sources and pictures settle");
+
+	assert!(harness.query_by_label("music options").is_none());
+	harness.get_by_label("mic options").click();
+	harness.run_steps(2);
+	harness.get_by_label("Add Filter").click();
+	harness.run_steps(2);
+	harness.get_by_label("Noise gate").click();
+	harness.run_steps(3);
+	let filters = |name: &str| engine.state.lock().unwrap().collection().audio[name].filters.clone();
+	assert!(matches!(
+		filters("mic").as_slice(),
+		[moq_scene::AudioFilter::Gate { .. }]
+	));
+	// The Add button below the gate must still take a pointer click without
+	// scrolling or reopening the popover. Clipped widgets also have labels.
+	harness.get_by_label("Add Filter").click();
+	harness.run_steps(2);
+	harness.get_by_label("Limiter").click();
+	harness.run_steps(2);
+	assert!(matches!(
+		filters("mic").as_slice(),
+		[
+			moq_scene::AudioFilter::Gate { .. },
+			moq_scene::AudioFilter::Limiter { .. }
+		]
+	));
+
+	harness.get_by_label("Mix").click();
+	harness.run_steps(2);
+	harness.get_by_label("Open music").click();
+	harness.run_steps(2);
+	harness.get_by_label("Ducking");
+	harness.get_by_label("Add Filter").click();
+	harness.run_steps(2);
+	harness.get_by_label("Noise suppression").click();
+	harness.run_steps(2);
+	assert!(matches!(
+		filters("music").as_slice(),
+		[moq_scene::AudioFilter::Duck { .. }, moq_scene::AudioFilter::Suppress]
+	));
+	assert!(
+		!engine
+			.state
+			.lock()
+			.unwrap()
+			.collection()
+			.heard("Program")
+			.contains("music")
+	);
 }

@@ -20,6 +20,47 @@ use crate::record::Recorder;
 /// The broadcast path a show without one goes live at.
 pub const BROADCAST: &str = "studio";
 
+/// Schemes the native MoQ client can use for a relay address.
+const RELAY_SCHEMES: &[&str] = &["https", "http", "moqt", "moql", "ws", "wss", "tcp", "tls"];
+
+/// Parse a relay address with the same transport rules as `moq-tokio`.
+///
+/// The UI uses this before saving or dialing, so a typo explains itself while
+/// the streamer is still editing it rather than failing in a background dial.
+pub(crate) fn relay_url(text: &str) -> Result<Url, String> {
+	let text = text.trim();
+	if text.is_empty() {
+		return Err("Enter a relay address, such as https://relay.example/anon.".into());
+	}
+	if !text.contains("://") {
+		return Err("Enter a relay URL with a scheme, such as https://relay.example/anon.".into());
+	}
+	let url = text.parse::<Url>().map_err(|err| match err {
+		url::ParseError::EmptyHost => "A relay URL needs a host, such as https://relay.example/anon.".to_string(),
+		url::ParseError::RelativeUrlWithoutBase => {
+			"Enter a relay URL with a scheme, such as https://relay.example/anon.".to_string()
+		}
+		url::ParseError::InvalidPort => {
+			"A relay URL needs a valid port, such as https://relay.example:443/anon.".to_string()
+		}
+		_ => "The relay URL's host or port is not valid.".to_string(),
+	})?;
+	let scheme = url.scheme();
+	let supported = RELAY_SCHEMES.contains(&scheme) || (cfg!(unix) && scheme == "unix");
+	if !supported {
+		let unix = cfg!(unix).then_some(", or unix on this system").unwrap_or_default();
+		return Err(format!(
+			"Unsupported relay scheme `{scheme}`. Use https, http, moqt, moql, ws, wss, tcp, or tls{unix}."
+		));
+	}
+	if scheme != "unix" && url.host_str().is_none_or(str::is_empty) {
+		return Err(format!(
+			"A `{scheme}` relay address needs a host, such as {scheme}://relay.example/anon."
+		));
+	}
+	Ok(url)
+}
+
 /// A token to keep for a relay, or `None` to forget its saved one.
 pub type Token = (Url, Option<String>);
 
@@ -218,6 +259,9 @@ impl Stream {
 			if let Some(token) = take_token(url) {
 				tokens.push((url.clone(), Some(token)));
 			}
+		}
+		if !tokens.is_empty() {
+			self.credentials.ensure()?;
 		}
 		if self.guests_with(&saved) != self.guests() {
 			self.check_guests(&saved)?;
@@ -571,13 +615,26 @@ impl Credentials {
 		}
 	}
 
+	/// Fail before touching any token when the system store never opened.
+	fn ensure(&self) -> anyhow::Result<()> {
+		self.0.as_ref().map(|_| ()).map_err(|err| {
+			anyhow::anyhow!(
+				"Studio could not open the system credential store ({err}). Start your system keyring and restart Studio, or pass --connect-token / MOQ_CONNECT_TOKEN for the primary relay or MOQ_FAILOVER_TOKEN for the failover relay"
+			)
+		})
+	}
+
 	/// The entry for the relay at `url`: its address without a query or a
 	/// fragment, which a token could ride.
 	fn entry(&self, url: &Url) -> anyhow::Result<keyring_core::Entry> {
 		let store = self
 			.0
 			.as_ref()
-			.map_err(|err| anyhow::anyhow!("no credential store: {err}"))?;
+			.map_err(|err| {
+				anyhow::anyhow!(
+					"Studio could not open the system credential store ({err}). Start your system keyring and restart Studio, or pass --connect-token / MOQ_CONNECT_TOKEN for the primary relay or MOQ_FAILOVER_TOKEN for the failover relay"
+				)
+			})?;
 		let user = bare(url);
 		let modifiers: Option<&HashMap<&str, &str>> = None;
 		store
@@ -603,6 +660,39 @@ fn open() -> anyhow::Result<Arc<keyring_core::CredentialStore>> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn relay_urls_accept_every_native_transport() {
+		for scheme in ["https", "http", "moqt", "moql", "ws", "wss", "tcp", "tls"] {
+			assert_eq!(
+				relay_url(&format!("{scheme}://relay.example/anon")).unwrap().scheme(),
+				scheme
+			);
+		}
+		#[cfg(unix)]
+		assert_eq!(relay_url("unix:///tmp/moq.sock").unwrap().scheme(), "unix");
+	}
+
+	#[test]
+	fn relay_urls_reject_missing_scheme_unsupported_scheme_and_hostless_transport() {
+		assert!(relay_url("relay.example/anon").unwrap_err().contains("with a scheme"));
+		assert!(
+			relay_url("ftp://relay.example/anon")
+				.unwrap_err()
+				.contains("Unsupported relay scheme")
+		);
+		assert!(relay_url("https://").unwrap_err().contains("needs a host"));
+		assert!(
+			relay_url("https://relay.example:44333333/anon")
+				.unwrap_err()
+				.contains("valid port")
+		);
+		assert!(
+			relay_url("https://relay example/anon")
+				.unwrap_err()
+				.contains("host or port is not valid")
+		);
+	}
 
 	fn stream(dir: &Path, flags: Flags) -> Stream {
 		Stream::load(
@@ -951,8 +1041,8 @@ mod tests {
 
 	/// Without a credential store, a relay that needs no token still dials,
 	/// tokenless, while saving a token says why it cannot.
-	#[test]
-	fn a_relay_without_a_token_needs_no_store() {
+	#[tokio::test]
+	async fn a_relay_without_a_token_needs_no_store() {
 		let dir = tempfile::tempdir().unwrap();
 		let relay: Url = "https://a.example/".parse().unwrap();
 		let flags = Flags {
@@ -960,7 +1050,7 @@ mod tests {
 			..Default::default()
 		};
 		let broken = Credentials(Err("no Secret Service".into()));
-		let stream = Stream::load(
+		let mut stream = Stream::load(
 			&dir.path().join("show.toml"),
 			flags,
 			Default::default(),
@@ -972,8 +1062,33 @@ mod tests {
 			stream.dials(Switched::default()).unwrap(),
 			[(relay.clone(), Vec::new())]
 		);
-		let refused = stream.credentials.set(&relay, Some("secret")).unwrap_err();
-		assert!(format!("{refused:#}").contains("no Secret Service"), "{refused:#}");
+		let recorder = Recorder::idle(dir.path());
+		let refused = stream
+			.save(
+				Saved {
+					relay: Some(relay.clone()),
+					..Default::default()
+				},
+				&[(relay.clone(), Some("secret".into()))],
+				&recorder,
+			)
+			.unwrap_err();
+		let refused = format!("{refused:#}");
+		assert!(refused.contains("no Secret Service"), "{refused}");
+		assert!(
+			refused.contains("Start your system keyring and restart Studio"),
+			"{refused}"
+		);
+		assert!(refused.contains("--connect-token / MOQ_CONNECT_TOKEN"), "{refused}");
+		assert!(refused.contains("MOQ_FAILOVER_TOKEN"), "{refused}");
+		assert_eq!(
+			refused.matches("Start your system keyring and restart Studio").count(),
+			1
+		);
+		assert!(
+			!refused.contains("tokens kept before could not be put back"),
+			"{refused}"
+		);
 	}
 
 	/// Watching, measuring, and going live share one client per relay, so a

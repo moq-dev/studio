@@ -228,6 +228,8 @@ pub async fn encode(
 /// brings the device's audio library.
 pub const MONITOR: bool = cfg!(feature = "capture");
 
+pub const NO_MONITOR: &str = "This installation cannot play audio through speakers or headphones.";
+
 /// What to listen to, and where.
 #[derive(Clone, Copy, Debug)]
 pub struct Listen<'a> {
@@ -259,7 +261,7 @@ pub async fn speakers() -> Result<Vec<Speaker>, String> {
 
 #[cfg(not(feature = "capture"))]
 pub async fn speakers() -> Result<Vec<Speaker>, String> {
-	Err("listening needs a build with the `capture` feature".into())
+	Err(NO_MONITOR.into())
 }
 
 /// Plays one mix to an audio output, for headphones.
@@ -282,7 +284,7 @@ impl Monitor {
 	/// the mix called `name` once it is [given](Self::play). Fails in a build
 	/// without [`MONITOR`].
 	pub fn start(runtime: &tokio::runtime::Handle, name: &str, speaker: Option<&str>) -> anyhow::Result<Self> {
-		anyhow::ensure!(MONITOR, "listening needs a build with the `capture` feature");
+		anyhow::ensure!(MONITOR, NO_MONITOR);
 		let pick = Pick::default();
 		let follow = pick.follow();
 		let failed = Arc::new(Mutex::new(None));

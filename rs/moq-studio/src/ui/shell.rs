@@ -197,6 +197,7 @@ impl Panels {
 				Some(Sound {
 					name: name.to_string(),
 					microphone: matches!(source, Source::Microphone { .. }),
+					filterable: matches!(source, Source::Microphone { .. } | Source::SystemAudio),
 					audio: collection.audio.get(name).cloned().unwrap_or_default(),
 				})
 			})
@@ -260,6 +261,9 @@ impl Panels {
 			self.sidebar(ui, sidebar);
 		}
 		self.strip(ui, snapshot, &layout);
+		if self.input_owner == InputOwner::Canvas && self.staged && !self.interacting {
+			self.delete_layer(ui);
+		}
 		// Banners stay at the top, clear of the columns' controls, and wide
 		// enough that a long diagnostic leaves their buttons in the window.
 		self.banners(ui.ctx(), layout.stage);
@@ -313,7 +317,7 @@ impl Panels {
 		if bar.drag_started_by(egui::PointerButton::Primary) {
 			ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
 		}
-		if bar.double_clicked() {
+		if self.double_click.response(&bar) {
 			let maximized = ui.ctx().input(|input| input.viewport().maximized.unwrap_or(false));
 			ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!maximized));
 		}
@@ -777,7 +781,7 @@ impl Panels {
 			let name = |scene: SceneId| Some(&snapshot.scenes.iter().find(|pad| pad.scene == scene)?.name);
 			self.renaming_pad.take_if(|(scene, _)| name(*scene).is_none());
 			let from = name(self.renaming_pad.as_ref()?.0)?;
-			let (scene, to) = rename_sheet(ui.ctx(), "rename scene", from, &mut self.renaming_pad)?;
+			let (scene, to) = rename_sheet(self.input_owner, ui.ctx(), "rename scene", from, &mut self.renaming_pad)?;
 			Some(PadAction::Act(scene, SceneAction::Rename(to)))
 		});
 		let action = action.or_else(|| {
@@ -875,7 +879,10 @@ impl Panels {
 			let ink = if response.hovered() { kit::TEXT } else { kit::FAINT };
 			dashed(ui.painter(), rect.shrink(1.0), Stroke::new(1.5, ink));
 			Icon::Add.paint(ui, rect, 18.0, ink);
-			return response.clicked().then_some(PadAction::Add);
+			return self
+				.input_owner
+				.pad_clicked(&response, self.interacting)
+				.then_some(PadAction::Add);
 		};
 		let on_air = snapshot.program == Some(pad.scene);
 		let edited = snapshot.off_air.as_ref().is_some_and(|open| open.scene == pad.scene);
@@ -887,7 +894,8 @@ impl Panels {
 		let response = ui
 			.scope_builder(keyed, |ui| self.pad(ui, pad, tally, tagged, width, snapshot))
 			.inner;
-		let mut action = (response.clicked() && pad.refused.is_none()).then_some(PadAction::Take(pad.scene));
+		let mut action = (self.input_owner.pad_clicked(&response, self.interacting) && pad.refused.is_none())
+			.then_some(PadAction::Take(pad.scene));
 		response.context_menu(|ui| {
 			if let Some(chosen) = self.pad_menu(ui, snapshot, index) {
 				action = Some(chosen);
@@ -912,41 +920,8 @@ impl Panels {
 				action = Some(chosen);
 			}
 		}
-		// A page being interacted with sees every key without consuming it,
-		// so Tab there can focus a pad too, and Space or Enter would then take
-		// its scene, or Delete remove it. The pad lets go; its keys stay the
-		// page's.
-		if response.has_focus() && (self.interact.has_keyboard() || self.interacting) {
-			response.surrender_focus();
-		}
-		// Delete or Backspace on a pad the keyboard focused, while no sheet or
-		// field has the keyboard. The selected layer's own Delete waits while
-		// one does, so the two never both act.
-		if response.has_focus() && !self.interact.has_keyboard() && !self.interacting {
-			self.pad_focused = true;
-			let modal = ui.ctx().memory(|memory| memory.top_modal_layer()).is_some();
-			// Once per press, never a key held down, which would go on to remove
-			// every scene the repeats find focused.
-			let delete = ui.input_mut(|input| {
-				let pressed = input.events.iter().any(|event| {
-					matches!(
-						event,
-						egui::Event::Key {
-							key: egui::Key::Delete | egui::Key::Backspace,
-							pressed: true,
-							repeat: false,
-							modifiers,
-							..
-						} if modifiers.is_none()
-					)
-				});
-				input.consume_key(egui::Modifiers::NONE, egui::Key::Delete);
-				input.consume_key(egui::Modifiers::NONE, egui::Key::Backspace);
-				pressed
-			});
-			if delete && !modal {
-				action = Some(PadAction::Remove(pad.scene));
-			}
+		if self.input_owner.remove_pad(&response, self.interacting) {
+			action = Some(PadAction::Remove(pad.scene));
 		}
 		action
 	}
@@ -1187,7 +1162,7 @@ impl Panels {
 		let heard = listening.as_ref().is_some_and(|(heard, _)| heard == stream);
 		let note = match mix::MONITOR {
 			true => "Play the stream's sound to the speakers; use headphones",
-			false => "Needs a build with the `capture` feature",
+			false => mix::NO_MONITOR,
 		};
 		let name = if heard {
 			"Stop listening"
@@ -1548,6 +1523,7 @@ fn sources(scene: &Scene) -> usize {
 /// The sheet renaming what `renaming` holds, called `from`, while it holds
 /// one, with the name typed so far; the rename once asked for.
 pub(super) fn rename_sheet<T>(
+	owner: InputOwner,
 	ctx: &egui::Context,
 	id: &str,
 	from: &str,
@@ -1561,7 +1537,7 @@ pub(super) fn rename_sheet<T>(
 		if !field.has_focus() && !field.lost_focus() {
 			field.request_focus();
 		}
-		let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+		let entered = owner.entered(&field);
 		ui.add_space(8.0);
 		ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
 			if ui.button("Rename").clicked() || entered {
