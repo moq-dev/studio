@@ -27,11 +27,13 @@ const MAX_DELAY: Duration = Duration::from_secs(2);
 /// The program broadcast the recorder subscribes to.
 pub struct Inputs {
 	pub program: moq_mux::Source,
+	pub video_failed: Arc<AtomicBool>,
 }
 
 /// Records the program into one file at a time.
 pub struct Recorder {
 	program: moq_mux::Source,
+	video_failed: Arc<AtomicBool>,
 	dir: Mutex<PathBuf>,
 	name: String,
 	runtime: tokio::runtime::Handle,
@@ -112,6 +114,7 @@ impl Recorder {
 		let runtime = tokio::runtime::Handle::try_current().context("not inside a tokio runtime")?;
 		Ok(Self {
 			program: inputs.program,
+			video_failed: inputs.video_failed,
 			dir: Mutex::new(std::path::absolute(dir)?),
 			name,
 			runtime,
@@ -126,7 +129,15 @@ impl Recorder {
 	pub fn idle(dir: &Path) -> Self {
 		let origin = moq_tokio::origin::spawn();
 		let source = moq_mux::Source::new(origin.consume(), moq_net::broadcast::Info::new().produce().consume());
-		Self::new(Inputs { program: source }, dir, Path::new("show.toml")).expect("an idle recorder")
+		Self::new(
+			Inputs {
+				program: source,
+				video_failed: Arc::default(),
+			},
+			dir,
+			Path::new("show.toml"),
+		)
+		.expect("an idle recorder")
 	}
 
 	pub fn dir(&self) -> PathBuf {
@@ -178,6 +189,7 @@ impl Recorder {
 		let (finished, done) = watch::channel(false);
 		let run = Run {
 			program: self.program.clone(),
+			video_failed: self.video_failed.clone(),
 			stop: stop.clone(),
 			close: close.clone(),
 			dir,
@@ -275,6 +287,7 @@ fn create(dir: &Path, show: &Show<'_>, stamp: &str) -> anyhow::Result<(PathBuf, 
 #[derive(Clone)]
 struct Run {
 	program: moq_mux::Source,
+	video_failed: Arc<AtomicBool>,
 	stop: watch::Sender<bool>,
 	close: watch::Sender<bool>,
 	dir: PathBuf,
@@ -287,10 +300,9 @@ struct Run {
 impl Run {
 	async fn record(self, entry: Arc<File>, file: tokio::fs::File) {
 		let mut entry = entry;
-		let mut file = file;
-		let mut continued = false;
+		let mut recorded = self.record_file(file, false).await;
 		loop {
-			let (next, wrote, replaced, read, finish) = self.record_file(file, continued).await;
+			let (next, wrote, replaced, read, finish) = recorded;
 			let stopped = *self.stop.borrow();
 			let closing = *self.close.borrow();
 			if !replaced || stopped || closing {
@@ -312,15 +324,9 @@ impl Run {
 			};
 			let next_record = self.record_file(next_file, true);
 			let finishing = finish_file(entry, next, read, wrote, finish);
-			let (_, recorded) = tokio::join!(finishing, next_record);
-			let (next, wrote, replaced, read, finish) = recorded;
+			let (_, next_recorded) = tokio::join!(finishing, next_record);
 			entry = next_entry;
-			file = next;
-			continued = true;
-			if !replaced {
-				finish_file(entry, file, read, wrote, finish).await;
-				break;
-			}
+			recorded = next_recorded;
 		}
 	}
 
@@ -389,6 +395,7 @@ impl Run {
 			last: None,
 			replaced: replaced.clone(),
 			closing: close.clone(),
+			video_failed: self.video_failed.clone(),
 		};
 		let mut replaced_signal = replaced.subscribe();
 		let mut export = mp4::Export::new(self.program.clone(), listing).with_delay(
@@ -490,6 +497,7 @@ struct Listing {
 	last: Option<hang::Catalog>,
 	replaced: watch::Sender<bool>,
 	closing: watch::Receiver<bool>,
+	video_failed: Arc<AtomicBool>,
 }
 
 impl Stream for Listing {
@@ -525,6 +533,15 @@ impl Stream for Listing {
 				&& listing.audio.renditions.is_empty()
 			{
 				continue;
+			}
+			if self.last.is_none() && !closing && listing.video.renditions.is_empty() {
+				// A replacement catalog is normally audio-only for the short
+				// interval while the new video probe runs. Keep waiting so a
+				// crash cannot make the continued file permanently audio-only.
+				// Accept audio alone only after the probe has reported failure.
+				if !self.video_failed.load(Ordering::Acquire) {
+					continue;
+				}
 			}
 			if closing {
 				let Some(last) = &self.last else {

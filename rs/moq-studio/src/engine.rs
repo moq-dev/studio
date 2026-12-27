@@ -944,6 +944,7 @@ impl Engine {
 		let local = |broadcast: moq_net::broadcast::Consumer| moq_mux::Source::new(program.local.consume(), broadcast);
 		let inputs = record::Inputs {
 			program: local(program.recording.broadcast().consume()),
+			video_failed: publish.recording.video_failed.clone(),
 		};
 		let recorder = record::Recorder::new(inputs, &recordings, autosave.path())?;
 
@@ -1567,6 +1568,10 @@ impl Engine {
 		let mut retired: Vec<Ended> = Vec::new();
 		// The encoders of the stream on air.
 		let mut air: Option<air::Lines> = None;
+		// One retry per private encoder outage, until it recovers or the
+		// recording ends. A failed probe stays settled so a bad encoder cannot
+		// spin a new probe every frame.
+		let mut recording_retry_requested = false;
 
 		loop {
 			let tick = clock.tick().await;
@@ -1663,13 +1668,16 @@ impl Engine {
 				clock = program_clock(tick.saturating_add(period(framerate)), framerate);
 			}
 			let recording_active = self.recorder.is_active();
-			if recording_active && recording.renditions.control().is_none() {
+			if !recording_active || recording.renditions.control().is_some() {
+				recording_retry_requested = false;
+			} else if !recording_retry_requested {
 				recording.renditions.request_retry();
+				recording_retry_requested = true;
 			}
 			recording.feed(Some(&program), canvas, timestamp);
 			if let Some(air) = &mut air {
-				air.feed_shared();
 				air.main.feed(Some(&program), canvas, timestamp);
+				air.feed_shared();
 				if let (Some(line), Some((texture, canvas))) = (&mut air.portrait, &drawn.portrait) {
 					line.feed(Some(texture), *canvas, timestamp);
 				}
@@ -1836,6 +1844,7 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, start: Instant) -> anyhow::Resul
 		startup_error: Arc::default(),
 		forced: Arc::default(),
 		generation: Arc::default(),
+		video_failed: Arc::default(),
 	};
 	let (input, options) = audio_options();
 	let recorded_audio = moq_audio::encode::Producer::new(&recorder, recorded.clone(), input, &options)?;
@@ -1924,6 +1933,10 @@ fn next_shared_output() -> u64 {
 }
 
 impl EncoderControl {
+	fn alive(&self) -> bool {
+		!self.wake.shared.0.lock().unwrap().consumer_gone
+	}
+
 	fn send(&self, command: EncoderCommand) -> anyhow::Result<()> {
 		self.wake
 			.send(Video::Command(command))
@@ -1984,6 +1997,9 @@ struct Renditions {
 	/// A failed private encoder is retried only after an explicit recording or
 	/// go-live demand asks for it.
 	retry: Arc<AtomicBool>,
+	/// Set while a private video probe or encoder has failed, so a recorder can
+	/// fall back to audio only after video is known to be unavailable.
+	video_failed: Arc<AtomicBool>,
 	/// Changes whenever a canvas resize replaces the private encoder thread.
 	generation: Arc<AtomicU64>,
 }
@@ -2040,6 +2056,7 @@ impl Renditions {
 	/// encoder opens; the half size opens its own once watched, and the
 	/// recording's once recorded.
 	fn start(&self, probe: Probe) -> anyhow::Result<(Ladder, tokio::sync::oneshot::Receiver<anyhow::Result<()>>)> {
+		self.video_failed.store(false, Ordering::Release);
 		// Before the encode threads start, which report their own failures.
 		*self.video.error.lock().unwrap() = None;
 		for (role, load) in [Role::Half, Role::Program]
@@ -2159,6 +2176,7 @@ impl Renditions {
 				startup_error,
 				// The canvas size holds its session while it skips frames.
 				hold: role == Role::Canvas || (role == Role::Program && self.live),
+				video_failed: self.video_failed.clone(),
 			};
 			let thread = std::thread::Builder::new()
 				.name("encode".into())
@@ -2355,6 +2373,12 @@ impl Line {
 		}
 	}
 
+	fn has_role(&self, role: Role) -> bool {
+		self.ladder
+			.as_ref()
+			.is_some_and(|ladder| ladder.rungs.iter().any(|rung| rung.role == role))
+	}
+
 	/// Hand `program`, drawn at `drawn`, to each rendition its gate lets
 	/// encode, stamped `timestamp`; with no `program`, as for a scene not
 	/// drawn since none [wanted](Self::wants) it, each skips the frame. A new
@@ -2370,6 +2394,7 @@ impl Line {
 		if drawn != self.canvas {
 			self.canvas = drawn;
 			self.settled = false;
+			renditions.video_failed.store(false, Ordering::Release);
 			if renditions.record {
 				renditions.set_control(None);
 				renditions.request_retry();
@@ -2399,6 +2424,7 @@ impl Line {
 						self.settled = true;
 						let message = format!("{err:#}");
 						renditions.set_startup_error(err);
+						renditions.video_failed.store(true, Ordering::Release);
 						video.fail(message);
 					}
 				}
@@ -2835,6 +2861,7 @@ struct Job {
 	startup_error: Option<Arc<Mutex<Option<anyhow::Error>>>>,
 	/// Keep the encoder, and its session, while skipping frames.
 	hold: bool,
+	video_failed: Arc<AtomicBool>,
 }
 
 /// One rendition's encoder and track, doing what its gate decided.
@@ -2863,6 +2890,7 @@ struct Encoder {
 	/// A live output's grant can lower the private encoder while no recording
 	/// reads it. Recording clears this override to retain full quality.
 	bitrate_override: Option<bandwidth::Rate>,
+	video_failed: Arc<AtomicBool>,
 }
 
 impl Encoder {
@@ -2984,6 +3012,7 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 		ready,
 		startup_error,
 		hold,
+		video_failed,
 	} = job;
 	let size = config.size();
 	// Built here, since an encoder stays on the thread that opened it.
@@ -3001,6 +3030,7 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 		startup_error,
 		ready: Vec::new(),
 		bitrate_override: None,
+		video_failed,
 	};
 	// The canvas size failing stops the video; another rendition failing
 	// leaves it to the canvas size.
@@ -3017,6 +3047,9 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 			}
 			Err(err) => {
 				let err = err.context("video encoder");
+				if role == Role::Program {
+					encoder.video_failed.store(true, Ordering::Release);
+				}
 				fail(&err);
 				for ready in encoder.ready.drain(..) {
 					let _ = ready.send(Err(anyhow::anyhow!("{err:#}")));
@@ -3038,6 +3071,9 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 			}
 		}
 		Err(err) => {
+			if role == Role::Program {
+				encoder.video_failed.store(true, Ordering::Release);
+			}
 			fail(&err);
 			encoder.track.abort();
 		}
@@ -3053,11 +3089,13 @@ fn handle_encoder_command(encoder: &mut Encoder, command: EncoderCommand) {
 			opened,
 		} => match encoder.track.attach(id, *producer, demand) {
 			Ok(()) if encoder.track.is_open() => {
+				encoder.hold = true;
 				if let Some(opened) = opened {
 					let _ = opened.send(Ok(()));
 				}
 			}
 			Ok(()) => {
+				encoder.hold = true;
 				if let Some(opened) = opened {
 					encoder.ready.push(opened);
 				}
@@ -3093,6 +3131,7 @@ fn handle_encoder_command(encoder: &mut Encoder, command: EncoderCommand) {
 				let result = flushed.and(detached).map_err(anyhow::Error::from);
 				let _ = done.send(result);
 			}
+			encoder.hold = encoder.track.has_outputs();
 			// This override belongs to the live output. The private encoder can
 			// outlive it for a recording, so do not carry the old grant into the
 			// next off-air recording or stream.
@@ -3410,6 +3449,7 @@ pub(crate) mod tests {
 			shared: false,
 			recording_watched: Arc::default(),
 			retry: Arc::default(),
+			video_failed: Arc::default(),
 			generation: Arc::default(),
 		};
 		let canvas = red_canvas().canvas;
@@ -3629,7 +3669,9 @@ pub(crate) mod tests {
 		std::fs::write(&path, &bytes[..cut]).expect("truncated recording");
 		let reader = moq_mux::container::mp4::Reader::new(std::io::Cursor::new(&bytes[..cut]))
 			.expect("completed fragments remain playable after a crash");
-		assert!(reader.tracks().iter().any(|track| !track.samples.is_empty()));
+		assert!(reader.tracks().iter().any(|track| {
+			!track.samples.is_empty() && matches!(track.config, moq_mux::container::mp4::Config::Video(_))
+		}));
 	}
 
 	/// Exit owns an unpolled opening, even if its result arrives after the

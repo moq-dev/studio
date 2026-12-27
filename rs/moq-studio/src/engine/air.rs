@@ -417,6 +417,7 @@ pub(super) struct Shared {
 	active: bool,
 	bitrate: Option<bandwidth::Rate>,
 	has_half: bool,
+	retry_requested: bool,
 }
 
 impl Shared {
@@ -468,12 +469,34 @@ impl Shared {
 		self.active = true;
 		self.bitrate = None;
 		self.has_half = lower.is_some();
+		self.retry_requested = false;
 		Ok(())
 	}
 
 	fn feed(&mut self) {
 		if !self.active {
 			return;
+		}
+		let recording = self.private.recording_watched.load(Ordering::Acquire);
+		let watched = self.gate.watched();
+		if !self.control.alive() {
+			let current = self.private.control();
+			if current
+				.as_ref()
+				.is_none_or(|control| control.generation == self.control.generation)
+			{
+				self.private.set_control(None);
+			}
+		}
+		if self.private.control().is_none() {
+			if (recording || watched) && !self.retry_requested {
+				self.private.request_retry();
+				self.retry_requested = true;
+			} else if !recording && !watched {
+				self.retry_requested = false;
+			}
+		} else {
+			self.retry_requested = false;
 		}
 		if let Some(control) = self.private.control()
 			&& control.generation != self.control.generation
@@ -487,9 +510,7 @@ impl Shared {
 		// A live full-size output is an additional subscriber of the private
 		// encoder. On-demand destinations should open it only for a viewer. A
 		// regular destination keeps it running while it is live.
-		let watched = self.gate.watched();
 		self.private.set_forced(!self.on_demand || watched);
-		let recording = self.private.recording_watched.load(Ordering::Acquire);
 		self.private
 			.video
 			.watched
@@ -591,6 +612,9 @@ impl Lines {
 	/// Advance the attached full-size track's grant state before the private
 	/// program line queues the encoded frame.
 	pub fn feed_shared(&mut self) {
+		if let Some(shared) = &mut self.shared {
+			shared.has_half = self.main.has_role(Role::Half);
+		}
 		if let Some(shared) = &mut self.shared {
 			shared.feed();
 		}
@@ -847,6 +871,7 @@ impl Engine {
 			shared: true,
 			recording_watched: self.program.recording_video.recording_watched.clone(),
 			retry: Arc::default(),
+			video_failed: Arc::default(),
 		};
 		// Probe the live catalog's full and half renditions. The full-size
 		// rendition is attached to the already-running private program encoder,
@@ -992,6 +1017,7 @@ impl Engine {
 			active: true,
 			bitrate: None,
 			has_half: half_ceiling.is_some(),
+			retry_requested: false,
 		};
 		scope.shared = Some(shared);
 		self.program.recording_video.set_forced(!on_demand);

@@ -249,6 +249,10 @@ impl<E: Encode> Encoding<E> {
 		self.demand().wanted()
 	}
 
+	pub fn has_outputs(&self) -> bool {
+		!self.outputs.is_empty()
+	}
+
 	pub fn demand(&self) -> moq_net::track::Demand {
 		self.producer.as_ref().expect("open until it ends").demand()
 	}
