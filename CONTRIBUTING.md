@@ -27,7 +27,7 @@ Every other PR has at least these sections:
 
 Pull requests run no CI, so run `just ci` before pushing. The merge queue runs it on each candidate before landing.
 The queue checks aarch64 Linux only, and builds no packages. For x86_64-specific changes (such as x86_64 Nix hashes or drivers), run `just ci` on an x86_64 Linux host too. For a change to `packaging/`, `rs/moq-studio/build.rs`, `flatpak.yml`, `macos.yml`, or `.github/actions/macos-bundle`, dispatch the affected workflow on its branch (`gh workflow run flatpak.yml --ref <branch>`) before landing. Files both packages use, such as `packaging/recording.sh`, need both `flatpak.yml` and `macos.yml`.
-`macos.yml` builds from source, as a release does; `macos-cached.yml` is the same build through the shared cache, and only `main`'s nightly writes that cache.
+`macos.yml` and `flatpak.yml` build from source, as a release does. Their `-cached.yml` counterparts check the same packages through the shared compile cache. Only `main`'s nightly writes that cache.
 `--ref` only accepts branches in this repository. For an outside contributor's fork PR, whoever lands it reviews the code first, pushes the reviewed head to a temporary branch here, and dispatches on that branch.
 Queue the reviewed head with `/quest-merge` once the maintainer has approved merging that PR.
 
@@ -41,9 +41,10 @@ verifies the complete set of assets, and tags that commit in the protected
 `release` environment. It ships the Flatpak bundles from the checks.
 
 Dispatch with `dry_run` enabled to test the same dependencies, download, and
-asset check on a branch. It uses unsigned macOS images and read-only repository
-permissions. The macOS and v4l2loopback jobs also receive the OIDC permission
-their public compile cache needs.
+asset check on a branch. It uses unsigned macOS images, cached Flatpaks and
+read-only repository permissions. The Software render, macOS, v4l2loopback,
+Windows and cached Flatpak jobs also receive the OIDC permission their public
+compile cache needs.
 
 When adding a release artifact, wire its suite into the release checks, name
 its artifact to match Publish's download pattern, and add its filenames to

@@ -1,0 +1,67 @@
+name: Flatpak cached
+
+# flatpak.yml builds what a release ships, from source and without caches.
+# This workflow is for nightly and check runs whose bundles are disposable.
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: Concurrency suffix for the caller's run mode.
+        type: string
+  workflow_dispatch:
+
+concurrency:
+  group: flatpak-cached-${{ github.workflow }}-${{ github.ref }}${{ inputs.mode && format('-{0}', inputs.mode) || '' }}
+  cancel-in-progress: true
+
+jobs:
+  bundle:
+    name: Bundle (${{ matrix.arch }})
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      # setup-mbx trades the job's token for a short-lived key to the cache.
+      id-token: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runs-on: ubuntu-24.04
+          - arch: aarch64
+            runs-on: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+          # mbx seeds a new Cargo.lock's manifest from earlier ones in history.
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Set up mbx
+        uses: kixel-ai/quest/.github/actions/setup-mbx@30239851d8b882026a69ec22d2e0c68ed79b5d22 # v0.39.22
+        with:
+          auth: oidc
+
+      - name: Bundle
+        uses: ./.github/actions/flatpak-bundle
+        with:
+          arch: ${{ matrix.arch }}
+          use_mbx: true
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          # Even a dry run must stay outside Publish's flatpak-* pattern.
+          name: cached-flatpak-${{ matrix.arch }}
+          path: moq-studio-${{ matrix.arch }}.flatpak
+          if-no-files-found: error

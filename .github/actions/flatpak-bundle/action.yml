@@ -1,0 +1,103 @@
+name: Bundle the Flatpak app
+description: Build, bundle, install and smoke-test Studio from a checkout with submodules.
+
+inputs:
+  arch:
+    description: The Flatpak architecture in the output filename.
+    required: true
+  use_mbx:
+    description: Use setup-mbx and cache the Flathub SDK for checks only.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install tools
+      shell: bash
+      run: |
+        apt_options=(
+          -o Acquire::Languages=none
+          -o Acquire::GzipIndexes=true
+          -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false
+          -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
+        )
+        sudo apt-get "${apt_options[@]}" update
+        sudo apt-get "${apt_options[@]}" install -y flatpak flatpak-builder sway pipewire wireplumber xdg-desktop-portal ffmpeg
+        # Ubuntu's AppArmor keeps bubblewrap, the sandbox both flatpak and
+        # flatpak-builder run in, from making user namespaces.
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+    - name: Restore Flathub SDK
+      id: sdk
+      if: inputs.use_mbx == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.local/share/flatpak
+        key: flatpak-sdk-${{ inputs.arch }}-${{ hashFiles('packaging/flatpak/live.kixel.studio.yml') }}
+
+    - name: Install Flathub runtime and SDK
+      shell: bash
+      run: |
+        flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+        refs=$(yq -er '(.runtime, .sdk, .sdk-extensions[]) + "//" + .runtime-version' packaging/flatpak/live.kixel.studio.yml)
+        mapfile -t sdk <<< "$refs"
+        flatpak install --user -y --noninteractive --or-update flathub "${sdk[@]}"
+
+    # Only Flathub's files. Save before building or installing Studio.
+    - name: Save Flathub SDK
+      if: inputs.use_mbx == 'true' && steps.sdk.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.local/share/flatpak
+        key: flatpak-sdk-${{ inputs.arch }}-${{ hashFiles('packaging/flatpak/live.kixel.studio.yml') }}
+
+    - name: Build
+      shell: bash
+      env:
+        USE_MBX: ${{ inputs.use_mbx }}
+        ARCH: ${{ inputs.arch }}
+      run: |
+        manifest=packaging/flatpak/live.kixel.studio.yml
+        options=()
+        if [[ $USE_MBX == true ]]; then
+          # Builder cannot remove mbx's read-only store after install. Leave
+          # the build tree on this disposable runner, outside the SDK cache.
+          options+=(--keep-build-dirs)
+          # setup-mbx's Cargo shim starts mbx, which sets RUSTC_WRAPPER itself.
+          # Mount both read-only. secret-env passes the temporary R2 key by
+          # name so its value never enters the manifest bundled with the app.
+          mbx=$(command -v mbx)
+          file -L "$mbx" | grep -E 'statically linked|static-pie linked'
+          # Keep .git in this build so mbx can seed from older lockfiles.
+          MBX_BIN="$mbx" MBX_DIR="$(dirname "$mbx")" yq -i '
+            .modules[0].sources[0].skip -= [".git"] |
+            .modules[0].build-options |= (
+              .prepend-path = (strenv(MBX_CARGO_SHIM_DIR) + ":" + strenv(MBX_DIR)) |
+              .build-args += [
+                "--filesystem=" + strenv(MBX_CARGO_SHIM_DIR) + ":ro",
+                "--filesystem=" + strenv(MBX_BIN) + ":ro"
+              ] |
+              .secret-env = [
+                "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+                "MBX_REMOTE_URL", "MBX_REMOTE_NAMESPACE", "MBX_REMOTE_MODE",
+                "MBX_REMOTE_TRUST_WRITES", "MBX_REMOTE_S3_ENDPOINT", "MBX_REMOTE_S3_REGION",
+                "MBX_CACHE_LINKS", "MBX_GC_MAX_SIZE", "MBX_SHARED_INCREMENTAL"
+              ] |
+              .env.MBX_CACHE_DIR = "/run/build/moq-studio/mbx-cache"
+            )
+          ' "$manifest"
+        fi
+        flatpak-builder --user --disable-rofiles-fuse "${options[@]}" \
+          --state-dir=.tmp/flatpak/state --repo=.tmp/flatpak/repo --force-clean .tmp/flatpak/build "$manifest"
+        flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+          .tmp/flatpak/repo "moq-studio-$ARCH.flatpak" live.kixel.studio
+
+    - name: Install
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+      run: flatpak install --user -y --noninteractive "moq-studio-$ARCH.flatpak"
+
+    - name: Smoke test
+      shell: bash
+      run: packaging/flatpak/smoke.sh

@@ -96,7 +96,6 @@ Implementation steps:
    - Update active quests citing the renamed SVG/Flatpak paths
      (`quest/m0/packaging/windows.md`,
      `quest/m0/onboarding/recording-feedback-and-flatpak-folder.md`,
-     `quest/m0/ci-speed/hosted-windows-and-flatpak-mbx.md`,
      `quest/m0/vcam/README.md` if still present); leave macOS bundle/extension
      references in `quest/m1/signing-renew.md` and `quest/m1/try-vcam-macos.md`
      for `rebrand-macos-bundle-id.md`.
@@ -111,7 +110,6 @@ Implementation steps:
 
 - [#471](https://github.com/moq-dev/studio/issues/471) - parent rebrand issue (`## Closes` is owned by [rebrand-macos-bundle-id](/quest/m0/packaging/rebrand-macos-bundle-id.md) so the issue stays open until macOS bundle/extension IDs flip too)
 - [Flip macOS app bundle, Camera Extension, and signing identifiers to dev.moq.studio](/quest/m0/packaging/rebrand-macos-bundle-id.md) - second half of `#471` gated on the new Apple Developer ID provisioning profile
-- [Enable OIDC mbx and Flathub SDK caching on hosted Windows and Flatpak jobs](/quest/m0/ci-speed/hosted-windows-and-flatpak-mbx.md) - open PR `#481` edits `.github/workflows/flatpak.yml` and adds `.github/actions/flatpak-bundle`
 - [Delete CPU background removal, Capture Gone Dark, and rune-fx shaders](/quest/m0/prune/drop-matte-dark-and-fx.md) - open PR `#446` deletes `rs/moq-studio/src/ui/dark.rs`
 - [Simplify local recording to single-program fMP4 and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md) - removes `rs/moq-scene/src/publish.rs`'s local `SECTION`
 - [Surface recording completion and failures and unlock Flatpak folder choice](/quest/m0/onboarding/recording-feedback-and-flatpak-folder.md) - edits `packaging/flatpak/*.desktop` and `*.yml`

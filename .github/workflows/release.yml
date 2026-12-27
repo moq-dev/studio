@@ -112,8 +112,8 @@ jobs:
         name: Download
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          # Not the macOS images before signing.
-          pattern: "{flatpak,macos}-*"
+          # Only dry runs download cached Flatpaks. Neither downloads unsigned-macos-*.
+          pattern: ${{ inputs.dry_run && '{cached-flatpak,macos}-*' || '{flatpak,macos}-*' }}
           path: dist
           merge-multiple: true
 

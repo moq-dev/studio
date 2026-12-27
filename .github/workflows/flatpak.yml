@@ -1,8 +1,7 @@
 name: Flatpak
 
-# Builds the Flatpak bundle for each architecture, installs it, and checks it
-# launches, lists devices, and records a clip that decodes. Nightly and
-# release checks call it, and release.yml ships what it builds.
+# release.yml ships these bundles. Build from source without the SDK or
+# compilation caches, and keep OIDC confined to flatpak-cached.yml.
 
 permissions:
   contents: read
@@ -43,27 +42,11 @@ jobs:
           persist-credentials: false
           submodules: true
 
-      - name: Install tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder sway pipewire wireplumber xdg-desktop-portal ffmpeg
-          # Ubuntu's AppArmor keeps bubblewrap, the sandbox both flatpak and
-          # flatpak-builder run in, from making user namespaces.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-
-      - name: Build
-        run: |
-          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
-            --state-dir=.tmp/flatpak/state --repo=.tmp/flatpak/repo --force-clean .tmp/flatpak/build packaging/flatpak/live.kixel.studio.yml
-          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
-            .tmp/flatpak/repo "moq-studio-${{ matrix.arch }}.flatpak" live.kixel.studio
-
-      - name: Install
-        run: flatpak install --user -y --noninteractive "moq-studio-${{ matrix.arch }}.flatpak"
-
-      - name: Smoke test
-        run: packaging/flatpak/smoke.sh
+      - name: Bundle
+        uses: ./.github/actions/flatpak-bundle
+        with:
+          arch: ${{ matrix.arch }}
+          use_mbx: false
 
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

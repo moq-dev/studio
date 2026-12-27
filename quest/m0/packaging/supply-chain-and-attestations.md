@@ -99,5 +99,4 @@ Implementation steps:
 
 ## Related
 
-- [Enable OIDC mbx and Flathub SDK caching on hosted Windows and Flatpak jobs](/quest/m0/ci-speed/hosted-windows-and-flatpak-mbx.md) - open PR `#481` edits `.github/workflows/nightly.yml` and `.github/workflows/release.yml`
 - [Delete CPU background removal, Capture Gone Dark, and rune-fx shaders](/quest/m0/prune/drop-matte-dark-and-fx.md) - open PR `#446` removes the `anomalyco/rune` git dependency
