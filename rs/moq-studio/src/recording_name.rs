@@ -27,7 +27,7 @@ pub struct Show<'a> {
 
 impl<'a> Show<'a> {
 	pub fn new(name: &'a str) -> Self {
-		let safe = |c: char| !c.is_control() && !r#"\\/:*?"<>|[]~"#.contains(c);
+		let safe = |c: char| !c.is_control() && !r#"\/:*?"<>|[]~"#.contains(c);
 		let readable: String = name.chars().map(|c| if safe(c) { c } else { '_' }).collect();
 		let prefix = if readable.len() <= SHOW_BYTES {
 			Cow::Owned(readable)
@@ -130,8 +130,8 @@ mod tests {
 	#[test]
 	fn names_are_safe_and_numbered() {
 		let show = Show::new(r#"a/b:*?"<>|[]~"#);
-		assert_eq!(show.file(STAMP, 1), "a_b______-2026-11-03T12-00-00Z.mp4");
-		assert_eq!(show.file(STAMP, 2), "a_b______-2026-11-03T12-00-00Z-2.mp4");
+		assert_eq!(show.file(STAMP, 1), "a_b__________-2026-11-03T12-00-00Z.mp4");
+		assert_eq!(show.file(STAMP, 2), "a_b__________-2026-11-03T12-00-00Z-2.mp4");
 		assert_eq!(
 			show.parse(&show.file(STAMP, 2)),
 			Some(File::Recording {
