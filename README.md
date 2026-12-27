@@ -1595,7 +1595,10 @@ memory. A warning names the affected program or recorded scene.
   pulls video. The capacity estimate alone cannot tell you how much room
   is left on the link.
 - **Tracks** shows each program track's bandwidth grant, bitrate, and frame
-  rate. A rendition is off when its grant cannot fund it.
+  rate. While someone watches a picture, Health names any rendition the
+  uplink has turned off or the only remaining size if its grant falls below
+  the encoder's minimum. It waits a full second to confirm the shortfall
+  and holds off while the initial grant climbs.
 - **Sources** groups local tracks by source. They do not count toward the
   outgoing media rate. Still images and colors carry no media to grade.
 - **Encoders** shows open sessions, frame counts, timings, and drops.
