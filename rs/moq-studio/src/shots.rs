@@ -1362,7 +1362,7 @@ fn settings_change_the_show_and_move_the_guests() {
 	assert_eq!(recorder.dir(), elsewhere);
 	harness.get_by_label("Recording").click();
 	harness.run_steps(2);
-	recorder.start(false).unwrap();
+	recorder.start().unwrap();
 	harness.run_steps(2);
 	harness.get_by_label("Beside the show").click();
 	harness.run_steps(2);
@@ -3911,9 +3911,10 @@ async fn settle(harness: &mut Harness<'_, Window>, engine: &engine::Engine) {
 		let rendered = engine.stats.rendered.load(Ordering::Relaxed);
 		let (started, framerate) = {
 			let state = engine.state.lock().unwrap();
-			let started = state.sources.iter().all(|(_, feed)| {
-				!matches!(feed.status(), Status::Starting) && !matches!(feed.track(), Some(Status::Starting))
-			});
+			let started = state
+				.sources
+				.iter()
+				.all(|(_, feed)| !matches!(feed.status(), Status::Starting));
 			(started, u64::from(state.compositor.canvas().framerate))
 		};
 		let period = (framerate / u64::from(moq_scene::Detail::default().rate.max(1))).max(1);

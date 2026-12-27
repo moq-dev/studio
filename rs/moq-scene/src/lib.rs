@@ -30,8 +30,7 @@
 //!   [`Scaler`] draws it smaller for a smaller rendition.
 //! - [`file`] says which source shows a file, such as one dropped on the
 //!   picture, and how large its picture is.
-//! - [`publish`] gives each local source its own track, in a broadcast the
-//!   studio keeps to itself, to record the source on its own.
+//! - [`publish`] provides the program catalog and encoder lifecycle helpers.
 //!
 //! Every picture is drawn on the program clock the caller ticks
 //! [`Compositor::render`] with, from whatever each source delivered last: a

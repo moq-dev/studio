@@ -374,7 +374,6 @@ mod tests {
 			dir: ".".into(),
 			output: moq_video::Output::Cpu,
 			browser: None,
-			publish: None,
 			grants: None,
 		});
 		// Not run: the test feeds each guest's strip itself.

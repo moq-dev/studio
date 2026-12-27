@@ -463,7 +463,6 @@ impl Engine {
 			observer: hang::health::Observer::new(path.clone(), Some(instance)),
 			catalog: catalog.clone(),
 			relays: links.clone(),
-			sources: self.program.sources.clone(),
 		};
 		// The audio scene on program, encoded on the runtime, never the
 		// program clock's thread.

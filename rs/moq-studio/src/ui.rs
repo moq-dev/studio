@@ -25,9 +25,9 @@ use crate::health::{self, Verdict};
 use crate::hotkeys::{self, Bindings, Hotkeys, Reach};
 use crate::interact::Interact;
 use crate::kit::{self, Icon, IconButton, Tally, TallyFrame};
+use crate::mix;
 use crate::mods::Mod;
 use crate::snap::{self, Grab, Snap};
-use crate::{mix, record};
 
 mod add;
 mod build;
@@ -176,11 +176,7 @@ impl Setting {
 				("Encode only while someone watches", &["on demand", "viewers"], None),
 				("Virtual camera", &["webcam", "video call"], None),
 			],
-			Self::Recording => &[
-				("Each source too", &["iso", "separate", "files"], None),
-				("Picture", &["video"], None),
-				("Sound", &["audio"], Some(Mod::Audio)),
-			],
+			Self::Recording => &[("Picture", &["video"], None), ("Sound", &["audio"], Some(Mod::Audio))],
 			Self::Hotkeys => &[],
 			Self::Guests => &[
 				("Room", &[], None),
@@ -379,7 +375,6 @@ impl Studio {
 				let peak = panels.levels.sound(name).peak();
 				let value = serde_json::json!({
 					"status": status(feed.status()),
-					"track": feed.track().map(status),
 					"peak_db": (peak > 0.0).then(|| decibels(peak)),
 				});
 				(name, value)
@@ -389,9 +384,7 @@ impl Studio {
 		let starting: Vec<&str> = state
 			.sources
 			.iter()
-			.filter(|(_, feed)| {
-				matches!(feed.status(), Status::Starting) || matches!(feed.track(), Some(Status::Starting))
-			})
+			.filter(|(_, feed)| matches!(feed.status(), Status::Starting))
 			.map(|(name, _)| name)
 			.collect();
 		let selection = panels.selection.as_ref().and_then(|picked| {
@@ -1513,7 +1506,7 @@ fn uplink_loss(uplink: &health::Uplink) -> String {
 }
 
 /// Each of `tracks`, under the source whose own it is when `sources`.
-fn tracks_health(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, tracks: &[health::Track], sources: bool) {
+fn tracks_health(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, tracks: &[health::Track]) {
 	// The grid uses last frame's widths. Leave room for a changing bitrate.
 	let rate_width = ui
 		.painter()
@@ -1523,64 +1516,23 @@ fn tracks_health(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, tracks
 	let grid = egui::Grid::new(id).min_col_width(rate_width).striped(true);
 	grid.show(ui, |ui| {
 		let headings = ["Track", "Granted", "Sent", "Frames"];
-		if sources {
-			ui.strong("Source");
-		}
 		for heading in headings {
 			ui.strong(heading);
 		}
 		ui.end_row();
-		// Each source named once, beside its first track.
-		let mut group = None;
 		for track in tracks {
-			if sources {
-				let source = track.source.as_deref();
-				ui.label(if source == group {
-					""
-				} else {
-					source.unwrap_or_default()
-				});
-				group = source;
-			}
 			ui.label(&track.label).on_hover_text(&track.id);
-			match (track.enabled, track.source.is_some()) {
-				(false, _) => ui
+			match track.enabled {
+				false => ui
 					.label("off")
 					.on_hover_text("The grant cannot fund it, so viewers use another"),
-				(true, true) => ui.label(""),
-				(true, false) => ui.label(or_unknown(track.granted.map(health::rate))),
+				true => ui.label(or_unknown(track.granted.map(health::rate))),
 			};
 			ui.label(or_unknown(track.sent.map(health::rate)));
 			ui.label(or_unknown(track.framerate.map(|framerate| format!("{framerate:.0}/s"))));
 			ui.end_row();
 		}
 	});
-}
-
-/// The recordings a crash left unfinished, found at launch, and how each
-/// repair went.
-fn repairs(ui: &mut Ui, repairs: &[record::Repair]) {
-	if repairs.is_empty() {
-		return;
-	}
-	let file = |path: &std::path::Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-	for repair in repairs {
-		let name = file(&repair.path);
-		match &repair.outcome {
-			None => ui.weak(format!("Repairing {name}, which the studio left unfinished")),
-			Some(record::Repaired::Saved(repaired)) => ui.colored_label(
-				kit::CUE,
-				format!("{name} was left unfinished; repaired as {}", file(repaired)),
-			),
-			Some(record::Repaired::Finished) => ui.weak(format!("{name} was already finished")),
-			Some(record::Repaired::Empty) => ui.weak(format!("{name} was left unfinished with nothing recorded")),
-			Some(record::Repaired::Failed(reason)) => {
-				ui.colored_label(ui.visuals().error_fg_color, format!("Cannot repair {name}: {reason}"))
-			}
-		}
-		.on_hover_text(repair.path.display().to_string());
-	}
-	ui.separator();
 }
 
 /// A verdict's color: green while healthy, amber while degraded, red once

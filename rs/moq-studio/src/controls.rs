@@ -248,8 +248,6 @@ pub struct Controls {
 	/// included, which runs to its end, and admits no more of until it is
 	/// live or refused.
 	probes: Arc<tokio::sync::watch::Sender<Probes>>,
-	/// Whether the next recording gives each source a file of its own too.
-	pub record_sources: AtomicBool,
 	/// The mods switched on.
 	pub mods: Mods,
 	/// How the last action a hotkey fired went, until the status bar takes it.
@@ -289,7 +287,6 @@ impl Controls {
 			following: Mutex::new(()),
 			joined: Mutex::default(),
 			probes: Arc::new(tokio::sync::watch::Sender::new(Probes::default())),
-			record_sources: AtomicBool::new(false),
 			mods: Mods::default(),
 			fired: Arc::default(),
 			#[cfg(test)]
@@ -314,7 +311,7 @@ impl Controls {
 						Ok("stopping the recording".into())
 					}
 					None => {
-						recorder.start(self.record_sources.load(Ordering::Relaxed))?;
+						recorder.start()?;
 						Ok(format!("recording into {}", recorder.dir().display()))
 					}
 				}

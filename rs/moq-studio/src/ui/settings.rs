@@ -779,8 +779,7 @@ impl Panels {
 		}
 	}
 
-	/// Settings, Recording: the folder, the picture and sound a recording
-	/// holds, and whether each source gets a file of its own too.
+	/// Settings, Recording: the folder, picture, and sound a recording holds.
 	fn recording(&mut self, ui: &mut Ui) {
 		let stream = self.controls.stream.lock().unwrap().clone();
 		let dir = self.engine.recorder.dir();
@@ -841,23 +840,11 @@ impl Panels {
 		if self.controls.mods.on(Mod::Audio) {
 			self.recorded_audio(ui);
 		}
-		let mut each = self.controls.record_sources.load(Ordering::Relaxed);
-		row(
-			ui,
-			"Each source too",
-			"Every camera, screen, and microphone also saves a file of its own, before its filters. Each costs an \
-			 encoder and its share of the disk.",
-			|ui| {
-				if ui.add(kit::Toggle::new(&mut each)).changed() {
-					self.controls.record_sources.store(each, Ordering::Relaxed);
-				}
-			},
-		);
 		rule(ui);
 		ui.add_space(16.0);
 		note(
 			ui,
-			"A recording cut short by a crash is repaired the next time the studio opens.",
+			"A recording stays playable if the studio or its writer stops unexpectedly.",
 		);
 	}
 
@@ -1169,8 +1156,7 @@ impl Panels {
 
 	/// Save `saved`, with a new recordings folder, which moves the recorder
 	/// to it, refusing any recording until both are done, so the file and the
-	/// recorder never name different folders: an unfinished recording is
-	/// repaired only in the folder the file names.
+	/// recorder never name different folders.
 	fn move_recordings(&mut self, stream: crate::stream::Stream, saved: Saved, ctx: &egui::Context) {
 		if self.refuse_overlap(Setting::Recording) {
 			return;

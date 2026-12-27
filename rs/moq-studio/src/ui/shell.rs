@@ -11,6 +11,7 @@ use super::layout::{Arrangement, Holds, Layout, SOUND_ROW, fit};
 use super::levels::reading;
 use super::sound::Sound;
 use super::*;
+use crate::record;
 
 /// What the title bar, the strip, and the live picture show, copied under one
 /// short lock a frame.
@@ -1378,7 +1379,6 @@ impl Panels {
 
 	/// Local stream problems, relay connections, tracks, and encoder load.
 	pub(super) fn health(&mut self, ui: &mut Ui) {
-		repairs(ui, &self.engine.recorder.repairs());
 		egui::ScrollArea::vertical().show(ui, |ui| {
 			if let Some(status) = self.engine.recorder.status() {
 				for file in status.files {
@@ -1470,12 +1470,7 @@ impl Panels {
 
 		if !report.program.is_empty() {
 			ui.separator();
-			tracks_health(ui, "tracks", &report.program, false);
-		}
-		if !report.sources.is_empty() {
-			ui.separator();
-			ui.strong("Sources");
-			tracks_health(ui, "sources", &report.sources, true);
+			tracks_health(ui, "tracks", &report.program);
 		}
 	}
 

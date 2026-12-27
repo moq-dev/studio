@@ -480,17 +480,8 @@ pub(super) fn status_of(state: &State, name: &str, now: kio::clock::Instant) -> 
 		(None, None, None) => (kit::DIM, "Starting".to_string()),
 	};
 	let mut lines = vec![first];
-	// A track can fail while its source still draws, such as on a GPU out of
-	// encode sessions. A page or broadcast publishes none.
-	match feed.and_then(Feed::track) {
-		Some(Status::Failed(reason)) => {
-			color = kit::ERR;
-			lines.push(format!("Its track failed: {reason}"));
-		}
-		Some(Status::Live) => lines.push("Its track is live".into()),
-		Some(Status::Starting) => lines.push("Its track is starting".into()),
-		Some(_) => lines.push("Its track is off".into()),
-		None if let Some(delay) = feed.and_then(Feed::delay) => lines.push(format!(
+	match feed.and_then(Feed::delay) {
+		Some(delay) => lines.push(format!(
 			"Plays {} ms behind what arrives, to ride out the network's jitter",
 			delay.as_millis()
 		)),

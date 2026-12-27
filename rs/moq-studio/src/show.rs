@@ -472,7 +472,7 @@ fn recorded(dir: &Path, show: &str) -> anyhow::Result<bool> {
 		let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
 		let file = entry.file_name();
 		let file = file.to_string_lossy();
-		// A marker a crash left names a recording, which a launch repairs.
+		// An old sidecar still names a recording. It is left untouched.
 		let recording = file.strip_suffix(crate::recording_name::UNFINISHED).unwrap_or(&file);
 		if show.parse(recording).is_some() {
 			return Ok(true);

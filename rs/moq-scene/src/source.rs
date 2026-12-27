@@ -5,10 +5,6 @@
 //! capture driver is `!Send` on macOS); a driver stops once its feed is
 //! dropped, which happens when the source is removed or edited.
 //!
-//! With [`Context::publish`] set, each local source that shows a picture,
-//! and each microphone and system audio, also publishes it as its own track in
-//! the studio's local broadcast, web pages and text aside; see
-//! [`crate::publish`].
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -19,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hang::catalog::{Reference, VideoConfig};
+use hang::catalog::Reference;
 use kio::clock::Instant;
 use moq_audio::bus::{Bus, Mix, Strip};
 use moq_mux::catalog::Stream;
@@ -32,7 +28,6 @@ use crate::collection::{Collection, Source};
 use crate::media::Clip;
 pub use crate::playout::MAX_DELAY;
 use crate::playout::{Follow, Hold, STRETCH, VIDEO_DELAY, WRITE_LEAD, Writer, gone};
-use crate::publish::{Claim, Listing, Publish, Still};
 
 /// A source's newest picture, waiting for the compositor to draw it.
 pub(crate) enum Picture {
@@ -227,8 +222,6 @@ pub struct Context {
 	pub output: moq_video::Output,
 	/// What browser sources run in; without it they fail as unsupported.
 	pub browser: Option<crate::browser::Helper>,
-	/// Where local sources publish their own tracks, or `None` to publish nothing.
-	pub publish: Option<Publish>,
 	/// Where picked displays and windows keep their grants, or `None` to show
 	/// the picker each time one opens.
 	pub grants: Option<crate::Grants>,
@@ -446,9 +439,8 @@ impl Sources {
 		Ok(())
 	}
 
-	/// Stop every source, as removing it would: each [`Driver`] returns and
-	/// its own track finishes cleanly with what it published. The mixes stay,
-	/// and the next [`sync`](Self::sync) starts the sources again.
+	/// Stop every source, as removing it would. The mixes stay, and the next
+	/// [`sync`](Self::sync) starts the sources again.
 	pub fn stop(&mut self) {
 		for feed in std::mem::take(&mut self.feeds).into_values() {
 			leave(&[&self.mixes, &self.solo], &feed);
@@ -537,7 +529,6 @@ pub struct Feed {
 	strip: Option<Strip>,
 	status: kio::Consumer<Status>,
 	page: Option<Page>,
-	track: Option<kio::Consumer<Status>>,
 	/// A broadcast showing a still never stalls while the picture is unchanged.
 	still: Arc<AtomicBool>,
 	/// Sent each play or stop a media source is asked for.
@@ -641,16 +632,6 @@ impl Feed {
 		self.status.read().clone()
 	}
 
-	/// What the source's own track is doing, or `None` when it publishes none:
-	/// nothing is published, or the source is another broadcast, a web page,
-	/// or text.
-	///
-	/// A failed track leaves the source drawing and playing in the studio's
-	/// own scenes and audio scenes.
-	pub fn track(&self) -> Option<Status> {
-		self.track.as_ref().map(|track| track.read().clone())
-	}
-
 	/// What a live camera, broadcast, microphone, or system audio has gone
 	/// without delivering, once that is at least [`STALL`] at `now`.
 	///
@@ -720,8 +701,6 @@ pub struct Driver {
 		expect(dead_code, reason = "browser sources run on Linux, macOS, and Windows")
 	)]
 	page: Option<Page>,
-	/// The source's own track, when it publishes one.
-	track: Option<Track>,
 	still: Arc<AtomicBool>,
 	cues: Option<watch::Receiver<Cue>>,
 	runs: Runs,
@@ -733,14 +712,6 @@ pub struct Driver {
 	grant: Option<crate::grant::Claim>,
 }
 
-/// Where a source's own track goes, its claim on the local catalog's listing
-/// under its name, and what the track is doing.
-struct Track {
-	publish: Publish,
-	claim: Claim,
-	status: kio::Producer<Status>,
-}
-
 impl Driver {
 	/// The source's name in the collection.
 	pub fn name(&self) -> &str {
@@ -749,16 +720,14 @@ impl Driver {
 
 	/// Run the source until its [`Feed`] is dropped.
 	///
-	/// A failure is reported through [`Feed::status`] rather than returned, and
-	/// a track's through [`Feed::track`]. On macOS a capture source's future is
+	/// A failure is reported through [`Feed::status`] rather than returned.
+	/// On macOS a capture source's future is
 	/// `!Send`, so run it on a local task.
 	pub async fn run(self) {
 		let status = self.status.clone();
-		let listing = self.listing();
 		let result = tokio::select! {
 			_ = status.wanted_changed(true) => return,
-			result = self.produce(listing.as_ref()) => result,
-			() = self.mirror(listing.as_ref()) => unreachable!("a mirror never ends"),
+			result = self.produce() => result,
 		};
 		let reason = match result {
 			Ok(()) => "the source ended".into(),
@@ -776,87 +745,35 @@ impl Driver {
 	fn stop(&self, reason: String) {
 		let status = Status::Failed(reason);
 		tracing::warn!(source = %self.name, ?status, "source stopped");
-		self.fail_track(status.clone());
 		set(&self.status, status);
 	}
 
-	/// The source's own catalog, listed in the studio's, when it publishes.
-	fn listing(&self) -> Option<Listing<'_>> {
-		let track = self.track.as_ref()?;
-		Listing::new(&track.claim, &track.publish)
-			.inspect_err(|err| self.fail_track(Status::Failed(err.to_string())))
-			.ok()
-	}
-
-	/// Keep the local catalog listing what `listing` publishes. A catalog that
-	/// closes fails the track, and the source keeps running.
-	async fn mirror(&self, listing: Option<&Listing<'_>>) {
-		if let Some(listing) = listing
-			&& let Err(err) = listing.mirror().await
-		{
-			self.fail_track(Status::Failed(err.to_string()));
-		}
-		std::future::pending().await
-	}
-
-	fn set_track(&self, value: Status) {
-		if let Some(track) = &self.track {
-			set(&track.status, value);
-		}
-	}
-
-	/// Fail the track, unless it already failed with its own reason.
-	fn fail_track(&self, value: Status) {
-		if let Some(track) = &self.track
-			&& !matches!(*track.status.read(), Status::Failed(_))
-		{
-			set(&track.status, value);
-		}
-	}
-
-	async fn produce(&self, listing: Option<&Listing<'_>>) -> Result<(), Error> {
+	async fn produce(&self) -> Result<(), Error> {
 		match &self.source {
 			Source::Color { color } => {
 				self.show(Picture::Rgba {
 					size: moq_video::Size::new(1, 1),
 					pixels: color.0.to_vec(),
 				});
-				let _still = listing.and_then(|listing| self.publish(Still::color(listing, *color)));
 				std::future::pending().await
 			}
 			Source::Image { path } => {
-				let (picture, bytes) = image(&self.context.dir.join(path))?;
+				let (picture, _) = image(&self.context.dir.join(path))?;
 				self.show(picture);
-				let _still = listing.and_then(|listing| self.publish(Still::new(listing, bytes)));
 				std::future::pending().await
 			}
 			// Drawn as it opened.
 			Source::Text(_) => std::future::pending().await,
 			Source::Media { path, looping, .. } => {
 				let cues = self.cues.clone().expect("a media source has cues");
-				self.media(&self.context.dir.join(path), *looping, cues, listing).await
+				self.media(&self.context.dir.join(path), *looping, cues).await
 			}
 			Source::Broadcast { path } => self.broadcast(path).await,
 			Source::Browser { url, width, height } => self.browser(url, *width, *height).await,
 			Source::Scene { .. } => {
 				unreachable!("a scene opens no feed")
 			}
-			device => self.device(device, listing).await,
-		}
-	}
-
-	/// Report how publishing went, keeping what was published.
-	fn publish<T>(&self, result: Result<T, Error>) -> Option<T> {
-		match result {
-			Ok(published) => {
-				self.set_track(Status::Live);
-				Some(published)
-			}
-			Err(err) => {
-				tracing::warn!(source = %self.name, %err, "cannot publish the source");
-				self.fail_track(Status::Failed(err.to_string()));
-				None
-			}
+			device => self.device(device).await,
 		}
 	}
 
@@ -866,10 +783,9 @@ impl Driver {
 		set(&self.status, Status::Live);
 	}
 
-	/// Capture a camera, display, window, or audio input. A picture is also
-	/// encoded onto the source's own track as it is shown, when `listing` is set.
+	/// Capture a camera, display, window, or audio input.
 	#[cfg(feature = "capture")]
-	async fn device(&self, source: &Source, listing: Option<&Listing<'_>>) -> Result<(), Error> {
+	async fn device(&self, source: &Source) -> Result<(), Error> {
 		use moq_audio::capture::Source as Audio;
 		use moq_video::capture::{DisplaySelection, Source as Video};
 
@@ -877,9 +793,9 @@ impl Driver {
 			Source::Camera { id } => Video::Camera(id.clone()),
 			Source::Display { id } => Video::Display(id.clone().map(DisplaySelection::new).unwrap_or_default()),
 			Source::Window { id } => Video::Window(id.clone()),
-			Source::PickedDisplay | Source::PickedWindow => return self.picked(source, listing).await,
-			Source::Microphone { id } => return self.listen(Audio::Microphone(id.clone()), listing).await,
-			Source::SystemAudio => return self.listen(Audio::System, listing).await,
+			Source::PickedDisplay | Source::PickedWindow => return self.picked(source).await,
+			Source::Microphone { id } => return self.listen(Audio::Microphone(id.clone())).await,
+			Source::SystemAudio => return self.listen(Audio::System).await,
 			Source::Color { .. }
 			| Source::Image { .. }
 			| Source::Media { .. }
@@ -891,14 +807,14 @@ impl Driver {
 
 		let mut config = moq_video::capture::Config::default();
 		config.source = video;
-		self.capture(config, listing).await
+		self.capture(config).await
 	}
 
 	/// Capture a display or window the system picker grants, starting from
 	/// the grant [`Context::grants`] kept for this source, and keeping each
 	/// grant the portal replaces it with, or forgetting it once spent.
 	#[cfg(all(feature = "capture", target_os = "linux", feature = "pipewire"))]
-	async fn picked(&self, source: &Source, listing: Option<&Listing<'_>>) -> Result<(), Error> {
+	async fn picked(&self, source: &Source) -> Result<(), Error> {
 		use moq_video::capture::portal::Kind;
 
 		let kind = match source {
@@ -912,7 +828,7 @@ impl Driver {
 		config.source = moq_video::capture::Source::Portal(selection);
 
 		let result = tokio::select! {
-			result = self.capture(config, listing) => result,
+			result = self.capture(config) => result,
 			err = picker::keep(&mut watch, claim) => err,
 		};
 		// The capture can end on a change not yet kept, such as the user
@@ -922,152 +838,52 @@ impl Driver {
 	}
 
 	#[cfg(all(feature = "capture", not(all(target_os = "linux", feature = "pipewire"))))]
-	async fn picked(&self, _: &Source, _: Option<&Listing<'_>>) -> Result<(), Error> {
+	async fn picked(&self, _: &Source) -> Result<(), Error> {
 		Err(Error::Unsupported(
 			"the system's screen-sharing picker needs Linux and the `pipewire` feature".into(),
 		))
 	}
 
-	/// Capture what `config` names until it ends. A picture is also encoded
-	/// onto the source's own track as it is shown, when `listing` is set.
+	/// Capture what `config` names until it ends.
 	#[cfg(feature = "capture")]
-	async fn capture(
-		&self,
-		mut config: moq_video::capture::Config,
-		listing: Option<&Listing<'_>>,
-	) -> Result<(), Error> {
+	async fn capture(&self, mut config: moq_video::capture::Config) -> Result<(), Error> {
 		config.output = self.context.output;
 		let mut stream = moq_video::capture::open(&config).await?;
 
-		let mut track = match listing {
-			Some(listing) => {
-				let size = moq_video::Size::new(stream.width(), stream.height());
-				let framerate = stream.framerate().unwrap_or_else(default_framerate);
-				let video = crate::publish::Video::new(listing, size, framerate, stream.color()).await;
-				self.publish(video)
-			}
-			None => None,
-		};
-
-		// A display or window delivers nothing while its screen stands still,
-		// so going into use reopens its capture, which starts with the picture
-		// as it is. A camera delivers its next picture within a frame anyway.
-		// A picked one repeats its last picture while its screen stands still.
-		let still = matches!(
-			config.source,
-			moq_video::capture::Source::Display(_) | moq_video::capture::Source::Window(_)
-		);
-		let result = async {
-			// Whether a change of use is still to be acted on: not again until
-			// a picture arrives, since a closed encoder opens only on one.
-			let mut settling = true;
-			loop {
-				let settled = async {
-					match &track {
-						Some(video) if settling => video.settle().await,
-						_ => std::future::pending().await,
-					}
-				};
-				// Leaving use gives the encode session back at once, and going
-				// into use brings a picture, even while the capture delivers
-				// nothing new.
-				let frame = tokio::select! {
-					frame = stream.read() => frame?,
-					() = settled => {
-						let Some(video) = &mut track else { continue };
-						if video.is_open() {
-							if let Err(err) = video.release() {
-								self.fail_encoding(&mut track, err);
-							}
-						} else {
-							settling = false;
-							if still {
-								// Closed before the next opens, so the device is
-								// captured once.
-								drop(stream);
-								stream = moq_video::capture::open(&config).await?;
-								video.reopened();
-							}
-						}
-						continue;
-					}
-				};
-				settling = true;
-				let Some(mut frame) = frame else { break };
-				if let Some(video) = &mut track
-					&& let Err(err) = video.encode(&mut frame)
-				{
-					self.fail_encoding(&mut track, err);
-				}
-				self.show(Picture::Frame(frame));
-			}
-			Ok(())
+		while let Some(frame) = stream.read().await? {
+			self.show(Picture::Frame(frame));
 		}
-		.await;
-		if let (Some(video), Err(_)) = (track, &result) {
-			video.abort();
-		}
-		result
+		Ok(())
 	}
 
-	/// Fail the source's own track with `err`, ending it, while the source
-	/// keeps drawing.
-	fn fail_encoding(&self, track: &mut Option<crate::publish::Video>, err: Error) {
-		tracing::warn!(source = %self.name, %err, "cannot encode the source");
-		self.fail_track(Status::Failed(err.to_string()));
-		if let Some(video) = track.take() {
-			video.abort();
-		}
-	}
-
-	/// Capture a microphone or system audio into the bus, and with `listing`,
-	/// onto the source's own track as well, from the one device open.
+	/// Capture a microphone or system audio into the bus from the one device open.
 	#[cfg(feature = "capture")]
-	async fn listen(&self, source: moq_audio::capture::Source, listing: Option<&Listing<'_>>) -> Result<(), Error> {
+	async fn listen(&self, source: moq_audio::capture::Source) -> Result<(), Error> {
 		let strip = self.strip.clone().expect("audio sources have a strip");
 		let capture = capture(source).await?;
 		let channel = self.context.bus.capture(capture.consume(), strip)?;
-		let mut track = listing.and_then(|listing| {
-			let input = capture.consume().input().clone();
-			self.publish(crate::publish::Audio::new(listing, input))
-		});
-		let heard = self.hear(capture.consume(), &mut track);
+		let heard = self.hear(capture.consume());
 		set(&self.status, Status::Live);
 		let result = tokio::try_join!(
 			async { capture.run().await.map_err(Error::from) },
 			async { channel.run().await.map_err(Error::from) },
 			heard
 		);
-		if let (Some(audio), Err(_)) = (track, &result) {
-			audio.abort();
-		}
 		result.map(|_| ())
 	}
 
 	/// Note each buffer `capture` delivers, so one that goes quiet reads as
-	/// stalled, and encode it onto `track` while the source is used. Ends with
-	/// the capture's error.
+	/// stalled. Ends with the capture's error.
 	#[cfg(feature = "capture")]
-	async fn hear(
-		&self,
-		mut capture: moq_audio::capture::Consumer,
-		track: &mut Option<crate::publish::Audio>,
-	) -> Result<(), Error> {
+	async fn hear(&self, mut capture: moq_audio::capture::Consumer) -> Result<(), Error> {
 		loop {
 			let buffer = capture.read().await?;
 			*self.delivered.lock().unwrap() = Some(kio::clock::now());
-			if let Some(audio) = track
-				&& let Err(err) = audio.write(&buffer.data, buffer.captured, buffer.gap)
-			{
-				tracing::warn!(source = %self.name, %err, "cannot encode the source");
-				self.fail_track(Status::Failed(err.to_string()));
-				track.take().expect("encoding").abort();
-			}
 		}
 	}
 
 	#[cfg(not(feature = "capture"))]
-	async fn device(&self, _: &Source, _: Option<&Listing<'_>>) -> Result<(), Error> {
+	async fn device(&self, _: &Source) -> Result<(), Error> {
 		Err(Error::Unsupported(
 			"this build cannot capture devices (enable the `capture` feature)".into(),
 		))
@@ -1150,7 +966,7 @@ impl Driver {
 	}
 
 	/// Show the newest picture of the track `name`, a PNG or JPEG file per
-	/// group, as [`Still`] publishes one, whenever it arrives: a still has no
+	/// group, whenever it arrives: a still has no
 	/// moment.
 	async fn follow_still(&self, broadcast: &moq_net::broadcast::Consumer, name: String) -> Result<(), Error> {
 		let mut subscription = moq_net::track::Subscription::default();
@@ -1409,38 +1225,17 @@ impl Driver {
 	/// play, cutting off the play under way, and blank and silent while
 	/// stopped. At its end it starts over when `looping`, or holds its last
 	/// picture, silent, until the next.
-	///
-	/// With `listing`, the pictures are also encoded onto the source's own
-	/// track, stamped when they show, while it is used, on one timeline across
-	/// plays.
-	async fn media(
-		&self,
-		path: &Path,
-		looping: bool,
-		mut cues: watch::Receiver<Cue>,
-		listing: Option<&Listing<'_>>,
-	) -> Result<(), Error> {
+	async fn media(&self, path: &Path, looping: bool, mut cues: watch::Receiver<Cue>) -> Result<(), Error> {
 		let clip = Clip::open(path)?;
 		// Without sound it has no strip to mix or meter.
 		self.silent.store(clip.audio.is_none(), Ordering::Relaxed);
 		let mut sound = match (&clip.audio, &self.strip) {
-			(Some(_), Some(_)) => {
-				// Its track opens now, the pictures' at the first picture.
-				let track = listing.and_then(|listing| {
-					let bus = self.context.bus.config();
-					let mut input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
-					input.format = moq_audio::Format::F32;
-					self.publish(crate::publish::Audio::new(listing, input))
-				});
-				Some(Sound {
-					writer: None,
-					track,
-					ended: None,
-				})
-			}
+			(Some(_), Some(_)) => Some(Sound {
+				writer: None,
+				ended: None,
+			}),
 			_ => None,
 		};
-		let mut own = Own::new(listing, kio::clock::now());
 		let shows = Shows::default();
 		// Show each picture handed over whose moment has come.
 		let show_due = || {
@@ -1455,17 +1250,12 @@ impl Driver {
 		// it, cutting off what the play before still had queued, pictures
 		// included; the next play takes a new one. Its pictures start a group
 		// there too, a cut to the clip's start.
-		let cut = |sound: &mut Option<Sound>, own: &mut Own<'_, '_>| {
+		let cut = |sound: &mut Option<Sound>| {
 			if let Some(sound) = sound {
 				sound.writer = None;
 				sound.ended = None;
 			}
 			shows.queue.borrow_mut().clear();
-			if let Some(video) = &mut own.track
-				&& let Err(err) = video.cut()
-			{
-				self.fail_encoding(&mut own.track, err);
-			}
 		};
 		let plays = async {
 			let mut cue = *cues.borrow_and_update();
@@ -1483,9 +1273,7 @@ impl Driver {
 						sound.writer = Some(self.writer(strip.clone(), Duration::ZERO)?);
 					}
 					let play = async {
-						let end = self
-							.play_clip(&clip, sound.as_mut(), &mut own, &shows, next, cue.play)
-							.await?;
+						let end = self.play_clip(&clip, sound.as_mut(), &shows, next, cue.play).await?;
 						// A loop's next play hands its first over now, its
 						// lead ahead, as this one did.
 						if !looping {
@@ -1520,9 +1308,9 @@ impl Driver {
 					// it would read the ended source as live again.
 					show_due();
 					set(&self.status, Status::Ended);
-					self.ended(&mut cues, &mut own).await;
+					self.ended(&mut cues).await;
 				}
-				cut(&mut sound, &mut own);
+				cut(&mut sound);
 				cue = *cues.borrow_and_update();
 				next = None;
 			}
@@ -1567,37 +1355,11 @@ impl Driver {
 		}
 	}
 
-	/// Wait out a media source that ended or stopped until `cues` changes. Its
-	/// own track gets no more pictures, so its encoder is released here once
-	/// nothing uses the source, giving the encode session back.
-	async fn ended(&self, cues: &mut watch::Receiver<Cue>, own: &mut Own<'_, '_>) {
+	/// Wait out a media source that ended or stopped until `cues` changes.
+	async fn ended(&self, cues: &mut watch::Receiver<Cue>) {
 		// The feed is gone, which stops this driver anyway.
-		if self.serve(own, cues.changed()).await.is_err() {
+		if cues.changed().await.is_err() {
 			std::future::pending::<()>().await;
-		}
-	}
-
-	/// Wait for `until`, meanwhile releasing the source's open encoder once
-	/// its last subscriber leaves. Another picture may never come.
-	async fn serve<T>(&self, own: &mut Own<'_, '_>, until: impl Future<Output = T>) -> T {
-		let mut until = std::pin::pin!(until);
-		loop {
-			let settled = async {
-				match &own.track {
-					Some(video) if video.is_open() => video.settle().await,
-					_ => std::future::pending().await,
-				}
-			};
-			tokio::select! {
-				done = &mut until => return done,
-				() = settled => {
-					if let Some(video) = &mut own.track
-						&& let Err(err) = video.release()
-					{
-						self.fail_encoding(&mut own.track, err);
-					}
-				}
-			}
 		}
 	}
 
@@ -1616,7 +1378,6 @@ impl Driver {
 		&self,
 		clip: &Clip,
 		mut sound: Option<&mut Sound>,
-		own: &mut Own<'_, '_>,
 		shows: &Shows,
 		begin: Option<Instant>,
 		play: u64,
@@ -1657,19 +1418,7 @@ impl Driver {
 			// play again at once, forever.
 			return Err(Error::Media("the file decodes to no picture or sound".into()));
 		};
-		// The pictures' track opens before the clock starts, so the encoder's
-		// probe holds back neither the first picture nor the sound beside it.
-		if let (Some(frame), Some((_, config))) = (&picture, &video) {
-			self.open(own, frame, config).await;
-		}
-		// A cut's play begins after the last picture already published, even
-		// one cut off before it showed, so the track's time never repeats.
-		let begin = begin.unwrap_or_else(|| {
-			let soonest = kio::clock::now().saturating_add(WRITE_LEAD);
-			own.stamped.map_or(soonest, |stamped| {
-				soonest.max(stamped.saturating_add(Duration::from_millis(1)))
-			})
-		});
+		let begin = begin.unwrap_or_else(|| kio::clock::now().saturating_add(WRITE_LEAD));
 		self.ran(play, |run| {
 			run.begun.get_or_insert(begin);
 		});
@@ -1683,21 +1432,20 @@ impl Driver {
 		// their last, still giving the encoder back once the last reader leaves.
 		let sounded = Notify::new();
 		let pictures = async {
-			let Some((consumer, config)) = &mut video else {
+			let Some((consumer, _)) = &mut video else {
 				return Ok(());
 			};
 			let mut previous = None;
-			while let Some(mut frame) = picture.take() {
+			while let Some(frame) = picture.take() {
 				let due = at(frame.timestamp)?;
-				self.serve(own, ahead(due)).await;
+				ahead(due).await;
 				last(due.saturating_add(previous.map_or(Duration::ZERO, |previous| due - previous)));
 				previous = Some(due);
-				self.encode(own, &mut frame, config, due).await?;
 				shows.queue.borrow_mut().push_back((due, play, frame));
 				shows.handed.notify_one();
-				picture = self.serve(own, next_picture(consumer)).await?;
+				picture = next_picture(consumer).await?;
 			}
-			self.serve(own, sounded.notified()).await;
+			sounded.notified().await;
 			Ok::<_, Error>(())
 		};
 		let handing = async {
@@ -1706,17 +1454,11 @@ impl Driver {
 			};
 			let bus = self.context.bus.config();
 			let bytes = std::mem::size_of::<f32>() * bus.layout.channels() as usize;
-			// The track's timeline runs on by its samples only from a sound
-			// that starts right where the last one ended, as a loop's does
-			// when its sound is its longest track: any other start, such as
-			// after a loop's silence while its pictures play on, is a gap.
-			let mut first = true;
 			while let Some(frame) = samples.take() {
 				let due = at(frame.timestamp)?;
 				ahead(due).await;
 				let length = (frame.data.len() / bytes) as u64 * 1_000_000_000 / u64::from(bus.sample_rate);
 				last(due.saturating_add(Duration::from_nanos(length)));
-				let gap = std::mem::take(&mut first) && sound.ended != Some(due);
 				sound.ended = Some(due.saturating_add(Duration::from_nanos(length)));
 				sound
 					.writer
@@ -1724,14 +1466,6 @@ impl Driver {
 					.expect("a channel while playing")
 					.write(due, &frame.data)
 					.await?;
-				if let Some(track) = &mut sound.track {
-					let samples: Vec<f32> = bytemuck::pod_collect_to_vec(&frame.data);
-					if let Err(err) = track.write(&samples, due, gap) {
-						tracing::warn!(source = %self.name, %err, "cannot encode the source");
-						self.fail_track(Status::Failed(err.to_string()));
-						sound.track.take().expect("encoding").abort();
-					}
-				}
 				samples = next_samples(consumer).await?;
 			}
 			Ok::<_, Error>(())
@@ -1743,48 +1477,8 @@ impl Driver {
 		};
 		tokio::try_join!(pictures, sounds)?;
 		let end = end.get();
-		self.serve(own, ahead(end)).await;
+		ahead(end).await;
 		Ok(end)
-	}
-
-	/// Open the source's own track for pictures like `frame`, which says their
-	/// size, of the rendition `config` describes, unless it was tried already.
-	async fn open(&self, own: &mut Own<'_, '_>, frame: &moq_video::Frame, config: &VideoConfig) {
-		if let Some(listing) = own.listing.filter(|_| !own.opened) {
-			let video = crate::publish::Video::new(listing, frame.size(), framerate(config), frame.surface.color());
-			// Pictures are stamped with when they show on `own`'s timeline,
-			// which may be ahead of when they encode.
-			let video = video
-				.await
-				.and_then(|mut video| video.anchor(own.origin).map(|()| video));
-			own.track = self.publish(video);
-			// Only once it has, so a play cut off while it opens leaves the
-			// next picture to open it.
-			own.opened = true;
-		}
-	}
-
-	/// Encode a played picture onto the source's own track, opened at the
-	/// first picture if not before. Stamped with when it `shows`, on the
-	/// timeline `own` keeps.
-	async fn encode(
-		&self,
-		own: &mut Own<'_, '_>,
-		frame: &mut moq_video::Frame,
-		config: &VideoConfig,
-		shows: Instant,
-	) -> Result<(), Error> {
-		self.open(own, frame, config).await;
-		if let Some(video) = &mut own.track {
-			own.stamped = Some(shows);
-			let stamp = shows.saturating_duration_since(own.origin);
-			frame.timestamp =
-				moq_net::Timestamp::from_micros(stamp.as_micros() as u64).map_err(moq_video::Error::from)?;
-			if let Err(err) = video.encode(frame) {
-				self.fail_encoding(&mut own.track, err);
-			}
-		}
-		Ok(())
 	}
 
 	/// How a media source decodes pictures: from the first group,
@@ -1827,13 +1521,10 @@ impl Driver {
 	}
 }
 
-/// A media source's sound: the bus channel it plays into, taken anew on a
-/// restart, and its own track.
+/// A media source's sound: the bus channel it plays into, taken anew on a restart.
 struct Sound {
 	writer: Option<Writer>,
-	track: Option<crate::publish::Audio>,
-	/// When the last sound written ends, or `None` after a break, such as a
-	/// restart, so the next sound's track starts its timeline afresh.
+	/// When the last sound written ends, or `None` after a break, such as a restart.
 	ended: Option<Instant>,
 }
 
@@ -1843,30 +1534,6 @@ struct Sound {
 struct Shows {
 	queue: RefCell<VecDeque<(Instant, u64, moq_video::Frame)>>,
 	handed: Notify,
-}
-
-/// A played source's own track, opened at its first picture, and the timeline
-/// its pictures are stamped on: from `origin`, when they show.
-struct Own<'a, 'b> {
-	listing: Option<&'a Listing<'b>>,
-	track: Option<crate::publish::Video>,
-	/// Whether the track was opened, or failed to, so it is tried once.
-	opened: bool,
-	origin: Instant,
-	/// When the last picture encoded onto the track shows.
-	stamped: Option<Instant>,
-}
-
-impl<'a, 'b> Own<'a, 'b> {
-	fn new(listing: Option<&'a Listing<'b>>, origin: Instant) -> Self {
-		Self {
-			listing,
-			track: None,
-			opened: false,
-			origin,
-			stamped: None,
-		}
-	}
 }
 
 /// Wait to hand over what is due at `due`: [`WRITE_LEAD`] ahead, so a sound
@@ -1907,16 +1574,6 @@ async fn next_samples(consumer: &mut moq_audio::decode::Consumer) -> Result<Opti
 	Ok(None)
 }
 
-/// The frame rate a rendition's own track is encoded at: its catalog's, or 30
-/// fps when it names none.
-fn framerate(config: &VideoConfig) -> moq_video::FrameRate {
-	config
-		.framerate
-		.filter(|rate| rate.is_finite() && *rate >= 1.0)
-		.and_then(|rate| moq_video::FrameRate::new(rate.round() as u32, 1).ok())
-		.unwrap_or_else(|| moq_video::FrameRate::new(30, 1).expect("a valid frame rate"))
-}
-
 /// The best enabled rendition the broadcast serves itself, of `renditions`
 /// ranked best first.
 ///
@@ -1948,18 +1605,6 @@ fn open(name: &str, source: &Source, context: &Context) -> (Feed, Driver) {
 	let strip = source.has_audio().then(Strip::default);
 	let status = kio::Producer::new(Status::Starting);
 	let page = matches!(source, Source::Browser { .. }).then(Page::default);
-	// Claimed here, in the order sources open, so an edited source's
-	// replacement owns the listing however their drivers are scheduled.
-	let track = context
-		.publish
-		.clone()
-		.filter(|_| source.publishes())
-		.map(|publish| Track {
-			claim: publish.claim(name),
-			publish,
-			status: kio::Producer::new(Status::Starting),
-		});
-
 	let still = Arc::<AtomicBool>::default();
 	let clock = matches!(source, Source::Broadcast { .. })
 		.then(|| sync::Producer::new(VIDEO_DELAY).with_bounds(None, Some(MAX_DELAY)));
@@ -1986,7 +1631,6 @@ fn open(name: &str, source: &Source, context: &Context) -> (Feed, Driver) {
 		strip: strip.clone(),
 		status: status.consume(),
 		page: page.clone(),
-		track: track.as_ref().map(|track| track.status.consume()),
 		still: still.clone(),
 		cues,
 		runs: runs.clone(),
@@ -2003,7 +1647,6 @@ fn open(name: &str, source: &Source, context: &Context) -> (Feed, Driver) {
 		strip,
 		status,
 		page,
-		track,
 		still,
 		cues: cued,
 		runs,
@@ -2103,33 +1746,6 @@ mod picker {
 	}
 }
 
-impl Source {
-	/// Whether the source publishes its own track: a picture the studio captures or
-	/// loads itself, before the scene's filters, or the sound of a microphone,
-	/// system audio, or media file as captured or decoded, before its gain and
-	/// mute.
-	///
-	/// A broadcast already has a publisher. Web pages and text are seen
-	/// only in the program, since H.264 would encode their transparency over
-	/// black, and a scene is drawn from other
-	/// sources.
-	pub fn publishes(&self) -> bool {
-		match self {
-			Source::Camera { .. }
-			| Source::Display { .. }
-			| Source::Window { .. }
-			| Source::PickedDisplay
-			| Source::PickedWindow
-			| Source::Microphone { .. }
-			| Source::SystemAudio
-			| Source::Color { .. }
-			| Source::Image { .. }
-			| Source::Media { .. } => true,
-			Source::Broadcast { .. } | Source::Browser { .. } | Source::Text(_) | Source::Scene { .. } => false,
-		}
-	}
-}
-
 /// The image track a broadcast without video shows as a still.
 fn still(binary: &hang::catalog::Binary) -> Option<String> {
 	binary
@@ -2218,7 +1834,6 @@ pub(crate) mod test {
 			dir: dir.to_path_buf(),
 			output: moq_video::Output::Cpu,
 			browser: None,
-			publish: None,
 			grants: None,
 		};
 		(context, origin)
@@ -2260,18 +1875,6 @@ pub(crate) mod test {
 			#[expect(clippy::disallowed_methods, reason = "a zero sleep that holds the paused clock")]
 			tokio::time::sleep(Duration::ZERO).await;
 		}
-	}
-
-	/// [`until`], failing with why once `feed`'s own track fails, rather than
-	/// waiting on what it will never publish.
-	pub(crate) async fn until_published<T>(feed: &Feed, mut f: impl FnMut() -> Option<T>) -> T {
-		until(|| {
-			if let Some(Status::Failed(why)) = feed.track() {
-				panic!("the source's track failed: {why}");
-			}
-			f()
-		})
-		.await
 	}
 
 	/// Move a paused clock to `at`, rounded up to its millisecond, and no

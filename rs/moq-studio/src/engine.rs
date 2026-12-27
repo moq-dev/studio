@@ -2,9 +2,7 @@
 //! draws the canvas and mixes the audio, and, while on air ([`air`]), the
 //! broadcast it encodes into: the program, at the canvas size and at half of
 //! it ([`crate::ladder`]), with optional portrait renditions. Recordings read the
-//! program or a scene, on air or not. Each local source's own track stays in
-//! a broadcast of the studio's own, which recordings read too, as they read
-//! each broadcast source from the relays.
+//! program or a scene, on air or not.
 //!
 //! Threads:
 //! - **program** draws preview, program and the recorded scene once per
@@ -832,15 +830,12 @@ pub struct Relay {
 }
 
 /// What the program's broadcasts share for as long as the engine runs, on air
-/// or not: the clock, the local sources' tracks, and the recording's own
-/// broadcast.
+/// or not: the clock and the recording's own broadcast.
 pub struct Program {
 	/// The clock shared by the live and recording catalogs.
 	clock: moq_mux::Clock,
 	/// Where the program clock started on [`clock`](Self::clock).
 	epoch: Duration,
-	/// Where the local sources keep their own tracks, on the same clock.
-	sources: moq_scene::publish::Publish,
 	/// What a recording reads the program from, on the same clock.
 	recording: moq_net::origin::Route,
 	/// The recording broadcast's catalog, held for as long as the engine runs,
@@ -889,7 +884,7 @@ pub struct Engine {
 	handoff: Mutex<air::Handoff>,
 	/// The program's broadcast on air, which guests' return feeds show.
 	on_air_program: tokio::sync::watch::Sender<Option<moq_net::broadcast::Consumer>>,
-	/// Records the program, and each source too if asked.
+	/// Records the program.
 	pub recorder: record::Recorder,
 	/// The room guests join, while the show has one, and what follows it.
 	room: Mutex<Option<Joined>>,
@@ -981,7 +976,6 @@ impl Engine {
 		let (bus, driver) = moq_audio::bus::Bus::new(Default::default())?;
 		let subscribe = moq_tokio::origin::spawn();
 		let sources = subscribe.consume();
-		let canvas = collection.canvas;
 		let stats = Arc::new(Stats {
 			sessions,
 			..Default::default()
@@ -990,13 +984,11 @@ impl Engine {
 		// The program clock's start, from which the audio clock advances the
 		// bus too, so the sources place their sound on it.
 		let start = Instant::now();
-		let (program, publish) = publish(&gpu, &stats, canvas, start).await?;
+		let (program, publish) = publish(&gpu, &stats, start).await?;
 		// Nothing in either local broadcast refers to another.
 		let local = |broadcast: moq_net::broadcast::Consumer| moq_mux::Source::new(program.local.consume(), broadcast);
 		let inputs = record::Inputs {
 			program: local(program.recording.broadcast().consume()),
-			sources: local(program.sources.consume()),
-			origin: sources.clone(),
 		};
 		let recorder = record::Recorder::new(inputs, &recordings, autosave.path())?;
 
@@ -1010,7 +1002,6 @@ impl Engine {
 			origin: sources,
 			dir,
 			output: moq_video::render::output(&gpu.device),
-			publish: Some(publish.sources.clone()),
 			browser: browser(&gpu)?,
 			grants: grants(autosave.path())?,
 		});
@@ -1073,7 +1064,6 @@ impl Engine {
 		let Publish {
 			recording,
 			recorded_audio,
-			sources: _,
 		} = publish;
 
 		// Probed now, so a scene a recording cannot encode says so before
@@ -1205,8 +1195,7 @@ impl Engine {
 	/// program's last pictures.
 	/// The audio ends its tracks too, and then the recording's catalog
 	/// finishes, so a recording reading the program reaches its end. Then stop
-	/// every source, which finishes its own track on its thread, and the
-	/// browser sources' helper, waiting for it to exit, so their profile is
+	/// every source and the browser sources' helper, waiting for it to exit, so their profile is
 	/// saved and free for the next launch. The autosave and the health grading
 	/// end too, so a show closed without quitting leaves nothing running. A
 	/// stream on air ends with [`close`](Self::close).
@@ -1266,9 +1255,6 @@ impl Engine {
 				// Fails once the thread ends, which is all it says.
 				let _ = ended.await;
 			}
-			// Every source has left the local catalog, so it lists nothing more.
-			// Fails only once it failed, which ended its tracks already.
-			let _ = self.program.sources.finish();
 		};
 		let stream = async {
 			let mut on_air = self.on_air.subscribe();
@@ -1280,8 +1266,6 @@ impl Engine {
 				tracing::debug!(error = format!("{err:#}"), "nothing on air to end");
 			}
 		};
-		// A source's track is in the studio's own local broadcast, which no
-		// relay session carries, so neither waits on the other.
 		let closing = async { tokio::join!(sources, stream) };
 		if kio::clock::timeout(CLOSE, closing).await.is_err() {
 			tracing::warn!(timeout = ?CLOSE, "quitting before every source stopped and every relay drained");
@@ -1422,7 +1406,6 @@ impl Engine {
 		}
 		drop(monitor);
 		let drivers = state.sources.sync(&state.collection);
-		self.recorder.set_sources(&state.collection);
 		if !drivers.is_empty() {
 			let mut running = self.running.lock().unwrap();
 			// Forgets the threads that have ended.
@@ -1840,15 +1823,12 @@ struct Publish {
 	recording: Renditions,
 	/// The recording broadcast's own audio encoder.
 	recorded_audio: moq_audio::encode::Producer,
-	/// Where each local source keeps its own track.
-	sources: moq_scene::publish::Publish,
 }
 
 /// Set up what the program's broadcasts share for as long as the engine runs:
-/// the clock, with the program clock's `start` on it, the local sources'
-/// tracks, and the recording's own broadcast, which reads the program at
-/// `canvas` until a recording asks for another.
-async fn publish(gpu: &Gpu, stats: &Arc<Stats>, canvas: Canvas, start: Instant) -> anyhow::Result<(Program, Publish)> {
+/// the clock, with the program clock's `start` on it, and the recording's own
+/// broadcast, which reads the program at `canvas` until a recording asks for another.
+async fn publish(gpu: &Gpu, stats: &Arc<Stats>, start: Instant) -> anyhow::Result<(Program, Publish)> {
 	// What a recording reads the program from: its own full-size encoder, of
 	// the program or the scene it holds, at full quality whatever the grant,
 	// and the mix it holds, in a broadcast no relay sees: announced on an
@@ -1864,27 +1844,13 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, canvas: Canvas, start: Instant) 
 	let mut recorder = recording.broadcast().clone();
 	let config = moq_mux::catalog::Config::default().with_catalog(Default::default());
 	let recorded = moq_scene::publish::Catalog::new(&mut recorder, config)?;
-	// Every other catalog shares the recording's clock, so a recording, the
-	// program on air, and a source's track agree on when a frame was drawn.
+	// Every catalog shares the recording's clock, so a recording and the program
+	// on air agree on when a frame was drawn.
 	let clock = recorded.clock();
 	// Where the program clock starts on the catalog's, so the wall time the
 	// catalog advertises for a frame is when the program drew it.
 	let epoch = Duration::try_from(clock.capture(start)?)?;
 
-	// Probed now, so a machine that cannot encode the canvas says so before
-	// going live, which tries it again. Sources take the program's tier:
-	// hardware when the program found it, so a session the GPU refuses fails
-	// that source loudly instead of falling to software. Vulkan Video is the
-	// exception: it accepts only external GPU images, while captured sources
-	// arrive from the CPU, so `sources_backend` selects their normal fallback.
-	let kind = match Probe::open(gpu, canvas, false).await {
-		Ok(probe) => probe.sources_backend(),
-		Err(err) => {
-			stats.video.fail(format!("{err:#}"));
-			moq_video::encode::Backend::Hardware
-		}
-	};
-	let sources = moq_scene::publish::Publish::new(clock.clone(), kind, stats.sessions.clone())?;
 	let recorded_video = Renditions {
 		gpu: gpu.clone(),
 		broadcast: recorder.clone(),
@@ -1904,7 +1870,6 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, canvas: Canvas, start: Instant) 
 		Program {
 			clock,
 			epoch,
-			sources: sources.clone(),
 			recording,
 			recorded,
 			local,
@@ -1912,7 +1877,6 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, canvas: Canvas, start: Instant) 
 		Publish {
 			recording: recorded_video,
 			recorded_audio,
-			sources,
 		},
 	))
 }
@@ -1963,7 +1927,7 @@ struct Renditions {
 	/// The catalog listing every rendition. Each writes the program clock's
 	/// timestamps verbatim, the catalog's clock, so a switch keeps the video in
 	/// step with the audio.
-	catalog: moq_mux::catalog::Producer<moq_scene::publish::Ext>,
+	catalog: moq_mux::catalog::Producer,
 	/// Whether this is the recording's: its one rendition the full size, at
 	/// full quality whatever the grant, rather than the published full and
 	/// half sizes.
@@ -2132,18 +2096,6 @@ impl Probe {
 	/// [`open`](Self::open) `renditions` of `canvas`.
 	async fn new(renditions: &Renditions, canvas: Canvas) -> anyhow::Result<Self> {
 		Self::open(&renditions.gpu, canvas, renditions.record).await
-	}
-
-	/// The backend sources can use for their CPU-captured frames. Vulkan Video
-	/// accepts only external GPU images, so sources let the normal hardware and
-	/// software fallback choose a backend that accepts their input.
-	fn sources_backend(&self) -> moq_video::encode::Backend {
-		match &self.rungs[0].config.backend {
-			moq_video::encode::Backend::Named(name) if name == "openh264" || name == "vulkan" => {
-				moq_video::encode::Backend::Auto
-			}
-			_ => moq_video::encode::Backend::Hardware,
-		}
 	}
 
 	/// Open a throwaway encoder of each of `canvas`'s renditions on what `gpu`
@@ -3262,7 +3214,6 @@ mod tests {
 			.await
 			.expect("the recording finishes");
 
-		use mp4_atom::DecodeMaybe;
 		let status = recorder.status().expect("a recording");
 		status
 			.files
@@ -3270,27 +3221,43 @@ mod tests {
 			.map(|file| {
 				assert_eq!(file.finished, Some(record::Finished::Saved), "{}", file.path.display());
 				let data = std::fs::read(&file.path).unwrap();
-				let mut cursor = std::io::Cursor::new(data.as_slice());
-				assert!(
-					moq_mux::container::mp4::repair(&mut cursor, &[]).unwrap().is_none(),
-					"a regular MP4"
-				);
-				let mut cursor = std::io::Cursor::new(data.as_slice());
-				let mut handlers = Vec::new();
-				while let Some(atom) = mp4_atom::Any::decode_maybe(&mut cursor).unwrap() {
-					if let mp4_atom::Any::Moov(moov) = atom {
-						let sampled = moov.trak.iter().filter(|trak| match &trak.mdia.minf.stbl.stsz.samples {
-							mp4_atom::StszSamples::Identical { count, .. } => *count > 0,
-							mp4_atom::StszSamples::Different { sizes } => !sizes.is_empty(),
-						});
-						handlers.extend(sampled.map(|trak| trak.mdia.hdlr.handler.to_string()));
-					}
-				}
-				assert_eq!(cursor.position(), data.len() as u64, "the atoms fill the file");
+				let reader = moq_mux::container::mp4::Reader::new(std::io::Cursor::new(data))
+					.expect("the recording is readable fMP4");
+				let mut handlers: Vec<_> = reader
+					.tracks()
+					.iter()
+					.filter(|track| !track.samples.is_empty())
+					.map(|track| match track.config {
+						moq_mux::container::mp4::Config::Video(_) => "vide",
+						moq_mux::container::mp4::Config::Audio(_) => "soun",
+					})
+					.map(String::from)
+					.collect();
 				handlers.sort();
 				handlers
 			})
 			.collect()
+	}
+
+	/// A crash can leave the last fragment cut short. The completed fragments
+	/// before it must still be readable by the MP4 reader.
+	fn truncated_recording(path: &Path, dir: &Path) {
+		use mp4_atom::DecodeMaybe;
+
+		let bytes = std::fs::read(path).expect("recording bytes");
+		let mut cursor = std::io::Cursor::new(bytes.as_slice());
+		let mut cut = 0;
+		while let Some(atom) = mp4_atom::Any::decode_maybe(&mut cursor).expect("recording atoms") {
+			if matches!(atom, mp4_atom::Any::Mdat(_)) {
+				cut = cursor.position() as usize;
+			}
+		}
+		assert!(cut > 0 && cut < bytes.len(), "the recording has a fragment to truncate");
+		let path = dir.join("crashed.mp4");
+		std::fs::write(&path, &bytes[..cut]).expect("truncated recording");
+		let reader = moq_mux::container::mp4::Reader::new(std::io::Cursor::new(&bytes[..cut]))
+			.expect("completed fragments remain playable after a crash");
+		assert!(reader.tracks().iter().any(|track| !track.samples.is_empty()));
 	}
 
 	/// Exit owns an unpolled opening, even if its result arrives after the
@@ -3399,7 +3366,7 @@ mod tests {
 			"nothing encodes without a relay or a recording"
 		);
 
-		engine.recorder.start(true).expect("recording starts");
+		engine.recorder.start().expect("recording starts");
 		// Long enough for the first group to close, so the video has a fragment.
 		encoded(&engine, 90).await;
 		// Only the recording's own encoder: nobody watches the published sizes.
@@ -3426,7 +3393,10 @@ mod tests {
 		// The second file takes the first's name, numbered.
 		let first = status.files[0].path.file_stem().unwrap().to_string_lossy();
 		let name = status.files[1].path.file_name().unwrap().to_string_lossy();
-		assert_eq!(name, format!("{first} (2).mp4"));
+		assert_eq!(name, format!("{first}-2.mp4"));
+		// Simulate a crash after a completed fragment by truncating a copy at
+		// the fragment boundary. The MP4 reader must still recover its samples.
+		truncated_recording(&status.files[0].path, dir.path());
 
 		{
 			let mut state = engine.state.lock().unwrap();
@@ -3441,19 +3411,14 @@ mod tests {
 		}
 
 		// Quitting while recording reads the program until stopping ends its
-		// tracks, into the one file. Then the recording's catalog ends, and
-		// the sources' local one once they have stopped.
-		engine.recorder.start(false).expect("recording starts");
+		// tracks, into the one file. Then the recording's catalog ends.
+		engine.recorder.start().expect("recording starts");
 		let frames = recorded(&engine);
 		encoded(&engine, frames + 30).await;
 		let recording = engine.program.recording.broadcast().consume();
 		let mut listed = moq_mux::catalog::Consumer::<()>::new(&recording, Default::default())
 			.await
 			.expect("the recording's catalog");
-		let local = engine.program.sources.consume();
-		let mut sources = moq_mux::catalog::Consumer::<moq_scene::publish::Ext>::new(&local, Default::default())
-			.await
-			.expect("the sources' catalog");
 		engine.recorder.close();
 		let stopping = engine.clone();
 		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
@@ -3464,7 +3429,6 @@ mod tests {
 			.expect("the studio closes");
 		kio::clock::timeout(TIMEOUT, async {
 			while listed.next().await.expect("the recording's catalog finishes").is_some() {}
-			while sources.next().await.expect("the sources' catalog finishes").is_some() {}
 		})
 		.await
 		.expect("both catalogs end");
@@ -4436,12 +4400,9 @@ mod tests {
 		}
 
 		let served = origin.consume().request(PROGRAM, None).await.unwrap();
-		let mut served = moq_mux::catalog::Consumer::<moq_scene::publish::Ext>::new(&served, format)
-			.await
-			.unwrap();
+		let mut served = moq_mux::catalog::Consumer::<()>::new(&served, format).await.unwrap();
 		let served = served.next().await.unwrap().expect("a catalog").value;
 		assert_eq!(names(&served.video), names(&published.video));
-		assert!(served.ext.studio.sources.is_empty(), "a source reached the guests");
 	}
 
 	/// The program a studio publishes reaches a relay as the picture it composed,
@@ -4530,21 +4491,10 @@ mod tests {
 			}
 		}
 
-		// The color source keeps its still in the studio's own broadcast, not
-		// the published one.
-		let output = &engine.program;
-		kio::clock::timeout(TIMEOUT, async {
-			while !output.sources.catalog().ext.studio.sources.contains_key("red") {
-				kio::clock::sleep(Duration::from_millis(10)).await;
-			}
-		})
-		.await
-		.expect("the source is listed locally");
-		let mut published = moq_mux::catalog::Consumer::<moq_scene::publish::Ext>::new(&broadcast, format)
+		let mut published = moq_mux::catalog::Consumer::<()>::new(&broadcast, format)
 			.await
 			.expect("catalog");
-		let latest = published.next().await.expect("catalog").expect("a catalog").value;
-		assert!(latest.ext.studio.sources.is_empty(), "no source reaches the relay");
+		let _latest = published.next().await.expect("catalog").expect("a catalog").value;
 
 		let (audio, config) = catalog.audio.enabled().next().expect("an audio rendition");
 		let mut options = moq_audio::decode::Options::new();
@@ -4686,7 +4636,7 @@ mod tests {
 		// A recording beside the live program has its own encoder, a session
 		// beside the canvas size's.
 		let frames = recorded(&engine);
-		engine.recorder.start(true).expect("recording starts");
+		engine.recorder.start().expect("recording starts");
 		encoded(&engine, frames + 60).await;
 		assert_eq!(engine.stats.sessions.open(), 2);
 		let files = finished(&engine.recorder).await;

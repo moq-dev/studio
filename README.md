@@ -556,7 +556,7 @@ closes it.
 | --- | --- |
 | Show | Pick the canvas size as 720p, 1080p, 1440p, or 4K, with the upload each wants, or **Custom** for exact numbers, and the frame rate as 30, 60, or **Custom**. With **Both formats** on, pick the format, landscape or portrait, which swaps the canvas's sides, and **Both at once**, which sends a portrait picture beside a landscape one (see [Both formats at once](#both-formats-at-once)), the canvas size then covering both pictures. Saved in the scene file, and undone like any edit. |
 | Destinations | Set the relay, its token, and the broadcast's name, and under **Advanced** the failover relay and on demand (see [Destinations](#destinations)), and turn the program's [virtual camera](#virtual-camera) on. |
-| Recording | Change or open the recordings folder, and pick the picture a recording holds, and its audio scene with **Audio scenes & routes** on, and whether each source records a file of its own too (see [Recording](#recording)). |
+| Recording | Change or open the recordings folder, and pick the picture a recording holds and its audio scene with **Audio scenes & routes** on (see [Recording](#recording)). |
 | Hotkeys | Bind keys to go live, end the stream, cut to safety, record, take scenes, and mute sounds (see [Hotkeys](#hotkeys)). |
 | Guests | With **Guest rooms** on, set the room guests join, its key, the join page, and how long a link lasts (see [Guests](#guests)). |
 
@@ -1330,8 +1330,8 @@ The canvas size encodes whether or not anyone watches, so a viewer who arrives
 late can fetch the recent past. The half size encodes only while someone
 watches it. On demand copies and encodes the canvas size only while someone
 watches it too, which saves that work but leaves nothing from before the first
-viewer; audio encodes either way. A recording has an encoder of its own (see
-Recording). A hardware encoder that reads
+viewer; audio encodes either way. A local recording keeps the canvas encoder
+needed for the program. A hardware encoder that reads
 the GPU (NVENC on Linux, VideoToolbox on macOS, Media Foundation on Windows)
 takes each frame there when it can read the GPU the studio draws on. When it
 cannot, such as NVENC while the studio draws on a laptop's integrated GPU, the
@@ -1340,112 +1340,36 @@ studio passes over it for an encoder that reads each frame back to the CPU
 Frames the encoder cannot keep up with are dropped rather than delaying the
 stream.
 
-### Source tracks
-
-Studio keeps a local track for each camera, display, window, image, media
-file, color, microphone, and system audio source. The local catalog lists them
-by name under `live.kixel.studio`'s `sources`, each as a hang catalog on the
-program's clock. Only the program goes to the relay.
-
-Showing or hearing a source on program costs no extra encode session. With
-**Each source too**, a recording subscribes to the source's own tracks.
-Only while subscribed, captured video and media files encode their pictures
-as H.264, before filters or background removal. A display or window with a
-still picture restarts its capture to supply the first frame. A change in
-size or color space moves the picture to a new track. Images and colors
-keep one picture, the image file or a one-pixel PNG. A browser or text
-source has no track of its own. A broadcast source already has its publisher's
-tracks.
-
-A microphone, system audio, or media file encodes its sound as Opus while
-the recording reads it, before gain, mute, and delay. A lost buffer or a
-break between subscriptions leaves a gap. Opus runs on the CPU and uses no
-video encode session.
-
-The Health window counts open video encode sessions. Hardware limits vary
-by GPU.
-
-| Encoder | Sessions |
-|---|---|
-| The program's canvas size | 1 while on air |
-| Its half size | 1 while someone watches it |
-| The portrait picture's, while the show goes out in both | as the program's |
-| The recording at canvas size | 1 while recording |
-| Each camera, display, window or media file with video | 1 while its own video track is being recorded |
-
-For example, a live landscape show with a camera, a display, and a window
-uses one session at canvas size. A viewer watching the half size adds one.
-Recording the program adds another, bringing the total to three. With
-**Each source too**, recording all three sources brings it to six.
-
-If the GPU refuses a source encoder, the source keeps drawing and its layer
-reports the track failure. Going live leaves recording sessions in place,
-so it can fail if no encoder is available. When the program uses hardware,
-sources also use hardware, except with Vulkan Video, which takes the
-program's external GPU images. With Vulkan Video or a software program
-encoder, sources use hardware when available and software otherwise.
-
 ### Recording
 
-The record button in the title bar, on any page, saves the program or the
-scene picked in Settings, Recording at the show's canvas size
-to `<show> <UTC start time> [<recording ID>].mp4` in the `--recordings` directory,
-live or not. The recording has an encoder of its own, opened only while it
-records, at full quality whatever the uplink grants the live stream, as OBS's
-advanced output mode records apart from streaming. It costs one more encode
-session and one more copy of each program frame while recording. With
-**Each source too** in Settings, Recording, every camera, display, window,
-media file, microphone, and system audio source records into a file beside it,
-`<show> <UTC start time> [<recording ID>] [<source>].mp4`, holding the capture before
-any filter, or the sound before its gain and mute; a source being recorded
-encodes whether or not it is on program.
-Each broadcast source, a guest's included, records its broadcast as it arrives
-from the relay, the largest video its publisher ranks highest (a show going
-out in both formats records its main one) and its audio copied without a
-re-encode, on
-its publisher's timestamps, into a file named after it while it is live. A
-guest who leaves finishes their file, and one who joins again goes on in a new
-one, numbered after the first, since each join is a new broadcast with a
-timeline of its own. A source added while recording
-starts its file then, and one removed finishes its file then. A new canvas
-size or frame rate, or a capture that
-changes size or color space, moves the video to a new track, so the recording
-or that source goes on in a new file,
-numbered after the first, since players show only one video track. Every
-segment and source file carries the same recording ID, and each new start
-gets its own ID even within the same second. Studio shortens long show and
-source names and includes a fingerprint so names with the same prefix stay
-distinct in the recordings folder. A new recording
-starts at the live edge, at the first group that covers the moment it opened,
-so it starts at most one group early rather than with the seconds before it,
-and a file that goes on from another, after its tracks were replaced, starts
-up to 2 s back, so a track that goes on, such as the program audio, repeats up
-to 2 s of the last rather than losing what was published while it finished. A
-file that falls 2 s behind, such as on a stalled disk, skips what it missed. The
-program and local sources are read from the studio's own broadcasts, never what
-the relay serves, so a recording starts and stops without touching the live
-stream. The audio scene it holds is
-encoded a second time for it while recording: the one on program, so the file
-holds what viewers hear, or the one Settings, Recording picks, which viewers never
-can. Off air, only the
-recording's encoder encodes the program.
+The record button in the title bar saves one program recording to the
+`--recordings` directory, live or not. It uses the program picture at the
+canvas size and the recording audio scene selected in Settings, Recording.
+The file is named `<show>-<UTC timestamp>.mp4`. A second recording started in
+the same second uses `-2`, then `-3`, and so on. Show names are sanitized and
+shortened with a stable fingerprint so unsafe or long names stay within the
+filesystem limit.
 
-Each file plays while it grows, so a crash leaves a playable fragmented MP4,
-and becomes a regular MP4 when the recording stops or the studio quits.
-Quitting first lets the recording's encoders publish what they still hold, and
-the program's file keeps it. A file nothing reached before the recording
-stopped is removed. If a file failed, the Health window shows its name
-and the reason until the next recording.
+A recording is a fragmented MP4. Its header and completed fragments are
+playable while the file grows, so a write error, full disk, process crash, or
+power loss leaves everything already written in the file. The partial file
+remains in the recordings folder and Health shows its path and failure reason.
+A recording with no media is removed. Clean shutdown flushes and syncs the file.
 
-While a file is written, a sidecar `<name>.mp4.unfinished` sits beside it. A
-crash, a power loss, or a write that failed leaves the sidecar, and the next
-launch repairs that file without asking: it writes `<name>.repaired.mp4`
-beside it, numbered if a file already has that name, a regular MP4 of
-everything the file holds up to its last complete fragment, leaves the
-original untouched, and removes the sidecar, so the file is repaired
-only once. The repair runs in the background. Its result appears in the
-Health window and in the log. Studio leaves files that another studio is
-still recording alone.
+The program video encoder is shared by the live stream and a local recording
+when both need the canvas picture. Going live or ending a stream does not
+interrupt an active recording. A recording with a different audio scene gets
+its own Opus mix.
+
+Per-source recording and local per-source H.264 or Opus tracks are removed.
+Sources still feed the compositor and audio scenes, while only the program is
+published and recorded. Existing recordings are never deleted or rewritten.
+Old `.unfinished` sidecars and old per-source files are also left untouched.
+They remain available for manual recovery or deletion after you have confirmed
+their contents.
+
+A new canvas size or frame rate rolls the active recording to a new file. A
+recording starts at the live edge and keeps the program clock's timeline.
 
 ### Source frames
 
