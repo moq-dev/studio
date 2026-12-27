@@ -2423,6 +2423,9 @@ impl Line {
 				.unwrap_or_else(|_| Err(anyhow::anyhow!("the encoder probe panicked")));
 			// One for a canvas since left is dropped unlisted.
 			if probed == self.canvas {
+				// The current probe answered the pending demand. Do not let the
+				// request survive into another redundant probe on the next frame.
+				renditions.retry.store(false, Ordering::Release);
 				match probe.and_then(|probe| renditions.start(probe)) {
 					Ok((started, _)) => {
 						self.settled = true;
@@ -3779,8 +3782,7 @@ pub(crate) mod tests {
 	/// Without a relay, a recording encodes the program on its own and saves it
 	/// as a fragmented MP4 holding its video and audio. The color source
 	/// publishes a still, which has no file of its own. A canvas change stays in
-	/// separate files when the canvas changes. A recording can also select a
-	/// different audio mix from the program.
+	/// the same file when the canvas changes.
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn the_program_records_without_a_relay() {
@@ -3841,19 +3843,16 @@ pub(crate) mod tests {
 			.await
 			.expect("the recording's catalog");
 		engine.recorder.close();
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
 		let files = done(&engine.recorder).await;
 		assert_eq!(files, [["soun", "vide"]]);
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		let stats = engine.stats.clone();
+		shutdown_engine(engine).await;
 		kio::clock::timeout(TIMEOUT, async {
 			while listed.next().await.expect("the recording's catalog finishes").is_some() {}
 		})
 		.await
 		.expect("both catalogs end");
-		assert!(engine.stats.error().is_none());
+		assert!(stats.error().is_none());
 	}
 
 	/// A pad takes its scene by the show's transition, and takes nothing for
@@ -4128,6 +4127,7 @@ pub(crate) mod tests {
 		let err = controls.fire(&silent).unwrap_err();
 		assert_eq!(format!("{err:#}"), "`red` has no sound");
 		assert!(!engine.state.lock().unwrap().collection().audio.contains_key("red"));
+		drop(controls);
 		shutdown_engine(engine).await;
 	}
 
@@ -5703,6 +5703,7 @@ pub(crate) mod tests {
 		assert!(controls.go_live().is_err(), "no go-live while closing");
 		controls.release_close();
 		assert!(!controls.going(), "a close given back leaves the show as it was");
+		drop(controls);
 		engine.stop();
 		// A room joined late, such as by a follow still under way, is refused.
 		let connect = url::Url::parse("https://relay.example/show").unwrap();
@@ -5776,10 +5777,7 @@ pub(crate) mod tests {
 		assert!(!follow(fixed, unset).await.unwrap(), "the follow says it failed");
 		assert_eq!(watched(), ["https://127.0.0.1:9"], "the last relay is kept");
 
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		shutdown_engine(engine).await;
 	}
 
 	/// The show's first follow of its relays is ordered with a save's, so
@@ -5840,6 +5838,7 @@ pub(crate) mod tests {
 		})
 		.await;
 		assert!(followed.is_ok(), "watched {:?}", engine.watched());
+		drop(controls);
 		shutdown_engine(engine).await;
 	}
 

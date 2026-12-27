@@ -366,6 +366,9 @@ impl LiftScope {
 	}
 
 	fn commit(mut self) -> (Line, Shared, String, tokio::task::JoinHandle<()>) {
+		// The successful lift transfers the encoder hold to the live line. Keep
+		// the flag alive after this scope is consumed so `Drop` cannot clear it.
+		self.forced.take();
 		(
 			self.main.take().expect("lift has a main line"),
 			self.shared.take().expect("lift has a shared line"),
