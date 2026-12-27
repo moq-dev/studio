@@ -175,10 +175,10 @@ impl Panels {
 			Card::Screen => listing.and_then(|listing| listing.displays.as_ref().err()),
 			_ => None,
 		};
-		let Some(error) = error.filter(|error| !error.contains("--features")) else {
+		let Some(error) = error.filter(|error| error.retryable) else {
 			return false;
 		};
-		let error = error.clone();
+		let error = &error.message;
 		let mut retry = false;
 		kit::popover(response)
 			.align(egui::RectAlign::BOTTOM)
@@ -209,13 +209,7 @@ impl Panels {
 			self.check(result);
 			return;
 		}
-		if card == Card::Text {
-			self.quick_add_source(layer, text());
-			return;
-		}
-		let device = |devices: &Result<Vec<Pick>, String>| {
-			devices.as_ref().ok().and_then(|devices| first(devices, own)).cloned()
-		};
+		let device = |devices: &devices::Picks| devices.as_ref().ok().and_then(|devices| first(devices, own)).cloned();
 		let listing = self.devices.listing.as_ref();
 		let pick = match card {
 			Card::Camera => listing.and_then(|listing| device(&listing.cameras)),
@@ -225,7 +219,8 @@ impl Panels {
 				self.quick.dialog = Some(media_dialog(&self.runtime));
 				return;
 			}
-			Card::Web | Card::Text => return,
+			Card::Text => Some(text()),
+			Card::Web => return,
 		};
 		// A click on a card whose listing failed.
 		let Some(pick) = pick else {
@@ -267,7 +262,7 @@ impl Panels {
 					.hint_text("https://")
 					.desired_width(f32::INFINITY),
 			);
-			let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+			let entered = self.input_owner.entered(&field);
 			let parsed = parse_web_url(&self.quick.url);
 			let url = parsed.as_ref().ok().and_then(|url| url.clone());
 			ui.add_space(6.0);
@@ -359,7 +354,7 @@ fn file_drops_supported() -> bool {
 /// What [`Panels::card_line`] says of the card adding the first of `devices`,
 /// calling it `named`, or else by its own name.
 fn device_line(
-	devices: Option<&Result<Vec<Pick>, String>>,
+	devices: Option<&devices::Picks>,
 	own: Option<&str>,
 	named: Option<&str>,
 ) -> (bool, String, Option<String>) {
@@ -369,12 +364,13 @@ fn device_line(
 			Some(device) => (true, named.unwrap_or(&device.name).to_string(), None),
 			None => (false, "None found".to_string(), None),
 		},
-		// An error is too long for the card, so it goes in the hover. A missing
-		// build feature is not fixed by asking again.
-		Some(Err(err)) => match err.contains("--features") {
-			true => (false, "Unavailable".to_string(), Some(err.clone())),
-			false => (true, "Try again".to_string(), Some(err.clone())),
-		},
+		// An error is too long for the card, so it goes in the hover. The
+		// listing tells us whether asking the host again can fix it.
+		Some(Err(err)) => (
+			err.retryable,
+			if err.retryable { "Try again" } else { "Unavailable" }.to_string(),
+			Some(err.message.clone()),
+		),
 	}
 }
 

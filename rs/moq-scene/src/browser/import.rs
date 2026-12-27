@@ -68,7 +68,7 @@ pub(super) fn texture(
 	_: &Texture,
 	_: Handle,
 ) -> Result<wgpu::SubmissionIndex, String> {
-	Err("this build cannot import shared textures (enable the `cef` feature)".into())
+	Err(super::NO_BROWSER.into())
 }
 
 #[cfg(all(feature = "cef", any(target_os = "macos", windows)))]

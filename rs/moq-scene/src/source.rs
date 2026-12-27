@@ -301,6 +301,9 @@ pub struct Sources {
 	/// that supports it.
 	exclude_self: bool,
 	feeds: BTreeMap<String, Feed>,
+	/// One stable filter chain per microphone or system-audio source.
+	/// Keeping chains outside feeds lets an edit update a running capture.
+	filters: BTreeMap<String, moq_audio::filter::Chain>,
 	/// Each audio scene's mix, by name.
 	mixes: BTreeMap<String, Mix>,
 	/// The one source monitored alone, by name, and its mix, which holds it
@@ -320,6 +323,7 @@ impl Sources {
 			context,
 			exclude_self: false,
 			feeds: BTreeMap::new(),
+			filters: BTreeMap::new(),
 			mixes: BTreeMap::new(),
 			solo: BTreeMap::new(),
 			on_program: BTreeSet::new(),
@@ -369,13 +373,46 @@ impl Sources {
 	pub fn sync(&mut self, collection: &Collection) -> Vec<Driver> {
 		self.forget_grants(collection);
 		let mixes = [&self.mixes, &self.solo];
+		let mut restarted = BTreeSet::new();
 		self.feeds.retain(|name, feed| {
 			let keep = collection.sources.get(name) == Some(&feed.source);
 			if !keep {
+				restarted.insert(name.clone());
 				leave(&mixes, feed);
 			}
 			keep
 		});
+		self.filters.retain(|name, _| {
+			!restarted.contains(name)
+				&& collection
+					.sources
+					.get(name)
+					.is_some_and(|source| matches!(source, Source::Microphone { .. } | Source::SystemAudio))
+		});
+		for (name, source) in &collection.sources {
+			if matches!(source, Source::Microphone { .. } | Source::SystemAudio) {
+				self.filters.entry(name.clone()).or_default();
+			}
+		}
+		let filter_keys: BTreeMap<String, moq_audio::filter::Key> = self
+			.filters
+			.iter()
+			.map(|(name, chain)| (name.clone(), chain.key()))
+			.collect();
+		for name in collection.sources.keys() {
+			let Some(chain) = self.filters.get(name) else { continue };
+			let audio = collection.audio.get(name).cloned().unwrap_or_default();
+			let filters = audio
+				.filters
+				.iter()
+				.map(|filter| {
+					filter
+						.runtime(name, &filter_keys)
+						.expect("collection validation accepts audio filters")
+				})
+				.collect();
+			chain.set(filters).expect("collection validation accepts audio filters");
+		}
 		// Nested audio scenes are flattened: a mix sums every source an audio
 		// scene reaches, each once, so a sound reached two ways is not doubled.
 		let heard: BTreeMap<&str, BTreeSet<&str>> = collection
@@ -393,7 +430,8 @@ impl Sources {
 		let mut drivers = Vec::new();
 		for (name, source) in collection.sources.iter().filter(|(_, source)| source.opens()) {
 			if !self.feeds.contains_key(name) {
-				let (feed, driver) = open(name, source, &self.context, self.exclude_self);
+				let filters = self.filters.get(name).cloned();
+				let (feed, driver) = open(name, source, &self.context, filters, self.exclude_self);
 				self.feeds.insert(name.clone(), feed);
 				match source {
 					Source::Color { color } => {
@@ -465,6 +503,7 @@ impl Sources {
 	/// it again, as an edit would, such as to reload a web page. It leaves
 	/// every mix at once, as an edited source does.
 	pub fn restart(&mut self, name: &str) {
+		self.filters.remove(name);
 		if let Some(feed) = self.feeds.remove(name) {
 			leave(&[&self.mixes, &self.solo], &feed);
 		}
@@ -727,6 +766,12 @@ pub struct Driver {
 	name: String,
 	source: Source,
 	context: Context,
+	/// The capture chain for a microphone or system-audio source.
+	#[cfg_attr(
+		not(feature = "capture"),
+		expect(dead_code, reason = "capture is the only consumer of a source filter chain")
+	)]
+	filters: Option<moq_audio::filter::Chain>,
 	#[cfg(feature = "capture")]
 	exclude_self: bool,
 	picture: Mailbox,
@@ -936,7 +981,7 @@ impl Driver {
 			Source::Microphone { id } => return self.listen(Audio::Microphone(id.clone()), listing).await,
 			Source::SystemAudio if cfg!(all(target_os = "linux", not(feature = "pipewire"))) => {
 				return Err(Error::Unsupported(
-					"system audio on Linux needs PipeWire, which this build does not include".into(),
+					"System audio on Linux needs PipeWire, which is not included in this installation.".into(),
 				));
 			}
 			Source::SystemAudio => return self.listen(Audio::System, listing).await,
@@ -984,7 +1029,7 @@ impl Driver {
 	#[cfg(all(feature = "capture", not(all(target_os = "linux", feature = "pipewire"))))]
 	async fn picked(&self, _: &Source, _: Option<&Listing>) -> Result<(), Error> {
 		Err(Error::Unsupported(
-			"the system's screen-sharing picker needs Linux and the `pipewire` feature".into(),
+			"The system's screen-sharing picker needs Linux and PipeWire.".into(),
 		))
 	}
 
@@ -1081,10 +1126,12 @@ impl Driver {
 	async fn listen(&self, source: moq_audio::capture::Source, listing: Option<&Listing>) -> Result<(), Error> {
 		let strip = self.strip.clone().expect("audio sources have a strip");
 		let desktop = cfg!(target_os = "linux") && source == moq_audio::capture::Source::System;
-		let capture = capture(source).await.map_err(|err| match desktop {
-			true => needs_pipewire(err),
-			false => err,
-		})?;
+		let capture = capture(source, self.filters.as_ref())
+			.await
+			.map_err(|err| match desktop {
+				true => needs_pipewire(err),
+				false => err,
+			})?;
 		let channel = self.context.bus.capture(capture.consume(), strip)?;
 		let mut track = listing.and_then(|listing| {
 			let input = capture.consume().input().clone();
@@ -1128,7 +1175,7 @@ impl Driver {
 	#[cfg(not(feature = "capture"))]
 	async fn device(&self, _: &Source, _: Option<&Listing>) -> Result<(), Error> {
 		Err(Error::Unsupported(
-			"this build cannot capture devices (enable the `capture` feature)".into(),
+			"This installation cannot capture cameras, screens, windows, or microphones.".into(),
 		))
 	}
 
@@ -1137,9 +1184,7 @@ impl Driver {
 	#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 	async fn browser(&self, url: &str, width: u32, height: u32) -> Result<(), Error> {
 		let Some(helper) = &self.context.browser else {
-			return Err(Error::Unsupported(
-				"this build cannot render web pages (enable the `cef` feature)".into(),
-			));
+			return Err(Error::Unsupported(crate::browser::NO_BROWSER.into()));
 		};
 		let page = self.page.as_ref().expect("browser sources have a page");
 		let bus = self.context.bus.config().clone();
@@ -1986,7 +2031,13 @@ pub(crate) fn pick<'a, C: Reference + Clone + 'a>(
 }
 
 /// Start the feed for `source` and the driver that fills it.
-fn open(name: &str, source: &Source, context: &Context, exclude_self: bool) -> (Feed, Driver) {
+fn open(
+	name: &str,
+	source: &Source,
+	context: &Context,
+	filters: Option<moq_audio::filter::Chain>,
+	exclude_self: bool,
+) -> (Feed, Driver) {
 	#[cfg(not(feature = "capture"))]
 	let _ = exclude_self;
 	let picture = Mailbox::default();
@@ -2047,6 +2098,7 @@ fn open(name: &str, source: &Source, context: &Context, exclude_self: bool) -> (
 		name: name.to_string(),
 		source: source.clone(),
 		context: context.clone(),
+		filters,
 		#[cfg(feature = "capture")]
 		exclude_self,
 		picture,
@@ -2157,9 +2209,8 @@ mod picker {
 
 impl Source {
 	/// Whether the source publishes its own track: a picture the studio captures or
-	/// loads itself, before the scene's filters, or the sound of a microphone,
-	/// system audio, or media file as captured or decoded, before its gain and
-	/// mute.
+	/// loads itself, or the sound of a microphone, system audio, or media file as
+	/// captured or decoded, before its bus gain and mute.
 	///
 	/// A broadcast already has a publisher. Web pages and text are seen
 	/// only in the program, since H.264 would encode their transparency over
@@ -2210,9 +2261,15 @@ fn set(status: &kio::Producer<Status>, value: Status) {
 /// interface's inputs, so a device that defaults to more is asked for stereo,
 /// then mono, and fails with the formats it offers if it has neither.
 #[cfg(feature = "capture")]
-async fn capture(source: moq_audio::capture::Source) -> Result<moq_audio::capture::Producer, moq_audio::Error> {
+async fn capture(
+	source: moq_audio::capture::Source,
+	filters: Option<&moq_audio::filter::Chain>,
+) -> Result<moq_audio::capture::Producer, moq_audio::Error> {
 	let mut config = moq_audio::capture::Config::default();
 	config.source = source;
+	if let Some(filters) = filters {
+		config.filters = filters.clone();
+	}
 	let capture = moq_audio::capture::Producer::open(config.clone()).await?;
 	if !matches!(capture.consume().input().layout, moq_audio::Layout::Discrete(_)) {
 		return Ok(capture);
@@ -2496,7 +2553,7 @@ mod tests {
 			let (context, _origin) = context(dir.path());
 			let start = kio::clock::now();
 			let opened = |source: Source| {
-				let (feed, driver) = open("source", &source, &context, false);
+				let (feed, driver) = open("source", &source, &context, None, false);
 				set(&driver.status, Status::Live);
 				(feed, driver)
 			};
@@ -2554,7 +2611,7 @@ mod tests {
 			assert_eq!(
 				sources.get("music").unwrap().status(),
 				Status::Failed(
-					"unsupported source: system audio on Linux needs PipeWire, which this build does not include"
+					"unsupported source: System audio on Linux needs PipeWire, which is not included in this installation."
 						.into()
 				)
 			);
@@ -2691,6 +2748,7 @@ mod tests {
 					muted: true,
 					pan: -0.5,
 					delay: Duration::from_millis(120),
+					filters: Vec::new(),
 				},
 			);
 			assert!(sources.sync(&collection).is_empty());
@@ -3236,6 +3294,7 @@ mod tests {
 				panic!("a page without a helper fails");
 			};
 			assert!(reason.contains("web pages") || reason.contains("Linux"), "{reason}");
+			assert!(!reason.contains("feature"), "{reason}");
 			assert!(chat.page().is_some_and(|page| page.paint().is_none()));
 			assert!(chat.strip().is_some(), "a page feeds the bus");
 
@@ -3334,6 +3393,7 @@ mod tests {
 					panic!("{name} cannot capture");
 				};
 				assert!(reason.contains("capture"), "{reason}");
+				assert!(!reason.contains("feature"), "{reason}");
 			}
 		})
 		.await;

@@ -49,6 +49,8 @@ enum Open {
 	Kit { sheet: bool, scale: f32 },
 	/// The page a show opens from, waiting for another studio to close it.
 	Held,
+	/// The fatal error screen shown when a named show cannot open.
+	Failed { error: &'static str },
 }
 
 /// Where a view turns the studio.
@@ -327,9 +329,9 @@ views! {
 	/// Studio locked against stray edits with the layers' rail closed: the
 	/// picture as large as the window allows.
 	studio_locked: Still, on_show(View::Locked);
-	/// A sound's options from its gear in the strip: monitoring it alone in
-	/// headphones, its delay, and its pan.
-	audio_popover: Still, on_show(View::SoundOptions("guest"));
+	/// A microphone's options from its gear in the strip: monitoring it alone,
+	/// its delay and pan, and its capture filter chain.
+	audio_popover: Still, Open::Studio { view: View::SoundOptions("mic"), size: SIZE, show: "audio-filters.toml", relay: false };
 	/// What the title bar's controls show under the pointer.
 	studio_hover: Still, on_show(View::Hover);
 	/// A portrait show: the scenes and the sound in columns beside the
@@ -429,9 +431,11 @@ views! {
 	/// MIX: a strip per sound and per audio scene, with their sends, and a
 	/// small live picture in the sound's place.
 	mix: Still, mixing(MixView::Strips, None, SIZE);
-	/// A sound's strip opened to its gain, pan, delay, and where it is heard,
+	/// A microphone strip opened to its gain, pan, delay, filters and sends,
 	/// its neighbours narrowed.
 	mix_strip: Still, mixing(MixView::Strips, Some("mic"), SIZE);
+	/// System audio ducks under the microphone in the recording alone.
+	mix_filters: Still, Open::Studio { view: View::Mix(MixView::Strips, Some("music")), size: SIZE, show: "audio-filters.toml", relay: false };
 	/// An audio scene's menu: rename, move, or remove it.
 	mix_menu: Still, Open::Studio { view: View::MixMenu, size: SIZE, show: "mix.toml", relay: false };
 	/// The same sends as a matrix.
@@ -443,6 +447,8 @@ views! {
 	history: Still, on_show(View::History);
 	/// A second launch, waiting for the first to close the show.
 	held: Still, Open::Held;
+	/// A show-open failure remains visible with its error, Copy error, and Quit.
+	startup_error: Still, Open::Failed { error: "cannot open show.toml: the scene file is not valid" };
 	/// An edit that cannot be saved, as the scene file changed outside the
 	/// studio: why, and how to keep it, over the page.
 	unsaved: Still, on_show(View::Unsaved);
@@ -499,7 +505,8 @@ views! {
 	on_air: Live, relayed(View::OnAir);
 	/// The stop control and recording clock in the title bar.
 	recording: Live, on_show(View::Recording);
-	/// On air, the clock clicked: End stream or Keep live.
+	/// On air, the clock clicked: the redacted broadcast address can be copied,
+	/// then the streamer can End stream or Keep live.
 	end_confirm: Live, relayed(View::EndConfirm);
 	/// On air, the health dot's popover: the worst problem, every
 	/// destination, the uplink, and the encoder.
@@ -654,7 +661,8 @@ fn go_live_from_no_relay_and_end_on_confirm() {
 	let _entered = runtime.enter();
 	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
 	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
-	let relay = Relay::start(&runtime);
+	let mut relay = Relay::start(&runtime);
+	relay.url.set_path("/anon");
 	// The relay's certificate is trusted, but no relay is set.
 	let mut client = moq_tokio::connect::Config::default();
 	client.tls.fingerprint = vec![relay.fingerprint.clone()];
@@ -703,7 +711,9 @@ fn go_live_from_no_relay_and_end_on_confirm() {
 		.unwrap()
 		.type_text(relay.url.as_str());
 	harness.run_steps(2);
-	harness.get_by_label("Go live now").click();
+	harness.get_by_role(Role::PasswordInput).focus();
+	harness.run_steps(2);
+	harness.key_press(egui::Key::Enter);
 	// The save runs on a thread of its own; once it lands and the relay is
 	// dialed, the check measures the connection, and the popover waits on it.
 	runtime
@@ -742,6 +752,24 @@ fn go_live_from_no_relay_and_end_on_confirm() {
 	harness.run_steps(2);
 	harness.get_by_label("Live: end the stream").click();
 	harness.run_steps(2);
+	harness.get_by_label("Copy").click();
+	harness.step();
+	let copied = harness
+		.output()
+		.platform_output
+		.commands
+		.iter()
+		.find_map(|command| match command {
+			egui::OutputCommand::CopyText(text) => Some(text.clone()),
+			_ => None,
+		})
+		.expect("the address reaches the clipboard");
+	harness.step();
+	assert!(
+		harness.query_by_label("Copied").is_some(),
+		"the broadcast address is copied"
+	);
+	assert_eq!(copied, format!("{}/studio", relay.url));
 	harness.get_by_label("Keep live").click();
 	harness.run_steps(2);
 	assert!(harness.query_by_label("Keep live").is_none(), "the popover closes");
@@ -863,10 +891,17 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		return gallery(runtime.block_on(gpu.render_state()).unwrap(), sheet, scale);
 	}
 	if let Open::Held = open {
-		return waiting(runtime.block_on(gpu.render_state()).unwrap());
+		return launch_screen(runtime.block_on(gpu.render_state()).unwrap(), |ui| {
+			crate::draw_opening(ui, "My Show", true)
+		});
+	}
+	if let Open::Failed { error } = open {
+		return launch_screen(runtime.block_on(gpu.render_state()).unwrap(), |ui| {
+			crate::draw_failure(ui, error)
+		});
 	}
 	let app = match open {
-		Open::Kit { .. } | Open::Held => unreachable!("drawn without an engine"),
+		Open::Kit { .. } | Open::Held | Open::Failed { .. } => unreachable!("drawn without an engine"),
 		Open::Studio { show, view, relay, .. } => {
 			let mut text = match view {
 				View::FirstLaunch
@@ -1464,8 +1499,8 @@ fn gallery(render: egui_wgpu::RenderState, sheet: bool, scale: f32) -> image::Rg
 	harness.render().unwrap()
 }
 
-/// Draw the page a show opens from, waiting for another studio to close it.
-fn waiting(render: egui_wgpu::RenderState) -> image::RgbaImage {
+/// Draw a launch screen without starting a show.
+fn launch_screen(render: egui_wgpu::RenderState, draw: impl Fn(&mut egui::Ui)) -> image::RgbaImage {
 	let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render);
 	let mut installed = false;
 	let mut harness = Harness::builder().with_size(SIZE).renderer(renderer).build_ui(|ui| {
@@ -1474,7 +1509,7 @@ fn waiting(render: egui_wgpu::RenderState) -> image::RgbaImage {
 			crate::kit::install(ui.ctx());
 			return;
 		}
-		crate::draw_opening(ui, "My Show", true);
+		draw(ui);
 	});
 	harness.run_steps(4);
 	harness.render().unwrap()
@@ -1626,8 +1661,8 @@ pub(crate) fn first_devices() -> devices::Listing {
 /// The devices of a first launch whose camera and screen listings failed.
 fn failed_devices() -> devices::Listing {
 	devices::Listing {
-		cameras: Err("Camera access was denied".into()),
-		displays: Err("The screen-sharing portal did not respond".into()),
+		cameras: Err(devices::Error::retryable("Camera access was denied")),
+		displays: Err(devices::Error::retryable("The screen-sharing portal did not respond")),
 		windows: Ok(Vec::new()),
 		audio: Ok(Vec::new()),
 		blocked: Vec::new(),
@@ -1637,7 +1672,7 @@ fn failed_devices() -> devices::Listing {
 /// The devices of a Mac whose user has not allowed Screen Recording and
 /// refused the microphone.
 fn withheld_devices() -> devices::Listing {
-	let withheld = || Err("macOS has not allowed Screen Recording".to_string());
+	let withheld = || Err(devices::Error::retryable("macOS has not allowed Screen Recording"));
 	let pick = |name: &str, source| devices::Pick {
 		name: name.into(),
 		source,

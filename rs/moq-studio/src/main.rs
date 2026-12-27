@@ -8,6 +8,7 @@
 // the console, and with it a shell that waits for it to exit.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -281,6 +282,24 @@ fn main() -> anyhow::Result<ExitCode> {
 	}
 
 	let config = Config::parse();
+	let mut opened = false;
+	let result = start(&config, &mut opened);
+	if let Err(err) = &result
+		&& startup_dialog_allowed(&config, opened, std::io::stderr().is_terminal() || stderr_redirected())
+	{
+		rfd::MessageDialog::new()
+			.set_title("kixel.live Studio could not start")
+			.set_description(format!("{err:#}"))
+			.set_level(rfd::MessageLevel::Error)
+			.show();
+	}
+	// Returning the original error prints the full chain and exits unsuccessfully.
+	result
+}
+
+/// Run the launch after the command has been parsed, so failures can be
+/// reported by the platform's native alert when this is an interactive GUI.
+fn start(config: &Config, opened: &mut bool) -> anyhow::Result<ExitCode> {
 	config.log.init()?;
 	Config::warn_unknown_env();
 	config.check_deprecated()?;
@@ -292,7 +311,7 @@ fn main() -> anyhow::Result<ExitCode> {
 	hold_mutex();
 
 	let runtime = tokio::runtime::Runtime::new()?;
-	let result = launch(&runtime, config, flags);
+	let result = launch(&runtime, config, flags, opened);
 	// Both entry points have already waited for saving, recording and
 	// connection teardown. A source read on an unavailable filesystem can
 	// outlive cancellation. Never wait for the blocking pool at process exit.
@@ -300,7 +319,12 @@ fn main() -> anyhow::Result<ExitCode> {
 	result
 }
 
-fn launch(runtime: &tokio::runtime::Runtime, config: Config, flags: stream::Flags) -> anyhow::Result<ExitCode> {
+fn launch(
+	runtime: &tokio::runtime::Runtime,
+	config: &Config,
+	flags: stream::Flags,
+	opened: &mut bool,
+) -> anyhow::Result<ExitCode> {
 	// Before anything opens, so a socket in use fails the launch.
 	#[cfg(unix)]
 	let socket = {
@@ -328,10 +352,48 @@ fn launch(runtime: &tokio::runtime::Runtime, config: Config, flags: stream::Flag
 	run(
 		config.scenes.clone(),
 		opener,
+		opened,
 		#[cfg(unix)]
 		socket,
 	)?;
 	Ok(ExitCode::SUCCESS)
+}
+
+/// The ctl client and browser helpers return before starting the GUI.
+fn startup_dialog_allowed(config: &Config, opened: bool, has_stderr: bool) -> bool {
+	cfg!(any(target_os = "macos", windows)) && !config.headless && config.control.is_none() && !opened && !has_stderr
+}
+
+#[cfg(windows)]
+fn stderr_redirected() -> bool {
+	use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType};
+	use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
+	// The installer smoke test redirects stderr to a file. Explorer normally
+	// gives a GUI process no handle. SAFETY: GetFileType accepts a missing handle.
+	matches!(
+		unsafe { GetFileType(GetStdHandle(STD_ERROR_HANDLE)) },
+		FILE_TYPE_DISK | FILE_TYPE_PIPE
+	)
+}
+
+#[cfg(target_os = "macos")]
+fn stderr_redirected() -> bool {
+	use std::os::fd::AsFd;
+	use std::os::unix::fs::FileTypeExt;
+	// A Dock launch can have /dev/null here. The bundle smoke test uses a log file.
+	std::io::stderr()
+		.as_fd()
+		.try_clone_to_owned()
+		.and_then(|fd| std::fs::File::from(fd).metadata())
+		.is_ok_and(|meta| {
+			let file_type = meta.file_type();
+			file_type.is_file() || file_type.is_fifo() || file_type.is_socket()
+		})
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn stderr_redirected() -> bool {
+	false
 }
 
 /// End the studio on the way out: finish recordings, save the edits since
@@ -496,7 +558,7 @@ struct Opening {
 	/// The [last](Target::Last) show, if that is what opens.
 	last: Option<PathBuf>,
 	/// What to open if it cannot be, saying why in the studio; with none, the
-	/// window closes with the error.
+	/// window shows the error.
 	instead: Option<Target>,
 	/// Where a rename moves the show from, for the recent list.
 	renamed: Option<PathBuf>,
@@ -511,8 +573,8 @@ enum App {
 	#[cfg(test)]
 	Starting(Arc<engine::Engine>, Box<stream::Stream>),
 	Studio(Box<ui::Studio>),
-	/// No show could be opened, and the window is closing.
-	Closing,
+	/// A show could not open and the error stays visible until the user quits.
+	Failed(String),
 	/// Between two of the above, within the frame that moves from one to the
 	/// next.
 	Moving,
@@ -535,7 +597,7 @@ struct Window {
 	/// Why the show that opens next is not the one asked for, to say in its
 	/// studio.
 	notice: Option<anyhow::Error>,
-	/// Why no show could be opened, which ends the window.
+	/// Kept for the exit status and stderr even after the window goes away.
 	failed: Arc<Mutex<Option<anyhow::Error>>>,
 	/// Set once the window is asked to close, as [`Events::closed`] is.
 	closed: Arc<AtomicBool>,
@@ -615,7 +677,7 @@ impl Window {
 			App::Starting(..) => serde_json::json!({ "app": "starting" }),
 			App::Moving => serde_json::json!({ "app": "starting" }),
 			App::Studio(studio) => serde_json::json!({ "app": "studio", "studio": studio.describe() }),
-			App::Closing => serde_json::json!({ "app": "closing" }),
+			App::Failed(_) => serde_json::json!({ "app": "closing" }),
 		}
 	}
 
@@ -631,12 +693,12 @@ impl Window {
 				}
 			}
 			App::Opening(opening) => self.opening(ui, frame, opening),
+			App::Failed(error) => {
+				draw_failure(ui, &error);
+				self.app = App::Failed(error);
+			}
 			#[cfg(test)]
 			App::Starting(engine, stream) => self.start(ui, frame, engine, stream),
-			App::Closing => {
-				kit::wash(ui.painter(), ui.max_rect());
-				self.app = App::Closing;
-			}
 			App::Moving => unreachable!("the window moves between pages within a frame"),
 		}
 	}
@@ -704,7 +766,7 @@ impl Window {
 	}
 
 	/// Wait for the show opening, then build its studio; if it cannot open,
-	/// open what it names instead and say why there, or end the window.
+	/// open what it names instead and say why there, or show the error here.
 	fn opening(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame, opening: Box<Opening>) {
 		ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
 		let Some((moved, opened)) = self.started.poll() else {
@@ -733,7 +795,7 @@ impl Window {
 				};
 				match instead {
 					Some(instead) => {
-						// A new show last: one that cannot be made ends the window.
+						// A new show is the last alternative.
 						let then = match instead {
 							Target::New => None,
 							_ => Some(Target::New),
@@ -744,11 +806,13 @@ impl Window {
 						self.open(instead, then, None);
 					}
 					None => {
+						self.app = App::Failed(format!("{err:#}"));
 						*self.failed.lock().unwrap() = Some(err);
-						self.closed.store(true, Ordering::Relaxed);
-						ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-						kit::wash(ui.painter(), ui.max_rect());
-						self.app = App::Closing;
+						// A script driving the window must still get the failure immediately.
+						#[cfg(unix)]
+						if self.control.is_some() {
+							ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+						}
 					}
 				}
 			}
@@ -851,11 +915,8 @@ impl Window {
 	}
 }
 
-/// What the window shows while the show called `name` opens, or waits for
-/// another studio to close it if `held`: its name, over the wash the studio
-/// opens on, and the window's buttons. Dragging it moves
-/// the window, which has no frame of the desktop's.
-fn draw_opening(ui: &mut egui::Ui, name: &str, held: bool) {
+/// The draggable backdrop and title bar buttons shared by the launch screens.
+fn backdrop(ui: &mut egui::Ui) {
 	let window = ui.max_rect();
 	kit::wash(ui.painter(), window);
 	let drag = ui.interact(window, ui.id().with("opening"), egui::Sense::drag());
@@ -872,6 +933,12 @@ fn draw_opening(ui: &mut egui::Ui, name: &str, held: bool) {
 			.layout(egui::Layout::right_to_left(egui::Align::Center));
 		ui.scope_builder(builder, ui::window_buttons);
 	}
+}
+
+/// The show opening or waiting for another studio to close it.
+fn draw_opening(ui: &mut egui::Ui, name: &str, held: bool) {
+	backdrop(ui);
+	let window = ui.max_rect();
 	let builder = egui::UiBuilder::new()
 		.max_rect(egui::Rect::from_center_size(
 			window.center(),
@@ -894,6 +961,42 @@ fn draw_opening(ui: &mut egui::Ui, name: &str, held: bool) {
 		ui.spinner();
 		ui.label(text);
 	});
+}
+
+/// Even a long parse error must leave both actions in reach.
+fn draw_failure(ui: &mut egui::Ui, error: &str) {
+	backdrop(ui);
+	egui::Area::new("show failed".into())
+		.anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+		.show(ui.ctx(), |ui| {
+			egui::Frame::new()
+				.fill(kit::P1)
+				.stroke(egui::Stroke::new(1.0, kit::LINE))
+				.corner_radius(kit::RADIUS)
+				.inner_margin(24)
+				.show(ui, |ui| {
+					ui.set_width(480.0);
+					ui.horizontal(|ui| {
+						ui.add(kit::Icon::Warning.image(ui.ctx(), 22.0, kit::ERR));
+						ui.label(egui::RichText::new("Studio couldn’t open the show").font(kit::ui_strong(20.0)));
+					});
+					ui.add_space(10.0);
+					egui::ScrollArea::vertical()
+						.max_height(ui::MIN_SIZE.y / 2.0)
+						.show(ui, |ui| {
+							ui.add(egui::Label::new(error).wrap().selectable(true));
+						});
+					ui.add_space(16.0);
+					ui.horizontal(|ui| {
+						if ui.add(kit::button(ui.ctx(), kit::Icon::Copy, "Copy error")).clicked() {
+							ui.ctx().copy_text(error.to_owned());
+						}
+						if ui.button("Quit").clicked() {
+							ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+						}
+					});
+				});
+		});
 }
 
 /// eframe's handler for the window's events, which hears keys before egui,
@@ -1019,6 +1122,7 @@ fn first(scenes: Option<PathBuf>, recent: &recent::Recent, shows: Option<&Path>)
 fn run(
 	scenes: Option<PathBuf>,
 	opener: show::Opener,
+	opened: &mut bool,
 	#[cfg(unix)] socket: Option<control::Socket>,
 ) -> anyhow::Result<()> {
 	let started = Arc::<Started>::default();
@@ -1064,10 +1168,12 @@ fn run(
 		"moq-studio",
 		options,
 		Box::new(move |cc| {
-			let render = cc
-				.wgpu_render_state
-				.clone()
-				.context("the window is not drawn with wgpu")?;
+			let Some(render) = cc.wgpu_render_state.clone() else {
+				// The external event loop logs creation errors but never returns them.
+				let reason = "Studio could not start the graphics renderer";
+				*window_failed.lock().unwrap() = Some(anyhow::anyhow!(reason));
+				return Err(reason.into());
+			};
 			kit::install(&cc.egui_ctx);
 			let recent = recent::Recent::load(cc.storage);
 			let shows = show::dir();
@@ -1091,6 +1197,7 @@ fn run(
 				#[cfg(unix)]
 				control,
 			};
+			*opened = true;
 			window.open(target, instead, None);
 			Ok(Box::new(window))
 		}),
@@ -1105,13 +1212,14 @@ fn run(
 		runtime,
 		unsaved: false,
 	};
-	event_loop.run_app(&mut events).context("the window failed")?;
+	let result = event_loop.run_app(&mut events);
 	if let Some(err) = failed.lock().unwrap().take() {
 		return Err(err);
 	}
+	result.context("the window failed")?;
 	anyhow::ensure!(
 		closed.load(Ordering::Relaxed),
-		"the window failed; the error is logged above"
+		"Studio could not display its window. Check your graphics driver and try again."
 	);
 	anyhow::ensure!(!events.unsaved, "cannot save on quit; the error is logged above");
 	Ok(())
@@ -1126,21 +1234,30 @@ mod tests {
 	#[test]
 	fn the_manifest_is_embedded() {
 		use windows_sys::Win32::Globalization::{CP_UTF8, GetACP};
-		use windows_sys::Win32::UI::HiDpi::{
-			AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetThreadDpiAwarenessContext,
-		};
+		use windows_sys::Win32::System::LibraryLoader::{FindResourceW, LoadResource, LockResource, SizeofResource};
+		use windows_sys::Win32::UI::WindowsAndMessaging::RT_MANIFEST;
 
-		// SAFETY: none takes a pointer to our memory.
-		unsafe {
+		// Over SSH the thread's DPI context can differ without a desktop.
+		// Read the settings the linker embedded in the executable itself.
+		// SAFETY: a null module selects this executable and 1 is a resource id.
+		// LockResource exposes SizeofResource bytes until the executable unloads.
+		let bytes = unsafe {
 			assert_eq!(GetACP(), CP_UTF8);
-			assert_ne!(
-				AreDpiAwarenessContextsEqual(
-					GetThreadDpiAwarenessContext(),
-					DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
-				),
-				0
-			);
-		}
+			let module = std::ptr::null_mut();
+			let resource = FindResourceW(module, std::ptr::without_provenance(1), RT_MANIFEST);
+			assert!(!resource.is_null());
+			let data = LoadResource(module, resource);
+			assert!(!data.is_null());
+			let size = SizeofResource(module, resource);
+			assert_ne!(size, 0);
+			let ptr = LockResource(data);
+			assert!(!ptr.is_null());
+			std::slice::from_raw_parts(ptr.cast::<u8>(), size as usize)
+		};
+		let manifest = std::str::from_utf8(bytes).unwrap();
+		assert!(manifest.contains(">PerMonitorV2</dpiAwareness>"));
+		assert!(manifest.contains(">UTF-8</activeCodePage>"));
+		assert!(manifest.contains(">true</longPathAware>"));
 	}
 
 	/// The icon is embedded under the id build.rs gives it.
@@ -1278,5 +1395,61 @@ mod tests {
 	fn opens_with_no_arguments() {
 		let config = parse(&[]);
 		assert!(config.scenes.is_none());
+	}
+
+	#[test]
+	fn a_long_show_error_can_be_copied_and_closed() {
+		use egui_kittest::kittest::Queryable;
+		let error = format!("cannot open Show.toml: {}invalid canvas", "bad line\n".repeat(100));
+		let mut ready = false;
+		let mut harness = egui_kittest::Harness::builder().with_size(ui::MIN_SIZE).build_ui(|ui| {
+			if !std::mem::replace(&mut ready, true) {
+				kit::install(ui.ctx());
+				return;
+			}
+			draw_failure(ui, &error);
+		});
+		harness.run();
+		let close = |output: &egui::FullOutput| {
+			output.viewport_output[&egui::ViewportId::ROOT]
+				.commands
+				.contains(&egui::ViewportCommand::Close)
+		};
+		assert!(!close(harness.output()));
+		harness.get_by_label("Copy error").click();
+		harness.step();
+		assert!(
+			harness
+				.output()
+				.platform_output
+				.commands
+				.iter()
+				.any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == &error))
+		);
+		assert!(!close(harness.output()));
+		harness.get_by_label("Quit").click();
+		harness.step();
+		assert!(close(harness.output()));
+	}
+
+	#[test]
+	fn startup_alert_is_only_for_an_interactive_gui() {
+		let gui = parse(&["show.toml"]);
+		assert_eq!(
+			startup_dialog_allowed(&gui, false, false),
+			cfg!(any(target_os = "macos", windows))
+		);
+		assert!(!startup_dialog_allowed(&gui, true, false), "the window already opened");
+		assert!(
+			!startup_dialog_allowed(&gui, false, true),
+			"a terminal or redirected log"
+		);
+		for args in [
+			&["--headless"][..],
+			&["--control", "studio.sock"],
+			&["--headless", "--control=s"],
+		] {
+			assert!(!startup_dialog_allowed(&parse(args), false, false), "{args:?}");
+		}
 	}
 }

@@ -81,13 +81,7 @@ pub async fn measure(
 	let measured = async {
 		// The window starts when the probe comes back, so a slow dial does not eat it.
 		let Ok(received) = kio::clock::timeout(window, receive(subscribe.consume(), &path)).await else {
-			return Err(match connected(&publisher) && connected(&viewer) {
-				true => Failure::Unmeasured(format!(
-					"the relay did not deliver the probe back within {} s",
-					window.as_secs()
-				)),
-				false => Failure::Unreached(format!("cannot connect to the relay within {} s", window.as_secs())),
-			});
+			return Err(timeout_failure(reached(&publisher), window));
 		};
 		let mut groups = received.map_err(unmeasured)?;
 		// Drain the probe so the relay keeps pulling it; only the window ends this.
@@ -107,8 +101,8 @@ pub async fn measure(
 	};
 
 	let result = tokio::select! {
-		result = ended(&publisher) => Err(Failure::Unreached(format!("the relay connection ended: {}", describe(result)))),
-		result = ended(&viewer) => Err(Failure::Unreached(format!("the probe's viewer connection ended: {}", describe(result)))),
+		result = ended(&publisher) => Err(classify(Role::Publisher, result, reached(&publisher))),
+		result = ended(&viewer) => Err(classify_viewer(result, &publisher, window).await),
 		Err(err) = fill(track, &reservation, ceiling) => Err(unmeasured(err)),
 		result = measured => result,
 	};
@@ -119,7 +113,13 @@ pub async fn measure(
 /// Why the uplink was not measured.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
-	/// The relay could not be dialed, or a connection to it ended.
+	/// The relay refused the publisher's credentials or permission.
+	PublishRejected(String),
+	/// The publisher connected, but the relay refused the probe viewer's
+	/// credentials or permission, as with a publish-only token.
+	ViewerRejected(String),
+	/// The relay could not be dialed, or a connection to it ended before it
+	/// connected.
 	Unreached(String),
 	/// The relay was reached, but gave no measurement, such as over
 	/// WebSocket, which reports no estimate.
@@ -129,8 +129,94 @@ pub enum Failure {
 impl std::fmt::Display for Failure {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		match self {
-			Self::Unreached(why) | Self::Unmeasured(why) => f.write_str(why),
+			Self::PublishRejected(why) | Self::ViewerRejected(why) | Self::Unreached(why) | Self::Unmeasured(why) => {
+				f.write_str(why)
+			}
 		}
+	}
+}
+
+#[derive(Clone, Copy)]
+enum Role {
+	Publisher,
+	Viewer,
+}
+
+/// Classify a one-shot connection ending without conflating auth refusals with
+/// a relay that was never reached.
+fn classify(role: Role, result: moq_tokio::Result<()>, publisher_connected: bool) -> Failure {
+	let why = describe(&result);
+	let rejected = result.as_ref().err().is_some_and(|err| err.is_auth());
+	match (role, rejected, publisher_connected) {
+		(Role::Publisher, true, _) => Failure::PublishRejected(format!("the relay rejected the publisher: {why}")),
+		(Role::Viewer, true, true) => Failure::ViewerRejected(format!("the relay rejected the probe viewer: {why}")),
+		(_, _, true) => Failure::Unmeasured(why),
+		_ => Failure::Unreached(why),
+	}
+}
+
+fn reached(connection: &moq_tokio::Connecting) -> bool {
+	connection.monitor().state().connects > 0
+}
+
+fn classify_viewer_after(
+	viewer_result: moq_tokio::Result<()>,
+	publisher_result: Option<moq_tokio::Result<()>>,
+	publisher_reached: bool,
+) -> Failure {
+	if publisher_reached {
+		return Failure::ViewerRejected(format!(
+			"the relay rejected the probe viewer: {}",
+			describe(&viewer_result)
+		));
+	}
+	match publisher_result {
+		Some(result) => classify(Role::Publisher, result, false),
+		None => classify(Role::Viewer, viewer_result, false),
+	}
+}
+
+/// A viewer auth refusal can arrive before the publisher finishes its handshake.
+/// Give the publisher one measurement window to connect or report its own error
+/// before deciding whether the token is publish-only or the relay was unreached.
+async fn classify_viewer(
+	result: moq_tokio::Result<()>,
+	publisher: &moq_tokio::Connecting,
+	window: Duration,
+) -> Failure {
+	let rejected = result.as_ref().err().is_some_and(|err| err.is_auth());
+	if !rejected || connected(publisher) || reached(publisher) {
+		return classify(Role::Viewer, result, reached(publisher));
+	}
+
+	let publisher = publisher.clone();
+	let monitor = publisher.monitor();
+	let wait_for_connect = async {
+		loop {
+			let state = monitor.state();
+			if state.connects > 0 {
+				return None;
+			}
+			match monitor.lifecycle_changed(state.lifecycle_revision).await {
+				Ok(_) => {}
+				Err(_) => return Some(ended(&publisher).await),
+			}
+		}
+	};
+	match kio::clock::timeout(window, wait_for_connect).await {
+		Ok(Some(publisher_result)) => classify_viewer_after(result, Some(publisher_result), reached(&publisher)),
+		Ok(None) => classify_viewer_after(result, None, true),
+		Err(_) => classify_viewer_after(result, None, reached(&publisher)),
+	}
+}
+
+fn timeout_failure(publisher_connected: bool, window: Duration) -> Failure {
+	match publisher_connected {
+		true => Failure::Unmeasured(format!(
+			"the relay did not deliver the probe back within {} s",
+			window.as_secs()
+		)),
+		false => Failure::Unreached(format!("cannot connect to the relay within {} s", window.as_secs())),
 	}
 }
 
@@ -199,7 +285,7 @@ async fn ended(connection: &moq_tokio::Connecting) -> moq_tokio::Result<()> {
 	connection.clone().await?.closed().await
 }
 
-fn describe(result: moq_tokio::Result<()>) -> String {
+fn describe(result: &moq_tokio::Result<()>) -> String {
 	match result {
 		Ok(()) => "closed".into(),
 		Err(err) => err.to_string(),
@@ -209,6 +295,42 @@ fn describe(result: moq_tokio::Result<()>) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn classifies_auth_and_timeout_failures_by_connection_role() {
+		let rejected = || Err(moq_tokio::ConnectError::Forbidden.into());
+		assert!(matches!(
+			classify(Role::Publisher, rejected(), false),
+			Failure::PublishRejected(_)
+		));
+		assert!(matches!(
+			classify(Role::Viewer, rejected(), true),
+			Failure::ViewerRejected(_)
+		));
+		assert!(matches!(
+			classify(Role::Viewer, Err(moq_tokio::Error::ConnectFailed), true),
+			Failure::Unmeasured(_)
+		));
+		let viewer = || Err(moq_tokio::ConnectError::Forbidden.into());
+		let publisher = || Err(moq_tokio::ConnectError::Forbidden.into());
+		assert!(matches!(
+			classify_viewer_after(viewer(), Some(publisher()), false),
+			Failure::PublishRejected(_)
+		));
+		assert!(matches!(
+			classify_viewer_after(viewer(), None, true),
+			Failure::ViewerRejected(_)
+		));
+		let unreachable: moq_tokio::Result<()> = Err(moq_tokio::Error::ConnectFailed);
+		assert!(matches!(
+			classify(Role::Publisher, unreachable, false),
+			Failure::Unreached(_)
+		));
+		assert!(matches!(
+			timeout_failure(true, Duration::from_secs(6)),
+			Failure::Unmeasured(_)
+		));
+	}
 
 	/// The probe reaches a relay and comes back with the congestion
 	/// controller's estimate.

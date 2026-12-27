@@ -66,8 +66,13 @@ pub struct Live {
 	pub on_demand: bool,
 	/// When it went live.
 	pub since: Instant,
-	/// Each relay's scheme, host, and port, the preferred first.
+	/// Each relay's endpoint without its routing path, the preferred first. This
+	/// is safe to show in the LIVE tooltip.
 	pub relays: Vec<String>,
+	/// Each relay's redacted URL, including its routing path, the preferred
+	/// first. These are shown only in the LIVE popover and copied with the
+	/// broadcast path.
+	pub addresses: Vec<String>,
 }
 
 /// A stream that has gone off air.
@@ -429,6 +434,11 @@ impl Engine {
 		let path =
 			moq_net::Path::new(broadcast.as_str()).with_context(|| format!("cannot publish at `{broadcast}`"))?;
 		let origin = moq_tokio::origin::spawn();
+		let display_relays = relays.iter().map(|relay| endpoint(&relay.url)).collect();
+		let addresses = relays
+			.iter()
+			.map(|relay| moq_tokio::RedactedUrl::new(&relay.url).to_string())
+			.collect();
 		let (connections, links) = publish(relays, &origin, &path);
 		dial(&connections, &links, self.stopped_changes()).await?;
 		#[cfg(test)]
@@ -548,7 +558,8 @@ impl Engine {
 				path: path.to_string(),
 				on_demand,
 				since: kio::clock::now(),
-				relays: links.into_iter().map(|link| link.endpoint).collect(),
+				relays: display_relays,
+				addresses,
 			},
 			connections,
 			publication,
@@ -853,6 +864,7 @@ mod tests {
 				on_demand: false,
 				since: kio::clock::now(),
 				relays: Vec::new(),
+				addresses: Vec::new(),
 			},
 			_audio_grant: held.allocator().reserve(&track.demand(), AUDIO_BITRATE),
 			connections,
