@@ -918,10 +918,8 @@ impl Driver {
 			channels: bus.layout.channels(),
 			..Default::default()
 		};
-		let mut input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
-		input.format = moq_audio::Format::F32;
 		let strip = self.strip.clone().expect("browser sources have a strip");
-		let sound = self.context.bus.live(input, strip)?;
+		let sound = crate::browser::Sound::new(self.writer(strip, STRETCH)?);
 		crate::browser::run(helper, open, page, &self.picture, Some(sound), &self.status).await
 	}
 

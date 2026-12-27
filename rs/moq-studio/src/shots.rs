@@ -21,7 +21,7 @@ use moq_scene::source::Status;
 
 use crate::mods::Mod;
 use crate::ui::{AddKind, MixView, Page, Setting, Side};
-use crate::{App, Window, autosave, devices, engine, fx, hotkeys, recent, show, stream};
+use crate::{App, Window, autosave, devices, engine, hotkeys, recent, show, stream};
 
 /// The window's size, the mock-ups'.
 const SIZE: egui::Vec2 = egui::vec2(1440.0, 900.0);
@@ -127,6 +127,8 @@ enum View {
 	Going,
 	/// On air, at the Studio page.
 	OnAir,
+	/// Recording the program locally.
+	Recording,
 	/// On air, the clock clicked, asking before it ends the stream.
 	EndConfirm,
 	/// On air, with the health dot's popover or its Details window open.
@@ -135,9 +137,6 @@ enum View {
 	},
 	/// A scene, by name, open for editing off air.
 	OffAir(&'static str),
-	/// Studio with the game's window gone dark selected, and what to do about
-	/// it open from its badge.
-	Dark,
 	/// Studio with the host's camera stalled selected, and what to do about it
 	/// open from its badge.
 	Stalled,
@@ -373,12 +372,8 @@ views! {
 	build_off_air: Still, on_show(View::OffAir("Break"));
 	/// Too narrow for the banner beside the live picture, it goes under it.
 	build_off_air_compact: Still, Open::Studio { view: View::OffAir("Break"), size: HALF, show: "show.toml", relay: false };
-	/// A window gone dark: its row, the layer on the picture, its scene's
-	/// pad, and the health dot turn amber, and its badge opens what happened
-	/// and the fixes.
-	build_dark: Live, Open::Studio { view: View::Dark, size: SIZE, show: "dark.toml", relay: false };
-	/// A camera that stopped sending pictures: the same amber badge, saying
-	/// its picture froze, and offering to open it again.
+	/// A stalled camera marked on the row, picture, scene pad and health
+	/// dot, with the badge open to offer to open the camera again.
 	build_stalled: Live, Open::Studio { view: View::Stalled, size: SIZE, show: "stalled.toml", relay: false };
 	/// A logo dragged over the picture: where it lands, outlined and named
 	/// for the kind of layer it becomes, and Add's row for that kind lit.
@@ -488,6 +483,8 @@ views! {
 	golive_checking: Live, relayed(View::Going);
 	/// On air: the accent frame, ON AIR, and the clock.
 	on_air: Live, relayed(View::OnAir);
+	/// The stop control and recording clock in the title bar.
+	recording: Live, on_show(View::Recording);
 	/// On air, the clock clicked: End stream or Keep live.
 	end_confirm: Live, relayed(View::EndConfirm);
 	/// On air, the health dot's popover: the worst problem, every
@@ -1947,6 +1944,122 @@ fn the_show_menu_switches_shows() {
 	quit(engine, &started, &runtime);
 }
 
+/// A show that cannot close stays open as it was, saying why, and one whose
+/// rename fails opens again under its own name, saying why, each with its
+/// buttons and hotkeys at work. No hotkey acts on a show while it closes. It
+/// draws no view.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_show_that_cannot_close_or_rename_still_works() {
+	use crate::controls::Action;
+
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
+	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
+	std::fs::copy("show.toml", "Taken.toml").unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started");
+	let keyboard = harness.state().keyboard.clone();
+
+	let mute = Action::Mute("guest".into());
+	let key = hotkeys::tests::key(winit::keyboard::KeyCode::F1, "F1");
+	// Whether a hotkey takes the key pressed in the window.
+	let hears = {
+		let key = key.clone();
+		move |keyboard: &hotkeys::Keyboard| !keyboard.pressed(key.key, key.name.clone(), false)
+	};
+	let bind = |harness: &mut Harness<'_, Window>| {
+		let App::Studio(studio) = &mut harness.state_mut().app else {
+			panic!("the show is open")
+		};
+		studio.bind(&Action::Scene("Break".into()), key.clone());
+		// Heard from the next frame.
+		harness.run_steps(2);
+	};
+	let fire = |harness: &Harness<'_, Window>, action: &Action| {
+		let App::Studio(studio) = &harness.state().app else {
+			panic!("the show is open")
+		};
+		studio.controls().fire(action)
+	};
+	let rename = |harness: &mut Harness<'_, Window>| {
+		harness.get_by_label("The show").click();
+		harness.run_steps(4);
+		harness.get_by_label("Rename show…").click();
+		harness.run_steps(2);
+		harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+		harness.get_by_role(Role::TextInput).type_text("Taken");
+		harness.run_steps(2);
+		harness.get_by_label("Rename").click();
+	};
+	// Let the show clicked closed close, and the next open.
+	let reopen = |harness: &mut Harness<'_, Window>| {
+		harness.step();
+		while matches!(harness.state().app, App::Opening(_)) {
+			started.opening.lock().unwrap().as_mut().expect("opening").wait();
+			harness.step();
+		}
+		harness.run_steps(2);
+	};
+	bind(&mut harness);
+
+	// An edit that cannot be saved over one made outside keeps the show open.
+	engine.save().expect("the show saves");
+	let theirs = std::fs::read_to_string("show.toml").unwrap() + "\n# Edited by hand.\n";
+	std::fs::write("show.toml", &theirs).unwrap();
+	assert_eq!(fire(&harness, &mute).unwrap(), "muted `guest`");
+	rename(&mut harness);
+	harness.run_steps(2);
+	assert!(
+		harness.query_by_label_contains("cannot close the show").is_some(),
+		"it says why the show stays open"
+	);
+	assert!(Arc::ptr_eq(&started.get().unwrap(), &engine), "the same show is open");
+	assert_eq!(fire(&harness, &mute).unwrap(), "unmuted `guest`");
+	assert!(hears(&keyboard), "its hotkeys are dead");
+
+	// Once it saves, the show closes, but the name is another show's.
+	std::fs::remove_file("show.toml").unwrap();
+	let closed = Arc::downgrade(&engine);
+	drop(engine);
+	rename(&mut harness);
+	reopen(&mut harness);
+	assert!(closed.upgrade().is_none(), "something still holds the closed show");
+	assert!(
+		harness
+			.query_by_label_contains("another show is called Taken")
+			.is_some(),
+		"it says why the show was not renamed"
+	);
+	let engine = started.get().expect("the show opens again");
+	assert_eq!(engine.autosave.path(), Path::new("show.toml"));
+	// The window under test keeps no settings, so nor the keys bound before.
+	bind(&mut harness);
+	assert!(hears(&keyboard), "its hotkeys are dead");
+	assert_eq!(fire(&harness, &mute).unwrap(), "muted `guest`");
+	engine.recorder.start().expect("it records again");
+
+	// Pressed once the show began to stop, with no text field to hold it back.
+	let mut stopped = engine.stopped_changes();
+	let pressed = keyboard.clone();
+	let acted = runtime.spawn(async move {
+		stopped.wait_for(|stopped| *stopped).await.expect("the engine stops");
+		hears(&pressed)
+	});
+	drop(engine);
+	harness.get_by_label("The show").click();
+	harness.run_steps(4);
+	harness.get_by_label("New show").click();
+	reopen(&mut harness);
+	assert!(!runtime.block_on(acted).unwrap(), "a hotkey acts on the closing show");
+	let engine = started.get().expect("a new show opens");
+	drop(harness);
+	quit(engine, &started, &runtime);
+}
+
 /// Add's Text adds a lower third, selected, whose words the inspector edits as
 /// they are typed: the layer grows with them at its own shape and place, the
 /// picture shows them, a character the font lacks is refused with the rest
@@ -3273,11 +3386,10 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		| View::ShowMenu
 		| View::ShowMenuLive
 		| View::OnAir
+		| View::Recording
 		| View::EndConfirm
 		| View::OnAirHealth { .. } => {}
 		View::OffAir(scene) => studio.edit_off_air(scene),
-		// The game's window, the back one of three over the black.
-		View::Dark => studio.build(Side::Layers, Some(2)),
 		View::Stalled => studio.build(Side::Layers, Some(1)),
 		View::Drop(_) => studio.build(Side::Layers, None),
 		View::Dual { format, index, off_air } => {
@@ -3310,10 +3422,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		}
 	}
 	let engine = started.get().expect("the studio started").clone();
-	if let View::Dark = view {
-		let dark = Duration::from_secs(12);
-		engine.state.lock().unwrap().dark.insert("game".into(), dark);
-	}
 	if let View::Stalled = view {
 		let stalled = Duration::from_secs(4);
 		engine.state.lock().unwrap().stalled.insert("host".into(), stalled);
@@ -3359,6 +3467,11 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		.expect("the sources and pictures settle");
 	match view {
 		View::Hover => hover(&mut harness),
+		View::Recording => {
+			engine.recorder.start().expect("start recording the program");
+			harness.step();
+			harness.get_by_label_contains("Stop recording");
+		}
 		// Pressed once the window settled, which the check, started over,
 		// would otherwise pass in, going live.
 		View::Going => {
@@ -3459,19 +3572,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			harness.get_by_label("Audio scene Headphones").click_secondary();
 			harness.run_steps(4);
 		}
-		View::Dark => {
-			// The health dot counts it once the stream is graded again.
-			runtime
-				.block_on(kio::clock::timeout(SETTLE, async {
-					while engine.health.lock().unwrap().dark == 0 {
-						kio::clock::sleep(Duration::from_millis(20)).await;
-					}
-				}))
-				.expect("the health dot counts the dark window");
-			harness.run_steps(2);
-			harness.get_by_label("What happened to game").click();
-			harness.run_steps(4);
-		}
 		View::Stalled => {
 			runtime
 				.block_on(kio::clock::timeout(SETTLE, async {
@@ -3483,6 +3583,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			harness.run_steps(2);
 			harness.get_by_label("What happened to host").click();
 			harness.run_steps(4);
+			harness.get_by_label("Open it again");
 		}
 		View::Menu => {
 			// The row comes before the inspector's tab of the same name.
@@ -3616,8 +3717,6 @@ fn window<'a>(
 		.renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render.clone()))
 		.build_eframe(move |cc| {
 			crate::kit::install(&cc.egui_ctx);
-			// Not the system's reduced motion, which differs between machines.
-			let fx = fx::Fx::moving(&render);
 			Window {
 				app,
 				render: render.clone(),
@@ -3628,7 +3727,6 @@ fn window<'a>(
 				shows: Some(std::path::absolute("shows").unwrap()),
 				aired: None,
 				keyboard: hotkeys::Keyboard::default(),
-				fx,
 				notice: None,
 				failed: Default::default(),
 				closed: window_closed,
@@ -3659,11 +3757,10 @@ fn gallery(gpu: &engine::Gpu, sheet: bool, scale: f32) -> image::RgbaImage {
 	let mut harness = Harness::builder()
 		.with_size(SIZE)
 		.with_pixels_per_point(scale)
-		.renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render.clone()))
+		.renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render))
 		.build_eframe(|cc| {
 			crate::kit::install(&cc.egui_ctx);
-			let fx = fx::Fx::moving(&render);
-			crate::kit::gallery::Gallery::new(fx, sheet)
+			crate::kit::gallery::Gallery::new(sheet)
 		});
 	// Enough for the popover and the sheet to settle where they open.
 	harness.run_steps(4);
@@ -3900,9 +3997,8 @@ fn add_devices() -> devices::Listing {
 /// Wait until every source has started, health has reported that state, and the
 /// program has drawn every thumbnail phase once, then draw.
 ///
-/// The window is not drawn while it waits: egui's clock moves a step a frame,
-/// and the effects with it, so a still view takes the same steps however
-/// long the program takes.
+/// egui's clock advances with each step, so draw a fixed number of frames
+/// regardless of how long the program takes to settle.
 async fn settle(harness: &mut Harness<'_, Window>, engine: &engine::Engine) {
 	// The thumbnails and preview the view shows, which the compositor draws
 	// only once a frame asks for them.

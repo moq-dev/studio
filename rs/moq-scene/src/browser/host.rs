@@ -1195,12 +1195,12 @@ wrap_audio_handler! {
 			_browser: Option<&mut Browser>,
 			data: *mut *const f32,
 			frames: ::std::os::raw::c_int,
-			_pts: i64,
+			pts: i64,
 		) {
 			// SAFETY: CEF supplies one plane per channel of this stream for
 			// the duration of the callback.
 			if let Some(samples) = unsafe { self.page.audio.packet(data, frames) } {
-				self.page.shared.send(&Event::Audio(self.page.id, samples), &[]);
+				self.page.shared.send(&Event::Audio(self.page.id, pts, samples), &[]);
 			}
 		}
 

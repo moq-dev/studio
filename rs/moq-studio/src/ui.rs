@@ -12,15 +12,14 @@ use egui::{Color32, Ui};
 use moq_scene::browser::Paint;
 use moq_scene::source::{Feed, Status};
 use moq_scene::{
-	Background, Canvas, Clip, Collection, Crop, Direction, Draft, Filter, Format, Item, Layer, Placement, Rect, Scene,
-	Source, Text, Thumbnail, Transition, Video,
+	Canvas, Clip, Collection, Crop, Direction, Draft, Filter, Format, Item, Layer, Placement, Rect, Scene, Source,
+	Text, Thumbnail, Transition, Video,
 };
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::controls::{Action, Controls, Group};
 use crate::devices::{self, Listing, Pick, Privacy};
-use crate::engine::{Engine, Lost, State};
-use crate::fx::{Fx, Mark};
+use crate::engine::{Engine, State};
 use crate::health::{self, Verdict};
 use crate::hotkeys::{self, Bindings, Hotkeys, Reach};
 use crate::interact::Interact;
@@ -32,7 +31,6 @@ use crate::snap::{self, Grab, Snap};
 mod add;
 mod build;
 mod clicks;
-mod dark;
 mod drop;
 mod formats;
 mod inspector;
@@ -47,6 +45,7 @@ mod settings;
 mod shell;
 mod shows;
 mod sound;
+mod stalled;
 mod start;
 
 #[cfg(test)]
@@ -700,8 +699,8 @@ impl Studio {
 		self.panels.follow_ready();
 	}
 
-	/// Draw the window, with `fx` drawing its effects.
-	pub fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame, fx: &mut Fx) {
+	/// Draw the window.
+	pub fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
 		let panels = &mut self.panels;
 		// Everything the title bar, the strip, and the live picture show,
 		// under one short lock, so drawing them never holds the engine's
@@ -722,15 +721,7 @@ impl Studio {
 		// Add opened this frame from another page, as the palette's Add a
 		// source does, shows once Studio draws next frame.
 		let adding = panels.adding.open;
-		let verdict = {
-			let report = panels.engine.health.lock().unwrap();
-			report
-				.problems
-				.first()
-				.map_or(Verdict::Healthy, |problem| problem.verdict)
-		};
-		fx.follow(panels.engine.on_air().live().is_some(), snapshot.takes, verdict);
-		panels.window(ui, fx, &snapshot);
+		panels.window(ui, &snapshot);
 		panels.palette(ui.ctx());
 		panels.drops_elsewhere(ui.ctx());
 		// A stage not shown hears no input, so it lets go of the pages, as
@@ -1042,8 +1033,6 @@ enum Selection {
 /// What a look editor sets on a selection.
 #[derive(Clone, Debug, PartialEq)]
 struct Look {
-	/// A source's background, where it can be removed; an item has none.
-	background: Option<Background>,
 	crop: Crop,
 	filters: Vec<Filter>,
 }
@@ -1053,10 +1042,9 @@ impl Selection {
 	fn look(&self, collection: &Collection) -> Option<Look> {
 		match self {
 			Self::Source(name) => {
-				let source = collection.sources.get(name).filter(|source| source.has_video())?;
+				collection.sources.get(name).filter(|source| source.has_video())?;
 				let video = collection.video.get(name).cloned().unwrap_or_default();
 				Some(Look {
-					background: source.removes_background().then_some(video.background),
 					crop: video.crop,
 					filters: video.filters,
 				})
@@ -1064,7 +1052,6 @@ impl Selection {
 			Self::Item(layer, index) => {
 				let item = collection.items(layer)?.get(*index)?;
 				Some(Look {
-					background: None,
 					crop: item.crop,
 					filters: item.filters.clone(),
 				})
@@ -1078,30 +1065,9 @@ impl Selection {
 	}
 
 	fn set_look(&self, draft: &mut Draft, look: Look) -> Result<(), moq_scene::Error> {
-		let Look {
-			background,
-			crop,
-			filters,
-		} = look;
+		let Look { crop, filters } = look;
 		match self {
-			Self::Source(name) => {
-				// Not part of the look, so it stays as it was.
-				let expect_dark = draft
-					.collection()
-					.video
-					.get(name)
-					.is_some_and(|video| video.expect_dark);
-				draft.set_video(
-					name,
-					Some(Video {
-						background: background.unwrap_or_default(),
-						crop,
-						filters,
-						expect_dark,
-					}),
-				)
-			}
-
+			Self::Source(name) => draft.set_video(name, Some(Video { crop, filters })),
 			Self::Item(layer, index) => {
 				let item = draft
 					.collection()

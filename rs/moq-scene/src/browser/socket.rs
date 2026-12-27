@@ -165,7 +165,7 @@ mod tests {
 			}],
 		};
 		let file = tempfile::tempfile().unwrap();
-		helper.send(&Event::Audio(1, vec![0.5; 3]), &[]).unwrap();
+		helper.send(&Event::Audio(1, 20, vec![0.5; 3]), &[]).unwrap();
 		helper
 			.send(&Event::Texture(1, Layer::View, texture.clone()), &[file.as_fd()])
 			.unwrap();
@@ -173,7 +173,7 @@ mod tests {
 		drop(helper);
 
 		let (event, fds) = studio.recv::<Event>().unwrap().unwrap();
-		assert_eq!(event, Event::Audio(1, vec![0.5; 3]));
+		assert_eq!(event, Event::Audio(1, 20, vec![0.5; 3]));
 		assert!(fds.is_empty());
 
 		let (event, fds) = studio.recv::<Event>().unwrap().unwrap();

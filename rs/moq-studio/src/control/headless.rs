@@ -18,7 +18,7 @@ use egui::{ViewportCommand, ViewportId};
 use moq_video::render::readback::Readback;
 
 use super::{Reply, Socket};
-use crate::{App, Window, fx, hotkeys, kit, recent, show};
+use crate::{App, Window, hotkeys, kit, recent, show};
 
 /// The window's size, its default on a desktop.
 const SIZE: egui::Vec2 = egui::vec2(1440.0, 900.0);
@@ -53,7 +53,6 @@ pub fn run(scenes: Option<PathBuf>, opener: show::Opener, socket: Socket) -> any
 	let (target, instead) = crate::first(scenes, &recent, shows.as_deref());
 	let mut window = Window {
 		app: App::Moving,
-		fx: fx::Fx::new(&render, &ctx, &runtime),
 		render,
 		opener,
 		started: Default::default(),

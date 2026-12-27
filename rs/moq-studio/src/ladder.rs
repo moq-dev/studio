@@ -247,6 +247,36 @@ mod tests {
 		assert_eq!(priority(0, 1), base);
 	}
 
+	/// The canvas can resume before anyone switches back up to it. Only the
+	/// relay serving the half size should limit its grant while it is unread.
+	#[test]
+	fn an_idle_failover_does_not_disable_the_unread_canvas() {
+		let broadcast = moq_net::broadcast::Info::new().produce();
+		let info = |rank| moq_net::track::Info::default().with_priority(priority(rank, 2));
+		let canvas = broadcast.create_track("canvas", info(0)).unwrap();
+		let half = broadcast.create_track("half", info(1)).unwrap();
+		let fast = bandwidth::Producer::new();
+		let slow = bandwidth::Producer::new();
+		fast.set(Some(Rate::from_mbps(5))).unwrap();
+		slow.set(Some(Rate::from_kbps(500))).unwrap();
+		let primary = bandwidth::Allocator::new(fast.consume());
+		let backup = bandwidth::Allocator::new(slow.consume());
+		let _primary_probe = moq_net::fuzz::ProbeTarget::new(&primary);
+		let _backup_probe = moq_net::fuzz::ProbeTarget::new(&backup);
+		let allocator = bandwidth::Allocator::lowest([primary.clone(), backup.clone()]);
+		let lower = Rate::from_mbps(1);
+		let full = Rate::from_mbps(4);
+		let _half = Gate::new(&allocator, half.demand(), lower, None, false);
+		let mut gate = Gate::new(&allocator, canvas.demand(), full, Some(lower), false);
+
+		let _primary_viewer = moq_net::fuzz::watch(&half, &primary);
+		let backup_viewer = moq_net::fuzz::watch(&half, &backup);
+		assert_eq!(gate.step(), Step::Disabled, "both relays serve the half size");
+		drop(backup_viewer);
+		assert_eq!(gate.step(), Step::Idle, "the canvas is available again");
+		assert_eq!(gate.grant().peek(), Some(full));
+	}
+
 	/// A gate follows its share of the estimate down at once and back up over
 	/// the ramp, and one that is not `always` encodes only while watched.
 	#[tokio::test(start_paused = true)]

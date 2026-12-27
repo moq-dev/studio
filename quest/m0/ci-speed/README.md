@@ -31,8 +31,8 @@ Once every child quest under `/quest/m0/ci-speed/` has merged:
    This runs every suite even on an unchanged commit. Then dispatch
    `release.yml` with `dry_run=true` and `join.yml`.
 2. Verify every suite passes, shipped-release mode (`release.yml` with
-   `dry_run=false`, checked by workflow inspection) keeps `macos.yml` and
-   `flatpak.yml` strictly `contents: read` with `mbx` off, and `actionlint`
+   `dry_run=false`, checked by workflow inspection) keeps `macos.yml`,
+   `flatpak.yml` and `windows.yml` strictly `contents: read` with `mbx` off, and `actionlint`
    plus `zizmor --offline .github` are clean.
 3. Record the warm before/after job table in the PR `## Validation` section and
    delete this README to close [#411](https://github.com/moq-dev/studio/issues/411).

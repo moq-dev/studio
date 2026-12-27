@@ -6,7 +6,7 @@
 //! nothing.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::Context;
 
@@ -213,6 +213,28 @@ impl Drop for Probing {
 	}
 }
 
+/// One go-live, from the press through the worker's return or unwind.
+pub(crate) struct GoingGuard(Arc<Controls>);
+
+impl GoingGuard {
+	pub(crate) fn claim(controls: &Arc<Controls>) -> anyhow::Result<Self> {
+		anyhow::ensure!(!controls.going.swap(true, Ordering::AcqRel), "already going live");
+		Ok(Self(controls.clone()))
+	}
+}
+
+impl Drop for GoingGuard {
+	fn drop(&mut self) {
+		// Release probes before admitting the next go-live, whose own gate
+		// this would otherwise lift.
+		self.0.probes.send_modify(|probes| probes.starting = false);
+		self.0.going.store(false, Ordering::Release);
+		// Follow relays saved during startup now if it failed, or when the
+		// stream ends if it succeeded.
+		drop(self.0.follow_saved_relays());
+	}
+}
+
 /// The engine as panels and hotkeys drive it, with the picks both share.
 pub struct Controls {
 	pub engine: Arc<Engine>,
@@ -229,9 +251,11 @@ pub struct Controls {
 	/// Why Settings, Destinations holds an edit not saved yet, which a
 	/// go-live waits for rather than going to the relay before it.
 	pub unsaved: Mutex<Option<String>>,
-	/// Whether the show is closing, which refuses a go-live. Closing holds
+	/// Whether the show is closing, which refuses every action. Closing holds
 	/// [`Self::going`] too, so the two are claimed by one atomic swap: a
-	/// press that a go-live won is one closing refuses, and the reverse.
+	/// press that a go-live won is one closing refuses, and the reverse. Set
+	/// under the state lock, so an edit made under it lands before closing
+	/// saves the show or is refused.
 	closing: AtomicBool,
 	/// Whether the relays wait to be followed: the show's, until its first
 	/// follow, and those saved on air until the stream ends, since following
@@ -245,8 +269,8 @@ pub struct Controls {
 	/// could be.
 	joined: Mutex<Option<(JoinedAt, Result<(), String>)>>,
 	/// The encoder checks running, which a go-live waits out, a stale one's
-	/// included, which runs to its end, and admits no more of until it is
-	/// live or refused.
+	/// included, which ends once the frame it is on does, and admits no more
+	/// of until it is live or refused.
 	probes: Arc<tokio::sync::watch::Sender<Probes>>,
 	/// The mods switched on.
 	pub mods: Mods,
@@ -296,11 +320,12 @@ impl Controls {
 
 	/// Do `action`, saying what it did.
 	pub fn fire(self: &Arc<Self>, action: &Action) -> anyhow::Result<String> {
+		self.open()?;
 		match action {
-			Action::Scene(name) => take(&mut self.engine.state.lock().unwrap(), name),
+			Action::Scene(name) => take(&mut *self.editing()?, name),
 			Action::Panic => {
 				let rooms = self.engine.rooms();
-				self.engine.state.lock().unwrap().panic(&rooms)
+				self.editing()?.panic(&rooms)
 			}
 			Action::Record => {
 				let recorder = &self.engine.recorder;
@@ -318,18 +343,34 @@ impl Controls {
 			}
 			Action::GoLive => self.go_live(),
 			Action::EndStream => self.end_stream(),
-			Action::Mute(name) => mute(&mut self.engine.state.lock().unwrap(), name),
+			Action::Mute(name) => mute(&mut *self.editing()?, name),
 		}
+	}
+
+	/// Fails once the show is closing. Checked under the state lock before an
+	/// edit, which closing is claimed under.
+	pub fn open(&self) -> anyhow::Result<()> {
+		anyhow::ensure!(!self.closing.load(Ordering::Acquire), "the show is closing");
+		Ok(())
+	}
+
+	/// The state, locked to edit, unless the show is closing.
+	fn editing(&self) -> anyhow::Result<MutexGuard<'_, State>> {
+		let state = self.engine.state.lock().unwrap();
+		self.open()?;
+		Ok(state)
 	}
 
 	/// Why `action` cannot run now, under `state` locked by the caller, if it
 	/// cannot, as the palette shows it beside the action.
 	pub fn refused(&self, state: &State, action: &Action) -> Option<String> {
+		if let Err(err) = self.open() {
+			return Some(err.to_string());
+		}
 		let collection = state.collection();
 		match action {
 			Action::GoLive if self.engine.on_air() != OnAir::Off => Some("the program is already on air".into()),
 			Action::GoLive if self.going() => Some("already going live".into()),
-			Action::GoLive if self.closing.load(Ordering::Acquire) => Some("the show is closing".into()),
 			Action::EndStream if self.engine.on_air().live().is_none() => Some("the program is not on air".into()),
 			Action::Scene(name) => collection.refuses(name),
 			Action::Mute(name) if !collection.sources.contains_key(name) => {
@@ -355,11 +396,11 @@ impl Controls {
 			self.engine.on_air() == OnAir::Off,
 			"the program is already on air, or on its way on or off"
 		);
-		anyhow::ensure!(!self.closing.load(Ordering::Acquire), "the show is closing");
+		self.open()?;
 		if let Some(why) = self.unsaved.lock().unwrap().clone() {
 			anyhow::bail!(why);
 		}
-		anyhow::ensure!(!self.going.swap(true, Ordering::AcqRel), "already going live");
+		let going = GoingGuard::claim(self)?;
 		*self.refused.lock().unwrap() = None;
 		let controls = self.clone();
 		let spawned = std::thread::Builder::new().name("go live".into()).spawn(move || {
@@ -386,20 +427,10 @@ impl Controls {
 			if let Err(err) = &result {
 				*controls.refused.lock().unwrap() = Some(err.clone());
 			}
-			// Before `going`, which admits the next go-live, whose own gate this
-			// would otherwise lift.
-			controls.probes.send_modify(|probes| probes.starting = false);
-			controls.going.store(false, Ordering::Release);
-			// Relays saved while this started, followed now if it failed;
-			// once live, when it ends. Whichever of a save and this runs
-			// last follows them.
-			drop(controls.follow_saved_relays());
+			drop(going);
 			controls.report(&Action::GoLive, result);
 		});
-		if let Err(err) = spawned {
-			self.going.store(false, Ordering::Release);
-			return Err(err).context("cannot go live");
-		}
+		spawned.context("cannot go live")?;
 		Ok("going live".into())
 	}
 
@@ -446,10 +477,11 @@ impl Controls {
 		self.going.load(Ordering::Acquire)
 	}
 
-	/// Claim the show for closing, which refuses a go-live from now on, from a
-	/// hotkey included, until [`Self::release_close`]. Refused while a stream
+	/// Claim the show for closing, which refuses every action from now on, from
+	/// a hotkey included, until [`Self::release_close`]. Refused while a stream
 	/// is on air, on its way on or off, or going live, whose press the engine
 	/// does not show until it has read the tokens and checked the encoders.
+	/// Takes the state lock, so an edit under way lands before this returns.
 	pub fn reserve_close(&self) -> anyhow::Result<()> {
 		anyhow::ensure!(
 			!self.going.swap(true, Ordering::AcqRel),
@@ -459,6 +491,7 @@ impl Controls {
 			self.going.store(false, Ordering::Release);
 			anyhow::bail!("end the stream first");
 		}
+		let _state = self.engine.state.lock().unwrap();
 		self.closing.store(true, Ordering::Release);
 		Ok(())
 	}

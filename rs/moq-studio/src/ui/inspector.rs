@@ -1,5 +1,5 @@
 //! The Studio page's inspector, always shown: the selected layer's source,
-//! shape, cut-out, and opacity first, and under More its place, crop, and filters.
+//! shape and opacity first, and under More its place, crop, and filters.
 
 use super::build::{LayerAction, shapes};
 use super::layers::{kind, section, status_of, unplaced};
@@ -36,8 +36,6 @@ enum Asked {
 	Play(String),
 	Stop(String),
 	Reload(String),
-	/// Watch the capture for going dark, or stop.
-	Warn(String, bool),
 }
 
 impl Panels {
@@ -90,7 +88,7 @@ impl Panels {
 			.show(ui, |ui| self.layer_inspector(ui));
 	}
 
-	/// The selected layer's source, shape, cut-out, and opacity, and under
+	/// The selected layer's source, shape and opacity, and under
 	/// More the rest.
 	fn layer_inspector(&mut self, ui: &mut Ui) {
 		let engine = self.engine.clone();
@@ -241,19 +239,6 @@ impl Panels {
 		});
 
 		ui.add_space(10.0);
-		if source.is_some_and(Source::removes_background) {
-			let background = collection.video.get(&item.source).map(|video| video.background);
-			let mut removed = background == Some(Background::Remove);
-			let note = "Cut the person out on every layer showing this source, before the crop and filters. \
-				Each picture shows a frame or more late. Recordings use the composited program.";
-			if ui
-				.add(kit::Toggle::new(&mut removed).label("Remove background"))
-				.on_hover_text(note)
-				.changed()
-			{
-				asked = Some(Asked::Act(LayerAction::CutOut(removed)));
-			}
-		}
 		let faded = item
 			.filters
 			.iter()
@@ -334,7 +319,6 @@ impl Panels {
 				state.restart(&name);
 				Ok(())
 			}
-			Asked::Warn(capture, warn) => super::dark::expect(&mut state, &capture, !warn),
 		};
 		drop(state);
 		self.fail(spot, result);
@@ -443,21 +427,6 @@ impl Panels {
 		};
 		section(ui, "Its source");
 		ui.label(egui::RichText::new(describe(source)).color(kit::DIM));
-		let capture = name;
-		if collection.sources.get(capture).is_some_and(Source::may_go_dark) {
-			let mut warn = !collection.video.get(capture).is_some_and(|video| video.expect_dark);
-			if ui
-				.add(kit::Toggle::new(&mut warn).label("Warn when it goes dark"))
-				.on_hover_text(
-					"Badge it in amber when its picture stays all dark, holding its last picture over \
-					 a moment of dark. Turn off for a capture meant to go dark, such as a camera whose \
-					 shutter closes between segments.",
-				)
-				.changed()
-			{
-				asked = Some(Asked::Warn(capture.to_string(), warn));
-			}
-		}
 		if source.has_video() {
 			let own = Selection::Source(name.clone());
 			egui::CollapsingHeader::new("Its own crop and filters")

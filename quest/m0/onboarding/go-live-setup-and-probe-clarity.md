@@ -10,8 +10,7 @@ in the LIVE popover.
 
 Non-goals: adding RTMP(S)/WHIP destination forms (handled in
 [RTMP(S) and WHIP destinations](/quest/m0/destinations.md)), changing the
-failover bandwidth allocator (handled in
-[Fix failover bandwidth allocator](/quest/m0/resilience/failover-bandwidth-allocator.md)),
+failover bandwidth allocator,
 or building lazy OS keyring reconnection loops and off-air lazy Health encoder
 re-probing (dropped as over-hardening).
 

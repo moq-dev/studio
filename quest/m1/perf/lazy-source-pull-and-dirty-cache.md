@@ -17,9 +17,10 @@ Today:
   GPU-renders *every* source in `collection.sources` before visibility is
   computed, wasting decoder, DMA-BUF import, and GPU render work on off-air
   scenes.
-- `Layer::develop` (`compositor.rs:456`) calls `effects.picture(raw)` on every
-  fresh frame, creating a brand-new `TextureView` + `BindGroup` even when the
-  underlying `wgpu::Texture` object did not change.
+- `Compositor::take` in `compositor.rs` calls
+  `effects.page(&texture, overlay.as_ref())` on every fresh frame, creating a
+  brand-new `TextureView` + `BindGroup`, and another pair for a browser popup,
+  even when the underlying `wgpu::Texture` objects did not change.
 - `Compositor::render` (`compositor.rs:1117`) calls
   `collection.formatted(Format::Portrait)` (`rs/moq-scene/src/format.rs:264`),
   deep-cloning the entire `Collection` (scenes, items, filter vecs, strings,
@@ -66,10 +67,6 @@ Implementation:
   zero effect and target render passes on subsequent ticks, (c) Both formats
   renders without cloning `Collection`, and (d) idle `Compositor` holds zero
   `incoming`/`outgoing`/`preview` textures.
-
-## Required
-
-- [Delete CPU background removal, Capture Gone Dark, and rune-fx shaders](/quest/m0/prune/drop-matte-dark-and-fx.md) - removes `matte` and `dark` passes from `compositor.rs`
 
 ## Related
 

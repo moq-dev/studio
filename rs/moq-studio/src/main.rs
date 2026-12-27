@@ -26,7 +26,6 @@ mod controls;
 mod devices;
 mod engine;
 mod feed;
-mod fx;
 mod guests;
 mod health;
 mod hotkeys;
@@ -246,6 +245,20 @@ fn attach_console() {
 	}
 }
 
+/// Hold the mutex the installer and uninstaller look for (`AppMutex` in
+/// `packaging/windows/moq-studio.iss`), so neither replaces nor removes the
+/// studio under a stream. Windows releases it when the process ends.
+#[cfg(windows)]
+fn hold_mutex() {
+	use windows_sys::Win32::System::Threading::CreateMutexW;
+	use windows_sys::w;
+
+	// It fails when a studio run as administrator made it, which holds it for
+	// both, so the result says nothing to act on.
+	// SAFETY: the name is a static, null-terminated string.
+	unsafe { CreateMutexW(std::ptr::null(), 0, w!("moq-studio-running")) };
+}
+
 fn main() -> anyhow::Result<ExitCode> {
 	#[cfg(windows)]
 	attach_console();
@@ -271,6 +284,9 @@ fn main() -> anyhow::Result<ExitCode> {
 	config.check_control()?;
 	config.check_guests()?;
 	let flags = config.flags(std::env::var_os(FAILOVER_TOKEN))?;
+
+	#[cfg(windows)]
+	hold_mutex();
 
 	let runtime = tokio::runtime::Runtime::new()?;
 	// The QUIC client binds its socket on the current runtime.
@@ -500,8 +516,6 @@ struct Window {
 	/// The open show's last stream off air that [`Self::recent`] has noted.
 	aired: Option<engine::Aired>,
 	keyboard: hotkeys::Keyboard,
-	/// The window's own effects, in the studio.
-	fx: fx::Fx,
 	/// Why the show that opens next is not the one asked for, to say in its
 	/// studio.
 	notice: Option<anyhow::Error>,
@@ -534,9 +548,7 @@ impl eframe::App for Window {
 	}
 
 	fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-		self.fx.begin(ui.ctx());
 		self.show(ui, frame);
-		self.fx.finish();
 	}
 
 	fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -587,7 +599,7 @@ impl Window {
 	fn show(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
 		match std::mem::replace(&mut self.app, App::Moving) {
 			App::Studio(mut studio) => {
-				studio.ui(ui, frame, &mut self.fx);
+				studio.ui(ui, frame);
 				match studio.leaving() {
 					Some(leave) => self.leave(studio, leave, ui.ctx(), frame),
 					None => self.app = App::Studio(studio),
@@ -774,12 +786,12 @@ impl Window {
 		}
 		self.started.take();
 		self.aired = None;
+		// The studio goes first, with its hotkeys, which would otherwise fire
+		// on the show while it closes, and its encoder check.
+		studio.release(&self.render);
 		if let Err(err) = shutdown(&engine, &self.opener.runtime) {
 			tracing::error!(error = format!("{err:#}"), "cannot save on close");
 		}
-		// The studio goes with its hotkeys, which would otherwise fire on the
-		// closed show.
-		studio.release(&self.render);
 		let path = engine.autosave.path().to_path_buf();
 		let target = match leave {
 			ui::Leave::Open(path) => Target::Open(path),
@@ -1032,7 +1044,6 @@ fn run(
 				.clone()
 				.context("the window is not drawn with wgpu")?;
 			kit::install(&cc.egui_ctx);
-			let fx = fx::Fx::new(&render, &cc.egui_ctx, &opener.runtime);
 			let recent = recent::Recent::load(cc.storage);
 			let shows = show::dir();
 			let (target, instead) = first(scenes, &recent, shows.as_deref());
@@ -1047,7 +1058,6 @@ fn run(
 				shows,
 				aired: None,
 				keyboard: window_keyboard,
-				fx,
 				notice: None,
 				failed: window_failed,
 				closed: window_closed,
@@ -1105,6 +1115,19 @@ mod tests {
 				0
 			);
 		}
+	}
+
+	/// The icon is embedded under the id build.rs gives it.
+	#[cfg(windows)]
+	#[test]
+	fn the_icon_is_embedded() {
+		use windows_sys::Win32::System::LibraryLoader::FindResourceW;
+		use windows_sys::Win32::UI::WindowsAndMessaging::RT_GROUP_ICON;
+
+		// SAFETY: a null module is this executable, and a name below 65536 is
+		// an id rather than a pointer.
+		let icon = unsafe { FindResourceW(std::ptr::null_mut(), std::ptr::without_provenance(1), RT_GROUP_ICON) };
+		assert!(!icon.is_null());
 	}
 
 	fn parse(args: &[&str]) -> Config {

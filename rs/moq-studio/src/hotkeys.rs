@@ -457,7 +457,7 @@ impl Hotkeys {
 				};
 				match &action {
 					Action::Scene(name) => {
-						let result = crate::controls::take(&mut state, name);
+						let result = controls.open().and_then(|()| crate::controls::take(&mut state, name));
 						drop(state);
 						controls.report(&action, result.map_err(|err| format!("{err:#}")));
 					}
@@ -720,7 +720,7 @@ pub mod tests {
 		fn flush(&mut self) {}
 	}
 
-	fn key(code: KeyCode, name: &str) -> Binding {
+	pub fn key(code: KeyCode, name: &str) -> Binding {
 		Binding {
 			modifiers: egui::Modifiers::NONE,
 			key: PhysicalKey::Code(code),

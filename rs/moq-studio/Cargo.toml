@@ -109,8 +109,6 @@ serde = { workspace = true }
 # `--control`'s requests and replies, a JSON object a line. Already in the
 # graph.
 serde_json = "1.0.154"
-# Glows, pulses, bursts, and fills in the UI, drawn on its wgpu device.
-rune-fx = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 toml = { workspace = true }
@@ -128,10 +126,9 @@ winit = { version = "0.30", default-features = false, features = ["serde"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 # Read the Wayland clipboard directly where supported, otherwise through X11.
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
-# The GlobalShortcuts portal for hotkeys on Wayland, and the Settings portal's
-# reduced motion for the effects. 0.13 on `async-io`, as moq-video's PipeWire
-# capture uses, so the two share one D-Bus stack; ashpd refuses both backends.
-ashpd = { version = "0.13", default-features = false, features = ["global_shortcuts", "settings", "async-io"] }
+# The GlobalShortcuts portal for hotkeys on Wayland. Use the same async-io
+# backend as moq-video's PipeWire capture so they share one D-Bus stack.
+ashpd = { version = "0.13", default-features = false, features = ["global_shortcuts", "async-io"] }
 futures-util = "0.3"
 # The virtual camera's v4l2loopback fallback.
 moq-studio-v4l2 = { workspace = true }
@@ -151,16 +148,8 @@ zbus-secret-service-keyring-store = { version = "1.0", features = ["rt-tokio-cry
 rustix = { version = "1", features = ["process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Whether the system asks apps to reduce motion, for the effects. eframe's
-# version, already in the graph through winit.
-objc2-app-kit = { version = "0.3", default-features = false, features = [
-    "std",
-    "NSAccessibility",
-    "NSResponder",
-    "NSView",
-    "NSWindow",
-    "NSWorkspace",
-] }
+# Read the pointer position in the window's content view.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow"] }
 # Relay tokens in the login keychain.
 apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
 # The virtual camera: activating the camera extension the app bundle carries,
@@ -186,13 +175,14 @@ objc2-system-extensions = "0.3"
 # finishes installing it before the sandbox bootstrap is copied.
 cef-dll-sys = { version = "156.3", features = ["sandbox"], optional = true }
 # Which virtual key the foreground window's layout puts on each key, so a
-# hotkey registers the key pressed, and whether the system asks apps to
-# reduce motion for the effects, plus opening a folder and writing to the
-# terminal the studio was started from.
+# hotkey registers the key pressed, plus opening a folder, writing to the
+# terminal the studio was started from, and telling the installer it runs.
 windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
@@ -204,6 +194,9 @@ windows-native-keyring-store = { version = "1.1", default-features = false }
 [target.'cfg(windows)'.build-dependencies]
 # Find the Visual Studio editbin that sets the bootstrap's stack reserve.
 find-msvc-tools = { version = "0.1", optional = true }
+# Embeds the executable's icon and version. Without `toml`, since build.rs sets
+# what it needs.
+winresource = { version = "0.1", default-features = false }
 
 [build-dependencies]
 # Compress the Lucide atlas with the same PNG crate the app already uses.
@@ -222,12 +215,14 @@ kio = { workspace = true, features = ["manual"] }
 # The auth server a test relay verifies guest tokens with.
 moq-auth = { workspace = true, features = ["serve"] }
 moq-relay = { workspace = true, features = ["test-support"] }
+# The allocator test helper tags a local reader with its serving relay.
+moq-net = { workspace = true, features = ["_fuzz"] }
 # A paused clock for tests that advance time.
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-# What the embedded manifest sets.
-windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_UI_HiDpi"] }
+# What the embedded manifest sets, and the embedded icon.
+windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_System_LibraryLoader", "Win32_UI_HiDpi"] }
 
 [lints]
 workspace = true

@@ -7,7 +7,7 @@ features := "moq-scene/capture,moq-studio/capture,moq-studio/openh264,moq-studio
 # The ignored tests each recipe runs, as nextest filters.
 # `sh/check-ignored-tests.sh` reads `<recipe>_filter` to find a test its recipe
 # misses, so each names its package, as the recipe's `-p` does.
-render_sw_scene := "package(=moq-scene) & kind(lib) & (test(/^compositor::tests::/) | test(/^dark::tests::/) | test(/^browser::layers::tests::/))"
+render_sw_scene := "package(=moq-scene) & kind(lib) & (test(/^compositor::tests::/) | test(/^browser::layers::tests::/))"
 render_sw_pipewire := "package(=moq-studio) & (test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app) | test(=devices::test::system_audio_hears_other_programs_but_not_the_monitor))"
 render_sw_studio := "package(=moq-studio) & ((test(/^engine::tests::/) - (" + render_sw_pipewire + ")) | test(=probe::tests::times_every_canvas) | binary(control))"
 render_sw_browser := "package(=moq-scene) & binary(browser)"
@@ -29,8 +29,8 @@ check-other:
     cargo deny --locked check licenses bans sources
     quest check
     actionlint
-    shellcheck sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
-    shfmt -d sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
+    shellcheck sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh packaging/windows/*.sh
+    shfmt -d sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh packaging/windows/*.sh
     taplo format --check
     nixfmt --check flake.nix
     bun install --frozen-lockfile
@@ -106,7 +106,7 @@ ci:
 
 # Apply formatters without changing program behavior.
 fix:
-    shfmt -w sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
+    shfmt -w sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh packaging/windows/*.sh
     taplo format
     nixfmt flake.nix
     bun biome check --write .

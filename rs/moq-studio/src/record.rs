@@ -7,6 +7,7 @@
 //! rather than running a repair pass or touching a sidecar.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
@@ -30,7 +31,10 @@ pub struct Recorder {
 	name: String,
 	runtime: tokio::runtime::Handle,
 	session: Mutex<Option<Session>>,
-	moving: Mutex<bool>,
+	/// Whether `dir` is being moved. Set and read under `session`.
+	moving: AtomicBool,
+	/// Whether the studio is closing, so no recording starts afterward.
+	closed: AtomicBool,
 }
 
 struct Session {
@@ -85,7 +89,8 @@ impl Moving<'_> {
 
 impl Drop for Moving<'_> {
 	fn drop(&mut self) {
-		*self.recorder.moving.lock().unwrap() = false;
+		let _session = self.recorder.session.lock().unwrap();
+		self.recorder.moving.store(false, Ordering::Relaxed);
 	}
 }
 
@@ -105,7 +110,8 @@ impl Recorder {
 			name,
 			runtime,
 			session: Mutex::new(None),
-			moving: Mutex::new(false),
+			moving: AtomicBool::new(false),
+			closed: AtomicBool::new(false),
 		})
 	}
 
@@ -123,27 +129,32 @@ impl Recorder {
 	/// Start moving the directory after the current recording has finished.
 	pub fn moving(&self, dir: &Path) -> anyhow::Result<Moving<'_>> {
 		let dir = std::path::absolute(dir)?;
-		let mut moving = self.moving.lock().unwrap();
-		anyhow::ensure!(!*moving, "the recordings folder is already being moved");
 		let session = self.session.lock().unwrap();
+		anyhow::ensure!(
+			!self.moving.load(Ordering::Relaxed),
+			"the recordings folder is already being moved"
+		);
 		anyhow::ensure!(
 			self.dir() == dir || session.as_ref().is_none_or(|session| *session.done.borrow()),
 			"a recording is under way: stop it before moving the folder"
 		);
-		*moving = true;
+		self.moving.store(true, Ordering::Relaxed);
 		Ok(Moving { recorder: self, dir })
 	}
 
 	/// Start a program recording. The argument was the old per-source toggle
 	/// and is intentionally gone from the public operation.
 	pub fn start(&self) -> anyhow::Result<()> {
-		let moving = self.moving.lock().unwrap();
 		let mut session = self.session.lock().unwrap();
+		anyhow::ensure!(!self.closed.load(Ordering::Relaxed), "the studio is closing");
 		anyhow::ensure!(
 			session.as_ref().is_none_or(|session| *session.done.borrow()),
 			"already recording"
 		);
-		anyhow::ensure!(!*moving, "the recordings folder is being moved; try again in a moment");
+		anyhow::ensure!(
+			!self.moving.load(Ordering::Relaxed),
+			"the recordings folder is being moved; try again in a moment"
+		);
 
 		let dir = self.dir();
 		std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
@@ -175,7 +186,6 @@ impl Recorder {
 			done,
 			file,
 		});
-		drop(moving);
 		Ok(())
 	}
 
@@ -188,7 +198,9 @@ impl Recorder {
 	/// Let the program end naturally. `Engine::stop` closes its catalog after
 	/// this call, allowing the recorder to append the encoder tails.
 	pub fn close(&self) {
-		if let Some(session) = self.session.lock().unwrap().as_ref() {
+		let session = self.session.lock().unwrap();
+		self.closed.store(true, Ordering::Relaxed);
+		if let Some(session) = session.as_ref() {
 			session.close.send_replace(true);
 		}
 	}

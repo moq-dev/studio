@@ -36,11 +36,8 @@ pub struct Report {
 	pub program: Vec<Track>,
 	/// What is wrong, worst first, each naming its cause.
 	pub problems: Vec<Problem>,
-	/// How many cameras, displays, and windows a live broadcast shows went
-	/// dark, which the health dot counts.
-	pub dark: usize,
-	/// How many cameras and broadcasts a live broadcast shows stopped
-	/// sending pictures, which the health dot counts too.
+	/// Number of sources with stalled pictures on live broadcasts, shown
+	/// beside the health dot.
 	pub stalled: usize,
 }
 
@@ -67,8 +64,8 @@ pub enum State {
 	Failed(String),
 }
 
-/// The link to the first connected relay, which serves as the publisher's
-/// transport for the stream.
+/// The first connected relay, whose transport serves the publisher's health
+/// report for the stream.
 #[derive(Debug, Default)]
 pub struct Uplink {
 	/// The relay it reaches, `None` while none is connected.
@@ -91,7 +88,7 @@ pub struct Uplink {
 
 impl Uplink {
 	/// Capacity is an estimate that can follow the send rate even on a healthy
-	/// link. The first relay is probed only up to track demand, the others never.
+	/// link. The serving relay is probed up to the tracks' demand.
 	pub fn verdict(&self) -> Verdict {
 		self.rtt_grade.max(self.loss_grade)
 	}
@@ -141,8 +138,6 @@ pub struct Local {
 	pub grants: BTreeMap<String, Option<Rate>>,
 	/// Sources that stalled, what stalled and which outputs carry it.
 	pub stalled: Vec<(String, Stall, Live)>,
-	/// Cameras, displays and windows that went dark, for how long and where.
-	pub dark: Vec<(String, Duration, Live)>,
 	/// Sources that ended or failed and where they were in use.
 	pub stopped: Vec<(String, Status, Reach)>,
 	/// Browser sources uploaded from memory, why and where they are shown.
@@ -323,7 +318,6 @@ impl Sampler {
 			let before = earlier.and_then(|earlier| earlier.portrait.as_ref());
 			since(video, before)
 		});
-		report.dark = local.dark.len();
 		report.stalled = local
 			.stalled
 			.iter()
@@ -661,16 +655,6 @@ fn problems(facts: &Facts<'_>) -> Vec<Problem> {
 			format!("Source `{name}` stalled: {}, so {instead}.", without(*stall)),
 		);
 	}
-	for (name, dark, live) in &local.dark {
-		add(
-			Verdict::Degraded,
-			format!(
-				"Source `{name}` has been all dark for {:.0} s, so {}.",
-				dark.as_secs_f64(),
-				clause(live, "shows", "show", "black where it was")
-			),
-		);
-	}
 	for (name, status, reach) in &local.stopped {
 		match status {
 			Status::Ended => {
@@ -948,8 +932,7 @@ mod tests {
 		);
 	}
 
-	/// The dot counts the layers gone dark and those whose picture stalled,
-	/// but not a stalled sound, which no layer shows.
+	/// The dot counts stalled pictures and excludes stalled sound.
 	#[test]
 	fn counts_the_layers_without_a_picture() {
 		let program = Live {
@@ -962,11 +945,10 @@ mod tests {
 				("camera".into(), Stall::Picture(secs(3)), program.clone()),
 				("mic".into(), Stall::Sound(secs(2)), program.clone()),
 			],
-			dark: vec![("game".into(), secs(12), program.clone())],
 			..Default::default()
 		};
 		let report = Sampler::new(None).sample(kio::clock::now(), local);
-		assert_eq!((report.dark, report.stalled), (1, 1));
+		assert_eq!(report.stalled, 1);
 	}
 
 	/// Turning both formats off and back on starts the portrait counters afresh.
@@ -1062,7 +1044,7 @@ mod tests {
 	}
 
 	/// Problems list worst first: an unreachable relay and a frozen or silent
-	/// source above a slow round trip. A frozen, silent, dark, ended, or uploaded
+	/// source above a slow round trip. A frozen, silent, ended, or uploaded
 	/// source names the outputs that show or play it.
 	#[test]
 	fn problems_list_worst_first() {
@@ -1087,10 +1069,6 @@ mod tests {
 				("camera".into(), Stall::Picture(Duration::from_secs(3)), program.clone()),
 				("logo".into(), Stall::Picture(Duration::from_secs(3)), tall.clone()),
 				("mic".into(), Stall::Sound(Duration::from_secs(2)), tall.clone()),
-			],
-			dark: vec![
-				("game".into(), Duration::from_secs(12), program.clone()),
-				("screen".into(), Duration::from_secs(3), both.clone()),
 			],
 			stopped: vec![
 				("intro".into(), Status::Ended, reach(&program, &program)),
@@ -1126,8 +1104,6 @@ mod tests {
 				"Source `logo` stalled: no new picture for 3 s, so scene `tall` repeats its last one.",
 				"Source `mic` stalled: no new sound for 2 s, so scene `tall` plays silence for it.",
 				"Source `music` failed: the file is gone.",
-				"Source `game` has been all dark for 12 s, so the program shows black where it was.",
-				"Source `screen` has been all dark for 3 s, so the program, scene `tall` and scene `wide` show black where it was.",
 				"Source `intro` played to its end, so the program holds its last picture and plays no sound for it.",
 				"Source `outro` played to its end, so the program, scene `tall` and scene `wide` hold its last picture and play no sound for it.",
 				"Source `clip` played to its end, so the program holds its last picture and scene `tall` plays no sound for it.",

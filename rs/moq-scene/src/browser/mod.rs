@@ -14,7 +14,8 @@
 //! the studio uploads when either side cannot share textures or there is no
 //! display to paint them through ([`Paint`] says which, and why). Its popups, such as a
 //! `<select>`'s list, arrive the same way apart from the page, and the studio
-//! draws them over it. A page's sound joins the program bus at the bus's rate.
+//! draws them over it. A page's sound joins the program bus at the bus's rate,
+//! on the timeline its timestamps give.
 //!
 //! On macOS the helper is still the studio's executable, but only inside its
 //! app bundle, which holds CEF's framework and the helper apps CEF's
@@ -42,6 +43,8 @@ mod pixels;
 mod protocol;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod run;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod sound;
 
 #[cfg(all(any(target_os = "linux", target_os = "macos", windows), feature = "cef"))]
 mod host;
@@ -62,6 +65,8 @@ mod socket;
 pub(crate) use protocol::Open;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) use run::run;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(crate) use sound::Sound;
 
 /// The longest side of a page, in pixels: room for a 4K canvas.
 pub(crate) const MAX_SIDE: u32 = 4096;
