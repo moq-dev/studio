@@ -55,8 +55,8 @@ jobs:
   release-checks:
     needs: preflight
     uses: ./.github/workflows/release-checks.yml
-    # For the compilation cache of the suites that ship nothing. The Flatpak,
-    # which does, is granted only `contents: read`.
+    # For the compilation cache of the suites that ship nothing. The Flatpak
+    # and the Windows installer, which do, are granted only `contents: read`.
     permissions:
       contents: read
       id-token: write
@@ -107,6 +107,7 @@ jobs:
           sparse-checkout: |
             .github/workflows/flatpak.yml
             .github/workflows/macos.yml
+            .github/workflows/windows.yml
             sh/release-tag.sh
           sparse-checkout-cone-mode: false
 
@@ -114,8 +115,9 @@ jobs:
         name: Download
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          # Only dry runs download cached Flatpaks. Neither downloads unsigned-macos-*.
-          pattern: ${{ inputs.dry_run && '{cached-flatpak,macos}-*' || '{flatpak,macos}-*' }}
+          # Only dry runs download cached Flatpaks and installers. Neither
+          # downloads unsigned-macos-*.
+          pattern: ${{ inputs.dry_run && '{cached-flatpak,cached-windows,macos}-*' || '{flatpak,windows,macos}-*' }}
           path: dist
           merge-multiple: true
 
@@ -128,17 +130,18 @@ jobs:
           # cannot silently shrink the release's architecture list.
           flatpaks=$(yq -er '.jobs.bundle.strategy.matrix.include[].arch | "moq-studio-" + . + ".flatpak"' .github/workflows/flatpak.yml)
           images=$(yq -er '.jobs.bundle.strategy.matrix.include[].arch | "moq-studio-macos-" + . + ".dmg"' .github/workflows/macos.yml)
+          installers=$(yq -er '.jobs.installer.strategy.matrix.include[].arch | "moq-studio-windows-" + . + ".exe"' .github/workflows/windows.yml)
           while IFS= read -r asset; do
             if [[ ! -s "dist/$asset" ]]; then
               echo "::error::Missing or empty release asset: $asset"
               exit 1
             fi
-          done <<< "$flatpaks"$'\n'"$images"
+          done <<< "$flatpaks"$'\n'"$images"$'\n'"$installers"
 
           # Reject extras and hash bare filenames in byte order on every runner.
           cd dist
           export LC_ALL=C
-          diff -u <(printf '%s\n' "$flatpaks" "$images" | sort) <(printf '%s\n' *)
+          diff -u <(printf '%s\n' "$flatpaks" "$images" "$installers" | sort) <(printf '%s\n' *)
           sha256sum -- * > SHA256SUMS
           sha256sum -c SHA256SUMS
           echo "manifest=$(sha256sum SHA256SUMS)" >> "$GITHUB_OUTPUT"

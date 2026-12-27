@@ -90,8 +90,8 @@ Other suites:
 - Quest's task-result cache skips a suite whose inputs and dev shell match
   an earlier trusted pass, once `quest run` uploads remotely
   (kixel-ai/quest `quest/m0/ci/task-cache-remote.md`). A hit skips only
-  tests. The jobs that build release artifacts (the Flatpak bundles and
-  the signed macOS image) always run on a release dispatch, and Publish's
+  tests. The jobs that build release artifacts (the Flatpak bundles,
+  the Windows installer and the signed macOS image) always run on a release dispatch, and Publish's
   asset check fails the release if any expected asset is missing.
 
 Suite workflows pick the self-hosted runners only in the `release` and

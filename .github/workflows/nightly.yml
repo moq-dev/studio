@@ -27,8 +27,8 @@ jobs:
       contents: read
       actions: write # Only to cancel this run when no suite is due.
     with:
-      # All six suites are batch tier. Weekly work would need its own clock.
-      suites: &suites '["render","v4l2loopback","macos","windows","flatpak","macos-app"]'
+      # All seven suites are batch tier. Weekly work would need its own clock.
+      suites: &suites '["render","v4l2loopback","macos","windows","flatpak","macos-app","windows-installer"]'
       paths: |
         {
           "render": [
@@ -65,6 +65,12 @@ jobs:
             ".github/workflows/macos.yml", ".github/actions/macos-bundle/",
             "Cargo.toml", "Cargo.lock", ".cargo/", ".gitmodules", "moq", "rs/", "rust-toolchain.toml",
             "packaging/live.kixel.studio.svg", "packaging/recording.sh", "packaging/macos/"
+          ],
+          "windows-installer": [
+            ".github/workflows/nightly.yml", ".github/workflows/windows-cached.yml",
+            ".github/workflows/windows.yml", ".github/actions/windows-installer/",
+            "Cargo.toml", "Cargo.lock", ".cargo/", ".gitmodules", "moq", "rs/", "rust-toolchain.toml",
+            "packaging/live.kixel.studio.svg", "packaging/windows/"
           ]
         }
 
@@ -147,10 +153,19 @@ jobs:
     permissions: *cached
     with: *mode
 
+  windows-installer:
+    name: Windows installer
+    needs: [batch, measure]
+    if: >-
+      !cancelled() && contains(fromJSON(needs.batch.outputs.pending || needs.measure.outputs.pending || '[]'), 'windows-installer')
+    uses: ./.github/workflows/windows-cached.yml
+    permissions: *cached
+    with: *mode
+
   # Reusable workflow results include all legs (both render jobs and both
   # Flatpak architectures). Never turn a skipped or cancelled suite green.
   verdicts:
-    needs: [batch, render, v4l2loopback, macos, windows, flatpak, macos-app]
+    needs: [batch, render, v4l2loopback, macos, windows, flatpak, macos-app, windows-installer]
     if: >-
       !cancelled() && github.event_name == 'schedule' &&
       needs.batch.result == 'success' && needs.batch.outputs.pending != '[]'

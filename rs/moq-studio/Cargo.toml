@@ -175,12 +175,14 @@ objc2-system-extensions = "0.3"
 # finishes installing it before the sandbox bootstrap is copied.
 cef-dll-sys = { version = "156.3", features = ["sandbox"], optional = true }
 # Which virtual key the foreground window's layout puts on each key, so a
-# hotkey registers the key pressed, plus opening a folder and writing to the
-# terminal the studio was started from.
+# hotkey registers the key pressed, plus opening a folder, writing to the
+# terminal the studio was started from, and telling the installer it runs.
 windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
@@ -192,6 +194,9 @@ windows-native-keyring-store = { version = "1.1", default-features = false }
 [target.'cfg(windows)'.build-dependencies]
 # Find the Visual Studio editbin that sets the bootstrap's stack reserve.
 find-msvc-tools = { version = "0.1", optional = true }
+# Embeds the executable's icon and version. Without `toml`, since build.rs sets
+# what it needs.
+winresource = { version = "0.1", default-features = false }
 
 [build-dependencies]
 # Compress the Lucide atlas with the same PNG crate the app already uses.
@@ -216,8 +221,8 @@ moq-net = { workspace = true, features = ["_fuzz"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-# What the embedded manifest sets.
-windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_UI_HiDpi"] }
+# What the embedded manifest sets, and the embedded icon.
+windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_System_LibraryLoader", "Win32_UI_HiDpi"] }
 
 [lints]
 workspace = true

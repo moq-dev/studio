@@ -8,11 +8,10 @@ and broadcasts from a relay into scenes on the GPU, mixes their audio, and publi
 Each [release](https://github.com/moq-dev/studio/releases) includes
 `SHA256SUMS` with the SHA-256 digest of each package. To verify that a download
 came from Studio's Release workflow on `main`, use the GitHub CLI with the
-filename of your Flatpak, disk image, or `SHA256SUMS` itself.
+filename of your Flatpak, disk image, installer, or `SHA256SUMS` itself.
 
 ```bash
-gh attestation verify moq-studio-x86_64.flatpak --repo moq-dev/studio \
-  --signer-workflow moq-dev/studio/.github/workflows/release.yml --source-ref refs/heads/main
+gh attestation verify moq-studio-x86_64.flatpak --repo moq-dev/studio --signer-workflow moq-dev/studio/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
 On Linux, each release ships a Flatpak bundle for x86_64 and aarch64:
@@ -38,6 +37,20 @@ System Audio Recording permissions, the last in System Settings > Privacy &
 Security, and only once you ask for a screen, a window, or system audio; quit
 and reopen the studio after allowing that one. Run it from a terminal with the flags below as
 `"/Applications/kixel.live Studio.app/Contents/MacOS/moq-studio"`.
+
+On Windows, Studio needs 64-bit Windows 10 version 1903 or later. Each release
+ships the installer `moq-studio-windows-x86_64.exe`, which installs for you
+alone, without an administrator, in `%LOCALAPPDATA%\Programs\moq-studio` unless
+you choose another folder, and adds **kixel.live Studio** to the Start menu, which opens
+[your shows](#your-shows). It is not signed, so SmartScreen may stop it: check
+the download as above, then choose **More info**, **Run anyway**. Run a newer
+installer to upgrade. Close Studio first, since neither the installer nor the
+uninstaller runs while it is open. Uninstalling from Settings, Apps leaves
+your recordings, your shows and settings in `%APPDATA%\moq-studio`, and your
+relay tokens in the Credential Manager. The package has no browser sources.
+Run it from a terminal with the flags below as
+`"%LOCALAPPDATA%\Programs\moq-studio\moq-studio.exe"` in `cmd`, or
+`& "$env:LOCALAPPDATA\Programs\moq-studio\moq-studio.exe"` in PowerShell.
 
 Elsewhere, build it from source. The moq crates come from the `moq`
 submodule:
@@ -877,7 +890,7 @@ The font covers Latin, Greek, and Cyrillic. An edit to any other character, such
 as an emoji, or to text over 4096 pixels on a side, is refused, leaving what
 shows as it was. For anything richer, such as other scripts, fonts, or
 animation, use a browser source, which only a build with `cef` has: the macOS
-packages, but not yet the Flatpak. A text publishes no track of its own, so
+packages, but not yet the Flatpak or the Windows installer. A text publishes no track of its own, so
 viewers see it only in the program.
 
 ### Media files

@@ -72,6 +72,25 @@ jobs:
     with:
       mode: ${{ inputs.mode }}
 
+  windows-installer:
+    name: Windows installer
+    if: inputs.mode == 'release'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows.yml
+    with:
+      mode: ${{ inputs.mode }}
+
+  windows-installer-cached:
+    name: Windows installer cached
+    if: inputs.mode != 'release'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/windows-cached.yml
+    with:
+      mode: ${{ inputs.mode }}
+
   macos-app:
     name: macOS app
     if: ${{ !inputs.skip_macos_app }}

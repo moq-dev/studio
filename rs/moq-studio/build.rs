@@ -2,7 +2,9 @@
 //! pixels the window's icon takes, and for a macOS target into the `.icns`
 //! the app bundle names. Packs the kit's Lucide icons into a texture atlas.
 //!
-//! For a Windows target, it embeds `moq-studio.manifest`.
+//! For a Windows target, it draws the icon into `moq-studio.ico`, which the
+//! installer takes too, and embeds it with the version and
+//! `moq-studio.manifest`.
 //!
 //! With `cef` on Linux, the binary loads `libcef.so` when it starts: from
 //! beside itself, where a package installs the CEF runtime, or else from
@@ -184,9 +186,31 @@ fn icon() {
 	std::fs::write(out.join("icon.rgba"), rgba).expect("cannot write the icon");
 	println!("cargo::rustc-env=ICON_SIZE={ICON_SIZE}");
 
-	if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-		std::fs::write(out.join("live.kixel.studio.icns"), icns(&tree)).expect("cannot write the bundle icon");
+	match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+		Ok("macos") => {
+			std::fs::write(out.join("live.kixel.studio.icns"), icns(&tree)).expect("cannot write the bundle icon");
+		}
+		Ok("windows") => {
+			let path = out.join("moq-studio.ico");
+			std::fs::write(&path, ico(&tree)).expect("cannot write the executable's icon");
+			#[cfg(windows)]
+			resources(&path);
+		}
+		_ => {}
 	}
+}
+
+/// Embeds the icon Explorer and the taskbar show, and the name and version
+/// Task Manager and the volume mixer do. It takes the Windows SDK's resource
+/// compiler, so only a Windows host embeds them.
+#[cfg(windows)]
+fn resources(icon: &Path) {
+	winresource::WindowsResource::new()
+		.set_icon(icon.to_str().expect("OUT_DIR is not UTF-8"))
+		.set("ProductName", "kixel.live Studio")
+		.set("FileDescription", "kixel.live Studio")
+		.compile_for("moq-studio")
+		.expect("cannot compile the executable's icon and version");
 }
 
 /// Embeds the Windows application manifest, which sets DPI awareness before
@@ -240,5 +264,31 @@ fn icns(tree: &resvg::usvg::Tree) -> Vec<u8> {
 	}
 	let len = (file.len() as u32).to_be_bytes();
 	file[4..8].copy_from_slice(&len);
+	file
+}
+
+/// The `.ico` Windows shows: the sizes it draws small and large icons at from
+/// 100% to 200% scaling, and the 256 it scales larger ones from, each a PNG.
+fn ico(tree: &resvg::usvg::Tree) -> Vec<u8> {
+	const SIZES: [u32; 9] = [16, 20, 24, 32, 40, 48, 64, 96, 256];
+
+	let pngs = SIZES.map(|size| render(tree, size).encode_png().expect("cannot encode the icon"));
+	// Every number is little-endian: a 6-byte header, a 16-byte entry for each
+	// picture, then the pictures.
+	let mut file = Vec::new();
+	for field in [0, 1, SIZES.len() as u16] {
+		file.extend_from_slice(&field.to_le_bytes());
+	}
+	let mut offset = 6 + 16 * SIZES.len() as u32;
+	for (size, png) in SIZES.into_iter().zip(&pngs) {
+		// An edge of 256 is written as 0.
+		file.extend_from_slice(&[size as u8, size as u8, 0, 0]);
+		file.extend_from_slice(&1u16.to_le_bytes());
+		file.extend_from_slice(&32u16.to_le_bytes());
+		file.extend_from_slice(&(png.len() as u32).to_le_bytes());
+		file.extend_from_slice(&offset.to_le_bytes());
+		offset += png.len() as u32;
+	}
+	file.extend(pngs.into_iter().flatten());
 	file
 }

@@ -26,8 +26,8 @@ Every other PR has at least these sections:
 # Landing
 
 Pull requests run no CI, so run `just ci` before pushing. The merge queue runs it on each candidate before landing.
-The queue checks aarch64 Linux only, and builds no packages. For x86_64-specific changes (such as x86_64 Nix hashes or drivers), run `just ci` on an x86_64 Linux host too. For a change to `packaging/`, `rs/moq-studio/build.rs`, `flatpak.yml`, `macos.yml`, or `.github/actions/macos-bundle`, dispatch the affected workflow on its branch (`gh workflow run flatpak.yml --ref <branch>`) before landing. Files both packages use, such as `packaging/recording.sh`, need both `flatpak.yml` and `macos.yml`.
-`macos.yml` and `flatpak.yml` build from source, as a release does. Their `-cached.yml` counterparts check the same packages through the shared compile cache. Only `main`'s nightly writes that cache.
+The queue checks aarch64 Linux only, and builds no packages. For x86_64-specific changes (such as x86_64 Nix hashes or drivers), run `just ci` on an x86_64 Linux host too. For a change to `packaging/`, `rs/moq-studio/build.rs`, `flatpak.yml`, `macos.yml`, `windows.yml`, `.github/actions/macos-bundle`, or `.github/actions/windows-installer`, dispatch the affected workflow on its branch (`gh workflow run flatpak.yml --ref <branch>`) before landing. Files both packages use, such as `packaging/recording.sh`, need both `flatpak.yml` and `macos.yml`.
+`macos.yml`, `flatpak.yml`, and `windows.yml` build from source, as a release does. Their `-cached.yml` counterparts check the same packages through the shared compile cache. Only `main`'s nightly writes that cache.
 `--ref` only accepts branches in this repository. For an outside contributor's fork PR, whoever lands it reviews the code first, pushes the reviewed head to a temporary branch here, and dispatches on that branch.
 Queue the reviewed head with `/quest-merge` once the maintainer has approved merging that PR.
 
@@ -38,15 +38,15 @@ compares its inputs with its last passing or failing scheduled run. A skipped
 or cancelled suite keeps its previous checkpoint. If nothing needs testing,
 the run cancels itself. The batch summary lists each range and its PRs.
 
-A manual dispatch with no inputs runs all six suites in batch mode, even on
+A manual dispatch with no inputs runs all seven suites in batch mode, even on
 an unchanged `main`. [Alert](.github/workflows/alert.yml) reports batch
 failures on `main` for the whole run. Release checks test the candidate
 independently.
 
 Use `gh workflow run nightly.yml --ref main -f measure=all` to measure all
-six suites, or pass a comma-separated list such as `-f measure=render,windows`.
-The suite IDs are `render`, `v4l2loopback`, `macos`, `windows`, `flatpak` and
-`macos-app`. Measurements use a separate concurrency group and never alert.
+seven suites, or pass a comma-separated list such as `-f measure=render,windows`.
+The suite IDs are `render`, `v4l2loopback`, `macos`, `windows`, `flatpak`,
+`macos-app` and `windows-installer`. Measurements use a separate concurrency group and never alert.
 Neither kind of manual run changes the schedule's checkpoints.
 
 [Audit](.github/workflows/audit.yml) runs `just audit` on the same schedule
@@ -59,16 +59,16 @@ checks licenses, bans and sources against [deny.toml](deny.toml).
 Bump the version in `rs/moq-studio/Cargo.toml`, land the bump, then dispatch
 the [Release workflow](.github/workflows/release.yml) on `main`. It runs the
 [release checks](.github/workflows/release-checks.yml) on the selected commit
-and builds signed macOS images in parallel. Attest verifies the Flatpaks
-and disk images and signs build provenance for them and `SHA256SUMS`.
+and builds signed macOS images in parallel. Attest verifies the Flatpaks,
+disk images and Windows installer and signs build provenance for them and `SHA256SUMS`.
 Publish checks its download against the attested checksums before tagging
 that commit and uploading the files in the protected `release` environment.
 
 Dispatch with `dry_run` enabled to test the same dependencies, download, and
 checksum generation and verification on a branch. It skips Attest and
-Publish. It uses unsigned macOS images, cached Flatpaks and
+Publish. It uses unsigned macOS images, a cached installer, cached Flatpaks and
 read-only repository permissions. The Software render, macOS, v4l2loopback,
-Windows and cached Flatpak jobs also receive the OIDC permission their public
+Windows, cached installer and cached Flatpak jobs also receive the OIDC permission their public
 compile cache needs.
 
 When adding a release artifact, wire its suite into the release checks, name

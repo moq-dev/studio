@@ -25,12 +25,16 @@ macOS app owns that bundle, which `packaging/macos/` now holds.
 
 A release is cut by dispatching `.github/workflows/release.yml` on `main`.
 Attest waits for `.github/workflows/release-checks.yml` and the signed macOS
-images from the same commit. It attests the Flatpaks from the checks, the
-images and `SHA256SUMS`. Publish verifies the same files before attaching
-them from the `release` environment. Add each new artifact's suite to the
-checks, name its artifact to match the shared download pattern, and add its
-filenames to `verify-assets`. `packaging/flatpak/smoke.sh` is the Linux
-launch-and-list check the other platforms mirror.
+images from the same commit. It attests the Flatpaks and the Windows installer
+from the checks, the images and `SHA256SUMS`. Publish verifies the same files
+before attaching them from the `release` environment. Add each new artifact's
+suite to the checks, name its artifact to match the shared download pattern,
+and add its filenames to `verify-assets`. `packaging/flatpak/smoke.sh` is the
+Linux launch-and-list check the other platforms mirror.
+
+Decided 2026-11-06 (maintainer, /quest-unblock): Windows ships unsigned until
+a release needs SmartScreen reputation. The installer (`packaging/windows/`)
+leaves out `cef`, so it has no browser sources.
 
 ## Related
 

@@ -245,6 +245,20 @@ fn attach_console() {
 	}
 }
 
+/// Hold the mutex the installer and uninstaller look for (`AppMutex` in
+/// `packaging/windows/moq-studio.iss`), so neither replaces nor removes the
+/// studio under a stream. Windows releases it when the process ends.
+#[cfg(windows)]
+fn hold_mutex() {
+	use windows_sys::Win32::System::Threading::CreateMutexW;
+	use windows_sys::w;
+
+	// It fails when a studio run as administrator made it, which holds it for
+	// both, so the result says nothing to act on.
+	// SAFETY: the name is a static, null-terminated string.
+	unsafe { CreateMutexW(std::ptr::null(), 0, w!("moq-studio-running")) };
+}
+
 fn main() -> anyhow::Result<ExitCode> {
 	#[cfg(windows)]
 	attach_console();
@@ -270,6 +284,9 @@ fn main() -> anyhow::Result<ExitCode> {
 	config.check_control()?;
 	config.check_guests()?;
 	let flags = config.flags(std::env::var_os(FAILOVER_TOKEN))?;
+
+	#[cfg(windows)]
+	hold_mutex();
 
 	let runtime = tokio::runtime::Runtime::new()?;
 	// The QUIC client binds its socket on the current runtime.
@@ -1098,6 +1115,19 @@ mod tests {
 				0
 			);
 		}
+	}
+
+	/// The icon is embedded under the id build.rs gives it.
+	#[cfg(windows)]
+	#[test]
+	fn the_icon_is_embedded() {
+		use windows_sys::Win32::System::LibraryLoader::FindResourceW;
+		use windows_sys::Win32::UI::WindowsAndMessaging::RT_GROUP_ICON;
+
+		// SAFETY: a null module is this executable, and a name below 65536 is
+		// an id rather than a pointer.
+		let icon = unsafe { FindResourceW(std::ptr::null_mut(), std::ptr::without_provenance(1), RT_GROUP_ICON) };
+		assert!(!icon.is_null());
 	}
 
 	fn parse(args: &[&str]) -> Config {

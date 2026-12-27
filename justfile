@@ -29,8 +29,8 @@ check-other:
     cargo deny --locked check licenses bans sources
     quest check
     actionlint
-    shellcheck sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
-    shfmt -d sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
+    shellcheck sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh packaging/windows/*.sh
+    shfmt -d sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh packaging/windows/*.sh
     taplo format --check
     nixfmt --check flake.nix
     bun install --frozen-lockfile
@@ -106,7 +106,7 @@ ci:
 
 # Apply formatters without changing program behavior.
 fix:
-    shfmt -w sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh
+    shfmt -w sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh packaging/windows/*.sh
     taplo format
     nixfmt flake.nix
     bun biome check --write .
