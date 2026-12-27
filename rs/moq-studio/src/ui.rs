@@ -41,6 +41,7 @@ mod live;
 mod mixer;
 mod mods;
 mod palette;
+pub(crate) mod repaint;
 mod settings;
 mod shell;
 mod shows;
@@ -331,6 +332,7 @@ impl Studio {
 			staged: false,
 			thumbnails: BTreeMap::new(),
 			thumbnails_shown: BTreeSet::new(),
+			thumbnails_sent: BTreeSet::new(),
 			bound: BTreeMap::new(),
 			guest: String::new(),
 			shown: None,
@@ -649,6 +651,15 @@ impl Studio {
 	/// Take up what this user picked last time, and start hearing the keys
 	/// they bound. Called from the window's thread, which `window` is.
 	pub fn load(&mut self, window: hotkeys::Window<'_>) {
+		let ctx = window.ctx.clone();
+		self.panels
+			.engine
+			.set_repaint_callback(Arc::new(move || ctx.request_repaint()));
+		let ctx = window.ctx.clone();
+		self.panels
+			.engine
+			.set_frame_repaint_callback(Arc::new(move || ctx.request_repaint_after(repaint::FRAME_PERIOD)));
+		self.panels.engine.set_repaint_visible(true);
 		let mut bindings = Bindings::new();
 		if let Some(storage) = window.frame.storage() {
 			let panels = &mut self.panels;
@@ -685,6 +696,22 @@ impl Studio {
 
 	/// Run before each frame, and while the window is hidden, when `ui` is not.
 	pub fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+		let visible = ctx.input(|input| repaint::viewport_visible(input.viewport()));
+		self.panels.engine.set_repaint_visible(visible);
+		// Every page keeps the live scene pads and sound strip around the
+		// middle, and Settings and MODS leave those pictures visible too.
+		// Keep their frame-driven updates capped at 60 Hz whenever the window
+		// itself is visible.
+		self.panels.engine.set_frame_repaint(visible);
+		if visible && self.panels.setting.is_none() && self.panels.page == Page::Studio {
+			ctx.request_repaint_after(repaint::AUDIO_PERIOD);
+		} else if visible
+			&& self.panels.setting == Some(Setting::Destinations)
+			&& self.panels.engine.state.lock().unwrap().camera().is_some()
+		{
+			// Camera counters in live Settings are useful at a slow cadence.
+			ctx.request_repaint_after(repaint::COUNTER_PERIOD);
+		}
 		// A wait for a key ends once the operator leaves the window, such as
 		// for a game, so the hotkeys are not held off while they play.
 		let left = ctx.input(|input| {
@@ -741,9 +768,12 @@ impl Studio {
 			}
 		}
 		// A thumbnail nothing shows is not drawn, until it is again.
-		let shown = panels.thumbnails_shown.iter().cloned();
-		let shown = shown.map(|thumbnail| (thumbnail, moq_scene::Detail::default()));
-		panels.engine.state.lock().unwrap().compositor.set_thumbnails(shown);
+		if repaint::thumbnail_set_changed(&panels.thumbnails_sent, &panels.thumbnails_shown) {
+			let shown = panels.thumbnails_shown.iter().cloned();
+			let shown = shown.map(|thumbnail| (thumbnail, moq_scene::Detail::default()));
+			panels.engine.state.lock().unwrap().compositor.set_thumbnails(shown);
+			panels.thumbnails_sent.clone_from(&panels.thumbnails_shown);
+		}
 	}
 }
 
@@ -936,6 +966,8 @@ struct Panels {
 	thumbnails: BTreeMap<Thumbnail, Registered>,
 	/// The thumbnails this frame shows, which the compositor draws from now on.
 	thumbnails_shown: BTreeSet<Thumbnail>,
+	/// The active thumbnail set sent to the compositor last frame.
+	thumbnails_sent: BTreeSet<Thumbnail>,
 	/// The page `interact` holds state for under each name, so one stopped or
 	/// restarted under it, as an edit does, is forgotten.
 	bound: BTreeMap<String, moq_scene::browser::Page>,

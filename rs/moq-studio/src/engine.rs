@@ -60,6 +60,57 @@ pub struct Gpu {
 	pub queue: wgpu::Queue,
 }
 
+/// A repaint request from work running outside the window thread.
+///
+/// The callback is installed by the window once it has an egui context. The
+/// visibility flag keeps background work from starting a repaint loop while
+/// the window is minimized or fully occluded.
+#[derive(Default)]
+pub(crate) struct Repaint {
+	callback: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+	frame_callback: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+	visible: AtomicBool,
+	frame_visible: AtomicBool,
+}
+
+impl Repaint {
+	pub(crate) fn set_callback(&self, callback: Arc<dyn Fn() + Send + Sync>) {
+		*self.callback.lock().unwrap() = Some(callback);
+	}
+
+	pub(crate) fn set_visible(&self, visible: bool) {
+		self.visible.store(visible, Ordering::Release);
+	}
+
+	pub(crate) fn set_frame_callback(&self, callback: Arc<dyn Fn() + Send + Sync>) {
+		*self.frame_callback.lock().unwrap() = Some(callback);
+	}
+
+	pub(crate) fn set_frame_visible(&self, visible: bool) {
+		self.frame_visible.store(visible, Ordering::Release);
+	}
+
+	pub(crate) fn request(&self) {
+		if !self.visible.load(Ordering::Acquire) {
+			return;
+		}
+		let callback = self.callback.lock().unwrap().clone();
+		if let Some(callback) = callback {
+			callback();
+		}
+	}
+
+	pub(crate) fn request_frame(&self) {
+		if !self.frame_visible.load(Ordering::Acquire) || !self.visible.load(Ordering::Acquire) {
+			return;
+		}
+		let callback = self.frame_callback.lock().unwrap().clone();
+		if let Some(callback) = callback {
+			callback();
+		}
+	}
+}
+
 impl Gpu {
 	/// The platform's native backend, whose frames its encoder reads. Linux
 	/// also opens GL, which draws `--headless` where there is no Vulkan driver.
@@ -852,6 +903,8 @@ pub struct Engine {
 	pub state: Mutex<State>,
 	pub autosave: Autosave,
 	pub stats: Arc<Stats>,
+	/// The window wakeup, shared with background workers.
+	pub(crate) repaint: Arc<Repaint>,
 	/// How the stream is delivered, graded every [`health::INTERVAL`].
 	pub health: Mutex<health::Report>,
 	/// What grades it: the stream on air's delivery, or only the studio's
@@ -1064,6 +1117,7 @@ impl Engine {
 			}),
 			autosave,
 			stats,
+			repaint: Arc::new(Repaint::default()),
 			health: Mutex::default(),
 			sampler: Mutex::new(health::Sampler::new(None)),
 			program_audio: mix::Pick::default(),
@@ -1140,6 +1194,32 @@ impl Engine {
 		engine.until_stopped(engine.clone().grade());
 
 		Ok(engine)
+	}
+
+	/// Install the window's repaint callback once its egui context exists.
+	pub(crate) fn set_repaint_callback(&self, callback: Arc<dyn Fn() + Send + Sync>) {
+		self.repaint.set_callback(callback);
+	}
+
+	/// Install the delayed callback used by visible program frames.
+	pub(crate) fn set_frame_repaint_callback(&self, callback: Arc<dyn Fn() + Send + Sync>) {
+		self.repaint.set_frame_callback(callback);
+	}
+
+	/// Enable or disable background repaint requests for the current viewport.
+	pub(crate) fn set_repaint_visible(&self, visible: bool) {
+		self.repaint.set_visible(visible);
+	}
+
+	/// Enable or disable frame-driven preview wakeups. Background events still
+	/// wake a visible window when this is off.
+	pub(crate) fn set_frame_repaint(&self, visible: bool) {
+		self.repaint.set_frame_visible(visible);
+	}
+
+	/// Wake the window after a background state transition.
+	pub(crate) fn request_repaint(&self) {
+		self.repaint.request();
 	}
 
 	/// The room guests join, while the engine follows one.
@@ -1497,6 +1577,7 @@ impl Engine {
 		let local = self.local(now);
 		let report = self.sampler.lock().unwrap().sample(now, local);
 		*self.health.lock().unwrap() = report;
+		self.request_repaint();
 	}
 
 	/// What only the studio knows about its stream at `now`.
@@ -1603,10 +1684,16 @@ impl Engine {
 				&self.gpu.device,
 				&self.gpu.queue,
 				state.compositor.canvas(),
+				{
+					let repaint = self.repaint.clone();
+					Arc::new(move || repaint.request())
+				},
 			)?);
 		} else if !on {
 			state.camera = None;
 		}
+		drop(state);
+		self.request_repaint();
 		Ok(())
 	}
 
@@ -1715,7 +1802,14 @@ impl Engine {
 					program,
 				}
 			};
-			self.stats.rendered.fetch_add(1, Ordering::Relaxed);
+			let frame_rate = drawn.program.1.framerate;
+			let rendered = self.stats.rendered.fetch_add(1, Ordering::Relaxed) + 1;
+			// The program and encoders continue at the canvas rate. The UI only
+			// needs a new frame at most 60 Hz.
+			let wake_every = crate::ui::repaint::stage_stride(frame_rate);
+			if rendered.is_multiple_of(wake_every) {
+				self.repaint.request_frame();
+			}
 
 			let timestamp = moq_net::Timestamp::try_from(at).ok();
 			// Every scene shares the program's frame rate.
@@ -2537,6 +2631,7 @@ fn period(framerate: u32) -> Duration {
 	Duration::from_secs(1) / framerate
 }
 
+/// The number of canvas frames between visible preview wakeups.
 /// What the program clock hands a rendition's encoder.
 enum Video {
 	/// A copy of the program on its way to the encoder, to encode at this

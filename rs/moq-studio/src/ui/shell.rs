@@ -143,9 +143,6 @@ impl Panels {
 			self.follow_thumbnails(render, &state.compositor);
 		}
 		self.portrait_drawn = state.compositor.portrait().map(|(_, canvas)| canvas);
-		// Redraw at the canvas rate, so the picture and the pads are live.
-		let framerate = state.compositor.canvas().framerate;
-		ctx.request_repaint_after(Duration::from_secs(1) / framerate);
 		self.follow_reloads(&state);
 		self.levels.take(&state.sources, state.collection());
 		// A key bound to a scene follows it through renames, undos, and redos,
@@ -1325,6 +1322,9 @@ impl Panels {
 				None => Registered::new(render, texture),
 			};
 			self.thumbnails.insert(thumbnail, registered);
+		}
+		if !super::repaint::renderer_write_needed(!gone.is_empty()) {
+			return;
 		}
 		let mut renderer = render.renderer.write();
 		for registered in gone.into_values() {
