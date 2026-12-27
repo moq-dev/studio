@@ -35,7 +35,6 @@ Implementation steps:
 
 ## Required
 
-- [Delete native egui app, vcam crates, packaging, and desktop dependencies](/quest/m0/retire-desktop/delete-desktop-app.md) - deletes `packaging/`, `rs/moq-studio-camera`, desktop `build.rs`/`vcam`, and desktop packaging workflows so `git grep` for `kixel.live`/`live.kixel` can reach zero hits
 - [Drop CEF, OS capture, grants, and per-source tracks from moq-scene](/quest/m0/scene/drop-cef-capture-and-publish.md) - removes the `live.kixel.studio` identifier in `rs/moq-scene/src/publish.rs`
 
 ## Closes

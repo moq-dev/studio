@@ -2,7 +2,7 @@
 //! program's own copy path, for a new show's canvas and the go-live sheet's
 //! check.
 
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -94,30 +94,8 @@ fn smooth(encodings: &[Encoding]) -> bool {
 /// Fails when any cannot open its encoder, as a hardware encoder at its
 /// session cap cannot, since going live would not send it either.
 pub(crate) async fn probe(gpu: engine::Gpu, canvases: &[Canvas]) -> Result<Vec<Encoding>, String> {
-	probe_until(gpu, canvases, &|| false).await
-}
-
-/// [`probe`] beside `engine`'s show, given up between frames once the engine
-/// stops or `unwanted` says so. It holds the engine until the last of its GPU
-/// and encoder work is done, so [`release`](engine::Engine::release) waits for
-/// it rather than let the process exit under it.
-pub(crate) async fn check(
-	engine: Arc<engine::Engine>,
-	canvases: &[Canvas],
-	unwanted: impl Fn() -> bool,
-) -> Result<Vec<Encoding>, String> {
-	probe_until(engine.gpu().clone(), canvases, &|| engine.is_stopped() || unwanted()).await
-}
-
-/// [`probe`] until `cancelled`, asked before each encoder opens and before
-/// each frame.
-async fn probe_until(
-	gpu: engine::Gpu,
-	canvases: &[Canvas],
-	cancelled: &dyn Fn() -> bool,
-) -> Result<Vec<Encoding>, String> {
 	let picture = Picture::new(&gpu, canvases)?;
-	probe_together(&gpu, &picture, canvases, cancelled)
+	probe_together(&gpu, &picture, canvases)
 		.await
 		.map_err(|err| format!("{err:#}"))
 }
@@ -238,22 +216,12 @@ impl Lane {
 /// Open an encoder for each of `canvases` and time a burst through all of them
 /// at once: each frame is handed to every encode together, one thread each, as
 /// the compositor hands the program's encode threads theirs.
-async fn probe_together(
-	gpu: &engine::Gpu,
-	picture: &Picture,
-	canvases: &[Canvas],
-	cancelled: &dyn Fn() -> bool,
-) -> anyhow::Result<Vec<Encoding>> {
-	let wanted = || {
-		anyhow::ensure!(!cancelled(), "the encoder check was given up");
-		Ok(())
-	};
+async fn probe_together(gpu: &engine::Gpu, picture: &Picture, canvases: &[Canvas]) -> anyhow::Result<Vec<Encoding>> {
 	// Every exporter settles its encoder before any is timed. Each thread opens
 	// its session on frame 0 and holds it through the burst, as the program's
 	// encode threads do, so a refused one fails the check.
 	let mut lanes = Vec::new();
 	for canvas in canvases {
-		wanted()?;
 		lanes.push(Lane::open(gpu, *canvas).await?);
 	}
 	let budgets: Vec<Duration> = canvases.iter().map(|canvas| budget(*canvas)).collect();
@@ -292,7 +260,6 @@ async fn probe_together(
 			}
 		};
 		let frames = time(&budgets, |index| {
-			wanted()?;
 			let handed = kio::clock::now();
 			for (feed, ..) in &workers {
 				feed.send((index, handed)).context("an encode thread ended")?;
@@ -542,7 +509,7 @@ mod tests {
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn times_every_canvas() {
-		let gpu = engine::Gpu::new(engine::Gpu::BACKENDS).await.expect("a GPU");
+		let gpu = engine::Gpu::new().await.expect("a GPU");
 		for canvas in [SMOOTH, Canvas::default()] {
 			let encodings = probe(gpu.clone(), &[canvas])
 				.await

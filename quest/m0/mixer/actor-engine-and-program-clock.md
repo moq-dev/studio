@@ -110,7 +110,6 @@ Implementation steps:
 
 ## Required
 
-- [Delete native egui app, vcam crates, packaging, and desktop dependencies](/quest/m0/retire-desktop/delete-desktop-app.md) - clears the legacy desktop `engine.rs` callers
 - [Drop CEF, OS capture, grants, and per-source tracks from moq-scene](/quest/m0/scene/drop-cef-capture-and-publish.md) - establishes the pure-headless `moq-scene` source API
 - [Simplify moq-scene Collection model for single-canvas per-source mixing](/quest/m0/scene/simplify-collection-model.md) - establishes the single-canvas, per-source audio `moq-scene` API
 

@@ -9,10 +9,8 @@ ignore = [
     # Studio uses it for durations. Even after migration, humantime-serde
     # and moq-tokio still depend on it.
     "RUSTSEC-2026-0542",
-    # A local peer can disconnect Studio's desktop D-Bus client with an
-    # unknown header. Studio runs no system-bus service. Remove this exception
-    # when ashpd 0.13, accesskit_unix 0.21 and secret-service 5.2 move from
-    # zbus ^5 to a patched version (>= 6.9.0). See moq-dev/studio#554.
+    # moq-scene still pulls in zbus 5 via optional PipeWire capture and
+    # ashpd. Remove this exception with that feature (moq-dev/studio#554).
     "RUSTSEC-2026-0724",
 ]
 
@@ -40,8 +38,6 @@ exceptions = [
     # moq-video's thumbnail encoder, which Studio does not use. Ship its notice
     # before using it (https://github.com/moq-dev/studio/issues/499).
     { name = "jpeg-encoder", allow = ["IJG"] },
-    # The fonts bundled with egui, as in moq/deny.toml.
-    { name = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
     # download-cef decompresses the CEF archive at build time.
     { name = "libbz2-rs-sys", allow = ["bzip2-1.0.6"] },
 ]
@@ -55,4 +51,3 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = ["https://github.com/moq-dev/wgpu"]

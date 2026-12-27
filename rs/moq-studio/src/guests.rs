@@ -35,8 +35,6 @@ use moq_net::Path;
 use moq_scene::{Collection, Draft, History, Item, Layer, Source};
 use url::Url;
 
-use crate::engine::Engine;
-
 /// The domain `.github/workflows/join.yml` deploys `js/studio` to.
 const JOIN_PAGE: &str = "https://join.studio.moq.dev/";
 
@@ -148,7 +146,7 @@ impl Config {
 			.join_page
 			.clone()
 			.unwrap_or_else(|| Url::parse(JOIN_PAGE).expect("the default join page is a URL"));
-		let connect = connect.context("guests join through the relay; set one in Settings, Destinations")?;
+		let connect = connect.context("guests need a relay address")?;
 		let removals = key.with_extension("guests.toml");
 		let key = moq_auth::Key::from_file(key).with_context(|| format!("reading the room key {}", key.display()))?;
 		let expiry = self.guest_expiry.map_or(DEFAULT_EXPIRY, Duration::from);
@@ -162,13 +160,6 @@ impl Config {
 fn replace(path: &StdPath, text: &str) -> anyhow::Result<()> {
 	crate::autosave::write_file(path, text).with_context(|| format!("writing {}", path.display()))?;
 	Ok(())
-}
-
-/// Generate and exclusively persist a scoped ES256 room key in app storage.
-/// The filename includes a random ID so two shows using the same room never collide.
-pub fn generate_room_key(room: &str, relay: &Url) -> anyhow::Result<PathBuf> {
-	let data = crate::data_dir().context("this system has no app storage for room keys")?;
-	generate_room_key_at(&data, room, relay)
 }
 
 /// Preserve removed-guest state while rotating a room key.
@@ -187,7 +178,8 @@ fn carry_removal_file(from: &StdPath, to: &StdPath) -> anyhow::Result<()> {
 	}
 }
 
-fn generate_room_key_at(data: &StdPath, room: &str, relay: &Url) -> anyhow::Result<PathBuf> {
+/// Generate and exclusively persist a scoped ES256 room key under `data`.
+pub fn generate_room_key_at(data: &StdPath, room: &str, relay: &Url) -> anyhow::Result<PathBuf> {
 	let room_path = Path::new(room).context("invalid room")?;
 	anyhow::ensure!(!room_path.is_empty(), "the room needs a path");
 	let keys = data.join("keys");
@@ -839,40 +831,7 @@ fn check_scope(key: &moq_auth::Key, room: &Path) -> anyhow::Result<()> {
 	Ok(())
 }
 
-/// Follow `room`'s announcements in `origin`, scoped to it, until the engine
-/// leaves it, adding each guest's broadcasts as sources.
-pub async fn run(engine: Arc<Engine>, room: Arc<Room>, origin: moq_net::origin::Consumer) {
-	let mut announced = origin.announced();
-	while let Some(event) = announced.next().await {
-		use moq_net::announce::Event;
-		let (announce, online) = match event {
-			Event::Present(announce) => (announce, true),
-			Event::Absent(announce) => (announce, false),
-			_ => continue,
-		};
-		let path = announce.prefix;
-		let mut state = engine.state.lock().unwrap();
-		if let Some((name, source)) = room.observe(&path, online, state.collection(), state.history()) {
-			// Not the host's edit, so it stays out of what they undo and redo.
-			// It is in no scene or audio scene, so the guest reaches the
-			// program only once the host places them or puts their sound in an
-			// audio scene.
-			let mut draft = state.collection().draft(format!("Add guest `{name}`"));
-			let added = draft
-				.set_source(&name, Some(source))
-				.map_err(anyhow::Error::from)
-				.and_then(|()| state.apply_outside(draft));
-			match added {
-				Ok(()) => tracing::info!(source = %name, %path, "a guest joined"),
-				Err(err) => tracing::error!(source = %name, error = format!("{err:#}"), "cannot add a guest"),
-			}
-		}
-	}
-	tracing::warn!("the room's announcements ended");
-}
-
-/// A room ready for the engine to [join](Engine::join), with the studio's
-/// session in it, which renews its guests' tokens.
+/// A room with its session for renewing guest tokens.
 pub struct Joining {
 	pub(crate) room: Arc<Room>,
 	pub(crate) renewal: Option<Renewal>,
@@ -943,7 +902,7 @@ impl Renewal {
 			.with_credentials(vec![token.try_into()?]);
 		let origin = moq_tokio::origin::spawn();
 		let connection = client.with_publisher(&origin).connect(room.url.clone());
-		let endpoint = crate::engine::air::endpoint(&room.url);
+		let endpoint = room.url.origin().ascii_serialization();
 		crate::health::report_failed_dial("joining the guests' room", endpoint, connection.monitor());
 		let _ = room.session.set(connection.monitor());
 		let _ = room.origin.set(origin.clone());

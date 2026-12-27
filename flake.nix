@@ -1,8 +1,8 @@
 {
-  description = "kixel.live Studio: a native streaming studio over Media over QUIC";
+  description = "MoQ Studio headless GPU mixer and web studio";
 
   # moq caches shared tools, and our nix-cache workflow publishes the Linux
-  # dev shells (including CEF) to Quest.
+  # dev shell to Quest.
   nixConfig = {
     extra-substituters = [
       "https://nix.moq.dev"
@@ -63,104 +63,11 @@
             ];
           };
 
-          # Libraries the window opens at runtime rather than links: winit
-          # dlopens X11, Wayland, and xkbcommon, and wgpu dlopens the Vulkan
-          # loader and libva. Outside NixOS a Nix-built binary cannot find the
-          # host's.
-          runtimeLibs = lib.optionals isLinux (
-            with pkgs;
-            [
-              vulkan-loader
-              libva
-              libxkbcommon
-              wayland
-              libx11
-              libxcursor
-              libxi
-              libxrandr
-            ]
-          );
-
-          # CEF for browser sources (`cef` feature), at the version the `cef`
-          # crate in Cargo.lock binds: bump them together. cef-dll-sys builds
-          # its wrapper from this instead of downloading CEF, and a dev build
-          # loads libcef.so from it. Patched like nixpkgs' cef-binary, whose
-          # install step expects GL libraries this release no longer ships.
-          cefArchive = {
-            x86_64-linux = {
-              name = "cef_binary_156.0.15+gcf671c0+chromium-156.0.8078.80_linux64_minimal";
-              hash = "sha256-aHP5dbsEcxZoDqGDmYDtW9TDPIzUzkV2HJQhGFZgU4g=";
-              sha1 = "09235427222e026a4f34399742df27c5d98a4f8a";
-            };
-            aarch64-linux = {
-              name = "cef_binary_156.0.15+gcf671c0+chromium-156.0.8078.80_linuxarm64_minimal";
-              hash = "sha256-gGZjqeyiqPe+GFSAzn53nFhktc3VK9d0iQU72xkz/rg=";
-              sha1 = "85602db8e813ad824b45ae54218476aa3d91d561";
-            };
-          };
-          cef = lib.optionalAttrs isLinux (
-            let
-              archive = cefArchive.${system};
-            in
-            pkgs.stdenv.mkDerivation {
-              pname = "cef";
-              version = "156.0.15";
-              src = pkgs.fetchurl {
-                url = "https://cef-builds.spotifycdn.com/${lib.escapeURL archive.name}.tar.bz2";
-                inherit (archive) hash;
-              };
-              nativeBuildInputs = [ pkgs.autoPatchelfHook ];
-              buildInputs = with pkgs; [
-                alsa-lib
-                at-spi2-atk
-                at-spi2-core
-                atk
-                cairo
-                cups
-                dbus
-                expat
-                glib
-                gtk3
-                libdrm
-                libgbm
-                libx11
-                libxcb
-                libxcomposite
-                libxdamage
-                libxext
-                libxfixes
-                libxkbcommon
-                libxrandr
-                libxshmfence
-                nspr
-                nss
-                pango
-                stdenv.cc.cc
-              ];
-              # libEGL, which libcef.so opens at run time rather than links:
-              # without it the GPU process cannot start, and pages paint in
-              # memory. runtimeDependencies would reach only executables.
-              appendRunpaths = [ "${lib.getLib pkgs.libGL}/lib" ];
-              dontStrip = true;
-              installPhase = ''
-                runHook preInstall
-                mkdir $out
-                cp -r Release/. Resources/. CMakeLists.txt cmake include libcef_dll $out/
-                # cef-dll-sys copies every file here beside the binaries, where
-                # the studio loads the Vulkan loader first and ANGLE looks for
-                # nowhere else. CEF's own finds no NixOS driver; this one does.
-                # Copied, since mbx caches nothing that links from a directory
-                # with a symlink out of it, which is every crate above CEF, or
-                # with over 2 GiB in it, which is libcef.so's debug info on
-                # arm64.
-                cp -fL ${lib.getLib pkgs.vulkan-loader}/lib/libvulkan.so.1 $out/libvulkan.so.1
-                $STRIP --strip-debug $out/libcef.so
-                # What cef-dll-sys checks the version against.
-                echo '{"type":"minimal","name":"${archive.name}.tar.bz2","sha1":"${archive.sha1}"}' > $out/archive.json
-                runHook postInstall
-              '';
-            }
-          );
+          # wgpu and the encoder load these libraries at runtime.
+          runtimeLibs = lib.optionals isLinux [
+            pkgs.vulkan-loader
+            pkgs.libva
+          ];
 
           # The VA-API drivers the shell offers libva on a non-NixOS AMD or Intel
           # host, beside each other so libva picks the one for each render node:
@@ -186,65 +93,30 @@
             else
               null;
 
-          # Where the shell's libasound looks for PCM plugins. ALSA's default
-          # device is a plugin on any desktop running a sound server, and the
-          # shell's alsa-lib only searches its own store path, so without this
-          # the default device fails to open. ALSA_PLUGIN_DIR takes one
-          # directory, hence the join.
-          alsaPlugins = pkgs.symlinkJoin {
-            name = "studio-alsa-plugins";
-            paths = [
-              pkgs.alsa-plugins
-              pkgs.pipewire
-            ];
-          };
-
           studioShell = pkgs.mkShell {
-            packages =
-              with pkgs;
-              [
-                rust-toolchain
-                just
-                git
-                jq
-                cmake
-                nasm
-                # cef-dll-sys builds CEF's C++ wrapper with Ninja.
-                ninja
-                pkg-config
-                # libclang for PipeWire's bindgen build.
-                rustPlatform.bindgenHook
-                # packaging/macos/dmg.sh makes a venv with python3. On macOS,
-                # /usr/bin/python3 is an xcrun shim that fails under this
-                # shell's SDK.
-                python3
-                cargo-nextest
-                cargo-deny
+            packages = with pkgs; [
+              rust-toolchain
+              just
+              git
+              jq
+              cmake
+              nasm
+              pkg-config
+              cargo-nextest
+              cargo-deny
 
-                # The join page: install, lint, type-check, test, and build.
-                bun
+              # The web studio: install, lint, type-check, test, and build
+              # (`moq/js/libav/stage.ts` uses `python3` for its build lock).
+              bun
+              python3
 
-                # cwebp: `just shots` PNGs to the lossy WebP UI PRs host.
-                libwebp
-
-                # `just check` lints.
-                shellcheck
-                shfmt
-                actionlint
-                taplo
-                nixfmt
-              ]
-              ++ lib.optionals isLinux [
-                # cpal's alsa-sys links libasound for the `capture` feature.
-                alsa-lib
-                # moq-video's and moq-audio's `pipewire` features link libpipewire.
-                pipewire
-                # A real compositor for the window's frame times with no
-                # display (`WLR_BACKENDS=headless sway`), and its screenshots.
-                # `--control` drives the window there, so no input tool.
-                sway
-                grim
-              ];
+              # `just check` lints.
+              shellcheck
+              shfmt
+              actionlint
+              taplo
+              nixfmt
+            ];
 
             shellHook = ''
               # `nix develop` points TMPDIR at a fresh nix-shell.* dir that it
@@ -278,14 +150,8 @@
               # libvulkan_radeon.so wants the host's libdrm and libLLVM, and
               # Fedora's Mesa leaves out the H.264 and H.265 encoders anyway.
               # An AMD or Intel GPU, read from the render nodes, gets the
-              # flake's Mesa for Vulkan, VA-API, GBM, and EGL (the last two
-              # for Sway's renderer) instead. NixOS has /run/opengl-driver,
-              # and an NVIDIA host its own driver, so both keep what they
-              # have, as does anything the caller already set
-              # (`VK_ICD_FILENAMES` and `__EGL_VENDOR_LIBRARY_DIRS` too, which
-              # `VK_DRIVER_FILES` and `__EGL_VENDOR_LIBRARY_FILENAMES` would
-              # outrank). The Flatpak manifest unsets those that `flatpak run`
-              # would pass on, so add any new one there.
+              # flake's Mesa for Vulkan and VA-API. Keep the host drivers
+              # on NixOS and NVIDIA hosts, and respect caller overrides.
               if [ ! -e /run/opengl-driver ] && [ ! -d /sys/module/nvidia ]; then
                 icd=
                 for vendor in /sys/class/drm/renderD*/device/vendor; do
@@ -302,16 +168,12 @@
                   # cannot open, and log a loader error for each.
                   export VK_IMPLICIT_LAYER_PATH=''${VK_IMPLICIT_LAYER_PATH-${pkgs.mesa}/share/vulkan/implicit_layer.d}
                   export LIBVA_DRIVERS_PATH=''${LIBVA_DRIVERS_PATH-${vaDrivers}}
-                  export GBM_BACKENDS_PATH=''${GBM_BACKENDS_PATH-${pkgs.mesa}/lib/gbm}
-                  [ -n "''${__EGL_VENDOR_LIBRARY_DIRS-}" ] || export __EGL_VENDOR_LIBRARY_FILENAMES=''${__EGL_VENDOR_LIBRARY_FILENAMES-${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json}
                 fi
                 unset icd vendor
               fi
             '';
 
             env = lib.optionalAttrs isLinux {
-              ALSA_PLUGIN_DIR = "${alsaPlugins}/lib/alsa-lib";
-              CEF_PATH = "${cef}";
               LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
               MESA_LVP_ICD = "${lavapipeIcd}/lvp_icd.json";
               # Without it, stdenv links every binary with an RPATH to
@@ -323,13 +185,11 @@
         in
         {
           devShells.default = studioShell;
-          devShells.no-cef = studioShell.overrideAttrs (prev: {
-            env = removeAttrs prev.env [ "CEF_PATH" ];
-            # Also clear the value inherited when entering from the default shell.
-            shellHook = prev.shellHook + "\nunset CEF_PATH\n";
-          });
           devShells.join = pkgs.mkShellNoCC {
-            packages = [ pkgs.bun ];
+            packages = [
+              pkgs.bun
+              pkgs.python3
+            ];
           };
 
           formatter = pkgs.nixfmt-tree;

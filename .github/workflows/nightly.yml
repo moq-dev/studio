@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       measure:
-        description: Run all or comma-separated suite ids without recording results. Empty runs a batch.
+        description: Use render or all to measure without recording results. Empty runs a batch.
         type: string
         default: ""
 
@@ -27,53 +27,13 @@ jobs:
       contents: read
       actions: write # Only to cancel this run when no suite is due.
     with:
-      # All seven suites are batch tier. Weekly work would need its own clock.
-      suites: &suites '["render","v4l2loopback","macos","windows","flatpak","macos-app","windows-installer"]'
-      # Both Rust suites check the same team ID in the camera plists.
-      # Only macOS needs to rerun that assertion for a plist-only change.
+      suites: &suites '["render"]'
       paths: |
         {
           "render": [
             ".github/workflows/nightly.yml", ".github/workflows/software-render.yml",
             "Cargo.toml", "Cargo.lock", ".cargo/", ".gitmodules", "moq", "rs/", "rust-toolchain.toml",
-            "justfile", ".config/nextest.toml", "packaging/live.kixel.studio.svg",
-            "flake.nix", "flake.lock", "sh/pipewire-session.sh"
-          ],
-          "v4l2loopback": [
-            ".github/workflows/nightly.yml", ".github/workflows/v4l2loopback.yml",
-            "Cargo.toml", "Cargo.lock", ".cargo/", ".gitmodules", "moq", "rs/*/Cargo.toml", "rs/moq-studio-v4l2/",
-            "rust-toolchain.toml", "justfile", ".config/nextest.toml"
-          ],
-          "macos": [
-            ".github/workflows/nightly.yml", ".github/workflows/macos-check.yml",
-            "Cargo.toml", "Cargo.lock", ".cargo/", ".gitmodules", "moq", "rs/", "rust-toolchain.toml",
-            "justfile", ".config/nextest.toml", "packaging/live.kixel.studio.svg",
-            "clippy.toml", "sh/check-ignored-tests.sh", "packaging/macos/install-ninja.sh",
-            "packaging/macos/Camera.plist", "packaging/macos/camera.entitlements.plist"
-          ],
-          "windows": [
-            ".github/workflows/nightly.yml", ".github/workflows/windows-build.yml",
-            "Cargo.toml", "Cargo.lock", ".cargo/", ".gitmodules", "moq", "rs/", "rust-toolchain.toml",
-            "justfile", ".config/nextest.toml", "packaging/live.kixel.studio.svg",
-            "clippy.toml", "sh/check-ignored-tests.sh"
-          ],
-          "flatpak": [
-            ".github/workflows/nightly.yml", ".github/workflows/flatpak-cached.yml",
-            ".github/workflows/flatpak.yml", ".github/actions/flatpak-bundle/",
-            "Cargo.toml", "Cargo.lock", ".cargo/", ".gitmodules", "moq", "rs/", "rust-toolchain.toml",
-            "packaging/live.kixel.studio.svg", "packaging/recording.sh", "packaging/flatpak/"
-          ],
-          "macos-app": [
-            ".github/workflows/nightly.yml", ".github/workflows/macos-cached.yml",
-            ".github/workflows/macos.yml", ".github/actions/macos-bundle/",
-            "Cargo.toml", "Cargo.lock", ".cargo/", ".gitmodules", "moq", "rs/", "rust-toolchain.toml",
-            "packaging/live.kixel.studio.svg", "packaging/recording.sh", "packaging/macos/"
-          ],
-          "windows-installer": [
-            ".github/workflows/nightly.yml", ".github/workflows/windows-cached.yml",
-            ".github/workflows/windows.yml", ".github/actions/windows-installer/",
-            "Cargo.toml", "Cargo.lock", ".cargo/", ".gitmodules", "moq", "rs/", "rust-toolchain.toml",
-            "packaging/live.kixel.studio.svg", "packaging/windows/"
+            "justfile", ".config/nextest.toml", "flake.nix", "flake.lock"
           ]
         }
 
@@ -105,70 +65,15 @@ jobs:
     if: >-
       !cancelled() && contains(fromJSON(needs.batch.outputs.pending || needs.measure.outputs.pending || '[]'), 'render')
     uses: ./.github/workflows/software-render.yml
-    permissions: &cached
+    permissions:
       contents: read
       id-token: write
-    with: &mode
+    with:
       mode: ${{ inputs.measure && 'measure' || 'batch' }}
 
-  v4l2loopback:
-    name: v4l2loopback camera
-    needs: [batch, measure]
-    if: >-
-      !cancelled() && contains(fromJSON(needs.batch.outputs.pending || needs.measure.outputs.pending || '[]'), 'v4l2loopback')
-    uses: ./.github/workflows/v4l2loopback.yml
-    permissions: *cached
-    with: *mode
-
-  macos:
-    name: macOS
-    needs: [batch, measure]
-    if: >-
-      !cancelled() && contains(fromJSON(needs.batch.outputs.pending || needs.measure.outputs.pending || '[]'), 'macos')
-    uses: ./.github/workflows/macos-check.yml
-    permissions: *cached
-    with: *mode
-
-  windows:
-    name: Windows build
-    needs: [batch, measure]
-    if: >-
-      !cancelled() && contains(fromJSON(needs.batch.outputs.pending || needs.measure.outputs.pending || '[]'), 'windows')
-    uses: ./.github/workflows/windows-build.yml
-    permissions: *cached
-    with: *mode
-
-  flatpak:
-    name: Flatpak
-    needs: [batch, measure]
-    if: >-
-      !cancelled() && contains(fromJSON(needs.batch.outputs.pending || needs.measure.outputs.pending || '[]'), 'flatpak')
-    uses: ./.github/workflows/flatpak-cached.yml
-    permissions: *cached
-    with: *mode
-
-  macos-app:
-    name: macOS app
-    needs: [batch, measure]
-    if: >-
-      !cancelled() && contains(fromJSON(needs.batch.outputs.pending || needs.measure.outputs.pending || '[]'), 'macos-app')
-    uses: ./.github/workflows/macos-cached.yml
-    permissions: *cached
-    with: *mode
-
-  windows-installer:
-    name: Windows installer
-    needs: [batch, measure]
-    if: >-
-      !cancelled() && contains(fromJSON(needs.batch.outputs.pending || needs.measure.outputs.pending || '[]'), 'windows-installer')
-    uses: ./.github/workflows/windows-cached.yml
-    permissions: *cached
-    with: *mode
-
-  # Reusable workflow results include all legs (both render jobs and both
-  # Flatpak architectures). Never turn a skipped or cancelled suite green.
+  # Never turn a skipped or cancelled run green.
   verdicts:
-    needs: [batch, render, v4l2loopback, macos, windows, flatpak, macos-app, windows-installer]
+    needs: [batch, render]
     if: >-
       !cancelled() && github.event_name == 'schedule' &&
       needs.batch.result == 'success' && needs.batch.outputs.pending != '[]'

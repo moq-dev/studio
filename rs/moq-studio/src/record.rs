@@ -10,9 +10,7 @@
 //! included, as it arrives through the origin the studio subscribes through,
 //! copied without a re-encode. Each file is an MP4 that plays while it
 //! grows, so a crash still leaves a playable file, and becomes a regular MP4
-//! when the recording stops. A sidecar marks each file while it is written, so
-//! the next launch finds one a crash left unfinished and repairs it (see
-//! [`repair`]).
+//! when the recording stops.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -28,10 +26,7 @@ use moq_mux::container::mp4;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 
-use crate::recording_name::{self, UNFINISHED};
-
-mod repair;
-pub use repair::{Repair, Repaired};
+use crate::recording_name;
 
 /// How far a file may fall behind the broadcast before it skips ahead: only a
 /// disk stalled this long loses media, and the studio never holds more for it.
@@ -71,8 +66,6 @@ pub struct Recorder {
 	/// Whether the studio is closing, which no recording starts after. Set and
 	/// read under `session`.
 	closed: AtomicBool,
-	/// The recordings found unfinished in `dir` at launch.
-	repairs: repair::Repairs,
 }
 
 struct Session {
@@ -92,9 +85,6 @@ struct File {
 	path: PathBuf,
 	/// `None` while it is being written.
 	finished: Mutex<Option<Finished>>,
-	/// Marks the file unfinished until it is a regular MP4 or removed. A file
-	/// that fails before then keeps it, so the next launch repairs it.
-	marker: Mutex<Option<Marker>>,
 }
 
 /// How a file ended.
@@ -105,12 +95,11 @@ pub enum Finished {
 	/// Nothing reached it before the recording stopped, so it was removed.
 	Empty,
 	/// Writing stopped early. A file that holds anything still plays as far as
-	/// it got, as a fragmented MP4 unless it finished, and one left unfinished
-	/// keeps its marker, so the next launch repairs it.
+	/// it got, as a fragmented MP4 unless it finished.
 	Failed(String),
 }
 
-/// A recording, for the record button and Health.
+/// Status of the current or most recent recording.
 pub struct Status {
 	pub started: Instant,
 	/// Asked to stop, and finishing its files.
@@ -150,8 +139,7 @@ impl Drop for Moving<'_> {
 
 impl Recorder {
 	/// Record what `inputs` names into `dir`, naming each file after the
-	/// `scenes` file, and repair in the background each file in `dir` a crash
-	/// left unfinished.
+	/// `scenes` file.
 	///
 	/// Call inside the tokio runtime the recordings write on.
 	pub fn new(inputs: Inputs, dir: &Path, scenes: &Path) -> anyhow::Result<Self> {
@@ -172,7 +160,6 @@ impl Recorder {
 			sources,
 			origin,
 			broadcasts: watch::channel(BTreeMap::new()).0,
-			repairs: repair::Repairs::start(&dir, &runtime),
 			dir: Mutex::new(dir),
 			name,
 			runtime,
@@ -182,32 +169,13 @@ impl Recorder {
 		})
 	}
 
-	/// A recorder into `dir` with nothing to record, for tests of what
-	/// moves it. Call inside a tokio runtime.
-	#[cfg(test)]
-	pub fn idle(dir: &Path) -> Self {
-		let source = || {
-			let origin = moq_tokio::origin::spawn();
-			moq_mux::Source::new(origin.consume(), moq_net::broadcast::Info::new().produce().consume())
-		};
-		let inputs = Inputs {
-			program: source(),
-			sources: source(),
-			origin: moq_tokio::origin::spawn().consume(),
-		};
-		Self::new(inputs, dir, Path::new("show.toml")).expect("an idle recorder")
-	}
-
 	/// The directory recordings go to.
 	pub fn dir(&self) -> PathBuf {
 		self.dir.lock().unwrap().clone()
 	}
 
-	/// Start moving the directory to `dir`, such as while the settings
-	/// naming it are written. Refused while a recording is under way, whose
-	/// unfinished file the next launch repairs only in the directory then
-	/// set. No recording starts until the move finishes or is dropped, nor
-	/// does another move.
+	/// Block new recordings while changing the recording directory. An active
+	/// recording keeps its directory until its last file has finished.
 	pub fn moving(&self, dir: &Path) -> anyhow::Result<Moving<'_>> {
 		let dir = std::path::absolute(dir)?;
 		// The lock `start` checks under, held only for the check, so a slow
@@ -219,8 +187,7 @@ impl Recorder {
 		);
 		anyhow::ensure!(
 			*self.dir.lock().unwrap() == dir || session.as_ref().is_none_or(|session| *session.done.borrow()),
-			"a recording is under way: stop it before moving the folder, so a crash leaves it where the next \
-			 launch repairs it"
+			"a recording is under way: stop it before moving the folder"
 		);
 		self.moving.store(true, Ordering::Relaxed);
 		Ok(Moving { recorder: self, dir })
@@ -268,15 +235,15 @@ impl Recorder {
 		// Here so a directory that cannot take it fails the starting action.
 		let dir = self.dir();
 		std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-		let (stem, path, file, marker) = loop {
+		let (stem, path, file) = loop {
 			let token = recording_name::token();
 			let stem = show.program(&stamp, token);
 			let path = dir.join(recording_name::segment(&stem, 1));
-			if let Some((file, marker)) = create_marked(&path)? {
-				break (stem, path, file, marker);
+			if let Some(file) = create_new(&path)? {
+				break (stem, path, file);
 			}
 		};
-		let program = Arc::new(File::new(path, Some(marker)));
+		let program = Arc::new(File::new(path));
 		let files: Files = Arc::new(Mutex::new(vec![program.clone()]));
 		let stop = Arc::new(watch::channel(false).0);
 		let closing = kio::Producer::new(false);
@@ -355,16 +322,6 @@ impl Recorder {
 		let _ = done.wait_for(|done| *done).await;
 	}
 
-	/// Each recording found unfinished at launch, and how its repair went.
-	pub fn repairs(&self) -> Vec<Repair> {
-		self.repairs.list()
-	}
-
-	/// Wait until every repair started at launch has ended.
-	pub async fn repaired(&self) {
-		self.repairs.done().await;
-	}
-
 	/// The recording in progress, or the last one, or `None` before the first.
 	pub fn status(&self) -> Option<Status> {
 		let session = self.session.lock().unwrap();
@@ -386,18 +343,10 @@ impl Recorder {
 }
 
 impl File {
-	fn new(path: PathBuf, marker: Option<Marker>) -> Self {
+	fn new(path: PathBuf) -> Self {
 		Self {
 			path,
 			finished: Mutex::new(None),
-			marker: Mutex::new(marker),
-		}
-	}
-
-	/// The file is a regular MP4, or removed, so nothing is left to repair.
-	fn settle(&self) {
-		if let Some(marker) = self.marker.lock().unwrap().take() {
-			marker.clear();
 		}
 	}
 
@@ -407,10 +356,6 @@ impl File {
 			Finished::Failed(format!("{err:#}"))
 		});
 		*self.finished.lock().unwrap() = Some(finished);
-		// Nothing writes the file any more, so let go of the lock of a marker a
-		// failure left, keeping the marker, and another studio's launch may
-		// repair the file while this one still runs.
-		drop(self.marker.lock().unwrap().take());
 	}
 }
 
@@ -717,8 +662,8 @@ impl Run {
 			create_segment(&self.dir, stem, segments.entry(stem.to_string()).or_default())
 		};
 		match created {
-			Ok((path, file, marker)) => {
-				let entry = Arc::new(File::new(path, Some(marker)));
+			Ok((path, file)) => {
+				let entry = Arc::new(File::new(path));
 				self.files.lock().unwrap().push(entry.clone());
 				Some((entry, tokio::fs::File::from_std(file)))
 			}
@@ -731,7 +676,7 @@ impl Run {
 
 	/// List the file named `stem` as failed with `err` before it was created.
 	fn fail(&self, stem: &str, err: anyhow::Error) {
-		let entry = File::new(self.dir.join(recording_name::segment(stem, 1)), None);
+		let entry = File::new(self.dir.join(recording_name::segment(stem, 1)));
 		entry.finish(Err(err));
 		self.files.lock().unwrap().push(Arc::new(entry));
 	}
@@ -782,111 +727,26 @@ impl Run {
 }
 
 /// Create the next segment, skipping filenames already present on disk.
-fn create_segment(dir: &Path, stem: &str, last: &mut u32) -> anyhow::Result<(PathBuf, std::fs::File, Marker)> {
+fn create_segment(dir: &Path, stem: &str, last: &mut u32) -> anyhow::Result<(PathBuf, std::fs::File)> {
 	std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
 	let mut number = *last;
 	loop {
 		number = number.checked_add(1).context("every further segment number is taken")?;
 		let path = dir.join(recording_name::segment(stem, number));
-		if let Some((file, marker)) = create_marked(&path)? {
+		if let Some(file) = create_new(&path)? {
 			*last = number;
-			return Ok((path, file, marker));
+			return Ok((path, file));
 		}
 	}
 }
 
-/// Mark an unused path unfinished before creating its file.
-fn create_marked(path: &Path) -> anyhow::Result<Option<(std::fs::File, Marker)>> {
-	let Some(marker) = Marker::create(path)? else {
-		return Ok(None);
-	};
+/// Reserve a recording name atomically. Only collisions allow another name.
+fn create_new(path: &Path) -> anyhow::Result<Option<std::fs::File>> {
 	match std::fs::File::create_new(path) {
-		Ok(file) => Ok(Some((file, marker))),
-		Err(err) => {
-			marker.clear();
-			match err.kind() {
-				std::io::ErrorKind::AlreadyExists => Ok(None),
-				_ => Err(err).with_context(|| format!("cannot create {}", path.display())),
-			}
-		}
+		Ok(file) => Ok(Some(file)),
+		Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+		Err(err) => Err(err).with_context(|| format!("cannot create {}", path.display())),
 	}
-}
-
-/// The sidecar `<name>.mp4.unfinished` beside a file being recorded, until the file
-/// is a regular MP4 or removed. A crash leaves it, which tells the next launch
-/// to repair the file. Its lock, held while recording, tells a launch apart
-/// from another studio still recording into the same directory.
-struct Marker {
-	path: PathBuf,
-	/// Holds the lock; closing it releases the lock.
-	file: std::fs::File,
-}
-
-impl Marker {
-	/// Mark the recording at `path`, created next, unfinished, or `None` when
-	/// the name is taken: a marker is already there, or a launch claimed this
-	/// one before it was locked.
-	///
-	/// Locked before the recording exists, so a launch that claims it first
-	/// finds no recording and removes it rather than repairing a live one.
-	fn create(path: &Path) -> anyhow::Result<Option<Self>> {
-		let path = marker(path);
-		let file = match std::fs::File::create_new(&path) {
-			Ok(file) => file,
-			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Ok(None),
-			Err(err) => return Err(err).with_context(|| format!("cannot create {}", path.display())),
-		};
-		match file.try_lock() {
-			Ok(()) => {}
-			// A launch holds it, and removes it once it finds no recording.
-			Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
-			// A file system without locks still marks the file; only another studio
-			// recording into the same directory as it launches goes unnoticed.
-			Err(std::fs::TryLockError::Error(err)) => {
-				tracing::warn!(path = %path.display(), error = %err, "cannot lock a recording's marker");
-			}
-		}
-		// A launch that held it before it was locked removed it, and another
-		// recording may have marked the same name since.
-		if !Self::named(&path, &file)? {
-			return Ok(None);
-		}
-		Ok(Some(Self { path, file }))
-	}
-
-	/// Whether `path` still names `file`, which is locked, rather than a marker
-	/// created there after it was removed. Whoever removes a marker holds its
-	/// lock first, so the answer stands while the lock is held. Compares file
-	/// identities rather than reading `path`, which Windows refuses while the
-	/// lock is held.
-	fn named(path: &Path, file: &std::fs::File) -> anyhow::Result<bool> {
-		let held = file.try_clone().and_then(same_file::Handle::from_file);
-		let held = held.with_context(|| format!("cannot identify {}", path.display()))?;
-		match same_file::Handle::from_path(path) {
-			Ok(named) => Ok(named == held),
-			Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-			Err(err) => Err(err).with_context(|| format!("cannot identify {}", path.display())),
-		}
-	}
-
-	/// Remove the marker, and only then let go of its lock, so a launch that
-	/// takes the lock next finds it gone.
-	fn clear(self) {
-		if let Err(err) = std::fs::remove_file(&self.path)
-			&& err.kind() != std::io::ErrorKind::NotFound
-		{
-			// The next launch finds the file finished or gone, and removes it.
-			tracing::warn!(path = %self.path.display(), error = %err, "cannot remove a recording's marker");
-		}
-		drop(self.file);
-	}
-}
-
-/// The marker of the recording at `path`.
-fn marker(path: &Path) -> PathBuf {
-	let mut name = path.as_os_str().to_owned();
-	name.push(UNFINISHED);
-	name.into()
 }
 
 /// What a file reads: a broadcast, and which of its tracks.
@@ -1032,7 +892,6 @@ async fn finish<S: Stream>(export: mp4::Export<S>, file: tokio::fs::File, entry:
 		return remove(file, entry).await;
 	};
 	apply(finish, file).await?;
-	entry.settle();
 	Ok(Finished::Saved)
 }
 
@@ -1055,7 +914,6 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
 async fn remove(file: tokio::fs::File, entry: &File) -> anyhow::Result<Finished> {
 	drop(file);
 	tokio::fs::remove_file(&entry.path).await?;
-	entry.settle();
 	Ok(Finished::Empty)
 }
 
@@ -1731,10 +1589,7 @@ mod tests {
 		recorder.finish().await;
 	}
 
-	/// The folder stays put while a recording is under way, since a crash
-	/// leaves its file for the next launch to repair only where the folder
-	/// is then; once it is done, the folder moves, and only when the move
-	/// finishes, such as once the settings naming it are written.
+	/// A new directory takes effect only after a completed move between recordings.
 	#[tokio::test(start_paused = true)]
 	async fn the_folder_stays_while_recording() {
 		let dir = tempfile::tempdir().unwrap();
@@ -2188,177 +2043,6 @@ mod tests {
 		assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 	}
 
-	/// The names in `dir`, sorted.
-	fn names(dir: &Path) -> Vec<String> {
-		let mut names: Vec<_> = std::fs::read_dir(dir)
-			.unwrap()
-			.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-			.collect();
-		names.sort();
-		names
-	}
-
-	/// A recording a crash left unfinished, the program's file and each
-	/// source's, is repaired at the next launch into a regular MP4 beside it
-	/// holding what was written, leaving the original as it was, and only once.
-	/// One that finished before the crash removed its marker is left alone.
-	#[tokio::test(start_paused = true)]
-	async fn launch_repairs_a_crashed_recording() {
-		let dir = tempfile::tempdir().unwrap();
-		let crashed = tempfile::tempdir().unwrap();
-		let mut studio = Studio::new();
-		studio.add("mic");
-		studio.add("mic.repaired");
-		let recorder = studio.recorder(dir.path());
-		recorder.start(true).unwrap();
-		studio.play(Duration::from_secs(1)).await;
-
-		// What a crash leaves: each file as written so far, and its marker.
-		let names_while_recording = names(dir.path());
-		assert_eq!(names_while_recording.len(), 6, "{names_while_recording:?}");
-		for name in &names_while_recording {
-			std::fs::copy(dir.path().join(name), crashed.path().join(name)).unwrap();
-		}
-		recorder.finish().await;
-		assert!(
-			names(dir.path()).iter().all(|name| name.ends_with(".mp4")),
-			"a finished recording leaves no marker: {:?}",
-			names(dir.path())
-		);
-		// A file finished just before a crash, whose marker stayed.
-		let program = &recorder.status().unwrap().files[0].path;
-		std::fs::copy(program, crashed.path().join("finished.mp4")).unwrap();
-		std::fs::write(crashed.path().join("finished.mp4.unfinished"), b"").unwrap();
-
-		let originals: Vec<_> = names(crashed.path())
-			.into_iter()
-			.map(|name| {
-				let data = std::fs::read(crashed.path().join(&name)).unwrap();
-				(name, data)
-			})
-			.collect();
-		// A read-only original repairs too.
-		#[cfg(unix)]
-		for name in names(crashed.path()).iter().filter(|name| name.ends_with(".mp4")) {
-			use std::os::unix::fs::PermissionsExt;
-			let permissions = std::fs::Permissions::from_mode(0o444);
-			std::fs::set_permissions(crashed.path().join(name), permissions).unwrap();
-		}
-		let launch = studio.recorder(crashed.path());
-		kio::clock::timeout(Duration::from_secs(5), launch.repaired())
-			.await
-			.expect("the repairs end");
-
-		let repairs = launch.repairs();
-		assert_eq!(repairs.len(), 4);
-		assert_eq!(repairs[0].path, crashed.path().join("finished.mp4"));
-		assert_eq!(repairs[0].outcome, Some(Repaired::Finished));
-		for repair in &repairs[1..] {
-			let stem = repair.path.file_stem().unwrap().to_str().unwrap();
-			let expected = crashed.path().join(format!("{stem}.repaired.mp4"));
-			assert_eq!(repair.outcome, Some(Repaired::Saved(expected)));
-		}
-		for repair in &repairs[1..] {
-			let Some(Repaired::Saved(repaired)) = &repair.outcome else {
-				unreachable!();
-			};
-			let [(handler, duration)] = tracks(repaired).try_into().unwrap();
-			assert_eq!(handler, "soun");
-			assert!(
-				about(duration, Duration::from_secs(1)),
-				"{}: {duration:?}",
-				repaired.display()
-			);
-		}
-
-		// Each original is as it was, and only the repairs were added.
-		for (name, data) in &originals {
-			let path = crashed.path().join(name);
-			if name.ends_with(UNFINISHED) {
-				assert!(!path.exists(), "{name} is removed once repaired");
-			} else {
-				assert!(&std::fs::read(&path).unwrap() == data, "{name} is left as it was");
-			}
-		}
-		assert_eq!(names(crashed.path()).len(), originals.len() - 4 + 3);
-
-		// The next launch has nothing to repair.
-		let again = studio.recorder(crashed.path());
-		assert!(again.repairs().is_empty());
-	}
-
-	/// What else a launch may find: a file nothing reached and one that is no
-	/// recording each give up their marker, as does a marker whose file is
-	/// gone, and a file another studio is still recording is left alone.
-	#[tokio::test(start_paused = true)]
-	async fn launch_leaves_what_it_cannot_repair() {
-		let dir = tempfile::tempdir().unwrap();
-		let studio = Studio::new();
-		std::fs::write(dir.path().join("empty.mp4"), b"").unwrap();
-		std::fs::write(dir.path().join("empty.mp4.unfinished"), b"").unwrap();
-		std::fs::write(dir.path().join("junk.mp4"), b"not a recording").unwrap();
-		std::fs::write(dir.path().join("junk.mp4.unfinished"), b"").unwrap();
-		std::fs::write(dir.path().join("gone.mp4.unfinished"), b"").unwrap();
-		let (_, _file, _marker) = create_segment(dir.path(), "recording", &mut 0).unwrap();
-
-		let launch = studio.recorder(dir.path());
-		kio::clock::timeout(Duration::from_secs(5), launch.repaired())
-			.await
-			.expect("the repairs end");
-		let outcomes: Vec<_> = launch
-			.repairs()
-			.into_iter()
-			.map(|repair| {
-				(
-					repair.path.file_name().unwrap().to_string_lossy().into_owned(),
-					repair.outcome,
-				)
-			})
-			.collect();
-		let [(empty, Some(Repaired::Empty)), (junk, Some(Repaired::Failed(reason)))] = outcomes.as_slice() else {
-			panic!("{outcomes:?}");
-		};
-		assert_eq!([empty.as_str(), junk], ["empty.mp4", "junk.mp4"]);
-		assert!(reason.contains("not a recording the studio can repair"), "{reason}");
-		assert_eq!(
-			names(dir.path()),
-			["empty.mp4", "junk.mp4", "recording.mp4", "recording.mp4.unfinished"]
-		);
-	}
-
-	/// A file the launch cannot read keeps its marker, so the next launch tries
-	/// again, unlike one it reads and finds no recording in.
-	#[cfg(unix)]
-	#[tokio::test(start_paused = true)]
-	async fn a_repair_that_cannot_read_tries_again() {
-		use std::os::unix::fs::PermissionsExt;
-
-		let dir = tempfile::tempdir().unwrap();
-		let studio = Studio::new();
-		let path = dir.path().join("locked.mp4");
-		std::fs::write(&path, b"not a recording").unwrap();
-		std::fs::write(dir.path().join("locked.mp4.unfinished"), b"").unwrap();
-		let launch = async |mode| {
-			std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
-			let launch = studio.recorder(dir.path());
-			kio::clock::timeout(Duration::from_secs(5), launch.repaired())
-				.await
-				.expect("the repairs end");
-			let [repair] = launch.repairs().try_into().unwrap();
-			let Some(Repaired::Failed(reason)) = repair.outcome else {
-				panic!("{:?}", repair.outcome);
-			};
-			(reason, names(dir.path()))
-		};
-
-		let (reason, names) = launch(0o000).await;
-		assert!(reason.contains("cannot open"), "{reason}");
-		assert_eq!(names, ["locked.mp4", "locked.mp4.unfinished"]);
-		let (reason, names) = launch(0o644).await;
-		assert!(reason.contains("not a recording the studio can repair"), "{reason}");
-		assert_eq!(names, ["locked.mp4"]);
-	}
-
 	/// A long scene file or source name is cut, between characters, so every
 	/// file name fits, numbered ones included.
 	#[test]
@@ -2370,9 +2054,7 @@ mod tests {
 			let program = show.program(stamp, u128::MAX);
 			let source = recording_name::source(&program, &"é".repeat(300));
 			let (path, ..) = create_segment(dir.path(), &source, &mut (u32::MAX - 1)).unwrap();
-			let stem = path.file_stem().unwrap().to_str().unwrap();
-			let repaired = dir.path().join(recording_name::repair(stem, u32::MAX));
-			for path in [marker(&path), repaired, path, dir.path().join(format!("{program}.mp4"))] {
+			for path in [path, dir.path().join(format!("{program}.mp4"))] {
 				let name = path.file_name().unwrap().len();
 				assert!(name <= recording_name::MAX_NAME, "{name} bytes: {}", path.display());
 			}
@@ -2446,43 +2128,14 @@ mod tests {
 	fn a_taken_name_is_numbered() {
 		let dir = tempfile::tempdir().unwrap();
 		let (first, ..) = create_segment(dir.path(), "show", &mut 0).unwrap();
+		std::fs::write(&first, b"original").unwrap();
 		let (second, ..) = create_segment(dir.path(), "show", &mut 0).unwrap();
 		let (third, ..) = create_segment(dir.path(), "show", &mut 0).unwrap();
 		assert_eq!(first, dir.path().join("show.mp4"));
 		assert_eq!(second, dir.path().join("show (2).mp4"));
 		assert_eq!(third, dir.path().join("show (3).mp4"));
-	}
-
-	/// A marker already there, such as one a launch holds while it removes it,
-	/// takes its name too, so a new recording is never marked by a marker that
-	/// someone else may remove.
-	#[test]
-	fn a_taken_marker_is_numbered() {
-		let dir = tempfile::tempdir().unwrap();
-		let held = std::fs::File::create(dir.path().join("show.mp4.unfinished")).unwrap();
-		held.try_lock().unwrap();
-		let (path, _file, created) = create_segment(dir.path(), "show", &mut 0).unwrap();
-		assert_eq!(path, dir.path().join("show (2).mp4"));
-		assert_eq!(created.path, marker(&path));
-		assert_eq!(
-			names(dir.path()),
-			["show (2).mp4", "show (2).mp4.unfinished", "show.mp4.unfinished"]
-		);
-	}
-
-	/// A marker removed while its holder was not looking, and replaced by
-	/// another recording's at the same name, is no longer its holder's.
-	// Windows keeps a removed name taken while a handle to it is open.
-	#[cfg(unix)]
-	#[test]
-	fn a_replaced_marker_is_not_its_holders() {
-		let dir = tempfile::tempdir().unwrap();
-		let recording = dir.path().join("show.mp4");
-		let Marker { path, file } = Marker::create(&recording).unwrap().unwrap();
-		assert!(Marker::named(&path, &file).unwrap());
-		std::fs::remove_file(&path).unwrap();
-		let _other = Marker::create(&recording).unwrap().unwrap();
-		assert!(!Marker::named(&path, &file).unwrap());
+		assert_eq!(std::fs::read(first).unwrap(), b"original");
+		assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
 	}
 
 	/// Starting into a directory that cannot be created fails at once.

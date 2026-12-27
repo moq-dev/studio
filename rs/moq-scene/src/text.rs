@@ -12,7 +12,7 @@ use crate::Error;
 use crate::collection::Rgba;
 
 /// Noto Sans SemiBold, cut down to Latin, Greek, and Cyrillic by
-/// `sh/kit-assets.sh`, under the SIL Open Font License beside it.
+/// `sh/scene-font.sh`, under the SIL Open Font License beside it.
 static FACE: &[u8] = include_bytes!("../assets/NotoSans-SemiBold.ttf");
 
 static FONT: LazyLock<Font> = LazyLock::new(|| {

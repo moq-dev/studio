@@ -1,12 +1,11 @@
-kixel.live Studio: native GPU streaming studio compositing scenes (`rs/moq-scene`, UI-free wgpu compositor) and egui app (`rs/moq-studio`) over MoQ (`moq/` submodule).
+MoQ Studio is moving to a headless GPU mixer (`rs/moq-studio`) and a web studio for producers and guests (`js/studio`).
 
 # Required
 
-- Measure performance by frame time, GPU copies, and encoder load. Measure UI frame time under a real compositor (`WLR_BACKENDS=headless sway`), never Xvfb (which caps present at 12-25 fps on NVIDIA hosts).
-- Keep `moq-scene` UI-free (no egui types) so headless compositors and wasm can reuse it.
-- Defaults skip anything needing a system library (`capture`, `pipewire`, `vaapi`, `openh264`) or the CEF download (`cef`); `just ci` covers them explicitly.
-- Keep the window simple: any PR adding visible UI explains why most streamers need it; niche features are mods on the title bar's `MODS` page, off by default and hidden everywhere until enabled.
-- `just shots` renders named window views (`rs/moq-studio/src/shots.rs`); update/add views for UI changes and show them beside the mock-up frames in the PR body by converting to WebP (`cwebp -q 80`), committing them in their own commit, linking by that commit's SHA, and deleting them in the next commit.
+- Keep show state and mixing in `moq-studio`, GPU compositing in `rs/moq-scene`, and RTMP, RTMPS and WHIP output in `rs/moq-egress`. The web studio controls the mixer through its API.
+- Keep `moq-scene` UI-free so headless compositors and wasm can reuse it.
+- Measure performance by frame time, GPU copies, and encoder load.
+- Keep system libraries out of default builds. `just ci` exercises the optional mixer codecs. `just render-sw` tests the compositor and encoder probe on software Vulkan.
 
 # Upstream (`moq/`)
 
@@ -15,7 +14,7 @@ kixel.live Studio: native GPU streaming studio compositing scenes (`rs/moq-scene
 
 # Development
 
-PRs target `main`. Run `just ci` before pushing. Update `README.md` in the same PR when changing user-facing flags, panels, scene files, or outputs.
+PRs target `main`. Run `just ci` before pushing. Update `README.md` in the same PR when changing user-facing flags, APIs, web controls, scene files, or outputs.
 
 Install [Quest](https://github.com/kixel-ai/quest/blob/main/SETUP.md) on the host so `quest` is on `PATH` before entering the dev shell.
 Quests: before any work, run `quest context` and follow it, unless this session already holds its rules.

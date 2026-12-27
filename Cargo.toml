@@ -1,5 +1,5 @@
 [workspace]
-members = ["rs/moq-egress", "rs/moq-scene", "rs/moq-studio", "rs/moq-studio-camera", "rs/moq-studio-v4l2"]
+members = ["rs/moq-egress", "rs/moq-scene", "rs/moq-studio"]
 # The moq submodule is its own cargo workspace; exclude it so this one does not
 # try to adopt its members.
 exclude = ["moq"]
@@ -35,13 +35,9 @@ moq-net = { path = "moq/rs/moq-net" }
 moq-relay = { path = "moq/rs/moq-relay", default-features = false }
 moq-rtmp = { path = "moq/rs/moq-rtmp" }
 moq-scene = { path = "rs/moq-scene" }
-moq-studio-camera = { path = "rs/moq-studio-camera" }
-moq-studio-v4l2 = { path = "rs/moq-studio-v4l2" }
 moq-tokio = { path = "moq/rs/moq-tokio", default-features = false }
 # Only the client, without its HTTP servers.
 moq-webrtc = { path = "moq/rs/moq-webrtc", default-features = false }
-# Fork of `v4l` with checked-in videodev2.h bindings, at moq's version.
-kodecs-v4l = "0.1.0"
 # Default features off, as in moq: each consumer opts into native codecs and
 # rendering explicitly.
 moq-video = { path = "moq/rs/moq-video", default-features = false }
@@ -64,24 +60,6 @@ usage-rs = "7.3.0"
 # moq-video's release, so its textures and the compositor's are one type. Its
 # defaults build every backend; each crate's target tables add the native one.
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
-
-# wgpu-core 30.0.1 with Surface::configure holding command indices across its
-# wait and the hal configure, so a submit from the compositor or encoder on the
-# shared device no longer crashes the UI's resize. Drop it once a wgpu release
-# carries the fix and egui and moq move to wgpu 31. The patched wgpu-core
-# depends on its siblings by path in the fork, so they come from the same rev,
-# or crates.io copies would split every wgpu type in two.
-[patch.crates-io]
-naga = { git = "https://github.com/moq-dev/wgpu", rev = "45f2dc6d5c2f755b3c1d6aac59a045db7e58d931" }
-naga-types = { git = "https://github.com/moq-dev/wgpu", rev = "45f2dc6d5c2f755b3c1d6aac59a045db7e58d931" }
-wgpu-core = { git = "https://github.com/moq-dev/wgpu", rev = "45f2dc6d5c2f755b3c1d6aac59a045db7e58d931" }
-wgpu-core-deps-apple = { git = "https://github.com/moq-dev/wgpu", rev = "45f2dc6d5c2f755b3c1d6aac59a045db7e58d931" }
-wgpu-core-deps-emscripten = { git = "https://github.com/moq-dev/wgpu", rev = "45f2dc6d5c2f755b3c1d6aac59a045db7e58d931" }
-wgpu-core-deps-wasm = { git = "https://github.com/moq-dev/wgpu", rev = "45f2dc6d5c2f755b3c1d6aac59a045db7e58d931" }
-wgpu-core-deps-windows-linux-android = { git = "https://github.com/moq-dev/wgpu", rev = "45f2dc6d5c2f755b3c1d6aac59a045db7e58d931" }
-wgpu-hal = { git = "https://github.com/moq-dev/wgpu", rev = "45f2dc6d5c2f755b3c1d6aac59a045db7e58d931" }
-wgpu-naga-bridge = { git = "https://github.com/moq-dev/wgpu", rev = "45f2dc6d5c2f755b3c1d6aac59a045db7e58d931" }
-wgpu-types = { git = "https://github.com/moq-dev/wgpu", rev = "45f2dc6d5c2f755b3c1d6aac59a045db7e58d931" }
 
 [profile.dev]
 # Line tables keep file and line in every backtrace and panic, without the
@@ -117,8 +95,6 @@ opt-level = 3
 [profile.dev.package.rubato]
 opt-level = 3
 
-# Thin rather than fat LTO: fat LTO's single link of moq-studio peaks above
-# 15 GiB, exhausting the 16 GiB aarch64 Flatpak runner until it is killed.
 [profile.release]
 lto = "thin"
 strip = "symbols"

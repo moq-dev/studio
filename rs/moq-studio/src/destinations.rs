@@ -1,10 +1,8 @@
 //! The servers besides the relay a show goes out on: any number of RTMP and
 //! WHIP ones, each with how it takes the program.
 //!
-//! They are kept in the show's stream file ([`crate::stream`]) without their
-//! secrets, which go in the operating system's credential store under each
-//! destination's [`Id`]: an RTMP server's stream key, and a WHIP server's
-//! whole address, since nothing says which part of one lets a stranger publish.
+//! Keep the RTMP stream key or full WHIP URL separate from the saved
+//! configuration. The destination's [`Id`] identifies its secret.
 
 use std::collections::HashSet;
 
@@ -61,7 +59,7 @@ impl Protocol {
 #[serde(deny_unknown_fields)]
 pub struct Saved {
 	pub id: Id,
-	/// What the window calls it.
+	/// A display name.
 	pub name: String,
 	/// Where it is, with nothing secret in it: an RTMP server and app, or a
 	/// WHIP server's scheme, host, and port.

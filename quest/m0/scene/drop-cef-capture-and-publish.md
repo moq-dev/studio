@@ -59,10 +59,6 @@ Implementation steps:
      `deny.toml`, and verify `just ci`, `just render-sw`, and `just audit`
      pass with zero `zbus` advisories.
 
-## Required
-
-- [Delete native egui app, vcam crates, packaging, and desktop dependencies](/quest/m0/retire-desktop/delete-desktop-app.md) - removes `moq-studio` callers of retired `moq-scene` source kinds and `publish.rs`
-
 ## Related
 
 - [Simplify moq-scene Collection model for single-canvas per-source mixing](/quest/m0/scene/simplify-collection-model.md) - simplifies `Collection` in the same crate

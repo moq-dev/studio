@@ -6,14 +6,13 @@
 # A recipe's filter is the justfile's `<recipe>_filter`. This checks only tests
 # this platform builds, with those features: one behind a feature its recipe
 # leaves off passes here but never runs, so give it a line of its own in the
-# recipe, as the PipeWire test has. `check-ignore-recipes.sh` checks the recipes
-# exist.
+# recipe. `check-ignore-recipes.sh` checks the recipes exist.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-# Benchmarks run by hand, and the process a test starts and kills.
-exempt='test(/(^|::)bench::/) | (binary(browser) & test(=a_studio_that_dies))'
+# Benchmarks run by hand.
+exempt='test(/(^|::)bench::/)'
 
 # Each test naming a recipe, as `recipe file function`. A macro fills in the
 # names of its tests, so its recipe has to run every ignored test of the file.

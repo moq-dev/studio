@@ -65,10 +65,6 @@ Implementation steps:
      already audible source, and a cut to blank cancels an active fade.
    - `just ci` and `just render-sw` pass.
 
-## Required
-
-- [Delete native egui app, vcam crates, packaging, and desktop dependencies](/quest/m0/retire-desktop/delete-desktop-app.md) - removes `moq-studio` callers of `portrait` and `audio_scenes`
-
 ## Related
 
 - [Drop CEF, OS capture, grants, and per-source tracks from moq-scene](/quest/m0/scene/drop-cef-capture-and-publish.md) - removes retired source kinds in the same crate
