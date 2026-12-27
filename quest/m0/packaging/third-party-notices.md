@@ -91,5 +91,4 @@ dispatch `flatpak.yml`, `macos.yml`, `windows.yml`, and `release.yml`
 
 ## Related
 
-- [Gate releases on cargo-deny audit, isolate macOS signing from Homebrew, and harden CI workflows](/quest/m0/packaging/release-audit-and-signing-hardening.md) - also edits `deny.toml` and packaging/release workflows
 - [Rebrand Studio surfaces, Flatpak, and Keychain to MoQ Studio (dev.moq.studio)](/quest/m0/packaging/rebrand-moq-studio.md) - renames Flatpak `id` from `live.kixel.studio` to `dev.moq.studio`, affecting `/app/share/licenses/<id>`

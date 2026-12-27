@@ -39,12 +39,8 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      # cef-dll-sys builds CEF's C++ wrapper with CMake, which the image has,
-      # and Ninja, which it may lack.
       - name: Install Ninja
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: command -v ninja || brew install ninja
+        run: packaging/macos/install-ninja.sh
 
       # The dev shell's versions. The image's rustup installs the toolchain
       # rust-toolchain.toml names on first use.

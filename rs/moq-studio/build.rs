@@ -202,10 +202,15 @@ fn icon() {
 
 /// Embeds the icon Explorer and the taskbar show, and the name and version
 /// Task Manager and the volume mixer do. It takes the Windows SDK's resource
-/// compiler, so only a Windows host embeds them.
+/// compiler on MSVC and windres on GNU.
 #[cfg(windows)]
 fn resources(icon: &Path) {
-	winresource::WindowsResource::new()
+	let mut resources = winresource::WindowsResource::new();
+	// GNU's linker lacks /MANIFEST. Embed it with the icon instead.
+	if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+		resources.set_manifest_file("moq-studio.manifest");
+	}
+	resources
 		.set_icon(icon.to_str().expect("OUT_DIR is not UTF-8"))
 		.set("ProductName", "kixel.live Studio")
 		.set("FileDescription", "kixel.live Studio")
@@ -213,17 +218,17 @@ fn resources(icon: &Path) {
 		.expect("cannot compile the executable's icon and version");
 }
 
-/// Embeds the Windows application manifest, which sets DPI awareness before
-/// `main` opens the GPU. The linker does it, leaving the `.rc` resources free
-/// for others.
+/// Ask the MSVC linker to embed the manifest, even when cross-compiling.
 fn manifest() {
 	if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
 		return;
 	}
 	let source = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("moq-studio.manifest");
 	println!("cargo::rerun-if-changed={}", source.display());
-	println!("cargo::rustc-link-arg-bins=/MANIFEST:EMBED");
-	println!("cargo::rustc-link-arg-bins=/MANIFESTINPUT:{}", source.display());
+	if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+		println!("cargo::rustc-link-arg-bins=/MANIFEST:EMBED");
+		println!("cargo::rustc-link-arg-bins=/MANIFESTINPUT:{}", source.display());
+	}
 }
 
 /// The icon drawn into a square `size` pixels on an edge.

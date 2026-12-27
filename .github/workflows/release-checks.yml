@@ -17,6 +17,9 @@ on:
   workflow_dispatch:
 
 jobs:
+  audit:
+    uses: ./.github/workflows/audit.yml
+
   render:
     name: Software render
     uses: ./.github/workflows/software-render.yml

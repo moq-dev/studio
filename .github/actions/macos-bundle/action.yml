@@ -1,7 +1,7 @@
 name: Bundle the macOS app
 description: >-
   Build the app bundle with CEF and the virtual camera's extension, sign it ad hoc, run the browser-source tests
-  against it, pack it into a disk image, and check the app in the image launches, lists devices, and records a clip
+  against it, upload the disk image, and check the app in the image launches, lists devices, and records a clip
   that decodes. Needs the repository checked out with its submodules.
 
 # Shared by macos.yml, which ships what it builds, and macos-cached.yml, which
@@ -12,17 +12,16 @@ inputs:
   image:
     description: The disk image to write, in the workspace.
     required: true
+  artifact:
+    description: The artifact name for the packed image.
+    required: true
 
 runs:
   using: composite
   steps:
-    # cef-dll-sys builds CEF's C++ wrapper with CMake, which the image has,
-    # and Ninja, which it may lack.
     - name: Install Ninja
       shell: bash
-      env:
-        HOMEBREW_NO_AUTO_UPDATE: "1"
-      run: command -v ninja || brew install ninja
+      run: packaging/macos/install-ninja.sh
 
     # The image's rustup installs the toolchain rust-toolchain.toml names, and
     # Xcode's own linker and SDK keep the binary free of Nix store paths.
@@ -62,6 +61,15 @@ runs:
       env:
         IMAGE: ${{ inputs.image }}
       run: packaging/macos/dmg.sh "kixel.live Studio.app" "$IMAGE"
+
+    # Freeze the input to Sign before Homebrew or the app can change it.
+    # A failed smoke test still blocks the downstream jobs.
+    - name: Upload
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ inputs.image }}
+        if-no-files-found: error
 
     # smoke.sh checks its recording with FFmpeg, which the image lacks.
     - name: Install FFmpeg

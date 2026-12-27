@@ -29,6 +29,8 @@ jobs:
     with:
       # All seven suites are batch tier. Weekly work would need its own clock.
       suites: &suites '["render","v4l2loopback","macos","windows","flatpak","macos-app","windows-installer"]'
+      # Both Rust suites check the same team ID in the camera plists.
+      # Only macOS needs to rerun that assertion for a plist-only change.
       paths: |
         {
           "render": [
@@ -46,13 +48,14 @@ jobs:
             ".github/workflows/nightly.yml", ".github/workflows/macos-check.yml",
             "Cargo.toml", "Cargo.lock", ".cargo/", ".gitmodules", "moq", "rs/", "rust-toolchain.toml",
             "justfile", ".config/nextest.toml", "packaging/live.kixel.studio.svg",
-            "clippy.toml", "sh/check-ignored-tests.sh", "packaging/macos/Camera.plist", "packaging/macos/camera.entitlements.plist"
+            "clippy.toml", "sh/check-ignored-tests.sh", "packaging/macos/install-ninja.sh",
+            "packaging/macos/Camera.plist", "packaging/macos/camera.entitlements.plist"
           ],
           "windows": [
             ".github/workflows/nightly.yml", ".github/workflows/windows-build.yml",
             "Cargo.toml", "Cargo.lock", ".cargo/", ".gitmodules", "moq", "rs/", "rust-toolchain.toml",
             "justfile", ".config/nextest.toml", "packaging/live.kixel.studio.svg",
-            "clippy.toml", "sh/check-ignored-tests.sh", "packaging/macos/Camera.plist", "packaging/macos/camera.entitlements.plist"
+            "clippy.toml", "sh/check-ignored-tests.sh"
           ],
           "flatpak": [
             ".github/workflows/nightly.yml", ".github/workflows/flatpak-cached.yml",

@@ -35,12 +35,14 @@ check-other:
     shfmt -d sh/*.sh packaging/*.sh packaging/flatpak/*.sh packaging/macos/*.sh packaging/windows/*.sh
     taplo format --check
     nixfmt --check flake.nix
+    # Join uses setup-bun on cache hits without Nix. Keep its pin in sync.
+    bun --version | diff -u .bun-version -
     bun install --frozen-lockfile
     bun biome check .
     bun run check
     bun run --cwd js/join build
 
-# Check RustSec and yanked crates nightly, independently of code changes.
+# Check RustSec and yanked crates nightly and on every release candidate.
 audit:
     cargo deny --locked check advisories
 

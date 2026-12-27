@@ -1,5 +1,5 @@
-; The Windows installer, compiled by build.sh, which defines Version, Exe, and
-; Icon. It installs for the current user alone, so it never asks for an
+; The Windows installer, compiled by build.sh, which defines Version, FileVersion,
+; Exe and Icon. It installs for the current user alone, so it never asks for an
 ; administrator, and is unsigned.
 ;
 ; Uninstalling removes only what this script installs. Shows, settings, and the
@@ -15,7 +15,8 @@ AppName=kixel.live Studio
 AppVersion={#Version}
 AppPublisher=kixel.live
 AppPublisherURL=https://github.com/moq-dev/studio
-VersionInfoVersion={#Version}
+; Only the numeric part fits in the Windows file version.
+VersionInfoVersion={#FileVersion}
 SetupArchitecture=x64
 ; Windows 10 1903, the first to read the UTF-8 code page moq-studio.manifest
 ; sets.

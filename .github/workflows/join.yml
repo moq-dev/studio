@@ -12,6 +12,7 @@ on:
     paths:
       - "js/join/**"
       - "package.json"
+      - ".bun-version"
       - "bun.lock"
       - "bunfig.toml"
       # The join page builds on the submodule's JS packages.
@@ -42,7 +43,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4" # Match nix develop .#join --command bun --version.
+          bun-version-file: .bun-version
           no-cache: true
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

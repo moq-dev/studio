@@ -9,6 +9,11 @@ ignore = [
     # Studio uses it for durations. Even after migration, humantime-serde
     # and moq-tokio still depend on it.
     "RUSTSEC-2026-0542",
+    # A local peer can disconnect Studio's desktop D-Bus client with an
+    # unknown header. Studio runs no system-bus service. Remove this exception
+    # when ashpd 0.13, accesskit_unix 0.21 and secret-service 5.2 move from
+    # zbus ^5 to a patched version (>= 6.9.0). See moq-dev/studio#554.
+    "RUSTSEC-2026-0724",
 ]
 
 [licenses]

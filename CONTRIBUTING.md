@@ -59,7 +59,10 @@ checks licenses, bans and sources against [deny.toml](deny.toml).
 Bump the version in `rs/moq-studio/Cargo.toml`, land the bump, then dispatch
 the [Release workflow](.github/workflows/release.yml) on `main`. It runs the
 [release checks](.github/workflows/release-checks.yml) on the selected commit
-and builds signed macOS images in parallel. Attest verifies the Flatpaks,
+including the same `just audit` as the scheduled run, and builds signed macOS
+images in parallel. Sign uploads each verified image for a separate runner
+to smoke-test without release credentials. Once the checks pass, Attest runs
+on `main` in the protected `release` environment. It verifies the Flatpaks,
 disk images and Windows installer and signs build provenance for them and `SHA256SUMS`.
 Publish checks its download against the attested checksums before tagging
 that commit and uploading the files in the protected `release` environment.

@@ -46,6 +46,8 @@ jobs:
           version=$(python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["package"]["version"])' < rs/moq-studio/Cargo.toml)
           sha=$(git rev-parse HEAD)
           if [[ "$DRY_RUN" == false ]]; then
+            # Actions expressions compare refs case-insensitively.
+            [[ "$GITHUB_REF" == refs/heads/main ]]
             bash sh/release-tag.sh check "$version" "$sha"
           fi
           printf 'version=%s\nsha=%s\n' "$version" "$sha" >> "$GITHUB_OUTPUT"
@@ -89,7 +91,8 @@ jobs:
   attest:
     name: Attest
     needs: [preflight, release-checks, macos]
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    environment: release
     runs-on: ubuntu-24.04
     permissions:
       contents: read

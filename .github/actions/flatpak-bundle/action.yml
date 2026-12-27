@@ -27,20 +27,27 @@ runs:
         # flatpak-builder run in, from making user namespaces.
         sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
+    - name: Read Flathub runtime and SDK refs
+      id: refs
+      shell: bash
+      run: |
+        yq -er '(.runtime, .sdk, .sdk-extensions[]) + "//" + .runtime-version' packaging/flatpak/live.kixel.studio.yml > "$RUNNER_TEMP/flatpak-refs"
+        digest=$(sha256sum "$RUNNER_TEMP/flatpak-refs")
+        echo "hash=${digest%% *}" >> "$GITHUB_OUTPUT"
+
     - name: Restore Flathub SDK
       id: sdk
       if: inputs.use_mbx == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.local/share/flatpak
-        key: flatpak-sdk-${{ inputs.arch }}-${{ hashFiles('packaging/flatpak/live.kixel.studio.yml') }}
+        key: flatpak-sdk-${{ inputs.arch }}-${{ steps.refs.outputs.hash }}
 
     - name: Install Flathub runtime and SDK
       shell: bash
       run: |
         flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-        refs=$(yq -er '(.runtime, .sdk, .sdk-extensions[]) + "//" + .runtime-version' packaging/flatpak/live.kixel.studio.yml)
-        mapfile -t sdk <<< "$refs"
+        mapfile -t sdk < "$RUNNER_TEMP/flatpak-refs"
         flatpak install --user -y --noninteractive --or-update flathub "${sdk[@]}"
 
     # Only Flathub's files. Save before building or installing Studio.
@@ -49,7 +56,7 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.local/share/flatpak
-        key: flatpak-sdk-${{ inputs.arch }}-${{ hashFiles('packaging/flatpak/live.kixel.studio.yml') }}
+        key: ${{ steps.sdk.outputs.cache-primary-key }}
 
     - name: Build
       shell: bash
