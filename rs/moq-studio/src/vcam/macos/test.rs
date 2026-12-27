@@ -62,7 +62,7 @@ async fn metal_delivers_bgra_rows_to_the_sink_queue() {
 		assert_eq!(unsafe { CVPixelBufferUnlockBaseAddress(&image, flags) }, 0);
 		for (row, source) in rows.iter().zip(rgba.as_chunks::<8>().0) {
 			for (pixel, &[r, g, b, a]) in row.as_chunks::<4>().0.iter().zip(source.as_chunks::<4>().0) {
-				assert_eq!(pixel, [b, g, r, a]);
+				assert_eq!(*pixel, [b, g, r, a]);
 			}
 		}
 	}
