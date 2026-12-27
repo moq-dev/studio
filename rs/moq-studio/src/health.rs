@@ -239,6 +239,7 @@ pub struct Sampler {
 	publisher: Option<Publisher>,
 	thresholds: Thresholds,
 	previous: Option<Previous>,
+	grants: GrantWarnings,
 }
 
 /// The last interval's readings, which the next one is measured against.
@@ -257,6 +258,7 @@ impl Sampler {
 			publisher,
 			thresholds: Thresholds::default(),
 			previous: None,
+			grants: GrantWarnings::default(),
 		}
 	}
 
@@ -268,7 +270,7 @@ impl Sampler {
 			.map(|previous| now.saturating_duration_since(previous.at));
 
 		let mut report = Report::default();
-		let mut current = None;
+		let (mut current, mut video) = (None, None);
 		let mut serving = None;
 		if let Some(publisher) = &self.publisher {
 			report.relays = publisher.relays.iter().map(relay).collect();
@@ -291,11 +293,13 @@ impl Sampler {
 				local.watched(),
 			);
 			report.uplink.relay = link.map(|link| link.endpoint.clone());
+			let catalog = publisher.catalog.snapshot();
 			report.program = tracks(&Listed {
-				renditions: renditions(&publisher.catalog.snapshot()).collect(),
+				renditions: renditions(&catalog).collect(),
 				sent: &graded_ours,
 				grants: &local.grants,
 			});
+			video = Some(catalog.video);
 			current = Some(ours);
 		}
 
@@ -331,6 +335,10 @@ impl Sampler {
 			uplink: &report.uplink,
 			thresholds: &self.thresholds,
 		});
+		if let Some(video) = video {
+			// Grant warnings are all Degraded, after any Unhealthy problems.
+			self.grants.update(now, &local, &mut report, &video);
+		}
 
 		self.previous = Some(Previous {
 			at: now,
@@ -520,6 +528,92 @@ fn renditions<E>(catalog: &hang::Catalog<E>) -> impl Iterator<Item = Rendition> 
 		enabled: config.enabled,
 	});
 	video.chain(audio)
+}
+
+/// Only shortfalls seen across a full Health interval count. Wait while
+/// the initial grant climbs, then keep a confirmed warning until recovery.
+#[derive(Default)]
+struct GrantWarnings {
+	shortfalls: BTreeMap<String, Shortfall>,
+}
+
+struct Shortfall {
+	since: Instant,
+	grant: Rate,
+	reported: bool,
+}
+
+impl GrantWarnings {
+	fn update(&mut self, now: Instant, local: &Local, report: &mut Report, video: &hang::catalog::Video) {
+		let previous = std::mem::take(&mut self.shortfalls);
+		if !report.relays.iter().any(|relay| relay.state == State::Connected) {
+			return;
+		}
+		for track in &report.program {
+			let (Some(config), Some(grant)) = (video.renditions.get(&track.id), track.granted) else {
+				continue;
+			};
+			// Studio gives only the secondary picture a negative preference.
+			// Unread sizes still get hypothetical grants, so require someone
+			// watching this picture, including at the smaller size.
+			let portrait = config.preference < 0;
+			let watched = if portrait {
+				local.portrait.as_ref().is_some_and(|video| video.watched)
+			} else {
+				local.program.watched
+			};
+			if !watched {
+				continue;
+			}
+
+			// The encoder publishes the same ceiling that Gate reserves.
+			// Only a sole rendition needs a separate floor check. With two
+			// sizes the catalog already reflects the gate's hysteresis.
+			let minimum = if track.enabled {
+				let Some(ceiling) = config.bitrate else { continue };
+				let floor = moq_mux::rate::Policy::new(Rate::from_bps(ceiling)).min;
+				if grant >= floor
+					|| video
+						.renditions
+						.iter()
+						.any(|(id, other)| id != &track.id && other.preference == config.preference)
+				{
+					continue;
+				}
+				Some(floor)
+			} else {
+				None
+			};
+
+			let prior = previous.get(&track.id).filter(|old| old.reported || grant <= old.grant);
+			let since = prior.map_or(now, |old| old.since);
+			let reported = now.saturating_duration_since(since) >= INTERVAL;
+			self.shortfalls
+				.insert(track.id.clone(), Shortfall { since, grant, reported });
+			if !reported {
+				continue;
+			}
+			let label = &track.label;
+			let granted = rate(grant);
+			let cause = match minimum {
+				// Don't show the grant and the floor rounded to the same rate.
+				Some(floor) if granted == rate(floor) => format!(
+					"The uplink grants {label} only {} b/s. It needs at least {} b/s.",
+					grant.as_bps(),
+					floor.as_bps()
+				),
+				Some(floor) => format!(
+					"The uplink grants {label} only {granted}. It needs at least {}.",
+					rate(floor)
+				),
+				None => format!("The uplink grants {label} only {granted}, so this rendition is off."),
+			};
+			report.problems.push(Problem {
+				verdict: Verdict::Degraded,
+				cause: if portrait { in_portrait(cause) } else { cause },
+			});
+		}
+	}
 }
 
 /// Program frames over one interval.
@@ -754,6 +848,9 @@ pub fn rate(rate: Rate) -> String {
 }
 
 #[cfg(test)]
+mod test;
+
+#[cfg(test)]
 mod tests {
 	use super::*;
 
@@ -979,7 +1076,7 @@ mod tests {
 
 	/// What the studio wrote over one interval, graded: `bytes` and 30 frames
 	/// for each rendition.
-	fn wrote(renditions: &[(&str, u64)]) -> Health {
+	pub(super) fn wrote(renditions: &[(&str, u64)]) -> Health {
 		let observer = Observer::new(moq_net::Path::new("show").unwrap(), None);
 		let report = |scale: u64| {
 			let mut snapshot = hang::stats::Snapshot::<()>::default();

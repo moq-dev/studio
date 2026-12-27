@@ -29,7 +29,6 @@ fn sample(
 	report.uplink.sent = report.uplink.capacity;
 	report.program = tracks(&Listed {
 		renditions: renditions(catalog).collect(),
-		source: None,
 		sent: &tests::wrote(&[]),
 		grants: &local.grants,
 	});

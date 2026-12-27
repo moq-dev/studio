@@ -82,7 +82,8 @@ impl Repaint {
 		if !self.visible.load(Ordering::Acquire) {
 			return;
 		}
-		if let Some(callback) = self.callback.lock().unwrap().clone() {
+		let callback = self.callback.lock().unwrap().clone();
+		if let Some(callback) = callback {
 			callback();
 		}
 	}
@@ -91,7 +92,8 @@ impl Repaint {
 		if !self.frame_visible.load(Ordering::Acquire) || !self.visible.load(Ordering::Acquire) {
 			return;
 		}
-		if let Some(callback) = self.frame_callback.lock().unwrap().clone() {
+		let callback = self.frame_callback.lock().unwrap().clone();
+		if let Some(callback) = callback {
 			callback();
 		}
 	}
@@ -140,6 +142,41 @@ impl Gpu {
 		let (device, queue) = moq_video::render::request_device(&adapter, &descriptor)
 			.await
 			.context("cannot open the GPU")?;
+		Ok(Self {
+			instance,
+			adapter,
+			device,
+			queue,
+		})
+	}
+
+	/// Open wgpu's stub backend for tests that exercise the UI without drawing
+	/// pixels. The no-op backend still provides a real adapter, device, queue,
+	/// compositor, and egui render state, while requiring no display or driver.
+	#[cfg(all(test, not(feature = "capture")))]
+	pub async fn noop() -> anyhow::Result<Self> {
+		let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+			backends: wgpu::Backends::NOOP,
+			backend_options: wgpu::BackendOptions {
+				noop: wgpu::NoopBackendOptions {
+					enable: true,
+					..Default::default()
+				},
+				..Default::default()
+			},
+			..wgpu::InstanceDescriptor::new_without_display_handle()
+		});
+		let adapter = instance
+			.request_adapter(&wgpu::RequestAdapterOptions::default())
+			.await
+			.context("no noop GPU adapter")?;
+		let descriptor = wgpu::DeviceDescriptor {
+			label: Some("moq-studio-test"),
+			..Default::default()
+		};
+		let (device, queue) = moq_video::render::request_device(&adapter, &descriptor)
+			.await
+			.context("cannot open the noop GPU")?;
 		Ok(Self {
 			instance,
 			adapter,
@@ -1781,7 +1818,14 @@ impl Engine {
 					program,
 				}
 			};
-			self.stats.rendered.fetch_add(1, Ordering::Relaxed);
+			let frame_rate = drawn.program.1.framerate;
+			let rendered = self.stats.rendered.fetch_add(1, Ordering::Relaxed) + 1;
+			// The program and encoders continue at the canvas rate. The UI only
+			// needs a new frame at most 60 Hz.
+			let wake_every = crate::ui::repaint::stage_stride(frame_rate);
+			if rendered.is_multiple_of(wake_every) {
+				self.repaint.request_frame();
+			}
 
 			let timestamp = moq_net::Timestamp::try_from(at).ok();
 			// Every scene shares the program's frame rate.
@@ -3468,6 +3512,9 @@ pub(crate) mod tests {
 	#[path = "closing_test.rs"]
 	mod closing_test;
 
+	#[path = "audio_clock.rs"]
+	mod audio_clock;
+
 	/// Bounds each step, so a stall fails rather than hangs.
 	const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -3900,8 +3947,8 @@ pub(crate) mod tests {
 
 	/// Without a relay, a recording encodes the program on its own and saves it
 	/// as a fragmented MP4 holding its video and audio. The color source
-	/// publishes a still, which has no file of its own. A canvas change stays in
-	/// the same file when the canvas changes.
+	/// publishes a still, which has no file of its own. A canvas change goes on
+	/// in a new file.
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn the_program_records_without_a_relay() {
