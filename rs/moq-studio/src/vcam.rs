@@ -65,9 +65,6 @@ enum Work {
 	},
 	/// What the camera shows changed size or frame rate: close the backend
 	/// and open it again for this canvas.
-	#[cfg(target_os = "macos")]
-	Reopen(Canvas),
-	#[cfg(not(target_os = "macos"))]
 	Reopen(Canvas),
 }
 

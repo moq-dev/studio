@@ -1210,6 +1210,8 @@ impl Engine {
 		let (camera, browser) = {
 			let mut state = self.state.lock().unwrap();
 			state.sources.stop();
+			state.camera_wanted = false;
+			state.camera_status = None;
 			(state.camera.take(), state.sources.context().browser.clone())
 		};
 		// Include cameras already turned off in Settings. Only shutdown
@@ -1714,6 +1716,7 @@ impl Engine {
 				let mut state = self.state.lock().unwrap();
 				state.camera_offering = false;
 				if state.camera_wanted && state.camera.is_none() {
+					state.camera_status = Some(camera.status_handle());
 					state.camera = Some(camera);
 				}
 			}
