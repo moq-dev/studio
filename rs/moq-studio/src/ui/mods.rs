@@ -254,16 +254,8 @@ impl Panels {
 		drop(state);
 		if result.is_ok() {
 			self.controls.mods.set(each, false);
-			self.leave(each);
 		}
 		self.check(result);
-	}
-
-	/// Close what `each` showed, now that it is off.
-	fn leave(&mut self, each: Mod) {
-		if each == Mod::Formats {
-			self.deselect_item();
-		}
 	}
 
 	/// Switch on each mod the show uses, saying so if `say`, and turn from a

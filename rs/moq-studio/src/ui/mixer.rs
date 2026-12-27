@@ -388,7 +388,9 @@ impl Panels {
 			View::Strips => self.strips(ui, body, &board, &mut changes),
 			View::Routes => self.routes(ui, body, &board, &mut changes),
 		}
-		if let Some((from, to)) = rename_sheet(ui.ctx(), "rename audio scene", &mut self.renaming_audio) {
+		if let Some((from, _)) = self.renaming_audio.clone()
+			&& let Some((from, to)) = rename_sheet(ui.ctx(), "rename audio scene", &from, &mut self.renaming_audio)
+		{
 			changes.push(Change::Renamed { from, to });
 		}
 		self.apply(changes);

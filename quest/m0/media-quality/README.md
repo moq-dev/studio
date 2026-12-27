@@ -13,7 +13,5 @@ Non-goals: duplicating work slated for deletion in
 H.264/Opus tracks, viewer-side composition, `--watch`, Replay, Blitz HTML
 overlays, or Keep out of the way), duplicating repaint/browser/export batching work in
 [Studio runtime performance](/quest/m0/perf/README.md) and
-[m1 runtime performance](/quest/m1/perf/README.md), duplicating monolithic
-audio-bus skip bounds in
-[Bound audio bus advance per tick and skip cleanly across host sleep jumps](/quest/m0/resilience/bounded-audio-clock-advance.md),
+[m1 runtime performance](/quest/m1/perf/README.md),
 or adding persistent default window chrome.

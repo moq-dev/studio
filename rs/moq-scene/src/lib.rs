@@ -19,7 +19,7 @@
 //!   rendered by a browser engine (the [`browser`] module). Pictures go to the
 //!   compositor and sound goes to a `moq_audio::bus::Bus`, routed into a mix
 //!   for each audio scene that reaches it.
-//! - [`Compositor`] draws the scene in preview, the scene on program, and each
+//! - [`Compositor`] draws the scene off air, the scene on program, and each
 //!   scene an output reads on its own into textures on the caller's `wgpu`
 //!   device, from one upload of each source's picture, cutting or running a
 //!   [`Transition`] on program. A scene source shows another scene, drawn
@@ -54,8 +54,8 @@ mod text;
 
 pub use clip::Clip;
 pub use collection::{
-	Audio, AudioScene, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item, Layer, Rect, Rgba, Scene, Shape,
-	Source, Transition, Video,
+	Audio, AudioScene, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item, Layer, LayerId, Rect, Rgba, Scene,
+	SceneId, Shape, Source, Transition, Video,
 };
 pub use compositor::{Compositor, Detail, FORMAT, Output, Thumbnail};
 pub use edit::{Change, Draft, Edit, History};

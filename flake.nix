@@ -212,7 +212,7 @@
                 # cef-dll-sys builds CEF's C++ wrapper with Ninja.
                 ninja
                 pkg-config
-                # libclang for the bindgen builds (pipewire, VAAPI).
+                # libclang for PipeWire's bindgen build.
                 rustPlatform.bindgenHook
                 # packaging/macos/dmg.sh makes a venv with python3. On macOS,
                 # /usr/bin/python3 is an xcrun shim that fails under this
@@ -220,8 +220,6 @@
                 python3
                 cargo-nextest
                 cargo-deny
-                cargo-sort
-                cargo-shear
 
                 # The join page: install, lint, type-check, test, and build.
                 bun

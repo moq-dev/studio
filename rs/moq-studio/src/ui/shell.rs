@@ -6,7 +6,7 @@ use egui::{
 	Align, Align2, CursorIcon, Rect, ResizeDirection, Sense, Stroke, UiBuilder, Vec2, ViewportCommand, pos2, vec2,
 };
 
-use super::build::{OffAir, duplicate_scene};
+use super::build::OffAir;
 use super::layout::{Arrangement, Holds, Layout, SOUND_ROW, fit};
 use super::levels::reading;
 use super::sound::Sound;
@@ -21,7 +21,7 @@ pub(super) struct Snapshot {
 	undo: Option<String>,
 	redo: Option<String>,
 	/// The scene on program.
-	program: Option<String>,
+	program: Option<SceneId>,
 	scenes: Vec<ScenePad>,
 	/// The scene the panic key cuts to.
 	safe: Option<String>,
@@ -59,6 +59,7 @@ const PAIR_GAP: f32 = 0.04;
 
 /// A scene as its pad shows it.
 struct ScenePad {
+	scene: SceneId,
 	name: String,
 	canvas: Canvas,
 	/// Whether it goes out in portrait too, so its pad shows both pictures.
@@ -108,26 +109,18 @@ fn traffic_lights(has: bool, fullscreen: bool) -> f32 {
 	}
 }
 
-/// What a pad asked for, naming its scene: the pads are drawn from the
-/// frame's snapshot, and an edit since may have moved or removed it.
+/// What a pad asked for of its scene: the pads are drawn from the frame's
+/// snapshot, and an edit since may have moved, renamed, or removed it.
 enum PadAction {
-	Take(String),
+	Take(SceneId),
 	/// Open it for editing off air.
-	Edit(String),
-	/// Make it the safe scene, or stop.
-	Safe(String, bool),
+	Edit(SceneId),
 	/// Remove it, asking first while live or if it holds more than one source.
-	Remove(String),
-	/// Remove it, asked or not.
-	Removed(String),
+	Remove(SceneId),
 	/// Ask for a new name.
-	Rename(String),
-	/// Name it the second.
-	Renamed(String, String),
-	/// A new scene after it showing the same sources.
-	Duplicate(String),
-	/// Move it this many places along the strip.
-	Move(String, isize),
+	Rename(SceneId),
+	/// Edit it, asked or not.
+	Act(SceneId, SceneAction),
 	Add,
 }
 
@@ -150,9 +143,6 @@ impl Panels {
 			self.follow_thumbnails(render, &state.compositor);
 		}
 		self.portrait_drawn = state.compositor.portrait().map(|(_, canvas)| canvas);
-		// Redraw at the canvas rate, so the picture and the pads are live.
-		let framerate = state.compositor.canvas().framerate;
-		ctx.request_repaint_after(Duration::from_secs(1) / framerate);
 		self.follow_reloads(&state);
 		self.levels.take(&state.sources, state.collection());
 		// A key bound to a scene follows it through renames, undos, and redos,
@@ -186,11 +176,12 @@ impl Panels {
 			.scenes
 			.iter()
 			.map(|scene| ScenePad {
+				scene: scene.id,
 				name: scene.name.clone(),
 				canvas: collection.canvas,
 				dual: collection.portrait,
-				refused: collection.refuses(&scene.name),
-				stalled: super::stalled::draws(collection, &scene.name, |name| state.picture_stalled(name, now)),
+				refused: collection.refuses(scene.id),
+				stalled: super::stalled::draws(collection, scene.id, |name| state.picture_stalled(name, now)),
 			})
 			.collect();
 		let stream = collection.program_audio().map(str::to_string);
@@ -209,11 +200,13 @@ impl Panels {
 				})
 			})
 			.collect();
-		let off_air = state.off_air().map(|name| OffAir {
-			name: name.to_string(),
-			refused: collection.refuses(name),
+		let off_air = state.off_air().and_then(|scene| collection.scene_by_id(scene));
+		let off_air = off_air.map(|scene| OffAir {
+			scene: scene.id,
+			name: scene.name.clone(),
+			refused: collection.refuses(scene.id),
 			canvas: collection.canvas,
-			live: state.seen(name),
+			live: state.seen(scene.id),
 			transition: transition_words(&collection.transition),
 		});
 		let path = self.engine.autosave.path();
@@ -226,9 +219,9 @@ impl Panels {
 			show,
 			undo: undo.map(|edit| edit.label.clone()),
 			redo: redo.map(|edit| edit.label.clone()),
-			program: state.compositor.program_scene().map(str::to_string),
+			program: state.compositor.program_scene(),
 			scenes,
-			safe: collection.safe().map(str::to_string),
+			safe: collection.safe().map(|scene| scene.name.clone()),
 			sounds,
 			stream,
 			shape: shape(self.program_drawn),
@@ -275,7 +268,7 @@ impl Panels {
 		self.follow_shows(ui.ctx());
 		self.follow_media_dialog(ui.ctx());
 		// macOS keeps its own frame's edges, and resizes by them.
-		if self.framed && !cfg!(target_os = "macos") {
+		if self.framed && ui.ctx().os() != egui::os::OperatingSystem::Mac {
 			edges(ui, window);
 		}
 	}
@@ -324,7 +317,7 @@ impl Panels {
 			ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!maximized));
 		}
 		let mut inner = rect.shrink2(vec2(MARGIN, 0.0));
-		let mac = cfg!(target_os = "macos");
+		let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
 		let fullscreen = ui.ctx().input(|input| input.viewport().fullscreen.unwrap_or(false));
 		inner.min.x += traffic_lights(mac && self.framed, fullscreen);
 		// Compact while stacked, or where the full controls last needed more
@@ -779,75 +772,53 @@ impl Panels {
 			});
 		});
 		let action = action.or_else(|| {
-			let (from, to) = rename_sheet(ui.ctx(), "rename scene", &mut self.renaming_pad)?;
-			Some(PadAction::Renamed(from, to))
+			// One removed since, such as by an undo, has no name to change.
+			let name = |scene: SceneId| Some(&snapshot.scenes.iter().find(|pad| pad.scene == scene)?.name);
+			self.renaming_pad.take_if(|(scene, _)| name(*scene).is_none());
+			let from = name(self.renaming_pad.as_ref()?.0)?;
+			let (scene, to) = rename_sheet(ui.ctx(), "rename scene", from, &mut self.renaming_pad)?;
+			Some(PadAction::Act(scene, SceneAction::Rename(to)))
 		});
-		let action = action.or_else(|| self.remove_sheet(ui.ctx()).map(PadAction::Removed));
+		let action = action.or_else(|| {
+			let scene = self.remove_sheet(ui.ctx())?;
+			Some(PadAction::Act(scene, SceneAction::Remove))
+		});
 		let Some(action) = action else { return };
 		let engine = self.engine.clone();
 		let mut state = engine.state.lock().unwrap();
 		self.follow_reloads(&state);
-		let at = |state: &State, name: &str| {
-			let scenes = &state.collection().scenes;
-			let index = scenes.iter().position(|scene| scene.name == name);
-			index.with_context(|| format!("no scene is called `{name}`"))
-		};
 		let spot = match &action {
-			PadAction::Take(name)
-			| PadAction::Edit(name)
-			| PadAction::Safe(name, _)
-			| PadAction::Remove(name)
-			| PadAction::Removed(name)
-			| PadAction::Rename(name)
-			| PadAction::Renamed(name, _)
-			| PadAction::Duplicate(name)
-			| PadAction::Move(name, _) => Some(Spot::Pad(name.clone())),
+			PadAction::Take(scene)
+			| PadAction::Edit(scene)
+			| PadAction::Remove(scene)
+			| PadAction::Rename(scene)
+			| PadAction::Act(scene, _) => Some(Spot::Pad(*scene)),
 			PadAction::Add => None,
 		};
 		let result = match action {
-			PadAction::Take(name) => crate::controls::take(&mut state, &name).map(drop),
-			PadAction::Edit(name) => {
+			PadAction::Take(scene) => crate::controls::take(&mut state, scene).map(drop),
+			PadAction::Edit(scene) => {
 				drop(state);
-				let result = self.open_off_air(&name);
-				self.fail(Spot::Pad(name), result);
+				let result = self.open_off_air(scene);
+				self.fail(Spot::Pad(scene), result);
 				return;
 			}
-			PadAction::Safe(name, safe) => {
-				at(&state, &name).and_then(|index| self.scene_action(&mut state, SceneAction::Safe(index, safe)))
-			}
-			PadAction::Remove(name) => at(&state, &name).and_then(|index| {
-				let scene = &state.collection().scenes[index];
-				let sources: BTreeSet<_> = scene.items.iter().map(|item| &item.source).collect();
-				if self.engine.on_air().live().is_some() || sources.len() > 1 {
-					self.removing_pad = Some(name.clone());
-					return Ok(());
+			PadAction::Remove(id) => {
+				let scene = state.collection().scene_by_id(id);
+				let sources = scene.map_or(0, sources);
+				if self.engine.on_air().live().is_some() || sources > 1 {
+					self.removing_pad = Some(id);
+					Ok(())
+				} else {
+					self.scene_action(&mut state, id, SceneAction::Remove)
 				}
-				self.scene_action(&mut state, SceneAction::Remove(index))
-			}),
-			PadAction::Removed(name) => {
-				at(&state, &name).and_then(|index| self.scene_action(&mut state, SceneAction::Remove(index)))
 			}
-			PadAction::Rename(name) => {
-				self.renaming_pad = Some((name.clone(), name));
+			PadAction::Rename(id) => {
+				let scene = state.collection().scene_by_id(id);
+				self.renaming_pad = scene.map(|scene| (id, scene.name.clone()));
 				Ok(())
 			}
-			PadAction::Renamed(name, to) => at(&state, &name).and_then(|index| {
-				if to == name {
-					return Ok(());
-				}
-				self.scene_action(&mut state, SceneAction::Rename(index, to))
-			}),
-			PadAction::Move(name, by) => at(&state, &name).and_then(|from| {
-				let count = state.collection().scenes.len();
-				let to = from.saturating_add_signed(by).min(count.saturating_sub(1));
-				match to == from {
-					true => Ok(()),
-					false => self.scene_action(&mut state, SceneAction::Move(from, to)),
-				}
-			}),
-			PadAction::Duplicate(name) => at(&state, &name)
-				.and_then(|index| duplicate_scene(&mut state, index))
-				.map(|copy| self.say(Ok(format!("added scene `{copy}`")))),
+			PadAction::Act(scene, action) => self.scene_action(&mut state, scene, action),
 			PadAction::Add => {
 				let collection = state.collection();
 				let name = (collection.scenes.len() + 1..)
@@ -855,8 +826,10 @@ impl Panels {
 					.find(|name| collection.scene(name).is_none())
 					.expect("a free name");
 				let index = collection.scenes.len();
+				let scene = Scene::new(name.clone());
+				let id = scene.id;
 				let added = edit(&mut state, format!("Add scene `{name}`"), None, |draft| {
-					draft.insert_scene(index, Scene::new(name.clone()))
+					draft.insert_scene(index, scene)
 				});
 				// Straight to it, empty but for the quick start: taken while
 				// nothing uses program, and opened off air while anything might,
@@ -870,11 +843,11 @@ impl Panels {
 					(Err(err), _) => Err(err),
 					(Ok(()), false) => {
 						self.page = Page::Studio;
-						crate::controls::take(&mut state, &name).map(drop)
+						crate::controls::take(&mut state, id).map(drop)
 					}
 					(Ok(()), true) => {
 						drop(state);
-						let result = self.open_off_air(&name);
+						let result = self.open_off_air(id);
 						self.check(result);
 						return;
 					}
@@ -903,17 +876,17 @@ impl Panels {
 			Icon::Add.paint(ui, rect, 18.0, ink);
 			return response.clicked().then_some(PadAction::Add);
 		};
-		let on_air = snapshot.program.as_deref() == Some(pad.name.as_str());
-		let edited = snapshot.off_air.as_ref().is_some_and(|scene| scene.name == pad.name);
+		let on_air = snapshot.program == Some(pad.scene);
+		let edited = snapshot.off_air.as_ref().is_some_and(|open| open.scene == pad.scene);
 		let live = self.engine.on_air().live().is_some();
 		let (tally, tagged) = tally(on_air, live, edited);
 		// Keyed by the scene, so the keyboard's focus stays with it, and does not
 		// pass to the scene that takes its place in the strip when it goes.
-		let keyed = egui::UiBuilder::new().id(ui.id().with(("pad", &pad.name)));
+		let keyed = egui::UiBuilder::new().id(ui.id().with(("pad", pad.scene)));
 		let response = ui
 			.scope_builder(keyed, |ui| self.pad(ui, pad, tally, tagged, width, snapshot))
 			.inner;
-		let mut action = (response.clicked() && pad.refused.is_none()).then(|| PadAction::Take(pad.name.clone()));
+		let mut action = (response.clicked() && pad.refused.is_none()).then_some(PadAction::Take(pad.scene));
 		response.context_menu(|ui| {
 			if let Some(chosen) = self.pad_menu(ui, snapshot, index) {
 				action = Some(chosen);
@@ -971,39 +944,35 @@ impl Panels {
 				pressed
 			});
 			if delete && !modal {
-				action = Some(PadAction::Remove(pad.name.clone()));
+				action = Some(PadAction::Remove(pad.scene));
 			}
 		}
 		action
 	}
 
-	/// The sheet asking whether to remove the scene `removing_pad` names, while
-	/// it names one: the scene, once the streamer says so.
-	fn remove_sheet(&mut self, ctx: &egui::Context) -> Option<String> {
-		let name = self.removing_pad.clone()?;
-		let (live, last, on_air, leaving, sources) = {
+	/// The sheet asking whether to remove the scene of `removing_pad`, while it
+	/// has one that is still there: the scene, once the streamer says so.
+	fn remove_sheet(&mut self, ctx: &egui::Context) -> Option<SceneId> {
+		let id = self.removing_pad?;
+		let (live, last, on_air, leaving, sources, title) = {
 			let state = self.engine.state.lock().unwrap();
 			let collection = state.collection();
-			let sources = collection.scene(&name).map_or(0, |scene| {
-				scene
-					.items
-					.iter()
-					.map(|item| &item.source)
-					.collect::<BTreeSet<_>>()
-					.len()
-			});
-			let on_air = state.compositor.program_scene() == Some(name.as_str());
-			let leaving = !on_air && state.compositor.on_air().any(|on| on == name);
+			let Some(scene) = collection.scene_by_id(id) else {
+				self.removing_pad = None;
+				return None;
+			};
+			let on_air = state.compositor.program_scene() == Some(id);
+			let leaving = !on_air && state.compositor.on_air().any(|on| on == id);
 			(
 				self.engine.on_air().live().is_some(),
 				collection.scenes.len() == 1,
 				on_air,
 				leaving,
-				sources,
+				sources(scene),
+				format!("Remove scene {}?", scene.name),
 			)
 		};
 		let mut asked = None;
-		let title = format!("Remove scene {name}?");
 		let closed = kit::Sheet::new(egui::Id::new("remove scene"), &title).show(ctx, |ui| {
 			let mut says = Vec::new();
 			if live {
@@ -1024,7 +993,7 @@ impl Panels {
 			ui.add_space(12.0);
 			ui.horizontal(|ui| {
 				if ui.button("Remove").clicked() {
-					asked = Some(name.clone());
+					asked = Some(id);
 				}
 			});
 		});
@@ -1037,19 +1006,19 @@ impl Panels {
 	/// A pad's menu, from its right click or its ⋯ button, and what it chose.
 	fn pad_menu(&mut self, ui: &mut Ui, snapshot: &Snapshot, index: usize) -> Option<PadAction> {
 		let pad = &snapshot.scenes[index];
-		let on_air = snapshot.program.as_deref() == Some(pad.name.as_str());
+		let on_air = snapshot.program == Some(pad.scene);
 		let mut action = None;
 		let takeable = pad.refused.is_none() || on_air;
 		let take = ui.add_enabled(!on_air && pad.refused.is_none(), egui::Button::new("Take it on air"));
 		if take.clicked() {
-			action = Some(PadAction::Take(pad.name.clone()));
+			action = Some(PadAction::Take(pad.scene));
 		}
 		let edit = ui
 			.add_enabled(!on_air, egui::Button::new("Edit off air"))
 			.on_hover_text("Edit it without going on air")
 			.on_disabled_hover_text("On air; Studio edits it live");
 		if edit.clicked() {
-			action = Some(PadAction::Edit(pad.name.clone()));
+			action = Some(PadAction::Edit(pad.scene));
 		}
 		let mut safe = snapshot.safe.as_deref() == Some(pad.name.as_str());
 		let toggle = ui
@@ -1058,7 +1027,7 @@ impl Panels {
 				"The scene the panic key cuts to, as it mutes every microphone and guest and hides the always-on-top layers",
 			);
 		if toggle.changed() {
-			action = Some(PadAction::Safe(pad.name.clone(), safe));
+			action = Some(PadAction::Act(pad.scene, SceneAction::Safe(safe)));
 		}
 		// Show-wide, as in Settings, Show, but where a scene goes on air.
 		ui.menu_button("Transition", |ui| {
@@ -1066,29 +1035,29 @@ impl Panels {
 			self.check(result);
 		});
 		if ui.button("Rename").clicked() {
-			action = Some(PadAction::Rename(pad.name.clone()));
+			action = Some(PadAction::Rename(pad.scene));
 		}
 		let duplicate = ui
 			.button("Duplicate")
 			.on_hover_text("A new scene sharing the same sources, with its own layer settings");
 		if duplicate.clicked() {
-			action = Some(PadAction::Duplicate(pad.name.clone()));
+			action = Some(PadAction::Act(pad.scene, SceneAction::Duplicate));
 		}
 		let count = snapshot.scenes.len();
 		if ui.add_enabled(index > 0, egui::Button::new("Move left")).clicked() {
-			action = Some(PadAction::Move(pad.name.clone(), -1));
+			action = Some(PadAction::Act(pad.scene, SceneAction::Move(-1)));
 		}
 		if ui
 			.add_enabled(index + 1 < count, egui::Button::new("Move right"))
 			.clicked()
 		{
-			action = Some(PadAction::Move(pad.name.clone(), 1));
+			action = Some(PadAction::Act(pad.scene, SceneAction::Move(1)));
 		}
 		let remove = ui
 			.button("Remove")
 			.on_hover_text("Delete or Backspace on a focused pad too");
 		if remove.clicked() {
-			action = Some(PadAction::Remove(pad.name.clone()));
+			action = Some(PadAction::Remove(pad.scene));
 		}
 		if action.is_some() {
 			ui.close();
@@ -1109,7 +1078,7 @@ impl Panels {
 		snapshot: &Snapshot,
 	) -> egui::Response {
 		let (shape, portrait) = (snapshot.pad_shape(), snapshot.portrait.filter(|_| pad.dual));
-		let thumbnail = Thumbnail::Scene(pad.name.clone());
+		let thumbnail = Thumbnail::Scene(pad.scene);
 		let size = vec2(pad.canvas.width as f32, pad.canvas.height as f32);
 		let picture = self
 			.thumbnails
@@ -1117,7 +1086,7 @@ impl Panels {
 			.map(|registered| egui::load::SizedTexture::new(registered.id, size));
 		// The portrait picture beside it, for a scene going out in both.
 		let second = portrait.map(|canvas| {
-			let thumbnail = Thumbnail::Portrait(pad.name.clone());
+			let thumbnail = Thumbnail::Portrait(pad.scene);
 			let size = vec2(canvas.width as f32, canvas.height as f32);
 			let picture = self
 				.thumbnails
@@ -1126,7 +1095,7 @@ impl Panels {
 			(thumbnail, picture, self::shape(canvas))
 		});
 		let key = self.key(&Action::Scene(pad.name.clone()), ui.ctx());
-		let fault = self.fault(&Spot::Pad(pad.name.clone()));
+		let fault = self.fault(&Spot::Pad(pad.scene));
 		let widget = kit::Pad::new(&pad.name)
 			.picture(picture)
 			.key(key.as_deref())
@@ -1354,6 +1323,9 @@ impl Panels {
 			};
 			self.thumbnails.insert(thumbnail, registered);
 		}
+		if !super::repaint::renderer_write_needed(!gone.is_empty()) {
+			return;
+		}
 		let mut renderer = render.renderer.write();
 		for registered in gone.into_values() {
 			renderer.free_texture(&registered.id);
@@ -1557,15 +1529,22 @@ pub(super) fn bar(ui: &Ui, rect: Rect) {
 	ui.painter().rect_filled(rect, 0, kit::P1);
 }
 
-/// The sheet renaming what `renaming` names, while it names one, as the name
-/// it holds and the name typed so far; the rename once asked for.
-pub(super) fn rename_sheet(
+/// How many sources the layers of `scene` show.
+fn sources(scene: &Scene) -> usize {
+	let sources = scene.items.iter().map(|item| &item.source);
+	sources.collect::<BTreeSet<_>>().len()
+}
+
+/// The sheet renaming what `renaming` holds, called `from`, while it holds
+/// one, with the name typed so far; the rename once asked for.
+pub(super) fn rename_sheet<T>(
 	ctx: &egui::Context,
 	id: &str,
-	renaming: &mut Option<(String, String)>,
-) -> Option<(String, String)> {
-	let (from, to) = renaming.as_mut()?;
-	let mut asked = None;
+	from: &str,
+	renaming: &mut Option<(T, String)>,
+) -> Option<(T, String)> {
+	let (_, to) = renaming.as_mut()?;
+	let mut asked = false;
 	let title = format!("Rename {from}");
 	let closed = kit::Sheet::new(egui::Id::new(id), &title).show(ctx, |ui| {
 		let field = ui.add(egui::TextEdit::singleline(to).desired_width(f32::INFINITY));
@@ -1576,14 +1555,13 @@ pub(super) fn rename_sheet(
 		ui.add_space(8.0);
 		ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
 			if ui.button("Rename").clicked() || entered {
-				asked = Some((from.clone(), to.trim().to_string()));
+				asked = true;
 			}
 		});
 	});
-	if closed || asked.is_some() {
-		*renaming = None;
-	}
-	asked
+	let renamed = renaming.take_if(|_| closed || asked);
+	let renamed = renamed.filter(|_| asked);
+	renamed.map(|(renamed, to)| (renamed, to.trim().to_string()))
 }
 
 /// How the title bar draws the pages' tabs.
@@ -1805,7 +1783,13 @@ pub(super) fn tab_heading(ui: &mut Ui, text: &str) {
 
 /// One tab's text, underlined while `on`.
 fn tab_text(ui: &mut Ui, text: &str, on: bool, sense: Sense) -> egui::Response {
-	let galley = kit::caps_galley(ui.painter(), text, kit::display(14.0), kit::TEXT, None);
+	let galley = kit::caps_galley(
+		ui.painter(),
+		text,
+		kit::display(14.0),
+		kit::TEXT,
+		Some(ui.available_width()),
+	);
 	let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(0.0, 10.0), sense);
 	let ink = if on || response.hovered() { kit::TEXT } else { kit::DIM };
 	ui.painter().galley(rect.left_top(), galley, ink);

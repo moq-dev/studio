@@ -27,9 +27,9 @@ fn a_refusal_leads_to_system_settings() {
 /// Without Screen Recording, displays and windows fail without being listed,
 /// which would have macOS ask for it.
 #[cfg(all(target_os = "macos", feature = "capture"))]
-#[test]
-fn a_withheld_screen_is_never_listed() {
-	let (displays, windows) = pollster::block_on(screens(&[Privacy::Screen]));
+#[tokio::test]
+async fn a_withheld_screen_is_never_listed() {
+	let (displays, windows) = screens(&[Privacy::Screen]).await;
 	assert_eq!(displays.unwrap_err(), "macOS has not allowed Screen Recording");
 	assert_eq!(windows.unwrap_err(), "macOS has not allowed Screen Recording");
 }
@@ -114,6 +114,7 @@ async fn system_audio_hears_other_programs_but_not_the_monitor() {
 		gpu: Gpu::new(Gpu::BACKENDS).await.expect("a GPU"),
 		recordings: dir.path().to_path_buf(),
 		sessions: Default::default(),
+		windowed: false,
 	};
 	let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 	let engine = Engine::start(launch, autosave, collection)
@@ -173,5 +174,5 @@ async fn system_audio_hears_other_programs_but_not_the_monitor() {
 	let status = engine.state.lock().unwrap().sources.get("music").unwrap().status();
 	assert_eq!(status, moq_scene::source::Status::Live, "still listening");
 	assert_eq!(engine.listening(), Some((scene, None)), "still playing");
-	engine.stop();
+	crate::engine::tests::shutdown_engine(engine).await;
 }

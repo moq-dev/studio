@@ -30,7 +30,7 @@ pub struct Collection {
 	/// at its [portrait](Item::portrait) place. Only a landscape canvas turns.
 	#[serde(default, skip_serializing_if = "is_false")]
 	pub portrait: bool,
-	/// How the preview is taken to program, short of a cut.
+	/// How a scene is taken to program, short of a cut.
 	#[serde(default)]
 	pub transition: Transition,
 	/// Every source, by its unique name. Scenes refer to sources by that name,
@@ -54,7 +54,7 @@ pub struct Collection {
 	#[serde(default = "AudioScene::defaults", skip_serializing_if = "AudioScene::are_default")]
 	pub audio_scenes: Vec<AudioScene>,
 	/// The top layer: items drawn over whichever scene is on program, and in
-	/// preview, back to front, so they stay on
+	/// the off-air stage, back to front, so they stay on
 	/// across scene switches (a downstream keyer). They do not fade with a
 	/// transition.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -103,11 +103,56 @@ impl Collection {
 		self.scenes.iter().find(|scene| scene.name == name)
 	}
 
+	/// The scene `id` names, under whatever name it has now, or `None` once it
+	/// is removed.
+	pub fn scene_by_id(&self, id: SceneId) -> Option<&Scene> {
+		self.scenes.iter().find(|scene| scene.id == id)
+	}
+
+	/// The identity of the scene called `name`, to follow it by from now on.
+	pub fn scene_id(&self, name: &str) -> Option<SceneId> {
+		self.scene(name).map(|scene| scene.id)
+	}
+
 	/// The items of `layer`, or `None` for a scene that does not exist.
 	pub fn items(&self, layer: &Layer) -> Option<&[Item]> {
 		match &layer.scene {
 			Some(scene) => self.scene(scene).map(|scene| scene.items.as_slice()),
 			None => Some(&self.top),
+		}
+	}
+
+	/// The items of `layer`, or `None` once its scene is removed.
+	pub fn items_by_id(&self, layer: LayerId) -> Option<&[Item]> {
+		match layer {
+			LayerId::Scene(scene) => self.scene_by_id(scene).map(|scene| scene.items.as_slice()),
+			LayerId::Top => Some(&self.top),
+		}
+	}
+
+	/// The item `id` names in `layer`, wherever it is there now.
+	pub fn item_by_id(&self, layer: LayerId, id: Id) -> Option<&Item> {
+		self.items_by_id(layer)?.iter().find(|item| item.id == id)
+	}
+
+	/// Where the item `id` names is in `layer` now, back to front.
+	pub fn index_of_item(&self, layer: LayerId, id: Id) -> Option<usize> {
+		self.items_by_id(layer)?.iter().position(|item| item.id == id)
+	}
+
+	/// The layer holding the item `id` names.
+	pub fn layer_of_item(&self, id: Id) -> Option<LayerId> {
+		let scenes = self.scenes.iter().map(|scene| LayerId::Scene(scene.id));
+		let mut layers = scenes.chain([LayerId::Top]);
+		layers.find(|layer| self.item_by_id(*layer, id).is_some())
+	}
+
+	/// `layer` by the name it has now, as an [`Edit`](crate::Edit) names it,
+	/// or `None` once its scene is removed.
+	pub fn layer_by_id(&self, layer: LayerId) -> Option<Layer> {
+		match layer {
+			LayerId::Scene(scene) => self.scene_by_id(scene).map(|scene| Layer::scene(&scene.name)),
+			LayerId::Top => Some(Layer::top()),
 		}
 	}
 
@@ -133,15 +178,13 @@ impl Collection {
 	}
 
 	/// The scene recordings hold, or `None` for the program.
-	pub fn recorded(&self) -> Option<&str> {
-		let recorded = self.scenes.iter().find(|scene| scene.recorded);
-		recorded.map(|scene| scene.name.as_str())
+	pub fn recorded(&self) -> Option<&Scene> {
+		self.scenes.iter().find(|scene| scene.recorded)
 	}
 
 	/// The scene the panic key cuts to, if one is marked safe.
-	pub fn safe(&self) -> Option<&str> {
-		let safe = self.scenes.iter().find(|scene| scene.safe);
-		safe.map(|scene| scene.name.as_str())
+	pub fn safe(&self) -> Option<&Scene> {
+		self.scenes.iter().find(|scene| scene.safe)
 	}
 
 	/// The audio scene called `name`.
@@ -199,20 +242,16 @@ impl Collection {
 	}
 
 	/// A scene can go on program if it exists.
-	pub fn takes(&self, scene: &str) -> Result<(), Error> {
+	pub fn takes(&self, scene: SceneId) -> Result<(), Error> {
 		match self.refuses(scene) {
 			Some(why) => Err(Error::Invalid(why)),
 			None => Ok(()),
 		}
 	}
 
-	/// Why the scene called `scene` cannot go on program, if it cannot, as
-	/// its pad says.
-	pub fn refuses(&self, scene: &str) -> Option<String> {
-		if self.scene(scene).is_none() {
-			return Some(format!("there is no scene `{scene}`"));
-		}
-		None
+	/// Why `scene` cannot go on program, if it cannot, as its pad says.
+	pub fn refuses(&self, scene: SceneId) -> Option<String> {
+		self.scene_by_id(scene).is_none().then(|| "the scene is gone".into())
 	}
 
 	/// Join each file a source reads onto `dir`, the scene file's directory,
@@ -236,7 +275,7 @@ impl Collection {
 	/// The visible items `layers` draw in `format`'s picture, then those of
 	/// each scene they draw through a scene source, and so on, each scene
 	/// once, leaving out those shown only in the other picture.
-	pub fn drawn(&self, layers: impl IntoIterator<Item = Layer>, format: Format) -> Vec<&Item> {
+	pub fn drawn(&self, layers: impl IntoIterator<Item = LayerId>, format: Format) -> Vec<&Item> {
 		if format == Format::Portrait && !self.portrait {
 			return Vec::new();
 		}
@@ -245,11 +284,11 @@ impl Collection {
 
 	/// Follow nested scenes, using the visibility already resolved by
 	/// [`Self::formatted`] when no format is specified.
-	pub(crate) fn visible(&self, layers: impl IntoIterator<Item = Layer>, format: Option<Format>) -> Vec<&Item> {
+	pub(crate) fn visible(&self, layers: impl IntoIterator<Item = LayerId>, format: Option<Format>) -> Vec<&Item> {
 		let shown = |item: &&Item| item.visible && format.is_none_or(|format| item.shown_in(format));
 		let mut items = Vec::new();
 		for layer in layers {
-			let found = self.items(&layer).unwrap_or_default();
+			let found = self.items_by_id(layer).unwrap_or_default();
 			items.extend(found.iter().filter(shown));
 		}
 		let mut nested = BTreeSet::new();
@@ -329,9 +368,18 @@ impl Collection {
 		self.canvas.validate()?;
 
 		let mut names = BTreeSet::new();
+		let mut ids = BTreeSet::new();
 		for scene in &self.scenes {
 			if scene.name.is_empty() {
 				return Err(Error::Invalid("a scene has an empty name".into()));
+			}
+			// Only a bug copies a scene without a fresh identity; refused, it
+			// never shares one scene's place on program with another.
+			if !ids.insert(scene.id) {
+				return Err(Error::Invalid(format!(
+					"scene `{}` is another scene under the same identity",
+					scene.name
+				)));
 			}
 			if !names.insert(scene.name.as_str()) {
 				return Err(Error::Invalid(format!("two scenes are named `{}`", scene.name)));
@@ -416,7 +464,7 @@ impl Collection {
 		self.validate_formats()?;
 		// Checked once the scenes it draws are, so a panic never finds out.
 		if let Some(safe) = self.safe()
-			&& let Some(why) = self.refuses(safe)
+			&& let Some(why) = self.refuses(safe.id)
 		{
 			return Err(Error::Invalid(format!(
 				"{why}, but it is the safe scene the panic key cuts to"
@@ -575,7 +623,7 @@ impl Default for Canvas {
 	}
 }
 
-/// How the program changes when the preview is taken to it, short of a cut.
+/// How the program changes when a scene is taken to it, short of a cut.
 ///
 /// A fade runs at an even pace; the slide and wipe ease in and out, so
 /// motion starts and lands gently. One that takes no time is a cut.
@@ -694,9 +742,19 @@ impl Direction {
 }
 
 /// One arrangement of sources on the show's canvas.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+///
+/// Two scenes equal when all but their [`id`](Self::id) does, as two
+/// [`Item`]s do.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
+	/// Who it is while the studio runs, whatever it is called: a clone, and so
+	/// an edit or a rename made to it or an undo putting it back, is the same
+	/// scene, while a copy that is another, such as a duplicate, takes a
+	/// [fresh](SceneId::fresh) one. The scene file never saves it, so loading
+	/// one makes each fresh.
+	#[serde(skip, default = "SceneId::fresh")]
+	pub id: SceneId,
 	/// Unique among the collection's scenes.
 	pub name: String,
 	/// Whether recordings hold it rather than the program. One scene at most
@@ -712,10 +770,48 @@ pub struct Scene {
 	pub items: Vec<Item>,
 }
 
+impl PartialEq for Scene {
+	fn eq(&self, other: &Self) -> bool {
+		// Listed whole, as an item's are.
+		let Self {
+			id: _,
+			name,
+			recorded,
+			safe,
+			items,
+		} = self;
+		*name == other.name && *recorded == other.recorded && *safe == other.safe && *items == other.items
+	}
+}
+
+/// A [`Scene`]'s identity while the studio runs, unique among every scene
+/// made since it started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SceneId(u64);
+
+impl SceneId {
+	/// One no scene has had yet.
+	pub fn fresh() -> Self {
+		static NEXT: AtomicU64 = AtomicU64::new(0);
+		Self(NEXT.fetch_add(1, Ordering::Relaxed))
+	}
+}
+
+/// Where a list of items lives, as a [`Layer`] is, by the scene's identity
+/// rather than its name, so it is still that scene's once renamed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum LayerId {
+	/// A scene.
+	Scene(SceneId),
+	/// The top layer over the program.
+	Top,
+}
+
 impl Scene {
 	/// An empty scene.
 	pub fn new(name: impl Into<String>) -> Self {
 		Self {
+			id: SceneId::fresh(),
 			name: name.into(),
 			recorded: false,
 			safe: false,
@@ -725,6 +821,8 @@ impl Scene {
 }
 
 /// Where a list of items lives: a scene, or the top layer over the program.
+/// It names the scene as it is called at one moment, as an
+/// [`Edit`](crate::Edit) does; hold a [`LayerId`] to follow it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Layer {
@@ -1740,7 +1838,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		assert_eq!(collection.recorded_audio(), Some("Recording"));
 		// Reached two ways, played once.
 		assert_eq!(collection.heard("Recording"), ["cam2"].into());
-		assert_eq!(collection.recorded(), Some("Portrait"));
+		assert_eq!(called(collection.recorded()), Some("Portrait"));
 		let main = collection.scene("Main").unwrap();
 		assert!(main.items[0].visible);
 		assert!(!main.items[1].visible);
@@ -2131,7 +2229,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		];
 		collection.validate().unwrap();
 		let drawn = |collection: &Collection, format| -> Vec<String> {
-			let drawn = collection.drawn([Layer::scene("A")], format);
+			let drawn = collection.drawn([LayerId::Scene(collection.scene_id("A").unwrap())], format);
 			drawn.into_iter().map(|item| item.source.clone()).collect()
 		};
 		assert_eq!(
@@ -2179,16 +2277,22 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		assert_eq!(drawn(&landscape_only, Format::Portrait), ["camera"]);
 	}
 
+	/// What `scene` is called, if there is one.
+	fn called(scene: Option<&Scene>) -> Option<&str> {
+		scene.map(|scene| scene.name.as_str())
+	}
+
 	/// Recordings hold one scene at most.
 	#[test]
 	fn records_one_scene() {
 		let mut collection = example();
 		collection.scenes.push(Scene::new("Tall"));
-		collection.takes("Scene").unwrap();
+		collection.takes(collection.scenes[0].id).unwrap();
+		assert!(collection.takes(SceneId::fresh()).is_err(), "gone");
 
 		assert_eq!(collection.recorded(), None, "the program");
 		collection.scenes[1].recorded = true;
-		assert_eq!(collection.recorded(), Some("Tall"));
+		assert_eq!(called(collection.recorded()), Some("Tall"));
 		collection.scenes[0].recorded = true;
 		assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "two recorded");
 	}
@@ -2203,7 +2307,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		let mut draft = collection.draft("Mark `Break` safe");
 		draft.set_safe(Some("Break")).unwrap();
 		collection.apply(&draft.finish().unwrap()).unwrap();
-		assert_eq!(collection.safe(), Some("Break"));
+		assert_eq!(called(collection.safe()), Some("Break"));
 		let text = collection.to_toml().unwrap();
 		assert_eq!(text.matches("safe = true").count(), 1, "{text}");
 		assert_eq!(Collection::from_toml(&text).unwrap(), collection);
@@ -2211,7 +2315,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		let mut draft = collection.draft("Mark `Scene` safe");
 		draft.set_safe(Some("Scene")).unwrap();
 		collection.apply(&draft.finish().unwrap()).unwrap();
-		assert_eq!(collection.safe(), Some("Scene"), "the mark moves");
+		assert_eq!(called(collection.safe()), Some("Scene"), "the mark moves");
 		let mut draft = collection.draft("Mark no scene safe");
 		draft.set_safe(None).unwrap();
 		collection.apply(&draft.finish().unwrap()).unwrap();

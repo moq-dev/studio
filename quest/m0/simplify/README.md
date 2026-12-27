@@ -30,7 +30,7 @@ Non-goals:
   `kit` input guardrails, or test teardown deduplication (owned by
   [Eliminate recurring Studio development friction](/quest/m0/dev-quality/README.md)).
 - Pipeline crash/shutdown leak fixes (owned by
-  [Harden Studio pipeline safety, teardown, and failure recovery](/quest/m0/resilience/README.md)),
+  Harden Studio pipeline safety, teardown, and failure recovery),
   CLI help/flag changes, or rewriting `Monitor` / audio routing (owned by
   [Audio is layers](/quest/m0/ux/audio-layers.md)).
 - Low-ROI or cosmetic internal typestate refactors on single-threaded or

@@ -692,7 +692,6 @@ impl Panels {
 				});
 				if result.is_ok() {
 					self.controls.mods.set(Mod::Formats, false);
-					self.deselect_item();
 				}
 				result
 			}
@@ -702,19 +701,12 @@ impl Panels {
 					canvas.width, canvas.height, canvas.framerate
 				);
 				// Only a landscape canvas goes out in portrait too.
-				let turning_off = canvas.height >= canvas.width && state.collection().portrait;
-				let result = edit(&mut state, label, None, |draft| {
+				edit(&mut state, label, None, |draft| {
 					if canvas.height >= canvas.width {
 						draft.set_portrait(false)?;
 					}
 					draft.set_canvas(canvas)
-				});
-				// As turning Both off does, it removes the layers shown only in
-				// portrait, which may move the selected layer's index.
-				if result.is_ok() && turning_off {
-					self.deselect_item();
-				}
-				result
+				})
 			}
 		};
 		drop(state);
@@ -731,11 +723,6 @@ impl Panels {
 		};
 		let result = edit(&mut state, label.to_string(), None, |draft| draft.set_portrait(on));
 		drop(state);
-		// Turned off, the layers shown only in portrait go, which may move
-		// the selected layer's index.
-		if result.is_ok() && !on {
-			self.deselect_item();
-		}
 		self.check(result);
 	}
 
@@ -774,7 +761,6 @@ impl Panels {
 			ui.close();
 			let result = state.seek(seek);
 			drop(state);
-			self.deselect_item();
 			self.check(result);
 		}
 	}
@@ -932,7 +918,7 @@ impl Panels {
 	fn recorded_scene(&mut self, ui: &mut Ui) {
 		let engine = self.engine.clone();
 		let mut state = engine.state.lock().unwrap();
-		let current = state.collection().recorded().map(str::to_string);
+		let current = state.collection().recorded().map(|scene| scene.name.clone());
 		let scenes = state.collection().scenes.iter();
 		let names: Vec<String> = scenes.map(|scene| scene.name.clone()).collect();
 		let mut picked = current.clone();
@@ -1020,6 +1006,9 @@ impl Panels {
 		form.settle(&saved);
 		let shown = form.shown();
 		let mut pick_key = false;
+		let mut generate_key = false;
+		let mut ask_generate = false;
+		let mut generation_error = None;
 		let mut typing = false;
 
 		// Where guests stand now.
@@ -1027,7 +1016,7 @@ impl Panels {
 		let failure = self.controls.room_failure();
 		let (dot, said) = match (&room, &failure) {
 			(_, Some(failure)) => (kit::ERR, format!("Guests cannot join: {failure}")),
-			(Some(room), None) => match room.renewal_failure() {
+			(Some(room), None) => match room.actionable_renewal_failure() {
 				Some(failure) if room.renewal_failed() => (
 					kit::ERR,
 					format!("The studio cannot reach the room's relay, and does not dial it again: {failure}"),
@@ -1080,12 +1069,26 @@ impl Panels {
 			field_row(
 				ui,
 				"Room key",
-				"Signs each guest's link, and only reaches inside the room. Make one with `moq auth generate \
-				 --root <relay path>/<room> --publish '' --subscribe ''`.",
+				"Signs each guest's link, and only reaches inside the room. Generate one here or choose a key you already keep.",
 				overridden.room_key.then_some("--room-key"),
 				|ui| {
 					ui.horizontal(|ui| {
 						pick_key = ui.button("Choose").clicked();
+						let relay = stream.relay();
+						let room = form.room.trim();
+						let has_key = !form.key.trim().is_empty() || stream.guests().room_key.is_some();
+						let missing = match (relay, room.is_empty()) {
+							(None, _) => "Set a relay in Settings, Destinations first.",
+							(Some(_), true) => "Enter a room first.",
+							(Some(_), false) => "",
+						};
+						let button = ui.add_enabled(missing.is_empty(), egui::Button::new("Generate key"));
+						if !missing.is_empty() {
+							button.on_disabled_hover_text(missing);
+						} else if button.clicked() {
+							ask_generate |= has_key;
+							generate_key |= !has_key;
+						}
 						let field = ui.add(
 							egui::TextEdit::singleline(&mut form.key)
 								.id_salt("guests room key")
@@ -1132,9 +1135,56 @@ impl Panels {
 				},
 			);
 		});
+		if ask_generate {
+			self.guest_key_confirmation = true;
+		}
+		if self.guest_key_confirmation {
+			ui.add_space(6.0);
+			ui.horizontal_wrapped(|ui| {
+				ui.label("This replaces the current room key. Existing removed-guest records will be carried over.");
+				if ui.button("Generate new key").clicked() {
+					generate_key = true;
+					self.guest_key_confirmation = false;
+				}
+				if ui.button("Cancel").clicked() {
+					self.guest_key_confirmation = false;
+				}
+			});
+		}
+		if generate_key {
+			let relay = stream.relay().cloned();
+			let room = form.room.trim().to_string();
+			let previous_key = stream
+				.guests()
+				.room_key
+				.or_else(|| (!form.key.trim().is_empty()).then(|| PathBuf::from(form.key.trim())));
+			let same_room = stream.guests().room.as_deref() == Some(room.as_str());
+			let result = relay
+				.as_ref()
+				.ok_or_else(|| anyhow::anyhow!("set a relay in Settings, Destinations first"))
+				.and_then(|relay| crate::guests::generate_room_key(&room, relay))
+				.and_then(|path| {
+					if same_room && let Some(previous) = previous_key.as_deref().filter(|previous| *previous != path) {
+						crate::guests::carry_removals(previous, &path)?;
+					}
+					Ok(path)
+				});
+			match result {
+				Ok(path) => form.pick_key(&path),
+				Err(err) => generation_error = Some(err),
+			}
+		}
 
 		form.edited_from(&shown);
 		let invalid = form.saved(&saved).err();
+		let key_path = if overridden.room_key {
+			stream.guests().room_key
+		} else {
+			(!form.key.trim().is_empty()).then(|| PathBuf::from(form.key.trim()))
+		};
+		if let Some(err) = generation_error {
+			self.report(Err(err));
+		}
 		rule(ui);
 		ui.add_space(12.0);
 		if let Some(invalid) = invalid {
@@ -1142,6 +1192,50 @@ impl Panels {
 		}
 		self.typing |= typing;
 		self.saved_note(ui, Setting::Guests);
+		if let Some(key_path) = key_path {
+			ui.add_space(8.0);
+			ui.collapsing("Relay setup", |ui| {
+				let parsed = std::fs::read_to_string(&key_path)
+					.ok()
+					.and_then(|text| text.parse::<moq_auth::Key>().ok());
+				match &parsed {
+					Some(key) => match key.public().and_then(|key| key.to_base64()) {
+						Ok(public) => {
+							ui.label("Public key");
+							ui.add(egui::Label::new(public.clone()).wrap());
+							if ui.button("Copy public key").clicked() {
+								ui.ctx().copy_text(public);
+							}
+							if let Some(kid) = &key.kid {
+								let filename = format!("{}.jwk", kid.encode());
+								ui.label("Relay key filename");
+								ui.horizontal_wrapped(|ui| {
+									ui.monospace(&filename);
+									if ui.button("Copy filename").clicked() {
+										ui.ctx().copy_text(filename.clone());
+									}
+								});
+								ui.label(
+									"Save the public key above with this filename in the directory read by `moq auth serve --key-dir`, or pass it with `moq auth serve --key`.",
+								);
+							}
+						}
+						Err(_) => {
+							ui.label(
+								"This symmetric key has no public key to share. Generate an ES256 key to use relay key-directory setup.",
+							);
+						}
+					},
+					None => {
+						ui.colored_label(kit::ERR, "The room key could not be read.");
+					}
+				}
+				ui.label(
+					"Authorize this key with moq auth serve, and enable --listen-version moq-lite-07 so guest token renewal works.",
+				);
+				ui.label("The private key stays in Studio's app storage. Give the relay operator only the public key.");
+			});
+		}
 		// A save refused, such as for a room key not there yet, is not tried
 		// again on its own until the form changes; this tries it as it is.
 		let refused = self.saving.is_none()
@@ -1504,7 +1598,7 @@ pub(super) fn seeking(ctx: &egui::Context, name: &str) -> bool {
 }
 
 /// Whether what is called `name` was sought and drawn, so lit.
-#[cfg(test)]
+#[cfg(all(test, not(feature = "capture")))]
 pub(super) fn lit(ctx: &egui::Context, name: &str) -> bool {
 	let sought = ctx.data(|data| data.get_temp::<Sought>(egui::Id::new("sought setting")));
 	sought.is_some_and(|sought| sought.name == name && sought.scrolled)

@@ -1,10 +1,12 @@
-// Every draw the compositor makes: a quad sampling one picture, through a list
-// of per-pixel filters, a blur, or a drop shadow. Colors are gamma-encoded
-// sRGB, as CSS filters see them. Every picture and every raster between passes
-// holds premultiplied alpha, so neither scaling nor a blur mixes in a
-// transparent pixel's color.
+// Every draw the compositor makes: a quad sampling one picture, as it is,
+// through a list of per-pixel filters, a blur, or as a drop shadow. A quad
+// never reaches past its picture. Colors are gamma-encoded sRGB, as CSS
+// filters see them. Every picture and every raster between passes holds
+// premultiplied alpha, so neither scaling nor a blur mixes in a transparent
+// pixel's color. A shadow's shape is alpha alone, in red.
 
 const OPS: u32 = 8u;
+const TAPS: u32 = 6u;
 
 // Kinds of `Op`.
 const MATRIX: u32 = 0u;
@@ -34,33 +36,30 @@ struct Draw {
 	rect: vec4<f32>,
 	// The input's texture coordinates at the quad's corners.
 	input: vec4<f32>,
-	// Where the input has a picture, in texture coordinates; zero outside.
+	// Where the input has a picture, in texture coordinates.
 	valid: vec4<f32>,
 	// The item's own coordinates at the quad's corners, 0 to 1 over the item.
 	item: vec4<f32>,
-	// The aux texture's coordinates at the quad's corners.
-	aux: vec4<f32>,
-	// Ops in x.
-	mode: vec4<u32>,
-	// A blur's step between taps in xy, its standard deviation in z, and its
-	// taps each side in w, all in texels.
-	blur: vec4<f32>,
-	// A shadow's straight color.
+	// Ops in x, a blur's taps each side in y.
+	count: vec4<u32>,
+	// A shadow's color, premultiplied.
 	color: vec4<f32>,
+	// A blur's step of one texel in xy, and its center's weight in z.
+	blur: vec4<f32>,
+	// A blur's taps past its center: how many steps away in x, weight in y.
+	taps: array<vec4<f32>, TAPS>,
+	// Last, since a draw uploads only the ops it has.
 	ops: array<Op, OPS>,
 }
 
 @group(0) @binding(0) var<uniform> draw: Draw;
 @group(1) @binding(0) var input: texture_2d<f32>;
 @group(1) @binding(1) var bilinear: sampler;
-// A drop shadow's blurred shape.
-@group(2) @binding(0) var aux: texture_2d<f32>;
 
 struct Varyings {
 	@builtin(position) position: vec4<f32>,
 	@location(0) input: vec2<f32>,
 	@location(1) item: vec2<f32>,
-	@location(2) aux: vec2<f32>,
 }
 
 // A four-vertex triangle strip covering the quad.
@@ -70,21 +69,31 @@ struct Varyings {
 	out.position = vec4<f32>(mix(draw.rect.xy, draw.rect.zw, corner), 0.0, 1.0);
 	out.input = mix(draw.input.xy, draw.input.zw, corner);
 	out.item = mix(draw.item.xy, draw.item.zw, corner);
-	out.aux = mix(draw.aux.xy, draw.aux.zw, corner);
 	return out;
 }
 
-fn within(uv: vec2<f32>, low: vec2<f32>, high: vec2<f32>) -> bool {
-	return all(uv >= low) && all(uv <= high);
+// The input at `uv`, premultiplied.
+fn fetch(uv: vec2<f32>) -> vec4<f32> {
+	return textureSampleLevel(input, bilinear, inside(uv), 0.0);
 }
 
-// The input at `uv`, premultiplied, and transparent outside its picture, as
+// The nearest to `uv` whose bilinear footprint is inside the crop. Where less
+// than a texel remains on an axis, its midpoint instead of reversed bounds.
+fn inside(uv: vec2<f32>) -> vec2<f32> {
+	let half = 0.5 / vec2<f32>(textureDimensions(input));
+	let mid = (draw.valid.xy + draw.valid.zw) * 0.5;
+	let low = min(draw.valid.xy + half, mid);
+	let high = max(draw.valid.zw - half, mid);
+	return clamp(uv, low, high);
+}
+
+// The input at `uv`, premultiplied, as if transparent texels surrounded it, as
 // CSS's edge mode none.
-fn fetch(uv: vec2<f32>) -> vec4<f32> {
-	if !within(uv, draw.valid.xy, draw.valid.zw) {
-		return vec4<f32>(0.0);
-	}
-	return textureSampleLevel(input, bilinear, uv, 0.0);
+fn fade(uv: vec2<f32>) -> vec4<f32> {
+	let at = inside(uv);
+	let past = abs(uv - at) * vec2<f32>(textureDimensions(input));
+	let kept = max(1.0 - past, vec2<f32>(0.0));
+	return textureSampleLevel(input, bilinear, at, 0.0) * kept.x * kept.y;
 }
 
 // The input at `uv`, with straight alpha.
@@ -138,7 +147,7 @@ fn shape(color: vec4<f32>, item: vec2<f32>, op: Op) -> vec4<f32> {
 // Run the draw's ops, in order, on a straight-alpha color.
 fn apply(start: vec4<f32>, item: vec2<f32>) -> vec4<f32> {
 	var color = start;
-	for (var index = 0u; index < draw.mode.x; index++) {
+	for (var index = 0u; index < draw.count.x; index++) {
 		let op = draw.ops[index];
 		switch op.kind.x {
 			case MATRIX: {
@@ -156,35 +165,36 @@ fn apply(start: vec4<f32>, item: vec2<f32>) -> vec4<f32> {
 	return color;
 }
 
+// The input as it is.
+@fragment fn fs_blit(in: Varyings) -> @location(0) vec4<f32> {
+	return fetch(in.input);
+}
+
 // The input through the ops, premultiplied: drawn over a canvas or into a raster.
 @fragment fn fs_effect(in: Varyings) -> @location(0) vec4<f32> {
 	let color = apply(straight(in.input), in.item);
 	return vec4<f32>(color.rgb * color.a, color.a);
 }
 
-// One direction of a separable Gaussian blur of a premultiplied raster. With
-// no taps, one bilinear sample: a 2x2 average when halving a raster.
-@fragment fn fs_blur(in: Varyings) -> @location(0) vec4<f32> {
-	let sigma = draw.blur.z;
-	let taps = i32(draw.blur.w);
-	var sum = vec4<f32>(0.0);
-	var total = 0.0;
-	for (var tap = -taps; tap <= taps; tap++) {
-		let weight = exp(-f32(tap * tap) / (2.0 * sigma * sigma));
-		sum += weight * fetch(in.input + f32(tap) * draw.blur.xy);
-		total += weight;
-	}
-	return sum / total;
+// The shape of the input through the ops: its alpha, in red.
+@fragment fn fs_shape(in: Varyings) -> @location(0) vec4<f32> {
+	return vec4<f32>(apply(straight(in.input), in.item).a, 0.0, 0.0, 1.0);
 }
 
-// The premultiplied input over its shadow: the blurred shape in `aux`, filled
-// with the shadow's color.
+// A shape filled with the shadow's color.
 @fragment fn fs_shadow(in: Varyings) -> @location(0) vec4<f32> {
-	let picture = fetch(in.input);
-	var shape = 0.0;
-	if within(in.aux, vec2<f32>(0.0), vec2<f32>(1.0)) {
-		shape = textureSampleLevel(aux, bilinear, in.aux, 0.0).a;
+	return draw.color * fetch(in.input).r;
+}
+
+// One direction of a separable Gaussian blur of a premultiplied raster. Each
+// tap falls between two texels, which bilinear sampling weighs as the Gaussian
+// does. With no taps, one bilinear sample: a 2x2 average when halving a raster.
+@fragment fn fs_blur(in: Varyings) -> @location(0) vec4<f32> {
+	var sum = draw.blur.z * fade(in.input);
+	for (var index = 0u; index < draw.count.y; index++) {
+		let tap = draw.taps[index];
+		let away = tap.x * draw.blur.xy;
+		sum += tap.y * (fade(in.input - away) + fade(in.input + away));
 	}
-	let shadow = vec4<f32>(draw.color.rgb, 1.0) * draw.color.a * shape;
-	return picture + shadow * (1.0 - picture.a);
+	return sum;
 }

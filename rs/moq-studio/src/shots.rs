@@ -4,12 +4,12 @@
 //! engine and draws one state of the window through egui_kittest, on the GPU
 //! the compositor uses. A still view draws the same picture every time, which
 //! its test checks by drawing it twice; a live one shows something that moves,
-//! such as an encoder's timings. One more test drives the window the same way,
-//! clicking as a person does, and draws nothing.
+//! such as an encoder's timings. Tests that go live also use this GPU.
+//! Off-air interactions run in `ui_tests` on wgpu's CPU-only no-op backend.
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use eframe::egui_wgpu;
@@ -24,16 +24,16 @@ use crate::ui::{AddKind, MixView, Page, Setting, Side};
 use crate::{App, Window, autosave, devices, engine, hotkeys, recent, show, stream};
 
 /// The window's size, the mock-ups'.
-const SIZE: egui::Vec2 = egui::vec2(1440.0, 900.0);
+pub(crate) const SIZE: egui::Vec2 = egui::vec2(1440.0, 900.0);
 
 /// A window snapped to half of a 1440x900 screen, as the compact mock-up's.
-const HALF: egui::Vec2 = egui::vec2(711.0, 872.0);
+pub(crate) const HALF: egui::Vec2 = egui::vec2(711.0, 872.0);
 
 /// A window whose picture leaves little room under the quick start's cards.
-const COMPACT: egui::Vec2 = egui::vec2(750.0, 600.0);
+pub(crate) const COMPACT: egui::Vec2 = egui::vec2(750.0, 600.0);
 
 /// The longest a view waits for its sources and pictures to settle.
-const SETTLE: Duration = Duration::from_secs(20);
+pub(crate) const SETTLE: Duration = Duration::from_secs(20);
 
 /// What a view opens.
 enum Open {
@@ -55,8 +55,12 @@ enum Open {
 enum View {
 	Page(Page),
 	/// Studio on a new show, as the first launch opens it: one empty scene,
-	/// with a camera and a screen to add.
+	/// with its available Quick Start cards.
 	FirstLaunch,
+	/// The system picker is ready while the cameras are still being listed.
+	FirstLaunchWayland,
+	/// Studio on a new show whose camera and screen listings failed.
+	FirstLaunchFailed,
 	/// The first launch on a Mac that has not allowed Screen Recording, after
 	/// its card `asked` for it or before.
 	FirstLaunchWithheld {
@@ -87,6 +91,8 @@ enum View {
 	AddWithheld(AddKind),
 	/// Studio with the host's layer selected and its row's menu open.
 	Menu,
+	/// A long-named web layer's row menu with the picture locked.
+	LockedMenu,
 	/// Studio with the host's layer selected and the inspector's More open.
 	More,
 	/// The edit history, under the title bar's undo, after an edit.
@@ -295,8 +301,14 @@ views! {
 	/// Removing a scene holding more than one source asks first.
 	remove_prompt: Still, on_show(View::RemovePrompt);
 	/// A new show, as the first launch opens it: the quick start on the empty
-	/// picture, its cards naming the camera and screen they add.
+	/// picture, its cards naming the camera and screen they add, or Text when
+	/// browser sources are not in this build.
 	first_launch: Still, on_show(View::FirstLaunch);
+	/// Quick Start on Wayland before the device listing returns.
+	first_launch_wayland: Still, on_show(View::FirstLaunchWayland);
+	/// The quick start after camera and screen listings failed, with the card's
+	/// retry popover open.
+	first_launch_failed: Still, on_show(View::FirstLaunchFailed);
 	/// The first launch on a Mac: its Screen card asks for Screen Recording,
 	/// which nothing has asked for yet.
 	first_launch_withheld: Still, on_show(View::FirstLaunchWithheld { asked: false });
@@ -363,6 +375,8 @@ views! {
 	add_guests: Live, on_show(View::AddGuests);
 	/// A layer row's menu, as a right click opens it.
 	build_menu: Still, on_show(View::Menu);
+	/// The web page's Interact action and the inspector's close button.
+	locked_web_menu: Still, on_show(View::LockedMenu);
 	/// Studio in a window snapped beside a game: the inspector is a tab beside
 	/// Layers and Add.
 	build_compact: Still, Open::Studio { view: BUILD, size: HALF, show: "show.toml", relay: false };
@@ -553,7 +567,9 @@ fn lavapipe() -> (tempfile::TempDir, tokio::runtime::Runtime, engine::Gpu) {
 	let runtime = tokio::runtime::Runtime::new().unwrap();
 	// Vulkan only, where `just shots` names lavapipe the sole driver: any other
 	// backend would find the host's hardware and draw a different picture.
-	let gpu = pollster::block_on(engine::Gpu::new(wgpu::Backends::VULKAN)).expect("a GPU");
+	let gpu = runtime
+		.block_on(engine::Gpu::new(wgpu::Backends::VULKAN))
+		.expect("a GPU");
 	let info = gpu.adapter.get_info();
 	assert_eq!(
 		info.device_type,
@@ -565,17 +581,18 @@ fn lavapipe() -> (tempfile::TempDir, tokio::runtime::Runtime, engine::Gpu) {
 }
 
 /// How a view starts the studio: recording beside the show.
-fn launch(gpu: &engine::Gpu) -> engine::Launch {
+pub(crate) fn launch(gpu: &engine::Gpu) -> engine::Launch {
 	engine::Launch {
 		gpu: gpu.clone(),
 		recordings: ".".into(),
 		sessions: Default::default(),
+		windowed: false,
 	}
 }
 
 /// `show.toml`'s stream settings, on `relay` if given, with tokens in a store
 /// of the test's own.
-fn stream(relay: Option<&Relay>) -> stream::Stream {
+pub(crate) fn stream(relay: Option<&Relay>) -> stream::Stream {
 	stream_with_flags(relay, stream::Flags::default())
 }
 
@@ -590,13 +607,13 @@ fn stream_with_flags(relay: Option<&Relay>, mut flags: stream::Flags) -> stream:
 }
 
 /// A relay of the view's own, running on `runtime`.
-struct Relay {
+pub(crate) struct Relay {
 	url: url::Url,
 	fingerprint: String,
 }
 
 impl Relay {
-	fn start(runtime: &tokio::runtime::Runtime) -> Self {
+	pub(crate) fn start(runtime: &tokio::runtime::Runtime) -> Self {
 		runtime.block_on(async {
 			moq_tokio::crypto::install_default();
 			let fixture = moq_relay::test_relay().await.expect("test relay");
@@ -612,7 +629,7 @@ impl Relay {
 }
 
 /// Start the studio by `launch` on `show.toml`, streaming as `stream` sets.
-fn start(launch: engine::Launch, stream: stream::Stream, runtime: &tokio::runtime::Runtime) -> App {
+pub(crate) fn start(launch: engine::Launch, stream: stream::Stream, runtime: &tokio::runtime::Runtime) -> App {
 	let (autosave, collection) = autosave::Autosave::open("show.toml".into()).unwrap();
 	App::Starting(
 		runtime
@@ -620,294 +637,6 @@ fn start(launch: engine::Launch, stream: stream::Stream, runtime: &tokio::runtim
 			.unwrap(),
 		Box::new(stream),
 	)
-}
-
-/// A scene pad's ⋯ button, which shows while the pointer is on it, opens its
-/// menu, and Remove asks first for a scene with more than one source and
-/// removes a plain one at once; a pad the keyboard focused removes its scene
-/// on Delete, leaving the selected layer alone; the scene on program goes
-/// after the next takes its place; and the last one is emptied, so the show
-/// keeps one; undo brings each back. It draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_scene_removes_from_its_pad() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
-	let (mut harness, started, _) = window(
-		start(launch(&gpu), stream(None), &runtime),
-		&gpu,
-		&runtime,
-		SIZE,
-		Default::default(),
-	);
-	harness.step();
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		panic!("the studio starts on its first frame")
-	};
-	studio.build(Side::Layers, Some(1));
-	let engine = started.get().expect("the studio started").clone();
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
-		.expect("the sources and pictures settle");
-	let scenes = || {
-		let state = engine.state.lock().unwrap();
-		let names: Vec<String> = state
-			.collection()
-			.scenes
-			.iter()
-			.map(|scene| scene.name.clone())
-			.collect();
-		(names, state.compositor.program_scene().map(str::to_string))
-	};
-	let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
-	// The menu's or the sheet's, which comes after the layers' own Remove.
-	let more = |harness: &mut Harness<'_, Window>, pad: &str| {
-		harness.get_by_label(pad).hover();
-		harness.run_steps(2);
-		harness.get_by_label("Scene options").click();
-		harness.run_steps(2);
-		harness.get_all_by_label("Remove").last().unwrap().click();
-		harness.run_steps(2);
-	};
-
-	// The button is only there while the pointer is on a pad.
-	assert!(harness.query_by_label("Scene options").is_none());
-	// Two sources: asked first, and left alone until the answer.
-	more(&mut harness, "Break");
-	harness.get_by_label_contains("Undo brings it back").hover();
-	assert_eq!(scenes().0, names(&["Main", "Interview", "Break"]), "it asked first");
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-	assert_eq!(scenes().0.len(), 3, "Escape left it");
-	more(&mut harness, "Break");
-	harness.get_all_by_label("Remove").last().unwrap().click();
-	harness.run_steps(2);
-	assert_eq!(scenes().0, names(&["Main", "Interview"]), "it asked, then removed");
-	let undo = || {
-		let mut state = engine.state.lock().unwrap();
-		state.undo().unwrap();
-	};
-	undo();
-	assert_eq!(scenes().0.len(), 3, "undo brought it back");
-
-	// One source: removed at once.
-	{
-		let mut state = engine.state.lock().unwrap();
-		let mut draft = state.collection().draft("Add `Solo`");
-		let mut solo = moq_scene::Scene::new("Solo");
-		solo.items = vec![moq_scene::Item::new(
-			"backdrop",
-			moq_scene::Rect::fill(&state.collection().canvas),
-		)];
-		draft.insert_scene(3, solo).unwrap();
-		state.commit(draft, None).unwrap();
-	}
-	harness.run_steps(2);
-	harness.get_by_label("Solo").click_secondary();
-	harness.run_steps(2);
-	harness.get_all_by_label("Remove").last().unwrap().click();
-	harness.run_steps(2);
-	assert_eq!(scenes().0.len(), 3, "a scene of one source went without asking");
-
-	// A focused pad takes Delete, not the selected layer, which a removal let go of.
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		unreachable!()
-	};
-	studio.build(Side::Layers, Some(1));
-	harness.run_steps(2);
-	let layers = || {
-		engine
-			.state
-			.lock()
-			.unwrap()
-			.collection()
-			.scene("Main")
-			.unwrap()
-			.items
-			.len()
-	};
-	assert!(
-		{
-			let App::Studio(studio) = &harness.state().app else {
-				unreachable!()
-			};
-			studio.selected()
-		},
-		"a layer is selected"
-	);
-	harness.get_by_label("Break").focus();
-	harness.run_steps(2);
-	harness.key_press(egui::Key::Delete);
-	harness.run_steps(2);
-	harness.get_by_label_contains("Undo brings it back").hover();
-	assert_eq!(layers(), 3, "the layer stayed");
-	assert_eq!(scenes().0.len(), 3, "the pad asked first");
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-
-	// A scene only leaving program in a transition goes with the transition
-	// finished on the scene it goes to. The transition starts an hour from now,
-	// so the program clock holds it at its start rather than ending it while
-	// the pad works, which would also shorten the sheet under its Remove.
-	let later = kio::clock::Instant::now().saturating_add(Duration::from_secs(3600));
-	engine.state.lock().unwrap().take("Interview", later).unwrap();
-	assert!(engine.state.lock().unwrap().compositor.transitioning());
-	more(&mut harness, "Main");
-	harness.get_all_by_label("Remove").last().unwrap().click();
-	harness.run_steps(2);
-	assert_eq!(scenes(), (names(&["Interview", "Break"]), Some("Interview".into())));
-	assert!(!engine.state.lock().unwrap().compositor.transitioning());
-
-	// The scene on program goes after the next takes its place.
-	more(&mut harness, "Interview");
-	harness.get_all_by_label("Remove").last().unwrap().click();
-	harness.run_steps(2);
-	assert_eq!(scenes(), (names(&["Break"]), Some("Break".into())));
-
-	// The last one is emptied.
-	harness.get_by_label("Break").click_secondary();
-	harness.run_steps(2);
-	harness.get_all_by_label("Remove").last().unwrap().click();
-	harness.run_steps(2);
-	harness.get_all_by_label("Remove").last().unwrap().click();
-	harness.run_steps(2);
-	let (left, program) = scenes();
-	assert_eq!(left, names(&["Break"]), "the show keeps one scene");
-	assert_eq!(program.as_deref(), Some("Break"));
-	let items = || {
-		let state = engine.state.lock().unwrap();
-		state.collection().scene("Break").unwrap().items.len()
-	};
-	assert_eq!(items(), 0, "and empties it");
-	undo();
-	assert_eq!(items(), 2, "undo fills it again");
-
-	// Adding another scene lets it replace the scene on air when removed.
-	{
-		let mut state = engine.state.lock().unwrap();
-		let mut draft = state.collection().draft("Add `Wide`");
-		draft.insert_scene(1, moq_scene::Scene::new("Wide")).unwrap();
-		state.commit(draft, None).unwrap();
-	}
-	harness.run_steps(2);
-	more(&mut harness, "Break");
-	harness.get_all_by_label("Remove").last().unwrap().click();
-	harness.run_steps(2);
-	assert_eq!(scenes(), (names(&["Wide"]), Some("Wide".into())));
-
-	// A scene named as the empty inspector's heading still has the only
-	// widget of that name: its pad.
-	assert!(
-		{
-			let App::Studio(studio) = &harness.state().app else {
-				unreachable!()
-			};
-			!studio.selected()
-		},
-		"no layer is selected, so the inspector shows its heading"
-	);
-	{
-		let mut state = engine.state.lock().unwrap();
-		let mut draft = state.collection().draft("Rename `Wide`");
-		draft.rename_scene(0, "Inspector").unwrap();
-		state.commit(draft, None).unwrap();
-	}
-	harness.run_steps(2);
-	harness.get_by_label("Inspector").click_secondary();
-	harness.run_steps(2);
-	assert!(harness.query_by_label("Rename").is_some(), "the pad took the click");
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// A click on a pad takes its scene on air, and the panic key mutes every
-/// microphone and guest, in an edit undo takes back, and cuts to the safe
-/// scene: the window as a person uses it, on a real engine. A guest of a room
-/// the engine has since left is muted too; remote feeds that are not guests
-/// stay on. Then the title bar's Close closes it. It draws no
-/// view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_click_takes_and_the_panic_key_cuts() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	let mut show = std::fs::read_to_string(fixture.join("shots/show.toml")).unwrap();
-	// Failed in a build without `capture`, which leaves it a microphone to mute.
-	show.push_str("\n[sources.mic]\nkind = \"microphone\"\n");
-	// A guest in the room the show's `guest` and `caller` feeds are under,
-	// which are not guests' broadcasts.
-	show.push_str("\n[sources.alice]\nkind = \"broadcast\"\npath = \"room/alice/camera.hang\"\n");
-	std::fs::write("show.toml", show).unwrap();
-	let connect = url::Url::parse("https://relay.example/show").unwrap();
-	let page = url::Url::parse("https://studio.example/join/").unwrap();
-	let key = crate::guests::tests::key("show/room", &[""], &[""]);
-	let room = crate::guests::Room::new(&connect, "room", key, page.clone(), crate::guests::tests::EXPIRY).unwrap();
-	let app = start(launch(&gpu), stream(None), &runtime);
-	let App::Starting(engine, _) = &app else {
-		unreachable!("the studio starts")
-	};
-	engine.join(Some(crate::guests::Joining::offline(room))).unwrap();
-	// Moving to another room keeps `alice`, added from the first, a guest.
-	let key = crate::guests::tests::key("show/other", &[""], &[""]);
-	let other = crate::guests::Room::new(&connect, "other", key, page, crate::guests::tests::EXPIRY).unwrap();
-	engine.join(Some(crate::guests::Joining::offline(other))).unwrap();
-	let (mut harness, started, closed) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
-	harness.step();
-	let engine = started.get().expect("the studio started").clone();
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
-		.expect("the sources and pictures settle");
-	let program = || {
-		engine
-			.state
-			.lock()
-			.unwrap()
-			.compositor
-			.program_scene()
-			.map(str::to_string)
-	};
-	let muted = |name: &str| {
-		let state = engine.state.lock().unwrap();
-		state.collection().audio.get(name).is_some_and(|audio| audio.muted)
-	};
-	assert_eq!(program().as_deref(), Some("Main"));
-
-	harness.get_by_label("Interview").click();
-	harness.run_steps(2);
-	assert_eq!(program().as_deref(), Some("Interview"), "the pad took its scene");
-
-	harness.get_by_label("Panic").click();
-	harness.run_steps(2);
-	assert_eq!(program().as_deref(), Some("Break"), "cut to the safe scene");
-	assert!(muted("mic"), "the microphone is muted");
-	assert!(muted("alice"), "the guest is muted");
-	assert!(!muted("guest") && !muted("caller"), "other remote feeds stay on");
-
-	harness.get_by_label_contains("Undo: Panic: ").click();
-	harness.run_steps(2);
-	assert!(!muted("mic") && !muted("alice"), "undo takes the mute back");
-	assert_eq!(program().as_deref(), Some("Break"), "and leaves program where it is");
-
-	// The title bar's Close asks egui to close, which eframe passes back as a
-	// close event the window counts as asked for, not as a failure.
-	harness.get_by_label("Close").click();
-	harness.step();
-	let commands = &harness.output().viewport_output[&egui::ViewportId::ROOT].commands;
-	assert!(commands.contains(&egui::ViewportCommand::Close), "{commands:?}");
-	assert!(!closed.load(Ordering::Relaxed));
-	let root = harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
-	root.events.push(egui::ViewportEvent::Close);
-	harness.step();
-	assert!(
-		closed.load(Ordering::Relaxed),
-		"the window counts the close as asked for"
-	);
-
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// GO LIVE on a show with no relay asks for one in its popover, and Go
@@ -939,9 +668,9 @@ fn go_live_from_no_relay_and_end_on_confirm() {
 	)
 	.unwrap();
 	let app = start(launch(&gpu), stream, &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started").clone();
+	let engine = harness.engine();
 	// An encoder that keeps up, on a connection measuring until told.
 	let (carries, fed) = tokio::sync::watch::channel(None);
 	let App::Studio(studio) = &mut harness.state_mut().app else {
@@ -1028,736 +757,6 @@ fn go_live_from_no_relay_and_end_on_confirm() {
 			}
 		}))
 		.expect("the stream ends");
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// The command palette as a person uses it: its key opens it from Studio,
-/// what is typed finds a scene, a sound, and a setting, and Enter runs the
-/// one picked, taking the scene, muting the sound, and opening Settings at
-/// the setting. An action that cannot run now says why and stays open.
-/// Every setting the palette finds by name is a row of its pane. It draws
-/// no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn the_palette_finds_and_runs_anything() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	let mut show = std::fs::read_to_string(fixture.join("shots/show.toml")).unwrap();
-	// Failed in a build without `capture`, which leaves it a sound to mute.
-	show.push_str("\n[sources.mic]\nkind = \"microphone\"\n");
-	std::fs::write("show.toml", show).unwrap();
-	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
-	harness.step();
-	let engine = started.get().expect("the studio started").clone();
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
-		.expect("the sources and pictures settle");
-	let program = || {
-		let state = engine.state.lock().unwrap();
-		state.compositor.program_scene().map(str::to_string)
-	};
-	let muted = |name: &str| {
-		let state = engine.state.lock().unwrap();
-		state.collection().audio.get(name).is_some_and(|audio| audio.muted)
-	};
-	let run = |harness: &mut Harness<'_, Window>, query: &str| {
-		harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
-		harness.run_steps(2);
-		harness.get_by_role(Role::TextInput).type_text(query);
-		harness.run_steps(2);
-		harness.key_press(egui::Key::Enter);
-		harness.run_steps(2);
-	};
-	assert_eq!(program().as_deref(), Some("Main"));
-
-	run(&mut harness, "interview");
-	assert_eq!(program().as_deref(), Some("Interview"), "the palette took the scene");
-	assert!(harness.query_by_role(Role::TextInput).is_none(), "and closed");
-
-	// Typed and run in one frame, Enter runs what was typed.
-	harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
-	harness.run_steps(2);
-	let enter = egui::Event::Key {
-		key: egui::Key::Enter,
-		physical_key: None,
-		pressed: true,
-		repeat: false,
-		modifiers: egui::Modifiers::NONE,
-	};
-	let events = &mut harness.input_mut().events;
-	events.extend([egui::Event::Text("take scene break".into()), enter]);
-	harness.run_steps(2);
-	assert_eq!(program().as_deref(), Some("Break"), "the palette ran what was typed");
-
-	assert!(!muted("mic"));
-	run(&mut harness, "mute mic");
-	assert!(muted("mic"), "the palette muted the sound");
-	run(&mut harness, "unmute mic");
-	assert!(!muted("mic"), "and unmuted it");
-
-	// End stream off air says why, and Enter leaves the palette open.
-	run(&mut harness, "end stream");
-	let end = harness.get_by_label("End stream");
-	assert!(end.accesskit_node().is_disabled(), "it cannot run");
-	assert_eq!(program().as_deref(), Some("Break"));
-	assert!(harness.query_by_role(Role::TextInput).is_some(), "still open");
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-	assert!(harness.query_by_role(Role::TextInput).is_none(), "Escape closes it");
-
-	// Add a source from another page opens Add over Studio's picture.
-	enable(&mut harness, &[Mod::Audio]);
-	run(&mut harness, "go to mix");
-	assert!(harness.query_by_label("Canvas").is_none(), "on MIX");
-	run(&mut harness, "add a source");
-	harness.run_steps(2);
-	assert!(harness.query_by_label("Close Add").is_some(), "Add is open on Studio");
-	harness.get_by_label("Close Add").click();
-	harness.run_steps(2);
-
-	run(&mut harness, "fps");
-	assert!(
-		harness.query_by_label("Frame rate").is_some(),
-		"Settings opened at the frame rate"
-	);
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-
-	// A key bound to a source with no sound, which the MIX lists no strip for,
-	// is still a sound of the show; only one the file lacks is no such sound.
-	{
-		let App::Studio(studio) = &mut harness.state_mut().app else {
-			unreachable!("the studio is open")
-		};
-		let key = |code, name: &str| hotkeys::Binding {
-			modifiers: egui::Modifiers::NONE,
-			key: winit::keyboard::PhysicalKey::Code(code),
-			name: winit::keyboard::Key::Character(name.into()),
-		};
-		use crate::controls::Action;
-		use winit::keyboard::KeyCode;
-		studio.bind(&Action::Mute("host".into()), key(KeyCode::F7, "F7"));
-		studio.bind(&Action::Mute("nope".into()), key(KeyCode::F8, "F8"));
-		studio.open(Setting::Hotkeys);
-	}
-	harness.run_steps(2);
-	assert!(
-		harness.query_by_label("host").is_some(),
-		"the silent source's key is listed"
-	);
-	assert_eq!(
-		harness.query_all_by_label("no such sound").count(),
-		1,
-		"only the missing source is no such sound"
-	);
-
-	// Each setting the palette finds by name is a row of its pane while its
-	// mod is on, and absent while off, as is a pane whose mod is off.
-	{
-		let App::Studio(studio) = &mut harness.state_mut().app else {
-			unreachable!("the studio is open")
-		};
-		for which in Mod::ALL {
-			studio.switch(which, false);
-		}
-	}
-	for all in [false, true] {
-		if all {
-			enable(&mut harness, &Mod::ALL);
-		}
-		for setting in Setting::ALL {
-			let App::Studio(studio) = &mut harness.state_mut().app else {
-				unreachable!("the studio is open")
-			};
-			studio.open(setting);
-			harness.run_steps(2);
-			let shown = all || setting.needs().is_none();
-			assert_eq!(
-				harness.query_all_by_label(setting.name()).next().is_some(),
-				shown,
-				"{setting:?} listed: {all}"
-			);
-			if !shown {
-				continue;
-			}
-			let rows = setting
-				.rows()
-				.iter()
-				.map(|(name, _, needs)| (*name, all || needs.is_none()));
-			for (name, on) in rows {
-				// Found as the palette finds it, which opens what holds it.
-				let ctx = harness.ctx.clone();
-				let App::Studio(studio) = &mut harness.state_mut().app else {
-					unreachable!("the studio is open")
-				};
-				studio.seek(&ctx, name);
-				harness.run_steps(2);
-				assert_eq!(
-					harness.query_all_by_label(name).next().is_some(),
-					on,
-					"{setting:?}'s row `{name}` shown, with every mod on: {all}"
-				);
-			}
-		}
-	}
-
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// Settings changes the show as a person would: a canvas size by name and
-/// the format turn the program, keeping its frame rate. A show whose room
-/// key is missing still opens, and once the key is back, Try again joins its
-/// room. The Guests pane refuses a room guests could not join, saying why,
-/// and moves to the room it saves at once, off air. The recordings folder
-/// moves only once no recording is under way. Audio scenes & routes, switched
-/// on in MODS, adds its MIX page, where its Show me goes.
-/// It draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn settings_change_the_show_and_move_the_guests() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	// A canvas size no name has.
-	let show = std::fs::read_to_string(fixture.join("shots/show.toml")).unwrap();
-	let mut custom = show.replacen("width = 1920\nheight = 1080", "width = 1366\nheight = 768", 1);
-	assert_ne!(custom, show);
-	// A guest of the room, kept from an earlier run.
-	custom.push_str("\n[sources.alice]\nkind = \"broadcast\"\npath = \"guests/alice/camera.hang\"\n");
-	std::fs::write("show.toml", custom).unwrap();
-	// A room whose key is not there yet.
-	std::fs::write(
-		"show.stream.toml",
-		"recordings = \"elsewhere\"\nroom = \"guests\"\nroom_key = \"guests.jwk\"\n",
-	)
-	.unwrap();
-	std::fs::create_dir("elsewhere").unwrap();
-	let relay = Relay::start(&runtime);
-	// Where the stream file puts them, as opening the show does.
-	let launched = engine::Launch {
-		recordings: "elsewhere".into(),
-		..launch(&gpu)
-	};
-	let app = start(launched, stream(Some(&relay)), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
-	harness.step();
-	let engine = started.get().expect("the studio started").clone();
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
-		.expect("the sources and pictures settle");
-	let canvas = || engine.state.lock().unwrap().collection().canvas;
-	let framerate = canvas().framerate;
-
-	harness.get_by_label("Settings").click();
-	harness.run_steps(2);
-	// Custom is lit, and a click on it still opens its editor.
-	assert!(harness.query_by_label("Cancel").is_none());
-	harness.get_all_by_label("Custom").next().unwrap().click();
-	harness.run_steps(2);
-	assert!(harness.query_by_label("Cancel").is_some(), "the editor is open");
-	assert_eq!((canvas().width, canvas().height), (1366, 768), "and nothing changed");
-	harness.get_by_label("720p").click();
-	harness.run_steps(2);
-	assert_eq!((canvas().width, canvas().height), (1280, 720));
-	assert!(harness.query_by_label("Portrait").is_none(), "Both formats is off");
-	enable(&mut harness, &[Mod::Formats]);
-	harness.get_by_label("Portrait").click();
-	harness.run_steps(2);
-	assert_eq!((canvas().width, canvas().height), (720, 1280));
-	assert_eq!(canvas().framerate, framerate, "the format keeps the frame rate");
-	harness.get_by_label("1080p").click();
-	harness.run_steps(2);
-	assert_eq!(
-		(canvas().width, canvas().height),
-		(1080, 1920),
-		"a size keeps the format"
-	);
-
-	harness.get_by_label("Guests").click();
-	harness.run_steps(2);
-	// Fill a field, replaced whole.
-	let fill = |harness: &mut Harness<'_, Window>, index: usize, text: &str| {
-		harness.get_all_by_role(Role::TextInput).nth(index).unwrap().focus();
-		harness.run_steps(2);
-		harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-		harness.key_press(egui::Key::Backspace);
-		harness
-			.get_all_by_role(Role::TextInput)
-			.nth(index)
-			.unwrap()
-			.type_text(text);
-		harness.run_steps(2);
-	};
-	let joined = |harness: &mut Harness<'_, Window>, room: &str| {
-		runtime
-			.block_on(kio::clock::timeout(SETTLE, async {
-				while engine.room().is_none_or(|joined| joined.path().as_str() != room) {
-					harness.step();
-					kio::clock::sleep(Duration::from_millis(20)).await;
-				}
-			}))
-			.unwrap_or_else(|_| panic!("guests join `{room}`"));
-	};
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, async {
-			while harness.query_by_label_contains("Guests cannot join").is_none() {
-				harness.step();
-				kio::clock::sleep(Duration::from_millis(20)).await;
-			}
-		}))
-		.expect("the room failed to join at launch");
-	assert!(engine.room().is_none());
-	// Panic still knows the room, so it mutes the guest of it in a scene.
-	let muted = engine.state.lock().unwrap().panic(&engine.rooms()).unwrap();
-	assert!(
-		engine.state.lock().unwrap().collection().audio["alice"].muted,
-		"{muted}"
-	);
-	assert!(harness.query_by_label("Try again").is_some(), "Guests is open");
-	// The key is back in place, under the same name; the relay's path is the
-	// room's parent.
-	for room in ["guests", "other"] {
-		crate::guests::tests::key(room, &[""], &[""])
-			.to_file(format!("{room}.jwk"))
-			.unwrap();
-	}
-	harness.get_by_label("Try again").click();
-	joined(&mut harness, "guests");
-	let left = engine.room().unwrap();
-	// Saved once no field has the keyboard, which a click away takes.
-	fill(&mut harness, 0, "other");
-	fill(&mut harness, 1, "");
-	harness.get_by_label("Guests").click();
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, async {
-			while harness
-				.query_by_label_contains("need both a room and a room key")
-				.is_none()
-			{
-				harness.step();
-				kio::clock::sleep(Duration::from_millis(20)).await;
-			}
-		}))
-		.expect("a room without its key is refused");
-	assert_eq!(engine.room().unwrap().path().as_str(), "guests", "and the room stays");
-	fill(&mut harness, 1, "other.jwk");
-	harness.get_by_label("Guests").click();
-	joined(&mut harness, "other");
-	// The room left changes nothing the next could have missed.
-	assert!(left.stop_renewing("alice").is_err(), "the room left removes a guest");
-	let saved = std::fs::read_to_string("show.stream.toml").unwrap();
-	assert!(saved.contains("room = \"other\""), "{saved}");
-
-	// The recordings folder stays put while a recording is under way, then
-	// moves with the file naming it.
-	let recorder = &engine.recorder;
-	let elsewhere = std::path::absolute("elsewhere").unwrap();
-	assert_eq!(recorder.dir(), elsewhere);
-	harness.get_by_label("Recording").click();
-	harness.run_steps(2);
-	recorder.start(false).unwrap();
-	harness.run_steps(2);
-	harness.get_by_label("Beside the show").click();
-	harness.run_steps(2);
-	assert_eq!(recorder.dir(), elsewhere, "not while recording");
-	recorder.stop();
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, async {
-			while recorder.status().is_some_and(|status| !status.done) {
-				harness.step();
-				kio::clock::sleep(Duration::from_millis(20)).await;
-			}
-		}))
-		.expect("the recording finishes");
-	harness.get_by_label("Beside the show").click();
-	let beside = std::path::absolute(".").unwrap();
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, async {
-			while harness
-				.query_by_label_contains("The next recording goes there")
-				.is_none()
-			{
-				harness.step();
-				kio::clock::sleep(Duration::from_millis(20)).await;
-			}
-		}))
-		.expect("the folder moves");
-	assert_eq!(recorder.dir(), beside);
-	let saved = std::fs::read_to_string("show.stream.toml").unwrap();
-	assert!(!saved.contains("recordings"), "{saved}");
-
-	// MODS, from the title bar, switches Audio scenes & routes on, which adds
-	// its MIX page, where its Show me goes.
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-	assert!(harness.query_by_label("Recording").is_none(), "Settings closed");
-	assert!(harness.query_by_label("Mix").is_none(), "Audio scenes & routes is off");
-	harness.get_by_label("Mods").click();
-	harness.run_steps(2);
-	harness
-		.get_by_role_and_label(Role::CheckBox, "Audio scenes & routes")
-		.scroll_to_me();
-	harness.run_steps(2);
-	harness
-		.get_by_role_and_label(Role::CheckBox, "Audio scenes & routes")
-		.click_accesskit();
-	harness.run_steps(2);
-	harness.get_by_label("Show me Audio scenes & routes").click();
-	harness.run_steps(2);
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		unreachable!("the studio is open")
-	};
-	assert_eq!(studio.shown().0, Page::Mix, "the mix is open");
-
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// A Destinations edit still being typed, which waits to save until no field
-/// has the keyboard, saves on the way out of the show, as Settings has no
-/// Save button. It draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn an_edit_being_typed_saves_on_the_way_out() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
-	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
-	harness.step();
-	let engine = started.get().expect("the studio started");
-	harness.get_by_label("Settings").click();
-	harness.run_steps(2);
-	harness.get_by_label("Destinations").click();
-	harness.run_steps(2);
-	harness.get_by_label("Relay address").focus();
-	harness.run_steps(2);
-	harness
-		.get_by_label("Relay address")
-		.type_text("https://flushed.example/");
-	harness.run_steps(4);
-	let saved = || std::fs::read_to_string("show.stream.toml").unwrap_or_default();
-	assert!(!saved().contains("flushed"), "not while it is typed");
-
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		panic!("the studio starts on its first frame")
-	};
-	studio.flush_settings().expect("the edit saves");
-	assert!(saved().contains("flushed.example"), "saved: {}", saved());
-
-	// One that cannot save says why, not the note of the save before it.
-	harness.run_steps(2);
-	harness.get_by_label("Relay address").focus();
-	harness.run_steps(2);
-	harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-	harness.get_by_label("Relay address").type_text("not a url");
-	harness.run_steps(2);
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		unreachable!("still the studio")
-	};
-	let refused = studio.flush_settings().expect_err("an address that is not one");
-	assert!(format!("{refused:#}").contains("not a URL"), "says why: {refused:#}");
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// Add, opened by its key over a new show, adds a card in one click and
-/// closes: the first picture fills the canvas, a camera over it lands as a
-/// picture-in-picture in the bottom right corner, and a card dragged onto the
-/// picture lands where it is let go. Escape closes it. It draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn add_places_a_card_in_one_click() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let text = show::first(moq_scene::Canvas::default(), false)
-		.unwrap()
-		.to_toml()
-		.unwrap();
-	// Both at once, for the portrait picture's placement at the end.
-	let text = text.replacen("version = 1\n", "version = 1\nportrait = true\n", 1);
-	assert!(text.contains("portrait = true"));
-	std::fs::write("show.toml", text).unwrap();
-	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
-	harness.step();
-	let engine = started.get().expect("the studio started");
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		panic!("the studio starts on its first frame")
-	};
-	studio.seed_devices(add_devices());
-	harness.run_steps(2);
-	let items = || engine.state.lock().unwrap().collection().scenes[0].items.clone();
-	let canvas = engine.state.lock().unwrap().collection().canvas;
-	let (width, height) = (canvas.width as f32, canvas.height as f32);
-
-	harness.key_press(egui::Key::A);
-	harness.run_steps(2);
-	assert!(
-		harness.query_by_label("Add Display 1").is_none(),
-		"Add opens on its buttons"
-	);
-	assert!(
-		harness.query_by_label("Add a guest").is_none(),
-		"no Guest while guests are off"
-	);
-	harness.get_by_label("Add a screen").click();
-	harness.run_steps(2);
-	assert!(
-		harness.query_by_label("Add Display 1").is_some(),
-		"Screen lists the screens"
-	);
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-	assert!(harness.query_by_label("Add a screen").is_none(), "Escape closes Add");
-
-	// What had the keyboard beside it, such as a scene's pad, which Enter
-	// would press, lets go of it as Add opens.
-	harness.key_press(egui::Key::Tab);
-	harness.run_steps(2);
-	let focused = harness.ctx.memory(|memory| memory.focused());
-	assert!(focused.is_some(), "Tab focuses a control");
-	harness.key_press(egui::Key::A);
-	harness.run_steps(2);
-	assert!(
-		harness.query_by_label("Add a screen").is_some(),
-		"A opens Add over a focused control"
-	);
-	assert_eq!(harness.ctx.memory(|memory| memory.focused()), None);
-	harness.get_by_label("Add a screen").click();
-	harness.run_steps(2);
-	harness.get_by_label("Add Display 1").click();
-	harness.run_steps(2);
-	assert!(
-		harness.query_by_label("Add Display 1").is_none(),
-		"Add closes once it adds"
-	);
-	assert_eq!(
-		items()[0].rect,
-		moq_scene::Rect::fill(&canvas),
-		"the first picture fills"
-	);
-
-	harness.key_press(egui::Key::A);
-	harness.run_steps(2);
-	harness.get_by_label("Add a camera").click();
-	harness.run_steps(2);
-	harness.get_by_label("Add Sony A6400").click();
-	harness.run_steps(2);
-	let camera = items()[1].clone();
-	assert_eq!(camera.source, "Sony A6400");
-	assert_eq!(camera.rect.width, (width * 0.3).round(), "a picture-in-picture");
-	assert!(
-		camera.rect.x > width / 2.0 && camera.rect.y > height / 2.0,
-		"in the bottom right corner: {:?}",
-		camera.rect
-	);
-
-	// Dragged onto the top left of the picture, it lands there.
-	harness.key_press(egui::Key::A);
-	harness.run_steps(2);
-	harness.get_by_label("Add a camera").click();
-	harness.run_steps(2);
-	let from = harness.get_by_label("Add Laptop camera").rect().center();
-	let picture = harness.get_by_label("Canvas").rect();
-	let to = picture.lerp_inside(egui::vec2(0.25, 0.25));
-	harness.hover_at(from);
-	harness.run_steps(1);
-	harness.drag_at(from);
-	harness.run_steps(1);
-	for step in 1..=4 {
-		harness.hover_at(from.lerp(to, step as f32 / 4.0));
-		harness.run_steps(1);
-	}
-	harness.input_mut().events.push(egui::Event::PointerButton {
-		pos: to,
-		button: egui::PointerButton::Primary,
-		pressed: false,
-		modifiers: egui::Modifiers::NONE,
-	});
-	harness.run_steps(2);
-	let dropped = items().into_iter().find(|item| item.source == "Laptop camera");
-	let dropped = dropped.expect("the dragged card is added");
-	let center = [
-		dropped.rect.x + dropped.rect.width / 2.0,
-		dropped.rect.y + dropped.rect.height / 2.0,
-	];
-	assert!(
-		center[0] < width / 2.0 && center[1] < height / 2.0,
-		"lands where it was let go: {:?}",
-		dropped.rect
-	);
-
-	// Removing a source's last layer removes the source, and undo brings
-	// both back; adding its camera again places that source, never a copy.
-	let laptop = Source::Camera {
-		id: Some("facetime".into()),
-	};
-	let copies = || {
-		let state = engine.state.lock().unwrap();
-		let sources = &state.collection().sources;
-		sources.values().filter(|source| **source == laptop).count()
-	};
-	let shown = || items().iter().filter(|item| item.source == "Laptop camera").count();
-	harness.key_press(egui::Key::Delete);
-	harness.run_steps(2);
-	assert_eq!((shown(), copies()), (0, 0), "gone with its last layer");
-	engine.state.lock().unwrap().undo().unwrap();
-	assert_eq!((shown(), copies()), (1, 1), "undo brings back both");
-	harness.key_press(egui::Key::A);
-	harness.run_steps(2);
-	harness.get_by_label("Add a camera").click();
-	harness.run_steps(2);
-	harness.get_by_label("Add Laptop camera").click();
-	harness.run_steps(2);
-	assert_eq!((shown(), copies()), (2, 1), "placed again, not copied");
-	harness.key_press(egui::Key::Delete);
-	harness.run_steps(2);
-	assert_eq!((shown(), copies()), (1, 1), "kept while a layer shows it");
-
-	// Display 1 small in the portrait picture: it covers the landscape one
-	// but not the portrait one, so the two disagree. Added from either
-	// editor, a source goes in front as a picture-in-picture in both.
-	{
-		let mut state = engine.state.lock().unwrap();
-		let main = moq_scene::Layer::scene(&state.collection().scenes[0].name);
-		let items = state.collection().items(&main).unwrap().to_vec();
-		let index = items.iter().position(|item| item.source == "Display 1").unwrap();
-		let small = moq_scene::Rect {
-			x: 0.0,
-			y: 0.0,
-			width: 300.0,
-			height: 200.0,
-		};
-		let mut draft = state.collection().draft("Small in portrait");
-		let item = moq_scene::Item {
-			portrait: Some(moq_scene::Placement {
-				rect: small,
-				crop: moq_scene::Crop::default(),
-			}),
-			..items[index].clone()
-		};
-		draft.set_item(&main, index, item).unwrap();
-		state.commit(draft, None).unwrap();
-	}
-	let mut in_front_of_both = |format, button: &str, card: &str, source: &str| {
-		let App::Studio(studio) = &mut harness.state_mut().app else {
-			panic!("still the studio")
-		};
-		studio.edit_format(format);
-		harness.key_press(egui::Key::A);
-		harness.run_steps(2);
-		harness.get_by_label(button).click();
-		harness.run_steps(2);
-		harness.get_by_label(card).click();
-		harness.run_steps(2);
-		let added = items().last().cloned().expect("a layer");
-		assert_eq!(added.source, source, "in front, editing {format:?}");
-		assert_eq!(added.rect.width, (width * 0.3).round(), "a picture-in-picture");
-		let portrait = added.portrait.expect("placed in portrait too").rect;
-		assert_eq!(portrait.width, (canvas.turned().width as f32 * 0.3).round());
-	};
-	in_front_of_both(
-		moq_scene::Format::Landscape,
-		"Add a screen",
-		"Add Display 2",
-		"Display 2",
-	);
-	in_front_of_both(
-		moq_scene::Format::Portrait,
-		"Add a window",
-		"Add Season 4 (Neon Drift)",
-		"Season 4 (Neon Drift)",
-	);
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// An AVI dropped on an empty picture says why it cannot play clear of the
-/// quick start's cards, in a compact window too, until dismissed or the
-/// next drop. It draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_refused_drop_keeps_clear_of_the_quick_start() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let text = show::first(moq_scene::Canvas::default(), false)
-		.unwrap()
-		.to_toml()
-		.unwrap();
-	let path = std::env::current_dir().unwrap().join("intro.avi");
-	std::fs::write(&path, AVI).unwrap();
-	let logo = std::env::current_dir().unwrap().join("logo.png");
-	image::RgbaImage::new(4, 4).save(&logo).unwrap();
-	for size in [SIZE, HALF, COMPACT, crate::ui::MIN_SIZE] {
-		std::fs::write("show.toml", &text).unwrap();
-		let app = start(launch(&gpu), stream(None), &runtime);
-		let (mut harness, started, _) = window(app, &gpu, &runtime, size, recent::Recent::default());
-		harness.step();
-		let engine = started.get().expect("the studio started").clone();
-		let App::Studio(studio) = &mut harness.state_mut().app else {
-			panic!("the studio starts on its first frame")
-		};
-		studio.seed_devices(first_devices());
-		harness.run_steps(2);
-
-		let at = harness.get_by_label("Media").rect().center();
-		harness.input_mut().events.push(egui::Event::PointerMoved(at));
-		harness.input_mut().dropped_files.push(Arc::new(Dropped(path.clone())));
-		harness.run_steps(4);
-		// As far as the popover's margins reach around the text.
-		let error = harness
-			.get_by_label_contains("intro.avi: ")
-			.rect()
-			.expand2(egui::vec2(14.0, 8.0));
-		let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-		assert!(window.contains_rect(error), "{error:?} leaves the {size:?} window");
-		for card in ["Camera", "Screen", "Media", "Web / Text"] {
-			let card_rect = harness.get_by_label(card).rect();
-			assert!(
-				!error.intersects(card_rect),
-				"{error:?} covers {card} at {card_rect:?} in a {size:?} window"
-			);
-		}
-
-		harness.get_by_label("Dismiss").click();
-		harness.run_steps(2);
-		assert!(
-			harness.query_by_label_contains("intro.avi: ").is_none(),
-			"it is dismissed"
-		);
-
-		// Refused beside a file that lands, it stays, until the next drop.
-		for file in [&path, &logo] {
-			harness.input_mut().dropped_files.push(Arc::new(Dropped(file.clone())));
-		}
-		harness.step();
-		runtime
-			.block_on(kio::clock::timeout(SETTLE, async {
-				while harness.query_by_label("Screen").is_some() {
-					kio::clock::sleep(Duration::from_millis(20)).await;
-					harness.step();
-				}
-			}))
-			.expect("the logo lands");
-		assert!(
-			harness.query_by_label_contains("intro.avi: ").is_some(),
-			"a file landing hides why the other did not"
-		);
-		harness.input_mut().dropped_files.push(Arc::new(Dropped(logo.clone())));
-		harness.run_steps(2);
-		assert!(
-			harness.query_by_label_contains("intro.avi: ").is_none(),
-			"the next drop leaves the last one's failure"
-		);
-		drop(harness);
-		quit(engine, &started, &runtime);
-	}
 }
 
 /// On Studio, the quick start never draws over the program on air, where one
@@ -1775,9 +774,9 @@ fn the_quick_start_waits_off_air() {
 	std::fs::write("show.toml", text).unwrap();
 	let relay = Relay::start(&runtime);
 	let app = start(launch(&gpu), stream(Some(&relay)), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started");
+	let engine = harness.engine();
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
 	};
@@ -1811,28 +810,21 @@ fn the_quick_start_waits_off_air() {
 		harness.query_by_label("Screen").is_some(),
 		"the quick start is back off air"
 	);
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
-/// The Show menu switches shows only off air. New show closes the open show
-/// as quitting does and opens a new one beside the others, empty but for its
-/// quick start, whose Camera card adds the first layer; a rename moves the
-/// show's files and opens it again; and a recent show opens from the menu, a
-/// new engine in place of the old each time, which nothing keeps alive. It
-/// draws no view.
+/// The Show menu disables New show while live and enables it again off air.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
-fn the_show_menu_switches_shows() {
+fn the_show_menu_stays_on_the_show_while_live() {
 	let (_show, runtime, gpu) = lavapipe();
 	let _entered = runtime.enter();
 	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
 	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
 	let relay = Relay::start(&runtime);
 	let app = start(launch(&gpu), stream(Some(&relay)), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started");
+	let engine = harness.engine();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
 		.expect("the sources and pictures settle");
@@ -1859,1415 +851,32 @@ fn the_show_menu_switches_shows() {
 	runtime.block_on(engine.end_stream()).expect("the stream ends");
 	harness.run_steps(2);
 
-	// Each switch ends the open show, and opens the next.
-	let switch = |harness: &mut Harness<'_, Window>, closed: Arc<engine::Engine>| {
-		// The opening screen can draw while the previous show is still held.
-		let weak = Arc::downgrade(&closed);
-		// Outside the runtime, which ending the show blocks on.
-		harness.run_steps(2);
-		assert!(matches!(harness.state().app, App::Opening(_)));
-		drop(closed);
-		started.opening.lock().unwrap().as_mut().expect("opening").wait();
-		// One frame installs the studio and the next draws its controls.
-		harness.run_steps(2);
-		assert!(
-			weak.upgrade().is_none(),
-			"something still holds the closed show's engine"
-		);
-		assert!(matches!(harness.state().app, App::Studio(_)));
-		started.get().unwrap()
-	};
-
 	harness.get_by_label("The show").click();
 	harness.run_steps(4);
-	harness.get_by_label("New show").click();
-	let engine = switch(&mut harness, engine);
-	let made = std::path::absolute("shows/My Show.toml").unwrap();
-	assert_eq!(engine.autosave.path(), made);
-	assert!(made.exists(), "a new show is saved at once");
-	{
-		let state = engine.state.lock().unwrap();
-		let collection = state.collection();
-		// Lavapipe has no hardware encoder.
-		assert_eq!(collection.canvas, moq_scene::Canvas::default());
-		assert_eq!(collection.scenes.len(), 1);
-		assert!(collection.scenes[0].items.is_empty());
-	}
-
-	// One click on the quick start adds the camera as the scene's first layer.
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		unreachable!("checked above")
-	};
-	studio.seed_devices(first_devices());
-	harness.run_steps(2);
-	harness.get_by_label("Camera").click();
-	harness.run_steps(2);
-	{
-		let state = engine.state.lock().unwrap();
-		let items = &state.collection().scenes[0].items;
-		assert_eq!(items.len(), 1);
-		assert_eq!(items[0].source, "Sony A6400");
-	}
-	harness.run_steps(2);
-	assert!(harness.query_by_label("Screen").is_none(), "the quick start is gone");
-
-	// A rename moves the show's files and opens it again.
-	harness.get_by_label("The show").click();
-	harness.run_steps(4);
-	harness.get_by_label("Rename show…").click();
-	harness.run_steps(2);
-	harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-	harness.get_by_role(Role::TextInput).type_text("Podcast");
-	harness.run_steps(2);
-	harness.get_by_label("Rename").click();
-	let engine = switch(&mut harness, engine);
-	let renamed = std::path::absolute("shows/Podcast.toml").unwrap();
-	assert_eq!(engine.autosave.path(), renamed);
-	assert!(!made.exists());
-	assert_eq!(engine.state.lock().unwrap().collection().scenes[0].items.len(), 1);
-
-	// The first show opens again from the menu.
-	harness.get_by_label("The show").click();
-	harness.run_steps(4);
-	harness.get_by_label("show").click();
-	let engine = switch(&mut harness, engine);
-	assert_eq!(engine.autosave.path(), std::path::absolute("show.toml").unwrap());
-	let shows: Vec<_> = harness
-		.state()
-		.recent
-		.shows
-		.iter()
-		.map(|show| show.path.clone())
-		.collect();
-	assert_eq!(shows, [std::path::absolute("show.toml").unwrap(), renamed]);
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// A show that cannot close stays open as it was, saying why, and one whose
-/// rename fails opens again under its own name, saying why, each with its
-/// buttons and hotkeys at work. No hotkey acts on a show while it closes. It
-/// draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_show_that_cannot_close_or_rename_still_works() {
-	use crate::controls::Action;
-
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
-	std::fs::copy("show.toml", "Taken.toml").unwrap();
-	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
-	harness.step();
-	let engine = started.get().expect("the studio started");
-	let keyboard = harness.state().keyboard.clone();
-
-	let mute = Action::Mute("guest".into());
-	let key = hotkeys::tests::key(winit::keyboard::KeyCode::F1, "F1");
-	// Whether a hotkey takes the key pressed in the window.
-	let hears = {
-		let key = key.clone();
-		move |keyboard: &hotkeys::Keyboard| !keyboard.pressed(key.key, key.name.clone(), false)
-	};
-	let bind = |harness: &mut Harness<'_, Window>| {
-		let App::Studio(studio) = &mut harness.state_mut().app else {
-			panic!("the show is open")
-		};
-		studio.bind(&Action::Scene("Break".into()), key.clone());
-		// Heard from the next frame.
-		harness.run_steps(2);
-	};
-	let fire = |harness: &Harness<'_, Window>, action: &Action| {
-		let App::Studio(studio) = &harness.state().app else {
-			panic!("the show is open")
-		};
-		studio.controls().fire(action)
-	};
-	let rename = |harness: &mut Harness<'_, Window>| {
-		harness.get_by_label("The show").click();
-		harness.run_steps(4);
-		harness.get_by_label("Rename show…").click();
-		harness.run_steps(2);
-		harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-		harness.get_by_role(Role::TextInput).type_text("Taken");
-		harness.run_steps(2);
-		harness.get_by_label("Rename").click();
-	};
-	// Let the show clicked closed close, and the next open.
-	let reopen = |harness: &mut Harness<'_, Window>| {
-		harness.step();
-		while matches!(harness.state().app, App::Opening(_)) {
-			started.opening.lock().unwrap().as_mut().expect("opening").wait();
-			harness.step();
-		}
-		harness.run_steps(2);
-	};
-	bind(&mut harness);
-
-	// An edit that cannot be saved over one made outside keeps the show open.
-	engine.save().expect("the show saves");
-	let theirs = std::fs::read_to_string("show.toml").unwrap() + "\n# Edited by hand.\n";
-	std::fs::write("show.toml", &theirs).unwrap();
-	assert_eq!(fire(&harness, &mute).unwrap(), "muted `guest`");
-	rename(&mut harness);
-	harness.run_steps(2);
-	assert!(
-		harness.query_by_label_contains("cannot close the show").is_some(),
-		"it says why the show stays open"
-	);
-	assert!(Arc::ptr_eq(&started.get().unwrap(), &engine), "the same show is open");
-	assert_eq!(fire(&harness, &mute).unwrap(), "unmuted `guest`");
-	assert!(hears(&keyboard), "its hotkeys are dead");
-
-	// Once it saves, the show closes, but the name is another show's.
-	std::fs::remove_file("show.toml").unwrap();
-	let closed = Arc::downgrade(&engine);
-	drop(engine);
-	rename(&mut harness);
-	reopen(&mut harness);
-	assert!(closed.upgrade().is_none(), "something still holds the closed show");
-	assert!(
-		harness
-			.query_by_label_contains("another show is called Taken")
-			.is_some(),
-		"it says why the show was not renamed"
-	);
-	let engine = started.get().expect("the show opens again");
-	assert_eq!(engine.autosave.path(), Path::new("show.toml"));
-	// The window under test keeps no settings, so nor the keys bound before.
-	bind(&mut harness);
-	assert!(hears(&keyboard), "its hotkeys are dead");
-	assert_eq!(fire(&harness, &mute).unwrap(), "muted `guest`");
-	engine.recorder.start(false).expect("it records again");
-
-	// Pressed once the show began to stop, with no text field to hold it back.
-	let mut stopped = engine.stopped_changes();
-	let pressed = keyboard.clone();
-	let acted = runtime.spawn(async move {
-		stopped.wait_for(|stopped| *stopped).await.expect("the engine stops");
-		hears(&pressed)
-	});
-	drop(engine);
-	harness.get_by_label("The show").click();
-	harness.run_steps(4);
-	harness.get_by_label("New show").click();
-	reopen(&mut harness);
-	assert!(!runtime.block_on(acted).unwrap(), "a hotkey acts on the closing show");
-	let engine = started.get().expect("a new show opens");
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// Add's Text adds a lower third, selected, whose words the inspector edits as
-/// they are typed: the layer grows with them at its own shape and place, the
-/// picture shows them, a character the font lacks is refused with the rest
-/// kept and the keyboard still in the field, one undo takes the typing back,
-/// and undo in another text's field never brings this one's words there. One
-/// undo takes a drag in a color's popup back too. It draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn text_is_edited_as_it_is_typed() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let text = show::first(moq_scene::Canvas::default(), false)
-		.unwrap()
-		.to_toml()
-		.unwrap();
-	std::fs::write("show.toml", text).unwrap();
-	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
-	harness.step();
-	let engine = started.get().expect("the studio started");
-	// The text source and its layer's rect.
-	let shown = || {
-		let state = engine.state.lock().unwrap();
-		let collection = state.collection();
-		let item = collection.scenes[0].items.last().expect("text is added");
-		let Some(Source::Text(text)) = collection.sources.get(&item.source) else {
-			panic!("the layer shows text")
-		};
-		(text.clone(), item.rect)
-	};
-	let fits = |(text, rect): &(moq_scene::Text, moq_scene::Rect)| {
-		let (width, height) = text.bounds().unwrap();
-		assert_eq!(
-			(rect.width, rect.height),
-			(width as f32, height as f32),
-			"{:?}",
-			text.text
-		);
-	};
-
-	harness.key_press(egui::Key::A);
-	harness.run_steps(2);
-	harness.get_by_label("Add text").click();
-	harness.run_steps(4);
-	let added = shown();
-	fits(&added);
-	let canvas = moq_scene::Canvas::default();
-	assert!(
-		added.1.x > 0.0 && added.1.y > canvas.height as f32 / 2.0,
-		"a lower third"
-	);
-
-	harness.get_by_role_and_label(Role::MultilineTextInput, "Text").click();
-	harness.run_steps(2);
-	harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-	for typed in ["Ada", "\u{1f389}"] {
-		harness.event(egui::Event::Text(typed.into()));
-		harness.run_steps(2);
-	}
-	assert_eq!(shown().0.text, "Ada", "what the font lacks is refused");
-	assert!(
-		harness
-			.query_by_label_contains("only Latin, Greek, and Cyrillic")
-			.is_some()
-	);
-	for typed in [" Love", "lace"] {
-		harness.event(egui::Event::Text(typed.into()));
-		harness.run_steps(2);
-	}
-	let typed = shown();
-	assert_eq!(typed.0.text, "Ada Lovelace", "typed on after the refusal");
-	fits(&typed);
-	assert_eq!((typed.1.x, typed.1.y), (added.1.x, added.1.y), "from where it was");
-	{
-		let state = engine.state.lock().unwrap();
-		let name = &state.collection().scenes[0].items.last().unwrap().source;
-		assert_eq!(state.sources.get(name).unwrap().status(), Status::Live);
-	}
-
-	engine.state.lock().unwrap().undo().unwrap();
-	assert_eq!(shown(), added, "one undo takes the typing back");
-
-	harness.run_steps(2);
-	harness.event(egui::Event::Text("Grace".into()));
-	harness.run_steps(2);
-	assert!(shown().0.text.contains("Grace"));
-	harness.get_by_label("Add a layer").click();
-	harness.run_steps(2);
-	harness.get_by_label("Add text").click();
-	harness.run_steps(4);
-	assert_eq!(shown(), added, "another text on top");
-	harness.get_by_role_and_label(Role::MultilineTextInput, "Text").click();
-	harness.run_steps(2);
-	harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-	harness.run_steps(2);
-	assert_eq!(shown(), added, "its field has nothing of the other's to undo");
-
-	// Dragging in a color's popup is one step too.
-	let button = harness.get_by_label("Text color").rect();
-	harness.get_by_label("Text color").click();
-	harness.run_steps(2);
-	// In the square of shades, below the button and ending under its right.
-	let from = button.right_bottom() + egui::vec2(-200.0, 120.0);
-	harness.hover_at(from);
-	harness.run_steps(1);
-	harness.drag_at(from);
-	harness.run_steps(1);
-	let mut colors = std::collections::BTreeSet::new();
-	for step in 1..=4 {
-		harness.hover_at(from + egui::vec2(step as f32 * 15.0, 0.0));
-		harness.run_steps(1);
-		colors.insert(shown().0.color.0);
-	}
-	harness.drop_at(from + egui::vec2(60.0, 0.0));
-	harness.run_steps(2);
-	assert!(colors.len() > 2, "the drag colors the text: {colors:?}");
-	engine.state.lock().unwrap().undo().unwrap();
-	assert_eq!(shown(), added, "one undo takes the color back");
-}
-
-/// A layer menu edits, reorders, and duplicates a layer. Delete removes
-/// the selected layer unless locked. A scene pad sets the transition and
-/// duplicates the scene. Both kinds of duplicate share the original sources.
-/// Undo restores each edit, and a take clears the old scene's selection.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_layer_menu_edits_its_layer() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
-	let (mut harness, started, _) = window(
-		start(launch(&gpu), stream(None), &runtime),
-		&gpu,
-		&runtime,
-		SIZE,
-		Default::default(),
-	);
-	harness.step();
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		panic!("the studio starts on its first frame")
-	};
-	studio.build(Side::Layers, None);
-	let engine = started.get().expect("the studio started").clone();
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
-		.expect("the sources and pictures settle");
-	let main = || {
-		let state = engine.state.lock().unwrap();
-		state.collection().scene("Main").unwrap().items.clone()
-	};
-	let menu = |harness: &mut Harness<'_, Window>, row: &str, button: &str| {
-		harness.get_all_by_label(row).next().unwrap().click_secondary();
-		harness.run_steps(2);
-		// The menu's, which comes after the row's own eye and lock and the
-		// toolbar's buttons of the same names.
-		harness.get_all_by_label(button).last().unwrap().click();
-		harness.run_steps(2);
-	};
-	let selected = |harness: &mut Harness<'_, Window>| {
-		let App::Studio(studio) = &mut harness.state_mut().app else {
-			unreachable!()
-		};
-		studio.selected()
-	};
-
-	menu(&mut harness, "bar", "Hide");
-	assert!(!main()[2].visible, "the menu hid the bar");
-	menu(&mut harness, "bar", "Lock");
-	assert!(main()[2].locked, "and locked it");
-	menu(&mut harness, "bar", "Send backward");
-	assert_eq!(main()[1].source, "bar", "it went back one");
-	menu(&mut harness, "host", "Duplicate");
-	let items = main();
-	assert_eq!(items.len(), 4);
-	assert_eq!(items[3].source, "host");
-	assert_ne!(items[2].id, items[3].id);
-	assert!(selected(&mut harness), "the duplicate is selected");
-	harness.key_press(egui::Key::Delete);
-	harness.run_steps(2);
-	let shown: Vec<String> = main().into_iter().map(|item| item.source).collect();
-	assert_eq!(shown, ["backdrop", "bar", "host"], "Delete removed the selected copy");
-	assert!(engine.state.lock().unwrap().collection().sources.contains_key("host"));
-	harness.get_all_by_label("bar").next().unwrap().click();
-	harness.run_steps(2);
-	harness.key_press(egui::Key::Backspace);
-	harness.run_steps(2);
-	assert_eq!(main().len(), 3, "a locked layer stays");
-	harness.get_by_label("`bar` is locked; unlock it to remove it");
-	assert!(selected(&mut harness));
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-	assert!(!selected(&mut harness), "Escape let go of it");
-
-	// A pad's menu sets the show's transition.
-	harness.get_by_label("Interview").click_secondary();
-	harness.run_steps(2);
-	// A submenu's button is named with its arrow.
-	harness.get_by_label_contains("Transition").click();
-	harness.run_steps(4);
-	harness.get_by_label("wipe").click();
-	harness.run_steps(2);
-	let transition = engine.state.lock().unwrap().collection().transition.clone();
-	assert!(
-		matches!(transition, moq_scene::Transition::Wipe { .. }),
-		"{transition:?}"
-	);
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-
-	harness.get_by_label("Interview").click_secondary();
-	harness.run_steps(2);
-	harness.get_by_label("Duplicate").click();
-	harness.run_steps(2);
-	{
-		let state = engine.state.lock().unwrap();
-		let collection = state.collection();
-		let copy = collection.scene("Interview copy").expect("the scene was duplicated");
-		let shown: Vec<&str> = copy.items.iter().map(|item| item.source.as_str()).collect();
-		assert_eq!(shown, ["backdrop", "host", "guest"]);
-	}
-
-	for _ in 0..7 {
-		harness.get_by_label_contains("Undo: ").click();
-		harness.run_steps(2);
-	}
-	let items = main();
-	let shown: Vec<&str> = items.iter().map(|item| item.source.as_str()).collect();
-	assert_eq!(shown, ["backdrop", "host", "bar"], "undo took each edit back");
-	assert!(items[2].visible && !items[2].locked);
-	assert!(
-		engine
-			.state
-			.lock()
-			.unwrap()
-			.collection()
-			.scene("Interview copy")
-			.is_none()
-	);
-
-	// A row's eye hides its layer, though the lock the pointer brings in
-	// is drawn ahead of it.
-	harness.get_by_label("Hide host").click();
-	harness.run_steps(2);
-	assert!(!main()[1].visible, "the eye hid the host");
-	harness.get_by_label("Show host").click();
-	harness.run_steps(2);
-	assert!(main()[1].visible, "and showed it again");
-
-	// A take moves Studio to another scene, letting go of a layer of this one.
-	harness.get_all_by_label("bar").next().unwrap().click();
-	harness.run_steps(2);
-	assert!(selected(&mut harness), "the click selected the bar");
-	harness.get_by_label("Interview").click();
-	harness.run_steps(2);
-	assert!(!selected(&mut harness), "the take let go of Main's bar");
-
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// Editing off air, driven as a person does: a pad's menu opens its scene off
-/// air, which Back to live leaves. Open again, Studio lists and selects the
-/// scene's own layers, and the banner's Take it live takes it, keeping the
-/// selection on the scene now live. Another pad pressed takes its scene, and
-/// nothing is left open off air. It draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_scene_is_edited_off_air_and_taken() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
-	let (mut harness, started, _) = window(
-		start(launch(&gpu), stream(None), &runtime),
-		&gpu,
-		&runtime,
-		SIZE,
-		Default::default(),
-	);
-	harness.step();
-	let engine = started.get().expect("the studio started").clone();
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
-		.expect("the sources and pictures settle");
-	// The scene on program, and the one open off air.
-	let staged = || {
-		let state = engine.state.lock().unwrap();
-		let program = state.compositor.program_scene().map(str::to_string);
-		(program, state.off_air().map(str::to_string))
-	};
-	let scenes = |program: &str, off_air: Option<&str>| (Some(program.to_string()), off_air.map(str::to_string));
-	let open = |harness: &mut Harness<'_, Window>, scene: &str| {
-		harness.get_by_label(scene).click_secondary();
-		harness.run_steps(2);
-		harness.get_by_label("Edit off air").click();
-		harness.run_steps(2);
-	};
-	let selected = |harness: &mut Harness<'_, Window>| {
-		let App::Studio(studio) = &mut harness.state_mut().app else {
-			unreachable!()
-		};
-		studio.selected()
-	};
-	assert_eq!(staged(), scenes("Main", None));
-
-	open(&mut harness, "Interview");
-	assert_eq!(staged(), scenes("Main", Some("Interview")), "open off air, not taken");
-	harness.get_by_label("Back to live").click();
-	harness.run_steps(2);
-	assert_eq!(staged(), scenes("Main", None));
-
-	harness.get_by_label("Interview").click();
-	harness.run_steps(2);
-	assert_eq!(staged(), scenes("Interview", None), "the pad took its scene");
-	open(&mut harness, "Main");
-	assert_eq!(staged(), scenes("Interview", Some("Main")));
-	// Studio lists the layers of the scene open off air.
-	harness.get_all_by_label("bar").next().unwrap().click();
-	harness.run_steps(2);
-	assert!(selected(&mut harness), "the click selected Main's bar off air");
-	harness.get_by_label("Take it live").click();
-	harness.run_steps(2);
-	assert_eq!(staged(), scenes("Main", None), "taken live");
-	assert!(selected(&mut harness), "the bar stays selected, its scene now live");
-
-	open(&mut harness, "Break");
-	assert_eq!(staged(), scenes("Main", Some("Break")));
-	harness.get_by_label("Interview").click();
-	harness.run_steps(2);
-	assert_eq!(staged(), scenes("Interview", None), "another pad's scene leaves it");
-
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// Studio's title bar and strip as a person uses them: locked, a click or
-/// double-click on the picture selects nothing and a file dropped on it is
-/// refused, and unlocked a click selects and a double-click starts cropping,
-/// which Escape or another double-click ends; off air with no safe
-/// scene the panic key stays out of the strip; `+` adds a scene and takes it,
-/// showing its quick start; and a sound's mute and gear act on that sound.
-/// It draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn the_studio_locks_adds_and_mutes() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	let show = std::fs::read_to_string(fixture.join("shots/show.toml")).unwrap();
-	let show = show.replace("safe = true # the scene the panic key cuts to\n", "");
-	std::fs::write("show.toml", show).unwrap();
-	let (mut harness, started, _) = window(
-		start(launch(&gpu), stream(None), &runtime),
-		&gpu,
-		&runtime,
-		SIZE,
-		Default::default(),
-	);
-	harness.step();
-	let engine = started.get().expect("the studio started").clone();
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
-		.expect("the sources and pictures settle");
-	let selected = |harness: &mut Harness<'_, Window>| {
-		let App::Studio(studio) = &mut harness.state_mut().app else {
-			unreachable!()
-		};
-		studio.selected()
-	};
-
-	// At `at` across the picture, frames of clicks: each frame its time in
-	// seconds, and its clicks, each moved by points. A second after any
-	// earlier click, so none pairs with it.
-	let click = |harness: &mut Harness<'_, Window>, at: egui::Vec2, frames: &[(f64, &[egui::Vec2])]| {
-		let picture = harness.get_by_label("Canvas").rect();
-		let start = harness.ctx.input(|input| input.time) + 1.0;
-		for (time, clicks) in frames {
-			let input = harness.input_mut();
-			input.time = Some(start + time);
-			for &apart in *clicks {
-				let pos = picture.min + at * picture.size() + apart;
-				input.events.push(egui::Event::PointerMoved(pos));
-				for pressed in [true, false] {
-					input.events.push(egui::Event::PointerButton {
-						pos,
-						button: egui::PointerButton::Primary,
-						pressed,
-						modifiers: egui::Modifiers::NONE,
-					});
-				}
-			}
-			harness.step();
-		}
-		// The harness's input keeps a time it is given, which would stop the clock.
-		harness.input_mut().time = None;
-		harness.run_steps(2);
-	};
-	// Each click moved by its `apart`, over `frames`: a click a frame a
-	// twentieth of a second apart, or both in one slow frame.
-	let double_click = |harness: &mut Harness<'_, Window>, at: egui::Vec2, frames: usize, apart: [egui::Vec2; 2]| {
-		let clicks = apart.chunks(2 / frames).enumerate();
-		let clicks: Vec<_> = clicks.map(|(frame, clicks)| (0.05 * frame as f64, clicks)).collect();
-		click(harness, at, &clicks);
-	};
-	let cropping = |harness: &Harness<'_, Window>| harness.query_by_label("Crop the layer from the top").is_some();
-	let still = [egui::Vec2::ZERO; 2];
-	let center = egui::vec2(0.5, 0.5);
-	// The bar along the bottom, over the host filling the picture.
-	let bar = egui::vec2(530.0 / 1920.0, 920.0 / 1080.0);
-
-	harness.get_by_label("Editable").click();
-	harness.run_steps(2);
-	harness.get_by_label("Canvas").click();
-	harness.run_steps(2);
-	assert!(!selected(&mut harness), "locked, the picture selects nothing");
-	double_click(&mut harness, center, 2, still);
-	assert!(
-		!selected(&mut harness) && !cropping(&harness),
-		"locked, a double-click crops nothing"
-	);
-	// Dropped where the click left the pointer, on the picture.
-	image::RgbaImage::new(4, 4).save("dropped.png").unwrap();
-	let dropped = std::env::current_dir().unwrap().join("dropped.png");
-	harness.input_mut().dropped_files.push(Arc::new(Dropped(dropped)));
-	harness.run_steps(2);
-	harness.get_by_label_contains("the picture is locked");
-	assert!(harness.query_by_label_contains("Reading").is_none(), "nothing is read");
-	harness.get_by_label("Locked").click();
-	harness.run_steps(2);
-	harness.get_by_label("Canvas").click();
-	harness.run_steps(2);
-	assert!(selected(&mut harness), "editable, a click selects the layer under it");
-	assert!(!cropping(&harness));
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-	assert!(!selected(&mut harness));
-	// Its first click selects the bar; the second lands on the host, which
-	// must not take the crop from it.
-	double_click(&mut harness, bar, 2, still);
-	assert!(
-		cropping(&harness) && selected(&mut harness),
-		"a double-click starts cropping the layer"
-	);
-	let picture = harness.get_by_label("Canvas").rect();
-	let top = harness.get_by_label("Crop the layer from the top").rect().center().y;
-	assert!(
-		top > picture.center().y,
-		"it crops the bar the first click selected, not the host the second landed on"
-	);
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-	assert!(
-		!cropping(&harness) && selected(&mut harness),
-		"Escape ends the crop first"
-	);
-	double_click(&mut harness, bar, 2, still);
-	double_click(&mut harness, bar, 2, still);
-	assert!(
-		!cropping(&harness) && selected(&mut harness),
-		"a second double-click ends it"
-	);
-	// With the host selected, a slow frame holding both clicks on the bar.
-	harness.get_by_label("Canvas").click();
-	harness.run_steps(3);
-	double_click(&mut harness, bar, 1, still);
-	let picture = harness.get_by_label("Canvas").rect();
-	let top = harness.get_by_label("Crop the layer from the top").rect().center().y;
-	assert!(
-		top > picture.center().y,
-		"one frame's double-click crops the bar it is on"
-	);
-	// With nothing selected, a click just above the picture and one just
-	// inside its top edge, which egui pairs, select the host as one click.
-	harness.key_press(egui::Key::Escape);
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-	assert!(!selected(&mut harness));
-	double_click(
-		&mut harness,
-		egui::vec2(0.5, 0.0),
-		2,
-		[egui::vec2(0.0, -3.0), egui::vec2(0.0, 2.0)],
-	);
-	assert!(
-		selected(&mut harness) && !cropping(&harness),
-		"a click paired with one off the picture selects without cropping"
-	);
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-	assert!(!selected(&mut harness));
-	double_click(
-		&mut harness,
-		egui::vec2(0.5, 0.0),
-		1,
-		[egui::vec2(0.0, -3.0), egui::vec2(0.0, 2.0)],
-	);
-	assert!(
-		selected(&mut harness) && !cropping(&harness),
-		"so do both in one slow frame"
-	);
-	// The host now selected, whose edges reach past the picture.
-	double_click(
-		&mut harness,
-		egui::vec2(0.5, 0.0),
-		1,
-		[egui::vec2(0.0, -3.0), egui::vec2(0.0, 2.0)],
-	);
-	assert!(
-		selected(&mut harness) && !cropping(&harness),
-		"or with the layer already selected"
-	);
-	double_click(
-		&mut harness,
-		egui::vec2(0.5, 0.0),
-		2,
-		[egui::vec2(0.0, -3.0), egui::vec2(0.0, 2.0)],
-	);
-	assert!(selected(&mut harness) && !cropping(&harness), "in two frames as in one");
-	// A click, then a double-click so soon after that egui calls it a triple.
-	let one: &[egui::Vec2] = &[egui::Vec2::ZERO];
-	click(&mut harness, center, &[(0.0, one), (0.4, one), (0.45, one)]);
-	assert!(cropping(&harness), "a double-click soon after a click crops");
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-	assert!(selected(&mut harness) && !cropping(&harness));
-	click(&mut harness, center, &[(0.0, one), (0.05, one), (0.1, one)]);
-	assert!(cropping(&harness), "a triple-click starts cropping once");
-
-	assert!(harness.query_by_label("Panic").is_none(), "no safe scene off air");
-	harness.get_by_label("Add a scene").click();
-	harness.run_steps(2);
-	let program = engine
-		.state
-		.lock()
-		.unwrap()
-		.compositor
-		.program_scene()
-		.map(str::to_string);
-	assert_eq!(program.as_deref(), Some("Scene 4"), "+ took the new scene");
-	assert!(harness.query_by_label("Screen").is_some(), "its quick start shows");
-
-	harness.get_by_label("Mute guest").click();
-	harness.run_steps(2);
-	let muted = |name: &str| {
-		let state = engine.state.lock().unwrap();
-		state.collection().audio.get(name).is_some_and(|audio| audio.muted)
-	};
-	assert!(muted("guest") && !muted("caller"), "the row's mute is its sound's");
-	harness.get_by_label("guest options").click();
-	harness.run_steps(2);
-	harness.get_by_label("Monitor in headphones");
-	harness.get_by_label("guest delay");
-
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// Add's Guests tab, in a room with a guest in a scene and heard, and one
-/// waiting: a typed name makes a link shown as a code, hidden again; a card
-/// places its guest in one click and sends their sound to the stream, which
-/// the Hear button does alone; a menu makes a new link and removes the guest
-/// from every scene. It draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn add_invites_and_places_guests() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	let mut text = std::fs::read_to_string(fixture.join("shots/show.toml")).unwrap();
-	text.push_str("\n[sources.\"Sam screen\"]\nkind = \"broadcast\"\npath = \"room/Sam/screen.hang\"\n");
-	// Kit was saved with the show and has not joined this session.
-	for guest in ["Robin", "Sam", "Kit"] {
-		text.push_str(&format!(
-			"\n[sources.{guest}]\nkind = \"broadcast\"\npath = \"room/{guest}/camera.hang\"\n"
-		));
-	}
-	std::fs::write("show.toml", text).unwrap();
-	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
-	harness.step();
-	let engine = started.get().expect("the studio started").clone();
-	let connect = url::Url::parse("https://relay.example/show").unwrap();
-	let page = url::Url::parse("https://join.studio.moq.dev/").unwrap();
-	let key = crate::guests::tests::key("show/room", &[""], &[""]);
-	let room = crate::guests::Room::new(&connect, "room", key, page, crate::guests::tests::EXPIRY).unwrap();
-	engine.join(Some(crate::guests::Joining::offline(room))).unwrap();
-	let room = engine.room().expect("the room joined");
-	for guest in ["Robin/camera", "Sam/camera", "Sam/screen"] {
-		let path = moq_net::Path::new(&format!("{guest}.hang")).unwrap();
-		room.observe(&path, true, &moq_scene::Collection::new(), &moq_scene::History::new());
-	}
-	let heard = |name: &str| {
-		let state = engine.state.lock().unwrap();
-		let collection = state.collection();
-		collection.heard(collection.program_audio().unwrap()).contains(name)
-	};
-	let shown = |name: &str| {
-		let state = engine.state.lock().unwrap();
-		let scenes = &state.collection().scenes;
-		scenes
-			.iter()
-			.any(|scene| scene.items.iter().any(|item| item.source == name))
-	};
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		panic!("the studio starts on its first frame")
-	};
-	let controls = studio.controls();
-	studio.open_add(Some(AddKind::Guest));
-	harness.run_steps(2);
-	assert!(
-		controls.mods.on(Mod::Guests),
-		"a show with a room switches Guest rooms on"
-	);
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		unreachable!("the studio is open")
-	};
-	studio.switch(Mod::Guests, false);
-	harness.run_steps(2);
-	assert!(
-		controls.mods.on(Mod::Guests),
-		"a room keeps Guest rooms on until it is cleared"
-	);
-	assert!(!heard("Sam") && !shown("Sam"), "a guest waits until placed");
-	assert!(
-		harness.query_by_label("Add Kit").is_some(),
-		"a saved guest has a card before they join"
-	);
-
-	// A name makes a link, as a code to scan, until it is put away.
-	harness.get_by_role(Role::TextInput).click();
-	harness.run_steps(2);
-	harness.get_by_role(Role::TextInput).type_text("Alex");
-	harness.run_steps(2);
-	harness.get_by_label("Invite").click();
-	harness.run_steps(2);
-	assert!(harness.query_by_label("Invite Alex").is_some(), "the link shows");
-	assert!(
-		harness.query_by_label("Add Alex").is_some(),
-		"Alex has a card, not here yet"
-	);
-	harness.get_by_label("Hide link").click();
-	harness.run_steps(2);
-	assert!(harness.query_by_label("Invite Alex").is_none(), "the link is put away");
-	harness.get_by_label("Add Robin").click_secondary();
-	harness.run_steps(2);
-	harness.get_by_label("New link").click();
-	harness.run_steps(2);
-	assert!(harness.query_by_label("Invite Robin").is_some(), "a new link shows");
-
-	// The Hear button sends the sound alone, as placing does.
-	// Below the first row, so scrolled to with the wheel as a person would.
-	harness.hover_at(harness.get_by_label("Add Robin").rect().center());
-	harness.run_steps(1);
-	harness.input_mut().events.push(egui::Event::MouseWheel {
-		unit: egui::MouseWheelUnit::Point,
-		delta: egui::vec2(0.0, -400.0),
-		phase: egui::TouchPhase::Move,
-		modifiers: egui::Modifiers::NONE,
-	});
-	harness.run_steps(3);
-	harness.get_by_label("Hear Sam").click();
-	harness.run_steps(2);
-	assert!(heard("Sam") && !shown("Sam"), "heard, though in no scene");
-	assert!(harness.query_by_label("Hear Sam").is_none(), "nothing left to hear");
-	assert!(harness.query_by_label("Hear Robin").is_some(), "only theirs was sent");
-	harness.get_by_label("Add Sam").click();
-	harness.run_steps(2);
-	assert!(shown("Sam"), "a click places them in the edited scene");
-
-	// Removed from every scene, and no longer heard.
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		unreachable!("the studio is open")
-	};
-	studio.open_add(Some(AddKind::Guest));
-	harness.run_steps(2);
-	harness.get_by_label("Add Sam").click_secondary();
-	harness.run_steps(2);
-	harness.get_by_label("Remove from scenes").click();
-	harness.run_steps(2);
-	assert!(!shown("Sam") && !heard("Sam"), "they leave the picture and the mix");
-	assert!(room.participants()["Sam"].removed, "and their token stops renewing");
-
-	// A screen is removed for good on its own, leaving their camera.
-	harness.hover_at(harness.get_by_label("Add Robin").rect().center());
-	harness.run_steps(1);
-	harness.input_mut().events.push(egui::Event::MouseWheel {
-		unit: egui::MouseWheelUnit::Point,
-		delta: egui::vec2(0.0, -400.0),
-		phase: egui::TouchPhase::Move,
-		modifiers: egui::Modifiers::NONE,
-	});
-	harness.run_steps(3);
-	harness.get_by_label("Add Sam's screen").click_secondary();
-	harness.run_steps(2);
-	harness.get_by_label("Remove for good").click();
-	harness.run_steps(2);
-	{
-		let state = engine.state.lock().unwrap();
-		let sources = &state.collection().sources;
-		assert!(!sources.contains_key("Sam screen") && sources.contains_key("Sam"));
-	}
-
-	// A saved guest who never joins can be removed for good.
-	harness.get_by_label("Add Kit").click_secondary();
-	harness.run_steps(2);
-	harness.get_by_label("Remove for good").click();
-	harness.run_steps(2);
-	assert!(
-		!engine.state.lock().unwrap().collection().sources.contains_key("Kit"),
-		"their source is gone from the show"
-	);
-
-	drop(controls);
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// In the smallest window, a guest's card is under the fold, and New link and
-/// Show link from its menu scroll up to the link they put on screen. It draws
-/// no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_guests_link_scrolls_into_view() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	let mut text = std::fs::read_to_string(fixture.join("shots/show.toml")).unwrap();
-	for guest in ["Kit", "Robin", "Sam", "Zoe"] {
-		text.push_str(&format!(
-			"\n[sources.{guest}]\nkind = \"broadcast\"\npath = \"room/{guest}/camera.hang\"\n"
-		));
-	}
-	std::fs::write("show.toml", text).unwrap();
-	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, crate::ui::MIN_SIZE, recent::Recent::default());
-	harness.step();
-	let engine = started.get().expect("the studio started").clone();
-	let connect = url::Url::parse("https://relay.example/show").unwrap();
-	let page = url::Url::parse("https://join.studio.moq.dev/").unwrap();
-	let key = crate::guests::tests::key("show/room", &[""], &[""]);
-	let room = crate::guests::Room::new(&connect, "room", key, page, crate::guests::tests::EXPIRY).unwrap();
-	engine.join(Some(crate::guests::Joining::offline(room))).unwrap();
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		panic!("the studio starts on its first frame")
-	};
-	studio.open_add(Some(AddKind::Guest));
-	harness.run_steps(2);
-
-	for action in ["New link", "Show link"] {
-		harness.get_by_label("Add Zoe").scroll_to_me();
-		harness.run_steps(4);
-		harness.get_by_label("Add Zoe").click_secondary();
-		harness.run_steps(2);
-		harness.get_by_label(action).click();
-		harness.run_steps(4);
-		assert!(harness.query_by_label("Invite Zoe").is_some(), "{action} shows it");
-		// At its top, which takes no click while scrolled out of sight.
-		harness.get_by_label("Hide link").click();
-		harness.run_steps(2);
-		assert!(
-			harness.query_by_label("Invite Zoe").is_none(),
-			"{action} left the link out of sight"
-		);
-	}
-
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// In the smallest window with every page's mod on, the pages are one menu,
-/// and picking one there turns to it. It draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_narrow_window_picks_a_page_from_its_menu() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
-	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, _, _) = window(app, &gpu, &runtime, crate::ui::MIN_SIZE, recent::Recent::default());
-	harness.step();
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		panic!("the studio starts on its first frame")
-	};
-	studio.switch(Mod::Audio, true);
-	harness.run_steps(4);
-	assert!(harness.query_by_label("Mix").is_none(), "no tab of its own");
-
-	harness.get_by_label(crate::ui::PAGES).click();
-	harness.run_steps(4);
-	harness.get_by_label("Mix").click();
-	harness.run_steps(4);
-	let App::Studio(studio) = &harness.state().app else {
-		panic!("the studio stays open")
-	};
-	assert_eq!(studio.shown().0, Page::Mix);
-}
-
-/// A guest waiting to be placed, in no scene, does not switch Audio scenes
-/// & routes on. It draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_mod_off_holds_its_feature_back() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	let show = std::fs::read_to_string(fixture.join("shots/show.toml")).unwrap();
-	// The only source in no scene: a guest who joined and waits.
-	let show = show.replacen(
-		"[sources.highlight]\nkind = \"color\"\ncolor = \"#f59e0b\"\n",
-		"[sources.waiting]\nkind = \"broadcast\"\npath = \"room/waiting\"\n",
-		1,
-	);
-	assert!(show.contains("room/waiting"));
-	std::fs::write("show.toml", show).unwrap();
-	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
-	harness.step();
-	let engine = started.get().expect("the studio started").clone();
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		panic!("the studio starts on its first frame")
-	};
-	let controls = studio.controls();
-	studio.build(Side::Layers, None);
-	harness.run_steps(2);
-
-	assert!(
-		crate::controls::sounds(&engine.state.lock().unwrap(), "waiting"),
-		"the waiting guest makes a sound"
-	);
-	assert!(
-		!controls.mods.on(Mod::Audio),
-		"a guest waiting to be placed is not left out"
-	);
-
-	// Added from Add's From the show, where a broadcast in no scene waits
-	// while no room is joined, they are heard on the stream.
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		unreachable!("the studio is open")
-	};
-	studio.open_add(Some(AddKind::Show));
-	harness.run_steps(2);
-	assert!(
-		harness.query_by_label("Add a guest").is_none(),
-		"no Guest button while Guest rooms is off"
-	);
-	harness.get_by_label("Add waiting").click();
-	harness.run_steps(2);
-	{
-		let state = engine.state.lock().unwrap();
-		let collection = state.collection();
-		let program = collection.program_audio().unwrap();
-		assert!(collection.heard(program).contains("waiting"), "heard once placed");
-	}
-	assert!(!controls.mods.on(Mod::Audio));
-
-	drop(controls);
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// Each Show me button opens and highlights the mod's page or setting.
-/// This test draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn show_me_goes_where_each_mod_shows() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	std::fs::write("show.toml", fixture("show.toml")).unwrap();
-	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
-	harness.step();
-	let engine = started.get().expect("the studio started").clone();
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
-		.expect("the sources and pictures settle");
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		panic!("the studio starts on its first frame")
-	};
-	studio.turn(Page::Mods);
-	harness.run_steps(2);
-	enable(&mut harness, &Mod::ALL);
-	for which in Mod::ALL {
-		let App::Studio(studio) = &mut harness.state_mut().app else {
-			unreachable!("the studio is open")
-		};
-		studio.turn(Page::Mods);
-		harness.run_steps(2);
-		let label = format!("Show me {}", which.name());
-		harness.get_by_label(&label).scroll_to_me();
-		harness.run_steps(10);
-		harness.get_by_label(&label).click();
-		harness.run_steps(3);
-		let App::Studio(studio) = &mut harness.state_mut().app else {
-			unreachable!("the studio is open")
-		};
-		let shown = studio.shown();
-		let (want, lit) = match which {
-			Mod::Audio => ((Page::Mix, None), "Mix"),
-			Mod::Formats => ((Page::Mods, Some(Setting::Show)), "Format"),
-			Mod::Guests => ((Page::Mods, Some(Setting::Guests)), "Guests"),
-		};
-		assert_eq!(shown, want, "{which:?}");
-		assert!(crate::ui::Studio::lit(&harness.ctx, lit), "{which:?} lights {lit}");
-		let App::Studio(studio) = &mut harness.state_mut().app else {
-			unreachable!("the studio is open")
-		};
-		studio.close_settings();
-		harness.run_steps(2);
-	}
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// Switching Audio scenes & routes off on a show of two mixes, which leave
-/// out music heard only in the headphones and a microphone sent nowhere.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_mod_switched_off_audio_with_two_mixes() {
-	let show = fixture("mix.toml")
-		.replacen(
-			r#"sounds = ["caller", "guest", "mic", "music"]"#,
-			r#"sounds = ["caller", "guest"]"#,
-			1,
-		)
-		.replacen(r#"sounds = ["caller"]"#, r#"sounds = ["caller", "music"]"#, 1)
-		.replacen(r#"sounds = ["guest", "mic"]"#, r#"sounds = ["guest"]"#, 1);
-	switched_off(show, Mod::Audio, &["caller", "guest", "mic", "music"]);
-}
-
-/// Switching Audio scenes & routes off on a show of one mix, which leaves the
-/// microphone out.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_mod_switched_off_audio_with_one_mix() {
-	let one = fixture("mix.toml");
-	let show = one[..one.find("[[audio_scenes]]\nname = \"Headphones\"").unwrap()].replacen(
-		r#"sounds = ["caller", "guest", "mic", "music"]"#,
-		r#"sounds = ["caller", "guest", "music"]"#,
-		1,
-	);
-	switched_off(show, Mod::Audio, &["caller", "guest", "mic", "music"]);
-}
-
-/// Switching Both formats off on a show going out in both pictures.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_mod_switched_off_formats_in_both_pictures() {
-	switched_off(fixture("dual.toml"), Mod::Formats, &[]);
-}
-
-/// Switching Both formats off on a portrait show.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn a_mod_switched_off_formats_in_portrait() {
-	switched_off(fixture("portrait.toml"), Mod::Formats, &[]);
-}
-
-/// A show under `shots/`.
-fn fixture(file: &str) -> String {
-	std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("shots").join(file)).unwrap()
-}
-
-/// Switching `which` off by its card's switch on MODS, on `show`, which uses it, turns its
-/// feature off as one edit, which undo takes back, switching the mod on again
-/// with it, on a real engine. Audio scenes & routes keeps every one of
-/// `sounds`. It draws no view.
-///
-/// One test per show, each starting an engine of its own, so nextest runs
-/// them side by side rather than one test running every show in turn.
-fn switched_off(show: String, which: Mod, sounds: &[&str]) {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	std::fs::write("show.toml", show).unwrap();
-	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
-	harness.step();
-	let engine = started.get().expect("the studio started").clone();
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
-		.expect("the sources and pictures settle");
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		unreachable!("the studio is open")
-	};
-	let controls = studio.controls();
-	let before = engine.state.lock().unwrap().collection().clone();
-	if which == Mod::Formats
-		&& let Some(portrait) = before.portrait_canvas()
-	{
-		studio.edit_format(moq_scene::Format::Portrait);
-		assert_eq!(studio.drop_canvas(), portrait);
-	}
-	studio.turn(Page::Mods);
-	harness.run_steps(2);
-	assert!(controls.mods.on(which), "{which:?} switched on, as the show uses it");
-
-	harness
-		.get_by_role_and_label(Role::CheckBox, which.name())
-		.scroll_to_me();
-	harness.run_steps(2);
-	harness
-		.get_by_role_and_label(Role::CheckBox, which.name())
-		.click_accesskit();
-	harness.run_steps(4);
-	assert!(!controls.mods.on(which), "{which:?} switched off");
-	let after = engine.state.lock().unwrap().collection().clone();
-	match which {
-		Mod::Audio => {
-			let [program] = after.audio_scenes.as_slice() else {
-				panic!("one audio scene: {:?}", after.audio_scenes)
-			};
-			assert!(program.program && !program.recorded && program.scenes.is_empty());
-			let heard: std::collections::BTreeSet<&str> = before.heard(before.program_audio().unwrap());
-			let all: Vec<&str> = program.sounds.iter().map(String::as_str).collect();
-			assert_eq!(all, sounds, "every sound, those left out too");
-			let muted = |name: &str| after.audio.get(name).is_some_and(|audio| audio.muted);
-			for left in all.iter().filter(|name| !heard.contains(*name)) {
-				assert!(muted(left), "{left} muted, as the stream left it out");
-			}
-			assert!(
-				heard
-					.iter()
-					.all(|name| muted(name) == before.audio.get(*name).is_some_and(|a| a.muted))
-			);
-		}
-		Mod::Formats => {
-			assert!(!after.portrait, "landscape only");
-			assert!(after.canvas.width > after.canvas.height, "a landscape canvas");
-			let App::Studio(studio) = &harness.state().app else {
-				unreachable!("the studio is open")
-			};
-			assert_eq!(studio.drop_canvas(), after.canvas, "a drop on MODS lands in landscape");
-		}
-		_ => unreachable!(),
-	}
-
-	// Under Settings, the title bar's undo.
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-	harness.get_by_label_contains("Undo: Switch off").click();
-	harness.run_steps(4);
-	assert_eq!(
-		*engine.state.lock().unwrap().collection(),
-		before,
-		"undo brings it back"
-	);
-	assert!(controls.mods.on(which), "{which:?} back on with it");
-
-	drop(controls);
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// MIX's send dots, an opened strip's switches, a mute, and the audio scene
-/// tags edit the show as a person clicking them does, each an edit undo
-/// names: on the MIX views' show, on a real engine. It draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn mix_sends_and_mutes() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-	std::fs::copy(fixture.join("shots/mix.toml"), "show.toml").unwrap();
-	let (mut harness, started, _) = window(
-		start(launch(&gpu), stream(None), &runtime),
-		&gpu,
-		&runtime,
-		SIZE,
-		Default::default(),
-	);
-	harness.step();
-	enable(&mut harness, &[Mod::Audio]);
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		panic!("the studio starts on its first frame")
-	};
-	studio.mix(MixView::Strips, None);
-	let engine = started.get().expect("the studio started").clone();
-	runtime
-		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
-		.expect("the sources and pictures settle");
-	let scene = |name: &str| {
-		let state = engine.state.lock().unwrap();
-		state.collection().audio_scene(name).cloned().expect("the audio scene")
-	};
-	let undo = || {
-		let state = engine.state.lock().unwrap();
-		let history = state.history();
-		let at = history.position().checked_sub(1)?;
-		history.entries().nth(at).map(|edit| edit.label.clone())
-	};
-
-	// A dot sends a sound in, and again takes it out.
-	assert!(!scene("Recording").sounds.contains("music"));
-	harness.get_by_label("Send music to Recording").click();
-	harness.run_steps(2);
-	assert!(scene("Recording").sounds.contains("music"), "sent");
-	assert_eq!(undo().as_deref(), Some("Put `music` in `Recording`"));
-	harness.get_by_label("Send music to Recording").click();
-	harness.run_steps(2);
-	assert!(!scene("Recording").sounds.contains("music"), "taken out");
-
-	// A sound heard only through Stream, its dot a ring, is sent straight in.
-	harness.get_by_label("Send guest to Headphones").click();
-	harness.run_steps(2);
-	assert!(scene("Headphones").sounds.contains("guest"));
-
-	// An audio scene sends into another, but never into one it holds.
-	harness.get_by_label("Send Recording to Headphones").click();
-	harness.run_steps(2);
-	assert!(scene("Headphones").scenes.contains("Recording"));
-	assert!(
-		harness
-			.get_by_label("Send Headphones to Stream")
-			.accesskit_node()
-			.is_disabled(),
-		"Headphones holds Stream"
-	);
-
-	// A strip's name opens it to its controls, and again closes it.
-	assert!(harness.query_by_label("Delay").is_none());
-	harness.get_by_label("Open mic").click();
-	harness.run_steps(2);
-	assert!(harness.query_by_label("Delay").is_some(), "opened");
-	harness.get_by_label("Close mic").click();
-	harness.run_steps(2);
-	assert!(harness.query_by_label("Delay").is_none(), "closed");
-
-	// The mute, and putting another audio scene on the stream.
-	harness
-		.get_all(by().label_contains("Mute "))
-		.next()
-		.expect("a mute")
-		.click();
-	harness.run_steps(2);
-	assert_eq!(undo().as_deref(), Some("Mute `guest`"));
-	harness
-		.get_all_by_label("Put on stream")
-		.next()
-		.expect("one off the stream")
-		.click();
-	harness.run_steps(2);
-	assert!(scene("Headphones").program && !scene("Stream").program);
-
-	// A new audio scene, with nothing in it.
-	harness.get_by_label("Add an audio scene").click();
-	harness.run_steps(2);
-	assert_eq!(scene("Audio scene 4").sounds.len(), 0);
-
-	// Its strip's menu renames it in a sheet, moves it, and removes it.
-	let names = || {
-		let state = engine.state.lock().unwrap();
-		let scenes = &state.collection().audio_scenes;
-		scenes.iter().map(|scene| scene.name.clone()).collect::<Vec<_>>()
-	};
-	harness.get_by_label("Audio scene Audio scene 4").click_secondary();
-	harness.run_steps(2);
-	harness.get_by_label("Rename").click();
-	harness.run_steps(2);
-	harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-	harness.get_by_role(Role::TextInput).type_text("Talkback");
-	harness.run_steps(2);
-	harness.get_by_label("Rename").click();
-	harness.run_steps(2);
-	assert_eq!(names(), ["Stream", "Headphones", "Recording", "Talkback"]);
-	assert_eq!(
-		undo().as_deref(),
-		Some("Rename audio scene `Audio scene 4` to `Talkback`")
-	);
-	harness.get_by_label("Audio scene Talkback").click_secondary();
-	harness.run_steps(2);
-	harness.get_by_label("Move left").click();
-	harness.run_steps(2);
-	assert_eq!(names(), ["Stream", "Headphones", "Talkback", "Recording"]);
-	harness.get_by_label("Audio scene Talkback").click_secondary();
-	harness.run_steps(2);
-	harness.get_by_label("Remove").click();
-	harness.run_steps(2);
-	assert_eq!(names(), ["Stream", "Headphones", "Recording"]);
-	// The one the stream hears cannot be removed.
-	harness.get_by_label("Audio scene Headphones").click_secondary();
-	harness.run_steps(2);
-	assert!(harness.get_by_label("Remove").accesskit_node().is_disabled());
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-
-	drop(harness);
-	quit(engine, &started, &runtime);
+	assert!(!harness.get_by_label("New show").accesskit_node().is_disabled());
 }
 
 /// Draw what `open` opens on a fresh engine, from a scene file in `shows`.
 fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, shows: &Path) -> image::RgbaImage {
+	const PAGE: &str = "Live scoreboard and match commentary for the championship finals";
 	if let &Open::Kit { sheet, scale } = open {
-		return gallery(gpu, sheet, scale);
+		return gallery(runtime.block_on(gpu.render_state()).unwrap(), sheet, scale);
 	}
 	if let Open::Held = open {
-		return waiting(gpu);
+		return waiting(runtime.block_on(gpu.render_state()).unwrap());
 	}
 	let app = match open {
 		Open::Kit { .. } | Open::Held => unreachable!("drawn without an engine"),
 		Open::Studio { show, view, relay, .. } => {
 			let mut text = match view {
-				View::FirstLaunch | View::FirstLaunchWithheld { .. } | View::Refused => {
-					show::first(moq_scene::Canvas::default(), true)
-						.unwrap()
-						.to_toml()
-						.unwrap()
-				}
+				View::FirstLaunch
+				| View::FirstLaunchWayland
+				| View::FirstLaunchFailed
+				| View::FirstLaunchWithheld { .. }
+				| View::Refused => show::first(moq_scene::Canvas::default(), true)
+					.unwrap()
+					.to_toml()
+					.unwrap(),
 				_ => std::fs::read_to_string(shows.join(show)).unwrap(),
 			};
 			if let View::AddGuests = view {
@@ -3304,9 +913,9 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		} => recent_shows(),
 		_ => recent::Recent::default(),
 	};
-	let (mut harness, started, _) = window(app, gpu, runtime, size, recent);
 	// What a view picks stays until the window has read it.
 	let picks = tempfile::tempdir().unwrap();
+	let mut harness = window(app, gpu, runtime, size, recent);
 
 	let Open::Studio { view, .. } = open else {
 		unreachable!("drawn without an engine")
@@ -3323,6 +932,8 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 	match view {
 		View::Page(page) => studio.turn(*page),
 		View::FirstLaunch => studio.seed_devices(first_devices()),
+		View::FirstLaunchWayland => studio.seed_system_picker(),
+		View::FirstLaunchFailed => studio.seed_devices(failed_devices()),
 		View::FirstLaunchWithheld { .. } => studio.seed_devices(withheld_devices()),
 		View::Refused => {
 			studio.seed_devices(first_devices());
@@ -3351,6 +962,17 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.open_add(Some(AddKind::Guest));
 		}
 		View::Menu => studio.build(Side::Layers, Some(1)),
+		View::LockedMenu => {
+			studio.add_card(
+				PAGE,
+				Source::Browser {
+					url: "https://example.com/scoreboard".into(),
+					width: 800,
+					height: 600,
+				},
+			);
+			studio.lock(true);
+		}
 		View::More => {
 			studio.build(Side::Layers, Some(1));
 			studio.more();
@@ -3421,7 +1043,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.bind(&Action::Record, key(KeyCode::Numpad0, "0"));
 		}
 	}
-	let engine = started.get().expect("the studio started").clone();
+	let engine = harness.engine();
 	if let View::Stalled = view {
 		let stalled = Duration::from_secs(4);
 		engine.state.lock().unwrap().stalled.insert("host".into(), stalled);
@@ -3492,6 +1114,11 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			harness.hover_at(egui::Pos2::ZERO);
 			harness.run_steps(4);
 		}
+		View::FirstLaunchFailed => {
+			harness.get_by_label("Camera").click();
+			harness.run_steps(4);
+			assert!(harness.query_by_label("Try again").is_some());
+		}
 		View::Restart => {
 			harness.get_by_label("720p").click();
 			harness.run_steps(4);
@@ -3511,6 +1138,8 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			harness.run_steps(2);
 			harness.get_by_label("Invite").click();
 			harness.run_steps(4);
+			harness.get_by_label("Copy link").click();
+			harness.run_steps(1);
 		}
 		View::GuestsFailed => runtime
 			.block_on(kio::clock::timeout(SETTLE, async {
@@ -3585,10 +1214,9 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			harness.run_steps(4);
 			harness.get_by_label("Open it again");
 		}
-		View::Menu => {
-			// The row comes before the inspector's tab of the same name.
-
-			harness.get_all_by_label("host").next().unwrap().click_secondary();
+		View::Menu | View::LockedMenu => {
+			let row = if matches!(view, View::LockedMenu) { PAGE } else { "host" };
+			harness.get_all_by_label(row).next().unwrap().click_secondary();
 			harness.run_steps(4);
 		}
 		View::ShowMenu => {
@@ -3662,13 +1290,33 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		harness.get_by_label(text);
 	}
 	let image = harness.render().unwrap();
+	if let View::FirstLaunchWayland = view {
+		harness.get_by_label("Screen").click();
+		harness.run_steps(2);
+		let state = engine.state.lock().unwrap();
+		assert_eq!(state.collection().sources.get("Screen"), Some(&Source::PickedDisplay));
+	}
+	if let View::LockedMenu = view {
+		harness.get_by_label("Interact").click();
+		harness.run_steps(2);
+		harness.get_by_label("Stop").click();
+		harness.run_steps(2);
+		// Below the title bar's Close, beside the long heading.
+		harness
+			.get_all_by_label("Close")
+			.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+			.unwrap()
+			.click();
+		harness.run_steps(2);
+		let App::Studio(studio) = &harness.state().app else {
+			unreachable!()
+		};
+		assert!(!studio.selected());
+	}
 	if let View::Unsaved = view {
 		// Out of the way now it is drawn, so quitting saves.
 		std::fs::remove_file("show.toml").unwrap();
 	}
-	drop(controls);
-	drop(harness);
-	quit(engine, &started, runtime);
 	image
 }
 
@@ -3690,15 +1338,72 @@ fn fresh_glyphs(harness: &mut Harness<'_, Window>) {
 	harness.step();
 }
 
-/// A window on `app`, `size` large, where the studio it starts is kept, and
-/// whether it was asked to close.
-fn window<'a>(
+/// A window whose studio ends with it, however the test returns.
+///
+/// Fields drop in order, so the window lets go of the studio before it quits.
+/// A test's own handles on the engine drop sooner still, declared after this.
+pub(crate) struct TestWindow<'a> {
+	harness: Harness<'a, Window>,
+	quit: Quit<'a>,
+}
+
+impl TestWindow<'_> {
+	/// The studio open in the window.
+	pub(crate) fn engine(&self) -> Arc<engine::Engine> {
+		self.quit.started.get().expect("a studio is open")
+	}
+}
+
+impl<'a> std::ops::Deref for TestWindow<'a> {
+	type Target = Harness<'a, Window>;
+
+	fn deref(&self) -> &Self::Target {
+		&self.harness
+	}
+}
+
+impl std::ops::DerefMut for TestWindow<'_> {
+	fn deref_mut(&mut self) -> &mut Self::Target {
+		&mut self.harness
+	}
+}
+
+/// Ends the studio in `started` on drop as quitting does, and fails the test
+/// unless the engine's last reference drops too.
+struct Quit<'a> {
+	started: Arc<crate::Started>,
+	runtime: &'a tokio::runtime::Runtime,
+}
+
+impl Quit<'_> {
+	fn quit(&self) {
+		let engine = self.started.take().expect("the window opened a studio");
+		let saved = crate::shutdown(&engine, self.runtime.handle());
+		self.runtime.block_on(engine.release()).expect("the studio is released");
+		saved.expect("the show saves");
+	}
+}
+
+impl std::ops::Drop for Quit<'_> {
+	fn drop(&mut self) {
+		if !std::thread::panicking() {
+			return self.quit();
+		}
+		// The engine's threads keep it alive until it stops, so a failed test
+		// quits too. A second panic, as on state the first poisoned, would abort
+		// before the first is reported, so it ends here, having printed itself.
+		let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.quit()));
+	}
+}
+
+/// A window on `app`, `size` large, keeping the studio it starts.
+pub(crate) fn window<'a>(
 	app: App,
 	gpu: &engine::Gpu,
 	runtime: &'a tokio::runtime::Runtime,
 	size: egui::Vec2,
 	recent: recent::Recent,
-) -> (Harness<'a, Window>, Arc<crate::Started>, Arc<AtomicBool>) {
+) -> TestWindow<'a> {
 	let opener = show::Opener {
 		gpu: gpu.clone(),
 		runtime: runtime.handle().clone(),
@@ -3706,13 +1411,15 @@ fn window<'a>(
 		client: Default::default(),
 		quic: Default::default(),
 		credentials: stream::Credentials::memory(),
+		windowed: false,
 	};
-	let render = render_state(gpu);
+	let render = runtime.block_on(gpu.render_state()).unwrap();
 	let started = Arc::<crate::Started>::default();
 	let kept = started.clone();
-	let closed = Arc::new(AtomicBool::new(false));
-	let window_closed = closed.clone();
 	let harness = Harness::builder()
+		// Studio draws its own window buttons here. They leave less room
+		// for page tabs than macOS's traffic lights at the same width.
+		.with_os(egui::os::OperatingSystem::Nix)
 		.with_size(size)
 		.renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render.clone()))
 		.build_eframe(move |cc| {
@@ -3729,31 +1436,21 @@ fn window<'a>(
 				keyboard: hotkeys::Keyboard::default(),
 				notice: None,
 				failed: Default::default(),
-				closed: window_closed,
+				closed: Default::default(),
 				exiting: Default::default(),
+				protected: false,
 				#[cfg(unix)]
 				control: None,
 			}
 		});
-	(harness, started, closed)
-}
-
-/// Stop `engine` as quitting does, once the window that `started` it is
-/// dropped, and fail unless its last reference drops before the test ends.
-fn quit(engine: Arc<engine::Engine>, started: &crate::Started, runtime: &tokio::runtime::Runtime) {
-	drop(started.take());
-	// Now, while the scene file is this test's, so an edit made here is not
-	// left for the autosave to lose when the engine stops.
-	engine.save().expect("the show saves");
-	engine.recorder.close();
-	engine.stop();
-	runtime.block_on(async { tokio::join!(engine.close(), engine.recorder.done()) });
-	runtime.block_on(engine.release()).expect("the studio is released");
+	TestWindow {
+		harness,
+		quit: Quit { started, runtime },
+	}
 }
 
 /// Draw the kit's gallery, with a sheet over it if `sheet`.
-fn gallery(gpu: &engine::Gpu, sheet: bool, scale: f32) -> image::RgbaImage {
-	let render = render_state(gpu);
+fn gallery(render: egui_wgpu::RenderState, sheet: bool, scale: f32) -> image::RgbaImage {
 	let mut harness = Harness::builder()
 		.with_size(SIZE)
 		.with_pixels_per_point(scale)
@@ -3768,8 +1465,8 @@ fn gallery(gpu: &engine::Gpu, sheet: bool, scale: f32) -> image::RgbaImage {
 }
 
 /// Draw the page a show opens from, waiting for another studio to close it.
-fn waiting(gpu: &engine::Gpu) -> image::RgbaImage {
-	let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render_state(gpu));
+fn waiting(render: egui_wgpu::RenderState) -> image::RgbaImage {
+	let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render);
 	let mut installed = false;
 	let mut harness = Harness::builder().with_size(SIZE).renderer(renderer).build_ui(|ui| {
 		// Its fonts are there from the next frame.
@@ -3785,7 +1482,7 @@ fn waiting(gpu: &engine::Gpu) -> image::RgbaImage {
 
 /// A file the system drops, which the studio reads by its path.
 #[derive(Debug)]
-struct Dropped(std::path::PathBuf);
+pub(crate) struct Dropped(pub(crate) std::path::PathBuf);
 
 impl egui::DroppedFile for Dropped {
 	fn path(&self) -> &Path {
@@ -3798,7 +1495,7 @@ impl egui::DroppedFile for Dropped {
 }
 
 /// The start of an AVI, a video the studio cannot play.
-const AVI: &[u8] = b"RIFF\x04\0\0\0AVI ";
+pub(crate) const AVI: &[u8] = b"RIFF\x04\0\0\0AVI ";
 
 /// A file on the picture as `drop` has it, from the show's directory.
 fn drag(harness: &mut Harness<'_, Window>, engine: &engine::Engine, drop: Drop) {
@@ -3866,17 +1563,6 @@ fn drag(harness: &mut Harness<'_, Window>, engine: &engine::Engine, drop: Drop) 
 	}
 }
 
-/// Switch on `mods`, as their cards' switches on MODS would.
-fn enable(harness: &mut Harness<'_, Window>, mods: &[Mod]) {
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		panic!("the studio is open")
-	};
-	for which in mods {
-		studio.switch(*which, true);
-	}
-	harness.run_steps(2);
-}
-
 /// Mute the first sound, open the health dot's popover, and rest the pointer
 /// on undo until its tooltip shows.
 fn hover(harness: &mut Harness<'_, Window>) {
@@ -3895,7 +1581,7 @@ fn hover(harness: &mut Harness<'_, Window>) {
 
 /// The other shows the Show menu lists: a few recent ones, beside the
 /// view's directory, opened before it.
-fn recent_shows() -> recent::Recent {
+pub(crate) fn recent_shows() -> recent::Recent {
 	let day = 24 * 3600;
 	let now = recent::now();
 	let shows = [
@@ -3917,7 +1603,7 @@ fn recent_shows() -> recent::Recent {
 }
 
 /// The devices a first launch finds: a camera, and a screen.
-fn first_devices() -> devices::Listing {
+pub(crate) fn first_devices() -> devices::Listing {
 	let pick = |name: &str, source| devices::Pick {
 		name: name.into(),
 		source,
@@ -3931,6 +1617,17 @@ fn first_devices() -> devices::Listing {
 			},
 		)]),
 		displays: Ok(vec![pick("Built-in display", Source::Display { id: Some("1".into()) })]),
+		windows: Ok(Vec::new()),
+		audio: Ok(Vec::new()),
+		blocked: Vec::new(),
+	}
+}
+
+/// The devices of a first launch whose camera and screen listings failed.
+fn failed_devices() -> devices::Listing {
+	devices::Listing {
+		cameras: Err("Camera access was denied".into()),
+		displays: Err("The screen-sharing portal did not respond".into()),
 		windows: Ok(Vec::new()),
 		audio: Ok(Vec::new()),
 		blocked: Vec::new(),
@@ -3965,7 +1662,7 @@ fn withheld_devices() -> devices::Listing {
 
 /// A desk's devices, as Add lists them: two cameras, two displays, two
 /// windows, two microphones, and the system's sound.
-fn add_devices() -> devices::Listing {
+pub(crate) fn add_devices() -> devices::Listing {
 	let pick = |name: &str, source| devices::Pick {
 		name: name.into(),
 		source,
@@ -3999,7 +1696,7 @@ fn add_devices() -> devices::Listing {
 ///
 /// egui's clock advances with each step, so draw a fixed number of frames
 /// regardless of how long the program takes to settle.
-async fn settle(harness: &mut Harness<'_, Window>, engine: &engine::Engine) {
+pub(crate) async fn settle(harness: &mut Harness<'_, Window>, engine: &engine::Engine) {
 	// The thumbnails and preview the view shows, which the compositor draws
 	// only once a frame asks for them.
 	harness.step();
@@ -4029,9 +1726,4 @@ async fn settle(harness: &mut Harness<'_, Window>, engine: &engine::Engine) {
 	}
 	// Twice: once for egui to lay out what it learned, once to draw it.
 	harness.run_steps(2);
-}
-
-/// A renderer on `gpu`'s device, as the window's is.
-fn render_state(gpu: &engine::Gpu) -> egui_wgpu::RenderState {
-	gpu.render_state().unwrap()
 }

@@ -29,7 +29,25 @@ pipewire = ["capture", "moq-video/pipewire", "moq-audio/pipewire"]
 # process, on Linux, macOS, and Windows. Off by default: the build downloads
 # the CEF runtime, or takes it from `CEF_PATH`, and compiles its C++ wrapper.
 # Without it, a browser source reports that this build cannot render web pages.
-cef = ["dep:ash", "dep:objc2-metal", "dep:windows", "dep:cef", "dep:libc", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
+cef = [
+    "dep:ash",
+    "dep:cef",
+    "dep:libc",
+    "dep:mach2",
+    "dep:memmap2",
+    "dep:objc2",
+    "dep:objc2-app-kit",
+    "dep:objc2-core-foundation",
+    "dep:objc2-foundation",
+    "dep:objc2-io-surface",
+    "dep:objc2-metal",
+    "dep:postcard",
+    "dep:rustix",
+    "dep:wayland-client",
+    "dep:windows",
+    "dep:windows-sys",
+    "dep:x11rb",
+]
 
 # CEF's subprocesses on macOS, which run from helper apps of their own in the
 # app bundle rather than from the studio's executable.
@@ -67,40 +85,41 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
 toml = { workspace = true }
 tracing = { workspace = true }
-url = { workspace = true }
 # The compositor's device; moq-video's release, so its decoded textures share it.
 wgpu = { workspace = true }
 
 # The helper process a browser source runs CEF in, and what the two say.
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 cef = { version = "156.3", default-features = false, features = ["sandbox"], optional = true }
-postcard = { version = "1", default-features = false, features = ["use-std"] }
+postcard = { version = "1", default-features = false, features = ["use-std"], optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-# The socket between them, and the helper's process group.
-memmap2 = "0.9"
-rustix = { version = "1", features = ["fs", "net", "process", "shm", "stdio"] }
+# Shared pixels, the socket between them, and the helper's process group.
+memmap2 = { version = "0.9", optional = true }
+rustix = { version = "1", features = ["fs", "net", "process", "shm", "stdio"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # External DMA-BUF ownership transfers on wgpu-hal's Vulkan device.
 ash = { version = "0.38", optional = true }
 # Which GPU the X server runs on, which CEF paints on under X11. Pure Rust, and
 # 0.13 as the studio's hotkeys use.
-x11rb = { version = "0.13", features = ["dri3"] }
+x11rb = { version = "0.13", features = ["dri3"], optional = true }
 # Whether the Wayland display has an output, without which CEF's `initialize`
 # hangs. Pure Rust, and 0.31 as eframe's winit uses.
-wayland-client = "0.31"
+wayland-client = { version = "0.31", optional = true }
 # Forks a child that makes the user namespaces Chromium's sandbox needs, which
 # rustix leaves out, since the child of a threaded process may make only raw
 # system calls. Already in the graph.
 libc = { version = "0.2", optional = true }
+wgpu = { workspace = true, features = ["vulkan"] }
 
 [target.'cfg(windows)'.dependencies]
+wgpu = { workspace = true, features = ["dx12"] }
 # Open a D3D11 shared texture on wgpu-hal's D3D12 device.
 windows = { version = "0.62", default-features = false, features = ["Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common"], optional = true }
 # The job object the helper runs in, the pipes it is started with, and the
 # texture handles duplicated out of it. The studio's release.
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.61", optional = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Console",
@@ -111,12 +130,21 @@ windows-sys = { version = "0.61", features = [
 
 # Each is the release already in the graph through wgpu and winit.
 [target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }
 # A page's shared texture is an IOSurface, which reaches the studio only as a
 # Mach port, sent to a bootstrap service the studio checks in.
-objc2-metal = { version = "0.3", features = ["objc2-io-surface"], optional = true }
-mach2 = "0.6"
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std"] }
-objc2-io-surface = { version = "0.3", default-features = false, features = ["std", "IOSurfaceRef", "libc", "objc2-core-foundation"] }
+objc2-metal = { version = "0.3", default-features = false, features = [
+    "std",
+    "MTLAllocation",
+    "MTLDevice",
+    "MTLPixelFormat",
+    "MTLResource",
+    "MTLTexture",
+    "objc2-io-surface",
+], optional = true }
+mach2 = { version = "0.6", optional = true }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std"], optional = true }
+objc2-io-surface = { version = "0.3", default-features = false, features = ["std", "IOSurfaceRef", "libc", "objc2-core-foundation"], optional = true }
 # The helper's NSApplication, which CEF needs to take part in its event
 # handling, kept out of the Dock and out of App Nap.
 objc2 = { version = "0.6", optional = true }
@@ -130,12 +158,16 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString"], optional = true }
 
 [dev-dependencies]
-# Exercise the browser helper's lifetime without a GPU or CEF.
+# Exercise the browser helper's lifetime without a GPU.
 wgpu = { workspace = true, features = ["noop"] }
 # An encoder on every machine, for the source track tests.
 moq-video = { workspace = true, features = ["openh264"] }
 # `net` and `io-util` serve the browser tests' pages on loopback.
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Make a named pipe for the file source test, even without CEF.
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 # Reads the clipboard a page copied to. The studio's release.

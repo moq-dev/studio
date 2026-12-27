@@ -16,9 +16,9 @@ use crate::task::Task;
 async fn closing_refuses_every_action_until_given_back() {
 	let dir = tempfile::tempdir().unwrap();
 	let mut collection = red_canvas();
-	let main = collection.scenes[0].name.clone();
 	collection.scenes.push(moq_scene::Scene::new("Guest"));
 	collection.scenes[1].safe = true;
+	let [main, guest] = [0, 1].map(|index| collection.scenes[index].id);
 	let host = moq_scene::Source::Broadcast { path: "host".into() };
 	collection.sources.insert("host".into(), host);
 	let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
@@ -79,7 +79,7 @@ async fn closing_refuses_every_action_until_given_back() {
 	};
 	let shown = || {
 		let state = engine.state.lock().unwrap();
-		let program = state.compositor.program_scene().unwrap().to_string();
+		let program = state.compositor.program_scene().unwrap();
 		(program, state.collection().clone())
 	};
 
@@ -102,15 +102,11 @@ async fn closing_refuses_every_action_until_given_back() {
 	// Given back, such as when the show cannot be saved, the same keys act.
 	controls.release_close();
 	assert_eq!(press(codes[0]).unwrap(), "took `Guest`");
-	assert_eq!(shown().0, "Guest");
+	assert_eq!(shown().0, guest);
 	assert_eq!(controls.fire(&Action::Mute("host".into())).unwrap(), "muted `host`");
 
 	drop(controls);
-	engine.stop();
-	kio::clock::timeout(TIMEOUT, engine.close())
-		.await
-		.expect("the studio closes");
-	engine.release().await.expect("nothing holds the engine");
+	shutdown_engine(engine).await;
 }
 
 /// Quitting partway through an encoder check cuts it short, and waits until it
@@ -174,6 +170,7 @@ async fn quitting_waits_for_the_encoder_check_it_cuts_short() {
 	kio::clock::timeout(TIMEOUT, engine.close())
 		.await
 		.expect("the studio closes");
+	engine.autosave.close();
 	{
 		let mut released = std::pin::pin!(engine.release());
 		tokio::select! {
@@ -186,4 +183,29 @@ async fn quitting_waits_for_the_encoder_check_it_cuts_short() {
 	}
 	assert_eq!(held.strong_count(), 0, "the check outlived the engine");
 	assert_eq!(check.wait(), &(Err(GIVEN_UP.to_string()), MIDWAY), "it went on");
+}
+
+/// An engine something still holds fails its release rather than hang or pass,
+/// and releases once that lets go.
+#[tokio::test]
+#[ignore = "needs a GPU device; run by just render-sw"]
+async fn a_retained_engine_fails_its_release() {
+	let dir = tempfile::tempdir().unwrap();
+	let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
+	let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
+	let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
+		.await
+		.expect("the studio starts");
+	let stopping = engine.clone();
+	tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
+	engine.close().await;
+
+	let retained = engine.clone();
+	// Nothing else runs, so the clock jumps to the release's bound.
+	tokio::time::pause();
+	let err = engine.release().await.expect_err("the engine is still held");
+	tokio::time::resume();
+	assert!(format!("{err:#}").contains("still held"), "{err:#}");
+
+	shutdown_engine(retained).await;
 }

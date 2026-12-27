@@ -18,8 +18,6 @@
 		"moq/js/qmux",
 		"moq/js/room",
 		"moq/js/signals",
-		"moq/js/ui",
-		"moq/js/video",
 		"moq/js/watch"
 	],
 	"scripts": {

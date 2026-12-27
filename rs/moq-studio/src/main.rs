@@ -48,6 +48,9 @@ mod snap;
 mod stream;
 mod task;
 mod ui;
+// Fixture microphones, cameras and displays must never open real devices.
+#[cfg(all(test, not(feature = "capture")))]
+mod ui_tests;
 mod uplink;
 mod vcam;
 
@@ -289,12 +292,15 @@ fn main() -> anyhow::Result<ExitCode> {
 	hold_mutex();
 
 	let runtime = tokio::runtime::Runtime::new()?;
-	// The QUIC client binds its socket on the current runtime.
-	let _runtime = runtime.enter();
 	// Before anything opens, so a socket in use fails the launch.
 	#[cfg(unix)]
-	let socket = config.control.as_deref().map(control::Socket::bind).transpose()?;
-	let gpu = pollster::block_on(engine::Gpu::new(engine::Gpu::BACKENDS))?;
+	let socket = {
+		let _runtime = runtime.enter();
+		config.control.as_deref().map(control::Socket::bind).transpose()?
+	};
+	let gpu = runtime.block_on(engine::Gpu::new(engine::Gpu::BACKENDS))?;
+	// The QUIC client binds its socket on the current runtime.
+	let _runtime = runtime.enter();
 	let opener = show::Opener {
 		gpu: gpu.clone(),
 		runtime: runtime.handle().clone(),
@@ -302,6 +308,7 @@ fn main() -> anyhow::Result<ExitCode> {
 		client: config.client(),
 		quic: config.quic.clone(),
 		credentials: stream::Credentials::system(),
+		windowed: true,
 	};
 	#[cfg(unix)]
 	if config.headless {
@@ -525,6 +532,8 @@ struct Window {
 	closed: Arc<AtomicBool>,
 	/// Set once the event loop ends, for any reason, as [`Events::exiting`] is.
 	exiting: Arc<AtomicBool>,
+	/// Set once the native window has received its platform capture exclusion.
+	protected: bool,
 	/// The control socket's window side, with `--control`.
 	#[cfg(unix)]
 	control: Option<control::Control>,
@@ -532,6 +541,13 @@ struct Window {
 
 impl eframe::App for Window {
 	fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+		// winit maps this to WDA_EXCLUDEFROMCAPTURE on Windows and
+		// NSWindowSharingNone on macOS. X11 and Wayland have no window exclusion
+		// primitive, so they never receive this command.
+		if !self.protected && cfg!(any(target_os = "macos", windows)) && frame.winit_window().is_some() {
+			ctx.send_viewport_cmd(egui::ViewportCommand::ContentProtected(true));
+			self.protected = true;
+		}
 		// The title bar's Close asks egui rather than the desktop, so no
 		// window event says so.
 		if ctx.input(|input| input.viewport().close_requested()) {
@@ -839,7 +855,7 @@ fn draw_opening(ui: &mut egui::Ui, name: &str, held: bool) {
 	}
 	// Where the title bar's are, so a show slow to open can still be closed;
 	// macOS draws its own.
-	if !cfg!(target_os = "macos") {
+	if ui.ctx().os() != egui::os::OperatingSystem::Mac {
 		let bar =
 			egui::Rect::from_min_size(window.min, egui::vec2(window.width(), 48.0)).shrink2(egui::vec2(14.0, 0.0));
 		let builder = egui::UiBuilder::new()
@@ -1062,6 +1078,7 @@ fn run(
 				failed: window_failed,
 				closed: window_closed,
 				exiting: window_exiting,
+				protected: false,
 				#[cfg(unix)]
 				control,
 			};

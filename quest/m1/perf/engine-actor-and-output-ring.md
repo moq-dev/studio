@@ -59,5 +59,4 @@ unbuffered `program`/`preview` textures sampled on the same queue by egui.
 
 ## Related
 
-- [Event-driven UI repaints and diffed thumbnail sync](/quest/m0/perf/idle-ui-repaints.md) - complements lock-free snapshots with frame-driven UI wakes
 - [Zero-copy GPU virtual camera sinks on macOS and Linux](/quest/m1/perf/vcam-zero-copy-gpu.md) - moves vcam ownership exclusively onto the program actor

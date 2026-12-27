@@ -1,0 +1,346 @@
+//! What the passes are, checked on wgpu's no-op device, which draws nothing.
+//! `compositor::tests` checks what they draw.
+
+use super::*;
+
+const HD: Canvas = Canvas {
+	width: 1920,
+	height: 1080,
+	framerate: 30,
+};
+
+const INK: Rgba = Rgba([0, 0, 0, 128]);
+
+fn blur(radius: f32) -> Filter {
+	Filter::Blur { radius }
+}
+
+fn shadow(blur: f32) -> Filter {
+	Filter::DropShadow {
+		x: 8.0,
+		y: 8.0,
+		blur,
+		color: INK,
+	}
+}
+
+fn opacity(amount: f32) -> Filter {
+	Filter::Opacity { amount }
+}
+
+/// Where a layer is, and its filters.
+type Layer = (Rect, Vec<Filter>);
+
+/// A target's canvas, its size in texels, and the layers it shows.
+type Target = (Canvas, (u32, u32), Vec<Layer>);
+
+/// A raster pass's texels and format.
+type Drawn = ((u32, u32), wgpu::TextureFormat);
+
+struct Bench {
+	device: wgpu::Device,
+	effects: Effects,
+}
+
+impl Bench {
+	fn new() -> Self {
+		let (device, queue) = wgpu::Device::noop(&Default::default());
+		let effects = Effects::new(&device, &queue);
+		Self { device, effects }
+	}
+
+	fn picture(&self, size: (u32, u32)) -> Picture {
+		self.effects
+			.picture(&self.device.create_texture(&wgpu::TextureDescriptor {
+				label: None,
+				size: wgpu::Extent3d {
+					width: size.0,
+					height: size.1,
+					depth_or_array_layers: 1,
+				},
+				mip_level_count: 1,
+				sample_count: 1,
+				dimension: wgpu::TextureDimension::D2,
+				format: FORMAT,
+				usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+				view_formats: &[],
+			}))
+	}
+
+	/// Draw each target, and return the raster passes that took.
+	fn render(&mut self, targets: &[Target]) -> Vec<Drawn> {
+		let source = self.picture((640, 360));
+		let mut frame = self.effects.frame();
+		for (canvas, size, layers) in targets {
+			frame.target(&self.picture(*size), *canvas, wgpu::Color::BLACK);
+			for (rect, filters) in layers {
+				let item = Item {
+					picture: &source,
+					rect: *rect,
+					crop: Crop::default(),
+					filters: filters.iter().collect(),
+					shape: Shape::default(),
+				};
+				if let Some(prepared) = self.effects.prepare(&mut frame, item) {
+					self.effects.draw(&mut frame, &prepared);
+				}
+			}
+		}
+		let targets: Vec<_> = frame.target.iter().map(|pass| &pass.view).collect();
+		assert_eq!(targets.len(), 1, "the last target is drawn last");
+		let passes = frame.done.iter().chain(&frame.rasters);
+		let drawn = passes
+			.filter(|pass| pass.clear == wgpu::Color::TRANSPARENT)
+			.map(|pass| (pass.size, pass.format))
+			.collect();
+		self.effects.submit(frame);
+		drawn
+	}
+
+	/// The bytes every pooled raster takes.
+	fn bytes(&self) -> u64 {
+		let sizes = self.effects.pool.iter().map(|raster| {
+			let texel = raster.format.block_copy_size(None).unwrap();
+			u64::from(raster.picture.size.0) * u64::from(raster.picture.size.1) * u64::from(texel)
+		});
+		sizes.sum()
+	}
+}
+
+fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
+	Rect { x, y, width, height }
+}
+
+/// A thumbnail's rasters get the thumbnail's texels, not the canvas's: never
+/// more than it has where the effect stays on the canvas, and never more than
+/// twice as many each way however far one reaches past it.
+#[test]
+fn a_thumbnail_rasters_at_its_own_size() {
+	let uhd = Canvas {
+		width: 3840,
+		height: 2160,
+		framerate: 60,
+	};
+	let thumb = (256, 144);
+	let inside = rect(400.0, 300.0, 3000.0, 1500.0);
+	let filters = vec![blur(12.0), shadow(20.0), opacity(0.5)];
+	let mut bench = Bench::new();
+	let drawn = bench.render(&[(uhd, thumb, vec![(inside, filters.clone())])]);
+	assert!(!drawn.is_empty());
+	for ((width, height), _) in &drawn {
+		assert!(*width <= thumb.0 && *height <= thumb.1, "{width}x{height}");
+	}
+	let small = bench.bytes();
+
+	for radius in [1.0, 60.0, 900.0, 1e6, f32::MAX] {
+		let drawn = bench.render(&[(uhd, thumb, vec![(Rect::fill(&uhd), vec![blur(radius), shadow(radius)])])]);
+		for ((width, height), _) in &drawn {
+			assert!(
+				*width <= 2 * thumb.0 && *height <= 2 * thumb.1,
+				"{width}x{height} at {radius}"
+			);
+		}
+	}
+
+	let mut bench = Bench::new();
+	bench.render(&[(uhd, (uhd.width, uhd.height), vec![(inside, filters)])]);
+	let whole = bench.bytes();
+	assert!(small * 50 < whole, "{small} bytes against {whole} at full size");
+}
+
+/// Each layer keeps the one raster its target reads and gives back the rest
+/// for the next layer, and a target drawn gives back those too.
+#[test]
+fn layers_share_the_rasters_between_their_passes() {
+	const LAYERS: usize = 12;
+	let layers = |filters: Vec<Filter>| -> Vec<Layer> {
+		let at = |index: usize| (rect(20.0 * index as f32 + 100.0, 200.0, 640.0, 360.0), filters.clone());
+		(0..LAYERS).map(at).collect()
+	};
+	let size = (HD.width, HD.height);
+	// The passes each layer takes, and the most rasters they need between them.
+	for (filters, passes, between) in [
+		(vec![blur(3.0)], 3, 1),
+		(vec![shadow(3.0)], 3, 1),
+		// Its shape's two and its picture's.
+		(vec![shadow(3.0), opacity(0.5)], 4, 2),
+		(vec![blur(3.0), shadow(3.0), opacity(0.5)], 7, 4),
+	] {
+		let mut bench = Bench::new();
+		let drawn = bench.render(&[(HD, size, layers(filters.clone()))]);
+		assert_eq!(drawn.len(), LAYERS * passes, "{filters:?}");
+		let peak = bench.effects.pool.len();
+		assert!(peak <= LAYERS + between, "{peak} rasters for {filters:?}");
+
+		// As many targets need no more than one.
+		let targets: Vec<_> = layers(filters.clone())
+			.into_iter()
+			.map(|layer| (HD, size, vec![layer]))
+			.collect();
+		let mut bench = Bench::new();
+		bench.render(&targets);
+		let peak = bench.effects.pool.len();
+		assert!(peak <= 1 + between, "{peak} rasters over targets for {filters:?}");
+	}
+}
+
+/// The next render draws into the last one's rasters, a texel larger or not,
+/// and the render after one that needs none drops them.
+#[test]
+fn a_resized_layer_keeps_its_rasters() {
+	let mut bench = Bench::new();
+	let mut render = |width: f32| {
+		let layer = (rect(100.0, 100.0, width, 400.0), vec![shadow(2.0)]);
+		bench.render(&[(HD, (HD.width, HD.height), vec![layer])]);
+		let mut leases: Vec<_> = bench
+			.effects
+			.pool
+			.iter()
+			.map(|raster| Arc::as_ptr(&raster.lease))
+			.collect();
+		leases.sort();
+		leases
+	};
+	let first = render(600.0);
+	assert!(!first.is_empty());
+	for step in 1..20 {
+		assert_eq!(render(600.0 + step as f32), first, "{step} wider");
+	}
+	for _ in 0..2 {
+		bench.render(&[(HD, (HD.width, HD.height), vec![])]);
+	}
+	assert!(bench.effects.pool.is_empty());
+}
+
+/// A shadow blurs alpha alone. As the last filter that changes anything, it is
+/// drawn onto the target with no raster holding color; a filter after it draws
+/// one, of the picture over its shadow.
+#[test]
+fn a_shadow_rasters_only_alpha() {
+	let layer = rect(100.0, 100.0, 640.0, 360.0);
+	let formats = |filters: Vec<Filter>| -> Vec<_> {
+		let mut bench = Bench::new();
+		let drawn = bench.render(&[(HD, (HD.width, HD.height), vec![(layer, filters)])]);
+		drawn.into_iter().map(|(_, format)| format).collect()
+	};
+	assert_eq!(formats(vec![shadow(0.0)]), [SHAPE]);
+	assert_eq!(formats(vec![shadow(3.0)]), [SHAPE; 3]);
+	assert_eq!(formats(vec![shadow(3.0), opacity(1.0), blur(0.0)]), [SHAPE; 3]);
+	assert_eq!(formats(vec![opacity(0.5), shadow(3.0)]), [SHAPE; 3]);
+	assert_eq!(formats(vec![shadow(3.0), opacity(0.5)]), [SHAPE, SHAPE, SHAPE, RASTER]);
+}
+
+/// What `effect.wgsl` does with a matrix.
+fn run(op: &Op, color: [f32; 4]) -> [f32; 4] {
+	std::array::from_fn(|row| {
+		let sum: f32 = (0..4).map(|at| op.matrix[at][row] * color[at]).sum();
+		(sum + op.offset[row]).clamp(0.0, 1.0)
+	})
+}
+
+/// Folding color filters draws what running them one by one does, clamping
+/// between them where that matters.
+#[test]
+fn folded_filters_match_running_each() {
+	let mut filters = Vec::new();
+	for amount in [0.0, 0.3, 1.0] {
+		filters.extend([
+			Filter::Opacity { amount },
+			Filter::Grayscale { amount },
+			Filter::Sepia { amount },
+			Filter::Invert { amount },
+		]);
+	}
+	for amount in [0.4, 1.7] {
+		filters.extend([
+			Filter::Brightness { amount },
+			Filter::Contrast { amount },
+			Filter::Saturate { amount },
+		]);
+	}
+	filters.push(Filter::HueRotate { degrees: 70.0 });
+	let ops: Vec<Op> = filters.iter().map(|filter| Op::of(filter).unwrap()).collect();
+	let levels = [0.0, 0.35, 1.0];
+	let colors: Vec<[f32; 4]> = (0..81)
+		.map(|index| [27, 9, 3, 1].map(|place| levels[index / place % 3]))
+		.collect();
+	let mut folded = 0;
+	for a in 0..ops.len() {
+		for b in 0..ops.len() {
+			for c in 0..ops.len() {
+				let mut segment = Segment::default();
+				for op in [ops[a], ops[b], ops[c]] {
+					assert!(segment.push(op));
+				}
+				folded += 3 - segment.ops.len();
+				for color in &colors {
+					let each = [a, b, c].iter().fold(*color, |color, at| run(&ops[*at], color));
+					let once = segment.ops.iter().fold(*color, |color, op| run(op, color));
+					let near = each.iter().zip(once).all(|(each, once)| (each - once).abs() < 1e-4);
+					assert!(
+						near,
+						"{:?} {:?} {:?} of {color:?}: {once:?} vs {each:?}",
+						filters[a], filters[b], filters[c]
+					);
+				}
+			}
+		}
+	}
+	assert!(folded > 0);
+}
+
+/// Filters whose output cannot leave 0 to 1 fold into the next, and those that
+/// can are kept apart from it: sepia brightens white past 1.
+#[test]
+fn only_filters_that_never_clamp_fold() {
+	let count = |filters: &[Filter]| {
+		let mut segment = Segment::default();
+		for filter in filters {
+			assert!(segment.push(Op::of(filter).unwrap()));
+		}
+		segment.ops.len()
+	};
+	let half = opacity(0.5);
+	let gray = Filter::Grayscale { amount: 1.0 };
+	let invert = Filter::Invert { amount: 1.0 };
+	assert_eq!(count(&[half.clone(), gray, invert, half.clone()]), 1);
+	for clamps in [
+		Filter::Brightness { amount: 1.5 },
+		Filter::Contrast { amount: 1.5 },
+		Filter::Saturate { amount: 1.5 },
+		Filter::HueRotate { degrees: 90.0 },
+		Filter::Sepia { amount: 1.0 },
+	] {
+		assert_eq!(count(&[clamps.clone(), half.clone()]), 2, "{clamps:?} first");
+		assert_eq!(count(&[half.clone(), clamps.clone()]), 1, "{clamps:?} last");
+	}
+}
+
+/// Undoing the bilinear pairing gives back the Gaussian's own weights.
+#[test]
+fn a_kernel_weighs_each_texel_as_the_gaussian_does() {
+	for step in 1..=400 {
+		let sigma = step as f32 / 100.0;
+		let kernel = Kernel::gaussian(sigma);
+		let mut weights = [0.0f32; 2 * TAPS + 2];
+		weights[0] = kernel.center;
+		for tap in &kernel.taps[..kernel.count] {
+			let (near, far) = (tap[0].floor(), tap[0].fract());
+			weights[near as usize] += tap[1] * (1.0 - far);
+			weights[near as usize + 1] += tap[1] * far;
+		}
+		let last = reach(sigma) as i32;
+		let gaussian = |away: i32| (-((away * away) as f32) / (2.0 * sigma * sigma)).exp();
+		let total: f32 = (-last..=last).map(gaussian).sum();
+		for (away, weight) in weights.iter().enumerate() {
+			let expected = match away as i32 <= last {
+				true => gaussian(away as i32) / total,
+				false => 0.0,
+			};
+			assert!(
+				(weight - expected).abs() < 1e-6,
+				"{away} at {sigma}: {weight} vs {expected}"
+			);
+		}
+	}
+}

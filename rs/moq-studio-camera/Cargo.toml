@@ -22,11 +22,31 @@ path = "src/main.rs"
 block2 = "0.6"
 dispatch2 = "0.3"
 objc2 = "0.6"
-objc2-core-foundation = "0.3"
-objc2-core-media = "0.3"
-objc2-core-media-io = "0.3"
-objc2-core-video = "0.3"
-objc2-foundation = "0.3"
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFRunLoop", "CFString"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMFormatDescription", "CMSampleBuffer", "CMSync", "CMTime"] }
+objc2-core-media-io = { version = "0.3", default-features = false, features = [
+    "std",
+    "CMIOExtensionDevice",
+    "CMIOExtensionProperties",
+    "CMIOExtensionProvider",
+    "CMIOExtensionStream",
+    "block2",
+    "dispatch2",
+    "libc",
+    "objc2-core-media",
+] }
+objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVImageBuffer", "CVPixelBuffer"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSDictionary",
+    "NSError",
+    "NSObject",
+    "NSSet",
+    "NSString",
+    "NSUUID",
+    "NSValue",
+] }
 
 [lints]
 workspace = true

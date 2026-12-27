@@ -31,10 +31,10 @@ fn texture(ctx: &egui::Context) -> egui::TextureId {
 	atlas
 		.get_or_init(|| {
 			let png = include_bytes!(concat!(env!("OUT_DIR"), "/icons.png"));
-			let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
-			let mut alpha = vec![0; atlas::SIZE[0] * atlas::SIZE[1]];
-			reader.next_frame(&mut alpha).unwrap();
-			let pixels = alpha.into_iter().map(Color32::from_white_alpha).collect();
+			let alpha = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+				.unwrap()
+				.into_luma8();
+			let pixels = alpha.into_raw().into_iter().map(Color32::from_white_alpha).collect();
 			ctx.load_texture(
 				"Lucide",
 				egui::ColorImage::new(atlas::SIZE, pixels),

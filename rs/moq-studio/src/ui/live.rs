@@ -105,7 +105,11 @@ impl Ready {
 			};
 		}
 		let wanted = Arc::new(());
-		let encoder = Task::spawn(runtime, {
+		let wake = {
+			let engine = controls.engine.clone();
+			Arc::new(move || engine.request_repaint())
+		};
+		let encoder = Task::spawn_repaint(runtime, wake, {
 			let engine = controls.engine.clone();
 			let canvases = of.canvases.clone();
 			let wanted = Arc::downgrade(&wanted);
@@ -1475,10 +1479,14 @@ fn address(ui: &mut Ui, text: &mut String, hint: &str, flag: Option<(&str, &url:
 /// Measure the connection to the first relay toward `ceiling`, reading its
 /// token on the task's own thread, since the credential store blocks.
 fn measure(controls: &Controls, runtime: &tokio::runtime::Handle, ceiling: Rate) -> Measuring {
+	let wake = {
+		let engine = controls.engine.clone();
+		Arc::new(move || engine.request_repaint())
+	};
 	#[cfg(test)]
 	if let Some(fed) = controls.fed.lock().unwrap().clone() {
 		let mut carries = fed.carries;
-		let task = Task::spawn(runtime, move || async move {
+		let task = Task::spawn_repaint(runtime, wake.clone(), move || async move {
 			let carries = carries.wait_for(Option::is_some).await;
 			let carries = *carries.expect("the test feeds what the connection carries");
 			Ok(carries.expect("waited for above"))
@@ -1492,7 +1500,7 @@ fn measure(controls: &Controls, runtime: &tokio::runtime::Handle, ceiling: Rate)
 	let handle = runtime.clone();
 	let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
 	let mut on_air = controls.engine.on_air_changes();
-	let task = Task::spawn(runtime, move || {
+	let task = Task::spawn_repaint(runtime, wake, move || {
 		let relays = {
 			// Each client binds its socket on the runtime.
 			let _runtime = handle.enter();
