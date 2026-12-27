@@ -147,7 +147,8 @@ impl Studio {
 	/// which writes the stream settings where the show is now, and while a
 	/// copy is being written, whose result this show reports.
 	pub fn leaving(&mut self) -> Option<Leave> {
-		if self.panels.saving.is_some() || matches!(self.panels.show_dialog, Some(Dialog::Exporting(_))) {
+		if self.panels.stream_editor.saving().is_some() || matches!(self.panels.show_dialog, Some(Dialog::Exporting(_)))
+		{
 			return None;
 		}
 		self.panels.leaving.take()

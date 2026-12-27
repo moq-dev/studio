@@ -864,6 +864,111 @@ fn an_edit_being_typed_saves_on_the_way_out() {
 	assert!(format!("{refused:#}").contains("invalid"), "says why: {refused:#}");
 }
 
+/// A failed write leaves the edit visible and Go Live blocked, including
+/// after the cause goes away. The next edit releases that refusal.
+#[test]
+fn a_refused_destination_blocks_go_live_until_fixed() {
+	let (_show, runtime, gpu) = noop();
+	let _entered = runtime.enter();
+	std::fs::write("show.toml", fixture("show.toml")).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		unreachable!()
+	};
+	studio.open(Setting::Destinations);
+	let controls = studio.controls();
+	harness.run_steps(2);
+	harness.get_by_label("Relay address").focus();
+	harness.run_steps(2);
+	harness
+		.get_by_label("Relay address")
+		.type_text("https://pending.example/");
+	harness.run_steps(2);
+	// No atomic rename can replace a directory with a file.
+	std::fs::create_dir("show.stream.toml").unwrap();
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		unreachable!()
+	};
+	let refused = studio.flush_settings().unwrap_err().to_string();
+	assert!(
+		refused.contains("writing") && refused.contains("show.stream.toml"),
+		"{refused}"
+	);
+	std::fs::remove_dir("show.stream.toml").unwrap();
+	harness.run_steps(2);
+	assert_eq!(
+		harness.get_by_label("Relay address").value().as_deref(),
+		Some("https://pending.example/")
+	);
+	assert!(controls.go_live().unwrap_err().to_string().contains("not saved"));
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		unreachable!()
+	};
+	assert_eq!(studio.flush_settings().unwrap_err().to_string(), refused);
+	assert!(!Path::new("show.stream.toml").exists(), "no automatic retry");
+	harness.get_by_label("Relay address").focus();
+	harness.run_steps(2);
+	harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+	harness
+		.get_by_label("Relay address")
+		.type_text("https://fixed.example/");
+	harness.run_steps(2);
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		unreachable!()
+	};
+	studio.flush_settings().unwrap();
+	assert!(controls.unsaved.lock().unwrap().is_none());
+	assert!(
+		std::fs::read_to_string("show.stream.toml")
+			.unwrap()
+			.contains("fixed.example")
+	);
+}
+
+#[test]
+fn flags_lock_the_relay_and_both_token_inputs() {
+	let (_show, runtime, gpu) = noop();
+	let _entered = runtime.enter();
+	std::fs::write("show.toml", fixture("show.toml")).unwrap();
+	let flags = crate::stream::Flags {
+		relay: Some("https://127.0.0.1/".parse().unwrap()),
+		failover: Some("https://127.0.0.1/backup".parse().unwrap()),
+		tokens: vec!["primary".parse().unwrap()],
+		failover_token: Some("backup".parse().unwrap()),
+		..Default::default()
+	};
+	let stream = crate::stream::Stream::load(
+		Path::new("show.toml"),
+		flags,
+		Default::default(),
+		Default::default(),
+		crate::stream::Credentials::memory(),
+	)
+	.unwrap();
+	let app = start(launch(&gpu), stream, &runtime);
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let ctx = harness.ctx.clone();
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		unreachable!()
+	};
+	studio.open(Setting::Destinations);
+	studio.seek(&ctx, "Failover relay");
+	harness.run_steps(3);
+	for name in [
+		"Relay address",
+		"Relay token",
+		"Forget the saved Relay token",
+		"Failover relay address",
+		"Failover relay token",
+		"Forget the saved Failover relay token",
+	] {
+		assert!(harness.get_by_label(name).accesskit_node().is_disabled(), "{name}");
+	}
+}
+
 /// Add, opened by its key over a new show, adds a card in one click and
 /// closes: the first picture fills the canvas, a camera over it lands as a
 /// picture-in-picture in the bottom right corner, and a card dragged onto the

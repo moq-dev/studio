@@ -11,7 +11,6 @@ Non-goals: duplicating work already landed in `#551` (shared source runtime,
 removing `Source::Text` per-keystroke threads, and streaming bounded MP4
 playback) or already planned in
 [Centralize transient UI state behind a generation-reset TransientUi](/quest/m0/dev-quality/transient-ui-reset.md),
-[Collapse dual stream settings forms and mirrored CLI override structs](/quest/m0/simplify/unified-stream-settings-and-overrides.md),
 [Prune Studio to a lean m0](/quest/m0/prune/README.md)'s final sweep, or
 editing the `moq/` submodule here (upstream `moq-mux` seekable MP4
 consolidation is tracked in

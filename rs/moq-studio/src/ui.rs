@@ -49,6 +49,7 @@ mod shows;
 mod sound;
 mod stalled;
 mod start;
+mod stream_editor;
 
 #[cfg(test)]
 pub(crate) use add::Kind as AddKind;
@@ -108,7 +109,7 @@ impl Page {
 }
 
 /// The Settings window's panes: what a broadcaster sets once.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum Setting {
 	/// The format, the canvas size and frame rate, and the transition.
 	#[default]
@@ -279,6 +280,7 @@ impl Studio {
 				.map(|texture| Registered::new(render, texture));
 			(program, preview)
 		};
+		let stream_editor = stream_editor::StreamEditor::new(stream.saved());
 		let controls = Arc::new(Controls::new(engine.clone(), stream, runtime.clone()));
 		drop(controls.follow_relays());
 		let panels = Panels {
@@ -311,13 +313,10 @@ impl Studio {
 			ready: None,
 			tokens: 0,
 			dialing: None,
-			stream_form: None,
+			stream_editor,
 			destination: None,
-			guests_form: None,
 			guest_key_confirmation: false,
 			typing: false,
-			saving: None,
-			saved: None,
 			picker: None,
 			restart: None,
 			pictures: Default::default(),
@@ -918,21 +917,15 @@ struct Panels {
 	/// Since when the preferred relay has been on its first dial, which the
 	/// check waits out a while.
 	dialing: Option<kio::clock::Instant>,
-	/// The Destinations pane's form, holding edits until they save.
-	stream_form: Option<live::Form>,
+	/// The show's stream settings and any write in progress.
+	stream_editor: stream_editor::StreamEditor,
 	/// The form adding or changing an RTMP or WHIP destination, while open.
 	destination: Option<destinations::Editing>,
-	/// The Guests pane's form, holding edits until they save.
-	guests_form: Option<settings::GuestForm>,
 	/// Whether generating over an existing room key needs confirmation.
 	guest_key_confirmation: bool,
 	/// Whether a field of the Settings pane shown had the keyboard last
 	/// frame, which holds its edits from saving.
 	typing: bool,
-	/// A save of the stream file under way.
-	saving: Option<live::Saving>,
-	/// How the last save of the stream file went, for the pane that asked.
-	saved: Option<(Setting, String)>,
 	/// A system file dialog Settings opened, until it closes.
 	picker: Option<settings::Picker>,
 	/// A change that restarts encoders, waiting for a yes while on air.

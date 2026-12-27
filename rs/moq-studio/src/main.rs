@@ -1351,7 +1351,7 @@ mod tests {
 			)
 			.unwrap();
 			assert_eq!(stream.on_demand(), expected);
-			assert_eq!(stream.overridden().on_demand, !args.is_empty());
+			assert_eq!(stream.on_demand_layered().overridden, !args.is_empty());
 			assert!(stream.saved().on_demand);
 		}
 	}

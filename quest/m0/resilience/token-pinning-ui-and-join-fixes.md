@@ -9,9 +9,8 @@ layers by `ItemId` and cancel layer-row drags/drop offers on undo or scene
 switch, make Quick Start retries responsive and bounded, and fix the guest join
 page's `Group.Consumer` leak, resubscribe recovery, and unwired error banners.
 
-Non-goals: unifying `Form` / `GuestForm` / `Overridden` (owned by
-[Collapse dual stream settings forms and mirrored CLI override structs](/quest/m0/simplify/unified-stream-settings-and-overrides.md))
-or centralizing all ephemeral fields into `TransientUi` (owned by
+Non-goals: changing how the stream editor tracks edits or centralizing all
+ephemeral fields into `TransientUi` (owned by
 [Centralize transient UI state behind a generation-reset TransientUi](/quest/m0/dev-quality/transient-ui-reset.md)).
 
 ## Plan
@@ -86,5 +85,4 @@ Implementation steps:
 
 ## Related
 
-- [Collapse dual stream settings forms and mirrored CLI override structs](/quest/m0/simplify/unified-stream-settings-and-overrides.md) - follows up with `Layered<T>` and unified `StreamEditor`
 - [Centralize transient UI state behind a generation-reset TransientUi](/quest/m0/dev-quality/transient-ui-reset.md) - generalizes `TransientUi` generation resets

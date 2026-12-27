@@ -159,21 +159,53 @@ pub struct Flags {
 	pub guests: guests::Config,
 }
 
-/// Which settings a flag sets for this run, so the window shows them as the
-/// flags' and does not offer to change them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Overridden {
-	pub relay: bool,
-	pub token: bool,
-	pub failover: bool,
-	pub failover_token: bool,
-	pub broadcast: bool,
-	pub on_demand: bool,
-	pub recordings: bool,
-	pub room: bool,
-	pub room_key: bool,
-	pub join_page: bool,
-	pub guest_expiry: bool,
+/// A saved setting together with the command-line value that wins for this
+/// run. The value is computed without touching the credential store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layered<T> {
+	pub value: T,
+	pub overridden: bool,
+}
+
+impl<T> Layered<T> {
+	fn resolve(flag: Option<T>, saved: impl FnOnce() -> T) -> Self {
+		Self {
+			overridden: flag.is_some(),
+			value: flag.unwrap_or_else(saved),
+		}
+	}
+}
+
+impl<T> Layered<Option<T>> {
+	fn optional(flag: Option<T>, saved: Option<T>) -> Self {
+		Self::resolve(flag.map(Some), || saved)
+	}
+
+	/// The flag's value alone, for choosing which address owns a typed token.
+	pub fn flag(self) -> Option<T> {
+		self.overridden.then_some(self.value).flatten()
+	}
+}
+
+/// The non-secret guest settings, layered independently so each control can
+/// explain its own flag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestLayers<'a> {
+	pub room: Layered<Option<&'a str>>,
+	pub room_key: Layered<Option<&'a Path>>,
+	pub join_page: Layered<Option<&'a Url>>,
+	pub guest_expiry: Layered<Option<Duration>>,
+}
+
+impl GuestLayers<'_> {
+	fn config(self) -> guests::Config {
+		guests::Config {
+			room: self.room.value.map(str::to_owned),
+			room_key: self.room_key.value.map(Path::to_path_buf),
+			join_page: self.join_page.value.cloned(),
+			guest_expiry: self.guest_expiry.value.map(Into::into),
+		}
+	}
 }
 
 /// Which of a stream's relays to dial: both to go live, and each on its own to
@@ -231,9 +263,11 @@ impl Stream {
 		let path = path(scene);
 		let saved = read(&path)?;
 		if flags.failover_token.is_some() {
-			flags
-				.initial_failover
-				.get_or_init(|| flags.failover.as_ref().or(saved.failover.as_ref()).cloned());
+			flags.initial_failover.get_or_init(|| {
+				Layered::optional(flags.failover.as_ref(), saved.failover.as_ref())
+					.value
+					.cloned()
+			});
 		}
 		Ok(Self {
 			path,
@@ -256,22 +290,38 @@ impl Stream {
 		&self.saved
 	}
 
-	/// Which settings this run's flags set.
-	pub fn overridden(&self) -> Overridden {
-		let flags = &self.flags;
-		Overridden {
-			relay: flags.relay.is_some(),
-			token: !flags.tokens.is_empty(),
-			failover: flags.failover.is_some(),
-			failover_token: !self.failover_tokens().is_empty(),
-			broadcast: flags.broadcast.is_some(),
-			on_demand: flags.on_demand.is_some(),
-			recordings: flags.recordings.is_some(),
-			room: flags.guests.room.is_some(),
-			room_key: flags.guests.room_key.is_some(),
-			join_page: flags.guests.join_page.is_some(),
-			guest_expiry: flags.guests.guest_expiry.is_some(),
-		}
+	pub fn relay_layered(&self) -> Layered<Option<&Url>> {
+		Layered::optional(self.flags.relay.as_ref(), self.saved.relay.as_ref())
+	}
+
+	pub fn failover_layered(&self) -> Layered<Option<&Url>> {
+		Layered::optional(self.flags.failover.as_ref(), self.saved.failover.as_ref())
+	}
+
+	pub fn broadcast_layered(&self) -> Layered<&str> {
+		Layered::resolve(self.flags.broadcast.as_deref(), || {
+			self.saved.broadcast.as_deref().unwrap_or(BROADCAST)
+		})
+	}
+
+	pub fn on_demand_layered(&self) -> Layered<bool> {
+		Layered::resolve(self.flags.on_demand, || self.saved.on_demand)
+	}
+
+	pub fn recordings_layered(&self) -> Layered<PathBuf> {
+		self.folder(&self.saved)
+	}
+
+	pub fn guests_layered(&self) -> GuestLayers<'_> {
+		self.guests_with(&self.saved)
+	}
+
+	pub fn relay_token_overridden(&self) -> bool {
+		!self.flags.tokens.is_empty()
+	}
+
+	pub fn failover_token_overridden(&self) -> bool {
+		!self.failover_tokens().is_empty()
 	}
 
 	/// Keep `tokens` and write `saved` to the stream file, all at once, so a
@@ -304,10 +354,12 @@ impl Stream {
 		if let Some((account, _)) = tokens.first() {
 			self.credentials.store(account)?;
 		}
-		if self.guests_with(&saved) != self.guests() {
-			self.check_guests(&saved)?;
+		let guests = self.guests_with(&saved);
+		if guests != self.guests_layered() {
+			let relay = Layered::optional(self.flags.relay.as_ref(), saved.relay.as_ref());
+			guests.config().load(relay.value)?;
 		}
-		let folder = std::path::absolute(self.folder(&saved))?;
+		let folder = std::path::absolute(self.folder(&saved).value)?;
 		// Only a move holds off a recording, for as long as the save blocks.
 		let moving = (folder != recorder.dir())
 			.then(|| recorder.moving(&folder))
@@ -361,12 +413,12 @@ impl Stream {
 
 	/// The relay the program goes live on.
 	pub fn relay(&self) -> Option<&Url> {
-		self.flags.relay.as_ref().or(self.saved.relay.as_ref())
+		self.relay_layered().value
 	}
 
 	/// The failover relay.
 	pub fn failover(&self) -> Option<&Url> {
-		self.flags.failover.as_ref().or(self.saved.failover.as_ref())
+		self.failover_layered().value
 	}
 
 	/// Only the failover address resolved at startup may use the override.
@@ -379,51 +431,37 @@ impl Stream {
 
 	/// The broadcast path on the relays.
 	pub fn broadcast(&self) -> &str {
-		let set = self.flags.broadcast.as_deref().or(self.saved.broadcast.as_deref());
-		set.unwrap_or(BROADCAST)
+		self.broadcast_layered().value
 	}
 
 	/// Whether the canvas size encodes only while someone watches.
 	pub fn on_demand(&self) -> bool {
-		self.flags.on_demand.unwrap_or(self.saved.on_demand)
+		self.on_demand_layered().value
 	}
 
 	/// Where recordings are saved.
 	pub fn recordings(&self) -> PathBuf {
-		self.folder(&self.saved)
+		self.recordings_layered().value
 	}
 
-	/// Where recordings are saved under `saved` and the flags: the stream
-	/// file sits beside the scene file, in the folder it names.
-	fn folder(&self, saved: &Saved) -> PathBuf {
-		match &self.flags.recordings {
-			Some(dir) => dir.clone(),
-			None => saved.folder(&self.path),
-		}
+	/// The stream file sits beside the scene file, in the same default folder.
+	fn folder(&self, saved: &Saved) -> Layered<PathBuf> {
+		Layered::resolve(self.flags.recordings.clone(), || saved.folder(&self.path))
 	}
 
 	/// The guests' room, as the flags and the show set it.
 	pub fn guests(&self) -> guests::Config {
-		self.guests_with(&self.saved)
+		self.guests_layered().config()
 	}
 
-	/// Refuse `saved` unless guests could join the room it sets, under the
-	/// flags, on its relay: with both a room and its key, a key that reads,
-	/// and a relay and join page a browser can reach.
-	fn check_guests(&self, saved: &Saved) -> anyhow::Result<()> {
-		let relay = self.flags.relay.as_ref().or(saved.relay.as_ref());
-		self.guests_with(saved).load(relay)?;
-		Ok(())
-	}
-
-	/// The guests' room, as the flags and `saved` set it.
-	fn guests_with(&self, saved: &Saved) -> guests::Config {
+	/// Validate a pending save with exactly the settings used when joining.
+	fn guests_with<'a>(&'a self, saved: &'a Saved) -> GuestLayers<'a> {
 		let flags = &self.flags.guests;
-		guests::Config {
-			room: flags.room.clone().or(saved.room.clone()),
-			room_key: flags.room_key.clone().or(saved.room_key.clone()),
-			join_page: flags.join_page.clone().or(saved.join_page.clone()),
-			guest_expiry: flags.guest_expiry.or(saved.guest_expiry.map(Into::into)),
+		GuestLayers {
+			room: Layered::optional(flags.room.as_deref(), saved.room.as_deref()),
+			room_key: Layered::optional(flags.room_key.as_deref(), saved.room_key.as_deref()),
+			join_page: Layered::optional(flags.join_page.as_ref(), saved.join_page.as_ref()),
+			guest_expiry: Layered::optional(flags.guest_expiry.map(Into::into), saved.guest_expiry),
 		}
 	}
 
@@ -975,8 +1013,12 @@ mod tests {
 		assert_eq!(flagged.relay().unwrap().as_str(), "https://flag.example/");
 		assert_eq!(flagged.broadcast(), "saved");
 		assert!(flagged.on_demand());
-		let overridden = flagged.overridden();
-		assert!(overridden.relay && overridden.on_demand && !overridden.broadcast);
+		assert!(
+			flagged.relay_layered().overridden
+				&& flagged.on_demand_layered().overridden
+				&& !flagged.broadcast_layered().overridden
+		);
+		assert!(!flagged.guests_layered().room.overridden);
 
 		flagged
 			.save(
@@ -1135,7 +1177,7 @@ mod tests {
 			credentials,
 		)
 		.unwrap();
-		assert!(env_stream.overridden().failover_token);
+		assert!(env_stream.failover_token_overridden());
 		let with_override = env_stream.dials(Switched::default()).unwrap();
 		assert_eq!(with_override[0], dials[0]);
 		assert_eq!(with_override[1], (failover, token("fixture")));
@@ -1156,7 +1198,7 @@ mod tests {
 		};
 		let without_address = flags();
 		let empty = stream(first.path(), without_address.clone());
-		assert!(!empty.overridden().failover_token);
+		assert!(!empty.failover_token_overridden());
 
 		let a: Url = "https://a.example/".parse().unwrap();
 		let b: Url = "https://b.example/".parse().unwrap();
@@ -1165,12 +1207,12 @@ mod tests {
 		}
 		let run = flags();
 		let mut show = stream(first.path(), run.clone());
-		assert!(show.overridden().failover_token);
+		assert!(show.failover_token_overridden());
 		assert!(show.dials(Switched::default()).unwrap()[0].1 == ["fixture".parse().unwrap()]);
 		show.saved.failover = Some(b.clone());
 		for other in [show, stream(second.path(), run), stream(second.path(), without_address)] {
 			other.credentials.set(&b.clone().into(), Some("stored")).unwrap();
-			assert!(!other.overridden().failover_token);
+			assert!(!other.failover_token_overridden());
 			assert!(other.dials(Switched::default()).unwrap()[0].1 == ["stored".parse().unwrap()]);
 		}
 	}

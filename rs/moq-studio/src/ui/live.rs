@@ -5,11 +5,12 @@
 use egui::{Align, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use moq_net::bandwidth::Rate;
 
+use super::stream_editor::{Field, Writer};
 use super::*;
 use crate::controls::Probing;
 use crate::engine::OnAir;
 use crate::probe::{self, Encoding};
-use crate::stream::{Saved, Stream, Switched};
+use crate::stream::{Saved, Stream, Switched, Token};
 use crate::task::Task;
 use crate::uplink;
 
@@ -458,7 +459,7 @@ impl Panels {
 		// token the credential store will not read, after a measurement's
 		// length.
 		let now = kio::clock::now();
-		let dialing = self.saving.is_some() || self.controls.refollowing() || self.engine.dialing();
+		let dialing = self.stream_editor.saving().is_some() || self.controls.refollowing() || self.engine.dialing();
 		let dialing = match (dialing, self.dialing) {
 			(false, _) => {
 				self.dialing = None;
@@ -527,7 +528,7 @@ impl Panels {
 		// that is not one, or one refused, stops the wait with why, rather
 		// than wait for an edit that may never come.
 		let stream = self.controls.stream.lock().unwrap().clone();
-		let stuck = self.saving.is_none() && self.stream_form.as_ref().is_some_and(|form| form.stuck(&stream));
+		let stuck = self.stream_editor.saving().is_none() && self.stream_editor.stuck(&stream);
 		if going.armed && stuck {
 			let why = self.controls.unsaved.lock().unwrap().clone();
 			*self.controls.refused.lock().unwrap() = why;
@@ -537,7 +538,7 @@ impl Panels {
 			return;
 		}
 		let unsaved = self.controls.unsaved.lock().unwrap().is_some();
-		if !going.armed || unsaved || self.saving.is_some() || self.controls.going() {
+		if !going.armed || unsaved || self.stream_editor.saving().is_some() || self.controls.going() {
 			return;
 		}
 		let outcome = match self.check_of() {
@@ -804,9 +805,9 @@ impl Panels {
 		let encoded = fresh.and_then(Ready::encoded);
 		let refused = self.controls.refused.lock().unwrap().clone();
 		let pending = self.controls.unsaved.lock().unwrap().clone();
-		let saving = self.saving.is_some();
+		let saving = self.stream_editor.saving().is_some();
 		// Why the relay typed in here could not be saved.
-		let unsaved = match &self.saved {
+		let unsaved = match &self.stream_editor.note {
 			Some((Setting::Destinations, note)) if !set => Some(note.clone()),
 			_ => None,
 		};
@@ -1013,16 +1014,10 @@ impl Panels {
 						true => Vec::new(),
 						false => vec![(url.clone().into(), Some(token.to_string()))],
 					};
-					let retokened = !tokens.is_empty() || crate::stream::carries_token(url.as_str());
-					if self.refuse_overlap(Setting::Destinations) {
-						going.invalid = Some("Another save is still running; try again once it finishes.".into());
-					} else {
-						self.saved = None;
-						let mut saving =
-							Saving::start(Setting::Destinations, stream, saved, tokens, &self.engine, &anchor.ctx);
-						saving.retokened = retokened;
-						self.saving = Some(saving);
+					if self.save_stream(Writer::GoLive, stream, saved, tokens, &anchor.ctx) {
 						going.armed = true;
+					} else {
+						going.invalid = self.stream_editor.note.as_ref().map(|(_, why)| why.clone());
 					}
 				}
 			}
@@ -1227,18 +1222,11 @@ impl Panels {
 	/// closes, the pane changes, or the window hides applies before a hotkey
 	/// goes live.
 	pub(super) fn follow_stream_save(&mut self) {
-		let Some(saving) = &mut self.saving else { return };
-		// The save asks for a frame once it finishes, which polls it again.
-		let Some(result) = saving.task.poll().cloned() else {
+		let Some((writer, retokened, result)) = self.stream_editor.poll() else {
 			return;
 		};
-		let Saving {
-			from,
-			retokened,
-			form: by_form,
-			servers,
-			..
-		} = self.saving.take().expect("polled above");
+		let from = writer.pane();
+		let servers = writer == Writer::Servers;
 		// The form this save was for, if it was a destination's.
 		let editing = self.destination.take_if(|editing| editing.saving);
 		let saved = match result {
@@ -1259,7 +1247,7 @@ impl Panels {
 					going.armed = false;
 					*self.controls.refused.lock().unwrap() = Some(format!("Not saved: {err}"));
 				}
-				self.saved = Some((from, err));
+				self.stream_editor.note = Some((from, err));
 				return;
 			}
 		};
@@ -1285,18 +1273,7 @@ impl Panels {
 			(_, _) => "Saved. The next recording goes there.",
 		}
 		.to_string();
-		// Each form takes the file as saved into every field it holds no edit
-		// to, and tries its edits again, since what refused one, such as a
-		// relay guests join through, may have changed. The form whose save
-		// this was lets go of each edit it carried, unless edited since.
-		let own = |pane: Setting| by_form && from == pane;
-		if let Some(form) = &mut self.stream_form {
-			form.landed(saved.saved(), own(Setting::Destinations));
-		}
-		if let Some(form) = &mut self.guests_form {
-			form.landed(saved.saved(), own(Setting::Guests));
-		}
-		self.saved = Some((from, note));
+		self.stream_editor.note = Some((from, note));
 	}
 
 	/// Save the Destinations and Guests panes' edits, before every frame, once
@@ -1304,34 +1281,13 @@ impl Panels {
 	/// half-typed address, and once Settings closes. An edit that cannot be
 	/// saved says why in its pane, and is not tried again until it changes.
 	pub(super) fn autosave_settings(&mut self, ctx: &egui::Context) {
-		let stream = self.controls.stream.lock().unwrap().clone();
+		if !self.typing && self.picker.is_none() && self.stream_editor.saving().is_none() {
+			let stream = self.controls.stream.lock().unwrap().clone();
+			if let Some((pane, saved, tokens)) = self.stream_editor.next(&stream) {
+				self.save_stream(Writer::Autosave(pane), stream, saved, tokens, ctx);
+			}
+		}
 		self.publish_unsaved();
-		if self.typing || self.saving.is_some() || self.picker.is_some() {
-			return;
-		}
-		if let Some(form) = &mut self.stream_form
-			&& let Some((saved, tokens)) = form.next(&stream)
-		{
-			let retokened = !tokens.is_empty()
-				|| [saved.relay.as_ref(), saved.failover.as_ref()]
-					.into_iter()
-					.flatten()
-					.any(|url| crate::stream::carries_token(url.as_str()));
-			self.saved = None;
-			let mut saving = Saving::start(Setting::Destinations, stream, saved, tokens, &self.engine, ctx);
-			saving.retokened = retokened;
-			saving.form = true;
-			self.saving = Some(saving);
-			return;
-		}
-		if let Some(form) = &mut self.guests_form
-			&& let Some(saved) = form.next(stream.saved())
-		{
-			self.saved = None;
-			let mut saving = Saving::start(Setting::Guests, stream, saved, Vec::new(), &self.engine, ctx);
-			saving.form = true;
-			self.saving = Some(saving);
-		}
 	}
 
 	/// Save the Destinations and Guests edits still held, even one being
@@ -1345,9 +1301,7 @@ impl Panels {
 		// lands.
 		let mut failed: Vec<(Setting, String)> = Vec::new();
 		loop {
-			if let Some(saving) = &mut self.saving {
-				let from = saving.from;
-				let result = saving.task.wait();
+			if let Some((from, result)) = self.stream_editor.wait() {
 				failed.retain(|(pane, _)| *pane != from);
 				if let Err(err) = result {
 					failed.push((from, err.clone()));
@@ -1356,39 +1310,21 @@ impl Panels {
 			self.follow_stream_save();
 			self.typing = false;
 			self.autosave_settings(&ctx);
-			if self.saving.is_none() {
+			if self.stream_editor.saving().is_none() {
 				break;
 			}
 		}
 		let stream = self.controls.stream.lock().unwrap().clone();
-		let saved = stream.saved();
-		// Why each pane still holds its edit: it is not valid, or its last
-		// save, the pane's own note, was refused.
-		let refused = |pane: Setting| {
-			self.saved
-				.as_ref()
-				.filter(|(from, _)| *from == pane)
-				.map(|(_, note)| note.clone())
-				.unwrap_or_else(|| "it was refused".into())
-		};
-		let held = [
-			self.stream_form.as_ref().filter(|form| form.edited()).map(|form| {
-				(
-					"Settings, Destinations",
-					form.saved(saved)
-						.err()
-						.unwrap_or_else(|| refused(Setting::Destinations)),
-				)
-			}),
-			self.guests_form.as_ref().filter(|form| form.edited()).map(|form| {
-				(
-					"Settings, Guests",
-					form.saved(saved).err().unwrap_or_else(|| refused(Setting::Guests)),
-				)
-			}),
-		];
-		if let Some((pane, why)) = held.into_iter().flatten().next() {
-			anyhow::bail!("{pane} has a change not saved: {why}");
+		for pane in [Setting::Destinations, Setting::Guests] {
+			if self.stream_editor.edited(pane) {
+				let why = self
+					.stream_editor
+					.saved(pane, stream.saved())
+					.err()
+					.or_else(|| self.stream_editor.failure(pane).map(str::to_owned))
+					.unwrap_or_else(|| "it was refused".into());
+				anyhow::bail!("Settings, {} has a change not saved: {why}", pane.name());
+			}
 		}
 		match failed.first() {
 			None => Ok(()),
@@ -1400,11 +1336,9 @@ impl Panels {
 	/// save is still to land, which it waits for. Called as the pane is
 	/// edited too, so a key pressed before the next frame sees the edit.
 	pub(super) fn publish_unsaved(&self) {
-		let unsaved = match (&self.saving, &self.stream_form) {
-			(Some(saving), _) if saving.from == Setting::Destinations => {
-				Some("a change to Settings, Destinations is still saving".to_string())
-			}
-			(_, Some(form)) if form.edited() => {
+		let unsaved = match self.stream_editor.saving() {
+			Some(Setting::Destinations) => Some("a change to Settings, Destinations is still saving".to_string()),
+			_ if self.stream_editor.edited(Setting::Destinations) => {
 				Some("Settings, Destinations has a change not saved yet; finish or undo it there".to_string())
 			}
 			_ => None,
@@ -1419,11 +1353,7 @@ impl Panels {
 	pub(super) fn destinations_pane(&mut self, ui: &mut Ui) {
 		use super::settings::{field_row, row};
 		let stream = self.controls.stream.lock().unwrap().clone();
-		let overridden = stream.overridden();
-		let form = self.stream_form.get_or_insert_with(|| Form::new(&stream));
-		form.settle(stream.saved());
-		let shown = form.shown();
-		let addresses = [form.relay.clone(), form.failover.clone()];
+		let form = &mut self.stream_editor;
 		let mut typing = false;
 		let token = |ui: &mut Ui, relay: &str, token: &mut String, forget: &mut bool, typing: &mut bool| {
 			let field = ui.add(
@@ -1432,41 +1362,49 @@ impl Panels {
 					.hint_text("Token: leave empty to keep the saved one")
 					.desired_width(f32::INFINITY),
 			);
+			let changed = field.changed();
 			*typing |= kit::named(field, &format!("{relay} token")).has_focus();
 			kit::named(
 				ui.checkbox(forget, "Forget the saved token"),
 				&format!("Forget the saved {relay} token"),
-			);
+			)
+			.changed() || changed
 		};
 		// The relays flags set over the saved ones this run, which the token
 		// controls key to, and whether each flag's address carries a token of
 		// its own, which the stream dials with over any kept.
-		let relay_flag = overridden.relay.then(|| stream.relay()).flatten();
-		let failover_flag = overridden.failover.then(|| stream.failover()).flatten();
+		let relay_flag = stream.relay_layered().flag();
+		let failover_flag = stream.failover_layered().flag();
 		let carries = |flag: Option<&url::Url>| flag.is_some_and(|url| crate::stream::carries_token(url.as_str()));
-		let relay_carries = !overridden.token && carries(relay_flag);
+		let relay_carries = !stream.relay_token_overridden() && carries(relay_flag);
 		let failover_carries = carries(failover_flag);
 		// A flag locks only the address: the token stays the one kept for the
 		// relay in effect, which the flag may name, unless the flag's address
 		// carries its own.
 		field_row(ui, "Relay", "Where the program goes live, and its token.", None, |ui| {
+			let before = form.relay.clone();
 			let field = address(
 				ui,
 				&mut form.relay,
 				"https://relay.example/anon",
 				relay_flag.map(|url| ("--connect", url)),
 			);
+			if field.changed() && form.relay != before {
+				form.mark(Field::Relay);
+			}
 			typing |= kit::named(field, "Relay address").has_focus();
-			ui.add_enabled_ui(!overridden.token && !relay_carries, |ui| {
-				token(
+			ui.add_enabled_ui(!stream.relay_token_overridden() && !relay_carries, |ui| {
+				if token(
 					ui,
 					"Relay",
 					&mut form.relay_token,
 					&mut form.forget_relay_token,
 					&mut typing,
-				);
+				) {
+					form.mark(Field::RelayToken);
+				}
 			});
-			if overridden.token {
+			if stream.relay_token_overridden() {
 				super::settings::flag_note(ui, "--connect-token");
 			} else if relay_carries {
 				super::settings::cue_note(ui, "The --connect address carries its own token, used over any kept");
@@ -1476,18 +1414,21 @@ impl Panels {
 			ui,
 			"Broadcast name",
 			"Where viewers find it on the relays.",
-			overridden.broadcast.then_some("--broadcast"),
+			stream.broadcast_layered().overridden.then_some("--broadcast"),
 			|ui| {
 				let field = ui.add(
 					egui::TextEdit::singleline(&mut form.broadcast)
 						.hint_text(crate::stream::BROADCAST)
 						.desired_width(f32::INFINITY),
 				);
+				if field.changed() {
+					form.mark(Field::Broadcast);
+				}
 				typing |= field.has_focus();
 			},
 		);
 		self.servers_list(ui);
-		let form = self.stream_form.as_mut().expect("opened above");
+		let form = &mut self.stream_editor;
 		// Rarely wanted: a second relay, and encoding only while watched.
 		let id = ui.make_persistent_id("destinations advanced");
 		let mut advanced = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
@@ -1528,23 +1469,29 @@ impl Panels {
 					 another upload of the whole stream.",
 					None,
 					|ui| {
+						let before = form.failover.clone();
 						let field = address(
 							ui,
 							&mut form.failover,
 							"https://backup.example/anon",
 							failover_flag.map(|url| ("--failover", url)),
 						);
+						if field.changed() && form.failover != before {
+							form.mark(Field::Failover);
+						}
 						typing |= kit::named(field, "Failover relay address").has_focus();
-						ui.add_enabled_ui(!overridden.failover_token && !failover_carries, |ui| {
-							token(
+						ui.add_enabled_ui(!stream.failover_token_overridden() && !failover_carries, |ui| {
+							if token(
 								ui,
 								"Failover relay",
 								&mut form.failover_token,
 								&mut form.forget_failover_token,
 								&mut typing,
-							);
+							) {
+								form.mark(Field::FailoverToken);
+							}
 						});
-						if overridden.failover_token {
+						if stream.failover_token_overridden() {
 							super::settings::flag_note(ui, crate::FAILOVER_TOKEN);
 						} else if failover_carries {
 							super::settings::cue_note(
@@ -1560,20 +1507,20 @@ impl Panels {
 					"Spares the encoder while nobody watches the full size. A late viewer then gets nothing from \
 					 before they arrived.",
 					|ui| {
-						if overridden.on_demand {
-							let mut on_demand = stream.on_demand();
-							ui.add_enabled(false, kit::Toggle::new(&mut on_demand));
-						} else {
-							ui.add(kit::Toggle::new(&mut form.on_demand));
+						let mut on_demand = stream.on_demand_layered();
+						if on_demand.overridden {
+							ui.add_enabled(false, kit::Toggle::new(&mut on_demand.value));
+						} else if ui.add(kit::Toggle::new(&mut form.on_demand)).changed() {
+							form.mark(Field::OnDemand);
 						}
 					},
 				);
-				if overridden.on_demand {
+				if stream.on_demand_layered().overridden {
 					super::settings::flag_note(ui, "--on-demand");
 				}
 			});
 		ui.add_space(8.0);
-		if let Err(err) = form.saved(stream.saved()) {
+		if let Err(err) = form.saved(Setting::Destinations, stream.saved()) {
 			ui.add(egui::Label::new(egui::RichText::new(err).font(kit::ui(12.0)).color(kit::ERR)).wrap());
 		}
 		if let Some(file) = stream.path().file_name() {
@@ -1582,10 +1529,6 @@ impl Panels {
 					.font(kit::ui(11.5))
 					.color(kit::DIM),
 			);
-		}
-		if let Some(form) = &mut self.stream_form {
-			form.readdressed([&addresses[0], &addresses[1]]);
-			form.edited_from(&shown);
 		}
 		self.typing |= typing;
 		self.publish_unsaved();
@@ -1790,381 +1733,43 @@ fn wide_button(ui: &mut Ui, text: &str, enabled: bool, waiting: bool) -> egui::R
 	response
 }
 
-/// A save of the show's stream file under way, from the Settings pane that
-/// asked for it, or the Go live popover, as Destinations.
-pub(super) struct Saving {
-	pub(super) from: Setting,
-	/// Whether it sets a relay's token, which the relays are followed anew for.
-	pub(super) retokened: bool,
-	/// Whether it saves its pane's form, which takes the file once saved.
-	pub(super) form: bool,
-	/// Whether it changes only the RTMP and WHIP servers, which a stream on
-	/// air follows at once.
-	pub(super) servers: bool,
-	pub(super) task: Task<Landed>,
-}
-
-/// The stream as a save left it, or why it did not land.
-pub(super) type Landed = Result<Stream, String>;
-
-impl Saving {
-	/// Keep `tokens` and save `saved` as `stream`'s, moving `engine`'s
-	/// recorder to the folder it names, on a thread of their own, since the
-	/// credential store blocks, asking `ctx` for a frame once the result is in, which applies
-	/// it even while the window is hidden.
-	pub(super) fn start(
-		from: Setting,
+impl Panels {
+	/// All writers take the same slot before starting a worker. Only relay
+	/// credentials invalidate the uplink check, never RTMP or WHIP keys.
+	pub(super) fn save_stream(
+		&mut self,
+		writer: Writer,
 		mut stream: Stream,
 		saved: Saved,
 		tokens: Vec<Token>,
-		engine: &Arc<Engine>,
 		ctx: &egui::Context,
-	) -> Self {
-		let ctx = ctx.clone();
-		let engine = engine.clone();
-		let (send, recv) = std::sync::mpsc::channel();
-		let spawned = std::thread::Builder::new().name("save".into()).spawn(move || {
-			let result = match stream.save(saved, &tokens, &engine.recorder) {
-				Ok(()) => Ok(stream),
-				Err(err) => Err(format!("{err:#}")),
-			};
-			let _ = send.send(result);
-			// After the send, so the frame it asks for finds the result.
-			ctx.request_repaint();
+	) -> bool {
+		let retokened = matches!(writer, Writer::GoLive | Writer::Autosave(Setting::Destinations))
+			&& (!tokens.is_empty()
+				|| [saved.relay.as_ref(), saved.failover.as_ref()]
+					.into_iter()
+					.flatten()
+					.any(|url| crate::stream::carries_token(url.as_str())));
+		let started = self.stream_editor.start(writer, retokened, || {
+			let ctx = ctx.clone();
+			let engine = self.engine.clone();
+			let (send, recv) = std::sync::mpsc::channel();
+			let spawned = std::thread::Builder::new().name("save".into()).spawn(move || {
+				let result = match stream.save(saved, &tokens, &engine.recorder) {
+					Ok(()) => Ok(stream),
+					Err(err) => Err(format!("{err:#}")),
+				};
+				let _ = send.send(result);
+				// After the send, so the frame it asks for finds the result.
+				ctx.request_repaint();
+			});
+			match spawned {
+				Ok(_) => Task::Running(recv),
+				Err(err) => Task::Done(Err(format!("cannot save: {err}"))),
+			}
 		});
-		let task = match spawned {
-			Ok(_) => Task::Running(recv),
-			Err(err) => Task::Done(Err(format!("cannot save: {err}"))),
-		};
-		Self {
-			from,
-			retokened: false,
-			form: false,
-			servers: false,
-			task,
-		}
-	}
-}
-
-/// The Destinations pane's form, holding edits until they save.
-pub(super) struct Form {
-	relay: String,
-	relay_token: String,
-	forget_relay_token: bool,
-	failover: String,
-	failover_token: String,
-	forget_failover_token: bool,
-	broadcast: String,
-	on_demand: bool,
-	/// What each held field's edit was made over, so one undone lets go; the
-	/// file as saved for the rest.
-	base: Saved,
-	/// Which fields the streamer edited, by the indices below.
-	edits: Edits<6>,
-	/// The last save it started, which is not tried again until the form
-	/// changes, so one refused waits for the next edit.
-	tried: Option<(Saved, Vec<Token>)>,
-}
-
-pub(super) use super::settings::Edits;
-pub(super) use crate::stream::Token;
-
-const RELAY: usize = 0;
-const FAILOVER: usize = 1;
-const BROADCAST: usize = 2;
-const ON_DEMAND: usize = 3;
-const RELAY_TOKEN: usize = 4;
-const FAILOVER_TOKEN: usize = 5;
-
-/// What the form shows of each field, to tell which the streamer edited.
-type Shown = (String, String, String, bool, (String, bool), (String, bool));
-
-impl Form {
-	/// The form holding what `stream` saved, not what the flags set.
-	fn new(stream: &Stream) -> Self {
-		let saved = stream.saved();
-		let (relay, failover, broadcast, on_demand) = Self::fields(saved);
-		Self {
-			relay,
-			relay_token: String::new(),
-			forget_relay_token: false,
-			failover,
-			failover_token: String::new(),
-			forget_failover_token: false,
-			broadcast,
-			on_demand,
-			base: saved.clone(),
-			edits: Edits::new(),
-			tried: None,
-		}
-	}
-
-	/// Whether the form holds an edit to `field`. A relay with a token typed
-	/// beside it counts, so the token never moves to another's address.
-	fn holds(&self, field: usize) -> bool {
-		self.edits.held(field)
-			|| match field {
-				RELAY => self.edits.held(RELAY_TOKEN),
-				FAILOVER => self.edits.held(FAILOVER_TOKEN),
-				_ => false,
-			}
-	}
-
-	/// What the form would save over `saved`: each setting it edited, or
-	/// why it cannot.
-	fn saved(&self, saved: &Saved) -> Result<Saved, String> {
-		let parsed = self.parsed()?;
-		let mut out = saved.clone();
-		self.take(&mut out, &parsed);
-		Ok(out)
-	}
-
-	/// Set each setting of `out` the form holds an edit to as `from` has it.
-	fn take(&self, out: &mut Saved, from: &Saved) {
-		if self.holds(RELAY) {
-			out.relay = from.relay.clone();
-		}
-		if self.holds(FAILOVER) {
-			out.failover = from.failover.clone();
-		}
-		if self.holds(BROADCAST) {
-			out.broadcast = from.broadcast.clone();
-		}
-		if self.holds(ON_DEMAND) {
-			out.on_demand = from.on_demand;
-		}
-	}
-
-	/// The form's fields as settings, or why they are not.
-	fn parsed(&self) -> Result<Saved, String> {
-		let url = |text: &str, name: &str| -> Result<Option<url::Url>, String> {
-			match text.trim() {
-				"" => Ok(None),
-				text => crate::stream::relay_url(text)
-					.map(Some)
-					.map_err(|err| format!("The {name} address is invalid. {err}")),
-			}
-		};
-		let broadcast = self.broadcast.trim();
-		Ok(Saved {
-			relay: url(&self.relay, "relay")?,
-			failover: url(&self.failover, "failover relay")?,
-			broadcast: (!broadcast.is_empty()).then(|| broadcast.to_string()),
-			on_demand: self.on_demand,
-			..Saved::default()
-		})
-	}
-
-	/// What the form shows, before the streamer's input, which
-	/// [`Self::edited_from`] compares against.
-	fn shown(&self) -> Shown {
-		(
-			self.relay.clone(),
-			self.failover.clone(),
-			self.broadcast.clone(),
-			self.on_demand,
-			(self.relay_token.clone(), self.forget_relay_token),
-			(self.failover_token.clone(), self.forget_failover_token),
-		)
-	}
-
-	/// Mark each field the streamer changed since it showed `before` edited.
-	fn edited_from(&mut self, before: &Shown) {
-		let now = self.shown();
-		let changed = [
-			now.0 != before.0,
-			now.1 != before.1,
-			now.2 != before.2,
-			now.3 != before.3,
-			now.4 != before.4,
-			now.5 != before.5,
-		];
-		for (field, changed) in changed.into_iter().enumerate() {
-			if changed {
-				self.edits.mark(field);
-			}
-		}
-	}
-
-	/// Show `saved`, the file as saved, in each field the form holds no edit
-	/// to.
-	fn settle(&mut self, saved: &Saved) {
-		let (relay, failover, broadcast, on_demand) = Self::fields(saved);
-		if !self.holds(RELAY) {
-			self.relay = relay;
-			self.base.relay = saved.relay.clone();
-		}
-		if !self.holds(FAILOVER) {
-			self.failover = failover;
-			self.base.failover = saved.failover.clone();
-		}
-		if !self.holds(BROADCAST) {
-			self.broadcast = broadcast;
-			self.base.broadcast = saved.broadcast.clone();
-		}
-		if !self.holds(ON_DEMAND) {
-			self.on_demand = on_demand;
-			self.base.on_demand = saved.on_demand;
-		}
-	}
-
-	/// Follow a save that landed `after`. If it was this form's (`own`), each
-	/// edit it carried lets go, with any token typed, and one made since is
-	/// made over `after` from now on.
-	fn landed(&mut self, after: &Saved, own: bool) {
-		if own {
-			let since = self.edits.landed();
-			if since[RELAY] {
-				self.base.relay = after.relay.clone();
-			}
-			if since[FAILOVER] {
-				self.base.failover = after.failover.clone();
-			}
-			if since[BROADCAST] {
-				self.base.broadcast = after.broadcast.clone();
-			}
-			if since[ON_DEMAND] {
-				self.base.on_demand = after.on_demand;
-			}
-			if !self.edits.held(RELAY_TOKEN) {
-				self.relay_token.clear();
-				self.forget_relay_token = false;
-			}
-			if !self.edits.held(FAILOVER_TOKEN) {
-				self.failover_token.clear();
-				self.forget_failover_token = false;
-			}
-		}
-		self.tried = None;
-		self.settle(after);
-	}
-
-	/// Let go of each edit back to what it was made over, with no token
-	/// typed or forgotten beside it, so an undone edit never saves nor holds
-	/// the show. Only with no save in flight, as one in flight is made over
-	/// what it lands.
-	fn undone(&mut self) {
-		for (token, typed, forget) in [
-			(RELAY_TOKEN, &self.relay_token, self.forget_relay_token),
-			(FAILOVER_TOKEN, &self.failover_token, self.forget_failover_token),
-		] {
-			if typed.trim().is_empty() && !forget {
-				self.edits.drop(token);
-			}
-		}
-		let Ok(parsed) = self.parsed() else { return };
-		let base = &self.base;
-		let same = [
-			parsed.relay == base.relay && !self.edits.held(RELAY_TOKEN),
-			parsed.failover == base.failover && !self.edits.held(FAILOVER_TOKEN),
-			parsed.broadcast == base.broadcast,
-			parsed.on_demand == base.on_demand,
-		];
-		for (field, same) in same.into_iter().enumerate() {
-			if same {
-				self.edits.drop(field);
-			}
-		}
-	}
-
-	/// The form's fields as they show `saved`.
-	fn fields(saved: &Saved) -> (String, String, String, bool) {
-		let text = |url: &Option<url::Url>| url.as_ref().map(url::Url::to_string).unwrap_or_default();
-		(
-			text(&saved.relay),
-			text(&saved.failover),
-			saved.broadcast.clone().unwrap_or_default(),
-			saved.on_demand,
-		)
-	}
-
-	/// Whether the form holds anything to save.
-	fn edited(&self) -> bool {
-		self.edits.any()
-	}
-
-	/// Whether the form holds a change that will not save until it is edited
-	/// again: one that cannot be, or one tried as it is and refused.
-	fn stuck(&self, stream: &Stream) -> bool {
-		if !self.edited() {
-			return false;
-		}
-		match self.saved(stream.saved()) {
-			Err(_) => true,
-			Ok(saved) => self.tried.as_ref() == Some(&(saved, self.tokens(stream))),
-		}
-	}
-
-	/// What to save over `stream`'s settings, if the form holds a change
-	/// that can be saved and was not tried as it is.
-	fn next(&mut self, stream: &Stream) -> Option<(Saved, Vec<Token>)> {
-		self.undone();
-		if !self.edited() {
-			// Undone, so the same edit made again is tried anew.
-			self.tried = None;
-			return None;
-		}
-		let next = (self.saved(stream.saved()).ok()?, self.tokens(stream));
-		if self.tried.as_ref() == Some(&next) {
-			return None;
-		}
-		self.tried = Some(next.clone());
-		self.edits.send();
-		Some(next)
-	}
-
-	/// Clear the token typed, or the forget box ticked, for a relay whose
-	/// address was edited away from `before` (the relay's, then the
-	/// failover's), so a token only ever goes to the address it was typed
-	/// beside, even one a save in flight still sends.
-	fn readdressed(&mut self, before: [&str; 2]) {
-		for ((address, token, forget), before) in [
-			(&self.relay, &mut self.relay_token, &mut self.forget_relay_token),
-			(
-				&self.failover,
-				&mut self.failover_token,
-				&mut self.forget_failover_token,
-			),
-		]
-		.into_iter()
-		.zip(before)
-		{
-			if address != before {
-				token.clear();
-				*forget = false;
-			}
-		}
-	}
-
-	/// The tokens typed or forgotten, by the relay they go with: the one
-	/// the form names, or the one a flag of `stream` sets over it.
-	fn tokens(&self, stream: &Stream) -> Vec<Token> {
-		let overridden = stream.overridden();
-		let mut tokens = Vec::new();
-		for (flagged, url, token, forget) in [
-			(
-				overridden.relay.then(|| stream.relay()).flatten(),
-				&self.relay,
-				&self.relay_token,
-				self.forget_relay_token,
-			),
-			(
-				overridden.failover.then(|| stream.failover()).flatten(),
-				&self.failover,
-				&self.failover_token,
-				self.forget_failover_token,
-			),
-		] {
-			let Some(url) = flagged.cloned().or_else(|| url.trim().parse::<url::Url>().ok()) else {
-				continue;
-			};
-			match (token.trim(), forget) {
-				("", true) => tokens.push((url.into(), None)),
-				("", false) => {}
-				(token, _) => tokens.push((url.into(), Some(token.to_string()))),
-			}
-		}
-		tokens
+		self.publish_unsaved();
+		started
 	}
 }
 
@@ -2223,236 +1828,5 @@ mod tests {
 			broadcast_address("https://relay.example/anon", "/studio"),
 			"https://relay.example/anon/studio"
 		);
-	}
-
-	/// Change `form` as the streamer would, through its pane.
-	fn edit(form: &mut Form, change: impl FnOnce(&mut Form)) {
-		let shown = form.shown();
-		let addresses = [form.relay.clone(), form.failover.clone()];
-		change(form);
-		form.readdressed([&addresses[0], &addresses[1]]);
-		form.edited_from(&shown);
-	}
-
-	/// A stream file in `dir`, with nothing saved yet.
-	fn empty(dir: &std::path::Path) -> Stream {
-		Stream::load(
-			&dir.join("show.toml"),
-			Default::default(),
-			Default::default(),
-			Default::default(),
-			crate::stream::Credentials::memory(),
-		)
-		.unwrap()
-	}
-
-	/// A form holding an edit takes what another save landed into each field
-	/// it left alone, such as the relay set in the Go live popover, so saving
-	/// it keeps that.
-	#[tokio::test]
-	async fn a_held_edit_takes_in_another_save() {
-		let dir = tempfile::tempdir().unwrap();
-		let recorder = crate::record::Recorder::idle(dir.path());
-		let mut stream = empty(dir.path());
-		let mut form = Form::new(&stream);
-		edit(&mut form, |form| form.failover = "not a url".into());
-		let popover = Saved {
-			relay: Some("https://relay.example/".parse().unwrap()),
-			..Default::default()
-		};
-		stream.save(popover, &[], &recorder).unwrap();
-		form.landed(stream.saved(), false);
-		assert_eq!(form.relay, "https://relay.example/");
-		assert_eq!(form.failover, "not a url", "the edit is kept");
-
-		edit(&mut form, |form| form.failover = "https://failover.example/".into());
-		let (saved, tokens) = form.next(&stream).expect("the fixed edit saves");
-		stream.save(saved, &tokens, &recorder).unwrap();
-		assert_eq!(stream.relay().unwrap().as_str(), "https://relay.example/");
-		assert_eq!(stream.failover().unwrap().as_str(), "https://failover.example/");
-	}
-
-	/// An edit saves once, and one the save refused waits for the next edit
-	/// rather than being tried every frame. After a save, a form lets go of
-	/// what it sent, even when the save moved the address's token into the
-	/// credential store; an edit made during the save is kept, even one undone
-	/// back to what the file held before, and is made over what landed.
-	#[tokio::test]
-	async fn an_edit_saves_once_and_settles() {
-		let dir = tempfile::tempdir().unwrap();
-		let recorder = crate::record::Recorder::idle(dir.path());
-		let mut stream = empty(dir.path());
-		let mut form = Form::new(&stream);
-		assert!(form.next(&stream).is_none(), "nothing to save");
-
-		edit(&mut form, |form| form.relay = "not a url".into());
-		assert!(
-			form.next(&stream).is_none(),
-			"an address that is not one is never saved"
-		);
-
-		edit(&mut form, |form| {
-			form.relay = "https://relay.example/anon?jwt=secret".into()
-		});
-		let (saved, tokens) = form.next(&stream).expect("the edit saves");
-		assert!(form.next(&stream).is_none(), "and is not tried again as it is");
-		edit(&mut form, |form| form.relay = "https://other.example/".into());
-		stream.save(saved, &tokens, &recorder).unwrap();
-		form.landed(stream.saved(), true);
-		assert_eq!(form.relay, "https://other.example/", "the edit made since is kept");
-		assert_eq!(
-			form.base.relay.as_ref().unwrap().as_str(),
-			"https://relay.example/anon",
-			"made over the address as saved, without its token"
-		);
-		let (saved, tokens) = form.next(&stream).expect("the edit made since saves");
-		stream.save(saved, &tokens, &recorder).unwrap();
-		form.landed(stream.saved(), true);
-		assert!(!form.edited(), "what was saved settles");
-		assert_eq!(form.relay, "https://other.example/");
-
-		edit(&mut form, |form| form.on_demand = true);
-		let (saved, tokens) = form.next(&stream).unwrap();
-		edit(&mut form, |form| form.on_demand = false);
-		stream.save(saved, &tokens, &recorder).unwrap();
-		form.landed(stream.saved(), true);
-		assert!(stream.on_demand());
-		assert!(!form.on_demand, "an edit undone during the save is kept");
-		let (saved, tokens) = form.next(&stream).expect("and saves");
-		stream.save(saved, &tokens, &recorder).unwrap();
-		assert!(!stream.on_demand());
-	}
-
-	/// A token typed beside a relay holds its address while another save
-	/// lands; cleared, the form holds nothing of its own and shows what was
-	/// saved.
-	#[tokio::test]
-	async fn a_cleared_token_lets_go_of_its_address() {
-		let dir = tempfile::tempdir().unwrap();
-		let recorder = crate::record::Recorder::idle(dir.path());
-		let mut stream = empty(dir.path());
-		let relay = |url: &str| Saved {
-			relay: Some(url.parse().unwrap()),
-			..Default::default()
-		};
-		stream.save(relay("https://a.example/"), &[], &recorder).unwrap();
-		let mut form = Form::new(&stream);
-		edit(&mut form, |form| form.relay_token = "secret".into());
-		stream.save(relay("https://b.example/"), &[], &recorder).unwrap();
-		form.landed(stream.saved(), false);
-		assert_eq!(form.relay, "https://a.example/", "the token keeps its address");
-
-		edit(&mut form, |form| form.relay_token.clear());
-		assert!(form.next(&stream).is_none(), "nothing of its own to save");
-		assert!(!form.edited());
-		form.settle(stream.saved());
-		assert_eq!(form.relay, "https://b.example/", "the form shows what was saved");
-	}
-
-	/// An edit that cannot save, or one refused as it is, is stuck until it
-	/// changes; one not tried yet is not.
-	#[test]
-	fn an_edit_that_cannot_save_is_stuck() {
-		let dir = tempfile::tempdir().unwrap();
-		let stream = Stream::load(
-			&dir.path().join("show.toml"),
-			Default::default(),
-			Default::default(),
-			Default::default(),
-			crate::stream::Credentials::memory(),
-		)
-		.unwrap();
-		let mut form = Form::new(&stream);
-		assert!(!form.stuck(&stream), "nothing to save");
-		edit(&mut form, |form| form.relay = "not a url".into());
-		assert!(form.stuck(&stream), "an address that is not one");
-		edit(&mut form, |form| form.relay = "https://relay.example/".into());
-		assert!(!form.stuck(&stream), "an edit not tried yet");
-		form.next(&stream).expect("the edit saves");
-		assert!(form.stuck(&stream), "tried as it is, and not landed");
-		edit(&mut form, |form| form.broadcast = "other".into());
-		assert!(!form.stuck(&stream), "until it changes");
-	}
-
-	/// A token typed for one relay never goes to an address edited in
-	/// after it, even while a save still sends it to the first.
-	#[test]
-	fn a_token_stays_with_the_relay_it_was_typed_for() {
-		let dir = tempfile::tempdir().unwrap();
-		let stream = Stream::load(
-			&dir.path().join("show.toml"),
-			Default::default(),
-			Default::default(),
-			Default::default(),
-			crate::stream::Credentials::memory(),
-		)
-		.unwrap();
-		let mut form = Form::new(&stream);
-		edit(&mut form, |form| form.relay = "https://a.example/".into());
-		edit(&mut form, |form| form.relay_token = "secret".into());
-		edit(&mut form, |form| form.failover = "https://c.example/".into());
-		edit(&mut form, |form| {
-			form.failover_token = "other".into();
-			form.forget_relay_token = true;
-		});
-		let (_, tokens) = form.next(&stream).expect("the edit saves");
-		assert_eq!(
-			tokens,
-			[
-				(
-					"https://a.example/".parse::<url::Url>().unwrap().into(),
-					Some("secret".into())
-				),
-				(
-					"https://c.example/".parse::<url::Url>().unwrap().into(),
-					Some("other".into())
-				),
-			]
-		);
-
-		// While that save runs, or after it fails, the relay moves to B.
-		edit(&mut form, |form| form.relay = "https://b.example/".into());
-		assert!(form.relay_token.is_empty(), "A's token never goes to B");
-		assert!(!form.forget_relay_token, "nor does forgetting A's");
-		let (saved, tokens) = form.next(&stream).expect("the new address saves");
-		assert_eq!(saved.relay.unwrap().as_str(), "https://b.example/");
-		assert_eq!(
-			tokens,
-			[(
-				"https://c.example/".parse::<url::Url>().unwrap().into(),
-				Some("other".into())
-			)],
-			"with only the failover's token, its address untouched"
-		);
-	}
-
-	/// An edit undone after its save failed, back to what it was made over,
-	/// lets go rather than save again or hold the show.
-	#[test]
-	fn an_undone_edit_lets_go() {
-		let dir = tempfile::tempdir().unwrap();
-		let stream = empty(dir.path());
-		let mut form = Form::new(&stream);
-		edit(&mut form, |form| form.broadcast = "friday".into());
-		form.next(&stream).expect("the edit saves");
-		// The save failed; the edit is undone.
-		edit(&mut form, |form| form.broadcast.clear());
-		assert!(form.next(&stream).is_none(), "nothing to save");
-		assert!(!form.edited(), "nothing holds the show");
-
-		// A token typed beside an address holds it until both are undone.
-		edit(&mut form, |form| form.relay = "https://a.example/".into());
-		edit(&mut form, |form| form.relay_token = "secret".into());
-		form.next(&stream).expect("the edit saves");
-		edit(&mut form, |form| form.relay_token.clear());
-		edit(&mut form, |form| form.relay.clear());
-		assert!(form.next(&stream).is_none(), "nothing to save");
-		assert!(!form.edited());
-
-		// Made again as it was tried, after the failed write was undone, it
-		// saves again.
-		edit(&mut form, |form| form.relay = "https://a.example/".into());
-		edit(&mut form, |form| form.relay_token = "secret".into());
-		assert!(form.next(&stream).is_some(), "the same edit saves again");
 	}
 }

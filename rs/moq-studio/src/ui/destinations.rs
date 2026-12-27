@@ -5,13 +5,13 @@
 use egui::{Align, Layout, Rect, RichText, Sense, Stroke, vec2};
 use moq_net::bandwidth::Rate;
 
-use super::live::{Saving, Token};
+use super::stream_editor::Writer;
 use super::*;
 use crate::destinations::{self, Protocol, Saved};
 use crate::engine::AUDIO_BITRATE;
 use crate::health::Sending;
 use crate::sharing::{AudioCodec, Codec, Encode, MAX_KEYFRAME, PRESETS};
-use crate::stream::Account;
+use crate::stream::{Account, Token};
 
 /// The list's heading, which the palette finds it by.
 pub(super) const LIST: &str = "More destinations";
@@ -445,7 +445,7 @@ impl Panels {
 		let tall = self.engine.state.lock().unwrap().collection().is_tall();
 		let on_air = self.engine.on_air().live().is_some();
 		let sending = self.sending();
-		let busy = self.saving.is_some();
+		let busy = self.stream_editor.saving().is_some();
 		let mut editing = self.destination.take();
 		// One removed from under the form, as by an undone save, is no longer
 		// one to change.
@@ -633,19 +633,10 @@ impl Panels {
 	/// Save the show's destinations as `change` leaves them, and `tokens` in
 	/// the credential store, unless another save is running, which it says.
 	fn save_servers(&mut self, ctx: &egui::Context, tokens: Vec<Token>, change: impl FnOnce(&mut Vec<Saved>)) -> bool {
-		if self.refuse_overlap(Setting::Destinations) {
-			return false;
-		}
 		let stream = self.controls.stream.lock().unwrap().clone();
 		let mut saved = stream.saved().clone();
 		change(&mut saved.destinations);
-		self.saved = None;
-		let mut saving = Saving::start(Setting::Destinations, stream, saved, tokens, &self.engine, ctx);
-		saving.servers = true;
-		self.saving = Some(saving);
-		// So a go-live pressed before the next frame waits for it.
-		self.publish_unsaved();
-		true
+		self.save_stream(Writer::Servers, stream, saved, tokens, ctx)
 	}
 }
 
