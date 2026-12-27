@@ -123,9 +123,23 @@ impl Gpu {
 		wgpu::Backends::DX12
 	} else if cfg!(target_os = "macos") {
 		wgpu::Backends::METAL
-	} else {
+	} else if cfg!(target_os = "linux") {
 		wgpu::Backends::VULKAN.union(wgpu::Backends::GL)
+	} else {
+		wgpu::Backends::VULKAN
 	};
+
+	fn adapter_sort_key(info: &wgpu::AdapterInfo) -> (bool, u8) {
+		let gl = info.backend == wgpu::Backend::Gl;
+		let device_type = match info.device_type {
+			wgpu::DeviceType::DiscreteGpu => 0,
+			wgpu::DeviceType::IntegratedGpu => 1,
+			wgpu::DeviceType::VirtualGpu => 2,
+			wgpu::DeviceType::Other => 3,
+			wgpu::DeviceType::Cpu => 4,
+		};
+		(gl, device_type)
+	}
 
 	/// Open the best adapter among `backends`.
 	pub async fn new(backends: wgpu::Backends) -> anyhow::Result<Self> {
@@ -133,28 +147,37 @@ impl Gpu {
 			backends,
 			..wgpu::InstanceDescriptor::new_without_display_handle()
 		});
-		let adapter = instance
-			.request_adapter(&wgpu::RequestAdapterOptions {
-				power_preference: wgpu::PowerPreference::HighPerformance,
-				..Default::default()
-			})
-			.await
-			.context("no GPU adapter")?;
 		// Lets a hardware-decoded or captured frame reach the compositor, and the
 		// program reach the encoder, without a copy where the driver allows.
 		let descriptor = wgpu::DeviceDescriptor {
 			label: Some("moq-studio"),
 			..Default::default()
 		};
-		let (device, queue) = moq_video::render::request_device(&adapter, &descriptor)
-			.await
-			.context("cannot open the GPU")?;
-		Ok(Self {
-			instance,
-			adapter,
-			device,
-			queue,
-		})
+		let mut adapters = instance.enumerate_adapters(backends).await;
+		adapters.sort_by_key(|adapter| Self::adapter_sort_key(&adapter.get_info()));
+		if adapters.is_empty() {
+			anyhow::bail!("no GPU adapter for {backends:?}");
+		}
+		let mut failures = Vec::new();
+		for adapter in adapters {
+			let info = adapter.get_info();
+			match moq_video::render::request_device(&adapter, &descriptor).await {
+				Ok((device, queue)) => {
+					tracing::info!(adapter = %info.name, backend = %info.backend, "using GPU adapter");
+					return Ok(Self {
+						instance,
+						adapter,
+						device,
+						queue,
+					});
+				}
+				Err(error) => {
+					tracing::warn!(adapter = %info.name, backend = %info.backend, %error, "skipping GPU adapter");
+					failures.push(format!("{} ({}) => {error:#}", info.name, info.backend));
+				}
+			}
+		}
+		anyhow::bail!("cannot open any GPU adapter: {}", failures.join("; "))
 	}
 
 	/// Open wgpu's stub backend for tests that exercise the UI without drawing
@@ -3167,6 +3190,15 @@ pub(crate) mod tests {
 
 	/// Bounds each step, so a stall fails rather than hangs.
 	const TIMEOUT: Duration = Duration::from_secs(30);
+
+	#[test]
+	fn gpu_adapter_sort_prefers_native_and_device_type() {
+		let vulkan_cpu = wgpu::AdapterInfo::new(wgpu::DeviceType::Cpu, wgpu::Backend::Vulkan);
+		let vulkan_discrete = wgpu::AdapterInfo::new(wgpu::DeviceType::DiscreteGpu, wgpu::Backend::Vulkan);
+		let gl_other = wgpu::AdapterInfo::new(wgpu::DeviceType::Other, wgpu::Backend::Gl);
+		assert!(Gpu::adapter_sort_key(&vulkan_discrete) < Gpu::adapter_sort_key(&vulkan_cpu));
+		assert!(Gpu::adapter_sort_key(&vulkan_cpu) < Gpu::adapter_sort_key(&gl_other));
+	}
 
 	#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 	enum MailboxItem {
