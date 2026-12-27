@@ -1947,6 +1947,122 @@ fn the_show_menu_switches_shows() {
 	quit(engine, &started, &runtime);
 }
 
+/// A show that cannot close stays open as it was, saying why, and one whose
+/// rename fails opens again under its own name, saying why, each with its
+/// buttons and hotkeys at work. No hotkey acts on a show while it closes. It
+/// draws no view.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_show_that_cannot_close_or_rename_still_works() {
+	use crate::controls::Action;
+
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
+	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
+	std::fs::copy("show.toml", "Taken.toml").unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = started.get().expect("the studio started");
+	let keyboard = harness.state().keyboard.clone();
+
+	let mute = Action::Mute("guest".into());
+	let key = hotkeys::tests::key(winit::keyboard::KeyCode::F1, "F1");
+	// Whether a hotkey takes the key pressed in the window.
+	let hears = {
+		let key = key.clone();
+		move |keyboard: &hotkeys::Keyboard| !keyboard.pressed(key.key, key.name.clone(), false)
+	};
+	let bind = |harness: &mut Harness<'_, Window>| {
+		let App::Studio(studio) = &mut harness.state_mut().app else {
+			panic!("the show is open")
+		};
+		studio.bind(&Action::Scene("Break".into()), key.clone());
+		// Heard from the next frame.
+		harness.run_steps(2);
+	};
+	let fire = |harness: &Harness<'_, Window>, action: &Action| {
+		let App::Studio(studio) = &harness.state().app else {
+			panic!("the show is open")
+		};
+		studio.controls().fire(action)
+	};
+	let rename = |harness: &mut Harness<'_, Window>| {
+		harness.get_by_label("The show").click();
+		harness.run_steps(4);
+		harness.get_by_label("Rename show…").click();
+		harness.run_steps(2);
+		harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+		harness.get_by_role(Role::TextInput).type_text("Taken");
+		harness.run_steps(2);
+		harness.get_by_label("Rename").click();
+	};
+	// Let the show clicked closed close, and the next open.
+	let reopen = |harness: &mut Harness<'_, Window>| {
+		harness.step();
+		while matches!(harness.state().app, App::Opening(_)) {
+			started.opening.lock().unwrap().as_mut().expect("opening").wait();
+			harness.step();
+		}
+		harness.run_steps(2);
+	};
+	bind(&mut harness);
+
+	// An edit that cannot be saved over one made outside keeps the show open.
+	engine.save().expect("the show saves");
+	let theirs = std::fs::read_to_string("show.toml").unwrap() + "\n# Edited by hand.\n";
+	std::fs::write("show.toml", &theirs).unwrap();
+	assert_eq!(fire(&harness, &mute).unwrap(), "muted `guest`");
+	rename(&mut harness);
+	harness.run_steps(2);
+	assert!(
+		harness.query_by_label_contains("cannot close the show").is_some(),
+		"it says why the show stays open"
+	);
+	assert!(Arc::ptr_eq(&started.get().unwrap(), &engine), "the same show is open");
+	assert_eq!(fire(&harness, &mute).unwrap(), "unmuted `guest`");
+	assert!(hears(&keyboard), "its hotkeys are dead");
+
+	// Once it saves, the show closes, but the name is another show's.
+	std::fs::remove_file("show.toml").unwrap();
+	let closed = Arc::downgrade(&engine);
+	drop(engine);
+	rename(&mut harness);
+	reopen(&mut harness);
+	assert!(closed.upgrade().is_none(), "something still holds the closed show");
+	assert!(
+		harness
+			.query_by_label_contains("another show is called Taken")
+			.is_some(),
+		"it says why the show was not renamed"
+	);
+	let engine = started.get().expect("the show opens again");
+	assert_eq!(engine.autosave.path(), Path::new("show.toml"));
+	// The window under test keeps no settings, so nor the keys bound before.
+	bind(&mut harness);
+	assert!(hears(&keyboard), "its hotkeys are dead");
+	assert_eq!(fire(&harness, &mute).unwrap(), "muted `guest`");
+	engine.recorder.start(false).expect("it records again");
+
+	// Pressed once the show began to stop, with no text field to hold it back.
+	let mut stopped = engine.stopped_changes();
+	let pressed = keyboard.clone();
+	let acted = runtime.spawn(async move {
+		stopped.wait_for(|stopped| *stopped).await.expect("the engine stops");
+		hears(&pressed)
+	});
+	drop(engine);
+	harness.get_by_label("The show").click();
+	harness.run_steps(4);
+	harness.get_by_label("New show").click();
+	reopen(&mut harness);
+	assert!(!runtime.block_on(acted).unwrap(), "a hotkey acts on the closing show");
+	let engine = started.get().expect("a new show opens");
+	drop(harness);
+	quit(engine, &started, &runtime);
+}
+
 /// Add's Text adds a lower third, selected, whose words the inspector edits as
 /// they are typed: the layer grows with them at its own shape and place, the
 /// picture shows them, a character the font lacks is refused with the rest

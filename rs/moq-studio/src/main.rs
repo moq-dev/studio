@@ -774,12 +774,12 @@ impl Window {
 		}
 		self.started.take();
 		self.aired = None;
+		// The studio goes first, with its hotkeys, which would otherwise fire
+		// on the show while it closes, and its encoder check.
+		studio.release(&self.render);
 		if let Err(err) = shutdown(&engine, &self.opener.runtime) {
 			tracing::error!(error = format!("{err:#}"), "cannot save on close");
 		}
-		// The studio goes with its hotkeys, which would otherwise fire on the
-		// closed show.
-		studio.release(&self.render);
 		let path = engine.autosave.path().to_path_buf();
 		let target = match leave {
 			ui::Leave::Open(path) => Target::Open(path),

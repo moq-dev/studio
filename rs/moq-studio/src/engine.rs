@@ -2987,6 +2987,8 @@ mod tests {
 
 	use super::*;
 
+	#[path = "closing_test.rs"]
+	mod closing_test;
 	#[path = "color_test.rs"]
 	mod color_test;
 

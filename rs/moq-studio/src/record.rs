@@ -68,6 +68,9 @@ pub struct Recorder {
 	/// Whether `dir` is being moved, which no recording starts during. Set
 	/// and read under `session`.
 	moving: AtomicBool,
+	/// Whether the studio is closing, which no recording starts after. Set and
+	/// read under `session`.
+	closed: AtomicBool,
 	/// The recordings found unfinished in `dir` at launch.
 	repairs: repair::Repairs,
 }
@@ -175,6 +178,7 @@ impl Recorder {
 			runtime,
 			session: Mutex::new(None),
 			moving: AtomicBool::new(false),
+			closed: AtomicBool::new(false),
 		})
 	}
 
@@ -249,6 +253,7 @@ impl Recorder {
 
 	fn start_at(&self, sources: bool, wall: kio::clock::Wall) -> anyhow::Result<()> {
 		let mut session = self.session.lock().unwrap();
+		anyhow::ensure!(!self.closed.load(Ordering::Relaxed), "the studio is closing");
 		anyhow::ensure!(
 			session.as_ref().is_none_or(|session| *session.done.borrow()),
 			"already recording"
@@ -322,9 +327,12 @@ impl Recorder {
 	/// Let the recording read the program until the program's own tracks end,
 	/// as stopping the studio ends them, and then finish, rather than stop where
 	/// it is or go on in another file. So a recording still running when the
-	/// studio quits holds what the encoders publish on the way out.
+	/// studio quits holds what the encoders publish on the way out. None starts
+	/// from now on.
 	pub fn close(&self) {
-		if let Some(session) = self.session.lock().unwrap().as_ref() {
+		let session = self.session.lock().unwrap();
+		self.closed.store(true, Ordering::Relaxed);
+		if let Some(session) = session.as_ref() {
 			// Fails only once the recording has finished.
 			if let Ok(mut closing) = session.closing.write() {
 				*closing = true;
@@ -1982,6 +1990,20 @@ mod tests {
 		assert_eq!(file.finished, Some(Finished::Empty));
 	}
 
+	/// A studio closing starts no recording, even with none to finish, so
+	/// nothing is written beside a show about to be renamed.
+	#[tokio::test(start_paused = true)]
+	async fn a_closed_recorder_starts_nothing() {
+		let dir = tempfile::tempdir().unwrap();
+		let studio = Studio::new();
+		let recorder = studio.recorder(dir.path());
+		recorder.close();
+		let refused = recorder.start(false).unwrap_err();
+		assert_eq!(refused.to_string(), "the studio is closing");
+		assert!(recorder.status().is_none());
+		assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "a file was made");
+	}
+
 	/// A recording that read the program with no tracks left, such as one whose
 	/// video never opened and whose audio failed, finishes once closed, without
 	/// waiting for a catalog update that will not come. A catalog that failed
@@ -1991,8 +2013,8 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let mut studio = Studio::new();
 		studio.end_program();
-		let recorder = studio.recorder(dir.path());
 		let file = async |abort: bool| {
+			let recorder = studio.recorder(dir.path());
 			recorder.start(false).unwrap();
 			kio::clock::sleep(Duration::from_millis(500)).await;
 			assert!(!recorder.status().unwrap().done, "nothing ends it before closing");

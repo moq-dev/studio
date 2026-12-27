@@ -24,6 +24,8 @@ pub(super) struct Ready {
 	/// Started once the encoder is known, since what it sends is what the
 	/// connection is measured toward.
 	uplink: Option<Measuring>,
+	/// Dropping it, as with the check, gives up the encoder's.
+	_wanted: Arc<()>,
 }
 
 /// What a check is of: the program's canvases, where it goes, and the
@@ -99,14 +101,17 @@ impl Ready {
 				of,
 				encoder: Task::Done(Ok(fed.encodings)),
 				uplink: None,
+				_wanted: Default::default(),
 			};
 		}
-		let gpu = controls.engine.gpu().clone();
+		let wanted = Arc::new(());
 		let encoder = Task::spawn(runtime, {
+			let engine = controls.engine.clone();
 			let canvases = of.canvases.clone();
+			let wanted = Arc::downgrade(&wanted);
 			move || async move {
 				let _probing = probing;
-				probe::probe(gpu, &canvases).await
+				probe::check(engine, &canvases, || wanted.strong_count() == 0).await
 			}
 		})
 		.unwrap_or_else(|err| Task::Done(Err(format!("cannot start the check: {err}"))));
@@ -114,6 +119,7 @@ impl Ready {
 			of,
 			encoder,
 			uplink: None,
+			_wanted: wanted,
 		}
 	}
 
@@ -393,8 +399,8 @@ impl Panels {
 			self.follow_going();
 			return;
 		}
-		// One encoder check at a time: a stale one still timing, even one
-		// dropped, finishes first, as its thread runs on beside the next.
+		// One encoder check at a time: a stale one still timing finishes
+		// first, and one dropped the frame it is on.
 		let timing = self.controls.probes_running();
 		// Not during the preferred relay's first dial, nor a save or follow
 		// that would start one, since what it saves and the session it dials
