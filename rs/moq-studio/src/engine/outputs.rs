@@ -237,8 +237,8 @@ impl Feeding {
 	/// a second, this one at `timestamp`.
 	pub fn feed(
 		&self,
-		program: &wgpu::Texture,
-		portrait: Option<&wgpu::Texture>,
+		program: (&wgpu::Texture, u64),
+		portrait: Option<(&wgpu::Texture, u64)>,
 		framerate: u32,
 		timestamp: Option<moq_net::Timestamp>,
 	) {
@@ -257,8 +257,10 @@ impl Feeding {
 				moq_scene::Format::Landscape => Some(program),
 				moq_scene::Format::Portrait => portrait,
 			};
-			if picture.is_some() && paced.pace.due(at) {
-				paced.line.feed(picture, paced.canvas, Some(timestamp));
+			if let Some((texture, revision)) = picture
+				&& paced.pace.due(at)
+			{
+				paced.line.feed(Some(texture), paced.canvas, Some(timestamp), revision);
 			}
 		}
 	}

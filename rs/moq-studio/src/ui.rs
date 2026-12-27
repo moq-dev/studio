@@ -273,7 +273,11 @@ impl Studio {
 		let (program, preview) = {
 			let state = engine.state.lock().unwrap();
 			let program = Registered::new(render, state.compositor.program());
-			(program, Registered::new(render, state.compositor.preview()))
+			let preview = state
+				.compositor
+				.preview()
+				.map(|texture| Registered::new(render, texture));
+			(program, preview)
 		};
 		let controls = Arc::new(Controls::new(engine.clone(), stream, runtime.clone()));
 		drop(controls.follow_relays());
@@ -465,10 +469,10 @@ impl Studio {
 	pub fn release(self, render: &eframe::egui_wgpu::RenderState) {
 		let panels = self.panels;
 		let mut renderer = render.renderer.write();
-		for registered in [&panels.program, &panels.preview]
-			.into_iter()
-			.chain(&panels.portrait)
-			.chain(&panels.portrait_preview)
+		for registered in std::iter::once(&panels.program)
+			.chain(panels.preview.iter())
+			.chain(panels.portrait.iter())
+			.chain(panels.portrait_preview.iter())
 			.chain(panels.thumbnails.values())
 		{
 			renderer.free_texture(&registered.id);
@@ -868,7 +872,7 @@ struct Panels {
 	/// The program's size this frame, as its texture was drawn.
 	program_drawn: Canvas,
 	/// The scene open off air, which the compositor draws while there is one.
-	preview: Registered,
+	preview: Option<Registered>,
 	/// The portrait picture as viewers see it, while the show goes out in
 	/// portrait.
 	portrait: Option<Registered>,

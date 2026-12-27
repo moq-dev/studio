@@ -49,6 +49,20 @@ pub(crate) enum Picture {
 	Texture { view: wgpu::Texture, popup: Option<Popup> },
 }
 
+impl Picture {
+	/// The source picture's dimensions without consuming its mailbox entry.
+	pub(crate) fn size(&self) -> (u32, u32) {
+		match self {
+			Self::Frame(frame) => {
+				let size = frame.size();
+				(size.width, size.height)
+			}
+			Self::Rgba { size, .. } => (size.width, size.height),
+			Self::Texture { view, .. } => (view.width(), view.height()),
+		}
+	}
+}
+
 /// The part of a page popup that lands on its view, in source pixels.
 pub(crate) struct Popup {
 	pub texture: wgpu::Texture,
@@ -760,6 +774,11 @@ impl Feed {
 	/// The newest picture not yet drawn.
 	pub(crate) fn take(&self) -> Option<Taken> {
 		self.picture.lock().unwrap().take()
+	}
+
+	/// The dimensions of the newest queued picture, without consuming it.
+	pub fn picture_size(&self) -> Option<(u32, u32)> {
+		self.picture.lock().unwrap().picture.as_ref().map(Picture::size)
 	}
 
 	/// The newest picture not yet drawn, without whether it follows a clear.

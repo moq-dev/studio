@@ -257,6 +257,8 @@ pub struct State {
 	camera: Option<crate::vcam::Camera>,
 	/// Edited since the sources were last synced.
 	stale: bool,
+	/// Visual collection revision supplied to the compositor without cloning it.
+	visual_revision: u64,
 	/// For the autosave, which writes the collection once edits settle.
 	edits: autosave::Edits,
 	/// What became of each scene the edits, undos, and redos since the window
@@ -587,6 +589,7 @@ impl State {
 	/// settles.
 	fn edited(&mut self) {
 		self.stale = true;
+		self.visual_revision = self.visual_revision.wrapping_add(1);
 		self.edits.record();
 	}
 }
@@ -1140,6 +1143,7 @@ impl Engine {
 				compositor,
 				camera: None,
 				stale: false,
+				visual_revision: 0,
 				edits: autosave.edits(),
 				renamed: Vec::new(),
 				#[cfg(test)]
@@ -1808,6 +1812,7 @@ impl Engine {
 				}
 				let recorded = state.collection.recorded().map(|scene| scene.id);
 				let outputs = recorded.map(|scene| (scene, recording.wants())).into_iter().collect();
+				state.compositor.set_layout_revision(state.visual_revision);
 				state.compositor.set_outputs(outputs);
 
 				// Before drawing, so a media file that restarts going on program
@@ -1826,13 +1831,26 @@ impl Engine {
 					camera.offer(compositor.program(), compositor.canvas());
 				}
 				let program = (compositor.program().clone(), compositor.canvas());
+				let program_revision = compositor.program_revision();
 				let recording = match recorded {
-					Some(scene) => compositor.output(scene).and_then(moq_scene::Output::texture).cloned(),
-					None => Some(program.0.clone()),
+					Some(scene) => compositor.output(scene).and_then(|output| {
+						output
+							.texture()
+							.zip(output.revision())
+							.map(|(texture, revision)| (texture.clone(), revision))
+					}),
+					None => Some((program.0.clone(), program_revision)),
 				};
+				let portrait = compositor
+					.portrait()
+					.zip(compositor.portrait_revision())
+					.map(|((texture, canvas), revision)| (texture.clone(), canvas, revision));
 				Drawn {
-					portrait: compositor.portrait().map(|(texture, canvas)| (texture.clone(), canvas)),
-					recorded: recording,
+					program_revision,
+					portrait_revision: portrait.as_ref().map(|(_, _, revision)| *revision),
+					recorded_revision: recording.as_ref().map(|(_, revision)| *revision),
+					portrait: portrait.map(|(texture, canvas, _)| (texture, canvas)),
+					recorded: recording.map(|(texture, _)| texture),
 					program,
 				}
 			};
@@ -1852,16 +1870,32 @@ impl Engine {
 				framerate = canvas.framerate;
 				clock = program_clock(tick.saturating_add(period(framerate)), framerate);
 			}
-			recording.feed(drawn.recorded.as_ref(), canvas, timestamp);
+			recording.feed(
+				drawn.recorded.as_ref(),
+				canvas,
+				timestamp,
+				drawn.recorded_revision.unwrap_or(drawn.program_revision),
+			);
 			if let Some(air) = &mut air {
-				air.main.feed(Some(&program), canvas, timestamp);
+				air.main.feed(Some(&program), canvas, timestamp, drawn.program_revision);
 				if let (Some(line), Some((texture, canvas))) = (&mut air.portrait, &drawn.portrait) {
-					line.feed(Some(texture), *canvas, timestamp);
+					line.feed(
+						Some(texture),
+						*canvas,
+						timestamp,
+						drawn.portrait_revision.unwrap_or(drawn.program_revision),
+					);
 				}
 				// A canvas taller than wide is the portrait picture itself.
-				let tall = (canvas.height > canvas.width).then_some(&program);
-				let portrait = drawn.portrait.as_ref().map(|(texture, _)| texture).or(tall);
-				air.outputs.feed(&program, portrait, canvas.framerate, timestamp);
+				let landscape = (&program, drawn.program_revision);
+				let tall = (canvas.height > canvas.width).then_some(landscape);
+				let portrait = drawn
+					.portrait
+					.as_ref()
+					.zip(drawn.portrait_revision)
+					.map(|((texture, _), revision)| (texture, revision))
+					.or(tall);
+				air.outputs.feed(landscape, portrait, canvas.framerate, timestamp);
 			}
 		}
 	}
@@ -2457,7 +2491,13 @@ impl Line {
 	/// drawn since none [wanted](Self::wants) it, each skips the frame. A new
 	/// canvas size or frame rate ends the renditions and probes for others,
 	/// since a track never changes what it carries.
-	fn feed(&mut self, program: Option<&wgpu::Texture>, drawn: Canvas, timestamp: Option<moq_net::Timestamp>) {
+	fn feed(
+		&mut self,
+		program: Option<&wgpu::Texture>,
+		drawn: Canvas,
+		timestamp: Option<moq_net::Timestamp>,
+		revision: u64,
+	) {
 		let renditions = &self.renditions;
 		let video = &renditions.video;
 		if drawn != self.canvas {
@@ -2516,7 +2556,7 @@ impl Line {
 		let mut failed = Vec::new();
 		for (index, rung) in current.rungs.iter_mut().enumerate() {
 			let role = rung.role;
-			match rung.feed(&video.renditions[role as usize], program, timestamp) {
+			match rung.feed(&video.renditions[role as usize], program, timestamp, revision) {
 				Some(step) => encoding |= role == Role::Canvas && matches!(step, Step::Encode(_)),
 				None => failed.push((index, role)),
 			}
@@ -2555,6 +2595,12 @@ impl Line {
 
 /// What one tick drew, for the encoders.
 struct Drawn {
+	/// The revision of the program texture in this frame.
+	program_revision: u64,
+	/// The revision of the portrait texture, if present.
+	portrait_revision: Option<u64>,
+	/// The revision of the recording texture, if present.
+	recorded_revision: Option<u64>,
 	/// The program, at its canvas.
 	program: (wgpu::Texture, Canvas),
 	/// The portrait picture, at its canvas, while the show goes out in
@@ -2642,7 +2688,13 @@ impl Rung {
 	/// Hand the encoder `program` at `timestamp`, or tell it why not, counting
 	/// in `load`: with no `program`, it hears nothing new. Returns what the gate decided,
 	/// or `None` once the encoder stopped, having reported why.
-	fn feed(&mut self, load: &Load, program: Option<&wgpu::Texture>, timestamp: moq_net::Timestamp) -> Option<Step> {
+	fn feed(
+		&mut self,
+		load: &Load,
+		program: Option<&wgpu::Texture>,
+		timestamp: moq_net::Timestamp,
+		revision: u64,
+	) -> Option<Step> {
 		if self.frames.consumer_gone() {
 			return None;
 		}
@@ -2656,12 +2708,12 @@ impl Rung {
 				self.skipped = None;
 				let same =
 					program.width() == self.exporter.size().width && program.height() == self.exporter.size().height;
-				let texture = match &self.scaler {
+				let texture = match &mut self.scaler {
 					// A server takes sizes of its own, whatever the canvas's shape,
 					// and often the canvas's own, which needs no drawing.
 					Some(_) if same => program,
-					Some(scaler) if self.role == Role::Sent => scaler.fit(program),
-					Some(scaler) => scaler.scale(program),
+					Some(scaler) if self.role == Role::Sent => scaler.fit(program, revision),
+					Some(scaler) => scaler.scale(program, revision),
 					None => program,
 				};
 				match self.exporter.copy(texture, timestamp) {
@@ -3316,7 +3368,7 @@ pub(crate) mod tests {
 		};
 		let canvas = red_canvas().canvas;
 		let mut line = Line::open(renditions, canvas).await;
-		let feed = |line: &mut Line| line.feed(None, canvas, Some(moq_net::Timestamp::unscaled(0)));
+		let feed = |line: &mut Line| line.feed(None, canvas, Some(moq_net::Timestamp::unscaled(0)), 0);
 		let roles = |line: &Line| -> Vec<Role> {
 			let rungs = &line.ladder.as_ref().expect("the renditions carry on").rungs;
 			rungs.iter().map(|rung| rung.role).collect()

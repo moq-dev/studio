@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn a_coalesced_show_restarts_both_software_layers_with_full_damage() {
+	let area = Area {
+		x: 0,
+		y: 0,
+		width: 1,
+		height: 1,
+	};
+	let mut paints = Paints {
+		area: Some(area),
+		..Default::default()
+	};
+	for sequence in [0, 2] {
+		if sequence != 0 {
+			// A hide and show coalesced before the UI thread saw the hide.
+			paints.visibility(sequence, true);
+		}
+		assert_eq!(paints.sequence, sequence);
+		assert_eq!(paints.area, Some(area));
+		for layer in [Layer::View, Layer::Popup] {
+			let writer = paints.writer(layer);
+			let (pixels, fd) = writer.write(2, 2, &[42; 16], vec![area]).unwrap();
+			assert!(fd.is_some());
+			assert_eq!(
+				pixels.dirty,
+				[Area {
+					width: 2,
+					height: 2,
+					..area
+				}]
+			);
+			let (pixels, fd) = writer.write(2, 2, &[42; 16], vec![area]).unwrap();
+			assert!(fd.is_none());
+			assert_eq!(pixels.dirty, [area]);
+		}
+	}
+}
+
+#[test]
 fn a_rejected_audio_start_disables_packet_reads_until_a_valid_start() {
 	let audio = AudioStream::default();
 	let bus = Open {

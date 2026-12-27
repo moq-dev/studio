@@ -17,7 +17,7 @@ use super::outbox::Commands;
 #[cfg(windows)]
 use super::pipe::BorrowedFd;
 use super::pixels::Writer;
-use super::protocol::{Area, Channel, Command, Event, Format, Id, Layer, Open, Raster, Start, Texture};
+use super::protocol::{Area, Channel, Command, Event, Format, Id, Layer, Open, Raster, Sequence, Start, Texture};
 #[cfg(target_os = "linux")]
 use super::protocol::{Display, Plane};
 use super::{Button, Input, Modifiers};
@@ -124,7 +124,7 @@ impl Shared {
 			.painted
 			.lock()
 			.unwrap()
-			.wait(matches!(event, Event::Pixels(_, _, pixels) if pixels.can_defer()))
+			.wait(matches!(event, Event::Pixels(_, _, _, pixels) if pixels.can_defer()))
 			.is_err()
 		{
 			exit_now();
@@ -137,12 +137,52 @@ struct Paged {
 	shared: Arc<Shared>,
 	id: Id,
 	open: Open,
-	view: Mutex<Writer>,
-	popup: Mutex<Writer>,
+	paints: Mutex<Paints>,
 	audio: AudioStream,
 }
 
+/// Visibility and CEF paint callbacks run on the UI thread. Reset both
+/// writers even if a hide coalesced away. Keep the popup bounds because
+/// CEF need not resend them.
+#[derive(Default)]
+struct Paints {
+	sequence: Sequence,
+	hidden: bool,
+	view: Writer,
+	popup: Writer,
+	area: Option<Area>,
+}
+
+impl Paints {
+	fn writer(&mut self, layer: Layer) -> &mut Writer {
+		match layer {
+			Layer::View => &mut self.view,
+			Layer::Popup => &mut self.popup,
+		}
+	}
+
+	fn visibility(&mut self, sequence: Sequence, visible: bool) {
+		*self = Self {
+			sequence,
+			hidden: !visible,
+			area: self.area,
+			..Default::default()
+		};
+	}
+}
+
 impl Paged {
+	fn place(&self, area: Option<Area>) {
+		let mut paints = self.paints.lock().unwrap();
+		paints.area = area;
+		if area.is_none() {
+			paints.popup = Writer::default();
+		}
+		if !paints.hidden {
+			self.shared.send(&Event::Popup(self.id, paints.sequence, area), &[]);
+		}
+	}
+
 	fn fail(&self, reason: String) {
 		self.shared.send(&Event::Failed(self.id, reason), &[]);
 	}
@@ -375,6 +415,7 @@ fn commands(shared: Arc<Shared>, reader: Channel, painted: mpsc::Sender<()>, inb
 			Command::Close(id) => inbox.pending.close(id),
 			Command::Input(id, input) => _ = inbox.pending.input(id, input),
 			Command::FrameRate(id, rate) => _ = inbox.pending.rate(id, rate),
+			Command::Visible(id, seq, visible) => _ = inbox.pending.visible(id, seq, visible),
 			Command::Stop => break,
 			Command::Start(_) => {
 				eprintln!("browser source helper: a second Start");
@@ -455,6 +496,7 @@ fn apply(shared: &Arc<Shared>, batch: Vec<Command>) {
 			Command::Close(id) => close(id),
 			Command::Input(id, input) => deliver(id, input),
 			Command::FrameRate(id, rate) => retime(id, rate),
+			Command::Visible(id, seq, visible) => self::visible(id, seq, visible),
 			Command::Start(_) | Command::Painted | Command::Stop => unreachable!("never pending"),
 		}
 	}
@@ -477,8 +519,7 @@ fn open(shared: Arc<Shared>, id: Id, open: Open) {
 		shared,
 		id,
 		open,
-		view: Default::default(),
-		popup: Default::default(),
+		paints: Default::default(),
 		audio: Default::default(),
 	});
 	let mut client = HelperClient::new(
@@ -522,6 +563,28 @@ fn host(id: Id) -> Option<BrowserHost> {
 fn retime(id: Id, rate: u32) {
 	if let Some(host) = host(id) {
 		host.set_windowless_frame_rate(rate.try_into().unwrap_or(i32::MAX));
+	}
+}
+
+/// Publish current bounds before asking for either paint. Even a static
+/// popup may have changed while the studio was ignoring its paints.
+fn visible(id: Id, sequence: Sequence, visible: bool) {
+	let Some((browser, page)) = PAGES.with_borrow(|pages| pages.get(&id).cloned()) else {
+		return;
+	};
+	let area = {
+		let mut paints = page.paints.lock().unwrap();
+		paints.visibility(sequence, visible);
+		paints.area
+	};
+	if !visible {
+		return;
+	}
+	// A popup can also have closed while hidden.
+	page.shared.send(&Event::Popup(id, sequence, area), &[]);
+	if let Some(host) = browser.host() {
+		host.invalidate(PaintElementType::VIEW);
+		host.invalidate(PaintElementType::POPUP);
 	}
 }
 
@@ -949,8 +1012,7 @@ wrap_render_handler! {
 		// over it to it, so the studio sends input as for the page alone.
 		fn on_popup_show(&self, _browser: Option<&mut Browser>, show: ::std::os::raw::c_int) {
 			if show == 0 {
-				*self.page.popup.lock().unwrap() = Writer::default();
-				self.page.shared.send(&Event::Popup(self.page.id, None), &[]);
+				self.page.place(None);
 			}
 		}
 
@@ -962,7 +1024,7 @@ wrap_render_handler! {
 				width: rect.width.max(0) as u32,
 				height: rect.height.max(0) as u32,
 			};
-			self.page.shared.send(&Event::Popup(self.page.id, Some(area)), &[]);
+			self.page.place(Some(area));
 		}
 
 		fn on_paint(
@@ -975,7 +1037,8 @@ wrap_render_handler! {
 			height: ::std::os::raw::c_int,
 		) {
 			let Some(layer) = layer(type_) else { return };
-			if buffer.is_null() || width <= 0 || height <= 0 {
+			let mut paints = self.page.paints.lock().unwrap();
+			if paints.hidden || buffer.is_null() || width <= 0 || height <= 0 {
 				return;
 			}
 			let (width, height) = (width as u32, height as u32);
@@ -991,17 +1054,14 @@ wrap_render_handler! {
 				width: rect.width as u32,
 				height: rect.height as u32,
 			}).collect();
-			let writer = match layer {
-				Layer::View => &self.page.view,
-				Layer::Popup => &self.page.popup,
-			};
-			match writer.lock().unwrap().write(width, height, data, dirty) {
+			let sequence = paints.sequence;
+			match paints.writer(layer).write(width, height, data, dirty) {
 				Ok((pixels, fd)) => {
 					#[cfg(unix)]
 					let descriptor = fd.as_ref().map(AsFd::as_fd);
 					#[cfg(windows)]
 					let descriptor = None;
-					self.page.shared.paint(&Event::Pixels(self.page.id, layer, pixels), descriptor.as_slice());
+					self.page.shared.paint(&Event::Pixels(self.page.id, sequence, layer, pixels), descriptor.as_slice());
 					// Keep a Windows mapping handle open until it has been duplicated.
 					drop(fd);
 				}
@@ -1019,11 +1079,15 @@ wrap_render_handler! {
 			let (Some(info), Some(layer)) = (info, layer(type_)) else {
 				return;
 			};
-			// Returning to software later needs a fresh baseline.
-			match layer {
-				Layer::View => *self.page.view.lock().unwrap() = Writer::default(),
-				Layer::Popup => *self.page.popup.lock().unwrap() = Writer::default(),
-			}
+			let sequence = {
+				let mut paints = self.page.paints.lock().unwrap();
+				if paints.hidden {
+					return;
+				}
+				// Returning to software later needs a fresh baseline.
+				*paints.writer(layer) = Writer::default();
+				paints.sequence
+			};
 			let format = match info.format {
 				ColorType::RGBA_8888 => Format::Rgba,
 				ColorType::BGRA_8888 => Format::Bgra,
@@ -1053,7 +1117,7 @@ wrap_render_handler! {
 				// SAFETY: CEF owns these descriptors and keeps them open for
 				// this call, which outlasts the send that duplicates them.
 				let fds: Vec<_> = planes.iter().map(|plane| unsafe { BorrowedFd::borrow_raw(plane.fd) }).collect();
-				self.page.shared.paint(&Event::Texture(self.page.id, layer, texture), &fds);
+				self.page.shared.paint(&Event::Texture(self.page.id, sequence, layer, texture), &fds);
 			}
 			#[cfg(windows)]
 			{
@@ -1069,7 +1133,7 @@ wrap_render_handler! {
 					format,
 					handle: info.shared_texture_handle as u64,
 				};
-				self.page.shared.paint(&Event::Texture(self.page.id, layer, texture), &[]);
+				self.page.shared.paint(&Event::Texture(self.page.id, sequence, layer, texture), &[]);
 			}
 			#[cfg(target_os = "macos")]
 			{
@@ -1094,7 +1158,7 @@ wrap_render_handler! {
 					height: info.extra.coded_size.height as u32,
 					format,
 				};
-				self.page.shared.paint(&Event::Texture(self.page.id, layer, texture), &[]);
+				self.page.shared.paint(&Event::Texture(self.page.id, sequence, layer, texture), &[]);
 			}
 		}
 	}

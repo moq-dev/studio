@@ -173,7 +173,7 @@ async fn layers_sharing_rasters_draw_as_each_does_alone() {
 			studio.render(Instant::now());
 			let program = studio.program();
 			[
-				studio.compositor.preview(),
+				studio.compositor.preview().unwrap(),
 				studio.compositor.thumbnail(&thumbnail).unwrap(),
 			]
 			.map(wgpu::Texture::clone)

@@ -151,6 +151,10 @@ impl Layers {
 		}
 	}
 
+	pub fn waiting_for_popup(&self) -> bool {
+		self.area.is_some_and(|area| area.width > 0 && area.height > 0) && self.popup.texture().is_none()
+	}
+
 	pub fn picture(&self) -> Option<Picture> {
 		let view = self.view.texture()?;
 		let popup = self.area.and_then(|area| {

@@ -81,10 +81,11 @@ impl Panels {
 			self.edits_both(&state)
 		};
 		let pictures = match (dual, off_air) {
-			(Some(portrait), Some(scene)) => self.portrait_preview.as_ref().map(|portrait_preview| {
-				let landscape = (self.preview.id, scene.canvas);
-				(landscape, (portrait_preview.id, portrait))
-			}),
+			(Some(portrait), Some(scene)) => self
+				.preview
+				.as_ref()
+				.zip(self.portrait_preview.as_ref())
+				.map(|(preview, portrait_preview)| ((preview.id, scene.canvas), (portrait_preview.id, portrait))),
 			(Some(_), None) => self
 				.portrait
 				.as_ref()
@@ -93,7 +94,9 @@ impl Panels {
 			(None, _) => None,
 		};
 		let Some((landscape, portrait)) = pictures else {
-			self.format = Format::Landscape;
+			if dual.is_none() {
+				self.format = Format::Landscape;
+			}
 			let at = super::layout::fit(room, shape);
 			self.stage(ui, at);
 			self.build_keys(ui);
@@ -349,12 +352,20 @@ impl Panels {
 			}),
 			Format::Landscape => None,
 		};
-		if portrait.is_none() {
+		if self.format == Format::Portrait && portrait.is_none() {
+			if state.collection().portrait_canvas().is_some() {
+				// Wait for registration so portrait tools never edit a landscape picture.
+				return;
+			}
 			self.format = Format::Landscape;
 		}
+		let preview_id = self.preview.as_ref().map(|preview| preview.id);
 		let (canvas, id, frame) = match (off_air, portrait) {
 			(Some((_, tag)), Some((canvas, id))) => (canvas, id, TallyFrame::new(Tally::Cue).tag(tag)),
-			(Some((canvas, tag)), None) => (canvas, self.preview.id, TallyFrame::new(Tally::Cue).tag(tag)),
+			(Some((canvas, tag)), None) => {
+				let Some(id) = preview_id else { return };
+				(canvas, id, TallyFrame::new(Tally::Cue).tag(tag))
+			}
 			// It is the live picture, so its frame says whether it is on air.
 			(None, Some((canvas, id))) => (canvas, id, self.program_frame()),
 			(None, None) => (self.program_drawn, self.program.id, self.program_frame()),
@@ -1408,7 +1419,10 @@ fn aspect(state: &State, item: &Item, cropped: bool, format: Format) -> Option<f
 			(canvas.width, canvas.height)
 		}
 		Source::Color { .. } => return None,
-		_ => state.compositor.picture_size(capture)?,
+		_ => state
+			.compositor
+			.picture_size(capture)
+			.or_else(|| state.sources.get(capture).and_then(|feed| feed.picture_size()))?,
 	};
 	let crop = match cropped {
 		true => collection.crop(item),

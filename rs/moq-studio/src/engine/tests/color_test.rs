@@ -66,10 +66,14 @@ async fn simulcast_rungs_keep_bt709_color() {
 			extent,
 		);
 
-		let scaler = Scaler::new(&gpu.device, &gpu.queue, sizes[1]);
+		let mut scaler = Scaler::new(&gpu.device, &gpu.queue, sizes[1]);
 		for (index, rung) in probe.rungs.iter_mut().enumerate() {
 			let size = sizes[index];
-			let source = if index == 0 { &texture } else { scaler.scale(&texture) };
+			let source = if index == 0 {
+				&texture
+			} else {
+				scaler.scale(&texture, 0)
+			};
 			let frame = rung
 				.exporter
 				.copy(source, moq_net::Timestamp::ZERO)

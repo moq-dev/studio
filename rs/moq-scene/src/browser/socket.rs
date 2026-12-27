@@ -167,7 +167,7 @@ mod tests {
 		let file = tempfile::tempfile().unwrap();
 		helper.send(&Event::Audio(1, 20, vec![0.5; 3]), &[]).unwrap();
 		helper
-			.send(&Event::Texture(1, Layer::View, texture.clone()), &[file.as_fd()])
+			.send(&Event::Texture(1, 7, Layer::View, texture.clone()), &[file.as_fd()])
 			.unwrap();
 		helper.send(&Event::Failed(1, "gone".into()), &[]).unwrap();
 		drop(helper);
@@ -177,7 +177,7 @@ mod tests {
 		assert!(fds.is_empty());
 
 		let (event, fds) = studio.recv::<Event>().unwrap().unwrap();
-		assert_eq!(event, Event::Texture(1, Layer::View, texture));
+		assert_eq!(event, Event::Texture(1, 7, Layer::View, texture));
 		assert_eq!(fds.len(), 1);
 		let ours = rustix::fs::fstat(&fds[0]).unwrap();
 		let theirs = rustix::fs::fstat(&file).unwrap();
