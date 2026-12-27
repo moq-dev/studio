@@ -13,8 +13,6 @@ Non-goals: duplicating work slated for deletion in
 overlays, Phone Remote, published scenes, `--watch`, `.echo`
 viewer telemetry, Replay/`Past`, `record/repair.rs`,
 or per-source H.264/Opus publishing),
-duplicating test-teardown work in
-[Deduplicate shutdown and enforce Engine::release() in all tests](/quest/m0/dev-quality/raii-engine-teardown.md),
 duplicating `Engine::state` actor decoupling in
 [Decouple Engine state into actor, ArcSwap snapshot, and output ring](/quest/m1/perf/engine-actor-and-output-ring.md),
 sealing `Collection` fields that Studio only edits through `Draft`/`from_toml`,

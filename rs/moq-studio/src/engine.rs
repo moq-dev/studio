@@ -2955,7 +2955,7 @@ pub(crate) fn clocked(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use moq_mux::catalog::Stream;
 	use moq_net::origin::RouteKind;
 
@@ -3168,6 +3168,19 @@ mod tests {
 		Ok(engine)
 	}
 
+	/// End `engine` as quitting does, and fail unless its last reference drops.
+	/// A test that starts an engine finishes here, so it never leaks one.
+	pub(crate) async fn shutdown_engine(engine: Arc<Engine>) {
+		let stopping = engine.clone();
+		// It joins threads, so off the test's runtime.
+		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
+		kio::clock::timeout(TIMEOUT, engine.close())
+			.await
+			.expect("the studio closes");
+		engine.autosave.close();
+		engine.release().await.expect("the engine is released");
+	}
+
 	/// A relay of its own, running, with a client that trusts it, what it
 	/// routes, and the config that makes another client for it.
 	async fn test_relay() -> (Relay, moq_net::origin::Consumer, moq_tokio::connect::Config) {
@@ -3345,7 +3358,7 @@ mod tests {
 		assert_eq!(local.stalled[0].1, source::Stall::Picture(secs(4)));
 		assert!(local.stopped.is_empty(), "{local:?}");
 		assert!(engine.state.lock().unwrap().picture_stalled("red", now));
-		engine.stop();
+		shutdown_engine(engine).await;
 	}
 
 	/// Without a relay, a recording encodes the program on its own and saves it
@@ -3430,16 +3443,15 @@ mod tests {
 		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
 		let files = done(&engine.recorder).await;
 		assert_eq!(files, [["soun", "vide"]]);
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		let stats = engine.stats.clone();
+		shutdown_engine(engine).await;
 		kio::clock::timeout(TIMEOUT, async {
 			while listed.next().await.expect("the recording's catalog finishes").is_some() {}
 			while sources.next().await.expect("the sources' catalog finishes").is_some() {}
 		})
 		.await
 		.expect("both catalogs end");
-		assert!(engine.stats.error().is_none());
+		assert!(stats.error().is_none());
 	}
 
 	/// A pad takes its scene by the show's transition, and takes nothing for
@@ -3511,8 +3523,7 @@ mod tests {
 			assert!(!state.compositor.transitioning(), "a cut, at once");
 			assert_eq!(state.takes, takes + 5);
 		}
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
+		shutdown_engine(engine).await;
 	}
 
 	/// Two scenes that swap names keep their places, one on program in a
@@ -3569,8 +3580,7 @@ mod tests {
 			state.take(main, kio::clock::now()).unwrap();
 			assert_eq!(staged(&state), (Some(main), None));
 		}
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
+		shutdown_engine(engine).await;
 	}
 
 	/// Any scene opens off air and stays
@@ -3709,8 +3719,8 @@ mod tests {
 		let err = controls.fire(&silent).unwrap_err();
 		assert_eq!(format!("{err:#}"), "`red` has no sound");
 		assert!(!engine.state.lock().unwrap().collection().audio.contains_key("red"));
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
+		drop(controls);
+		shutdown_engine(engine).await;
 	}
 
 	/// The panic key's edit mutes each microphone and each source playing a
@@ -4088,11 +4098,7 @@ mod tests {
 		.expect("the portrait renditions end");
 		assert_eq!(engine.stats.sessions.open(), 1, "its session given back");
 		assert!(engine.stats.portrait().is_none());
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		shutdown_engine(engine).await;
 		ended(catalogs, program).await;
 	}
 
@@ -4405,12 +4411,9 @@ mod tests {
 			"both hear the tone within a block of the bus: {heard:?} and {also:?}"
 		);
 
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
-		let failed = engine.stats.error();
+		let stats = engine.stats.clone();
+		shutdown_engine(engine).await;
+		let failed = stats.error();
 		assert!(failed.is_none(), "{failed:?}");
 	}
 
@@ -4730,11 +4733,8 @@ mod tests {
 		let mut listed = moq_mux::catalog::Consumer::<()>::new(&broadcast, msf)
 			.await
 			.expect("the MSF catalog");
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		let stats = engine.stats.clone();
+		shutdown_engine(engine).await;
 		kio::clock::timeout(TIMEOUT, async {
 			while let Some(mut group) = sound.recv_group().await.expect("the audio finishes") {
 				while group.read_frame().await.expect("the audio finishes").is_some() {}
@@ -4744,7 +4744,7 @@ mod tests {
 		.await
 		.expect("the audio and the MSF catalog end");
 		ended(catalogs, video).await;
-		let failed = engine.stats.error();
+		let failed = stats.error();
 		assert!(failed.is_none(), "{failed:?}");
 	}
 
@@ -4897,10 +4897,7 @@ mod tests {
 		.expect("the program draws on off air");
 		assert_eq!(engine.on_air(), OnAir::Off);
 		assert_eq!(engine.stats.sessions.open(), 0, "no encoder runs off air");
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		shutdown_engine(engine).await;
 	}
 
 	/// Ending the stream ends the program's video and then its catalog cleanly
@@ -4944,11 +4941,9 @@ mod tests {
 		engine.go_live(destination).await.expect("the studio goes live again");
 		let (_, _, again) = routed(&routes, "studio").await;
 		assert!(!again.video.renditions.is_empty(), "the program is announced anew");
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
-		let failed = engine.stats.error();
+		let stats = engine.stats.clone();
+		shutdown_engine(engine).await;
+		let failed = stats.error();
 		assert!(failed.is_none(), "{failed:?}");
 	}
 
@@ -4983,10 +4978,7 @@ mod tests {
 			.expect_err("nothing answers");
 		assert!(format!("{refused:#}").contains("127.0.0.1:9"), "{refused:#}");
 		assert_eq!(engine.on_air(), OnAir::Off);
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		shutdown_engine(engine).await;
 	}
 
 	/// A live failover relay funds the program when the preferred relay cannot
@@ -5049,11 +5041,7 @@ mod tests {
 		drop(_picture);
 		drop(_sound);
 		drop(catalogs);
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
-		engine.release().await.expect("the studio releases");
+		shutdown_engine(engine).await;
 	}
 
 	/// Wait until what `monitor` watches has stopped for good.
@@ -5116,7 +5104,7 @@ mod tests {
 		hung_up(&watched).await;
 		let refused = going.await.unwrap().expect_err("the go-live is given up");
 		assert_eq!(refused.to_string(), air::QUITTING);
-		engine.release().await.expect("nothing holds the engine");
+		shutdown_engine(engine).await;
 	}
 
 	/// The engine stopping at any stage of a go-live refuses it, before it
@@ -5167,12 +5155,9 @@ mod tests {
 			assert!(engine.stats.grants.lock().unwrap().is_empty(), "{at:?}");
 			assert_eq!(engine.stats.sessions.open(), 0, "{at:?}");
 			assert!(engine.on_air_program.borrow().is_none(), "{at:?}");
-			kio::clock::timeout(TIMEOUT, engine.close())
-				.await
-				.expect("the studio closes");
 			// The stream's audio and its encode threads each hold these.
 			let stats = Arc::downgrade(&engine.stats);
-			engine.release().await.expect("nothing holds the engine");
+			shutdown_engine(engine).await;
 			assert_eq!(stats.strong_count(), 0, "{at:?} leaves something running");
 		}
 	}
@@ -5199,6 +5184,7 @@ mod tests {
 			.expect("the studio closes");
 		assert!(engine.watched().is_empty(), "nothing is watched");
 		hung_up(&watched).await;
+		shutdown_engine(engine).await;
 	}
 
 	/// The engine stopping gives up the wait for an encoder check, and a show
@@ -5243,10 +5229,7 @@ mod tests {
 		}
 		assert!(controls.follow_relays().is_none(), "no follow once stopped");
 		drop(controls);
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
-		engine.release().await.expect("nothing holds the engine");
+		shutdown_engine(engine).await;
 	}
 
 	/// A go-live, from a hotkey as from GO LIVE, waits out an encoder check
@@ -5316,9 +5299,8 @@ mod tests {
 			url: connect.clone(),
 		}]);
 		assert!(engine.watched().is_empty(), "no relay is watched once stopped");
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		drop(controls);
+		shutdown_engine(engine).await;
 	}
 
 	/// A follow that can set up none of the show's relays, such as a relay
@@ -5375,10 +5357,7 @@ mod tests {
 		assert!(!follow(fixed, unset).await.unwrap(), "the follow says it failed");
 		assert_eq!(watched(), ["https://127.0.0.1:9"], "the last relay is kept");
 
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		shutdown_engine(engine).await;
 	}
 
 	/// The show's first follow of its relays is ordered with a save's, so
@@ -5439,10 +5418,8 @@ mod tests {
 		})
 		.await;
 		assert!(followed.is_ok(), "watched {:?}", engine.watched());
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		drop(controls);
+		shutdown_engine(engine).await;
 	}
 
 	/// Closing the sessions as ending the stream does delivers the tail of every finished
@@ -5684,5 +5661,6 @@ mod tests {
 		engine.stop();
 		assert!(engine.state.lock().unwrap().camera().is_none());
 		assert!(crate::vcam::drain_closing(Duration::ZERO), "both cameras ended");
+		shutdown_engine(engine).await;
 	}
 }

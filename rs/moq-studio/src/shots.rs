@@ -643,7 +643,7 @@ fn a_scene_removes_from_its_pad() {
 	let _entered = runtime.enter();
 	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
 	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
-	let (mut harness, started, _) = window(
+	let mut harness = window(
 		start(launch(&gpu), stream(None), &runtime),
 		&gpu,
 		&runtime,
@@ -655,7 +655,7 @@ fn a_scene_removes_from_its_pad() {
 		panic!("the studio starts on its first frame")
 	};
 	studio.build(Side::Layers, Some(1));
-	let engine = started.get().expect("the studio started").clone();
+	let engine = harness.engine();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
 		.expect("the sources and pictures settle");
@@ -830,8 +830,6 @@ fn a_scene_removes_from_its_pad() {
 	harness.get_by_label("Inspector").click_secondary();
 	harness.run_steps(2);
 	assert!(harness.query_by_label("Rename").is_some(), "the pad took the click");
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// A click on a pad takes its scene on air, and the panic key mutes every
@@ -866,9 +864,9 @@ fn a_click_takes_and_the_panic_key_cuts() {
 	let key = crate::guests::tests::key("show/other", &[""], &[""]);
 	let other = crate::guests::Room::new(&connect, "other", key, page, crate::guests::tests::EXPIRY).unwrap();
 	engine.join(Some(crate::guests::Joining::offline(other))).unwrap();
-	let (mut harness, started, closed) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started").clone();
+	let engine = harness.engine();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
 		.expect("the sources and pictures settle");
@@ -904,17 +902,14 @@ fn a_click_takes_and_the_panic_key_cuts() {
 	harness.step();
 	let commands = &harness.output().viewport_output[&egui::ViewportId::ROOT].commands;
 	assert!(commands.contains(&egui::ViewportCommand::Close), "{commands:?}");
-	assert!(!closed.load(Ordering::Relaxed));
+	assert!(!harness.closed.load(Ordering::Relaxed));
 	let root = harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
 	root.events.push(egui::ViewportEvent::Close);
 	harness.step();
 	assert!(
-		closed.load(Ordering::Relaxed),
+		harness.closed.load(Ordering::Relaxed),
 		"the window counts the close as asked for"
 	);
-
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// GO LIVE on a show with no relay asks for one in its popover, and Go
@@ -946,9 +941,9 @@ fn go_live_from_no_relay_and_end_on_confirm() {
 	)
 	.unwrap();
 	let app = start(launch(&gpu), stream, &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started").clone();
+	let engine = harness.engine();
 	// An encoder that keeps up, on a connection measuring until told.
 	let (carries, fed) = tokio::sync::watch::channel(None);
 	let App::Studio(studio) = &mut harness.state_mut().app else {
@@ -1035,8 +1030,6 @@ fn go_live_from_no_relay_and_end_on_confirm() {
 			}
 		}))
 		.expect("the stream ends");
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// The command palette as a person uses it: its key opens it from Studio,
@@ -1056,9 +1049,9 @@ fn the_palette_finds_and_runs_anything() {
 	show.push_str("\n[sources.mic]\nkind = \"microphone\"\n");
 	std::fs::write("show.toml", show).unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started").clone();
+	let engine = harness.engine();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
 		.expect("the sources and pictures settle");
@@ -1210,9 +1203,6 @@ fn the_palette_finds_and_runs_anything() {
 			}
 		}
 	}
-
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// Settings changes the show as a person would: a canvas size by name and
@@ -1250,9 +1240,9 @@ fn settings_change_the_show_and_move_the_guests() {
 		..launch(&gpu)
 	};
 	let app = start(launched, stream(Some(&relay)), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started").clone();
+	let engine = harness.engine();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
 		.expect("the sources and pictures settle");
@@ -1419,9 +1409,6 @@ fn settings_change_the_show_and_move_the_guests() {
 		unreachable!("the studio is open")
 	};
 	assert_eq!(studio.shown().0, Page::Mix, "the mix is open");
-
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// A Destinations edit still being typed, which waits to save until no field
@@ -1435,9 +1422,8 @@ fn an_edit_being_typed_saves_on_the_way_out() {
 	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
 	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started");
 	harness.get_by_label("Settings").click();
 	harness.run_steps(2);
 	harness.get_by_label("Destinations").click();
@@ -1469,8 +1455,6 @@ fn an_edit_being_typed_saves_on_the_way_out() {
 	};
 	let refused = studio.flush_settings().expect_err("an address that is not one");
 	assert!(format!("{refused:#}").contains("not a URL"), "says why: {refused:#}");
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// Add, opened by its key over a new show, adds a card in one click and
@@ -1491,9 +1475,9 @@ fn add_places_a_card_in_one_click() {
 	assert!(text.contains("portrait = true"));
 	std::fs::write("show.toml", text).unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started");
+	let engine = harness.engine();
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
 	};
@@ -1681,8 +1665,6 @@ fn add_places_a_card_in_one_click() {
 		"Add Season 4 (Neon Drift)",
 		"Season 4 (Neon Drift)",
 	);
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// An AVI dropped on an empty picture says why it cannot play clear of the
@@ -1704,9 +1686,8 @@ fn a_refused_drop_keeps_clear_of_the_quick_start() {
 	for size in [SIZE, HALF, COMPACT, crate::ui::MIN_SIZE] {
 		std::fs::write("show.toml", &text).unwrap();
 		let app = start(launch(&gpu), stream(None), &runtime);
-		let (mut harness, started, _) = window(app, &gpu, &runtime, size, recent::Recent::default());
+		let mut harness = window(app, &gpu, &runtime, size, recent::Recent::default());
 		harness.step();
-		let engine = started.get().expect("the studio started").clone();
 		let App::Studio(studio) = &mut harness.state_mut().app else {
 			panic!("the studio starts on its first frame")
 		};
@@ -1762,8 +1743,6 @@ fn a_refused_drop_keeps_clear_of_the_quick_start() {
 			harness.query_by_label_contains("intro.avi: ").is_none(),
 			"the next drop leaves the last one's failure"
 		);
-		drop(harness);
-		quit(engine, &started, &runtime);
 	}
 }
 
@@ -1782,9 +1761,9 @@ fn the_quick_start_waits_off_air() {
 	std::fs::write("show.toml", text).unwrap();
 	let relay = Relay::start(&runtime);
 	let app = start(launch(&gpu), stream(Some(&relay)), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started");
+	let engine = harness.engine();
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
 	};
@@ -1818,8 +1797,6 @@ fn the_quick_start_waits_off_air() {
 		harness.query_by_label("Screen").is_some(),
 		"the quick start is back off air"
 	);
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// The Show menu switches shows only off air. New show closes the open show
@@ -1837,9 +1814,9 @@ fn the_show_menu_switches_shows() {
 	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
 	let relay = Relay::start(&runtime);
 	let app = start(launch(&gpu), stream(Some(&relay)), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started");
+	let engine = harness.engine();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
 		.expect("the sources and pictures settle");
@@ -1867,6 +1844,7 @@ fn the_show_menu_switches_shows() {
 	harness.run_steps(2);
 
 	// Each switch ends the open show, and opens the next.
+	let started = harness.started();
 	let switch = |harness: &mut Harness<'_, Window>, closed: Arc<engine::Engine>| {
 		// The opening screen can draw while the previous show is still held.
 		let weak = Arc::downgrade(&closed);
@@ -1947,8 +1925,6 @@ fn the_show_menu_switches_shows() {
 		.map(|show| show.path.clone())
 		.collect();
 	assert_eq!(shows, [std::path::absolute("show.toml").unwrap(), renamed]);
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// A show that cannot close stays open as it was, saying why, and one whose
@@ -1966,9 +1942,9 @@ fn a_show_that_cannot_close_or_rename_still_works() {
 	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
 	std::fs::copy("show.toml", "Taken.toml").unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started");
+	let engine = harness.engine();
 	let keyboard = harness.state().keyboard.clone();
 
 	let mute = Action::Mute("guest".into());
@@ -2003,6 +1979,7 @@ fn a_show_that_cannot_close_or_rename_still_works() {
 		harness.get_by_label("Rename").click();
 	};
 	// Let the show clicked closed close, and the next open.
+	let started = harness.started();
 	let reopen = |harness: &mut Harness<'_, Window>| {
 		harness.step();
 		while matches!(harness.state().app, App::Opening(_)) {
@@ -2024,7 +2001,7 @@ fn a_show_that_cannot_close_or_rename_still_works() {
 		harness.query_by_label_contains("cannot close the show").is_some(),
 		"it says why the show stays open"
 	);
-	assert!(Arc::ptr_eq(&started.get().unwrap(), &engine), "the same show is open");
+	assert!(Arc::ptr_eq(&harness.engine(), &engine), "the same show is open");
 	assert_eq!(fire(&harness, &mute).unwrap(), "unmuted `guest`");
 	assert!(hears(&keyboard), "its hotkeys are dead");
 
@@ -2041,7 +2018,7 @@ fn a_show_that_cannot_close_or_rename_still_works() {
 			.is_some(),
 		"it says why the show was not renamed"
 	);
-	let engine = started.get().expect("the show opens again");
+	let engine = harness.engine();
 	assert_eq!(engine.autosave.path(), Path::new("show.toml"));
 	// The window under test keeps no settings, so nor the keys bound before.
 	bind(&mut harness);
@@ -2062,9 +2039,7 @@ fn a_show_that_cannot_close_or_rename_still_works() {
 	harness.get_by_label("New show").click();
 	reopen(&mut harness);
 	assert!(!runtime.block_on(acted).unwrap(), "a hotkey acts on the closing show");
-	let engine = started.get().expect("a new show opens");
-	drop(harness);
-	quit(engine, &started, &runtime);
+	assert!(matches!(harness.state().app, App::Studio(_)), "a new show opens");
 }
 
 /// Add's Text adds a lower third, selected, whose words the inspector edits as
@@ -2084,9 +2059,9 @@ fn text_is_edited_as_it_is_typed() {
 		.unwrap();
 	std::fs::write("show.toml", text).unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started");
+	let engine = harness.engine();
 	// The text source and its layer's rect.
 	let shown = || {
 		let state = engine.state.lock().unwrap();
@@ -2198,7 +2173,7 @@ fn a_layer_menu_edits_its_layer() {
 	let _entered = runtime.enter();
 	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
 	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
-	let (mut harness, started, _) = window(
+	let mut harness = window(
 		start(launch(&gpu), stream(None), &runtime),
 		&gpu,
 		&runtime,
@@ -2210,7 +2185,7 @@ fn a_layer_menu_edits_its_layer() {
 		panic!("the studio starts on its first frame")
 	};
 	studio.build(Side::Layers, None);
-	let engine = started.get().expect("the studio started").clone();
+	let engine = harness.engine();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
 		.expect("the sources and pictures settle");
@@ -2354,9 +2329,6 @@ fn a_layer_menu_edits_its_layer() {
 	harness.get_by_label("Interview").click();
 	harness.run_steps(2);
 	assert!(!selected(&mut harness), "the take let go of Main's bar");
-
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// Editing off air, driven as a person does: a pad's menu opens its scene off
@@ -2371,7 +2343,7 @@ fn a_scene_is_edited_off_air_and_taken() {
 	let _entered = runtime.enter();
 	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
 	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
-	let (mut harness, started, _) = window(
+	let mut harness = window(
 		start(launch(&gpu), stream(None), &runtime),
 		&gpu,
 		&runtime,
@@ -2379,7 +2351,7 @@ fn a_scene_is_edited_off_air_and_taken() {
 		Default::default(),
 	);
 	harness.step();
-	let engine = started.get().expect("the studio started").clone();
+	let engine = harness.engine();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
 		.expect("the sources and pictures settle");
@@ -2429,9 +2401,6 @@ fn a_scene_is_edited_off_air_and_taken() {
 	harness.get_by_label("Interview").click();
 	harness.run_steps(2);
 	assert_eq!(staged(), scenes("Interview", None), "another pad's scene leaves it");
-
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// Studio's title bar and strip as a person uses them: locked, a click or
@@ -2450,7 +2419,7 @@ fn the_studio_locks_adds_and_mutes() {
 	let show = std::fs::read_to_string(fixture.join("shots/show.toml")).unwrap();
 	let show = show.replace("safe = true # the scene the panic key cuts to\n", "");
 	std::fs::write("show.toml", show).unwrap();
-	let (mut harness, started, _) = window(
+	let mut harness = window(
 		start(launch(&gpu), stream(None), &runtime),
 		&gpu,
 		&runtime,
@@ -2458,7 +2427,7 @@ fn the_studio_locks_adds_and_mutes() {
 		Default::default(),
 	);
 	harness.step();
-	let engine = started.get().expect("the studio started").clone();
+	let engine = harness.engine();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
 		.expect("the sources and pictures settle");
@@ -2648,9 +2617,6 @@ fn the_studio_locks_adds_and_mutes() {
 	harness.run_steps(2);
 	harness.get_by_label("Monitor in headphones");
 	harness.get_by_label("guest delay");
-
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// Add's Guests tab, in a room with a guest in a scene and heard, and one
@@ -2674,9 +2640,9 @@ fn add_invites_and_places_guests() {
 	}
 	std::fs::write("show.toml", text).unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started").clone();
+	let engine = harness.engine();
 	let connect = url::Url::parse("https://relay.example/show").unwrap();
 	let page = url::Url::parse("https://join.studio.moq.dev/").unwrap();
 	let key = crate::guests::tests::key("show/room", &[""], &[""]);
@@ -2807,10 +2773,6 @@ fn add_invites_and_places_guests() {
 		!engine.state.lock().unwrap().collection().sources.contains_key("Kit"),
 		"their source is gone from the show"
 	);
-
-	drop(controls);
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// In the smallest window, a guest's card is under the fold, and New link and
@@ -2830,9 +2792,9 @@ fn a_guests_link_scrolls_into_view() {
 	}
 	std::fs::write("show.toml", text).unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, crate::ui::MIN_SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, crate::ui::MIN_SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started").clone();
+	let engine = harness.engine();
 	let connect = url::Url::parse("https://relay.example/show").unwrap();
 	let page = url::Url::parse("https://join.studio.moq.dev/").unwrap();
 	let key = crate::guests::tests::key("show/room", &[""], &[""]);
@@ -2860,9 +2822,6 @@ fn a_guests_link_scrolls_into_view() {
 			"{action} left the link out of sight"
 		);
 	}
-
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// In the smallest window with every page's mod on, the pages are one menu,
@@ -2875,7 +2834,7 @@ fn a_narrow_window_picks_a_page_from_its_menu() {
 	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
 	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, _, _) = window(app, &gpu, &runtime, crate::ui::MIN_SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, crate::ui::MIN_SIZE, recent::Recent::default());
 	harness.step();
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
@@ -2912,9 +2871,9 @@ fn a_mod_off_holds_its_feature_back() {
 	assert!(show.contains("room/waiting"));
 	std::fs::write("show.toml", show).unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started").clone();
+	let engine = harness.engine();
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
 	};
@@ -2951,10 +2910,6 @@ fn a_mod_off_holds_its_feature_back() {
 		assert!(collection.heard(program).contains("waiting"), "heard once placed");
 	}
 	assert!(!controls.mods.on(Mod::Audio));
-
-	drop(controls);
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// Each Show me button opens and highlights the mod's page or setting.
@@ -2966,9 +2921,9 @@ fn show_me_goes_where_each_mod_shows() {
 	let _entered = runtime.enter();
 	std::fs::write("show.toml", fixture("show.toml")).unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started").clone();
+	let engine = harness.engine();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
 		.expect("the sources and pictures settle");
@@ -3006,8 +2961,6 @@ fn show_me_goes_where_each_mod_shows() {
 		studio.close_settings();
 		harness.run_steps(2);
 	}
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// Switching Audio scenes & routes off on a show of two mixes, which leave
@@ -3071,9 +3024,9 @@ fn switched_off(show: String, which: Mod, sounds: &[&str]) {
 	let _entered = runtime.enter();
 	std::fs::write("show.toml", show).unwrap();
 	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
 	harness.step();
-	let engine = started.get().expect("the studio started").clone();
+	let engine = harness.engine();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
 		.expect("the sources and pictures settle");
@@ -3143,10 +3096,6 @@ fn switched_off(show: String, which: Mod, sounds: &[&str]) {
 		"undo brings it back"
 	);
 	assert!(controls.mods.on(which), "{which:?} back on with it");
-
-	drop(controls);
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// MIX's send dots, an opened strip's switches, a mute, and the audio scene
@@ -3159,7 +3108,7 @@ fn mix_sends_and_mutes() {
 	let _entered = runtime.enter();
 	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
 	std::fs::copy(fixture.join("shots/mix.toml"), "show.toml").unwrap();
-	let (mut harness, started, _) = window(
+	let mut harness = window(
 		start(launch(&gpu), stream(None), &runtime),
 		&gpu,
 		&runtime,
@@ -3172,7 +3121,7 @@ fn mix_sends_and_mutes() {
 		panic!("the studio starts on its first frame")
 	};
 	studio.mix(MixView::Strips, None);
-	let engine = started.get().expect("the studio started").clone();
+	let engine = harness.engine();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
 		.expect("the sources and pictures settle");
@@ -3280,9 +3229,6 @@ fn mix_sends_and_mutes() {
 	assert!(harness.get_by_label("Remove").accesskit_node().is_disabled());
 	harness.key_press(egui::Key::Escape);
 	harness.run_steps(2);
-
-	drop(harness);
-	quit(engine, &started, &runtime);
 }
 
 /// Draw what `open` opens on a fresh engine, from a scene file in `shows`.
@@ -3339,9 +3285,9 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		} => recent_shows(),
 		_ => recent::Recent::default(),
 	};
-	let (mut harness, started, _) = window(app, gpu, runtime, size, recent);
 	// What a view picks stays until the window has read it.
 	let picks = tempfile::tempdir().unwrap();
+	let mut harness = window(app, gpu, runtime, size, recent);
 
 	let Open::Studio { view, .. } = open else {
 		unreachable!("drawn without an engine")
@@ -3456,7 +3402,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.bind(&Action::Record, key(KeyCode::Numpad0, "0"));
 		}
 	}
-	let engine = started.get().expect("the studio started").clone();
+	let engine = harness.engine();
 	if let View::Stalled = view {
 		let stalled = Duration::from_secs(4);
 		engine.state.lock().unwrap().stalled.insert("host".into(), stalled);
@@ -3701,9 +3647,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		// Out of the way now it is drawn, so quitting saves.
 		std::fs::remove_file("show.toml").unwrap();
 	}
-	drop(controls);
-	drop(harness);
-	quit(engine, &started, runtime);
 	image
 }
 
@@ -3725,15 +3668,79 @@ fn fresh_glyphs(harness: &mut Harness<'_, Window>) {
 	harness.step();
 }
 
-/// A window on `app`, `size` large, where the studio it starts is kept, and
-/// whether it was asked to close.
+/// A window whose studio ends with it, however the test returns.
+///
+/// Fields drop in order, so the window lets go of the studio before it quits.
+/// A test's own handles on the engine drop sooner still, declared after this.
+struct TestWindow<'a> {
+	harness: Harness<'a, Window>,
+	/// Whether the window was asked to close.
+	closed: Arc<AtomicBool>,
+	quit: Quit<'a>,
+}
+
+impl TestWindow<'_> {
+	/// The studio open in the window.
+	fn engine(&self) -> Arc<engine::Engine> {
+		self.quit.started.get().expect("a studio is open")
+	}
+
+	/// Where the window keeps its studio, and the show it is opening.
+	fn started(&self) -> Arc<crate::Started> {
+		self.quit.started.clone()
+	}
+}
+
+impl<'a> std::ops::Deref for TestWindow<'a> {
+	type Target = Harness<'a, Window>;
+
+	fn deref(&self) -> &Self::Target {
+		&self.harness
+	}
+}
+
+impl std::ops::DerefMut for TestWindow<'_> {
+	fn deref_mut(&mut self) -> &mut Self::Target {
+		&mut self.harness
+	}
+}
+
+/// Ends the studio in `started` on drop as quitting does, and fails the test
+/// unless the engine's last reference drops too.
+struct Quit<'a> {
+	started: Arc<crate::Started>,
+	runtime: &'a tokio::runtime::Runtime,
+}
+
+impl Quit<'_> {
+	fn quit(&self) {
+		let engine = self.started.take().expect("the window opened a studio");
+		let saved = crate::shutdown(&engine, self.runtime.handle());
+		self.runtime.block_on(engine.release()).expect("the studio is released");
+		saved.expect("the show saves");
+	}
+}
+
+impl std::ops::Drop for Quit<'_> {
+	fn drop(&mut self) {
+		if !std::thread::panicking() {
+			return self.quit();
+		}
+		// The engine's threads keep it alive until it stops, so a failed test
+		// quits too. A second panic, as on state the first poisoned, would abort
+		// before the first is reported, so it ends here, having printed itself.
+		let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.quit()));
+	}
+}
+
+/// A window on `app`, `size` large, keeping the studio it starts.
 fn window<'a>(
 	app: App,
 	gpu: &engine::Gpu,
 	runtime: &'a tokio::runtime::Runtime,
 	size: egui::Vec2,
 	recent: recent::Recent,
-) -> (Harness<'a, Window>, Arc<crate::Started>, Arc<AtomicBool>) {
+) -> TestWindow<'a> {
 	let opener = show::Opener {
 		gpu: gpu.clone(),
 		runtime: runtime.handle().clone(),
@@ -3770,20 +3777,11 @@ fn window<'a>(
 				control: None,
 			}
 		});
-	(harness, started, closed)
-}
-
-/// Stop `engine` as quitting does, once the window that `started` it is
-/// dropped, and fail unless its last reference drops before the test ends.
-fn quit(engine: Arc<engine::Engine>, started: &crate::Started, runtime: &tokio::runtime::Runtime) {
-	drop(started.take());
-	// Now, while the scene file is this test's, so an edit made here is not
-	// left for the autosave to lose when the engine stops.
-	engine.save().expect("the show saves");
-	engine.recorder.close();
-	engine.stop();
-	runtime.block_on(async { tokio::join!(engine.close(), engine.recorder.done()) });
-	runtime.block_on(engine.release()).expect("the studio is released");
+	TestWindow {
+		harness,
+		closed,
+		quit: Quit { started, runtime },
+	}
 }
 
 /// Draw the kit's gallery, with a sheet over it if `sheet`.
