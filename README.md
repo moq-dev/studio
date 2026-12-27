@@ -1712,7 +1712,14 @@ replacing an unread one counts as a drop.
   newer app replaces the extension the first time you turn the camera on
   after updating. Only the app feeds the extension, so Studio run from a
   build outside the app has no virtual camera.
-- **Windows:** virtual camera output is not available yet.
+- **Windows 11:** a session-lifetime Media Foundation software camera backed by
+  shared DXGI textures. Studio registers the source per user first. If Windows
+  requires machine-wide registration, enabling the camera asks for UAC approval
+  and stages the camera DLL in an administrator-owned Program Files directory.
+  The next camera start after a DLL update and uninstalling that copy of
+  Studio also need approval. Files still in use are removed at reboot.
+  If Windows picks a different GPU for the camera, Studio transfers frames
+  through system memory between the two GPUs.
 
 ## Driving the studio
 
@@ -1814,7 +1821,8 @@ directory; a full run clears old PNGs only from the default one.
 
 `rs/moq-scene` is the UI-free compositor, `rs/moq-studio` the app,
 `rs/moq-studio-camera` the macOS virtual camera's extension,
-`rs/moq-studio-v4l2` the Linux v4l2loopback backend, and
+`rs/moq-studio-v4l2` the Linux v4l2loopback backend,
+`rs/moq-studio-vcam` the Windows Media Foundation virtual camera source, and
 `js/join` the join page, built on `@moq/room`, `@moq/publish`, and
 `@moq/watch`. Like the
 Rust crates, those come from the `moq` submodule rather than npm, so

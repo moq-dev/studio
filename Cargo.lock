@@ -4348,6 +4348,8 @@ name = "moq-studio-vcam"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "sha2",
+ "tempfile",
  "tracing",
  "windows",
  "windows-core",

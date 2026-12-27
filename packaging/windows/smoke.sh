@@ -83,6 +83,7 @@ user_files() {
 
 setup install || fail "the installer failed"
 [[ -f $app/moq-studio.exe ]] || fail "no studio was installed at $app"
+"$app/moq-studio-vcam-setup.exe" --verify || fail "missing or mismatched virtual-camera files"
 [[ -f $shortcut ]] || fail "the Start menu has no shortcut"
 installed || fail "Windows does not list the studio as installed"
 version=$(powershell -NoProfile -Command \
@@ -144,6 +145,7 @@ echo notes >"$app/notes.txt"
 before=$(user_files)
 
 setup upgrade || fail "installing over the installed studio failed"
+"$app/moq-studio-vcam-setup.exe" --verify || fail "the upgraded camera files do not match"
 [[ -f $app/moq-studio.exe ]] || fail "installing again left no studio"
 [[ $(user_files) == "$before" ]] || fail "installing again changed the user's files"
 

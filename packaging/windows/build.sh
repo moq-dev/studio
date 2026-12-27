@@ -35,17 +35,30 @@ fi
 
 # The C runtime linked in, since a fresh Windows lacks Visual C++'s DLLs.
 export RUSTFLAGS="-C target-feature=+crt-static"
-json=$(cargo build --locked --release -p moq-studio -p moq-studio-vcam --bin moq-studio --features release \
+json=$(cargo build --locked --release -p moq-studio --bin moq-studio --features release \
     --message-format=json-render-diagnostics)
 executable=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "moq-studio" and .executable != null) | .executable' <<<"$json")
-vcam=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "moq_studio_vcam") | .filenames[]? | select(test("\\.dll$"))' <<<"$json")
+# Build the camera as a top-level library and pin the exact DLL the UAC
+# helper is allowed to install. The helper never loads it to register it.
+camera=$(cargo build --locked --release -p moq-studio-vcam --lib --message-format=json-render-diagnostics)
+vcam=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "moq_studio_vcam") | .filenames[]? | select(test("\\.dll$"))' <<<"$camera")
+[[ -f $vcam ]] || fail "no virtual-camera DLL"
+digest=$(sha256sum <"$vcam")
+helper=$(STUDIO_VCAM_SHA256="${digest%% *}" cargo build --locked --release -p moq-studio-vcam \
+    --bin moq-studio-vcam-setup --message-format=json-render-diagnostics)
+vcam_setup=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "moq-studio-vcam-setup" and .executable != null) | .executable' <<<"$helper")
+[[ -f $vcam_setup ]] || fail "no virtual-camera setup helper"
+"$vcam_setup" --verify || fail "the virtual-camera helper and DLL do not match"
 # The build script's output, which holds the icon it drew.
 out=$(jq -r 'select(.reason == "build-script-executed" and (.package_id | test("/rs/moq-studio#"))) | .out_dir' <<<"$json")
 version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "moq-studio") | .version')
 [[ -f $executable && -f $vcam && -f $out/moq-studio.ico && -n $version ]] || fail "the build left no executable, virtual-camera DLL, icon, or version"
 # A DLL is named in the executable that needs it. A runner has these, so
 # launching there would not notice.
-! grep -aqiE '(vcruntime|msvcp)[0-9_]+\.dll' "$executable" || fail "$executable needs Visual C++'s runtime DLLs"
+for binary in "$executable" "$vcam" "$vcam_setup"; do
+    ! grep -aqiE '(vcruntime|msvcp)[0-9_]+\.dll' "$binary" || fail "$binary needs Visual C++'s runtime DLLs"
+done
 
 MSYS2_ARG_CONV_EXCL='*' "$inno/ISCC.exe" /Qp "/DVersion=$version" "/DExe=$executable" "/DVcam=$vcam" "/DIcon=$out\\moq-studio.ico" \
+    "/DVcamSetup=$vcam_setup" \
     "/O$(cygpath -w "$output")" "/F$(basename "$installer" .exe)" "$(cygpath -w "$packaging/moq-studio.iss")"

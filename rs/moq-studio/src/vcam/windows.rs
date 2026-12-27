@@ -160,15 +160,6 @@ impl Sink {
 		let adapter_luid = u64::from(luid.LowPart) | (u64::from(luid.HighPart as u32) << 32);
 		let config = moq_studio_vcam::write_config(size.width, size.height, framerate, adapter_luid)
 			.map_err(|error| anyhow::anyhow!("publishing the camera format: {error}"))?;
-		let path = std::env::current_exe()
-			.context("finding the Studio executable")?
-			.with_file_name("moq_studio_vcam.dll");
-		let path = path
-			.as_os_str()
-			.to_string_lossy()
-			.encode_utf16()
-			.chain(std::iter::once(0))
-			.collect::<Vec<_>>();
 		let surfaces = [
 			moq_studio_vcam::create_surface(raw_device, size.width, size.height, 0)
 				.map_err(|error| anyhow::anyhow!("creating the shared DXGI surface: {error}"))?,
@@ -180,7 +171,7 @@ impl Sink {
 			wrap_surface(device, surfaces[1].resource(), size)?,
 		];
 		let channels = moq_studio_vcam::Channel::pair()?;
-		let camera = moq_studio_vcam::open_camera(&path).context("starting the Windows virtual camera")?;
+		let camera = moq_studio_vcam::open_camera().context("starting the Windows virtual camera")?;
 		let camera_id = camera.id().to_owned();
 		let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 			label: Some("virtual camera swizzle"),

@@ -1,5 +1,5 @@
-; The Windows installer, compiled by build.sh, which defines Version, Exe, and
-; Icon. It installs for the current user alone, so it never asks for an
+; The Windows installer, compiled by build.sh, which defines Version, Exe,
+; Vcam, VcamSetup and Icon. It installs for the current user alone, so it never asks for an
 ; administrator, and is unsigned.
 ;
 ; Uninstalling removes only what this script installs. Shows, settings, and the
@@ -36,9 +36,16 @@ CloseApplications=no
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Vcam}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#VcamSetup}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\kixel.live Studio"; Filename: "{app}\moq-studio.exe"
 
 [Run]
 Filename: "{app}\moq-studio.exe"; Description: "{cm:LaunchProgram,kixel.live Studio}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+; The helper asks for UAC only when this installation owns a machine-wide
+; registration. It removes the registration and stale staged generations
+; before Inno deletes the per-user files.
+Filename: "{app}\moq-studio-vcam-setup.exe"; Parameters: "--uninstall"; Flags: runhidden waituntilterminated skipifdoesntexist

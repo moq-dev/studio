@@ -16,4 +16,4 @@ mod windows;
 pub use windows::*;
 
 #[cfg(windows)]
-const SURFACE_SLOTS: usize = 2;
+pub const SURFACE_SLOTS: usize = 2;

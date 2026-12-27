@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Foundation::{
-	CloseHandle, E_ACCESSDENIED, E_INVALIDARG, E_NOINTERFACE, E_POINTER, ERROR_PIPE_CONNECTED, GENERIC_ALL,
-	GENERIC_READ, HLOCAL, HMODULE, INVALID_HANDLE_VALUE, LocalFree, REGDB_E_CLASSNOTREG, S_OK, WIN32_ERROR,
+	CloseHandle, E_INVALIDARG, E_NOINTERFACE, E_POINTER, ERROR_PIPE_CONNECTED, GENERIC_ALL, GENERIC_READ, HLOCAL,
+	HMODULE, INVALID_HANDLE_VALUE, LocalFree, S_OK,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
@@ -31,9 +31,7 @@ use windows::Win32::Storage::FileSystem::{
 	ReadFile, WriteFile,
 };
 use windows::Win32::System::Com::{CoTaskMemFree, IClassFactory, IClassFactory_Impl, StructuredStorage::PROPVARIANT};
-use windows::Win32::System::LibraryLoader::{
-	GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleFileNameW, GetModuleHandleExW, GetProcAddress, LoadLibraryW,
-};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Memory::{
 	CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile,
 };
@@ -41,17 +39,7 @@ use windows::Win32::System::Pipes::{
 	ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
 	PIPE_WAIT,
 };
-use windows::Win32::System::Registry::{
-	HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
-	RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
-};
-use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetTickCount64};
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
-use windows::Win32::UI::Shell::{
-	FOLDERID_ProgramData, KNOWN_FOLDER_FLAG, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath,
-	ShellExecuteExW,
-};
-use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, PCSTR, PCWSTR, PWSTR, Ref, Result, implement};
 
 /// Stable source id passed to `MFCreateVirtualCamera` and registered in COM.
@@ -59,7 +47,7 @@ pub const CLSID: GUID = GUID::from_u128(0x6f1b9a7c_ef4c_4db0_8d0e_8c6b9a6a9f27);
 
 /// The names are global so the Frame Server services can open the resources
 /// even though they run outside Studio's user session. The source DLL is copied
-/// to an ACL-protected ProgramData path before any elevated registration.
+/// to an administrator-owned Program Files directory for machine registration.
 const SURFACE_NAME_PREFIX: &str = "Global\\moq-studio-vcam-surface-";
 const CONFIG_NAME: &str = "Global\\moq-studio-vcam-config";
 const PIPE_NAME: &str = r"\\.\pipe\moq-studio-vcam-config";
@@ -103,7 +91,11 @@ struct ObjectSecurity {
 
 impl ObjectSecurity {
 	fn new() -> Result<Self> {
-		let descriptor_text = wide("D:(A;;GA;;;SY)(A;;GA;;;LS)(A;;GA;;;IU)");
+		Self::from_sddl("D:(A;;GA;;;SY)(A;;GA;;;LS)(A;;GA;;;IU)")
+	}
+
+	fn from_sddl(sddl: &str) -> Result<Self> {
+		let descriptor_text = wide(sddl);
 		let mut descriptor = PSECURITY_DESCRIPTOR::default();
 		unsafe {
 			ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -385,186 +377,9 @@ fn read_config() -> Config {
 	})
 }
 
-fn dll_path() -> Result<Vec<u16>> {
-	let mut module = HMODULE::default();
-	unsafe {
-		GetModuleHandleExW(
-			GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-			PCWSTR(DllGetClassObject as *const () as *const u16),
-			&mut module,
-		)?;
-	}
-	let mut path = vec![0u16; 32_768];
-	let length = unsafe { GetModuleFileNameW(Some(module), &mut path) } as usize;
-	if length == 0 || length >= path.len() {
-		return Err(windows::core::Error::from_thread());
-	}
-	path.truncate(length + 1);
-	Ok(path)
-}
-
-fn registry_path() -> Vec<u16> {
-	wide(format!("Software\\Classes\\CLSID\\{}\\InprocServer32", CLSID_TEXT).as_str())
-}
-
-fn registry_error(code: WIN32_ERROR) -> windows::core::Error {
-	windows::core::Error::from_hresult(HRESULT::from_win32(code.0))
-}
-
-unsafe fn register_com(root: HKEY, path: &[u16]) -> Result<()> {
-	let key_path = registry_path();
-	let mut key = HKEY::default();
-	let status = unsafe {
-		RegCreateKeyExW(
-			root,
-			PCWSTR(key_path.as_ptr()),
-			None,
-			PCWSTR::null(),
-			REG_OPTION_NON_VOLATILE,
-			KEY_WRITE,
-			None,
-			&mut key,
-			None,
-		)
-	};
-	if status != WIN32_ERROR(0) {
-		return Err(registry_error(status));
-	}
-	let result = (|| {
-		let bytes = unsafe { std::slice::from_raw_parts(path.as_ptr().cast::<u8>(), path.len() * 2) };
-		let status = unsafe { RegSetValueExW(key, PCWSTR::null(), None, REG_SZ, Some(bytes)) };
-		if status != WIN32_ERROR(0) {
-			return Err(registry_error(status));
-		}
-		let threading = wide("Both");
-		let bytes = unsafe { std::slice::from_raw_parts(threading.as_ptr().cast::<u8>(), threading.len() * 2) };
-		let status = unsafe { RegSetValueExW(key, PCWSTR(wide("ThreadingModel").as_ptr()), None, REG_SZ, Some(bytes)) };
-		if status != WIN32_ERROR(0) {
-			return Err(registry_error(status));
-		}
-		Ok(())
-	})();
-	let _ = unsafe { RegCloseKey(key) };
-	result
-}
-
-unsafe fn unregister_com(root: HKEY) -> Result<()> {
-	let key_path = wide(format!("Software\\Classes\\CLSID\\{}", CLSID_TEXT).as_str());
-	let status = unsafe { RegDeleteTreeW(root, PCWSTR(key_path.as_ptr())) };
-	if status != WIN32_ERROR(0) && status != windows::Win32::Foundation::ERROR_FILE_NOT_FOUND {
-		return Err(registry_error(status));
-	}
-	Ok(())
-}
-
-fn register_user(path: &[u16]) -> Result<()> {
-	unsafe { register_com(HKEY_CURRENT_USER, path) }
-}
-
-fn register_machine(path: &[u16]) -> Result<()> {
-	unsafe { register_com(HKEY_LOCAL_MACHINE, path) }
-}
-
-fn system_executable(name: &str) -> Result<Vec<u16>> {
-	let mut module = vec![0u16; 32_768];
-	let length = unsafe { GetSystemDirectoryW(Some(&mut module)) } as usize;
-	if length == 0 || length + name.encode_utf16().count() + 2 >= module.len() {
-		return Err(windows::core::Error::from_thread());
-	}
-	module.truncate(length);
-	module.push('\\' as u16);
-	module.extend(name.encode_utf16());
-	module.push(0);
-	Ok(module)
-}
-
-fn known_folder(folder: &GUID) -> Result<String> {
-	let path = unsafe { SHGetKnownFolderPath(folder, KNOWN_FOLDER_FLAG(0), None)? };
-	let mut length = 0;
-	unsafe {
-		while *path.0.add(length) != 0 {
-			length += 1;
-		}
-	}
-	let value = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(path.0, length) });
-	unsafe { CoTaskMemFree(Some(path.0.cast())) };
-	Ok(value)
-}
-
-fn elevate_registration(path: &[u16]) -> Result<()> {
-	// Never let an elevated process load the user-writable DLL. The trusted
-	// cmd.exe first copies it to an ACL-protected, unique ProgramData path, then
-	// reg.exe writes the COM registration without loading the DLL. A new name
-	// also lets updates proceed while Frame Server still has an older image.
-	let source = String::from_utf16_lossy(&path[..path.len().saturating_sub(1)]);
-	let directory = format!(r"{}\kixel.live\Studio\vcam", known_folder(&FOLDERID_ProgramData)?);
-	let destination = format!(r"{}\moq_studio_vcam-{}.dll", directory, unsafe { GetTickCount64() });
-	let reg = system_executable("reg.exe")?;
-	let reg = String::from_utf16_lossy(&reg[..reg.len().saturating_sub(1)]);
-	let icacls = system_executable("icacls.exe")?;
-	let icacls = String::from_utf16_lossy(&icacls[..icacls.len().saturating_sub(1)]);
-	if [
-		source.as_str(),
-		directory.as_str(),
-		destination.as_str(),
-		reg.as_str(),
-		icacls.as_str(),
-	]
-	.iter()
-	.any(|value| {
-		value
-			.chars()
-			.any(|character| matches!(character, '"' | '&' | '|' | '<' | '>' | '%'))
-	}) {
-		return Err(err(E_INVALIDARG));
-	}
-	let command = format!(
-		"/D /S /C \"(if not exist \"{}\" mkdir \"{}\") && \"{}\" \"{}\" /inheritance:r /grant:r \"*S-1-5-18:(OI)(CI)(F)\" \"*S-1-5-32-544:(OI)(CI)(F)\" \"*S-1-5-19:(OI)(CI)(RX)\" >NUL && del /f /q \"{}\\moq_studio_vcam-*.dll\" >NUL 2>NUL && copy /Y \"{}\" \"{}\" >NUL && \"{}\" ADD \"HKLM\\Software\\Classes\\CLSID\\{}\\InprocServer32\" /ve /t REG_SZ /d \"{}\" /f && \"{}\" ADD \"HKLM\\Software\\Classes\\CLSID\\{}\\InprocServer32\" /v ThreadingModel /t REG_SZ /d Both /f\"",
-		directory,
-		directory,
-		icacls,
-		directory,
-		directory,
-		source,
-		destination,
-		reg,
-		CLSID_TEXT,
-		destination,
-		reg,
-		CLSID_TEXT,
-	);
-	let module = system_executable("cmd.exe")?;
-	let verb = wide("runas");
-	let mut args = wide(&command);
-	let mut execute = SHELLEXECUTEINFOW {
-		cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-		fMask: SEE_MASK_NOCLOSEPROCESS,
-		lpVerb: PCWSTR(verb.as_ptr()),
-		lpFile: PCWSTR(module.as_ptr()),
-		lpParameters: PCWSTR(args.as_mut_ptr()),
-		nShow: SW_HIDE.0,
-		..Default::default()
-	};
-	unsafe {
-		ShellExecuteExW(&mut execute)?;
-	}
-	if execute.hProcess.is_invalid() {
-		return Err(windows::core::Error::from_hresult(E_ACCESSDENIED));
-	}
-	unsafe {
-		windows::Win32::System::Threading::WaitForSingleObject(
-			execute.hProcess,
-			windows::Win32::System::Threading::INFINITE,
-		);
-		let mut code = 1;
-		windows::Win32::System::Threading::GetExitCodeProcess(execute.hProcess, &mut code)?;
-		CloseHandle(execute.hProcess)?;
-		if code != 0 {
-			return Err(err(HRESULT::from_win32(code)));
-		}
-	}
-	Ok(())
-}
+#[path = "registration.rs"]
+mod registration;
+pub use registration::{DllRegisterServer, DllUnregisterServer, setup};
 
 /// Register and start the session-lifetime camera. HKCU is attempted before
 /// asking for elevation, so a per-user installation normally needs no UAC.
@@ -642,15 +457,11 @@ fn symbolic_link(camera: &IMFVirtualCamera) -> String {
 	if link.is_empty() { fallback } else { link }
 }
 
-pub fn open_camera(path: &[u16]) -> Result<Camera> {
+pub fn open_camera() -> Result<Camera> {
 	unsafe {
 		MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
 	}
-	let path = path.to_vec();
-	if let Err(error) = register_user(&path) {
-		tracing::warn!(?error, "per-user virtual-camera registration failed");
-	}
-	let create = || -> Result<Camera> {
+	let result = registration::activate(|| {
 		let name = wide(FRIENDLY_NAME);
 		let source = wide(CLSID_TEXT);
 		unsafe {
@@ -665,23 +476,7 @@ pub fn open_camera(path: &[u16]) -> Result<Camera> {
 			let id = symbolic_link(&camera);
 			Ok(Camera { inner: camera, id })
 		}
-	};
-	let result = match create() {
-		Ok(camera) => Ok(camera),
-		Err(error)
-			if matches!(
-				error.code(),
-				E_ACCESSDENIED | REGDB_E_CLASSNOTREG | windows::Win32::Foundation::CO_E_SERVER_EXEC_FAILURE
-			) =>
-		{
-			let _ = unsafe { unregister_com(HKEY_CURRENT_USER) };
-			match elevate_registration(&path) {
-				Ok(()) => create(),
-				Err(error) => Err(error),
-			}
-		}
-		Err(error) => Err(error),
-	};
+	});
 	if result.is_err() {
 		unsafe {
 			let _ = MFShutdown();
@@ -1422,25 +1217,6 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
 		S_OK
 	} else {
 		windows::Win32::Foundation::S_FALSE
-	}
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn DllRegisterServer() -> HRESULT {
-	match dll_path().and_then(|path| register_machine(&path)) {
-		Ok(()) => S_OK,
-		Err(error) => error.code(),
-	}
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn DllUnregisterServer() -> HRESULT {
-	if let Err(error) = unsafe { unregister_com(HKEY_CURRENT_USER) } {
-		return error.code();
-	}
-	match unsafe { unregister_com(HKEY_LOCAL_MACHINE) } {
-		Ok(()) => S_OK,
-		Err(error) => error.code(),
 	}
 }
 
