@@ -4011,6 +4011,8 @@ pub(crate) mod tests {
 			.await
 			.expect("the recording's catalog");
 		engine.recorder.close();
+		let stopping = engine.clone();
+		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
 		let files = done(&engine.recorder).await;
 		assert_eq!(files, [["soun", "vide"]]);
 		let stats = engine.stats.clone();
