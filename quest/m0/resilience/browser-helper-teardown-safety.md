@@ -14,8 +14,7 @@ Studio exit indefinitely.
 Non-goals: adding a blocking `Drop` on `browser::Helper`, fixing CEF audio
 packet channel bounds (owned by
 [Fix CEF audio channel-count OOB read in browser helper](/quest/m0/resilience/cef-audio-bounds.md)),
-or zero-copy ring buffering (owned by
-[Zero-copy CEF browser texture ring, non-blocking GPU completion, and shared-memory fallback](/quest/m0/perf/browser-zero-copy-ring.md)).
+or zero-copy ring buffering.
 
 ## Plan
 
@@ -55,4 +54,3 @@ Validation: `just ci` and `just render-sw` pass.
 ## Related
 
 - [Fix CEF audio channel-count OOB read in browser helper](/quest/m0/resilience/cef-audio-bounds.md) - sibling `browser/host.rs` safety fix
-- [Zero-copy CEF browser texture ring, non-blocking GPU completion, and shared-memory fallback](/quest/m0/perf/browser-zero-copy-ring.md) - future browser IPC redesign

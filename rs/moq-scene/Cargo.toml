@@ -29,7 +29,7 @@ pipewire = ["capture", "moq-video/pipewire", "moq-audio/pipewire"]
 # process, on Linux, macOS, and Windows. Off by default: the build downloads
 # the CEF runtime, or takes it from `CEF_PATH`, and compiles its C++ wrapper.
 # Without it, a browser source reports that this build cannot render web pages.
-cef = ["dep:cef", "dep:libc", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
+cef = ["dep:ash", "dep:objc2-metal", "dep:windows", "dep:cef", "dep:libc", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 
 # CEF's subprocesses on macOS, which run from helper apps of their own in the
 # app bundle rather than from the studio's executable.
@@ -76,15 +76,17 @@ wgpu = { workspace = true }
 
 # The helper process a browser source runs CEF in, and what the two say.
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
-# `accelerated_osr` copies the page's shared texture into the studio's device.
-cef = { version = "156.3", default-features = false, features = ["accelerated_osr"], optional = true }
+cef = { version = "156.3", default-features = false, optional = true }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 # The socket between them, and the helper's process group.
-rustix = { version = "1", features = ["fs", "net", "process", "stdio"] }
+memmap2 = "0.9"
+rustix = { version = "1", features = ["fs", "net", "process", "shm", "stdio"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# External DMA-BUF ownership transfers on wgpu-hal's Vulkan device.
+ash = { version = "0.38", optional = true }
 # Which GPU the X server runs on, which CEF paints on under X11. Pure Rust, and
 # 0.13 as the studio's hotkeys use.
 x11rb = { version = "0.13", features = ["dri3"] }
@@ -97,6 +99,8 @@ wayland-client = "0.31"
 libc = { version = "0.2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
+# Open a D3D11 shared texture on wgpu-hal's D3D12 device.
+windows = { version = "0.62", default-features = false, features = ["Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common"], optional = true }
 # The job object the helper runs in, the pipes it is started with, and the
 # texture handles duplicated out of it. The studio's release.
 windows-sys = { version = "0.61", features = [
@@ -104,6 +108,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_System_Console",
     "Win32_System_JobObjects",
+    "Win32_System_Memory",
     "Win32_System_Threading",
 ] }
 
@@ -111,6 +116,7 @@ windows-sys = { version = "0.61", features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 # A page's shared texture is an IOSurface, which reaches the studio only as a
 # Mach port, sent to a bootstrap service the studio checks in.
+objc2-metal = { version = "0.3", features = ["objc2-io-surface"], optional = true }
 mach2 = "0.6"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std"] }
 objc2-io-surface = { version = "0.3", default-features = false, features = ["std", "IOSurfaceRef", "libc", "objc2-core-foundation"] }

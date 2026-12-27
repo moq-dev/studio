@@ -1028,18 +1028,9 @@ version = "156.3.0+156.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "630eba7cb50b3cc5ee13ece8c922f36f72ace8a1db8e81b6f694b98c5cf373b1"
 dependencies = [
- "ash",
  "cef-dll-sys",
- "libc",
  "libloading 0.9.1",
  "objc2 0.6.5",
- "objc2-foundation 0.3.2",
- "objc2-io-surface",
- "objc2-metal 0.3.2",
- "thiserror 2.0.21",
- "tracing",
- "wgpu",
- "windows",
  "windows-sys 0.61.2",
 ]
 
@@ -4279,6 +4270,7 @@ name = "moq-scene"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "ash",
  "bytemuck",
  "bytes",
  "cef",
@@ -4290,6 +4282,7 @@ dependencies = [
  "kio",
  "libc",
  "mach2",
+ "memmap2",
  "moq-audio",
  "moq-mux",
  "moq-net",
@@ -4299,6 +4292,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
  "objc2-io-surface",
+ "objc2-metal 0.3.2",
  "postcard",
  "rustix 1.1.6",
  "serde",
@@ -4312,6 +4306,7 @@ dependencies = [
  "url",
  "wayland-client",
  "wgpu",
+ "windows",
  "windows-sys 0.61.2",
  "x11rb 0.13.2",
 ]
@@ -5233,7 +5228,6 @@ dependencies = [
  "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
- "objc2-foundation 0.3.2",
 ]
 
 [[package]]

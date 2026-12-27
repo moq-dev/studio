@@ -93,4 +93,3 @@ Implementation steps:
 
 - [feat(scene): browser sources on Windows](https://github.com/moq-dev/studio/pull/450) - draft PR that heavily edits `rs/moq-scene/src/browser/` and `rs/moq-scene/tests/browser.rs`; sequence this quest after `#450` lands
 - [Seal browser::Helper on engine shutdown and bound CEF helper teardown](/quest/m0/resilience/browser-helper-teardown-safety.md) - sibling `browser/host.rs` and `browser/run.rs` safety work
-- [Zero-copy CEF browser texture ring, non-blocking GPU completion, and shared-memory fallback](/quest/m0/perf/browser-zero-copy-ring.md) - open PR `#488` also edits `rs/moq-scene/src/browser/`

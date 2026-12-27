@@ -10,6 +10,7 @@
 //! bounded too.
 
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 use crate::collection::{Blend, Canvas, Crop, Filter, MaskMode, Rect, Rgba, Shape};
 use crate::compositor::FORMAT;
@@ -337,6 +338,8 @@ fn reach(sigma: f32) -> f32 {
 pub(crate) struct Picture {
 	view: wgpu::TextureView,
 	bind: wgpu::BindGroup,
+	/// A second quad in normalized view coordinates, before crop.
+	popup: Option<Arc<Input>>,
 	/// Its width and height in pixels.
 	size: (u32, u32),
 }
@@ -365,6 +368,27 @@ struct Input {
 	area: Area,
 	uv: [f32; 4],
 	valid: [f32; 4],
+}
+
+impl Input {
+	/// Map the visible popup through exactly the view's crop and pose.
+	fn popup(&self, bounds: &Area) -> Option<Self> {
+		let popup = self.picture.popup.as_ref()?;
+		let [x0, y0, x1, y1] = self.uv;
+		let crop = Area { x0, y0, x1, y1 };
+		if crop.is_empty() {
+			return None;
+		}
+		let [x0, y0, x1, y1] = crop.map([self.area.x0, self.area.y0, self.area.x1, self.area.y1], &popup.area);
+		let area = Area { x0, y0, x1, y1 };
+		let visible = area.intersect(bounds);
+		(!visible.is_empty()).then(|| Self {
+			picture: popup.picture.clone(),
+			area: visible,
+			uv: area.map(popup.uv, &visible),
+			valid: popup.valid,
+		})
+	}
 }
 
 /// Per-pixel filters waiting to run when an input is sampled.
@@ -666,7 +690,7 @@ impl Effects {
 		let stride = (size_of::<Uniform>() as u64).next_multiple_of(alignment);
 		Self {
 			canvas_pipeline: pipeline("fs_effect", FORMAT, over),
-			raster_pipeline: pipeline("fs_effect", RASTER, None),
+			raster_pipeline: pipeline("fs_effect", RASTER, over),
 			blend_pipeline: pipeline("fs_blend", FORMAT, None),
 			blur_pipeline: pipeline("fs_blur", RASTER, None),
 			shadow_pipeline: pipeline("fs_shadow", RASTER, None),
@@ -719,8 +743,35 @@ impl Effects {
 		Picture {
 			view,
 			bind,
+			popup: None,
 			size: (texture.width(), texture.height()),
 		}
+	}
+
+	/// Bind a browser popup separately. Moving or closing it never writes
+	/// the underlying view.
+	pub fn page(&self, texture: &wgpu::Texture, popup: Option<&crate::source::Popup>) -> Picture {
+		let mut picture = self.picture(texture);
+		if let Some(popup) = popup {
+			let rect = |origin: wgpu::Origin3d, texture: &wgpu::Texture| {
+				let (w, h) = (texture.width() as f32, texture.height() as f32);
+				Area {
+					x0: origin.x as f32 / w,
+					y0: origin.y as f32 / h,
+					x1: (origin.x + popup.size.width) as f32 / w,
+					y1: (origin.y + popup.size.height) as f32 / h,
+				}
+			};
+			let source = rect(popup.from, &popup.texture);
+			let uv = [source.x0, source.y0, source.x1, source.y1];
+			picture.popup = Some(Arc::new(Input {
+				picture: self.picture(&popup.texture),
+				area: rect(popup.to, texture),
+				uv,
+				valid: uv,
+			}));
+		}
+		picture
 	}
 
 	/// Upload a LUT's table.
@@ -897,6 +948,14 @@ impl Effects {
 		}
 		let clip = |index: usize| canvas.grow(margins[index].0, margins[index].1);
 
+		// A filter, shaped border or blend must see the two quads as one
+		// image. Group them in a pooled effect raster only in that case.
+		if input.picture.popup.is_some()
+			&& (!stages.is_empty() || !item.shape.is_square() || item.blend != Blend::Normal)
+		{
+			let region = area.intersect(&clip(0)).pixels()?;
+			input = self.group(frame, &input, region);
+		}
 		let mut bounds = area;
 		let mut segment = Segment::default();
 		// First, so a filter such as a shadow sees the shape.
@@ -920,7 +979,16 @@ impl Effects {
 								MaskMode::Alpha => 0.0,
 								MaskMode::Luminance => 1.0,
 							};
-							let picture = library.picture(source)?;
+							let mut picture = library.picture(source)?;
+							if picture.popup.is_some() {
+								let mask = Input {
+									picture,
+									area,
+									uv: UNIT,
+									valid: UNIT,
+								};
+								picture = self.group(frame, &mask, area).picture;
+							}
 							let op = Op {
 								kind: [Op::MASK, 0, 0, 0],
 								params: [mode, 0.0, 0.0, 0.0],
@@ -1038,6 +1106,17 @@ impl Effects {
 				extra: self.extra(segment.lut.as_ref(), segment.mask.as_ref(), None),
 				uniform,
 			});
+			if let Some(popup) = input.popup(bounds) {
+				let area = popup.area;
+				let mut uniform = self.uniform(&popup, &Segment::default(), item, &area);
+				uniform.rect = [x(area.x0), y(area.y0), x(area.x1), y(area.y1)];
+				frame.draw(Draw {
+					kind: Kind::Canvas,
+					input: popup.picture.bind,
+					extra: self.none.clone(),
+					uniform,
+				});
+			}
 			return;
 		}
 
@@ -1087,6 +1166,27 @@ impl Effects {
 			ops,
 			..Default::default()
 		}
+	}
+
+	/// Draw the page and its popup together before applying an effect to
+	/// both. The raster pass starts transparent, as for any other effect.
+	fn group(&mut self, frame: &mut Frame, input: &Input, region: Area) -> Input {
+		let segment = Segment::default();
+		let result = self.raster(frame, input, &segment, input.area, region);
+		if let Some(popup) = input.popup(&region.intersect(&input.area)) {
+			let mut uniform = self.uniform(&popup, &segment, &input.area, &popup.area);
+			uniform.rect = region.map(FULL, &popup.area);
+			let Some(Command::Pass { draws, .. }) = frame.rasters.last_mut() else {
+				unreachable!()
+			};
+			draws.push(Draw {
+				kind: Kind::Raster,
+				input: popup.picture.bind,
+				extra: self.none.clone(),
+				uniform,
+			});
+		}
+		result
 	}
 
 	/// `input` through `segment`, drawn into a raster covering `area`.

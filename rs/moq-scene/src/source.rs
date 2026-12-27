@@ -48,9 +48,17 @@ pub(crate) enum Picture {
 		not(any(target_os = "linux", target_os = "macos", windows)),
 		expect(dead_code, reason = "browser sources run on Linux, macOS, and Windows")
 	)]
-	Texture(wgpu::Texture),
+	Texture { view: wgpu::Texture, popup: Option<Popup> },
 	/// A LUT source's table, which is not drawn but looked up.
 	Lut(Cube),
+}
+
+/// The part of a page popup that lands on its view, in source pixels.
+pub(crate) struct Popup {
+	pub texture: wgpu::Texture,
+	pub from: wgpu::Origin3d,
+	pub to: wgpu::Origin3d,
+	pub size: wgpu::Extent3d,
 }
 
 /// The one picture a source holds for the compositor, and whether it cleared

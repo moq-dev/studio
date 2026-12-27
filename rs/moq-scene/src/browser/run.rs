@@ -14,12 +14,12 @@ use std::thread::JoinHandle;
 
 use moq_audio::bus::Live as Sound;
 
-use super::layers::{Gpu, Layers};
+use super::layers::{Gpu, Layers, Surface};
 use super::outbox::Commands;
 use super::protocol::{Area, Channel, Command, Event, Id, Layer, Open, Start};
 use super::{ARG, Helper, Page, Paint};
 use crate::Error;
-use crate::source::{Mailbox, Picture, Status};
+use crate::source::{Mailbox, Status};
 
 /// Run the page `open` describes until it fails or its helper stops,
 /// delivering pictures to `picture` and sound to `sound`. Dropping the future
@@ -138,33 +138,18 @@ impl Routes {
 		}
 	}
 
-	/// Take `texture`, painted the way `paint` says, as page `id`'s newest
-	/// `layer`, and show the page.
-	fn paint(&mut self, gpu: &Gpu, id: Id, layer: Layer, texture: wgpu::Texture, paint: Paint) {
-		let Some(route) = self.pages.get_mut(&id) else { return };
-		if layer == Layer::View {
-			route.page.state.lock().unwrap().paint = Some(paint);
-		}
-		route.layers.paint(layer, texture);
-		self.show(gpu, id);
-	}
-
 	/// Page `id`'s popup opened or moved to `area`, or closed.
-	fn place(&mut self, gpu: &Gpu, id: Id, area: Option<Area>) {
+	fn place(&mut self, id: Id, area: Option<Area>) {
 		let Some(route) = self.pages.get_mut(&id) else { return };
 		route.layers.place(area);
-		self.show(gpu, id);
+		self.show(id);
 	}
 
 	/// Show page `id`'s newest pictures, once it has painted.
-	fn show(&mut self, gpu: &Gpu, id: Id) {
+	fn show(&mut self, id: Id) {
 		let Some(route) = self.pages.get_mut(&id) else { return };
-		let texture = match route.layers.picture(gpu) {
-			Ok(Some(texture)) => texture,
-			Ok(None) => return,
-			Err(reason) => return self.end(id, reason),
-		};
-		route.picture.lock().unwrap().show(Picture::Texture(texture));
+		let Some(picture) = route.layers.picture() else { return };
+		route.picture.lock().unwrap().show(picture);
 		if !std::mem::replace(&mut route.live, true)
 			&& let Ok(mut status) = route.status.write()
 		{
@@ -386,6 +371,21 @@ impl Drop for Process {
 	}
 }
 
+/// Even if polling a lost device panics, the helper must see EOF. The
+/// reader holds another handle, so dropping the writer's channel alone
+/// would strand a paint waiting for an answer.
+struct Writer {
+	channel: Channel,
+	commands: Commands,
+}
+
+impl Drop for Writer {
+	fn drop(&mut self) {
+		self.channel.hang_up();
+		self.commands.stop();
+	}
+}
+
 /// Write the commands queued on the returned handle to `channel`, on a thread
 /// of its own, so a helper that stops reading blocks only that thread, never a
 /// sender holding the studio's state. The thread ends once the handle is
@@ -396,22 +396,20 @@ impl Drop for Process {
 /// end as the studio dying, and exits at once.
 fn writer(channel: Channel) -> std::io::Result<Commands> {
 	let commands = Commands::default();
-	let outbox = commands.clone();
+	let writer = Writer {
+		channel,
+		commands: commands.clone(),
+	};
 	std::thread::Builder::new()
 		.name("browser-commands".into())
 		.spawn(move || {
-			'write: while let Some(batch) = outbox.next() {
+			while let Some(batch) = writer.commands.next() {
 				for command in batch {
-					if channel.send(&command, &[]).is_err() {
-						// Such as a command too long to send: a helper the
-						// studio can no longer reach never keeps running
-						// unheard.
-						channel.hang_up();
-						break 'write;
+					if writer.channel.send(&command, &[]).is_err() {
+						return;
 					}
 				}
 			}
-			outbox.stop();
 		})?;
 	Ok(commands)
 }
@@ -509,7 +507,7 @@ struct Surfaces {
 
 #[cfg(windows)]
 impl Surfaces {
-	/// The studio's own handle on the texture the helper has as `handle`.
+	/// The studio's own handle on the texture or mapping the helper has as `handle`.
 	fn take(&self, handle: u64) -> Result<OwnedHandle, String> {
 		use std::os::windows::io::{AsRawHandle, FromRawHandle};
 
@@ -532,7 +530,7 @@ impl Surfaces {
 		};
 		if duplicated == 0 {
 			return Err(format!(
-				"cannot take the page's texture from the browser process: {}",
+				"cannot take the page's shared handle from the browser process: {}",
 				std::io::Error::last_os_error()
 			));
 		}
@@ -544,9 +542,9 @@ impl Surfaces {
 /// Deliver the helper's events until it exits or breaks the protocol, then
 /// stop it and every page still open, saying why.
 ///
-/// While the studio runs, only this thread kills the helper, and it is the one
-/// that copies each picture and waits for the copy, so it never kills the
-/// helper during one.
+/// A protocol error can end the helper while a GPU copy is in flight.
+/// The completion callback retains the studio's own reference to the
+/// imported image until the GPU finishes reading it.
 fn read(
 	gpu: &Gpu,
 	mut process: Process,
@@ -594,7 +592,6 @@ fn deliver(
 ) -> Result<(), String> {
 	use std::io::ErrorKind::*;
 
-	let Gpu { device, queue, .. } = gpu;
 	let fallback = routes.lock().unwrap().fallback.clone();
 
 	loop {
@@ -604,68 +601,80 @@ fn deliver(
 			Err(err) if matches!(err.kind(), BrokenPipe | ConnectionReset | UnexpectedEof) => return Ok(()),
 			Err(err) => return Err(format!("the browser process's channel: {err}")),
 		};
-		let (id, layer, texture, paint) = match event {
+		#[cfg(windows)]
+		drop(fds);
+		match event {
 			Event::Texture(id, layer, texture) => {
+				// Drain even a closed page's Mach port so the next event
+				// is still paired with its own surface.
 				#[cfg(target_os = "linux")]
-				let imported = super::import::texture(device, queue, &texture, fds);
+				let handle = Ok::<_, String>(fds);
 				#[cfg(windows)]
-				let imported = {
-					drop(fds);
-					surfaces
-						.take(texture.handle)
-						.and_then(|handle| super::import::texture(device, queue, &texture, handle))
-				};
+				let handle = surfaces.take(texture.handle);
 				#[cfg(target_os = "macos")]
-				let imported = {
-					drop(fds);
-					surfaces
-						.take()
-						.and_then(|surface| super::import::texture(device, queue, &texture, &surface))
-				};
-				(id, layer, imported, Paint::Gpu)
+				let handle = surfaces.take();
+				paint(routes, commands, id, layer, |surface| {
+					super::import::texture(gpu, commands, surface, &texture, handle?)?;
+					Ok(Paint::Gpu)
+				});
 			}
-			Event::Pixels {
-				page,
-				layer,
-				width,
-				height,
-				data,
-			} => (
-				page,
-				layer,
-				super::upload(device, queue, width, height, &data),
-				Paint::Cpu(fallback.clone()),
-			),
-			Event::Popup(id, area) => {
-				routes.lock().unwrap().place(gpu, id, area);
-				continue;
+			Event::Pixels(id, layer, pixels) => {
+				paint(routes, commands, id, layer, |surface| {
+					#[cfg(windows)]
+					let fds = pixels
+						.mapping
+						.map(|id| surfaces.take(id))
+						.transpose()?
+						.into_iter()
+						.collect();
+					surface.upload(gpu, &pixels, fds)?;
+					Ok(Paint::Cpu(fallback.clone()))
+				});
 			}
-			Event::Audio(id, samples) => {
-				routes.lock().unwrap().play(id, &samples);
-				continue;
-			}
-			Event::Copied(text) => {
-				routes.lock().unwrap().copied = Some(text);
-				continue;
-			}
-			Event::Failed(id, reason) => {
-				routes.lock().unwrap().end(id, reason);
-				continue;
-			}
+			Event::Popup(id, area) => routes.lock().unwrap().place(id, area),
+			Event::Audio(id, samples) => routes.lock().unwrap().play(id, &samples),
+			Event::Copied(text) => routes.lock().unwrap().copied = Some(text),
+			Event::Failed(id, reason) => routes.lock().unwrap().end(id, reason),
 			Event::Fatal(reason) => return Err(reason),
-		};
-		// The copy is done, so the helper may hand the source back to CEF,
-		// even for a page closed since, or once the helper was told to exit:
-		// it waits on it. A stopped writer lost the channel, which ends the
-		// helper; reading on until it has exited keeps it from blocking on a
-		// full channel.
-		commands.painted();
-		let mut routes = routes.lock().unwrap();
-		match texture {
-			Ok(texture) => routes.paint(gpu, id, layer, texture, paint),
-			Err(reason) => routes.end(id, reason),
 		}
 	}
+}
+
+/// Take the storage out while importing, so closing a page never waits
+/// on the GPU. Even a closed page owes an answer for the helper to proceed.
+fn paint(
+	routes: &Mutex<Routes>,
+	commands: &Commands,
+	id: Id,
+	layer: Layer,
+	update: impl FnOnce(&mut Surface) -> Result<Paint, String>,
+) {
+	let surface = routes
+		.lock()
+		.unwrap()
+		.pages
+		.get_mut(&id)
+		.map(|route| std::mem::take(route.layers.surface(layer)));
+	let Some(mut surface) = surface else {
+		commands.painted();
+		return;
+	};
+	let result = update(&mut surface);
+	// Only a successful GPU submission hands the answer to the callback.
+	if !matches!(result, Ok(Paint::Gpu)) {
+		commands.painted();
+	}
+	let mut routes = routes.lock().unwrap();
+	let paint = match result {
+		Ok(paint) => paint,
+		Err(reason) => return routes.end(id, reason),
+	};
+	let Some(route) = routes.pages.get_mut(&id) else { return };
+	*route.layers.surface(layer) = surface;
+	if layer == Layer::View {
+		route.page.state.lock().unwrap().paint = Some(paint);
+	}
+	routes.show(id);
 }
 
 #[cfg(test)]

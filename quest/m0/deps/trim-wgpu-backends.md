@@ -25,10 +25,6 @@ features).
   `"wgpu_no_default_features"` (opting back into only non-WebGL `egui-wgpu`
   features needed on desktop, such as `macos-window-resize-jitter-fix` on
   macOS).
-- Ensure `cef`'s `"accelerated_osr"` feature is removed from
-  `rs/moq-scene/Cargo.toml:103` (once `browser-zero-copy-ring` removes the last
-  `cef::osr_texture_import` caller; `cef/accelerated_osr` otherwise forces
-  `wgpu/default` in `cef` builds, including the macOS app bundle).
 - Align `Gpu::BACKENDS` in `rs/moq-studio/src/engine.rs:69-72` to the single
   native backend per OS (`VULKAN` on Linux, `METAL` on macOS, `DX12` on
   Windows).
@@ -44,4 +40,3 @@ features).
 
 - [Pin current moq](/quest/m0/pin-moq.md) - brings in [moq-dev/moq#14066](https://github.com/moq-dev/moq/pull/14066) (`wgpu` `default-features = false` in `moq/Cargo.toml`, closing [moq-dev/moq#14048](https://github.com/moq-dev/moq/issues/14048))
 - [Delete CPU background removal, Capture Gone Dark, and rune-fx shaders](/quest/m0/prune/drop-matte-dark-and-fx.md) - removes `rune-fx`, which enables `wgpu/{dx12,metal,vulkan}`
-- [Zero-copy CEF browser texture ring, non-blocking GPU completion, and shared-memory fallback](/quest/m0/perf/browser-zero-copy-ring.md) - replaces `cef::osr_texture_import::SharedTextureHandle::import_texture` so `cef`'s `accelerated_osr` feature (which enables `wgpu/default`) can be dropped

@@ -23,7 +23,7 @@ const SEND: SendFlags = SendFlags::NOSIGNAL;
 const SEND: SendFlags = SendFlags::empty();
 
 /// How every message is received: descriptors closed on exec, so no helper
-/// inherits another's. macOS has no such flag, and sends none.
+/// inherits another's. On macOS we set it on receipt instead.
 #[cfg(target_os = "linux")]
 const RECV: RecvFlags = RecvFlags::CMSG_CLOEXEC;
 #[cfg(not(target_os = "linux"))]
@@ -114,7 +114,11 @@ impl Channel {
 			)?;
 			for message in control.drain() {
 				if let RecvAncillaryMessage::ScmRights(received) = message {
-					fds.extend(received);
+					for fd in received {
+						#[cfg(target_os = "macos")]
+						rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
+						fds.push(fd);
+					}
 				}
 			}
 			if received.flags.contains(rustix::net::ReturnFlags::CTRUNC) {

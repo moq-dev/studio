@@ -64,6 +64,5 @@ Validation: `just ci` and `just render-sw` pass (plus
 ## Related
 
 - [Fix CEF audio channel-count OOB read in browser helper](/quest/m0/resilience/cef-audio-bounds.md) - also touches `browser/host.rs:on_audio_stream_packet`
-- [Zero-copy CEF browser texture ring, non-blocking GPU completion, and shared-memory fallback](/quest/m0/perf/browser-zero-copy-ring.md) - also touches `browser/` IPC and `protocol.rs`
 - [Play broadcast audio through moq_audio::playout](/quest/m0/audio-playout.md) - also uses `bus.positioned` in `rs/moq-scene/src/source.rs`
 - [Audio is layers](/quest/m0/ux/audio-layers.md) - also touches `rs/moq-scene/src/source.rs`

@@ -38,6 +38,8 @@ mod layers;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod outbox;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod pixels;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod protocol;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod run;
@@ -419,9 +421,8 @@ fn x11_gpu(info: &wgpu::AdapterInfo) -> Result<(), String> {
 pub enum Paint {
 	/// A shared texture, copied on the GPU.
 	Gpu,
-	/// Pixels in memory, uploaded every frame, and why: the fallback when the
-	/// studio's device, the session, or the page's GPU process cannot share
-	/// textures.
+	/// Pixels in shared memory, and why the page uses this fallback. The
+	/// studio uploads the whole first paint and then the changed rectangles.
 	Cpu(Arc<str>),
 }
 
@@ -590,56 +591,6 @@ pub struct Modifiers {
 	pub left: bool,
 	pub middle: bool,
 	pub right: bool,
-}
-
-/// The texture a page's pixels are uploaded to: premultiplied BGRA, as CEF
-/// paints, and a copy source for drawing a popup over the page.
-#[cfg_attr(
-	not(any(target_os = "linux", target_os = "macos", windows)),
-	expect(dead_code, reason = "browser sources run on Linux, macOS, and Windows")
-)]
-fn upload(
-	device: &wgpu::Device,
-	queue: &wgpu::Queue,
-	width: u32,
-	height: u32,
-	data: &[u8],
-) -> Result<wgpu::Texture, String> {
-	let limit = device.limits().max_texture_dimension_2d;
-	if width == 0 || height == 0 || width > limit || height > limit {
-		return Err(format!(
-			"a {width}x{height} page does not fit this GPU's {limit}px texture limit"
-		));
-	}
-	if data.len() != width as usize * height as usize * 4 {
-		return Err(format!("{} bytes is not a {width}x{height} picture", data.len()));
-	}
-	let size = wgpu::Extent3d {
-		width,
-		height,
-		depth_or_array_layers: 1,
-	};
-	let texture = device.create_texture(&wgpu::TextureDescriptor {
-		label: Some("moq-scene page"),
-		size,
-		mip_level_count: 1,
-		sample_count: 1,
-		dimension: wgpu::TextureDimension::D2,
-		format: wgpu::TextureFormat::Bgra8Unorm,
-		usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
-		view_formats: &[],
-	});
-	queue.write_texture(
-		texture.as_image_copy(),
-		data,
-		wgpu::TexelCopyBufferLayout {
-			offset: 0,
-			bytes_per_row: Some(width * 4),
-			rows_per_image: Some(height),
-		},
-		size,
-	);
-	Ok(texture)
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]

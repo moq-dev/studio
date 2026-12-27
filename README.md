@@ -1556,11 +1556,14 @@ monitor, needing no XWayland, or else
 the X one in `$DISPLAY`, when the X server runs on the studio's GPU, since
 CEF paints on the X server's there. On macOS it is copied from the IOSurface
 CEF paints, through Metal, and on Windows from the D3D11 texture CEF paints on
-the studio's GPU, through Direct3D 12. Every other source, every source on a
+the studio's GPU, through Direct3D 12. Studio alternates between two textures
+per page and returns the shared surface to CEF when the GPU finishes copying.
+The compositor draws an open popup over its page. Every other source, every source on a
 GPU that cannot import, and every still image delivers its frames from the
 CPU, which the compositor uploads. On Linux a browser source takes that path
 with no display at all too, and there renders its page in software, WebGL
-included, so a WebGL page runs slower.
+included, so a WebGL page runs slower. Software paints share memory with the
+studio, which uploads only the changed rectangles after the first paint.
 
 ## Hotkeys
 

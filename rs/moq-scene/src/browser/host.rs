@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 #[cfg(unix)]
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -17,6 +17,7 @@ use rustix::process::{Resource, Rlimit, Signal, getpid, getrlimit, kill_process_
 use super::outbox::Commands;
 #[cfg(windows)]
 use super::pipe::BorrowedFd;
+use super::pixels::Writer;
 use super::protocol::{Area, Channel, Command, Event, Format, Id, Layer, Open, Raster, Start, Texture};
 #[cfg(target_os = "linux")]
 use super::protocol::{Display, Plane};
@@ -74,7 +75,7 @@ struct Shared {
 	/// The command thread sends them for as long as the process lives.
 	/// Pictures are painted on the UI thread, one at a time, so one answer is
 	/// never another page's.
-	painted: Mutex<mpsc::Receiver<()>>,
+	painted: Mutex<Painted>,
 	accelerated: bool,
 	/// Whether CEF's own copy reaches the desktop's clipboard.
 	native_copy: bool,
@@ -84,21 +85,46 @@ struct Shared {
 	surfaces: Option<super::mach::Sender>,
 }
 
+struct Painted {
+	answers: mpsc::Receiver<()>,
+	/// At most the last software paint can still be in flight.
+	pending: bool,
+}
+
+impl Painted {
+	/// The answer to a preceding software paint never releases a GPU loan.
+	fn wait(&mut self, software: bool) -> Result<(), mpsc::RecvError> {
+		if self.pending {
+			self.answers.recv()?;
+		}
+		self.pending = software;
+		if !software {
+			self.answers.recv()?;
+		}
+		Ok(())
+	}
+}
+
 impl Shared {
 	fn send(&self, event: &Event, fds: &[BorrowedFd<'_>]) -> bool {
 		self.writer.lock().unwrap().send(event, fds).is_ok()
 	}
 
-	/// Send a picture and wait until the studio has copied it. CEF lends a
-	/// picture for its paint callback alone, so returning sooner would let it
-	/// paint over one still being copied.
+	/// The UI thread sends all paints in order. A software paint can
+	/// occupy the other slot while the studio stages the preceding one.
+	/// An accelerated paint must wait for its own GPU completion as well.
 	fn paint(&self, event: &Event, fds: &[BorrowedFd<'_>]) {
-		if self.send(event, fds) {
-			// A stop does not cut the wait short: the studio answers every
-			// picture until the helper exits. Once the studio is gone, the
-			// command thread ends the process.
-			let answer = self.painted.lock().unwrap().recv();
-			answer.expect("the command thread outlives every paint");
+		if !self.send(event, fds) {
+			exit_now();
+		}
+		if self
+			.painted
+			.lock()
+			.unwrap()
+			.wait(matches!(event, Event::Pixels(_, _, pixels) if pixels.can_defer()))
+			.is_err()
+		{
+			exit_now();
 		}
 	}
 }
@@ -108,6 +134,8 @@ struct Paged {
 	shared: Arc<Shared>,
 	id: Id,
 	open: Open,
+	view: Mutex<Writer>,
+	popup: Mutex<Writer>,
 }
 
 impl Paged {
@@ -156,7 +184,10 @@ fn serve() -> Result<(), String> {
 	let (painted_tx, painted) = mpsc::channel();
 	let shared = Arc::new(Shared {
 		writer: Mutex::new(writer),
-		painted: Mutex::new(painted),
+		painted: Mutex::new(Painted {
+			answers: painted,
+			pending: false,
+		}),
 		accelerated: matches!(start.raster, Raster::Gpu { .. }),
 		native_copy: start.raster.native_copy(),
 		#[cfg(target_os = "macos")]
@@ -347,6 +378,8 @@ fn commands(shared: Arc<Shared>, reader: Channel, painted: mpsc::Sender<()>, inb
 	if !inbox.up.load(Ordering::Acquire) {
 		exit_now();
 	}
+	// The UI thread may be lending a surface to the GPU. Stop is not
+	// permission to return it. Keep delivering answers until CEF exits.
 	post(move || {
 		apply(&shared, inbox.pending.take());
 		QUITTING.set(true);
@@ -358,7 +391,6 @@ fn commands(shared: Arc<Shared>, reader: Channel, painted: mpsc::Sender<()>, inb
 			close(id);
 		}
 	});
-	// Closing a page waits behind any paint, which waits for its answer.
 	loop {
 		match recv(&reader) {
 			Command::Painted => _ = painted.send(()),
@@ -432,7 +464,13 @@ fn open(shared: Arc<Shared>, id: Id, open: Open) {
 		..Default::default()
 	};
 	let url = CefString::from(open.url.as_str());
-	let paged = Arc::new(Paged { shared, id, open });
+	let paged = Arc::new(Paged {
+		shared,
+		id,
+		open,
+		view: Default::default(),
+		popup: Default::default(),
+	});
 	let mut client = HelperClient::new(
 		paged.clone(),
 		HelperRender::new(paged.clone()),
@@ -898,6 +936,7 @@ wrap_render_handler! {
 		// over it to it, so the studio sends input as for the page alone.
 		fn on_popup_show(&self, _browser: Option<&mut Browser>, show: ::std::os::raw::c_int) {
 			if show == 0 {
+				*self.page.popup.lock().unwrap() = Writer::default();
 				self.page.shared.send(&Event::Popup(self.page.id, None), &[]);
 			}
 		}
@@ -917,7 +956,7 @@ wrap_render_handler! {
 			&self,
 			_browser: Option<&mut Browser>,
 			type_: PaintElementType,
-			_dirty_rects: Option<&[Rect]>,
+			dirty_rects: Option<&[Rect]>,
 			buffer: *const u8,
 			width: ::std::os::raw::c_int,
 			height: ::std::os::raw::c_int,
@@ -926,18 +965,35 @@ wrap_render_handler! {
 			if buffer.is_null() || width <= 0 || height <= 0 {
 				return;
 			}
-			let len = width as usize * height as usize * 4;
-			// SAFETY: CEF hands over `width * height` BGRA pixels, valid for
-			// this call.
-			let data = unsafe { std::slice::from_raw_parts(buffer, len) }.to_vec();
-			let event = Event::Pixels {
-				page: self.page.id,
-				layer,
-				width: width as u32,
-				height: height as u32,
-				data,
+			let (width, height) = (width as u32, height as u32);
+			if width > super::MAX_SIDE || height > super::MAX_SIDE {
+				self.page.fail(format!("oversized {width}x{height} browser paint"));
+				return;
+			}
+			// SAFETY: CEF hands over width * height BGRA pixels for this call.
+			let data = unsafe { std::slice::from_raw_parts(buffer, width as usize * height as usize * 4) };
+			let dirty = dirty_rects.unwrap_or_default().iter().map(|rect| Area {
+				x: rect.x,
+				y: rect.y,
+				width: rect.width as u32,
+				height: rect.height as u32,
+			}).collect();
+			let writer = match layer {
+				Layer::View => &self.page.view,
+				Layer::Popup => &self.page.popup,
 			};
-			self.page.shared.paint(&event, &[]);
+			match writer.lock().unwrap().write(width, height, data, dirty) {
+				Ok((pixels, fd)) => {
+					#[cfg(unix)]
+					let descriptor = fd.as_ref().map(AsFd::as_fd);
+					#[cfg(windows)]
+					let descriptor = None;
+					self.page.shared.paint(&Event::Pixels(self.page.id, layer, pixels), descriptor.as_slice());
+					// Keep a Windows mapping handle open until it has been duplicated.
+					drop(fd);
+				}
+				Err(reason) => self.page.fail(reason),
+			}
 		}
 
 		fn on_accelerated_paint(
@@ -950,6 +1006,11 @@ wrap_render_handler! {
 			let (Some(info), Some(layer)) = (info, layer(type_)) else {
 				return;
 			};
+			// Returning to software later needs a fresh baseline.
+			match layer {
+				Layer::View => *self.page.view.lock().unwrap() = Writer::default(),
+				Layer::Popup => *self.page.popup.lock().unwrap() = Writer::default(),
+			}
 			let format = match info.format {
 				ColorType::RGBA_8888 => Format::Rgba,
 				ColorType::BGRA_8888 => Format::Bgra,
@@ -1449,3 +1510,6 @@ mod mac {
 		Ok(NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, &reason))
 	}
 }
+
+#[cfg(test)]
+mod test;

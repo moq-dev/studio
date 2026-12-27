@@ -25,9 +25,8 @@ pub(crate) use super::socket::Channel;
 #[cfg(unix)]
 pub(crate) const MAX_PLANES: usize = 4;
 
-/// The longest message either side accepts: the largest page's pixels, with
-/// room for the rest of the message. Bounds what a misbehaving peer can make
-/// the other allocate.
+/// Preserve the wire limit for large data URLs and clipboard messages.
+/// Pixel payloads live in shared memory, never in the postcard.
 pub(crate) const MAX_MESSAGE: usize = (super::MAX_SIDE * super::MAX_SIDE * 4) as usize + 1024;
 
 /// A page's number, unique among those one helper opens.
@@ -142,15 +141,8 @@ pub(crate) enum Event {
 	/// A page painted a layer into a shared texture. Valid until the studio
 	/// answers [`Command::Painted`].
 	Texture(Id, Layer, Texture),
-	/// A page painted `layer` into memory: `width * height` premultiplied
-	/// BGRA pixels, tightly packed.
-	Pixels {
-		page: Id,
-		layer: Layer,
-		width: u32,
-		height: u32,
-		data: Vec<u8>,
-	},
+	/// The first update for a size carries its shared memory descriptor.
+	Pixels(Id, Layer, Pixels),
 	/// A page's popup opened or moved to this area of its view, or closed.
 	Popup(Id, Option<Area>),
 	/// Interleaved samples at the [`Open`] rate and channel count.
@@ -183,6 +175,20 @@ pub(crate) struct Area {
 	pub y: i32,
 	pub width: u32,
 	pub height: u32,
+}
+
+/// The changed premultiplied BGRA pixels in one half of a double buffer.
+/// Each slot has the full page stride. Only the named rectangles are valid.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Pixels {
+	pub width: u32,
+	pub height: u32,
+	/// A Windows pipe cannot carry handles. Duplicate this one out of
+	/// the helper before answering the first paint of a new mapping.
+	#[cfg(windows)]
+	pub mapping: Option<u64>,
+	pub second: bool,
+	pub dirty: Vec<Area>,
 }
 
 /// A shared texture's layout, CEF's `cef_accelerated_paint_info_t` minus what
@@ -254,14 +260,7 @@ mod tests {
 	#[test]
 	fn a_large_message_arrives_whole() {
 		let (studio, helper) = Channel::pair().unwrap();
-		let data: Vec<u8> = (0..1920 * 1080 * 4).map(|i| i as u8).collect();
-		let sent = Event::Pixels {
-			page: 1,
-			layer: Layer::View,
-			width: 1920,
-			height: 1080,
-			data,
-		};
+		let sent = Event::Copied("x".repeat(1920 * 1080 * 4));
 		let sender = {
 			let sent = sent.clone();
 			std::thread::spawn(move || helper.send(&sent, &[]).unwrap())

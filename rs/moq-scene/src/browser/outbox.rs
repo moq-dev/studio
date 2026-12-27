@@ -71,6 +71,9 @@ struct Outbox {
 	owed: Vec<(Id, Input)>,
 	/// Answers owed for pictures copied.
 	painted: usize,
+	/// The one outstanding CEF loan. The command writer drives callbacks
+	/// even when the compositor is idle or has stopped drawing.
+	poll: Option<wgpu::Device>,
 	/// Open pages to close.
 	closes: Vec<Id>,
 	/// Whether the helper is to exit, after everything else.
@@ -123,12 +126,26 @@ impl Commands {
 		self.push(|outbox| _ = outbox.rates.insert(id, rate))
 	}
 
-	/// Answer the picture the helper waits on, even once it was told to exit:
-	/// CEF keeps a picture until its answer, so none is reused mid-copy.
+	#[cfg(any(feature = "cef", test))]
+	pub(crate) fn copying(&self, device: &wgpu::Device) {
+		let (outbox, ready) = &*self.0;
+		let mut outbox = outbox.lock().unwrap();
+		debug_assert!(outbox.poll.is_none());
+		if !outbox.stopped {
+			outbox.poll = Some(device.clone());
+			ready.notify_one();
+		}
+	}
+
+	/// Answer the picture the helper waits on.
 	pub(crate) fn painted(&self) {
 		let (outbox, ready) = &*self.0;
-		outbox.lock().unwrap().painted += 1;
-		ready.notify_one();
+		let mut outbox = outbox.lock().unwrap();
+		outbox.poll = None;
+		if !outbox.stopped {
+			outbox.painted += 1;
+			ready.notify_one();
+		}
 	}
 
 	/// Queue input for page `id`. Past the backlog, or behind an owed release,
@@ -162,7 +179,9 @@ impl Commands {
 	/// Stop taking commands, so [`next`](Self::next) returns `None`.
 	pub(crate) fn stop(&self) {
 		let (outbox, ready) = &*self.0;
-		outbox.lock().unwrap().stopped = true;
+		let mut outbox = outbox.lock().unwrap();
+		outbox.stopped = true;
+		outbox.poll = None;
 		ready.notify_all();
 	}
 
@@ -174,11 +193,30 @@ impl Commands {
 			if outbox.stopped {
 				return None;
 			}
+			if let Some(device) = outbox.poll.clone() {
+				// Poll before taking input so even a continuously busy writer
+				// makes progress. Poll can call painted(), which takes this lock.
+				drop(outbox);
+				device.poll(wgpu::PollType::Poll).expect("nonblocking browser GPU poll");
+				outbox = self.0.0.lock().unwrap();
+				if outbox.stopped {
+					return None;
+				}
+			}
 			let batch = outbox.take();
 			if !batch.is_empty() {
 				return Some(batch);
 			}
-			outbox = ready.wait(outbox).unwrap();
+			if outbox.poll.is_some() {
+				// Park for one millisecond (the minimum nonzero millisecond
+				// timer tick), interruptible by commands or GPU completion.
+				outbox = ready
+					.wait_timeout(outbox, std::time::Duration::from_millis(1))
+					.unwrap()
+					.0;
+			} else {
+				outbox = ready.wait(outbox).unwrap();
+			}
 		}
 	}
 

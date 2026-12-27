@@ -102,7 +102,3 @@ runs under `--features cef`), `cargo tree` checks confirming no
 
 - linux - verifies Linux `zbus`/`cef`-gating/`just ci`
 - nix - verifies `flake.nix` evaluation after devShell trim
-
-## Related
-
-- [Replace full-frame postcard pixel copies with shared memory](/quest/m0/perf/browser-zero-copy-ring.md) - once pixel payloads leave the browser socket, `postcard` can also be reconsidered

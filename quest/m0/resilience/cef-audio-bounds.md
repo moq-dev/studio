@@ -6,9 +6,7 @@
 when CEF delivers fewer audio channels than requested in
 `on_audio_stream_packet`.
 
-Non-goals: rewriting CEF GPU texture import or shared-memory fallback (owned
-by
-[Zero-copy CEF browser texture ring, non-blocking GPU completion, and shared-memory fallback](/quest/m0/perf/browser-zero-copy-ring.md)).
+Non-goals: rewriting CEF GPU texture import or shared-memory fallback.
 
 ## Plan
 
@@ -43,7 +41,3 @@ Implementation steps:
 
 Validation: `just ci` and `just render-sw` pass (plus
 `cargo check -p moq-scene --features cef` where CEF is installed).
-
-## Related
-
-- [Zero-copy CEF browser texture ring, non-blocking GPU completion, and shared-memory fallback](/quest/m0/perf/browser-zero-copy-ring.md) - touches the same `browser/` module

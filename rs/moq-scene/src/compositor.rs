@@ -315,6 +315,7 @@ struct Layer {
 	/// The newest picture as the source delivered it, and whether it is newer
 	/// than what `picture` shows or `matte` started on.
 	raw: Option<wgpu::Texture>,
+	popup: Option<source::Popup>,
 	fresh: bool,
 	/// Whether the source cleared its picture since `matte` last looked, such
 	/// as a media source stopped or played again, so nothing from before may
@@ -346,6 +347,7 @@ impl Layer {
 	fn clear(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
 		self.cleared = true;
 		self.raw = None;
+		self.popup = None;
 		self.fresh = true;
 		if let Some(probe) = &mut self.probe {
 			*probe = Probe::new(device, queue);
@@ -369,7 +371,7 @@ impl Layer {
 				return;
 			}
 			self.fresh = false;
-			self.picture = self.raw.as_ref().map(|raw| effects.picture(raw));
+			self.picture = self.raw.as_ref().map(|raw| effects.page(raw, self.popup.as_ref()));
 			return;
 		}
 
@@ -392,7 +394,7 @@ impl Layer {
 			Err(err) => Some(err.clone()),
 			Ok(matte) => match matte.finish() {
 				Some(Ok(cut)) => {
-					self.picture = Some(effects.picture(cut));
+					self.picture = Some(effects.page(cut, self.popup.as_ref()));
 					None
 				}
 				Some(Err(err)) => Some(err.to_string()),
@@ -974,6 +976,7 @@ impl Compositor {
 					source: source.clone(),
 					renderer: None,
 					raw: None,
+					popup: None,
 					fresh: false,
 					cleared: false,
 					matte: None,
@@ -1057,6 +1060,7 @@ impl Compositor {
 		// Every picture lands premultiplied, so scaling it mixes no
 		// transparent texel's color: a page arrives so, moq-video renders
 		// a frame opaque, and a still or text is premultiplied here.
+		layer.popup = None;
 		let texture = match picture {
 			source::Picture::Frame(frame) => {
 				let renderer = match layer.renderer.as_mut() {
@@ -1078,7 +1082,10 @@ impl Compositor {
 				premultiply(&mut pixels);
 				upload(&self.device, &self.queue, size, &pixels)
 			}
-			source::Picture::Texture(texture) => Ok(texture),
+			source::Picture::Texture { view, popup } => {
+				layer.popup = popup;
+				Ok(view)
+			}
 			source::Picture::Lut(cube) => {
 				layer.lut = Some(self.effects.lut(&cube));
 				return;
@@ -3710,6 +3717,7 @@ mod tests {
 			source: Source::Camera { id: None },
 			renderer: None,
 			raw: Some(raw.clone()),
+			popup: None,
 			fresh: true,
 			cleared: false,
 			matte: None,
@@ -3759,6 +3767,7 @@ mod tests {
 			source: Source::Camera { id: None },
 			renderer: None,
 			raw: Some(raw.clone()),
+			popup: None,
 			fresh: true,
 			cleared: false,
 			matte: None,
@@ -3809,6 +3818,7 @@ mod tests {
 			source: Source::Replay,
 			renderer: None,
 			raw: Some(picture(256, 144)),
+			popup: None,
 			fresh: true,
 			cleared: false,
 			matte: None,
