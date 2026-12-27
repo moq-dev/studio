@@ -18,6 +18,7 @@ pub fn suffix(codec: &hang::catalog::VideoCodec) -> Result<&'static str, Error> 
 	match codec {
 		hang::catalog::VideoCodec::H264(_) => Ok(".avc3"),
 		hang::catalog::VideoCodec::H265(_) => Ok(".hev1"),
+		hang::catalog::VideoCodec::AV1(_) => Ok(".av01"),
 		other => Err(Error::Unsupported(format!(
 			"{other} is not a codec the studio publishes"
 		))),

@@ -24,6 +24,7 @@ mod autosave;
 #[cfg(unix)]
 mod control;
 mod controls;
+mod destinations;
 mod devices;
 mod engine;
 mod feed;
@@ -42,6 +43,7 @@ mod probe;
 mod recent;
 mod record;
 mod recording_name;
+mod sharing;
 #[cfg(test)]
 mod shots;
 mod show;

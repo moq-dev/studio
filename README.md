@@ -3,7 +3,8 @@
 `moq-studio` is a native streaming studio for Linux, macOS, and Windows. It
 composes cameras, screens, windows, images, colors, text, web pages,
 and broadcasts from a relay into scenes on the GPU, mixes their audio, and publishes the result to a
-[MoQ](https://github.com/moq-dev/moq) relay. It is early.
+[MoQ](https://github.com/moq-dev/moq) relay, and to any number of
+[RTMP and WHIP servers](#more-destinations) beside it. It is early.
 
 Each [release](https://github.com/moq-dev/studio/releases) includes
 `SHA256SUMS` with the SHA-256 digest of each package. To verify that a download
@@ -47,7 +48,7 @@ the download as above, then choose **More info**, **Run anyway**. Run a newer
 installer to upgrade. Close Studio first, since neither the installer nor the
 uninstaller runs while it is open. Uninstalling from Settings, Apps leaves
 your recordings, your shows and settings in `%APPDATA%\moq-studio`, and your
-relay tokens in the Credential Manager. The package has no browser sources.
+relay tokens and stream keys in the Credential Manager. The package has no browser sources.
 Run it from a terminal with the flags below as
 `"%LOCALAPPDATA%\Programs\moq-studio\moq-studio.exe"` in `cmd`, or
 `& "$env:LOCALAPPDATA\Programs\moq-studio\moq-studio.exe"` in PowerShell.
@@ -504,7 +505,9 @@ the encoder keeps up with the canvas (timed over a short burst of moving
 frames, keeping up when a frame takes at most three quarters of its period),
 and whether the relay connection can carry the stream. A show going out in both formats
 times both encoders at once, each its own picture, and needs two videos'
-bitrate. The check runs again whenever the canvas, the relays, a token, or
+bitrate. Each [RTMP or WHIP server](#more-destinations) switched on adds its own
+upload, sound included. The check runs again whenever the canvas, the relays, a
+token, those servers, or
 the network path changes (a relay's session reconnecting), never on a timer,
 and its result stays quiet in the health dot unless it fails.
 
@@ -525,7 +528,8 @@ and its result stays quiet in the health dot unless it fails.
   once.
 
 The popover also shows each relay and its state, such as *Connected, 18 ms
-away*. Going live dials each relay, failing with why if none answers within
+away*, and each RTMP and WHIP server with a switch, and its button counts
+them all, such as **Go live to 3**. Going live dials each relay, failing with why if none answers within
 15 seconds, then opens the program's encoders and announces its broadcast.
 Each time on air is a broadcast of its own. On air, the live control is the
 clock; click it to see the redacted relay and broadcast path, which **Copy**
@@ -544,6 +548,8 @@ meant to be shared:
 - **Relay**, the one the stream goes to, and its **Token**. A token goes only
   to the address it was typed beside: editing the address clears it.
 - **Broadcast name**, the path on the relays, `studio` until set.
+- **More destinations**, the RTMP and WHIP servers it goes to beside the relay
+  (see [below](#more-destinations)).
 - Under **Advanced**, which says what it holds while closed:
   - **Failover relay** and its token: a second relay the same broadcast goes
     to.
@@ -566,9 +572,49 @@ you go live. A new relay or token is followed for broadcast sources and
 guests at once off air, and once the stream ends on air. The recordings
 folder (Settings, Recording) and the guests' room (Settings, Guests) are kept
 in the same file, as `recordings`, `room`, `room_key`, `join_page`, and
-`guest_expiry`. Studio reads the file as the show opens
+`guest_expiry`, and so are the RTMP and WHIP servers, as `destinations`. Studio reads the file as the show opens
 and replaces it as you change a setting, so edit it by hand only while the
 show is closed.
+
+### More destinations
+
+The show can go live to any number of RTMP, RTMPS, and WHIP servers along with
+its relay, all at once. **RTMP** or **WHIP** in Settings, Destinations adds one:
+
+- **Server address** and **Stream key** for RTMP. An address pasted with its key
+  on the end is split. A WHIP server has one **Address**, all of which is kept
+  as a secret, so the window and the stream file show only its host. A server
+  that wants a bearer token beside its address does not work yet.
+- **Quality**, a size, frame rate, and bitrate that common servers take, from
+  720p30 at 3 Mb/s to 1080p60 at 6 Mb/s, each with a keyframe every two seconds
+  and a constant bitrate. **Adjust** changes any of them, and the codec: H.264
+  unless you pick HEVC or AV1 for a server that says it takes them.
+- **Picture**, with **Both formats** on or a show with a portrait picture:
+  landscape, or portrait, which waits until the show has one.
+
+The sound is Opus. Many RTMP servers still take only AAC, which the studio does
+not encode yet, so check that yours takes Opus.
+
+Its switch, there and in the Go live popover, says whether going live sends to
+it. A show must still have a relay to go live, and a server never holds that up:
+each is dialed once the stream is live, and one that cannot be reached is
+dialed again until it can. One that refuses the stream before it ever took any,
+such as for a wrong key, is not: it says why in the health dot and in Settings,
+and is tried again once you change it, or switch it off and on. On air, adding,
+changing, switching, or removing one applies at once, and leaves the rest alone.
+A server that stops reading drops its own frames only.
+
+Servers with the same quality and picture share one encoder, and it runs only
+while one of them reads it. A picture of another shape than the canvas gets
+black bars rather than stretching. The frame rate is at most the canvas's. A
+constant bitrate is held by spending more on easy pictures, so a still one can
+still come in under it, and NVENC only caps it.
+
+Keys are in the system's credential store, like tokens, and removing a
+destination forgets its key. If the store cannot be read while on air, such as
+once it is locked, each server goes on with the key it had. Two shows whose stream files are copies of each
+other name the same keys, so removing a destination from one forgets its key for
+both.
 
 ### Settings
 
@@ -580,13 +626,15 @@ closes it.
 | Pane | Use it to |
 | --- | --- |
 | Show | Pick the canvas size as 720p, 1080p, 1440p, or 4K, with the upload each wants, or **Custom** for exact numbers, and the frame rate as 30, 60, or **Custom**. With **Both formats** on, pick the format, landscape or portrait, which swaps the canvas's sides, and **Both at once**, which sends a portrait picture beside a landscape one (see [Both formats at once](#both-formats-at-once)), the canvas size then covering both pictures. Saved in the scene file, and undone like any edit. |
-| Destinations | Set the relay, its token, and the broadcast's name, and under **Advanced** the failover relay and on demand (see [Destinations](#destinations)), and turn the program's [virtual camera](#virtual-camera) on. |
+| Destinations | Set the relay, its token, and the broadcast's name, add [RTMP and WHIP servers](#more-destinations), and under **Advanced** the failover relay and on demand (see [Destinations](#destinations)), and turn the program's [virtual camera](#virtual-camera) on. |
 | Recording | Change or open the recordings folder, and pick the picture a recording holds, and its audio scene with **Audio scenes & routes** on, and whether each source records a file of its own too (see [Recording](#recording)). |
 | Hotkeys | Bind keys to go live, end the stream, cut to safety, record, take scenes, and mute sounds (see [Hotkeys](#hotkeys)). |
 | Guests | With **Guest rooms** on, set the room guests join, its key, the join page, and how long a link lasts (see [Guests](#guests)). |
 
 On air, a new canvas size or frame rate
-asks before it applies, since the video pauses while the new encoders open.
+asks before it applies, since the video pauses while the new encoders open. A
+new frame rate also reconnects each RTMP or WHIP server whose own changes with
+it, and the question says how many.
 The encoders themselves, the sessions open, and each one's work are in the
 [Health](#health) window.
 

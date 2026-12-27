@@ -150,6 +150,12 @@ impl Collection {
 		self.portrait.then(|| self.canvas.turned())
 	}
 
+	/// Whether the show has a picture taller than wide: its portrait one, or
+	/// its only one.
+	pub fn is_tall(&self) -> bool {
+		self.portrait || self.canvas.height > self.canvas.width
+	}
+
 	/// The canvas `format`'s picture is drawn on: the program's, or turned.
 	pub fn canvas_of(&self, format: Format) -> Canvas {
 		match format {

@@ -646,6 +646,13 @@ impl Panels {
 	/// Ask before a change that restarts encoders applies on air.
 	fn confirm_restart(&mut self, ctx: &egui::Context) {
 		let Some(restart) = self.restart.clone() else { return };
+		let (Restart::Canvas(next) | Restart::Landscape(next)) = &restart;
+		let (framerate, tall) = {
+			let state = self.engine.state.lock().unwrap();
+			(state.collection().canvas.framerate, state.collection().is_tall())
+		};
+		let servers = self.controls.stream.lock().unwrap().saved().destinations.clone();
+		let reconnects = destinations::reconnects(&servers, tall, framerate, next.framerate);
 		let what = match &restart {
 			Restart::Canvas(canvas) => format!(
 				"The program goes to {}x{} at {} fps.",
@@ -665,6 +672,10 @@ impl Panels {
 				"{what} You are on air, so the video pauses while the new encoders open, and viewers \
 				 switch to the new renditions."
 			));
+			if let Some(reconnects) = reconnects {
+				ui.add_space(6.0);
+				ui.label(reconnects);
+			}
 			ui.add_space(12.0);
 			ui.horizontal(|ui| {
 				apply = ui.button("Restart it").clicked();
