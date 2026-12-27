@@ -526,10 +526,7 @@ impl Shared {
 		// encoder. On-demand destinations should open it only for a viewer. A
 		// regular destination keeps it running while it is live.
 		self.private.set_forced(!self.on_demand || watched);
-		self.private
-			.video
-			.watched
-			.store(recording || watched, Ordering::Relaxed);
+		self.private.video.watched.store(watched, Ordering::Relaxed);
 		if watched && self.private.control().is_none() {
 			self.private.request_retry();
 		}
