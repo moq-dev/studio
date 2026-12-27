@@ -27,13 +27,13 @@ const MAX_DELAY: Duration = Duration::from_secs(2);
 /// The program broadcast the recorder subscribes to.
 pub struct Inputs {
 	pub program: moq_mux::Source,
-	pub video_failed: Arc<AtomicBool>,
+	pub video_failed: kio::Consumer<bool>,
 }
 
 /// Records the program into one file at a time.
 pub struct Recorder {
 	program: moq_mux::Source,
-	video_failed: Arc<AtomicBool>,
+	video_failed: kio::Consumer<bool>,
 	dir: Mutex<PathBuf>,
 	name: String,
 	runtime: tokio::runtime::Handle,
@@ -132,7 +132,7 @@ impl Recorder {
 		Self::new(
 			Inputs {
 				program: source,
-				video_failed: Arc::default(),
+				video_failed: kio::Producer::default().consume(),
 			},
 			dir,
 			Path::new("show.toml"),
@@ -287,7 +287,7 @@ fn create(dir: &Path, show: &Show<'_>, stamp: &str) -> anyhow::Result<(PathBuf, 
 #[derive(Clone)]
 struct Run {
 	program: moq_mux::Source,
-	video_failed: Arc<AtomicBool>,
+	video_failed: kio::Consumer<bool>,
 	stop: watch::Sender<bool>,
 	close: watch::Sender<bool>,
 	dir: PathBuf,
@@ -395,7 +395,8 @@ impl Run {
 			last: None,
 			replaced: replaced.clone(),
 			closing: close.clone(),
-			video_failed: self.video_failed.clone(),
+			video_failed: self.video_failed.clone().into(),
+			pending: None,
 		};
 		let mut replaced_signal = replaced.subscribe();
 		let mut export = mp4::Export::new(self.program.clone(), listing).with_delay(
@@ -497,7 +498,8 @@ struct Listing {
 	last: Option<hang::Catalog>,
 	replaced: watch::Sender<bool>,
 	closing: watch::Receiver<bool>,
-	video_failed: Arc<AtomicBool>,
+	video_failed: kio::Watch<bool>,
+	pending: Option<moq_json::Timed<hang::Catalog>>,
 }
 
 impl Stream for Listing {
@@ -509,7 +511,12 @@ impl Stream for Listing {
 		}
 		let closing = *self.closing.borrow();
 		loop {
-			let snapshot =
+			let snapshot = if self.pending.is_some() {
+				match self.video_failed.poll(waiter, |failed| Poll::Ready(**failed)) {
+					Poll::Ready(Ok(true)) | Poll::Ready(Err(_)) => self.pending.take(),
+					Poll::Ready(Ok(false)) | Poll::Pending => return Poll::Pending,
+				}
+			} else {
 				match self.catalog.poll_next(waiter) {
 					Poll::Ready(snapshot) => snapshot?,
 					Poll::Pending => {
@@ -521,7 +528,8 @@ impl Stream for Listing {
 						}
 						return Poll::Pending;
 					}
-				};
+				}
+			};
 			let Some(moq_json::Timed { value: listing, at }) = snapshot else {
 				return Poll::Ready(Ok(None));
 			};
@@ -539,7 +547,11 @@ impl Stream for Listing {
 				// interval while the new video probe runs. Keep waiting so a
 				// crash cannot make the continued file permanently audio-only.
 				// Accept audio alone only after the probe has reported failure.
-				if !self.video_failed.load(Ordering::Acquire) {
+				if matches!(
+					self.video_failed.poll(waiter, |failed| Poll::Ready(**failed)),
+					Poll::Ready(Ok(false)) | Poll::Pending
+				) {
+					self.pending = Some(moq_json::Timed::new(listing, at));
 					continue;
 				}
 			}

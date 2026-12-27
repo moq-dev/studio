@@ -416,6 +416,7 @@ pub(super) struct Shared {
 	grant: String,
 	active: bool,
 	bitrate: Option<bandwidth::Rate>,
+	half_ceiling: Option<bandwidth::Rate>,
 	has_half: bool,
 	retry_requested: bool,
 }
@@ -468,6 +469,7 @@ impl Shared {
 		self.enabled = false;
 		self.active = true;
 		self.bitrate = None;
+		self.half_ceiling = lower;
 		self.has_half = lower.is_some();
 		self.retry_requested = false;
 		Ok(())
@@ -613,7 +615,15 @@ impl Lines {
 	/// program line queues the encoded frame.
 	pub fn feed_shared(&mut self) {
 		if let Some(shared) = &mut self.shared {
-			shared.has_half = self.main.has_role(Role::Half);
+			let has_half = self.main.has_role(Role::Half);
+			if has_half != shared.has_half {
+				if has_half {
+					shared.gate.set_lower(shared.half_ceiling);
+				} else {
+					shared.gate.alone();
+				}
+				shared.has_half = has_half;
+			}
 		}
 		if let Some(shared) = &mut self.shared {
 			shared.feed();
@@ -871,7 +881,7 @@ impl Engine {
 			shared: true,
 			recording_watched: self.program.recording_video.recording_watched.clone(),
 			retry: Arc::default(),
-			video_failed: Arc::default(),
+			video_failed: kio::Producer::default(),
 		};
 		// Probe the live catalog's full and half renditions. The full-size
 		// rendition is attached to the already-running private program encoder,
@@ -906,6 +916,7 @@ impl Engine {
 			.iter()
 			.find(|probed| probed.role == Role::Half)
 			.map(|probed| ladder::ceiling(probed.config.size(), probed.config.framerate));
+		let has_half = half_ceiling.is_some();
 		let full_gate = Gate::new(&bandwidth, full_track.demand(), full_ceiling, half_ceiling, false);
 		let full_grant = full_track.name().to_string();
 
@@ -1016,7 +1027,8 @@ impl Engine {
 			grant: full_grant,
 			active: true,
 			bitrate: None,
-			has_half: half_ceiling.is_some(),
+			half_ceiling,
+			has_half,
 			retry_requested: false,
 		};
 		scope.shared = Some(shared);

@@ -99,7 +99,7 @@ async fn a_failed_lift_takes_back_video_and_audio() {
 			shared: false,
 			recording_watched: Arc::default(),
 			retry: Arc::default(),
-			video_failed: Arc::default(),
+			video_failed: kio::Producer::default(),
 			generation: Arc::default(),
 		};
 		let mut scope = air::LiftScope::open(renditions, red_canvas().canvas).await.unwrap();

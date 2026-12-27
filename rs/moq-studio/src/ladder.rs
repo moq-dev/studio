@@ -179,7 +179,15 @@ impl Gate {
 	/// Stop disabling below another rendition, since it is now the only one.
 	/// Starts following the grant afresh.
 	pub fn alone(&mut self) {
-		self.control = rate::Control::new(rate::Policy::new(self.ceiling));
+		self.set_lower(None);
+	}
+
+	/// Change the next rendition's ceiling used as this gate's disable boundary.
+	/// Starts following the grant afresh after the ladder changes.
+	pub fn set_lower(&mut self, lower: Option<Rate>) {
+		let mut policy = rate::Policy::new(self.ceiling);
+		policy.lower = lower;
+		self.control = rate::Control::new(policy);
 	}
 
 	/// What the rendition does on a probed link that grants it only `rate`.
@@ -349,6 +357,8 @@ mod tests {
 		gate.alone();
 		assert_eq!(gate.granted(low), rate::Target::Enabled(low));
 		assert!(gate.wanted());
+		gate.set_lower(Some(Rate::from_mbps(1)));
+		assert_eq!(gate.granted(low), rate::Target::Disabled);
 	}
 
 	/// A join past the newest group asks for one cut, however many pictures
