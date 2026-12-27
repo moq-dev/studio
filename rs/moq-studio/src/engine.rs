@@ -4549,8 +4549,8 @@ mod tests {
 		let first = red(&mut pictures, moq_video::Size::new(160, 90))
 			.await
 			.expect("the resized picture arrives");
-		// Too small to halve, so one rendition, and one session.
-		assert_eq!(engine.stats.sessions.open(), 1);
+		// Too small to halve, so one live rendition beside the private encoder.
+		assert_eq!(engine.stats.sessions.open(), 2);
 		assert!(old < first, "the new rendition continues the old one's timeline");
 		let next = kio::clock::timeout(TIMEOUT, async {
 			loop {
