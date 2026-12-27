@@ -118,3 +118,13 @@ fn one_encoder_for_each_setting_in_use() {
 fn leaving_what_is_not_open_does_nothing() {
 	assert_eq!(Sharing::<u8, ()>::default().leave(&1), None);
 }
+
+#[test]
+fn aac_requires_a_platform_encoder() {
+	if cfg!(any(target_os = "macos", windows)) {
+		assert_eq!(AudioCodec::Aac.unavailable(), None);
+	} else {
+		assert!(AudioCodec::Aac.unavailable().unwrap().contains("system encoder"));
+	}
+	assert_eq!(AudioCodec::Opus.unavailable(), None);
+}

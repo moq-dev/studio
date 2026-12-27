@@ -550,6 +550,7 @@ impl Stream {
 				id: destination.id.clone(),
 				name: destination.name.clone(),
 				encode: destination.encode,
+				audio: destination.audio,
 				url: destination.url.clone(),
 				endpoint,
 			}
@@ -875,11 +876,13 @@ mod tests {
 				name: protocol.name().into(),
 				url: typed.url,
 				on: true,
+				audio: Default::default(),
 				encode: Default::default(),
 			};
 			(saved, token)
 		};
-		let (rtmp, rtmp_key) = destination(Protocol::Rtmp, "rtmps://live.example.com/app/rtmp-secret");
+		let (mut rtmp, rtmp_key) = destination(Protocol::Rtmp, "rtmps://live.example.com/app/rtmp-secret");
+		rtmp.audio = crate::sharing::AudioCodec::Aac;
 		let (whip, whip_key) = destination(Protocol::Whip, "https://whip.example.com/in/whip-secret");
 		let off = destinations::Saved {
 			on: false,
@@ -901,6 +904,8 @@ mod tests {
 			panic!("the ones on, not {outputs:?}")
 		};
 		assert_eq!(first.endpoint, endpoint(&rtmp, "rtmp-secret"));
+		assert_eq!(first.audio, crate::sharing::AudioCodec::Aac);
+		assert_eq!(second.audio, crate::sharing::AudioCodec::Opus);
 		assert_eq!(
 			second.endpoint,
 			endpoint(&whip, "https://whip.example.com/in/whip-secret")

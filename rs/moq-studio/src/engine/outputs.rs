@@ -2,7 +2,7 @@
 //!
 //! They read the program from a broadcast of the studio's own, on an origin no
 //! relay carries: one video track for each distinct [`Encode`] among them,
-//! whatever the relays' bandwidth, and the program's sound as Opus.
+//! whatever the relays' bandwidth, and one sound track per requested codec.
 //! [`moq_egress`] sends each server the tracks it takes, so one that drops or
 //! stalls never touches another, nor the relays.
 //!
@@ -11,6 +11,9 @@
 //! server with its settings and ends with the last, and encodes only while one
 //! reads it.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 use moq_egress::{Dialer, Egress, Endpoint, Target};
 use moq_mux::select;
 use tokio::sync::watch;
@@ -18,7 +21,7 @@ use tokio::sync::watch;
 use super::*;
 use crate::destinations::Id;
 use crate::health::Sending;
-use crate::sharing::{MAX_KEYFRAME, Sharing};
+use crate::sharing::{AudioCodec, MAX_KEYFRAME, Sharing};
 
 /// How long the servers' broadcast keeps what it carried: as far back as the
 /// keyframe a server joins at, rather than the half minute an origin keeps for
@@ -32,6 +35,7 @@ pub struct Output {
 	pub name: String,
 	/// How it takes the program.
 	pub encode: Encode,
+	pub audio: AudioCodec,
 	/// Where it is, with nothing secret in it.
 	pub url: url::Url,
 	/// Where to publish, or why there is nowhere to.
@@ -122,6 +126,7 @@ enum Progress {
 		destination: moq_egress::Destination,
 		/// How its encoder is doing.
 		video: Arc<VideoStats>,
+		audio_error: Arc<OnceLock<String>>,
 	},
 	Failed(String),
 }
@@ -133,7 +138,14 @@ impl Row {
 			Progress::Waiting => Sending::Waiting,
 			Progress::Opening => Sending::Connecting,
 			Progress::Failed(why) => Sending::Failed(why.clone()),
-			Progress::Sending { destination, video } => match (failure(video), destination.state()) {
+			Progress::Sending {
+				destination,
+				video,
+				audio_error,
+			} => match (
+				audio_error.get().cloned().or_else(|| failure(video)),
+				destination.state(),
+			) {
 				(Some(why), _) => Sending::Failed(why),
 				(None, State::Live) => Sending::Live,
 				(None, State::Retrying { error }) => Sending::Retrying(error.to_string()),
@@ -151,6 +163,7 @@ impl Row {
 		let shown = portrait || encode.format == moq_scene::Format::Landscape;
 		shown
 			&& self.encode == encode
+			&& self.output.audio == next.audio
 			&& self.output.endpoint == next.endpoint
 			&& matches!(self.progress, Progress::Sending { .. })
 			&& !matches!(self.sending(), Sending::Failed(_))
@@ -205,7 +218,7 @@ impl Outputs {
 		rows.iter()
 			.map(|row| {
 				let mut status = health::Destination::new(row.output.id.clone(), &row.output.name, row.sending());
-				if let Progress::Sending { destination, video } = &row.progress {
+				if let Progress::Sending { destination, video, .. } = &row.progress {
 					let load = &video.renditions[Role::Sent as usize];
 					status.bytes = destination.stats().bytes;
 					status.encoded = load.encoded.load(Ordering::Relaxed);
@@ -317,10 +330,15 @@ struct Broadcast {
 	broadcast: moq_net::broadcast::Producer,
 	catalog: moq_scene::publish::Catalog,
 	egress: Egress,
-	/// The program's sound, and what ends it.
-	audio: tokio::task::JoinHandle<()>,
-	audio_stop: tokio::sync::oneshot::Sender<()>,
-	audio_track: String,
+	/// Each audio codec requested by a destination, and its encoder.
+	audio: HashMap<AudioCodec, Audio>,
+}
+
+struct Audio {
+	track: String,
+	stop: tokio::sync::oneshot::Sender<()>,
+	task: tokio::task::JoinHandle<()>,
+	error: Arc<OnceLock<String>>,
 }
 
 /// Opens and ends encoders as the list of servers changes.
@@ -374,12 +392,13 @@ impl Worker {
 				.iter()
 				.position(|row| row.output.id == output.id && row.serves(&output, encode, portrait))
 				.map(|index| before.swap_remove(index));
-			let progress = match (kept, &output.endpoint) {
-				(Some(row), _) => row.progress,
-				(None, Err(why)) => Progress::Failed(why.to_string()),
-				(None, Ok(_)) if encode.format == moq_scene::Format::Portrait && !portrait => Progress::Waiting,
+			let progress = match (kept, &output.endpoint, output.audio.unavailable()) {
+				(Some(row), _, _) => row.progress,
+				(None, Err(why), _) => Progress::Failed(why.to_string()),
+				(None, _, Some(why)) => Progress::Failed(why.into()),
+				(None, Ok(_), _) if encode.format == moq_scene::Format::Portrait && !portrait => Progress::Waiting,
 				// One that failed may be ended below, and open again then.
-				(None, Ok(endpoint)) => match self.join(endpoint, &encode) {
+				(None, Ok(endpoint), _) => match self.join(endpoint, &encode, output.audio) {
 					Some(Ok(progress)) => progress,
 					Some(Err(_)) | None => Progress::Opening,
 				},
@@ -390,11 +409,11 @@ impl Worker {
 				progress,
 			});
 		}
-		let opening: Vec<(usize, Endpoint, Encode)> = after
+		let opening: Vec<_> = after
 			.iter()
 			.enumerate()
 			.filter(|(_, row)| matches!(row.progress, Progress::Opening))
-			.filter_map(|(index, row)| Some((index, row.output.endpoint.clone().ok()?, row.encode)))
+			.filter_map(|(index, row)| Some((index, row.output.endpoint.clone().ok()?, row.encode, row.output.audio)))
 			.collect();
 		*self.rows.lock().unwrap() = after;
 		for row in before {
@@ -403,48 +422,81 @@ impl Worker {
 
 		// Why an encoder would not open, so it is not tried again for the next
 		// server that asks for the same.
-		let mut refused: Vec<(Encode, String)> = Vec::new();
-		for (index, endpoint, encode) in opening {
+		let mut refused = HashMap::new();
+		for (index, endpoint, encode, audio) in opening {
 			if want.has_changed().unwrap_or(true) {
-				return;
+				break;
 			}
-			let progress = match refused.iter().find(|(other, _)| *other == encode) {
-				Some((_, why)) => Progress::Failed(why.clone()),
-				None => match self.open(&endpoint, &encode).await {
+			let progress = match refused.get(&(encode, audio)) {
+				Some(why) => Progress::Failed(String::clone(why)),
+				None => match self.open(&endpoint, &encode, audio).await {
 					Ok(progress) => progress,
 					Err(err) => {
 						let why = format!("{err:#}");
 						tracing::error!(error = why, "cannot encode for a destination");
-						refused.push((encode, why.clone()));
+						refused.insert((encode, audio), why.clone());
 						Progress::Failed(why)
 					}
 				},
 			};
 			self.rows.lock().unwrap()[index].progress = progress;
 		}
+		// A video that failed to open has no use for its audio either.
+		if let Some(broadcast) = &mut self.broadcast {
+			for codec in AudioCodec::ALL {
+				let used = self
+					.rows
+					.lock()
+					.unwrap()
+					.iter()
+					.any(|row| row.output.audio == codec && matches!(row.progress, Progress::Sending { .. }));
+				if !used && let Some(audio) = broadcast.audio.remove(&codec) {
+					audio.finish().await;
+				}
+			}
+		}
 	}
 
 	/// Send `endpoint` what an encoder open already makes of `encode`, or say
 	/// why that one stopped. `None` if none is open.
-	fn join(&self, endpoint: &Endpoint, encode: &Encode) -> Option<anyhow::Result<Progress>> {
+	fn join(&self, endpoint: &Endpoint, encode: &Encode, codec: AudioCodec) -> Option<anyhow::Result<Progress>> {
 		let broadcast = self.broadcast.as_ref()?;
+		let audio = broadcast.audio.get(&codec)?;
+		if let Some(why) = audio.error.get() {
+			return Some(Err(anyhow::anyhow!(why.clone())));
+		}
 		let mut encoders = self.feeding.encoders.lock().unwrap();
 		if let Some(why) = failure(&encoders.get(encode)?.line.renditions.video) {
 			return Some(Err(anyhow::anyhow!(why)));
 		}
 		let paced = encoders.join(encode)?;
-		Some(Ok(broadcast.send(endpoint, paced)))
+		Some(Ok(broadcast.send(endpoint, paced, audio)))
 	}
 
 	/// Send `endpoint` the program as `encode` asks, opening its encoder unless
 	/// one is open. Fails if that one stopped, as another with the same
 	/// settings waits until the servers that took it leave.
-	async fn open(&mut self, endpoint: &Endpoint, encode: &Encode) -> anyhow::Result<Progress> {
-		if let Some(joined) = self.join(endpoint, encode) {
-			return joined;
+	async fn open(&mut self, endpoint: &Endpoint, encode: &Encode, codec: AudioCodec) -> anyhow::Result<Progress> {
+		let broadcast = match &mut self.broadcast {
+			Some(broadcast) => broadcast,
+			None => self
+				.broadcast
+				.insert(Broadcast::open(&self.origin).context("cannot start the destinations' broadcast")?),
+		};
+		if broadcast
+			.audio
+			.get(&codec)
+			.is_some_and(|audio| audio.error.get().is_some())
+		{
+			broadcast.audio.remove(&codec).unwrap().finish().await;
 		}
-		if self.broadcast.is_none() {
-			self.broadcast = Some(Broadcast::open(&self.origin).context("cannot start the destinations' broadcast")?);
+		if !broadcast.audio.contains_key(&codec) {
+			let audio = Audio::open(&self.origin, broadcast, codec)
+				.with_context(|| format!("cannot open the {} encoder", codec.name()))?;
+			broadcast.audio.insert(codec, audio);
+		}
+		if let Some(joined) = self.join(endpoint, encode, codec) {
+			return joined;
 		}
 		// Their sessions close before another opens.
 		for ended in self.retired.drain(..) {
@@ -486,7 +538,7 @@ impl Worker {
 			pace: Pace::new(encode.framerate),
 			track,
 		};
-		let progress = broadcast.send(endpoint, &paced);
+		let progress = broadcast.send(endpoint, &paced, &broadcast.audio[&codec]);
 		self.feeding.encoders.lock().unwrap().open(*encode, paced);
 		Ok(progress)
 	}
@@ -516,9 +568,8 @@ impl Worker {
 		let Some(broadcast) = self.broadcast.take() else {
 			return;
 		};
-		drop(broadcast.audio_stop);
-		if broadcast.audio.await.is_err() {
-			tracing::error!("the destinations' audio panicked");
+		for audio in broadcast.audio.into_values() {
+			audio.finish().await;
 		}
 		// Fails only once the catalog failed, which ended its tracks already.
 		let _ = broadcast.catalog.clone().finish();
@@ -547,50 +598,74 @@ impl Broadcast {
 			.with_catalog(Default::default())
 			.with_clock(origin.clock.clone());
 		let catalog = moq_scene::publish::Catalog::new(&mut broadcast, config)?;
-		let (input, options) = audio_options();
-		let rate = input.sample_rate;
-		let mut audio = moq_audio::encode::Producer::new(&broadcast, catalog.clone(), input, &options)?;
-		let audio_track = audio.track_name().to_string();
 		let dialer = Dialer::new(moq_egress::Config::default())?;
 		let egress = Egress::new(&dialer, local.consume(), broadcast.consume())?;
-
-		let (audio_stop, stopped) = tokio::sync::oneshot::channel::<()>();
-		let (mut follow, epoch) = (origin.audio.follow(), origin.epoch);
-		let audio = tokio::spawn(async move {
-			let encoded = tokio::select! {
-				encoded = mix::encode(&mut follow, &mut audio, epoch, rate) => encoded,
-				_ = stopped => Ok(()),
-			};
-			match encoded {
-				// Fails only once the broadcast closed, which ended the track.
-				Ok(()) => drop(audio.finish()),
-				// Dropped unfinished, so each server's connection fails and its row
-				// says so.
-				Err(err) => tracing::error!(error = format!("{err:#}"), "the destinations' audio stopped"),
-			}
-		});
 		Ok(Self {
 			_route: route,
 			_origin: local,
 			broadcast,
 			catalog,
 			egress,
-			audio,
-			audio_stop,
-			audio_track,
+			audio: HashMap::new(),
 		})
 	}
 
 	/// Send `endpoint` what `paced` encodes, and the sound.
-	fn send(&self, endpoint: &Endpoint, paced: &Paced) -> Progress {
+	fn send(&self, endpoint: &Endpoint, paced: &Paced, audio: &Audio) -> Progress {
 		let renditions = select::Broadcast::default()
 			.video(select::Video::default().name(&paced.track))
-			.audio(select::Audio::default().name(&self.audio_track));
+			.audio(select::Audio::default().name(&audio.track));
 		Progress::Sending {
 			destination: self
 				.egress
 				.add(Target::new(endpoint.clone()).with_renditions(renditions)),
 			video: paced.line.renditions.video.clone(),
+			audio_error: audio.error.clone(),
+		}
+	}
+}
+
+impl Audio {
+	fn open(origin: &Origin, broadcast: &Broadcast, codec: AudioCodec) -> anyhow::Result<Self> {
+		if let Some(why) = codec.unavailable() {
+			anyhow::bail!(why);
+		}
+		let (input, options) = mix_options(codec.into());
+		let rate = input.sample_rate;
+		let mut audio =
+			moq_audio::encode::Producer::new(&broadcast.broadcast, broadcast.catalog.clone(), input, &options)?;
+		let track = audio.track_name().to_string();
+		let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+		let (mut follow, epoch) = (origin.audio.follow(), origin.epoch);
+		let error = Arc::new(OnceLock::new());
+		let failed = error.clone();
+		let task = tokio::spawn(async move {
+			let encoded = tokio::select! {
+				encoded = mix::encode(&mut follow, &mut audio, epoch, rate) => encoded,
+				_ = stopped => Ok(()),
+			};
+			let result: anyhow::Result<()> = match encoded {
+				Ok(()) => audio.finish().map(|_| ()).map_err(Into::into),
+				Err(err) => Err(err),
+			};
+			if let Err(err) = result {
+				let why = format!("the {} encoder stopped: {err:#}", codec.name());
+				tracing::error!(error = why);
+				let _ = failed.set(why);
+			}
+		});
+		Ok(Self {
+			track,
+			stop,
+			task,
+			error,
+		})
+	}
+
+	async fn finish(self) {
+		drop(self.stop);
+		if self.task.await.is_err() {
+			tracing::error!("the destinations' audio panicked");
 		}
 	}
 }

@@ -14,6 +14,7 @@ fn saved(url: &str) -> Saved {
 		name: "RTMP 1".into(),
 		url: url.parse().unwrap(),
 		on: true,
+		audio: AudioCodec::Opus,
 		encode: Encode::default(),
 	}
 }
@@ -121,10 +122,30 @@ fn the_file_fills_in_what_it_leaves_out() {
 	let text = "id = \"a\"\nname = \"RTMP 1\"\nurl = \"rtmp://a.example/live\"\nencode = { format = \"portrait\" }";
 	let saved: Saved = toml::from_str(text).unwrap();
 	assert!(saved.on);
+	assert_eq!(saved.audio, AudioCodec::Opus);
+	assert!(!toml::to_string(&saved).unwrap().contains("audio"));
 	assert_eq!(saved.encode.format, moq_scene::Format::Portrait);
 	assert_eq!(saved.encode.preset(), Some("1080p60"));
 	assert_eq!(
 		toml::from_str::<Saved>(&toml::to_string(&saved).unwrap()).unwrap(),
 		saved
 	);
+}
+
+#[test]
+fn only_rtmp_takes_aac() {
+	for scheme in ["rtmp", "rtmps", "https"] {
+		let mut server = saved(&format!("{scheme}://a.example/live"));
+		server.audio = AudioCodec::Aac;
+		let text = toml::to_string(&server).unwrap();
+		assert!(text.contains("audio = \"aac\""));
+		let decoded: Saved = toml::from_str(&text).unwrap();
+		assert_eq!(decoded, server);
+		let valid = validate(&[decoded]);
+		if scheme == "https" {
+			assert!(valid.unwrap_err().to_string().contains("WHIP"));
+		} else {
+			valid.unwrap();
+		}
+	}
 }

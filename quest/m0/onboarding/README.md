@@ -11,9 +11,7 @@ documentation or dropping into external CLIs.
 
 Non-goals:
 
-- Changing RTMP/RTMPS/WHIP egress, which has landed, or adding AAC to it
-  (handled in
-  [AAC for destinations that require it](/quest/m0/destinations-aac.md)).
+- Changing RTMP/RTMPS/WHIP egress or its audio codecs.
 - Default Mic/Computer sound layers and audio-in-layers UX (handled in
   [Audio is layers](/quest/m0/ux/audio-layers.md)).
 - First-frame natural source sizing and swap-source fit (handled in

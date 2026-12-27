@@ -3,6 +3,7 @@ use moq_rtmp::{Import, Request, Server};
 use super::*;
 use crate::destinations::Id;
 use crate::health::Sending;
+use crate::sharing::AudioCodec;
 
 /// An RTMP server on loopback, and the output that publishes to it as `encode`
 /// asks.
@@ -13,6 +14,7 @@ async fn server(name: &str, encode: Encode) -> (Server, Output) {
 		id: Id::fresh(),
 		name: name.into(),
 		encode,
+		audio: AudioCodec::Opus,
 		url: url.clone(),
 		endpoint: Ok(moq_egress::Endpoint::rtmp(url, "key").unwrap()),
 	};
@@ -65,9 +67,19 @@ async fn take(server: &mut Server) -> Taken {
 /// Check that `taken` is one H.264 picture of `size` showing red in the middle,
 /// and black `beside` it if given, with Opus sound.
 async fn plays(taken: &Taken, size: (u32, u32), beside: Option<(u32, u32)>) {
+	plays_with_audio(taken, size, beside, hang::catalog::AudioCodec::Opus).await;
+}
+
+/// Check that `taken` carries the requested audio codec and a picture.
+async fn plays_with_audio(
+	taken: &Taken,
+	size: (u32, u32),
+	beside: Option<(u32, u32)>,
+	codec: hang::catalog::AudioCodec,
+) {
 	let audio: Vec<_> = taken.catalog.audio.renditions.values().collect();
 	assert_eq!(audio.len(), 1);
-	assert_eq!(audio[0].codec, hang::catalog::AudioCodec::Opus);
+	assert_eq!(audio[0].codec, codec);
 	let video: Vec<_> = taken.catalog.video.renditions.iter().collect();
 	let [(name, config)] = video[..] else {
 		panic!("one picture, not {video:?}")
@@ -88,6 +100,83 @@ async fn plays(taken: &Taken, size: (u32, u32), beside: Option<(u32, u32)>) {
 	let at = ((y * size.0 + x) * 4) as usize;
 	let color: [u8; 3] = rgba.data()[at..at + 3].try_into().unwrap();
 	assert!(shows(color, [0, 0, 0]), "{color:?} beside the picture");
+}
+
+/// A change of sound on air affects only that server, even when the new
+/// codec cannot open. The other keeps the shared video encoder running.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
+async fn a_server_changes_audio_on_air() {
+	let (relay, _routes, _config) = test_relay().await;
+	let dir = tempfile::tempdir().unwrap();
+	let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
+	let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
+	let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
+		.await
+		.expect("the studio starts");
+	let encode = Encode {
+		lines: 360,
+		framerate: 30,
+		bitrate: 800,
+		..Encode::default()
+	};
+	let (mut a, to_a) = server("A", encode).await;
+	let (mut b, to_b) = server("B", encode).await;
+	let destination = Destination {
+		relays: vec![relay],
+		broadcast: "studio".into(),
+		on_demand: false,
+		outputs: vec![to_a.clone(), to_b.clone()],
+	};
+	engine.go_live(destination).await.expect("the program goes live");
+	let (taken_a, taken_b) = tokio::join!(take(&mut a), take(&mut b));
+	plays(&taken_b, (640, 360), None).await;
+	settled(&engine, &[live, live]).await;
+
+	let aac = Output {
+		audio: AudioCodec::Aac,
+		..to_b.clone()
+	};
+	engine.send_to(vec![to_a, aac]);
+	let _ = kio::clock::timeout(TIMEOUT, taken_b.ended).await.expect("B hangs up");
+	let taken_b = if cfg!(any(target_os = "macos", windows)) {
+		let taken = take(&mut b).await;
+		let codec = hang::catalog::AudioCodec::AAC(hang::catalog::AAC { profile: 2 });
+		plays_with_audio(&taken, (640, 360), None, codec).await;
+		settled(&engine, &[live, live]).await;
+		Some(taken)
+	} else {
+		settled(
+			&engine,
+			&[
+				live,
+				|state| matches!(state, Sending::Failed(why) if why.contains("AAC")),
+			],
+		)
+		.await;
+		None
+	};
+	// The relay has its own session and the servers share another.
+	sessions(&engine, 2).await;
+	plays(&taken_a, (640, 360), None).await;
+	assert!(!taken_a.ended.is_finished(), "A never hung up");
+
+	// Once no server takes sound, adding one back must still give it sound.
+	engine.send_to(vec![]);
+	let _ = kio::clock::timeout(TIMEOUT, taken_a.ended).await.expect("A hangs up");
+	if let Some(taken_b) = taken_b {
+		let _ = kio::clock::timeout(TIMEOUT, taken_b.ended).await.expect("B hangs up");
+	}
+	settled(&engine, &[]).await;
+	sessions(&engine, 1).await;
+	engine.send_to(vec![to_b]);
+	let taken = take(&mut b).await;
+	plays(&taken, (640, 360), None).await;
+	settled(&engine, &[live]).await;
+	sessions(&engine, 2).await;
+
+	engine.end_stream().await.expect("the stream ends");
+	shutdown_engine(engine).await;
 }
 
 /// Wait until every destination of `engine` is in a state `wanted` picks, in
@@ -163,6 +252,7 @@ async fn servers_take_the_program_beside_a_relay() {
 		id: Id::fresh(),
 		name: "D".into(),
 		encode,
+		audio: AudioCodec::Opus,
 		url: to_a.url.clone(),
 		endpoint: Err(NoEndpoint::Invalid("it has no key".into())),
 	};

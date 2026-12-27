@@ -591,9 +591,14 @@ its relay, all at once. **RTMP** or **WHIP** in Settings, Destinations adds one:
   unless you pick HEVC or AV1 for a server that says it takes them.
 - **Picture**, with **Both formats** on or a show with a portrait picture:
   landscape, or portrait, which waits until the show has one.
+- **Audio** for RTMP and RTMPS defaults to Opus. For a server that requires AAC,
+  choose **AAC** on macOS or Windows. Studio uses the system AAC encoder. On
+  Linux the form explains why AAC is unavailable. If you open a show saved
+  with AAC there, that destination stops with an error and the others keep
+  streaming. WHIP and the relay always use Opus.
 
-The sound is Opus. Many RTMP servers still take only AAC, which the studio does
-not encode yet, so check that yours takes Opus.
+The stream file stores `audio = "aac"` under the corresponding
+`[[destinations]]` entry. Leaving it out selects Opus.
 
 Its switch, there and in the Go live popover, says whether going live sends to
 it. A show must still have a relay to go live, and a server never holds that up:
@@ -604,8 +609,9 @@ and is tried again once you change it, or switch it off and on. On air, adding,
 changing, switching, or removing one applies at once, and leaves the rest alone.
 A server that stops reading drops its own frames only.
 
-Servers with the same quality and picture share one encoder, and it runs only
-while one of them reads it. A picture of another shape than the canvas gets
+Servers with the same quality and picture share one video encoder, and it runs
+only while one of them reads it. Servers using the same audio codec share one
+audio encoder across picture sizes and formats. A picture of another shape than the canvas gets
 black bars rather than stretching. The frame rate is at most the canvas's. A
 constant bitrate is held by spending more on easy pictures, so a still one can
 still come in under it, and NVENC only caps it.

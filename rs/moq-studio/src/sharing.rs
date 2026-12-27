@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use moq_scene::Format;
 
-/// How the program is encoded for a destination. Destinations whose settings
-/// are equal share one encoder.
+/// How the program video is encoded. Destinations with the same picture and
+/// settings share a video encoder even when they take different audio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Encode {
@@ -67,6 +67,48 @@ const fn preset(lines: u32, framerate: u32, bitrate: u32) -> Encode {
 		bitrate,
 		keyframe: Duration::from_secs(2),
 		constant: true,
+	}
+}
+
+/// What audio codec a destination takes. AAC is provided by the platform's
+/// encoder on macOS and Windows. Opus is the default and is available on every
+/// host.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioCodec {
+	#[default]
+	Opus,
+	Aac,
+}
+
+impl AudioCodec {
+	pub const ALL: [Self; 2] = [Self::Opus, Self::Aac];
+
+	pub fn name(self) -> &'static str {
+		match self {
+			Self::Opus => "Opus",
+			Self::Aac => "AAC",
+		}
+	}
+
+	/// The pinned moq-audio has only the native AAC backend on macOS and
+	/// Windows. Elsewhere it would select software AAC, which Studio excludes.
+	pub fn unavailable(self) -> Option<&'static str> {
+		(self == Self::Aac && !cfg!(any(target_os = "macos", windows)))
+			.then_some("AAC needs the system encoder on macOS or Windows. Choose Opus if your server accepts it")
+	}
+
+	pub fn is_opus(&self) -> bool {
+		*self == Self::Opus
+	}
+}
+
+impl From<AudioCodec> for moq_audio::encode::Codec {
+	fn from(codec: AudioCodec) -> Self {
+		match codec {
+			AudioCodec::Opus => Self::Opus,
+			AudioCodec::Aac => Self::Aac,
+		}
 	}
 }
 

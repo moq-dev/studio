@@ -10,7 +10,7 @@ use super::*;
 use crate::destinations::{self, Protocol, Saved};
 use crate::engine::AUDIO_BITRATE;
 use crate::health::Sending;
-use crate::sharing::{Codec, Encode, MAX_KEYFRAME, PRESETS};
+use crate::sharing::{AudioCodec, Codec, Encode, MAX_KEYFRAME, PRESETS};
 use crate::stream::Account;
 
 /// The list's heading, which the palette finds it by.
@@ -33,6 +33,7 @@ pub(super) struct Editing {
 	/// The stream key typed, empty to keep the one saved.
 	key: String,
 	encode: Encode,
+	audio: AudioCodec,
 	/// Why it was not saved.
 	pub(super) error: Option<String>,
 	/// Whether its save is under way, which closes it once done.
@@ -88,10 +89,16 @@ fn standing(saved: &Saved, on_air: bool, sending: Option<&health::Destination>, 
 		};
 	}
 	if !on_air {
+		if let Some(why) = saved.audio.unavailable() {
+			return wrong("AAC unavailable", why, kit::ERR);
+		}
 		return match takes(saved, tall) {
 			true => Standing {
 				dot: Some(kit::DIM),
-				said: summary(&saved.encode),
+				said: match saved.audio {
+					AudioCodec::Opus => summary(&saved.encode),
+					AudioCodec::Aac => format!("{}, AAC", summary(&saved.encode)),
+				},
 				ink: kit::DIM,
 				why: None,
 			},
@@ -121,9 +128,9 @@ fn standing(saved: &Saved, on_air: bool, sending: Option<&health::Destination>, 
 	}
 }
 
-/// Whether the show has the picture `saved` takes, `tall` or not.
+/// Whether this machine can send the sound and the show has the picture.
 fn takes(saved: &Saved, tall: bool) -> bool {
-	saved.encode.format == Format::Landscape || tall
+	saved.audio.unavailable().is_none() && (saved.encode.format == Format::Landscape || tall)
 }
 
 /// What a canvas drawn `to` times a second rather than `from` does on air to
@@ -206,6 +213,7 @@ impl Editing {
 			address: String::new(),
 			key: String::new(),
 			encode: Encode::default(),
+			audio: AudioCodec::default(),
 			error: None,
 			saving: false,
 			opened: true,
@@ -221,6 +229,7 @@ impl Editing {
 			address: saved.url.to_string(),
 			key: String::new(),
 			encode: saved.encode,
+			audio: saved.audio,
 			error: None,
 			saving: false,
 			opened: true,
@@ -248,6 +257,7 @@ impl Editing {
 			},
 			url: typed.url,
 			encode: self.encode,
+			audio: self.audio,
 			id: id.clone(),
 		};
 		Ok((saved, typed.secret.map(|key| (Account::Destination(id), Some(key)))))
@@ -322,6 +332,13 @@ impl Editing {
 					});
 				kit::named(picker.response, "Quality");
 			});
+			if self.protocol == Protocol::Rtmp {
+				ui.vertical(|ui| {
+					ui.label(RichText::new("Audio").font(kit::ui(12.0)).color(kit::DIM));
+					let options = AudioCodec::ALL.map(|codec| (codec, codec.name()));
+					ui.add(kit::Segmented::new(&mut self.audio, &options));
+				});
+			}
 			if portrait {
 				ui.vertical(|ui| {
 					ui.label(RichText::new("Picture").font(kit::ui(12.0)).color(kit::DIM));
@@ -330,6 +347,10 @@ impl Editing {
 				});
 			}
 		});
+		let unavailable = self.audio.unavailable();
+		if let Some(why) = unavailable {
+			words(ui, &sentence(why), 12.0, kit::ERR);
+		}
 		if self.encode.format == Format::Portrait && !tall {
 			super::settings::cue_note(
 				ui,
@@ -350,7 +371,8 @@ impl Editing {
 				None => "Add",
 			};
 			let save = egui::Button::new(RichText::new(save).font(kit::ui_strong(13.0)).color(kit::BG)).fill(kit::TEXT);
-			if ui.add_enabled(!busy, save).clicked() || (entered && !busy) {
+			let can_save = !busy && unavailable.is_none();
+			if ui.add_enabled(can_save, save).clicked() || (entered && can_save) {
 				press = Some(Press::Save);
 			}
 			if ui.add_enabled(!self.saving, egui::Button::new("Cancel")).clicked() {

@@ -2081,12 +2081,18 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, canvas: Canvas, start: Instant) 
 /// What the program and recording encode for audio:
 /// the bus's mix, as Opus at [`AUDIO_BITRATE`] on a track called `audio`.
 fn audio_options() -> (moq_audio::encode::Input, moq_audio::encode::Options) {
-	let bus = moq_audio::bus::Config::default();
-	let mut input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
-	input.format = moq_audio::Format::F32;
-	let mut options = moq_audio::encode::Options::default();
+	let (input, mut options) = mix_options(moq_audio::encode::Codec::Opus);
 	options.track = Some("audio".into());
-	options.config = moq_audio::encode::Config::from_input(moq_audio::encode::Codec::Opus, &input);
+	(input, options)
+}
+
+/// Derive the packet duration from the codec. Destinations let the producer
+/// allocate a fresh track name each time a codec comes back on air.
+fn mix_options(codec: moq_audio::encode::Codec) -> (moq_audio::encode::Input, moq_audio::encode::Options) {
+	let bus = moq_audio::bus::Config::default();
+	let input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
+	let mut options = moq_audio::encode::Options::default();
+	options.config = moq_audio::encode::Config::from_input(codec, &input);
 	options.config.bitrate = Some(AUDIO_BITRATE);
 	(input, options)
 }

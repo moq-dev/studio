@@ -7,7 +7,28 @@ fn saved(protocol: Protocol, address: &str) -> Saved {
 		name: "Server".into(),
 		url: typed.url,
 		on: true,
+		audio: AudioCodec::Opus,
 		encode: Encode::default(),
+	}
+}
+
+#[test]
+fn audio_is_independent_of_the_picture_preset() {
+	let mut server = rtmp();
+	server.audio = AudioCodec::Aac;
+	let mut form = Editing::change(server.clone()).unwrap();
+	form.encode = PRESETS[2].1;
+	let (edited, token) = form.read(&[server]).unwrap();
+	assert_eq!(edited.audio, AudioCodec::Aac);
+	assert_eq!(token, None);
+	let status = standing(&edited, false, None, true);
+	if cfg!(any(target_os = "macos", windows)) {
+		assert_eq!(status.said, "720p60, 4.5 Mb/s, AAC");
+		assert_eq!(uploads(&[edited], true), [Rate::from_kbps(4628)]);
+	} else {
+		assert_eq!(status.said, "AAC unavailable");
+		assert!(status.why.unwrap().contains("macOS or Windows"));
+		assert!(uploads(&[edited], true).is_empty());
 	}
 }
 

@@ -536,7 +536,7 @@ views! {
 	settings_servers_add: Still, on_show(View::Servers(Some("Add RTMP destination")));
 	/// The form adding a WHIP server, whose whole address is its secret.
 	settings_servers_whip: Still, on_show(View::Servers(Some("Add WHIP destination")));
-	/// The form changing one, with its own bitrate and codec.
+	/// The form changing one, with its own bitrate and AAC selected.
 	settings_servers_edit: Still, on_show(View::Servers(Some("Edit RTMP 1")));
 	/// The same form in the smallest window.
 	settings_servers_compact: Still, Open::Studio { view: View::Servers(Some("Edit RTMP 1")), size: crate::ui::MIN_SIZE, show: "show.toml", relay: false };
@@ -694,6 +694,7 @@ fn servers(rtmp: &str, refused: bool) -> stream::Credentials {
 			name: name.into(),
 			url: url.parse().unwrap(),
 			on,
+			audio: Default::default(),
 			encode,
 		}
 	});
@@ -1435,6 +1436,26 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		View::Servers(Some(button)) => {
 			harness.get_by_label(button).click();
 			harness.run_steps(4);
+			if *button == "Edit RTMP 1" {
+				harness.get_by_label("AAC").click();
+				harness.run_steps(4);
+				assert_eq!(
+					harness.get_by_label("Save").accesskit_node().is_disabled(),
+					!cfg!(any(target_os = "macos", windows))
+				);
+				if cfg!(any(target_os = "macos", windows)) {
+					assert!(
+						harness
+							.query_by_label_contains("AAC needs the system encoder")
+							.is_none()
+					);
+				} else {
+					harness.get_by_label_contains("AAC needs the system encoder");
+				}
+			}
+			if *button == "Add WHIP destination" {
+				assert!(harness.query_by_label("AAC").is_none());
+			}
 		}
 		View::OnAirServers { settings: true } => {
 			let App::Studio(studio) = &mut harness.state_mut().app else {

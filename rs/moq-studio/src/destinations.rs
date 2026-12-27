@@ -12,7 +12,7 @@ use anyhow::Context;
 use moq_egress::Endpoint;
 use url::Url;
 
-use crate::sharing::Encode;
+use crate::sharing::{AudioCodec, Encode};
 
 /// A destination's identity, which its secret is kept under. Unique across
 /// shows, and never reused, so a new destination never finds an old one's key.
@@ -69,7 +69,10 @@ pub struct Saved {
 	/// Whether going live sends to it.
 	#[serde(default = "on")]
 	pub on: bool,
-	/// How it takes the program.
+	/// How it takes the program's sound, independently of video quality.
+	#[serde(default, skip_serializing_if = "AudioCodec::is_opus")]
+	pub audio: AudioCodec,
+	/// How it takes the picture.
 	#[serde(default)]
 	pub encode: Encode,
 }
@@ -109,6 +112,10 @@ pub fn validate(destinations: &[Saved]) -> anyhow::Result<()> {
 			destination.protocol().is_some(),
 			"destination `{name}` is at {}://, which is not RTMP or WHIP",
 			url.scheme()
+		);
+		anyhow::ensure!(
+			destination.protocol() != Some(Protocol::Whip) || destination.audio == AudioCodec::Opus,
+			"destination `{name}` uses WHIP, which requires Opus audio"
 		);
 		destination
 			.encode

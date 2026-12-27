@@ -64,6 +64,22 @@ fn an_encoder_is_set_up_as_asked() {
 	assert!(config.resize.is_some(), "a size of whole blocks");
 }
 
+#[test]
+fn destination_audio_options_keep_codec_and_track_selection_separate() {
+	for codec in [moq_audio::encode::Codec::Opus, moq_audio::encode::Codec::Aac] {
+		let (input, options) = crate::engine::mix_options(codec);
+		assert_eq!(options.track, None, "destination tracks are named by the producer");
+		assert_eq!(options.config.codec, codec);
+		assert_eq!(options.config.sample_rate, input.sample_rate);
+		assert_eq!(options.config.layout, input.layout);
+		assert_eq!(
+			options.config.frame_duration,
+			moq_audio::encode::Config::from_input(codec, &input).frame_duration
+		);
+		assert_eq!(options.config.bitrate, Some(crate::engine::AUDIO_BITRATE));
+	}
+}
+
 /// An encoder that stopped is what the next server with its settings is told
 /// of, rather than one opened beside it, and once the servers that took it
 /// have left, those settings work again.
@@ -102,12 +118,19 @@ async fn a_stopped_encoder_is_never_opened_beside() {
 		..Encode::default()
 	};
 
-	let progress = worker.open(&endpoint, &encode).await.expect("an encoder opens");
+	let progress = worker
+		.open(&endpoint, &encode, AudioCodec::Opus)
+		.await
+		.expect("an encoder opens");
 	let Progress::Sending { video, .. } = &progress else {
 		panic!("it is sent to")
 	};
 	video.fail("the session was refused");
-	let refused = worker.open(&endpoint, &encode).await.err().expect("it stopped");
+	let refused = worker
+		.open(&endpoint, &encode, AudioCodec::Opus)
+		.await
+		.err()
+		.expect("it stopped");
 	assert!(refused.to_string().contains("the session was refused"), "{refused}");
 	assert_eq!(worker.feeding.encoders.lock().unwrap().iter_mut().count(), 1);
 
@@ -116,12 +139,16 @@ async fn a_stopped_encoder_is_never_opened_beside() {
 			id: Id::fresh(),
 			name: "A".into(),
 			encode,
+			audio: AudioCodec::Opus,
 			url,
 			endpoint: Ok(endpoint.clone()),
 		},
 		encode,
 		progress,
 	});
-	worker.open(&endpoint, &encode).await.expect("another opens");
+	worker
+		.open(&endpoint, &encode, AudioCodec::Opus)
+		.await
+		.expect("another opens");
 	worker.finish().await;
 }
