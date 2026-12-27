@@ -939,7 +939,15 @@ impl Engine {
 					private.request_retry();
 				}
 				let mut ready = private.control_ready.subscribe();
-				match kio::clock::timeout(DIAL, ready.wait_for(|control| control.is_some())).await {
+				let mut stopped = self.stopped_changes();
+				let waited = tokio::select! {
+					biased;
+					_ = stopped.wait_for(|stopped| *stopped) => return Err(anyhow::anyhow!(QUITTING)),
+					waited = kio::clock::timeout(DIAL, ready.wait_for(|control| control.is_some())) => {
+						waited.map(|result| result.map(|_| ()))
+					},
+				};
+				match waited {
 					Ok(Ok(_)) => {}
 					Ok(Err(err)) => {
 						if let Some(startup) = private.startup_error.lock().unwrap().take() {

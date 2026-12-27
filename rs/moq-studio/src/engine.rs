@@ -3745,12 +3745,12 @@ pub(crate) mod tests {
 			state.commit(draft, None).unwrap();
 		}
 		encoded(&engine, 90 + 90).await;
+		// Test the bytes while the writer is still producing fMP4. A clean
+		// finish replaces the crash-safe header with a regular MP4 index.
+		let status = engine.recorder.status().unwrap();
+		truncated_recording(&status.files.last().unwrap().path, dir.path());
 		let files = finished(&engine.recorder).await;
 		assert_eq!(files, [["soun", "vide"], ["soun", "vide"]]);
-		let status = engine.recorder.status().unwrap();
-		// Simulate a crash after a completed fragment by truncating a copy at
-		// the fragment boundary. The MP4 reader must still recover its samples.
-		truncated_recording(&status.files[0].path, dir.path());
 
 		{
 			let mut state = engine.state.lock().unwrap();
