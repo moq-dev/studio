@@ -35,7 +35,7 @@ Non-goals:
 The remaining child quests are independently landable and scoped so none conflict
 with in-flight pruning PRs:
 
-- [Make Quick Start honest across platforms and recoverable on failed sources](/quest/m0/onboarding/quick-start-and-platform-honesty.md)
+- Make Quick Start honest across platforms and recoverable on failed sources
 - [Surface recording completion and failures and unlock Flatpak folder choice](/quest/m0/onboarding/recording-feedback-and-flatpak-folder.md)
 - [Make Go Live URL validation, publish-only probes, and live address copy clear](/quest/m0/onboarding/go-live-setup-and-probe-clarity.md)
 - [Show startup error dialogs, plain-English errors, and accurate vcam states](/quest/m0/onboarding/actionable-errors-and-startup-dialog.md)

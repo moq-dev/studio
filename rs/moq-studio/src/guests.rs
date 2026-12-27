@@ -706,7 +706,7 @@ fn loopback(url: &Url) -> bool {
 /// Whether a browser on an `https://` page may reach `url` over `http://`:
 /// this machine, or, after a local network prompt, a private address or a
 /// `.local` name. Anything else is mixed content it blocks.
-fn local(url: &Url) -> bool {
+pub(crate) fn local(url: &Url) -> bool {
 	loopback(url)
 		|| match url.host() {
 			Some(url::Host::Domain(host)) => host.ends_with(".local"),

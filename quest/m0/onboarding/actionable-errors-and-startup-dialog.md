@@ -101,4 +101,3 @@ a native dialog without blocking headless/CLI runs.
 ## Related
 
 - [Windows virtual camera](/quest/m0/vcam/windows.md) - turns `vcam::SUPPORTED` on for Windows once implemented
-- [Make Quick Start honest across platforms and recoverable on failed sources](/quest/m0/onboarding/quick-start-and-platform-honesty.md) - uses the typed retryability from `devices`

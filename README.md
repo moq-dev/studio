@@ -155,8 +155,8 @@ While the scene has no layers and the picture is editable, it shows the quick
 start (on air, only on a scene open off air): one click on **Camera** (naming the camera it adds), **Screen**
 (on macOS before Screen Recording is allowed, it asks for that first), **Media** (an image or video file; its dialog lists only the types the studio shows, while a dropped file is
 checked by what it holds), or **Web / Text** (a web address, or a
-text to edit) adds the scene's first layer, and the picture becomes the scene. Anything dropped or
-pasted on the picture lands there too (see
+text to edit) adds the scene's first layer, and the picture becomes the scene. Builds without browser support show a direct **Text** card instead. The Screen card names the display it will add, or says **Pick a display** when the desktop chooser is required. Anything dropped or
+pasted on the picture lands there too when that input is supported (see
 [Dropping and pasting](#dropping-and-pasting)).
 
 The go-live sheet times the encoder again before you go live, and offers a
@@ -355,7 +355,8 @@ uses it. A broadcast, such as a guest's, stays.
 - **File** opens the system's file dialog, and the file lands as a dropped
   one does (see [Dropping and pasting](#dropping-and-pasting)).
 - **Web page:** a web address adds the page, in a build with `cef` (others
-  say they cannot).
+  say they cannot). A bare public domain uses `https://`; a localhost, LAN,
+  private IP, or `.local` address uses `http://`.
 - **Text** adds a lower third to edit in the inspector at once; **Color** picks a color to
   add behind everything.
 - **Microphone:** each microphone, and [system audio](#system-audio), with a

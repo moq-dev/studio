@@ -55,8 +55,10 @@ enum Open {
 enum View {
 	Page(Page),
 	/// Studio on a new show, as the first launch opens it: one empty scene,
-	/// with a camera and a screen to add.
+	/// with its available Quick Start cards.
 	FirstLaunch,
+	/// Studio on a new show whose camera and screen listings failed.
+	FirstLaunchFailed,
 	/// The first launch on a Mac that has not allowed Screen Recording, after
 	/// its card `asked` for it or before.
 	FirstLaunchWithheld {
@@ -295,8 +297,12 @@ views! {
 	/// Removing a scene holding more than one source asks first.
 	remove_prompt: Still, on_show(View::RemovePrompt);
 	/// A new show, as the first launch opens it: the quick start on the empty
-	/// picture, its cards naming the camera and screen they add.
+	/// picture, its cards naming the camera and screen they add, or Text when
+	/// browser sources are not in this build.
 	first_launch: Still, on_show(View::FirstLaunch);
+	/// The quick start after camera and screen listings failed, with the card's
+	/// retry popover open.
+	first_launch_failed: Still, on_show(View::FirstLaunchFailed);
 	/// The first launch on a Mac: its Screen card asks for Screen Recording,
 	/// which nothing has asked for yet.
 	first_launch_withheld: Still, on_show(View::FirstLaunchWithheld { asked: false });
@@ -1705,7 +1711,14 @@ fn a_refused_drop_keeps_clear_of_the_quick_start() {
 			.expand2(egui::vec2(14.0, 8.0));
 		let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
 		assert!(window.contains_rect(error), "{error:?} leaves the {size:?} window");
-		for card in ["Camera", "Screen", "Media", "Web / Text"] {
+		for card in
+			["Camera", "Screen", "Media"]
+				.into_iter()
+				.chain(std::iter::once(if moq_scene::browser::MISSING.is_some() {
+					"Text"
+				} else {
+					"Web / Text"
+				})) {
 			let card_rect = harness.get_by_label(card).rect();
 			assert!(
 				!error.intersects(card_rect),
@@ -1797,6 +1810,40 @@ fn the_quick_start_waits_off_air() {
 		harness.query_by_label("Screen").is_some(),
 		"the quick start is back off air"
 	);
+}
+
+/// On a build without browser sources, the fourth Quick Start card adds Text
+/// directly and never opens a dead web-page form. It draws no view.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn quick_start_adds_text_without_browser_support() {
+	if moq_scene::browser::MISSING.is_none() {
+		return;
+	}
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let text = show::first(moq_scene::Canvas::default(), false)
+		.unwrap()
+		.to_toml()
+		.unwrap();
+	std::fs::write("show.toml", text).unwrap();
+	let app = start(launch(&gpu), stream(None), &runtime);
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = harness.engine();
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio starts on its first frame")
+	};
+	studio.seed_devices(first_devices());
+	harness.run_steps(2);
+	harness.get_by_label("Text").click();
+	harness.run_steps(2);
+	let state = engine.state.lock().unwrap();
+	let item = &state.collection().scenes[0].items[0];
+	assert!(matches!(
+		state.collection().sources.get(&item.source),
+		Some(Source::Text(_))
+	));
 }
 
 /// The Show menu switches shows only off air. New show closes the open show
@@ -3243,7 +3290,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		Open::Kit { .. } | Open::Held => unreachable!("drawn without an engine"),
 		Open::Studio { show, view, relay, .. } => {
 			let mut text = match view {
-				View::FirstLaunch | View::FirstLaunchWithheld { .. } | View::Refused => {
+				View::FirstLaunch | View::FirstLaunchFailed | View::FirstLaunchWithheld { .. } | View::Refused => {
 					show::first(moq_scene::Canvas::default(), true)
 						.unwrap()
 						.to_toml()
@@ -3304,6 +3351,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 	match view {
 		View::Page(page) => studio.turn(*page),
 		View::FirstLaunch => studio.seed_devices(first_devices()),
+		View::FirstLaunchFailed => studio.seed_devices(failed_devices()),
 		View::FirstLaunchWithheld { .. } => studio.seed_devices(withheld_devices()),
 		View::Refused => {
 			studio.seed_devices(first_devices());
@@ -3472,6 +3520,11 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			// Clear of the card, which the pointer would light.
 			harness.hover_at(egui::Pos2::ZERO);
 			harness.run_steps(4);
+		}
+		View::FirstLaunchFailed => {
+			harness.get_by_label("Camera").click();
+			harness.run_steps(4);
+			assert!(harness.query_by_label("Try again").is_some());
 		}
 		View::Restart => {
 			harness.get_by_label("720p").click();
@@ -3963,6 +4016,17 @@ fn first_devices() -> devices::Listing {
 			},
 		)]),
 		displays: Ok(vec![pick("Built-in display", Source::Display { id: Some("1".into()) })]),
+		windows: Ok(Vec::new()),
+		audio: Ok(Vec::new()),
+		blocked: Vec::new(),
+	}
+}
+
+/// The devices of a first launch whose camera and screen listings failed.
+fn failed_devices() -> devices::Listing {
+	devices::Listing {
+		cameras: Err("Camera access was denied".into()),
+		displays: Err("The screen-sharing portal did not respond".into()),
 		windows: Ok(Vec::new()),
 		audio: Ok(Vec::new()),
 		blocked: Vec::new(),
