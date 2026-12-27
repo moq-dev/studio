@@ -1,6 +1,7 @@
 //! The producer claims a slot only when it has both a request and permission
 //! to write. A late completion remains readable after a caller times out.
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::sync::Arc;
 
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Media::MediaFoundation::MF_E_NOT_INITIALIZED;
@@ -10,9 +11,9 @@ use windows::core::{Error, PCWSTR, Result};
 use super::{ObjectSecurity, err, wide};
 
 pub struct Channel {
-	request: OwnedHandle,
-	free: OwnedHandle,
-	ready: OwnedHandle,
+	request: Arc<OwnedHandle>,
+	free: Arc<OwnedHandle>,
+	ready: Arc<OwnedHandle>,
 }
 
 fn raw(handle: &OwnedHandle) -> HANDLE {
@@ -35,9 +36,9 @@ impl Channel {
 			Ok::<_, Error>(unsafe { OwnedHandle::from_raw_handle(handle.0) })
 		};
 		Ok(Self {
-			request: event("request", false)?,
-			free: event("free", true)?,
-			ready: event("ready", false)?,
+			request: Arc::new(event("request", false)?),
+			free: Arc::new(event("free", true)?),
+			ready: Arc::new(event("ready", false)?),
 		})
 	}
 
@@ -61,15 +62,17 @@ impl Channel {
 		}
 	}
 
-	fn read(&self, wait: u32) -> Result<Option<Read<'_>>> {
+	fn read(&self, wait: u32) -> Result<Option<Read>> {
 		match unsafe { WaitForSingleObject(raw(&self.ready), wait) } {
 			WAIT_TIMEOUT => Ok(None),
-			WAIT_OBJECT_0 => Ok(Some(Read(self))),
+			WAIT_OBJECT_0 => Ok(Some(Read {
+				free: self.free.clone(),
+			})),
 			_ => Err(Error::from_thread()),
 		}
 	}
 
-	pub(crate) fn sample(&self) -> Result<Read<'_>> {
+	pub(crate) fn sample(&self) -> Result<Read> {
 		if let Some(read) = self.read(0)? {
 			return Ok(read);
 		}
@@ -78,11 +81,13 @@ impl Channel {
 	}
 }
 
-pub(crate) struct Read<'a>(&'a Channel);
+pub(crate) struct Read {
+	free: Arc<OwnedHandle>,
+}
 
-impl Drop for Read<'_> {
+impl Drop for Read {
 	fn drop(&mut self) {
-		let _ = unsafe { SetEvent(raw(&self.0.free)) };
+		let _ = unsafe { SetEvent(raw(&self.free)) };
 	}
 }
 

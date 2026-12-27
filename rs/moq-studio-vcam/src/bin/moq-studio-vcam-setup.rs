@@ -4,7 +4,7 @@
 #[cfg(windows)]
 fn main() {
 	let action = std::env::args().nth(1).unwrap_or_default();
-	if let Err(e) = moq_studio_vcam::setup(&action, option_env!("STUDIO_VCAM_SHA256")) {
+	if let Err(e) = moq_studio_vcam::setup(&action) {
 		std::process::exit(e.code().0);
 	}
 }

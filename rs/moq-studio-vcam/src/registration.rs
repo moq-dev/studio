@@ -292,6 +292,12 @@ fn install(source: &Path, expected: Option<&str>) -> Result<()> {
 	})
 }
 
+fn packaged_hash(source: &Path) -> Result<String> {
+	Ok(fs::read_to_string(source.with_extension("dll.sha256"))?
+		.trim()
+		.to_owned())
+}
+
 fn stage(
 	dir: &Path,
 	source: &Path,
@@ -372,11 +378,14 @@ fn elevate(action: PCWSTR) -> Result<()> {
 
 /// Entry point for the packaged helper. Neither paths nor the expected
 /// digest are supplied by the process requesting elevation.
-pub fn setup(action: &str, expected: Option<&str>) -> Result<()> {
+pub fn setup(action: &str) -> Result<()> {
 	let source = std::env::current_exe()?.with_file_name(DLL);
 	match action {
-		"--verify" => verify(&source, expected),
-		"--register" => install(&source, Some(expected.ok_or_else(|| err(E_ACCESSDENIED))?)),
+		"--verify" => verify(&source, Some(&packaged_hash(&source)?)),
+		"--register" => {
+			let expected = packaged_hash(&source)?;
+			install(&source, Some(&expected))
+		}
 		"--unregister" => uninstall(Some(&source)),
 		"--uninstall" => {
 			if registered(HKEY_CURRENT_USER, PCWSTR::null())?.as_ref() == Some(&source) {

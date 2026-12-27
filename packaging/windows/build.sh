@@ -44,7 +44,9 @@ camera=$(cargo build --locked --release -p moq-studio-vcam --lib --message-forma
 vcam=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "moq_studio_vcam") | .filenames[]? | select(test("\\.dll$"))' <<<"$camera")
 [[ -f $vcam ]] || fail "no virtual-camera DLL"
 digest=$(sha256sum <"$vcam")
-helper=$(STUDIO_VCAM_SHA256="${digest%% *}" cargo build --locked --release -p moq-studio-vcam \
+vcam_hash=$vcam.sha256
+printf '%s\n' "${digest%% *}" >"$vcam_hash"
+helper=$(cargo build --locked --release -p moq-studio-vcam \
     --bin moq-studio-vcam-setup --message-format=json-render-diagnostics)
 vcam_setup=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "moq-studio-vcam-setup" and .executable != null) | .executable' <<<"$helper")
 [[ -f $vcam_setup ]] || fail "no virtual-camera setup helper"
@@ -52,7 +54,7 @@ vcam_setup=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "m
 # The build script's output, which holds the icon it drew.
 out=$(jq -r 'select(.reason == "build-script-executed" and (.package_id | test("/rs/moq-studio#"))) | .out_dir' <<<"$json")
 version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "moq-studio") | .version')
-[[ -f $executable && -f $vcam && -f $out/moq-studio.ico && -n $version ]] || fail "the build left no executable, virtual-camera DLL, icon, or version"
+[[ -f $executable && -f $vcam && -f $vcam_hash && -f $out/moq-studio.ico && -n $version ]] || fail "the build left no executable, virtual-camera DLL, digest, icon, or version"
 # A DLL is named in the executable that needs it. A runner has these, so
 # launching there would not notice.
 for binary in "$executable" "$vcam" "$vcam_setup"; do
@@ -60,5 +62,6 @@ for binary in "$executable" "$vcam" "$vcam_setup"; do
 done
 
 MSYS2_ARG_CONV_EXCL='*' "$inno/ISCC.exe" /Qp "/DVersion=$version" "/DExe=$executable" "/DVcam=$vcam" "/DIcon=$out\\moq-studio.ico" \
+    "/DVcamHash=$vcam_hash" \
     "/DVcamSetup=$vcam_setup" \
     "/O$(cygpath -w "$output")" "/F$(basename "$installer" .exe)" "$(cygpath -w "$packaging/moq-studio.iss")"

@@ -55,6 +55,7 @@ const FRIENDLY_NAME: &str = "kixel.live Studio";
 const CLSID_TEXT: &str = "{6f1b9a7c-ef4c-4db0-8d0e-8c6b9a6a9f27}";
 
 const HNS_PER_SECOND: i64 = 10_000_000;
+const SAMPLE_SLOT_LEASE: GUID = GUID::from_u128(0xc5a02211_94d4_4619_8f09_235697fddf97);
 const CONFIG_SIZE: usize = 20;
 static LIVE_OBJECTS: AtomicUsize = AtomicUsize::new(0);
 
@@ -749,6 +750,110 @@ fn make_source(state: Arc<SourceState>) -> Result<IMFMediaSourceEx> {
 	Ok(source)
 }
 
+/// Keeps the producer's slot lease alive until Media Foundation releases the
+/// sample. It is attached as an opaque sample attribute so the native DXGI
+/// buffer itself keeps its `IMFDXGIBuffer` interface.
+#[implement(IMFAttributes)]
+struct SlotLease {
+	_read: channel::Read,
+}
+
+unsafe impl Send for SlotLease {}
+unsafe impl Sync for SlotLease {}
+
+impl IMFAttributes_Impl for SlotLease_Impl {
+	fn GetItem(&self, _: *const GUID, _: *mut PROPVARIANT) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn GetItemType(&self, _: *const GUID) -> Result<MF_ATTRIBUTE_TYPE> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn CompareItem(&self, _: *const GUID, _: *const PROPVARIANT) -> Result<BOOL> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn Compare(&self, _: Ref<IMFAttributes>, _: MF_ATTRIBUTES_MATCH_TYPE) -> Result<BOOL> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn GetUINT32(&self, _: *const GUID) -> Result<u32> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn GetUINT64(&self, _: *const GUID) -> Result<u64> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn GetDouble(&self, _: *const GUID) -> Result<f64> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn GetGUID(&self, _: *const GUID) -> Result<GUID> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn GetStringLength(&self, _: *const GUID) -> Result<u32> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn GetString(&self, _: *const GUID, _: PWSTR, _: u32, _: *mut u32) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn GetAllocatedString(&self, _: *const GUID, _: *mut PWSTR, _: *mut u32) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn GetBlobSize(&self, _: *const GUID) -> Result<u32> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn GetBlob(&self, _: *const GUID, _: *mut u8, _: u32, _: *mut u32) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn GetAllocatedBlob(&self, _: *const GUID, _: *mut *mut u8, _: *mut u32) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn GetUnknown(&self, _: *const GUID, _: *const GUID, _: *mut *mut c_void) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn SetItem(&self, _: *const GUID, _: *const PROPVARIANT) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn DeleteItem(&self, _: *const GUID) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn DeleteAllItems(&self) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn SetUINT32(&self, _: *const GUID, _: u32) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn SetUINT64(&self, _: *const GUID, _: u64) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn SetDouble(&self, _: *const GUID, _: f64) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn SetGUID(&self, _: *const GUID, _: *const GUID) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn SetString(&self, _: *const GUID, _: &PCWSTR) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn SetBlob(&self, _: *const GUID, _: *const u8, _: u32) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn SetUnknown(&self, _: *const GUID, _: Ref<IUnknown>) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn LockStore(&self) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn UnlockStore(&self) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn GetCount(&self) -> Result<u32> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn GetItemByIndex(&self, _: u32, _: *mut GUID, _: *mut PROPVARIANT) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+	fn CopyAllItems(&self, _: Ref<IMFAttributes>) -> Result<()> {
+		Err(err(E_NOINTERFACE))
+	}
+}
+
 impl Drop for MediaSource {
 	fn drop(&mut self) {
 		*self.owner.0.lock().unwrap() = 0;
@@ -949,15 +1054,16 @@ impl IMFMediaStream_Impl for MediaStream_Impl {
 		let slot = self.state.next_slot.fetch_add(1, Ordering::Relaxed) % SURFACE_SLOTS;
 		let read = self.state.slots[slot].sample()?;
 		let texture = open_surface(&self.state, slot)?.ok_or_else(|| err(MF_E_NOT_INITIALIZED))?;
-		drop(read);
 		let buffer = unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &texture, 0, false)? };
 		let length = unsafe { buffer.GetMaxLength()? };
 		unsafe {
 			buffer.SetCurrentLength(length)?;
 		}
 		let sample = unsafe { MFCreateSample()? };
+		let lease: IUnknown = SlotLease { _read: read }.into();
 		unsafe {
 			sample.AddBuffer(&buffer)?;
+			sample.SetUnknown(&SAMPLE_SLOT_LEASE, &lease)?;
 			sample.SetSampleTime(MFGetSystemTime())?;
 			sample.SetSampleDuration(self.state.duration)?;
 			if let Some(token) = token.as_ref() {
