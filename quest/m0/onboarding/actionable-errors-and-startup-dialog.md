@@ -11,10 +11,7 @@ states on Windows, Flatpak, and Linux `v4l2loopback` reflect what the host
 actually supports.
 
 Non-goals: implementing Windows virtual camera support (handled in
-[Windows virtual camera](/quest/m0/vcam/windows.md)), replacing
-`global-hotkey` (handled in
-[Replace global-hotkey with direct Win32 and macOS Carbon calls](/quest/m0/deps/replace-global-hotkey.md)),
-implementing Windows CEF sandboxing (handled in
+[Windows virtual camera](/quest/m0/vcam/windows.md)), implementing Windows CEF sandboxing (handled in
 [Chromium's sandbox for browser sources on Windows](/quest/m1/browser-sandbox.md)),
 or adding Linux `ashpd/notification` / `zenity` fallback / `GetConsoleProcessList`
 / `STUDIO_NO_DIALOG` plumbing and Wayland GlobalShortcuts retry buttons

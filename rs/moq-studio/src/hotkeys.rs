@@ -15,13 +15,14 @@ use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, NativeKeyCode, Phy
 
 use crate::controls::{Action, Controls};
 
-// Tested on macOS too, which global-hotkey builds for.
-#[cfg(any(windows, all(test, target_os = "macos")))]
+#[cfg(windows)]
 mod layout;
-#[cfg(any(target_os = "macos", windows))]
-mod native;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(target_os = "linux")]
 mod portal;
+#[cfg(windows)]
+mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -380,7 +381,10 @@ enum Backend {
 	/// The system's global hotkeys: `RegisterEventHotKey` on macOS, and
 	/// `RegisterHotKey` on Windows.
 	#[cfg(any(target_os = "macos", windows))]
-	Native(native::Native),
+	#[cfg(target_os = "macos")]
+	MacOS(macos::Native),
+	#[cfg(windows)]
+	Windows(windows::Native),
 	/// Key grabs from the X server.
 	#[cfg(target_os = "linux")]
 	X11(x11::X11),
@@ -572,8 +576,14 @@ impl Hotkeys {
 		let moved =
 			heard.len() != self.heard.len() || heard.iter().any(|key| !self.heard.iter().any(|was| was.same(key)));
 		match &mut self.backend {
-			#[cfg(any(target_os = "macos", windows))]
-			Backend::Native(native) => {
+			#[cfg(target_os = "macos")]
+			Backend::MacOS(native) => {
+				if moved {
+					self.refused = native.hear(&heard);
+				}
+			}
+			#[cfg(windows)]
+			Backend::Windows(native) => {
 				if moved || native.relaid() {
 					self.refused = native.hear(&heard);
 				}
@@ -605,8 +615,10 @@ impl Hotkeys {
 
 	pub fn reach(&self) -> Reach {
 		match &self.backend {
-			#[cfg(any(target_os = "macos", windows))]
-			Backend::Native(_) => Reach::Global,
+			#[cfg(target_os = "macos")]
+			Backend::MacOS(_) => Reach::Global,
+			#[cfg(windows)]
+			Backend::Windows(_) => Reach::Global,
 			#[cfg(target_os = "linux")]
 			Backend::X11(_) => Reach::Global,
 			#[cfg(target_os = "linux")]
@@ -661,11 +673,19 @@ impl Backend {
 				Err(err) => Self::Focused(format!("the studio has no window: {err}")),
 			}
 		}
-		#[cfg(any(target_os = "macos", windows))]
+		#[cfg(target_os = "macos")]
 		{
 			let _ = window.frame;
-			match native::Native::new(window.ctx, runtime, fire) {
-				Ok(native) => Self::Native(native),
+			match macos::Native::new(window.ctx, runtime, fire) {
+				Ok(native) => Self::MacOS(native),
+				Err(err) => Self::Focused(format!("the platform's global hotkeys are unavailable: {err}")),
+			}
+		}
+		#[cfg(windows)]
+		{
+			let _ = window.frame;
+			match windows::Native::new(window.ctx, runtime, fire) {
+				Ok(native) => Self::Windows(native),
 				Err(err) => Self::Focused(format!("the platform's global hotkeys are unavailable: {err}")),
 			}
 		}

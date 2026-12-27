@@ -3,7 +3,6 @@
 //! gives the key pressed, so a binding registers through that layout, and
 //! again whenever it changes.
 
-use global_hotkey::hotkey::Code;
 use winit::keyboard::KeyCode;
 
 /// The foreground window's layout, which a task keeps watching.
@@ -54,16 +53,15 @@ impl Foreground {
 		self.used = self.seen.load(std::sync::atomic::Ordering::Relaxed);
 	}
 
-	/// The key global-hotkey registers for `key`, one [`relabeled`] says the
-	/// layout picks the virtual key of.
-	pub fn code(&self, key: KeyCode) -> Option<Code> {
+	/// The virtual key the layout puts where `key` sits.
+	pub fn code(&self, key: KeyCode) -> Option<u32> {
 		use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VSC_TO_VK_EX, MapVirtualKeyExW};
 		use winit::platform::scancode::PhysicalKeyExtScancode;
 
 		let scancode = key.to_scancode()?;
 		// SAFETY: a lookup in a layout handle Windows gave, with no pointers.
 		let vk = unsafe { MapVirtualKeyExW(scancode, MAPVK_VSC_TO_VK_EX, self.used as _) };
-		vk_code(vk)
+		(vk != 0).then_some(vk)
 	}
 }
 
@@ -139,68 +137,6 @@ pub fn relabeled(key: KeyCode) -> bool {
 	)
 }
 
-/// The key global-hotkey registers as the Windows virtual key `vk`, for the
-/// keys [`relabeled`] covers.
-fn vk_code(vk: u32) -> Option<Code> {
-	const LETTERS: [Code; 26] = [
-		Code::KeyA,
-		Code::KeyB,
-		Code::KeyC,
-		Code::KeyD,
-		Code::KeyE,
-		Code::KeyF,
-		Code::KeyG,
-		Code::KeyH,
-		Code::KeyI,
-		Code::KeyJ,
-		Code::KeyK,
-		Code::KeyL,
-		Code::KeyM,
-		Code::KeyN,
-		Code::KeyO,
-		Code::KeyP,
-		Code::KeyQ,
-		Code::KeyR,
-		Code::KeyS,
-		Code::KeyT,
-		Code::KeyU,
-		Code::KeyV,
-		Code::KeyW,
-		Code::KeyX,
-		Code::KeyY,
-		Code::KeyZ,
-	];
-	const DIGITS: [Code; 10] = [
-		Code::Digit0,
-		Code::Digit1,
-		Code::Digit2,
-		Code::Digit3,
-		Code::Digit4,
-		Code::Digit5,
-		Code::Digit6,
-		Code::Digit7,
-		Code::Digit8,
-		Code::Digit9,
-	];
-	Some(match vk {
-		0x30..=0x39 => DIGITS[(vk - 0x30) as usize],
-		0x41..=0x5a => LETTERS[(vk - 0x41) as usize],
-		0xba => Code::Semicolon,     // VK_OEM_1
-		0xbb => Code::Equal,         // VK_OEM_PLUS
-		0xbc => Code::Comma,         // VK_OEM_COMMA
-		0xbd => Code::Minus,         // VK_OEM_MINUS
-		0xbe => Code::Period,        // VK_OEM_PERIOD
-		0xbf => Code::Slash,         // VK_OEM_2
-		0xc0 => Code::Backquote,     // VK_OEM_3
-		0xdb => Code::BracketLeft,   // VK_OEM_4
-		0xdc => Code::Backslash,     // VK_OEM_5
-		0xdd => Code::BracketRight,  // VK_OEM_6
-		0xde => Code::Quote,         // VK_OEM_7
-		0xe2 => Code::IntlBackslash, // VK_OEM_102
-		_ => return None,
-	})
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -221,14 +157,13 @@ mod tests {
 
 	#[test]
 	fn windows_registers_what_the_layout_puts_there() {
-		let windows = |scancode| vk_code(german_vk(scancode));
+		let windows = german_vk;
 		// Shift+7 types `/` on German, which is Shift and VK_7, not VK_OEM_2.
-		assert_eq!(windows(0x08), Some(Code::Digit7));
+		assert_eq!(windows(0x08), 0x37);
 		// The key a US keyboard has Y on.
-		assert_eq!(windows(0x15), Some(Code::KeyZ));
-		assert_eq!(windows(0x2b), Some(Code::Slash));
-		assert_eq!(windows(0x27), Some(Code::Backquote));
-		assert_eq!(vk_code(0xdf), None);
+		assert_eq!(windows(0x15), 0x5a);
+		assert_eq!(windows(0x2b), 0xbf);
+		assert_eq!(windows(0x27), 0xc0);
 		// The keypad keeps its virtual keys whatever the layout.
 		assert!(relabeled(KeyCode::Digit1));
 		assert!(!relabeled(KeyCode::Numpad1));
