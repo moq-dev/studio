@@ -1,12 +1,12 @@
 //! COM source and DXGI hand-off used by the Windows 11 frame server.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Foundation::{
-	CloseHandle, E_ACCESSDENIED, E_INVALIDARG, E_NOINTERFACE, E_POINTER, GENERIC_ALL, GENERIC_READ, HLOCAL, HMODULE,
-	INVALID_HANDLE_VALUE, LocalFree, REGDB_E_CLASSNOTREG, S_OK, WIN32_ERROR,
+	CloseHandle, E_ACCESSDENIED, E_INVALIDARG, E_NOINTERFACE, E_POINTER, ERROR_PIPE_CONNECTED, GENERIC_ALL,
+	GENERIC_READ, HLOCAL, HMODULE, INVALID_HANDLE_VALUE, LocalFree, REGDB_E_CLASSNOTREG, S_OK, WIN32_ERROR,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
@@ -26,7 +26,8 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{
-	CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, OPEN_EXISTING, PIPE_ACCESS_OUTBOUND, ReadFile, WriteFile,
+	CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_OUTBOUND,
+	ReadFile, WriteFile,
 };
 use windows::Win32::System::Com::{CoTaskMemFree, IClassFactory, IClassFactory_Impl, StructuredStorage::PROPVARIANT};
 use windows::Win32::System::LibraryLoader::{
@@ -36,7 +37,8 @@ use windows::Win32::System::Memory::{
 	CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile,
 };
 use windows::Win32::System::Pipes::{
-	ConnectNamedPipe, CreateNamedPipeW, NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
+	ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
+	PIPE_WAIT,
 };
 use windows::Win32::System::Registry::{
 	HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
@@ -164,7 +166,8 @@ pub struct ConfigMapping {
 
 pub struct ConfigPipe {
 	handle: windows::Win32::Foundation::HANDLE,
-	_thread: std::thread::JoinHandle<()>,
+	stop: Arc<AtomicBool>,
+	thread: Option<std::thread::JoinHandle<()>>,
 }
 
 unsafe impl Send for ConfigMapping {}
@@ -194,23 +197,57 @@ fn config_pipe(width: u32, height: u32, framerate: u32, adapter_luid: u64) -> Re
 	bytes.extend(framerate.to_ne_bytes());
 	bytes.extend(adapter_luid.to_ne_bytes());
 	let handle = pipe.0 as usize;
+	let stop = Arc::new(AtomicBool::new(false));
+	let thread_stop = stop.clone();
 	let thread = std::thread::spawn(move || {
 		let pipe = windows::Win32::Foundation::HANDLE(handle as *mut c_void);
-		unsafe {
-			let _ = ConnectNamedPipe(pipe, None);
-			let _ = WriteFile(pipe, Some(&bytes), None, None);
+		while !thread_stop.load(Ordering::Acquire) {
+			let connected = match unsafe { ConnectNamedPipe(pipe, None) } {
+				Ok(()) => true,
+				Err(error) if error.code() == HRESULT::from_win32(ERROR_PIPE_CONNECTED.0) => true,
+				Err(_) => false,
+			};
+			if !connected {
+				break;
+			}
+			unsafe {
+				let _ = WriteFile(pipe, Some(&bytes), None, None);
+				let _ = FlushFileBuffers(pipe);
+				let _ = DisconnectNamedPipe(pipe);
+			}
 		}
 	});
 	Ok(ConfigPipe {
 		handle: pipe,
-		_thread: thread,
+		stop,
+		thread: Some(thread),
 	})
 }
 
 impl Drop for ConfigPipe {
 	fn drop(&mut self) {
-		// Closing the server handle wakes a thread waiting in ConnectNamedPipe.
-		// The thread owns no other resources and exits after the failed write.
+		self.stop.store(true, Ordering::Release);
+		// Connect a local reader to wake a synchronous ConnectNamedPipe call. The
+		// server writes one final config, then observes stop before reconnecting.
+		let name = wide(PIPE_NAME);
+		if let Ok(client) = unsafe {
+			CreateFileW(
+				PCWSTR(name.as_ptr()),
+				GENERIC_READ.0,
+				FILE_SHARE_READ,
+				None,
+				OPEN_EXISTING,
+				FILE_ATTRIBUTE_NORMAL,
+				Default::default(),
+			)
+		} {
+			let mut bytes = [0u8; CONFIG_SIZE];
+			let _ = unsafe { ReadFile(client, Some(&mut bytes), None, None) };
+			let _ = unsafe { CloseHandle(client) };
+		}
+		if let Some(thread) = self.thread.take() {
+			let _ = thread.join();
+		}
 		let _ = unsafe { CloseHandle(self.handle) };
 	}
 }
@@ -302,7 +339,18 @@ fn read_pipe_config() -> Option<Config> {
 		.ok()?
 	};
 	let mut bytes = [0u8; CONFIG_SIZE];
-	let result = unsafe { ReadFile(pipe, Some(&mut bytes), None, None) };
+	let mut offset = 0;
+	let result = loop {
+		let mut read = 0;
+		let result = unsafe { ReadFile(pipe, Some(&mut bytes[offset..]), Some(&mut read), None) };
+		if result.is_err() || read == 0 {
+			break result;
+		}
+		offset += read as usize;
+		if offset == CONFIG_SIZE {
+			break Ok(());
+		}
+	};
 	let _ = unsafe { CloseHandle(pipe) };
 	result.ok().and_then(|_| config_from_bytes(bytes))
 }
@@ -461,11 +509,14 @@ fn elevate_registration(path: &[u16]) -> Result<()> {
 	let destination = format!(r"{}\moq_studio_vcam-{}.dll", directory, unsafe { GetTickCount64() });
 	let regsvr = system_executable("regsvr32.exe")?;
 	let regsvr = String::from_utf16_lossy(&regsvr[..regsvr.len().saturating_sub(1)]);
+	let icacls = system_executable("icacls.exe")?;
+	let icacls = String::from_utf16_lossy(&icacls[..icacls.len().saturating_sub(1)]);
 	if [
 		source.as_str(),
 		directory.as_str(),
 		destination.as_str(),
 		regsvr.as_str(),
+		icacls.as_str(),
 	]
 	.iter()
 	.any(|value| {
@@ -476,8 +527,8 @@ fn elevate_registration(path: &[u16]) -> Result<()> {
 		return Err(err(E_INVALIDARG));
 	}
 	let command = format!(
-		"/D /S /C \"mkdir \"{}\" >NUL 2>NUL && copy /Y \"{}\" \"{}\" >NUL && \"{}\" /s \"{}\"\"",
-		directory, source, destination, regsvr, destination,
+		"/D /S /C \"if not exist \"{}\" mkdir \"{}\" && \"{}\" \"{}\" /inheritance:r /grant:r \"*S-1-5-18:(OI)(CI)(F)\" \"*S-1-5-32-544:(OI)(CI)(F)\" \"*S-1-5-19:(OI)(CI)(RX)\" >NUL && copy /Y \"{}\" \"{}\" >NUL && \"{}\" /s \"{}\"\"",
+		directory, directory, icacls, directory, source, destination, regsvr, destination,
 	);
 	let module = system_executable("cmd.exe")?;
 	let verb = wide("runas");
@@ -875,29 +926,43 @@ impl Drop for SourceState {
 struct MediaSource {
 	state: Arc<SourceState>,
 	stream: Arc<StreamSlot>,
+	owner: Arc<SourceOwner>,
 	_live: Live,
 }
 
 struct StreamSlot(Mutex<Option<IMFMediaStream>>);
+struct SourceOwner(Mutex<usize>);
 
 unsafe impl Send for StreamSlot {}
 unsafe impl Sync for StreamSlot {}
+unsafe impl Send for SourceOwner {}
+unsafe impl Sync for SourceOwner {}
 
 fn make_source(state: Arc<SourceState>) -> Result<IMFMediaSourceEx> {
 	let stream_slot = Arc::new(StreamSlot(Mutex::new(None)));
+	let owner = Arc::new(SourceOwner(Mutex::new(0)));
 	let source: IMFMediaSourceEx = MediaSource {
 		state: state.clone(),
 		stream: stream_slot.clone(),
+		owner: owner.clone(),
 		_live: Live::new(),
 	}
 	.into();
+	*owner.0.lock().unwrap() = source.as_raw() as usize;
 	let stream: IMFMediaStream = MediaStream {
 		state,
+		owner: Arc::downgrade(&owner),
 		_live: Live::new(),
 	}
 	.into();
 	*stream_slot.0.lock().unwrap() = Some(stream);
 	Ok(source)
+}
+
+impl Drop for MediaSource {
+	fn drop(&mut self) {
+		*self.owner.0.lock().unwrap() = 0;
+	}
 }
 
 impl IMFMediaEventGenerator_Impl for MediaSource_Impl {
@@ -1053,6 +1118,7 @@ impl IKsControl_Impl for MediaSource_Impl {
 #[implement(IMFMediaStream, IKsControl)]
 struct MediaStream {
 	state: Arc<SourceState>,
+	owner: std::sync::Weak<SourceOwner>,
 	_live: Live,
 }
 
@@ -1073,11 +1139,11 @@ impl IMFMediaEventGenerator_Impl for MediaStream_Impl {
 
 impl IMFMediaStream_Impl for MediaStream_Impl {
 	fn GetMediaSource(&self) -> Result<IMFMediaSource> {
-		// The source deliberately does not retain its stream, so the two COM
-		// objects cannot form a reference cycle. A stream outliving its owner is
-		// therefore reported as shutdown instead of manufacturing a second source
-		// with a different COM identity.
-		Err(err(MF_E_SHUTDOWN))
+		let owner = self.owner.upgrade().ok_or_else(|| err(MF_E_SHUTDOWN))?;
+		let raw = *owner.0.lock().unwrap();
+		let raw = (raw as *mut c_void).cast();
+		let source = unsafe { IMFMediaSourceEx::from_raw_borrowed(&raw) }.ok_or_else(|| err(MF_E_SHUTDOWN))?;
+		source.cast()
 	}
 	fn GetStreamDescriptor(&self) -> Result<IMFStreamDescriptor> {
 		let mut selected = BOOL(0);
