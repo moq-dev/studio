@@ -1415,7 +1415,7 @@ fn interacting_banner(ui: &mut Ui, image: egui::Rect, page: &str) -> bool {
 	stop
 }
 
-/// A copy of the scene with the same layout in each format, with Safe and recording off.
+/// A copy of the scene with the same layout in each format, with Safe off.
 pub(super) fn scene_copy(scene: &Scene, name: String) -> Scene {
 	Scene {
 		name,

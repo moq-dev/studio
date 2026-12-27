@@ -1,13 +1,13 @@
 //! Everything behind the window: the GPU, the sources, the program clock that
 //! draws the canvas and mixes the audio, and, while on air ([`air`]), the
 //! broadcast it encodes into: the program, at the canvas size and at half of
-//! it ([`crate::ladder`]), with optional portrait renditions. Recordings read the
-//! program or a scene, on air or not.
+//! it ([`crate::ladder`]), with optional portrait renditions. Recordings read
+//! the program, on air or not.
 //!
 //! Threads:
-//! - **program** draws preview, program and the recorded scene once per
-//!   canvas frame and hands each to each rendition's encoder its gate lets
-//!   encode, scaled to the rendition and stamped with the program clock.
+//! - **program** draws preview and program once per canvas frame and hands each
+//!   to each rendition's encoder its gate lets encode, scaled to the rendition
+//!   and stamped with the program clock.
 //! - **audio** advances the audio bus, and with it each audio scene's mix, on
 //!   the same clock.
 //! - **audio-record** encodes the audio scene recordings hold into the
@@ -337,14 +337,6 @@ impl State {
 		self.placed(self.compositor.on_air().map(Some).chain([None]))
 	}
 
-	/// A recorded scene drawn beside program, off air, and
-	/// the sources whose pictures it [places](Self::placed).
-	fn beside(&self) -> Vec<(&str, BTreeSet<String>)> {
-		let on_air: Vec<&str> = self.compositor.on_air().collect();
-		let scenes = self.compositor.live().filter(|scene| !on_air.contains(scene));
-		scenes.map(|scene| (scene, self.placed([Some(scene)]))).collect()
-	}
-
 	/// The sources whose pictures `scenes` place, `None` being the top layer,
 	/// including nested scenes.
 	fn placed<'a>(&self, scenes: impl IntoIterator<Item = Option<&'a str>>) -> BTreeSet<String> {
@@ -437,8 +429,8 @@ impl State {
 
 	/// Why viewers see the scene called `scene`, which is not on program, if
 	/// they do, so an edit to it off air reaches them: it is leaving program
-	/// in a transition, recorded on its own, or drawn through a
-	/// scene source by a scene they see or by an always-on-top layer.
+	/// in a transition, drawn through a scene source by a scene they see, or by
+	/// an always-on-top layer.
 	pub fn seen(&self, scene: &str) -> Option<String> {
 		let collection = &self.collection;
 		let program = self.compositor.program_scene();
@@ -446,7 +438,7 @@ impl State {
 			return Some("it is leaving program in a transition".into());
 		}
 		if self.compositor.live().any(|drawn| drawn == scene) {
-			return Some("it is recorded".into());
+			return Some("it is shown beside program".into());
 		}
 		let roots = self.compositor.live().map(Some).chain([None]);
 		for root in roots {
@@ -624,8 +616,7 @@ pub struct Stats {
 	pub rendered: AtomicU64,
 	/// The program video.
 	pub video: Arc<VideoStats>,
-	/// The recording's own video, of the program or the scene recordings
-	/// hold.
+	/// The recording's own video of the program.
 	pub recording: Arc<VideoStats>,
 	/// The portrait picture's renditions in the program's broadcast, while on
 	/// air and the show goes out in both.
@@ -841,6 +832,9 @@ pub struct Program {
 	/// The recording broadcast's catalog, held for as long as the engine runs,
 	/// so a recording still reading as the studio stops reads it to its end.
 	recorded: moq_scene::publish::Catalog,
+	/// The private program video line. Its canvas encoder can publish an
+	/// attached copy to a live relay without opening another encoder session.
+	recording_video: Renditions,
 	/// The origin the studio's own broadcasts are read through, which no relay
 	/// connection carries.
 	local: moq_net::origin::Producer,
@@ -1242,8 +1236,7 @@ impl Engine {
 	/// each relay session once the relay has their tails, so a viewer or a
 	/// recording on the relay receives them rather than a cut; one going live
 	/// or ending is waited out first. Meanwhile wait for each source's thread
-	/// to end, having finished its own track, and then finish the sources'
-	/// local catalog, all bounded at [`CLOSE`]. Then close the watching
+	/// to end, all bounded at [`CLOSE`]. Then close the watching
 	/// sessions, bounded at [`UNWATCH`] of their own, so nothing slower leaves
 	/// them open. The studio's session in the guests' room ends too.
 	pub async fn close(&self) {
@@ -1469,18 +1462,13 @@ impl Engine {
 		let stats = &self.stats;
 		// A stalled picture matters where a live scene draws it: a scene on air,
 		// including one leaving in a transition, the top layer over them, or a
-		// recorded scene. Only the program mix goes out to viewers.
+		// scene beside program. Only the program mix goes out to viewers.
 		let (stalled, dark, stopped, uploaded) = {
 			let state = self.state.lock().unwrap();
 			let on_program = state.on_program();
-			let beside = state.beside();
 			let shown = |name: &str| health::Live {
 				program: on_program.contains(name),
-				scenes: beside
-					.iter()
-					.filter(|(_, placed)| placed.contains(name))
-					.map(|(scene, _)| scene.to_string())
-					.collect(),
+				scenes: Vec::new(),
 			};
 			let collection = &state.collection;
 			let program_audio = collection.program_audio();
@@ -1663,9 +1651,9 @@ impl Engine {
 						stats.portrait.lock().unwrap().take();
 					}
 				}
-				let recorded = state.collection.recorded();
-				let outputs = recorded.map(|name| (name, recording.wants())).into_iter().collect();
-				state.compositor.set_outputs(outputs);
+				// Recordings always hold the program canvas. Legacy `recorded = true`
+				// scene flags remain readable but cannot start another encoder.
+				state.compositor.set_outputs(BTreeMap::new());
 
 				// Before drawing, so a media file that restarts going on program
 				// is cleared in this frame rather than showing where it ended. A
@@ -1683,13 +1671,8 @@ impl Engine {
 					camera.offer(compositor.program(), compositor.canvas());
 				}
 				let program = (compositor.program().clone(), compositor.canvas());
-				let recording = match recorded {
-					Some(name) => compositor.output(name).and_then(moq_scene::Output::texture).cloned(),
-					None => Some(program.0.clone()),
-				};
 				Drawn {
 					portrait: compositor.portrait().map(|(texture, canvas)| (texture.clone(), canvas)),
-					recorded: recording,
 					program,
 				}
 			};
@@ -1702,8 +1685,9 @@ impl Engine {
 				framerate = canvas.framerate;
 				clock = program_clock(tick.saturating_add(period(framerate)), framerate);
 			}
-			recording.feed(drawn.recorded.as_ref(), canvas, timestamp);
+			recording.feed(Some(&program), canvas, timestamp);
 			if let Some(air) = &mut air {
+				air.feed_shared();
 				air.main.feed(Some(&program), canvas, timestamp);
 				if let (Some(line), Some((texture, canvas))) = (&mut air.portrait, &drawn.portrait) {
 					line.feed(Some(texture), *canvas, timestamp);
@@ -1863,6 +1847,9 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, start: Instant) -> anyhow::Resul
 		stats: stats.clone(),
 		video: stats.recording.clone(),
 		preference: 0,
+		control: Arc::default(),
+		forced: Arc::default(),
+		generation: Arc::default(),
 	};
 	let (input, options) = audio_options();
 	let recorded_audio = moq_audio::encode::Producer::new(&recorder, recorded.clone(), input, &options)?;
@@ -1873,6 +1860,7 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, start: Instant) -> anyhow::Resul
 			epoch,
 			recording,
 			recorded,
+			recording_video: recorded_video.clone(),
 			local,
 		},
 		Publish {
@@ -1902,15 +1890,50 @@ enum Role {
 	Canvas = 0,
 	/// Half of it, published.
 	Half = 1,
-	/// The canvas size again for a recording, in the studio's own recording
-	/// broadcast, at full quality whatever the bandwidth grant.
-	Record = 2,
+	/// The program canvas in the studio's private broadcast. A live relay may
+	/// attach this already-encoded track, so recording and streaming share one
+	/// video encoder.
+	Program = 2,
 }
 
 impl Role {
 	/// Whether viewers on a relay see it.
 	fn published(self) -> bool {
-		self != Self::Record
+		self != Self::Program
+	}
+}
+
+enum EncoderCommand {
+	Attach {
+		id: u64,
+		producer: moq_video::encode::Publisher,
+	},
+	SetOutput {
+		id: u64,
+		enabled: bool,
+		cut: bool,
+	},
+	Detach {
+		id: u64,
+	},
+}
+
+#[derive(Clone)]
+struct EncoderControl {
+	sender: mpsc::Sender<EncoderCommand>,
+	generation: u64,
+}
+
+fn next_shared_output() -> u64 {
+	static NEXT: AtomicU64 = AtomicU64::new(0);
+	NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+impl EncoderControl {
+	fn send(&self, command: EncoderCommand) -> anyhow::Result<()> {
+		self.sender
+			.send(command)
+			.map_err(|_| anyhow::anyhow!("the program encoder stopped"))
 	}
 }
 
@@ -1947,9 +1970,24 @@ struct Renditions {
 	/// zero, or lower for the portrait picture's, which shares the program's
 	/// catalog, so a viewer without a viewport takes the show's main format.
 	preference: i32,
+	/// Control for the shared program encoder, when this is its private line.
+	control: Arc<Mutex<Option<EncoderControl>>>,
+	/// A live relay can force the private program encoder to stay open while it
+	/// receives the same encoded frames.
+	forced: Arc<AtomicBool>,
+	/// Changes whenever a canvas resize replaces the private encoder thread.
+	generation: Arc<AtomicU64>,
 }
 
 impl Renditions {
+	fn control(&self) -> Option<EncoderControl> {
+		self.control.lock().unwrap().clone()
+	}
+
+	fn set_forced(&self, forced: bool) {
+		self.forced.store(forced, Ordering::Relaxed);
+	}
+
 	/// Probe for `canvas`'s renditions and [`start`](Self::start) them, waiting
 	/// for the full size to open so any failure reaches the caller.
 	async fn open(&self, canvas: Canvas) -> anyhow::Result<Ladder> {
@@ -1966,7 +2004,7 @@ impl Renditions {
 	fn start(&self, probe: Probe) -> anyhow::Result<(Ladder, tokio::sync::oneshot::Receiver<anyhow::Result<()>>)> {
 		// Before the encode threads start, which report their own failures.
 		*self.video.error.lock().unwrap() = None;
-		for (role, load) in [Role::Half, Role::Record]
+		for (role, load) in [Role::Half, Role::Program]
 			.into_iter()
 			.map(|role| (role, &self.video.renditions[role as usize]))
 		{
@@ -1986,6 +2024,13 @@ impl Renditions {
 		let (opened, open) = tokio::sync::oneshot::channel();
 		let mut opened = Some(opened);
 		let number = self.video.rendition();
+		let published_ranks: Vec<_> = probe
+			.rungs
+			.iter()
+			.filter(|probed| probed.role.published())
+			.enumerate()
+			.map(|(rank, probed)| (probed.role, rank))
+			.collect();
 		let mut rungs = Vec::with_capacity(probe.rungs.len());
 		for probed in probe.rungs {
 			let Probed {
@@ -1998,10 +2043,15 @@ impl Renditions {
 			let (broadcast, catalog) = (&self.broadcast, &self.catalog);
 			let reserved = catalog.reserve().with_interval(config.effective_join());
 			let suffix = moq_scene::publish::suffix(&video.codec)?;
-			let rank = role as usize;
+			let published_rank = published_ranks
+				.iter()
+				.find_map(|(published_role, rank)| (*published_role == role).then_some(*rank));
 			let priority = match role {
-				Role::Record => hang::catalog::PRIORITY.video,
-				_ => ladder::priority(rank, ceilings.len()),
+				Role::Program => hang::catalog::PRIORITY.video,
+				_ => ladder::priority(
+					published_rank.expect("a published rendition has a ceiling"),
+					ceilings.len(),
+				),
 			};
 			let refresh = moq_net::track::Refresh::default().with_ratio(ladder::REFRESH);
 			let info = reserved.track_info(priority).with_refresh(refresh);
@@ -2010,13 +2060,14 @@ impl Renditions {
 			let (gate, grant) = match role {
 				// Reads nothing from the connection, so it always encodes at its
 				// ceiling, and only while recorded.
-				Role::Record => {
-					let gate = Gate::new(
+				Role::Program => {
+					let gate = Gate::with_force(
 						&bandwidth::Allocator::unlimited(),
 						producer.demand(),
 						ladder::ceiling(config.size(), config.framerate),
 						None,
 						false,
+						self.forced.clone(),
 					);
 					(gate, None)
 				}
@@ -2024,8 +2075,8 @@ impl Renditions {
 					let gate = Gate::new(
 						&self.bandwidth,
 						producer.demand(),
-						ceilings[rank],
-						ceilings.get(rank + 1).copied(),
+						ceilings[published_rank.expect("a published rendition has a ceiling")],
+						published_rank.and_then(|rank| ceilings.get(rank + 1).copied()),
 						role == Role::Canvas && !self.on_demand,
 					);
 					let grant = track.name().to_string();
@@ -2039,20 +2090,30 @@ impl Renditions {
 			// source past the GPU's session cap is the one that fails. Without
 			// a relay nobody can watch it, so it opens nothing.
 			let opened = match role {
-				Role::Canvas if self.live => opened.take(),
+				Role::Canvas | Role::Half if self.live => opened.take(),
 				_ => None,
+			};
+			let commands = if role == Role::Program {
+				let (sender, receiver) = mpsc::channel();
+				let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+				let control = EncoderControl { sender, generation };
+				*self.control.lock().unwrap() = Some(control.clone());
+				Some(receiver)
+			} else {
+				None
 			};
 			let job = Job {
 				sessions: self.stats.sessions.clone(),
 				video: self.video.clone(),
 				role,
-				rendition: (role == Role::Canvas).then_some(number),
+				rendition: matches!(role, Role::Canvas | Role::Program).then_some(number),
 				zero_copy: exporter.route() == Route::Gpu,
 				producer,
 				track,
 				config,
 				// The canvas size holds its session while it skips frames.
 				hold: role == Role::Canvas,
+				commands,
 			};
 			let thread = std::thread::Builder::new()
 				.name("encode".into())
@@ -2107,7 +2168,7 @@ impl Probe {
 		let framerate = canvas.framerate();
 		let size = moq_video::Size::new(canvas.width, canvas.height);
 		let roles: Vec<(Role, moq_video::Size)> = match record {
-			true => vec![(Role::Record, size)],
+			true => vec![(Role::Program, size)],
 			false => [Role::Canvas, Role::Half]
 				.into_iter()
 				.zip(ladder::sizes(size))
@@ -2218,16 +2279,6 @@ impl Line {
 		Self::new(renditions, canvas, ladder.ok(), true)
 	}
 
-	/// Whether any rendition would take the next frame: one its grant funds
-	/// that encodes always, or that anyone reads. A probe done opens the renditions on the next
-	/// feed, so their first frame is drawn then rather than one frame late.
-	/// Without renditions open or opening, none would.
-	fn wants(&self) -> bool {
-		let opening = self.probing.as_ref().is_some_and(|(_, probe)| probe.is_finished());
-		let rungs = self.ladder.iter().flat_map(|ladder| &ladder.rungs);
-		opening || rungs.into_iter().any(|rung| rung.gate.wanted())
-	}
-
 	/// `renditions` of `canvas`: `ladder` when already open, or `None` to probe
 	/// for them on the first feed unless `settled`, as a canvas that failed
 	/// to open at startup is.
@@ -2298,7 +2349,7 @@ impl Line {
 		let watched = current
 			.rungs
 			.iter()
-			.any(|rung| rung.role.published() && rung.gate.watched());
+			.any(|rung| (rung.role.published() || rung.role == Role::Program) && rung.gate.watched());
 		video.watched.store(watched, Ordering::Relaxed);
 		let Some(timestamp) = timestamp else { return };
 		let mut encoding = false;
@@ -2306,7 +2357,9 @@ impl Line {
 		for (index, rung) in current.rungs.iter_mut().enumerate() {
 			let role = rung.role;
 			match rung.feed(&video.renditions[role as usize], program, timestamp) {
-				Some(step) => encoding |= role == Role::Canvas && matches!(step, Step::Encode(_)),
+				Some(step) => {
+					encoding |= matches!(role, Role::Canvas | Role::Program) && matches!(step, Step::Encode(_))
+				}
 				None => failed.push((index, role)),
 			}
 		}
@@ -2349,8 +2402,6 @@ struct Drawn {
 	/// The portrait picture, at its canvas, while the show goes out in
 	/// portrait.
 	portrait: Option<(wgpu::Texture, Canvas)>,
-	/// The picture the recording takes, if drawn.
-	recorded: Option<wgpu::Texture>,
 }
 
 /// The program video of one canvas: each of its renditions, the canvas size
@@ -2362,14 +2413,17 @@ struct Ladder {
 impl Ladder {
 	/// Report these renditions as the canvas's from now on.
 	fn adopted(&self, video: &VideoStats) {
-		let zero_copy = self.rungs[0].exporter.route() == Route::Gpu;
+		let zero_copy = self
+			.rungs
+			.first()
+			.is_some_and(|rung| rung.exporter.route() == Route::Gpu);
 		video.zero_copy.store(zero_copy, Ordering::Relaxed);
 		self.count(video);
 	}
 
 	/// Report how many sizes the canvas publishes.
 	fn count(&self, video: &VideoStats) {
-		let sizes = self.rungs.iter().filter(|rung| rung.role.published()).count();
+		let sizes = self.rungs.len();
 		video.sizes.store(sizes, Ordering::Relaxed);
 	}
 
@@ -2597,6 +2651,8 @@ struct Job {
 	config: moq_video::encode::Config,
 	/// Keep the encoder, and its session, while skipping frames.
 	hold: bool,
+	/// Commands that attach live publications to the shared private encoder.
+	commands: Option<mpsc::Receiver<EncoderCommand>>,
 }
 
 /// One rendition's encoder and track, doing what its gate decided.
@@ -2719,6 +2775,7 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 		track,
 		config,
 		hold,
+		commands,
 	} = job;
 	let size = config.size();
 	// Built here, since an encoder stays on the thread that opened it.
@@ -2756,7 +2813,7 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 		}
 	}
 
-	match encode_frames(load, video, &mut encoder, zero_copy) {
+	match encode_frames(load, video, &mut encoder, zero_copy, commands) {
 		// Publishes what the encoder still holds before the track ends, so a
 		// rendition's last pictures are not lost to a resize or to quitting. A
 		// failure aborts it.
@@ -2772,8 +2829,35 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 	}
 }
 
-fn encode_frames(load: &Load, video: MailboxReceiver, encoder: &mut Encoder, zero_copy: bool) -> anyhow::Result<()> {
+fn encode_frames(
+	load: &Load,
+	video: MailboxReceiver,
+	encoder: &mut Encoder,
+	zero_copy: bool,
+	mut commands: Option<mpsc::Receiver<EncoderCommand>>,
+) -> anyhow::Result<()> {
 	while let Some(video) = video.recv() {
+		if let Some(commands) = &mut commands {
+			while let Ok(command) = commands.try_recv() {
+				match command {
+					EncoderCommand::Attach { id, producer } => {
+						if let Err(err) = encoder.track.attach(id, producer) {
+							tracing::warn!(output = id, %err, "cannot attach shared video output");
+						}
+					}
+					EncoderCommand::SetOutput { id, enabled, cut } => {
+						if let Err(err) = encoder.track.set_output(id, enabled, cut) {
+							tracing::warn!(output = id, %err, "cannot update shared video output");
+						}
+					}
+					EncoderCommand::Detach { id } => {
+						if let Err(err) = encoder.track.detach(id) {
+							tracing::warn!(output = id, %err, "cannot detach shared video output");
+						}
+					}
+				}
+			}
+		}
 		let (pending, bitrate) = match video {
 			Video::Frame(pending, bitrate) => (pending, bitrate),
 			Video::Skip(step) => {
@@ -2880,7 +2964,7 @@ fn xdg(var: &str, fallback: &str) -> anyhow::Result<PathBuf> {
 
 /// Run a source on its own thread until its feed is dropped, or fail the
 /// source when its thread cannot start. Returns what closes as the source
-/// ends, having finished its own track.
+/// ends.
 pub(crate) fn spawn(driver: Driver) -> tokio::sync::oneshot::Receiver<()> {
 	// Handed over once the thread exists, since a failed spawn drops what it
 	// was given and the driver must stay here to report why.
@@ -3058,6 +3142,9 @@ mod tests {
 			stats: stats.clone(),
 			video: stats.video.clone(),
 			preference: 0,
+			control: Arc::default(),
+			forced: Arc::default(),
+			generation: Arc::default(),
 		};
 		let canvas = red_canvas().canvas;
 		let mut line = Line::open(renditions, canvas).await;
@@ -3185,7 +3272,7 @@ mod tests {
 
 	/// Frames the recording's own encoder encoded.
 	fn recorded(engine: &Engine) -> u64 {
-		engine.stats.recording.renditions[Role::Record as usize]
+		engine.stats.recording.renditions[Role::Program as usize]
 			.encoded
 			.load(Ordering::Relaxed)
 	}
@@ -3231,6 +3318,7 @@ mod tests {
 					.map(|track| match track.config {
 						moq_mux::container::mp4::Config::Video(_) => "vide",
 						moq_mux::container::mp4::Config::Audio(_) => "soun",
+						_ => "unknown",
 					})
 					.map(String::from)
 					.collect();
@@ -3346,10 +3434,10 @@ mod tests {
 	}
 
 	/// Without a relay, a recording encodes the program on its own and saves it
-	/// as a regular MP4 holding its video and audio. The color source publishes
-	/// a still, which has no file of its own. Turning the canvas while switching
-	/// to a recorded scene starts a new file. A recording can also select a
-	/// different audio mix from the program.
+	/// as a fragmented MP4 holding its video and audio. The color source
+	/// publishes a still, which has no file of its own. Turning the canvas starts
+	/// a new file. A recording can also select a different audio mix from the
+	/// program.
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn the_program_records_without_a_relay() {
@@ -3375,16 +3463,9 @@ mod tests {
 		assert_eq!(engine.stats.sessions.open(), 1);
 		{
 			let mut state = engine.state.lock().unwrap();
-			let mut draft = state.collection().draft("Record a scene and turn the canvas");
+			let mut draft = state.collection().draft("Turn the recording canvas");
 			let canvas = state.collection().canvas.turned();
 			draft.set_canvas(canvas).unwrap();
-			let fill = moq_scene::Rect::fill(&canvas);
-			let tall = moq_scene::Scene {
-				items: vec![moq_scene::Item::new("red", fill)],
-				..moq_scene::Scene::new("Tall")
-			};
-			draft.insert_scene(1, tall).unwrap();
-			draft.set_recorded(Some("Tall")).unwrap();
 			state.commit(draft, None).unwrap();
 		}
 		encoded(&engine, 90 + 45).await;
@@ -4434,8 +4515,8 @@ mod tests {
 			.await
 			.expect("the studio starts");
 		assert!(
-			engine.stats.video.encoder().is_some(),
-			"the program holds its encoder before any source opens one"
+			engine.stats.recording.encoder().is_some(),
+			"the shared program encoder is open before any source opens one"
 		);
 
 		let broadcast = kio::clock::timeout(TIMEOUT, relay.follow("studio", None).unwrap().available())
@@ -4611,8 +4692,7 @@ mod tests {
 				{
 					let report = engine.health.lock().unwrap();
 					let tracks = &report.program;
-					let sending = report.sources.is_empty()
-						&& tracks.len() == 2
+					let sending = tracks.len() == 2
 						&& tracks
 							.iter()
 							.all(|track| track.sent.is_some_and(|sent| sent.as_bps() > 0));

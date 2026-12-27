@@ -442,7 +442,7 @@ the frame turns amber and reads OFF AIR, and the program shrinks to a corner
 beside a banner. **Take it live** puts the scene on air by the show's
 transition; **Back to live** goes back to editing the scene on air. Any scene
 opens off air. One viewers see anyway, still
-leaving program in a transition, recorded on its own, or shown
+leaving program in a transition, or shown
 by a scene they see through a scene source, reads NOT ON PROGRAM instead, and
 the banner says how they see it, since an edit reaches them. Off air, Layers
 lists the scene's own layers alone: the always-on-top ones are drawn on
@@ -557,7 +557,7 @@ closes it.
 | --- | --- |
 | Show | Pick the canvas size as 720p, 1080p, 1440p, or 4K, with the upload each wants, or **Custom** for exact numbers, and the frame rate as 30, 60, or **Custom**. With **Both formats** on, pick the format, landscape or portrait, which swaps the canvas's sides, and **Both at once**, which sends a portrait picture beside a landscape one (see [Both formats at once](#both-formats-at-once)), the canvas size then covering both pictures. Saved in the scene file, and undone like any edit. |
 | Destinations | Set the relay, its token, and the broadcast's name, and under **Advanced** the failover relay and on demand (see [Destinations](#destinations)), and turn the program's [virtual camera](#virtual-camera) on. |
-| Recording | Change or open the recordings folder, and pick the picture a recording holds and its audio scene with **Audio scenes & routes** on (see [Recording](#recording)). |
+| Recording | Change or open the recordings folder, and pick its audio scene with **Audio scenes & routes** on (see [Recording](#recording)). |
 | Hotkeys | Bind keys to go live, end the stream, cut to safety, record, take scenes, and mute sounds (see [Hotkeys](#hotkeys)). |
 | Guests | With **Guest rooms** on, set the room guests join, its key, the join page, and how long a link lasts (see [Guests](#guests)). |
 
@@ -1172,13 +1172,6 @@ items = [
     { source = "logo", rect = { x = 1600, y = 40, width = 280, height = 120 }, format = "landscape" }, # shown only in landscape
 ]
 
-[[scenes]]
-name = "Recording"
-recorded = true  # recordings hold this scene rather than the program
-items = [
-    { source = "logo", rect = { x = 780, y = 40, width = 280, height = 120 } },
-]
-
 [[audio_scenes]]
 name = "Voices"
 sounds = ["guest"]
@@ -1214,9 +1207,10 @@ reports the unknown source kind. It leaves the file untouched. Remove that
 source and the layers and audio references that use it before reopening the show.
 
 All scenes share the show's canvas and frame rate.
-Set `recorded = true` on at most one scene to record that scene instead of the
-program. `safe = true` marks the scene the panic key cuts to, on one scene at
-most, which must be able to go on program.
+`safe = true` marks the scene the panic key cuts to, on one scene at most, which
+must be able to go on program. The older `recorded = true` scene flag is
+accepted for file compatibility and ignored. Recordings always hold the
+program canvas.
 
 `[[audio_scenes]]` lists the audio scenes, in the order MIX lists
 them, each with its `name`, the sources whose `sounds` it holds, and the other
@@ -1388,10 +1382,10 @@ power loss leaves everything already written in the file. The partial file
 remains in the recordings folder and Health shows its path and failure reason.
 A recording with no media is removed. Clean shutdown flushes and syncs the file.
 
-The program video encoder is shared by the live stream and a local recording
-when both need the canvas picture. Going live or ending a stream does not
-interrupt an active recording. A recording with a different audio scene gets
-its own Opus mix.
+The program video encoder is shared by the live stream and a local recording.
+Going live or ending a stream does not interrupt an active recording. The live
+and recording audio tracks are encoded independently, so a recording with a
+different audio scene gets its own Opus mix without changing the stream.
 
 Per-source recording and local per-source H.264 or Opus tracks are removed.
 Sources still feed the compositor and audio scenes, while only the program is
@@ -1544,7 +1538,7 @@ serve, it is unhealthy. Health also warns when an encoder drops frames or
 stops, the compositor fails to draw the canvas, a source on air stalls or
 fails, a file ends, a capture
 [goes dark](#a-capture-gone-dark), or the studio has to upload a browser
-source from memory. A warning names the affected program or recorded scene.
+source from memory. A warning names the affected program.
 
 - **Relays** lists each connection and its negotiated protocol.
 - **Uplink** shows estimated capacity, packets lost, and the percentage of
@@ -1555,8 +1549,6 @@ source from memory. A warning names the affected program or recorded scene.
   is left on the link.
 - **Tracks** shows each program track's bandwidth grant, bitrate, and frame
   rate. A rendition is off when its grant cannot fund it.
-- **Sources** groups local tracks by source. They do not count toward the
-  outgoing media rate. Still images and colors carry no media to grade.
 - **Encoders** shows open sessions, frame counts, timings, and drops.
 
 ## Virtual camera

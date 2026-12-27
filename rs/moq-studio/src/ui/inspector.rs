@@ -245,7 +245,7 @@ impl Panels {
 			let background = collection.video.get(&item.source).map(|video| video.background);
 			let mut removed = background == Some(Background::Remove);
 			let note = "Cut the person out on every layer showing this source, before the crop and filters. \
-				Each picture shows a frame or more late. The source's own track keeps the background.";
+				Each picture shows a frame or more late. Recordings use the composited program.";
 			if ui
 				.add(kit::Toggle::new(&mut removed).label("Remove background"))
 				.on_hover_text(note)

@@ -96,17 +96,34 @@ impl Encode for moq_video::encode::Encoder {
 	}
 }
 
-fn publish_ready<E: Encode>(encoder: &mut E, producer: &mut moq_video::encode::Publisher) -> Result<(), Error> {
+fn publish_ready<E: Encode>(
+	encoder: &mut E,
+	producer: &mut moq_video::encode::Publisher,
+	outputs: &mut [Output],
+) -> Result<(), Error> {
 	while let Some(encoded) = encoder.receive()? {
 		producer.publish(&encoded)?;
+		for output in outputs.iter_mut().filter(|output| output.enabled) {
+			if let Err(err) = output.producer.publish(&encoded) {
+				tracing::warn!(output = output.id, %err, "shared video output stopped");
+				output.enabled = false;
+			}
+		}
 	}
 	Ok(())
+}
+
+struct Output {
+	id: u64,
+	producer: moq_video::encode::Publisher,
+	enabled: bool,
 }
 
 /// An encoder and the program video track it publishes into.
 pub struct Encoding<E: Encode = moq_video::encode::Encoder> {
 	producer: Option<moq_video::encode::Publisher>,
 	encoder: Option<(E, Session)>,
+	outputs: Vec<Output>,
 	sessions: Sessions,
 }
 
@@ -115,8 +132,53 @@ impl<E: Encode> Encoding<E> {
 		Self {
 			producer: Some(producer),
 			encoder: None,
+			outputs: Vec::new(),
 			sessions,
 		}
+	}
+
+	/// Add another track that receives the same encoded access units. The
+	/// caller controls when the output is enabled, so a live relay can stop
+	/// receiving the full-size rendition under congestion without opening a
+	/// second video encoder.
+	pub fn attach(&mut self, id: u64, mut producer: moq_video::encode::Publisher) -> Result<(), Error> {
+		producer.set_enabled(false)?;
+		self.outputs.push(Output {
+			id,
+			producer,
+			enabled: false,
+		});
+		Ok(())
+	}
+
+	/// Enable or disable an attached output. A resumed output can request a
+	/// keyframe from the shared encoder before the next access unit is sent.
+	pub fn set_output(&mut self, id: u64, enabled: bool, cut: bool) -> Result<(), Error> {
+		let Some(output) = self.outputs.iter_mut().find(|output| output.id == id) else {
+			return Ok(());
+		};
+		if output.enabled != enabled {
+			output.producer.set_enabled(enabled)?;
+			output.enabled = enabled;
+		}
+		if enabled && cut {
+			if let Some((encoder, _)) = &mut self.encoder {
+				encoder.cut()?;
+			}
+		}
+		Ok(())
+	}
+
+	/// Finish and remove an attached output.
+	pub fn detach(&mut self, id: u64) -> Result<(), Error> {
+		let Some(index) = self.outputs.iter().position(|output| output.id == id) else {
+			return Ok(());
+		};
+		let output = self.outputs.swap_remove(index);
+		if let Err(err) = output.producer.finish() {
+			tracing::warn!(output = id, %err, "shared video output did not finish");
+		}
+		Ok(())
 	}
 
 	pub fn is_open(&self) -> bool {
@@ -145,7 +207,11 @@ impl<E: Encode> Encoding<E> {
 	pub fn encode(&mut self, frame: &moq_video::Frame) -> Result<(), Error> {
 		let (encoder, _) = self.encoder.as_mut().expect("an encoder is open");
 		encoder.encode(frame)?;
-		publish_ready(encoder, self.producer.as_mut().expect("open until it ends"))
+		publish_ready(
+			encoder,
+			self.producer.as_mut().expect("open until it ends"),
+			&mut self.outputs,
+		)
 	}
 
 	pub fn cut(&mut self) -> Result<(), Error> {
@@ -173,7 +239,7 @@ impl<E: Encode> Encoding<E> {
 		let drained = encoder
 			.flush()
 			.map_err(Error::from)
-			.and_then(|()| publish_ready(&mut encoder, producer));
+			.and_then(|()| publish_ready(&mut encoder, producer, &mut self.outputs));
 		drop(encoder);
 		drop(session);
 		drained
@@ -182,6 +248,12 @@ impl<E: Encode> Encoding<E> {
 	pub fn discontinuity(&mut self) -> Result<(), Error> {
 		self.drain()?;
 		self.producer.as_mut().expect("open until it ends").discontinuity()?;
+		for output in &mut self.outputs {
+			if let Err(err) = output.producer.discontinuity() {
+				tracing::warn!(output = output.id, %err, "shared video output discontinuity failed");
+				output.enabled = false;
+			}
+		}
 		Ok(())
 	}
 
@@ -189,10 +261,16 @@ impl<E: Encode> Encoding<E> {
 		let producer = self.producer.as_mut().expect("open until it ends");
 		if let Some((encoder, _)) = &mut self.encoder {
 			encoder.flush()?;
-			publish_ready(encoder, producer)?;
+			publish_ready(encoder, producer, &mut self.outputs)?;
 			encoder.cut()?;
 		}
 		producer.discontinuity()?;
+		for output in &mut self.outputs {
+			if let Err(err) = output.producer.discontinuity() {
+				tracing::warn!(output = output.id, %err, "shared video output discontinuity failed");
+				output.enabled = false;
+			}
+		}
 		Ok(())
 	}
 
@@ -212,6 +290,11 @@ impl<E: Encode> Encoding<E> {
 		};
 		drained?;
 		drop(producer.finish()?);
+		for output in self.outputs.drain(..) {
+			if let Err(err) = output.producer.finish() {
+				tracing::warn!(output = output.id, %err, "shared video output did not finish");
+			}
+		}
 		Ok(())
 	}
 }

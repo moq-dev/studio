@@ -25,7 +25,7 @@ pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Draws a [`Collection`]'s scenes: one texture for the scene in preview, one
 /// for the program, which a [`Transition`] takes from one scene to another,
-/// and one for a scene recorded on its own.
+/// and the textures used by the UI and program encoder.
 ///
 /// The textures are plain [`wgpu::Texture`]s on the caller's device, so a UI
 /// shows them without a copy and an encoder reads them from the same memory.

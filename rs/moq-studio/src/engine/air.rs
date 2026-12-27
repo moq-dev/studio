@@ -143,11 +143,62 @@ pub(super) type Lifting = Box<dyn FnMut(Stage) + Send>;
 pub(super) struct Lines {
 	/// The program's.
 	pub main: Line,
+	/// The full-size track attached to the private program encoder. It shares
+	/// encoded frames with a local recording and disables only its relay output
+	/// when the uplink grant cannot fund it.
+	pub shared: Option<Shared>,
 	/// The portrait picture's, while the show goes out in both: renditions in
 	/// the program's broadcast and catalog beside the landscape ones, ranked
 	/// below them, so a player picks by its viewport's orientation and one
 	/// without a viewport takes landscape.
 	pub portrait: Option<Line>,
+}
+
+pub(super) struct Shared {
+	control: EncoderControl,
+	private: Renditions,
+	id: u64,
+	gate: Gate,
+	enabled: bool,
+	grant: String,
+	active: bool,
+}
+
+impl Shared {
+	fn feed(&mut self) {
+		if !self.active {
+			return;
+		}
+		if self
+			.private
+			.control()
+			.is_none_or(|control| control.generation != self.control.generation)
+		{
+			let _ = self.control.send(EncoderCommand::Detach { id: self.id });
+			self.private.set_forced(false);
+			self.active = false;
+			return;
+		}
+		let step = self.gate.step();
+		let enabled = matches!(step, Step::Encode(_));
+		let cut = enabled && !self.enabled;
+		if enabled != self.enabled || cut {
+			if let Err(err) = self.control.send(EncoderCommand::SetOutput {
+				id: self.id,
+				enabled,
+				cut,
+			}) {
+				tracing::warn!(%err, "the shared program encoder stopped");
+			}
+			self.enabled = enabled;
+		}
+	}
+
+	fn end(self, stats: &Stats) {
+		let _ = self.control.send(EncoderCommand::Detach { id: self.id });
+		self.private.set_forced(false);
+		stats.grants.lock().unwrap().remove(&self.grant);
+	}
 }
 
 impl Lines {
@@ -173,9 +224,20 @@ impl Lines {
 	/// Stop handing every line frames, so each encode thread publishes what
 	/// it holds and finishes its track.
 	pub fn end(self) -> Ending {
+		if let Some(shared) = self.shared {
+			shared.end(&self.main.renditions.stats);
+		}
 		let mut ended = vec![self.main.end()];
 		ended.extend(self.portrait.map(Line::end));
 		ended
+	}
+
+	/// Advance the attached full-size track's grant state before the private
+	/// program line queues the encoded frame.
+	pub fn feed_shared(&mut self) {
+		if let Some(shared) = &mut self.shared {
+			shared.feed();
+		}
 	}
 }
 
@@ -420,13 +482,40 @@ impl Engine {
 			stats: self.stats.clone(),
 			video: self.stats.video.clone(),
 			preference: 0,
+			control: Arc::default(),
+			forced: Arc::default(),
+			generation: Arc::default(),
 		};
-		// Opened before announcing, so a canvas this machine cannot encode
-		// fails going live rather than going live without a picture. The
-		// program clock probes again if the canvas changes meanwhile.
+		// Probe the live catalog's full and half renditions. The full-size
+		// rendition is attached to the already-running private program encoder,
+		// while the half-size rung keeps its own grant for slow viewers.
 		let canvas = self.state.lock().unwrap().compositor.canvas();
-		let ladder = renditions.open(canvas).await;
-		let ladder = ladder.inspect_err(|err| self.stats.video.fail(format!("{err:#}")))?;
+		let mut probe = Probe::open(&self.gpu, canvas, false).await?;
+		let full = probe.rungs.remove(0);
+		let half = Probe {
+			rungs: probe.rungs,
+			refused: probe.refused,
+		};
+		let mut full_video = full.video;
+		full_video.preference = 0;
+		let full_reserved = catalog.reserve().with_interval(full.config.effective_join());
+		let full_suffix = moq_scene::publish::suffix(&full_video.codec)?;
+		let full_info = full_reserved
+			.track_info(hang::catalog::PRIORITY.video)
+			.with_refresh(moq_net::track::Refresh::default().with_ratio(ladder::REFRESH));
+		let full_track = broadcast.unique_track(full_suffix, full_info);
+		let full_producer = moq_video::encode::Publisher::new(full_track.clone(), full_reserved, full_video)?;
+		let full_ceiling = ladder::ceiling(full.config.size(), full.config.framerate);
+		let half_ceiling = half
+			.rungs
+			.iter()
+			.find(|probed| probed.role == Role::Half)
+			.map(|probed| ladder::ceiling(probed.config.size(), probed.config.framerate));
+		let full_gate = Gate::new(&bandwidth, full_track.demand(), full_ceiling, half_ceiling, false);
+		let full_grant = full_track.name().to_string();
+
+		let (ladder, opened) = renditions.start(half)?;
+		opened.await.context("the half-size encoder stopped")??;
 		let main = Line::new(renditions, canvas, Some(ladder), true);
 		#[cfg(test)]
 		self.reached(Stage::Opened);
@@ -443,6 +532,44 @@ impl Engine {
 			.insert(audio_track.clone(), audio_grant.consume());
 		drop(reserved);
 
+		// Attach only after every fallible setup step above has succeeded. If
+		// opening the private encoder fails, ending the half-size line and
+		// dropping the live producer leaves no forced encoder behind.
+		let private = self.program.recording_video.clone();
+		let control = match private.control() {
+			Some(control) => control,
+			None => {
+				self.stats.grants.lock().unwrap().remove(&audio_track);
+				main.end().join();
+				anyhow::bail!("the program encoder is not running")
+			}
+		};
+		let id = next_shared_output();
+		private.set_forced(true);
+		if let Err(err) = control.send(EncoderCommand::Attach {
+			id,
+			producer: full_producer,
+		}) {
+			private.set_forced(false);
+			self.stats.grants.lock().unwrap().remove(&audio_track);
+			main.end().join();
+			return Err(err).context("cannot attach the live program track");
+		}
+		self.stats
+			.grants
+			.lock()
+			.unwrap()
+			.insert(full_grant.clone(), full_gate.grant());
+		let shared = Shared {
+			control,
+			private,
+			id,
+			gate: full_gate,
+			enabled: false,
+			grant: full_grant,
+			active: true,
+		};
+
 		// One identity on every relay, so a viewer moving between them resumes
 		// mid-group rather than restarting.
 		let instance = publication.identity();
@@ -452,6 +579,7 @@ impl Engine {
 		};
 		if let Err(err) = announced {
 			// Taken back, as ending does, before saying why.
+			shared.end(&self.stats);
 			self.stats.grants.lock().unwrap().remove(&audio_track);
 			main.end().join();
 			return Err(err);
@@ -487,7 +615,11 @@ impl Engine {
 			}
 		});
 
-		let lines = Lines { main, portrait: None };
+		let lines = Lines {
+			main,
+			shared: Some(shared),
+			portrait: None,
+		};
 		let unfed = {
 			let mut handoff = self.handoff.lock().unwrap();
 			match handoff.closed {

@@ -779,7 +779,7 @@ impl Panels {
 		}
 	}
 
-	/// Settings, Recording: the folder, picture, and sound a recording holds.
+	/// Settings, Recording: the folder and sound a recording holds.
 	fn recording(&mut self, ui: &mut Ui) {
 		let stream = self.controls.stream.lock().unwrap().clone();
 		let dir = self.engine.recorder.dir();
@@ -836,7 +836,6 @@ impl Panels {
 		});
 		self.saved_note(ui, Setting::Recording);
 		ui.add_space(12.0);
-		self.recorded_scene(ui);
 		if self.controls.mods.on(Mod::Audio) {
 			self.recorded_audio(ui);
 		}
@@ -912,42 +911,6 @@ impl Panels {
 		{
 			ui.add(egui::Label::new(RichText::new(note).font(kit::ui(12.0)).color(kit::DIM)).wrap());
 		}
-	}
-
-	/// Pick the picture recordings hold, the program or any scene, even while
-	/// recording, which goes on in a new file when the size changes.
-	fn recorded_scene(&mut self, ui: &mut Ui) {
-		let engine = self.engine.clone();
-		let mut state = engine.state.lock().unwrap();
-		let current = state.collection().recorded().map(str::to_string);
-		let scenes = state.collection().scenes.iter();
-		let names: Vec<String> = scenes.map(|scene| scene.name.clone()).collect();
-		let mut picked = current.clone();
-		row(
-			ui,
-			"Picture",
-			"Record the program or a single scene at the show's size.",
-			|ui| {
-				egui::ComboBox::from_id_salt("recorded scene")
-					.selected_text(picked.as_deref().unwrap_or("The program"))
-					.show_ui(ui, |ui| {
-						ui.selectable_value(&mut picked, None, "The program");
-						for name in &names {
-							ui.selectable_value(&mut picked, Some(name.clone()), name);
-						}
-					});
-			},
-		);
-		if picked == current {
-			return;
-		}
-		let label = match &picked {
-			Some(name) => format!("Record scene `{name}`"),
-			None => "Record the program".into(),
-		};
-		let result = edit(&mut state, label, None, |draft| draft.set_recorded(picked.as_deref()));
-		drop(state);
-		self.check(result);
 	}
 
 	/// Pick the audio scene recordings hold, even while recording, which goes

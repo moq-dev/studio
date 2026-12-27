@@ -15,6 +15,10 @@
 use moq_mux::rate;
 use moq_net::bandwidth::{self, Rate};
 use moq_net::track::Demand;
+use std::sync::{
+	Arc,
+	atomic::{AtomicBool, Ordering},
+};
 
 /// The shortest side the half size may have: below it a picture is too small
 /// to be worth a rendition, or for every hardware encoder to take.
@@ -87,6 +91,7 @@ pub struct Gate {
 	control: rate::Control,
 	ceiling: Rate,
 	always: bool,
+	forced: Arc<AtomicBool>,
 }
 
 impl Gate {
@@ -101,6 +106,27 @@ impl Gate {
 		lower: Option<Rate>,
 		always: bool,
 	) -> Self {
+		Self::with_force(
+			allocator,
+			demand,
+			ceiling,
+			lower,
+			always,
+			Arc::new(AtomicBool::new(false)),
+		)
+	}
+
+	/// Gate a rendition with an additional demand held by another output that
+	/// shares its encoder. This keeps a local recording encoder running while a
+	/// live relay temporarily has the only subscriber.
+	pub fn with_force(
+		allocator: &bandwidth::Allocator,
+		demand: Demand,
+		ceiling: Rate,
+		lower: Option<Rate>,
+		always: bool,
+		forced: Arc<AtomicBool>,
+	) -> Self {
 		let reservation = allocator.reserve(&demand, ceiling);
 		let mut policy = rate::Policy::new(ceiling);
 		policy.lower = lower;
@@ -111,6 +137,7 @@ impl Gate {
 			ceiling,
 			demand,
 			always,
+			forced,
 		}
 	}
 
@@ -130,13 +157,11 @@ impl Gate {
 
 	/// Whether anyone subscribes to the rendition's track.
 	pub fn watched(&self) -> bool {
-		self.demand.wanted()
+		self.demand.wanted() || self.forced.load(Ordering::Relaxed)
 	}
 
-	/// Whether the rendition would take the next frame: its grant funded it
-	/// at the last [`step`](Self::step), and it encodes always, or anyone
-	/// watches it.
-	pub fn wanted(&self) -> bool {
+	#[cfg(test)]
+	fn wanted(&self) -> bool {
 		self.control.target() != rate::Target::Disabled && (self.always || self.watched())
 	}
 
@@ -259,6 +284,18 @@ mod tests {
 		drop(subscription);
 		tokio::task::yield_now().await;
 		assert_eq!(watched.step(), Step::Idle, "the viewer left");
+
+		let forced = Arc::new(AtomicBool::new(false));
+		let mut shared = Gate::with_force(&allocator, track.demand(), ceiling, None, false, forced.clone());
+		assert_eq!(shared.step(), Step::Idle, "an unattached output is idle");
+		forced.store(true, Ordering::Relaxed);
+		assert_eq!(
+			shared.step(),
+			Step::Encode(ceiling),
+			"an attached output holds the encoder open"
+		);
+		forced.store(false, Ordering::Relaxed);
+		assert_eq!(shared.step(), Step::Idle, "detaching the output releases the encoder");
 	}
 
 	/// A rendition disabled wants no frame, and one left alone stops disabling

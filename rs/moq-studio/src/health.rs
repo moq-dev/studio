@@ -97,7 +97,7 @@ impl Uplink {
 	}
 }
 
-/// One track of the broadcast, or a source's own local track.
+/// One track of the program broadcast.
 #[derive(Debug)]
 pub struct Track {
 	/// Its catalog rendition ID.
@@ -105,7 +105,7 @@ pub struct Track {
 	/// What it carries, such as `video H.264 1920x1080`.
 	pub label: String,
 	/// Its share of the connection's bandwidth, which a program track follows:
-	/// `None` for a source's track, or while the connection has no estimate.
+	/// `None` while the connection has no estimate.
 	pub granted: Option<Rate>,
 	/// Whether the catalog advertises it as encoding: not a rendition the
 	/// grant cannot fund.
@@ -172,12 +172,12 @@ impl Reach {
 	}
 }
 
-/// Where a source appears on program or in a recorded scene.
+/// Where a source appears on program.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Live {
 	/// The program, the top layer included.
 	pub program: bool,
-	/// Recorded scenes drawn apart from program, by name.
+	/// Additional outputs retained for compatibility with older health data.
 	pub scenes: Vec<String>,
 }
 
@@ -1034,21 +1034,23 @@ mod tests {
 		let grants = [("0.avc3".to_string(), Some(Rate::from_mbps(4)))].into();
 
 		let ours = wrote(&[("0.avc3", 375_000), ("audio", 16_000)]);
-		let rows: Vec<_> = tracks(&Listed {
+		let listed = Listed {
 			renditions: renditions(&main).collect(),
 			sent: &ours,
 			grants: &grants,
-		})
-		.iter()
-		.map(|track| {
-			(
-				track.id.as_str(),
-				track.sent.map(rate),
-				track.granted.map(rate),
-				track.enabled,
-			)
-		})
-		.collect();
+		};
+		let listed_tracks = tracks(&listed);
+		let rows: Vec<_> = listed_tracks
+			.iter()
+			.map(|track| {
+				(
+					track.id.as_str(),
+					track.sent.map(rate),
+					track.granted.map(rate),
+					track.enabled,
+				)
+			})
+			.collect();
 		assert_eq!(
 			rows,
 			[

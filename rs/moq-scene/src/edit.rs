@@ -796,26 +796,6 @@ impl Draft {
 		self.change(Change::Canvas { before, after: canvas })
 	}
 
-	/// Have recordings hold the scene called `scene`, or the program with
-	/// `None`, rather than the one they hold now.
-	pub fn set_recorded(&mut self, scene: Option<&str>) -> Result<(), Error> {
-		let scenes = self.collection.scenes.iter().enumerate();
-		let changed: Vec<(usize, Scene)> = scenes
-			.filter(|(_, at)| at.recorded != (Some(at.name.as_str()) == scene))
-			.map(|(index, at)| (index, at.clone()))
-			.collect();
-		if let Some(scene) = scene
-			&& self.collection.scene(scene).is_none()
-		{
-			return Err(conflict(format!("there is no scene `{scene}`")));
-		}
-		for (index, at) in changed {
-			let recorded = !at.recorded;
-			self.set_scene(index, Scene { recorded, ..at })?;
-		}
-		Ok(())
-	}
-
 	/// Have the panic key cut to the scene called `scene`, or to none with
 	/// `None`, rather than the one it cuts to now.
 	pub fn set_safe(&mut self, scene: Option<&str>) -> Result<(), Error> {
@@ -1503,52 +1483,6 @@ mod tests {
 		let mut draft = collection.draft("Resize the canvas");
 		draft.set_canvas(Canvas { width: 1279, ..canvas }).unwrap();
 		assert!(matches!(draft.finish(), Err(Error::Invalid(_))));
-	}
-
-	/// The scene recordings hold is kept through a rename. Recording another
-	/// scene moves the pick, and removing the recorded scene sends recordings
-	/// back to the program, undoing whole.
-	#[test]
-	fn recording_follows_a_scene() {
-		let mut collection = collection();
-		collection.scenes.push(Scene::new("Tall"));
-		collection.validate().unwrap();
-		let start = collection.clone();
-		let mut history = History::new();
-
-		let mut draft = collection.draft("Record a scene");
-		draft.set_recorded(Some("Tall")).unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert_eq!(collection.recorded(), Some("Tall"));
-
-		let mut draft = collection.draft("Rename");
-		draft.rename_scene(1, "Portrait").unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert_eq!(collection.recorded(), Some("Portrait"));
-
-		let mut draft = collection.draft("Record Scene");
-		draft.set_recorded(Some("Scene")).unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert_eq!(collection.recorded(), Some("Scene"), "one scene at most");
-		assert!(collection.draft("Record none").set_recorded(Some("None")).is_err());
-
-		let mut draft = collection.draft("Record the program");
-		draft.set_recorded(None).unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert_eq!(collection.recorded(), None);
-		history.undo(&mut collection).unwrap();
-		assert_eq!(collection.recorded(), Some("Scene"));
-		history.redo(&mut collection).unwrap();
-		assert_eq!(collection.recorded(), None);
-		history.undo(&mut collection).unwrap();
-
-		let mut draft = collection.draft("Remove");
-		draft.remove_scene(0).unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert_eq!(collection.recorded(), None, "the program");
-
-		history.seek(&mut collection, 0).unwrap();
-		assert_eq!(collection, start);
 	}
 
 	/// A renamed audio scene keeps its place, the program's and recordings'

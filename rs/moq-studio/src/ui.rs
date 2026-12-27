@@ -176,7 +176,7 @@ impl Setting {
 				("Encode only while someone watches", &["on demand", "viewers"], None),
 				("Virtual camera", &["webcam", "video call"], None),
 			],
-			Self::Recording => &[("Picture", &["video"], None), ("Sound", &["audio"], Some(Mod::Audio))],
+			Self::Recording => &[("Sound", &["audio"], Some(Mod::Audio))],
 			Self::Hotkeys => &[],
 			Self::Guests => &[
 				("Room", &[], None),
@@ -380,7 +380,7 @@ impl Studio {
 				(name, value)
 			})
 			.collect();
-		// As a view settles, a source's track starts with its first frame.
+		// As a view settles, a source starts with its first frame.
 		let starting: Vec<&str> = state
 			.sources
 			.iter()

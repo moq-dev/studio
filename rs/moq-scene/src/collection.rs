@@ -50,7 +50,7 @@ pub struct Collection {
 	#[serde(default)]
 	pub scenes: Vec<Scene>,
 	/// The audio scenes, in the order the scene list shows them after the
-	/// scenes: one on program, and any others for recordings, headphones, or to nest.
+	/// scenes: one on program, and any others for headphones or to nest.
 	#[serde(default = "AudioScene::defaults", skip_serializing_if = "AudioScene::are_default")]
 	pub audio_scenes: Vec<AudioScene>,
 	/// The top layer: items drawn over whichever scene is on program, and in
@@ -130,12 +130,6 @@ impl Collection {
 			.iter()
 			.map(|scene| (Layer::scene(&scene.name), scene.items.as_slice()));
 		scenes.chain([(Layer::top(), self.top.as_slice())])
-	}
-
-	/// The scene recordings hold, or `None` for the program.
-	pub fn recorded(&self) -> Option<&str> {
-		let recorded = self.scenes.iter().find(|scene| scene.recorded);
-		recorded.map(|scene| scene.name.as_str())
 	}
 
 	/// The scene the panic key cuts to, if one is marked safe.
@@ -321,8 +315,7 @@ impl Collection {
 	}
 
 	/// Check what the types cannot: the canvas can be encoded, names are
-	/// unique, one scene at most is
-	/// recorded and one at most safe, which can go on program, every item,
+	/// unique, one scene at most is safe, which can go on program, every item,
 	/// audio and video entry names a source that exists, and every crop and
 	/// filter's settings are in range.
 	pub fn validate(&self) -> Result<(), Error> {
@@ -336,13 +329,6 @@ impl Collection {
 			if !names.insert(scene.name.as_str()) {
 				return Err(Error::Invalid(format!("two scenes are named `{}`", scene.name)));
 			}
-		}
-		let mut recorded = self.scenes.iter().filter(|scene| scene.recorded);
-		if let (Some(first), Some(second)) = (recorded.next(), recorded.next()) {
-			return Err(Error::Invalid(format!(
-				"scenes `{}` and `{}` are both recorded, but recordings hold one",
-				first.name, second.name
-			)));
 		}
 		let mut safe = self.scenes.iter().filter(|scene| scene.safe);
 		if let (Some(first), Some(second)) = (safe.next(), safe.next()) {
@@ -705,8 +691,8 @@ impl Direction {
 pub struct Scene {
 	/// Unique among the collection's scenes.
 	pub name: String,
-	/// Whether recordings hold it rather than the program. One scene at most
-	/// is recorded.
+	/// Legacy recording marker retained when reading older scene files. It is
+	/// ignored by current recordings.
 	#[serde(default, skip_serializing_if = "is_false")]
 	pub recorded: bool,
 	/// Whether the panic key cuts to it. One scene at most is safe, and it
@@ -1209,9 +1195,8 @@ pub enum Background {
 	Keep,
 	/// Made transparent, leaving the person a segmentation model finds in each
 	/// picture. Each picture draws once its own cut-out is ready, a frame or
-	/// more late, skipping pictures while the model is behind. The
-	/// source's own track keeps the background, since its encoding carries no
-	/// transparency.
+	/// more late, skipping pictures while the model is behind. Recordings use
+	/// the composited program, so they carry the same cut-out.
 	Remove,
 }
 
@@ -1803,7 +1788,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		assert_eq!(collection.recorded_audio(), Some("Recording"));
 		// Reached two ways, played once.
 		assert_eq!(collection.heard("Recording"), ["cam2"].into());
-		assert_eq!(collection.recorded(), Some("Portrait"));
+		assert!(collection.scene("Portrait").is_some_and(|scene| scene.recorded));
 		let main = collection.scene("Main").unwrap();
 		assert!(main.items[0].visible);
 		assert!(!main.items[1].visible);
@@ -2260,18 +2245,14 @@ background = "remove"
 		assert_eq!(drawn(&landscape_only, Format::Portrait), ["camera"]);
 	}
 
-	/// Recordings hold one scene at most.
+	/// Legacy recording markers do not affect validation or current output.
 	#[test]
-	fn records_one_scene() {
+	fn legacy_recording_markers_are_ignored() {
 		let mut collection = example();
 		collection.scenes.push(Scene::new("Tall"));
-		collection.takes("Scene").unwrap();
-
-		assert_eq!(collection.recorded(), None, "the program");
-		collection.scenes[1].recorded = true;
-		assert_eq!(collection.recorded(), Some("Tall"));
 		collection.scenes[0].recorded = true;
-		assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "two recorded");
+		collection.scenes[1].recorded = true;
+		collection.validate().unwrap();
 	}
 
 	/// One scene at most is safe, and it must be able to go on program.

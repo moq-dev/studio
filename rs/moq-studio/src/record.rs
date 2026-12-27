@@ -137,15 +137,13 @@ impl Recorder {
 	/// Start a program recording. The argument was the old per-source toggle
 	/// and is intentionally gone from the public operation.
 	pub fn start(&self) -> anyhow::Result<()> {
+		let moving = self.moving.lock().unwrap();
 		let mut session = self.session.lock().unwrap();
 		anyhow::ensure!(
 			session.as_ref().is_none_or(|session| *session.done.borrow()),
 			"already recording"
 		);
-		anyhow::ensure!(
-			!*self.moving.lock().unwrap(),
-			"the recordings folder is being moved; try again in a moment"
-		);
+		anyhow::ensure!(!*moving, "the recordings folder is being moved; try again in a moment");
 
 		let dir = self.dir();
 		std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
@@ -177,6 +175,7 @@ impl Recorder {
 			done,
 			file,
 		});
+		drop(moving);
 		Ok(())
 	}
 
@@ -184,12 +183,6 @@ impl Recorder {
 		if let Some(session) = self.session.lock().unwrap().as_ref() {
 			session.stop.send_replace(true);
 		}
-	}
-
-	#[cfg(test)]
-	pub async fn finish(&self) {
-		self.stop();
-		self.done().await;
 	}
 
 	/// Let the program end naturally. `Engine::stop` closes its catalog after

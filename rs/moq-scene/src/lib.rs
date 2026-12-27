@@ -5,8 +5,7 @@
 //!
 //! - [`Collection`] is the scene graph: the program's [`Canvas`], named
 //!   [`Source`]s, and [`Scene`]s placing them under a top layer that stays on
-//!   across scene switches. A scene can draw another and
-//!   can be recorded on its own. [`AudioScene`]s hold sounds and other audio scenes, apart
+//!   across scene switches. A scene can draw another. [`AudioScene`]s hold sounds and other audio scenes, apart
 //!   from cuts. It saves to a versioned TOML file that holds no credentials.
 //! - [`Edit`] is every change to a collection, built with a [`Draft`]. Each
 //!   one undoes itself, so a [`History`] undoes and redoes them. A [`Clip`] carries items or filters between
