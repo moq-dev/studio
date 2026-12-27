@@ -227,13 +227,10 @@ pub struct State {
 	pub sources: Sources,
 	pub compositor: Compositor,
 	camera: Option<crate::vcam::Camera>,
-	camera_status: Option<crate::vcam::StatusHandle>,
-	/// Whether Settings still wants the camera after a frame temporarily takes
-	/// ownership of it outside the state lock.
+	/// While the program thread owns the camera, Settings can still read its
+	/// status and toggle it without opening a second backend.
+	camera_offering: Option<crate::vcam::StatusHandle>,
 	camera_wanted: bool,
-	/// A frame currently owns the camera while offering it outside the state
-	/// lock, so Settings does not open a second backend in that interval.
-	camera_offering: bool,
 	/// Edited since the sources were last synced.
 	stale: bool,
 	/// For the autosave, which writes the collection once edits settle.
@@ -265,10 +262,13 @@ impl State {
 
 	/// How the program's virtual camera is doing, if enabled.
 	pub fn camera(&self) -> Option<crate::vcam::Status> {
+		if !self.camera_wanted {
+			return None;
+		}
 		self.camera
 			.as_ref()
 			.map(crate::vcam::Camera::status)
-			.or_else(|| self.camera_status.as_ref().map(crate::vcam::StatusHandle::status))
+			.or_else(|| self.camera_offering.as_ref().map(crate::vcam::StatusHandle::status))
 	}
 
 	pub fn collection(&self) -> &Collection {
@@ -1121,9 +1121,8 @@ impl Engine {
 				sources,
 				compositor,
 				camera: None,
-				camera_status: None,
+				camera_offering: None,
 				camera_wanted: false,
-				camera_offering: false,
 				stale: false,
 				edits: autosave.edits(),
 				renamed: Vec::new(),
@@ -1339,7 +1338,6 @@ impl Engine {
 			let mut state = self.state.lock().unwrap();
 			state.sources.stop();
 			state.camera_wanted = false;
-			state.camera_status = None;
 			(state.camera.take(), state.sources.context().browser.clone())
 		};
 		// Include cameras already turned off in Settings. Only shutdown
@@ -1699,26 +1697,18 @@ impl Engine {
 	/// for the system to open or close the device.
 	pub fn set_camera(&self, on: bool) -> anyhow::Result<()> {
 		let mut state = self.state.lock().unwrap();
-		if on {
-			if state.camera.is_some() || state.camera_offering {
-				state.camera_wanted = true;
-				return Ok(());
-			}
+		if on && state.camera.is_none() && state.camera_offering.is_none() {
 			let repaint = self.repaint.clone();
-			let camera = crate::vcam::Camera::open(
+			state.camera = Some(crate::vcam::Camera::open(
 				&self.gpu.device,
 				&self.gpu.queue,
 				state.compositor.canvas(),
 				Arc::new(move || repaint.request()),
-			)?;
-			state.camera_wanted = true;
-			state.camera_status = Some(camera.status_handle());
-			state.camera = Some(camera);
+			)?);
 		} else if !on {
-			state.camera_wanted = false;
-			state.camera_status = None;
 			state.camera = None;
 		}
+		state.camera_wanted = on;
 		drop(state);
 		self.request_repaint();
 		Ok(())
@@ -1816,7 +1806,7 @@ impl Engine {
 				self.stats.render_succeeded();
 				let compositor = &state.compositor;
 				let camera = state.camera.take();
-				state.camera_offering = camera.is_some();
+				state.camera_offering = camera.as_ref().map(crate::vcam::Camera::status_handle);
 				let program = (compositor.program().clone(), compositor.canvas());
 				let recording = match recorded {
 					Some(scene) => compositor.output(scene).and_then(moq_scene::Output::texture).cloned(),
@@ -1860,11 +1850,10 @@ impl Engine {
 			}
 			if let Some(camera) = camera {
 				let mut state = self.state.lock().unwrap();
-				state.camera_offering = false;
-				if state.camera_wanted && state.camera.is_none() {
-					state.camera_status = Some(camera.status_handle());
-					state.camera = Some(camera);
-				}
+				state.camera_offering = None;
+				// Drop a disabled camera before unlocking so the next open
+				// observes it in the list of closing backends.
+				state.camera = state.camera_wanted.then_some(camera);
 			}
 		}
 	}

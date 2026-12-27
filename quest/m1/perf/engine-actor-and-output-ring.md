@@ -20,7 +20,7 @@ ring (rejected: splitting out `Compositor` only while keeping a synchronous
 Today a single `Engine::state: Mutex<State>` (`rs/moq-studio/src/engine.rs:2032-2156`)
 holds `Collection`, `Sources`, `Compositor`, and `cameras`. The `program`
 thread holds that mutex across `sync()`, every source GPU import/render,
-`compositor.render()`, and `vcam.offer()`. Meanwhile the UI locks the exact
+and `compositor.render()`. It offers camera frames after unlocking. Meanwhile the UI locks the exact
 same mutex across 50+ call sites in 16 files — 6–9 times per frame on the
 Build screen — holding it across full immediate-mode egui layout, text
 shaping, and painting (`ui/layers.rs:74`, `ui/inspector.rs:109`,
