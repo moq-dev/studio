@@ -677,10 +677,9 @@ to replace that layer's file, which every layer showing its source shows, or
 add a layer. Dropped anywhere else in the window, or on another page, it lands
 in the middle of the edited scene.
 
-A file the studio cannot play says why at the bottom of the stage, and how to fix
-it where it can: a regular MP4 names the remux that makes it readable. The
-file is read before it is placed, in the background, so a large video holds
-up nothing while it is read.
+A file the studio cannot play says why at the bottom of the stage. The file is
+read before it is placed, in the background, so a large video holds up nothing
+while it is read.
 
 A dropped file outside the scene file's directory is copied there, since
 sources name files relative to it: `logo.png`, or `logo 2.png` beside a
@@ -894,13 +893,13 @@ viewers see it only in the program.
 
 A `media` source plays a video or audio file, such as an intro clip or a music
 bed, on the program clock, and its sound joins the audio scenes like any other
-source's. It reads fragmented MP4, MKV or WebM, MPEG-TS, and FLV, as moq's
-importers do, and fails to start on a codec this machine cannot decode. A
-regular MP4 fails to start with a remux to fragmented MP4 that makes it readable:
-`ffmpeg -i in.mp4 -c copy -movflags frag_keyframe+empty_moov out.mp4`. The
-whole file is read into memory, compressed, when the source starts, so it
-plays from its start at once and loops without reading the disk again; keep it
-to clips and music, not hours of video.
+source's. It reads MP4, regular or fragmented, MKV or WebM, MPEG-TS, and FLV, as
+moq's importers do, and fails to start on a codec this machine cannot decode.
+A video turned by its file, as a phone held upright records it, plays unturned.
+The whole file is read
+into memory, compressed, when the source starts, so it plays from its start at
+once and loops without reading the disk again; keep it to clips and music, not
+hours of video.
 
 ```toml
 [sources.intro]

@@ -14,8 +14,6 @@ Non-goals:
 - Adding RTMP/RTMPS/WHIP egress (handled in
   [RTMP(S) and WHIP destinations](/quest/m0/destinations.md) and
   [AAC for destinations that require it](/quest/m0/destinations-aac.md)).
-- Regular non-fragmented MP4 file import (handled in
-  [Pin moq MP4 import](/quest/m0/pin-mp4-import.md)).
 - Default Mic/Computer sound layers and audio-in-layers UX (handled in
   [Audio is layers](/quest/m0/ux/audio-layers.md)).
 - Wayland Quick Start "Looking…" bypass, export sidecar checks, or inspector

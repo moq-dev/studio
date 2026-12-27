@@ -9,16 +9,14 @@ use crate::{Error, Source};
 /// dialog to list: the PNG and JPEG stills it reads, and the video containers
 /// it reads. A file under another name may still show,
 /// since [`source`] reads the bytes, so this narrows a picker, not a drop.
-pub const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "mp4", "m4v", "mkv", "webm", "ts", "flv"];
+pub const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "mp4", "m4v", "mov", "mkv", "webm", "ts", "flv"];
 
 /// The source that shows the file at `path`: a PNG or JPEG still, a video or
-/// sound file. Reads only the first bytes, and an MP4's
-/// top-level box headers, so a drag can ask on every frame.
+/// sound file. Reads only the first bytes, so a drag can ask on every frame.
 ///
-/// Refuses a file no source shows, saying what the studio does show, and a
-/// regular MP4 with the remux that makes it readable. Refuses anything but a
-/// regular file before opening it, since opening a named pipe waits for a
-/// writer.
+/// Refuses a file no source shows, saying what the studio does show. Refuses
+/// anything but a regular file before opening it, since opening a named pipe
+/// waits for a writer.
 pub fn source(path: &Path) -> Result<Source, Error> {
 	let failed = |err: String| Error::Unsupported(format!("{}: {err}", path.display()));
 	let metadata = std::fs::metadata(path).map_err(|err| failed(err.to_string()))?;
@@ -50,8 +48,6 @@ pub fn source(path: &Path) -> Result<Source, Error> {
 			looping: false,
 			restart: false,
 		}),
-		// The remux is the fix for a file that is media after all.
-		Err(err) if err.contains("regular MP4") => Err(failed(err)),
 		Err(_) => Err(failed(format!(
 			"not a file the studio shows; it shows PNG or JPEG stills and video or sound in {}",
 			crate::media::READ
@@ -105,7 +101,7 @@ pub fn picture(source: &Source) -> Result<Picture, Error> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::media::tests::{CLIP, TONE};
+	use crate::media::tests::{CLIP, FASTSTART, REGULAR, TONE};
 
 	fn write(dir: &Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
 		let path = dir.join(name);
@@ -144,10 +140,12 @@ mod tests {
 		let decoded = image::load_from_memory(include_bytes!("test_data/person.jpg")).unwrap();
 		assert_eq!((size.width, size.height), (decoded.width(), decoded.height()));
 
-		let clip = write(dir.path(), "clip.png", CLIP);
-		let source = super::source(&clip).unwrap();
-		assert!(matches!(source, Source::Media { .. }), "{source:?}");
-		assert_eq!(picture(&source).unwrap(), Picture::Sized(moq_video::Size::new(64, 64)));
+		for clip in [CLIP, REGULAR, FASTSTART] {
+			let clip = write(dir.path(), "clip.png", clip);
+			let source = super::source(&clip).unwrap();
+			assert!(matches!(source, Source::Media { .. }), "{source:?}");
+			assert_eq!(picture(&source).unwrap(), Picture::Sized(moq_video::Size::new(64, 64)));
+		}
 
 		let tone = write(dir.path(), "tone.webm", TONE);
 		assert_eq!(
@@ -161,16 +159,6 @@ mod tests {
 	#[test]
 	fn refusals_say_why() {
 		let dir = tempfile::tempdir().unwrap();
-		let mut mp4 = Vec::new();
-		for (kind, body) in [(b"ftyp", 8), (b"moov", 32), (b"mdat", 64)] {
-			mp4.extend_from_slice(&(8 + body as u32).to_be_bytes());
-			mp4.extend_from_slice(kind);
-			mp4.resize(mp4.len() + body, 0);
-		}
-		let regular = write(dir.path(), "intro.mp4", &mp4);
-		let err = source(&regular).unwrap_err().to_string();
-		assert!(err.contains("frag_keyframe") && err.contains("intro.mp4"), "{err}");
-
 		let gif = write(dir.path(), "cat.gif", b"GIF89a\x01\x00\x01\x00\x00\x00\x00;");
 		let err = source(&gif).unwrap_err().to_string();
 		assert!(err.contains("GIF") && err.contains("PNG or JPEG"), "{err}");

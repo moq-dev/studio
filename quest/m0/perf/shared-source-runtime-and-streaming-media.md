@@ -42,5 +42,4 @@ pinning gigabytes of RAM permanently for large B-roll clips.
 
 ## Related
 
-- [moq-mux's non-fragmented MP4 import is pinned](/quest/m0/pin-mp4-import.md) - also updates `rs/moq-scene/src/media.rs`
 - [Simplify local recording and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md) - trims per-source publishing paths in `rs/moq-scene/src/source.rs`

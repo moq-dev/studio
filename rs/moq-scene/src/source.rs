@@ -3764,7 +3764,7 @@ mod tests {
 mod media_tests {
 	use super::test::{context, listen, local, start, until, until_published, until_time};
 	use super::*;
-	use crate::media::tests::{CLIP, SILENT, TONE};
+	use crate::media::tests::{CLIP, FASTSTART, REGULAR, SILENT, TONE};
 
 	/// A collection of media sources, each named for its file in `dir`, which
 	/// is written with its bytes, and whether it loops and restarts.
@@ -4134,6 +4134,40 @@ mod media_tests {
 			let mut ear = Ear::new(mixer, &sources, &program);
 			start(&sources, drivers).await;
 			in_step(&mut ear, sources.get("clip.mkv").unwrap()).await;
+		})
+		.await;
+	}
+
+	/// A regular MP4, its samples indexed at its end or its start, decodes and
+	/// plays to its end, each picture at its moment and its sound in step.
+	#[tokio::test(start_paused = true)]
+	async fn a_regular_mp4_plays() {
+		local(async {
+			for mp4 in [REGULAR, FASTSTART] {
+				let dir = tempfile::tempdir().unwrap();
+				let (context, _origin) = context(dir.path());
+				let mut sources = Sources::new(context);
+				let collection = media(dir.path(), &[("clip.mp4", mp4, false, false)]);
+				let drivers = sources.sync(&collection);
+				start(&sources, drivers).await;
+				let feed = sources.get("clip.mp4").unwrap();
+				let (first, begin) = shown(feed).await;
+				plays_on_time(feed, first, begin).await;
+				until_time(begin.saturating_add(Duration::from_millis(1_100))).await;
+				until_status(&sources, "clip.mp4", Status::Ended).await;
+
+				let (mut context, _origin) = self::context(dir.path());
+				let (bus, driver) = Bus::new(Default::default()).unwrap();
+				let (mixer, mixed) = Mixer::new(driver, kio::clock::now());
+				context.bus = bus;
+				context.mixed = mixed;
+				let mut sources = Sources::new(context);
+				let drivers = sources.sync(&collection);
+				let program = sources.mix(crate::AudioScene::DEFAULT).unwrap().clone();
+				let mut ear = Ear::new(mixer, &sources, &program);
+				start(&sources, drivers).await;
+				in_step(&mut ear, sources.get("clip.mp4").unwrap()).await;
+			}
 		})
 		.await;
 	}

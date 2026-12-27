@@ -213,7 +213,7 @@ enum Drop {
 	/// A picture dropped on the host's picture, which asks whether to replace
 	/// its file.
 	Replace,
-	/// A regular MP4 dropped, which says why it cannot play.
+	/// An AVI dropped, which says why it cannot play.
 	Refused,
 	/// A logo from outside the show's directory dropped away from every
 	/// layer, copied beside the show, and placed there, selected.
@@ -314,8 +314,8 @@ views! {
 	/// The same once refused: the card opens System Settings, and the line
 	/// over the cards says to quit and reopen after.
 	first_launch_refused_screen: Still, on_show(View::FirstLaunchWithheld { asked: true });
-	/// The first launch after the Media card's dialog picked a regular MP4: why
-	/// it cannot play, clear of the cards.
+	/// The first launch after the Media card's dialog picked an AVI: why it
+	/// cannot play, clear of the cards.
 	first_launch_refused: Still, on_show(View::Refused);
 	/// The same in a window with little room under the cards.
 	first_launch_refused_compact: Still, Open::Studio { view: View::Refused, size: COMPACT, show: "show.toml", relay: false };
@@ -396,8 +396,8 @@ views! {
 	/// A picture dropped on an image layer asks whether to replace that
 	/// layer's file or add a layer.
 	build_drop_replace: Still, dropping(Drop::Replace);
-	/// A regular MP4 dropped says, at the bottom of the stage, why it cannot
-	/// play and the remux that fixes it.
+	/// An AVI dropped says, at the bottom of the stage, why it cannot play and
+	/// what the studio does.
 	build_drop_refused: Still, dropping(Drop::Refused);
 	/// The logo dropped lands where it was let go, at its own size, selected.
 	build_dropped: Still, dropping(Drop::Placed);
@@ -1883,8 +1883,8 @@ fn add_places_a_card_in_one_click() {
 	quit(engine, &started, &runtime);
 }
 
-/// A regular MP4 dropped on an empty picture says why it cannot play clear of
-/// the quick start's cards, in a compact window too, until dismissed or the
+/// An AVI dropped on an empty picture says why it cannot play clear of the
+/// quick start's cards, in a compact window too, until dismissed or the
 /// next drop. It draws no view.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
@@ -1895,8 +1895,8 @@ fn a_refused_drop_keeps_clear_of_the_quick_start() {
 		.unwrap()
 		.to_toml()
 		.unwrap();
-	let path = std::env::current_dir().unwrap().join("intro.mp4");
-	std::fs::write(&path, regular_mp4()).unwrap();
+	let path = std::env::current_dir().unwrap().join("intro.avi");
+	std::fs::write(&path, AVI).unwrap();
 	let logo = std::env::current_dir().unwrap().join("logo.png");
 	image::RgbaImage::new(4, 4).save(&logo).unwrap();
 	for size in [SIZE, HALF, COMPACT, crate::ui::MIN_SIZE] {
@@ -1917,7 +1917,7 @@ fn a_refused_drop_keeps_clear_of_the_quick_start() {
 		harness.run_steps(4);
 		// As far as the popover's margins reach around the text.
 		let error = harness
-			.get_by_label_contains("intro.mp4: ")
+			.get_by_label_contains("intro.avi: ")
 			.rect()
 			.expand2(egui::vec2(14.0, 8.0));
 		let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
@@ -1933,7 +1933,7 @@ fn a_refused_drop_keeps_clear_of_the_quick_start() {
 		harness.get_by_label("Dismiss").click();
 		harness.run_steps(2);
 		assert!(
-			harness.query_by_label_contains("intro.mp4: ").is_none(),
+			harness.query_by_label_contains("intro.avi: ").is_none(),
 			"it is dismissed"
 		);
 
@@ -1951,13 +1951,13 @@ fn a_refused_drop_keeps_clear_of_the_quick_start() {
 			}))
 			.expect("the logo lands");
 		assert!(
-			harness.query_by_label_contains("intro.mp4: ").is_some(),
+			harness.query_by_label_contains("intro.avi: ").is_some(),
 			"a file landing hides why the other did not"
 		);
 		harness.input_mut().dropped_files.push(Arc::new(Dropped(logo.clone())));
 		harness.run_steps(2);
 		assert!(
-			harness.query_by_label_contains("intro.mp4: ").is_none(),
+			harness.query_by_label_contains("intro.avi: ").is_none(),
 			"the next drop leaves the last one's failure"
 		);
 		drop(harness);
@@ -3432,8 +3432,8 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		View::FirstLaunchWithheld { .. } => studio.seed_devices(withheld_devices()),
 		View::Refused => {
 			studio.seed_devices(first_devices());
-			let path = picks.path().join("intro.mp4");
-			std::fs::write(&path, regular_mp4()).unwrap();
+			let path = picks.path().join("intro.avi");
+			std::fs::write(&path, AVI).unwrap();
 			studio.pick_file(path);
 		}
 		View::Locked => {
@@ -3935,17 +3935,8 @@ impl egui::DroppedFile for Dropped {
 	}
 }
 
-/// Boxes as a regular MP4 has them, its samples indexed in a `moov`, which
-/// the studio cannot play.
-fn regular_mp4() -> Vec<u8> {
-	let mut mp4 = Vec::new();
-	for (kind, body) in [(b"ftyp", 8), (b"moov", 32), (b"mdat", 64)] {
-		mp4.extend_from_slice(&(8 + body as u32).to_be_bytes());
-		mp4.extend_from_slice(kind);
-		mp4.resize(mp4.len() + body, 0);
-	}
-	mp4
-}
+/// The start of an AVI, a video the studio cannot play.
+const AVI: &[u8] = b"RIFF\x04\0\0\0AVI ";
 
 /// A file on the picture as `drop` has it, from the show's directory.
 fn drag(harness: &mut Harness<'_, Window>, engine: &engine::Engine, drop: Drop) {
@@ -3964,13 +3955,13 @@ fn drag(harness: &mut Harness<'_, Window>, engine: &engine::Engine, drop: Drop) 
 		Drop::Placed => logo.save(outside.path().join("logo.png")).unwrap(),
 		_ => logo.save(dir.join("logo.png")).unwrap(),
 	}
-	std::fs::write(dir.join("intro.mp4"), regular_mp4()).unwrap();
+	std::fs::write(dir.join("intro.avi"), AVI).unwrap();
 
 	// Away from every layer, or on the host's picture at the right.
 	let (path, at) = match drop {
 		Drop::Hover => (dir.join("logo.png"), egui::pos2(470.0, 330.0)),
 		Drop::Replace => (dir.join("logo.png"), egui::pos2(985.0, 330.0)),
-		Drop::Refused => (dir.join("intro.mp4"), egui::pos2(470.0, 330.0)),
+		Drop::Refused => (dir.join("intro.avi"), egui::pos2(470.0, 330.0)),
 		Drop::Placed => (outside.path().join("logo.png"), egui::pos2(470.0, 330.0)),
 	};
 	harness.input_mut().events.push(egui::Event::PointerMoved(at));
