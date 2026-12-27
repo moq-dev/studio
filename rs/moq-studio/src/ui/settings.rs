@@ -1845,7 +1845,7 @@ mod tests {
 			false,
 		);
 		let toggle = harness.get_by_role(egui::accesskit::Role::CheckBox);
-		let supported = cfg!(any(target_os = "linux", target_os = "macos"));
+		let supported = cfg!(any(target_os = "linux", target_os = "macos", target_os = "windows"));
 		assert_eq!(toggle.accesskit_node().is_disabled(), !supported);
 		toggle.click();
 		harness.step();
