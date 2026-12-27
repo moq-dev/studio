@@ -3992,7 +3992,11 @@ mod tests {
 		viewer.sees(RED).await;
 		// The tone peaks near 0.1 (-20 dBFS).
 		viewer.hears(Duration::ZERO, Duration::ZERO, 0.05).await;
-		assert_eq!(engine.stats.sessions.open(), 3, "the private, live and portrait encoders");
+		assert_eq!(
+			engine.stats.sessions.open(),
+			3,
+			"the private, live and portrait encoders"
+		);
 		assert!(engine.stats.portrait().is_some());
 
 		let (mut track, first) = served(&broadcast, &video).await;
@@ -4466,7 +4470,10 @@ mod tests {
 		// each receive the composed frames as GPU surfaces when their encoder
 		// reads one, and read them back frame by frame only when it does not.
 		let loads = [
-			(&engine.stats.recording.renditions[Role::Program as usize], &engine.stats.recording),
+			(
+				&engine.stats.recording.renditions[Role::Program as usize],
+				&engine.stats.recording,
+			),
 			(&engine.stats.video.renditions[Role::Half as usize], &engine.stats.video),
 		];
 		for (load, stats) in loads {
