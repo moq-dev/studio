@@ -3345,8 +3345,8 @@ mod tests {
 
 	/// Without a relay, a recording encodes the program on its own and saves it
 	/// as a fragmented MP4 holding its video and audio. The color source
-	/// publishes a still, which has no file of its own. Turning the canvas starts
-	/// a new file. A recording can also select a different audio mix from the
+	/// publishes a still, which has no file of its own. A canvas change stays in
+	/// the same file. A recording can also select a different audio mix from the
 	/// program.
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
@@ -3380,12 +3380,8 @@ mod tests {
 		}
 		encoded(&engine, 90 + 45).await;
 		let files = finished(&engine.recorder).await;
-		assert_eq!(files, [["soun", "vide"], ["soun", "vide"]]);
+		assert_eq!(files, [["soun", "vide"]]);
 		let status = engine.recorder.status().unwrap();
-		// The second file takes the first's name, numbered.
-		let first = status.files[0].path.file_stem().unwrap().to_string_lossy();
-		let name = status.files[1].path.file_name().unwrap().to_string_lossy();
-		assert_eq!(name, format!("{first}-2.mp4"));
 		// Simulate a crash after a completed fragment by truncating a copy at
 		// the fragment boundary. The MP4 reader must still recover its samples.
 		truncated_recording(&status.files[0].path, dir.path());
