@@ -59,11 +59,14 @@ pub struct Gpu {
 }
 
 impl Gpu {
-	/// The backends the platform's encoder reads frames from: Media Foundation
-	/// exports only a Direct3D12 device's, so Windows opens that alone.
-	pub const BACKENDS: wgpu::Backends = match cfg!(windows) {
-		true => wgpu::Backends::DX12,
-		false => wgpu::Backends::all(),
+	/// The platform's native backend, whose frames its encoder reads. Linux
+	/// also opens GL, which draws `--headless` where there is no Vulkan driver.
+	pub const BACKENDS: wgpu::Backends = if cfg!(windows) {
+		wgpu::Backends::DX12
+	} else if cfg!(target_os = "macos") {
+		wgpu::Backends::METAL
+	} else {
+		wgpu::Backends::VULKAN.union(wgpu::Backends::GL)
 	};
 
 	/// Open the best adapter among `backends`.

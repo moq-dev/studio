@@ -94,8 +94,10 @@ wayland-client = "0.31"
 # rustix leaves out, since the child of a threaded process may make only raw
 # system calls. Already in the graph.
 libc = { version = "0.2", optional = true }
+wgpu = { workspace = true, features = ["vulkan"] }
 
 [target.'cfg(windows)'.dependencies]
+wgpu = { workspace = true, features = ["dx12"] }
 # Open a D3D11 shared texture on wgpu-hal's D3D12 device.
 windows = { version = "0.62", default-features = false, features = ["Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common"], optional = true }
 # The job object the helper runs in, the pipes it is started with, and the
@@ -111,6 +113,7 @@ windows-sys = { version = "0.61", features = [
 
 # Each is the release already in the graph through wgpu and winit.
 [target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }
 # A page's shared texture is an IOSurface, which reaches the studio only as a
 # Mach port, sent to a bootstrap service the studio checks in.
 objc2-metal = { version = "0.3", features = ["objc2-io-surface"], optional = true }

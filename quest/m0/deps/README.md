@@ -15,8 +15,7 @@ re-opening `wgpu-unpatch` (blocked on `emilk/egui#9018` and
 ## Plan
 
 Split into independent parallel cuts so each PR stays small and verifiable
-without waiting on the rest; `trim-wgpu-backends.md` requires the prerequisite
-removals that currently force `wgpu`'s default features on.
+without waiting on the rest.
 
 Upstream bloat inherited from `moq-dev/moq` and `kixelated/mp4-atom` is tracked
 upstream via:

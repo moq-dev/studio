@@ -62,7 +62,14 @@ bytes = { workspace = true }
 # `persistence` keeps per-user picks, such as the output Listen plays on, out
 # of the shared scene file. `accesskit` describes every widget to screen
 # readers, and to `--control`, which drives the window by those descriptions.
-eframe = { version = "0.36", default-features = false, features = ["accesskit", "default_fonts", "persistence", "wayland", "wgpu", "x11"] }
+eframe = { version = "0.36", default-features = false, features = [
+    "accesskit",
+    "default_fonts",
+    "persistence",
+    "wayland",
+    "wgpu_no_default_features",
+    "x11",
+] }
 egui = "0.36"
 hang = { workspace = true }
 # The system's Videos folder, where a show kept in the app's storage records:
@@ -132,6 +139,8 @@ ashpd = { version = "0.13", default-features = false, features = ["global_shortc
 futures-util = "0.3"
 # The virtual camera's v4l2loopback fallback.
 moq-studio-v4l2 = { workspace = true }
+# GL is for `--headless` on a machine with no Vulkan driver; it draws no window.
+wgpu = { workspace = true, features = ["gles", "vulkan"] }
 # The virtual camera's PipeWire node, behind `pipewire`. moq-video links the
 # same release; `v0_3_34` adds the trigger a driving stream paces frames with.
 pipewire = { version = "0.10", optional = true, features = ["v0_3_34"] }
@@ -148,6 +157,10 @@ zbus-secret-service-keyring-store = { version = "1.0", features = ["rt-tokio-cry
 rustix = { version = "1", features = ["process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }
+# eframe's renderer, for the one default of its own a Mac needs: a window that
+# does not shake as it is resized.
+egui-wgpu = { version = "0.36", default-features = false, features = ["macos-window-resize-jitter-fix"] }
 # Read the pointer position in the window's content view.
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow"] }
 # Relay tokens in the login keychain.
@@ -171,6 +184,7 @@ objc2-foundation = { version = "0.3", features = ["NSBundle"] }
 objc2-system-extensions = "0.3"
 
 [target.'cfg(windows)'.dependencies]
+wgpu = { workspace = true, features = ["dx12"] }
 # Depend directly on the runtime so Cargo gives build.rs its CEF_DIR and
 # finishes installing it before the sandbox bootstrap is copied.
 cef-dll-sys = { version = "156.3", features = ["sandbox"], optional = true }

@@ -4100,6 +4100,7 @@ dependencies = [
  "dispatch2",
  "eframe",
  "egui",
+ "egui-wgpu",
  "egui_kittest",
  "find-msvc-tools",
  "futures-util",
