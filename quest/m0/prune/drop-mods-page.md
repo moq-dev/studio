@@ -27,7 +27,7 @@ niche features are deleted, `MODS` is unnecessary indirection.
   toggle directly in Settings > Recording instead of behind a mod (encoding a
   separate Opus recording track only when the recording mix differs from the
   stream mix, as
-  [Simplify local recording](/quest/m0/prune/simplify-recording-and-source-tracks.md)
+  Simplify local recording
   specifies).
 - Update `AGENTS.md` (remove the `MODS` page rule), `README.md`,
   `rs/moq-studio/src/shots.rs`, and tests.

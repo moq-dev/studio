@@ -11,7 +11,7 @@ host clock slew and host suspend while keeping `bus::Driver` sample-exact on
 `start: Instant` for `moq_audio::playout::Mix` and media clips.
 
 Non-goals: per-source track encoding (removed by
-[Simplify local recording to single-program fMP4 and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md)),
+Simplify local recording to single-program fMP4 and drop per-source tracks),
 or changing `bus::Driver`'s monotonic sample-exact contract required by
 `moq_audio::playout::Mix`.
 

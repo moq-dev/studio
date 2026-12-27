@@ -44,7 +44,7 @@ Triage notes against `#471`:
   wire catalog migration (`live.kixel.studio.composition`) exists.
 - `rs/moq-scene/src/publish.rs:34,40` (`SECTION = "live.kixel.studio"`) is
   local-only (never sent on the wire) and slated for deletion in
-  [Simplify local recording to single-program fMP4 and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md);
+  Simplify local recording to single-program fMP4 and drop per-source tracks;
   rename it to `"dev.moq.studio"` only if it still exists.
 - PR `#467` (Lucide icon pre-baking) already merged on `main`, so
   `rs/moq-studio/build.rs` icon paths are at lines 117 and 136.
@@ -109,6 +109,5 @@ Implementation steps:
 
 - [#471](https://github.com/moq-dev/studio/issues/471) - parent rebrand issue (`## Closes` is owned by [rebrand-macos-bundle-id](/quest/m0/packaging/rebrand-macos-bundle-id.md) so the issue stays open until macOS bundle/extension IDs flip too)
 - [Flip macOS app bundle, Camera Extension, and signing identifiers to dev.moq.studio](/quest/m0/packaging/rebrand-macos-bundle-id.md) - second half of `#471` gated on the new Apple Developer ID provisioning profile
-- [Simplify local recording to single-program fMP4 and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md) - removes `rs/moq-scene/src/publish.rs`'s local `SECTION`
 - [Surface recording completion and failures and unlock Flatpak folder choice](/quest/m0/onboarding/recording-feedback-and-flatpak-folder.md) - edits `packaging/flatpak/*.desktop` and `*.yml`
 - [feat(studio): pre-bake Lucide icons and remove egui_extras](https://github.com/moq-dev/studio/pull/467) - already merged on `main`; moved `rs/moq-studio/build.rs` icon paths to lines 117 and 136

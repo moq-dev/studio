@@ -39,7 +39,3 @@ pinning gigabytes of RAM permanently for large B-roll clips.
   sources spawns no per-source Tokio runtimes, (b) media play/loop/stop/cue
   semantics remain identical while memory stays bounded independently of file
   size.
-
-## Related
-
-- [Simplify local recording and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md) - trims per-source publishing paths in `rs/moq-scene/src/source.rs`

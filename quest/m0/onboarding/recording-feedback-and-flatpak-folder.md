@@ -9,7 +9,7 @@ Linux Flatpak desktop launches use
 the app-storage default recording folder without permanently locking Settings >
 Recording's **Change** button.
 
-[Simplify local recording](/quest/m0/prune/simplify-recording-and-source-tracks.md) owns the move to single-program fMP4.
+Simplify local recording owns the move to single-program fMP4.
 
 ## Plan
 
@@ -117,5 +117,4 @@ surfaces the failure message visibly.
 
 ## Related
 
-- [Simplify local recording to single-program fMP4 and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md) - simplifies recording muxing and file naming underneath `record::Status`
 - [Split monolithic README.md into doc/ and verify TOML scene examples](/quest/m0/dev-quality/docs-split-and-verification.md) - updates docs after Flatpak's desktop wrapper is removed
