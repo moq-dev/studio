@@ -4466,10 +4466,14 @@ mod tests {
 		assert_eq!(engine.stats.sessions.open(), 2);
 		drop(small);
 
-		// The program reaches the encoder as a GPU surface when the encoder
-		// reads one, and is read back frame by frame only when it does not.
-		let stats = &engine.stats.video;
-		for load in &stats.renditions[..2] {
+		// The shared full-size program encoder and the live half-size encoder
+		// each receive the composed frames as GPU surfaces when their encoder
+		// reads one, and read them back frame by frame only when it does not.
+		let loads = [
+			(&engine.stats.recording.renditions[Role::Program as usize], &engine.stats.recording),
+			(&engine.stats.video.renditions[Role::Half as usize], &engine.stats.video),
+		];
+		for (load, stats) in loads {
 			assert!(load.copied.load(Ordering::Relaxed) > 0);
 			let read_back = load.read_back.load(Ordering::Relaxed);
 			if stats.zero_copy.load(Ordering::Relaxed) {
