@@ -157,31 +157,90 @@ pub(super) struct Lines {
 pub(super) struct Shared {
 	control: EncoderControl,
 	private: Renditions,
+	broadcast: moq_net::broadcast::Producer,
+	catalog: moq_scene::publish::Catalog,
 	id: u64,
 	gate: Gate,
+	on_demand: bool,
 	enabled: bool,
 	grant: String,
 	active: bool,
 }
 
 impl Shared {
+	fn rollover(&mut self, control: EncoderControl) -> anyhow::Result<()> {
+		let old = self.control.clone();
+		let old_id = self.id;
+		let old_grant = self.grant.clone();
+		let _ = old.send(EncoderCommand::Detach { id: old_id });
+		self.private.stats.grants.lock().unwrap().remove(&old_grant);
+
+		let config = control.config.clone();
+		let reserved = self.catalog.reserve().with_interval(config.effective_join());
+		let suffix = moq_scene::publish::suffix(&control.video.codec)?;
+		let info = reserved
+			.track_info(hang::catalog::PRIORITY.video)
+			.with_refresh(moq_net::track::Refresh::default().with_ratio(ladder::REFRESH));
+		let track = self.broadcast.unique_track(suffix, info);
+		let producer = moq_video::encode::Publisher::new(track.clone(), reserved, control.video.clone())?;
+		let size = config.size();
+		let lower = ladder::sizes(size)
+			.get(1)
+			.map(|size| ladder::ceiling(*size, config.framerate));
+		let gate = Gate::new(
+			&self.private.bandwidth,
+			track.demand(),
+			ladder::ceiling(size, config.framerate),
+			lower,
+			false,
+		);
+		let grant = track.name().to_string();
+		self.private
+			.stats
+			.grants
+			.lock()
+			.unwrap()
+			.insert(grant.clone(), gate.grant());
+		let id = next_shared_output();
+		control.send(EncoderCommand::Attach {
+			id,
+			producer: Box::new(producer),
+			demand: track.demand(),
+			opened: None,
+		})?;
+		self.control = control;
+		self.id = id;
+		self.gate = gate;
+		self.grant = grant;
+		self.enabled = false;
+		self.active = true;
+		Ok(())
+	}
+
 	fn feed(&mut self) {
 		if !self.active {
 			return;
 		}
-		if self
-			.private
-			.control()
-			.is_none_or(|control| control.generation != self.control.generation)
+		if let Some(control) = self.private.control()
+			&& control.generation != self.control.generation
 		{
-			let _ = self.control.send(EncoderCommand::Detach { id: self.id });
-			self.private.set_forced(false);
-			self.active = false;
-			return;
+			if let Err(err) = self.rollover(control) {
+				tracing::warn!(%err, "cannot attach the resized live program track");
+				self.private.set_forced(false);
+				self.active = false;
+				return;
+			}
 		}
+		// A live full-size output is an additional subscriber of the private
+		// encoder. On-demand destinations should open it only for a viewer. A
+		// regular destination keeps it running while it is live.
+		self.private.set_forced(!self.on_demand || self.gate.watched());
 		let step = self.gate.step();
-		let enabled = matches!(step, Step::Encode(_));
-		let cut = enabled && !self.enabled;
+		// Idle means that no viewer is reading yet. Keep the rendition listed so
+		// the first viewer can select it. Disable it only when the grant makes it
+		// unusable and viewers should move to the half-size rung.
+		let enabled = step != Step::Disabled;
+		let cut = matches!(step, Step::Encode(_)) && !self.enabled;
 		if enabled != self.enabled || cut {
 			if let Err(err) = self.control.send(EncoderCommand::SetOutput {
 				id: self.id,
@@ -214,6 +273,10 @@ impl Lines {
 					video: video(),
 					preference: PORTRAIT_PREFERENCE,
 					..self.main.renditions.clone()
+				};
+				let renditions = Renditions {
+					shared: false,
+					..renditions
 				};
 				self.portrait = Some(Line::new(renditions, canvas, None, false));
 				None
@@ -486,12 +549,13 @@ impl Engine {
 			control: Arc::default(),
 			forced: Arc::default(),
 			generation: Arc::default(),
+			shared: true,
 		};
 		// Probe the live catalog's full and half renditions. The full-size
 		// rendition is attached to the already-running private program encoder,
 		// while the half-size rung keeps its own grant for slow viewers.
 		let canvas = self.state.lock().unwrap().compositor.canvas();
-		let mut probe = Probe::open(&self.gpu, canvas, false).await?;
+		let mut probe = Probe::open(&self.gpu, canvas, false, false).await?;
 		let full = probe.rungs.remove(0);
 		let half = Probe {
 			rungs: probe.rungs,
@@ -532,6 +596,11 @@ impl Engine {
 			.unwrap()
 			.insert(audio_track.clone(), audio_grant.consume());
 		drop(reserved);
+		if self.state.lock().unwrap().compositor.canvas() != canvas {
+			self.stats.grants.lock().unwrap().remove(&audio_track);
+			main.end().join();
+			anyhow::bail!("the canvas changed while going live; try again");
+		}
 
 		// Attach only after every fallible setup step above has succeeded. If
 		// opening the private encoder fails, ending the half-size line and
@@ -546,10 +615,18 @@ impl Engine {
 			}
 		};
 		let id = next_shared_output();
-		private.set_forced(true);
+		private.set_forced(!on_demand);
+		let (opened, wait_opened) = if on_demand {
+			(None, None)
+		} else {
+			let (sender, receiver) = tokio::sync::oneshot::channel();
+			(Some(sender), Some(receiver))
+		};
 		if let Err(err) = control.send(EncoderCommand::Attach {
 			id,
 			producer: Box::new(full_producer),
+			demand: full_track.demand(),
+			opened,
 		}) {
 			private.set_forced(false);
 			self.stats.grants.lock().unwrap().remove(&audio_track);
@@ -559,6 +636,9 @@ impl Engine {
 			}
 			return Err(err).context("cannot attach the live program track");
 		}
+		if let Some(receiver) = wait_opened {
+			receiver.await.context("the program encoder stopped")??;
+		}
 		self.stats
 			.grants
 			.lock()
@@ -567,8 +647,11 @@ impl Engine {
 		let shared = Shared {
 			control,
 			private,
+			broadcast: broadcast.clone(),
+			catalog: catalog.clone(),
 			id,
 			gate: full_gate,
+			on_demand,
 			enabled: false,
 			grant: full_grant,
 			active: true,

@@ -9,10 +9,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
+use std::time::Duration;
 
 use anyhow::Context;
 use kio::clock::Instant;
-use moq_mux::catalog::CatalogFormat;
+use moq_mux::catalog::hang;
+use moq_mux::catalog::{CatalogFormat, Stream};
 use moq_mux::container::mp4;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
@@ -42,7 +45,7 @@ struct Session {
 	stop: watch::Sender<bool>,
 	close: watch::Sender<bool>,
 	done: watch::Receiver<bool>,
-	file: Arc<File>,
+	files: Arc<Mutex<Vec<Arc<File>>>>,
 }
 
 struct File {
@@ -165,6 +168,7 @@ impl Recorder {
 			path,
 			finished: Mutex::new(None),
 		});
+		let files = Arc::new(Mutex::new(vec![file.clone()]));
 		let stop = watch::channel(false).0;
 		let close = watch::channel(false).0;
 		let (finished, done) = watch::channel(false);
@@ -172,6 +176,10 @@ impl Recorder {
 			program: self.program.clone(),
 			stop: stop.clone(),
 			close: close.clone(),
+			dir,
+			name: self.name.clone(),
+			stamp,
+			files: files.clone(),
 		};
 		let output = tokio::fs::File::from_std(raw);
 		let entry = file.clone();
@@ -184,7 +192,7 @@ impl Recorder {
 			stop,
 			close,
 			done,
-			file,
+			files,
 		});
 		Ok(())
 	}
@@ -225,10 +233,16 @@ impl Recorder {
 			started: session.started,
 			stopping: *session.stop.borrow() || *session.close.borrow(),
 			done: *session.done.borrow(),
-			files: vec![FileStatus {
-				path: session.file.path.clone(),
-				finished: session.file.finished.lock().unwrap().clone(),
-			}],
+			files: session
+				.files
+				.lock()
+				.unwrap()
+				.iter()
+				.map(|file| FileStatus {
+					path: file.path.clone(),
+					finished: file.finished.lock().unwrap().clone(),
+				})
+				.collect(),
 		})
 	}
 }
@@ -250,42 +264,86 @@ struct Run {
 	program: moq_mux::Source,
 	stop: watch::Sender<bool>,
 	close: watch::Sender<bool>,
+	dir: PathBuf,
+	name: String,
+	stamp: String,
+	files: Arc<Mutex<Vec<Arc<File>>>>,
 }
 
 impl Run {
-	async fn record(self, entry: Arc<File>, mut file: tokio::fs::File) {
+	async fn record(self, entry: Arc<File>, file: tokio::fs::File) {
+		let mut entry = entry;
+		let mut file = file;
+		loop {
+			let (wrote, replaced, read) = self.record_file(file).await;
+			let stopped = *self.stop.borrow();
+			let closing = *self.close.borrow();
+			self.finish(entry, read, wrote).await;
+			if !replaced || stopped || closing {
+				break;
+			}
+			let (path, raw) = match create(&self.dir, &Show::new(&self.name), &self.stamp) {
+				Ok(file) => file,
+				Err(err) => {
+					tracing::error!(error = format!("{err:#}"), "cannot create the next recording segment");
+					self.stop.send_replace(true);
+					break;
+				}
+			};
+			let next_file = Arc::new(File {
+				path,
+				finished: Mutex::new(None),
+			});
+			self.files.lock().unwrap().push(next_file.clone());
+			entry = next_file;
+			file = tokio::fs::File::from_std(raw);
+		}
+	}
+
+	async fn record_file(&self, mut file: tokio::fs::File) -> (bool, bool, anyhow::Result<()>) {
 		let mut stop = self.stop.subscribe();
 		let mut close = self.close.subscribe();
 		let catalog = tokio::select! {
 			catalog = self.program.catalog::<()>(CatalogFormat::Hang) => catalog,
-			() = stopped(&mut stop) => return self.finish(entry, file, false, Ok(())).await,
+			() = stopped(&mut stop) => return (false, false, Ok(())),
 		};
 		let catalog = match catalog {
 			Ok(catalog) => catalog,
 			Err(err) => {
-				self.finish(
-					entry,
-					file,
+				return (
+					false,
 					false,
 					Err(anyhow::Error::from(err).context("reading the program catalog")),
-				)
-				.await;
-				return;
+				);
 			}
 		};
-		let mut export = mp4::Export::new(self.program.clone(), catalog);
+		let replaced = watch::channel(false).0;
+		let listing = Listing {
+			catalog,
+			last: None,
+			replaced: replaced.clone(),
+			closing: close.clone(),
+		};
+		let mut replaced_signal = replaced.subscribe();
+		let mut export = mp4::Export::new(self.program.clone(), listing)
+			.with_delay(moq_mux::container::Delay::default().with_max(Duration::from_secs(2)));
 		let mut wrote = false;
 		let mut read = Ok(());
 		let mut stopping = false;
 		loop {
-			if !stopping && *stop.borrow() && !*close.borrow() {
+			if !stopping && *stop.borrow() && !*self.close.borrow() {
 				stopping = true;
 				export.stop();
 			}
 			let next = tokio::select! {
 				next = export.next() => next,
-				() = stopped(&mut stop), if !stopping && !*close.borrow() => continue,
-				() = changed_to_true(&mut close), if !*close.borrow() => continue,
+				() = stopped(&mut stop), if !stopping && !*self.close.borrow() => continue,
+				() = changed_to_true(&mut close), if !stopping && !*close.borrow() => continue,
+				() = changed_to_true(&mut replaced_signal), if !stopping => {
+					stopping = true;
+					export.stop();
+					continue;
+				},
 			};
 			match next {
 				Ok(Some(bytes)) => {
@@ -302,10 +360,19 @@ impl Run {
 				}
 			}
 		}
-		self.finish(entry, file, wrote, read).await;
+		(wrote, *replaced.borrow(), read)
 	}
 
-	async fn finish(&self, entry: Arc<File>, mut file: tokio::fs::File, wrote: bool, read: anyhow::Result<()>) {
+	async fn finish(&self, entry: Arc<File>, read: anyhow::Result<()>, wrote: bool) {
+		let file = tokio::fs::OpenOptions::new().write(true).open(&entry.path).await;
+		let mut file = match file {
+			Ok(file) => file,
+			Err(err) => {
+				*entry.finished.lock().unwrap() =
+					Some(Finished::Failed(format!("opening {}: {err}", entry.path.display())));
+				return;
+			}
+		};
 		let result = async {
 			file.flush().await.context("flushing the recording")?;
 			file.sync_all().await.context("syncing the recording")?;
@@ -328,6 +395,101 @@ impl Run {
 		};
 		*entry.finished.lock().unwrap() = Some(result);
 	}
+}
+
+/// The program tracks selected for one file. A replacement ends this listing
+/// after the old tracks have drained, so the next file starts with a fresh MP4
+/// header that describes the new canvas.
+struct Listing {
+	catalog: moq_mux::catalog::Consumer<()>,
+	last: Option<hang::Catalog>,
+	replaced: watch::Sender<bool>,
+	closing: watch::Receiver<bool>,
+}
+
+impl Stream for Listing {
+	type Ext = ();
+
+	fn poll_next(&mut self, waiter: &kio::Waiter) -> Poll<moq_mux::Result<Option<moq_json::Timed<hang::Catalog>>>> {
+		if *self.replaced.borrow() {
+			return Poll::Ready(Ok(None));
+		}
+		let closing = *self.closing.borrow();
+		loop {
+			let snapshot =
+				match self.catalog.poll_next(waiter) {
+					Poll::Ready(snapshot) => snapshot?,
+					Poll::Pending => {
+						if closing
+							&& self.last.as_ref().is_some_and(|last| {
+								last.video.renditions.is_empty() && last.audio.renditions.is_empty()
+							}) {
+							return Poll::Ready(Ok(None));
+						}
+						return Poll::Pending;
+					}
+				};
+			let Some(moq_json::Timed { value: listing, at }) = snapshot else {
+				return Poll::Ready(Ok(None));
+			};
+			// A canvas rollover briefly removes the old video track before the
+			// replacement has opened. Do not make that transient audio-only view
+			// the init segment of the next file.
+			if self.last.is_none() && !closing && listing.video.renditions.is_empty() {
+				continue;
+			}
+			if closing {
+				let Some(last) = &self.last else {
+					if listing.video.renditions.is_empty() && listing.audio.renditions.is_empty() {
+						return Poll::Ready(Ok(None));
+					}
+					self.last = Some(listing.clone());
+					return Poll::Ready(Ok(Some(moq_json::Timed::new(listing, at))));
+				};
+				let listed = |track: &String| {
+					listing.video.renditions.contains_key(track) || listing.audio.renditions.contains_key(track)
+				};
+				if !last
+					.video
+					.renditions
+					.keys()
+					.chain(last.audio.renditions.keys())
+					.any(listed)
+				{
+					return Poll::Ready(Ok(None));
+				}
+				continue;
+			}
+			if let Some(last) = &self.last
+				&& (replaced(&last.video.renditions, &listing.video.renditions)
+					|| replaced(&last.audio.renditions, &listing.audio.renditions))
+			{
+				self.replaced.send_replace(true);
+				return Poll::Ready(Ok(Some(moq_json::Timed::new(last.clone(), at))));
+			}
+			self.last = Some(listing.clone());
+			return Poll::Ready(Ok(Some(moq_json::Timed::new(listing, at))));
+		}
+	}
+}
+
+fn replaced<T: ::hang::catalog::Reference>(
+	last: &std::collections::BTreeMap<String, T>,
+	now: &std::collections::BTreeMap<String, T>,
+) -> bool {
+	let tracks = |renditions: &std::collections::BTreeMap<String, T>| {
+		renditions
+			.iter()
+			.map(|(name, config)| {
+				(
+					name.clone(),
+					config.track(name).to_string(),
+					config.broadcast().cloned(),
+				)
+			})
+			.collect::<Vec<_>>()
+	};
+	!last.is_empty() && tracks(last) != tracks(now)
 }
 
 async fn stopped(stop: &mut watch::Receiver<bool>) {

@@ -96,6 +96,10 @@ async fn a_failed_lift_takes_back_video_and_audio() {
 			stats: stats.clone(),
 			video: stats.video.clone(),
 			preference: 0,
+			control: Arc::default(),
+			forced: Arc::default(),
+			shared: false,
+			generation: Arc::default(),
 		};
 		let mut scope = air::LiftScope::open(renditions, red_canvas().canvas).await.unwrap();
 		assert_eq!(stats.sessions.open(), 1);

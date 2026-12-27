@@ -113,14 +113,9 @@ fn valid_stamp(stamp: &str) -> bool {
 		})
 }
 
-/// Keep the readable prefix while adding a stable digest of the full name.
-fn label(safe: &str, original: &str, bytes: usize) -> String {
-	let hash = original.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
-		(hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-	});
-	let suffix = format!("~{hash:016x}");
-	let end = bytes.saturating_sub(suffix.len());
-	format!("{}{}", &safe[..safe.floor_char_boundary(end)], suffix)
+/// Keep the readable sanitized prefix within the filesystem's filename limit.
+fn label(safe: &str, _original: &str, bytes: usize) -> String {
+	safe[..safe.floor_char_boundary(bytes)].to_string()
 }
 
 #[cfg(test)]

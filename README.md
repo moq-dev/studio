@@ -8,11 +8,10 @@ and broadcasts from a relay into scenes on the GPU, mixes their audio, and publi
 Each [release](https://github.com/moq-dev/studio/releases) includes
 `SHA256SUMS` with the SHA-256 digest of each package. To verify that a download
 came from Studio's Release workflow on `main`, use the GitHub CLI with the
-filename of your Flatpak, disk image, or `SHA256SUMS` itself.
+filename of your Flatpak, disk image, installer, or `SHA256SUMS` itself.
 
 ```bash
-gh attestation verify moq-studio-x86_64.flatpak --repo moq-dev/studio \
-  --signer-workflow moq-dev/studio/.github/workflows/release.yml --source-ref refs/heads/main
+gh attestation verify moq-studio-x86_64.flatpak --repo moq-dev/studio --signer-workflow moq-dev/studio/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
 On Linux, each release ships a Flatpak bundle for x86_64 and aarch64:
@@ -38,6 +37,20 @@ System Audio Recording permissions, the last in System Settings > Privacy &
 Security, and only once you ask for a screen, a window, or system audio; quit
 and reopen the studio after allowing that one. Run it from a terminal with the flags below as
 `"/Applications/kixel.live Studio.app/Contents/MacOS/moq-studio"`.
+
+On Windows, Studio needs 64-bit Windows 10 version 1903 or later. Each release
+ships the installer `moq-studio-windows-x86_64.exe`, which installs for you
+alone, without an administrator, in `%LOCALAPPDATA%\Programs\moq-studio` unless
+you choose another folder, and adds **kixel.live Studio** to the Start menu, which opens
+[your shows](#your-shows). It is not signed, so SmartScreen may stop it: check
+the download as above, then choose **More info**, **Run anyway**. Run a newer
+installer to upgrade. Close Studio first, since neither the installer nor the
+uninstaller runs while it is open. Uninstalling from Settings, Apps leaves
+your recordings, your shows and settings in `%APPDATA%\moq-studio`, and your
+relay tokens in the Credential Manager. The package has no browser sources.
+Run it from a terminal with the flags below as
+`"%LOCALAPPDATA%\Programs\moq-studio\moq-studio.exe"` in `cmd`, or
+`& "$env:LOCALAPPDATA\Programs\moq-studio\moq-studio.exe"` in PowerShell.
 
 Elsewhere, build it from source. The moq crates come from the `moq`
 submodule:
@@ -82,9 +95,9 @@ studio.
   for the failover. The failover token overrides the stored token only for
   the failover address in effect at startup. Switching to a different address
   uses that relay's own credentials.
-  The stream's tracks claim their bitrate on the first
-  relay's link alone, so only that link is probed toward the stream's rate,
-  and the video follows that link's estimate alone.
+  The stream's tracks claim their bitrate across every relay link, so the
+  video follows the lowest estimate among relays still serving it and moves
+  to the surviving relay's estimate when the first fails.
 - Quitting while live ends the stream as **End stream** does: every track
   ends after its last pictures and sound, then each relay session closes once
   the relay has them, waiting up to about a second, so viewers and recordings
@@ -223,19 +236,18 @@ macOS the system's buttons and edges stay. It holds, from the left:
   against clicks and drags (reading **Locked**) so nothing on air moves by
   accident; the inspector, the layers' rows, and the keys still edit. Both
   are kept on this computer.
-- The health dot, the stream's worst grade at a glance. Click it for the
+- The health dot shows the stream's worst grade at a glance. It pulses
+  amber while the stream is degraded. Click it for the
   worst problem first, then each destination, the uplink, and the
   encoder, and **Details** for the [Health](#health) window. Off air it reads
   **Ready** once the show has a relay, and **No relay** until then; when the
   check going live waits on fails, it says what failed in amber, such as
-  **Encoder too slow**, and its popover offers the fix. While a
-  capture a live scene shows has [gone dark](#a-capture-gone-dark), or a
-  camera or broadcast it shows [stopped sending pictures](#a-picture-that-stalls),
-  and those are among the worst problems, it counts them, as **1 layer dark**,
-  **1 layer stalled**, or **2 layers dark or stalled**.
+  **Encoder too slow**, and its popover offers the fix. If a camera or
+  broadcast in a live scene [stops sending pictures](#a-picture-that-stalls),
+  the dot counts affected layers, for example **1 layer stalled**.
 - **● REC**, which starts or stops a [recording](#recording) from any page,
   with the picks in Settings, Recording. While recording it reads **■** and
-  how long it has been recording, the square pulsing.
+  how long it has been recording, with a pulsing ring around the square.
 - The live control: **GO LIVE** off air (see [Going live](#going-live)); on
   air, **LIVE** and how long the stream has run, which asks before it ends
   the stream.
@@ -309,11 +321,10 @@ scene**, the edited scene's own: the one on program, or the one open off air. Ea
 kind, its name, what it shows, and its eye, which shows or hides it. A lock shows on a locked row,
 and on the selected or pointed-at one to lock it. A dot says a source is not
 live, such as starting, stalled, offline, ended, or failed, with the words on
-hover, and an error on the layer replaces what it shows, in red. A capture
-[gone dark](#a-capture-gone-dark), or a camera or broadcast whose picture
-[stalled](#a-picture-that-stalls), has an amber badge instead, which opens
-what happened and the fix. Click a row
-to select its layer, drag it up or down its group to restack it, and
+hover, and an error on the layer replaces what it shows, in red. A camera or
+broadcast whose picture [stalled](#a-picture-that-stalls) has an amber badge.
+Click the badge to see what happened and how to fix it. Click a row to
+select its layer, drag it up or down its group to restack it, and
 right-click it for its menu: hide or show, lock or unlock, bring it forward
 or send it backward, keep it always on top or move it into this scene,
 duplicate it, or remove it. When the same source is shown in several layers,
@@ -408,7 +419,6 @@ essentials first:
 | --- | --- |
 | Source | Show another of the show's sources in the layer's place, keeping its place, shape, and look, from a dropdown of each with its kind's icon. Under it, whether the source is live: a camera or broadcast without a new picture, or a microphone or system audio without new sound, for a second reads as stalled; a broadcast says how far behind it plays, and a web page whether it is copied on the GPU or, as a fallback, uploaded from memory, saying why. A media file reads as ended once it plays to its end without looping: **Play** plays it from its start, **Stop** stops it at once, blank and silent, until played again, and **Reload** reads the file again; **Reload** restarts a web page, and opens a picked display or window again, as after the picker was cancelled or sharing stopped. For text, its words, font size, colors, padding, and background. |
 | Shape | Pick its outline, square, rounded, circle, or arch, give it a **Border** inside that outline and the border's color, and give it a soft **Shadow**, which follows the outline and is the layer's first drop shadow filter. |
-| Remove background | Cut the person out of a source that can lose its background, on every layer showing the source. |
 | Opacity | Fade the layer, as its first opacity filter. |
 
 **More**, closed until you open it, holds the rest, and stays as you left it
@@ -419,7 +429,7 @@ from layer to layer:
 | Position | Type or drag its position and size (**X**, **Y**, **W**, **H**). |
 | Crop | Trim it, in percent off the top, right, bottom, and left (**T**, **R**, **B**, **L**). |
 | Filters | Add, order, set, and remove filters, or copy and paste them after the source's own filters. |
-| Its source | See what the source is; **Warn when it goes dark**, on by default for a camera, display, or window, watches it for [going dark](#a-capture-gone-dark); and set its own crop and filters, before the layer's, on every layer showing it. |
+| Its source | See what the source is and set its own crop and filters, which apply before the layer's on every layer showing it. |
 
 A scene's own settings are on its pad's menu: take it, edit it off
 air, mark it **Safe**, pick the show's **Transition**, also in Settings, Show
@@ -442,7 +452,7 @@ the frame turns amber and reads OFF AIR, and the program shrinks to a corner
 beside a banner. **Take it live** puts the scene on air by the show's
 transition; **Back to live** goes back to editing the scene on air. Any scene
 opens off air. One viewers see anyway, still
-leaving program in a transition, or shown
+leaving program in a transition, recorded on its own, or shown
 by a scene they see through a scene source, reads NOT ON PROGRAM instead, and
 the banner says how they see it, since an edit reaches them. Off air, Layers
 lists the scene's own layers alone: the always-on-top ones are drawn on
@@ -880,7 +890,7 @@ The font covers Latin, Greek, and Cyrillic. An edit to any other character, such
 as an emoji, or to text over 4096 pixels on a side, is refused, leaving what
 shows as it was. For anything richer, such as other scripts, fonts, or
 animation, use a browser source, which only a build with `cef` has: the macOS
-packages, but not yet the Flatpak. A text publishes no track of its own, so
+packages, but not yet the Flatpak or the Windows installer. A text publishes no track of its own, so
 viewers see it only in the program.
 
 ### Media files
@@ -969,8 +979,10 @@ keeps grants. The picker shows once again when the grant cannot be used: on
 another machine, after the scene file moves or the source is renamed, when
 the desktop refuses the grant, or after you stop sharing from the desktop,
 which revokes it. Cancelling the picker or stopping sharing fails the source
-until its **Reload**, in the inspector, asks again. Removing a source
-forgets its grant. Studios open at once share the file safely.
+until its **Reload**, in the inspector, asks again. Cut away first if the
+last picture should leave program. It stays on air until a new picture
+arrives, even while the picker is open. Removing a source forgets its
+grant. Studios open at once share the file safely.
 
 ## Guests
 
@@ -1144,7 +1156,6 @@ kind = "scene"
 scene = "Main" # draws the Main scene as one picture
 
 [video.camera]
-background = "remove" # cut the person out, leaving the rest transparent
 crop = { left = 0.1, right = 0.1 } # trim 10% of the picture off each side
 filters = [
     { kind = "chroma_key", color = "#00ff00", similarity = 0.4, smoothness = 0.08, spill = 0.1 },
@@ -1170,6 +1181,13 @@ items = [
     # Its place in the portrait picture, while the show goes out in both.
     { source = "game", rect = { x = 0, y = 0, width = 1920, height = 1080 }, portrait = { rect = { x = 0, y = 0, width = 1080, height = 1152 }, crop = { left = 0.2, right = 0.2 } } },
     { source = "logo", rect = { x = 1600, y = 40, width = 280, height = 120 }, format = "landscape" }, # shown only in landscape
+]
+
+[[scenes]]
+name = "Recording"
+recorded = true  # legacy marker, ignored; recordings hold the program
+items = [
+    { source = "logo", rect = { x = 780, y = 40, width = 280, height = 120 } },
 ]
 
 [[audio_scenes]]
@@ -1267,17 +1285,10 @@ bottom-right, then bottom-left) as a fraction of the layer's shorter side,
 from 0, square, to 0.5, and a `border` that many canvas pixels wide inside the
 outline, white unless its `color` says otherwise.
 
-`[video.<source>]` sets a source's `background`, `crop`, and `filters`,
-wherever it is shown, and a layer's `crop` and `filters` its own.
-`expect_dark = true` on a camera, display, or window says it is meant to go
-dark at times, so the studio never flags it [gone dark](#a-capture-gone-dark).
-`background = "remove"` cuts the person out of a camera, display, window,
-image, media, broadcast, or browser source's picture before its crop
-and filters, leaving the rest transparent. A segmentation model finds them in
-each picture on the CPU, so each picture shows only once its cut-out is
-ready, a frame or more late, and a model that falls behind skips pictures
-rather than queue them. It is MediaPipe's selfie segmentation model, made for
-one or two people near the camera. A `crop` trims a fraction
+`[video.<source>]` sets a source's `crop` and `filters` wherever it is shown.
+Each layer can also set its own `crop` and `filters`.
+
+A `crop` trims a fraction
 (0 to 1) of the picture off its `left`, `top`, `right`, and `bottom`, opposite
 sides together trimming less than the whole, and stretches the rest over the
 layer. A layer's crop trims what its source's crop leaves. Scaling and blur
@@ -1336,10 +1347,11 @@ takes landscape. GO LIVE's checks time the encoder and size the connection for b
 Timestamps come from the studio's own clock, so a source that stalls repeats
 its last picture instead of holding up the stream.
 
-Each rendition follows its share of the bandwidth the first relay's connection
-estimates: a closing uplink lowers its bitrate at once, and an opening one
-raises it back over a few seconds, up to 0.07 bits per pixel (about 4.4 Mb/s
-for 1080p at 30 fps). The half size is funded first. When the share left for
+Each rendition follows its share of the lowest bandwidth estimate among the
+relay connections serving it: a closing uplink lowers its bitrate at once, and
+an opening one raises it back over a few seconds, up to 0.07 bits per pixel
+(about 4.4 Mb/s for 1080p at 30 fps). The half size is funded first. When
+the share left for
 the canvas size cannot fund it over the half size, the catalog lists it as
 disabled and viewers move to the half size until the uplink recovers. A viewer
 joining a track whose newest group has grown heavy asks for a keyframe, and
@@ -1374,8 +1386,7 @@ The record button in the title bar saves one program recording to the
 canvas size and the recording audio scene selected in Settings, Recording.
 The file is named `<show>-<UTC timestamp>.mp4`. A second recording started in
 the same second uses `-2`, then `-3`, and so on. Show names are sanitized and
-shortened with a stable fingerprint so unsafe or long names stay within the
-filesystem limit.
+shortened so unsafe or long names stay within the filesystem limit.
 
 A recording is a fragmented MP4. Its header and completed fragments are
 playable while the file grows, so a write error, full disk, process crash, or
@@ -1464,67 +1475,19 @@ Windows, apart from the scene file, so a scene file moves between machines
 without one operator's keys. A key bound to a scene follows it when renamed in
 the studio.
 
-## Effects
+## A picture that stalls
 
-The window draws effects of its own, which never reach the program or a recording.
+When a camera or broadcast stops sending pictures, Studio repeats the last
+one. After one second it marks the layer in amber on the canvas and on
+each scene pad that shows it. The row shows how long the picture has been
+frozen, for example **No new picture for 3 s**. The health dot counts
+stalled pictures on the program, even off air, and in recorded scenes.
 
-- The program's tally frame glows blue while the studio is connected to a
-  relay, the record dot pulses, and each cut or transition, from a pad, the
-  panic key, or a hotkey, bursts on the frame.
-- Settings, Hotkeys shows each bound key on a dark plastic keycap, and the
-  title bar, the strip, and Studio's columns have a faint grain.
-- The health dot pulses amber while the worst problem is degraded, and
-  flickers red with electricity while it is unhealthy.
-
-While the system asks apps to reduce motion, each holds one still pose: Reduce
-motion on macOS, animation effects on Windows, and on Linux the desktop's,
-through its Settings portal.
-
-## A capture gone dark
-
-A camera, display, or window can go black while its capture still runs: a
-window closed, minimized, or switched to exclusive full screen, a screen
-locked or showing protected video, a camera behind its shutter, or a
-permission the system took away. Four times a second at most, and only when
-it delivers a picture (a Linux screen capture repeats its last one while the
-screen stands still, so it is read every time), the studio shrinks each
-one's picture on the GPU to a grid of 64 by 36 tiles and reads the grid
-back. A picture dark in every
-tile but a mouse pointer's few, and all one color, is dark.
-
-For its first 3 seconds of dark the studio draws the capture's last picture
-that was not dark in its place, on program and everywhere else but where its
-background is removed, which shows the dark at once, so a moment
-of black barely reaches viewers: the black shows until its picture is next
-read and that read comes back from the GPU, up to a quarter second, plus GPU
-readback time, as each picture is drawn before it is read, never held back for
-it. After that it shows the dark as it is, so a
-stale picture never passes for live, and the capture's layer row, its
-layer on the picture, and each scene pad showing it turn amber, and the
-health dot counts it. The row's badge says what may have happened and offers
-the fixes the studio can take: pick a picked window or display again in the
-system picker, capture another listed window or the whole screen in its
-place, or open a camera or display again. As with **Reload**, picking or
-opening it again leaves its last picture on program until it delivers a new
-one, even while the picker is open, so cut away first if that picture should
-not show. Where only you can fix it, such as
-a permission macOS took away or a game that refuses capture, it says what to
-do and where. **It is meant to go dark** stops watching it, as
-`expect_dark` in its `[video]` table, and **Warn when it goes dark** in the
-inspector's More, under Its source, watches it again.
-
-### A picture that stalls
-
-A camera or broadcast can also stop sending pictures, so the program repeats
-its last one: a camera unplugged or taken by another app, or a broadcast
-whose sender stopped or lost its connection. A second without a new picture
-counts. Its layer row reads **No new picture for 3 s**, and its layer on the
-picture, each scene pad showing it, and the health dot turn amber as for a
-capture gone dark. The badge offers to open the camera or subscribe to the
-broadcast again, and says what to check where only you can: the camera's
-cable and any other app using it, or the broadcast's sender. A window or
-display that stands still is not stalled, as nothing new to draw sends no
-new picture.
+Click the layer's badge and choose **Open it again** for a camera or
+**Subscribe again** for a broadcast. If the picture stays frozen, check the
+camera cable and close any other app using it, or ask the sender to check
+their connection. A window or display can stay still without sending a new
+picture, so Studio skips this check for both.
 
 ## Health
 
@@ -1537,9 +1500,8 @@ in moq's `hang::health`.
 If one relay fails while another serves, the stream is degraded. If none
 serve, it is unhealthy. Health also warns when an encoder drops frames or
 stops, the compositor fails to draw the canvas, a source on air stalls or
-fails, a file ends, a capture
-[goes dark](#a-capture-gone-dark), or the studio has to upload a browser
-source from memory. A warning names the affected program.
+fails, a file ends, or the studio has to upload a browser source from
+memory. A warning names the affected program or recorded scene.
 
 - **Relays** lists each connection and its negotiated protocol.
 - **Uplink** shows estimated capacity, packets lost, and the percentage of
@@ -1550,6 +1512,8 @@ source from memory. A warning names the affected program.
   is left on the link.
 - **Tracks** shows each program track's bandwidth grant, bitrate, and frame
   rate. A rendition is off when its grant cannot fund it.
+- **Sources** groups local tracks by source. They do not count toward the
+  outgoing media rate. Still images and colors carry no media to grade.
 - **Encoders** shows open sessions, frame counts, timings, and drops.
 
 ## Virtual camera

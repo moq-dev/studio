@@ -103,10 +103,31 @@ fn publish_ready<E: Encode>(
 ) -> Result<(), Error> {
 	while let Some(encoded) = encoder.receive()? {
 		producer.publish(&encoded)?;
-		for output in outputs.iter_mut().filter(|output| output.enabled) {
+		for output in outputs.iter_mut() {
+			if output.needs_keyframe {
+				if let Err(err) = encoder.cut() {
+					tracing::warn!(output = output.id, %err, "shared video output could not request a keyframe");
+					continue;
+				}
+				output.producer.set_enabled(true)?;
+				output.enabled = true;
+				output.needs_keyframe = false;
+				continue;
+			}
+			if !output.enabled {
+				continue;
+			}
+			let asked = matches!(
+				output.demand.poll_refresh(&kio::Waiter::noop()),
+				std::task::Poll::Ready(Ok(()))
+			);
+			if asked {
+				encoder.cut()?;
+			}
 			if let Err(err) = output.producer.publish(&encoded) {
 				tracing::warn!(output = output.id, %err, "shared video output stopped");
 				output.enabled = false;
+				output.needs_keyframe = true;
 			}
 		}
 	}
@@ -116,7 +137,9 @@ fn publish_ready<E: Encode>(
 struct Output {
 	id: u64,
 	producer: moq_video::encode::Publisher,
+	demand: moq_net::track::Demand,
 	enabled: bool,
+	needs_keyframe: bool,
 }
 
 /// An encoder and the program video track it publishes into.
@@ -141,12 +164,19 @@ impl<E: Encode> Encoding<E> {
 	/// caller controls when the output is enabled, so a live relay can stop
 	/// receiving the full-size rendition under congestion without opening a
 	/// second video encoder.
-	pub fn attach(&mut self, id: u64, mut producer: moq_video::encode::Publisher) -> Result<(), Error> {
+	pub fn attach(
+		&mut self,
+		id: u64,
+		mut producer: moq_video::encode::Publisher,
+		demand: moq_net::track::Demand,
+	) -> Result<(), Error> {
 		producer.set_enabled(false)?;
 		self.outputs.push(Output {
 			id,
 			producer,
+			demand,
 			enabled: false,
+			needs_keyframe: false,
 		});
 		Ok(())
 	}
@@ -158,8 +188,12 @@ impl<E: Encode> Encoding<E> {
 			return Ok(());
 		};
 		if output.enabled != enabled {
+			if output.enabled && !enabled {
+				output.producer.discontinuity()?;
+			}
 			output.producer.set_enabled(enabled)?;
 			output.enabled = enabled;
+			output.needs_keyframe = false;
 		}
 		if enabled
 			&& cut && let Some((encoder, _)) = &mut self.encoder

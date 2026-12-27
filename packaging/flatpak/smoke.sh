@@ -153,7 +153,10 @@ started=$SECONDS
 ctl wait --state '/app="studio"' --timeout 120s
 ctl click 'Start recording'
 ctl wait --state '/studio/recording=true' --timeout 30s
-# Give the recorder time to write a complete fragment.
+# Put the known moving picture and tone on program before recording it.
+ctl click 'Clip'
+ctl wait --state '/studio/program="Clip"' --timeout 30s
+# The clip's one second on program, and a margin for the recording to catch up.
 sleep 2
 ctl click 'contains:Stop recording'
 ctl wait --state '/studio/recording=false' --timeout 60s

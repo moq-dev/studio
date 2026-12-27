@@ -1501,24 +1501,37 @@ impl Engine {
 				.collect();
 			(stalled, stopped, uploaded)
 		};
-		let video = |video: &VideoStats, failed: Option<String>| {
-			let full = &video.renditions[Role::Canvas as usize];
-			health::Video {
-				dropped: full.dropped.load(Ordering::Relaxed),
-				encoded: full.encoded.load(Ordering::Relaxed),
-				encoding: video.encoding.load(Ordering::Relaxed),
-				watched: video.watched.load(Ordering::Relaxed),
-				encoder: video.encoder(),
-				failed,
-				generation: video.generation.0,
-			}
+		let video = |video: &VideoStats, full: &Load, failed: Option<String>| health::Video {
+			dropped: full.dropped.load(Ordering::Relaxed),
+			encoded: full.encoded.load(Ordering::Relaxed),
+			encoding: video.encoding.load(Ordering::Relaxed),
+			watched: video.watched.load(Ordering::Relaxed),
+			encoder: video.encoder(),
+			failed,
+			generation: video.generation.0,
+		};
+		// While live, the full-size track is the private program encoder shared
+		// with the relay. Report that encoder to health instead of the half-size
+		// ladder's canvas slot.
+		let shared_program = matches!(self.on_air(), OnAir::Live(_) | OnAir::Starting | OnAir::Ending);
+		let program_stats = if shared_program { &stats.recording } else { &stats.video };
+		let program_load = if shared_program {
+			&program_stats.renditions[Role::Program as usize]
+		} else {
+			&program_stats.renditions[Role::Canvas as usize]
 		};
 		// The program's output stops with the audio too.
 		health::Local {
 			rendered: stats.rendered.load(Ordering::Relaxed),
 			render_error: stats.render_error(),
-			program: video(&stats.video, stats.error()),
-			portrait: stats.portrait().map(|portrait| video(&portrait, portrait.error())),
+			program: video(
+				program_stats,
+				program_load,
+				program_stats.error().or_else(|| stats.error()),
+			),
+			portrait: stats
+				.portrait()
+				.map(|portrait| video(&portrait, &portrait.renditions[Role::Canvas as usize], portrait.error())),
 			grants: stats.grants(),
 			stalled,
 			stopped,
@@ -1813,6 +1826,7 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, start: Instant) -> anyhow::Resul
 		stats: stats.clone(),
 		video: stats.recording.clone(),
 		preference: 0,
+		shared: false,
 		control: Arc::default(),
 		forced: Arc::default(),
 		generation: Arc::default(),
@@ -1873,6 +1887,8 @@ enum EncoderCommand {
 	Attach {
 		id: u64,
 		producer: Box<moq_video::encode::Publisher>,
+		demand: moq_net::track::Demand,
+		opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<()>>>,
 	},
 	SetOutput {
 		id: u64,
@@ -1888,6 +1904,8 @@ enum EncoderCommand {
 struct EncoderControl {
 	sender: mpsc::Sender<EncoderCommand>,
 	generation: u64,
+	config: moq_video::encode::Config,
+	video: hang::catalog::VideoConfig,
 }
 
 fn next_shared_output() -> u64 {
@@ -1941,6 +1959,9 @@ struct Renditions {
 	/// A live relay can force the private program encoder to stay open while it
 	/// receives the same encoded frames.
 	forced: Arc<AtomicBool>,
+	/// A live line that shares the private canvas encoder probes only its
+	/// independent half-size rung after the initial attachment.
+	shared: bool,
 	/// Changes whenever a canvas resize replaces the private encoder thread.
 	generation: Arc<AtomicU64>,
 }
@@ -2022,6 +2043,7 @@ impl Renditions {
 			let refresh = moq_net::track::Refresh::default().with_ratio(ladder::REFRESH);
 			let info = reserved.track_info(priority).with_refresh(refresh);
 			let track = broadcast.unique_track(suffix, info);
+			let control_video = video.clone();
 			let producer = moq_video::encode::Publisher::new(track.clone(), reserved, video)?;
 			let (gate, grant) = match role {
 				// Reads nothing from the connection, so it always encodes at its
@@ -2056,13 +2078,18 @@ impl Renditions {
 			// source past the GPU's session cap is the one that fails. Without
 			// a relay nobody can watch it, so it opens nothing.
 			let opened = match role {
-				Role::Canvas | Role::Half if self.live => opened.take(),
+				Role::Canvas if self.live => opened.take(),
 				_ => None,
 			};
 			let commands = if role == Role::Program {
 				let (sender, receiver) = mpsc::channel();
 				let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
-				let control = EncoderControl { sender, generation };
+				let control = EncoderControl {
+					sender,
+					generation,
+					config: config.clone(),
+					video: control_video,
+				};
 				*self.control.lock().unwrap() = Some(control.clone());
 				Some(receiver)
 			} else {
@@ -2123,18 +2150,23 @@ struct Probed {
 impl Probe {
 	/// [`open`](Self::open) `renditions` of `canvas`.
 	async fn new(renditions: &Renditions, canvas: Canvas) -> anyhow::Result<Self> {
-		Self::open(&renditions.gpu, canvas, renditions.record).await
+		Self::open(&renditions.gpu, canvas, renditions.record, renditions.shared).await
 	}
 
 	/// Open a throwaway encoder of each of `canvas`'s renditions on what `gpu`
 	/// exports, the published sizes or, if `record`, the recording's alone,
 	/// which also settles whether the encoder reads the program on the GPU.
 	/// The first picks the encoder, which the other uses too.
-	async fn open(gpu: &Gpu, canvas: Canvas, record: bool) -> anyhow::Result<Self> {
+	async fn open(gpu: &Gpu, canvas: Canvas, record: bool, shared: bool) -> anyhow::Result<Self> {
 		let framerate = canvas.framerate();
 		let size = moq_video::Size::new(canvas.width, canvas.height);
 		let roles: Vec<(Role, moq_video::Size)> = match record {
 			true => vec![(Role::Program, size)],
+			false if shared => ladder::sizes(size)
+				.into_iter()
+				.skip(1)
+				.map(|size| (Role::Half, size))
+				.collect(),
 			false => [Role::Canvas, Role::Half]
 				.into_iter()
 				.zip(ladder::sizes(size))
@@ -2241,8 +2273,9 @@ impl Line {
 	/// encoder cannot open draws on without video, saying why.
 	async fn open(renditions: Renditions, canvas: Canvas) -> Self {
 		let ladder = renditions.open(canvas).await;
+		let settled = ladder.is_ok();
 		let ladder = ladder.inspect_err(|err| renditions.video.fail(format!("{err:#}")));
-		Self::new(renditions, canvas, ladder.ok(), true)
+		Self::new(renditions, canvas, ladder.ok(), settled)
 	}
 
 	/// `renditions` of `canvas`: `ladder` when already open, or `None` to probe
@@ -2286,13 +2319,16 @@ impl Line {
 				.unwrap_or_else(|_| Err(anyhow::anyhow!("the encoder probe panicked")));
 			// One for a canvas since left is dropped unlisted.
 			if probed == self.canvas {
-				self.settled = true;
 				match probe.and_then(|probe| renditions.start(probe)) {
 					Ok((started, _)) => {
+						self.settled = true;
 						started.adopted(video);
 						self.ladder = Some(started);
 					}
-					Err(err) => video.fail(format!("{err:#}")),
+					Err(err) => {
+						self.settled = false;
+						video.fail(format!("{err:#}"));
+					}
 				}
 			}
 		}
@@ -2639,6 +2675,8 @@ struct Encoder {
 	encoding: bool,
 	/// The catalog advertises the rendition as encoding.
 	enabled: bool,
+	/// Go-live callers waiting for the private encoder to open.
+	ready: Vec<tokio::sync::oneshot::Sender<anyhow::Result<()>>>,
 }
 
 impl Encoder {
@@ -2664,11 +2702,15 @@ impl Encoder {
 			stats.opened_encoder(*rendition, encoder.name());
 		}
 		self.track.open(session, encoder)?;
+		for ready in self.ready.drain(..) {
+			let _ = ready.send(Ok(()));
+		}
 		Ok(())
 	}
 
 	/// Encode `frame` at `bitrate`, opening an encoder if none is.
 	fn encode(&mut self, frame: &moq_video::Frame, bitrate: bandwidth::Rate) -> anyhow::Result<()> {
+		let resumed = !self.encoding;
 		if !self.track.is_open() {
 			self.open().context("video encoder")?;
 		}
@@ -2679,7 +2721,7 @@ impl Encoder {
 		}
 		self.encoding = true;
 		self.retune(bitrate)?;
-		if self.cuts && self.joins.due() {
+		if self.cuts && (resumed || self.joins.due()) {
 			self.track.cut()?;
 		}
 		self.track.encode(frame)?;
@@ -2755,6 +2797,7 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 		fixed: false,
 		encoding: false,
 		enabled: true,
+		ready: Vec::new(),
 	};
 	// The canvas size failing stops the video; another rendition failing
 	// leaves it to the canvas size.
@@ -2772,6 +2815,9 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 			Err(err) => {
 				let err = err.context("video encoder");
 				fail(&err);
+				for ready in encoder.ready.drain(..) {
+					let _ = ready.send(Err(anyhow::anyhow!("{err:#}")));
+				}
 				encoder.track.abort();
 				let _ = opened.send(Err(err));
 				return;
@@ -2806,17 +2852,39 @@ fn encode_frames(
 		if let Some(commands) = &mut commands {
 			while let Ok(command) = commands.try_recv() {
 				match command {
-					EncoderCommand::Attach { id, producer } => {
-						if let Err(err) = encoder.track.attach(id, *producer) {
-							tracing::warn!(output = id, %err, "cannot attach shared video output");
+					EncoderCommand::Attach {
+						id,
+						producer,
+						demand,
+						opened,
+					} => match encoder.track.attach(id, *producer, demand) {
+						Ok(()) if encoder.track.is_open() => {
+							if let Some(opened) = opened {
+								let _ = opened.send(Ok(()));
+							}
 						}
-					}
+						Ok(()) => {
+							if let Some(opened) = opened {
+								encoder.ready.push(opened);
+							}
+						}
+						Err(err) => {
+							let detail = format!("{err}");
+							if let Some(opened) = opened {
+								let _ = opened.send(Err(anyhow::anyhow!(detail.clone())));
+							}
+							tracing::warn!(output = id, error = %detail, "cannot attach shared video output");
+						}
+					},
 					EncoderCommand::SetOutput { id, enabled, cut } => {
 						if let Err(err) = encoder.track.set_output(id, enabled, cut) {
 							tracing::warn!(output = id, %err, "cannot update shared video output");
 						}
 					}
 					EncoderCommand::Detach { id } => {
+						if let Err(err) = encoder.track.drain() {
+							tracing::warn!(output = id, %err, "cannot flush shared video output");
+						}
 						if let Err(err) = encoder.track.detach(id) {
 							tracing::warn!(output = id, %err, "cannot detach shared video output");
 						}
@@ -2830,7 +2898,9 @@ fn encode_frames(
 				encoder.skip(step).context("video")?;
 				continue;
 			}
-			Video::Failed(err) => return Err(err).context("copying the program"),
+			Video::Failed(err) => {
+				return Err(err).context("copying the program");
+			}
 		};
 		let start = Instant::now();
 		let frame = pending.wait().context("copying the program")?;
@@ -3110,6 +3180,7 @@ mod tests {
 			preference: 0,
 			control: Arc::default(),
 			forced: Arc::default(),
+			shared: false,
 			generation: Arc::default(),
 		};
 		let canvas = red_canvas().canvas;
@@ -3301,13 +3372,17 @@ mod tests {
 
 		let bytes = std::fs::read(path).expect("recording bytes");
 		let mut cursor = std::io::Cursor::new(bytes.as_slice());
-		let mut cut = 0;
+		let mut cut = None;
 		while let Some(atom) = mp4_atom::Any::decode_maybe(&mut cursor).expect("recording atoms") {
 			if matches!(atom, mp4_atom::Any::Mdat(_)) {
-				cut = cursor.position() as usize;
+				let end = cursor.position() as usize;
+				if end < bytes.len() {
+					cut = Some(end);
+				}
 			}
 		}
-		assert!(cut > 0 && cut < bytes.len(), "the recording has a fragment to truncate");
+		let cut = cut.expect("the recording has a completed fragment before its final fragment");
+		assert!(cut > 0, "the recording has a fragment to truncate");
 		let path = dir.join("crashed.mp4");
 		std::fs::write(&path, &bytes[..cut]).expect("truncated recording");
 		let reader = moq_mux::container::mp4::Reader::new(std::io::Cursor::new(&bytes[..cut]))
@@ -3368,8 +3443,8 @@ mod tests {
 	/// Without a relay, a recording encodes the program on its own and saves it
 	/// as a fragmented MP4 holding its video and audio. The color source
 	/// publishes a still, which has no file of its own. A canvas change stays in
-	/// the same file. A recording can also select a different audio mix from the
-	/// program.
+	/// separate files when the canvas changes. A recording can also select a
+	/// different audio mix from the program.
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn the_program_records_without_a_relay() {
@@ -3400,9 +3475,9 @@ mod tests {
 			draft.set_canvas(canvas).unwrap();
 			state.commit(draft, None).unwrap();
 		}
-		encoded(&engine, 90 + 45).await;
+		encoded(&engine, 90 + 90).await;
 		let files = finished(&engine.recorder).await;
-		assert_eq!(files, [["soun", "vide"]]);
+		assert_eq!(files, [["soun", "vide"], ["soun", "vide"]]);
 		let status = engine.recorder.status().unwrap();
 		// Simulate a crash after a completed fragment by truncating a copy at
 		// the fragment boundary. The MP4 reader must still recover its samples.
@@ -3424,7 +3499,7 @@ mod tests {
 		// tracks, into the one file. Then the recording's catalog ends.
 		engine.recorder.start().expect("recording starts");
 		let frames = recorded(&engine);
-		encoded(&engine, frames + 30).await;
+		encoded(&engine, frames + 90).await;
 		let recording = engine.program.recording.broadcast().consume();
 		let mut listed = moq_mux::catalog::Consumer::<()>::new(&recording, Default::default())
 			.await
@@ -3958,19 +4033,24 @@ mod tests {
 		(track, first)
 	}
 
-	/// Read a broadcast's `video`, from the first group it was served, and its
-	/// `catalogs` to a clean end.
+	/// Read a broadcast's `video`, from the first group it was served, to a clean end.
+	async fn video_ended(mut video: moq_net::track::Subscriber, first: moq_net::group::Consumer) {
+		let mut group = Some(first);
+		while let Some(mut current) = group {
+			while matches!(current.read_frame().await, Ok(Some(_))) {}
+			group = video.recv_group().await.expect("the video finishes");
+		}
+	}
+
+	/// Read a broadcast's `video` and `catalogs` to a clean end.
 	async fn ended(
 		mut catalogs: moq_mux::catalog::Consumer<()>,
-		(mut video, first): (moq_net::track::Subscriber, moq_net::group::Consumer),
+		video: (moq_net::track::Subscriber, moq_net::group::Consumer),
 	) {
 		kio::clock::timeout(TIMEOUT, async {
-			let mut group = Some(first);
-			while let Some(mut current) = group {
-				while current.read_frame().await.expect("the video finishes").is_some() {}
-				group = video.recv_group().await.expect("the video finishes");
-			}
-			while catalogs.next().await.expect("the catalog finishes").is_some() {}
+			tokio::join!(video_ended(video.0, video.1), async {
+				while catalogs.next().await.expect("the catalog finishes").is_some() {}
+			});
 		})
 		.await
 		.expect("the canvas's tracks end");
@@ -4034,7 +4114,13 @@ mod tests {
 			.find(|(_, config)| config.coded_width == Some(640))
 			.map(|(name, _)| name.clone())
 			.expect("the canvas size");
-		let program = served(&broadcast, &wide).await;
+		let (program_track, mut program_first) = served(&broadcast, &wide).await;
+		program_first
+			.read_frame()
+			.await
+			.expect("the program video starts")
+			.expect("the program video has a frame");
+		let program_ended = tokio::spawn(video_ended(program_track, program_first));
 		{
 			let mut state = engine.state.lock().unwrap();
 			let mut draft = state.collection().draft("Both");
@@ -4071,12 +4157,17 @@ mod tests {
 		viewer.hears(Duration::ZERO, Duration::ZERO, 0.05).await;
 		assert_eq!(
 			engine.stats.sessions.open(),
-			3,
-			"the private, live and portrait encoders"
+			2,
+			"the private encoder is shared by live and recording, plus portrait"
 		);
 		assert!(engine.stats.portrait().is_some());
 
-		let (mut track, first) = served(&broadcast, &video).await;
+		let (mut track, mut first) = served(&broadcast, &video).await;
+		first
+			.read_frame()
+			.await
+			.expect("the portrait video starts")
+			.expect("the portrait video has a frame");
 		{
 			let mut state = engine.state.lock().unwrap();
 			let mut draft = state.collection().draft("Landscape");
@@ -4086,21 +4177,26 @@ mod tests {
 		kio::clock::timeout(TIMEOUT, async {
 			let mut group = Some(first);
 			while let Some(mut current) = group {
-				while current.read_frame().await.expect("the video finishes").is_some() {}
+				while matches!(current.read_frame().await, Ok(Some(_))) {}
 				group = track.recv_group().await.expect("the video finishes");
 			}
 			while tall(&catalogs.next().await.expect("catalog").expect("a catalog").value).is_some() {}
 		})
 		.await
 		.expect("the portrait renditions end");
-		assert_eq!(engine.stats.sessions.open(), 2, "the private and live encoders remain");
+		assert_eq!(engine.stats.sessions.open(), 1, "the shared private encoder remains");
 		assert!(engine.stats.portrait().is_none());
 		let stopping = engine.clone();
 		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
 		kio::clock::timeout(TIMEOUT, engine.close())
 			.await
 			.expect("the studio closes");
-		ended(catalogs, program).await;
+		program_ended.await.expect("the program video finishes");
+		kio::clock::timeout(TIMEOUT, async {
+			while catalogs.next().await.expect("the catalog finishes").is_some() {}
+		})
+		.await
+		.expect("the canvas's catalog ends");
 	}
 
 	/// What a viewer of one broadcast takes in, frame by frame as it arrives,
@@ -4611,7 +4707,7 @@ mod tests {
 		})
 		.await
 		.expect("the old track ends");
-		let (resized, config) = kio::clock::timeout(TIMEOUT, async {
+		let resized = kio::clock::timeout(TIMEOUT, async {
 			loop {
 				let catalog = catalogs.next().await.expect("catalog").expect("a catalog").value;
 				// The old sizes end one at a time, so a catalog between them can
@@ -4626,12 +4722,13 @@ mod tests {
 		})
 		.await
 		.expect("the catalog lists the new rendition alone");
+		let (resized, config) = resized;
 		let mut pictures = subscribe(&broadcast, &resized, &config).await;
 		let first = red(&mut pictures, moq_video::Size::new(160, 90))
 			.await
 			.expect("the resized picture arrives");
-		// Too small to halve, so one live rendition beside the private encoder.
-		assert_eq!(engine.stats.sessions.open(), 2);
+		// Too small to halve, so the shared live rendition uses the private encoder.
+		assert_eq!(engine.stats.sessions.open(), 1);
 		assert!(old < first, "the new rendition continues the old one's timeline");
 		let next = kio::clock::timeout(TIMEOUT, async {
 			loop {
@@ -4705,12 +4802,11 @@ mod tests {
 		.await
 		.expect("health grades the program's tracks");
 
-		// A recording beside the live program has its own encoder, a session
-		// beside the canvas size's.
+		// A recording beside the live program reuses its private encoder.
 		let frames = recorded(&engine);
 		engine.recorder.start().expect("recording starts");
 		encoded(&engine, frames + 60).await;
-		assert_eq!(engine.stats.sessions.open(), 2);
+		assert_eq!(engine.stats.sessions.open(), 1);
 		let files = finished(&engine.recorder).await;
 		assert_eq!(files, [["soun", "vide"]]);
 		assert!(engine.stats.error().is_none());
