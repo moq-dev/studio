@@ -135,6 +135,8 @@ pub struct Problem {
 pub struct Local {
 	/// Canvas frames drawn.
 	pub rendered: u64,
+	/// Why the compositor failed to draw, until a later draw succeeds.
+	pub render_error: Option<String>,
 	/// The main picture's video.
 	pub program: Video,
 	/// The portrait picture's video, renditions in the program's broadcast,
@@ -666,6 +668,12 @@ fn problems(facts: &Facts<'_>) -> Vec<Problem> {
 	if let Some(failed) = &local.program.failed {
 		add(Verdict::Unhealthy, format!("The output stopped: {failed}."));
 	}
+	if let Some(error) = &local.render_error {
+		add(
+			Verdict::Unhealthy,
+			format!("The compositor failed to draw the canvas: {error}."),
+		);
+	}
 	if let Some(failed) = local.portrait.as_ref().and_then(|video| video.failed.as_ref()) {
 		add(
 			Verdict::Unhealthy,
@@ -822,6 +830,22 @@ mod tests {
 
 	fn causes(problems: Vec<Problem>) -> Vec<String> {
 		problems.into_iter().map(|problem| problem.cause).collect()
+	}
+
+	#[test]
+	fn a_render_error_is_unhealthy_until_the_next_success() {
+		let mut local = Local {
+			render_error: Some("the surface was lost".into()),
+			..Default::default()
+		};
+		let uplink = Uplink::default();
+		let current = facts(&local, &uplink);
+		assert_eq!(
+			causes(problems(&current)),
+			["The compositor failed to draw the canvas: the surface was lost."]
+		);
+		local.render_error = None;
+		assert!(problems(&facts(&local, &uplink)).is_empty());
 	}
 
 	/// An estimate at the send rate does not establish congestion. Measured

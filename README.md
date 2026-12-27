@@ -1585,7 +1585,8 @@ in moq's `hang::health`.
 
 If one relay fails while another serves, the stream is degraded. If none
 serve, it is unhealthy. Health also warns when an encoder drops frames or
-stops, a source on air stalls or fails, a file ends, a capture
+stops, the compositor fails to draw the canvas, a source on air stalls or
+fails, a file ends, a capture
 [goes dark](#a-capture-gone-dark), or the studio has to upload a browser
 source from memory. A warning names the affected program or recorded scene.
 

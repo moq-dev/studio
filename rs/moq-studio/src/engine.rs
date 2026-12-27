@@ -26,10 +26,10 @@
 //!   settle, and never over an outside edit to the file.
 //! - The UI runs on the main thread and edits [`State`] under its lock.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -641,6 +641,8 @@ pub struct Stats {
 	/// Why the recording's audio stopped, if it did, which leaves the published
 	/// audio running.
 	recording_audio_error: Mutex<Option<String>>,
+	/// Why the compositor failed to draw the program, until a later draw works.
+	render_error: Mutex<Option<String>>,
 }
 
 /// How the program or recording video is doing.
@@ -763,6 +765,21 @@ impl VideoStats {
 }
 
 impl Stats {
+	/// Record a compositor failure for the next health sample.
+	fn render_failed(&self, err: impl std::fmt::Display) {
+		*self.render_error.lock().unwrap() = Some(err.to_string());
+	}
+
+	/// Clear a compositor failure after a successful draw.
+	fn render_succeeded(&self) {
+		*self.render_error.lock().unwrap() = None;
+	}
+
+	/// Why the compositor failed to draw, if it did.
+	fn render_error(&self) -> Option<String> {
+		self.render_error.lock().unwrap().clone()
+	}
+
 	/// Each published track's share of the connection's bandwidth now, by name:
 	/// `None` while the connection has no estimate.
 	pub fn grants(&self) -> BTreeMap<String, Option<bandwidth::Rate>> {
@@ -1560,6 +1577,7 @@ impl Engine {
 		// The program's output stops with the audio too.
 		health::Local {
 			rendered: stats.rendered.load(Ordering::Relaxed),
+			render_error: stats.render_error(),
 			program: video(&stats.video, stats.error()),
 			portrait: stats.portrait().map(|portrait| video(&portrait, portrait.error())),
 			grants: stats.grants(),
@@ -1671,9 +1689,11 @@ impl Engine {
 				// sound would start over in the program mix too.
 				state.sources.set_on_program(&state.on_program());
 				if let Err(err) = state.compositor.render(&state.collection, &state.sources, tick) {
+					self.stats.render_failed(&err);
 					tracing::error!(%err, "cannot draw the canvas");
 					continue;
 				}
+				self.stats.render_succeeded();
 				let compositor = &state.compositor;
 				if let Some(camera) = &mut state.camera {
 					camera.offer(compositor.program(), compositor.canvas());
@@ -2049,8 +2069,7 @@ impl Renditions {
 				}
 			};
 
-			// One more than the exporter's pool, for a skip behind a full pool.
-			let (frames, pending) = mpsc::sync_channel(Exporter::DEPTH + 1);
+			let (frames, pending) = mailbox();
 			// Live, the canvas size holds its session from the start, so a
 			// source past the GPU's session cap is the one that fails. Without
 			// a relay nobody can watch it, so it opens nothing.
@@ -2445,7 +2464,7 @@ struct Rung {
 	/// Draws the program at the rendition's size; `None` at the canvas size.
 	scaler: Option<Scaler>,
 	exporter: Exporter,
-	frames: mpsc::SyncSender<Video>,
+	frames: MailboxSender,
 	/// What the encoder was last told while skipping, so it is told once.
 	skipped: Option<Step>,
 	thread: std::thread::JoinHandle<()>,
@@ -2456,6 +2475,9 @@ impl Rung {
 	/// in `load`: with no `program`, it hears nothing new. Returns what the gate decided,
 	/// or `None` once the encoder stopped, having reported why.
 	fn feed(&mut self, load: &Load, program: Option<&wgpu::Texture>, timestamp: moq_net::Timestamp) -> Option<Step> {
+		if self.frames.consumer_gone() {
+			return None;
+		}
 		let step = self.gate.step();
 		let message = match (step, program) {
 			// Wanted only since the picture went undrawn, as when the
@@ -2469,8 +2491,8 @@ impl Rung {
 					None => program,
 				};
 				match self.exporter.copy(texture, timestamp) {
-					// The pool bounds the frames in flight, so this waits only
-					// behind a skip the encoder has not reached yet.
+					// The pool bounds the frames in flight. Mailbox send is always
+					// non-blocking, even when the encoder has not reached a skip.
 					Ok(Some(pending)) => Some(Video::Frame(pending, bitrate)),
 					Ok(None) => {
 						load.dropped.fetch_add(1, Ordering::Relaxed);
@@ -2515,6 +2537,93 @@ enum Video {
 	Skip(Step),
 	/// The program could not be copied, so the video stops.
 	Failed(moq_video::Error),
+}
+
+/// A bounded-by-content, non-blocking handoff from the program to one encoder.
+/// Frames stay ordered with gap markers, while adjacent gap markers coalesce.
+struct Mailbox {
+	queue: VecDeque<Video>,
+	sender_closed: bool,
+	consumer_gone: bool,
+}
+
+struct MailboxSender {
+	shared: Arc<(Mutex<Mailbox>, Condvar)>,
+}
+
+struct MailboxReceiver {
+	shared: Arc<(Mutex<Mailbox>, Condvar)>,
+}
+
+fn mailbox() -> (MailboxSender, MailboxReceiver) {
+	let shared = Arc::new((
+		Mutex::new(Mailbox {
+			queue: VecDeque::new(),
+			sender_closed: false,
+			consumer_gone: false,
+		}),
+		Condvar::new(),
+	));
+	(MailboxSender { shared: shared.clone() }, MailboxReceiver { shared })
+}
+
+impl MailboxSender {
+	fn consumer_gone(&self) -> bool {
+		self.shared.0.lock().unwrap().consumer_gone
+	}
+
+	fn send(&self, video: Video) -> Result<(), ()> {
+		let (lock, wake) = &*self.shared;
+		let mut mailbox = lock.lock().unwrap();
+		if mailbox.consumer_gone {
+			return Err(());
+		}
+		match (mailbox.queue.back_mut(), video) {
+			(Some(Video::Skip(previous)), Video::Skip(step)) => *previous = step,
+			(_, video) => mailbox.queue.push_back(video),
+		}
+		wake.notify_one();
+		Ok(())
+	}
+}
+
+impl Drop for MailboxSender {
+	fn drop(&mut self) {
+		let (lock, wake) = &*self.shared;
+		let mut mailbox = lock.lock().unwrap();
+		mailbox.sender_closed = true;
+		wake.notify_one();
+	}
+}
+
+impl MailboxReceiver {
+	fn recv(&self) -> Option<Video> {
+		let (lock, wake) = &*self.shared;
+		let mut mailbox = lock.lock().unwrap();
+		loop {
+			if let Some(video) = mailbox.queue.pop_front() {
+				return Some(video);
+			}
+			if mailbox.sender_closed {
+				return None;
+			}
+			mailbox = wake.wait(mailbox).unwrap();
+		}
+	}
+}
+
+impl Drop for MailboxReceiver {
+	fn drop(&mut self) {
+		let (lock, _) = &*self.shared;
+		let queued = {
+			let mut mailbox = lock.lock().unwrap();
+			mailbox.consumer_gone = true;
+			std::mem::take(&mut mailbox.queue)
+		};
+		// Outside the lock, so the program clock never waits on the copies'
+		// release.
+		drop(queued);
+	}
 }
 
 /// What an encode thread runs.
@@ -2646,7 +2755,7 @@ impl Encoder {
 ///
 /// A failure aborts the track, so viewers see that it failed rather than a
 /// track that went away unfinished.
-fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<()>>>, video: mpsc::Receiver<Video>) {
+fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<()>>>, video: MailboxReceiver) {
 	let Job {
 		sessions,
 		video: stats,
@@ -2710,13 +2819,8 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 	}
 }
 
-fn encode_frames(
-	load: &Load,
-	video: mpsc::Receiver<Video>,
-	encoder: &mut Encoder,
-	zero_copy: bool,
-) -> anyhow::Result<()> {
-	while let Ok(video) = video.recv() {
+fn encode_frames(load: &Load, video: MailboxReceiver, encoder: &mut Encoder, zero_copy: bool) -> anyhow::Result<()> {
+	while let Some(video) = video.recv() {
 		let (pending, bitrate) = match video {
 			Video::Frame(pending, bitrate) => (pending, bitrate),
 			Video::Skip(step) => {
@@ -2887,6 +2991,149 @@ mod tests {
 
 	/// Bounds each step, so a stall fails rather than hangs.
 	const TIMEOUT: Duration = Duration::from_secs(30);
+
+	#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+	enum MailboxItem {
+		Frame(char),
+		Skip(Step),
+	}
+
+	impl MailboxItem {
+		fn video(self) -> Video {
+			match self {
+				// A failed copy is still a non-skip item for the mailbox ordering
+				// model. The error label lets the test recover its identity.
+				Self::Frame(label) => Video::Failed(moq_video::Error::UnsupportedConfig(label.to_string())),
+				Self::Skip(step) => Video::Skip(step),
+			}
+		}
+	}
+
+	fn mailbox_item(video: Video) -> MailboxItem {
+		match video {
+			Video::Failed(moq_video::Error::UnsupportedConfig(label)) => {
+				MailboxItem::Frame(label.chars().next().unwrap())
+			}
+			Video::Skip(step) => MailboxItem::Skip(step),
+			_ => panic!("the mailbox test has no frame identity for this video"),
+		}
+	}
+
+	fn mailbox_model(items: &[MailboxItem]) -> Vec<MailboxItem> {
+		let mut model = Vec::new();
+		for &item in items {
+			match (model.last_mut(), item) {
+				(Some(MailboxItem::Skip(previous)), MailboxItem::Skip(step)) => *previous = step,
+				_ => model.push(item),
+			}
+		}
+		model
+	}
+
+	fn mailbox_actual(items: &[MailboxItem]) -> Vec<MailboxItem> {
+		let (sender, receiver) = mailbox();
+		for &item in items {
+			sender.send(item.video()).unwrap();
+		}
+		drop(sender);
+		let mut actual = Vec::new();
+		while let Some(video) = receiver.recv() {
+			actual.push(mailbox_item(video));
+		}
+		actual
+	}
+
+	/// Exhaustively compares the mailbox with a small FIFO model. It covers
+	/// frame/skip ordering, all skip transitions, and sender-close draining.
+	#[test]
+	fn mailbox_matches_the_fifo_coalescing_model() {
+		let values = [
+			MailboxItem::Frame('a'),
+			MailboxItem::Skip(Step::Idle),
+			MailboxItem::Skip(Step::Disabled),
+			MailboxItem::Frame('b'),
+		];
+		for length in 0..=6 {
+			for mut code in 0..values.len().pow(length as u32) {
+				let mut items = Vec::with_capacity(length);
+				for _ in 0..length {
+					items.push(values[code % values.len()]);
+					code /= values.len();
+				}
+				assert_eq!(mailbox_actual(&items), mailbox_model(&items), "{items:?}");
+			}
+		}
+	}
+
+	/// A parked consumer cannot make repeated gate transitions grow the queue.
+	#[test]
+	fn mailbox_coalesces_a_parked_consumer_and_detects_exit() {
+		let (sender, receiver) = mailbox();
+		for index in 0..(Exporter::DEPTH + 100) {
+			let step = if index % 2 == 0 { Step::Idle } else { Step::Disabled };
+			sender.send(Video::Skip(step)).unwrap();
+		}
+		let shared = sender.shared.0.lock().unwrap();
+		assert_eq!(shared.queue.len(), 1);
+		assert!(matches!(shared.queue.front(), Some(Video::Skip(Step::Idle))));
+		drop(shared);
+		sender
+			.send(Video::Failed(moq_video::Error::UnsupportedConfig("queued".into())))
+			.unwrap();
+		drop(receiver);
+		assert!(sender.shared.0.lock().unwrap().queue.is_empty());
+		assert!(sender.send(Video::Skip(Step::Idle)).is_err());
+	}
+
+	/// A half size whose encoder stopped is dropped at the next frame, even one
+	/// it would hear nothing of: its share of the connection goes back, and the
+	/// canvas size left alone no longer disables below it.
+	#[tokio::test(flavor = "multi_thread")]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
+	async fn a_stopped_half_size_leaves_the_canvas_alone() {
+		let mut broadcast = moq_net::broadcast::Info::new().produce();
+		let config = moq_mux::catalog::Config::default().with_catalog(Default::default());
+		let stats = Arc::new(Stats::default());
+		let renditions = Renditions {
+			gpu: Gpu::new(Gpu::BACKENDS).await.expect("a GPU"),
+			catalog: moq_scene::publish::Catalog::new(&mut broadcast, config).unwrap(),
+			broadcast,
+			record: false,
+			bandwidth: bandwidth::Allocator::unlimited(),
+			on_demand: true,
+			live: false,
+			stats: stats.clone(),
+			video: stats.video.clone(),
+			preference: 0,
+		};
+		let canvas = red_canvas().canvas;
+		let mut line = Line::open(renditions, canvas).await;
+		let feed = |line: &mut Line| line.feed(None, canvas, Some(moq_net::Timestamp::unscaled(0)));
+		let roles = |line: &Line| -> Vec<Role> {
+			let rungs = &line.ladder.as_ref().expect("the renditions carry on").rungs;
+			rungs.iter().map(|rung| rung.role).collect()
+		};
+		// Told that nobody watches, each encoder has nothing more to hear.
+		feed(&mut line);
+		assert_eq!(roles(&line), [Role::Canvas, Role::Half]);
+		assert_eq!(stats.grants().len(), 2);
+		let low = bandwidth::Rate::from_kbps(1);
+		let rungs = &mut line.ladder.as_mut().unwrap().rungs;
+		assert_eq!(rungs[0].gate.granted(low), moq_mux::rate::Target::Disabled);
+
+		let (frames, stopped) = mailbox();
+		drop(stopped);
+		rungs[1].frames = frames;
+		feed(&mut line);
+		assert_eq!(roles(&line), [Role::Canvas]);
+		let rungs = &mut line.ladder.as_mut().unwrap().rungs;
+		assert_eq!(
+			stats.grants().into_keys().collect::<Vec<_>>(),
+			[rungs[0].grant.clone().unwrap()]
+		);
+		assert_ne!(rungs[0].gate.granted(low), moq_mux::rate::Target::Disabled);
+		line.end().join();
+	}
 
 	/// One scene file keeps one grant key however it is named, written yet
 	/// or not.

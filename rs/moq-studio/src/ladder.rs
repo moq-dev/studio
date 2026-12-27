@@ -150,6 +150,15 @@ impl Gate {
 	pub fn alone(&mut self) {
 		self.control = rate::Control::new(rate::Policy::new(self.ceiling));
 	}
+
+	/// What the rendition does on a probed link that grants it only `rate`.
+	#[cfg(test)]
+	pub fn granted(&mut self, rate: Rate) -> rate::Target {
+		// As a session that probed the link would report.
+		self.control.set_probed(true);
+		self.control.update(Some(rate), kio::clock::now());
+		self.control.target()
+	}
 }
 
 /// When a viewer joining a track asks for a keyframe: past the newest group,
@@ -261,16 +270,11 @@ mod tests {
 		let allocator = bandwidth::Allocator::unlimited();
 		let ceiling = Rate::from_mbps(4);
 		let mut gate = Gate::new(&allocator, track.demand(), ceiling, Some(Rate::from_mbps(1)), true);
-		let low = |gate: &mut Gate| {
-			// As a session that probed the link would report.
-			gate.control.set_probed(true);
-			gate.control.update(Some(Rate::from_kbps(500)), kio::clock::now());
-			gate.control.target()
-		};
-		assert_eq!(low(&mut gate), rate::Target::Disabled);
+		let low = Rate::from_kbps(500);
+		assert_eq!(gate.granted(low), rate::Target::Disabled);
 		assert!(!gate.wanted(), "though it encodes always");
 		gate.alone();
-		assert_eq!(low(&mut gate), rate::Target::Enabled(Rate::from_kbps(500)));
+		assert_eq!(gate.granted(low), rate::Target::Enabled(low));
 		assert!(gate.wanted());
 	}
 
