@@ -33,10 +33,11 @@ use objc2_core_media_io::{
 	kCMIOObjectSystemObject, kCMIOStreamPropertyDirection,
 };
 use objc2_core_video::{
-	CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferLockBaseAddress,
-	CVPixelBufferLockFlags, CVPixelBufferPool, CVPixelBufferUnlockBaseAddress, kCVPixelBufferHeightKey,
-	kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey,
-	kCVPixelFormatType_32BGRA,
+	CVAttachmentMode, CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
+	CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferPool, CVPixelBufferUnlockBaseAddress,
+	kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferColorPrimariesKey, kCVImageBufferTransferFunction_sRGB,
+	kCVImageBufferTransferFunctionKey, kCVPixelBufferHeightKey, kCVPixelBufferIOSurfacePropertiesKey,
+	kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelFormatType_32BGRA,
 };
 use objc2_foundation::{NSBundle, NSError, NSObject, NSObjectProtocol, NSString};
 use objc2_system_extensions::{
@@ -67,6 +68,10 @@ pub struct Extension {
 	/// Says whether an app reads the camera.
 	_reading: Listener,
 	_feeding: Feeding,
+	pictures: Pictures,
+}
+
+struct Pictures {
 	/// The sink's queue: the studio enqueues, the extension dequeues.
 	queue: CFRetained<CMSimpleQueue>,
 	pool: CFRetained<CVPixelBufferPool>,
@@ -124,24 +129,32 @@ impl Extension {
 		let this = Self {
 			_reading: reading,
 			_feeding: feeding,
-			queue,
-			pool,
-			format: None,
-			size,
-			framerate,
-			shared,
+			pictures: Pictures {
+				queue,
+				pool,
+				format: None,
+				size,
+				framerate,
+				shared,
+			},
 		};
 		Ok((this, PROGRAM.to_string()))
 	}
 }
 
 impl Sink for Extension {
-	fn write(&mut self, rgba: &[u8]) -> anyhow::Result<()> {
+	fn write(&mut self, rgba: &[u8]) -> anyhow::Result<bool> {
+		self.pictures.enqueue(rgba)
+	}
+}
+
+impl Pictures {
+	fn enqueue(&mut self, rgba: &[u8]) -> anyhow::Result<bool> {
 		// The extension has not taken the last pictures yet: this one would
 		// only wait behind them.
 		if unsafe { self.queue.count() >= self.queue.capacity() } {
 			self.shared.dropped.fetch_add(1, Ordering::Relaxed);
-			return Ok(());
+			return Ok(false);
 		}
 		let mut buffer: *mut CVPixelBuffer = std::ptr::null_mut();
 		let status = unsafe { CVPixelBufferPool::create_pixel_buffer(None, &self.pool, NonNull::from(&mut buffer)) };
@@ -150,6 +163,20 @@ impl Sink for Extension {
 			.map(|buffer| unsafe { CFRetained::from_raw(buffer) })
 			.with_context(|| format!("cannot get a picture buffer: {status}"))?;
 		swizzle(&buffer, rgba, self.size)?;
+		// The swizzle preserves sRGB. Set both strings on every checkout
+		// from the pool, before CoreMedia derives the sample description.
+		unsafe {
+			buffer.set_attachment(
+				kCVImageBufferColorPrimariesKey,
+				kCVImageBufferColorPrimaries_ITU_R_709_2,
+				CVAttachmentMode::ShouldPropagate,
+			);
+			buffer.set_attachment(
+				kCVImageBufferTransferFunctionKey,
+				kCVImageBufferTransferFunction_sRGB,
+				CVAttachmentMode::ShouldPropagate,
+			);
+		}
 
 		let format = match &self.format {
 			Some(format) => format.clone(),
@@ -191,7 +218,7 @@ impl Sink for Extension {
 			drop(unsafe { CFRetained::from_raw(sample) });
 			anyhow::bail!("cannot hand the camera a picture: {status}");
 		}
-		Ok(())
+		Ok(true)
 	}
 }
 

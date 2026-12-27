@@ -14,9 +14,6 @@ Non-goals:
   and arrive via the upstream pin bump).
 - Duplicating concurrency, teardown, and macOS CoreMediaIO FFI safety work
   owned by [Harden Studio pipeline safety, teardown, and failure recovery](/quest/m0/resilience/README.md).
-- Duplicating virtual camera color metadata, frame accounting, or CMIO
-  sub-frame pacing owned by
-  [Tag virtual camera color metadata, fix sent/dropped accounting, and remove macOS CMIO sleep judder](/quest/m0/media-quality/vcam-color-metadata-and-pacing.md).
 - Duplicating onboarding error UX or Flatpak `--recordings` wrapper removal
   owned by [Make first-launch, going live, recording, and troubleshooting self-explanatory](/quest/m0/onboarding/README.md).
 - Duplicating the unsigned Windows installer ([Windows installer](/quest/m0/packaging/windows.md)),

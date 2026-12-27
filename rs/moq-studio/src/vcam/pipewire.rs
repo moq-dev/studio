@@ -40,10 +40,39 @@ pub struct Node {
 /// The newest picture, handed from the `vcam` thread to the node's loop.
 #[derive(Default)]
 struct Slot {
-	picture: Mutex<Vec<u8>>,
+	picture: Mutex<Picture>,
 	/// A wake is on its way to the loop, so another is not sent: the channel
 	/// never holds more than one.
 	woken: AtomicBool,
+}
+
+/// A graph driven by another node may repeat a picture. Only the first
+/// successful copy counts, and only an unread picture can be dropped.
+#[derive(Default)]
+struct Picture {
+	rgba: Vec<u8>,
+	unread: bool,
+}
+
+impl Picture {
+	fn replace(&mut self, rgba: &[u8], shared: &Shared) {
+		self.discard(shared);
+		self.rgba.clear();
+		self.rgba.extend_from_slice(rgba);
+		self.unread = true;
+	}
+
+	fn discard(&mut self, shared: &Shared) {
+		if std::mem::take(&mut self.unread) {
+			shared.dropped.fetch_add(1, Ordering::Relaxed);
+		}
+	}
+
+	fn sent(&mut self, shared: &Shared) {
+		if std::mem::take(&mut self.unread) {
+			shared.sent.fetch_add(1, Ordering::Relaxed);
+		}
+	}
 }
 
 enum Message {
@@ -103,19 +132,16 @@ impl Node {
 }
 
 impl Sink for Node {
-	fn write(&mut self, rgba: &[u8]) -> anyhow::Result<()> {
+	fn write(&mut self, rgba: &[u8]) -> anyhow::Result<bool> {
 		if self.shared.failed() {
 			anyhow::bail!("the PipeWire node stopped");
 		}
-		{
-			let mut picture = self.slot.picture.lock().unwrap();
-			picture.clear();
-			picture.extend_from_slice(rgba);
-		}
+		self.slot.picture.lock().unwrap().replace(rgba, &self.shared);
 		if !self.slot.woken.swap(true, Ordering::AcqRel) && self.wake.send(Message::Picture).is_err() {
 			anyhow::bail!("the PipeWire node stopped");
 		}
-		Ok(())
+		// Still replaceable until the graph asks for it.
+		Ok(false)
 	}
 }
 
@@ -125,6 +151,7 @@ impl Drop for Node {
 		if let Some(thread) = self.thread.take() {
 			let _ = thread.join();
 		}
+		self.slot.picture.lock().unwrap().discard(&self.shared);
 	}
 }
 
@@ -224,29 +251,33 @@ fn run(
 			let slot = slot.clone();
 			let shared = shared.clone();
 			move |stream, _| {
-				let picture = slot.picture.lock().unwrap();
+				let mut picture = slot.picture.lock().unwrap();
 				// Nothing to show before the first picture lands.
-				if picture.is_empty() {
+				if picture.rgba.is_empty() {
 					return;
 				}
 				// Every buffer is with the app; it gets the next picture instead.
 				let Some(mut buffer) = stream.dequeue_buffer() else {
 					return;
 				};
-				let Some(data) = buffer.datas_mut().first_mut() else {
-					return;
-				};
-				let Some(target) = data.data().and_then(|target| target.get_mut(..picture.len())) else {
-					// Sized by our own buffers param, so this is PipeWire
-					// handing over something else.
-					shared.fail("PipeWire handed over a buffer smaller than a picture");
-					return;
-				};
-				target.copy_from_slice(&picture);
-				let chunk = data.chunk_mut();
-				*chunk.offset_mut() = 0;
-				*chunk.size_mut() = picture.len() as u32;
-				*chunk.stride_mut() = stride as i32;
+				{
+					let Some(data) = buffer.datas_mut().first_mut() else {
+						return;
+					};
+					let Some(target) = data.data().and_then(|target| target.get_mut(..picture.rgba.len())) else {
+						// Sized by our own buffers param, so this is PipeWire
+						// handing over something else.
+						shared.fail("PipeWire handed over a buffer smaller than a picture");
+						return;
+					};
+					target.copy_from_slice(&picture.rgba);
+					let chunk = data.chunk_mut();
+					*chunk.offset_mut() = 0;
+					*chunk.size_mut() = picture.rgba.len() as u32;
+					*chunk.stride_mut() = stride as i32;
+				}
+				drop(buffer); // PipeWire queues the buffer on drop.
+				picture.sent(&shared);
 			}
 		})
 		.register()
@@ -296,12 +327,25 @@ fn run(
 
 /// The one format the node offers: `size` RGBA at `framerate`.
 fn format(size: Size, framerate: u32) -> Vec<u8> {
+	let id = |value| spa::pod::Value::Id(spa::utils::Id(value));
 	let object = spa::pod::object!(
 		spa::utils::SpaTypes::ObjectParamFormat,
 		spa::param::ParamType::EnumFormat,
 		spa::pod::property!(FormatProperties::MediaType, Id, MediaType::Video),
 		spa::pod::property!(FormatProperties::MediaSubtype, Id, MediaSubtype::Raw),
 		spa::pod::property!(FormatProperties::VideoFormat, Id, VideoFormat::RGBA),
+		spa::pod::property!(
+			FormatProperties::VideoColorRange,
+			id(spa::sys::SPA_VIDEO_COLOR_RANGE_0_255)
+		),
+		spa::pod::property!(
+			FormatProperties::VideoColorPrimaries,
+			id(spa::sys::SPA_VIDEO_COLOR_PRIMARIES_BT709)
+		),
+		spa::pod::property!(
+			FormatProperties::VideoTransferFunction,
+			id(spa::sys::SPA_VIDEO_TRANSFER_SRGB)
+		),
 		spa::pod::property!(
 			FormatProperties::VideoSize,
 			Rectangle,
@@ -368,3 +412,6 @@ fn serialize(value: spa::pod::Value) -> Vec<u8> {
 		.0
 		.into_inner()
 }
+
+#[cfg(test)]
+mod test;

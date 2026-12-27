@@ -63,9 +63,9 @@ struct Shared {
 	opened: Mutex<Opened>,
 	/// Whether an app reads the camera, so frames are worth copying.
 	reading: AtomicBool,
-	/// Frames handed to the backend.
+	/// Frames handed to the system camera.
 	sent: AtomicU64,
-	/// Frames not copied because every staging buffer was still in flight.
+	/// Frames lost to readback pressure, a full queue or an unread overwrite.
 	dropped: AtomicU64,
 	/// Set with `error`, so the program clock checks it without a lock.
 	failed: AtomicBool,
@@ -130,7 +130,9 @@ pub struct Status {
 /// Where the camera's frames go, on the `vcam` thread.
 trait Sink: Send {
 	/// Show one picture: tightly packed RGBA rows at the canvas size.
-	fn write(&mut self, rgba: &[u8]) -> anyhow::Result<()>;
+	/// True once the system has the picture. On false the backend accounts
+	/// for it itself (a full queue, or PipeWire's asynchronous handoff).
+	fn write(&mut self, rgba: &[u8]) -> anyhow::Result<bool>;
 }
 
 impl Camera {
@@ -370,7 +372,7 @@ fn run(pending: mpsc::Receiver<Work>, mut sink: Box<dyn Sink>, shared: &Arc<Shar
 			Work::Picture(pending) => pending
 				.wait()
 				.context("reading the picture back")
-				.and_then(|rgba| sink.write(rgba.data())),
+				.and_then(|rgba| write(&mut *sink, rgba.data(), shared)),
 			Work::Reopen(canvas) => {
 				// Closed first, so the new one finds the device free.
 				drop(sink);
@@ -387,6 +389,12 @@ fn run(pending: mpsc::Receiver<Work>, mut sink: Box<dyn Sink>, shared: &Arc<Shar
 		if let Err(err) = result {
 			return shared.fail(format!("{err:#}"));
 		}
+	}
+}
+
+fn write(sink: &mut dyn Sink, rgba: &[u8], shared: &Shared) -> anyhow::Result<()> {
+	if sink.write(rgba)? {
 		shared.sent.fetch_add(1, Ordering::Relaxed);
 	}
+	Ok(())
 }

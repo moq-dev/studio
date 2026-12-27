@@ -5,6 +5,38 @@ use objc2_core_media::CMSampleBuffer;
 
 use super::*;
 
+#[test]
+fn the_stream_advertises_srgb() {
+	let stream = format(&Config::program()).unwrap();
+	let description = unsafe { stream.formatDescription() };
+	let tags = unsafe {
+		[
+			(
+				kCMFormatDescriptionExtension_ColorPrimaries,
+				kCVImageBufferColorPrimaries_ITU_R_709_2,
+			),
+			(
+				kCMFormatDescriptionExtension_TransferFunction,
+				kCVImageBufferTransferFunction_sRGB,
+			),
+		]
+	};
+	for (key, expected) in tags {
+		let value = unsafe { description.extension(key) }.unwrap();
+		assert_eq!(value.downcast_ref::<CFString>(), Some(expected));
+	}
+}
+
+#[test]
+fn an_empty_queue_waits_at_most_a_quarter_frame() {
+	for rate in 1..=240 {
+		let frame = Duration::from_secs(1) / rate;
+		let wait = empty_wait(frame);
+		assert!(!wait.is_zero() && wait <= frame / 4);
+		assert!(wait <= Duration::from_millis(2));
+	}
+}
+
 /// The studio looks up the program camera by its legacy id.
 #[test]
 fn the_program_camera_is_listed_by_its_device_id() {

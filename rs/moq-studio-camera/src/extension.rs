@@ -17,7 +17,10 @@ use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Bool, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, Message, define_class, msg_send};
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFRunLoop, CFString, CFType};
-use objc2_core_media::{CMClock, CMFormatDescription, CMSampleBuffer, CMTime, CMVideoFormatDescriptionCreate};
+use objc2_core_media::{
+	CMClock, CMFormatDescription, CMSampleBuffer, CMTime, CMVideoFormatDescriptionCreate,
+	kCMFormatDescriptionExtension_ColorPrimaries, kCMFormatDescriptionExtension_TransferFunction,
+};
 use objc2_core_media_io::{
 	CMIOExtensionClient, CMIOExtensionDevice, CMIOExtensionDeviceProperties, CMIOExtensionDeviceSource,
 	CMIOExtensionPropertyDeviceModel, CMIOExtensionPropertyDeviceTransportType,
@@ -30,7 +33,9 @@ use objc2_core_media_io::{
 	CMIOExtensionStreamDiscontinuityFlags, CMIOExtensionStreamFormat, CMIOExtensionStreamProperties,
 	CMIOExtensionStreamSource,
 };
-use objc2_core_video::kCVPixelFormatType_32BGRA;
+use objc2_core_video::{
+	kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferTransferFunction_sRGB, kCVPixelFormatType_32BGRA,
+};
 use objc2_foundation::{
 	NSArray, NSDictionary, NSError, NSLocalizedDescriptionKey, NSNumber, NSObject, NSObjectProtocol, NSSet, NSString,
 	NSUUID, ns_string,
@@ -498,6 +503,18 @@ impl Camera {
 /// What apps read a camera as: 32-bit BGRA at its size and frame rate, the
 /// format every app takes and the studio's RGBA becomes with a swizzle.
 fn format(config: &Config) -> Result<Retained<CMIOExtensionStreamFormat>, String> {
+	let extensions = unsafe {
+		CFDictionary::<CFString, CFType>::from_slices(
+			&[
+				kCMFormatDescriptionExtension_ColorPrimaries,
+				kCMFormatDescriptionExtension_TransferFunction,
+			],
+			&[
+				kCVImageBufferColorPrimaries_ITU_R_709_2,
+				kCVImageBufferTransferFunction_sRGB,
+			],
+		)
+	};
 	let mut description: *const CMFormatDescription = std::ptr::null();
 	let status = unsafe {
 		CMVideoFormatDescriptionCreate(
@@ -505,7 +522,7 @@ fn format(config: &Config) -> Result<Retained<CMIOExtensionStreamFormat>, String
 			kCVPixelFormatType_32BGRA,
 			config.width as i32,
 			config.height as i32,
-			None,
+			Some(extensions.as_opaque()),
 			NonNull::from(&mut description),
 		)
 	};
@@ -565,6 +582,12 @@ impl Runs {
 fn backoff(frame: Duration, failures: u32) -> Duration {
 	let doubled = 2u32.saturating_pow(failures.saturating_sub(1));
 	frame.saturating_mul(doubled).min(MAX_BACKOFF)
+}
+
+/// An empty queue is normal between pictures. Check again soon enough to
+/// avoid holding a frame for an entire frame period, without busy-spinning.
+fn empty_wait(frame: Duration) -> Duration {
+	(frame / 4).min(Duration::from_millis(2))
 }
 
 struct StreamIvars {
@@ -745,9 +768,7 @@ impl Stream {
 						this.forward(picture, sequence, discontinuity);
 						this.consume(run, 0);
 					}
-					// Nothing to take yet: look again a frame later
-					// rather than spin.
-					(None, None) => this.consume_after(frame, run, 0),
+					(None, None) => this.consume_after(empty_wait(frame), run, 0),
 					(None, Some(error)) => {
 						// Not over for good: only a stop ends a run, and the
 						// studio cannot tell the extension gave up.

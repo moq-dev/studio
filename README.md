@@ -1710,6 +1710,13 @@ frames only while an app reads the camera. Changing the canvas size or frame
 rate reopens the camera, so the app must open it again. Studio hides the
 camera in Add while it is on to prevent a feedback loop.
 
+PipeWire and macOS label the program as full-range sRGB with BT.709 primaries.
+The Linux loopback device uses limited-range I420 with BT.601 through 576
+lines and BT.709 above that; v4l2loopback before 0.13 drops that label, so
+apps may show slightly different colors. The sent count includes each picture once when
+Studio hands it to the system camera. A full queue or a newer picture
+replacing an unread one counts as a drop.
+
 - **Linux** offers a PipeWire camera named "kixel.live Studio" with the
   `pipewire` feature. Without PipeWire, Studio writes to the first
   [v4l2loopback](https://github.com/v4l2loopback/v4l2loopback) device that

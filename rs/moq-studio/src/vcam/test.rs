@@ -7,9 +7,25 @@ use super::*;
 struct SinkThatShouldNotWrite;
 
 impl Sink for SinkThatShouldNotWrite {
-	fn write(&mut self, _: &[u8]) -> anyhow::Result<()> {
+	fn write(&mut self, _: &[u8]) -> anyhow::Result<bool> {
 		panic!("a failed camera must stop before writing another picture")
 	}
+}
+
+struct SinkThatQueues(bool);
+
+impl Sink for SinkThatQueues {
+	fn write(&mut self, _: &[u8]) -> anyhow::Result<bool> {
+		Ok(self.0)
+	}
+}
+
+#[test]
+fn dropped_sink_frames_are_not_counted_as_sent() {
+	let shared = Shared::default();
+	write(&mut SinkThatQueues(true), &[0; 4], &shared).unwrap();
+	write(&mut SinkThatQueues(false), &[0; 4], &shared).unwrap();
+	assert_eq!(shared.sent.load(Ordering::Relaxed), 1);
 }
 
 #[test]

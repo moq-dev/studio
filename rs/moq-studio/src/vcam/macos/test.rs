@@ -3,6 +3,50 @@ use objc2::rc::{Weak, autoreleasepool};
 use super::*;
 
 #[test]
+fn the_queue_carries_srgb_samples_and_rejects_a_picture_when_full() {
+	let mut queue = std::ptr::null_mut();
+	assert_eq!(unsafe { CMSimpleQueue::create(None, 1, NonNull::from(&mut queue)) }, 0);
+	let size = Size::new(16, 16);
+	let mut pictures = Pictures {
+		queue: unsafe { CFRetained::from_raw(NonNull::new(queue).unwrap()) },
+		pool: pool(size).unwrap(),
+		format: None,
+		size,
+		framerate: 30,
+		shared: Arc::default(),
+	};
+	let rgba = [0; 16 * 16 * 4];
+	// Check the first sample and another using the cached description.
+	for dropped in 1..=2 {
+		assert!(pictures.enqueue(&rgba).unwrap());
+		assert!(!pictures.enqueue(&rgba).unwrap());
+		assert_eq!(pictures.shared.dropped.load(Ordering::Relaxed), dropped);
+		// SAFETY: enqueue transfers the sample's create reference to the queue.
+		let ptr = unsafe { pictures.queue.dequeue() }.cast_mut().cast::<CMSampleBuffer>();
+		let sample = unsafe { CFRetained::from_raw(NonNull::new(ptr).unwrap()) };
+		let image = unsafe { sample.image_buffer() }.unwrap();
+		let format = unsafe { sample.format_description() }.unwrap();
+		let tags = unsafe {
+			[
+				(
+					kCVImageBufferColorPrimariesKey,
+					kCVImageBufferColorPrimaries_ITU_R_709_2,
+				),
+				(kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB),
+			]
+		};
+		for (key, value) in tags {
+			let mut mode = CVAttachmentMode::ShouldNotPropagate;
+			let attachment = unsafe { image.attachment(key, &mut mode) }.unwrap();
+			assert_eq!(mode, CVAttachmentMode::ShouldPropagate);
+			assert_eq!(attachment.downcast_ref::<CFString>(), Some(value));
+			let extension = unsafe { format.extension(key) }.unwrap();
+			assert_eq!(extension.downcast_ref::<CFString>(), Some(value));
+		}
+	}
+}
+
+#[test]
 fn swaps_red_and_blue_into_padded_rows() {
 	// Two pixels a row, two rows, into rows padded to 12 bytes.
 	let rgba = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];

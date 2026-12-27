@@ -4314,6 +4314,7 @@ dependencies = [
  "anyhow",
  "kodecs-v4l 0.1.0",
  "moq-video",
+ "tracing",
 ]
 
 [[package]]
