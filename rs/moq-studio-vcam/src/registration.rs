@@ -36,8 +36,8 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use windows::Win32::UI::Shell::{
-	FOLDERID_ProgramFiles, KNOWN_FOLDER_FLAG, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath,
-	ShellExecuteExW,
+	FOLDERID_ProgramData, FOLDERID_ProgramFiles, KNOWN_FOLDER_FLAG, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+	SHGetKnownFolderPath, ShellExecuteExW,
 };
 use windows::core::{Error, HRESULT, PCWSTR, Result, w};
 
@@ -119,6 +119,13 @@ fn directory() -> Result<PathBuf> {
 	let path = OsString::from_wide(unsafe { root.as_wide() });
 	unsafe { CoTaskMemFree(Some(root.0.cast())) };
 	Ok(PathBuf::from(path).join("kixel.live Studio Camera"))
+}
+
+fn legacy_directory() -> Result<PathBuf> {
+	let root = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, KNOWN_FOLDER_FLAG(0), None)? };
+	let path = OsString::from_wide(unsafe { root.as_wide() });
+	unsafe { CoTaskMemFree(Some(root.0.cast())) };
+	Ok(PathBuf::from(path).join("kixel.live").join("Studio").join("vcam"))
 }
 
 fn staged_name() -> Result<String> {
@@ -270,6 +277,38 @@ fn remove_stale(dir: &Path, keep: Option<&Path>) -> Result<()> {
 	Ok(())
 }
 
+fn remove_legacy_staged() -> Result<()> {
+	let dir = legacy_directory()?;
+	let Ok(entries) = fs::read_dir(&dir) else { return Ok(()) };
+	for entry in entries {
+		let path = entry?.path();
+		let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+			continue;
+		};
+		if path.is_file()
+			&& name
+				.strip_prefix("moq_studio_vcam-")
+				.is_some_and(|name| name.ends_with(".dll"))
+		{
+			if let Err(error) = fs::remove_file(&path) {
+				if error.kind() != io::ErrorKind::PermissionDenied
+					&& error.raw_os_error() != Some(ERROR_SHARING_VIOLATION.0 as i32)
+				{
+					return Err(error.into());
+				}
+				unsafe {
+					MoveFileExW(
+						PCWSTR(path_wide(&path).as_ptr()),
+						PCWSTR::null(),
+						MOVEFILE_DELAY_UNTIL_REBOOT,
+					)?;
+				}
+			}
+		}
+	}
+	Ok(())
+}
+
 fn verify(path: &Path, expected: Option<&str>) -> Result<()> {
 	if !regular(path, false)? || expected.ok_or_else(|| err(E_ACCESSDENIED))? != digest(path)? {
 		return Err(err(E_ACCESSDENIED));
@@ -290,12 +329,6 @@ fn install(source: &Path, expected: Option<&str>) -> Result<()> {
 		}
 		register(HKEY_LOCAL_MACHINE, path, Some(source))
 	})
-}
-
-fn packaged_hash(source: &Path) -> Result<String> {
-	Ok(fs::read_to_string(source.with_extension("dll.sha256"))?
-		.trim()
-		.to_owned())
 }
 
 fn stage(
@@ -333,7 +366,8 @@ fn stage(
 		fs::remove_file(&path)?;
 		return Err(e);
 	}
-	remove_stale(dir, Some(&path))
+	remove_stale(dir, Some(&path))?;
+	remove_legacy_staged()
 }
 
 fn uninstall(owner: Option<&Path>) -> Result<()> {
@@ -343,7 +377,8 @@ fn uninstall(owner: Option<&Path>) -> Result<()> {
 		return Ok(());
 	}
 	unregister(HKEY_LOCAL_MACHINE)?;
-	remove_stale(&dir, None)
+	remove_stale(&dir, None)?;
+	remove_legacy_staged()
 }
 
 fn elevate(action: PCWSTR) -> Result<()> {
@@ -378,20 +413,17 @@ fn elevate(action: PCWSTR) -> Result<()> {
 
 /// Entry point for the packaged helper. Neither paths nor the expected
 /// digest are supplied by the process requesting elevation.
-pub fn setup(action: &str) -> Result<()> {
+pub fn setup(action: &str, expected: Option<&str>) -> Result<()> {
 	let source = std::env::current_exe()?.with_file_name(DLL);
 	match action {
-		"--verify" => verify(&source, Some(&packaged_hash(&source)?)),
-		"--register" => {
-			let expected = packaged_hash(&source)?;
-			install(&source, Some(&expected))
-		}
+		"--verify" => verify(&source, expected),
+		"--register" => install(&source, Some(expected.ok_or_else(|| err(E_ACCESSDENIED))?)),
 		"--unregister" => uninstall(Some(&source)),
 		"--uninstall" => {
 			if registered(HKEY_CURRENT_USER, PCWSTR::null())?.as_ref() == Some(&source) {
 				unregister(HKEY_CURRENT_USER)?;
 			}
-			if registered(HKEY_LOCAL_MACHINE, SOURCE)?.as_ref() == Some(&source) {
+			if registered(HKEY_LOCAL_MACHINE, PCWSTR::null())?.is_some() {
 				elevate(w!("--unregister"))?;
 			}
 			Ok(())

@@ -1,5 +1,5 @@
 ; The Windows installer, compiled by build.sh, which defines Version, Exe,
-; Vcam, VcamHash, VcamSetup and Icon. It installs for the current user alone, so it never asks for an
+; Vcam, VcamSetup and Icon. It installs for the current user alone, so it never asks for an
 ; administrator, and is unsigned.
 ;
 ; Uninstalling removes only what this script installs. Shows, settings, and the
@@ -36,7 +36,6 @@ CloseApplications=no
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Vcam}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#VcamHash}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#VcamSetup}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

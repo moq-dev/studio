@@ -55,7 +55,6 @@ const FRIENDLY_NAME: &str = "kixel.live Studio";
 const CLSID_TEXT: &str = "{6f1b9a7c-ef4c-4db0-8d0e-8c6b9a6a9f27}";
 
 const HNS_PER_SECOND: i64 = 10_000_000;
-const SAMPLE_SLOT_LEASE: GUID = GUID::from_u128(0xc5a02211_94d4_4619_8f09_235697fddf97);
 const CONFIG_SIZE: usize = 20;
 static LIVE_OBJECTS: AtomicUsize = AtomicUsize::new(0);
 
@@ -649,7 +648,7 @@ struct SourceState {
 	descriptor: IMFPresentationDescriptor,
 	queue: IMFMediaEventQueue,
 	stream_queue: IMFMediaEventQueue,
-	manager: Mutex<Option<IMFDXGIDeviceManager>>,
+	transfer: Mutex<Transfer>,
 	slots: [Channel; SURFACE_SLOTS],
 	duration: i64,
 	adapter_luid: u64,
@@ -704,7 +703,7 @@ impl SourceState {
 			descriptor: presentation,
 			queue,
 			stream_queue,
-			manager: Mutex::new(None),
+			transfer: Mutex::new(Transfer::default()),
 			slots: Channel::pair()?,
 			duration: HNS_PER_SECOND / i64::from(framerate),
 			adapter_luid: config.adapter_luid,
@@ -748,110 +747,6 @@ fn make_source(state: Arc<SourceState>) -> Result<IMFMediaSourceEx> {
 	.into();
 	*stream_slot.0.lock().unwrap() = Some(stream);
 	Ok(source)
-}
-
-/// Keeps the producer's slot lease alive until Media Foundation releases the
-/// sample. It is attached as an opaque sample attribute so the native DXGI
-/// buffer itself keeps its `IMFDXGIBuffer` interface.
-#[implement(IMFAttributes)]
-struct SlotLease {
-	_read: channel::Read,
-}
-
-unsafe impl Send for SlotLease {}
-unsafe impl Sync for SlotLease {}
-
-impl IMFAttributes_Impl for SlotLease_Impl {
-	fn GetItem(&self, _: *const GUID, _: *mut PROPVARIANT) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn GetItemType(&self, _: *const GUID) -> Result<MF_ATTRIBUTE_TYPE> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn CompareItem(&self, _: *const GUID, _: *const PROPVARIANT) -> Result<BOOL> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn Compare(&self, _: Ref<IMFAttributes>, _: MF_ATTRIBUTES_MATCH_TYPE) -> Result<BOOL> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn GetUINT32(&self, _: *const GUID) -> Result<u32> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn GetUINT64(&self, _: *const GUID) -> Result<u64> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn GetDouble(&self, _: *const GUID) -> Result<f64> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn GetGUID(&self, _: *const GUID) -> Result<GUID> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn GetStringLength(&self, _: *const GUID) -> Result<u32> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn GetString(&self, _: *const GUID, _: PWSTR, _: u32, _: *mut u32) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn GetAllocatedString(&self, _: *const GUID, _: *mut PWSTR, _: *mut u32) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn GetBlobSize(&self, _: *const GUID) -> Result<u32> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn GetBlob(&self, _: *const GUID, _: *mut u8, _: u32, _: *mut u32) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn GetAllocatedBlob(&self, _: *const GUID, _: *mut *mut u8, _: *mut u32) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn GetUnknown(&self, _: *const GUID, _: *const GUID, _: *mut *mut c_void) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn SetItem(&self, _: *const GUID, _: *const PROPVARIANT) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn DeleteItem(&self, _: *const GUID) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn DeleteAllItems(&self) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn SetUINT32(&self, _: *const GUID, _: u32) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn SetUINT64(&self, _: *const GUID, _: u64) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn SetDouble(&self, _: *const GUID, _: f64) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn SetGUID(&self, _: *const GUID, _: *const GUID) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn SetString(&self, _: *const GUID, _: &PCWSTR) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn SetBlob(&self, _: *const GUID, _: *const u8, _: u32) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn SetUnknown(&self, _: *const GUID, _: Ref<IUnknown>) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn LockStore(&self) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn UnlockStore(&self) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn GetCount(&self) -> Result<u32> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn GetItemByIndex(&self, _: u32, _: *mut GUID, _: *mut PROPVARIANT) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
-	fn CopyAllItems(&self, _: Ref<IMFAttributes>) -> Result<()> {
-		Err(err(E_NOINTERFACE))
-	}
 }
 
 impl Drop for MediaSource {
@@ -953,11 +848,8 @@ impl IMFMediaSourceEx_Impl for MediaSource_Impl {
 		descriptor.ok_or_else(|| err(E_NOINTERFACE))?.cast()
 	}
 	fn SetD3DManager(&self, manager: Ref<IUnknown>) -> Result<()> {
-		if manager.is_null() {
-			*self.state.manager.lock().unwrap() = None;
-			return Ok(());
-		}
-		*self.state.manager.lock().unwrap() = Some(manager.unwrap().cast()?);
+		let mut transfer = self.state.transfer.lock().unwrap();
+		transfer.manager = manager.as_ref().map(Interface::cast).transpose()?;
 		Ok(())
 	}
 }
@@ -1051,19 +943,18 @@ impl IMFMediaStream_Impl for MediaStream_Impl {
 		descriptor.ok_or_else(|| err(E_NOINTERFACE))
 	}
 	fn RequestSample(&self, token: Ref<IUnknown>) -> Result<()> {
-		let slot = self.state.next_slot.fetch_add(1, Ordering::Relaxed) % SURFACE_SLOTS;
-		let read = self.state.slots[slot].sample()?;
-		let texture = open_surface(&self.state, slot)?.ok_or_else(|| err(MF_E_NOT_INITIALIZED))?;
+		// A sample owns its private DXGI texture for as long as downstream
+		// retains it. Holding the shared slot past the completed snapshot
+		// would deadlock clients that queue more than two samples.
+		let texture = self.state.transfer.lock().unwrap().snapshot(&self.state)?;
 		let buffer = unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &texture, 0, false)? };
 		let length = unsafe { buffer.GetMaxLength()? };
 		unsafe {
 			buffer.SetCurrentLength(length)?;
 		}
 		let sample = unsafe { MFCreateSample()? };
-		let lease: IUnknown = SlotLease { _read: read }.into();
 		unsafe {
 			sample.AddBuffer(&buffer)?;
-			sample.SetUnknown(&SAMPLE_SLOT_LEASE, &lease)?;
 			sample.SetSampleTime(MFGetSystemTime())?;
 			sample.SetSampleDuration(self.state.duration)?;
 			if let Some(token) = token.as_ref() {
@@ -1116,9 +1007,6 @@ impl IKsControl_Impl for MediaStream_Impl {
 	}
 }
 
-/// Open the named surface on the source's D3D11 device. This function is kept
-/// separate so a missing producer is reported as a camera error instead of
-/// returning a black CPU sample.
 fn adapter_luid(device: &ID3D11Device) -> Result<u64> {
 	let dxgi: IDXGIDevice = device.cast()?;
 	let adapter = unsafe { dxgi.GetAdapter()? };
@@ -1157,46 +1045,78 @@ fn create_device(adapter_luid: u64) -> Result<ID3D11Device> {
 	device.ok_or_else(|| err(E_NOINTERFACE))
 }
 
-fn open_surface(state: &SourceState, slot: usize) -> Result<Option<ID3D11Texture2D>> {
-	let device: ID3D11Device = if let Some(manager) = state.manager.lock().unwrap().clone() {
-		let handle = unsafe { manager.OpenDeviceHandle()? };
-		let device = (|| {
-			let mut raw = std::ptr::null_mut();
-			unsafe {
-				manager.GetVideoService(handle, &ID3D11Device::IID, &mut raw)?;
-			}
-			if raw.is_null() {
-				return Err(err(E_NOINTERFACE));
-			}
-			Ok(unsafe { ID3D11Device::from_raw(raw.cast()) })
-		})();
-		unsafe {
-			manager.CloseDeviceHandle(handle)?;
+/// Serialize immediate context use and reuse the Studio device and CPU
+/// staging allocation across frames. MF can replace its manager on reset.
+#[derive(Default)]
+struct Transfer {
+	manager: Option<IMFDXGIDeviceManager>,
+	studio: Option<ID3D11Device>,
+	staging: Option<ID3D11Texture2D>,
+}
+
+fn needs_cross_adapter_copy(studio: u64, receiver: u64) -> bool {
+	studio != 0 && studio != receiver
+}
+
+impl Transfer {
+	fn snapshot(&mut self, state: &SourceState) -> Result<ID3D11Texture2D> {
+		let slot = state.next_slot.fetch_add(1, Ordering::Relaxed) % SURFACE_SLOTS;
+		// Both return paths finish reading the shared surface before the
+		// guard returns permission to the producer. MF only sees the copy.
+		let _read = state.slots[slot].sample()?;
+		if let Some(manager) = self.manager.clone() {
+			return with_device(&manager, |device| {
+				if needs_cross_adapter_copy(state.adapter_luid, adapter_luid(device)?) {
+					let source = self.studio_device(state.adapter_luid)?;
+					let shared = open_surface(&source, slot)?;
+					cross_adapter_copy(&source, device, &shared, &mut self.staging)
+				} else {
+					copy_on_device(device, &open_surface(device, slot)?)
+				}
+			});
 		}
-		let device = device?;
-		if state.adapter_luid != 0 && adapter_luid(&device).ok() != Some(state.adapter_luid) {
-			tracing::warn!("Media Foundation selected a different adapter, using the cross-adapter camera copy");
-			let source_device = create_device(state.adapter_luid)?;
-			return cross_adapter_copy(&source_device, &device, slot);
-		} else {
-			device
+		let device = self.studio_device(state.adapter_luid)?;
+		copy_on_device(&device, &open_surface(&device, slot)?)
+	}
+
+	fn studio_device(&mut self, luid: u64) -> Result<ID3D11Device> {
+		if let Some(device) = &self.studio {
+			return Ok(device.clone());
 		}
-	} else {
-		create_device(state.adapter_luid)?
-	};
-	let device1: ID3D11Device1 = device.cast()?;
-	let name = wide(&surface_name(slot));
-	match unsafe { device1.OpenSharedResourceByName::<_, ID3D11Texture2D>(PCWSTR(name.as_ptr()), 0x8000_0000) } {
-		Ok(resource) => {
-			let resource: ID3D11Texture2D = resource.cast()?;
-			Ok(Some(copy_on_device(&device, resource)?))
-		}
-		Err(error) if error.code() == windows::core::HRESULT(0x80070002u32 as i32) => Ok(None),
-		Err(error) => Err(error),
+		let device = create_device(luid)?;
+		self.studio = Some(device.clone());
+		Ok(device)
 	}
 }
 
-fn copy_on_device(device: &ID3D11Device, source: ID3D11Texture2D) -> Result<ID3D11Texture2D> {
+fn with_device<T>(manager: &IMFDXGIDeviceManager, copy: impl FnOnce(&ID3D11Device) -> Result<T>) -> Result<T> {
+	unsafe {
+		let handle = manager.OpenDeviceHandle()?;
+		let mut raw = std::ptr::null_mut();
+		let result = manager
+			.LockDevice(handle, &ID3D11Device::IID, &mut raw, true)
+			.and_then(|_| {
+				let result = if raw.is_null() {
+					Err(err(E_NOINTERFACE))
+				} else {
+					let device = ID3D11Device::from_raw(raw);
+					copy(&device)
+				};
+				manager.UnlockDevice(handle, false)?;
+				result
+			});
+		manager.CloseDeviceHandle(handle)?;
+		result
+	}
+}
+
+fn open_surface(device: &ID3D11Device, slot: usize) -> Result<ID3D11Texture2D> {
+	let device: ID3D11Device1 = device.cast()?;
+	let name = wide(&surface_name(slot));
+	unsafe { device.OpenSharedResourceByName(PCWSTR(name.as_ptr()), GENERIC_READ.0) }
+}
+
+fn copy_on_device(device: &ID3D11Device, source: &ID3D11Texture2D) -> Result<ID3D11Texture2D> {
 	let mut desc = D3D11_TEXTURE2D_DESC::default();
 	unsafe { source.GetDesc(&mut desc) };
 	desc.Usage = D3D11_USAGE_DEFAULT;
@@ -1210,7 +1130,7 @@ fn copy_on_device(device: &ID3D11Device, source: ID3D11Texture2D) -> Result<ID3D
 	let context: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext3 = context.cast()?;
 	let complete = unsafe { CreateEventW(None, false, false, PCWSTR::null())? };
 	unsafe {
-		context.CopyResource(&destination, &source);
+		context.CopyResource(&destination, source);
 		context.Flush1(
 			windows::Win32::Graphics::Direct3D11::D3D11_CONTEXT_TYPE_ALL,
 			Some(complete),
@@ -1232,47 +1152,50 @@ fn copy_on_device(device: &ID3D11Device, source: ID3D11Texture2D) -> Result<ID3D
 fn cross_adapter_copy(
 	source: &ID3D11Device,
 	destination: &ID3D11Device,
-	slot: usize,
-) -> Result<Option<ID3D11Texture2D>> {
-	let source1: ID3D11Device1 = source.cast()?;
-	let name = wide(&surface_name(slot));
-	let shared: ID3D11Texture2D =
-		match unsafe { source1.OpenSharedResourceByName::<_, ID3D11Texture2D>(PCWSTR(name.as_ptr()), 0x8000_0000) } {
-			Ok(texture) => texture.cast()?,
-			Err(error) if error.code() == windows::core::HRESULT(0x80070002u32 as i32) => return Ok(None),
-			Err(error) => return Err(error),
-		};
+	shared: &ID3D11Texture2D,
+	staging: &mut Option<ID3D11Texture2D>,
+) -> Result<ID3D11Texture2D> {
 	let mut desc = D3D11_TEXTURE2D_DESC::default();
 	unsafe { shared.GetDesc(&mut desc) };
-	let mut staging_desc = desc;
-	staging_desc.Usage = D3D11_USAGE_STAGING;
-	staging_desc.BindFlags = 0;
-	staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-	staging_desc.MiscFlags = 0;
-	let mut staging = None;
-	unsafe { source.CreateTexture2D(&staging_desc, None, Some(&mut staging))? };
-	let staging = staging.ok_or_else(|| err(E_NOINTERFACE))?;
-	let source_context = unsafe { source.GetImmediateContext()? };
-	unsafe {
-		source_context.CopyResource(&staging, &shared);
+	desc.MiscFlags = 0;
+	desc.Usage = D3D11_USAGE_DEFAULT;
+	desc.CPUAccessFlags = 0;
+	// A source instance has one immutable canvas size, including both slots.
+	if staging.is_none() {
+		let readback = D3D11_TEXTURE2D_DESC {
+			Usage: D3D11_USAGE_STAGING,
+			BindFlags: 0,
+			CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+			..desc
+		};
+		unsafe {
+			source.CreateTexture2D(&readback, None, Some(staging))?;
+		}
 	}
-
-	let mut output = None;
-	let mut output_desc = desc;
-	output_desc.Usage = D3D11_USAGE_DEFAULT;
-	output_desc.CPUAccessFlags = 0;
-	output_desc.MiscFlags = 0;
-	unsafe { destination.CreateTexture2D(&output_desc, None, Some(&mut output))? };
-	let output = output.ok_or_else(|| err(E_NOINTERFACE))?;
-	let destination_context = unsafe { destination.GetImmediateContext()? };
+	let staging = staging.as_ref().ok_or_else(|| err(E_NOINTERFACE))?;
+	let context = unsafe { source.GetImmediateContext()? };
 	unsafe {
+		context.CopyResource(staging, shared);
+		// A blocking Map completes the GPU read. CreateTexture2D consumes
+		// the pitched data before returning, even on a different adapter.
 		let mut mapped = Default::default();
-		source_context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
-		destination_context.UpdateSubresource(&output, 0, None, mapped.pData, mapped.RowPitch, 0);
-		source_context.Unmap(&staging, 0);
+		context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+		let data = windows::Win32::Graphics::Direct3D11::D3D11_SUBRESOURCE_DATA {
+			pSysMem: mapped.pData,
+			SysMemPitch: mapped.RowPitch,
+			SysMemSlicePitch: mapped.DepthPitch,
+		};
+		let mut output = None;
+		let result = destination.CreateTexture2D(&desc, Some(&data), Some(&mut output));
+		context.Unmap(staging, 0);
+		result?;
+		output.ok_or_else(|| err(E_NOINTERFACE))
 	}
-	Ok(Some(output))
 }
+
+#[cfg(test)]
+#[path = "transfer/test.rs"]
+mod transfer_test;
 
 #[implement(IClassFactory)]
 struct Factory {
