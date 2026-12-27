@@ -187,16 +187,16 @@ impl Publish {
 
 	/// Claim `name`'s entry in the local catalog for a source that is opening,
 	/// taking it from any older source of that name.
-	pub(crate) fn claim(&self, name: &str) -> Claim {
+	pub(crate) fn claim(&self, name: &str) -> Arc<Claim> {
 		let mut owners = self.owners.lock().unwrap();
 		let id = owners.next;
 		owners.next += 1;
 		owners.by_name.insert(name.to_string(), id);
-		Claim {
+		Arc::new(Claim {
 			name: name.to_string(),
 			id,
 			owners: self.owners.clone(),
-		}
+		})
 	}
 }
 
@@ -230,8 +230,8 @@ impl Drop for Claim {
 
 /// One source's catalog, listed in the local one for as long as this lives
 /// and its claim holds.
-pub(crate) struct Listing<'a> {
-	claim: &'a Claim,
+pub(crate) struct Listing {
+	claim: Arc<Claim>,
 	kind: moq_video::encode::Backend,
 	sessions: Sessions,
 	broadcast: moq_net::broadcast::Producer,
@@ -242,15 +242,15 @@ pub(crate) struct Listing<'a> {
 	_scratch: moq_net::broadcast::Producer,
 }
 
-impl<'a> Listing<'a> {
-	pub(crate) fn new(claim: &'a Claim, publish: &Publish) -> Result<Self, Error> {
+impl Listing {
+	pub(crate) fn new(claim: &Arc<Claim>, publish: &Publish) -> Result<Self, Error> {
 		let mut scratch = moq_net::broadcast::Info::new().produce();
 		// The program's clock, so source and program timestamps share one timeline.
 		let config = moq_mux::catalog::Config::default().with_clock(publish.catalog.clock());
 		let catalog = moq_mux::catalog::Producer::new(&mut scratch, config)?;
 		claim.owners.lock().unwrap().catalogs.insert(claim.id, catalog.clone());
 		Ok(Self {
-			claim,
+			claim: claim.clone(),
 			kind: publish.kind.clone(),
 			sessions: publish.sessions.clone(),
 			broadcast: publish.broadcast.clone(),
@@ -264,32 +264,40 @@ impl<'a> Listing<'a> {
 	/// either catalog closes.
 	pub(crate) async fn mirror(&self) -> Result<(), Error> {
 		let mut updates = self.catalog.consume()?;
-		let mut studio = self.studio.clone();
 		while let Some(update) = updates.next().await? {
-			let mut catalog = update.value;
-			// Media timing is the root's: the one clock, and the join interval an
-			// HLS export numbers its segments on.
-			catalog.sync = Default::default();
-			// The claim is checked inside the mutation, so a newer source's
-			// writes, made under the same lock, are never overwritten.
-			edit(&mut studio, |root| {
-				if !self.claim.owned() {
-					return;
-				}
-				let name = &self.claim.name;
-				let sources = &mut root.ext.studio.sources;
-				if catalog == hang::Catalog::default() {
-					sources.remove(name);
-				} else {
-					sources.insert(name.clone(), catalog.clone());
-				}
-			})?;
+			self.list(update.value)?;
 		}
+		Ok(())
+	}
+
+	/// A still never changes after its first publication.
+	pub(crate) fn list_still(&self) -> Result<(), Error> {
+		self.list(self.catalog.snapshot())
+	}
+
+	fn list(&self, mut catalog: hang::Catalog) -> Result<(), Error> {
+		// Media timing is the root's: the one clock, and the join interval an
+		// HLS export numbers its segments on.
+		catalog.sync = Default::default();
+		// The claim is checked inside the mutation, so a newer source's
+		// writes, made under the same lock, are never overwritten.
+		edit(&mut self.studio.clone(), |root| {
+			if !self.claim.owned() {
+				return;
+			}
+			let name = &self.claim.name;
+			let sources = &mut root.ext.studio.sources;
+			if catalog == hang::Catalog::default() {
+				sources.remove(name);
+			} else {
+				sources.insert(name.clone(), catalog.clone());
+			}
+		})?;
 		Ok(())
 	}
 }
 
-impl Drop for Listing<'_> {
+impl Drop for Listing {
 	fn drop(&mut self) {
 		self.claim.owners.lock().unwrap().catalogs.remove(&self.claim.id);
 		// Fails only once the local catalog closed, which took the entry with it.
@@ -514,56 +522,207 @@ impl<E: Encode> Drop for Encoding<E> {
 	}
 }
 
-/// A captured or decoded source's video, encoded while its track is read.
+/// Advertise the track before a recording subscribes and opens its encoder.
+async fn advertise(
+	listing: &Listing,
+	size: moq_video::Size,
+	framerate: moq_video::FrameRate,
+	color: Option<moq_video::Color>,
+) -> Result<(moq_video::encode::Publisher, moq_video::encode::Config), Error> {
+	let size = encodable(size);
+	let mut config = moq_video::encode::Config::new(size.width, size.height, framerate);
+	config.color = color;
+	config.backend = listing.kind.clone();
+	let rendition = config.probe().await?;
+	let reserved = listing.catalog.reserve().with_interval(config.effective_join());
+	let track = listing.broadcast.unique_track(
+		suffix(&rendition.codec)?,
+		reserved.track_info(hang::catalog::PRIORITY.video),
+	);
+	let producer = moq_video::encode::Publisher::new(track, reserved, rendition)?;
+	Ok((producer, config))
+}
+
+/// Only the native codec must stay on one thread. A recording opens that
+/// worker on demand, leaving the media driver free to migrate between tasks.
+pub(crate) struct MediaVideo {
+	producer: Option<moq_video::encode::Publisher>,
+	config: moq_video::encode::Config,
+	sessions: Sessions,
+	encoder: Option<(moq_video::encode::Sink, Session)>,
+	epoch: u128,
+}
+
+impl MediaVideo {
+	pub(crate) async fn new(
+		listing: &Listing,
+		frame: &moq_video::Frame,
+		framerate: moq_video::FrameRate,
+		origin: kio::clock::Instant,
+	) -> Result<Self, Error> {
+		let (producer, config) = advertise(listing, frame.size(), framerate, frame.surface.color()).await?;
+		let epoch = listing
+			.studio
+			.clock()
+			.capture(origin)?
+			.as_micros()
+			.map_err(moq_video::Error::from)?;
+		Ok(Self {
+			producer: Some(producer),
+			config,
+			sessions: listing.sessions.clone(),
+			encoder: None,
+			epoch,
+		})
+	}
+
+	fn producer(&self) -> &moq_video::encode::Publisher {
+		self.producer.as_ref().expect("open until it ends")
+	}
+
+	pub(crate) async fn unused(&self) {
+		if self.encoder.is_some() {
+			let mut demand = self.producer().demand();
+			while let Ok(wanted) = demand.wanted_changed().await {
+				if !wanted {
+					return;
+				}
+			}
+		}
+		std::future::pending().await
+	}
+
+	pub(crate) fn release(&mut self) -> Result<(), Error> {
+		if self.encoder.is_some() && !self.producer().demand().wanted() {
+			self.drain()?;
+			self.producer.as_mut().unwrap().discontinuity()?;
+		}
+		Ok(())
+	}
+
+	pub(crate) fn cut(&mut self) -> Result<(), Error> {
+		if let Some((encoder, _)) = &mut self.encoder {
+			pollster::block_on(encoder.cut())?;
+		}
+		Ok(())
+	}
+
+	pub(crate) async fn encode(
+		&mut self,
+		frame: &mut Arc<moq_video::Frame>,
+		stamp: std::time::Duration,
+	) -> Result<(), Error> {
+		let timestamp =
+			moq_net::Timestamp::from_micros((self.epoch + stamp.as_micros()) as u64).map_err(moq_video::Error::from)?;
+		Arc::get_mut(frame).expect("not yet handed over").timestamp = timestamp;
+		if !self.producer().demand().wanted() {
+			return self.release();
+		}
+		let size = encodable(frame.size());
+		let color = frame.surface.color();
+		if size != self.config.size() || color.is_some_and(|color| Some(color) != self.config.color) {
+			self.config.width = size.width;
+			self.config.height = size.height;
+			self.config.color = color;
+			self.drain()?;
+		}
+		if self.encoder.is_none() {
+			let session = self.sessions.hold()?;
+			let encoder = moq_video::encode::Sink::open(&self.config).await?;
+			self.encoder = Some((encoder, session));
+		}
+		let frame = if frame.size() == size {
+			frame.clone()
+		} else {
+			Arc::new(frame.resize(size, &Default::default())?)
+		};
+		let (encoder, _) = self.encoder.as_mut().unwrap();
+		let producer = self.producer.as_mut().unwrap();
+		// A cue may interrupt a submitted frame. A cancelled Sink call
+		// poisons the encoder, so finish that one submission before cutting.
+		let mut submit = std::pin::pin!(async {
+			encoder.encode(frame).await?;
+			Self::collect(encoder, producer)
+		});
+		let mut pending = Complete(Some(submit.as_mut()));
+		let result = pending.0.as_mut().unwrap().await;
+		pending.0 = None;
+		result
+	}
+
+	fn collect(
+		encoder: &mut moq_video::encode::Sink,
+		producer: &mut moq_video::encode::Publisher,
+	) -> Result<(), Error> {
+		while let Some(encoded) = encoder.receive()? {
+			producer.publish(&encoded)?;
+		}
+		Ok(())
+	}
+
+	fn drain(&mut self) -> Result<(), Error> {
+		if let Some((mut encoder, _session)) = self.encoder.take() {
+			pollster::block_on(encoder.flush())?;
+			Self::collect(&mut encoder, self.producer.as_mut().unwrap())?;
+		}
+		Ok(())
+	}
+
+	pub(crate) fn abort(mut self) {
+		self.producer = None;
+	}
+}
+
+/// Only used for a codec worker's reply, which needs no runtime to progress.
+struct Complete<'a, F: Future>(Option<std::pin::Pin<&'a mut F>>);
+
+impl<F: Future> Drop for Complete<'_, F> {
+	fn drop(&mut self) {
+		if !std::thread::panicking()
+			&& let Some(submit) = self.0.take()
+		{
+			let _ = pollster::block_on(submit);
+		}
+	}
+}
+
+impl Drop for MediaVideo {
+	fn drop(&mut self) {
+		if self.producer.is_some() && self.drain().is_ok() {
+			let _ = self.producer.take().unwrap().finish();
+		}
+	}
+}
+
+#[cfg(any(feature = "capture", test))]
+/// A captured source's video, encoded while its track is read.
 pub(crate) struct Video {
 	track: Encoding,
 	config: moq_video::encode::Config,
 	clock: moq_mux::Clock,
 	/// Where the capture's private timeline starts on the studio clock, in
-	/// microseconds, taken at the first frame unless [anchored](Self::anchor).
+	/// microseconds, taken at the first frame.
 	epoch: Option<u128>,
 }
 
+#[cfg(any(feature = "capture", test))]
 impl Video {
 	/// Advertise a rendition for pictures of `size`. Opens a throwaway encoder
 	/// to learn exactly what the real one will write, so a machine that cannot
 	/// encode the picture at all fails here with the reason.
 	pub(crate) async fn new(
-		listing: &Listing<'_>,
+		listing: &Listing,
 		size: moq_video::Size,
 		framerate: moq_video::FrameRate,
 		color: Option<moq_video::Color>,
 	) -> Result<Self, Error> {
-		let size = encodable(size);
-		let mut config = moq_video::encode::Config::new(size.width, size.height, framerate);
-		config.color = color;
-		config.backend = listing.kind.clone();
-		let rendition = config.probe().await?;
-		let reserved = listing.catalog.reserve().with_interval(config.effective_join());
-		let track = listing.broadcast.unique_track(
-			suffix(&rendition.codec)?,
-			reserved.track_info(hang::catalog::PRIORITY.video),
-		);
-		let producer = moq_video::encode::Publisher::new(track, reserved, rendition)?;
+		let (producer, config) = advertise(listing, size, framerate, color).await?;
 		Ok(Self {
 			track: Encoding::new(producer, listing.sessions.clone()),
 			config,
 			clock: listing.studio.clock(),
 			epoch: None,
 		})
-	}
-
-	/// Start the private timeline at `origin` on the studio clock, rather than
-	/// where the first frame encodes, for a source that encodes its pictures
-	/// ahead of when they show.
-	pub(crate) fn anchor(&mut self, origin: kio::clock::Instant) -> Result<(), Error> {
-		self.epoch = Some(
-			self.clock
-				.capture(origin)?
-				.as_micros()
-				.map_err(moq_video::Error::from)?,
-		);
-		Ok(())
 	}
 
 	/// Restamp `frame` onto the program's clock, and encode and publish it
@@ -625,6 +784,7 @@ impl Video {
 	}
 
 	/// Whether the encoder is open.
+	#[cfg(feature = "capture")]
 	pub(crate) fn is_open(&self) -> bool {
 		self.track.is_open()
 	}
@@ -647,16 +807,7 @@ impl Video {
 		self.track.discontinuity()
 	}
 
-	/// Start a group with the next picture, as a keyframe, such as where a
-	/// media file plays again from its start. A closed encoder starts with one
-	/// anyway.
-	pub(crate) fn cut(&mut self) -> Result<(), Error> {
-		if self.track.is_open() {
-			self.track.cut()?;
-		}
-		Ok(())
-	}
-
+	#[cfg(feature = "capture")]
 	/// End the track unfinished.
 	pub(crate) fn abort(self) {
 		self.track.abort();
@@ -684,7 +835,7 @@ pub(crate) struct Audio {
 impl Audio {
 	/// Advertise an Opus rendition of interleaved `f32` sound in `input`'s
 	/// sample rate and layout.
-	pub(crate) fn new(listing: &Listing<'_>, input: moq_audio::encode::Input) -> Result<Self, Error> {
+	pub(crate) fn new(listing: &Listing, input: moq_audio::encode::Input) -> Result<Self, Error> {
 		let mut options = moq_audio::encode::Options::default();
 		options.config = moq_audio::encode::Config::from_input(moq_audio::encode::Codec::Opus, &input);
 		let broadcast = listing.broadcast.clone();
@@ -752,7 +903,7 @@ pub(crate) struct Still {
 
 impl Still {
 	/// Publish `bytes`, a PNG or JPEG file, as a one-group binary track.
-	pub(crate) fn new(listing: &Listing<'_>, bytes: bytes::Bytes) -> Result<Self, Error> {
+	pub(crate) fn new(listing: &Listing, bytes: bytes::Bytes) -> Result<Self, Error> {
 		let format = image::guess_format(&bytes).map_err(|err| Error::Image(err.to_string()))?;
 		let suffix = match format {
 			image::ImageFormat::Png => ".png",
@@ -775,7 +926,7 @@ impl Still {
 	}
 
 	/// A solid color as a one-pixel PNG, so every still reads the same way.
-	pub(crate) fn color(listing: &Listing<'_>, color: crate::Rgba) -> Result<Self, Error> {
+	pub(crate) fn color(listing: &Listing, color: crate::Rgba) -> Result<Self, Error> {
 		let pixel = image::RgbaImage::from_raw(1, 1, color.0.to_vec()).expect("one pixel");
 		let mut png = std::io::Cursor::new(Vec::new());
 		pixel

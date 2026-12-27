@@ -20,8 +20,8 @@
 //!   and encodes it. A new canvas size or frame rate starts new renditions.
 //! - Recordings write their files on the tokio runtime.
 //! - **vcam** waits for each copy of the program and hands it to the camera backend.
-//! - **source-***: one per running source, since a capture stream may not
-//!   leave the thread that opened it.
+//! - **source-***: one per device capture, which may be thread-bound.
+//!   The shared runtime drives broadcasts, pages, and media playback.
 //! - **autosave** writes the collection to its scene file once edits to it
 //!   settle, and never over an outside edit to the file.
 //! - The UI runs on the main thread and edits [`State`] under its lock.
@@ -953,7 +953,9 @@ pub struct Engine {
 	/// The program clock's and the audio's threads, which [`stop`](Self::stop)
 	/// waits on.
 	threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
-	/// Each source thread's end, which [`close`](Self::close) waits on.
+	/// Also used by edits from the UI and program threads.
+	runtime: tokio::runtime::Handle,
+	/// Each source driver's end, which [`close`](Self::close) waits on.
 	running: Mutex<Vec<tokio::sync::oneshot::Receiver<()>>>,
 	/// Never sent: its receivers see it close once the engine drops, which
 	/// [`release`](Self::release) waits on. Last, so every other field, the
@@ -1139,6 +1141,7 @@ impl Engine {
 			#[cfg(test)]
 			lifting: Mutex::default(),
 			threads: Mutex::default(),
+			runtime: tokio::runtime::Handle::current(),
 			running: Mutex::default(),
 			dropped: tokio::sync::watch::Sender::new(()),
 		});
@@ -1303,7 +1306,7 @@ impl Engine {
 	/// program's last pictures.
 	/// The audio ends its tracks too, and then the recording's catalog
 	/// finishes, so a recording reading the program reaches its end. Then stop
-	/// every source, which finishes its own track on its thread, and the
+	/// every source, which finishes its own track, and the
 	/// browser sources' helper, waiting for it to exit, so their profile is
 	/// saved and free for the next launch. The autosave and the health grading
 	/// end too, so a show closed without quitting leaves nothing running. A
@@ -1331,7 +1334,7 @@ impl Engine {
 			tracing::warn!(timeout = ?CLOSE, "quitting before the virtual camera stopped");
 		}
 		if let Some(browser) = browser {
-			// A source thread may still be starting its page.
+			// A source task may still be starting its page.
 			browser.close();
 		}
 	}
@@ -1350,9 +1353,10 @@ impl Engine {
 	/// the stream on air as [`end_stream`](Self::end_stream) does, closing
 	/// each relay session once the relay has their tails, so a viewer or a
 	/// recording on the relay receives them rather than a cut; one going live
-	/// or ending is waited out first. Meanwhile wait for each source's thread
+	/// or ending is waited out first. Meanwhile wait for each source's driver
 	/// to end, having finished its own track, and then finish the sources'
-	/// local catalog, all bounded at [`CLOSE`]. Then close the watching
+	/// local catalog. Let launch repairs finish in parallel, all bounded
+	/// at [`CLOSE`]. Then close the watching
 	/// sessions, bounded at [`UNWATCH`] of their own, so nothing slower leaves
 	/// them open. The studio's session in the guests' room ends too.
 	pub async fn close(&self) {
@@ -1362,7 +1366,7 @@ impl Engine {
 		let running = std::mem::take(&mut *self.running.lock().unwrap());
 		let sources = async {
 			for ended in running {
-				// Fails once the thread ends, which is all it says.
+				// Fails once the driver ends, which is all it says.
 				let _ = ended.await;
 			}
 			// Every source has left the local catalog, so it lists nothing more.
@@ -1381,9 +1385,11 @@ impl Engine {
 		};
 		// A source's track is in the studio's own local broadcast, which no
 		// relay session carries, so neither waits on the other.
-		let closing = async { tokio::join!(sources, stream) };
+		// Let a launch repair finish its copy and clear the staging
+		// directory before the runtime leaves blocking jobs behind.
+		let closing = async { tokio::join!(sources, stream, self.recorder.repaired()) };
 		if kio::clock::timeout(CLOSE, closing).await.is_err() {
-			tracing::warn!(timeout = ?CLOSE, "quitting before every source stopped and every relay drained");
+			tracing::warn!(timeout = ?CLOSE, "quitting before sources, relay sessions and recording repairs finished");
 		}
 		// After the stream, which shares their clients.
 		if kio::clock::timeout(UNWATCH, self.unwatch()).await.is_err() {
@@ -1506,8 +1512,7 @@ impl Engine {
 		Some((monitor.solo()?.to_string(), monitor.failed()))
 	}
 
-	/// Run exactly the sources `state`'s collection has, each on a thread of
-	/// its own, and point the audio at its audio scenes.
+	/// Run the collection's sources and point the audio at its audio scenes.
 	fn sync(&self, state: &mut State) {
 		// A source played alone stops playing once it leaves the show.
 		let mut monitor = self.monitor.lock().unwrap();
@@ -1524,9 +1529,9 @@ impl Engine {
 		self.recorder.set_sources(&state.collection);
 		if !drivers.is_empty() {
 			let mut running = self.running.lock().unwrap();
-			// Forgets the threads that have ended.
+			// Forget drivers that have ended.
 			running.retain_mut(|ended| ended.try_recv() == Err(TryRecvError::Empty));
-			running.extend(drivers.into_iter().map(spawn));
+			running.extend(drivers.into_iter().map(|driver| spawn(&self.runtime, driver)));
 		}
 		self.pick_audio(state);
 	}
@@ -3038,14 +3043,23 @@ fn xdg(var: &str, fallback: &str) -> anyhow::Result<PathBuf> {
 	}
 }
 
-/// Run a source on its own thread until its feed is dropped, or fail the
-/// source when its thread cannot start. Returns what closes as the source
-/// ends, having finished its own track.
-pub(crate) fn spawn(driver: Driver) -> tokio::sync::oneshot::Receiver<()> {
+/// Share the engine runtime except where a capture device needs its own
+/// thread. The receiver closes once the driver has finished its tracks.
+fn spawn(runtime: &tokio::runtime::Handle, driver: Driver) -> tokio::sync::oneshot::Receiver<()> {
+	let (running, ended) = tokio::sync::oneshot::channel::<()>();
+	let driver = match driver.into_task() {
+		Ok(task) => {
+			runtime.spawn(async move {
+				let _running = running;
+				task.await;
+			});
+			return ended;
+		}
+		Err(driver) => *driver,
+	};
 	// Handed over once the thread exists, since a failed spawn drops what it
 	// was given and the driver must stay here to report why.
 	let (handoff, received) = mpsc::sync_channel::<Driver>(1);
-	let (running, ended) = tokio::sync::oneshot::channel::<()>();
 	let name = format!("source-{}", driver.name());
 	let started = clocked(name, async move || {
 		let _running = running;
@@ -3105,6 +3119,7 @@ pub(crate) mod tests {
 	#[path = "color_test.rs"]
 	mod color_test;
 	mod lift_test;
+	mod sources_test;
 
 	/// Bounds each step, so a stall fails rather than hangs.
 	const TIMEOUT: Duration = Duration::from_secs(30);

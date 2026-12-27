@@ -903,9 +903,11 @@ bed, on the program clock, and its sound joins the audio scenes like any other
 source's. It reads MP4, regular or fragmented, MKV or WebM, MPEG-TS, and FLV, as
 moq's importers do, and fails to start on a codec this machine cannot decode.
 A video turned by its file, as a phone held upright records it, plays unturned.
-The whole file is read into memory, compressed, when the source starts, so it
-plays from its start at once and loops without reading the disk again. Keep it
-to short videos and music.
+Studio reads about two seconds ahead and rereads the file on each loop or
+restart. Keep the file available and unchanged while it plays. MP4 also keeps
+an index of sample locations and times in memory. The packet cache targets
+64 MiB per play. Studio reports an error if an MP4 sample exceeds 32 MiB or
+if it needs over 64 MiB of packets and metadata to start playback.
 
 ```toml
 [sources.intro]

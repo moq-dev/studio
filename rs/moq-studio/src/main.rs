@@ -292,6 +292,15 @@ fn main() -> anyhow::Result<ExitCode> {
 	hold_mutex();
 
 	let runtime = tokio::runtime::Runtime::new()?;
+	let result = launch(&runtime, config, flags);
+	// Both entry points have already waited for saving, recording and
+	// connection teardown. A source read on an unavailable filesystem can
+	// outlive cancellation. Never wait for the blocking pool at process exit.
+	runtime.shutdown_background();
+	result
+}
+
+fn launch(runtime: &tokio::runtime::Runtime, config: Config, flags: stream::Flags) -> anyhow::Result<ExitCode> {
 	// Before anything opens, so a socket in use fails the launch.
 	#[cfg(unix)]
 	let socket = {

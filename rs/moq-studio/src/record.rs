@@ -361,11 +361,8 @@ impl Recorder {
 	}
 
 	/// Wait until every repair started at launch has ended.
-	#[cfg(test)]
 	pub async fn repaired(&self) {
-		while self.repairs().iter().any(|repair| repair.outcome.is_none()) {
-			kio::clock::sleep(Duration::from_millis(10)).await;
-		}
+		self.repairs.done().await;
 	}
 
 	/// The recording in progress, or the last one, or `None` before the first.
