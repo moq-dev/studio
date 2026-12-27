@@ -12,6 +12,7 @@ use anyhow::Context;
 use kio::clock::Instant;
 use moq_scene::Source;
 
+use crate::engine::air::QUITTING;
 use crate::engine::{Engine, OnAir, State};
 use crate::markers::Markers;
 use crate::mods::{Mod, Mods};
@@ -485,8 +486,8 @@ impl Controls {
 				stream
 			};
 			// Wait out the encoder checks still running before opening anything.
-			controls.runtime.block_on(controls.probed());
-			let destination = stream.destination(Switched::default());
+			let probed = controls.runtime.block_on(controls.probed());
+			let destination = probed.and_then(|()| stream.destination(Switched::default()));
 			let result = destination.and_then(|destination| {
 				let to = destination.broadcast.clone();
 				controls.runtime.block_on(controls.engine.go_live(destination))?;
@@ -533,14 +534,21 @@ impl Controls {
 
 	/// Admit no more encoder checks until this go-live ends, and wait out
 	/// those running, bounded at [`PROBED`], past which the program's
-	/// encoders open anyway and a refused one says why.
-	async fn probed(&self) {
+	/// encoders open anyway and a refused one says why. Fails once the engine
+	/// stops.
+	pub(crate) async fn probed(&self) -> anyhow::Result<()> {
 		self.probes.send_modify(|probes| probes.starting = true);
 		let mut probes = self.probes.subscribe();
-		let waited = kio::clock::timeout(PROBED, probes.wait_for(|probes| probes.running == 0)).await;
-		if waited.is_err() {
+		let mut stopped = self.engine.stopped_changes();
+		let waited = tokio::select! {
+			biased;
+			_ = stopped.wait_for(|stopped| *stopped) => anyhow::bail!(QUITTING),
+			waited = kio::clock::timeout(PROBED, probes.wait_for(|probes| probes.running == 0)) => waited.is_ok(),
+		};
+		if !waited {
 			tracing::warn!("going live beside an encoder check still running");
 		}
+		Ok(())
 	}
 
 	/// Whether a go-live is under way, from the press until it is live or
@@ -705,8 +713,11 @@ impl Controls {
 	/// Follow the saved relays, if any wait to be, or join the guests' room
 	/// if it failed, on a thread of its own, since the credential store
 	/// blocks, unless a stream is on air or on its way, which follows them
-	/// itself.
+	/// itself, or the show is closing, which a new thread would hold open.
 	fn follow_saved_relays(self: &Arc<Self>) -> Option<std::thread::JoinHandle<()>> {
+		if self.closing.load(Ordering::Acquire) || self.engine.is_stopped() {
+			return None;
+		}
 		let controls = self.clone();
 		let spawned = std::thread::Builder::new().name("follow".into()).spawn(move || {
 			let _following = controls.following.lock().unwrap();

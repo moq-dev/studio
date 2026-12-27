@@ -28,11 +28,10 @@ Why this matters:
 
 - Inside `Engine::lift` (`rs/moq-studio/src/engine/air.rs`), manual
   per-branch cleanup has already drifted across early `?` paths.
-  - On failure, `publication.announce()` calls `drop(main.end())`,
-    discarding `Ended` without joining its spawned encode OS threads.
-  - `health::Broadcast::follow` and the `handoff.closed` check return early
-    without removing `audio_track` from `self.stats.grants`. The latter
-    drops the spawned `audio` task without stopping it cleanly.
+  - A failed `moq_audio::encode::Producer::new` returns early without ending
+    `main` and joining its spawned encode OS threads.
+  - Only the announcing branch takes `audio_track` back and joins `main`, by
+    hand, so any `?` added beside it leaks both.
 - In `Controls::go_live` (`rs/moq-studio/src/controls.rs:649-688`),
   `controls.going` and `probes.starting` are only reset at the bottom of the
   detached `"go live"` OS thread; any panic unwind skips both resets and

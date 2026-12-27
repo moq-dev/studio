@@ -946,6 +946,9 @@ pub struct Engine {
 	/// Set by [`stop`](Self::stop), which ends the program clock and the tasks
 	/// that run only for as long as the engine does.
 	stopped: tokio::sync::watch::Sender<bool>,
+	/// Told each stage a go-live comes to, so a test can stop the studio there.
+	#[cfg(test)]
+	lifting: Mutex<Option<air::Lifting>>,
 	/// The program clock's and the audio's threads, which [`stop`](Self::stop)
 	/// waits on.
 	threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
@@ -968,6 +971,10 @@ pub(crate) const AUDIO_PERIOD: Duration = Duration::from_millis(10);
 /// to drain, so a source or relay that never answers cannot hold up quitting.
 /// Each relay session bounds its own drain at about a second.
 pub(crate) const CLOSE: Duration = Duration::from_secs(3);
+
+/// The longest [`Engine::close`] then waits for the watching sessions to
+/// close: about what each bounds its own close at.
+const UNWATCH: Duration = Duration::from_secs(1);
 
 /// Everything starting the engine takes besides the scene file.
 #[derive(Clone)]
@@ -1095,6 +1102,8 @@ impl Engine {
 			subscribe,
 			watching: Mutex::default(),
 			stopped: tokio::sync::watch::Sender::new(false),
+			#[cfg(test)]
+			lifting: Mutex::default(),
 			threads: Mutex::default(),
 			running: Mutex::default(),
 			dropped: tokio::sync::watch::Sender::new(()),
@@ -1275,14 +1284,25 @@ impl Engine {
 		}
 	}
 
+	/// Whether the engine has begun to [stop](Self::stop).
+	pub fn is_stopped(&self) -> bool {
+		*self.stopped.borrow()
+	}
+
+	/// Whether the engine has begun to [stop](Self::stop), as it changes.
+	pub fn stopped_changes(&self) -> tokio::sync::watch::Receiver<bool> {
+		self.stopped.subscribe()
+	}
+
 	/// Once [`stop`](Self::stop) has ended the tracks of every picture, end
 	/// the stream on air as [`end_stream`](Self::end_stream) does, closing
 	/// each relay session once the relay has their tails, so a viewer or a
 	/// recording on the relay receives them rather than a cut; one going live
 	/// or ending is waited out first. Meanwhile wait for each source's thread
 	/// to end, having finished its own track, and then finish the sources'
-	/// local catalog. Bounded at [`CLOSE`]. The studio's session in the guests'
-	/// room ends too.
+	/// local catalog, all bounded at [`CLOSE`]. Then close the watching
+	/// sessions, bounded at [`UNWATCH`] of their own, so nothing slower leaves
+	/// them open. The studio's session in the guests' room ends too.
 	pub async fn close(&self) {
 		// Its session and followers hold the engine until they end.
 		*self.room.lock().unwrap() = None;
@@ -1297,7 +1317,7 @@ impl Engine {
 			// Fails only once it failed, which ended its tracks already.
 			let _ = self.program.sources.finish();
 		};
-		let relays = async {
+		let stream = async {
 			let mut on_air = self.on_air.subscribe();
 			// Fails only once the engine is gone, which holds the sender.
 			let _ = on_air
@@ -1306,13 +1326,16 @@ impl Engine {
 			if let Err(err) = self.end_stream().await {
 				tracing::debug!(error = format!("{err:#}"), "nothing on air to end");
 			}
-			self.unwatch().await;
 		};
 		// A source's track is in the studio's own local broadcast, which no
 		// relay session carries, so neither waits on the other.
-		let closing = async { tokio::join!(sources, relays) };
+		let closing = async { tokio::join!(sources, stream) };
 		if kio::clock::timeout(CLOSE, closing).await.is_err() {
 			tracing::warn!(timeout = ?CLOSE, "quitting before every source stopped and every relay drained");
+		}
+		// After the stream, which shares their clients.
+		if kio::clock::timeout(UNWATCH, self.unwatch()).await.is_err() {
+			tracing::warn!(timeout = ?UNWATCH, "quitting before every watched relay heard the close");
 		}
 	}
 
@@ -4958,6 +4981,199 @@ mod tests {
 		kio::clock::timeout(TIMEOUT, engine.close())
 			.await
 			.expect("the studio closes");
+	}
+
+	/// Wait until what `monitor` watches has stopped for good.
+	async fn hung_up(monitor: &moq_tokio::connection::Monitor) {
+		use moq_tokio::connection::Phase;
+		kio::clock::timeout(TIMEOUT, async {
+			let mut seen = monitor.state();
+			while !matches!(seen.phase, Phase::Closed { .. }) {
+				seen = match monitor.state_changed(seen.revision).await {
+					Ok(next) => next,
+					Err(_) => monitor.state(),
+				};
+			}
+		})
+		.await
+		.expect("the session ends");
+	}
+
+	/// Quitting while a relay leaves the dial unanswered gives the dial up,
+	/// hangs up the watching session, and lets go of the engine.
+	#[tokio::test(flavor = "multi_thread")]
+	#[ignore = "needs a GPU device; run by just render-sw"]
+	async fn quitting_gives_up_a_go_live_still_dialing() {
+		let (relay, _routes, _config) = test_relay().await;
+		let dir = tempfile::tempdir().unwrap();
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
+		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
+		let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
+			.await
+			.expect("the studio starts");
+		engine.watch(std::slice::from_ref(&relay));
+		let watched = engine.watching.lock().unwrap()[0].link.monitor.clone();
+
+		let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+		let destination = Destination {
+			relays: vec![Relay {
+				client: relay.client.clone(),
+				url: format!("https://{}/", silent.local_addr().unwrap()).parse().unwrap(),
+			}],
+			broadcast: "studio".into(),
+			on_demand: false,
+		};
+		let lifting = engine.clone();
+		// On a thread of its own, as GO LIVE runs it.
+		let runtime = tokio::runtime::Handle::current();
+		let going = tokio::task::spawn_blocking(move || runtime.block_on(lifting.go_live(destination)));
+		// Its first packet, so the dial is under way.
+		kio::clock::timeout(TIMEOUT, silent.recv_from(&mut [0; 2048]))
+			.await
+			.expect("the relay is dialed")
+			.unwrap();
+		assert_eq!(engine.on_air(), OnAir::Starting);
+
+		engine.stop();
+		kio::clock::timeout(TIMEOUT, engine.close())
+			.await
+			.expect("the studio closes");
+		assert_eq!(engine.on_air(), OnAir::Off);
+		assert!(engine.watched().is_empty(), "nothing is watched");
+		hung_up(&watched).await;
+		let refused = going.await.unwrap().expect_err("the go-live is given up");
+		assert_eq!(refused.to_string(), air::QUITTING);
+		engine.release().await.expect("nothing holds the engine");
+	}
+
+	/// The engine stopping at any stage of a go-live refuses it, before it
+	/// opens encoders or announces if it has yet to, and leaves nothing running.
+	#[tokio::test(flavor = "multi_thread")]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
+	async fn stopping_overtakes_a_go_live_at_any_stage() {
+		use air::Stage;
+		let all = [Stage::Dialed, Stage::Opened, Stage::Announced, Stage::Lifted];
+		// The stages each one still comes to: once announced, the stream is
+		// lifted whole and then taken down as ending it does.
+		let overtaken = [
+			(Stage::Dialed, &all[..1]),
+			(Stage::Opened, &all[..2]),
+			(Stage::Announced, &all[..]),
+			(Stage::Lifted, &all[..]),
+		];
+		let (relay, _routes, _config) = test_relay().await;
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
+		for (at, stages) in overtaken {
+			let dir = tempfile::tempdir().unwrap();
+			let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
+			let engine = start(gpu.clone(), Vec::new(), dir.path(), autosave, red_canvas())
+				.await
+				.expect("the studio starts");
+			let reached = Arc::new(Mutex::new(Vec::new()));
+			let (stopping, stages_reached) = (Arc::downgrade(&engine), reached.clone());
+			*engine.lifting.lock().unwrap() = Some(Box::new(move |stage| {
+				stages_reached.lock().unwrap().push(stage);
+				if stage == at {
+					stopping.upgrade().expect("the engine going live").stop();
+				}
+			}));
+			let destination = Destination {
+				relays: vec![relay.clone()],
+				broadcast: "studio".into(),
+				on_demand: false,
+			};
+			let refused = kio::clock::timeout(TIMEOUT, engine.go_live(destination))
+				.await
+				.expect("the go-live ends")
+				.expect_err("the engine stopped");
+			assert_eq!(refused.to_string(), air::QUITTING, "{at:?}");
+			assert_eq!(*reached.lock().unwrap(), stages, "{at:?}");
+
+			assert_eq!(engine.on_air(), OnAir::Off, "{at:?}");
+			assert_eq!(engine.aired(), None, "{at:?}");
+			assert!(engine.stats.grants.lock().unwrap().is_empty(), "{at:?}");
+			assert_eq!(engine.stats.sessions.open(), 0, "{at:?}");
+			assert!(engine.on_air_program.borrow().is_none(), "{at:?}");
+			kio::clock::timeout(TIMEOUT, engine.close())
+				.await
+				.expect("the studio closes");
+			// The stream's audio and its encode threads each hold these.
+			let stats = Arc::downgrade(&engine.stats);
+			engine.release().await.expect("nothing holds the engine");
+			assert_eq!(stats.strong_count(), 0, "{at:?} leaves something running");
+		}
+	}
+
+	/// A source that never ends uses up only its own share of the close: the
+	/// watching sessions are still hung up.
+	#[tokio::test(flavor = "multi_thread")]
+	#[ignore = "needs a GPU device; run by just render-sw"]
+	async fn a_stuck_source_does_not_keep_the_watching_sessions() {
+		let (relay, _routes, _config) = test_relay().await;
+		let dir = tempfile::tempdir().unwrap();
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
+		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
+		let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
+			.await
+			.expect("the studio starts");
+		engine.watch(&[relay]);
+		let watched = engine.watching.lock().unwrap()[0].link.monitor.clone();
+		let (_stuck, ended) = tokio::sync::oneshot::channel();
+		engine.running.lock().unwrap().push(ended);
+		engine.stop();
+		kio::clock::timeout(TIMEOUT, engine.close())
+			.await
+			.expect("the studio closes");
+		assert!(engine.watched().is_empty(), "nothing is watched");
+		hung_up(&watched).await;
+	}
+
+	/// The engine stopping gives up the wait for an encoder check, and a show
+	/// that is closing or stopped follows no relays.
+	#[tokio::test(flavor = "multi_thread")]
+	#[ignore = "needs a GPU device; run by just render-sw"]
+	async fn stopping_gives_up_the_encoder_check_and_the_follow() {
+		let dir = tempfile::tempdir().unwrap();
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
+		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
+		let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
+			.await
+			.expect("the studio starts");
+		let stream = crate::stream::Stream::load(
+			&dir.path().join("show.toml"),
+			Default::default(),
+			Default::default(),
+			Default::default(),
+			crate::stream::Credentials::memory(),
+		)
+		.unwrap();
+		let runtime = tokio::runtime::Handle::current();
+		let controls = Arc::new(crate::controls::Controls::new(engine.clone(), stream, runtime));
+
+		controls.reserve_close().expect("a close is admitted off air");
+		assert!(controls.follow_relays().is_none(), "no follow while closing");
+		controls.release_close();
+		let follow = controls.follow_relays().expect("a show left open follows again");
+		tokio::task::spawn_blocking(|| follow.join()).await.unwrap().unwrap();
+
+		let _probing = controls.probing().expect("a check is admitted off air");
+		{
+			let mut waiting = std::pin::pin!(controls.probed());
+			tokio::select! {
+				biased;
+				_ = &mut waiting => panic!("the check still runs"),
+				() = std::future::ready(()) => {}
+			}
+			engine.stop();
+			let refused = waiting.await.expect_err("the wait is given up");
+			assert_eq!(refused.to_string(), air::QUITTING);
+		}
+		assert!(controls.follow_relays().is_none(), "no follow once stopped");
+		drop(controls);
+		kio::clock::timeout(TIMEOUT, engine.close())
+			.await
+			.expect("the studio closes");
+		engine.release().await.expect("nothing holds the engine");
 	}
 
 	/// A go-live, from a hotkey as from GO LIVE, waits out an encoder check

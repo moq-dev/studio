@@ -15,6 +15,9 @@ use super::*;
 /// The longest going live waits for a relay to take the session.
 const DIAL: Duration = Duration::from_secs(15);
 
+/// Why a go-live the engine's [stop](Engine::stop) overtook failed.
+pub(crate) const QUITTING: &str = "the studio is quitting";
+
 /// The portrait picture's renditions' catalog preference: below the
 /// landscape ones, the show's main format, as a secondary orientation ranks.
 const PORTRAIT_PREFERENCE: i32 = -1;
@@ -109,8 +112,32 @@ pub(super) struct Air {
 impl Drop for Air {
 	fn drop(&mut self) {
 		self.publication.broadcast().close();
+		// Already over once landed. Otherwise its end was cut short, such as by
+		// quitting's bound, and nothing is left to wait for either.
+		self.audio.abort();
+		for connection in &self.connections {
+			connection.abort(moq_net::Error::Session(moq_net::SessionError::Cancel));
+		}
 	}
 }
+
+/// How far a go-live has come, where a test can stop the studio.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Stage {
+	/// A relay took the session.
+	Dialed,
+	/// The program's encoders opened.
+	Opened,
+	/// The broadcast is announced.
+	Announced,
+	/// Everything started, short of the engine saying it is live.
+	Lifted,
+}
+
+/// Called at each [`Stage`] of a go-live.
+#[cfg(test)]
+pub(super) type Lifting = Box<dyn FnMut(Stage) + Send>;
 
 /// What the program clock feeds while on air.
 pub(super) struct Lines {
@@ -297,6 +324,9 @@ impl Engine {
 	/// follows the audio scene on program, and guests' return feeds show the
 	/// program from now on.
 	///
+	/// Fails if the engine [stops](Self::stop) first, giving up a dial and
+	/// taking down whatever has started.
+	///
 	/// Call inside the tokio runtime that serves the relay connections.
 	pub async fn go_live(&self, destination: Destination) -> anyhow::Result<()> {
 		{
@@ -307,20 +337,40 @@ impl Engine {
 				Slot::Live(_) => anyhow::bail!("already live"),
 				Slot::Ending => anyhow::bail!("the last stream is still ending"),
 			}
-			anyhow::ensure!(!*self.stopped.borrow(), "the studio is quitting");
+			anyhow::ensure!(!self.is_stopped(), QUITTING);
 			self.set_air(&mut slot, Slot::Starting);
 		}
 		let lifted = self.lift(destination).await;
-		let mut slot = self.air.lock().unwrap();
-		match lifted {
-			Ok(air) => {
-				self.set_air(&mut slot, Slot::Live(Box::new(air)));
-				Ok(())
+		let overtaken = {
+			let mut slot = self.air.lock().unwrap();
+			match lifted {
+				Ok(air) if !self.is_stopped() => {
+					self.set_air(&mut slot, Slot::Live(Box::new(air)));
+					return Ok(());
+				}
+				// Ending rather than off until it is down, which a close waits
+				// out.
+				Ok(air) => {
+					self.set_air(&mut slot, Slot::Ending);
+					air
+				}
+				Err(err) => {
+					self.set_air(&mut slot, Slot::Off);
+					return Err(err);
+				}
 			}
-			Err(err) => {
-				self.set_air(&mut slot, Slot::Off);
-				Err(err)
-			}
+		};
+		if let Err(err) = self.take_down(overtaken).await {
+			tracing::warn!(error = format!("{err:#}"), "quitting cut a stream going live");
+		}
+		anyhow::bail!(QUITTING)
+	}
+
+	/// Tell the test driving this go-live it has come to `stage`.
+	#[cfg(test)]
+	fn reached(&self, stage: Stage) {
+		if let Some(lifting) = &mut *self.lifting.lock().unwrap() {
+			lifting(stage);
 		}
 	}
 
@@ -336,7 +386,11 @@ impl Engine {
 			moq_net::Path::new(broadcast.as_str()).with_context(|| format!("cannot publish at `{broadcast}`"))?;
 		let origin = moq_tokio::origin::spawn();
 		let (connections, links) = publish(relays, &origin, &path);
-		dial(&connections, &links).await?;
+		dial(&connections, &links, self.stopped_changes()).await?;
+		#[cfg(test)]
+		self.reached(Stage::Dialed);
+		// Before the encoders, whose opening nothing cuts short.
+		anyhow::ensure!(!self.is_stopped(), QUITTING);
 
 		// Each track reserves its ceiling on the first relay's estimate, which
 		// that connection then probes to fund: the bandwidth the stream is
@@ -375,6 +429,8 @@ impl Engine {
 		let ladder = renditions.open(canvas).await;
 		let ladder = ladder.inspect_err(|err| self.stats.video.fail(format!("{err:#}")))?;
 		let main = Line::new(renditions, canvas, Some(ladder), true);
+		#[cfg(test)]
+		self.reached(Stage::Opened);
 
 		let (input, options) = audio_options();
 		let rate = input.sample_rate;
@@ -391,12 +447,18 @@ impl Engine {
 		// One identity on every relay, so a viewer moving between them resumes
 		// mid-group rather than restarting.
 		let instance = publication.identity();
-		if let Err(err) = publication.announce() {
+		let announced = match self.is_stopped() {
+			true => Err(anyhow::anyhow!(QUITTING)),
+			false => publication.announce().context("cannot announce the broadcast"),
+		};
+		if let Err(err) = announced {
 			// Taken back, as ending does, before saying why.
 			self.stats.grants.lock().unwrap().remove(&audio_track);
-			drop(main.end());
-			return Err(err).context("cannot announce the broadcast");
+			main.end().join();
+			return Err(err);
 		}
+		#[cfg(test)]
+		self.reached(Stage::Announced);
 
 		let publisher = health::Publisher {
 			observer: hang::health::Observer::new(path.clone(), Some(instance)),
@@ -428,22 +490,27 @@ impl Engine {
 		});
 
 		let lines = Lines { main, portrait: None };
-		{
+		let unfed = {
 			let mut handoff = self.handoff.lock().unwrap();
-			if handoff.closed {
-				drop(handoff);
-				// The program clock stopped meanwhile, so nothing will feed them.
-				for ended in lines.end() {
-					ended.join();
+			match handoff.closed {
+				true => Some(lines),
+				false => {
+					handoff.start = Some(lines);
+					None
 				}
-				anyhow::bail!("the studio is quitting");
 			}
-			handoff.start = Some(lines);
+		};
+		// The program clock closes it only once the engine stops, so nothing
+		// will feed them, and `go_live` takes the rest down.
+		for ended in unfed.map(Lines::end).into_iter().flatten() {
+			ended.join();
 		}
 		self.on_air_program
 			.send_replace(Some(publication.broadcast().consume()));
 		*self.sampler.lock().unwrap() = health::Sampler::new(Some(publisher));
 
+		#[cfg(test)]
+		self.reached(Stage::Lifted);
 		Ok(Air {
 			live: Live {
 				path: path.to_string(),
@@ -490,6 +557,11 @@ impl Engine {
 			});
 			air
 		};
+		self.take_down(*air).await
+	}
+
+	/// Take `air` off air, whose slot is [`Slot::Ending`] until it is.
+	async fn take_down(&self, air: Air) -> anyhow::Result<()> {
 		let ending = {
 			let mut handoff = self.handoff.lock().unwrap();
 			match handoff.closed {
@@ -508,7 +580,7 @@ impl Engine {
 			Some(ending) => ending.await.unwrap_or_default(),
 			None => Ending::default(),
 		};
-		let landed = self.land(*air, ending).await;
+		let landed = self.land(air, ending).await;
 		let mut slot = self.air.lock().unwrap();
 		self.set_air(&mut slot, Slot::Off);
 		landed
@@ -644,9 +716,13 @@ impl Engine {
 }
 
 /// Wait until any of `connections` has a session, or fail with why the first
-/// one could not, within [`DIAL`]. A connection's first dial is not retried:
-/// only a session that was established reconnects.
-async fn dial(connections: &[moq_tokio::Connecting], links: &[health::Link]) -> anyhow::Result<()> {
+/// one could not, within [`DIAL`], or once `stopped` is set. A connection's
+/// first dial is not retried: only a session that was established reconnects.
+async fn dial(
+	connections: &[moq_tokio::Connecting],
+	links: &[health::Link],
+	mut stopped: tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<()> {
 	let mut dialing: tokio::task::JoinSet<(usize, anyhow::Result<()>)> = tokio::task::JoinSet::new();
 	for (index, connection) in connections.iter().enumerate() {
 		let connection = connection.clone();
@@ -666,7 +742,11 @@ async fn dial(connections: &[moq_tokio::Connecting], links: &[health::Link]) -> 
 		}
 		false
 	};
-	let connected = kio::clock::timeout(DIAL, first).await;
+	let connected = tokio::select! {
+		biased;
+		_ = stopped.wait_for(|stopped| *stopped) => anyhow::bail!(QUITTING),
+		connected = kio::clock::timeout(DIAL, first) => connected,
+	};
 	match connected {
 		Ok(true) => Ok(()),
 		Ok(false) => {
@@ -720,6 +800,86 @@ pub fn endpoint(url: &url::Url) -> String {
 mod tests {
 	use super::*;
 
+	/// Dial a relay that never answers, from a socket the caller holds.
+	fn unanswered(
+		origin: &moq_net::origin::Producer,
+	) -> (std::net::UdpSocket, Vec<moq_tokio::Connecting>, Vec<health::Link>) {
+		moq_tokio::crypto::install_default();
+		let client = moq_tokio::connect::Config::default()
+			.init(Default::default())
+			.expect("client");
+		let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+		let url = format!("https://{}/", silent.local_addr().unwrap()).parse().unwrap();
+		let path = moq_net::Path::new("studio").unwrap();
+		let (connections, links) = publish(vec![Relay { client, url }], origin, &path);
+		(silent, connections, links)
+	}
+
+	/// The engine stopping gives up a dial under way, and one not begun yet,
+	/// rather than waiting out its bound: time is paused, so a dial that
+	/// ignored it would run to its own error.
+	#[tokio::test(start_paused = true)]
+	async fn stopping_gives_up_the_dial() {
+		let origin = moq_tokio::origin::spawn();
+		let (_silent, connections, links) = unanswered(&origin);
+		let stopped = tokio::sync::watch::Sender::new(false);
+		{
+			let mut dialing = std::pin::pin!(dial(&connections, &links, stopped.subscribe()));
+			tokio::select! {
+				biased;
+				_ = &mut dialing => panic!("nothing answers"),
+				() = std::future::ready(()) => {}
+			}
+			stopped.send_replace(true);
+			let err = dialing.await.expect_err("the dial is given up");
+			assert_eq!(err.to_string(), QUITTING);
+		}
+		let err = dial(&connections, &links, stopped.subscribe()).await;
+		assert_eq!(err.expect_err("nothing is dialed").to_string(), QUITTING);
+	}
+
+	/// A stream whose end is cut short, such as by quitting's bound, leaves
+	/// neither its audio nor a session running, whoever else holds one.
+	#[tokio::test]
+	async fn a_dropped_stream_leaves_nothing_running() {
+		const TIMEOUT: Duration = Duration::from_secs(10);
+		let origin = moq_tokio::origin::spawn();
+		let (_silent, connections, _links) = unanswered(&origin);
+		let held = connections[0].clone();
+		let publication = origin
+			.route("studio", moq_net::origin::RouteOptions::hidden())
+			.expect("the broadcast");
+		let mut broadcast = publication.broadcast().clone();
+		let config = moq_mux::catalog::Config::default().with_catalog(Default::default());
+		let catalog = moq_scene::publish::Catalog::new(&mut broadcast, config).expect("the catalog");
+		let track = broadcast.create_track("audio", None).expect("the audio's track");
+		let (running, ended) = tokio::sync::oneshot::channel::<()>();
+		let air = Air {
+			live: Live {
+				path: "studio".into(),
+				on_demand: false,
+				since: kio::clock::now(),
+				relays: Vec::new(),
+			},
+			_audio_grant: held.allocator().reserve(&track.demand(), AUDIO_BITRATE),
+			connections,
+			publication,
+			catalog,
+			audio_stop: tokio::sync::oneshot::channel().0,
+			audio: tokio::spawn(async move {
+				let _running = running;
+				std::future::pending().await
+			}),
+			audio_track: "audio".into(),
+			_origin: origin,
+		};
+		drop(air);
+		let ended = kio::clock::timeout(TIMEOUT, ended).await;
+		assert!(ended.expect("the audio ends").is_err());
+		let stopped = kio::clock::timeout(TIMEOUT, held).await;
+		assert!(stopped.expect("the session ends").is_err());
+	}
+
 	/// When no relay takes the session in time, the error names why each
 	/// one did not: a relay whose loop already gave up keeps the reason it
 	/// gave up with, beside the one that never answered, rather than reading
@@ -742,9 +902,12 @@ mod tests {
 			},
 			Relay { client, url: failover },
 		];
+		let running = tokio::sync::watch::Sender::new(false);
 		let origin = moq_tokio::origin::spawn();
 		let (connections, links) = publish(relays, &origin, &moq_net::Path::new("studio").unwrap());
-		let err = dial(&connections, &links).await.expect_err("no relay answers");
+		let err = dial(&connections, &links, running.subscribe())
+			.await
+			.expect_err("no relay answers");
 		let err = format!("{err:#}");
 		assert!(err.contains("no relay took the session"), "{err}");
 		assert!(
@@ -782,9 +945,10 @@ mod tests {
 			},
 			Relay { client, url: failover },
 		];
+		let running = tokio::sync::watch::Sender::new(false);
 		let origin = moq_tokio::origin::spawn();
 		let (connections, links) = publish(relays, &origin, &moq_net::Path::new("studio").unwrap());
-		kio::clock::timeout(TIMEOUT, dial(&connections, &links))
+		kio::clock::timeout(TIMEOUT, dial(&connections, &links, running.subscribe()))
 			.await
 			.expect("the dial settles")
 			.expect("the primary takes the session");
