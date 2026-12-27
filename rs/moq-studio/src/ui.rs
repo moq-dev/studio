@@ -765,7 +765,7 @@ impl Studio {
 		}
 		panels.begin_input(ui.ctx());
 		panels.dropping.follow(ui.ctx(), frame);
-		panels.shortcuts(ui.ctx());
+		panels.shortcuts(ui.ctx(), frame);
 		panels.drops_read();
 		panels.staged = false;
 		// Add opened this frame from another page, as the palette's Add a
@@ -1236,7 +1236,7 @@ fn clip(ctx: &egui::Context, state: &State, item: &Item) -> anyhow::Result<Strin
 
 impl Panels {
 	/// The keyboard shortcuts, and the clipboard.
-	fn shortcuts(&mut self, ctx: &egui::Context) {
+	fn shortcuts(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
 		// Drain the window's paste notification even if another owner took
 		// its text, so a paste cannot arrive in the workspace a frame late.
 		let pasted = self.keyboard.as_ref().and_then(hotkeys::Keyboard::pasted);
@@ -1281,10 +1281,10 @@ impl Panels {
 			None => ctx.pointer_latest_pos(),
 		};
 		let other = menu.is_some_and(|(_, other)| other);
-		match paste {
-			Some(text) => self.paste(&text, at),
-			None if pressed || other => self.dropping.paste_clipboard(at),
-			None => {}
+		if (paste.is_some() || pressed || other)
+			&& let Some(clip) = self.dropping.paste(frame, paste.as_deref(), at)
+		{
+			self.paste(clip);
 		}
 	}
 
@@ -1417,21 +1417,8 @@ impl Panels {
 	}
 
 	/// Paste layers into the selected layer's list, or the scene on program,
-	/// or filters onto the selected layer; or files or a web address at `at`
-	/// on screen, as if dropped there. Other text may name what the clipboard
-	/// holds beside it, as macOS Finder names copied files, so the clipboard's
-	/// files or picture are pasted instead.
-	fn paste(&mut self, text: &str, at: Option<egui::Pos2>) {
-		if let Some(arrivals) = drop::Arrival::of_text(text) {
-			for arrival in arrivals {
-				self.dropping.arrive(arrival, at);
-			}
-			return;
-		}
-		let Ok(clip) = Clip::from_toml(text) else {
-			self.dropping.paste_clipboard(at);
-			return;
-		};
+	/// or filters onto the selected layer.
+	fn paste(&mut self, clip: Clip) {
 		let engine = self.engine.clone();
 		let mut state = engine.state.lock().unwrap();
 		self.follow_reloads(&state);
@@ -2359,7 +2346,7 @@ impl Devices {
 			self.start(runtime, true);
 			return Ok(());
 		}
-		crate::open::open(std::path::Path::new(&privacy.pane()))
+		crate::open::open_url(&privacy.pane())
 	}
 
 	/// List afresh as the window comes back to the front once what macOS

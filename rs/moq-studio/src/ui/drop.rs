@@ -203,17 +203,29 @@ impl Dropping {
 		self.arrived.push((arrival, at));
 	}
 
-	/// Paste what the clipboard holds besides text at `at` on screen: the
-	/// files of a file list, as Windows Explorer and macOS Finder copy them,
-	/// or else a picture. Read here, with nothing locked, as egui reads the
-	/// clipboard's text.
-	pub(super) fn paste_clipboard(&mut self, at: Option<egui::Pos2>) {
+	/// Queue files or a page and return any Studio clip for the editor.
+	/// Finder can supply plain text alongside a file list. Only a native
+	/// window can ask the desktop for that list or a picture.
+	pub(super) fn paste(&mut self, frame: &eframe::Frame, text: Option<&str>, at: Option<egui::Pos2>) -> Option<Clip> {
+		use raw_window_handle::HasWindowHandle;
+
+		if let Some(text) = text {
+			if let Some(arrivals) = Arrival::of_text(text) {
+				self.arrived.extend(arrivals.into_iter().map(|arrival| (arrival, at)));
+				return None;
+			}
+			if let Ok(clip) = Clip::from_toml(text) {
+				return Some(clip);
+			}
+		}
+		frame.window_handle().ok()?;
 		match clipboard_files() {
 			Some(files) => self
 				.arrived
 				.extend(files.into_iter().map(|path| (Arrival::File(path), at))),
 			None => self.arrived.push((Arrival::Clipboard, at)),
 		}
+		None
 	}
 
 	/// Take this frame's arrivals, and whether they are several files, which
@@ -1012,6 +1024,9 @@ fn chip(ui: &Ui, painter: &egui::Painter, at: egui::Pos2, text: &str, icon: Icon
 	icon.paint(ui, icon_rect, 14.0, color);
 	painter.galley(rect.min + egui::vec2(28.0, 6.0), galley, kit::TEXT);
 }
+
+#[cfg(test)]
+mod test;
 
 #[cfg(test)]
 mod tests {

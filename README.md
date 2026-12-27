@@ -627,7 +627,7 @@ closes it.
 | --- | --- |
 | Show | Pick the canvas size as 720p, 1080p, 1440p, or 4K, with the upload each wants, or **Custom** for exact numbers, and the frame rate as 30, 60, or **Custom**. With **Both formats** on, pick the format, landscape or portrait, which swaps the canvas's sides, and **Both at once**, which sends a portrait picture beside a landscape one (see [Both formats at once](#both-formats-at-once)), the canvas size then covering both pictures. Saved in the scene file, and undone like any edit. |
 | Destinations | Set the relay, its token, and the broadcast's name, add [RTMP and WHIP servers](#more-destinations), and under **Advanced** the failover relay and on demand (see [Destinations](#destinations)), and turn the program's [virtual camera](#virtual-camera) on. |
-| Recording | Change or open the recordings folder, and pick the picture a recording holds, and its audio scene with **Audio scenes & routes** on, and whether each source records a file of its own too (see [Recording](#recording)). |
+| Recording | Change or open the recordings folder (Open accepts only a directory), and pick the picture a recording holds, and its audio scene with **Audio scenes & routes** on, and whether each source records a file of its own too (see [Recording](#recording)). |
 | Hotkeys | Bind keys to go live, end the stream, cut to safety, record, take scenes, and mute sounds (see [Hotkeys](#hotkeys)). |
 | Guests | With **Guest rooms** on, set the room guests join, its key, the join page, and how long a link lasts (see [Guests](#guests)). |
 
@@ -1728,8 +1728,9 @@ with no window, drawing off-screen on the GPU at 1440x900, for CI or a
 machine with no display. Without a scene file, it opens the latest show in
 the app's storage, or a new one, as a first launch would; it neither reads
 nor changes the window's recent shows, so name the scene file to be sure
-which show it opens. Its clipboard text is its own: what it copies, it
-pastes, and the desktop's clipboard text is neither read nor replaced.
+which show it opens. Its clipboard holds only text copied during this run.
+Pasting never reads text, files, or pictures from the desktop clipboard,
+and copying leaves the desktop clipboard untouched.
 
 `moq-studio ctl --socket <socket> <command>` sends one command and prints the
 answer:

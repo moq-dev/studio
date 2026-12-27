@@ -1,56 +1,98 @@
-//! Opens a folder or a file as the system opens it.
+//! Open the recording directory or a macOS System Settings pane.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// Open `path`, a folder or a recording: a folder in the file manager, a
-/// recording in the video player. On macOS, a URL opens a pane of System
-/// Settings.
+use anyhow::Context;
+
+/// A recording directory can come from a show. Never hand a file or a
+/// relative argument (possibly an option) to the desktop.
+pub fn open_dir(path: &Path) -> anyhow::Result<()> {
+	directory(path)
+		.and_then(|dir| explore(&dir))
+		.with_context(|| format!("cannot open {}", path.display()))
+}
+
+fn directory(path: &Path) -> anyhow::Result<PathBuf> {
+	let path = std::path::absolute(path)?;
+	anyhow::ensure!(std::fs::metadata(&path)?.is_dir(), "not a directory");
+	Ok(path)
+}
+
+/// Only Studio's privacy panes can go through the URL opener.
+pub fn open_url(url: &str) -> anyhow::Result<()> {
+	anyhow::ensure!(
+		url.starts_with("x-apple.systempreferences:"),
+		"expected a System Settings URL"
+	);
+	#[cfg(target_os = "macos")]
+	return launch("open", url.as_ref());
+	#[cfg(not(target_os = "macos"))]
+	anyhow::bail!("System Settings is only available on macOS")
+}
+
 #[cfg(not(windows))]
-pub fn open(path: &Path) -> anyhow::Result<()> {
-	let program = match cfg!(target_os = "macos") {
-		true => "open",
-		false => "xdg-open",
-	};
+fn explore(dir: &Path) -> anyhow::Result<()> {
+	let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+	// xdg-open does not accept --. The absolute path begins with /.
+	launch(program, dir.as_os_str())
+}
+
+#[cfg(not(windows))]
+fn launch(program: &str, arg: &std::ffi::OsStr) -> anyhow::Result<()> {
 	let mut child = std::process::Command::new(program)
-		.arg(path)
+		.arg(arg)
 		.spawn()
-		.map_err(|err| anyhow::anyhow!("cannot run {program} to open {}: {err}", path.display()))?;
-	// Reaped once it exits, so it leaves no zombie.
+		.with_context(|| format!("cannot run {program}"))?;
+	// Reap the child so it leaves no zombie.
 	std::thread::spawn(move || child.wait());
 	Ok(())
 }
 
-/// Open `path`, a folder or a recording: a folder in the file manager, a
-/// recording in the video player. Asks the shell rather than `explorer`, which
-/// opens Documents instead of a path it cannot parse.
 #[cfg(windows)]
-pub fn open(path: &Path) -> anyhow::Result<()> {
+fn explore(dir: &Path) -> anyhow::Result<()> {
 	use std::os::windows::ffi::OsStrExt;
 
-	use anyhow::Context;
 	use windows_sys::Win32::UI::Shell::ShellExecuteW;
 	use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-	// The shell looks for a relative path on `PATH` too.
-	let absolute = std::path::absolute(path).with_context(|| format!("cannot open {}", path.display()))?;
-	let file = shell_path(absolute.as_os_str().encode_wide());
+	let file = shell_path(dir.as_os_str().encode_wide());
+	// Request the folder verb even if the directory changes after the check.
 	// SAFETY: both strings end in a null and outlive the call, and every other
 	// pointer may be null.
 	let opened = unsafe {
 		ShellExecuteW(
 			std::ptr::null_mut(),
-			windows_sys::w!("open"),
+			windows_sys::w!("explore"),
 			file.as_ptr(),
 			std::ptr::null(),
 			std::ptr::null(),
 			SW_SHOWNORMAL,
 		)
 	};
-	// Not a handle: over 32 on success, by its documentation.
-	if opened as usize <= 32 {
-		return Err(std::io::Error::last_os_error()).with_context(|| format!("cannot open {}", path.display()));
-	}
-	Ok(())
+	shell_result(opened as isize)
+}
+
+/// ShellExecuteW returns an INT_PTR. Its SE_ERR_* codes overlap unrelated
+/// Win32 errors, so neither GetLastError nor FormatMessage can decode them.
+#[cfg(any(windows, test))]
+fn shell_result(code: isize) -> anyhow::Result<()> {
+	let why = match code {
+		33.. => return Ok(()),
+		0 | 8 => "out of memory or resources",
+		2 => "file not found",
+		3 => "path not found",
+		5 => "access denied",
+		11 => "invalid executable format",
+		26 => "sharing violation",
+		27 => "incomplete file association",
+		28 => "DDE request timed out",
+		29 => "DDE request failed",
+		30 => "DDE is busy",
+		31 => "no application associated with this operation",
+		32 => "required DLL not found",
+		_ => "unknown shell error",
+	};
+	anyhow::bail!("ShellExecuteW failed ({code}): {why}")
 }
 
 /// The absolute path `path`, in UTF-16, as `ShellExecuteW` takes it: ending in
@@ -82,44 +124,4 @@ fn shell_path(path: impl Iterator<Item = u16>) -> Vec<u16> {
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-
-	fn prepared(path: &str) -> String {
-		let mut path = shell_path(path.encode_utf16());
-		assert_eq!(path.pop(), Some(0), "ends in a null");
-		String::from_utf16(&path).unwrap()
-	}
-
-	#[test]
-	fn the_shell_gets_plain_paths() {
-		for (path, expected) in [
-			(r"C:\Videos\a, b", r"C:\Videos\a, b"),
-			("C:/Videos/día", r"C:\Videos\día"),
-			(r"\\?\C:\Videos", r"C:\Videos"),
-			(r"\\?\C:\Videos/show", r"C:\Videos\show"),
-			(r"\\server\share\show", r"\\server\share\show"),
-			(r"\\?\UNC\server\share\show", r"\\server\share\show"),
-			(r"\\?\Volume{4c1b02c1}\show", r"\\?\Volume{4c1b02c1}\show"),
-		] {
-			assert_eq!(prepared(path), expected, "{path}");
-		}
-	}
-
-	/// Without the prefix, a path holds at most 259 units before its null.
-	#[test]
-	fn a_long_path_keeps_its_prefix() {
-		let fits = format!(r"C:\{}", "a".repeat(256));
-		assert_eq!(prepared(&format!(r"\\?\{fits}")), fits);
-		let long = format!(r"\\?\{fits}a");
-		assert_eq!(prepared(&long), long);
-	}
-
-	#[cfg(windows)]
-	#[test]
-	fn a_missing_folder_fails() {
-		let dir = tempfile::tempdir().unwrap();
-		let err = open(&dir.path().join("missing")).unwrap_err();
-		assert!(format!("{err:#}").contains("missing"), "{err:#}");
-	}
-}
+mod test;

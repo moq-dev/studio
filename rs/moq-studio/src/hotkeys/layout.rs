@@ -20,10 +20,13 @@ impl Foreground {
 	/// the keys register again. Windows says nothing to an app whose window
 	/// is not the one changing layout, so it is read a few times a second.
 	pub fn new(ctx: egui::Context, runtime: &tokio::runtime::Handle) -> Self {
-		use std::sync::atomic::{AtomicIsize, Ordering};
+		use std::sync::atomic::AtomicIsize;
 		use std::sync::{Arc, Weak};
 
-		let used = foreground();
+		let used = match foreground() {
+			0 => thread_layout(),
+			layout => layout,
+		};
 		let seen = Arc::new(AtomicIsize::new(used));
 		let watching: Weak<AtomicIsize> = Arc::downgrade(&seen);
 		runtime.spawn(async move {
@@ -33,8 +36,7 @@ impl Foreground {
 				let Some(seen) = watching.upgrade() else {
 					return;
 				};
-				let now = foreground();
-				if seen.swap(now, Ordering::Relaxed) != now {
+				if observe(&seen, foreground()) {
 					ctx.request_repaint();
 				}
 			}
@@ -71,12 +73,28 @@ fn foreground() -> isize {
 	use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
 	use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-	// SAFETY: plain reads with no pointers kept; a null thread id, with no
-	// foreground window, reads this thread's layout, which the system's is.
+	// SAFETY: plain reads with no pointers kept. Avoid asking for thread
+	// zero (the caller) when the foreground window itself disappears.
 	unsafe {
 		let thread = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
+		if thread == 0 {
+			return 0;
+		}
 		GetKeyboardLayout(thread) as isize
 	}
+}
+
+/// Some foreground threads have no readable layout. Leave our last
+/// registrations alone until a real change can be observed.
+fn observe(seen: &std::sync::atomic::AtomicIsize, now: isize) -> bool {
+	now != 0 && seen.swap(now, std::sync::atomic::Ordering::Relaxed) != now
+}
+
+#[cfg(windows)]
+fn thread_layout() -> isize {
+	use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
+	// SAFETY: zero asks for the current thread's layout and needs no pointer.
+	unsafe { GetKeyboardLayout(0) as isize }
 }
 
 /// Whether the layout picks the virtual key of `key`: the keys that type
@@ -138,34 +156,4 @@ pub fn relabeled(key: KeyCode) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-
-	/// Some of Microsoft's German layout (kbdgr.h), by scancode: Z and Y
-	/// swap, `#` is VK_OEM_2, and ö is VK_OEM_3. The digit row keeps US
-	/// virtual keys.
-	fn german_vk(scancode: u32) -> u32 {
-		match scancode {
-			0x08 => 0x37,
-			0x15 => 0x5a,
-			0x2c => 0x59,
-			0x2b => 0xbf,
-			0x27 => 0xc0,
-			other => panic!("no German virtual key for {other:#x} in this test"),
-		}
-	}
-
-	#[test]
-	fn windows_registers_what_the_layout_puts_there() {
-		let windows = german_vk;
-		// Shift+7 types `/` on German, which is Shift and VK_7, not VK_OEM_2.
-		assert_eq!(windows(0x08), 0x37);
-		// The key a US keyboard has Y on.
-		assert_eq!(windows(0x15), 0x5a);
-		assert_eq!(windows(0x2b), 0xbf);
-		assert_eq!(windows(0x27), 0xc0);
-		// The keypad keeps its virtual keys whatever the layout.
-		assert!(relabeled(KeyCode::Digit1));
-		assert!(!relabeled(KeyCode::Numpad1));
-	}
-}
+mod test;

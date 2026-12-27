@@ -118,15 +118,11 @@ pub fn ask_for_screen() {
 /// What macOS withholds, read without having it ask.
 #[cfg(all(target_os = "macos", feature = "capture"))]
 pub fn blocked() -> Vec<Privacy> {
-	use objc2_av_foundation::{
-		AVAuthorizationStatus, AVCaptureDevice, AVMediaType, AVMediaTypeAudio, AVMediaTypeVideo,
-	};
+	use objc2_av_foundation::{AVCaptureDevice, AVMediaType, AVMediaTypeAudio, AVMediaTypeVideo};
 
 	let refused = |media: Option<&AVMediaType>| {
 		// SAFETY: the two media types this method takes are all it is given.
-		media.is_some_and(|media| unsafe {
-			AVCaptureDevice::authorizationStatusForMediaType(media) == AVAuthorizationStatus::Denied
-		})
+		media.is_some_and(|media| unsafe { withheld(AVCaptureDevice::authorizationStatusForMediaType(media)) })
 	};
 	// SAFETY: constants of the framework, set before any code runs.
 	let (video, audio) = unsafe { (AVMediaTypeVideo, AVMediaTypeAudio) };
@@ -141,6 +137,15 @@ pub fn blocked() -> Vec<Privacy> {
 		blocked.push(Privacy::Microphone);
 	}
 	blocked
+}
+
+#[cfg(all(target_os = "macos", feature = "capture"))]
+fn withheld(status: objc2_av_foundation::AVAuthorizationStatus) -> bool {
+	use objc2_av_foundation::AVAuthorizationStatus;
+	matches!(
+		status,
+		AVAuthorizationStatus::Denied | AVAuthorizationStatus::Restricted
+	)
 }
 
 /// Elsewhere nothing is withheld that a listing can tell.
@@ -207,20 +212,15 @@ async fn find() -> Listing {
 		size: None,
 	});
 	let (displays, windows) = screens(&blocked).await;
-	let mut audio = picks(moq_audio::capture::devices().await, |device| Pick {
+	let microphones = picks(moq_audio::capture::devices().await, |device| Pick {
 		name: format!("{} ({})", device.name, device.host),
 		source: Source::Microphone { id: Some(device.id) },
 		size: None,
 	});
-	if system_audio(std::env::consts::OS, cfg!(feature = "pipewire"))
-		&& let Ok(audio) = &mut audio
-	{
-		audio.push(Pick {
-			name: "System audio".into(),
-			source: Source::SystemAudio,
-			size: None,
-		});
-	}
+	let audio = with_system_audio(
+		microphones,
+		system_audio(std::env::consts::OS, cfg!(feature = "pipewire")),
+	);
 
 	Listing {
 		cameras,
@@ -229,6 +229,28 @@ async fn find() -> Listing {
 		audio,
 		blocked,
 	}
+}
+
+/// Include system audio even when microphone enumeration failed. The
+/// backends are independent, so one unavailable input must not hide the other.
+#[cfg(any(test, feature = "capture"))]
+fn with_system_audio(mut audio: Picks, offered: bool) -> Picks {
+	if !offered {
+		return audio;
+	}
+	let system = Pick {
+		name: "System audio".into(),
+		source: Source::SystemAudio,
+		size: None,
+	};
+	match &mut audio {
+		Ok(audio) => audio.push(system),
+		Err(error) => {
+			tracing::warn!(error = %error.message, "microphone enumeration failed");
+			audio = Ok(vec![system]);
+		}
+	}
+	audio
 }
 
 /// Whether a build for `os` can capture the system's sound: on Linux only

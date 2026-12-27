@@ -31,6 +31,7 @@ finish-args:
   - --unset-env=GBM_BACKENDS_PATH
   - --unset-env=LIBVA_DRIVERS_PATH
   - --unset-env=VK_IMPLICIT_LAYER_PATH
+  - --unset-env=VK_DRIVER_FILES
 modules:
   - name: moq-studio
     buildsystem: simple

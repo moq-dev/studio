@@ -60,6 +60,16 @@ fn system_audio_is_offered_where_it_can_be_captured() {
 		assert_eq!(system_audio("linux", pipewire), pipewire);
 		assert!(!system_audio("freebsd", pipewire));
 	}
+	let error = || Err(Error::retryable("microphones unavailable"));
+	assert_eq!(
+		with_system_audio(error(), false).unwrap_err().message,
+		"microphones unavailable"
+	);
+	let failed = with_system_audio(error(), true).unwrap();
+	assert_eq!(failed.len(), 1);
+	assert_eq!(failed[0].source, Source::SystemAudio);
+	let kept = with_system_audio(Ok(vec![]), true).unwrap();
+	assert_eq!(kept.len(), 1);
 }
 
 /// The studio hears another program and never its own speakers: it listens to
@@ -191,4 +201,14 @@ async fn system_audio_hears_other_programs_but_not_the_monitor() {
 	assert_eq!(status, moq_scene::source::Status::Live, "still listening");
 	assert_eq!(engine.listening(), Some((scene, None)), "still playing");
 	crate::engine::tests::shutdown_engine(engine).await;
+}
+
+#[cfg(all(target_os = "macos", feature = "capture"))]
+#[test]
+fn blocked_includes_restrictions_but_not_an_unanswered_prompt() {
+	use objc2_av_foundation::AVAuthorizationStatus as Status;
+	assert!(withheld(Status::Restricted));
+	assert!(withheld(Status::Denied));
+	assert!(!withheld(Status::NotDetermined));
+	assert!(!withheld(Status::Authorized));
 }

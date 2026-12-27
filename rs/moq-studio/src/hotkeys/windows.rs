@@ -2,6 +2,9 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::ptr;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 
@@ -9,7 +12,6 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 
 use super::Binding;
 
-const COMMAND_MESSAGE: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 1;
 const MAX_HOTKEY_ID: i32 = 0xBFFF;
 
 type RegisterHotKeyFn = unsafe extern "system" fn(windows_sys::Win32::Foundation::HWND, i32, u32, u32) -> i32;
@@ -47,6 +49,8 @@ enum Command {
 /// The system's hotkeys, registered on a dedicated Win32 message thread.
 pub struct Native {
 	commands: Sender<Command>,
+	wake: Arc<OwnedHandle>,
+	#[cfg(test)]
 	hwnd: usize,
 	thread: Option<JoinHandle<()>>,
 	layout: super::layout::Foreground,
@@ -66,13 +70,24 @@ impl Native {
 		fire: Sender<Binding>,
 		api: HotkeyApi,
 	) -> Result<Self, String> {
+		use windows_sys::Win32::System::Threading::CreateEventW;
+
+		// SAFETY: unnamed, initially clear, auto-reset event with default security.
+		let event = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
+		if event.is_null() {
+			return Err(last_error("cannot create the hotkey event"));
+		}
+		// SAFETY: take ownership once. The event outlives both the wait
+		// and any wake, even when the message loop exits unexpectedly.
+		let wake = Arc::new(unsafe { OwnedHandle::from_raw_handle(event) });
+		let worker = wake.clone();
 		let (commands, incoming) = mpsc::channel();
 		let (ready, started) = mpsc::sync_channel(1);
 		let thread = thread::Builder::new()
 			.name("studio-global-hotkeys".into())
-			.spawn(move || run(incoming, ready, fire, api))
+			.spawn(move || run(incoming, worker, ready, fire, api))
 			.map_err(|err| format!("cannot start the hotkey thread: {err}"))?;
-		let hwnd = match started.recv() {
+		let _hwnd = match started.recv() {
 			Ok(Ok(hwnd)) => hwnd,
 			Ok(Err(err)) => {
 				let _ = thread.join();
@@ -85,7 +100,9 @@ impl Native {
 		};
 		Ok(Self {
 			commands,
-			hwnd,
+			wake,
+			#[cfg(test)]
+			hwnd: _hwnd,
 			thread: Some(thread),
 			layout: super::layout::Foreground::new(ctx.clone(), runtime),
 		})
@@ -111,40 +128,37 @@ impl Native {
 		}
 
 		let (reply, result) = mpsc::channel();
-		if self
-			.commands
-			.send(Command::Replace {
-				keys: registrations,
-				reply,
-			})
-			.is_err()
-		{
-			for key in keys {
-				if !refused.iter().any(|(refused, _)| refused.same(key)) {
-					refused.push((key.clone(), "the hotkey thread stopped".into()));
-				}
-			}
-			return refused;
-		}
-		if unsafe { post_message(self.hwnd, COMMAND_MESSAGE) } == 0 {
-			for key in keys {
-				if !refused.iter().any(|(refused, _)| refused.same(key)) {
-					refused.push((key.clone(), last_error("cannot wake the hotkey thread")));
-				}
-			}
-			return refused;
-		}
-		match result.recv() {
+		let replace = Command::Replace {
+			keys: registrations,
+			reply,
+		};
+		let response = self
+			.send(replace)
+			.and_then(|()| result.recv().map_err(|_| "the hotkey thread stopped".to_owned()));
+		match response {
 			Ok(mut registered) => refused.append(&mut registered),
-			Err(_) => {
+			Err(why) => {
 				for key in keys {
 					if !refused.iter().any(|(refused, _)| refused.same(key)) {
-						refused.push((key.clone(), "the hotkey thread stopped".into()));
+						refused.push((key.clone(), why.clone()));
 					}
 				}
 			}
 		}
 		refused
+	}
+
+	/// One command at a time: hear waits for its reply before another
+	/// call or Drop. Wake first so a failed wake never queues a replacement.
+	fn send(&mut self, command: Command) -> Result<(), String> {
+		// SAFETY: the event remains owned for the entire call. No command
+		// is posted to a window that the worker may already have destroyed.
+		if unsafe { windows_sys::Win32::System::Threading::SetEvent(self.wake.as_raw_handle()) } == 0 {
+			return Err(last_error("cannot wake the hotkey thread"));
+		}
+		self.commands
+			.send(command)
+			.map_err(|_| "the hotkey thread stopped".into())
 	}
 
 	fn registration(&self, key: &Binding) -> Result<Registration, String> {
@@ -170,8 +184,9 @@ impl Native {
 
 impl Drop for Native {
 	fn drop(&mut self) {
-		if self.commands.send(Command::Quit).is_ok() {
-			let _ = unsafe { post_message(self.hwnd, COMMAND_MESSAGE) };
+		if let Err(why) = self.send(Command::Quit) {
+			tracing::warn!(%why, "cannot stop the hotkey thread");
+			return;
 		}
 		if let Some(thread) = self.thread.take() {
 			let _ = thread.join();
@@ -181,13 +196,16 @@ impl Drop for Native {
 
 fn run(
 	incoming: Receiver<Command>,
+	wake: Arc<OwnedHandle>,
 	ready: mpsc::SyncSender<Result<usize, String>>,
 	fire: Sender<Binding>,
 	api: HotkeyApi,
 ) {
+	use windows_sys::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0};
+	use windows_sys::Win32::System::Threading::INFINITE;
 	use windows_sys::Win32::UI::WindowsAndMessaging::{
-		CreateWindowExW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG, TranslateMessage, WM_HOTKEY, WM_QUIT,
-		WS_OVERLAPPED,
+		CreateWindowExW, DispatchMessageW, HWND_MESSAGE, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
+		PM_REMOVE, PeekMessageW, QS_ALLINPUT, TranslateMessage, WM_CLOSE, WM_HOTKEY, WM_QUIT, WS_OVERLAPPED,
 	};
 
 	let class = [
@@ -225,13 +243,34 @@ fn run(
 	let mut registered = HashMap::<i32, Binding>::new();
 	let mut next_id = 1;
 	let mut message = MSG::default();
+	let event = wake.as_raw_handle();
 	loop {
-		// SAFETY: `message` is valid storage and this thread owns the queue.
-		let result = unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) };
-		if result <= 0 {
-			if result < 0 {
-				tracing::warn!(error = %last_error("GetMessageW failed"), "hotkey message loop stopped");
+		// SAFETY: the single event remains live throughout this wait.
+		let result = unsafe { MsgWaitForMultipleObjectsEx(1, &event, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+		match result {
+			WAIT_OBJECT_0 => match incoming.recv() {
+				Ok(Command::Replace { keys, reply }) => {
+					let refused = replace(hwnd, &mut registered, &mut next_id, keys, api);
+					let _ = reply.send(refused);
+					continue;
+				}
+				Ok(Command::Quit) | Err(_) => break,
+			},
+			WAIT_FAILED => {
+				tracing::warn!(error = %last_error("MsgWaitForMultipleObjectsEx failed"), "hotkey message loop stopped");
+				break;
 			}
+			_ => {}
+		}
+		// A system wake need not leave a queued message. Take at most
+		// one so commands (including shutdown) cannot be starved.
+		// SAFETY: message is valid storage for this thread's queue.
+		if unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } == 0 {
+			continue;
+		}
+		// PeekMessageW returns WM_QUIT as an ordinary message. Keep
+		// destruction of our window after the unregistration below.
+		if message.message == WM_QUIT || (message.hwnd == hwnd && message.message == WM_CLOSE) {
 			break;
 		}
 		match message.message {
@@ -240,25 +279,6 @@ fn run(
 					let _ = fire.send(key.clone());
 				}
 			}
-			COMMAND_MESSAGE => {
-				let mut quit = false;
-				while let Ok(command) = incoming.try_recv() {
-					match command {
-						Command::Replace { keys, reply } => {
-							let refused = replace(hwnd, &mut registered, &mut next_id, keys, api);
-							let _ = reply.send(refused);
-						}
-						Command::Quit => {
-							quit = true;
-							break;
-						}
-					}
-				}
-				if quit {
-					break;
-				}
-			}
-			WM_QUIT => break,
 			_ => {
 				// SAFETY: messages came from this thread's queue.
 				unsafe {
@@ -327,10 +347,6 @@ fn fresh_id(next_id: &mut i32, registered: &HashMap<i32, Binding>) -> Option<i32
 			return None;
 		}
 	}
-}
-
-unsafe fn post_message(hwnd: usize, message: u32) -> i32 {
-	unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(hwnd as _, message, 0, 0) as i32 }
 }
 
 fn last_error(operation: &str) -> String {
@@ -445,95 +461,4 @@ fn virtual_key(key: KeyCode, modifiers: egui::Modifiers) -> Option<u32> {
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-	use std::sync::mpsc;
-
-	fn binding(code: KeyCode) -> Binding {
-		Binding {
-			modifiers: egui::Modifiers {
-				alt: true,
-				ctrl: true,
-				shift: true,
-				mac_cmd: true,
-				command: true,
-			},
-			key: PhysicalKey::Code(code),
-			name: winit::keyboard::Key::Named(winit::keyboard::NamedKey::F24),
-		}
-	}
-
-	unsafe extern "system" fn register_hotkey(
-		_hwnd: windows_sys::Win32::Foundation::HWND,
-		_id: i32,
-		_modifiers: u32,
-		_vk: u32,
-	) -> i32 {
-		1
-	}
-
-	unsafe extern "system" fn unregister_hotkey(_hwnd: windows_sys::Win32::Foundation::HWND, _id: i32) -> i32 {
-		1
-	}
-
-	fn test_api() -> HotkeyApi {
-		HotkeyApi {
-			register: register_hotkey,
-			unregister: unregister_hotkey,
-		}
-	}
-
-	fn post_hotkey(hwnd: usize, id: i32) -> i32 {
-		unsafe {
-			windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
-				hwnd as _,
-				windows_sys::Win32::UI::WindowsAndMessaging::WM_HOTKEY,
-				id as _,
-				0,
-			) as i32
-		}
-	}
-
-	#[test]
-	fn fixed_keys_use_win32_virtual_keys() {
-		assert_eq!(virtual_key(KeyCode::Numpad1, egui::Modifiers::NONE), Some(0x61));
-		assert_eq!(virtual_key(KeyCode::NumpadEqual, egui::Modifiers::NONE), Some(0x92));
-		assert_eq!(virtual_key(KeyCode::F12, egui::Modifiers::NONE), Some(0x7b));
-		assert_eq!(virtual_key(KeyCode::Help, egui::Modifiers::NONE), Some(0x2f));
-		assert_eq!(virtual_key(KeyCode::Pause, egui::Modifiers::CTRL), Some(0x03));
-	}
-
-	#[test]
-	fn ids_wrap_without_reusing_active_keys() {
-		let mut next = MAX_HOTKEY_ID;
-		let mut registered = HashMap::new();
-		assert_eq!(fresh_id(&mut next, &registered), Some(MAX_HOTKEY_ID));
-		registered.insert(MAX_HOTKEY_ID, binding(KeyCode::F24));
-		assert_eq!(fresh_id(&mut next, &registered), Some(0));
-	}
-
-	#[test]
-	fn win32_delivers_current_ids_only() {
-		let runtime = tokio::runtime::Runtime::new().unwrap();
-		let (fire, incoming) = mpsc::channel();
-		let context = egui::Context::default();
-		let mut native = Native::with_api(&context, runtime.handle(), fire, test_api()).unwrap();
-		let hwnd = native.hwnd;
-		let first = binding(KeyCode::F24);
-		let refused = native.hear(std::slice::from_ref(&first));
-		assert!(refused.is_empty(), "{refused:?}");
-		assert_ne!(post_hotkey(hwnd, 1), 0);
-		assert_eq!(incoming.recv().unwrap(), first);
-
-		let second = binding(KeyCode::F23);
-		assert!(native.hear(std::slice::from_ref(&second)).is_empty());
-		assert_ne!(post_hotkey(hwnd, 1), 0);
-		assert_ne!(post_hotkey(hwnd, 2), 0);
-		assert_eq!(incoming.recv().unwrap(), second);
-		assert!(incoming.try_recv().is_err());
-
-		drop(native);
-		assert_eq!(post_hotkey(hwnd, 2), 0);
-		assert!(incoming.try_recv().is_err());
-	}
-}
+mod test;

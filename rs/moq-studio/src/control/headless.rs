@@ -93,7 +93,9 @@ pub fn run(scenes: Option<PathBuf>, mut opener: show::Opener, socket: Socket) ->
 }
 
 fn drive(window: &mut Window, ctx: egui::Context, woken: mpsc::Receiver<Duration>) -> anyhow::Result<()> {
-	// eframe's windowless frame has no native handles or persistent storage.
+	// The windowless frame has no native handles or persistent storage.
+	// Workspace pastes use that absence to keep file and image reads off
+	// the desktop, including when this run has no text to return.
 	let mut frame = eframe::Frame::_new_kittest();
 	frame.wgpu_render_state = Some(window.render.clone());
 	let mut input = egui::RawInput {

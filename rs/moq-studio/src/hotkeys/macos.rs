@@ -5,8 +5,8 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::{Mutex, mpsc::Sender};
 
-use winit::keyboard::KeyCode;
-use winit::keyboard::PhysicalKey;
+use objc2::MainThreadMarker;
+use winit::keyboard::{KeyCode, NativeKeyCode, PhysicalKey};
 
 use super::Binding;
 
@@ -99,27 +99,6 @@ unsafe extern "C" {
 		actual_size: *mut ByteCount,
 		data: *mut c_void,
 	) -> OSStatus;
-	#[cfg(test)]
-	fn CreateEvent(
-		allocator: *const c_void,
-		event_class: UInt32,
-		event_kind: EventKind,
-		when: f64,
-		flags: OptionBits,
-		event: *mut EventRef,
-	) -> OSStatus;
-	#[cfg(test)]
-	fn SetEventParameter(
-		event: EventRef,
-		name: EventParamName,
-		desired_type: EventParamType,
-		buffer_size: ByteCount,
-		data: *const c_void,
-	) -> OSStatus;
-	#[cfg(test)]
-	fn SendEventToEventTarget(event: EventRef, target: EventTargetRef) -> OSStatus;
-	#[cfg(test)]
-	fn ReleaseEvent(event: EventRef);
 }
 
 struct Route {
@@ -130,7 +109,9 @@ struct Route {
 /// The system's hotkeys, with a Carbon event handler owned by this instance.
 pub struct Native {
 	handler: EventHandlerRef,
-	route: Box<Route>,
+	// Only the main thread can install the handler or touch its registrations.
+	_main: MainThreadMarker,
+	route: *mut Route,
 	held: Vec<(u32, EventHotKeyRef)>,
 	next_id: u32,
 }
@@ -139,10 +120,11 @@ impl Native {
 	/// Install the Carbon handler and send each pressed key to `fire`.
 	pub fn new(ctx: &egui::Context, runtime: &tokio::runtime::Handle, fire: Sender<Binding>) -> Result<Self, String> {
 		let _ = (ctx, runtime);
-		let mut route = Box::new(Route {
+		let main = MainThreadMarker::new().ok_or("Carbon hotkeys require the main thread")?;
+		let route = Box::into_raw(Box::new(Route {
 			registered: Mutex::new(HashMap::new()),
 			fire,
-		});
+		}));
 		let event_type = EventTypeSpec {
 			event_class: K_EVENT_CLASS_KEYBOARD,
 			event_kind: K_EVENT_HOT_KEY_PRESSED,
@@ -156,14 +138,17 @@ impl Native {
 				Some(deliver),
 				1,
 				&event_type,
-				(&mut *route) as *mut Route as *mut c_void,
+				route.cast(),
 				&mut handler,
 			)
 		};
 		if status != NO_ERR {
+			// SAFETY: the failed install did not retain the route.
+			unsafe { drop(Box::from_raw(route)) };
 			return Err(format!("Carbon InstallEventHandler failed with status {status}"));
 		}
 		Ok(Self {
+			_main: main,
 			handler,
 			route,
 			held: Vec::new(),
@@ -190,7 +175,10 @@ impl Native {
 				tracing::warn!("cannot unregister a macOS hotkey");
 			}
 		}
-		self.route.registered.lock().unwrap().clear();
+		// SAFETY: the allocation lives until removal in Drop. Both this
+		// method and the callback only take shared references to it.
+		let route = unsafe { &*self.route };
+		route.registered.lock().unwrap().clear();
 
 		let mut refused = Vec::new();
 		for key in keys {
@@ -200,6 +188,8 @@ impl Native {
 			};
 			let id = self.fresh_id();
 			let mut hotkey = ptr::null_mut();
+			// SAFETY: Native is bound to the main thread and hotkey is a
+			// writable out parameter for the application target.
 			let status = unsafe {
 				RegisterEventHotKey(
 					key_code,
@@ -217,7 +207,7 @@ impl Native {
 				refused.push((key.clone(), refusal(status)));
 				continue;
 			}
-			self.route.registered.lock().unwrap().insert(id, key.clone());
+			route.registered.lock().unwrap().insert(id, key.clone());
 			self.held.push((id, hotkey));
 		}
 		refused
@@ -238,8 +228,18 @@ impl Drop for Native {
 			// SAFETY: every reference was returned by Carbon for this handler.
 			let _ = unsafe { UnregisterEventHotKey(hotkey) };
 		}
-		// SAFETY: no callback can use `route` after the handler is removed.
-		let _ = unsafe { RemoveEventHandler(self.handler) };
+		// SAFETY: this is the installed handler, still on the main thread.
+		let status = unsafe { RemoveEventHandler(self.handler) };
+		if status == NO_ERR {
+			// SAFETY: Carbon can no longer call us. Reclaim the allocation once.
+			unsafe { drop(Box::from_raw(self.route)) };
+		} else {
+			// Carbon may still hold the pointer. Leave it live but inert.
+			// SAFETY: we have not reclaimed the allocation.
+			let route = unsafe { &*self.route };
+			route.registered.lock().unwrap_or_else(|err| err.into_inner()).clear();
+			tracing::warn!(status, "cannot remove the macOS hotkey handler");
+		}
 	}
 }
 
@@ -248,7 +248,7 @@ unsafe extern "C" fn deliver(
 	event: EventRef,
 	user_data: *mut c_void,
 ) -> OSStatus {
-	if event.is_null() || user_data.is_null() {
+	if event.is_null() || user_data.is_null() || MainThreadMarker::new().is_none() {
 		return EVENT_NOT_HANDLED_ERR;
 	}
 	let mut id = EventHotKeyID { signature: 0, id: 0 };
@@ -267,22 +267,30 @@ unsafe extern "C" fn deliver(
 			&mut id as *mut EventHotKeyID as *mut c_void,
 		)
 	};
-	if status != NO_ERR {
+	if status != NO_ERR || actual_type != TYPE_EVENT_HOT_KEY_ID || actual_size != std::mem::size_of::<EventHotKeyID>() {
 		return EVENT_NOT_HANDLED_ERR;
 	}
-	// SAFETY: `user_data` is the Box kept by Native until the handler is
-	// removed, and Carbon calls this handler synchronously with that data.
-	let route = unsafe { &*(user_data as *const Route) };
-	let signature = id.signature;
-	let key_id = id.id;
-	if signature != SIGNATURE {
-		return EVENT_NOT_HANDLED_ERR;
+	// SAFETY: the allocation outlives the handler. Delivery and removal
+	// are synchronous on the same main thread.
+	unsafe { &*user_data.cast::<Route>() }.deliver(id)
+}
+
+impl Route {
+	fn deliver(&self, id: EventHotKeyID) -> OSStatus {
+		if id.signature != SIGNATURE {
+			return EVENT_NOT_HANDLED_ERR;
+		}
+		let key_id = id.id;
+		let Ok(registered) = self.registered.lock() else {
+			return EVENT_NOT_HANDLED_ERR;
+		};
+		let Some(key) = registered.get(&key_id).cloned() else {
+			return EVENT_NOT_HANDLED_ERR;
+		};
+		drop(registered);
+		let _ = self.fire.send(key);
+		NO_ERR
 	}
-	let Some(key) = route.registered.lock().unwrap().get(&key_id).cloned() else {
-		return EVENT_NOT_HANDLED_ERR;
-	};
-	let _ = route.fire.send(key);
-	NO_ERR
 }
 
 fn modifiers(modifiers: egui::Modifiers) -> u32 {
@@ -357,8 +365,7 @@ fn mac_key_code(key: PhysicalKey) -> Option<u32> {
 		PhysicalKey::Code(KeyCode::NumpadDecimal) => 0x41,
 		PhysicalKey::Code(KeyCode::NumpadMultiply) => 0x43,
 		PhysicalKey::Code(KeyCode::NumpadAdd) => 0x45,
-		PhysicalKey::Code(KeyCode::PrintScreen) => 0x46,
-		PhysicalKey::Code(KeyCode::NumLock) => 0x47,
+		PhysicalKey::Code(KeyCode::NumLock | KeyCode::NumpadClear) => 0x47,
 		PhysicalKey::Code(KeyCode::AudioVolumeUp) => 0x48,
 		PhysicalKey::Code(KeyCode::AudioVolumeDown) => 0x49,
 		PhysicalKey::Code(KeyCode::AudioVolumeMute) => 0x4a,
@@ -389,12 +396,13 @@ fn mac_key_code(key: PhysicalKey) -> Option<u32> {
 		PhysicalKey::Code(KeyCode::F8) => 0x64,
 		PhysicalKey::Code(KeyCode::F9) => 0x65,
 		PhysicalKey::Code(KeyCode::Lang1) => 0x68,
-		PhysicalKey::Code(KeyCode::F13) => 0x69,
+		PhysicalKey::Code(KeyCode::F13 | KeyCode::PrintScreen) => 0x69,
 		PhysicalKey::Code(KeyCode::F16) => 0x6a,
 		PhysicalKey::Code(KeyCode::F14) => 0x6b,
 		PhysicalKey::Code(KeyCode::Lang2) => 0x66,
 		PhysicalKey::Code(KeyCode::F11) => 0x67,
 		PhysicalKey::Code(KeyCode::F10) => 0x6d,
+		PhysicalKey::Code(KeyCode::ContextMenu) => 0x6e,
 		PhysicalKey::Code(KeyCode::F12) => 0x6f,
 		PhysicalKey::Code(KeyCode::F15) => 0x71,
 		PhysicalKey::Code(KeyCode::Insert) => 0x72,
@@ -412,116 +420,10 @@ fn mac_key_code(key: PhysicalKey) -> Option<u32> {
 		PhysicalKey::Code(KeyCode::ArrowDown) => 0x7d,
 		PhysicalKey::Code(KeyCode::ArrowUp) => 0x7e,
 		PhysicalKey::Code(KeyCode::CapsLock) => 0x39,
+		PhysicalKey::Unidentified(NativeKeyCode::MacOS(code)) => u32::from(code),
 		_ => return None,
 	})
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-	use std::sync::mpsc;
-
-	fn binding(code: KeyCode) -> Binding {
-		Binding {
-			modifiers: egui::Modifiers {
-				alt: true,
-				ctrl: true,
-				shift: true,
-				mac_cmd: true,
-				command: true,
-			},
-			key: PhysicalKey::Code(code),
-			name: winit::keyboard::Key::Named(winit::keyboard::NamedKey::F14),
-		}
-	}
-
-	fn hotkey_event(id: u32) -> EventRef {
-		let mut event = ptr::null_mut();
-		let hotkey_id = EventHotKeyID {
-			signature: SIGNATURE,
-			id,
-		};
-		unsafe {
-			assert_eq!(
-				CreateEvent(
-					ptr::null(),
-					K_EVENT_CLASS_KEYBOARD,
-					K_EVENT_HOT_KEY_PRESSED,
-					0.0,
-					0,
-					&mut event,
-				),
-				NO_ERR
-			);
-			assert_eq!(
-				SetEventParameter(
-					event,
-					K_EVENT_PARAM_DIRECT_OBJECT,
-					TYPE_EVENT_HOT_KEY_ID,
-					std::mem::size_of::<EventHotKeyID>(),
-					&hotkey_id as *const EventHotKeyID as *const c_void,
-				),
-				NO_ERR
-			);
-		}
-		event
-	}
-
-	fn send_hotkey(id: u32) {
-		unsafe {
-			let event = hotkey_event(id);
-			let _ = SendEventToEventTarget(event, GetApplicationEventTarget());
-			ReleaseEvent(event);
-		}
-	}
-
-	fn deliver_hotkey(native: &Native, id: u32) -> OSStatus {
-		unsafe {
-			let event = hotkey_event(id);
-			let status = deliver(ptr::null_mut(), event, (&*native.route) as *const Route as *mut c_void);
-			ReleaseEvent(event);
-			status
-		}
-	}
-
-	#[test]
-	fn mac_keycodes_are_physical() {
-		assert_eq!(mac_key_code(PhysicalKey::Code(KeyCode::KeyA)), Some(0x00));
-		assert_eq!(mac_key_code(PhysicalKey::Code(KeyCode::Enter)), Some(0x24));
-		assert_eq!(mac_key_code(PhysicalKey::Code(KeyCode::Numpad1)), Some(0x53));
-		assert_eq!(mac_key_code(PhysicalKey::Code(KeyCode::CapsLock)), Some(0x39));
-		assert_eq!(mac_key_code(PhysicalKey::Code(KeyCode::AudioVolumeUp)), Some(0x48));
-		assert_eq!(mac_key_code(PhysicalKey::Code(KeyCode::NumpadComma)), Some(0x5f));
-		assert_eq!(mac_key_code(PhysicalKey::Code(KeyCode::F14)), Some(0x6b));
-	}
-
-	#[test]
-	fn carbon_delivers_current_ids_only() {
-		let runtime = tokio::runtime::Runtime::new().unwrap();
-		let (fire, incoming) = mpsc::channel();
-		let context = egui::Context::default();
-		let mut native = Native::new(&context, runtime.handle(), fire).unwrap();
-		let first = binding(KeyCode::F14);
-		assert!(native.hear(std::slice::from_ref(&first)).is_empty());
-		assert_eq!(deliver_hotkey(&native, 0), EVENT_NOT_HANDLED_ERR);
-		send_hotkey(1);
-		assert_eq!(incoming.recv().unwrap(), first);
-
-		let second = binding(KeyCode::F15);
-		assert!(native.hear(std::slice::from_ref(&second)).is_empty());
-		send_hotkey(1);
-		send_hotkey(2);
-		assert_eq!(incoming.recv().unwrap(), second);
-		assert!(incoming.try_recv().is_err());
-
-		drop(native);
-		send_hotkey(2);
-		assert!(incoming.try_recv().is_err());
-	}
-
-	#[test]
-	fn carbon_refusal_names_existing_hotkeys() {
-		assert_eq!(refusal(EVENT_HOT_KEY_EXISTS_ERR), "another app holds this key");
-		assert_eq!(refusal(-1), "the platform refused this key: Carbon status -1");
-	}
-}
+mod test;
