@@ -604,6 +604,7 @@ impl Lines {
 				let renditions = Renditions {
 					video: video(),
 					preference: PORTRAIT_PREFERENCE,
+					purpose: Purpose::Published,
 					..self.main.renditions.clone()
 				};
 				self.portrait = Some(Line::new(renditions, canvas, None, false));
@@ -889,7 +890,7 @@ impl Engine {
 			broadcast: broadcast.clone(),
 			catalog: catalog.clone(),
 			record: false,
-			purpose: Purpose::Published,
+			purpose: Purpose::PublishedShared,
 			bandwidth: bandwidth.clone(),
 			on_demand,
 			live: true,

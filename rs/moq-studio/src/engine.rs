@@ -2093,6 +2093,9 @@ impl Role {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Purpose {
 	Published,
+	/// The lower live rung, whose full-size track is attached to the private
+	/// program encoder and rolled over separately.
+	PublishedShared,
 	Recorded,
 	Sent(Encode),
 }
@@ -2458,6 +2461,11 @@ impl Probe {
 		let roles: Vec<(Role, moq_video::Size)> = match purpose {
 			Purpose::Sent(encode) => vec![(Role::Sent, encode.size())],
 			Purpose::Recorded => vec![(Role::Program, size)],
+			Purpose::PublishedShared => ladder::sizes(size)
+				.into_iter()
+				.skip(1)
+				.map(|size| (Role::Half, size))
+				.collect(),
 			Purpose::Published => [Role::Canvas, Role::Half]
 				.into_iter()
 				.zip(ladder::sizes(size))
