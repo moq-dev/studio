@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
+use image::ImageEncoder;
 use moq_scene::file::{self, Picture};
 
 use super::*;
@@ -490,13 +491,12 @@ fn pasted(dir: &Path) -> anyhow::Result<Prepared> {
 		.map_err(|_| anyhow::anyhow!("the clipboard holds no layers, filters, files, picture, or web address"))?;
 	let (width, height) = (u32::try_from(image.width)?, u32::try_from(image.height)?);
 	let mut png = Vec::new();
-	{
-		let mut encoder = png::Encoder::new(&mut png, width, height);
-		encoder.set_color(png::ColorType::Rgba);
-		encoder.set_depth(png::BitDepth::Eight);
-		let mut writer = encoder.write_header()?;
-		writer.write_image_data(&image.bytes)?;
-	}
+	image::codecs::png::PngEncoder::new(&mut png).write_image(
+		&image.bytes,
+		width,
+		height,
+		image::ExtendedColorType::Rgba8,
+	)?;
 	let path = save(
 		dir,
 		Path::new("Pasted picture.png"),

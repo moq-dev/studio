@@ -33,40 +33,36 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 mod layers;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 mod outbox;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 mod pixels;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 mod protocol;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 mod run;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 mod sound;
 
 #[cfg(all(any(target_os = "linux", target_os = "macos", windows), feature = "cef"))]
 mod host;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 mod import;
-#[cfg(windows)]
+#[cfg(all(feature = "cef", windows))]
 mod job;
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "cef", target_os = "macos"))]
 mod mach;
-#[cfg(windows)]
+#[cfg(all(feature = "cef", windows))]
 mod pipe;
 #[cfg(all(target_os = "linux", feature = "cef"))]
 mod sandbox;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos")))]
 mod socket;
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-pub(crate) use protocol::Open;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-pub(crate) use run::run;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-pub(crate) use sound::Sound;
+#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
+pub(crate) use {protocol::Open, run::run, sound::Sound};
 
 /// The longest side of a page, in pixels: room for a 4K canvas.
 pub(crate) const MAX_SIDE: u32 = 4096;
@@ -89,10 +85,7 @@ pub fn page_size(canvas: crate::Canvas) -> (u32, u32) {
 }
 
 /// The argument that starts the studio's executable as a helper.
-#[cfg_attr(
-	not(any(target_os = "linux", target_os = "macos", windows)),
-	expect(dead_code, reason = "browser sources run on Linux, macOS, and Windows")
-)]
+#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 const ARG: &str = "--moq-browser-helper";
 
 /// Become a browser source's helper, or one of CEF's subprocesses, if this
@@ -134,37 +127,31 @@ pub unsafe fn bootstrap(sandbox: *mut std::ffi::c_void) -> i32 {
 /// What browser sources need from the studio: the executable that becomes
 /// their helper, the profile they share, and the device their pictures are
 /// copied to. Clones share one helper.
+#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 #[derive(Clone)]
-#[cfg_attr(
-	not(any(target_os = "linux", target_os = "macos", windows)),
-	expect(dead_code, reason = "browser sources run on Linux, macOS, and Windows")
-)]
 pub struct Helper {
 	program: PathBuf,
 	profile: PathBuf,
 	device: wgpu::Device,
 	queue: wgpu::Queue,
 	/// Where pages paint.
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 	raster: protocol::Raster,
 	/// Why a page that paints into memory does.
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 	fallback: Arc<str>,
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 	running: Arc<Mutex<Running>>,
 	/// Where every helper sends its pages' IOSurfaces, on the GPU path.
 	#[cfg(target_os = "macos")]
 	surfaces: Option<Arc<mach::Receiver>>,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 #[derive(Default)]
 struct Running {
 	instance: Option<Arc<run::Instance>>,
 	closed: bool,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 impl Running {
 	// Keep the lock until the profile is free for the next helper.
 	fn stop(&mut self) {
@@ -174,6 +161,7 @@ impl Running {
 	}
 }
 
+#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 impl Helper {
 	/// Start the helper from `program`, which calls [`child`] first thing in
 	/// `main`, usually the running executable, keep every page's cookies and
@@ -190,8 +178,6 @@ impl Helper {
 		device: &wgpu::Device,
 		queue: &wgpu::Queue,
 	) -> Self {
-		#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-		let _ = adapter;
 		#[cfg(any(target_os = "linux", windows))]
 		let gpu = gpu(adapter, device);
 		#[cfg(target_os = "macos")]
@@ -199,7 +185,6 @@ impl Helper {
 			Ok((raster, receiver)) => (Ok(raster), Some(Arc::new(receiver))),
 			Err(why) => (Err(why), None),
 		};
-		#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 		let (raster, fallback) = match gpu {
 			Ok(raster) => (raster, "its GPU process cannot share textures".into()),
 			Err(why) => (protocol::Raster::Cpu, why.into()),
@@ -212,11 +197,8 @@ impl Helper {
 			profile: profile.into(),
 			device: device.clone(),
 			queue: queue.clone(),
-			#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 			raster,
-			#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 			fallback,
-			#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 			running: Default::default(),
 			#[cfg(target_os = "macos")]
 			surfaces,
@@ -226,21 +208,13 @@ impl Helper {
 	/// Take what a page last copied or cut, once, for the desktop's
 	/// clipboard, which CEF reaches itself on macOS, Windows, and through an X
 	/// display.
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 	pub fn copied(&self) -> Option<String> {
 		let running = self.running.lock().unwrap();
 		running.instance.as_ref()?.copied()
 	}
 
-	/// Take what a page last copied or cut: nothing, without browser sources.
-	#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-	pub fn copied(&self) -> Option<String> {
-		None
-	}
-
 	/// Whether a page's Copy and Cut come back through [`Helper::copied`],
 	/// rather than reaching the desktop's clipboard through CEF itself.
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 	pub fn relays_copies(&self) -> bool {
 		!self.raster.native_copy()
 	}
@@ -249,31 +223,54 @@ impl Helper {
 	/// three seconds to save the profile before forcing it to quit. The next
 	/// page starts a new helper unless [`close`](Self::close) was called.
 	pub fn stop(&self) {
-		#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 		self.running.lock().unwrap().stop();
 	}
 
 	/// Stop the helper as in [`stop`](Self::stop) and permanently prevent
 	/// new pages from starting a helper through this or any of its clones.
 	pub fn close(&self) {
-		#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-		{
-			let mut running = self.running.lock().unwrap();
-			running.closed = true;
-			running.stop();
-		}
+		let mut running = self.running.lock().unwrap();
+		running.closed = true;
+		running.stop();
 	}
+}
+
+/// A placeholder for builds without browser sources. Pages fail with [`MISSING`].
+#[cfg(not(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows))))]
+#[derive(Clone)]
+pub struct Helper {}
+
+#[cfg(not(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows))))]
+impl Helper {
+	pub fn new(
+		_program: impl Into<PathBuf>,
+		_profile: impl Into<PathBuf>,
+		_adapter: &wgpu::Adapter,
+		_device: &wgpu::Device,
+		_queue: &wgpu::Queue,
+	) -> Self {
+		Self {}
+	}
+
+	pub fn copied(&self) -> Option<String> {
+		None
+	}
+
+	pub fn relays_copies(&self) -> bool {
+		false
+	}
+
+	pub fn stop(&self) {}
+
+	pub fn close(&self) {}
 }
 
 /// The GPU path pages paint on, decided once from what the studio's device
 /// and session offer, or why they cannot take it.
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "cef", target_os = "linux"))]
 fn gpu(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Result<protocol::Raster, String> {
 	use protocol::{Display, Raster};
 
-	if !cfg!(feature = "cef") {
-		return Err("this build cannot share textures".into());
-	}
 	let info = adapter.get_info();
 	// A software device holds a shared texture in memory anyway, so there the
 	// page paints in software too.
@@ -316,11 +313,8 @@ fn gpu(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Result<protocol::Raste
 
 /// The GPU path pages paint on, decided once from the studio's device, or why
 /// they cannot take it.
-#[cfg(windows)]
+#[cfg(all(feature = "cef", windows))]
 fn gpu(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Result<protocol::Raster, String> {
-	if !cfg!(feature = "cef") {
-		return Err("this build cannot share textures".into());
-	}
 	let info = adapter.get_info();
 	if info.device_type == wgpu::DeviceType::Cpu {
 		return Err(format!("the studio's GPU, {}, renders in software", info.name));
@@ -344,11 +338,8 @@ fn gpu(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Result<protocol::Raste
 
 /// The GPU path pages paint on, and the service their surfaces arrive at,
 /// decided once from the studio's device, or why they cannot take it.
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "cef", target_os = "macos"))]
 fn gpu(adapter: &wgpu::Adapter) -> Result<(protocol::Raster, mach::Receiver), String> {
-	if !cfg!(feature = "cef") {
-		return Err("this build cannot share textures".into());
-	}
 	let info = adapter.get_info();
 	if info.device_type == wgpu::DeviceType::Cpu {
 		return Err(format!("the studio's GPU, {}, renders in software", info.name));
@@ -370,7 +361,7 @@ fn gpu(adapter: &wgpu::Adapter) -> Result<(protocol::Raster, mach::Receiver), St
 /// Check that the Wayland display in `$WAYLAND_DISPLAY` advertises an output,
 /// which Chromium's Wayland platform waits for before CEF's `initialize`
 /// returns.
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "cef", target_os = "linux"))]
 fn wayland_output() -> Result<(), String> {
 	use wayland_client::protocol::wl_registry;
 	use wayland_client::{Connection, Dispatch, QueueHandle};
@@ -412,7 +403,7 @@ fn wayland_output() -> Result<(), String> {
 /// On X11, CEF allocates shared textures on the device the X server hands out
 /// over DRI3, whatever `--render-node-override` says, and another GPU's
 /// tiling comes out scrambled on the studio's.
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "cef", target_os = "linux"))]
 fn x11_gpu(info: &wgpu::AdapterInfo) -> Result<(), String> {
 	use std::os::unix::fs::MetadataExt;
 
@@ -480,24 +471,24 @@ pub struct Page {
 #[derive(Default)]
 struct PageState {
 	/// The queue to the helper's channel, while the page is open.
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 	commands: Option<outbox::Commands>,
 	/// The page's number in the helper.
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 	id: protocol::Id,
 	/// Whether input is being dropped because the backlog is full.
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 	backlogged: bool,
 	/// The canvas's frame rate, which the page paints at.
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 	framerate: u32,
 	/// Whether the helper has yet to hear `framerate`.
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 	retime: bool,
 	paint: Option<Paint>,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 impl PageState {
 	/// Queue `input`, which past the backlog drops, a release aside.
 	fn send(&mut self, input: Input) {
@@ -546,7 +537,7 @@ impl Page {
 	/// Paint at `rate`, the canvas's frame rate, from now on, without waiting on
 	/// the helper. One that is behind hears it once it catches up.
 	pub(crate) fn set_framerate(&self, rate: u32) {
-		#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+		#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 		{
 			let mut state = self.state.lock().unwrap();
 			if state.framerate != rate {
@@ -555,7 +546,7 @@ impl Page {
 				state.flush();
 			}
 		}
-		#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+		#[cfg(not(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows))))]
 		let _ = rate;
 	}
 
@@ -565,9 +556,9 @@ impl Page {
 	/// more, as a hung window's would be, except that a release is delivered
 	/// once the helper catches up.
 	pub fn send(&self, input: Input) {
-		#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+		#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 		self.state.lock().unwrap().send(input);
-		#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+		#[cfg(not(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows))))]
 		let _ = input;
 	}
 }
@@ -638,7 +629,7 @@ pub struct Modifiers {
 	pub right: bool,
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(all(test, feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 mod tests {
 	use super::*;
 

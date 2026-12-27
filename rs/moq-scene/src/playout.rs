@@ -173,6 +173,7 @@ pub(crate) struct Writer {
 	/// than it is.
 	end: i128,
 	/// The latest bus position the sound [offered](Self::offer) so far runs to.
+	#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 	tail: i128,
 }
 
@@ -187,6 +188,7 @@ impl Writer {
 			mixed,
 			stretch,
 			end: 0,
+			#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 			tail: 0,
 		}
 	}
@@ -263,6 +265,7 @@ impl Writer {
 	/// Its sound follows and glides as [`write`](Self::write)'s does. What is
 	/// past the bus's reach does not fit, nor what would leave more waiting
 	/// than a channel trailing by its stretch holds, as a flood would.
+	#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 	pub(crate) fn offer(&mut self, sounds: Instant, data: &[u8]) -> Result<(), moq_audio::Error> {
 		let position = self.position(sounds);
 		let reach = self.frames(bus::REACH) as i128;
@@ -283,6 +286,7 @@ impl Writer {
 	}
 
 	/// How long `data` sounds.
+	#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 	pub(crate) fn duration(&self, data: &[u8]) -> Duration {
 		let frames = (data.len() / self.stride) as u64;
 		Duration::from_nanos(frames * 1_000_000_000 / u64::from(self.rate))

@@ -78,9 +78,8 @@ dirs = "6.0"
 # Stamps a recording's file name with when it started. Already in the graph
 # through moq-scene's humantime-serde.
 humantime = { workspace = true }
-# Decodes each mod's picture on the MODS page. WebP keeps the pictures small
-# in the binary; nothing else is decoded, so no other format.
-image = { version = "0.25", default-features = false, features = ["webp"] }
+# WebP for the MODS page, PNG for the icon atlas, screenshots and pasted pictures.
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 # How long a guest's link lasts, as the stream settings file spells it.
 humantime-serde = { workspace = true }
 # The relay tokens, in the operating system's credential store rather than a
@@ -97,9 +96,6 @@ moq-scene = { workspace = true }
 # `--log-format json`, which its flags offer whether or not this is on.
 moq-tokio = { workspace = true, features = ["json"] }
 moq-video = { workspace = true }
-# A picture pasted from the clipboard, kept as a file beside the show.
-png = "0.18"
-pollster = { workspace = true }
 # The window, to ask where the pointer is during a drag, and whether it is on
 # Wayland, where only the portal hears keys globally.
 raw-window-handle = "0.6"
@@ -117,7 +113,7 @@ serde = { workspace = true }
 # graph.
 serde_json = "1.0.154"
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 toml = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
@@ -136,7 +132,7 @@ arboard = { version = "3.7", default-features = false, features = ["wayland-data
 # The GlobalShortcuts portal for hotkeys on Wayland. Use the same async-io
 # backend as moq-video's PipeWire capture so they share one D-Bus stack.
 ashpd = { version = "0.13", default-features = false, features = ["global_shortcuts", "async-io"] }
-futures-util = "0.3"
+futures-util = { version = "0.3", default-features = false }
 # The virtual camera's v4l2loopback fallback.
 moq-studio-v4l2 = { workspace = true }
 # GL is for `--headless` on a machine with no Vulkan driver; it draws no window.
@@ -148,9 +144,8 @@ pipewire = { version = "0.10", optional = true, features = ["v0_3_34"] }
 # tells a held key's repeats from new presses.
 x11rb = { version = "0.13", features = ["xkb"] }
 # Relay tokens in the Secret Service (GNOME Keyring, KWallet), over the D-Bus
-# stack ashpd uses, with no system library. Its `rt-tokio` puts that zbus on
-# tokio, so the portals keep needing a tokio runtime, as before.
-zbus-secret-service-keyring-store = { version = "1.0", features = ["rt-tokio-crypto-rust"] }
+# stack and async-io runtime ashpd uses, with no system library.
+zbus-secret-service-keyring-store = { version = "1.0", features = ["rt-async-io-crypto-rust"] }
 
 [target.'cfg(unix)'.dependencies]
 # The process is on the other end of `--control`'s socket.
@@ -176,12 +171,37 @@ objc2 = "0.6"
 # listing never prompts. moq-video's capture already builds both.
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat"], optional = true }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow"], optional = true }
-objc2-core-foundation = "0.3"
-objc2-core-media = "0.3"
-objc2-core-media-io = "0.3"
-objc2-core-video = "0.3"
-objc2-foundation = { version = "0.3", features = ["NSBundle"] }
-objc2-system-extensions = "0.3"
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-media = { version = "0.3", default-features = false, features = [
+    "std",
+    "CMFormatDescription",
+    "CMSampleBuffer",
+    "CMSimpleQueue",
+    "CMSync",
+    "CMTime",
+    "objc2-core-video",
+] }
+objc2-core-media-io = { version = "0.3", default-features = false, features = [
+    "std",
+    "CMIOHardwareDevice",
+    "CMIOHardwareObject",
+    "CMIOHardwareStream",
+    "CMIOHardwareSystem",
+    "block2",
+    "dispatch2",
+    "libc",
+    "objc2-core-media",
+] }
+objc2-core-video = { version = "0.3", default-features = false, features = [
+    "std",
+    "CVBuffer",
+    "CVImageBuffer",
+    "CVPixelBuffer",
+    "CVPixelBufferPool",
+    "CVReturn",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSError", "NSObject", "NSString"] }
+objc2-system-extensions = { version = "0.3", default-features = false, features = ["std", "dispatch2"] }
 
 [target.'cfg(windows)'.dependencies]
 wgpu = { workspace = true, features = ["dx12"] }
@@ -223,7 +243,6 @@ resvg = { version = "0.50", default-features = false }
 mp4-atom = "0.17.0"
 egui_kittest = { version = "0.36", features = ["eframe", "wgpu"] }
 hang = { workspace = true, features = ["async"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
 # A clock that moves wall time too, which renewed tokens' expiries read.
 kio = { workspace = true, features = ["manual"] }
 # The auth server a test relay verifies guest tokens with.

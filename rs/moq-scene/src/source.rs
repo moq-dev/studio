@@ -43,8 +43,8 @@ pub(crate) enum Picture {
 	/// A texture on the compositor's device with premultiplied alpha, such as
 	/// a web page.
 	#[cfg_attr(
-		not(any(target_os = "linux", target_os = "macos", windows)),
-		expect(dead_code, reason = "browser sources run on Linux, macOS, and Windows")
+		not(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows))),
+		expect(dead_code, reason = "only browser sources deliver textures")
 	)]
 	Texture { view: wgpu::Texture, popup: Option<Popup> },
 }
@@ -694,10 +694,7 @@ pub struct Driver {
 	delivered: Delivered,
 	strip: Option<Strip>,
 	status: kio::Producer<Status>,
-	#[cfg_attr(
-		not(any(target_os = "linux", target_os = "macos", windows)),
-		expect(dead_code, reason = "browser sources run on Linux, macOS, and Windows")
-	)]
+	#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 	page: Option<Page>,
 	/// The source's own track, when it publishes one.
 	track: Option<Track>,
@@ -1064,7 +1061,7 @@ impl Driver {
 
 	/// Render the page at `url` until its helper stops, or fail at once if the
 	/// studio offers no helper.
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 	async fn browser(&self, url: &str, width: u32, height: u32) -> Result<(), Error> {
 		let Some(helper) = &self.context.browser else {
 			return Err(Error::Unsupported(
@@ -1086,10 +1083,10 @@ impl Driver {
 		crate::browser::run(helper, open, page, &self.picture, Some(sound), &self.status).await
 	}
 
-	#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+	#[cfg(not(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows))))]
 	async fn browser(&self, _: &str, _: u32, _: u32) -> Result<(), Error> {
 		Err(Error::Unsupported(
-			"browser sources run on Linux, macOS, and Windows only".into(),
+			crate::browser::MISSING.expect("no browser support").into(),
 		))
 	}
 
@@ -1988,6 +1985,7 @@ fn open(name: &str, source: &Source, context: &Context) -> (Feed, Driver) {
 		delivered,
 		strip,
 		status,
+		#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 		page,
 		track,
 		still,

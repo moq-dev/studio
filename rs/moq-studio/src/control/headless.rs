@@ -30,7 +30,7 @@ const FRAME: Duration = Duration::from_micros(16_667);
 /// show in app data or a new one, as a first launch would, serving `socket`
 /// until it is told to close; then end the studio as quitting a window does.
 pub fn run(scenes: Option<PathBuf>, opener: show::Opener, socket: Socket) -> anyhow::Result<()> {
-	let render = opener.gpu.render_state()?;
+	let render = opener.runtime.block_on(opener.gpu.render_state())?;
 	let runtime = opener.runtime.clone();
 	let ctx = egui::Context::default();
 	kit::install(&ctx);

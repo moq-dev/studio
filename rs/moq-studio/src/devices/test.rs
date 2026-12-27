@@ -27,9 +27,9 @@ fn a_refusal_leads_to_system_settings() {
 /// Without Screen Recording, displays and windows fail without being listed,
 /// which would have macOS ask for it.
 #[cfg(all(target_os = "macos", feature = "capture"))]
-#[test]
-fn a_withheld_screen_is_never_listed() {
-	let (displays, windows) = pollster::block_on(screens(&[Privacy::Screen]));
+#[tokio::test]
+async fn a_withheld_screen_is_never_listed() {
+	let (displays, windows) = screens(&[Privacy::Screen]).await;
 	assert_eq!(displays.unwrap_err(), "macOS has not allowed Screen Recording");
 	assert_eq!(windows.unwrap_err(), "macOS has not allowed Screen Recording");
 }

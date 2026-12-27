@@ -7,11 +7,12 @@ features := "moq-scene/capture,moq-studio/capture,moq-studio/openh264,moq-studio
 # The ignored tests each recipe runs, as nextest filters.
 # `sh/check-ignored-tests.sh` reads `<recipe>_filter` to find a test its recipe
 # misses, so each names its package, as the recipe's `-p` does.
-render_sw_scene := "package(=moq-scene) & kind(lib) & (test(/^compositor::tests::/) | test(/^browser::layers::tests::/))"
+render_sw_scene := "package(=moq-scene) & kind(lib) & test(/^compositor::tests::/)"
+render_sw_layers := "package(=moq-scene) & kind(lib) & test(/^browser::layers::tests::/)"
 render_sw_pipewire := "package(=moq-studio) & (test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app) | test(=devices::test::system_audio_hears_other_programs_but_not_the_monitor))"
 render_sw_studio := "package(=moq-studio) & ((test(/^engine::tests::/) - (" + render_sw_pipewire + ")) | test(=probe::tests::times_every_canvas) | binary(control))"
 render_sw_browser := "package(=moq-scene) & binary(browser)"
-render_sw_filter := "(" + render_sw_scene + ") | (" + render_sw_studio + ") | (" + render_sw_browser + ") | (" + render_sw_pipewire + ")"
+render_sw_filter := "(" + render_sw_scene + ") | (" + render_sw_layers + ") | (" + render_sw_studio + ") | (" + render_sw_browser + ") | (" + render_sw_pipewire + ")"
 shots_filter := "package(=moq-studio) & test(/^shots::/)"
 v4l2loopback_filter := "package(=moq-studio-v4l2)"
 
@@ -120,6 +121,7 @@ render-sw:
     set -euo pipefail
     export VK_DRIVER_FILES="${MESA_LVP_ICD:-/run/opengl-driver/share/vulkan/icd.d/lvp_icd.$(uname -m).json}"
     cargo nextest run --locked -p moq-scene --lib --run-ignored only -E '{{ render_sw_scene }}'
+    cargo nextest run --locked -p moq-scene --lib --features cef --run-ignored only -E '{{ render_sw_layers }}'
     # The control journey runs here, without `cef` but with OpenH264, as the
     # Flatpak builds: its media file's H.264 needs a software decoder.
     cargo nextest run --locked -p moq-studio --features openh264 --run-ignored only -E '{{ render_sw_studio }}'

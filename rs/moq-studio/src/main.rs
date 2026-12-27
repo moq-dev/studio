@@ -289,12 +289,15 @@ fn main() -> anyhow::Result<ExitCode> {
 	hold_mutex();
 
 	let runtime = tokio::runtime::Runtime::new()?;
-	// The QUIC client binds its socket on the current runtime.
-	let _runtime = runtime.enter();
 	// Before anything opens, so a socket in use fails the launch.
 	#[cfg(unix)]
-	let socket = config.control.as_deref().map(control::Socket::bind).transpose()?;
-	let gpu = pollster::block_on(engine::Gpu::new(engine::Gpu::BACKENDS))?;
+	let socket = {
+		let _runtime = runtime.enter();
+		config.control.as_deref().map(control::Socket::bind).transpose()?
+	};
+	let gpu = runtime.block_on(engine::Gpu::new(engine::Gpu::BACKENDS))?;
+	// The QUIC client binds its socket on the current runtime.
+	let _runtime = runtime.enter();
 	let opener = show::Opener {
 		gpu: gpu.clone(),
 		runtime: runtime.handle().clone(),

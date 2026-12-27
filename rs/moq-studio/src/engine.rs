@@ -118,13 +118,14 @@ impl Gpu {
 	/// A renderer on this device as the window's is, for drawing it
 	/// off-screen.
 	#[cfg(any(unix, test))]
-	pub fn render_state(&self) -> anyhow::Result<eframe::egui_wgpu::RenderState> {
-		Ok(pollster::block_on(eframe::egui_wgpu::RenderState::create(
+	pub async fn render_state(&self) -> anyhow::Result<eframe::egui_wgpu::RenderState> {
+		Ok(eframe::egui_wgpu::RenderState::create(
 			&self.egui(),
 			&self.instance,
 			None,
 			eframe::egui_wgpu::RendererOptions::PREDICTABLE,
-		))?)
+		)
+		.await?)
 	}
 }
 
