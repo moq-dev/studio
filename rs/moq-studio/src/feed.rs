@@ -6,11 +6,11 @@
 //! room serves the program broadcast once at `.program`, and each feed's catalog
 //! lists its video renditions by reference, so a guest costs no video encode.
 //! Off air it lists none. Its audio is its own, on air or not: a mix-minus of
-//! the audio scene on program without the guest's microphone, so they follow
+//! the program mix without the guest's microphone, so they follow
 //! the show without hearing themselves back.
 //!
 //! The studio's session in the room publishes them, holding only what the room
-//! key signs. A guest costs one subtraction per audio block and an Opus encoder
+//! key signs. A guest costs one subtraction per camera strip per block and an Opus encoder
 //! for as long as they are renewed, so the cost is bounded by the guests the
 //! studio signed for and kept in the room.
 
@@ -95,16 +95,14 @@ impl Feeds {
 	}
 
 	/// Publish a feed for each renewed guest and end the others', and point
-	/// each at the audio scene `collection` puts on program, without the
-	/// guest's microphone as `sources` runs it.
+	/// each at the program mix, without the guest's microphone as `sources` runs it.
 	pub fn sync(&mut self, collection: &Collection, sources: &Sources) {
 		let renewed = self.room.renewed();
 		// A feed whose task stopped, having logged why, opens again below.
 		self.feeds.retain(|identity, feed| {
 			renewed.contains(&(identity.clone(), feed.generation)) && !feed.task.is_finished()
 		});
-		let on_program = collection.program_audio().unwrap_or_default();
-		let program = sources.mix(on_program);
+		let program = sources.mix();
 		for (identity, generation) in renewed {
 			if !self.feeds.contains_key(&identity) {
 				match self.open(&identity, generation) {
@@ -115,21 +113,14 @@ impl Feeds {
 					}
 				};
 			}
-			let Some(program) = program else { continue };
 			let pick = &self.feeds[&identity].pick;
-			// A mix-minus takes out one strip, so the copy of their camera the
-			// program plays audibly, if any. A guest the host never added, or
-			// removed, is in no mix to take out.
-			let voices: Vec<&str> = self.room.voices(collection, &identity).collect();
-			let heard = voices.iter().find(|name| {
-				let strip = sources.get(name).and_then(|source| source.strip());
-				strip.is_some_and(|strip| strip.gain() > 0.0 && !strip.muted() && program.routes(strip))
-			});
-			let voice = heard.or(voices.first());
-			match voice.and_then(|name| sources.get(name)?.strip()) {
-				Some(strip) => pick.set(program.minus([strip])),
-				None => pick.set(program.clone()),
-			}
+			// A camera can be open under several source names. Exclude every
+			// copy, even if the producer unmutes one after picking this mix.
+			let voices = self
+				.room
+				.voices(collection, &identity)
+				.filter_map(|name| sources.get(name)?.strip());
+			pick.set(program.minus(voices));
 		}
 	}
 
@@ -364,7 +355,13 @@ mod tests {
 			room.observe(&Path::new(&camera).unwrap(), true, &collection, &History::new());
 			let path = format!("guests/{camera}");
 			collection.sources.insert(guest.into(), Source::Broadcast { path });
-			collection.audio_scenes[0].sounds.insert(guest.into());
+			collection.audio.insert(
+				guest.into(),
+				moq_scene::Audio {
+					heard: true,
+					..Default::default()
+				},
+			);
 		}
 		let origin = moq_tokio::origin::spawn();
 		let mut sources = Sources::new(moq_scene::source::Context {
@@ -424,10 +421,10 @@ mod tests {
 		let (bus, driver) = Bus::new(Default::default()).unwrap();
 		let (mut driver, mixed) = Mixer::new(driver, kio::clock::now());
 		let (mut collection, mut sources) = guests(&room, &bus, mixed);
-		// Copies of alice's camera listed first, one muted and one with its
-		// fader down, which nobody hears on program, so her mix-minus takes
-		// out the copy they do.
-		let quiet = [
+		// The return feed must exclude both audible copies of Alice's
+		// microphone regardless of the other strips' mute and gain.
+		let copies = [
+			("Alice copy", moq_scene::Audio::default()),
 			(
 				"Alice muted",
 				moq_scene::Audio {
@@ -443,14 +440,16 @@ mod tests {
 				},
 			),
 		];
-		for (name, audio) in quiet {
+		for (name, audio) in copies {
 			let copy = collection.sources["alice"].clone();
 			collection.sources.insert(name.into(), copy);
-			collection.audio.insert(name.into(), audio);
-			collection.audio_scenes[0].sounds.insert(name.into());
+			collection
+				.audio
+				.insert(name.into(), moq_scene::Audio { heard: true, ..audio });
 		}
 		drop(sources.sync(&collection));
 		let mut alice = channel(&bus, &sources, "alice");
+		let mut copy = channel(&bus, &sources, "Alice copy");
 		let mut bob = channel(&bus, &sources, "bob");
 		// From a thread of its own, as the program thread syncs: the feeds run
 		// on the runtime they were made on, not the caller's.
@@ -476,13 +475,14 @@ mod tests {
 		let mut last = (None, None);
 		for _ in 0..20 {
 			feed(&mut alice, 0.25);
+			feed(&mut copy, 0.125);
 			feed(&mut bob, 0.5);
 			driver.advance(BLOCK);
 			last = (heard_by_alice.read().await, heard_by_bob.read().await);
 		}
 		let (alice_hears, bob_hears) = (last.0.unwrap(), last.1.unwrap());
 		assert_eq!(alice_hears.data[0], 0.5, "alice hears only bob");
-		assert_eq!(bob_hears.data[0], 0.25, "bob hears only alice");
+		assert_eq!(bob_hears.data[0], 0.375, "bob hears both copies of alice");
 
 		let path = Room::feed_path("bob", 0).unwrap();
 		let bob = origin

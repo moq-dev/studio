@@ -125,8 +125,6 @@ pub enum Sending {
 	Retrying(String),
 	/// It stopped, for the reason given, until its settings change.
 	Failed(String),
-	/// It takes the portrait picture, and the show has none.
-	Waiting,
 }
 
 /// The first connected relay, whose transport serves the publisher's health
@@ -201,9 +199,6 @@ pub struct Local {
 	pub destinations: Vec<Destination>,
 	/// The main picture's video.
 	pub program: Video,
-	/// The portrait picture's video, renditions in the program's broadcast,
-	/// while the show goes out in both.
-	pub portrait: Option<Video>,
 	/// Each program track's share of the connection's bandwidth, by name.
 	pub grants: BTreeMap<String, Option<Rate>>,
 	/// Sources that stalled, what stalled and which outputs carry it.
@@ -212,13 +207,6 @@ pub struct Local {
 	pub stopped: Vec<(String, Status, Reach)>,
 	/// Browser sources uploaded from memory, why and where they are shown.
 	pub uploaded: Vec<(String, Arc<str>, Live)>,
-}
-
-impl Local {
-	/// Whether anyone subscribes to either orientation's video.
-	fn watched(&self) -> bool {
-		self.program.watched || self.portrait.as_ref().is_some_and(|video| video.watched)
-	}
 }
 
 /// Which outputs use a source's picture and sound.
@@ -237,12 +225,12 @@ impl Reach {
 	}
 }
 
-/// Where a source appears on program or in a recorded scene.
+/// Where a source appears on program or in an independent output scene.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Live {
 	/// The program, the top layer included.
 	pub program: bool,
-	/// Recorded scenes drawn apart from program, by name.
+	/// Output scenes drawn apart from program, by name.
 	pub scenes: Vec<String>,
 }
 
@@ -283,7 +271,7 @@ pub struct Video {
 	pub encoder: Option<String>,
 	/// Why the output stopped, if it did.
 	pub failed: Option<String>,
-	/// A restarted portrait encoder counts its frames afresh.
+	/// A restarted encoder counts its frames afresh.
 	pub generation: u64,
 }
 
@@ -364,7 +352,7 @@ impl Sampler {
 				&ours.snapshot,
 				previous_ours.and_then(|report| report.snapshot.transport.sent_bytes),
 				&graded_ours,
-				local.watched(),
+				local.program.watched,
 			);
 			report.uplink.relay = link.map(|link| link.endpoint.clone());
 			// Graded apart from the program's, so their media stays out of the
@@ -422,10 +410,6 @@ impl Sampler {
 		};
 		let earlier = previous.as_ref().map(|previous| &previous.local);
 		let drops = since(&local.program, earlier.map(|earlier| &earlier.program));
-		let portrait = local.portrait.as_ref().and_then(|video| {
-			let before = earlier.and_then(|earlier| earlier.portrait.as_ref());
-			since(video, before)
-		});
 		report.stalled = local
 			.stalled
 			.iter()
@@ -436,7 +420,6 @@ impl Sampler {
 			destinations: &report.destinations,
 			local: &local,
 			drops,
-			portrait,
 			uplink: &report.uplink,
 			thresholds: &self.thresholds,
 		});
@@ -656,25 +639,13 @@ struct Shortfall {
 impl GrantWarnings {
 	fn update(&mut self, now: Instant, local: &Local, report: &mut Report, video: &hang::catalog::Video) {
 		let previous = std::mem::take(&mut self.shortfalls);
-		if !report.relays.iter().any(|relay| relay.state == State::Connected) {
+		if !local.program.watched || !report.relays.iter().any(|relay| relay.state == State::Connected) {
 			return;
 		}
 		for track in &report.program {
 			let (Some(config), Some(grant)) = (video.renditions.get(&track.id), track.granted) else {
 				continue;
 			};
-			// Studio gives only the secondary picture a negative preference.
-			// Unread sizes still get hypothetical grants, so require someone
-			// watching this picture, including at the smaller size.
-			let portrait = config.preference < 0;
-			let watched = if portrait {
-				local.portrait.as_ref().is_some_and(|video| video.watched)
-			} else {
-				local.program.watched
-			};
-			if !watched {
-				continue;
-			}
 
 			// The encoder publishes the same ceiling that Gate reserves.
 			// Only a sole rendition needs a separate floor check. With two
@@ -720,7 +691,7 @@ impl GrantWarnings {
 			};
 			report.problems.push(Problem {
 				verdict: Verdict::Degraded,
-				cause: if portrait { in_portrait(cause) } else { cause },
+				cause,
 			});
 		}
 	}
@@ -741,32 +712,12 @@ struct Facts<'a> {
 	local: &'a Local,
 	/// Main picture frames over the last interval.
 	drops: Option<Drops>,
-	/// The portrait picture's frames over the last interval, likewise.
-	portrait: Option<Drops>,
 	uplink: &'a Uplink,
 	thresholds: &'a Thresholds,
 }
 
-/// `cause` after `prefix` and a comma, lowercased to follow it.
-fn prefixed(prefix: &str, cause: String) -> String {
-	let mut chars = cause.chars();
-	let first = chars.next().map(|first| first.to_lowercase().to_string());
-	format!("{prefix}, {}{}", first.unwrap_or_default(), chars.as_str())
-}
-
-/// `cause` said of the portrait picture.
-fn in_portrait(cause: String) -> String {
-	prefixed("In the portrait picture", cause)
-}
-
-/// What `video`'s frames over the last interval, `drops`, show wrong with
-/// its encoder, said by `said`.
-fn encoder_problem(
-	video: &Video,
-	drops: &Drops,
-	limits: &health::Limits<f64>,
-	said: impl Fn(String) -> String,
-) -> Option<Problem> {
+/// What the program frames over the last interval show about the encoder.
+fn encoder_problem(video: &Video, drops: &Drops, limits: &health::Limits<f64>) -> Option<Problem> {
 	if !video.encoding || video.failed.is_some() {
 		return None;
 	}
@@ -774,18 +725,16 @@ fn encoder_problem(
 	if drops.drawn > 0 && drops.encoded == 0 && drops.dropped == 0 && video.encoder.is_some() {
 		return Some(Problem {
 			verdict: Verdict::Unhealthy,
-			cause: said(format!(
-				"The encoder is stuck: {encoder} produced nothing in the last second."
-			)),
+			cause: format!("The encoder is stuck: {encoder} produced nothing in the last second."),
 		});
 	}
 	let share = ratio(drops.dropped, drops.drawn)?;
 	Some(Problem {
 		verdict: grade_above(share, limits.degraded, limits.unhealthy),
-		cause: said(format!(
+		cause: format!(
 			"The encoder is behind: {encoder} had no room for {} of {} program frames in the last second.",
 			drops.dropped, drops.drawn
-		)),
+		),
 	})
 }
 
@@ -837,10 +786,6 @@ fn problems(facts: &Facts<'_>) -> Vec<Problem> {
 				format!("{name} gets nothing until it is fixed: {why}."),
 			),
 			Sending::Retrying(why) => add(Verdict::Degraded, format!("{name} is reconnecting: {why}.")),
-			Sending::Waiting => add(
-				Verdict::Degraded,
-				format!("{name} takes the portrait picture, which this show does not have."),
-			),
 			Sending::Connecting => {}
 			Sending::Live => {
 				let limits = &facts.thresholds.publisher.skipped;
@@ -863,12 +808,6 @@ fn problems(facts: &Facts<'_>) -> Vec<Problem> {
 		add(
 			Verdict::Unhealthy,
 			format!("The compositor failed to draw the canvas: {error}."),
-		);
-	}
-	if let Some(failed) = local.portrait.as_ref().and_then(|video| video.failed.as_ref()) {
-		add(
-			Verdict::Unhealthy,
-			in_portrait(format!("The output stopped: {failed}.")),
 		);
 	}
 
@@ -923,12 +862,7 @@ fn problems(facts: &Facts<'_>) -> Vec<Problem> {
 
 	let limits = &facts.thresholds.publisher.skipped;
 	if let Some(drops) = &facts.drops
-		&& let Some(problem) = encoder_problem(&local.program, drops, limits, std::convert::identity)
-	{
-		add(problem.verdict, problem.cause);
-	}
-	if let (Some(video), Some(drops)) = (&local.portrait, &facts.portrait)
-		&& let Some(problem) = encoder_problem(video, drops, limits, in_portrait)
+		&& let Some(problem) = encoder_problem(&local.program, drops, limits)
 	{
 		add(problem.verdict, problem.cause);
 	}
@@ -999,16 +933,14 @@ mod tests {
 			destinations: &[],
 			local,
 			drops: None,
-			portrait: None,
 			uplink,
 			thresholds: &THRESHOLDS,
 		}
 	}
 
-	fn local(program: Video, portrait: Option<Video>) -> Local {
+	fn local(program: Video) -> Local {
 		Local {
 			program,
-			portrait,
 			..Default::default()
 		}
 	}
@@ -1068,7 +1000,6 @@ mod tests {
 			well,
 			server("B", Sending::Connecting),
 			server("C", Sending::Retrying("the connection dropped".into())),
-			server("D", Sending::Waiting),
 			behind,
 			server("F", Sending::Failed("it has no key".into())),
 		];
@@ -1080,14 +1011,13 @@ mod tests {
 		let found = problems(&facts);
 		let verdicts: Vec<Verdict> = found.iter().map(|problem| problem.verdict).collect();
 		use Verdict::{Degraded, Unhealthy};
-		assert_eq!(verdicts, [Unhealthy, Unhealthy, Degraded, Degraded]);
+		assert_eq!(verdicts, [Unhealthy, Unhealthy, Degraded]);
 		assert_eq!(
 			causes(found),
 			[
 				"The encoder for A is behind: it had no room for 50% of the frames in the last second.",
 				"F gets nothing until it is fixed: it has no key.",
 				"C is reconnecting: the connection dropped.",
-				"D takes the portrait picture, which this show does not have.",
 			]
 		);
 	}
@@ -1163,7 +1093,7 @@ mod tests {
 			encoder: Some(encoder.into()),
 			..Default::default()
 		};
-		let local = local(encoding("nvenc"), Some(encoding("vaapi")));
+		let local = local(encoding("nvenc"));
 		let uplink = Uplink::default();
 		let mut facts = facts(&local, &uplink);
 		let drops = |dropped, encoded| Drops {
@@ -1172,58 +1102,31 @@ mod tests {
 			encoded,
 		};
 		facts.drops = Some(drops(3, 27));
-		facts.portrait = Some(drops(0, 0));
 		let problems = problems(&facts);
 		assert_eq!(problems[0].verdict, Verdict::Unhealthy);
 		assert_eq!(
 			causes(problems),
-			[
-				"The encoder is behind: nvenc had no room for 3 of 30 program frames in the last second.",
-				"In the portrait picture, the encoder is stuck: vaapi produced nothing in the last second.",
-			]
+			["The encoder is behind: nvenc had no room for 3 of 30 program frames in the last second."]
 		);
 
+		facts.drops = Some(drops(0, 0));
+		assert_eq!(
+			causes(super::problems(&facts)),
+			["The encoder is stuck: nvenc produced nothing in the last second."]
+		);
 		facts.drops = Some(drops(0, 30));
-		facts.portrait = Some(drops(0, 30));
 		assert!(super::problems(&facts).is_empty());
 
 		let stopped = Video {
 			failed: Some("video: the encoder failed".into()),
 			..encoding("vaapi")
 		};
-		let local = super::tests::local(stopped, None);
+		let local = super::tests::local(stopped);
 		let mut facts = super::tests::facts(&local, &uplink);
 		facts.drops = Some(drops(0, 0));
 		assert_eq!(
 			causes(super::problems(&facts)),
 			["The output stopped: video: the encoder failed."]
-		);
-
-		// The portrait picture's renditions, in the program's broadcast, are
-		// graded as a video of their own.
-		let mut local = super::tests::local(encoding("nvenc"), None);
-		local.portrait = Some(encoding("nvenc"));
-		let mut facts = super::tests::facts(&local, &uplink);
-		facts.drops = Some(drops(0, 30));
-		facts.portrait = Some(drops(15, 15));
-		assert_eq!(
-			causes(super::problems(&facts)),
-			[
-				"In the portrait picture, the encoder is behind: nvenc had no room for 15 of 30 program frames in the last second."
-			]
-		);
-		let mut stopped = local.clone();
-		stopped.portrait = Some(Video {
-			failed: Some("video: the encoder failed".into()),
-			..encoding("nvenc")
-		});
-		let facts = super::tests::Facts {
-			local: &stopped,
-			..facts
-		};
-		assert_eq!(
-			causes(super::problems(&facts)),
-			["In the portrait picture, the output stopped: video: the encoder failed."]
 		);
 	}
 
@@ -1244,32 +1147,6 @@ mod tests {
 		};
 		let report = Sampler::new(None).sample(kio::clock::now(), local);
 		assert_eq!(report.stalled, 1);
-	}
-
-	/// Turning both formats off and back on starts the portrait counters afresh.
-	#[test]
-	fn portrait_restarts_with_fresh_counters() {
-		let mut sampler = Sampler::new(None);
-		let start = kio::clock::now();
-		let mut sample = |seconds: u32, generation: u64| {
-			let tall = Video {
-				encoding: true,
-				encoder: Some("vaapi".into()),
-				encoded: if generation == 0 { 300 } else { 0 },
-				generation,
-				..Default::default()
-			};
-			let mut local = local(Video::default(), Some(tall));
-			local.rendered = u64::from(seconds) * 30;
-			causes(sampler.sample(start.saturating_add(INTERVAL * seconds), local).problems)
-		};
-		sample(10, 0);
-		let republished = sample(11, 1);
-		assert!(republished.is_empty(), "{republished:?}");
-		assert_eq!(
-			sample(12, 1),
-			["In the portrait picture, the encoder is stuck: vaapi produced nothing in the last second."]
-		);
 	}
 
 	/// What the studio wrote over one interval, graded: `bytes` and 30 frames

@@ -87,9 +87,8 @@ fn smooth(encodings: &[Encoding]) -> bool {
 	encodings[0].encoder != "openh264" && keeps_up(&[SMOOTH], encodings)
 }
 
-/// How `canvases` encode on this machine at once, as going live checks them,
-/// each timed while the others run: the pictures a show sends together, such
-/// as its landscape and portrait ones. The result follows the order given.
+/// Time each requested encoding while the others run, for example the full
+/// and half-size renditions. The result follows the order given.
 ///
 /// Fails when any cannot open its encoder, as a hardware encoder at its
 /// session cap cannot, since going live would not send it either.
@@ -421,26 +420,6 @@ mod tests {
 		}
 	}
 
-	/// The portrait picture's renditions share the program's broadcast, so
-	/// its audio is sent once.
-	#[test]
-	fn both_formats_send_the_audio_once() {
-		let encoding = encoding("test", 1);
-		assert_eq!(total(std::slice::from_ref(&encoding)), Rate::from_kbps(4354 + 128));
-		assert_eq!(total(&[encoding.clone(), encoding]), Rate::from_kbps(2 * 4354 + 128));
-	}
-
-	/// Each encode keeps up with its own canvas while the others run: the
-	/// slower of two is what fails the pair.
-	#[test]
-	fn both_formats_keep_up_when_each_does() {
-		let canvases = [Canvas::default(), Canvas::default().turned()];
-		// 30 fps leaves 25 ms a frame.
-		assert!(keeps_up(&canvases, &[encoding("test", 20), encoding("test", 25)]));
-		assert!(!keeps_up(&canvases, &[encoding("test", 20), encoding("test", 26)]));
-		assert!(!keeps_up(&canvases, &[encoding("test", 26), encoding("test", 20)]));
-	}
-
 	/// A new show runs at 60 fps only on a hardware encoder that keeps up with
 	/// it: 12.5 ms a frame.
 	#[test]
@@ -503,9 +482,8 @@ mod tests {
 	}
 
 	/// The burst runs on a real device and encoder, through the program's own
-	/// copy path, for a new show's canvases and a portrait show's, taller
-	/// than either, as going live checks it, alone and with its landscape
-	/// picture beside it.
+	/// copy path, for a new show's canvas and a taller canvas, as going live
+	/// checks each single-canvas show.
 	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
 	async fn times_every_canvas() {
@@ -516,23 +494,15 @@ mod tests {
 				.unwrap_or_else(|err| panic!("{}: {err}", describe(canvas)));
 			assert!(encodings[0].frame > Duration::ZERO, "{}", describe(canvas));
 		}
-		let landscape = Canvas {
-			width: 1280,
-			height: 720,
+		let tall = Canvas {
+			width: 720,
+			height: 1280,
 			framerate: 30,
 		};
-		let portrait = landscape.turned();
-		let alone = probe(gpu.clone(), &[portrait])
-			.await
-			.expect("a portrait canvas encodes");
-		assert_eq!(alone.len(), 1);
-		let both = probe(gpu.clone(), &[landscape, portrait])
-			.await
-			.expect("both formats encode");
-		assert_eq!(both.len(), 2);
-		for encoding in alone.iter().chain(&both) {
-			assert!(encoding.frame > Duration::ZERO);
-		}
+		let tall = probe(gpu.clone(), &[tall]).await.expect("a tall canvas encodes");
+		assert_eq!(tall.len(), 1);
+		assert!(tall[0].frame > Duration::ZERO);
+
 		let first = first_canvas(gpu).await;
 		assert!(first == SMOOTH || first == Canvas::default(), "{first:?}");
 	}

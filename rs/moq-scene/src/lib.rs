@@ -5,9 +5,8 @@
 //!
 //! - [`Collection`] is the scene graph: the program's [`Canvas`], named
 //!   [`Source`]s, and [`Scene`]s placing them under a top layer that stays on
-//!   across scene switches. A scene can draw another and
-//!   can be recorded on its own. [`AudioScene`]s hold sounds and other audio scenes, apart
-//!   from cuts. It saves to a versioned TOML file that holds no credentials.
+//!   across scene switches. A scene can draw another scene. The collection
+//!   saves to a versioned TOML file that holds no credentials.
 //! - [`Edit`] is every change to a collection, built with a [`Draft`]. Each
 //!   one undoes itself, so a [`History`] undoes and redoes them. A [`Clip`] carries items or filters between
 //!   scenes and collections as text.
@@ -17,8 +16,8 @@
 //!   (Linux, with the `pipewire` feature), a still
 //!   image, a [`Text`], a video or audio file, a solid color, a broadcast subscribed over MoQ, or a web page
 //!   rendered by a browser engine (the [`browser`] module). Pictures go to the
-//!   compositor and sound goes to a `moq_audio::bus::Bus`, routed into a mix
-//!   for each audio scene that reaches it.
+//!   compositor. The program mix includes each source whose [audio](Audio)
+//!   is heard and unmuted.
 //! - [`Compositor`] draws the scene off air, the scene on program, and each
 //!   scene an output reads on its own into textures on the caller's `wgpu`
 //!   device, from one upload of each source's picture, cutting or running a
@@ -43,7 +42,6 @@ mod compositor;
 mod edit;
 mod effect;
 pub mod file;
-mod format;
 mod grant;
 mod media;
 mod playout;
@@ -54,12 +52,11 @@ mod text;
 
 pub use clip::Clip;
 pub use collection::{
-	Audio, AudioFilter, AudioScene, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item, Layer, LayerId, Rect,
-	Rgba, Scene, SceneId, Shape, Source, Transition, Video,
+	Audio, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item, Layer, LayerId, Rect, Rgba, Scene, SceneId,
+	Shape, Source, Transition, Video,
 };
 pub use compositor::{Compositor, Detail, FORMAT, Output, Thumbnail};
 pub use edit::{Change, Draft, Edit, History};
-pub use format::{Format, Placement};
 pub use grant::Grants;
 pub use scale::Scaler;
 pub use text::Text;

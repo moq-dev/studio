@@ -111,7 +111,6 @@ Implementation steps:
 ## Required
 
 - [Drop CEF, OS capture, grants, and per-source tracks from moq-scene](/quest/m0/scene/drop-cef-capture-and-publish.md) - establishes the pure-headless `moq-scene` source API
-- [Simplify moq-scene Collection model for single-canvas per-source mixing](/quest/m0/scene/simplify-collection-model.md) - establishes the single-canvas, per-source audio `moq-scene` API
 
 ## Closes
 

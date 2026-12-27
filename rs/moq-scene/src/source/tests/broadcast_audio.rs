@@ -24,7 +24,7 @@ async fn guest(dir: &Path) -> (Live, Sources, Mixer, moq_audio::bus::Reader) {
 	mixer.advance(FRAMES);
 	let mut sources = Sources::new(context);
 	let drivers = sources.sync(&collection());
-	let reader = sources.mix(crate::AudioScene::DEFAULT).unwrap().reader();
+	let reader = sources.mix().reader();
 	start(&sources, drivers).await;
 	let mut demand = live.audio.as_ref().unwrap().demand();
 	while !demand.wanted_changed().await.unwrap() {}

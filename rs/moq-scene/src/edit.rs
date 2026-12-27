@@ -11,9 +11,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::Error;
-use crate::collection::{
-	Audio, AudioFilter, AudioScene, Canvas, Collection, Item, Layer, Scene, SceneId, Source, Transition, Video,
-};
+use crate::collection::{Audio, Canvas, Collection, Item, Layer, Scene, SceneId, Source, Transition, Video};
 use crate::text::Text;
 
 /// One part of a collection, before and after an edit.
@@ -60,13 +58,6 @@ pub enum Change {
 	Transition { before: Transition, after: Transition },
 	/// [`Collection::canvas`].
 	Canvas { before: Canvas, after: Canvas },
-	/// [`Collection::portrait`].
-	Portrait { before: bool, after: bool },
-	/// [`Collection::audio_scenes`], whole.
-	AudioScenes {
-		before: Vec<AudioScene>,
-		after: Vec<AudioScene>,
-	},
 }
 
 impl Change {
@@ -112,14 +103,6 @@ impl Change {
 				before: after,
 				after: before,
 			},
-			Self::Portrait { before, after } => Self::Portrait {
-				before: after,
-				after: before,
-			},
-			Self::AudioScenes { before, after } => Self::AudioScenes {
-				before: after,
-				after: before,
-			},
 		}
 	}
 
@@ -127,12 +110,7 @@ impl Change {
 	fn entry(&self) -> Option<&str> {
 		match self {
 			Self::Source { name, .. } | Self::Audio { name, .. } | Self::Video { name, .. } => Some(name),
-			Self::Scene { .. }
-			| Self::Item { .. }
-			| Self::Transition { .. }
-			| Self::Canvas { .. }
-			| Self::Portrait { .. }
-			| Self::AudioScenes { .. } => None,
+			Self::Scene { .. } | Self::Item { .. } | Self::Transition { .. } | Self::Canvas { .. } => None,
 		}
 	}
 
@@ -146,8 +124,6 @@ impl Change {
 			Self::Item { before, after, .. } => before == after,
 			Self::Transition { before, after } => before == after,
 			Self::Canvas { before, after } => before == after,
-			Self::Portrait { before, after } => before == after,
-			Self::AudioScenes { before, after } => before == after,
 		}
 	}
 
@@ -236,15 +212,6 @@ impl Change {
 			(Self::Canvas { before, after }, Self::Canvas { before: b, after: a }) if after == *b => {
 				Self::Canvas { before, after: *a }
 			}
-			(Self::Portrait { before, after }, Self::Portrait { before: b, after: a }) if after == *b => {
-				Self::Portrait { before, after: *a }
-			}
-			(Self::AudioScenes { before, after }, Self::AudioScenes { before: b, after: a }) if after == *b => {
-				Self::AudioScenes {
-					before,
-					after: a.clone(),
-				}
-			}
 			_ => return None,
 		};
 		Some(merged)
@@ -284,20 +251,6 @@ impl Change {
 					return Err(conflict("the canvas changed".into()));
 				}
 				collection.canvas = *after;
-				Ok(())
-			}
-			Self::Portrait { before, after } => {
-				if collection.portrait != *before {
-					return Err(conflict("whether the show goes out in portrait changed".into()));
-				}
-				collection.portrait = *after;
-				Ok(())
-			}
-			Self::AudioScenes { before, after } => {
-				if collection.audio_scenes != *before {
-					return Err(conflict("the audio scenes changed".into()));
-				}
-				collection.audio_scenes = after.clone();
 				Ok(())
 			}
 		}
@@ -497,8 +450,8 @@ impl Draft {
 	}
 
 	/// Replace the text of the text source called `name`, and resize every
-	/// layer showing it by as much as its picture grew or shrank, in both
-	/// pictures, from its top left corner, so no edit stretches it.
+	/// layer showing it by as much as its picture grew or shrank, from its
+	/// top left corner, so no edit stretches it.
 	pub fn set_text(&mut self, name: &str, text: Text) -> Result<(), Error> {
 		let Some(Source::Text(before)) = self.collection.sources.get(name) else {
 			return Err(Error::Conflict(format!("`{name}` is no longer text")));
@@ -522,7 +475,7 @@ impl Draft {
 		Ok(())
 	}
 
-	/// Set or clear the gain, mute, pan, delay, and filters of the source called `name`.
+	/// Set or clear the source's program audio settings.
 	pub fn set_audio(&mut self, name: &str, audio: Option<Audio>) -> Result<(), Error> {
 		let before = self.collection.audio.get(name).cloned();
 		self.change(Change::Audio {
@@ -543,7 +496,7 @@ impl Draft {
 		})
 	}
 
-	/// Remove a source, all its items and settings, and its sound from audio scenes.
+	/// Remove a source, all its items and settings.
 	pub fn remove_source(&mut self, name: &str) -> Result<(), Error> {
 		let placed: Vec<(Layer, usize)> = self
 			.collection
@@ -561,27 +514,6 @@ impl Draft {
 		if self.collection.audio.contains_key(name) {
 			self.set_audio(name, None)?;
 		}
-		let filtered: Vec<_> = self
-			.collection
-			.audio
-			.iter()
-			.filter_map(|(source, audio)| {
-				let mut audio = audio.clone();
-				let before = audio.filters.len();
-				audio
-					.filters
-					.retain(|filter| !matches!(filter, AudioFilter::Duck { under, .. } if under == name));
-				(before != audio.filters.len()).then(|| (source.clone(), audio))
-			})
-			.collect();
-		for (source, audio) in filtered {
-			self.set_audio(&source, Some(audio))?;
-		}
-		let mut scenes = self.collection.audio_scenes.clone();
-		for scene in &mut scenes {
-			scene.sounds.remove(name);
-		}
-		self.set_audio_scenes(scenes)?;
 		if self.collection.video.contains_key(name) {
 			self.set_video(name, None)?;
 		}
@@ -728,98 +660,13 @@ impl Draft {
 		self.change(Change::Canvas { before, after: canvas })
 	}
 
-	/// Have recordings hold the scene called `scene`, or the program with
-	/// `None`, rather than the one they hold now.
-	pub fn set_recorded(&mut self, scene: Option<&str>) -> Result<(), Error> {
-		let scenes = self.collection.scenes.iter().enumerate();
-		let changed: Vec<(usize, Scene)> = scenes
-			.filter(|(_, at)| at.recorded != (Some(at.name.as_str()) == scene))
-			.map(|(index, at)| (index, at.clone()))
-			.collect();
-		if let Some(scene) = scene
-			&& self.collection.scene(scene).is_none()
-		{
-			return Err(conflict(format!("there is no scene `{scene}`")));
-		}
-		for (index, at) in changed {
-			let recorded = !at.recorded;
-			self.set_scene(index, Scene { recorded, ..at })?;
-		}
-		Ok(())
-	}
-
-	/// Have the panic key cut to the scene called `scene`, or to none with
-	/// `None`, rather than the one it cuts to now.
-	pub fn set_safe(&mut self, scene: Option<&str>) -> Result<(), Error> {
-		if let Some(scene) = scene
-			&& self.collection.scene(scene).is_none()
-		{
-			return Err(conflict(format!("there is no scene `{scene}`")));
-		}
-		let scenes = self.collection.scenes.iter().enumerate();
-		let changed: Vec<(usize, Scene)> = scenes
-			.filter(|(_, at)| at.safe != (Some(at.name.as_str()) == scene))
-			.map(|(index, at)| (index, at.clone()))
-			.collect();
-		for (index, at) in changed {
-			let safe = !at.safe;
-			self.set_scene(index, Scene { safe, ..at })?;
-		}
-		Ok(())
-	}
-
-	/// Set the audio scenes, and nothing else: see
-	/// [`rename_audio_scene`](Self::rename_audio_scene) and
-	/// [`remove_audio_scene`](Self::remove_audio_scene) for what refers to one.
-	pub fn set_audio_scenes(&mut self, scenes: Vec<AudioScene>) -> Result<(), Error> {
-		let before = self.collection.audio_scenes.clone();
-		self.change(Change::AudioScenes { before, after: scenes })
-	}
-
-	/// Have the audio scene on program hold the sound of the source called
-	/// `name`, as a source added by hand does, so it is heard at once.
+	/// Include a source in program audio, preserving the producer's mute.
+	/// Placement alone never changes audio. The mixer calls this when a
+	/// source first appears on program or the producer chooses Hear.
 	pub fn hear(&mut self, name: &str) -> Result<(), Error> {
-		let mut scenes = self.collection.audio_scenes.clone();
-		let program = scenes.iter_mut().find(|scene| scene.program);
-		let program = program.ok_or_else(|| conflict("no audio scene is on program".into()))?;
-		program.sounds.insert(name.to_string());
-		self.set_audio_scenes(scenes)
-	}
-
-	/// Rename the audio scene `from` to `to`, keeping its place, what it
-	/// holds, whether the program or recordings carry it, and every audio
-	/// scene holding it and scene carrying it.
-	pub fn rename_audio_scene(&mut self, from: &str, to: &str) -> Result<(), Error> {
-		self.retarget_audio_scene(from, Some(to))
-	}
-
-	/// Remove the audio scene `name`, taking it out of every audio scene
-	/// holding it. A scene carrying it goes back to the one on program, as
-	/// do recordings holding it. The one on program cannot be removed.
-	pub fn remove_audio_scene(&mut self, name: &str) -> Result<(), Error> {
-		self.retarget_audio_scene(name, None)
-	}
-
-	/// Rename the audio scene `from` to `to`, or remove it with `None`, and
-	/// every reference to it.
-	fn retarget_audio_scene(&mut self, from: &str, to: Option<&str>) -> Result<(), Error> {
-		let mut scenes = self.collection.audio_scenes.clone();
-		let index = scenes.iter().position(|scene| scene.name == from);
-		let index = index.ok_or_else(|| conflict(format!("there is no audio scene `{from}`")))?;
-		match to {
-			Some(to) => scenes[index].name = to.to_string(),
-			None => {
-				scenes.remove(index);
-			}
-		}
-		for scene in &mut scenes {
-			if scene.scenes.remove(from)
-				&& let Some(to) = to
-			{
-				scene.scenes.insert(to.to_string());
-			}
-		}
-		self.set_audio_scenes(scenes)
+		let mut audio = self.collection.audio.get(name).cloned().unwrap_or_default();
+		audio.heard = true;
+		self.set_audio(name, Some(audio))
 	}
 
 	/// The edit, once the collection it leaves is valid. Changes that ended up
@@ -1029,15 +876,70 @@ mod tests {
 		collection
 	}
 
+	#[test]
+	fn placing_a_source_off_air_does_not_change_audio() {
+		let mut collection = Collection::new();
+		for name in ["unheard", "audible"] {
+			collection.sources.insert(
+				name.into(),
+				Source::Broadcast {
+					path: format!("room/{name}"),
+				},
+			);
+		}
+		collection.audio.insert("unheard".into(), Audio::default());
+		collection.audio.insert(
+			"audible".into(),
+			Audio {
+				heard: true,
+				muted: true,
+				..Audio::default()
+			},
+		);
+		let before = collection.audio.clone();
+		let mut draft = collection.draft("Place guest off air");
+		for (index, name) in ["unheard", "audible"].into_iter().enumerate() {
+			draft
+				.insert_item(
+					&Layer::scene("Scene"),
+					index,
+					Item::new(name, Rect::fill(&collection.canvas)),
+				)
+				.unwrap();
+		}
+		collection.apply(&draft.finish().unwrap()).unwrap();
+		assert_eq!(collection.audio, before);
+	}
+
+	#[test]
+	fn hearing_a_source_preserves_mute() {
+		let mut collection = Collection::new();
+		collection.sources.insert(
+			"guest".into(),
+			Source::Broadcast {
+				path: "room/guest".into(),
+			},
+		);
+		let mut draft = collection.draft("Hear guest");
+		draft
+			.set_audio(
+				"guest",
+				Some(Audio {
+					muted: true,
+					..Audio::default()
+				}),
+			)
+			.unwrap();
+		draft.hear("guest").unwrap();
+		collection.apply(&draft.finish().unwrap()).unwrap();
+		assert!(collection.audio["guest"].heard);
+		assert!(collection.audio["guest"].muted);
+	}
+
 	fn commit(collection: &mut Collection, history: &mut History, draft: Draft, gesture: Option<u64>) {
 		let edit = draft.finish().unwrap();
 		collection.apply(&edit).unwrap();
 		history.record(edit, gesture);
-	}
-
-	/// What `scene` is called, if there is one.
-	fn called(scene: Option<&Scene>) -> Option<&str> {
-		scene.map(|scene| scene.name.as_str())
 	}
 
 	/// Move red to `x`.
@@ -1050,12 +952,10 @@ mod tests {
 	}
 
 	/// Editing a text resizes each layer showing it with its picture, at the
-	/// scale each is drawn at and in both pictures, and nothing else, as one
-	/// edit; text the face cannot draw changes nothing.
+	/// scale each is drawn at, as one edit. Invalid text changes nothing.
 	#[test]
 	fn an_edited_text_is_never_stretched() {
 		let mut collection = collection();
-		collection.portrait = true;
 		let was = Text::new("Live");
 		let (width, height) = was.bounds().unwrap();
 		let place = |scale: f32| Rect {
@@ -1065,13 +965,7 @@ mod tests {
 			height: height as f32 * scale,
 		};
 		collection.sources.insert("title".into(), Source::Text(was));
-		collection.scenes[0].items.push(Item {
-			portrait: Some(crate::Placement {
-				rect: place(2.0),
-				..Default::default()
-			}),
-			..Item::new("title", place(1.0))
-		});
+		collection.scenes[0].items.push(Item::new("title", place(1.0)));
 		collection.top.push(Item::new("title", place(0.5)));
 		collection.validate().unwrap();
 
@@ -1087,7 +981,6 @@ mod tests {
 		let place = |rect: Rect| (rect.x, rect.y, rect.width, rect.height);
 		let title = &edited.scenes[0].items[1];
 		assert_eq!(place(title.rect), at(1.0));
-		assert_eq!(place(title.portrait.unwrap().rect), at(2.0));
 		assert_eq!(place(edited.top[0].rect), at(0.5));
 		assert_eq!(edited.scenes[0].items[0], collection.scenes[0].items[0]);
 
@@ -1427,150 +1320,6 @@ mod tests {
 		assert!(matches!(draft.finish(), Err(Error::Invalid(_))));
 	}
 
-	/// The scene recordings hold is kept through a rename. Recording another
-	/// scene moves the pick, and removing the recorded scene sends recordings
-	/// back to the program, undoing whole.
-	#[test]
-	fn recording_follows_a_scene() {
-		let mut collection = collection();
-		collection.scenes.push(Scene::new("Tall"));
-		collection.validate().unwrap();
-		let start = collection.clone();
-		let mut history = History::new();
-
-		let mut draft = collection.draft("Record a scene");
-		draft.set_recorded(Some("Tall")).unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert_eq!(called(collection.recorded()), Some("Tall"));
-
-		let mut draft = collection.draft("Rename");
-		draft.rename_scene(1, "Portrait").unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert_eq!(called(collection.recorded()), Some("Portrait"));
-
-		let mut draft = collection.draft("Record Scene");
-		draft.set_recorded(Some("Scene")).unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert_eq!(called(collection.recorded()), Some("Scene"), "one scene at most");
-		assert!(collection.draft("Record none").set_recorded(Some("None")).is_err());
-
-		let mut draft = collection.draft("Record the program");
-		draft.set_recorded(None).unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert_eq!(collection.recorded(), None);
-		history.undo(&mut collection).unwrap();
-		assert_eq!(called(collection.recorded()), Some("Scene"));
-		history.redo(&mut collection).unwrap();
-		assert_eq!(collection.recorded(), None);
-		history.undo(&mut collection).unwrap();
-
-		let mut draft = collection.draft("Remove");
-		draft.remove_scene(0).unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert_eq!(collection.recorded(), None, "the program");
-
-		history.seek(&mut collection, 0).unwrap();
-		assert_eq!(collection, start);
-	}
-
-	/// A renamed audio scene keeps its place, the program's and recordings'
-	/// picks, and every audio scene holding it and scene carrying it; a
-	/// removed one leaves those, sends recordings and the scene back to the
-	/// one on program, and undoes whole; the one on program stays; and a
-	/// removed source leaves every audio scene.
-	#[test]
-	fn an_audio_scene_renames_and_removes_with_its_references() {
-		let mut collection = collection();
-		collection.sources.insert(
-			"guest".into(),
-			Source::Broadcast {
-				path: "room/guest".into(),
-			},
-		);
-		collection.audio_scenes = vec![
-			AudioScene::new("Program"),
-			AudioScene {
-				program: true,
-				sounds: ["guest".to_string()].into(),
-				..AudioScene::new("Stream")
-			},
-			AudioScene {
-				recorded: true,
-				scenes: ["Stream".to_string()].into(),
-				..AudioScene::new("Full")
-			},
-		];
-		collection.validate().unwrap();
-		let start = collection.clone();
-		let mut history = History::new();
-		let names = |collection: &Collection| -> Vec<String> {
-			collection.audio_scenes.iter().map(|scene| scene.name.clone()).collect()
-		};
-
-		let mut draft = collection.draft("Rename audio scene");
-		draft.rename_audio_scene("Stream", "Live").unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert_eq!(names(&collection), ["Program", "Live", "Full"]);
-		assert_eq!(collection.program_audio(), Some("Live"));
-		assert_eq!(collection.audio_scenes[2].scenes, ["Live".to_string()].into());
-		assert_eq!(collection.heard("Full"), ["guest"].into());
-
-		let mut draft = collection.draft("Rename audio scene");
-		draft.rename_audio_scene("Full", "Everything").unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert_eq!(collection.recorded_audio(), Some("Everything"));
-
-		let mut draft = collection.draft("Remove audio scene");
-		draft.remove_audio_scene("Everything").unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert_eq!(collection.recorded_audio(), Some("Live"), "the one on program");
-
-		let mut draft = collection.draft("Remove audio scene");
-		draft.remove_audio_scene("Live").unwrap();
-		assert!(
-			matches!(draft.finish(), Err(Error::Invalid(_))),
-			"the program carries it"
-		);
-
-		let mut draft = collection.draft("Remove guest");
-		draft.remove_source("guest").unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert!(collection.heard("Live").is_empty());
-
-		for _ in 0..4 {
-			history.undo(&mut collection).unwrap();
-		}
-		assert_eq!(collection, start);
-	}
-
-	#[test]
-	fn removing_a_capture_source_removes_ducks_that_listen_to_it() {
-		let mut collection = Collection::new();
-		collection.sources.insert("mic".into(), Source::Microphone { id: None });
-		collection.sources.insert("music".into(), Source::SystemAudio);
-		collection.audio.insert(
-			"music".into(),
-			Audio {
-				filters: vec![AudioFilter::Duck {
-					under: "mic".into(),
-					threshold_db: -40.0,
-					depth_db: 15.0,
-					attack: std::time::Duration::from_millis(50),
-					release: std::time::Duration::from_millis(500),
-				}],
-				..Default::default()
-			},
-		);
-		collection.validate().unwrap();
-
-		let mut history = History::new();
-		let mut draft = collection.draft("Remove microphone");
-		draft.remove_source("mic").unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert!(collection.audio["music"].filters.is_empty());
-		collection.validate().unwrap();
-	}
-
 	#[test]
 	fn holds_at_most_the_limit() {
 		let mut collection = collection();
@@ -1735,7 +1484,9 @@ mod tests {
 		history.undo(&mut collection).unwrap();
 
 		let mut draft = collection.draft("Add guest");
-		draft.set_source("guest", Some(color([0, 255, 0, 255]))).unwrap();
+		draft
+			.set_source("guest", Some(Source::Broadcast { path: "guest".into() }))
+			.unwrap();
 		draft.set_audio("guest", Some(Audio::default())).unwrap();
 		history
 			.apply_outside(&mut collection, &draft.finish().unwrap())

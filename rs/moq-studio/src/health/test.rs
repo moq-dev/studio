@@ -40,28 +40,20 @@ fn sample(
 #[test]
 fn only_a_persistent_shortfall_of_the_watched_picture_degrades_health() {
 	let mut catalog = hang::Catalog::<()>::default();
-	let mut tall = video(1080, 1920, Rate::from_mbps(4));
-	tall.preference = -1;
-	catalog.video.renditions.insert("tall".into(), tall);
 	catalog
 		.video
 		.renditions
-		.insert("wide".into(), video(1920, 1080, Rate::from_mbps(4)));
+		.insert("tall".into(), video(1080, 1920, Rate::from_mbps(4)));
 	catalog.audio.renditions.insert(
 		"audio".into(),
 		hang::catalog::AudioConfig::new(hang::catalog::AudioCodec::Opus, 48_000, 2),
 	);
-	let mut local = Local {
-		portrait: Some(Video::default()),
-		..Default::default()
-	};
-	local.program.watched = true;
-	local.grants.insert("wide".into(), Some(Rate::from_mbps(4)));
+	let mut local = Local::default();
 	local.grants.insert("audio".into(), Some(Rate::ZERO));
 	let mut warnings = GrantWarnings::default();
 	let mut now = kio::clock::now();
 	let mut read = |watched, connected, kbps: Option<u64>| {
-		local.portrait.as_mut().unwrap().watched = watched;
+		local.program.watched = watched;
 		local.grants.insert("tall".into(), kbps.map(Rate::from_kbps));
 		now = now.saturating_add(INTERVAL);
 		sample(&mut warnings, now, &local, &catalog, connected)
@@ -76,10 +68,10 @@ fn only_a_persistent_shortfall_of_the_watched_picture_degrades_health() {
 	let problems = read(true, true, Some(200));
 	assert_eq!(problems.len(), 1);
 	assert_eq!(problems[0].verdict, Verdict::Degraded);
-	assert!(problems[0].cause.contains("1080x1920"));
-	assert!(problems[0].cause.contains("portrait"));
-	assert!(problems[0].cause.contains("200 kb/s"));
-	assert!(problems[0].cause.contains("400 kb/s"));
+	assert_eq!(
+		problems[0].cause,
+		"The uplink grants video avc3.42c01f 1080x1920 only 200 kb/s. It needs at least 400 kb/s."
+	);
 	assert_eq!(read(true, true, Some(300)).len(), 1, "still below the floor");
 	assert!(read(true, true, Some(400)).is_empty());
 	assert!(read(true, true, Some(399)).is_empty());

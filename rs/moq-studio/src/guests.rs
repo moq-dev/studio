@@ -6,7 +6,7 @@
 //! hands it to the join page in a link's fragment, which no server logs. The
 //! guest publishes `<identity>/camera.hang` and `<identity>/screen.hang`, as
 //! [`@moq/room`](https://www.npmjs.com/package/@moq/room) does, and the studio adds
-//! each as a [`Source::Broadcast`] in no scene or audio scene when it is
+//! each as a [`Source::Broadcast`] in no scene when it is
 //! announced. Only the room key
 //! mints those tokens, so guests can make the studio hold at most two sources
 //! per name it signed for.
@@ -696,9 +696,8 @@ impl Room {
 		))
 	}
 
-	/// Take the guest called `identity` off the program in `draft`: their
-	/// items leave every layer and their sound leaves every audio
-	/// scene. Returns whether that changed anything.
+	/// Remove this guest from every layer and clear their program audio
+	/// without changing their mute. Returns whether that changed anything.
 	pub fn take_off(&self, draft: &mut Draft, identity: &str) -> Result<bool, moq_scene::Error> {
 		let before = draft.collection().clone();
 		let sources = self.sources_of(&before, identity);
@@ -717,11 +716,12 @@ impl Room {
 			draft.remove_item(&layer, index)?;
 		}
 
-		let mut scenes = draft.collection().audio_scenes.clone();
-		for scene in &mut scenes {
-			scene.sounds.retain(|sound| !ours(sound));
+		for name in sources {
+			if let Some(mut audio) = draft.collection().audio.get(&name).cloned() {
+				audio.heard = false;
+				draft.set_audio(&name, Some(audio))?;
+			}
 		}
-		draft.set_audio_scenes(scenes)?;
 		Ok(*draft.collection() != before)
 	}
 
@@ -1409,10 +1409,7 @@ pub(crate) mod tests {
 		history
 			.apply_outside(&mut collection, &draft.finish().unwrap())
 			.unwrap();
-		assert!(
-			collection.heard(moq_scene::AudioScene::DEFAULT).is_empty(),
-			"not on air"
-		);
+		assert!(collection.audio.values().all(|audio| !audio.heard), "not on air");
 		assert_eq!(
 			room.participants()["alice"],
 			Participant {
@@ -1811,11 +1808,14 @@ pub(crate) mod tests {
 				path: "guests/alice/camera.hang".into(),
 			},
 		);
-		collection.audio_scenes[0].sounds.insert("alice".into());
-		collection.audio_scenes.push(moq_scene::AudioScene {
-			sounds: ["alice".to_string()].into(),
-			..moq_scene::AudioScene::new("Headphones")
-		});
+		collection.audio.insert(
+			"alice".into(),
+			moq_scene::Audio {
+				heard: true,
+				muted: true,
+				..Default::default()
+			},
+		);
 		collection.sources.insert(
 			"bg".into(),
 			Source::Color {
@@ -1840,9 +1840,8 @@ pub(crate) mod tests {
 			("bg", [gray].as_slice())
 		);
 		assert!(collection.top.is_empty());
-		for scene in &collection.audio_scenes {
-			assert!(scene.sounds.is_empty(), "{} still holds alice", scene.name);
-		}
+		assert!(!collection.audio["alice"].heard);
+		assert!(collection.audio["alice"].muted);
 		assert!(collection.sources.contains_key("alice"), "the guest stays a source");
 
 		let mut again = collection.draft("Remove from scenes");

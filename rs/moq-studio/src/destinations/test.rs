@@ -119,12 +119,11 @@ fn a_new_one_takes_the_first_free_name() {
 /// A hand-written file needs only what has no default.
 #[test]
 fn the_file_fills_in_what_it_leaves_out() {
-	let text = "id = \"a\"\nname = \"RTMP 1\"\nurl = \"rtmp://a.example/live\"\nencode = { format = \"portrait\" }";
+	let text = "id = \"a\"\nname = \"RTMP 1\"\nurl = \"rtmp://a.example/live\"\nencode = {}";
 	let saved: Saved = toml::from_str(text).unwrap();
 	assert!(saved.on);
 	assert_eq!(saved.audio, AudioCodec::Opus);
 	assert!(!toml::to_string(&saved).unwrap().contains("audio"));
-	assert_eq!(saved.encode.format, moq_scene::Format::Portrait);
 	assert_eq!(saved.encode.preset(), Some("1080p60"));
 	assert_eq!(
 		toml::from_str::<Saved>(&toml::to_string(&saved).unwrap()).unwrap(),

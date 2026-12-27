@@ -5,6 +5,10 @@ use super::{Collection, Error};
 fn names_removed_scene_fields_and_kinds() {
 	let show = "version = 1\n[canvas]\nwidth = 1280\nheight = 720\nframerate = 30";
 	for (name, settings) in [
+		("portrait", "portrait = true"),
+		("safe", "[[scenes]]\nname = 'Main'\nsafe = true"),
+		("recorded", "[[scenes]]\nname = 'Main'\nrecorded = true"),
+		("audio_scenes", "[[audio_scenes]]\nname = 'Program'"),
 		("blend", "[[top]]\nblend = 'screen'"),
 		("keyframes", "[[top]]\nkeyframes = []"),
 		("clone", "[sources.copy]\nkind = 'clone'"),

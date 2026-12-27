@@ -123,25 +123,3 @@ async fn a_subtexel_crop_samples_its_midpoint_only_on_the_narrow_axis() {
 	})
 	.await;
 }
-
-#[tokio::test]
-#[ignore = "needs a Vulkan device; run by just render-sw"]
-async fn portrait_trims_both_sides_and_landscape_keeps_the_whole_picture() {
-	local(async {
-		let mut collection = collection();
-		collection.canvas.height = 4;
-		let image = image::RgbaImage::from_fn(8, 4, |x, _| image::Rgba(if (3..5).contains(&x) { BLUE } else { RED }));
-		let mut studio = picture(collection, &image).await;
-		let mut draft = studio.collection.draft("Portrait");
-		draft.set_portrait(true).unwrap();
-		studio.collection.apply(&draft.finish().unwrap()).unwrap();
-		studio.compositor.fit(&studio.collection).unwrap();
-		studio.render(Instant::now());
-		assert_eq!(studio.program(), *image.as_raw(), "uncropped landscape");
-		let portrait = studio.compositor.portrait().unwrap().0.clone();
-		for (i, &pixel) in studio.read(&portrait).as_chunks::<4>().0.iter().enumerate() {
-			assert_eq!(pixel, BLUE, "portrait pixel {i}");
-		}
-	})
-	.await;
-}

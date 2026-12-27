@@ -45,7 +45,7 @@ async fn tone(play: impl AsyncFnOnce(&mut Ear, &Sources, Vec<Driver>)) {
 		let mut sources = Sources::new(context);
 		let collection = media(dir.path(), &[("tone.webm", TONE, false, false)]);
 		let drivers = sources.sync(&collection);
-		let program = sources.mix(crate::AudioScene::DEFAULT).unwrap().clone();
+		let program = sources.mix().clone();
 		let mut ear = Ear::new(mixer, &sources, &program);
 		ear.step().await;
 		play(&mut ear, &sources, drivers).await;

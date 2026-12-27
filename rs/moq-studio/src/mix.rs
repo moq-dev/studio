@@ -1,5 +1,5 @@
-//! Outputs that read the mix of one of the collection's audio scenes: the
-//! program audio, the recording's, and each guest's return feed, which reads a mix-minus.
+//! The program and recording read the same mix. A guest's return feed
+//! reads that mix with the guest's own microphone removed.
 //!
 //! Each output follows a [`Pick`], which the program clock sets from the
 //! collection, and reads the picked mix on its own thread or task. A mix's
@@ -13,12 +13,12 @@ use bytes::Bytes;
 
 use moq_audio::bus::{Block, Minus, Mix, Reader};
 
-/// What an output reads: an audio scene's mix, or a mix-minus of one.
+/// What an output reads from the program bus.
 #[derive(Clone)]
 pub enum Mixed {
-	/// A mix, as the collection names it.
+	/// The full program mix.
 	Mix(Mix),
-	/// A mix without one of its sources.
+	/// The program without a guest's camera strips.
 	Minus(Minus),
 }
 

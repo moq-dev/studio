@@ -39,7 +39,6 @@ Implementation steps:
 ## Required
 
 - [Expose authenticated HTTP and WebSocket JSON control API](/quest/m0/mixer/http-ws-control-api.md) - finalizes CLI flags and HTTP/WS API routes to document
-- [Simplify moq-scene Collection model for single-canvas per-source mixing](/quest/m0/scene/simplify-collection-model.md) - finalizes the `show.toml` schema validated by doc tests
 - [Wire MoQ guest rooms and per-guest mix-minus return feeds](/quest/m0/mixer/guests-and-mix-minus.md) - supplies working invites and return feeds for the guest guide
 - [Wire moq-egress (RTMP/WHIP with AAC) and single-program fMP4 recording](/quest/m0/mixer/egress-and-recording.md) - supplies the output and recording workflows
 - [Build Web Producer Studio UI](/quest/m0/web/producer-studio-ui.md) - supplies the producer workflow for the quick start

@@ -123,13 +123,6 @@ impl Clip {
 					})
 					.chain(drawn)
 					.collect(),
-					// Copied from a show going out in both formats, its items
-					// may say where each picture shows them, which pasting
-					// keeps or drops as the destination does.
-					portrait: items
-						.items
-						.iter()
-						.any(|item| item.format.is_some() || item.portrait.is_some()),
 					..Collection::new()
 				}
 				.validate()?
@@ -157,10 +150,8 @@ impl Draft {
 	/// A source the collection has under the same name and definition is the
 	/// one shown, so items pasted within a collection share sources with the ones
 	/// copied. A source whose name is taken by a different one is added under
-	/// a new name. An added
-	/// source brings its audio and video settings, its sound joining the
-	/// audio scene on program. An image under `dir`
-	/// is named relative to it, as the scene file would.
+	/// a new name. Added sources keep their settings but start unheard.
+	/// An image under `dir` is named relative to it.
 	pub fn paste(&mut self, layer: &Layer, items: &Items, dir: &Path) -> Result<(), Error> {
 		let mut names = BTreeMap::new();
 		let mut added = Vec::new();
@@ -191,10 +182,13 @@ impl Draft {
 
 		for (name, renamed) in added {
 			if let Some(audio) = items.audio.get(name) {
-				self.set_audio(&renamed, Some(audio.clone()))?;
-			}
-			if items.sources[name].has_audio() {
-				self.hear(&renamed)?;
+				self.set_audio(
+					&renamed,
+					Some(Audio {
+						heard: false,
+						..audio.clone()
+					}),
+				)?;
 			}
 			if let Some(video) = items.video.get(name) {
 				self.set_video(&renamed, Some(video.clone()))?;
@@ -207,19 +201,12 @@ impl Draft {
 				.items(layer)
 				.ok_or_else(|| Error::Conflict(format!("there is no {layer}")))?;
 			let index = held.len();
-			// Where it shows in portrait means nothing to a layer drawn in one
-			// format.
-			let dual = self.collection().portrait;
-			let format = item.format.filter(|_| dual);
-			let portrait = item.portrait.filter(|_| dual);
 			self.insert_item(
 				layer,
 				index,
 				Item {
 					id: Id::fresh(),
 					source,
-					format,
-					portrait,
 					..item.clone()
 				},
 			)?;
@@ -311,32 +298,6 @@ mod tests {
 		assert_eq!(pasted.top, collection.scenes[0].items);
 	}
 
-	/// A layer copied from a show going out in both formats reads back with
-	/// its portrait place, which a paste into a show going out in landscape
-	/// alone drops.
-	#[test]
-	fn a_layer_with_a_portrait_place_copies() {
-		let mut collection = collection();
-		collection.portrait = true;
-		let item = &mut collection.scenes[0].items[0];
-		item.portrait = Some(crate::Placement {
-			rect: Rect::fill(&collection.canvas.turned()),
-			crop: Default::default(),
-		});
-		item.format = Some(crate::Format::Portrait);
-		collection.validate().unwrap();
-		let clip = Clip::items(&collection, collection.scenes[0].items.clone(), Path::new(DIR));
-		let text = clip.to_toml().unwrap();
-		let pasted = paste(&collection, &Layer::scene("Scene"), &text, DIR);
-		assert_eq!(pasted.scenes[0].items[1], collection.scenes[0].items[0]);
-		let mut landscape = collection.clone();
-		landscape.portrait = false;
-		landscape.scenes[0].items.clear();
-		let pasted = paste(&landscape, &Layer::scene("Scene"), &text, DIR);
-		assert_eq!(pasted.scenes[0].items[0].portrait, None);
-		assert_eq!(pasted.scenes[0].items[0].format, None);
-	}
-
 	/// Into another collection, a clip brings what its items show, renaming a
 	/// source whose name is taken by another.
 	#[test]
@@ -357,12 +318,9 @@ mod tests {
 		assert_eq!(pasted.scenes[0].items, expected);
 	}
 
-	/// A pasted source keeps its sound's settings, and is heard on program
-	/// wherever it lands.
 	#[test]
-	fn pastes_audio_into_the_audio_scene_on_program() {
+	fn pasting_does_not_change_program_audio() {
 		let mut source = Collection::new();
-		source.audio_scenes[0].name = "Stream".into();
 		source.sources.insert(
 			"guest".into(),
 			Source::Broadcast {
@@ -370,6 +328,7 @@ mod tests {
 			},
 		);
 		let audio = crate::Audio {
+			heard: true,
 			gain: 0.5,
 			..Default::default()
 		};
@@ -382,9 +341,16 @@ mod tests {
 			.to_toml()
 			.unwrap();
 
-		let pasted = paste(&Collection::new(), &Layer::top(), &text, DIR);
-		assert_eq!(pasted.audio["guest"], audio);
-		assert_eq!(pasted.heard(crate::AudioScene::DEFAULT), ["guest"].into());
+		let pasted = paste(&Collection::new(), &Layer::scene("Scene"), &text, DIR);
+		assert_eq!(
+			pasted.audio["guest"],
+			Audio {
+				heard: false,
+				..audio.clone()
+			}
+		);
+		let reused = paste(&source, &Layer::top(), &text, DIR);
+		assert_eq!(reused.audio["guest"], audio);
 	}
 
 	/// A relative image path names the same file wherever the clip is pasted,

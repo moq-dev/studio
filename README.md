@@ -19,6 +19,10 @@ available. There is no command to run a show in this revision.
 - [js/studio](js/studio) serves the guest page at `/join/`. The root page
   is reserved for producer controls, which are still in development.
 
+Scene files use one canvas per show. Audio settings are per source, and a
+source enters the program mix only when its `heard` setting is true and it is
+not muted. Vertical shows keep their canvas orientation when they are encoded.
+
 ## Guest invitations
 
 Run `just join` in the development shell to serve the web app locally.

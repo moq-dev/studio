@@ -10,19 +10,16 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::time::Duration;
 
-use moq_scene::Format;
+use moq_scene::Canvas;
 
 /// How the program video is encoded. Destinations with the same picture and
 /// settings share a video encoder even when they take different audio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Encode {
-	/// Which of the show's pictures it is: the program's, or the portrait one,
-	/// which is the program's on a canvas taller than wide.
-	pub format: Format,
 	pub codec: Codec,
 	/// The short side in pixels, as a broadcaster names a size: 1080 is
-	/// 1920x1080, or 1080x1920 in portrait.
+	/// 1920x1080, or 1080x1920 for a tall canvas.
 	pub lines: u32,
 	/// Frames per second, at most: a canvas drawn slower sends its own rate.
 	pub framerate: u32,
@@ -60,7 +57,6 @@ impl Default for Encode {
 
 const fn preset(lines: u32, framerate: u32, bitrate: u32) -> Encode {
 	Encode {
-		format: Format::Landscape,
 		codec: Codec::H264,
 		lines,
 		framerate,
@@ -132,13 +128,15 @@ impl Encode {
 		}
 	}
 
-	/// The picture's size: 16 by 9, or 9 by 16 in portrait.
-	pub fn size(&self) -> moq_video::Size {
+	/// The picture's size, preserving a tall single-canvas orientation.
+	pub fn size(&self, canvas: Canvas) -> moq_video::Size {
 		// Even, since the encoder subsamples chroma.
-		let long = (self.lines * 16 / 9).next_multiple_of(2);
-		match self.format {
-			Format::Landscape => moq_video::Size::new(long, self.lines),
-			Format::Portrait => moq_video::Size::new(self.lines, long),
+		let short = self.lines;
+		let long = (short * 16 / 9).next_multiple_of(2);
+		if canvas.height > canvas.width {
+			moq_video::Size::new(short, long)
+		} else {
+			moq_video::Size::new(long, short)
 		}
 	}
 
@@ -147,17 +145,11 @@ impl Encode {
 		moq_net::bandwidth::Rate::from_kbps(self.bitrate.into())
 	}
 
-	/// The preset these settings are, whichever picture they send, if any.
+	/// The preset these settings are, if any.
 	pub fn preset(&self) -> Option<&'static str> {
 		PRESETS
 			.iter()
-			.find(|(_, preset)| {
-				*self
-					== Self {
-						format: self.format,
-						..*preset
-					}
-			})
+			.find(|(_, preset)| *self == *preset)
 			.map(|(name, _)| *name)
 	}
 

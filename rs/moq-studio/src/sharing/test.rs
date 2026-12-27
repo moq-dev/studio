@@ -6,19 +6,38 @@ use super::*;
 
 #[test]
 fn sizes_are_named_by_the_short_side() {
-	let size = |lines, format| {
+	let size = |lines, canvas| {
 		let encode = Encode {
 			lines,
-			format,
 			..Encode::default()
 		};
-		let size = encode.size();
+		let size = encode.size(canvas);
 		(size.width, size.height)
 	};
-	assert_eq!(size(1080, Format::Landscape), (1920, 1080));
-	assert_eq!(size(1080, Format::Portrait), (1080, 1920));
-	assert_eq!(size(720, Format::Landscape), (1280, 720));
-	assert_eq!(size(480, Format::Landscape), (854, 480), "even");
+	assert_eq!(
+		size(
+			1080,
+			Canvas {
+				width: 1920,
+				height: 1080,
+				framerate: 30
+			}
+		),
+		(1920, 1080)
+	);
+	assert_eq!(
+		size(
+			1080,
+			Canvas {
+				width: 1080,
+				height: 1920,
+				framerate: 30
+			}
+		),
+		(1080, 1920)
+	);
+	assert_eq!(size(720, Canvas::default()), (1280, 720));
+	assert_eq!(size(480, Canvas::default()), (854, 480), "even");
 }
 
 #[test]
@@ -26,11 +45,6 @@ fn a_preset_is_known_until_a_field_changes() {
 	for (name, preset) in PRESETS {
 		preset.validate().unwrap();
 		assert_eq!(preset.preset(), Some(name));
-		let turned = Encode {
-			format: Format::Portrait,
-			..preset
-		};
-		assert_eq!(turned.preset(), Some(name), "either picture");
 		let slower = Encode {
 			bitrate: preset.bitrate - 500,
 			..preset

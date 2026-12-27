@@ -7,10 +7,7 @@
 IPC code, zero OS device capture or PipeWire/portal grant code, zero
 per-source H.264/Opus track publishing, and zero post-prune dead code.
 
-Non-goals: removing dual-format (`portrait`) or `AudioScene` DAG routing
-(owned by
-[Simplify moq-scene Collection model for single-canvas per-source mixing](/quest/m0/scene/simplify-collection-model.md)),
-or changing `Source::Text` / `Effects` behavior (owned by
+Non-goals: changing `Source::Text` / `Effects` behavior (owned by
 Fix moq-scene text DoS, effects pool pinning/NaN uniforms, and fail-loud set_off_air).
 
 ## Plan
@@ -59,6 +56,4 @@ Implementation steps:
      `deny.toml`, and verify `just ci`, `just render-sw`, and `just audit`
      pass with zero `zbus` advisories.
 
-## Related
 
-- [Simplify moq-scene Collection model for single-canvas per-source mixing](/quest/m0/scene/simplify-collection-model.md) - simplifies `Collection` in the same crate
