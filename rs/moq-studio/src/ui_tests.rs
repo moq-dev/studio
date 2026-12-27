@@ -592,7 +592,7 @@ fn settings_change_the_show_and_move_the_guests() {
 	assert_eq!(recorder.dir(), elsewhere);
 	harness.get_by_label("Recording").click();
 	harness.run_steps(2);
-	recorder.start(false).unwrap();
+	recorder.start().unwrap();
 	harness.run_steps(2);
 	harness.get_by_label("Beside the show").click();
 	harness.run_steps(2);
@@ -1386,7 +1386,7 @@ fn a_show_that_cannot_close_or_rename_still_works() {
 	bind(&mut harness);
 	assert!(hears(&keyboard), "its hotkeys are dead");
 	assert_eq!(fire(&harness, &mute).unwrap(), "muted `guest`");
-	engine.recorder.start(false).expect("it records again");
+	engine.recorder.start().expect("it records again");
 
 	// Pressed once the show began to stop, with no text field to hold it back.
 	let mut stopped = engine.stopped_changes();
