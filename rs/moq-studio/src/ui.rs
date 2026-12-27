@@ -297,6 +297,7 @@ impl Studio {
 			more: false,
 			going: None,
 			confirm_end: false,
+			live_copied: None,
 			ready: None,
 			tokens: 0,
 			dialing: None,
@@ -895,6 +896,9 @@ struct Panels {
 	/// Whether the clock's End stream popover opens on the next frame, as the
 	/// palette asks.
 	confirm_end: bool,
+	/// When the active broadcast address was copied, while the LIVE popover
+	/// confirms it briefly.
+	live_copied: Option<kio::clock::Instant>,
 	/// The check going live waits on, kept fresh in the background off air.
 	ready: Option<live::Ready>,
 	/// How many saves set a relay's token, which a check made before is

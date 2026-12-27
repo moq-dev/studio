@@ -507,7 +507,9 @@ and its result stays quiet in the health dot unless it fails.
   finishes, and goes live as soon as it passes;
 - opens the popover with what failed when it fails, as one sentence and its
   fix, such as **Send 720p instead**, which changes the canvas and checks
-  again, or **Check again**. A failed check never stops you: **Go live
+  again, **Open Destinations** for a rejected publisher token, or **Check again**.
+  A publish-only token skips the viewer speed test and says so while keeping
+  **Go live** available. A failed check never stops you: **Go live
   anyway** goes live past it;
 - on a show with no relay yet, asks for one in the popover: its address and
   token, then **Go live now**, which saves them to Settings, Destinations,
@@ -518,7 +520,8 @@ The popover also shows each relay and its state, such as *Connected, 18 ms
 away*. Going live dials each relay, failing with why if none answers within
 15 seconds, then opens the program's encoders and announces its broadcast.
 Each time on air is a broadcast of its own. On air, the live control is the
-clock; click it, then **End stream** to end the stream, handing the relays its
+clock; click it to see the redacted relay and broadcast path, which **Copy**
+puts on the clipboard, then **End stream** to end the stream, handing the relays its
 tail first, as quitting does, or **Keep live** to stay on air. The **Go live**
 and **End stream** hotkeys act at once, going live without waiting on the
 check, though never to a destination edit that has not saved yet: the Go live

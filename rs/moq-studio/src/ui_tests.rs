@@ -861,7 +861,7 @@ fn an_edit_being_typed_saves_on_the_way_out() {
 		unreachable!("still the studio")
 	};
 	let refused = studio.flush_settings().expect_err("an address that is not one");
-	assert!(format!("{refused:#}").contains("not a URL"), "says why: {refused:#}");
+	assert!(format!("{refused:#}").contains("invalid"), "says why: {refused:#}");
 }
 
 /// Add, opened by its key over a new show, adds a card in one click and

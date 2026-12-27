@@ -499,7 +499,8 @@ views! {
 	on_air: Live, relayed(View::OnAir);
 	/// The stop control and recording clock in the title bar.
 	recording: Live, on_show(View::Recording);
-	/// On air, the clock clicked: End stream or Keep live.
+	/// On air, the clock clicked: the redacted broadcast address can be copied,
+	/// then the streamer can End stream or Keep live.
 	end_confirm: Live, relayed(View::EndConfirm);
 	/// On air, the health dot's popover: the worst problem, every
 	/// destination, the uplink, and the encoder.
@@ -654,7 +655,8 @@ fn go_live_from_no_relay_and_end_on_confirm() {
 	let _entered = runtime.enter();
 	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
 	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
-	let relay = Relay::start(&runtime);
+	let mut relay = Relay::start(&runtime);
+	relay.url.set_path("/anon");
 	// The relay's certificate is trusted, but no relay is set.
 	let mut client = moq_tokio::connect::Config::default();
 	client.tls.fingerprint = vec![relay.fingerprint.clone()];
@@ -703,7 +705,9 @@ fn go_live_from_no_relay_and_end_on_confirm() {
 		.unwrap()
 		.type_text(relay.url.as_str());
 	harness.run_steps(2);
-	harness.get_by_label("Go live now").click();
+	harness.get_by_role(Role::PasswordInput).focus();
+	harness.run_steps(2);
+	harness.key_press(egui::Key::Enter);
 	// The save runs on a thread of its own; once it lands and the relay is
 	// dialed, the check measures the connection, and the popover waits on it.
 	runtime
@@ -742,6 +746,24 @@ fn go_live_from_no_relay_and_end_on_confirm() {
 	harness.run_steps(2);
 	harness.get_by_label("Live: end the stream").click();
 	harness.run_steps(2);
+	harness.get_by_label("Copy").click();
+	harness.step();
+	let copied = harness
+		.output()
+		.platform_output
+		.commands
+		.iter()
+		.find_map(|command| match command {
+			egui::OutputCommand::CopyText(text) => Some(text.clone()),
+			_ => None,
+		})
+		.expect("the address reaches the clipboard");
+	harness.step();
+	assert!(
+		harness.query_by_label("Copied").is_some(),
+		"the broadcast address is copied"
+	);
+	assert_eq!(copied, format!("{}/studio", relay.url));
 	harness.get_by_label("Keep live").click();
 	harness.run_steps(2);
 	assert!(harness.query_by_label("Keep live").is_none(), "the popover closes");
