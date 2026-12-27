@@ -173,5 +173,5 @@ async fn system_audio_hears_other_programs_but_not_the_monitor() {
 	let status = engine.state.lock().unwrap().sources.get("music").unwrap().status();
 	assert_eq!(status, moq_scene::source::Status::Live, "still listening");
 	assert_eq!(engine.listening(), Some((scene, None)), "still playing");
-	engine.stop();
+	crate::engine::tests::shutdown_engine(engine).await;
 }

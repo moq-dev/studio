@@ -13,8 +13,11 @@ async fn picture(mut collection: Collection, image: &image::RgbaImage) -> Studio
 	collection.scenes[0].items = vec![Item::new("picture", Rect::fill(&collection.canvas))];
 	collection.validate().unwrap();
 	let mut studio = Studio::with_files(collection, dir).await;
-	studio.compositor.set_preview(Some(studio.collection.scenes[0].id));
-	studio.compositor.cut(&studio.collection).unwrap();
+	studio.compositor.set_off_air(Some(studio.collection.scenes[0].id));
+	studio
+		.compositor
+		.cut(&studio.collection, Some(studio.collection.scenes[0].id))
+		.unwrap();
 	studio
 }
 

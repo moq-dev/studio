@@ -630,9 +630,8 @@ impl Panels {
 			let field = kit::named(field, "Web page URL");
 			let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
 			// After the field, so Enter adds what it holds this frame.
-			let url = url::Url::parse(self.adding.url.trim())
-				.ok()
-				.filter(|url| matches!(url.scheme(), "http" | "https"));
+			let parsed = super::start::parse_web_url(&self.adding.url);
+			let url = parsed.as_ref().ok().and_then(|url| url.clone());
 			let add = ui.add_enabled(
 				url.is_some(),
 				kit::button(ui.ctx(), Icon::Web, "Add page").min_size(vec2(button, 0.0)),
@@ -641,6 +640,9 @@ impl Panels {
 				asked = Some(Asked::Page(url));
 			}
 		});
+		if let Err(why) = super::start::parse_web_url(&self.adding.url) {
+			ui.label(egui::RichText::new(why).color(kit::CUE));
+		}
 		if let Some(why) = missing {
 			ui.label(egui::RichText::new(format!("Web pages: {why}")).color(kit::FAINT));
 		}

@@ -697,7 +697,7 @@ impl Draft {
 		item.ok_or_else(|| conflict(format!("there is no layer {index} in {layer}")))
 	}
 
-	/// Set how the preview is taken to program, short of a cut.
+	/// Set how a scene is taken to program, short of a cut.
 	pub fn set_transition(&mut self, transition: Transition) -> Result<(), Error> {
 		let before = self.collection.transition.clone();
 		self.change(Change::Transition {

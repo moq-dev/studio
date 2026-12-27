@@ -133,8 +133,8 @@ pub struct State {
 	/// edit can be undone.
 	collection: Collection,
 	history: History,
-	/// How many times the preview was taken to program, by a cut or a
-	/// transition, so the UI can mark each however it was fired.
+	/// How many times the preview was taken to program in tests.
+	#[cfg(test)]
 	pub takes: u64,
 	pub sources: Sources,
 	pub compositor: Compositor,
@@ -254,8 +254,6 @@ impl State {
 		self.collection = collection;
 		self.renamed
 			.extend(renames.into_iter().filter(|renames| !renames.is_empty()));
-		// A removed scene may have been the one open off air.
-		self.preview_off_air();
 		Ok(())
 	}
 
@@ -317,11 +315,13 @@ impl State {
 			.collect()
 	}
 
-	/// Put the preview on program at once; see [`Compositor::cut`].
-	pub fn cut(&mut self) -> anyhow::Result<()> {
-		self.compositor.cut(&self.collection)?;
-		self.takes += 1;
-		self.preview_off_air();
+	/// Put `scene` on program at once; see [`Compositor::cut`].
+	pub fn cut(&mut self, scene: Option<SceneId>) -> anyhow::Result<()> {
+		self.compositor.cut(&self.collection, scene)?;
+		#[cfg(test)]
+		{
+			self.takes += 1;
+		}
 		Ok(())
 	}
 
@@ -333,10 +333,17 @@ impl State {
 
 	/// Take the preview to program by `transition`, starting at `now`; see
 	/// [`Compositor::transition`].
-	pub fn transition(&mut self, transition: moq_scene::Transition, now: Instant) -> anyhow::Result<()> {
-		self.compositor.transition(&self.collection, transition, now)?;
-		self.takes += 1;
-		self.preview_off_air();
+	pub fn transition(
+		&mut self,
+		scene: Option<SceneId>,
+		transition: moq_scene::Transition,
+		now: Instant,
+	) -> anyhow::Result<()> {
+		self.compositor.transition(&self.collection, scene, transition, now)?;
+		#[cfg(test)]
+		{
+			self.takes += 1;
+		}
 		Ok(())
 	}
 
@@ -352,21 +359,14 @@ impl State {
 			return Ok(());
 		}
 		self.collection.takes(scene)?;
-		let previewed = self.compositor.preview_scene();
-		self.compositor.set_preview(Some(scene));
 		let transition = self.collection.transition.clone();
-		if let Err(err) = self.transition(transition, now) {
-			self.compositor.set_preview(previewed);
-			return Err(err);
-		}
-		Ok(())
+		self.transition(Some(scene), transition, now)
 	}
 
 	/// The scene open for editing off air, if one is: the one in preview,
 	/// unless it is the one on program.
 	pub fn off_air(&self) -> Option<SceneId> {
-		let preview = self.compositor.preview_scene()?;
-		(self.compositor.program_scene() != Some(preview)).then_some(preview)
+		self.compositor.off_air()
 	}
 
 	/// Open `scene` for editing off air, even one that cannot go on program.
@@ -374,10 +374,7 @@ impl State {
 	/// [back to live](Self::back_to_live).
 	pub fn open_off_air(&mut self, scene: SceneId) -> anyhow::Result<()> {
 		anyhow::ensure!(self.collection.scene_by_id(scene).is_some(), "the scene is gone");
-		if self.compositor.preview_scene() != Some(scene) {
-			self.compositor.set_preview(Some(scene));
-		}
-		self.preview_off_air();
+		self.compositor.set_off_air(Some(scene));
 		Ok(())
 	}
 
@@ -410,19 +407,13 @@ impl State {
 
 	/// Leave no scene open off air, back to editing the one on program.
 	pub fn back_to_live(&mut self) {
-		if self.off_air().is_some() {
-			self.compositor.set_preview(self.compositor.program_scene());
-		}
-		self.preview_off_air();
+		self.compositor.set_off_air(None);
 	}
 
 	/// Draw the preview while a scene is open off air, which the window shows,
 	/// and not otherwise. Called on every change to which is, so a scene just
 	/// opened is drawn from the next render and never shows the one before,
 	/// and a take from a hotkey while the window is hidden stops drawing it.
-	fn preview_off_air(&mut self) {
-		self.compositor.set_previewing(self.off_air().is_some());
-	}
 
 	/// The scene a saved name, such as a hotkey's, calls `scene`, following
 	/// any rename the window has yet to move a key through.
@@ -466,10 +457,7 @@ impl State {
 				done.push(format!("`{name}` is on program"));
 			}
 			Some((safe, name)) => {
-				let previewed = self.compositor.preview_scene();
-				self.compositor.set_preview(Some(safe));
-				if let Err(err) = self.cut() {
-					self.compositor.set_preview(previewed);
+				if let Err(err) = self.cut(Some(safe)) {
 					anyhow::bail!("{}, but cannot cut to `{name}`: {err:#}", done.join(", "));
 				}
 				done.push(format!("cut to `{name}`"));
@@ -982,10 +970,7 @@ impl Engine {
 			.scenes
 			.iter()
 			.find(|scene| collection.takes(scene.id).is_ok());
-		compositor.set_preview(first.map(|scene| scene.id));
-		compositor.cut(&collection)?;
-		// No scene is open off air, so nothing shows the preview.
-		compositor.set_previewing(false);
+		compositor.cut(&collection, first.map(|scene| scene.id))?;
 
 		let epoch = program.epoch;
 		let engine = Arc::new(Self {
@@ -993,6 +978,7 @@ impl Engine {
 			state: Mutex::new(State {
 				collection,
 				history: History::new(),
+				#[cfg(test)]
 				takes: 0,
 				sources,
 				compositor,
@@ -4449,8 +4435,7 @@ mod tests {
 				.unwrap();
 			state.commit(draft, None).unwrap();
 			let cut = state.named("Cut").unwrap();
-			state.compositor.set_preview(Some(cut));
-			state.cut().unwrap();
+			state.cut(Some(cut)).unwrap();
 		}
 		// Both show the cut from the same frame: neither shows red where the
 		// other shows green. An encoder still busy with the frame before

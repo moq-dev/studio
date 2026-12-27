@@ -136,8 +136,8 @@ impl Studio {
 			tokio::task::spawn_local(driver.run());
 		}
 		let mut compositor = Compositor::new(&device, &queue, collection.canvas).unwrap();
-		compositor.set_preview(collection.scene_id("Main"));
-		compositor.cut(&collection).unwrap();
+		compositor.set_off_air(collection.scene_id("Main"));
+		compositor.cut(&collection, collection.scene_id("Main")).unwrap();
 		Self {
 			collection,
 			sources,

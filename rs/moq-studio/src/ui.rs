@@ -1941,7 +1941,7 @@ const REACH: f32 = 8.0;
 
 /// Where the visible layers of `scene` and the always-on-top ones show
 /// excluding `dragged`. A layer dragged in an
-/// off-air scene still snaps to the always-on-top ones because its preview
+/// off-air scene still snaps to the always-on-top ones because its off-air stage
 /// draws them as the program will.
 fn others(state: &State, scene: Option<SceneId>, dragged: Id, format: Format) -> Vec<Rect> {
 	let layers = scene.map(LayerId::Scene).into_iter().chain([LayerId::Top]);
