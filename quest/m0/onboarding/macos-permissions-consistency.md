@@ -9,8 +9,8 @@ name the launching app instead of `kixel.live Studio` in source-build System
 Settings recovery text.
 
 Non-goals: treating `AVAuthorizationStatus::Restricted` as blocked or keeping
-System Audio visible when microphone enumeration fails (owned by
-[Fix hotkey FFI UB, shell-open execution risks, and platform boundary bugs](/quest/m0/resilience/platform-hotkeys-open-and-boundary-safety.md)),
+System Audio visible when microphone enumeration fails (covered by
+[the platform fixes](https://github.com/moq-dev/studio/pull/564)),
 or editing the deleted `quest/m0/onboarding/quick-start-and-platform-honesty.md`
 cited as item 4 of `#493` (already removed on `main` by `#547`, `904f44a2`).
 
@@ -92,5 +92,4 @@ permission-state matrix across Quick Start, Add, and the command palette.
 
 ## Related
 
-- [Fix hotkey FFI UB, shell-open execution risks, and platform boundary bugs](/quest/m0/resilience/platform-hotkeys-open-and-boundary-safety.md) - also edits `rs/moq-studio/src/devices.rs` for `Restricted` status and System Audio visibility
 - [Flip macOS app bundle, Camera Extension, and signing identifiers to dev.moq.studio](/quest/m0/packaging/rebrand-macos-bundle-id.md) - updates the packaged macOS bundle identifier and app name
