@@ -29,13 +29,34 @@ const AUDIO_TRACK: &str = "audio";
 async fn forward_audio_group(
 	group: &mut moq_net::group::Consumer,
 	importer: &mut moq_mux::codec::opus::Import,
-) -> anyhow::Result<()> {
-	while let Some(frame) = group.read_frame().await.context("reading audio frame")? {
+	stopped: &mut tokio::sync::oneshot::Receiver<()>,
+	audio_match: &mut tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<AudioForward> {
+	loop {
+		let frame = tokio::select! {
+			_ = &mut *stopped => return Ok(AudioForward::Stopped),
+			changed = audio_match.changed() => {
+				if changed.is_err() {
+					return Ok(AudioForward::Stopped);
+				}
+				return Ok(AudioForward::Changed);
+			}
+			frame = group.read_frame() => frame.context("reading audio frame")?,
+		};
+		let Some(frame) = frame else { break };
+		let frame = hang::container::Frame::decode(frame.payload).context("decoding audio frame")?;
 		importer
 			.decode(frame.payload, Some(frame.timestamp))
 			.context("publishing live audio")?;
 	}
-	Ok(())
+	importer.cut(None).context("cutting live audio group")?;
+	Ok(AudioForward::Group)
+}
+
+enum AudioForward {
+	Group,
+	Changed,
+	Stopped,
 }
 
 /// Feed the live audio importer from the private recording mix while the two
@@ -44,7 +65,7 @@ struct LiveAudio {
 	private: moq_net::broadcast::Consumer,
 	local: moq_net::broadcast::Producer,
 	local_catalog: moq_scene::publish::Catalog,
-	follow: mix::Follow,
+	program: mix::Pick,
 	importer: moq_mux::codec::opus::Import,
 	input: moq_audio::encode::Input,
 	options: moq_audio::encode::Options,
@@ -59,7 +80,7 @@ async fn encode_live_audio(live: LiveAudio) -> anyhow::Result<moq_mux::codec::op
 		private,
 		local,
 		local_catalog,
-		mut follow,
+		program,
 		mut importer,
 		input,
 		options,
@@ -87,7 +108,15 @@ async fn encode_live_audio(live: LiveAudio) -> anyhow::Result<moq_mux::codec::op
 						let Some(mut group) = group.context("reading private audio")? else {
 							return Ok(importer);
 						};
-						forward_audio_group(&mut group, &mut importer).await?;
+						match forward_audio_group(&mut group, &mut importer, &mut stopped, &mut audio_match).await? {
+							AudioForward::Group => {}
+							AudioForward::Changed => {
+								matching = *audio_match.borrow();
+								importer.discontinuity()?;
+								break;
+							}
+							AudioForward::Stopped => return Ok(importer),
+						}
 					}
 				}
 			}
@@ -95,26 +124,53 @@ async fn encode_live_audio(live: LiveAudio) -> anyhow::Result<moq_mux::codec::op
 			let mut audio = moq_audio::encode::Producer::new(&local, local_catalog.clone(), input.clone(), &options)?;
 			let name = audio.track_name().to_string();
 			let mut source = local.consume().track(&name)?.subscribe(None).await?;
+			let mut follow = program.follow();
+			let encode = tokio::spawn(async move { mix::encode(&mut follow, &mut audio, epoch, rate).await });
+			tokio::pin!(encode);
 			loop {
 				tokio::select! {
-					_ = &mut stopped => return Ok(importer),
+					_ = &mut stopped => {
+						encode.as_mut().abort();
+						let _ = encode.as_mut().await;
+						return Ok(importer);
+					}
 					changed = audio_match.changed() => {
 						if changed.is_err() {
+							encode.as_mut().abort();
+							let _ = encode.as_mut().await;
 							return Ok(importer);
 						}
 						matching = *audio_match.borrow();
+						encode.as_mut().abort();
+						let _ = encode.as_mut().await;
 						importer.discontinuity()?;
 						break;
 					}
-					encoded = mix::encode(&mut follow, &mut audio, epoch, rate) => {
-						encoded?;
+					encoded = &mut encode => {
+						encoded.context("encoding live audio")??;
 						return Ok(importer);
 					}
 					group = source.recv_group() => {
 						let Some(mut group) = group.context("reading local audio")? else {
+							encode.as_mut().abort();
+							let _ = encode.as_mut().await;
 							return Ok(importer);
 						};
-						forward_audio_group(&mut group, &mut importer).await?;
+						match forward_audio_group(&mut group, &mut importer, &mut stopped, &mut audio_match).await? {
+							AudioForward::Group => {}
+							AudioForward::Changed => {
+								matching = *audio_match.borrow();
+								encode.as_mut().abort();
+								let _ = encode.as_mut().await;
+								importer.discontinuity()?;
+								break;
+							}
+							AudioForward::Stopped => {
+								encode.as_mut().abort();
+								let _ = encode.as_mut().await;
+								return Ok(importer);
+							}
+						}
 					}
 				}
 			}
@@ -431,7 +487,7 @@ impl Shared {
 			self.gate
 				.grant()
 				.peek()
-				.is_some_and(|rate| rate >= ladder::ceiling(self.control.config.size(), self.control.config.framerate))
+				.is_none_or(|rate| rate >= ladder::ceiling(self.control.config.size(), self.control.config.framerate))
 		} else {
 			step != Step::Disabled
 		};
@@ -908,7 +964,7 @@ impl Engine {
 		};
 		// The audio scene on program, encoded on the runtime, never the
 		// program clock's thread.
-		let follow = self.program_audio.follow();
+		let program = self.program_audio.clone();
 		// A stream before this one whose audio failed is not this one's.
 		*self.stats.audio_error.lock().unwrap() = None;
 		let (audio_stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -918,7 +974,7 @@ impl Engine {
 				private: private_broadcast,
 				local: local_broadcast,
 				local_catalog,
-				follow,
+				program,
 				importer,
 				input,
 				options,

@@ -1384,7 +1384,11 @@ impl Engine {
 			.program_audio()
 			.zip(collection.recorded_audio())
 			.is_some_and(|(program, recorded)| program == recorded);
-		self.audio_match.send_replace(same);
+		self.audio_match.send_if_modified(|current| {
+			let changed = *current != same;
+			*current = same;
+			changed
+		});
 		// From the audio scene on program, which is what each guest follows.
 		if let Some(feeds) = self.feeds.lock().unwrap().as_mut() {
 			feeds.sync(collection, &state.sources);
