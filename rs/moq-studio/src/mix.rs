@@ -70,6 +70,17 @@ impl Pick {
 		}
 	}
 
+	/// Pick no mix. Readers stop at the next block boundary and wait for the
+	/// next pick. This prevents a removed scene from being retained as the
+	/// current output forever.
+	pub fn clear(&self) {
+		// Fails only once every handle is gone, when nothing reads it.
+		if let Ok(mut picked) = self.0.write() {
+			picked.generation += 1;
+			picked.mix = None;
+		}
+	}
+
 	/// Pick nothing more, as the bus stops: a reader that never got a mix
 	/// ends, and one that did reads it to its end.
 	pub fn close(&self) {
@@ -119,16 +130,24 @@ impl Follow {
 
 	fn poll_next(&mut self, waiter: &kio::Waiter) -> Poll<Option<Block>> {
 		let seen = self.seen;
-		let picked = self.pick.poll(waiter, |picked| match &picked.mix {
-			Some(mix) if picked.generation != seen => Poll::Ready((picked.generation, mix.clone())),
-			_ => Poll::Pending,
+		let picked = self.pick.poll(waiter, |picked| {
+			if picked.generation == seen {
+				return Poll::Pending;
+			}
+			Poll::Ready((picked.generation, picked.mix.clone()))
 		});
 		let picked = picked.map(Result::ok);
 		// Closed once the bus stops, leaving no pick to wait for.
 		let mut ended = matches!(picked, Poll::Ready(None));
-		if let Poll::Ready(Some((generation, (mix, reader)))) = picked {
+		if let Poll::Ready(Some((generation, mix))) = picked {
 			self.seen = generation;
-			self.next = Some((mix, reader, None));
+			match mix {
+				Some((mix, reader)) => self.next = Some((mix, reader, None)),
+				None => {
+					self.current = None;
+					self.next = None;
+				}
+			}
 		}
 
 		while let Some((_, reader, first @ None)) = &mut self.next {
@@ -471,6 +490,36 @@ mod tests {
 
 		drop(driver);
 		assert!(ready(&mut follow).is_none(), "the bus stopped");
+	}
+
+	/// Clearing a pick releases the old mix instead of leaving a removed scene
+	/// attached to the output forever.
+	#[test]
+	fn a_cleared_pick_waits_for_a_new_mix() {
+		let (mut driver, a, b, [mut quiet, mut loud]) = mixes();
+		let pick = Pick::default();
+		let mut follow = pick.follow();
+		pick.set(a);
+		feed(&mut quiet, 0.25);
+		feed(&mut loud, 0.5);
+		driver.advance(BLOCK);
+		assert_eq!(ready(&mut follow).unwrap().data[0], 0.25);
+
+		pick.clear();
+		feed(&mut quiet, 0.25);
+		feed(&mut loud, 0.5);
+		driver.advance(BLOCK);
+		assert!(
+			follow.poll_read(&kio::Waiter::noop()).is_pending(),
+			"the old mix was released"
+		);
+
+		pick.set(b);
+		feed(&mut quiet, 0.25);
+		feed(&mut loud, 0.5);
+		driver.advance(BLOCK);
+		assert_eq!(ready(&mut follow).unwrap().data[0], 0.5);
+		drop(driver);
 	}
 
 	/// A pick whose reader starts at a block the follower already read, as one

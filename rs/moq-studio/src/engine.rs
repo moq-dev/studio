@@ -824,6 +824,8 @@ pub struct Engine {
 	program_audio: mix::Pick,
 	/// The audio scene recordings hold, as the collection picks it.
 	recorded_audio: mix::Pick,
+	/// Whether the live and recording audio scenes currently match.
+	audio_match: tokio::sync::watch::Sender<bool>,
 	/// Plays an audio scene to the speakers while the creator listens.
 	monitor: Mutex<Option<mix::Monitor>>,
 	/// The stream, while on air, going live, or ending.
@@ -990,6 +992,7 @@ impl Engine {
 			sampler: Mutex::new(health::Sampler::new(None)),
 			program_audio: mix::Pick::default(),
 			recorded_audio: mix::Pick::default(),
+			audio_match: tokio::sync::watch::Sender::new(false),
 			monitor: Mutex::default(),
 			air: Mutex::new(air::Slot::Off),
 			aired: Mutex::default(),
@@ -1369,12 +1372,19 @@ impl Engine {
 	fn pick_audio(&self, state: &State) {
 		let collection = &state.collection;
 		let program = collection.program_audio().unwrap_or_default();
-		if let Some(mix) = state.sources.mix(program) {
-			self.program_audio.set(mix.clone());
+		match state.sources.mix(program) {
+			Some(mix) => self.program_audio.set(mix.clone()),
+			None => self.program_audio.clear(),
 		}
-		if let Some(mix) = collection.recorded_audio().and_then(|scene| state.sources.mix(scene)) {
-			self.recorded_audio.set(mix.clone());
+		match collection.recorded_audio().and_then(|scene| state.sources.mix(scene)) {
+			Some(mix) => self.recorded_audio.set(mix.clone()),
+			None => self.recorded_audio.clear(),
 		}
+		let same = collection
+			.program_audio()
+			.zip(collection.recorded_audio())
+			.is_some_and(|(program, recorded)| program == recorded);
+		self.audio_match.send_replace(same);
 		// From the audio scene on program, which is what each guest follows.
 		if let Some(feeds) = self.feeds.lock().unwrap().as_mut() {
 			feeds.sync(collection, &state.sources);
@@ -1898,8 +1908,7 @@ enum EncoderCommand {
 
 #[derive(Clone)]
 struct EncoderControl {
-	sender: mpsc::Sender<EncoderCommand>,
-	wake: MailboxSender,
+	wake: MailboxWake,
 	generation: u64,
 	config: moq_video::encode::Config,
 	video: hang::catalog::VideoConfig,
@@ -1912,10 +1921,9 @@ fn next_shared_output() -> u64 {
 
 impl EncoderControl {
 	fn send(&self, command: EncoderCommand) -> anyhow::Result<()> {
-		self.sender
-			.send(command)
+		self.wake
+			.send(Video::Command(command))
 			.map_err(|_| anyhow::anyhow!("the program encoder stopped"))?;
-		let _ = self.wake.send(Video::Skip(Step::Idle));
 		Ok(())
 	}
 }
@@ -2091,21 +2099,16 @@ impl Renditions {
 				Role::Canvas if self.live => opened.take(),
 				_ => None,
 			};
-			let commands = if role == Role::Program {
-				let (sender, receiver) = mpsc::channel();
+			if role == Role::Program {
 				let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
 				let control = EncoderControl {
-					sender,
-					wake: frames.clone(),
+					wake: frames.wake(),
 					generation,
 					config: config.clone(),
 					video: control_video,
 				};
 				*self.control.lock().unwrap() = Some(control.clone());
-				Some(receiver)
-			} else {
-				None
-			};
+			}
 			let job = Job {
 				sessions: self.stats.sessions.clone(),
 				video: self.video.clone(),
@@ -2117,7 +2120,6 @@ impl Renditions {
 				config,
 				// The canvas size holds its session while it skips frames.
 				hold: role == Role::Canvas,
-				commands,
 			};
 			let thread = std::thread::Builder::new()
 				.name("encode".into())
@@ -2382,6 +2384,9 @@ impl Line {
 		let Some(current) = &mut self.ladder else {
 			video.watched.store(false, Ordering::Relaxed);
 			video.encoding.store(false, Ordering::Relaxed);
+			if renditions.record {
+				renditions.recording_watched.store(false, Ordering::Release);
+			}
 			return;
 		};
 		let watched = current
@@ -2419,7 +2424,9 @@ impl Line {
 				self.ending.push(current.remove(index, renditions));
 				if role == Role::Program {
 					self.renditions.control.lock().unwrap().take();
-					self.settled = false;
+					// A running encoder failure is settled until a new recording,
+					// go-live request, or canvas change explicitly asks for a probe.
+					self.settled = true;
 				}
 			}
 		}
@@ -2637,6 +2644,9 @@ enum Video {
 	Skip(Step),
 	/// The program could not be copied, so the video stops.
 	Failed(moq_video::Error),
+	/// A shared-output command for the encoder thread, without changing its
+	/// media timeline or encoder session.
+	Command(EncoderCommand),
 }
 
 /// A bounded-by-content, non-blocking handoff from the program to one encoder.
@@ -2647,8 +2657,12 @@ struct Mailbox {
 	consumer_gone: bool,
 }
 
-#[derive(Clone)]
 struct MailboxSender {
+	shared: Arc<(Mutex<Mailbox>, Condvar)>,
+}
+
+#[derive(Clone)]
+struct MailboxWake {
 	shared: Arc<(Mutex<Mailbox>, Condvar)>,
 }
 
@@ -2669,6 +2683,12 @@ fn mailbox() -> (MailboxSender, MailboxReceiver) {
 }
 
 impl MailboxSender {
+	fn wake(&self) -> MailboxWake {
+		MailboxWake {
+			shared: self.shared.clone(),
+		}
+	}
+
 	fn consumer_gone(&self) -> bool {
 		self.shared.0.lock().unwrap().consumer_gone
 	}
@@ -2676,7 +2696,23 @@ impl MailboxSender {
 	fn send(&self, video: Video) -> Result<(), ()> {
 		let (lock, wake) = &*self.shared;
 		let mut mailbox = lock.lock().unwrap();
-		if mailbox.consumer_gone {
+		if mailbox.consumer_gone || mailbox.sender_closed {
+			return Err(());
+		}
+		match (mailbox.queue.back_mut(), video) {
+			(Some(Video::Skip(previous)), Video::Skip(step)) => *previous = step,
+			(_, video) => mailbox.queue.push_back(video),
+		}
+		wake.notify_one();
+		Ok(())
+	}
+}
+
+impl MailboxWake {
+	fn send(&self, video: Video) -> Result<(), ()> {
+		let (lock, wake) = &*self.shared;
+		let mut mailbox = lock.lock().unwrap();
+		if mailbox.consumer_gone || mailbox.sender_closed {
 			return Err(());
 		}
 		match (mailbox.queue.back_mut(), video) {
@@ -2745,8 +2781,6 @@ struct Job {
 	config: moq_video::encode::Config,
 	/// Keep the encoder, and its session, while skipping frames.
 	hold: bool,
-	/// Commands that attach live publications to the shared private encoder.
-	commands: Option<mpsc::Receiver<EncoderCommand>>,
 }
 
 /// One rendition's encoder and track, doing what its gate decided.
@@ -2878,7 +2912,6 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 		track,
 		config,
 		hold,
-		commands,
 	} = job;
 	let size = config.size();
 	// Built here, since an encoder stays on the thread that opened it.
@@ -2921,7 +2954,7 @@ fn encode(job: Job, opened: Option<tokio::sync::oneshot::Sender<anyhow::Result<(
 		}
 	}
 
-	match encode_frames(load, video, &mut encoder, zero_copy, commands) {
+	match encode_frames(load, video, &mut encoder, zero_copy) {
 		// Publishes what the encoder still holds before the track ends, so a
 		// rendition's last pictures are not lost to a resize or to quitting. A
 		// failure aborts it.
@@ -2990,19 +3023,8 @@ fn handle_encoder_command(encoder: &mut Encoder, command: EncoderCommand) {
 	}
 }
 
-fn encode_frames(
-	load: &Load,
-	video: MailboxReceiver,
-	encoder: &mut Encoder,
-	zero_copy: bool,
-	mut commands: Option<mpsc::Receiver<EncoderCommand>>,
-) -> anyhow::Result<()> {
+fn encode_frames(load: &Load, video: MailboxReceiver, encoder: &mut Encoder, zero_copy: bool) -> anyhow::Result<()> {
 	while let Some(video) = video.recv() {
-		if let Some(commands) = &mut commands {
-			while let Ok(command) = commands.try_recv() {
-				handle_encoder_command(encoder, command);
-			}
-		}
 		let (pending, bitrate) = match video {
 			Video::Frame(pending, bitrate) => (pending, bitrate),
 			Video::Skip(step) => {
@@ -3011,6 +3033,10 @@ fn encode_frames(
 			}
 			Video::Failed(err) => {
 				return Err(err).context("copying the program");
+			}
+			Video::Command(command) => {
+				handle_encoder_command(encoder, command);
+				continue;
 			}
 		};
 		let start = Instant::now();
@@ -3027,11 +3053,6 @@ fn encode_frames(
 		load.encode_us
 			.store(start.elapsed().as_micros() as u64, Ordering::Relaxed);
 		load.encoded.fetch_add(1, Ordering::Relaxed);
-	}
-	if let Some(commands) = &mut commands {
-		while let Ok(command) = commands.try_recv() {
-			handle_encoder_command(encoder, command);
-		}
 	}
 	Ok(())
 }
@@ -3191,6 +3212,7 @@ pub(crate) mod tests {
 	enum MailboxItem {
 		Frame(char),
 		Skip(Step),
+		Command,
 	}
 
 	impl MailboxItem {
@@ -3200,6 +3222,7 @@ pub(crate) mod tests {
 				// model. The error label lets the test recover its identity.
 				Self::Frame(label) => Video::Failed(moq_video::Error::UnsupportedConfig(label.to_string())),
 				Self::Skip(step) => Video::Skip(step),
+				Self::Command => Video::Command(EncoderCommand::SetBitrate { bitrate: None }),
 			}
 		}
 	}
@@ -3210,6 +3233,7 @@ pub(crate) mod tests {
 				MailboxItem::Frame(label.chars().next().unwrap())
 			}
 			Video::Skip(step) => MailboxItem::Skip(step),
+			Video::Command(_) => MailboxItem::Command,
 			_ => panic!("the mailbox test has no frame identity for this video"),
 		}
 	}
@@ -3247,6 +3271,7 @@ pub(crate) mod tests {
 			MailboxItem::Skip(Step::Idle),
 			MailboxItem::Skip(Step::Disabled),
 			MailboxItem::Frame('b'),
+			MailboxItem::Command,
 		];
 		for length in 0..=6 {
 			for mut code in 0..values.len().pow(length as u32) {
@@ -3575,6 +3600,33 @@ pub(crate) mod tests {
 			assert!(*stopped.borrow(), "quit stopped the engine");
 			assert!(crate::inuse::take(&path).unwrap().is_some(), "the show is free");
 		}
+	}
+
+	/// A picture stalled on program is reported once, with the duration
+	/// shown on the layer's row.
+	#[tokio::test(flavor = "multi_thread")]
+	#[ignore = "needs a GPU device; run by just render-sw"]
+	async fn a_stalled_picture_is_reported_once() {
+		let dir = tempfile::tempdir().unwrap();
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
+		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
+		let engine = start(gpu, Vec::new(), dir.path(), autosave, red_canvas())
+			.await
+			.expect("the studio starts");
+		assert!(
+			engine.state.lock().unwrap().sources.get("red").is_some(),
+			"the source starts"
+		);
+		let secs = Duration::from_secs;
+		engine.state.lock().unwrap().stalled.insert("red".into(), secs(4));
+		let now = kio::clock::now();
+		let local = engine.local(now);
+		assert_eq!(local.stalled.len(), 1, "{local:?}");
+		assert_eq!(local.stalled[0].0, "red");
+		assert_eq!(local.stalled[0].1, source::Stall::Picture(secs(4)));
+		assert!(local.stopped.is_empty(), "{local:?}");
+		assert!(engine.state.lock().unwrap().picture_stalled("red", now));
+		shutdown_engine(engine).await;
 	}
 
 	/// Without a relay, a recording encodes the program on its own and saves it
@@ -5214,6 +5266,69 @@ pub(crate) mod tests {
 		kio::clock::timeout(TIMEOUT, engine.close())
 			.await
 			.expect("the studio closes");
+	}
+
+	/// A live failover relay funds the program when the preferred relay cannot
+	/// establish its first session, and health reports that serving relay.
+	#[tokio::test(flavor = "multi_thread")]
+	#[ignore = "needs a GPU device and an H.264 encoder; run by just render-sw"]
+	async fn going_live_uses_the_failover_allocator() {
+		kio::clock::host_time();
+		let (backup, routes, _config) = test_relay().await;
+		let backup_endpoint = air::endpoint(&backup.url);
+		// Keep the port bound without listening so the first dial is refused.
+		let refusing = tokio::net::TcpSocket::new_v4().unwrap();
+		refusing.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+		let primary = Relay {
+			client: backup.client.clone(),
+			url: format!("tcp://{}/", refusing.local_addr().unwrap()).parse().unwrap(),
+		};
+		let dir = tempfile::tempdir().unwrap();
+		let gpu = Gpu::new(Gpu::BACKENDS).await.expect("a GPU");
+		let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
+		let engine = start(gpu, vec![primary, backup], dir.path(), autosave, red_canvas())
+			.await
+			.expect("the failover relay takes the session");
+
+		let (broadcast, catalogs, catalog) = routed(&routes, "studio").await;
+		let (video, _) = catalog.video.enabled().next().expect("video");
+		let (audio, _) = catalog.audio.enabled().next().expect("audio");
+		let _picture = served(&broadcast, video).await;
+		let _sound = served(&broadcast, audio).await;
+		kio::clock::timeout(TIMEOUT, async {
+			for name in [video, audio] {
+				let mut grant = engine.stats.grants.lock().unwrap()[name].clone();
+				while !grant.peek().is_some_and(|rate| rate > bandwidth::Rate::ZERO) {
+					grant.changed().await.expect("the failover grant stays live");
+				}
+			}
+		})
+		.await
+		.expect("the failover grants settle");
+
+		engine.grade_now(kio::clock::now());
+		{
+			let report = engine.health.lock().unwrap();
+			assert!(matches!(report.relays[0].state, health::State::Failed(_)), "{report:?}");
+			assert_eq!(report.relays[1].state, health::State::Connected);
+			assert_eq!(report.uplink.relay.as_ref(), Some(&backup_endpoint));
+			assert!(
+				report.uplink.rtt.is_some() && report.uplink.capacity.is_some(),
+				"{report:?}"
+			);
+			for name in [video, audio] {
+				let track = report.program.iter().find(|track| track.id == *name).unwrap();
+				assert!(
+					track.granted.is_some_and(|rate| rate > bandwidth::Rate::ZERO),
+					"{track:?}"
+				);
+			}
+		}
+
+		drop(_picture);
+		drop(_sound);
+		drop(catalogs);
+		shutdown_engine(engine).await;
 	}
 
 	/// Wait until what `monitor` watches has stopped for good.

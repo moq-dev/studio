@@ -25,20 +25,101 @@ const PORTRAIT_PREFERENCE: i32 = -1;
 /// The one audio rendition shared by the private recording and live program.
 const AUDIO_TRACK: &str = "audio";
 
-/// Copy already encoded Opus packets from the private recording track into the
-/// live track without decoding or re-encoding them.
-async fn copy_audio(
-	source: &mut moq_net::track::Subscriber,
+/// Forward one encoded audio group into the live importer.
+async fn forward_audio_group(
+	group: &mut moq_net::group::Consumer,
 	importer: &mut moq_mux::codec::opus::Import,
 ) -> anyhow::Result<()> {
-	while let Some(mut group) = source.recv_group().await.context("reading private audio")? {
-		while let Some(frame) = group.read_frame().await.context("reading private audio frame")? {
-			importer
-				.decode(frame.payload, Some(frame.timestamp))
-				.context("publishing live audio")?;
-		}
+	while let Some(frame) = group.read_frame().await.context("reading audio frame")? {
+		importer
+			.decode(frame.payload, Some(frame.timestamp))
+			.context("publishing live audio")?;
 	}
 	Ok(())
+}
+
+/// Feed the live audio importer from the private recording mix while the two
+/// scenes match, or from a local program-mix encoder while they differ.
+struct LiveAudio {
+	private: moq_net::broadcast::Consumer,
+	local: moq_net::broadcast::Producer,
+	local_catalog: moq_scene::publish::Catalog,
+	follow: mix::Follow,
+	importer: moq_mux::codec::opus::Import,
+	input: moq_audio::encode::Input,
+	options: moq_audio::encode::Options,
+	audio_match: tokio::sync::watch::Receiver<bool>,
+	epoch: Duration,
+	rate: u32,
+	stopped: tokio::sync::oneshot::Receiver<()>,
+}
+
+async fn encode_live_audio(live: LiveAudio) -> anyhow::Result<moq_mux::codec::opus::Import> {
+	let LiveAudio {
+		private,
+		local,
+		local_catalog,
+		mut follow,
+		mut importer,
+		input,
+		options,
+		mut audio_match,
+		epoch,
+		rate,
+		mut stopped,
+	} = live;
+	let mut matching = *audio_match.borrow();
+	loop {
+		if matching {
+			let mut source = private.track(AUDIO_TRACK)?.subscribe(None).await?;
+			loop {
+				tokio::select! {
+					_ = &mut stopped => return Ok(importer),
+					changed = audio_match.changed() => {
+						if changed.is_err() {
+							return Ok(importer);
+						}
+						matching = *audio_match.borrow();
+						importer.discontinuity()?;
+						break;
+					}
+					group = source.recv_group() => {
+						let Some(mut group) = group.context("reading private audio")? else {
+							return Ok(importer);
+						};
+						forward_audio_group(&mut group, &mut importer).await?;
+					}
+				}
+			}
+		} else {
+			let mut audio = moq_audio::encode::Producer::new(&local, local_catalog.clone(), input.clone(), &options)?;
+			let name = audio.track_name().to_string();
+			let mut source = local.consume().track(&name)?.subscribe(None).await?;
+			loop {
+				tokio::select! {
+					_ = &mut stopped => return Ok(importer),
+					changed = audio_match.changed() => {
+						if changed.is_err() {
+							return Ok(importer);
+						}
+						matching = *audio_match.borrow();
+						importer.discontinuity()?;
+						break;
+					}
+					encoded = mix::encode(&mut follow, &mut audio, epoch, rate) => {
+						encoded?;
+						return Ok(importer);
+					}
+					group = source.recv_group() => {
+						let Some(mut group) = group.context("reading local audio")? else {
+							return Ok(importer);
+						};
+						forward_audio_group(&mut group, &mut importer).await?;
+					}
+				}
+			}
+		}
+	}
 }
 
 /// Where the program goes live.
@@ -343,15 +424,16 @@ impl Shared {
 		// Idle means that no viewer is reading yet. Keep the rendition listed so
 		// the first viewer can select it. Disable it only when the grant makes it
 		// unusable and viewers should move to the half-size rung.
-		let enabled = match (recording, step) {
+		let enabled = if recording {
 			// The private encoder stays at full quality while recording. Do not
 			// expose that rendition when its live grant cannot fund the same
-			// ceiling, since the relay would otherwise receive an over-rate track.
-			(true, Step::Encode(rate)) => {
-				rate >= ladder::ceiling(self.control.config.size(), self.control.config.framerate)
-			}
-			(_, Step::Disabled) => false,
-			_ => true,
+			// ceiling, even while no viewer is currently reading it.
+			self.gate
+				.grant()
+				.peek()
+				.is_some_and(|rate| rate >= ladder::ceiling(self.control.config.size(), self.control.config.framerate))
+		} else {
+			step != Step::Disabled
 		};
 		let cut = enabled && !self.enabled && matches!(step, Step::Encode(_));
 		if enabled != self.enabled || cut {
@@ -677,7 +759,7 @@ impl Engine {
 			generation: Arc::default(),
 			shared: true,
 			recording_watched: self.program.recording_video.recording_watched.clone(),
-			retry: self.program.recording_video.retry.clone(),
+			retry: Arc::default(),
 		};
 		// Probe the live catalog's full and half renditions. The full-size
 		// rendition is attached to the already-running private program encoder,
@@ -725,41 +807,28 @@ impl Engine {
 		let (input, options) = audio_options();
 		let rate = input.sample_rate;
 		let channels = input.layout.channels();
-		let same_audio = {
-			let state = self.state.lock().unwrap();
-			state
-				.collection
-				.program_audio()
-				.zip(state.collection.recorded_audio())
-				.is_some_and(|(program, recorded)| program == recorded)
-		};
-		let (audio, fanout, audio_track, audio_grant) = if same_audio {
-			// The recording encoder already publishes Opus packets for this mix.
-			// Subscribe locally and import those packets into the live track so a
-			// matching program and recording scene share one encoder.
-			let source = self
-				.program
-				.recording
-				.broadcast()
-				.consume()
-				.track(AUDIO_TRACK)?
-				.subscribe(None)
-				.await?;
-			let reserved_audio = catalog.reserve();
-			let track = broadcast
-				.create_track(AUDIO_TRACK, reserved_audio.track_info(hang::catalog::PRIORITY.audio))
-				.ok_or_else(|| anyhow::anyhow!("the live audio track already exists"))?;
-			let config = moq_mux::codec::opus::Config::new(rate, channels).into();
-			let importer = moq_mux::codec::opus::Import::new(track, reserved_audio, config)?;
-			let audio_track = importer.name().to_string();
-			let audio_grant = bandwidth.reserve(&importer.demand(), AUDIO_BITRATE);
-			(None, Some((source, importer)), audio_track, audio_grant)
-		} else {
-			let audio = moq_audio::encode::Producer::new(&broadcast, catalog.clone(), input, &options)?;
-			let audio_grant = bandwidth.reserve(&audio.demand(), AUDIO_BITRATE);
-			let audio_track = audio.track_name().to_string();
-			(Some(audio), None, audio_track, audio_grant)
-		};
+		// The live track always imports packets. When the scenes match, those
+		// packets come from the private recording track. When they differ, a
+		// temporary local producer encodes the program mix and its packets enter
+		// the same importer. This keeps one live rendition while following scene
+		// changes without ever exposing the recording-only mix.
+		let reserved_audio = catalog.reserve();
+		let track = broadcast
+			.create_track(AUDIO_TRACK, reserved_audio.track_info(hang::catalog::PRIORITY.audio))
+			.ok_or_else(|| anyhow::anyhow!("the live audio track already exists"))?;
+		let config = moq_mux::codec::opus::Config::new(rate, channels).into();
+		let importer = moq_mux::codec::opus::Import::new(track, reserved_audio, config)?;
+		let audio_track = importer.name().to_string();
+		let audio_grant = bandwidth.reserve(&importer.demand(), AUDIO_BITRATE);
+		let private_broadcast = self.program.recording.broadcast().consume();
+		let mut local_broadcast = moq_net::broadcast::Info::new().produce();
+		let local_catalog = moq_scene::publish::Catalog::new(
+			&mut local_broadcast,
+			moq_mux::catalog::Config::default()
+				.with_catalog(Default::default())
+				.with_clock(self.program.clock.clone()),
+		)?;
+		let audio_match = self.audio_match.subscribe();
 		scope.register_audio(audio_track.clone(), audio_grant.consume());
 		drop(reserved);
 		if self.state.lock().unwrap().compositor.canvas() != canvas {
@@ -839,39 +908,29 @@ impl Engine {
 		};
 		// The audio scene on program, encoded on the runtime, never the
 		// program clock's thread.
-		let mut follow = self.program_audio.follow();
+		let follow = self.program_audio.follow();
 		// A stream before this one whose audio failed is not this one's.
 		*self.stats.audio_error.lock().unwrap() = None;
 		let (audio_stop, stopped) = tokio::sync::oneshot::channel::<()>();
 		let (stats, epoch) = (self.stats.clone(), self.program.epoch);
 		scope.audio = Some(tokio::spawn(async move {
-			if let Some((mut source, mut importer)) = fanout {
-				let copied = tokio::select! {
-					copied = copy_audio(&mut source, &mut importer) => copied,
-					_ = stopped => Ok(()),
-				};
-				match copied {
-					Ok(()) => drop(importer.finish()),
-					Err(err) => {
-						stats.fail_audio(format!("{err:#}"));
-						drop(importer);
-					}
-				}
-			} else {
-				let mut audio = audio.expect("the independent audio encoder");
-				let encoded = tokio::select! {
-					encoded = mix::encode(&mut follow, &mut audio, epoch, rate) => encoded,
-					_ = stopped => Ok(()),
-				};
-				match encoded {
-					// Fails only once the broadcast closed, which ended the track.
-					Ok(()) => drop(audio.finish()),
-					Err(err) => {
-						stats.fail_audio(format!("{err:#}"));
-						// Dropped unfinished: nothing can attach the failure to the track.
-						drop(audio);
-					}
-				}
+			match encode_live_audio(LiveAudio {
+				private: private_broadcast,
+				local: local_broadcast,
+				local_catalog,
+				follow,
+				importer,
+				input,
+				options,
+				audio_match,
+				epoch,
+				rate,
+				stopped,
+			})
+			.await
+			{
+				Ok(importer) => drop(importer.finish()),
+				Err(err) => stats.fail_audio(format!("{err:#}")),
 			}
 		}));
 
