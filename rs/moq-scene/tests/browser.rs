@@ -923,6 +923,8 @@ async fn a_renderer_cannot_read_the_user_s_files() {
 		let renderers = renderers(helper);
 		assert!(!renderers.is_empty(), "the page has a renderer");
 		for renderer in renderers {
+			#[cfg(windows)]
+			until_untrusted(renderer).await;
 			assert!(
 				!can_read(renderer, &secret),
 				"renderer {renderer} reads {}",
@@ -933,23 +935,30 @@ async fn a_renderer_cannot_read_the_user_s_files() {
 	.await;
 }
 
-/// Open the test file with the process's primary token. Only access denied
-/// counts as a blocked read, and only with Chromium's locked-down token.
+/// Wait until renderer `pid` has dropped to untrusted integrity. Chromium
+/// starts a spare renderer once a page is up, and each gives up the integrity
+/// it starts with only when it is ready to run a page.
 #[cfg(windows)]
-fn can_read(pid: u32, path: &Path) -> bool {
+async fn until_untrusted(pid: u32) {
+	let token = token(pid);
+	let deadline = Instant::now().saturating_add(TIMEOUT);
+	while !untrusted(&token) {
+		assert!(Instant::now() < deadline, "renderer {pid} never became untrusted");
+		kio::clock::sleep(Duration::from_millis(30)).await;
+	}
+}
+
+/// Process `pid`'s primary token.
+#[cfg(windows)]
+fn token(pid: u32) -> std::os::windows::io::OwnedHandle {
 	use std::io;
 	use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
-	use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
-	use windows_sys::Win32::Security::{
-		GetTokenInformation, ImpersonateLoggedOnUser, IsTokenRestricted, IsWellKnownSid, RevertToSelf,
-		SECURITY_MAX_SID_SIZE, TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
-		WinUntrustedLabelSid,
-	};
+	use windows_sys::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
 	use windows_sys::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
 
 	// SAFETY: both calls give us new handles on success.
-	let token = unsafe {
+	unsafe {
 		let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
 		assert!(!process.is_null(), "process {pid}: {}", io::Error::last_os_error());
 		let process = OwnedHandle::from_raw_handle(process);
@@ -957,7 +966,52 @@ fn can_read(pid: u32, path: &Path) -> bool {
 		let opened = OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token);
 		assert_ne!(opened, 0, "token of {pid}: {}", io::Error::last_os_error());
 		OwnedHandle::from_raw_handle(token)
+	}
+}
+
+/// Whether `token` has untrusted integrity.
+#[cfg(windows)]
+fn untrusted(token: &std::os::windows::io::OwnedHandle) -> bool {
+	use std::os::windows::io::AsRawHandle;
+
+	use windows_sys::Win32::Security::{
+		GetTokenInformation, IsWellKnownSid, SECURITY_MAX_SID_SIZE, TOKEN_MANDATORY_LABEL, TokenIntegrityLevel,
+		WinUntrustedLabelSid,
 	};
+
+	#[repr(C)]
+	struct Integrity {
+		label: TOKEN_MANDATORY_LABEL,
+		sid: [u8; SECURITY_MAX_SID_SIZE as usize],
+	}
+	let mut integrity = std::mem::MaybeUninit::<Integrity>::uninit();
+	// SAFETY: the output holds the label and its variable-length SID. Only
+	// read the label after success, with the SID still in place.
+	unsafe {
+		let got = GetTokenInformation(
+			token.as_raw_handle(),
+			TokenIntegrityLevel,
+			integrity.as_mut_ptr().cast(),
+			size_of::<Integrity>() as u32,
+			&mut 0,
+		);
+		assert_ne!(got, 0, "{}", std::io::Error::last_os_error());
+		let sid = (*integrity.as_ptr()).label.Label.Sid;
+		IsWellKnownSid(sid, WinUntrustedLabelSid) != 0
+	}
+}
+
+/// Open the test file with the process's primary token. Only access denied
+/// counts as a blocked read, and only with Chromium's locked-down token.
+#[cfg(windows)]
+fn can_read(pid: u32, path: &Path) -> bool {
+	use std::io;
+	use std::os::windows::io::AsRawHandle;
+
+	use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+	use windows_sys::Win32::Security::{ImpersonateLoggedOnUser, IsTokenRestricted, RevertToSelf};
+
+	let token = token(pid);
 	// SAFETY: the primary token is live. Only this thread changes identity,
 	// synchronously for one open, reverting before checking the result.
 	let opened = unsafe {
@@ -973,36 +1027,10 @@ fn can_read(pid: u32, path: &Path) -> bool {
 	};
 	let Err(err) = opened else { return true };
 	assert_eq!(err.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32), "{err}");
-
-	#[repr(C)]
-	struct Integrity {
-		label: TOKEN_MANDATORY_LABEL,
-		sid: [u8; SECURITY_MAX_SID_SIZE as usize],
-	}
-	let mut integrity = std::mem::MaybeUninit::<Integrity>::uninit();
-	// SAFETY: the output holds the label and its variable-length SID. Only
-	// read the label after success, with the SID still in place.
-	unsafe {
-		assert_ne!(
-			IsTokenRestricted(token.as_raw_handle()),
-			0,
-			"unrestricted token of {pid}"
-		);
-		let got = GetTokenInformation(
-			token.as_raw_handle(),
-			TokenIntegrityLevel,
-			integrity.as_mut_ptr().cast(),
-			size_of::<Integrity>() as u32,
-			&mut 0,
-		);
-		assert_ne!(got, 0, "{}", io::Error::last_os_error());
-		let sid = (*integrity.as_ptr()).label.Label.Sid;
-		assert_ne!(
-			IsWellKnownSid(sid, WinUntrustedLabelSid),
-			0,
-			"expected untrusted integrity for {pid}"
-		);
-	}
+	// SAFETY: the token is live.
+	let restricted = unsafe { IsTokenRestricted(token.as_raw_handle()) };
+	assert_ne!(restricted, 0, "unrestricted token of {pid}");
+	assert!(untrusted(&token), "expected untrusted integrity for {pid}");
 	false
 }
 
@@ -1155,10 +1183,15 @@ async fn the_helper_requests_only_its_pages() {
 		let requests = requests.clone();
 		async move {
 			while let Ok((stream, _)) = listener.accept().await {
-				let mut line = String::new();
-				if tokio::io::BufReader::new(stream).read_line(&mut line).await.is_ok() {
-					requests.lock().unwrap().push(line.trim_end().to_string());
-				}
+				// Chromium opens connections before it needs them, so one that
+				// says nothing must not hold up the next.
+				let requests = requests.clone();
+				tokio::spawn(async move {
+					let mut line = String::new();
+					if tokio::io::BufReader::new(stream).read_line(&mut line).await.is_ok() {
+						requests.lock().unwrap().push(line.trim_end().to_string());
+					}
+				});
 			}
 		}
 	});
