@@ -3250,6 +3250,7 @@ pub(crate) mod tests {
 
 	/// End `engine` as quitting does, and fail unless its last reference drops.
 	/// A test that starts an engine finishes here, so it never leaks one.
+	#[cfg(all(target_os = "linux", feature = "pipewire"))]
 	pub(crate) async fn shutdown_engine(engine: Arc<Engine>) {
 		let stopping = engine.clone();
 		// It joins threads, so off the test's runtime.
