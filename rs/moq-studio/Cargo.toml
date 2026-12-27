@@ -194,6 +194,7 @@ windows-sys = { version = "0.61", features = [
 windows = { version = "0.62", default-features = false, features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D12",
+	"Win32_System_Com",
     "Win32_System_Threading",
 ] }
 # Relay tokens in the Windows Credential Manager. Without `search`, which the

@@ -1,11 +1,12 @@
 //! COM source and DXGI hand-off used by the Windows 11 frame server.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Foundation::{
-	CloseHandle, E_ACCESSDENIED, E_INVALIDARG, E_NOINTERFACE, E_POINTER, GENERIC_ALL, HMODULE, INVALID_HANDLE_VALUE,
-	S_OK, WIN32_ERROR,
+	CloseHandle, E_ACCESSDENIED, E_INVALIDARG, E_NOINTERFACE, E_POINTER, GENERIC_ALL, GENERIC_READ, HLOCAL, HMODULE,
+	INVALID_HANDLE_VALUE, LocalFree, S_OK, WIN32_ERROR,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
@@ -19,14 +20,22 @@ use windows::Win32::Graphics::Direct3D12::{
 	D3D12_RESOURCE_STATE_COMMON, D3D12_TEXTURE_LAYOUT_UNKNOWN, ID3D12Device, ID3D12Resource,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::Media::KernelStreaming::PINNAME_VIDEO_CAPTURE;
+use windows::Win32::Media::KernelStreaming::{IKsControl, IKsControl_Impl, KSIDENTIFIER, PINNAME_VIDEO_CAPTURE};
 use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows::Win32::Storage::FileSystem::{
+	CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, OPEN_EXISTING, PIPE_ACCESS_OUTBOUND, ReadFile, WriteFile,
+};
 use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl, StructuredStorage::PROPVARIANT};
 use windows::Win32::System::LibraryLoader::{
-	GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleFileNameW, GetModuleHandleExW,
+	GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleFileNameW, GetModuleHandleExW, GetProcAddress, LoadLibraryW,
 };
 use windows::Win32::System::Memory::{
 	CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile,
+};
+use windows::Win32::System::Pipes::{
+	ConnectNamedPipe, CreateNamedPipeW, NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows::Win32::System::Registry::{
 	HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
@@ -36,7 +45,7 @@ use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{CreateEventW, SetEvent};
 use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
-use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement};
+use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, PCSTR, PCWSTR, PWSTR, Ref, Result, implement};
 
 /// Stable source id passed to `MFCreateVirtualCamera` and registered in COM.
 pub const CLSID: GUID = GUID::from_u128(0x6f1b9a7c_ef4c_4db0_8d0e_8c6b9a6a9f27);
@@ -48,10 +57,27 @@ const SURFACE_NAME: &str = "Global\\moq-studio-vcam-surface";
 const CONFIG_NAME: &str = "Global\\moq-studio-vcam-config";
 const REQUEST_NAME: &str = "Global\\moq-studio-vcam-request";
 const READY_NAME: &str = "Global\\moq-studio-vcam-ready";
+const PIPE_NAME: &str = r"\\.\pipe\moq-studio-vcam-config";
 const FRIENDLY_NAME: &str = "kixel.live Studio";
 const CLSID_TEXT: &str = "{6f1b9a7c-ef4c-4db0-8d0e-8c6b9a6a9f27}";
 
 const HNS_PER_SECOND: i64 = 10_000_000;
+static LIVE_OBJECTS: AtomicUsize = AtomicUsize::new(0);
+
+struct Live;
+
+impl Live {
+	fn new() -> Self {
+		LIVE_OBJECTS.fetch_add(1, Ordering::Relaxed);
+		Self
+	}
+}
+
+impl Drop for Live {
+	fn drop(&mut self) {
+		LIVE_OBJECTS.fetch_sub(1, Ordering::Relaxed);
+	}
+}
 
 fn wide(value: &str) -> Vec<u16> {
 	value.encode_utf16().chain(std::iter::once(0)).collect()
@@ -61,17 +87,60 @@ fn err(code: HRESULT) -> windows::core::Error {
 	windows::core::Error::from(code)
 }
 
+/// Security for the cross-session objects. Frame Server runs as LocalService,
+/// while Studio runs as the interactive user. The descriptor grants only
+/// those principals and SYSTEM access to this session's hand-off objects.
+struct ObjectSecurity {
+	descriptor: PSECURITY_DESCRIPTOR,
+	attributes: SECURITY_ATTRIBUTES,
+}
+
+impl ObjectSecurity {
+	fn new() -> Result<Self> {
+		let descriptor_text = wide("D:(A;;GA;;;SY)(A;;GA;;;LS)(A;;GA;;;IU)");
+		let mut descriptor = PSECURITY_DESCRIPTOR::default();
+		unsafe {
+			ConvertStringSecurityDescriptorToSecurityDescriptorW(
+				PCWSTR(descriptor_text.as_ptr()),
+				1,
+				&mut descriptor,
+				None,
+			)?;
+		}
+		let attributes = SECURITY_ATTRIBUTES {
+			nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+			lpSecurityDescriptor: descriptor.0,
+			bInheritHandle: BOOL(0),
+		};
+		Ok(Self { descriptor, attributes })
+	}
+
+	fn pointer(&self) -> *const SECURITY_ATTRIBUTES {
+		&self.attributes
+	}
+}
+
+impl Drop for ObjectSecurity {
+	fn drop(&mut self) {
+		unsafe {
+			let _ = LocalFree(Some(HLOCAL(self.descriptor.0)));
+		}
+	}
+}
+
 /// The event is auto-reset. Every `RequestSample` wakes Studio's producer for
 /// one frame, which keeps the copy path idle while no application is reading.
 pub fn request_event() -> Result<windows::Win32::Foundation::HANDLE> {
 	let name = wide(REQUEST_NAME);
-	unsafe { CreateEventW(None, false, false, PCWSTR(name.as_ptr())) }
+	let security = ObjectSecurity::new()?;
+	unsafe { CreateEventW(Some(security.pointer()), false, false, PCWSTR(name.as_ptr())) }
 }
 
 /// Open the auto-reset event Studio signals after copying a requested frame.
 pub fn ready_event() -> Result<windows::Win32::Foundation::HANDLE> {
 	let name = wide(READY_NAME);
-	unsafe { CreateEventW(None, false, false, PCWSTR(name.as_ptr())) }
+	let security = ObjectSecurity::new()?;
+	unsafe { CreateEventW(Some(security.pointer()), false, false, PCWSTR(name.as_ptr())) }
 }
 
 #[derive(Clone, Copy)]
@@ -82,31 +151,154 @@ struct Config {
 }
 
 /// Publish the current canvas before activating the source DLL.
-pub fn write_config(width: u32, height: u32, framerate: u32) -> Result<()> {
+pub struct ConfigMapping {
+	mapping: Option<windows::Win32::Foundation::HANDLE>,
+	_pipe: ConfigPipe,
+}
+
+pub struct ConfigPipe {
+	handle: windows::Win32::Foundation::HANDLE,
+	_thread: std::thread::JoinHandle<()>,
+}
+
+unsafe impl Send for ConfigMapping {}
+unsafe impl Send for ConfigPipe {}
+
+fn config_pipe(width: u32, height: u32, framerate: u32) -> Result<ConfigPipe> {
+	let security = ObjectSecurity::new()?;
+	let name = wide(PIPE_NAME);
+	let pipe = unsafe {
+		CreateNamedPipeW(
+			PCWSTR(name.as_ptr()),
+			PIPE_ACCESS_OUTBOUND,
+			NAMED_PIPE_MODE(PIPE_TYPE_BYTE.0 | PIPE_READMODE_BYTE.0 | PIPE_WAIT.0),
+			1,
+			12,
+			12,
+			0,
+			Some(security.pointer()),
+		)
+	};
+	if pipe.is_invalid() {
+		return Err(windows::core::Error::from_thread());
+	}
+	let bytes = [width.to_ne_bytes(), height.to_ne_bytes(), framerate.to_ne_bytes()].concat();
+	let handle = pipe.0 as usize;
+	let thread = std::thread::spawn(move || {
+		let pipe = windows::Win32::Foundation::HANDLE(handle as *mut c_void);
+		unsafe {
+			let _ = ConnectNamedPipe(pipe, None);
+			let _ = WriteFile(pipe, Some(&bytes), None, None);
+		}
+	});
+	Ok(ConfigPipe {
+		handle: pipe,
+		_thread: thread,
+	})
+}
+
+impl Drop for ConfigPipe {
+	fn drop(&mut self) {
+		// Closing the server handle wakes a thread waiting in ConnectNamedPipe.
+		// The thread owns no other resources and exits after the failed write.
+		let _ = unsafe { CloseHandle(self.handle) };
+	}
+}
+
+impl Drop for ConfigMapping {
+	fn drop(&mut self) {
+		if let Some(mapping) = self.mapping.take() {
+			let _ = unsafe { CloseHandle(mapping) };
+		}
+	}
+}
+
+pub fn write_config(width: u32, height: u32, framerate: u32) -> Result<ConfigMapping> {
 	if width == 0 || height == 0 || framerate == 0 {
 		return Err(err(E_INVALIDARG));
 	}
+	let pipe = config_pipe(width, height, framerate)?;
 	let name = wide(CONFIG_NAME);
-	let mapping =
-		unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, 12, PCWSTR(name.as_ptr()))? };
+	let security = ObjectSecurity::new()?;
+	let mapping = match unsafe {
+		CreateFileMappingW(
+			INVALID_HANDLE_VALUE,
+			Some(security.pointer()),
+			PAGE_READWRITE,
+			0,
+			12,
+			PCWSTR(name.as_ptr()),
+		)
+	} {
+		Ok(mapping) => mapping,
+		Err(error) => {
+			tracing::warn!(
+				?error,
+				"global camera configuration mapping is unavailable, using the named-pipe fallback"
+			);
+			return Ok(ConfigMapping {
+				mapping: None,
+				_pipe: pipe,
+			});
+		}
+	};
 	let view = unsafe { MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, 12) };
 	if view.Value.is_null() {
-		unsafe {
-			CloseHandle(mapping)?;
-		}
-		return Err(windows::core::Error::from_thread());
+		tracing::warn!("global camera configuration mapping is unavailable, using the named-pipe fallback");
+		let _ = unsafe { CloseHandle(mapping) };
+		return Ok(ConfigMapping {
+			mapping: None,
+			_pipe: pipe,
+		});
 	}
 	unsafe {
 		std::ptr::write_unaligned(view.Value.cast::<u32>(), width);
 		std::ptr::write_unaligned(view.Value.cast::<u32>().add(1), height);
 		std::ptr::write_unaligned(view.Value.cast::<u32>().add(2), framerate);
-		UnmapViewOfFile(view)?;
-		CloseHandle(mapping)?;
+		if let Err(error) = UnmapViewOfFile(view) {
+			let _ = CloseHandle(mapping);
+			return Err(error);
+		}
 	}
-	Ok(())
+	Ok(ConfigMapping {
+		mapping: Some(mapping),
+		_pipe: pipe,
+	})
+}
+
+fn config_from_bytes(bytes: [u8; 12]) -> Option<Config> {
+	let config = Config {
+		width: u32::from_ne_bytes(bytes[0..4].try_into().ok()?),
+		height: u32::from_ne_bytes(bytes[4..8].try_into().ok()?),
+		framerate: u32::from_ne_bytes(bytes[8..12].try_into().ok()?),
+	};
+	(config.width != 0 && config.height != 0 && config.framerate != 0).then_some(config)
+}
+
+fn read_pipe_config() -> Option<Config> {
+	let name = wide(PIPE_NAME);
+	let pipe = unsafe {
+		CreateFileW(
+			PCWSTR(name.as_ptr()),
+			GENERIC_READ.0,
+			FILE_SHARE_READ,
+			None,
+			OPEN_EXISTING,
+			FILE_ATTRIBUTE_NORMAL,
+			Default::default(),
+		)
+		.ok()?
+	};
+	let mut bytes = [0u8; 12];
+	let result = unsafe { ReadFile(pipe, Some(&mut bytes), None, None) };
+	let _ = unsafe { CloseHandle(pipe) };
+	result.ok().and_then(|_| config_from_bytes(bytes))
 }
 
 fn read_config() -> Config {
+	if let Some(config) = read_pipe_config() {
+		return config;
+	}
 	let name = wide(CONFIG_NAME);
 	let Ok(mapping) = (unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, PCWSTR(name.as_ptr())) }) else {
 		return Config {
@@ -117,18 +309,11 @@ fn read_config() -> Config {
 	};
 	let view = unsafe { MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 12) };
 	let config = if view.Value.is_null() {
-		Config {
-			width: 1280,
-			height: 720,
-			framerate: 30,
-		}
+		None
 	} else {
 		unsafe {
-			Config {
-				width: std::ptr::read_unaligned(view.Value.cast::<u32>()),
-				height: std::ptr::read_unaligned(view.Value.cast::<u32>().add(1)),
-				framerate: std::ptr::read_unaligned(view.Value.cast::<u32>().add(2)),
-			}
+			let bytes: Option<&[u8; 12]> = std::slice::from_raw_parts(view.Value.cast::<u8>(), 12).try_into().ok();
+			bytes.copied().and_then(config_from_bytes)
 		}
 	};
 	unsafe {
@@ -137,15 +322,11 @@ fn read_config() -> Config {
 		}
 		let _ = CloseHandle(mapping);
 	}
-	if config.width == 0 || config.height == 0 || config.framerate == 0 {
-		Config {
-			width: 1280,
-			height: 720,
-			framerate: 30,
-		}
-	} else {
-		config
-	}
+	config.unwrap_or(Config {
+		width: 1280,
+		height: 720,
+		framerate: 30,
+	})
 }
 
 fn dll_path() -> Result<Vec<u16>> {
@@ -237,11 +418,12 @@ fn elevate_registration(path: &[u16]) -> Result<()> {
 	module.truncate(length);
 	module.extend("\\regsvr32.exe".encode_utf16());
 	module.push(0);
+	let verb = wide("runas");
 	let mut args = wide(&format!("/s \"{}\"", String::from_utf16_lossy(&path[..path.len() - 1])));
 	let mut execute = SHELLEXECUTEINFOW {
 		cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
 		fMask: SEE_MASK_NOCLOSEPROCESS,
-		lpVerb: PCWSTR(wide("runas").as_ptr()),
+		lpVerb: PCWSTR(verb.as_ptr()),
 		lpFile: PCWSTR(module.as_ptr()),
 		lpParameters: PCWSTR(args.as_mut_ptr()),
 		nShow: SW_HIDE.0,
@@ -278,6 +460,42 @@ pub struct Camera {
 // wrapper is moved into that thread before any method is called.
 unsafe impl Send for Camera {}
 
+type CreateVirtualCameraFn = unsafe extern "system" fn(
+	MFVirtualCameraType,
+	MFVirtualCameraLifetime,
+	MFVirtualCameraAccess,
+	PCWSTR,
+	PCWSTR,
+	*const GUID,
+	u32,
+	*mut *mut c_void,
+) -> HRESULT;
+
+/// Resolve the Windows 11-only entry point without making it a load-time
+/// dependency. Studio still starts on Windows 10, where the camera is simply
+/// unavailable.
+unsafe fn create_virtual_camera(
+	type_: MFVirtualCameraType,
+	lifetime: MFVirtualCameraLifetime,
+	access: MFVirtualCameraAccess,
+	friendly: PCWSTR,
+	source: PCWSTR,
+) -> Result<IMFVirtualCamera> {
+	let module = unsafe { LoadLibraryW(PCWSTR(wide("mfsensorgroup.dll").as_ptr()))? };
+	let Some(address) = (unsafe { GetProcAddress(module, PCSTR(c"MFCreateVirtualCamera".as_ptr() as *const u8)) })
+	else {
+		return Err(err(HRESULT::from_win32(
+			windows::Win32::Foundation::ERROR_PROC_NOT_FOUND.0,
+		)));
+	};
+	let function: CreateVirtualCameraFn = unsafe { std::mem::transmute(address) };
+	let mut raw = std::ptr::null_mut();
+	unsafe {
+		function(type_, lifetime, access, friendly, source, std::ptr::null(), 0, &mut raw).ok()?;
+		Ok(IMFVirtualCamera::from_raw(raw))
+	}
+}
+
 pub fn open_camera(path: &[u16]) -> Result<Camera> {
 	unsafe {
 		MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
@@ -290,13 +508,12 @@ pub fn open_camera(path: &[u16]) -> Result<Camera> {
 		let name = wide(FRIENDLY_NAME);
 		let source = wide(CLSID_TEXT);
 		unsafe {
-			let camera = MFCreateVirtualCamera(
+			let camera = create_virtual_camera(
 				MFVirtualCameraType_SoftwareCameraSource,
 				MFVirtualCameraLifetime_Session,
 				MFVirtualCameraAccess_CurrentUser,
 				PCWSTR(name.as_ptr()),
 				PCWSTR(source.as_ptr()),
-				None,
 			)?;
 			camera.Start(None)?;
 			Ok(Camera { inner: camera })
@@ -333,6 +550,7 @@ impl Drop for Camera {
 struct Activator {
 	attributes: IMFAttributes,
 	source: IMFMediaSourceEx,
+	_live: Live,
 }
 
 impl Activator {
@@ -348,7 +566,11 @@ impl Activator {
 		}
 		let state = Arc::new(SourceState::new(attributes.clone())?);
 		let source = make_source(state)?;
-		Ok(Self { attributes, source })
+		Ok(Self {
+			attributes,
+			source,
+			_live: Live::new(),
+		})
 	}
 }
 
@@ -500,7 +722,11 @@ impl SourceState {
 			media_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
 			media_type.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
 		}
-		let descriptor = unsafe { MFCreateStreamDescriptor(0, &[Some(media_type)])? };
+		let descriptor = unsafe { MFCreateStreamDescriptor(0, &[Some(media_type.clone())])? };
+		let handler = unsafe { descriptor.GetMediaTypeHandler()? };
+		unsafe {
+			handler.SetCurrentMediaType(&media_type)?;
+		}
 		unsafe {
 			descriptor.SetUINT32(&MF_DEVICESTREAM_STREAM_ID, 0)?;
 			descriptor.SetGUID(&MF_DEVICESTREAM_STREAM_CATEGORY, &PINNAME_VIDEO_CAPTURE)?;
@@ -536,10 +762,11 @@ impl Drop for SourceState {
 	}
 }
 
-#[implement(IMFMediaSourceEx)]
+#[implement(IMFMediaSourceEx, IMFGetService, IKsControl)]
 struct MediaSource {
 	state: Arc<SourceState>,
 	stream: Arc<StreamSlot>,
+	_live: Live,
 }
 
 struct StreamSlot(Mutex<Option<IMFMediaStream>>);
@@ -552,9 +779,14 @@ fn make_source(state: Arc<SourceState>) -> Result<IMFMediaSourceEx> {
 	let source: IMFMediaSourceEx = MediaSource {
 		state: state.clone(),
 		stream: stream_slot.clone(),
+		_live: Live::new(),
 	}
 	.into();
-	let stream: IMFMediaStream = MediaStream { state }.into();
+	let stream: IMFMediaStream = MediaStream {
+		state,
+		_live: Live::new(),
+	}
+	.into();
 	*stream_slot.0.lock().unwrap() = Some(stream);
 	Ok(source)
 }
@@ -652,14 +884,67 @@ impl IMFMediaSourceEx_Impl for MediaSource_Impl {
 		descriptor.ok_or_else(|| err(E_NOINTERFACE))?.cast()
 	}
 	fn SetD3DManager(&self, manager: Ref<IUnknown>) -> Result<()> {
+		if manager.is_null() {
+			*self.state.manager.lock().unwrap() = None;
+			return Ok(());
+		}
 		*self.state.manager.lock().unwrap() = Some(manager.unwrap().cast()?);
 		Ok(())
 	}
 }
 
-#[implement(IMFMediaStream)]
+impl IMFGetService_Impl for MediaSource_Impl {
+	fn GetService(&self, _service: *const GUID, _riid: *const GUID, value: *mut *mut c_void) -> Result<()> {
+		if value.is_null() {
+			return Err(err(E_POINTER));
+		}
+		Err(err(MF_E_UNSUPPORTED_SERVICE))
+	}
+}
+
+impl IKsControl_Impl for MediaSource_Impl {
+	fn KsProperty(
+		&self,
+		_property: *const KSIDENTIFIER,
+		_property_length: u32,
+		_property_data: *mut c_void,
+		_data_length: u32,
+		_bytes_returned: *mut u32,
+	) -> Result<()> {
+		Err(err(HRESULT::from_win32(
+			windows::Win32::Foundation::ERROR_SET_NOT_FOUND.0,
+		)))
+	}
+	fn KsMethod(
+		&self,
+		_method: *const KSIDENTIFIER,
+		_method_length: u32,
+		_method_data: *mut c_void,
+		_data_length: u32,
+		_bytes_returned: *mut u32,
+	) -> Result<()> {
+		Err(err(HRESULT::from_win32(
+			windows::Win32::Foundation::ERROR_SET_NOT_FOUND.0,
+		)))
+	}
+	fn KsEvent(
+		&self,
+		_event: *const KSIDENTIFIER,
+		_event_length: u32,
+		_event_data: *mut c_void,
+		_data_length: u32,
+		_bytes_returned: *mut u32,
+	) -> Result<()> {
+		Err(err(HRESULT::from_win32(
+			windows::Win32::Foundation::ERROR_SET_NOT_FOUND.0,
+		)))
+	}
+}
+
+#[implement(IMFMediaStream, IKsControl)]
 struct MediaStream {
 	state: Arc<SourceState>,
+	_live: Live,
 }
 
 impl IMFMediaEventGenerator_Impl for MediaStream_Impl {
@@ -702,6 +987,10 @@ impl IMFMediaStream_Impl for MediaStream_Impl {
 		}
 		let texture = open_surface(&self.state)?.ok_or_else(|| err(MF_E_NOT_INITIALIZED))?;
 		let buffer = unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &texture, 0, false)? };
+		let length = unsafe { buffer.GetMaxLength()? };
+		unsafe {
+			buffer.SetCurrentLength(length)?;
+		}
 		let sample = unsafe { MFCreateSample()? };
 		unsafe {
 			sample.AddBuffer(&buffer)?;
@@ -715,6 +1004,45 @@ impl IMFMediaStream_Impl for MediaStream_Impl {
 				.QueueEventParamUnk(MEMediaSample.0 as u32, &GUID::zeroed(), S_OK, &sample)?;
 		}
 		Ok(())
+	}
+}
+
+impl IKsControl_Impl for MediaStream_Impl {
+	fn KsProperty(
+		&self,
+		_property: *const KSIDENTIFIER,
+		_property_length: u32,
+		_property_data: *mut c_void,
+		_data_length: u32,
+		_bytes_returned: *mut u32,
+	) -> Result<()> {
+		Err(err(HRESULT::from_win32(
+			windows::Win32::Foundation::ERROR_SET_NOT_FOUND.0,
+		)))
+	}
+	fn KsMethod(
+		&self,
+		_method: *const KSIDENTIFIER,
+		_method_length: u32,
+		_method_data: *mut c_void,
+		_data_length: u32,
+		_bytes_returned: *mut u32,
+	) -> Result<()> {
+		Err(err(HRESULT::from_win32(
+			windows::Win32::Foundation::ERROR_SET_NOT_FOUND.0,
+		)))
+	}
+	fn KsEvent(
+		&self,
+		_event: *const KSIDENTIFIER,
+		_event_length: u32,
+		_event_data: *mut c_void,
+		_data_length: u32,
+		_bytes_returned: *mut u32,
+	) -> Result<()> {
+		Err(err(HRESULT::from_win32(
+			windows::Win32::Foundation::ERROR_SET_NOT_FOUND.0,
+		)))
 	}
 }
 
@@ -765,7 +1093,9 @@ fn open_surface(state: &SourceState) -> Result<Option<ID3D11Texture2D>> {
 }
 
 #[implement(IClassFactory)]
-struct Factory;
+struct Factory {
+	_live: Live,
+}
 
 impl IClassFactory_Impl for Factory_Impl {
 	fn CreateInstance(&self, outer: Ref<IUnknown>, riid: *const GUID, value: *mut *mut c_void) -> Result<()> {
@@ -801,16 +1131,17 @@ pub unsafe extern "system" fn DllGetClassObject(
 	if unsafe { *clsid } != CLSID {
 		return E_NOINTERFACE;
 	}
-	let factory: IClassFactory = Factory.into();
+	let factory: IClassFactory = Factory { _live: Live::new() }.into();
 	unsafe { factory.query(riid, value) }
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn DllCanUnloadNow() -> HRESULT {
-	// Keep the source DLL loaded for the lifetime of the Studio process. The
-	// frame server can retain COM objects after the camera is removed, and a
-	// premature unload would leave those objects executing unmapped code.
-	windows::Win32::Foundation::S_FALSE
+	if LIVE_OBJECTS.load(Ordering::Acquire) == 0 {
+		S_OK
+	} else {
+		windows::Win32::Foundation::S_FALSE
+	}
 }
 
 #[unsafe(no_mangle)]
@@ -842,11 +1173,30 @@ pub fn config_name() -> &'static str {
 	CONFIG_NAME
 }
 
+pub struct Surface {
+	resource: ID3D12Resource,
+	handle: windows::Win32::Foundation::HANDLE,
+}
+
+unsafe impl Send for Surface {}
+
+impl Surface {
+	pub fn resource(&self) -> ID3D12Resource {
+		self.resource.clone()
+	}
+}
+
+impl Drop for Surface {
+	fn drop(&mut self) {
+		let _ = unsafe { CloseHandle(self.handle) };
+	}
+}
+
 /// Allocate the shared BGRA surface Studio renders into. The resource is
 /// simultaneous-access because the frame-server D3D11 device reads it after
-/// Studio's queue submission has completed. The named handle is closed here,
-/// while both processes retain the resource through their COM references.
-pub fn create_surface(device: &ID3D12Device, width: u32, height: u32) -> Result<ID3D12Resource> {
+/// Studio's queue submission has completed. The named handle stays open for
+/// the camera lifetime so the source can resolve the name reliably.
+pub fn create_surface(device: &ID3D12Device, width: u32, height: u32) -> Result<Surface> {
 	let heap = D3D12_HEAP_PROPERTIES {
 		Type: D3D12_HEAP_TYPE_DEFAULT,
 		CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
@@ -879,9 +1229,14 @@ pub fn create_surface(device: &ID3D12Device, width: u32, height: u32) -> Result<
 	}
 	let resource = resource.ok_or_else(|| err(E_NOINTERFACE))?;
 	let name = wide(SURFACE_NAME);
-	let handle = unsafe { device.CreateSharedHandle(&resource, None, GENERIC_ALL.0, PCWSTR(name.as_ptr()))? };
-	unsafe {
-		CloseHandle(handle)?;
-	}
-	Ok(resource)
+	let security = ObjectSecurity::new()?;
+	let handle = unsafe {
+		device.CreateSharedHandle(
+			&resource,
+			Some(security.pointer()),
+			GENERIC_ALL.0,
+			PCWSTR(name.as_ptr()),
+		)?
+	};
+	Ok(Surface { resource, handle })
 }

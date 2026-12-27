@@ -13,6 +13,7 @@ use moq_scene::FORMAT;
 use moq_video::Size;
 use wgpu::hal::{self, api::Dx12};
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Threading::{SetEvent, WaitForSingleObject};
 
 use super::{GpuPicture, Shared, Sink as SinkTrait, Slot, SlotLease};
@@ -27,10 +28,27 @@ const SWIZZLE_SHADER: &str = r#"
 @group(0) @binding(0) var input_texture: texture_2d<f32>;
 @fragment fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
   let c = textureLoad(input_texture, vec2<i32>(p.xy), 0);
-  return vec4<f32>(c.b, c.g, c.r, c.a);
+  return c;
 }
 "#;
 pub(super) const CAMERA_ID: &str = "mf:{6f1b9a7c-ef4c-4db0-8d0e-8c6b9a6a9f27}";
+
+pub(super) struct ComGuard;
+
+impl ComGuard {
+	pub(super) fn new() -> anyhow::Result<Self> {
+		unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+			.ok()
+			.map_err(|error| anyhow::anyhow!("initializing COM for the virtual camera: {error}"))?;
+		Ok(Self)
+	}
+}
+
+impl Drop for ComGuard {
+	fn drop(&mut self) {
+		unsafe { CoUninitialize() };
+	}
+}
 
 pub(super) struct GpuCopies {
 	device: wgpu::Device,
@@ -118,6 +136,8 @@ pub(super) struct Sink {
 	device: wgpu::Device,
 	queue: wgpu::Queue,
 	shared: wgpu::Texture,
+	_surface: moq_studio_vcam::Surface,
+	_config: moq_studio_vcam::ConfigMapping,
 	pipeline: wgpu::RenderPipeline,
 	layout: wgpu::BindGroupLayout,
 	_size: Size,
@@ -134,7 +154,7 @@ impl Sink {
 		device: &wgpu::Device,
 		queue: &wgpu::Queue,
 	) -> anyhow::Result<Self> {
-		moq_studio_vcam::write_config(size.width, size.height, framerate)
+		let config = moq_studio_vcam::write_config(size.width, size.height, framerate)
 			.map_err(|error| anyhow::anyhow!("publishing the camera format: {error}"))?;
 		let path = std::env::current_exe()
 			.context("finding the Studio executable")?
@@ -145,14 +165,14 @@ impl Sink {
 			.encode_utf16()
 			.chain(std::iter::once(0))
 			.collect::<Vec<_>>();
-		let destination = unsafe {
+		let (destination, surface) = unsafe {
 			let hal = device
 				.as_hal::<Dx12>()
 				.ok_or_else(|| anyhow::anyhow!("Windows virtual camera requires a Direct3D 12 device"))?;
-			let resource = moq_studio_vcam::create_surface(hal.raw_device(), size.width, size.height)
+			let surface = moq_studio_vcam::create_surface(hal.raw_device(), size.width, size.height)
 				.map_err(|error| anyhow::anyhow!("creating the shared DXGI surface: {error}"))?;
-			wrap_surface(device, resource, size)?
-		};
+			Ok::<_, anyhow::Error>((wrap_surface(device, surface.resource(), size)?, surface))
+		}?;
 		let ready =
 			moq_studio_vcam::ready_event().map_err(|error| anyhow::anyhow!("creating camera ready event: {error}"))?;
 		let camera = moq_studio_vcam::open_camera(&path).context("starting the Windows virtual camera")?;
@@ -208,6 +228,8 @@ impl Sink {
 			device: device.clone(),
 			queue: queue.clone(),
 			shared: destination,
+			_surface: surface,
+			_config: config,
 			pipeline,
 			layout,
 			_size: size,

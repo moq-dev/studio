@@ -225,6 +225,14 @@ impl Camera {
 				.spawn(move || {
 					// Set however the thread ends, a panic included.
 					let _ended = EndOnDrop(ended);
+					#[cfg(target_os = "windows")]
+					let _com = match windows::ComGuard::new() {
+						Ok(com) => com,
+						Err(err) => {
+							shared.fail(err);
+							return;
+						}
+					};
 					for camera in closing {
 						camera.wait();
 					}
