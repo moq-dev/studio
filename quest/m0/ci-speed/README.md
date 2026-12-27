@@ -26,11 +26,10 @@ in `kixel-ai/dotfiles`, `kixel-ai/quest`, or `moq-dev/moq`.
 
 Once every child quest under `/quest/m0/ci-speed/` has merged:
 
-1. Dispatch `nightly.yml` twice if needed so OIDC R2 `mbx-public` and
-   `nix.kixel.quest` caches are warm (using its all-suite `measure` input once
-   [nightly-batch](/quest/m0/nightly-batch.md) has landed, so an unchanged
-   commit neither cancels nor skips suites), then dispatch `release.yml` with
-   `dry_run=true` and `join.yml`.
+1. Dispatch [Nightly](/.github/workflows/nightly.yml) with `measure=all`
+   (twice if needed to warm OIDC R2 `mbx-public` and `nix.kixel.quest`).
+   This runs every suite even on an unchanged commit. Then dispatch
+   `release.yml` with `dry_run=true` and `join.yml`.
 2. Verify every suite passes, shipped-release mode (`release.yml` with
    `dry_run=false`, checked by workflow inspection) keeps `macos.yml` and
    `flatpak.yml` strictly `contents: read` with `mbx` off, and `actionlint`
@@ -45,6 +44,6 @@ Once every child quest under `/quest/m0/ci-speed/` has merged:
 ## Related
 
 - [Studio's release checks finish in about 20 minutes](/quest/m0/release-checks-fast.md) - self-hosted runner classes, Quest remote task cache, and `render-sw` / `shots` sharding
-- [Nightly runs as a daily batch, scoped to what changed](/quest/m0/nightly-batch.md) - skips unchanged nightly commits (~28-44% of runs)
+- [Nightly suite alerts and manual batches](/quest/m0/nightly-batch.md) - keep measurements independent of batch selection and alerts
 - [#395](https://github.com/moq-dev/studio/issues/395) - moves `software-render.yml` onto self-hosted `public-async` on `azure-x64`
 - [#388](https://github.com/moq-dev/studio/issues/388) - Rust compile-CPU reductions (`panic=abort`, erased spawn/collections, `serde`/`usage-derive`)

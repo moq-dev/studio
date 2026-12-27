@@ -31,6 +31,24 @@ The queue checks aarch64 Linux only, and builds no packages. For x86_64-specific
 `--ref` only accepts branches in this repository. For an outside contributor's fork PR, whoever lands it reviews the code first, pushes the reviewed head to a temporary branch here, and dispatches on that branch.
 Queue the reviewed head with `/quest-merge` once the maintainer has approved merging that PR.
 
+# Nightly
+
+[Nightly](.github/workflows/nightly.yml) runs daily at 06:37 UTC. Each suite
+compares its inputs with its last passing or failing scheduled run. A skipped
+or cancelled suite keeps its previous checkpoint. If nothing needs testing,
+the run cancels itself. The batch summary lists each range and its PRs.
+
+A manual dispatch with no inputs runs all six suites in batch mode, even on
+an unchanged `main`. [Alert](.github/workflows/alert.yml) reports batch
+failures on `main` for the whole run. Release checks test the candidate
+independently.
+
+Use `gh workflow run nightly.yml --ref main -f measure=all` to measure all
+six suites, or pass a comma-separated list such as `-f measure=render,windows`.
+The suite IDs are `render`, `v4l2loopback`, `macos`, `windows`, `flatpak` and
+`macos-app`. Measurements use a separate concurrency group and never alert.
+Neither kind of manual run changes the schedule's checkpoints.
+
 # Cutting a release
 
 Bump the version in `rs/moq-studio/Cargo.toml`, land the bump, then dispatch
@@ -48,8 +66,8 @@ compile cache needs.
 
 When adding a release artifact, wire its suite into the release checks, name
 its artifact to match Publish's download pattern, and add its filenames to
-Publish's verification step. Nightly calls the same
-suites for its own results.
+Publish's verification step. Update Nightly's suite inputs when changing
+what a suite reads.
 
 # Bumping moq
 
