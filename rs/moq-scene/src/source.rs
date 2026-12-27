@@ -756,6 +756,7 @@ impl Driver {
 		let status = self.status.clone();
 		let listing = self.listing();
 		let result = tokio::select! {
+			biased;
 			_ = status.wanted_changed(true) => return,
 			result = self.produce(listing.as_ref()) => result,
 			() = self.mirror(listing.as_ref()) => unreachable!("a mirror never ends"),

@@ -145,12 +145,28 @@ pub struct Helper {
 	/// Why a page that paints into memory does.
 	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 	fallback: Arc<str>,
-	/// The helper, once a page has started it.
 	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-	running: Arc<Mutex<Option<Arc<run::Instance>>>>,
+	running: Arc<Mutex<Running>>,
 	/// Where every helper sends its pages' IOSurfaces, on the GPU path.
 	#[cfg(target_os = "macos")]
 	surfaces: Option<Arc<mach::Receiver>>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[derive(Default)]
+struct Running {
+	instance: Option<Arc<run::Instance>>,
+	closed: bool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+impl Running {
+	// Keep the lock until the profile is free for the next helper.
+	fn stop(&mut self) {
+		if let Some(instance) = self.instance.take() {
+			instance.stop();
+		}
+	}
 }
 
 impl Helper {
@@ -208,7 +224,7 @@ impl Helper {
 	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 	pub fn copied(&self) -> Option<String> {
 		let running = self.running.lock().unwrap();
-		running.as_ref()?.copied()
+		running.instance.as_ref()?.copied()
 	}
 
 	/// Take what a page last copied or cut: nothing, without browser sources.
@@ -224,18 +240,22 @@ impl Helper {
 		!self.raster.native_copy()
 	}
 
-	/// Stop the helper, failing every page, and wait for it to exit, so the
-	/// profile is saved and free for the next studio. The next page to start
-	/// starts a new helper.
+	/// Stop the helper, failing every page, and wait for it to exit. Allow
+	/// three seconds to save the profile before forcing it to quit. The next
+	/// page starts a new helper unless [`close`](Self::close) was called.
 	pub fn stop(&self) {
 		#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+		self.running.lock().unwrap().stop();
+	}
+
+	/// Stop the helper as in [`stop`](Self::stop) and permanently prevent
+	/// new pages from starting a helper through this or any of its clones.
+	pub fn close(&self) {
+		#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 		{
-			// Held throughout, so no page starts another helper on the profile
-			// until this one has exited.
 			let mut running = self.running.lock().unwrap();
-			if let Some(instance) = running.take() {
-				instance.stop();
-			}
+			running.closed = true;
+			running.stop();
 		}
 	}
 }

@@ -1233,7 +1233,8 @@ impl Engine {
 			tracing::warn!(timeout = ?CLOSE, "quitting before the virtual camera stopped");
 		}
 		if let Some(browser) = browser {
-			browser.stop();
+			// A source thread may still be starting its page.
+			browser.close();
 		}
 	}
 

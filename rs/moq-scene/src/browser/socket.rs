@@ -68,6 +68,11 @@ impl Channel {
 		let _ = rustix::net::shutdown(&self.socket, rustix::net::Shutdown::Write);
 	}
 
+	/// Interrupt both the reader and writer after killing a stuck helper.
+	pub fn shutdown(&self) {
+		let _ = self.socket.shutdown(std::net::Shutdown::Both);
+	}
+
 	/// Another handle on the same socket, so one thread can send while
 	/// another receives.
 	pub fn try_clone(&self) -> io::Result<Self> {

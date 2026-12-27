@@ -826,7 +826,10 @@ desktop's keyring or keychain, so a locked keyring never holds a page back and
 no keychain prompt interrupts one, and anything that can read your home
 directory can read them. On Windows they are encrypted for your account, which
 your other programs can still undo without a prompt. One studio at a time can
-use the profile: a second one's browser sources fail saying so. Each page renders in a process of its own, so
+use the profile: a second one's browser sources fail saying so. When you close
+a show, the browser has three seconds to save the profile and exit. If it
+stalls, Studio stops its processes and the latest changes to cookies or logins
+may be lost. Each page renders in a process of its own, so
 a page that crashes fails only its own source, with the reason, while the
 stream carries on. A crash of the browser itself fails every browser source.
 Either shows at once, since the browser's processes dump no core. On Linux and
