@@ -3034,7 +3034,7 @@ pub(crate) fn clocked(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use moq_mux::catalog::Stream;
 	use moq_net::origin::RouteKind;
 
@@ -3246,6 +3246,19 @@ mod tests {
 			engine.go_live(destination).await?;
 		}
 		Ok(engine)
+	}
+
+	/// End `engine` as quitting does, and fail unless its last reference drops.
+	/// A test that starts an engine finishes here, so it never leaks one.
+	pub(crate) async fn shutdown_engine(engine: Arc<Engine>) {
+		let stopping = engine.clone();
+		// It joins threads, so off the test's runtime.
+		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
+		kio::clock::timeout(TIMEOUT, engine.close())
+			.await
+			.expect("the studio closes");
+		engine.autosave.close();
+		engine.release().await.expect("the engine is released");
 	}
 
 	/// A relay of its own, running, with a client that trusts it, what it
