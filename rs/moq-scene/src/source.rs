@@ -726,6 +726,7 @@ impl Driver {
 	pub async fn run(self) {
 		let status = self.status.clone();
 		let result = tokio::select! {
+			biased;
 			_ = status.wanted_changed(true) => return,
 			result = self.produce() => result,
 		};
@@ -795,6 +796,11 @@ impl Driver {
 			Source::Window { id } => Video::Window(id.clone()),
 			Source::PickedDisplay | Source::PickedWindow => return self.picked(source).await,
 			Source::Microphone { id } => return self.listen(Audio::Microphone(id.clone())).await,
+			Source::SystemAudio if cfg!(all(target_os = "linux", not(feature = "pipewire"))) => {
+				return Err(Error::Unsupported(
+					"system audio on Linux needs PipeWire, which this build does not include".into(),
+				));
+			}
 			Source::SystemAudio => return self.listen(Audio::System).await,
 			Source::Color { .. }
 			| Source::Image { .. }
@@ -860,7 +866,11 @@ impl Driver {
 	#[cfg(feature = "capture")]
 	async fn listen(&self, source: moq_audio::capture::Source) -> Result<(), Error> {
 		let strip = self.strip.clone().expect("audio sources have a strip");
-		let capture = capture(source).await?;
+		let desktop = cfg!(target_os = "linux") && source == moq_audio::capture::Source::System;
+		let capture = capture(source).await.map_err(|err| match desktop {
+			true => needs_pipewire(err),
+			false => err,
+		})?;
 		let channel = self.context.bus.capture(capture.consume(), strip)?;
 		let heard = self.hear(capture.consume());
 		set(&self.status, Status::Live);
@@ -1757,12 +1767,6 @@ fn still(binary: &hang::catalog::Binary) -> Option<String> {
 		.map(|(id, config)| Reference::track(config, id).to_string())
 }
 
-/// The frame rate a capture is encoded at when the device reports none.
-#[cfg(feature = "capture")]
-fn default_framerate() -> moq_video::FrameRate {
-	moq_video::FrameRate::new(30, 1).expect("a valid frame rate")
-}
-
 fn set(status: &kio::Producer<Status>, value: Status) {
 	if let Ok(mut status) = status.write() {
 		*status = value;
@@ -1789,6 +1793,18 @@ async fn capture(source: moq_audio::capture::Source) -> Result<moq_audio::captur
 			moq_audio::capture::Producer::open(config).await
 		}
 		result => result,
+	}
+}
+
+/// `err` from opening system audio on Linux, saying what it needs. The
+/// backend's own reason, such as a refused connection, is kept as context.
+#[cfg(feature = "capture")]
+fn needs_pipewire(err: moq_audio::Error) -> moq_audio::Error {
+	match err {
+		moq_audio::Error::Capture(reason) => moq_audio::Error::Capture(format!(
+			"system audio on Linux comes through PipeWire, which is not running or cannot capture it: {reason}"
+		)),
+		err => err,
 	}
 }
 

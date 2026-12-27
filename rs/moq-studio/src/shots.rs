@@ -3867,7 +3867,7 @@ fn withheld_devices() -> devices::Listing {
 }
 
 /// A desk's devices, as Add lists them: two cameras, two displays, two
-/// windows, and two microphones.
+/// windows, two microphones, and the system's sound.
 fn add_devices() -> devices::Listing {
 	let pick = |name: &str, source| devices::Pick {
 		name: name.into(),
@@ -3891,6 +3891,7 @@ fn add_devices() -> devices::Listing {
 		audio: Ok(vec![
 			pick("Desk mic (PipeWire)", mic("desk")),
 			pick("Headset (PipeWire)", mic("headset")),
+			pick("System audio", Source::SystemAudio),
 		]),
 		blocked: Vec::new(),
 	}

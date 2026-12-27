@@ -37,6 +37,22 @@ until [[ -S $runtime/pipewire-0 ]]; do
 done
 "$wireplumber/bin/wireplumber" &
 pids+=("$!")
+# An output that sounds nowhere, and the default, so a test plays without
+# reaching the machine's own speakers.
+pw-cli create-node adapter '{
+    factory.name = support.null-audio-sink
+    node.name = silent-test-sink
+    node.description = "Silent test sink"
+    media.class = Audio/Sink
+    audio.position = [ FL FR ]
+    priority.session = 10000
+    priority.driver = 10000
+    object.linger = true
+}' >/dev/null
+until pw-cli ls Node | grep -q 'node.name = "silent-test-sink"'; do
+    kill -0 "${pids[0]}"
+    sleep 0.1
+done
 # WirePlumber connects as the session manager once it has loaded its policy.
 until pw-cli ls Client 2>/dev/null | grep -q 'application.name = "WirePlumber"'; do
     kill -0 "${pids[1]}"

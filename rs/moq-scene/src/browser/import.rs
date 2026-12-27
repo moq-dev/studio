@@ -33,7 +33,7 @@ pub(super) fn texture(
 	surface: &mut Surface,
 	texture: &Texture,
 	handle: Handle,
-) -> Result<(), String> {
+) -> Result<wgpu::SubmissionIndex, String> {
 	use super::protocol::Format;
 
 	let size = gpu.size(texture.width, texture.height)?;
@@ -45,9 +45,9 @@ pub(super) fn texture(
 	let destination = surface.next(gpu, size, format, &mut prepare);
 	let mut copy = gpu.device.create_command_encoder(&Default::default());
 	let loan = native::record(&gpu.device, &mut copy, texture, handle, destination)?;
-	gpu.queue.submit([prepare.finish(), copy.finish()]);
+	let index = gpu.queue.submit([prepare.finish(), copy.finish()]);
 	complete(gpu, commands, loan);
-	Ok(())
+	Ok(index)
 }
 
 #[cfg(any(feature = "cef", test))]
@@ -61,7 +61,13 @@ pub(super) fn complete(gpu: &Gpu, commands: &Commands, loan: impl Send + 'static
 }
 
 #[cfg(not(feature = "cef"))]
-pub(super) fn texture(_: &Gpu, _: &Commands, _: &mut Surface, _: &Texture, _: Handle) -> Result<(), String> {
+pub(super) fn texture(
+	_: &Gpu,
+	_: &Commands,
+	_: &mut Surface,
+	_: &Texture,
+	_: Handle,
+) -> Result<wgpu::SubmissionIndex, String> {
 	Err("this build cannot import shared textures (enable the `cef` feature)".into())
 }
 

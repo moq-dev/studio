@@ -91,7 +91,8 @@ studio.
   on the relay see the broadcast end rather than cut off.
 - `capture` adds camera, display, window, microphone, and system-audio
   sources, and listening to an audio scene. On Linux it links ALSA; add `pipewire` for
-  PipeWire cameras and the [virtual camera](#virtual-camera)'s PipeWire node.
+  PipeWire cameras, [system audio](#system-audio), and the
+  [virtual camera](#virtual-camera)'s PipeWire node.
   `openh264` is the software H.264 fallback for a machine without a hardware
   encoder.
 - `release` is what the packages build: `capture`, `openh264`, and the
@@ -346,7 +347,7 @@ uses it. A broadcast, such as a guest's, stays.
   say they cannot).
 - **Text** adds a lower third to edit in the inspector at once; **Color** picks a color to
   add behind everything.
-- **Microphone:** each microphone, and on macOS the system's sound, with a
+- **Microphone:** each microphone, and [system audio](#system-audio), with a
   level meter so the one that moves when you talk is the one to pick. A sound
   has no layer: it joins the audio scene on program.
 - **From the show** puts another scene inside this one. It also offers
@@ -826,7 +827,10 @@ desktop's keyring or keychain, so a locked keyring never holds a page back and
 no keychain prompt interrupts one, and anything that can read your home
 directory can read them. On Windows they are encrypted for your account, which
 your other programs can still undo without a prompt. One studio at a time can
-use the profile: a second one's browser sources fail saying so. Each page renders in a process of its own, so
+use the profile: a second one's browser sources fail saying so. When you close
+a show, the browser has three seconds to save the profile and exit. If it
+stalls, Studio stops its processes and the latest changes to cookies or logins
+may be lost. Each page renders in a process of its own, so
 a page that crashes fails only its own source, with the reason, while the
 stream carries on. A crash of the browser itself fails every browser source.
 Either shows at once, since the browser's processes dump no core. On Linux and
@@ -916,6 +920,34 @@ tracks](#source-tracks)), used apart as a camera's and a microphone's are: the
 pictures while a scene on air shows it, the sound while the audio scene on
 program plays it, and either while read. So a music bed that no scene shows
 encodes its sound alone. A file with no sound has no strip on the MIX page.
+
+### System audio
+
+A `system_audio` source, **System audio** under Add's **Microphone**, captures
+what your other programs play, such as a game, a call, or music. It leaves
+out what the studio plays itself, so listening to an audio scene that holds
+it does not feed back.
+
+macOS asks for Screen Recording first. Windows needs WASAPI process loopback;
+a version without it fails the source, with the reason.
+
+On Linux it needs PipeWire running, and a build with `pipewire`, as the Flatpak
+is. A build without `pipewire` does not offer it. A show that has one opens
+all the same, and the source fails, saying that it needs PipeWire. There:
+
+- It hears playback on every output, before the output's own volume, mute, and
+  effects, so turning down or muting your speakers changes nothing your stream
+  hears. A program's own volume still counts.
+- Flatpak and Snap apps are heard like any other program.
+- Programs the studio started are left out with it, and in its Flatpak,
+  every copy of the studio.
+- Playback whose program cannot be identified, such as a PulseAudio client on
+  another machine, is left out, with a warning in the log. In the studio's
+  Flatpak, that is every PulseAudio program outside a sandbox, such as a browser
+  your distribution installed. To capture one, build the studio from source
+  or use the program's Flatpak or Snap.
+- Virtual devices that pass sound along, and JACK programs that both record and
+  play, are left out.
 
 ### Picked displays and windows
 
@@ -1171,7 +1203,7 @@ Source kinds are `camera`, `display`, and `microphone` (each with an optional
 `id`, the default device without one), `window` (with an `id`),
 `picked_display` and `picked_window` (no fields; see
 [Picked displays and windows](#picked-displays-and-windows)), `system_audio`
-(macOS), `image` (PNG or JPEG), `media` (a video or audio file; see
+(no fields; see [System audio](#system-audio)), `image` (PNG or JPEG), `media` (a video or audio file; see
 [Media files](#media-files)), `color` (`#rrggbb` or `#rrggbbaa`),
 `broadcast`, `browser` (a `url`, and a `width` and `height` up to 4096),
 `text` (its `text`, and optionally a `size`, `color`, `background`, `padding`, and

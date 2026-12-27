@@ -1085,6 +1085,12 @@ async fn cookies_survive_a_restart() {
 		assert!(reason.contains("another studio"), "{reason}");
 		drop(second);
 		studio.until_center(GREEN, &[]).await;
+		studio.helper.stop();
+		studio.reload("page");
+		studio.until_center(GREEN, &[]).await;
+		studio.helper.close();
+		studio.reload("page");
+		assert!(studio.until_failed("page").await.contains("the studio is stopping"));
 		drop(studio);
 
 		let mut studio = Studio::on(profile.path(), &[("page", page)]).await;

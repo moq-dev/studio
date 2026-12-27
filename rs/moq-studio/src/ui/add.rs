@@ -1986,7 +1986,8 @@ fn sound_row(ui: &mut Ui, pick: &Pick, level: Option<f32>) -> egui::Response {
 	);
 	if let Some(level) = level {
 		let at = super::levels::position(level);
-		ui.put(bar, kit::Meter::new(at, at).run(kit::Run::Across, meter, 9.0));
+		// Within the row, which has already taken its space.
+		ui.place(bar, kit::Meter::new(at, at).run(kit::Run::Across, meter, 9.0));
 	}
 	if lit {
 		painter.text(
@@ -2766,6 +2767,43 @@ name = "Main"
 		harness.get_by_label("Last guest").scroll_to_me();
 		harness.run();
 		assert_eq!(seen(&harness), [false, false], "it scrolls once");
+	}
+
+	/// An input's meter takes no space of its own, so the next row starts
+	/// below the whole row.
+	#[test]
+	fn a_metered_input_keeps_clear_of_the_next() {
+		use egui_kittest::kittest::Queryable;
+
+		let mic = |name: &str| Pick {
+			name: name.into(),
+			source: Source::Microphone { id: Some(name.into()) },
+			size: None,
+		};
+		let system = Pick {
+			name: "System audio".into(),
+			source: Source::SystemAudio,
+			size: None,
+		};
+		let rows = |level: Option<f32>| {
+			let picks = [mic("Desk"), system.clone()];
+			let mut ready = false;
+			let mut harness = egui_kittest::Harness::builder().build_ui(move |ui| {
+				// The kit's faces take effect a frame after they are installed.
+				if !std::mem::replace(&mut ready, true) {
+					kit::install(ui.ctx());
+					return;
+				}
+				for pick in &picks {
+					sound_row(ui, pick, level);
+				}
+			});
+			harness.run();
+			["Add Desk", "Add System audio"].map(|label| harness.get_by_label(label).rect())
+		};
+		let [desk, system] = rows(Some(0.5));
+		assert!(system.top() >= desk.bottom(), "{desk:?} runs into {system:?}");
+		assert_eq!([desk, system], rows(None), "as without a meter");
 	}
 
 	/// A device the show already captures is found by what identifies it, so

@@ -9,8 +9,9 @@ use std::os::unix::process::CommandExt;
 use std::os::windows::io::{AsHandle, OwnedHandle};
 use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use moq_audio::bus::Live as Sound;
 
@@ -20,6 +21,9 @@ use super::protocol::{Area, Channel, Command, Event, Id, Layer, Open, Start};
 use super::{ARG, Helper, Page, Paint};
 use crate::Error;
 use crate::source::{Mailbox, Status};
+
+/// Match the studio engine's CLOSE budget for a graceful shutdown.
+const GRACE: Duration = Duration::from_secs(3);
 
 /// Run the page `open` describes until it fails or its helper stops,
 /// delivering pictures to `picture` and sound to `sound`. Dropping the future
@@ -72,14 +76,19 @@ impl Helper {
 	/// The running helper, started if there is none or it stopped.
 	fn instance(&self) -> Result<Arc<Instance>, Error> {
 		let mut running = self.running.lock().unwrap();
-		if let Some(instance) = running.as_ref()
-			&& instance.routes.lock().unwrap().ended.is_none()
-		{
-			return Ok(instance.clone());
+		if running.closed {
+			return Err(Error::Browser("the studio is stopping".into()));
 		}
-		// The last one, if any, has exited, which freed the profile.
+		if let Some(instance) = &running.instance {
+			if instance.routes.lock().unwrap().ended.is_none() {
+				return Ok(instance.clone());
+			}
+			// The process has exited. Join its reader before replacing it so
+			// shutdown accounts for every thread holding the device.
+			running.stop();
+		}
 		let instance = Arc::new(Instance::start(self)?);
-		*running = Some(instance.clone());
+		running.instance = Some(instance.clone());
 		Ok(instance)
 	}
 }
@@ -93,7 +102,12 @@ pub(crate) struct Instance {
 	next: AtomicU64,
 	/// The thread delivering the helper's events, which ends once the helper
 	/// has exited.
-	reader: Mutex<Option<JoinHandle<()>>>,
+	reader: Mutex<Option<Reader>>,
+}
+
+struct Reader {
+	thread: JoinHandle<()>,
+	guard: Arc<ProcessGuard>,
 }
 
 /// Where each open page's events go.
@@ -184,9 +198,11 @@ impl Instance {
 				.to_string(),
 		};
 
-		let (process, events) =
-			spawn(helper).map_err(|err| failed(&format!("cannot start {}", helper.program.display()), err))?;
-		let commands = events
+		let process =
+			spawn(command(helper)).map_err(|err| failed(&format!("cannot start {}", helper.program.display()), err))?;
+		let guard = process.guard.clone();
+		let commands = guard
+			.events
 			.try_clone()
 			.map_err(|err| failed("the browser process's channel", err))?;
 		commands
@@ -221,7 +237,6 @@ impl Instance {
 					read(
 						&gpu,
 						process,
-						&events,
 						&reading,
 						&routes,
 						#[cfg(any(target_os = "macos", windows))]
@@ -230,10 +245,11 @@ impl Instance {
 				});
 			// The writer ends with it; the helper, dropped with the closure, is
 			// killed.
-			spawned.map_err(|err| {
+			let thread = spawned.map_err(|err| {
 				commands.stop();
 				failed("cannot start the page reader", err)
-			})?
+			})?;
+			Reader { thread, guard }
 		};
 		Ok(Self {
 			commands,
@@ -282,7 +298,8 @@ impl Instance {
 	pub(super) fn stop(&self) {
 		self.end();
 		if let Some(reader) = self.reader.lock().unwrap().take() {
-			let _ = reader.join();
+			reader.guard.wait();
+			let _ = reader.thread.join();
 		}
 	}
 
@@ -323,9 +340,71 @@ impl Drop for Opened {
 /// studio dies.
 struct Process {
 	child: Child,
-	exit: Option<ExitStatus>,
+	guard: Arc<ProcessGuard>,
+}
+
+/// Only the reader reaps. Never hold the lock while receiving an event
+/// or waiting for a voluntary exit: the other thread may need to kill the
+/// group to unblock either one.
+struct ProcessGuard {
+	events: Channel,
+	group: Mutex<Option<Group>>,
+	reaped: Condvar,
+}
+
+struct Group {
+	#[cfg(unix)]
+	pid: rustix::process::Pid,
 	#[cfg(windows)]
 	job: super::job::Job,
+	/// GPU submissions are ordered. Waiting through the newest browser copy
+	/// covers every loan without waiting for later compositor work.
+	copy: Option<(wgpu::Device, wgpu::SubmissionIndex)>,
+}
+
+// Always dropped under the group lock before reaping, even if polling a
+// lost device unwinds during forced shutdown.
+impl Drop for Group {
+	fn drop(&mut self) {
+		#[cfg(unix)]
+		{
+			// A group of only zombies can return EPERM on macOS. The
+			// leader still needs to be reaped and its status reported.
+			let _ = rustix::process::kill_process_group(self.pid, rustix::process::Signal::KILL);
+		}
+		#[cfg(windows)]
+		if let Err(err) = self.job.kill() {
+			tracing::error!(%err, "cannot terminate the browser job before closing it");
+		}
+	}
+}
+
+impl ProcessGuard {
+	fn wait(&self) {
+		// A paint can panic on device loss. Still kill and reap the helper.
+		let group = self.group.lock().unwrap_or_else(PoisonError::into_inner);
+		let (mut group, _) = self
+			.reaped
+			.wait_timeout_while(group, GRACE, |group| group.is_some())
+			.unwrap_or_else(PoisonError::into_inner);
+		let Some(stuck) = group.take() else { return };
+		tracing::warn!(timeout = ?GRACE, "forcing the browser helper to quit");
+		// No new paint can start. Drive completion here even if the command
+		// writer is blocked sending to a helper that stopped reading.
+		if let Some((device, index)) = &stuck.copy
+			&& let Err(err) = device.poll(wgpu::PollType::Wait {
+				submission_index: Some(index.clone()),
+				timeout: None,
+			}) {
+			tracing::error!(%err, "cannot finish the browser copy");
+		}
+		drop(stuck);
+		drop(group);
+		// Wake recv even if another process still holds the peer socket.
+		// On Windows terminating the job closes the peer's pipe handles.
+		#[cfg(unix)]
+		self.events.shutdown();
+	}
 }
 
 impl Process {
@@ -349,19 +428,13 @@ impl Process {
 
 	/// Kill the helper's group and reap the helper.
 	fn stop(&mut self) -> std::io::Result<ExitStatus> {
-		if let Some(exit) = self.exit {
-			return Ok(exit);
-		}
-		#[cfg(unix)]
-		{
-			let group = rustix::process::Pid::from_child(&self.child);
-			let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-		}
-		#[cfg(windows)]
-		self.job.kill()?;
-		let exit = self.child.wait()?;
-		self.exit = Some(exit);
-		Ok(exit)
+		let mut group = self.guard.group.lock().unwrap_or_else(PoisonError::into_inner);
+		// Child caches the status for Drop. No thread can still hold the
+		// group id when wait makes it available for reuse.
+		*group = None;
+		let exit = self.child.wait();
+		self.guard.reaped.notify_all();
+		exit
 	}
 }
 
@@ -431,13 +504,9 @@ fn create_private(dir: &std::path::Path) -> std::io::Result<()> {
 	builder.create(dir)
 }
 
-/// Start a helper, handing it one end of the channel.
-fn spawn(helper: &Helper) -> std::io::Result<(Process, Channel)> {
-	let (ours, theirs) = Channel::pair()?;
+fn command(helper: &Helper) -> std::process::Command {
 	let mut command = std::process::Command::new(&helper.program);
 	command.arg(ARG);
-	#[cfg(unix)]
-	command.process_group(0);
 	// Given a Wayland compositor's modifiers, Mesa's Intel driver picks a
 	// compressed layout with a second, auxiliary plane, and Chromium's frame
 	// capturer drops multi-plane buffers: the page never paints. Without
@@ -456,24 +525,40 @@ fn spawn(helper: &Helper) -> std::io::Result<(Process, Channel)> {
 		debug.push("noccs");
 		command.env("INTEL_DEBUG", debug);
 	}
+	command
+}
+
+/// Start a helper, handing it one end of the channel. On Windows the
+/// bootstrap loads our DLL in this process. It waits for Start before
+/// initializing CEF, so every subprocess inherits the job.
+fn spawn(mut command: std::process::Command) -> std::io::Result<Process> {
+	let (events, theirs) = Channel::pair()?;
 	#[cfg(unix)]
-	let process = Process {
-		child: theirs.spawn(&mut command)?,
-		exit: None,
-	};
-	// The helper starts nothing until it is told how to run its pages, which
-	// is only once it is in the job, so the job holds every process of its.
+	let child = theirs.spawn(command.process_group(0))?;
 	#[cfg(windows)]
-	let process = {
+	let (child, job) = {
 		let job = super::job::Job::new()?;
 		let mut child = theirs.spawn(&mut command)?;
 		if let Err(err) = job.assign(&child) {
 			let _ = child.kill();
+			let _ = child.wait();
 			return Err(err);
 		}
-		Process { child, exit: None, job }
+		(child, job)
 	};
-	Ok((process, ours))
+	let group = Group {
+		#[cfg(unix)]
+		pid: rustix::process::Pid::from_child(&child),
+		#[cfg(windows)]
+		job,
+		copy: None,
+	};
+	let guard = Arc::new(ProcessGuard {
+		events,
+		group: Mutex::new(Some(group)),
+		reaped: Condvar::new(),
+	});
+	Ok(Process { child, guard })
 }
 
 /// Where a helper's shared textures come from on macOS: the IOSurfaces it
@@ -548,14 +633,13 @@ impl Surfaces {
 fn read(
 	gpu: &Gpu,
 	mut process: Process,
-	events: &Channel,
 	commands: &Commands,
 	routes: &Mutex<Routes>,
 	#[cfg(any(target_os = "macos", windows))] surfaces: &Surfaces,
 ) {
 	let reason = match deliver(
 		gpu,
-		events,
+		&process.guard,
 		commands,
 		routes,
 		#[cfg(any(target_os = "macos", windows))]
@@ -585,7 +669,7 @@ fn read(
 /// fail with why it cannot go on.
 fn deliver(
 	gpu: &Gpu,
-	events: &Channel,
+	guard: &ProcessGuard,
 	commands: &Commands,
 	routes: &Mutex<Routes>,
 	#[cfg(any(target_os = "macos", windows))] surfaces: &Surfaces,
@@ -595,7 +679,7 @@ fn deliver(
 	let fallback = routes.lock().unwrap().fallback.clone();
 
 	loop {
-		let (event, fds) = match events.recv::<Event>() {
+		let (event, fds) = match guard.events.recv::<Event>() {
 			Ok(Some(received)) => received,
 			Ok(None) => return Ok(()),
 			Err(err) if matches!(err.kind(), BrokenPipe | ConnectionReset | UnexpectedEof) => return Ok(()),
@@ -605,6 +689,8 @@ fn deliver(
 		drop(fds);
 		match event {
 			Event::Texture(id, layer, texture) => {
+				let mut group = guard.group.lock().unwrap();
+				let Some(group) = group.as_mut() else { return Ok(()) };
 				// Drain even a closed page's Mach port so the next event
 				// is still paired with its own surface.
 				#[cfg(target_os = "linux")]
@@ -614,11 +700,16 @@ fn deliver(
 				#[cfg(target_os = "macos")]
 				let handle = surfaces.take();
 				paint(routes, commands, id, layer, |surface| {
-					super::import::texture(gpu, commands, surface, &texture, handle?)?;
+					let index = super::import::texture(gpu, commands, surface, &texture, handle?)?;
+					group.copy = Some((gpu.device.clone(), index));
 					Ok(Paint::Gpu)
 				});
 			}
 			Event::Pixels(id, layer, pixels) => {
+				let group = guard.group.lock().unwrap();
+				if group.is_none() {
+					return Ok(());
+				}
 				paint(routes, commands, id, layer, |surface| {
 					#[cfg(windows)]
 					let fds = pixels
@@ -676,6 +767,9 @@ fn paint(
 	}
 	routes.show(id);
 }
+
+#[cfg(test)]
+mod test;
 
 #[cfg(test)]
 mod tests {

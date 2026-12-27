@@ -391,13 +391,13 @@ fn commands(shared: Arc<Shared>, reader: Channel, painted: mpsc::Sender<()>, inb
 	// permission to return it. Keep delivering answers until CEF exits.
 	post(move || {
 		apply(&shared, inbox.pending.take());
-		QUITTING.set(true);
 		let ids: Vec<Id> = PAGES.with_borrow(|pages| pages.keys().copied().collect());
-		if ids.is_empty() {
-			quit_message_loop();
-		}
 		for id in ids {
 			close(id);
+		}
+		QUITTING.set(true);
+		if PAGES.with_borrow(HashMap::is_empty) {
+			quit_message_loop();
 		}
 	});
 	loop {
@@ -505,21 +505,24 @@ fn open(shared: Arc<Shared>, id: Id, open: Open) {
 /// Close page `id`, which leaves [`PAGES`] once CEF has closed it. Runs on
 /// the UI thread.
 fn close(id: Id) {
-	host(id, |host| host.close_browser(1));
+	if let Some(host) = host(id) {
+		host.close_browser(1);
+	} else {
+		// No host to close, so no on_before_close to wait for.
+		PAGES.with_borrow_mut(|pages| pages.remove(&id));
+	}
 }
 
-/// Run `f` on page `id`'s host, if the page is open. Runs on the UI thread.
-fn host(id: Id, f: impl FnOnce(BrowserHost)) {
-	if let Some(host) = PAGES.with_borrow(|pages| pages.get(&id).and_then(|(browser, _)| browser.host())) {
-		f(host);
-	}
+/// Page `id`'s host, if the page is open. Runs on the UI thread.
+fn host(id: Id) -> Option<BrowserHost> {
+	PAGES.with_borrow(|pages| pages.get(&id).and_then(|(browser, _)| browser.host()))
 }
 
 /// Paint page `id` `rate` times a second. Runs on the UI thread.
 fn retime(id: Id, rate: u32) {
-	host(id, |host| {
-		host.set_windowless_frame_rate(rate.try_into().unwrap_or(i32::MAX))
-	});
+	if let Some(host) = host(id) {
+		host.set_windowless_frame_rate(rate.try_into().unwrap_or(i32::MAX));
+	}
 }
 
 /// Hand one input event to page `id`. Runs on the UI thread.

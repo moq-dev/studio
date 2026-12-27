@@ -71,6 +71,19 @@ fn bootstrap() {
 		.status()
 		.expect("cannot run editbin on CEF's sandbox bootstrap");
 	assert!(status.success(), "editbin failed on {}: {status}", helper.display());
+
+	// The copy is outside OUT_DIR, so Cargo does not miss it and a build cache
+	// replays this script without it. Naming it as an input restages it when it
+	// is gone. It keeps the source's time, or every build would find it newer
+	// than this run.
+	println!("cargo::rerun-if-changed={}", helper.display());
+	let modified = std::fs::metadata(&source).and_then(|meta| meta.modified());
+	let modified = modified.expect("cannot read the bootstrap's time");
+	std::fs::File::options()
+		.write(true)
+		.open(&helper)
+		.and_then(|file| file.set_modified(modified))
+		.expect("cannot set the staged bootstrap's time");
 }
 
 /// Pack a strip of rows per size. egui has no mipmaps, so match the common
