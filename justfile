@@ -14,6 +14,7 @@ render_sw_studio := "package(=moq-studio) & ((test(/^engine::tests::/) - (" + re
 render_sw_browser := "package(=moq-scene) & binary(browser)"
 render_sw_filter := "(" + render_sw_scene + ") | (" + render_sw_layers + ") | (" + render_sw_studio + ") | (" + render_sw_browser + ") | (" + render_sw_pipewire + ")"
 shots_filter := "package(=moq-studio) & test(/^shots::/)"
+ui_filter := "package(=moq-studio) & test(/^ui_tests::/)"
 v4l2loopback_filter := "package(=moq-studio-v4l2)"
 
 # List the available development commands.
@@ -82,6 +83,12 @@ test-rust *args:
     set -euo pipefail
     export RUSTC_WORKSPACE_WRAPPER=clippy-driver CLIPPY_ARGS=-Dwarnings
     cargo nextest run --locked --workspace --features {{ features }} "$@"
+    # Keep fixture device IDs away from real capture backends. This build
+    # also exercises Quick Start without a browser. To rerun one UI test, use
+    # cargo nextest run --locked -p moq-studio --no-default-features --features openh264 ui_tests::the_show_menu_switches_shows
+    if (($# == 0)); then
+        cargo nextest run --locked -p moq-studio --no-default-features --features openh264 -E '{{ ui_filter }}'
+    fi
     (($#)) || sh/check-ignored-tests.sh {{ features }}
 
 # Run what CI's Check runs: `check` and `test`. Everything but Rust runs in the

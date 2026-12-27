@@ -101,6 +101,41 @@ impl Gpu {
 		})
 	}
 
+	/// Open wgpu's stub backend for tests that exercise the UI without drawing
+	/// pixels. The no-op backend still provides a real adapter, device, queue,
+	/// compositor, and egui render state, while requiring no display or driver.
+	#[cfg(all(test, not(feature = "capture")))]
+	pub async fn noop() -> anyhow::Result<Self> {
+		let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+			backends: wgpu::Backends::NOOP,
+			backend_options: wgpu::BackendOptions {
+				noop: wgpu::NoopBackendOptions {
+					enable: true,
+					..Default::default()
+				},
+				..Default::default()
+			},
+			..wgpu::InstanceDescriptor::new_without_display_handle()
+		});
+		let adapter = instance
+			.request_adapter(&wgpu::RequestAdapterOptions::default())
+			.await
+			.context("no noop GPU adapter")?;
+		let descriptor = wgpu::DeviceDescriptor {
+			label: Some("moq-studio-test"),
+			..Default::default()
+		};
+		let (device, queue) = moq_video::render::request_device(&adapter, &descriptor)
+			.await
+			.context("cannot open the noop GPU")?;
+		Ok(Self {
+			instance,
+			adapter,
+			device,
+			queue,
+		})
+	}
+
 	/// egui's renderer on this device, so the window's off-air stage and program
 	/// reach the screen without leaving the GPU.
 	pub fn egui(&self) -> eframe::egui_wgpu::WgpuConfiguration {

@@ -465,29 +465,35 @@ impl Studio {
 	}
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "capture")))]
 impl Studio {
-	/// Turn to `page`, as its button in the title bar would.
-	pub(crate) fn turn(&mut self, page: Page) {
-		self.panels.page = page;
-	}
-
 	/// The page shown, and the Settings pane open, if any.
-	#[cfg(test)]
 	pub(crate) fn shown(&self) -> (Page, Option<Setting>) {
 		(self.panels.page, self.panels.setting)
 	}
 
 	/// Close Settings, as its close button would.
-	#[cfg(test)]
 	pub(crate) fn close_settings(&mut self) {
 		self.panels.close_settings();
 	}
 
 	/// Whether what is called `name` was sought and drawn lit.
-	#[cfg(test)]
 	pub(crate) fn lit(ctx: &egui::Context, name: &str) -> bool {
 		settings::lit(ctx, name)
+	}
+
+	/// The canvas a file dropped outside the picture would land on.
+	pub(crate) fn drop_canvas(&self) -> Canvas {
+		let state = self.panels.engine.state.lock().unwrap();
+		self.panels.landing(&state, None).unwrap().canvas
+	}
+}
+
+#[cfg(test)]
+impl Studio {
+	/// Turn to `page`, as its button in the title bar would.
+	pub(crate) fn turn(&mut self, page: Page) {
+		self.panels.page = page;
 	}
 
 	/// Lock the picture against edits, or unlock it, as the title bar's
@@ -525,12 +531,6 @@ impl Studio {
 	/// Edit `format`'s picture on Studio, as its tab under the picture would.
 	pub(crate) fn edit_format(&mut self, format: Format) {
 		self.panels.format = format;
-	}
-
-	/// The canvas a file dropped outside the picture would land on.
-	pub(crate) fn drop_canvas(&self) -> Canvas {
-		let state = self.panels.engine.state.lock().unwrap();
-		self.panels.landing(&state, None).unwrap().canvas
 	}
 
 	/// Turn to MIX in `view`, with the strip of the sound called `opened`

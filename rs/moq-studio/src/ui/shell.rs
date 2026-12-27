@@ -271,7 +271,7 @@ impl Panels {
 		self.follow_shows(ui.ctx());
 		self.follow_media_dialog(ui.ctx());
 		// macOS keeps its own frame's edges, and resizes by them.
-		if self.framed && !cfg!(target_os = "macos") {
+		if self.framed && ui.ctx().os() != egui::os::OperatingSystem::Mac {
 			edges(ui, window);
 		}
 	}
@@ -320,7 +320,7 @@ impl Panels {
 			ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!maximized));
 		}
 		let mut inner = rect.shrink2(vec2(MARGIN, 0.0));
-		let mac = cfg!(target_os = "macos");
+		let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
 		let fullscreen = ui.ctx().input(|input| input.viewport().fullscreen.unwrap_or(false));
 		inner.min.x += traffic_lights(mac && self.framed, fullscreen);
 		// Compact while stacked, or where the full controls last needed more

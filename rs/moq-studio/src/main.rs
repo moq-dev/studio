@@ -48,6 +48,9 @@ mod snap;
 mod stream;
 mod task;
 mod ui;
+// Fixture microphones, cameras and displays must never open real devices.
+#[cfg(all(test, not(feature = "capture")))]
+mod ui_tests;
 mod uplink;
 mod vcam;
 
@@ -842,7 +845,7 @@ fn draw_opening(ui: &mut egui::Ui, name: &str, held: bool) {
 	}
 	// Where the title bar's are, so a show slow to open can still be closed;
 	// macOS draws its own.
-	if !cfg!(target_os = "macos") {
+	if ui.ctx().os() != egui::os::OperatingSystem::Mac {
 		let bar =
 			egui::Rect::from_min_size(window.min, egui::vec2(window.width(), 48.0)).shrink2(egui::vec2(14.0, 0.0));
 		let builder = egui::UiBuilder::new()

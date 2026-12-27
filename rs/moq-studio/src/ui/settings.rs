@@ -1598,7 +1598,7 @@ pub(super) fn seeking(ctx: &egui::Context, name: &str) -> bool {
 }
 
 /// Whether what is called `name` was sought and drawn, so lit.
-#[cfg(test)]
+#[cfg(all(test, not(feature = "capture")))]
 pub(super) fn lit(ctx: &egui::Context, name: &str) -> bool {
 	let sought = ctx.data(|data| data.get_temp::<Sought>(egui::Id::new("sought setting")));
 	sought.is_some_and(|sought| sought.name == name && sought.scrolled)
