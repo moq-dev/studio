@@ -1437,8 +1437,9 @@ impl Panels {
 		let count = |value: &std::sync::atomic::AtomicU64| value.load(Ordering::Relaxed);
 		// Either picture: a phone may watch the portrait one alone.
 		let portrait = stats.portrait();
-		let watched = std::iter::once(&stats.video)
-			.chain(&portrait)
+		let watched = [&stats.video, &stats.recording]
+			.into_iter()
+			.chain(portrait.iter())
 			.any(|video| video.watched.load(Ordering::Relaxed));
 		let on_air = self.engine.on_air();
 		ui.strong("Encoders");
@@ -1478,7 +1479,11 @@ impl Panels {
 				.on_hover_text("Video encoders open for the program, recording and local sources. A GPU caps them.");
 			ui.end_row();
 		});
-		renditions(ui, "program", &stats.video, false);
+		if on_air.live().is_some() {
+			live_renditions(ui, "program", &stats.recording, &stats.video);
+		} else {
+			renditions(ui, "program", &stats.video, false);
+		}
 		if let Some(error) = stats.error() {
 			ui.colored_label(ui.visuals().error_fg_color, error);
 		}

@@ -105,14 +105,21 @@ fn publish_ready<E: Encode>(
 		producer.publish(&encoded)?;
 		for output in outputs.iter_mut() {
 			if output.needs_keyframe {
-				if let Err(err) = encoder.cut() {
-					tracing::warn!(output = output.id, %err, "shared video output could not request a keyframe");
+				if !output.cut {
+					output.cut = true;
+					if let Err(err) = encoder.cut()
+						&& !matches!(err, moq_video::Error::CutUnsupported(_))
+					{
+						return Err(err.into());
+					}
+				}
+				if !encoded.keyframe {
 					continue;
 				}
 				output.producer.set_enabled(true)?;
 				output.enabled = true;
 				output.needs_keyframe = false;
-				continue;
+				output.cut = false;
 			}
 			if !output.enabled {
 				continue;
@@ -121,8 +128,15 @@ fn publish_ready<E: Encode>(
 				output.demand.poll_refresh(&kio::Waiter::noop()),
 				std::task::Poll::Ready(Ok(()))
 			);
-			if asked {
-				encoder.cut()?;
+			if asked && !output.cut {
+				output.cut = true;
+				if let Err(err) = encoder.cut()
+					&& !matches!(err, moq_video::Error::CutUnsupported(_))
+				{
+					return Err(err.into());
+				}
+			} else if !asked {
+				output.cut = false;
 			}
 			if let Err(err) = output.producer.publish(&encoded) {
 				tracing::warn!(output = output.id, %err, "shared video output stopped");
@@ -140,6 +154,7 @@ struct Output {
 	demand: moq_net::track::Demand,
 	enabled: bool,
 	needs_keyframe: bool,
+	cut: bool,
 }
 
 /// An encoder and the program video track it publishes into.
@@ -177,6 +192,7 @@ impl<E: Encode> Encoding<E> {
 			demand,
 			enabled: false,
 			needs_keyframe: false,
+			cut: false,
 		});
 		Ok(())
 	}
@@ -194,11 +210,21 @@ impl<E: Encode> Encoding<E> {
 			output.producer.set_enabled(enabled)?;
 			output.enabled = enabled;
 			output.needs_keyframe = false;
+			output.cut = false;
 		}
 		if enabled
 			&& cut && let Some((encoder, _)) = &mut self.encoder
+			&& let Err(err) = encoder.cut()
 		{
-			encoder.cut()?;
+			if matches!(err, moq_video::Error::CutUnsupported(_)) {
+				// Keep this output disabled until the encoder's next natural
+				// keyframe. A delta cannot start a viewer's decoder.
+				output.producer.set_enabled(false)?;
+				output.enabled = false;
+				output.needs_keyframe = true;
+			} else {
+				return Err(err.into());
+			}
 		}
 		Ok(())
 	}
@@ -299,6 +325,7 @@ impl<E: Encode> Encoding<E> {
 			if let Err(err) = output.producer.discontinuity() {
 				tracing::warn!(output = output.id, %err, "shared video output discontinuity failed");
 				output.enabled = false;
+				output.cut = false;
 			}
 		}
 		Ok(())
@@ -316,6 +343,7 @@ impl<E: Encode> Encoding<E> {
 			if let Err(err) = output.producer.discontinuity() {
 				tracing::warn!(output = output.id, %err, "shared video output discontinuity failed");
 				output.enabled = false;
+				output.cut = false;
 			}
 		}
 		Ok(())

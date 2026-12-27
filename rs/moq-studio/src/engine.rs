@@ -38,7 +38,7 @@ use moq_scene::publish::{Encoding, Sessions};
 use moq_scene::source::{self, Driver, Sources, Status};
 use moq_scene::{Canvas, Collection, Compositor, Draft, History, LayerId, Scaler, SceneId};
 use moq_video::render::export::{Exporter, Pending, Route};
-use tokio::sync::oneshot::error::TryRecvError;
+use tokio::sync::{oneshot::error::TryRecvError, watch};
 
 use crate::autosave::{self, Autosave};
 use crate::ladder::{self, Gate, Joins, Step};
@@ -1567,7 +1567,6 @@ impl Engine {
 		let mut retired: Vec<Ended> = Vec::new();
 		// The encoders of the stream on air.
 		let mut air: Option<air::Lines> = None;
-		let mut recording_was_active = false;
 
 		loop {
 			let tick = clock.tick().await;
@@ -1663,11 +1662,10 @@ impl Engine {
 				framerate = canvas.framerate;
 				clock = program_clock(tick.saturating_add(period(framerate)), framerate);
 			}
-			let recording_active = self.recorder.status().is_some_and(|status| !status.done);
-			if recording_active && !recording_was_active && recording.renditions.control().is_none() {
+			let recording_active = self.recorder.is_active();
+			if recording_active && recording.renditions.control().is_none() {
 				recording.renditions.request_retry();
 			}
-			recording_was_active = recording_active;
 			recording.feed(Some(&program), canvas, timestamp);
 			if let Some(air) = &mut air {
 				air.feed_shared();
@@ -1834,6 +1832,7 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, start: Instant) -> anyhow::Resul
 		recording_watched: Arc::default(),
 		retry: Arc::default(),
 		control: Arc::default(),
+		control_ready: watch::Sender::new(None),
 		forced: Arc::default(),
 		generation: Arc::default(),
 	};
@@ -1967,6 +1966,8 @@ struct Renditions {
 	preference: i32,
 	/// Control for the shared program encoder, when this is its private line.
 	control: Arc<Mutex<Option<EncoderControl>>>,
+	/// Notifies go-live callers when the private program encoder opens.
+	control_ready: watch::Sender<Option<EncoderControl>>,
 	/// A live relay can force the private program encoder to stay open while it
 	/// receives the same encoded frames.
 	forced: Arc<AtomicBool>,
@@ -1987,6 +1988,11 @@ struct Renditions {
 impl Renditions {
 	fn control(&self) -> Option<EncoderControl> {
 		self.control.lock().unwrap().clone()
+	}
+
+	fn set_control(&self, control: Option<EncoderControl>) {
+		*self.control.lock().unwrap() = control.clone();
+		self.control_ready.send_replace(control);
 	}
 
 	fn set_forced(&self, forced: bool) {
@@ -2040,7 +2046,7 @@ impl Renditions {
 			.enumerate()
 			.map(|(rank, probed)| (probed.role, rank))
 			.collect();
-		let mut started = StartGuard::new(self.stats.clone(), self.control.clone());
+		let mut started = StartGuard::new(self.stats.clone(), self.control.clone(), self.control_ready.clone());
 		for probed in probe.rungs {
 			let Probed {
 				role,
@@ -2111,7 +2117,7 @@ impl Renditions {
 					config: config.clone(),
 					video: control_video,
 				};
-				*self.control.lock().unwrap() = Some(control.clone());
+				self.set_control(Some(control.clone()));
 			}
 			let job = Job {
 				sessions: self.stats.sessions.clone(),
@@ -2123,7 +2129,7 @@ impl Renditions {
 				track,
 				config,
 				// The canvas size holds its session while it skips frames.
-				hold: role == Role::Canvas,
+				hold: role == Role::Canvas || (role == Role::Program && self.live),
 			};
 			let thread = std::thread::Builder::new()
 				.name("encode".into())
@@ -2336,7 +2342,7 @@ impl Line {
 			self.canvas = drawn;
 			self.settled = false;
 			if renditions.record {
-				renditions.control.lock().unwrap().take();
+				renditions.set_control(None);
 				renditions.request_retry();
 			}
 			// Ended before the next open, so the two never hold encode sessions
@@ -2427,7 +2433,7 @@ impl Line {
 			for (index, role) in failed.into_iter().rev() {
 				self.ending.push(current.remove(index, renditions));
 				if role == Role::Program {
-					self.renditions.control.lock().unwrap().take();
+					self.renditions.set_control(None);
 					// A running encoder failure is settled until a new recording,
 					// go-live request, or canvas change explicitly asks for a probe.
 					self.settled = true;
@@ -2544,15 +2550,21 @@ struct StartGuard {
 	rungs: Vec<Rung>,
 	stats: Arc<Stats>,
 	control: Arc<Mutex<Option<EncoderControl>>>,
+	control_ready: watch::Sender<Option<EncoderControl>>,
 	armed: bool,
 }
 
 impl StartGuard {
-	fn new(stats: Arc<Stats>, control: Arc<Mutex<Option<EncoderControl>>>) -> Self {
+	fn new(
+		stats: Arc<Stats>,
+		control: Arc<Mutex<Option<EncoderControl>>>,
+		control_ready: watch::Sender<Option<EncoderControl>>,
+	) -> Self {
 		Self {
 			rungs: Vec::new(),
 			stats,
 			control,
+			control_ready,
 			armed: true,
 		}
 	}
@@ -2568,6 +2580,7 @@ impl Drop for StartGuard {
 		if !self.armed {
 			return;
 		}
+		self.control_ready.send_replace(None);
 		self.control.lock().unwrap().take();
 		for rung in self.rungs.drain(..) {
 			if let Some(grant) = rung.grant {
@@ -3023,6 +3036,10 @@ fn handle_encoder_command(encoder: &mut Encoder, command: EncoderCommand) {
 				let result = flushed.and(detached).map_err(anyhow::Error::from);
 				let _ = done.send(result);
 			}
+			// This override belongs to the live output. The private encoder can
+			// outlive it for a recording, so do not carry the old grant into the
+			// next off-air recording or stream.
+			encoder.bitrate_override = None;
 		}
 	}
 }
@@ -3330,6 +3347,7 @@ pub(crate) mod tests {
 			video: stats.video.clone(),
 			preference: 0,
 			control: Arc::default(),
+			control_ready: watch::Sender::new(None),
 			forced: Arc::default(),
 			shared: false,
 			recording_watched: Arc::default(),

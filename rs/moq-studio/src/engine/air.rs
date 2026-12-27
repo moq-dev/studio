@@ -31,7 +31,9 @@ async fn forward_audio_group(
 	importer: &mut moq_mux::codec::opus::Import,
 	stopped: &mut tokio::sync::oneshot::Receiver<()>,
 	audio_match: &mut tokio::sync::watch::Receiver<bool>,
+	last: &mut Option<moq_net::Timestamp>,
 ) -> anyhow::Result<AudioForward> {
+	let mut forwarded = false;
 	loop {
 		let frame = tokio::select! {
 			_ = &mut *stopped => return Ok(AudioForward::Stopped),
@@ -44,12 +46,30 @@ async fn forward_audio_group(
 			frame = group.read_frame() => frame.context("reading audio frame")?,
 		};
 		let Some(frame) = frame else { break };
+		// Legacy audio markers have no payload. They mark a discontinuity and
+		// must not be imported as Opus packets.
+		if frame.payload.is_empty() {
+			continue;
+		}
 		let frame = hang::container::Frame::decode(frame.payload).context("decoding audio frame")?;
+		if frame.payload.is_empty() {
+			continue;
+		}
+		// A fresh subscription can replay the marker or the group that was
+		// already forwarded. Keep the importer timeline monotonic across a
+		// scene switch instead of letting one stale packet kill live audio.
+		if last.is_some_and(|last| frame.timestamp <= last) {
+			continue;
+		}
 		importer
 			.decode(frame.payload, Some(frame.timestamp))
 			.context("publishing live audio")?;
+		*last = Some(frame.timestamp);
+		forwarded = true;
 	}
-	importer.cut(None).context("cutting live audio group")?;
+	if forwarded {
+		importer.cut(None).context("cutting live audio group")?;
+	}
 	Ok(AudioForward::Group)
 }
 
@@ -90,6 +110,7 @@ async fn encode_live_audio(live: LiveAudio) -> anyhow::Result<moq_mux::codec::op
 		mut stopped,
 	} = live;
 	let mut matching = *audio_match.borrow();
+	let mut last_audio = None;
 	loop {
 		if matching {
 			let mut source = private.track(AUDIO_TRACK)?.subscribe(None).await?;
@@ -108,7 +129,7 @@ async fn encode_live_audio(live: LiveAudio) -> anyhow::Result<moq_mux::codec::op
 						let Some(mut group) = group.context("reading private audio")? else {
 							return Ok(importer);
 						};
-						match forward_audio_group(&mut group, &mut importer, &mut stopped, &mut audio_match).await? {
+						match forward_audio_group(&mut group, &mut importer, &mut stopped, &mut audio_match, &mut last_audio).await? {
 							AudioForward::Group => {}
 							AudioForward::Changed => {
 								matching = *audio_match.borrow();
@@ -156,7 +177,7 @@ async fn encode_live_audio(live: LiveAudio) -> anyhow::Result<moq_mux::codec::op
 							let _ = encode.as_mut().await;
 							return Ok(importer);
 						};
-						match forward_audio_group(&mut group, &mut importer, &mut stopped, &mut audio_match).await? {
+						match forward_audio_group(&mut group, &mut importer, &mut stopped, &mut audio_match, &mut last_audio).await? {
 							AudioForward::Group => {}
 							AudioForward::Changed => {
 								matching = *audio_match.borrow();
@@ -395,6 +416,7 @@ pub(super) struct Shared {
 	grant: String,
 	active: bool,
 	bitrate: Option<bandwidth::Rate>,
+	has_half: bool,
 }
 
 impl Shared {
@@ -445,6 +467,7 @@ impl Shared {
 		self.enabled = false;
 		self.active = true;
 		self.bitrate = None;
+		self.has_half = lower.is_some();
 		Ok(())
 	}
 
@@ -464,9 +487,17 @@ impl Shared {
 		// A live full-size output is an additional subscriber of the private
 		// encoder. On-demand destinations should open it only for a viewer. A
 		// regular destination keeps it running while it is live.
-		self.private.set_forced(!self.on_demand || self.gate.watched());
-		let step = self.gate.step();
+		let watched = self.gate.watched();
+		self.private.set_forced(!self.on_demand || watched);
 		let recording = self.private.recording_watched.load(Ordering::Acquire);
+		self.private
+			.video
+			.watched
+			.store(recording || watched, Ordering::Relaxed);
+		if watched && self.private.control().is_none() {
+			self.private.request_retry();
+		}
+		let step = self.gate.step();
 		let bitrate = (!recording).then_some(step).and_then(|step| match step {
 			Step::Encode(rate) => Some(rate),
 			Step::Idle | Step::Disabled => None,
@@ -480,17 +511,11 @@ impl Shared {
 		// Idle means that no viewer is reading yet. Keep the rendition listed so
 		// the first viewer can select it. Disable it only when the grant makes it
 		// unusable and viewers should move to the half-size rung.
-		let enabled = if recording {
-			// The private encoder stays at full quality while recording. Do not
-			// expose that rendition when its live grant cannot fund the same
-			// ceiling, even while no viewer is currently reading it.
-			self.gate
-				.grant()
-				.peek()
-				.is_none_or(|rate| rate >= ladder::ceiling(self.control.config.size(), self.control.config.framerate))
-		} else {
-			step != Step::Disabled
-		};
+		// Recording keeps the private encoder at full quality, but the relay
+		// output still follows the normal hysteresis and probing policy. When
+		// there is no half-size rung, Gate::new has no lower boundary and this
+		// remains enabled at every grant.
+		let enabled = step != Step::Disabled || !self.has_half;
 		let cut = enabled && !self.enabled && matches!(step, Step::Encode(_));
 		if enabled != self.enabled || cut {
 			if let Err(err) = self.control.send(EncoderCommand::SetOutput {
@@ -516,6 +541,10 @@ impl Shared {
 		self.private.set_forced(false);
 		stats.grants.lock().unwrap().remove(&self.grant);
 		self.active = false;
+		self.private.video.watched.store(
+			self.private.recording_watched.load(Ordering::Acquire),
+			Ordering::Relaxed,
+		);
 		sent.then_some(reply)
 	}
 }
@@ -811,6 +840,7 @@ impl Engine {
 			video: self.stats.video.clone(),
 			preference: 0,
 			control: Arc::default(),
+			control_ready: tokio::sync::watch::Sender::new(None),
 			forced: Arc::default(),
 			generation: Arc::default(),
 			shared: true,
@@ -899,7 +929,12 @@ impl Engine {
 			Some(control) => control,
 			None => {
 				private.request_retry();
-				anyhow::bail!("the program encoder is not running")
+				let mut ready = private.control_ready.subscribe();
+				kio::clock::timeout(DIAL, ready.wait_for(|control| control.is_some()))
+					.await
+					.context("the program encoder did not start")?
+					.context("the program encoder stopped")?;
+				ready.borrow().clone().context("the program encoder is not running")?
 			}
 		};
 		let id = next_shared_output();
@@ -928,6 +963,7 @@ impl Engine {
 			grant: full_grant,
 			active: true,
 			bitrate: None,
+			has_half: half_ceiling.is_some(),
 		};
 		scope.shared = Some(shared);
 		self.program.recording_video.set_forced(!on_demand);

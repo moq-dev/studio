@@ -22,6 +22,8 @@ use tokio::sync::watch;
 
 use crate::recording_name::{self, Show};
 
+const MAX_DELAY: Duration = Duration::from_secs(2);
+
 /// The program broadcast the recorder subscribes to.
 pub struct Inputs {
 	pub program: moq_mux::Source,
@@ -38,6 +40,7 @@ pub struct Recorder {
 	moving: AtomicBool,
 	/// Whether the studio is closing, so no recording starts afterward.
 	closed: AtomicBool,
+	active: Arc<AtomicBool>,
 }
 
 struct Session {
@@ -115,6 +118,7 @@ impl Recorder {
 			session: Mutex::new(None),
 			moving: AtomicBool::new(false),
 			closed: AtomicBool::new(false),
+			active: Arc::new(AtomicBool::new(false)),
 		})
 	}
 
@@ -180,11 +184,15 @@ impl Recorder {
 			name: self.name.clone(),
 			stamp,
 			files: files.clone(),
+			active: self.active.clone(),
 		};
 		let output = tokio::fs::File::from_std(raw);
 		let entry = file.clone();
+		let active = run.active.clone();
+		self.active.store(true, Ordering::Release);
 		self.runtime.spawn(async move {
 			run.record(entry, output).await;
+			active.store(false, Ordering::Release);
 			finished.send_replace(true);
 		});
 		*session = Some(Session {
@@ -195,6 +203,11 @@ impl Recorder {
 			files,
 		});
 		Ok(())
+	}
+
+	/// Whether a recording is currently writing or draining its final groups.
+	pub fn is_active(&self) -> bool {
+		self.active.load(Ordering::Acquire)
 	}
 
 	pub fn stop(&self) {
@@ -268,44 +281,95 @@ struct Run {
 	name: String,
 	stamp: String,
 	files: Arc<Mutex<Vec<Arc<File>>>>,
+	active: Arc<AtomicBool>,
 }
 
 impl Run {
 	async fn record(self, entry: Arc<File>, file: tokio::fs::File) {
 		let mut entry = entry;
 		let mut file = file;
+		let mut continued = false;
 		loop {
-			let (next, wrote, replaced, read) = self.record_file(file).await;
+			let (next, wrote, replaced, read, finish) = self.record_file(file, continued).await;
 			let stopped = *self.stop.borrow();
 			let closing = *self.close.borrow();
-			self.finish(entry, next, read, wrote).await;
 			if !replaced || stopped || closing {
+				finish_file(entry, next, read, wrote, finish).await;
 				break;
 			}
-			let (path, raw) = match create(&self.dir, &Show::new(&self.name), &self.stamp) {
-				Ok(file) => file,
+
+			// Open and subscribe to the next segment before syncing the old file.
+			// The continued export reaches back by MAX_DELAY, so media published
+			// while the old file is finalized is present in one of the two files.
+			let (next_entry, next_file) = match self.next_file() {
+				Ok(next) => next,
 				Err(err) => {
 					tracing::error!(error = format!("{err:#}"), "cannot create the next recording segment");
+					finish_file(entry, next, read, wrote, finish).await;
 					self.stop.send_replace(true);
 					break;
 				}
 			};
-			let next_file = Arc::new(File {
-				path,
-				finished: Mutex::new(None),
-			});
-			self.files.lock().unwrap().push(next_file.clone());
-			entry = next_file;
-			file = tokio::fs::File::from_std(raw);
+			let next_record = self.record_file(next_file, true);
+			let finishing = finish_file(entry, next, read, wrote, finish);
+			let (_, recorded) = tokio::join!(finishing, next_record);
+			let (next, wrote, replaced, read, finish) = recorded;
+			entry = next_entry;
+			file = next;
+			continued = true;
+			if !replaced {
+				finish_file(entry, file, read, wrote, finish).await;
+				break;
+			}
 		}
 	}
 
-	async fn record_file(&self, mut file: tokio::fs::File) -> (tokio::fs::File, bool, bool, anyhow::Result<()>) {
+	fn next_file(&self) -> anyhow::Result<(Arc<File>, tokio::fs::File)> {
+		let show = Show::new(&self.name);
+		if let Err(err) = std::fs::create_dir_all(&self.dir) {
+			let path = self.dir.join(show.file(&self.stamp, 1));
+			let err = anyhow::Error::from(err).context(format!("cannot create {}", self.dir.display()));
+			let failed = Arc::new(File {
+				path,
+				finished: Mutex::new(Some(Finished::Failed(format!("{err:#}")))),
+			});
+			self.files.lock().unwrap().push(failed);
+			return Err(err);
+		}
+		let (path, raw) = match create(&self.dir, &show, &self.stamp) {
+			Ok(file) => file,
+			Err(err) => {
+				let path = self.dir.join(show.file(&self.stamp, 1));
+				let failed = Arc::new(File {
+					path,
+					finished: Mutex::new(Some(Finished::Failed(format!("{err:#}")))),
+				});
+				self.files.lock().unwrap().push(failed);
+				return Err(err);
+			}
+		};
+		let file = Arc::new(File {
+			path,
+			finished: Mutex::new(None),
+		});
+		self.files.lock().unwrap().push(file.clone());
+		Ok((file, tokio::fs::File::from_std(raw)))
+	}
+
+	#[allow(
+		deprecated,
+		reason = "finish writes the in-place fMP4 trailer required for playable recordings"
+	)]
+	async fn record_file(
+		&self,
+		mut file: tokio::fs::File,
+		continued: bool,
+	) -> (tokio::fs::File, bool, bool, anyhow::Result<()>, Option<mp4::Finish>) {
 		let mut stop = self.stop.subscribe();
 		let mut close = self.close.subscribe();
 		let catalog = tokio::select! {
 			catalog = self.program.catalog::<()>(CatalogFormat::Hang) => catalog,
-			() = stopped(&mut stop) => return (file, false, false, Ok(())),
+			() = stopped(&mut stop) => return (file, false, false, Ok(()), None),
 		};
 		let catalog = match catalog {
 			Ok(catalog) => catalog,
@@ -315,6 +379,7 @@ impl Run {
 					false,
 					false,
 					Err(anyhow::Error::from(err).context("reading the program catalog")),
+					None,
 				);
 			}
 		};
@@ -326,8 +391,11 @@ impl Run {
 			closing: close.clone(),
 		};
 		let mut replaced_signal = replaced.subscribe();
-		let mut export = mp4::Export::new(self.program.clone(), listing)
-			.with_delay(moq_mux::container::Delay::default().with_max(Duration::from_secs(2)));
+		let mut export = mp4::Export::new(self.program.clone(), listing).with_delay(
+			moq_mux::container::Delay::default()
+				.with_min(if continued { MAX_DELAY } else { Duration::ZERO })
+				.with_max(MAX_DELAY),
+		);
 		let mut wrote = false;
 		let mut read = Ok(());
 		let mut stopping = false;
@@ -361,32 +429,57 @@ impl Run {
 				}
 			}
 		}
-		(file, wrote, *replaced.borrow(), read)
-	}
-
-	async fn finish(&self, entry: Arc<File>, mut file: tokio::fs::File, read: anyhow::Result<()>, wrote: bool) {
-		let result = async {
-			file.flush().await.context("flushing the recording")?;
-			file.sync_all().await.context("syncing the recording")?;
-			if !wrote {
-				drop(file);
-				tokio::fs::remove_file(&entry.path)
-					.await
-					.context("removing the empty recording")?;
-				return Ok(Finished::Empty);
+		let finish = if read.is_ok() {
+			match export.finish(&[]) {
+				Ok(finish) => finish,
+				Err(err) => {
+					read = Err(anyhow::Error::from(err).context("finishing the recording"));
+					None
+				}
 			}
-			Ok(Finished::Saved)
-		}
-		.await;
-		let result = match (result, read) {
-			(Ok(finished), Ok(())) => finished,
-			(Err(err), _) | (Ok(_), Err(err)) => {
-				tracing::error!(path = %entry.path.display(), error = format!("{err:#}"), "recording failed");
-				Finished::Failed(format!("{err:#}"))
-			}
+		} else {
+			None
 		};
-		*entry.finished.lock().unwrap() = Some(result);
+		(file, wrote, *replaced.borrow(), read, finish)
 	}
+}
+
+async fn finish_file(
+	entry: Arc<File>,
+	mut file: tokio::fs::File,
+	read: anyhow::Result<()>,
+	wrote: bool,
+	finish: Option<mp4::Finish>,
+) {
+	let result = async {
+		file.flush().await.context("flushing the recording")?;
+		if !wrote {
+			drop(file);
+			tokio::fs::remove_file(&entry.path)
+				.await
+				.context("removing the empty recording")?;
+			return Ok(Finished::Empty);
+		}
+		if let Some(finish) = finish {
+			let mut file = file.into_std().await;
+			tokio::task::spawn_blocking(move || finish.write(&mut file))
+				.await
+				.context("finishing the recording task")?
+				.context("writing the recording index")?;
+		} else {
+			file.sync_all().await.context("syncing the recording")?;
+		}
+		Ok(Finished::Saved)
+	}
+	.await;
+	let result = match (result, read) {
+		(Ok(finished), Ok(())) => finished,
+		(Err(err), _) | (Ok(_), Err(err)) => {
+			tracing::error!(path = %entry.path.display(), error = format!("{err:#}"), "recording failed");
+			Finished::Failed(format!("{err:#}"))
+		}
+	};
+	*entry.finished.lock().unwrap() = Some(result);
 }
 
 /// The program tracks selected for one file. A replacement ends this listing
@@ -424,10 +517,13 @@ impl Stream for Listing {
 			let Some(moq_json::Timed { value: listing, at }) = snapshot else {
 				return Poll::Ready(Ok(None));
 			};
-			// A canvas rollover briefly removes the old video track before the
-			// replacement has opened. Do not make that transient audio-only view
-			// the init segment of the next file.
-			if self.last.is_none() && !closing && listing.video.renditions.is_empty() {
+			// Wait through a completely empty rollover catalog. If video remains
+			// unavailable after the old segment, an audio-only file is still a
+			// useful recording and keeps the written media visible.
+			if self.last.is_none()
+				&& !closing && listing.video.renditions.is_empty()
+				&& listing.audio.renditions.is_empty()
+			{
 				continue;
 			}
 			if closing {

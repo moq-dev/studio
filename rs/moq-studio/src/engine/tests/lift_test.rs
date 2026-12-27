@@ -93,6 +93,7 @@ async fn a_failed_lift_takes_back_video_and_audio() {
 			video: stats.video.clone(),
 			preference: 0,
 			control: Arc::default(),
+			control_ready: tokio::sync::watch::Sender::new(None),
 			forced: Arc::default(),
 			shared: false,
 			recording_watched: Arc::default(),

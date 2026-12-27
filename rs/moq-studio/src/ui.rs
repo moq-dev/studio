@@ -1883,6 +1883,51 @@ fn renditions(
 	}
 }
 
+/// Show the live ladder's shared full-size encoder beside its independent half
+/// size encoder. The full-size load lives in the private recording stats.
+fn live_renditions(
+	ui: &mut Ui,
+	id: impl std::hash::Hash + std::fmt::Debug,
+	full: &crate::engine::VideoStats,
+	half: &crate::engine::VideoStats,
+) {
+	let count = |value: &std::sync::atomic::AtomicU64| value.load(Ordering::Relaxed);
+	let millis = |value: &std::sync::atomic::AtomicU64| format!("{:.1} ms", count(value) as f64 / 1000.0);
+	let mut columns = vec![("Full size", &full.renditions[2])];
+	if half.sizes.load(Ordering::Relaxed) > 0 {
+		columns.push(("Half size", &half.renditions[1]));
+	}
+	egui::Grid::new(("live-renditions", id)).show(ui, |ui| {
+		ui.strong("");
+		for (heading, _) in &columns {
+			ui.strong(*heading);
+		}
+		ui.end_row();
+		let row = |ui: &mut Ui, label: &str, cell: &dyn Fn(&crate::engine::Load) -> String| {
+			ui.label(label);
+			for (_, load) in &columns {
+				ui.label(cell(load));
+			}
+			ui.end_row();
+		};
+		row(ui, "Handed to the encoder", &|load| {
+			format!("{} frames, last {}", count(&load.copied), millis(&load.copy_us))
+		});
+		let zero_copy = full.zero_copy.load(Ordering::Relaxed);
+		row(ui, "Read back to the CPU", &|load| match zero_copy {
+			true => "none; the encoder reads the GPU".to_string(),
+			false => format!("{} frames", count(&load.read_back)),
+		});
+		row(ui, "Dropped", &|load| format!("{} frames", count(&load.dropped)));
+		row(ui, "Encoded", &|load| {
+			format!("{} frames, last {}", count(&load.encoded), millis(&load.encode_us))
+		});
+	});
+	if let Some(error) = half.renditions[1].error() {
+		ui.colored_label(ui.visuals().warn_fg_color, format!("half size off: {error}"));
+	}
+}
+
 /// Draw `texture` as large as fits, keeping the canvas's shape.
 fn picture(ui: &mut Ui, texture: egui::TextureId, canvas: Canvas, sense: egui::Sense) -> egui::Response {
 	let available = ui.available_size();
