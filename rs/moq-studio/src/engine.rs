@@ -7,7 +7,7 @@
 //! each broadcast source from the relays.
 //!
 //! Threads:
-//! - **program** draws preview, program and the recorded scene once per
+//! - **program** draws the off-air stage, program and the recorded scene once per
 //!   canvas frame and hands each to each rendition's encoder its gate lets
 //!   encode, scaled to the rendition and stamped with the program clock.
 //! - **audio** advances the audio bus, and with it each audio scene's mix, on
@@ -20,8 +20,8 @@
 //!   and encodes it. A new canvas size or frame rate starts new renditions.
 //! - Recordings write their files on the tokio runtime.
 //! - **vcam** waits for each copy of the program and hands it to the camera backend.
-//! - **source-***: one per running source, since a capture stream may not
-//!   leave the thread that opened it.
+//! - **source-***: one per device capture, which may be thread-bound.
+//!   The shared runtime drives broadcasts, pages, and media playback.
 //! - **autosave** writes the collection to its scene file once edits to it
 //!   settle, and never over an outside edit to the file.
 //! - The UI runs on the main thread and edits [`State`] under its lock.
@@ -58,6 +58,57 @@ pub struct Gpu {
 	pub adapter: wgpu::Adapter,
 	pub device: wgpu::Device,
 	pub queue: wgpu::Queue,
+}
+
+/// A repaint request from work running outside the window thread.
+///
+/// The callback is installed by the window once it has an egui context. The
+/// visibility flag keeps background work from starting a repaint loop while
+/// the window is minimized or fully occluded.
+#[derive(Default)]
+pub(crate) struct Repaint {
+	callback: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+	frame_callback: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+	visible: AtomicBool,
+	frame_visible: AtomicBool,
+}
+
+impl Repaint {
+	pub(crate) fn set_callback(&self, callback: Arc<dyn Fn() + Send + Sync>) {
+		*self.callback.lock().unwrap() = Some(callback);
+	}
+
+	pub(crate) fn set_visible(&self, visible: bool) {
+		self.visible.store(visible, Ordering::Release);
+	}
+
+	pub(crate) fn set_frame_callback(&self, callback: Arc<dyn Fn() + Send + Sync>) {
+		*self.frame_callback.lock().unwrap() = Some(callback);
+	}
+
+	pub(crate) fn set_frame_visible(&self, visible: bool) {
+		self.frame_visible.store(visible, Ordering::Release);
+	}
+
+	pub(crate) fn request(&self) {
+		if !self.visible.load(Ordering::Acquire) {
+			return;
+		}
+		let callback = self.callback.lock().unwrap().clone();
+		if let Some(callback) = callback {
+			callback();
+		}
+	}
+
+	pub(crate) fn request_frame(&self) {
+		if !self.frame_visible.load(Ordering::Acquire) || !self.visible.load(Ordering::Acquire) {
+			return;
+		}
+		let callback = self.frame_callback.lock().unwrap().clone();
+		if let Some(callback) = callback {
+			callback();
+		}
+	}
 }
 
 impl Gpu {
@@ -101,7 +152,42 @@ impl Gpu {
 		})
 	}
 
-	/// egui's renderer on this device, so the window's preview and program
+	/// Open wgpu's stub backend for tests that exercise the UI without drawing
+	/// pixels. The no-op backend still provides a real adapter, device, queue,
+	/// compositor, and egui render state, while requiring no display or driver.
+	#[cfg(all(test, not(feature = "capture")))]
+	pub async fn noop() -> anyhow::Result<Self> {
+		let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+			backends: wgpu::Backends::NOOP,
+			backend_options: wgpu::BackendOptions {
+				noop: wgpu::NoopBackendOptions {
+					enable: true,
+					..Default::default()
+				},
+				..Default::default()
+			},
+			..wgpu::InstanceDescriptor::new_without_display_handle()
+		});
+		let adapter = instance
+			.request_adapter(&wgpu::RequestAdapterOptions::default())
+			.await
+			.context("no noop GPU adapter")?;
+		let descriptor = wgpu::DeviceDescriptor {
+			label: Some("moq-studio-test"),
+			..Default::default()
+		};
+		let (device, queue) = moq_video::render::request_device(&adapter, &descriptor)
+			.await
+			.context("cannot open the noop GPU")?;
+		Ok(Self {
+			instance,
+			adapter,
+			device,
+			queue,
+		})
+	}
+
+	/// egui's renderer on this device, so the window's off-air stage and program
 	/// reach the screen without leaving the GPU.
 	pub fn egui(&self) -> eframe::egui_wgpu::WgpuConfiguration {
 		eframe::egui_wgpu::WgpuConfiguration {
@@ -254,7 +340,7 @@ impl State {
 
 	/// Make `collection` the one drawn, once the compositor fits its canvas,
 	/// by the changes that made `renames`, oldest first. Any scene it lacks is
-	/// dropped from preview and program. Refuse one that lacks a scene on air.
+	/// dropped from off air and program. Refuse one that lacks a scene on air.
 	fn adopt(
 		&mut self,
 		collection: Collection,
@@ -266,8 +352,6 @@ impl State {
 		self.collection = collection;
 		self.renamed
 			.extend(renames.into_iter().filter(|renames| !renames.is_empty()));
-		// A removed scene may have been the one open off air.
-		self.preview_off_air();
 		Ok(())
 	}
 
@@ -329,14 +413,13 @@ impl State {
 			.collect()
 	}
 
-	/// Put the preview on program at once; see [`Compositor::cut`].
-	pub fn cut(&mut self) -> anyhow::Result<()> {
-		self.compositor.cut(&self.collection)?;
+	/// Put `scene` on program at once; see [`Compositor::cut`].
+	pub fn cut(&mut self, scene: Option<SceneId>) -> anyhow::Result<()> {
+		self.compositor.cut(&self.collection, scene)?;
 		#[cfg(test)]
 		{
 			self.takes += 1;
 		}
-		self.preview_off_air();
 		Ok(())
 	}
 
@@ -346,15 +429,19 @@ impl State {
 		self.compositor.end_transition();
 	}
 
-	/// Take the preview to program by `transition`, starting at `now`; see
+	/// Take `scene` to program by `transition`, starting at `now`; see
 	/// [`Compositor::transition`].
-	pub fn transition(&mut self, transition: moq_scene::Transition, now: Instant) -> anyhow::Result<()> {
-		self.compositor.transition(&self.collection, transition, now)?;
+	pub fn transition(
+		&mut self,
+		scene: Option<SceneId>,
+		transition: moq_scene::Transition,
+		now: Instant,
+	) -> anyhow::Result<()> {
+		self.compositor.transition(&self.collection, scene, transition, now)?;
 		#[cfg(test)]
 		{
 			self.takes += 1;
 		}
-		self.preview_off_air();
 		Ok(())
 	}
 
@@ -370,21 +457,13 @@ impl State {
 			return Ok(());
 		}
 		self.collection.takes(scene)?;
-		let previewed = self.compositor.preview_scene();
-		self.compositor.set_preview(Some(scene));
 		let transition = self.collection.transition.clone();
-		if let Err(err) = self.transition(transition, now) {
-			self.compositor.set_preview(previewed);
-			return Err(err);
-		}
-		Ok(())
+		self.transition(Some(scene), transition, now)
 	}
 
-	/// The scene open for editing off air, if one is: the one in preview,
-	/// unless it is the one on program.
+	/// The scene open for editing off air, if one is.
 	pub fn off_air(&self) -> Option<SceneId> {
-		let preview = self.compositor.preview_scene()?;
-		(self.compositor.program_scene() != Some(preview)).then_some(preview)
+		self.compositor.off_air()
 	}
 
 	/// Open `scene` for editing off air, even one that cannot go on program.
@@ -392,10 +471,7 @@ impl State {
 	/// [back to live](Self::back_to_live).
 	pub fn open_off_air(&mut self, scene: SceneId) -> anyhow::Result<()> {
 		anyhow::ensure!(self.collection.scene_by_id(scene).is_some(), "the scene is gone");
-		if self.compositor.preview_scene() != Some(scene) {
-			self.compositor.set_preview(Some(scene));
-		}
-		self.preview_off_air();
+		self.compositor.set_off_air(Some(scene));
 		Ok(())
 	}
 
@@ -428,18 +504,7 @@ impl State {
 
 	/// Leave no scene open off air, back to editing the one on program.
 	pub fn back_to_live(&mut self) {
-		if self.off_air().is_some() {
-			self.compositor.set_preview(self.compositor.program_scene());
-		}
-		self.preview_off_air();
-	}
-
-	/// Draw the preview while a scene is open off air, which the window shows,
-	/// and not otherwise. Called on every change to which is, so a scene just
-	/// opened is drawn from the next render and never shows the one before,
-	/// and a take from a hotkey while the window is hidden stops drawing it.
-	fn preview_off_air(&mut self) {
-		self.compositor.set_previewing(self.off_air().is_some());
+		self.compositor.set_off_air(None);
 	}
 
 	/// The scene a saved name, such as a hotkey's, calls `scene`, following
@@ -484,10 +549,7 @@ impl State {
 				done.push(format!("`{name}` is on program"));
 			}
 			Some((safe, name)) => {
-				let previewed = self.compositor.preview_scene();
-				self.compositor.set_preview(Some(safe));
-				if let Err(err) = self.cut() {
-					self.compositor.set_preview(previewed);
+				if let Err(err) = self.cut(Some(safe)) {
 					anyhow::bail!("{}, but cannot cut to `{name}`: {err:#}", done.join(", "));
 				}
 				done.push(format!("cut to `{name}`"));
@@ -851,6 +913,8 @@ pub struct Engine {
 	pub state: Mutex<State>,
 	pub autosave: Autosave,
 	pub stats: Arc<Stats>,
+	/// The window wakeup, shared with background workers.
+	pub(crate) repaint: Arc<Repaint>,
 	/// How the stream is delivered, graded every [`health::INTERVAL`].
 	pub health: Mutex<health::Report>,
 	/// What grades it: the stream on air's delivery, or only the studio's
@@ -899,7 +963,9 @@ pub struct Engine {
 	/// The program clock's and the audio's threads, which [`stop`](Self::stop)
 	/// waits on.
 	threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
-	/// Each source thread's end, which [`close`](Self::close) waits on.
+	/// Also used by edits from the UI and program threads.
+	runtime: tokio::runtime::Handle,
+	/// Each source driver's end, which [`close`](Self::close) waits on.
 	running: Mutex<Vec<tokio::sync::oneshot::Receiver<()>>>,
 	/// Never sent: its receivers see it close once the engine drops, which
 	/// [`release`](Self::release) waits on. Last, so every other field, the
@@ -913,6 +979,38 @@ pub const AUDIO_BITRATE: moq_net::bandwidth::Rate = moq_net::bandwidth::Rate::fr
 /// How often the audio thread advances the bus. Short enough that a block is never
 /// close to the bus's buffering, long enough to cost nothing.
 pub(crate) const AUDIO_PERIOD: Duration = Duration::from_millis(10);
+
+/// Limit each mix buffer to one period (480 frames at 48 kHz).
+const MAX_ADVANCE_STEP: Duration = AUDIO_PERIOD;
+
+/// A whole burst must fit in the 200 ms history of a moq_audio::bus::Reader
+/// even if the encoder only runs after the last block is published.
+const MAX_CATCHUP: Duration = Duration::from_millis(200);
+
+/// Count samples from the program clock's start, so rounding never accumulates.
+fn advance_audio(mixer: &mut source::Mixer, elapsed: Duration, rate: u32) {
+	let samples = |time: Duration| {
+		u64::try_from(time.as_nanos() * u128::from(rate) / 1_000_000_000).expect("audio clock exceeds the bus position")
+	};
+	let due = samples(elapsed);
+	let mut frames = due.saturating_sub(mixer.position());
+	if frames > samples(MAX_CATCHUP) {
+		mixer.skip(frames);
+		tracing::warn!(
+			frames,
+			duration_ms = u128::from(frames) * 1_000 / u128::from(rate),
+			"skipped audio after a clock jump"
+		);
+		return;
+	}
+
+	let limit = samples(MAX_ADVANCE_STEP).max(1);
+	while frames > 0 {
+		let step = frames.min(limit);
+		mixer.advance(step as usize);
+		frames -= step;
+	}
+}
 
 /// The longest [`Engine::close`] waits for the sources to stop and the relays
 /// to drain, so a source or relay that never answers cannot hold up quitting.
@@ -931,6 +1029,9 @@ pub struct Launch {
 	pub recordings: PathBuf,
 	/// Where the video encoders count the encode sessions they hold.
 	pub sessions: Sessions,
+	/// Whether this engine owns a native window that should be excluded from
+	/// its own display captures.
+	pub windowed: bool,
 }
 
 /// The room the engine follows, until dropped: the guests who join it, their
@@ -961,6 +1062,7 @@ impl Engine {
 			gpu,
 			recordings,
 			sessions,
+			windowed,
 		} = launch;
 		let (bus, driver) = moq_audio::bus::Bus::new(Default::default())?;
 		let subscribe = moq_tokio::origin::spawn();
@@ -988,7 +1090,7 @@ impl Engine {
 		let dir = autosave.path().parent().filter(|dir| !dir.as_os_str().is_empty());
 		let dir = std::path::absolute(dir.unwrap_or(Path::new(".")))?;
 		let (mixer, mixed) = source::Mixer::new(driver, start);
-		let sources = Sources::new(source::Context {
+		let mut sources = Sources::new(source::Context {
 			bus: bus.clone(),
 			mixed,
 			origin: sources,
@@ -998,17 +1100,15 @@ impl Engine {
 			browser: browser(&gpu)?,
 			grants: grants(autosave.path())?,
 		});
+		sources.set_display_exclude_self(cfg!(target_os = "macos") && windowed);
 		let mut compositor = Compositor::new(&gpu.device, &gpu.queue, collection.canvas)?;
 		compositor.fit(&collection)?;
-		// The first scene that can go on program starts there, and in preview.
+		// The first scene that can go on program starts there.
 		let first = collection
 			.scenes
 			.iter()
 			.find(|scene| collection.takes(scene.id).is_ok());
-		compositor.set_preview(first.map(|scene| scene.id));
-		compositor.cut(&collection)?;
-		// No scene is open off air, so nothing shows the preview.
-		compositor.set_previewing(false);
+		compositor.cut(&collection, first.map(|scene| scene.id))?;
 
 		let epoch = program.epoch;
 		let engine = Arc::new(Self {
@@ -1032,6 +1132,7 @@ impl Engine {
 			}),
 			autosave,
 			stats,
+			repaint: Arc::new(Repaint::default()),
 			health: Mutex::default(),
 			sampler: Mutex::new(health::Sampler::new(None)),
 			program_audio: mix::Pick::default(),
@@ -1053,6 +1154,7 @@ impl Engine {
 			#[cfg(test)]
 			lifting: Mutex::default(),
 			threads: Mutex::default(),
+			runtime: tokio::runtime::Handle::current(),
 			running: Mutex::default(),
 			dropped: tokio::sync::watch::Sender::new(()),
 		});
@@ -1108,6 +1210,32 @@ impl Engine {
 		engine.until_stopped(engine.clone().grade());
 
 		Ok(engine)
+	}
+
+	/// Install the window's repaint callback once its egui context exists.
+	pub(crate) fn set_repaint_callback(&self, callback: Arc<dyn Fn() + Send + Sync>) {
+		self.repaint.set_callback(callback);
+	}
+
+	/// Install the delayed callback used by visible program frames.
+	pub(crate) fn set_frame_repaint_callback(&self, callback: Arc<dyn Fn() + Send + Sync>) {
+		self.repaint.set_frame_callback(callback);
+	}
+
+	/// Enable or disable background repaint requests for the current viewport.
+	pub(crate) fn set_repaint_visible(&self, visible: bool) {
+		self.repaint.set_visible(visible);
+	}
+
+	/// Enable or disable frame-driven preview wakeups. Background events still
+	/// wake a visible window when this is off.
+	pub(crate) fn set_frame_repaint(&self, visible: bool) {
+		self.repaint.set_frame_visible(visible);
+	}
+
+	/// Wake the window after a background state transition.
+	pub(crate) fn request_repaint(&self) {
+		self.repaint.request();
 	}
 
 	/// The room guests join, while the engine follows one.
@@ -1191,7 +1319,7 @@ impl Engine {
 	/// program's last pictures.
 	/// The audio ends its tracks too, and then the recording's catalog
 	/// finishes, so a recording reading the program reaches its end. Then stop
-	/// every source, which finishes its own track on its thread, and the
+	/// every source, which finishes its own track, and the
 	/// browser sources' helper, waiting for it to exit, so their profile is
 	/// saved and free for the next launch. The autosave and the health grading
 	/// end too, so a show closed without quitting leaves nothing running. A
@@ -1221,7 +1349,7 @@ impl Engine {
 			tracing::warn!(timeout = ?CLOSE, "quitting before the virtual camera stopped");
 		}
 		if let Some(browser) = browser {
-			// A source thread may still be starting its page.
+			// A source task may still be starting its page.
 			browser.close();
 		}
 	}
@@ -1240,9 +1368,10 @@ impl Engine {
 	/// the stream on air as [`end_stream`](Self::end_stream) does, closing
 	/// each relay session once the relay has their tails, so a viewer or a
 	/// recording on the relay receives them rather than a cut; one going live
-	/// or ending is waited out first. Meanwhile wait for each source's thread
+	/// or ending is waited out first. Meanwhile wait for each source's driver
 	/// to end, having finished its own track, and then finish the sources'
-	/// local catalog, all bounded at [`CLOSE`]. Then close the watching
+	/// local catalog. Let launch repairs finish in parallel, all bounded
+	/// at [`CLOSE`]. Then close the watching
 	/// sessions, bounded at [`UNWATCH`] of their own, so nothing slower leaves
 	/// them open. The studio's session in the guests' room ends too.
 	pub async fn close(&self) {
@@ -1252,7 +1381,7 @@ impl Engine {
 		let running = std::mem::take(&mut *self.running.lock().unwrap());
 		let sources = async {
 			for ended in running {
-				// Fails once the thread ends, which is all it says.
+				// Fails once the driver ends, which is all it says.
 				let _ = ended.await;
 			}
 			// Every source has left the local catalog, so it lists nothing more.
@@ -1271,9 +1400,11 @@ impl Engine {
 		};
 		// A source's track is in the studio's own local broadcast, which no
 		// relay session carries, so neither waits on the other.
-		let closing = async { tokio::join!(sources, stream) };
+		// Let a launch repair finish its copy and clear the staging
+		// directory before the runtime leaves blocking jobs behind.
+		let closing = async { tokio::join!(sources, stream, self.recorder.repaired()) };
 		if kio::clock::timeout(CLOSE, closing).await.is_err() {
-			tracing::warn!(timeout = ?CLOSE, "quitting before every source stopped and every relay drained");
+			tracing::warn!(timeout = ?CLOSE, "quitting before sources, relay sessions and recording repairs finished");
 		}
 		// After the stream, which shares their clients.
 		if kio::clock::timeout(UNWATCH, self.unwatch()).await.is_err() {
@@ -1396,8 +1527,7 @@ impl Engine {
 		Some((monitor.solo()?.to_string(), monitor.failed()))
 	}
 
-	/// Run exactly the sources `state`'s collection has, each on a thread of
-	/// its own, and point the audio at its audio scenes.
+	/// Run the collection's sources and point the audio at its audio scenes.
 	fn sync(&self, state: &mut State) {
 		// A source played alone stops playing once it leaves the show.
 		let mut monitor = self.monitor.lock().unwrap();
@@ -1414,9 +1544,9 @@ impl Engine {
 		self.recorder.set_sources(&state.collection);
 		if !drivers.is_empty() {
 			let mut running = self.running.lock().unwrap();
-			// Forgets the threads that have ended.
+			// Forget drivers that have ended.
 			running.retain_mut(|ended| ended.try_recv() == Err(TryRecvError::Empty));
-			running.extend(drivers.into_iter().map(spawn));
+			running.extend(drivers.into_iter().map(|driver| spawn(&self.runtime, driver)));
 		}
 		self.pick_audio(state);
 	}
@@ -1467,6 +1597,7 @@ impl Engine {
 		let local = self.local(now);
 		let report = self.sampler.lock().unwrap().sample(now, local);
 		*self.health.lock().unwrap() = report;
+		self.request_repaint();
 	}
 
 	/// What only the studio knows about its stream at `now`.
@@ -1573,7 +1704,13 @@ impl Engine {
 				state.camera_wanted = true;
 				return Ok(());
 			}
-			let camera = crate::vcam::Camera::open(&self.gpu.device, &self.gpu.queue, state.compositor.canvas())?;
+			let repaint = self.repaint.clone();
+			let camera = crate::vcam::Camera::open(
+				&self.gpu.device,
+				&self.gpu.queue,
+				state.compositor.canvas(),
+				Arc::new(move || repaint.request()),
+			)?;
 			state.camera_wanted = true;
 			state.camera_status = Some(camera.status_handle());
 			state.camera = Some(camera);
@@ -1582,6 +1719,8 @@ impl Engine {
 			state.camera_status = None;
 			state.camera = None;
 		}
+		drop(state);
+		self.request_repaint();
 		Ok(())
 	}
 
@@ -1696,7 +1835,14 @@ impl Engine {
 			if let Some(camera) = camera.as_mut() {
 				camera.offer(&drawn.program.0, drawn.program.1);
 			}
-			self.stats.rendered.fetch_add(1, Ordering::Relaxed);
+			let frame_rate = drawn.program.1.framerate;
+			let rendered = self.stats.rendered.fetch_add(1, Ordering::Relaxed) + 1;
+			// The program and encoders continue at the canvas rate. The UI only
+			// needs a new frame at most 60 Hz.
+			let wake_every = crate::ui::repaint::stage_stride(frame_rate);
+			if rendered.is_multiple_of(wake_every) {
+				self.repaint.request_frame();
+			}
 
 			let timestamp = moq_net::Timestamp::try_from(at).ok();
 			// Every scene shares the program's frame rate.
@@ -1728,10 +1874,8 @@ impl Engine {
 	/// until the studio [stops](Self::stop), which ends every mix, so each
 	/// output reads its mix to the end.
 	async fn run_audio(&self, start: Instant, config: moq_audio::bus::Config, mut mixer: source::Mixer) {
-		let rate = u128::from(config.sample_rate);
 		let mut clock = kio::clock::interval_at(start, AUDIO_PERIOD);
 		clock.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
-		let mut written: u128 = 0;
 
 		loop {
 			let tick = clock.tick().await;
@@ -1741,15 +1885,7 @@ impl Engine {
 				self.recorded_audio.close();
 				return;
 			}
-			// Sample-exact against the program clock, so audio and video stay
-			// aligned however the ticks jitter.
-			let due = tick.saturating_duration_since(start).as_nanos() * rate / 1_000_000_000;
-			let frames = (due - written) as usize;
-			if frames == 0 {
-				continue;
-			}
-			mixer.advance(frames);
-			written = due;
+			advance_audio(&mut mixer, tick.saturating_duration_since(start), config.sample_rate);
 		}
 	}
 
@@ -2538,6 +2674,7 @@ fn period(framerate: u32) -> Duration {
 	Duration::from_secs(1) / framerate
 }
 
+/// The number of canvas frames between visible preview wakeups.
 /// What the program clock hands a rendition's encoder.
 enum Video {
 	/// A copy of the program on its way to the encoder, to encode at this
@@ -2895,6 +3032,14 @@ fn grants(scene: &Path) -> anyhow::Result<Option<moq_scene::Grants>> {
 	Ok(Some(moq_scene::Grants::new(file, &grant_key(scene)?)))
 }
 
+/// A fresh show must ask the picker even if its path once held another show.
+pub(crate) fn replace_scene(scene: &Path, write: impl FnOnce() -> anyhow::Result<()>) -> anyhow::Result<()> {
+	match grants(scene)? {
+		Some(grants) => grants.replace(write),
+		None => write(),
+	}
+}
+
 /// Keep the system picker's grants of the scene file that had the key `from`,
 /// [`grant_key`] taken before a rename, under the scene file now at `to`.
 pub(crate) fn move_grants(from: &Path, to: &Path) -> anyhow::Result<()> {
@@ -2936,14 +3081,23 @@ fn xdg(var: &str, fallback: &str) -> anyhow::Result<PathBuf> {
 	}
 }
 
-/// Run a source on its own thread until its feed is dropped, or fail the
-/// source when its thread cannot start. Returns what closes as the source
-/// ends, having finished its own track.
-pub(crate) fn spawn(driver: Driver) -> tokio::sync::oneshot::Receiver<()> {
+/// Share the engine runtime except where a capture device needs its own
+/// thread. The receiver closes once the driver has finished its tracks.
+fn spawn(runtime: &tokio::runtime::Handle, driver: Driver) -> tokio::sync::oneshot::Receiver<()> {
+	let (running, ended) = tokio::sync::oneshot::channel::<()>();
+	let driver = match driver.into_task() {
+		Ok(task) => {
+			runtime.spawn(async move {
+				let _running = running;
+				task.await;
+			});
+			return ended;
+		}
+		Err(driver) => *driver,
+	};
 	// Handed over once the thread exists, since a failed spawn drops what it
 	// was given and the driver must stay here to report why.
 	let (handoff, received) = mpsc::sync_channel::<Driver>(1);
-	let (running, ended) = tokio::sync::oneshot::channel::<()>();
 	let name = format!("source-{}", driver.name());
 	let started = clocked(name, async move || {
 		let _running = running;
@@ -2991,17 +3145,19 @@ pub(crate) fn clocked(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use moq_mux::catalog::Stream;
 	use moq_net::origin::RouteKind;
 
 	use super::*;
 
+	mod audio_clock;
 	#[path = "closing_test.rs"]
 	mod closing_test;
 	#[path = "color_test.rs"]
 	mod color_test;
 	mod lift_test;
+	mod sources_test;
 
 	/// Bounds each step, so a stall fails rather than hangs.
 	const TIMEOUT: Duration = Duration::from_secs(30);
@@ -3191,6 +3347,7 @@ mod tests {
 			gpu,
 			recordings: recordings.to_path_buf(),
 			sessions: Sessions::default(),
+			windowed: false,
 		};
 		let engine = Engine::start(launch, autosave, collection).await?;
 		if !relays.is_empty() {
@@ -3202,6 +3359,19 @@ mod tests {
 			engine.go_live(destination).await?;
 		}
 		Ok(engine)
+	}
+
+	/// End `engine` as quitting does, and fail unless its last reference drops.
+	/// A test that starts an engine finishes here, so it never leaks one.
+	pub(crate) async fn shutdown_engine(engine: Arc<Engine>) {
+		let stopping = engine.clone();
+		// It joins threads, so off the test's runtime.
+		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
+		kio::clock::timeout(TIMEOUT, engine.close())
+			.await
+			.expect("the studio closes");
+		engine.autosave.close();
+		engine.release().await.expect("the engine is released");
 	}
 
 	/// A relay of its own, running, with a client that trusts it, what it
@@ -3381,7 +3551,7 @@ mod tests {
 		assert_eq!(local.stalled[0].1, source::Stall::Picture(secs(4)));
 		assert!(local.stopped.is_empty(), "{local:?}");
 		assert!(engine.state.lock().unwrap().picture_stalled("red", now));
-		engine.stop();
+		shutdown_engine(engine).await;
 	}
 
 	/// Without a relay, a recording encodes the program on its own and saves it
@@ -3466,16 +3636,15 @@ mod tests {
 		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
 		let files = done(&engine.recorder).await;
 		assert_eq!(files, [["soun", "vide"]]);
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		let stats = engine.stats.clone();
+		shutdown_engine(engine).await;
 		kio::clock::timeout(TIMEOUT, async {
 			while listed.next().await.expect("the recording's catalog finishes").is_some() {}
 			while sources.next().await.expect("the sources' catalog finishes").is_some() {}
 		})
 		.await
 		.expect("both catalogs end");
-		assert!(engine.stats.error().is_none());
+		assert!(stats.error().is_none());
 	}
 
 	/// A pad takes its scene by the show's transition, and takes nothing for
@@ -3547,8 +3716,7 @@ mod tests {
 			assert!(!state.compositor.transitioning(), "a cut, at once");
 			assert_eq!(state.takes, takes + 5);
 		}
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
+		shutdown_engine(engine).await;
 	}
 
 	/// Two scenes that swap names keep their places, one on program in a
@@ -3605,8 +3773,7 @@ mod tests {
 			state.take(main, kio::clock::now()).unwrap();
 			assert_eq!(staged(&state), (Some(main), None));
 		}
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
+		shutdown_engine(engine).await;
 	}
 
 	/// Any scene opens off air and stays
@@ -3636,6 +3803,13 @@ mod tests {
 			let now = kio::clock::now();
 			let takes = state.takes;
 			assert_eq!(state.off_air(), None);
+
+			// Panic without a safe scene leaves an off-air edit staged.
+			state.open_off_air(guest).unwrap();
+			let said = state.panic(&[]).unwrap();
+			assert!(said.ends_with("no scene is marked safe to cut to"));
+			assert_eq!(state.off_air(), Some(guest));
+			state.back_to_live();
 
 			state.open_off_air(guest).unwrap();
 			assert_eq!(state.off_air(), Some(guest));
@@ -3745,8 +3919,8 @@ mod tests {
 		let err = controls.fire(&silent).unwrap_err();
 		assert_eq!(format!("{err:#}"), "`red` has no sound");
 		assert!(!engine.state.lock().unwrap().collection().audio.contains_key("red"));
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
+		drop(controls);
+		shutdown_engine(engine).await;
 	}
 
 	/// The panic key's edit mutes each microphone and each source playing a
@@ -4124,11 +4298,7 @@ mod tests {
 		.expect("the portrait renditions end");
 		assert_eq!(engine.stats.sessions.open(), 1, "its session given back");
 		assert!(engine.stats.portrait().is_none());
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		shutdown_engine(engine).await;
 		ended(catalogs, program).await;
 	}
 
@@ -4382,8 +4552,7 @@ mod tests {
 				.unwrap();
 			state.commit(draft, None).unwrap();
 			let cut = state.named("Cut").unwrap();
-			state.compositor.set_preview(Some(cut));
-			state.cut().unwrap();
+			state.cut(Some(cut)).unwrap();
 		}
 		// Both show the cut from the same frame: neither shows red where the
 		// other shows green. An encoder still busy with the frame before
@@ -4441,12 +4610,9 @@ mod tests {
 			"both hear the tone within a block of the bus: {heard:?} and {also:?}"
 		);
 
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
-		let failed = engine.stats.error();
+		let stats = engine.stats.clone();
+		shutdown_engine(engine).await;
+		let failed = stats.error();
 		assert!(failed.is_none(), "{failed:?}");
 	}
 
@@ -4766,11 +4932,8 @@ mod tests {
 		let mut listed = moq_mux::catalog::Consumer::<()>::new(&broadcast, msf)
 			.await
 			.expect("the MSF catalog");
-		let stopping = engine.clone();
-		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		let stats = engine.stats.clone();
+		shutdown_engine(engine).await;
 		kio::clock::timeout(TIMEOUT, async {
 			while let Some(mut group) = sound.recv_group().await.expect("the audio finishes") {
 				while group.read_frame().await.expect("the audio finishes").is_some() {}
@@ -4780,7 +4943,7 @@ mod tests {
 		.await
 		.expect("the audio and the MSF catalog end");
 		ended(catalogs, video).await;
-		let failed = engine.stats.error();
+		let failed = stats.error();
 		assert!(failed.is_none(), "{failed:?}");
 	}
 
@@ -4933,10 +5096,7 @@ mod tests {
 		.expect("the program draws on off air");
 		assert_eq!(engine.on_air(), OnAir::Off);
 		assert_eq!(engine.stats.sessions.open(), 0, "no encoder runs off air");
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		shutdown_engine(engine).await;
 	}
 
 	/// Ending the stream ends the program's video and then its catalog cleanly
@@ -4980,11 +5140,9 @@ mod tests {
 		engine.go_live(destination).await.expect("the studio goes live again");
 		let (_, _, again) = routed(&routes, "studio").await;
 		assert!(!again.video.renditions.is_empty(), "the program is announced anew");
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
-		let failed = engine.stats.error();
+		let stats = engine.stats.clone();
+		shutdown_engine(engine).await;
+		let failed = stats.error();
 		assert!(failed.is_none(), "{failed:?}");
 	}
 
@@ -5019,10 +5177,7 @@ mod tests {
 			.expect_err("nothing answers");
 		assert!(format!("{refused:#}").contains("127.0.0.1:9"), "{refused:#}");
 		assert_eq!(engine.on_air(), OnAir::Off);
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		shutdown_engine(engine).await;
 	}
 
 	/// A live failover relay funds the program when the preferred relay cannot
@@ -5085,11 +5240,7 @@ mod tests {
 		drop(_picture);
 		drop(_sound);
 		drop(catalogs);
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
-		engine.release().await.expect("the studio releases");
+		shutdown_engine(engine).await;
 	}
 
 	/// Wait until what `monitor` watches has stopped for good.
@@ -5152,7 +5303,7 @@ mod tests {
 		hung_up(&watched).await;
 		let refused = going.await.unwrap().expect_err("the go-live is given up");
 		assert_eq!(refused.to_string(), air::QUITTING);
-		engine.release().await.expect("nothing holds the engine");
+		shutdown_engine(engine).await;
 	}
 
 	/// The engine stopping at any stage of a go-live refuses it, before it
@@ -5203,12 +5354,9 @@ mod tests {
 			assert!(engine.stats.grants.lock().unwrap().is_empty(), "{at:?}");
 			assert_eq!(engine.stats.sessions.open(), 0, "{at:?}");
 			assert!(engine.on_air_program.borrow().is_none(), "{at:?}");
-			kio::clock::timeout(TIMEOUT, engine.close())
-				.await
-				.expect("the studio closes");
 			// The stream's audio and its encode threads each hold these.
 			let stats = Arc::downgrade(&engine.stats);
-			engine.release().await.expect("nothing holds the engine");
+			shutdown_engine(engine).await;
 			assert_eq!(stats.strong_count(), 0, "{at:?} leaves something running");
 		}
 	}
@@ -5235,6 +5383,7 @@ mod tests {
 			.expect("the studio closes");
 		assert!(engine.watched().is_empty(), "nothing is watched");
 		hung_up(&watched).await;
+		shutdown_engine(engine).await;
 	}
 
 	/// The engine stopping gives up the wait for an encoder check, and a show
@@ -5279,10 +5428,7 @@ mod tests {
 		}
 		assert!(controls.follow_relays().is_none(), "no follow once stopped");
 		drop(controls);
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
-		engine.release().await.expect("nothing holds the engine");
+		shutdown_engine(engine).await;
 	}
 
 	/// A go-live, from a hotkey as from GO LIVE, waits out an encoder check
@@ -5352,9 +5498,8 @@ mod tests {
 			url: connect.clone(),
 		}]);
 		assert!(engine.watched().is_empty(), "no relay is watched once stopped");
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		drop(controls);
+		shutdown_engine(engine).await;
 	}
 
 	/// A follow that can set up none of the show's relays, such as a relay
@@ -5411,10 +5556,7 @@ mod tests {
 		assert!(!follow(fixed, unset).await.unwrap(), "the follow says it failed");
 		assert_eq!(watched(), ["https://127.0.0.1:9"], "the last relay is kept");
 
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		shutdown_engine(engine).await;
 	}
 
 	/// The show's first follow of its relays is ordered with a save's, so
@@ -5475,10 +5617,8 @@ mod tests {
 		})
 		.await;
 		assert!(followed.is_ok(), "watched {:?}", engine.watched());
-		engine.stop();
-		kio::clock::timeout(TIMEOUT, engine.close())
-			.await
-			.expect("the studio closes");
+		drop(controls);
+		shutdown_engine(engine).await;
 	}
 
 	/// Closing the sessions as ending the stream does delivers the tail of every finished
@@ -5720,5 +5860,6 @@ mod tests {
 		engine.stop();
 		assert!(engine.state.lock().unwrap().camera().is_none());
 		assert!(crate::vcam::drain_closing(Duration::ZERO), "both cameras ended");
+		shutdown_engine(engine).await;
 	}
 }

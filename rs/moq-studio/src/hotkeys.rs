@@ -641,6 +641,16 @@ impl Drop for Hotkeys {
 impl Backend {
 	/// Pick where keys are heard from what the platform offers.
 	fn new(window: &Window<'_>, runtime: &tokio::runtime::Handle, fire: mpsc::Sender<Binding>) -> Self {
+		// egui_kittest has no native window. Keep behavior tests focused on the
+		// test window instead of registering process-wide shortcuts on platforms
+		// whose native backend is otherwise available.
+		#[cfg(test)]
+		{
+			use raw_window_handle::HasWindowHandle;
+			if window.frame.window_handle().is_err() {
+				return Self::Focused("the studio has no window".into());
+			}
+		}
 		#[cfg(target_os = "linux")]
 		{
 			use raw_window_handle::{HasWindowHandle, RawWindowHandle};

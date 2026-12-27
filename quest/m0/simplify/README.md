@@ -25,12 +25,12 @@ Non-goals:
   [Decouple Engine state into actor, ArcSwap snapshot, and output ring](/quest/m1/perf/engine-actor-and-output-ring.md)).
 - Eliminating per-source Tokio runtimes and full-file media pinning or
   frame-rate UI repaints (owned by
-  [Studio runtime performance (m0)](/quest/m0/perf/README.md)).
+  Studio runtime performance (m0)).
 - Runtime `SceneId` / `Item::id` selection, `TransientUi` generation resets,
   `kit` input guardrails, or test teardown deduplication (owned by
   [Eliminate recurring Studio development friction](/quest/m0/dev-quality/README.md)).
 - Pipeline crash/shutdown leak fixes (owned by
-  [Harden Studio pipeline safety, teardown, and failure recovery](/quest/m0/resilience/README.md)),
+  Harden Studio pipeline safety, teardown, and failure recovery),
   CLI help/flag changes, or rewriting `Monitor` / audio routing (owned by
   [Audio is layers](/quest/m0/ux/audio-layers.md)).
 - Low-ROI or cosmetic internal typestate refactors on single-threaded or

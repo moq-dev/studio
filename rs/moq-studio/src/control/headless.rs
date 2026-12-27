@@ -29,7 +29,8 @@ const FRAME: Duration = Duration::from_micros(16_667);
 /// Run the studio off-screen on the show at `scenes`, or else on the latest
 /// show in app data or a new one, as a first launch would, serving `socket`
 /// until it is told to close; then end the studio as quitting a window does.
-pub fn run(scenes: Option<PathBuf>, opener: show::Opener, socket: Socket) -> anyhow::Result<()> {
+pub fn run(scenes: Option<PathBuf>, mut opener: show::Opener, socket: Socket) -> anyhow::Result<()> {
+	opener.windowed = false;
 	let render = opener.runtime.block_on(opener.gpu.render_state())?;
 	let runtime = opener.runtime.clone();
 	let ctx = egui::Context::default();
@@ -64,6 +65,7 @@ pub fn run(scenes: Option<PathBuf>, opener: show::Opener, socket: Socket) -> any
 		failed: Default::default(),
 		closed: Default::default(),
 		exiting: Default::default(),
+		protected: false,
 		control: Some(control),
 	};
 	window.open(target, instead, None);

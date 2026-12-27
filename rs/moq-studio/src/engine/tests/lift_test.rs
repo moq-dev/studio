@@ -11,6 +11,7 @@ async fn a_refused_encoder_returns_every_grant() {
 		gpu: Gpu::new(Gpu::BACKENDS).await.unwrap(),
 		recordings: dir.path().to_owned(),
 		sessions: Sessions::capped(0),
+		windowed: false,
 	};
 	let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 	let engine = Engine::start(launch, autosave, red_canvas()).await.unwrap();
@@ -27,9 +28,7 @@ async fn a_refused_encoder_returns_every_grant() {
 	assert_eq!(engine.on_air(), OnAir::Off);
 	assert!(engine.stats.grants().is_empty());
 
-	engine.stop();
-	engine.close().await;
-	engine.release().await.unwrap();
+	shutdown_engine(engine).await;
 }
 
 /// A panic after the worker has excluded probes releases both gates.
@@ -68,9 +67,7 @@ async fn a_panicking_go_live_admits_probes_and_another_press() {
 	drop(GoingGuard::claim(&controls).expect("another go-live is admitted"));
 
 	drop(controls);
-	engine.stop();
-	engine.close().await;
-	engine.release().await.unwrap();
+	shutdown_engine(engine).await;
 }
 
 /// Dropping a lift before handoff must join every encoder, even before audio

@@ -82,15 +82,44 @@ impl Grants {
 		self.change(|grants| grants.remove(source).is_some())
 	}
 
+	/// Replace a closed scene file without letting the new one inherit its
+	/// grants. The caller holds the scene lock. `write` must leave the old
+	/// scene in place on error and must not access the grants file.
+	pub fn replace<E: From<Error>>(&self, write: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+		// No need for a writable state directory until a grant exists.
+		// The scene lock excludes changes to this key, and other shows
+		// replace the file atomically. Re-read under lock before editing it.
+		if !self.read()?.contains_key(&self.collection) {
+			return write();
+		}
+		let _lock = self.lock(true)?;
+		let mut tables = self.read()?;
+		// Revoke before publishing the new scene, even across a crash. Stage
+		// the rollback first so a full disk during the scene write cannot
+		// prevent restoring the old grants. Keep other studios out until then.
+		let before = self.prepare(&tables)?;
+		tables.remove(&self.collection);
+		let result = self.write(&tables).map_err(E::from).and_then(|()| write());
+		if result.is_err() {
+			self.persist(before)?;
+		}
+		result
+	}
+
 	/// Keep this scene file's grants under `to` from now on, where the file
 	/// moved, replacing any `to` had.
 	pub fn rename(&self, to: &Path) -> Result<(), Error> {
+		if !self.file.try_exists().map_err(|err| self.failed(err))? {
+			return Ok(());
+		}
 		let _lock = self.lock(true)?;
 		let mut tables = self.read()?;
-		let Some(grants) = tables.remove(&self.collection) else {
+		let to = to.to_string_lossy();
+		if let Some(grants) = tables.remove(&self.collection) {
+			tables.insert(to.into_owned(), grants);
+		} else if tables.remove(to.as_ref()).is_none() {
 			return Ok(());
-		};
-		tables.insert(to.to_string_lossy().into_owned(), grants);
+		}
 		self.write(&tables)
 	}
 
@@ -143,18 +172,31 @@ impl Grants {
 	/// Replace the file whole, so a crash leaves the old one or the new one,
 	/// created readable by its owner alone, since the grants are credentials.
 	fn write(&self, tables: &Tables) -> Result<(), Error> {
+		self.persist(self.prepare(tables)?)
+	}
+
+	fn dir(&self) -> &Path {
+		self.file
+			.parent()
+			.filter(|dir| !dir.as_os_str().is_empty())
+			.unwrap_or(Path::new("."))
+	}
+
+	fn prepare(&self, tables: &Tables) -> Result<tempfile::NamedTempFile, Error> {
 		use std::io::Write;
 
 		let text = toml::to_string(tables).map_err(|err| self.failed(err))?;
-		let dir = self.file.parent().filter(|dir| !dir.as_os_str().is_empty());
-		let dir = dir.unwrap_or(Path::new("."));
-		let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|err| self.failed(err))?;
+		let mut temp = tempfile::NamedTempFile::new_in(self.dir()).map_err(|err| self.failed(err))?;
 		temp.write_all(text.as_bytes()).map_err(|err| self.failed(err))?;
 		temp.as_file().sync_all().map_err(|err| self.failed(err))?;
+		Ok(temp)
+	}
+
+	fn persist(&self, temp: tempfile::NamedTempFile) -> Result<(), Error> {
 		temp.persist(&self.file).map_err(|err| self.failed(err.error))?;
 		// The rename is durable only once its directory is synced.
 		#[cfg(unix)]
-		std::fs::File::open(dir)
+		std::fs::File::open(self.dir())
 			.and_then(|dir| dir.sync_all())
 			.map_err(|err| self.failed(err))?;
 		Ok(())
@@ -257,6 +299,9 @@ mod tests {
 		let new = Grants::new(file.clone(), Path::new("/scenes/new.toml")).claim("Screen");
 		assert_eq!(new.get().unwrap().as_deref(), Some("a"));
 		assert_eq!(old.claim("Screen").get().unwrap(), None);
+		// A different show without grants takes that same name.
+		old.rename(Path::new("/scenes/new.toml")).unwrap();
+		assert_eq!(new.get().unwrap(), None);
 		// Nothing to move is no write.
 		Grants::new(file, Path::new("/scenes/none.toml"))
 			.rename(Path::new("/scenes/elsewhere.toml"))

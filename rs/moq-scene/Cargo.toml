@@ -76,6 +76,8 @@ moq-net = { workspace = true }
 # `render` is the compositor's whole input path: it turns every decoded or
 # captured frame into a texture on the studio's device.
 moq-video = { workspace = true, features = ["render"] }
+# Finish in-flight codec worker replies when a cue cancels playback.
+pollster = "1"
 serde = { workspace = true }
 serde_with = { workspace = true }
 # Replaces the grants file whole, created readable by its owner alone; also
@@ -85,7 +87,6 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
 toml = { workspace = true }
 tracing = { workspace = true }
-url = { workspace = true }
 # The compositor's device; moq-video's release, so its decoded textures share it.
 wgpu = { workspace = true }
 
@@ -134,7 +135,15 @@ windows-sys = { version = "0.61", optional = true, features = [
 wgpu = { workspace = true, features = ["metal"] }
 # A page's shared texture is an IOSurface, which reaches the studio only as a
 # Mach port, sent to a bootstrap service the studio checks in.
-objc2-metal = { version = "0.3", features = ["objc2-io-surface"], optional = true }
+objc2-metal = { version = "0.3", default-features = false, features = [
+    "std",
+    "MTLAllocation",
+    "MTLDevice",
+    "MTLPixelFormat",
+    "MTLResource",
+    "MTLTexture",
+    "objc2-io-surface",
+], optional = true }
 mach2 = { version = "0.6", optional = true }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std"], optional = true }
 objc2-io-surface = { version = "0.3", default-features = false, features = ["std", "IOSurfaceRef", "libc", "objc2-core-foundation"], optional = true }

@@ -155,8 +155,8 @@ While the scene has no layers and the picture is editable, it shows the quick
 start (on air, only on a scene open off air): one click on **Camera** (naming the camera it adds), **Screen**
 (on macOS before Screen Recording is allowed, it asks for that first), **Media** (an image or video file; its dialog lists only the types the studio shows, while a dropped file is
 checked by what it holds), or **Web / Text** (a web address, or a
-text to edit) adds the scene's first layer, and the picture becomes the scene. Anything dropped or
-pasted on the picture lands there too (see
+text to edit) adds the scene's first layer, and the picture becomes the scene. Builds without browser support show a direct **Text** card instead. The Screen card names the display it will add, or says **Pick a display** when the desktop chooser is required. Anything dropped or
+pasted on the picture lands there too when that input is supported (see
 [Dropping and pasting](#dropping-and-pasting)).
 
 The go-live sheet times the encoder again before you go live, and offers a
@@ -180,7 +180,8 @@ last live under the pointer, and:
 - **Export show copy…** saves the scenes as a scene file of its own, to share
   or keep under version control. In another folder, each file a source reads
   is named from the root, so the copy reads the same files. Its stream
-  settings stay with the show.
+  settings stay with the show. Choose another name if the destination is
+  open or already has a matching `.stream.toml` file.
 
 Each but the export ends the open show as quitting does (saving it, finishing
 a recording, and letting go of its relays, sources, and keys) before opening
@@ -355,7 +356,8 @@ uses it. A broadcast, such as a guest's, stays.
 - **File** opens the system's file dialog, and the file lands as a dropped
   one does (see [Dropping and pasting](#dropping-and-pasting)).
 - **Web page:** a web address adds the page, in a build with `cef` (others
-  say they cannot).
+  say they cannot). A bare public domain uses `https://`; a localhost, LAN,
+  private IP, or `.local` address uses `http://`.
 - **Text** adds a lower third to edit in the inspector at once; **Color** picks a color to
   add behind everything.
 - **Microphone:** each microphone, and [system audio](#system-audio), with a
@@ -405,13 +407,14 @@ or Backspace removes the selected layer, unless it or the picture is locked;
 undo brings it back.
 
 **Interact** passes the mouse and keyboard to the selected layer's web page
-alone, even where another layer is over it, while the picture says so; Escape
-or **Stop** ends it.
+alone, even where another layer is over it. Right-click the page in Layers
+to choose **Interact** even while the picture is locked. Escape or **Stop**
+ends it.
 
 The **inspector** stays on the right, so selecting or letting go of a layer
 never opens or closes it. With no layer selected, the **Inspector** tab shows
 how to select one. Select a layer on the picture or in Layers and the tab
-takes the layer's name. Its ×, Escape,
+takes the layer's name, shortened to leave room for ×. That button, Escape,
 or a click on the picture away from every layer lets go of it. It shows the
 essentials first:
 
@@ -900,9 +903,11 @@ bed, on the program clock, and its sound joins the audio scenes like any other
 source's. It reads MP4, regular or fragmented, MKV or WebM, MPEG-TS, and FLV, as
 moq's importers do, and fails to start on a codec this machine cannot decode.
 A video turned by its file, as a phone held upright records it, plays unturned.
-The whole file is read into memory, compressed, when the source starts, so it
-plays from its start at once and loops without reading the disk again. Keep it
-to short videos and music.
+Studio reads about two seconds ahead and rereads the file on each loop or
+restart. Keep the file available and unchanged while it plays. MP4 also keeps
+an index of sample locations and times in memory. The packet cache targets
+64 MiB per play. Studio reports an error if an MP4 sample exceeds 32 MiB or
+if it needs over 64 MiB of packets and metadata to start playback.
 
 ```toml
 [sources.intro]
@@ -968,18 +973,21 @@ It is the way to share a screen or window on a Wayland desktop, where the
 studio cannot list them itself. On a Wayland desktop, Add's **Screen** and
 **Window**, and the quick start's Screen, add one, named **Screen** or
 **Window**, instead of listing this machine's screens and windows; each adds
-a source of its own, with its own grant.
+a source of its own, with its own grant. The quick start's **Screen** works
+even while **Camera** is still looking for devices.
 
 The scene file records only that the source is picked, not what you picked,
 so it stays portable. What you picked is the portal's grant, kept per machine
 in `$XDG_STATE_HOME/moq-studio/portal.toml` (`~/.local/state` by default),
 readable by you alone, under the scene file's path and the source's name. So
 the source reopens without the picker, across restarts, on a desktop that
-keeps grants. The picker shows once again when the grant cannot be used: on
-another machine, after the scene file moves or the source is renamed, when
-the desktop refuses the grant, or after you stop sharing from the desktop,
-which revokes it. Cancelling the picker or stopping sharing fails the source
-until its **Reload**, in the inspector, asks again. Cut away first if the
+keeps grants. **Rename show** moves the show's own grants with it. New shows
+and exported copies start without grants, even at a path used before.
+The picker opens again on another machine, after you move the file outside
+Studio or rename the source, or if the desktop refuses the grant. Stopping
+sharing from the desktop revokes the grant. Cancelling the picker or stopping
+sharing fails the source until **Reload** in the inspector asks again.
+Cut away first if the
 last picture should leave program. It stays on air until a new picture
 arrives, even while the picker is open. Removing a source forgets its
 grant. Studios open at once share the file safely.
@@ -1019,6 +1027,11 @@ run instead, and the pane shows a field a flag sets as the flag's. Studio
 checks the join page URL, link lifetime, and key file readability supplied
 on the command line before opening a window. If the resulting room fails to
 load, the show still opens and Studio's Add says why under Guest.
+**Generate key** creates a scoped ES256 key in Studio's private app storage.
+The **Relay setup** block shows its public key and the relay's required
+`--listen-version moq-lite-07` setting. A guest can use **Check camera & mic**
+on the join page to choose devices and preview them before joining. The page
+also shows **Waiting for host…** until the return feed has video.
 
 - `--room` is a path under the relay's URL, here `show/guests` on the
   relay. The studio's own token must let it subscribe there. A guest's browser
@@ -1336,15 +1349,18 @@ sources since removed from the show, so check it before sharing the folder.
 The program publishes as two H.264 renditions, at the canvas size and at half
 of it, at the canvas frame rate, with the audio scene on program as Opus stereo audio,
 under the broadcast's path, while on air. A canvas under 360 lines has no
-half size. A show
-going out in both formats adds its portrait picture's renditions to the
+half size. Studio averages pixels in linear light for the half-size picture
+so fine details like thin text and borders keep their brightness.
+A show going out in both formats adds its portrait picture's renditions to the
 program's broadcast, at the canvas turned and half of it, beside the
 landscape ones and sharing their audio. The catalog ranks them below the
 landscape ones (`preference` -1): a player with a screen first keeps the
 renditions shaped like it, and one without, such as a recorder or a restream,
 takes landscape. GO LIVE's checks time the encoder and size the connection for both.
 Timestamps come from the studio's own clock, so a source that stalls repeats
-its last picture instead of holding up the stream.
+its last picture instead of holding up the stream. If the audio clock jumps
+by more than 200 ms, for example when the computer wakes, Studio
+leaves a gap in the stream and recording so audio resumes in sync with video.
 
 Each rendition follows its share of the lowest bandwidth estimate among the
 relay connections serving it: a closing uplink lowers its bitrate at once, and
@@ -1587,7 +1603,10 @@ memory. A warning names the affected program or recorded scene.
   pulls video. The capacity estimate alone cannot tell you how much room
   is left on the link.
 - **Tracks** shows each program track's bandwidth grant, bitrate, and frame
-  rate. A rendition is off when its grant cannot fund it.
+  rate. While someone watches a picture, Health names any rendition the
+  uplink has turned off or the only remaining size if its grant falls below
+  the encoder's minimum. It waits a full second to confirm the shortfall
+  and holds off while the initial grant climbs.
 - **Sources** groups local tracks by source. They do not count toward the
   outgoing media rate. Still images and colors carry no media to grade.
 - **Encoders** shows open sessions, frame counts, timings, and drops.

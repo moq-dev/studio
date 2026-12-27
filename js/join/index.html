@@ -17,6 +17,19 @@
 
 		<section id="ready" hidden>
 			<p>You are joining as <b id="name"></b>. The host sees your camera, microphone, and any screen you share.</p>
+			<div id="greenroom" hidden>
+				<video id="greenroom-preview" autoplay muted playsinline></video>
+				<div class="selectors">
+					<label>Camera <select id="camera-device"></select></label>
+					<label>Microphone <select id="microphone-device"></select></label>
+				</div>
+				<label>Microphone level <meter id="microphone-level" min="0" max="1" value="0"></meter></label>
+				<div class="controls">
+					<button id="ready-camera" type="button" aria-pressed="true">Camera</button>
+					<button id="ready-microphone" type="button" aria-pressed="true">Microphone</button>
+				</div>
+			</div>
+			<button id="check-media" type="button">Check camera &amp; mic</button>
 			<button id="join" type="button">Join</button>
 		</section>
 
@@ -27,7 +40,7 @@
 				<button id="retry-camera" type="button" hidden>Retry camera</button>
 				<button id="retry-screen" type="button" hidden>Retry screen</button>
 			</div>
-			<canvas id="show"></canvas>
+			<div class="show-wrap"><canvas id="show"></canvas><p id="waiting">Waiting for host…</p></div>
 			<p class="hint">The show, without your own voice. Wear headphones, so it does not reach your microphone.</p>
 			<canvas id="preview"></canvas>
 			<div class="controls">

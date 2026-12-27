@@ -44,7 +44,16 @@ async fn simulcast_rungs_keep_bt709_color() {
 			dimension: wgpu::TextureDimension::D2,
 			format: moq_scene::FORMAT,
 			usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-			view_formats: &[],
+			view_formats: if gpu
+				.adapter
+				.get_downlevel_capabilities()
+				.flags
+				.contains(wgpu::DownlevelFlags::VIEW_FORMATS)
+			{
+				&[wgpu::TextureFormat::Rgba8UnormSrgb]
+			} else {
+				&[]
+			},
 		});
 		gpu.queue.write_texture(
 			texture.as_image_copy(),

@@ -123,6 +123,8 @@ struct Shared {
 	/// Wake a stalled receiver on callback failure without keeping the
 	/// channel open after the camera drops.
 	wake: Weak<mpsc::Sender<Work>>,
+	/// Wakes the window when opening or the backend fails off-thread.
+	repaint: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Shared {
@@ -133,6 +135,15 @@ impl Shared {
 			&& let Some(work) = self.wake.upgrade()
 		{
 			let _ = work.send(Work::Failed);
+		}
+		if let Some(repaint) = &self.repaint {
+			repaint();
+		}
+	}
+
+	fn opened(&self) {
+		if let Some(repaint) = &self.repaint {
+			repaint();
 		}
 	}
 
@@ -237,7 +248,12 @@ impl Camera {
 	/// on the UI's thread. Until it has, [`Status::backend`] is empty; a
 	/// machine with no way to publish a camera reports why each backend
 	/// refused in [`Status::error`].
-	pub fn open(device: &wgpu::Device, queue: &wgpu::Queue, canvas: Canvas) -> anyhow::Result<Self> {
+	pub fn open(
+		device: &wgpu::Device,
+		queue: &wgpu::Queue,
+		canvas: Canvas,
+		repaint: Arc<dyn Fn() + Send + Sync>,
+	) -> anyhow::Result<Self> {
 		let readback = Readback::new(device, queue, size(canvas))?;
 		#[cfg(target_os = "macos")]
 		let texture_pool = TexturePool::new(device, canvas);
@@ -245,6 +261,7 @@ impl Camera {
 		let work = Arc::new(work);
 		let shared = Arc::new(Shared {
 			wake: Arc::downgrade(&work),
+			repaint: Some(repaint),
 			..Default::default()
 		});
 		let ended = Arc::new(Ended::default());
@@ -439,6 +456,7 @@ fn open(
 	let (sink, backend, id) = backend(size(canvas), canvas.framerate, shared, device, queue)?;
 	tracing::info!(%backend, "virtual camera on");
 	*shared.opened.lock().unwrap() = Opened { backend, id, canvas };
+	shared.opened();
 	Ok(sink)
 }
 

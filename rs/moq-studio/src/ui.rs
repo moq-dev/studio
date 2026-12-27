@@ -41,6 +41,7 @@ mod live;
 mod mixer;
 mod mods;
 mod palette;
+pub(crate) mod repaint;
 mod settings;
 mod shell;
 mod shows;
@@ -300,6 +301,7 @@ impl Studio {
 			dialing: None,
 			stream_form: None,
 			guests_form: None,
+			guest_key_confirmation: false,
 			typing: false,
 			saving: None,
 			saved: None,
@@ -330,6 +332,7 @@ impl Studio {
 			staged: false,
 			thumbnails: BTreeMap::new(),
 			thumbnails_shown: BTreeSet::new(),
+			thumbnails_sent: BTreeSet::new(),
 			bound: BTreeMap::new(),
 			guest: String::new(),
 			shown: None,
@@ -464,29 +467,35 @@ impl Studio {
 	}
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "capture")))]
 impl Studio {
-	/// Turn to `page`, as its button in the title bar would.
-	pub(crate) fn turn(&mut self, page: Page) {
-		self.panels.page = page;
-	}
-
 	/// The page shown, and the Settings pane open, if any.
-	#[cfg(test)]
 	pub(crate) fn shown(&self) -> (Page, Option<Setting>) {
 		(self.panels.page, self.panels.setting)
 	}
 
 	/// Close Settings, as its close button would.
-	#[cfg(test)]
 	pub(crate) fn close_settings(&mut self) {
 		self.panels.close_settings();
 	}
 
 	/// Whether what is called `name` was sought and drawn lit.
-	#[cfg(test)]
 	pub(crate) fn lit(ctx: &egui::Context, name: &str) -> bool {
 		settings::lit(ctx, name)
+	}
+
+	/// The canvas a file dropped outside the picture would land on.
+	pub(crate) fn drop_canvas(&self) -> Canvas {
+		let state = self.panels.engine.state.lock().unwrap();
+		self.panels.landing(&state, None).unwrap().canvas
+	}
+}
+
+#[cfg(test)]
+impl Studio {
+	/// Turn to `page`, as its button in the title bar would.
+	pub(crate) fn turn(&mut self, page: Page) {
+		self.panels.page = page;
 	}
 
 	/// Lock the picture against edits, or unlock it, as the title bar's
@@ -526,12 +535,6 @@ impl Studio {
 		self.panels.format = format;
 	}
 
-	/// The canvas a file dropped outside the picture would land on.
-	pub(crate) fn drop_canvas(&self) -> Canvas {
-		let state = self.panels.engine.state.lock().unwrap();
-		self.panels.landing(&state, None).unwrap().canvas
-	}
-
 	/// Turn to MIX in `view`, with the strip of the sound called `opened`
 	/// open, as clicking its name would.
 	pub(crate) fn mix(&mut self, view: mixer::View, opened: Option<&str>) {
@@ -545,6 +548,15 @@ impl Studio {
 		self.panels.devices.listing = Some(listing);
 		self.panels.devices.pending = None;
 		self.panels.devices.fixed = true;
+	}
+
+	/// Wayland's system picker before any listing has returned.
+	pub(crate) fn seed_system_picker(&mut self) {
+		self.panels.devices = Devices {
+			fixed: true,
+			system_picker: true,
+			..Default::default()
+		};
 	}
 
 	/// Land the file at `path` on the picture, as the Media card's dialog
@@ -648,6 +660,15 @@ impl Studio {
 	/// Take up what this user picked last time, and start hearing the keys
 	/// they bound. Called from the window's thread, which `window` is.
 	pub fn load(&mut self, window: hotkeys::Window<'_>) {
+		let ctx = window.ctx.clone();
+		self.panels
+			.engine
+			.set_repaint_callback(Arc::new(move || ctx.request_repaint()));
+		let ctx = window.ctx.clone();
+		self.panels
+			.engine
+			.set_frame_repaint_callback(Arc::new(move || ctx.request_repaint_after(repaint::FRAME_PERIOD)));
+		self.panels.engine.set_repaint_visible(true);
 		let mut bindings = Bindings::new();
 		if let Some(storage) = window.frame.storage() {
 			let panels = &mut self.panels;
@@ -684,6 +705,22 @@ impl Studio {
 
 	/// Run before each frame, and while the window is hidden, when `ui` is not.
 	pub fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+		let visible = ctx.input(|input| repaint::viewport_visible(input.viewport()));
+		self.panels.engine.set_repaint_visible(visible);
+		// Every page keeps the live scene pads and sound strip around the
+		// middle, and Settings and MODS leave those pictures visible too.
+		// Keep their frame-driven updates capped at 60 Hz whenever the window
+		// itself is visible.
+		self.panels.engine.set_frame_repaint(visible);
+		if visible && self.panels.setting.is_none() && self.panels.page == Page::Studio {
+			ctx.request_repaint_after(repaint::AUDIO_PERIOD);
+		} else if visible
+			&& self.panels.setting == Some(Setting::Destinations)
+			&& self.panels.engine.state.lock().unwrap().camera().is_some()
+		{
+			// Camera counters in live Settings are useful at a slow cadence.
+			ctx.request_repaint_after(repaint::COUNTER_PERIOD);
+		}
 		// A wait for a key ends once the operator leaves the window, such as
 		// for a game, so the hotkeys are not held off while they play.
 		let left = ctx.input(|input| {
@@ -740,9 +777,12 @@ impl Studio {
 			}
 		}
 		// A thumbnail nothing shows is not drawn, until it is again.
-		let shown = panels.thumbnails_shown.iter().cloned();
-		let shown = shown.map(|thumbnail| (thumbnail, moq_scene::Detail::default()));
-		panels.engine.state.lock().unwrap().compositor.set_thumbnails(shown);
+		if repaint::thumbnail_set_changed(&panels.thumbnails_sent, &panels.thumbnails_shown) {
+			let shown = panels.thumbnails_shown.iter().cloned();
+			let shown = shown.map(|thumbnail| (thumbnail, moq_scene::Detail::default()));
+			panels.engine.state.lock().unwrap().compositor.set_thumbnails(shown);
+			panels.thumbnails_sent.clone_from(&panels.thumbnails_shown);
+		}
 	}
 }
 
@@ -868,6 +908,8 @@ struct Panels {
 	stream_form: Option<live::Form>,
 	/// The Guests pane's form, holding edits until they save.
 	guests_form: Option<settings::GuestForm>,
+	/// Whether generating over an existing room key needs confirmation.
+	guest_key_confirmation: bool,
 	/// Whether a field of the Settings pane shown had the keyboard last
 	/// frame, which holds its edits from saving.
 	typing: bool,
@@ -933,6 +975,8 @@ struct Panels {
 	thumbnails: BTreeMap<Thumbnail, Registered>,
 	/// The thumbnails this frame shows, which the compositor draws from now on.
 	thumbnails_shown: BTreeSet<Thumbnail>,
+	/// The active thumbnail set sent to the compositor last frame.
+	thumbnails_sent: BTreeSet<Thumbnail>,
 	/// The page `interact` holds state for under each name, so one stopped or
 	/// restarted under it, as an edit does, is forgotten.
 	bound: BTreeMap<String, moq_scene::browser::Page>,
@@ -1989,7 +2033,7 @@ const REACH: f32 = 8.0;
 
 /// Where the visible layers of `scene` and the always-on-top ones show
 /// excluding `dragged`. A layer dragged in an
-/// off-air scene still snaps to the always-on-top ones because its preview
+/// off-air scene still snaps to the always-on-top ones because its off-air stage
 /// draws them as the program will.
 fn others(state: &State, scene: Option<SceneId>, dragged: Id, format: Format) -> Vec<Rect> {
 	let layers = scene.map(LayerId::Scene).into_iter().chain([LayerId::Top]);
@@ -2278,15 +2322,21 @@ struct Devices {
 	again: bool,
 	/// A listing a test seeded, which [`Self::start`] keeps.
 	fixed: bool,
+	/// Whether a test-seeded listing should use Wayland's system picker.
+	system_picker: bool,
 	/// Whether the user had macOS asked for Screen Recording since launch.
 	asked: bool,
 }
 
 impl Devices {
 	/// Whether screens and windows are picked in the system's picker here,
-	/// never for a listing a test seeded.
+	/// honoring the fixture when a test seeds one.
 	fn system(&self) -> bool {
-		!self.fixed && devices::system_picker()
+		if self.fixed {
+			self.system_picker
+		} else {
+			devices::system_picker()
+		}
 	}
 
 	/// The button that gets back `privacy`, and why it is needed, while macOS
@@ -2328,7 +2378,7 @@ impl Devices {
 	fn refresh(&mut self, runtime: &tokio::runtime::Handle, ask: bool) -> std::io::Result<()> {
 		let (send, recv) = std::sync::mpsc::channel();
 		// The capture backends' listing futures are `!Send` on macOS, as their
-		// capture futures are (which is why each source runs on its own thread),
+		// capture futures are (which is why each device gets its own thread),
 		// so poll the listing on a thread rather than spawn it. Not the runtime's
 		// blocking pool, which dropping the runtime waits out, so a listing stuck
 		// on a permission prompt cannot hold the studio open once it closes.

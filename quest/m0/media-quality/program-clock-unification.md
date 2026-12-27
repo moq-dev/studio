@@ -74,5 +74,4 @@ Validation: `just ci` passes.
 
 ## Related
 
-- [Bound audio bus advance per tick and skip cleanly across host sleep jumps](/quest/m0/resilience/bounded-audio-clock-advance.md) - skips `bus::Driver` cleanly across suspend jumps
 - [Play broadcast audio through moq_audio::playout](/quest/m0/audio-playout.md) - relies on `bus::Driver` staying sample-exact from `start: Instant`

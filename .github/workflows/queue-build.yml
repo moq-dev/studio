@@ -12,7 +12,7 @@ jobs:
     # Runner groups authorize the callee. Check the caller before taking a runner.
     if: >-
       github.repository == 'moq-dev/studio' &&
-      github.event_name == 'push' && github.ref_protected &&
+      github.event_name == 'push' && !github.event.deleted && github.ref_protected &&
       github.ref == 'refs/heads/quest-queue/main/candidate'
     runs-on: [self-hosted, public-linux-arm64]
     timeout-minutes: 60
@@ -26,24 +26,18 @@ jobs:
       GIT_CONFIG_KEY_0: maintenance.auto
       GIT_CONFIG_VALUE_0: false
     steps:
-      # Actions expressions ignore case. Git ref names are case-sensitive.
-      - run: test "$GITHUB_REF" = refs/heads/quest-queue/main/candidate
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: kixel-ai/quest/.github/actions/queue-run@3b2b794acdf7fab9ae98b8d602ea04fc1b34f95d # v0.39.37
         with:
-          persist-credentials: false
-          submodules: true
-          fetch-depth: 0
-      - name: Check a changed moq pin against upstream main
-        run: |
-          base=$(git merge-base origin/main HEAD)
-          before=$(git rev-parse "$base:moq")
-          after=$(git rev-parse HEAD:moq)
-          if [ "$before" != "$after" ]; then
-            sh/check-moq-main.sh
-          fi
-      - run: mbx setup --yes
-      # Root the shell and CEF across the runner's store collections.
-      - run: |
-          profiles="${XDG_CACHE_HOME:-$HOME/.cache}/nix-profiles"
-          mkdir -p "$profiles"
-          nix develop --profile "$profiles/studio-devshell" --command just ci
+          submodules: "true"
+          fetch-depth: "0"
+          command: |
+            base=$(git merge-base origin/main HEAD)
+            before=$(git rev-parse "$base:moq")
+            after=$(git rev-parse HEAD:moq)
+            if [ "$before" != "$after" ]; then
+              sh/check-moq-main.sh
+            fi
+            # Root the shell and CEF across the runner's store collections.
+            profiles="${XDG_CACHE_HOME:-$HOME/.cache}/nix-profiles"
+            mkdir -p "$profiles"
+            exec nix develop --profile "$profiles/studio-devshell" --command just ci

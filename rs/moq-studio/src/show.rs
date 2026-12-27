@@ -62,6 +62,8 @@ pub struct Opener {
 	pub client: moq_tokio::connect::Config,
 	pub quic: moq_tokio::quic::Config,
 	pub credentials: stream::Credentials,
+	/// Whether the opened engine has a native window to protect.
+	pub windowed: bool,
 }
 
 impl Opener {
@@ -119,6 +121,7 @@ impl Opener {
 			gpu: self.gpu.clone(),
 			recordings: stream.recordings(),
 			sessions: Default::default(),
+			windowed: self.windowed,
 		};
 		let engine = Engine::start(launch, autosave, collection).await?;
 		Ok((engine, stream))
@@ -220,8 +223,11 @@ fn make(new: New, collection: &Collection) -> anyhow::Result<Made> {
 		// What a link there names, which a write makes and an undo removes,
 		// leaving the link.
 		let file = autosave::resolve(&path)?;
-		let new = autosave::write_new(&path, &text).with_context(|| format!("writing {}", path.display()))?;
-		anyhow::ensure!(new, "another program made {} meanwhile", path.display());
+		engine::replace_scene(&path, || {
+			let new = autosave::write_new(&path, &text).with_context(|| format!("writing {}", path.display()))?;
+			anyhow::ensure!(new, "another program made {} meanwhile", path.display());
+			Ok(())
+		})?;
 		made.wrote.push((file, None, text));
 		Ok(())
 	})();
@@ -416,30 +422,23 @@ pub fn rename(path: &Path, name: &str) -> anyhow::Result<PathBuf> {
 	let key = engine::grant_key(path).with_context(|| format!("reading {}", path.display()))?;
 
 	let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-	for (from, to) in files(path).into_iter().zip(files(&to)) {
-		let result = exists(&from).and_then(|there| match there {
-			true => std::fs::rename(&from, &to)
-				.map(|()| true)
-				.with_context(|| format!("renaming {}", from.display())),
-			false => Ok(false),
-		});
-		match result {
-			Ok(true) => moved.push((from, to)),
-			Ok(false) => {}
-			Err(err) => {
-				for (from, to) in moved.into_iter().rev() {
-					if let Err(err) = std::fs::rename(&to, &from) {
-						tracing::error!(%err, from = %to.display(), to = %from.display(), "cannot put a show's file back");
-					}
-				}
-				return Err(err);
+	let result = (|| {
+		for (from, to) in files(path).into_iter().zip(files(&to)) {
+			if exists(&from)? {
+				std::fs::rename(&from, &to).with_context(|| format!("renaming {}", from.display()))?;
+				moved.push((from, to));
 			}
 		}
-	}
-	// The picker asks again for each screen without them, which is no reason
-	// to undo the rename.
-	if let Err(err) = engine::move_grants(&key, &to) {
-		tracing::warn!(error = format!("{err:#}"), "cannot keep the screens' grants");
+		// Without this, opening the renamed show could restore a different screen.
+		engine::move_grants(&key, &to)
+	})();
+	if let Err(err) = result {
+		for (from, to) in moved.into_iter().rev() {
+			if let Err(err) = std::fs::rename(&to, &from) {
+				tracing::error!(%err, from = %to.display(), to = %from.display(), "cannot put a show's file back");
+			}
+		}
+		return Err(err);
 	}
 	Ok(to)
 }
@@ -501,20 +500,29 @@ pub fn export(collection: &Collection, path: &Path, to: &Path) -> anyhow::Result
 		std::path::absolute(dir.unwrap_or(Path::new(".")))
 	};
 	let dir = parent(path)?;
+	let _lock = inuse::take(to)?
+		.with_context(|| format!("{} is open in another window; close it there first", to.display()))?;
 	// Opened as `to`, it reads beside the link; the file the write lands in,
 	// through any links, may be read where it is. Beside the show both ways,
 	// its paths hold as they are.
 	let mut beside = true;
-	for to in [to.to_path_buf(), autosave::resolve(to)?] {
-		beside &= same_file::is_same_file(&dir, parent(&to)?).unwrap_or(false);
+	for file in [&to_absolute, &landing] {
+		let settings = stream::path(file);
+		anyhow::ensure!(
+			!occupied(&settings)?,
+			"{} already has stream settings. Choose another name for the copy",
+			file.display()
+		);
+		beside &= same_file::is_same_file(&dir, parent(file)?).unwrap_or(false);
 	}
 	let mut copy = collection.clone();
 	if !beside {
 		copy.root(&dir);
 	}
 	let text = copy.to_toml()?;
-	autosave::write_file(to, &text).with_context(|| format!("writing {}", to.display()))?;
-	Ok(())
+	engine::replace_scene(to, || {
+		autosave::write_file(to, &text).with_context(|| format!("writing {}", to.display()))
+	})
 }
 
 /// Follow broadcast sources and guests through `stream`'s
@@ -549,6 +557,9 @@ pub fn follow(engine: &Engine, stream: &Stream) -> bool {
 	engine.watch(&relays);
 	!failed
 }
+
+#[cfg(test)]
+mod test;
 
 #[cfg(test)]
 mod tests {
