@@ -1396,9 +1396,10 @@ remains in the recordings folder and Health shows its path and failure reason.
 A recording with no media is removed. Clean shutdown flushes and syncs the file.
 
 The program video encoder is shared by the live stream and a local recording.
-Going live or ending a stream does not interrupt an active recording. The live
-and recording audio tracks are encoded independently, so a recording with a
-different audio scene gets its own Opus mix without changing the stream.
+Going live or ending a stream does not interrupt an active recording. When the
+live and recording audio scenes match, their tracks share one Opus encode. A
+recording with a different audio scene gets its own Opus mix without changing
+the stream.
 
 Per-source recording and local per-source H.264 or Opus tracks are removed.
 Sources still feed the compositor and audio scenes, while only the program is

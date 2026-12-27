@@ -22,6 +22,25 @@ pub(crate) const QUITTING: &str = "the studio is quitting";
 /// landscape ones, the show's main format, as a secondary orientation ranks.
 const PORTRAIT_PREFERENCE: i32 = -1;
 
+/// The one audio rendition shared by the private recording and live program.
+const AUDIO_TRACK: &str = "audio";
+
+/// Copy already encoded Opus packets from the private recording track into the
+/// live track without decoding or re-encoding them.
+async fn copy_audio(
+	source: &mut moq_net::track::Subscriber,
+	importer: &mut moq_mux::codec::opus::Import,
+) -> anyhow::Result<()> {
+	while let Some(mut group) = source.recv_group().await.context("reading private audio")? {
+		while let Some(frame) = group.read_frame().await.context("reading private audio frame")? {
+			importer
+				.decode(frame.payload, Some(frame.timestamp))
+				.context("publishing live audio")?;
+		}
+	}
+	Ok(())
+}
+
 /// Where the program goes live.
 #[derive(Clone)]
 pub struct Destination {
@@ -151,7 +170,7 @@ pub(super) struct LiftScope {
 }
 
 impl LiftScope {
-	#[cfg(feature = "pipewire")]
+	#[cfg(any(feature = "pipewire", test))]
 	pub(super) async fn open(renditions: Renditions, canvas: Canvas) -> anyhow::Result<Self> {
 		let stats = renditions.stats.clone();
 		let main = Line::open(renditions, canvas).await;
@@ -232,6 +251,7 @@ pub(super) struct Shared {
 	broadcast: moq_net::broadcast::Producer,
 	catalog: moq_scene::publish::Catalog,
 	id: u64,
+	priority: i8,
 	gate: Gate,
 	on_demand: bool,
 	enabled: bool,
@@ -252,7 +272,7 @@ impl Shared {
 		let reserved = self.catalog.reserve().with_interval(config.effective_join());
 		let suffix = moq_scene::publish::suffix(&control.video.codec)?;
 		let info = reserved
-			.track_info(hang::catalog::PRIORITY.video)
+			.track_info(self.priority)
 			.with_refresh(moq_net::track::Refresh::default().with_ratio(ladder::REFRESH));
 		let track = self.broadcast.unique_track(suffix, info);
 		let producer = moq_video::encode::Publisher::new(track.clone(), reserved, control.video.clone())?;
@@ -323,8 +343,17 @@ impl Shared {
 		// Idle means that no viewer is reading yet. Keep the rendition listed so
 		// the first viewer can select it. Disable it only when the grant makes it
 		// unusable and viewers should move to the half-size rung.
-		let enabled = step != Step::Disabled;
-		let cut = matches!(step, Step::Encode(_)) && !self.enabled;
+		let enabled = match (recording, step) {
+			// The private encoder stays at full quality while recording. Do not
+			// expose that rendition when its live grant cannot fund the same
+			// ceiling, since the relay would otherwise receive an over-rate track.
+			(true, Step::Encode(rate)) => {
+				rate >= ladder::ceiling(self.control.config.size(), self.control.config.framerate)
+			}
+			(_, Step::Disabled) => false,
+			_ => true,
+		};
+		let cut = enabled && !self.enabled && matches!(step, Step::Encode(_));
 		if enabled != self.enabled || cut {
 			if let Err(err) = self.control.send(EncoderCommand::SetOutput {
 				id: self.id,
@@ -382,10 +411,10 @@ impl Lines {
 	pub fn end(self) -> Ending {
 		let stats = self.main.renditions.stats.clone();
 		let mut main = self.main.end();
-		if let Some(shared) = self.shared {
-			if let Some(detached) = shared.end(&stats) {
-				main.detached.push(detached);
-			}
+		if let Some(shared) = self.shared
+			&& let Some(detached) = shared.end(&stats)
+		{
+			main.detached.push(detached);
 		}
 		let mut ended = vec![main];
 		ended.extend(self.portrait.map(Line::end));
@@ -675,6 +704,7 @@ impl Engine {
 			))
 			.with_refresh(moq_net::track::Refresh::default().with_ratio(ladder::REFRESH));
 		let full_track = broadcast.unique_track(full_suffix, full_info);
+		let full_priority = full_track.info().priority;
 		let full_producer = moq_video::encode::Publisher::new(full_track.clone(), full_reserved, full_video)?;
 		let full_ceiling = ladder::ceiling(full.config.size(), full.config.framerate);
 		let half_ceiling = half
@@ -694,9 +724,42 @@ impl Engine {
 
 		let (input, options) = audio_options();
 		let rate = input.sample_rate;
-		let mut audio = moq_audio::encode::Producer::new(&broadcast, catalog.clone(), input, &options)?;
-		let audio_grant = bandwidth.reserve(&audio.demand(), AUDIO_BITRATE);
-		let audio_track = audio.track_name().to_string();
+		let channels = input.layout.channels();
+		let same_audio = {
+			let state = self.state.lock().unwrap();
+			state
+				.collection
+				.program_audio()
+				.zip(state.collection.recorded_audio())
+				.is_some_and(|(program, recorded)| program == recorded)
+		};
+		let (audio, fanout, audio_track, audio_grant) = if same_audio {
+			// The recording encoder already publishes Opus packets for this mix.
+			// Subscribe locally and import those packets into the live track so a
+			// matching program and recording scene share one encoder.
+			let source = self
+				.program
+				.recording
+				.broadcast()
+				.consume()
+				.track(AUDIO_TRACK)?
+				.subscribe(None)
+				.await?;
+			let reserved_audio = catalog.reserve();
+			let track = broadcast
+				.create_track(AUDIO_TRACK, reserved_audio.track_info(hang::catalog::PRIORITY.audio))
+				.ok_or_else(|| anyhow::anyhow!("the live audio track already exists"))?;
+			let config = moq_mux::codec::opus::Config::new(rate, channels).into();
+			let importer = moq_mux::codec::opus::Import::new(track, reserved_audio, config)?;
+			let audio_track = importer.name().to_string();
+			let audio_grant = bandwidth.reserve(&importer.demand(), AUDIO_BITRATE);
+			(None, Some((source, importer)), audio_track, audio_grant)
+		} else {
+			let audio = moq_audio::encode::Producer::new(&broadcast, catalog.clone(), input, &options)?;
+			let audio_grant = bandwidth.reserve(&audio.demand(), AUDIO_BITRATE);
+			let audio_track = audio.track_name().to_string();
+			(Some(audio), None, audio_track, audio_grant)
+		};
 		scope.register_audio(audio_track.clone(), audio_grant.consume());
 		drop(reserved);
 		if self.state.lock().unwrap().compositor.canvas() != canvas {
@@ -707,7 +770,6 @@ impl Engine {
 		// opening the private encoder fails, ending the half-size line and
 		// dropping the live producer leaves no forced encoder behind.
 		let private = self.program.recording_video.clone();
-		private.set_forced(!on_demand);
 		let control = match private.control() {
 			Some(control) => control,
 			None => {
@@ -734,6 +796,7 @@ impl Engine {
 			broadcast: broadcast.clone(),
 			catalog: catalog.clone(),
 			id,
+			priority: full_priority,
 			gate: full_gate,
 			on_demand,
 			enabled: false,
@@ -742,6 +805,7 @@ impl Engine {
 			bitrate: None,
 		};
 		scope.shared = Some(shared);
+		self.program.recording_video.set_forced(!on_demand);
 		if let Err(err) = control.send(EncoderCommand::Attach {
 			id,
 			producer: Box::new(full_producer),
@@ -764,9 +828,7 @@ impl Engine {
 			true => Err(anyhow::anyhow!(QUITTING)),
 			false => publication.announce().context("cannot announce the broadcast"),
 		};
-		if let Err(err) = announced {
-			return Err(err);
-		}
+		announced?;
 		#[cfg(test)]
 		self.reached(Stage::Announced);
 
@@ -783,17 +845,32 @@ impl Engine {
 		let (audio_stop, stopped) = tokio::sync::oneshot::channel::<()>();
 		let (stats, epoch) = (self.stats.clone(), self.program.epoch);
 		scope.audio = Some(tokio::spawn(async move {
-			let encoded = tokio::select! {
-				encoded = mix::encode(&mut follow, &mut audio, epoch, rate) => encoded,
-				_ = stopped => Ok(()),
-			};
-			match encoded {
-				// Fails only once the broadcast closed, which ended the track.
-				Ok(()) => drop(audio.finish()),
-				Err(err) => {
-					stats.fail_audio(format!("{err:#}"));
-					// Dropped unfinished: nothing can attach the failure to the track.
-					drop(audio);
+			if let Some((mut source, mut importer)) = fanout {
+				let copied = tokio::select! {
+					copied = copy_audio(&mut source, &mut importer) => copied,
+					_ = stopped => Ok(()),
+				};
+				match copied {
+					Ok(()) => drop(importer.finish()),
+					Err(err) => {
+						stats.fail_audio(format!("{err:#}"));
+						drop(importer);
+					}
+				}
+			} else {
+				let mut audio = audio.expect("the independent audio encoder");
+				let encoded = tokio::select! {
+					encoded = mix::encode(&mut follow, &mut audio, epoch, rate) => encoded,
+					_ = stopped => Ok(()),
+				};
+				match encoded {
+					// Fails only once the broadcast closed, which ended the track.
+					Ok(()) => drop(audio.finish()),
+					Err(err) => {
+						stats.fail_audio(format!("{err:#}"));
+						// Dropped unfinished: nothing can attach the failure to the track.
+						drop(audio);
+					}
 				}
 			}
 		}));

@@ -1457,7 +1457,7 @@ impl Engine {
 						heard: heard(name),
 					};
 					// A stalled source is reported so, as its layer's row says.
-					if !reach.any() || state.stalled(name, now).is_some() {
+					if !reach.any() || state.picture_stalled(name, now) {
 						return None;
 					}
 					// A picture that fails to draw fails the source as the Sources panel shows it.
@@ -1553,6 +1553,7 @@ impl Engine {
 		let mut retired: Vec<Ended> = Vec::new();
 		// The encoders of the stream on air.
 		let mut air: Option<air::Lines> = None;
+		let mut recording_was_active = false;
 
 		loop {
 			let tick = clock.tick().await;
@@ -1648,13 +1649,11 @@ impl Engine {
 				framerate = canvas.framerate;
 				clock = program_clock(tick.saturating_add(period(framerate)), framerate);
 			}
-			if self
-				.recorder
-				.status()
-				.is_some_and(|status| !status.done && recording.renditions.control().is_none())
-			{
+			let recording_active = self.recorder.status().is_some_and(|status| !status.done);
+			if recording_active && !recording_was_active && recording.renditions.control().is_none() {
 				recording.renditions.request_retry();
 			}
+			recording_was_active = recording_active;
 			recording.feed(Some(&program), canvas, timestamp);
 			if let Some(air) = &mut air {
 				air.feed_shared();
@@ -1900,6 +1899,7 @@ enum EncoderCommand {
 #[derive(Clone)]
 struct EncoderControl {
 	sender: mpsc::Sender<EncoderCommand>,
+	wake: MailboxSender,
 	generation: u64,
 	config: moq_video::encode::Config,
 	video: hang::catalog::VideoConfig,
@@ -1914,7 +1914,9 @@ impl EncoderControl {
 	fn send(&self, command: EncoderCommand) -> anyhow::Result<()> {
 		self.sender
 			.send(command)
-			.map_err(|_| anyhow::anyhow!("the program encoder stopped"))
+			.map_err(|_| anyhow::anyhow!("the program encoder stopped"))?;
+		let _ = self.wake.send(Video::Skip(Step::Idle));
+		Ok(())
 	}
 }
 
@@ -2094,6 +2096,7 @@ impl Renditions {
 				let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
 				let control = EncoderControl {
 					sender,
+					wake: frames.clone(),
 					generation,
 					config: config.clone(),
 					video: control_video,
@@ -2134,7 +2137,12 @@ impl Renditions {
 		if let Some(opened) = opened {
 			let _ = opened.send(Ok(()));
 		}
-		Ok((Ladder { rungs: started.finish() }, open))
+		Ok((
+			Ladder {
+				rungs: started.finish(),
+			},
+			open,
+		))
 	}
 }
 
@@ -2321,6 +2329,10 @@ impl Line {
 		if drawn != self.canvas {
 			self.canvas = drawn;
 			self.settled = false;
+			if renditions.record {
+				renditions.control.lock().unwrap().take();
+				renditions.request_retry();
+			}
 			// Ended before the next open, so the two never hold encode sessions
 			// at once.
 			self.ending
@@ -2521,6 +2533,7 @@ struct StartGuard {
 	rungs: Vec<Rung>,
 	stats: Arc<Stats>,
 	control: Arc<Mutex<Option<EncoderControl>>>,
+	armed: bool,
 }
 
 impl StartGuard {
@@ -2529,16 +2542,21 @@ impl StartGuard {
 			rungs: Vec::new(),
 			stats,
 			control,
+			armed: true,
 		}
 	}
 
 	fn finish(mut self) -> Vec<Rung> {
+		self.armed = false;
 		std::mem::take(&mut self.rungs)
 	}
 }
 
 impl Drop for StartGuard {
 	fn drop(&mut self) {
+		if !self.armed {
+			return;
+		}
 		self.control.lock().unwrap().take();
 		for rung in self.rungs.drain(..) {
 			if let Some(grant) = rung.grant {
@@ -2629,6 +2647,7 @@ struct Mailbox {
 	consumer_gone: bool,
 }
 
+#[derive(Clone)]
 struct MailboxSender {
 	shared: Arc<(Mutex<Mailbox>, Condvar)>,
 }
@@ -2964,7 +2983,7 @@ fn handle_encoder_command(encoder: &mut Encoder, command: EncoderCommand) {
 				tracing::warn!(output = id, %err, "cannot detach shared video output");
 			}
 			if let Some(done) = done {
-				let result = flushed.and(detached).map_err(|err| anyhow::Error::from(err));
+				let result = flushed.and(detached).map_err(anyhow::Error::from);
 				let _ = done.send(result);
 			}
 		}
@@ -3159,11 +3178,9 @@ pub(crate) mod tests {
 	#[path = "color_test.rs"]
 	mod color_test;
 
-	#[cfg(feature = "pipewire")]
 	#[path = "lift_test.rs"]
 	mod lift_test;
 
-	#[cfg(feature = "pipewire")]
 	#[path = "closing_test.rs"]
 	mod closing_test;
 
@@ -3376,7 +3393,6 @@ pub(crate) mod tests {
 
 	/// End `engine` as quitting does, and fail unless its last reference drops.
 	/// A test that starts an engine finishes here, so it never leaks one.
-	#[cfg(all(target_os = "linux", feature = "pipewire"))]
 	pub(crate) async fn shutdown_engine(engine: Arc<Engine>) {
 		let stopping = engine.clone();
 		// It joins threads, so off the test's runtime.
