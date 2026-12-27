@@ -151,11 +151,8 @@ impl Panels {
 		let listing = self.devices.listing.as_ref();
 		match card {
 			Card::Camera => device_line(listing.map(|listing| &listing.cameras), own, None),
-			Card::Screen => device_line(
-				listing.map(|listing| &listing.displays),
-				own,
-				devices::system_picker().then_some("Pick a display"),
-			),
+			Card::Screen if self.devices.system() => (true, "Pick a display".into(), None),
+			Card::Screen => device_line(listing.map(|listing| &listing.displays), own, None),
 			Card::Media => (self.quick.dialog.is_none(), "Image or video".to_string(), None),
 			Card::Web => (true, "Web page or text".to_string(), None),
 			Card::Text => (true, "Add text".to_string(), None),
@@ -222,6 +219,7 @@ impl Panels {
 		let listing = self.devices.listing.as_ref();
 		let pick = match card {
 			Card::Camera => listing.and_then(|listing| device(&listing.cameras)),
+			Card::Screen if self.devices.system() => Some(devices::picker(Source::PickedDisplay)),
 			Card::Screen => listing.and_then(|listing| device(&listing.displays)),
 			Card::Media => {
 				self.quick.dialog = Some(media_dialog(&self.runtime));

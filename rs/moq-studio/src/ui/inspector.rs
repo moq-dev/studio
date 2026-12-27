@@ -80,7 +80,10 @@ impl Panels {
 			self.select(None);
 			return;
 		}
-		super::shell::tab_heading(ui, &name);
+		let heading = ui.available_rect_before_wrap().with_max_x(close.left());
+		ui.scope_builder(egui::UiBuilder::new().max_rect(heading), |ui| {
+			super::shell::tab_heading(ui, &name);
+		});
 		ui.add_space(4.0);
 		egui::ScrollArea::vertical()
 			.id_salt("inspector")
@@ -860,6 +863,7 @@ fn source_ui(ui: &mut Ui, collection: &Collection, current: &str) -> Option<Stri
 		let response = egui::ComboBox::from_id_salt("source")
 			.selected_text(current)
 			.width(ui.available_width())
+			.truncate()
 			.show_ui(ui, |ui| {
 				for name in &pictures {
 					let image = kind(collection, name).image(ui.ctx(), 13.0, kit::TEXT);

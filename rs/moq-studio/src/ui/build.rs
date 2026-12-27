@@ -1086,6 +1086,19 @@ impl Menu {
 			item,
 		})
 	}
+
+	/// The row's menu stays available even when locking the picture hides
+	/// the toolbar. Only a page drawn on this picture can take input.
+	fn interact_button(&self, ui: &mut Ui) -> bool {
+		if !self.web {
+			return false;
+		}
+		let button = egui::Button::new((Icon::Interact.image(ui.ctx(), 13.0, kit::TEXT), "Interact"));
+		ui.add_enabled(self.item.visible && self.placeable, button)
+			.on_hover_text("Pass the mouse and keyboard to the page. Escape stops")
+			.on_disabled_hover_text("Show the page on this picture first")
+			.clicked()
+	}
 }
 
 /// A layer's core actions, as a right click on it and its row's menu offer
@@ -1110,6 +1123,9 @@ pub(super) fn layer_menu(ui: &mut Ui, menu: &Menu) -> Option<LayerAction> {
 		.clicked()
 	{
 		action = Some(LayerAction::Lock(locked));
+	}
+	if menu.interact_button(ui) {
+		action = Some(LayerAction::Interact);
 	}
 	// The toolbar offers them on the picture, which a hidden layer is not on.
 	if !item.visible && menu.placeable {
@@ -1235,16 +1251,8 @@ fn toolbar(ui: &mut Ui, picture: egui::Rect, at: egui::Rect, menu: &Menu, croppi
 								action = Some(LayerAction::Fill);
 							}
 						}
-						// A page takes the pointer and keyboard; nothing else offers it.
-						if menu.web {
-							let interact =
-								egui::Button::new((Icon::Interact.image(ui.ctx(), 13.0, kit::TEXT), "Interact"));
-							let interact = ui
-								.add(interact)
-								.on_hover_text("Pass the mouse and keyboard to the page; Escape stops");
-							if interact.clicked() {
-								action = Some(LayerAction::Interact);
-							}
+						if menu.interact_button(ui) {
+							action = Some(LayerAction::Interact);
 						}
 						let (icon, name, lock) = match locked {
 							true => (Icon::Unlock, "Unlock", false),

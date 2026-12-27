@@ -9,8 +9,7 @@ routes through one frame-level `InputOwner` precedence enum, eliminating
 recurring egui scroll, click-counting, overlap, and key-leak bugs by
 construction.
 
-Non-goals: re-fixing the two point issues in
-[Editor leftovers](/quest/m0/ux/editor-leftovers.md) (`#366` items 2–3),
+Non-goals: re-fixing [#366](https://github.com/moq-dev/studio/issues/366) items 2–3,
 changing visual styling, or reorganizing `Panels` fields (split into
 [Centralize transient UI state behind a generation-reset TransientUi](/quest/m0/dev-quality/transient-ui-reset.md)
 so it does not churn fields slated for `quest/m0/prune/`).
@@ -68,5 +67,4 @@ Validation: `just ci` passes with the new CPU `egui_kittest` unit tests.
 
 ## Related
 
-- [Editor leftovers](/quest/m0/ux/editor-leftovers.md) - addresses `#366` items 2–3 directly; `kit::header_with_action` generalizes item 3's layout guard
 - [Centralize transient UI state behind a generation-reset TransientUi](/quest/m0/dev-quality/transient-ui-reset.md) - sibling quest covering stale transient `Panels` state after UI `prune/` lands

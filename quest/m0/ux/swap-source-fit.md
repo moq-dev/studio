@@ -19,9 +19,6 @@ stretch on swap).
   to fit the swapped source inside the old box once its size is known (either
   immediately when known or on the first frame) and reset `crop` to the full
   frame.
-- Items 2 and 3 of [#366](https://github.com/moq-dev/studio/issues/366) live
-  in [Editor leftovers](/quest/m0/ux/editor-leftovers.md), which is unblocked
-  and ready before this quest.
 
 ## Required
 
@@ -30,7 +27,3 @@ stretch on swap).
 ## Closes
 
 - [#366](https://github.com/moq-dev/studio/issues/366)
-
-## Related
-
-- [Editor leftovers](/quest/m0/ux/editor-leftovers.md) - covers #366 items 2 and 3 (locked Interact and inspector close button)

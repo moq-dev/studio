@@ -16,8 +16,6 @@ Non-goals:
   [AAC for destinations that require it](/quest/m0/destinations-aac.md)).
 - Default Mic/Computer sound layers and audio-in-layers UX (handled in
   [Audio is layers](/quest/m0/ux/audio-layers.md)).
-- Wayland Quick Start "Looking…" bypass, export sidecar checks, or inspector
-  `×` overlap (handled in [Editor leftovers](/quest/m0/ux/editor-leftovers.md)).
 - First-frame natural source sizing and swap-source fit (handled in
   [Sources start at their real size](/quest/m0/ux/source-size.md) and
   [Swapping a layer's source fits the new picture](/quest/m0/ux/swap-source-fit.md)).

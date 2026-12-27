@@ -1783,7 +1783,13 @@ pub(super) fn tab_heading(ui: &mut Ui, text: &str) {
 
 /// One tab's text, underlined while `on`.
 fn tab_text(ui: &mut Ui, text: &str, on: bool, sense: Sense) -> egui::Response {
-	let galley = kit::caps_galley(ui.painter(), text, kit::display(14.0), kit::TEXT, None);
+	let galley = kit::caps_galley(
+		ui.painter(),
+		text,
+		kit::display(14.0),
+		kit::TEXT,
+		Some(ui.available_width()),
+	);
 	let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(0.0, 10.0), sense);
 	let ink = if on || response.hovered() { kit::TEXT } else { kit::DIM };
 	ui.painter().galley(rect.left_top(), galley, ink);

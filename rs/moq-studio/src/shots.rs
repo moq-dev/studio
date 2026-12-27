@@ -57,6 +57,8 @@ enum View {
 	/// Studio on a new show, as the first launch opens it: one empty scene,
 	/// with its available Quick Start cards.
 	FirstLaunch,
+	/// The system picker is ready while the cameras are still being listed.
+	FirstLaunchWayland,
 	/// Studio on a new show whose camera and screen listings failed.
 	FirstLaunchFailed,
 	/// The first launch on a Mac that has not allowed Screen Recording, after
@@ -89,6 +91,8 @@ enum View {
 	AddWithheld(AddKind),
 	/// Studio with the host's layer selected and its row's menu open.
 	Menu,
+	/// A long-named web layer's row menu with the picture locked.
+	LockedMenu,
 	/// Studio with the host's layer selected and the inspector's More open.
 	More,
 	/// The edit history, under the title bar's undo, after an edit.
@@ -300,6 +304,8 @@ views! {
 	/// picture, its cards naming the camera and screen they add, or Text when
 	/// browser sources are not in this build.
 	first_launch: Still, on_show(View::FirstLaunch);
+	/// Quick Start on Wayland before the device listing returns.
+	first_launch_wayland: Still, on_show(View::FirstLaunchWayland);
 	/// The quick start after camera and screen listings failed, with the card's
 	/// retry popover open.
 	first_launch_failed: Still, on_show(View::FirstLaunchFailed);
@@ -369,6 +375,8 @@ views! {
 	add_guests: Live, on_show(View::AddGuests);
 	/// A layer row's menu, as a right click opens it.
 	build_menu: Still, on_show(View::Menu);
+	/// The web page's Interact action and the inspector's close button.
+	locked_web_menu: Still, on_show(View::LockedMenu);
 	/// Studio in a window snapped beside a game: the inspector is a tab beside
 	/// Layers and Add.
 	build_compact: Still, Open::Studio { view: BUILD, size: HALF, show: "show.toml", relay: false };
@@ -850,6 +858,7 @@ fn the_show_menu_stays_on_the_show_while_live() {
 
 /// Draw what `open` opens on a fresh engine, from a scene file in `shows`.
 fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, shows: &Path) -> image::RgbaImage {
+	const PAGE: &str = "Live scoreboard and match commentary for the championship finals";
 	if let &Open::Kit { sheet, scale } = open {
 		return gallery(runtime.block_on(gpu.render_state()).unwrap(), sheet, scale);
 	}
@@ -860,12 +869,14 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		Open::Kit { .. } | Open::Held => unreachable!("drawn without an engine"),
 		Open::Studio { show, view, relay, .. } => {
 			let mut text = match view {
-				View::FirstLaunch | View::FirstLaunchFailed | View::FirstLaunchWithheld { .. } | View::Refused => {
-					show::first(moq_scene::Canvas::default(), true)
-						.unwrap()
-						.to_toml()
-						.unwrap()
-				}
+				View::FirstLaunch
+				| View::FirstLaunchWayland
+				| View::FirstLaunchFailed
+				| View::FirstLaunchWithheld { .. }
+				| View::Refused => show::first(moq_scene::Canvas::default(), true)
+					.unwrap()
+					.to_toml()
+					.unwrap(),
 				_ => std::fs::read_to_string(shows.join(show)).unwrap(),
 			};
 			if let View::AddGuests = view {
@@ -921,6 +932,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 	match view {
 		View::Page(page) => studio.turn(*page),
 		View::FirstLaunch => studio.seed_devices(first_devices()),
+		View::FirstLaunchWayland => studio.seed_system_picker(),
 		View::FirstLaunchFailed => studio.seed_devices(failed_devices()),
 		View::FirstLaunchWithheld { .. } => studio.seed_devices(withheld_devices()),
 		View::Refused => {
@@ -950,6 +962,17 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.open_add(Some(AddKind::Guest));
 		}
 		View::Menu => studio.build(Side::Layers, Some(1)),
+		View::LockedMenu => {
+			studio.add_card(
+				PAGE,
+				Source::Browser {
+					url: "https://example.com/scoreboard".into(),
+					width: 800,
+					height: 600,
+				},
+			);
+			studio.lock(true);
+		}
 		View::More => {
 			studio.build(Side::Layers, Some(1));
 			studio.more();
@@ -1191,10 +1214,9 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			harness.run_steps(4);
 			harness.get_by_label("Open it again");
 		}
-		View::Menu => {
-			// The row comes before the inspector's tab of the same name.
-
-			harness.get_all_by_label("host").next().unwrap().click_secondary();
+		View::Menu | View::LockedMenu => {
+			let row = if matches!(view, View::LockedMenu) { PAGE } else { "host" };
+			harness.get_all_by_label(row).next().unwrap().click_secondary();
 			harness.run_steps(4);
 		}
 		View::ShowMenu => {
@@ -1268,6 +1290,29 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		harness.get_by_label(text);
 	}
 	let image = harness.render().unwrap();
+	if let View::FirstLaunchWayland = view {
+		harness.get_by_label("Screen").click();
+		harness.run_steps(2);
+		let state = engine.state.lock().unwrap();
+		assert_eq!(state.collection().sources.get("Screen"), Some(&Source::PickedDisplay));
+	}
+	if let View::LockedMenu = view {
+		harness.get_by_label("Interact").click();
+		harness.run_steps(2);
+		harness.get_by_label("Stop").click();
+		harness.run_steps(2);
+		// Below the title bar's Close, beside the long heading.
+		harness
+			.get_all_by_label("Close")
+			.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+			.unwrap()
+			.click();
+		harness.run_steps(2);
+		let App::Studio(studio) = &harness.state().app else {
+			unreachable!()
+		};
+		assert!(!studio.selected());
+	}
 	if let View::Unsaved = view {
 		// Out of the way now it is drawn, so quitting saves.
 		std::fs::remove_file("show.toml").unwrap();

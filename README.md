@@ -180,7 +180,8 @@ last live under the pointer, and:
 - **Export show copy…** saves the scenes as a scene file of its own, to share
   or keep under version control. In another folder, each file a source reads
   is named from the root, so the copy reads the same files. Its stream
-  settings stay with the show.
+  settings stay with the show. Choose another name if the destination is
+  open or already has a matching `.stream.toml` file.
 
 Each but the export ends the open show as quitting does (saving it, finishing
 a recording, and letting go of its relays, sources, and keys) before opening
@@ -406,13 +407,14 @@ or Backspace removes the selected layer, unless it or the picture is locked;
 undo brings it back.
 
 **Interact** passes the mouse and keyboard to the selected layer's web page
-alone, even where another layer is over it, while the picture says so; Escape
-or **Stop** ends it.
+alone, even where another layer is over it. Right-click the page in Layers
+to choose **Interact** even while the picture is locked. Escape or **Stop**
+ends it.
 
 The **inspector** stays on the right, so selecting or letting go of a layer
 never opens or closes it. With no layer selected, the **Inspector** tab shows
 how to select one. Select a layer on the picture or in Layers and the tab
-takes the layer's name. Its ×, Escape,
+takes the layer's name, shortened to leave room for ×. That button, Escape,
 or a click on the picture away from every layer lets go of it. It shows the
 essentials first:
 
@@ -969,18 +971,21 @@ It is the way to share a screen or window on a Wayland desktop, where the
 studio cannot list them itself. On a Wayland desktop, Add's **Screen** and
 **Window**, and the quick start's Screen, add one, named **Screen** or
 **Window**, instead of listing this machine's screens and windows; each adds
-a source of its own, with its own grant.
+a source of its own, with its own grant. The quick start's **Screen** works
+even while **Camera** is still looking for devices.
 
 The scene file records only that the source is picked, not what you picked,
 so it stays portable. What you picked is the portal's grant, kept per machine
 in `$XDG_STATE_HOME/moq-studio/portal.toml` (`~/.local/state` by default),
 readable by you alone, under the scene file's path and the source's name. So
 the source reopens without the picker, across restarts, on a desktop that
-keeps grants. The picker shows once again when the grant cannot be used: on
-another machine, after the scene file moves or the source is renamed, when
-the desktop refuses the grant, or after you stop sharing from the desktop,
-which revokes it. Cancelling the picker or stopping sharing fails the source
-until its **Reload**, in the inspector, asks again. Cut away first if the
+keeps grants. **Rename show** moves the show's own grants with it. New shows
+and exported copies start without grants, even at a path used before.
+The picker opens again on another machine, after you move the file outside
+Studio or rename the source, or if the desktop refuses the grant. Stopping
+sharing from the desktop revokes the grant. Cancelling the picker or stopping
+sharing fails the source until **Reload** in the inspector asks again.
+Cut away first if the
 last picture should leave program. It stays on air until a new picture
 arrives, even while the picker is open. Removing a source forgets its
 grant. Studios open at once share the file safely.

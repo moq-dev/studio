@@ -2989,6 +2989,14 @@ fn grants(scene: &Path) -> anyhow::Result<Option<moq_scene::Grants>> {
 	Ok(Some(moq_scene::Grants::new(file, &grant_key(scene)?)))
 }
 
+/// A fresh show must ask the picker even if its path once held another show.
+pub(crate) fn replace_scene(scene: &Path, write: impl FnOnce() -> anyhow::Result<()>) -> anyhow::Result<()> {
+	match grants(scene)? {
+		Some(grants) => grants.replace(write),
+		None => write(),
+	}
+}
+
 /// Keep the system picker's grants of the scene file that had the key `from`,
 /// [`grant_key`] taken before a rename, under the scene file now at `to`.
 pub(crate) fn move_grants(from: &Path, to: &Path) -> anyhow::Result<()> {

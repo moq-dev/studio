@@ -550,6 +550,15 @@ impl Studio {
 		self.panels.devices.fixed = true;
 	}
 
+	/// Wayland's system picker before any listing has returned.
+	pub(crate) fn seed_system_picker(&mut self) {
+		self.panels.devices = Devices {
+			fixed: true,
+			system_picker: true,
+			..Default::default()
+		};
+	}
+
 	/// Land the file at `path` on the picture, as the Media card's dialog
 	/// does once a file is picked.
 	pub(crate) fn pick_file(&mut self, path: std::path::PathBuf) {
@@ -2313,15 +2322,21 @@ struct Devices {
 	again: bool,
 	/// A listing a test seeded, which [`Self::start`] keeps.
 	fixed: bool,
+	/// Whether a test-seeded listing should use Wayland's system picker.
+	system_picker: bool,
 	/// Whether the user had macOS asked for Screen Recording since launch.
 	asked: bool,
 }
 
 impl Devices {
 	/// Whether screens and windows are picked in the system's picker here,
-	/// never for a listing a test seeded.
+	/// honoring the fixture when a test seeds one.
 	fn system(&self) -> bool {
-		!self.fixed && devices::system_picker()
+		if self.fixed {
+			self.system_picker
+		} else {
+			devices::system_picker()
+		}
 	}
 
 	/// The button that gets back `privacy`, and why it is needed, while macOS
