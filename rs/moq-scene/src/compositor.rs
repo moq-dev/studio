@@ -133,7 +133,14 @@ impl Program {
 		let target = |label| Target::new(device, effects, canvas, label);
 		Self {
 			canvas,
-			program: target("moq-scene program"),
+			program: Target::sized(
+				device,
+				effects,
+				canvas,
+				(canvas.width, canvas.height),
+				"moq-scene program",
+				crate::scale::view_formats(device),
+			),
 			incoming: target("moq-scene incoming"),
 			outgoing: target("moq-scene outgoing"),
 		}
@@ -357,7 +364,7 @@ impl Compositor {
 	/// The program, as of the last [`render`](Self::render). Created with
 	/// `COPY_SRC | TEXTURE_BINDING`, what
 	/// `moq_video::render::export::Exporter::copy` takes to hand it to an
-	/// encoder.
+	/// encoder. Also usable directly by [`crate::Scaler`].
 	pub fn program(&self) -> &wgpu::Texture {
 		&self.view.program.program.texture
 	}
@@ -826,7 +833,7 @@ impl Compositor {
 					target.canvas = canvas;
 					target
 				}
-				_ => Target::sized(&self.device, &self.effects, canvas, size, "moq-scene thumbnail"),
+				_ => Target::sized(&self.device, &self.effects, canvas, size, "moq-scene thumbnail", &[]),
 			};
 			thumb.target = Some(target.clone());
 			jobs.push((format, shows, since, target));
@@ -1459,11 +1466,18 @@ fn upload(
 impl Target {
 	/// A target of `canvas`'s size, labeled `label`.
 	fn new(device: &wgpu::Device, effects: &Effects, canvas: Canvas, label: &str) -> Self {
-		Self::sized(device, effects, canvas, (canvas.width, canvas.height), label)
+		Self::sized(device, effects, canvas, (canvas.width, canvas.height), label, &[])
 	}
 
 	/// A target drawing `canvas` into `size` pixels, labeled `label`.
-	pub fn sized(device: &wgpu::Device, effects: &Effects, canvas: Canvas, size: (u32, u32), label: &str) -> Self {
+	fn sized(
+		device: &wgpu::Device,
+		effects: &Effects,
+		canvas: Canvas,
+		size: (u32, u32),
+		label: &str,
+		view_formats: &[wgpu::TextureFormat],
+	) -> Self {
 		let texture = device.create_texture(&wgpu::TextureDescriptor {
 			label: Some(label),
 			size: wgpu::Extent3d {
@@ -1478,7 +1492,7 @@ impl Target {
 			usage: wgpu::TextureUsages::RENDER_ATTACHMENT
 				| wgpu::TextureUsages::TEXTURE_BINDING
 				| wgpu::TextureUsages::COPY_SRC,
-			view_formats: &[],
+			view_formats,
 		});
 		// A canvas is opaque, which is premultiplied too.
 		let picture = effects.picture(&texture);

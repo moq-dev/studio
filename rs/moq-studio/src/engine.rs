@@ -48,6 +48,55 @@ pub mod air;
 
 pub use air::{Aired, Destination, OnAir};
 
+/// A repaint request from work running outside the window thread.
+///
+/// The callback is installed by the window once it has an egui context. The
+/// visibility flag keeps background work from starting a repaint loop while the
+/// window is minimized or fully occluded.
+#[derive(Default)]
+pub(crate) struct Repaint {
+	callback: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+	frame_callback: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+	visible: AtomicBool,
+	frame_visible: AtomicBool,
+}
+
+impl Repaint {
+	pub(crate) fn set_callback(&self, callback: Arc<dyn Fn() + Send + Sync>) {
+		*self.callback.lock().unwrap() = Some(callback);
+	}
+
+	pub(crate) fn set_visible(&self, visible: bool) {
+		self.visible.store(visible, Ordering::Release);
+	}
+
+	pub(crate) fn set_frame_callback(&self, callback: Arc<dyn Fn() + Send + Sync>) {
+		*self.frame_callback.lock().unwrap() = Some(callback);
+	}
+
+	pub(crate) fn set_frame_visible(&self, visible: bool) {
+		self.frame_visible.store(visible, Ordering::Release);
+	}
+
+	pub(crate) fn request(&self) {
+		if !self.visible.load(Ordering::Acquire) {
+			return;
+		}
+		if let Some(callback) = self.callback.lock().unwrap().clone() {
+			callback();
+		}
+	}
+
+	pub(crate) fn request_frame(&self) {
+		if !self.frame_visible.load(Ordering::Acquire) || !self.visible.load(Ordering::Acquire) {
+			return;
+		}
+		if let Some(callback) = self.frame_callback.lock().unwrap().clone() {
+			callback();
+		}
+	}
+}
+
 /// The GPU everything shares: sources upload to it, the compositor draws on
 /// it, the window presents from it, and the encoder reads the program from it.
 #[derive(Clone)]
@@ -814,6 +863,8 @@ pub struct Engine {
 	pub state: Mutex<State>,
 	pub autosave: Autosave,
 	pub stats: Arc<Stats>,
+	/// The window wakeup, shared with background workers.
+	pub(crate) repaint: Arc<Repaint>,
 	/// How the stream is delivered, graded every [`health::INTERVAL`].
 	pub health: Mutex<health::Report>,
 	/// What grades it: the stream on air's delivery, or only the studio's
@@ -879,6 +930,37 @@ pub const AUDIO_BITRATE: moq_net::bandwidth::Rate = moq_net::bandwidth::Rate::fr
 /// close to the bus's buffering, long enough to cost nothing.
 pub(crate) const AUDIO_PERIOD: Duration = Duration::from_millis(10);
 
+/// Limit each mix buffer to one period, even after a delayed clock tick.
+const MAX_ADVANCE_STEP: Duration = AUDIO_PERIOD;
+
+/// Keep a whole burst within the audio reader's history before skipping it.
+const MAX_CATCHUP: Duration = Duration::from_millis(200);
+
+/// Count samples from the program clock's start, so rounding never accumulates.
+fn advance_audio(mixer: &mut source::Mixer, elapsed: Duration, rate: u32) {
+	let samples = |time: Duration| {
+		u64::try_from(time.as_nanos() * u128::from(rate) / 1_000_000_000).expect("audio clock exceeds the bus position")
+	};
+	let due = samples(elapsed);
+	let mut frames = due.saturating_sub(mixer.position());
+	if frames > samples(MAX_CATCHUP) {
+		mixer.skip(frames);
+		tracing::warn!(
+			frames,
+			duration_ms = u128::from(frames) * 1_000 / u128::from(rate),
+			"skipped audio after a clock jump"
+		);
+		return;
+	}
+
+	let limit = samples(MAX_ADVANCE_STEP).max(1);
+	while frames > 0 {
+		let step = frames.min(limit);
+		mixer.advance(step as usize);
+		frames -= step;
+	}
+}
+
 /// The longest [`Engine::close`] waits for the sources to stop and the relays
 /// to drain, so a source or relay that never answers cannot hold up quitting.
 /// Each relay session bounds its own drain at about a second.
@@ -896,6 +978,9 @@ pub struct Launch {
 	pub recordings: PathBuf,
 	/// Where the video encoders count the encode sessions they hold.
 	pub sessions: Sessions,
+	/// Whether this engine owns a native window that should be excluded from
+	/// its own display captures.
+	pub windowed: bool,
 }
 
 /// The room the engine follows, until dropped: the guests who join it, their
@@ -926,6 +1011,7 @@ impl Engine {
 			gpu,
 			recordings,
 			sessions,
+			windowed,
 		} = launch;
 		let (bus, driver) = moq_audio::bus::Bus::new(Default::default())?;
 		let subscribe = moq_tokio::origin::spawn();
@@ -951,7 +1037,7 @@ impl Engine {
 		let dir = autosave.path().parent().filter(|dir| !dir.as_os_str().is_empty());
 		let dir = std::path::absolute(dir.unwrap_or(Path::new(".")))?;
 		let (mixer, mixed) = source::Mixer::new(driver, start);
-		let sources = Sources::new(source::Context {
+		let mut sources = Sources::new(source::Context {
 			bus: bus.clone(),
 			mixed,
 			origin: sources,
@@ -960,6 +1046,7 @@ impl Engine {
 			browser: browser(&gpu)?,
 			grants: grants(autosave.path())?,
 		});
+		sources.set_display_exclude_self(cfg!(target_os = "macos") && windowed);
 		let mut compositor = Compositor::new(&gpu.device, &gpu.queue, collection.canvas)?;
 		compositor.fit(&collection)?;
 		// The first scene that can go on program starts there.
@@ -988,6 +1075,7 @@ impl Engine {
 			}),
 			autosave,
 			stats,
+			repaint: Arc::new(Repaint::default()),
 			health: Mutex::default(),
 			sampler: Mutex::new(health::Sampler::new(None)),
 			program_audio: mix::Pick::default(),
@@ -1177,6 +1265,31 @@ impl Engine {
 			// A source thread may still be starting its page.
 			browser.close();
 		}
+	}
+
+	/// Install the window's repaint callback once its egui context exists.
+	pub(crate) fn set_repaint_callback(&self, callback: Arc<dyn Fn() + Send + Sync>) {
+		self.repaint.set_callback(callback);
+	}
+
+	/// Install the delayed callback used by visible program frames.
+	pub(crate) fn set_frame_repaint_callback(&self, callback: Arc<dyn Fn() + Send + Sync>) {
+		self.repaint.set_frame_callback(callback);
+	}
+
+	/// Enable or disable background repaint requests for the current viewport.
+	pub(crate) fn set_repaint_visible(&self, visible: bool) {
+		self.repaint.set_visible(visible);
+	}
+
+	/// Enable or disable frame-driven preview wakeups.
+	pub(crate) fn set_frame_repaint(&self, visible: bool) {
+		self.repaint.set_frame_visible(visible);
+	}
+
+	/// Wake the window after a background state transition.
+	pub(crate) fn request_repaint(&self) {
+		self.repaint.request();
 	}
 
 	/// Whether the engine has begun to [stop](Self::stop).
@@ -1424,6 +1537,7 @@ impl Engine {
 		let local = self.local(now);
 		let report = self.sampler.lock().unwrap().sample(now, local);
 		*self.health.lock().unwrap() = report;
+		self.request_repaint();
 	}
 
 	/// What only the studio knows about its stream at `now`.
@@ -1550,10 +1664,16 @@ impl Engine {
 				&self.gpu.device,
 				&self.gpu.queue,
 				state.compositor.canvas(),
+				{
+					let repaint = self.repaint.clone();
+					Arc::new(move || repaint.request())
+				},
 			)?);
 		} else if !on {
 			state.camera = None;
 		}
+		drop(state);
+		self.request_repaint();
 		Ok(())
 	}
 
@@ -1693,10 +1813,8 @@ impl Engine {
 	/// until the studio [stops](Self::stop), which ends every mix, so each
 	/// output reads its mix to the end.
 	async fn run_audio(&self, start: Instant, config: moq_audio::bus::Config, mut mixer: source::Mixer) {
-		let rate = u128::from(config.sample_rate);
 		let mut clock = kio::clock::interval_at(start, AUDIO_PERIOD);
 		clock.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
-		let mut written: u128 = 0;
 
 		loop {
 			let tick = clock.tick().await;
@@ -1706,15 +1824,7 @@ impl Engine {
 				self.recorded_audio.close();
 				return;
 			}
-			// Sample-exact against the program clock, so audio and video stay
-			// aligned however the ticks jitter.
-			let due = tick.saturating_duration_since(start).as_nanos() * rate / 1_000_000_000;
-			let frames = (due - written) as usize;
-			if frames == 0 {
-				continue;
-			}
-			mixer.advance(frames);
-			written = due;
+			advance_audio(&mut mixer, tick.saturating_duration_since(start), config.sample_rate);
 		}
 	}
 
@@ -3239,6 +3349,14 @@ fn grants(scene: &Path) -> anyhow::Result<Option<moq_scene::Grants>> {
 	Ok(Some(moq_scene::Grants::new(file, &grant_key(scene)?)))
 }
 
+/// A fresh show must ask the picker even if its path once held another show.
+pub(crate) fn replace_scene(scene: &Path, write: impl FnOnce() -> anyhow::Result<()>) -> anyhow::Result<()> {
+	match grants(scene)? {
+		Some(grants) => grants.replace(write),
+		None => write(),
+	}
+}
+
 /// Keep the system picker's grants of the scene file that had the key `from`,
 /// [`grant_key`] taken before a rename, under the scene file now at `to`.
 pub(crate) fn move_grants(from: &Path, to: &Path) -> anyhow::Result<()> {
@@ -3551,6 +3669,7 @@ pub(crate) mod tests {
 			gpu,
 			recordings: recordings.to_path_buf(),
 			sessions: Sessions::default(),
+			windowed: false,
 		};
 		let engine = Engine::start(launch, autosave, collection).await?;
 		if !relays.is_empty() {

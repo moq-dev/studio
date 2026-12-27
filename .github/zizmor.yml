@@ -1,0 +1,5 @@
+rules:
+  # It wants `$/` in place of `./` for this repository's own actions and
+  # workflows, which actionlint 1.7.12 rejects.
+  self-repository:
+    disable: true

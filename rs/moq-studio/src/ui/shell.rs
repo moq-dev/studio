@@ -144,9 +144,6 @@ impl Panels {
 			self.follow_thumbnails(render, &state.compositor);
 		}
 		self.portrait_drawn = state.compositor.portrait().map(|(_, canvas)| canvas);
-		// Redraw at the canvas rate, so the picture and the pads are live.
-		let framerate = state.compositor.canvas().framerate;
-		ctx.request_repaint_after(Duration::from_secs(1) / framerate);
 		self.follow_reloads(&state);
 		self.levels.take(&state.sources, state.collection());
 		// A key bound to a scene follows it through renames, undos, and redos,
@@ -272,7 +269,7 @@ impl Panels {
 		self.follow_shows(ui.ctx());
 		self.follow_media_dialog(ui.ctx());
 		// macOS keeps its own frame's edges, and resizes by them.
-		if self.framed && !cfg!(target_os = "macos") {
+		if self.framed && ui.ctx().os() != egui::os::OperatingSystem::Mac {
 			edges(ui, window);
 		}
 	}
@@ -321,7 +318,7 @@ impl Panels {
 			ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!maximized));
 		}
 		let mut inner = rect.shrink2(vec2(MARGIN, 0.0));
-		let mac = cfg!(target_os = "macos");
+		let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
 		let fullscreen = ui.ctx().input(|input| input.viewport().fullscreen.unwrap_or(false));
 		inner.min.x += traffic_lights(mac && self.framed, fullscreen);
 		// Compact while stacked, or where the full controls last needed more
@@ -1327,6 +1324,9 @@ impl Panels {
 			};
 			self.thumbnails.insert(thumbnail, registered);
 		}
+		if !super::repaint::renderer_write_needed(!gone.is_empty()) {
+			return;
+		}
 		let mut renderer = render.renderer.write();
 		for registered in gone.into_values() {
 			renderer.free_texture(&registered.id);
@@ -1788,7 +1788,13 @@ pub(super) fn tab_heading(ui: &mut Ui, text: &str) {
 
 /// One tab's text, underlined while `on`.
 fn tab_text(ui: &mut Ui, text: &str, on: bool, sense: Sense) -> egui::Response {
-	let galley = kit::caps_galley(ui.painter(), text, kit::display(14.0), kit::TEXT, None);
+	let galley = kit::caps_galley(
+		ui.painter(),
+		text,
+		kit::display(14.0),
+		kit::TEXT,
+		Some(ui.available_width()),
+	);
 	let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(0.0, 10.0), sense);
 	let ink = if on || response.hovered() { kit::TEXT } else { kit::DIM };
 	ui.painter().galley(rect.left_top(), galley, ink);

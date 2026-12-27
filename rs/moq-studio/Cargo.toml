@@ -250,6 +250,9 @@ moq-auth = { workspace = true, features = ["serve"] }
 moq-relay = { workspace = true, features = ["test-support"] }
 # The allocator test helper tags a local reader with its serving relay.
 moq-net = { workspace = true, features = ["_fuzz"] }
+# Let CPU-only UI behavior tests use wgpu's stub backend without a display or
+# Vulkan/Lavapipe driver.
+wgpu = { workspace = true, features = ["noop"] }
 # A paused clock for tests that advance time.
 tokio = { workspace = true, features = ["test-util"] }
 

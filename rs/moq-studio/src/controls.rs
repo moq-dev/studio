@@ -584,7 +584,21 @@ impl Controls {
 		// Stop changes before the next room reads the guest file, so it
 		// cannot miss a guest removal.
 		if let Some(left) = self.engine.room() {
+			let carry_to = room
+				.1
+				.room_key
+				.as_deref()
+				.filter(|_| left.matches(room.0.as_ref(), &room.1));
 			left.leave();
+			if let Some(to) = carry_to
+				&& let Err(err) = left.carry_removals_to(to)
+			{
+				let err = anyhow::anyhow!("carrying removed guests to {}: {err:#}", to.display());
+				tracing::error!(error = format!("{err:#}"), "guests cannot join");
+				let result = self.engine.join(None).and(Err(err));
+				*self.joined.lock().unwrap() = Some((room, result.map_err(|err| format!("{err:#}"))));
+				return;
+			}
 		}
 		let joining =
 			crate::guests::Joining::connect(&room.1, room.0.as_ref(), &stream.client(), stream.quic().clone());

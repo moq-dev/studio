@@ -16,8 +16,6 @@ Non-goals:
   [AAC for destinations that require it](/quest/m0/destinations-aac.md)).
 - Default Mic/Computer sound layers and audio-in-layers UX (handled in
   [Audio is layers](/quest/m0/ux/audio-layers.md)).
-- Wayland Quick Start "Looking…" bypass, export sidecar checks, or inspector
-  `×` overlap (handled in [Editor leftovers](/quest/m0/ux/editor-leftovers.md)).
 - First-frame natural source sizing and swap-source fit (handled in
   [Sources start at their real size](/quest/m0/ux/source-size.md) and
   [Swapping a layer's source fits the new picture](/quest/m0/ux/swap-source-fit.md)).
@@ -39,7 +37,6 @@ with in-flight pruning PRs:
 - [Surface recording completion and failures and unlock Flatpak folder choice](/quest/m0/onboarding/recording-feedback-and-flatpak-folder.md)
 - [Make Go Live URL validation, publish-only probes, and live address copy clear](/quest/m0/onboarding/go-live-setup-and-probe-clarity.md)
 - [Show startup error dialogs, plain-English errors, and accurate vcam states](/quest/m0/onboarding/actionable-errors-and-startup-dialog.md)
-- [Add in-app guest key generation, relay protocol feedback, and join-page pre-flight](/quest/m0/onboarding/guided-guest-setup-and-greenroom.md)
 
 Documentation restructuring and verified `README.md` factual drift fixes are
 folded into

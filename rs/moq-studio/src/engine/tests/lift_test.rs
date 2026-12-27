@@ -11,6 +11,7 @@ async fn a_refused_encoder_returns_every_grant() {
 		gpu: Gpu::new(Gpu::BACKENDS).await.unwrap(),
 		recordings: dir.path().to_owned(),
 		sessions: Sessions::capped(0),
+		windowed: false,
 	};
 	let (autosave, _) = Autosave::open(dir.path().join("show.toml")).unwrap();
 	let engine = Engine::start(launch, autosave, red_canvas()).await.unwrap();

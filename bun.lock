@@ -39,6 +39,7 @@
         "@moq/common": "workspace:*",
         "@types/bun": "^1.5.0",
         "typescript": "7.1.2",
+        "vite": "^8.4.6",
       },
     },
     "moq/js/clock": {
@@ -142,8 +143,6 @@
       "devDependencies": {
         "@moq/browser": "workspace:^",
         "@moq/common": "workspace:*",
-        "@moq/ui": "workspace:^",
-        "@moq/video": "workspace:^",
         "@types/audioworklet": "^0.0.103",
         "@types/bun": "^1.5.0",
         "typescript": "7.1.2",
@@ -192,32 +191,6 @@
         "typescript": "7.1.2",
       },
     },
-    "moq/js/ui": {
-      "name": "@moq/ui",
-      "version": "0.0.0",
-      "dependencies": {
-        "@moq/signals": "workspace:^",
-      },
-      "devDependencies": {
-        "@moq/clock": "workspace:^",
-        "@moq/common": "workspace:*",
-        "@types/bun": "^1.5.0",
-        "typescript": "7.1.2",
-        "vite": "^8.4.6",
-      },
-    },
-    "moq/js/video": {
-      "name": "@moq/video",
-      "version": "0.1.0",
-      "dependencies": {
-        "@moq/signals": "workspace:^",
-      },
-      "devDependencies": {
-        "@moq/clock": "workspace:^",
-        "@types/bun": "^1.5.0",
-        "typescript": "7.1.2",
-      },
-    },
     "moq/js/watch": {
       "name": "@moq/watch",
       "version": "0.22.2",
@@ -235,8 +208,6 @@
       "devDependencies": {
         "@moq/browser": "workspace:^",
         "@moq/common": "workspace:*",
-        "@moq/ui": "workspace:^",
-        "@moq/video": "workspace:^",
         "@types/audioworklet": "^0.0.103",
         "@types/bun": "^1.5.0",
         "typescript": "7.1.2",
@@ -296,10 +267,6 @@
     "@moq/signals": ["@moq/signals@workspace:moq/js/signals"],
 
     "@moq/studio-join": ["@moq/studio-join@workspace:js/join"],
-
-    "@moq/ui": ["@moq/ui@workspace:moq/js/ui"],
-
-    "@moq/video": ["@moq/video@workspace:moq/js/video"],
 
     "@moq/watch": ["@moq/watch@workspace:moq/js/watch"],
 

@@ -19,10 +19,38 @@ impl<T: Send + 'static> Task<T> {
 		F: FnOnce() -> Fut + Send + 'static,
 		Fut: Future<Output = T>,
 	{
+		Self::spawn_with(runtime, None, task)
+	}
+
+	/// Run a task and wake egui after its result is ready.
+	pub(crate) fn spawn_repaint<F, Fut>(
+		runtime: &tokio::runtime::Handle,
+		wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+		task: F,
+	) -> std::io::Result<Self>
+	where
+		F: FnOnce() -> Fut + Send + 'static,
+		Fut: Future<Output = T>,
+	{
+		Self::spawn_with(runtime, Some(wake), task)
+	}
+
+	fn spawn_with<F, Fut>(
+		runtime: &tokio::runtime::Handle,
+		wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+		task: F,
+	) -> std::io::Result<Self>
+	where
+		F: FnOnce() -> Fut + Send + 'static,
+		Fut: Future<Output = T>,
+	{
 		let (send, recv) = mpsc::channel();
 		let runtime = runtime.clone();
 		std::thread::Builder::new().name("task".into()).spawn(move || {
 			let _ = send.send(runtime.block_on(task()));
+			if let Some(wake) = wake {
+				wake();
+			}
 		})?;
 		Ok(Self::Running(recv))
 	}
