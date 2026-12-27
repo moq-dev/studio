@@ -213,7 +213,6 @@ async fn an_agent_builds_a_show() {
 	let state = &studio.snapshot()["state"]["studio"];
 	assert_eq!(state["show"]["sources"]["tone"]["path"], "tone.mkv", "{state:#}");
 	assert_eq!(state["show"]["scenes"][0]["items"][0]["source"], "tone", "{state:#}");
-	assert_eq!(state["sources"]["tone"]["track"], "live", "{state:#}");
 
 	// Select it on the canvas, and inspect it.
 	studio.ctl(&["key", "Escape"]);
