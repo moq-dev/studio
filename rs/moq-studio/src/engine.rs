@@ -141,6 +141,7 @@ pub struct State {
 	pub sources: Sources,
 	pub compositor: Compositor,
 	camera: Option<crate::vcam::Camera>,
+	camera_status: Option<crate::vcam::StatusHandle>,
 	/// Whether Settings still wants the camera after a frame temporarily takes
 	/// ownership of it outside the state lock.
 	camera_wanted: bool,
@@ -178,7 +179,10 @@ impl State {
 
 	/// How the program's virtual camera is doing, if enabled.
 	pub fn camera(&self) -> Option<crate::vcam::Status> {
-		self.camera.as_ref().map(crate::vcam::Camera::status)
+		self.camera
+			.as_ref()
+			.map(crate::vcam::Camera::status)
+			.or_else(|| self.camera_status.as_ref().map(crate::vcam::StatusHandle::status))
 	}
 
 	pub fn collection(&self) -> &Collection {
@@ -1017,6 +1021,7 @@ impl Engine {
 				sources,
 				compositor,
 				camera: None,
+				camera_status: None,
 				camera_wanted: false,
 				camera_offering: false,
 				stale: false,
@@ -1568,9 +1573,11 @@ impl Engine {
 			}
 			let camera = crate::vcam::Camera::open(&self.gpu.device, &self.gpu.queue, state.compositor.canvas())?;
 			state.camera_wanted = true;
+			state.camera_status = Some(camera.status_handle());
 			state.camera = Some(camera);
 		} else if !on {
 			state.camera_wanted = false;
+			state.camera_status = None;
 			state.camera = None;
 		}
 		Ok(())
@@ -1683,13 +1690,9 @@ impl Engine {
 			};
 			// The backend can wait or allocate a sink slot. Keep that outside the
 			// UI/state lock, and only restore a camera Settings still wants.
-			if let Some(mut camera) = drawn.camera {
+			let mut camera = drawn.camera;
+			if let Some(camera) = camera.as_mut() {
 				camera.offer(&drawn.program.0, drawn.program.1);
-				let mut state = self.state.lock().unwrap();
-				state.camera_offering = false;
-				if state.camera_wanted && state.camera.is_none() {
-					state.camera = Some(camera);
-				}
 			}
 			self.stats.rendered.fetch_add(1, Ordering::Relaxed);
 
@@ -1705,6 +1708,13 @@ impl Engine {
 				air.main.feed(Some(&program), canvas, timestamp);
 				if let (Some(line), Some((texture, canvas))) = (&mut air.portrait, &drawn.portrait) {
 					line.feed(Some(texture), *canvas, timestamp);
+				}
+			}
+			if let Some(camera) = camera {
+				let mut state = self.state.lock().unwrap();
+				state.camera_offering = false;
+				if state.camera_wanted && state.camera.is_none() {
+					state.camera = Some(camera);
 				}
 			}
 		}

@@ -12,24 +12,6 @@ fn offers_full_range_srgb() {
 }
 
 #[test]
-fn offers_dma_buf_before_shared_memory() {
-	let dma = format_dmabuf(Size::new(1280, 720), 30);
-	let object = spa::pod::Pod::from_bytes(&dma).unwrap().as_object().unwrap();
-	assert!(
-		object
-			.find_prop(spa::utils::Id(FormatProperties::VideoModifier.as_raw()))
-			.is_some()
-	);
-	let shared = format(Size::new(1280, 720), 30);
-	let object = spa::pod::Pod::from_bytes(&shared).unwrap().as_object().unwrap();
-	assert!(
-		object
-			.find_prop(spa::utils::Id(FormatProperties::VideoModifier.as_raw()))
-			.is_none()
-	);
-}
-
-#[test]
 fn owned_picture_reuses_the_previous_slot() {
 	let shared = Shared::default();
 	let mut picture = Picture::default();

@@ -40,6 +40,8 @@ pub struct Camera {
 	/// The canvas the backend was opened for.
 	canvas: Canvas,
 	readback: Readback,
+	#[cfg(target_os = "macos")]
+	texture_pool: Arc<TexturePool>,
 	work: Option<Arc<mpsc::Sender<Work>>>,
 	/// Set once the `vcam` thread, and the backend with it, has ended.
 	ended: Arc<Ended>,
@@ -54,13 +56,56 @@ enum Work {
 	/// only in name: the readback lends out at most [`Readback::DEPTH`] at once.
 	#[cfg(not(target_os = "macos"))]
 	Picture(Pending),
-	/// A clone of the program texture for a GPU-native sink. The texture stays
-	/// on the device and the sink aliases its destination surface directly.
+	/// A snapshot of the program texture for a GPU-native sink. The snapshot
+	/// stays on the device and the sink aliases its destination surface directly.
 	#[cfg(target_os = "macos")]
-	Texture(wgpu::Texture),
+	Texture {
+		texture: wgpu::Texture,
+		pool: Arc<TexturePool>,
+	},
 	/// What the camera shows changed size or frame rate: close the backend
 	/// and open it again for this canvas.
+	#[cfg(target_os = "macos")]
 	Reopen(Canvas),
+	#[cfg(not(target_os = "macos"))]
+	Reopen(Canvas),
+}
+
+#[cfg(target_os = "macos")]
+struct TexturePool {
+	free: Mutex<Vec<wgpu::Texture>>,
+}
+
+#[cfg(target_os = "macos")]
+impl TexturePool {
+	fn new(device: &wgpu::Device, canvas: Canvas) -> Arc<Self> {
+		let descriptor = wgpu::TextureDescriptor {
+			label: Some("moq-studio virtual camera snapshot"),
+			size: wgpu::Extent3d {
+				width: canvas.width,
+				height: canvas.height,
+				depth_or_array_layers: 1,
+			},
+			mip_level_count: 1,
+			sample_count: 1,
+			dimension: wgpu::TextureDimension::D2,
+			format: wgpu::TextureFormat::Rgba8Unorm,
+			usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+			view_formats: &[],
+		};
+		let free = (0..Readback::DEPTH)
+			.map(|_| device.create_texture(&descriptor))
+			.collect();
+		Arc::new(Self { free: Mutex::new(free) })
+	}
+
+	fn take(&self) -> Option<wgpu::Texture> {
+		self.free.lock().unwrap().pop()
+	}
+
+	fn release(&self, texture: wgpu::Texture) {
+		self.free.lock().unwrap().push(texture);
+	}
 }
 
 /// What the camera's threads report to the program clock and the UI.
@@ -102,6 +147,29 @@ impl Shared {
 	/// not stopped.
 	fn wanted(&self) -> bool {
 		self.reading.load(Ordering::Relaxed) && !self.failed()
+	}
+
+	fn status(&self) -> Status {
+		let Opened { backend, id, canvas } = self.opened.lock().unwrap().clone();
+		Status {
+			backend,
+			id,
+			canvas,
+			reading: self.wanted(),
+			sent: self.sent.load(Ordering::Relaxed),
+			dropped: self.dropped.load(Ordering::Relaxed),
+			error: self.error.lock().unwrap().clone(),
+		}
+	}
+}
+
+/// A camera status that remains readable while a program tick offers a frame.
+#[derive(Clone)]
+pub(crate) struct StatusHandle(Arc<Shared>);
+
+impl StatusHandle {
+	pub(crate) fn status(&self) -> Status {
+		self.0.status()
 	}
 }
 
@@ -159,7 +227,7 @@ trait Sink: Send {
 
 	/// Hand a program texture to a GPU-native sink.
 	#[cfg(target_os = "macos")]
-	fn write_texture(&mut self, _texture: wgpu::Texture) -> anyhow::Result<bool> {
+	fn write_texture(&mut self, _texture: &wgpu::Texture) -> anyhow::Result<bool> {
 		anyhow::bail!("the virtual camera sink has no GPU texture path")
 	}
 }
@@ -174,6 +242,8 @@ impl Camera {
 	/// refused in [`Status::error`].
 	pub fn open(device: &wgpu::Device, queue: &wgpu::Queue, canvas: Canvas) -> anyhow::Result<Self> {
 		let readback = Readback::new(device, queue, size(canvas))?;
+		#[cfg(target_os = "macos")]
+		let texture_pool = TexturePool::new(device, canvas);
 		let (work, pending) = mpsc::channel();
 		let work = Arc::new(work);
 		let shared = Arc::new(Shared {
@@ -209,6 +279,8 @@ impl Camera {
 			queue: queue.clone(),
 			canvas,
 			readback,
+			#[cfg(target_os = "macos")]
+			texture_pool,
 			work: Some(work),
 			ended,
 			shared,
@@ -220,12 +292,16 @@ impl Camera {
 	/// A canvas of a new size or frame rate reopens the camera for it, so an
 	/// app reading it opens it again.
 	///
-	/// The GPU-native path submits its blit without a CPU readback. Other
+	/// The GPU-native path snapshots and submits without a CPU readback. Other
 	/// backends enqueue an asynchronous readback and never wait here.
 	pub fn offer(&mut self, picture: &wgpu::Texture, canvas: Canvas) {
 		let Some(work) = &self.work else { return };
 		if canvas != self.canvas {
 			self.canvas = canvas;
+			#[cfg(target_os = "macos")]
+			{
+				self.texture_pool = TexturePool::new(&self.device, canvas);
+			}
 			match Readback::new(&self.device, &self.queue, size(canvas)) {
 				Ok(readback) => self.readback = readback,
 				Err(err) => {
@@ -241,10 +317,29 @@ impl Camera {
 		}
 		#[cfg(target_os = "macos")]
 		{
-			// CoreVideo owns an IOSurface-backed destination. The macOS sink aliases
-			// it as a Metal texture and performs the channel conversion on the GPU.
-			// No CPU mapping or full-frame allocation is involved.
-			let _ = work.send(Work::Texture(picture.clone()));
+			let Some(snapshot) = self.texture_pool.take() else {
+				self.shared.dropped.fetch_add(1, Ordering::Relaxed);
+				return;
+			};
+			let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+				label: Some("moq-studio virtual camera snapshot"),
+			});
+			encoder.copy_texture_to_texture(
+				picture.as_image_copy(),
+				snapshot.as_image_copy(),
+				wgpu::Extent3d {
+					width: canvas.width,
+					height: canvas.height,
+					depth_or_array_layers: 1,
+				},
+			);
+			self.queue.submit([encoder.finish()]);
+			// Snapshot before the compositor can reuse its program target. CoreVideo
+			// owns the destination, and the sink performs channel conversion on the GPU.
+			let _ = work.send(Work::Texture {
+				texture: snapshot,
+				pool: self.texture_pool.clone(),
+			});
 		}
 		#[cfg(not(target_os = "macos"))]
 		match self.readback.copy(picture) {
@@ -259,16 +354,11 @@ impl Camera {
 	}
 
 	pub fn status(&self) -> Status {
-		let Opened { backend, id, canvas } = self.shared.opened.lock().unwrap().clone();
-		Status {
-			backend,
-			id,
-			canvas,
-			reading: self.shared.wanted(),
-			sent: self.shared.sent.load(Ordering::Relaxed),
-			dropped: self.shared.dropped.load(Ordering::Relaxed),
-			error: self.shared.error.lock().unwrap().clone(),
-		}
+		self.shared.status()
+	}
+
+	pub(crate) fn status_handle(&self) -> StatusHandle {
+		StatusHandle(self.shared.clone())
 	}
 }
 
@@ -446,11 +536,15 @@ fn run(
 					Ok(())
 				}),
 			#[cfg(target_os = "macos")]
-			Work::Texture(texture) => sink.write_texture(texture).map(|sent| {
-				if sent {
-					shared.sent.fetch_add(1, Ordering::Relaxed);
-				}
-			}),
+			Work::Texture { texture, pool } => {
+				let result = sink.write_texture(&texture);
+				pool.release(texture);
+				result.map(|sent| {
+					if sent {
+						shared.sent.fetch_add(1, Ordering::Relaxed);
+					}
+				})
+			}
 			Work::Reopen(canvas) => {
 				// Closed first, so the new one finds the device free.
 				drop(sink);

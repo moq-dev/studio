@@ -301,12 +301,8 @@ fn run(
 		.register()
 		.context("PipeWire stream listener")?;
 
-	let dma_format = format_dmabuf(size, framerate);
-	let shared_format = format(size, framerate);
-	let mut formats = [
-		spa::pod::Pod::from_bytes(&dma_format).context("the PipeWire DMA-BUF format offer")?,
-		spa::pod::Pod::from_bytes(&shared_format).context("the PipeWire shared-memory format offer")?,
-	];
+	let format = format(size, framerate);
+	let format = spa::pod::Pod::from_bytes(&format).context("the PipeWire shared-memory format offer")?;
 	// Driving, so the node runs on the program clock: each picture triggers a
 	// graph cycle that hands it to whichever app reads the camera. No
 	// autoconnect: an app links to the node when it opens the camera.
@@ -315,7 +311,7 @@ fn run(
 			spa::utils::Direction::Output,
 			None,
 			pw::stream::StreamFlags::DRIVER | pw::stream::StreamFlags::MAP_BUFFERS,
-			&mut formats,
+			&mut [format],
 		)
 		.context("adding the PipeWire node")?;
 
@@ -388,67 +384,10 @@ fn format(size: Size, framerate: u32) -> Vec<u8> {
 	serialize(spa::pod::Value::Object(object))
 }
 
-/// A linear DMA-BUF offer precedes the shared-memory offer. PipeWire allocates
-/// and maps these buffers for this producer, so the fallback still writes one
-/// packed picture directly into the negotiated buffer.
-fn format_dmabuf(size: Size, framerate: u32) -> Vec<u8> {
-	let id = |value| spa::pod::Value::Id(spa::utils::Id(value));
-	let object = spa::pod::object!(
-		spa::utils::SpaTypes::ObjectParamFormat,
-		spa::param::ParamType::EnumFormat,
-		spa::pod::property!(FormatProperties::MediaType, Id, MediaType::Video),
-		spa::pod::property!(FormatProperties::MediaSubtype, Id, MediaSubtype::Raw),
-		spa::pod::property!(FormatProperties::VideoFormat, Id, VideoFormat::RGBA),
-		spa::pod::Property {
-			key: FormatProperties::VideoModifier.as_raw(),
-			flags: spa::pod::PropertyFlags::from_bits_retain(
-				spa::sys::SPA_POD_PROP_FLAG_MANDATORY | spa::sys::SPA_POD_PROP_FLAG_DONT_FIXATE,
-			),
-			value: spa::pod::Value::Choice(spa::pod::ChoiceValue::Long(spa::utils::Choice(
-				spa::utils::ChoiceFlags::empty(),
-				spa::utils::ChoiceEnum::Enum {
-					default: 0,
-					alternatives: vec![0],
-				},
-			))),
-		},
-		spa::pod::property!(
-			FormatProperties::VideoColorRange,
-			id(spa::sys::SPA_VIDEO_COLOR_RANGE_0_255)
-		),
-		spa::pod::property!(
-			FormatProperties::VideoColorPrimaries,
-			id(spa::sys::SPA_VIDEO_COLOR_PRIMARIES_BT709)
-		),
-		spa::pod::property!(
-			FormatProperties::VideoTransferFunction,
-			id(spa::sys::SPA_VIDEO_TRANSFER_SRGB)
-		),
-		spa::pod::property!(
-			FormatProperties::VideoSize,
-			Rectangle,
-			spa::utils::Rectangle {
-				width: size.width,
-				height: size.height,
-			}
-		),
-		spa::pod::property!(
-			FormatProperties::VideoFramerate,
-			Fraction,
-			spa::utils::Fraction {
-				num: framerate,
-				denom: 1,
-			}
-		),
-	);
-	serialize(spa::pod::Value::Object(object))
-}
-
 /// Buffers sized for one `size` RGBA picture in shared memory.
 fn buffers(size: Size, stride: u32) -> Vec<u8> {
 	let mem_ptr = 1 << spa::buffer::DataType::MemPtr.as_raw();
 	let mem_fd = 1 << spa::buffer::DataType::MemFd.as_raw();
-	let dma_buf = 1 << spa::buffer::DataType::DmaBuf.as_raw();
 	let object = spa::pod::Object {
 		type_: spa::utils::SpaTypes::ObjectParamBuffers.as_raw(),
 		id: spa::param::ParamType::Buffers.as_raw(),
@@ -475,7 +414,7 @@ fn buffers(size: Size, stride: u32) -> Vec<u8> {
 				spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
 					spa::utils::ChoiceFlags::empty(),
 					spa::utils::ChoiceEnum::Flags {
-						default: dma_buf | mem_fd | mem_ptr,
+						default: mem_fd | mem_ptr,
 						flags: Vec::new(),
 					},
 				))),
