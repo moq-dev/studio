@@ -1,6 +1,7 @@
 //! Text sources: titles, lower thirds, and other plain text, set in one
 //! bundled face and drawn once on the CPU, whenever the source is edited.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use fontdue::{Font, FontSettings};
@@ -28,6 +29,12 @@ const NFC: ComposingNormalizerBorrowed = ComposingNormalizerBorrowed::new_nfc();
 
 /// The longest a text's side may be, as a page's.
 const MAX_SIDE: u32 = crate::browser::MAX_SIDE;
+
+/// One glyph per pixel of the longest possible line, even when combining
+/// marks have no advance. A glyph can have up to four canonical decomposed
+/// scalars (Unicode Normalization, UAX #15). Allow CRLF for each line too.
+const MAX_GLYPHS: usize = MAX_SIDE as usize;
+const MAX_BYTES: usize = 4 * 4 * MAX_GLYPHS + 2 * MAX_SIDE as usize;
 
 /// What a [`Source::Text`](crate::Source::Text) shows: lines of text in the
 /// bundled face, over a box of its own if it has a background. Its picture is
@@ -89,9 +96,8 @@ impl Text {
 		}
 	}
 
-	/// The size of its picture in pixels, or why it cannot be drawn: a
-	/// character the bundled face lacks, no font size, or a side over 4096
-	/// pixels.
+	/// The size of its picture in pixels, or why it cannot be drawn. Text
+	/// must fit in 4096 pixels per side and 4096 glyphs after NFC composition.
 	pub fn bounds(&self) -> Result<(u32, u32), Error> {
 		self.layout().map(|layout| (layout.width, layout.height))
 	}
@@ -109,21 +115,49 @@ impl Text {
 		if self.size > MAX_SIDE || self.padding > MAX_SIDE {
 			return Err(too_large());
 		}
+		// Bound even a single run of marks that NFC must buffer and reorder
+		// before it can yield the first character.
+		let too_long = || {
+			Error::Text(format!(
+				"use at most {MAX_GLYPHS} glyphs within {MAX_SIDE} pixels per side"
+			))
+		};
+		if self.text.len() > MAX_BYTES {
+			return Err(too_long());
+		}
 		let px = self.size as f32;
 		let line = FONT.horizontal_line_metrics(px).expect("the face is horizontal");
 
+		// Overlaid marks can cost many more bitmap samples than the picture
+		// holds. Budget one full-size coverage mask, including repeated blits.
+		let mut samples = (MAX_SIDE * MAX_SIDE) as usize;
 		let mut glyphs = Vec::new();
+		let padding = self.padding as f32;
+		let side = |inner: f32| {
+			let side = inner.ceil().max(1.0) + 2.0 * padding;
+			(side <= MAX_SIDE as f32).then_some(side as u32).ok_or_else(too_large)
+		};
 		// How far the ink and advances of any line reach from its start.
 		let (mut left, mut right) = (0.0f32, 0.0f32);
-		let mut lines = 0;
-		for text in self.text.split('\n') {
+		let mut height = 0;
+		for (lines, text) in self.text.split('\n').enumerate() {
+			height = side((lines + 1) as f32 * line.new_line_size)?;
 			let baseline = line.ascent + lines as f32 * line.new_line_size;
 			let mut pen = 0.0;
 			// Composed, since nothing here places an accent on its letter.
-			let text = NFC.normalize(text.strip_suffix('\r').unwrap_or(text));
-			for character in text.chars() {
+			let text = text.strip_suffix('\r').unwrap_or(text);
+			for character in NFC.normalize_iter(text.chars()) {
+				if glyphs.len() == MAX_GLYPHS {
+					return Err(too_long());
+				}
 				// A tab, or any other space, is a word's.
 				let character = if character.is_whitespace() { ' ' } else { character };
+				if character.is_control() {
+					return Err(Error::Text(format!(
+						"it contains the control character `{}`",
+						character.escape_debug()
+					)));
+				}
 				if !FONT.has_glyph(character) {
 					return Err(Error::Text(format!(
 						"the bundled font has no `{}`, only Latin, Greek, and Cyrillic; \
@@ -132,23 +166,21 @@ impl Text {
 					)));
 				}
 				let metrics = FONT.metrics(character, px);
+				samples = samples.checked_sub(metrics.width * metrics.height).ok_or_else(|| {
+					Error::Text("its glyphs cover too many pixels; use a smaller font or fewer accents".into())
+				})?;
 				glyphs.push((character, pen, baseline));
 				left = left.min(pen + metrics.bounds.xmin);
 				pen += metrics.advance_width;
 				right = right
 					.max(pen)
 					.max(pen - metrics.advance_width + metrics.bounds.xmin + metrics.bounds.width);
+				side(right - left.floor())?;
 			}
-			lines += 1;
 		}
 
-		let padding = self.padding as f32;
 		let left = left.floor();
-		let side = |inner: f32| {
-			let side = inner.ceil().max(1.0) + 2.0 * padding;
-			(side <= MAX_SIDE as f32).then_some(side as u32).ok_or_else(too_large)
-		};
-		let (width, height) = (side(right - left)?, side(lines as f32 * line.new_line_size)?);
+		let width = side(right - left)?;
 		for (_, x, y) in &mut glyphs {
 			*x += padding - left;
 			*y += padding;
@@ -164,8 +196,11 @@ impl Text {
 		// How much of each pixel the text covers. Glyphs that touch, such as
 		// an accent on its letter, cover it once.
 		let mut ink = vec![0u8; wide * tall];
+		let mut rasterized = HashMap::new();
 		for (character, x, y) in glyphs {
-			let (metrics, bitmap) = FONT.rasterize(character, self.size as f32);
+			let (metrics, bitmap) = rasterized
+				.entry(character)
+				.or_insert_with(|| FONT.rasterize(character, self.size as f32));
 			let x = x.round() as i32 + metrics.xmin;
 			let y = y.round() as i32 - metrics.ymin - metrics.height as i32;
 			for (row, coverage) in bitmap.chunks_exact(metrics.width.max(1)).enumerate() {
@@ -185,7 +220,11 @@ impl Text {
 		let radius = (self.radius as f32).min(width.min(height) as f32 / 2.0);
 		let mut pixels = Vec::with_capacity(ink.len() * 4);
 		for (at, ink) in ink.into_iter().enumerate() {
-			let filled = inside(at % wide, at / wide, width, height, radius);
+			let filled = if self.background.is_some() && radius > 0.0 {
+				inside(at % wide, at / wide, width, height, radius)
+			} else {
+				1.0
+			};
 			pixels.extend(over(self.color, f32::from(ink) / 255.0, background, filled));
 		}
 		Ok((moq_video::Size::new(width, height), pixels))

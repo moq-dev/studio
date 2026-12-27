@@ -953,9 +953,11 @@ type, on air too. Its picture is as large as its text, so its layers grow and
 shrink with it, from their top left corner, rather than stretching. Lines break
 only where you break them.
 
-The font covers Latin, Greek, and Cyrillic. An edit to any other character, such
-as an emoji, or to text over 4096 pixels on a side, is refused, leaving what
-shows as it was. For anything richer, such as other scripts, fonts, or
+The font covers Latin, Greek, and Cyrillic. Studio refuses unsupported
+characters, non-whitespace controls, and text over 4096 glyphs after accent
+composition or 4096 pixels on a side. Overlapping glyphs also have to fit
+within 4096 × 4096 pixels of total bitmap work. A refused edit leaves the
+current text on screen. For anything richer, such as other scripts, fonts, or
 animation, use a browser source, which only a build with `cef` has: the macOS
 packages, but not yet the Flatpak or the Windows installer. A text publishes no track of its own, so
 viewers see it only in the program.
@@ -966,6 +968,7 @@ A `media` source plays a video or audio file, such as an intro video or a music
 bed, on the program clock, and its sound joins the audio scenes like any other
 source's. It reads MP4, regular or fragmented, MKV or WebM, MPEG-TS, and FLV, as
 moq's importers do, and fails to start on a codec this machine cannot decode.
+Studio rejects AVIF and HEIC images dropped as video. Use PNG or JPEG for stills.
 A video turned by its file, as a phone held upright records it, plays unturned.
 Studio reads about two seconds ahead and rereads the file on each loop or
 restart. Keep the file available and unchanged while it plays. MP4 also keeps

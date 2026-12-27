@@ -103,6 +103,84 @@ async fn a_soft_shadow_matches_the_gaussian() {
 	.await;
 }
 
+/// The compositor must release a filtered item's raster after its last
+/// target, and reuse the filtered picture while another target still needs it.
+#[tokio::test]
+#[ignore = "needs a Vulkan device; run by just render-sw"]
+async fn targets_reuse_finished_rasters() {
+	local(async {
+		let mut collection = collection();
+		let fill = Rect::fill(&collection.canvas);
+		let blurred = || Item {
+			filters: vec![Filter::Blur { radius: 1.0 }],
+			..Item::new("red", fill)
+		};
+		collection.scenes = ["program", "preview", "nested", "output"]
+			.map(|name| Scene {
+				items: vec![blurred()],
+				..Scene::new(name)
+			})
+			.into();
+		collection
+			.sources
+			.insert("nested".into(), Source::Scene { scene: "nested".into() });
+		collection.scenes[0].items.push(Item::new("nested", fill));
+		collection.validate().unwrap();
+		let mut studio = Studio::new(collection).await;
+		studio.off_air_scene("program");
+		studio.cut();
+		studio.off_air_scene("preview");
+		studio
+			.compositor
+			.set_outputs(BTreeMap::from([(studio.scene("output"), true)]));
+		studio.render(Instant::now());
+		// Each target runs the three passes of one blur, alternating
+		// between the same two textures.
+		assert_eq!(studio.compositor.effects.ran, (4 * (1 + 3), 0));
+		assert_eq!(studio.compositor.effects.raster_count(), 2);
+
+		// Now the top layer and the nested scene draw twice each. Each
+		// still needs only one set of three blur passes.
+		studio.collection.top.push(blurred());
+		studio
+			.compositor
+			.set_outputs(BTreeMap::from([(studio.scene("nested"), true)]));
+		studio.render(Instant::now());
+		assert_eq!(studio.compositor.effects.ran, (4 + 4 * 3, 0));
+	})
+	.await;
+}
+
+/// A new picture below a static overlay should need just its own blur.
+#[tokio::test]
+#[ignore = "needs a Vulkan device; run by just render-sw"]
+async fn live_blur_preserves_a_static_overlay() {
+	local(async {
+		let fill = Rect::fill(&collection().canvas);
+		let items = ["red", "blue"].map(|name| Item {
+			filters: vec![Filter::Blur { radius: 1.0 }],
+			..Item::new(name, fill)
+		});
+		let mut studio = showing(8, 8, items.into()).await;
+		studio.render(Instant::now());
+		assert_eq!(studio.compositor.effects.ran, (1 + 2 * 3, 0));
+		let first = studio.program();
+		// Reopen just the lower source to deliver a fresh picture without
+		// changing the compositor layout or the overlay's generation.
+		let mut without = studio.collection.clone();
+		without.sources.remove("red");
+		for _ in 0..2 {
+			assert!(studio.sources.sync(&without).is_empty());
+			assert!(studio.sources.sync(&studio.collection).is_empty());
+			studio.render(Instant::now());
+			assert_eq!(studio.compositor.effects.ran, (1 + 3, 0));
+			assert_eq!(studio.compositor.effects.raster_count(), 3);
+			assert_eq!(studio.program(), first);
+		}
+	})
+	.await;
+}
+
 /// Many layers drawn through the same few rasters look as each does alone: in
 /// the program and off air, which share the top layer, in a scene nested in the
 /// program, and in a thumbnail of a scene nothing else draws.
@@ -137,12 +215,12 @@ async fn layers_sharing_rasters_draw_as_each_does_alone() {
 		let mut studio = showing(side, side, Vec::new()).await;
 		let [inner, staged, strip] = ["inner", "staged", "strip"].map(Scene::new);
 		let thumbnail = Thumbnail::Scene(strip.id);
-		studio.compositor.set_off_air(Some(staged.id));
 		studio
 			.compositor
 			.set_thumbnails([(thumbnail.clone(), Detail { side, rate: 30 })]);
 		let first = studio.collection.scenes.len();
 		studio.collection.scenes.extend([inner, staged, strip]);
+		studio.off_air_scene("staged");
 		studio
 			.collection
 			.sources

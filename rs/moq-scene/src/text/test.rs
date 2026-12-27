@@ -128,6 +128,25 @@ fn refuses_what_it_cannot_draw() {
 	);
 	refused(Text::new("wide ".repeat(1000)), "over 4096");
 	refused(Text::new("\n".repeat(1000)), "over 4096");
+	refused(Text::new("\0"), "control character");
+	refused(Text::new("a\u{0007}"), "control character");
+	refused(Text::new("\u{0301}".repeat(MAX_GLYPHS + 1)), "glyphs");
+	assert!(Text::new("\u{0301}".repeat(MAX_GLYPHS)).bounds().is_ok());
+	refused(
+		Text {
+			size: 2048,
+			..Text::new("\u{0301}".repeat(MAX_GLYPHS))
+		},
+		"too many pixels",
+	);
+	refused(Text::new(format!("{}\0", "W".repeat(1000))), "over 4096");
+	refused(Text::new(format!("{}\0", "\n".repeat(1000))), "over 4096");
+	refused(Text::new("\u{0301}".repeat(100_000)), "glyphs");
+	refused(Text::new("a".repeat(1_000_000)), "glyphs");
+	assert!(
+		Text::new("а\u{0301}").draw().is_ok(),
+		"combining Cyrillic accents remain supported"
+	);
 }
 
 /// A scene file needs only the words, and names no field it does not know.

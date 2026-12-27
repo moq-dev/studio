@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::collection::{Canvas, Crop, Filter, Rect, Rgba, Shape};
 use crate::compositor::FORMAT;
@@ -40,6 +40,10 @@ const SHAPE: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 /// The widest blur, in texels, drawn without first halving its raster.
 const SIGMA: f32 = 4.0;
+
+/// At this three-sigma reach, f32 stops distinguishing adjacent canvas
+/// pixels. Limit the radius before computing both the bounds and the kernel.
+const MAX_RADIUS: f32 = (1u32 << f32::MANTISSA_DIGITS) as f32 / 3.0;
 
 /// The most taps a blur takes each side of its center, each of two texels: all
 /// of a [`SIGMA`] Gaussian's [`reach`].
@@ -415,8 +419,13 @@ impl Stage {
 	/// `None` for a filter that leaves the picture as it is.
 	fn of(filter: &Filter) -> Option<Self> {
 		match *filter {
-			Filter::Blur { radius } => (radius > 0.0).then_some(Self::Blur(radius)),
-			Filter::DropShadow { x, y, blur, color } => Some(Self::Shadow { x, y, blur, color }),
+			Filter::Blur { radius } => (radius > 0.0).then_some(Self::Blur(radius.min(MAX_RADIUS))),
+			Filter::DropShadow { x, y, blur, color } => (color.0[3] != 0).then_some(Self::Shadow {
+				x,
+				y,
+				blur: blur.min(MAX_RADIUS),
+				color,
+			}),
 			_ => Op::of(filter).filter(|op| !op.is_identity()).map(Self::Pixel),
 		}
 	}
@@ -529,6 +538,51 @@ pub(crate) struct Prepared {
 	segment: Segment,
 	item: Area,
 	bounds: Area,
+}
+
+/// A cross-frame cache entry can reuse a raster until the pool draws over
+/// it. Only a pending draw may keep the pool from doing so.
+pub(crate) struct Cached {
+	prepared: Prepared,
+	input: Option<Weak<()>>,
+	shadow: Option<Weak<()>>,
+}
+
+impl Cached {
+	pub fn new(mut prepared: Prepared) -> Self {
+		let input = prepared.input.lease.take().as_ref().map(Arc::downgrade);
+		let shadow = prepared
+			.shadow
+			.as_mut()
+			.and_then(|shadow| shadow.shape.lease.take())
+			.as_ref()
+			.map(Arc::downgrade);
+		Self {
+			prepared,
+			input,
+			shadow,
+		}
+	}
+
+	/// Drop obsolete texture bindings when the pool reuses or retires a raster.
+	pub fn valid(&self) -> bool {
+		self.input
+			.iter()
+			.chain(&self.shadow)
+			.all(|lease| lease.strong_count() > 0)
+	}
+
+	/// Restore both leases or recompute the whole item.
+	pub fn get(&self) -> Option<Prepared> {
+		let mut prepared = self.prepared.clone();
+		if let Some(input) = &self.input {
+			prepared.input.lease = Some(input.upgrade()?);
+		}
+		if let Some(shadow) = &self.shadow {
+			prepared.shadow.as_mut()?.shape.lease = Some(shadow.upgrade()?);
+		}
+		Some(prepared)
+	}
 }
 
 /// Which shader a draw runs.
@@ -737,6 +791,11 @@ pub(crate) struct Effects {
 }
 
 impl Effects {
+	#[cfg(test)]
+	pub(crate) fn raster_count(&self) -> usize {
+		self.pool.len()
+	}
+
 	/// Effects drawn on `device`.
 	pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
 		let input_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -962,8 +1021,6 @@ impl Effects {
 		}
 		self.queue.submit([encoder.finish()]);
 		// Keep unused scratch textures through ordinary source cadence gaps.
-		// Cached Prepared values keep the final raster alive through longer clean
-		// runs via their lease.
 		self.pool.retain_mut(|raster| {
 			if raster.used || Arc::strong_count(&raster.lease) > 1 {
 				raster.age = 0;
@@ -1249,9 +1306,22 @@ impl Effects {
 	/// recorded from here on reads.
 	fn acquire(&mut self, format: wgpu::TextureFormat, size: (u32, u32)) -> (Picture, Lease) {
 		let size = (bucket(size.0).min(self.limit), bucket(size.1).min(self.limit));
-		let free = self.pool.iter().position(|raster| {
-			raster.format == format && raster.picture.size == size && Arc::strong_count(&raster.lease) == 1
-		});
+		let matches = |raster: &Raster| raster.format == format && raster.picture.size == size;
+		// Prefer scratch textures that no cached Prepared entry can observe.
+		// A cached raster is safe to overwrite as a last resort because
+		// `Arc::make_mut` below invalidates its weak lease and the compositor
+		// will rebuild that entry.
+		let free = self
+			.pool
+			.iter()
+			.position(|raster| {
+				matches(raster) && Arc::strong_count(&raster.lease) == 1 && Arc::weak_count(&raster.lease) == 0
+			})
+			.or_else(|| {
+				self.pool
+					.iter()
+					.position(|raster| matches(raster) && Arc::strong_count(&raster.lease) == 1)
+			});
 		let index = free.unwrap_or_else(|| {
 			let texture = self.device.create_texture(&wgpu::TextureDescriptor {
 				label: Some("moq-scene raster"),
@@ -1277,6 +1347,9 @@ impl Effects {
 			self.pool.len() - 1
 		});
 		let raster = &mut self.pool[index];
+		// The pool is the sole owner. Detach weak cache entries before
+		// overwriting the pixels they describe.
+		Arc::make_mut(&mut raster.lease);
 		raster.used = true;
 		(raster.picture.clone(), raster.lease.clone())
 	}

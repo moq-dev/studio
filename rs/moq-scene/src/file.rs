@@ -42,17 +42,12 @@ pub fn source(path: &Path) -> Result<Source, Error> {
 		Err(_) => {}
 	}
 	std::io::Seek::rewind(&mut file).map_err(|err| failed(err.to_string()))?;
-	match crate::media::container(&mut file) {
-		Ok(_) => Ok(Source::Media {
-			path: path.into(),
-			looping: false,
-			restart: false,
-		}),
-		Err(_) => Err(failed(format!(
-			"not a file the studio shows; it shows PNG or JPEG stills and video or sound in {}",
-			crate::media::READ
-		))),
-	}
+	crate::media::container(&mut file).map_err(|err| failed(format!("not a file the studio shows. {err}")))?;
+	Ok(Source::Media {
+		path: path.into(),
+		looping: false,
+		restart: false,
+	})
 }
 
 /// What a file shows on the picture.
@@ -162,6 +157,12 @@ mod tests {
 		let gif = write(dir.path(), "cat.gif", b"GIF89a\x01\x00\x01\x00\x00\x00\x00;");
 		let err = source(&gif).unwrap_err().to_string();
 		assert!(err.contains("GIF") && err.contains("PNG or JPEG"), "{err}");
+
+		for bytes in [b"\0\0\0\x10ftypheic\0\0\0\0", b"\0\0\0\x10ftypavif\0\0\0\0"] {
+			let still = write(dir.path(), "still.mp4", bytes);
+			let err = source(&still).unwrap_err().to_string();
+			assert!(err.contains("image") && err.contains("PNG or JPEG"), "{err}");
+		}
 
 		let notes = write(dir.path(), "notes.txt", b"run of show");
 		let err = source(&notes).unwrap_err().to_string();

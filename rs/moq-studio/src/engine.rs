@@ -486,12 +486,11 @@ impl State {
 		self.compositor.off_air()
 	}
 
-	/// Open `scene` for editing off air, even one that cannot go on program.
+	/// Open `scene` for editing off air, failing if it is gone.
 	/// The scene on program is never open off air: opening it goes
 	/// [back to live](Self::back_to_live).
 	pub fn open_off_air(&mut self, scene: SceneId) -> anyhow::Result<()> {
-		anyhow::ensure!(self.collection.scene_by_id(scene).is_some(), "the scene is gone");
-		self.compositor.set_off_air(Some(scene));
+		self.compositor.set_off_air(&self.collection, Some(scene))?;
 		Ok(())
 	}
 
@@ -524,7 +523,9 @@ impl State {
 
 	/// Leave no scene open off air, back to editing the one on program.
 	pub fn back_to_live(&mut self) {
-		self.compositor.set_off_air(None);
+		self.compositor
+			.set_off_air(&self.collection, None)
+			.expect("closing needs no scene");
 	}
 
 	/// The scene a saved name, such as a hotkey's, calls `scene`, following

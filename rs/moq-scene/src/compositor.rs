@@ -96,7 +96,7 @@ pub struct Compositor {
 	layout_revision: Option<u64>,
 	last_layout_revision: Option<u64>,
 	layout_snapshot: Option<Collection>,
-	prepared: HashMap<PreparedKey, Prepared>,
+	prepared: HashMap<PreparedKey, effect::Cached>,
 	/// Full-canvas targets used only while a preview or transition is active.
 	transient: Vec<Target>,
 	#[cfg(test)]
@@ -572,7 +572,8 @@ impl Compositor {
 		Some(&target.texture)
 	}
 
-	/// The scene open off air.
+	/// The scene open off air. A successful [cut](Self::cut) or
+	/// [transition](Self::transition) closes it.
 	pub fn off_air(&self) -> Option<SceneId> {
 		self.off_air
 	}
@@ -615,14 +616,17 @@ impl Compositor {
 		self.on_air().chain(outputs)
 	}
 
-	/// Open `scene` off air, or close the off-air stage.
-	pub fn set_off_air(&mut self, scene: Option<SceneId>) {
+	/// Open `scene` off air. Passing `None` or the scene on program closes
+	/// the stage. A scene absent from `collection` leaves it unchanged.
+	pub fn set_off_air(&mut self, collection: &Collection, scene: Option<SceneId>) -> Result<(), Error> {
+		Self::can_take(collection, scene)?;
 		let off_air = scene.filter(|scene| self.program_scene != Some(*scene));
 		if self.off_air != off_air {
 			self.off_air = off_air;
 			self.generation = self.generation.wrapping_add(1);
 			self.prepared.clear();
 		}
+		Ok(())
 	}
 
 	/// Drop each scene `collection` does not have from off air, program, a
@@ -640,7 +644,7 @@ impl Compositor {
 		self.prepared.clear();
 	}
 
-	/// Put `scene` on program at once, ending any transition.
+	/// Put `scene` on program at once, ending any transition and closing the off-air stage.
 	///
 	/// Refused, changing nothing, unless `scene` can go on program
 	/// in `collection`, as [`Collection::takes`] says.
@@ -671,7 +675,7 @@ impl Compositor {
 		}
 	}
 
-	/// Take `scene` to program by `transition`, starting at `now`.
+	/// Take `scene` to program by `transition`, starting at `now` and closing the off-air stage.
 	///
 	/// A transition already under way lands on its scene first, so this one
 	/// starts from what that one was heading to.
@@ -901,8 +905,8 @@ impl Compositor {
 	/// dirty again.
 	fn retain_prepared(&mut self, collection: &Collection) {
 		let active = self.active_items(collection);
-		self.prepared.retain(|key, _| {
-			if key.layout_gen != self.layout_gen || !active.contains(&key.item) {
+		self.prepared.retain(|key, cached| {
+			if !cached.valid() || key.layout_gen != self.layout_gen || !active.contains(&key.item) {
 				return false;
 			}
 			let item = collection
@@ -1475,7 +1479,7 @@ struct Pass<'a> {
 	off_air: Option<On>,
 	program: On,
 	switch: Option<(&'a Switch, On, f32)>,
-	prepared_cache: &'a mut HashMap<PreparedKey, Prepared>,
+	prepared_cache: &'a mut HashMap<PreparedKey, effect::Cached>,
 	transient: &'a mut Vec<Target>,
 	format: Format,
 	generation: u64,
@@ -1528,18 +1532,30 @@ impl Pass<'_> {
 			resize(preview, self.device, self.effects, program_canvas, "moq-scene preview");
 		}
 
-		// Each texture's scenes and top layer, and the scenes they draw.
+		// Walk all roots for nesting, but only hold a filtered item across
+		// targets that will actually draw its layer at full size.
 		let mut roots = Vec::new();
+		let mut remaining = HashMap::new();
+		let mut root = |On(scene, since): On, dirty: bool| {
+			if let Some(scene) = scene {
+				let layer = LayerId::Scene(scene);
+				roots.push((layer, since));
+				if dirty {
+					*remaining.entry(layer).or_default() += 1;
+				}
+			}
+		};
 		if let Some(off_air) = off_air {
-			roots.extend(off_air.0.map(|scene| (LayerId::Scene(scene), off_air.1)));
+			root(off_air, preview_dirty);
 		}
-		for On(scene, since) in on_program(program, switch) {
-			roots.extend(scene.map(|scene| (LayerId::Scene(scene), since)));
+		for on in on_program(program, switch) {
+			root(on, program_dirty);
+		}
+		for (on, target) in outputs {
+			root(*on, target.draw_gen != Some(generation));
 		}
 		roots.push((LayerId::Top, Duration::ZERO));
-		for (On(scene, since), _) in outputs {
-			roots.extend(scene.map(|scene| (LayerId::Scene(scene), *since)));
-		}
+		remaining.insert(LayerId::Top, usize::from(program_dirty) + usize::from(preview_dirty));
 		for (shows, since, _) in thumbnails {
 			if let Shows::Scene(scene) = shows {
 				roots.push((LayerId::Scene(*scene), *since));
@@ -1564,12 +1580,20 @@ impl Pass<'_> {
 				.transition_targets(self.device, self.effects, self.transient, &switch.transition);
 		}
 
+		// A nested texture draws once however many items sample it.
+		for (nest, target) in nesting.order.iter().zip(&targets) {
+			if target.draw_gen != Some(generation) {
+				*remaining.entry(LayerId::Scene(nest.scene)).or_default() += 1;
+			}
+		}
+
 		let mut draw = Draw {
 			collection,
 			effects: self.effects,
 			layers: self.layers,
 			frame: self.frame,
 			size: program_canvas,
+			remaining,
 			prepared: HashMap::new(),
 			nesting: &nesting,
 			scenes: HashMap::new(),
@@ -1598,6 +1622,7 @@ impl Pass<'_> {
 			draw.target(target);
 			draw.scene(*on);
 		}
+		debug_assert!(draw.prepared.is_empty());
 		draw.thumbnail = true;
 		for (shows, since, target) in thumbnails {
 			if target.draw_gen == Some(generation) {
@@ -1863,6 +1888,8 @@ struct Draw<'a> {
 	frame: &'a mut Frame,
 	/// The size of the target drawn now.
 	size: Canvas,
+	/// Full-size targets left to draw each layer, including the current one.
+	remaining: HashMap<LayerId, usize>,
 	/// Each item, filtered once though it is drawn onto several targets, by
 	/// identity.
 	prepared: HashMap<Id, Option<Prepared>>,
@@ -1877,7 +1904,7 @@ struct Draw<'a> {
 	format: Format,
 	generation: u64,
 	layout_gen: u64,
-	prepared_cache: &'a mut HashMap<PreparedKey, Prepared>,
+	prepared_cache: &'a mut HashMap<PreparedKey, effect::Cached>,
 }
 
 impl Draw<'_> {
@@ -2012,10 +2039,24 @@ impl Draw<'_> {
 
 	/// Draw visible items with a picture back to front through their crop and filters.
 	fn layer(&mut self, layer: LayerId, since: Duration) {
+		let again = !self.thumbnail
+			&& self.remaining.get_mut(&layer).is_some_and(|remaining| {
+				*remaining -= 1;
+				*remaining > 0
+			});
 		let items = self.collection.items_by_id(layer).unwrap_or_default();
 		let format = self.format;
 		for item in items.iter().filter(|item| item.visible && item.shown_in(format)) {
-			self.item(item, since);
+			let prepared = self
+				.prepared
+				.remove(&item.id)
+				.unwrap_or_else(|| self.prepare(item, since));
+			if let Some(prepared) = &prepared {
+				self.effects.draw(self.frame, prepared);
+			}
+			if again {
+				self.prepared.insert(item.id, prepared);
+			}
 		}
 	}
 	/// Draw the latest picture of `name` through its source crop and filters,
@@ -2040,27 +2081,6 @@ impl Draw<'_> {
 		}
 	}
 
-	/// Draw `item` where it is placed onto the current target, shared with
-	/// every other draw of it this render. One filtered for a thumbnail is not
-	/// kept: it has the thumbnail's few texels, and nothing else draws it.
-	fn item(&mut self, item: &Item, since: Duration) {
-		let prepared = if self.thumbnail {
-			self.prepare(item, since)
-		} else {
-			match self.prepared.get(&item.id) {
-				Some(prepared) => prepared.clone(),
-				None => {
-					let prepared = self.prepare(item, since);
-					self.prepared.insert(item.id, prepared.clone());
-					prepared
-				}
-			}
-		};
-		if let Some(prepared) = prepared {
-			self.effects.draw(self.frame, &prepared);
-		}
-	}
-
 	/// `item` `since` its scene went on, ready to draw: `None`
 	/// while it shows nothing yet.
 	fn prepare(&mut self, item: &Item, since: Duration) -> Option<Prepared> {
@@ -2080,10 +2100,15 @@ impl Draw<'_> {
 			width: self.size.width,
 			height: self.size.height,
 		};
-		if !self.thumbnail
-			&& let Some(prepared) = self.prepared_cache.get(&key)
-		{
-			return Some(prepared.clone());
+		if !self.thumbnail {
+			if let Some(prepared) = self.prepared_cache.get(&key).and_then(effect::Cached::get) {
+				return Some(prepared);
+			}
+			// Make this source's superseded raster scratch space before the
+			// new picture asks for any, preserving other layers' cache hits.
+			self.prepared_cache.retain(|old, _| {
+				old.item != key.item || old.layout_gen != key.layout_gen || old.source_gen == key.source_gen
+			});
 		}
 		let filters: Vec<&Filter> = collection.filters(item).collect();
 		let item = effect::Item {
@@ -2097,10 +2122,7 @@ impl Draw<'_> {
 		if !self.thumbnail
 			&& let Some(prepared) = &prepared
 		{
-			self.prepared_cache.retain(|old, _| {
-				old.item != key.item || old.layout_gen != key.layout_gen || old.source_gen == key.source_gen
-			});
-			self.prepared_cache.insert(key, prepared.clone());
+			self.prepared_cache.insert(key, effect::Cached::new(prepared.clone()));
 		}
 		prepared
 	}
@@ -2364,7 +2386,9 @@ mod tests {
 
 		/// Open the scene called `name` off air.
 		pub(super) fn off_air_scene(&mut self, name: &str) {
-			self.compositor.set_off_air(Some(self.scene(name)));
+			self.compositor
+				.set_off_air(&self.collection, Some(self.scene(name)))
+				.unwrap();
 		}
 
 		pub(super) fn cut(&mut self) {
@@ -2683,7 +2707,7 @@ mod tests {
 			studio
 				.compositor
 				.set_outputs(BTreeMap::from([(studio.scene("tall"), false)]));
-			studio.compositor.set_off_air(None);
+			studio.compositor.set_off_air(&studio.collection, None).unwrap();
 			studio.render(start.saturating_add(Duration::from_secs(1)));
 			assert!(
 				studio
@@ -2731,7 +2755,14 @@ mod tests {
 			let mut studio = Studio::new(collection()).await;
 			let blue = studio.scene("blue");
 			let missing = SceneId::fresh();
-			studio.compositor.set_off_air(Some(blue));
+			studio.off_air_scene("blue");
+			assert!(
+				studio
+					.compositor
+					.set_off_air(&studio.collection, Some(missing))
+					.is_err()
+			);
+			assert_eq!(studio.compositor.off_air(), Some(blue));
 			assert!(studio.compositor.cut(&studio.collection, Some(missing)).is_err());
 			assert_eq!(studio.compositor.off_air(), Some(blue));
 			assert!(
@@ -2744,6 +2775,9 @@ mod tests {
 
 			studio.compositor.cut(&studio.collection, Some(blue)).unwrap();
 			assert_eq!(studio.compositor.off_air(), None);
+			studio.off_air_scene("red");
+			studio.off_air_scene("blue");
+			assert_eq!(studio.compositor.off_air(), None, "opening program closes the stage");
 
 			let red = studio.scene("red");
 			studio.compositor.cut(&studio.collection, Some(red)).unwrap();
@@ -3577,7 +3611,7 @@ mod tests {
 
 			// A scene the collection no longer has, as a reload can leave, is
 			// dropped, though another now has its name.
-			studio.compositor.set_off_air(Some(red));
+			studio.compositor.set_off_air(&studio.collection, Some(red)).unwrap();
 			studio.collection.scenes.remove(0);
 			studio.collection.scenes[0].name = "red".into();
 			studio.compositor.retain(&studio.collection);
@@ -3909,7 +3943,7 @@ mod tests {
 			assert_eq!(pixel(&rgba, 1, 6), BLUE);
 
 			// Named anew, so this render draws it.
-			studio.compositor.set_off_air(None);
+			studio.compositor.set_off_air(&studio.collection, None).unwrap();
 			studio.compositor.set_thumbnails([]);
 			studio.compositor.set_thumbnails([(blue.clone(), Detail::default())]);
 			studio.render(Instant::now());
@@ -4118,7 +4152,10 @@ mod bench {
 		let mut studio = Studio::new(collection).await;
 		studio.compositor.fit(&studio.collection).unwrap();
 		studio.compositor.cut(&studio.collection, Some(program)).unwrap();
-		studio.compositor.set_off_air(Some(off_air_id));
+		studio
+			.compositor
+			.set_off_air(&studio.collection, Some(off_air_id))
+			.unwrap();
 		studio.compositor.set_thumbnails(shown);
 		let mut total = Duration::ZERO;
 		for frame in 0..FRAMES * 2 {
@@ -4267,7 +4304,10 @@ mod bench {
 				}
 				collection.validate().unwrap();
 				let mut studio = Studio::new(collection).await;
-				studio.compositor.set_off_air(Some(studio.collection.scenes[0].id));
+				studio
+					.compositor
+					.set_off_air(&studio.collection, Some(studio.collection.scenes[0].id))
+					.unwrap();
 				studio.cut();
 				let scenes = &studio.collection.scenes[1..=shown];
 				let rate = studio.collection.canvas.framerate;

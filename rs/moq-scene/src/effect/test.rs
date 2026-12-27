@@ -82,7 +82,21 @@ impl Bench {
 					shape: Shape::default(),
 				};
 				if let Some(prepared) = self.effects.prepare(&mut frame, item) {
+					let shadow = prepared.shadow.as_ref().map(|shadow| &shadow.shape);
+					for input in shadow.into_iter().chain([&prepared.input]) {
+						let area = input.area;
+						assert!(area.width().is_finite() && area.height().is_finite(), "{area:?}");
+						assert!(input.uv.into_iter().all(f32::is_finite));
+					}
 					self.effects.draw(&mut frame, &prepared);
+				}
+			}
+		}
+		for pass in frame.done.iter().chain(&frame.rasters).chain(&frame.target) {
+			for draw in &pass.draws {
+				let uniform = &draw.uniform;
+				for values in [uniform.rect, uniform.input, uniform.valid, uniform.item, uniform.blur] {
+					assert!(values.into_iter().all(f32::is_finite), "{uniform:?}");
 				}
 			}
 		}
@@ -134,6 +148,8 @@ fn a_thumbnail_rasters_at_its_own_size() {
 
 	for radius in [1.0, 60.0, 900.0, 1e6, f32::MAX] {
 		let drawn = bench.render(&[(uhd, thumb, vec![(Rect::fill(&uhd), vec![blur(radius), shadow(radius)])])]);
+		assert!(drawn.iter().any(|(_, format)| *format == RASTER));
+		assert!(drawn.iter().any(|(_, format)| *format == SHAPE));
 		for ((width, height), _) in &drawn {
 			assert!(
 				*width <= 2 * thumb.0 && *height <= 2 * thumb.1,
@@ -184,6 +200,38 @@ fn layers_share_the_rasters_between_their_passes() {
 	}
 }
 
+/// Both raster inputs must still have the same pixels on a cache hit.
+#[test]
+fn reusing_either_raster_invalidates_a_cached_draw() {
+	for format in [RASTER, SHAPE] {
+		let mut bench = Bench::new();
+		let picture = bench.picture((640, 360));
+		let mut frame = bench.effects.frame();
+		frame.target(&bench.picture((HD.width, HD.height)), HD, wgpu::Color::BLACK);
+		let filters = [blur(1.0), shadow(0.0)];
+		let item = Item {
+			picture: &picture,
+			rect: Rect::fill(&HD),
+			crop: Crop::default(),
+			filters: filters.iter().collect(),
+			shape: Shape::default(),
+		};
+		let prepared = bench.effects.prepare(&mut frame, item).unwrap();
+		let input = if format == RASTER {
+			&prepared.input
+		} else {
+			&prepared.shadow.as_ref().unwrap().shape
+		};
+		let size = input.picture.size();
+		let cached = Cached::new(prepared);
+		assert!(cached.get().is_some());
+		// Keep the other rasters busy until the pool reuses this one.
+		let peak = bench.effects.pool.len();
+		let _busy: Vec<_> = (0..peak).map(|_| bench.effects.acquire(format, size)).collect();
+		assert!(cached.get().is_none(), "{format:?} was overwritten");
+	}
+}
+
 /// The next render draws into the last one's rasters, a texel larger or not,
 /// and the render after one that needs none drops them.
 #[test]
@@ -224,6 +272,14 @@ fn a_shadow_rasters_only_alpha() {
 		drawn.into_iter().map(|(_, format)| format).collect()
 	};
 	assert_eq!(formats(vec![shadow(0.0)]), [SHAPE]);
+	let invisible = Filter::DropShadow {
+		x: 5.0,
+		y: 5.0,
+		blur: f32::MAX,
+		color: Rgba([255, 0, 0, 0]),
+	};
+	assert!(formats(vec![invisible.clone()]).is_empty());
+	assert_eq!(formats(vec![shadow(3.0), invisible]), [SHAPE; 3]);
 	assert_eq!(formats(vec![shadow(3.0)]), [SHAPE; 3]);
 	assert_eq!(formats(vec![shadow(3.0), opacity(1.0), blur(0.0)]), [SHAPE; 3]);
 	assert_eq!(formats(vec![opacity(0.5), shadow(3.0)]), [SHAPE; 3]);

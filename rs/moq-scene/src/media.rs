@@ -636,7 +636,7 @@ impl Output {
 }
 
 /// The containers a media file may be in, as moq-mux reads them.
-pub(crate) const READ: &str = "MP4, MKV or WebM, MPEG-TS, or FLV";
+const READ: &str = "MP4, MKV or WebM, MPEG-TS, or FLV";
 
 /// Which container `file` is in, by its first bytes, reading nothing else.
 pub(crate) fn container(file: &mut impl Read) -> Result<ContainerFormat, String> {
@@ -654,11 +654,40 @@ pub(crate) fn container(file: &mut impl Read) -> Result<ContainerFormat, String>
 		return Ok(ContainerFormat::Ts);
 	}
 	if bytes.get(4..8) == Some(b"ftyp") {
+		// Only inspect brands inside the file type box. Skip its minor
+		// version, and account for an extended box length.
+		let short = || "incomplete file type box".to_string();
+		let (header, size) = match u32::from_be_bytes(bytes[..4].try_into().unwrap()) {
+			0 => (8, bytes.len()),
+			1 => {
+				let size = u64::from_be_bytes(bytes.get(8..16).ok_or_else(short)?.try_into().unwrap());
+				(16, size.min(bytes.len() as u64) as usize)
+			}
+			size => (8, (size as usize).min(bytes.len())),
+		};
+		let brands = bytes
+			.get(header..size)
+			.filter(|data| data.len() >= 8)
+			.ok_or_else(short)?;
+		let (brands, _) = brands.as_chunks::<4>();
+		for brand in std::iter::once(&brands[0]).chain(&brands[2..]) {
+			let image = match brand {
+				b"avif" | b"avis" => "AVIF",
+				b"heic" | b"heix" => "HEIC",
+				b"mif1" | b"msf1" => "HEIF",
+				_ => continue,
+			};
+			return Err(format!(
+				"unsupported {image} image. The studio shows PNG or JPEG stills"
+			));
+		}
 		// Regular or fragmented, or both at once, as one whose `moov` lists its
 		// first samples is.
 		return Ok(ContainerFormat::Mp4);
 	}
-	Err(format!("not a container the studio reads; it reads {READ}"))
+	Err(format!(
+		"not a container the studio reads. Use PNG or JPEG for stills and {READ} for video or sound"
+	))
 }
 
 /// Read into `buf` until it is full or the file ends; how much was read.
@@ -726,6 +755,23 @@ pub(crate) mod tests {
 		ts[188] = 0;
 		assert!(container(&ts).is_err(), "one sync byte is not a stream");
 		assert!(container(b"\x89PNG\r\n\x1a\n").unwrap_err().contains(READ));
+	}
+
+	#[test]
+	fn image_brands_are_not_movies() {
+		for brand in [b"avif", b"avis", b"heic", b"heix", b"mif1", b"msf1"] {
+			for offset in [8, 16] {
+				let mut bytes = *b"\0\0\0\x14ftypisom\0\0\0\0iso2";
+				bytes[offset..offset + 4].copy_from_slice(brand);
+				assert!(container(&bytes).unwrap_err().contains("image"));
+			}
+		}
+		let mut extended = b"\0\0\0\x01ftyp".to_vec();
+		extended.extend_from_slice(&24u64.to_be_bytes());
+		extended.extend_from_slice(b"heic\0\0\0\0");
+		assert!(container(&extended).unwrap_err().contains("HEIC"));
+		assert!(container(b"\0\0\0\x10ftyp").is_err());
+		assert_eq!(container(b"\0\0\0\x10ftypisomheicheix"), Ok(ContainerFormat::Mp4));
 	}
 
 	#[test]
