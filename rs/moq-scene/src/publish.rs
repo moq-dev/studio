@@ -161,10 +161,10 @@ impl<E: Encode> Encoding<E> {
 			output.producer.set_enabled(enabled)?;
 			output.enabled = enabled;
 		}
-		if enabled && cut {
-			if let Some((encoder, _)) = &mut self.encoder {
-				encoder.cut()?;
-			}
+		if enabled
+			&& cut && let Some((encoder, _)) = &mut self.encoder
+		{
+			encoder.cut()?;
 		}
 		Ok(())
 	}
