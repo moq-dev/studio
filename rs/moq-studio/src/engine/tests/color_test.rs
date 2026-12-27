@@ -16,7 +16,7 @@ async fn simulcast_rungs_keep_bt709_color() {
 		moq_video::Size::new(canvas.width, canvas.height),
 		moq_video::Size::new(960, 540),
 	];
-	let mut probe = Probe::open(&gpu, canvas, false, false)
+	let mut probe = Probe::open(&gpu, canvas, Purpose::Published)
 		.await
 		.expect("the simulcast encoders open");
 	assert_eq!(probe.rungs.len(), sizes.len(), "both simulcast rungs open");

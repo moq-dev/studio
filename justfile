@@ -10,7 +10,7 @@ features := "moq-scene/capture,moq-studio/capture,moq-studio/openh264,moq-studio
 render_sw_scene := "package(=moq-scene) & kind(lib) & (test(/^compositor::tests::/) | test(/^scale::test::/))"
 render_sw_layers := "package(=moq-scene) & kind(lib) & test(/^browser::layers::tests::/)"
 render_sw_pipewire := "package(=moq-studio) & (test(=engine::tests::the_virtual_camera_reaches_a_pipewire_app) | test(=devices::test::system_audio_hears_other_programs_but_not_the_monitor))"
-render_sw_studio := "package(=moq-studio) & ((test(/^engine::tests::/) - (" + render_sw_pipewire + ")) | test(=probe::tests::times_every_canvas) | binary(control))"
+render_sw_studio := "package(=moq-studio) & ((test(/^engine::(tests|outputs::test)::/) - (" + render_sw_pipewire + ")) | test(=probe::tests::times_every_canvas) | binary(control))"
 render_sw_browser := "package(=moq-scene) & binary(browser)"
 render_sw_filter := "(" + render_sw_scene + ") | (" + render_sw_layers + ") | (" + render_sw_studio + ") | (" + render_sw_browser + ") | (" + render_sw_pipewire + ")"
 shots_filter := "package(=moq-studio) & test(/^shots::/)"

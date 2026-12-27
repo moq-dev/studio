@@ -211,6 +211,9 @@ pub struct Destination {
 	/// while someone watches it, rather than all the time. The half size
 	/// always is.
 	pub on_demand: bool,
+	/// The RTMP and WHIP servers to send to beside the relays. One that fails
+	/// never keeps the program from going live.
+	pub outputs: Vec<Output>,
 }
 
 /// Whether the program is on air.
@@ -287,6 +290,8 @@ pub(super) struct Air {
 	/// under its track's name in [`Stats::grants`].
 	_audio_grant: bandwidth::Reservation,
 	audio_track: String,
+	/// The servers it goes out on beside the relays, until it ends.
+	outputs: Option<outputs::Outputs>,
 	/// Where the broadcasts are announced, which the sessions publish.
 	_origin: moq_net::origin::Producer,
 }
@@ -416,6 +421,9 @@ pub(super) struct Lines {
 	/// below them, so a player picks by its viewport's orientation and one
 	/// without a viewport takes landscape.
 	pub portrait: Option<Line>,
+	/// The encoders the servers beside the relays take, which their own thread
+	/// opens and ends.
+	pub outputs: Arc<outputs::Feeding>,
 }
 
 pub(super) struct Shared {
@@ -597,10 +605,6 @@ impl Lines {
 					video: video(),
 					preference: PORTRAIT_PREFERENCE,
 					..self.main.renditions.clone()
-				};
-				let renditions = Renditions {
-					shared: false,
-					..renditions
 				};
 				self.portrait = Some(Line::new(renditions, canvas, None, false));
 				None
@@ -844,6 +848,7 @@ impl Engine {
 			relays,
 			broadcast,
 			on_demand,
+			outputs,
 		} = destination;
 		anyhow::ensure!(!relays.is_empty(), "no relay to go live on");
 		let path =
@@ -884,6 +889,7 @@ impl Engine {
 			broadcast: broadcast.clone(),
 			catalog: catalog.clone(),
 			record: false,
+			purpose: Purpose::Published,
 			bandwidth: bandwidth.clone(),
 			on_demand,
 			live: true,
@@ -895,7 +901,6 @@ impl Engine {
 			startup_error: Arc::default(),
 			forced: Arc::default(),
 			generation: Arc::default(),
-			shared: true,
 			recording_watched: self.program.recording_video.recording_watched.clone(),
 			retry: Arc::default(),
 			video_failed: kio::Producer::default(),
@@ -904,7 +909,7 @@ impl Engine {
 		// rendition is attached to the already-running private program encoder,
 		// while the half-size rung keeps its own grant for slow viewers.
 		let canvas = self.state.lock().unwrap().compositor.canvas();
-		let mut probe = Probe::open(&self.gpu, canvas, false, false).await?;
+		let mut probe = Probe::open(&self.gpu, canvas, Purpose::Published).await?;
 		let full = probe.rungs.remove(0);
 		let half = Probe {
 			rungs: probe.rungs,
@@ -1114,10 +1119,24 @@ impl Engine {
 		}));
 
 		let (main, shared, audio_track, audio) = scope.commit();
+		// Last, so going live never waits on them, nor fails for one.
+		let source = outputs::Origin {
+			gpu: self.gpu.clone(),
+			stats: self.stats.clone(),
+			clock: self.program.clock.clone(),
+			epoch: self.program.epoch,
+			audio: self.program_audio.clone(),
+			shown: outputs::Shown {
+				framerate: canvas.framerate,
+				portrait: self.state.lock().unwrap().collection.is_tall(),
+			},
+		};
+		let (outputs, feeding) = outputs::Outputs::start(source, outputs);
 		let lines = Lines {
 			main,
 			shared: Some(shared),
 			portrait: None,
+			outputs: feeding,
 		};
 		let unfed = {
 			let mut handoff = self.handoff.lock().unwrap();
@@ -1155,6 +1174,7 @@ impl Engine {
 			audio,
 			_audio_grant: audio_grant,
 			audio_track,
+			outputs: Some(outputs),
 			_origin: origin,
 		})
 	}
@@ -1219,6 +1239,13 @@ impl Engine {
 	/// Finish `air` once its encoders, `ending`, have, then close its
 	/// sessions.
 	async fn land(&self, mut air: Air, ended: Ending) -> anyhow::Result<()> {
+		// Beside the relays, so neither waits for the other to take its end.
+		let outputs = std::mem::take(&mut air.outputs).map(outputs::Outputs::finish);
+		let outputs = tokio::spawn(async move {
+			if let Some(outputs) = outputs {
+				outputs.await;
+			}
+		});
 		let joined = tokio::task::spawn_blocking(move || {
 			let mut detached = Vec::new();
 			for ended in ended {
@@ -1263,7 +1290,28 @@ impl Engine {
 		self.on_air_program.send_replace(None);
 		*self.sampler.lock().unwrap() = health::Sampler::new(None);
 
-		close(&air.connections).await
+		let closed = close(&air.connections).await;
+		if outputs.await.is_err() {
+			tracing::error!("ending the destinations panicked");
+		}
+		closed
+	}
+
+	/// Send the stream on air to `outputs` beside its relays from now on.
+	pub fn send_to(&self, outputs: Vec<Output>) {
+		if let Slot::Live(air) = &*self.air.lock().unwrap()
+			&& let Some(sending) = &air.outputs
+		{
+			sending.set(outputs);
+		}
+	}
+
+	/// How each server the stream goes out on beside its relays is doing.
+	pub fn destinations(&self) -> Vec<health::Destination> {
+		match &*self.air.lock().unwrap() {
+			Slot::Live(air) => air.outputs.iter().flat_map(outputs::Outputs::status).collect(),
+			_ => Vec::new(),
+		}
 	}
 
 	/// Subscribe to broadcast sources and guests through
@@ -1487,6 +1535,7 @@ mod tests {
 				std::future::pending().await
 			}),
 			audio_track: "audio".into(),
+			outputs: None,
 			_origin: origin,
 		};
 		drop(air);

@@ -40,6 +40,8 @@ struct Checked {
 	relays: [Option<url::Url>; 2],
 	/// The path the probe publishes beneath, which the relay's token covers.
 	broadcast: String,
+	/// What each RTMP and WHIP server it goes to as well is uploaded.
+	servers: Vec<Rate>,
 	/// How many saves set a relay's token.
 	tokens: u64,
 	/// How many sessions the relays watched connected: the first, and each
@@ -93,6 +95,16 @@ pub(super) struct Going {
 	armed: bool,
 }
 
+impl Checked {
+	/// What going live uploads, given how the program encodes: the program to
+	/// the relay, and what each server takes, which is an upload of its own
+	/// even where servers share an encoder.
+	fn sends(&self, encodings: &[Encoding]) -> Rate {
+		let servers: u64 = self.servers.iter().map(|rate| rate.as_bps()).sum();
+		Rate::from_bps(probe::total(encodings).as_bps() + servers)
+	}
+}
+
 impl Ready {
 	/// Start checking what `of` names, the encoder noted as `probing` until
 	/// it finishes, which a go-live waits out before the program's open.
@@ -140,7 +152,7 @@ impl Ready {
 				Ok(encodings) => {
 					// Up to past what they send, so a connection that carries
 					// it says so rather than stopping at its rate.
-					let ceiling = probe::total(encodings).scaled(1.0 / probe::headroom());
+					let ceiling = self.of.sends(encodings).scaled(1.0 / probe::headroom());
 					measure(controls, runtime, ceiling)
 				}
 				Err(_) => Measuring {
@@ -248,10 +260,11 @@ impl Ready {
 		let task = self.uplink.as_ref().map(|uplink| &uplink.task);
 		let connection = match (task, &self.encoder) {
 			(Some(Task::Done(Ok(carries))), Task::Done(Ok(encodings))) => {
-				let needs = probe::total(encodings);
-				let sending = match encodes {
-					1 => "the program",
-					_ => "the program in both formats",
+				let needs = self.of.sends(encodings);
+				let sending = match (encodes, self.of.servers.len()) {
+					(1, 0) => "the program".to_string(),
+					(_, 0) => "the program in both formats".to_string(),
+					(_, servers) => format!("going live to {}", servers + 1),
 				};
 				match carries.scaled(probe::headroom()) >= needs {
 					true => Check {
@@ -382,19 +395,24 @@ impl Panels {
 
 	/// What a check would be of now, or `None` while the show has no relay.
 	fn check_of(&self) -> Option<Checked> {
-		let (relays, broadcast) = {
+		let (canvases, tall) = {
+			let state = self.engine.state.lock().unwrap();
+			(program_canvases(state.collection()), state.collection().is_tall())
+		};
+		let (relays, broadcast, servers) = {
 			let stream = self.controls.stream.lock().unwrap();
 			let relays = [stream.relay().cloned(), stream.failover().cloned()];
-			(relays, stream.broadcast().to_string())
+			let servers = destinations::uploads(&stream.saved().destinations, tall);
+			(relays, stream.broadcast().to_string(), servers)
 		};
 		if relays.iter().all(Option::is_none) {
 			return None;
 		}
-		let canvases = program_canvases(self.engine.state.lock().unwrap().collection());
 		Some(Checked {
 			canvases,
 			relays,
 			broadcast,
+			servers,
 			tokens: self.tokens,
 			connects: self.engine.connects(),
 		})
@@ -768,14 +786,16 @@ impl Panels {
 	/// it comes in with a fix for what failed, and one button.
 	fn going_popover(&mut self, anchor: &egui::Response) {
 		let Some(mut going) = self.going.take() else { return };
-		let (relays, broadcast) = {
+		let (relays, broadcast, servers) = {
 			let stream = self.controls.stream.lock().unwrap();
 			let relays = [
 				("Relay", stream.relay().cloned()),
 				("Failover relay", stream.failover().cloned()),
 			];
-			(relays, stream.broadcast().to_string())
+			let servers = stream.saved().destinations.clone();
+			(relays, stream.broadcast().to_string(), servers)
 		};
+		let tall = self.engine.state.lock().unwrap().collection().is_tall();
 		let set = relays.iter().any(|(_, url)| url.is_some());
 		let fresh = self.fresh();
 		let checks = fresh.map(Ready::checks);
@@ -800,6 +820,7 @@ impl Panels {
 		let mut fixes = Vec::new();
 		let mut now = false;
 		let mut press = false;
+		let mut switched = None;
 		let mut settings = false;
 		egui::Popup::from_response(anchor)
 			.id(egui::Id::new("go live"))
@@ -911,6 +932,7 @@ impl Panels {
 						});
 					});
 				}
+				switched = destinations::switches(ui, &servers, tall, saving);
 				if let Some(both) = &both {
 					ui.add_space(2.0);
 					ui.label(egui::RichText::new(both).font(kit::ui(12.0)).color(kit::DIM));
@@ -951,12 +973,17 @@ impl Panels {
 					ui.add_space(6.0);
 				}
 				let failed = outcome == Some(Outcome::Failed);
-				let (text, enabled, waiting) = match (going.armed, failed) {
-					(true, _) => ("Going live once checked", false, true),
-					(false, true) => ("Go live anyway", true, false),
-					(false, false) => ("Go live", true, false),
+				// Each server is one more place, so it says how many there are.
+				let places = match destinations::uploads(&servers, tall).len() {
+					0 => String::new(),
+					servers => format!(" to {}", shown.len() + servers),
 				};
-				press = wide_button(ui, text, enabled, waiting).clicked();
+				let (text, enabled, waiting) = match (going.armed, failed) {
+					(true, _) => ("Going live once checked".to_string(), false, true),
+					(false, true) => (format!("Go live{places} anyway"), true, false),
+					(false, false) => (format!("Go live{places}"), true, false),
+				};
+				press = wide_button(ui, &text, enabled, waiting).clicked();
 				ui.add_space(2.0);
 				ui.vertical_centered(|ui| {
 					settings = ui
@@ -984,7 +1011,7 @@ impl Panels {
 					let token = going.token.trim();
 					let tokens: Vec<Token> = match token.is_empty() {
 						true => Vec::new(),
-						false => vec![(url.clone(), Some(token.to_string()))],
+						false => vec![(url.clone().into(), Some(token.to_string()))],
 					};
 					let retokened = !tokens.is_empty() || crate::stream::carries_token(url.as_str());
 					if self.refuse_overlap(Setting::Destinations) {
@@ -1024,6 +1051,9 @@ impl Panels {
 		for fix in fixes {
 			self.fix(fix);
 		}
+		if let Some((id, on)) = switched {
+			self.switch_server(&anchor.ctx, &id, on);
+		}
 	}
 
 	/// The stream's health as one dot, its name beside it unless `compact`,
@@ -1051,6 +1081,8 @@ impl Panels {
 			None => health_word(ui, &self.engine),
 		};
 		let name = name.as_str();
+		let servers = self.controls.stream.lock().unwrap().saved().destinations.clone();
+		let tall = self.engine.state.lock().unwrap().collection().is_tall();
 		let report = self.engine.health.lock().unwrap();
 		let text = if compact { "" } else { name };
 		let pill = ui.add(kit::Pill::new(text).dot(dot).clickable());
@@ -1108,7 +1140,13 @@ impl Panels {
 						});
 					});
 				for problem in report.problems.iter().skip(1) {
-					row(ui, Some(super::color(problem.verdict)), &problem.cause, "", "");
+					kit::popover_row(ui, false, |ui| {
+						let (at, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+						ui.painter()
+							.circle_filled(at.center(), 4.0, super::color(problem.verdict));
+						// A server's own words can run long.
+						ui.add(egui::Label::new(egui::RichText::new(&problem.cause).color(kit::TEXT)).wrap());
+					});
 				}
 			}
 			heading(ui, "Destinations");
@@ -1150,6 +1188,7 @@ impl Panels {
 					}
 				}
 			}
+			settings |= destinations::healths(ui, &servers, on_air.live().is_some(), &report.destinations, tall);
 			heading(ui, "Stream");
 			let uplink = &report.uplink;
 			if on_air.live().is_some() {
@@ -1202,14 +1241,29 @@ impl Panels {
 			from,
 			retokened,
 			form: by_form,
+			servers,
 			..
 		} = self.saving.take().expect("polled above");
+		// The form this save was for, if it was a destination's.
+		let editing = self.destination.take_if(|editing| editing.saving);
 		let saved = match result {
 			Ok(saved) => saved,
 			Err(err) => {
 				// A token it could not put back is in use, so a check made
 				// with the one before is stale.
 				self.tokens += u64::from(retokened);
+				// Said on the form it is for, beside what was typed, and under
+				// the switch it is for, rather than going live without it.
+				if let Some(mut editing) = editing {
+					editing.saving = false;
+					editing.error = Some(err);
+					self.destination = Some(editing);
+					return;
+				}
+				if servers && let Some(going) = &mut self.going {
+					going.armed = false;
+					*self.controls.refused.lock().unwrap() = Some(format!("Not saved: {err}"));
+				}
 				self.saved = Some((from, err));
 				return;
 			}
@@ -1223,7 +1277,9 @@ impl Panels {
 		let deferred = self.controls.set_stream(saved.clone(), moved || retokened || rejoined);
 		// A check made with the token before is stale.
 		self.tokens += u64::from(retokened);
+		let live = self.engine.on_air().live().is_some();
 		let note = match (from, deferred) {
+			(Setting::Destinations, _) if servers && live => "Saved. The stream on air follows it now.",
 			(Setting::Destinations, true) => {
 				"Saved. It applies the next time you go live; broadcast sources and guests follow the new relays \
 				 once this stream ends."
@@ -1348,7 +1404,7 @@ impl Panels {
 	/// Tell a go-live, from a hotkey too, whether a Destinations edit or
 	/// save is still to land, which it waits for. Called as the pane is
 	/// edited too, so a key pressed before the next frame sees the edit.
-	fn publish_unsaved(&self) {
+	pub(super) fn publish_unsaved(&self) {
 		let unsaved = match (&self.saving, &self.stream_form) {
 			(Some(saving), _) if saving.from == Setting::Destinations => {
 				Some("a change to Settings, Destinations is still saving".to_string())
@@ -1435,6 +1491,8 @@ impl Panels {
 				typing |= field.has_focus();
 			},
 		);
+		self.servers_list(ui);
+		let form = self.stream_form.as_mut().expect("opened above");
 		// Rarely wanted: a second relay, and encoding only while watched.
 		let id = ui.make_persistent_id("destinations advanced");
 		let mut advanced = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
@@ -1745,6 +1803,9 @@ pub(super) struct Saving {
 	pub(super) retokened: bool,
 	/// Whether it saves its pane's form, which takes the file once saved.
 	pub(super) form: bool,
+	/// Whether it changes only the RTMP and WHIP servers, which a stream on
+	/// air follows at once.
+	pub(super) servers: bool,
 	pub(super) task: Task<Landed>,
 }
 
@@ -1784,6 +1845,7 @@ impl Saving {
 			from,
 			retokened: false,
 			form: false,
+			servers: false,
 			task,
 		}
 	}
@@ -2102,9 +2164,9 @@ impl Form {
 				continue;
 			};
 			match (token.trim(), forget) {
-				("", true) => tokens.push((url, None)),
+				("", true) => tokens.push((url.into(), None)),
 				("", false) => {}
-				(token, _) => tokens.push((url, Some(token.to_string()))),
+				(token, _) => tokens.push((url.into(), Some(token.to_string()))),
 			}
 		}
 		tokens
@@ -2342,8 +2404,14 @@ mod tests {
 		assert_eq!(
 			tokens,
 			[
-				("https://a.example/".parse().unwrap(), Some("secret".into())),
-				("https://c.example/".parse().unwrap(), Some("other".into())),
+				(
+					"https://a.example/".parse::<url::Url>().unwrap().into(),
+					Some("secret".into())
+				),
+				(
+					"https://c.example/".parse::<url::Url>().unwrap().into(),
+					Some("other".into())
+				),
 			]
 		);
 
@@ -2355,7 +2423,10 @@ mod tests {
 		assert_eq!(saved.relay.unwrap().as_str(), "https://b.example/");
 		assert_eq!(
 			tokens,
-			[("https://c.example/".parse().unwrap(), Some("other".into()))],
+			[(
+				"https://c.example/".parse::<url::Url>().unwrap().into(),
+				Some("other".into())
+			)],
 			"with only the failover's token, its address untouched"
 		);
 	}

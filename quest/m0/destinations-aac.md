@@ -11,10 +11,11 @@ choosing AAC fails loudly when no encoder is available.
 ## Plan
 
 Decided 2026-11-09 (maintainer, /quest-audit): ✅ split from
-[Destinations](/quest/m0/destinations.md) (rejected: leaving that quest
-blocked on AAC), which lands with Opus first.
+the RTMP and WHIP destinations (rejected: leaving them blocked on AAC), which
+landed with Opus first: `rs/moq-egress` remuxes the program to each server, and
+`rs/moq-studio/src/sharing.rs` holds how each takes it, which AAC joins.
 
-Decided 2026-10-22 with the maintainer, carried from that quest:
+Decided 2026-10-22 with the maintainer, carried from there:
 
 - **AAC for RTMP ingests,** which commonly require H.264 and AAC. Opus stays
   the default.
@@ -22,7 +23,3 @@ Decided 2026-10-22 with the maintainer, carried from that quest:
   Foundation quests. moq-audio has no software AAC tier, and none is
   planned. On Linux, choosing AAC for a destination fails loudly when no
   encoder is available. It never silently falls back to another codec.
-
-## Required
-
-- [Destinations](/quest/m0/destinations.md) - the egress library and the per-destination codec choice AAC joins

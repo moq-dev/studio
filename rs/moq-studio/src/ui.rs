@@ -30,6 +30,7 @@ use crate::snap::{self, Grab, Snap};
 
 mod add;
 mod build;
+mod destinations;
 mod drop;
 mod formats;
 mod input;
@@ -174,6 +175,11 @@ impl Setting {
 				("Relay", &["token", "server", "url"], None),
 				("Failover relay", &["backup"], None),
 				("Broadcast name", &["path"], None),
+				(
+					destinations::LIST,
+					&["rtmp", "whip", "stream key", "restream", "simulcast"],
+					None,
+				),
 				("Encode only while someone watches", &["on demand", "viewers"], None),
 				("Virtual camera", &["webcam", "video call"], None),
 			],
@@ -204,8 +210,8 @@ impl Setting {
 		match self {
 			Self::Show => "The shape of the picture, and how scenes go on air. It is saved in the show file.",
 			Self::Destinations => {
-				"Where the stream goes, saved as you change it. Tokens stay in the system's credential store, never in a \
-				 file."
+				"Where the stream goes, saved as you change it. Tokens and stream keys stay in the system's credential \
+				 store, never in a file."
 			}
 			Self::Recording => "What the record button saves, from any page.",
 			Self::Hotkeys => "Kept on this computer, not in the show.",
@@ -298,6 +304,7 @@ impl Studio {
 			tokens: 0,
 			dialing: None,
 			stream_form: None,
+			destination: None,
 			guests_form: None,
 			guest_key_confirmation: false,
 			typing: false,
@@ -902,6 +909,8 @@ struct Panels {
 	dialing: Option<kio::clock::Instant>,
 	/// The Destinations pane's form, holding edits until they save.
 	stream_form: Option<live::Form>,
+	/// The form adding or changing an RTMP or WHIP destination, while open.
+	destination: Option<destinations::Editing>,
 	/// The Guests pane's form, holding edits until they save.
 	guests_form: Option<settings::GuestForm>,
 	/// Whether generating over an existing room key needs confirmation.
@@ -1878,7 +1887,7 @@ fn renditions(
 	let millis = |value: &std::sync::atomic::AtomicU64| format!("{:.1} ms", count(value) as f64 / 1000.0);
 	// Only the sizes published, since a small picture, or an encoder that
 	// refused the half size, has the full size alone.
-	let [canvas, half, record] = &video.renditions;
+	let [canvas, half, record, _] = &video.renditions;
 	let published = video.sizes.load(Ordering::Relaxed);
 	let mut columns = match recording {
 		true => vec![("Recording", record)],

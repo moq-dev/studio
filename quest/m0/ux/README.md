@@ -236,4 +236,3 @@ Goal), once every child has merged:
 ## Related
 
 - [m1](/quest/m1/README.md) - the features that follow the redesign
-- [Destinations](/quest/m0/destinations.md) - RTMP and WHIP rows in the Go live popover and the Destinations pane this epic builds

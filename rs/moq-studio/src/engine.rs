@@ -42,11 +42,14 @@ use tokio::sync::{oneshot::error::TryRecvError, watch};
 
 use crate::autosave::{self, Autosave};
 use crate::ladder::{self, Gate, Joins, Step};
+use crate::sharing::Encode;
 use crate::{health, mix, record};
 
 pub mod air;
+mod outputs;
 
 pub use air::{Aired, Destination, OnAir};
+pub use outputs::{NoEndpoint, Output};
 
 /// A repaint request from work running outside the window thread.
 ///
@@ -116,9 +119,23 @@ impl Gpu {
 		wgpu::Backends::DX12
 	} else if cfg!(target_os = "macos") {
 		wgpu::Backends::METAL
-	} else {
+	} else if cfg!(target_os = "linux") {
 		wgpu::Backends::VULKAN.union(wgpu::Backends::GL)
+	} else {
+		wgpu::Backends::VULKAN
 	};
+
+	fn adapter_sort_key(info: &wgpu::AdapterInfo) -> (bool, u8) {
+		let gl = info.backend == wgpu::Backend::Gl;
+		let device_type = match info.device_type {
+			wgpu::DeviceType::DiscreteGpu => 0,
+			wgpu::DeviceType::IntegratedGpu => 1,
+			wgpu::DeviceType::VirtualGpu => 2,
+			wgpu::DeviceType::Other => 3,
+			wgpu::DeviceType::Cpu => 4,
+		};
+		(gl, device_type)
+	}
 
 	/// Open the best adapter among `backends`.
 	pub async fn new(backends: wgpu::Backends) -> anyhow::Result<Self> {
@@ -126,28 +143,37 @@ impl Gpu {
 			backends,
 			..wgpu::InstanceDescriptor::new_without_display_handle()
 		});
-		let adapter = instance
-			.request_adapter(&wgpu::RequestAdapterOptions {
-				power_preference: wgpu::PowerPreference::HighPerformance,
-				..Default::default()
-			})
-			.await
-			.context("no GPU adapter")?;
 		// Lets a hardware-decoded or captured frame reach the compositor, and the
 		// program reach the encoder, without a copy where the driver allows.
 		let descriptor = wgpu::DeviceDescriptor {
 			label: Some("moq-studio"),
 			..Default::default()
 		};
-		let (device, queue) = moq_video::render::request_device(&adapter, &descriptor)
-			.await
-			.context("cannot open the GPU")?;
-		Ok(Self {
-			instance,
-			adapter,
-			device,
-			queue,
-		})
+		let mut adapters = instance.enumerate_adapters(backends).await;
+		adapters.sort_by_key(|adapter| Self::adapter_sort_key(&adapter.get_info()));
+		if adapters.is_empty() {
+			anyhow::bail!("no GPU adapter for {backends:?}");
+		}
+		let mut failures = Vec::new();
+		for adapter in adapters {
+			let info = adapter.get_info();
+			match moq_video::render::request_device(&adapter, &descriptor).await {
+				Ok((device, queue)) => {
+					tracing::info!(adapter = %info.name, backend = %info.backend, "using GPU adapter");
+					return Ok(Self {
+						instance,
+						adapter,
+						device,
+						queue,
+					});
+				}
+				Err(error) => {
+					tracing::warn!(adapter = %info.name, backend = %info.backend, %error, "skipping GPU adapter");
+					failures.push(format!("{} ({}) => {error:#}", info.name, info.backend));
+				}
+			}
+		}
+		anyhow::bail!("cannot open any GPU adapter: {}", failures.join("; "))
 	}
 
 	/// Open wgpu's stub backend for tests that exercise the UI without drawing
@@ -684,8 +710,8 @@ pub struct Stats {
 #[derive(Default)]
 pub struct VideoStats {
 	/// What each of its video encoders costs: a published video's full size
-	/// and half size, or, third, the recording's.
-	pub renditions: [Load; 3],
+	/// and half size, the recording's, or a destination's.
+	pub renditions: [Load; 4],
 	/// Whether the encoder reads the program on the GPU, rather than each frame
 	/// being read back to the CPU.
 	pub zero_copy: AtomicBool,
@@ -1683,6 +1709,7 @@ impl Engine {
 		health::Local {
 			rendered: stats.rendered.load(Ordering::Relaxed),
 			render_error: stats.render_error(),
+			destinations: self.destinations(),
 			program,
 			portrait: stats
 				.portrait()
@@ -1850,6 +1877,9 @@ impl Engine {
 				if let (Some(line), Some((texture, canvas))) = (&mut air.portrait, &drawn.portrait) {
 					line.feed(Some(texture), *canvas, timestamp);
 				}
+				let tall = (canvas.height > canvas.width).then_some(&program);
+				let portrait = drawn.portrait.as_ref().map(|(texture, _)| texture).or(tall);
+				air.outputs.feed(&program, portrait, canvas.framerate, timestamp);
 			}
 		}
 	}
@@ -1989,13 +2019,13 @@ async fn publish(gpu: &Gpu, stats: &Arc<Stats>, start: Instant) -> anyhow::Resul
 		broadcast: recorder.clone(),
 		catalog: recorded.clone(),
 		record: true,
+		purpose: Purpose::Recorded,
 		bandwidth: moq_net::bandwidth::Allocator::unlimited(),
 		on_demand: true,
 		live: false,
 		stats: stats.clone(),
 		video: stats.recording.clone(),
 		preference: 0,
-		shared: false,
 		recording_watched: Arc::default(),
 		retry: Arc::default(),
 		control: Arc::default(),
@@ -2048,13 +2078,23 @@ enum Role {
 	/// attach this already-encoded track, so recording and streaming share one
 	/// video encoder.
 	Program = 2,
+	/// A destination's rendition, at the size and bitrate it requests.
+	Sent = 3,
 }
 
 impl Role {
 	/// Whether viewers on a relay see it.
 	fn published(self) -> bool {
-		self != Self::Program
+		matches!(self, Self::Canvas | Self::Half)
 	}
+}
+
+/// What a rendition encodes its picture for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Purpose {
+	Published,
+	Recorded,
+	Sent(Encode),
 }
 
 enum EncoderCommand {
@@ -2123,6 +2163,8 @@ struct Renditions {
 	/// full quality whatever the grant, rather than the published full and
 	/// half sizes.
 	record: bool,
+	/// The encoder's destination, including settings for an external output.
+	purpose: Purpose,
 	/// The connection's bandwidth, which each published rendition follows its
 	/// share of.
 	bandwidth: bandwidth::Allocator,
@@ -2146,9 +2188,6 @@ struct Renditions {
 	/// A live relay can force the private program encoder to stay open while it
 	/// receives the same encoded frames.
 	forced: Arc<AtomicBool>,
-	/// A live line that shares the private canvas encoder probes only its
-	/// independent half-size rung after the initial attachment.
-	shared: bool,
 	/// Whether the private recording track currently has a reader. This is
 	/// separate from the live force, since a live output may keep the same
 	/// encoder running while a recording is idle.
@@ -2226,7 +2265,7 @@ impl Renditions {
 		self.set_video_failed(false);
 		// Before the encode threads start, which report their own failures.
 		*self.video.error.lock().unwrap() = None;
-		for (role, load) in [Role::Half, Role::Program]
+		for (role, load) in [Role::Half, Role::Program, Role::Sent]
 			.into_iter()
 			.map(|role| (role, &self.video.renditions[role as usize]))
 		{
@@ -2269,7 +2308,7 @@ impl Renditions {
 				.iter()
 				.find_map(|(published_role, rank)| (*published_role == role).then_some(*rank));
 			let priority = match role {
-				Role::Program => hang::catalog::PRIORITY.video,
+				Role::Program | Role::Sent => hang::catalog::PRIORITY.video,
 				_ => ladder::priority(
 					published_rank.expect("a published rendition has a ceiling"),
 					ceilings.len(),
@@ -2278,6 +2317,7 @@ impl Renditions {
 			let refresh = moq_net::track::Refresh::default().with_ratio(ladder::REFRESH);
 			let info = reserved.track_info(priority).with_refresh(refresh);
 			let track = broadcast.unique_track(suffix, info);
+			let name = track.name().to_string();
 			let control_video = video.clone();
 			let producer = moq_video::encode::Publisher::new(track.clone(), reserved, video)?;
 			let (gate, grant) = match role {
@@ -2291,6 +2331,17 @@ impl Renditions {
 						None,
 						false,
 						self.forced.clone(),
+					);
+					(gate, None)
+				}
+				Role::Sent => {
+					let ceiling = ladder::ceiling(config.size(), config.framerate);
+					let gate = Gate::new(
+						&bandwidth::Allocator::unlimited(),
+						producer.demand(),
+						config.bitrate.unwrap_or(ceiling),
+						None,
+						false,
 					);
 					(gate, None)
 				}
@@ -2348,9 +2399,11 @@ impl Renditions {
 			let thread = std::thread::Builder::new()
 				.name("encode".into())
 				.spawn(move || encode(job, opened, pending))?;
-			let scaler = (role == Role::Half).then(|| Scaler::new(&self.gpu.device, &self.gpu.queue, exporter.size()));
+			let scaler = matches!(role, Role::Half | Role::Sent)
+				.then(|| Scaler::new(&self.gpu.device, &self.gpu.queue, exporter.size()));
 			started.rungs.push(Rung {
 				role,
+				name,
 				gate,
 				grant,
 				scaler,
@@ -2392,24 +2445,20 @@ struct Probed {
 impl Probe {
 	/// [`open`](Self::open) `renditions` of `canvas`.
 	async fn new(renditions: &Renditions, canvas: Canvas) -> anyhow::Result<Self> {
-		Self::open(&renditions.gpu, canvas, renditions.record, renditions.shared).await
+		Self::open(&renditions.gpu, canvas, renditions.purpose).await
 	}
 
 	/// Open a throwaway encoder of each of `canvas`'s renditions on what `gpu`
-	/// exports, the published sizes or, if `record`, the recording's alone,
+	/// exports, the published sizes or the recording's or destination's alone,
 	/// which also settles whether the encoder reads the program on the GPU.
 	/// The first picks the encoder, which the other uses too.
-	async fn open(gpu: &Gpu, canvas: Canvas, record: bool, shared: bool) -> anyhow::Result<Self> {
+	async fn open(gpu: &Gpu, canvas: Canvas, purpose: Purpose) -> anyhow::Result<Self> {
 		let framerate = canvas.framerate();
 		let size = moq_video::Size::new(canvas.width, canvas.height);
-		let roles: Vec<(Role, moq_video::Size)> = match record {
-			true => vec![(Role::Program, size)],
-			false if shared => ladder::sizes(size)
-				.into_iter()
-				.skip(1)
-				.map(|size| (Role::Half, size))
-				.collect(),
-			false => [Role::Canvas, Role::Half]
+		let roles: Vec<(Role, moq_video::Size)> = match purpose {
+			Purpose::Sent(encode) => vec![(Role::Sent, encode.size())],
+			Purpose::Recorded => vec![(Role::Program, size)],
+			Purpose::Published => [Role::Canvas, Role::Half]
 				.into_iter()
 				.zip(ladder::sizes(size))
 				.collect(),
@@ -2425,9 +2474,16 @@ impl Probe {
 			// half-size rung crosses moq-video's standard-definition inference
 			// boundary at 576 lines.
 			config.color = Some(moq_video::Color::BT709);
+			let what = match purpose {
+				Purpose::Sent(encode) => {
+					outputs::configure(&mut config, &encode);
+					encode.codec.name()
+				}
+				_ => "canvas",
+			};
 			let probed = Exporter::new(&gpu.device, &gpu.queue, &config)
 				.await
-				.with_context(|| format!("cannot encode a {}x{} canvas", size.width, size.height));
+				.with_context(|| format!("cannot encode a {}x{} {what}", size.width, size.height));
 			let (exporter, config, video) = match probed {
 				Ok(probed) => probed,
 				Err(err) if role != Role::Half => return Err(err),
@@ -2763,6 +2819,8 @@ impl Ladder {
 /// gate, the exporter it copies into, and the encode thread behind it.
 struct Rung {
 	role: Role,
+	/// The catalog track name, used by destination senders.
+	name: String,
 	gate: Gate,
 	/// Its grant's name in [`Stats::grants`]: a published rendition's alone.
 	grant: Option<String>,
@@ -2841,7 +2899,11 @@ impl Rung {
 			(Step::Encode(_), None) => None,
 			(Step::Encode(bitrate), Some(program)) => {
 				self.skipped = None;
+				let same =
+					program.width() == self.exporter.size().width && program.height() == self.exporter.size().height;
 				let texture = match &self.scaler {
+					Some(_) if same => program,
+					Some(scaler) if self.role == Role::Sent => scaler.fit(program),
 					Some(scaler) => scaler.scale(program),
 					None => program,
 				};
@@ -3507,6 +3569,8 @@ pub(crate) mod tests {
 
 	#[path = "color_test.rs"]
 	mod color_test;
+	#[path = "destinations_test.rs"]
+	mod destinations_test;
 
 	#[path = "lift_test.rs"]
 	mod lift_test;
@@ -3631,6 +3695,7 @@ pub(crate) mod tests {
 			catalog: moq_scene::publish::Catalog::new(&mut broadcast, config).unwrap(),
 			broadcast,
 			record: false,
+			purpose: Purpose::Published,
 			bandwidth: bandwidth::Allocator::unlimited(),
 			on_demand: true,
 			live: false,
@@ -3641,7 +3706,6 @@ pub(crate) mod tests {
 			control_ready: watch::Sender::new(None),
 			startup_error: Arc::default(),
 			forced: Arc::default(),
-			shared: false,
 			recording_watched: Arc::default(),
 			retry: Arc::default(),
 			video_failed: kio::Producer::default(),
@@ -3726,6 +3790,7 @@ pub(crate) mod tests {
 				relays,
 				broadcast: "studio".into(),
 				on_demand: false,
+				outputs: Vec::new(),
 			};
 			engine.go_live(destination).await?;
 		}
@@ -5527,6 +5592,7 @@ pub(crate) mod tests {
 			relays: vec![show],
 			broadcast: "studio".into(),
 			on_demand: false,
+			outputs: Vec::new(),
 		};
 		engine.go_live(destination).await.expect("the studio goes live again");
 		let (_, _, again) = routed(&routes, "studio").await;
@@ -5561,6 +5627,7 @@ pub(crate) mod tests {
 			}],
 			broadcast: "studio".into(),
 			on_demand: false,
+			outputs: Vec::new(),
 		};
 		let refused = kio::clock::timeout(TIMEOUT, engine.go_live(destination))
 			.await
@@ -5673,6 +5740,7 @@ pub(crate) mod tests {
 			}],
 			broadcast: "studio".into(),
 			on_demand: false,
+			outputs: Vec::new(),
 		};
 		let lifting = engine.clone();
 		// On a thread of its own, as GO LIVE runs it.
@@ -5732,6 +5800,7 @@ pub(crate) mod tests {
 				relays: vec![relay.clone()],
 				broadcast: "studio".into(),
 				on_demand: false,
+				outputs: Vec::new(),
 			};
 			let refused = kio::clock::timeout(TIMEOUT, engine.go_live(destination))
 				.await

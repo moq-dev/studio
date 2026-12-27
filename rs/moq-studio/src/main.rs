@@ -24,6 +24,7 @@ mod autosave;
 #[cfg(unix)]
 mod control;
 mod controls;
+mod destinations;
 mod devices;
 mod engine;
 mod feed;
@@ -42,6 +43,7 @@ mod probe;
 mod recent;
 mod record;
 mod recording_name;
+mod sharing;
 #[cfg(test)]
 mod shots;
 mod show;
@@ -331,7 +333,15 @@ fn launch(
 		let _runtime = runtime.enter();
 		config.control.as_deref().map(control::Socket::bind).transpose()?
 	};
-	let gpu = runtime.block_on(engine::Gpu::new(engine::Gpu::BACKENDS))?;
+	#[cfg(target_os = "linux")]
+	let gpu_backends = if config.headless {
+		engine::Gpu::BACKENDS
+	} else {
+		wgpu::Backends::VULKAN
+	};
+	#[cfg(not(target_os = "linux"))]
+	let gpu_backends = engine::Gpu::BACKENDS;
+	let gpu = runtime.block_on(engine::Gpu::new(gpu_backends))?;
 	// The QUIC client binds its socket on the current runtime.
 	let _runtime = runtime.enter();
 	let opener = show::Opener {

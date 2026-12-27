@@ -44,8 +44,10 @@ multi-studio merge):
   across three flat structs (`Saved`, `Flags`, and `Overridden` with ten
   hand-maintained booleans), hand-written `flags.x.or(saved.x)` accessors, and
   manual field-by-field merging in `Stream::guests_with`. Adding any new stream
-  setting (such as RTMP/WHIP destinations) requires keeping all parallel
-  structs and accessors in sync.
+  setting a flag can override requires keeping all parallel structs and
+  accessors in sync. The RTMP and WHIP destinations have no flags, so they are
+  in `Saved` alone, and their form (`rs/moq-studio/src/ui/destinations.rs`)
+  saves on a press rather than tracking edits.
 - `rs/moq-studio/src/ui/live.rs:1765-1960` (`Form`) and
   `rs/moq-studio/src/ui/settings.rs:88-340` (`GuestForm`) duplicate the exact
   same hand-indexed dirty-tracking state machine (`Edits<6>` with integer
@@ -132,7 +134,3 @@ Implementation steps:
 
 Validation: `just ci` and `just render-sw` pass with all stream-settings and
 UI form tests green.
-
-## Related
-
-- [Direct RTMP(S) and WHIP destinations](/quest/m0/destinations.md) - adds new destination settings onto the unified `StreamEditor` and `Layered<T>` model without replicating a fifth mirrored struct
