@@ -8,6 +8,36 @@ use egui::{
 
 use super::{ACCENT, BG, CUE, DIM, ERR, FAINT, Icon, LINE, OK, ON_CUE, P1, P2, P3, POPOVER, RADIUS, TEXT};
 
+#[cfg(test)]
+mod test;
+
+/// A row keyed by the item it shows. Tab can focus a clipped widget,
+/// so reveal the row as soon as it takes focus.
+pub fn scroll_row(ui: &mut Ui, id: impl egui::AsIdSalt, add: impl FnOnce(&mut Ui) -> Response) -> Response {
+	let response = ui.push_id(id, add).inner;
+	if response.gained_focus() {
+		response.scroll_to_me(None);
+	}
+	response
+}
+
+/// Reserve the trailing action first. Even a title wider than the whole
+/// window gets just the remaining space, aligned to the leading edge.
+pub fn header_with_action(ui: &mut Ui, title: impl Into<egui::WidgetText>, action: impl Widget) -> Response {
+	ui.horizontal(|ui| {
+		ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+			let action = ui.add(action);
+			ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+				ui.shrink_clip_rect(ui.clip_rect().with_max_x(ui.max_rect().right()));
+				ui.add(egui::Label::new(title).truncate());
+			});
+			action
+		})
+		.inner
+	})
+	.inner
+}
+
 /// How a control is being touched, which picks how it is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pose {
@@ -980,12 +1010,9 @@ impl<'a> Sheet<'a> {
 			.backdrop_color(BG.gamma_multiply(0.7))
 			.show(ctx, |ui| {
 				ui.set_width(520.0);
-				ui.horizontal(|ui| {
-					ui.label(super::caps(self.title, super::display(20.0)).color(TEXT));
-					ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-						closed = ui.add(IconButton::new(Icon::Close, "Close").key(Some("Esc"))).clicked();
-					});
-				});
+				let title = super::caps(self.title, super::display(20.0)).color(TEXT);
+				closed =
+					header_with_action(ui, title, IconButton::new(Icon::Close, "Close").key(Some("Esc"))).clicked();
 				ui.add_space(8.0);
 				add(ui)
 			});

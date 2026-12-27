@@ -101,7 +101,8 @@ impl Panels {
 	/// the menu.
 	pub(super) fn follow_shows(&mut self, ctx: &egui::Context) {
 		if let Some((from, _)) = self.renaming_show.clone()
-			&& let Some((from, to)) = super::shell::rename_sheet(ctx, "rename show", &from, &mut self.renaming_show)
+			&& let Some((from, to)) =
+				super::shell::rename_sheet(self.input_owner, ctx, "rename show", &from, &mut self.renaming_show)
 			&& to != from
 		{
 			self.leaving = Some(Leave::Rename(to));

@@ -206,7 +206,7 @@ fn a_resized_layer_keeps_its_rasters() {
 	for step in 1..20 {
 		assert_eq!(render(600.0 + step as f32), first, "{step} wider");
 	}
-	for _ in 0..2 {
+	for _ in 0..=super::RASTER_IDLE_FRAMES {
 		bench.render(&[(HD, (HD.width, HD.height), vec![])]);
 	}
 	assert!(bench.effects.pool.is_empty());

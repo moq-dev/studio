@@ -15,9 +15,9 @@ use std::time::Duration;
 
 use super::layers::{Gpu, Layers, Surface};
 use super::outbox::Commands;
-use super::protocol::{Area, Channel, Command, Event, Id, Layer, Open, Start};
+use super::protocol::{Area, Channel, Command, Event, Id, Layer, Open, Sequence, Start};
 use super::sound::Sound;
-use super::{ARG, Helper, Page, Paint};
+use super::{ARG, Helper, Page, PageState, Paint};
 use crate::Error;
 use crate::source::{Mailbox, Status};
 
@@ -51,6 +51,7 @@ pub(crate) async fn run(
 		sound,
 		status: status.clone(),
 		layers: Layers::default(),
+		sequence: 0,
 		live: false,
 		end: kio::Producer::new(None),
 	};
@@ -129,6 +130,8 @@ struct Route {
 	sound: Option<Sound>,
 	status: kio::Producer<Status>,
 	layers: Layers,
+	/// Both surfaces must belong to the same visibility request.
+	sequence: Sequence,
 	/// Whether a picture has arrived.
 	live: bool,
 	/// Why the page stopped, once it has.
@@ -136,6 +139,29 @@ struct Route {
 }
 
 impl Route {
+	/// Never apply damage to an old mapping or combine a new view with
+	/// a pre-hide popup. The mailbox keeps its last complete picture.
+	fn select(&mut self, sequence: Sequence) {
+		if self.sequence != sequence {
+			self.sequence = sequence;
+			self.layers = Layers::default();
+		}
+	}
+
+	fn show(&mut self, state: &mut PageState) {
+		if !state.visibility.ready && self.layers.waiting_for_popup() {
+			return;
+		}
+		let Some(picture) = self.layers.picture() else { return };
+		self.picture.lock().unwrap().show(picture);
+		state.presented();
+		if !std::mem::replace(&mut self.live, true)
+			&& let Ok(mut status) = self.status.write()
+		{
+			*status = Status::Live;
+		}
+	}
+
 	fn end(self, reason: String) {
 		if let Ok(mut end) = self.end.write() {
 			*end = Some(reason);
@@ -152,21 +178,14 @@ impl Routes {
 	}
 
 	/// Page `id`'s popup opened or moved to `area`, or closed.
-	fn place(&mut self, id: Id, area: Option<Area>) {
+	fn place(&mut self, id: Id, sequence: Sequence, area: Option<Area>) {
 		let Some(route) = self.pages.get_mut(&id) else { return };
-		route.layers.place(area);
-		self.show(id);
-	}
-
-	/// Show page `id`'s newest pictures, once it has painted.
-	fn show(&mut self, id: Id) {
-		let Some(route) = self.pages.get_mut(&id) else { return };
-		let Some(picture) = route.layers.picture() else { return };
-		route.picture.lock().unwrap().show(picture);
-		if !std::mem::replace(&mut route.live, true)
-			&& let Ok(mut status) = route.status.write()
-		{
-			*status = Status::Live;
+		let page = route.page.clone();
+		let mut state = page.state.lock().unwrap();
+		if state.visibility.accepts(sequence) {
+			route.select(sequence);
+			route.layers.place(area);
+			route.show(&mut state);
 		}
 	}
 
@@ -279,9 +298,9 @@ impl Instance {
 		// An open the queue refuses, since the writer lost the channel or the
 		// helper is exiting, ends with the helper, when the reader ends the
 		// page.
-		self.commands.open(id, open);
-		// After the page opens, since the helper delivers only to an open page.
+		// Register the queue before a fast first paint can request a hide.
 		let mut state = page.state.lock().unwrap();
+		self.commands.open(id, open);
 		state.id = id;
 		state.commands = Some(self.commands.clone());
 		state.flush();
@@ -687,7 +706,7 @@ fn deliver(
 		#[cfg(windows)]
 		drop(fds);
 		match event {
-			Event::Texture(id, layer, texture) => {
+			Event::Texture(id, sequence, layer, texture) => {
 				let mut group = guard.group.lock().unwrap();
 				let Some(group) = group.as_mut() else { return Ok(()) };
 				// Drain even a closed page's Mach port so the next event
@@ -698,18 +717,18 @@ fn deliver(
 				let handle = surfaces.take(texture.handle);
 				#[cfg(target_os = "macos")]
 				let handle = surfaces.take();
-				paint(routes, commands, id, layer, |surface| {
+				paint(routes, commands, id, sequence, layer, |surface| {
 					let index = super::import::texture(gpu, commands, surface, &texture, handle?)?;
 					group.copy = Some((gpu.device.clone(), index));
 					Ok(Paint::Gpu)
 				});
 			}
-			Event::Pixels(id, layer, pixels) => {
+			Event::Pixels(id, sequence, layer, pixels) => {
 				let group = guard.group.lock().unwrap();
 				if group.is_none() {
 					return Ok(());
 				}
-				paint(routes, commands, id, layer, |surface| {
+				paint(routes, commands, id, sequence, layer, |surface| {
 					#[cfg(windows)]
 					let fds = pixels
 						.mapping
@@ -721,7 +740,7 @@ fn deliver(
 					Ok(Paint::Cpu(fallback.clone()))
 				});
 			}
-			Event::Popup(id, area) => routes.lock().unwrap().place(id, area),
+			Event::Popup(id, sequence, area) => routes.lock().unwrap().place(id, sequence, area),
 			Event::Audio(id, pts, samples) => routes.lock().unwrap().play(id, pts, &samples),
 			Event::Copied(text) => routes.lock().unwrap().copied = Some(text),
 			Event::Failed(id, reason) => routes.lock().unwrap().end(id, reason),
@@ -736,18 +755,22 @@ fn paint(
 	routes: &Mutex<Routes>,
 	commands: &Commands,
 	id: Id,
+	sequence: Sequence,
 	layer: Layer,
 	update: impl FnOnce(&mut Surface) -> Result<Paint, String>,
 ) {
-	let surface = routes
-		.lock()
-		.unwrap()
-		.pages
-		.get_mut(&id)
-		.map(|route| std::mem::take(route.layers.surface(layer)));
-	let Some(mut surface) = surface else {
-		commands.painted();
-		return;
+	let mut surface = {
+		let mut routes = routes.lock().unwrap();
+		let Some(route) = routes.pages.get_mut(&id) else {
+			commands.painted();
+			return;
+		};
+		if !route.page.state.lock().unwrap().visibility.accepts(sequence) {
+			commands.painted();
+			return;
+		}
+		route.select(sequence);
+		std::mem::take(route.layers.surface(layer))
 	};
 	let result = update(&mut surface);
 	// Only a successful GPU submission hands the answer to the callback.
@@ -755,16 +778,23 @@ fn paint(
 		commands.painted();
 	}
 	let mut routes = routes.lock().unwrap();
+	let Some(route) = routes.pages.get_mut(&id) else { return };
+	// Demand may have changed during the import. Check under the same
+	// lock as publication so an old paint cannot complete a new show.
+	let page = route.page.clone();
+	let mut state = page.state.lock().unwrap();
+	if !state.visibility.accepts(sequence) {
+		return;
+	}
 	let paint = match result {
 		Ok(paint) => paint,
 		Err(reason) => return routes.end(id, reason),
 	};
-	let Some(route) = routes.pages.get_mut(&id) else { return };
 	*route.layers.surface(layer) = surface;
 	if layer == Layer::View {
-		route.page.state.lock().unwrap().paint = Some(paint);
+		state.paint = Some(paint);
 	}
-	routes.show(id);
+	route.show(&mut state);
 }
 
 #[cfg(test)]

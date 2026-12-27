@@ -167,6 +167,8 @@ struct Channel {
 	/// What kind of source it is, such as a microphone.
 	kind: &'static str,
 	microphone: bool,
+	/// Whether this captured source has a built-in audio filter chain.
+	filterable: bool,
 	audio: moq_scene::Audio,
 	/// How it reaches each audio scene, in their order.
 	reach: Vec<Reach>,
@@ -210,6 +212,7 @@ impl Board {
 					name: name.to_string(),
 					kind: kind(source),
 					microphone: matches!(source, Some(Source::Microphone { .. })),
+					filterable: matches!(source, Some(Source::Microphone { .. } | Source::SystemAudio)),
 					audio: collection.audio.get(name).cloned().unwrap_or_default(),
 					reach: reach(Strip::Sound(name)),
 				}
@@ -316,12 +319,13 @@ pub(super) enum Change {
 /// audio as it is when applied: a whole copy from when the page was drawn
 /// would undo an edit made in between, such as the panic key's mute from a
 /// hotkey's thread.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Setting {
 	Gain(f32),
 	Muted(bool),
 	Pan(f32),
 	Delay(Duration),
+	Filters(Vec<moq_scene::AudioFilter>),
 }
 
 impl Setting {
@@ -332,6 +336,7 @@ impl Setting {
 			Self::Muted(muted) => audio.muted = muted,
 			Self::Pan(pan) => audio.pan = pan,
 			Self::Delay(delay) => audio.delay = delay,
+			Self::Filters(filters) => audio.filters = filters,
 		}
 	}
 }
@@ -360,6 +365,8 @@ const ADD: f32 = 40.0;
 const CAPTION: f32 = 22.0;
 /// The shortest a strip's fader gets before the page scrolls.
 const FADER_MIN: f32 = 90.0;
+/// The minimum room kept for an opened capture source's filter editor.
+const FILTER_MIN: f32 = 100.0;
 /// What a strip has besides its fader: its head, value, buttons, sends, and
 /// the room between them.
 const STRIP_REST: f32 = 12.0 + 58.0 + 10.0 + 10.0 + 22.0 + 10.0 + 30.0 + 10.0 + 33.0 + 12.0;
@@ -389,8 +396,13 @@ impl Panels {
 			View::Routes => self.routes(ui, body, &board, &mut changes),
 		}
 		if let Some((from, _)) = self.renaming_audio.clone()
-			&& let Some((from, to)) = rename_sheet(ui.ctx(), "rename audio scene", &from, &mut self.renaming_audio)
-		{
+			&& let Some((from, to)) = rename_sheet(
+				self.input_owner,
+				ui.ctx(),
+				"rename audio scene",
+				&from,
+				&mut self.renaming_audio,
+			) {
 			changes.push(Change::Renamed { from, to });
 		}
 		self.apply(changes);
@@ -487,7 +499,18 @@ impl Panels {
 		};
 		let content = vec2(
 			(sounds_width + group + masters as f32 * (master + GAP) + ADD).max(body.width()),
-			body.height().max(CAPTION + STRIP_REST + FADER_MIN),
+			body.height().max(
+				CAPTION
+					+ STRIP_REST + FADER_MIN
+					+ if opened
+						.as_deref()
+						.is_some_and(|name| board.sounds.iter().any(|sound| sound.name == name && sound.filterable))
+					{
+						FILTER_MIN
+					} else {
+						0.0
+					},
+			),
 		);
 
 		ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
@@ -608,7 +631,7 @@ impl Panels {
 				.on_hover_text("Gain: drag; double-click for unity");
 			let response = kit::named(response, &format!("{name} fader"));
 			let gesture = self.gestures.of(&response);
-			let reset = double_clicked(ui, &response);
+			let reset = self.double_click.response(&response);
 			if response.changed() || reset {
 				let db = if reset { 0.0 } else { untaper(at) };
 				changes.push(gain_change(sound, db, gesture));
@@ -710,7 +733,7 @@ impl Panels {
 		}
 		let note = match mix::MONITOR {
 			true => "Play this audio scene on the output picked under its name; use headphones",
-			false => "Needs a build with the `capture` feature",
+			false => mix::NO_MONITOR,
 		};
 		let heard = board.heard(name);
 		let says = if heard {
@@ -791,7 +814,7 @@ impl Panels {
 					let mut at = taper(db);
 					let slid = kit::named(ui.add(kit::Slider::new(&mut at).width(130.0)), &format!("{name} gain"));
 					let gesture = self.gestures.of(&slid);
-					let reset = double_clicked(ui, &slid);
+					let reset = self.double_click.response(&slid);
 					if slid.changed() || reset {
 						let db = if reset { 0.0 } else { untaper(at) };
 						changes.push(gain_change(sound, db, gesture));
@@ -815,7 +838,7 @@ impl Panels {
 						.on_hover_text("Place the sound between left and right; double-click to center");
 					let slid = kit::named(slid, &format!("{name} pan"));
 					let gesture = self.gestures.of(&slid);
-					let reset = double_clicked(ui, &slid);
+					let reset = self.double_click.response(&slid);
 					let mut pan = audio.pan;
 					if slid.changed() {
 						pan = at * 2.0 - 1.0;
@@ -878,9 +901,13 @@ impl Panels {
 					}
 					ui.end_row();
 				});
-			// Clap to measure (quest/m0/sync-clap.md) goes beside the delay,
-			// and the filter chain (quest/m0/audio-filters.md) between it and
-			// where the sound is heard.
+			if sound.filterable {
+				let row_height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+				let heard_height =
+					20.0 + ui.spacing().item_spacing.y + 18.0 + board.masters.len() as f32 * row_height + 20.0;
+				let max_height = (ui.available_height() - heard_height).max(FILTER_MIN);
+				self.audio_filters(ui, name, audio, changes, max_height, 0.0);
+			}
 
 			ui.add_space(10.0);
 			ui.separator();
@@ -1421,12 +1448,6 @@ pub(super) fn pan_words(pan: f32) -> String {
 	}
 }
 
-/// Whether the pointer double-clicked on `response`, which senses drags
-/// alone, so a press starts a drag at once.
-pub(super) fn double_clicked(ui: &Ui, response: &egui::Response) -> bool {
-	response.contains_pointer() && ui.input(|input| input.pointer.button_double_clicked(egui::PointerButton::Primary))
-}
-
 /// A caption over a group of strips at `at`.
 fn caption(ui: &Ui, at: egui::Pos2, text: &str) {
 	let galley = kit::caps_galley(ui.painter(), text, kit::display(11.0), kit::DIM, None);
@@ -1730,12 +1751,9 @@ impl Speakers {
 					.auto_shrink([false, true])
 					.show(ui, |ui| {
 						for found in speakers {
-							let row = ui.selectable_value(speaker, Some(found.id.clone()), &found.name);
-							// egui leaves a row Tab focuses where it is, which may be
-							// clipped, so Enter would pick an output out of sight.
-							if row.gained_focus() {
-								row.scroll_to_me(None);
-							}
+							kit::scroll_row(ui, &found.id, |ui| {
+								ui.selectable_value(speaker, Some(found.id.clone()), &found.name)
+							});
 						}
 					});
 			}

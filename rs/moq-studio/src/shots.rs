@@ -49,6 +49,8 @@ enum Open {
 	Kit { sheet: bool, scale: f32 },
 	/// The page a show opens from, waiting for another studio to close it.
 	Held,
+	/// The fatal error screen shown when a named show cannot open.
+	Failed { error: &'static str },
 }
 
 /// Where a view turns the studio.
@@ -116,6 +118,16 @@ enum View {
 	FlaggedDestinations,
 	/// On air, Settings at a pane.
 	OnAirSetting(Setting),
+	/// The Destinations pane on a show that goes out on three servers too,
+	/// after a press of the button named, if any.
+	Servers(Option<&'static str>),
+	/// GO LIVE pressed on that show, its popover waiting on the check.
+	GoingToServers,
+	/// That show on air, where one server takes it and another refuses its
+	/// key: the Destinations pane, or the health dot's popover.
+	OnAirServers {
+		settings: bool,
+	},
 	/// On air, Settings' Show pane asking before 720p restarts the video.
 	Restart,
 	/// Settings' Show pane with Custom's editor open.
@@ -327,9 +339,9 @@ views! {
 	/// Studio locked against stray edits with the layers' rail closed: the
 	/// picture as large as the window allows.
 	studio_locked: Still, on_show(View::Locked);
-	/// A sound's options from its gear in the strip: monitoring it alone in
-	/// headphones, its delay, and its pan.
-	audio_popover: Still, on_show(View::SoundOptions("guest"));
+	/// A microphone's options from its gear in the strip: monitoring it alone,
+	/// its delay and pan, and its capture filter chain.
+	audio_popover: Still, Open::Studio { view: View::SoundOptions("mic"), size: SIZE, show: "audio-filters.toml", relay: false };
 	/// What the title bar's controls show under the pointer.
 	studio_hover: Still, on_show(View::Hover);
 	/// A portrait show: the scenes and the sound in columns beside the
@@ -429,9 +441,11 @@ views! {
 	/// MIX: a strip per sound and per audio scene, with their sends, and a
 	/// small live picture in the sound's place.
 	mix: Still, mixing(MixView::Strips, None, SIZE);
-	/// A sound's strip opened to its gain, pan, delay, and where it is heard,
+	/// A microphone strip opened to its gain, pan, delay, filters and sends,
 	/// its neighbours narrowed.
 	mix_strip: Still, mixing(MixView::Strips, Some("mic"), SIZE);
+	/// System audio ducks under the microphone in the recording alone.
+	mix_filters: Still, Open::Studio { view: View::Mix(MixView::Strips, Some("music")), size: SIZE, show: "audio-filters.toml", relay: false };
 	/// An audio scene's menu: rename, move, or remove it.
 	mix_menu: Still, Open::Studio { view: View::MixMenu, size: SIZE, show: "mix.toml", relay: false };
 	/// The same sends as a matrix.
@@ -443,6 +457,8 @@ views! {
 	history: Still, on_show(View::History);
 	/// A second launch, waiting for the first to close the show.
 	held: Still, Open::Held;
+	/// A show-open failure remains visible with its error, Copy error, and Quit.
+	startup_error: Still, Open::Failed { error: "cannot open show.toml: the scene file is not valid" };
 	/// An edit that cannot be saved, as the scene file changed outside the
 	/// studio: why, and how to keep it, over the page.
 	unsaved: Still, on_show(View::Unsaved);
@@ -495,11 +511,15 @@ views! {
 	/// encoder and the connection as they come in, and going live once they
 	/// pass.
 	golive_checking: Live, relayed(View::Going);
+	/// GO LIVE's popover on a show that goes out on RTMP and WHIP servers too:
+	/// each with its switch, and how many places going live reaches.
+	golive_servers: Live, relayed(View::GoingToServers);
 	/// On air: the accent frame, ON AIR, and the clock.
 	on_air: Live, relayed(View::OnAir);
 	/// The stop control and recording clock in the title bar.
 	recording: Live, on_show(View::Recording);
-	/// On air, the clock clicked: End stream or Keep live.
+	/// On air, the clock clicked: the redacted broadcast address can be copied,
+	/// then the streamer can End stream or Keep live.
 	end_confirm: Live, relayed(View::EndConfirm);
 	/// On air, the health dot's popover: the worst problem, every
 	/// destination, the uplink, and the encoder.
@@ -509,6 +529,23 @@ views! {
 	/// Settings, Destinations: the relay, its token, and the broadcast's
 	/// name, with the failover and on demand under Advanced.
 	settings_destinations: Still, on_show(View::Setting(Setting::Destinations));
+	/// Settings, Destinations with RTMP and WHIP servers beside the relay: one
+	/// on, one that takes a portrait picture the show lacks, and one off.
+	settings_servers: Still, on_show(View::Servers(None));
+	/// The form adding an RTMP server.
+	settings_servers_add: Still, on_show(View::Servers(Some("Add RTMP destination")));
+	/// The form adding a WHIP server, whose whole address is its secret.
+	settings_servers_whip: Still, on_show(View::Servers(Some("Add WHIP destination")));
+	/// The form changing one, with its own bitrate and codec.
+	settings_servers_edit: Still, on_show(View::Servers(Some("Edit RTMP 1")));
+	/// The same form in the smallest window.
+	settings_servers_compact: Still, Open::Studio { view: View::Servers(Some("Edit RTMP 1")), size: crate::ui::MIN_SIZE, show: "show.toml", relay: false };
+	/// The servers on air: one live and what it takes, one that refused its key
+	/// and why, and one off.
+	settings_servers_on_air: Live, relayed(View::OnAirServers { settings: true });
+	/// The health dot's popover while a server refuses its key: why, and each
+	/// server beside the relay.
+	on_air_health_servers: Live, relayed(View::OnAirServers { settings: false });
 	/// Settings, Destinations with the relay, failover token and on-demand
 	/// encoding overridden for this run.
 	settings_destinations_flagged: Live, relayed(View::FlaggedDestinations);
@@ -596,14 +633,118 @@ pub(crate) fn stream(relay: Option<&Relay>) -> stream::Stream {
 	stream_with_flags(relay, stream::Flags::default())
 }
 
-fn stream_with_flags(relay: Option<&Relay>, mut flags: stream::Flags) -> stream::Stream {
+fn stream_with_flags(relay: Option<&Relay>, flags: stream::Flags) -> stream::Stream {
+	stream_with(relay, flags, stream::Credentials::memory())
+}
+
+fn stream_with(relay: Option<&Relay>, mut flags: stream::Flags, credentials: stream::Credentials) -> stream::Stream {
 	let mut client = moq_tokio::connect::Config::default();
 	if let Some(relay) = relay {
 		flags.relay = Some(relay.url.clone());
 		client.tls.fingerprint = vec![relay.fingerprint.clone()];
 	}
-	let credentials = stream::Credentials::memory();
 	stream::Stream::load(Path::new("show.toml"), flags, client, Default::default(), credentials).unwrap()
+}
+
+/// `show.toml`'s stream settings with three servers beside the relay, their
+/// keys in the store returned: two at the RTMP server `rtmp` takes, the second
+/// in portrait or, with `refused`, under a key it refuses, and a WHIP one
+/// that is off.
+fn servers(rtmp: &str, refused: bool) -> stream::Credentials {
+	use crate::destinations::{Id, Saved};
+	use crate::sharing::Encode;
+	// Small enough on air for a software encoder to keep up with.
+	let encode = match refused {
+		true => Encode {
+			lines: 360,
+			bitrate: 800,
+			..Encode::default()
+		},
+		false => Encode {
+			bitrate: 8000,
+			..Encode::default()
+		},
+	};
+	let second = Encode {
+		format: match refused {
+			true => moq_scene::Format::Landscape,
+			false => moq_scene::Format::Portrait,
+		},
+		..encode
+	};
+	let kept = [
+		("RTMP 1", rtmp, KEY, true, encode),
+		("RTMP 2", rtmp, "expired", true, second),
+		(
+			"WHIP 1",
+			"https://whip.example.com/",
+			"https://whip.example.com/in/key",
+			false,
+			Encode::default(),
+		),
+	];
+	let credentials = stream::Credentials::memory();
+	let destinations = kept.map(|(name, url, secret, on, encode)| {
+		let id = Id::fresh();
+		credentials
+			.set(&stream::Account::Destination(id.clone()), Some(secret))
+			.unwrap();
+		Saved {
+			id,
+			name: name.into(),
+			url: url.parse().unwrap(),
+			on,
+			encode,
+		}
+	});
+	let saved = stream::Saved {
+		destinations: destinations.into(),
+		..Default::default()
+	};
+	std::fs::write("show.stream.toml", toml::to_string(&saved).unwrap()).unwrap();
+	credentials
+}
+
+/// The stream key [`Ingest`] takes.
+const KEY: &str = "key";
+
+/// An RTMP server of the view's own, running on `runtime`, which takes whatever
+/// is sent under [`KEY`] and refuses any other key.
+struct Ingest {
+	url: String,
+	/// How many publishes it is taking now.
+	taking: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Ingest {
+	fn start(runtime: &tokio::runtime::Runtime) -> Self {
+		let bound = moq_rtmp::Server::bind("127.0.0.1:0".parse().unwrap());
+		let mut server = runtime.block_on(bound).expect("bind");
+		let url = format!("rtmp://{}/live", server.local_addr().unwrap());
+		let taking = Arc::<std::sync::atomic::AtomicUsize>::default();
+		let count = taking.clone();
+		runtime.spawn(async move {
+			loop {
+				let moq_rtmp::Request::Publish(publish) = server.accept().await else {
+					continue;
+				};
+				if publish.stream_key() != KEY {
+					let _ = publish.reject("the stream key is not valid").await;
+					continue;
+				}
+				let count = count.clone();
+				tokio::spawn(async move {
+					let Ok(mut published) = publish.open().await else {
+						return;
+					};
+					count.fetch_add(1, Ordering::Relaxed);
+					while let Ok(Some(_)) = published.next().await {}
+					count.fetch_sub(1, Ordering::Relaxed);
+				});
+			}
+		});
+		Self { url, taking }
+	}
 }
 
 /// A relay of the view's own, running on `runtime`.
@@ -654,7 +795,8 @@ fn go_live_from_no_relay_and_end_on_confirm() {
 	let _entered = runtime.enter();
 	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
 	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
-	let relay = Relay::start(&runtime);
+	let mut relay = Relay::start(&runtime);
+	relay.url.set_path("/anon");
 	// The relay's certificate is trusted, but no relay is set.
 	let mut client = moq_tokio::connect::Config::default();
 	client.tls.fingerprint = vec![relay.fingerprint.clone()];
@@ -703,7 +845,9 @@ fn go_live_from_no_relay_and_end_on_confirm() {
 		.unwrap()
 		.type_text(relay.url.as_str());
 	harness.run_steps(2);
-	harness.get_by_label("Go live now").click();
+	harness.get_by_role(Role::PasswordInput).focus();
+	harness.run_steps(2);
+	harness.key_press(egui::Key::Enter);
 	// The save runs on a thread of its own; once it lands and the relay is
 	// dialed, the check measures the connection, and the popover waits on it.
 	runtime
@@ -742,6 +886,24 @@ fn go_live_from_no_relay_and_end_on_confirm() {
 	harness.run_steps(2);
 	harness.get_by_label("Live: end the stream").click();
 	harness.run_steps(2);
+	harness.get_by_label("Copy").click();
+	harness.step();
+	let copied = harness
+		.output()
+		.platform_output
+		.commands
+		.iter()
+		.find_map(|command| match command {
+			egui::OutputCommand::CopyText(text) => Some(text.clone()),
+			_ => None,
+		})
+		.expect("the address reaches the clipboard");
+	harness.step();
+	assert!(
+		harness.query_by_label("Copied").is_some(),
+		"the broadcast address is copied"
+	);
+	assert_eq!(copied, format!("{}/studio", relay.url));
 	harness.get_by_label("Keep live").click();
 	harness.run_steps(2);
 	assert!(harness.query_by_label("Keep live").is_none(), "the popover closes");
@@ -856,6 +1018,138 @@ fn the_show_menu_stays_on_the_show_while_live() {
 	assert!(!harness.get_by_label("New show").accesskit_node().is_disabled());
 }
 
+/// A destination as a person adds one: Settings takes an address pasted with
+/// its key on the end, the Go live popover counts it, and going live sends it
+/// the program beside the relay. On air its switch hangs up, back on sends
+/// again, and Remove ends it for good, with the key never in the stream file.
+/// It draws no view.
+#[test]
+#[ignore = "draws on a GPU; run with `just shots`"]
+fn a_server_is_added_sent_to_and_removed() {
+	use crate::health::Sending;
+	let (_show, runtime, gpu) = lavapipe();
+	let _entered = runtime.enter();
+	let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
+	std::fs::copy(fixture.join("shots/show.toml"), "show.toml").unwrap();
+	let relay = Relay::start(&runtime);
+	let ingest = Ingest::start(&runtime);
+	let app = start(launch(&gpu), stream(Some(&relay)), &runtime);
+	let mut harness = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
+	harness.step();
+	let engine = harness.engine();
+	// An encoder and a connection with room to spare.
+	let (_carries, fed) = tokio::sync::watch::channel(Some(moq_net::bandwidth::Rate::from_mbps(100)));
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio starts on its first frame")
+	};
+	let controls = studio.controls();
+	*controls.fed.lock().unwrap() = Some(crate::controls::Fed {
+		encodings: vec![crate::probe::Encoding {
+			encoder: "openh264".into(),
+			gpu: false,
+			bitrate: moq_net::bandwidth::Rate::from_mbps(4),
+			frame: Duration::from_millis(5),
+		}],
+		carries: fed,
+	});
+	studio.open(Setting::Destinations);
+	runtime
+		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
+		.expect("the sources and pictures settle");
+	let until = |harness: &mut Harness<'_, Window>, what: &str, done: &dyn Fn(&Harness<'_, Window>) -> bool| {
+		let waited = kio::clock::timeout(SETTLE, async {
+			while !done(harness) {
+				harness.step();
+				kio::clock::sleep(Duration::from_millis(20)).await;
+			}
+		});
+		if runtime.block_on(waited).is_err() {
+			panic!("{what}: {:?}", engine.destinations());
+		}
+		harness.run_steps(2);
+	};
+	let settings = |harness: &mut Harness<'_, Window>, open: bool| {
+		match open {
+			true => {
+				let App::Studio(studio) = &mut harness.state_mut().app else {
+					panic!("the studio stays open")
+				};
+				studio.open(Setting::Destinations);
+			}
+			false => harness.key_press(egui::Key::Escape),
+		}
+		harness.run_steps(4);
+	};
+
+	harness.get_by_label("Add RTMP destination").click();
+	harness.run_steps(4);
+	// Refused where it is typed, which stays to be put right.
+	harness.get_by_role_and_label(Role::TextInput, "Server address").focus();
+	harness.run_steps(2);
+	harness
+		.get_by_role_and_label(Role::TextInput, "Server address")
+		.type_text(&ingest.url);
+	harness.run_steps(2);
+	harness.get_by_label("Add").click();
+	harness.run_steps(4);
+	harness.get_by_label("Type the stream key the server gave you.");
+	harness.get_by_role_and_label(Role::TextInput, "Server address").focus();
+	harness.run_steps(2);
+	harness
+		.get_by_role_and_label(Role::TextInput, "Server address")
+		.type_text(&format!("/{KEY}"));
+	harness.run_steps(2);
+	harness.key_press(egui::Key::Enter);
+	until(&mut harness, "it is saved", &|harness| {
+		harness.query_by_label("Edit RTMP 1").is_some()
+	});
+	assert!(harness.query_by_label("Stream key").is_none(), "the form closes");
+	let file = || std::fs::read_to_string("show.stream.toml").unwrap();
+	assert!(file().contains(&ingest.url), "{}", file());
+	assert!(
+		!file().contains(&format!("/{KEY}")),
+		"the key is in the file: {}",
+		file()
+	);
+	settings(&mut harness, false);
+
+	let App::Studio(studio) = &mut harness.state_mut().app else {
+		panic!("the studio stays open")
+	};
+	studio.going();
+	harness.step();
+	until(&mut harness, "the check passes, and it goes live", &|_| {
+		engine.on_air().live().is_some()
+	});
+	let taking = || ingest.taking.load(Ordering::Relaxed);
+	let live = || {
+		let now = engine.destinations();
+		now.len() == 1 && now[0].state == Sending::Live
+	};
+	until(&mut harness, "the server takes it", &|_| taking() == 1 && live());
+
+	settings(&mut harness, true);
+	harness.get_by_label("Go live to RTMP 1").click();
+	until(&mut harness, "it hangs up", &|harness| {
+		taking() == 0 && harness.query_by_label("Off").is_some()
+	});
+	harness.get_by_label("Saved. The stream on air follows it now.");
+	assert!(engine.on_air().live().is_some(), "and the stream goes on");
+	harness.get_by_label("Go live to RTMP 1").click();
+	until(&mut harness, "it is sent to again", &|_| taking() == 1 && live());
+
+	harness.get_by_label("Edit RTMP 1").click();
+	harness.run_steps(4);
+	harness.get_by_label("Remove").click();
+	until(&mut harness, "it is gone", &|harness| {
+		taking() == 0 && harness.query_by_label("Go live to RTMP 1").is_none()
+	});
+	assert!(engine.destinations().is_empty());
+	assert!(!file().contains("destinations"), "{}", file());
+
+	runtime.block_on(engine.end_stream()).expect("the stream ends");
+}
+
 /// Draw what `open` opens on a fresh engine, from a scene file in `shows`.
 fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, shows: &Path) -> image::RgbaImage {
 	const PAGE: &str = "Live scoreboard and match commentary for the championship finals";
@@ -863,10 +1157,17 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		return gallery(runtime.block_on(gpu.render_state()).unwrap(), sheet, scale);
 	}
 	if let Open::Held = open {
-		return waiting(runtime.block_on(gpu.render_state()).unwrap());
+		return launch_screen(runtime.block_on(gpu.render_state()).unwrap(), |ui| {
+			crate::draw_opening(ui, "My Show", true)
+		});
+	}
+	if let Open::Failed { error } = open {
+		return launch_screen(runtime.block_on(gpu.render_state()).unwrap(), |ui| {
+			crate::draw_failure(ui, error)
+		});
 	}
 	let app = match open {
-		Open::Kit { .. } | Open::Held => unreachable!("drawn without an engine"),
+		Open::Kit { .. } | Open::Held | Open::Failed { .. } => unreachable!("drawn without an engine"),
 		Open::Studio { show, view, relay, .. } => {
 			let mut text = match view {
 				View::FirstLaunch
@@ -900,7 +1201,12 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 				flags.failover = Some(relay.as_ref().unwrap().url.join("/backup").unwrap());
 				flags.failover_token = Some("fixture".parse().unwrap());
 			}
-			start(launch(gpu), stream_with_flags(relay.as_ref(), flags), runtime)
+			let credentials = match view {
+				View::Servers(_) | View::GoingToServers => servers("rtmps://live.example.com/app", false),
+				View::OnAirServers { .. } => servers(&Ingest::start(runtime).url, true),
+				_ => stream::Credentials::memory(),
+			};
+			start(launch(gpu), stream_with(relay.as_ref(), flags, credentials), runtime)
 		}
 	};
 	let size = match open {
@@ -989,6 +1295,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.open(Setting::Hotkeys);
 		}
 		View::Setting(setting) | View::OnAirSetting(setting) => studio.open(*setting),
+		View::Servers(_) => studio.open(Setting::Destinations),
 		View::FlaggedDestinations => {
 			studio.open(Setting::Destinations);
 			studio.seek(&ctx, "Failover relay");
@@ -1000,6 +1307,8 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		View::Health => studio.details(),
 		View::Hover
 		| View::Going
+		| View::GoingToServers
+		| View::OnAirServers { .. }
 		| View::Said(_)
 		| View::History
 		| View::Unsaved
@@ -1068,6 +1377,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 	if let View::OnAir
 	| View::EndConfirm
 	| View::OnAirHealth { .. }
+	| View::OnAirServers { .. }
 	| View::OnAirSetting(_)
 	| View::Restart
 	| View::ShowMenuLive = view
@@ -1084,6 +1394,25 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			}))
 			.unwrap_or_else(|_| panic!("the studio goes live: {:?}", controls.refused.lock().unwrap()));
 	}
+	if let View::OnAirServers { .. } = view {
+		use crate::health::Sending;
+		runtime
+			.block_on(kio::clock::timeout(SETTLE, async {
+				// One takes it, once graded, and the other says why not.
+				loop {
+					let sent = engine.health.lock().unwrap().destinations.clone();
+					if let [taken, refused] = &sent[..]
+						&& taken.state == Sending::Live
+						&& taken.sent.is_some_and(|sent| sent.as_bps() > 0)
+						&& matches!(refused.state, Sending::Failed(_))
+					{
+						break;
+					}
+					kio::clock::sleep(Duration::from_millis(20)).await;
+				}
+			}))
+			.unwrap_or_else(|_| panic!("each server settles: {:?}", engine.destinations()));
+	}
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
 		.expect("the sources and pictures settle");
@@ -1096,12 +1425,28 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		}
 		// Pressed once the window settled, which the check, started over,
 		// would otherwise pass in, going live.
-		View::Going => {
+		View::Going | View::GoingToServers => {
 			let App::Studio(studio) = &mut harness.state_mut().app else {
 				panic!("the studio stays open")
 			};
 			studio.going();
 			harness.run_steps(4);
+		}
+		View::Servers(Some(button)) => {
+			harness.get_by_label(button).click();
+			harness.run_steps(4);
+		}
+		View::OnAirServers { settings: true } => {
+			let App::Studio(studio) = &mut harness.state_mut().app else {
+				panic!("the studio stays open")
+			};
+			studio.open(Setting::Destinations);
+			harness.run_steps(4);
+		}
+		View::OnAirServers { settings: false } => {
+			harness.get_by_label("Unhealthy").click();
+			harness.run_steps(4);
+			harness.get_by_label("Fix RTMP 2");
 		}
 		View::EndConfirm => {
 			harness.get_by_label("Live: end the stream").click();
@@ -1464,8 +1809,8 @@ fn gallery(render: egui_wgpu::RenderState, sheet: bool, scale: f32) -> image::Rg
 	harness.render().unwrap()
 }
 
-/// Draw the page a show opens from, waiting for another studio to close it.
-fn waiting(render: egui_wgpu::RenderState) -> image::RgbaImage {
+/// Draw a launch screen without starting a show.
+fn launch_screen(render: egui_wgpu::RenderState, draw: impl Fn(&mut egui::Ui)) -> image::RgbaImage {
 	let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render);
 	let mut installed = false;
 	let mut harness = Harness::builder().with_size(SIZE).renderer(renderer).build_ui(|ui| {
@@ -1474,7 +1819,7 @@ fn waiting(render: egui_wgpu::RenderState) -> image::RgbaImage {
 			crate::kit::install(ui.ctx());
 			return;
 		}
-		crate::draw_opening(ui, "My Show", true);
+		draw(ui);
 	});
 	harness.run_steps(4);
 	harness.render().unwrap()
@@ -1626,8 +1971,8 @@ pub(crate) fn first_devices() -> devices::Listing {
 /// The devices of a first launch whose camera and screen listings failed.
 fn failed_devices() -> devices::Listing {
 	devices::Listing {
-		cameras: Err("Camera access was denied".into()),
-		displays: Err("The screen-sharing portal did not respond".into()),
+		cameras: Err(devices::Error::retryable("Camera access was denied")),
+		displays: Err(devices::Error::retryable("The screen-sharing portal did not respond")),
 		windows: Ok(Vec::new()),
 		audio: Ok(Vec::new()),
 		blocked: Vec::new(),
@@ -1637,7 +1982,7 @@ fn failed_devices() -> devices::Listing {
 /// The devices of a Mac whose user has not allowed Screen Recording and
 /// refused the microphone.
 fn withheld_devices() -> devices::Listing {
-	let withheld = || Err("macOS has not allowed Screen Recording".to_string());
+	let withheld = || Err(devices::Error::retryable("macOS has not allowed Screen Recording"));
 	let pick = |name: &str, source| devices::Pick {
 		name: name.into(),
 		source,

@@ -15,6 +15,20 @@ This README's own work, once every child has merged: run a final sweep of
 `README.md`, `rs/moq-studio/src/shots.rs`, root and crate `Cargo.toml` files,
 and `Cargo.lock` to remove any remaining dead references, stale mock-up notes,
 or unused dependencies left behind by the removals, and verify `just ci` passes.
+In particular, remove the verified post-prune leftovers from `#441`/`#443`/`#448`:
+
+- ~100 lines of dead `since` / `program_since` timeline plumbing in
+  `rs/moq-scene/src/compositor.rs` (`program_start`, `program_shown`,
+  `program_since()`, `Switch.from_start`, `Output.start`, `Thumb.start`,
+  `Nest.since`, `Nesting::drawn`) and the unused public `Ease` enum
+  (`rs/moq-scene/src/lib.rs`, `collection.rs`).
+- Dead "scene cannot go on program" machinery (`Collection::refuses` beyond
+  existence checks, `ScenePad.refused`, `OffAir.refused`, unreachable fallback
+  in `ui/inspector.rs`, and stale copy in `README.md`).
+- Unreleased-version compatibility shims and migration prose (`stream.rs`'s
+  `earlier` removal, `show.rs`'s `.history.toml`/`.markers.toml` skips, and
+  multi-paragraph v1 removed-field migration guides in `README.md`, since
+  Studio is unreleased per `REVIEW.md`).
 
 ## Plan
 

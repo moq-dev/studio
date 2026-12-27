@@ -646,6 +646,13 @@ impl Panels {
 	/// Ask before a change that restarts encoders applies on air.
 	fn confirm_restart(&mut self, ctx: &egui::Context) {
 		let Some(restart) = self.restart.clone() else { return };
+		let (Restart::Canvas(next) | Restart::Landscape(next)) = &restart;
+		let (framerate, tall) = {
+			let state = self.engine.state.lock().unwrap();
+			(state.collection().canvas.framerate, state.collection().is_tall())
+		};
+		let servers = self.controls.stream.lock().unwrap().saved().destinations.clone();
+		let reconnects = destinations::reconnects(&servers, tall, framerate, next.framerate);
 		let what = match &restart {
 			Restart::Canvas(canvas) => format!(
 				"The program goes to {}x{} at {} fps.",
@@ -665,6 +672,10 @@ impl Panels {
 				"{what} You are on air, so the video pauses while the new encoders open, and viewers \
 				 switch to the new renditions."
 			));
+			if let Some(reconnects) = reconnects {
+				ui.add_space(6.0);
+				ui.label(reconnects);
+			}
 			ui.add_space(12.0);
 			ui.horizontal(|ui| {
 				apply = ui.button("Restart it").clicked();
@@ -748,11 +759,19 @@ impl Panels {
 					if index >= position {
 						label = label.color(kit::FAINT);
 					}
-					if ui.add(egui::Button::selectable(position == index + 1, label)).clicked() {
+					if kit::scroll_row(ui, index + 1, |ui| {
+						ui.add(egui::Button::selectable(position == index + 1, label))
+					})
+					.clicked()
+					{
 						seek = Some(index + 1);
 					}
 				}
-				if ui.add(egui::Button::selectable(position == 0, "Start")).clicked() {
+				if kit::scroll_row(ui, 0usize, |ui| {
+					ui.add(egui::Button::selectable(position == 0, "Start"))
+				})
+				.clicked()
+				{
 					seek = Some(0);
 				}
 			});
@@ -1492,11 +1511,12 @@ impl Panels {
 				camera.sent,
 				camera.dropped,
 			),
+			None if !crate::vcam::SUPPORTED => "Virtual camera output is unavailable on this platform.".to_string(),
 			None => "Shows the program as a camera that video-call apps can pick.".to_string(),
 		};
 		let mut toggled = false;
 		row(ui, "Virtual camera", &help, |ui| {
-			toggled = ui.add(kit::Toggle::new(&mut on)).changed();
+			toggled = camera_toggle(ui, &mut on).changed();
 		});
 		if let Some(error) = camera.as_ref().and_then(|camera| camera.error.as_ref()) {
 			ui.label(RichText::new(error).font(kit::ui(12.0)).color(kit::ERR));
@@ -1507,6 +1527,10 @@ impl Panels {
 			self.report(result.map(|()| message));
 		}
 	}
+}
+
+fn camera_toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
+	ui.add_enabled(crate::vcam::SUPPORTED, kit::Toggle::new(on))
 }
 
 /// A line across the pane, above the next row.
@@ -1810,6 +1834,23 @@ fn upload(canvas: Canvas, both: bool) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn virtual_camera_toggle_matches_platform_support() {
+		use egui_kittest::kittest::{NodeT, Queryable};
+		let mut harness = egui_kittest::Harness::new_ui_state(
+			|ui, on| {
+				camera_toggle(ui, on);
+			},
+			false,
+		);
+		let toggle = harness.get_by_role(egui::accesskit::Role::CheckBox);
+		let supported = cfg!(any(target_os = "linux", target_os = "macos"));
+		assert_eq!(toggle.accesskit_node().is_disabled(), !supported);
+		toggle.click();
+		harness.step();
+		assert_eq!(*harness.state(), supported);
+	}
 
 	/// A lifetime the file sets to the default is no edit, so opening the
 	/// pane never rewrites the file, while picking another still saves.

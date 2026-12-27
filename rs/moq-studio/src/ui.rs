@@ -30,9 +30,10 @@ use crate::{mix, record};
 
 mod add;
 mod build;
-mod clicks;
+mod destinations;
 mod drop;
 mod formats;
+mod input;
 mod inspector;
 mod layers;
 mod layout;
@@ -51,6 +52,7 @@ mod start;
 
 #[cfg(test)]
 pub(crate) use add::Kind as AddKind;
+use input::InputOwner;
 use levels::Levels;
 #[cfg(test)]
 pub(crate) use mixer::View as MixView;
@@ -173,6 +175,11 @@ impl Setting {
 				("Relay", &["token", "server", "url"], None),
 				("Failover relay", &["backup"], None),
 				("Broadcast name", &["path"], None),
+				(
+					destinations::LIST,
+					&["rtmp", "whip", "stream key", "restream", "simulcast"],
+					None,
+				),
 				("Encode only while someone watches", &["on demand", "viewers"], None),
 				("Virtual camera", &["webcam", "video call"], None),
 			],
@@ -207,8 +214,8 @@ impl Setting {
 		match self {
 			Self::Show => "The shape of the picture, and how scenes go on air. It is saved in the show file.",
 			Self::Destinations => {
-				"Where the stream goes, saved as you change it. Tokens stay in the system's credential store, never in a \
-				 file."
+				"Where the stream goes, saved as you change it. Tokens and stream keys stay in the system's credential \
+				 store, never in a file."
 			}
 			Self::Recording => "What the record button saves, from any page.",
 			Self::Hotkeys => "Kept on this computer, not in the show.",
@@ -266,7 +273,11 @@ impl Studio {
 		let (program, preview) = {
 			let state = engine.state.lock().unwrap();
 			let program = Registered::new(render, state.compositor.program());
-			(program, Registered::new(render, state.compositor.preview()))
+			let preview = state
+				.compositor
+				.preview()
+				.map(|texture| Registered::new(render, texture));
+			(program, preview)
 		};
 		let controls = Arc::new(Controls::new(engine.clone(), stream, runtime.clone()));
 		drop(controls.follow_relays());
@@ -296,10 +307,12 @@ impl Studio {
 			more: false,
 			going: None,
 			confirm_end: false,
+			live_copied: None,
 			ready: None,
 			tokens: 0,
 			dialing: None,
 			stream_form: None,
+			destination: None,
 			guests_form: None,
 			guest_key_confirmation: false,
 			typing: false,
@@ -310,7 +323,7 @@ impl Studio {
 			pictures: Default::default(),
 			selection: None,
 			cropping: false,
-			clicks: Default::default(),
+			double_click: Default::default(),
 			gestures: Gestures::default(),
 			snapping: Snapping::default(),
 			direction: Direction::Left,
@@ -319,7 +332,6 @@ impl Studio {
 			renaming_audio: None,
 			renaming_pad: None,
 			removing_pad: None,
-			pad_focused: false,
 			speaker: None,
 			speakers: mixer::Speakers::default(),
 			desk: mixer::Desk::default(),
@@ -327,6 +339,7 @@ impl Studio {
 			adding: add::Adding::default(),
 			devices: Devices::default(),
 			interacting: false,
+			input_owner: InputOwner::Global,
 			interact: Interact::default(),
 			moving: None,
 			staged: false,
@@ -456,10 +469,10 @@ impl Studio {
 	pub fn release(self, render: &eframe::egui_wgpu::RenderState) {
 		let panels = self.panels;
 		let mut renderer = render.renderer.write();
-		for registered in [&panels.program, &panels.preview]
-			.into_iter()
-			.chain(&panels.portrait)
-			.chain(&panels.portrait_preview)
+		for registered in std::iter::once(&panels.program)
+			.chain(panels.preview.iter())
+			.chain(panels.portrait.iter())
+			.chain(panels.portrait_preview.iter())
 			.chain(panels.thumbnails.values())
 		{
 			renderer.free_texture(&registered.id);
@@ -754,10 +767,7 @@ impl Studio {
 		if let Some(fired) = panels.controls.fired() {
 			panels.say(fired);
 		}
-		if let Some(hotkeys) = &panels.hotkeys {
-			hotkeys.focused(panels.interact.has_keyboard() || ui.ctx().text_edit_focused());
-		}
-		panels.take_binding(ui.ctx());
+		panels.begin_input(ui.ctx());
 		panels.dropping.follow(ui.ctx(), frame);
 		panels.shortcuts(ui.ctx());
 		panels.drops_read();
@@ -767,6 +777,7 @@ impl Studio {
 		let adding = panels.adding.open;
 		panels.window(ui, &snapshot);
 		panels.palette(ui.ctx());
+		panels.input_owner.finish(ui.ctx());
 		panels.drops_elsewhere(ui.ctx());
 		// A stage not shown hears no input, so it lets go of the pages, as
 		// turning Interact off does, and Add over it closes.
@@ -861,7 +872,7 @@ struct Panels {
 	/// The program's size this frame, as its texture was drawn.
 	program_drawn: Canvas,
 	/// The scene open off air, which the compositor draws while there is one.
-	preview: Registered,
+	preview: Option<Registered>,
 	/// The portrait picture as viewers see it, while the show goes out in
 	/// portrait.
 	portrait: Option<Registered>,
@@ -896,6 +907,9 @@ struct Panels {
 	/// Whether the clock's End stream popover opens on the next frame, as the
 	/// palette asks.
 	confirm_end: bool,
+	/// When the active broadcast address was copied, while the LIVE popover
+	/// confirms it briefly.
+	live_copied: Option<kio::clock::Instant>,
 	/// The check going live waits on, kept fresh in the background off air.
 	ready: Option<live::Ready>,
 	/// How many saves set a relay's token, which a check made before is
@@ -906,6 +920,8 @@ struct Panels {
 	dialing: Option<kio::clock::Instant>,
 	/// The Destinations pane's form, holding edits until they save.
 	stream_form: Option<live::Form>,
+	/// The form adding or changing an RTMP or WHIP destination, while open.
+	destination: Option<destinations::Editing>,
 	/// The Guests pane's form, holding edits until they save.
 	guests_form: Option<settings::GuestForm>,
 	/// Whether generating over an existing room key needs confirmation.
@@ -929,8 +945,8 @@ struct Panels {
 	/// Whether a drag on the selected layer's edges crops it rather than
 	/// resizing it.
 	cropping: bool,
-	/// The picture's clicks, paired into the double-clicks that crop.
-	clicks: clicks::Clicks,
+	/// One unpaired click, keyed by the control it hit.
+	double_click: kit::DoubleClick,
 	gestures: Gestures,
 	snapping: Snapping,
 	/// The direction a slide or wipe last had, which the transition picker
@@ -950,9 +966,6 @@ struct Panels {
 	renaming_pad: Option<(SceneId, String)>,
 	/// The scene its pad's sheet asks whether to remove.
 	removing_pad: Option<SceneId>,
-	/// Whether a scene pad had the keyboard's focus when last drawn, which
-	/// Delete and Backspace then remove, rather than the selected layer.
-	pad_focused: bool,
 	/// The output Listen plays on, by [`mix::Speaker::id`], or `None` for the
 	/// system default. Saved per user, not in the shared scene file.
 	speaker: Option<String>,
@@ -968,6 +981,8 @@ struct Panels {
 	/// Whether the Studio page's picture passes the mouse and keyboard to the
 	/// selected layer's web page, until Escape.
 	interacting: bool,
+	/// The owner chosen once at the start of the current frame's dispatch.
+	input_owner: InputOwner,
 	interact: Interact,
 	/// Whether this frame drew the Studio page's picture, which hears input.
 	staged: bool,
@@ -1226,16 +1241,15 @@ fn clip(ctx: &egui::Context, state: &State, item: &Item) -> anyhow::Result<Strin
 impl Panels {
 	/// The keyboard shortcuts, and the clipboard.
 	fn shortcuts(&mut self, ctx: &egui::Context) {
-		// From anywhere, a text field included, and while the palette's own
-		// search box has the keyboard, where it closes it again.
-		if ctx.input_mut(|input| input.consume_shortcut(&palette::OPEN)) {
-			self.toggle_palette();
-		}
-		// egui pastes only text, so a paste it does not report may be a picture;
-		// one asked of the window waits for its text as a menu's Paste does.
+		// Drain the window's paste notification even if another owner took
+		// its text, so a paste cannot arrive in the workspace a frame late.
 		let pasted = self.keyboard.as_ref().and_then(hotkeys::Keyboard::pasted);
-		// Add holds the workspace's undo, copy, and paste back while open.
-		if self.adding.open {
+		if self.input_owner.palette_key(ctx, self.palette.is_some()) {
+			self.toggle_palette();
+			return;
+		}
+		if !self.input_owner.workspace() {
+			self.dropping.forget_paste();
 			return;
 		}
 		if pasted == Some(hotkeys::Pasted::Asked) {
@@ -1244,12 +1258,6 @@ impl Panels {
 		let pressed = pasted == Some(hotkeys::Pasted::Read);
 		let text = ctx.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Paste(_))));
 		let menu = self.dropping.menu_pasted(ctx, text);
-		// A focused text field, or a page the picture passes the keyboard to,
-		// keeps its own undo, copy, and paste; any other focused widget, such
-		// as a slider, leaves them to the studio.
-		if ctx.text_edit_focused() || self.interact.has_keyboard() {
-			return;
-		}
 		// Shift first, since the plain shortcut also matches with it held.
 		let redo = ctx.input_mut(|input| {
 			input.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z)
@@ -1931,7 +1939,7 @@ fn renditions(
 	let millis = |value: &std::sync::atomic::AtomicU64| format!("{:.1} ms", count(value) as f64 / 1000.0);
 	// Only the sizes published, since a small picture, or an encoder that
 	// refused the half size, has the full size alone.
-	let [canvas, half, record] = &video.renditions;
+	let [canvas, half, record, _] = &video.renditions;
 	let published = video.sizes.load(Ordering::Relaxed);
 	let mut columns = match recording {
 		true => vec![("Recording", record)],
@@ -2428,7 +2436,7 @@ impl Devices {
 			return;
 		}
 		if let Err(err) = self.refresh(runtime, ask) {
-			let failed = || Err(format!("cannot list devices: {err}"));
+			let failed = || Err(devices::Error::retryable(format!("cannot list devices: {err}")));
 			self.listing = Some(Listing {
 				cameras: failed(),
 				displays: failed(),
@@ -2446,7 +2454,7 @@ mod tests {
 
 	/// A listing of a Mac withholding `blocked`, kept as a test's own.
 	fn withholding(blocked: Vec<Privacy>) -> Devices {
-		let withheld = || Err("withheld".to_string());
+		let withheld = || Err(devices::Error::retryable("withheld"));
 		Devices {
 			listing: Some(Listing {
 				cameras: Ok(Vec::new()),

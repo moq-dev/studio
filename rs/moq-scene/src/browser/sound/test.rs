@@ -60,7 +60,7 @@ async fn play_sized(packets: &[Packet], frames: u64, until: u64) -> Heard {
 	let start = kio::clock::now();
 	let (mut mixer, mixed) = Mixer::new(driver, start);
 	let channels = config.layout.channels();
-	let mut sound = Sound::new(Writer::new(channel, mixed, config.sample_rate, channels, STRETCH));
+	let mut sound = Sound::new(Writer::new(channel, mixed, config.sample_rate, channels));
 
 	let total = packets.len() as u64 * frames;
 	let mut samples = Vec::new();

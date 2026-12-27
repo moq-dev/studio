@@ -81,10 +81,11 @@ impl Panels {
 			self.edits_both(&state)
 		};
 		let pictures = match (dual, off_air) {
-			(Some(portrait), Some(scene)) => self.portrait_preview.as_ref().map(|portrait_preview| {
-				let landscape = (self.preview.id, scene.canvas);
-				(landscape, (portrait_preview.id, portrait))
-			}),
+			(Some(portrait), Some(scene)) => self
+				.preview
+				.as_ref()
+				.zip(self.portrait_preview.as_ref())
+				.map(|(preview, portrait_preview)| ((preview.id, scene.canvas), (portrait_preview.id, portrait))),
 			(Some(_), None) => self
 				.portrait
 				.as_ref()
@@ -93,7 +94,9 @@ impl Panels {
 			(None, _) => None,
 		};
 		let Some((landscape, portrait)) = pictures else {
-			self.format = Format::Landscape;
+			if dual.is_none() {
+				self.format = Format::Landscape;
+			}
 			let at = super::layout::fit(room, shape);
 			self.stage(ui, at);
 			self.build_keys(ui);
@@ -262,29 +265,18 @@ impl Panels {
 		state.collection().portrait_canvas()
 	}
 
-	/// The page's keys, unless a field, a page, or a modal such as Settings
-	/// has the keyboard: A opens Add, Escape leaves
-	/// cropping, then the selection, and Delete or Backspace removes the
-	/// selected layer unless the picture or the layer is locked, or a scene
-	/// pad has the keyboard's focus, which they remove instead.
+	/// A opens Add. Escape leaves cropping, then the selection.
 	fn build_keys(&mut self, ui: &Ui) {
-		let ctx = ui.ctx();
-		// Add first, since it is a modal layer itself.
-		if self.add_keys(ui) {
+		if self.input_owner == InputOwner::Modal {
+			self.add_keys(ui);
+		}
+		if self.interacting || self.input_owner != InputOwner::Canvas {
 			return;
 		}
-		let modal = ctx.memory(|memory| memory.top_modal_layer()).is_some();
-		if modal || ctx.text_edit_focused() || self.interact.has_keyboard() || self.interacting {
-			return;
-		}
-		// A focused scene pad takes them to remove its scene instead.
-		let pad = std::mem::take(&mut self.pad_focused);
-		let (add, escape, delete, backspace) = ui.input_mut(|input| {
+		let (add, escape) = ui.input_mut(|input| {
 			(
 				input.consume_key(egui::Modifiers::NONE, egui::Key::A),
 				input.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
-				!pad && input.consume_key(egui::Modifiers::NONE, egui::Key::Delete),
-				!pad && input.consume_key(egui::Modifiers::NONE, egui::Key::Backspace),
 			)
 		});
 		if add {
@@ -296,7 +288,15 @@ impl Panels {
 				false => self.select(None),
 			}
 		}
-		if (delete || backspace) && !self.locked {
+	}
+
+	/// A focused scene pad has first refusal on these keys in this frame.
+	pub(super) fn delete_layer(&mut self, ui: &Ui) {
+		let delete = ui.input_mut(|input| {
+			input.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+				| input.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+		});
+		if delete && !self.locked {
 			let engine = self.engine.clone();
 			let mut state = engine.state.lock().unwrap();
 			// A reload or a take since the picture drew may have taken the
@@ -352,12 +352,20 @@ impl Panels {
 			}),
 			Format::Landscape => None,
 		};
-		if portrait.is_none() {
+		if self.format == Format::Portrait && portrait.is_none() {
+			if state.collection().portrait_canvas().is_some() {
+				// Wait for registration so portrait tools never edit a landscape picture.
+				return;
+			}
 			self.format = Format::Landscape;
 		}
+		let preview_id = self.preview.as_ref().map(|preview| preview.id);
 		let (canvas, id, frame) = match (off_air, portrait) {
 			(Some((_, tag)), Some((canvas, id))) => (canvas, id, TallyFrame::new(Tally::Cue).tag(tag)),
-			(Some((canvas, tag)), None) => (canvas, self.preview.id, TallyFrame::new(Tally::Cue).tag(tag)),
+			(Some((canvas, tag)), None) => {
+				let Some(id) = preview_id else { return };
+				(canvas, id, TallyFrame::new(Tally::Cue).tag(tag))
+			}
 			// It is the live picture, so its frame says whether it is on air.
 			(None, Some((canvas, id))) => (canvas, id, self.program_frame()),
 			(None, None) => (self.program_drawn, self.program.id, self.program_frame()),
@@ -369,7 +377,7 @@ impl Panels {
 			.max_rect(at.expand(10.0));
 		if self.interacting {
 			let page = self.interacted(&state);
-			let escape = ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+			let escape = self.input_owner.web_escape(ui.ctx());
 			if let Some(page) = page.filter(|_| !escape) {
 				let image = ui
 					.scope_builder(builder, |ui| {
@@ -386,7 +394,20 @@ impl Panels {
 				let picked = self.selection.expect("interacting with the selected layer");
 				let collection = state.collection();
 				let staged = collection.formatted(self.format);
-				let delivered = self.interact.update(ui, image, &staged, scene, Some(picked.item));
+				// The first press gives a page the keyboard. Keep sending
+				// pointer events while a native field has focus.
+				let delivered = if self.input_owner == InputOwner::Modal {
+					self.interact.release()
+				} else {
+					self.interact.update(
+						ui,
+						image,
+						&staged,
+						scene,
+						Some(picked.item),
+						self.input_owner == InputOwner::WebInteract,
+					)
+				};
 				drop(staged);
 				deliver(&state.sources, delivered);
 				self.rebind(&state.sources);
@@ -534,7 +555,7 @@ impl Panels {
 			if !held {
 				self.select(pos.and_then(hit).map(|(index, _)| shown[index].0));
 			}
-			self.clicks.clear();
+			self.double_click.clear();
 		}
 		if response.clicked() {
 			let now = ui.input(|input| input.time);
@@ -556,14 +577,18 @@ impl Panels {
 				// A double-click starts or ends cropping what its first click
 				// selected, as the toolbar's Crop does, without hitting again:
 				// a click on it may land on the layer behind.
-				if self.clicks.second(pos, now, response.rect, &options) && self.selection.is_some() {
+				if self
+					.double_click
+					.second(response.id, pos, now, response.interact_rect, &options)
+					&& self.selection.is_some()
+				{
 					self.cropping = !self.cropping;
 					continue;
 				}
 				self.select(hit(pos).map(|(index, _)| shown[index].0));
 				// A click on nothing starts no pair.
 				if self.selection.is_none() {
-					self.clicks.clear();
+					self.double_click.clear();
 				}
 			}
 		}
@@ -641,8 +666,7 @@ impl Panels {
 		if !response.dragged() {
 			self.drag = None;
 		}
-		// Add over the picture holds its keys back.
-		if response.has_focus() && self.drag.is_none() && result.is_ok() && !self.adding.open {
+		if self.input_owner == InputOwner::Canvas && response.has_focus() && self.drag.is_none() && result.is_ok() {
 			(spot, result) = self.nudge(ui, state, response.id);
 		}
 
@@ -1395,7 +1419,10 @@ fn aspect(state: &State, item: &Item, cropped: bool, format: Format) -> Option<f
 			(canvas.width, canvas.height)
 		}
 		Source::Color { .. } => return None,
-		_ => state.compositor.picture_size(capture)?,
+		_ => state
+			.compositor
+			.picture_size(capture)
+			.or_else(|| state.sources.get(capture).and_then(|feed| feed.picture_size()))?,
 	};
 	let crop = match cropped {
 		true => collection.crop(item),

@@ -34,6 +34,9 @@ pub struct Destination {
 	/// while someone watches it, rather than all the time. The half size
 	/// always is.
 	pub on_demand: bool,
+	/// The RTMP and WHIP servers to send to beside them. One that fails never
+	/// keeps the program from going live.
+	pub outputs: Vec<Output>,
 }
 
 /// Whether the program is on air.
@@ -66,8 +69,13 @@ pub struct Live {
 	pub on_demand: bool,
 	/// When it went live.
 	pub since: Instant,
-	/// Each relay's scheme, host, and port, the preferred first.
+	/// Each relay's endpoint without its routing path, the preferred first. This
+	/// is safe to show in the LIVE tooltip.
 	pub relays: Vec<String>,
+	/// Each relay's redacted URL, including its routing path, the preferred
+	/// first. These are shown only in the LIVE popover and copied with the
+	/// broadcast path.
+	pub addresses: Vec<String>,
 }
 
 /// A stream that has gone off air.
@@ -105,6 +113,8 @@ pub(super) struct Air {
 	/// under its track's name in [`Stats::grants`].
 	_audio_grant: bandwidth::Reservation,
 	audio_track: String,
+	/// The servers it goes out on beside the relays, until it ends.
+	outputs: Option<outputs::Outputs>,
 	/// Where the broadcasts are announced, which the sessions publish.
 	_origin: moq_net::origin::Producer,
 }
@@ -192,6 +202,9 @@ pub(super) struct Lines {
 	/// below them, so a player picks by its viewport's orientation and one
 	/// without a viewport takes landscape.
 	pub portrait: Option<Line>,
+	/// The encoders the servers beside the relays take, which their own thread
+	/// opens and ends.
+	pub outputs: Arc<outputs::Feeding>,
 }
 
 impl Lines {
@@ -424,11 +437,17 @@ impl Engine {
 			relays,
 			broadcast,
 			on_demand,
+			outputs,
 		} = destination;
 		anyhow::ensure!(!relays.is_empty(), "no relay to go live on");
 		let path =
 			moq_net::Path::new(broadcast.as_str()).with_context(|| format!("cannot publish at `{broadcast}`"))?;
 		let origin = moq_tokio::origin::spawn();
+		let display_relays = relays.iter().map(|relay| endpoint(&relay.url)).collect();
+		let addresses = relays
+			.iter()
+			.map(|relay| moq_tokio::RedactedUrl::new(&relay.url).to_string())
+			.collect();
 		let (connections, links) = publish(relays, &origin, &path);
 		dial(&connections, &links, self.stopped_changes()).await?;
 		#[cfg(test)]
@@ -458,7 +477,7 @@ impl Engine {
 			gpu: self.gpu.clone(),
 			broadcast: broadcast.clone(),
 			catalog: catalog.clone(),
-			record: false,
+			purpose: Purpose::Published,
 			bandwidth: bandwidth.clone(),
 			on_demand,
 			live: true,
@@ -521,7 +540,24 @@ impl Engine {
 		}));
 
 		let (main, audio_track, audio) = scope.commit();
-		let lines = Lines { main, portrait: None };
+		// Last, so going live never waits on them, nor fails for one.
+		let source = outputs::Origin {
+			gpu: self.gpu.clone(),
+			stats: self.stats.clone(),
+			clock: self.program.clock.clone(),
+			epoch: self.program.epoch,
+			audio: self.program_audio.clone(),
+			shown: outputs::Shown {
+				framerate: canvas.framerate,
+				portrait: self.state.lock().unwrap().collection.is_tall(),
+			},
+		};
+		let (outputs, feeding) = outputs::Outputs::start(source, outputs);
+		let lines = Lines {
+			main,
+			portrait: None,
+			outputs: feeding,
+		};
 		let unfed = {
 			let mut handoff = self.handoff.lock().unwrap();
 			match handoff.closed {
@@ -548,7 +584,8 @@ impl Engine {
 				path: path.to_string(),
 				on_demand,
 				since: kio::clock::now(),
-				relays: links.into_iter().map(|link| link.endpoint).collect(),
+				relays: display_relays,
+				addresses,
 			},
 			connections,
 			publication,
@@ -557,6 +594,7 @@ impl Engine {
 			audio,
 			_audio_grant: audio_grant,
 			audio_track,
+			outputs: Some(outputs),
 			_origin: origin,
 		})
 	}
@@ -564,8 +602,9 @@ impl Engine {
 	/// End the stream: each encoder publishes what it holds and finishes its
 	/// track, the broadcast's catalog finishes, and each relay session closes
 	/// once the relay has received what it was sent, so a viewer or a
-	/// recording on the relay reaches the end rather than a cut. Bounded at
-	/// [`CLOSE`] for the sessions. Fails when nothing is on air.
+	/// recording on the relay reaches the end rather than a cut, as does each
+	/// server beside them. Bounded at [`CLOSE`] for the sessions. Fails when
+	/// nothing is on air.
 	pub async fn end_stream(&self) -> anyhow::Result<()> {
 		let air = {
 			let mut slot = self.air.lock().unwrap();
@@ -621,6 +660,13 @@ impl Engine {
 	/// Finish `air` once its encoders, `ending`, have, then close its
 	/// sessions.
 	async fn land(&self, mut air: Air, ended: Ending) -> anyhow::Result<()> {
+		// Beside the relays, so neither waits for the other to take its end.
+		let outputs = std::mem::take(&mut air.outputs).map(outputs::Outputs::finish);
+		let outputs = tokio::spawn(async move {
+			if let Some(outputs) = outputs {
+				outputs.await;
+			}
+		});
 		let joined = tokio::task::spawn_blocking(move || {
 			for ended in ended {
 				ended.join();
@@ -641,7 +687,30 @@ impl Engine {
 		self.on_air_program.send_replace(None);
 		*self.sampler.lock().unwrap() = health::Sampler::new(None);
 
-		close(&air.connections).await
+		let closed = close(&air.connections).await;
+		if outputs.await.is_err() {
+			tracing::error!("ending the destinations panicked");
+		}
+		closed
+	}
+
+	/// Send the stream on air, if one is, to `outputs` beside its relays from
+	/// now on; see [`outputs::Outputs::set`].
+	pub fn send_to(&self, outputs: Vec<Output>) {
+		if let Slot::Live(air) = &*self.air.lock().unwrap()
+			&& let Some(sending) = &air.outputs
+		{
+			sending.set(outputs);
+		}
+	}
+
+	/// How each server the stream goes out on beside its relays is doing, in
+	/// the show's order.
+	pub fn destinations(&self) -> Vec<health::Destination> {
+		match &*self.air.lock().unwrap() {
+			Slot::Live(air) => air.outputs.iter().flat_map(outputs::Outputs::status).collect(),
+			_ => Vec::new(),
+		}
 	}
 
 	/// Subscribe to broadcast sources and guests through
@@ -853,6 +922,7 @@ mod tests {
 				on_demand: false,
 				since: kio::clock::now(),
 				relays: Vec::new(),
+				addresses: Vec::new(),
 			},
 			_audio_grant: held.allocator().reserve(&track.demand(), AUDIO_BITRATE),
 			connections,
@@ -864,6 +934,7 @@ mod tests {
 				std::future::pending().await
 			}),
 			audio_track: "audio".into(),
+			outputs: None,
 			_origin: origin,
 		};
 		drop(air);

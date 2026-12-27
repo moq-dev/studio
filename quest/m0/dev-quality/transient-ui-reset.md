@@ -57,7 +57,3 @@ Validation: `just ci` passes with the new `TransientUi` reset tests.
 ## Required
 
 - [Delete the MODS page and move Guest rooms and Both formats into Settings](/quest/m0/prune/drop-mods-page.md) - removes `pictures`/Mods fields from `Panels`
-
-## Related
-
-- [Add kit egui interaction guardrails and centralized InputOwner](/quest/m0/dev-quality/kit-guardrails-and-input-owner.md) - sibling egui guardrail quest

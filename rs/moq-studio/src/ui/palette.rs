@@ -407,7 +407,7 @@ impl Panels {
 						}
 						for (index, row) in rows.iter().enumerate() {
 							let picked = palette.picked == Some(index);
-							let response = row_ui(ui, row, picked);
+							let response = kit::scroll_row(ui, row.id(), |ui| row_ui(ui, row, picked));
 							if (up || down) && picked {
 								response.scroll_to_me(None);
 							}
@@ -520,7 +520,7 @@ fn row_ui(ui: &mut Ui, row: &Row, picked: bool) -> egui::Response {
 	let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
 	// Keyed by the row, not its place, so a row found mid-click cannot take
 	// the click.
-	let response = ui.interact(rect, ui.id().with(("row", row.id())), Sense::click());
+	let response = ui.interact(rect, ui.id().with("row"), Sense::click());
 	let enabled = row.refused.is_none();
 	response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &row.name));
 	if !ui.is_rect_visible(rect) {

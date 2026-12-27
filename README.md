@@ -3,7 +3,8 @@
 `moq-studio` is a native streaming studio for Linux, macOS, and Windows. It
 composes cameras, screens, windows, images, colors, text, web pages,
 and broadcasts from a relay into scenes on the GPU, mixes their audio, and publishes the result to a
-[MoQ](https://github.com/moq-dev/moq) relay. It is early.
+[MoQ](https://github.com/moq-dev/moq) relay, and to any number of
+[RTMP and WHIP servers](#more-destinations) beside it. It is early.
 
 Each [release](https://github.com/moq-dev/studio/releases) includes
 `SHA256SUMS` with the SHA-256 digest of each package. To verify that a download
@@ -47,7 +48,7 @@ the download as above, then choose **More info**, **Run anyway**. Run a newer
 installer to upgrade. Close Studio first, since neither the installer nor the
 uninstaller runs while it is open. Uninstalling from Settings, Apps leaves
 your recordings, your shows and settings in `%APPDATA%\moq-studio`, and your
-relay tokens in the Credential Manager. The package has no browser sources.
+relay tokens and stream keys in the Credential Manager. The package has no browser sources.
 Run it from a terminal with the flags below as
 `"%LOCALAPPDATA%\Programs\moq-studio\moq-studio.exe"` in `cmd`, or
 `& "$env:LOCALAPPDATA\Programs\moq-studio\moq-studio.exe"` in PowerShell.
@@ -188,15 +189,21 @@ a recording, and letting go of its relays, sources, and keys) before opening
 the next, so they are dimmed while the stream is on air or going on or off:
 end the stream first, or while a copy is being written. A show that cannot be
 saved, because its scene file changed outside the studio, stays open and says
-so, and one that cannot open brings back the show you left, saying why. A
-renamed show that cannot open keeps its new name, and a new show opens in its
-place, saying why. The list is yours, kept with the app's settings rather than
-beside any show.
+so, and one that cannot open brings back the show you left, saying why. If no
+show can be opened, Studio keeps the window open with the full error and
+**Copy error** and **Quit** buttons. A renamed show that cannot open keeps its
+new name, and a new show opens in its place, saying why. The list is yours,
+kept with the app's settings rather than beside any show.
+
+When Studio cannot start before it has a window, macOS and Windows show the
+full error in a native alert when launched from their desktop. A terminal,
+redirected log, headless launch, or control client gets the error on stderr and
+never waits for an alert.
 
 Two studios can share a folder of shows, but only one at a time has a show
 open. A second one neither opens, writes, nor renames it, and says it is open
 in another window; launched with no show named, it waits for the last show to
-close there, then opens it, or closes if the show was renamed or deleted
+close there, then opens it, or shows an error if the show was renamed or deleted
 there. Each locks a `.<show file>.open` file beside the show
 while it has it open, which the system unlocks when the studio ends, even in a
 crash; the file itself stays, and needs no cleaning up. So Studio refuses to
@@ -284,8 +291,10 @@ The **strip** holds:
   a slider over its meter (double-click for 0 dB), its level in dB, and a
   gear opening its options, saved as they change: **Monitor in headphones**,
   which plays that sound alone on Listen's output in place of anything else
-  Listen plays (a build with `capture`), its **Delay**, and its **Pan**. Then
-  the **STREAM** meter of the audio scene on program, with **Listen** (the
+  Listen plays (a build with `capture`), its **Delay**, and its **Pan**. A
+  microphone or system-audio sound's gear options also have **Filters** for noise suppression,
+  a noise gate, a compressor, a limiter, and ducking. These run before bus gain
+  and mute, and other sounds stay unfiltered. Then the **STREAM** meter of the audio scene on program, with **Listen** (the
   headphones) to hear it (see [Audio scenes](#audio-scenes)).
 
 | Page | Use it to |
@@ -496,7 +505,9 @@ the encoder keeps up with the canvas (timed over a short burst of moving
 frames, keeping up when a frame takes at most three quarters of its period),
 and whether the relay connection can carry the stream. A show going out in both formats
 times both encoders at once, each its own picture, and needs two videos'
-bitrate. The check runs again whenever the canvas, the relays, a token, or
+bitrate. Each [RTMP or WHIP server](#more-destinations) switched on adds its own
+upload, sound included. The check runs again whenever the canvas, the relays, a
+token, those servers, or
 the network path changes (a relay's session reconnecting), never on a timer,
 and its result stays quiet in the health dot unless it fails.
 
@@ -507,7 +518,9 @@ and its result stays quiet in the health dot unless it fails.
   finishes, and goes live as soon as it passes;
 - opens the popover with what failed when it fails, as one sentence and its
   fix, such as **Send 720p instead**, which changes the canvas and checks
-  again, or **Check again**. A failed check never stops you: **Go live
+  again, **Open Destinations** for a rejected publisher token, or **Check again**.
+  A publish-only token skips the viewer speed test and says so while keeping
+  **Go live** available. A failed check never stops you: **Go live
   anyway** goes live past it;
 - on a show with no relay yet, asks for one in the popover: its address and
   token, then **Go live now**, which saves them to Settings, Destinations,
@@ -515,10 +528,12 @@ and its result stays quiet in the health dot unless it fails.
   once.
 
 The popover also shows each relay and its state, such as *Connected, 18 ms
-away*. Going live dials each relay, failing with why if none answers within
+away*, and each RTMP and WHIP server with a switch, and its button counts
+them all, such as **Go live to 3**. Going live dials each relay, failing with why if none answers within
 15 seconds, then opens the program's encoders and announces its broadcast.
 Each time on air is a broadcast of its own. On air, the live control is the
-clock; click it, then **End stream** to end the stream, handing the relays its
+clock; click it to see the redacted relay and broadcast path, which **Copy**
+puts on the clipboard, then **End stream** to end the stream, handing the relays its
 tail first, as quitting does, or **Keep live** to stay on air. The **Go live**
 and **End stream** hotkeys act at once, going live without waiting on the
 check, though never to a destination edit that has not saved yet: the Go live
@@ -533,6 +548,8 @@ meant to be shared:
 - **Relay**, the one the stream goes to, and its **Token**. A token goes only
   to the address it was typed beside: editing the address clears it.
 - **Broadcast name**, the path on the relays, `studio` until set.
+- **More destinations**, the RTMP and WHIP servers it goes to beside the relay
+  (see [below](#more-destinations)).
 - Under **Advanced**, which says what it holds while closed:
   - **Failover relay** and its token: a second relay the same broadcast goes
     to.
@@ -555,9 +572,49 @@ you go live. A new relay or token is followed for broadcast sources and
 guests at once off air, and once the stream ends on air. The recordings
 folder (Settings, Recording) and the guests' room (Settings, Guests) are kept
 in the same file, as `recordings`, `room`, `room_key`, `join_page`, and
-`guest_expiry`. Studio reads the file as the show opens
+`guest_expiry`, and so are the RTMP and WHIP servers, as `destinations`. Studio reads the file as the show opens
 and replaces it as you change a setting, so edit it by hand only while the
 show is closed.
+
+### More destinations
+
+The show can go live to any number of RTMP, RTMPS, and WHIP servers along with
+its relay, all at once. **RTMP** or **WHIP** in Settings, Destinations adds one:
+
+- **Server address** and **Stream key** for RTMP. An address pasted with its key
+  on the end is split. A WHIP server has one **Address**, all of which is kept
+  as a secret, so the window and the stream file show only its host. A server
+  that wants a bearer token beside its address does not work yet.
+- **Quality**, a size, frame rate, and bitrate that common servers take, from
+  720p30 at 3 Mb/s to 1080p60 at 6 Mb/s, each with a keyframe every two seconds
+  and a constant bitrate. **Adjust** changes any of them, and the codec: H.264
+  unless you pick HEVC or AV1 for a server that says it takes them.
+- **Picture**, with **Both formats** on or a show with a portrait picture:
+  landscape, or portrait, which waits until the show has one.
+
+The sound is Opus. Many RTMP servers still take only AAC, which the studio does
+not encode yet, so check that yours takes Opus.
+
+Its switch, there and in the Go live popover, says whether going live sends to
+it. A show must still have a relay to go live, and a server never holds that up:
+each is dialed once the stream is live, and one that cannot be reached is
+dialed again until it can. One that refuses the stream before it ever took any,
+such as for a wrong key, is not: it says why in the health dot and in Settings,
+and is tried again once you change it, or switch it off and on. On air, adding,
+changing, switching, or removing one applies at once, and leaves the rest alone.
+A server that stops reading drops its own frames only.
+
+Servers with the same quality and picture share one encoder, and it runs only
+while one of them reads it. A picture of another shape than the canvas gets
+black bars rather than stretching. The frame rate is at most the canvas's. A
+constant bitrate is held by spending more on easy pictures, so a still one can
+still come in under it, and NVENC only caps it.
+
+Keys are in the system's credential store, like tokens, and removing a
+destination forgets its key. If the store cannot be read while on air, such as
+once it is locked, each server goes on with the key it had. Two shows whose stream files are copies of each
+other name the same keys, so removing a destination from one forgets its key for
+both.
 
 ### Settings
 
@@ -569,13 +626,15 @@ closes it.
 | Pane | Use it to |
 | --- | --- |
 | Show | Pick the canvas size as 720p, 1080p, 1440p, or 4K, with the upload each wants, or **Custom** for exact numbers, and the frame rate as 30, 60, or **Custom**. With **Both formats** on, pick the format, landscape or portrait, which swaps the canvas's sides, and **Both at once**, which sends a portrait picture beside a landscape one (see [Both formats at once](#both-formats-at-once)), the canvas size then covering both pictures. Saved in the scene file, and undone like any edit. |
-| Destinations | Set the relay, its token, and the broadcast's name, and under **Advanced** the failover relay and on demand (see [Destinations](#destinations)), and turn the program's [virtual camera](#virtual-camera) on. |
+| Destinations | Set the relay, its token, and the broadcast's name, add [RTMP and WHIP servers](#more-destinations), and under **Advanced** the failover relay and on demand (see [Destinations](#destinations)), and turn the program's [virtual camera](#virtual-camera) on. |
 | Recording | Change or open the recordings folder, and pick the picture a recording holds, and its audio scene with **Audio scenes & routes** on, and whether each source records a file of its own too (see [Recording](#recording)). |
 | Hotkeys | Bind keys to go live, end the stream, cut to safety, record, take scenes, and mute sounds (see [Hotkeys](#hotkeys)). |
 | Guests | With **Guest rooms** on, set the room guests join, its key, the join page, and how long a link lasts (see [Guests](#guests)). |
 
 On air, a new canvas size or frame rate
-asks before it applies, since the video pauses while the new encoders open.
+asks before it applies, since the video pauses while the new encoders open. A
+new frame rate also reconnects each RTMP or WHIP server whose own changes with
+it, and the question says how many.
 The encoders themselves, the sessions open, and each one's work are in the
 [Health](#health) window.
 
@@ -712,20 +771,18 @@ stream's first picture, rather than freezing on the last one. A broadcast
 without video but with an image shows that image and never reads as stalled, since it sends
 a picture only when it changes.
 
-A broadcast source, a guest's included, plays on its publisher's timestamps,
-so its sound and picture stay in sync through network jitter. It plays as far
-behind what arrives as the network's jitter needs, measured as it goes as
-`moq play --delay auto` does, plus 50 ms to hand its sound to the mix, up to
-2 s in all. When that delay moves, the sound speeds up or slows down by about
-a tenth until it is back on schedule, as `moq play`'s does, rather than
-skipping or falling silent: a move of 100 ms takes about a second. A move
-earlier by more than 200 ms skips, and one later by more than about 130 ms
-falls silent until the sound is due. Sound and picture each keep that
-schedule on their own: a sound stall leaves the picture playing, and the
-sound comes back on the clock, skipping what it missed by more than 200 ms
-and speeding up through the rest; a picture stall leaves the sound playing,
-with the canvas showing the last picture meanwhile. Without audio, the picture plays 100 ms behind. The inspector's Source section shows how
-far behind each broadcast plays.
+A broadcast source, including a guest, uses the publisher's timestamps to
+keep sound and picture in sync. Like `moq play --delay auto`, Studio adjusts
+the delay for network jitter and encoder timing, up to 10 seconds. Without
+audio, the picture plays 100 ms behind. The inspector's Source section shows
+the current delay.
+
+When the delay changes, audio can speed up or slow down by up to 10%.
+If sound stalls, the picture keeps playing. When sound returns, Studio skips
+audio more than 200 ms late and plays the rest a little faster to restore
+lip sync. When the publisher marks a pause, Studio carries the quiet background
+sound through the pause until speech resumes. If the picture stalls,
+the canvas holds the last picture and sound keeps playing.
 
 ### Both formats at once
 
@@ -784,8 +841,9 @@ The MIX page is a mixing desk. Each sound has a strip: its name, a meter, a
 fader for its gain in decibels (unity is marked, and a double click returns
 to it), its gain to read or type, and its mute, which turns amber while it
 is on. These apply in every audio scene holding the sound. Click a sound's
-name to open its strip to its gain, pan (a double click centers it), and
-delay, and the audio scenes it is heard in; the other strips narrow beside it
+name to open its strip to its gain, pan (a double click centers it), delay,
+capture filters, and the audio scenes it is heard in; the other strips narrow
+beside it
 rather than hide. Each audio scene has a strip after the sounds with
 **Listen** and its meter, on the same scale, which reads the audio scene as
 **Listen** plays it. A meter's top is full scale,
@@ -1249,7 +1307,16 @@ audio `scenes` it holds. Exactly one is on `program = true`, and
 Without `[[audio_scenes]]`, the collection has one audio scene, `Program`, on
 program and holding nothing. `[audio.<source>]` sets a source's linear `gain`,
 `muted` (which the strip's mute and the panic key set), `pan` (`-1.0` hard left to `1.0` hard right, centered by
-default), and `delay`, in every audio scene holding it.
+default), and `delay`, in every audio scene holding it. Its optional `filters`
+array applies only to microphone and system-audio sources, in this order:
+`{ kind = "suppress" }`, `gate` with `open_db`, `close_db`, `attack`, `hold`,
+and `release`, `compressor` with `threshold_db`, `ratio`, `attack`, `release`,
+and `makeup_db`, `limiter` with `threshold_db` and `release`, or `duck` with
+`under`, `threshold_db`, `depth_db`, `attack`, and `release`. Durations use
+strings such as `"25ms"`; `under` names another microphone or system-audio
+source. Filters run before bus gain and mute, so a muted ducking source can
+still trigger another source, and the source's own encoded track carries the
+filtered sound too. Guest, broadcast, media, and browser sound stays unfiltered.
 
 Studio still reads and writes version 1. If a show uses a removed field or
 kind, Studio names it when opening the file. To update an older show, edit a
@@ -1631,12 +1698,14 @@ apps may show slightly different colors. The sent count includes each picture on
 Studio hands it to the system camera. A full queue or a newer picture
 replacing an unread one counts as a drop.
 
-- **Linux** offers a PipeWire camera named "kixel.live Studio" with the
-  `pipewire` feature. Without PipeWire, Studio writes to the first
+- **Linux** offers a PipeWire camera named "kixel.live Studio" when PipeWire
+  support is installed. Without PipeWire, Studio writes to the first
   [v4l2loopback](https://github.com/v4l2loopback/v4l2loopback) device that
   accepts the canvas size, for apps that open `/dev/video*` directly.
   Loading the module needs root. To create one device, run
   `sudo modprobe v4l2loopback devices=1 exclusive_caps=1 card_label="kixel.live Studio"`.
+- **Flatpak** cannot access a kernel loopback device. It uses PipeWire for the
+  virtual camera and reports that requirement if PipeWire is unavailable.
 - **macOS:** a camera extension the app carries. The first time you turn a
   camera on, macOS asks you to allow it in System Settings > General > Login
   Items & Extensions > Camera Extensions, which needs the app in
@@ -1645,7 +1714,7 @@ replacing an unread one counts as a drop.
   newer app replaces the extension the first time you turn the camera on
   after updating. Only the app feeds the extension, so Studio run from a
   build outside the app has no virtual camera.
-- **Windows:** not available yet.
+- **Windows:** virtual camera output is not available yet.
 
 ## Driving the studio
 

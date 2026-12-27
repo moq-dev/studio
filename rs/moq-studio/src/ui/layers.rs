@@ -139,10 +139,13 @@ impl Panels {
 				fault,
 				selected,
 			};
-			let (response, asked) = row.show(ui, ui.id().with(("layer", item.id)));
-			if let Some(asked) = asked {
-				action = Some((picked, asked));
-			}
+			let response = kit::scroll_row(ui, ("layer", item.id), |ui| {
+				let (response, asked) = row.show(ui, ui.id().with("row"));
+				if let Some(asked) = asked {
+					action = Some((picked, asked));
+				}
+				response
+			});
 			if response.clicked() || response.secondary_clicked() || response.drag_started() {
 				self.select(Some(picked));
 			}

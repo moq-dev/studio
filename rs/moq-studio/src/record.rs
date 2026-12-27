@@ -166,7 +166,7 @@ impl Recorder {
 			.to_string_lossy()
 			.into_owned();
 		let dir = std::path::absolute(dir)?;
-		let runtime = tokio::runtime::Handle::try_current().context("not inside a tokio runtime")?;
+		let runtime = tokio::runtime::Handle::try_current().context("the recording service is not running")?;
 		Ok(Self {
 			program,
 			sources,

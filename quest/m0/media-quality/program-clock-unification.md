@@ -71,7 +71,3 @@ Implementation steps:
      (c) post-suspend video and audio jump forward together cleanly.
 
 Validation: `just ci` passes.
-
-## Related
-
-- [Play broadcast audio through moq_audio::playout](/quest/m0/audio-playout.md) - relies on `bus::Driver` staying sample-exact from `start: Instant`

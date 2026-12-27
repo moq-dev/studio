@@ -64,6 +64,5 @@ A dispatched run reads it, so dispatching Nightly twice warms nothing.
 ## Related
 
 - [Studio's release checks finish in about 20 minutes](/quest/m0/release-checks-fast.md) - self-hosted runner classes, Quest remote task cache, and `render-sw` / `shots` sharding
-- [Nightly suite alerts and manual batches](/quest/m0/nightly-batch.md) - keep measurements independent of batch selection and alerts
 - [#395](https://github.com/moq-dev/studio/issues/395) - moves `software-render.yml` onto self-hosted `public-async` on `azure-x64`
 - [#388](https://github.com/moq-dev/studio/issues/388) - Rust compile-CPU reductions (`panic=abort`, erased spawn/collections, `serde`/`usage-derive`)

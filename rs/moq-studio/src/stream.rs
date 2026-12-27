@@ -1,8 +1,9 @@
-//! Where a show streams: its relay, a failover relay, the broadcast's name, and
-//! the options, kept per show in `<show>.stream.toml` beside its scene file
-//! rather than in it, since the scene file is meant to be shared and names no
-//! relay. A relay's token goes in the operating system's credential store,
-//! never in a file. Each command-line flag wins over its setting for the run it
+//! Where a show streams: its relay, a failover relay, the broadcast's name, the
+//! options, and the RTMP and WHIP servers it goes out on beside them, kept per
+//! show in `<show>.stream.toml` beside its scene file rather than in it, since
+//! the scene file is meant to be shared and names no relay. A relay's token and
+//! a server's stream key go in the operating system's credential store, never
+//! in a file. Each command-line flag wins over its setting for the run it
 //! is given to, and is never written back.
 
 use std::collections::HashMap;
@@ -13,15 +14,85 @@ use std::time::Duration;
 use anyhow::Context;
 use url::Url;
 
-use crate::engine::{Destination, Relay};
+use crate::destinations::{self, Id};
+use crate::engine::{Destination, NoEndpoint, Output, Relay};
 use crate::guests;
 use crate::record::Recorder;
 
 /// The broadcast path a show without one goes live at.
 pub const BROADCAST: &str = "studio";
 
-/// A token to keep for a relay, or `None` to forget its saved one.
-pub type Token = (Url, Option<String>);
+/// A secret to keep for a relay or a destination, or `None` to forget its saved
+/// one.
+pub type Token = (Account, Option<String>);
+
+/// Whom a secret in the credential store signs in to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Account {
+	/// A relay, by its address, whose secret is its token.
+	Relay(Url),
+	/// A destination, whose secret is its stream key, or a WHIP server's
+	/// whole address.
+	Destination(Id),
+}
+
+impl From<Url> for Account {
+	fn from(url: Url) -> Self {
+		Self::Relay(url)
+	}
+}
+
+/// Its name as an error shows it, without a relay's query, which could carry a
+/// token.
+impl std::fmt::Display for Account {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			Self::Relay(url) => bare(url).fmt(f),
+			Self::Destination(id) => write!(f, "destination/{}", id.as_str()),
+		}
+	}
+}
+
+/// Schemes the native MoQ client can use for a relay address.
+const RELAY_SCHEMES: &[&str] = &["https", "http", "moqt", "moql", "ws", "wss", "tcp", "tls"];
+
+/// Parse a relay address with the same transport rules as `moq-tokio`.
+///
+/// The UI uses this before saving or dialing, so a typo explains itself while
+/// the streamer is still editing it rather than failing in a background dial.
+pub(crate) fn relay_url(text: &str) -> Result<Url, String> {
+	let text = text.trim();
+	if text.is_empty() {
+		return Err("Enter a relay address, such as https://relay.example/anon.".into());
+	}
+	if !text.contains("://") {
+		return Err("Enter a relay URL with a scheme, such as https://relay.example/anon.".into());
+	}
+	let url = text.parse::<Url>().map_err(|err| match err {
+		url::ParseError::EmptyHost => "A relay URL needs a host, such as https://relay.example/anon.".to_string(),
+		url::ParseError::RelativeUrlWithoutBase => {
+			"Enter a relay URL with a scheme, such as https://relay.example/anon.".to_string()
+		}
+		url::ParseError::InvalidPort => {
+			"A relay URL needs a valid port, such as https://relay.example:443/anon.".to_string()
+		}
+		_ => "The relay URL's host or port is not valid.".to_string(),
+	})?;
+	let scheme = url.scheme();
+	let supported = RELAY_SCHEMES.contains(&scheme) || (cfg!(unix) && scheme == "unix");
+	if !supported {
+		let unix = cfg!(unix).then_some(", or unix on this system").unwrap_or_default();
+		return Err(format!(
+			"Unsupported relay scheme `{scheme}`. Use https, http, moqt, moql, ws, wss, tcp, or tls{unix}."
+		));
+	}
+	if scheme != "unix" && url.host_str().is_none_or(str::is_empty) {
+		return Err(format!(
+			"A `{scheme}` relay address needs a host, such as {scheme}://relay.example/anon."
+		));
+	}
+	Ok(url)
+}
 
 /// What `<show>.stream.toml` holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -49,6 +120,9 @@ pub struct Saved {
 	/// How long a join link works.
 	#[serde(with = "humantime_serde")]
 	pub guest_expiry: Option<Duration>,
+	/// The RTMP and WHIP servers the program goes out on beside the relay.
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub destinations: Vec<destinations::Saved>,
 }
 
 impl Saved {
@@ -203,8 +277,9 @@ impl Stream {
 	/// Keep `tokens` and write `saved` to the stream file, all at once, so a
 	/// crash leaves the old file or the new one. A token in either relay's
 	/// address moves to the credential store first, so the file never holds
-	/// one. A failure puts back every token it replaced, so a save never
-	/// half lands.
+	/// one. A destination `saved` no longer lists has its stream key forgotten.
+	/// A failure puts back every token it replaced, so a save never half
+	/// lands.
 	///
 	/// Refuses a guests' room this studio could not join, and moves
 	/// `recorder` to the folder the settings save recordings in. The show is
@@ -213,11 +288,21 @@ impl Stream {
 	/// Blocks on the credential store: call it off the window's thread, and
 	/// outside an async task.
 	pub fn save(&mut self, mut saved: Saved, tokens: &[Token], recorder: &Recorder) -> anyhow::Result<()> {
+		destinations::validate(&saved.destinations)?;
 		let mut tokens = tokens.to_vec();
+		let removed = self
+			.saved
+			.destinations
+			.iter()
+			.filter(|before| saved.destinations.iter().all(|after| after.id != before.id));
+		tokens.extend(removed.map(|gone| (Account::Destination(gone.id.clone()), None)));
 		for url in [&mut saved.relay, &mut saved.failover].into_iter().flatten() {
 			if let Some(token) = take_token(url) {
-				tokens.push((url.clone(), Some(token)));
+				tokens.push((url.clone().into(), Some(token)));
 			}
+		}
+		if let Some((account, _)) = tokens.first() {
+			self.credentials.store(account)?;
 		}
 		if self.guests_with(&saved) != self.guests() {
 			self.check_guests(&saved)?;
@@ -229,11 +314,11 @@ impl Stream {
 			.transpose()?;
 		let mut kept = Vec::new();
 		let result = (|| {
-			for (url, token) in &tokens {
+			for (account, token) in &tokens {
 				// A store that writes but cannot read still saves; only a failure
 				// then cannot put back what it held.
-				kept.push((url, self.credentials.get(url).map_err(|err| format!("{err:#}"))));
-				self.credentials.set(url, token.as_deref())?;
+				kept.push((account, self.credentials.get(account).map_err(|err| format!("{err:#}"))));
+				self.credentials.set(account, token.as_deref())?;
 			}
 			self.write(&saved)
 		})();
@@ -242,13 +327,12 @@ impl Stream {
 			let lost: Vec<String> = kept
 				.iter()
 				.rev()
-				.filter_map(|(url, before)| {
+				.filter_map(|(account, before)| {
 					let restore = match before {
-						Ok(token) => self.credentials.set(url, token.as_deref()).err()?,
+						Ok(token) => self.credentials.set(account, token.as_deref()).err()?,
 						Err(unread) => anyhow::anyhow!("it could not be read: {unread}"),
 					};
-					// Never the query, which could carry a token.
-					Some(format!("{} ({restore:#})", bare(url)))
+					Some(format!("{account} ({restore:#})"))
 				})
 				.collect();
 			return Err(match lost.is_empty() {
@@ -419,7 +503,7 @@ impl Stream {
 				let carried = url.query_pairs().any(|(key, _)| key == "jwt");
 				let tokens = match (flagged, carried) {
 					([], true) => Vec::new(),
-					([], false) => match self.credentials.get(url)? {
+					([], false) => match self.credentials.get(&url.clone().into())? {
 						Some(token) => vec![token.parse().map_err(|err| anyhow::anyhow!("{err}"))?],
 						None => Vec::new(),
 					},
@@ -440,7 +524,37 @@ impl Stream {
 			relays,
 			broadcast: self.broadcast().to_string(),
 			on_demand: self.on_demand(),
+			outputs: self.outputs(),
 		})
+	}
+
+	/// Each destination switched on, with its stream key. One that cannot be
+	/// published to, such as with no key kept on this computer, says why, so
+	/// the rest go out without it.
+	///
+	/// Blocks on the credential store, as [`relays`](Self::relays) does.
+	pub fn outputs(&self) -> Vec<Output> {
+		let on = self.saved.destinations.iter().filter(|destination| destination.on);
+		on.map(|destination| {
+			let endpoint = match self.credentials.get(&Account::Destination(destination.id.clone())) {
+				Ok(Some(secret)) => destination
+					.endpoint(&secret)
+					.map_err(|err| NoEndpoint::Invalid(format!("{err:#}"))),
+				// As on another computer, or a show copied from one.
+				Ok(None) => Err(NoEndpoint::Invalid(
+					"this computer's credential store has no key for it; type it in Settings, Destinations".into(),
+				)),
+				Err(err) => Err(NoEndpoint::Unread(format!("{err:#}"))),
+			};
+			Output {
+				id: destination.id.clone(),
+				name: destination.name.clone(),
+				encode: destination.encode,
+				url: destination.url.clone(),
+				endpoint,
+			}
+		})
+		.collect()
 	}
 }
 
@@ -458,7 +572,9 @@ fn parse(text: &str) -> anyhow::Result<Saved> {
 	// The names a renamed show had, which nothing reads anymore; the next save
 	// drops them.
 	table.remove("earlier");
-	Ok(table.try_into()?)
+	let saved: Saved = table.try_into()?;
+	destinations::validate(&saved.destinations)?;
+	Ok(saved)
 }
 
 /// `show.stream.toml` for `show.toml`.
@@ -518,7 +634,7 @@ fn bare(url: &Url) -> Url {
 const SERVICE: &str = "live.kixel.studio";
 
 /// The operating system's credential store, where relay tokens are kept, one
-/// per relay address.
+/// per relay address, and stream keys, one per destination.
 #[derive(Clone)]
 pub struct Credentials(Result<Arc<keyring_core::CredentialStore>, String>);
 
@@ -537,52 +653,77 @@ impl Credentials {
 		Self(Ok(store))
 	}
 
-	/// The token kept for the relay at `url`, if any. Without a store, none:
-	/// a relay that needs no token still connects, one that does refuses the
-	/// connection, and saving a token says why it cannot.
+	/// The secret kept for `account`, if any. Without a store, a relay has
+	/// none: one that needs no token still connects, one that does refuses the
+	/// connection, and saving a token says why it cannot. A destination always
+	/// has one, so not reading it is an error.
 	///
 	/// Blocks on the store, which may ask the user to unlock it: call it off
 	/// the window's thread, and outside an async task.
-	pub fn get(&self, url: &Url) -> anyhow::Result<Option<String>> {
-		if let Err(err) = &self.0 {
+	pub fn get(&self, account: &Account) -> anyhow::Result<Option<String>> {
+		if let (Err(err), Account::Relay(_)) = (&self.0, account) {
 			tracing::warn!(%err, "no credential store, so the relay is dialed without a token");
 			return Ok(None);
 		}
-		match self.entry(url)?.get_password() {
-			Ok(token) => Ok(Some(token)),
+		match self.entry(account)?.get_password() {
+			Ok(secret) => Ok(Some(secret)),
 			Err(keyring_core::Error::NoEntry) => Ok(None),
-			Err(err) => Err(err).context("cannot read the relay's token from the credential store"),
+			Err(err) => {
+				Err(err).with_context(|| format!("cannot read the {} from the credential store", secret(account)))
+			}
 		}
 	}
 
-	/// Keep `token` for the relay at `url`, or forget its token with `None`.
+	/// Keep `token` for `account`, or forget its secret with `None`.
 	///
 	/// Blocks as [`get`](Self::get) does.
-	pub fn set(&self, url: &Url, token: Option<&str>) -> anyhow::Result<()> {
-		let entry = self.entry(url)?;
+	pub fn set(&self, account: &Account, token: Option<&str>) -> anyhow::Result<()> {
+		let entry = self.entry(account)?;
 		match token {
 			Some(token) => entry
 				.set_password(token)
-				.context("cannot save the relay's token in the credential store"),
+				.with_context(|| format!("cannot save the {} in the credential store", secret(account))),
 			None => match entry.delete_credential() {
 				Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
-				Err(err) => Err(err).context("cannot forget the relay's token in the credential store"),
+				Err(err) => {
+					Err(err).with_context(|| format!("cannot forget the {} in the credential store", secret(account)))
+				}
 			},
 		}
 	}
 
-	/// The entry for the relay at `url`: its address without a query or a
-	/// fragment, which a token could ride.
-	fn entry(&self, url: &Url) -> anyhow::Result<keyring_core::Entry> {
-		let store = self
-			.0
-			.as_ref()
-			.map_err(|err| anyhow::anyhow!("no credential store: {err}"))?;
-		let user = bare(url);
+	/// Check the store before changing any secrets, so a missing store never
+	/// triggers a rollback of changes we could not have made.
+	fn store(&self, account: &Account) -> anyhow::Result<&Arc<keyring_core::CredentialStore>> {
+		self.0.as_ref().map_err(|err| {
+			let hint = match account {
+				Account::Relay(_) => {
+					", or pass --connect-token / MOQ_CONNECT_TOKEN for the primary relay or MOQ_FAILOVER_TOKEN for the failover relay"
+				}
+				Account::Destination(_) => "",
+			};
+			anyhow::anyhow!(
+				"Studio could not open the system credential store ({err}). Start your system keyring and restart Studio{hint}"
+			)
+		})
+	}
+
+	/// The entry for `account`, under its [name](Account), which holds nothing
+	/// secret.
+	fn entry(&self, account: &Account) -> anyhow::Result<keyring_core::Entry> {
+		let store = self.store(account)?;
 		let modifiers: Option<&HashMap<&str, &str>> = None;
 		store
-			.build(SERVICE, user.as_str(), modifiers)
+			.build(SERVICE, &account.to_string(), modifiers)
 			.context("cannot use the credential store")
+	}
+}
+
+/// What `account`'s secret is, for an error.
+fn secret(account: &Account) -> &'static str {
+	match account {
+		Account::Relay(_) => "relay's token",
+		Account::Destination(_) => "destination's key",
 	}
 }
 
@@ -603,6 +744,39 @@ fn open() -> anyhow::Result<Arc<keyring_core::CredentialStore>> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn relay_urls_accept_every_native_transport() {
+		for scheme in ["https", "http", "moqt", "moql", "ws", "wss", "tcp", "tls"] {
+			assert_eq!(
+				relay_url(&format!("{scheme}://relay.example/anon")).unwrap().scheme(),
+				scheme
+			);
+		}
+		#[cfg(unix)]
+		assert_eq!(relay_url("unix:///tmp/moq.sock").unwrap().scheme(), "unix");
+	}
+
+	#[test]
+	fn relay_urls_reject_missing_scheme_unsupported_scheme_and_hostless_transport() {
+		assert!(relay_url("relay.example/anon").unwrap_err().contains("with a scheme"));
+		assert!(
+			relay_url("ftp://relay.example/anon")
+				.unwrap_err()
+				.contains("Unsupported relay scheme")
+		);
+		assert!(relay_url("https://").unwrap_err().contains("needs a host"));
+		assert!(
+			relay_url("https://relay.example:44333333/anon")
+				.unwrap_err()
+				.contains("valid port")
+		);
+		assert!(
+			relay_url("https://relay example/anon")
+				.unwrap_err()
+				.contains("host or port is not valid")
+		);
+	}
 
 	fn stream(dir: &Path, flags: Flags) -> Stream {
 		Stream::load(
@@ -625,7 +799,7 @@ mod tests {
 		let mut stream = stream(dir.path(), Flags::default());
 		let a: Url = "https://a.example/".parse().unwrap();
 		let b: Url = "https://b.example/".parse().unwrap();
-		stream.credentials.set(&a, Some("old")).unwrap();
+		stream.credentials.set(&a.clone().into(), Some("old")).unwrap();
 		// Read as none yet, but written through to a folder that is not there.
 		std::os::unix::fs::symlink(dir.path().join("gone").join("show.stream.toml"), &stream.path).unwrap();
 		let saved = Saved {
@@ -633,10 +807,10 @@ mod tests {
 			..Default::default()
 		};
 		stream
-			.save(saved, &[(a.clone(), Some("newer".into()))], &recorder)
+			.save(saved, &[(a.clone().into(), Some("newer".into()))], &recorder)
 			.expect_err("the file cannot be written");
-		assert_eq!(stream.credentials.get(&a).unwrap().as_deref(), Some("old"));
-		assert_eq!(stream.credentials.get(&b).unwrap(), None);
+		assert_eq!(stream.credentials.get(&a.into()).unwrap().as_deref(), Some("old"));
+		assert_eq!(stream.credentials.get(&b.into()).unwrap(), None);
 		assert_eq!(stream.saved, Saved::default(), "and the settings are as they were");
 	}
 
@@ -677,7 +851,100 @@ mod tests {
 			second.guests().guest_expiry.map(Duration::from),
 			Some(Duration::from_secs(3600))
 		);
-		assert_eq!(second.credentials.get(&relay).unwrap().as_deref(), Some("secret"));
+		assert_eq!(
+			second.credentials.get(&relay.into()).unwrap().as_deref(),
+			Some("secret")
+		);
+	}
+
+	/// A destination's key goes to the credential store and never the file, is
+	/// read back to go live with, and is forgotten with the destination, but
+	/// not by a save that fails, which leaves both as they were.
+	#[tokio::test]
+	async fn a_destination_keeps_its_key_in_the_store() {
+		use crate::destinations::Protocol;
+		let dir = tempfile::tempdir().unwrap();
+		let recorder = Recorder::idle(dir.path());
+		let mut stream = stream(dir.path(), Flags::default());
+		let destination = |protocol, address: &str| {
+			let typed = destinations::typed(protocol, address, "", None).unwrap();
+			let id = Id::fresh();
+			let token = (Account::Destination(id.clone()), typed.secret);
+			let saved = destinations::Saved {
+				id,
+				name: protocol.name().into(),
+				url: typed.url,
+				on: true,
+				encode: Default::default(),
+			};
+			(saved, token)
+		};
+		let (rtmp, rtmp_key) = destination(Protocol::Rtmp, "rtmps://live.example.com/app/rtmp-secret");
+		let (whip, whip_key) = destination(Protocol::Whip, "https://whip.example.com/in/whip-secret");
+		let off = destinations::Saved {
+			on: false,
+			..destination(Protocol::Rtmp, "rtmps://off.example.com/app/off-secret").0
+		};
+		let keyless = destination(Protocol::Rtmp, "rtmps://new.example.com/app/lost").0;
+		let both = Saved {
+			destinations: vec![rtmp.clone(), off, whip.clone(), keyless],
+			..Default::default()
+		};
+		stream.save(both.clone(), &[rtmp_key, whip_key], &recorder).unwrap();
+		let text = std::fs::read_to_string(stream.path()).unwrap();
+		assert!(!text.contains("secret"), "a key reached the file: {text}");
+		assert_eq!(read(stream.path()).unwrap(), both, "and the rest is in it");
+
+		let outputs = stream.outputs();
+		let endpoint = |of: &destinations::Saved, secret: &str| Ok(of.endpoint(secret).unwrap());
+		let [first, second, third] = &outputs[..] else {
+			panic!("the ones on, not {outputs:?}")
+		};
+		assert_eq!(first.endpoint, endpoint(&rtmp, "rtmp-secret"));
+		assert_eq!(
+			second.endpoint,
+			endpoint(&whip, "https://whip.example.com/in/whip-secret")
+		);
+		let Err(NoEndpoint::Invalid(missing)) = &third.endpoint else {
+			panic!("it has no key: {third:?}")
+		};
+		assert!(missing.contains("no key"), "{missing}");
+		let mut locked = Stream {
+			credentials: Credentials(Err("it is locked".into())),
+			..stream.clone()
+		};
+		for output in locked.outputs() {
+			assert!(
+				matches!(&output.endpoint, Err(NoEndpoint::Unread(why)) if why.contains("locked")),
+				"{output:?}"
+			);
+		}
+
+		let account = Account::Destination(rtmp.id.clone());
+		let kept = |stream: &Stream| stream.credentials.get(&account).unwrap();
+		let without = Saved {
+			destinations: vec![whip],
+			..Default::default()
+		};
+		let refused = locked.save(without.clone(), &[], &recorder).unwrap_err();
+		let refused = format!("{refused:#}");
+		assert!(refused.contains("Start your system keyring"), "{refused}");
+		assert!(!refused.contains("--connect-token"), "{refused}");
+		assert!(!refused.contains("could not be put back"), "{refused}");
+		assert_eq!(locked.saved(), &both);
+		// Nothing replaces a folder, so the file cannot be written.
+		let file = stream.path().to_path_buf();
+		std::fs::remove_file(&file).unwrap();
+		std::fs::create_dir(&file).unwrap();
+		stream
+			.save(without.clone(), &[], &recorder)
+			.expect_err("the file cannot be written");
+		assert_eq!(kept(&stream).as_deref(), Some("rtmp-secret"));
+		assert_eq!(stream.saved(), &both);
+		std::fs::remove_dir(&file).unwrap();
+
+		stream.save(without, &[], &recorder).unwrap();
+		assert_eq!(kept(&stream), None, "forgotten with it");
 	}
 
 	/// A flag wins over the saved setting for its run, and saving another
@@ -826,7 +1093,7 @@ mod tests {
 		let failover: Url = "https://b.example/".parse().unwrap();
 		let client = moq_tokio::connect::Config::default();
 		let credentials = Credentials::memory();
-		credentials.set(&failover, Some("b-token")).unwrap();
+		credentials.set(&failover.clone().into(), Some("b-token")).unwrap();
 		let flags = Flags {
 			relay: Some(relay.clone()),
 			tokens: vec!["a-token".parse().unwrap()],
@@ -897,7 +1164,7 @@ mod tests {
 		assert!(show.dials(Switched::default()).unwrap()[0].1 == ["fixture".parse().unwrap()]);
 		show.saved.failover = Some(b.clone());
 		for other in [show, stream(second.path(), run), stream(second.path(), without_address)] {
-			other.credentials.set(&b, Some("stored")).unwrap();
+			other.credentials.set(&b.clone().into(), Some("stored")).unwrap();
 			assert!(!other.overridden().failover_token);
 			assert!(other.dials(Switched::default()).unwrap()[0].1 == ["stored".parse().unwrap()]);
 		}
@@ -951,8 +1218,8 @@ mod tests {
 
 	/// Without a credential store, a relay that needs no token still dials,
 	/// tokenless, while saving a token says why it cannot.
-	#[test]
-	fn a_relay_without_a_token_needs_no_store() {
+	#[tokio::test]
+	async fn a_relay_without_a_token_needs_no_store() {
 		let dir = tempfile::tempdir().unwrap();
 		let relay: Url = "https://a.example/".parse().unwrap();
 		let flags = Flags {
@@ -960,7 +1227,7 @@ mod tests {
 			..Default::default()
 		};
 		let broken = Credentials(Err("no Secret Service".into()));
-		let stream = Stream::load(
+		let mut stream = Stream::load(
 			&dir.path().join("show.toml"),
 			flags,
 			Default::default(),
@@ -972,8 +1239,33 @@ mod tests {
 			stream.dials(Switched::default()).unwrap(),
 			[(relay.clone(), Vec::new())]
 		);
-		let refused = stream.credentials.set(&relay, Some("secret")).unwrap_err();
-		assert!(format!("{refused:#}").contains("no Secret Service"), "{refused:#}");
+		let recorder = Recorder::idle(dir.path());
+		let refused = stream
+			.save(
+				Saved {
+					relay: Some(relay.clone()),
+					..Default::default()
+				},
+				&[(relay.into(), Some("secret".into()))],
+				&recorder,
+			)
+			.unwrap_err();
+		let refused = format!("{refused:#}");
+		assert!(refused.contains("no Secret Service"), "{refused}");
+		assert!(
+			refused.contains("Start your system keyring and restart Studio"),
+			"{refused}"
+		);
+		assert!(refused.contains("--connect-token / MOQ_CONNECT_TOKEN"), "{refused}");
+		assert!(refused.contains("MOQ_FAILOVER_TOKEN"), "{refused}");
+		assert_eq!(
+			refused.matches("Start your system keyring and restart Studio").count(),
+			1
+		);
+		assert!(
+			!refused.contains("tokens kept before could not be put back"),
+			"{refused}"
+		);
 	}
 
 	/// Watching, measuring, and going live share one client per relay, so a

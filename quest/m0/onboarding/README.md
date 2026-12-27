@@ -11,8 +11,8 @@ documentation or dropping into external CLIs.
 
 Non-goals:
 
-- Adding RTMP/RTMPS/WHIP egress (handled in
-  [RTMP(S) and WHIP destinations](/quest/m0/destinations.md) and
+- Changing RTMP/RTMPS/WHIP egress, which has landed, or adding AAC to it
+  (handled in
   [AAC for destinations that require it](/quest/m0/destinations-aac.md)).
 - Default Mic/Computer sound layers and audio-in-layers UX (handled in
   [Audio is layers](/quest/m0/ux/audio-layers.md)).
@@ -35,8 +35,8 @@ with in-flight pruning PRs:
 
 - Make Quick Start honest across platforms and recoverable on failed sources
 - [Surface recording completion and failures and unlock Flatpak folder choice](/quest/m0/onboarding/recording-feedback-and-flatpak-folder.md)
-- [Make Go Live URL validation, publish-only probes, and live address copy clear](/quest/m0/onboarding/go-live-setup-and-probe-clarity.md)
-- [Show startup error dialogs, plain-English errors, and accurate vcam states](/quest/m0/onboarding/actionable-errors-and-startup-dialog.md)
+- Show startup error dialogs, plain-English errors, and accurate vcam states
+- [Keep macOS blocked-device state consistent across Quick Start, Add, and palette](/quest/m0/onboarding/macos-permissions-consistency.md)
 
 Documentation restructuring and verified `README.md` factual drift fixes are
 folded into

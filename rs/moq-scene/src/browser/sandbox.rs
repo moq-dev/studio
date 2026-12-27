@@ -50,7 +50,7 @@ pub(super) fn check() -> Result<(), String> {
 		_ => "crashed checking for user namespaces",
 	};
 	Err(format!(
-		"Chromium sandboxes pages in user namespaces, and this system {refused}: allow them, as the README describes for browser sources on Linux"
+		"Chromium sandboxes pages in user namespaces, and this system {refused}: allow user namespaces in the moq-studio AppArmor profile"
 	))
 }
 

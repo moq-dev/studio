@@ -30,6 +30,8 @@ pub struct Report {
 	/// Each relay the broadcast goes to, the preferred first; empty when the
 	/// studio publishes nothing.
 	pub relays: Vec<Relay>,
+	/// Each server the program goes out on beside them, in the show's order.
+	pub destinations: Vec<Destination>,
 	/// The connection carrying the program.
 	pub uplink: Uplink,
 	/// Program tracks in catalog order while live.
@@ -64,6 +66,67 @@ pub enum State {
 	/// The connection stopped for good, with why: a first dial that failed is
 	/// never retried, so nothing reaches this relay until it is dialed anew.
 	Failed(String),
+}
+
+/// An RTMP or WHIP server the program goes out on beside the relays.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Destination {
+	pub id: crate::destinations::Id,
+	/// What the show calls it.
+	pub name: String,
+	pub state: Sending,
+	/// Media it has taken since it was added, which starts over when its
+	/// settings change.
+	pub bytes: u64,
+	/// Frames its encoder took and had no room for, since it opened.
+	pub encoded: u64,
+	pub dropped: u64,
+	/// Media it took over the last interval, once graded.
+	pub sent: Option<Rate>,
+	/// The share of frames its encoder had no room for over the last interval,
+	/// once graded.
+	pub behind: Option<f64>,
+}
+
+impl Destination {
+	/// One called `name` that has taken nothing yet.
+	pub fn new(id: crate::destinations::Id, name: impl Into<String>, state: Sending) -> Self {
+		Self {
+			id,
+			name: name.into(),
+			state,
+			bytes: 0,
+			encoded: 0,
+			dropped: 0,
+			sent: None,
+			behind: None,
+		}
+	}
+
+	/// Grade it against `before`, `interval` ago. Counters that started over
+	/// meanwhile say nothing.
+	fn grade(&mut self, before: &Self, interval: Duration) {
+		let since = |now: u64, before: u64| now.checked_sub(before);
+		self.sent = since(self.bytes, before.bytes).and_then(|bytes| per_second(bytes, interval));
+		self.behind = since(self.dropped, before.dropped)
+			.zip(since(self.encoded, before.encoded))
+			.and_then(|(dropped, encoded)| ratio(dropped, dropped + encoded));
+	}
+}
+
+/// How sending to a [`Destination`] is going.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sending {
+	/// Its encoder is opening, or its server is being dialed for the first
+	/// time.
+	Connecting,
+	Live,
+	/// It dropped, for the reason given, and is being dialed again.
+	Retrying(String),
+	/// It stopped, for the reason given, until its settings change.
+	Failed(String),
+	/// It takes the portrait picture, and the show has none.
+	Waiting,
 }
 
 /// The first connected relay, whose transport serves the publisher's health
@@ -134,6 +197,8 @@ pub struct Local {
 	pub rendered: u64,
 	/// Why the compositor failed to draw, until a later draw succeeds.
 	pub render_error: Option<String>,
+	/// Each server the program goes out on beside the relays.
+	pub destinations: Vec<Destination>,
 	/// The main picture's video.
 	pub program: Video,
 	/// The portrait picture's video, renditions in the program's broadcast,
@@ -332,6 +397,16 @@ impl Sampler {
 			sources = Some(theirs);
 		}
 
+		report.destinations = local.destinations.clone();
+		if let (Some(previous), Some(interval)) = (&previous, interval) {
+			for destination in &mut report.destinations {
+				let mut before = previous.local.destinations.iter();
+				if let Some(before) = before.find(|before| before.id == destination.id) {
+					destination.grade(before, interval);
+				}
+			}
+		}
+
 		let drawn = previous
 			.as_ref()
 			.map(|previous| local.rendered.saturating_sub(previous.local.rendered));
@@ -358,6 +433,7 @@ impl Sampler {
 			.count();
 		report.problems = problems(&Facts {
 			relays: &report.relays,
+			destinations: &report.destinations,
 			local: &local,
 			drops,
 			portrait,
@@ -461,18 +537,10 @@ fn snapshot(publisher: &Publisher, monitor: Option<&moq_tokio::connection::Monit
 fn uplink(snapshot: &hang::stats::Snapshot, previous_sent: Option<u64>, graded: &Health, watched: bool) -> Uplink {
 	// The relay may pull only some of the media written. Use the same wire
 	// bytes and interval as the loss grade, absent across a counter reset.
-	let sent = graded
-		.interval
-		.filter(|interval| !interval.is_zero())
-		.and_then(|interval| {
-			let bytes = snapshot
-				.transport
-				.sent_bytes
-				.filter(|bytes| *bytes > 0)?
-				.checked_sub(previous_sent?)?;
-			let bps = u128::from(bytes) * 8_000_000_000 / interval.as_nanos();
-			Some(Rate::from_bps(bps.try_into().ok()?))
-		});
+	let sent = graded.interval.and_then(|interval| {
+		let sent = snapshot.transport.sent_bytes.filter(|bytes| *bytes > 0)?;
+		per_second(sent.checked_sub(previous_sent?)?, interval)
+	});
 	let evidence = |input| graded.transport.evidence.iter().find(|item| item.input == input);
 	let rtt = evidence(Input::Rtt);
 	let loss = evidence(Input::Loss);
@@ -494,6 +562,12 @@ fn uplink(snapshot: &hang::stats::Snapshot, previous_sent: Option<u64>, graded: 
 		media: media.map(Rate::from_bps),
 		loss: loss.and_then(|item| item.value),
 	}
+}
+
+/// `bytes` over `interval`, unless no time passed.
+fn per_second(bytes: u64, interval: Duration) -> Option<Rate> {
+	let bps = (u128::from(bytes) * 8_000_000_000).checked_div(interval.as_nanos())?;
+	Some(Rate::from_bps(bps.try_into().ok()?))
 }
 
 /// What one catalog lists now, to grade each of its tracks.
@@ -663,6 +737,7 @@ struct Drops {
 /// Everything a problem can rest on.
 struct Facts<'a> {
 	relays: &'a [Relay],
+	destinations: &'a [Destination],
 	local: &'a Local,
 	/// Main picture frames over the last interval.
 	drops: Option<Drops>,
@@ -752,6 +827,33 @@ fn problems(facts: &Facts<'_>) -> Vec<Problem> {
 			),
 			(State::Connecting, _) => add(Verdict::Degraded, format!("Connecting to the relay {endpoint}.")),
 			(State::Connected, _) => {}
+		}
+	}
+	for destination in facts.destinations {
+		let name = &destination.name;
+		match &destination.state {
+			Sending::Failed(why) => add(
+				Verdict::Unhealthy,
+				format!("{name} gets nothing until it is fixed: {why}."),
+			),
+			Sending::Retrying(why) => add(Verdict::Degraded, format!("{name} is reconnecting: {why}.")),
+			Sending::Waiting => add(
+				Verdict::Degraded,
+				format!("{name} takes the portrait picture, which this show does not have."),
+			),
+			Sending::Connecting => {}
+			Sending::Live => {
+				let limits = &facts.thresholds.publisher.skipped;
+				if let Some(behind) = destination.behind {
+					add(
+						grade_above(behind, limits.degraded, limits.unhealthy),
+						format!(
+							"The encoder for {name} is behind: it had no room for {:.0}% of the frames in the last second.",
+							behind * 100.0
+						),
+					);
+				}
+			}
 		}
 	}
 	if let Some(failed) = &local.program.failed {
@@ -894,6 +996,7 @@ mod tests {
 		static THRESHOLDS: std::sync::LazyLock<Thresholds> = std::sync::LazyLock::new(Thresholds::default);
 		Facts {
 			relays: &[],
+			destinations: &[],
 			local,
 			drops: None,
 			portrait: None,
@@ -928,6 +1031,65 @@ mod tests {
 		);
 		local.render_error = None;
 		assert!(problems(&facts(&local, &uplink)).is_empty());
+	}
+
+	/// Each server beside the relays is graded on its own: what it took since
+	/// the last reading, whether its encoder keeps up, and why it is sent
+	/// nothing. One starting over counts from there, not below zero.
+	#[test]
+	fn a_server_says_what_is_wrong_with_it() {
+		let id = crate::destinations::Id::fresh;
+		let server = |name: &str, state| Destination::new(id(), name, state);
+		let before = Destination {
+			bytes: 1_000_000,
+			encoded: 60,
+			dropped: 0,
+			..server("A", Sending::Live)
+		};
+		let graded = |bytes, encoded, dropped| {
+			let mut now = Destination {
+				bytes,
+				encoded,
+				dropped,
+				..before.clone()
+			};
+			now.grade(&before, Duration::from_secs(2));
+			now
+		};
+		let well = graded(2_500_000, 120, 0);
+		assert_eq!(well.sent, Some(Rate::from_mbps(6)));
+		assert_eq!(well.behind, Some(0.0));
+		let behind = graded(1_500_000, 90, 30);
+		assert_eq!(behind.behind, Some(0.5));
+		let restarted = graded(1_000, 3, 0);
+		assert_eq!((restarted.sent, restarted.behind), (None, None));
+
+		let servers = [
+			well,
+			server("B", Sending::Connecting),
+			server("C", Sending::Retrying("the connection dropped".into())),
+			server("D", Sending::Waiting),
+			behind,
+			server("F", Sending::Failed("it has no key".into())),
+		];
+		let (local, uplink) = (Local::default(), Uplink::default());
+		let facts = Facts {
+			destinations: &servers,
+			..facts(&local, &uplink)
+		};
+		let found = problems(&facts);
+		let verdicts: Vec<Verdict> = found.iter().map(|problem| problem.verdict).collect();
+		use Verdict::{Degraded, Unhealthy};
+		assert_eq!(verdicts, [Unhealthy, Unhealthy, Degraded, Degraded]);
+		assert_eq!(
+			causes(found),
+			[
+				"The encoder for A is behind: it had no room for 50% of the frames in the last second.",
+				"F gets nothing until it is fixed: it has no key.",
+				"C is reconnecting: the connection dropped.",
+				"D takes the portrait picture, which this show does not have.",
+			]
+		);
 	}
 
 	/// An estimate at the send rate does not establish congestion. Measured

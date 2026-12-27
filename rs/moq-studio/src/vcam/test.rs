@@ -4,6 +4,26 @@ use std::time::Duration;
 
 use super::*;
 
+#[test]
+fn flatpak_camera_failure_does_not_suggest_a_kernel_device() {
+	let refused = || anyhow::anyhow!("access denied").context("connecting");
+	let error = after_pipewire::<()>(true, refused(), || panic!("attempted loopback in Flatpak")).unwrap_err();
+	let why = format!("{error:#}");
+	assert!(
+		why.contains("PipeWire") && why.contains("connecting: access denied"),
+		"{why}"
+	);
+	assert!(!why.contains("v4l2"), "{why}");
+
+	let error = after_pipewire::<()>(false, refused(), || anyhow::bail!("no device")).unwrap_err();
+	let why = format!("{error:#}");
+	assert!(
+		why.contains("access denied") && why.contains("v4l2loopback: no device"),
+		"{why}"
+	);
+	assert_eq!(after_pipewire(false, refused(), || Ok("camera")).unwrap(), "camera");
+}
+
 struct SinkThatShouldNotWrite;
 
 impl Sink for SinkThatShouldNotWrite {

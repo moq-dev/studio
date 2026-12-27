@@ -80,6 +80,7 @@ impl Interact {
 		collection: &Collection,
 		scene: Option<SceneId>,
 		only: Option<Id>,
+		keyboard: bool,
 	) -> Vec<(String, Input)> {
 		if scene.is_some_and(|scene| collection.scene_by_id(scene).is_none()) {
 			return Vec::new();
@@ -116,7 +117,10 @@ impl Interact {
 
 		// The buttons and keys held now, for events that carry no modifiers
 		// of their own.
-		let (events, current) = ui.input(|input| (input.events.clone(), keys(input.modifiers, held(&input.pointer))));
+		// InputOwner removes keyboard events from egui's dispatch stream, while
+		// the raw stream remains available to the page that owns the canvas.
+		let (events, current) =
+			ui.input(|input| (input.raw.events.clone(), keys(input.modifiers, held(&input.pointer))));
 		for event in events {
 			match event {
 				egui::Event::PointerMoved(pos) => {
@@ -275,7 +279,7 @@ impl Interact {
 					pressed,
 					modifiers,
 					..
-				} => {
+				} if keyboard => {
 					let (Some(page), Some(code)) = (&self.focused, code(key)) else {
 						continue;
 					};
@@ -296,19 +300,19 @@ impl Interact {
 				}
 				// egui turns a paste into its own event with the clipboard's
 				// text, which the page takes as typed.
-				egui::Event::Text(text) | egui::Event::Paste(text) => {
+				egui::Event::Text(text) | egui::Event::Paste(text) if keyboard => {
 					if let Some(page) = &self.focused {
 						send(page, Input::Text(text));
 					}
 				}
 				// egui swallows the copy and cut shortcuts too, which go to
 				// the page as commands: only it knows its selection.
-				egui::Event::Copy => {
+				egui::Event::Copy if keyboard => {
 					if let Some(page) = &self.focused {
 						send(page, Input::Copy);
 					}
 				}
-				egui::Event::Cut => {
+				egui::Event::Cut if keyboard => {
 					if let Some(page) = &self.focused {
 						send(page, Input::Cut);
 					}
@@ -627,7 +631,7 @@ mod tests {
 		let mut harness = Harness::new_ui_state(
 			|ui, (interact, sent): &mut (Interact, Vec<(String, Input)>)| {
 				let image = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 360.0));
-				sent.extend(interact.update(ui, image, &collection, Some(main), Some(chat)));
+				sent.extend(interact.update(ui, image, &collection, Some(main), Some(chat), true));
 				egui::Area::new(egui::Id::new("banner"))
 					.fixed_pos(egui::pos2(100.0, 100.0))
 					.show(ui.ctx(), |ui| ui.button("Stop"));
@@ -776,7 +780,7 @@ mod tests {
 		};
 		let mut delivered = Vec::new();
 		let mut output = ctx.run_ui(input, |ui| {
-			delivered = interact.update(ui, image, collection, Some(collection.scenes[0].id), None);
+			delivered = interact.update(ui, image, collection, Some(collection.scenes[0].id), None, true);
 		});
 		// Nothing renders, so the font atlas egui uploaded goes nowhere.
 		output.textures_delta.clear();

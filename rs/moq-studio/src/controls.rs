@@ -266,6 +266,9 @@ pub struct Controls {
 	/// any still waiting, so each follow reads the settings after the last
 	/// one landed, and none is followed once it is on air.
 	following: Mutex<()>,
+	/// Held while the destinations are sent to the stream on air, so each
+	/// reads the settings after the last one landed.
+	sending: Mutex<()>,
 	/// The relay and guest settings of the room last joined, and whether it
 	/// could be.
 	joined: Mutex<Option<(JoinedAt, Result<(), String>)>>,
@@ -312,6 +315,7 @@ impl Controls {
 			closing: AtomicBool::new(false),
 			rewatch: AtomicBool::new(false),
 			following: Mutex::new(()),
+			sending: Mutex::new(()),
 			joined: Mutex::default(),
 			probes: Arc::new(tokio::sync::watch::Sender::new(Probes::default())),
 			record_sources: AtomicBool::new(false),
@@ -429,6 +433,9 @@ impl Controls {
 			let result = destination.and_then(|destination| {
 				let to = destination.broadcast.clone();
 				controls.runtime.block_on(controls.engine.go_live(destination))?;
+				// A save since the settings were read, which found nothing on air
+				// to change.
+				controls.send_saved();
 				Ok(format!("live as {to}"))
 			});
 			let result = result.map_err(|err| format!("{err:#}"));
@@ -513,7 +520,8 @@ impl Controls {
 	/// Take `stream` as the settings, as Settings saved them. When
 	/// `followed_changed`, such as a new relay or guests' room, follow them
 	/// now if off air, or once the stream ends; says whether they wait for it.
-	/// Otherwise a guests' room that failed is tried again, off air.
+	/// Otherwise a guests' room that failed is tried again, off air. A stream
+	/// on air goes out on the destinations as saved at once.
 	pub fn set_stream(self: &Arc<Self>, stream: Stream, followed_changed: bool) -> bool {
 		{
 			// Marked with the settings it belongs to, so a snapshot never
@@ -524,6 +532,7 @@ impl Controls {
 				self.rewatch.store(true, Ordering::Release);
 			}
 		}
+		self.resend();
 		if !followed_changed {
 			// A room that failed is tried again on any save, such as once its
 			// key file is back, off air.
@@ -535,6 +544,29 @@ impl Controls {
 		let waits = self.going() || self.engine.on_air() != OnAir::Off;
 		drop(self.follow_saved_relays());
 		waits
+	}
+
+	/// Send the stream on air, if one is, to the destinations as the settings
+	/// hold them, trying again each that failed, in the background, since the
+	/// credential store blocks.
+	pub fn resend(self: &Arc<Self>) {
+		if self.engine.on_air().live().is_none() {
+			return;
+		}
+		let controls = self.clone();
+		let spawned = std::thread::Builder::new()
+			.name("resend".into())
+			.spawn(move || controls.send_saved());
+		if let Err(err) = spawned {
+			tracing::error!(%err, "cannot change where the stream goes");
+		}
+	}
+
+	/// [`Self::resend`] on this thread, which blocks on the credential store.
+	fn send_saved(&self) {
+		let _sending = self.sending.lock().unwrap();
+		let stream = self.stream.lock().unwrap().clone();
+		self.engine.send_to(stream.outputs());
 	}
 
 	/// Follow `stream`'s relays, which wait to be followed again if any could

@@ -12,6 +12,24 @@ pub struct Pick {
 	pub size: Option<[u32; 2]>,
 }
 
+/// Why a device listing failed, and whether asking the host again can fix it.
+#[derive(Debug)]
+pub struct Error {
+	pub message: String,
+	pub retryable: bool,
+}
+
+impl Error {
+	pub fn retryable(message: impl Into<String>) -> Self {
+		Self {
+			message: message.into(),
+			retryable: true,
+		}
+	}
+}
+
+pub type Picks = Result<Vec<Pick>, Error>;
+
 /// A permission macOS asks the user for before it lets an app capture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Privacy {
@@ -61,11 +79,11 @@ impl Privacy {
 
 /// One listing of every kind of device, each of which can fail on its own.
 pub struct Listing {
-	pub cameras: Result<Vec<Pick>, String>,
-	pub displays: Result<Vec<Pick>, String>,
-	pub windows: Result<Vec<Pick>, String>,
+	pub cameras: Picks,
+	pub displays: Picks,
+	pub windows: Picks,
 	/// Microphones and other inputs, plus system audio where it can be captured.
-	pub audio: Result<Vec<Pick>, String>,
+	pub audio: Picks,
 	/// What macOS withholds: a camera or microphone the user refused, listed
 	/// all the same, and Screen Recording until it is allowed, without which
 	/// displays and windows are not listed.
@@ -74,8 +92,8 @@ pub struct Listing {
 
 /// List every kind of device, logging what each listing found.
 pub async fn list() -> Listing {
-	fn found(devices: &Result<Vec<Pick>, String>) -> Result<usize, &str> {
-		devices.as_ref().map(Vec::len).map_err(String::as_str)
+	fn found(devices: &Picks) -> Result<usize, &str> {
+		devices.as_ref().map(Vec::len).map_err(|error| error.message.as_str())
 	}
 
 	let listing = find().await;
@@ -132,15 +150,15 @@ pub fn blocked() -> Vec<Privacy> {
 }
 
 #[cfg(feature = "capture")]
-fn picks<T>(result: Result<Vec<T>, impl std::fmt::Display>, pick: impl Fn(T) -> Pick) -> Result<Vec<Pick>, String> {
+fn picks<T>(result: Result<Vec<T>, impl std::fmt::Display>, pick: impl Fn(T) -> Pick) -> Picks {
 	result
 		.map(|devices| devices.into_iter().map(pick).collect())
-		.map_err(|err| err.to_string())
+		.map_err(|err| Error::retryable(err.to_string()))
 }
 
 /// The displays, then the windows, unless `blocked` withholds them.
 #[cfg(feature = "capture")]
-async fn screens(blocked: &[Privacy]) -> (Result<Vec<Pick>, String>, Result<Vec<Pick>, String>) {
+async fn screens(blocked: &[Privacy]) -> (Picks, Picks) {
 	// Where the system's picker is the only way, it is the only choice, never
 	// beside a list this desktop cannot capture.
 	if system_picker() {
@@ -151,7 +169,7 @@ async fn screens(blocked: &[Privacy]) -> (Result<Vec<Pick>, String>, Result<Vec<
 	}
 	// Listing them would itself have macOS ask, out of nowhere.
 	if blocked.contains(&Privacy::Screen) {
-		let blocked = || Err("macOS has not allowed Screen Recording".to_string());
+		let blocked = || Err(Error::retryable("macOS has not allowed Screen Recording"));
 		return (blocked(), blocked());
 	}
 	(
@@ -248,7 +266,12 @@ pub fn picker(source: Source) -> Pick {
 
 #[cfg(not(feature = "capture"))]
 async fn find() -> Listing {
-	let unsupported = || Err("this build cannot capture; rebuild with `--features capture`".to_string());
+	let unsupported = || {
+		Err(Error {
+			message: "This installation cannot capture cameras, screens, windows, or microphones.".into(),
+			retryable: false,
+		})
+	};
 	Listing {
 		cameras: unsupported(),
 		displays: unsupported(),

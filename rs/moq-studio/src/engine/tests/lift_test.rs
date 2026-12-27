@@ -19,6 +19,7 @@ async fn a_refused_encoder_returns_every_grant() {
 		relays: vec![relay],
 		broadcast: "studio".into(),
 		on_demand: false,
+		outputs: Vec::new(),
 	};
 	let err = engine.go_live(destination).await.expect_err("no free sessions");
 	assert!(
@@ -86,7 +87,7 @@ async fn a_failed_lift_takes_back_video_and_audio() {
 			gpu: gpu.clone(),
 			catalog: catalog.clone(),
 			broadcast: broadcast.clone(),
-			record: false,
+			purpose: Purpose::Published,
 			bandwidth: bandwidth.clone(),
 			on_demand: false,
 			live: true,
