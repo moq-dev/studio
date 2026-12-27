@@ -3996,7 +3996,7 @@ mod tests {
 		viewer.sees(RED).await;
 		// The tone peaks near 0.1 (-20 dBFS).
 		viewer.hears(Duration::ZERO, Duration::ZERO, 0.05).await;
-		assert_eq!(engine.stats.sessions.open(), 2, "one full size each");
+		assert_eq!(engine.stats.sessions.open(), 3, "the private, live and portrait encoders");
 		assert!(engine.stats.portrait().is_some());
 
 		let (mut track, first) = served(&broadcast, &video).await;
@@ -4016,7 +4016,7 @@ mod tests {
 		})
 		.await
 		.expect("the portrait renditions end");
-		assert_eq!(engine.stats.sessions.open(), 1, "its session given back");
+		assert_eq!(engine.stats.sessions.open(), 2, "the private and live encoders remain");
 		assert!(engine.stats.portrait().is_none());
 		let stopping = engine.clone();
 		tokio::task::spawn_blocking(move || stopping.stop()).await.unwrap();

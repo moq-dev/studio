@@ -554,6 +554,9 @@ impl Engine {
 			private.set_forced(false);
 			self.stats.grants.lock().unwrap().remove(&audio_track);
 			main.end().join();
+			if self.is_stopped() {
+				return Err(anyhow::anyhow!(QUITTING));
+			}
 			return Err(err).context("cannot attach the live program track");
 		}
 		self.stats
