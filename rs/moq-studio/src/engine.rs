@@ -2148,6 +2148,10 @@ impl Probe {
 			let mut config = moq_video::encode::Config::new(size.width, size.height, framerate);
 			config.bitrate = Some(ladder::ceiling(size, framerate));
 			config.backend = kind.clone();
+			// The canvas is sRGB, so keep its BT.709 primaries and matrix when a
+			// half-size rung crosses moq-video's standard-definition inference
+			// boundary at 576 lines.
+			config.color = Some(moq_video::Color::BT709);
 			let probed = Exporter::new(&gpu.device, &gpu.queue, &config)
 				.await
 				.with_context(|| format!("cannot encode a {}x{} canvas", size.width, size.height));
@@ -2877,6 +2881,9 @@ mod tests {
 	use moq_net::origin::RouteKind;
 
 	use super::*;
+
+	#[path = "color_test.rs"]
+	mod color_test;
 
 	/// Bounds each step, so a stall fails rather than hangs.
 	const TIMEOUT: Duration = Duration::from_secs(30);

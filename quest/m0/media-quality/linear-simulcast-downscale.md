@@ -60,5 +60,4 @@ Validation: `just ci` and `just render-sw` pass.
 
 ## Related
 
-- [Keep BT.709 color space consistent across all simulcast ladder rungs](/quest/m0/media-quality/simulcast-bt709-color.md) - eliminates the BT.601/BT.709 hue shift on the same half-size rung
 - [Single-submit fused compositor, downscale, and simulcast export pipeline](/quest/m1/perf/single-submit-export-pipeline.md) - also updates `rs/moq-scene/src/scale.rs` to record into a caller `CommandEncoder`

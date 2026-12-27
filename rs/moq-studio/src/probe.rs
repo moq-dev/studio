@@ -132,7 +132,10 @@ impl Lane {
 	/// Open the exporter the program would for `canvas`, which settles its
 	/// encoder; the encode session opens on the burst's first frame.
 	async fn open(gpu: &engine::Gpu, canvas: Canvas) -> anyhow::Result<Self> {
-		let config = moq_video::encode::Config::new(canvas.width, canvas.height, canvas.framerate());
+		let mut config = moq_video::encode::Config::new(canvas.width, canvas.height, canvas.framerate());
+		// The studio canvas is sRGB, so the timing check must use the same
+		// BT.709 conversion as the program encoder at every canvas height.
+		config.color = Some(moq_video::Color::BT709);
 		let (exporter, config, rendition) = moq_video::render::export::Exporter::new(&gpu.device, &gpu.queue, &config)
 			.await
 			.with_context(|| format!("cannot encode {}", describe(canvas)))?;
