@@ -87,7 +87,8 @@ moq-json = { workspace = true }
 moq-mux = { workspace = true }
 moq-net = { workspace = true }
 moq-scene = { workspace = true }
-moq-tokio = { workspace = true }
+# `--log-format json`, which its flags offer whether or not this is on.
+moq-tokio = { workspace = true, features = ["json"] }
 moq-video = { workspace = true }
 # A picture pasted from the clipboard, kept as a file beside the show.
 png = "0.18"

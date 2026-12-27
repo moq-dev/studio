@@ -113,8 +113,9 @@ studio.
   and granted to, the app that launched it, such as your terminal. Display,
   window, and system-audio sources need the last, granted in System Settings >
   Privacy & Security.
-- The `--connect-*`, `--quic-*`, and `--log-level` flags are
+- The `--connect-*`, `--quic-*`, `--log-level`, and `--log-format` flags are
   [moq-cli's](https://doc.moq.dev/bin/cli). See `moq-studio --help`.
+  `--log-format json` writes one JSON object per log line, for scripts.
   Studio warns about unrecognized `MOQ_*` variable names and keeps starting,
   so it can share a shell with `moq-relay`.
 - `moq-studio --control <socket>` lets a script or an AI agent drive the
