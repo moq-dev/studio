@@ -7,7 +7,7 @@
 //! each broadcast source from the relays.
 //!
 //! Threads:
-//! - **program** draws preview, program and the recorded scene once per
+//! - **program** draws the off-air stage, program and the recorded scene once per
 //!   canvas frame and hands each to each rendition's encoder its gate lets
 //!   encode, scaled to the rendition and stamped with the program clock.
 //! - **audio** advances the audio bus, and with it each audio scene's mix, on
@@ -101,7 +101,7 @@ impl Gpu {
 		})
 	}
 
-	/// egui's renderer on this device, so the window's preview and program
+	/// egui's renderer on this device, so the window's off-air stage and program
 	/// reach the screen without leaving the GPU.
 	pub fn egui(&self) -> eframe::egui_wgpu::WgpuConfiguration {
 		eframe::egui_wgpu::WgpuConfiguration {
@@ -244,7 +244,7 @@ impl State {
 
 	/// Make `collection` the one drawn, once the compositor fits its canvas,
 	/// by the changes that made `renames`, oldest first. Any scene it lacks is
-	/// dropped from preview and program. Refuse one that lacks a scene on air.
+	/// dropped from off air and program. Refuse one that lacks a scene on air.
 	fn adopt(
 		&mut self,
 		collection: Collection,
@@ -256,8 +256,6 @@ impl State {
 		self.collection = collection;
 		self.renamed
 			.extend(renames.into_iter().filter(|renames| !renames.is_empty()));
-		// A removed scene may have been the one open off air.
-		self.preview_off_air();
 		Ok(())
 	}
 
@@ -319,14 +317,13 @@ impl State {
 			.collect()
 	}
 
-	/// Put the preview on program at once; see [`Compositor::cut`].
-	pub fn cut(&mut self) -> anyhow::Result<()> {
-		self.compositor.cut(&self.collection)?;
+	/// Put `scene` on program at once; see [`Compositor::cut`].
+	pub fn cut(&mut self, scene: Option<SceneId>) -> anyhow::Result<()> {
+		self.compositor.cut(&self.collection, scene)?;
 		#[cfg(test)]
 		{
 			self.takes += 1;
 		}
-		self.preview_off_air();
 		Ok(())
 	}
 
@@ -336,15 +333,19 @@ impl State {
 		self.compositor.end_transition();
 	}
 
-	/// Take the preview to program by `transition`, starting at `now`; see
+	/// Take `scene` to program by `transition`, starting at `now`; see
 	/// [`Compositor::transition`].
-	pub fn transition(&mut self, transition: moq_scene::Transition, now: Instant) -> anyhow::Result<()> {
-		self.compositor.transition(&self.collection, transition, now)?;
+	pub fn transition(
+		&mut self,
+		scene: Option<SceneId>,
+		transition: moq_scene::Transition,
+		now: Instant,
+	) -> anyhow::Result<()> {
+		self.compositor.transition(&self.collection, scene, transition, now)?;
 		#[cfg(test)]
 		{
 			self.takes += 1;
 		}
-		self.preview_off_air();
 		Ok(())
 	}
 
@@ -360,21 +361,13 @@ impl State {
 			return Ok(());
 		}
 		self.collection.takes(scene)?;
-		let previewed = self.compositor.preview_scene();
-		self.compositor.set_preview(Some(scene));
 		let transition = self.collection.transition.clone();
-		if let Err(err) = self.transition(transition, now) {
-			self.compositor.set_preview(previewed);
-			return Err(err);
-		}
-		Ok(())
+		self.transition(Some(scene), transition, now)
 	}
 
-	/// The scene open for editing off air, if one is: the one in preview,
-	/// unless it is the one on program.
+	/// The scene open for editing off air, if one is.
 	pub fn off_air(&self) -> Option<SceneId> {
-		let preview = self.compositor.preview_scene()?;
-		(self.compositor.program_scene() != Some(preview)).then_some(preview)
+		self.compositor.off_air()
 	}
 
 	/// Open `scene` for editing off air, even one that cannot go on program.
@@ -382,10 +375,7 @@ impl State {
 	/// [back to live](Self::back_to_live).
 	pub fn open_off_air(&mut self, scene: SceneId) -> anyhow::Result<()> {
 		anyhow::ensure!(self.collection.scene_by_id(scene).is_some(), "the scene is gone");
-		if self.compositor.preview_scene() != Some(scene) {
-			self.compositor.set_preview(Some(scene));
-		}
-		self.preview_off_air();
+		self.compositor.set_off_air(Some(scene));
 		Ok(())
 	}
 
@@ -418,18 +408,7 @@ impl State {
 
 	/// Leave no scene open off air, back to editing the one on program.
 	pub fn back_to_live(&mut self) {
-		if self.off_air().is_some() {
-			self.compositor.set_preview(self.compositor.program_scene());
-		}
-		self.preview_off_air();
-	}
-
-	/// Draw the preview while a scene is open off air, which the window shows,
-	/// and not otherwise. Called on every change to which is, so a scene just
-	/// opened is drawn from the next render and never shows the one before,
-	/// and a take from a hotkey while the window is hidden stops drawing it.
-	fn preview_off_air(&mut self) {
-		self.compositor.set_previewing(self.off_air().is_some());
+		self.compositor.set_off_air(None);
 	}
 
 	/// The scene a saved name, such as a hotkey's, calls `scene`, following
@@ -474,10 +453,7 @@ impl State {
 				done.push(format!("`{name}` is on program"));
 			}
 			Some((safe, name)) => {
-				let previewed = self.compositor.preview_scene();
-				self.compositor.set_preview(Some(safe));
-				if let Err(err) = self.cut() {
-					self.compositor.set_preview(previewed);
+				if let Err(err) = self.cut(Some(safe)) {
 					anyhow::bail!("{}, but cannot cut to `{name}`: {err:#}", done.join(", "));
 				}
 				done.push(format!("cut to `{name}`"));
@@ -990,15 +966,12 @@ impl Engine {
 		});
 		let mut compositor = Compositor::new(&gpu.device, &gpu.queue, collection.canvas)?;
 		compositor.fit(&collection)?;
-		// The first scene that can go on program starts there, and in preview.
+		// The first scene that can go on program starts there.
 		let first = collection
 			.scenes
 			.iter()
 			.find(|scene| collection.takes(scene.id).is_ok());
-		compositor.set_preview(first.map(|scene| scene.id));
-		compositor.cut(&collection)?;
-		// No scene is open off air, so nothing shows the preview.
-		compositor.set_previewing(false);
+		compositor.cut(&collection, first.map(|scene| scene.id))?;
 
 		let epoch = program.epoch;
 		let engine = Arc::new(Self {
@@ -3611,6 +3584,13 @@ pub(crate) mod tests {
 			let takes = state.takes;
 			assert_eq!(state.off_air(), None);
 
+			// Panic without a safe scene leaves an off-air edit staged.
+			state.open_off_air(guest).unwrap();
+			let said = state.panic(&[]).unwrap();
+			assert!(said.ends_with("no scene is marked safe to cut to"));
+			assert_eq!(state.off_air(), Some(guest));
+			state.back_to_live();
+
 			state.open_off_air(guest).unwrap();
 			assert_eq!(state.off_air(), Some(guest));
 			assert_eq!(state.compositor.program_scene(), Some(live), "still on air");
@@ -4352,8 +4332,7 @@ pub(crate) mod tests {
 				.unwrap();
 			state.commit(draft, None).unwrap();
 			let cut = state.named("Cut").unwrap();
-			state.compositor.set_preview(Some(cut));
-			state.cut().unwrap();
+			state.cut(Some(cut)).unwrap();
 		}
 		// Both show the cut from the same frame: neither shows red where the
 		// other shows green. An encoder still busy with the frame before

@@ -30,7 +30,7 @@ pub struct Collection {
 	/// at its [portrait](Item::portrait) place. Only a landscape canvas turns.
 	#[serde(default, skip_serializing_if = "is_false")]
 	pub portrait: bool,
-	/// How the preview is taken to program, short of a cut.
+	/// How a scene is taken to program, short of a cut.
 	#[serde(default)]
 	pub transition: Transition,
 	/// Every source, by its unique name. Scenes refer to sources by that name,
@@ -54,7 +54,7 @@ pub struct Collection {
 	#[serde(default = "AudioScene::defaults", skip_serializing_if = "AudioScene::are_default")]
 	pub audio_scenes: Vec<AudioScene>,
 	/// The top layer: items drawn over whichever scene is on program, and in
-	/// preview, back to front, so they stay on
+	/// the off-air stage, back to front, so they stay on
 	/// across scene switches (a downstream keyer). They do not fade with a
 	/// transition.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -623,7 +623,7 @@ impl Default for Canvas {
 	}
 }
 
-/// How the program changes when the preview is taken to it, short of a cut.
+/// How the program changes when a scene is taken to it, short of a cut.
 ///
 /// A fade runs at an even pace; the slide and wipe ease in and out, so
 /// motion starts and lands gently. One that takes no time is a cut.

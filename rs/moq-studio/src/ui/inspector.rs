@@ -722,8 +722,7 @@ fn remove_scene(state: &mut State, index: usize) -> anyhow::Result<()> {
 				}
 			};
 			state.collection().takes(next)?;
-			state.compositor.set_preview(Some(next));
-			state.cut()?;
+			state.cut(Some(next))?;
 		}
 	}
 	edit(state, format!("Remove scene `{name}`"), None, |draft| {
