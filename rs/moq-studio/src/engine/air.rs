@@ -223,13 +223,12 @@ impl Shared {
 		}
 		if let Some(control) = self.private.control()
 			&& control.generation != self.control.generation
+			&& let Err(err) = self.rollover(control)
 		{
-			if let Err(err) = self.rollover(control) {
-				tracing::warn!(%err, "cannot attach the resized live program track");
-				self.private.set_forced(false);
-				self.active = false;
-				return;
-			}
+			tracing::warn!(%err, "cannot attach the resized live program track");
+			self.private.set_forced(false);
+			self.active = false;
+			return;
 		}
 		// A live full-size output is an additional subscriber of the private
 		// encoder. On-demand destinations should open it only for a viewer. A

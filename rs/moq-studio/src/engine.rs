@@ -410,11 +410,6 @@ impl State {
 		self.compositor.set_off_air(None);
 	}
 
-	/// Draw the preview while a scene is open off air, which the window shows,
-	/// and not otherwise. Called on every change to which is, so a scene just
-	/// opened is drawn from the next render and never shows the one before,
-	/// and a take from a hotkey while the window is hidden stops drawing it.
-
 	/// The scene a saved name, such as a hotkey's, calls `scene`, following
 	/// any rename the window has yet to move a key through.
 	pub fn named(&self, scene: &str) -> anyhow::Result<SceneId> {
