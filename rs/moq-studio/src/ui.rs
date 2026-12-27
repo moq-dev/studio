@@ -374,7 +374,7 @@ impl Studio {
 	/// What `--control` reports of the studio: the page, what is on program
 	/// and open off air, the selected layer, each source's status and level, whether
 	/// it is on air or recording, and the show's whole scene document.
-	#[cfg(any(unix, test))]
+	#[cfg(any(unix, all(test, not(feature = "capture"))))]
 	pub fn describe(&self) -> serde_json::Value {
 		let panels = &self.panels;
 		let state = panels.engine.state.lock().unwrap();
