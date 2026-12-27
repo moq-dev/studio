@@ -2423,7 +2423,7 @@ impl Devices {
 			return;
 		}
 		if let Err(err) = self.refresh(runtime, ask) {
-			let failed = || Err(format!("cannot list devices: {err}"));
+			let failed = || Err(devices::Error::retryable(format!("cannot list devices: {err}")));
 			self.listing = Some(Listing {
 				cameras: failed(),
 				displays: failed(),
@@ -2441,7 +2441,7 @@ mod tests {
 
 	/// A listing of a Mac withholding `blocked`, kept as a test's own.
 	fn withholding(blocked: Vec<Privacy>) -> Devices {
-		let withheld = || Err("withheld".to_string());
+		let withheld = || Err(devices::Error::retryable("withheld"));
 		Devices {
 			listing: Some(Listing {
 				cameras: Ok(Vec::new()),

@@ -233,7 +233,7 @@ impl Panels {
 		let mut heard = soloing.as_ref().is_some_and(|(solo, _)| solo == name);
 		let note = match mix::MONITOR {
 			true => "Hear it alone on the Listen output, in place of anything else Listen plays",
-			false => "Needs a build with the `capture` feature",
+			false => mix::NO_MONITOR,
 		};
 		let toggle = ui
 			.add_enabled(

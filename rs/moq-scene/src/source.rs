@@ -981,7 +981,7 @@ impl Driver {
 			Source::Microphone { id } => return self.listen(Audio::Microphone(id.clone()), listing).await,
 			Source::SystemAudio if cfg!(all(target_os = "linux", not(feature = "pipewire"))) => {
 				return Err(Error::Unsupported(
-					"system audio on Linux needs PipeWire, which this build does not include".into(),
+					"System audio on Linux needs PipeWire, which is not included in this installation.".into(),
 				));
 			}
 			Source::SystemAudio => return self.listen(Audio::System, listing).await,
@@ -1029,7 +1029,7 @@ impl Driver {
 	#[cfg(all(feature = "capture", not(all(target_os = "linux", feature = "pipewire"))))]
 	async fn picked(&self, _: &Source, _: Option<&Listing>) -> Result<(), Error> {
 		Err(Error::Unsupported(
-			"the system's screen-sharing picker needs Linux and the `pipewire` feature".into(),
+			"The system's screen-sharing picker needs Linux and PipeWire.".into(),
 		))
 	}
 
@@ -1175,7 +1175,7 @@ impl Driver {
 	#[cfg(not(feature = "capture"))]
 	async fn device(&self, _: &Source, _: Option<&Listing>) -> Result<(), Error> {
 		Err(Error::Unsupported(
-			"this build cannot capture devices (enable the `capture` feature)".into(),
+			"This installation cannot capture cameras, screens, windows, or microphones.".into(),
 		))
 	}
 
@@ -1184,9 +1184,7 @@ impl Driver {
 	#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
 	async fn browser(&self, url: &str, width: u32, height: u32) -> Result<(), Error> {
 		let Some(helper) = &self.context.browser else {
-			return Err(Error::Unsupported(
-				"this build cannot render web pages (enable the `cef` feature)".into(),
-			));
+			return Err(Error::Unsupported(crate::browser::NO_BROWSER.into()));
 		};
 		let page = self.page.as_ref().expect("browser sources have a page");
 		let bus = self.context.bus.config().clone();
@@ -2613,7 +2611,7 @@ mod tests {
 			assert_eq!(
 				sources.get("music").unwrap().status(),
 				Status::Failed(
-					"unsupported source: system audio on Linux needs PipeWire, which this build does not include"
+					"unsupported source: System audio on Linux needs PipeWire, which is not included in this installation."
 						.into()
 				)
 			);
@@ -3296,6 +3294,7 @@ mod tests {
 				panic!("a page without a helper fails");
 			};
 			assert!(reason.contains("web pages") || reason.contains("Linux"), "{reason}");
+			assert!(!reason.contains("feature"), "{reason}");
 			assert!(chat.page().is_some_and(|page| page.paint().is_none()));
 			assert!(chat.strip().is_some(), "a page feeds the bus");
 
@@ -3394,6 +3393,7 @@ mod tests {
 					panic!("{name} cannot capture");
 				};
 				assert!(reason.contains("capture"), "{reason}");
+				assert!(!reason.contains("feature"), "{reason}");
 			}
 		})
 		.await;

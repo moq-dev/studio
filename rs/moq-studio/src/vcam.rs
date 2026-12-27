@@ -12,6 +12,8 @@
 //! camera, and the `vcam` thread waits for the copy and hands the pixels to
 //! the backend.
 
+#[cfg(target_os = "linux")]
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::time::Duration;
@@ -28,6 +30,9 @@ mod pipewire;
 mod test;
 #[cfg(target_os = "linux")]
 mod v4l2;
+
+/// Whether this build can publish the program as a system camera.
+pub const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 
 /// The program as a camera other apps can open.
 ///
@@ -339,23 +344,32 @@ fn backend(
 			let id = node.id();
 			return Ok((Box::new(node), "PipeWire".to_string(), id));
 		}
-		Err(err) => {
-			tracing::warn!(err = %format!("{err:#}"), "no PipeWire camera, trying v4l2loopback");
-			format!("{err:#}")
-		}
+		Err(err) => err,
 	};
 	#[cfg(not(feature = "pipewire"))]
-	let pipewire = "this build has no `pipewire` feature".to_string();
+	let pipewire = anyhow::anyhow!("this installation does not include PipeWire support");
 
-	match v4l2::Loopback::open(size, framerate) {
-		Ok(loopback) => {
-			let path = loopback.name();
-			// The kernel keeps no count of readers to wait for.
-			shared.reading.store(true, Ordering::Relaxed);
-			Ok((Box::new(loopback), path.clone(), path))
-		}
-		Err(err) => anyhow::bail!("no virtual camera. PipeWire: {pipewire}. v4l2loopback: {err:#}"),
+	let loopback = after_pipewire(Path::new("/.flatpak-info").exists(), pipewire, || {
+		v4l2::Loopback::open(size, framerate)
+	})?;
+	let path = loopback.name();
+	// The kernel keeps no count of readers to wait for.
+	shared.reading.store(true, Ordering::Relaxed);
+	Ok((Box::new(loopback), path.clone(), path))
+}
+
+/// Flatpak has no access to loopback devices. Keep the original cause in both cases.
+#[cfg(any(target_os = "linux", test))]
+fn after_pipewire<T>(
+	flatpak: bool,
+	error: anyhow::Error,
+	loopback: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+	if flatpak {
+		return Err(error.context("the Flatpak virtual camera needs PipeWire"));
 	}
+	tracing::warn!(err = %format!("{error:#}"), "no PipeWire camera, trying v4l2loopback");
+	loopback().with_context(|| format!("no virtual camera. PipeWire: {error:#}. v4l2loopback"))
 }
 
 #[cfg(target_os = "macos")]

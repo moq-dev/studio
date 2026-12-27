@@ -733,7 +733,7 @@ impl Panels {
 		}
 		let note = match mix::MONITOR {
 			true => "Play this audio scene on the output picked under its name; use headphones",
-			false => "Needs a build with the `capture` feature",
+			false => mix::NO_MONITOR,
 		};
 		let heard = board.heard(name);
 		let says = if heard {

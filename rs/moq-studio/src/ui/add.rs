@@ -1830,10 +1830,9 @@ fn looking(ui: &mut Ui) {
 
 /// Why a kind of device cannot be listed, and the way to list it again once
 /// that is fixed.
-fn unavailable(ui: &mut Ui, err: &str) -> Option<Asked> {
-	// A missing build feature is not fixed by asking again.
-	let again = (!err.contains("--features")).then(|| kit::button(ui.ctx(), Icon::Reload, "Try again"));
-	notice(ui, err, 110.0, again).then_some(Asked::Retry)
+fn unavailable(ui: &mut Ui, err: &devices::Error) -> Option<Asked> {
+	let again = err.retryable.then(|| kit::button(ui.ctx(), Icon::Reload, "Try again"));
+	notice(ui, &err.message, 110.0, again).then_some(Asked::Retry)
 }
 
 /// Why macOS withholds `privacy`, and the button that gets it back.
@@ -2192,6 +2191,28 @@ async fn peaks(
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn add_offers_retry_only_when_listing_can_recover() {
+		use egui_kittest::kittest::Queryable;
+		for retryable in [false, true] {
+			let error = devices::Error {
+				message: "Cannot list devices".into(),
+				retryable,
+			};
+			let mut ready = false;
+			let mut harness = egui_kittest::Harness::new_ui(|ui| {
+				if !std::mem::replace(&mut ready, true) {
+					kit::install(ui.ctx());
+					return;
+				}
+				unavailable(ui, &error);
+			});
+			harness.run();
+			harness.get_by_label(&error.message);
+			assert_eq!(harness.query_by_label("Try again").is_some(), retryable);
+		}
+	}
 
 	const SHOW: &str = r##"
 version = 1

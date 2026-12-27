@@ -1161,7 +1161,7 @@ impl Panels {
 		let heard = listening.as_ref().is_some_and(|(heard, _)| heard == stream);
 		let note = match mix::MONITOR {
 			true => "Play the stream's sound to the speakers; use headphones",
-			false => "Needs a build with the `capture` feature",
+			false => mix::NO_MONITOR,
 		};
 		let name = if heard {
 			"Stop listening"

@@ -1500,11 +1500,12 @@ impl Panels {
 				camera.sent,
 				camera.dropped,
 			),
+			None if !crate::vcam::SUPPORTED => "Virtual camera output is unavailable on this platform.".to_string(),
 			None => "Shows the program as a camera that video-call apps can pick.".to_string(),
 		};
 		let mut toggled = false;
 		row(ui, "Virtual camera", &help, |ui| {
-			toggled = ui.add(kit::Toggle::new(&mut on)).changed();
+			toggled = camera_toggle(ui, &mut on).changed();
 		});
 		if let Some(error) = camera.as_ref().and_then(|camera| camera.error.as_ref()) {
 			ui.label(RichText::new(error).font(kit::ui(12.0)).color(kit::ERR));
@@ -1515,6 +1516,10 @@ impl Panels {
 			self.report(result.map(|()| message));
 		}
 	}
+}
+
+fn camera_toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
+	ui.add_enabled(crate::vcam::SUPPORTED, kit::Toggle::new(on))
 }
 
 /// A line across the pane, above the next row.
@@ -1818,6 +1823,23 @@ fn upload(canvas: Canvas, both: bool) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn virtual_camera_toggle_matches_platform_support() {
+		use egui_kittest::kittest::{NodeT, Queryable};
+		let mut harness = egui_kittest::Harness::new_ui_state(
+			|ui, on| {
+				camera_toggle(ui, on);
+			},
+			false,
+		);
+		let toggle = harness.get_by_role(egui::accesskit::Role::CheckBox);
+		let supported = cfg!(any(target_os = "linux", target_os = "macos"));
+		assert_eq!(toggle.accesskit_node().is_disabled(), !supported);
+		toggle.click();
+		harness.step();
+		assert_eq!(*harness.state(), supported);
+	}
 
 	/// A lifetime the file sets to the default is no edit, so opening the
 	/// pane never rewrites the file, while picking another still saves.

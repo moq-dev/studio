@@ -49,6 +49,8 @@ enum Open {
 	Kit { sheet: bool, scale: f32 },
 	/// The page a show opens from, waiting for another studio to close it.
 	Held,
+	/// The fatal error screen shown when a named show cannot open.
+	Failed { error: &'static str },
 }
 
 /// Where a view turns the studio.
@@ -445,6 +447,8 @@ views! {
 	history: Still, on_show(View::History);
 	/// A second launch, waiting for the first to close the show.
 	held: Still, Open::Held;
+	/// A show-open failure remains visible with its error, Copy error, and Quit.
+	startup_error: Still, Open::Failed { error: "cannot open show.toml: the scene file is not valid" };
 	/// An edit that cannot be saved, as the scene file changed outside the
 	/// studio: why, and how to keep it, over the page.
 	unsaved: Still, on_show(View::Unsaved);
@@ -887,10 +891,17 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		return gallery(runtime.block_on(gpu.render_state()).unwrap(), sheet, scale);
 	}
 	if let Open::Held = open {
-		return waiting(runtime.block_on(gpu.render_state()).unwrap());
+		return launch_screen(runtime.block_on(gpu.render_state()).unwrap(), |ui| {
+			crate::draw_opening(ui, "My Show", true)
+		});
+	}
+	if let Open::Failed { error } = open {
+		return launch_screen(runtime.block_on(gpu.render_state()).unwrap(), |ui| {
+			crate::draw_failure(ui, error)
+		});
 	}
 	let app = match open {
-		Open::Kit { .. } | Open::Held => unreachable!("drawn without an engine"),
+		Open::Kit { .. } | Open::Held | Open::Failed { .. } => unreachable!("drawn without an engine"),
 		Open::Studio { show, view, relay, .. } => {
 			let mut text = match view {
 				View::FirstLaunch
@@ -1488,8 +1499,8 @@ fn gallery(render: egui_wgpu::RenderState, sheet: bool, scale: f32) -> image::Rg
 	harness.render().unwrap()
 }
 
-/// Draw the page a show opens from, waiting for another studio to close it.
-fn waiting(render: egui_wgpu::RenderState) -> image::RgbaImage {
+/// Draw a launch screen without starting a show.
+fn launch_screen(render: egui_wgpu::RenderState, draw: impl Fn(&mut egui::Ui)) -> image::RgbaImage {
 	let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render);
 	let mut installed = false;
 	let mut harness = Harness::builder().with_size(SIZE).renderer(renderer).build_ui(|ui| {
@@ -1498,7 +1509,7 @@ fn waiting(render: egui_wgpu::RenderState) -> image::RgbaImage {
 			crate::kit::install(ui.ctx());
 			return;
 		}
-		crate::draw_opening(ui, "My Show", true);
+		draw(ui);
 	});
 	harness.run_steps(4);
 	harness.render().unwrap()
@@ -1650,8 +1661,8 @@ pub(crate) fn first_devices() -> devices::Listing {
 /// The devices of a first launch whose camera and screen listings failed.
 fn failed_devices() -> devices::Listing {
 	devices::Listing {
-		cameras: Err("Camera access was denied".into()),
-		displays: Err("The screen-sharing portal did not respond".into()),
+		cameras: Err(devices::Error::retryable("Camera access was denied")),
+		displays: Err(devices::Error::retryable("The screen-sharing portal did not respond")),
 		windows: Ok(Vec::new()),
 		audio: Ok(Vec::new()),
 		blocked: Vec::new(),
@@ -1661,7 +1672,7 @@ fn failed_devices() -> devices::Listing {
 /// The devices of a Mac whose user has not allowed Screen Recording and
 /// refused the microphone.
 fn withheld_devices() -> devices::Listing {
-	let withheld = || Err("macOS has not allowed Screen Recording".to_string());
+	let withheld = || Err(devices::Error::retryable("macOS has not allowed Screen Recording"));
 	let pick = |name: &str, source| devices::Pick {
 		name: name.into(),
 		source,

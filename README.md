@@ -188,15 +188,21 @@ a recording, and letting go of its relays, sources, and keys) before opening
 the next, so they are dimmed while the stream is on air or going on or off:
 end the stream first, or while a copy is being written. A show that cannot be
 saved, because its scene file changed outside the studio, stays open and says
-so, and one that cannot open brings back the show you left, saying why. A
-renamed show that cannot open keeps its new name, and a new show opens in its
-place, saying why. The list is yours, kept with the app's settings rather than
-beside any show.
+so, and one that cannot open brings back the show you left, saying why. If no
+show can be opened, Studio keeps the window open with the full error and
+**Copy error** and **Quit** buttons. A renamed show that cannot open keeps its
+new name, and a new show opens in its place, saying why. The list is yours,
+kept with the app's settings rather than beside any show.
+
+When Studio cannot start before it has a window, macOS and Windows show the
+full error in a native alert when launched from their desktop. A terminal,
+redirected log, headless launch, or control client gets the error on stderr and
+never waits for an alert.
 
 Two studios can share a folder of shows, but only one at a time has a show
 open. A second one neither opens, writes, nor renames it, and says it is open
 in another window; launched with no show named, it waits for the last show to
-close there, then opens it, or closes if the show was renamed or deleted
+close there, then opens it, or shows an error if the show was renamed or deleted
 there. Each locks a `.<show file>.open` file beside the show
 while it has it open, which the system unlocks when the studio ends, even in a
 crash; the file itself stays, and needs no cleaning up. So Studio refuses to
@@ -1642,12 +1648,14 @@ apps may show slightly different colors. The sent count includes each picture on
 Studio hands it to the system camera. A full queue or a newer picture
 replacing an unread one counts as a drop.
 
-- **Linux** offers a PipeWire camera named "kixel.live Studio" with the
-  `pipewire` feature. Without PipeWire, Studio writes to the first
+- **Linux** offers a PipeWire camera named "kixel.live Studio" when PipeWire
+  support is installed. Without PipeWire, Studio writes to the first
   [v4l2loopback](https://github.com/v4l2loopback/v4l2loopback) device that
   accepts the canvas size, for apps that open `/dev/video*` directly.
   Loading the module needs root. To create one device, run
   `sudo modprobe v4l2loopback devices=1 exclusive_caps=1 card_label="kixel.live Studio"`.
+- **Flatpak** cannot access a kernel loopback device. It uses PipeWire for the
+  virtual camera and reports that requirement if PipeWire is unavailable.
 - **macOS:** a camera extension the app carries. The first time you turn a
   camera on, macOS asks you to allow it in System Settings > General > Login
   Items & Extensions > Camera Extensions, which needs the app in
@@ -1656,7 +1664,7 @@ replacing an unread one counts as a drop.
   newer app replaces the extension the first time you turn the camera on
   after updating. Only the app feeds the extension, so Studio run from a
   build outside the app has no virtual camera.
-- **Windows:** not available yet.
+- **Windows:** virtual camera output is not available yet.
 
 ## Driving the studio
 

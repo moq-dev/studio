@@ -1333,7 +1333,7 @@ fn keys(combo: &str) -> anyhow::Result<VecDeque<Frame>> {
 			other => anyhow::bail!("`{other}` is no modifier: ctrl, shift, alt, or cmd"),
 		}
 	}
-	let key = egui::Key::from_name(name).with_context(|| format!("egui names no key `{name}`"))?;
+	let key = egui::Key::from_name(name).with_context(|| format!("unknown key `{name}`"))?;
 	let (physical, name) = place(key)?;
 	let release = egui::Event::Key {
 		key,
@@ -1401,7 +1401,7 @@ fn place(key: egui::Key) -> anyhow::Result<(winit::keyboard::KeyCode, winit::key
 		}
 	};
 	let physical = serde_json::from_value(serde_json::Value::String(code))
-		.with_context(|| format!("no key sits where egui's {text} does"))?;
+		.with_context(|| format!("no physical key corresponds to {text}"))?;
 	Ok((physical, name))
 }
 
