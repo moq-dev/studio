@@ -130,23 +130,6 @@ impl Shelf {
 	}
 }
 
-/// Open `path`, a folder or a recording, as the system opens it: a folder in
-/// the file manager, a recording in the video player.
-pub fn open(path: &Path) -> anyhow::Result<()> {
-	let program = match () {
-		_ if cfg!(target_os = "macos") => "open",
-		_ if cfg!(windows) => "explorer",
-		_ => "xdg-open",
-	};
-	let mut child = std::process::Command::new(program)
-		.arg(path)
-		.spawn()
-		.map_err(|err| anyhow::anyhow!("cannot run {program} to open {}: {err}", path.display()))?;
-	// Reaped once it exits, so it leaves no zombie.
-	std::thread::spawn(move || child.wait());
-	Ok(())
-}
-
 /// List the files in `dir` named after the show called `name` as cards,
 /// reading the length of any file not in `lengths` or changed since.
 pub(crate) fn list(dir: &Path, name: &str, mut lengths: Lengths) -> (Listing, Lengths) {

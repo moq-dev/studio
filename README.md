@@ -39,6 +39,12 @@ cd studio
 cargo run --release -p moq-studio --features capture,openh264
 ```
 
+On Windows a release build opens no console window. From a terminal it still
+prints there, but the prompt returns before it exits: `start /wait moq-studio
+--help` waits in `cmd`, and `Start-Process -Wait -NoNewWindow moq-studio
+--help` in PowerShell. Ctrl+C in that terminal, or closing it, still ends the
+studio.
+
 - With no arguments, the window reopens the last show, or on
   [first launch](#first-launch) creates one in the app's storage, and opens
   straight into the studio. Name a show to open it instead:

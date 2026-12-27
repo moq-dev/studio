@@ -813,7 +813,7 @@ impl Panels {
 			});
 			ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
 				if ui.add(kit::button(ui.ctx(), Icon::Detach, "Open")).clicked() {
-					let result = crate::shelf::open(&dir);
+					let result = crate::open::open(&dir);
 					self.check(result);
 				}
 				let button = |ui: &mut Ui, name: &str, enabled: bool| {

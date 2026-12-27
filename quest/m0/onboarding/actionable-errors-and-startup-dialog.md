@@ -67,8 +67,7 @@ Implementation steps:
      Windows, show `rfd::MessageDialog` (already a direct dependency) when
      interactive GUI launch fails (suppressing dialogs whenever `--headless`,
      `--control`, `ctl`, or `std::io::stderr().is_terminal()` is active, noting
-     Windows release builds use `windows_subsystem = "windows"` per
-     [windows-manifest-paths-and-shell-open.md](/quest/m0/cross-platform/windows-manifest-paths-and-shell-open.md)).
+     Windows release builds use `windows_subsystem = "windows"`).
    - Always log the full error chain to stderr as before.
 2. **Replace Cargo-feature/crate jargon with plain-English copy and typed availability (`rs/moq-scene`, `rs/moq-studio`)**:
    - Replace user-facing `"--features ..."`, `"(enable the \`...\` feature)"`,
@@ -105,5 +104,4 @@ a native dialog without blocking headless/CLI runs.
 ## Related
 
 - [Windows virtual camera](/quest/m0/vcam/windows.md) - turns `vcam::SUPPORTED` on for Windows once implemented
-- [Embed Windows DPI manifest, GUI subsystem, and ShellExecuteW folder open](/quest/m0/cross-platform/windows-manifest-paths-and-shell-open.md) - sets `windows_subsystem = "windows"` on Windows release builds
 - [Make Quick Start honest across platforms and recoverable on failed sources](/quest/m0/onboarding/quick-start-and-platform-honesty.md) - uses the typed retryability from `devices`

@@ -255,9 +255,8 @@ pub(crate) fn fits(path: &Path) -> anyhow::Result<()> {
 	anyhow::ensure!(name + ADDED <= 255, "that name is too long");
 	// `std` opens a longer path, but `tempfile` renames through the plain one,
 	// which Windows holds to 260 UTF-16 units with its terminator unless it is
-	// verbatim (`\\?\`). The `longPathAware` manifest planned in
-	// quest/m0/cross-platform/windows-manifest-paths-and-shell-open.md may lift
-	// this, where the system allows long paths too.
+	// verbatim (`\\?\`). The `longPathAware` manifest lifts this only where the
+	// system allows long paths too, which is off by default.
 	#[cfg(windows)]
 	{
 		use std::os::windows::ffi::OsStrExt;

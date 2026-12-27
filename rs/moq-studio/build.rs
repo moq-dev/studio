@@ -2,6 +2,8 @@
 //! pixels the window's icon takes, and for a macOS target into the `.icns`
 //! the app bundle names. Packs the kit's Lucide icons into a texture atlas.
 //!
+//! For a Windows target, it embeds `moq-studio.manifest`.
+//!
 //! With `cef` on Linux, the binary loads `libcef.so` when it starts: from
 //! beside itself, where a package installs the CEF runtime, or else from
 //! `CEF_PATH` when the build has one, as the dev shell does. mbx cannot cache a
@@ -18,6 +20,7 @@ const ICON_SIZE: u32 = 256;
 
 fn main() {
 	icon();
+	manifest();
 	atlas();
 
 	println!("cargo::rerun-if-env-changed=CEF_PATH");
@@ -146,6 +149,19 @@ fn icon() {
 	if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
 		std::fs::write(out.join("live.kixel.studio.icns"), icns(&tree)).expect("cannot write the bundle icon");
 	}
+}
+
+/// Embeds the Windows application manifest, which sets DPI awareness before
+/// `main` opens the GPU. The linker does it, leaving the `.rc` resources free
+/// for others.
+fn manifest() {
+	if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+		return;
+	}
+	let source = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("moq-studio.manifest");
+	println!("cargo::rerun-if-changed={}", source.display());
+	println!("cargo::rustc-link-arg-bins=/MANIFEST:EMBED");
+	println!("cargo::rustc-link-arg-bins=/MANIFESTINPUT:{}", source.display());
 }
 
 /// The icon drawn into a square `size` pixels on an edge.

@@ -30,8 +30,7 @@ Non-goals:
 
 ## Plan
 
-One of the two remaining child quests is immediately implementable on `main`;
-system audio enablement waits on [Pin current moq](/quest/m0/pin-moq.md):
+The remaining child quest, system audio enablement, waits on
+[Pin current moq](/quest/m0/pin-moq.md):
 
-- [Embed Windows DPI manifest, GUI subsystem, and ShellExecuteW folder open](/quest/m0/cross-platform/windows-manifest-paths-and-shell-open.md)
 - [Enable Windows WASAPI and Linux PipeWire system audio in Studio](/quest/m0/cross-platform/enable-windows-linux-system-audio.md)

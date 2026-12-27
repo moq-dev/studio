@@ -185,12 +185,14 @@ objc2-system-extensions = "0.3"
 [target.'cfg(windows)'.dependencies]
 # Which virtual key the foreground window's layout puts on each key, so a
 # hotkey registers the key pressed, and whether the system asks apps to
-# reduce motion, for the effects, and the room left on the recordings folder's
-# disk.
+# reduce motion, for the effects, the room left on the recordings folder's
+# disk, opening that folder, and writing to the terminal it was started from.
 windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 # Relay tokens in the Windows Credential Manager. Without `search`, which the
@@ -214,6 +216,10 @@ moq-auth = { workspace = true, features = ["serve"] }
 moq-relay = { workspace = true, features = ["test-support"] }
 # A paused clock for tests that advance time.
 tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# What the embedded manifest sets.
+windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_UI_HiDpi"] }
 
 [lints]
 workspace = true

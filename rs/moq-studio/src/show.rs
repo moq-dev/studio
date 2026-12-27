@@ -555,9 +555,27 @@ pub fn follow(engine: &Engine, stream: &Stream) -> bool {
 mod tests {
 	use super::*;
 
+	/// Whether Windows lets this process use a plain path past `MAX_PATH`: its
+	/// manifest asks, and the system's `LongPathsEnabled` setting allows it.
+	#[cfg(windows)]
+	fn long_paths() -> bool {
+		#[link(name = "ntdll", kind = "raw-dylib")]
+		unsafe extern "system" {
+			fn RtlAreLongPathsEnabled() -> u8;
+		}
+		// SAFETY: it takes nothing and only reads the process's state.
+		unsafe { RtlAreLongPathsEnabled() != 0 }
+	}
+
+	#[cfg(not(windows))]
+	fn long_paths() -> bool {
+		false
+	}
+
 	/// The longest name a show takes can still be saved, whether the system
 	/// limits its name or, as Windows does, its whole path, and a longer one
-	/// is refused with nothing moved.
+	/// is refused with nothing moved. Where Windows allows long paths, that is
+	/// shorter than it has to be, so the show still saves where it does not.
 	#[test]
 	fn renames_to_no_name_too_long_to_save() {
 		let dir = tempfile::tempdir().unwrap();
@@ -587,7 +605,8 @@ mod tests {
 				save(&to).unwrap_or_else(|err| panic!("{length} of {letter} cannot be saved: {err}"));
 				if letter == "a" {
 					let longer = dir.join(format!("{}.toml", letter.repeat(length + 1)));
-					assert!(save(&longer).is_err(), "{length} is not the longest name");
+					let spare = long_paths() && dir != verbatim;
+					assert_eq!(save(&longer).is_ok(), spare, "one more than {length} of {letter}");
 				}
 			}
 		}

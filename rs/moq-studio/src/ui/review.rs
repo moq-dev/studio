@@ -1090,7 +1090,7 @@ impl Panels {
 				});
 		});
 		if let Some(path) = opened {
-			let result = shelf::open(&path);
+			let result = crate::open::open(&path);
 			self.check(result);
 		}
 		let open = ui.put(
@@ -1099,7 +1099,7 @@ impl Panels {
 		);
 		let open = open.on_hover_text(self.review.shelf.dir().display().to_string());
 		if open.clicked() {
-			let result = shelf::open(self.review.shelf.dir());
+			let result = crate::open::open(self.review.shelf.dir());
 			self.check(result);
 		}
 		if let Some(free) = listing.free {

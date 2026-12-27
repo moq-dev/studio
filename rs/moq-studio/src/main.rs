@@ -4,6 +4,10 @@
 //! The scenes, sources, and compositor live in `moq-scene`; this binary is the
 //! window around them and the program clock that publishes the result.
 
+// So Windows opens no console window beside the studio's. A debug build keeps
+// the console, and with it a shell that waits for it to exit.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +37,7 @@ mod ladder;
 mod markers;
 mod mix;
 mod mods;
+mod open;
 mod past;
 mod pointer;
 mod probe;
@@ -220,7 +225,38 @@ fn data_dir() -> Option<PathBuf> {
 	eframe::storage_dir("moq-studio")
 }
 
+/// Write to the terminal a release build was started from, since Windows gives
+/// it no console of its own. There is none when it was opened from Explorer.
+#[cfg(windows)]
+fn attach_console() {
+	use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType};
+	use windows_sys::Win32::System::Console::{
+		ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+		SetStdHandle,
+	};
+
+	let ids = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
+	// SAFETY: no call takes a pointer to our memory, and `GetFileType` refuses
+	// a handle that is not open. Nothing else runs yet to use the handles.
+	unsafe {
+		let given = ids.map(|id| GetStdHandle(id));
+		if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+			return;
+		}
+		// Attaching points all three at the terminal, even one that `cmd`
+		// redirected to a file.
+		for (id, handle) in ids.into_iter().zip(given) {
+			if GetFileType(handle) != FILE_TYPE_UNKNOWN {
+				SetStdHandle(id, handle);
+			}
+		}
+	}
+}
+
 fn main() -> anyhow::Result<ExitCode> {
+	#[cfg(windows)]
+	attach_console();
+
 	// A browser source's helper is this executable started again, as are
 	// CEF's subprocesses on Linux and Windows; on macOS they run from the
 	// bundle's helper apps.
@@ -1057,6 +1093,28 @@ fn run(
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// The manifest is embedded: Cargo links this test as it does the studio.
+	#[cfg(windows)]
+	#[test]
+	fn the_manifest_is_embedded() {
+		use windows_sys::Win32::Globalization::{CP_UTF8, GetACP};
+		use windows_sys::Win32::UI::HiDpi::{
+			AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetThreadDpiAwarenessContext,
+		};
+
+		// SAFETY: none takes a pointer to our memory.
+		unsafe {
+			assert_eq!(GetACP(), CP_UTF8);
+			assert_ne!(
+				AreDpiAwarenessContextsEqual(
+					GetThreadDpiAwarenessContext(),
+					DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+				),
+				0
+			);
+		}
+	}
 
 	fn parse(args: &[&str]) -> Config {
 		let args: Vec<_> = args.iter().map(std::ffi::OsStr::new).collect();

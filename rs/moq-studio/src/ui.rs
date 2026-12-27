@@ -2571,7 +2571,7 @@ impl Devices {
 			self.start(runtime, true);
 			return Ok(());
 		}
-		crate::shelf::open(std::path::Path::new(&privacy.pane()))
+		crate::open::open(std::path::Path::new(&privacy.pane()))
 	}
 
 	/// List afresh as the window comes back to the front once what macOS
