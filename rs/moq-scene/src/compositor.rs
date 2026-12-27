@@ -286,7 +286,7 @@ impl Compositor {
 	pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, canvas: Canvas) -> Result<Self, Error> {
 		fits(device, canvas)?;
 
-		let effects = Effects::new(device, queue, canvas.width, canvas.height);
+		let effects = Effects::new(device, queue);
 		Ok(Self {
 			view: View::new(device, &effects, canvas),
 			portrait: None,
@@ -321,14 +321,9 @@ impl Compositor {
 		let program = collection.canvas;
 		let portrait = collection.portrait_canvas();
 		fits(&self.device, program)?;
-		let mut width = program.width;
-		let mut height = program.height;
 		if let Some(canvas) = portrait {
 			fits(&self.device, canvas)?;
-			width = width.max(canvas.width);
-			height = height.max(canvas.height);
 		}
-		self.effects.fit(width, height);
 		self.view.fit(&self.device, &self.effects, program);
 		self.portrait = match (portrait, self.portrait.take()) {
 			(None, _) => None,
@@ -960,6 +955,7 @@ impl Pass<'_> {
 			prepared: HashMap::new(),
 			nesting: &nesting,
 			scenes: HashMap::new(),
+			thumbnail: false,
 		};
 		// Draw each nested scene before anything that samples it.
 		for (index, (nest, target)) in nesting.order.iter().zip(&targets).enumerate() {
@@ -974,6 +970,7 @@ impl Pass<'_> {
 			draw.target(target);
 			draw.scene(*on);
 		}
+		draw.thumbnail = true;
 		for (shows, since, target) in thumbnails {
 			draw.size = target.canvas;
 			let fill = Rect::fill(&target.canvas);
@@ -1218,6 +1215,8 @@ struct Draw<'a> {
 	/// The picture of each of `nesting`'s scenes drawn so far, by its place
 	/// in the order.
 	scenes: HashMap<usize, Picture>,
+	/// Whether the target drawn now is a thumbnail.
+	thumbnail: bool,
 }
 
 impl Draw<'_> {
@@ -1341,13 +1340,16 @@ impl Draw<'_> {
 	}
 
 	/// Draw `item` where it is placed onto the current target, shared with
-	/// every other draw of it this render.
+	/// every other draw of it this render. One filtered for a thumbnail is not
+	/// kept: it has the thumbnail's few texels, and nothing else draws it.
 	fn item(&mut self, item: &Item, since: Duration) {
 		let prepared = match self.prepared.get(&item.id) {
 			Some(prepared) => prepared.clone(),
 			None => {
 				let prepared = self.prepare(item, since);
-				self.prepared.insert(item.id, prepared.clone());
+				if !self.thumbnail {
+					self.prepared.insert(item.id, prepared.clone());
+				}
 				prepared
 			}
 		};
@@ -1491,6 +1493,7 @@ impl Target {
 #[cfg(test)]
 mod tests {
 	mod crop;
+	mod effects;
 
 	use std::time::Duration;
 
@@ -3225,10 +3228,17 @@ mod bench {
 	}
 
 	/// The mean time to draw and finish the program
-	/// once with the first scene on program and a copy off air, and the
+	/// once with the first scene on program and a copy off air, beside
+	/// `thumbnails` of the scenes after the first redrawn every frame, and the
 	/// render passes and texture copies each frame runs.
-	async fn cost(mut collection: Collection) -> (Duration, (usize, usize)) {
+	async fn cost(mut collection: Collection, thumbnails: usize) -> (Duration, (usize, usize)) {
 		let program = collection.scenes[0].id;
+		let detail = Detail {
+			rate: collection.canvas.framerate,
+			..Detail::default()
+		};
+		let scenes = collection.scenes[1..].iter().take(thumbnails);
+		let shown: Vec<_> = scenes.map(|scene| (Thumbnail::Scene(scene.id), detail)).collect();
 		let mut off_air = Scene::new("off-air");
 		off_air.items = collection.scenes[0].items.clone();
 		for item in &mut off_air.items {
@@ -3241,6 +3251,7 @@ mod bench {
 		studio.compositor.fit(&studio.collection).unwrap();
 		studio.compositor.cut(&studio.collection, Some(program)).unwrap();
 		studio.compositor.set_off_air(Some(off_air_id));
+		studio.compositor.set_thumbnails(shown);
 		let mut total = Duration::ZERO;
 		for frame in 0..FRAMES * 2 {
 			let start = Instant::now();
@@ -3277,9 +3288,61 @@ mod bench {
 				nested.validate().unwrap();
 
 				for (case, collection) in [("direct", direct), ("nested", nested)] {
-					let (frame, (passes, copies)) = cost(collection).await;
+					let (frame, (passes, copies)) = cost(collection, 0).await;
 					println!("{sources:>7} {case:<8} {frame:>7.2?} {passes:>6} {copies:>6}");
 				}
+			}
+		})
+		.await;
+	}
+
+	/// What blurs and drop shadows cost: each on every source of a scene on
+	/// program and a copy off air, and in six thumbnails of it redrawn every
+	/// frame beside a program without any.
+	#[tokio::test]
+	#[ignore = "a benchmark; run by hand on a GPU"]
+	async fn effects() {
+		local(async {
+			let shadow = Filter::DropShadow {
+				x: 8.0,
+				y: 8.0,
+				blur: 12.0,
+				color: Rgba([0, 0, 0, 160]),
+			};
+			let fade = Filter::Opacity { amount: 0.5 };
+			let cases = [
+				("none", vec![]),
+				("fade", vec![fade.clone()]),
+				("shadow", vec![shadow.clone()]),
+				("shadow, fade", vec![shadow, fade]),
+				("blur 3", vec![Filter::Blur { radius: 3.0 }]),
+				("blur 12", vec![Filter::Blur { radius: 12.0 }]),
+			];
+			println!("case          shown      frame   passes");
+			for (case, filters) in cases {
+				let mut filtered = collection(12);
+				for item in &mut filtered.scenes[0].items {
+					item.filters = filters.clone();
+				}
+				let (frame, (passes, _)) = cost(filtered.clone(), 0).await;
+				println!("{case:<13} program    {frame:>7.2?} {passes:>6}");
+
+				let mut plain = filtered.clone();
+				let items = std::mem::take(&mut plain.scenes[0].items);
+				plain.scenes[0].items = collection(1).scenes[0].items.clone();
+				for index in 0..6 {
+					let copy = |item: &Item| Item {
+						id: Id::fresh(),
+						..item.clone()
+					};
+					plain.scenes.push(crate::Scene {
+						items: items.iter().map(copy).collect(),
+						..crate::Scene::new(format!("scene {index}"))
+					});
+				}
+				plain.validate().unwrap();
+				let (frame, (passes, _)) = cost(plain, 6).await;
+				println!("{case:<13} thumbnails {frame:>7.2?} {passes:>6}");
 			}
 		})
 		.await;
@@ -3298,7 +3361,7 @@ mod bench {
 				both.portrait = true;
 				both.validate().unwrap();
 				for (case, collection) in [("landscape", landscape), ("both", both)] {
-					let (frame, (passes, copies)) = cost(collection).await;
+					let (frame, (passes, copies)) = cost(collection, 0).await;
 					println!("{sources:>7} {case:<10} {frame:>7.2?} {passes:>6} {copies:>6}");
 				}
 			}
