@@ -167,6 +167,8 @@ struct Channel {
 	/// What kind of source it is, such as a microphone.
 	kind: &'static str,
 	microphone: bool,
+	/// Whether this captured source has a built-in audio filter chain.
+	filterable: bool,
 	audio: moq_scene::Audio,
 	/// How it reaches each audio scene, in their order.
 	reach: Vec<Reach>,
@@ -210,6 +212,7 @@ impl Board {
 					name: name.to_string(),
 					kind: kind(source),
 					microphone: matches!(source, Some(Source::Microphone { .. })),
+					filterable: matches!(source, Some(Source::Microphone { .. } | Source::SystemAudio)),
 					audio: collection.audio.get(name).cloned().unwrap_or_default(),
 					reach: reach(Strip::Sound(name)),
 				}
@@ -316,12 +319,13 @@ pub(super) enum Change {
 /// audio as it is when applied: a whole copy from when the page was drawn
 /// would undo an edit made in between, such as the panic key's mute from a
 /// hotkey's thread.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Setting {
 	Gain(f32),
 	Muted(bool),
 	Pan(f32),
 	Delay(Duration),
+	Filters(Vec<moq_scene::AudioFilter>),
 }
 
 impl Setting {
@@ -332,6 +336,7 @@ impl Setting {
 			Self::Muted(muted) => audio.muted = muted,
 			Self::Pan(pan) => audio.pan = pan,
 			Self::Delay(delay) => audio.delay = delay,
+			Self::Filters(filters) => audio.filters = filters,
 		}
 	}
 }
@@ -360,6 +365,8 @@ const ADD: f32 = 40.0;
 const CAPTION: f32 = 22.0;
 /// The shortest a strip's fader gets before the page scrolls.
 const FADER_MIN: f32 = 90.0;
+/// The minimum room kept for an opened capture source's filter editor.
+const FILTER_MIN: f32 = 100.0;
 /// What a strip has besides its fader: its head, value, buttons, sends, and
 /// the room between them.
 const STRIP_REST: f32 = 12.0 + 58.0 + 10.0 + 10.0 + 22.0 + 10.0 + 30.0 + 10.0 + 33.0 + 12.0;
@@ -492,7 +499,18 @@ impl Panels {
 		};
 		let content = vec2(
 			(sounds_width + group + masters as f32 * (master + GAP) + ADD).max(body.width()),
-			body.height().max(CAPTION + STRIP_REST + FADER_MIN),
+			body.height().max(
+				CAPTION
+					+ STRIP_REST + FADER_MIN
+					+ if opened
+						.as_deref()
+						.is_some_and(|name| board.sounds.iter().any(|sound| sound.name == name && sound.filterable))
+					{
+						FILTER_MIN
+					} else {
+						0.0
+					},
+			),
 		);
 
 		ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
@@ -883,9 +901,13 @@ impl Panels {
 					}
 					ui.end_row();
 				});
-			// Clap to measure (quest/m0/sync-clap.md) goes beside the delay,
-			// and the filter chain (quest/m0/audio-filters.md) between it and
-			// where the sound is heard.
+			if sound.filterable {
+				let row_height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+				let heard_height =
+					20.0 + ui.spacing().item_spacing.y + 18.0 + board.masters.len() as f32 * row_height + 20.0;
+				let max_height = (ui.available_height() - heard_height).max(FILTER_MIN);
+				self.audio_filters(ui, name, audio, changes, max_height, 0.0);
+			}
 
 			ui.add_space(10.0);
 			ui.separator();

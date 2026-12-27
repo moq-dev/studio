@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use crate::Error;
 use crate::collection::{
-	Audio, AudioScene, Canvas, Collection, Item, Layer, Scene, SceneId, Source, Transition, Video,
+	Audio, AudioFilter, AudioScene, Canvas, Collection, Item, Layer, Scene, SceneId, Source, Transition, Video,
 };
 use crate::text::Text;
 
@@ -522,7 +522,7 @@ impl Draft {
 		Ok(())
 	}
 
-	/// Set or clear the gain, mute, pan, and delay of the source called `name`.
+	/// Set or clear the gain, mute, pan, delay, and filters of the source called `name`.
 	pub fn set_audio(&mut self, name: &str, audio: Option<Audio>) -> Result<(), Error> {
 		let before = self.collection.audio.get(name).cloned();
 		self.change(Change::Audio {
@@ -560,6 +560,22 @@ impl Draft {
 
 		if self.collection.audio.contains_key(name) {
 			self.set_audio(name, None)?;
+		}
+		let filtered: Vec<_> = self
+			.collection
+			.audio
+			.iter()
+			.filter_map(|(source, audio)| {
+				let mut audio = audio.clone();
+				let before = audio.filters.len();
+				audio
+					.filters
+					.retain(|filter| !matches!(filter, AudioFilter::Duck { under, .. } if under == name));
+				(before != audio.filters.len()).then(|| (source.clone(), audio))
+			})
+			.collect();
+		for (source, audio) in filtered {
+			self.set_audio(&source, Some(audio))?;
 		}
 		let mut scenes = self.collection.audio_scenes.clone();
 		for scene in &mut scenes {
@@ -1525,6 +1541,34 @@ mod tests {
 			history.undo(&mut collection).unwrap();
 		}
 		assert_eq!(collection, start);
+	}
+
+	#[test]
+	fn removing_a_capture_source_removes_ducks_that_listen_to_it() {
+		let mut collection = Collection::new();
+		collection.sources.insert("mic".into(), Source::Microphone { id: None });
+		collection.sources.insert("music".into(), Source::SystemAudio);
+		collection.audio.insert(
+			"music".into(),
+			Audio {
+				filters: vec![AudioFilter::Duck {
+					under: "mic".into(),
+					threshold_db: -40.0,
+					depth_db: 15.0,
+					attack: std::time::Duration::from_millis(50),
+					release: std::time::Duration::from_millis(500),
+				}],
+				..Default::default()
+			},
+		);
+		collection.validate().unwrap();
+
+		let mut history = History::new();
+		let mut draft = collection.draft("Remove microphone");
+		draft.remove_source("mic").unwrap();
+		commit(&mut collection, &mut history, draft, None);
+		assert!(collection.audio["music"].filters.is_empty());
+		collection.validate().unwrap();
 	}
 
 	#[test]

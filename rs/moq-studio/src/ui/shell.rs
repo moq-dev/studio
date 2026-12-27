@@ -196,6 +196,7 @@ impl Panels {
 				Some(Sound {
 					name: name.to_string(),
 					microphone: matches!(source, Source::Microphone { .. }),
+					filterable: matches!(source, Source::Microphone { .. } | Source::SystemAudio),
 					audio: collection.audio.get(name).cloned().unwrap_or_default(),
 				})
 			})

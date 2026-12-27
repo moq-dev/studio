@@ -54,8 +54,8 @@ mod text;
 
 pub use clip::Clip;
 pub use collection::{
-	Audio, AudioScene, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item, Layer, LayerId, Rect, Rgba, Scene,
-	SceneId, Shape, Source, Transition, Video,
+	Audio, AudioFilter, AudioScene, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item, Layer, LayerId, Rect,
+	Rgba, Scene, SceneId, Shape, Source, Transition, Video,
 };
 pub use compositor::{Compositor, Detail, FORMAT, Output, Thumbnail};
 pub use edit::{Change, Draft, Edit, History};

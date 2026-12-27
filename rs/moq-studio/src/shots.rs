@@ -327,9 +327,9 @@ views! {
 	/// Studio locked against stray edits with the layers' rail closed: the
 	/// picture as large as the window allows.
 	studio_locked: Still, on_show(View::Locked);
-	/// A sound's options from its gear in the strip: monitoring it alone in
-	/// headphones, its delay, and its pan.
-	audio_popover: Still, on_show(View::SoundOptions("guest"));
+	/// A microphone's options from its gear in the strip: monitoring it alone,
+	/// its delay and pan, and its capture filter chain.
+	audio_popover: Still, Open::Studio { view: View::SoundOptions("mic"), size: SIZE, show: "audio-filters.toml", relay: false };
 	/// What the title bar's controls show under the pointer.
 	studio_hover: Still, on_show(View::Hover);
 	/// A portrait show: the scenes and the sound in columns beside the
@@ -429,9 +429,11 @@ views! {
 	/// MIX: a strip per sound and per audio scene, with their sends, and a
 	/// small live picture in the sound's place.
 	mix: Still, mixing(MixView::Strips, None, SIZE);
-	/// A sound's strip opened to its gain, pan, delay, and where it is heard,
+	/// A microphone strip opened to its gain, pan, delay, filters and sends,
 	/// its neighbours narrowed.
 	mix_strip: Still, mixing(MixView::Strips, Some("mic"), SIZE);
+	/// System audio ducks under the microphone in the recording alone.
+	mix_filters: Still, Open::Studio { view: View::Mix(MixView::Strips, Some("music")), size: SIZE, show: "audio-filters.toml", relay: false };
 	/// An audio scene's menu: rename, move, or remove it.
 	mix_menu: Still, Open::Studio { view: View::MixMenu, size: SIZE, show: "mix.toml", relay: false };
 	/// The same sends as a matrix.

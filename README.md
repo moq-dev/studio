@@ -284,8 +284,10 @@ The **strip** holds:
   a slider over its meter (double-click for 0 dB), its level in dB, and a
   gear opening its options, saved as they change: **Monitor in headphones**,
   which plays that sound alone on Listen's output in place of anything else
-  Listen plays (a build with `capture`), its **Delay**, and its **Pan**. Then
-  the **STREAM** meter of the audio scene on program, with **Listen** (the
+  Listen plays (a build with `capture`), its **Delay**, and its **Pan**. A
+  microphone or system-audio sound's gear options also have **Filters** for noise suppression,
+  a noise gate, a compressor, a limiter, and ducking. These run before bus gain
+  and mute, and other sounds stay unfiltered. Then the **STREAM** meter of the audio scene on program, with **Listen** (the
   headphones) to hear it (see [Audio scenes](#audio-scenes)).
 
 | Page | Use it to |
@@ -787,8 +789,9 @@ The MIX page is a mixing desk. Each sound has a strip: its name, a meter, a
 fader for its gain in decibels (unity is marked, and a double click returns
 to it), its gain to read or type, and its mute, which turns amber while it
 is on. These apply in every audio scene holding the sound. Click a sound's
-name to open its strip to its gain, pan (a double click centers it), and
-delay, and the audio scenes it is heard in; the other strips narrow beside it
+name to open its strip to its gain, pan (a double click centers it), delay,
+capture filters, and the audio scenes it is heard in; the other strips narrow
+beside it
 rather than hide. Each audio scene has a strip after the sounds with
 **Listen** and its meter, on the same scale, which reads the audio scene as
 **Listen** plays it. A meter's top is full scale,
@@ -1252,7 +1255,16 @@ audio `scenes` it holds. Exactly one is on `program = true`, and
 Without `[[audio_scenes]]`, the collection has one audio scene, `Program`, on
 program and holding nothing. `[audio.<source>]` sets a source's linear `gain`,
 `muted` (which the strip's mute and the panic key set), `pan` (`-1.0` hard left to `1.0` hard right, centered by
-default), and `delay`, in every audio scene holding it.
+default), and `delay`, in every audio scene holding it. Its optional `filters`
+array applies only to microphone and system-audio sources, in this order:
+`{ kind = "suppress" }`, `gate` with `open_db`, `close_db`, `attack`, `hold`,
+and `release`, `compressor` with `threshold_db`, `ratio`, `attack`, `release`,
+and `makeup_db`, `limiter` with `threshold_db` and `release`, or `duck` with
+`under`, `threshold_db`, `depth_db`, `attack`, and `release`. Durations use
+strings such as `"25ms"`; `under` names another microphone or system-audio
+source. Filters run before bus gain and mute, so a muted ducking source can
+still trigger another source, and the source's own encoded track carries the
+filtered sound too. Guest, broadcast, media, and browser sound stays unfiltered.
 
 Studio still reads and writes version 1. If a show uses a removed field or
 kind, Studio names it when opening the file. To update an older show, edit a

@@ -70,7 +70,9 @@ icu_normalizer = { version = "2.3", default-features = false, features = ["compi
 # PNG and JPEG still images. Already in a studio's graph through eframe.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 kio = { workspace = true, features = ["runtime"] }
-moq-audio = { workspace = true }
+# The scene file keeps per-capture filter settings even in builds without device
+# capture, so the pure-Rust filter model is always available.
+moq-audio = { workspace = true, features = ["filter"] }
 moq-mux = { workspace = true }
 moq-net = { workspace = true }
 # `render` is the compositor's whole input path: it turns every decoded or
