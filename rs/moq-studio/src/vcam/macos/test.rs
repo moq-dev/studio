@@ -2,6 +2,73 @@ use objc2::rc::{Weak, autoreleasepool};
 
 use super::*;
 
+/// Read the sample as the extension would, independently of the CPU swizzle.
+#[tokio::test]
+#[ignore = "needs a Metal device; run by just vcam-metal"]
+async fn metal_delivers_bgra_rows_to_the_sink_queue() {
+	let gpu = crate::engine::Gpu::new(wgpu::Backends::METAL).await.unwrap();
+	let canvas = moq_scene::Canvas {
+		width: 2,
+		height: 2,
+		framerate: 30,
+	};
+	let size = super::super::size(canvas);
+	let snapshots = super::super::TexturePool::new(&gpu.device, canvas);
+	let texture = snapshots.take().unwrap();
+	let mut queue = std::ptr::null_mut();
+	assert_eq!(unsafe { CMSimpleQueue::create(None, 1, NonNull::from(&mut queue)) }, 0);
+	let (layout, pipeline) = blit_pipeline(&gpu.device);
+	let mut pictures = Pictures {
+		sink_queue: unsafe { CFRetained::from_raw(NonNull::new(queue).unwrap()) },
+		pool: pool(size).unwrap(),
+		format: None,
+		size,
+		framerate: canvas.framerate,
+		shared: Arc::default(),
+		device: Some(gpu.device.clone()),
+		gpu_queue: Some(gpu.queue.clone()),
+		cache: Some(texture_cache(&gpu.device).unwrap()),
+		pipeline: Some(pipeline),
+		layout: Some(layout),
+	};
+	// A different value in every channel catches flips and stale pool contents.
+	for first in [1, 81] {
+		let rgba: [u8; 16] = std::array::from_fn(|i| first + i as u8);
+		gpu.queue.write_texture(
+			texture.as_image_copy(),
+			&rgba,
+			wgpu::TexelCopyBufferLayout {
+				offset: 0,
+				bytes_per_row: Some(8),
+				rows_per_image: Some(2),
+			},
+			texture.size(),
+		);
+		assert!(pictures.enqueue_texture(&texture).unwrap());
+		assert!(!pictures.enqueue_texture(&texture).unwrap());
+		let ptr = unsafe { pictures.sink_queue.dequeue() }
+			.cast_mut()
+			.cast::<CMSampleBuffer>();
+		// SAFETY: the queue transferred its create reference to this consumer.
+		let sample = unsafe { CFRetained::from_raw(NonNull::new(ptr).unwrap()) };
+		let image = unsafe { sample.image_buffer() }.unwrap();
+		let flags = CVPixelBufferLockFlags::ReadOnly;
+		assert_eq!(unsafe { CVPixelBufferLockBaseAddress(&image, flags) }, 0);
+		let stride = CVPixelBufferGetBytesPerRow(&image);
+		let base = CVPixelBufferGetBaseAddress(&image).cast::<u8>();
+		assert!(!base.is_null() && stride >= 8);
+		// SAFETY: the two locked BGRA rows each contain two pixels. Exclude padding.
+		let rows = unsafe { [base.cast::<[u8; 8]>().read(), base.add(stride).cast::<[u8; 8]>().read()] };
+		assert_eq!(unsafe { CVPixelBufferUnlockBaseAddress(&image, flags) }, 0);
+		for (row, source) in rows.iter().zip(rgba.chunks_exact(8)) {
+			for (pixel, &[r, g, b, a]) in row.chunks_exact(4).zip(source.as_chunks::<4>().0) {
+				assert_eq!(pixel, [b, g, r, a]);
+			}
+		}
+	}
+	assert_eq!(pictures.shared.dropped.load(Ordering::Relaxed), 2);
+}
+
 #[test]
 fn the_queue_carries_srgb_samples_and_rejects_a_picture_when_full() {
 	let mut queue = std::ptr::null_mut();

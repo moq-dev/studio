@@ -16,6 +16,7 @@ render_sw_filter := "(" + render_sw_scene + ") | (" + render_sw_layers + ") | ("
 shots_filter := "package(=moq-studio) & test(/^shots::/)"
 ui_filter := "package(=moq-studio) & test(/^ui_tests::/)"
 v4l2loopback_filter := "package(=moq-studio-v4l2)"
+vcam_metal_filter := "package(=moq-studio) & test(=vcam::macos::test::metal_delivers_bgra_rows_to_the_sink_queue)"
 
 # List the available development commands.
 default:
@@ -138,6 +139,10 @@ render-sw:
     cargo build --locked -p moq-studio --features cef
     MOQ_STUDIO_BIN=$studio cargo nextest run --locked -p moq-scene --features cef --run-ignored only -E '{{ render_sw_browser }}'
     sh/pipewire-session.sh cargo nextest run --locked -p moq-studio --features pipewire --run-ignored only -E '{{ render_sw_pipewire }}'
+
+# Exercise the camera's IOSurface handoff on a Mac with a Metal device.
+vcam-metal:
+    cargo nextest run --locked -p moq-studio --no-default-features --run-ignored only -E '{{ vcam_metal_filter }}'
 
 # Render named views of the window to PNG in `target/shots`, or in `$SHOTS_DIR`,
 # with no display: every view, or those named (`just shots studio audio`). It

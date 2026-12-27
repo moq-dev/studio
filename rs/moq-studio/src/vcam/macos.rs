@@ -94,6 +94,8 @@ struct MetalKeepalive {
 	_texture: CFRetained<CVMetalTexture>,
 }
 
+// SAFETY: the drop callback only releases this reference. CoreVideo permits
+// that on whichever thread wgpu retires the submission.
 unsafe impl Send for MetalKeepalive {}
 unsafe impl Sync for MetalKeepalive {}
 
