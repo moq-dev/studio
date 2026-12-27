@@ -126,7 +126,7 @@ render-sw:
     # The browser tests run the studio as their helper. Named by its absolute
     # path, since nextest runs a test from its package's directory.
     studio=$(realpath -ms "${CARGO_TARGET_DIR:-target}")/debug/moq-studio
-    cargo build --locked -p moq-studio --bin moq-studio --features cef
+    cargo build --locked -p moq-studio --features cef
     MOQ_STUDIO_BIN=$studio cargo nextest run --locked -p moq-scene --features cef --run-ignored only -E '{{ render_sw_browser }}'
     sh/pipewire-session.sh cargo nextest run --locked -p moq-studio --features pipewire --run-ignored only -E '{{ render_sw_pipewire }}'
 

@@ -6,7 +6,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 #[cfg(unix)]
 use std::os::fd::{AsFd, BorrowedFd};
-use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -30,7 +29,12 @@ const COPY: &str = "moq-studio-copy";
 const COPIED: &str = "moq-studio-copied";
 
 /// Run one of CEF's subprocesses (renderer, GPU, utility, zygote).
-pub(super) fn subprocess() -> ExitCode {
+pub(super) fn subprocess(sandbox: *mut u8) -> i32 {
+	#[cfg(windows)]
+	if sandbox.is_null() {
+		eprintln!("browser source subprocess: CEF's Windows sandbox bootstrap did not provide sandbox information");
+		return 1;
+	}
 	let args = args::Args::new();
 	// On macOS each subprocess enters Chromium's sandbox for its kind itself,
 	// before CEF's framework loads, as CEF's own helpers do, and leaves it
@@ -47,22 +51,21 @@ pub(super) fn subprocess() -> ExitCode {
 		Ok(framework) => framework,
 		Err(err) => {
 			eprintln!("browser source helper: {err}");
-			return ExitCode::FAILURE;
+			return 1;
 		}
 	};
 	let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
 	let mut app = RendererApp::new(RendererCopy::new());
-	let code = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
-	ExitCode::from(code.clamp(0, 255) as u8)
+	execute_process(Some(args.as_main_args()), Some(&mut app), sandbox)
 }
 
 /// Run the helper until the studio stops it or the page fails.
-pub(super) fn run() -> ExitCode {
-	match serve() {
-		Ok(()) => ExitCode::SUCCESS,
+pub(super) fn run(sandbox: *mut u8) -> i32 {
+	match serve(sandbox) {
+		Ok(()) => 0,
 		Err(err) => {
 			eprintln!("browser source helper: {err}");
-			ExitCode::FAILURE
+			1
 		}
 	}
 }
@@ -158,7 +161,7 @@ thread_local! {
 	static COPYING: Cell<Option<i32>> = const { Cell::new(None) };
 }
 
-fn serve() -> Result<(), String> {
+fn serve(sandbox: *mut u8) -> Result<(), String> {
 	let reader = Channel::inherited().map_err(|err| format!("the studio's channel: {err}"))?;
 	let writer = reader
 		.try_clone()
@@ -195,12 +198,19 @@ fn serve() -> Result<(), String> {
 		surfaces,
 	});
 	// The studio shows why, rather than only that the helper exited.
-	browse(&shared, start, reader, painted_tx).inspect_err(|reason| _ = shared.send(&Event::Fatal(reason.clone()), &[]))
+	browse(&shared, start, reader, painted_tx, sandbox)
+		.inspect_err(|reason| _ = shared.send(&Event::Fatal(reason.clone()), &[]))
 }
 
 /// Run CEF on the profile `start` names, opening and closing pages as the
 /// studio asks, until it stops the helper and the last page closes.
-fn browse(shared: &Arc<Shared>, start: Start, reader: Channel, painted_tx: mpsc::Sender<()>) -> Result<(), String> {
+fn browse(
+	shared: &Arc<Shared>,
+	start: Start,
+	reader: Channel,
+	painted_tx: mpsc::Sender<()>,
+	sandbox: *mut u8,
+) -> Result<(), String> {
 	// A crashed process is reported only once it is gone, and one dumping
 	// core is not gone yet: systemd-coredump took 20 to 70 seconds over a
 	// renderer, which left its page Starting meanwhile. CEF's subprocesses
@@ -226,6 +236,10 @@ fn browse(shared: &Arc<Shared>, start: Start, reader: Channel, painted_tx: mpsc:
 	// run it unsandboxed, where it cannot.
 	#[cfg(target_os = "linux")]
 	super::sandbox::check()?;
+	#[cfg(windows)]
+	if sandbox.is_null() {
+		return Err("CEF cannot start Chromium's Windows sandbox without bootstrap information".into());
+	}
 
 	// Read before CEF starts, which can block for good, as on a display that
 	// never answers, so the studio's end is heard even then.
@@ -269,13 +283,7 @@ fn browse(shared: &Arc<Shared>, start: Start, reader: Channel, painted_tx: mpsc:
 		background_color: 0,
 		..Default::default()
 	};
-	if initialize(
-		Some(args.as_main_args()),
-		Some(&settings),
-		Some(&mut app),
-		std::ptr::null_mut(),
-	) != 1
-	{
+	if initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), sandbox) != 1 {
 		let notified = sys::cef_resultcode_t::CEF_RESULT_CODE_NORMAL_EXIT_PROCESS_NOTIFIED as i32;
 		return Err(match get_exit_code() == notified {
 			true => format!(

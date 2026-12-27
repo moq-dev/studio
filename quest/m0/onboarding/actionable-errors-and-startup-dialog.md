@@ -12,7 +12,7 @@ actually supports.
 
 Non-goals: implementing Windows virtual camera support (handled in
 [Windows virtual camera](/quest/m0/vcam/windows.md)), implementing Windows CEF sandboxing (handled in
-[Chromium's sandbox for browser sources on Windows](/quest/m1/browser-sandbox.md)),
+  Chromium's sandbox for browser sources on Windows),
 or adding Linux `ashpd/notification` / `zenity` fallback / `GetConsoleProcessList`
 / `STUDIO_NO_DIALOG` plumbing and Wayland GlobalShortcuts retry buttons
 (dropped as over-hardening).

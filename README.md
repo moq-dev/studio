@@ -841,8 +841,8 @@ a page that crashes fails only its own source, with the reason, while the
 stream carries on. A crash of the browser itself fails every browser source.
 Either shows at once, since the browser's processes dump no core. On Linux and
 macOS each page renders in Chromium's sandbox, so a page that exploits a
-browser bug still cannot read your files, keys, or stream credentials. On
-Windows pages are not sandboxed yet, so there add only pages you trust.
+browser bug still cannot read your files, keys, or stream credentials. Windows
+pages use CEF's sandbox bootstrap too, and fail clearly if it cannot start.
 The browser requests only what its pages load, never asking Google for
 updates, the time, or autofill suggestions on its own, so pages are not
 spellchecked, which would need a dictionary from Google. Nor does it run
@@ -1815,10 +1815,12 @@ Windows has no Nix, so there `just check-rust` and `just test-rust` run the
 Rust half of `just check` and `just test` natively, from Git Bash, given the
 Ninja `cef` needs. The browser sources' own tests need a GPU, and either
 Developer Mode or an elevated shell to make symbolic links, so run them apart.
-They start the studio you build as their helper, named by its absolute path:
+They start the studio build as their helper. On Windows the build also stages
+`moq_browser_helper.exe` and its DLL beside `moq-studio.exe`, so the tests use
+the companion bootstrap automatically:
 
 ```bash
-cargo build -p moq-studio --bin moq-studio --features cef
+cargo build -p moq-studio --features cef
 MOQ_STUDIO_BIN=$PWD/target/debug/moq-studio.exe \
   cargo nextest run -p moq-scene --features cef --run-ignored only -E 'binary(browser)'
 ```

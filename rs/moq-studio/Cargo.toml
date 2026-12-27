@@ -14,6 +14,14 @@ rust-version.workspace = true
 keywords = ["quic", "streaming", "studio", "live", "media"]
 categories = ["multimedia", "multimedia::video", "gui"]
 
+# CEF's Windows bootstrap loads the DLL with its own name. Its only export
+# is RunWinMain, compiled only on Windows with the cef feature.
+[lib]
+name = "moq_browser_helper"
+path = "src/browser_helper.rs"
+crate-type = ["cdylib"]
+test = false
+
 [features]
 default = ["nvidia"]
 # Camera, display, window, microphone, and system-audio sources, and playing a
@@ -42,7 +50,7 @@ release = ["capture", "nvidia", "openh264", "vaapi", "vulkan-video"]
 # Windows it copies it beside the binary, where the binary looks for it when it
 # starts; on macOS packaging/macos/bundle.sh puts it in the app
 # bundle, the only place browser sources run from there.
-cef = ["moq-scene/cef"]
+cef = ["moq-scene/cef", "dep:cef-dll-sys", "dep:find-msvc-tools"]
 
 [dependencies]
 anyhow = { workspace = true, features = ["backtrace"] }
@@ -180,6 +188,9 @@ objc2-foundation = { version = "0.3", features = ["NSBundle"] }
 objc2-system-extensions = "0.3"
 
 [target.'cfg(windows)'.dependencies]
+# Depend directly on the runtime so Cargo gives build.rs its CEF_DIR and
+# finishes installing it before the sandbox bootstrap is copied.
+cef-dll-sys = { version = "156.3", features = ["sandbox"], optional = true }
 # Which virtual key the foreground window's layout puts on each key, so a
 # hotkey registers the key pressed, and whether the system asks apps to
 # reduce motion, for the effects, the room left on the recordings folder's
@@ -195,6 +206,10 @@ windows-sys = { version = "0.61", features = [
 # Relay tokens in the Windows Credential Manager. Without `search`, which the
 # studio never does, so no regex.
 windows-native-keyring-store = { version = "1.1", default-features = false }
+
+[target.'cfg(windows)'.build-dependencies]
+# Find the Visual Studio editbin that sets the bootstrap's stack reserve.
+find-msvc-tools = { version = "0.1", optional = true }
 
 [build-dependencies]
 # Compress the Lucide atlas with the same PNG crate the app already uses.

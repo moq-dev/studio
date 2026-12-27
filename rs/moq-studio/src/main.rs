@@ -254,9 +254,8 @@ fn main() -> anyhow::Result<ExitCode> {
 	#[cfg(windows)]
 	attach_console();
 
-	// A browser source's helper is this executable started again, as are
-	// CEF's subprocesses on Linux and Windows; on macOS they run from the
-	// bundle's helper apps.
+	// On Linux and macOS the browser helper is this executable started
+	// again. Windows runs CEF's sandbox bootstrap instead.
 	if let Some(code) = moq_scene::browser::child() {
 		return Ok(code);
 	}

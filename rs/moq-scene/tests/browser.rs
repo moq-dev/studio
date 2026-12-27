@@ -908,7 +908,6 @@ fn kill(pid: u32, _: &str) {
 /// A page's renderer runs in Chromium's sandbox, so a page that exploits it
 /// still cannot read a file of the studio's user, which the helper can.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg(unix)]
 #[ignore = "needs CEF and a GPU; run by just render-sw, and on macOS by macos.yml"]
 async fn a_renderer_cannot_read_the_user_s_files() {
 	local(async {
@@ -932,6 +931,79 @@ async fn a_renderer_cannot_read_the_user_s_files() {
 		}
 	})
 	.await;
+}
+
+/// Open the test file with the process's primary token. Only access denied
+/// counts as a blocked read, and only with Chromium's locked-down token.
+#[cfg(windows)]
+fn can_read(pid: u32, path: &Path) -> bool {
+	use std::io;
+	use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+	use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+	use windows_sys::Win32::Security::{
+		GetTokenInformation, ImpersonateLoggedOnUser, IsTokenRestricted, IsWellKnownSid, RevertToSelf,
+		SECURITY_MAX_SID_SIZE, TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
+		WinUntrustedLabelSid,
+	};
+	use windows_sys::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+
+	// SAFETY: both calls give us new handles on success.
+	let token = unsafe {
+		let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+		assert!(!process.is_null(), "process {pid}: {}", io::Error::last_os_error());
+		let process = OwnedHandle::from_raw_handle(process);
+		let mut token = std::ptr::null_mut();
+		let opened = OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token);
+		assert_ne!(opened, 0, "token of {pid}: {}", io::Error::last_os_error());
+		OwnedHandle::from_raw_handle(token)
+	};
+	// SAFETY: the primary token is live. Only this thread changes identity,
+	// synchronously for one open, reverting before checking the result.
+	let opened = unsafe {
+		assert_ne!(
+			ImpersonateLoggedOnUser(token.as_raw_handle()),
+			0,
+			"{}",
+			io::Error::last_os_error()
+		);
+		let opened = std::fs::File::open(path);
+		assert_ne!(RevertToSelf(), 0, "{}", io::Error::last_os_error());
+		opened
+	};
+	let Err(err) = opened else { return true };
+	assert_eq!(err.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32), "{err}");
+
+	#[repr(C)]
+	struct Integrity {
+		label: TOKEN_MANDATORY_LABEL,
+		sid: [u8; SECURITY_MAX_SID_SIZE as usize],
+	}
+	let mut integrity = std::mem::MaybeUninit::<Integrity>::uninit();
+	// SAFETY: the output holds the label and its variable-length SID. Only
+	// read the label after success, with the SID still in place.
+	unsafe {
+		assert_ne!(
+			IsTokenRestricted(token.as_raw_handle()),
+			0,
+			"unrestricted token of {pid}"
+		);
+		let got = GetTokenInformation(
+			token.as_raw_handle(),
+			TokenIntegrityLevel,
+			integrity.as_mut_ptr().cast(),
+			size_of::<Integrity>() as u32,
+			&mut 0,
+		);
+		assert_ne!(got, 0, "{}", io::Error::last_os_error());
+		let sid = (*integrity.as_ptr()).label.Label.Sid;
+		assert_ne!(
+			IsWellKnownSid(sid, WinUntrustedLabelSid),
+			0,
+			"expected untrusted integrity for {pid}"
+		);
+	}
+	false
 }
 
 /// Whether process `pid` can reach the file at `path`: whether it is there

@@ -76,7 +76,7 @@ wgpu = { workspace = true }
 
 # The helper process a browser source runs CEF in, and what the two say.
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
-cef = { version = "156.3", default-features = false, optional = true }
+cef = { version = "156.3", default-features = false, features = ["sandbox"], optional = true }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]

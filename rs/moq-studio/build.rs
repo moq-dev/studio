@@ -10,7 +10,7 @@
 //! link given those rpaths, so `STUDIO_NO_CEF_RPATH=1` leaves them out in
 //! the dev shell, whose linker already adds one for each Nix store library.
 //!
-//! With `cef` on Windows, it links with the stack CEF needs.
+//! With `cef` on Windows, it stages CEF's sandbox bootstrap beside the studio.
 
 use std::path::{Path, PathBuf};
 
@@ -29,13 +29,13 @@ fn main() {
 	}
 	match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
 		Ok("linux") => {}
-		// Pages render on this binary's main thread, which CEF's own build
-		// (`cmake/cef_variables.cmake`) gives 8 MiB. On MSVC's default of
-		// 1 MiB, a page of 500 nested elements crashes.
+		#[cfg(all(windows, feature = "cef"))]
 		Ok("windows") => {
-			println!("cargo::rustc-link-arg-bins=/STACK:0x800000");
+			bootstrap();
 			return;
 		}
+		#[cfg(not(all(windows, feature = "cef")))]
+		Ok("windows") => panic!("building the CEF sandbox helper requires the Windows MSVC tools"),
 		_ => return,
 	}
 	println!("cargo::rerun-if-env-changed=STUDIO_NO_CEF_RPATH");
@@ -46,6 +46,31 @@ fn main() {
 	if let Some(dir) = std::env::var_os("CEF_PATH").filter(|dir| Path::new(dir).join("libcef.so").exists()) {
 		println!("cargo::rustc-link-arg-bins=-Wl,-rpath,{}", Path::new(&dir).display());
 	}
+}
+
+/// CEF loads the DLL with the same stem as its executable. Use the bootstrap
+/// from the same distribution as libcef.dll, beside the runtime files that
+/// cef-dll-sys copies into the profile directory.
+#[cfg(all(windows, feature = "cef"))]
+fn bootstrap() {
+	let cef = PathBuf::from(std::env::var_os("DEP_CEF_DLL_WRAPPER_CEF_DIR").expect("cef-dll-sys's CEF_DIR"));
+	let source = cef.join("bootstrap.exe");
+	println!("cargo::rerun-if-changed={}", source.display());
+	let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+	let profile = out.ancestors().nth(3).expect("Cargo's <profile>/build/<package>/out");
+	let helper = profile.join("moq_browser_helper.exe");
+	std::fs::copy(&source, &helper).expect("cannot stage CEF's sandbox bootstrap");
+
+	// CEF 156's bootstrap reserves only 1 MiB. With that stack the renderer
+	// overflows on a page of 500 nested elements. Give its executable the
+	// 8 MiB CEF specifies in cmake/cef_variables.cmake.
+	let status = find_msvc_tools::find(&std::env::var("TARGET").unwrap(), "editbin.exe")
+		.expect("cannot find Visual Studio's editbin")
+		.arg("/STACK:8388608")
+		.arg(&helper)
+		.status()
+		.expect("cannot run editbin on CEF's sandbox bootstrap");
+	assert!(status.success(), "editbin failed on {}: {status}", helper.display());
 }
 
 /// Pack a strip of rows per size. egui has no mipmaps, so match the common

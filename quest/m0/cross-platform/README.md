@@ -18,7 +18,7 @@ Non-goals:
   owned by [Make first-launch, going live, recording, and troubleshooting self-explanatory](/quest/m0/onboarding/README.md).
 - Duplicating the unsigned Windows installer ([Windows installer](/quest/m0/packaging/windows.md)),
   Windows virtual camera ([Windows virtual camera](/quest/m0/vcam/windows.md)),
-  Chromium's sandbox for browser sources on Windows ([its quest](/quest/m1/browser-sandbox.md)),
+  Chromium's sandbox for browser sources on Windows,
   or single-backend `wgpu` trimming ([Trim wgpu to per-platform native backends](/quest/m0/deps/trim-wgpu-backends.md)).
 - Speculative hybrid-GPU adapter selection, PipeWire daemon-restart backoff
   loops, Flatpak PulseAudio fallbacks, or portal-dialog parenting gymnastics

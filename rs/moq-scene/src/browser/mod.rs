@@ -21,8 +21,7 @@
 //! subprocesses run from (the `moq-browser-helper` binary), and a page's
 //! shared texture is an IOSurface sent ahead of its message as a Mach port. On
 //! Windows it is a handle the studio duplicates out of the helper, and pages
-//! render outside Chromium's sandbox, which CEF offers there only to a helper
-//! built as a DLL.
+//! render in Chromium's sandbox through CEF's bootstrap executable and DLL.
 //!
 //! Linux, macOS, and Windows only, and only with the `cef` feature: elsewhere
 //! a browser source reports that it is unsupported.
@@ -97,16 +96,34 @@ const ARG: &str = "--moq-browser-helper";
 /// A binary that offers browser sources calls this before anything else in
 /// `main`, and exits with the code it returns.
 pub fn child() -> Option<ExitCode> {
-	#[cfg(all(any(target_os = "linux", target_os = "macos", windows), feature = "cef"))]
+	#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "cef"))]
 	{
 		if std::env::args_os().nth(1).is_some_and(|arg| arg == ARG) {
-			return Some(host::run());
+			return Some(ExitCode::from(host::run(std::ptr::null_mut()) as u8));
 		}
 		if std::env::args_os().any(|arg| arg.as_encoded_bytes().starts_with(b"--type=")) {
-			return Some(host::subprocess());
+			return Some(ExitCode::from(
+				host::subprocess(std::ptr::null_mut()).clamp(0, 255) as u8
+			));
 		}
 	}
 	None
+}
+
+/// Run CEF from its Windows bootstrap executable.
+///
+/// # Safety
+/// `sandbox` must be the pointer passed by CEF to `RunWinMain`.
+#[cfg(all(windows, feature = "cef"))]
+pub unsafe fn bootstrap(sandbox: *mut std::ffi::c_void) -> i32 {
+	if std::env::args_os().skip(1).eq([ARG]) {
+		host::run(sandbox.cast())
+	} else if std::env::args_os().any(|arg| arg.as_encoded_bytes().starts_with(b"--type=")) {
+		host::subprocess(sandbox.cast())
+	} else {
+		eprintln!("expected the studio's browser helper or a Chromium subprocess");
+		1
+	}
 }
 
 /// What browser sources need from the studio: the executable that becomes
@@ -166,8 +183,11 @@ impl Helper {
 			Ok(raster) => (raster, "its GPU process cannot share textures".into()),
 			Err(why) => (protocol::Raster::Cpu, why.into()),
 		};
+		let program = program.into();
+		#[cfg(windows)]
+		let program = program.with_file_name("moq_browser_helper.exe");
 		Self {
-			program: program.into(),
+			program,
 			profile: profile.into(),
 			device: device.clone(),
 			queue: queue.clone(),

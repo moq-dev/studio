@@ -9,7 +9,7 @@ Each builds on [Broadcaster UX](/quest/m0/ux/README.md).
 ## Plan
 
 m1 holds studio work deferred until m0 ships: the runtime performance and
-GPU-copy overhaul, Windows browser sandboxing, Studio window self-exclusion,
+GPU-copy overhaul, Studio window self-exclusion,
 macOS virtual camera bring-up, and annual Apple signing renewal.
 
 Changed 2026-12-10 (maintainer, /quest-plan): m2 and m3 were retired and
