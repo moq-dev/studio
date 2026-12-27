@@ -65,10 +65,6 @@ intermediate VRAM.
   `queue.submit()` calls and zero intermediate RGBA textures at 10+ concurrent
   video sources.
 
-## Required
-
-- [moq-video's direct planar GPU import and shared completion are pinned](/quest/m1/perf/pin-planar-import.md) - brings in [moq-dev/moq#13961](https://github.com/moq-dev/moq/pull/13961) (`render::Importer`, `Imported`, `Upload`, `Conversion`, and `Importer::retain`)
-
 ## Related
 
 - [Visibility-first source pull, cross-frame dirty caching, and zero-copy portrait resolution](/quest/m1/perf/lazy-source-pull-and-dirty-cache.md) - ensures off-air sources are not imported at all
