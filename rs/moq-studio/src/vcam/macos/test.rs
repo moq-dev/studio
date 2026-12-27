@@ -45,7 +45,9 @@ async fn metal_delivers_bgra_rows_to_the_sink_queue() {
 	};
 	let mut held = Vec::new();
 	// A different value in every channel catches flips and stale pool contents.
-	for first in [1, 81] {
+	let retained = (unsafe { pictures.sink_queue.capacity() } + 1 + CLIENT_HELD_HEADROOM) as usize;
+	for index in 0..retained {
+		let first = 1 + index as u8 * 40;
 		let rgba: [u8; 16] = std::array::from_fn(|i| first + i as u8);
 		gpu.queue.write_texture(
 			texture.as_image_copy(),
@@ -76,11 +78,12 @@ async fn metal_delivers_bgra_rows_to_the_sink_queue() {
 		}
 		held.push(sample);
 	}
-	assert_eq!(pictures.shared.dropped.load(Ordering::Relaxed), 2);
-	// Both buffers are retained by a client even though the queue is empty.
+	assert_eq!(pictures.shared.dropped.load(Ordering::Relaxed), retained as u64);
+	// The bounded headroom is exhausted by client-held samples even though the
+	// queue is empty, so the next frame is dropped until one is released.
 	assert!(pictures.available());
 	assert!(!pictures.enqueue_texture(&texture).unwrap());
-	assert_eq!(pictures.shared.dropped.load(Ordering::Relaxed), 3);
+	assert_eq!(pictures.shared.dropped.load(Ordering::Relaxed), retained as u64 + 1);
 	drop(held.remove(0));
 	assert!(pictures.enqueue_texture(&texture).unwrap());
 	drop(dequeue(&pictures.sink_queue));

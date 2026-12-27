@@ -60,6 +60,11 @@ const APPEAR: Duration = Duration::from_secs(10);
 /// Where the user allows the extension.
 const ALLOW: &str = "System Settings > General > Login Items & Extensions > Camera Extensions";
 
+/// IOSurfaces a reading app may retain after dequeuing them from CoreMediaIO.
+/// Keep this allowance bounded so a slow or disconnected reader cannot grow
+/// the pool without limit, while leaving room for the reader's display queue.
+const CLIENT_HELD_HEADROOM: i32 = 2;
+
 /// Whether this run of the app has activated the extension.
 static OPENING: Mutex<bool> = Mutex::new(false);
 
@@ -657,10 +662,11 @@ fn pool(size: Size) -> anyhow::Result<CFRetained<CVPixelBufferPool>> {
 		.with_context(|| format!("cannot make picture buffers: {status}"))
 }
 
-/// Allow a full queue and the one sample the extension is forwarding.
+/// Allow a full queue, the one sample the extension is forwarding, and a
+/// bounded number of samples a reading app may retain after dequeueing them.
 /// The worker only checks out a new buffer when the queue has space.
 fn allocation_threshold(queue: &CMSimpleQueue) -> CFRetained<CFDictionary<CFString, CFType>> {
-	let threshold = CFNumber::new_i32(unsafe { queue.capacity() } + 1);
+	let threshold = CFNumber::new_i32(unsafe { queue.capacity() } + 1 + CLIENT_HELD_HEADROOM);
 	unsafe { CFDictionary::<CFString, CFType>::from_slices(&[kCVPixelBufferPoolAllocationThresholdKey], &[&threshold]) }
 }
 
