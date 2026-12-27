@@ -20,7 +20,7 @@ use moq_scene::Source;
 use moq_scene::source::Status;
 
 use crate::mods::Mod;
-use crate::ui::{AddKind, Inspect, MixView, Page, Setting, Side};
+use crate::ui::{AddKind, MixView, Page, Setting, Side};
 use crate::{App, Window, autosave, devices, engine, fx, hotkeys, recent, show, stream};
 
 /// The window's size, the mock-ups'.
@@ -75,11 +75,10 @@ enum View {
 	Mix(MixView, Option<&'static str>),
 	/// MIX with Headphones' menu open, as a right click on its strip opens it.
 	MixMenu,
-	/// The Studio page with `side` and `inspect` shown, and the layer of the
+	/// The Studio page with `side` shown, and the layer of the
 	/// scene on program at `index`, front first, selected.
 	Build {
 		side: Side,
-		inspect: Inspect,
 		index: Option<usize>,
 	},
 	/// Add open on a tab over Studio, listing a few devices.
@@ -176,9 +175,6 @@ enum View {
 	/// Studio with each mod on, and the pages' menu open, as a window too
 	/// narrow for their tabs has it.
 	PagesMenu,
-	/// Studio with the second layer from the front selected and Linked
-	/// layers on: where else its source shows, and a copy of its own.
-	Linked,
 }
 
 /// The studio on the dual-format views' show, at the mock-ups' size, with
@@ -203,7 +199,6 @@ impl View {
 			Self::Mix(..) | Self::MixMenu => vec![Mod::Audio],
 			Self::Review { .. } => vec![Mod::Review],
 			Self::Setting(Setting::Guests) | Self::GuestsFailed | Self::AddGuests => vec![Mod::Guests],
-			Self::Linked => vec![Mod::Linked],
 			Self::ModsOn | Self::PagesMenu => Mod::ALL.to_vec(),
 			_ => Vec::new(),
 		}
@@ -239,7 +234,6 @@ fn dropping(drop: Drop) -> Open {
 /// selected, as the mock-up's.
 const BUILD: View = View::Build {
 	side: Side::Layers,
-	inspect: Inspect::Layer,
 	index: Some(1),
 };
 
@@ -353,20 +347,18 @@ views! {
 	/// frame has it: its row in Layers, its handles and the toolbar of what
 	/// acts on the picture, and the inspector's essentials with More closed.
 	edit: Still, on_show(BUILD);
-	/// The same with the inspector's More open: its place, crop, blend,
+	/// The same with the inspector's More open: its place, crop,
 	/// filters, and its source's own.
 	edit_more: Still, on_show(View::More);
 	/// A text's layer selected: its words, font size, and colors in the
 	/// inspector.
-	edit_text: Still, Open::Studio { view: View::Build { side: Side::Layers, inspect: Inspect::Layer, index: Some(0) }, size: SIZE, show: "text.toml", relay: false };
-	/// The selected layer's keyframes.
-	build_animate: Still, on_show(View::Build { side: Side::Layers, inspect: Inspect::Animate, index: Some(1) });
+	edit_text: Still, Open::Studio { view: View::Build { side: Side::Layers, index: Some(0) }, size: SIZE, show: "text.toml", relay: false };
 	/// Add over the stage, as `A` opens it: one row of buttons.
 	add: Still, on_show(View::Add(None));
 	/// Add's Camera picker: this machine's cameras, each a card adding it in
 	/// one click.
 	add_cameras: Still, on_show(View::Add(Some(AddKind::Camera)));
-	/// Add's From the show picker: the program and the show's other scenes.
+	/// The From the show picker lists the show's other scenes.
 	add_show: Still, on_show(View::Add(Some(AddKind::Show)));
 	/// Add's Microphone picker, each with its level.
 	add_microphones: Still, on_show(View::Add(Some(AddKind::Microphone)));
@@ -389,9 +381,6 @@ views! {
 	/// picture shrinks to a corner beside the banner that takes it live or goes back.
 	/// Layers lists the scene's own alone.
 	build_off_air: Still, on_show(View::OffAir("Break"));
-	/// A scene that cannot go on air opens off air too, its Take it live
-	/// dimmed, saying why under the pointer.
-	build_off_air_refused: Still, Open::Studio { view: View::OffAir("Monitor"), size: SIZE, show: "mix.toml", relay: false };
 	/// Too narrow for the banner beside the live picture, it goes under it.
 	build_off_air_compact: Still, Open::Studio { view: View::OffAir("Break"), size: HALF, show: "show.toml", relay: false };
 	/// A window gone dark: its row, the layer on the picture, its scene's
@@ -501,8 +490,6 @@ views! {
 	/// MODS in a window snapped to half the screen: the cards in fewer
 	/// columns.
 	mods_compact: Still, Open::Studio { view: View::Page(Page::Mods), size: HALF, show: "show.toml", relay: false };
-	/// Studio with a layer selected and Linked layers on.
-	build_linked: Still, on_show(View::Linked);
 	/// The command palette as its key opens it: every action that can run
 	/// now, each with its key, before the pages, settings, and what can be
 	/// added.
@@ -686,7 +673,7 @@ fn a_scene_removes_from_its_pad() {
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
 	};
-	studio.build(Side::Layers, Inspect::Layer, Some(1));
+	studio.build(Side::Layers, Some(1));
 	let engine = started.get().expect("the studio started").clone();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
@@ -755,7 +742,7 @@ fn a_scene_removes_from_its_pad() {
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		unreachable!()
 	};
-	studio.build(Side::Layers, Inspect::Layer, Some(1));
+	studio.build(Side::Layers, Some(1));
 	harness.run_steps(2);
 	let layers = || {
 		engine
@@ -824,28 +811,18 @@ fn a_scene_removes_from_its_pad() {
 	undo();
 	assert_eq!(items(), 2, "undo fills it again");
 
-	// With no other scene able to go on program, a new empty one takes its place.
+	// Adding another scene lets it replace the scene on air when removed.
 	{
 		let mut state = engine.state.lock().unwrap();
 		let mut draft = state.collection().draft("Add `Wide`");
-		let mut wide = moq_scene::Scene::new("Wide");
-		draft.set_source("program", Some(moq_scene::Source::Program)).unwrap();
-		wide.items.push(moq_scene::Item::new(
-			"program",
-			moq_scene::Rect::fill(&state.collection().canvas),
-		));
-		draft.insert_scene(1, wide).unwrap();
+		draft.insert_scene(1, moq_scene::Scene::new("Wide")).unwrap();
 		state.commit(draft, None).unwrap();
 	}
 	harness.run_steps(2);
-	// The strip's pad, after any other label of the scene's name.
-	harness.get_all_by_label("Break").last().unwrap().click_secondary();
-	harness.run_steps(2);
+	more(&mut harness, "Break");
 	harness.get_all_by_label("Remove").last().unwrap().click();
 	harness.run_steps(2);
-	harness.get_all_by_label("Remove").last().unwrap().click();
-	harness.run_steps(2);
-	assert_eq!(scenes(), (names(&["Wide", "Scene 3"]), Some("Scene 3".into())));
+	assert_eq!(scenes(), (names(&["Wide"]), Some("Wide".into())));
 
 	// A scene named as the empty inspector's heading still has the only
 	// widget of that name: its pad.
@@ -868,47 +845,6 @@ fn a_scene_removes_from_its_pad() {
 	harness.get_by_label("Inspector").click_secondary();
 	harness.run_steps(2);
 	assert!(harness.query_by_label("Rename").is_some(), "the pad took the click");
-	drop(harness);
-	quit(engine, &started, &runtime);
-}
-
-/// A show opened with its only scene showing the program has
-/// nothing on program; removing that scene empties it and opens it off air,
-/// where its quick start is. It draws no view.
-#[test]
-#[ignore = "draws on a GPU; run with `just shots`"]
-fn the_only_scene_showing_program_empties_into_its_quick_start() {
-	let (_show, runtime, gpu) = lavapipe();
-	let _entered = runtime.enter();
-	let mut show = show::first(moq_scene::Canvas::default(), false).unwrap();
-	let name = show.scenes[0].name.clone();
-	show.sources.insert("program".into(), moq_scene::Source::Program);
-	show.scenes[0]
-		.items
-		.push(moq_scene::Item::new("program", moq_scene::Rect::fill(&show.canvas)));
-	std::fs::write("show.toml", show.to_toml().unwrap()).unwrap();
-	let app = start(launch(&gpu), stream(None), &runtime);
-	let (mut harness, started, _) = window(app, &gpu, &runtime, SIZE, recent::Recent::default());
-	harness.step();
-	let engine = started.get().expect("the studio started").clone();
-	let App::Studio(studio) = &mut harness.state_mut().app else {
-		panic!("the studio starts on its first frame")
-	};
-	studio.seed_devices(first_devices());
-	harness.run_steps(2);
-	assert!(
-		engine.state.lock().unwrap().compositor.program_scene().is_none(),
-		"nothing is on program"
-	);
-	harness.get_all_by_label(&name).last().unwrap().click_secondary();
-	harness.run_steps(2);
-	harness.get_all_by_label("Remove").last().unwrap().click();
-	harness.run_steps(2);
-	assert_eq!(engine.state.lock().unwrap().collection().scenes.len(), 1);
-	assert!(
-		harness.query_by_label("Screen").is_some(),
-		"its quick start is shown, the scene open off air"
-	);
 	drop(harness);
 	quit(engine, &started, &runtime);
 }
@@ -2333,13 +2269,10 @@ fn text_is_edited_as_it_is_typed() {
 	assert_eq!(shown(), added, "one undo takes the color back");
 }
 
-/// On Studio, a layer row's menu hides, locks, reorders, and duplicates its
-/// layer, offering a copy of its own only with Linked layers on; Delete
-/// removes the selected layer but not a locked one, and Escape lets go of
-/// it; a scene's pad's menu sets the transition and duplicates the scene
-/// with its own copies; undo
-/// takes each back; and a take lets go of a layer of the scene it leaves.
-/// It draws no view.
+/// A layer menu edits, reorders, and duplicates a layer. Delete removes
+/// the selected layer unless locked. A scene pad sets the transition and
+/// duplicates the scene. Both kinds of duplicate share the original sources.
+/// Undo restores each edit, and a take clears the old scene's selection.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
 fn a_layer_menu_edits_its_layer() {
@@ -2358,7 +2291,7 @@ fn a_layer_menu_edits_its_layer() {
 	let App::Studio(studio) = &mut harness.state_mut().app else {
 		panic!("the studio starts on its first frame")
 	};
-	studio.build(Side::Layers, Inspect::Layer, None);
+	studio.build(Side::Layers, None);
 	let engine = started.get().expect("the studio started").clone();
 	runtime
 		.block_on(kio::clock::timeout(SETTLE, settle(&mut harness, &engine)))
@@ -2388,38 +2321,17 @@ fn a_layer_menu_edits_its_layer() {
 	assert!(main()[2].locked, "and locked it");
 	menu(&mut harness, "bar", "Send backward");
 	assert_eq!(main()[1].source, "bar", "it went back one");
-	harness.get_all_by_label("host").next().unwrap().click_secondary();
-	harness.run_steps(2);
-	assert!(
-		harness.query_by_label("Duplicate as its own copy").is_none(),
-		"a copy of its own waits for Linked layers"
-	);
-	harness.key_press(egui::Key::Escape);
-	harness.run_steps(2);
-	enable(&mut harness, &[Mod::Linked]);
-	menu(&mut harness, "host", "Duplicate as its own copy");
+	menu(&mut harness, "host", "Duplicate");
 	let items = main();
 	assert_eq!(items.len(), 4);
-	assert_eq!(items[3].source, "host copy", "the copy went in front of the host");
-	let cloned = engine.state.lock().unwrap().collection().sources["host copy"].clone();
-	assert_eq!(cloned, moq_scene::Source::Clone { source: "host".into() });
-
-	harness.get_all_by_label("host copy").next().unwrap().click();
-	harness.run_steps(2);
+	assert_eq!(items[3].source, "host");
+	assert_ne!(items[2].id, items[3].id);
+	assert!(selected(&mut harness), "the duplicate is selected");
 	harness.key_press(egui::Key::Delete);
 	harness.run_steps(2);
 	let shown: Vec<String> = main().into_iter().map(|item| item.source).collect();
 	assert_eq!(shown, ["backdrop", "bar", "host"], "Delete removed the selected copy");
-	assert!(
-		!engine
-			.state
-			.lock()
-			.unwrap()
-			.collection()
-			.sources
-			.contains_key("host copy"),
-		"and its source, which nothing else shows"
-	);
+	assert!(engine.state.lock().unwrap().collection().sources.contains_key("host"));
 	harness.get_all_by_label("bar").next().unwrap().click();
 	harness.run_steps(2);
 	harness.key_press(egui::Key::Backspace);
@@ -2449,14 +2361,14 @@ fn a_layer_menu_edits_its_layer() {
 
 	harness.get_by_label("Interview").click_secondary();
 	harness.run_steps(2);
-	harness.get_by_label("Duplicate with its own copies").click();
+	harness.get_by_label("Duplicate").click();
 	harness.run_steps(2);
 	{
 		let state = engine.state.lock().unwrap();
 		let collection = state.collection();
 		let copy = collection.scene("Interview copy").expect("the scene was duplicated");
 		let shown: Vec<&str> = copy.items.iter().map(|item| item.source.as_str()).collect();
-		assert_eq!(shown, ["backdrop copy", "host copy", "guest copy"]);
+		assert_eq!(shown, ["backdrop", "host", "guest"]);
 	}
 
 	for _ in 0..7 {
@@ -3064,7 +2976,7 @@ fn a_mod_off_holds_its_feature_back() {
 		panic!("the studio starts on its first frame")
 	};
 	let controls = studio.controls();
-	studio.build(Side::Layers, Inspect::Layer, None);
+	studio.build(Side::Layers, None);
 	harness.run_steps(2);
 
 	controls.press(&crate::controls::Action::SaveClip);
@@ -3108,9 +3020,8 @@ fn a_mod_off_holds_its_feature_back() {
 	quit(engine, &started, &runtime);
 }
 
-/// Each mod's Show me on MODS goes where the mod shows and lights what it
-/// added there: a page's tab, a Settings pane or row, or the inspector of a
-/// layer it selects. It draws no view.
+/// Each Show me button opens and highlights the mod's page or setting.
+/// This test draws no view.
 #[test]
 #[ignore = "draws on a GPU; run with `just shots`"]
 fn show_me_goes_where_each_mod_shows() {
@@ -3149,19 +3060,14 @@ fn show_me_goes_where_each_mod_shows() {
 			unreachable!("the studio is open")
 		};
 		let shown = studio.shown();
-		let selected = studio.selected();
 		let (want, lit) = match which {
 			Mod::Audio => ((Page::Mix, None), "Mix"),
 			Mod::Review => ((Page::Review, None), "Review"),
-			Mod::Linked => ((Page::Studio, None), "Linked"),
 			Mod::Formats => ((Page::Mods, Some(Setting::Show)), "Format"),
 			Mod::Guests => ((Page::Mods, Some(Setting::Guests)), "Guests"),
 		};
 		assert_eq!(shown, want, "{which:?}");
 		assert!(crate::ui::Studio::lit(&harness.ctx, lit), "{which:?} lights {lit}");
-		if which == Mod::Linked {
-			assert!(selected, "{which:?} selects a layer to inspect");
-		}
 		let App::Studio(studio) = &mut harness.state_mut().app else {
 			unreachable!("the studio is open")
 		};
@@ -3537,7 +3443,7 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		View::SoundOptions(name) => studio.sound_options(name),
 		View::Mix(view, opened) => studio.mix(*view, *opened),
 		View::MixMenu => studio.mix(MixView::Strips, None),
-		View::Build { side, inspect, index } => studio.build(*side, *inspect, *index),
+		View::Build { side, index } => studio.build(*side, *index),
 		View::Add(picking) => {
 			studio.seed_devices(add_devices());
 			studio.open_add(*picking);
@@ -3550,9 +3456,9 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.seed_devices(add_devices());
 			studio.open_add(Some(AddKind::Guest));
 		}
-		View::Menu => studio.build(Side::Layers, Inspect::Layer, Some(1)),
+		View::Menu => studio.build(Side::Layers, Some(1)),
 		View::More => {
-			studio.build(Side::Layers, Inspect::Layer, Some(1));
+			studio.build(Side::Layers, Some(1));
 			studio.more();
 		}
 		View::Setting(Setting::Hotkeys) => {
@@ -3573,7 +3479,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		}
 		View::ModsOn => studio.turn(Page::Mods),
 		View::PagesMenu => studio.turn(Page::Studio),
-		View::Linked => studio.build(Side::Layers, Inspect::Layer, Some(1)),
 		View::Restart | View::CustomCanvas => studio.open(Setting::Show),
 		View::GuestsFailed => studio.open(Setting::Guests),
 		View::Health => studio.details(),
@@ -3591,21 +3496,23 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		| View::OnAirHealth { .. } => {}
 		View::OffAir(scene) => studio.edit_off_air(scene),
 		// The game's window, the back one of three over the black.
-		View::Dark => studio.build(Side::Layers, Inspect::Layer, Some(2)),
-		View::Stalled => studio.build(Side::Layers, Inspect::Layer, Some(1)),
-		View::Drop(_) => studio.build(Side::Layers, Inspect::Layer, None),
+		View::Dark => studio.build(Side::Layers, Some(2)),
+		View::Stalled => studio.build(Side::Layers, Some(1)),
+		View::Drop(_) => studio.build(Side::Layers, None),
 		View::Dual { format, index, off_air } => {
-			studio.build(Side::Layers, Inspect::Layer, *index);
+			studio.build(Side::Layers, *index);
 			studio.edit_format(*format);
 			if let Some(scene) = off_air {
 				studio.edit_off_air(scene);
 			}
 		}
 		View::DualAdded => {
-			studio.build(Side::Layers, Inspect::Layer, None);
+			studio.build(Side::Layers, None);
 			studio.edit_format(moq_scene::Format::Portrait);
 			studio.edit_off_air("Break");
-			let source = Source::Clone { source: "host".into() };
+			let source = Source::Image {
+				path: "person.jpg".into(),
+			};
 			studio.add_card("Person", source);
 		}
 		View::Palette(_) => {
@@ -3696,14 +3603,6 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			studio.going();
 			harness.run_steps(4);
 		}
-		// Said once the window settled, which can outlast the message.
-		View::Said(text) => {
-			let App::Studio(studio) = &mut harness.state_mut().app else {
-				panic!("the studio stays open")
-			};
-			studio.say(text);
-			harness.run_steps(2);
-		}
 		View::EndConfirm => {
 			harness.get_by_label("Live: end the stream").click();
 			harness.run_steps(4);
@@ -3776,15 +3675,17 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 			pill.click();
 			harness.run_steps(2);
 			if *details {
-				harness.get_by_label("Details").click();
+				// A changing problem above the button can move it between
+				// pointer events. Activate the button by its accessible ID.
+				harness.get_by_label("Details").click_accesskit();
 				harness.run_steps(4);
 				harness.get_by_label("Round trip");
 				harness.get_by_label("Media written");
 			} else {
 				harness.get_by_label("Encoder");
 			}
-			harness.get_by_label("Sent to relay");
-			harness.get_by_label("Uplink loss");
+			harness.get_all_by_label("Sent to relay").next().expect("relay rate");
+			harness.get_all_by_label("Uplink loss").next().expect("loss rate");
 			for label in ["Watching", "Viewers", "Reporting"] {
 				assert!(harness.query_by_label(label).is_none(), "{label}");
 			}
@@ -3882,6 +3783,18 @@ fn shoot(open: &Open, gpu: &engine::Gpu, runtime: &tokio::runtime::Runtime, show
 		_ => {}
 	}
 	fresh_glyphs(&mut harness);
+	if let View::Said(text) = view {
+		// The first frame sizes the message and the second paints it.
+		// Show it fresh in both so renderer load cannot age it between frames.
+		for _ in 0..2 {
+			let App::Studio(studio) = &mut harness.state_mut().app else {
+				panic!("the studio stays open")
+			};
+			studio.say(text);
+			harness.step();
+		}
+		harness.get_by_label(text);
+	}
 	let image = harness.render().unwrap();
 	if let View::Unsaved = view {
 		// Out of the way now it is drawn, so quitting saves.

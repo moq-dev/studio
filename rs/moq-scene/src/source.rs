@@ -29,7 +29,6 @@ use tokio::sync::{Notify, watch};
 use crate::Error;
 use crate::browser::Page;
 use crate::collection::{Collection, Source};
-use crate::lut::Cube;
 use crate::media::Clip;
 pub use crate::playout::MAX_DELAY;
 use crate::playout::{Follow, Hold, STRETCH, VIDEO_DELAY, WRITE_LEAD, Writer, gone};
@@ -49,8 +48,6 @@ pub(crate) enum Picture {
 		expect(dead_code, reason = "browser sources run on Linux, macOS, and Windows")
 	)]
 	Texture { view: wgpu::Texture, popup: Option<Popup> },
-	/// A LUT source's table, which is not drawn but looked up.
-	Lut(Cube),
 }
 
 /// The part of a page popup that lands on its view, in source pixels.
@@ -253,7 +250,7 @@ pub struct Context {
 	pub mixed: Mixed,
 	/// Where broadcast sources are announced: the studio's relay connection.
 	pub origin: moq_net::origin::Consumer,
-	/// What a relative image, media, or LUT path is relative to: the
+	/// What a relative image or media path is relative to: the
 	/// scene file's directory.
 	pub dir: PathBuf,
 	/// What cameras, screens, and broadcasts deliver video as:
@@ -367,11 +364,8 @@ impl Sources {
 	}
 
 	/// Run exactly the sources and audio scenes `collection` has: start new and edited
-	/// sources and stop removed and edited ones. A clone shares the feed of the
-	/// source it clones rather than opening one. Returns a driver for each
-	/// source started, which does nothing until run. The media source a
-	/// stinger plays opens silent and blank, waiting for its first
-	/// [play](Feed::play), rather than playing once at the start.
+	/// sources and stop removed and edited ones. Returns a driver for each
+	/// source started, which does nothing until run.
 	///
 	/// Also applies the collection's gain, mute, pan, and delay to every audio
 	/// strip, routes each into the mix of every audio scene that reaches it,
@@ -406,8 +400,7 @@ impl Sources {
 		let mut drivers = Vec::new();
 		for (name, source) in collection.sources.iter().filter(|(_, source)| source.opens()) {
 			if !self.feeds.contains_key(name) {
-				let held = collection.transition.stinger() == Some(name.as_str());
-				let (feed, driver) = open(name, source, &self.context, held);
+				let (feed, driver) = open(name, source, &self.context);
 				self.feeds.insert(name.clone(), feed);
 				drivers.push(driver);
 			}
@@ -742,7 +735,7 @@ impl Feed {
 
 	/// What the source's own track is doing, or `None` when it publishes none:
 	/// nothing is published, or the source is another broadcast, a web page,
-	/// a text, or a LUT.
+	/// or text.
 	///
 	/// A failed track leaves the source drawing and playing in the studio's
 	/// own scenes and audio scenes.
@@ -930,14 +923,6 @@ impl Driver {
 				let _still = listing.and_then(|listing| self.publish(Still::new(listing, bytes)));
 				std::future::pending().await
 			}
-			Source::Lut { path } => {
-				let path = self.context.dir.join(path);
-				let failed = |err: String| Error::Lut(format!("{}: {err}", path.display()));
-				let text = std::fs::read_to_string(&path).map_err(|err| failed(err.to_string()))?;
-				let cube = Cube::parse(&text).map_err(failed)?;
-				self.show(Picture::Lut(cube));
-				std::future::pending().await
-			}
 			// Drawn as it opened.
 			Source::Text(_) => std::future::pending().await,
 			Source::Media { path, looping, .. } => {
@@ -950,8 +935,8 @@ impl Driver {
 				let plays = self.plays.clone().expect("a replay source has plays");
 				self.replays(plays, listing).await
 			}
-			Source::Clone { .. } | Source::Scene { .. } | Source::Program => {
-				unreachable!("a clone or scene opens no feed")
+			Source::Scene { .. } => {
+				unreachable!("a scene opens no feed")
 			}
 			device => self.device(device, listing).await,
 		}
@@ -998,11 +983,8 @@ impl Driver {
 			| Source::Broadcast { .. }
 			| Source::Browser { .. }
 			| Source::Text(_)
-			| Source::Clone { .. }
-			| Source::Lut { .. }
 			| Source::Replay
-			| Source::Scene { .. }
-			| Source::Program => unreachable!("not a device source"),
+			| Source::Scene { .. } => unreachable!("not a device source"),
 		};
 
 		let mut config = moq_video::capture::Config::default();
@@ -2259,9 +2241,8 @@ pub(crate) fn pick<'a, C: Reference + Clone + 'a>(
 	}
 }
 
-/// Start the feed for `source`, and the driver that fills it, `held` from
-/// playing a media file until the first [`Feed::play`].
-fn open(name: &str, source: &Source, context: &Context, held: bool) -> (Feed, Driver) {
+/// Start the feed for `source` and the driver that fills it.
+fn open(name: &str, source: &Source, context: &Context) -> (Feed, Driver) {
 	let picture = Mailbox::default();
 	let delivered = Delivered::default();
 	let strip = source.has_audio().then(Strip::default);
@@ -2291,7 +2272,10 @@ fn open(name: &str, source: &Source, context: &Context, held: bool) -> (Feed, Dr
 	};
 	let (cues, cued) = match source {
 		Source::Media { .. } => {
-			let (cues, cued) = watch::channel(Cue { play: 0, stopped: held });
+			let (cues, cued) = watch::channel(Cue {
+				play: 0,
+				stopped: false,
+			});
 			(Some(cues), Some(cued))
 		}
 		_ => (None, None),
@@ -2299,7 +2283,7 @@ fn open(name: &str, source: &Source, context: &Context, held: bool) -> (Feed, Dr
 	let silent = Arc::<AtomicBool>::default();
 	let runs = Runs::new(Mutex::new(Latest {
 		run: Run::default(),
-		stopped: held,
+		stopped: false,
 	}));
 
 	let feed = Feed {
@@ -2434,10 +2418,9 @@ impl Source {
 	/// system audio, or media file as captured or decoded, before its gain and
 	/// mute.
 	///
-	/// A broadcast already has a publisher. A clone shows its source's track.
-	/// Web pages and text are seen
+	/// A broadcast already has a publisher. Web pages and text are seen
 	/// only in the program, since H.264 would encode their transparency over
-	/// black, a LUT is looked up, never shown, and a scene is drawn from other
+	/// black, and a scene is drawn from other
 	/// sources.
 	pub fn publishes(&self) -> bool {
 		match self {
@@ -2452,13 +2435,7 @@ impl Source {
 			| Source::Image { .. }
 			| Source::Media { .. }
 			| Source::Replay => true,
-			Source::Broadcast { .. }
-			| Source::Browser { .. }
-			| Source::Text(_)
-			| Source::Clone { .. }
-			| Source::Lut { .. }
-			| Source::Scene { .. }
-			| Source::Program => false,
+			Source::Broadcast { .. } | Source::Browser { .. } | Source::Text(_) | Source::Scene { .. } => false,
 		}
 	}
 }
@@ -2806,7 +2783,7 @@ mod tests {
 			let (context, _origin) = context(dir.path());
 			let start = kio::clock::now();
 			let opened = |source: Source| {
-				let (feed, driver) = open("source", &source, &context, false);
+				let (feed, driver) = open("source", &source, &context);
 				set(&driver.status, Status::Live);
 				(feed, driver)
 			};
@@ -3922,83 +3899,6 @@ mod media_tests {
 				.await
 				.expect("given back before the next picture");
 			assert_eq!(sessions.open(), 0);
-		})
-		.await;
-	}
-
-	/// The file a stinger plays opens blank and silent, waiting for its first
-	/// play, and each play reports when it began and ended, never a play it
-	/// cut off.
-	#[tokio::test(start_paused = true)]
-	async fn a_stinger_clip_waits_for_its_play() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (context, _origin) = context(dir.path());
-			let mut sources = Sources::new(context);
-			let mut collection = media(dir.path(), &[("clip.mkv", CLIP, false, false)]);
-			collection.transition = crate::Transition::Stinger {
-				source: "clip.mkv".into(),
-				cut: Duration::from_millis(500),
-			};
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-			let feed = sources.get("clip.mkv").unwrap();
-			assert_eq!(feed.status(), Status::Ended);
-			until_time(kio::clock::now().saturating_add(Duration::from_millis(1_100))).await;
-			assert!(feed.next_picture().is_none(), "nothing plays until asked");
-			assert_eq!(feed.run(), Run::default());
-
-			feed.play().unwrap();
-			assert_eq!(feed.run().play, 1);
-			let (first, shown_at) = shown(feed).await;
-			let begun = feed.run().begun.expect("begun once its first picture is due");
-			assert!(begun <= shown_at, "{begun:?} after {shown_at:?}");
-			assert_eq!(feed.run().ended, None);
-
-			// Cut off halfway, it never ends; the new play starts over.
-			until_time(begun.saturating_add(Duration::from_millis(500))).await;
-			feed.play().unwrap();
-			let forgotten = Run {
-				play: 2,
-				..Run::default()
-			};
-			assert_eq!(feed.run(), forgotten, "the play before is forgotten");
-			let (again, _) = shown(feed).await;
-			assert_eq!(again, first);
-			let begun = feed.run().begun.unwrap();
-
-			until_time(begun.saturating_add(Duration::from_millis(1_100))).await;
-			until_status(&sources, "clip.mkv", Status::Ended).await;
-			let ended = feed.run().ended.expect("ended at its end");
-			assert!(
-				ended >= begun.saturating_add(Duration::from_secs(1)) && ended <= kio::clock::now(),
-				"{:?} after it began",
-				ended - begun
-			);
-		})
-		.await;
-	}
-
-	/// A stinger's file asked to play while it still opens plays once open.
-	#[tokio::test(start_paused = true)]
-	async fn a_stinger_clip_asked_while_opening_plays() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (context, _origin) = context(dir.path());
-			let mut sources = Sources::new(context);
-			let mut collection = media(dir.path(), &[("clip.mkv", CLIP, false, false)]);
-			collection.transition = crate::Transition::Stinger {
-				source: "clip.mkv".into(),
-				cut: Duration::ZERO,
-			};
-			let drivers = sources.sync(&collection);
-			let feed = sources.get("clip.mkv").unwrap();
-			assert_eq!(feed.status(), Status::Starting);
-			feed.play().unwrap();
-			start(&sources, drivers).await;
-			shown(feed).await;
-			assert_eq!(feed.run().play, 1);
-			assert!(feed.run().begun.is_some());
 		})
 		.await;
 	}

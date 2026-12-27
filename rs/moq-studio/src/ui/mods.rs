@@ -71,11 +71,6 @@ const CARD: f32 = 360.0;
 /// The room between cards.
 const GAP: f32 = 18.0;
 
-/// The inspector's row Show me scrolls to and lights: Linked layers' places.
-/// The inspector's column lights too, which stands for a row the selected
-/// layer has none of.
-pub(super) const LINKED: &str = "Linked";
-
 impl Panels {
 	/// The MODS page: a card for each mod, its picture, name, and who it is
 	/// for, with its switch, and Show me while on.
@@ -209,37 +204,11 @@ impl Panels {
 		let (page, setting, lit) = match each {
 			Mod::Audio => (Some(Page::Mix), None, Page::Mix.name()),
 			Mod::Review => (Some(Page::Review), None, Page::Review.name()),
-			Mod::Linked => (Some(Page::Studio), None, LINKED),
 			Mod::Formats => (None, Some(Setting::Show), "Format"),
 			Mod::Guests => (None, Some(Setting::Guests), Setting::Guests.name()),
 		};
 		if let Some(page) = page {
 			self.page = page;
-		}
-		// What Linked layers adds shows under More in the inspector of a layer, so the
-		// front layer of the scene Studio edits is selected if none is, and
-		// the rail opens on the inspector for a window too narrow for its
-		// column.
-		if each == Mod::Linked {
-			self.inspect = Inspect::Layer;
-			self.more = true;
-			self.rail = true;
-			self.side = Side::Inspect;
-			if self.selection.is_none() {
-				let engine = self.engine.clone();
-				let state = engine.state.lock().unwrap();
-				let layer = self.scene(&state).ok();
-				let count = layer
-					.as_ref()
-					.and_then(|layer| state.collection().items(layer))
-					.map_or(0, <[Item]>::len);
-				let picked = layer.filter(|_| count > 0).map(|layer| Picked {
-					layer,
-					index: count - 1,
-				});
-				drop(state);
-				self.select(picked);
-			}
 		}
 		if setting.is_some() {
 			self.setting = setting;

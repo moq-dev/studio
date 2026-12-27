@@ -36,4 +36,3 @@ niche features are deleted, `MODS` is unnecessary indirection.
 
 - [Audio is layers](/quest/m0/ux/audio-layers.md) - removes Audio scenes and the MIX page
 - [Delete Replay, Clips, Markers, and the REVIEW page](/quest/m0/prune/drop-replay-review-markers.md) - removes Replay and REVIEW mod
-- [Trim visual FX, keyframes, advanced transitions, clones, and program sources](/quest/m0/prune/trim-scene-fx.md) - removes Linked layers mod

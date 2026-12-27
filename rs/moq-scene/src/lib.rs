@@ -5,7 +5,7 @@
 //!
 //! - [`Collection`] is the scene graph: the program's [`Canvas`], named
 //!   [`Source`]s, and [`Scene`]s placing them under a top layer that stays on
-//!   across scene switches. A scene can draw another, or the program, and
+//!   across scene switches. A scene can draw another and
 //!   can be recorded on its own. [`AudioScene`]s hold sounds and other audio scenes, apart
 //!   from cuts. It saves to a versioned TOML file that holds no credentials.
 //! - [`Edit`] is every change to a collection, built with a [`Draft`]. Each
@@ -22,9 +22,8 @@
 //! - [`Compositor`] draws the scene in preview, the scene on program, and each
 //!   scene an output reads on its own into textures on the caller's `wgpu`
 //!   device, from one upload of each source's picture, cutting or running a
-//!   [`Transition`] on program, and plays each item's [`Keyframe`]s from when
-//!   its scene went on. A scene source shows another scene, drawn first into a
-//!   texture of its own, or the program itself. A
+//!   [`Transition`] on program. A scene source shows another scene, drawn first into a
+//!   texture of its own. A
 //!   source whose [`Background`] is removed is cut out first, by a
 //!   segmentation model on the CPU. `moq_video::render::export` hands the
 //!   program to an encoder, on the GPU where the platform allows, and a
@@ -48,9 +47,7 @@ mod edit;
 mod effect;
 pub mod file;
 mod format;
-mod glide;
 mod grant;
-mod lut;
 mod matte;
 mod media;
 mod playout;
@@ -63,8 +60,8 @@ mod text;
 
 pub use clip::Clip;
 pub use collection::{
-	Audio, AudioScene, Background, Blend, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item, Keyframe, Layer,
-	MaskMode, Nested, Rect, Rgba, Scene, Shape, Source, Transition, Video,
+	Audio, AudioScene, Background, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item, Layer, Rect, Rgba,
+	Scene, Shape, Source, Transition, Video,
 };
 pub use compositor::{Compositor, Detail, FORMAT, Output, Thumbnail};
 pub use edit::{Change, Draft, Edit, History};
@@ -108,10 +105,6 @@ pub enum Error {
 	/// plays.
 	#[error("media: {0}")]
 	Media(String),
-
-	/// A LUT source could not be read or parsed.
-	#[error("LUT: {0}")]
-	Lut(String),
 
 	/// This build or platform cannot open the source.
 	#[error("unsupported source: {0}")]

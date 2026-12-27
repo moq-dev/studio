@@ -55,5 +55,4 @@ Validation: `just ci` and `just render-sw` pass.
 
 ## Related
 
-- [Trim visual FX, keyframes, advanced transitions, clones, and program sources](/quest/m0/prune/trim-scene-fx.md) - also edits `effect.rs` and `effect.wgsl`
 - [Effects raster pool, physical thumbnail scaling, R8 shadows, and fast-path shading](/quest/m0/perf/effects-pool-and-shadows.md) - also touches `effect.rs` and `effect.wgsl`

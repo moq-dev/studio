@@ -70,7 +70,6 @@ pub enum Icon {
 	Play,
 	Stop,
 	Reload,
-	Link,
 	MicMuted,
 	Minimize,
 	Maximize,
@@ -123,7 +122,7 @@ pub enum Icon {
 impl Icon {
 	/// Every icon, for the gallery.
 	#[cfg(test)]
-	pub const ALL: [Self; 65] = [
+	pub const ALL: [Self; 64] = [
 		Self::Undo,
 		Self::Redo,
 		Self::Settings,
@@ -147,7 +146,6 @@ impl Icon {
 		Self::Play,
 		Self::Stop,
 		Self::Reload,
-		Self::Link,
 		Self::MicMuted,
 		Self::Minimize,
 		Self::Maximize,
@@ -216,7 +214,6 @@ impl Icon {
 			Self::Play => &atlas::ICON_PLAY,
 			Self::Stop => &atlas::ICON_SQUARE,
 			Self::Reload => &atlas::ICON_ROTATE_CCW,
-			Self::Link => &atlas::ICON_LINK,
 			Self::MicMuted => &atlas::ICON_MIC_OFF,
 			Self::Minimize => &atlas::ICON_MINUS,
 			Self::Maximize => &atlas::ICON_SQUARE,

@@ -178,7 +178,7 @@ impl Reach {
 /// Where a source appears on program or in a recorded scene.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Live {
-	/// The program, the top layer and a stinger included.
+	/// The program, the top layer included.
 	pub program: bool,
 	/// Recorded scenes drawn apart from program, by name.
 	pub scenes: Vec<String>,

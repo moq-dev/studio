@@ -249,7 +249,6 @@ fn kind(source: Option<&Source>) -> &'static str {
 		Some(Source::Broadcast { .. }) => "Broadcast",
 		Some(Source::Browser { .. }) => "Browser",
 		Some(Source::Replay) => "Replay",
-		Some(Source::Clone { .. }) => "Clone",
 		_ => "Source",
 	}
 }

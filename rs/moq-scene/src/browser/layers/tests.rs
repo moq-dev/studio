@@ -167,8 +167,9 @@ async fn a_popup_blends_over_the_page_where_placed() {
 	let mut frame = effects.frame();
 	frame.target(&effects.picture(&shown), canvas, wgpu::Color::TRANSPARENT);
 	let placed = effects.place(&frame, &page, fill, fill, 1.0).unwrap();
-	effects.draw(&mut frame, &shown, &placed);
+	effects.draw(&mut frame, &placed);
 	effects.submit(frame);
+	assert_eq!(effects.ran, (1, 0), "a plain popup shares the page pass");
 	let pixels = read(&gpu, &shown);
 	let at = |x: usize, y: usize| pixels[y * 4 + x];
 	assert_eq!(at(0, 1), RED, "transparent shows the page");
@@ -194,15 +195,6 @@ async fn a_popup_blends_over_the_page_where_placed() {
 	// Crop a column from the left, then place the remaining three
 	// columns one pixel to the right. Opacity must apply once to the
 	// combined result, even at the translucent popup pixel.
-	struct Empty;
-	impl crate::effect::Library for Empty {
-		fn picture(&self, _: &str) -> Option<crate::effect::Picture> {
-			None
-		}
-		fn lut(&self, _: &str) -> Option<crate::effect::Lut> {
-			None
-		}
-	}
 	let mut frame = effects.frame();
 	frame.target(&effects.picture(&shown), canvas, wgpu::Color::TRANSPARENT);
 	let item = crate::effect::Item {
@@ -217,18 +209,39 @@ async fn a_popup_blends_over_the_page_where_placed() {
 			..Default::default()
 		},
 		filters: vec![&crate::Filter::Opacity { amount: 0.5 }],
-		blend: crate::Blend::Normal,
 		shape: Default::default(),
 	};
-	let prepared = effects.prepare(&mut frame, item, &Empty).unwrap();
-	effects.draw(&mut frame, &shown, &prepared);
+	let prepared = effects.prepare(&mut frame, item).unwrap();
+	effects.draw(&mut frame, &prepared);
 	effects.submit(frame);
+	assert_eq!(effects.ran, (2, 0), "one raster before opacity");
 	let grouped = read(&gpu, &shown);
 	assert_eq!(grouped[4], [0; 4]);
 	for (actual, original) in grouped[5].into_iter().zip(mixed) {
 		assert!(actual.abs_diff(original / 2) <= 1);
 	}
 	assert_eq!(grouped[9], [0, 0, 128, 128]);
+
+	// A border alone must also cover the popup, including its opaque bottom row.
+	let mut frame = effects.frame();
+	frame.target(&effects.picture(&shown), canvas, wgpu::Color::TRANSPARENT);
+	let item = crate::effect::Item {
+		picture: &page,
+		rect: fill,
+		crop: Default::default(),
+		filters: vec![],
+		shape: crate::Shape {
+			border: 1.0,
+			..Default::default()
+		},
+	};
+	let prepared = effects.prepare(&mut frame, item).unwrap();
+	effects.draw(&mut frame, &prepared);
+	effects.submit(frame);
+	assert_eq!(effects.ran, (2, 0), "one raster before the border");
+	let bordered = read(&gpu, &shown);
+	assert_eq!(bordered[9], BLUE);
+	assert_eq!(bordered[13], [255; 4]);
 
 	layers.place(None);
 	assert!(matches!(layers.picture(), Some(Picture::Texture { view: shown, popup: None }) if shown == view));

@@ -72,7 +72,3 @@ Implementation:
   parity), plus unit tests asserting thumbnail rasters stay bounded by
   physical thumbnail texels, intra-frame raster reuse bounds peak pool size
   across 10+ blurred/shadowed layers, and `R8Unorm` is used for shadows.
-
-## Required
-
-- [Trim visual FX, keyframes, advanced transitions, clones, and program sources](/quest/m0/prune/trim-scene-fx.md) - removes LUTs, masks, blend modes, and `luma_key` from `effect.rs` and `effect.wgsl` first so we do not rewrite deleted shader paths

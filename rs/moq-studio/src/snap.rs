@@ -327,9 +327,6 @@ pub struct Snap {
 	pub grid: Option<f32>,
 	/// The width over height a resize keeps, if any, of the item at rest.
 	pub aspect: Option<f32>,
-	/// How far keyframes have the item from where it rests, added to each
-	/// field of its rect. It snaps where it shows, but keeps its shape at rest.
-	pub posed: Rect,
 }
 
 /// A dragged item once snapped, and the hints to draw while it is held.
@@ -373,19 +370,11 @@ impl Snap {
 	/// item least, and the other follows its shape, as long as no edge moves
 	/// out of reach. The snapped rect is at rest.
 	pub fn apply(&self, grab: Grab, rect: Rect, others: &[Rect], canvas: &Canvas) -> Snapped {
-		// An edge shown is the edge at rest plus a constant, so a shift
-		// measured where it shows moves it as far at rest.
-		let shown = |rect: &Rect| Rect {
-			x: rect.x + self.posed.x,
-			y: rect.y + self.posed.y,
-			width: rect.width + self.posed.width,
-			height: rect.height + self.posed.height,
-		};
 		let mut rect = rect;
 		match self.aspect.filter(|_| grab != Grab::Move) {
 			None => {
 				for axis in Axis::ALL {
-					if let Some(best) = self.nearest(grab, axis, &shown(&rect), others, canvas) {
+					if let Some(best) = self.nearest(grab, axis, &rect, others, canvas) {
 						shift(&mut rect, axis, grab.moves(axis), best);
 					}
 				}
@@ -410,7 +399,7 @@ impl Snap {
 							&mut snapped,
 							axis,
 							grab.moves(axis),
-							self.nearest(grab, axis, &shown(&rect), others, canvas)?,
+							self.nearest(grab, axis, &rect, others, canvas)?,
 						);
 						let snapped = grab.keep_aspect(snapped, aspect, axis);
 						let moved = moved(&snapped);
@@ -425,18 +414,11 @@ impl Snap {
 
 		let mut guides = Vec::new();
 		let mut gaps = Vec::new();
-		let showing = shown(&rect);
 		for axis in Axis::ALL {
 			let moves = grab.moves(axis);
-			guides.extend(lined_up(
-				axis,
-				&showing,
-				&points(axis.span(&showing), moves),
-				others,
-				canvas,
-			));
+			guides.extend(lined_up(axis, &rect, &points(axis.span(&rect), moves), others, canvas));
 			if moves == Moves::Both {
-				gaps.extend(equal_gaps(axis, &showing, others));
+				gaps.extend(equal_gaps(axis, &rect, others));
 			}
 		}
 		Snapped { rect, guides, gaps }
@@ -628,7 +610,6 @@ mod tests {
 		reach: 10.0,
 		grid: None,
 		aspect: None,
-		posed: rect(0.0, 0.0, 0.0, 0.0),
 	};
 
 	#[test]
@@ -756,34 +737,6 @@ mod tests {
 		// With only the bottom's snap near, it stays as dragged.
 		let others = [rect(1300.0, 115.0, 50.0, 50.0)];
 		assert_eq!(snap.apply(bottom_right, strip, &others, &CANVAS).rect, strip);
-	}
-
-	#[test]
-	fn a_posed_item_snaps_where_it_shows_and_keeps_its_shape_at_rest() {
-		// Resting at 200x100, with a keyframe adding 100 to the height.
-		let snap = Snap {
-			aspect: Some(2.0),
-			posed: rect(0.0, 0.0, 0.0, 100.0),
-			..SNAP
-		};
-		let right = Grab::Resize {
-			x: Some(Side::End),
-			y: None,
-		};
-		let dragged = right.drag(rect(100.0, 100.0, 200.0, 100.0), [20.0, 0.0], snap.aspect);
-		assert_eq!(dragged, rect(100.0, 95.0, 220.0, 110.0));
-		// Its right edge already lies on the other item's left edge.
-		let others = [rect(320.0, 600.0, 100.0, 100.0)];
-		let snapped = snap.apply(right, dragged, &others, &CANVAS);
-		assert_eq!(snapped.rect, dragged);
-		assert_eq!(snapped.guides.len(), 1);
-		// Offset where it shows, it snaps there and keeps its shape at rest.
-		let snap = Snap {
-			posed: rect(4.0, 0.0, 0.0, 100.0),
-			..snap
-		};
-		let snapped = snap.apply(right, dragged, &others, &CANVAS);
-		assert_eq!(snapped.rect, rect(100.0, 96.0, 216.0, 108.0));
 	}
 
 	#[test]

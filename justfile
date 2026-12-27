@@ -166,7 +166,7 @@ mod-pictures:
     set -euo pipefail
     declare -A views=(
         [guests]=add_guests [audio]=mix [review]=review_picked
-        [formats]=build_dual [linked]=build_linked
+        [formats]=build_dual
     )
     mkdir -p target
     dir=$(mktemp -d -p target)

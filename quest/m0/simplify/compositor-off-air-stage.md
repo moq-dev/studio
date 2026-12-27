@@ -70,7 +70,6 @@ Validation: `just ci` and `just render-sw` pass.
 
 ## Required
 
-- [Trim visual FX, keyframes, advanced transitions, clones, and program sources](/quest/m0/prune/trim-scene-fx.md) - removes keyframe timelines (`preview_start`/`preview_shown`) and Stinger transitions from `compositor.rs`
 - [Add runtime SceneId and migrate UI Picked selection to Id](/quest/m0/dev-quality/scene-id-and-picked.md) - moves `Compositor` scene references to `SceneId` before changing its stage and take API
 
 ## Related

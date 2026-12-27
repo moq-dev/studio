@@ -190,6 +190,17 @@ async fn an_agent_builds_a_show() {
 	studio.ctl(&["key", "ctrl+k"]);
 	studio.ctl(&["wait", "--shown", "Search commands"]);
 	studio.audit("the palette");
+	// The unfiltered command list extends beyond the palette even on an empty show.
+	let command = "Start or stop recording";
+	let top = || {
+		find(&studio.snapshot()["tree"], command).expect("the recording command")["rect"][1]
+			.as_f64()
+			.unwrap()
+	};
+	let before = top();
+	studio.ctl(&["scroll", command, "--dy", "40"]);
+	assert_eq!(top(), before - 40.0, "scrolled by the points asked");
+
 	let path = studio.dir.path().join("tone.mkv");
 	studio.ctl(&["type", path.to_str().unwrap()]);
 	studio.ctl(&["key", "ctrl+a"]);
@@ -216,15 +227,6 @@ async fn an_agent_builds_a_show() {
 	studio.ctl(&["click", "Mods"]);
 	studio.ctl(&["click", "Audio scenes & routes"]);
 	studio.audit("the mods");
-	// The cards run past the window's foot, so a scroll moves them up.
-	let top = |studio: &Studio| {
-		find(&studio.snapshot()["tree"], "Audio scenes & routes").expect("the Audio mod")["rect"][1]
-			.as_f64()
-			.unwrap()
-	};
-	let before = top(&studio);
-	studio.ctl(&["scroll", "Audio scenes & routes", "--dy", "40"]);
-	assert_eq!(top(&studio), before - 40.0, "scrolled by the points asked");
 
 	// Pull its fader down to near the bottom of its travel.
 	studio.ctl(&["click", "Mix"]);

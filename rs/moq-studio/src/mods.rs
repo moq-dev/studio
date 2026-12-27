@@ -19,9 +19,6 @@ pub enum Mod {
 	Review,
 	/// Portrait shows, and going out in both formats at once.
 	Formats,
-	/// Where a layer's source shows elsewhere, sharing its look, and a copy
-	/// of its own to edit apart.
-	Linked,
 	/// A room guests join from a link: Settings, Guests and Add's Guest.
 	Guests,
 }
@@ -45,14 +42,13 @@ pub fn kept(saved: Vec<Saved>) -> Vec<Mod> {
 
 impl Mod {
 	/// Each mod, in the order the MODS page lists them.
-	pub const ALL: [Self; 5] = [Self::Guests, Self::Audio, Self::Review, Self::Formats, Self::Linked];
+	pub const ALL: [Self; 4] = [Self::Guests, Self::Audio, Self::Review, Self::Formats];
 
 	pub fn name(self) -> &'static str {
 		match self {
 			Self::Audio => "Audio scenes & routes",
 			Self::Review => "Replay & review",
 			Self::Formats => "Both formats",
-			Self::Linked => "Linked layers",
 			Self::Guests => "Guest rooms",
 		}
 	}
@@ -63,7 +59,6 @@ impl Mod {
 			Self::Audio => "For shows whose headphones or recording need a mix of their own.",
 			Self::Review => "For gaming and sports streams that replay the big moment.",
 			Self::Formats => "For streaming to phones in portrait, alone or beside landscape.",
-			Self::Linked => "For shows reusing a camera across many scenes.",
 			Self::Guests => "For podcasts and interviews with people joining from a browser.",
 		}
 	}
@@ -75,7 +70,6 @@ impl Mod {
 			Self::Audio => include_bytes!("../mods/audio.webp"),
 			Self::Review => include_bytes!("../mods/review.webp"),
 			Self::Formats => include_bytes!("../mods/formats.webp"),
-			Self::Linked => include_bytes!("../mods/linked.webp"),
 			Self::Guests => include_bytes!("../mods/guests.webp"),
 		}
 	}
@@ -88,9 +82,6 @@ impl Mod {
 			}
 			Self::Review => "A REVIEW page: replay the last moments, save clips, and mark moments of the stream.",
 			Self::Formats => "A portrait show, or a portrait picture for phones beside the landscape one.",
-			Self::Linked => {
-				"Where else a layer's source shows, sharing its look, and a copy of its own to edit it apart."
-			}
 			Self::Guests => "A room on your relay that guests join from a link, and a Guest button in Add.",
 		}
 	}
@@ -101,7 +92,6 @@ impl Mod {
 			Self::Audio => &["mix", "bus", "sends", "headphones", "monitor"],
 			Self::Review => &["replay", "clip", "marker", "instant"],
 			Self::Formats => &["portrait", "vertical", "dual", "phones"],
-			Self::Linked => &["linked", "independent", "copy", "shared"],
 			Self::Guests => &["guest", "room", "invite", "interview", "podcast"],
 		}
 	}
@@ -153,10 +143,9 @@ mod tests {
 			assert!(!mods.on(which), "{which:?} starts off");
 		}
 		mods.set(Mod::Review, true);
-		mods.set(Mod::Linked, true);
+		mods.set(Mod::Guests, true);
 		mods.set(Mod::Review, false);
-		let on: Vec<Mod> = Mod::ALL.into_iter().filter(|which| mods.on(*which)).collect();
-		assert_eq!(on, [Mod::Linked]);
+		assert_eq!(mods.saved(), [Mod::Guests]);
 	}
 
 	#[test]
@@ -177,12 +166,17 @@ mod tests {
 		#[derive(serde::Serialize)]
 		enum Before {
 			Studio,
+			Linked,
 			Guests,
 		}
 		let mut storage = crate::hotkeys::tests::Memory::default();
 		eframe::set_value(&mut storage, "mods", &Mod::ALL.to_vec());
 		assert_eq!(eframe::get_value(&storage, "mods").map(kept), Some(Mod::ALL.to_vec()));
-		eframe::set_value(&mut storage, "mods", &vec![Before::Studio, Before::Guests]);
+		eframe::set_value(
+			&mut storage,
+			"mods",
+			&vec![Before::Studio, Before::Linked, Before::Guests],
+		);
 		assert_eq!(eframe::get_value(&storage, "mods").map(kept), Some(vec![Mod::Guests]));
 	}
 

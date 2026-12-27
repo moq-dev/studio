@@ -364,22 +364,18 @@ impl Panels {
 	fn replayable(&self) -> Vec<(String, bool)> {
 		let state = self.engine.state.lock().unwrap();
 		let collection = state.collection();
-		// What a source shows or plays, a clone its source's, has a past only
-		// if something encodes it: not an image, a color, a web page, a
-		// text, a LUT, or a scene or the program drawn into another.
+		// Only sources with an encoded history can be replayed.
 		collection
 			.sources
 			.keys()
 			.filter_map(|name| {
-				let captured = collection.sources.get(collection.capture(name))?;
+				let captured = collection.sources.get(name)?;
 				match captured {
 					Source::Image { .. }
 					| Source::Color { .. }
 					| Source::Browser { .. }
 					| Source::Text(_)
-					| Source::Lut { .. }
 					| Source::Scene { .. }
-					| Source::Program
 					| Source::Replay => None,
 					Source::Microphone { .. } | Source::SystemAudio => Some((name.clone(), true)),
 					_ => Some((name.clone(), false)),

@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::Error;
-use crate::collection::{Audio, AudioScene, Canvas, Collection, Filter, Item, Layer, Scene, Source, Transition, Video};
+use crate::collection::{Audio, AudioScene, Canvas, Collection, Item, Layer, Scene, Source, Transition, Video};
 use crate::text::Text;
 
 /// One part of a collection, before and after an edit.
@@ -592,7 +592,7 @@ impl Draft {
 		let mut showing = Vec::new();
 		for (layer, items) in self.collection.layers() {
 			for (index, item) in items.iter().enumerate() {
-				if self.collection.capture(&item.source) != name {
+				if item.source != name {
 					continue;
 				}
 				let mut item = item.clone();
@@ -627,21 +627,8 @@ impl Draft {
 		})
 	}
 
-	/// Remove the source called `name` and everything that refers to it: its
-	/// clones, the items showing either, their audio and video settings, the
-	/// audio scenes holding its sound, the filters reading it, such as a mask,
-	/// and a stinger playing it, which becomes the default fade.
+	/// Remove a source, all its items and settings, and its sound from audio scenes.
 	pub fn remove_source(&mut self, name: &str) -> Result<(), Error> {
-		let clones: Vec<String> = self
-			.collection
-			.sources
-			.iter()
-			.filter(|(_, source)| matches!(source, Source::Clone { source } if source == name))
-			.map(|(clone, _)| clone.clone())
-			.collect();
-		for clone in clones {
-			self.remove_source(&clone)?;
-		}
 		let placed: Vec<(Layer, usize)> = self
 			.collection
 			.layers()
@@ -655,35 +642,6 @@ impl Draft {
 			self.remove_item(&layer, index)?;
 		}
 
-		let reads = |filter: &Filter| filter.source() == Some(name);
-		let items: Vec<(Layer, usize, Item)> = self
-			.collection
-			.layers()
-			.flat_map(|(layer, items)| {
-				let reading = items
-					.iter()
-					.enumerate()
-					.filter(|(_, item)| item.filters.iter().any(reads));
-				reading
-					.map(move |(index, item)| (layer.clone(), index, item.clone()))
-					.collect::<Vec<_>>()
-			})
-			.collect();
-		for (layer, index, mut item) in items {
-			item.filters.retain(|filter| !reads(filter));
-			self.set_item(&layer, index, item)?;
-		}
-		let videos: Vec<(String, Video)> = self
-			.collection
-			.video
-			.iter()
-			.filter(|(_, video)| video.filters.iter().any(reads))
-			.map(|(name, video)| (name.clone(), video.clone()))
-			.collect();
-		for (other, mut video) in videos {
-			video.filters.retain(|filter| !reads(filter));
-			self.set_video(&other, Some(video))?;
-		}
 		if self.collection.audio.contains_key(name) {
 			self.set_audio(name, None)?;
 		}
@@ -694,9 +652,6 @@ impl Draft {
 		self.set_audio_scenes(scenes)?;
 		if self.collection.video.contains_key(name) {
 			self.set_video(name, None)?;
-		}
-		if self.collection.transition.stinger() == Some(name) {
-			self.set_transition(Transition::default())?;
 		}
 		self.set_source(name, None)
 	}
@@ -1066,7 +1021,7 @@ impl History {
 	///
 	/// So it must commute with each of them: it may only add source, audio,
 	/// and video entries, under names no edit here changes, and nothing that
-	/// names another source, such as a clone or a mask, which an edit could
+	/// names a scene which an edit could
 	/// remove. Anything else is refused.
 	pub fn apply_outside(&self, collection: &mut Collection, edit: &Edit) -> Result<(), Error> {
 		for change in &edit.changes {
@@ -1084,8 +1039,8 @@ impl History {
 				Change::Video {
 					name,
 					before: None,
-					after: Some(video),
-				} if video.filters.iter().all(|filter| filter.source().is_none()) => name,
+					after: Some(_),
+				} => name,
 				_ => {
 					return Err(Error::Invalid(format!(
 						"`{}` changes more than adding a source's own entries",
@@ -1120,10 +1075,9 @@ impl History {
 
 #[cfg(test)]
 mod tests {
-	use std::time::Duration;
 
 	use super::*;
-	use crate::collection::{Rect, Rgba};
+	use crate::collection::{Filter, Rect, Rgba};
 
 	fn color(rgba: [u8; 4]) -> Source {
 		Source::Color { color: Rgba(rgba) }
@@ -1174,26 +1128,14 @@ mod tests {
 			height: height as f32 * scale,
 		};
 		collection.sources.insert("title".into(), Source::Text(was));
-		let copy = Source::Clone { source: "title".into() };
-		collection.sources.insert("copy".into(), copy);
-		// Growing by half from its first keyframe to its second.
-		let keyframes = vec![
-			crate::Keyframe::new(Duration::ZERO),
-			crate::Keyframe {
-				width: width as f32 / 2.0,
-				height: height as f32 / 2.0,
-				..crate::Keyframe::new(Duration::from_secs(1))
-			},
-		];
 		collection.scenes[0].items.push(Item {
 			portrait: Some(crate::Placement {
 				rect: place(2.0),
 				..Default::default()
 			}),
-			keyframes,
 			..Item::new("title", place(1.0))
 		});
-		collection.top.push(Item::new("copy", place(0.5)));
+		collection.top.push(Item::new("title", place(0.5)));
 		collection.validate().unwrap();
 
 		let text = Text::new("Live from the studio\nBack soon");
@@ -1209,8 +1151,6 @@ mod tests {
 		let title = &edited.scenes[0].items[1];
 		assert_eq!(place(title.rect), at(1.0));
 		assert_eq!(place(title.portrait.unwrap().rect), at(2.0));
-		let grown = &title.keyframes[1];
-		assert_eq!((grown.width, grown.height), (is.0 as f32 / 2.0, is.1 as f32 / 2.0));
 		assert_eq!(place(edited.top[0].rect), at(0.5));
 		assert_eq!(edited.scenes[0].items[0], collection.scenes[0].items[0]);
 
@@ -1302,24 +1242,19 @@ mod tests {
 		assert!(history.redo(&mut collection).unwrap().is_none());
 	}
 
-	/// Removing a source removes its clones, every item showing either, and
-	/// their settings, and one undo puts all of it back.
+	/// Removing a shared source removes all its items and settings.
+	/// One undo puts all of it back.
 	#[test]
 	fn removing_a_source_cascades_and_undoes_whole() {
 		let mut collection = collection();
-		collection
-			.sources
-			.insert("red copy".into(), Source::Clone { source: "red".into() });
 		collection.video.insert(
-			"red copy".into(),
+			"red".into(),
 			Video {
 				filters: vec![Filter::Opacity { amount: 0.5 }],
 				..Default::default()
 			},
 		);
-		collection
-			.top
-			.push(Item::new("red copy", Rect::fill(&collection.canvas)));
+		collection.top.push(Item::new("red", Rect::fill(&collection.canvas)));
 		collection.scenes[0]
 			.items
 			.push(Item::new("red", Rect::fill(&collection.canvas)));
@@ -1371,43 +1306,6 @@ mod tests {
 
 		history.undo(&mut collection).unwrap();
 		assert_eq!(collection, renamed);
-	}
-
-	/// A removed source's filters go with it, from items and other sources
-	/// alike, leaving their other filters.
-	#[test]
-	fn removing_a_source_removes_the_filters_reading_it() {
-		let mut collection = collection();
-		collection.sources.insert("matte".into(), color([0, 0, 0, 128]));
-		collection.sources.insert(
-			"grade".into(),
-			Source::Lut {
-				path: "grade.cube".into(),
-			},
-		);
-		let mask = Filter::Mask {
-			source: "matte".into(),
-			mode: Default::default(),
-		};
-		let lut = Filter::Lut {
-			source: "grade".into(),
-			amount: 1.0,
-		};
-		collection.scenes[0].items[0].filters = vec![mask.clone(), lut.clone()];
-		collection.video.insert(
-			"red".into(),
-			Video {
-				filters: vec![lut.clone(), mask],
-				..Default::default()
-			},
-		);
-		collection.validate().unwrap();
-
-		let mut draft = collection.draft("Remove matte");
-		draft.remove_source("matte").unwrap();
-		collection.apply(&draft.finish().unwrap()).unwrap();
-		assert_eq!(collection.scenes[0].items[0].filters, std::slice::from_ref(&lut));
-		assert_eq!(collection.video["red"].filters, [lut]);
 	}
 
 	/// An edit that leaves the collection invalid is refused whole.
@@ -1605,52 +1503,6 @@ mod tests {
 		let mut draft = collection.draft("Resize the canvas");
 		draft.set_canvas(Canvas { width: 1279, ..canvas }).unwrap();
 		assert!(matches!(draft.finish(), Err(Error::Invalid(_))));
-	}
-
-	/// A stinger's clip and cut point are edits, it plays only a media source,
-	/// and removing that source sets the default fade back, undoing whole.
-	#[test]
-	fn a_stinger_follows_its_source() {
-		let mut collection = collection();
-		let media = Source::Media {
-			path: "sting.webm".into(),
-			looping: false,
-			restart: false,
-		};
-		collection.sources.insert("sting".into(), media);
-		let start = collection.clone();
-		let mut history = History::new();
-		let stinger = |millis| Transition::Stinger {
-			source: "sting".into(),
-			cut: std::time::Duration::from_millis(millis),
-		};
-		for millis in [400, 500] {
-			let mut draft = collection.draft("Set the transition");
-			draft.set_transition(stinger(millis)).unwrap();
-			commit(&mut collection, &mut history, draft, None);
-		}
-		assert_eq!(collection.transition, stinger(500));
-
-		let mut draft = collection.draft("Set the transition");
-		draft
-			.set_transition(Transition::Stinger {
-				source: "red".into(),
-				cut: std::time::Duration::ZERO,
-			})
-			.unwrap();
-		let err = draft.finish().unwrap_err().to_string();
-		assert!(err.contains("not a media source"), "{err}");
-
-		let removed = collection.clone();
-		let mut draft = collection.draft("Remove sting");
-		draft.remove_source("sting").unwrap();
-		commit(&mut collection, &mut history, draft, None);
-		assert_eq!(collection.transition, Transition::default());
-		history.undo(&mut collection).unwrap();
-		assert_eq!(collection, removed);
-		history.undo(&mut collection).unwrap();
-		history.undo(&mut collection).unwrap();
-		assert_eq!(collection, start);
 	}
 
 	/// The scene recordings hold is kept through a rename. Recording another
@@ -1891,28 +1743,17 @@ mod tests {
 
 		let mut taken = collection.draft("Add guest");
 		taken.set_source("blue", Some(color([0, 0, 255, 255]))).unwrap();
-		let mut clone = collection.draft("Add guest");
-		clone
-			.set_source("clone", Some(Source::Clone { source: "red".into() }))
+		let mut nested = collection.draft("Add a scene source");
+		nested
+			.set_source("main", Some(Source::Scene { scene: "Scene".into() }))
 			.unwrap();
 		let mut placed = collection.draft("Add guest");
 		placed.set_source("guest", Some(color([0, 255, 0, 255]))).unwrap();
 		let item = Item::new("guest", Rect::fill(&collection.canvas));
 		placed.insert_item(&main(), 0, item).unwrap();
-		let mut masked = collection.draft("Add guest");
-		masked.set_source("guest", Some(color([0, 255, 0, 255]))).unwrap();
-		let mask = Filter::Mask {
-			source: "red".into(),
-			mode: Default::default(),
-		};
-		let video = Video {
-			filters: vec![mask],
-			..Default::default()
-		};
-		masked.set_video("guest", Some(video)).unwrap();
 		let mut removed = collection.draft("Remove red");
 		removed.remove_source("red").unwrap();
-		for draft in [taken, clone, placed, masked, removed] {
+		for draft in [taken, nested, placed, removed] {
 			let edit = draft.finish().unwrap();
 			assert!(history.apply_outside(&mut collection, &edit).is_err(), "{edit:?}");
 		}

@@ -184,7 +184,7 @@ impl Collection {
 
 	/// How many times as wide for its height `item`'s picture is in the
 	/// portrait picture as in the landscape one: narrower, as the canvas
-	/// turns, for one showing the program or a scene drawn in both, which
+	/// turns, for one showing a scene drawn in both, which
 	/// shows its portrait picture there; as wide for any other.
 	pub fn turn(&self, item: &Item) -> f32 {
 		let turns = self.portrait && self.nested(&item.source).is_some();
@@ -275,7 +275,7 @@ impl Collection {
 	/// portrait one, cropped, or, a page, which is mostly see-through, is
 	/// fitted whole, never the main picture, nor is text. What sits on the
 	/// main picture keeps its place on it. The rest sit where they are, fitted, until moved there. A layer
-	/// showing a scene drawn in both, or the program, shows its portrait
+	/// showing a scene drawn in both shows its portrait
 	/// picture, shaped for the portrait canvas: covering the landscape canvas,
 	/// it covers the portrait one whole, rather than being the main picture.
 	fn turned_on(&self, items: &[Item]) -> Vec<Item> {
@@ -294,7 +294,7 @@ impl Collection {
 			// The frontmost of two as large, which is the one seen.
 			among.max_by(|a, b| area(&items[*a]).total_cmp(&area(&items[*b])).then(a.cmp(b)))
 		};
-		let source = |at: usize| self.sources.get(self.capture(&items[at].source));
+		let source = |at: usize| self.sources.get(&items[at].source);
 		// A page is mostly see-through, so it is fitted whole rather than
 		// cropped, as is text, which is never the main picture at any size.
 		let see_through = |at: usize| matches!(source(at), Some(Source::Browser { .. } | Source::Text(_)));
@@ -619,10 +619,6 @@ mod tests {
 				height: 960.0
 			}
 		);
-		let program = Item::new("program", pip);
-		let mut with_program = turned.clone();
-		with_program.sources.insert("program".into(), Source::Program);
-		assert_eq!(with_program.placement(&program, Format::Portrait).rect, fitted);
 		assert_eq!(turned.turn(&Item::new("camera", pip)), 1.0);
 	}
 

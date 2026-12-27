@@ -120,11 +120,10 @@ impl Engine {
 			Of::Source(name) => name,
 		};
 		let state = self.state.lock().unwrap();
-		let capture = state.collection().capture(name);
-		let target = match state.collection().sources.get(capture) {
+		let target = match state.collection().sources.get(name) {
 			Some(Source::Broadcast { .. }) => state
 				.sources
-				.get(capture)
+				.get(name)
 				.and_then(|feed| feed.target())
 				.with_context(|| format!("`{name}` has shown nothing yet")),
 			Some(Source::Browser { .. }) => {
@@ -135,11 +134,10 @@ impl Engine {
 			Some(Source::Text(_)) => {
 				anyhow::bail!("`{name}` is text, which publishes no track of its own, so it has no past to replay")
 			}
-			Some(Source::Lut { .. }) => anyhow::bail!("`{name}` has no picture or sound to replay"),
 			// A local source's track is kept with or without a relay.
 			Some(_) => self
 				.program
-				.source(capture)
+				.source(name)
 				.with_context(|| format!("`{name}` publishes no video or sound to replay")),
 			None => anyhow::bail!("there is no source named `{name}`"),
 		};

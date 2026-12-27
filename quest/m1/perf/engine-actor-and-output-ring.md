@@ -54,7 +54,7 @@ unbuffered `program`/`preview` textures sampled on the same queue by egui.
 
 ## Required
 
-- [Delete the MODS page and move Guest rooms and Both formats into Settings](/quest/m0/prune/drop-mods-page.md) - transitively finishes the `engine.rs` and UI-page prunes (`compose/published`, `replay/review`, `graph/studio/multiview`, `smart-layout`, `phone-remote`, `audio-layers`, `trim-scene-fx`) before rewriting `Engine::state` and UI modules
+- [Delete the MODS page and move Guest rooms and Both formats into Settings](/quest/m0/prune/drop-mods-page.md) - transitively finishes the `engine.rs` and UI-page prunes (`compose/published`, `replay/review`, `graph/studio/multiview`, `smart-layout`, `phone-remote`, `audio-layers`) before rewriting `Engine::state` and UI modules
 - [Simplify local recording to single-program fMP4 and drop per-source tracks](/quest/m0/prune/simplify-recording-and-source-tracks.md) - removes per-source recording tracks from `engine.rs` before moving state ownership onto the program actor
 
 ## Related

@@ -12,8 +12,8 @@ use egui::{Color32, Ui};
 use moq_scene::browser::Paint;
 use moq_scene::source::{Feed, Status};
 use moq_scene::{
-	Background, Blend, Canvas, Clip, Collection, Crop, Direction, Draft, Ease, Filter, Format, Item, Keyframe, Layer,
-	MaskMode, Placement, Rect, Scene, Source, Text, Thumbnail, Transition, Video,
+	Background, Canvas, Clip, Collection, Crop, Direction, Draft, Filter, Format, Item, Layer, Placement, Rect, Scene,
+	Source, Text, Thumbnail, Transition, Video,
 };
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -174,7 +174,7 @@ impl Setting {
 				("Both at once", &["dual", "portrait", "phones"], Some(Mod::Formats)),
 				("Canvas size", &["resolution", "1080p", "720p"], None),
 				("Frame rate", &["fps"], None),
-				("Transition", &["fade", "slide", "wipe", "stinger", "cut"], None),
+				("Transition", &["fade", "slide", "wipe", "cut"], None),
 			],
 			Self::Destinations => &[
 				("Relay", &["token", "server", "url"], None),
@@ -251,15 +251,6 @@ impl Side {
 	}
 }
 
-/// The inspector's tabs: the selected layer, or the scene with none, and the
-/// layer's keyframes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Inspect {
-	#[default]
-	Layer,
-	Animate,
-}
-
 /// The studio window.
 pub struct Studio {
 	panels: Panels,
@@ -310,7 +301,6 @@ impl Studio {
 			setting: None,
 			details: false,
 			side: Side::default(),
-			inspect: Inspect::default(),
 			more: false,
 			going: None,
 			confirm_end: false,
@@ -331,8 +321,6 @@ impl Studio {
 			gestures: Gestures::default(),
 			snapping: Snapping::default(),
 			direction: Direction::Left,
-			duration: Transition::default().duration().unwrap_or_default(),
-			cut: STINGER_CUT,
 			drag: None,
 			title_needs: 0.0,
 			renaming_audio: None,
@@ -654,14 +642,13 @@ impl Studio {
 		self.panels.adding.picking = picking;
 	}
 
-	/// Turn to Studio with `side` and `inspect` shown, and the layer at
+	/// Turn to Studio with `side` shown, and the layer at
 	/// `index` of the scene on program selected, front first, as a click on
 	/// its row would.
-	pub(crate) fn build(&mut self, side: Side, inspect: Inspect, index: Option<usize>) {
+	pub(crate) fn build(&mut self, side: Side, index: Option<usize>) {
 		let panels = &mut self.panels;
 		panels.page = Page::Studio;
 		panels.side = side;
-		panels.inspect = inspect;
 		let state = panels.engine.state.lock().unwrap();
 		let layer = state.compositor.program_scene().map(Layer::scene);
 		let count = layer
@@ -900,9 +887,8 @@ struct Panels {
 	setting: Option<Setting>,
 	/// Whether the stream's health shows in detail.
 	details: bool,
-	/// The Studio page's left column and inspector tabs.
+	/// The Studio page's left column.
 	side: Side,
-	inspect: Inspect,
 	/// Whether the inspector's More is open, for every layer alike.
 	more: bool,
 	/// The Go live popover, while open.
@@ -946,14 +932,8 @@ struct Panels {
 	gestures: Gestures,
 	snapping: Snapping,
 	/// The direction a slide or wipe last had, which the transition picker
-	/// offers again after a fade or move.
+	/// offers again after a fade.
 	direction: Direction,
-	/// How long a timed transition last took, which the transition picker
-	/// offers again after a stinger.
-	duration: Duration,
-	/// The cut point a stinger last had, which the transition picker offers
-	/// again after another kind.
-	cut: Duration,
 	/// The layer a drag on the Studio page's picture holds.
 	drag: Option<Drag>,
 	/// The layer row being dragged to a new place, by its index.
@@ -1106,8 +1086,6 @@ struct Look {
 	background: Option<Background>,
 	crop: Crop,
 	filters: Vec<Filter>,
-	/// An item's blend mode; a source has none.
-	blend: Option<Blend>,
 }
 
 impl Selection {
@@ -1121,7 +1099,6 @@ impl Selection {
 					background: source.removes_background().then_some(video.background),
 					crop: video.crop,
 					filters: video.filters,
-					blend: None,
 				})
 			}
 			Self::Item(layer, index) => {
@@ -1130,7 +1107,6 @@ impl Selection {
 					background: None,
 					crop: item.crop,
 					filters: item.filters.clone(),
-					blend: Some(item.blend),
 				})
 			}
 		}
@@ -1146,7 +1122,6 @@ impl Selection {
 			background,
 			crop,
 			filters,
-			blend,
 		} = look;
 		match self {
 			Self::Source(name) => {
@@ -1175,17 +1150,7 @@ impl Selection {
 					.cloned();
 				let item =
 					item.ok_or_else(|| moq_scene::Error::Conflict(format!("there is no layer {index} in {layer}")))?;
-				let blend = blend.unwrap_or(item.blend);
-				draft.set_item(
-					layer,
-					*index,
-					Item {
-						crop,
-						filters,
-						blend,
-						..item
-					},
-				)
+				draft.set_item(layer, *index, Item { crop, filters, ..item })
 			}
 		}
 	}
@@ -1441,16 +1406,7 @@ impl Panels {
 	/// The scene Studio edits: the one open off air, or else the one on
 	/// program.
 	fn edited<'a>(&self, state: &'a State) -> Option<&'a str> {
-		self.edited_since(state).0
-	}
-
-	/// The scene Studio edits, and how long it had been on as of the last
-	/// render, the moment of its keyframes the picture shows.
-	fn edited_since<'a>(&self, state: &'a State) -> (Option<&'a str>, Duration) {
-		match state.off_air() {
-			Some(scene) => (Some(scene), state.compositor.preview_since()),
-			None => (state.compositor.program_scene(), state.compositor.program_since()),
-		}
+		state.off_air().or_else(|| state.compositor.program_scene())
 	}
 
 	/// Open the scene called `scene` for editing off air, on Studio.
@@ -1769,7 +1725,6 @@ fn describe_filter(filter: &Filter) -> String {
 		| Filter::Invert { amount } => format!("{name} {:.0}%", amount * 100.0),
 		Filter::HueRotate { degrees } => format!("{name} {degrees:.0}°"),
 		Filter::Blur { radius } => format!("{name} {radius:.1} px"),
-		Filter::Lut { source, .. } | Filter::Mask { source, .. } => format!("{name} `{source}`"),
 		_ => name.to_string(),
 	}
 }
@@ -1787,9 +1742,6 @@ fn filter_name(filter: &Filter) -> &'static str {
 		Filter::Blur { .. } => "blur",
 		Filter::DropShadow { .. } => "drop shadow",
 		Filter::ChromaKey { .. } => "chroma key",
-		Filter::LumaKey { .. } => "luma key",
-		Filter::Lut { .. } => "LUT",
-		Filter::Mask { .. } => "mask",
 	}
 }
 
@@ -1798,13 +1750,8 @@ fn transition_name(transition: &Transition) -> &'static str {
 		Transition::Fade { .. } => "fade",
 		Transition::Slide { .. } => "slide",
 		Transition::Wipe { .. } => "wipe",
-		Transition::Move { .. } => "move",
-		Transition::Stinger { .. } => "stinger",
 	}
 }
-
-/// Where the transition picker puts a new stinger's cut point.
-const STINGER_CUT: Duration = Duration::from_millis(500);
 
 fn direction_name(direction: Direction) -> &'static str {
 	match direction {
@@ -1815,41 +1762,10 @@ fn direction_name(direction: Direction) -> &'static str {
 	}
 }
 
-fn ease_name(ease: Ease) -> &'static str {
-	match ease {
-		Ease::Linear => "linear",
-		Ease::In => "ease in",
-		Ease::Out => "ease out",
-		Ease::InOut => "ease in and out",
-	}
-}
-
-fn blend_name(blend: Blend) -> &'static str {
-	match blend {
-		Blend::Normal => "normal",
-		Blend::Multiply => "multiply",
-		Blend::Screen => "screen",
-		Blend::Overlay => "overlay",
-		Blend::Darken => "darken",
-		Blend::Lighten => "lighten",
-		Blend::ColorDodge => "color dodge",
-		Blend::ColorBurn => "color burn",
-		Blend::HardLight => "hard light",
-		Blend::SoftLight => "soft light",
-		Blend::Difference => "difference",
-		Blend::Exclusion => "exclusion",
-		Blend::Hue => "hue",
-		Blend::Saturation => "saturation",
-		Blend::Color => "color",
-		Blend::Luminosity => "luminosity",
-	}
-}
-
 /// A new filter of each kind, as the Add menu offers it: one that leaves the
-/// picture as it is where the kind allows. A LUT or mask names the first
-/// source it can read, and is left out without one.
-fn templates(pictures: &[String], luts: &[String]) -> Vec<Filter> {
-	let mut filters = vec![
+/// picture as it is where the kind allows.
+fn templates() -> [Filter; 11] {
+	[
 		Filter::Opacity { amount: 1.0 },
 		Filter::Brightness { amount: 1.0 },
 		Filter::Contrast { amount: 1.0 },
@@ -1871,25 +1787,7 @@ fn templates(pictures: &[String], luts: &[String]) -> Vec<Filter> {
 			smoothness: 0.08,
 			spill: 0.1,
 		},
-		Filter::LumaKey {
-			min: 0.0,
-			max: 1.0,
-			smoothness: 0.05,
-		},
-	];
-	if let Some(source) = luts.first() {
-		filters.push(Filter::Lut {
-			source: source.clone(),
-			amount: 1.0,
-		});
-	}
-	if let Some(source) = pictures.first() {
-		filters.push(Filter::Mask {
-			source: source.clone(),
-			mode: MaskMode::Alpha,
-		});
-	}
-	filters
+	]
 }
 
 /// The gesture an edit through `response` belongs to, if it changed anything.
@@ -1899,13 +1797,7 @@ fn changed(response: &egui::Response, gestures: &mut Gestures) -> Option<Option<
 }
 
 /// Edit `filter`'s settings; the gesture of the edit, if it made one.
-fn filter_ui(
-	ui: &mut Ui,
-	filter: &mut Filter,
-	pictures: &[String],
-	luts: &[String],
-	gestures: &mut Gestures,
-) -> Option<Option<u64>> {
+fn filter_ui(ui: &mut Ui, filter: &mut Filter, gestures: &mut Gestures) -> Option<Option<u64>> {
 	ui.label(filter_name(filter));
 	let mut edits = Vec::new();
 	let slider = |ui: &mut Ui, value: &mut f32, range| ui.add(egui::Slider::new(value, range));
@@ -1941,55 +1833,8 @@ fn filter_ui(
 				edits.push(slider(ui, value, 0.0..=1.0));
 			}
 		}
-		Filter::LumaKey { min, max, smoothness } => {
-			for (label, value) in [("min", &mut *min), ("max", &mut *max), ("smoothness", smoothness)] {
-				ui.weak(label);
-				edits.push(slider(ui, value, 0.0..=1.0));
-			}
-			// Dragging one end past the other moves both.
-			*max = max.max(*min);
-		}
-		Filter::Lut { source, amount } => {
-			edits.push(pick(ui, "lut", source, luts));
-			edits.push(slider(ui, amount, 0.0..=1.0));
-		}
-		Filter::Mask { source, mode } => {
-			edits.push(pick(ui, "mask", source, pictures));
-			let before = *mode;
-			let mut response = egui::ComboBox::from_id_salt("mode")
-				.selected_text(match mode {
-					MaskMode::Alpha => "alpha",
-					MaskMode::Luminance => "luminance",
-				})
-				.show_ui(ui, |ui| {
-					ui.selectable_value(mode, MaskMode::Alpha, "alpha");
-					ui.selectable_value(mode, MaskMode::Luminance, "luminance");
-				})
-				.response;
-			if *mode != before {
-				response.mark_changed();
-			}
-			edits.push(response);
-		}
 	}
 	edits.iter().find_map(|response| changed(response, gestures))
-}
-
-/// Pick one of `names` for `value`.
-fn pick(ui: &mut Ui, id: &str, value: &mut String, names: &[String]) -> egui::Response {
-	let before = value.clone();
-	let mut response = egui::ComboBox::from_id_salt(id)
-		.selected_text(value.as_str())
-		.show_ui(ui, |ui| {
-			for name in names {
-				ui.selectable_value(value, name.clone(), name);
-			}
-		})
-		.response;
-	if *value != before {
-		response.mark_changed();
-	}
-	response
 }
 
 /// Edit `color` with straight alpha.
@@ -2001,25 +1846,6 @@ fn color_ui(ui: &mut Ui, color: &mut moq_scene::Rgba) -> egui::Response {
 		*color = moq_scene::Rgba(edited.to_srgba_unmultiplied());
 	}
 	response
-}
-
-/// The source and video settings of a clone of `name`. A clone of a clone
-/// shows the same capture, so it clones that. It copies the crop and filters,
-/// but not a removed background: the clone already shows the cut-out. Text is
-/// no capture to share, so its copy is text with words of its own.
-fn clone_of(collection: &Collection, name: &str) -> (Source, Option<Video>) {
-	let capture = collection.capture(name);
-	let source = match collection.sources.get(capture) {
-		Some(text @ Source::Text(_)) => text.clone(),
-		_ => Source::Clone {
-			source: capture.to_string(),
-		},
-	};
-	let video = collection.video.get(name).map(|video| Video {
-		background: Background::Keep,
-		..video.clone()
-	});
-	(source, video)
 }
 
 /// A source to add: its name, what it is, and the layers it joins if it
@@ -2242,17 +2068,17 @@ struct Drag {
 const REACH: f32 = 8.0;
 
 /// Where the visible layers of `scene` and the always-on-top ones show
-/// `since` the scene went on, excluding `dragged`. A layer dragged in an
+/// excluding `dragged`. A layer dragged in an
 /// off-air scene still snaps to the always-on-top ones because its preview
 /// draws them as the program will.
-fn others(state: &State, scene: Option<&str>, dragged: &Picked, since: Duration, format: Format) -> Vec<Rect> {
+fn others(state: &State, scene: Option<&str>, dragged: &Picked, format: Format) -> Vec<Rect> {
 	let mut rects = Vec::new();
 	let layers = scene.map(Layer::scene).into_iter().chain([Layer::top()]);
 	for shown in layers {
 		let items = portrayed(state.collection(), &shown, format);
 		for (at, item) in items.iter().enumerate() {
 			if item.visible && !(shown == dragged.layer && at == dragged.index) {
-				rects.push(item.posed(since).rect);
+				rects.push(item.rect);
 			}
 		}
 	}
@@ -2488,11 +2314,8 @@ fn describe(source: &Source) -> String {
 		Source::Broadcast { path } => format!("broadcast: {path}"),
 		Source::Browser { url, width, height } => format!("browser: {url} ({width}x{height})"),
 		Source::Text(text) => format!("text: {}", text.text),
-		Source::Clone { source } => format!("clone of {source}"),
 		Source::Replay => "replay".into(),
-		Source::Lut { path } => format!("LUT: {}", path.display()),
 		Source::Scene { scene } => format!("scene: {scene}"),
-		Source::Program => "program".into(),
 	}
 }
 
@@ -2861,46 +2684,5 @@ mod tests {
 		assert_eq!(copy.items, scene.items, "at the same places in each picture");
 		assert_ne!(copy.items[0].id, scene.items[0].id);
 		assert!(!copy.recorded && !copy.safe);
-	}
-
-	/// A clone of a source with its background removed copies its filters,
-	/// and the edit adding it is valid.
-	#[test]
-	fn clones_a_source_with_its_background_removed() {
-		let collection = Collection::from_toml(
-			r#"
-version = 1
-
-[canvas]
-width = 1280
-height = 720
-framerate = 30
-
-[sources.cam]
-kind = "camera"
-
-[video.cam]
-background = "remove"
-filters = [{ kind = "opacity", amount = 0.5 }]
-"#,
-		)
-		.unwrap();
-
-		let (source, video) = clone_of(&collection, "cam");
-		assert_eq!(source, Source::Clone { source: "cam".into() });
-		let video = video.unwrap();
-		assert_eq!(video.background, Background::Keep);
-		assert_eq!(video.filters, collection.video["cam"].filters);
-
-		let mut draft = collection.draft("clone");
-		draft.set_source("clone", Some(source)).unwrap();
-		draft.set_video("clone", Some(video)).unwrap();
-		draft.finish().unwrap();
-
-		// Text's copy has words of its own.
-		let text = Source::Text(Text::new("Ada"));
-		let mut collection = collection.clone();
-		collection.sources.insert("title".into(), text.clone());
-		assert_eq!(clone_of(&collection, "title"), (text, None));
 	}
 }

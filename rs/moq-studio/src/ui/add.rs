@@ -668,11 +668,15 @@ impl Panels {
 	fn show_picker(&mut self, ui: &mut Ui) -> Option<Asked> {
 		let shown = self.the_show();
 		caption(ui, "From the show", None);
+		if shown.is_empty() {
+			ui.label(egui::RichText::new("Nothing else in the show yet").color(kit::FAINT));
+			return None;
+		}
 		cards(ui, "show", &shown)
 	}
 
-	/// What the show has to put inside the edited scene: the program, every
-	/// other scene, the replay with its mod on, and each broadcast no layer shows but a joined room's guest's, which the
+	/// Other scenes, replay if enabled, and broadcasts no layer shows.
+	/// The exception is a joined room's guest, whose broadcasts the
 	/// Guest picker holds.
 	fn the_show(&self) -> Vec<Entry> {
 		let state = self.engine.state.lock().unwrap();
@@ -688,7 +692,7 @@ impl Panels {
 				size: None,
 			}),
 		};
-		let mut shown = vec![new(Icon::Live, "Program", "Whatever is on air", Source::Program)];
+		let mut shown = Vec::new();
 		for scene in &collection.scenes {
 			if Some(scene.name.as_str()) != edited {
 				let source = Source::Scene {
@@ -1317,8 +1321,7 @@ fn guest_height(width: f32) -> f32 {
 
 /// The scenes with a layer showing any of `sources`, in the show's order.
 fn shown_in(collection: &Collection, sources: &[String]) -> Vec<String> {
-	// A clone shows the same capture.
-	let ours = |item: &Item| sources.iter().any(|source| source == collection.capture(&item.source));
+	let ours = |item: &Item| sources.iter().any(|source| source == &item.source);
 	let scenes = collection.scenes.iter();
 	scenes
 		.filter(|scene| scene.items.iter().any(ours))
@@ -1344,7 +1347,7 @@ fn guest_menu(ui: &mut Ui, guest: &GuestCard) -> Option<Guest> {
 		let remove = ui
 			.button("Remove from scenes")
 			.on_hover_text(
-				"Take their camera and screen, and any mask reading them, out of every scene and mute them. Their token stops renewing, so they leave within the link lifetime in Settings, Guests. Undo puts them back in the scenes; only New link renews them again.",
+				"Take their camera and screen out of every scene and mute them. Their token stops renewing, so they leave within the link lifetime in Settings, Guests. Undo puts them back in the scenes; only New link renews them again.",
 			);
 		if remove.clicked() {
 			chosen = Some(Guest::Remove(guest.guest.clone()));
@@ -1478,10 +1481,10 @@ pub(super) struct Among<'a> {
 pub(super) fn place(collection: &Collection, among: &Among, picture: Picture) -> (usize, moq_scene::Rect) {
 	let Among { items, canvas, .. } = *among;
 	let front = items.len();
-	let shown = self::picture(collection, picture.source);
+	let shown = picture.source;
 	let (width, height) = (canvas.width as f32, canvas.height as f32);
 	if let Some([w, h]) = own(shown) {
-		if let Some(Source::Text(_)) = shown {
+		if let Source::Text(_) = shown {
 			let inset = (width.min(height) * TEXT_INSET).round();
 			let fit = ((width - 2.0 * inset) / w).min((height - 2.0 * inset) / h).min(1.0);
 			let rect = moq_scene::Rect {
@@ -1505,7 +1508,7 @@ pub(super) fn place(collection: &Collection, among: &Among, picture: Picture) ->
 		return (front, rect);
 	}
 	let fill = moq_scene::Rect::fill(&canvas);
-	if matches!(shown, Some(Source::Color { .. })) {
+	if matches!(shown, Source::Color { .. }) {
 		return (0, fill);
 	}
 	// Text leaves what is around it to see, and a layer faded out not at all, so
@@ -1518,12 +1521,7 @@ pub(super) fn place(collection: &Collection, among: &Among, picture: Picture) ->
 				_ => 1.0,
 			})
 			.product();
-		item.visible
-			&& opacity > 0.0
-			&& !matches!(
-				collection.sources.get(collection.capture(&item.source)),
-				Some(Source::Text(_))
-			)
+		item.visible && opacity > 0.0 && !matches!(collection.sources.get(&item.source), Some(Source::Text(_)))
 	};
 	// Together, as two halves of a split screen do.
 	let opaques: Vec<&moq_scene::Rect> = items.iter().filter(opaque).map(|item| &item.rect).collect();
@@ -1559,7 +1557,7 @@ fn dropping(collection: &Collection, landing: &Landing, picture: Picture) -> moq
 /// page's or text's own size or its listed one, or else as tall as the
 /// program at the shape [`shape`] gives it there.
 fn size(collection: &Collection, picture: Picture, format: Format) -> [f32; 2] {
-	own(self::picture(collection, picture.source))
+	own(picture.source)
 		.or(picture.size.map(|size| size.map(|side| side as f32)))
 		.map(|size| picture.trimmed(size))
 		.unwrap_or_else(|| {
@@ -1569,8 +1567,8 @@ fn size(collection: &Collection, picture: Picture, format: Format) -> [f32; 2] {
 }
 
 /// A page's or text's own size.
-fn own(shown: Option<&Source>) -> Option<[f32; 2]> {
-	let (width, height) = shown?.size()?;
+fn own(shown: &Source) -> Option<[f32; 2]> {
+	let (width, height) = shown.size()?;
 	Some([width as f32, height as f32])
 }
 
@@ -1697,11 +1695,7 @@ fn both(
 ) -> (usize, Item) {
 	let (index, rect) = place(collection, &landscape, picture);
 	let mut item = Item::new(name.to_string(), rect);
-	let unknown = picture.size.is_none()
-		&& matches!(
-			self::picture(collection, picture.source),
-			Some(Source::PickedDisplay | Source::PickedWindow)
-		);
+	let unknown = picture.size.is_none() && matches!(picture.source, Source::PickedDisplay | Source::PickedWindow);
 	let Some(portrait) = portrait else {
 		if !unknown {
 			item.crop = covering(collection, picture, Format::Landscape, &item.rect);
@@ -1739,7 +1733,7 @@ fn both(
 /// match, or for a color, which has none.
 fn covering(collection: &Collection, picture: Picture, format: Format, rect: &moq_scene::Rect) -> moq_scene::Crop {
 	let (shown, wanted) = (shape(collection, picture, format), rect.width / rect.height);
-	let color = matches!(self::picture(collection, picture.source), Some(Source::Color { .. }));
+	let color = matches!(picture.source, Source::Color { .. });
 	match color || (shown / wanted - 1.0).abs() < 1e-3 {
 		true => moq_scene::Crop::default(),
 		false => moq_scene::Crop::covering(shown, wanted),
@@ -1747,15 +1741,15 @@ fn covering(collection: &Collection, picture: Picture, format: Format, rect: &mo
 }
 
 /// The aspect ratio of `picture` in `format`, using its listed size, a page's
-/// or text's own size, or the program canvas. Scenes and program sources
+/// or text's own size, or the program canvas. Scenes
 /// use the turned canvas in the portrait picture.
 fn shape(collection: &Collection, picture: Picture, format: Format) -> f32 {
 	let wide = |canvas: Canvas| canvas.width as f32 / canvas.height as f32;
-	let shown = self::picture(collection, picture.source);
+	let shown = picture.source;
 	let (own, turns) = match (own(shown), picture.size, shown) {
 		(Some([width, height]), ..) => (width / height, false),
 		(None, Some([width, height]), _) => (width as f32 / height.max(1) as f32, false),
-		(None, None, Some(Source::Scene { .. } | Source::Program)) => (wide(collection.canvas), collection.portrait),
+		(None, None, Source::Scene { .. }) => (wide(collection.canvas), collection.portrait),
 		_ => (wide(collection.canvas), false),
 	};
 	let shown = match (format, turns) {
@@ -1764,14 +1758,6 @@ fn shape(collection: &Collection, picture: Picture, format: Format) -> f32 {
 	};
 	let [width, height] = picture.trimmed([shown, 1.0]);
 	width / height
-}
-
-/// The source whose picture `source` shows: itself, or the one it clones.
-fn picture<'a>(collection: &'a Collection, source: &'a Source) -> Option<&'a Source> {
-	match source {
-		Source::Clone { source } => collection.sources.get(source),
-		source => Some(source),
-	}
 }
 
 /// A listed device as its card shows it.

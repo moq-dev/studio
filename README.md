@@ -250,15 +250,13 @@ The **strip** holds:
   ringed in blue untagged, as the stream opens on it), and an EDITING tag on
   the scene open off air. Click a pad to take its scene on air by the show's
   transition (see [Transitions](#transitions)). Clicking the scene already on
-  air goes back to editing it live. A scene showing the program cannot go on
-  air. Its dimmed pad says why under the pointer.
+  air goes back to editing it live.
   Right-click a pad, or click the **⋯** that shows while the pointer is on
   it, to take its scene, **Edit off air** (see [Off air](#off-air)), mark it the
   safe scene, rename it, duplicate it, move it left or
   right, or remove it. **Duplicate** adds a scene after it showing the same
-  sources, linked, so an edit to a source's look shows in both; **Duplicate
-  with its own copies** gives each of its layers a copy of its source to edit
-  apart (a scene or the program drawn in it stays one picture). A pad ringed
+  sources, so an edit to a source's look shows in both (a scene drawn in it
+  stays one picture). A pad ringed
   in red says what just failed on it under the pointer. The last pad, **+**,
   adds an empty scene and switches to it, showing its quick start: it takes
   it while nothing uses the program, and opens it off air while the stream,
@@ -312,8 +310,7 @@ picture its room. What a scene draws is a stack of **layers**, each placing one 
 top**, while it holds a layer, drawn over every scene on program and staying on through a cut or
 transition (a downstream keyer for a logo or a lower third), and **This
 scene**, the edited scene's own: the one on program, or the one open off air. Each row has an icon for the source's
-kind, its name, what it shows (and **linked ×3** when three layers show the
-source), and its eye, which shows or hides it. A lock shows on a locked row,
+kind, its name, what it shows, and its eye, which shows or hides it. A lock shows on a locked row,
 and on the selected or pointed-at one to lock it. A dot says a source is not
 live, such as starting, stalled, offline, ended, or failed, with the words on
 hover, and an error on the layer replaces what it shows, in red. A capture
@@ -323,9 +320,8 @@ what happened and the fix. Click a row
 to select its layer, drag it up or down its group to restack it, and
 right-click it for its menu: hide or show, lock or unlock, bring it forward
 or send it backward, keep it always on top or move it into this scene,
-duplicate it, or remove it. With **Linked layers** on in
-[MODS](#mods), it also duplicates a layer as its own copy and makes one
-independent. **Add a layer** (A) opens Add.
+duplicate it, or remove it. When the same source is shown in several layers,
+the row says **shared ×N**. **Add a layer** (A) opens Add.
 
 **Add** opens over the picture, titled with the scene it adds to, as one
 row of buttons: **Camera**, **Screen**, **Window**, **File**, **Web page**,
@@ -338,8 +334,8 @@ instead to place it where you let go. Escape, the close button, or a click
 beside it closes Add. Adding a camera, screen, window, or microphone the show
 already has, by its device id, adds a layer of that source rather than a
 copy. Removing a layer from its menu or with Delete, or removing the scene
-holding it, also removes its source once no other layer, clone, or mask uses
-it, in the same undo step. A broadcast, such as a guest's, stays.
+holding it, also removes its source in the same undo step once no other layer
+uses it. A broadcast, such as a guest's, stays.
 
 - **Camera**, **Screen**, **Window:** this machine's devices, listed afresh
   each time Add opens. On a Wayland desktop, Screen and Window open the
@@ -358,9 +354,9 @@ it, in the same undo step. A broadcast, such as a guest's, stays.
 - **Microphone:** each microphone, and on macOS the system's sound, with a
   level meter so the one that moves when you talk is the one to pick. A sound
   has no layer: it joins the audio scene on program.
-- **From the show** puts the program or another scene inside this one, with
-  its mod on, the replay, and a broadcast no layer shows, such as a guest's
-  while the room is down.
+- **From the show** puts another scene inside this one. It also offers replay
+  when enabled and broadcasts no layer shows, such as a guest's while the
+  room is down.
 - **Guest:** with a room, type a name and **Invite** to show that guest's
   join link as a QR code to scan, with a button to copy it. Each guest is a
   card with their live picture, which a click adds to the scene or a drag
@@ -427,10 +423,9 @@ from layer to layer:
 | --- | --- |
 | Position | Type or drag its position and size (**X**, **Y**, **W**, **H**). |
 | Crop | Trim it, in percent off the top, right, bottom, and left (**T**, **R**, **B**, **L**). |
-| Blend and filters | Grade its color through a LUT source, offered once the show has one; add, order, set, and remove its filters, copy them, or paste copied filters after its own; and set its blend mode. |
-| Its source | See what the source is; **Warn when it goes dark**, on by default for a camera, display, or window, watches it for [going dark](#a-capture-gone-dark); and set its own crop and filters, before the layer's, on every layer showing it. With Linked layers on, see how many places show it, **Linked in 3 scenes**, and **Make independent**, which points this layer at a copy of the source of its own, keeping its look, so editing that look no longer edits the others; a copy says what it copies. |
+| Filters | Add, order, set, and remove filters, or copy and paste them after the source's own filters. |
+| Its source | See what the source is; **Warn when it goes dark**, on by default for a camera, display, or window, watches it for [going dark](#a-capture-gone-dark); and set its own crop and filters, before the layer's, on every layer showing it. |
 
-Its **Animate** tab holds the layer's keyframes (see [Keyframes](#keyframes)).
 A scene's own settings are on its pad's menu: take it, edit it off
 air, mark it **Safe**, pick the show's **Transition**, also in Settings, Show
 (see [Transitions](#transitions)), rename, duplicate, move, or remove it.
@@ -451,7 +446,7 @@ inspector is a tab beside Layers.
 the frame turns amber and reads OFF AIR, and the program shrinks to a corner
 beside a banner. **Take it live** puts the scene on air by the show's
 transition; **Back to live** goes back to editing the scene on air. Any scene
-opens off air, even one that cannot go on air. One viewers see anyway, still
+opens off air. One viewers see anyway, still
 leaving program in a transition, recorded on its own, or shown
 by a scene they see through a scene source, reads NOT ON PROGRAM instead, and
 the banner says how they see it, since an edit reaches them. Off air, Layers
@@ -596,7 +591,6 @@ studio carries built in:
 | Audio scenes & routes | Audio scenes and their sends, on the MIX page (see [Audio scenes](#audio-scenes)), and the audio scene a recording carries. Off, the show has one audio scene, the stream's, which every sound feeds and the recording holds. |
 | Replay & review | The REVIEW page, with the recordings, replays, and clips, the dock's **Save clip** and **Drop a marker**, their keys, and the replay source (see [Replay](#replay) and [Markers](#markers)). On, the sources on program keep encoding their recent past, which a replay of one plays; off, a source encodes only while something reads it, and the recordings are in the folder Settings, Recording opens. |
 | Both formats | A portrait show, and going out in both formats at once (see [Both formats at once](#both-formats-at-once)). |
-| Linked layers | Where a layer's source shows elsewhere, **Make independent**, and **Duplicate as its own copy**, in the inspector's More and a layer's menu (see [Studio](#studio)). Every layer showing one source shares its look either way. |
 
 Switching one off turns its feature off: the show then sends what it would
 without it. An edit it makes to the show is one undo takes back: audio scenes
@@ -614,25 +608,18 @@ a feature never changes what goes out while its controls are hidden.
 ### Scene sources
 
 A **scene source** draws another scene as one picture, which a layer places,
-scales, crops, filters, and blends like any other: a lower third built once
-and shown in every scene, or a whole layout shrunk into a corner. Add one
-from Add's **From the show**: a card per other
-scene, or **Program**, which shows whatever is on air, a transition under way
-included, so a recording can show the program alongside other layers.
+scales, crops, and filters like any other: a lower third built once and shown
+in every scene, or a whole layout shrunk into a corner. Add one from Add's
+**From the show**, which lists the other scenes.
 
 A nested scene is drawn at the canvas size, transparent where it draws
 nothing, once per frame however many layers show it, and only while something
-drawn shows it. Its layers' keyframes play from when the scene showing it goes
-on, as that scene's own layers' do, so an always-on-top layer, which never
-goes on, cannot show a scene with keyframes. A media file in a nested scene
-set to restart starts over when the scene showing it goes on program.
+drawn shows it. A media file in a nested scene set to restart starts over when
+the scene showing it goes on program.
 
 A scene cannot draw itself, even through other scenes, so an edit that would
-is refused. A scene showing the program cannot go on program, nor can an
-always-on-top layer show it, since either would draw the program into itself:
-its pad refuses such a scene, and an edit making the scene on
-air show the program is refused. Renaming a scene renames what its scene
-sources draw, and removing one removes them, with the layers showing them.
+is refused. Renaming a scene renames what its scene sources draw, and removing
+one removes them, with the layers showing them.
 
 ### Transitions
 
@@ -641,52 +628,12 @@ sources draw, and removing one removes them, with the layers showing them.
 | Fade | The incoming scene fades in over the outgoing one, at an even pace. |
 | Slide | The incoming scene pushes the outgoing one off the canvas, both moving left, right, up, or down. |
 | Wipe | An edge sweeps across the canvas left, right, up, or down, uncovering the incoming scene behind it. |
-| Move | Each layer showing a source both scenes place glides from its place in the outgoing scene to its place in the incoming one, resizing, recropping, and mixing its filters' settings on the way. If its blend mode or kinds of filter differ, it changes look halfway. The rest of the outgoing scene fades out and the rest of the incoming scene fades in. Layers stack as the outgoing scene has them until halfway, then as the incoming one does. A source placed more than once pairs up in order, back to front. |
-| Stinger | A media source's clip plays over the program from its start, and the program switches scenes under it at the cut point, the time into the clip when it covers the canvas. It lasts as long as the clip. |
 
-A slide, wipe, or move eases in and out. A transition is drawn on the program
+
+A slide or wipe eases in and out. A transition is drawn on the program
 clock, so the stream and a recording show the same frames of it, and taking
 another scene while one runs starts from the scene it was heading to. A
 transition set to 0 ms is a cut.
-
-A stinger's clip fills the canvas, cropped evenly to the canvas's shape rather
-than stretched, through its source's crop and filters, so a clip without an
-alpha channel can be keyed. The cut point counts from the clip's first picture
-or sound, however long the file takes to start decoding. Its sound joins the
-mixes as its source's does. Its source waits blank and silent for the first
-stinger rather than playing once when it opens, and rests ended between
-stingers, which the Health window does not count unless a scene on air places
-it. A clip played to its end holds its last picture, as any media file does,
-and a looping one stops, blank and silent, after one pass. A
-clip that cannot play, or that is played again from the inspector or
-reloaded while a stinger plays it, cuts at once; one stopped there ends the
-stinger at once. A cut, such as the panic key's, or another kind of
-transition, while a stinger runs stops its clip, sound included; another stinger plays the clip again from
-its start.
-
-### Keyframes
-
-A layer's keyframes animate it: a layer can fly in, fade in, or blur into
-focus, and a camera can push in. Each keyframe is a time after the layer's
-scene goes on and how far the layer is from where it rests then: moved and
-resized by canvas pixels, cropped further, and drawn through filters after its
-own. Between two keyframes the layer eases from one to the next, linearly or
-easing in, out, or (by default) both. Filters of the same kinds, in order,
-mix their settings, and others change halfway. A keyframe's filters cannot be
-a LUT or a mask. Set them in the inspector's **Animate** tab: add, time, ease,
-and remove keyframes, and set how far each moves, resizes, crops, and filters
-the layer.
-
-Keyframes play once, from when the layer's scene goes on program, and hold the
-last keyframe; before the first, the layer holds the first. A cut or transition
-starts them again, while a scene leaving in a transition carries on with its
-own. Press **Play** in the Animate tab to play the scene on program's again
-from now, or a scene open off air's in its own picture alone. They are drawn
-on the program clock, so the stream, a recording, and a replay of the program
-show the same frames. Always-on-top layers have none, since they never go on.
-
-Dragging a layer on Studio grabs it where its keyframes have it and moves
-where it rests, so its whole animation moves with it.
 
 ### Placing layers
 
@@ -704,20 +651,15 @@ Shift held, and a held key undoes as one step; a locked layer stays put. The
 snap and grid settings are kept per user, with the [hotkeys](#hotkeys), not in
 the scene file.
 
-Layers showing the same source are **linked**: one capture, with the source's
-look, wherever it is shown. A **clone** is a new source showing another's
-capture with a look of its own, so a camera can be shown faded in one scene
-and plain in another while being opened once: **Make independent** and
-**Duplicate as its own copy** make one. A text's copy is text of its own, so
-its words can differ. A layer's own crop and filters apply
-after its source's.
+Layers showing the same source share one capture and the source's look wherever
+they are shown. Each layer's own crop and filters apply after its source's.
 
 Undo (Ctrl+Z) and redo (Ctrl+Shift+Z or Ctrl+Y), in the title bar, step
 through the history, and a drag undoes as one step; on macOS each shortcut
 uses Cmd in place of Ctrl. **Copy** (Ctrl+C) takes the selected layer with the
 source it shows; **Paste** (Ctrl+V) adds it in front of the selected layer's
 group, or the scene on program, in this studio or another. Pasted where the
-same source exists under the same name, the layer is linked to it; otherwise
+same source exists under the same name, the layer shares it. Otherwise
 the source comes along, renamed if its name is taken. Copied filters paste
 onto the selected layer, after its own. The clipboard holds text in the scene
 file's format.
@@ -729,8 +671,7 @@ of layer it holds, where you let go: a PNG or JPEG becomes an image layer, and
 a video or sound file a media layer, each at its own size, no larger than
 half the canvas, in front of the edited scene, and selected. A sound alone
 has no picture, so it is only sent to the audio scene on program, as anything
-with sound is. A `.cube` file grades the layer it is dropped on, in place of
-any grade it had. While the drag is over the window, the picture outlines
+with sound is. While the drag is over the window, the picture outlines
 where the layer will land and names what it will become. A file dropped on an image or media layer of its own kind asks whether
 to replace that layer's file, which every layer showing its source shows, or
 add a layer. Dropped anywhere else in the window, or on another page, it lands
@@ -800,7 +741,7 @@ the landscape canvas covers the portrait one, cropped, but a web page
 covering it, mostly see-through, is fitted whole and is never the main
 picture, nor is text, which is never cropped. What sits on the main picture, such as a lower third or a logo, keeps
 its place on it. A layer set anywhere else keeps its place on the turned
-canvas, scaled to fit. A layer showing another scene or the program shows that scene's
+canvas, scaled to fit. A layer showing another scene shows that scene's
 portrait arrangement in the portrait picture, tall as the portrait canvas is,
 so its place there is shaped for it: one covering the landscape canvas, such
 as a scene of overlays, covers the portrait canvas whole rather than being the
@@ -982,13 +923,11 @@ before. Either clears its picture at once, so the end of the last play never
 shows on program. **Stop** in the inspector stops it at once: blank, silent, sound
 already queued included, and reading as ended until played again. A file that
 cannot be read or decoded fails, with the reason.
-The source a [stinger](#transitions) plays waits, blank and silent, for the
-first stinger instead of playing as it opens. Its pictures and its sound each have a track of their own (see [Source
-tracks](#source-tracks)), its pictures on one timeline across plays. Each is
-used apart, as a camera's and a microphone's are: the pictures while a scene on
-air shows it, the sound while the audio scene on program plays it, and either while
-read. So a music bed that no scene shows encodes its sound alone. A file with
-no sound has no strip on the MIX page.
+Its pictures and sound each have a track of their own (see [Source
+tracks](#source-tracks)), used apart as a camera's and a microphone's are: the
+pictures while a scene on air shows it, the sound while the audio scene on
+program plays it, and either while read. So a music bed that no scene shows
+encodes its sound alone. A file with no sound has no strip on the MIX page.
 
 ### Picked displays and windows
 
@@ -1100,9 +1039,8 @@ saved to the scene file but is not your edit: it stays out of History, so undo
 never removes it and a guest joining never loses what you could redo. A guest
 who reconnects after you removed their source comes back under a new name
 (`alice 2`), since undoing the removal brings back the old one.
-**Remove from scenes** is your edit, so it undoes: it takes a guest, any clone
-of their sources, and any mask reading them out of every scene and the top
-layer and mutes them. A signed token cannot be taken back, so it also stops
+**Remove from scenes** is your edit, so it undoes: it takes a guest and their
+sources out of every scene and the top layer, and mutes them. A signed token cannot be taken back, so it also stops
 renewing theirs and ends their return feed, and they are disconnected within
 `--guest-expiry`. That
 holds across a restart, whichever scene file you open: removed guests are kept beside the room key, as
@@ -1141,13 +1079,9 @@ height = 1080
 framerate = 30
 
 [transition]
-kind = "slide"      # fade, slide, wipe, move, or stinger
-duration = "300ms"  # all but a stinger
+kind = "slide"       # fade, slide, or wipe
+duration = "300ms"
 direction = "left"  # slide and wipe: left, right, up, or down
-# A stinger names a media source and its cut point instead:
-# kind = "stinger"
-# source = "sting"
-# cut = "500ms"
 
 [sources.camera]
 kind = "camera"
@@ -1185,30 +1119,15 @@ gain = 0.5
 pan = -0.5
 delay = "80ms"
 
-[sources.camera-faded]
-kind = "clone"
-source = "camera"
-
 [sources.main-view]
 kind = "scene"
 scene = "Main" # draws the Main scene as one picture
-
-[sources.on-air]
-kind = "program" # whatever the program shows
-
-[video.camera-faded]
-filters = [{ kind = "opacity", amount = 0.5 }]
-
-[sources.grade]
-kind = "lut"
-path = "teal-orange.cube"
 
 [video.camera]
 background = "remove" # cut the person out, leaving the rest transparent
 crop = { left = 0.1, right = 0.1 } # trim 10% of the picture off each side
 filters = [
     { kind = "chroma_key", color = "#00ff00", similarity = 0.4, smoothness = 0.08, spill = 0.1 },
-    { kind = "lut", source = "grade", amount = 0.8 },
 ]
 
 [[scenes]]
@@ -1216,19 +1135,13 @@ name = "Main"
 items = [
     { source = "camera", rect = { x = 0, y = 0, width = 1920, height = 1080 }, locked = true },
     { source = "guest", rect = { x = 1280, y = 720, width = 640, height = 360 }, shape = { corners = [0.12, 0.12, 0.12, 0.12], border = 4 }, filters = [{ kind = "drop_shadow", x = 8, y = 8, blur = 12, color = "#00000080" }] },
-    { source = "logo", rect = { x = 0, y = 0, width = 1920, height = 1080 }, blend = "multiply", filters = [{ kind = "opacity", amount = 0.3 }] },
+    { source = "logo", rect = { x = 0, y = 0, width = 1920, height = 1080 }, filters = [{ kind = "opacity", amount = 0.3 }] },
 ]
 
 [[scenes]]
 name = "Break"
 items = [
-    { source = "camera-faded", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
-    # Flies in from the right, blurred, over half a second, landing where it rests.
-    { source = "guest", rect = { x = 1280, y = 720, width = 640, height = 360 }, keyframes = [
-        { at = "0s", x = 700, filters = [{ kind = "blur", radius = 12 }] },
-        { at = "500ms", ease = "out", filters = [{ kind = "blur", radius = 0 }] },
-    ] },
-    { source = "main-view", rect = { x = 80, y = 80, width = 640, height = 360 } },
+    { source = "camera", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
 ]
 
 [[scenes]]
@@ -1243,7 +1156,6 @@ items = [
 name = "Recording"
 recorded = true  # recordings hold this scene rather than the program
 items = [
-    { source = "on-air", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
     { source = "logo", rect = { x = 780, y = 40, width = 280, height = 120 } },
 ]
 
@@ -1274,10 +1186,9 @@ Source kinds are `camera`, `display`, and `microphone` (each with an optional
 (macOS), `image` (PNG or JPEG), `media` (a video or audio file; see
 [Media files](#media-files)), `color` (`#rrggbb` or `#rrggbbaa`),
 `broadcast`, `browser` (a `url`, and a `width` and `height` up to 4096),
-`text` (its `text`, and optionally a `size`, `color`, `background`, `padding`, and `radius`), `clone` (with the `source` it shows), `lut` (a 3D Adobe or Resolve `.cube`
-file, which no layer places, but which grades what a `lut` filter names it in),
-`replay`, where REVIEW plays replays, `scene` (with the `scene` it
-draws), and `program` (see [Scene sources](#scene-sources)). Studio's Add fills in
+`text` (its `text`, and optionally a `size`, `color`, `background`, `padding`, and
+`radius`), `replay`, where REVIEW plays replays, and `scene` (with the `scene`
+it draws). Studio's Add fills in
 ids.
 
 All scenes share the show's canvas and frame rate.
@@ -1293,6 +1204,28 @@ Without `[[audio_scenes]]`, the collection has one audio scene, `Program`, on
 program and holding nothing. `[audio.<source>]` sets a source's linear `gain`,
 `muted` (which the strip's mute and the panic key set), `pan` (`-1.0` hard left to `1.0` hard right, centered by
 default), and `delay`, in every audio scene holding it.
+
+Studio still reads and writes version 1. If a show uses a removed field or
+kind, Studio names it when opening the file. To update an older show, edit a
+copy while Studio is closed.
+
+- Remove `blend` and `keyframes` from layers. Set the desired static position,
+  crop and filters directly on each layer.
+- Remove `lut`, `mask` and `luma_key` filters and any `lut` sources.
+- Replace a `move` or `stinger` transition with a `fade` and its `duration`.
+  A duration of `"0ms"` cuts immediately.
+- A `clone` shared the picture but had its own crop and filters. Before
+  redirecting any layers, move the original's crop and filters from
+  `[video.<original>]` to each layer that used the original. Do the same
+  for each clone and its layers. Put the source filters first. Apply the
+  layer's crop to what the source crop leaves, including in any portrait
+  placement. For example, trimming 10% from the left twice trims 19% in all.
+  Clear the original's crop and filters, then point the clone layers at
+  the original and delete the clones.
+- Replace a `program` source with a named `scene` that does not draw itself,
+  or remove it and its layers.
+- Whenever you delete a source, delete its `[video.<source>]` table too,
+  even if it's empty.
 
 Older shows with `[published.<source>]` tables or scene `published`, `size`, or
 `audio` fields fail to load. Remove those tables and fields, then adjust any
@@ -1310,8 +1243,7 @@ shown only in landscape takes no `portrait` place.
 Each entry of a scene's `items` is one of its layers, back to front, and each
 `[[top]]` an always-on-top layer: the `source` it shows and its `rect` on the
 canvas, in pixels, and optionally `visible = false`, `locked = true`, which
-the picture's pointer passes through, and its `crop`, `filters`, `blend`,
-`shape`, and `keyframes`.
+the picture's pointer passes through, and its `crop`, `filters`, and `shape`.
 
 A layer's `shape` cuts it to an outline, before its filters, so a drop shadow
 follows it: `corners`, how round each corner is (top-left, top-right,
@@ -1320,7 +1252,7 @@ from 0, square, to 0.5, and a `border` that many canvas pixels wide inside the
 outline, white unless its `color` says otherwise.
 
 `[video.<source>]` sets a source's `background`, `crop`, and `filters`,
-wherever it is shown, and a layer's `crop`, `filters`, and `blend` its own.
+wherever it is shown, and a layer's `crop` and `filters` its own.
 `expect_dark = true` on a camera, display, or window says it is meant to go
 dark at times, so the studio never flags it [gone dark](#a-capture-gone-dark).
 `background = "remove"` cuts the person out of a camera, display, window,
@@ -1329,8 +1261,7 @@ and filters, leaving the rest transparent. A segmentation model finds them in
 each picture on the CPU, so each picture shows only once its cut-out is
 ready, a frame or more late, and a model that falls behind skips pictures
 rather than queue them. It is MediaPipe's selfie segmentation model, made for
-one or two people near the camera. A clone shows its source's cut-out, so it
-cannot remove a background of its own. A `crop` trims a fraction
+one or two people near the camera. A `crop` trims a fraction
 (0 to 1) of the picture off its `left`, `top`, `right`, and `bottom`, opposite
 sides together trimming less than the whole, and stretches the rest over the
 layer; a layer's crop trims what its source's
@@ -1345,21 +1276,7 @@ canvas pixels:
 | `blur` | `radius`, the standard deviation; the edges fade out, as in CSS |
 | `drop_shadow` | `x`, `y`, `blur` (the standard deviation), and `color`, as in CSS |
 | `chroma_key` | `color` keyed out, and `similarity`, `smoothness`, and `spill` from 0 to 1 |
-| `luma_key` | `min` and `max` luma kept, `min` at most `max`, and `smoothness`, all from 0 to 1 |
-| `lut` | the `lut` `source` to grade through, and `amount` from 0 to 1 |
-| `mask` | a `source` whose picture, stretched over the layer, keeps what it covers: by its alpha, or `mode = "luminance"` |
 
-A layer's `blend` mixes it with what is under it by a CSS `mix-blend-mode`:
-`multiply`, `screen`, `overlay`, `darken`, `lighten`, `color_dodge`,
-`color_burn`, `hard_light`, `soft_light`, `difference`, `exclusion`, `hue`,
-`saturation`, `color`, or `luminosity`. Removing a source removes the filters
-that name it.
-
-A layer's `keyframes`, in order of time, each have an `at`, how long after the
-scene goes on, and optionally an `ease` into it from the one before (`linear`,
-`in`, `out`, or `in_out`, the default), `x`, `y`, `width`, and `height` added
-to the layer's `rect`, a `crop` of what the layer's crop leaves, and `filters`
-applied after the layer's own.
 
 The studio writes the file a second after the last change, so a burst such as a
 slider drag is one write, and once more on quit. Edits that never pause for a
@@ -1448,9 +1365,7 @@ that goes into use while its screen stands still, and so delivers nothing new,
 restarts its capture, so its track starts with the picture as it is. A capture that
 changes size or color space moves to a new track, which its catalog entry
 follows. Images and colors keep their picture once, as the image file and as a
-one-pixel PNG. Removing or editing a source ends its track. A track carries the
-plain capture, before any filter, and a clone has none, since it shows its
-source's capture. A removed background stays in the track, since H.264 carries
+one-pixel PNG. Removing or editing a source ends its track. A track carries the plain capture, before any filter. A removed background stays in the track, since H.264 carries
 no transparency, so a replay of the source shows it unless the replay source
 removes it too. A browser or text source has no track of its own, and a
 broadcast source is already its publisher's.

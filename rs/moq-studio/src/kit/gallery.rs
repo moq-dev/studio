@@ -231,7 +231,10 @@ fn controls(ui: &mut Ui, fx: &mut Fx) {
 
 fn pads(ui: &mut Ui, picture: egui::TextureId) {
 	let picture = egui::load::SizedTexture::new(picture, vec2(160.0, 90.0));
-	caption(ui, "Scene pads: rest, hover, on air, next, refused, no picture yet");
+	caption(
+		ui,
+		"Scene pads: rest, hover, on air, editing, no picture yet, rename error",
+	);
 	ui.horizontal_wrapped(|ui| {
 		ui.add(Pad::new("Starting soon").picture(Some(picture)).key(Some("F1")));
 		ui.add(
@@ -252,12 +255,7 @@ fn pads(ui: &mut Ui, picture: egui::TextureId) {
 				.key(Some("F4"))
 				.tally(Tally::Cue),
 		);
-		ui.add(
-			Pad::new("Monitor")
-				.picture(Some(picture))
-				.refused(Some("Shows the program")),
-		);
-		ui.add(Pad::new("A scene with a long name").key(Some("F6")));
+		ui.add(Pad::new("A scene with a long name").key(Some("F5")));
 		ui.add(Pad::new("Renamed").fault(Some("Cannot rename: a scene is already called that")));
 	});
 }

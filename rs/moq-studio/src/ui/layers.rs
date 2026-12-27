@@ -3,7 +3,7 @@
 
 use egui::{Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
-use super::build::{LayerAction, OFF_AIR_TOP, layer_menu, shown_in};
+use super::build::{LayerAction, OFF_AIR_TOP, layer_menu};
 use super::*;
 
 /// A layer row's padding around its tile and words, as the mock-up's.
@@ -19,21 +19,11 @@ const RADIUS: f32 = 8.0;
 /// Between two rows.
 const SPACING: f32 = 2.0;
 
-/// Whether nothing draws `name`: no layer shows it, and no clone,
-/// filter, or the stinger reads it, as once its last layer is removed,
-/// which removes it too.
+/// Whether no layer shows `name`.
 pub(super) fn unplaced(collection: &Collection, name: &str) -> bool {
-	let shown = (collection.layers()).any(|(_, items)| items.iter().any(|item| item.source == name));
-	let filters = collection
+	!collection
 		.layers()
-		.flat_map(|(_, items)| items.iter().flat_map(|item| &item.filters));
-	let mut read =
-		(filters.chain(collection.video.values().flat_map(|video| &video.filters))).filter_map(Filter::source);
-	let cloned =
-		(collection.sources.values()).any(|source| matches!(source, Source::Clone { source } if source == name));
-	// Removing the stinger's source would quietly reset the transition.
-	let stinger = collection.transition.stinger() == Some(name);
-	!shown && !cloned && !stinger && !read.any(|source| source == name)
+		.any(|(_, items)| items.iter().any(|item| item.source == name))
 }
 
 impl Panels {
@@ -151,7 +141,7 @@ impl Panels {
 			};
 			let selected = self.selection.as_ref() == Some(&picked);
 			let status = status_of(state, &item.source, now);
-			let capture = collection.sources.get(collection.capture(&item.source));
+			let capture = collection.sources.get(&item.source);
 			// A window chosen by id offers the windows listed now in its place.
 			let window = matches!(status.lost, Some(Lost::Dark(_))) && matches!(capture, Some(Source::Window { .. }));
 			if window {
@@ -252,7 +242,7 @@ struct Row<'a> {
 	kind: Icon,
 	words: String,
 	status: Health,
-	/// The source it captures, a copy's what it copies.
+	/// The source shown by this layer.
 	capture: Option<&'a Source>,
 	/// The windows this machine lists, once listed.
 	windows: Option<&'a Result<Vec<Pick>, String>>,
@@ -470,12 +460,10 @@ pub(super) struct Health {
 /// a broadcast plays.
 pub(super) fn status_of(state: &State, name: &str, now: kio::clock::Instant) -> Health {
 	let collection = state.collection();
-	// A clone is as live as what it clones.
-	let capture = collection.capture(name);
-	let feed = state.sources.get(capture);
+	let feed = state.sources.get(name);
 	let dark = state.dark(name, now);
 	let lost = state.lost(name, now);
-	let (mut color, first) = match (state.compositor.error(capture), feed, state.stalled(name, now)) {
+	let (mut color, first) = match (state.compositor.error(name), feed, state.stalled(name, now)) {
 		(Some(err), _, _) => (kit::ERR, format!("Failed: {err}")),
 		(None, _, Some(stall)) => (kit::CUE, format!("Stalled: {}", health::without(stall))),
 		(None, _, None) if let Some(dark) = dark => (kit::CUE, format!("All dark for {:.0} s", dark.as_secs_f64())),
@@ -493,8 +481,8 @@ pub(super) fn status_of(state: &State, name: &str, now: kio::clock::Instant) -> 
 	};
 	let mut lines = vec![first];
 	// A track can fail while its source still draws, such as on a GPU out of
-	// encode sessions. A clone publishes none, nor does a page or broadcast.
-	match state.sources.get(name).and_then(Feed::track) {
+	// encode sessions. A page or broadcast publishes none.
+	match feed.and_then(Feed::track) {
 		Some(Status::Failed(reason)) => {
 			color = kit::ERR;
 			lines.push(format!("Its track failed: {reason}"));
@@ -520,10 +508,9 @@ pub(super) fn status_of(state: &State, name: &str, now: kio::clock::Instant) -> 
 	Health { color, lines, lost }
 }
 
-/// The icon for what `name` shows, by its source's kind, or the kind of what
-/// a copy copies.
+/// The icon of the source shown.
 pub(super) fn kind(collection: &Collection, name: &str) -> Icon {
-	match collection.sources.get(collection.capture(name)) {
+	match collection.sources.get(name) {
 		Some(Source::Camera { .. }) => Icon::Camera,
 		Some(Source::Display { .. } | Source::PickedDisplay) => Icon::Display,
 		Some(Source::Window { .. } | Source::PickedWindow) => Icon::Window,
@@ -533,7 +520,7 @@ pub(super) fn kind(collection: &Collection, name: &str) -> Icon {
 		Some(Source::Media { .. }) => Icon::Media,
 		Some(Source::Color { .. }) => Icon::Color,
 		Some(Source::Broadcast { .. }) => Icon::Broadcast,
-		Some(Source::Scene { .. } | Source::Program) => Icon::Scene,
+		Some(Source::Scene { .. }) => Icon::Scene,
 		Some(Source::Replay) => Icon::Replay,
 		_ => Icon::Image,
 	}
@@ -541,7 +528,7 @@ pub(super) fn kind(collection: &Collection, name: &str) -> Icon {
 
 /// What `name` shows, in words, and how many lists of layers share it.
 pub(super) fn words(collection: &Collection, name: &str) -> String {
-	let what = match collection.sources.get(collection.capture(name)) {
+	let what = match collection.sources.get(name) {
 		Some(Source::Camera { .. }) => "Camera".to_string(),
 		Some(Source::Display { .. }) => "Screen".to_string(),
 		Some(Source::PickedDisplay) => "Screen, picked".to_string(),
@@ -554,17 +541,16 @@ pub(super) fn words(collection: &Collection, name: &str) -> String {
 		Some(Source::Color { color }) => format!("Color {color}"),
 		Some(Source::Broadcast { path }) => format!("Broadcast {path}"),
 		Some(Source::Scene { scene }) => format!("Scene {scene}"),
-		Some(Source::Program) => "The program".to_string(),
 		Some(Source::Replay) => "Replay".to_string(),
 		_ => "Nothing".to_string(),
 	};
-	let what = match collection.sources.get(name) {
-		Some(Source::Clone { source }) => format!("{what} · own copy of {source}"),
-		_ => what,
-	};
-	match shown_in(collection, name).len() {
+	let count = collection
+		.layers()
+		.map(|(_, items)| items.iter().filter(|item| item.source == name).count())
+		.sum::<usize>();
+	match count {
 		0 | 1 => what,
-		linked => format!("{what} · linked ×{linked}"),
+		count => format!("{what} · shared ×{count}"),
 	}
 }
 
