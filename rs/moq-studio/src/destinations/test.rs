@@ -148,3 +148,16 @@ fn only_rtmp_takes_aac() {
 		}
 	}
 }
+
+#[test]
+fn credentials_stay_out_of_the_web_folder() {
+	let dir = tempfile::tempdir().unwrap();
+	let web = dir.path().join("dist");
+	std::fs::create_dir_all(web.join("shows")).unwrap();
+	let check = |path: &str| check_private(&dir.path().join(path), Some(&web)).is_ok();
+	assert!(check("show.destinations.toml"));
+	assert!(check("dist/../show.destinations.toml"));
+	assert!(!check("dist/show.destinations.toml"));
+	assert!(!check("dist/shows/show.destinations.toml"));
+	assert!(check_private(&web.join("show.destinations.toml"), None).is_ok());
+}

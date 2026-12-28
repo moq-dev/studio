@@ -622,7 +622,8 @@ async fn a_whip_endpoint_taken_away_is_told() {
 	until(&mut destination, |state| *state == State::Live).await;
 	assert!(tells.try_recv().is_err(), "it is still sent to");
 	drop(destination);
-	within(tells.recv()).await.expect("a DELETE");
+	within(egress.drained()).await;
+	tells.try_recv().expect("DELETE completed before shutdown");
 }
 
 /// A WHIP endpoint's refusal is final, and its trouble is not.

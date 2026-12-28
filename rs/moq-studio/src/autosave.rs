@@ -21,9 +21,18 @@ pub(crate) fn write_file(path: &Path, text: &str) -> std::io::Result<()> {
 	Ok(())
 }
 
+/// Replace a credential file. Never copy a previous file's broader permissions.
+pub(crate) fn write_private(path: &Path, text: &str, expected: Option<&[u8]>) -> std::io::Result<bool> {
+	replace(path, text, Over::Private(expected))
+}
+
 /// Replace `path` only when its contents still equal `expected`.
 pub(crate) fn write_file_if_unchanged(path: &Path, text: &str, expected: Option<&[u8]>) -> std::io::Result<bool> {
-	match write(path, text, Over::Only(expected))? {
+	replace(path, text, Over::Only(expected))
+}
+
+fn replace(path: &Path, text: &str, over: Over<'_>) -> std::io::Result<bool> {
+	match write(path, text, over)? {
 		Some(dir) => {
 			sync_or_log(&dir);
 			Ok(true)
@@ -52,6 +61,7 @@ pub(crate) fn fits(path: &Path) -> anyhow::Result<()> {
 
 #[derive(Clone, Copy)]
 enum Over<'a> {
+	Private(Option<&'a [u8]>),
 	Any,
 	Only(Option<&'a [u8]>),
 }
@@ -77,19 +87,24 @@ fn write(path: &Path, text: &str, over: Over) -> std::io::Result<Option<PathBuf>
 	let mut builder = tempfile::Builder::new();
 	builder.prefix(&prefix).suffix(SUFFIX).rand_bytes(RANDOM);
 	#[cfg(unix)]
-	if existing.is_none() {
+	if matches!(over, Over::Private(_)) {
+		use std::os::unix::fs::PermissionsExt;
+		builder.permissions(std::fs::Permissions::from_mode(0o600));
+	} else if existing.is_none() {
 		use std::os::unix::fs::PermissionsExt;
 		builder.permissions(std::fs::Permissions::from_mode(0o666));
 	}
 	let file = builder
 		.tempfile_in(&dir)
 		.map_err(|err| std::io::Error::from(err.kind()))?;
-	if let Some(permissions) = existing {
+	if let Some(permissions) = existing
+		&& !matches!(over, Over::Private(_))
+	{
 		file.as_file().set_permissions(permissions)?;
 	}
 	file.as_file().write_all(text.as_bytes())?;
 	file.as_file().sync_all()?;
-	if let Over::Only(held) = over {
+	if let Over::Only(held) | Over::Private(held) = over {
 		match read(&path)? {
 			Some(now) if Some(now.as_slice()) != held => return Ok(None),
 			Some(_) => {}

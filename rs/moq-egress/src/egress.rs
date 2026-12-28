@@ -20,6 +20,8 @@ pub struct Egress {
 	pub(crate) origin: origin::Consumer,
 	pub(crate) follow: Arc<Follow>,
 	pub(crate) proven: Proven,
+	/// One consumer per driver, held through its final hang-up.
+	pub(crate) drivers: kio::Producer<()>,
 }
 
 /// The endpoints that took the broadcast's media, which proves their addresses and keys. Kept
@@ -55,6 +57,7 @@ impl Egress {
 				task: task.abort_handle(),
 			}),
 			proven: Proven::default(),
+			drivers: kio::Producer::new(()),
 		})
 	}
 
@@ -64,6 +67,13 @@ impl Egress {
 	/// renditions. A server that still holds the last session and refuses this one is dialed again.
 	pub fn add(&self, target: Target) -> Destination {
 		Destination::spawn(self, target)
+	}
+
+	/// After dropping all destinations, wait for their background hang-ups
+	/// to finish before shutting down the runtime. A WHIP hang-up takes at
+	/// most five seconds. Live destinations keep this pending.
+	pub async fn drained(&self) {
+		let _ = self.drivers.wanted_changed(true).await;
 	}
 }
 

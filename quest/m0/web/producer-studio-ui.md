@@ -91,7 +91,3 @@ Implementation steps:
    - Unit/component tests (`bun test`) for the API/WS client, optimistic
      layer geometry/fit-on-swap math, and state reducer, plus a build check
      (`bun run check && bun run --cwd js/studio build`).
-
-## Required
-
-- [Wire moq-egress (RTMP/WHIP with AAC) and single-program fMP4 recording](/quest/m0/mixer/egress-and-recording.md) - provides `/api/v1/destinations/*` and `/api/v1/recording/*`

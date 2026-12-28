@@ -13,36 +13,35 @@ use std::task::Poll;
 use std::time::Duration;
 
 use anyhow::Context;
-use kio::clock::Instant;
 use moq_mux::catalog::{CatalogFormat, Stream};
-use moq_mux::container::mp4;
+use moq_mux::container::fmp4;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 
-use crate::recording_name::{self, Show};
+use crate::recording_name;
 
 const MAX_DELAY: Duration = Duration::from_secs(2);
 
 /// The program broadcast the recorder subscribes to.
 pub struct Inputs {
 	pub program: moq_mux::Source,
+	/// Wait for the canvas before writing the init segment, even if audio is already live.
+	pub video: bool,
 }
 
 /// Records the program into one file at a time.
 pub struct Recorder {
 	program: moq_mux::Source,
-	dir: Mutex<PathBuf>,
+	video: bool,
+	dir: PathBuf,
 	name: String,
 	runtime: tokio::runtime::Handle,
 	session: Mutex<Option<Session>>,
-	/// Whether `dir` is being moved. Set and read under `session`.
-	moving: AtomicBool,
 	/// Whether the studio is closing, so no recording starts afterward.
 	closed: AtomicBool,
 }
 
 struct Session {
-	started: Instant,
 	stop: watch::Sender<bool>,
 	close: watch::Sender<bool>,
 	done: watch::Receiver<bool>,
@@ -55,7 +54,8 @@ struct File {
 }
 
 /// How a recording ended.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Finished {
 	/// The fMP4 file contains all bytes written before the writer ended.
 	Saved,
@@ -66,41 +66,20 @@ pub enum Finished {
 }
 
 /// A recording, for the record button and Health.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Status {
-	pub started: Instant,
 	pub stopping: bool,
 	pub done: bool,
 	pub files: Vec<FileStatus>,
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct FileStatus {
 	pub path: PathBuf,
 	pub finished: Option<Finished>,
 }
 
-/// A move of the recordings directory under way.
-pub struct Moving<'a> {
-	recorder: &'a Recorder,
-	dir: PathBuf,
-}
-
-impl Moving<'_> {
-	/// Save the next recording into the directory moved to.
-	pub fn finish(self) {
-		*self.recorder.dir.lock().unwrap() = self.dir.clone();
-	}
-}
-
-impl Drop for Moving<'_> {
-	fn drop(&mut self) {
-		let _session = self.recorder.session.lock().unwrap();
-		self.recorder.moving.store(false, Ordering::Relaxed);
-	}
-}
-
 impl Recorder {
-	/// Create a recorder. Existing recordings and old `.unfinished` sidecars
-	/// are left untouched.
 	pub fn new(inputs: Inputs, dir: &Path, scenes: &Path) -> anyhow::Result<Self> {
 		let name = scenes
 			.file_stem()
@@ -110,44 +89,23 @@ impl Recorder {
 		let runtime = tokio::runtime::Handle::try_current().context("not inside a tokio runtime")?;
 		Ok(Self {
 			program: inputs.program,
-			dir: Mutex::new(std::path::absolute(dir)?),
+			dir: std::path::absolute(dir)?,
+			video: inputs.video,
 			name,
 			runtime,
 			session: Mutex::new(None),
-			moving: AtomicBool::new(false),
 			closed: AtomicBool::new(false),
 		})
 	}
 
-	#[cfg(test)]
-	pub fn idle(dir: &Path) -> Self {
-		let origin = moq_tokio::origin::spawn();
-		let source = moq_mux::Source::new(origin.consume(), moq_net::broadcast::Info::new().produce().consume());
-		Self::new(Inputs { program: source }, dir, Path::new("show.toml")).expect("an idle recorder")
+	pub fn active(&self) -> bool {
+		self.session
+			.lock()
+			.unwrap()
+			.as_ref()
+			.is_some_and(|session| !*session.done.borrow())
 	}
 
-	pub fn dir(&self) -> PathBuf {
-		self.dir.lock().unwrap().clone()
-	}
-
-	/// Start moving the directory after the current recording has finished.
-	pub fn moving(&self, dir: &Path) -> anyhow::Result<Moving<'_>> {
-		let dir = std::path::absolute(dir)?;
-		let session = self.session.lock().unwrap();
-		anyhow::ensure!(
-			!self.moving.load(Ordering::Relaxed),
-			"the recordings folder is already being moved"
-		);
-		anyhow::ensure!(
-			self.dir() == dir || session.as_ref().is_none_or(|session| *session.done.borrow()),
-			"a recording is under way: stop it before moving the folder"
-		);
-		self.moving.store(true, Ordering::Relaxed);
-		Ok(Moving { recorder: self, dir })
-	}
-
-	/// Start a program recording. The argument was the old per-source toggle
-	/// and is intentionally gone from the public operation.
 	pub fn start(&self) -> anyhow::Result<()> {
 		let mut session = self.session.lock().unwrap();
 		anyhow::ensure!(!self.closed.load(Ordering::Relaxed), "the studio is closing");
@@ -155,16 +113,11 @@ impl Recorder {
 			session.as_ref().is_none_or(|session| *session.done.borrow()),
 			"already recording"
 		);
-		anyhow::ensure!(
-			!self.moving.load(Ordering::Relaxed),
-			"the recordings folder is being moved; try again in a moment"
-		);
 
-		let dir = self.dir();
+		let dir = self.dir.clone();
 		std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-		let show = Show::new(&self.name);
-		let stamp = recording_name::stamp(kio::clock::wall());
-		let (stem, segment, path, raw) = create(&dir, &show, &stamp)?;
+		let stem = recording_name::stem(&self.name, kio::clock::wall());
+		let (segment, path, raw) = create(&dir, &stem, 1)?;
 		let file = Arc::new(File {
 			path,
 			finished: Mutex::new(None),
@@ -175,6 +128,7 @@ impl Recorder {
 		let (finished, done) = watch::channel(false);
 		let run = Run {
 			program: self.program.clone(),
+			video: self.video,
 			stop: stop.clone(),
 			close: close.clone(),
 			dir,
@@ -189,7 +143,6 @@ impl Recorder {
 			finished.send_replace(true);
 		});
 		*session = Some(Session {
-			started: kio::clock::now(),
 			stop,
 			close,
 			done,
@@ -236,7 +189,6 @@ impl Recorder {
 		let session = self.session.lock().unwrap();
 		let session = session.as_ref()?;
 		Some(Status {
-			started: session.started,
 			stopping: *session.stop.borrow() || *session.close.borrow(),
 			done: *session.done.borrow(),
 			files: session
@@ -245,7 +197,7 @@ impl Recorder {
 				.unwrap()
 				.iter()
 				.map(|file| FileStatus {
-					path: file.path.clone(),
+					path: file.path.file_name().expect("a recording filename").into(),
 					finished: file.finished.lock().unwrap().clone(),
 				})
 				.collect(),
@@ -253,12 +205,11 @@ impl Recorder {
 	}
 }
 
-fn create(dir: &Path, show: &Show<'_>, stamp: &str) -> anyhow::Result<(String, u32, PathBuf, std::fs::File)> {
-	let stem = show.program(stamp, recording_name::token());
-	for number in 1..=u32::MAX {
-		let path = dir.join(recording_name::segment(&stem, number));
+fn create(dir: &Path, stem: &str, first: u32) -> anyhow::Result<(u32, PathBuf, std::fs::File)> {
+	for number in first..=u32::MAX {
+		let path = dir.join(recording_name::segment(stem, number));
 		match std::fs::File::create_new(&path) {
-			Ok(file) => return Ok((stem, number, path, file)),
+			Ok(file) => return Ok((number, path, file)),
 			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
 			Err(err) => return Err(err).with_context(|| format!("cannot create {}", path.display())),
 		}
@@ -268,6 +219,7 @@ fn create(dir: &Path, show: &Show<'_>, stamp: &str) -> anyhow::Result<(String, u
 
 struct Run {
 	program: moq_mux::Source,
+	video: bool,
 	stop: watch::Sender<bool>,
 	close: watch::Sender<bool>,
 	dir: PathBuf,
@@ -281,11 +233,11 @@ impl Run {
 		let mut entry = entry;
 		let mut recorded = self.record_file(file, false).await;
 		loop {
-			let (next, wrote, replaced, read, finish) = recorded;
+			let (next, wrote, replaced, read) = recorded;
 			let stopped = *self.stop.borrow();
 			let closing = *self.close.borrow();
-			if !replaced || stopped || closing {
-				finish_file(entry, next, read, wrote, finish).await;
+			if !replaced || stopped || closing || read.is_err() {
+				finish_file(entry, next, read, wrote).await;
 				break;
 			}
 
@@ -296,13 +248,13 @@ impl Run {
 				Ok(next) => next,
 				Err(err) => {
 					tracing::error!(error = format!("{err:#}"), "cannot create the next recording segment");
-					finish_file(entry, next, read, wrote, finish).await;
+					finish_file(entry, next, read, wrote).await;
 					self.stop.send_replace(true);
 					break;
 				}
 			};
 			let next_record = self.record_file(next_file, true);
-			let finishing = finish_file(entry, next, read, wrote, finish);
+			let finishing = finish_file(entry, next, read, wrote);
 			let (_, next_recorded) = tokio::join!(finishing, next_record);
 			entry = next_entry;
 			recorded = next_recorded;
@@ -311,35 +263,16 @@ impl Run {
 
 	fn next_file(&self) -> anyhow::Result<(Arc<File>, tokio::fs::File)> {
 		let mut segment = self.segment.lock().unwrap();
-		if let Err(err) = std::fs::create_dir_all(&self.dir) {
-			let path = self.dir.join(recording_name::segment(&self.stem, *segment + 1));
-			let err = anyhow::Error::from(err).context(format!("cannot create {}", self.dir.display()));
-			let failed = Arc::new(File {
-				path,
+		let first = segment
+			.checked_add(1)
+			.context("every further segment number is taken")?;
+		let (number, path, raw) = create(&self.dir, &self.stem, first).inspect_err(|err| {
+			self.files.lock().unwrap().push(Arc::new(File {
+				path: self.dir.join(recording_name::segment(&self.stem, first)),
 				finished: Mutex::new(Some(Finished::Failed(format!("{err:#}")))),
-			});
-			self.files.lock().unwrap().push(failed);
-			return Err(err);
-		}
-		let (path, raw) = loop {
-			*segment = (*segment)
-				.checked_add(1)
-				.context("every further segment number is taken")?;
-			let path = self.dir.join(recording_name::segment(&self.stem, *segment));
-			match std::fs::File::create_new(&path) {
-				Ok(raw) => break (path, raw),
-				Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-				Err(err) => {
-					let err = anyhow::Error::from(err).context(format!("cannot create {}", path.display()));
-					let failed = Arc::new(File {
-						path,
-						finished: Mutex::new(Some(Finished::Failed(format!("{err:#}")))),
-					});
-					self.files.lock().unwrap().push(failed);
-					return Err(err);
-				}
-			}
-		};
+			}));
+		})?;
+		*segment = number;
 		let file = Arc::new(File {
 			path,
 			finished: Mutex::new(None),
@@ -348,20 +281,20 @@ impl Run {
 		Ok((file, tokio::fs::File::from_std(raw)))
 	}
 
-	#[allow(
+	#[expect(
 		deprecated,
-		reason = "finish writes the in-place fMP4 trailer required for playable recordings"
+		reason = "start at the live edge, replay cached media only across a segment change"
 	)]
 	async fn record_file(
 		&self,
 		mut file: tokio::fs::File,
 		continued: bool,
-	) -> (tokio::fs::File, bool, bool, anyhow::Result<()>, Option<mp4::Finish>) {
+	) -> (tokio::fs::File, bool, bool, anyhow::Result<()>) {
 		let mut stop = self.stop.subscribe();
 		let mut close = self.close.subscribe();
 		let catalog = tokio::select! {
 			catalog = self.program.catalog::<()>(CatalogFormat::Hang) => catalog,
-			() = stopped(&mut stop) => return (file, false, false, Ok(()), None),
+			() = stopped(&mut stop) => return (file, false, false, Ok(())),
 		};
 		let catalog = match catalog {
 			Ok(catalog) => catalog,
@@ -371,7 +304,6 @@ impl Run {
 					false,
 					false,
 					Err(anyhow::Error::from(err).context("reading the program catalog")),
-					None,
 				);
 			}
 		};
@@ -381,20 +313,20 @@ impl Run {
 			last: None,
 			replaced: replaced.clone(),
 			closing: close.clone(),
+			stop: stop.clone(),
+			video: self.video,
 		};
-		let mut export = mp4::Export::new(self.program.clone(), listing).with_delay(
+		let mut export = fmp4::Export::new(self.program.clone(), listing).with_delay(
 			moq_mux::container::Delay::default()
 				.with_min(if continued { MAX_DELAY } else { Duration::ZERO })
 				.with_max(MAX_DELAY),
 		);
 		let mut wrote = false;
 		let mut read = Ok(());
-		let mut write_failed = false;
 		let mut stopping = false;
 		loop {
 			if !stopping && *stop.borrow() {
 				stopping = true;
-				export.stop();
 			}
 			let next = tokio::select! {
 				next = export.next() => next,
@@ -406,7 +338,6 @@ impl Run {
 					wrote = true;
 					if let Err(err) = file.write_all(&bytes).await {
 						read = Err(anyhow::Error::from(err).context("writing the recording"));
-						write_failed = true;
 						break;
 					}
 				}
@@ -417,28 +348,11 @@ impl Run {
 				}
 			}
 		}
-		let finish = if !write_failed {
-			match export.finish(&[]) {
-				Ok(finish) => finish,
-				Err(err) => {
-					read = Err(anyhow::Error::from(err).context("finishing the recording"));
-					None
-				}
-			}
-		} else {
-			None
-		};
-		(file, wrote, *replaced.borrow(), read, finish)
+		(file, wrote, *replaced.borrow(), read)
 	}
 }
 
-async fn finish_file(
-	entry: Arc<File>,
-	mut file: tokio::fs::File,
-	read: anyhow::Result<()>,
-	wrote: bool,
-	finish: Option<mp4::Finish>,
-) {
+async fn finish_file(entry: Arc<File>, mut file: tokio::fs::File, read: anyhow::Result<()>, wrote: bool) {
 	let result = async {
 		file.flush().await.context("flushing the recording")?;
 		if !wrote {
@@ -448,15 +362,7 @@ async fn finish_file(
 				.context("removing the empty recording")?;
 			return Ok(Finished::Empty);
 		}
-		if let Some(finish) = finish {
-			let mut file = file.into_std().await;
-			tokio::task::spawn_blocking(move || finish.write(&mut file))
-				.await
-				.context("finishing the recording task")?
-				.context("writing the recording index")?;
-		} else {
-			file.sync_all().await.context("syncing the recording")?;
-		}
+		file.sync_all().await.context("syncing the recording")?;
 		Ok(Finished::Saved)
 	}
 	.await;
@@ -478,6 +384,8 @@ struct Listing {
 	last: Option<hang::Catalog>,
 	replaced: watch::Sender<bool>,
 	closing: watch::Receiver<bool>,
+	stop: watch::Receiver<bool>,
+	video: bool,
 }
 
 impl Stream for Listing {
@@ -486,6 +394,14 @@ impl Stream for Listing {
 	fn poll_next(&mut self, waiter: &kio::Waiter) -> Poll<moq_mux::Result<Option<moq_json::Timed<hang::Catalog>>>> {
 		if *self.replaced.borrow() {
 			return Poll::Ready(Ok(None));
+		}
+		// Detach the live tracks before ending the listing. The fMP4 exporter
+		// flushes the open fragments without waiting for the show to end.
+		if *self.stop.borrow() {
+			return Poll::Ready(Ok(self
+				.last
+				.take()
+				.map(|_| moq_json::Timed::new(Default::default(), moq_net::Timestamp::ZERO))));
 		}
 		let closing = *self.closing.borrow();
 		loop {
@@ -505,6 +421,18 @@ impl Stream for Listing {
 			let Some(moq_json::Timed { value: snapshot, at }) = snapshot else {
 				return Poll::Ready(Ok(None));
 			};
+			let mut snapshot = snapshot;
+			if self.video {
+				// The half-size track can appear first during setup. Never let
+				// it or an audio-only catalog determine a segment's header.
+				snapshot.video.renditions.retain(|name, _| name.starts_with("canvas-"));
+				if self.last.is_none() && snapshot.video.renditions.is_empty() {
+					if closing {
+						return Poll::Ready(Ok(None));
+					}
+					continue;
+				}
+			}
 			let listing = largest_video(snapshot);
 			if closing {
 				let Some(last) = &self.last else {
@@ -598,7 +526,7 @@ async fn changed_to_true(close: &mut watch::Receiver<bool>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use bytes::Bytes;
 	use mp4_atom::DecodeMaybe;
 
@@ -668,7 +596,7 @@ mod tests {
 
 		fn recorder(&self, dir: &Path) -> Recorder {
 			let program = moq_mux::Source::new(self.origin.consume(), self.publication.broadcast().consume());
-			Recorder::new(Inputs { program }, dir, Path::new("show.toml")).unwrap()
+			Recorder::new(Inputs { program, video: false }, dir, Path::new("show.toml")).unwrap()
 		}
 
 		fn replace_program(&mut self) {
@@ -718,20 +646,52 @@ mod tests {
 		}
 	}
 
-	fn tracks(path: &Path) -> Vec<(String, Duration)> {
+	pub(crate) fn tracks(path: &Path) -> Vec<(String, Duration)> {
 		let data = std::fs::read(path).unwrap();
 		let mut cursor = std::io::Cursor::new(data.as_slice());
-		let mut tracks = Vec::new();
+		let mut tracks = std::collections::BTreeMap::new();
 		while let Some(atom) = mp4_atom::Any::decode_maybe(&mut cursor).unwrap() {
-			if let mp4_atom::Any::Moov(moov) = atom {
-				for trak in moov.trak {
-					let mdhd = trak.mdia.mdhd;
-					let duration = Duration::from_secs_f64(mdhd.duration as f64 / f64::from(mdhd.timescale));
-					tracks.push((trak.mdia.hdlr.handler.to_string(), duration));
+			match atom {
+				mp4_atom::Any::Moov(moov) => {
+					for trak in moov.trak {
+						tracks.insert(
+							trak.tkhd.track_id,
+							(
+								trak.mdia.hdlr.handler.to_string(),
+								f64::from(trak.mdia.mdhd.timescale),
+								0u64,
+							),
+						);
+					}
 				}
+				mp4_atom::Any::Moof(moof) => {
+					for traf in moof.traf {
+						let track = tracks.get_mut(&traf.tfhd.track_id).unwrap();
+						for sample in traf.trun.iter().flat_map(|run| &run.samples) {
+							track.2 += u64::from(sample.duration.or(traf.tfhd.default_sample_duration).unwrap());
+						}
+					}
+				}
+				_ => {}
 			}
 		}
 		tracks
+			.into_values()
+			.map(|(name, scale, ticks)| (name, Duration::from_secs_f64(ticks as f64 / scale)))
+			.collect()
+	}
+
+	#[test]
+	fn collision_preserves_the_first_and_uses_a_portable_suffix() {
+		let dir = tempfile::tempdir().unwrap();
+		let stem = recording_name::stem("../bad:*?", kio::clock::wall());
+		assert!(stem.starts_with("_bad___-"));
+		let (_, path, file) = create(dir.path(), &stem, 1).unwrap();
+		drop(file);
+		std::fs::write(&path, b"existing").unwrap();
+		let (_, second, _) = create(dir.path(), &stem, 1).unwrap();
+		assert_eq!(second, dir.path().join(format!("{stem}-2.mp4")));
+		assert_eq!(std::fs::read(&path).unwrap(), b"existing");
 	}
 
 	fn about(duration: Duration, expected: Duration) -> bool {
@@ -753,7 +713,7 @@ mod tests {
 			panic!("{} files", status.files.len())
 		};
 		assert_eq!(file.finished, Some(Finished::Saved));
-		let [(handler, duration)] = tracks(&file.path).try_into().unwrap();
+		let [(handler, duration)] = tracks(&dir.path().join(&file.path)).try_into().unwrap();
 		assert_eq!(handler, "soun");
 		assert!(about(duration, Duration::from_secs(1)), "{duration:?}");
 	}
@@ -773,7 +733,7 @@ mod tests {
 		assert_eq!(status.files.len(), 2);
 		for (file, expected) in status.files.iter().zip([1, 2]) {
 			assert_eq!(file.finished, Some(Finished::Saved), "{}", file.path.display());
-			let [(handler, duration)] = tracks(&file.path).try_into().unwrap();
+			let [(handler, duration)] = tracks(&dir.path().join(&file.path)).try_into().unwrap();
 			assert_eq!(handler, "soun");
 			assert!(about(duration, Duration::from_secs(expected)), "{duration:?}");
 		}
@@ -795,8 +755,8 @@ mod tests {
 		let [first, second] = status.files.as_slice() else {
 			panic!("{} files", status.files.len())
 		};
-		let [(_, first)] = tracks(&first.path).try_into().unwrap();
-		let [(_, second)] = tracks(&second.path).try_into().unwrap();
+		let [(_, first)] = tracks(&dir.path().join(&first.path)).try_into().unwrap();
+		let [(_, second)] = tracks(&dir.path().join(&second.path)).try_into().unwrap();
 		assert!(about(first, Duration::from_secs(1)), "{first:?}");
 		assert!(about(second, Duration::from_secs(2)), "{second:?}");
 	}

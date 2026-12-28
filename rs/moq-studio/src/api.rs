@@ -16,7 +16,7 @@ use axum::extract::{DefaultBodyLimit, Extension, Path, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, patch, post, put};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use moq_scene::{
 	Audio, Canvas, Collection, Crop, Draft, Filter, Id, Item, Layer, LayerId, Rect, Scene, SceneId, Shape, Source,
@@ -31,6 +31,7 @@ use crate::engine::{Command, Engine, HealthSnapshot, LiveState, PlaybackState, R
 use crate::retry::Retry;
 
 mod guests;
+mod outputs;
 
 /// Maximum JSON mutation body accepted by the control API.
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -167,11 +168,8 @@ fn router_with_preview(
 		.route("/panic", post(panic))
 		.route("/live/start", post(start_live))
 		.route("/live/stop", post(stop_live))
-		// Sibling quests mount their routers at these stable prefixes. The
-		// placeholder is explicit so an unsupported route cannot succeed.
 		.merge(guests::routes())
-		.route("/destinations/{*path}", any(unregistered_extension))
-		.route("/recording/{*path}", any(unregistered_extension))
+		.merge(outputs::router())
 		.layer(middleware::from_fn_with_state(state.clone(), authenticate))
 		.layer(DefaultBodyLimit::max(MAX_BODY_BYTES));
 
@@ -729,6 +727,8 @@ pub struct ApiState {
 	pub peak_audio_levels: BTreeMap<String, f32>,
 	pub live: &'static str,
 	pub health: ApiHealth,
+	pub destinations: Vec<crate::engine::DestinationStatus>,
+	pub recording: Option<crate::record::Status>,
 	pub video_pts: Option<u64>,
 	pub audio_pts: Option<u64>,
 }
@@ -757,6 +757,8 @@ impl ApiState {
 			peak_audio_levels: snapshot.peak_audio_levels.clone(),
 			live: live_name(snapshot.live),
 			health: ApiHealth::from_snapshot(&snapshot.health),
+			destinations: snapshot.destinations.clone(),
+			recording: snapshot.recording.clone(),
 			video_pts: snapshot.video_pts.map(|pts| pts.value()),
 			audio_pts: snapshot.audio_pts.map(|pts| pts.value()),
 		}
@@ -1443,10 +1445,6 @@ fn command_snapshot(result: crate::engine::CommandResult) -> Result<Arc<StateSna
 		_ => Err(ApiError::internal("unexpected actor result")),
 	}
 }
-async fn unregistered_extension() -> Response {
-	(StatusCode::NOT_IMPLEMENTED, "this API extension is not registered\n").into_response()
-}
-
 async fn web_index(State(state): State<ServerState>) -> Response {
 	web_file(&state, "index.html").await
 }

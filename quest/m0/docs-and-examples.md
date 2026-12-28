@@ -38,5 +38,4 @@ Implementation steps:
 
 ## Required
 
-- [Wire moq-egress (RTMP/WHIP with AAC) and single-program fMP4 recording](/quest/m0/mixer/egress-and-recording.md) - supplies the output and recording workflows
 - [Build Web Producer Studio UI](/quest/m0/web/producer-studio-ui.md) - supplies the producer workflow for the quick start

@@ -1,0 +1,466 @@
+//! Fan out on a private sibling of 'program'. Its Opus rendition references
+//! the program track. Only an explicit AAC request needs another audio encoder.
+use std::collections::HashMap;
+
+use moq_egress::{Destination, Dialer, Egress, Endpoint, State, Target};
+use moq_mux::select;
+
+use super::*;
+use crate::destinations::{self, Protocol, Saved};
+use crate::sharing::{AudioCodec, Codec, Encode, Sharing};
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Status {
+	id: destinations::Id,
+	name: String,
+	kind: Protocol,
+	/// WHIP addresses are credentials, including their paths.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	url: Option<url::Url>,
+	enabled: bool,
+	audio: AudioCodec,
+	encode: Encode,
+	state: &'static str,
+	error: Option<String>,
+}
+
+pub(super) struct Outputs {
+	pub store: destinations::Store,
+	pub saving: bool,
+	live: Option<Live>,
+	/// Setup errors common to the private broadcast only.
+	error: Option<String>,
+}
+
+struct Live {
+	pushes: HashMap<destinations::Id, Push>,
+	video: Sharing<Encode, Video>,
+	aac: Option<Result<Aac, String>>,
+	egress: Egress,
+	route: moq_net::origin::Route,
+	catalog: moq_mux::catalog::Producer,
+}
+
+struct Push {
+	endpoint: Endpoint,
+	encode: Encode,
+	audio: AudioCodec,
+	destination: Destination,
+}
+
+struct Aac {
+	producer: moq_audio::encode::Producer,
+	writing: bool,
+}
+
+struct Video {
+	track: String,
+	opening: Option<oneshot::Receiver<anyhow::Result<VideoOutput>>>,
+	output: Option<VideoOutput>,
+	error: Option<String>,
+	/// Fractional frames due at the requested rate, in canvas ticks.
+	phase: u32,
+}
+
+impl Outputs {
+	pub fn new(path: PathBuf) -> anyhow::Result<Self> {
+		Ok(Self {
+			store: destinations::Store::load(path)?,
+			saving: false,
+			live: None,
+			error: None,
+		})
+	}
+
+	pub fn stop(&mut self) {
+		// Egress remembers which endpoints took media, so an immediate
+		// restart can redial a server still holding our previous session.
+		if let Some(live) = &mut self.live {
+			live.pushes.clear();
+			live.video.take();
+			live.aac = None;
+		}
+		self.error = None;
+	}
+
+	pub async fn drained(&self) {
+		if let Some(live) = &self.live {
+			live.egress.drained().await;
+		}
+	}
+
+	pub fn sending(&self) -> bool {
+		self.live.as_ref().is_some_and(|live| !live.pushes.is_empty())
+	}
+
+	#[cfg(test)]
+	pub fn tracks(&self) -> usize {
+		self.live
+			.as_ref()
+			.map_or(0, |live| live.catalog.snapshot().video.renditions.len())
+	}
+
+	pub fn snapshot(&self) -> Vec<Status> {
+		self.store
+			.settings()
+			.map(|saved| {
+				let kind = saved.protocol().expect("validated");
+				let (state, error) = if !saved.on {
+					("disabled", None)
+				} else if let Some(error) = &self.error {
+					("failed", Some(error.clone()))
+				} else if let Some(live) = &self.live {
+					live.status(saved)
+				} else {
+					("off", None)
+				};
+				Status {
+					id: saved.id.clone(),
+					name: saved.name.clone(),
+					kind,
+					url: (kind == Protocol::Rtmp).then(|| saved.url.clone()),
+					enabled: saved.on,
+					audio: saved.audio,
+					encode: saved.encode,
+					state,
+					error,
+				}
+			})
+			.collect()
+	}
+
+	pub fn workers(&mut self) -> impl Iterator<Item = &VideoOutput> {
+		self.live
+			.iter_mut()
+			.flat_map(|live| live.video.iter_mut())
+			.filter_map(|(_, video)| video.output.as_ref())
+	}
+
+	pub fn frame(&mut self, texture: &wgpu::Texture, timestamp: moq_net::Timestamp, revision: u64, fps: u32) {
+		if let Some(live) = &mut self.live {
+			for (encode, video) in live.video.iter_mut() {
+				video.frame(texture, timestamp, revision, encode.framerate, fps);
+			}
+		}
+	}
+
+	pub fn wants_audio(&mut self) -> bool {
+		let Some(Ok(aac)) = self.live.as_mut().and_then(|live| live.aac.as_mut()) else {
+			return false;
+		};
+		if aac.producer.demand().wanted() {
+			return true;
+		}
+		aac.writing = false;
+		false
+	}
+
+	pub fn audio(&mut self, frame: &moq_audio::Frame, reanchor: bool) {
+		let Some(live) = &mut self.live else { return };
+		let Some(Ok(aac)) = &mut live.aac else { return };
+		if !aac.writing || reanchor {
+			aac.producer.reanchor();
+			aac.writing = true;
+		}
+		if let Err(error) = aac.producer.write(frame) {
+			live.aac = Some(Err(format!("AAC encoder: {error}")));
+		}
+	}
+}
+
+impl Program {
+	/// Serialize control commands until the write commits, while continuing
+	/// to service the render clock, audio and relay events during fsync.
+	pub(super) fn save_destinations(
+		&mut self,
+		change: destinations::Change,
+		reply: oneshot::Sender<anyhow::Result<CommandResult>>,
+	) {
+		self.outputs.saving = true;
+		let store = self.outputs.store.clone();
+		let events = self.event_sender.clone();
+		tokio::spawn(async move {
+			let result = tokio::task::spawn_blocking(move || store.changed(change))
+				.await
+				.map_err(anyhow::Error::from)
+				.and_then(|result| result);
+			let _ = events.send(ProgramEvent::SavedDestinations { result, reply });
+		});
+	}
+
+	pub(super) fn sync_outputs(&mut self) {
+		if !self.relay_requested || !self.outputs.store.settings().any(|saved| saved.on) {
+			self.outputs.stop();
+			return;
+		}
+		let live = match &mut self.outputs.live {
+			Some(live) => live,
+			None => match Live::new(&self._local_origin, &self._catalog) {
+				Ok(live) => {
+					self.outputs.error = None;
+					self.outputs.live.insert(live)
+				}
+				Err(error) => {
+					self.outputs.error = Some(format!("cannot start destinations: {error}"));
+					return;
+				}
+			},
+		};
+		let bus = self.sources.context().bus.config();
+		let input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
+		live.reconcile(&self.outputs.store, &self.gpu, self.collection.canvas, input);
+	}
+}
+
+impl Live {
+	fn new(origin: &moq_net::origin::Producer, program: &moq_mux::catalog::Producer) -> anyhow::Result<Self> {
+		let route = origin.route("destinations", moq_net::origin::RouteOptions::hidden())?;
+		let mut broadcast = route.broadcast().clone();
+		let mut initial = hang::Catalog::default();
+		let mut opus = program
+			.snapshot()
+			.audio
+			.renditions
+			.remove("audio")
+			.context("program audio unavailable")?;
+		opus.broadcast = Some(moq_net::path::Relative::new("program")?);
+		initial.audio.renditions.insert("audio".into(), opus);
+		let config = moq_mux::catalog::Config::default()
+			.with_catalog(initial)
+			.with_clock(program.clock());
+		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, config)?;
+		route.announce()?;
+		let egress = Egress::new(&Dialer::new(Default::default())?, origin.consume(), broadcast.consume())?;
+		Ok(Self {
+			pushes: HashMap::new(),
+			video: Sharing::default(),
+			aac: None,
+			egress,
+			route,
+			catalog,
+		})
+	}
+
+	/// Join replacements before leaving old encoders. In particular, changing a
+	/// key or switching the audio codec never reopens an unchanged video.
+	fn reconcile(
+		&mut self,
+		store: &destinations::Store,
+		gpu: &Gpu,
+		canvas: moq_scene::Canvas,
+		input: moq_audio::encode::Input,
+	) {
+		let mut before = std::mem::take(&mut self.pushes);
+		// Evict every user of a failed video together. They all need to name
+		// the replacement track, even if only one destination was edited.
+		before.retain(|_, push| {
+			if self.video.get(&push.encode).is_some_and(|v| v.error.is_some()) {
+				self.video.leave(&push.encode);
+				return false;
+			}
+			true
+		});
+		let retry_aac = matches!(self.aac, Some(Err(_)));
+		let needs_aac = store.settings().any(|saved| saved.on && saved.audio == AudioCodec::Aac);
+		if !needs_aac {
+			if let Some(Ok(aac)) = self.aac.take() {
+				let _ = aac.producer.finish();
+			}
+		} else if self.aac.is_none() || retry_aac {
+			self.aac = Some(
+				Aac::open(self.route.broadcast(), self.catalog.clone(), input)
+					.map_err(|error| format!("AAC encoder: {error}")),
+			);
+		}
+		for (saved, endpoint) in store.entries().filter(|(saved, _)| saved.on) {
+			let encode = saved.encode.at(canvas.framerate);
+			if !(retry_aac && saved.audio == AudioCodec::Aac)
+				&& before
+					.get(&saved.id)
+					.is_some_and(|push| push.endpoint == endpoint && push.encode == encode && push.audio == saved.audio)
+			{
+				self.pushes.insert(saved.id.clone(), before.remove(&saved.id).unwrap());
+				continue;
+			}
+			let track = match self.video.join(&encode) {
+				Some(video) => video.track.clone(),
+				None => {
+					let video = Video::start(
+						gpu.clone(),
+						canvas,
+						encode,
+						self.route.broadcast().clone(),
+						self.catalog.clone(),
+					);
+					let track = video.track.clone();
+					self.video.open(encode, video);
+					track
+				}
+			};
+			let audio = match saved.audio {
+				AudioCodec::Opus => "audio",
+				AudioCodec::Aac => "aac",
+			};
+			let renditions = select::Broadcast::default()
+				.video(select::Video::default().name(&track))
+				.audio(select::Audio::default().name(audio));
+			let destination = self
+				.egress
+				.add(Target::new(endpoint.clone()).with_renditions(renditions));
+			self.pushes.insert(
+				saved.id.clone(),
+				Push {
+					endpoint,
+					encode,
+					audio: saved.audio,
+					destination,
+				},
+			);
+		}
+		for push in before.into_values() {
+			drop(push.destination);
+			self.video.leave(&push.encode);
+		}
+	}
+
+	fn status(&self, saved: &Saved) -> (&'static str, Option<String>) {
+		let Some(push) = self.pushes.get(&saved.id) else {
+			return ("off", None);
+		};
+		if push.audio == AudioCodec::Aac
+			&& let Some(Err(error)) = &self.aac
+		{
+			return ("failed", Some(error.clone()));
+		}
+		if let Some(error) = self.video.get(&push.encode).and_then(|video| video.error.as_ref()) {
+			return ("failed", Some(error.clone()));
+		}
+		match push.destination.state() {
+			State::Live => ("live", None),
+			// An ingest can echo any part of the supplied credential.
+			State::Retrying { .. } => ("retrying", Some("connection lost".into())),
+			State::Failed { .. } | State::Ended => ("failed", Some("destination did not accept the stream".into())),
+			_ => ("connecting", None),
+		}
+	}
+}
+
+impl Aac {
+	fn open(
+		broadcast: &moq_net::broadcast::Producer,
+		catalog: moq_mux::catalog::Producer,
+		input: moq_audio::encode::Input,
+	) -> anyhow::Result<Self> {
+		use moq_audio::encode::{Backend, Codec, Config, Producer};
+		let mut options = program_audio_options(&input);
+		options.track = Some("aac".into());
+		options.config = Config::from_input(Codec::Aac, &input);
+		options.config.backend = Backend::Auto;
+		options.config.bitrate = Some(AUDIO_BITRATE);
+		Ok(Self {
+			producer: Producer::new(broadcast, catalog, input, &options)?,
+			writing: false,
+		})
+	}
+}
+
+impl Drop for Video {
+	fn drop(&mut self) {
+		self.retire();
+	}
+}
+
+impl Video {
+	/// Closing an encoder waits for its queued frames. Wait off the actor, so
+	/// the other outputs keep their frames.
+	fn retire(&mut self) {
+		if let Some(output) = self.output.take() {
+			tokio::task::spawn_blocking(move || drop(output));
+		}
+	}
+
+	fn start(
+		gpu: Gpu,
+		canvas: moq_scene::Canvas,
+		encode: Encode,
+		broadcast: moq_net::broadcast::Producer,
+		catalog: moq_mux::catalog::Producer,
+	) -> Self {
+		let track = format!("video-{:016x}", rand::random::<u64>());
+		let name = track.clone();
+		let (sender, receiver) = oneshot::channel();
+		// Backend probing and opening a hardware session must not interrupt the
+		// mixer's render clock or an already live destination.
+		tokio::task::spawn_blocking(move || {
+			let result = tokio::runtime::Handle::current().block_on(async {
+				let size = encode.size(canvas);
+				anyhow::ensure!(
+					size.width.max(size.height) <= gpu.device.limits().max_texture_dimension_2d,
+					"destination size exceeds the GPU texture limit"
+				);
+				let rate = moq_video::FrameRate::new(encode.framerate, 1)?;
+				let mut config = crate::ladder::encoder_config(size, rate);
+				config.codec = encode.codec.into();
+				config.bitrate = Some(encode.rate());
+				config.join = encode.keyframe;
+				if encode.constant {
+					config.qp = moq_video::encode::Qp::default().with_min(0);
+				}
+				if encode.codec == Codec::Av1 {
+					config.resize = Some(Default::default());
+				}
+				let (exporter, config, _) =
+					moq_video::render::export::Exporter::new(&gpu.device, &gpu.queue, &config).await?;
+				let mut options = moq_video::encode::Options::new(config);
+				options.track = Some(name);
+				let producer = moq_video::encode::Producer::new(&broadcast, catalog, options).await?;
+				let scaler = (size != canvas.size()).then(|| moq_scene::Scaler::new(&gpu.device, &gpu.queue, size));
+				let rung = VideoRung {
+					exporter,
+					producer,
+					scaler,
+					gate: None,
+				};
+				VideoOutput::spawn(&gpu, canvas.size(), vec![rung])
+			});
+			let _ = sender.send(result);
+		});
+		Self {
+			track,
+			opening: Some(receiver),
+			output: None,
+			error: None,
+			phase: canvas.framerate - encode.framerate,
+		}
+	}
+
+	fn frame(
+		&mut self,
+		texture: &wgpu::Texture,
+		timestamp: moq_net::Timestamp,
+		revision: u64,
+		fps: u32,
+		canvas_fps: u32,
+	) {
+		if let Some(receiver) = &mut self.opening {
+			match receiver.try_recv() {
+				Err(oneshot::error::TryRecvError::Empty) => return,
+				Err(_) => self.error = Some("video encoder worker stopped".into()),
+				Ok(Err(error)) => self.error = Some(format!("video encoder: {error:#}")),
+				Ok(Ok(output)) => self.output = Some(output),
+			}
+			self.opening = None;
+		}
+		let Some(output) = &mut self.output else { return };
+		if let Some(error) = output.failure() {
+			self.error = Some(error);
+			self.retire();
+			return;
+		}
+		self.phase += fps;
+		if self.phase >= canvas_fps {
+			self.phase -= canvas_fps;
+			output.send(texture, timestamp, revision, false);
+		}
+	}
+}

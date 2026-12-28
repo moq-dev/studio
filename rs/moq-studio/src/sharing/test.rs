@@ -38,6 +38,23 @@ fn sizes_are_named_by_the_short_side() {
 	);
 	assert_eq!(size(720, Canvas::default()), (1280, 720));
 	assert_eq!(size(480, Canvas::default()), (854, 480), "even");
+	for (width, height, expected) in [
+		(1080, 1080, (720, 720)),
+		(1440, 1080, (960, 720)),
+		(1080, 1440, (720, 960)),
+	] {
+		assert_eq!(
+			size(
+				720,
+				Canvas {
+					width,
+					height,
+					framerate: 30
+				}
+			),
+			expected
+		);
+	}
 }
 
 #[test]
@@ -131,14 +148,4 @@ fn one_encoder_for_each_setting_in_use() {
 #[test]
 fn leaving_what_is_not_open_does_nothing() {
 	assert_eq!(Sharing::<u8, ()>::default().leave(&1), None);
-}
-
-#[test]
-fn aac_requires_a_platform_encoder() {
-	if cfg!(any(target_os = "macos", windows)) {
-		assert_eq!(AudioCodec::Aac.unavailable(), None);
-	} else {
-		assert!(AudioCodec::Aac.unavailable().unwrap().contains("system encoder"));
-	}
-	assert_eq!(AudioCodec::Opus.unavailable(), None);
 }

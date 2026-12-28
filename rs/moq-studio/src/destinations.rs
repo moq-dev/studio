@@ -4,6 +4,9 @@
 //! Keep the RTMP stream key or full WHIP URL separate from the saved
 //! configuration. The destination's [`Id`] identifies its secret.
 
+mod store;
+pub use store::{Change, Patch, Store, check_private, default_path};
+
 use std::collections::HashSet;
 
 use anyhow::Context;
@@ -30,7 +33,8 @@ impl Id {
 }
 
 /// How a destination is published to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Protocol {
 	Rtmp,
 	Whip,
@@ -133,7 +137,7 @@ pub fn name(protocol: Protocol, taken: &[Saved]) -> String {
 
 /// An address as typed, split into what the stream file keeps and what the
 /// credential store does.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Typed {
 	pub url: Url,
 	/// What to keep for it, or `None` to leave what is kept.

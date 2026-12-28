@@ -36,6 +36,19 @@ async fn sources_arrive_after_the_first_dial_fails() {
 }
 
 #[test]
+fn output_path_flags_override_defaults() {
+	let args = super::Args::parse(
+		["--destinations", "private.toml", "--recordings", "video", "demo.toml"]
+			.into_iter()
+			.map(Into::into),
+	)
+	.unwrap();
+	assert_eq!(args.destinations.as_deref(), Some(std::path::Path::new("private.toml")));
+	assert_eq!(args.recordings, std::path::Path::new("video"));
+	assert_eq!(args.scene.as_deref(), Some(std::path::Path::new("demo.toml")));
+}
+
+#[test]
 fn guest_flags_keep_hosted_invites_unless_the_join_page_is_explicit() {
 	let dir = tempfile::tempdir().unwrap();
 	let web = dir.path().join("dist");

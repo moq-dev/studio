@@ -133,7 +133,11 @@ impl Destination {
 			view: None,
 			publish: None,
 		};
-		tokio::spawn(driver.run());
+		let active = egress.drivers.consume();
+		tokio::spawn(async move {
+			driver.run().await;
+			drop(active);
+		});
 		Self {
 			state: consumer,
 			registry,

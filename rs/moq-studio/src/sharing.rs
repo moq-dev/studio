@@ -66,9 +66,7 @@ const fn preset(lines: u32, framerate: u32, bitrate: u32) -> Encode {
 	}
 }
 
-/// What audio codec a destination takes. AAC is provided by the platform's
-/// encoder on macOS and Windows. Opus is the default and is available on every
-/// host.
+/// RTMP can opt into AAC. The audio library chooses the platform or software encoder.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AudioCodec {
@@ -85,13 +83,6 @@ impl AudioCodec {
 			Self::Opus => "Opus",
 			Self::Aac => "AAC",
 		}
-	}
-
-	/// The pinned moq-audio has only the native AAC backend on macOS and
-	/// Windows. Elsewhere it would select software AAC, which Studio excludes.
-	pub fn unavailable(self) -> Option<&'static str> {
-		(self == Self::Aac && !cfg!(any(target_os = "macos", windows)))
-			.then_some("AAC needs the system encoder on macOS or Windows. Choose Opus if your server accepts it")
 	}
 
 	pub fn is_opus(&self) -> bool {
@@ -128,11 +119,15 @@ impl Encode {
 		}
 	}
 
-	/// The picture's size, preserving a tall single-canvas orientation.
+	/// Scale the short side to the requested lines, preserving the canvas aspect ratio.
 	pub fn size(&self, canvas: Canvas) -> moq_video::Size {
 		// Even, since the encoder subsamples chroma.
 		let short = self.lines;
-		let long = (short * 16 / 9).next_multiple_of(2);
+		let from = u64::from(canvas.width.min(canvas.height));
+		let to = u64::from(canvas.width.max(canvas.height));
+		// Round to the nearest even pixel. An out-of-range size will be
+		// rejected against the GPU's texture limit before allocation.
+		let long = u32::try_from((u64::from(short) * to + from) / (2 * from) * 2).unwrap_or(u32::MAX);
 		if canvas.height > canvas.width {
 			moq_video::Size::new(short, long)
 		} else {

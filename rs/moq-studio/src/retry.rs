@@ -28,7 +28,8 @@ impl Retry {
 		kio::clock::sleep(delay).await;
 	}
 
-	fn next(&mut self, lasted: Duration) -> Duration {
+	/// The delay before the next attempt, given how long the last one `lasted`.
+	pub fn next(&mut self, lasted: Duration) -> Duration {
 		if lasted >= self.policy.healthy {
 			self.delay = self.policy.initial;
 		}

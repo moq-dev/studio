@@ -19,7 +19,11 @@ use moq_scene::source::{self, Sources, Status};
 use moq_scene::{Audio, Collection, Compositor, Edit, History, Id, Item, Layer, LayerId, SceneId, Source};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::autosave;
+use crate::{autosave, destinations, record};
+
+mod canvas;
+mod outputs;
+pub use outputs::Status as DestinationStatus;
 
 pub mod guests;
 
@@ -112,7 +116,7 @@ pub struct PlaybackState {
 pub struct HealthSnapshot {
 	pub frame_time: Option<Duration>,
 	pub gpu_copies: u64,
-	/// Encoded video frames per second across the active simulcast rungs.
+	/// Encoded video frames per second across program rungs and direct destinations.
 	pub encoder_load: u64,
 	pub render_error: Option<String>,
 }
@@ -130,6 +134,12 @@ pub struct StateSnapshot {
 	pub guests: guests::Roster,
 	pub peak_audio_levels: BTreeMap<String, f32>,
 	pub live: LiveState,
+	pub destinations: Vec<DestinationStatus>,
+	pub recording: Option<record::Status>,
+	#[cfg(test)]
+	pub canvas_opens: u64,
+	#[cfg(test)]
+	pub destination_tracks: usize,
 	pub health: HealthSnapshot,
 	/// Latest timestamps stamped on program video and audio.
 	pub video_pts: Option<moq_net::Timestamp>,
@@ -149,6 +159,12 @@ impl StateSnapshot {
 			guests: Default::default(),
 			peak_audio_levels: BTreeMap::new(),
 			live: LiveState::Off,
+			destinations: Vec::new(),
+			recording: None,
+			#[cfg(test)]
+			canvas_opens: 0,
+			#[cfg(test)]
+			destination_tracks: 0,
 			health: HealthSnapshot::default(),
 			video_pts: None,
 			audio_pts: None,
@@ -182,17 +198,16 @@ pub enum Command {
 	GoLive,
 	EndStream,
 	Guest(guests::Action),
-	/// A bounded hand-off point for the egress and recording quests.
-	/// Those services own their state and can add their command handling without
-	/// taking a lock on the mixer actor.
+	/// Destination and recording controls.
 	Extension(ExtensionCommand),
 	Shutdown,
 }
 
 #[derive(Debug)]
 pub enum ExtensionCommand {
-	Egress(bytes::Bytes),
-	Recording(bytes::Bytes),
+	Egress(destinations::Change),
+	StartRecording,
+	StopRecording,
 }
 
 /// A command's result. Mutating operations return the same immutable state that
@@ -217,6 +232,10 @@ pub struct Launch {
 	pub collection: Collection,
 	/// The scene file used by the autosave worker. `None` disables autosaving.
 	pub scene_path: Option<PathBuf>,
+	pub destinations: Option<PathBuf>,
+	pub recordings: PathBuf,
+	#[cfg(test)]
+	pub video_allocator: moq_net::bandwidth::Allocator,
 	/// Existing relay subscriptions. A local origin is used when absent.
 	pub origin: Option<moq_net::origin::Consumer>,
 	pub guests: Option<crate::guests::Joining>,
@@ -234,6 +253,10 @@ impl Launch {
 			gpu,
 			collection,
 			scene_path: None,
+			destinations: None,
+			recordings: "recordings".into(),
+			#[cfg(test)]
+			video_allocator: Default::default(),
 			origin: None,
 			guests: None,
 			relay: None,
@@ -315,7 +338,7 @@ impl Engine {
 				runtime.block_on(async move {
 					let actor = match Program::new(launch, published, stopped.clone(), actor_stop, initial_saved) {
 						Ok(actor) => {
-							let program = actor._local_origin.consume();
+							let program = program_origin(&actor._local_origin);
 							let _ = ready_tx.send(Ok(program));
 							actor
 						}
@@ -512,6 +535,7 @@ pub fn program_audio_options(input: &moq_audio::encode::Input) -> moq_audio::enc
 /// dedicated worker so the program actor keeps accepting control commands at
 /// the frame clock even when a hardware encoder is draining a frame.
 struct VideoOutput {
+	idle: bool,
 	frames: Option<std_mpsc::SyncSender<VideoWorkerInput>>,
 	thread: Option<JoinHandle<Vec<moq_video::encode::Finished>>>,
 	encoded: Arc<AtomicU64>,
@@ -524,23 +548,30 @@ struct VideoOutput {
 }
 
 struct VideoInput {
+	recording: bool,
 	texture: wgpu::Texture,
 	timestamp: moq_net::Timestamp,
 	revision: u64,
 }
 
 enum VideoWorkerInput {
+	Idle,
 	Frame(VideoInput),
 	Flush(std_mpsc::SyncSender<()>),
 }
 
 struct VideoRung {
+	gate: Option<canvas::RungGate>,
 	exporter: moq_video::render::export::Exporter,
 	producer: moq_video::encode::Producer,
 	scaler: Option<moq_scene::Scaler>,
 }
 
 enum ProgramEvent {
+	SavedDestinations {
+		result: anyhow::Result<destinations::Store>,
+		reply: oneshot::Sender<anyhow::Result<CommandResult>>,
+	},
 	RelayReady {
 		generation: u64,
 		result: anyhow::Result<moq_tokio::Connection>,
@@ -683,31 +714,49 @@ impl VideoOutput {
 		broadcast: &moq_net::broadcast::Producer,
 		catalog: moq_mux::catalog::Producer,
 		canvas: moq_scene::Canvas,
-		allocator: moq_net::bandwidth::Allocator,
+		allocator: watch::Receiver<moq_net::bandwidth::Allocator>,
+		generation: u64,
 	) -> anyhow::Result<Self> {
 		let sizes = crate::ladder::sizes(canvas.size());
 		let mut rungs = Vec::with_capacity(sizes.len());
 		let mut lower = None;
+		let mut lower_rate = None;
 		for (index, size) in sizes.iter().copied().enumerate().rev() {
 			let config = crate::ladder::encoder_config(size, canvas.framerate());
 			let (exporter, config, _) = moq_video::render::export::Exporter::new(&gpu.device, &gpu.queue, &config)
 				.await
 				.with_context(|| format!("cannot open H.264 {}x{} exporter", size.width, size.height))?;
+			let ceiling = config.resolved_bitrate();
 			let mut options = moq_video::encode::Options::new(config);
-			options.bandwidth = allocator.clone();
+			if index == 0 {
+				options.track = Some(format!("canvas-{generation}"));
+			}
 			options.lower = lower.take();
 			let producer = moq_video::encode::Producer::new(broadcast, catalog.clone(), options)
 				.await
 				.with_context(|| format!("cannot open H.264 {}x{} producer", size.width, size.height))?;
 			lower = Some(producer.rung());
+			let gate = canvas::RungGate::new(
+				allocator.clone(),
+				&producer,
+				catalog.clone(),
+				ceiling,
+				lower_rate,
+				index == 0,
+			);
+			lower_rate = Some(ceiling);
 			rungs.push(VideoRung {
+				gate: Some(gate),
 				exporter,
 				producer,
 				scaler: (index != 0).then(|| moq_scene::Scaler::new(&gpu.device, &gpu.queue, size)),
 			});
 		}
 		rungs.reverse();
+		Self::spawn(gpu, canvas.size(), rungs)
+	}
 
+	fn spawn(gpu: &Gpu, size: moq_video::Size, rungs: Vec<VideoRung>) -> anyhow::Result<Self> {
 		let encoded = Arc::new(AtomicU64::new(0));
 		let worker_encoded = encoded.clone();
 		let copies = Arc::new(AtomicU64::new(0));
@@ -737,6 +786,7 @@ impl VideoOutput {
 			})
 			.context("cannot start program video worker")?;
 		Ok(Self {
+			idle: false,
 			frames: Some(sender),
 			thread: Some(thread),
 			encoded,
@@ -745,7 +795,7 @@ impl VideoOutput {
 			demands,
 			device: gpu.device.clone(),
 			queue: gpu.queue.clone(),
-			size: canvas.size(),
+			size,
 		})
 	}
 
@@ -762,11 +812,17 @@ impl VideoOutput {
 		})
 	}
 
-	fn send(&self, texture: &wgpu::Texture, timestamp: moq_net::Timestamp, revision: u64) {
+	fn send(&mut self, texture: &wgpu::Texture, timestamp: moq_net::Timestamp, revision: u64, recording: bool) {
+		let Some(sender) = &self.frames else { return };
+		// Release hardware after the last subscriber leaves, including a
+		// failed initial dial. A recording can still be attaching to its track.
 		if !self.demanded() {
+			if !recording && !self.idle {
+				self.idle = sender.try_send(VideoWorkerInput::Idle).is_ok();
+			}
 			return;
 		}
-		let Some(sender) = &self.frames else { return };
+		self.idle = false;
 		// The compositor reuses its output texture on the next render. Copy it to
 		// an owned texture before handing it to the worker so the worker never
 		// races a later draw or layout change.
@@ -802,6 +858,7 @@ impl VideoOutput {
 		// the next frame and the compositor remains responsive. A disconnected
 		// queue means the worker exited and is a real output failure.
 		match sender.try_send(VideoWorkerInput::Frame(VideoInput {
+			recording,
 			texture: frame,
 			timestamp,
 			revision,
@@ -862,12 +919,31 @@ async fn video_worker(
 	'frames: while let Ok(input) = receiver.recv() {
 		let input = match input {
 			VideoWorkerInput::Frame(input) => input,
+			VideoWorkerInput::Idle => {
+				for rung in &mut rungs {
+					if let Err(error) = rung.producer.discontinuity().await {
+						*failed.lock().unwrap() = Some(error.to_string());
+						break 'frames;
+					}
+				}
+				continue;
+			}
 			VideoWorkerInput::Flush(done) => {
 				let _ = done.send(());
 				continue;
 			}
 		};
 		for rung in &mut rungs {
+			if let Some(canvas) = &mut rung.gate {
+				match canvas.encode(&mut rung.producer, input.recording).await {
+					Ok(true) => {}
+					Ok(false) => continue,
+					Err(error) => {
+						*failed.lock().unwrap() = Some(error.to_string());
+						break 'frames;
+					}
+				}
+			}
 			let texture = rung
 				.scaler
 				.as_mut()
@@ -893,11 +969,13 @@ async fn video_worker(
 				}
 			};
 			if let Err(error) = rung.producer.write(Arc::new(frame)).await {
-				tracing::error!(%error, "program H.264 encoder failed");
+				tracing::error!(%error, "video encoder failed");
 				*failed.lock().unwrap() = Some(error.to_string());
 				break 'frames;
 			}
-			encoded.fetch_add(1, Ordering::Relaxed);
+			if rung.producer.name().is_some() {
+				encoded.fetch_add(1, Ordering::Relaxed);
+			}
 		}
 	}
 	let mut finished = Vec::new();
@@ -993,6 +1071,8 @@ fn encode_preview(
 }
 
 struct Program {
+	outputs: outputs::Outputs,
+	recorder: record::Recorder,
 	gpu: Gpu,
 	collection: Collection,
 	history: History,
@@ -1006,8 +1086,6 @@ struct Program {
 	last_audio: Option<moq_net::Timestamp>,
 	last_audio_position: Option<u64>,
 	last_video: Option<moq_net::Timestamp>,
-	last_video_copies: u64,
-	last_encoder_count: u64,
 	last_encoder_sample: Instant,
 	peak_audio_levels: BTreeMap<String, f32>,
 	peak_window_start: Instant,
@@ -1032,6 +1110,7 @@ struct Program {
 	publication_demand: moq_net::broadcast::Demand,
 	audio: Option<moq_audio::encode::Producer>,
 	audio_demand: Option<moq_net::track::Demand>,
+	opus_writing: bool,
 	audio_failed: Option<String>,
 	audio_finished: Option<moq_audio::encode::Finished>,
 	audio_reader: moq_audio::bus::Reader,
@@ -1039,15 +1118,16 @@ struct Program {
 	video_failed: bool,
 	video_demand_seen: bool,
 	video_finished: Vec<moq_video::encode::Finished>,
-	video_bandwidth: moq_net::bandwidth::Producer,
-	video_allocator: moq_net::bandwidth::Allocator,
-	video_bandwidth_watch: Option<tokio::task::JoinHandle<()>>,
+	video_allocator: watch::Sender<moq_net::bandwidth::Allocator>,
 	relay_config: Option<Relay>,
 	relay: Option<moq_tokio::Connection>,
 	relay_requested: bool,
 	relay_connected: bool,
 	relay_generation: u64,
-	relay_connect_pending: bool,
+	/// The dial in flight, or waiting out its backoff.
+	relay_dial: Option<tokio::task::JoinHandle<()>>,
+	relay_retry: crate::retry::Retry,
+	relay_since: Option<Instant>,
 	relay_watch: Option<tokio::task::JoinHandle<()>>,
 	relay_close: Option<tokio::task::JoinHandle<()>>,
 	video_generation: u64,
@@ -1055,6 +1135,13 @@ struct Program {
 	events: mpsc::UnboundedReceiver<ProgramEvent>,
 	event_sender: mpsc::UnboundedSender<ProgramEvent>,
 	preview_readback: Option<moq_video::render::readback::Readback>,
+}
+
+fn program_origin(local: &moq_net::origin::Producer) -> moq_net::origin::Consumer {
+	local
+		.consume()
+		.scope_exact("", &[moq_net::Path::new("program").unwrap()])
+		.expect("the local program route")
 }
 
 impl Program {
@@ -1074,14 +1161,20 @@ impl Program {
 			source_dir,
 			relay: relay_config,
 			command_capacity: _,
+			destinations,
+			recordings,
+			#[cfg(test)]
+			video_allocator,
 		} = launch;
+		#[cfg(not(test))]
+		let video_allocator = Default::default();
 		let clock = ProgramClock::new();
 		let start = kio::clock::now();
 		let (bus, driver) = moq_audio::bus::Bus::new(Default::default())?;
 		let bus_rate = bus.config().sample_rate;
 		let (mixer, mixed) = source::Mixer::new(driver, start);
 		let local_origin = moq_tokio::origin::spawn();
-		let origin = origin.unwrap_or_else(|| local_origin.consume());
+		let origin = origin.unwrap_or_else(|| program_origin(&local_origin));
 		let dir = source_dir
 			.or_else(|| {
 				scene_path
@@ -1138,10 +1231,15 @@ impl Program {
 			.map(|_| AutosaveWorker::new(initial_saved))
 			.transpose()?;
 		let audio_reader = sources.mix().reader();
-		let video_bandwidth = moq_net::bandwidth::Producer::new();
-		let video_allocator = moq_net::bandwidth::Allocator::new(video_bandwidth.consume());
+
 		let (event_sender, events) = mpsc::unbounded_channel();
+		let scene = scene_path.as_deref().unwrap_or(Path::new("show.toml"));
+		let outputs = outputs::Outputs::new(destinations.unwrap_or_else(|| destinations::default_path(scene)))?;
+		let program = moq_mux::Source::new(local_origin.consume(), broadcast.consume());
+		let recorder = record::Recorder::new(record::Inputs { program, video: true }, &recordings, scene)?;
 		let mut actor = Self {
+			outputs,
+			recorder,
 			gpu,
 			collection,
 			history: History::new(),
@@ -1155,8 +1253,6 @@ impl Program {
 			last_audio: None,
 			last_audio_position: None,
 			last_video: None,
-			last_video_copies: 0,
-			last_encoder_count: 0,
 			last_encoder_sample: start,
 			peak_audio_levels: BTreeMap::new(),
 			peak_window_start: start,
@@ -1178,6 +1274,7 @@ impl Program {
 			_catalog: catalog,
 			publication_demand,
 			audio_demand: Some(audio.demand()),
+			opus_writing: false,
 			audio: Some(audio),
 			audio_failed: None,
 			audio_finished: None,
@@ -1186,15 +1283,15 @@ impl Program {
 			video_failed: false,
 			video_demand_seen: false,
 			video_finished: Vec::new(),
-			video_bandwidth,
-			video_allocator,
-			video_bandwidth_watch: None,
+			video_allocator: watch::Sender::new(video_allocator),
 			relay_config,
 			relay: None,
 			relay_requested: false,
 			relay_connected: false,
 			relay_generation: 0,
-			relay_connect_pending: false,
+			relay_dial: None,
+			relay_retry: Default::default(),
+			relay_since: None,
 			relay_watch: None,
 			relay_close: None,
 			video_generation: 0,
@@ -1229,7 +1326,7 @@ impl Program {
 				event = self.events.recv() => if let Some(event) = event {
 					self.handle_event(event);
 				},
-				envelope = receiver.recv() => match envelope {
+				envelope = receiver.recv(), if !self.outputs.saving => match envelope {
 					Some(envelope) => {
 						let old_canvas = self.collection.canvas;
 						self.handle(envelope).await;
@@ -1254,6 +1351,9 @@ impl Program {
 		}
 		let relay = self.relay.take();
 		self.shutdown_lifecycle();
+		tokio::join!(self.recorder.done(), self.outputs.drained());
+		self.publish();
+		self.stopped.send_replace(true);
 		if let Some(close) = self.relay_close.take() {
 			let _ = close.await;
 		}
@@ -1265,13 +1365,13 @@ impl Program {
 	}
 
 	fn shutdown_lifecycle(&mut self) {
+		self.outputs.stop();
+		self.recorder.close();
+		self.cancel_relay_dial();
 		if let Some(watch) = self.relay_watch.take() {
 			watch.abort();
 		}
-		if let Some(watch) = self.video_bandwidth_watch.take() {
-			watch.abort();
-		}
-		let _ = self.video_bandwidth.set(None);
+		self.video_allocator.send_replace(Default::default());
 		self.relay_requested = false;
 		self.guests.take();
 		self.sources.stop();
@@ -1284,11 +1384,14 @@ impl Program {
 		self.autosave.take();
 		self.live = LiveState::Off;
 		self.publish();
-		self.stopped.send_replace(true);
 	}
 
 	async fn handle(&mut self, envelope: Envelope) {
 		let Envelope { command, reply } = envelope;
+		if let Command::Extension(ExtensionCommand::Egress(change)) = command {
+			self.save_destinations(change, reply);
+			return;
+		}
 		if matches!(command, Command::PreviewFrame) {
 			self.handle_preview(reply);
 			return;
@@ -1324,50 +1427,70 @@ impl Program {
 			self.audio_failed = None;
 		}
 		self.relay_requested = true;
+		self.sync_outputs();
 		self.output_failed = false;
 		self.video_failed = false;
 		self.live = LiveState::Starting;
 		self.publish();
+		if self.outputs.sending() {
+			self.live = LiveState::Live;
+			self.changed(false);
+		}
 		if self.relay_config.is_some() && self.relay.is_none() {
-			self.spawn_relay_connect();
+			self.relay_retry = Default::default();
+			self.spawn_relay_connect(Duration::ZERO);
+		} else if self.relay_config.is_none() && self.outputs.sending() {
+			// The relay ladder is only needed if a local consumer asks for it.
+			return Ok(CommandResult::Snapshot(self.snapshot()));
 		} else if self.video.is_some() {
 			if self.relay_config.is_none() || self.relay_connected {
 				self.live = LiveState::Live;
 				self.changed(false);
 			}
 		} else if !self.video_open_pending {
-			self.spawn_video_open(self.video_allocator());
+			self.spawn_video_open();
 		}
 		Ok(CommandResult::Snapshot(self.snapshot()))
 	}
 
 	fn relay_failure(&mut self, error: anyhow::Error) {
-		self.live = LiveState::Off;
-		self.relay_requested = false;
+		self.relay_requested = self.outputs.sending();
+		self.live = if self.relay_requested {
+			LiveState::Live
+		} else {
+			LiveState::Off
+		};
 		self.relay_connected = false;
 		self.health.render_error = Some(format!("program relay: {error:#}"));
+		self.redial_relay();
 		self.publish();
 		if self.publication_demand.wanted() && !self.video_open_pending && self.video.is_none() {
-			self.spawn_video_open(self.video_allocator());
+			self.spawn_video_open();
 		}
 	}
 
 	fn handle_event(&mut self, event: ProgramEvent) {
 		match event {
+			ProgramEvent::SavedDestinations { result, reply } => {
+				self.outputs.saving = false;
+				let _ = reply.send(result.map(|store| {
+					self.outputs.store = store;
+					self.sync_outputs();
+					self.changed(false);
+					CommandResult::Snapshot(self.snapshot())
+				}));
+			}
 			ProgramEvent::VideoReady { generation, result } if generation == self.video_generation => {
 				self.video_open_pending = false;
 				match result {
 					Ok(video) => {
-						if self.live == LiveState::Off && !self.video_demand_seen && !self.publication_demand.wanted() {
+						if self.live == LiveState::Off && !self.recorder.active() && !self.publication_demand.wanted() {
 							drop(video);
 							return;
 						}
 						self.video = Some(video);
 						self.video_failed = false;
 						self.output_failed = false;
-						self.last_video_copies = 0;
-						self.last_encoder_count = 0;
-						self.last_encoder_sample = kio::clock::now();
 						if self.relay_requested && (self.relay_config.is_none() || self.relay_connected) {
 							self.live = LiveState::Live;
 						}
@@ -1375,6 +1498,8 @@ impl Program {
 					}
 					Err(error) => {
 						self.video_failed = true;
+						self.output_failed = true;
+						self.recorder.stop();
 						self.health.render_error = Some(format!("program video encoder: {error:#}"));
 						if let Some(watch) = self.relay_watch.take() {
 							watch.abort();
@@ -1383,7 +1508,7 @@ impl Program {
 							relay.abort(moq_net::Error::Session(moq_net::SessionError::Internal));
 						}
 						self.relay_connected = false;
-						if self.live == LiveState::Starting {
+						if !self.outputs.sending() {
 							self.live = LiveState::Off;
 							self.relay_requested = false;
 						}
@@ -1392,7 +1517,7 @@ impl Program {
 				}
 			}
 			ProgramEvent::RelayReady { generation, result } if generation == self.relay_generation => {
-				self.relay_connect_pending = false;
+				self.relay_dial = None;
 				match result {
 					Ok(relay) => {
 						if !self.relay_requested {
@@ -1400,21 +1525,23 @@ impl Program {
 							return;
 						}
 						self.relay_connected = true;
+						self.relay_since = Some(kio::clock::now());
 						self.relay = Some(relay);
+						self.health.render_error = None;
 						if let Some(relay) = self.relay.as_ref() {
+							self.video_allocator.send_replace(relay.allocator());
 							relay.allocator().set_target(Some(crate::ladder::target(
 								self.collection.canvas.size(),
 								self.collection.canvas.framerate(),
 							)));
 						}
 						self.spawn_relay_watch();
-						self.spawn_relay_bandwidth_watch();
 						if self.video.is_some() {
 							self.live = LiveState::Live;
 							self.health.render_error = None;
 							self.changed(false);
 						} else if !self.video_open_pending {
-							self.spawn_video_open(self.video_allocator());
+							self.spawn_video_open();
 						}
 					}
 					Err(error) => self.relay_failure(error),
@@ -1432,21 +1559,27 @@ impl Program {
 							self.live = LiveState::Live;
 							self.health.render_error = None;
 						} else if !self.video_open_pending {
-							self.spawn_video_open(self.video_allocator());
+							self.spawn_video_open();
 						}
 					}
 				} else if self.relay_requested {
-					self.live = LiveState::Starting;
+					self.live = if self.outputs.sending() {
+						LiveState::Live
+					} else {
+						LiveState::Starting
+					};
 					self.health.render_error = Some("program relay is disconnected".into());
 				}
 				if matches!(state.phase, moq_tokio::connection::Phase::Closed { .. }) {
 					self.relay = None;
-					self.relay_requested = false;
-					self.live = LiveState::Off;
-					if let Some(watch) = self.video_bandwidth_watch.take() {
-						watch.abort();
-					}
-					let _ = self.video_bandwidth.set(None);
+					self.relay_requested = self.outputs.sending();
+					self.live = if self.relay_requested {
+						LiveState::Live
+					} else {
+						LiveState::Off
+					};
+					self.video_allocator.send_replace(Default::default());
+					self.redial_relay();
 				}
 				self.publish();
 			}
@@ -1455,55 +1588,54 @@ impl Program {
 	}
 
 	fn ensure_video_demand(&mut self) {
-		let wanted = self.publication_demand.wanted();
+		let wanted = self.publication_demand.wanted() || self.recorder.active();
 		if !wanted {
 			self.video_demand_seen = false;
-			if self.video.is_some() && self.live == LiveState::Off && !self.relay_requested {
+			self.video_failed = false;
+			if self.video.is_some()
+				&& (!self.relay_requested || (self.relay_config.is_none() && self.outputs.sending()))
+			{
 				self.stop_video();
 				self.video_finished.clear();
 			}
 			return;
 		}
-		if self.video.is_some() || self.video_open_pending || self.video_demand_seen {
+		if self.video.is_some() || self.video_open_pending || self.video_demand_seen || self.video_failed {
 			return;
 		}
 		self.video_demand_seen = true;
-		self.spawn_video_open(self.video_allocator());
+		self.spawn_video_open();
 	}
 
-	fn video_allocator(&self) -> moq_net::bandwidth::Allocator {
-		self.video_allocator.clone()
-	}
-
-	fn spawn_relay_bandwidth_watch(&mut self) {
-		if let Some(watch) = self.video_bandwidth_watch.take() {
-			watch.abort();
+	/// Direct destinations keep the show live without the relay, so its viewers
+	/// need it dialed again. A show with nothing else sending has ended instead.
+	fn redial_relay(&mut self) {
+		if self.relay_requested {
+			let lasted = self.relay_since.take().map_or(Duration::ZERO, |since| since.elapsed());
+			let delay = self.relay_retry.next(lasted);
+			self.spawn_relay_connect(delay);
 		}
-		let Some(relay) = self.relay.as_ref() else { return };
-		let mut source = relay.send_bandwidth();
-		let target = self.video_bandwidth.clone();
-		self.video_bandwidth_watch = Some(tokio::spawn(async move {
-			while let Ok(rate) = kio::wait(|waiter| source.poll_changed(waiter)).await {
-				if target.set(rate).is_err() {
-					break;
-				}
-			}
-		}));
 	}
 
-	fn spawn_relay_connect(&mut self) {
-		if self.relay_connect_pending {
+	fn cancel_relay_dial(&mut self) {
+		if let Some(dial) = self.relay_dial.take() {
+			dial.abort();
+		}
+	}
+
+	fn spawn_relay_connect(&mut self, delay: Duration) {
+		if self.relay_dial.is_some() {
 			return;
 		}
 		let Some(config) = self.relay_config.clone() else {
 			return;
 		};
-		self.relay_connect_pending = true;
 		self.relay_generation = self.relay_generation.wrapping_add(1);
 		let generation = self.relay_generation;
-		let origin = self._local_origin.consume();
+		let origin = program_origin(&self._local_origin);
 		let events = self.event_sender.clone();
-		tokio::spawn(async move {
+		self.relay_dial = Some(tokio::spawn(async move {
+			kio::clock::sleep(delay).await;
 			let result = config
 				.client
 				.with_publisher(origin)
@@ -1511,10 +1643,11 @@ impl Program {
 				.await
 				.context("cannot establish the program relay");
 			let _ = events.send(ProgramEvent::RelayReady { generation, result });
-		});
+		}));
 	}
 
-	fn spawn_video_open(&mut self, allocator: moq_net::bandwidth::Allocator) {
+	fn spawn_video_open(&mut self) {
+		let allocator = self.video_allocator.subscribe();
 		if self.video_open_pending {
 			return;
 		}
@@ -1534,7 +1667,9 @@ impl Program {
 					.build()
 					.expect("program video runtime");
 				let result = runtime
-					.block_on(VideoOutput::new(&gpu, &broadcast, catalog, canvas, allocator))
+					.block_on(VideoOutput::new(
+						&gpu, &broadcast, catalog, canvas, allocator, generation,
+					))
 					.context("cannot open the program video encoder");
 				let _ = events.send(ProgramEvent::VideoReady { generation, result });
 			})
@@ -1566,7 +1701,9 @@ impl Program {
 	}
 
 	fn end_live(&mut self) -> anyhow::Result<CommandResult> {
+		self.outputs.stop();
 		self.relay_requested = false;
+		self.cancel_relay_dial();
 		if self.live != LiveState::Off {
 			self.live = LiveState::Ending;
 			self.publish();
@@ -1577,10 +1714,7 @@ impl Program {
 		if let Some(watch) = self.relay_watch.take() {
 			watch.abort();
 		}
-		if let Some(watch) = self.video_bandwidth_watch.take() {
-			watch.abort();
-		}
-		let _ = self.video_bandwidth.set(None);
+		self.video_allocator.send_replace(Default::default());
 		if let Some(relay) = self.relay.take() {
 			self.relay_connected = false;
 			if let Some(close) = self.relay_close.take() {
@@ -1592,7 +1726,7 @@ impl Program {
 				}
 			}));
 		}
-		if self.video.is_some() && !self.publication_demand.wanted() {
+		if self.video.is_some() && !self.recorder.active() && !self.publication_demand.wanted() {
 			self.stop_video();
 			self.video_finished.clear();
 		}
@@ -1667,13 +1801,8 @@ impl Program {
 					.unwrap_or_default();
 				if let Some(edit) = history.undo(&mut collection)? {
 					restore_history_audio(&mut collection, &preserved);
-					anyhow::ensure!(
-						(self.live == LiveState::Off && self.video.is_none() && !self.video_open_pending)
-							|| collection.canvas == self.compositor.canvas(),
-						"end the stream before changing the canvas"
-					);
 					self.check_guests(&collection)?;
-					self.compositor.fit(&collection)?;
+					self.fit_canvas(&collection)?;
 					label = Some(edit.label.clone());
 					self.history = history;
 					self.collection = collection;
@@ -1690,18 +1819,8 @@ impl Program {
 					.unwrap_or_default();
 				if let Some(edit) = history.redo(&mut collection)? {
 					restore_history_audio(&mut collection, &preserved);
-					anyhow::ensure!(
-						(self.live == LiveState::Off && self.video.is_none() && !self.video_open_pending)
-							|| collection.canvas == self.compositor.canvas(),
-						"end the stream before changing the canvas"
-					);
-					anyhow::ensure!(
-						(self.live == LiveState::Off && self.video.is_none() && !self.video_open_pending)
-							|| collection.canvas == self.compositor.canvas(),
-						"end the stream before changing the canvas"
-					);
 					self.check_guests(&collection)?;
-					self.compositor.fit(&collection)?;
+					self.fit_canvas(&collection)?;
 					label = Some(edit.label.clone());
 					self.history = history;
 					self.collection = collection;
@@ -1818,12 +1937,19 @@ impl Program {
 			}
 			Command::PreviewFrame => unreachable!("handled by Program::handle"),
 			Command::GoLive | Command::EndStream => unreachable!("handled by Program::handle"),
-			Command::Extension(extension) => {
-				let owner = match extension {
-					ExtensionCommand::Egress(_) => "egress",
-					ExtensionCommand::Recording(_) => "recording",
-				};
-				anyhow::bail!("{owner} extension is not registered")
+			Command::Extension(ExtensionCommand::Egress(_)) => unreachable!("handled by Program::handle"),
+			Command::Extension(ExtensionCommand::StartRecording) => {
+				anyhow::ensure!(self.audio.is_some(), "program audio unavailable");
+				self.recorder.start()?;
+				self.video_failed = false;
+				if self.video.is_none() && !self.video_open_pending {
+					self.spawn_video_open();
+				}
+				self.changed(false);
+			}
+			Command::Extension(ExtensionCommand::StopRecording) => {
+				self.recorder.stop();
+				self.changed(false);
 			}
 			Command::Shutdown => {
 				self.live = LiveState::Ending;
@@ -1919,15 +2045,10 @@ impl Program {
 		}
 		let mut next = self.collection.clone();
 		next.apply(&edit)?;
-		anyhow::ensure!(
-			(self.live == LiveState::Off && self.video.is_none() && !self.video_open_pending)
-				|| next.canvas == self.collection.canvas,
-			"end the stream before changing the canvas"
-		);
 		// Fit the candidate before publishing it. An invalid canvas must leave
 		// collection, history, compositor, and autosave unchanged.
 		self.check_guests(&next)?;
-		self.compositor.fit(&next)?;
+		self.fit_canvas(&next)?;
 		self.collection = next;
 		self.history.record(edit, None);
 		self.dirty = true;
@@ -1936,8 +2057,26 @@ impl Program {
 		Ok(())
 	}
 
+	fn fit_canvas(&mut self, next: &Collection) -> anyhow::Result<()> {
+		anyhow::ensure!(
+			next.canvas == self.collection.canvas
+				|| (self.live == LiveState::Off
+					&& !self.video_open_pending
+					&& (self.video.is_none() || self.recorder.active())),
+			"end the stream before changing the canvas"
+		);
+		self.compositor.fit(next)?;
+		if next.canvas != self.collection.canvas && self.video.is_some() {
+			// Releasing the finished tracks ends the recorder's current listing.
+			// The next segment waits for the new canvas, including FPS-only edits.
+			self.stop_video();
+			self.video_finished.clear();
+			self.video_demand_seen = false;
+		}
+		Ok(())
+	}
+
 	fn adopt_collection(&mut self) -> anyhow::Result<()> {
-		self.compositor.fit(&self.collection)?;
 		self.compositor.retain(&self.collection);
 		self.sync_sources()?;
 		self.dirty = true;
@@ -2048,8 +2187,13 @@ impl Program {
 	}
 
 	fn encode_audio(&mut self) {
-		let wanted = self.audio_demand.as_ref().is_some_and(moq_net::track::Demand::wanted);
-		if !wanted {
+		let opus = self.audio_demand.as_ref().is_some_and(moq_net::track::Demand::wanted);
+		let aac = self.outputs.wants_audio();
+		// An AAC listener can keep the bus moving through a gap in Opus demand.
+		if !opus {
+			self.opus_writing = false;
+		}
+		if !opus && !aac {
 			let waiter = kio::Waiter::noop();
 			while let Poll::Ready(Some(_)) = self.audio_reader.poll_read(&waiter) {}
 			self.last_audio_position = None;
@@ -2058,16 +2202,14 @@ impl Program {
 		let Some(audio) = self.audio.as_mut() else { return };
 		let waiter = kio::Waiter::noop();
 		while let Poll::Ready(Some(block)) = self.audio_reader.poll_read(&waiter) {
-			if self.last_audio_position.is_none() {
-				audio.reanchor();
-			}
+			let mut reanchor = self.last_audio_position.is_none();
 			if let Some(previous) = self.last_audio_position
 				&& block.position > previous
 			{
 				// `Mixer::advance_to` skips old bus blocks after a suspend or a
 				// long encoder stall. Reanchor the Host-clock encoder at the next
 				// block instead of leaving it with a stale sample timeline.
-				audio.reanchor();
+				reanchor = true;
 			}
 			self.last_audio_position = Some(block.position.saturating_add(block.frames() as u64));
 			let Ok(timestamp) = self
@@ -2083,13 +2225,23 @@ impl Program {
 						now > before.saturating_add(duration).saturating_add(AUDIO_RESYNC.as_micros())
 					})
 				}) {
-					audio.reanchor();
+					reanchor = true;
 				}
 			}
 			let data: Vec<u8> = block.data.iter().flat_map(|sample| sample.to_le_bytes()).collect();
-			if let Err(err) = audio.write(&moq_audio::Frame::new(timestamp, bytes::Bytes::from(data))) {
+			let frame = moq_audio::Frame::new(timestamp, bytes::Bytes::from(data));
+			if aac {
+				self.outputs.audio(&frame, reanchor);
+			}
+			if opus && (reanchor || !self.opus_writing) {
+				audio.reanchor();
+				self.opus_writing = true;
+			}
+			if opus && let Err(err) = audio.write(&frame) {
 				tracing::error!(%err, "program audio encoder stopped");
 				self.audio_failed = Some(err.to_string());
+				self.recorder.stop();
+				self.outputs.stop();
 				self.health.render_error = Some(format!("program audio encoder: {err}"));
 				self.output_failed = true;
 				self.live = LiveState::Off;
@@ -2140,36 +2292,47 @@ impl Program {
 		self.update_peaks();
 		if let Ok(pts) = self.clock.capture_video(tick) {
 			self.last_video = Some(pts);
-			if let Some(video) = &self.video {
-				video.send(self.compositor.program(), pts, self.compositor.program_revision());
+			if let Some(video) = &mut self.video {
+				video.send(
+					self.compositor.program(),
+					pts,
+					self.compositor.program_revision(),
+					self.recorder.active(),
+				);
 			}
+			self.outputs.frame(
+				self.compositor.program(),
+				pts,
+				self.compositor.program_revision(),
+				self.collection.canvas.framerate,
+			);
 		}
 		let video_failed = self.video.as_ref().and_then(VideoOutput::failure);
-		if let Some(video) = &self.video {
-			let copies = video.copies.load(Ordering::Relaxed);
+		let mut encoded = 0u64;
+		for video in self.video.iter().chain(self.outputs.workers()) {
 			self.health.gpu_copies = self
 				.health
 				.gpu_copies
-				.saturating_add(copies.saturating_sub(self.last_video_copies));
-			self.last_video_copies = copies;
-			let encoded = video.encoded.load(Ordering::Relaxed);
-			let elapsed = started.saturating_duration_since(self.last_encoder_sample);
-			if !elapsed.is_zero() {
-				self.health.encoder_load = encoded
-					.saturating_sub(self.last_encoder_count)
-					.saturating_mul(1_000_000_000)
-					.checked_div(elapsed.as_nanos().min(u128::from(u64::MAX)) as u64)
-					.unwrap_or(0);
-			}
-			self.last_encoder_count = encoded;
-			self.last_encoder_sample = started;
+				.saturating_add(video.copies.swap(0, Ordering::Relaxed));
+			encoded = encoded.saturating_add(video.encoded.swap(0, Ordering::Relaxed));
 		}
+		let elapsed = started.saturating_duration_since(self.last_encoder_sample);
+		self.health.encoder_load = encoded
+			.saturating_mul(1_000_000_000)
+			.checked_div(elapsed.as_nanos().min(u128::from(u64::MAX)) as u64)
+			.unwrap_or(0);
+		self.last_encoder_sample = started;
 		if let Some(error) = video_failed {
 			self.health.render_error = Some(format!("program video encoder: {error}"));
 			self.output_failed = true;
 			self.video_failed = true;
-			self.live = LiveState::Off;
-			self.relay_requested = false;
+			self.recorder.stop();
+			self.relay_requested = self.outputs.sending();
+			self.live = if self.relay_requested {
+				LiveState::Live
+			} else {
+				LiveState::Off
+			};
 			if let Some(watch) = self.relay_watch.take() {
 				watch.abort();
 			}
@@ -2233,14 +2396,28 @@ impl Program {
 			.as_ref()
 			.map(|room| room.publish(self.live, self._publication.broadcast()))
 			.unwrap_or_default();
-		// A change in renewal health also reaches WebSocket readers as a full state.
-		let previous = self.published.borrow();
-		if self.revision == previous.revision && guests != previous.guests {
-			self.revision = self.revision.wrapping_add(1);
+		let destinations = self.outputs.snapshot();
+		let recording = self.recorder.status();
+		// Guest renewals and async connection and file transitions reach
+		// WebSocket state readers too.
+		{
+			let previous = self.published.borrow();
+			if previous.revision == self.revision
+				&& (guests != previous.guests
+					|| destinations != previous.destinations
+					|| recording != previous.recording)
+			{
+				self.revision = self.revision.wrapping_add(1);
+			}
 		}
-		drop(previous);
 		let snapshot = Arc::new(StateSnapshot {
 			guests,
+			#[cfg(test)]
+			canvas_opens: self.video_generation,
+			#[cfg(test)]
+			destination_tracks: self.outputs.tracks(),
+			destinations,
+			recording,
 			revision: self.revision,
 			collection: Arc::new(self.collection.clone()),
 			program_scene: self.compositor.program_scene(),
@@ -2290,6 +2467,7 @@ impl Drop for Program {
 	fn drop(&mut self) {
 		if !*self.stopped.borrow() {
 			self.shutdown_lifecycle();
+			self.stopped.send_replace(true);
 			if let Some(relay) = self.relay.take() {
 				relay.abort(moq_net::Error::Session(moq_net::SessionError::Cancel));
 			}

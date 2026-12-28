@@ -44,6 +44,10 @@ async fn main() -> anyhow::Result<()> {
 			"--preview-relay must use a different relay path from --relay"
 		);
 	}
+	let destinations = args.destinations.unwrap_or_else(|| {
+		destinations::default_path(args.scene.as_deref().unwrap_or(std::path::Path::new("show.toml")))
+	});
+	destinations::check_private(&destinations, config.web_dir.as_deref())?;
 	moq_tokio::crypto::install_default();
 	args.guests
 		.prepare(args.relay.as_ref(), args.scene.as_deref(), config.web_dir.as_deref())?;
@@ -56,6 +60,8 @@ async fn main() -> anyhow::Result<()> {
 	let gpu = engine::Gpu::new().await?;
 	let mut launch = engine::Launch::new(gpu, collection);
 	launch.scene_path = args.scene;
+	launch.destinations = Some(destinations);
+	launch.recordings = args.recordings;
 	launch.guests = joining;
 	let mut source_relay = None;
 	if let Some(url) = args.relay {
@@ -113,6 +119,8 @@ struct Args {
 	api: api::ApiConfig,
 	guests: guests::Config,
 	scene: Option<std::path::PathBuf>,
+	destinations: Option<std::path::PathBuf>,
+	recordings: std::path::PathBuf,
 	relay: Option<url::Url>,
 	preview_relay: Option<url::Url>,
 	help: bool,
@@ -124,6 +132,8 @@ impl Args {
 			api: api::ApiConfig::default(),
 			guests: Default::default(),
 			scene: None,
+			destinations: None,
+			recordings: "recordings".into(),
 			relay: None,
 			preview_relay: None,
 			help: false,
@@ -151,6 +161,8 @@ impl Args {
 				"--preview-relay" => {
 					args.preview_relay = Some(Self::next_value(&mut values, "--preview-relay")?.parse()?)
 				}
+				"--destinations" => args.destinations = Some(Self::next_value(&mut values, "--destinations")?.into()),
+				"--recordings" => args.recordings = Self::next_value(&mut values, "--recordings")?.into(),
 				"--scene" => args.scene = Some(Self::next_value(&mut values, "--scene")?.into()),
 				flag if flag.starts_with('-') => anyhow::bail!("unknown flag {flag}"),
 				path if args.scene.is_none() => args.scene = Some(path.into()),
@@ -172,7 +184,7 @@ impl Args {
 
 	fn print_help() {
 		println!(
-			"moq-studio [OPTIONS] [SCENE]\n\nOptions:\n  --listen ADDR\n  --api-token TOKEN (or MOQ_STUDIO_TOKEN)\n  --preview-token TOKEN\n  --relay URL\n  --room PATH [--room-key FILE]\n  --join-page URL (default https://join.studio.moq.dev/)\n  --guest-expiry DURATION (default 4h, minimum 1m)\n  --preview-relay URL\n  --tls-cert PEM --tls-key PEM\n  --allow-insecure-http\n  --cors-origin ORIGIN\n  --web-dir DIR\n  --scene FILE\n  -h, --help"
+			"moq-studio [OPTIONS] [SCENE]\n\nOptions:\n  --listen ADDR\n  --api-token TOKEN (or MOQ_STUDIO_TOKEN)\n  --preview-token TOKEN\n  --relay URL\n  --room PATH [--room-key FILE]\n  --join-page URL (default https://join.studio.moq.dev/)\n  --guest-expiry DURATION (default 4h, minimum 1m)\n  --preview-relay URL\n  --tls-cert PEM --tls-key PEM\n  --allow-insecure-http\n  --cors-origin ORIGIN\n  --web-dir DIR\n  --scene FILE\n  --destinations FILE\n  --recordings DIR\n  -h, --help"
 		);
 	}
 }

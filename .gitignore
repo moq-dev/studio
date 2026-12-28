@@ -26,5 +26,9 @@ result
 node_modules
 dist
 
+# Private stream keys and WHIP addresses.
+*.destinations.toml
+/recordings/
+
 # Per-show private guest room keys and revocations.
 .moq-studio/

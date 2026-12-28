@@ -31,6 +31,52 @@ Scene files use one canvas per show. Audio settings are per source, and a
 source enters the program mix only when its `heard` setting is true and it is
 not muted. Vertical shows keep their canvas orientation when they are encoded.
 
+## Direct streaming and recording
+
+You can stream to RTMP, RTMPS and WHIP servers and record locally without
+`--relay`. Send the API bearer token in the `Authorization` header. To add a
+destination, `POST /api/v1/destinations` with one JSON object per server.
+
+```json
+{"kind":"rtmp","url":"rtmps://example.org/live","stream_key":"YOUR_KEY","audio":"aac","encode":{"lines":720,"framerate":30,"bitrate":3000}}
+```
+
+```json
+{"kind":"whip","url":"https://example.org/whip/YOUR_TOKEN"}
+```
+
+Destinations default to enabled, with Opus audio and H.264 video at 1080p,
+up to 60 fps and 6000 kb/s. Matching video settings share an encoder. Only
+RTMP and RTMPS accept `"audio":"aac"` on Linux, macOS and Windows. The relay,
+WHIP and recordings use Opus.
+
+- `POST /api/v1/live/start` starts all enabled destinations and the configured
+  relay. `POST /api/v1/live/stop` ends the stream.
+- `GET /api/v1/state` and WebSocket state updates include `destinations` with
+  each server's `id`, settings, connection `state` and `error`. Stream keys and
+  WHIP URLs stay private.
+- `PATCH /api/v1/destinations/{id}` changes supplied fields, for example
+  `{"name":"Backup","enabled":false}`. A supplied `encode` object replaces the
+  video settings. Supply a fresh key when changing RTMP servers.
+  `DELETE /api/v1/destinations/{id}` removes a destination. Changes apply live.
+
+The mixer loads and atomically updates a separate file beside the scene,
+such as `show.destinations.toml` for `show.toml`. Without a scene file,
+shows run from the same directory share `./show.destinations.toml`. Use
+`--destinations FILE` to choose another path. Restart after manual edits
+to load them before using the API. The file holds plaintext credentials with
+mode `0600` on Unix. The mixer refuses to start with it inside `--web-dir`.
+Share only the scene file.
+
+`POST /api/v1/recording/start` and `POST /api/v1/recording/stop` control
+recording independently of the stream. Watch `recording.done` and
+`recording.files` in state for finalization and file errors. The mixer writes
+fragmented MP4 with the program's canvas H.264 and Opus tracks under
+`--recordings DIR` (default `./recordings`). Completed fragments survive an
+interruption. Going live or ending a stream keeps the same file. Changing
+canvas size or frame rate off air starts a new segment. Files use UTC names
+like `show-2026-12-28T11-20-30Z.mp4` with `-2`, `-3` and so on to avoid overwrites.
+
 ## Guest invitations
 
 Start a mixer with a room under the relay's show path.
@@ -109,5 +155,6 @@ just render-sw
 enables NVIDIA codecs by default. CI also checks the build without default
 features and exercises the optional OpenH264, VA-API and Vulkan Video features.
 
-`just render-sw` runs the compositor tests and H.264 encoder probe on Mesa's
-software Vulkan driver with OpenH264. It needs neither a GPU nor a display.
+`just render-sw` runs the compositor, H.264 probe, loopback streaming and
+recording tests on Mesa's software Vulkan driver with OpenH264. It needs
+neither a GPU nor a display.

@@ -740,4 +740,6 @@ async fn websocket_delivers_panic_mid_transition_as_one_revision() {
 }
 
 #[cfg(feature = "openh264")]
+mod outputs;
+#[cfg(feature = "openh264")]
 mod room;
