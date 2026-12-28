@@ -3,7 +3,6 @@
 //! readings with relay states, encoder drops and source failures.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::Duration;
 
 pub use hang::health::Verdict;
@@ -19,7 +18,6 @@ pub const INTERVAL: Duration = Duration::from_secs(1);
 pub fn without(stall: Stall) -> String {
 	let what = match stall {
 		Stall::Picture(_) => "picture",
-		Stall::Sound(_) => "sound",
 	};
 	format!("no new {what} for {:.0} s", stall.since().as_secs_f64())
 }
@@ -36,8 +34,6 @@ pub struct Report {
 	pub uplink: Uplink,
 	/// Program tracks in catalog order while live.
 	pub program: Vec<Track>,
-	/// Each source's own local track, by source name.
-	pub sources: Vec<Track>,
 	/// What is wrong, worst first, each naming its cause.
 	pub problems: Vec<Problem>,
 	/// Number of sources with stalled pictures on live broadcasts, shown
@@ -140,8 +136,7 @@ pub struct Uplink {
 	pub sent: Option<Rate>,
 	/// Packets lost on this connection over the last interval.
 	pub lost_packets: Option<u64>,
-	/// Media the program tracks wrote over the last interval. Source tracks
-	/// stay in the studio and never reach a relay.
+	/// Media the program tracks wrote over the last interval.
 	pub media: Option<Rate>,
 	/// Fraction of bytes sent on the connection that were lost over the last interval.
 	pub loss: Option<f64>,
@@ -158,17 +153,15 @@ impl Uplink {
 	}
 }
 
-/// One track of the broadcast, or a source's own local track.
+/// One track of the program broadcast.
 #[derive(Debug)]
 pub struct Track {
-	/// The source whose own track it is, or `None` for the program's.
-	pub source: Option<String>,
 	/// Its catalog rendition ID.
 	pub id: String,
 	/// What it carries, such as `video H.264 1920x1080`.
 	pub label: String,
 	/// Its share of the connection's bandwidth, which a program track follows:
-	/// `None` for a source's track, or while the connection has no estimate.
+	/// `None` while the connection has no estimate.
 	pub granted: Option<Rate>,
 	/// Whether the catalog advertises it as encoding: not a rendition the
 	/// grant cannot fund.
@@ -205,8 +198,6 @@ pub struct Local {
 	pub stalled: Vec<(String, Stall, Live)>,
 	/// Sources that ended or failed and where they were in use.
 	pub stopped: Vec<(String, Status, Reach)>,
-	/// Browser sources uploaded from memory, why and where they are shown.
-	pub uploaded: Vec<(String, Arc<str>, Live)>,
 }
 
 /// Which outputs use a source's picture and sound.
@@ -279,11 +270,9 @@ pub struct Video {
 pub struct Publisher {
 	/// The program's broadcast.
 	pub observer: Observer,
-	pub catalog: moq_scene::publish::Catalog,
+	pub catalog: moq_mux::catalog::Producer,
 	/// Each relay the program goes to, the preferred first.
 	pub relays: Vec<Link>,
-	/// Where the sources keep their own tracks, for what those wrote.
-	pub sources: moq_scene::publish::Publish,
 }
 
 /// The connection to one relay.
@@ -307,7 +296,6 @@ struct Previous {
 	at: Instant,
 	local: Local,
 	report: Option<health::Report<hang::stats::Snapshot>>,
-	sources: Option<health::Report<hang::stats::Snapshot>>,
 	/// Which relay's link the report's transport readings came from.
 	serving: Option<usize>,
 }
@@ -331,8 +319,7 @@ impl Sampler {
 			.map(|previous| now.saturating_duration_since(previous.at));
 
 		let mut report = Report::default();
-		let (mut current, mut sources) = (None, None);
-		let mut video = None;
+		let (mut current, mut video) = (None, None);
 		let mut serving = None;
 		if let Some(publisher) = &self.publisher {
 			report.relays = publisher.relays.iter().map(relay).collect();
@@ -355,34 +342,14 @@ impl Sampler {
 				local.program.watched,
 			);
 			report.uplink.relay = link.map(|link| link.endpoint.clone());
-			// Graded apart from the program's, so their media stays out of the
-			// uplink's; see [`Uplink::media`].
-			let mut snapshot = hang::stats::Snapshot::default();
-			snapshot.renditions = publisher.sources.stats();
-			let theirs = health::Report::new(publisher.observer.clone(), snapshot);
-			let previous_theirs = previous.as_ref().and_then(|previous| previous.sources.as_ref());
-			let graded_theirs = self.grade(&theirs, previous_theirs.zip(interval));
-
 			let catalog = publisher.catalog.snapshot();
 			report.program = tracks(&Listed {
 				renditions: renditions(&catalog).collect(),
-				source: None,
 				sent: &graded_ours,
 				grants: &local.grants,
 			});
 			video = Some(catalog.video);
-			let listed = publisher.sources.catalog();
-			for (name, catalog) in &listed.ext.studio.sources {
-				let listed = Listed {
-					renditions: renditions(catalog).collect(),
-					source: Some(name),
-					sent: &graded_theirs,
-					grants: &local.grants,
-				};
-				report.sources.extend(tracks(&listed));
-			}
 			current = Some(ours);
-			sources = Some(theirs);
 		}
 
 		report.destinations = local.destinations.clone();
@@ -432,7 +399,6 @@ impl Sampler {
 			at: now,
 			local,
 			report: current,
-			sources,
 			serving,
 		});
 		report
@@ -557,8 +523,6 @@ fn per_second(bytes: u64, interval: Duration) -> Option<Rate> {
 struct Listed<'a> {
 	/// Each video and audio rendition, as [`renditions`] reads them.
 	renditions: Vec<Rendition>,
-	/// The source whose own catalog it is, or `None` for a broadcast's.
-	source: Option<&'a String>,
 	/// What its tracks wrote, as graded.
 	sent: &'a Health,
 	/// Each program track's share of the connection, by name.
@@ -574,14 +538,10 @@ fn tracks(listed: &Listed) -> Vec<Track> {
 		.map(|Rendition { id, label, enabled }| {
 			let ours = listed.sent.renditions.get(id);
 			let interval = listed.sent.interval;
-			// A source's track is in the local broadcast, whose names can repeat
-			// the program's, and has no bandwidth grant.
-			let program = listed.source.is_none();
 			Track {
-				source: listed.source.cloned(),
 				id: id.clone(),
 				label: label.clone(),
-				granted: listed.grants.get(id).copied().flatten().filter(|_| program),
+				granted: listed.grants.get(id).copied().flatten(),
 				enabled: *enabled,
 				sent: ours.and_then(|rendition| rendition.bitrate).map(Rate::from_bps),
 				framerate: ours
@@ -819,7 +779,6 @@ fn problems(facts: &Facts<'_>) -> Vec<Problem> {
 	for (name, stall, live) in &local.stalled {
 		let instead = match stall {
 			Stall::Picture(_) => clause(live, "repeats", "repeat", "its last one"),
-			Stall::Sound(_) => clause(live, "plays", "play", "silence for it"),
 		};
 		add(
 			Verdict::Unhealthy,
@@ -849,17 +808,6 @@ fn problems(facts: &Facts<'_>) -> Vec<Problem> {
 			_ => {}
 		}
 	}
-	for (name, why, live) in &local.uploaded {
-		let (subject, many) = live.subject();
-		let show = if many { "show" } else { "shows" };
-		add(
-			Verdict::Degraded,
-			format!(
-				"Source `{name}`, which {subject} {show}, is uploaded from memory every frame rather than copied on the GPU: {why}."
-			),
-		);
-	}
-
 	let limits = &facts.thresholds.publisher.skipped;
 	if let Some(drops) = &facts.drops
 		&& let Some(problem) = encoder_problem(&local.program, drops, limits)
@@ -1130,7 +1078,7 @@ mod tests {
 		);
 	}
 
-	/// The dot counts stalled pictures and excludes stalled sound.
+	/// The dot counts stalled broadcast pictures.
 	#[test]
 	fn counts_the_layers_without_a_picture() {
 		let program = Live {
@@ -1139,10 +1087,7 @@ mod tests {
 		};
 		let secs = Duration::from_secs;
 		let local = Local {
-			stalled: vec![
-				("camera".into(), Stall::Picture(secs(3)), program.clone()),
-				("mic".into(), Stall::Sound(secs(2)), program.clone()),
-			],
+			stalled: vec![("camera".into(), Stall::Picture(secs(3)), program.clone())],
 			..Default::default()
 		};
 		let report = Sampler::new(None).sample(kio::clock::now(), local);
@@ -1168,10 +1113,9 @@ mod tests {
 		health::publisher(&sample, &Thresholds::default())
 	}
 
-	/// Program and source tracks with the same name have independent counters.
-	/// A local source has no grant, and a still has no media to grade.
+	/// Program tracks are graded by their catalog IDs and counters.
 	#[test]
-	fn tracks_are_graded_by_broadcast_and_source() {
+	fn tracks_are_graded_by_broadcast() {
 		let video = |width: u32, height: u32| {
 			let codec: hang::catalog::VideoCodec = "avc3.42c01f".parse().unwrap();
 			let mut config = hang::catalog::VideoConfig::new(codec);
@@ -1179,48 +1123,26 @@ mod tests {
 			config.coded_height = Some(height);
 			config
 		};
-		let mut main = hang::Catalog::<moq_scene::publish::Ext>::default();
+		let mut main = hang::Catalog::<()>::default();
 		main.video.renditions.insert("0.avc3".into(), video(1920, 1080));
 		let mut half = video(960, 540);
 		half.enabled = false;
 		main.video.renditions.insert("3.avc3".into(), half);
 		let opus = hang::catalog::AudioConfig::new(hang::catalog::AudioCodec::Opus, 48_000, 2);
 		main.audio.renditions.insert("audio".into(), opus);
-		let mut camera = hang::Catalog::<()>::default();
-		camera.video.renditions.insert("0.avc3".into(), video(1280, 720));
-		let mut logo = hang::Catalog::<()>::default();
-		let png = hang::catalog::BinaryConfig::new(hang::catalog::Mode::Snapshot);
-		logo.binary.tracks.insert("1.png".into(), png);
 		let grants = [("0.avc3".to_string(), Some(Rate::from_mbps(4)))].into();
 
-		// In one second 375 kB is 3 Mb/s, 125 kB is 1 Mb/s and 16 kB is 128 kb/s.
 		let ours = wrote(&[("0.avc3", 375_000), ("audio", 16_000)]);
-		let theirs = wrote(&[("0.avc3", 125_000)]);
-		let main = tracks(&Listed {
+		let listed = Listed {
 			renditions: renditions(&main).collect(),
-			source: None,
 			sent: &ours,
 			grants: &grants,
-		});
-		let source = |name: &String, catalog: &hang::Catalog<()>| {
-			tracks(&Listed {
-				renditions: renditions(catalog).collect(),
-				source: Some(name),
-				sent: &theirs,
-				grants: &grants,
-			})
 		};
-		let sources: Vec<Track> = [("camera".to_string(), camera), ("logo".to_string(), logo)]
+		let listed_tracks = tracks(&listed);
+		let rows: Vec<_> = listed_tracks
 			.iter()
-			.flat_map(|(name, catalog)| source(name, catalog))
-			.collect();
-
-		let rows: Vec<_> = main
-			.iter()
-			.chain(&sources)
 			.map(|track| {
 				(
-					track.source.as_deref(),
 					track.id.as_str(),
 					track.sent.map(rate),
 					track.granted.map(rate),
@@ -1231,17 +1153,15 @@ mod tests {
 		assert_eq!(
 			rows,
 			[
-				(None, "0.avc3", Some("3.0 Mb/s".into()), Some("4.0 Mb/s".into()), true),
-				(None, "3.avc3", None, None, false),
-				(None, "audio", Some("128 kb/s".into()), None, true),
-				(Some("camera"), "0.avc3", Some("1.0 Mb/s".into()), None, true),
+				("0.avc3", Some("3.0 Mb/s".into()), Some("4.0 Mb/s".into()), true),
+				("3.avc3", None, None, false),
+				("audio", Some("128 kb/s".into()), None, true),
 			]
 		);
-		assert_eq!(sources[0].framerate, Some(30.0));
 	}
 
 	/// Problems list worst first: an unreachable relay and a frozen or silent
-	/// source above a slow round trip. A frozen, silent, ended, or uploaded
+	/// source above a slow round trip. A frozen, silent, or ended
 	/// source names the outputs that show or play it.
 	#[test]
 	fn problems_list_worst_first() {
@@ -1265,7 +1185,6 @@ mod tests {
 			stalled: vec![
 				("camera".into(), Stall::Picture(Duration::from_secs(3)), program.clone()),
 				("logo".into(), Stall::Picture(Duration::from_secs(3)), tall.clone()),
-				("mic".into(), Stall::Sound(Duration::from_secs(2)), tall.clone()),
 			],
 			stopped: vec![
 				("intro".into(), Status::Ended, reach(&program, &program)),
@@ -1278,11 +1197,6 @@ mod tests {
 					Reach::default(),
 				),
 			],
-			uploaded: vec![(
-				"chat".into(),
-				"there is no display to paint through".into(),
-				tall.clone(),
-			)],
 			..Default::default()
 		};
 		let uplink = Uplink {
@@ -1299,13 +1213,11 @@ mod tests {
 				"The relay https://a is unreachable (timed out), so nothing reaches viewers until a relay reconnects.",
 				"Source `camera` stalled: no new picture for 3 s, so the program repeats its last one.",
 				"Source `logo` stalled: no new picture for 3 s, so scene `tall` repeats its last one.",
-				"Source `mic` stalled: no new sound for 2 s, so scene `tall` plays silence for it.",
 				"Source `music` failed: the file is gone.",
 				"Source `intro` played to its end, so the program holds its last picture and plays no sound for it.",
 				"Source `outro` played to its end, so the program, scene `tall` and scene `wide` hold its last picture and play no sound for it.",
 				"Source `clip` played to its end, so the program holds its last picture and scene `tall` plays no sound for it.",
 				"Source `bed` played to its end, so scene `tall` plays no sound for it.",
-				"Source `chat`, which scene `tall` shows, is uploaded from memory every frame rather than copied on the GPU: there is no display to paint through.",
 				"The relay is far away: a round trip to it takes 400 ms.",
 			]
 		);

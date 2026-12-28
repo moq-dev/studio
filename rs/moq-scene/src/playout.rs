@@ -1,4 +1,4 @@
-//! Place local media and browser audio on the program bus. Broadcasts use
+//! Place local media audio on the program bus. Broadcasts use
 //! [`moq_audio::playout`] on their own shared audio and video clock.
 
 use std::time::Duration;
@@ -24,7 +24,7 @@ const _: () = assert!(
 /// ingest rounds each one.
 const CONTIGUOUS: Duration = Duration::from_millis(1);
 
-/// A positioned bus channel for a file or a browser page. The mixer advances
+/// A positioned bus channel for a media file. The mixer advances
 /// sample-exactly from its start, so a moment `t` is position `(t - start) * rate`.
 pub(crate) struct Writer {
 	channel: bus::Positioned,
@@ -32,7 +32,7 @@ pub(crate) struct Writer {
 	stride: usize,
 	rate: u32,
 	mixed: Mixed,
-	/// Where the last file write ended, or a page's queued audio runs to.
+	/// Where the last file write ended.
 	end: i128,
 }
 
@@ -45,38 +45,6 @@ impl Writer {
 			mixed,
 			end: 0,
 		}
-	}
-
-	/// Write as much of `data` to sound at `sounds` as fits now, dropping the
-	/// rest, for a stretching channel fed by a caller that cannot wait.
-	///
-	/// Keep both the target position and the queued audio within the room
-	/// a page's stretching channel holds, even if the page floods it.
-	#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
-	pub(crate) fn offer(&mut self, sounds: Instant, data: &[u8]) -> Result<(), moq_audio::Error> {
-		let position = self.position(sounds);
-		let reach = self.frames(bus::REACH) as i128;
-		// The bus cannot advance while its position is borrowed, so the room
-		// counted here is still there for the write.
-		let next = self.mixed.position.borrow();
-		let mixed = *next as i128;
-		let tail = self.end.max(mixed).max(position);
-		let held = self.frames(moq_audio::playout::DEFAULT_STRETCH) as i128 + reach;
-		let room = (mixed + reach - position).min(mixed + held - tail);
-		let take = room.min((data.len() / self.stride) as i128);
-		if take > 0 {
-			self.channel
-				.write(position.max(0) as u64, &data[..take as usize * self.stride])?;
-			self.end = tail + take;
-		}
-		Ok(())
-	}
-
-	/// How long `data` sounds.
-	#[cfg(all(feature = "cef", any(target_os = "linux", target_os = "macos", windows)))]
-	pub(crate) fn duration(&self, data: &[u8]) -> Duration {
-		let frames = (data.len() / self.stride) as u64;
-		Duration::from_nanos(frames * 1_000_000_000 / u64::from(self.rate))
 	}
 
 	/// Choose when a play begins and queue its first sound, `after` that, with

@@ -265,7 +265,7 @@ async fn list(
 		let open = match changed {
 			Some(open) => open,
 			None => {
-				moq_scene::publish::edit(catalog, |catalog| catalog.video = Default::default())?;
+				catalog.mutate(|catalog| catalog.video = Default::default(), None)?;
 				program.changed().await.is_ok()
 			}
 		};
@@ -292,7 +292,7 @@ async fn list_one(
 		for rendition in video.renditions.values_mut() {
 			rendition.broadcast = Some(reference.clone());
 		}
-		moq_scene::publish::edit(catalog, |catalog| catalog.video = video.clone())?;
+		catalog.mutate(|catalog| catalog.video = video.clone(), None)?;
 	}
 	Ok(())
 }
@@ -370,9 +370,6 @@ mod tests {
 			origin: origin.consume(),
 			dir: ".".into(),
 			output: moq_video::Output::Cpu,
-			browser: None,
-			publish: None,
-			grants: None,
 		});
 		// Not run: the test feeds each guest's strip itself.
 		drop(sources.sync(&collection));

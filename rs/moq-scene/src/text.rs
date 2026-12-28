@@ -27,8 +27,8 @@ static FONT: LazyLock<Font> = LazyLock::new(|| {
 
 const NFC: ComposingNormalizerBorrowed = ComposingNormalizerBorrowed::new_nfc();
 
-/// The longest a text's side may be, as a page's.
-const MAX_SIDE: u32 = crate::browser::MAX_SIDE;
+/// The longest a text's side may be.
+const MAX_SIDE: u32 = 4096;
 
 /// One glyph per pixel of the longest possible line, even when combining
 /// marks have no advance. A glyph can have up to four canonical decomposed
@@ -161,7 +161,7 @@ impl Text {
 				if !FONT.has_glyph(character) {
 					return Err(Error::Text(format!(
 						"the bundled font has no `{}`, only Latin, Greek, and Cyrillic; \
-						 show it with a web page instead",
+						 show it with a different text source instead",
 						character.escape_debug()
 					)));
 				}

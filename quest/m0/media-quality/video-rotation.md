@@ -68,7 +68,3 @@ Validation: `just ci` and `just render-sw` pass.
 ## Closes
 
 - [#510](https://github.com/moq-dev/studio/issues/510)
-
-## Related
-
-- [Drop CEF, OS capture, grants, and per-source tracks from moq-scene](/quest/m0/scene/drop-cef-capture-and-publish.md) - also edits `rs/moq-scene/src/media.rs` and `rs/moq-scene/src/source.rs`

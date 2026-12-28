@@ -17,7 +17,7 @@ use crate::text::Text;
 /// scenes that place them.
 ///
 /// Saved with [`to_toml`](Self::to_toml) and loaded with
-/// [`from_toml`](Self::from_toml). The file names devices, files, and broadcast
+/// [`from_toml`](Self::from_toml). The file names files and broadcast
 /// paths, never a relay URL or a token, so it is safe to commit and share.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -165,15 +165,10 @@ impl Collection {
 
 	/// A scene can go on program if it exists.
 	pub fn takes(&self, scene: SceneId) -> Result<(), Error> {
-		match self.refuses(scene) {
-			Some(why) => Err(Error::Invalid(why)),
-			None => Ok(()),
+		if self.scene_by_id(scene).is_none() {
+			return Err(Error::Invalid("the scene is gone".into()));
 		}
-	}
-
-	/// Why `scene` cannot go on program, if it cannot, as its pad says.
-	pub fn refuses(&self, scene: SceneId) -> Option<String> {
-		self.scene_by_id(scene).is_none().then(|| "the scene is gone".into())
+		Ok(())
 	}
 
 	/// Join each file a source reads onto `dir`, the scene file's directory,
@@ -341,7 +336,7 @@ impl Collection {
 		}
 
 		for (name, video) in &self.video {
-			if !self.sources.get(name).is_some_and(Source::has_video) {
+			if !self.sources.contains_key(name) {
 				return Err(Error::Invalid(format!(
 					"video settings for `{name}`, which is not a source with a picture"
 				)));
@@ -505,42 +500,11 @@ impl Transition {
 	/// How far along it looks once `linear` of its time has passed, both from
 	/// 0 to 1: as is for a fade, and eased in and out otherwise.
 	pub(crate) fn progress(&self, linear: f32) -> f32 {
-		match self {
-			Self::Fade { .. } => Ease::Linear.apply(linear),
-			Self::Slide { .. } | Self::Wipe { .. } => Ease::InOut.apply(linear),
-		}
-	}
-}
-
-/// How a change speeds up and slows down over its time.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Ease {
-	/// At an even pace.
-	Linear,
-	/// Starting slowly (cubic).
-	In,
-	/// Landing slowly (cubic).
-	Out,
-	/// Starting and landing slowly (cubic).
-	#[default]
-	InOut,
-}
-
-impl Ease {
-	/// Every curve.
-	pub const ALL: [Self; 4] = [Self::Linear, Self::In, Self::Out, Self::InOut];
-
-	/// How far along the change looks once `linear` of its time has passed,
-	/// both from 0 to 1.
-	pub(crate) fn apply(self, linear: f32) -> f32 {
 		let linear = linear.clamp(0.0, 1.0);
 		match self {
-			Self::Linear => linear,
-			Self::In => linear.powi(3),
-			Self::Out => 1.0 - (1.0 - linear).powi(3),
-			Self::InOut if linear < 0.5 => 4.0 * linear.powi(3),
-			Self::InOut => 1.0 - (2.0 - 2.0 * linear).powi(3) / 2.0,
+			Self::Fade { .. } => linear,
+			Self::Slide { .. } | Self::Wipe { .. } if linear < 0.5 => 4.0 * linear.powi(3),
+			Self::Slide { .. } | Self::Wipe { .. } => 1.0 - (2.0 - 2.0 * linear).powi(3) / 2.0,
 		}
 	}
 }
@@ -671,7 +635,7 @@ impl fmt::Display for Layer {
 
 /// A source placed in a scene or the top layer.
 ///
-/// Items naming the same source share its capture, crop and filters.
+/// Items naming the same source share its picture, crop and filters.
 /// Each item applies its own crop and filters on top.
 ///
 /// Two items equal when all but their [`id`](Self::id) does, so a change
@@ -1116,45 +1080,9 @@ impl Rect {
 }
 
 /// Where a source's picture or sound comes from.
-///
-/// Device ids are the ones the matching `moq_video::capture` and
-/// `moq_audio::capture` listings report; `None` means the system default.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
-	/// A camera.
-	Camera {
-		/// The camera's id, or the default camera.
-		#[serde(default, skip_serializing_if = "Option::is_none")]
-		id: Option<String>,
-	},
-	/// A whole display.
-	Display {
-		/// The display's id, or the main display.
-		#[serde(default, skip_serializing_if = "Option::is_none")]
-		id: Option<String>,
-	},
-	/// One window.
-	Window {
-		/// The window's id.
-		id: String,
-	},
-	/// A whole display the user picks in the system's screen-sharing picker,
-	/// as a Wayland desktop has no other way to share one. The file records
-	/// only that it is picked; this machine's [`Grants`](crate::Grants)
-	/// remember the grant, so it reopens without the picker. Linux only.
-	PickedDisplay,
-	/// One window the user picks in the system's screen-sharing picker, as
-	/// [`Source::PickedDisplay`] is.
-	PickedWindow,
-	/// A microphone or other audio input.
-	Microphone {
-		/// The input's id, or the default input.
-		#[serde(default, skip_serializing_if = "Option::is_none")]
-		id: Option<String>,
-	},
-	/// Everything the machine plays, where the platform can capture it.
-	SystemAudio,
 	/// A PNG or JPEG still.
 	Image {
 		/// The file, relative to the scene file's directory unless absolute.
@@ -1184,20 +1112,8 @@ pub enum Source {
 		/// The broadcast path on that relay.
 		path: String,
 	},
-	/// A web page, such as an alert box, chat widget, or animated graphic, with its
-	/// sound. Desktop only: viewers cannot render one, so it reaches them
-	/// only as pixels.
-	Browser {
-		/// The page's address.
-		url: String,
-		/// The page's viewport width in pixels, independent of where it is
-		/// placed.
-		width: u32,
-		/// The page's viewport height in pixels.
-		height: u32,
-	},
 	/// Plain text, such as a title or lower third, drawn by the studio itself
-	/// at the size the text comes to. Anything richer is a web page's.
+	/// at the size the text comes to.
 	Text(Text),
 	/// Another scene, drawn whole as a picture.
 	/// A scene cannot draw itself, even through other scenes.
@@ -1208,11 +1124,6 @@ pub enum Source {
 }
 
 impl Source {
-	/// Whether the source has a picture to place in a scene.
-	pub fn has_video(&self) -> bool {
-		!matches!(self, Self::Microphone { .. } | Self::SystemAudio)
-	}
-
 	/// The file an image or media source reads.
 	pub(crate) fn path(&self) -> Option<&std::path::Path> {
 		match self {
@@ -1229,30 +1140,19 @@ impl Source {
 		}
 	}
 
-	/// Whether the source opens a capture, file, or subscription of its own,
-	/// rather than showing another source's or a scene.
+	/// Whether the source needs its own feed.
 	pub fn opens(&self) -> bool {
 		!matches!(self, Self::Scene { .. })
 	}
 
 	/// Whether the source feeds the program audio.
 	pub fn has_audio(&self) -> bool {
-		matches!(
-			self,
-			Self::Microphone { .. }
-				| Self::SystemAudio
-				| Self::Media { .. }
-				| Self::Broadcast { .. }
-				| Self::Browser { .. }
-		)
+		matches!(self, Self::Media { .. } | Self::Broadcast { .. })
 	}
 
-	/// The size in pixels of a picture the source itself sets: a page's
-	/// viewport, or what a text comes to. `None` for any other, whose picture
-	/// says once it arrives.
+	/// The size of a text source in pixels, known before its picture arrives.
 	pub fn size(&self) -> Option<(u32, u32)> {
 		match self {
-			Self::Browser { width, height, .. } => Some((*width, *height)),
 			Self::Text(text) => text.bounds().ok(),
 			_ => None,
 		}
@@ -1260,18 +1160,6 @@ impl Source {
 
 	fn validate(&self, name: &str) -> Result<(), Error> {
 		match self {
-			Self::Browser { url, width, height } => {
-				if url.trim().is_empty() {
-					return Err(Error::Invalid(format!("browser source `{name}` has no url")));
-				}
-				let max = crate::browser::MAX_SIDE;
-				if *width == 0 || *height == 0 || *width > max || *height > max {
-					return Err(Error::Invalid(format!(
-						"browser source `{name}` is {width}x{height}; each side must be 1 to {max} pixels"
-					)));
-				}
-				Ok(())
-			}
 			Self::Text(text) => match text.bounds() {
 				Ok(_) => Ok(()),
 				Err(err) => Err(Error::Invalid(format!("source `{name}`: {err}"))),
@@ -1373,8 +1261,8 @@ mod tests {
 		let mut collection = Collection::new();
 		collection.sources.insert(
 			"camera".into(),
-			Source::Camera {
-				id: Some("/dev/video0".into()),
+			Source::Broadcast {
+				path: "room/camera".into(),
 			},
 		);
 		collection.sources.insert(
@@ -1389,7 +1277,6 @@ mod tests {
 				color: Rgba([0x10, 0x20, 0x30, 0xff]),
 			},
 		);
-		collection.sources.insert("mic".into(), Source::Microphone { id: None });
 		collection.sources.insert(
 			"guest".into(),
 			Source::Broadcast {
@@ -1405,14 +1292,6 @@ mod tests {
 			},
 		);
 		collection.sources.insert(
-			"chat".into(),
-			Source::Browser {
-				url: "https://example.com/chat".into(),
-				width: 400,
-				height: 800,
-			},
-		);
-		collection.sources.insert(
 			"title".into(),
 			Source::Text(Text {
 				size: 64,
@@ -1423,7 +1302,7 @@ mod tests {
 			}),
 		);
 		collection.audio.insert(
-			"mic".into(),
+			"camera".into(),
 			Audio {
 				heard: true,
 				gain: 0.5,
@@ -1486,7 +1365,8 @@ duration = "500ms"
 direction = "up"
 
 [sources.cam]
-kind = "camera"
+kind = "broadcast"
+path = "room/camera"
 
 [sources.bg]
 kind = "color"
@@ -1528,7 +1408,12 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 				direction: Direction::Up
 			}
 		);
-		assert_eq!(collection.sources["cam"], Source::Camera { id: None });
+		assert_eq!(
+			collection.sources["cam"],
+			Source::Broadcast {
+				path: "room/camera".into()
+			}
+		);
 		assert_eq!(
 			collection.sources["bg"],
 			Source::Color {
@@ -1587,13 +1472,13 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		let text = example()
 			.to_toml()
 			.unwrap()
-			.replacen("kind = \"camera\"", "kind = \"camera\"\nzoom = 2", 1);
+			.replacen("kind = \"broadcast\"", "kind = \"broadcast\"\nzoom = 2", 1);
 		assert!(matches!(Collection::from_toml(&text), Err(Error::Format(_))));
 
 		let text = example()
 			.to_toml()
 			.unwrap()
-			.replacen("kind = \"camera\"", "kind = \"hologram\"", 1);
+			.replacen("kind = \"broadcast\"", "kind = \"hologram\"", 1);
 		assert!(matches!(Collection::from_toml(&text), Err(Error::Format(_))));
 	}
 
@@ -1617,23 +1502,45 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		};
 		assert!(!refused(|_| {}));
 		assert!(refused(|collection| {
-			collection.audio.insert("camera".into(), Audio::default());
+			collection.audio.insert("logo".into(), Audio::default());
 		}));
 		assert!(refused(|collection| {
-			let mic = collection.audio.get_mut("mic").unwrap();
-			mic.delay = moq_audio::bus::MAX_DELAY + Duration::from_millis(1);
+			let camera = collection.audio.get_mut("camera").unwrap();
+			camera.delay = moq_audio::bus::MAX_DELAY + Duration::from_millis(1);
 		}));
 		assert!(!refused(|collection| {
-			let mic = collection.audio.get_mut("mic").unwrap();
-			mic.delay = moq_audio::bus::MAX_DELAY;
+			let camera = collection.audio.get_mut("camera").unwrap();
+			camera.delay = moq_audio::bus::MAX_DELAY;
 		}));
+	}
+
+	#[test]
+	fn transition_progress_keeps_fade_linear_and_slide_wipe_eased() {
+		let fade = Transition::Fade {
+			duration: Duration::from_secs(1),
+		};
+		let slide = Transition::Slide {
+			duration: Duration::from_secs(1),
+			direction: Direction::Left,
+		};
+		let wipe = Transition::Wipe {
+			duration: Duration::from_secs(1),
+			direction: Direction::Right,
+		};
+		assert_eq!(fade.progress(0.25), 0.25);
+		assert_eq!(fade.progress(0.75), 0.75);
+		for transition in [&slide, &wipe] {
+			assert_eq!(transition.progress(0.25), 0.0625);
+			assert_eq!(transition.progress(0.5), 0.5);
+			assert_eq!(transition.progress(0.75), 0.9375);
+		}
 	}
 
 	/// Only a picture can have filters.
 	#[test]
 	fn refuses_a_filter_with_nothing_to_show() {
 		let mut collection = example();
-		collection.video.insert("mic".into(), Video::default());
+		collection.video.insert("nobody".into(), Video::default());
 		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
 
 		let mut collection = example();
@@ -1669,12 +1576,16 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		}
 	}
 
-	/// Refuse obsolete settings instead of silently showing a background
-	/// the streamer expected to hide or dropping a capture warning.
+	/// Refuse obsolete settings instead of silently changing a scene.
 	#[test]
 	fn rejects_removed_video_settings() {
 		let mut collection = Collection::new();
-		collection.sources.insert("cam".into(), Source::Camera { id: None });
+		collection.sources.insert(
+			"cam".into(),
+			Source::Broadcast {
+				path: "room/camera".into(),
+			},
+		);
 		let text = collection.to_toml().unwrap();
 		for setting in [r#"background = "remove""#, "expect_dark = true"] {
 			let scene = format!("{text}\n[video.cam]\n{setting}");
@@ -1932,35 +1843,6 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		let mut collection = example();
 		collection.scenes[0].items[0].rect.width = f32::NAN;
 		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
-	}
-
-	/// A page needs an address and a size the helper can paint and the socket
-	/// can carry.
-	#[test]
-	fn refuses_a_degenerate_page() {
-		let page = |url: &str, width, height| {
-			let mut collection = example();
-			collection.sources.insert(
-				"chat".into(),
-				Source::Browser {
-					url: url.into(),
-					width,
-					height,
-				},
-			);
-			collection.validate()
-		};
-		assert!(page("https://example.com", 4096, 1).is_ok());
-		for (url, width, height) in [
-			(" ", 400, 800),
-			("https://example.com", 0, 800),
-			("https://example.com", 400, 4097),
-		] {
-			assert!(
-				matches!(page(url, width, height), Err(Error::Invalid(_))),
-				"{url:?} {width}x{height}"
-			);
-		}
 	}
 
 	#[test]

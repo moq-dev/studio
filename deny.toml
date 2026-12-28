@@ -9,9 +9,6 @@ ignore = [
     # Studio uses it for durations. Even after migration, humantime-serde
     # and moq-tokio still depend on it.
     "RUSTSEC-2026-0542",
-    # moq-scene still pulls in zbus 5 via optional PipeWire capture and
-    # ashpd. Remove this exception with that feature (moq-dev/studio#554).
-    "RUSTSEC-2026-0724",
 ]
 
 [licenses]
@@ -38,8 +35,6 @@ exceptions = [
     # moq-video's thumbnail encoder, which Studio does not use. Ship its notice
     # before using it (https://github.com/moq-dev/studio/issues/499).
     { name = "jpeg-encoder", allow = ["IJG"] },
-    # download-cef decompresses the CEF archive at build time.
-    { name = "libbz2-rs-sys", allow = ["bzip2-1.0.6"] },
 ]
 
 [bans]

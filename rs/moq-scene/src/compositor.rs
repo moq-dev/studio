@@ -82,10 +82,6 @@ pub struct Compositor {
 	/// once over the renders between redraws.
 	named: u64,
 	program_scene: Option<SceneId>,
-	/// When the program scene went on program.
-	program_start: Option<Instant>,
-	/// How long the program scene had been on program as of the last render.
-	program_shown: Duration,
 	switch: Option<Switch>,
 	generation: u64,
 	layout_gen: u64,
@@ -197,9 +193,6 @@ impl Program {
 pub struct Output {
 	/// What it was last drawn into, at its size then.
 	target: Option<Target>,
-	/// When it went on, or `None` until the
-	/// next render, which starts it.
-	start: Option<Instant>,
 	/// Whether the next render draws it.
 	draw: bool,
 	/// Whether the last render drew it.
@@ -276,9 +269,6 @@ struct Thumb {
 	/// What it was last drawn into, or `None` until it is, or while it shows
 	/// nothing.
 	target: Option<Target>,
-	/// When it was named, or `None` until
-	/// the next render, which starts it.
-	start: Option<Instant>,
 	/// Drawn on the renders whose count plus this divides by the period.
 	phase: u64,
 	/// Whether a render has drawn it yet, which the first does.
@@ -305,8 +295,6 @@ enum Shows<'a> {
 /// A transition under way from `from` to the program scene.
 struct Switch {
 	from: Option<SceneId>,
-	/// When `from` went on program.
-	from_start: Instant,
 	start: Instant,
 	transition: Transition,
 }
@@ -333,8 +321,6 @@ struct Layer {
 	upload: Upload,
 	/// The newest picture drawn, if one has arrived since the last clear.
 	picture: Option<Picture>,
-	bound: Vec<(wgpu::Texture, Picture)>,
-	bound_popup: Vec<(wgpu::Texture, Picture)>,
 	content_gen: u64,
 	/// Why the newest picture failed to draw, logged when it first does.
 	error: Option<String>,
@@ -363,8 +349,6 @@ impl Compositor {
 			renders: 0,
 			named: 0,
 			program_scene: None,
-			program_start: None,
-			program_shown: Duration::ZERO,
 			switch: None,
 			generation: 0,
 			layout_gen: 0,
@@ -426,12 +410,6 @@ impl Compositor {
 		&self.view.program.program.texture
 	}
 
-	/// How long the program scene had been on program as of the last
-	/// [`render`](Self::render).
-	pub fn program_since(&self) -> Duration {
-		self.program_shown
-	}
-
 	/// The content revision of the last rendered frame.
 	pub fn generation(&self) -> u64 {
 		self.generation
@@ -457,7 +435,6 @@ impl Compositor {
 		for (scene, draw) in outputs {
 			let output = self.outputs.remove(&scene).unwrap_or(Output {
 				target: None,
-				start: None,
 				draw,
 				drawn: false,
 			});
@@ -508,7 +485,6 @@ impl Compositor {
 					Thumb {
 						detail,
 						target: None,
-						start: None,
 						phase: self.named,
 						drawn: false,
 						due: false,
@@ -611,7 +587,6 @@ impl Compositor {
 		self.end_transition();
 		self.program_scene = scene;
 		self.off_air = None;
-		self.program_start = None;
 		self.generation = self.generation.wrapping_add(1);
 		self.prepared.clear();
 		Ok(())
@@ -649,10 +624,8 @@ impl Compositor {
 		Self::can_take(collection, scene)?;
 		let from = std::mem::replace(&mut self.program_scene, scene);
 		self.off_air = None;
-		let from_start = self.program_start.replace(now).unwrap_or(now);
 		self.switch = (transition.duration() != Duration::ZERO).then_some(Switch {
 			from,
-			from_start,
 			start: now,
 			transition,
 		});
@@ -727,16 +700,11 @@ impl Compositor {
 			}
 			self.view.program.release_transient(&mut self.transient);
 		}
-		let program_start = *self.program_start.get_or_insert(now);
-		for output in self.outputs.values_mut() {
-			output.start.get_or_insert(now);
-		}
 		let framerate = self.view.program.canvas.framerate;
 		for thumb in self.thumbnails.values_mut() {
 			let period = u64::from((framerate / thumb.detail.rate.max(1)).max(1));
 			thumb.due = !thumb.drawn || (self.renders + thumb.phase).is_multiple_of(period);
 			thumb.drawn = true;
-			thumb.start.get_or_insert(now);
 		}
 		self.renders += 1;
 		let changed = self.update(collection, sources);
@@ -748,17 +716,8 @@ impl Compositor {
 			}
 			self.mark_changed(collection, &changed, advances, before);
 		}
-		let thumbnails = self.thumbnail_targets(collection, sources, now);
-
-		let program_since = now.saturating_duration_since(program_start);
-		self.program_shown = program_since;
-
-		let off_air = self.off_air.map(|scene| On(Some(scene), Duration::ZERO));
-		let program = On(self.program_scene, program_since);
-		let switch = self.switch.as_ref().zip(progress).map(|(switch, progress)| {
-			let from = On(switch.from, now.saturating_duration_since(switch.from_start));
-			(switch, from, progress)
-		});
+		let thumbnails = self.thumbnail_targets(collection, sources);
+		let switch = self.switch.as_ref().zip(progress);
 
 		let program_canvas = self.view.program.canvas;
 		let mut outputs = Vec::new();
@@ -772,8 +731,7 @@ impl Compositor {
 				Some(target) => resize(target, &self.device, &self.effects, canvas, "moq-scene output"),
 				None => output.target = Some(Target::new(&self.device, &self.effects, canvas, "moq-scene output")),
 			}
-			let since = now.saturating_duration_since(output.start.unwrap_or(now));
-			outputs.push((On(Some(*scene), since), output.target.clone().expect("made above")));
+			outputs.push((*scene, output.target.clone().expect("made above")));
 		}
 
 		let thumbnails = thumbnails.into_iter().collect::<Vec<_>>();
@@ -783,8 +741,8 @@ impl Compositor {
 			effects: &mut self.effects,
 			layers: &self.layers,
 			frame: &mut frame,
-			off_air,
-			program,
+			off_air: self.off_air,
+			program: self.program_scene,
 			switch,
 			prepared_cache: &mut self.prepared,
 			transient: &mut self.transient,
@@ -859,22 +817,12 @@ impl Compositor {
 			};
 			let live = active.contains(name.as_str());
 			let visible = live || thumbnails.contains(name.as_str());
-			let ready = feed.page().is_none_or(|page| page.set_visible(visible));
 			if !visible {
 				continue;
 			}
 			// A thumbnail samples the last completed refresh while requesting
 			// the next. Waiting on its new request every time would starve it.
 			// Full-size targets must never replay a pre-hide alert on air.
-			if live && !ready {
-				if let Some(layer) = self.layers.get_mut(name)
-					&& layer.picture.take().is_some()
-				{
-					layer.content_gen = layer.content_gen.wrapping_add(1);
-					changed.insert(name.clone());
-				}
-				continue;
-			}
 			let taken = feed.take();
 			let mut layer = match self.layers.remove(name) {
 				Some(layer) => layer,
@@ -882,8 +830,6 @@ impl Compositor {
 					source: source.clone(),
 					upload: Upload::new(),
 					picture: None,
-					bound: Vec::new(),
-					bound_popup: Vec::new(),
 					content_gen: 0,
 					error: None,
 				},
@@ -1038,18 +984,6 @@ impl Compositor {
 				premultiply(&mut pixels);
 				upload(&self.device, &self.queue, size, &pixels).map(|texture| self.effects.picture(&texture))
 			}
-			source::Picture::Texture { view, popup } => {
-				let picture = cached_picture(&self.effects, &mut layer.bound, &view);
-				let popup_picture = popup
-					.as_ref()
-					.map(|popup| cached_picture(&self.effects, &mut layer.bound_popup, &popup.texture));
-				if popup.is_none() {
-					layer.bound_popup.clear();
-				}
-				Ok(self
-					.effects
-					.page_from_with_popup(picture, &view, popup.as_ref(), popup_picture.as_ref()))
-			}
 		};
 
 		match result {
@@ -1093,15 +1027,9 @@ impl Compositor {
 		}
 	}
 
-	/// What each thumbnail due this render shows, in which picture, from how
-	/// long ago it was named, and the texture it draws into, sized to what it
-	/// shows. One showing nothing lets its texture go.
-	fn thumbnail_targets<'a>(
-		&mut self,
-		collection: &'a Collection,
-		sources: &Sources,
-		now: Instant,
-	) -> Vec<(Shows<'a>, Duration, Target)> {
+	/// What each thumbnail due this render shows and the texture it draws into,
+	/// sized to what it shows. One showing nothing lets its texture go.
+	fn thumbnail_targets<'a>(&mut self, collection: &'a Collection, sources: &Sources) -> Vec<(Shows<'a>, Target)> {
 		let due: Vec<(Thumbnail, Shows)> = self
 			.thumbnails
 			.iter()
@@ -1112,7 +1040,6 @@ impl Compositor {
 		for (thumbnail, shows) in due {
 			let thumb = self.thumbnails.get_mut(&thumbnail).expect("listed above");
 			let program = self.view.program.canvas;
-			let since = now.saturating_duration_since(thumb.start.unwrap_or(now));
 			let canvas = match shows {
 				Shows::Scene(_) | Shows::Output(_) | Shows::OffAir | Shows::Program => Some(program),
 				Shows::Source(source) => {
@@ -1146,7 +1073,7 @@ impl Compositor {
 				_ => Target::sized(&self.device, &self.effects, canvas, size, "moq-scene thumbnail", &[]),
 			};
 			thumb.target = Some(target.clone());
-			jobs.push((shows, since, target));
+			jobs.push((shows, target));
 		}
 		jobs
 	}
@@ -1252,22 +1179,6 @@ impl Compositor {
 	}
 }
 
-/// Reuse the two browser ring textures most recently bound. Browser paints
-/// alternate between two GPU slots, so a single cached entry would miss every
-/// other frame.
-fn cached_picture(effects: &Effects, cache: &mut Vec<(wgpu::Texture, Picture)>, texture: &wgpu::Texture) -> Picture {
-	if let Some(index) = cache.iter().position(|(cached, _)| cached == texture) {
-		let entry = cache.remove(index);
-		let picture = entry.1.clone();
-		cache.insert(0, entry);
-		return picture;
-	}
-	let picture = effects.picture(texture);
-	cache.insert(0, (texture.clone(), picture.clone()));
-	cache.truncate(2);
-	picture
-}
-
 /// What a render draws in each picture: the scenes on program and off air,
 /// onto that picture's textures.
 struct Pass<'a> {
@@ -1275,9 +1186,9 @@ struct Pass<'a> {
 	effects: &'a mut Effects,
 	layers: &'a HashMap<String, Layer>,
 	frame: &'a mut Frame,
-	off_air: Option<On>,
-	program: On,
-	switch: Option<(&'a Switch, On, f32)>,
+	off_air: Option<SceneId>,
+	program: Option<SceneId>,
+	switch: Option<(&'a Switch, f32)>,
 	prepared_cache: &'a mut HashMap<PreparedKey, effect::Cached>,
 	transient: &'a mut Vec<Target>,
 	generation: u64,
@@ -1294,8 +1205,8 @@ impl Pass<'_> {
 		view: &mut View,
 		collection: &Collection,
 		generation: u64,
-		outputs: &[(On, Target)],
-		thumbnails: &[(Shows, Duration, Target)],
+		outputs: &[(SceneId, Target)],
+		thumbnails: &[(Shows, Target)],
 	) {
 		let (off_air, program, switch) = (self.off_air, self.program, self.switch);
 		self.generation = generation;
@@ -1307,9 +1218,7 @@ impl Pass<'_> {
 				.is_none_or(|preview| preview.draw_gen != Some(generation))
 		});
 		let output_dirty = outputs.iter().any(|(_, target)| target.draw_gen != Some(generation));
-		let thumbnail_dirty = thumbnails
-			.iter()
-			.any(|(_, _, target)| target.draw_gen != Some(generation));
+		let thumbnail_dirty = thumbnails.iter().any(|(_, target)| target.draw_gen != Some(generation));
 		if !program_dirty && !preview_dirty && !output_dirty && !thumbnail_dirty {
 			return;
 		}
@@ -1331,43 +1240,43 @@ impl Pass<'_> {
 		// targets that will actually draw its layer at full size.
 		let mut roots = Vec::new();
 		let mut remaining = HashMap::new();
-		let mut root = |On(scene, since): On, dirty: bool| {
+		let mut root = |scene: Option<SceneId>, dirty: bool| {
 			if let Some(scene) = scene {
 				let layer = LayerId::Scene(scene);
-				roots.push((layer, since));
+				roots.push(layer);
 				if dirty {
 					*remaining.entry(layer).or_default() += 1;
 				}
 			}
 		};
 		if let Some(off_air) = off_air {
-			root(off_air, preview_dirty);
+			root(Some(off_air), preview_dirty);
 		}
 		for on in on_program(program, switch) {
 			root(on, program_dirty);
 		}
 		for (on, target) in outputs {
-			root(*on, target.draw_gen != Some(generation));
+			root(Some(*on), target.draw_gen != Some(generation));
 		}
-		roots.push((LayerId::Top, Duration::ZERO));
+		roots.push(LayerId::Top);
 		remaining.insert(LayerId::Top, usize::from(program_dirty) + usize::from(preview_dirty));
-		for (shows, since, _) in thumbnails {
+		for (shows, _) in thumbnails {
 			if let Shows::Scene(scene) = shows {
-				roots.push((LayerId::Scene(*scene), *since));
+				roots.push(LayerId::Scene(*scene));
 			}
 		}
 		// A source's thumbnail draws it whole, as an item of its own.
-		let wholes: Vec<(Item, Duration)> = thumbnails
+		let wholes: Vec<Item> = thumbnails
 			.iter()
-			.filter_map(|(shows, since, target)| match shows {
-				Shows::Source(source) => Some((Item::new(*source, Rect::fill(&target.canvas)), *since)),
+			.filter_map(|(shows, target)| match shows {
+				Shows::Source(source) => Some(Item::new(*source, Rect::fill(&target.canvas))),
 				_ => None,
 			})
 			.collect();
 		let roots = roots
 			.iter()
-			.map(|(layer, since)| (collection.items_by_id(*layer).unwrap_or_default(), *since));
-		let wholes = wholes.iter().map(|(item, since)| (std::slice::from_ref(item), *since));
+			.map(|layer| collection.items_by_id(*layer).unwrap_or_default());
+		let wholes = wholes.iter().map(std::slice::from_ref);
 		let nesting = Nesting::of(collection, roots.chain(wholes));
 		let targets = nested_targets(&mut view.nested, self.device, self.effects, program_canvas, &nesting);
 		if let Some((switch, ..)) = switch {
@@ -1414,11 +1323,11 @@ impl Pass<'_> {
 			}
 			draw.size = target.canvas;
 			draw.target(target);
-			draw.scene(*on);
+			draw.scene(Some(*on));
 		}
 		debug_assert!(draw.prepared.is_empty());
 		draw.thumbnail = true;
-		for (shows, since, target) in thumbnails {
+		for (shows, target) in thumbnails {
 			if target.draw_gen == Some(generation) {
 				continue;
 			}
@@ -1427,7 +1336,7 @@ impl Pass<'_> {
 			match *shows {
 				Shows::Scene(scene) => {
 					draw.target(target);
-					draw.scene(On(Some(scene), *since));
+					draw.scene(Some(scene));
 				}
 				Shows::Program => {
 					draw.target(target);
@@ -1440,7 +1349,7 @@ impl Pass<'_> {
 					}
 				}
 				Shows::Output(scene) => {
-					let output = outputs.iter().find(|(on, _)| on.0 == Some(scene));
+					let output = outputs.iter().find(|(on, _)| *on == scene);
 					let (_, output) = output.expect("an output drawn this render");
 					draw.target(target);
 					draw.picture(output, fill, fill, 1.0);
@@ -1448,7 +1357,7 @@ impl Pass<'_> {
 				Shows::Source(source) => {
 					draw.frame
 						.target(&target.picture, target.canvas, wgpu::Color::TRANSPARENT);
-					draw.source(target, source, *since);
+					draw.source(target, source);
 				}
 				Shows::Nothing => unreachable!("a thumbnail showing nothing is not drawn"),
 			}
@@ -1561,15 +1470,11 @@ fn fits(device: &wgpu::Device, canvas: Canvas) -> Result<(), Error> {
 	Ok(())
 }
 
-/// A scene to draw, or none, and how long it has been on.
-#[derive(Clone, Copy)]
-struct On(Option<SceneId>, Duration);
-
 /// The scenes program draws: `program`, or those `switch` draws as it goes
 /// to it.
-fn on_program(program: On, switch: Option<(&Switch, On, f32)>) -> Vec<On> {
+fn on_program(program: Option<SceneId>, switch: Option<(&Switch, f32)>) -> Vec<Option<SceneId>> {
 	match switch {
-		Some((_, from, _)) => vec![from, program],
+		Some((switch, _)) => vec![switch.from, program],
 		None => vec![program],
 	}
 }
@@ -1578,28 +1483,25 @@ fn on_program(program: On, switch: Option<(&Switch, On, f32)>) -> Vec<On> {
 struct Nesting {
 	/// In an order that draws each after the scenes it shows.
 	order: Vec<Nest>,
-	/// Which of `order` draws a scene shown in a scene that went on a while
-	/// ago, by the scene and that while.
-	drawn: HashMap<(SceneId, Duration), usize>,
+	/// Which of `order` draws a scene shown in a scene.
+	drawn: HashMap<SceneId, usize>,
 }
 
 /// A scene drawn through a scene source.
 struct Nest {
 	scene: SceneId,
-	/// How long ago the scene drawing it went on.
-	since: Duration,
 }
 
 impl Nesting {
 	/// Each scene the roots draw, directly or through other scenes.
-	fn of<'a>(collection: &'a Collection, roots: impl IntoIterator<Item = (&'a [Item], Duration)>) -> Self {
+	fn of<'a>(collection: &'a Collection, roots: impl IntoIterator<Item = &'a [Item]>) -> Self {
 		let mut nesting = Self {
 			order: Vec::new(),
 			drawn: HashMap::new(),
 		};
 		let mut walked = HashMap::new();
-		for (items, since) in roots {
-			nesting.walk(collection, items, since, &mut walked);
+		for items in roots {
+			nesting.walk(collection, items, &mut walked);
 		}
 		nesting
 	}
@@ -1610,7 +1512,6 @@ impl Nesting {
 		&mut self,
 		collection: &'a Collection,
 		items: &'a [Item],
-		since: Duration,
 		walked: &mut HashMap<SceneId, Option<usize>>,
 	) {
 		/// A run of items being walked, with the scene they draw
@@ -1634,10 +1535,10 @@ impl Nesting {
 				let Some(Walk { nest: Some(scene), .. }) = stack.pop() else {
 					break;
 				};
-				self.order.push(Nest { scene, since });
+				self.order.push(Nest { scene });
 				let index = self.order.len() - 1;
 				walked.insert(scene, Some(index));
-				self.drawn.insert((scene, since), index);
+				self.drawn.insert(scene, index);
 				continue;
 			};
 			walk.next += 1;
@@ -1651,7 +1552,7 @@ impl Nesting {
 			let scene = found.id;
 			match walked.get(&scene) {
 				Some(Some(index)) => {
-					self.drawn.insert((scene, since), *index);
+					self.drawn.insert(scene, *index);
 				}
 				// A scene drawing itself, which validation refuses: it shows
 				// nothing there rather than walking forever.
@@ -1705,7 +1606,7 @@ impl Draw<'_> {
 		}
 		self.size = target.canvas;
 		self.frame.target(&target.picture, self.size, wgpu::Color::TRANSPARENT);
-		self.layer(LayerId::Scene(nest.scene), nest.since);
+		self.layer(LayerId::Scene(nest.scene));
 		self.scenes.insert(index, target.picture.clone());
 		if let Some(stored) = self
 			.nested_pool
@@ -1718,23 +1619,23 @@ impl Draw<'_> {
 	}
 
 	/// Draw the off-air stage showing the scene `on` under the top layer.
-	fn draw_off_air(&mut self, preview: &mut Target, on: On) {
+	fn draw_off_air(&mut self, preview: &mut Target, on: SceneId) {
 		if preview.draw_gen == Some(self.generation) {
 			return;
 		}
 		preview.draw_gen = Some(self.generation);
 		self.size = preview.canvas;
 		self.target(preview);
-		self.scene(on);
+		self.scene(Some(on));
 		// The top layer goes over both preview and program, and over a
 		// transition rather than through it, so it stays on across the switch.
-		self.layer(LayerId::Top, Duration::ZERO);
+		self.layer(LayerId::Top);
 		preview.revision = self.generation;
 	}
 
 	/// Draw `output`'s program, showing `program`, or `switch` to it from the
 	/// scene it leaves, `progress` of the way there, under the top layer.
-	fn draw_program(&mut self, output: &mut Program, program: On, switch: Option<(&Switch, On, f32)>) {
+	fn draw_program(&mut self, output: &mut Program, program: Option<SceneId>, switch: Option<(&Switch, f32)>) {
 		if switch.is_none() && output.program.draw_gen == Some(self.generation) {
 			return;
 		}
@@ -1751,7 +1652,8 @@ impl Draw<'_> {
 		self.size = output.canvas;
 		let to = program;
 		match switch {
-			Some((switch, from, progress)) => {
+			Some((switch, progress)) => {
+				let from = switch.from;
 				let incoming = output.incoming.as_ref().expect("transition targets allocated");
 				let outgoing = output.outgoing.as_ref();
 				let canvas = Rect::fill(&self.size);
@@ -1794,7 +1696,7 @@ impl Draw<'_> {
 				self.scene(to);
 			}
 		}
-		self.layer(LayerId::Top, Duration::ZERO);
+		self.layer(LayerId::Top);
 		output.program.draw_gen = Some(self.generation);
 		output.program.revision = self.generation;
 	}
@@ -1805,14 +1707,14 @@ impl Draw<'_> {
 	}
 
 	/// Draw `on`'s items onto the current target. A missing scene draws nothing.
-	fn scene(&mut self, on: On) {
-		if let Some(scene) = on.0 {
-			self.layer(LayerId::Scene(scene), on.1);
+	fn scene(&mut self, on: Option<SceneId>) {
+		if let Some(scene) = on {
+			self.layer(LayerId::Scene(scene));
 		}
 	}
 
 	/// Start drawing `target`, and draw `on` onto it whole.
-	fn whole(&mut self, target: &Target, on: On) {
+	fn whole(&mut self, target: &Target, on: Option<SceneId>) {
 		self.target(target);
 		self.scene(on);
 	}
@@ -1826,7 +1728,7 @@ impl Draw<'_> {
 	}
 
 	/// Draw visible items with a picture back to front through their crop and filters.
-	fn layer(&mut self, layer: LayerId, since: Duration) {
+	fn layer(&mut self, layer: LayerId) {
 		let again = !self.thumbnail
 			&& self.remaining.get_mut(&layer).is_some_and(|remaining| {
 				*remaining -= 1;
@@ -1834,10 +1736,7 @@ impl Draw<'_> {
 			});
 		let items = self.collection.items_by_id(layer).unwrap_or_default();
 		for item in items.iter().filter(|item| item.visible) {
-			let prepared = self
-				.prepared
-				.remove(&item.id)
-				.unwrap_or_else(|| self.prepare(item, since));
+			let prepared = self.prepared.remove(&item.id).unwrap_or_else(|| self.prepare(item));
 			if let Some(prepared) = &prepared {
 				self.effects.draw(self.frame, prepared);
 			}
@@ -1850,10 +1749,10 @@ impl Draw<'_> {
 	/// or what a scene
 	/// source shows, `since` the thumbnail was named. Nothing before its first
 	/// picture.
-	fn source(&mut self, target: &Target, name: &str, since: Duration) {
+	fn source(&mut self, target: &Target, name: &str) {
 		let collection = self.collection;
 		let whole = Item::new(name, Rect::fill(&target.canvas));
-		let Some(picture) = self.shows(&whole, since) else {
+		let Some(picture) = self.shows(&whole) else {
 			return;
 		};
 		let item = effect::Item {
@@ -1870,9 +1769,9 @@ impl Draw<'_> {
 
 	/// `item` `since` its scene went on, ready to draw: `None`
 	/// while it shows nothing yet.
-	fn prepare(&mut self, item: &Item, since: Duration) -> Option<Prepared> {
+	fn prepare(&mut self, item: &Item) -> Option<Prepared> {
 		let collection = self.collection;
-		let picture = &self.shows(item, since)?;
+		let picture = &self.shows(item)?;
 		let source_gen = self
 			.layers
 			.get(&item.source)
@@ -1917,17 +1816,17 @@ impl Draw<'_> {
 impl Draw<'_> {
 	/// Which of the nesting draws the scene called `scene`, as a source names
 	/// it, shown in a scene that went on `since` ago.
-	fn nested(&self, scene: &str, since: Duration) -> Option<usize> {
+	fn nested(&self, scene: &str) -> Option<usize> {
 		let scene = self.collection.scene_id(scene)?;
-		self.nesting.drawn.get(&(scene, since)).copied()
+		self.nesting.drawn.get(&scene).copied()
 	}
 
 	/// The picture `item` shows, `since` its scene went on: its source's
 	/// newest picture or the nested scene drawn this render.
-	fn shows(&self, item: &Item, since: Duration) -> Option<Picture> {
+	fn shows(&self, item: &Item) -> Option<Picture> {
 		match self.collection.nested(&item.source) {
 			Some(scene) => {
-				let index = self.nested(scene, since)?;
+				let index = self.nested(scene)?;
 				self.scenes.get(&index).cloned()
 			}
 			None => {

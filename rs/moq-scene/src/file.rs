@@ -178,17 +178,4 @@ mod tests {
 		let err = source(dir.path()).unwrap_err().to_string();
 		assert!(err.contains("not a file"), "{err}");
 	}
-
-	/// A named pipe with no writer is refused, not opened, which would wait
-	/// for one.
-	#[cfg(target_os = "linux")]
-	#[test]
-	fn a_pipe_is_refused_unopened() {
-		use rustix::fs::{CWD, FileType, Mode, mknodat};
-		let dir = tempfile::tempdir().unwrap();
-		let pipe = dir.path().join("pipe.png");
-		mknodat(CWD, &pipe, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
-		let err = source(&pipe).unwrap_err().to_string();
-		assert!(err.contains("not a file"), "{err}");
-	}
 }

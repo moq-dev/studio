@@ -467,8 +467,6 @@ pub(crate) struct Picture {
 	color: Option<moq_video::Color>,
 	/// Keep producer storage while the layer can draw this picture again.
 	keepalive: Option<Keepalive>,
-	/// A second quad in normalized view coordinates, before crop.
-	popup: Option<Arc<Input>>,
 	/// Its width and height in pixels.
 	size: (u32, u32),
 }
@@ -494,28 +492,6 @@ struct Input {
 
 /// Held while a pass still to be recorded may read a raster.
 type Lease = Arc<()>;
-
-impl Input {
-	/// Map the visible popup through exactly the view's crop and pose.
-	fn popup(&self, bounds: &Area) -> Option<Self> {
-		let popup = self.picture.popup.as_ref()?;
-		let [x0, y0, x1, y1] = self.uv;
-		let crop = Area { x0, y0, x1, y1 };
-		if crop.is_empty() {
-			return None;
-		}
-		let [x0, y0, x1, y1] = crop.map([self.area.x0, self.area.y0, self.area.x1, self.area.y1], &popup.area);
-		let area = Area { x0, y0, x1, y1 };
-		let visible = area.intersect(bounds);
-		(!visible.is_empty()).then(|| Self {
-			picture: popup.picture.clone(),
-			area: visible,
-			uv: area.map(popup.uv, &visible),
-			valid: popup.valid,
-			lease: popup.lease.clone(),
-		})
-	}
-}
 
 /// Per-pixel filters waiting to run when an input is sampled.
 #[derive(Clone, Default)]
@@ -928,7 +904,6 @@ impl Effects {
 			sampling: Sampling::Premultiplied,
 			color: None,
 			keepalive: None,
-			popup: None,
 			size: (texture.width(), texture.height()),
 		}
 	}
@@ -952,7 +927,6 @@ impl Effects {
 			sampling,
 			color: frame.color,
 			keepalive: frame.keepalive,
-			popup: None,
 		})
 	}
 
@@ -974,38 +948,6 @@ impl Effects {
 				},
 			],
 		})
-	}
-
-	/// Bind a page's optional popup, reusing its cached texture binding when one
-	/// is supplied. The popup's placement may still change between frames.
-	pub fn page_from_with_popup(
-		&self,
-		mut picture: Picture,
-		texture: &wgpu::Texture,
-		popup: Option<&crate::source::Popup>,
-		popup_picture: Option<&Picture>,
-	) -> Picture {
-		if let Some(popup) = popup {
-			let rect = |origin: wgpu::Origin3d, texture: &wgpu::Texture| {
-				let (w, h) = (texture.width() as f32, texture.height() as f32);
-				Area {
-					x0: origin.x as f32 / w,
-					y0: origin.y as f32 / h,
-					x1: (origin.x + popup.size.width) as f32 / w,
-					y1: (origin.y + popup.size.height) as f32 / h,
-				}
-			};
-			let source = rect(popup.from, &popup.texture);
-			let uv = [source.x0, source.y0, source.x1, source.y1];
-			picture.popup = Some(Arc::new(Input {
-				picture: popup_picture.cloned().unwrap_or_else(|| self.picture(&popup.texture)),
-				area: rect(popup.to, texture),
-				uv,
-				valid: uv,
-				lease: None,
-			}));
-		}
-		picture
 	}
 
 	/// Start a render's passes.
@@ -1127,16 +1069,6 @@ impl Effects {
 		}
 		let clip = |index: usize| canvas.grow(margins[index].0, margins[index].1);
 
-		// A filter or shaped border must see the two quads as one
-		// image. Group them in a pooled effect raster only in that case.
-		if input.picture.popup.is_some() && (!stages.is_empty() || !item.shape.is_square()) {
-			let region = self.region(frame, &area.intersect(&clip(0)))?;
-			let popup = input.popup(&region.area);
-			let draws = [Some(&input), popup.as_ref()].into_iter().flatten();
-			let draws = draws.filter_map(|input| Draw::new(input, &Segment::default(), &area, &region.area, &area));
-			let draws = draws.collect();
-			input = self.raster(frame, RASTER, region, draws);
-		}
 		let mut bounds = area;
 		let mut segment = Segment::default();
 		// First, so a filter such as a shadow sees the shape.
@@ -1242,11 +1174,9 @@ impl Effects {
 			bounds,
 		} = prepared;
 		let canvas = Area::canvas(frame.canvas);
-		let popup = input.popup(&bounds.intersect(&canvas));
 		let draws = [
 			shadow.as_ref().and_then(|shadow| Draw::shadow(shadow, &canvas)),
 			Draw::new(input, segment, item, &canvas, bounds),
-			popup.and_then(|popup| Draw::new(&popup, &Segment::default(), item, &canvas, bounds)),
 		];
 		frame.current().draws.extend(draws.into_iter().flatten());
 		let shape = shadow.as_ref().map(|shadow| &shadow.shape);

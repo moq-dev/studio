@@ -33,10 +33,6 @@ Implementation steps:
    - `git grep -n 'kixel\.live\|live\.kixel'` returns zero hits.
    - `just check`, `actionlint`, and `zizmor --offline .github` pass cleanly.
 
-## Required
-
-- [Drop CEF, OS capture, grants, and per-source tracks from moq-scene](/quest/m0/scene/drop-cef-capture-and-publish.md) - removes the `live.kixel.studio` identifier in `rs/moq-scene/src/publish.rs`
-
 ## Closes
 
 - [#411](https://github.com/moq-dev/studio/issues/411)

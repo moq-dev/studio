@@ -227,7 +227,12 @@ mod tests {
 	/// A camera with a source filter and a scene showing it.
 	fn collection() -> Collection {
 		let mut collection = Collection::new();
-		collection.sources.insert("cam".into(), Source::Camera { id: None });
+		collection.sources.insert(
+			"cam".into(),
+			Source::Broadcast {
+				path: "room/cam".into(),
+			},
+		);
 		collection.video.insert(
 			"cam".into(),
 			Video {
@@ -311,7 +316,12 @@ mod tests {
 		other.sources.insert("cam".into(), color([0, 255, 0, 255]));
 		let pasted = paste(&other, &Layer::scene("Scene"), &text, DIR);
 		assert_eq!(pasted.sources["cam"], color([0, 255, 0, 255]), "left alone");
-		assert_eq!(pasted.sources["cam 2"], Source::Camera { id: None });
+		assert_eq!(
+			pasted.sources["cam 2"],
+			Source::Broadcast {
+				path: "room/cam".into(),
+			}
+		);
 		assert_eq!(pasted.video["cam 2"], source.video["cam"]);
 		let mut expected = source.scenes[0].items.clone();
 		expected[0].source = "cam 2".into();

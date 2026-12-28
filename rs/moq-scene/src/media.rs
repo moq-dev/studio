@@ -554,7 +554,7 @@ impl Headers {
 /// Validate the seekable index before publishing any part of the file.
 fn validate(reader: &mp4::Reader<File>, len: u64) -> Result<(), String> {
 	let tracks = reader.tracks();
-	// A camera's extra thumbnail track may be skipped, but not its only video.
+	// A file's extra thumbnail track may be skipped, but not its only video.
 	let video = tracks.iter().any(|track| matches!(track.config, mp4::Config::Video(_)));
 	let audio = tracks.iter().any(|track| matches!(track.config, mp4::Config::Audio(_)));
 	for (handler, kind, played) in [(b"vide", "video", video), (b"soun", "sound", audio)] {
@@ -734,9 +734,6 @@ pub(crate) mod tests {
 
 	/// The first half second of [`CLIP`]'s pictures alone.
 	pub(crate) const SILENT: &[u8] = include_bytes!("test_data/silent.mkv");
-
-	/// [`CLIP`]'s second of pictures with [`TONE`]'s half second of sound.
-	pub(crate) const UNEVEN: &[u8] = include_bytes!("test_data/uneven.mkv");
 
 	fn container(mut bytes: &[u8]) -> Result<ContainerFormat, String> {
 		super::container(&mut bytes)

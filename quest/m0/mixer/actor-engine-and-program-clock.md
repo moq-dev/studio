@@ -108,10 +108,6 @@ Implementation steps:
      with a token configured. On a protected relay only a producer can
      discover and decode the preview. Verify viewers see only program.
 
-## Required
-
-- [Drop CEF, OS capture, grants, and per-source tracks from moq-scene](/quest/m0/scene/drop-cef-capture-and-publish.md) - establishes the pure-headless `moq-scene` source API
-
 ## Closes
 
 - [#505](https://github.com/moq-dev/studio/issues/505)

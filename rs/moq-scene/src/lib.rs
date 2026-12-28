@@ -10,14 +10,9 @@
 //! - [`Edit`] is every change to a collection, built with a [`Draft`]. Each
 //!   one undoes itself, so a [`History`] undoes and redoes them. A [`Clip`] carries items or filters between
 //!   scenes and collections as text.
-//! - [`source::Sources`] runs each source: a camera, display, window,
-//!   microphone, or system-audio capture (with the `capture` feature), a
-//!   display or window the system picker grants, kept granted by [`Grants`]
-//!   (Linux, with the `pipewire` feature), a still
-//!   image, a [`Text`], a video or audio file, a solid color, a broadcast subscribed over MoQ, or a web page
-//!   rendered by a browser engine (the [`browser`] module). Pictures go to the
-//!   compositor. The program mix includes each source whose [audio](Audio)
-//!   is heard and unmuted.
+//! - [`source::Sources`] runs each source: a still image, a [`Text`], a video
+//!   or audio file, a solid color, a broadcast subscribed over MoQ, or a nested
+//!   scene. Pictures go to the compositor and sound goes to the program mix.
 //! - [`Compositor`] draws the scene off air, the scene on program, and each
 //!   scene an output reads on its own into textures on the caller's `wgpu`
 //!   device, from one upload of each source's picture, cutting or running a
@@ -27,37 +22,31 @@
 //!   [`Scaler`] draws it smaller for a smaller rendition.
 //! - [`file`] says which source shows a file, such as one dropped on the
 //!   picture, and how large its picture is.
-//! - [`publish`] gives each local source its own track, in a broadcast the
-//!   studio keeps to itself, to record the source on its own.
 //!
 //! Every picture is drawn on the program clock the caller ticks
 //! [`Compositor::render`] with, from whatever each source delivered last: a
 //! source that stalls repeats its last picture rather than holding up the
 //! canvas.
 
-pub mod browser;
 pub mod clip;
 mod collection;
 mod compositor;
 mod edit;
 mod effect;
 pub mod file;
-mod grant;
 mod media;
 mod playout;
-pub mod publish;
 mod scale;
 pub mod source;
 mod text;
 
 pub use clip::Clip;
 pub use collection::{
-	Audio, Canvas, Collection, Crop, Direction, Ease, Filter, Id, Item, Layer, LayerId, Rect, Rgba, Scene, SceneId,
-	Shape, Source, Transition, Video,
+	Audio, Canvas, Collection, Crop, Direction, Filter, Id, Item, Layer, LayerId, Rect, Rgba, Scene, SceneId, Shape,
+	Source, Transition, Video,
 };
 pub use compositor::{Compositor, Detail, FORMAT, Output, Thumbnail};
 pub use edit::{Change, Draft, Edit, History};
-pub use grant::Grants;
 pub use scale::Scaler;
 pub use text::Text;
 
@@ -121,20 +110,7 @@ pub enum Error {
 	#[error(transparent)]
 	Net(#[from] moq_net::Error),
 
-	/// Every encode session [`Sessions::capped`](publish::Sessions::capped)
-	/// allows is open.
-	#[error("all {0} encode sessions are open")]
-	Sessions(usize),
-
-	/// A browser source's page failed, or its helper process stopped.
-	#[error("browser: {0}")]
-	Browser(String),
-
 	/// A text source holds what the bundled face lacks, or is too large.
 	#[error("text: {0}")]
 	Text(String),
-
-	/// The screen-sharing grants file could not be read or written.
-	#[error("screen-sharing grants: {0}")]
-	Grants(String),
 }
