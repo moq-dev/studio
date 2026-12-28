@@ -5,7 +5,7 @@ use crate::compositor::FORMAT;
 
 // GLES (including WebGL) lacks DownlevelFlags::VIEW_FORMATS. A Device exposes
 // its backend, while only the Adapter exposes the downlevel flags.
-pub(crate) fn view_formats(device: &wgpu::Device) -> &'static [wgpu::TextureFormat] {
+pub fn view_formats(device: &wgpu::Device) -> &'static [wgpu::TextureFormat] {
 	match device.adapter_info().backend {
 		wgpu::Backend::Gl => &[],
 		_ => &[wgpu::TextureFormat::Rgba8UnormSrgb],

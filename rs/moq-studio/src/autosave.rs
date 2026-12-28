@@ -21,6 +21,17 @@ pub(crate) fn write_file(path: &Path, text: &str) -> std::io::Result<()> {
 	Ok(())
 }
 
+/// Replace `path` only when its contents still equal `expected`.
+pub(crate) fn write_file_if_unchanged(path: &Path, text: &str, expected: Option<&[u8]>) -> std::io::Result<bool> {
+	match write(path, text, Over::Only(expected))? {
+		Some(dir) => {
+			sync_or_log(&dir);
+			Ok(true)
+		}
+		None => Ok(false),
+	}
+}
+
 /// Write `text` only when `path` does not exist, returning whether it was
 /// created. This is used for sidecar files that must never overwrite state.
 pub(crate) fn write_new(path: &Path, text: &str) -> std::io::Result<bool> {
@@ -89,6 +100,9 @@ fn write(path: &Path, text: &str, over: Over) -> std::io::Result<Option<PathBuf>
 					Err(err) => Err(err.error),
 				};
 			}
+		}
+		if read(&path)?.as_deref() != held {
+			return Ok(None);
 		}
 	}
 	file.persist(&path).map_err(|err| err.error)?;
@@ -185,6 +199,15 @@ mod tests {
 		let path = dir.path().join("guests.toml");
 		assert!(write_new(&path, "first").unwrap());
 		assert!(!write_new(&path, "second").unwrap());
+		assert_eq!(std::fs::read_to_string(path).unwrap(), "first");
+	}
+
+	#[test]
+	fn conditional_write_refuses_an_external_revision() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("show.toml");
+		write_file(&path, "first").unwrap();
+		assert!(!write_file_if_unchanged(&path, "second", Some(b"else")).unwrap());
 		assert_eq!(std::fs::read_to_string(path).unwrap(), "first");
 	}
 }

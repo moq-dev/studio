@@ -57,15 +57,19 @@ Implementation steps:
      (full `ApiState`), and `GET /api/v1/ws` (pushes initial `ApiState`,
      subsequent revisions on change, and throttled ~15–20 Hz peak audio level
      meters and health ticks).
-   - `GET /api/v1/preview` follows the actor's verified preview mode.
-     - Return `{ mode: "moq", url, broadcast, token }` only for a hidden,
-       producer-only preview path with a verified `--preview-token`. Strip
-       publish credentials from the relay URL. Never reuse a publish token
-       or sign the sibling preview path with the room key.
-     - Without a relay, with open reads, without a dedicated token or with
-       unverified access rules, return
-       `{ mode: "frame", url: "/api/v1/preview/frame" }`. Never publish
-       preview in this mode.
+   - This HTTP/session quest owns private MoQ preview publication and grant
+     verification. `GET /api/v1/preview` may return
+     `{ mode: "moq", url, broadcast, token }` only for a hidden,
+     producer-only preview path after a dedicated `--preview-token` has been
+     verified. Strip publish credentials from the relay URL, never reuse a
+     publish token or sign the sibling preview path with the room key, and
+     withdraw the preview grant when the relay disconnects. Keep the private
+     preview isolation and grant tests in this quest.
+   - Without a relay, with open reads, without a dedicated token or with
+     unverified access rules, return
+     `{ mode: "frame", url: "/api/v1/preview/frame" }`. The actor engine
+     supplies only this authenticated JPEG fallback and never announces an
+     unverified preview publication.
    - Serve throttled stage JPEGs via authenticated `GET /api/v1/preview/frame`
      in **both** modes so a browser that cannot reach the relay can still
      preview. Set `Cache-Control: no-store` on both preview endpoints.
@@ -112,10 +116,6 @@ Implementation steps:
      Trigger Panic mid-transition with an audible guest and a visible top
      item. Assert one WS revision shows muted inputs, hidden items and
      blank program together, with streaming still live.
-
-## Required
-
-- [Build actor-owned headless Engine on moq_mux::Clock](/quest/m0/mixer/actor-engine-and-program-clock.md) - provides the command channel, preview feed/frame readback, and `StateSnapshot` watch stream
 
 ## Related
 

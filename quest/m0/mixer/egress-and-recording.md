@@ -81,7 +81,6 @@ Implementation steps:
 
 ## Required
 
-- [Build actor-owned headless Engine on moq_mux::Clock](/quest/m0/mixer/actor-engine-and-program-clock.md) - provides the local program broadcast and actor lifecycle
 - [Expose authenticated HTTP and WebSocket JSON control API](/quest/m0/mixer/http-ws-control-api.md) - provides the authenticated `axum` router and `ApiState` DTOs where `/api/v1/destinations/*` and `/api/v1/recording/*` mount
 
 ## Related

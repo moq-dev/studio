@@ -7,7 +7,7 @@ features := "moq-studio/openh264,moq-studio/vaapi,moq-studio/vulkan-video"
 # `sh/check-ignored-tests.sh` reads `<recipe>_filter` to find a test its recipe
 # misses, so each names its package, as the recipe's `-p` does.
 render_sw_scene := "package(=moq-scene) & kind(lib) & (test(/^compositor::tests::/) | test(/^scale::test::/))"
-render_sw_studio := "package(=moq-studio) & test(=probe::tests::times_every_canvas)"
+render_sw_studio := "package(=moq-studio) & (test(=probe::tests::times_every_canvas) | test(/^engine::tests::(software_go_live_opens_the_program_encoder|software_program_decodes_and_flushes_tail_on_shutdown|panic_during_fade_mutes_inputs_hides_top_and_cuts_blank|hear_off_source_is_heard_again_when_retaken)$/))"
 render_sw_filter := "(" + render_sw_scene + ") | (" + render_sw_studio + ")"
 
 # List the available development commands.

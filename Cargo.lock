@@ -2424,6 +2424,7 @@ dependencies = [
  "hang",
  "humantime",
  "humantime-serde",
+ "jpeg-encoder",
  "kio",
  "moq-audio",
  "moq-auth",

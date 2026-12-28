@@ -600,6 +600,13 @@ impl Feed {
 		self.runs.lock().unwrap().run
 	}
 
+	/// Whether the current media run was explicitly stopped and is blank until
+	/// the next play. Looping media can have an `ended` timestamp for each pass
+	/// while continuing to run.
+	pub fn is_stopped(&self) -> bool {
+		self.runs.lock().unwrap().stopped
+	}
+
 	/// Why the driver is gone, from the reason it left in the status.
 	fn stopped(&self) -> Error {
 		Error::Stopped(match self.status() {

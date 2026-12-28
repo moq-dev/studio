@@ -30,6 +30,7 @@ bytes = { workspace = true }
 hang = { workspace = true }
 humantime = { workspace = true }
 humantime-serde = { workspace = true }
+jpeg-encoder = "0.7.1"
 kio = { workspace = true, features = ["async", "runtime"] }
 moq-audio = { workspace = true }
 moq-auth = { workspace = true }

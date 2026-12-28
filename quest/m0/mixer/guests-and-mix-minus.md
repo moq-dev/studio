@@ -64,7 +64,6 @@ per-source audio bus:
 
 ## Required
 
-- [Build actor-owned headless Engine on moq_mux::Clock](/quest/m0/mixer/actor-engine-and-program-clock.md) - provides the actor engine, program broadcast, and per-source audio bus
 - [Expose authenticated HTTP and WebSocket JSON control API](/quest/m0/mixer/http-ws-control-api.md) - provides the authenticated `axum` router and `ApiState` DTOs where `/api/v1/guests/*` mounts
 
 ## Related

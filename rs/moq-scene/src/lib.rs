@@ -47,7 +47,7 @@ pub use collection::{
 };
 pub use compositor::{Compositor, Detail, FORMAT, Output, Thumbnail};
 pub use edit::{Change, Draft, Edit, History};
-pub use scale::Scaler;
+pub use scale::{Scaler, view_formats};
 pub use text::Text;
 
 /// Errors from loading scenes, opening sources, and drawing them.

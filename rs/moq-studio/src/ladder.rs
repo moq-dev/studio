@@ -53,6 +53,22 @@ pub fn ceiling(size: moq_video::Size, framerate: moq_video::FrameRate) -> Rate {
 	Rate::from_bps((size.pixels() as f64 * framerate.as_f64() * BITS_PER_PIXEL) as u64)
 }
 
+/// The encoder configuration shared by the live ladder and its probe target.
+pub(crate) fn encoder_config(size: moq_video::Size, framerate: moq_video::FrameRate) -> moq_video::encode::Config {
+	let mut config = moq_video::encode::Config::new(size.width, size.height, framerate);
+	config.color = Some(moq_video::Color::BT709);
+	config
+}
+
+/// The probe target for every encoded video rendition of `canvas`.
+pub fn target(canvas: moq_video::Size, framerate: moq_video::FrameRate) -> Rate {
+	let total = sizes(canvas)
+		.into_iter()
+		.map(|size| encoder_config(size, framerate).resolved_bitrate().as_bps())
+		.sum();
+	Rate::from_bps(total)
+}
+
 /// The track priority of rendition `index` of `count`, largest first: the
 /// smallest ranks at the video's, and the canvas size one below it, so the
 /// allocator funds the half size first and a viewer on a slow link always has
@@ -220,6 +236,13 @@ mod tests {
 		let base = hang::catalog::PRIORITY.video;
 		assert_eq!([priority(0, 2), priority(1, 2)], [base - 1, base]);
 		assert_eq!(priority(0, 1), base);
+	}
+
+	#[test]
+	fn a_probe_target_covers_every_rendition() {
+		let canvas = moq_video::Size::new(1920, 1080);
+		let framerate = moq_video::FrameRate::new(30, 1).unwrap();
+		assert_eq!(target(canvas, framerate), Rate::from_bps(8_678_985));
 	}
 
 	/// The canvas can resume before anyone switches back up to it. Only the
