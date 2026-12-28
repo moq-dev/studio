@@ -10,7 +10,7 @@ on a lean headless Rust + TypeScript workspace rebranded to **MoQ Studio**
 Non-goals: building the new headless actor engine, HTTP/WS API, or Web
 Producer UI (owned by [Headless mixer daemon](/quest/m0/mixer/README.md) and
 [Web Producer & Guest Studio UI](/quest/m0/web/README.md)), or slimming
-`moq-scene` internals (owned by [Pure headless moq-scene](/quest/m0/scene/README.md)).
+`moq-scene` internals (owned by Pure headless moq-scene).
 
 ## Plan
 
