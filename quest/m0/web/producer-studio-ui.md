@@ -94,6 +94,5 @@ Implementation steps:
 
 ## Required
 
-- [Expose authenticated HTTP and WebSocket JSON control API](/quest/m0/mixer/http-ws-control-api.md) - defines the core HTTP/WS contract, preview endpoint, and ID-addressed edit routes
 - [Wire MoQ guest rooms and per-guest mix-minus return feeds](/quest/m0/mixer/guests-and-mix-minus.md) - provides `/api/v1/guests/*` and guest roster state
 - [Wire moq-egress (RTMP/WHIP with AAC) and single-program fMP4 recording](/quest/m0/mixer/egress-and-recording.md) - provides `/api/v1/destinations/*` and `/api/v1/recording/*`

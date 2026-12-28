@@ -5,10 +5,18 @@ producers and guests. The [roadmap](quest/m0/README.md) describes the plan
 for one mixer process per show, controlled over HTTP and WebSocket, with
 [MoQ](https://github.com/moq-dev/moq) carrying the media.
 
-**The mixer is under construction.** The native desktop app, its control
-socket, virtual cameras and desktop installers have been retired. Running
-`moq-studio` exits with an error until the new engine and control API are
-available. There is no command to run a show in this revision.
+The native desktop app, its control socket, virtual cameras and desktop
+installers have been retired. Run `moq-studio --scene show.toml` to start the
+headless mixer and its authenticated HTTP + WebSocket control API. The default
+listener is loopback-only at `127.0.0.1:8080`, with a generated bearer token
+printed in the ready URL. Set `MOQ_STUDIO_TOKEN` or pass `--api-token` to use a
+fixed token. Non-loopback listeners require an explicit token and TLS
+(`--tls-cert` plus `--tls-key`), or `--allow-insecure-http` when a trusted
+reverse proxy terminates TLS. `--web-dir` optionally serves the producer page.
+Pass `--relay URL` for the program relay, which is redialed until it answers.
+`--preview-relay URL` with `--preview-token` publishes a private producer
+preview, once the relay proves that a session without the token cannot read it.
+Until then, producers get JPEG frames.
 
 ## What works today
 

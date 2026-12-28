@@ -1459,6 +1459,17 @@ pub(crate) mod tests {
 		.collect()
 	}
 
+	/// A token `key` signs for `claims` in the room `show/guests`.
+	pub(crate) fn token(key: &moq_auth::Key, claims: moq_auth::Claims) -> String {
+		key.sign(&claims.with_root("show/guests")).unwrap()
+	}
+
+	/// Put the public half of `key` in the auth server's directory `keys`.
+	fn trust(keys: &std::path::Path, key: &moq_auth::Key) {
+		let kid = key.kid.as_ref().unwrap().encode();
+		key.public().unwrap().to_file(keys.join(format!("{kid}.jwk"))).unwrap();
+	}
+
 	/// A relay that verifies tokens signed by the operator's key or a room
 	/// key scoped to `show/guests`, as `moq auth serve` does.
 	pub(crate) struct Relay {
@@ -1468,24 +1479,28 @@ pub(crate) mod tests {
 		pub connect: Url,
 		/// The room key.
 		pub key: moq_auth::Key,
-		_keys: tempfile::TempDir,
+		/// Stops the relay, ending every session.
+		pub stop: moq_relay::shutdown::Trigger,
+		keys: tempfile::TempDir,
 	}
 
 	impl Relay {
 		pub(crate) async fn start() -> Self {
+			Self::start_public(Default::default()).await
+		}
+
+		/// [`start`](Self::start), also granting `public` to a session with no token.
+		pub(crate) async fn start_public(public: moq_auth::Permissions) -> Self {
 			moq_tokio::crypto::install_default();
 			let keys = tempfile::tempdir().unwrap();
 			let admin = moq_auth::Key::generate(moq_auth::Algorithm::ES256, Some(moq_auth::KeyId::random())).unwrap();
 			let scoped = key("show/guests", &[""], &[""]);
 			for key in [&admin, &scoped] {
-				let kid = key.kid.as_ref().unwrap().encode();
-				key.public()
-					.unwrap()
-					.to_file(keys.path().join(format!("{kid}.jwk")))
-					.unwrap();
+				trust(keys.path(), key);
 			}
 			let mut policy = moq_auth::serve::Policy::default();
 			policy.keys = Some(moq_auth::serve::Keys::Dir(keys.path().into()));
+			policy.public = public;
 			let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 			let auth = format!("http://{}/", listener.local_addr().unwrap()).parse().unwrap();
 			let server = moq_auth::serve::Server::new(policy).unwrap();
@@ -1500,6 +1515,7 @@ pub(crate) mod tests {
 			let relay = moq_relay::Relay::load(config).await.unwrap().with_signals(false);
 			let addr = relay.quic_addr().unwrap();
 			let ready = relay.ready();
+			let stop = relay.shutdown_trigger().clone();
 			tokio::spawn(relay.run());
 			ready.wait().await.unwrap();
 
@@ -1517,8 +1533,22 @@ pub(crate) mod tests {
 				settings,
 				connect,
 				key: scoped,
-				_keys: keys,
+				stop,
+				keys,
 			}
+		}
+
+		/// Accept tokens signed by `key` from now on.
+		pub(crate) fn trust(&self, key: &moq_auth::Key) {
+			trust(self.keys.path(), key);
+		}
+
+		/// The room's path on the relay, dialed with a token `key` signs for `claims` there.
+		pub(crate) fn dial(&self, key: &moq_auth::Key, claims: moq_auth::Claims) -> Url {
+			let mut url = self.connect.clone();
+			url.set_path("/show/guests");
+			url.query_pairs_mut().clear().append_pair("jwt", &token(key, claims));
+			url
 		}
 
 		/// The room `guests`, its session in the room dialed and running.

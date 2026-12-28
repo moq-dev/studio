@@ -79,10 +79,6 @@ Implementation steps:
    - Test verifying a recording spanning Go Live → End Stream produces one
      uninterrupted playable fMP4 with zero duplicate video encode sessions.
 
-## Required
-
-- [Expose authenticated HTTP and WebSocket JSON control API](/quest/m0/mixer/http-ws-control-api.md) - provides the authenticated `axum` router and `ApiState` DTOs where `/api/v1/destinations/*` and `/api/v1/recording/*` mount
-
 ## Related
 
 - [Build Web Producer Studio UI](/quest/m0/web/producer-studio-ui.md) - consumes `/api/v1/destinations/*` and `/api/v1/recording/*`

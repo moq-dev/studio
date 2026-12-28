@@ -62,10 +62,6 @@ per-source audio bus:
      revocation stopping renewal + return feed, and mix-minus audio
      excluding the guest's own tone while carrying another source's tone.
 
-## Required
-
-- [Expose authenticated HTTP and WebSocket JSON control API](/quest/m0/mixer/http-ws-control-api.md) - provides the authenticated `axum` router and `ApiState` DTOs where `/api/v1/guests/*` mounts
-
 ## Related
 
 - [Build Web Producer Studio UI](/quest/m0/web/producer-studio-ui.md) - consumes `/api/v1/guests/*` and guest roster state

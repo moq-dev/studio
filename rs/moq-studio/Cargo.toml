@@ -26,6 +26,8 @@ vaapi = ["moq-video/vaapi"]
 
 [dependencies]
 anyhow = { workspace = true }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
 bytes = { workspace = true }
 hang = { workspace = true }
 humantime = { workspace = true }
@@ -43,10 +45,13 @@ moq-tokio = { workspace = true }
 moq-video = { workspace = true, features = ["render"] }
 rand = { workspace = true }
 serde = { workspace = true }
+serde_json = "1"
+tower-http = { version = "0.6", features = ["cors"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["fs", "io-util", "macros", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "signal", "sync", "time"] }
 toml = { workspace = true }
 tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 url = { workspace = true }
 usage-rs = { workspace = true }
 wgpu = { workspace = true }
@@ -64,6 +69,9 @@ moq-net = { workspace = true, features = ["_fuzz"] }
 # Times finding the encoder a destination shares.
 swole = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "test-util"] }
+futures-util = { version = "0.3", default-features = false }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }
+tower = { version = "0.5", features = ["util"] }
 
 [[bench]]
 name = "sharing"

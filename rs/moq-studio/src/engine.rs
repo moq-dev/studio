@@ -2252,13 +2252,13 @@ impl Drop for Program {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use super::*;
 	#[cfg(feature = "openh264")]
 	use moq_mux::catalog::Stream;
 	use moq_scene::{Rect, Scene, Transition};
 
-	fn lifecycle_collection() -> (Collection, SceneId, SceneId) {
+	pub(crate) fn lifecycle_collection() -> (Collection, SceneId, SceneId) {
 		let mut collection = Collection::new();
 		collection.canvas.width = 64;
 		collection.canvas.height = 64;

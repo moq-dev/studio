@@ -1,0 +1,740 @@
+use futures_util::StreamExt as _;
+use moq_auth::{Claims, Permissions, Prefix, Prefixes};
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite;
+use tower::ServiceExt;
+
+use super::*;
+use crate::engine::{Gpu, Launch};
+use crate::guests::tests::{Relay as GuestRelay, token};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+#[tokio::test]
+#[ignore = "requires software Vulkan; run by just render-sw"]
+async fn router_enforces_authentication_and_builds_axum_routes() {
+	let gpu = crate::engine::Gpu::new().await.unwrap();
+	let engine = Engine::start(crate::engine::Launch::new(gpu, Collection::new()))
+		.await
+		.unwrap();
+	let mut config = ApiConfig {
+		api_token: Some("api-token".into()),
+		preview_token: Some("preview-token".into()),
+		preview_url: Some("https://relay.example/show.preview/program?jwt=publish-secret".into()),
+		..ApiConfig::default()
+	};
+	config.resolve_token().unwrap();
+	let app = router(engine.clone(), config).unwrap();
+	let response = app
+		.clone()
+		.oneshot(axum::http::Request::get("/api/v1/state").body(Body::empty()).unwrap())
+		.await
+		.unwrap();
+	assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+	let response = app
+		.clone()
+		.oneshot(
+			axum::http::Request::get("/api/v1/state")
+				.header(header::AUTHORIZATION, "Bearer api-token")
+				.body(Body::empty())
+				.unwrap(),
+		)
+		.await
+		.unwrap();
+	assert_eq!(response.status(), StatusCode::OK);
+	let response = app
+		.clone()
+		.oneshot(
+			axum::http::Request::get("/api/v1/preview")
+				.header(header::AUTHORIZATION, "Bearer api-token")
+				.body(Body::empty())
+				.unwrap(),
+		)
+		.await
+		.unwrap();
+	assert_eq!(response.status(), StatusCode::OK);
+	let bytes = axum::body::to_bytes(response.into_body(), MAX_BODY_BYTES)
+		.await
+		.unwrap();
+	let preview: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+	assert_eq!(preview["mode"], "moq");
+	assert!(!preview.to_string().contains("publish-secret"));
+	let response = app
+		.clone()
+		.oneshot(
+			axum::http::Request::get("/api/v1/preview/frame")
+				.header(header::AUTHORIZATION, "Bearer preview-token")
+				.body(Body::empty())
+				.unwrap(),
+		)
+		.await
+		.unwrap();
+	assert_eq!(response.status(), StatusCode::OK);
+	assert_eq!(response.headers()[header::CONTENT_TYPE], "image/jpeg");
+
+	let response = app
+		.clone()
+		.oneshot(
+			axum::http::Request::post("/api/v1/scenes")
+				.header(header::AUTHORIZATION, "Bearer api-token")
+				.header(header::CONTENT_TYPE, "application/json")
+				.body(Body::from(r#"{"name":"main"}"#))
+				.unwrap(),
+		)
+		.await
+		.unwrap();
+	assert_eq!(response.status(), StatusCode::OK);
+	let bytes = axum::body::to_bytes(response.into_body(), MAX_BODY_BYTES)
+		.await
+		.unwrap();
+	let state: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+	let scene_id = state["collection"]["scenes"][0]["id"].as_u64().unwrap();
+
+	let source = serde_json::to_vec(&Source::Text(moq_scene::Text::new("Hello"))).unwrap();
+	let response = app
+		.clone()
+		.oneshot(
+			axum::http::Request::put("/api/v1/sources/title")
+				.header(header::AUTHORIZATION, "Bearer api-token")
+				.header(header::CONTENT_TYPE, "application/json")
+				.body(Body::from(source))
+				.unwrap(),
+		)
+		.await
+		.unwrap();
+	assert_eq!(response.status(), StatusCode::OK);
+	let item = serde_json::json!({
+		"source": "title",
+		"rect": {"x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0}
+	});
+	let response = app
+		.clone()
+		.oneshot(
+			axum::http::Request::post(format!("/api/v1/scenes/{scene_id}/items"))
+				.header(header::AUTHORIZATION, "Bearer api-token")
+				.header(header::CONTENT_TYPE, "application/json")
+				.body(Body::from(serde_json::to_vec(&item).unwrap()))
+				.unwrap(),
+		)
+		.await
+		.unwrap();
+	assert_eq!(response.status(), StatusCode::OK);
+	let bytes = axum::body::to_bytes(response.into_body(), MAX_BODY_BYTES)
+		.await
+		.unwrap();
+	let item_id = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["item_id"]
+		.as_u64()
+		.unwrap();
+
+	let response = app
+		.clone()
+		.oneshot(
+			axum::http::Request::patch(format!("/api/v1/items/{item_id}"))
+				.header(header::AUTHORIZATION, "Bearer api-token")
+				.header(header::CONTENT_TYPE, "application/json")
+				.body(Body::from(r#"{"visible":false}"#))
+				.unwrap(),
+		)
+		.await
+		.unwrap();
+	assert_eq!(response.status(), StatusCode::OK);
+	for path in ["/api/v1/undo", "/api/v1/redo", "/api/v1/panic"] {
+		let response = app
+			.clone()
+			.oneshot(
+				axum::http::Request::post(path)
+					.header(header::AUTHORIZATION, "Bearer api-token")
+					.body(Body::empty())
+					.unwrap(),
+			)
+			.await
+			.unwrap();
+		assert_eq!(response.status(), StatusCode::OK, "{path}");
+	}
+
+	let response = app
+		.clone()
+		.oneshot(
+			axum::http::Request::get("/api/v1/ws")
+				.header(header::AUTHORIZATION, "Bearer api-token")
+				.header("connection", "upgrade")
+				.header("upgrade", "websocket")
+				.header("sec-websocket-version", "13")
+				.header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+				.body(Body::empty())
+				.unwrap(),
+		)
+		.await
+		.unwrap();
+	// `oneshot` cannot complete the socket upgrade, but reaching Axum's
+	// upgrade extractor proves the authenticated route was built.
+	assert_eq!(response.status(), StatusCode::UPGRADE_REQUIRED);
+	let response = app
+		.clone()
+		.oneshot(
+			axum::http::Request::post("/api/v1/scenes")
+				.header(header::AUTHORIZATION, "Bearer api-token")
+				.header(header::CONTENT_TYPE, "application/json")
+				.body(Body::from(vec![b'x'; MAX_BODY_BYTES + 1]))
+				.unwrap(),
+		)
+		.await
+		.unwrap();
+	assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+	engine.shutdown().await.unwrap();
+}
+
+#[test]
+fn bearer_and_browser_tokens_are_parsed_without_decoding_secrets_into_logs() {
+	let mut headers = HeaderMap::new();
+	headers.insert(header::AUTHORIZATION, HeaderValue::from_static("bEaReR api-token"));
+	assert_eq!(bearer_token(&headers).as_deref(), Some("api-token"));
+	headers.insert("sec-websocket-protocol", HeaderValue::from_static("bearer, api-token"));
+	assert_eq!(websocket_protocol_token(&headers).as_deref(), Some("api-token"));
+	assert_eq!(
+		query_token(Some("next=1&token=api%2Dtoken")).as_deref(),
+		Some("api-token")
+	);
+}
+
+#[test]
+fn api_and_preview_credentials_can_read_private_preview() {
+	let config = ApiConfig {
+		preview_token: Some("preview-secret".into()),
+		preview_url: Some("https://relay.example/hidden".into()),
+		..ApiConfig::default()
+	};
+	assert!(private_preview_allowed(Credential::Api, &config));
+	assert!(private_preview_allowed(Credential::Preview, &config));
+}
+
+#[test]
+fn private_preview_requires_an_isolated_read_grant() {
+	let read_only = moq_net::auth::Grant::default().with_subscribe(moq_net::Prefixes::all());
+	assert!(private_preview_grant(&read_only));
+
+	let mut publish = read_only.clone();
+	publish.publish = moq_net::Prefixes::all();
+	assert!(!private_preview_grant(&publish));
+
+	let mut broad = read_only;
+	broad.listen = moq_net::Prefixes::all();
+	assert!(!private_preview_grant(&broad));
+}
+
+#[test]
+fn preview_token_cannot_reuse_a_publish_credential() {
+	let url: url::Url = "https://relay.example/show?jwt=publish-secret".parse().unwrap();
+	assert!(!preview_token_is_distinct(&url, "publish-secret"));
+	assert!(preview_token_is_distinct(&url, "preview-secret"));
+}
+
+#[test]
+fn websocket_ticks_include_source_lifecycle_fields() {
+	let tick = WsTick {
+		kind: "tick",
+		revision: 7,
+		sources: BTreeMap::from([(
+			"camera".into(),
+			ApiSourceState {
+				kind: "broadcast",
+				status: "live",
+				error: None,
+				heard: true,
+				muted: false,
+				peak: 0.5,
+				playback: None,
+			},
+		)]),
+		peak_audio_levels: BTreeMap::new(),
+		health: ApiHealth {
+			frame_time_us: Some(1000),
+			gpu_copies: 1,
+			encoder_load: 2,
+			render_error: None,
+		},
+		live: "off",
+	};
+	let value = serde_json::to_value(tick).unwrap();
+	assert_eq!(value["type"], "tick");
+	assert_eq!(value["sources"]["camera"]["status"], "live");
+}
+
+#[test]
+fn relay_target_discards_publish_credentials() {
+	let url: url::Url = "https://publish:secret@relay.example/show?jwt=credential"
+		.parse()
+		.unwrap();
+	let target = crate::relay_target(&url);
+	assert_eq!(target.as_str(), "https://relay.example/show");
+}
+
+#[test]
+fn preview_url_redaction_removes_credentials_from_query_and_userinfo() {
+	let url = redact_preview_url("https://user:pass@relay.example/room?token=publish-secret&keep=yes").unwrap();
+	assert_eq!(url, "https://relay.example/room?keep=yes");
+}
+
+#[test]
+fn non_loopback_requires_explicit_credentials_and_transport() {
+	let mut config = ApiConfig {
+		listen: "0.0.0.0:8080".parse().unwrap(),
+		..ApiConfig::default()
+	};
+	assert!(config.resolve_token().is_err());
+	config.api_token = Some("secret".into());
+	assert!(config.resolve_token().is_err());
+	config.allow_insecure_http = true;
+	assert_eq!(config.resolve_token().unwrap(), "secret");
+}
+#[test]
+fn loopback_generates_a_token() {
+	let mut config = ApiConfig::default();
+	let token = config.resolve_token().unwrap();
+	assert!(!token.is_empty());
+	assert_eq!(config.api_token.as_deref(), Some(token.as_str()));
+}
+#[test]
+fn errors_redact_credentials() {
+	let value = redact_text("relay?token=publish-secret&key=room-secret Bearer api-secret");
+	assert!(!value.contains("publish-secret"));
+	assert!(!value.contains("room-secret"));
+	assert!(!value.contains("api-secret"));
+}
+
+/// A stand-in for the engine's hidden program publication.
+fn program() -> (moq_net::origin::Producer, moq_net::origin::Route) {
+	let origin = moq_tokio::origin::spawn();
+	let publication = origin
+		.route(PREVIEW_PATH, moq_net::origin::RouteOptions::hidden())
+		.unwrap();
+	publication.announce().unwrap();
+	(origin, publication)
+}
+
+/// The preview relay the studio dials, whose credential publishes to the room, and a token there
+/// for `claims`.
+fn preview(relay: &GuestRelay, claims: Claims) -> (Relay, String) {
+	let publish = Claims::default().with_publish([Prefix::all()]);
+	let preview = Relay {
+		client: relay.settings.clone().init(Default::default()).unwrap(),
+		url: relay.dial(&relay.key, publish),
+	};
+	(preview, token(&relay.key, claims))
+}
+
+fn read_only() -> Claims {
+	Claims::default().with_subscribe([Prefix::all()])
+}
+
+/// What `GET /api/v1/preview` answers while `published` holds what it does.
+async fn preview_json(published: &watch::Receiver<Option<PreviewDescriptor>>) -> Value {
+	let config = ApiConfig {
+		preview_token: Some("preview-token".into()),
+		..ApiConfig::default()
+	};
+	let descriptor = published.borrow().clone();
+	json_body(preview_response(descriptor, Credential::Api, &config)).await
+}
+
+/// Run a session that must not publish, returning why.
+async fn refused(relay: &Relay, token: &str) -> String {
+	let (origin, _program) = program();
+	let (tx, rx) = watch::channel(None);
+	let error = kio::clock::timeout(TIMEOUT, preview_session(&origin.consume(), relay, token, None, &tx))
+		.await
+		.expect("the session is refused")
+		.expect_err("the session is refused");
+	assert!(!rx.has_changed().unwrap(), "the preview was advertised");
+	assert_eq!(
+		preview_json(&rx).await,
+		json!({"mode": "frame", "url": "/api/v1/preview/frame"})
+	);
+	format!("{error:#}")
+}
+
+/// Anyone may read the preview, by a rule naming it alone, so it is never published.
+#[tokio::test(flavor = "multi_thread")]
+async fn open_reads_keep_the_preview_on_jpeg() {
+	for subscribe in ["show/guests/program", "show", ""] {
+		let subscribe: Prefixes = [subscribe.parse().unwrap()].into_iter().collect();
+		let relay = GuestRelay::start_public(Permissions::new(Prefixes::new(), subscribe)).await;
+		let (preview, token) = preview(&relay, read_only());
+		let error = refused(&preview, &token).await;
+		assert!(error.contains("permits unauthenticated reads"), "{error}");
+	}
+}
+
+/// A relay that cannot be reached does not prove its reads are closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreachable_relay_keeps_the_preview_on_jpeg() {
+	moq_tokio::crypto::install_default();
+	// Holds the port and never answers.
+	let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+	let mut settings = moq_tokio::connect::Config::default();
+	settings.timeout = Some(Duration::from_secs(1).into());
+	let relay = Relay {
+		client: settings.init(Default::default()).unwrap(),
+		url: format!("https://{}/show", silent.local_addr().unwrap())
+			.parse()
+			.unwrap(),
+	};
+	let error = refused(&relay, "preview-token").await;
+	assert!(error.contains("cannot tell"), "{error}");
+}
+
+/// A token that may publish, alone or beside reading, or that nobody signed is no preview token.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_that_is_not_read_only_keeps_the_preview_on_jpeg() {
+	let relay = GuestRelay::start().await;
+	let publish = Claims::default().with_publish([Prefix::all()]);
+	for claims in [publish.clone(), publish.with_subscribe([Prefix::all()])] {
+		let (preview, token) = preview(&relay, claims);
+		let error = refused(&preview, &token).await;
+		assert!(error.contains("isolated read grant"), "{error}");
+	}
+	let (preview, _) = preview(&relay, read_only());
+	let error = refused(&preview, "forged").await;
+	assert!(error.contains("token was refused"), "{error}");
+}
+
+/// The preview token alone reads the program where the descriptor says, whether the relay refuses
+/// anonymous sessions or lets them read elsewhere, until the relay goes away.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_preview_is_advertised_until_the_relay_is_lost() {
+	let lobby: Prefixes = ["show/guests/lobby".parse().unwrap()].into_iter().collect();
+	for public in [Permissions::default(), Permissions::new(Prefixes::new(), lobby)] {
+		let relay = GuestRelay::start_public(public).await;
+		let (preview, token) = preview(&relay, read_only());
+		let (origin, _program) = program();
+		let (tx, mut rx) = watch::channel(None);
+		let session = {
+			let (preview, token) = (preview.clone(), token.clone());
+			tokio::spawn(async move { preview_session(&origin.consume(), &preview, &token, None, &tx).await })
+		};
+		kio::clock::timeout(TIMEOUT, rx.wait_for(Option::is_some))
+			.await
+			.expect("the preview is advertised")
+			.unwrap();
+		let response = preview_json(&rx).await;
+		assert_eq!(response["mode"], "moq");
+		assert_eq!(response["token"], token.as_str());
+		assert!(!response["url"].as_str().unwrap().contains("jwt"), "{response}");
+
+		let mut url: url::Url = response["url"].as_str().unwrap().parse().unwrap();
+		url.query_pairs_mut().append_pair("jwt", &token);
+		let read = moq_tokio::origin::spawn();
+		let watched = read.consume();
+		let _viewer = preview.client.clone().with_subscriber(read).connect(url).await.unwrap();
+		kio::clock::timeout(TIMEOUT, watched.follow("", None).unwrap().available())
+			.await
+			.expect("the program reaches the viewer")
+			.unwrap()
+			.expect("an instance");
+
+		relay.stop.start();
+		kio::clock::timeout(TIMEOUT, session)
+			.await
+			.expect("the session ends with the relay")
+			.unwrap()
+			.expect_err("the relay is gone");
+		assert_eq!(preview_json(&rx).await["mode"], "frame");
+	}
+}
+
+/// The control API of one engine, authenticated.
+struct Client(Router);
+
+impl Client {
+	fn new(engine: &Engine) -> Self {
+		let config = ApiConfig {
+			api_token: Some("api-token".into()),
+			..ApiConfig::default()
+		};
+		Self(router(engine.clone(), config).unwrap())
+	}
+
+	async fn send(&self, method: &str, path: &str, body: Value) -> Response {
+		let request = axum::http::Request::builder()
+			.method(method)
+			.uri(format!("/api/v1{path}"))
+			.header(header::AUTHORIZATION, "Bearer api-token")
+			.header(header::CONTENT_TYPE, "application/json")
+			.body(Body::from(body.to_string()))
+			.unwrap();
+		self.0.clone().oneshot(request).await.unwrap()
+	}
+
+	/// The JSON answer to a request that must succeed.
+	async fn ok(&self, method: &str, path: &str, body: Value) -> Value {
+		let response = self.send(method, path, body).await;
+		assert_eq!(response.status(), StatusCode::OK, "{method} {path}");
+		json_body(response).await
+	}
+
+	/// Serve on a real socket and open an authenticated WebSocket to it.
+	async fn socket(&self) -> Socket {
+		use tungstenite::client::IntoClientRequest as _;
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let addr = listener.local_addr().unwrap();
+		let app = self.0.clone();
+		tokio::spawn(async move { axum::serve(listener, app).await });
+
+		let url = format!("ws://{addr}/api/v1/ws");
+		let error = tokio_tungstenite::connect_async(&url).await.unwrap_err();
+		assert!(
+			matches!(&error, tungstenite::Error::Http(response) if response.status() == 401),
+			"{error}"
+		);
+		let mut request = url.into_client_request().unwrap();
+		request
+			.headers_mut()
+			.insert("authorization", "Bearer api-token".parse().unwrap());
+		Socket(tokio_tungstenite::connect_async(request).await.unwrap().0)
+	}
+}
+
+async fn json_body(response: Response) -> Value {
+	let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+	serde_json::from_slice(&bytes).unwrap()
+}
+
+struct Socket(tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>);
+
+impl Socket {
+	async fn next(&mut self) -> Value {
+		let message = self.0.next().await.expect("the socket stays open").unwrap();
+		serde_json::from_str(message.to_text().unwrap()).unwrap()
+	}
+
+	/// The first message `wanted` accepts.
+	async fn until(&mut self, what: &str, wanted: impl Fn(&Value) -> bool) -> Value {
+		kio::clock::timeout(TIMEOUT, async {
+			loop {
+				let message = self.next().await;
+				if wanted(&message) {
+					return message;
+				}
+			}
+		})
+		.await
+		.unwrap_or_else(|_| panic!("no message with {what}"))
+	}
+}
+
+fn rect(width: f32) -> Value {
+	json!({"x": 0.0, "y": 0.0, "width": width, "height": 100.0})
+}
+
+/// The ids of `items`, in order.
+fn ids(items: &Value) -> Vec<u64> {
+	items
+		.as_array()
+		.unwrap()
+		.iter()
+		.map(|item| item["id"].as_u64().unwrap())
+		.collect()
+}
+
+/// Every scene's id with its items' ids.
+fn scene_ids(state: &Value) -> Vec<(u64, Vec<u64>)> {
+	let scenes = state["collection"]["scenes"].as_array().unwrap();
+	scenes
+		.iter()
+		.map(|scene| (scene["id"].as_u64().unwrap(), ids(&scene["items"])))
+		.collect()
+}
+
+#[tokio::test]
+#[ignore = "requires software Vulkan; run by just render-sw"]
+async fn item_edits_undo_and_redo_keep_ids() {
+	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), Collection::new()))
+		.await
+		.unwrap();
+	let client = Client::new(&engine);
+	let text = serde_json::to_value(Source::Text(moq_scene::Text::new("Hello"))).unwrap();
+	client.ok("PUT", "/sources/title", text).await;
+	let state = client.ok("POST", "/scenes", json!({"name": "main"})).await;
+	let scene = scene_ids(&state).last().unwrap().0;
+	let mut items = Vec::new();
+	for _ in 0..2 {
+		let item = json!({"source": "title", "rect": rect(100.0)});
+		let added = client.ok("POST", &format!("/scenes/{scene}/items"), item).await;
+		items.push(added["item_id"].as_u64().unwrap());
+	}
+	let before = client.ok("GET", "/state", Value::Null).await;
+	let kept = scene_ids(&before);
+	assert_eq!(kept.last().unwrap(), &(scene, items.clone()));
+
+	let first = |state: &Value| state["collection"]["scenes"].as_array().unwrap().last().unwrap()["items"][0].clone();
+	let edit = json!({"rect": rect(50.0), "visible": false});
+	let edited = client.ok("PATCH", &format!("/items/{}", items[0]), edit).await;
+	assert_eq!(scene_ids(&edited), kept);
+	assert_eq!(first(&edited)["rect"]["width"], 50.0);
+	assert_eq!(first(&edited)["visible"], false);
+
+	let undone = client.ok("POST", "/undo", Value::Null).await;
+	assert_eq!(scene_ids(&undone), kept);
+	assert_eq!(first(&undone), first(&before));
+
+	let redone = client.ok("POST", "/redo", Value::Null).await;
+	assert_eq!(scene_ids(&redone), kept);
+	assert_eq!(first(&redone), first(&edited));
+	engine.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires software Vulkan; run by just render-sw"]
+async fn top_items_are_created_restacked_and_deleted() {
+	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), Collection::new()))
+		.await
+		.unwrap();
+	let client = Client::new(&engine);
+	let text = serde_json::to_value(Source::Text(moq_scene::Text::new("Hello"))).unwrap();
+	client.ok("PUT", "/sources/title", text).await;
+	let item = json!({"source": "title", "rect": rect(100.0)});
+	let bottom = client.ok("POST", "/top/items", item.clone()).await["item_id"]
+		.as_u64()
+		.unwrap();
+	let added = client.ok("POST", "/top/items", item.clone()).await;
+	let above = added["item_id"].as_u64().unwrap();
+	assert_eq!(ids(&added["state"]["collection"]["top"]), [bottom, above]);
+
+	let state = client
+		.ok("PATCH", &format!("/top/items/{bottom}"), json!({"index": 1}))
+		.await;
+	assert_eq!(ids(&state["collection"]["top"]), [above, bottom]);
+	let state = client.ok("DELETE", &format!("/top/items/{above}"), Value::Null).await;
+	assert_eq!(ids(&state["collection"]["top"]), [bottom]);
+
+	// A scene's item is not a top item.
+	let scene = client.ok("POST", "/scenes", json!({"name": "main"})).await;
+	let scene = scene_ids(&scene).last().unwrap().0;
+	let added = client.ok("POST", &format!("/scenes/{scene}/items"), item).await;
+	let path = format!("/top/items/{}", added["item_id"]);
+	for (method, body) in [("PATCH", json!({"index": 0})), ("DELETE", Value::Null)] {
+		let response = client.send(method, &path, body).await;
+		assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method}");
+	}
+	engine.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires software Vulkan; run by just render-sw"]
+async fn media_sources_play_and_stop() {
+	let dir = tempfile::tempdir().unwrap();
+	let tone = include_bytes!("../../../moq-scene/src/test_data/tone.webm");
+	std::fs::write(dir.path().join("tone.webm"), tone).unwrap();
+	let mut launch = Launch::new(Gpu::new().await.unwrap(), Collection::new());
+	launch.source_dir = Some(dir.path().into());
+	let engine = Engine::start(launch).await.unwrap();
+	let client = Client::new(&engine);
+	let source = Source::Media {
+		path: "tone.webm".into(),
+		looping: true,
+		restart: false,
+	};
+	let state = client
+		.ok("PUT", "/sources/tone", serde_json::to_value(source).unwrap())
+		.await;
+	let play = state["sources"]["tone"]["playback"]["play"].as_u64().unwrap();
+
+	let state = client.ok("POST", "/sources/tone/stop", Value::Null).await;
+	let playback = &state["sources"]["tone"]["playback"];
+	assert_eq!(playback["stopped"], true);
+	assert!(playback["ended_ms_ago"].is_u64(), "{playback}");
+
+	let state = client.ok("POST", "/sources/tone/play", Value::Null).await;
+	let playback = &state["sources"]["tone"]["playback"];
+	assert_eq!(playback["stopped"], false);
+	assert_eq!(playback["play"], play + 1);
+	assert!(playback["ended_ms_ago"].is_null(), "{playback}");
+
+	let missing = client.send("POST", "/sources/missing/play", Value::Null).await;
+	assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+	engine.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires software Vulkan; run by just render-sw"]
+async fn websocket_delivers_the_state_and_source_status_changes() {
+	let origin = moq_tokio::origin::spawn();
+	let (collection, _, _) = crate::engine::tests::lifecycle_collection();
+	let mut launch = Launch::new(Gpu::new().await.unwrap(), collection);
+	launch.origin = Some(origin.consume());
+	let engine = Engine::start(launch).await.unwrap();
+	let client = Client::new(&engine);
+	let mut socket = client.socket().await;
+
+	let first = kio::clock::timeout(TIMEOUT, socket.next()).await.unwrap();
+	assert_eq!(first["type"], "state");
+	assert_eq!(first["version"], 1);
+	assert_eq!(first["collection"]["scenes"].as_array().unwrap().len(), 2);
+
+	let is = |status: &'static str| move |message: &Value| message["sources"]["guest"]["status"] == status;
+	socket.until("the guest offline", is("offline")).await;
+	let guest = origin
+		.route("guest/camera.hang", moq_net::origin::RouteOptions::hidden())
+		.unwrap();
+	let mut broadcast = guest.broadcast().clone();
+	let _catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
+	guest.announce().unwrap();
+	socket.until("the guest live", is("live")).await;
+	drop((guest, broadcast, _catalog));
+	socket.until("the guest offline again", is("offline")).await;
+
+	let edited = client.ok("PATCH", "/show", json!({"framerate": 24})).await;
+	let state = socket
+		.until("the edit", |message| message["revision"] == edited["revision"])
+		.await;
+	assert_eq!(state["type"], "state", "a revision arrives whole before its ticks");
+	assert_eq!(state["collection"], edited["collection"]);
+	engine.shutdown().await.unwrap();
+}
+
+/// A panic halfway through a fade arrives as one revision, with nothing half done before it.
+#[cfg(feature = "openh264")]
+#[tokio::test]
+#[ignore = "requires software Vulkan and the OpenH264 encoder; run by just render-sw"]
+async fn websocket_delivers_panic_mid_transition_as_one_revision() {
+	let (mut collection, _, second) = crate::engine::tests::lifecycle_collection();
+	collection.canvas = Canvas::default();
+	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), collection))
+		.await
+		.unwrap();
+	let client = Client::new(&engine);
+	let mut socket = client.socket().await;
+	client.ok("POST", "/live/start", Value::Null).await;
+	socket.until("the show live", |message| message["live"] == "live").await;
+
+	let path = format!("/scenes/{}/take", second.as_u64());
+	let taken = client.ok("POST", &path, Value::Null).await;
+	let fading = socket
+		.until("the take", |message| {
+			message["type"] == "state" && message["revision"] == taken["revision"]
+		})
+		.await;
+	assert_eq!(fading["program_scene"], second.as_u64());
+	assert_eq!(fading["collection"]["top"][0]["visible"], true);
+	for guest in ["guest", "caller"] {
+		assert_eq!(fading["sources"][guest]["heard"], true, "{guest}");
+		assert_eq!(fading["sources"][guest]["muted"], false, "{guest}");
+	}
+
+	let panicked = client.ok("POST", "/panic", Value::Null).await;
+	let before = taken["revision"].as_u64().unwrap();
+	assert_eq!(panicked["revision"], before + 1);
+	let next = socket
+		.until("the panic", |message| message["revision"].as_u64().unwrap() > before)
+		.await;
+	assert_eq!(next["type"], "state");
+	assert_eq!(next["revision"], before + 1);
+	assert_eq!(next["program_scene"], Value::Null);
+	assert_eq!(next["collection"]["top"][0]["visible"], false);
+	for guest in ["guest", "caller"] {
+		assert_eq!(next["sources"][guest]["heard"], false, "{guest}");
+		assert_eq!(next["sources"][guest]["muted"], true, "{guest}");
+	}
+	assert_eq!(next["live"], "live");
+	engine.shutdown().await.unwrap();
+}

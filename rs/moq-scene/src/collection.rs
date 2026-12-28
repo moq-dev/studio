@@ -571,6 +571,20 @@ impl PartialEq for Scene {
 pub struct SceneId(u64);
 
 impl SceneId {
+	/// The process-stable numeric identity used by control APIs.
+	pub const fn as_u64(self) -> u64 {
+		self.0
+	}
+
+	/// Reconstitute an identity received from a control API.
+	///
+	/// Callers should only use this for an identity previously returned by
+	/// [`as_u64`](Self::as_u64). Collection lookups remain the authority for
+	/// whether the scene exists.
+	pub const fn from_u64(id: u64) -> Self {
+		Self(id)
+	}
+
 	/// One no scene has had yet.
 	pub fn fresh() -> Self {
 		static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -704,6 +718,18 @@ impl PartialEq for Item {
 pub struct Id(u64);
 
 impl Id {
+	/// The process-stable numeric identity used by control APIs.
+	pub const fn as_u64(self) -> u64 {
+		self.0
+	}
+
+	/// Reconstitute an identity received from a control API.
+	///
+	/// Collection lookups remain the authority for whether the item exists.
+	pub const fn from_u64(id: u64) -> Self {
+		Self(id)
+	}
+
 	/// One no item has had yet.
 	pub fn fresh() -> Self {
 		static NEXT: AtomicU64 = AtomicU64::new(0);
