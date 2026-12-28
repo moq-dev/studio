@@ -30,6 +30,8 @@ use tower_http::cors::CorsLayer;
 use crate::engine::{Command, Engine, HealthSnapshot, LiveState, PlaybackState, Relay, SourceSnapshot, StateSnapshot};
 use crate::retry::Retry;
 
+mod guests;
+
 /// Maximum JSON mutation body accepted by the control API.
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
 /// Maximum number of simultaneous WebSocket control sessions.
@@ -167,7 +169,7 @@ fn router_with_preview(
 		.route("/live/stop", post(stop_live))
 		// Sibling quests mount their routers at these stable prefixes. The
 		// placeholder is explicit so an unsupported route cannot succeed.
-		.route("/guests/{*path}", any(unregistered_extension))
+		.merge(guests::routes())
 		.route("/destinations/{*path}", any(unregistered_extension))
 		.route("/recording/{*path}", any(unregistered_extension))
 		.layer(middleware::from_fn_with_state(state.clone(), authenticate))
@@ -723,6 +725,7 @@ pub struct ApiState {
 	pub undo: Option<String>,
 	pub redo: Option<String>,
 	pub sources: BTreeMap<String, ApiSourceState>,
+	pub guests: crate::guests::Roster,
 	pub peak_audio_levels: BTreeMap<String, f32>,
 	pub live: &'static str,
 	pub health: ApiHealth,
@@ -750,6 +753,7 @@ impl ApiState {
 			undo: snapshot.undo.clone(),
 			redo: snapshot.redo.clone(),
 			sources,
+			guests: snapshot.guests.clone(),
 			peak_audio_levels: snapshot.peak_audio_levels.clone(),
 			live: live_name(snapshot.live),
 			health: ApiHealth::from_snapshot(&snapshot.health),

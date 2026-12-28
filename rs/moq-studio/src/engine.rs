@@ -21,6 +21,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::autosave;
 
+pub mod guests;
+
 pub const AUDIO_BITRATE: moq_net::bandwidth::Rate = moq_net::bandwidth::Rate::from_kbps(128);
 const COMMAND_CAPACITY: usize = 64;
 const AUDIO_PERIOD: Duration = Duration::from_millis(10);
@@ -125,6 +127,7 @@ pub struct StateSnapshot {
 	pub undo: Option<String>,
 	pub redo: Option<String>,
 	pub sources: BTreeMap<String, SourceSnapshot>,
+	pub guests: guests::Roster,
 	pub peak_audio_levels: BTreeMap<String, f32>,
 	pub live: LiveState,
 	pub health: HealthSnapshot,
@@ -143,6 +146,7 @@ impl StateSnapshot {
 			undo: None,
 			redo: None,
 			sources: BTreeMap::new(),
+			guests: Default::default(),
 			peak_audio_levels: BTreeMap::new(),
 			live: LiveState::Off,
 			health: HealthSnapshot::default(),
@@ -177,7 +181,8 @@ pub enum Command {
 	PreviewFrame,
 	GoLive,
 	EndStream,
-	/// A bounded hand-off point for the guest, egress, and recording quests.
+	Guest(guests::Action),
+	/// A bounded hand-off point for the egress and recording quests.
 	/// Those services own their state and can add their command handling without
 	/// taking a lock on the mixer actor.
 	Extension(ExtensionCommand),
@@ -186,7 +191,6 @@ pub enum Command {
 
 #[derive(Debug)]
 pub enum ExtensionCommand {
-	Guest(bytes::Bytes),
 	Egress(bytes::Bytes),
 	Recording(bytes::Bytes),
 }
@@ -198,6 +202,7 @@ pub enum CommandResult {
 	Snapshot(Arc<StateSnapshot>),
 	Label(Option<String>, Arc<StateSnapshot>),
 	Message(String, Arc<StateSnapshot>),
+	Invite(crate::guests::Invite, Arc<StateSnapshot>),
 	PreviewFrame { size: moq_video::Size, jpeg: bytes::Bytes },
 }
 
@@ -214,6 +219,7 @@ pub struct Launch {
 	pub scene_path: Option<PathBuf>,
 	/// Existing relay subscriptions. A local origin is used when absent.
 	pub origin: Option<moq_net::origin::Consumer>,
+	pub guests: Option<crate::guests::Joining>,
 	/// Optional relay publisher. The client presents the local program origin
 	/// and is kept alive for the duration of each live session.
 	pub relay: Option<Relay>,
@@ -229,6 +235,7 @@ impl Launch {
 			collection,
 			scene_path: None,
 			origin: None,
+			guests: None,
 			relay: None,
 			source_dir: None,
 			command_capacity: COMMAND_CAPACITY,
@@ -420,9 +427,10 @@ impl Engine {
 
 fn result_snapshot(result: CommandResult) -> anyhow::Result<Arc<StateSnapshot>> {
 	match result {
-		CommandResult::Snapshot(snapshot) | CommandResult::Label(_, snapshot) | CommandResult::Message(_, snapshot) => {
-			Ok(snapshot)
-		}
+		CommandResult::Snapshot(snapshot)
+		| CommandResult::Label(_, snapshot)
+		| CommandResult::Message(_, snapshot)
+		| CommandResult::Invite(_, snapshot) => Ok(snapshot),
 		CommandResult::PreviewFrame { .. } => anyhow::bail!("the program returned a preview frame"),
 	}
 }
@@ -989,6 +997,7 @@ struct Program {
 	collection: Collection,
 	history: History,
 	sources: Sources,
+	guests: Option<guests::Guests>,
 	compositor: Compositor,
 	mixer: source::Mixer,
 	bus_rate: u32,
@@ -1058,13 +1067,15 @@ impl Program {
 	) -> anyhow::Result<Self> {
 		let Launch {
 			gpu,
-			collection,
+			mut collection,
 			scene_path,
 			origin,
+			guests,
 			source_dir,
 			relay: relay_config,
 			command_capacity: _,
 		} = launch;
+		let clock = ProgramClock::new();
 		let start = kio::clock::now();
 		let (bus, driver) = moq_audio::bus::Bus::new(Default::default())?;
 		let bus_rate = bus.config().sample_rate;
@@ -1086,6 +1097,20 @@ impl Program {
 			output: moq_video::render::output(&gpu.device),
 		};
 		let sources = Sources::new(context);
+		let initial_saved = initial_saved.filter(|bytes| {
+			String::from_utf8(bytes.clone())
+				.ok()
+				.and_then(|text| Collection::from_toml(&text).ok())
+				.is_some_and(|saved| saved == collection)
+		});
+		let guests = guests
+			.map(|joining| guests::Guests::new(joining, &sources, &clock, start))
+			.transpose()?;
+		let dirty = guests
+			.as_ref()
+			.map(|room| room.restore(&mut collection))
+			.transpose()?
+			.unwrap_or(false);
 		let mut compositor = Compositor::new(&gpu.device, &gpu.queue, collection.canvas)?;
 		compositor.fit(&collection)?;
 		let publication = local_origin
@@ -1093,7 +1118,6 @@ impl Program {
 			.context("cannot create the local program publication")?;
 		let mut broadcast = publication.broadcast().clone();
 		let publication_demand = broadcast.demand_where(|name| name != "audio");
-		let clock = ProgramClock::new();
 		let catalog = moq_mux::catalog::Producer::new(
 			&mut broadcast,
 			moq_mux::catalog::Config::default().with_clock(clock.clock().clone()),
@@ -1109,12 +1133,6 @@ impl Program {
 			.map(|scene| scene.id);
 		compositor.cut(&collection, first)?;
 		collection.validate()?;
-		let initial_saved = initial_saved.filter(|bytes| {
-			String::from_utf8(bytes.clone())
-				.ok()
-				.and_then(|text| Collection::from_toml(&text).ok())
-				.is_some_and(|saved| saved == collection)
-		});
 		let autosave = scene_path
 			.as_ref()
 			.map(|_| AutosaveWorker::new(initial_saved))
@@ -1128,6 +1146,7 @@ impl Program {
 			collection,
 			history: History::new(),
 			sources,
+			guests,
 			compositor,
 			mixer,
 			bus_rate,
@@ -1147,7 +1166,7 @@ impl Program {
 			source_tasks: Vec::new(),
 			scene_path,
 			last_requested: None,
-			dirty: false,
+			dirty,
 			output_failed: false,
 			autosave,
 			published,
@@ -1185,6 +1204,9 @@ impl Program {
 			preview_readback: None,
 		};
 		let first_visible = actor.scene_sources(first);
+		if let Some(guests) = &actor.guests {
+			actor.dirty |= guests.room.stage(&mut actor.collection, &first_visible, None);
+		}
 		actor.hear_sources(BTreeSet::new(), first_visible);
 		actor.sync_sources()?;
 		actor.publish();
@@ -1199,6 +1221,11 @@ impl Program {
 		audio_interval.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
 		while !self.shutdown && !self.stop_flag.load(Ordering::Acquire) {
 			tokio::select! {
+				event = guests::next(&mut self.guests) => {
+					if let Err(error) = self.guest_event(event) {
+						tracing::error!(%error, "cannot process room event");
+					}
+				},
 				event = self.events.recv() => if let Some(event) = event {
 					self.handle_event(event);
 				},
@@ -1246,6 +1273,7 @@ impl Program {
 		}
 		let _ = self.video_bandwidth.set(None);
 		self.relay_requested = false;
+		self.guests.take();
 		self.sources.stop();
 		for task in self.source_tasks.drain(..) {
 			task.abort();
@@ -1627,6 +1655,7 @@ impl Program {
 		let mut label = None;
 		let shutdown = matches!(command, Command::Shutdown);
 		match command {
+			Command::Guest(action) => return self.guest_command(action).map(|result| (result, false)),
 			Command::ApplyEdit(edit) => self.commit(edit)?,
 			Command::Undo => {
 				let mut history = self.history.clone();
@@ -1643,6 +1672,7 @@ impl Program {
 							|| collection.canvas == self.compositor.canvas(),
 						"end the stream before changing the canvas"
 					);
+					self.check_guests(&collection)?;
 					self.compositor.fit(&collection)?;
 					label = Some(edit.label.clone());
 					self.history = history;
@@ -1670,6 +1700,7 @@ impl Program {
 							|| collection.canvas == self.compositor.canvas(),
 						"end the stream before changing the canvas"
 					);
+					self.check_guests(&collection)?;
 					self.compositor.fit(&collection)?;
 					label = Some(edit.label.clone());
 					self.history = history;
@@ -1789,7 +1820,6 @@ impl Program {
 			Command::GoLive | Command::EndStream => unreachable!("handled by Program::handle"),
 			Command::Extension(extension) => {
 				let owner = match extension {
-					ExtensionCommand::Guest(_) => "guest",
 					ExtensionCommand::Egress(_) => "egress",
 					ExtensionCommand::Recording(_) => "recording",
 				};
@@ -1896,6 +1926,7 @@ impl Program {
 		);
 		// Fit the candidate before publishing it. An invalid canvas must leave
 		// collection, history, compositor, and autosave unchanged.
+		self.check_guests(&next)?;
 		self.compositor.fit(&next)?;
 		self.collection = next;
 		self.history.record(edit, None);
@@ -1920,6 +1951,9 @@ impl Program {
 			self.source_tasks.push(tokio::spawn(async move { driver.run().await }));
 		}
 		self.sources.set_on_program(&self.visible_sources());
+		if let Some(guests) = &mut self.guests {
+			guests.sync(&self.collection, &self.sources);
+		}
 		Ok(())
 	}
 
@@ -2194,7 +2228,19 @@ impl Program {
 			.entries()
 			.nth(self.history.position())
 			.map(|entry| entry.label.clone());
+		let guests = self
+			.guests
+			.as_ref()
+			.map(|room| room.publish(self.live, self._publication.broadcast()))
+			.unwrap_or_default();
+		// A change in renewal health also reaches WebSocket readers as a full state.
+		let previous = self.published.borrow();
+		if self.revision == previous.revision && guests != previous.guests {
+			self.revision = self.revision.wrapping_add(1);
+		}
+		drop(previous);
 		let snapshot = Arc::new(StateSnapshot {
+			guests,
 			revision: self.revision,
 			collection: Arc::new(self.collection.clone()),
 			program_scene: self.compositor.program_scene(),

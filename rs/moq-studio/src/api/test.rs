@@ -738,3 +738,6 @@ async fn websocket_delivers_panic_mid_transition_as_one_revision() {
 	assert_eq!(next["live"], "live");
 	engine.shutdown().await.unwrap();
 }
+
+#[cfg(feature = "openh264")]
+mod room;

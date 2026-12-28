@@ -25,3 +25,6 @@ result
 # The join page's dependencies and build.
 node_modules
 dist
+
+# Per-show private guest room keys and revocations.
+.moq-studio/

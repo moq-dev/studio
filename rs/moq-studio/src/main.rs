@@ -21,7 +21,7 @@ mod uplink;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
 	let _ = tracing_subscriber::fmt().with_target(false).try_init();
-	let args = Args::parse(std::env::args_os().skip(1))?;
+	let mut args = Args::parse(std::env::args_os().skip(1))?;
 	if args.help {
 		Args::print_help();
 		return Ok(());
@@ -45,9 +45,18 @@ async fn main() -> anyhow::Result<()> {
 		);
 	}
 	moq_tokio::crypto::install_default();
+	args.guests
+		.prepare(args.relay.as_ref(), args.scene.as_deref(), config.web_dir.as_deref())?;
+	let joining = guests::Joining::connect(
+		&args.guests,
+		args.relay.as_ref(),
+		&Default::default(),
+		Default::default(),
+	)?;
 	let gpu = engine::Gpu::new().await?;
 	let mut launch = engine::Launch::new(gpu, collection);
 	launch.scene_path = args.scene;
+	launch.guests = joining;
 	let mut source_relay = None;
 	if let Some(url) = args.relay {
 		let client = moq_tokio::connect::Config::default().init(Default::default())?;
@@ -102,6 +111,7 @@ fn relay_target(url: &url::Url) -> url::Url {
 
 struct Args {
 	api: api::ApiConfig,
+	guests: guests::Config,
 	scene: Option<std::path::PathBuf>,
 	relay: Option<url::Url>,
 	preview_relay: Option<url::Url>,
@@ -112,6 +122,7 @@ impl Args {
 	fn parse(values: impl Iterator<Item = std::ffi::OsString>) -> anyhow::Result<Self> {
 		let mut args = Self {
 			api: api::ApiConfig::default(),
+			guests: Default::default(),
 			scene: None,
 			relay: None,
 			preview_relay: None,
@@ -130,6 +141,12 @@ impl Args {
 				"--allow-insecure-http" => args.api.allow_insecure_http = true,
 				"--cors-origin" => args.api.cors_origin = Some(Self::next_value(&mut values, "--cors-origin")?),
 				"--web-dir" => args.api.web_dir = Some(Self::next_value(&mut values, "--web-dir")?.into()),
+				"--room" => args.guests.room = Some(Self::next_value(&mut values, "--room")?),
+				"--room-key" => args.guests.room_key = Some(Self::next_value(&mut values, "--room-key")?.into()),
+				"--join-page" => args.guests.join_page = Some(Self::next_value(&mut values, "--join-page")?.parse()?),
+				"--guest-expiry" => {
+					args.guests.guest_expiry = Some(Self::next_value(&mut values, "--guest-expiry")?.parse()?)
+				}
 				"--relay" => args.relay = Some(Self::next_value(&mut values, "--relay")?.parse()?),
 				"--preview-relay" => {
 					args.preview_relay = Some(Self::next_value(&mut values, "--preview-relay")?.parse()?)
@@ -155,7 +172,7 @@ impl Args {
 
 	fn print_help() {
 		println!(
-			"moq-studio [OPTIONS] [SCENE]\n\nOptions:\n  --listen ADDR\n  --api-token TOKEN (or MOQ_STUDIO_TOKEN)\n  --preview-token TOKEN\n  --relay URL\n  --preview-relay URL\n  --tls-cert PEM --tls-key PEM\n  --allow-insecure-http\n  --cors-origin ORIGIN\n  --web-dir DIR\n  --scene FILE\n  -h, --help"
+			"moq-studio [OPTIONS] [SCENE]\n\nOptions:\n  --listen ADDR\n  --api-token TOKEN (or MOQ_STUDIO_TOKEN)\n  --preview-token TOKEN\n  --relay URL\n  --room PATH [--room-key FILE]\n  --join-page URL (default https://join.studio.moq.dev/)\n  --guest-expiry DURATION (default 4h, minimum 1m)\n  --preview-relay URL\n  --tls-cert PEM --tls-key PEM\n  --allow-insecure-http\n  --cors-origin ORIGIN\n  --web-dir DIR\n  --scene FILE\n  -h, --help"
 		);
 	}
 }

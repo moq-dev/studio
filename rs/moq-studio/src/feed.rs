@@ -27,6 +27,8 @@ use moq_scene::source::Sources;
 use crate::guests::{PROGRAM, Room};
 use crate::mix;
 
+mod video;
+
 /// A guest's return audio: speech and the show's sound, for following along,
 /// not for broadcast.
 const BITRATE: moq_net::bandwidth::Rate = moq_net::bandwidth::Rate::from_kbps(64);
@@ -67,25 +69,12 @@ impl Feeds {
 		clock: moq_mux::Clock,
 		epoch: Duration,
 	) -> anyhow::Result<Self> {
-		let route = origin
-			.claim(PROGRAM, Default::default())
-			.context("cannot serve the program in the room")?;
-		let served = program.clone();
-		let serving = tokio::spawn(async move {
-			while let Some(request) = route.requested().await {
-				let on_air = served.borrow().clone();
-				// The route claims everything beneath it too, which holds nothing,
-				// and off air the program is nowhere.
-				match on_air {
-					Some(program) if request.path().as_str() == PROGRAM => request.serve(program),
-					_ => request.reject(moq_net::Error::Stream(moq_net::StreamError::NotFound)),
-				}
-			}
-		});
+		let (listed, video) = tokio::sync::watch::channel(None);
+		let serving = tokio::spawn(video::serve(origin.clone(), program, clock.clone(), listed));
 		Ok(Self {
 			room,
 			origin,
-			program,
+			program: video,
 			clock,
 			epoch,
 			feeds: BTreeMap::new(),
@@ -505,7 +494,7 @@ mod tests {
 	#[tokio::test(flavor = "multi_thread")]
 	async fn a_guest_reads_only_their_own_feed_through_a_relay() {
 		let relay = Relay::start().await;
-		let room = relay.room();
+		let (room, _renewal) = relay.room();
 		let origin = room.origin().unwrap().clone();
 		let (mut feeds, _program) = feeds(&room, &origin);
 		let (bus, driver) = Bus::new(Default::default()).unwrap();

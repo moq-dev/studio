@@ -94,5 +94,4 @@ Implementation steps:
 
 ## Required
 
-- [Wire MoQ guest rooms and per-guest mix-minus return feeds](/quest/m0/mixer/guests-and-mix-minus.md) - provides `/api/v1/guests/*` and guest roster state
 - [Wire moq-egress (RTMP/WHIP with AAC) and single-program fMP4 recording](/quest/m0/mixer/egress-and-recording.md) - provides `/api/v1/destinations/*` and `/api/v1/recording/*`

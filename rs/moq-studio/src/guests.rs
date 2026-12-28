@@ -100,7 +100,7 @@ fn guest(path: &Path) -> Option<(Path, Kind)> {
 #[usage(unknown_flags = "error", args_override_self = false)]
 pub struct Config {
 	/// The room guests join: a path under the relay's URL, which the studio's
-	/// own connection must be allowed to subscribe to. Needs `--room-key`.
+	/// own connection must be allowed to subscribe to.
 	#[usage(long)]
 	pub room: Option<String>,
 
@@ -127,6 +127,92 @@ pub struct Config {
 pub const DEFAULT_EXPIRY: Duration = Duration::from_secs(4 * 3600);
 
 impl Config {
+	/// A room without an explicit key belongs to the show. Never generate a
+	/// replacement for a mistyped --room-key or an unreadable existing key.
+	pub fn prepare(
+		&mut self,
+		relay: Option<&Url>,
+		scene: Option<&StdPath>,
+		web: Option<&StdPath>,
+	) -> anyhow::Result<()> {
+		let Some(room) = &self.room else {
+			anyhow::ensure!(
+				self.room_key.is_none() && self.join_page.is_none() && self.guest_expiry.is_none(),
+				"guest settings require --room"
+			);
+			return Ok(());
+		};
+		let relay = relay.context("--room requires --relay")?;
+		let web = web
+			.map(StdPath::canonicalize)
+			.transpose()
+			.context("opening --web-dir")?;
+		if let Some(key) = &self.room_key {
+			if let Some(web) = web {
+				anyhow::ensure!(
+					!key.canonicalize()?.starts_with(web),
+					"keep --room-key outside --web-dir"
+				);
+			}
+			return Ok(());
+		}
+		let mut dir = scene
+			.and_then(StdPath::parent)
+			.unwrap_or(StdPath::new("."))
+			.join(".moq-studio");
+		if let Some(file) = scene.and_then(StdPath::file_name) {
+			dir.push(file);
+		}
+		let mut builder = std::fs::DirBuilder::new();
+		builder.recursive(true);
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::DirBuilderExt;
+			builder.mode(0o700);
+		}
+		builder.create(&dir)?;
+		if let Some(web) = web {
+			anyhow::ensure!(
+				!dir.canonicalize()?.starts_with(web),
+				"keep room state outside --web-dir"
+			);
+		}
+		let path = dir.join("room.jwk");
+		if !path.try_exists()? {
+			let root = Path::new(relay.path().trim_matches('/'))?.join(&Path::new(room)?)?;
+			let scope = moq_auth::Scope::new(root.as_str(), moq_auth::Prefix::all(), moq_auth::Prefix::all());
+			let key = moq_auth::Key::generate(moq_auth::Algorithm::ES256, Some(moq_auth::KeyId::random()))?
+				.with_scope(scope)?;
+			// Validate the whole configuration before committing the new key.
+			Room::new(relay, room, key.clone(), self.page(), self.expiry())?;
+			let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+			file.write_all(key.to_base64()?.as_bytes())?;
+			file.as_file().sync_all()?;
+			file.persist_noclobber(&path)?;
+			#[cfg(unix)]
+			std::fs::File::open(&dir)?.sync_all()?;
+		}
+		let key = moq_auth::Key::from_file(&path)?;
+		let kid = key.kid.as_ref().context("generated room key has no ID")?.encode();
+		let public = dir.join("public");
+		std::fs::create_dir_all(&public)?;
+		let verify = public.join(format!("{kid}.jwk"));
+		crate::autosave::write_new(&verify, &key.public()?.to_base64()?)?;
+		tracing::info!(path = %verify.display(), "trust this public room key on the relay's auth server");
+		self.room_key = Some(path);
+		Ok(())
+	}
+
+	fn page(&self) -> Url {
+		self.join_page
+			.clone()
+			.unwrap_or_else(|| Url::parse(JOIN_PAGE).expect("default join page"))
+	}
+
+	fn expiry(&self) -> Duration {
+		self.guest_expiry.map_or(DEFAULT_EXPIRY, Duration::from)
+	}
+
 	/// The path of the room these settings name, as [`Room::path`] gives it,
 	/// whether or not its key loads.
 	pub fn path(&self) -> Option<Path> {
@@ -142,14 +228,11 @@ impl Config {
 			(Some(room), Some(key), _) => (room, key),
 			_ => anyhow::bail!("guests need both a room and a room key"),
 		};
-		let page = self
-			.join_page
-			.clone()
-			.unwrap_or_else(|| Url::parse(JOIN_PAGE).expect("the default join page is a URL"));
+		let page = self.page();
 		let connect = connect.context("guests need a relay address")?;
 		let removals = key.with_extension("guests.toml");
 		let key = moq_auth::Key::from_file(key).with_context(|| format!("reading the room key {}", key.display()))?;
-		let expiry = self.guest_expiry.map_or(DEFAULT_EXPIRY, Duration::from);
+		let expiry = self.expiry();
 		let room = Room::new(connect, room, key, page, expiry)?;
 		Ok(Some(room.remember(removals)?))
 	}
@@ -178,60 +261,6 @@ fn carry_removal_file(from: &StdPath, to: &StdPath) -> anyhow::Result<()> {
 	}
 }
 
-/// Generate and exclusively persist a scoped ES256 room key under `data`.
-pub fn generate_room_key_at(data: &StdPath, room: &str, relay: &Url) -> anyhow::Result<PathBuf> {
-	let room_path = Path::new(room).context("invalid room")?;
-	anyhow::ensure!(!room_path.is_empty(), "the room needs a path");
-	let keys = data.join("keys");
-	std::fs::create_dir_all(&keys).with_context(|| format!("creating {}", keys.display()))?;
-	#[cfg(unix)]
-	{
-		use std::os::unix::fs::PermissionsExt;
-		std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700))?;
-	}
-	let stem = room
-		.chars()
-		.map(|c| {
-			if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
-				c
-			} else {
-				'_'
-			}
-		})
-		.collect::<String>();
-	let base = Path::new(relay.path().trim_matches('/')).context("the relay path is too long")?;
-	let root = base.join(&room_path).context("the room path is too long")?;
-	for _ in 0..8 {
-		let scope = moq_auth::Scope::new(root.as_str(), moq_auth::Prefix::all(), moq_auth::Prefix::all());
-		let key =
-			moq_auth::Key::generate(moq_auth::Algorithm::ES256, Some(moq_auth::KeyId::random()))?.with_scope(scope)?;
-		let encoded = key.to_base64()?;
-		let path = keys.join(format!(
-			"{stem}-{}.jwk",
-			&key.kid.as_ref().expect("generated key ID").encode()[..8]
-		));
-		let mut options = std::fs::OpenOptions::new();
-		options.write(true).create_new(true);
-		#[cfg(unix)]
-		{
-			use std::os::unix::fs::OpenOptionsExt;
-			options.mode(0o600);
-		}
-		match options.open(&path) {
-			Ok(mut file) => {
-				file.write_all(encoded.as_bytes())?;
-				file.sync_all()?;
-				#[cfg(unix)]
-				std::fs::File::open(&keys)?.sync_all()?;
-				return Ok(path);
-			}
-			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-			Err(err) => return Err(err).with_context(|| format!("creating {}", path.display())),
-		}
-	}
-	anyhow::bail!("could not create a unique room key")
-}
-
 /// The guests' file beside the room key, `room.guests.toml` for `room.jwk`.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -239,7 +268,8 @@ struct Removals {
 	/// The guests whose tokens are not renewed until the host makes them a new link.
 	#[serde(default)]
 	removed: BTreeSet<String>,
-	/// Each guest's [`Participant::generation`], when not zero.
+	/// Every invited identity, including generation zero. A restart must
+	/// recognize them without trusting arbitrary announcements on the relay.
 	#[serde(default)]
 	generation: BTreeMap<String, u64>,
 }
@@ -260,11 +290,6 @@ pub struct Room {
 	removals: Option<PathBuf>,
 	/// Whether the studio is leaving the room, which changes its guests no more.
 	left: AtomicBool,
-	/// Bumped when who is renewed changes, which wakes the renewals and the
-	/// return feeds.
-	changed: tokio::sync::watch::Sender<()>,
-	/// The session publishing the renewals, once it dials.
-	session: OnceLock<moq_tokio::connection::Monitor>,
 	/// What that session publishes, once it dials.
 	origin: OnceLock<moq_net::origin::Producer>,
 }
@@ -272,8 +297,8 @@ pub struct Room {
 /// One guest the studio knows of.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Participant {
-	/// The newest link the host made for this guest this session, if any.
-	pub invite: Option<Invite>,
+	/// The producer has issued an invite for this generation.
+	pub invited: bool,
 	/// Whether the guest's camera broadcast is announced.
 	pub camera: bool,
 	/// Whether the guest's screen broadcast is announced.
@@ -333,7 +358,7 @@ impl Room {
 		);
 		let path = Path::new(room).with_context(|| format!("invalid room `{room}`"))?;
 		anyhow::ensure!(!path.is_empty(), "the room needs a path");
-		let base = Path::new(connect.path().trim_matches('/')).context("invalid --connect path")?;
+		let base = Path::new(connect.path().trim_matches('/')).context("invalid --relay path")?;
 		let root = base.join(&path).context("the room path is too long")?;
 
 		// Only the relay and the room: never the studio's own `?jwt=`.
@@ -350,6 +375,10 @@ impl Room {
 			"the room `{room}` changes when written in a URL; use only letters, digits, and `-_.~`"
 		);
 
+		anyhow::ensure!(
+			key.algorithm == moq_auth::Algorithm::ES256,
+			"the room key must use ES256"
+		);
 		check_scope(&key, &root)?;
 		let room = Self {
 			path,
@@ -361,8 +390,6 @@ impl Room {
 			participants: Mutex::default(),
 			removals: None,
 			left: AtomicBool::new(false),
-			changed: Default::default(),
-			session: Default::default(),
 			origin: Default::default(),
 		};
 		// Sign once now, so a key that cannot sign for guests or for the studio's
@@ -385,7 +412,9 @@ impl Room {
 			participants.entry(identity).or_default().removed = true;
 		}
 		for (identity, generation) in removals.generation {
-			participants.entry(identity).or_default().generation = generation;
+			let participant = participants.entry(identity).or_default();
+			participant.generation = generation;
+			participant.invited = !participant.removed;
 		}
 		self.removals = Some(path);
 		Ok(self)
@@ -408,12 +437,18 @@ impl Room {
 	) -> anyhow::Result<()> {
 		// The caller holds `participants`, which `leave` waits on.
 		anyhow::ensure!(!self.left.load(Ordering::SeqCst), LEFT);
-		let participant = participants.entry(identity.to_string()).or_default();
-		let before = participant.clone();
-		change(participant);
+		let before = participants.get(identity).cloned();
+		change(participants.entry(identity.to_string()).or_default());
 		let saved = self.save_removals(participants);
 		if saved.is_err() {
-			participants.insert(identity.to_string(), before);
+			match before {
+				Some(before) => {
+					participants.insert(identity.to_string(), before);
+				}
+				None => {
+					participants.remove(identity);
+				}
+			}
 		}
 		saved
 	}
@@ -424,7 +459,7 @@ impl Room {
 		let removed = participants.iter().filter(|(_, participant)| participant.removed);
 		let generation = participants
 			.iter()
-			.filter(|(_, participant)| participant.generation > 0);
+			.filter(|(_, participant)| participant.invited || participant.removed);
 		let removals = Removals {
 			removed: removed.map(|(identity, _)| identity.clone()).collect(),
 			generation: generation
@@ -501,20 +536,22 @@ impl Room {
 		let removed = participants.get(name).is_some_and(|participant| participant.removed);
 		let generation = participants.get(name).map_or(0, |participant| participant.generation);
 		// Refused before anything changes, as a name that cannot be a guest.
-		let (token, expires) = self.sign(name, generation + u64::from(removed))?;
+		let generation = generation
+			.checked_add(u64::from(removed))
+			.context("guest generation exhausted")?;
+		let (token, expires) = self.sign(name, generation)?;
 		// A new link lets a removed guest back in, under a new generation, so a
 		// token from before the removal cannot read the renewals.
-		if removed {
+		if !participants.get(name).is_some_and(|participant| participant.invited) {
 			self.change(&mut participants, name, |participant| {
+				participant.invited = true;
 				participant.removed = false;
-				participant.generation += 1;
+				participant.generation = generation;
 			})?;
 		}
-		let link = self.link(name, &token, generation + u64::from(removed));
+		let link = self.link(name, &token, generation);
 		let invite = Invite { link, expires };
-		participants.entry(name.to_string()).or_default().invite = Some(invite.clone());
 		drop(participants);
-		self.changed.send_replace(());
 		Ok(invite)
 	}
 
@@ -540,10 +577,12 @@ impl Room {
 			.get(identity)
 			.is_some_and(|participant| participant.removed)
 		{
-			self.change(&mut participants, identity, |participant| participant.removed = true)?;
+			self.change(&mut participants, identity, |participant| {
+				participant.removed = true;
+				participant.invited = false;
+			})?;
 		}
 		drop(participants);
-		self.changed.send_replace(());
 		Ok(())
 	}
 
@@ -557,43 +596,9 @@ impl Room {
 		Ok(Path::new(&format!("{RETURN}/{identity}/{generation}"))?)
 	}
 
-	/// A receiver that sees each change to who is renewed.
-	pub fn changes(&self) -> tokio::sync::watch::Receiver<()> {
-		self.changed.subscribe()
-	}
-
 	/// What the studio's session in the room publishes, once it dials.
 	pub fn origin(&self) -> Option<&moq_net::origin::Producer> {
 		self.origin.get()
-	}
-
-	/// Why the session publishing guests' renewed tokens is not connected, if it
-	/// is not.
-	pub fn renewal_failure(&self) -> Option<String> {
-		use moq_tokio::connection::Phase;
-		let failure = match self.session.get()?.state().phase {
-			Phase::Connecting { failure, .. } | Phase::Disconnected { failure, .. } | Phase::Closed { failure, .. } => {
-				failure?
-			}
-			_ => return None,
-		};
-		Some(format!("{:#}", anyhow::Error::from(failure)))
-	}
-
-	/// Add the relay setting needed when the renewal session cannot negotiate the
-	/// protocol that carries guest token updates.
-	pub fn actionable_renewal_failure(&self) -> Option<String> {
-		let failure = self.renewal_failure()?;
-		Some(explain_renewal_failure(failure))
-	}
-
-	/// Whether the session publishing guests' renewed tokens stopped for good,
-	/// such as on a first dial that failed, which is never retried.
-	pub fn renewal_failed(&self) -> bool {
-		use moq_tokio::connection::Phase;
-		self.session
-			.get()
-			.is_some_and(|session| matches!(session.state().phase, Phase::Closed { failure: Some(_), .. }))
 	}
 
 	/// A token for `identity`, and when it expires. It publishes under
@@ -634,9 +639,14 @@ impl Room {
 		// expiring rounded up, so a renewal every half expiry always comes first.
 		let now = kio::clock::wall().saturating_duration_since(kio::clock::Wall::UNIX_EPOCH);
 		let issued = kio::clock::Wall::UNIX_EPOCH + Duration::from_secs(now.as_secs());
-		let end = now + self.expiry;
-		let expires =
-			kio::clock::Wall::UNIX_EPOCH + Duration::from_secs(end.as_secs() + u64::from(end.subsec_nanos() > 0));
+		let end = now.checked_add(self.expiry).context("guest expiry is too long")?;
+		let seconds = end
+			.as_secs()
+			.checked_add(u64::from(end.subsec_nanos() > 0))
+			.context("guest expiry is too long")?;
+		let expires = kio::clock::Wall::UNIX_EPOCH
+			.checked_add(Duration::from_secs(seconds))
+			.context("guest expiry is too long")?;
 		let token = self.key.sign(&claims.with_issued(issued).with_expires(expires))?;
 		Ok((token, expires))
 	}
@@ -648,6 +658,12 @@ impl Room {
 		renewed
 			.map(|(identity, participant)| (identity.clone(), participant.generation))
 			.collect()
+	}
+
+	/// A relay announcement alone cannot allocate decoders, mint credentials
+	/// or start an encoder. Only a producer can authorize a guest name.
+	pub fn expects(&self, path: &Path) -> bool {
+		guest(path).is_some_and(|(identity, _)| self.participants.lock().unwrap().contains_key(identity.as_str()))
 	}
 
 	/// Record that the broadcast at `path` in the room went online or offline,
@@ -681,7 +697,6 @@ impl Room {
 			Kind::Screen => participant.screen = online,
 		}
 		drop(participants);
-		self.changed.send_replace(());
 		if !online || existing {
 			return None;
 		}
@@ -694,6 +709,55 @@ impl Room {
 			history.unused_name(collection, &base),
 			Source::Broadcast { path: source },
 		))
+	}
+
+	/// Clear off-air audio from a previous run or invite. A brief reconnect
+	/// has no such reset. Neither a live strip nor the producer's mute changes.
+	pub fn stage(&self, collection: &mut Collection, program: &BTreeSet<String>, invite: Option<&str>) -> bool {
+		let participants = self.participants.lock().unwrap();
+		let mut changed = false;
+		for (name, audio) in &mut collection.audio {
+			if !audio.heard || program.contains(name) {
+				continue;
+			}
+			let Some((identity, kind)) = collection.sources.get(name).and_then(|source| self.guest_of(source)) else {
+				continue;
+			};
+			if invite.is_some_and(|invited| invited != identity.as_str()) {
+				continue;
+			}
+			if participants
+				.get(identity.as_str())
+				.is_some_and(|participant| match kind {
+					Kind::Camera => participant.camera,
+					Kind::Screen => participant.screen,
+				}) {
+				continue;
+			}
+			audio.heard = false;
+			changed = true;
+		}
+		changed
+	}
+
+	pub fn check_revoked(&self, collection: &Collection) -> anyhow::Result<()> {
+		let participants = self.participants.lock().unwrap();
+		let revoked = |source: &Source| {
+			self.guest_of(source)
+				.is_some_and(|(identity, _)| participants.get(identity.as_str()).is_some_and(|guest| guest.removed))
+		};
+		for (name, source) in &collection.sources {
+			if revoked(source) {
+				anyhow::ensure!(
+					!collection.audio.get(name).is_some_and(|audio| audio.heard)
+						&& !collection
+							.layers()
+							.any(|(_, items)| items.iter().any(|item| item.source == *name)),
+					"invite the removed guest again before placing or hearing this source"
+				);
+			}
+		}
+		Ok(())
 	}
 
 	/// Remove this guest from every layer and clear their program audio
@@ -834,7 +898,8 @@ fn check_scope(key: &moq_auth::Key, room: &Path) -> anyhow::Result<()> {
 /// A room with its session for renewing guest tokens.
 pub struct Joining {
 	pub(crate) room: Arc<Room>,
-	pub(crate) renewal: Option<Renewal>,
+	pub(crate) renewal: Renewal,
+	pub(crate) runtime: tokio::runtime::Handle,
 }
 
 impl Joining {
@@ -853,25 +918,37 @@ impl Joining {
 		let renewal = Renewal::connect(room.clone(), client, quic)?;
 		Ok(Some(Self {
 			room,
-			renewal: Some(renewal),
+			renewal,
+			runtime: tokio::runtime::Handle::current(),
 		}))
 	}
-
-	/// `room` with no session in it, so no guest is renewed or fed.
-	#[cfg(test)]
-	pub fn offline(room: Room) -> Self {
-		Self {
-			room: Arc::new(room),
-			renewal: None,
-		}
-	}
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Guest {
+	pub generation: u64,
+	pub invited: bool,
+	pub camera: bool,
+	pub screen: bool,
+	pub removed: bool,
+	pub renewal: &'static str,
+}
+
+pub type Roster = BTreeMap<String, Guest>;
 
 /// The studio's own session in the room, which publishes each renewed guest's
 /// tokens, and renews its own.
 pub struct Renewal {
 	renewals: Renewals,
-	connection: moq_tokio::Connecting,
+	timer: kio::clock::Interval,
+	connection: tokio::sync::watch::Receiver<moq_tokio::Connecting>,
+	redial: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Renewal {
+	fn drop(&mut self) {
+		self.redial.abort();
+	}
 }
 
 impl Renewal {
@@ -894,44 +971,127 @@ impl Renewal {
 		client.tls.cert = None;
 		client.tls.key = None;
 		client.tls.identity = None;
-		let (token, _) = room.sign_session()?;
 		client.version = vec![LITE_07.parse().map_err(anyhow::Error::msg)?];
+		let origin = moq_tokio::origin::spawn();
 		let client = client
 			.init(quic)
 			.context("cannot set up the studio's session in the room")?
-			.with_credentials(vec![token.try_into()?]);
-		let origin = moq_tokio::origin::spawn();
-		let connection = client.with_publisher(&origin).connect(room.url.clone());
-		let endpoint = room.url.origin().ascii_serialization();
-		crate::health::report_failed_dial("joining the guests' room", endpoint, connection.monitor());
-		let _ = room.session.set(connection.monitor());
+			.with_publisher(&origin);
+		let (tx, connection) = tokio::sync::watch::channel(Self::dial(&room, &client)?);
+		let redial = tokio::spawn(Self::follow(room.clone(), client, tx));
 		let _ = room.origin.set(origin.clone());
+		let period = room.expiry / 2;
+		let mut timer = kio::clock::interval_at(kio::clock::now().saturating_add(period), period);
+		timer.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
 		let renewals = Renewals::new(room, origin);
-		Ok(Self { renewals, connection })
+		Ok(Self {
+			renewals,
+			connection,
+			redial,
+			timer,
+		})
 	}
 
-	/// Publish a token to each guest as they join, and renew every token, the
-	/// session's own included, every half `--guest-expiry`, until the engine
-	/// leaves the room.
-	pub async fn run(mut self) {
-		let room = self.renewals.room.clone();
-		let period = room.expiry / 2;
-		let mut renew = kio::clock::interval_at(kio::clock::now().saturating_add(period), period);
-		let mut changes = room.changes();
+	fn dial(room: &Room, client: &moq_tokio::Client) -> anyhow::Result<moq_tokio::Connecting> {
+		let (token, _) = room.sign_session()?;
+		Ok(client
+			.clone()
+			.with_credentials(vec![token.try_into()?])
+			.connect(room.url.clone()))
+	}
+
+	/// Established sessions handle their own reconnects. A failed first
+	/// dial (e.g. before the auth server trusts a generated key) is terminal.
+	/// Keep the origin and its routes, but sign anew on each fresh dial.
+	async fn follow(room: Arc<Room>, client: moq_tokio::Client, tx: tokio::sync::watch::Sender<moq_tokio::Connecting>) {
+		let mut retry = crate::retry::Retry::default();
 		loop {
-			self.renewals.sync();
-			tokio::select! {
-				_ = renew.tick() => {
-					match room.sign_session().and_then(|(token, _)| Ok(token.try_into()?)) {
-						Ok(token) => self.connection.tokens().set(vec![token]),
-						Err(err) => tracing::error!(error = format!("{err:#}"), "cannot renew the studio's session in the room"),
-					}
-					self.renewals.renew();
+			let started = kio::clock::now();
+			let connecting = tx.borrow().clone();
+			let result = match connecting.await {
+				Ok(connection) => connection.closed().await,
+				Err(error) => Err(error),
+			};
+			let reason = result.err().map_or_else(
+				|| "closed by relay".into(),
+				|error| explain_renewal_failure(error.to_string()),
+			);
+			tracing::warn!(reason = %crate::api::redact_text(&reason), "guest room unavailable, redialing");
+			retry.wait(started).await;
+			match Self::dial(&room, &client) {
+				Ok(next) => {
+					drop(tx.send_replace(next));
 				}
-				// The room outlives this loop, so its changes never end.
-				_ = changes.changed() => {}
+				Err(error) => {
+					tracing::error!(%error, "cannot sign the room session");
+					return;
+				}
 			}
 		}
+	}
+
+	/// No JWT, signing material, or invite URL enters a state snapshot.
+	pub fn roster(&self) -> Roster {
+		use moq_tokio::connection::Phase;
+		let phase = self.connection.borrow().monitor().state().phase;
+		let participants = self.renewals.room.participants.lock().unwrap();
+		participants
+			.iter()
+			.map(|(name, participant)| {
+				let renewal = if participant.removed {
+					"revoked"
+				} else {
+					match phase {
+						Phase::Connected { .. } | Phase::Migrating { .. } => {
+							if !participant.camera {
+								"idle"
+							} else if self.renewals.tracks.get(name).is_some_and(|track| track.healthy) {
+								"active"
+							} else {
+								"failed"
+							}
+						}
+						Phase::Connecting { failure: None, .. } => "connecting",
+						_ => "failed",
+					}
+				};
+				(
+					name.clone(),
+					Guest {
+						generation: participant.generation,
+						invited: participant.invited,
+						camera: participant.camera,
+						screen: participant.screen,
+						removed: participant.removed,
+						renewal,
+					},
+				)
+			})
+			.collect()
+	}
+
+	pub fn sync(&mut self) {
+		self.renewals.sync();
+	}
+
+	pub async fn tick(&mut self) {
+		self.timer.tick().await;
+	}
+
+	pub fn renew(&mut self) {
+		match self
+			.renewals
+			.room
+			.sign_session()
+			.and_then(|(token, _)| Ok(token.try_into()?))
+		{
+			Ok(token) => self.connection.borrow().tokens().set(vec![token]),
+			Err(err) => tracing::error!(
+				error = format!("{err:#}"),
+				"cannot renew the studio's session in the room"
+			),
+		}
+		self.renewals.renew();
 	}
 }
 
@@ -966,6 +1126,7 @@ struct Renewals {
 
 /// One guest's token track, ended when dropped.
 struct Renewed {
+	healthy: bool,
 	generation: u64,
 	publication: moq_net::origin::Route,
 	track: moq_net::track::Producer,
@@ -1019,6 +1180,7 @@ impl Renewals {
 			.create_track(TOKEN_TRACK, None)
 			.ok_or(moq_net::Error::Duplicate)?;
 		let mut renewed = Renewed {
+			healthy: true,
 			generation,
 			publication,
 			track,
@@ -1033,7 +1195,9 @@ impl Renewals {
 	fn renew(&mut self) {
 		let mut tracks = std::mem::take(&mut self.tracks);
 		for (identity, renewed) in &mut tracks {
-			if let Err(err) = self.write(identity, renewed) {
+			let result = self.write(identity, renewed);
+			renewed.healthy = result.is_ok();
+			if let Err(err) = result {
 				tracing::error!(%identity, error = format!("{err:#}"), "cannot renew a guest's token");
 			}
 		}
@@ -1084,10 +1248,19 @@ pub(crate) mod tests {
 	fn generated_room_keys_are_scoped_private_and_never_overwrite_another_show() {
 		let dir = tempfile::tempdir().unwrap();
 		let relay = Url::parse("https://relay.example/show").unwrap();
-		let first = generate_room_key_at(dir.path(), "guests", &relay).unwrap();
-		let second = generate_room_key_at(dir.path(), "guests", &relay).unwrap();
+		let generated = |show: &str, relay: &Url| {
+			let mut config = Config {
+				room: Some("guests".into()),
+				..Default::default()
+			};
+			config.prepare(Some(relay), Some(&dir.path().join(show)), None).unwrap();
+			config.room_key.unwrap()
+		};
+		let first = generated("one.toml", &relay);
+		let second = generated("two.toml", &relay);
 		assert_ne!(first, second);
-		assert_eq!(first.parent(), Some(dir.path().join("keys").as_path()));
+		let before = std::fs::read(&first).unwrap();
+		assert_eq!(std::fs::read(generated("one.toml", &relay)).unwrap(), before);
 		let key = moq_auth::Key::from_file(&first).unwrap();
 		assert_eq!(key.algorithm, moq_auth::Algorithm::ES256);
 		let root = Path::new("show/guests").unwrap();
@@ -1104,7 +1277,7 @@ pub(crate) mod tests {
 			);
 		}
 		let root_relay = Url::parse("https://relay.example").unwrap();
-		let root_key = generate_room_key_at(dir.path(), "guests", &root_relay).unwrap();
+		let root_key = generated("root.toml", &root_relay);
 		let root_key = moq_auth::Key::from_file(root_key).unwrap();
 		check_scope(&root_key, &Path::new("guests").unwrap()).unwrap();
 	}
@@ -1362,7 +1535,7 @@ pub(crate) mod tests {
 			"{lifetime:?}"
 		);
 		assert_eq!(invite.expires, expires);
-		assert!(room.participants()["alice"].invite.is_some());
+		assert!(room.participants()["alice"].invited);
 	}
 
 	#[test]
@@ -1413,7 +1586,7 @@ pub(crate) mod tests {
 		assert_eq!(
 			room.participants()["alice"],
 			Participant {
-				invite: None,
+				invited: false,
 				camera: true,
 				screen: false,
 				removed: false,
@@ -1524,6 +1697,7 @@ pub(crate) mod tests {
 			settings.tls.insecure = Some(true);
 			let studio = moq_auth::Claims::default()
 				.with_root("show")
+				.with_publish(["program".parse::<moq_auth::Prefix>().unwrap()])
 				.with_subscribe([moq_auth::Prefix::all()]);
 			let mut connect = Url::parse(&format!("https://localhost:{}/show", addr.port())).unwrap();
 			connect
@@ -1552,12 +1726,11 @@ pub(crate) mod tests {
 		}
 
 		/// The room `guests`, its session in the room dialed and running.
-		pub(crate) fn room(&self) -> Arc<Room> {
+		pub(crate) fn room(&self) -> (Arc<Room>, Renewal) {
 			let page = Url::parse("https://studio.example/join/").unwrap();
 			let room = Arc::new(Room::new(&self.connect, "guests", self.key.clone(), page, EXPIRY).unwrap());
 			let renewal = Renewal::connect(room.clone(), &self.settings, Default::default()).unwrap();
-			tokio::spawn(renewal.run());
-			room
+			(room, renewal)
 		}
 
 		/// Dial as the join page does with `link`, publishing `publish` and
@@ -1596,7 +1769,7 @@ pub(crate) mod tests {
 		let mut announced = subscribe.consume().scope("guests", &all).unwrap().announced();
 		let _studio = client.with_subscriber(subscribe).connect(relay.connect.clone());
 
-		let room = relay.room();
+		let (room, mut renewal) = relay.room();
 		// Another guest in the room, whose renewals alice must not read.
 		room.observe(
 			&Path::new("bob/camera.hang").unwrap(),
@@ -1629,6 +1802,7 @@ pub(crate) mod tests {
 			}
 		);
 
+		renewal.sync();
 		let token = kio::clock::timeout(TIMEOUT, next_token(&renewals.consume(), "alice", 0))
 			.await
 			.expect("the studio renews the guest")
@@ -1742,7 +1916,9 @@ pub(crate) mod tests {
 		let camera = Path::new("alice/camera.hang").unwrap();
 
 		let room = start();
+		assert!(!room.expects(&camera));
 		room.invite("alice").unwrap();
+		assert!(start().expects(&camera), "remember generation zero");
 		room.stop_renewing("alice").unwrap();
 		let file = dir.path().join("keys/room.guests.toml");
 		assert!(file.exists());

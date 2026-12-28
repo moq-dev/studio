@@ -1,0 +1,387 @@
+//! Exercise the same control, relay and codec surfaces as a producer and two guests.
+
+use super::*;
+use crate::guests::{self, Joining, MIN_EXPIRY};
+use moq_mux::catalog::{CatalogFormat, Consumer, Stream as _};
+use moq_net::{broadcast, origin};
+use std::f32::consts::TAU;
+use url::Url;
+
+// Separate spectral bins for both microphones and Alice's screen. Ten
+// milliseconds at 48 kHz contains whole cycles of all three tones.
+const HZ: [f32; 3] = [400., 700., 1100.];
+const LEVEL: f32 = 0.2;
+const RATE: usize = 48_000;
+
+fn tone(origin: &origin::Producer, path: &str, hz: f32) -> tokio::task::JoinHandle<()> {
+	let route = origin.route(path, moq_net::origin::RouteOptions::hidden()).unwrap();
+	let mut broadcast = route.broadcast().clone();
+	let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
+	let input = moq_audio::encode::Input::default();
+	let mut options = moq_audio::encode::Options::default();
+	options.config = moq_audio::encode::Config::from_input(moq_audio::encode::Codec::Opus, &input);
+	let mut audio = moq_audio::encode::Producer::new(&broadcast, catalog.clone(), input, &options).unwrap();
+	let pcm: bytes::Bytes = (0..RATE / 100)
+		.flat_map(|i| {
+			let sample = LEVEL * (TAU * i as f32 * hz / RATE as f32).sin();
+			[sample, sample].into_iter().flat_map(f32::to_le_bytes)
+		})
+		.collect();
+	route.announce().unwrap();
+	tokio::spawn(async move {
+		let _route = route;
+		let mut ticks = kio::clock::interval(Duration::from_millis(10));
+		loop {
+			let at = ticks.tick().await;
+			let timestamp = catalog.clock().capture(at).unwrap();
+			audio.write(&moq_audio::Frame::new(timestamp, pcm.clone())).unwrap();
+		}
+	})
+}
+
+async fn follow(origin: &origin::Consumer, path: &str) -> broadcast::Consumer {
+	origin.follow(path, None).unwrap().available().await.unwrap().unwrap()
+}
+
+async fn audio(broadcast: &broadcast::Consumer, bitrate: u64) -> moq_audio::decode::Consumer {
+	let mut catalogs = Consumer::<()>::new(broadcast, CatalogFormat::Hang).await.unwrap();
+	let config = loop {
+		let catalog = catalogs.next().await.unwrap().unwrap().value;
+		if let Some(config) = catalog.audio.renditions.get("audio") {
+			break config.clone();
+		}
+	};
+	assert_eq!(config.bitrate, Some(bitrate));
+	assert_eq!(config.codec.to_string(), "opus");
+	let mut options = moq_audio::decode::Options::new();
+	options.output.format = moq_audio::Format::F32;
+	options.start = moq_audio::decode::Start::Latest;
+	moq_audio::decode::Consumer::new(broadcast, &config, "audio", options)
+		.await
+		.unwrap()
+}
+
+/// Inspect the left channel after the edit, past the strip's 10 ms ramp
+/// and the two 20 ms Opus encoders. Measure each tone independently of phase.
+async fn check_mix(decoder: &mut moq_audio::decode::Consumer, after: u128, expected: [bool; 3]) {
+	let mut samples = Vec::new();
+	while samples.len() < RATE / 10 {
+		if let moq_audio::decode::Read::Frame(frame) = decoder.read().await.unwrap().unwrap()
+			&& frame.timestamp.as_micros().unwrap() >= after + 100_000
+		{
+			samples.extend(
+				frame
+					.data
+					.as_chunks::<8>()
+					.0
+					.iter()
+					.map(|pair| f32::from_le_bytes(pair[..4].try_into().unwrap())),
+			);
+		}
+	}
+	let levels = HZ.map(|hz| {
+		let (mut x, mut y) = (0., 0.);
+		for (i, sample) in samples[..RATE / 10].iter().enumerate() {
+			let (sin, cos) = (TAU * hz * i as f32 / RATE as f32).sin_cos();
+			x += sample * sin;
+			y += sample * cos;
+		}
+		2. * x.hypot(y) / (RATE / 10) as f32
+	});
+	eprintln!("expected {expected:?}, decoded {levels:?}");
+	for (level, present) in levels.into_iter().zip(expected) {
+		// Require most of the input amplitude for a routed tone, and at
+		// least 20 dB suppression for an excluded one after lossy coding.
+		assert!(
+			if present {
+				level > LEVEL / 2.
+			} else {
+				level < LEVEL / 10.
+			},
+			"{levels:?} vs {expected:?}"
+		);
+	}
+}
+
+async fn video(read: &origin::Consumer, feed: &broadcast::Consumer) {
+	let mut updates = Consumer::<()>::new(feed, CatalogFormat::Hang).await.unwrap();
+	loop {
+		let catalog = updates.next().await.unwrap().unwrap().value;
+		if catalog.video.renditions.len() == 2 {
+			for video in catalog.video.renditions.values() {
+				assert_eq!(video.broadcast.as_ref().unwrap().as_str(), "../../.program");
+			}
+			break;
+		}
+	}
+	let program = follow(read, ".program").await;
+	let mut catalogs = Consumer::<()>::new(&program, CatalogFormat::Hang).await.unwrap();
+	let renditions = loop {
+		let catalog = catalogs.next().await.unwrap().unwrap().value;
+		assert!(catalog.audio.renditions.is_empty());
+		if catalog.video.renditions.len() == 2 {
+			break catalog.video.renditions;
+		}
+	};
+	assert!(program.track("audio").unwrap().subscribe(None).await.is_err());
+	// Leaving the smaller size makes the encoder close that GOP and
+	// publish a discontinuity. Returning must yield fresh pictures.
+	let mut previous = None;
+	for width in [320, 640, 320] {
+		let (name, config) = renditions
+			.iter()
+			.find(|(_, config)| config.coded_width == Some(width))
+			.unwrap();
+		let mut options = moq_video::decode::Options::new();
+		options.start = moq_video::decode::Start::Latest;
+		let mut decoder = moq_video::decode::Consumer::new(&program, config, name, options)
+			.await
+			.unwrap();
+		loop {
+			if let moq_video::decode::Read::Frame(frame) = decoder.read().await.unwrap().unwrap() {
+				let pts = frame.timestamp.as_micros().unwrap();
+				if previous.is_none_or(|before| pts > before) {
+					previous = Some(pts);
+					break;
+				}
+			}
+		}
+	}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires software Vulkan and the OpenH264 encoder; run by just render-sw"]
+async fn guests_join_renew_mix_and_leave() {
+	kio::clock::host_time();
+	kio::clock::timeout(MIN_EXPIRY + TIMEOUT, room())
+		.await
+		.expect("guest room lifecycle");
+}
+
+async fn room() {
+	let relay = GuestRelay::start().await;
+	let dir = tempfile::tempdir().unwrap();
+	let mut config = guests::Config {
+		room: Some("guests".into()),
+		guest_expiry: Some(MIN_EXPIRY.into()),
+		..Default::default()
+	};
+	config
+		.prepare(Some(&relay.connect), Some(&dir.path().join("show.toml")), None)
+		.unwrap();
+	let key = moq_auth::Key::from_file(config.room_key.as_ref().unwrap()).unwrap();
+	let join = || Joining::connect(&config, Some(&relay.connect), &relay.settings, Default::default()).unwrap();
+	let studio = relay.settings.clone().init(Default::default()).unwrap();
+	let sources = moq_tokio::origin::spawn();
+	let _studio = studio
+		.clone()
+		.with_subscriber(sources.clone())
+		.connect(relay.connect.clone())
+		.await
+		.unwrap();
+	let mut show = Collection::new();
+	show.canvas.width = 640;
+	show.canvas.height = 360;
+	show.sources.insert(
+		"alice".into(),
+		Source::Broadcast {
+			path: "guests/alice/camera.hang".into(),
+		},
+	);
+	show.audio.insert(
+		"alice".into(),
+		Audio {
+			heard: true,
+			muted: true,
+			..Default::default()
+		},
+	);
+	let mut launch = Launch::new(Gpu::new().await.unwrap(), show);
+	launch.origin = Some(sources.consume());
+	launch.relay = Some(Relay {
+		client: studio,
+		url: relay.connect.clone(),
+	});
+	launch.guests = join();
+	let engine = Engine::start(launch).await.unwrap();
+	let api = Client::new(&engine);
+	let mut ws = api.socket().await;
+	let unauthorized = api
+		.0
+		.clone()
+		.oneshot(Request::post("/api/v1/guests/invite").body(Body::empty()).unwrap())
+		.await
+		.unwrap();
+	assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+	let invite = async |name: &str| {
+		let reply = api.ok("POST", "/guests/invite", json!({"name": name})).await;
+		assert_eq!(reply["generation"], 0);
+		assert!(reply["expires"].is_u64());
+		Url::parse(reply["link"].as_str().unwrap()).unwrap()
+	};
+	// Saved off-air audio starts silent. A fresh invite also clears an
+	// explicit Hear from a previous appearance, preserving producer mute.
+	assert!(!engine.snapshot().sources["alice"].heard);
+	api.ok("PATCH", "/audio/alice", json!({"heard":true})).await;
+	let alice = invite("alice").await;
+	assert!(!engine.snapshot().sources["alice"].heard);
+	assert!(engine.snapshot().sources["alice"].muted);
+	api.ok("PATCH", "/audio/alice", json!({"muted":false})).await;
+	let bob = invite("bob").await;
+	let roster = ws
+		.until("invited guests", |msg| msg["guests"]["bob"]["invited"] == true)
+		.await;
+	assert!(!roster.to_string().contains("jwt"));
+	assert_eq!(roster["guests"]["alice"]["camera"], false);
+	// The generated key was unknown at startup. Trust it only after
+	// seeing the refusal, then use the same mixer and room publications.
+	let mut session = engine.subscribe();
+	session
+		.wait_for(|s| s.guests["alice"].renewal == "failed")
+		.await
+		.unwrap();
+	relay.trust(&key);
+	session.wait_for(|s| s.guests["alice"].renewal == "idle").await.unwrap();
+	let a = moq_tokio::origin::spawn();
+	let b = moq_tokio::origin::spawn();
+	let a_read = moq_tokio::origin::spawn();
+	let b_read = moq_tokio::origin::spawn();
+	let tasks = [
+		tone(&a, "alice/camera.hang", HZ[0]),
+		tone(&b, "bob/camera.hang", HZ[1]),
+		tone(&a, "alice/screen.hang", HZ[2]),
+	];
+	let alice = relay.join(&alice, &a, &a_read).await.unwrap();
+	let _bob = relay.join(&bob, &b, &b_read).await.unwrap();
+	let state = ws
+		.until("connected guests", |msg| {
+			msg["guests"]["alice"]["renewal"] == "active"
+				&& msg["guests"]["alice"]["screen"] == true
+				&& msg["guests"]["bob"]["camera"] == true
+		})
+		.await;
+	assert!(scene_ids(&state).iter().all(|(_, items)| items.is_empty()));
+	assert_eq!(state["sources"]["alice"]["heard"], false);
+	let renewal = follow(&a_read.consume(), ".renew/alice/0").await;
+	let mut tokens = renewal.track("token").unwrap().subscribe(None).await.unwrap();
+	let mut next_token = async || {
+		let mut group = tokens.recv_group().await.unwrap().unwrap();
+		let frame = group.read_frame().await.unwrap().unwrap();
+		String::from_utf8(frame.payload.to_vec()).unwrap()
+	};
+	let first = next_token().await;
+	let first_expiry = key.verify(&first).unwrap().expires.unwrap();
+	alice.tokens().set(vec![first.try_into().unwrap()]);
+	alice.tokens().answered().await.unwrap();
+	assert_eq!(alice.connects(), 1);
+
+	let feed = follow(&a_read.consume(), ".return/alice/0").await;
+	let other = follow(&b_read.consume(), ".return/bob/0").await;
+	let program = follow(&engine.program(), "program").await;
+	let mut alice_mix = audio(&feed, 64_000).await;
+	let mut bob_mix = audio(&other, 64_000).await;
+	let mut on_air = audio(&program, 128_000).await;
+	api.ok("POST", "/live/start", Value::Null).await;
+	video(&a_read.consume(), &feed).await;
+	let state = api.ok("POST", "/scenes", json!({"name":"green room"})).await;
+	let first_scene = scene_ids(&state)[0].0;
+	let scene = scene_ids(&state)[1].0;
+	api.ok("POST", &format!("/scenes/{scene}/off-air"), Value::Null).await;
+	let item = |source: &str| json!({"source": source, "rect": rect(80.)});
+	let state = api.ok("POST", &format!("/scenes/{scene}/items"), item("alice")).await;
+	assert_eq!(state["state"]["sources"]["alice"]["heard"], false);
+	api.ok("PATCH", "/audio/bob", json!({"heard":true})).await;
+	let mut snapshots = engine.subscribe();
+	snapshots
+		.wait_for(|s| {
+			["alice", "bob", "alice screen"]
+				.iter()
+				.all(|name| s.sources[*name].peak > 0.)
+		})
+		.await
+		.unwrap();
+	let pts = || engine.snapshot().video_pts.unwrap().as_micros().unwrap();
+	let at = pts();
+	tokio::join!(
+		check_mix(&mut on_air, at, [false, true, false]),
+		check_mix(&mut bob_mix, at, [false, false, false]),
+		check_mix(&mut alice_mix, at, [false, true, false])
+	);
+	api.ok("POST", &format!("/scenes/{scene}/take"), Value::Null).await;
+	api.ok("POST", "/top/items", item("alice screen")).await;
+	let at = pts();
+	tokio::join!(
+		check_mix(&mut on_air, at, [true, true, true]),
+		check_mix(&mut bob_mix, at, [true, false, true]),
+		check_mix(&mut alice_mix, at, [false, true, true])
+	);
+	api.ok("PATCH", "/audio/alice", json!({"muted":true})).await;
+	api.ok("POST", &format!("/scenes/{first_scene}/cut"), Value::Null).await;
+	let cut = api.ok("POST", &format!("/scenes/{scene}/cut"), Value::Null).await;
+	assert_eq!(cut["sources"]["alice"]["muted"], true);
+	check_mix(&mut bob_mix, pts(), [false, false, true]).await;
+	api.ok("PATCH", "/audio/alice", json!({"muted":false})).await;
+	let stale = (*engine.snapshot().collection).clone();
+
+	// Let the actual half-expiry timer fire. The guest presents the later
+	// token on the same connection, without reconnecting to the relay.
+	let later = next_token().await;
+	assert!(key.verify(&later).unwrap().expires.unwrap() > first_expiry);
+	alice.tokens().set(vec![later.try_into().unwrap()]);
+	alice.tokens().answered().await.unwrap();
+	assert_eq!(alice.connects(), 1);
+	let removed = api.ok("DELETE", "/guests/alice", Value::Null).await;
+	assert_eq!(removed["guests"]["alice"]["renewal"], "revoked");
+	assert_eq!(removed["sources"]["alice"]["heard"], false);
+	assert_eq!(removed["sources"]["alice screen"]["heard"], false);
+	assert!(scene_ids(&removed).iter().all(|(_, items)| items.is_empty()));
+	assert!(ids(&removed["collection"]["top"]).is_empty());
+	// Traverse the producer's earlier edits in both directions. No
+	// intermediate state may put Alice back on air.
+	let mut undone = 0;
+	while engine.snapshot().undo.is_some() {
+		let state = api.ok("POST", "/undo", Value::Null).await;
+		assert_eq!(state["sources"]["alice"]["heard"], false);
+		assert!(ids(&state["collection"]["top"]).is_empty());
+		undone += 1;
+	}
+	assert!(undone > 0);
+	assert_eq!(engine.snapshot().collection.scenes.len(), 1);
+	// Cancelling an unused invite leaves every pending redo available.
+	invite("charlie").await;
+	api.ok("DELETE", "/guests/charlie", Value::Null).await;
+	for _ in 0..undone {
+		let state = api.ok("POST", "/redo", Value::Null).await;
+		assert_eq!(state["sources"]["alice"]["heard"], false);
+		assert!(ids(&state["collection"]["top"]).is_empty());
+	}
+	assert_eq!(engine.snapshot().collection.scenes.len(), 2);
+	assert!(!matches!(tokens.recv_group().await, Ok(Some(_))));
+	drop(alice_mix);
+	feed.closed().await;
+	let at = pts();
+	tokio::join!(
+		check_mix(&mut on_air, at, [false, true, false]),
+		check_mix(&mut bob_mix, at, [false, false, false])
+	);
+	engine.shutdown().await.unwrap();
+
+	let mut launch = Launch::new(Gpu::new().await.unwrap(), stale);
+	launch.origin = Some(sources.consume());
+	launch.guests = join();
+	let restarted = Engine::start(launch).await.unwrap();
+	let mut snapshots = restarted.subscribe();
+	snapshots.wait_for(|s| s.guests["alice"].camera).await.unwrap();
+	let state = restarted.snapshot();
+	assert!(state.guests["alice"].removed);
+	assert!(!state.sources["alice"].heard);
+	assert!(state.collection.top.is_empty());
+	assert!(state.collection.scenes.iter().all(|scene| scene.items.is_empty()));
+	let api = Client::new(&restarted);
+	let invite = api.ok("POST", "/guests/invite", json!({"name":"alice"})).await;
+	assert_eq!(invite["generation"], 1);
+	restarted.shutdown().await.unwrap();
+	for task in tasks {
+		task.abort();
+	}
+}

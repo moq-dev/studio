@@ -34,3 +34,55 @@ async fn sources_arrive_after_the_first_dial_fails() {
 		.expect("an instance");
 	following.abort();
 }
+
+#[test]
+fn guest_flags_keep_hosted_invites_unless_the_join_page_is_explicit() {
+	let dir = tempfile::tempdir().unwrap();
+	let web = dir.path().join("dist");
+	std::fs::create_dir(&web).unwrap();
+	let key_file = dir.path().join("room.jwk");
+	let signer = key("show/guests", &[""], &[""]);
+	signer.to_file(&key_file).unwrap();
+	for (serve, override_page) in [(false, false), (true, false), (true, true)] {
+		let mut flags = vec![
+			"--relay",
+			"https://relay.example/show?jwt=private",
+			"--room",
+			"guests",
+			"--room-key",
+			key_file.to_str().unwrap(),
+		];
+		let hosted = "https://join.studio.moq.dev/";
+		let local = "http://localhost:8080/join/";
+		if serve {
+			flags.extend(["--web-dir", web.to_str().unwrap()]);
+		}
+		if override_page {
+			flags.extend(["--join-page", local, "--guest-expiry", "1m"]);
+		}
+		let mut args = super::Args::parse(flags.into_iter().map(Into::into)).unwrap();
+		args.guests
+			.prepare(args.relay.as_ref(), None, args.api.web_dir.as_deref())
+			.unwrap();
+		let room = args.guests.load(args.relay.as_ref()).unwrap().unwrap();
+		let invite = room.invite("Alice Smith").unwrap();
+		let mut page = invite.link;
+		assert!(!page.as_str().contains("private"));
+		let fields: std::collections::BTreeMap<_, _> = url::form_urlencoded::parse(page.fragment().unwrap().as_bytes())
+			.into_owned()
+			.collect();
+		page.set_fragment(None);
+		assert_eq!(page.as_str(), if override_page { local } else { hosted });
+		let claims = signer.verify(&fields["jwt"]).unwrap();
+		let lifetime = claims
+			.expires
+			.unwrap()
+			.saturating_duration_since(claims.issued.unwrap());
+		let expiry = if override_page {
+			crate::guests::MIN_EXPIRY
+		} else {
+			crate::guests::DEFAULT_EXPIRY
+		};
+		assert!((expiry..=expiry + Duration::from_secs(1)).contains(&lifetime));
+	}
+}
