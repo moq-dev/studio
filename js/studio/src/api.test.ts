@@ -1,0 +1,170 @@
+import { expect, onTestFinished, test } from "bun:test";
+import { Mixer } from "./api.ts";
+import { connect, Fake, RECT, state } from "./producer/fake.ts";
+import { hearing } from "./producer/state.ts";
+
+const rects = (mixer: Mixer) => mixer.show.peek()?.collection.scenes[0].items[0].rect;
+
+test("connects with a bearer header and a subprotocol, keeping the token out of the address", async () => {
+	const fake = new Fake();
+	await connect(fake);
+	expect(fake.calls[0]).toEqual({ method: "GET", path: "state" });
+	expect(fake.headers[0].get("Authorization")).toBe("Bearer secret");
+	expect(fake.protocols).toEqual([["bearer", "secret"]]);
+});
+
+test("a refused token stops, and waits for another", async () => {
+	const fake = new Fake();
+	fake.intercept = () => new Response(null, { status: 401 });
+	const mixer = new Mixer({ url: new URL("https://mixer.example/"), token: "old" }, fake.transport);
+	onTestFinished(() => mixer.close());
+	while (mixer.status.peek() !== "unauthorized") await mixer.status.changed();
+	expect(fake.sockets).toHaveLength(0);
+	await Bun.sleep(300);
+	expect(fake.calls).toHaveLength(1);
+});
+
+test("reconnects to a restarted mixer, whose revisions start over", async () => {
+	const fake = new Fake({ ...state(), revision: 90 });
+	const mixer = await connect(fake);
+	expect(mixer.show.peek()?.revision).toBe(90);
+
+	fake.state = { ...state(), revision: 1, program_scene: 2 };
+	fake.sockets[0].onclose?.({} as CloseEvent);
+	while (mixer.status.peek() !== "disconnected") await mixer.status.changed();
+	// The last known show stays up while the page redials.
+	expect(mixer.show.peek()?.revision).toBe(90);
+	while (mixer.status.peek() !== "connected") await mixer.status.changed();
+	expect(mixer.show.peek()).toMatchObject({ revision: 1, program_scene: 2 });
+});
+
+test("a drag shows at once, merges behind a slow mixer, and ends where the pointer did", async () => {
+	const fake = new Fake();
+	const mixer = await connect(fake);
+	const slow = Promise.withResolvers<undefined>();
+	fake.intercept = () => slow.promise as never;
+
+	const steps = Array.from({ length: 20 }, (_, x) => mixer.patchItem(1, 10, { rect: { ...RECT, x } }, 7));
+	expect(rects(mixer)?.x).toBe(19);
+	// The mixer's own news of an older place never pulls the layer back from the pointer.
+	fake.state = { ...fake.state, revision: 1 };
+	fake.push();
+	expect(rects(mixer)?.x).toBe(19);
+
+	slow.resolve(undefined);
+	await Promise.all(steps);
+	expect(fake.commands).toEqual([
+		{ method: "PATCH", path: "items/10", body: { rect: { ...RECT, x: 0 }, gesture: 7 } },
+		{ method: "PATCH", path: "items/10", body: { rect: { ...RECT, x: 19 }, gesture: 7 } },
+	]);
+	expect(rects(mixer)?.x).toBe(19);
+});
+
+test("a refused edit falls back to what the mixer has", async () => {
+	const fake = new Fake();
+	const mixer = await connect(fake);
+	fake.intercept = () => new Response(null, { status: 400 });
+	const edit = mixer.patchItem(1, 10, { rect: { ...RECT, x: 500 } });
+	expect(rects(mixer)?.x).toBe(500);
+	await expect(edit).rejects.toMatchObject({ status: 400 });
+	expect(rects(mixer)).toEqual(RECT);
+});
+
+test("undo waits for the drag before it, and separate drags stay separate", async () => {
+	const fake = new Fake();
+	const mixer = await connect(fake);
+	await Promise.all([
+		mixer.patchItem(1, 10, { rect: { ...RECT, x: 1 } }, 1),
+		mixer.patchItem(1, 10, { rect: { ...RECT, x: 2 } }, 2),
+		mixer.undo(),
+	]);
+	expect(fake.commands.map(({ path, body }) => [path, body?.gesture])).toEqual([
+		["items/10", 1],
+		["items/10", 2],
+		["undo", undefined],
+	]);
+});
+
+test("panic is one request that overtakes a stuck edit, even mid-transition", async () => {
+	const fake = new Fake();
+	const mixer = await connect(fake);
+	const stuck = Promise.withResolvers<undefined>();
+	fake.intercept = ({ path }) => (path === "panic" ? undefined : (stuck.promise as never));
+	const take = mixer.take(2);
+	const edit = mixer.patchItem(1, 10, { visible: false });
+	fake.calls.length = 0;
+
+	await mixer.panic();
+	expect(fake.calls).toEqual([{ method: "POST", path: "panic" }]);
+	expect(mixer.show.peek()?.program_scene).toBeNull();
+	stuck.resolve(undefined);
+	await Promise.all([take, edit]);
+});
+
+test("nothing still waiting is sent after panic, so no voice comes back on air", async () => {
+	const fake = new Fake();
+	const mixer = await connect(fake);
+	const stuck = Promise.withResolvers<undefined>();
+	fake.intercept = ({ path }) => (path === "panic" ? undefined : (stuck.promise as never));
+	const sent = mixer.patchItem(1, 10, { locked: true });
+	const hear = mixer.hear("Grace", true);
+	const show = mixer.patchItem("top", 20, { visible: true }, 3);
+	const refused = Promise.allSettled([hear, show]);
+
+	await mixer.panic();
+	expect((await refused).map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+	expect(mixer.show.peek()?.collection.audio.Grace).toBeUndefined();
+	stuck.resolve(undefined);
+	await sent;
+	await mixer.undo();
+	expect(fake.commands.map(({ path }) => path)).toEqual(["items/10", "panic", "undo"]);
+});
+
+test("media plays and stops by its own commands, and loops by its source", async () => {
+	const fake = new Fake();
+	const mixer = await connect(fake);
+	await mixer.play("clip");
+	await mixer.stop("clip");
+	await mixer.putSource("clip", { kind: "media", path: "/clip.mp4", loop: true });
+	expect(fake.commands).toEqual([
+		{ method: "POST", path: "sources/clip/play" },
+		{ method: "POST", path: "sources/clip/stop" },
+		{ method: "PUT", path: "sources/clip", body: { kind: "media", path: "/clip.mp4", loop: true } },
+	]);
+});
+
+test("layers over every scene are edited, restacked, added and removed under top/items", async () => {
+	const fake = new Fake();
+	const mixer = await connect(fake);
+	expect(await mixer.addItem("top", { source: "clip", rect: RECT })).toBe(100);
+	await mixer.patchItem("top", 20, { index: 1 });
+	await mixer.removeItem("top", 20);
+	expect(fake.commands).toEqual([
+		{ method: "POST", path: "top/items", body: { source: "clip", rect: RECT } },
+		{ method: "PATCH", path: "top/items/20", body: { index: 1 } },
+		{ method: "DELETE", path: "top/items/20" },
+	]);
+});
+
+test("Hear off sends both fields at once and stays off from A to B to A", async () => {
+	const fake = new Fake();
+	const mixer = await connect(fake);
+	const heard = () => {
+		const show = mixer.show.peek();
+		return show && hearing(show, "clip");
+	};
+	expect(heard()).toBe(true);
+	const off = mixer.hear("clip", false);
+	expect(heard()).toBe(false);
+	await off;
+	await mixer.take(2);
+	await mixer.take(1);
+	expect(mixer.show.peek()?.collection.audio.clip.heard).toBe(true);
+	expect(heard()).toBe(false);
+	await mixer.hear("clip", true);
+	expect(heard()).toBe(true);
+	expect(fake.commands.filter(({ path }) => path === "audio/clip").map(({ body }) => body)).toEqual([
+		{ heard: false, muted: true },
+		{ heard: true, muted: false },
+	]);
+});

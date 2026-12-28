@@ -12,7 +12,8 @@ listener is loopback-only at `127.0.0.1:8080`, with a generated bearer token
 printed in the ready URL. Set `MOQ_STUDIO_TOKEN` or pass `--api-token` to use a
 fixed token. Non-loopback listeners require an explicit token and TLS
 (`--tls-cert` plus `--tls-key`), or `--allow-insecure-http` when a trusted
-reverse proxy terminates TLS. `--web-dir` optionally serves the producer page.
+reverse proxy terminates TLS. `--web-dir js/studio/dist` serves the
+[producer page](#producer-page) and guest page from the same address.
 Pass `--relay URL` for the program relay, which is redialed until it answers.
 `--preview-relay URL` with `--preview-token` publishes a private producer
 preview, once the relay proves that a session without the token cannot read it.
@@ -24,12 +25,60 @@ Until then, producers get JPEG frames.
 - [moq-egress](rs/moq-egress) sends media to RTMP, RTMPS and WHIP servers.
 - [moq-studio](rs/moq-studio) builds and tests the mixer components, including
   guest rooms, audio mixing, encoder sharing and fragmented MP4 recording.
-- [js/studio](js/studio) serves the guest page at `/join/`. The root page
-  is reserved for producer controls, which are still in development.
+- [js/studio](js/studio) is the web app, with the [producer page](#producer-page)
+  at `/` and the guest page at `/join/`.
 
 Scene files use one canvas per show. Audio settings are per source, and a
 source enters the program mix only when its `heard` setting is true and it is
 not muted. Vertical shows keep their canvas orientation when they are encoded.
+
+## Producer page
+
+Build the web app and let the mixer serve it, then open the URL the mixer prints.
+
+```sh
+bun install --frozen-lockfile
+bun run --cwd js/studio build
+moq-studio --scene show.toml --web-dir js/studio/dist
+```
+
+A page hosted elsewhere controls any mixer that allows it with
+`--cors-origin https://studio.example`. Open the page and type the mixer's
+address and token, or link straight to it with
+`https://studio.example/#mixer=https://mixer.example:8080&token=TOKEN`. The page
+drops the token from its address and remembers it until the tab closes.
+
+- **Stage.** Drag a layer to move it and its handles to resize it. Hold Shift
+  to stretch it, Alt to crop it, or Ctrl to stop it snapping. The program plays over MoQ with
+  `--preview-relay`, and as JPEGs without it or while a scene is open off air.
+- **Scenes.** Click a scene to take it with the show's transition, or cut to it.
+  The pencil opens a scene off air, where viewers see no edits until you take it.
+- **Layers and sound.** The speaker button puts a source in the program mix or
+  silences it. A source silenced there stays silent through scene changes.
+  Layers under *Always on top* are live over every scene.
+- **Guests.** Invite a guest by link or QR code, watch them in the greenroom
+  and add them to a scene. **Join as host** puts your own camera, microphone
+  and screen in the room. Both need `--room`.
+- **Outputs.** Go Live, REC and Destinations control streaming and recording.
+  **Panic** silences every input, hides the layers on top and cuts to blank.
+
+| Key | Action |
+| --- | --- |
+| `1` to `9` | Take a scene |
+| `Ctrl+Z`, `Ctrl+Shift+Z` | Undo, redo |
+| Arrows, `Shift` + arrows | Nudge the selected layer |
+| `Ctrl+D`, `Delete` | Duplicate or remove the selected layer |
+| `Esc` | Deselect |
+
+The page uses only the control API, so scripts can do the same.
+
+- `PATCH` on `/api/v1/items/{id}`, `/api/v1/top/items/{id}` and
+  `/api/v1/audio/{source}` takes an optional `gesture` number. Consecutive
+  edits with the same number undo as one.
+- `GET /api/v1/scenes/{id}/frame` and `GET /api/v1/sources/{name}/frame` return a
+  small JPEG of a scene or source, even one no layer shows. They answer `204`
+  until there is a picture.
+- `sources` in state includes the `width` and `height` of each picture once known.
 
 ## Direct streaming and recording
 
@@ -126,8 +175,8 @@ expiry. A separate room session publishes live program video once at
 Each guest hears the program minus their own microphone, including their
 screen audio. Audio continues when the show is off air.
 
-Run `just join` in the development shell to serve the web app locally.
-Joining a room requires an invitation and a relay. The guest page shows
+Run `just join` in the development shell to serve the web app locally with live
+reload. Joining a room requires an invitation and a relay. The guest page shows
 renewal and return feed errors until they recover or the guest leaves.
 
 On `https://join.studio.moq.dev/`, existing guest invitations at the root

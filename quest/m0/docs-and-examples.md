@@ -35,7 +35,3 @@ Implementation steps:
 3. **Verify**:
    - `just ci` passes and intentionally breaking a documented TOML example
      fails `just test-rust`.
-
-## Required
-
-- [Build Web Producer Studio UI](/quest/m0/web/producer-studio-ui.md) - supplies the producer workflow for the quick start

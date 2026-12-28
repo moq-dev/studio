@@ -16,13 +16,16 @@ use std::time::Duration;
 use anyhow::Context;
 use kio::clock::Instant;
 use moq_scene::source::{self, Sources, Status};
-use moq_scene::{Audio, Collection, Compositor, Edit, History, Id, Item, Layer, LayerId, SceneId, Source};
+use moq_scene::{
+	Audio, Collection, Compositor, Detail, Edit, History, Id, Item, Layer, LayerId, SceneId, Source, Thumbnail,
+};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{autosave, destinations, record};
 
 mod canvas;
 mod outputs;
+mod thumbnails;
 pub use outputs::Status as DestinationStatus;
 
 pub mod guests;
@@ -99,6 +102,8 @@ pub struct SourceSnapshot {
 	pub muted: bool,
 	pub peak: f32,
 	pub playback: Option<PlaybackState>,
+	/// The picture's width and height in pixels, once known.
+	pub size: Option<(u32, u32)>,
 }
 
 /// State of a media source's current run.
@@ -175,7 +180,8 @@ impl StateSnapshot {
 /// The typed operations accepted by the program actor.
 #[derive(Debug)]
 pub enum Command {
-	ApplyEdit(Edit),
+	/// Edits sharing a gesture, such as the steps of one drag, undo together.
+	ApplyEdit(Edit, Option<u64>),
 	Undo,
 	Redo,
 	Take(SceneId),
@@ -195,6 +201,8 @@ pub enum Command {
 	DeleteTopItem(Id),
 	Panic,
 	PreviewFrame,
+	/// A small picture of one scene or source, drawn while someone keeps asking.
+	Thumbnail(Thumbnail),
 	GoLive,
 	EndStream,
 	Guest(guests::Action),
@@ -218,7 +226,12 @@ pub enum CommandResult {
 	Label(Option<String>, Arc<StateSnapshot>),
 	Message(String, Arc<StateSnapshot>),
 	Invite(crate::guests::Invite, Arc<StateSnapshot>),
-	PreviewFrame { size: moq_video::Size, jpeg: bytes::Bytes },
+	PreviewFrame {
+		size: moq_video::Size,
+		jpeg: bytes::Bytes,
+	},
+	/// `None` until it has a picture to show.
+	Thumbnail(Option<bytes::Bytes>),
 }
 
 struct Envelope {
@@ -393,8 +406,8 @@ impl Engine {
 		self.program.clone()
 	}
 
-	pub async fn apply_edit(&self, edit: Edit) -> anyhow::Result<Arc<StateSnapshot>> {
-		result_snapshot(self.dispatch(Command::ApplyEdit(edit)).await?)
+	pub async fn apply_edit(&self, edit: Edit, gesture: Option<u64>) -> anyhow::Result<Arc<StateSnapshot>> {
+		result_snapshot(self.dispatch(Command::ApplyEdit(edit, gesture)).await?)
 	}
 	pub async fn undo(&self) -> anyhow::Result<(Option<String>, Arc<StateSnapshot>)> {
 		result_label(self.dispatch(Command::Undo).await?)
@@ -415,6 +428,13 @@ impl Engine {
 		match self.dispatch(Command::PreviewFrame).await? {
 			CommandResult::PreviewFrame { size, jpeg } => Ok((size, jpeg)),
 			_ => anyhow::bail!("the program returned the wrong preview result"),
+		}
+	}
+	/// A JPEG of `thumbnail`, or `None` while it has no picture yet.
+	pub async fn thumbnail(&self, thumbnail: Thumbnail) -> anyhow::Result<Option<bytes::Bytes>> {
+		match self.dispatch(Command::Thumbnail(thumbnail)).await? {
+			CommandResult::Thumbnail(jpeg) => Ok(jpeg),
+			_ => anyhow::bail!("the program returned the wrong thumbnail result"),
 		}
 	}
 
@@ -454,7 +474,9 @@ fn result_snapshot(result: CommandResult) -> anyhow::Result<Arc<StateSnapshot>> 
 		| CommandResult::Label(_, snapshot)
 		| CommandResult::Message(_, snapshot)
 		| CommandResult::Invite(_, snapshot) => Ok(snapshot),
-		CommandResult::PreviewFrame { .. } => anyhow::bail!("the program returned a preview frame"),
+		CommandResult::PreviewFrame { .. } | CommandResult::Thumbnail(_) => {
+			anyhow::bail!("the program returned a preview frame")
+		}
 	}
 }
 
@@ -1135,6 +1157,7 @@ struct Program {
 	events: mpsc::UnboundedReceiver<ProgramEvent>,
 	event_sender: mpsc::UnboundedSender<ProgramEvent>,
 	preview_readback: Option<moq_video::render::readback::Readback>,
+	thumbnails: thumbnails::Thumbnails,
 }
 
 fn program_origin(local: &moq_net::origin::Producer) -> moq_net::origin::Consumer {
@@ -1299,6 +1322,7 @@ impl Program {
 			events,
 			event_sender,
 			preview_readback: None,
+			thumbnails: Default::default(),
 		};
 		let first_visible = actor.scene_sources(first);
 		if let Some(guests) = &actor.guests {
@@ -1394,6 +1418,10 @@ impl Program {
 		}
 		if matches!(command, Command::PreviewFrame) {
 			self.handle_preview(reply);
+			return;
+		}
+		if let Command::Thumbnail(thumbnail) = command {
+			self.request_thumbnail(thumbnail, reply);
 			return;
 		}
 		let result = if matches!(command, Command::GoLive) {
@@ -1790,7 +1818,7 @@ impl Program {
 		let shutdown = matches!(command, Command::Shutdown);
 		match command {
 			Command::Guest(action) => return self.guest_command(action).map(|result| (result, false)),
-			Command::ApplyEdit(edit) => self.commit(edit)?,
+			Command::ApplyEdit(edit, gesture) => self.commit(edit, gesture)?,
 			Command::Undo => {
 				let mut history = self.history.clone();
 				let mut collection = self.collection.clone();
@@ -1866,7 +1894,7 @@ impl Program {
 				});
 				let mut draft = self.collection.draft(format!("Set audio for `{source}`"));
 				draft.set_audio(&source, audio)?;
-				self.commit(draft.finish()?)?;
+				self.commit(draft.finish()?, None)?;
 			}
 			Command::Play(name) => self.media(&name, true)?,
 			Command::Stop(name) => self.media(&name, false)?,
@@ -1875,7 +1903,7 @@ impl Program {
 				let mut draft = self.collection.draft("Add always-on-top item");
 				draft.insert_item(&Layer::top(), self.collection.top.len(), item)?;
 				self.hear_draft(&mut draft, &was)?;
-				self.commit(draft.finish()?)?;
+				self.commit(draft.finish()?, None)?;
 			}
 			Command::UpdateTopItem { id, item } => {
 				let index = self
@@ -1887,7 +1915,7 @@ impl Program {
 				let mut draft = self.collection.draft("Update always-on-top item");
 				draft.set_item(&Layer::top(), index, item)?;
 				self.hear_draft(&mut draft, &was)?;
-				self.commit(draft.finish()?)?;
+				self.commit(draft.finish()?, None)?;
 			}
 			Command::DeleteTopItem(id) => {
 				let index = self
@@ -1896,7 +1924,7 @@ impl Program {
 					.context("top item is gone")?;
 				let mut draft = self.collection.draft("Delete always-on-top item");
 				draft.remove_item(&Layer::top(), index)?;
-				self.commit(draft.finish()?)?;
+				self.commit(draft.finish()?, None)?;
 			}
 			Command::Panic => {
 				let mut draft = self
@@ -1929,13 +1957,13 @@ impl Program {
 				}
 				let edit = draft.finish()?;
 				if !edit.changes.is_empty() {
-					self.commit_quiet(edit)?;
+					self.commit_quiet(edit, None)?;
 				}
 				self.compositor.cut(&self.collection, None)?;
 				self.sync_sources()?;
 				self.changed(false);
 			}
-			Command::PreviewFrame => unreachable!("handled by Program::handle"),
+			Command::PreviewFrame | Command::Thumbnail(_) => unreachable!("handled by Program::handle"),
 			Command::GoLive | Command::EndStream => unreachable!("handled by Program::handle"),
 			Command::Extension(ExtensionCommand::Egress(_)) => unreachable!("handled by Program::handle"),
 			Command::Extension(ExtensionCommand::StartRecording) => {
@@ -1982,13 +2010,13 @@ impl Program {
 		Ok(())
 	}
 
-	fn commit(&mut self, edit: Edit) -> anyhow::Result<()> {
+	fn commit(&mut self, edit: Edit, gesture: Option<u64>) -> anyhow::Result<()> {
 		if edit.changes.is_empty() {
 			return Ok(());
 		}
 		let before = self.visible_sources();
 		let edit = self.with_heard_changes(edit, &before)?;
-		self.commit_quiet(edit)?;
+		self.commit_quiet(edit, gesture)?;
 		self.changed(false);
 		Ok(())
 	}
@@ -2039,7 +2067,7 @@ impl Program {
 	/// Apply an edit and synchronize the actor without publishing a partial
 	/// revision. Panic uses this to make audio, video, and the blank cut appear
 	/// in one snapshot.
-	fn commit_quiet(&mut self, edit: Edit) -> anyhow::Result<()> {
+	fn commit_quiet(&mut self, edit: Edit, gesture: Option<u64>) -> anyhow::Result<()> {
 		if edit.changes.is_empty() {
 			return Ok(());
 		}
@@ -2050,7 +2078,7 @@ impl Program {
 		self.check_guests(&next)?;
 		self.fit_canvas(&next)?;
 		self.collection = next;
-		self.history.record(edit, None);
+		self.history.record(edit, gesture);
 		self.dirty = true;
 		self.compositor.retain(&self.collection);
 		self.sync_sources()?;
@@ -2280,8 +2308,10 @@ impl Program {
 	fn frame(&mut self, tick: Instant) {
 		let started = kio::clock::now();
 		self.compositor.set_layout_revision(self.revision);
+		self.compositor.set_thumbnails(self.thumbnails.shown(started));
 		if let Err(err) = self.compositor.render(&self.collection, &self.sources, tick) {
 			self.health.render_error = Some(err.to_string());
+			self.thumbnails.fail(&err);
 			self.publish();
 			return;
 		}
@@ -2289,6 +2319,7 @@ impl Program {
 			self.health.render_error = None;
 		}
 		self.health.frame_time = Some(started.elapsed());
+		self.answer_thumbnails();
 		self.update_peaks();
 		if let Ok(pts) = self.clock.capture_video(tick) {
 			self.last_video = Some(pts);
@@ -2378,6 +2409,7 @@ impl Program {
 					muted: audio.muted,
 					peak,
 					playback: self.media_playback(name, feed),
+					size: self.compositor.picture_size(name).or_else(|| feed.source().size()),
 				},
 			);
 		}

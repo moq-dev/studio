@@ -10,7 +10,7 @@ export default defineConfig({
 	build: {
 		target: "esnext",
 		// @moq/publish's capture and encode pipeline is most of the page, in one chunk.
-		chunkSizeWarningLimit: 1024,
+		chunkSizeWarningLimit: 1200,
 		rolldownOptions: {
 			input: {
 				producer: resolve(import.meta.dirname, "index.html"),

@@ -20,7 +20,7 @@ use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use moq_scene::{
 	Audio, Canvas, Collection, Crop, Draft, Filter, Id, Item, Layer, LayerId, Rect, Scene, SceneId, Shape, Source,
-	Transition, Video,
+	Thumbnail, Transition, Video,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -155,11 +155,13 @@ fn router_with_preview(
 		.route("/scenes/{id}/cut", post(cut_scene))
 		.route("/scenes/{id}/off-air", post(off_air_scene))
 		.route("/scenes/{id}/items", post(add_scene_item))
+		.route("/scenes/{id}/frame", get(scene_frame))
 		.route("/items/{id}", patch(update_item).delete(delete_item))
 		.route("/top/items", post(add_top_item))
 		.route("/top/items/{id}", patch(update_top_item).delete(delete_top_item))
 		.route("/sources/{id}/play", post(play_source))
 		.route("/sources/{id}/stop", post(stop_source))
+		.route("/sources/{id}/frame", get(source_frame))
 		.route("/sources/{name}", put(put_source).delete(delete_source))
 		.route("/audio/{source}", patch(update_audio))
 		.route("/show", patch(update_show))
@@ -693,6 +695,28 @@ fn redact_preview_url(value: &str) -> Option<String> {
 
 async fn preview_frame_handler(State(state): State<ServerState>) -> Result<Response, ApiError> {
 	let (_, jpeg) = state.engine.preview_frame().await.map_err(ApiError::bad_request)?;
+	Ok(jpeg_response(jpeg))
+}
+
+async fn scene_frame(State(state): State<ServerState>, Path(id): Path<String>) -> Result<Response, ApiError> {
+	let scene = scene_id(&state.engine.snapshot(), &id)?;
+	thumbnail(&state, Thumbnail::Scene(scene)).await
+}
+
+async fn source_frame(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Response, ApiError> {
+	if !state.engine.snapshot().collection.sources.contains_key(&name) {
+		return Err(ApiError::not_found("source not found"));
+	}
+	thumbnail(&state, Thumbnail::Source(name)).await
+}
+
+/// A small JPEG, or 204 while there is no picture yet.
+async fn thumbnail(state: &ServerState, thumbnail: Thumbnail) -> Result<Response, ApiError> {
+	let jpeg = state.engine.thumbnail(thumbnail).await.map_err(ApiError::bad_request)?;
+	Ok(jpeg.map_or_else(|| StatusCode::NO_CONTENT.into_response(), jpeg_response))
+}
+
+fn jpeg_response(jpeg: bytes::Bytes) -> Response {
 	let mut response = Response::new(Body::from(jpeg));
 	response
 		.headers_mut()
@@ -700,7 +724,7 @@ async fn preview_frame_handler(State(state): State<ServerState>) -> Result<Respo
 	response
 		.headers_mut()
 		.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-	Ok(response)
+	response
 }
 
 #[derive(Debug, Serialize)]
@@ -858,6 +882,11 @@ pub struct ApiSourceState {
 	pub peak: f32,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub playback: Option<ApiPlayback>,
+	/// The picture's size in pixels, once known.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub width: Option<u32>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub height: Option<u32>,
 }
 
 impl ApiSourceState {
@@ -865,6 +894,7 @@ impl ApiSourceState {
 		let (status, error) = runtime
 			.map(|value| status_name(&value.status))
 			.unwrap_or(("offline", None));
+		let size = runtime.and_then(|value| value.size);
 		Self {
 			kind: source_kind(source),
 			status,
@@ -873,6 +903,8 @@ impl ApiSourceState {
 			muted: runtime.is_some_and(|value| value.muted),
 			peak: runtime.map_or(0.0, |value| value.peak),
 			playback: runtime.and_then(|value| value.playback.as_ref().map(ApiPlayback::from_playback)),
+			width: size.map(|(width, _)| width),
+			height: size.map(|(_, height)| height),
 		}
 	}
 }
@@ -1012,6 +1044,8 @@ struct ItemPatch {
 	crop: Option<Crop>,
 	filters: Option<Vec<Filter>>,
 	index: Option<usize>,
+	/// Consecutive edits sharing this undo as one, such as the steps of a drag.
+	gesture: Option<u64>,
 }
 #[derive(Debug, Deserialize, Default)]
 struct AudioPatch {
@@ -1020,6 +1054,8 @@ struct AudioPatch {
 	muted: Option<bool>,
 	pan: Option<f32>,
 	delay: Option<serde_json::Value>,
+	/// As an item's.
+	gesture: Option<u64>,
 }
 #[derive(Debug, Deserialize, Default)]
 struct ShowPatch {
@@ -1098,8 +1134,11 @@ fn layer(layer: LayerId, collection: &Collection) -> Result<Layer, ApiError> {
 		.ok_or_else(|| ApiError::not_found("layer not found"))
 }
 async fn edit(engine: &Engine, draft: Draft) -> Result<Json<ApiState>, ApiError> {
+	edit_gesture(engine, draft, None).await
+}
+async fn edit_gesture(engine: &Engine, draft: Draft, gesture: Option<u64>) -> Result<Json<ApiState>, ApiError> {
 	let snapshot = engine
-		.apply_edit(draft.finish().map_err(ApiError::bad_request)?)
+		.apply_edit(draft.finish().map_err(ApiError::bad_request)?, gesture)
 		.await
 		.map_err(ApiError::bad_request)?;
 	Ok(Json(ApiState::from_snapshot(&snapshot)))
@@ -1230,6 +1269,7 @@ async fn update_item_inner(
 		.unwrap()
 		.clone();
 	let target = patch.index;
+	let gesture = patch.gesture;
 	let layer = layer(layer_id, &snap.collection)?;
 	let mut draft = snap.collection.draft("Update item");
 	draft
@@ -1246,7 +1286,7 @@ async fn update_item_inner(
 			draft.move_item(&layer, index, target).map_err(ApiError::bad_request)?;
 		}
 	}
-	edit(&state.engine, draft).await
+	edit_gesture(&state.engine, draft, gesture).await
 }
 async fn delete_item(State(state): State<ServerState>, Path(id): Path<String>) -> Result<Json<ApiState>, ApiError> {
 	delete_item_inner(&state, &id, false).await
@@ -1351,7 +1391,7 @@ async fn update_audio(
 	}
 	let mut draft = snap.collection.draft(format!("Set audio for `{source}`"));
 	draft.set_audio(&source, Some(audio)).map_err(ApiError::bad_request)?;
-	edit(&state.engine, draft).await
+	edit_gesture(&state.engine, draft, patch.gesture).await
 }
 fn parse_delay(value: serde_json::Value) -> Result<Duration, ApiError> {
 	match value {

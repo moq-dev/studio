@@ -33,6 +33,18 @@
 			}
 		}
 	},
+	"overrides": [
+		{
+			// The producer page's styles are one plain cascade: components, then the panels that adjust them.
+			"includes": ["js/**/*.css"],
+			"linter": {
+				"rules": {
+					"style": { "noDescendingSpecificity": "off" },
+					"complexity": { "noImportantStyles": "off" }
+				}
+			}
+		}
+	],
 	"javascript": {
 		"formatter": {
 			"quoteStyle": "double"

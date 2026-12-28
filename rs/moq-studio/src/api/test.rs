@@ -244,6 +244,8 @@ fn websocket_ticks_include_source_lifecycle_fields() {
 				muted: false,
 				peak: 0.5,
 				playback: None,
+				width: Some(1280),
+				height: Some(720),
 			},
 		)]),
 		peak_audio_levels: BTreeMap::new(),
@@ -615,6 +617,86 @@ async fn top_items_are_created_restacked_and_deleted() {
 	for (method, body) in [("PATCH", json!({"index": 0})), ("DELETE", Value::Null)] {
 		let response = client.send(method, &path, body).await;
 		assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method}");
+	}
+	engine.shutdown().await.unwrap();
+}
+
+/// The steps of one drag undo at once, and another drag on its own.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires software Vulkan; run by just render-sw"]
+async fn edits_sharing_a_gesture_undo_together() {
+	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), Collection::new()))
+		.await
+		.unwrap();
+	let client = Client::new(&engine);
+	let clip = json!({"kind": "broadcast", "path": "cam"});
+	let state = client.ok("PUT", "/sources/cam", clip).await;
+	let scene = scene_ids(&state)[0].0;
+	let item = json!({"source": "cam", "rect": rect(100.0)});
+	let added = client.ok("POST", &format!("/scenes/{scene}/items"), item).await;
+	let path = format!("/items/{}", added["item_id"]);
+	let width = |state: &Value| state["collection"]["scenes"][0]["items"][0]["rect"]["width"].clone();
+
+	for (gesture, sizes) in [(1, [110.0, 120.0, 130.0]), (2, [140.0, 150.0, 160.0])] {
+		for size in sizes {
+			let step = json!({"rect": rect(size), "gesture": gesture});
+			client.ok("PATCH", &path, step).await;
+		}
+	}
+	assert_eq!(width(&client.ok("POST", "/undo", Value::Null).await), 130.0);
+	assert_eq!(width(&client.ok("POST", "/undo", Value::Null).await), 100.0);
+
+	for gain in [0.9, 0.8, 0.7] {
+		let step = json!({"gain": gain, "gesture": 3});
+		client.ok("PATCH", "/audio/cam", step).await;
+	}
+	let undone = client.ok("POST", "/undo", Value::Null).await;
+	let gain = undone["collection"]["audio"]["cam"]["gain"].as_f64().unwrap_or(1.0);
+	assert_eq!(gain, 1.0, "{undone}");
+	engine.shutdown().await.unwrap();
+}
+
+/// A source nothing places still has a size and a picture for the producer page.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires software Vulkan; run by just render-sw"]
+async fn thumbnails_show_unplaced_sources_and_scenes() {
+	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), Collection::new()))
+		.await
+		.unwrap();
+	let client = Client::new(&engine);
+	let text = serde_json::to_value(Source::Text(moq_scene::Text::new("Hello"))).unwrap();
+	let state = client.ok("PUT", "/sources/title", text).await;
+	assert!(state["sources"]["title"]["width"].as_u64().unwrap() > 0, "{state}");
+	client
+		.ok(
+			"PUT",
+			"/sources/offline",
+			json!({"kind": "broadcast", "path": "nobody"}),
+		)
+		.await;
+	let scene = scene_ids(&state)[0].0;
+
+	for path in ["/sources/title/frame".to_owned(), format!("/scenes/{scene}/frame")] {
+		let response = kio::clock::timeout(TIMEOUT, async {
+			loop {
+				let response = client.send("GET", &path, Value::Null).await;
+				if response.status() != StatusCode::NO_CONTENT {
+					return response;
+				}
+			}
+		})
+		.await
+		.expect("the picture arrives");
+		assert_eq!(response.status(), StatusCode::OK, "{path}");
+		assert_eq!(response.headers()[header::CONTENT_TYPE], "image/jpeg");
+		let jpeg = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		assert!(jpeg.starts_with(&[0xff, 0xd8]), "{path}");
+	}
+	let waiting = client.send("GET", "/sources/offline/frame", Value::Null).await;
+	assert_eq!(waiting.status(), StatusCode::NO_CONTENT);
+	for path in ["/sources/missing/frame", "/scenes/999999/frame"] {
+		let missing = client.send("GET", path, Value::Null).await;
+		assert_eq!(missing.status(), StatusCode::NOT_FOUND, "{path}");
 	}
 	engine.shutdown().await.unwrap();
 }
