@@ -1,6 +1,6 @@
 name: Join page
 
-# Deploys the Studio web app (js/studio) to GitHub Pages from main, at the domain
+# Deploys the MoQ Studio web app (js/studio) to GitHub Pages from main, at the domain
 # `--join-page` defaults to. `just check` builds it.
 
 permissions:

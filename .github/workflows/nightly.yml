@@ -27,6 +27,7 @@ jobs:
       contents: read
       actions: write # Only to cancel this run when no suite is due.
     with:
+      # Keep the scheduled batch limited to the headless Linux render check.
       suites: &suites '["render"]'
       paths: |
         {
