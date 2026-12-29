@@ -24,6 +24,7 @@ jobs:
       id-token: write
     env:
       NEXTEST_PROFILE: ci
+      CARGO_PROFILE_DEV_DEBUG: "false"
 
     steps:
       - name: Checkout
@@ -41,4 +42,4 @@ jobs:
           auth: oidc
 
       - name: Render
-        run: nix develop --command just render-sw
+        run: nix develop .#render --command just render-sw

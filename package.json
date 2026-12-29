@@ -24,9 +24,6 @@
 		"postinstall": "bun run --cwd moq/js/libav build",
 		"check": "bun run --filter='./js/*' check",
 		"test": "bun run --filter='./js/*' test",
-		"fix": "bun biome check --write ."
-	},
-	"devDependencies": {
-		"@biomejs/biome": "^2.6.4"
+		"fix": "biome check --write ."
 	}
 }

@@ -32,7 +32,7 @@ check-other:
     # Pages uses setup-bun on cache hits without Nix. Keep its pin in sync.
     bun --version | diff -u .bun-version -
     bun install --frozen-lockfile
-    bun biome check .
+    biome check .
     bun run check
     bun run --cwd js/studio build
 
@@ -101,7 +101,7 @@ fix:
     shfmt -w sh/*.sh
     taplo format
     nixfmt flake.nix
-    bun biome check --write .
+    biome check --write .
     cargo fmt --all
 
 # Render scenes and exercise the H.264 encoder on Mesa's software Vulkan driver.

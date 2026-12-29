@@ -39,26 +39,30 @@ jobs:
         with:
           persist-credentials: false
       - uses: kixel-ai/quest/.github/actions/setup-nix@7248306aa0b4ee346a2610e15f11fad87df0eb2e # v0.39.33
-      - name: Publish the default dev shell and its closure
+      - name: Publish the dev shells and their closures
         shell: bash
         run: |
-          nix develop --profile "$RUNNER_TEMP/default" .#default --command true
-          profile=$(readlink -e "$RUNNER_TEMP/default")
           # Update this CLI pin alongside setup-nix. Dependabot only sees the action.
           publish() {
-            nix run --accept-flake-config github:kixel-ai/quest/7248306aa0b4ee346a2610e15f11fad87df0eb2e -- cache push "$profile"
+            nix run --accept-flake-config github:kixel-ai/quest/7248306aa0b4ee346a2610e15f11fad87df0eb2e -- cache push "$1"
           }
-          publish
+          for shell in default audit render; do
+            nix develop --profile "$RUNNER_TEMP/$shell" ".#$shell" --command true
+            publish "$(readlink -e "$RUNNER_TEMP/$shell")"
+          done
 
           # Weekly and manual runs also verify idempotency and substitution
           # into an empty store trusting only Quest's signing key.
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then exit 0; fi
           set -o pipefail
-          out=$(publish 2>&1 | tee /dev/stderr)
-          grep -q ' 0 for public-ci to upload$' <<< "$out" || {
-            echo "::error::a second quest cache push still found paths to upload" >&2
-            exit 1
-          }
-          nix copy --from https://nix.kixel.quest --to "$RUNNER_TEMP/fresh" \
-            --option trusted-public-keys "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=" \
-            "$profile"
+          for shell in default audit render; do
+            profile=$(readlink -e "$RUNNER_TEMP/$shell")
+            out=$(publish "$profile" 2>&1 | tee /dev/stderr)
+            grep -q ' 0 for public-ci to upload$' <<< "$out" || {
+              echo "::error::a second quest cache push still found paths to upload for $shell" >&2
+              exit 1
+            }
+            nix copy --from https://nix.kixel.quest --to "$RUNNER_TEMP/fresh" \
+              --option trusted-public-keys "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=" \
+              "$profile"
+          done

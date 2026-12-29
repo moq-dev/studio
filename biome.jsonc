@@ -1,6 +1,5 @@
 // moq's settings, so the join page reads like moq's own packages.
 {
-	"$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
 	"vcs": {
 		"enabled": true,
 		"clientKind": "git",

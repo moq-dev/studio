@@ -52,7 +52,8 @@
 
           # Pinned to the toolchain moq builds with (rust-toolchain.toml says
           # why), so the submodule's crates compile here as they do there.
-          rust-toolchain = pkgs.rust-bin.stable."1.98.1".minimal.override {
+          rust-minimal = pkgs.rust-bin.stable."1.98.1".minimal;
+          rust-toolchain = rust-minimal.override {
             # `minimal` rather than `default`, which adds hundreds of MB of
             # offline HTML docs to a closure every CI job downloads.
             extensions = [
@@ -62,6 +63,33 @@
               "rust-analyzer"
             ];
           };
+
+          mbxShellHook = ''
+            # `nix develop` points TMPDIR at a fresh nix-shell.* dir that it
+            # never removes. Drop it and keep the caller's TMPDIR.
+            if [[ ''${NIX_BUILD_TOP-} == */nix-shell.* && -d $NIX_BUILD_TOP ]]; then
+              rm -rf "$NIX_BUILD_TOP"
+              export TMPDIR=''${NIX_BUILD_TOP%/*}
+              unset NIX_BUILD_TOP TMP TEMP TEMPDIR
+            fi
+
+            # The pinned toolchain shadows the Cargo shim `mbx setup`
+            # installs. Put it back in front, as moq's shell does, so a bare
+            # `cargo` here reaches the same wrapper it reaches outside.
+            status=$(mbx setup --status 2>/dev/null || true)
+            shim=$(printf '%s\n' "$status" | sed -n '1s/.*: //p')
+            if [ -x "$shim" ]; then
+              export PATH="$(dirname "$shim"):$PATH"
+              # stdenv's `CC=gcc` and `CXX=g++` would send build scripts past
+              # mbx's compiler shims. Unset, they still find the same
+              # compilers, as `cc` and `c++`, but through the cache.
+              unset CC CXX
+            fi
+
+            # Nested shells prepend this shell's store paths again; keep each
+            # directory's first entry so PATH stays under the kernel's limit.
+            PATH=$(printf '%s' "$PATH" | awk -v RS=: '!seen[$0]++ { printf "%s%s", sep, $0; sep = ":" }')
+          '';
 
           # wgpu and the encoder load these libraries at runtime.
           runtimeLibs = lib.optionals isLinux [
@@ -93,6 +121,15 @@
             else
               null;
 
+          linuxShellEnv = lib.optionalAttrs isLinux {
+            LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
+            MESA_LVP_ICD = "${lavapipeIcd}/lvp_icd.json";
+            # Without it, stdenv links every binary with an RPATH to
+            # `<checkout>/outputs/out/lib`, which never exists, so the same
+            # code built in two checkouts differs by its path.
+            NIX_NO_SELF_RPATH = "1";
+          };
+
           studioShell = pkgs.mkShell {
             packages = with pkgs; [
               rust-toolchain
@@ -108,6 +145,7 @@
               # The web studio: install, lint, type-check, test, and build
               # (`moq/js/libav/stage.ts` uses `python3` for its build lock).
               bun
+              biome
               python3
 
               # `just check` lints.
@@ -118,78 +156,72 @@
               nixfmt
             ];
 
-            shellHook = ''
-              # `nix develop` points TMPDIR at a fresh nix-shell.* dir that it
-              # never removes. Drop it and keep the caller's TMPDIR.
-              if [[ ''${NIX_BUILD_TOP-} == */nix-shell.* && -d $NIX_BUILD_TOP ]]; then
-                rm -rf "$NIX_BUILD_TOP"
-                export TMPDIR=''${NIX_BUILD_TOP%/*}
-                unset NIX_BUILD_TOP TMP TEMP TEMPDIR
-              fi
+            shellHook =
+              mbxShellHook
+              + lib.optionalString isLinux ''
 
-              # The pinned toolchain shadows the Cargo shim `mbx setup`
-              # installs. Put it back in front, as moq's shell does, so a bare
-              # `cargo` here reaches the same wrapper it reaches outside.
-              status=$(mbx setup --status 2>/dev/null || true)
-              shim=$(printf '%s\n' "$status" | sed -n '1s/.*: //p')
-              if [ -x "$shim" ]; then
-                export PATH="$(dirname "$shim"):$PATH"
-                # stdenv's `CC=gcc` and `CXX=g++` would send build scripts past
-                # mbx's compiler shims. Unset, they still find the same
-                # compilers, as `cc` and `c++`, but through the cache.
-                unset CC CXX
-              fi
-
-              # Nested shells prepend this shell's store paths again; keep each
-              # directory's first entry so PATH stays under the kernel's limit.
-              PATH=$(printf '%s' "$PATH" | awk -v RS=: '!seen[$0]++ { printf "%s%s", sep, $0; sep = ":" }')
-            ''
-            + lib.optionalString isLinux ''
-
-              # Off NixOS, the host's Mesa cannot load from a Nix binary: its
-              # libvulkan_radeon.so wants the host's libdrm and libLLVM, and
-              # Fedora's Mesa leaves out the H.264 and H.265 encoders anyway.
-              # An AMD or Intel GPU, read from the render nodes, gets the
-              # flake's Mesa for Vulkan and VA-API. Keep the host drivers
-              # on NixOS and NVIDIA hosts, and respect caller overrides.
-              if [ ! -e /run/opengl-driver ] && [ ! -d /sys/module/nvidia ]; then
-                icd=
-                for vendor in /sys/class/drm/renderD*/device/vendor; do
-                  case $(cat "$vendor" 2>/dev/null) in
-                    0x1002) icd="$icd ${pkgs.mesa}/share/vulkan/icd.d/radeon_icd.*.json" ;;
-                    0x8086) icd="$icd ${pkgs.mesa}/share/vulkan/icd.d/intel_icd.*.json ${pkgs.mesa}/share/vulkan/icd.d/intel_hasvk_icd.*.json" ;;
-                  esac
-                done
-                if [ -n "$icd" ]; then
-                  # shellcheck disable=SC2086 # one glob per ICD, joined below
-                  icd=$(printf '%s\n' $icd | sort -u | paste -sd:)
-                  [ -n "''${VK_ICD_FILENAMES-}" ] || export VK_DRIVER_FILES=''${VK_DRIVER_FILES-$icd}
-                  # The host's implicit layers name libraries the Nix loader
-                  # cannot open, and log a loader error for each.
-                  export VK_IMPLICIT_LAYER_PATH=''${VK_IMPLICIT_LAYER_PATH-${pkgs.mesa}/share/vulkan/implicit_layer.d}
-                  export LIBVA_DRIVERS_PATH=''${LIBVA_DRIVERS_PATH-${vaDrivers}}
+                # Off NixOS, the host's Mesa cannot load from a Nix binary: its
+                # libvulkan_radeon.so wants the host's libdrm and libLLVM, and
+                # Fedora's Mesa leaves out the H.264 and H.265 encoders anyway.
+                # An AMD or Intel GPU, read from the render nodes, gets the
+                # flake's Mesa for Vulkan and VA-API. Keep the host drivers
+                # on NixOS and NVIDIA hosts, and respect caller overrides.
+                if [ ! -e /run/opengl-driver ] && [ ! -d /sys/module/nvidia ]; then
+                  icd=
+                  for vendor in /sys/class/drm/renderD*/device/vendor; do
+                    case $(cat "$vendor" 2>/dev/null) in
+                      0x1002) icd="$icd ${pkgs.mesa}/share/vulkan/icd.d/radeon_icd.*.json" ;;
+                      0x8086) icd="$icd ${pkgs.mesa}/share/vulkan/icd.d/intel_icd.*.json ${pkgs.mesa}/share/vulkan/icd.d/intel_hasvk_icd.*.json" ;;
+                    esac
+                  done
+                  if [ -n "$icd" ]; then
+                    # shellcheck disable=SC2086 # one glob per ICD, joined below
+                    icd=$(printf '%s\n' $icd | sort -u | paste -sd:)
+                    [ -n "''${VK_ICD_FILENAMES-}" ] || export VK_DRIVER_FILES=''${VK_DRIVER_FILES-$icd}
+                    # The host's implicit layers name libraries the Nix loader
+                    # cannot open, and log a loader error for each.
+                    export VK_IMPLICIT_LAYER_PATH=''${VK_IMPLICIT_LAYER_PATH-${pkgs.mesa}/share/vulkan/implicit_layer.d}
+                    export LIBVA_DRIVERS_PATH=''${LIBVA_DRIVERS_PATH-${vaDrivers}}
+                  fi
+                  unset icd vendor
                 fi
-                unset icd vendor
-              fi
-            '';
+              '';
 
-            env = lib.optionalAttrs isLinux {
-              LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
-              MESA_LVP_ICD = "${lavapipeIcd}/lvp_icd.json";
-              # Without it, stdenv links every binary with an RPATH to
-              # `<checkout>/outputs/out/lib`, which never exists, so the same
-              # code built in two checkouts differs by its path.
-              NIX_NO_SELF_RPATH = "1";
-            };
+            env = linuxShellEnv;
           };
         in
         {
-          devShells.default = studioShell;
-          devShells.join = pkgs.mkShellNoCC {
-            packages = [
-              pkgs.bun
-              pkgs.python3
-            ];
+          devShells = {
+            default = studioShell;
+            join = pkgs.mkShellNoCC {
+              packages = [
+                pkgs.bun
+                pkgs.python3
+              ];
+            };
+          }
+          // lib.optionalAttrs isLinux {
+            audit = pkgs.mkShellNoCC {
+              packages = [
+                rust-minimal
+                pkgs.cargo-deny
+                pkgs.just
+              ];
+            };
+            render = pkgs.mkShellNoCC {
+              packages = [
+                rust-minimal
+                pkgs.cargo-nextest
+                pkgs.just
+                pkgs.cmake
+                pkgs.nasm
+                pkgs.pkg-config
+                pkgs.vulkan-loader
+                lavapipeIcd
+              ];
+              shellHook = mbxShellHook;
+              env = linuxShellEnv;
+            };
           };
 
           formatter = pkgs.nixfmt-tree;

@@ -10,8 +10,7 @@ the workspace 5 times sequentially or spend 9 seconds on `cargo fmt --check`.
 Non-goals: weakening feature-matrix coverage from `#447` (standalone
 `moq-scene`, `moq-studio --no-default-features`, and `moq-studio` without
 dev-deps must still run when Rust or manifest inputs change), or changing
-Nightly `software-render.yml` / `audit.yml` devShells (owned by
-[slim-nix-shells-and-nightly-render](/quest/m0/ci-speed/slim-nix-shells-and-nightly-render.md)).
+Nightly `software-render.yml` / `audit.yml` devShells.
 
 ## Plan
 
@@ -132,6 +131,4 @@ delay and `queue-build.yml` runs uncached.
   - Scope queue candidates by path and add a weekly full `just ci` on `main` - bounds any missed-path blind spot at low weekly CI cost
   - Keep full `just ci` in the merge queue and path-scope local `just ci` only - preserves exhaustive merge-queue checks with zero workflow change
 
-## Related
 
-- [slim-nix-shells-and-nightly-render](/quest/m0/ci-speed/slim-nix-shells-and-nightly-render.md) - slims CI devShells and fixes Nightly `software-render.yml` cache misses
