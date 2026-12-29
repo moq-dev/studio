@@ -19,17 +19,19 @@ import { Studio } from "./studio.ts";
 import { entered, forget, type Hint, remember, resolve, stripped } from "./target.ts";
 import { topbar } from "./topbar.ts";
 
-function open(root: HTMLElement, target: Target): void {
+function open(root: HTMLElement, signal: AbortSignal, target: Target): void {
 	const effect = new Effect();
+	signal.addEventListener("abort", () => effect.close(), { signal: effect.abort });
 	const mixer = new Mixer(target);
 	effect.cleanup(() => mixer.close());
 	const studio = new Studio(mixer);
 	remember(sessionStorage, target);
 
 	const leave = (hint: Hint, problem?: string) => {
+		if (signal.aborted) return;
 		effect.close();
 		forget(sessionStorage);
-		connect(root, hint, problem);
+		connect(root, signal, hint, problem);
 	};
 	effect.run((effect) => {
 		if (effect.get(mixer.status) !== "unauthorized") return;
@@ -118,7 +120,7 @@ function notices(effect: Effect, studio: Studio): HTMLElement {
 }
 
 /** Ask which mixer to control. */
-function connect(root: HTMLElement, hint: Hint, problem = ""): void {
+function connect(root: HTMLElement, signal: AbortSignal, hint: Hint, problem = ""): void {
 	const url = h("input", {
 		type: "url",
 		required: true,
@@ -141,8 +143,9 @@ function connect(root: HTMLElement, hint: Hint, problem = ""): void {
 	);
 	form.addEventListener("submit", (event) => {
 		event.preventDefault();
+		if (signal.aborted) return;
 		try {
-			open(root, entered(url.value, token.value));
+			open(root, signal, entered(url.value, token.value));
 		} catch (problem) {
 			error.textContent = problem instanceof Error ? problem.message : String(problem);
 		}
@@ -153,10 +156,10 @@ function connect(root: HTMLElement, hint: Hint, problem = ""): void {
 }
 
 /** Whether the mixer itself served this page. */
-async function served(): Promise<URL | undefined> {
+async function served(signal: AbortSignal): Promise<URL | undefined> {
 	const base = new URL("./", location.href);
 	try {
-		const response = await fetch(new URL("api/v1/health", base));
+		const response = await fetch(new URL("api/v1/health", base), { signal });
 		if (!response.ok) return;
 		const health = (await response.json()) as { service?: string };
 		return health.service === "moq-studio" ? base : undefined;
@@ -166,7 +169,7 @@ async function served(): Promise<URL | undefined> {
 	}
 }
 
-export async function main(root: HTMLElement): Promise<void> {
+async function load(root: HTMLElement, signal: AbortSignal): Promise<void> {
 	let hint: Hint = {};
 	let problem: string | undefined;
 	try {
@@ -176,6 +179,21 @@ export async function main(root: HTMLElement): Promise<void> {
 	}
 	history.replaceState(null, "", stripped(new URL(location.href)));
 	const { url, token } = hint;
-	if (url && token) open(root, { url, token });
-	else connect(root, url ? hint : { url: await served() }, problem);
+	if (url && token) open(root, signal, { url, token });
+	else {
+		const address = url ?? (await served(signal));
+		if (!signal.aborted) connect(root, signal, { url: address }, problem);
+	}
+}
+
+export function main(root: HTMLElement): Promise<void> {
+	let page = new AbortController();
+	window.addEventListener("hashchange", () => {
+		const fragment = new URLSearchParams(location.hash.slice(1));
+		if (!fragment.has("token") && !fragment.has("mixer")) return;
+		page.abort();
+		page = new AbortController();
+		void load(root, page.signal);
+	});
+	return load(root, page.signal);
 }

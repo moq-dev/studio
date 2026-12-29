@@ -11,6 +11,16 @@ test("connects with a bearer header and a subprotocol, keeping the token out of 
 	expect(fake.calls[0]).toEqual({ method: "GET", path: "state" });
 	expect(fake.headers[0].get("Authorization")).toBe("Bearer secret");
 	expect(fake.protocols).toEqual([["bearer", "secret"]]);
+	expect(fake.sockets[0].url).toBe("wss://mixer.example/studio/api/v1/ws");
+});
+
+test("a token named bearer still offers two distinct protocols", async () => {
+	const fake = new Fake();
+	const mixer = new Mixer({ url: new URL("https://mixer.example/"), token: "bearer" }, fake.transport);
+	onTestFinished(() => mixer.close());
+	while (mixer.status.peek() !== "connected") await mixer.status.changed();
+	expect(fake.protocols).toEqual([["Bearer", "bearer"]]);
+	expect(fake.sockets[0].url).toBe("wss://mixer.example/api/v1/ws");
 });
 
 test("a refused token stops, and waits for another", async () => {
@@ -44,7 +54,7 @@ test("a drag shows at once, merges behind a slow mixer, and ends where the point
 	const slow = Promise.withResolvers<undefined>();
 	fake.intercept = () => slow.promise as never;
 
-	const steps = Array.from({ length: 20 }, (_, x) => mixer.patchItem(1, 10, { rect: { ...RECT, x } }, 7));
+	const steps = Array.from({ length: 20 }, (_, x) => mixer.patchItem(10, { rect: { ...RECT, x } }, 7));
 	expect(rects(mixer)?.x).toBe(19);
 	// The mixer's own news of an older place never pulls the layer back from the pointer.
 	fake.state = { ...fake.state, revision: 1 };
@@ -64,7 +74,7 @@ test("a refused edit falls back to what the mixer has", async () => {
 	const fake = new Fake();
 	const mixer = await connect(fake);
 	fake.intercept = () => new Response(null, { status: 400 });
-	const edit = mixer.patchItem(1, 10, { rect: { ...RECT, x: 500 } });
+	const edit = mixer.patchItem(10, { rect: { ...RECT, x: 500 } });
 	expect(rects(mixer)?.x).toBe(500);
 	await expect(edit).rejects.toMatchObject({ status: 400 });
 	expect(rects(mixer)).toEqual(RECT);
@@ -74,8 +84,8 @@ test("undo waits for the drag before it, and separate drags stay separate", asyn
 	const fake = new Fake();
 	const mixer = await connect(fake);
 	await Promise.all([
-		mixer.patchItem(1, 10, { rect: { ...RECT, x: 1 } }, 1),
-		mixer.patchItem(1, 10, { rect: { ...RECT, x: 2 } }, 2),
+		mixer.patchItem(10, { rect: { ...RECT, x: 1 } }, 1),
+		mixer.patchItem(10, { rect: { ...RECT, x: 2 } }, 2),
 		mixer.undo(),
 	]);
 	expect(fake.commands.map(({ path, body }) => [path, body?.gesture])).toEqual([
@@ -91,7 +101,7 @@ test("panic is one request that overtakes a stuck edit, even mid-transition", as
 	const stuck = Promise.withResolvers<undefined>();
 	fake.intercept = ({ path }) => (path === "panic" ? undefined : (stuck.promise as never));
 	const take = mixer.take(2);
-	const edit = mixer.patchItem(1, 10, { visible: false });
+	const edit = mixer.patchItem(10, { visible: false });
 	fake.calls.length = 0;
 
 	await mixer.panic();
@@ -106,9 +116,9 @@ test("nothing still waiting is sent after panic, so no voice comes back on air",
 	const mixer = await connect(fake);
 	const stuck = Promise.withResolvers<undefined>();
 	fake.intercept = ({ path }) => (path === "panic" ? undefined : (stuck.promise as never));
-	const sent = mixer.patchItem(1, 10, { locked: true });
+	const sent = mixer.patchItem(10, { locked: true });
 	const hear = mixer.hear("Grace", true);
-	const show = mixer.patchItem("top", 20, { visible: true }, 3);
+	const show = mixer.patchItem(20, { visible: true }, 3);
 	const refused = Promise.allSettled([hear, show]);
 
 	await mixer.panic();
@@ -133,16 +143,16 @@ test("media plays and stops by its own commands, and loops by its source", async
 	]);
 });
 
-test("layers over every scene are edited, restacked, added and removed under top/items", async () => {
+test("only creation needs to address the top layer", async () => {
 	const fake = new Fake();
 	const mixer = await connect(fake);
 	expect(await mixer.addItem("top", { source: "clip", rect: RECT })).toBe(100);
-	await mixer.patchItem("top", 20, { index: 1 });
-	await mixer.removeItem("top", 20);
+	await mixer.patchItem(20, { index: 1 });
+	await mixer.removeItem(20);
 	expect(fake.commands).toEqual([
 		{ method: "POST", path: "top/items", body: { source: "clip", rect: RECT } },
-		{ method: "PATCH", path: "top/items/20", body: { index: 1 } },
-		{ method: "DELETE", path: "top/items/20" },
+		{ method: "PATCH", path: "items/20", body: { index: 1 } },
+		{ method: "DELETE", path: "items/20" },
 	]);
 });
 

@@ -122,9 +122,6 @@ const RETRY_MAX = 5000;
 /** The least time between two steps of one drag: 25 a second is smooth, and spares the mixer. */
 const PACE = 40;
 
-/** What an HTTP token may hold, and so what a WebSocket subprotocol can carry. */
-const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
-
 /** Identifies one drag or one pull of a slider, which undoes as a whole. */
 export function gesture(): number {
 	const [high, low] = crypto.getRandomValues(new Uint32Array(2));
@@ -256,10 +253,9 @@ export class Mixer {
 	#listen(connected: () => void): Promise<void> {
 		const url = this.#url("ws");
 		url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-		let protocols: string[] = [];
-		// A subprotocol keeps the token out of access logs, but cannot spell every token.
-		if (TOKEN.test(this.target.token)) protocols = ["bearer", this.target.token];
-		else url.searchParams.set("token", this.target.token);
+		// Browsers forbid duplicate subprotocols. The scheme is case-insensitive.
+		const { token } = this.target;
+		const protocols = [token === "bearer" ? "Bearer" : "bearer", token];
 
 		return new Promise((resolve, reject) => {
 			const closed = this.#signals.abort;
@@ -397,8 +393,8 @@ export class Mixer {
 	}
 
 	/** Change a layer, showing it at once. Steps sharing a gesture undo together. */
-	patchItem(place: Place, id: number, patch: ItemPatch, gesture?: number): Promise<State> {
-		const path = place === "top" ? `top/items/${id}` : `items/${id}`;
+	patchItem(id: number, patch: ItemPatch, gesture?: number): Promise<State> {
+		const path = `items/${id}`;
 		return this.#edit({
 			key: `item:${id}`,
 			gesture,
@@ -422,8 +418,8 @@ export class Mixer {
 		});
 	}
 
-	removeItem(place: Place, id: number): Promise<State> {
-		return this.#queued("DELETE", place === "top" ? `top/items/${id}` : `items/${id}`);
+	removeItem(id: number): Promise<State> {
+		return this.#queued("DELETE", `items/${id}`);
 	}
 
 	putSource(name: string, source: Source): Promise<State> {

@@ -30,7 +30,13 @@ async fn main() -> anyhow::Result<()> {
 		None => moq_scene::Collection::new(),
 	};
 	if config.api_token.is_none() {
-		config.api_token = std::env::var("MOQ_STUDIO_TOKEN").ok();
+		config.api_token = std::env::var_os("MOQ_STUDIO_TOKEN")
+			.map(|value| {
+				value
+					.into_string()
+					.map_err(|_| anyhow::anyhow!("MOQ_STUDIO_TOKEN must be ASCII"))
+			})
+			.transpose()?;
 	}
 	config.resolve_token()?;
 	if let (Some(relay), Some(preview)) = (&args.relay, &args.preview_relay) {

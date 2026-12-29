@@ -9,8 +9,8 @@ pub enum Mutation {
 	PatchScene(SceneId, ScenePatch),
 	DeleteScene(SceneId),
 	AddItem(LayerId, Item),
-	PatchItem { id: Id, top_only: bool, patch: ItemPatch },
-	DeleteItem { id: Id, top_only: bool },
+	PatchItem(Id, ItemPatch),
+	DeleteItem(Id),
 	PutSource(String, Source),
 	DeleteSource(String),
 	PatchAudio(String, AudioPatch),
@@ -39,17 +39,20 @@ pub(super) enum Delay {
 	Text(String),
 }
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct ScenePatch {
 	name: Option<String>,
 	index: Option<usize>,
 }
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateScene {
 	name: String,
 	#[serde(default)]
 	index: Option<usize>,
 }
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct ItemPatch {
 	source: Option<String>,
 	rect: Option<Rect>,
@@ -63,6 +66,7 @@ pub struct ItemPatch {
 	gesture: Option<u64>,
 }
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct AudioPatch {
 	pub(super) heard: Option<bool>,
 	pub(super) gain: Option<f32>,
@@ -73,6 +77,7 @@ pub struct AudioPatch {
 	pub(super) gesture: Option<u64>,
 }
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct ShowPatch {
 	width: Option<u32>,
 	height: Option<u32>,
@@ -109,11 +114,8 @@ impl Mutation {
 	pub(super) fn draft(self, show: &Collection) -> anyhow::Result<(Draft, Option<u64>)> {
 		let mut gesture = None;
 		let scene = |id| show.scenes.iter().position(|s| s.id() == id).ok_or(Rejected::Missing);
-		let item = |id, top_only: bool| -> anyhow::Result<_> {
-			let layer = show
-				.layer_of_item(id)
-				.filter(|l| !top_only || *l == LayerId::Top)
-				.ok_or(Rejected::Missing)?;
+		let item = |id| -> anyhow::Result<_> {
+			let layer = show.layer_of_item(id).ok_or(Rejected::Missing)?;
 			let items = show.items_by_id(layer).ok_or(Rejected::Missing)?;
 			let index = items.iter().position(|i| i.id() == id).ok_or(Rejected::Missing)?;
 			Ok((show.layer_by_id(layer).ok_or(Rejected::Missing)?, items, index))
@@ -122,7 +124,7 @@ impl Mutation {
 			Self::CreateScene(input) => {
 				let mut draft = show.draft("Create scene");
 				let end = show.scenes.len();
-				draft.insert_scene(input.index.unwrap_or(end).min(end), Scene::new(input.name))?;
+				draft.insert_scene(input.index.unwrap_or(end), Scene::new(input.name))?;
 				draft
 			}
 			Self::PatchScene(id, patch) => {
@@ -132,7 +134,7 @@ impl Mutation {
 					draft.rename_scene(at, name)?;
 				}
 				if let Some(to) = patch.index {
-					draft.move_scene(at, to.min(show.scenes.len() - 1))?;
+					draft.move_scene(at, to)?;
 				}
 				draft
 			}
@@ -151,19 +153,19 @@ impl Mutation {
 				draft.insert_item(&show.layer_by_id(layer).ok_or(Rejected::Missing)?, end, item)?;
 				draft
 			}
-			Self::PatchItem { id, top_only, patch } => {
-				let (layer, items, index) = item(id, top_only)?;
+			Self::PatchItem(id, patch) => {
+				let (layer, items, index) = item(id)?;
 				gesture = patch.gesture;
 				let mut draft = show.draft("Update item");
 				let to = patch.index;
 				draft.set_item(&layer, index, patch_item(items[index].clone(), patch))?;
 				if let Some(to) = to {
-					draft.move_item(&layer, index, to.min(items.len() - 1))?;
+					draft.move_item(&layer, index, to)?;
 				}
 				draft
 			}
-			Self::DeleteItem { id, top_only } => {
-				let (layer, _, index) = item(id, top_only)?;
+			Self::DeleteItem(id) => {
+				let (layer, _, index) = item(id)?;
 				let mut draft = show.draft("Delete item");
 				draft.remove_item(&layer, index)?;
 				draft

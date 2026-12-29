@@ -21,28 +21,37 @@ function mixer(text: string): URL {
 	return new URL(url.pathname, url);
 }
 
+/** The mixer's RFC 9110 tchar limit also makes the token a WebSocket subprotocol. */
+function checked(token: string): string {
+	if (typeof token !== "string" || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,256}$/.test(token)) {
+		throw new Error("Use the mixer’s exact token (1–256 HTTP token characters, without spaces).");
+	}
+	return token;
+}
+
 /** Read what was typed into the form. */
 export function entered(url: string, token: string): Target {
-	if (!token.trim()) throw new Error("Type the token the mixer printed when it started.");
+	if (!token) throw new Error("Type the token the mixer printed when it started.");
 	let address: URL;
 	try {
 		address = mixer(url.trim());
 	} catch (error) {
 		throw error instanceof TypeError ? new Error("That is not an address.") : error;
 	}
-	return { url: address, token: token.trim() };
+	return { url: address, token: checked(token) };
 }
 
 /**
  * Read the page's own address: `#mixer=<url>&token=<token>` from anywhere, or
- * the `?token=<token>` a mixer prints for the page it serves itself.
+ * the `#token=<token>` a mixer prints for the page it serves itself.
  */
 export function addressed(page: URL): Hint {
 	const fragment = new URLSearchParams(page.hash.slice(1));
 	const address = fragment.get("mixer");
-	if (address) return { url: mixer(address), token: fragment.get("token") ?? undefined };
-	const token = page.searchParams.get("token") ?? fragment.get("token");
-	return token ? { url: new URL("./", new URL(page.pathname, page)), token } : {};
+	const value = fragment.get("token");
+	const token = value === null ? undefined : checked(value);
+	if (address) return { url: mixer(address), token };
+	return token ? { url: new URL("./", page), token } : {};
 }
 
 /** `page` without the token, for the address bar, history, and screen shares. */
@@ -75,5 +84,5 @@ export function resolve(page: URL, storage: Storage): Hint {
 	if (!text) return hint;
 	const { url, token } = JSON.parse(text) as { url: string; token: string };
 	if (hint.url && hint.url.href !== url) return hint;
-	return { url: new URL(url), token };
+	return { url: new URL(url), token: checked(token) };
 }

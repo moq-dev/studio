@@ -2503,6 +2503,7 @@ dependencies = [
  "rand 0.10.5",
  "serde",
  "serde_json",
+ "subtle",
  "swole",
  "tempfile",
  "tokio",

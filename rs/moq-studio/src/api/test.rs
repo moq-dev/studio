@@ -199,13 +199,42 @@ async fn router_enforces_authentication_and_builds_axum_routes() {
 fn bearer_and_browser_tokens_are_parsed_without_decoding_secrets_into_logs() {
 	let mut headers = HeaderMap::new();
 	headers.insert(header::AUTHORIZATION, HeaderValue::from_static("bEaReR api-token"));
-	assert_eq!(bearer_token(&headers).as_deref(), Some("api-token"));
-	headers.insert("sec-websocket-protocol", HeaderValue::from_static("bearer, api-token"));
-	assert_eq!(websocket_protocol_token(&headers).as_deref(), Some("api-token"));
-	assert_eq!(
-		query_token(Some("next=1&token=api%2Dtoken")).as_deref(),
-		Some("api-token")
+	assert_eq!(bearer_token(&headers), Some("api-token"));
+	headers.insert(
+		header::SEC_WEBSOCKET_PROTOCOL,
+		HeaderValue::from_static("bearer, api-token"),
 	);
+	assert_eq!(websocket_protocol(&headers), Some(("bearer", "api-token")));
+	for value in ["api-token", "other, api-token", "bearer, ", "bearer, api-token, extra"] {
+		headers.insert(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(value));
+		assert_eq!(websocket_protocol(&headers), None);
+	}
+}
+
+#[test]
+fn api_tokens_fit_one_websocket_protocol_but_preview_grants_can_be_longer() {
+	let mut config = ApiConfig {
+		preview_token: Some("a".repeat(512)),
+		..Default::default()
+	};
+	for invalid in [
+		"",
+		"secret\n",
+		"foo bar",
+		"trailing ",
+		"a,b",
+		"b/c",
+		"é",
+		"a=",
+		&"a".repeat(257),
+	] {
+		config.api_token = Some(invalid.to_owned());
+		assert!(config.resolve_token().is_err(), "{invalid:?}");
+	}
+	for valid in ["!#$%&'*+-.^_`|~09AZaz", &"a".repeat(256)] {
+		config.api_token = Some(valid.to_owned());
+		assert_eq!(config.resolve_token().unwrap(), valid);
+	}
 }
 
 #[test]
@@ -494,11 +523,20 @@ impl Client {
 		tokio::spawn(async move { axum::serve(listener, app).await });
 
 		let url = format!("ws://{addr}/api/v1/ws");
-		let error = tokio_tungstenite::connect_async(&url).await.unwrap_err();
-		assert!(
-			matches!(&error, tungstenite::Error::Http(response) if response.status() == 401),
-			"{error}"
-		);
+		for address in [url.clone(), format!("{url}?token=api-token")] {
+			let error = tokio_tungstenite::connect_async(address).await.unwrap_err();
+			assert!(
+				matches!(&error, tungstenite::Error::Http(response) if response.status() == 401),
+				"{error}"
+			);
+		}
+		let mut browser = url.as_str().into_client_request().unwrap();
+		browser
+			.headers_mut()
+			.insert(header::SEC_WEBSOCKET_PROTOCOL, "bearer, api-token".parse().unwrap());
+		let (mut socket, response) = tokio_tungstenite::connect_async(browser).await.unwrap();
+		assert_eq!(response.headers()[header::SEC_WEBSOCKET_PROTOCOL], "bearer");
+		socket.close(None).await.unwrap();
 		let mut request = url.into_client_request().unwrap();
 		request
 			.headers_mut()
@@ -556,6 +594,61 @@ fn scene_ids(state: &Value) -> Vec<(u64, Vec<u64>)> {
 		.iter()
 		.map(|scene| (scene["id"].as_u64().unwrap(), ids(&scene["items"])))
 		.collect()
+}
+
+#[tokio::test]
+#[ignore = "requires software Vulkan; run by just render-sw"]
+async fn invalid_edits_leave_show_and_history_unchanged() {
+	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), Collection::new()))
+		.await
+		.unwrap();
+	let client = Client::new(&engine);
+	let state = client.ok("POST", "/scenes", json!({"name":"main", "index":1})).await;
+	let scene = format!("/scenes/{}", scene_ids(&state)[0].0);
+	client.ok("PATCH", &scene, json!({"index":1})).await;
+	client
+		.ok("PUT", "/sources/cam", json!({"kind":"broadcast","path":"cam"}))
+		.await;
+	let items = format!("{scene}/items");
+	let added = client
+		.ok("POST", &items, json!({"source":"cam","rect":rect(100.)}))
+		.await;
+	let item = format!("/items/{}", added["item_id"]);
+	let before = &added["state"];
+	let typo = json!({"source":"cam","rect":rect(100.),"visble":false});
+	for (method, path, body) in [
+		("POST", "/scenes", json!({"name":"typo","indx":0})),
+		("PATCH", &scene, json!({"nme":"typo"})),
+		("POST", &items, typo.clone()),
+		("POST", "/top/items", typo),
+		("PATCH", &item, json!({"visble":false})),
+		("PATCH", "/audio/cam", json!({"mute":true})),
+		(
+			"PATCH",
+			"/show",
+			json!({"canvas":{"width":1280,"height":720,"framerate":30}}),
+		),
+		(
+			"PUT",
+			"/sources/cam",
+			json!({"kind":"broadcast","path":"cam","typo":true}),
+		),
+		("POST", "/guests/invite", json!({"name":"guest","typo":true})),
+		("POST", "/destinations", json!({"typo":true})),
+		("PATCH", "/destinations/missing", json!({"typo":true})),
+		("POST", "/scenes", json!({"name":"past end","index":3})),
+		("PATCH", &scene, json!({"name":"renamed","index":2})),
+		("PATCH", &item, json!({"visible":false,"index":1})),
+		("PATCH", "/show?expected_revison=0", json!({"width":1280})),
+	] {
+		let response = client.send(method, path, body).await;
+		assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{method} {path}");
+	}
+	let after = client.ok("GET", "/state", Value::Null).await;
+	for key in ["revision", "collection", "undo", "redo"] {
+		assert_eq!(after[key], before[key], "{key}");
+	}
+	engine.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -650,25 +743,29 @@ async fn top_items_are_created_restacked_and_deleted() {
 	let bottom = client.ok("POST", "/top/items", item.clone()).await["item_id"]
 		.as_u64()
 		.unwrap();
-	let added = client.ok("POST", "/top/items", item.clone()).await;
+	let added = client.ok("POST", "/top/items", item).await;
 	let above = added["item_id"].as_u64().unwrap();
 	assert_eq!(ids(&added["state"]["collection"]["top"]), [bottom, above]);
 
 	let state = client
-		.ok("PATCH", &format!("/top/items/{bottom}"), json!({"index": 1}))
+		.ok("PATCH", &format!("/items/{bottom}"), json!({"index": 1}))
 		.await;
 	assert_eq!(ids(&state["collection"]["top"]), [above, bottom]);
-	let state = client.ok("DELETE", &format!("/top/items/{above}"), Value::Null).await;
+	let state = client.ok("DELETE", &format!("/items/{above}"), Value::Null).await;
 	assert_eq!(ids(&state["collection"]["top"]), [bottom]);
 
-	// A scene's item is not a top item.
-	let scene = client.ok("POST", "/scenes", json!({"name": "main"})).await;
-	let scene = scene_ids(&scene).last().unwrap().0;
-	let added = client.ok("POST", &format!("/scenes/{scene}/items"), item).await;
-	let path = format!("/top/items/{}", added["item_id"]);
-	for (method, body) in [("PATCH", json!({"index": 0})), ("DELETE", Value::Null)] {
-		let response = client.send(method, &path, body).await;
-		assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method}");
+	let web = tempfile::tempdir().unwrap();
+	let config = ApiConfig {
+		api_token: Some("api-token".into()),
+		web_dir: Some(web.path().into()),
+		..Default::default()
+	};
+	let path = format!("/top/items/{bottom}");
+	for client in [client, Client(router(engine.clone(), config).unwrap())] {
+		for (method, body) in [("PATCH", json!({"index": 0})), ("DELETE", Value::Null)] {
+			let response = client.send(method, &path, body).await;
+			assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method}");
+		}
 	}
 	engine.shutdown().await.unwrap();
 }

@@ -63,7 +63,8 @@ cargo run --locked -p moq-studio -- \
 ```
 
 On the default loopback listener (`127.0.0.1:8080`), `moq-studio` generates a
-bearer token and prints a ready URL to open in a browser. A non-loopback
+bearer token and prints a private URL ending in `/#token=…`. Open it in the
+producer tab to connect or reconnect. A non-loopback
 listener requires an explicit `--api-token` (or `MOQ_STUDIO_TOKEN`) and TLS, or
 `--allow-insecure-http` behind a trusted TLS-terminating proxy.
 
@@ -81,7 +82,7 @@ the picture, combine the two crops into one relative to the original picture.
 | Option | Purpose |
 | --- | --- |
 | `--listen ADDR` | Control listener (default `127.0.0.1:8080`) |
-| `--api-token TOKEN` | Bearer token (or `MOQ_STUDIO_TOKEN`) |
+| `--api-token TOKEN` | Bearer token (or `MOQ_STUDIO_TOKEN`), 1–256 ASCII [HTTP token characters](doc/api.md#authentication-and-limits) |
 | `--preview-token TOKEN` | Read-only token for private MoQ or JPEG preview |
 | `--web-dir DIR` | Serve the producer UI (`/`) and guest page (`/join/`) from `DIR` |
 | `--media-dir DIR` | Root for local `image` and `media` sources (defaults to the scene directory; local files are disabled without a scene or this flag) |
@@ -132,14 +133,16 @@ microphone removed. See the [Guests and mix-minus guide](doc/guests.md).
 
 ### Control API
 
-Every route under `/api/v1` except `GET /api/v1/health` requires
-`Authorization: Bearer TOKEN`. The WebSocket (`/api/v1/ws`) pushes a full
-`state` snapshot on connection and on show revisions. Lightweight `tick`
+Send `Authorization: Bearer TOKEN` on every route under `/api/v1` except the
+public `GET /api/v1/health`. The WebSocket (`/api/v1/ws`) also accepts
+`Sec-WebSocket-Protocol: bearer, TOKEN`. Query tokens are no longer accepted.
+The socket pushes a full `state` snapshot on connection and on show revisions. Lightweight `tick`
 messages carry meters, playback, and source dimensions every 60 ms. Scene,
 item, source, audio, and show edits apply to the current revision by default.
 Add `?expected_revision=42` to reject an edit if the show has changed.
-The producer page is a plain API client, so scripts and agents can automate every
-show operation.
+Unknown fields and out-of-range indices return `400`. For both scene and
+always-on-top items, send `PATCH` and `DELETE` to `/api/v1/items/{id}`.
+See the [Control API](doc/api.md) for creation routes and examples.
 
 ```sh
 curl -H "Authorization: Bearer $MOQ_STUDIO_TOKEN" \

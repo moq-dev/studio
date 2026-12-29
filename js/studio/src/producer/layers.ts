@@ -137,8 +137,8 @@ function layer(effect: Effect, studio: Studio, entry: Getter<Entry>): HTMLElemen
 	const { mixer, selected } = studio;
 	const { place, item } = entry.peek();
 	const { id } = item;
-	const patch = (what: string, patch: Parameters<typeof mixer.patchItem>[2]) =>
-		studio.act(what, mixer.patchItem(place, id, patch));
+	const patch = (what: string, patch: Parameters<typeof mixer.patchItem>[1]) =>
+		studio.act(what, mixer.patchItem(id, patch));
 
 	const eye = iconButton("eye", "Hide", () =>
 		patch("show or hide the layer", { visible: !entry.peek().item.visible }),
@@ -218,7 +218,7 @@ function layer(effect: Effect, studio: Studio, entry: Getter<Entry>): HTMLElemen
 		// Above in the list is in front, one further along back to front.
 		const gap = entry.peek().index + (side === "above" ? 1 : 0);
 		const index = gap > from ? gap - 1 : gap;
-		if (index !== from) studio.act("reorder the layers", mixer.patchItem(place, drag.id, { index }));
+		if (index !== from) studio.act("reorder the layers", mixer.patchItem(drag.id, { index }));
 	});
 	return root;
 }

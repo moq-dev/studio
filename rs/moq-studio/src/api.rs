@@ -12,17 +12,18 @@ use std::time::Duration;
 
 use anyhow::Context;
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Extension, FromRequest, Path, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post, put};
+use axum::routing::{any, get, patch, post, put};
 use axum::{Json, Router};
 use moq_scene::{
 	Audio, Canvas, Collection, Crop, Filter, Id, Item, LayerId, Rect, Scene, SceneId, Shape, Source, Thumbnail,
 	Transition,
 };
 use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 use tokio::sync::watch;
 use tower_http::cors::CorsLayer;
@@ -96,7 +97,7 @@ impl ApiConfig {
 		);
 		if !self.loopback() {
 			anyhow::ensure!(
-				self.api_token.as_ref().is_some_and(|token| !token.is_empty()),
+				self.api_token.is_some(),
 				"--api-token is required for a non-loopback --listen address"
 			);
 			anyhow::ensure!(
@@ -108,7 +109,14 @@ impl ApiConfig {
 			.api_token
 			.clone()
 			.unwrap_or_else(|| format!("{:032x}", rand::random::<u128>()));
-		anyhow::ensure!(!token.is_empty(), "API token must not be empty");
+		// RFC 9110 tchar, so the same credential works as a WebSocket subprotocol.
+		anyhow::ensure!(
+			(1..=256).contains(&token.len())
+				&& token
+					.bytes()
+					.all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)),
+			"--api-token must contain 1 to 256 ASCII token characters (RFC 9110 tchar)"
+		);
 		self.api_token = Some(token.clone());
 		Ok(token)
 	}
@@ -161,7 +169,6 @@ fn router_with_preview(
 		.route("/scenes/{id}/frame", get(scene_frame))
 		.route("/items/{id}", patch(update_item).delete(delete_item))
 		.route("/top/items", post(add_top_item))
-		.route("/top/items/{id}", patch(update_top_item).delete(delete_top_item))
 		.route("/sources/{id}/play", post(play_source))
 		.route("/sources/{id}/stop", post(stop_source))
 		.route("/sources/{id}/frame", get(source_frame))
@@ -186,6 +193,8 @@ fn router_with_preview(
 			.route("/", get(web_index))
 			.route("/join", get(web_join))
 			.route("/join/", get(web_join))
+			// A missing API endpoint is still a 404 when we serve the producer.
+			.route("/api/v1/{*path}", any(|| async { StatusCode::NOT_FOUND }))
 			.route("/{*path}", get(web_asset));
 	}
 	let app = if let Some(origin) = &state.config.cors_origin {
@@ -241,11 +250,10 @@ pub async fn serve(engine: Engine, mut config: ApiConfig) -> anyhow::Result<()> 
 		} else {
 			"http"
 		};
-		let query = url::form_urlencoded::Serializer::new(String::new())
+		let fragment = url::form_urlencoded::Serializer::new(String::new())
 			.append_pair("token", &token)
 			.finish();
-		let url = format!("{scheme}://{addr}/?{query}");
-		tracing::info!(%url, "open the producer UI");
+		let url = format!("{scheme}://{addr}/#{fragment}");
 		println!("moq-studio control API ready at {url}");
 	}
 	let result = if let (Some(cert), Some(key)) = (cert, key) {
@@ -472,20 +480,15 @@ async fn authenticate(State(state): State<ServerState>, request: Request<Body>, 
 	let path = request.uri().path();
 	let supplied = bearer_token(request.headers()).or_else(|| {
 		(path == "/ws")
-			.then(|| query_token(request.uri().query()).or_else(|| websocket_protocol_token(request.headers())))
+			.then(|| websocket_protocol(request.headers()))
 			.flatten()
+			.map(|(_, token)| token)
 	});
-	let valid_api = state
-		.config
-		.api_token
-		.as_deref()
-		.is_some_and(|token| Some(token) == supplied.as_deref());
+	let matches =
+		|expected: &str| supplied.is_some_and(|value| bool::from(expected.as_bytes().ct_eq(value.as_bytes())));
+	let valid_api = state.config.api_token.as_deref().is_some_and(matches);
 	let valid_preview = (path == "/preview" || path.starts_with("/preview/"))
-		&& state
-			.config
-			.preview_token
-			.as_deref()
-			.is_some_and(|token| Some(token) == supplied.as_deref());
+		&& state.config.preview_token.as_deref().is_some_and(matches);
 	if valid_api || valid_preview {
 		let mut request = request;
 		request.extensions_mut().insert(if valid_preview && !valid_api {
@@ -509,32 +512,21 @@ enum Credential {
 	Preview,
 }
 
-fn bearer_token(headers: &HeaderMap) -> Option<String> {
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
 	let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
 	let (scheme, token) = value.split_once(' ')?;
 	if !scheme.eq_ignore_ascii_case("bearer") {
 		return None;
 	}
 	let token = token.trim();
-	(!token.is_empty() && !token.chars().any(char::is_whitespace)).then(|| token.to_owned())
+	(!token.is_empty() && !token.chars().any(char::is_whitespace)).then_some(token)
 }
 
-fn query_token(query: Option<&str>) -> Option<String> {
-	url::form_urlencoded::parse(query?.as_bytes())
-		.find_map(|(key, value)| (key == "token" && !value.is_empty()).then(|| value.into_owned()))
-}
-
-fn websocket_protocol_token(headers: &HeaderMap) -> Option<String> {
-	headers
-		.get("sec-websocket-protocol")
-		.and_then(|value| value.to_str().ok())
-		.and_then(|value| {
-			value
-				.split(',')
-				.map(str::trim)
-				.find(|value| !value.is_empty() && !value.eq_ignore_ascii_case("bearer"))
-				.map(str::to_owned)
-		})
+fn websocket_protocol(headers: &HeaderMap) -> Option<(&str, &str)> {
+	let value = headers.get(header::SEC_WEBSOCKET_PROTOCOL)?.to_str().ok()?;
+	let (scheme, token) = value.split_once(',')?;
+	let (scheme, token) = (scheme.trim(), token.trim());
+	(scheme.eq_ignore_ascii_case("bearer") && !token.is_empty() && !token.contains(',')).then_some((scheme, token))
 }
 
 async fn health_handler() -> Json<serde_json::Value> {
@@ -550,12 +542,8 @@ async fn ws_handler(State(state): State<ServerState>, upgrade: WebSocketUpgrade,
 		Ok(permit) => permit,
 		Err(_) => return (StatusCode::SERVICE_UNAVAILABLE, "too many WebSocket clients\n").into_response(),
 	};
-	let upgrade = if headers
-		.get("sec-websocket-protocol")
-		.and_then(|value| value.to_str().ok())
-		.is_some_and(|value| value.split(',').any(|part| part.trim().eq_ignore_ascii_case("bearer")))
-	{
-		upgrade.protocols(["bearer"])
+	let upgrade = if let Some((scheme, _)) = websocket_protocol(&headers) {
+		upgrade.protocols([scheme.to_owned()])
 	} else {
 		upgrade
 	};
@@ -1022,7 +1010,29 @@ pub(crate) fn redact_text(value: &str) -> String {
 	output
 }
 
+// Axum returns 422 for a schema mismatch and can quote secrets from the request.
+// Use the control API's generic 400 while preserving transport errors such as 413.
+struct Input<T>(T);
+
+impl<T: serde::de::DeserializeOwned> FromRequest<ServerState> for Input<T> {
+	type Rejection = ApiError;
+
+	async fn from_request(request: Request<Body>, state: &ServerState) -> Result<Self, ApiError> {
+		match Json::<T>::from_request(request, state).await {
+			Ok(Json(value)) => Ok(Self(value)),
+			Err(error) => Err(ApiError {
+				status: match error.status() {
+					StatusCode::UNPROCESSABLE_ENTITY => StatusCode::BAD_REQUEST,
+					status => status,
+				},
+				message: "invalid control request",
+			}),
+		}
+	}
+}
+
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ItemInput {
 	source: String,
 	rect: Rect,
@@ -1047,6 +1057,7 @@ fn item_from_input(input: ItemInput) -> Item {
 	item
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Condition {
 	expected_revision: Option<u64>,
 }
@@ -1074,7 +1085,7 @@ fn item_id(id: &str) -> Result<Id, ApiError> {
 async fn create_scene(
 	State(state): State<ServerState>,
 	Query(condition): Query<Condition>,
-	Json(input): Json<CreateScene>,
+	Input(input): Input<CreateScene>,
 ) -> Result<Json<ApiState>, ApiError> {
 	edit(state, condition, Mutation::CreateScene(input)).await
 }
@@ -1082,7 +1093,7 @@ async fn update_scene(
 	State(state): State<ServerState>,
 	Path(id): Path<String>,
 	Query(condition): Query<Condition>,
-	Json(patch): Json<ScenePatch>,
+	Input(patch): Input<ScenePatch>,
 ) -> Result<Json<ApiState>, ApiError> {
 	edit(state, condition, Mutation::PatchScene(scene_id(&id)?, patch)).await
 }
@@ -1121,14 +1132,14 @@ async fn add_scene_item(
 	State(state): State<ServerState>,
 	Path(id): Path<String>,
 	Query(condition): Query<Condition>,
-	Json(input): Json<ItemInput>,
+	Input(input): Input<ItemInput>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
 	add_item(state, condition, LayerId::Scene(scene_id(&id)?), input).await
 }
 async fn add_top_item(
 	State(state): State<ServerState>,
 	Query(condition): Query<Condition>,
-	Json(input): Json<ItemInput>,
+	Input(input): Input<ItemInput>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
 	add_item(state, condition, LayerId::Top, input).await
 }
@@ -1147,71 +1158,22 @@ async fn update_item(
 	State(state): State<ServerState>,
 	Path(id): Path<String>,
 	Query(condition): Query<Condition>,
-	Json(patch): Json<ItemPatch>,
+	Input(patch): Input<ItemPatch>,
 ) -> Result<Json<ApiState>, ApiError> {
-	edit(
-		state,
-		condition,
-		Mutation::PatchItem {
-			id: item_id(&id)?,
-			top_only: false,
-			patch,
-		},
-	)
-	.await
-}
-async fn update_top_item(
-	State(state): State<ServerState>,
-	Path(id): Path<String>,
-	Query(condition): Query<Condition>,
-	Json(patch): Json<ItemPatch>,
-) -> Result<Json<ApiState>, ApiError> {
-	edit(
-		state,
-		condition,
-		Mutation::PatchItem {
-			id: item_id(&id)?,
-			top_only: true,
-			patch,
-		},
-	)
-	.await
+	edit(state, condition, Mutation::PatchItem(item_id(&id)?, patch)).await
 }
 async fn delete_item(
 	State(state): State<ServerState>,
 	Path(id): Path<String>,
 	Query(condition): Query<Condition>,
 ) -> Result<Json<ApiState>, ApiError> {
-	edit(
-		state,
-		condition,
-		Mutation::DeleteItem {
-			id: item_id(&id)?,
-			top_only: false,
-		},
-	)
-	.await
-}
-async fn delete_top_item(
-	State(state): State<ServerState>,
-	Path(id): Path<String>,
-	Query(condition): Query<Condition>,
-) -> Result<Json<ApiState>, ApiError> {
-	edit(
-		state,
-		condition,
-		Mutation::DeleteItem {
-			id: item_id(&id)?,
-			top_only: true,
-		},
-	)
-	.await
+	edit(state, condition, Mutation::DeleteItem(item_id(&id)?)).await
 }
 async fn put_source(
 	State(state): State<ServerState>,
 	Path(name): Path<String>,
 	Query(condition): Query<Condition>,
-	Json(source): Json<Source>,
+	Input(source): Input<Source>,
 ) -> Result<Json<ApiState>, ApiError> {
 	edit(state, condition, Mutation::PutSource(name, source)).await
 }
@@ -1226,14 +1188,14 @@ async fn update_audio(
 	State(state): State<ServerState>,
 	Path(name): Path<String>,
 	Query(condition): Query<Condition>,
-	Json(patch): Json<AudioPatch>,
+	Input(patch): Input<AudioPatch>,
 ) -> Result<Json<ApiState>, ApiError> {
 	edit(state, condition, Mutation::PatchAudio(name, patch)).await
 }
 async fn update_show(
 	State(state): State<ServerState>,
 	Query(condition): Query<Condition>,
-	Json(patch): Json<ShowPatch>,
+	Input(patch): Input<ShowPatch>,
 ) -> Result<Json<ApiState>, ApiError> {
 	edit(state, condition, Mutation::PatchShow(patch)).await
 }

@@ -74,7 +74,7 @@ function details(effect: Effect, studio: Studio, selection: Getter<Selection>): 
 	const { item, place, source } = selection.peek();
 	const name = item.source;
 	const patch = (what: string, change: ItemPatch, gesture?: number) =>
-		studio.act(what, mixer.patchItem(place, item.id, change, gesture));
+		studio.act(what, mixer.patchItem(item.id, change, gesture));
 	const now = () => selection.peek().item;
 
 	const front = iconButton("up", "Bring forward", () =>

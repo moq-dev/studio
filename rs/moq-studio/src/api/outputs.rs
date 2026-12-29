@@ -1,5 +1,4 @@
 //! Authenticated controls for live destinations and the local program recorder.
-use axum::extract::rejection::JsonRejection;
 
 use super::*;
 use crate::destinations::{Change, Patch};
@@ -23,20 +22,15 @@ async fn dispatch(state: ServerState, command: ExtensionCommand) -> Result<Json<
 	Ok(Json(ApiState::from_snapshot(&snapshot)))
 }
 
-// A JSON rejection can quote a secret supplied in the wrong field.
-type Input = Result<Json<Patch>, JsonRejection>;
-
-async fn add(State(state): State<ServerState>, input: Input) -> Result<Json<ApiState>, ApiError> {
-	let Json(patch) = input.map_err(ApiError::bad_request)?;
+async fn add(State(state): State<ServerState>, Input(patch): Input<Patch>) -> Result<Json<ApiState>, ApiError> {
 	dispatch(state, ExtensionCommand::Egress(Change::Add(patch))).await
 }
 
 async fn update(
 	State(state): State<ServerState>,
 	Path(id): Path<String>,
-	input: Input,
+	Input(patch): Input<Patch>,
 ) -> Result<Json<ApiState>, ApiError> {
-	let Json(patch) = input.map_err(ApiError::bad_request)?;
 	dispatch(state, ExtensionCommand::Egress(Change::Update(id, patch))).await
 }
 

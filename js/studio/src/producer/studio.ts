@@ -66,7 +66,7 @@ export class Studio {
 	patchLayer(what: string, id: number | undefined, patch: ItemPatch, gesture?: number): void {
 		const show = this.mixer.show.peek();
 		const found = show && find(show, id);
-		if (found) this.act(what, this.mixer.patchItem(found.place, found.item.id, patch, gesture));
+		if (found) this.act(what, this.mixer.patchItem(found.item.id, patch, gesture));
 	}
 
 	/** Remove the selected layer. Its source stays in the show, and in the mix, to place again. */
@@ -75,7 +75,7 @@ export class Studio {
 		const found = show && find(show, this.selected.peek());
 		if (!found) return;
 		this.selected.set(undefined);
-		this.act("remove the layer", this.mixer.removeItem(found.place, found.item.id));
+		this.act("remove the layer", this.mixer.removeItem(found.item.id));
 	}
 
 	/** Copy the selected layer, nudged so both can be seen. */
@@ -120,7 +120,7 @@ export class Studio {
 			const behind = target !== "top" && items.length > 0;
 			const id = await this.mixer.addItem(target, { source: name, rect, visible: !behind });
 			this.selected.set(id);
-			if (behind) await this.mixer.patchItem(target, id, { index: 0, visible: true });
+			if (behind) await this.mixer.patchItem(id, { index: 0, visible: true });
 			return;
 		}
 		let rect: Rect;
@@ -136,10 +136,7 @@ export class Studio {
 		if (!show || !found || found.item.source === name) return;
 		const size = this.sizeOf(name);
 		const rect = size ? round(fit(found.item.rect, size)) : found.item.rect;
-		this.act(
-			"swap the source",
-			this.mixer.patchItem(found.place, found.item.id, { source: name, rect, crop: UNCROPPED }),
-		);
+		this.act("swap the source", this.mixer.patchItem(found.item.id, { source: name, rect, crop: UNCROPPED }));
 	}
 
 	/** A source's picture size, if it is known. */

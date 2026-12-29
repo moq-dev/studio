@@ -16,12 +16,18 @@ and connect to a running mixer allowed by `--cors-origin`.
 ## Connecting
 
 - On a **loopback** listener (`127.0.0.1`), `moq-studio` prints a ready URL
-  containing the bearer token.
+  such as `http://127.0.0.1:8080/#token=TOKEN`. Pasting a new URL into the
+  same tab reconnects it, including after a mixer restart.
 - On a **non-loopback** listener or a separately hosted page, enter the mixer
   address and token in the connect form, or open the page with a URL fragment:
   `https://studio.example/#mixer=https%3A%2F%2Fmixer.example%3A8080&token=TOKEN`.
-- The page strips the token from the address bar immediately and stores it in
-  `sessionStorage` until the tab closes.
+- Keep the link private. The browser leaves the fragment out of HTTP
+  requests. The page strips it from the address bar immediately and stores the
+  connection in `sessionStorage` until the tab closes. Old `?token=` links
+  no longer sign in.
+- Enter the exact [API token](api.md#authentication-and-limits) in the form.
+  When making a link, percent-encode each fragment value (for example,
+  `a+b&c` becomes `a%2Bb%26c`).
 
 ## Stage, scenes, and layers
 

@@ -108,9 +108,9 @@ export class Fake {
 			this.headers.push(new Headers(init.headers));
 			return (await this.intercept(call)) ?? this.#answer(call);
 		},
-		socket: (_, protocols) => {
+		socket: (url, protocols) => {
 			this.protocols.push(protocols);
-			const socket = { close: () => {}, onmessage: null } as unknown as WebSocket;
+			const socket = { url: url.href, close: () => {}, onmessage: null } as unknown as WebSocket;
 			this.sockets.push(socket);
 			queueMicrotask(() => this.push());
 			return socket;
@@ -127,8 +127,8 @@ export class Fake {
 		const { gesture: _, index: __, ...patch } = body;
 		const [kind, id, action] = path.split("/");
 		if (method === "GET") return path.endsWith("frame") ? new Response("jpeg") : json(this.state);
-		if (method === "PATCH" && (kind === "items" || kind === "top")) {
-			const wanted = Number(path.split("/").at(-1));
+		if (method === "PATCH" && kind === "items") {
+			const wanted = Number(id);
 			this.#edit((it) => {
 				for (const item of [...it.top, ...it.scenes.flatMap((scene) => scene.items)]) {
 					if (item.id === wanted) Object.assign(item, patch);

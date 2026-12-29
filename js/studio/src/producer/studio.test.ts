@@ -42,7 +42,16 @@ test("a swapped source fits inside the old box, uncropped, in one edit", async (
 test("a layer added over every scene goes to the top list, whatever is off air", async () => {
 	const { fake, studio: it } = await studio(new Fake({ ...state(), off_air_scene: 2 }));
 	await it.create("Bug", { kind: "color", color: "#ff0000" }, "top");
-	expect(fake.commands.map(({ method, path }) => `${method} ${path}`)).toEqual(["PUT sources/Bug", "POST top/items"]);
+	it.patchSelected("hide the logo", { visible: false });
+	it.removeSelected();
+	await it.mixer.undo();
+	expect(fake.commands.map(({ method, path }) => `${method} ${path}`)).toEqual([
+		"PUT sources/Bug",
+		"POST top/items",
+		"PATCH items/100",
+		"DELETE items/100",
+		"POST undo",
+	]);
 });
 
 test("a backdrop goes behind the scene without covering it on the way", async () => {

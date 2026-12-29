@@ -16,7 +16,7 @@ struct InviteRequest {
 	name: String,
 }
 
-async fn invite(State(state): State<ServerState>, Json(request): Json<InviteRequest>) -> Result<Response, ApiError> {
+async fn invite(State(state): State<ServerState>, Input(request): Input<InviteRequest>) -> Result<Response, ApiError> {
 	let name = request.name.trim().to_owned();
 	let result = state
 		.engine

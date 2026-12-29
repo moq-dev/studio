@@ -47,6 +47,7 @@ moq-video = { workspace = true, features = ["render"] }
 rand = { workspace = true }
 serde = { workspace = true }
 serde_json = "1"
+subtle = "2.6"
 tower-http = { version = "0.6", features = ["cors"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "signal", "sync", "time"] }

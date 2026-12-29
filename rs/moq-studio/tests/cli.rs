@@ -20,6 +20,7 @@ fn serves_the_api_while_the_relay_is_unreachable() {
 	// Holds the port and never answers.
 	let relay = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
 	let mut studio = Command::new(env!("CARGO_BIN_EXE_moq-studio"))
+		.env("MOQ_STUDIO_TOKEN", "a+b&c#d")
 		.args(["--listen", "127.0.0.1:0", "--relay"])
 		.arg(format!("https://{}/show", relay.local_addr().unwrap()))
 		.stdout(std::process::Stdio::piped())
@@ -28,20 +29,23 @@ fn serves_the_api_while_the_relay_is_unreachable() {
 	let ready = BufReader::new(studio.stdout.take().unwrap())
 		.lines()
 		.map_while(Result::ok)
-		.find_map(|line| Some(line.split_once("ready at http://")?.1.split('/').next()?.to_owned()));
-	let answer = ready.map(|addr| {
-		let mut api = std::net::TcpStream::connect(addr).unwrap();
-		write!(
-			api,
-			"GET /api/v1/health HTTP/1.1\r\nHost: studio\r\nConnection: close\r\n\r\n"
-		)
-		.unwrap();
-		let mut answer = String::new();
-		api.read_to_string(&mut answer).unwrap();
-		answer
-	});
+		.find_map(|line| Some(line.split_once("ready at http://")?.1.to_owned()));
+	let answer = ready
+		.as_deref()
+		.and_then(|url| url.strip_suffix("/#token=a%2Bb%26c%23d"))
+		.map(|addr| {
+			let mut api = std::net::TcpStream::connect(addr).unwrap();
+			write!(
+				api,
+				"GET /api/v1/health HTTP/1.1\r\nHost: studio\r\nConnection: close\r\n\r\n"
+			)
+			.unwrap();
+			let mut answer = String::new();
+			api.read_to_string(&mut answer).unwrap();
+			answer
+		});
 	studio.kill().unwrap();
 	studio.wait().unwrap();
-	let answer = answer.expect("the studio prints its URL");
+	let answer = answer.expect("the studio prints a URL with the encoded token in the fragment");
 	assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
 }

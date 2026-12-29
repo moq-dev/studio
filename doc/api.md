@@ -23,12 +23,20 @@ curl -H 'Authorization: Bearer TOKEN' http://127.0.0.1:8080/api/v1/state
 - Loopback listeners generate a token if `--api-token` / `MOQ_STUDIO_TOKEN` is
   unset. Non-loopback listeners require an explicit token and either
   `--tls-cert` + `--tls-key` or `--allow-insecure-http`.
+- An explicit API token must contain 1–256 ASCII bytes from
+  [RFC 9110 `tchar`](https://www.rfc-editor.org/rfc/rfc9110#section-5.6.2).
+  Letters, digits and `` !#$%&'*+-.^_`|~ `` are allowed. The mixer rejects
+  whitespace (including a trailing newline) at startup. The length limit
+  applies only to the API token.
 - `--preview-token` authenticates read-only access to `GET /api/v1/preview` and
   `GET /api/v1/preview/frame` (the API token also works on those routes).
 - `--cors-origin` allows one external browser origin (`GET`, `POST`, `PATCH`,
   `PUT`, `DELETE`, `Authorization`, `Content-Type`).
-- WebSocket clients (`/api/v1/ws`) may pass the token in `Authorization: Bearer`,
-  as a `Sec-WebSocket-Protocol` entry alongside `bearer`, or as `?token=`.
+- WebSocket clients (`/api/v1/ws`) send `Authorization: Bearer TOKEN` or
+  `Sec-WebSocket-Protocol: bearer, TOKEN`. The server selects the first
+  protocol. For the literal token `bearer`, use `Bearer` as the first entry
+  so the two protocols are distinct. Query strings cannot authenticate a
+  connection. Use a [fragment](producer.md#connecting) for producer links.
 - JSON request bodies are capped at `256 KiB`. At most `32` WebSocket clients
   may connect simultaneously.
 
@@ -63,8 +71,9 @@ numeric IDs from state; destination `{id}` parameters are opaque strings.
 | `PATCH /api/v1/items/{id}` | Edit an item's `source`, `rect`, `visible`, `locked`, `shape`, `crop`, or `filters`, or restack it with `index` |
 | `DELETE /api/v1/items/{id}` | Delete an item |
 | `POST /api/v1/top/items` | Add an always-on-top item; returns `{"item_id":<u64>,"state":<state>}` |
-| `PATCH /api/v1/top/items/{id}` | Edit or restack an always-on-top item |
-| `DELETE /api/v1/top/items/{id}` | Delete an always-on-top item |
+
+Item IDs are unique across scenes and the always-on-top list. For both kinds,
+use `PATCH` and `DELETE` on `/api/v1/items/{id}`. Only creation needs a layer.
 
 ### Sources and audio
 
@@ -129,13 +138,18 @@ curl -f -X POST -H "$AUTH" -H 'content-type: application/json' \
 
 - Scene and item creation, updates and deletion, source PUT and DELETE, and
   audio and show PATCH apply to the latest show when the mixer processes the
-  request. A patch changes only the supplied fields. An `index` is a target
-  position in the current order. Scene and item IDs survive moves and renames.
+  request. A patch changes only the supplied fields. Unknown JSON fields and
+  unknown edit query parameters return `400 Bad Request`. For example, send
+  `{"muted":true}` for audio and `{"width":1280,"height":720}` for the show.
+- Indices are zero-based. A new scene can be inserted at the scene count to
+  append it. A reorder must target an existing position in the scene list or
+  the item's own layer. Out-of-range indices return `400 Bad Request` without
+  applying any part of the edit. Scene and item IDs survive moves and renames.
 - For a conditional edit on those routes, use the `revision` returned by
   `GET /api/v1/state`, for example `PATCH /api/v1/items/7?expected_revision=42`.
   A stale revision returns `409 Conflict` and leaves the show and history
   unchanged. Reading telemetry alone never advances the revision.
-- `PATCH /api/v1/items/{id}`, `PATCH /api/v1/top/items/{id}`, and
+- `PATCH /api/v1/items/{id}` and
   `PATCH /api/v1/audio/{source}` accept an optional numeric `gesture` ID.
   Consecutive edits sharing the same `gesture` collapse into one undo step
   (used for drags and sliders).
