@@ -1,33 +1,91 @@
 # Scene file
 
-`moq-scene` reads version 1 TOML. A scene file contains no relay URL, API
-token, room key, stream key, or WHIP credential. `moq-studio --scene FILE`
-loads it before starting the mixer and rejects an invalid file.
+`moq-scene` reads version 1 TOML. Scene files contain no relay URLs, API
+tokens, room keys, stream keys, or WHIP credentials, so they are safe to commit
+and share. `moq-studio --scene FILE` validates the file at startup and rejects
+unknown fields, invalid references, invalid geometry, unsupported versions, and
+scene nesting cycles.
 
-## Shape
+## Top-level schema
 
-- `version` must be `1`.
-- `[canvas]` requires an even, non-zero `width` and `height`, plus a valid
-  `framerate`.
-- `[transition]` is optional. Its `kind` is `fade`, `slide`, or `wipe` and its
-  duration uses a human-readable string such as `300ms`. `slide` and `wipe`
-  also require `direction = "left"`, `"right"`, `"up"`, or `"down"`.
-- `[sources.NAME]` defines a source. Supported kinds are `image`, `media`,
-  `color`, `broadcast`, `text`, and `scene`.
-- `[[scenes]]` lists items back to front. Every item names a source and gives a
-  rectangle in canvas pixels. The optional `top` array stays over every scene.
-- `[audio.NAME]` sets `heard`, `gain`, `muted`, `pan`, and an optional delay for
-  media and broadcast sources.
-- `[video.NAME]` sets source-wide crop and filters. An item can add its own
-  crop and filters.
+| Key | Required | Description |
+| --- | --- | --- |
+| `version` | Yes | Must be `1` |
+| `[canvas]` | Yes | Even non-zero `width` and `height` (pixels), plus valid `framerate` (fps) |
+| `[transition]` | No | Omitting `[transition]` gives a `300ms` fade. When present, `kind` (`"fade"`, `"slide"`, or `"wipe"`) and `duration` are both required; `slide` and `wipe` also require `direction` (`"left"`, `"right"`, `"up"`, or `"down"`) |
+| `[sources.NAME]` | No | Named sources (reusable across multiple scenes without reopening feeds) |
+| `[audio.NAME]` | No | Program audio settings for `media` and `broadcast` sources |
+| `[video.NAME]` | No | Source-wide `crop` and `filters` applied wherever the source is placed |
+| `[[scenes]]` | No | Ordered scenes (`name`, `items` drawn back to front) |
+| `[[top]]` | No | Always-on-top items drawn over every scene (unaffected by transitions) |
 
-Unknown fields are errors. Source paths are relative to the scene file. A
-source can be reused in several scenes without opening another feed.
+Colors use `#rrggbb` or `#rrggbbaa` (straight-alpha sRGB). File paths are
+resolved relative to the scene file's directory unless absolute.
 
-## A simple show
+## Sources
 
-This file uses a color source and a title source. The `items` array is drawn in
-the order written.
+| `kind` | Fields | Notes |
+| --- | --- | --- |
+| `image` | `path` | PNG or JPEG still |
+| `media` | `path`, `loop` (default `false`), `restart` (default `false`) | MP4, M4V, MOV, MKV, WebM, TS, or FLV; `restart` replays from start when taken on air |
+| `color` | `color` | Solid `#rrggbb` or `#rrggbbaa` fill |
+| `broadcast` | `path` | Broadcast path relative to `--relay` |
+| `text` | `text`, `size` (default `48`), `color` (default `#ffffff`), `background`, `padding` (default `0`), `radius` (default `0`) | Bundled Noto Sans SemiBold (Latin, Greek, Cyrillic); max `4096` px per side and `4096` NFC glyphs |
+| `scene` | `scene` | Nested scene rendered as a picture; cycles are rejected |
+
+## Items
+
+Each entry in `scenes[].items` or `[[top]]` places a source on the canvas:
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `source` | required | Name of a defined `[sources.NAME]` entry |
+| `rect` | required | `{ x, y, width, height }` in canvas pixels (non-negative width/height) |
+| `visible` | `true` | Hidden items keep their position in the stack |
+| `locked` | `false` | Pointer passes through in the producer UI |
+| `shape` | square, no border | `{ corners = [tl, tr, br, bl], border, color }`; each corner is `0.0..=0.5` of the shorter side, `border` is in canvas pixels |
+| `crop` | none | `{ left, top, right, bottom }` fractions in `0.0..1.0` (`left + right < 1`, `top + bottom < 1`); applied after `[video.NAME]` crop |
+| `filters` | `[]` | Array of filters applied after `[video.NAME]` filters |
+
+## Filters
+
+Filters work in both `[video.NAME].filters` and per-item `filters`, in listed
+order:
+
+| `kind` | Fields | Range / units |
+| --- | --- | --- |
+| `opacity` | `amount` | `0.0..=1.0` |
+| `brightness` | `amount` | `>= 0.0` (`1.0` = unchanged) |
+| `contrast` | `amount` | `>= 0.0` (`1.0` = unchanged) |
+| `saturate` | `amount` | `>= 0.0` (`1.0` = unchanged) |
+| `grayscale` | `amount` | `0.0..=1.0` |
+| `sepia` | `amount` | `0.0..=1.0` |
+| `invert` | `amount` | `0.0..=1.0` |
+| `hue_rotate` | `degrees` | Finite angle in degrees |
+| `blur` | `radius` | `>= 0.0` (standard deviation in canvas pixels) |
+| `drop_shadow` | `x`, `y`, `blur`, `color` | Offset and blur (`>= 0.0`) in canvas pixels, plus `#rrggbb[aa]` |
+| `chroma_key` | `color`, `similarity`, `smoothness`, `spill` | `#rrggbb[aa]` key color; `similarity`, `smoothness`, `spill` in `0.0..=1.0` |
+
+## Audio
+
+`[audio.NAME]` is valid only for `media` and `broadcast` sources:
+
+| Field | Default | Range |
+| --- | --- | --- |
+| `heard` | `false` | Include in program mix unless muted |
+| `gain` | `1.0` | Linear gain `>= 0.0` (`1.0` = unity) |
+| `muted` | `false` | Keep silent even when entering program |
+| `pan` | `0.0` | `-1.0` (left) to `1.0` (right) |
+| `delay` | `"0s"` | Duration string up to `"2s"` |
+
+A source enters the program mix when `heard && !muted`. When a source with
+audio first enters program—at startup, Take, Cut, or an edit that places or
+unhides it in the on-air scene or top layer—the mixer turns `heard` on
+automatically. Set `muted = true` to keep an on-program source silent.
+
+## Examples
+
+### Simple show
 
 ```toml
 version = 1
@@ -63,11 +121,10 @@ items = [
 ]
 ```
 
-## A relay source with audio
+### Relay broadcast, media, filters, and top layer
 
-Broadcast paths are relative to the relay passed with `--relay`. For example, if `--relay` ends in `/show`, `alice/camera.hang` names a broadcast below that path. A media source
-can loop and restart when it is taken. The `video` filter applies everywhere
-the source is placed. A scene item can then crop or filter that placement.
+Broadcast paths are relative to `--relay` (with `--relay https://relay.example.com/show`,
+`path = "alice/camera.hang"` reads `show/alice/camera.hang`).
 
 ```toml
 version = 1
@@ -80,6 +137,10 @@ framerate = 60
 [sources.camera]
 kind = "broadcast"
 path = "alice/camera.hang"
+
+[sources.logo]
+kind = "image"
+path = "assets/logo.png"
 
 [sources.intro]
 kind = "media"
@@ -100,25 +161,17 @@ filters = [{ kind = "opacity", amount = 0.95 }]
 name = "Interview"
 items = [
   { source = "intro", rect = { x = 0, y = 0, width = 1280, height = 720 } },
-  { source = "camera", rect = { x = 720, y = 40, width = 520, height = 640 }, crop = { top = 0.08, bottom = 0.08 } },
+  { source = "camera", rect = { x = 720, y = 40, width = 520, height = 640 }, crop = { top = 0.08, bottom = 0.08 }, shape = { corners = [0.05, 0.05, 0.05, 0.05] } },
 ]
 
 [[top]]
-source = "camera"
-rect = { x = 24, y = 24, width = 320, height = 180 }
+source = "logo"
+rect = { x = 24, y = 24, width = 160, height = 64 }
 locked = true
 ```
 
-`heard` is the program mix setting, but the mixer turns it on automatically
-when a source with audio first enters program at startup, Take, or Cut. A
-source must also be present in a program scene or on the top layer to be
-visible. Set `muted = true` to keep an on-program source silent. Leaving out
-`heard` or setting it to false does not keep a newly visible microphone silent.
+## Validation test
 
-## Validation
-
-`Collection::from_toml` checks the version, serde shape, references, geometry,
-filters, source settings, and scene nesting. The repository test walks
-`README.md` and every Markdown file under `doc/`, parsing each fenced
-`toml` scene example with the same loader. A non-scene TOML snippet must be
-marked `toml,ignore`.
+`rs/moq-scene/tests/docs.rs` walks `README.md` and every Markdown file under
+`doc/` and parses every fenced `toml` block with `Collection::from_toml` and
+`Collection::validate`. Mark any non-scene TOML snippet with ```` ```toml,ignore ````.

@@ -1,14 +1,16 @@
 # Egress and recording
 
-The mixer can publish a program to a MoQ relay, one or more legacy ingest
-servers, and a local fragmented MP4 recorder. These consumers share the
-program compositor and its clock.
+The mixer can publish the program to a MoQ relay, push directly to RTMP, RTMPS,
+and WHIP ingests via `moq-egress`, and record a local fragmented MP4. Direct
+destinations and local recording subscribe to the mixer's local program
+broadcast, so both work even without `--relay`.
 
 ## Destinations
 
-Add destinations through the control API. RTMP and RTMPS URLs end at one app
-path and receive the stream key separately. WHIP uses the full HTTP(S) ingest
-URL and always uses Opus audio.
+Configure destinations through the [Control API](api.md#destinations-and-recording).
+RTMP and RTMPS URLs point at the app path with a separate `stream_key` (or an
+embedded key on the URL path, which the mixer splits out). WHIP takes the full
+HTTP(S) ingest URL and always uses Opus audio.
 
 ```sh
 BASE=http://127.0.0.1:8080/api/v1
@@ -25,44 +27,61 @@ curl -X POST -H "$AUTH" -H 'content-type: application/json' \
 curl -X POST -H "$AUTH" "$BASE/live/start"
 ```
 
-The default video settings are H.264, 1080 lines, up to 60 frames per second,
-6,000 kb/s, a two-second keyframe interval, and constant bitrate. Settings are
-validated before a destination is saved. Destinations with identical video
-settings share one encoder. An RTMP or RTMPS destination can request AAC. MoQ,
-WHIP, and recordings use Opus.
+### Video and audio settings
 
-`GET /api/v1/state` and WebSocket updates include each destination's opaque
-`id`, `name`, `kind`, enabled state, audio and video settings, connection state,
-and a safe error. RTMP app URLs are visible. Stream keys and full WHIP URLs are
-kept in the private destinations file.
+Destinations with identical `encode` settings share a single video encoder
+(even if they use different audio codecs). Settings are validated before saving:
 
-The default file is next to the scene, such as `show.destinations.toml` for
-`show.toml`. Use `--destinations FILE` to choose another location. The mixer
-writes it atomically with mode `0600` on Unix and refuses a path inside
-`--web-dir`. Do not commit or serve this file.
+| Field | Default | Allowed values |
+| --- | --- | --- |
+| `encode.codec` | `"h264"` | `"h264"`, `"h265"`, `"av1"` |
+| `encode.lines` | `1080` | Even integer `144..=2160` (short side, preserving canvas aspect ratio) |
+| `encode.framerate` | `60` | `1..=240` (capped at canvas frame rate) |
+| `encode.bitrate` | `6000` | `100..=100000` kb/s |
+| `encode.keyframe` | `"2s"` | `"1s"` to `"10s"` |
+| `encode.constant` | `true` | `true` (CBR) or `false` |
+| `audio` | `"opus"` | `"opus"` (all destinations) or `"aac"` (RTMP/RTMPS only; software AAC is available on Linux) |
+
+### State and credential storage
+
+State snapshots include each destination's `id`, `name`, `kind`, `enabled`,
+`audio`, `encode`, `state` (`"disabled"`, `"off"`, `"connecting"`, `"live"`,
+`"retrying"`, or `"failed"`), and a redacted `error`. `url` is included for
+RTMP/RTMPS (app path only, no stream key) and omitted for WHIP.
+
+Credentials are stored in `<scene>.destinations.toml` beside the scene file
+(`show.destinations.toml` if `--scene` is omitted), or at `--destinations FILE`.
+The mixer writes the file atomically with mode `0600` on Unix and refuses any
+path inside `--web-dir`. Do not commit or serve this file.
 
 ## Recording
 
-Recording is independent of live destinations.
+Local recording is independent of going live:
 
 ```sh
 curl -X POST -H "$AUTH" "$BASE/recording/start"
 curl -X POST -H "$AUTH" "$BASE/recording/stop"
 ```
 
-The recorder writes a fragmented MP4 containing the program's H.264 video and
-Opus audio under `--recordings`, which defaults to `./recordings`. The first
-file uses the scene stem and a UTC timestamp. If a file already exists, `-2`,
-`-3`, and so on are used. A canvas size or frame-rate change off air starts a
-new segment. Completed fragments remain playable after an interrupted write.
+The recorder writes fragmented MP4 (program H.264 video + Opus audio) under
+`--recordings` (default `./recordings`). Files are named from the scene file
+stem (or `show` without `--scene`) and a UTC timestamp, appending `-2`, `-3`,
+and so on on collision or rollover. Changing canvas size or frame rate off air
+starts a new segment cleanly. Because fragments are written directly as fMP4,
+already-written fragments stay playable if the process is interrupted.
 
-The state `recording` object reports `stopping`, `done`, and each file's
-`finished` value. A saved file is `saved`. An empty file is removed. A failed
-write keeps the partial file and reports `failed` with an error.
+Before the first recording starts, `recording` in state is `null`. After that
+it reports `stopping`, `done`, and `files` (`[{ path, finished }]`), where
+`path` is the filename and `finished` is:
+
+- `null` while actively writing
+- `"saved"` when finalized cleanly
+- `"empty"` when no media was written (the empty file is removed)
+- `{"failed": "..."}` on error (the partial file is kept)
 
 ## Monitoring
 
-The state `health` object contains `frame_time_us`, `gpu_copies`, and
-`encoder_load`. Use these measurements when choosing a canvas, output ladder,
-or hardware encoder. `just render-sw` exercises the compositor, H.264 probe,
-egress, and recorder with software Vulkan and OpenH264.
+`health` in state and WebSocket ticks reports `frame_time_us`, `gpu_copies`,
+`encoder_load` (encoded video frames per second), and optional `render_error`.
+Use `just render-sw` to exercise compositing, the H.264 encoder probe, egress,
+and recording on software Vulkan + OpenH264.

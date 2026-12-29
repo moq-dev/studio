@@ -1,24 +1,23 @@
 # MoQ Studio
 
-MoQ Studio is a headless GPU mixer for live shows. A `moq-studio` process
-loads a scene file, composites the program, and exposes a small HTTP and
-WebSocket control API. Producers use the web studio, while guests join from a
-browser link. The same program can publish over MoQ, send RTMP, RTMPS, or WHIP
-outputs, and record a fragmented MP4 file.
+MoQ Studio is a headless GPU mixer for live shows. A `moq-studio` process loads
+a scene file, composites the program on the GPU, and exposes an authenticated
+HTTP and WebSocket control API. Producers use the web studio (`/`), while
+guests join from a browser link (`/join/`). One show can publish over MoQ, push
+to RTMP, RTMPS, or WHIP ingests, and record a local fragmented MP4.
 
-The repository is split into three parts.
+## Workspace layout
 
-- [`rs/moq-studio`](rs/moq-studio) owns show state, mixing, guests, recording,
-  and the control API.
-- [`rs/moq-scene`](rs/moq-scene) is a UI-free scene graph and GPU compositor.
-- [`rs/moq-egress`](rs/moq-egress) fans an encoded program out to RTMP, RTMPS,
-  and WHIP destinations.
-- [`js/studio`](js/studio) contains the producer and guest pages.
+| Package | Role |
+| --- | --- |
+| [`rs/moq-studio`](rs/moq-studio) | Headless mixer binary: show state, audio/video mixing, guests, recording, and HTTP/WS API |
+| [`rs/moq-scene`](rs/moq-scene) | UI-free scene graph, live sources, and `wgpu` GPU compositor |
+| [`rs/moq-egress`](rs/moq-egress) | Remuxing fan-out from a MoQ broadcast to RTMP, RTMPS, and WHIP |
+| [`js/studio`](js/studio) | Web producer UI (`/`) and browser guest join page (`/join/`) |
 
 ## Quick start
 
-The development shell provides Rust, the pinned MoQ checkout, Bun, and the
-tools used by the checks.
+The Nix development shell provides Rust, Bun, and the check tooling.
 
 ```sh
 git submodule update --init moq
@@ -27,8 +26,7 @@ bun install --frozen-lockfile
 bun run --cwd js/studio build
 ```
 
-Create a `show.toml` beside the binary. This is a complete, valid scene file
-with a color background and a title.
+Create a `show.toml` with a background and title:
 
 ```toml
 version = 1
@@ -56,93 +54,82 @@ items = [
 ]
 ```
 
-Build the page and start the mixer.
+Start the mixer serving the built web UI:
 
 ```sh
-cargo build --locked -p moq-studio
 cargo run --locked -p moq-studio -- \
   --scene show.toml \
   --web-dir js/studio/dist
 ```
 
-The default listener is `127.0.0.1:8080`. The mixer prints a ready URL with a
-generated bearer token. Open that URL to load the producer page. A loopback
-listener may use the generated token. A non-loopback listener needs an explicit
-`--api-token` and TLS, or the deliberate `--allow-insecure-http` policy when a
-trusted proxy terminates TLS.
+On the default loopback listener (`127.0.0.1:8080`), `moq-studio` generates a
+bearer token and prints a ready URL to open in a browser. A non-loopback
+listener requires an explicit `--api-token` (or `MOQ_STUDIO_TOKEN`) and TLS, or
+`--allow-insecure-http` behind a trusted TLS-terminating proxy.
 
-Useful startup options are listed by `moq-studio --help`.
+## Startup options
+
+Run `moq-studio --help` for the full usage line. A scene file can be passed
+with `--scene FILE` or as a positional argument; omitting it starts with a
+blank 1080p30 scene.
 
 | Option | Purpose |
 | --- | --- |
-| `--listen ADDR` | Control listener, default `127.0.0.1:8080` |
-| `--api-token TOKEN` | Bearer token, or set `MOQ_STUDIO_TOKEN` |
-| `--preview-token TOKEN` | Token for a private producer preview |
-| `--web-dir DIR` | Serve the producer page and `/join/` from `DIR` |
-| `--relay URL` | MoQ relay for the program and remote sources |
-| `--preview-relay URL` | Relay used for a private producer preview |
-| `--room PATH --room-key FILE` | Enable browser guests in a relay room |
-| `--scene FILE` | Load a version 1 scene file |
-| `--destinations FILE` | Store output settings and credentials separately |
-| `--recordings DIR` | Write recordings here, default `recordings` |
+| `--listen ADDR` | Control listener (default `127.0.0.1:8080`) |
+| `--api-token TOKEN` | Bearer token (or `MOQ_STUDIO_TOKEN`) |
+| `--preview-token TOKEN` | Read-only token for private MoQ or JPEG preview |
+| `--web-dir DIR` | Serve the producer UI (`/`) and guest page (`/join/`) from `DIR` |
+| `--relay URL` | MoQ relay for the program and remote broadcast sources |
+| `--preview-relay URL` | Separate relay path for a private MoQ producer preview |
+| `--room PATH` | Relay room path for browser guests (requires `--relay`) |
+| `--room-key FILE` | Scoped ES256 JWK for signing guest tokens (auto-generated if omitted) |
+| `--join-page URL` | Guest join page URL embedded in invite links (default `https://join.studio.moq.dev/`) |
+| `--guest-expiry DURATION` | Guest invite and token lifetime (default `4h`, minimum `1m`) |
+| `--scene FILE` | Version 1 TOML scene file (also accepted positionally) |
+| `--destinations FILE` | Private file for RTMP/WHIP settings and credentials (default `<scene>.destinations.toml`) |
+| `--recordings DIR` | Directory for local fMP4 recordings (default `recordings`) |
 | `--tls-cert PEM --tls-key PEM` | Serve the control API over TLS |
 | `--allow-insecure-http` | Explicitly permit non-loopback HTTP |
 | `--cors-origin ORIGIN` | Allow one separately hosted producer origin |
 
-## Produce a show
+## Key workflows
 
-The producer page is an API client. It can create and arrange scenes, place
-sources, change the canvas, take or cut a scene, control source audio, invite
-guests, start outputs, and start recording. It also shows `frame_time_us`,
-`gpu_copies`, and `encoder_load` from the mixer health snapshot.
+### Relay sources and native capture
 
-For a relay-backed show, add `--relay` to the command above. A source with
-`kind = "broadcast"` then reads a broadcast path from that relay. The relay is
-redialed when it is temporarily unavailable.
+Pass `--relay URL` to connect a show to a MoQ relay. A source with
+`kind = "broadcast"` reads a path relative to that relay URL, and the mixer
+redials automatically if the relay drops.
 
-For a private MoQ producer preview, pass `--preview-relay` and a distinct
-`--preview-token`. The API advertises that preview only after the relay accepts
-the isolated read grant. Without it, the producer page uses authenticated JPEG
-preview frames.
+Native desktop, camera, and microphone capture stay outside `moq-studio` and
+publish into the same relay:
 
-Native capture can publish into the same relay. The [MoQ OBS plugin](https://github.com/moq-dev/obs)
-publishes desktop, camera, and microphone tracks. [`moq-cli`](https://github.com/moq-dev/moq/blob/main/doc/bin/cli.md)
-can publish a file or capture device. Its connection flags come before the
-verb. For example, the documented file ingest shape is:
+- [MoQ OBS plugin](https://github.com/moq-dev/obs) publishes OBS video and audio tracks.
+- [`moq-cli`](https://github.com/moq-dev/moq/blob/main/doc/bin/cli.md) publishes files, streams, or capture devices (connection flags come before the verb):
 
 ```sh
 ffmpeg -re -i camera.mp4 -c copy -f mpegts -pes_payload_size 0 -muxdelay 0 - | \
   moq --connect https://relay.example.com/show --broadcast camera.hang import ts
 ```
 
-Put the resulting path in a scene as `path = "camera.hang"` under the
-`[sources.camera]` broadcast source. The relay's auth policy must grant the
-publisher and the mixer access to the show path.
+Reference it in `show.toml` as `kind = "broadcast"` with `path = "camera.hang"`.
+The relay's auth policy must grant both the publisher and the mixer access to
+the show path.
 
-## Browser guests
+### Browser guests
 
-Start the mixer with a relay room and an ES256 room key. The [guest guide](doc/guests.md)
-covers key generation, relay authorization, invite links, revocation, and the
-mix-minus return feed.
+Add `--room PATH` (and optionally `--room-key FILE`) alongside `--relay` to
+enable browser guests. `POST /api/v1/guests/invite` mints a short-lived link
+(which the producer page also renders as a QR code); guests publish camera and
+screen broadcasts and receive a private mix-minus return feed with their own
+microphone removed. See the [Guests and mix-minus guide](doc/guests.md).
 
-```sh
-moq-studio --scene show.toml \
-  --relay https://relay.example.com/show \
-  --room guests --room-key room.jwk \
-  --web-dir js/studio/dist
-```
+### Control API
 
-The producer page calls `POST /api/v1/guests/invite` and shows the returned link
-or QR code. Guests publish camera and screen broadcasts. The mixer discovers
-them as unplaced sources and sends each guest a private program return feed
-with that guest's own microphone removed.
-
-## Control API
-
-All routes under `/api/v1` except health require `Authorization: Bearer TOKEN`.
-The WebSocket sends a complete `state` message first and then state changes and
-periodic `tick` messages. The API guide has the route table and request
-examples.
+Every route under `/api/v1` except `GET /api/v1/health` requires
+`Authorization: Bearer TOKEN`. The WebSocket (`/api/v1/ws`) pushes a full
+`state` snapshot followed by revision updates and `60 ms` `tick` frames. The
+producer page is a plain API client, so scripts and agents can automate every
+show operation.
 
 ```sh
 curl -H "Authorization: Bearer $MOQ_STUDIO_TOKEN" \
@@ -150,62 +137,35 @@ curl -H "Authorization: Bearer $MOQ_STUDIO_TOKEN" \
 
 curl -X POST \
   -H "Authorization: Bearer $MOQ_STUDIO_TOKEN" \
-  -H 'content-type: application/json' \
   http://127.0.0.1:8080/api/v1/live/start
 ```
 
-The state response includes the collection, runtime source status, guest
-roster, destinations, recording files, live state, and health metrics. Secrets
-are kept out of responses and redacted from errors.
+### Outputs and recordings
 
-## Outputs and recordings
+Direct RTMP, RTMPS, and WHIP destinations and local fragmented MP4 recording
+all read the mixer's local program broadcast, so they work with or without
+`--relay`. Matching video settings share one encoder, and secrets stay in the
+private destinations file. See [Egress and recording](doc/egress-and-recording.md).
 
-Destinations are configured through the API and stored in a private file. An
-RTMP destination accepts `rtmp://` or `rtmps://` plus a separate stream key. A
-WHIP destination accepts an HTTP(S) ingest URL. Opus is the default audio
-codec. AAC is available for RTMP and RTMPS. Matching video settings share one
-encoder.
+## Checks
 
-`POST /api/v1/live/start` starts enabled destinations. Recording is independent
-of going live. `POST /api/v1/recording/start` writes fragmented MP4 under
-`--recordings`; `POST /api/v1/recording/stop` finalizes it. The recording guide
-describes destination files, output codecs, segmentation, and failure status.
-
-## Scene files
-
-Scene files are versioned, credential-free TOML. They define one canvas, named
-sources, optional audio and video settings, scenes, and an always-on-top layer.
-Paths are relative to the scene file. `moq-scene` rejects unknown fields,
-missing sources, invalid geometry, unsupported versions, and scene cycles while
-loading. See [the scene file guide](doc/scene-file.md) for the schema and more
-examples.
-
-## Deployment and checks
-
-Run locally on loopback for development. On a GPU server, bind a private
-interface, pass an API token, and provide a certificate and key. Keep the room
-key and destinations file outside `--web-dir` and use a firewall or reverse
-proxy to restrict access.
+The default build keeps system codec libraries out of the build. From
+`nix develop`:
 
 ```sh
-moq-studio --listen 0.0.0.0:8080 \
-  --api-token "$MOQ_STUDIO_TOKEN" \
-  --tls-cert /etc/moq-studio/cert.pem \
-  --tls-key /etc/moq-studio/key.pem \
-  --scene /etc/moq-studio/show.toml \
-  --web-dir /srv/moq-studio/dist
+just ci         # Lint, web checks/tests, Rust tests, and optional codec checks
+just render-sw  # Compositor, encoder, API, egress, and recorder on software Vulkan
 ```
 
-The default build avoids system codec libraries. `just ci` checks the Rust and
-web workspaces and exercises optional mixer codecs. `just render-sw` runs the
-compositor and encoder probe on software Vulkan, so it does not require a
-physical GPU or display.
+## Documentation
 
-## Focused guides
-
-- [Control API](doc/api.md)
-- [Producer page](doc/producer.md)
-- [Scene file](doc/scene-file.md)
-- [Guests and mix-minus](doc/guests.md)
-- [Egress and recording](doc/egress-and-recording.md)
-- [Deployment](doc/deployment.md)
+| Guide | Covers |
+| --- | --- |
+| [Control API](doc/api.md) | Auth, grouped HTTP routes, response shapes, and WebSocket protocol |
+| [Producer page](doc/producer.md) | Web studio connection, stage controls, inspector, and shortcuts |
+| [Scene file](doc/scene-file.md) | Version 1 TOML schema, sources, filters, audio, and validation |
+| [Guests and mix-minus](doc/guests.md) | Room keys, relay auth, invites, revocation, and return feeds |
+| [Egress and recording](doc/egress-and-recording.md) | RTMP/RTMPS/WHIP destinations, shared encoding, fMP4 segments, health |
+| [Deployment](doc/deployment.md) | Hardware encoder features, TLS, private preview, and server layout |
+| [Contributing](CONTRIBUTING.md) | Commits, PR format, merge queue, nightly checks, and bumping `moq` |
+| [Vision](VISION.md) | Product direction and anti-goals |

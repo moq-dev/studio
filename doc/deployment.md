@@ -1,12 +1,12 @@
 # Deployment
 
-MoQ Studio is a single headless process. Keep the scene file and web assets
-readable by that process, and keep credentials in private files outside the web
-directory.
+MoQ Studio runs as a single headless process per show. Keep the scene file and
+static web assets readable by the process, and keep all credential files
+outside `--web-dir`.
 
 ## Local development
 
-The pinned Nix shell supplies the Rust and web toolchains.
+The Nix dev shell supplies the pinned Rust and Bun toolchains:
 
 ```sh
 git submodule update --init moq
@@ -16,30 +16,26 @@ bun run --cwd js/studio build
 cargo run --locked -p moq-studio -- --scene show.toml --web-dir js/studio/dist
 ```
 
-The default listener is loopback-only. The ready URL printed by the mixer
-contains its generated bearer token. Use `MOQ_STUDIO_TOKEN` or `--api-token` if
-scripts need a stable token.
+On the default loopback listener (`127.0.0.1:8080`), `moq-studio` prints a
+ready URL containing its generated bearer token. Set `MOQ_STUDIO_TOKEN` or pass
+`--api-token` for a stable token. Use `just join` to run the Vite dev server
+for `js/studio`.
 
-## GPU server
+## GPU server and encoder features
 
-On a server, install a Vulkan-capable driver and choose an encoder feature that
-matches it. The default build enables NVIDIA codecs. Intel and AMD VA-API,
-AMD Vulkan Video, and software H.264 are opt-in.
+Install a Vulkan-capable driver and choose the encoder feature matching your
+GPU. The default feature enables NVIDIA codecs; add `--no-default-features`
+when building without NVIDIA support.
 
 | Feature | Encoder | Build command |
 | --- | --- | --- |
-| default `nvidia` | NVIDIA NVENC/NVDEC on Linux | `cargo build --locked -p moq-studio` |
-| `vaapi` | Intel or AMD VA-API on Linux | `cargo build --locked -p moq-studio --features vaapi` |
-| `vulkan-video` | AMD Vulkan Video on Linux | `cargo build --locked -p moq-studio --features vulkan-video` |
-| `openh264` | Vendored software H.264 | `cargo build --locked -p moq-studio --features openh264` |
+| `nvidia` (default) | NVIDIA NVENC/NVDEC (Linux) | `cargo build --locked -p moq-studio` |
+| `vaapi` | Intel or AMD VA-API (Linux, loads `libva` at runtime) | `cargo build --locked -p moq-studio --no-default-features --features vaapi` |
+| `vulkan-video` | AMD Vulkan Video (Linux) | `cargo build --locked -p moq-studio --no-default-features --features vulkan-video` |
+| `openh264` | Vendored software H.264 | `cargo build --locked -p moq-studio --no-default-features --features openh264` |
 
-Bind the API to a private address and terminate HTTPS at the mixer or a
-trusted reverse proxy. A self-built container needs the same Vulkan driver and
-device access as a host install. Mount the directories containing the scene and
-destinations files as writable, along with the web assets, recording directory,
-and other private credential files, then pass the same flags. Autosave and
-destination updates replace files atomically beside their targets. This
-repository does not publish a container image or a container workflow yet.
+Bind the API to a private address and terminate TLS in `moq-studio` or at a
+trusted reverse proxy:
 
 ```sh
 moq-studio --listen 0.0.0.0:8080 \
@@ -51,35 +47,54 @@ moq-studio --listen 0.0.0.0:8080 \
   --recordings /var/lib/moq-studio/recordings
 ```
 
-Without both TLS paths, a non-loopback listener fails unless
-`--allow-insecure-http` is present. That flag is for a trusted network or a
-proxy that already provides TLS. Use `--cors-origin` when a separately hosted
-producer page is allowed to call the API.
+- A non-loopback `--listen` address requires `--api-token` (or
+  `MOQ_STUDIO_TOKEN`) and both `--tls-cert` + `--tls-key`, unless
+  `--allow-insecure-http` is passed explicitly for a trusted proxy/network.
+- Pass `--cors-origin ORIGIN` when hosting the producer page on a different
+  origin.
+- For containers (this repository does not publish a container image yet),
+  expose the host Vulkan driver and GPU device, and mount the directories
+  containing the scene file, destinations file, room key (or `.moq-studio/`,
+  where `room.guests.toml` is written on invites and removals), and
+  `--recordings` **writable** (autosave, destination updates, and guest state
+  replace files atomically beside their targets). Mount `--web-dir` and TLS
+  key files read-only.
 
-Keep these paths out of `--web-dir`.
+Keep these files and directories outside `--web-dir`:
 
-- The destinations file contains RTMP stream keys and WHIP URLs.
-- The room key and its `public/` directory authorize guest publishing.
-- TLS private keys authorize the control endpoint.
+- The destinations file (`*.destinations.toml`, containing RTMP stream keys and
+  WHIP URLs)
+- The room key (`room.jwk`) and `.moq-studio/` state directory (including
+  `room.guests.toml`)
+- TLS private keys
 
-## Relay and web assets
+## Private producer preview
 
-Use `--relay URL` when the show consumes or publishes MoQ broadcasts. The web
-studio is static output from `js/studio`. `--web-dir` serves `/` for producers
-and `/join/` for guests from the same process. A self-hosted guest page must be
-HTTPS or localhost for browser capture.
+To give producers a low-latency MoQ preview instead of JPEG frames, pass
+`--preview-relay URL` and `--preview-token TOKEN`:
+
+- `--preview-relay` must point to a different relay path than `--relay`.
+- `--preview-token` must be distinct from any credential in the preview relay
+  URL.
+- Before advertising the MoQ preview, `moq-studio` verifies that
+  unauthenticated reads are rejected by the relay and that `--preview-token`
+  holds an isolated read-only grant. If verification fails or the relay drops,
+  `GET /api/v1/preview` automatically falls back to JPEG frame mode.
+
+## Relay and static web assets
+
+`--web-dir` serves `/` (producer UI) and `/join/` (guest page) from one
+process. A self-hosted guest page must be served over HTTPS (or `localhost`) so
+browsers allow camera and microphone capture.
 
 ## Checks
 
-The default build keeps system codec libraries out of the normal dependency
-path. Run the full checks from the development shell.
+From `nix develop`:
 
 ```sh
-just ci
-just render-sw
+just ci         # Tooling checks, web checks/tests, Rust checks/tests, optional codecs
+just render-sw  # Compositor, encoder probe, API, egress, and recorder on software Vulkan
 ```
 
-`just ci` runs repository checks, web tests, Rust tests, and the optional mixer
-codec checks. `just render-sw` selects Mesa's software Vulkan driver and runs
-the ignored compositor, encoder, API, egress, and recording tests. It needs no
-physical GPU or display.
+`just render-sw` selects Mesa's software Vulkan driver (`lavapipe`) and
+OpenH264, so it requires no physical GPU or display.

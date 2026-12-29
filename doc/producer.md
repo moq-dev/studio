@@ -1,58 +1,73 @@
 # Producer page
 
-The producer page is a browser client for the control API. Build it with Bun,
-then either serve it from the mixer or host it on another origin allowed by
-`--cors-origin`.
+The producer page (`js/studio`) is a browser client for the
+[Control API](api.md). Build it with Bun and serve it from `moq-studio` via
+`--web-dir`, or host it separately with `--cors-origin`:
 
 ```sh
 bun install --frozen-lockfile
 bun run --cwd js/studio build
-moq-studio --scene show.toml --web-dir js/studio/dist
+cargo run --locked -p moq-studio -- --scene show.toml --web-dir js/studio/dist
 ```
 
-When the mixer serves the page, open the ready URL printed at startup. A page
-hosted elsewhere asks for the mixer address and token. It can also be opened
-with a fragment such as
-`https://studio.example/#mixer=https%3A%2F%2Fmixer.example%3A8080&token=TOKEN`.
-The page removes the token from the address bar and remembers it until the tab
-closes.
+For local UI development with live reload, run `just join` (Vite dev server)
+and connect to a running mixer allowed by `--cors-origin`.
 
-## Stage and scenes
+## Connecting
 
-- Drag a layer to move it. Drag a handle to resize it. Hold Shift while resizing
-  to stretch instead of preserving the current shape. Hold Alt to crop, and
-  hold Ctrl or Command to disable snapping.
-- Click a scene to take it with the configured transition, or use Cut for an
-  immediate switch. The pencil opens a scene off air, where edits are private
-  until it is taken.
-- Layers under **Always on top** stay above every scene. A source with audio is
-  heard automatically when it first enters program. Use the layer audio control
-  or `muted` state when it should stay silent.
-- The preview uses the private MoQ feed when `--preview-relay` and
-  `--preview-token` are configured. It falls back to authenticated JPEG frames
-  while a scene is off air or the private feed is unavailable.
+- On a **loopback** listener (`127.0.0.1`), `moq-studio` prints a ready URL
+  containing the bearer token.
+- On a **non-loopback** listener or a separately hosted page, enter the mixer
+  address and token in the connect form, or open the page with a URL fragment:
+  `https://studio.example/#mixer=https%3A%2F%2Fmixer.example%3A8080&token=TOKEN`.
+- The page strips the token from the address bar immediately and stores it in
+  `sessionStorage` until the tab closes.
 
-## Guests and outputs
+## Stage, scenes, and layers
 
-The Guests panel shows invited users and the greenroom. Invite by link or QR
-code, then place a camera or screen source into a scene. **Join as host** puts
-the producer's own camera, microphone, or screen in the room. Both features
-need `--room`.
+- **Stage manipulation**: Drag a layer to move it; drag a handle to resize it
+  (hold `Shift` to stretch freely, hold `Ctrl`/`Command` to disable snapping).
+  Hold `Alt` or toggle the stage **Crop** button to crop with the handles.
+- **Preview & monitoring**: The stage plays the private MoQ feed when
+  `--preview-relay` and `--preview-token` are active, falling back to
+  authenticated JPEG frames while a scene is off air or MoQ preview is
+  unavailable. The **Listen** button monitors program audio when MoQ preview or
+  host return audio is active.
+- **Scenes**: Click a scene card to **Take** it with the configured transition,
+  or use **Cut** for an immediate switch. The pencil icon opens a scene
+  **Off air** so edits stay private until **Take**, **Cut**, or **Back to
+  program** is clicked.
+- **Layers & audio**: **Always on top** layers draw over every scene. Audible
+  sources show a Hear/Silence toggle, peak meter, and gain slider right beside
+  their layer (unplaced audible sources appear under **Other sound**).
+- **Inspector**: Edits the selected layer's source settings (text, color,
+  media play/stop/loop/restart, paths, nested scene), position (Fit/Fill/Center),
+  opacity, corner radius, border, drop shadow, crop, and sound (gain, pan,
+  delay).
 
-**Go Live**, **REC**, and **Destinations** control streaming and recording.
-**Panic** mutes broadcast sources, hides always-on-top layers, and cuts to a
-blank program.
+## Guests, outputs, and settings
+
+- **Guests**: Invite guests by link or QR code, view live greenroom tiles, add
+  their camera or screen to a scene, or revoke them. **Join as host** publishes
+  your own camera, microphone, and screen into the room (requires `--relay` and
+  `--room`).
+- **Top bar**: **Go Live** / **End Stream**, **REC**, **Destinations** (add,
+  toggle, configure quality/codec, remove), **Show settings** (canvas size and
+  frame rate—rejected while live or while a watched private MoQ preview keeps
+  the program encoder open without an active recording), **Health**
+  (`frame_time_us`, `encoder_load`, `gpu_copies`, source errors, recording
+  files), and **Panic** (mutes broadcast sources, hides always-on-top layers,
+  and cuts program to blank).
 
 ## Keyboard shortcuts
 
 | Key | Action |
 | --- | --- |
 | `1` to `9` | Take the matching scene |
-| `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Y` | Undo or redo |
-| Arrows, `Shift` + arrows | Nudge the selected layer by 1 or 10 pixels |
-| `Ctrl+D` or `Command+D` | Duplicate the selected layer |
-| `Delete` or `Backspace` | Remove the selected layer |
-| `Esc` | Deselect the layer |
-
-The page uses only the control API, so scripts can perform the same edits. See
-[Control API](api.md) for route and WebSocket details.
+| `Ctrl+Z` / `Command+Z` | Undo |
+| `Ctrl+Shift+Z`, `Ctrl+Y` / `Command+Shift+Z`, `Command+Y` | Redo |
+| Arrows / `Shift` + arrows | Nudge selected layer by 1 px / 10 px |
+| `Ctrl+D` / `Command+D` | Duplicate selected layer |
+| `Delete` / `Backspace` | Remove selected layer |
+| `Esc` | Deselect layer (or close open popover) |
+| `Ctrl+Enter` | Commit text in the Text inspector |

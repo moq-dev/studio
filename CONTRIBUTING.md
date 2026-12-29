@@ -1,71 +1,82 @@
-# Getting oriented
+# Contributing
 
-Start with the [README](README.md) for what the studio does and how to build it.
-The repository does not load the Nix dev shell into AI agents, so start an agent from a shell that has it (`nix develop`, `direnv exec . <agent>`, or a shell with direnv's hook active after `direnv allow`) and its commands inherit the pinned tools.
+## Getting oriented
 
-# Commits
+Start with the [README](README.md) for architecture, build steps, and usage.
+The repository does not load the Nix dev shell into AI agents automatically, so
+start an agent from a shell that already has it (`nix develop`,
+`direnv exec . <agent>`, or a shell with direnv's hook active after
+`direnv allow`) so commands inherit the pinned tools.
 
-PRs into `main` are squash-merged, so the PR title becomes the commit subject in `git log`.
+## Commits
 
-- Use conventional-commit subjects (`feat(scene): ...`, `fix: ...`, `chore: ...`, `docs: ...`).
-  A PR that only adds or edits quests uses the `quest` type, with or without a scope (`quest: ...`, `quest(m0/ux): ...`).
-- Never commit binaries or build artifacts. Keep other binary files, such as images and fixtures, under 500 KiB.
+PRs into `main` are squash-merged, so the PR title becomes the commit subject
+in `git log`.
 
-# PRs
+- Use conventional-commit subjects (`feat(scene): ...`, `fix: ...`,
+  `chore: ...`, `docs: ...`). A PR that only adds or edits quests uses the
+  `quest` type (`quest: ...`, `quest(m0/ux): ...`).
+- Never commit binaries or build artifacts. Keep other binary files (images,
+  test fixtures) under 500 KiB.
 
-Keep the body short and structured, not narrated.
-A PR that only adds or edits quests follows the quest guide's format (`quest guide`) instead of these sections.
-Every other PR has at least these sections:
+## Pull requests
 
-- **Problem**: a summary of the problem and why this PR is needed.
-- **Approach**: a summary of the approach taken to solve the problem.
-- **Impact**: a bullet point for every user-visible change (flags, the scene file format, outputs). A breaking one says how to migrate, and the PR title marks it with `!` (`feat(studio)!: ...`).
-- **Alternatives**: any alternative approaches considered.
-- **Follow-ups**: any issues encountered or quests created.
+Keep the body short and structured, not narrated. A PR that only adds or edits
+quests follows `quest guide` instead of these sections. Every other PR includes:
 
-# Landing
+- **Problem**: why this PR is needed.
+- **Approach**: how the change solves it.
+- **Impact**: a bullet for every user-visible change (flags, API, web controls,
+  scene file format, outputs). Breaking changes state how to migrate and mark
+  the PR title with `!` (`feat(studio)!: ...`). Update `README.md` and `doc/`
+  in the same PR when user-facing behavior changes.
+- **Alternatives**: other approaches considered.
+- **Follow-ups**: issues encountered or quests created.
 
-Pull requests run no CI, so run `just ci` before pushing. The merge queue runs
-it on each candidate before landing. The queue checks aarch64 Linux and builds
-no packages. Run `just render-sw` for the software Vulkan compositor and
-encoder probe, and run `just audit` for the RustSec and yanked-crate audit.
-Changes under `js/studio` are built and deployed by the [Join page workflow](.github/workflows/join.yml)
-from `main`.
-For x86_64-specific changes, run `just ci` on an x86_64 Linux host too.
+## Local checks and landing
 
-Queue the reviewed head with `/quest-merge` once the maintainer has approved
-merging that PR.
+Pull requests run no CI, so run `just ci` before pushing (`just fix` applies
+formatters). The [merge queue](.github/workflows/queue.yml) runs `just ci` on
+aarch64 Linux for each candidate before landing and builds no packages. Run
+`just render-sw` for the software Vulkan compositor and encoder probe, and
+`just audit` for RustSec advisories and yanked crates. For x86_64-specific
+changes, run `just ci` on an x86_64 Linux host too.
 
-# Nightly
+Changes under `js/studio` are built and deployed to GitHub Pages by the
+[Join page workflow](.github/workflows/join.yml) from `main`.
+
+Queue a reviewed head with `/quest-merge` once the maintainer approves merging.
+
+## Nightly and alerts
 
 [Nightly](.github/workflows/nightly.yml) runs daily at 06:37 UTC. Its only
-suite is `render`, which runs the headless Linux `just render-sw` workflow when
-its inputs changed since the last scheduled result. A skipped or cancelled
-suite keeps its previous checkpoint. If nothing needs testing, the run cancels
-itself. The batch summary lists the range and its PRs.
+suite is `render`, which runs the headless Linux `just render-sw`
+[workflow](.github/workflows/software-render.yml) when its inputs changed since
+the last scheduled result. A skipped or cancelled suite keeps its previous
+checkpoint; if nothing needs testing, the run cancels itself.
 
-Use `gh workflow run nightly.yml --ref main -f measure=render` to measure the
-software-render suite without recording a result. `-f measure=all` is an alias
-for the same single suite. Measurements use a separate concurrency group and
-never update the scheduled checkpoint.
-
-Dispatching without `measure` runs a render batch even when `main` is unchanged,
-but never updates the scheduled checkpoint. [Alert](.github/workflows/alert.yml)
-reports Nightly and Audit failures on `main`, including manual batches;
-measurement runs do not alert.
+- Measure without updating the checkpoint:
+  `gh workflow run nightly.yml --ref main -f measure=render` (or `-f measure=all`).
+- Force a batch run when `main` is unchanged: dispatch `nightly.yml` without
+  `measure` (does not update the scheduled checkpoint).
 
 [Audit](.github/workflows/audit.yml) runs `just audit` on the same schedule in
-a separate workflow, so a cancelled render run cannot hide a new RustSec
-advisory or yanked crate. `just check-other` checks licenses, bans and sources
-against [deny.toml](deny.toml).
+a separate workflow so a cancelled render run cannot hide a new advisory or
+yanked crate. `just check-other` checks licenses, bans, and sources against
+[deny.toml](deny.toml).
 
-# Releases
+[Alert](.github/workflows/alert.yml) reports failures on `main` from `Audit`,
+`Join page`, `Nightly` (excluding measurement runs), and `Nix cache`.
 
-The headless binary and container image release workflow are planned after
-the mixer and web studio work end to end. There are no desktop packaging or
-installer workflows to run for this repository.
+## Releases
 
-# Bumping moq
+Headless binary and container image release workflows are planned after the
+mixer and web studio stabilize end to end. There are no desktop packaging or
+installer workflows in this repository.
 
-The `moq` submodule pins moq-dev/moq.
-`just upgrade-moq` moves it to moq's latest `main` and refreshes `Cargo.lock`; land the bump as its own PR, fixing whatever the new moq API breaks in the same PR.
+## Bumping `moq`
+
+The `moq` submodule pins `moq-dev/moq` (always on its `main` branch; never edit
+`moq/` directly here). `just upgrade-moq` advances the submodule and refreshes
+`Cargo.lock` and `bun.lock`. Land each bump as its own PR, fixing any API
+breakage in the same PR.

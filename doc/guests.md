@@ -1,16 +1,28 @@
 # Guests and mix-minus
 
-Guests join a relay room from the web page. The mixer signs short-lived links,
-discovers each guest's camera and screen broadcasts, and publishes a private
-return feed with that guest's own microphone removed.
+Browser guests join a relay room from the `/join/` page. The mixer mints
+short-lived room-scoped tokens, discovers each guest's camera and screen
+broadcasts, renews tokens in band while they stay in the room, and publishes a
+private mix-minus return feed for each guest.
 
 ## Configure a room
 
-The mixer must connect to an HTTPS relay URL and a room path. Give it an ES256
-key whose scope is inside that room and whose auth policy permits publishing
-and subscribing there.
+Pass `--relay` and `--room` (and optionally `--room-key`). Remote relays must
+use `https://`; `http://` is permitted only for localhost, private LAN
+addresses, or `.local` hosts. Guest token renewal requires `moq-lite-07` on the
+relay (`moq-relay` accepts it by default; include `moq-lite-07` if the relay
+restricts `--listen-version`), and the relay's auth policy must permit
+publishing and subscribing in the room.
+
+The room path must use URL-safe characters (`letters`, `digits`, `-_.~`) that
+are not altered by percent-encoding.
 
 ```sh
+moq auth generate --algorithm ES256 \
+  --root show/guests --publish '' --subscribe '' \
+  --out /etc/moq-studio/room.jwk \
+  --public-dir /etc/moq-auth/keys
+
 moq-studio --scene show.toml \
   --relay https://relay.example.com/show \
   --room guests \
@@ -18,26 +30,33 @@ moq-studio --scene show.toml \
   --web-dir js/studio/dist
 ```
 
-Create the key with the MoQ auth tooling, then install the corresponding public
-`<kid>.jwk` file in the relay auth server's trusted key directory. The key
-scope must cover `show/guests` and must not reach another room. The studio
-rejects an unscoped key.
+- The room key must be **ES256** and scoped strictly inside `<relay-path>/<room>`
+  (here `show/guests`). `moq-studio` rejects unscoped or broader keys.
+- Install the matching public `<kid>.jwk` in the relay auth server's trusted
+  key directory (`--public-dir` above writes it directly).
+- If `--room-key` is omitted, `moq-studio` generates and reuses a scoped key
+  under `.moq-studio/<scene-filename>/room.jwk` (beside the scene file, or
+  `.moq-studio/room.jwk` without `--scene`), writes `public/<kid>.jwk`, and logs
+  its path. Keep the key and `.moq-studio/` outside `--web-dir`.
+- Revocations and guest generations are stored beside the key in
+  `<key-stem>.guests.toml` (for example `room.guests.toml`), so removed guests
+  stay revoked across restarts.
 
-Omitting `--room-key` makes the studio generate and reuse a key below
-`.moq-studio`. With `--scene show.toml`, the default is
-`.moq-studio/show.toml/room.jwk`. It also writes `public/<kid>.jwk` and logs
-where the relay should trust it. Keep this directory and any explicit key
-outside `--web-dir`.
+Optional flags:
 
-`--guest-expiry` defaults to `4h` and accepts durations no shorter than `1m`.
-`--join-page` changes the page embedded in invite links. The default is
-`https://join.studio.moq.dev/`. A self-hosted page should use an HTTPS `/join/`
-path. Browsers only grant camera access to HTTPS or localhost pages.
+- `--guest-expiry DURATION` — link and token lifetime (default `4h`, minimum
+  `1m`).
+- `--join-page URL` — guest page embedded in invite links (default
+  `https://join.studio.moq.dev/`). Self-hosted pages should serve `/join/` over
+  HTTPS (or `http://localhost`), because browsers require a secure context for
+  camera and microphone capture.
 
 ## Invite and remove
 
-Use the producer bearer token. The invite response is the only API response
-that contains the private link.
+Guest names are single path segments: they cannot contain `/`, `\`, or start
+with `.`. Only the `POST /api/v1/guests/invite` response contains the private
+link (with relay URL, name, token, and generation in the URL fragment so
+proxies never log it).
 
 ```sh
 BASE=https://studio.example/api/v1
@@ -49,22 +68,34 @@ curl -sS -X POST -H "$AUTH" -H 'content-type: application/json' \
 curl -sS -X DELETE -H "$AUTH" "$BASE/guests/Alice"
 ```
 
-The invite response has `name`, `generation`, `expires` as Unix seconds, and a
-`link`. Share the link or its QR code with Alice. Invite links never appear in
-state snapshots. Removing a guest removes its sources from every layer,
-silences them, stops renewal, and revokes future renewals. Reinviting advances
-the generation. An already-issued token remains usable until its expiry.
+- Invite response: `{"name","generation","expires","link"}` (`expires` in Unix
+  seconds). Invite links never appear in state snapshots.
+- Removing a guest takes them off every scene and always-on-top layer, clears
+  their `heard` audio flag, projects undo/redo history so undo cannot put them
+  back on air, and stops token renewal. An already-issued token stays valid on
+  the relay until its expiry.
+- Reinviting a removed guest increments their `generation` so tokens from
+  before the removal cannot read the new renewals or return feed.
 
-## Sources and return audio
+## Sources and mix-minus return feed
 
-The guest page publishes `camera.hang` and `screen.hang` below the room. The
-mixer adds each as an unplaced broadcast source. Place a source in a scene or
-set its audio to `heard = true` through the API to put it in program. A mute is
-preserved across scene changes.
+Each guest publishes `<name>/camera.hang` and `<name>/screen.hang` inside the
+room. The mixer discovers invited guests as unplaced `broadcast` sources. Place
+a source in a scene or set `heard = true` through the API to put it in program;
+explicit mutes persist across scene changes.
 
-While a camera is present, the mixer renews the guest token every half expiry.
-The room session publishes a program broadcast at `.program` and a private Opus
-return feed at `.return/<name>/<generation>`. The return feed contains the
-program mix minus that guest's own microphone, including screen audio. A brief
-reconnect keeps the current mix. State snapshots identify each guest by name
-with `generation`, `invited`, `camera`, `screen`, `removed`, and renewal status.
+While a guest's camera is online and not removed:
+
+- The mixer publishes fresh tokens every half `--guest-expiry` at
+  `.renew/<name>/<generation>`.
+- The room session serves the program video broadcast once at `.program` while
+  on air, and publishes each guest's private return feed at
+  `.return/<name>/<generation>`.
+- Each return feed references `.program`'s video renditions (costing no extra
+  video encode) and carries a dedicated Opus mix-minus audio track containing
+  the program mix **minus that guest's own microphone** (their screen audio, if
+  shared, remains in the mix). A brief reconnect preserves the current mix.
+
+State snapshots report each guest under `guests.<name>` with `generation`,
+`invited`, `camera`, `screen`, `removed`, and `renewal` (`"active"`, `"idle"`,
+`"connecting"`, `"revoked"`, or `"failed"`).
