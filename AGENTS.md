@@ -1,21 +1,48 @@
-MoQ Studio is moving to a headless GPU mixer (`rs/moq-studio`) and a web studio for producers and guests (`js/studio`).
+MoQ Studio is a headless GPU live mixer (`rs/moq-studio`), UI-free `wgpu` scene
+compositor (`rs/moq-scene`), remuxing egress fan-out (`rs/moq-egress`), and web
+producer/guest studio (`js/studio`) built on `moq-dev/moq` (`moq/`). See
+`VISION.md` for product direction and anti-goals.
 
-# Required
+# Architecture & Speed
 
-- Keep show state and mixing in `moq-studio`, GPU compositing in `rs/moq-scene`, and RTMP, RTMPS and WHIP output in `rs/moq-egress`. The web studio controls the mixer through its API.
-- Keep `moq-scene` UI-free so headless compositors and wasm can reuse it.
-- Measure performance by frame time, GPU copies, and encoder load.
-- Keep system libraries out of default builds. `just ci` exercises the optional mixer codecs. `just render-sw` tests the compositor and encoder probe on software Vulkan.
+- Keep show state and mixing in `moq-studio`, UI-free/display-free compositing
+  in `rs/moq-scene` (native-only for now; split a `wasm32`-checked core only
+  when building client-side WebGPU stage rendering), codec-free remuxing
+  fan-out in `rs/moq-egress`, and all producer/guest UI in `js/studio` strictly
+  over the mixer's public API and MoQ endpoints (no privileged side-channels).
+- Pre-1.0 means zero compatibility shims, legacy redirects, or migration prose.
+  Delete dead code and flags immediately; when an abstraction fights a clean
+  solution (such as monolithic actor/thread coupling), rewrite it cleanly
+  instead of patching around it.
+- Keep link-time system libraries out of default builds (runtime dlopen for
+  Vulkan/NVENC/libva is fine). Optimize and measure by frame time, GPU copies,
+  `queue.submit()` count, and encoder load.
 
 # Upstream (`moq/`)
 
-- Media, capture, codecs, audio, catalog, and transport work lands in `moq-dev/moq` first (with a moq-side test), then bumps the `moq` gitlink via `just upgrade-moq`. Never edit `moq/` here or point the submodule off moq's `main` (`sh/check-moq-main.sh`).
-- Every moq crate is a path dep into `moq/` in root `Cargo.toml` (`sh/check-moq-pin.sh`). Follow `moq/rs/AGENTS.md` (especially `kio::clock`, banned direct clock reads in `clippy.toml`, and never branching on negotiated protocol version).
+- Media, capture, codecs, audio, catalog, and transport work lands in
+  `moq-dev/moq` first (with a moq-side test), then bumps `moq/` via
+  `just upgrade-moq`. Never edit `moq/` here or point it off `moq`'s `main`.
+- Follow `moq/rs/AGENTS.md`, especially `kio::clock` (use `kio::clock::Manual`
+  for deterministic time tests; never add `#[cfg(test)]` timer clamps or sleeps
+  in production code).
 
-# Development
+# Proof & Gates
 
-PRs target `main`. Run `just ci` before pushing. Update `README.md` in the same PR when changing user-facing flags, APIs, web controls, scene files, or outputs.
+- Prove invariants mechanically: model non-trivial state machines exhaustively
+  with `klaw`, cover scene, edit, geometry, and wire invariants with property
+  tests (`proptest` / `fast-check`) or fuzzers, and replace prose rules with
+  mechanical checks wherever possible.
+- Keep the Rust control API (`rs/moq-studio/src/api.rs`), TypeScript client
+  (`js/studio/src/api.ts`, `js/studio/src/producer/state.ts`), and `doc/api.md`
+  in lockstep with contract coverage against the real server, not only `Fake`.
+- PRs target `main`. Run `just ci` before pushing, and run `just render-sw`
+  whenever touching `rs/moq-scene`, `rs/moq-studio`, `rs/moq-egress`, or `moq/`.
+  Update `README.md` and `doc/` in the same PR for any user-visible flag, API,
+  UI, scene-file, or output change.
 
-Install [Quest](https://github.com/kixel-ai/quest/blob/main/SETUP.md) on the host so `quest` is on `PATH` before entering the dev shell.
-Quests: before any work, run `quest context` and follow it, unless this session already holds its rules.
+Install [Quest](https://github.com/kixel-ai/quest/blob/main/SETUP.md) on the
+host so `quest` is on `PATH` before entering the dev shell.
+Quests: before any work, run `quest context` and follow it, unless this session
+already holds its rules.
 Change skills upstream in kixel-ai/quest and bump the flake input.

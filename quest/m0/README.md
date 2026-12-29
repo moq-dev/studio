@@ -160,6 +160,32 @@ long-term library & mixer quality over pruning for its own sake):
   `Renewal::connect` plus a `Manual` clock test of `room.expiry / 2` (rejected:
   closing `#606` solely on `#612`'s `room.rs` reader change).
 
+Refined 2026-12-29 with the maintainer (`VISION.md` / `AGENTS.md` audit `/quest-plan`):
+
+- **Ambition & anti-goals (`VISION.md`, `AGENTS.md`, `REVIEW.md`):** ✅ raise
+  `VISION.md` to explicit performance and collaboration targets (`10+` sources at
+  `60–120 fps`, single-submit GPU export, sub-200 ms glass-to-glass,
+  multiplayer + AI co-directors), move simultaneous multi-format (`16:9` +
+  `9:16`) and hitless failover from permanent Anti-Goals to post-`m0` bets,
+  replace closed `#591` with client-side WebGPU/WebCodecs stage rendering, add
+  provable correctness and ruthless pruning to `VISION.md` and `AGENTS.md`, and
+  align `REVIEW.md` with pre-1.0 clean breaks (rejected: keeping `m0`
+  anti-goals as permanent ceilings; leaving `VISION.md`/`AGENTS.md` unchanged).
+- **`moq-scene` WASM portability:** ✅ keep `moq-scene` native-only for now,
+  remove the unverified `wasm` claim from `AGENTS.md`, and split a
+  `wasm32`-checked scene/shader core only when building post-`m0` client-side
+  WebGPU stage rendering (rejected: splitting a `wasm32` core in `m1` ahead of
+  a consumer).
+- **Merge-queue & deploy gating:** ✅ move non-pixel `moq-studio` API/WS/room/
+  egress tests onto `wgpu::Device::noop` inside fast `just ci`, gate pixel/
+  encoder `render-sw` in the merge queue on affected paths, turn on
+  `KIO_DENY_HOST_TIMERS=1 KIO_DENY_HOST_WALL=1 KIO_LOCK_ORDER=1` and UI-crate
+  `deny.toml` bans, add `klaw` models + `proptest` suites, mechanically check
+  Rust ↔ TypeScript API + doc contracts, gate GitHub Pages deploys in
+  `join.yml` on a real-browser smoke check, and prune the pre-1.0 `routing.ts`
+  redirect shim alongside decomposing `engine.rs` (rejected: keeping
+  `render-sw` nightly-only; skipping browser smoke before Pages deploy).
+
 ## Related
 
 - [OBS native codecs](https://github.com/moq-dev/obs/blob/main/quest/m1/obs-moq-video/README.md) - native desktop capture path for creators on OBS
