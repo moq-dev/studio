@@ -2,6 +2,7 @@
 //! the program track. Only an explicit AAC request needs another audio encoder.
 use std::collections::HashMap;
 
+use kuic_sock::DialPolicy;
 use moq_egress::{Destination, Dialer, Egress, Endpoint, State, Target};
 use moq_mux::select;
 
@@ -27,6 +28,7 @@ pub struct Status {
 pub(super) struct Outputs {
 	pub store: destinations::Store,
 	pub saving: bool,
+	destination_policy: DialPolicy,
 	live: Option<Live>,
 	/// Setup errors common to the private broadcast only.
 	error: Option<String>,
@@ -63,10 +65,11 @@ struct Video {
 }
 
 impl Outputs {
-	pub fn new(path: PathBuf) -> anyhow::Result<Self> {
+	pub fn new(path: PathBuf, destination_policy: DialPolicy) -> anyhow::Result<Self> {
 		Ok(Self {
 			store: destinations::Store::load(path)?,
 			saving: false,
+			destination_policy,
 			live: None,
 			error: None,
 		})
@@ -195,7 +198,11 @@ impl Program {
 		}
 		let live = match &mut self.outputs.live {
 			Some(live) => live,
-			None => match Live::new(&self._local_origin, &self._catalog) {
+			None => match Live::new(
+				&self._local_origin,
+				&self._catalog,
+				self.outputs.destination_policy.clone(),
+			) {
 				Ok(live) => {
 					self.outputs.error = None;
 					self.outputs.live.insert(live)
@@ -213,7 +220,11 @@ impl Program {
 }
 
 impl Live {
-	fn new(origin: &moq_net::origin::Producer, program: &moq_mux::catalog::Producer) -> anyhow::Result<Self> {
+	fn new(
+		origin: &moq_net::origin::Producer,
+		program: &moq_mux::catalog::Producer,
+		policy: DialPolicy,
+	) -> anyhow::Result<Self> {
 		let route = origin.route("destinations", moq_net::origin::RouteOptions::hidden())?;
 		let mut broadcast = route.broadcast().clone();
 		let mut initial = hang::Catalog::default();
@@ -230,7 +241,9 @@ impl Live {
 			.with_clock(program.clock());
 		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, config)?;
 		route.announce()?;
-		let egress = Egress::new(&Dialer::new(Default::default())?, origin.consume(), broadcast.consume())?;
+		let mut config = moq_egress::Config::default();
+		config.policy = policy;
+		let egress = Egress::new(&Dialer::new(config)?, origin.consume(), broadcast.consume())?;
 		Ok(Self {
 			pushes: HashMap::new(),
 			video: Sharing::default(),
@@ -304,9 +317,11 @@ impl Live {
 			let renditions = select::Broadcast::default()
 				.video(select::Video::default().name(&track))
 				.audio(select::Audio::default().name(audio));
-			let destination = self
-				.egress
-				.add(Target::new(endpoint.clone()).with_renditions(renditions));
+			let destination = self.egress.add(
+				Target::new(endpoint.clone())
+					.with_renditions(renditions)
+					.expect("studio always selects video and audio renditions"),
+			);
 			self.pushes.insert(
 				saved.id.clone(),
 				Push {
@@ -339,6 +354,13 @@ impl Live {
 			State::Live => ("live", None),
 			// An ingest can echo any part of the supplied credential.
 			State::Retrying { .. } => ("retrying", Some("connection lost".into())),
+			State::Failed {
+				kind: moq_egress::FailureKind::Policy,
+				..
+			} => (
+				"failed",
+				Some("destination refused by dial policy; use --allow-private-destinations".into()),
+			),
 			State::Failed { .. } | State::Ended => ("failed", Some("destination did not accept the stream".into())),
 			_ => ("connecting", None),
 		}

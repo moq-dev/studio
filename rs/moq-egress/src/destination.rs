@@ -9,7 +9,7 @@ use moq_net::{broadcast, origin, stats, track};
 use crate::dialer::Failure;
 use crate::egress::{Egress, Follow, Proven, Update};
 use crate::endpoint::Protocol;
-use crate::{Dialer, Endpoint};
+use crate::{Dialer, Endpoint, FailureKind};
 
 /// How often a destination is checked for whether it is taking media.
 const SAMPLE: Duration = Duration::from_secs(1);
@@ -27,7 +27,7 @@ pub struct Target {
 
 	/// Which renditions it takes. Defaults to any video and any audio. The endpoint is dialed
 	/// once the broadcast lists one of each kind named, and sent the best of each that it takes.
-	pub renditions: select::Broadcast,
+	renditions: select::Broadcast,
 }
 
 impl Target {
@@ -42,9 +42,17 @@ impl Target {
 	}
 
 	/// Send only what `renditions` selects.
-	pub fn with_renditions(mut self, renditions: select::Broadcast) -> Self {
+	pub fn with_renditions(mut self, renditions: select::Broadcast) -> crate::Result<Self> {
+		if !renditions.has_video() && !renditions.has_audio() {
+			return Err(crate::Error::Config("target must select video or audio renditions"));
+		}
 		self.renditions = renditions;
-		self
+		Ok(self)
+	}
+
+	/// The renditions selected for this destination.
+	pub fn renditions(&self) -> &select::Broadcast {
+		&self.renditions
 	}
 }
 
@@ -73,6 +81,8 @@ pub enum State {
 	Failed {
 		/// What went wrong, without the endpoint's secrets.
 		error: Arc<str>,
+		/// Why this destination cannot become live.
+		kind: FailureKind,
 	},
 
 	/// The broadcast ended.
@@ -254,7 +264,9 @@ impl Driver {
 			&& view.catalog.finish().is_ok()
 			&& let Ok(Err(failure)) = kio::clock::timeout(HANG_UP, publish).await
 		{
-			let (Failure::Permanent(error) | Failure::Rejected(error) | Failure::Lost(error)) = failure;
+			let error = match failure {
+				Failure::Permanent { error, .. } | Failure::Rejected(error) | Failure::Lost(error) => error,
+			};
 			tracing::debug!(endpoint = %self.target.endpoint, error, "a removed destination did not end cleanly");
 		}
 	}
@@ -293,18 +305,18 @@ impl Driver {
 				Ok(()) if took => Failure::Lost("the server closed the connection".into()),
 				Ok(()) => Failure::Rejected("the server closed the stream without taking any of it".into()),
 			};
-			let (error, refused) = match failure {
-				Failure::Permanent(error) => (error, true),
+			let (error, kind, refused) = match failure {
+				Failure::Permanent { error, kind } => (error, kind, true),
 				// A server may still hold the session that dropped, and refuse a second one until
 				// it notices, so a key it took once is worth dialing again.
-				Failure::Rejected(error) => (error, !self.is_proven()),
-				Failure::Lost(error) => (error, false),
+				Failure::Rejected(error) => (error, FailureKind::Rejected, !self.is_proven()),
+				Failure::Lost(error) => (error, FailureKind::Rejected, false),
 			};
 			let endpoint = &self.target.endpoint;
 			let error: Arc<str> = endpoint.redact(error).into();
 			if refused {
 				tracing::warn!(%endpoint, %error, "a destination refused the stream");
-				return State::Failed { error };
+				return State::Failed { error, kind };
 			}
 
 			if started.elapsed() > self.dialer.backoff.max {
@@ -342,14 +354,14 @@ impl Driver {
 
 	/// Whether `catalog` has a rendition of every kind the target takes.
 	fn complete(&self, catalog: &Catalog) -> bool {
-		let kinds = &self.target.renditions;
+		let kinds = self.target.renditions();
 		(!kinds.has_video() || catalog.video.enabled().next().is_some())
 			&& (!kinds.has_audio() || catalog.audio.enabled().next().is_some())
 	}
 
 	/// Narrow `catalog` to what the target takes, for its session to read.
 	fn list(&mut self, mut catalog: Catalog) {
-		self.target.renditions.retain(&mut catalog);
+		self.target.renditions().retain(&mut catalog);
 		let listed = match &mut self.view {
 			Some(view) => view.catalog.mutate(|listed| *listed = catalog, None),
 			None => View::new(catalog).map(|view| self.view = Some(view)),

@@ -50,6 +50,9 @@ moq-studio --listen 0.0.0.0:8080 \
 - A non-loopback `--listen` address requires `--api-token` (or
   `MOQ_STUDIO_TOKEN`) and both `--tls-cert` + `--tls-key`, unless
   `--allow-insecure-http` is passed explicitly for a trusted proxy/network.
+- Egress dials allow public addresses by default. Pass
+  `--allow-private-destinations` to publish to a private or loopback ingest
+  service.
 - Pass `--cors-origin ORIGIN` when hosting the producer page on a different
   origin.
 - For containers (this repository does not publish a container image yet),

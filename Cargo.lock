@@ -2486,6 +2486,7 @@ dependencies = [
  "humantime-serde",
  "jpeg-encoder",
  "kio",
+ "kuic-sock",
  "moq-audio",
  "moq-auth",
  "moq-egress",

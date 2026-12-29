@@ -13,6 +13,7 @@ fn launch(dir: &FsPath, gpu: Gpu) -> Launch {
 	let mut launch = Launch::new(gpu, collection);
 	launch.scene_path = Some(dir.join("demo.toml"));
 	launch.recordings = dir.join("videos");
+	launch.destination_policy = kuic_sock::DialPolicy::any();
 	launch
 }
 
@@ -240,6 +241,48 @@ async fn destinations_survive_restart_and_share_video_without_a_relay() {
 	client.ok("POST", "/live/stop", Value::Null).await;
 	// The encoder closes off the actor.
 	wait(&engine, |s| s.destination_tracks == 0).await;
+	engine.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires software Vulkan and OpenH264; run by just render-sw"]
+async fn default_destination_policy_refuses_loopback_ingests() {
+	kio::clock::host_time();
+	moq_tokio::crypto::install_default();
+	let dir = tempfile::tempdir().unwrap();
+	let mut rtmp = moq_rtmp::Server::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+	let rtmp_url = format!("rtmp://{}/live", rtmp.local_addr().unwrap());
+	let whip = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let whip_url = format!("http://{}/whip", whip.local_addr().unwrap());
+	let mut collection = Collection::new();
+	collection.canvas = Canvas {
+		width: 320,
+		height: 180,
+		framerate: 30,
+	};
+	let mut config = Launch::new(Gpu::new().await.unwrap(), collection);
+	config.scene_path = Some(dir.path().join("demo.toml"));
+	config.recordings = dir.path().join("videos");
+	assert_eq!(config.destination_policy, kuic_sock::DialPolicy::public());
+	let engine = Engine::start(config).await.unwrap();
+	let client = Client::new(&engine);
+	for entry in [
+		json!({"kind":"rtmp","url":rtmp_url,"stream_key":"key","encode":{"lines":180}}),
+		json!({"kind":"whip","url":whip_url,"encode":{"lines":180}}),
+	] {
+		client.ok("POST", "/destinations", entry).await;
+	}
+	let mut socket = client.socket().await;
+	client.ok("POST", "/live/start", Value::Null).await;
+	let state = tokio::select! {
+		state = socket.until("both destinations refused by policy", |state| {
+			state["destinations"].as_array().is_some_and(|rows| rows.len() == 2 && rows.iter().all(|row|
+				row["state"] == "failed" && row["error"].as_str().is_some_and(|error| error.contains("--allow-private-destinations"))))
+		}) => state,
+		_ = rtmp.accept() => panic!("dialed a loopback RTMP listener"),
+		_ = whip.accept() => panic!("dialed a loopback WHIP listener"),
+	};
+	assert_eq!(state["destinations"].as_array().unwrap().len(), 2);
 	engine.shutdown().await.unwrap();
 }
 

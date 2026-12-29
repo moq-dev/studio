@@ -42,8 +42,11 @@ impl Endpoint {
 				"an RTMP address ends in one app name, such as rtmp://host/live, with the stream key apart",
 			));
 		}
-		if key.is_empty() {
+		if key.trim().is_empty() {
 			return Err(Error::Endpoint("an RTMP destination needs a stream key"));
+		}
+		if key.bytes().any(|byte| byte.is_ascii_control()) {
+			return Err(Error::Endpoint("an RTMP stream key has no ASCII control characters"));
 		}
 		Ok(Self(Protocol::Rtmp { url, key }))
 	}
@@ -59,18 +62,42 @@ impl Endpoint {
 		if url.host().is_none() {
 			return Err(Error::Endpoint("the address has no host"));
 		}
+		if url.fragment().is_some() {
+			return Err(Error::Endpoint("a WHIP address has no fragment"));
+		}
 		Ok(Self(Protocol::Whip { url }))
 	}
 
 	/// `message` without the stream key, which an RTMP server may quote back, whole or without its
 	/// query. A WHIP server's words never reach an error, nor does the URL dialed.
 	pub(crate) fn redact(&self, message: String) -> String {
-		let Protocol::Rtmp { key, .. } = &self.0 else {
-			return message;
-		};
-		let name = key.split('?').next().filter(|name| !name.is_empty());
-		let message = message.replace(key, "…");
-		name.map_or_else(|| message.clone(), |name| message.replace(name, "…"))
+		match &self.0 {
+			Protocol::Rtmp { key, .. } => {
+				let name = key.split('?').next().filter(|name| !name.is_empty());
+				let message = message.replace(key, "…");
+				name.map_or_else(|| message.clone(), |name| message.replace(name, "…"))
+			}
+			Protocol::Whip { url } => {
+				let mut message = message;
+				// Replace the most specific values first. This still protects secrets when an
+				// upstream error includes only a component of the URL.
+				let mut secrets = vec![url.as_str().to_owned()];
+				if let Some(password) = url.password().filter(|password| !password.is_empty()) {
+					secrets.push(password.to_owned());
+				}
+				if let Some(query) = url.query().filter(|query| !query.is_empty()) {
+					secrets.push(query.to_owned());
+				}
+				if url.path() != "/" {
+					secrets.push(url.path().to_owned());
+				}
+				secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+				for secret in secrets {
+					message = message.replace(&secret, "…");
+				}
+				message
+			}
+		}
 	}
 }
 

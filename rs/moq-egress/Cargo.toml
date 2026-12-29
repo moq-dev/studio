@@ -17,7 +17,7 @@ categories = ["multimedia", "network-programming"]
 # Only remuxes, so nothing here decodes, encodes, or links a system library.
 [dependencies]
 kio = { workspace = true, features = ["async", "runtime"] }
-# `DialPolicy`, which a server host narrows to public addresses.
+# `DialPolicy`, public by default and widened only by trusted hosts.
 kuic-sock = { workspace = true }
 moq-mux = { workspace = true, features = ["async"] }
 moq-net = { workspace = true, features = ["async"] }

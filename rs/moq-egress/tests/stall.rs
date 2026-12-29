@@ -41,13 +41,15 @@ async fn accept(server: &mut Server) -> Published {
 		panic!("expected a publish");
 	};
 	let mut stream = publish.open().await.expect("accept");
-	// Both exporters must have started at time zero before we advance their clocks.
+	// Wait for both exporters to start before advancing media time.
 	let header = stream.next().await.expect("read").expect("live");
 	assert!(header.is_sequence_header());
 	stream
 }
 
-#[tokio::test(flavor = "multi_thread")]
+// Keep the clock driver and exporters on one thread. Advancing time in the middle of
+// an exporter poll can shift its release clock past the frame we stop to wait for.
+#[tokio::test]
 async fn a_stalled_server_costs_no_memory() {
 	// Bound real socket I/O on the host clock, even while the media clock stands still.
 	kio::clock::host_time();
@@ -68,6 +70,7 @@ async fn stream() {
 	show.advance(Duration::from_millis(1));
 	let broadcast = origin.consume().request("live/cam", None).await.expect("the broadcast");
 	let mut config = Config::default();
+	config.policy = kuic_sock::DialPolicy::any();
 	// Never give up on it here, so it stays stalled.
 	config.stall = Duration::from_secs(600);
 	let egress = Egress::new(&Dialer::new(config).unwrap(), origin.consume(), broadcast).unwrap();
@@ -106,7 +109,7 @@ async fn stream() {
 				got += 1;
 			}
 		}
-		// Give the destination tasks a chance to run before taking the process-wide sample.
+		// Let the exporters poll at this instant before advancing to the next one.
 		tokio::task::yield_now().await;
 		let live = LIVE.load(Ordering::Relaxed);
 		if elapsed < settle {

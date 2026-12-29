@@ -9,7 +9,9 @@
 //! and never holds back the rest. One that drops is dialed again until it is dropped here, the
 //! broadcast ends, or it [refuses](State::Failed) the stream.
 //!
-//! A server host that dials addresses its users name restricts them with [`Config::policy`].
+//! [`Config::default`] permits public destination addresses only. A server host
+//! should keep that default when users name destinations, and opt into private
+//! addresses only for trusted internal deployments.
 //!
 //! ```no_run
 //! # async fn run(origin: moq_net::origin::Consumer) -> Result<(), Box<dyn std::error::Error>> {
@@ -21,7 +23,7 @@
 //! let endpoint = Endpoint::rtmp("rtmps://ingest.example.com/live".parse()?, "stream-key")?;
 //! let mut destination = egress.add(Target::new(endpoint));
 //! while let Some(state) = destination.next().await {
-//!     if let State::Failed { error } = state {
+//!     if let State::Failed { error, .. } = state {
 //!         eprintln!("refused: {error}");
 //!     }
 //! }
@@ -38,7 +40,7 @@ mod error;
 mod test;
 
 pub use destination::{Destination, State, Stats, Target};
-pub use dialer::{Backoff, Config, Dialer};
+pub use dialer::{Backoff, Config, Dialer, FailureKind};
 pub use egress::Egress;
 pub use endpoint::Endpoint;
 pub use error::{Error, Result};

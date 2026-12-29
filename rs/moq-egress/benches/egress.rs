@@ -83,7 +83,9 @@ fn setup(case: Case) -> Fixture {
 		runtime,
 		_servers: servers,
 	};
-	let dialer = Dialer::new(Default::default()).expect("a dialer");
+	let mut config = moq_egress::Config::default();
+	config.policy = kuic_sock::DialPolicy::any();
+	let dialer = Dialer::new(config).expect("a dialer");
 	for broadcast in 0..case.broadcasts {
 		let path = format!("live/{broadcast}");
 		let origin = {

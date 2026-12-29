@@ -90,6 +90,7 @@ blank 1080p30 scene.
 | `--recordings DIR` | Directory for local fMP4 recordings (default `recordings`) |
 | `--tls-cert PEM --tls-key PEM` | Serve the control API over TLS |
 | `--allow-insecure-http` | Explicitly permit non-loopback HTTP |
+| `--allow-private-destinations` | Permit egress dials to private and loopback addresses and restore HTTP(S)_PROXY for WHIP (default policy allows public addresses only) |
 | `--cors-origin ORIGIN` | Allow one separately hosted producer origin |
 
 ## Key workflows

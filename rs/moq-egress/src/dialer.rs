@@ -14,8 +14,7 @@ use crate::{Endpoint, Error, Result};
 #[non_exhaustive]
 pub struct Config {
 	/// Which addresses may be dialed, checked after resolving a name and after each redirect.
-	/// Defaults to every address; a server host dialing for its users wants
-	/// [`DialPolicy::public`].
+	/// Defaults to public addresses. A trusted operator can opt into every address.
 	pub policy: DialPolicy,
 
 	/// Which certificates `rtmps://` trusts. Defaults to the system's roots, which WHIP always
@@ -34,7 +33,7 @@ pub struct Config {
 impl Default for Config {
 	fn default() -> Self {
 		Self {
-			policy: DialPolicy::any(),
+			policy: DialPolicy::public(),
 			tls: Default::default(),
 			backoff: Default::default(),
 			stall: Duration::from_secs(30),
@@ -85,10 +84,22 @@ pub struct Dialer {
 	pub(crate) stall: Duration,
 }
 
+/// Why a destination reached a final failed state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FailureKind {
+	/// The configured dial policy excluded the destination.
+	Policy,
+	/// The remote endpoint rejected the stream.
+	Rejected,
+	/// The endpoint cannot take the selected renditions or protocol.
+	Unsupported,
+}
+
 /// Why a session failed.
 pub(crate) enum Failure {
 	/// Dialing the same endpoint again would fail the same way.
-	Permanent(String),
+	Permanent { error: String, kind: FailureKind },
 	/// The endpoint answered, and did not take the stream.
 	Rejected(String),
 	/// The connection failed, or the endpoint could not answer.
@@ -98,6 +109,15 @@ pub(crate) enum Failure {
 impl Dialer {
 	/// A dialer configured by `config`.
 	pub fn new(config: Config) -> Result<Self> {
+		if config.stall.is_zero() {
+			return Err(Error::Config("stall must be greater than zero"));
+		}
+		if config.backoff.initial.is_zero() {
+			return Err(Error::Config("backoff.initial must be greater than zero"));
+		}
+		if config.backoff.max < config.backoff.initial {
+			return Err(Error::Config("backoff.max must be at least backoff.initial"));
+		}
 		let tls = config.tls.build().map_err(|err| Error::Tls(Arc::new(err)))?;
 		let mut whip = moq_webrtc::client::Config::default();
 		whip.policy = config.policy.clone();
@@ -129,12 +149,20 @@ impl Dialer {
 		connect.policy = self.policy.clone();
 		let client = match moq_rtmp::Client::connect(connect).await {
 			Ok(client) => client,
-			Err(err @ Error::DialRefused) => return Err(Failure::Permanent(err.to_string())),
+			Err(err @ Error::DialRefused) => {
+				return Err(Failure::Permanent {
+					error: err.to_string(),
+					kind: FailureKind::Policy,
+				});
+			}
 			Err(err) => return Err(Failure::Lost(err.to_string())),
 		};
 		match client.publish(moq_rtmp::Push::new(key, source)).await {
 			Ok(()) => Ok(()),
-			Err(err @ Error::Unsupported(_)) => Err(Failure::Permanent(err.to_string())),
+			Err(err @ Error::Unsupported(_)) => Err(Failure::Permanent {
+				error: err.to_string(),
+				kind: FailureKind::Unsupported,
+			}),
 			Err(Error::Session(why)) if refused(&why) => Err(Failure::Rejected(why)),
 			Err(err) => Err(Failure::Lost(err.to_string())),
 		}
@@ -148,9 +176,14 @@ impl Dialer {
 		let silent = tracing::Dispatch::none();
 		match self.whip.publish(url.clone(), source).with_subscriber(silent).await {
 			Ok(()) => Ok(()),
-			Err(err @ (Error::DialRefused | Error::NoRenditions | Error::UnsupportedCodec(_))) => {
-				Err(Failure::Permanent(err.to_string()))
-			}
+			Err(err @ Error::DialRefused) => Err(Failure::Permanent {
+				error: err.to_string(),
+				kind: FailureKind::Policy,
+			}),
+			Err(err @ (Error::NoRenditions | Error::UnsupportedCodec(_))) => Err(Failure::Permanent {
+				error: err.to_string(),
+				kind: FailureKind::Unsupported,
+			}),
 			// A client error is the request's fault, save the three that ask for it again later
 			// (RFC 9110 15.5.9, RFC 8470 5.2, RFC 6585 4).
 			Err(err @ Error::HttpStatus(400..=407 | 409..=424 | 426..=428 | 430..=499)) => {

@@ -5,6 +5,10 @@
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+	/// The egress configuration is invalid.
+	#[error("invalid egress configuration: {0}")]
+	Config(&'static str),
+
 	/// The address cannot be dialed as given.
 	#[error("{0}")]
 	Endpoint(&'static str),

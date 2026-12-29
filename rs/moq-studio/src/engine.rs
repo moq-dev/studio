@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use kio::clock::Instant;
+use kuic_sock::DialPolicy;
 use moq_scene::source::{self, Sources, Status};
 use moq_scene::{
 	Audio, Collection, Compositor, Detail, Edit, History, Id, Item, Layer, LayerId, SceneId, Source, Thumbnail,
@@ -258,6 +259,8 @@ pub struct Launch {
 	/// Directory relative paths in the collection resolve against.
 	pub source_dir: Option<PathBuf>,
 	pub command_capacity: usize,
+	/// Which destination addresses the egress dialer may reach.
+	pub destination_policy: DialPolicy,
 }
 
 impl Launch {
@@ -275,6 +278,7 @@ impl Launch {
 			relay: None,
 			source_dir: None,
 			command_capacity: COMMAND_CAPACITY,
+			destination_policy: DialPolicy::public(),
 		}
 	}
 }
@@ -1184,6 +1188,7 @@ impl Program {
 			source_dir,
 			relay: relay_config,
 			command_capacity: _,
+			destination_policy,
 			destinations,
 			recordings,
 			#[cfg(test)]
@@ -1257,7 +1262,10 @@ impl Program {
 
 		let (event_sender, events) = mpsc::unbounded_channel();
 		let scene = scene_path.as_deref().unwrap_or(Path::new("show.toml"));
-		let outputs = outputs::Outputs::new(destinations.unwrap_or_else(|| destinations::default_path(scene)))?;
+		let outputs = outputs::Outputs::new(
+			destinations.unwrap_or_else(|| destinations::default_path(scene)),
+			destination_policy,
+		)?;
 		let program = moq_mux::Source::new(local_origin.consume(), broadcast.consume());
 		let recorder = record::Recorder::new(record::Inputs { program, video: true }, &recordings, scene)?;
 		let mut actor = Self {

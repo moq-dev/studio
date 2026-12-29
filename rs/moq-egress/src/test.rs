@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use crate::{Backoff, Endpoint, Error};
+use crate::{Backoff, Config, Dialer, Endpoint, Error, Target};
+use moq_mux::select;
 
 fn rtmp(url: &str, key: &str) -> Result<Endpoint, Error> {
 	Endpoint::rtmp(url.parse().unwrap(), key)
@@ -28,10 +29,13 @@ fn endpoints_are_checked_before_dialing() {
 		assert!(rtmp(url, "key").is_err(), "{url}");
 	}
 	assert!(rtmp("rtmp://h/live", "").is_err());
+	assert!(rtmp("rtmp://h/live", "  \t").is_err());
+	assert!(rtmp("rtmp://h/live", "key\nvalue").is_err());
 
 	for url in ["https://h/whip", "http://user:pass@h/whip?token=1"] {
 		whip(url).unwrap_or_else(|err| panic!("{url}: {err}"));
 	}
+	assert!(whip("https://h/whip#secret").is_err());
 	assert!(whip("rtmp://h/live").is_err());
 }
 
@@ -60,6 +64,54 @@ fn secrets_are_never_printed() {
 	}
 	let nameless = rtmp("rtmp://h/live", "?auth=sekrit").unwrap();
 	assert_eq!(nameless.redact("no stream name".into()), "no stream name");
+	let endpoint = whip("https://user:sekrit@example.test/whip/secret?token=sekrit").unwrap();
+	for message in [
+		"POST https://user:sekrit@example.test/whip/secret?token=sekrit failed",
+		"password sekrit failed",
+		"path /whip/secret failed",
+		"query token=sekrit failed",
+	] {
+		let redacted = endpoint.redact(message.into());
+		assert!(!redacted.contains("sekrit"), "{redacted}");
+		assert!(!redacted.contains("/whip/secret"), "{redacted}");
+	}
+}
+
+#[test]
+fn defaults_are_public_and_invalid_configs_fail_at_construction() {
+	assert_eq!(Config::default().policy, kuic_sock::DialPolicy::public());
+	for config in [
+		Config {
+			stall: Duration::ZERO,
+			..Default::default()
+		},
+		Config {
+			backoff: Backoff {
+				initial: Duration::ZERO,
+				..Default::default()
+			},
+			..Default::default()
+		},
+		Config {
+			backoff: Backoff {
+				initial: Duration::from_secs(2),
+				max: Duration::from_secs(1),
+			},
+			..Default::default()
+		},
+	] {
+		assert!(matches!(Dialer::new(config), Err(Error::Config(_))));
+	}
+}
+
+#[test]
+fn targets_require_a_rendition() {
+	let endpoint = rtmp("rtmp://h/live", "key").unwrap();
+	let target = Target::new(endpoint);
+	assert!(matches!(
+		target.with_renditions(select::Broadcast::default()),
+		Err(Error::Config(_))
+	));
 }
 
 /// Each failure in a row waits twice as long, less up to half, and never past the longest.

@@ -7,6 +7,13 @@ broadcast, so both work even without `--relay`.
 
 ## Destinations
 
+Egress destination dials use a public-address policy by default. This prevents
+destination settings from reaching loopback, link-local, or private network
+services. Start `moq-studio` with `--allow-private-destinations` only when the
+show intentionally publishes to an internal ingest service. The public-only
+policy also bypasses `HTTP_PROXY` and `HTTPS_PROXY` for WHIP requests, so use
+the flag when an egress network requires an HTTP proxy.
+
 Configure destinations through the [Control API](api.md#destinations-and-recording).
 RTMP and RTMPS URLs point at the app path with a separate `stream_key` (or an
 embedded key on the URL path, which the mixer splits out). WHIP takes the full

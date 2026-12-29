@@ -27,6 +27,7 @@ fn config() -> Config {
 	let mut config = Config::default();
 	config.backoff = backoff;
 	config.stall = Duration::from_secs(2);
+	config.policy = kuic_sock::DialPolicy::any();
 	config
 }
 
@@ -208,7 +209,11 @@ async fn a_destination_takes_only_what_it_names() {
 	let stage = Stage::new();
 	let egress = stage.egress(config()).await;
 	let (mut server, target) = server("key").await;
-	let _destination = egress.add(target.with_renditions(select::Broadcast::default().audio(Default::default())));
+	let _destination = egress.add(
+		target
+			.with_renditions(select::Broadcast::default().audio(Default::default()))
+			.unwrap(),
+	);
 	let mut published = accept(&mut server).await;
 	for _ in 0..20 {
 		let message = within(published.next()).await.unwrap().expect("live");
@@ -229,7 +234,7 @@ async fn a_refused_key_is_final() {
 		.await
 		.unwrap();
 
-	let State::Failed { error } = within(destination.closed()).await else {
+	let State::Failed { error, .. } = within(destination.closed()).await else {
 		panic!("expected a refusal: {:?}", destination.state());
 	};
 	assert!(error.contains("no such stream"), "{error}");
@@ -500,7 +505,11 @@ async fn a_stall_shows_on_a_renamed_track() {
 	let egress = Egress::new(&dialer, stage.origin.consume(), broadcast).unwrap();
 
 	let (mut stuck, target) = server("stuck").await;
-	let mut destination = egress.add(target.with_renditions(select::Broadcast::default().video(Default::default())));
+	let mut destination = egress.add(
+		target
+			.with_renditions(select::Broadcast::default().video(Default::default()))
+			.unwrap(),
+	);
 	let _held = accept(&mut stuck).await;
 	let state = until(&mut destination, |state| matches!(state, State::Retrying { .. })).await;
 	assert!(format!("{state:?}").contains("stopped taking"), "{state:?}");
@@ -674,7 +683,7 @@ async fn a_whip_key_is_never_logged() {
 		.expect("install the egress log capture");
 
 	let stage = Stage::new();
-	let egress = stage.egress(Default::default()).await;
+	let egress = stage.egress(config()).await;
 	let ingest = moq_tokio::origin::spawn();
 	let server = moq_webrtc::Server::bind("127.0.0.1:0".parse().unwrap(), Default::default())
 		.await

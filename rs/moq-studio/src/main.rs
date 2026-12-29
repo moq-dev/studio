@@ -62,6 +62,9 @@ async fn main() -> anyhow::Result<()> {
 	launch.scene_path = args.scene;
 	launch.destinations = Some(destinations);
 	launch.recordings = args.recordings;
+	if args.allow_private_destinations {
+		launch.destination_policy = kuic_sock::DialPolicy::any();
+	}
 	launch.guests = joining;
 	let mut source_relay = None;
 	if let Some(url) = args.relay {
@@ -121,6 +124,7 @@ struct Args {
 	scene: Option<std::path::PathBuf>,
 	destinations: Option<std::path::PathBuf>,
 	recordings: std::path::PathBuf,
+	allow_private_destinations: bool,
 	relay: Option<url::Url>,
 	preview_relay: Option<url::Url>,
 	help: bool,
@@ -134,6 +138,7 @@ impl Args {
 			scene: None,
 			destinations: None,
 			recordings: "recordings".into(),
+			allow_private_destinations: false,
 			relay: None,
 			preview_relay: None,
 			help: false,
@@ -149,6 +154,7 @@ impl Args {
 				"--tls-cert" => args.api.tls_cert = Some(Self::next_value(&mut values, "--tls-cert")?.into()),
 				"--tls-key" => args.api.tls_key = Some(Self::next_value(&mut values, "--tls-key")?.into()),
 				"--allow-insecure-http" => args.api.allow_insecure_http = true,
+				"--allow-private-destinations" => args.allow_private_destinations = true,
 				"--cors-origin" => args.api.cors_origin = Some(Self::next_value(&mut values, "--cors-origin")?),
 				"--web-dir" => args.api.web_dir = Some(Self::next_value(&mut values, "--web-dir")?.into()),
 				"--room" => args.guests.room = Some(Self::next_value(&mut values, "--room")?),
@@ -184,7 +190,7 @@ impl Args {
 
 	fn print_help() {
 		println!(
-			"moq-studio [OPTIONS] [SCENE]\n\nOptions:\n  --listen ADDR\n  --api-token TOKEN (or MOQ_STUDIO_TOKEN)\n  --preview-token TOKEN\n  --relay URL\n  --room PATH [--room-key FILE]\n  --join-page URL (default https://join.studio.moq.dev/)\n  --guest-expiry DURATION (default 4h, minimum 1m)\n  --preview-relay URL\n  --tls-cert PEM --tls-key PEM\n  --allow-insecure-http\n  --cors-origin ORIGIN\n  --web-dir DIR\n  --scene FILE\n  --destinations FILE\n  --recordings DIR\n  -h, --help"
+			"moq-studio [OPTIONS] [SCENE]\n\nOptions:\n  --listen ADDR\n  --api-token TOKEN (or MOQ_STUDIO_TOKEN)\n  --preview-token TOKEN\n  --relay URL\n  --room PATH [--room-key FILE]\n  --join-page URL (default https://join.studio.moq.dev/)\n  --guest-expiry DURATION (default 4h, minimum 1m)\n  --preview-relay URL\n  --tls-cert PEM --tls-key PEM\n  --allow-insecure-http\n  --allow-private-destinations\n  --cors-origin ORIGIN\n  --web-dir DIR\n  --scene FILE\n  --destinations FILE\n  --recordings DIR\n  -h, --help"
 		);
 	}
 }

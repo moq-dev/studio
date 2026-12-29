@@ -16,6 +16,11 @@ without stalling other outputs.
 - `Target` — an `Endpoint` plus optional rendition selection
 - `Egress` & `Destination` — fan-out handle and per-destination state stream (`State`, `Stats`)
 
+`Config::default` uses `DialPolicy::public`, so a host that accepts destination
+settings cannot reach loopback, link-local, or private addresses by default.
+Set `Config::policy` explicitly to `DialPolicy::any` only for trusted internal
+destinations.
+
 ## Testing
 
 ```sh

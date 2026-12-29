@@ -49,6 +49,14 @@ fn output_path_flags_override_defaults() {
 }
 
 #[test]
+fn private_destination_flag_is_explicit() {
+	let default = super::Args::parse(std::iter::empty()).unwrap();
+	assert!(!default.allow_private_destinations);
+	let enabled = super::Args::parse(["--allow-private-destinations"].into_iter().map(Into::into)).unwrap();
+	assert!(enabled.allow_private_destinations);
+}
+
+#[test]
 fn guest_flags_keep_hosted_invites_unless_the_join_page_is_explicit() {
 	let dir = tempfile::tempdir().unwrap();
 	let web = dir.path().join("dist");
