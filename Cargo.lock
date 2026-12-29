@@ -2327,7 +2327,7 @@ dependencies = [
  "moq-json",
  "moq-msf",
  "moq-net",
- "mp4-atom 0.18.0",
+ "mp4-atom",
  "mpeg2ts",
  "roxmltree",
  "rustc-hash 2.1.5",
@@ -2498,7 +2498,7 @@ dependencies = [
  "moq-tokio",
  "moq-video",
  "moq-webrtc",
- "mp4-atom 0.17.1",
+ "mp4-atom",
  "rand 0.10.5",
  "serde",
  "serde_json",
@@ -2658,19 +2658,6 @@ checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
  "pxfm",
-]
-
-[[package]]
-name = "mp4-atom"
-version = "0.17.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "327faeb7d11fc3735194fdaeaa82af72167801bf39dd3d6b2684c8fc5cd7fc19"
-dependencies = [
- "derive_more",
- "num",
- "pastey",
- "thiserror 1.0.69",
- "tracing",
 ]
 
 [[package]]

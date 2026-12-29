@@ -981,6 +981,10 @@ impl Renewal {
 		let redial = tokio::spawn(Self::follow(room.clone(), client, tx));
 		let _ = room.origin.set(origin.clone());
 		let period = room.expiry / 2;
+		// Exercise the real timer in the room test at the token's one-second
+		// resolution, without shortening any signed token's lifetime.
+		#[cfg(test)]
+		let period = period.min(Duration::from_secs(1));
 		let mut timer = kio::clock::interval_at(kio::clock::now().saturating_add(period), period);
 		timer.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
 		let renewals = Renewals::new(room, origin);
@@ -1758,7 +1762,7 @@ pub(crate) mod tests {
 	/// studio's own connection sees its camera in the room. The studio's session
 	/// in the room then hands the guest a fresh token, which the relay accepts in
 	/// band, and which no other guest may read.
-	#[tokio::test(flavor = "multi_thread")]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 	async fn a_guest_joins_and_renews_through_a_relay_that_verifies_tokens() {
 		const TIMEOUT: Duration = Duration::from_secs(10);
 		let relay = Relay::start().await;

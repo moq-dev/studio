@@ -134,5 +134,4 @@ delay and `queue-build.yml` runs uncached.
 
 ## Related
 
-- [bound-test-concurrency-and-wall-clock](/quest/m0/ci-speed/bound-test-concurrency-and-wall-clock.md) - cuts `test-rust` and `render-sw` thread fan-out and wall-clock time
 - [slim-nix-shells-and-nightly-render](/quest/m0/ci-speed/slim-nix-shells-and-nightly-render.md) - slims CI devShells and fixes Nightly `software-render.yml` cache misses

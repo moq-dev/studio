@@ -167,7 +167,7 @@ fn tap(source: broadcast::Consumer) -> (origin::Producer, origin::Route, Arc<Mut
 	(origin, route, counts)
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn many_destinations_read_the_broadcast_once() {
 	let stage = Stage::new();
 	let (origin, _route, counts) = tap(stage.broadcast().await);
@@ -203,7 +203,7 @@ async fn many_destinations_read_the_broadcast_once() {
 	assert!(counts.values().all(|count| *count == 1), "{counts:?}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_destination_takes_only_what_it_names() {
 	let stage = Stage::new();
 	let egress = stage.egress(config()).await;
@@ -217,7 +217,7 @@ async fn a_destination_takes_only_what_it_names() {
 }
 
 /// A rejected key is not worth asking about again.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_key_is_final() {
 	let stage = Stage::new();
 	let egress = stage.egress(config()).await;
@@ -239,7 +239,7 @@ async fn a_refused_key_is_final() {
 }
 
 /// Some servers answer a bad key by hanging up rather than saying so.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hanging_up_on_the_first_publish_is_a_refusal() {
 	let stage = Stage::new();
 	let egress = stage.egress(config()).await;
@@ -294,7 +294,7 @@ async fn a_server_that_never_answers_is_redialed() {
 
 /// A server that took the key once is dialed until it takes it again, even through a refusal,
 /// which one still holding the dropped session gives.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dropped_destination_is_redialed() {
 	let stage = Stage::new();
 	let egress = stage.egress(config()).await;
@@ -314,7 +314,7 @@ async fn a_dropped_destination_is_redialed() {
 }
 
 /// An address nothing answers yet is dialed until something does.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreachable_server_is_redialed() {
 	let stage = Stage::new();
 	let egress = stage.egress(config()).await;
@@ -330,7 +330,7 @@ async fn an_unreachable_server_is_redialed() {
 	until(&mut destination, |state| *state == State::Live).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dropping_a_destination_hangs_up_and_spares_the_rest() {
 	let stage = Stage::new();
 	let egress = stage.egress(config()).await;
@@ -348,7 +348,7 @@ async fn dropping_a_destination_hangs_up_and_spares_the_rest() {
 
 /// An endpoint that took the broadcast is one whose refusal may be of the session it still holds,
 /// so taking it away and adding it again, as to change what it is sent, does not end in one.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_endpoint_added_again_outlasts_a_refusal() {
 	let stage = Stage::new();
 	let egress = stage.egress(config()).await;
@@ -367,7 +367,7 @@ async fn an_endpoint_added_again_outlasts_a_refusal() {
 }
 
 /// The end of the broadcast reaches the server as an unpublish, not a lost connection.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_broadcast_ending_unpublishes() {
 	let mut stage = Stage::new();
 	let egress = stage.egress(config()).await;
@@ -383,7 +383,7 @@ async fn the_broadcast_ending_unpublishes() {
 }
 
 /// A server host's policy covers what an address resolves to, before anything is sent.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_private_address_is_refused_by_policy() {
 	let stage = Stage::new();
 	let mut config = config();
@@ -412,7 +412,7 @@ async fn a_private_address_is_refused_by_policy() {
 }
 
 /// Serve RTMPS from a certificate the client is told to trust.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rtmps_checks_the_certificate() {
 	let stage = Stage::new();
 	let identity = moq_tokio::tls::Identity::generate(["localhost"]).expect("a certificate");
@@ -443,10 +443,13 @@ async fn rtmps_checks_the_certificate() {
 
 /// A server that takes the publish and then never reads again is given up on, while the rest
 /// carry on.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stalled_server_is_redialed() {
 	let stage = Stage::playing(HEAVY);
-	let egress = stage.egress(config()).await;
+	let mut config = config();
+	// Less than one stats sample, so the first sample without progress counts.
+	config.stall = Duration::from_millis(500);
+	let egress = stage.egress(config).await;
 	let ((mut stuck, to_stuck), (mut fine, to_fine)) = (server("stuck").await, server("fine").await);
 	let (mut stalled, _kept) = (egress.add(to_stuck), egress.add(to_fine));
 	let mut fine = accept(&mut fine).await;
@@ -463,7 +466,7 @@ async fn a_stalled_server_is_redialed() {
 
 /// A rendition's name need not be its track's, and an endpoint that stops reading one is still
 /// found out.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stall_shows_on_a_renamed_track() {
 	use moq_mux::catalog::{self, CatalogFormat, Stream};
 
@@ -491,7 +494,9 @@ async fn a_stall_shows_on_a_renamed_track() {
 	let broadcast = within(stage.origin.consume().request("live/alias", None))
 		.await
 		.expect("the alias");
-	let dialer = Dialer::new(config()).unwrap();
+	let mut config = config();
+	config.stall = Duration::from_millis(500);
+	let dialer = Dialer::new(config).unwrap();
 	let egress = Egress::new(&dialer, stage.origin.consume(), broadcast).unwrap();
 
 	let (mut stuck, target) = server("stuck").await;
@@ -514,7 +519,7 @@ async fn whip() -> (origin::Producer, String) {
 	(origin, url)
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_whip_endpoint_takes_the_stream() {
 	use moq_mux::catalog::{CatalogFormat, Stream};
 
@@ -547,7 +552,7 @@ async fn a_whip_endpoint_takes_the_stream() {
 }
 
 /// An endpoint that takes the offer has not taken the stream until its peer connection is up.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_whip_endpoint_is_live_once_connected() {
 	use axum::{Router, http::StatusCode, routing::post};
 	use moq_webrtc::server::whip::{Request, accept};
@@ -588,7 +593,7 @@ async fn a_whip_endpoint_is_live_once_connected() {
 }
 
 /// A WHIP endpoint holds its session until told it is over, so one taken away is told.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_whip_endpoint_taken_away_is_told() {
 	use axum::{Router, http::StatusCode, routing::post};
 	use moq_webrtc::server::whip::{Request, accept};
@@ -627,7 +632,7 @@ async fn a_whip_endpoint_taken_away_is_told() {
 }
 
 /// A WHIP endpoint's refusal is final, and its trouble is not.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_whip_status_decides_what_is_retried() {
 	use axum::{Router, http::StatusCode, routing::post};
 
@@ -649,4 +654,60 @@ async fn a_whip_status_decides_what_is_retried() {
 		.await;
 		assert_eq!(state.is_final(), refused, "{path}: {state:?}");
 	}
+}
+
+/// A WHIP address is often its key, in the path as much as in the query, so no log has it:
+/// neither for a server that takes the stream nor for one that refuses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_whip_key_is_never_logged() {
+	use axum::{Router, http::StatusCode, routing::post};
+	use moq_webrtc::server::whip::{Request, accept};
+	use tracing_subscriber::fmt::MakeWriter;
+
+	// Capture all workers. With cargo test other endpoints can log too,
+	// so match this listener's refusal and use a key unique to this test.
+	static LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+	tracing_subscriber::fmt()
+		.with_max_level(tracing::Level::INFO)
+		.with_writer(|| LOG.make_writer())
+		.try_init()
+		.expect("install the egress log capture");
+
+	let stage = Stage::new();
+	let egress = stage.egress(Default::default()).await;
+	let ingest = moq_tokio::origin::spawn();
+	let server = moq_webrtc::Server::bind("127.0.0.1:0".parse().unwrap(), Default::default())
+		.await
+		.expect("bind");
+	let offered = move |offer: String| async move {
+		let request = Request::new(&ingest, Path::new("ingest").unwrap(), &offer);
+		let response = accept(&server, request).await.expect("accept");
+		let answer = response.answer.clone();
+		tokio::spawn(response.run());
+		(StatusCode::CREATED, answer)
+	};
+	let router = Router::new()
+		.route("/in/whip-secret", post(offered))
+		.route("/refused/whip-secret", post(|| async { StatusCode::FORBIDDEN }));
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let address = listener.local_addr().unwrap();
+	tokio::spawn(async move { axum::serve(listener, router).await });
+
+	let add = |path: &str| {
+		let url = format!("http://{address}/{path}/whip-secret?token=whip-secret");
+		egress.add(Target::new(Endpoint::whip(url.parse().unwrap()).unwrap()))
+	};
+	let (mut taken, refused) = (add("in"), add("refused"));
+	until(&mut taken, |state| *state == State::Live).await;
+	let state = within(refused.closed()).await;
+	assert!(matches!(state, State::Failed { .. }), "{state:?}");
+
+	let log = String::from_utf8(LOG.lock().unwrap().clone()).unwrap();
+	let endpoint = format!("http://{address}");
+	assert!(
+		log.lines()
+			.any(|line| line.contains("a destination refused the stream") && line.contains(&endpoint)),
+		"{log}"
+	);
+	assert!(!log.contains("whip-secret"), "{log}");
 }

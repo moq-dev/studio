@@ -90,4 +90,3 @@ fetches, smaller `mbx` upload size, and improved cache hits.
 ## Related
 
 - [path-scoped-quest-ci](/quest/m0/ci-speed/path-scoped-quest-ci.md) - avoids installing `node_modules` at all on non-JS worktrees
-- [bound-test-concurrency-and-wall-clock](/quest/m0/ci-speed/bound-test-concurrency-and-wall-clock.md) - cuts the 32 s `room.rs` test tail inside `render-sw`

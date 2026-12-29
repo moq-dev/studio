@@ -356,7 +356,7 @@ async fn refused(relay: &Relay, token: &str) -> String {
 }
 
 /// Anyone may read the preview, by a rule naming it alone, so it is never published.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_reads_keep_the_preview_on_jpeg() {
 	for subscribe in ["show/guests/program", "show", ""] {
 		let subscribe: Prefixes = [subscribe.parse().unwrap()].into_iter().collect();
@@ -368,7 +368,7 @@ async fn open_reads_keep_the_preview_on_jpeg() {
 }
 
 /// A relay that cannot be reached does not prove its reads are closed.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreachable_relay_keeps_the_preview_on_jpeg() {
 	moq_tokio::crypto::install_default();
 	// Holds the port and never answers.
@@ -386,7 +386,7 @@ async fn an_unreachable_relay_keeps_the_preview_on_jpeg() {
 }
 
 /// A token that may publish, alone or beside reading, or that nobody signed is no preview token.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_token_that_is_not_read_only_keeps_the_preview_on_jpeg() {
 	let relay = GuestRelay::start().await;
 	let publish = Claims::default().with_publish([Prefix::all()]);
@@ -402,7 +402,7 @@ async fn a_token_that_is_not_read_only_keeps_the_preview_on_jpeg() {
 
 /// The preview token alone reads the program where the descriptor says, whether the relay refuses
 /// anonymous sessions or lets them read elsewhere, until the relay goes away.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_private_preview_is_advertised_until_the_relay_is_lost() {
 	let lobby: Prefixes = ["show/guests/lobby".parse().unwrap()].into_iter().collect();
 	for public in [Permissions::default(), Permissions::new(Prefixes::new(), lobby)] {
@@ -622,7 +622,7 @@ async fn top_items_are_created_restacked_and_deleted() {
 }
 
 /// The steps of one drag undo at once, and another drag on its own.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 #[ignore = "requires software Vulkan; run by just render-sw"]
 async fn edits_sharing_a_gesture_undo_together() {
 	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), Collection::new()))
@@ -657,7 +657,7 @@ async fn edits_sharing_a_gesture_undo_together() {
 }
 
 /// A source nothing places still has a size and a picture for the producer page.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 #[ignore = "requires software Vulkan; run by just render-sw"]
 async fn thumbnails_show_unplaced_sources_and_scenes() {
 	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), Collection::new()))

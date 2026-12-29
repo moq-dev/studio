@@ -3,7 +3,7 @@ use std::time::Duration;
 use crate::guests::tests::{Relay, key};
 
 /// A first dial the relay refuses is dialed again, so remote sources arrive once it is accepted.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sources_arrive_after_the_first_dial_fails() {
 	const TIMEOUT: Duration = Duration::from_secs(20);
 	let relay = Relay::start().await;

@@ -491,7 +491,7 @@ mod tests {
 
 	/// Through a relay that verifies tokens, a guest reads their own feed and
 	/// the program it shows, but not another guest's feed.
-	#[tokio::test(flavor = "multi_thread")]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 	async fn a_guest_reads_only_their_own_feed_through_a_relay() {
 		let relay = Relay::start().await;
 		let (room, _renewal) = relay.room();

@@ -59,7 +59,7 @@ wgpu = { workspace = true }
 [dev-dependencies]
 moq-rtmp = { workspace = true }
 moq-webrtc = { workspace = true, features = ["server"] }
-mp4-atom = "0.17.0"
+mp4-atom = "0.18"
 hang = { workspace = true, features = ["async"] }
 # A clock that moves wall time too, which renewed tokens' expiries read.
 kio = { workspace = true, features = ["manual"] }

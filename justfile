@@ -109,6 +109,7 @@ render-sw:
     #!/usr/bin/env bash
     set -euo pipefail
     export VK_DRIVER_FILES="${MESA_LVP_ICD:-/run/opengl-driver/share/vulkan/icd.d/lvp_icd.$(uname -m).json}"
+    export LP_NUM_THREADS="${LP_NUM_THREADS:-2}"
     cargo nextest run --locked -p moq-scene -p moq-studio --features moq-studio/openh264 --run-ignored only -E '{{ render_sw_filter }}'
 
 # Move the moq submodule to moq-dev/moq's main tip (FETCH_HEAD after the check fetches it) or a given commit on it, and refresh Cargo.lock and bun.lock.

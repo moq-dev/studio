@@ -149,11 +149,11 @@ async fn video(read: &origin::Consumer, feed: &broadcast::Consumer) {
 	}
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires software Vulkan and the OpenH264 encoder; run by just render-sw"]
 async fn guests_join_renew_mix_and_leave() {
 	kio::clock::host_time();
-	kio::clock::timeout(MIN_EXPIRY + TIMEOUT, room())
+	kio::clock::timeout(TIMEOUT, room())
 		.await
 		.expect("guest room lifecycle");
 }
@@ -323,14 +323,21 @@ async fn room() {
 	api.ok("PATCH", "/audio/alice", json!({"muted":false})).await;
 	let stale = (*engine.snapshot().collection).clone();
 
-	// Let the actual half-expiry timer fire. The guest presents the later
-	// token on the same connection, without reconnecting to the relay.
-	let later = next_token().await;
-	assert!(key.verify(&later).unwrap().expires.unwrap() > first_expiry);
+	// The timer starts before Alice joins. Its first tick can fall in
+	// the same whole second as her first token.
+	let later = loop {
+		let token = next_token().await;
+		let expiry = key.verify(&token).unwrap().expires.unwrap();
+		assert!(expiry >= first_expiry);
+		if expiry > first_expiry {
+			break token;
+		}
+	};
 	alice.tokens().set(vec![later.try_into().unwrap()]);
 	alice.tokens().answered().await.unwrap();
 	assert_eq!(alice.connects(), 1);
 	let removed = api.ok("DELETE", "/guests/alice", Value::Null).await;
+	let removed_at = kio::clock::wall();
 	assert_eq!(removed["guests"]["alice"]["renewal"], "revoked");
 	assert_eq!(removed["sources"]["alice"]["heard"], false);
 	assert_eq!(removed["sources"]["alice screen"]["heard"], false);
@@ -356,7 +363,13 @@ async fn room() {
 		assert!(ids(&state["collection"]["top"]).is_empty());
 	}
 	assert_eq!(engine.snapshot().collection.scenes.len(), 2);
-	assert!(!matches!(tokens.recv_group().await, Ok(Some(_))));
+	// Drain to closure. Renewals already in flight when the deletion
+	// completed may still arrive, but none may have been issued since.
+	while let Ok(Some(mut group)) = tokens.recv_group().await {
+		let frame = group.read_frame().await.unwrap().unwrap();
+		let token = std::str::from_utf8(&frame.payload).unwrap();
+		assert!(key.verify(token).unwrap().issued.unwrap() <= removed_at);
+	}
 	drop(alice_mix);
 	feed.closed().await;
 	let at = pts();

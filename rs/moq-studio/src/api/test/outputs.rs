@@ -127,7 +127,7 @@ fn redacted(value: &Value) {
 	}
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires software Vulkan and OpenH264; run by just render-sw"]
 async fn destinations_survive_restart_and_share_video_without_a_relay() {
 	kio::clock::host_time();
@@ -457,7 +457,7 @@ async fn destination_changes_commit_only_after_a_private_save() {
 	assert_eq!(empty.settings().count(), 0);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires software Vulkan and OpenH264; run by just render-sw"]
 async fn opus_resumes_on_the_program_clock_while_aac_keeps_running() {
 	kio::clock::host_time();
@@ -523,7 +523,7 @@ async fn opus_resumes_on_the_program_clock_while_aac_keeps_running() {
 	engine.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires software Vulkan and OpenH264; run by just render-sw"]
 async fn restarting_a_proven_destination_survives_an_ingest_refusal() {
 	kio::clock::host_time();
