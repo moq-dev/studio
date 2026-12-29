@@ -112,6 +112,54 @@ Refined 2026-12-28 with the maintainer (`/quest-plan` rewrite-spike audit):
   `media.rs` simplification to upstream `moq-dev/moq#14602` (seekable MP4
   importer).
 
+Refined 2026-12-29 (24-hour PR audit `/quest-plan`, prioritizing compounding
+long-term library & mixer quality over pruning for its own sake):
+
+- **Audit follow-up scope:** ✅ plan targeted `m0` fix quests covering CI/Nix
+  shell & path-filter integrity (`mkShellNoCC`, `quest.toml` `moq` gitlink &
+  `docs.rs` Clippy, `sh/install-js.sh`), boundary/web-serving holes
+  (`.wasm` MIME under `nosniff`, `canonicalize_missing`, `--room-key` symlink,
+  split WS headers, `Canvas` framerate `1..=240`), `moq-scene` invariants,
+  `Text` readability & GPU thrashing, `LiveController`/`ReadCache`/shared scale
+  pipeline, CAS `revision` vs `ops_revision` & JS reactivity, `moq-egress`
+  stall monitor & secret retention, `#606` audio decode/mixer thread isolation,
+  and factual docs / `jpeg-encoder` IJG license notice accuracy (plus upstream
+  `moq-dev/moq#14954` for `kuic-sock` ORCHIDv2 and `moq-webrtc` SDP
+  whitespace).
+- **`moq-scene` public surface:** ✅ keep and fix `Crop::then` /
+  `Crop::covering` (reusable geometry primitives for future client stages),
+  add `Text` getters + infallible style setters and `Transition::is_fade()`,
+  keep `FilterKind`/`TransitionKind` `pub(crate)` until a second consumer
+  needs variant matching, and remove only unsound/misleading items (panicking
+  `AssetPath::From` and `Text::new`, dead `checked()`, copy-pasted
+  `RawTransition`/`RawFilter`, pass-through `Collection::filters`/`crop`,
+  unused `pollster`) (rejected: deleting `Crop::then`/`covering`; exposing
+  internal `FilterKind`/`TransitionKind` prematurely; pruning harmless internal
+  helpers).
+- **`LiveController` & scale pipeline:** ✅ keep partial survival for relay /
+  program-video failures, stop `Session::Local` cleanly when all destinations
+  fail, keep `State::Connecting` as `LiveState::Starting` until an output is
+  `Live`, retain terminal destination errors in a separate map while still
+  dropping failed pushes/encoders so `GoLive` redials, queue `GoLive` received
+  during `Session::Ending`, queue dirty `/preview/frame` requests until after
+  the next render, truncate live `Scale` slots alongside `Pool.slots`, and
+  share one compiled scale `RenderPipeline` across slots/sizes (compounding
+  directly into `m1`'s single-submit export pipeline) (rejected: keeping
+  `State::Connecting` as `LiveState::Live`; switching to fail-whole; deferring
+  shader duplication to `m1`).
+- **Control API revision contract:** ✅ decouple durable show CAS `revision`
+  from operational `ops_revision` (`destinations`/`guests`/`recording` via a
+  dedicated watch channel and `"ops"` WS message) so async status changes push
+  reliably without bumping `?expected_revision=` or resending `collection`
+  (rejected: keeping combined revision or keeping operational status inside
+  `ShowState`).
+- **Issue `#606` & audio thread isolation:** ✅ decouple both `source_tasks`
+  decoding and the 10 ms `Mixer::advance_to`/`encode_audio` loop from
+  `Program`'s synchronous Lavapipe render thread, and replace `guests.rs`'s
+  `#[cfg(test)]` 1s renewal clamp with a test-only knob on `Joining` /
+  `Renewal::connect` plus a `Manual` clock test of `room.expiry / 2` (rejected:
+  closing `#606` solely on `#612`'s `room.rs` reader change).
+
 ## Related
 
 - [OBS native codecs](https://github.com/moq-dev/obs/blob/main/quest/m1/obs-moq-video/README.md) - native desktop capture path for creators on OBS
