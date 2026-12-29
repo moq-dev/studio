@@ -711,33 +711,38 @@ impl Room {
 		))
 	}
 
-	/// Clear off-air audio from a previous run or invite. A brief reconnect
-	/// has no such reset. Neither a live strip nor the producer's mute changes.
-	pub fn stage(&self, collection: &mut Collection, program: &BTreeSet<String>, invite: Option<&str>) -> bool {
+	/// Off-air, disconnected sources whose previous Hear choice expires
+	/// at startup or on a fresh invitation. A reconnect retains its mix.
+	pub fn staged(
+		&self,
+		collection: &Collection,
+		program: &BTreeSet<String>,
+		invite: Option<&str>,
+	) -> BTreeSet<String> {
 		let participants = self.participants.lock().unwrap();
-		let mut changed = false;
-		for (name, audio) in &mut collection.audio {
-			if !audio.heard || program.contains(name) {
-				continue;
-			}
-			let Some((identity, kind)) = collection.sources.get(name).and_then(|source| self.guest_of(source)) else {
+		let mut staged = BTreeSet::new();
+		for (name, source) in &collection.sources {
+			let Some((identity, kind)) = self.guest_of(source) else {
 				continue;
 			};
-			if invite.is_some_and(|invited| invited != identity.as_str()) {
+			if program.contains(name) || invite.is_some_and(|invited| invited != identity.as_str()) {
 				continue;
 			}
-			if participants
+			if !participants
 				.get(identity.as_str())
 				.is_some_and(|participant| match kind {
 					Kind::Camera => participant.camera,
 					Kind::Screen => participant.screen,
 				}) {
-				continue;
+				staged.insert(name.clone());
 			}
-			audio.heard = false;
-			changed = true;
 		}
-		changed
+		staged
+	}
+
+	pub fn belongs_to(&self, source: &Source, name: &str) -> bool {
+		self.guest_of(source)
+			.is_some_and(|(identity, _)| identity.as_str() == name)
 	}
 
 	pub fn check_revoked(&self, collection: &Collection) -> anyhow::Result<()> {

@@ -128,8 +128,11 @@ microphone removed. See the [Guests and mix-minus guide](doc/guests.md).
 
 Every route under `/api/v1` except `GET /api/v1/health` requires
 `Authorization: Bearer TOKEN`. The WebSocket (`/api/v1/ws`) pushes a full
-`state` snapshot followed by revision updates and `60 ms` `tick` frames. The
-producer page is a plain API client, so scripts and agents can automate every
+`state` snapshot on connection and on show revisions. Lightweight `tick`
+messages carry meters, playback, and source dimensions every 60 ms. Scene,
+item, source, audio, and show edits apply to the current revision by default.
+Add `?expected_revision=42` to reject an edit if the show has changed.
+The producer page is a plain API client, so scripts and agents can automate every
 show operation.
 
 ```sh

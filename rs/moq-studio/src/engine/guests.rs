@@ -121,11 +121,12 @@ impl Program {
 			let mut draft = self.collection.draft("Discover guest");
 			draft.set_source(&name, Some(source))?;
 			draft.set_audio(&name, Some(Audio::default()))?;
-			self.history.apply_outside(&mut self.collection, &draft.finish()?)?;
+			self.history
+				.apply_outside(Arc::make_mut(&mut self.collection), &draft.finish()?)?;
 			self.dirty = true;
 		}
-		self.sync_sources()?;
-		self.changed(false);
+		self.sync_sources();
+		self.changed();
 		Ok(())
 	}
 
@@ -135,9 +136,14 @@ impl Program {
 		match action {
 			Action::Invite(name) => {
 				let invite = guests.room.invite(&name)?;
-				self.dirty |= guests.room.stage(&mut self.collection, &program, Some(name.trim()));
-				self.sync_sources()?;
-				self.changed(false);
+				let staged = guests.room.staged(&self.collection, &program, Some(name.trim()));
+				if !staged.is_empty() {
+					self.history.clear_heard(&staged);
+					self.live_heard.retain(|source| !staged.contains(source));
+					self.dirty |= clear_heard(&mut self.collection, &staged);
+				}
+				self.sync_sources();
+				self.changed();
 				Ok(CommandResult::Invite(invite, self.snapshot()))
 			}
 			Action::Remove(name) => {
@@ -146,15 +152,18 @@ impl Program {
 				// Revoke only after validating the candidate. A failed sidecar
 				// write leaves the mix, history and invitation intact.
 				guests.room.stop_renewing(&name)?;
+				for source in guests.room.sources_of(&self.collection, &name) {
+					self.live_heard.remove(&source);
+				}
 				self.history = history;
-				if next != self.collection {
+				if next != *self.collection {
 					self.compositor.end_transition();
-					self.collection = next;
+					self.collection = Arc::new(next);
 					self.compositor.retain(&self.collection);
 					self.dirty = true;
 				}
-				self.sync_sources()?;
-				self.changed(false);
+				self.sync_sources();
+				self.changed();
 				Ok(CommandResult::Snapshot(self.snapshot()))
 			}
 		}
@@ -170,65 +179,29 @@ impl Program {
 	}
 }
 
-/// Revocation persists across undo and redo. Project both sides of each
-/// undo step into a show without this guest. Item edits use layer indices,
-/// so filtering out edits that mention the guest would break a later edit
-/// that addresses a different item in that same layer.
+pub(super) fn clear_heard(collection: &mut Arc<Collection>, names: &BTreeSet<String>) -> bool {
+	let mut changed = false;
+	for name in names {
+		if collection.audio.get(name).is_some_and(|a| a.heard) {
+			Arc::make_mut(collection).audio.get_mut(name).unwrap().heard = false;
+			changed = true;
+		}
+	}
+	changed
+}
+
+/// Validate before persisting revocation. The same predicate filters
+/// placements and audio on both sides of the history cursor.
 fn without_guest(
 	room: &Room,
 	name: &str,
 	collection: &Collection,
 	history: &History,
 ) -> anyhow::Result<(Collection, History)> {
-	let strip = |show: &Collection| -> anyhow::Result<_> {
-		let mut draft = show.draft("Remove guest");
-		room.take_off(&mut draft, name)?;
-		Ok((draft.collection().clone(), draft.finish()?))
-	};
-	let (next, _) = strip(collection)?;
-	let mut raw = collection.clone();
-	// Walk back from the end so a revocation between undo and redo
-	// projects the pending edits too, including any shifted indices.
-	let edits: Vec<_> = history.entries().collect();
-	for edit in &edits[history.position()..] {
-		align_history_audio(&mut raw, edit, true);
-		raw.apply(edit)?;
-	}
-	let (mut end, _) = strip(&raw)?;
-	let mut keep = Vec::new();
-	let mut pending = 0;
-	for (index, edit) in edits.into_iter().enumerate().rev() {
-		align_history_audio(&mut raw, edit, false);
-		let (after, remove_after) = strip(&raw)?;
-		raw.apply(&edit.inverse())?;
-		let (before, remove_before) = strip(&raw)?;
-		if before == after {
-			continue;
-		}
-		if index >= history.position() {
-			pending += 1;
-		}
-		// Each edit applies atomically. Undo the old projection, perform
-		// the original edit at its original indices, then project again.
-		let mut changes = remove_before.inverse().changes;
-		changes.extend(edit.changes.iter().cloned());
-		changes.extend(remove_after.changes);
-		keep.push(Edit {
-			label: edit.label.clone(),
-			changes,
-		});
-	}
-	let mut history = History::new();
-	for edit in keep.into_iter().rev() {
-		history.record(edit, None);
-	}
-	// Restore the cursor on scratch state. The live collection can have
-	// different audio gates from a Take or Cut outside the edit history.
-	for _ in 0..pending {
-		let edit = history.entries().nth(history.position() - 1).expect("pending redo");
-		align_history_audio(&mut end, edit, false);
-		history.undo(&mut end)?;
-	}
+	let mut draft = collection.draft("Remove guest");
+	room.take_off(&mut draft, name)?;
+	let (next, _) = draft.into_parts()?;
+	let history = history.without_placements(collection, |source| room.belongs_to(source, name))?;
 	Ok((next, history))
 }
 

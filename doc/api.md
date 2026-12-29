@@ -127,6 +127,14 @@ curl -f -X POST -H "$AUTH" -H 'content-type: application/json' \
   -d '{"source":"live_label","rect":{"x":40,"y":40,"width":400,"height":80}}'
 ```
 
+- Scene and item creation, updates and deletion, source PUT and DELETE, and
+  audio and show PATCH apply to the latest show when the mixer processes the
+  request. A patch changes only the supplied fields. An `index` is a target
+  position in the current order. Scene and item IDs survive moves and renames.
+- For a conditional edit on those routes, use the `revision` returned by
+  `GET /api/v1/state`, for example `PATCH /api/v1/items/7?expected_revision=42`.
+  A stale revision returns `409 Conflict` and leaves the show and history
+  unchanged. Reading telemetry alone never advances the revision.
 - `PATCH /api/v1/items/{id}`, `PATCH /api/v1/top/items/{id}`, and
   `PATCH /api/v1/audio/{source}` accept an optional numeric `gesture` ID.
   Consecutive edits sharing the same `gesture` collapse into one undo step
@@ -165,9 +173,13 @@ all snapshot fields (`version`, `revision`, `collection`, `program_scene`,
 `off_air_scene`, `undo`, `redo`, `sources`, `guests`, `peak_audio_levels`,
 `live`, `health`, `destinations`, `recording`, `video_pts`, `audio_pts`).
 
-- Any revision change sends another full `"type":"state"` message.
+- A new revision sends another full `"type":"state"` message before its first
+  tick. Slow readers can skip intermediate revisions.
 - Every `60 ms`, a `"type":"tick"` message sends `revision`, `sources`,
   `peak_audio_levels`, `health`, and `live` without resending `collection`.
+  A decoded picture supplies the source's `width` and `height` even before a
+  thumbnail is requested. Both `sources` and `collection.audio` in full
+  snapshots reflect effective program routing, including Take and Cut.
 
 `health` reports `frame_time_us`, `gpu_copies`, `encoder_load` (encoded video
 frames per second), and optional `render_error`. Credentials and tokens are

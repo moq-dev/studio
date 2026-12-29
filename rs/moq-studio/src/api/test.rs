@@ -582,6 +582,47 @@ async fn item_edits_undo_and_redo_keep_ids() {
 	let redone = client.ok("POST", "/redo", Value::Null).await;
 	assert_eq!(scene_ids(&redone), kept);
 	assert_eq!(first(&redone), first(&edited));
+
+	// Each future can enqueue before any of the actor's replies arrive.
+	// A reorder and a rename must not invalidate the other targets.
+	let a = format!("/items/{}", items[0]);
+	let b = format!("/items/{}", items[1]);
+	let target = format!("/scenes/{scene}");
+	let take = format!("{target}/take");
+	let other = format!("/scenes/{}", kept[0].0);
+	tokio::join!(
+		client.ok("PATCH", &a, json!({"index":1, "visible":true})),
+		client.ok("PATCH", &a, json!({"locked":true})),
+		client.ok("PATCH", &b, json!({"rect":rect(72.)})),
+		client.ok("PATCH", &target, json!({"name":"renamed"})),
+		client.ok("PATCH", &other, json!({"name":"other"})),
+		client.ok("POST", &take, Value::Null),
+	);
+	let state = client.ok("GET", "/state", Value::Null).await;
+	let scenes = &state["collection"]["scenes"];
+	assert_eq!(scenes[0]["name"], "other");
+	assert_eq!(scenes[1]["name"], "renamed");
+	assert_eq!(state["program_scene"], scene);
+	assert_eq!(ids(&scenes[1]["items"]), [items[1], items[0]]);
+	assert_eq!(scenes[1]["items"][0]["rect"]["width"], 72.);
+	assert_eq!(scenes[1]["items"][1]["locked"], true);
+	assert_eq!(scenes[1]["items"][1]["visible"], true);
+
+	// Two writers opt into a strict compare-and-set on the same revision.
+	let revision = state["revision"].as_u64().unwrap();
+	let path = format!("{a}?expected_revision={revision}");
+	let (left, right) = tokio::join!(
+		client.send("PATCH", &path, json!({"rect":rect(32.)})),
+		client.send("PATCH", &path, json!({"rect":rect(48.)})),
+	);
+	let mut statuses = [left.status(), right.status()];
+	statuses.sort();
+	assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+	assert_eq!(engine.snapshot().show.revision, revision + 1);
+	let undone = client.ok("POST", "/undo", Value::Null).await;
+	assert_eq!(undone["collection"], state["collection"]);
+	let missing = client.send("POST", "/scenes/999999/take", Value::Null).await;
+	assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 	engine.shutdown().await.unwrap();
 }
 
@@ -664,6 +705,27 @@ async fn thumbnails_show_unplaced_sources_and_scenes() {
 		.await
 		.unwrap();
 	let client = Client::new(&engine);
+	// An unplaced image completes its driver without a thumbnail request.
+	let dir = tempfile::tempdir().unwrap();
+	let image = dir.path().join("portrait.jpg");
+	let file = std::fs::File::create(&image).unwrap();
+	jpeg_encoder::Encoder::new(file, 85)
+		.encode(&[0; 3 * 4 * 8], 4, 8, jpeg_encoder::ColorType::Rgb)
+		.unwrap();
+	client
+		.ok("PUT", "/sources/portrait", json!({"kind":"image", "path":image}))
+		.await;
+	let mut samples = engine.subscribe();
+	kio::clock::timeout(
+		TIMEOUT,
+		samples.wait_for(|s| s.sources["portrait"].size == Some((4, 8)) && s.source_tasks == 0),
+	)
+	.await
+	.expect("image decoded and task reaped")
+	.unwrap();
+	let state = client.ok("GET", "/state", Value::Null).await;
+	assert_eq!(state["sources"]["portrait"]["width"], 4);
+	assert_eq!(state["sources"]["portrait"]["height"], 8);
 	let text = serde_json::to_value(Source::Text(moq_scene::Text::new("Hello"))).unwrap();
 	let state = client.ok("PUT", "/sources/title", text).await;
 	assert!(state["sources"]["title"]["width"].as_u64().unwrap() > 0, "{state}");
@@ -752,6 +814,25 @@ async fn websocket_delivers_the_state_and_source_status_changes() {
 	assert_eq!(first["type"], "state");
 	assert_eq!(first["version"], 1);
 	assert_eq!(first["collection"]["scenes"].as_array().unwrap().len(), 2);
+
+	let show = engine.subscribe_show();
+	let steady = show.borrow().clone();
+	let mut samples = engine.subscribe();
+	let mut pts = None;
+	for _ in 0..3 {
+		let sample = kio::clock::timeout(TIMEOUT, samples.wait_for(|s| s.video_pts != pts))
+			.await
+			.expect("video advances")
+			.unwrap();
+		pts = sample.video_pts;
+		assert!(Arc::ptr_eq(&steady, &sample.show));
+		assert!(Arc::ptr_eq(&steady.collection, &sample.show.collection));
+		assert!(!show.has_changed().unwrap());
+	}
+	let tick = kio::clock::timeout(TIMEOUT, socket.next()).await.unwrap();
+	assert_eq!(tick["type"], "tick");
+	assert_eq!(tick["revision"], first["revision"]);
+	assert!(tick.get("collection").is_none());
 
 	let is = |status: &'static str| move |message: &Value| message["sources"]["guest"]["status"] == status;
 	socket.until("the guest offline", is("offline")).await;

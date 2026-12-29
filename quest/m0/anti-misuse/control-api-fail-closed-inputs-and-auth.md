@@ -124,6 +124,5 @@ Validation: `just ci` and `just render-sw` pass.
 ## Related
 
 - [anti-misuse](/quest/m0/anti-misuse/README.md) - sibling fail-closed API and boundary quests
-- [state-telemetry-and-id-edits](/quest/m0/state-telemetry-and-id-edits.md) - moves HTTP mutations to actor-evaluated commands in `api.rs` and `engine.rs`
 - [control-api-ws-rpc-and-errors](/quest/m0/control-api-ws-rpc-and-errors.md) - adds structured error codes and WS command payloads (which should also carry `#[serde(deny_unknown_fields)]`)
 - [same-origin-moq-preview](/quest/m0/same-origin-moq-preview.md) - removes `--preview-token` and keeps `/api/v1/moq` free of `?token=` URLs

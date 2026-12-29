@@ -13,7 +13,7 @@ Non-goals: validating individual leaf value types like `Canvas` or
 `BroadcastPath` (owned by
 [scene-validated-value-types](/quest/m0/anti-misuse/scene-validated-value-types.md)),
 redesigning `Change` / `History` to be ID-addressed (owned by
-[state-telemetry-and-id-edits](/quest/m0/state-telemetry-and-id-edits.md)), or
+state-telemetry-and-id-edits), or
 changing `Compositor`'s GPU submission pipeline (owned by
 [m1/perf](/quest/m1/perf/README.md)).
 
@@ -121,5 +121,4 @@ Validation: `just ci` and `just render-sw` pass.
 
 - [anti-misuse](/quest/m0/anti-misuse/README.md) - sibling fail-closed API and boundary quests
 - [delete-desktop-deadwood](/quest/m0/delete-desktop-deadwood.md) - deletes `Collection::video`, `clip.rs`, and `file.rs`, reducing field-access migration sites
-- [state-telemetry-and-id-edits](/quest/m0/state-telemetry-and-id-edits.md) - moves actor mutations to ID-addressed `Draft`/`Change`
 - [scene-validated-value-types](/quest/m0/anti-misuse/scene-validated-value-types.md) - validates leaf value types stored inside `Collection`

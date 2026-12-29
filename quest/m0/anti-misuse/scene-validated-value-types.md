@@ -138,4 +138,3 @@ Validation: `just ci` and `just render-sw` pass.
 - [collection-encapsulation-and-versioning](/quest/m0/anti-misuse/collection-encapsulation-and-versioning.md) - builds full `Collection` encapsulation and automatic versioning on top
 - [media-and-web-path-confinement](/quest/m0/anti-misuse/media-and-web-path-confinement.md) - adds validated `AssetPath` on `Source::Image` and `Source::Media`
 - [delete-desktop-deadwood](/quest/m0/delete-desktop-deadwood.md) - deletes `Collection::video`, `clip.rs`, and `file.rs`
-- [state-telemetry-and-id-edits](/quest/m0/state-telemetry-and-id-edits.md) - refactors `heard` routing and ID-addressed `Change`s

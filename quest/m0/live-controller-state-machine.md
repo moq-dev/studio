@@ -66,5 +66,4 @@ Validation: `just ci` and `just render-sw` pass.
 
 ## Related
 
-- [state-telemetry-and-id-edits](/quest/m0/state-telemetry-and-id-edits.md) - splits `ShowState` and `TelemetrySnapshot` inside `engine.rs`
 - [pooled-gpu-export-and-readback](/quest/m1/perf/pooled-gpu-export-and-readback.md) - touches `VideoOutput` and `Outputs` export path inside `RenderLoop`

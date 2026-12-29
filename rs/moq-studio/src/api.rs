@@ -12,22 +12,25 @@ use std::time::Duration;
 
 use anyhow::Context;
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Extension, Path, State, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use moq_scene::{
-	Audio, Canvas, Collection, Crop, Draft, Filter, Id, Item, Layer, LayerId, Rect, Scene, SceneId, Shape, Source,
-	Thumbnail, Transition, Video,
+	Audio, Canvas, Collection, Crop, Filter, Id, Item, LayerId, Rect, Scene, SceneId, Shape, Source, Thumbnail,
+	Transition, Video,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use tokio::sync::watch;
 use tower_http::cors::CorsLayer;
 
-use crate::engine::{Command, Engine, HealthSnapshot, LiveState, PlaybackState, Relay, SourceSnapshot, StateSnapshot};
+use crate::engine::edit::{AudioPatch, CreateScene, ItemPatch, Mutation, Rejected, ScenePatch, ShowPatch};
+use crate::engine::{
+	Command, Engine, HealthSnapshot, LiveState, PlaybackState, Relay, SourceSnapshot, TelemetrySnapshot,
+};
 use crate::retry::Retry;
 
 mod guests;
@@ -559,52 +562,56 @@ async fn ws_handler(State(state): State<ServerState>, upgrade: WebSocketUpgrade,
 	upgrade
 		.on_upgrade(move |mut socket| async move {
 			let _permit = permit;
-			let mut snapshot = state.engine.subscribe();
-			let first = ApiState::from_snapshot(&snapshot.borrow().clone());
-			let mut revision = first.revision;
-			if socket
-				.send(axum::extract::ws::Message::Text(
+			let mut show = state.engine.subscribe_show();
+			let mut telemetry = state.engine.subscribe();
+			let mut revision = None;
+			loop {
+				// A tick for a newer revision must wait for its complete state.
+				let full = if revision.is_none() {
+					true
+				} else {
+					tokio::select! {
+						change = show.changed() => {
+							if change.is_err() { break }
+							true
+						}
+						change = telemetry.changed() => {
+							if change.is_err() { break }
+							false
+						}
+						message = socket.recv() => match message {
+							Some(Ok(message)) if !matches!(message, axum::extract::ws::Message::Close(_)) => continue,
+							_ => break,
+						},
+					}
+				};
+				if full {
+					show.mark_unchanged();
+				}
+				let sample = telemetry.borrow_and_update().clone();
+				let current = Some(sample.show.revision);
+				let text = if full {
+					if revision == current {
+						continue;
+					}
+					revision = current;
 					serde_json::to_string(&WsState {
 						kind: "state",
-						state: first,
+						state: ApiState::from_snapshot(&sample),
 					})
-					.unwrap_or_default()
-					.into(),
-				))
-				.await
-				.is_err()
-			{
-				return;
-			}
-			let mut tick = kio::clock::interval(Duration::from_millis(60));
-			tick.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
-			loop {
-				tokio::select! {
-					changed = snapshot.changed() => {
-						if changed.is_err() { break }
-						let state = ApiState::from_snapshot(&snapshot.borrow().clone());
-						if state.revision != revision {
-							revision = state.revision;
-							let text = match serde_json::to_string(&WsState { kind: "state", state }) { Ok(text) => text, Err(_) => break };
-							if socket.send(axum::extract::ws::Message::Text(text.into())).await.is_err() { break }
-						}
-					},
-					_ = tick.tick() => {
-						let state = ApiState::from_snapshot(&snapshot.borrow().clone());
-						// The pending change delivers a new revision whole, before any of its ticks.
-						if state.revision != revision { continue }
-						let tick = WsTick {
-							kind: "tick",
-							revision: state.revision,
-							sources: state.sources,
-							peak_audio_levels: state.peak_audio_levels,
-							health: state.health,
-							live: state.live,
-						};
-						let text = match serde_json::to_string(&tick) { Ok(text) => text, Err(_) => break };
-						if socket.send(axum::extract::ws::Message::Text(text.into())).await.is_err() { break }
+				} else {
+					if revision != current {
+						continue;
 					}
-					message = socket.recv() => if message.is_none() { break },
+					serde_json::to_string(&WsTick::new(&sample))
+				};
+				let Ok(text) = text else { break };
+				if socket
+					.send(axum::extract::ws::Message::Text(text.into()))
+					.await
+					.is_err()
+				{
+					break;
 				}
 			}
 		})
@@ -628,6 +635,25 @@ struct WsTick {
 	peak_audio_levels: BTreeMap<String, f32>,
 	health: ApiHealth,
 	live: &'static str,
+}
+
+impl WsTick {
+	fn new(sample: &TelemetrySnapshot) -> Self {
+		Self {
+			kind: "tick",
+			revision: sample.show.revision,
+			sources: sample
+				.show
+				.collection
+				.sources
+				.iter()
+				.map(|(name, source)| (name.clone(), ApiSourceState::new(source, sample.sources.get(name))))
+				.collect(),
+			peak_audio_levels: sample.peak_audio_levels.clone(),
+			live: live_name(sample.live),
+			health: ApiHealth::from_snapshot(&sample.health),
+		}
+	}
 }
 
 async fn preview_handler(State(state): State<ServerState>, Extension(credential): Extension<Credential>) -> Response {
@@ -699,12 +725,15 @@ async fn preview_frame_handler(State(state): State<ServerState>) -> Result<Respo
 }
 
 async fn scene_frame(State(state): State<ServerState>, Path(id): Path<String>) -> Result<Response, ApiError> {
-	let scene = scene_id(&state.engine.snapshot(), &id)?;
+	let scene = scene_id(&id)?;
+	if state.engine.snapshot().show.collection.scene_by_id(scene).is_none() {
+		return Err(ApiError::not_found("scene not found"));
+	}
 	thumbnail(&state, Thumbnail::Scene(scene)).await
 }
 
 async fn source_frame(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Response, ApiError> {
-	if !state.engine.snapshot().collection.sources.contains_key(&name) {
+	if !state.engine.snapshot().show.collection.sources.contains_key(&name) {
 		return Err(ApiError::not_found("source not found"));
 	}
 	thumbnail(&state, Thumbnail::Source(name)).await
@@ -758,31 +787,31 @@ pub struct ApiState {
 }
 
 impl ApiState {
-	pub fn from_snapshot(snapshot: &StateSnapshot) -> Self {
-		let sources = snapshot
-			.collection
-			.sources
-			.iter()
-			.map(|(name, source)| {
-				let runtime = snapshot.sources.get(name);
-				(name.clone(), ApiSourceState::new(source, runtime))
-			})
-			.collect();
+	pub fn from_snapshot(snapshot: &TelemetrySnapshot) -> Self {
+		let show = &snapshot.show;
+		let tick = WsTick::new(snapshot);
+		let mut collection = ApiCollection::from_collection(&show.collection);
+		// Producers display effective routing, including automatic Take/Cut.
+		for (name, runtime) in &snapshot.sources {
+			if runtime.heard {
+				collection.audio.entry(name.clone()).or_default().heard = true;
+			}
+		}
 		Self {
 			version: 1,
-			revision: snapshot.revision,
-			collection: ApiCollection::from_collection(&snapshot.collection),
-			program_scene: snapshot.program_scene.map(SceneId::as_u64),
-			off_air_scene: snapshot.off_air_scene.map(SceneId::as_u64),
-			undo: snapshot.undo.clone(),
-			redo: snapshot.redo.clone(),
-			sources,
-			guests: snapshot.guests.clone(),
-			peak_audio_levels: snapshot.peak_audio_levels.clone(),
-			live: live_name(snapshot.live),
-			health: ApiHealth::from_snapshot(&snapshot.health),
-			destinations: snapshot.destinations.clone(),
-			recording: snapshot.recording.clone(),
+			revision: show.revision,
+			collection,
+			program_scene: show.program_scene.map(SceneId::as_u64),
+			off_air_scene: show.off_air_scene.map(SceneId::as_u64),
+			undo: show.undo.clone(),
+			redo: show.redo.clone(),
+			sources: tick.sources,
+			guests: show.guests.clone(),
+			peak_audio_levels: tick.peak_audio_levels,
+			live: tick.live,
+			health: tick.health,
+			destinations: show.destinations.clone(),
+			recording: show.recording.clone(),
 			video_pts: snapshot.video_pts.map(|pts| pts.value()),
 			audio_pts: snapshot.audio_pts.map(|pts| pts.value()),
 		}
@@ -1008,17 +1037,6 @@ pub(crate) fn redact_text(value: &str) -> String {
 	output
 }
 
-#[derive(Debug, Deserialize, Default)]
-struct ScenePatch {
-	name: Option<String>,
-	index: Option<usize>,
-}
-#[derive(Debug, Deserialize)]
-struct CreateScene {
-	name: String,
-	#[serde(default)]
-	index: Option<usize>,
-}
 #[derive(Debug, Deserialize)]
 struct ItemInput {
 	source: String,
@@ -1034,37 +1052,6 @@ struct ItemInput {
 	#[serde(default)]
 	filters: Option<Vec<Filter>>,
 }
-#[derive(Debug, Deserialize, Default)]
-struct ItemPatch {
-	source: Option<String>,
-	rect: Option<Rect>,
-	visible: Option<bool>,
-	locked: Option<bool>,
-	shape: Option<Shape>,
-	crop: Option<Crop>,
-	filters: Option<Vec<Filter>>,
-	index: Option<usize>,
-	/// Consecutive edits sharing this undo as one, such as the steps of a drag.
-	gesture: Option<u64>,
-}
-#[derive(Debug, Deserialize, Default)]
-struct AudioPatch {
-	heard: Option<bool>,
-	gain: Option<f32>,
-	muted: Option<bool>,
-	pan: Option<f32>,
-	delay: Option<serde_json::Value>,
-	/// As an item's.
-	gesture: Option<u64>,
-}
-#[derive(Debug, Deserialize, Default)]
-struct ShowPatch {
-	width: Option<u32>,
-	height: Option<u32>,
-	framerate: Option<u32>,
-	transition: Option<Transition>,
-}
-
 fn item_from_input(input: ItemInput) -> Item {
 	Item {
 		id: Id::fresh(),
@@ -1077,334 +1064,196 @@ fn item_from_input(input: ItemInput) -> Item {
 		filters: input.filters.unwrap_or_default(),
 	}
 }
-fn patch_item(mut item: Item, patch: ItemPatch) -> Item {
-	if let Some(value) = patch.source {
-		item.source = value;
-	}
-	if let Some(value) = patch.rect {
-		item.rect = value;
-	}
-	if let Some(value) = patch.visible {
-		item.visible = value;
-	}
-	if let Some(value) = patch.locked {
-		item.locked = value;
-	}
-	if let Some(value) = patch.shape {
-		item.shape = value;
-	}
-	if let Some(value) = patch.crop {
-		item.crop = value;
-	}
-	if let Some(value) = patch.filters {
-		item.filters = value;
-	}
-	item
+#[derive(Deserialize)]
+struct Condition {
+	expected_revision: Option<u64>,
 }
 
-fn scene_id(snapshot: &StateSnapshot, value: &str) -> Result<SceneId, ApiError> {
-	let id = value
-		.parse::<u64>()
-		.map_err(|_| ApiError::bad_request("invalid scene id"))?;
-	snapshot
-		.collection
-		.scene_by_id(SceneId::from_u64(id))
-		.map(|scene| scene.id)
-		.ok_or_else(|| ApiError::not_found("scene not found"))
-}
-fn item_layer(snapshot: &StateSnapshot, value: &str) -> Result<(LayerId, usize), ApiError> {
-	let id = Id::from_u64(
-		value
-			.parse::<u64>()
-			.map_err(|_| ApiError::bad_request("invalid item id"))?,
-	);
-	let layer = snapshot
-		.collection
-		.layer_of_item(id)
-		.ok_or_else(|| ApiError::not_found("item not found"))?;
-	let index = snapshot
-		.collection
-		.index_of_item(layer, id)
-		.ok_or_else(|| ApiError::not_found("item not found"))?;
-	Ok((layer, index))
-}
-fn layer(layer: LayerId, collection: &Collection) -> Result<Layer, ApiError> {
-	collection
-		.layer_by_id(layer)
-		.ok_or_else(|| ApiError::not_found("layer not found"))
-}
-async fn edit(engine: &Engine, draft: Draft) -> Result<Json<ApiState>, ApiError> {
-	edit_gesture(engine, draft, None).await
-}
-async fn edit_gesture(engine: &Engine, draft: Draft, gesture: Option<u64>) -> Result<Json<ApiState>, ApiError> {
-	let snapshot = engine
-		.apply_edit(draft.finish().map_err(ApiError::bad_request)?, gesture)
+async fn edit(state: ServerState, condition: Condition, mutation: Mutation) -> Result<Json<ApiState>, ApiError> {
+	let result = state
+		.engine
+		.dispatch(Command::Edit {
+			mutation,
+			expected_revision: condition.expected_revision,
+		})
 		.await
-		.map_err(ApiError::bad_request)?;
+		.map_err(ApiError::command)?;
+	let snapshot = command_snapshot(result)?;
 	Ok(Json(ApiState::from_snapshot(&snapshot)))
+}
+
+fn scene_id(id: &str) -> Result<SceneId, ApiError> {
+	id.parse().map(SceneId::from_u64).map_err(ApiError::bad_request)
+}
+fn item_id(id: &str) -> Result<Id, ApiError> {
+	id.parse().map(Id::from_u64).map_err(ApiError::bad_request)
 }
 
 async fn create_scene(
 	State(state): State<ServerState>,
+	Query(condition): Query<Condition>,
 	Json(input): Json<CreateScene>,
 ) -> Result<Json<ApiState>, ApiError> {
-	let snapshot = state.engine.snapshot();
-	let index = input
-		.index
-		.unwrap_or(snapshot.collection.scenes.len())
-		.min(snapshot.collection.scenes.len());
-	let mut draft = snapshot.collection.draft("Create scene");
-	draft
-		.insert_scene(index, Scene::new(input.name))
-		.map_err(ApiError::bad_request)?;
-	edit(&state.engine, draft).await
+	edit(state, condition, Mutation::CreateScene(input)).await
 }
 async fn update_scene(
 	State(state): State<ServerState>,
 	Path(id): Path<String>,
+	Query(condition): Query<Condition>,
 	Json(patch): Json<ScenePatch>,
 ) -> Result<Json<ApiState>, ApiError> {
-	let snapshot = state.engine.snapshot();
-	let scene_id = scene_id(&snapshot, &id)?;
-	let index = snapshot
-		.collection
-		.scenes
-		.iter()
-		.position(|scene| scene.id == scene_id)
-		.unwrap();
-	let mut draft = snapshot.collection.draft("Update scene");
-	if let Some(name) = patch.name {
-		draft.rename_scene(index, name).map_err(ApiError::bad_request)?;
-	}
-	if let Some(to) = patch.index {
-		let to = to.min(snapshot.collection.scenes.len().saturating_sub(1));
-		if to != index {
-			draft.move_scene(index, to).map_err(ApiError::bad_request)?;
-		}
-	}
-	edit(&state.engine, draft).await
+	edit(state, condition, Mutation::PatchScene(scene_id(&id)?, patch)).await
 }
-async fn delete_scene(State(state): State<ServerState>, Path(id): Path<String>) -> Result<Json<ApiState>, ApiError> {
-	let snapshot = state.engine.snapshot();
-	let scene_id = scene_id(&snapshot, &id)?;
-	let index = snapshot
-		.collection
-		.scenes
-		.iter()
-		.position(|scene| scene.id == scene_id)
-		.unwrap();
-	let mut draft = snapshot.collection.draft("Delete scene");
-	draft.remove_scene(index).map_err(ApiError::bad_request)?;
-	edit(&state.engine, draft).await
+async fn delete_scene(
+	State(state): State<ServerState>,
+	Path(id): Path<String>,
+	Query(condition): Query<Condition>,
+) -> Result<Json<ApiState>, ApiError> {
+	edit(state, condition, Mutation::DeleteScene(scene_id(&id)?)).await
 }
 async fn take_scene(State(state): State<ServerState>, Path(id): Path<String>) -> Result<Json<ApiState>, ApiError> {
-	let id = scene_id(&state.engine.snapshot(), &id)?;
-	let snapshot = state.engine.take(id).await.map_err(ApiError::bad_request)?;
+	let id = scene_id(&id)?;
+	let snapshot = state.engine.take(id).await.map_err(ApiError::command)?;
 	Ok(Json(ApiState::from_snapshot(&snapshot)))
 }
 async fn cut_scene(State(state): State<ServerState>, Path(id): Path<String>) -> Result<Json<ApiState>, ApiError> {
 	let snapshot = state
 		.engine
-		.cut(Some(scene_id(&state.engine.snapshot(), &id)?))
+		.cut(Some(scene_id(&id)?))
 		.await
-		.map_err(ApiError::bad_request)?;
+		.map_err(ApiError::command)?;
 	Ok(Json(ApiState::from_snapshot(&snapshot)))
 }
 async fn off_air_scene(State(state): State<ServerState>, Path(id): Path<String>) -> Result<Json<ApiState>, ApiError> {
-	let scene = scene_id(&state.engine.snapshot(), &id)?;
+	let scene = scene_id(&id)?;
 	let result = state
 		.engine
 		.dispatch(Command::SetOffAir(Some(scene)))
 		.await
-		.map_err(ApiError::bad_request)?;
+		.map_err(ApiError::command)?;
 	let snapshot = command_snapshot(result)?;
 	Ok(Json(ApiState::from_snapshot(&snapshot)))
 }
+
 async fn add_scene_item(
 	State(state): State<ServerState>,
 	Path(id): Path<String>,
+	Query(condition): Query<Condition>,
 	Json(input): Json<ItemInput>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-	let snap = state.engine.snapshot();
-	let scene = scene_id(&snap, &id)?;
-	let name = snap.collection.scene_by_id(scene).unwrap().name.clone();
-	let mut draft = snap.collection.draft("Add scene item");
-	let index = draft.collection().scene(&name).map_or(0, |scene| scene.items.len());
+	add_item(state, condition, LayerId::Scene(scene_id(&id)?), input).await
+}
+async fn add_top_item(
+	State(state): State<ServerState>,
+	Query(condition): Query<Condition>,
+	Json(input): Json<ItemInput>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+	add_item(state, condition, LayerId::Top, input).await
+}
+async fn add_item(
+	state: ServerState,
+	condition: Condition,
+	layer: LayerId,
+	input: ItemInput,
+) -> Result<Json<serde_json::Value>, ApiError> {
 	let item = item_from_input(input);
 	let item_id = item.id.as_u64();
-	draft
-		.insert_item(&Layer::scene(name), index, item)
-		.map_err(ApiError::bad_request)?;
-	let response = edit(&state.engine, draft).await?.0;
+	let response = edit(state, condition, Mutation::AddItem(layer, item)).await?.0;
 	Ok(Json(serde_json::json!({"item_id": item_id, "state": response})))
 }
 async fn update_item(
 	State(state): State<ServerState>,
 	Path(id): Path<String>,
+	Query(condition): Query<Condition>,
 	Json(patch): Json<ItemPatch>,
 ) -> Result<Json<ApiState>, ApiError> {
-	update_item_inner(&state, &id, patch, false).await
+	edit(
+		state,
+		condition,
+		Mutation::PatchItem {
+			id: item_id(&id)?,
+			top_only: false,
+			patch,
+		},
+	)
+	.await
 }
 async fn update_top_item(
 	State(state): State<ServerState>,
 	Path(id): Path<String>,
+	Query(condition): Query<Condition>,
 	Json(patch): Json<ItemPatch>,
 ) -> Result<Json<ApiState>, ApiError> {
-	update_item_inner(&state, &id, patch, true).await
+	edit(
+		state,
+		condition,
+		Mutation::PatchItem {
+			id: item_id(&id)?,
+			top_only: true,
+			patch,
+		},
+	)
+	.await
 }
-async fn update_item_inner(
-	state: &ServerState,
-	id: &str,
-	patch: ItemPatch,
-	top_only: bool,
-) -> Result<Json<ApiState>, ApiError> {
-	let snap = state.engine.snapshot();
-	let (layer_id, index) = item_layer(&snap, id)?;
-	if top_only && layer_id != LayerId::Top {
-		return Err(ApiError::not_found("top item not found"));
-	}
-	let item = snap
-		.collection
-		.item_by_id(layer_id, Id::from_u64(id.parse().unwrap()))
-		.unwrap()
-		.clone();
-	let target = patch.index;
-	let gesture = patch.gesture;
-	let layer = layer(layer_id, &snap.collection)?;
-	let mut draft = snap.collection.draft("Update item");
-	draft
-		.set_item(&layer, index, patch_item(item, patch))
-		.map_err(ApiError::bad_request)?;
-	if let Some(target) = target {
-		let target = target.min(
-			draft
-				.collection()
-				.items(&layer)
-				.map_or(0, |items| items.len().saturating_sub(1)),
-		);
-		if target != index {
-			draft.move_item(&layer, index, target).map_err(ApiError::bad_request)?;
-		}
-	}
-	edit_gesture(&state.engine, draft, gesture).await
-}
-async fn delete_item(State(state): State<ServerState>, Path(id): Path<String>) -> Result<Json<ApiState>, ApiError> {
-	delete_item_inner(&state, &id, false).await
-}
-async fn delete_top_item(State(state): State<ServerState>, Path(id): Path<String>) -> Result<Json<ApiState>, ApiError> {
-	let item_id = Id::from_u64(
-		id.parse::<u64>()
-			.map_err(|_| ApiError::bad_request("invalid item id"))?,
-	);
-	let snap = state.engine.snapshot();
-	if snap.collection.index_of_item(LayerId::Top, item_id).is_none() {
-		return Err(ApiError::not_found("top item not found"));
-	}
-	let snapshot = command_snapshot(
-		state
-			.engine
-			.dispatch(Command::DeleteTopItem(item_id))
-			.await
-			.map_err(ApiError::bad_request)?,
-	)?;
-	Ok(Json(ApiState::from_snapshot(&snapshot)))
-}
-async fn delete_item_inner(state: &ServerState, id: &str, top_only: bool) -> Result<Json<ApiState>, ApiError> {
-	let snap = state.engine.snapshot();
-	let (layer_id, index) = item_layer(&snap, id)?;
-	if top_only && layer_id != LayerId::Top {
-		return Err(ApiError::not_found("top item not found"));
-	}
-	let mut draft = snap.collection.draft("Delete item");
-	draft
-		.remove_item(&layer(layer_id, &snap.collection)?, index)
-		.map_err(ApiError::bad_request)?;
-	edit(&state.engine, draft).await
-}
-async fn add_top_item(
+async fn delete_item(
 	State(state): State<ServerState>,
-	Json(input): Json<ItemInput>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-	let input = item_from_input(input);
-	let item_id = input.id.as_u64();
-	let snapshot = command_snapshot(
-		state
-			.engine
-			.dispatch(Command::AddTopItem(input))
-			.await
-			.map_err(ApiError::bad_request)?,
-	)?;
-	let response = ApiState::from_snapshot(&snapshot);
-	Ok(Json(serde_json::json!({"item_id": item_id, "state": response})))
+	Path(id): Path<String>,
+	Query(condition): Query<Condition>,
+) -> Result<Json<ApiState>, ApiError> {
+	edit(
+		state,
+		condition,
+		Mutation::DeleteItem {
+			id: item_id(&id)?,
+			top_only: false,
+		},
+	)
+	.await
+}
+async fn delete_top_item(
+	State(state): State<ServerState>,
+	Path(id): Path<String>,
+	Query(condition): Query<Condition>,
+) -> Result<Json<ApiState>, ApiError> {
+	edit(
+		state,
+		condition,
+		Mutation::DeleteItem {
+			id: item_id(&id)?,
+			top_only: true,
+		},
+	)
+	.await
 }
 async fn put_source(
 	State(state): State<ServerState>,
 	Path(name): Path<String>,
+	Query(condition): Query<Condition>,
 	Json(source): Json<Source>,
 ) -> Result<Json<ApiState>, ApiError> {
-	let snap = state.engine.snapshot();
-	let current = snap.collection.sources.get(&name);
-	let mut draft = snap.collection.draft(format!("Set source `{name}`"));
-	if let (Some(Source::Text(_)), Source::Text(text)) = (current, &source) {
-		draft.set_text(&name, text.clone()).map_err(ApiError::bad_request)?;
-	} else {
-		let has_audio = source.has_audio();
-		draft.set_source(&name, Some(source)).map_err(ApiError::bad_request)?;
-		if !has_audio {
-			draft.set_audio(&name, None).map_err(ApiError::bad_request)?;
-		}
-	}
-	edit(&state.engine, draft).await
+	edit(state, condition, Mutation::PutSource(name, source)).await
 }
-async fn delete_source(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Json<ApiState>, ApiError> {
-	let snap = state.engine.snapshot();
-	let mut draft = snap.collection.draft(format!("Delete source `{name}`"));
-	draft.remove_source(&name).map_err(ApiError::bad_request)?;
-	edit(&state.engine, draft).await
+async fn delete_source(
+	State(state): State<ServerState>,
+	Path(name): Path<String>,
+	Query(condition): Query<Condition>,
+) -> Result<Json<ApiState>, ApiError> {
+	edit(state, condition, Mutation::DeleteSource(name)).await
 }
 async fn update_audio(
 	State(state): State<ServerState>,
-	Path(source): Path<String>,
+	Path(name): Path<String>,
+	Query(condition): Query<Condition>,
 	Json(patch): Json<AudioPatch>,
 ) -> Result<Json<ApiState>, ApiError> {
-	if patch.heard == Some(false) && patch.muted != Some(true) {
-		return Err(ApiError::bad_request(
-			"clearing heard requires muted=true in the same edit",
-		));
-	}
-	let snap = state.engine.snapshot();
-	let mut audio = snap.collection.audio.get(&source).cloned().unwrap_or_default();
-	if let Some(value) = patch.heard {
-		audio.heard = value;
-	}
-	if let Some(value) = patch.gain {
-		audio.gain = value;
-	}
-	if let Some(value) = patch.muted {
-		audio.muted = value;
-	}
-	if let Some(value) = patch.pan {
-		audio.pan = value;
-	}
-	if let Some(value) = patch.delay {
-		audio.delay = parse_delay(value)?;
-	}
-	let mut draft = snap.collection.draft(format!("Set audio for `{source}`"));
-	draft.set_audio(&source, Some(audio)).map_err(ApiError::bad_request)?;
-	edit_gesture(&state.engine, draft, patch.gesture).await
+	edit(state, condition, Mutation::PatchAudio(name, patch)).await
 }
-fn parse_delay(value: serde_json::Value) -> Result<Duration, ApiError> {
-	match value {
-		serde_json::Value::Number(value) => Ok(Duration::from_millis(
-			value
-				.as_u64()
-				.ok_or_else(|| ApiError::bad_request("delay must be milliseconds"))?,
-		)),
-		serde_json::Value::String(value) => {
-			humantime::parse_duration(&value).map_err(|_| ApiError::bad_request("invalid audio delay"))
-		}
-		_ => Err(ApiError::bad_request("delay must be milliseconds or a duration string")),
-	}
+async fn update_show(
+	State(state): State<ServerState>,
+	Query(condition): Query<Condition>,
+	Json(patch): Json<ShowPatch>,
+) -> Result<Json<ApiState>, ApiError> {
+	edit(state, condition, Mutation::PatchShow(patch)).await
 }
 async fn play_source(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Json<ApiState>, ApiError> {
 	source_media(&state, name, true).await
@@ -1420,30 +1269,6 @@ async fn source_media(state: &ServerState, name: String, play: bool) -> Result<J
 		.map_err(ApiError::bad_request)?;
 	let snapshot = command_snapshot(result)?;
 	Ok(Json(ApiState::from_snapshot(&snapshot)))
-}
-async fn update_show(
-	State(state): State<ServerState>,
-	Json(patch): Json<ShowPatch>,
-) -> Result<Json<ApiState>, ApiError> {
-	let snap = state.engine.snapshot();
-	let mut draft = snap.collection.draft("Update show");
-	if patch.width.is_some() || patch.height.is_some() || patch.framerate.is_some() {
-		let mut canvas = snap.collection.canvas;
-		if let Some(value) = patch.width {
-			canvas.width = value;
-		}
-		if let Some(value) = patch.height {
-			canvas.height = value;
-		}
-		if let Some(value) = patch.framerate {
-			canvas.framerate = value;
-		}
-		draft.set_canvas(canvas).map_err(ApiError::bad_request)?;
-	}
-	if let Some(transition) = patch.transition {
-		draft.set_transition(transition).map_err(ApiError::bad_request)?;
-	}
-	edit(&state.engine, draft).await
 }
 async fn undo(State(state): State<ServerState>) -> Result<Json<ApiState>, ApiError> {
 	let (_, snapshot) = state.engine.undo().await.map_err(ApiError::bad_request)?;
@@ -1477,7 +1302,7 @@ async fn stop_live(State(state): State<ServerState>) -> Result<Json<ApiState>, A
 	)?;
 	Ok(Json(ApiState::from_snapshot(&snapshot)))
 }
-fn command_snapshot(result: crate::engine::CommandResult) -> Result<Arc<StateSnapshot>, ApiError> {
+fn command_snapshot(result: crate::engine::CommandResult) -> Result<Arc<TelemetrySnapshot>, ApiError> {
 	match result {
 		crate::engine::CommandResult::Snapshot(snapshot)
 		| crate::engine::CommandResult::Label(_, snapshot)
@@ -1528,6 +1353,16 @@ struct ApiError {
 	message: &'static str,
 }
 impl ApiError {
+	fn command(error: anyhow::Error) -> Self {
+		match error.downcast_ref::<Rejected>() {
+			Some(Rejected::Missing) => Self::not_found("target not found"),
+			Some(Rejected::Revision) => Self {
+				status: StatusCode::CONFLICT,
+				message: "show revision changed",
+			},
+			None => Self::bad_request(error),
+		}
+	}
 	fn bad_request(_: impl std::fmt::Display) -> Self {
 		Self {
 			status: StatusCode::BAD_REQUEST,

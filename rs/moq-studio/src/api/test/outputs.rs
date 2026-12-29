@@ -17,7 +17,7 @@ fn launch(dir: &FsPath, gpu: Gpu) -> Launch {
 	launch
 }
 
-async fn wait(engine: &Engine, wanted: impl Fn(&StateSnapshot) -> bool) -> Arc<StateSnapshot> {
+async fn wait(engine: &Engine, wanted: impl Fn(&TelemetrySnapshot) -> bool) -> Arc<TelemetrySnapshot> {
 	let mut states = engine.subscribe();
 	kio::clock::timeout(TIMEOUT, states.wait_for(|state| wanted(state)))
 		.await
@@ -348,9 +348,9 @@ async fn one_recording_and_one_encoder_across_go_live_and_end_stream() {
 	frames(&engine).await;
 	assert_eq!(engine.snapshot().live, LiveState::Off);
 	client.ok("POST", "/recording/stop", Value::Null).await;
-	let end = wait(&engine, |s| s.recording.as_ref().unwrap().done).await;
+	let end = wait(&engine, |s| s.show.recording.as_ref().unwrap().done).await;
 	assert_eq!(end.canvas_opens, 1);
-	let [file] = end.recording.as_ref().unwrap().files.as_slice() else {
+	let [file] = end.show.recording.as_ref().unwrap().files.as_slice() else {
 		panic!("unexpected split")
 	};
 	assert_eq!(file.finished, Some(crate::record::Finished::Saved));
@@ -376,12 +376,12 @@ async fn canvas_changes_roll_the_recording_and_shutdown_flushes_it() {
 	frames(&engine).await;
 	for (count, change) in [(2, json!({"width":384,"height":216})), (3, json!({"framerate":24}))] {
 		client.ok("PATCH", "/show", change).await;
-		wait(&engine, |s| s.recording.as_ref().unwrap().files.len() == count).await;
+		wait(&engine, |s| s.show.recording.as_ref().unwrap().files.len() == count).await;
 		frames(&engine).await;
 	}
 	engine.shutdown().await.unwrap();
 	let state = engine.snapshot();
-	let session = state.recording.as_ref().unwrap();
+	let session = state.show.recording.as_ref().unwrap();
 	assert!(session.done);
 	assert_eq!(session.files.len(), 3);
 	for (index, file) in session.files.iter().enumerate() {
@@ -447,7 +447,7 @@ async fn an_unfunded_canvas_still_records_full_resolution() {
 	frames(&engine).await;
 	engine.shutdown().await.unwrap();
 	let state = engine.snapshot();
-	let [file] = state.recording.as_ref().unwrap().files.as_slice() else {
+	let [file] = state.show.recording.as_ref().unwrap().files.as_slice() else {
 		panic!("unexpected segment")
 	};
 	assert_eq!(state.canvas_opens, 1);
@@ -470,7 +470,7 @@ async fn destination_changes_commit_only_after_a_private_save() {
 	let failed = client.send("POST", "/destinations", entry.clone()).await;
 	assert!(!failed.status().is_success());
 	redacted(&json_body(failed).await);
-	assert!(engine.snapshot().destinations.is_empty());
+	assert!(engine.snapshot().show.destinations.is_empty());
 	std::fs::create_dir(&private).unwrap();
 	let state = client.ok("POST", "/destinations", entry).await;
 	let before = state["destinations"].clone();
@@ -494,7 +494,7 @@ async fn destination_changes_commit_only_after_a_private_save() {
 	let refused = client.send("DELETE", &path, Value::Null).await;
 	assert!(!refused.status().is_success());
 	assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), "# operator edit");
-	assert_eq!(engine.snapshot().destinations.len(), 1);
+	assert_eq!(engine.snapshot().show.destinations.len(), 1);
 	engine.shutdown().await.unwrap();
 	let empty = crate::destinations::Store::load(sidecar).unwrap();
 	assert_eq!(empty.settings().count(), 0);
@@ -676,7 +676,7 @@ async fn a_refused_relay_is_redialed_while_a_destination_sends() {
 		)
 		.await;
 	client.ok("POST", "/live/start", Value::Null).await;
-	let refused = |s: &StateSnapshot| {
+	let refused = |s: &TelemetrySnapshot| {
 		s.health
 			.render_error
 			.as_ref()

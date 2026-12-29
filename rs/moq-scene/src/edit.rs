@@ -8,11 +8,15 @@
 //! Build an edit with a [`Draft`], which reads what each change replaces from
 //! the collection as the earlier changes left it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::Error;
-use crate::collection::{Audio, Canvas, Collection, Item, Layer, Scene, SceneId, Source, Transition, Video};
+use crate::collection::{
+	Audio, Canvas, Collection, Id, Item, Layer, LayerId, Scene, SceneId, Source, Transition, Video,
+};
 use crate::text::Text;
+
+mod project;
 
 /// One part of a collection, before and after an edit.
 ///
@@ -37,27 +41,46 @@ pub enum Change {
 		before: Option<Video>,
 		after: Option<Video>,
 	},
-	/// The scene at `index` of [`Collection::scenes`]. Adding one inserts it
-	/// there, shifting the later ones back, and replacing one with another
-	/// name renames it.
+	/// Insert or remove a scene. Positions name the next sibling, or None at the end.
 	Scene {
-		index: usize,
-		before: Option<Scene>,
-		after: Option<Scene>,
+		scene: Scene,
+		next: Option<SceneId>,
+		insert: bool,
 	},
-	/// The item at `index` of `layer`. Adding one inserts it there, in front of
-	/// the ones before it. Boxed, as an item is far larger than any other
-	/// change.
+	RenameScene {
+		id: SceneId,
+		before: String,
+		after: String,
+	},
+	MoveScene {
+		id: SceneId,
+		before: Option<SceneId>,
+		after: Option<SceneId>,
+	},
+	/// A placement. The successor is used only when restoring or inserting the item.
 	Item {
-		layer: Layer,
-		index: usize,
+		layer: LayerId,
+		id: Id,
+		next: Option<Id>,
 		before: Option<Box<Item>>,
 		after: Option<Box<Item>>,
 	},
+	MoveItem {
+		layer: LayerId,
+		id: Id,
+		before: Option<Id>,
+		after: Option<Id>,
+	},
 	/// [`Collection::transition`].
-	Transition { before: Transition, after: Transition },
+	Transition {
+		before: Transition,
+		after: Transition,
+	},
 	/// [`Collection::canvas`].
-	Canvas { before: Canvas, after: Canvas },
+	Canvas {
+		before: Canvas,
+		after: Canvas,
+	},
 }
 
 impl Change {
@@ -79,19 +102,42 @@ impl Change {
 				before: after,
 				after: before,
 			},
-			Self::Scene { index, before, after } => Self::Scene {
-				index,
+			Self::Scene { scene, next, insert } => Self::Scene {
+				scene,
+				next,
+				insert: !insert,
+			},
+			Self::RenameScene { id, before, after } => Self::RenameScene {
+				id,
+				before: after,
+				after: before,
+			},
+			Self::MoveScene { id, before, after } => Self::MoveScene {
+				id,
+				before: after,
+				after: before,
+			},
+			Self::MoveItem {
+				layer,
+				id,
+				before,
+				after,
+			} => Self::MoveItem {
+				layer,
+				id,
 				before: after,
 				after: before,
 			},
 			Self::Item {
 				layer,
-				index,
+				id,
+				next,
 				before,
 				after,
 			} => Self::Item {
 				layer,
-				index,
+				id,
+				next,
 				before: after,
 				after: before,
 			},
@@ -110,7 +156,7 @@ impl Change {
 	fn entry(&self) -> Option<&str> {
 		match self {
 			Self::Source { name, .. } | Self::Audio { name, .. } | Self::Video { name, .. } => Some(name),
-			Self::Scene { .. } | Self::Item { .. } | Self::Transition { .. } | Self::Canvas { .. } => None,
+			_ => None,
 		}
 	}
 
@@ -120,7 +166,10 @@ impl Change {
 			Self::Source { before, after, .. } => before == after,
 			Self::Audio { before, after, .. } => before == after,
 			Self::Video { before, after, .. } => before == after,
-			Self::Scene { before, after, .. } => before == after,
+			Self::Scene { .. } => false,
+			Self::RenameScene { before, after, .. } => before == after,
+			Self::MoveScene { before, after, .. } => before == after,
+			Self::MoveItem { before, after, .. } => before == after,
 			Self::Item { before, after, .. } => before == after,
 			Self::Transition { before, after } => before == after,
 			Self::Canvas { before, after } => before == after,
@@ -166,42 +215,27 @@ impl Change {
 				before,
 				after: a.clone(),
 			},
-			// Only a replacement in place, so an index means the same scene or
-			// item on both sides.
-			(
-				Self::Scene {
-					index,
-					before: Some(before),
-					after: Some(after),
-				},
-				Self::Scene {
-					index: i,
-					before: Some(b),
-					after: Some(a),
-				},
-			) if index == *i && after == *b => Self::Scene {
-				index,
-				before: Some(before),
-				after: Some(a.clone()),
-			},
 			(
 				Self::Item {
 					layer,
-					index,
+					id,
+					next,
 					before: Some(before),
-					after: Some(after),
+					after: Some(_),
 				},
 				Self::Item {
 					layer: l,
-					index: i,
-					before: Some(b),
-					after: Some(a),
+					id: other,
+					before: Some(_),
+					after: Some(after),
+					..
 				},
-			) if layer == *l && index == *i && after == *b => Self::Item {
+			) if layer == *l && id == *other => Self::Item {
 				layer,
-				index,
+				id,
+				next,
 				before: Some(before),
-				after: Some(a.clone()),
+				after: Some(after.clone()),
 			},
 			(Self::Transition { before, after }, Self::Transition { before: b, after: a }) if after == *b => {
 				Self::Transition {
@@ -224,20 +258,58 @@ impl Change {
 			Self::Source { name, before, after } => replace(&mut collection.sources, name, before, after, "source"),
 			Self::Audio { name, before, after } => replace(&mut collection.audio, name, before, after, "audio"),
 			Self::Video { name, before, after } => replace(&mut collection.video, name, before, after, "video"),
-			Self::Scene { index, before, after } => {
-				let (before, after) = (before.as_ref(), after.as_ref());
-				splice(&mut collection.scenes, *index, before, after).map_err(|err| conflict(format!("scene {err}")))
+			Self::Scene { scene, next, insert } => {
+				if *insert {
+					let at = position(&collection.scenes, *next, |s| s.id)?;
+					collection.scenes.insert(at, scene.clone());
+				} else {
+					let at = position(&collection.scenes, Some(scene.id), |s| s.id)?;
+					collection.scenes.remove(at);
+				}
+				Ok(())
 			}
+			Self::RenameScene { id, before, after } => {
+				let at = position(&collection.scenes, Some(*id), |s| s.id)?;
+				if collection.scenes[at].name != *before {
+					return Err(conflict("scene name changed".into()));
+				}
+				collection.scenes[at].name.clone_from(after);
+				Ok(())
+			}
+			Self::MoveScene { id, after, .. } => reorder(&mut collection.scenes, *id, *after, |s| s.id),
+			Self::MoveItem { layer, id, after, .. } => collection
+				.edit_items_by_id(*layer, |items| reorder(items, *id, *after, |item| item.id))
+				.ok_or_else(|| conflict("layer is gone".into()))?,
 			Self::Item {
 				layer,
-				index,
+				id,
+				next,
 				before,
 				after,
 			} => {
-				let (before, after) = (before.as_deref(), after.as_deref());
-				let spliced = collection.edit_items(layer, |items| splice(items, *index, before, after));
-				let spliced = spliced.ok_or_else(|| conflict(format!("there is no {layer}")))?;
-				spliced.map_err(|err| conflict(format!("layer {err} in {layer}")))
+				if before.iter().chain(after).any(|item| item.id != *id) {
+					return Err(conflict("item identity changed".into()));
+				}
+				collection
+					.edit_items_by_id(*layer, |items| {
+						match (before.as_deref(), after.as_deref()) {
+							(None, Some(item)) => {
+								let at = position(items, *next, |i| i.id)?;
+								items.insert(at, item.clone());
+							}
+							(Some(_), None) => {
+								let at = position(items, Some(*id), |i| i.id)?;
+								items.remove(at);
+							}
+							(Some(old), Some(new)) => {
+								let at = position(items, Some(*id), |i| i.id)?;
+								patch_item(&mut items[at], old, new)?;
+							}
+							(None, None) => return Err(conflict("empty item change".into())),
+						}
+						Ok(())
+					})
+					.ok_or_else(|| conflict("layer is gone".into()))?
 			}
 			Self::Transition { before, after } => {
 				if collection.transition != *before {
@@ -257,10 +329,27 @@ impl Change {
 	}
 }
 
+/// Only fields touched by an edit belong to its inverse. Check all
+/// preconditions before writing, including when called directly by a draft.
+fn patch_item(item: &mut Item, old: &Item, new: &Item) -> Result<(), Error> {
+	macro_rules! fields {
+		($($field:ident),*) => {
+			$(if old.$field != new.$field && item.$field != old.$field {
+				return Err(conflict(concat!("item ", stringify!($field), " changed").into()));
+			})*
+			$(if old.$field != new.$field {
+				item.$field.clone_from(&new.$field);
+			})*
+		}
+	}
+	fields!(source, rect, visible, locked, shape, crop, filters);
+	Ok(())
+}
+
 /// `older` then `newer`, as the changes of one edit, as
 /// [`History::record`] joins them, or `None` if they stay apart.
 fn join(older: &[Change], newer: &[Change]) -> Option<Vec<Change>> {
-	// One that adds or removes an item moves the items another change names.
+	// Keep compound structural edits in their original order.
 	let in_place = |change: &Change| {
 		matches!(
 			change,
@@ -318,24 +407,31 @@ fn replace<T: Clone + PartialEq>(
 	Ok(())
 }
 
-/// Insert, remove, or replace `list[index]`, given what it holds now.
-fn splice<T: Clone + PartialEq>(
-	list: &mut Vec<T>,
-	index: usize,
-	before: Option<&T>,
-	after: Option<&T>,
-) -> Result<(), String> {
-	match (before, after) {
-		(None, Some(after)) if index <= list.len() => list.insert(index, after.clone()),
-		(Some(before), _) if list.get(index) == Some(before) => match after {
-			Some(after) => list[index] = after.clone(),
-			None => {
-				list.remove(index);
-			}
-		},
-		_ => return Err(format!("{index} changed")),
+fn position<T, I: Eq>(list: &[T], id: Option<I>, key: impl Fn(&T) -> I) -> Result<usize, Error> {
+	let Some(id) = id else { return Ok(list.len()) };
+	list.iter()
+		.position(|entry| key(entry) == id)
+		.ok_or_else(|| conflict("missing target or sibling".into()))
+}
+
+fn reorder<T, I: Eq>(list: &mut [T], id: I, next: Option<I>, key: impl Fn(&T) -> I) -> Result<(), Error> {
+	let from = position(list, Some(id), &key)?;
+	let to = position(list, next, key)?;
+	if from < to {
+		list[from..to].rotate_left(1);
+	} else {
+		list[to..=from].rotate_right(1);
 	}
 	Ok(())
+}
+
+/// Translate a UI drop index once, skipping the entry being moved.
+fn successor<T, I>(list: &[T], index: usize, moving: Option<usize>, key: impl Fn(&T) -> I) -> Result<Option<I>, Error> {
+	let at = index
+		.checked_add(usize::from(moving.is_some_and(|from| from <= index)))
+		.filter(|at| *at <= list.len())
+		.ok_or_else(|| conflict("position out of bounds".into()))?;
+	Ok(list.get(at).map(key))
 }
 
 /// A labelled set of changes that is applied, undone, and redone whole.
@@ -522,36 +618,31 @@ impl Draft {
 
 	/// Insert `scene` at `index`.
 	pub fn insert_scene(&mut self, index: usize, scene: Scene) -> Result<(), Error> {
+		let next = successor(&self.collection.scenes, index, None, |s| s.id)?;
 		self.change(Change::Scene {
-			index,
-			before: None,
-			after: Some(scene),
+			scene,
+			next,
+			insert: true,
 		})
 	}
 
 	/// Remove the scene at `index`, with its items, and every scene source
 	/// drawing it, as [`remove_source`](Self::remove_source) removes one.
 	pub fn remove_scene(&mut self, index: usize) -> Result<(), Error> {
-		self.scene_at(index)?;
+		let scene = self.scene_at(index)?;
 		let drawing = self.drawing(index);
 		// Taken first, so the items its sources' removal finds by scene name
 		// are another scene's, even one that took its name in this draft.
-		self.take_scene(index)?;
+		let next = self.collection.scenes.get(index + 1).map(|s| s.id);
+		self.change(Change::Scene {
+			scene,
+			next,
+			insert: false,
+		})?;
 		for source in drawing {
 			self.remove_source(&source)?;
 		}
 		Ok(())
-	}
-
-	/// Take the scene at `index` out, leaving what refers to it.
-	fn take_scene(&mut self, index: usize) -> Result<Scene, Error> {
-		let before = self.scene_at(index)?;
-		self.change(Change::Scene {
-			index,
-			before: Some(before.clone()),
-			after: None,
-		})?;
-		Ok(before)
 	}
 
 	/// The scene sources drawing the scene at `index`.
@@ -561,28 +652,20 @@ impl Draft {
 		drawing.map(|(name, _)| name.clone()).collect()
 	}
 
-	/// Replace the scene at `index`.
-	pub fn set_scene(&mut self, index: usize, scene: Scene) -> Result<(), Error> {
-		let before = self.scene_at(index)?;
-		self.change(Change::Scene {
-			index,
-			before: Some(before),
-			after: Some(scene),
-		})
-	}
-
 	/// Rename the scene at `index`, keeping what it shows, and every scene
 	/// source drawing it.
 	pub fn rename_scene(&mut self, index: usize, name: impl Into<String>) -> Result<(), Error> {
-		let before = self.scene_at(index)?;
+		let scene = self
+			.collection
+			.scenes
+			.get(index)
+			.ok_or_else(|| conflict("scene is gone".into()))?;
 		let name = name.into();
-		self.set_scene(
-			index,
-			Scene {
-				name: name.clone(),
-				..before
-			},
-		)?;
+		self.change(Change::RenameScene {
+			id: scene.id,
+			before: scene.name.clone(),
+			after: name.clone(),
+		})?;
 		for source in self.drawing(index) {
 			let scene = name.clone();
 			self.set_source(&source, Some(Source::Scene { scene }))?;
@@ -592,8 +675,11 @@ impl Draft {
 
 	/// Move the scene at `from` to `to`, counted after its removal.
 	pub fn move_scene(&mut self, from: usize, to: usize) -> Result<(), Error> {
-		let scene = self.take_scene(from)?;
-		self.insert_scene(to, scene)
+		let scenes = &self.collection.scenes;
+		let id = scenes.get(from).ok_or_else(|| conflict("scene is gone".into()))?.id;
+		let before = scenes.get(from + 1).map(|s| s.id);
+		let after = successor(scenes, to, Some(from), |s| s.id)?;
+		self.change(Change::MoveScene { id, before, after })
 	}
 
 	pub(crate) fn scene_at(&self, index: usize) -> Result<Scene, Error> {
@@ -603,9 +689,13 @@ impl Draft {
 
 	/// Insert `item` at `index` of `layer`.
 	pub fn insert_item(&mut self, layer: &Layer, index: usize, item: Item) -> Result<(), Error> {
+		let layer = self.layer_id(layer)?;
+		let items = self.collection.items_by_id(layer).expect("resolved layer");
+		let next = successor(items, index, None, |i| i.id)?;
 		self.change(Change::Item {
-			layer: layer.clone(),
-			index,
+			layer,
+			id: item.id,
+			next,
 			before: None,
 			after: Some(Box::new(item)),
 		})
@@ -613,22 +703,35 @@ impl Draft {
 
 	/// Remove the item at `index` of `layer`, returning it.
 	pub fn remove_item(&mut self, layer: &Layer, index: usize) -> Result<Item, Error> {
-		let before = self.item_at(layer, index)?;
+		let (layer, before, next) = self.item_at(layer, index)?;
 		self.change(Change::Item {
-			layer: layer.clone(),
-			index,
+			layer,
+			id: before.id,
+			next,
 			before: Some(Box::new(before.clone())),
 			after: None,
 		})?;
 		Ok(before)
 	}
 
-	/// Replace the item at `index` of `layer`.
+	/// Replace the item at `index`. Swapping existing identities moves both placements.
 	pub fn set_item(&mut self, layer: &Layer, index: usize, item: Item) -> Result<(), Error> {
-		let before = self.item_at(layer, index)?;
+		let (target, before, next) = self.item_at(layer, index)?;
+		if before.id != item.id {
+			if let Some(other) = self.collection.index_of_item(target, item.id) {
+				let (lo, hi) = (index.min(other), index.max(other));
+				self.move_item(layer, hi, lo)?;
+				self.move_item(layer, lo + 1, hi)?;
+				return self.set_item(layer, index, item);
+			}
+			self.remove_item(layer, index)?;
+			return self.insert_item(layer, index, item);
+		}
+
 		self.change(Change::Item {
-			layer: layer.clone(),
-			index,
+			layer: target,
+			id: item.id,
+			next,
 			before: Some(Box::new(before)),
 			after: Some(Box::new(item)),
 		})
@@ -636,13 +739,35 @@ impl Draft {
 
 	/// Move the item at `from` of `layer` to `to`, counted after its removal.
 	pub fn move_item(&mut self, layer: &Layer, from: usize, to: usize) -> Result<(), Error> {
-		let item = self.remove_item(layer, from)?;
-		self.insert_item(layer, to, item)
+		let (layer, item, before) = self.item_at(layer, from)?;
+		let items = self.collection.items_by_id(layer).expect("resolved layer");
+		let after = successor(items, to, Some(from), |i| i.id)?;
+		self.change(Change::MoveItem {
+			layer,
+			id: item.id,
+			before,
+			after,
+		})
 	}
 
-	fn item_at(&self, layer: &Layer, index: usize) -> Result<Item, Error> {
-		let item = self.collection.items(layer).and_then(|items| items.get(index)).cloned();
-		item.ok_or_else(|| conflict(format!("there is no layer {index} in {layer}")))
+	fn layer_id(&self, layer: &Layer) -> Result<LayerId, Error> {
+		match &layer.scene {
+			None => Ok(LayerId::Top),
+			Some(name) => self
+				.collection
+				.scene_id(name)
+				.map(LayerId::Scene)
+				.ok_or_else(|| conflict(format!("there is no {layer}"))),
+		}
+	}
+
+	fn item_at(&self, layer: &Layer, index: usize) -> Result<(LayerId, Item, Option<Id>), Error> {
+		let layer = self.layer_id(layer)?;
+		let items = self.collection.items_by_id(layer).expect("resolved layer");
+		let item = items
+			.get(index)
+			.ok_or_else(|| conflict(format!("there is no item {index}")))?;
+		Ok((layer, item.clone(), items.get(index + 1).map(|i| i.id)))
 	}
 
 	/// Set how a scene is taken to program, short of a cut.
@@ -660,21 +785,18 @@ impl Draft {
 		self.change(Change::Canvas { before, after: canvas })
 	}
 
-	/// Include a source in program audio, preserving the producer's mute.
-	/// Placement alone never changes audio. The mixer calls this when a
-	/// source first appears on program or the producer chooses Hear.
-	pub fn hear(&mut self, name: &str) -> Result<(), Error> {
-		let mut audio = self.collection.audio.get(name).cloned().unwrap_or_default();
-		audio.heard = true;
-		self.set_audio(name, Some(audio))
-	}
-
 	/// The edit, once the collection it leaves is valid. Changes that ended up
 	/// replacing something with itself are left out.
-	pub fn finish(mut self) -> Result<Edit, Error> {
+	pub fn finish(self) -> Result<Edit, Error> {
+		self.into_parts().map(|(_, edit)| edit)
+	}
+
+	/// Return the validated result together with its undo step. The owner
+	/// of the original collection can adopt the result without replaying it.
+	pub fn into_parts(mut self) -> Result<(Collection, Edit), Error> {
 		self.collection.validate()?;
 		self.edit.changes.retain(|change| !change.is_noop());
-		Ok(self.edit)
+		Ok((self.collection, self.edit))
 	}
 }
 
@@ -692,8 +814,17 @@ pub struct History {
 #[derive(Clone, Debug)]
 struct Entry {
 	edit: Edit,
+	/// The live routes this edit changed, separate from saved audio and
+	/// from the preconditions for applying the edit to a collection.
+	routes: BTreeMap<String, bool>,
 	/// The interaction that made it, so a drag is one entry.
 	gesture: Option<u64>,
+}
+
+impl Entry {
+	fn is_empty(&self) -> bool {
+		self.edit.changes.is_empty() && self.routes.is_empty()
+	}
 }
 
 impl History {
@@ -724,7 +855,12 @@ impl History {
 	/// and items replaced where they are, such as a text and the layers that
 	/// grow with it.
 	pub fn record(&mut self, edit: Edit, gesture: Option<u64>) {
-		if edit.changes.is_empty() {
+		self.record_routed(edit, gesture, BTreeMap::new());
+	}
+
+	/// Record a producer edit and the new state of each live route it flipped.
+	pub fn record_routed(&mut self, edit: Edit, gesture: Option<u64>, routes: BTreeMap<String, bool>) {
+		if edit.changes.is_empty() && routes.is_empty() {
 			return;
 		}
 		self.entries.truncate(self.position);
@@ -733,20 +869,57 @@ impl History {
 			&& last.gesture == Some(gesture)
 			&& let Some(joined) = join(&last.edit.changes, &edit.changes)
 		{
-			if joined.is_empty() {
+			last.edit.changes = joined;
+			for (name, heard) in routes {
+				if last.routes.get(&name) == Some(&!heard) {
+					last.routes.remove(&name);
+				} else {
+					last.routes.insert(name, heard);
+				}
+			}
+			if last.is_empty() {
 				self.entries.pop_back();
-			} else {
-				last.edit.changes = joined;
 			}
 			self.position = self.entries.len();
 			return;
 		}
 
-		self.entries.push_back(Entry { edit, gesture });
+		self.entries.push_back(Entry { edit, gesture, routes });
 		while self.entries.len() > Self::LIMIT {
 			self.entries.pop_front();
 		}
 		self.position = self.entries.len();
+	}
+
+	/// Seek with live audio. Only routes changed by the intervening edits
+	/// are restored, preserving independent routes from later cuts.
+	pub fn seek_routed(
+		&mut self,
+		collection: &mut Collection,
+		heard: &mut BTreeSet<String>,
+		position: usize,
+	) -> Result<(), Error> {
+		let previous = self.position;
+		self.seek(collection, position)?;
+		let restore = |entry: &Entry, forward: bool, heard: &mut BTreeSet<String>| {
+			for (name, enabled) in &entry.routes {
+				if *enabled == forward {
+					heard.insert(name.clone());
+				} else {
+					heard.remove(name);
+				}
+			}
+		};
+		if position < previous {
+			for entry in self.entries.range(position..previous).rev() {
+				restore(entry, false, heard);
+			}
+		} else {
+			for entry in self.entries.range(previous..position) {
+				restore(entry, true, heard);
+			}
+		}
+		Ok(())
 	}
 
 	/// Undo the newest edit `collection` reflects. Returns it, or `None` when
@@ -877,6 +1050,65 @@ mod tests {
 	}
 
 	#[test]
+	fn a_patch_follows_its_target_through_renames_and_insertions() {
+		let mut show = collection();
+		let item = show.scenes[0].items[0].clone();
+		let mut edit = show.draft("Lock");
+		edit.set_item(
+			&main(),
+			0,
+			Item {
+				locked: true,
+				..item.clone()
+			},
+		)
+		.unwrap();
+		let edit = edit.finish().unwrap();
+
+		let mut other = show.draft("Rename, hide, and insert");
+		other
+			.set_item(
+				&main(),
+				0,
+				Item {
+					visible: false,
+					..item.clone()
+				},
+			)
+			.unwrap();
+		other.insert_item(&main(), 0, Item::new("red", item.rect)).unwrap();
+		other.rename_scene(0, "New name").unwrap();
+		other.insert_scene(0, Scene::new("Scene")).unwrap();
+		show.apply(&other.finish().unwrap()).unwrap();
+		let before = show.clone();
+		show.apply(&edit).unwrap();
+		let items = &show.scenes[1].items;
+		assert!(!items[0].locked);
+		assert_eq!(items[1].id, item.id);
+		assert!(items[1].locked && !items[1].visible);
+		assert!(matches!(show.apply(&edit), Err(Error::Conflict(_))));
+		show.apply(&edit.inverse()).unwrap();
+		assert_eq!(show, before);
+	}
+
+	#[test]
+	fn moving_down_counts_the_target_after_removal() {
+		let mut show = collection();
+		show.sources.insert("blue".into(), color([0, 0, 255, 255]));
+		show.sources.insert("green".into(), color([0, 255, 0, 255]));
+		show.scenes[0].items.push(Item::new("blue", Rect::fill(&show.canvas)));
+		show.scenes[0].items.push(Item::new("green", Rect::fill(&show.canvas)));
+		let ids: Vec<_> = show.scenes[0].items.iter().map(|item| item.id).collect();
+		let mut draft = show.draft("Move red between the other items");
+		draft.move_item(&main(), 0, 1).unwrap();
+		show.apply(&draft.finish().unwrap()).unwrap();
+		assert_eq!(
+			show.scenes[0].items.iter().map(|item| item.id).collect::<Vec<_>>(),
+			[ids[1], ids[0], ids[2]]
+		);
+	}
+
+	#[test]
 	fn placing_a_source_off_air_does_not_change_audio() {
 		let mut collection = Collection::new();
 		for name in ["unheard", "audible"] {
@@ -930,7 +1162,16 @@ mod tests {
 				}),
 			)
 			.unwrap();
-		draft.hear("guest").unwrap();
+		draft
+			.set_audio(
+				"guest",
+				Some(Audio {
+					heard: true,
+					muted: true,
+					..Audio::default()
+				}),
+			)
+			.unwrap();
 		collection.apply(&draft.finish().unwrap()).unwrap();
 		assert!(collection.audio["guest"].heard);
 		assert!(collection.audio["guest"].muted);

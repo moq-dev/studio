@@ -133,7 +133,7 @@ impl Collection {
 		layers.find(|layer| self.item_by_id(*layer, id).is_some())
 	}
 
-	/// `layer` by the name it has now, as an [`Edit`](crate::Edit) names it,
+	/// `layer` by the name it has now,
 	/// or `None` once its scene is removed.
 	pub fn layer_by_id(&self, layer: LayerId) -> Option<Layer> {
 		match layer {
@@ -142,15 +142,10 @@ impl Collection {
 		}
 	}
 
-	/// Run `edit` on the items of `layer`, or return `None` for a scene that
-	/// does not exist.
-	pub(crate) fn edit_items<T>(&mut self, layer: &Layer, edit: impl FnOnce(&mut Vec<Item>) -> T) -> Option<T> {
-		match &layer.scene {
-			None => Some(edit(&mut self.top)),
-			Some(name) => {
-				let scene = self.scenes.iter_mut().find(|scene| &scene.name == name)?;
-				Some(edit(&mut scene.items))
-			}
+	pub(crate) fn edit_items_by_id<T>(&mut self, layer: LayerId, edit: impl FnOnce(&mut Vec<Item>) -> T) -> Option<T> {
+		match layer {
+			LayerId::Top => Some(edit(&mut self.top)),
+			LayerId::Scene(id) => Some(edit(&mut self.scenes.iter_mut().find(|scene| scene.id == id)?.items)),
 		}
 	}
 
@@ -614,8 +609,7 @@ impl Scene {
 }
 
 /// Where a list of items lives: a scene, or the top layer over the program.
-/// It names the scene as it is called at one moment, as an
-/// [`Edit`](crate::Edit) does; hold a [`LayerId`] to follow it.
+/// It names the scene as it is called at one moment, while edits follow a [`LayerId`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Layer {
@@ -1195,7 +1189,8 @@ impl Source {
 	}
 }
 
-/// A source enters the program mix exactly when `heard && !muted`.
+/// `heard` is the saved producer choice. The mixer can also route a source
+/// for the current run when it appears on program, while `muted` always wins.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Audio {

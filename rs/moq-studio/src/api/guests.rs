@@ -33,7 +33,7 @@ async fn invite(State(state): State<ServerState>, Json(request): Json<InviteRequ
 	Ok((
 		[(header::CACHE_CONTROL, "no-store")],
 		Json(serde_json::json!({
-			"generation": snapshot.guests[&name].generation,
+			"generation": snapshot.show.guests[&name].generation,
 			"name": name,
 			"link": invite.link.as_str(),
 			"expires": expires,

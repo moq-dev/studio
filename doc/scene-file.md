@@ -78,10 +78,12 @@ order:
 | `pan` | `0.0` | `-1.0` (left) to `1.0` (right) |
 | `delay` | `"0s"` | Duration string up to `"2s"` |
 
-A source enters the program mix when `heard && !muted`. When a source with
-audio first enters program—at startup, Take, Cut, or an edit that places or
-unhides it in the on-air scene or top layer—the mixer turns `heard` on
-automatically. Set `muted = true` to keep an on-program source silent.
+A source with `heard = true` enters the program mix unless muted. At startup,
+on Take or Cut, and when an edit makes a source visible on program, the mixer
+also routes it for the current run. These automatic routes survive later cuts
+and gain edits without changing the saved show. Undo and Redo restore the
+routes changed by the corresponding edit. Set `muted = true` to keep a source
+silent even when it appears on program again.
 
 ## Examples
 

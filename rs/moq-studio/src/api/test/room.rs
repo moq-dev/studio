@@ -235,7 +235,7 @@ async fn room() {
 	assert_eq!(roster["guests"]["alice"]["camera"], false);
 	// The generated key was unknown at startup. Trust it only after
 	// seeing the refusal, then use the same mixer and room publications.
-	let mut session = engine.subscribe();
+	let mut session = engine.subscribe_show();
 	session
 		.wait_for(|s| s.guests["alice"].renewal == "failed")
 		.await
@@ -252,7 +252,11 @@ async fn room() {
 		tone(&a, "alice/screen.hang", HZ[2]),
 	];
 	let alice = relay.join(&alice, &a, &a_read).await.unwrap();
-	let _bob = relay.join(&bob, &b, &b_read).await.unwrap();
+	let (bob_session, _) = tokio::join!(
+		relay.join(&bob, &b, &b_read),
+		api.ok("PATCH", "/audio/alice", json!({"pan":0.0})),
+	);
+	let _bob = bob_session.unwrap();
 	let state = ws
 		.until("connected guests", |msg| {
 			msg["guests"]["alice"]["renewal"] == "active"
@@ -307,7 +311,12 @@ async fn room() {
 		check_mix(&mut bob_mix, at, [false, false, false]),
 		check_mix(&mut alice_mix, at, [false, true, false])
 	);
-	api.ok("POST", &format!("/scenes/{scene}/take"), Value::Null).await;
+	let take = format!("/scenes/{scene}/take");
+	let rename = format!("/scenes/{first_scene}");
+	tokio::join!(
+		api.ok("POST", &take, Value::Null),
+		api.ok("PATCH", &rename, json!({"name":"opening"})),
+	);
 	api.ok("POST", "/top/items", item("alice screen")).await;
 	let at = pts();
 	tokio::join!(
@@ -321,7 +330,7 @@ async fn room() {
 	assert_eq!(cut["sources"]["alice"]["muted"], true);
 	check_mix(&mut bob_mix, pts(), [false, false, true]).await;
 	api.ok("PATCH", "/audio/alice", json!({"muted":false})).await;
-	let stale = (*engine.snapshot().collection).clone();
+	let stale = (*engine.snapshot().show.collection).clone();
 
 	// The timer starts before Alice joins. Its first tick can fall in
 	// the same whole second as her first token.
@@ -346,14 +355,14 @@ async fn room() {
 	// Traverse the producer's earlier edits in both directions. No
 	// intermediate state may put Alice back on air.
 	let mut undone = 0;
-	while engine.snapshot().undo.is_some() {
+	while engine.snapshot().show.undo.is_some() {
 		let state = api.ok("POST", "/undo", Value::Null).await;
 		assert_eq!(state["sources"]["alice"]["heard"], false);
 		assert!(ids(&state["collection"]["top"]).is_empty());
 		undone += 1;
 	}
 	assert!(undone > 0);
-	assert_eq!(engine.snapshot().collection.scenes.len(), 1);
+	assert_eq!(engine.snapshot().show.collection.scenes.len(), 1);
 	// Cancelling an unused invite leaves every pending redo available.
 	invite("charlie").await;
 	api.ok("DELETE", "/guests/charlie", Value::Null).await;
@@ -362,7 +371,7 @@ async fn room() {
 		assert_eq!(state["sources"]["alice"]["heard"], false);
 		assert!(ids(&state["collection"]["top"]).is_empty());
 	}
-	assert_eq!(engine.snapshot().collection.scenes.len(), 2);
+	assert_eq!(engine.snapshot().show.collection.scenes.len(), 2);
 	// Drain to closure. Renewals already in flight when the deletion
 	// completed may still arrive, but none may have been issued since.
 	while let Ok(Some(mut group)) = tokens.recv_group().await {
@@ -383,13 +392,13 @@ async fn room() {
 	launch.origin = Some(sources.consume());
 	launch.guests = join();
 	let restarted = Engine::start(launch).await.unwrap();
-	let mut snapshots = restarted.subscribe();
+	let mut snapshots = restarted.subscribe_show();
 	snapshots.wait_for(|s| s.guests["alice"].camera).await.unwrap();
 	let state = restarted.snapshot();
-	assert!(state.guests["alice"].removed);
+	assert!(state.show.guests["alice"].removed);
 	assert!(!state.sources["alice"].heard);
-	assert!(state.collection.top.is_empty());
-	assert!(state.collection.scenes.iter().all(|scene| scene.items.is_empty()));
+	assert!(state.show.collection.top.is_empty());
+	assert!(state.show.collection.scenes.iter().all(|scene| scene.items.is_empty()));
 	let api = Client::new(&restarted);
 	let invite = api.ok("POST", "/guests/invite", json!({"name":"alice"})).await;
 	assert_eq!(invite["generation"], 1);

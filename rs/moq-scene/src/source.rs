@@ -375,6 +375,12 @@ impl Sources {
 	/// over it. Panics on a gain, pan, or delay [`Collection::validate`]
 	/// refuses.
 	pub fn sync(&mut self, collection: &Collection) -> Vec<Driver> {
+		self.sync_routed(collection, &BTreeSet::new())
+	}
+
+	/// Like [`Self::sync`], also route these sources for this run without
+	/// changing their saved audio settings. Mute still applies.
+	pub fn sync_routed(&mut self, collection: &Collection, heard: &BTreeSet<String>) -> Vec<Driver> {
 		self.feeds.retain(|name, feed| {
 			let keep = collection.sources.get(name) == Some(&feed.source);
 			if !keep {
@@ -413,7 +419,7 @@ impl Sources {
 				strip.set_delay(audio.delay);
 				// Keep a heard strip routed while muting so the bus can ramp it
 				// down across a block without a click.
-				route(&self.program, strip, audio.heard);
+				route(&self.program, strip, audio.heard || heard.contains(name));
 				for (solo, mix) in &self.solo {
 					route(mix, strip, solo == name);
 				}

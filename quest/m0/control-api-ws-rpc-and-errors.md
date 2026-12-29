@@ -83,10 +83,6 @@ Implementation steps:
 
 Validation: `just ci` and `just render-sw` pass.
 
-## Required
-
-- [Split show state from telemetry and move edits inside the actor by stable ID](/quest/m0/state-telemetry-and-id-edits.md) - provides actor-evaluated semantic commands, split `ShowState`/`TelemetrySnapshot` channels, and proactive source dimensions
-
 ## Related
 
 - [same-origin-moq-preview](/quest/m0/same-origin-moq-preview.md) - eliminates the remaining preview/thumbnail polling overhead in `js/studio`

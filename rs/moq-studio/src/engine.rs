@@ -18,7 +18,7 @@ use kio::clock::Instant;
 use kuic_sock::DialPolicy;
 use moq_scene::source::{self, Sources, Status};
 use moq_scene::{
-	Audio, Collection, Compositor, Detail, Edit, History, Id, Item, Layer, LayerId, SceneId, Source, Thumbnail,
+	Audio, Collection, Compositor, Detail, Draft, History, Id, Item, Layer, LayerId, SceneId, Source, Thumbnail,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -29,12 +29,15 @@ mod outputs;
 mod thumbnails;
 pub use outputs::Status as DestinationStatus;
 
+pub mod edit;
 pub mod guests;
 
 pub const AUDIO_BITRATE: moq_net::bandwidth::Rate = moq_net::bandwidth::Rate::from_kbps(128);
 const COMMAND_CAPACITY: usize = 64;
 const AUDIO_PERIOD: Duration = Duration::from_millis(10);
 const AUDIO_RESYNC: Duration = Duration::from_millis(100);
+// Existing WebSocket meter cadence, independent of canvas FPS.
+const TELEMETRY_PERIOD: Duration = Duration::from_millis(60);
 const PEAK_WINDOW: Duration = Duration::from_millis(100);
 
 /// Headless device selection for the compositor and encoder probe.
@@ -127,79 +130,84 @@ pub struct HealthSnapshot {
 	pub render_error: Option<String>,
 }
 
-/// Immutable state published after every command and rendered frame.
+/// Durable show state, published only when the show revision changes.
 #[derive(Clone, Debug)]
-pub struct StateSnapshot {
+pub struct ShowState {
 	pub revision: u64,
 	pub collection: Arc<Collection>,
 	pub program_scene: Option<SceneId>,
 	pub off_air_scene: Option<SceneId>,
 	pub undo: Option<String>,
 	pub redo: Option<String>,
-	pub sources: BTreeMap<String, SourceSnapshot>,
 	pub guests: guests::Roster,
-	pub peak_audio_levels: BTreeMap<String, f32>,
-	pub live: LiveState,
 	pub destinations: Vec<DestinationStatus>,
 	pub recording: Option<record::Status>,
+}
+
+/// A telemetry sample pins the exact immutable show it describes. This
+/// lets HTTP readers and command replies take an atomic snapshot in one read.
+#[derive(Debug)]
+pub struct TelemetrySnapshot {
+	pub show: Arc<ShowState>,
+	pub sources: BTreeMap<String, SourceSnapshot>,
+	pub peak_audio_levels: BTreeMap<String, f32>,
+	pub live: LiveState,
+	pub health: HealthSnapshot,
+	pub video_pts: Option<moq_net::Timestamp>,
+	pub audio_pts: Option<moq_net::Timestamp>,
 	#[cfg(test)]
 	pub canvas_opens: u64,
 	#[cfg(test)]
 	pub destination_tracks: usize,
-	pub health: HealthSnapshot,
-	/// Latest timestamps stamped on program video and audio.
-	pub video_pts: Option<moq_net::Timestamp>,
-	pub audio_pts: Option<moq_net::Timestamp>,
+	#[cfg(test)]
+	pub source_tasks: usize,
 }
 
-impl StateSnapshot {
-	fn initial(collection: Collection) -> Self {
-		Self {
-			revision: 0,
-			collection: Arc::new(collection),
-			program_scene: None,
-			off_air_scene: None,
-			undo: None,
-			redo: None,
-			sources: BTreeMap::new(),
-			guests: Default::default(),
-			peak_audio_levels: BTreeMap::new(),
-			live: LiveState::Off,
-			destinations: Vec::new(),
-			recording: None,
-			#[cfg(test)]
-			canvas_opens: 0,
-			#[cfg(test)]
-			destination_tracks: 0,
-			health: HealthSnapshot::default(),
-			video_pts: None,
-			audio_pts: None,
-		}
+fn initial_show(collection: Collection) -> ShowState {
+	ShowState {
+		revision: 0,
+		collection: Arc::new(collection),
+		program_scene: None,
+		off_air_scene: None,
+		undo: None,
+		redo: None,
+		guests: Default::default(),
+		destinations: Vec::new(),
+		recording: None,
 	}
 }
-
+fn initial_telemetry(show: Arc<ShowState>) -> TelemetrySnapshot {
+	TelemetrySnapshot {
+		show,
+		#[cfg(test)]
+		canvas_opens: 0,
+		#[cfg(test)]
+		destination_tracks: 0,
+		#[cfg(test)]
+		source_tasks: 0,
+		sources: BTreeMap::new(),
+		peak_audio_levels: BTreeMap::new(),
+		live: LiveState::Off,
+		health: HealthSnapshot::default(),
+		video_pts: None,
+		audio_pts: None,
+	}
+}
 /// The typed operations accepted by the program actor.
 #[derive(Debug)]
 pub enum Command {
 	/// Edits sharing a gesture, such as the steps of one drag, undo together.
-	ApplyEdit(Edit, Option<u64>),
+	Edit {
+		mutation: edit::Mutation,
+		expected_revision: Option<u64>,
+	},
 	Undo,
 	Redo,
 	Take(SceneId),
 	Cut(Option<SceneId>),
 	SetOffAir(Option<SceneId>),
-	SetAudio {
-		source: String,
-		audio: Option<Audio>,
-	},
 	Play(String),
 	Stop(String),
-	AddTopItem(Item),
-	UpdateTopItem {
-		id: Id,
-		item: Item,
-	},
-	DeleteTopItem(Id),
 	Panic,
 	PreviewFrame,
 	/// A small picture of one scene or source, drawn while someone keeps asking.
@@ -223,10 +231,10 @@ pub enum ExtensionCommand {
 /// is published to readers, avoiding a second read race in API handlers.
 #[derive(Clone, Debug)]
 pub enum CommandResult {
-	Snapshot(Arc<StateSnapshot>),
-	Label(Option<String>, Arc<StateSnapshot>),
-	Message(String, Arc<StateSnapshot>),
-	Invite(crate::guests::Invite, Arc<StateSnapshot>),
+	Snapshot(Arc<TelemetrySnapshot>),
+	Label(Option<String>, Arc<TelemetrySnapshot>),
+	Message(String, Arc<TelemetrySnapshot>),
+	Invite(crate::guests::Invite, Arc<TelemetrySnapshot>),
 	PreviewFrame {
 		size: moq_video::Size,
 		jpeg: bytes::Bytes,
@@ -293,7 +301,8 @@ pub struct Relay {
 #[derive(Clone)]
 pub struct Engine {
 	commands: mpsc::Sender<Envelope>,
-	snapshot: watch::Receiver<Arc<StateSnapshot>>,
+	show: watch::Receiver<Arc<ShowState>>,
+	telemetry: watch::Receiver<Arc<TelemetrySnapshot>>,
 	stopped: watch::Receiver<bool>,
 	program: moq_net::origin::Consumer,
 	stop_flag: Arc<AtomicBool>,
@@ -334,9 +343,10 @@ impl Engine {
 	/// Start the dedicated program thread and return its non-blocking handle.
 	pub async fn start(launch: Launch) -> anyhow::Result<Self> {
 		let capacity = launch.command_capacity.max(1);
-		let initial = Arc::new(StateSnapshot::initial(launch.collection.clone()));
+		let initial = Arc::new(initial_show(Collection::new()));
+		let (show_published, show) = watch::channel(initial.clone());
+		let (telemetry_published, telemetry) = watch::channel(Arc::new(initial_telemetry(initial)));
 		let (commands, receiver) = mpsc::channel(capacity);
-		let (published, snapshot) = watch::channel(initial);
 		let (stopped, stopped_rx) = watch::channel(false);
 		let stop_flag = Arc::new(AtomicBool::new(false));
 		let actor_stop = stop_flag.clone();
@@ -353,7 +363,14 @@ impl Engine {
 					}
 				};
 				runtime.block_on(async move {
-					let actor = match Program::new(launch, published, stopped.clone(), actor_stop, initial_saved) {
+					let actor = match Program::new(
+						launch,
+						show_published,
+						telemetry_published,
+						stopped.clone(),
+						actor_stop,
+						initial_saved,
+					) {
 						Ok(actor) => {
 							let program = program_origin(&actor._local_origin);
 							let _ = ready_tx.send(Ok(program));
@@ -371,7 +388,8 @@ impl Engine {
 		let program = ready_rx.await.context("program thread stopped while starting")??;
 		Ok(Self {
 			commands,
-			snapshot,
+			show,
+			telemetry,
 			stopped: stopped_rx,
 			program,
 			stop_flag,
@@ -391,11 +409,18 @@ impl Engine {
 			.map_err(|_| anyhow::anyhow!("the program actor dropped a reply"))?
 	}
 
-	pub fn snapshot(&self) -> Arc<StateSnapshot> {
-		self.snapshot.borrow().clone()
+	pub fn snapshot(&self) -> Arc<TelemetrySnapshot> {
+		self.telemetry.borrow().clone()
 	}
-	pub fn subscribe(&self) -> watch::Receiver<Arc<StateSnapshot>> {
-		self.snapshot.clone()
+	pub fn subscribe_show(&self) -> watch::Receiver<Arc<ShowState>> {
+		let mut rx = self.show.clone();
+		rx.mark_unchanged();
+		rx
+	}
+	pub fn subscribe(&self) -> watch::Receiver<Arc<TelemetrySnapshot>> {
+		let mut rx = self.telemetry.clone();
+		rx.mark_unchanged();
+		rx
 	}
 	pub fn stopped(&self) -> bool {
 		*self.stopped.borrow()
@@ -410,22 +435,19 @@ impl Engine {
 		self.program.clone()
 	}
 
-	pub async fn apply_edit(&self, edit: Edit, gesture: Option<u64>) -> anyhow::Result<Arc<StateSnapshot>> {
-		result_snapshot(self.dispatch(Command::ApplyEdit(edit, gesture)).await?)
-	}
-	pub async fn undo(&self) -> anyhow::Result<(Option<String>, Arc<StateSnapshot>)> {
+	pub async fn undo(&self) -> anyhow::Result<(Option<String>, Arc<TelemetrySnapshot>)> {
 		result_label(self.dispatch(Command::Undo).await?)
 	}
-	pub async fn redo(&self) -> anyhow::Result<(Option<String>, Arc<StateSnapshot>)> {
+	pub async fn redo(&self) -> anyhow::Result<(Option<String>, Arc<TelemetrySnapshot>)> {
 		result_label(self.dispatch(Command::Redo).await?)
 	}
-	pub async fn take(&self, scene: SceneId) -> anyhow::Result<Arc<StateSnapshot>> {
+	pub async fn take(&self, scene: SceneId) -> anyhow::Result<Arc<TelemetrySnapshot>> {
 		result_snapshot(self.dispatch(Command::Take(scene)).await?)
 	}
-	pub async fn cut(&self, scene: Option<SceneId>) -> anyhow::Result<Arc<StateSnapshot>> {
+	pub async fn cut(&self, scene: Option<SceneId>) -> anyhow::Result<Arc<TelemetrySnapshot>> {
 		result_snapshot(self.dispatch(Command::Cut(scene)).await?)
 	}
-	pub async fn panic(&self) -> anyhow::Result<Arc<StateSnapshot>> {
+	pub async fn panic(&self) -> anyhow::Result<Arc<TelemetrySnapshot>> {
 		result_snapshot(self.dispatch(Command::Panic).await?)
 	}
 	pub async fn preview_frame(&self) -> anyhow::Result<(moq_video::Size, bytes::Bytes)> {
@@ -472,7 +494,7 @@ impl Engine {
 	}
 }
 
-fn result_snapshot(result: CommandResult) -> anyhow::Result<Arc<StateSnapshot>> {
+fn result_snapshot(result: CommandResult) -> anyhow::Result<Arc<TelemetrySnapshot>> {
 	match result {
 		CommandResult::Snapshot(snapshot)
 		| CommandResult::Label(_, snapshot)
@@ -484,7 +506,7 @@ fn result_snapshot(result: CommandResult) -> anyhow::Result<Arc<StateSnapshot>> 
 	}
 }
 
-fn result_label(result: CommandResult) -> anyhow::Result<(Option<String>, Arc<StateSnapshot>)> {
+fn result_label(result: CommandResult) -> anyhow::Result<(Option<String>, Arc<TelemetrySnapshot>)> {
 	match result {
 		CommandResult::Label(label, snapshot) => Ok((label, snapshot)),
 		other => Ok((None, result_snapshot(other)?)),
@@ -1014,73 +1036,6 @@ async fn video_worker(
 	finished
 }
 
-/// Automatic program routing can add or change audio entries without creating a
-/// user-visible history entry. Align those entries with the edit's recorded
-/// pre-state while the edit is applied, then restore the live routing decision.
-fn align_history_audio(collection: &mut Collection, edit: &Edit, forward: bool) -> BTreeMap<String, bool> {
-	let mut preserved = BTreeMap::new();
-	let changes: Vec<_> = if forward {
-		edit.changes.iter().collect()
-	} else {
-		edit.changes.iter().rev().collect()
-	};
-	let mut expected = BTreeMap::new();
-	for change in &changes {
-		if let moq_scene::Change::Audio { name, before, after } = change {
-			expected
-				.entry(name.clone())
-				.or_insert_with(|| if forward { before.clone() } else { after.clone() });
-		}
-	}
-	for (name, audio) in &expected {
-		let expected_heard = audio.as_ref().is_some_and(|audio| audio.heard);
-		if collection
-			.audio
-			.get(name)
-			.is_some_and(|current| audio.is_none() || current.heard != expected_heard)
-		{
-			preserved.insert(name.clone(), collection.audio[name].heard);
-		}
-		match audio {
-			Some(audio) => {
-				collection.audio.insert(name.clone(), audio.clone());
-			}
-			None => {
-				collection.audio.remove(name);
-			}
-		}
-	}
-	for change in changes {
-		if let moq_scene::Change::Source { name, before, after } = change {
-			let removes =
-				(if forward { before } else { after }).is_some() && (if forward { after } else { before }).is_none();
-			if removes
-				&& !expected.contains_key(name)
-				&& let Some(audio) = collection.audio.remove(name)
-			{
-				preserved.insert(name.clone(), audio.heard);
-			}
-		}
-	}
-	preserved
-}
-
-fn restore_history_audio(collection: &mut Collection, preserved: &BTreeMap<String, bool>) {
-	for (name, heard) in preserved {
-		if let Some(audio) = collection.audio.get_mut(name) {
-			audio.heard = *heard;
-		} else if collection.sources.get(name).is_some_and(Source::has_audio) {
-			collection.audio.insert(
-				name.clone(),
-				Audio {
-					heard: *heard,
-					..Audio::default()
-				},
-			);
-		}
-	}
-}
-
 fn encode_preview(
 	size: moq_video::Size,
 	pending: moq_video::render::readback::Pending,
@@ -1100,7 +1055,7 @@ struct Program {
 	outputs: outputs::Outputs,
 	recorder: record::Recorder,
 	gpu: Gpu,
-	collection: Collection,
+	collection: Arc<Collection>,
 	history: History,
 	sources: Sources,
 	guests: Option<guests::Guests>,
@@ -1118,13 +1073,17 @@ struct Program {
 	revision: u64,
 	live: LiveState,
 	health: HealthSnapshot,
-	source_tasks: Vec<tokio::task::JoinHandle<()>>,
+	source_tasks: tokio::task::JoinSet<()>,
+	/// Ephemeral automatic program routing. Persistent `Audio::heard` remains
+	/// producer-owned and is never rewritten by Take or Cut.
+	live_heard: BTreeSet<String>,
+	show_published: watch::Sender<Arc<ShowState>>,
+	telemetry_published: watch::Sender<Arc<TelemetrySnapshot>>,
 	scene_path: Option<PathBuf>,
 	last_requested: Option<Vec<u8>>,
 	dirty: bool,
 	output_failed: bool,
 	autosave: Option<AutosaveWorker>,
-	published: watch::Sender<Arc<StateSnapshot>>,
 	stopped: watch::Sender<bool>,
 	stop_flag: Arc<AtomicBool>,
 	shutdown: bool,
@@ -1174,7 +1133,8 @@ fn program_origin(local: &moq_net::origin::Producer) -> moq_net::origin::Consume
 impl Program {
 	fn new(
 		launch: Launch,
-		published: watch::Sender<Arc<StateSnapshot>>,
+		show_published: watch::Sender<Arc<ShowState>>,
+		telemetry_published: watch::Sender<Arc<TelemetrySnapshot>>,
 		stopped: watch::Sender<bool>,
 		stop_flag: Arc<AtomicBool>,
 		initial_saved: Option<Vec<u8>>,
@@ -1272,7 +1232,7 @@ impl Program {
 			outputs,
 			recorder,
 			gpu,
-			collection,
+			collection: Arc::new(collection),
 			history: History::new(),
 			sources,
 			guests,
@@ -1290,13 +1250,15 @@ impl Program {
 			revision: 0,
 			live: LiveState::Off,
 			health: HealthSnapshot::default(),
-			source_tasks: Vec::new(),
+			source_tasks: tokio::task::JoinSet::new(),
+			live_heard: BTreeSet::new(),
+			show_published,
+			telemetry_published,
 			scene_path,
 			last_requested: None,
 			dirty,
 			output_failed: false,
 			autosave,
-			published,
 			stopped,
 			stop_flag,
 			shutdown: false,
@@ -1334,11 +1296,11 @@ impl Program {
 		};
 		let first_visible = actor.scene_sources(first);
 		if let Some(guests) = &actor.guests {
-			actor.dirty |= guests.room.stage(&mut actor.collection, &first_visible, None);
+			let staged = guests.room.staged(&actor.collection, &first_visible, None);
+			actor.dirty |= guests::clear_heard(&mut actor.collection, &staged);
 		}
 		actor.hear_sources(BTreeSet::new(), first_visible);
-		actor.sync_sources()?;
-		actor.publish();
+		actor.changed();
 		Ok(actor)
 	}
 
@@ -1346,6 +1308,8 @@ impl Program {
 		let period = Duration::from_secs(1) / self.collection.canvas.framerate.max(1);
 		let mut interval = kio::clock::interval_at(self.start, period);
 		interval.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
+		let mut telemetry = kio::clock::interval_at(self.start.saturating_add(TELEMETRY_PERIOD), TELEMETRY_PERIOD);
+		telemetry.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
 		let mut audio_interval = kio::clock::interval_at(self.start, AUDIO_PERIOD);
 		audio_interval.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
 		while !self.shutdown && !self.stop_flag.load(Ordering::Acquire) {
@@ -1374,6 +1338,13 @@ impl Program {
 					None => self.shutdown = true,
 				},
 				tick = interval.tick() => self.frame(tick),
+				_ = telemetry.tick() => self.publish(),
+
+				Some(result) = self.source_tasks.join_next(), if !self.source_tasks.is_empty() => {
+					if let Err(error) = result {
+						tracing::error!(%error, "source driver stopped unexpectedly");
+					}
+				},
 				tick = audio_interval.tick() => {
 					self.mixer.advance_to(tick.saturating_duration_since(self.start), self.bus_rate);
 					self.encode_audio();
@@ -1407,9 +1378,7 @@ impl Program {
 		self.relay_requested = false;
 		self.guests.take();
 		self.sources.stop();
-		for task in self.source_tasks.drain(..) {
-			task.abort();
-		}
+		self.source_tasks.abort_all();
 		self.stop_video();
 		self.finish_audio();
 		self.flush_autosave();
@@ -1470,7 +1439,7 @@ impl Program {
 		self.publish();
 		if self.outputs.sending() {
 			self.live = LiveState::Live;
-			self.changed(false);
+			self.changed();
 		}
 		if self.relay_config.is_some() && self.relay.is_none() {
 			self.relay_retry = Default::default();
@@ -1481,7 +1450,7 @@ impl Program {
 		} else if self.video.is_some() {
 			if self.relay_config.is_none() || self.relay_connected {
 				self.live = LiveState::Live;
-				self.changed(false);
+				self.changed();
 			}
 		} else if !self.video_open_pending {
 			self.spawn_video_open();
@@ -1512,7 +1481,7 @@ impl Program {
 				let _ = reply.send(result.map(|store| {
 					self.outputs.store = store;
 					self.sync_outputs();
-					self.changed(false);
+					self.changed();
 					CommandResult::Snapshot(self.snapshot())
 				}));
 			}
@@ -1530,7 +1499,7 @@ impl Program {
 						if self.relay_requested && (self.relay_config.is_none() || self.relay_connected) {
 							self.live = LiveState::Live;
 						}
-						self.changed(false);
+						self.changed();
 					}
 					Err(error) => {
 						self.video_failed = true;
@@ -1575,7 +1544,7 @@ impl Program {
 						if self.video.is_some() {
 							self.live = LiveState::Live;
 							self.health.render_error = None;
-							self.changed(false);
+							self.changed();
 						} else if !self.video_open_pending {
 							self.spawn_video_open();
 						}
@@ -1767,7 +1736,7 @@ impl Program {
 			self.video_finished.clear();
 		}
 		self.live = LiveState::Off;
-		self.changed(false);
+		self.changed();
 		Ok(CommandResult::Snapshot(self.snapshot()))
 	}
 
@@ -1824,43 +1793,59 @@ impl Program {
 	fn apply(&mut self, command: Command) -> anyhow::Result<(CommandResult, bool)> {
 		let mut label = None;
 		let shutdown = matches!(command, Command::Shutdown);
+		if let Command::Take(id) | Command::Cut(Some(id)) | Command::SetOffAir(Some(id)) = &command {
+			self.collection.scene_by_id(*id).ok_or(edit::Rejected::Missing)?;
+		}
 		match command {
 			Command::Guest(action) => return self.guest_command(action).map(|result| (result, false)),
-			Command::ApplyEdit(edit, gesture) => self.commit(edit, gesture)?,
-			Command::Undo => {
-				let mut history = self.history.clone();
-				let mut collection = self.collection.clone();
-				let target = history.entries().nth(history.position().saturating_sub(1)).cloned();
-				let preserved = target
-					.as_ref()
-					.map(|edit| align_history_audio(&mut collection, edit, false))
-					.unwrap_or_default();
-				if let Some(edit) = history.undo(&mut collection)? {
-					restore_history_audio(&mut collection, &preserved);
-					self.check_guests(&collection)?;
-					self.fit_canvas(&collection)?;
-					label = Some(edit.label.clone());
-					self.history = history;
-					self.collection = collection;
-					self.adopt_collection()?;
+			Command::Edit {
+				mutation,
+				expected_revision,
+			} => {
+				if expected_revision.is_some_and(|expected| expected != self.revision) {
+					return Err(edit::Rejected::Revision.into());
+				}
+				let clear = match &mutation {
+					edit::Mutation::PatchAudio(name, patch) if patch.heard == Some(false) => Some(name.clone()),
+					_ => None,
+				};
+				let (draft, gesture) = mutation.draft(&self.collection)?;
+				if self.commit(draft, gesture, |name| clear.as_deref() == Some(name))? {
+					self.sync_sources();
+					self.changed();
 				}
 			}
-			Command::Redo => {
-				let mut history = self.history.clone();
-				let mut collection = self.collection.clone();
-				let target = history.entries().nth(history.position()).cloned();
-				let preserved = target
-					.as_ref()
-					.map(|edit| align_history_audio(&mut collection, edit, true))
-					.unwrap_or_default();
-				if let Some(edit) = history.redo(&mut collection)? {
-					restore_history_audio(&mut collection, &preserved);
-					self.check_guests(&collection)?;
-					self.fit_canvas(&collection)?;
-					label = Some(edit.label.clone());
+			Command::Undo | Command::Redo => {
+				let cursor = self.history.position();
+				let target = if matches!(command, Command::Undo) {
+					cursor.checked_sub(1)
+				} else {
+					(cursor < self.history.entries().len()).then_some(cursor + 1)
+				};
+				if let Some(target) = target {
+					label = self
+						.history
+						.entries()
+						.nth(cursor.min(target))
+						.map(|edit| edit.label.clone());
+					let mut history = self.history.clone();
+					let mut next = (*self.collection).clone();
+					let mut heard = self.live_heard.clone();
+					history.seek_routed(&mut next, &mut heard, target)?;
+					if matches!(command, Command::Undo) {
+						// An undo can remove a placement from the old program scene while
+						// the same source remains on air in another scene taken since then.
+						// Keep that independent automatic route. Redo deliberately does
+						// not do this because it reapplies the placement's route change.
+						let program = Self::drawn_sources(&next, self.compositor.program_scene());
+						heard.extend(self.live_heard.iter().filter(|name| program.contains(*name)).cloned());
+					}
+					self.prune_routes(&next, &mut heard);
+					self.adopt_collection(next)?;
 					self.history = history;
-					self.collection = collection;
-					self.adopt_collection()?;
+					self.live_heard = heard;
+					self.sync_sources();
+					self.changed();
 				}
 			}
 			Command::Take(scene) => {
@@ -1877,7 +1862,7 @@ impl Program {
 					)?;
 					self.hear_sources(before, self.scene_sources(Some(scene)));
 				}
-				self.changed(false);
+				self.changed();
 			}
 			Command::Cut(scene) => {
 				if let Some(scene) = scene {
@@ -1886,54 +1871,14 @@ impl Program {
 				let before = self.visible_sources();
 				self.compositor.cut(&self.collection, scene)?;
 				self.hear_sources(before, self.scene_sources(scene));
-				self.changed(false);
+				self.changed();
 			}
 			Command::SetOffAir(scene) => {
 				self.compositor.set_off_air(&self.collection, scene)?;
-				self.changed(false);
-			}
-			Command::SetAudio { source, audio } => {
-				let was_heard = self.collection.audio.get(&source).is_some_and(|audio| audio.heard);
-				let audio = audio.map(|mut audio| {
-					if was_heard && !audio.heard {
-						audio.muted = true;
-					}
-					audio
-				});
-				let mut draft = self.collection.draft(format!("Set audio for `{source}`"));
-				draft.set_audio(&source, audio)?;
-				self.commit(draft.finish()?, None)?;
+				self.changed();
 			}
 			Command::Play(name) => self.media(&name, true)?,
 			Command::Stop(name) => self.media(&name, false)?,
-			Command::AddTopItem(item) => {
-				let was = self.visible_sources();
-				let mut draft = self.collection.draft("Add always-on-top item");
-				draft.insert_item(&Layer::top(), self.collection.top.len(), item)?;
-				self.hear_draft(&mut draft, &was)?;
-				self.commit(draft.finish()?, None)?;
-			}
-			Command::UpdateTopItem { id, item } => {
-				let index = self
-					.collection
-					.index_of_item(LayerId::Top, id)
-					.context("top item is gone")?;
-				let was = self.visible_sources();
-				let item = Item { id, ..item };
-				let mut draft = self.collection.draft("Update always-on-top item");
-				draft.set_item(&Layer::top(), index, item)?;
-				self.hear_draft(&mut draft, &was)?;
-				self.commit(draft.finish()?, None)?;
-			}
-			Command::DeleteTopItem(id) => {
-				let index = self
-					.collection
-					.index_of_item(LayerId::Top, id)
-					.context("top item is gone")?;
-				let mut draft = self.collection.draft("Delete always-on-top item");
-				draft.remove_item(&Layer::top(), index)?;
-				self.commit(draft.finish()?, None)?;
-			}
 			Command::Panic => {
 				let mut draft = self
 					.collection
@@ -1963,13 +1908,13 @@ impl Program {
 						},
 					)?;
 				}
-				let edit = draft.finish()?;
-				if !edit.changes.is_empty() {
-					self.commit_quiet(edit, None)?;
-				}
+				let show = self.collection.clone();
+				self.commit(draft, None, |name| {
+					matches!(show.sources.get(name), Some(Source::Broadcast { .. }))
+				})?;
 				self.compositor.cut(&self.collection, None)?;
-				self.sync_sources()?;
-				self.changed(false);
+				self.sync_sources();
+				self.changed();
 			}
 			Command::PreviewFrame | Command::Thumbnail(_) => unreachable!("handled by Program::handle"),
 			Command::GoLive | Command::EndStream => unreachable!("handled by Program::handle"),
@@ -1981,11 +1926,11 @@ impl Program {
 				if self.video.is_none() && !self.video_open_pending {
 					self.spawn_video_open();
 				}
-				self.changed(false);
+				self.changed();
 			}
 			Command::Extension(ExtensionCommand::StopRecording) => {
 				self.recorder.stop();
-				self.changed(false);
+				self.changed();
 			}
 			Command::Shutdown => {
 				self.live = LiveState::Ending;
@@ -2014,82 +1959,57 @@ impl Program {
 		} else {
 			feed.stop()?;
 		}
-		self.changed(false);
+		self.changed();
 		Ok(())
 	}
 
-	fn commit(&mut self, edit: Edit, gesture: Option<u64>) -> anyhow::Result<()> {
-		if edit.changes.is_empty() {
-			return Ok(());
-		}
+	/// Validate the draft before changing either the mixer or history.
+	/// The caller publishes once, after any accompanying routing or cut.
+	fn commit(&mut self, draft: Draft, gesture: Option<u64>, silence: impl Fn(&str) -> bool) -> anyhow::Result<bool> {
+		let (next, edit) = draft.into_parts()?;
+		let mut heard = self.live_heard.clone();
+		self.prune_routes(&next, &mut heard);
+		let scene = self.compositor.program_scene();
 		let before = self.visible_sources();
-		let edit = self.with_heard_changes(edit, &before)?;
-		self.commit_quiet(edit, gesture)?;
-		self.changed(false);
-		Ok(())
-	}
-
-	fn with_heard_changes(&self, mut edit: Edit, before: &BTreeSet<String>) -> anyhow::Result<Edit> {
-		let mut candidate = self.collection.clone();
-		candidate.apply(&edit)?;
-		let layers = self
-			.compositor
-			.program_scene()
-			.into_iter()
-			.map(LayerId::Scene)
-			.chain([LayerId::Top]);
-		let after: BTreeSet<_> = candidate
-			.drawn(layers)
-			.into_iter()
-			.map(|item| item.source.clone())
+		for name in Self::drawn_sources(&next, scene) {
+			if next.sources.get(&name).is_some_and(Source::has_audio)
+				&& (!before.contains(&name) || !self.collection.sources.get(&name).is_some_and(Source::has_audio))
+			{
+				heard.insert(name);
+			}
+		}
+		heard.retain(|name| !silence(name));
+		if edit.changes.is_empty() && heard == self.live_heard {
+			return Ok(false);
+		}
+		self.adopt_collection(next)?;
+		let routes = heard
+			.symmetric_difference(&self.live_heard)
+			.map(|name| (name.clone(), heard.contains(name)))
 			.collect();
-		for name in after.difference(before) {
-			let Some(source) = candidate.sources.get(name) else {
-				continue;
-			};
-			if !source.has_audio() {
-				continue;
-			}
-			let before_audio = self.collection.audio.get(name).cloned();
-			let audio = candidate.audio.get(name).cloned().unwrap_or_default();
-			if !audio.heard {
-				let heard = Audio { heard: true, ..audio };
-				if let Some(moq_scene::Change::Audio { after, .. }) = edit
-					.changes
-					.iter_mut()
-					.find(|change| matches!(change, moq_scene::Change::Audio { name: changed, .. } if changed == name))
-				{
-					*after = Some(heard);
-				} else {
-					edit.changes.push(moq_scene::Change::Audio {
-						name: name.clone(),
-						before: before_audio,
-						after: Some(heard),
-					});
-				}
-			}
-		}
-		Ok(edit)
+		self.live_heard = heard;
+		self.history.record_routed(edit, gesture, routes);
+		Ok(true)
 	}
 
-	/// Apply an edit and synchronize the actor without publishing a partial
-	/// revision. Panic uses this to make audio, video, and the blank cut appear
-	/// in one snapshot.
-	fn commit_quiet(&mut self, edit: Edit, gesture: Option<u64>) -> anyhow::Result<()> {
-		if edit.changes.is_empty() {
-			return Ok(());
-		}
-		let mut next = self.collection.clone();
-		next.apply(&edit)?;
-		// Fit the candidate before publishing it. An invalid canvas must leave
-		// collection, history, compositor, and autosave unchanged.
+	fn prune_routes(&self, next: &Collection, heard: &mut BTreeSet<String>) {
+		// A replacement can inherit the live input on program, but never
+		// start an unrelated off-air input under a reused name.
+		let visible = Self::drawn_sources(next, self.compositor.program_scene());
+		heard.retain(|name| {
+			next.sources.get(name).is_some_and(Source::has_audio)
+				&& (visible.contains(name)
+					|| self.collection.sources.get(name) == next.sources.get(name)
+					|| !self.live_heard.contains(name))
+		});
+	}
+
+	fn adopt_collection(&mut self, next: Collection) -> anyhow::Result<()> {
 		self.check_guests(&next)?;
 		self.fit_canvas(&next)?;
-		self.collection = next;
-		self.history.record(edit, gesture);
-		self.dirty = true;
+		self.collection = Arc::new(next);
 		self.compositor.retain(&self.collection);
-		self.sync_sources()?;
+		self.dirty = true;
 		Ok(())
 	}
 
@@ -2112,24 +2032,17 @@ impl Program {
 		Ok(())
 	}
 
-	fn adopt_collection(&mut self) -> anyhow::Result<()> {
-		self.compositor.retain(&self.collection);
-		self.sync_sources()?;
-		self.dirty = true;
-		self.changed(false);
-		Ok(())
-	}
-
-	fn sync_sources(&mut self) -> anyhow::Result<()> {
-		let drivers = self.sources.sync(&self.collection);
+	fn sync_sources(&mut self) {
+		self.peak_audio_levels
+			.retain(|name, _| self.collection.sources.contains_key(name));
+		let drivers = self.sources.sync_routed(&self.collection, &self.live_heard);
 		for driver in drivers {
-			self.source_tasks.push(tokio::spawn(async move { driver.run().await }));
+			self.source_tasks.spawn(async move { driver.run().await });
 		}
 		self.sources.set_on_program(&self.visible_sources());
 		if let Some(guests) = &mut self.guests {
 			guests.sync(&self.collection, &self.sources);
 		}
-		Ok(())
 	}
 
 	fn media_playback(&self, name: &str, feed: &moq_scene::source::Feed) -> Option<PlaybackState> {
@@ -2152,40 +2065,12 @@ impl Program {
 	}
 
 	fn scene_sources(&self, scene: Option<SceneId>) -> BTreeSet<String> {
-		let layers = scene.into_iter().map(LayerId::Scene).chain([LayerId::Top]);
-		self.collection
-			.drawn(layers)
-			.into_iter()
-			.map(|item| item.source.clone())
-			.collect()
+		Self::drawn_sources(&self.collection, scene)
 	}
 
-	fn hear_draft(&self, draft: &mut moq_scene::Draft, before: &BTreeSet<String>) -> anyhow::Result<()> {
-		let layers = self
-			.compositor
-			.program_scene()
-			.into_iter()
-			.map(LayerId::Scene)
-			.chain([LayerId::Top]);
-		let after: BTreeSet<_> = draft
-			.collection()
-			.drawn(layers)
-			.into_iter()
-			.map(|item| item.source.clone())
-			.collect();
-		for name in after.difference(before) {
-			let Some(source) = draft.collection().sources.get(name) else {
-				continue;
-			};
-			if !source.has_audio() {
-				continue;
-			}
-			let audio = draft.collection().audio.get(name).cloned().unwrap_or_default();
-			if !audio.heard {
-				draft.set_audio(name, Some(Audio { heard: true, ..audio }))?;
-			}
-		}
-		Ok(())
+	fn drawn_sources(show: &Collection, scene: Option<SceneId>) -> BTreeSet<String> {
+		let layers = scene.into_iter().map(LayerId::Scene).chain([LayerId::Top]);
+		show.drawn(layers).into_iter().map(|item| item.source.clone()).collect()
 	}
 
 	fn hear_sources(&mut self, before: BTreeSet<String>, after: BTreeSet<String>) {
@@ -2196,28 +2081,14 @@ impl Program {
 			if !source.has_audio() {
 				continue;
 			}
-			let audio = self.collection.audio.get(name).cloned().unwrap_or_default();
-			if audio.heard {
-				continue;
-			}
-			let mut draft = self.collection.draft(format!("Hear `{name}` on program"));
-			if draft.set_audio(name, Some(Audio { heard: true, ..audio })).is_ok()
-				&& let Ok(edit) = draft.finish()
-				&& !edit.changes.is_empty()
-				&& self.collection.apply(&edit).is_ok()
-			{
-				self.dirty = true;
-			}
+			self.live_heard.insert(name.clone());
 		}
-		let _ = self.sync_sources();
-		self.sources.set_on_program(&after);
+		self.sync_sources();
 	}
 
-	fn changed(&mut self, sync: bool) {
-		if sync {
-			let _ = self.sync_sources();
-		}
+	fn changed(&mut self) {
 		self.revision = self.revision.wrapping_add(1);
+
 		self.publish();
 		self.flush_autosave();
 	}
@@ -2320,7 +2191,7 @@ impl Program {
 		if let Err(err) = self.compositor.render(&self.collection, &self.sources, tick) {
 			self.health.render_error = Some(err.to_string());
 			self.thumbnails.fail(&err);
-			self.publish();
+
 			return;
 		}
 		if !self.output_failed && (self.relay_config.is_none() || self.relay_connected || !self.relay_requested) {
@@ -2382,7 +2253,6 @@ impl Program {
 			self.stop_video();
 			self.video_finished.clear();
 		}
-		self.publish();
 	}
 
 	fn update_peaks(&mut self) {
@@ -2400,37 +2270,11 @@ impl Program {
 		}
 	}
 
-	fn snapshot(&self) -> Arc<StateSnapshot> {
-		self.published.borrow().clone()
+	fn snapshot(&self) -> Arc<TelemetrySnapshot> {
+		self.telemetry_published.borrow().clone()
 	}
 
 	fn publish(&mut self) {
-		let mut sources = BTreeMap::new();
-		for (name, feed) in self.sources.iter() {
-			let audio = self.collection.audio.get(name).cloned().unwrap_or_default();
-			let peak = self.peak_audio_levels.get(name).copied().unwrap_or(0.0);
-			sources.insert(
-				name.to_owned(),
-				SourceSnapshot {
-					status: feed.status(),
-					heard: audio.heard,
-					muted: audio.muted,
-					peak,
-					playback: self.media_playback(name, feed),
-					size: self.compositor.picture_size(name).or_else(|| feed.source().size()),
-				},
-			);
-		}
-		let undo = self
-			.history
-			.position()
-			.checked_sub(1)
-			.and_then(|position| self.history.entries().nth(position).map(|entry| entry.label.clone()));
-		let redo = self
-			.history
-			.entries()
-			.nth(self.history.position())
-			.map(|entry| entry.label.clone());
 		let guests = self
 			.guests
 			.as_ref()
@@ -2438,40 +2282,69 @@ impl Program {
 			.unwrap_or_default();
 		let destinations = self.outputs.snapshot();
 		let recording = self.recorder.status();
-		// Guest renewals and async connection and file transitions reach
-		// WebSocket state readers too.
+		let previous = self.show_published.borrow().clone();
+		// Asynchronous room, ingest and recording transitions also advance the show.
+		if previous.revision == self.revision
+			&& (guests != previous.guests || destinations != previous.destinations || recording != previous.recording)
 		{
-			let previous = self.published.borrow();
-			if previous.revision == self.revision
-				&& (guests != previous.guests
-					|| destinations != previous.destinations
-					|| recording != previous.recording)
-			{
-				self.revision = self.revision.wrapping_add(1);
-			}
+			self.revision = self.revision.wrapping_add(1);
 		}
-		let snapshot = Arc::new(StateSnapshot {
-			guests,
-			#[cfg(test)]
-			canvas_opens: self.video_generation,
-			#[cfg(test)]
-			destination_tracks: self.outputs.tracks(),
-			destinations,
-			recording,
-			revision: self.revision,
-			collection: Arc::new(self.collection.clone()),
-			program_scene: self.compositor.program_scene(),
-			off_air_scene: self.compositor.off_air(),
-			undo,
-			redo,
+		let changed = previous.revision != self.revision;
+		let show = if changed {
+			let label = |position| self.history.entries().nth(position).map(|entry| entry.label.clone());
+			Arc::new(ShowState {
+				revision: self.revision,
+				collection: self.collection.clone(),
+				program_scene: self.compositor.program_scene(),
+				off_air_scene: self.compositor.off_air(),
+				undo: self.history.position().checked_sub(1).and_then(label),
+				redo: label(self.history.position()),
+				guests,
+				destinations,
+				recording,
+			})
+		} else {
+			previous
+		};
+
+		let mut sources = BTreeMap::new();
+		for (name, feed) in self.sources.iter() {
+			let audio = self.collection.audio.get(name);
+			sources.insert(
+				name.to_owned(),
+				SourceSnapshot {
+					status: feed.status(),
+					heard: self.live_heard.contains(name) || audio.is_some_and(|a| a.heard),
+					muted: audio.is_some_and(|a| a.muted),
+					peak: self.peak_audio_levels.get(name).copied().unwrap_or_default(),
+					playback: self.media_playback(name, feed),
+					size: feed
+						.picture_size()
+						.or_else(|| self.compositor.picture_size(name))
+						.or_else(|| feed.source().size()),
+				},
+			);
+		}
+		// Publish the paired sample first. A show notification always has a
+		// matching (or newer) sample available, even if a slow client skips revisions.
+		self.telemetry_published.send_replace(Arc::new(TelemetrySnapshot {
+			show: show.clone(),
 			sources,
 			peak_audio_levels: self.peak_audio_levels.clone(),
 			live: self.live,
 			health: self.health.clone(),
 			video_pts: self.last_video,
 			audio_pts: self.last_audio,
-		});
-		let _ = self.published.send(snapshot);
+			#[cfg(test)]
+			canvas_opens: self.video_generation,
+			#[cfg(test)]
+			destination_tracks: self.outputs.tracks(),
+			#[cfg(test)]
+			source_tasks: self.source_tasks.len(),
+		}));
+		if changed {
+			self.show_published.send_replace(show);
+		}
 	}
 
 	fn flush_autosave(&mut self) {
@@ -2561,192 +2434,6 @@ pub(crate) mod tests {
 	}
 
 	#[test]
-	fn history_audio_alignment_handles_source_and_audio_edits() {
-		let mut collection = Collection::new();
-		let source = Source::Broadcast {
-			path: "guest/camera.hang".into(),
-		};
-		let added = Edit {
-			label: "Add guest with audio".into(),
-			changes: vec![
-				moq_scene::Change::Source {
-					name: "guest".into(),
-					before: None,
-					after: Some(source),
-				},
-				moq_scene::Change::Audio {
-					name: "guest".into(),
-					before: None,
-					after: Some(Audio {
-						heard: true,
-						..Audio::default()
-					}),
-				},
-			],
-		};
-		let mut history = History::new();
-		collection.apply(&added).unwrap();
-		history.record(added.clone(), None);
-		collection.audio.get_mut("guest").unwrap().heard = false;
-
-		let preserved = align_history_audio(&mut collection, &added, false);
-		history.undo(&mut collection).unwrap();
-		restore_history_audio(&mut collection, &preserved);
-		assert!(collection.validate().is_ok());
-		assert!(collection.sources.is_empty());
-		assert!(collection.audio.is_empty());
-
-		collection.audio.insert("guest".into(), Audio::default());
-		collection.audio.get_mut("guest").unwrap().heard = false;
-		let preserved = align_history_audio(&mut collection, &added, true);
-		history.redo(&mut collection).unwrap();
-		restore_history_audio(&mut collection, &preserved);
-		assert!(!collection.audio["guest"].heard);
-		assert!(collection.validate().is_ok());
-	}
-
-	#[test]
-	fn history_audio_alignment_removes_routed_defaults_before_redo() {
-		let mut collection = Collection::new();
-		collection.sources.insert(
-			"guest".into(),
-			Source::Broadcast {
-				path: "guest/camera.hang".into(),
-			},
-		);
-		let edit = Edit {
-			label: "Set guest gain".into(),
-			changes: vec![moq_scene::Change::Audio {
-				name: "guest".into(),
-				before: None,
-				after: Some(Audio {
-					gain: 0.5,
-					..Audio::default()
-				}),
-			}],
-		};
-		let mut history = History::new();
-		collection.apply(&edit).unwrap();
-		history.record(edit.clone(), None);
-		let preserved = align_history_audio(&mut collection, &edit, false);
-		history.undo(&mut collection).unwrap();
-		restore_history_audio(&mut collection, &preserved);
-		assert!(collection.audio.is_empty());
-		collection.audio.insert("guest".into(), Audio::default());
-		let preserved = align_history_audio(&mut collection, &edit, true);
-		history.redo(&mut collection).unwrap();
-		restore_history_audio(&mut collection, &preserved);
-		assert_eq!(collection.audio["guest"].gain, 0.5);
-		assert!(collection.validate().is_ok());
-	}
-
-	#[test]
-	fn history_audio_alignment_handles_source_deletion_with_audio() {
-		let mut collection = Collection::new();
-		collection.sources.insert(
-			"guest".into(),
-			Source::Broadcast {
-				path: "guest/camera.hang".into(),
-			},
-		);
-		collection.audio.insert(
-			"guest".into(),
-			Audio {
-				heard: true,
-				..Audio::default()
-			},
-		);
-		let edit = Edit {
-			label: "Remove guest".into(),
-			changes: vec![
-				moq_scene::Change::Audio {
-					name: "guest".into(),
-					before: collection.audio.get("guest").cloned(),
-					after: None,
-				},
-				moq_scene::Change::Source {
-					name: "guest".into(),
-					before: collection.sources.get("guest").cloned(),
-					after: None,
-				},
-			],
-		};
-		let mut history = History::new();
-		collection.apply(&edit).unwrap();
-		history.record(edit.clone(), None);
-		let preserved = align_history_audio(&mut collection, &edit, false);
-		history.undo(&mut collection).unwrap();
-		restore_history_audio(&mut collection, &preserved);
-		assert!(collection.validate().is_ok());
-		assert!(collection.sources.contains_key("guest"));
-		let preserved = align_history_audio(&mut collection, &edit, true);
-		history.redo(&mut collection).unwrap();
-		restore_history_audio(&mut collection, &preserved);
-		assert!(collection.validate().is_ok());
-		assert!(collection.sources.is_empty());
-	}
-
-	#[test]
-	fn history_audio_alignment_does_not_cancel_user_heard_edits() {
-		let mut collection = Collection::new();
-		collection.sources.insert(
-			"guest".into(),
-			Source::Broadcast {
-				path: "guest/camera.hang".into(),
-			},
-		);
-		collection.audio.insert(
-			"guest".into(),
-			Audio {
-				heard: false,
-				..Audio::default()
-			},
-		);
-		let hear_on = Edit {
-			label: "Hear guest".into(),
-			changes: vec![moq_scene::Change::Audio {
-				name: "guest".into(),
-				before: collection.audio.get("guest").cloned(),
-				after: Some(Audio {
-					heard: true,
-					..Audio::default()
-				}),
-			}],
-		};
-		let mut history = History::new();
-		collection.apply(&hear_on).unwrap();
-		history.record(hear_on.clone(), None);
-		let preserved = align_history_audio(&mut collection, &hear_on, false);
-		history.undo(&mut collection).unwrap();
-		restore_history_audio(&mut collection, &preserved);
-		assert!(!collection.audio["guest"].heard);
-
-		collection.audio.get_mut("guest").unwrap().heard = true;
-		let panic = Edit {
-			label: "Panic".into(),
-			changes: vec![moq_scene::Change::Audio {
-				name: "guest".into(),
-				before: Some(Audio {
-					heard: true,
-					..Audio::default()
-				}),
-				after: Some(Audio {
-					heard: false,
-					muted: true,
-					..Audio::default()
-				}),
-			}],
-		};
-		collection.apply(&panic).unwrap();
-		history.record(panic.clone(), None);
-		let preserved = align_history_audio(&mut collection, &panic, false);
-		history.undo(&mut collection).unwrap();
-		restore_history_audio(&mut collection, &preserved);
-		assert!(collection.audio["guest"].heard);
-		assert!(!collection.audio["guest"].muted);
-	}
-
-	#[test]
 	fn video_timestamps_are_monotone_when_capture_is_same_tick() {
 		let now = kio::clock::now();
 		let mut clock = ProgramClock::from_clock(moq_mux::Clock::new());
@@ -2773,8 +2460,8 @@ pub(crate) mod tests {
 		let engine = Engine::start(Launch::new(gpu, collection)).await.unwrap();
 		engine.take(second).await.unwrap();
 		let snapshot = engine.panic().await.unwrap();
-		assert_eq!(snapshot.program_scene, None);
-		assert!(!snapshot.collection.top[0].visible);
+		assert_eq!(snapshot.show.program_scene, None);
+		assert!(!snapshot.show.collection.top[0].visible);
 		let guest = &snapshot.sources["guest"];
 		assert!(!guest.heard);
 		assert!(guest.muted);
@@ -2790,25 +2477,167 @@ pub(crate) mod tests {
 		let gpu = Gpu::new().await.unwrap();
 		let (mut collection, first, second) = lifecycle_collection();
 		collection.top.clear();
+		collection.audio.remove("caller");
 		let engine = Engine::start(Launch::new(gpu, collection)).await.unwrap();
-		let muted = Audio {
-			heard: false,
-			muted: true,
-			..Audio::default()
-		};
 		engine
-			.dispatch(Command::SetAudio {
-				source: "guest".into(),
-				audio: Some(muted),
+			.dispatch(Command::Edit {
+				mutation: edit::Mutation::PatchAudio(
+					"guest".into(),
+					edit::AudioPatch {
+						heard: Some(false),
+						muted: Some(true),
+						..Default::default()
+					},
+				),
+				expected_revision: None,
 			})
 			.await
 			.unwrap();
+		let patch = |heard, gain| Command::Edit {
+			mutation: edit::Mutation::PatchAudio(
+				"caller".into(),
+				edit::AudioPatch {
+					heard,
+					gain,
+					..Default::default()
+				},
+			),
+			expected_revision: None,
+		};
+		engine.dispatch(patch(Some(true), None)).await.unwrap();
+		assert!(engine.snapshot().sources["caller"].heard);
+		let (_, undone) = engine.undo().await.unwrap();
+		assert!(!undone.sources["caller"].heard);
+		engine.dispatch(patch(None, Some(0.5))).await.unwrap();
 		let snapshot = engine.cut(Some(second)).await.unwrap();
 		assert!(!snapshot.sources["guest"].heard);
 		assert!(snapshot.sources["caller"].heard);
+		assert!(!snapshot.show.collection.audio["caller"].heard);
+		let (_, undone) = engine.undo().await.unwrap();
+		assert!(undone.sources["caller"].heard);
+		assert!(!undone.show.collection.audio.contains_key("caller"));
+		let (_, redone) = engine.redo().await.unwrap();
+		assert!(redone.sources["caller"].heard);
+		assert_eq!(redone.show.collection.audio["caller"].gain, 0.5);
+		assert!(engine.dispatch(patch(Some(false), None)).await.is_err());
+		let mut samples = engine.subscribe();
+		samples.changed().await.unwrap();
+		assert!(samples.borrow().sources["caller"].heard);
+		assert_eq!(samples.borrow().show.revision, redone.show.revision);
+		// The caller is already live via Cut. Undoing a later explicit Hear
+		// must leave that independent route in place.
+		engine.dispatch(patch(Some(true), None)).await.unwrap();
+		let (_, undone) = engine.undo().await.unwrap();
+		assert!(undone.sources["caller"].heard, "undo must preserve the Cut route");
 		let snapshot = engine.take(first).await.unwrap();
 		assert!(snapshot.sources["guest"].heard);
 		assert!(snapshot.sources["guest"].muted);
+		engine.shutdown().await.unwrap();
+	}
+
+	#[tokio::test]
+	#[ignore = "requires software Vulkan; run by just render-sw"]
+	async fn take_replace_silence_and_undo_preserve_live_audio() {
+		let gpu = Gpu::new().await.unwrap();
+		let (mut collection, first, second) = lifecycle_collection();
+		let fill = Rect::fill(&collection.canvas);
+		collection.top.clear();
+		collection.scenes[1].items.clear();
+		let engine = Engine::start(Launch::new(gpu, collection)).await.unwrap();
+
+		let taken = engine.take(second).await.unwrap();
+		assert!(!taken.sources["caller"].heard);
+
+		engine
+			.dispatch(Command::Edit {
+				mutation: edit::Mutation::AddItem(LayerId::Scene(second), Item::new("caller", fill)),
+				expected_revision: None,
+			})
+			.await
+			.unwrap();
+		assert!(engine.snapshot().sources["caller"].heard);
+		engine.cut(Some(first)).await.unwrap();
+		engine.cut(Some(second)).await.unwrap();
+		let (_, undone) = engine.undo().await.unwrap();
+		assert!(!undone.sources["caller"].heard);
+		assert!(undone.sources["guest"].heard, "unrelated cut route was lost");
+		let (_, redone) = engine.redo().await.unwrap();
+		assert!(redone.sources["caller"].heard);
+
+		engine
+			.dispatch(Command::Edit {
+				mutation: edit::Mutation::PutSource(
+					"caller".into(),
+					Source::Broadcast {
+						path: "caller/replaced.hang".into(),
+					},
+				),
+				expected_revision: None,
+			})
+			.await
+			.unwrap();
+		assert!(engine.snapshot().sources["caller"].heard);
+
+		engine
+			.dispatch(Command::Edit {
+				mutation: edit::Mutation::PatchAudio(
+					"caller".into(),
+					edit::AudioPatch {
+						heard: Some(false),
+						muted: Some(true),
+						..Default::default()
+					},
+				),
+				expected_revision: None,
+			})
+			.await
+			.unwrap();
+		assert!(!engine.snapshot().sources["caller"].heard);
+
+		let (_, undone) = engine.undo().await.unwrap();
+		assert!(undone.sources["caller"].heard);
+		assert!(!undone.sources["caller"].muted);
+		let (_, redone) = engine.redo().await.unwrap();
+		assert!(!redone.sources["caller"].heard);
+		assert!(redone.sources["caller"].muted);
+		engine.undo().await.unwrap();
+		engine.panic().await.unwrap();
+		let (_, undone) = engine.undo().await.unwrap();
+		assert!(undone.sources["caller"].heard);
+		assert!(undone.sources["guest"].heard);
+		engine.shutdown().await.unwrap();
+	}
+
+	#[tokio::test]
+	#[ignore = "requires software Vulkan; run by just render-sw"]
+	async fn undo_placement_preserves_route_in_another_program_scene() {
+		let gpu = Gpu::new().await.unwrap();
+		let (collection, first, second) = lifecycle_collection();
+		let fill = Rect::fill(&collection.canvas);
+		let engine = Engine::start(Launch::new(gpu, collection)).await.unwrap();
+
+		engine.take(first).await.unwrap();
+		engine
+			.dispatch(Command::Edit {
+				mutation: edit::Mutation::AddItem(LayerId::Scene(first), Item::new("caller", fill)),
+				expected_revision: None,
+			})
+			.await
+			.unwrap();
+		assert!(engine.snapshot().sources["caller"].heard);
+
+		engine.take(second).await.unwrap();
+		let (_, undone) = engine.undo().await.unwrap();
+		assert!(
+			undone.sources["caller"].heard,
+			"the route from scene B must survive undoing scene A"
+		);
+		assert!(
+			!undone.show.collection.scenes[0]
+				.items
+				.iter()
+				.any(|item| item.source == "caller")
+		);
 		engine.shutdown().await.unwrap();
 	}
 

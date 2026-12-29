@@ -9,7 +9,7 @@ compile-time, parse-time, and fail-closed contracts before headless `m0` ships.
 
 Non-goals: work already tracked by existing quests
 ([delete-desktop-deadwood](/quest/m0/delete-desktop-deadwood.md),
-[state-telemetry-and-id-edits](/quest/m0/state-telemetry-and-id-edits.md),
+state-telemetry-and-id-edits,
 [control-api-ws-rpc-and-errors](/quest/m0/control-api-ws-rpc-and-errors.md),
 [live-controller-state-machine](/quest/m0/live-controller-state-machine.md),
 [same-origin-moq-preview](/quest/m0/same-origin-moq-preview.md),
