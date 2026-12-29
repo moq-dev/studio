@@ -21,7 +21,7 @@ use std::sync::{Arc, Weak};
 
 use moq_video::render::{Conversion, Imported, Keepalive, Layout};
 
-use crate::collection::{Canvas, Crop, Filter, Rect, Rgba, Shape};
+use crate::collection::{Canvas, Crop, Filter, FilterKind, Rect, Rgba, Shape};
 use crate::compositor::FORMAT;
 
 #[cfg(test)]
@@ -164,16 +164,16 @@ impl Op {
 	/// The per-pixel filters that read nothing but the pixel, by the CSS Filter
 	/// Effects spec's equivalents; `None` for every other filter.
 	fn of(filter: &Filter) -> Option<Self> {
-		Some(match *filter {
-			Filter::Opacity { amount } => {
+		Some(match filter.0 {
+			FilterKind::Opacity { amount } => {
 				let mut rows = IDENTITY;
 				rows[3][3] = amount;
 				Self::matrix(rows, [0.0; 4])
 			}
-			Filter::Brightness { amount } => Self::linear(amount, 0.0),
-			Filter::Contrast { amount } => Self::linear(amount, 0.5 - 0.5 * amount),
-			Filter::Invert { amount } => Self::linear(1.0 - 2.0 * amount, amount),
-			Filter::Saturate { amount: s } => Self::color(
+			FilterKind::Brightness { amount } => Self::linear(amount, 0.0),
+			FilterKind::Contrast { amount } => Self::linear(amount, 0.5 - 0.5 * amount),
+			FilterKind::Invert { amount } => Self::linear(1.0 - 2.0 * amount, amount),
+			FilterKind::Saturate { amount: s } => Self::color(
 				[
 					[0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s],
 					[0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s],
@@ -181,7 +181,7 @@ impl Op {
 				],
 				0.0,
 			),
-			Filter::Grayscale { amount } => {
+			FilterKind::Grayscale { amount } => {
 				let a = 1.0 - amount;
 				Self::color(
 					[
@@ -192,7 +192,7 @@ impl Op {
 					0.0,
 				)
 			}
-			Filter::Sepia { amount } => {
+			FilterKind::Sepia { amount } => {
 				let a = 1.0 - amount;
 				Self::color(
 					[
@@ -203,7 +203,7 @@ impl Op {
 					0.0,
 				)
 			}
-			Filter::HueRotate { degrees } => {
+			FilterKind::HueRotate { degrees } => {
 				let (sin, cos) = degrees.to_radians().sin_cos();
 				Self::color(
 					[
@@ -226,7 +226,7 @@ impl Op {
 					0.0,
 				)
 			}
-			Filter::ChromaKey {
+			FilterKind::ChromaKey {
 				color,
 				similarity,
 				smoothness,
@@ -242,7 +242,7 @@ impl Op {
 					..Default::default()
 				}
 			}
-			Filter::Blur { .. } | Filter::DropShadow { .. } => return None,
+			FilterKind::Blur { .. } | FilterKind::DropShadow { .. } => return None,
 		})
 	}
 }
@@ -421,9 +421,9 @@ enum Stage {
 impl Stage {
 	/// `None` for a filter that leaves the picture as it is.
 	fn of(filter: &Filter) -> Option<Self> {
-		match *filter {
-			Filter::Blur { radius } => (radius > 0.0).then_some(Self::Blur(radius.min(MAX_RADIUS))),
-			Filter::DropShadow { x, y, blur, color } => (color.0[3] != 0).then_some(Self::Shadow {
+		match filter.0 {
+			FilterKind::Blur { radius } => (radius > 0.0).then_some(Self::Blur(radius.min(MAX_RADIUS))),
+			FilterKind::DropShadow { x, y, blur, color } => (color.0[3] != 0).then_some(Self::Shadow {
 				x,
 				y,
 				blur: blur.min(MAX_RADIUS),
@@ -1147,7 +1147,7 @@ impl Effects {
 		}
 		let mut segment = Segment::default();
 		if opacity < 1.0 {
-			segment.push(Op::of(&Filter::Opacity { amount: opacity }).expect("per pixel"));
+			segment.push(Op::of(&Filter::opacity(opacity).expect("per pixel")).expect("per pixel"));
 		}
 		Some(Prepared {
 			shadow: None,
@@ -1201,8 +1201,8 @@ impl Effects {
 			let back = |texel: f64| (texel * pixels / texels) as f32;
 			(last - first, back(first), back(last))
 		};
-		let (width, x0, x1) = axis(area.x0, area.x1, size.0, frame.canvas.width);
-		let (height, y0, y1) = axis(area.y0, area.y1, size.1, frame.canvas.height);
+		let (width, x0, x1) = axis(area.x0, area.x1, size.0, frame.canvas.width());
+		let (height, y0, y1) = axis(area.y0, area.y1, size.1, frame.canvas.height());
 		let most = |side: u32| f64::from((side * 2).min(self.limit));
 		let scale = 1f64.min(most(size.0) / width).min(most(size.1) / height);
 		let texels = |length: f64| ((length * scale).ceil() as u32).max(1);

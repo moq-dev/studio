@@ -182,8 +182,8 @@ impl Program {
 pub(super) fn clear_heard(collection: &mut Arc<Collection>, names: &BTreeSet<String>) -> bool {
 	let mut changed = false;
 	for name in names {
-		if collection.audio.get(name).is_some_and(|a| a.heard) {
-			Arc::make_mut(collection).audio.get_mut(name).unwrap().heard = false;
+		if collection.audio.get(name).is_some_and(|a| a.heard()) {
+			Arc::make_mut(collection).audio.get_mut(name).unwrap().set_heard(false);
 			changed = true;
 		}
 	}

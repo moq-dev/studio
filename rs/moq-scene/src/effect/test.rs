@@ -12,20 +12,20 @@ const HD: Canvas = Canvas {
 const INK: Rgba = Rgba([0, 0, 0, 128]);
 
 fn blur(radius: f32) -> Filter {
-	Filter::Blur { radius }
+	Filter::raw(crate::FilterKind::Blur { radius })
 }
 
 fn shadow(blur: f32) -> Filter {
-	Filter::DropShadow {
+	Filter::raw(crate::FilterKind::DropShadow {
 		x: 8.0,
 		y: 8.0,
 		blur,
 		color: INK,
-	}
+	})
 }
 
 fn opacity(amount: f32) -> Filter {
-	Filter::Opacity { amount }
+	Filter::raw(crate::FilterKind::Opacity { amount })
 }
 
 /// Where a layer is, and its filters.
@@ -159,7 +159,7 @@ fn a_thumbnail_rasters_at_its_own_size() {
 	}
 
 	let mut bench = Bench::new();
-	bench.render(&[(uhd, (uhd.width, uhd.height), vec![(inside, filters)])]);
+	bench.render(&[(uhd, (uhd.width(), uhd.height()), vec![(inside, filters)])]);
 	let whole = bench.bytes();
 	assert!(small * 50 < whole, "{small} bytes against {whole} at full size");
 }
@@ -173,7 +173,7 @@ fn layers_share_the_rasters_between_their_passes() {
 		let at = |index: usize| (rect(20.0 * index as f32 + 100.0, 200.0, 640.0, 360.0), filters.clone());
 		(0..LAYERS).map(at).collect()
 	};
-	let size = (HD.width, HD.height);
+	let size = (HD.width(), HD.height());
 	// The passes each layer takes, and the most rasters they need between them.
 	for (filters, passes, between) in [
 		(vec![blur(3.0)], 3, 1),
@@ -207,7 +207,7 @@ fn reusing_either_raster_invalidates_a_cached_draw() {
 		let mut bench = Bench::new();
 		let picture = bench.picture((640, 360));
 		let mut frame = bench.effects.frame();
-		frame.target(&bench.picture((HD.width, HD.height)), HD, wgpu::Color::BLACK);
+		frame.target(&bench.picture((HD.width(), HD.height())), HD, wgpu::Color::BLACK);
 		let filters = [blur(1.0), shadow(0.0)];
 		let item = Item {
 			picture: &picture,
@@ -239,7 +239,7 @@ fn a_resized_layer_keeps_its_rasters() {
 	let mut bench = Bench::new();
 	let mut render = |width: f32| {
 		let layer = (rect(100.0, 100.0, width, 400.0), vec![shadow(2.0)]);
-		bench.render(&[(HD, (HD.width, HD.height), vec![layer])]);
+		bench.render(&[(HD, (HD.width(), HD.height()), vec![layer])]);
 		let mut leases: Vec<_> = bench
 			.effects
 			.pool
@@ -255,7 +255,7 @@ fn a_resized_layer_keeps_its_rasters() {
 		assert_eq!(render(600.0 + step as f32), first, "{step} wider");
 	}
 	for _ in 0..=super::RASTER_IDLE_FRAMES {
-		bench.render(&[(HD, (HD.width, HD.height), vec![])]);
+		bench.render(&[(HD, (HD.width(), HD.height()), vec![])]);
 	}
 	assert!(bench.effects.pool.is_empty());
 }
@@ -268,16 +268,16 @@ fn a_shadow_rasters_only_alpha() {
 	let layer = rect(100.0, 100.0, 640.0, 360.0);
 	let formats = |filters: Vec<Filter>| -> Vec<_> {
 		let mut bench = Bench::new();
-		let drawn = bench.render(&[(HD, (HD.width, HD.height), vec![(layer, filters)])]);
+		let drawn = bench.render(&[(HD, (HD.width(), HD.height()), vec![(layer, filters)])]);
 		drawn.into_iter().map(|(_, format)| format).collect()
 	};
 	assert_eq!(formats(vec![shadow(0.0)]), [SHAPE]);
-	let invisible = Filter::DropShadow {
+	let invisible = Filter::raw(crate::FilterKind::DropShadow {
 		x: 5.0,
 		y: 5.0,
 		blur: f32::MAX,
 		color: Rgba([255, 0, 0, 0]),
-	};
+	});
 	assert!(formats(vec![invisible.clone()]).is_empty());
 	assert_eq!(formats(vec![shadow(3.0), invisible]), [SHAPE; 3]);
 	assert_eq!(formats(vec![shadow(3.0)]), [SHAPE; 3]);
@@ -301,20 +301,20 @@ fn folded_filters_match_running_each() {
 	let mut filters = Vec::new();
 	for amount in [0.0, 0.3, 1.0] {
 		filters.extend([
-			Filter::Opacity { amount },
-			Filter::Grayscale { amount },
-			Filter::Sepia { amount },
-			Filter::Invert { amount },
+			Filter::raw(crate::FilterKind::Opacity { amount }),
+			Filter::raw(crate::FilterKind::Grayscale { amount }),
+			Filter::raw(crate::FilterKind::Sepia { amount }),
+			Filter::raw(crate::FilterKind::Invert { amount }),
 		]);
 	}
 	for amount in [0.4, 1.7] {
 		filters.extend([
-			Filter::Brightness { amount },
-			Filter::Contrast { amount },
-			Filter::Saturate { amount },
+			Filter::raw(crate::FilterKind::Brightness { amount }),
+			Filter::raw(crate::FilterKind::Contrast { amount }),
+			Filter::raw(crate::FilterKind::Saturate { amount }),
 		]);
 	}
-	filters.push(Filter::HueRotate { degrees: 70.0 });
+	filters.push(Filter::raw(crate::FilterKind::HueRotate { degrees: 70.0 }));
 	let ops: Vec<Op> = filters.iter().map(|filter| Op::of(filter).unwrap()).collect();
 	let levels = [0.0, 0.35, 1.0];
 	let colors: Vec<[f32; 4]> = (0..81)
@@ -357,15 +357,15 @@ fn only_filters_that_never_clamp_fold() {
 		segment.ops.len()
 	};
 	let half = opacity(0.5);
-	let gray = Filter::Grayscale { amount: 1.0 };
-	let invert = Filter::Invert { amount: 1.0 };
+	let gray = Filter::raw(crate::FilterKind::Grayscale { amount: 1.0 });
+	let invert = Filter::raw(crate::FilterKind::Invert { amount: 1.0 });
 	assert_eq!(count(&[half.clone(), gray, invert, half.clone()]), 1);
 	for clamps in [
-		Filter::Brightness { amount: 1.5 },
-		Filter::Contrast { amount: 1.5 },
-		Filter::Saturate { amount: 1.5 },
-		Filter::HueRotate { degrees: 90.0 },
-		Filter::Sepia { amount: 1.0 },
+		Filter::raw(crate::FilterKind::Brightness { amount: 1.5 }),
+		Filter::raw(crate::FilterKind::Contrast { amount: 1.5 }),
+		Filter::raw(crate::FilterKind::Saturate { amount: 1.5 }),
+		Filter::raw(crate::FilterKind::HueRotate { degrees: 90.0 }),
+		Filter::raw(crate::FilterKind::Sepia { amount: 1.0 }),
 	] {
 		assert_eq!(count(&[clamps.clone(), half.clone()]), 2, "{clamps:?} first");
 		assert_eq!(count(&[half.clone(), clamps.clone()]), 1, "{clamps:?} last");

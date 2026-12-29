@@ -1273,8 +1273,8 @@ impl Program {
 		let first = collection
 			.scenes
 			.iter()
-			.find(|scene| collection.takes(scene.id).is_ok())
-			.map(|scene| scene.id);
+			.find(|scene| collection.takes(scene.id()).is_ok())
+			.map(|scene| scene.id());
 		compositor.cut(&collection, first)?;
 		collection.validate()?;
 		let autosave = scene_path
@@ -1370,7 +1370,7 @@ impl Program {
 	}
 
 	async fn run(mut self, mut receiver: mpsc::Receiver<Envelope>) {
-		let period = Duration::from_secs(1) / self.collection.canvas.framerate.max(1);
+		let period = Duration::from_secs(1) / self.collection.canvas.framerate_value().max(1);
 		let mut interval = kio::clock::interval_at(self.start, period);
 		interval.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
 		let mut telemetry = kio::clock::interval_at(self.start.saturating_add(TELEMETRY_PERIOD), TELEMETRY_PERIOD);
@@ -1392,10 +1392,10 @@ impl Program {
 						let old_canvas = self.collection.canvas;
 						self.handle(envelope).await;
 						let new_canvas = self.collection.canvas;
-						if old_canvas.framerate != new_canvas.framerate {
+						if old_canvas.framerate_value() != new_canvas.framerate_value() {
 							interval = kio::clock::interval_at(
 								kio::clock::now(),
-								Duration::from_secs(1) / new_canvas.framerate.max(1),
+								Duration::from_secs(1) / new_canvas.framerate_value().max(1),
 							);
 							interval.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
 						}
@@ -1889,7 +1889,7 @@ impl Program {
 			.unwrap_or_else(|| self.compositor.program())
 			.clone();
 		let canvas = self.compositor.preview_canvas().unwrap_or(self.collection.canvas);
-		let size = moq_video::Size::new(canvas.width, canvas.height);
+		let size = moq_video::Size::new(canvas.width(), canvas.height());
 		let pending = self
 			.readback(&texture)?
 			.context("no preview readback buffer available")?;
@@ -2017,27 +2017,15 @@ impl Program {
 				for (name, source) in &self.collection.sources {
 					if matches!(source, Source::Broadcast { .. }) {
 						let audio = self.collection.audio.get(name).cloned().unwrap_or_default();
-						if !audio.muted || audio.heard {
-							draft.set_audio(
-								name,
-								Some(Audio {
-									heard: false,
-									muted: true,
-									..audio
-								}),
-							)?;
+						if !audio.muted() || audio.heard() {
+							draft.set_audio(name, Some(audio.with_heard(false).with_muted(true)))?;
 						}
 					}
 				}
 				for (index, item) in self.collection.top.iter().enumerate() {
-					draft.set_item(
-						&Layer::top(),
-						index,
-						Item {
-							visible: false,
-							..item.clone()
-						},
-					)?;
+					let mut hidden = item.clone();
+					hidden.visible = false;
+					draft.set_item(&Layer::top(), index, hidden)?;
 				}
 				let show = self.collection.clone();
 				self.commit(draft, None, |name| {
@@ -2366,7 +2354,7 @@ impl Program {
 			if let Some(video) = &mut self.video {
 				video.send(&mut tick, self.recorder.active());
 			}
-			self.outputs.frame(&mut tick, self.collection.canvas.framerate);
+			self.outputs.frame(&mut tick, self.collection.canvas.framerate_value());
 		}
 		let video_failed = self.video.as_ref().and_then(VideoOutput::failure);
 		let mut encoded = 0u64;
@@ -2465,8 +2453,8 @@ impl Program {
 				name.to_owned(),
 				SourceSnapshot {
 					status: feed.status(),
-					heard: self.live_heard.contains(name) || audio.is_some_and(|a| a.heard),
-					muted: audio.is_some_and(|a| a.muted),
+					heard: self.live_heard.contains(name) || audio.is_some_and(|a| a.heard()),
+					muted: audio.is_some_and(|a| a.muted()),
 					peak: self.peak_audio_levels.get(name).copied().unwrap_or_default(),
 					playback: self.media_playback(name, feed),
 					size: feed
@@ -2544,40 +2532,33 @@ pub(crate) mod tests {
 	use super::*;
 	#[cfg(feature = "openh264")]
 	use moq_mux::catalog::Stream;
-	use moq_scene::{Rect, Scene, Transition};
+	use moq_scene::{Canvas, Rect, Scene, Transition};
 
 	pub(crate) fn lifecycle_collection() -> (Collection, SceneId, SceneId) {
 		let mut collection = Collection::new();
-		collection.canvas.width = 64;
-		collection.canvas.height = 64;
-		collection.transition = Transition::Fade {
-			duration: Duration::from_secs(10),
-		};
+		collection.canvas = Canvas::new(64, 64, collection.canvas.framerate_value()).unwrap();
+		collection.transition = Transition::fade(Duration::from_secs(10)).unwrap();
 		collection.sources.insert(
 			"guest".into(),
 			Source::Broadcast {
-				path: "guest/camera.hang".into(),
+				path: "guest/camera.hang".parse().unwrap(),
 			},
 		);
 		collection.sources.insert(
 			"caller".into(),
 			Source::Broadcast {
-				path: "caller/camera.hang".into(),
+				path: "caller/camera.hang".parse().unwrap(),
 			},
 		);
 		collection.audio.insert("guest".into(), Audio::default());
 		collection.audio.insert("caller".into(), Audio::default());
 		let fill = Rect::fill(&collection.canvas);
-		let first = Scene {
-			items: vec![Item::new("guest", fill)],
-			..Scene::new("A")
-		};
-		let second = Scene {
-			items: vec![Item::new("caller", fill)],
-			..Scene::new("B")
-		};
-		let first_id = first.id;
-		let second_id = second.id;
+		let mut first = Scene::new("A");
+		first.items = vec![Item::new("guest", fill)];
+		let mut second = Scene::new("B");
+		second.items = vec![Item::new("caller", fill)];
+		let first_id = first.id();
+		let second_id = second.id();
 		collection.scenes = vec![first, second];
 		collection.top.push(Item::new("guest", fill));
 		collection.validate().unwrap();
@@ -2663,13 +2644,13 @@ pub(crate) mod tests {
 		let snapshot = engine.cut(Some(second)).await.unwrap();
 		assert!(!snapshot.sources["guest"].heard);
 		assert!(snapshot.sources["caller"].heard);
-		assert!(!snapshot.show.collection.audio["caller"].heard);
+		assert!(!snapshot.show.collection.audio["caller"].heard());
 		let (_, undone) = engine.undo().await.unwrap();
 		assert!(undone.sources["caller"].heard);
 		assert!(!undone.show.collection.audio.contains_key("caller"));
 		let (_, redone) = engine.redo().await.unwrap();
 		assert!(redone.sources["caller"].heard);
-		assert_eq!(redone.show.collection.audio["caller"].gain, 0.5);
+		assert_eq!(redone.show.collection.audio["caller"].gain(), 0.5);
 		assert!(engine.dispatch(patch(Some(false), None)).await.is_err());
 		let mut samples = engine.subscribe();
 		samples.changed().await.unwrap();
@@ -2720,7 +2701,7 @@ pub(crate) mod tests {
 				mutation: edit::Mutation::PutSource(
 					"caller".into(),
 					Source::Broadcast {
-						path: "caller/replaced.hang".into(),
+						path: "caller/replaced.hang".parse().unwrap(),
 					},
 				),
 				expected_revision: None,

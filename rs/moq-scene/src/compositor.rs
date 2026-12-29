@@ -151,7 +151,7 @@ impl Program {
 				device,
 				effects,
 				canvas,
-				(canvas.width, canvas.height),
+				(canvas.width(), canvas.height()),
 				"moq-scene program",
 				crate::scale::view_formats(device),
 			),
@@ -170,7 +170,7 @@ impl Program {
 		if self.incoming.is_none() {
 			self.incoming = Some(take_transient(pool, device, effects, self.canvas, "moq-scene incoming"));
 		}
-		if matches!(transition, Transition::Slide { .. }) && self.outgoing.is_none() {
+		if transition.is_slide() && self.outgoing.is_none() {
 			self.outgoing = Some(take_transient(pool, device, effects, self.canvas, "moq-scene outgoing"));
 		}
 	}
@@ -630,7 +630,7 @@ impl Compositor {
 			}
 			self.view.program.release_transient(&mut self.transient);
 		}
-		let framerate = self.view.program.canvas.framerate;
+		let framerate = self.view.program.canvas.framerate_value();
 		for thumb in self.thumbnails.values_mut() {
 			let period = u64::from((framerate / thumb.detail.rate.max(1)).max(1));
 			thumb.due = !thumb.drawn || (self.renders + thumb.phase).is_multiple_of(period);
@@ -699,7 +699,7 @@ impl Compositor {
 				.top
 				.iter()
 				.chain(collection.scenes.iter().flat_map(|scene| scene.items.iter()))
-				.find(|item| item.id == key.item);
+				.find(|item| item.id() == key.item);
 			item.and_then(|item| self.layers.get(&item.source))
 				.is_some_and(|layer| layer.content_gen == key.source_gen)
 		});
@@ -920,7 +920,7 @@ impl Compositor {
 				Shows::Scene(_) | Shows::OffAir | Shows::Program => Some(program),
 				Shows::Source(source) => {
 					let size = match collection.nested(source) {
-						Some(_) => Some((program.width, program.height)),
+						Some(_) => Some((program.width(), program.height())),
 						None => {
 							let layer = self.layers.get(source);
 							let picture = layer.and_then(|layer| layer.picture.as_ref());
@@ -1037,7 +1037,7 @@ impl Compositor {
 			.map(LayerId::Scene)
 			.chain(with_top.then_some(LayerId::Top));
 		for item in collection.drawn(roots) {
-			shown.insert(item.id);
+			shown.insert(item.id());
 		}
 	}
 }
@@ -1235,21 +1235,25 @@ fn resize(target: &mut Target, device: &wgpu::Device, effects: &Effects, canvas:
 /// The pixels of a thumbnail of `canvas`: its shape, at most `side` a side,
 /// and never larger than the canvas.
 fn thumbnail_size(canvas: Canvas, side: u32) -> (u32, u32) {
-	let scale = (side as f32 / canvas.width.max(canvas.height) as f32).min(1.0);
+	let scale = (side as f32 / canvas.width().max(canvas.height()) as f32).min(1.0);
 	let side = |length: u32| ((length as f32 * scale).round() as u32).max(1);
-	(side(canvas.width), side(canvas.height))
+	(side(canvas.width()), side(canvas.height()))
 }
 
 /// The canvas a picture of `size` shows through `crop`, a pixel of it to a
 /// pixel of the canvas, so a filter reaches as far as in a scene showing it
 /// whole.
 fn cropped(size: (u32, u32), crop: Crop, framerate: u32) -> Canvas {
-	let side = |length: u32, shown: f32| ((length as f32 * shown).round() as u32).max(1);
-	Canvas {
-		width: side(size.0, 1.0 - crop.left - crop.right),
-		height: side(size.1, 1.0 - crop.top - crop.bottom),
+	let side = |length: u32, shown: f32| {
+		let pixels = ((length as f32 * shown).round() as u32).max(2);
+		pixels.saturating_add(1) & !1
+	};
+	Canvas::new(
+		side(size.0, 1.0 - crop.left - crop.right),
+		side(size.1, 1.0 - crop.top - crop.bottom),
 		framerate,
-	}
+	)
+	.expect("a cropped validated canvas remains valid")
 }
 
 /// A texture the size of `canvas` for each scene `nesting` draws. Reuse
@@ -1301,10 +1305,11 @@ fn shifted(rect: Rect, x: f32, y: f32) -> Rect {
 fn fits(device: &wgpu::Device, canvas: Canvas) -> Result<(), Error> {
 	canvas.validate()?;
 	let limit = device.limits().max_texture_dimension_2d;
-	if canvas.width > limit || canvas.height > limit {
+	if canvas.width() > limit || canvas.height() > limit {
 		return Err(Error::Invalid(format!(
 			"canvas {}x{} exceeds this GPU's {limit}px texture limit",
-			canvas.width, canvas.height
+			canvas.width(),
+			canvas.height()
 		)));
 	}
 	Ok(())
@@ -1389,7 +1394,7 @@ impl Nesting {
 			let Some(found) = nested.and_then(|scene| collection.scene(scene)) else {
 				continue;
 			};
-			let scene = found.id;
+			let scene = found.id();
 			match walked.get(&scene) {
 				Some(Some(index)) => {
 					self.drawn.insert(scene, *index);
@@ -1498,38 +1503,35 @@ impl Draw<'_> {
 				let incoming = output.incoming.as_ref().expect("transition targets allocated");
 				let outgoing = output.outgoing.as_ref();
 				let canvas = Rect::fill(&self.size);
-				match &switch.transition {
-					Transition::Fade { .. } => {
-						self.whole(incoming, to);
-						self.target(&output.program);
-						self.scene(from);
-						self.picture(incoming, canvas, canvas, progress);
-					}
-					// Uncovered where a slide would have moved it in.
-					Transition::Wipe { direction, .. } => {
-						self.whole(incoming, to);
-						self.target(&output.program);
-						self.scene(from);
-						let (x, y) = offset(*direction, progress, &canvas);
-						let (dx, dy) = offset(*direction, 1.0, &canvas);
-						let uncovered = shifted(canvas, x - dx, y - dy);
-						self.picture(incoming, canvas, uncovered, 1.0);
-					}
-					Transition::Slide { direction, .. } => {
-						self.whole(incoming, to);
-						self.whole(outgoing.expect("slide outgoing target"), from);
-						self.target(&output.program);
-						let (x, y) = offset(*direction, progress, &canvas);
-						let (dx, dy) = offset(*direction, 1.0, &canvas);
-						self.picture(
-							outgoing.expect("slide outgoing target"),
-							shifted(canvas, x, y),
-							canvas,
-							1.0,
-						);
-						let entering = shifted(canvas, x - dx, y - dy);
-						self.picture(incoming, entering, canvas, 1.0);
-					}
+				if switch.transition.is_wipe() {
+					let direction = switch.transition.direction().expect("a wipe has a direction");
+					self.whole(incoming, to);
+					self.target(&output.program);
+					self.scene(from);
+					let (x, y) = offset(direction, progress, &canvas);
+					let (dx, dy) = offset(direction, 1.0, &canvas);
+					let uncovered = shifted(canvas, x - dx, y - dy);
+					self.picture(incoming, canvas, uncovered, 1.0);
+				} else if switch.transition.is_slide() {
+					let direction = switch.transition.direction().expect("a slide has a direction");
+					self.whole(incoming, to);
+					self.whole(outgoing.expect("slide outgoing target"), from);
+					self.target(&output.program);
+					let (x, y) = offset(direction, progress, &canvas);
+					let (dx, dy) = offset(direction, 1.0, &canvas);
+					self.picture(
+						outgoing.expect("slide outgoing target"),
+						shifted(canvas, x, y),
+						canvas,
+						1.0,
+					);
+					let entering = shifted(canvas, x - dx, y - dy);
+					self.picture(incoming, entering, canvas, 1.0);
+				} else {
+					self.whole(incoming, to);
+					self.target(&output.program);
+					self.scene(from);
+					self.picture(incoming, canvas, canvas, progress);
 				}
 			}
 			None => {
@@ -1577,12 +1579,12 @@ impl Draw<'_> {
 			});
 		let items = self.collection.items_by_id(layer).unwrap_or_default();
 		for item in items.iter().filter(|item| item.visible) {
-			let prepared = self.prepared.remove(&item.id).unwrap_or_else(|| self.prepare(item));
+			let prepared = self.prepared.remove(&item.id()).unwrap_or_else(|| self.prepare(item));
 			if let Some(prepared) = &prepared {
 				self.effects.draw(self.frame, prepared);
 			}
 			if again {
-				self.prepared.insert(item.id, prepared);
+				self.prepared.insert(item.id(), prepared);
 			}
 		}
 	}
@@ -1618,11 +1620,11 @@ impl Draw<'_> {
 			.unwrap_or(self.generation);
 		let placement = item.rect;
 		let key = PreparedKey {
-			item: item.id,
+			item: item.id(),
 			layout_gen: self.layout_gen,
 			source_gen,
-			width: self.size.width,
-			height: self.size.height,
+			width: self.size.width(),
+			height: self.size.height(),
 		};
 		if !self.thumbnail {
 			if let Some(prepared) = self.prepared_cache.get(&key).and_then(effect::Cached::get) {
@@ -1736,7 +1738,7 @@ fn upload(
 impl Target {
 	/// A target of `canvas`'s size, labeled `label`.
 	fn new(device: &wgpu::Device, effects: &Effects, canvas: Canvas, label: &str) -> Self {
-		Self::sized(device, effects, canvas, (canvas.width, canvas.height), label, &[])
+		Self::sized(device, effects, canvas, (canvas.width(), canvas.height()), label, &[])
 	}
 
 	/// A target drawing `canvas` into `size` pixels, labeled `label`.
@@ -1789,9 +1791,9 @@ mod tests {
 	use crate::source::test::{context, local, start};
 
 	/// A fade over a second.
-	const FADE: Transition = Transition::Fade {
-		duration: Duration::from_secs(1),
-	};
+	fn fade() -> Transition {
+		Transition::fade(Duration::from_secs(1)).unwrap()
+	}
 
 	const RED: [u8; 4] = [255, 0, 0, 255];
 	const BLUE: [u8; 4] = [0, 0, 255, 255];
@@ -1814,11 +1816,7 @@ mod tests {
 	/// the canvas, blue over its top-right quarter) and "blue" (blue filling it).
 	fn collection() -> Collection {
 		let mut collection = Collection::new();
-		collection.canvas = Canvas {
-			width: 8,
-			height: 8,
-			framerate: 30,
-		};
+		collection.canvas = Canvas::new(8, 8, 30).unwrap();
 		collection
 			.sources
 			.insert("red".into(), Source::Color { color: Rgba(RED) });
@@ -1845,6 +1843,16 @@ mod tests {
 		];
 		collection.validate().unwrap();
 		collection
+	}
+
+	#[test]
+	fn cropped_thumbnail_dimensions_are_even() {
+		let odd = cropped((1, 1), Crop::default(), 30);
+		assert_eq!((odd.width(), odd.height()), (2, 2));
+
+		let crop = Crop::new(0.01, 0.0, 0.0, 0.0).unwrap();
+		let odd = cropped((1920, 1080), crop, 30);
+		assert_eq!((odd.width(), odd.height()), (1902, 1080));
 	}
 
 	/// Mix the bus sample-exact on the clock from `start`, as the program's
@@ -2071,7 +2079,7 @@ mod tests {
 			studio.off_air_scene("red");
 			studio.cut();
 			studio.off_air_scene("blue");
-			studio.transition(FADE, start);
+			studio.transition(fade(), start);
 			assert_eq!(studio.compositor.program_scene(), Some(studio.scene("blue")));
 
 			studio.render(start.saturating_add(Duration::from_millis(500)));
@@ -2103,7 +2111,10 @@ mod tests {
 		local(async {
 			let mut collection = collection();
 			collection.scenes[0].items.push(Item {
-				filters: vec![Filter::Opacity { amount: 0.5 }, Filter::Opacity { amount: 0.5 }],
+				filters: vec![
+					Filter::raw(crate::FilterKind::Opacity { amount: 0.5 }),
+					Filter::raw(crate::FilterKind::Opacity { amount: 0.5 }),
+				],
 				..Item::new("blue", CORNER)
 			});
 			collection.validate().unwrap();
@@ -2136,7 +2147,7 @@ mod tests {
 			assert_eq!(pixel(&studio.program(), 1, 6), BLUE);
 
 			studio.off_air_scene("blue");
-			studio.transition(FADE, start);
+			studio.transition(fade(), start);
 			studio.render(start.saturating_add(Duration::from_millis(500)));
 			let program = studio.program();
 			let actual = pixel(&program, 1, 1);
@@ -2159,7 +2170,7 @@ mod tests {
 			assert_eq!(pixel(&studio.program(), 1, 1), BLACK);
 
 			studio.off_air_scene("blue");
-			studio.transition(FADE, start);
+			studio.transition(fade(), start);
 			studio.render(start.saturating_add(Duration::from_millis(500)));
 			studio.off_air_scene("red");
 			studio.cut();
@@ -2192,7 +2203,7 @@ mod tests {
 			assert!(
 				studio
 					.compositor
-					.transition(&studio.collection, Some(missing), FADE, Instant::now())
+					.transition(&studio.collection, Some(missing), fade(), Instant::now())
 					.is_err()
 			);
 			assert_eq!(studio.compositor.off_air(), Some(blue));
@@ -2256,14 +2267,16 @@ mod tests {
 	async fn unchanged_frames_skip_effect_and_target_passes() {
 		local(async {
 			let mut collection = collection();
-			collection.scenes[0].items[0].filters.push(Filter::Blur { radius: 2.0 });
+			collection.scenes[0].items[0]
+				.filters
+				.push(Filter::raw(crate::FilterKind::Blur { radius: 2.0 }));
 			collection.validate().unwrap();
 			let mut studio = Studio::new(collection).await;
 			studio.off_air_scene("red");
 			studio.cut();
 			let thumbnail = Thumbnail::Scene(studio.scene("blue"));
 			let detail = Detail {
-				rate: studio.collection.canvas.framerate,
+				rate: studio.collection.canvas.framerate_value(),
 				..Detail::default()
 			};
 			studio.compositor.set_thumbnails([(thumbnail.clone(), detail)]);
@@ -2309,24 +2322,15 @@ mod tests {
 			let duration = Duration::from_secs(1);
 			for (transition, expected) in [
 				(
-					Transition::Slide {
-						duration,
-						direction: Direction::Left,
-					},
+					Transition::slide(duration, Direction::Left).unwrap(),
 					[BLUE, RED, GREEN, GREEN],
 				),
 				(
-					Transition::Wipe {
-						duration,
-						direction: Direction::Left,
-					},
+					Transition::wipe(duration, Direction::Left).unwrap(),
 					[RED, RED, BLACK, BLACK],
 				),
 				(
-					Transition::Wipe {
-						duration,
-						direction: Direction::Down,
-					},
+					Transition::wipe(duration, Direction::Down).unwrap(),
 					[GREEN, RED, BLACK, RED],
 				),
 			] {
@@ -2362,7 +2366,7 @@ mod tests {
 			studio.collection.sources.insert(
 				"blue".into(),
 				Source::Broadcast {
-					path: "room/offline".into(),
+					path: "room/offline".parse().unwrap(),
 				},
 			);
 			let drivers = studio.sources.sync(&studio.collection);
@@ -2436,16 +2440,43 @@ mod tests {
 	#[ignore = "needs a Vulkan device; run by just render-sw"]
 	async fn color_filters_follow_css() {
 		let cases = [
-			(vec![Filter::Grayscale { amount: 1.0 }], [118, 118, 118]),
-			(vec![Filter::Sepia { amount: 1.0 }], [165, 147, 114]),
-			(vec![Filter::Invert { amount: 1.0 }], [55, 155, 205]),
-			(vec![Filter::Brightness { amount: 0.5 }], [100, 50, 25]),
-			(vec![Filter::Contrast { amount: 0.0 }], [128, 128, 128]),
-			(vec![Filter::Saturate { amount: 0.0 }], [118, 118, 118]),
-			(vec![Filter::HueRotate { degrees: 180.0 }], [35, 135, 185]),
-			(vec![Filter::Opacity { amount: 0.5 }], [100, 50, 25]),
 			(
-				vec![Filter::Brightness { amount: 2.0 }, Filter::Brightness { amount: 0.5 }],
+				vec![Filter::raw(crate::FilterKind::Grayscale { amount: 1.0 })],
+				[118, 118, 118],
+			),
+			(
+				vec![Filter::raw(crate::FilterKind::Sepia { amount: 1.0 })],
+				[165, 147, 114],
+			),
+			(
+				vec![Filter::raw(crate::FilterKind::Invert { amount: 1.0 })],
+				[55, 155, 205],
+			),
+			(
+				vec![Filter::raw(crate::FilterKind::Brightness { amount: 0.5 })],
+				[100, 50, 25],
+			),
+			(
+				vec![Filter::raw(crate::FilterKind::Contrast { amount: 0.0 })],
+				[128, 128, 128],
+			),
+			(
+				vec![Filter::raw(crate::FilterKind::Saturate { amount: 0.0 })],
+				[118, 118, 118],
+			),
+			(
+				vec![Filter::raw(crate::FilterKind::HueRotate { degrees: 180.0 })],
+				[35, 135, 185],
+			),
+			(
+				vec![Filter::raw(crate::FilterKind::Opacity { amount: 0.5 })],
+				[100, 50, 25],
+			),
+			(
+				vec![
+					Filter::raw(crate::FilterKind::Brightness { amount: 2.0 }),
+					Filter::raw(crate::FilterKind::Brightness { amount: 0.5 }),
+				],
 				[128, 100, 50],
 			),
 		];
@@ -2516,7 +2547,7 @@ mod tests {
 			};
 			let program = drawn(
 				showing(vec![Item {
-					filters: vec![Filter::Blur { radius: 1.0 }],
+					filters: vec![Filter::raw(crate::FilterKind::Blur { radius: 1.0 })],
 					..Item::new("blue", square)
 				}]),
 				tempfile::tempdir().unwrap(),
@@ -2545,13 +2576,9 @@ mod tests {
 	async fn a_wide_blur_matches_the_gaussian() {
 		local(async {
 			let mut collection = collection();
-			collection.canvas = Canvas {
-				width: 64,
-				height: 64,
-				framerate: 30,
-			};
+			collection.canvas = Canvas::new(64, 64, 30).unwrap();
 			collection.scenes[0].items = vec![Item {
-				filters: vec![Filter::Blur { radius: 10.0 }],
+				filters: vec![Filter::raw(crate::FilterKind::Blur { radius: 10.0 })],
 				..Item::new("blue", Rect::fill(&collection.canvas))
 			}];
 			let program = drawn(collection, tempfile::tempdir().unwrap()).await;
@@ -2585,12 +2612,12 @@ mod tests {
 			};
 			let program = drawn(
 				showing(vec![Item {
-					filters: vec![Filter::DropShadow {
+					filters: vec![Filter::raw(crate::FilterKind::DropShadow {
 						x: 1.0,
 						y: 2.0,
 						blur: 0.0,
 						color: Rgba([255, 0, 0, 128]),
-					}],
+					})],
 					..Item::new("blue", square)
 				}]),
 				tempfile::tempdir().unwrap(),
@@ -2614,12 +2641,12 @@ mod tests {
 			collection
 				.sources
 				.insert("green".into(), Source::Color { color: green });
-			let chroma = Filter::ChromaKey {
+			let chroma = Filter::raw(crate::FilterKind::ChromaKey {
 				color: green,
 				similarity: 0.4,
 				smoothness: 0.08,
 				spill: 0.1,
-			};
+			});
 			let left = Rect {
 				x: 0.0,
 				y: 0.0,
@@ -2709,10 +2736,12 @@ mod tests {
 			studio.render(Instant::now());
 			let old = studio.compositor.program().clone();
 
-			let wide = Canvas {
-				width: 16,
-				..studio.collection.canvas
-			};
+			let wide = Canvas::new(
+				16,
+				studio.collection.canvas.height(),
+				studio.collection.canvas.framerate_value(),
+			)
+			.unwrap();
 			studio.collection.canvas = wide;
 			studio.compositor.fit(&studio.collection).unwrap();
 			assert_ne!(studio.compositor.program(), &old, "a new texture");
@@ -2720,7 +2749,7 @@ mod tests {
 			studio.collection.scenes[0].items = vec![
 				Item::new("red", Rect { width: 8.0, ..fill }),
 				Item {
-					filters: vec![Filter::Blur { radius: 1.0 }],
+					filters: vec![Filter::raw(crate::FilterKind::Blur { radius: 1.0 })],
 					..Item::new("tint", fill)
 				},
 			];
@@ -2735,23 +2764,18 @@ mod tests {
 			assert!(near(pixel(12, 4), BLUE), "drawn past the old width: {:?}", pixel(12, 4));
 
 			let limit = studio.compositor.device.limits().max_texture_dimension_2d;
-			let huge = Canvas {
-				width: limit + 2,
-				..wide
-			};
+			let huge = Canvas::new(limit + 2, wide.height(), wide.framerate_value()).unwrap();
 			let refused = |canvas: Canvas| {
 				let mut collection = studio.collection.clone();
 				collection.canvas = canvas;
 				collection
 			};
 			assert!(matches!(studio.compositor.fit(&refused(huge)), Err(Error::Invalid(_))));
-			let empty = Canvas { width: 0, ..wide };
-			assert!(matches!(studio.compositor.fit(&refused(empty)), Err(Error::Invalid(_))));
 			assert_eq!(studio.compositor.canvas(), wide);
 
 			// A canvas grown without a fit is refused.
 			let mut grown = studio.collection.clone();
-			grown.canvas.width = 32;
+			grown.canvas = Canvas::new(32, wide.height(), wide.framerate_value()).unwrap();
 			let render = studio.compositor.render(&grown, &studio.sources, Instant::now());
 			assert!(matches!(render, Err(Error::Invalid(_))));
 		})
@@ -2772,7 +2796,7 @@ mod tests {
 			studio.off_air_scene("red");
 			studio.cut();
 			studio.off_air_scene("blue");
-			studio.transition(FADE, start);
+			studio.transition(fade(), start);
 
 			let mut draft = studio.collection.draft("Swap names");
 			draft.rename_scene(0, "swap").unwrap();
@@ -2926,7 +2950,7 @@ mod tests {
 		local(async {
 			let fill = Rect::fill(&collection().canvas);
 			let blurred = Item {
-				filters: vec![Filter::Blur { radius: 0.5 }],
+				filters: vec![Filter::raw(crate::FilterKind::Blur { radius: 0.5 })],
 				..Item::new("blue scene", fill)
 			};
 			let mut studio = Studio::new(nesting(vec![blurred])).await;
@@ -2949,8 +2973,7 @@ mod tests {
 	/// right half.
 	fn wide() -> Collection {
 		let mut collection = collection();
-		collection.canvas.width = 512;
-		collection.canvas.height = 256;
+		collection.canvas = Canvas::new(512, 256, collection.canvas.framerate_value()).unwrap();
 		let right = Rect {
 			x: 256.0,
 			y: 0.0,
@@ -3011,7 +3034,7 @@ mod tests {
 	async fn thumbnails_redraw_a_few_times_a_second_on_renders_of_their_own() {
 		local(async {
 			let mut studio = Studio::new(collection()).await;
-			let period = (studio.collection.canvas.framerate / Detail::default().rate) as usize;
+			let period = (studio.collection.canvas.framerate_value() / Detail::default().rate) as usize;
 			assert!(period > 2, "a period long enough to tell the renders apart");
 			let (first, second) = (
 				Thumbnail::Scene(studio.scene("blue")),
@@ -3180,7 +3203,7 @@ mod tests {
 				Thumbnail::Scene(studio.scene("blue")),
 				Thumbnail::Scene(studio.scene("red")),
 			);
-			let rate = studio.collection.canvas.framerate;
+			let rate = studio.collection.canvas.framerate_value();
 			studio.compositor.set_thumbnails([
 				(
 					live.clone(),
@@ -3275,13 +3298,13 @@ mod bench {
 		let mut collection = Collection::new();
 		let item = |index: usize, canvas: &Canvas| {
 			let quarter = Rect {
-				x: (index % 4) as f32 * canvas.width as f32 / 4.0,
-				y: (index / 4 % 4) as f32 * canvas.height as f32 / 4.0,
-				width: canvas.width as f32 / 2.0,
-				height: canvas.height as f32 / 2.0,
+				x: (index % 4) as f32 * canvas.width() as f32 / 4.0,
+				y: (index / 4 % 4) as f32 * canvas.height() as f32 / 4.0,
+				width: canvas.width() as f32 / 2.0,
+				height: canvas.height() as f32 / 2.0,
 			};
 			Item {
-				filters: vec![Filter::Opacity { amount: 0.5 }],
+				filters: vec![Filter::raw(crate::FilterKind::Opacity { amount: 0.5 })],
 				..Item::new(format!("color {index}"), quarter)
 			}
 		};
@@ -3302,19 +3325,19 @@ mod bench {
 	/// `thumbnails` of the scenes after the first redrawn every frame, and the
 	/// render passes and texture copies each frame runs.
 	async fn cost(mut collection: Collection, thumbnails: usize) -> (Duration, (usize, usize)) {
-		let program = collection.scenes[0].id;
+		let program = collection.scenes[0].id();
 		let detail = Detail {
-			rate: collection.canvas.framerate,
+			rate: collection.canvas.framerate_value(),
 			..Detail::default()
 		};
 		let scenes = collection.scenes[1..].iter().take(thumbnails);
-		let shown: Vec<_> = scenes.map(|scene| (Thumbnail::Scene(scene.id), detail)).collect();
+		let shown: Vec<_> = scenes.map(|scene| (Thumbnail::Scene(scene.id()), detail)).collect();
 		let mut off_air = Scene::new("off-air");
 		off_air.items = collection.scenes[0].items.clone();
 		for item in &mut off_air.items {
-			item.id = Id::fresh();
+			*item = item.duplicate();
 		}
-		let off_air_id = off_air.id;
+		let off_air_id = off_air.id();
 		collection.scenes.push(off_air);
 		collection.validate().unwrap();
 		let mut studio = Studio::new(collection).await;
@@ -3382,20 +3405,20 @@ mod bench {
 	#[ignore = "a benchmark; run by hand on a GPU"]
 	async fn effects() {
 		local(async {
-			let shadow = Filter::DropShadow {
+			let shadow = Filter::raw(crate::FilterKind::DropShadow {
 				x: 8.0,
 				y: 8.0,
 				blur: 12.0,
 				color: Rgba([0, 0, 0, 160]),
-			};
-			let fade = Filter::Opacity { amount: 0.5 };
+			});
+			let fade = Filter::raw(crate::FilterKind::Opacity { amount: 0.5 });
 			let cases = [
 				("none", vec![]),
 				("fade", vec![fade.clone()]),
 				("shadow", vec![shadow.clone()]),
 				("shadow, fade", vec![shadow, fade]),
-				("blur 3", vec![Filter::Blur { radius: 3.0 }]),
-				("blur 12", vec![Filter::Blur { radius: 12.0 }]),
+				("blur 3", vec![Filter::raw(crate::FilterKind::Blur { radius: 3.0 })]),
+				("blur 12", vec![Filter::raw(crate::FilterKind::Blur { radius: 12.0 })]),
 			];
 			println!("case          shown      frame   passes");
 			for (case, filters) in cases {
@@ -3453,14 +3476,14 @@ mod bench {
 				let mut studio = Studio::new(collection).await;
 				studio
 					.compositor
-					.set_off_air(&studio.collection, Some(studio.collection.scenes[0].id))
+					.set_off_air(&studio.collection, Some(studio.collection.scenes[0].id()))
 					.unwrap();
 				studio.cut();
 				let scenes = &studio.collection.scenes[1..=shown];
-				let rate = studio.collection.canvas.framerate;
+				let rate = studio.collection.canvas.framerate_value();
 				let thumbnails = scenes.iter().map(|scene| {
 					(
-						Thumbnail::Scene(scene.id),
+						Thumbnail::Scene(scene.id()),
 						Detail {
 							rate,
 							..Detail::default()

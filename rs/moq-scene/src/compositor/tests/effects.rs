@@ -3,12 +3,12 @@ use super::*;
 const RADIUS: f32 = 3.0;
 
 fn shadow(x: f32, y: f32, blur: f32, color: [u8; 4]) -> Filter {
-	Filter::DropShadow {
+	Filter::raw(crate::FilterKind::DropShadow {
 		x,
 		y,
 		blur,
 		color: Rgba(color),
-	}
+	})
 }
 
 /// Scene "red" on program, `width` by `height`, showing `items`.
@@ -46,7 +46,10 @@ async fn a_shadow_fades_with_its_picture() {
 			height: 3.0,
 		};
 		let faded = Item {
-			filters: vec![shadow(2.0, 2.0, 0.0, RED), Filter::Opacity { amount: 0.5 }],
+			filters: vec![
+				shadow(2.0, 2.0, 0.0, RED),
+				Filter::raw(crate::FilterKind::Opacity { amount: 0.5 }),
+			],
 			..Item::new("blue", square)
 		};
 		let mut studio = showing(8, 8, vec![faded]).await;
@@ -110,7 +113,7 @@ async fn live_blur_preserves_a_static_overlay() {
 	local(async {
 		let fill = Rect::fill(&collection().canvas);
 		let items = ["red", "blue"].map(|name| Item {
-			filters: vec![Filter::Blur { radius: 1.0 }],
+			filters: vec![Filter::raw(crate::FilterKind::Blur { radius: 1.0 })],
 			..Item::new(name, fill)
 		});
 		let mut studio = showing(8, 8, items.into()).await;
@@ -142,11 +145,20 @@ async fn layers_sharing_rasters_draw_as_each_does_alone() {
 	local(async {
 		const CELL: u32 = 48;
 		let filters = [
-			vec![Filter::Blur { radius: 2.0 }],
+			vec![Filter::raw(crate::FilterKind::Blur { radius: 2.0 })],
 			vec![shadow(3.0, 3.0, 2.0, [255, 255, 255, 255])],
-			vec![shadow(3.0, 3.0, 2.0, RED), Filter::Opacity { amount: 0.6 }],
-			vec![Filter::Blur { radius: 1.0 }, shadow(4.0, 2.0, 1.0, GREEN)],
-			vec![shadow(-3.0, 3.0, 5.0, BLUE), Filter::Blur { radius: 1.0 }],
+			vec![
+				shadow(3.0, 3.0, 2.0, RED),
+				Filter::raw(crate::FilterKind::Opacity { amount: 0.6 }),
+			],
+			vec![
+				Filter::raw(crate::FilterKind::Blur { radius: 1.0 }),
+				shadow(4.0, 2.0, 1.0, GREEN),
+			],
+			vec![
+				shadow(-3.0, 3.0, 5.0, BLUE),
+				Filter::raw(crate::FilterKind::Blur { radius: 1.0 }),
+			],
 		];
 		// Each layer in a cell of its own, wide enough for all it draws.
 		let mut layers = Vec::new();
@@ -166,7 +178,7 @@ async fn layers_sharing_rasters_draw_as_each_does_alone() {
 		let side = 4 * CELL;
 		let mut studio = showing(side, side, Vec::new()).await;
 		let [inner, staged, strip] = ["inner", "staged", "strip"].map(Scene::new);
-		let thumbnail = Thumbnail::Scene(strip.id);
+		let thumbnail = Thumbnail::Scene(strip.id());
 		studio
 			.compositor
 			.set_thumbnails([(thumbnail.clone(), Detail { side, rate: 30 })]);
@@ -247,7 +259,7 @@ async fn a_thumbnail_filters_as_the_program_does() {
 		let items = vec![
 			Item::new("red", rect(0.0, 0.0, 512.0, 128.0)),
 			Item {
-				filters: vec![Filter::Blur { radius: 24.0 }],
+				filters: vec![Filter::raw(crate::FilterKind::Blur { radius: 24.0 })],
 				..Item::new("green", rect(-40.0, 60.0, 260.0, 152.0))
 			},
 			Item {

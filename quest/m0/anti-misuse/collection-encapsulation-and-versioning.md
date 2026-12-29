@@ -9,10 +9,7 @@ in memory, and eliminate silent stale-frame cache corruption in `Compositor`
 by replacing manual `Compositor::set_layout_revision(u64)` with an automatic
 globally-unique version stamp on `Collection`.
 
-Non-goals: validating individual leaf value types like `Canvas` or
-`BroadcastPath` (owned by
-[scene-validated-value-types](/quest/m0/anti-misuse/scene-validated-value-types.md)),
-redesigning `Change` / `History` to be ID-addressed (owned by
+Non-goals: redesigning `Change` / `History` to be ID-addressed (owned by
 state-telemetry-and-id-edits), or
 changing `Compositor`'s GPU submission pipeline (owned by
 [m1/perf](/quest/m1/perf/README.md)).
@@ -120,4 +117,3 @@ Validation: `just ci` and `just render-sw` pass.
 ## Related
 
 - [anti-misuse](/quest/m0/anti-misuse/README.md) - sibling fail-closed API and boundary quests
-- [scene-validated-value-types](/quest/m0/anti-misuse/scene-validated-value-types.md) - validates leaf value types stored inside `Collection`

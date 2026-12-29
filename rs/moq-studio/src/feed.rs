@@ -305,7 +305,7 @@ async fn list_one(
 mod tests {
 	use moq_audio::bus::{Bus, Live};
 	use moq_scene::source::{Mixed, Mixer};
-	use moq_scene::{History, Source};
+	use moq_scene::{BroadcastPath, History, Source};
 	use url::Url;
 
 	use super::*;
@@ -358,14 +358,15 @@ mod tests {
 			let camera = format!("{guest}/camera.hang");
 			room.observe(&Path::new(&camera).unwrap(), true, &collection, &History::new());
 			let path = format!("guests/{camera}");
-			collection.sources.insert(guest.into(), Source::Broadcast { path });
-			collection.audio.insert(
+			collection.sources.insert(
 				guest.into(),
-				moq_scene::Audio {
-					heard: true,
-					..Default::default()
+				Source::Broadcast {
+					path: BroadcastPath::new(&path).unwrap(),
 				},
 			);
+			collection
+				.audio
+				.insert(guest.into(), moq_scene::Audio::default().with_heard(true));
 		}
 		let origin = moq_tokio::origin::spawn();
 		let mut sources = Sources::new(moq_scene::source::Context {
@@ -426,27 +427,13 @@ mod tests {
 		// microphone regardless of the other strips' mute and gain.
 		let copies = [
 			("Alice copy", moq_scene::Audio::default()),
-			(
-				"Alice muted",
-				moq_scene::Audio {
-					muted: true,
-					..Default::default()
-				},
-			),
-			(
-				"Alice silent",
-				moq_scene::Audio {
-					gain: 0.0,
-					..Default::default()
-				},
-			),
+			("Alice muted", moq_scene::Audio::default().with_muted(true)),
+			("Alice silent", moq_scene::Audio::default().with_gain(0.0).unwrap()),
 		];
 		for (name, audio) in copies {
 			let copy = collection.sources["alice"].clone();
 			collection.sources.insert(name.into(), copy);
-			collection
-				.audio
-				.insert(name.into(), moq_scene::Audio { heard: true, ..audio });
+			collection.audio.insert(name.into(), audio.with_heard(true));
 		}
 		drop(sources.sync(&collection));
 		let mut alice = channel(&bus, &sources, "alice");

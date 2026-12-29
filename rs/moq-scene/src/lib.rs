@@ -34,9 +34,11 @@ mod scale;
 pub mod source;
 mod text;
 
+#[allow(unused_imports, reason = "tests construct deliberately invalid filter values")]
+pub(crate) use collection::FilterKind;
 pub use collection::{
-	AssetPath, Audio, Canvas, Collection, Crop, Direction, Filter, Id, Item, Layer, LayerId, Rect, Rgba, Scene,
-	SceneId, Shape, Source, Transition,
+	AssetPath, Audio, BroadcastPath, Canvas, Collection, Crop, Direction, Filter, Id, Item, Layer, LayerId, Rect, Rgba,
+	Scene, SceneId, Shape, Source, Transition,
 };
 pub use compositor::{Compositor, Detail, FORMAT, Thumbnail};
 pub use edit::{Change, Draft, Edit, History};

@@ -475,8 +475,7 @@ impl Sources {
 	/// Also applies the collection's gain, mute, pan, and delay to every audio
 	/// strip and routes heard sources into the program mix. A removed or
 	/// edited source leaves every mix at once, so its replacement never plays
-	/// over it. Panics on a gain, pan, or delay [`Collection::validate`]
-	/// refuses.
+	/// over it.
 	pub fn sync(&mut self, collection: &Collection) -> Vec<Driver> {
 		self.sync_routed(collection, &BTreeSet::new())
 	}
@@ -510,10 +509,16 @@ impl Sources {
 			}
 			if let Some(strip) = self.feeds[name].strip() {
 				let audio = collection.audio.get(name).cloned().unwrap_or_default();
+				if let Err(err) = audio.validate() {
+					tracing::warn!(source = %name, %err, "ignoring invalid audio settings");
+					continue;
+				}
 				strip.set_gain(audio.gain);
 				strip.set_muted(audio.muted);
 				// The bus is stereo, the one layout that refuses no pan.
-				strip.set_pan(audio.pan).expect("stereo bus pans");
+				if let Err(err) = strip.set_pan(audio.pan) {
+					tracing::warn!(source = %name, %err, "invalid source pan");
+				}
 				strip.set_delay(audio.delay);
 				// Keep a heard strip routed while muting so the bus can ramp it
 				// down across a block without a click.
@@ -827,7 +832,7 @@ impl Driver {
 					.map_err(|err| Error::Media(err.to_string()))??;
 				self.media(&path, cues).await
 			}
-			Source::Broadcast { path } => self.broadcast(path.as_str()).await,
+			Source::Broadcast { path } => self.broadcast(path.as_ref()).await,
 			_ => unreachable!("only streaming tasks produce"),
 		}
 	}
@@ -1724,7 +1729,7 @@ mod tests {
 		collection.sources.insert(
 			"guest".into(),
 			Source::Broadcast {
-				path: "room/guest".into(),
+				path: "room/guest".parse().unwrap(),
 			},
 		);
 		collection.audio.insert(
@@ -2052,7 +2057,13 @@ mod tests {
 			let dir = tempfile::tempdir().unwrap();
 			let (context, _origin) = context(dir.path());
 			let start = kio::clock::now();
-			let (broadcast, driver) = open("source", &Source::Broadcast { path: "camera".into() }, &context);
+			let (broadcast, driver) = open(
+				"source",
+				&Source::Broadcast {
+					path: "camera".parse().unwrap(),
+				},
+				&context,
+			);
 			set(&driver.status, Status::Live);
 
 			assert_eq!(broadcast.stalled(start.saturating_add(STALL)), None, "no picture yet");
@@ -2352,7 +2363,7 @@ mod tests {
 			let mut collection = Collection::new();
 			for words in ["Live", "Back soon"] {
 				let text = crate::Text::new(words);
-				let bounds = text.bounds().unwrap();
+				let bounds = text.bounds();
 				collection.sources.insert("title".into(), Source::Text(text));
 				let drivers = sources.sync(&collection);
 				let title = sources.get("title").unwrap();
@@ -2360,7 +2371,7 @@ mod tests {
 				let Some(Picture::Rgba { size, .. }) = title.next_picture() else {
 					panic!("{words} shows");
 				};
-				assert_eq!((size.width, size.height), bounds);
+				assert_eq!((size.width, size.height), (bounds.0.get(), bounds.1.get()));
 				start(&sources, drivers).await;
 				assert_eq!(sources.get("title").unwrap().status(), Status::Live);
 				assert!(sources.sync(&collection).is_empty(), "it is drawn once");

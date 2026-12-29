@@ -123,12 +123,12 @@ impl Encode {
 	pub fn size(&self, canvas: Canvas) -> moq_video::Size {
 		// Even, since the encoder subsamples chroma.
 		let short = self.lines;
-		let from = u64::from(canvas.width.min(canvas.height));
-		let to = u64::from(canvas.width.max(canvas.height));
+		let from = u64::from(canvas.width().min(canvas.height()));
+		let to = u64::from(canvas.width().max(canvas.height()));
 		// Round to the nearest even pixel. An out-of-range size will be
 		// rejected against the GPU's texture limit before allocation.
 		let long = u32::try_from((u64::from(short) * to + from) / (2 * from) * 2).unwrap_or(u32::MAX);
-		if canvas.height > canvas.width {
+		if canvas.height() > canvas.width() {
 			moq_video::Size::new(short, long)
 		} else {
 			moq_video::Size::new(long, short)

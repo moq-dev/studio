@@ -460,7 +460,7 @@ impl Collection {
 	fn only_scene(&self, name: &str) -> Option<SceneId> {
 		let mut called = self.scenes.iter().filter(|scene| scene.name == name);
 		match (called.next(), called.next()) {
-			(Some(scene), None) => Some(scene.id),
+			(Some(scene), None) => Some(scene.id()),
 			_ => None,
 		}
 	}
@@ -525,7 +525,7 @@ impl Draft {
 		let Some(Source::Text(before)) = self.collection.sources.get(name) else {
 			return Err(Error::Conflict(format!("`{name}` is no longer text")));
 		};
-		let (was, is) = (before.bounds()?, text.bounds()?);
+		let (was, is) = (before.bounds(), text.bounds());
 		self.set_source(name, Some(Source::Text(text)))?;
 		let mut showing = Vec::new();
 		for (layer, items) in self.collection.layers() {
@@ -606,7 +606,7 @@ impl Draft {
 
 	/// The scene sources drawing the scene at `index`.
 	fn drawing(&self, index: usize) -> Vec<String> {
-		let id = self.collection.scenes[index].id;
+		let id = self.collection.scenes[index].id();
 		let drawing = self.drawing.iter().filter(|(_, drawn)| **drawn == id);
 		drawing.map(|(name, _)| name.clone()).collect()
 	}
@@ -1068,7 +1068,7 @@ mod tests {
 			collection.sources.insert(
 				name.into(),
 				Source::Broadcast {
-					path: format!("room/{name}"),
+					path: format!("room/{name}").parse().unwrap(),
 				},
 			);
 		}
@@ -1102,7 +1102,7 @@ mod tests {
 		collection.sources.insert(
 			"guest".into(),
 			Source::Broadcast {
-				path: "room/guest".into(),
+				path: "room/guest".parse().unwrap(),
 			},
 		);
 		let mut draft = collection.draft("Hear guest");
@@ -1151,12 +1151,12 @@ mod tests {
 	fn an_edited_text_is_never_stretched() {
 		let mut collection = collection();
 		let was = Text::new("Live");
-		let (width, height) = was.bounds().unwrap();
+		let (width, height) = was.bounds();
 		let place = |scale: f32| Rect {
 			x: 64.0,
 			y: 32.0,
-			width: width as f32 * scale,
-			height: height as f32 * scale,
+			width: width.get() as f32 * scale,
+			height: height.get() as f32 * scale,
 		};
 		collection.sources.insert("title".into(), Source::Text(was));
 		collection.scenes[0].items.push(Item::new("title", place(1.0)));
@@ -1164,14 +1164,14 @@ mod tests {
 		collection.validate().unwrap();
 
 		let text = Text::new("Live from the studio\nBack soon");
-		let is = text.bounds().unwrap();
+		let is = text.bounds();
 		assert!(is.0 > width && is.1 > height);
 		let mut draft = collection.draft("Edit the text");
 		draft.set_text("title", text).unwrap();
 		let edit = draft.finish().unwrap();
 		let mut edited = collection.clone();
 		edited.apply(&edit).unwrap();
-		let at = |scale: f32| (64.0, 32.0, is.0 as f32 * scale, is.1 as f32 * scale);
+		let at = |scale: f32| (64.0, 32.0, is.0.get() as f32 * scale, is.1.get() as f32 * scale);
 		let place = |rect: Rect| (rect.x, rect.y, rect.width, rect.height);
 		let title = &edited.scenes[0].items[1];
 		assert_eq!(place(title.rect), at(1.0));
@@ -1181,8 +1181,8 @@ mod tests {
 		edited.apply(&edit.inverse()).unwrap();
 		assert_eq!(edited, collection);
 
-		let mut draft = collection.draft("Edit the text");
-		let err = draft.set_text("title", Text::new("日本")).unwrap_err();
+		let draft = collection.draft("Edit the text");
+		let err = Text::try_new("日本").unwrap_err();
 		assert!(err.to_string().contains("`日`"), "{err}");
 		assert_eq!(*draft.collection(), collection);
 	}
@@ -1194,12 +1194,12 @@ mod tests {
 	fn typing_a_text_is_one_entry() {
 		let mut start = collection();
 		let text = Text::new("a longer line\n");
-		let (width, height) = text.bounds().unwrap();
+		let (width, height) = text.bounds();
 		let place = Rect {
 			x: 64.0,
 			y: 64.0,
-			width: width as f32,
-			height: height as f32,
+			width: width.get() as f32,
+			height: height.get() as f32,
 		};
 		start.sources.insert("title".into(), Source::Text(text));
 		start.scenes[0].items.push(Item::new("title", place));
@@ -1378,7 +1378,7 @@ mod tests {
 	fn renames_and_reorders_scenes() {
 		let mut collection = collection();
 		collection.scenes.push(Scene::new("Other"));
-		let (first, second) = (collection.scenes[0].id, collection.scenes[1].id);
+		let (first, second) = (collection.scenes[0].id(), collection.scenes[1].id());
 		for (source, scene) in [("first", "Scene"), ("second", "Other")] {
 			let scene = scene.to_string();
 			collection.sources.insert(source.into(), Source::Scene { scene });
@@ -1389,7 +1389,7 @@ mod tests {
 		};
 		let scenes = |collection: &Collection| -> Vec<(SceneId, String)> {
 			let scenes = collection.scenes.iter();
-			scenes.map(|scene| (scene.id, scene.name.clone())).collect()
+			scenes.map(|scene| (scene.id(), scene.name.clone())).collect()
 		};
 		let start = collection.clone();
 		let mut history = History::new();
@@ -1419,7 +1419,7 @@ mod tests {
 		draft.rename_scene(0, "Other").unwrap();
 		draft.rename_scene(1, "Next").unwrap();
 		let new = Scene::new("New");
-		let added = new.id;
+		let added = new.id();
 		draft.insert_scene(0, new).unwrap();
 		let edit = draft.finish().unwrap();
 		collection.apply(&edit).unwrap();
@@ -1474,9 +1474,7 @@ mod tests {
 		for millis in [400, 500, 600] {
 			let mut draft = collection.draft("Set the transition");
 			draft
-				.set_transition(Transition::Fade {
-					duration: std::time::Duration::from_millis(millis),
-				})
+				.set_transition(Transition::fade(std::time::Duration::from_millis(millis)).unwrap())
 				.unwrap();
 			commit(&mut collection, &mut history, draft, Some(1));
 		}
@@ -1529,7 +1527,7 @@ mod tests {
 		let mut history = History::new();
 		let scenes = |collection: &Collection| -> Vec<(SceneId, String)> {
 			let scenes = collection.scenes.iter();
-			scenes.map(|scene| (scene.id, scene.name.clone())).collect()
+			scenes.map(|scene| (scene.id(), scene.name.clone())).collect()
 		};
 		let mut seed = 11u64;
 		let mut next = |below: usize| {
@@ -1546,7 +1544,7 @@ mod tests {
 				0 => {
 					let scene = Scene::new(format!("scene {step}"));
 					let to = next(expected.len() + 1);
-					expected.insert(to, (scene.id, scene.name.clone()));
+					expected.insert(to, (scene.id(), scene.name.clone()));
 					draft.insert_scene(to, scene).unwrap();
 				}
 				1 if expected.len() > 1 => {
@@ -1598,7 +1596,7 @@ mod tests {
 		collection.sources.insert("blue".into(), color([0, 0, 255, 255]));
 		let mut history = History::new();
 		let ids = |collection: &Collection| -> Vec<crate::Id> {
-			collection.scenes[0].items.iter().map(|item| item.id).collect()
+			collection.scenes[0].items.iter().map(|item| item.id()).collect()
 		};
 		let mut seed = 7u64;
 		let mut next = |below: usize| {
@@ -1671,7 +1669,12 @@ mod tests {
 
 		let mut draft = collection.draft("Add guest");
 		draft
-			.set_source("guest", Some(Source::Broadcast { path: "guest".into() }))
+			.set_source(
+				"guest",
+				Some(Source::Broadcast {
+					path: "guest".parse().unwrap(),
+				}),
+			)
 			.unwrap();
 		draft.set_audio("guest", Some(Audio::default())).unwrap();
 		history

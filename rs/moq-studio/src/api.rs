@@ -794,7 +794,7 @@ impl ApiState {
 		// Producers display effective routing, including automatic Take/Cut.
 		for (name, runtime) in &snapshot.sources {
 			if runtime.heard {
-				collection.audio.entry(name.clone()).or_default().heard = true;
+				collection.audio.entry(name.clone()).or_default().set_heard(true);
 			}
 		}
 		Self {
@@ -835,22 +835,9 @@ impl ApiCollection {
 			transition: collection.transition.clone(),
 			scenes: collection.scenes.iter().map(ApiScene::from_scene).collect(),
 			top: collection.top.iter().map(ApiItem::from_item).collect(),
-			sources: collection
-				.sources
-				.iter()
-				.map(|(name, source)| (name.clone(), redact_source(source)))
-				.collect(),
+			sources: collection.sources.clone(),
 			audio: collection.audio.clone(),
 		}
-	}
-}
-
-fn redact_source(source: &Source) -> Source {
-	match source {
-		Source::Broadcast { path } => Source::Broadcast {
-			path: redact_text(path),
-		},
-		_ => source.clone(),
 	}
 }
 
@@ -864,7 +851,7 @@ pub struct ApiScene {
 impl ApiScene {
 	fn from_scene(scene: &Scene) -> Self {
 		Self {
-			id: scene.id.as_u64(),
+			id: scene.id().as_u64(),
 			name: scene.name.clone(),
 			items: scene.items.iter().map(ApiItem::from_item).collect(),
 		}
@@ -886,7 +873,7 @@ pub struct ApiItem {
 impl ApiItem {
 	fn from_item(item: &Item) -> Self {
 		Self {
-			id: item.id.as_u64(),
+			id: item.id().as_u64(),
 			source: item.source.clone(),
 			rect: item.rect,
 			visible: item.visible,
@@ -1051,16 +1038,13 @@ struct ItemInput {
 	filters: Option<Vec<Filter>>,
 }
 fn item_from_input(input: ItemInput) -> Item {
-	Item {
-		id: Id::fresh(),
-		source: input.source,
-		rect: input.rect,
-		visible: input.visible.unwrap_or(true),
-		locked: input.locked.unwrap_or(false),
-		shape: input.shape.unwrap_or_default(),
-		crop: input.crop.unwrap_or_default(),
-		filters: input.filters.unwrap_or_default(),
-	}
+	let mut item = Item::new(input.source, input.rect);
+	item.visible = input.visible.unwrap_or(true);
+	item.locked = input.locked.unwrap_or(false);
+	item.shape = input.shape.unwrap_or_default();
+	item.crop = input.crop.unwrap_or_default();
+	item.filters = input.filters.unwrap_or_default();
+	item
 }
 #[derive(Deserialize)]
 struct Condition {
@@ -1155,7 +1139,7 @@ async fn add_item(
 	input: ItemInput,
 ) -> Result<Json<serde_json::Value>, ApiError> {
 	let item = item_from_input(input);
-	let item_id = item.id.as_u64();
+	let item_id = item.id().as_u64();
 	let response = edit(state, condition, Mutation::AddItem(layer, item)).await?.0;
 	Ok(Json(serde_json::json!({"item_id": item_id, "state": response})))
 }

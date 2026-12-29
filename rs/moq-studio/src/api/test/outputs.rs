@@ -5,11 +5,7 @@ use moq_net::{broadcast, origin};
 
 fn launch(dir: &FsPath, gpu: Gpu) -> Launch {
 	let mut collection = Collection::new();
-	collection.canvas = Canvas {
-		width: 320,
-		height: 180,
-		framerate: 30,
-	};
+	collection.canvas = Canvas::new(320, 180, 30).unwrap();
 	let mut launch = Launch::new(gpu, collection);
 	launch.scene_path = Some(dir.join("demo.toml"));
 	launch.recordings = dir.join("videos");
@@ -255,11 +251,7 @@ async fn default_destination_policy_refuses_loopback_ingests() {
 	let whip = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 	let whip_url = format!("http://{}/whip", whip.local_addr().unwrap());
 	let mut collection = Collection::new();
-	collection.canvas = Canvas {
-		width: 320,
-		height: 180,
-		framerate: 30,
-	};
+	collection.canvas = Canvas::new(320, 180, 30).unwrap();
 	let mut config = Launch::new(Gpu::new().await.unwrap(), collection);
 	config.scene_path = Some(dir.path().join("demo.toml"));
 	config.recordings = dir.path().join("videos");
@@ -409,8 +401,7 @@ async fn an_unfunded_canvas_still_records_full_resolution() {
 	use moq_net::bandwidth::{Allocator, Producer, Rate};
 	let dir = tempfile::tempdir().unwrap();
 	let mut config = launch(dir.path(), Gpu::new().await.unwrap());
-	config.collection.canvas.width = 640;
-	config.collection.canvas.height = 360;
+	config.collection.canvas = Canvas::new(640, 360, config.collection.canvas.framerate_value()).unwrap();
 	let estimate = Producer::new();
 	estimate.set(Some(Rate::ZERO)).unwrap();
 	config.video_allocator = Allocator::new(estimate.consume());
@@ -589,7 +580,12 @@ async fn restarting_a_proven_destination_survives_an_ingest_refusal() {
 		}
 	});
 	let mut config = launch(dir.path(), Gpu::new().await.unwrap());
-	config.collection.canvas.width = 240;
+	config.collection.canvas = Canvas::new(
+		240,
+		config.collection.canvas.height(),
+		config.collection.canvas.framerate_value(),
+	)
+	.unwrap();
 	let engine = Engine::start(config).await.unwrap();
 	let client = Client::new(&engine);
 	client
@@ -617,8 +613,7 @@ async fn retrying_a_failed_shared_encoder_replaces_it_for_every_user() {
 	let mut config = launch(dir.path(), Gpu::new().await.unwrap());
 	// This is a valid canvas, but scaling the short side to 2160 lines
 	// would exceed the adapter's maximum texture dimension.
-	config.collection.canvas.width = 1920;
-	config.collection.canvas.height = 32;
+	config.collection.canvas = Canvas::new(1920, 32, config.collection.canvas.framerate_value()).unwrap();
 	assert!(1920 * 2160 / 32 > config.gpu.device.limits().max_texture_dimension_2d);
 	let engine = Engine::start(config).await.unwrap();
 	let client = Client::new(&engine);

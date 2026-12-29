@@ -12,8 +12,8 @@ scene nesting cycles.
 | --- | --- | --- |
 | `version` | Yes | Must be `1` |
 | `[canvas]` | Yes | Even non-zero `width` and `height` (pixels), plus valid `framerate` (fps) |
-| `[transition]` | No | Omitting `[transition]` gives a `300ms` fade. When present, `kind` (`"fade"`, `"slide"`, or `"wipe"`) and `duration` are both required; `slide` and `wipe` also require `direction` (`"left"`, `"right"`, `"up"`, or `"down"`) |
-| `[sources.NAME]` | No | Named sources (reusable across multiple scenes without reopening feeds) |
+| `[transition]` | No | Omitting `[transition]` gives a `300ms` fade. When present, `kind` (`"fade"`, `"slide"`, or `"wipe"`) and `duration` are both required, with a maximum duration of `60s`; `slide` and `wipe` also require `direction` (`"left"`, `"right"`, `"up"`, or `"down"`) |
+| `[sources.NAME]` | No | Named sources (reusable across multiple scenes without reopening feeds). Names must be non-blank and contain no control characters |
 | `[audio.NAME]` | No | Program audio settings for `media` and `broadcast` sources |
 | `[[scenes]]` | No | Ordered scenes (`name`, `items` drawn back to front) |
 | `[[top]]` | No | Always-on-top items drawn over every scene (unaffected by transitions) |
@@ -30,7 +30,7 @@ they resolve under `--media-dir`, which defaults to the scene file's directory.
 | `image` | `path` | PNG or JPEG still |
 | `media` | `path`, `loop` (default `false`), `restart` (default `false`) | MP4, M4V, MOV, MKV, WebM, TS, or FLV; `restart` replays from start when taken on air |
 | `color` | `color` | Solid `#rrggbb` or `#rrggbbaa` fill |
-| `broadcast` | `path` | Broadcast path relative to `--relay` |
+| `broadcast` | `path` | Non-empty broadcast path relative to `--relay`, with no URL scheme, query or fragment, dot segments, or control characters |
 | `text` | `text`, `size` (default `48`), `color` (default `#ffffff`), `background`, `padding` (default `0`), `radius` (default `0`) | Bundled Noto Sans SemiBold (Latin, Greek, Cyrillic); max `4096` px per side and `4096` NFC glyphs |
 | `scene` | `scene` | Nested scene rendered as a picture; cycles are rejected |
 

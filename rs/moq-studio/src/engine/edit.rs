@@ -108,14 +108,14 @@ fn patch_item(mut item: Item, patch: ItemPatch) -> Item {
 impl Mutation {
 	pub(super) fn draft(self, show: &Collection) -> anyhow::Result<(Draft, Option<u64>)> {
 		let mut gesture = None;
-		let scene = |id| show.scenes.iter().position(|s| s.id == id).ok_or(Rejected::Missing);
+		let scene = |id| show.scenes.iter().position(|s| s.id() == id).ok_or(Rejected::Missing);
 		let item = |id, top_only: bool| -> anyhow::Result<_> {
 			let layer = show
 				.layer_of_item(id)
 				.filter(|l| !top_only || *l == LayerId::Top)
 				.ok_or(Rejected::Missing)?;
 			let items = show.items_by_id(layer).ok_or(Rejected::Missing)?;
-			let index = items.iter().position(|i| i.id == id).ok_or(Rejected::Missing)?;
+			let index = items.iter().position(|i| i.id() == id).ok_or(Rejected::Missing)?;
 			Ok((show.layer_by_id(layer).ok_or(Rejected::Missing)?, items, index))
 		};
 		let draft = match self {
@@ -193,30 +193,37 @@ impl Mutation {
 					"clearing heard requires muted=true"
 				);
 				let old = show.audio.get(&name).cloned().unwrap_or_default();
+				let mut audio = old;
+				if let Some(heard) = patch.heard {
+					audio.set_heard(heard);
+				}
+				if let Some(gain) = patch.gain {
+					audio.set_gain(gain)?;
+				}
+				if let Some(muted) = patch.muted {
+					audio.set_muted(muted);
+				}
+				if let Some(pan) = patch.pan {
+					audio.set_pan(pan)?;
+				}
+				if let Some(delay) = patch.delay {
+					audio.set_delay(match delay {
+						Delay::Milliseconds(ms) => Duration::from_millis(ms),
+						Delay::Text(text) => humantime::parse_duration(&text)?,
+					})?;
+				}
 				let mut draft = show.draft(format!("Set audio for `{name}`"));
-				draft.set_audio(
-					&name,
-					Some(Audio {
-						heard: patch.heard.unwrap_or(old.heard),
-						muted: patch.muted.unwrap_or(old.muted),
-						gain: patch.gain.unwrap_or(old.gain),
-						pan: patch.pan.unwrap_or(old.pan),
-						delay: match patch.delay {
-							Some(Delay::Milliseconds(ms)) => Duration::from_millis(ms),
-							Some(Delay::Text(text)) => humantime::parse_duration(&text)?,
-							None => old.delay,
-						},
-					}),
-				)?;
+				draft.set_audio(&name, Some(audio))?;
 				draft
 			}
 			Self::PatchShow(patch) => {
 				let mut draft = show.draft("Update show");
-				draft.set_canvas(moq_scene::Canvas {
-					width: patch.width.unwrap_or(show.canvas.width),
-					height: patch.height.unwrap_or(show.canvas.height),
-					framerate: patch.framerate.unwrap_or(show.canvas.framerate),
-				})?;
+				let canvas = moq_scene::Canvas::new(
+					patch.width.unwrap_or(show.canvas.width()),
+					patch.height.unwrap_or(show.canvas.height()),
+					patch.framerate.unwrap_or(show.canvas.framerate_value()),
+				)?;
+				draft.set_canvas(canvas)?;
 				if let Some(transition) = patch.transition {
 					draft.set_transition(transition)?;
 				}

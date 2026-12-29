@@ -2,6 +2,7 @@
 //! bundled face and drawn once on the CPU, whenever the source is edited.
 
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::sync::LazyLock;
 
 use fontdue::{Font, FontSettings};
@@ -40,27 +41,43 @@ const MAX_BYTES: usize = 4 * 4 * MAX_GLYPHS + 2 * MAX_SIDE as usize;
 /// bundled face, over a box of its own if it has a background. Its picture is
 /// exactly as large as the text and its padding.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, try_from = "RawText")]
 pub struct Text {
 	/// The text, its line breaks kept and never wrapped. The bundled face
 	/// covers Latin, Greek, and Cyrillic.
-	pub text: String,
+	pub(crate) text: String,
 	/// The font size in pixels.
 	#[serde(default = "size")]
-	pub size: u32,
+	pub(crate) size: u32,
 	/// The text's color, white unless set.
 	#[serde(default = "color")]
-	pub color: Rgba,
+	pub(crate) color: Rgba,
 	/// The box behind the text, or `None` for the text alone.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub background: Option<Rgba>,
+	pub(crate) background: Option<Rgba>,
 	/// Room around the text on every side, in pixels.
 	#[serde(default, skip_serializing_if = "is_zero")]
-	pub padding: u32,
+	pub(crate) padding: u32,
 	/// How round the box's corners are, in pixels: at most half its shorter
 	/// side shows.
 	#[serde(default, skip_serializing_if = "is_zero")]
-	pub radius: u32,
+	pub(crate) radius: u32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawText {
+	text: String,
+	#[serde(default = "size")]
+	size: u32,
+	#[serde(default = "color")]
+	color: Rgba,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	background: Option<Rgba>,
+	#[serde(default, skip_serializing_if = "is_zero")]
+	padding: u32,
+	#[serde(default, skip_serializing_if = "is_zero")]
+	radius: u32,
 }
 
 fn size() -> u32 {
@@ -84,22 +101,73 @@ struct Layout {
 }
 
 impl Text {
-	/// `text` in white at the default size, with no background.
-	pub fn new(text: impl Into<String>) -> Self {
-		Self {
+	/// Try to construct text and validate its glyphs and bounds.
+	pub fn try_new(text: impl Into<String>) -> Result<Self, Error> {
+		let text = Self {
 			text: text.into(),
 			size: size(),
 			color: color(),
 			background: None,
 			padding: 0,
 			radius: 0,
-		}
+		};
+		text.layout()?;
+		Ok(text)
 	}
 
-	/// The size of its picture in pixels, or why it cannot be drawn. Text
-	/// must fit in 4096 pixels per side and 4096 glyphs after NFC composition.
-	pub fn bounds(&self) -> Result<(u32, u32), Error> {
-		self.layout().map(|layout| (layout.width, layout.height))
+	/// `text` in white at the default size, with no background.
+	pub fn new(text: impl Into<String>) -> Self {
+		Self::try_new(text).expect("text must be valid")
+	}
+
+	/// Replace the words while preserving a valid layout.
+	pub fn set_text(&mut self, text: impl Into<String>) -> Result<(), Error> {
+		self.update(|value| value.text = text.into())
+	}
+
+	/// Set the font size while preserving a valid layout.
+	pub fn set_size(&mut self, size: u32) -> Result<(), Error> {
+		self.update(|value| value.size = size)
+	}
+
+	/// Set the text color.
+	pub fn set_color(&mut self, color: Rgba) -> Result<(), Error> {
+		self.update(|value| value.color = color)
+	}
+
+	/// Set or clear the background color.
+	pub fn set_background(&mut self, background: Option<Rgba>) -> Result<(), Error> {
+		self.update(|value| value.background = background)
+	}
+
+	/// Set padding while preserving a valid layout.
+	pub fn set_padding(&mut self, padding: u32) -> Result<(), Error> {
+		self.update(|value| value.padding = padding)
+	}
+
+	/// Set corner radius while preserving a valid layout.
+	pub fn set_radius(&mut self, radius: u32) -> Result<(), Error> {
+		self.update(|value| value.radius = radius)
+	}
+
+	fn update(&mut self, change: impl FnOnce(&mut Self)) -> Result<(), Error> {
+		let before = self.clone();
+		change(self);
+		if let Err(err) = self.layout() {
+			*self = before;
+			return Err(err);
+		}
+		Ok(())
+	}
+
+	/// The size of its picture in pixels. Text is validated on construction and
+	/// deserialization, so this cannot fail.
+	pub fn bounds(&self) -> (NonZeroU32, NonZeroU32) {
+		let layout = self.layout().expect("validated text layout");
+		(
+			NonZeroU32::new(layout.width).expect("text width is non-zero"),
+			NonZeroU32::new(layout.height).expect("text height is non-zero"),
+		)
 	}
 
 	fn layout(&self) -> Result<Layout, Error> {
@@ -228,6 +296,23 @@ impl Text {
 			pixels.extend(over(self.color, f32::from(ink) / 255.0, background, filled));
 		}
 		Ok((moq_video::Size::new(width, height), pixels))
+	}
+}
+
+impl TryFrom<RawText> for Text {
+	type Error = String;
+
+	fn try_from(raw: RawText) -> Result<Self, Self::Error> {
+		let text = Self {
+			text: raw.text,
+			size: raw.size,
+			color: raw.color,
+			background: raw.background,
+			padding: raw.padding,
+			radius: raw.radius,
+		};
+		text.layout().map_err(|err| err.to_string())?;
+		Ok(text)
 	}
 }
 

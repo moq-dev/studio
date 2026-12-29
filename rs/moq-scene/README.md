@@ -7,7 +7,8 @@ headless compositors, tests, and future wasm targets can reuse it.
 ## Key types
 
 - `Collection` — version 1 credential-free TOML scene graph (`Canvas`,
-  `Transition`, `Source`, `Audio`, `Scene`, `Item`, top layer)
+  `Transition`, `Source`, `Audio`, `Scene`, `Item`, top layer), with
+  validated canvas, leaf values, broadcast paths, and bounded transitions
 - `Draft`, `Edit`, `History` — reversible edits and undo/redo history
 - `source::Sources` — runs `image`, `media`, `color`, `broadcast`, `text`, and
   nested `scene` sources and mixes program audio

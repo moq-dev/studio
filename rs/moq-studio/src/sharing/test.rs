@@ -14,28 +14,8 @@ fn sizes_are_named_by_the_short_side() {
 		let size = encode.size(canvas);
 		(size.width, size.height)
 	};
-	assert_eq!(
-		size(
-			1080,
-			Canvas {
-				width: 1920,
-				height: 1080,
-				framerate: 30
-			}
-		),
-		(1920, 1080)
-	);
-	assert_eq!(
-		size(
-			1080,
-			Canvas {
-				width: 1080,
-				height: 1920,
-				framerate: 30
-			}
-		),
-		(1080, 1920)
-	);
+	assert_eq!(size(1080, Canvas::new(1920, 1080, 30).unwrap()), (1920, 1080));
+	assert_eq!(size(1080, Canvas::new(1080, 1920, 30).unwrap()), (1080, 1920));
 	assert_eq!(size(720, Canvas::default()), (1280, 720));
 	assert_eq!(size(480, Canvas::default()), (854, 480), "even");
 	for (width, height, expected) in [
@@ -43,17 +23,7 @@ fn sizes_are_named_by_the_short_side() {
 		(1440, 1080, (960, 720)),
 		(1080, 1440, (720, 960)),
 	] {
-		assert_eq!(
-			size(
-				720,
-				Canvas {
-					width,
-					height,
-					framerate: 30
-				}
-			),
-			expected
-		);
+		assert_eq!(size(720, Canvas::new(width, height, 30).unwrap()), expected);
 	}
 }
 

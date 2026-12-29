@@ -53,8 +53,8 @@ Optional flags:
 
 ## Invite and remove
 
-Guest names are single path segments: they cannot contain `/`, `\`, or start
-with `.`. Only the `POST /api/v1/guests/invite` response contains the private
+Guest names are single path segments: they cannot contain `/`, `\`, `?`, `#`,
+or control characters, or start with `.`. Only the `POST /api/v1/guests/invite` response contains the private
 link (with relay URL, name, token, and generation in the URL fragment so
 proxies never log it).
 

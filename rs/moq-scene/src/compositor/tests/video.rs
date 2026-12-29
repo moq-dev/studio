@@ -144,13 +144,13 @@ async fn video_is_converted_before_keying_and_blur() {
 	local(async {
 		let mut scene = collection();
 		scene.scenes[0].items[1].filters = vec![
-			Filter::ChromaKey {
+			Filter::raw(crate::FilterKind::ChromaKey {
 				color: Rgba(GREEN),
 				similarity: 0.1,
 				smoothness: 0.1,
 				spill: 0.0,
-			},
-			Filter::Blur { radius: 0.5 },
+			}),
+			Filter::raw(crate::FilterKind::Blur { radius: 0.5 }),
 		];
 		let mut studio = Studio::new(scene).await;
 		studio.off_air_scene("red");

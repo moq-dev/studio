@@ -46,8 +46,12 @@ export function guests(effect: Effect, studio: Studio): HTMLElement {
 		event.preventDefault();
 		const who = name.value.trim();
 		if (!who) return;
-		if (/[\\/]/.test(who) || who.startsWith(".")) {
-			studio.notify("A guest’s name cannot hold a slash or start with a dot.");
+		const hasControl = [...who].some((character) => {
+			const code = character.codePointAt(0) ?? 0;
+			return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+		});
+		if (/[\\/?#]/.test(who) || hasControl || who.startsWith(".")) {
+			studio.notify("A guest’s name cannot contain /, \\, ?, #, or control characters, or start with a dot.");
 			return;
 		}
 		name.value = "";

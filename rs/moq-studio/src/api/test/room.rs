@@ -180,22 +180,15 @@ async fn room() {
 		.await
 		.unwrap();
 	let mut show = Collection::new();
-	show.canvas.width = 640;
-	show.canvas.height = 360;
+	show.canvas = Canvas::new(640, 360, show.canvas.framerate_value()).unwrap();
 	show.sources.insert(
 		"alice".into(),
 		Source::Broadcast {
-			path: "guests/alice/camera.hang".into(),
+			path: "guests/alice/camera.hang".parse().unwrap(),
 		},
 	);
-	show.audio.insert(
-		"alice".into(),
-		Audio {
-			heard: true,
-			muted: true,
-			..Default::default()
-		},
-	);
+	show.audio
+		.insert("alice".into(), Audio::default().with_heard(true).with_muted(true));
 	let mut launch = Launch::new(Gpu::new().await.unwrap(), show);
 	launch.origin = Some(sources.consume());
 	launch.relay = Some(Relay {

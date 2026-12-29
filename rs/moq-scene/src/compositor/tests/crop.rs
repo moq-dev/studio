@@ -15,7 +15,7 @@ async fn picture(mut collection: Collection, image: &image::RgbaImage) -> Studio
 	let mut studio = Studio::with_files(collection, dir).await;
 	studio
 		.compositor
-		.cut(&studio.collection, Some(studio.collection.scenes[0].id))
+		.cut(&studio.collection, Some(studio.collection.scenes[0].id()))
 		.unwrap();
 	studio
 }
@@ -53,7 +53,7 @@ async fn blur_does_not_spread_white_across_the_crop() {
 		let mut studio = black_half().await;
 		studio.collection.scenes[0].items[0]
 			.filters
-			.push(Filter::Blur { radius: 1.0 });
+			.push(Filter::raw(crate::FilterKind::Blur { radius: 1.0 }));
 		studio.render(Instant::now());
 		for (i, &pixel) in studio.program().as_chunks::<4>().0.iter().enumerate() {
 			assert_eq!(pixel, BLACK, "pixel {i}");
@@ -82,12 +82,12 @@ async fn a_shadowed_crop_excludes_the_surrounding_frame() {
 			right: 0.25,
 			bottom: 0.25,
 		};
-		item.filters.push(Filter::DropShadow {
+		item.filters.push(Filter::raw(crate::FilterKind::DropShadow {
 			x: 1.0,
 			y: 1.0,
 			blur: 1.0,
 			color: Rgba(GREEN),
-		});
+		}));
 		studio.render(Instant::now());
 		for (i, &pixel) in studio.program().as_chunks::<4>().0.iter().enumerate() {
 			assert_eq!(pixel, BLUE, "pixel {i}");

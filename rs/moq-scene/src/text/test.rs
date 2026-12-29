@@ -21,7 +21,8 @@ fn draws_every_glyph_whole() {
 			};
 			let ink = |text: &Text| {
 				let picture = text.draw().unwrap();
-				assert_eq!((picture.0.width, picture.0.height), text.bounds().unwrap());
+				let bounds = text.bounds();
+				assert_eq!((picture.0.width, picture.0.height), (bounds.0.get(), bounds.1.get()));
 				assert_eq!(picture.1.len() as u32, picture.0.width * picture.0.height * 4);
 				picture.1.chunks(4).map(|pixel| u64::from(pixel[3])).sum::<u64>()
 			};
@@ -35,11 +36,11 @@ fn draws_every_glyph_whole() {
 /// as a line is begun, and Windows line endings read as any other.
 #[test]
 fn lines_stack() {
-	let bounds = |text: &str| Text::new(text).bounds().unwrap();
+	let bounds = |text: &str| Text::new(text).bounds();
 	let (width, one) = bounds("Live");
 	let (same, two) = bounds("Live\n");
 	assert_eq!(same, width);
-	assert!(two.abs_diff(2 * one) <= 1, "{one} then {two}");
+	assert!(two.get().abs_diff(2 * one.get()) <= 1, "{one:?} then {two:?}");
 	assert_eq!(bounds("Live\r\nLive"), bounds("Live\nLive"));
 	assert_eq!(bounds("a\tb"), bounds("a b"));
 }
@@ -99,54 +100,17 @@ fn the_box_is_round_under_the_text() {
 /// What cannot be drawn says why rather than drawing something else.
 #[test]
 fn refuses_what_it_cannot_draw() {
-	let refused = |text: Text, why: &str| {
-		let err = text.bounds().unwrap_err().to_string();
+	for (text, why) in [
+		("Live 🎉".to_string(), "`🎉`"),
+		("\0".to_string(), "control character"),
+		("a\u{0007}".to_string(), "control character"),
+		("\u{0301}".repeat(MAX_GLYPHS + 1), "glyphs"),
+	] {
+		let err = Text::try_new(text).unwrap_err().to_string();
 		assert!(err.contains(why), "{err}");
-		assert!(text.draw().is_err());
-	};
-	refused(Text::new("Live 🎉"), "`🎉`");
-	refused(
-		Text {
-			size: 0,
-			..Text::new("Live")
-		},
-		"0 pixels",
-	);
-	refused(
-		Text {
-			size: u32::MAX,
-			..Text::new("I")
-		},
-		"over 4096",
-	);
-	refused(
-		Text {
-			padding: u32::MAX,
-			..Text::new("I")
-		},
-		"over 4096",
-	);
-	refused(Text::new("wide ".repeat(1000)), "over 4096");
-	refused(Text::new("\n".repeat(1000)), "over 4096");
-	refused(Text::new("\0"), "control character");
-	refused(Text::new("a\u{0007}"), "control character");
-	refused(Text::new("\u{0301}".repeat(MAX_GLYPHS + 1)), "glyphs");
-	assert!(Text::new("\u{0301}".repeat(MAX_GLYPHS)).bounds().is_ok());
-	refused(
-		Text {
-			size: 2048,
-			..Text::new("\u{0301}".repeat(MAX_GLYPHS))
-		},
-		"too many pixels",
-	);
-	refused(Text::new(format!("{}\0", "W".repeat(1000))), "over 4096");
-	refused(Text::new(format!("{}\0", "\n".repeat(1000))), "over 4096");
-	refused(Text::new("\u{0301}".repeat(100_000)), "glyphs");
-	refused(Text::new("a".repeat(1_000_000)), "glyphs");
-	assert!(
-		Text::new("а\u{0301}").draw().is_ok(),
-		"combining Cyrillic accents remain supported"
-	);
+	}
+	assert!(Text::try_new("\u{0301}".repeat(MAX_GLYPHS)).is_ok());
+	assert!(Text::try_new("а\u{0301}").unwrap().draw().is_ok());
 }
 
 /// A scene file needs only the words, and names no field it does not know.

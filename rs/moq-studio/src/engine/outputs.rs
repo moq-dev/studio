@@ -297,7 +297,7 @@ impl Live {
 			);
 		}
 		for (saved, endpoint) in store.entries().filter(|(saved, _)| saved.on) {
-			let encode = saved.encode.at(canvas.framerate);
+			let encode = saved.encode.at(canvas.framerate_value());
 			if !(retry_aac && saved.audio == AudioCodec::Aac)
 				&& before
 					.get(&saved.id)
@@ -465,7 +465,7 @@ impl Video {
 			opening: Some(receiver),
 			output: None,
 			error: None,
-			phase: canvas.framerate - encode.framerate,
+			phase: canvas.framerate_value() - encode.framerate,
 		}
 	}
 

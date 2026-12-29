@@ -32,7 +32,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use moq_net::Path;
-use moq_scene::{Collection, Draft, History, Item, Layer, Source};
+use moq_scene::{BroadcastPath, Collection, Draft, History, Item, Layer, Source};
 use url::Url;
 
 /// The domain `.github/workflows/join.yml` deploys `js/studio` to.
@@ -505,6 +505,10 @@ impl Room {
 			!name.contains(['/', '\\']),
 			"a guest's name is one path segment, without `/` or `\\`"
 		);
+		anyhow::ensure!(
+			BroadcastPath::new(format!("guests/{name}/camera.hang")).is_ok(),
+			"a guest's name cannot contain /, \\, ?, #, or control characters, or make an invalid broadcast path"
+		);
 		// The room's announcements hide a path segment starting with `.`, so the
 		// studio would never see this guest join.
 		anyhow::ensure!(!name.starts_with('.'), "a guest's name cannot start with `.`");
@@ -661,11 +665,24 @@ impl Room {
 			tracing::debug!(%path, "ignoring a broadcast that is not a guest's camera or screen");
 			return None;
 		};
-		let source = self.path.join(path).ok()?.to_string();
+		let source = match self.path.join(path) {
+			Ok(source) => source.to_string(),
+			Err(_) => {
+				tracing::warn!(%path, "ignoring a guest broadcast with an invalid path");
+				return None;
+			}
+		};
+		let source = match BroadcastPath::new(&source) {
+			Ok(source) => source,
+			Err(_) => {
+				tracing::warn!(%path, "ignoring a guest broadcast with an invalid path");
+				return None;
+			}
+		};
 		let existing = collection
 			.sources
 			.values()
-			.any(|existing| matches!(existing, Source::Broadcast { path } if *path == source));
+			.any(|existing| matches!(existing, Source::Broadcast { path } if path == &source));
 
 		let identity = identity.to_string();
 		let mut participants = self.participants.lock().unwrap();
@@ -732,7 +749,7 @@ impl Room {
 		for (name, source) in &collection.sources {
 			if revoked(source) {
 				anyhow::ensure!(
-					!collection.audio.get(name).is_some_and(|audio| audio.heard)
+					!collection.audio.get(name).is_some_and(|audio| audio.heard())
 						&& !collection
 							.layers()
 							.any(|(_, items)| items.iter().any(|item| item.source == *name)),
@@ -765,7 +782,7 @@ impl Room {
 
 		for name in sources {
 			if let Some(mut audio) = draft.collection().audio.get(&name).cloned() {
-				audio.heard = false;
+				audio.set_heard(false);
 				draft.set_audio(&name, Some(audio))?;
 			}
 		}
@@ -820,7 +837,7 @@ fn guest_in(room: &Path, source: &Source) -> Option<(Path, Kind)> {
 	let Source::Broadcast { path } = source else {
 		return None;
 	};
-	guest(&Path::new(path).ok()?.strip_prefix(room)?)
+	guest(&Path::new(path.as_ref()).ok()?.strip_prefix(room)?)
 }
 
 /// Whether a browser can open the camera on this join page.
@@ -1522,7 +1539,7 @@ pub(crate) mod tests {
 	#[test]
 	fn refuses_a_name_that_is_not_one_literal_segment() {
 		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
-		for name in ["", "  ", "a/b", r"a\/b", "*", "al*ce", ".alice"] {
+		for name in ["", "  ", "a/b", r"a\/b", "*", "al*ce", ".alice", "DJ #1", "camera?2"] {
 			assert!(room.invite(name).is_err(), "`{name}` was accepted");
 		}
 		assert!(room.participants().is_empty());
@@ -1555,7 +1572,7 @@ pub(crate) mod tests {
 		assert_eq!(
 			source,
 			Source::Broadcast {
-				path: "guests/alice/camera.hang".into()
+				path: "guests/alice/camera.hang".parse().unwrap()
 			}
 		);
 		let mut draft = collection.draft("Add guest");
@@ -1563,7 +1580,7 @@ pub(crate) mod tests {
 		history
 			.apply_outside(&mut collection, &draft.finish().unwrap())
 			.unwrap();
-		assert!(collection.audio.values().all(|audio| !audio.heard), "not on air");
+		assert!(collection.audio.values().all(|audio| !audio.heard()), "not on air");
 		assert_eq!(
 			room.participants()["alice"],
 			Participant {
@@ -1779,7 +1796,7 @@ pub(crate) mod tests {
 		assert_eq!(
 			source,
 			Source::Broadcast {
-				path: "guests/alice/camera.hang".into()
+				path: "guests/alice/camera.hang".parse().unwrap()
 			}
 		);
 
@@ -1988,20 +2005,16 @@ pub(crate) mod tests {
 		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		let mut collection = Collection::new();
 		let fill = moq_scene::Rect::fill(&collection.canvas);
-		let gray = moq_scene::Filter::Grayscale { amount: 1.0 };
+		let gray = moq_scene::Filter::grayscale(1.0).unwrap();
 		collection.sources.insert(
 			"alice".into(),
 			Source::Broadcast {
-				path: "guests/alice/camera.hang".into(),
+				path: "guests/alice/camera.hang".parse().unwrap(),
 			},
 		);
 		collection.audio.insert(
 			"alice".into(),
-			moq_scene::Audio {
-				heard: true,
-				muted: true,
-				..Default::default()
-			},
+			moq_scene::Audio::default().with_heard(true).with_muted(true),
 		);
 		collection.sources.insert(
 			"bg".into(),
@@ -2027,8 +2040,8 @@ pub(crate) mod tests {
 			("bg", [gray].as_slice())
 		);
 		assert!(collection.top.is_empty());
-		assert!(!collection.audio["alice"].heard);
-		assert!(collection.audio["alice"].muted);
+		assert!(!collection.audio["alice"].heard());
+		assert!(collection.audio["alice"].muted());
 		assert!(collection.sources.contains_key("alice"), "the guest stays a source");
 
 		let mut again = collection.draft("Remove from scenes");
@@ -2047,7 +2060,7 @@ pub(crate) mod tests {
 		collection.sources.insert(
 			"bob".into(),
 			Source::Broadcast {
-				path: "guests/bob/camera.hang".into(),
+				path: "guests/bob/camera.hang".parse().unwrap(),
 			},
 		);
 		let path = Path::new("bob/camera.hang").unwrap();

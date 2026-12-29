@@ -2,12 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::num::NonZeroU32;
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::Error;
@@ -344,12 +345,16 @@ impl Collection {
 	/// Check the canvas, names, references, nesting and source settings.
 	pub fn validate(&self) -> Result<(), Error> {
 		self.canvas.validate()?;
+		self.transition.validate()?;
 
 		let mut names = BTreeSet::new();
 		let mut ids = BTreeSet::new();
 		for scene in &self.scenes {
-			if scene.name.is_empty() {
-				return Err(Error::Invalid("a scene has an empty name".into()));
+			if scene.name.trim().is_empty() || scene.name.chars().any(char::is_control) {
+				return Err(Error::Invalid(format!(
+					"scene `{}` has a blank or control-character name",
+					scene.name
+				)));
 			}
 			// Only a bug copies a scene without a fresh identity; refused, it
 			// never shares one scene's place on program with another.
@@ -392,8 +397,14 @@ impl Collection {
 			}
 		}
 
-		if let Some(name) = self.sources.keys().find(|name| name.is_empty()) {
-			return Err(Error::Invalid(format!("a source has an empty name: `{name}`")));
+		if let Some(name) = self
+			.sources
+			.keys()
+			.find(|name| name.trim().is_empty() || name.chars().any(char::is_control))
+		{
+			return Err(Error::Invalid(format!(
+				"a source has a blank or control-character name: `{name}`"
+			)));
 		}
 		let unnamed = |source: &Source| source.path().is_some_and(|path| path.as_os_str().is_empty());
 		if let Some((name, _)) = self.sources.iter().find(|(_, source)| unnamed(source)) {
@@ -426,22 +437,9 @@ impl Collection {
 					"audio settings for `{name}`, which is not a source with sound"
 				)));
 			}
-			if !audio.gain.is_finite() || audio.gain < 0.0 {
-				return Err(Error::Invalid(format!("`{name}` has gain {}", audio.gain)));
-			}
-			if !(-1.0..=1.0).contains(&audio.pan) {
-				return Err(Error::Invalid(format!(
-					"`{name}` has pan {}, outside -1 to 1",
-					audio.pan
-				)));
-			}
-			if audio.delay > moq_audio::bus::MAX_DELAY {
-				return Err(Error::Invalid(format!(
-					"`{name}` is held back {:?}, past the longest, {:?}",
-					audio.delay,
-					moq_audio::bus::MAX_DELAY
-				)));
-			}
+			audio
+				.validate()
+				.map_err(|err| Error::Invalid(format!("`{name}`: {err}")))?;
 		}
 
 		Ok(())
@@ -475,20 +473,55 @@ impl Default for Collection {
 
 /// The output picture: its size and how often it is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawCanvas")]
 pub struct Canvas {
 	/// Width in pixels. Even, since the encoder subsamples chroma.
-	pub width: u32,
+	pub(crate) width: u32,
 	/// Height in pixels. Even, since the encoder subsamples chroma.
-	pub height: u32,
+	pub(crate) height: u32,
 	/// Pictures drawn and encoded per second.
-	pub framerate: u32,
+	pub(crate) framerate: u32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCanvas {
+	width: u32,
+	height: u32,
+	framerate: u32,
 }
 
 impl Canvas {
+	/// Make an output canvas, rejecting dimensions and frame rates the encoder
+	/// cannot represent.
+	pub fn new(width: u32, height: u32, framerate: u32) -> Result<Self, Error> {
+		let canvas = Self {
+			width,
+			height,
+			framerate,
+		};
+		canvas.validate()?;
+		Ok(canvas)
+	}
+
+	/// Width in pixels.
+	pub const fn width(&self) -> u32 {
+		self.width
+	}
+
+	/// Height in pixels.
+	pub const fn height(&self) -> u32 {
+		self.height
+	}
+
 	/// The canvas size.
 	pub fn size(&self) -> moq_video::Size {
 		moq_video::Size::new(self.width, self.height)
+	}
+
+	/// Frame rate as an integer number of pictures per second.
+	pub const fn framerate_value(&self) -> u32 {
+		self.framerate
 	}
 
 	/// How often a picture is drawn.
@@ -509,6 +542,20 @@ impl Canvas {
 	}
 }
 
+impl TryFrom<RawCanvas> for Canvas {
+	type Error = String;
+
+	fn try_from(raw: RawCanvas) -> Result<Self, Self::Error> {
+		let canvas = Self {
+			width: raw.width,
+			height: raw.height,
+			framerate: raw.framerate,
+		};
+		canvas.validate().map_err(|err| err.to_string())?;
+		Ok(canvas)
+	}
+}
+
 impl Default for Canvas {
 	fn default() -> Self {
 		Self {
@@ -523,67 +570,176 @@ impl Default for Canvas {
 ///
 /// A fade runs at an even pace; the slide and wipe ease in and out, so
 /// motion starts and lands gently. One that takes no time is a cut.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transition(TransitionKind);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Transition {
+enum TransitionKind {
 	/// The incoming scene fades in over the outgoing one.
 	Fade {
-		/// How long it takes.
 		#[serde(with = "humantime_serde")]
 		duration: Duration,
 	},
-	/// The incoming scene pushes the outgoing one off the canvas, both moving
-	/// in `direction`.
+	/// The incoming scene pushes the outgoing one off the canvas.
 	Slide {
-		/// How long it takes.
 		#[serde(with = "humantime_serde")]
 		duration: Duration,
-		/// Which way the scenes move.
 		direction: Direction,
 	},
-	/// An edge sweeps across the canvas in `direction`, uncovering the
-	/// incoming scene behind it.
+	/// An edge sweeps across the canvas, uncovering the incoming scene.
 	Wipe {
-		/// How long it takes.
 		#[serde(with = "humantime_serde")]
 		duration: Duration,
-		/// Which way the edge moves.
 		direction: Direction,
 	},
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum RawTransition {
+	Fade {
+		#[serde(with = "humantime_serde")]
+		duration: Duration,
+	},
+	Slide {
+		#[serde(with = "humantime_serde")]
+		duration: Duration,
+		direction: Direction,
+	},
+	Wipe {
+		#[serde(with = "humantime_serde")]
+		duration: Duration,
+		direction: Direction,
+	},
+}
+
+impl TryFrom<RawTransition> for Transition {
+	type Error = String;
+
+	fn try_from(raw: RawTransition) -> Result<Self, Self::Error> {
+		let transition = match raw {
+			RawTransition::Fade { duration } => Self(TransitionKind::Fade { duration }),
+			RawTransition::Slide { duration, direction } => Self(TransitionKind::Slide { duration, direction }),
+			RawTransition::Wipe { duration, direction } => Self(TransitionKind::Wipe { duration, direction }),
+		};
+		transition.validate().map_err(|err| err.to_string())?;
+		Ok(transition)
+	}
+}
+
+impl Serialize for Transition {
+	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+	where
+		S: Serializer,
+	{
+		self.0.serialize(serializer)
+	}
+}
+
+impl<'de> Deserialize<'de> for Transition {
+	fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+	where
+		D: Deserializer<'de>,
+	{
+		let raw = RawTransition::deserialize(deserializer)?;
+		Self::try_from(raw).map_err(serde::de::Error::custom)
+	}
+}
+
+/// The longest transition accepted by the scene format.
+pub const MAX_TRANSITION: Duration = Duration::from_secs(60);
+
 impl Transition {
-	/// How long it takes.
-	pub fn duration(&self) -> Duration {
-		match *self {
-			Self::Fade { duration } | Self::Slide { duration, .. } | Self::Wipe { duration, .. } => duration,
+	/// Make a fade after checking its duration.
+	pub fn fade(duration: Duration) -> Result<Self, Error> {
+		Self(TransitionKind::Fade { duration }).checked()
+	}
+
+	/// Make a slide after checking its duration.
+	pub fn slide(duration: Duration, direction: Direction) -> Result<Self, Error> {
+		Self(TransitionKind::Slide { duration, direction }).checked()
+	}
+
+	/// Make a wipe after checking its duration.
+	pub fn wipe(duration: Duration, direction: Direction) -> Result<Self, Error> {
+		Self(TransitionKind::Wipe { duration, direction }).checked()
+	}
+
+	/// Whether this transition moves the incoming scene across the canvas.
+	pub const fn is_slide(&self) -> bool {
+		matches!(self.0, TransitionKind::Slide { .. })
+	}
+
+	/// Whether this transition uncovers the incoming scene with an edge.
+	pub const fn is_wipe(&self) -> bool {
+		matches!(self.0, TransitionKind::Wipe { .. })
+	}
+
+	/// The direction of a slide or wipe, if it has one.
+	pub const fn direction(&self) -> Option<Direction> {
+		match self.0 {
+			TransitionKind::Fade { .. } => None,
+			TransitionKind::Slide { direction, .. } | TransitionKind::Wipe { direction, .. } => Some(direction),
 		}
 	}
 
-	/// How long it takes, to change.
-	pub fn duration_mut(&mut self) -> &mut Duration {
-		match self {
-			Self::Fade { duration } | Self::Slide { duration, .. } | Self::Wipe { duration, .. } => duration,
+	/// Validate a transition assembled from one of the public variants.
+	pub fn checked(self) -> Result<Self, Error> {
+		self.validate()?;
+		Ok(self)
+	}
+
+	/// How long it takes.
+	pub fn duration(&self) -> Duration {
+		match self.0 {
+			TransitionKind::Fade { duration }
+			| TransitionKind::Slide { duration, .. }
+			| TransitionKind::Wipe { duration, .. } => duration,
 		}
+	}
+
+	/// Return this transition with a different duration when it is within the
+	/// scene format's bound.
+	pub fn with_duration(self, duration: Duration) -> Result<Self, Error> {
+		if duration > MAX_TRANSITION {
+			return Err(Error::Invalid(format!(
+				"transition duration {duration:?} exceeds {MAX_TRANSITION:?}"
+			)));
+		}
+		Ok(match self.0 {
+			TransitionKind::Fade { .. } => Self(TransitionKind::Fade { duration }),
+			TransitionKind::Slide { direction, .. } => Self(TransitionKind::Slide { duration, direction }),
+			TransitionKind::Wipe { direction, .. } => Self(TransitionKind::Wipe { duration, direction }),
+		})
+	}
+
+	pub(crate) fn validate(&self) -> Result<(), Error> {
+		if self.duration() > MAX_TRANSITION {
+			return Err(Error::Invalid(format!(
+				"transition duration {:?} exceeds {:?}",
+				self.duration(),
+				MAX_TRANSITION
+			)));
+		}
+		Ok(())
 	}
 
 	/// How far along it looks once `linear` of its time has passed, both from
 	/// 0 to 1: as is for a fade, and eased in and out otherwise.
 	pub(crate) fn progress(&self, linear: f32) -> f32 {
 		let linear = linear.clamp(0.0, 1.0);
-		match self {
-			Self::Fade { .. } => linear,
-			Self::Slide { .. } | Self::Wipe { .. } if linear < 0.5 => 4.0 * linear.powi(3),
-			Self::Slide { .. } | Self::Wipe { .. } => 1.0 - (2.0 - 2.0 * linear).powi(3) / 2.0,
+		match self.0 {
+			TransitionKind::Fade { .. } => linear,
+			TransitionKind::Slide { .. } | TransitionKind::Wipe { .. } if linear < 0.5 => 4.0 * linear.powi(3),
+			TransitionKind::Slide { .. } | TransitionKind::Wipe { .. } => 1.0 - (2.0 - 2.0 * linear).powi(3) / 2.0,
 		}
 	}
 }
 
 impl Default for Transition {
 	fn default() -> Self {
-		Self::Fade {
-			duration: Duration::from_millis(300),
-		}
+		Self::fade(Duration::from_millis(300)).expect("the default transition is valid")
 	}
 }
 
@@ -619,7 +775,7 @@ pub struct Scene {
 	/// [fresh](SceneId::fresh) one. The scene file never saves it, so loading
 	/// one makes each fresh.
 	#[serde(skip, default = "SceneId::fresh")]
-	pub id: SceneId,
+	pub(crate) id: SceneId,
 	/// Unique among the collection's scenes.
 	pub name: String,
 	/// What the scene draws, back to front.
@@ -681,6 +837,20 @@ impl Scene {
 			items: Vec::new(),
 		}
 	}
+
+	/// The scene's process-local identity.
+	pub const fn id(&self) -> SceneId {
+		self.id
+	}
+
+	/// Duplicate this scene under a fresh identity and the supplied name.
+	pub fn duplicate(&self, name: impl Into<String>) -> Self {
+		let mut scene = self.clone();
+		scene.id = SceneId::fresh();
+		scene.name = name.into();
+		scene.items = self.items.iter().map(Item::duplicate).collect();
+		scene
+	}
 }
 
 /// Where a list of items lives: a scene, or the top layer over the program.
@@ -731,7 +901,7 @@ pub struct Item {
 	/// a duplicate or a paste, takes a [fresh](Id::fresh) one. The scene file
 	/// never saves it, so loading one makes each fresh.
 	#[serde(skip, default = "Id::fresh")]
-	pub id: Id,
+	pub(crate) id: Id,
 	/// The [`Collection::sources`] entry to draw.
 	pub source: String,
 	/// Where on the canvas, stretched to fill it.
@@ -822,10 +992,22 @@ impl Item {
 		}
 	}
 
+	/// The item's process-local identity.
+	pub const fn id(&self) -> Id {
+		self.id
+	}
+
+	/// Duplicate this item under a fresh identity.
+	pub fn duplicate(&self) -> Self {
+		let mut item = self.clone();
+		item.id = Id::fresh();
+		item
+	}
+
 	/// Scale this item from its top left as its source changes size.
-	pub fn resize(&mut self, was: (u32, u32), is: (u32, u32)) {
-		let side = |side: &mut f32, was: u32, is: u32| {
-			let (was, is) = (was as f32, is as f32);
+	pub fn resize(&mut self, was: (NonZeroU32, NonZeroU32), is: (NonZeroU32, NonZeroU32)) {
+		let side = |side: &mut f32, was: NonZeroU32, is: NonZeroU32| {
+			let (was, is) = (was.get() as f32, is.get() as f32);
 			// One at its own size stays exactly so, however often it is resized.
 			*side = if (*side - was).abs() < 0.01 {
 				is
@@ -840,19 +1022,30 @@ impl Item {
 
 /// The outline an item is cut to, and a border drawn inside it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, try_from = "RawShape")]
 pub struct Shape {
 	/// How round each corner is, top-left, top-right, bottom-right, then
 	/// bottom-left, as a fraction of the item's shorter side: 0 is square,
 	/// and 0.5 on every corner makes a square item a circle.
 	#[serde(default, skip_serializing_if = "is_square")]
-	pub corners: [f32; 4],
+	pub(crate) corners: [f32; 4],
 	/// How wide the border is in canvas pixels, inside the outline; 0 for none.
 	#[serde(default, skip_serializing_if = "is_zero")]
-	pub border: f32,
+	pub(crate) border: f32,
 	/// The border's color.
 	#[serde(default = "white", skip_serializing_if = "is_white")]
-	pub color: Rgba,
+	pub(crate) color: Rgba,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawShape {
+	#[serde(default, skip_serializing_if = "is_square")]
+	corners: [f32; 4],
+	#[serde(default, skip_serializing_if = "is_zero")]
+	border: f32,
+	#[serde(default = "white", skip_serializing_if = "is_white")]
+	color: Rgba,
 }
 
 impl Default for Shape {
@@ -866,9 +1059,31 @@ impl Default for Shape {
 }
 
 impl Shape {
+	/// Make a shape after checking corner radii and border width.
+	pub fn new(corners: [f32; 4], border: f32, color: Rgba) -> Result<Self, Error> {
+		let shape = Self { corners, border, color };
+		shape.validate().map_err(Error::Invalid)?;
+		Ok(shape)
+	}
+
 	/// Square corners and no border, as an item is cut by default.
 	pub fn is_square(&self) -> bool {
 		is_square(&self.corners) && self.border == 0.0
+	}
+
+	/// The corner radii in clockwise order from the top left.
+	pub const fn corners(&self) -> [f32; 4] {
+		self.corners
+	}
+
+	/// The border width in canvas pixels.
+	pub const fn border(&self) -> f32 {
+		self.border
+	}
+
+	/// The border color.
+	pub const fn color(&self) -> Rgba {
+		self.color
 	}
 
 	fn validate(&self) -> Result<(), String> {
@@ -882,6 +1097,20 @@ impl Shape {
 			return Err(format!("its border is {} pixels wide", self.border));
 		}
 		Ok(())
+	}
+}
+
+impl TryFrom<RawShape> for Shape {
+	type Error = String;
+
+	fn try_from(raw: RawShape) -> Result<Self, Self::Error> {
+		let shape = Self {
+			corners: raw.corners,
+			border: raw.border,
+			color: raw.color,
+		};
+		shape.validate()?;
+		Ok(shape)
 	}
 }
 
@@ -915,9 +1144,12 @@ fn is_false(value: &bool) -> bool {
 /// a scene with moq-scene draws it the same way. The CSS ones mean what the CSS Filter Effects
 /// function of the same name does, in the gamma-encoded sRGB the canvas holds,
 /// with lengths in canvas pixels.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Filter(pub(crate) FilterKind);
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Filter {
+pub(crate) enum FilterKind {
 	/// CSS `opacity()`: 0 is transparent and 1 leaves the picture as it is.
 	Opacity {
 		/// From 0 to 1.
@@ -995,7 +1227,173 @@ pub enum Filter {
 	},
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum RawFilter {
+	Opacity {
+		amount: f32,
+	},
+	Brightness {
+		amount: f32,
+	},
+	Contrast {
+		amount: f32,
+	},
+	Saturate {
+		amount: f32,
+	},
+	Grayscale {
+		amount: f32,
+	},
+	Sepia {
+		amount: f32,
+	},
+	Invert {
+		amount: f32,
+	},
+	HueRotate {
+		degrees: f32,
+	},
+	Blur {
+		radius: f32,
+	},
+	DropShadow {
+		x: f32,
+		y: f32,
+		blur: f32,
+		color: Rgba,
+	},
+	ChromaKey {
+		color: Rgba,
+		similarity: f32,
+		smoothness: f32,
+		spill: f32,
+	},
+}
+
+impl TryFrom<RawFilter> for Filter {
+	type Error = String;
+
+	fn try_from(raw: RawFilter) -> Result<Self, Self::Error> {
+		let filter = Self(match raw {
+			RawFilter::Opacity { amount } => FilterKind::Opacity { amount },
+			RawFilter::Brightness { amount } => FilterKind::Brightness { amount },
+			RawFilter::Contrast { amount } => FilterKind::Contrast { amount },
+			RawFilter::Saturate { amount } => FilterKind::Saturate { amount },
+			RawFilter::Grayscale { amount } => FilterKind::Grayscale { amount },
+			RawFilter::Sepia { amount } => FilterKind::Sepia { amount },
+			RawFilter::Invert { amount } => FilterKind::Invert { amount },
+			RawFilter::HueRotate { degrees } => FilterKind::HueRotate { degrees },
+			RawFilter::Blur { radius } => FilterKind::Blur { radius },
+			RawFilter::DropShadow { x, y, blur, color } => FilterKind::DropShadow { x, y, blur, color },
+			RawFilter::ChromaKey {
+				color,
+				similarity,
+				smoothness,
+				spill,
+			} => FilterKind::ChromaKey {
+				color,
+				similarity,
+				smoothness,
+				spill,
+			},
+		});
+		filter.validate()?;
+		Ok(filter)
+	}
+}
+
+impl<'de> Deserialize<'de> for Filter {
+	fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+	where
+		D: Deserializer<'de>,
+	{
+		let raw = RawFilter::deserialize(deserializer)?;
+		Self::try_from(raw).map_err(serde::de::Error::custom)
+	}
+}
+
+impl Serialize for Filter {
+	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+	where
+		S: Serializer,
+	{
+		self.0.serialize(serializer)
+	}
+}
+
 impl Filter {
+	pub(crate) const fn raw(kind: FilterKind) -> Self {
+		Self(kind)
+	}
+
+	/// Make an opacity filter after checking its amount.
+	pub fn opacity(amount: f32) -> Result<Self, Error> {
+		Self::raw(FilterKind::Opacity { amount }).checked()
+	}
+
+	/// Make a brightness filter after checking its amount.
+	pub fn brightness(amount: f32) -> Result<Self, Error> {
+		Self::raw(FilterKind::Brightness { amount }).checked()
+	}
+
+	/// Make a contrast filter after checking its amount.
+	pub fn contrast(amount: f32) -> Result<Self, Error> {
+		Self::raw(FilterKind::Contrast { amount }).checked()
+	}
+
+	/// Make a saturation filter after checking its amount.
+	pub fn saturate(amount: f32) -> Result<Self, Error> {
+		Self::raw(FilterKind::Saturate { amount }).checked()
+	}
+
+	/// Make a grayscale filter after checking its amount.
+	pub fn grayscale(amount: f32) -> Result<Self, Error> {
+		Self::raw(FilterKind::Grayscale { amount }).checked()
+	}
+
+	/// Make a sepia filter after checking its amount.
+	pub fn sepia(amount: f32) -> Result<Self, Error> {
+		Self::raw(FilterKind::Sepia { amount }).checked()
+	}
+
+	/// Make an invert filter after checking its amount.
+	pub fn invert(amount: f32) -> Result<Self, Error> {
+		Self::raw(FilterKind::Invert { amount }).checked()
+	}
+
+	/// Make a hue-rotation filter after checking its angle.
+	pub fn hue_rotate(degrees: f32) -> Result<Self, Error> {
+		Self::raw(FilterKind::HueRotate { degrees }).checked()
+	}
+
+	/// Make a blur filter after checking its radius.
+	pub fn blur(radius: f32) -> Result<Self, Error> {
+		Self::raw(FilterKind::Blur { radius }).checked()
+	}
+
+	/// Make a drop-shadow filter after checking its offsets and blur.
+	pub fn drop_shadow(x: f32, y: f32, blur: f32, color: Rgba) -> Result<Self, Error> {
+		Self::raw(FilterKind::DropShadow { x, y, blur, color }).checked()
+	}
+
+	/// Make a chroma-key filter after checking all its fractions.
+	pub fn chroma_key(color: Rgba, similarity: f32, smoothness: f32, spill: f32) -> Result<Self, Error> {
+		Self::raw(FilterKind::ChromaKey {
+			color,
+			similarity,
+			smoothness,
+			spill,
+		})
+		.checked()
+	}
+
+	/// Validate a filter assembled from one of the public variants.
+	pub fn checked(self) -> Result<Self, Error> {
+		self.validate().map_err(Error::Invalid)?;
+		Ok(self)
+	}
+
 	fn validate(&self) -> Result<(), String> {
 		fn check(ok: bool, err: impl FnOnce() -> String) -> Result<(), String> {
 			if ok { Ok(()) } else { Err(err()) }
@@ -1012,22 +1410,22 @@ impl Filter {
 		};
 		let finite = |name: &str, value: f32| check(value.is_finite(), || format!("{name} {value} is not a number"));
 
-		match *self {
-			Self::Opacity { amount } => unit("opacity", amount),
-			Self::Brightness { amount } => positive("brightness", amount),
-			Self::Contrast { amount } => positive("contrast", amount),
-			Self::Saturate { amount } => positive("saturation", amount),
-			Self::Grayscale { amount } => unit("grayscale", amount),
-			Self::Sepia { amount } => unit("sepia", amount),
-			Self::Invert { amount } => unit("invert", amount),
-			Self::HueRotate { degrees } => finite("hue rotation", degrees),
-			Self::Blur { radius } => positive("blur", radius),
-			Self::DropShadow { x, y, blur, .. } => {
+		match self.0 {
+			FilterKind::Opacity { amount } => unit("opacity", amount),
+			FilterKind::Brightness { amount } => positive("brightness", amount),
+			FilterKind::Contrast { amount } => positive("contrast", amount),
+			FilterKind::Saturate { amount } => positive("saturation", amount),
+			FilterKind::Grayscale { amount } => unit("grayscale", amount),
+			FilterKind::Sepia { amount } => unit("sepia", amount),
+			FilterKind::Invert { amount } => unit("invert", amount),
+			FilterKind::HueRotate { degrees } => finite("hue rotation", degrees),
+			FilterKind::Blur { radius } => positive("blur", radius),
+			FilterKind::DropShadow { x, y, blur, .. } => {
 				finite("shadow x", x)?;
 				finite("shadow y", y)?;
 				positive("shadow blur", blur)
 			}
-			Self::ChromaKey {
+			FilterKind::ChromaKey {
 				similarity,
 				smoothness,
 				spill,
@@ -1047,38 +1445,83 @@ impl Filter {
 /// Fractions rather than pixels, so a crop keeps its framing when the
 /// picture's resolution changes, such as a viewer picking another rendition.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, try_from = "RawCrop")]
 pub struct Crop {
 	/// From the left edge.
 	#[serde(default)]
-	pub left: f32,
+	pub(crate) left: f32,
 	/// From the top edge.
 	#[serde(default)]
-	pub top: f32,
+	pub(crate) top: f32,
 	/// From the right edge.
 	#[serde(default)]
-	pub right: f32,
+	pub(crate) right: f32,
 	/// From the bottom edge.
 	#[serde(default)]
-	pub bottom: f32,
+	pub(crate) bottom: f32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCrop {
+	#[serde(default)]
+	left: f32,
+	#[serde(default)]
+	top: f32,
+	#[serde(default)]
+	right: f32,
+	#[serde(default)]
+	bottom: f32,
 }
 
 impl Crop {
+	/// Make a crop after checking that a positive part of the source remains.
+	pub fn new(left: f32, top: f32, right: f32, bottom: f32) -> Result<Self, Error> {
+		let crop = Self {
+			left,
+			top,
+			right,
+			bottom,
+		};
+		crop.validate().map_err(Error::Invalid)?;
+		Ok(crop)
+	}
 	/// Whether the crop trims nothing.
 	pub fn is_none(&self) -> bool {
 		*self == Self::default()
+	}
+
+	/// The fraction trimmed from the left edge.
+	pub const fn left(&self) -> f32 {
+		self.left
+	}
+
+	/// The fraction trimmed from the top edge.
+	pub const fn top(&self) -> f32 {
+		self.top
+	}
+
+	/// The fraction trimmed from the right edge.
+	pub const fn right(&self) -> f32 {
+		self.right
+	}
+
+	/// The fraction trimmed from the bottom edge.
+	pub const fn bottom(&self) -> f32 {
+		self.bottom
 	}
 
 	/// `inner` applied to the picture this crop leaves, as one crop.
 	pub fn then(&self, inner: &Self) -> Self {
 		let width = 1.0 - self.left - self.right;
 		let height = 1.0 - self.top - self.bottom;
-		Self {
-			left: self.left + inner.left * width,
-			top: self.top + inner.top * height,
-			right: self.right + inner.right * width,
-			bottom: self.bottom + inner.bottom * height,
-		}
+		Self::new(
+			self.left + inner.left * width,
+			self.top + inner.top * height,
+			self.right + inner.right * width,
+			self.bottom + inner.bottom * height,
+		)
+		.expect("composing validated crops preserves the crop invariant")
 	}
 
 	/// The even crop that shows a picture shaped `shown` (width over height)
@@ -1117,6 +1560,21 @@ impl Crop {
 	}
 }
 
+impl TryFrom<RawCrop> for Crop {
+	type Error = String;
+
+	fn try_from(raw: RawCrop) -> Result<Self, Self::Error> {
+		let crop = Self {
+			left: raw.left,
+			top: raw.top,
+			right: raw.right,
+			bottom: raw.bottom,
+		};
+		crop.validate()?;
+		Ok(crop)
+	}
+}
+
 pub(crate) fn validate_filters(filters: &[Filter], on: &str) -> Result<(), Error> {
 	for filter in filters {
 		filter
@@ -1128,19 +1586,38 @@ pub(crate) fn validate_filters(filters: &[Filter], on: &str) -> Result<(), Error
 
 /// A rectangle in canvas pixels, from the top-left corner.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, try_from = "RawRect")]
 pub struct Rect {
 	/// Left edge.
-	pub x: f32,
+	pub(crate) x: f32,
 	/// Top edge.
-	pub y: f32,
+	pub(crate) y: f32,
 	/// Width.
-	pub width: f32,
+	pub(crate) width: f32,
 	/// Height.
-	pub height: f32,
+	pub(crate) height: f32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRect {
+	x: f32,
+	y: f32,
+	width: f32,
+	height: f32,
 }
 
 impl Rect {
+	/// Make a rectangle after checking all values are finite and dimensions are
+	/// non-negative.
+	pub fn new(x: f32, y: f32, width: f32, height: f32) -> Result<Self, Error> {
+		let rect = Self { x, y, width, height };
+		if ![x, y, width, height].iter().all(|value| value.is_finite()) || width < 0.0 || height < 0.0 {
+			return Err(Error::Invalid(format!("{rect:?} is not a rectangle")));
+		}
+		Ok(rect)
+	}
+
 	/// The whole of `canvas`.
 	pub fn fill(canvas: &Canvas) -> Self {
 		Self {
@@ -1151,6 +1628,26 @@ impl Rect {
 		}
 	}
 
+	/// The left edge in canvas pixels.
+	pub const fn x(&self) -> f32 {
+		self.x
+	}
+
+	/// The top edge in canvas pixels.
+	pub const fn y(&self) -> f32 {
+		self.y
+	}
+
+	/// The width in canvas pixels.
+	pub const fn width(&self) -> f32 {
+		self.width
+	}
+
+	/// The height in canvas pixels.
+	pub const fn height(&self) -> f32 {
+		self.height
+	}
+
 	pub(crate) fn validate(&self, layer: &Layer, source: &str) -> Result<(), Error> {
 		let finite = [self.x, self.y, self.width, self.height].iter().all(|v| v.is_finite());
 		if !finite || self.width < 0.0 || self.height < 0.0 {
@@ -1159,6 +1656,14 @@ impl Rect {
 			)));
 		}
 		Ok(())
+	}
+}
+
+impl TryFrom<RawRect> for Rect {
+	type Error = String;
+
+	fn try_from(raw: RawRect) -> Result<Self, Self::Error> {
+		Self::new(raw.x, raw.y, raw.width, raw.height).map_err(|err| err.to_string())
 	}
 }
 
@@ -1193,7 +1698,7 @@ pub enum Source {
 	/// A broadcast subscribed from the relay the studio is connected to.
 	Broadcast {
 		/// The broadcast path on that relay.
-		path: String,
+		path: BroadcastPath,
 	},
 	/// Plain text, such as a title or lower third, drawn by the studio itself
 	/// at the size the text comes to.
@@ -1204,6 +1709,102 @@ pub enum Source {
 		/// The scene drawn.
 		scene: String,
 	},
+}
+
+/// A validated, relay-relative broadcast path.
+///
+/// Credentials and URL syntax are deliberately rejected so a scene file can
+/// be shared without leaking a relay token.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BroadcastPath(moq_net::Path);
+
+impl BroadcastPath {
+	/// Parse and validate a relay-relative path.
+	pub fn new(path: impl AsRef<str>) -> Result<Self, Error> {
+		let text = path.as_ref();
+		if text.is_empty() {
+			return Err(Error::Invalid("a broadcast path cannot be empty".into()));
+		}
+		if text.contains("://") {
+			return Err(Error::Invalid("a broadcast path cannot contain a URL scheme".into()));
+		}
+		if text.contains('?') || text.contains('#') {
+			return Err(Error::Invalid(
+				"a broadcast path cannot contain a query or fragment".into(),
+			));
+		}
+		if text.chars().any(char::is_control) {
+			return Err(Error::Invalid(
+				"a broadcast path cannot contain control characters".into(),
+			));
+		}
+		if text
+			.split('/')
+			.any(|segment| segment.is_empty() || segment == "." || segment == "..")
+		{
+			return Err(Error::Invalid(
+				"a broadcast path cannot contain empty or dot segments".into(),
+			));
+		}
+		let path =
+			moq_net::Path::new(text).map_err(|_| Error::Invalid("a broadcast path has invalid syntax".into()))?;
+		if path.is_empty() {
+			return Err(Error::Invalid("a broadcast path is empty".into()));
+		}
+		Ok(Self(path))
+	}
+
+	/// The underlying MoQ path.
+	pub fn as_path(&self) -> &moq_net::Path {
+		&self.0
+	}
+}
+
+impl AsRef<str> for BroadcastPath {
+	fn as_ref(&self) -> &str {
+		self.0.as_str()
+	}
+}
+
+impl fmt::Display for BroadcastPath {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		self.0.fmt(f)
+	}
+}
+
+impl FromStr for BroadcastPath {
+	type Err = Error;
+
+	fn from_str(path: &str) -> Result<Self, Self::Err> {
+		Self::new(path)
+	}
+}
+
+impl TryFrom<String> for BroadcastPath {
+	type Error = Error;
+
+	fn try_from(path: String) -> Result<Self, Self::Error> {
+		Self::new(path)
+	}
+}
+
+impl Serialize for BroadcastPath {
+	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+	where
+		S: Serializer,
+	{
+		serializer.serialize_str(self.as_ref())
+	}
+}
+
+impl<'de> Deserialize<'de> for BroadcastPath {
+	fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+	where
+		D: Deserializer<'de>,
+	{
+		let path = String::deserialize(deserializer)?;
+		Self::new(path).map_err(serde::de::Error::custom)
+	}
 }
 
 impl Source {
@@ -1228,40 +1829,62 @@ impl Source {
 	/// The size of a text source in pixels, known before its picture arrives.
 	pub fn size(&self) -> Option<(u32, u32)> {
 		match self {
-			Self::Text(text) => text.bounds().ok(),
+			Self::Text(text) => {
+				let (width, height) = text.bounds();
+				Some((width.get(), height.get()))
+			}
 			_ => None,
 		}
 	}
 
 	fn validate(&self, name: &str) -> Result<(), Error> {
-		match self {
-			Self::Text(text) => match text.bounds() {
-				Ok(_) => Ok(()),
-				Err(err) => Err(Error::Invalid(format!("source `{name}`: {err}"))),
-			},
-			_ => Ok(()),
-		}
+		let _ = name;
+		Ok(())
 	}
 }
 
 /// `heard` is the saved producer choice. The mixer can also route a source
 /// for the current run when it appears on program, while `muted` always wins.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, try_from = "RawAudio")]
 pub struct Audio {
 	/// Include this source in the program unless muted. Defaults to false.
-	pub heard: bool,
+	pub(crate) heard: bool,
 	/// Linear gain, with 1.0 for unity.
-	pub gain: f32,
+	pub(crate) gain: f32,
 	/// Silence the source even when it appears on program again.
-	pub muted: bool,
+	pub(crate) muted: bool,
 	/// Where the source sits between left (`-1.0`) and right (`1.0`), as
 	/// [`Strip::set_pan`](moq_audio::bus::Strip::set_pan) places it.
 	#[serde(default, skip_serializing_if = "is_center")]
-	pub pan: f32,
+	pub(crate) pan: f32,
 	/// How long to hold back the source, up to [`moq_audio::bus::MAX_DELAY`].
 	#[serde(default, with = "humantime_serde", skip_serializing_if = "Duration::is_zero")]
-	pub delay: Duration,
+	pub(crate) delay: Duration,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawAudio {
+	heard: bool,
+	gain: f32,
+	muted: bool,
+	#[serde(default, skip_serializing_if = "is_center")]
+	pan: f32,
+	#[serde(default, with = "humantime_serde", skip_serializing_if = "Duration::is_zero")]
+	delay: Duration,
+}
+
+impl Default for RawAudio {
+	fn default() -> Self {
+		Self {
+			heard: false,
+			gain: 1.0,
+			muted: false,
+			pan: 0.0,
+			delay: Duration::ZERO,
+		}
+	}
 }
 
 impl Default for Audio {
@@ -1273,6 +1896,155 @@ impl Default for Audio {
 			pan: 0.0,
 			delay: Duration::ZERO,
 		}
+	}
+}
+
+impl Audio {
+	/// Make audio settings after checking gain, pan, and delay bounds.
+	pub fn new(heard: bool, gain: f32, muted: bool, pan: f32, delay: Duration) -> Result<Self, Error> {
+		let audio = Self {
+			heard,
+			gain,
+			muted,
+			pan,
+			delay,
+		};
+		audio.validate()?;
+		Ok(audio)
+	}
+
+	/// Whether this source is routed into the program mix.
+	pub const fn heard(&self) -> bool {
+		self.heard
+	}
+
+	/// Change whether this source is routed into the program mix.
+	pub fn set_heard(&mut self, heard: bool) {
+		self.heard = heard;
+	}
+
+	/// Return these settings with a different routing decision.
+	pub fn with_heard(mut self, heard: bool) -> Self {
+		self.set_heard(heard);
+		self
+	}
+
+	/// The linear gain applied to this source.
+	pub const fn gain(&self) -> f32 {
+		self.gain
+	}
+
+	/// Change the linear gain, preserving the audio invariant.
+	pub fn set_gain(&mut self, gain: f32) -> Result<(), Error> {
+		let before = self.gain;
+		self.gain = gain;
+		if let Err(err) = self.validate() {
+			self.gain = before;
+			return Err(err);
+		}
+		Ok(())
+	}
+
+	/// Return these settings with a different gain.
+	pub fn with_gain(mut self, gain: f32) -> Result<Self, Error> {
+		self.set_gain(gain)?;
+		Ok(self)
+	}
+
+	/// Whether this source is muted from the program mix.
+	pub const fn muted(&self) -> bool {
+		self.muted
+	}
+
+	/// Change whether this source is muted from the program mix.
+	pub fn set_muted(&mut self, muted: bool) {
+		self.muted = muted;
+	}
+
+	/// Return these settings with a different mute state.
+	pub fn with_muted(mut self, muted: bool) -> Self {
+		self.set_muted(muted);
+		self
+	}
+
+	/// The pan from full left to full right.
+	pub const fn pan(&self) -> f32 {
+		self.pan
+	}
+
+	/// Change the pan, preserving the audio invariant.
+	pub fn set_pan(&mut self, pan: f32) -> Result<(), Error> {
+		let before = self.pan;
+		self.pan = pan;
+		if let Err(err) = self.validate() {
+			self.pan = before;
+			return Err(err);
+		}
+		Ok(())
+	}
+
+	/// Return these settings with a different pan.
+	pub fn with_pan(mut self, pan: f32) -> Result<Self, Error> {
+		self.set_pan(pan)?;
+		Ok(self)
+	}
+
+	/// The source's playout delay.
+	pub const fn delay(&self) -> Duration {
+		self.delay
+	}
+
+	/// Change the playout delay, preserving the audio invariant.
+	pub fn set_delay(&mut self, delay: Duration) -> Result<(), Error> {
+		let before = self.delay;
+		self.delay = delay;
+		if let Err(err) = self.validate() {
+			self.delay = before;
+			return Err(err);
+		}
+		Ok(())
+	}
+
+	/// Return these settings with a different playout delay.
+	pub fn with_delay(mut self, delay: Duration) -> Result<Self, Error> {
+		self.set_delay(delay)?;
+		Ok(self)
+	}
+
+	pub(crate) fn validate(&self) -> Result<(), Error> {
+		if !self.gain.is_finite() || self.gain < 0.0 {
+			return Err(Error::Invalid(format!(
+				"gain {} is not finite and non-negative",
+				self.gain
+			)));
+		}
+		if !(-1.0..=1.0).contains(&self.pan) {
+			return Err(Error::Invalid(format!("pan {} is outside -1 to 1", self.pan)));
+		}
+		if self.delay > moq_audio::bus::MAX_DELAY {
+			return Err(Error::Invalid(format!(
+				"delay {:?} exceeds {:?}",
+				self.delay,
+				moq_audio::bus::MAX_DELAY
+			)));
+		}
+		Ok(())
+	}
+}
+
+impl TryFrom<RawAudio> for Audio {
+	type Error = String;
+
+	fn try_from(raw: RawAudio) -> Result<Self, Self::Error> {
+		let audio = Self {
+			heard: raw.heard,
+			gain: raw.gain,
+			muted: raw.muted,
+			pan: raw.pan,
+			delay: raw.delay,
+		};
+		audio.validate().map_err(|err| err.to_string())?;
+		Ok(audio)
 	}
 }
 fn is_center(pan: &f32) -> bool {
@@ -1337,7 +2109,7 @@ mod tests {
 		collection.sources.insert(
 			"camera".into(),
 			Source::Broadcast {
-				path: "room/camera".into(),
+				path: "room/camera".parse().unwrap(),
 			},
 		);
 		collection.sources.insert(
@@ -1355,7 +2127,7 @@ mod tests {
 		collection.sources.insert(
 			"guest".into(),
 			Source::Broadcast {
-				path: "studio/guest".into(),
+				path: "studio/guest".parse().unwrap(),
 			},
 		);
 		collection.sources.insert(
@@ -1399,7 +2171,7 @@ mod tests {
 		};
 		scene.items.push(Item {
 			visible: false,
-			filters: vec![Filter::Opacity { amount: 0.5 }],
+			filters: vec![Filter::raw(FilterKind::Opacity { amount: 0.5 })],
 			crop: Crop {
 				left: 0.25,
 				..Crop::default()
@@ -1469,15 +2241,12 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		assert_eq!(collection.canvas.framerate, 60);
 		assert_eq!(
 			collection.transition,
-			Transition::Slide {
-				duration: Duration::from_millis(500),
-				direction: Direction::Up
-			}
+			Transition::slide(Duration::from_millis(500), Direction::Up).unwrap()
 		);
 		assert_eq!(
 			collection.sources["cam"],
 			Source::Broadcast {
-				path: "room/camera".into()
+				path: "room/camera".parse().unwrap()
 			}
 		);
 		assert_eq!(
@@ -1501,13 +2270,12 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		assert!(!main.items[1].visible);
 		assert_eq!(main.items[1].source, main.items[2].source);
 		let filters: Vec<_> = collection.filters(&main.items[2]).collect();
-		assert_eq!(filters, [&Filter::Opacity { amount: 0.8 }]);
+		assert_eq!(filters, [&Filter::raw(FilterKind::Opacity { amount: 0.8 })]);
 		let keyed = &main.items[3];
 		assert_eq!(keyed.crop.right, 0.1);
-		assert!(matches!(
-			keyed.filters.as_slice(),
-			[Filter::ChromaKey { .. }, Filter::DropShadow { .. }]
-		));
+		assert_eq!(keyed.filters.len(), 2);
+		assert!(matches!(keyed.filters[0].0, FilterKind::ChromaKey { .. }));
+		assert!(matches!(keyed.filters[1].0, FilterKind::DropShadow { .. }));
 		assert_eq!(collection.top[0].source, "bg");
 	}
 
@@ -1578,17 +2346,9 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 
 	#[test]
 	fn transition_progress_keeps_fade_linear_and_slide_wipe_eased() {
-		let fade = Transition::Fade {
-			duration: Duration::from_secs(1),
-		};
-		let slide = Transition::Slide {
-			duration: Duration::from_secs(1),
-			direction: Direction::Left,
-		};
-		let wipe = Transition::Wipe {
-			duration: Duration::from_secs(1),
-			direction: Direction::Right,
-		};
+		let fade = Transition::fade(Duration::from_secs(1)).unwrap();
+		let slide = Transition::slide(Duration::from_secs(1), Direction::Left).unwrap();
+		let wipe = Transition::wipe(Duration::from_secs(1), Direction::Right).unwrap();
 		assert_eq!(fade.progress(0.25), 0.25);
 		assert_eq!(fade.progress(0.75), 0.75);
 		for transition in [&slide, &wipe] {
@@ -1603,7 +2363,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 	fn refuses_a_filter_with_nothing_to_show() {
 		let mut collection = example();
 		collection.top.push(Item {
-			filters: vec![Filter::Opacity { amount: 0.5 }],
+			filters: vec![Filter::raw(FilterKind::Opacity { amount: 0.5 })],
 			..Item::new("nobody", Rect::fill(&collection.canvas))
 		});
 		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
@@ -1643,7 +2403,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		collection.sources.insert(
 			"cam".into(),
 			Source::Broadcast {
-				path: "room/camera".into(),
+				path: "room/camera".parse().unwrap(),
 			},
 		);
 		let text = collection.to_toml().unwrap();
@@ -1660,25 +2420,25 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 	fn refuses_a_filter_out_of_range() {
 		let red = Rgba([255, 0, 0, 255]);
 		let bad = [
-			Filter::Opacity { amount: 1.5 },
-			Filter::Opacity { amount: f32::NAN },
-			Filter::Brightness { amount: -0.1 },
-			Filter::Saturate { amount: f32::INFINITY },
-			Filter::Invert { amount: 2.0 },
-			Filter::HueRotate { degrees: f32::NAN },
-			Filter::Blur { radius: -1.0 },
-			Filter::DropShadow {
+			Filter::raw(FilterKind::Opacity { amount: 1.5 }),
+			Filter::raw(FilterKind::Opacity { amount: f32::NAN }),
+			Filter::raw(FilterKind::Brightness { amount: -0.1 }),
+			Filter::raw(FilterKind::Saturate { amount: f32::INFINITY }),
+			Filter::raw(FilterKind::Invert { amount: 2.0 }),
+			Filter::raw(FilterKind::HueRotate { degrees: f32::NAN }),
+			Filter::raw(FilterKind::Blur { radius: -1.0 }),
+			Filter::raw(FilterKind::DropShadow {
 				x: f32::INFINITY,
 				y: 0.0,
 				blur: 0.0,
 				color: red,
-			},
-			Filter::ChromaKey {
+			}),
+			Filter::raw(FilterKind::ChromaKey {
 				color: red,
 				similarity: 1.5,
 				smoothness: 0.1,
 				spill: 0.1,
-			},
+			}),
 		];
 		for filter in bad {
 			let mut collection = example();
@@ -1913,5 +2673,68 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		for bad in ["102030", "#1020", "#gg0000", "#ééé"] {
 			assert!(bad.parse::<Rgba>().is_err(), "{bad}");
 		}
+	}
+
+	#[test]
+	fn leaf_values_reject_invalid_construction_and_deserialization() {
+		assert!(Canvas::new(0, 1080, 30).is_err());
+		assert!(Canvas::new(1920, 1080, 0).is_err());
+		assert!(toml::from_str::<Canvas>("width = 1921\nheight = 1080\nframerate = 30").is_err());
+		assert!(Rect::new(0.0, 0.0, f32::NAN, 1.0).is_err());
+		assert!(toml::from_str::<Rect>("x = 0.0\ny = 0.0\nwidth = -1.0\nheight = 1.0").is_err());
+		assert!(Crop::new(0.8, 0.0, 0.3, 0.0).is_err());
+		assert!(toml::from_str::<Crop>("left = 0.8\nright = 0.3").is_err());
+		assert!(Shape::new([0.6; 4], 0.0, white()).is_err());
+		assert!(toml::from_str::<Shape>("corners = [0.0, 0.0, 0.0, 0.6]").is_err());
+		assert!(toml::from_str::<Filter>("kind = \"opacity\"\namount = 2.0").is_err());
+		assert!(toml::from_str::<Audio>("gain = -1.0").is_err());
+		assert!(Text::try_new("bad\u{0000}").is_err());
+		assert!(toml::from_str::<Text>("text = \"bad\\u0000\"").is_err());
+	}
+
+	#[test]
+	fn broadcast_paths_are_relative_and_credential_free() {
+		for bad in [
+			"",
+			"room/../camera",
+			"room/./camera",
+			"https://relay/show",
+			"room/cam?jwt=secret",
+			"room\u{0007}cam",
+		] {
+			assert!(BroadcastPath::new(bad).is_err(), "{bad:?}");
+		}
+		let path = BroadcastPath::new("room/camera").unwrap();
+		assert_eq!(path.as_ref(), "room/camera");
+		assert_eq!(path.as_path().as_str(), "room/camera");
+		let error = BroadcastPath::new("https://relay.example/show?jwt=secret").unwrap_err();
+		assert!(!error.to_string().contains("secret"), "{error}");
+	}
+
+	#[test]
+	fn transitions_are_bounded_and_duplicates_are_fresh() {
+		let fade = Transition::fade(Duration::from_secs(1)).unwrap();
+		assert!(
+			fade.clone()
+				.with_duration(MAX_TRANSITION + Duration::from_nanos(1))
+				.is_err()
+		);
+		assert!(toml::from_str::<Transition>("kind = \"fade\"\nduration = \"61s\"").is_err());
+		let mut scene = Scene::new("Scene");
+		scene.items.push(Item::new("source", Rect::default()));
+		assert_ne!(scene.id(), scene.duplicate("Copy").id());
+		assert_ne!(scene.items[0].id(), scene.duplicate("Copy").items[0].id());
+		let item = Item::new("source", Rect::new(0.0, 0.0, 1.0, 1.0).unwrap());
+		assert_ne!(item.id(), item.duplicate().id());
+	}
+
+	#[test]
+	fn names_cannot_be_blank_or_controlled() {
+		let mut collection = Collection::new();
+		collection.scenes[0].name = "   ".into();
+		assert!(collection.validate().is_err());
+		collection.scenes[0].name = "Scene".into();
+		collection.sources.insert("\n".into(), Source::Color { color: white() });
+		assert!(collection.validate().is_err());
 	}
 }
