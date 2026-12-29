@@ -35,10 +35,15 @@ quests follows `quest guide` instead of these sections. Every other PR includes:
 
 ## Local checks and landing
 
-Pull requests run no CI, so run `just ci` before pushing (`just fix` applies
-formatters). The [merge queue](.github/workflows/queue.yml) runs `just ci` on
-aarch64 Linux for each candidate before landing and builds no packages. Run
-`just render-sw` for the software Vulkan compositor and encoder smoke test, and
+Pull requests run no CI. `just ci` runs the affected Quest gate tasks, while
+`just ci --all` runs the complete gate. Use `quest test --tier gate` when
+validating a path-scoped change directly, and wrap CPU-heavy commands with
+`quest gate -- ...` when several agents share a host. Run `just ci` before
+pushing (`just fix` applies formatters). The
+[merge queue](.github/workflows/queue.yml) runs the selected gate tasks
+uncached on aarch64 Linux for each candidate before landing and builds no
+packages. Run `just render-sw` for the software Vulkan compositor and encoder
+smoke test, and
 `just audit` for RustSec advisories and yanked crates. For x86_64-specific
 changes, run `just ci` on an x86_64 Linux host too.
 

@@ -37,4 +37,4 @@ jobs:
             # Root the shell across the runner's store collections.
             profiles="${XDG_CACHE_HOME:-$HOME/.cache}/nix-profiles"
             mkdir -p "$profiles"
-            exec nix develop --profile "$profiles/studio-devshell" --command just ci
+            exec nix develop --profile "$profiles/studio-devshell" --command quest test --tier gate --no-cache

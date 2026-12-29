@@ -1,4 +1,4 @@
-# Cut CI, build, and test resource waste to unlock higher agent concurrency
+# [XS] Cut CI, build, and test resource waste to unlock higher agent concurrency
 
 ## Goal
 

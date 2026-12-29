@@ -31,7 +31,7 @@ check-other:
     nixfmt --check flake.nix
     # Pages uses setup-bun on cache hits without Nix. Keep its pin in sync.
     bun --version | diff -u .bun-version -
-    bun install --frozen-lockfile
+    sh/install-js.sh
     biome check .
     bun run check
     bun run --cwd js/studio build
@@ -42,7 +42,7 @@ audit:
 
 # Lint with defaults. test-rust also lints with all mixer codecs.
 check-rust:
-    cargo fmt --all --check
+    git ls-files -z ':(glob)rs/**/*.rs' | xargs -0 -r rustfmt --edition 2024 --config-path rs/.rustfmt.toml --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
     # The studio as `cargo run -p moq-studio` builds it: alone, so the features
     # only its tests' dependencies turn on cannot hide one it needs.
@@ -72,29 +72,21 @@ test-rust *args:
     #!/usr/bin/env bash
     set -euo pipefail
     export RUSTC_WORKSPACE_WRAPPER=clippy-driver CLIPPY_ARGS=-Dwarnings
+    cargo check --locked --workspace --benches --features {{ features }}
     cargo nextest run --locked --workspace --features {{ features }} "$@"
     (($#)) || sh/check-ignored-tests.sh {{ features }}
 
-# Run what CI's Check runs: `check` and `test`. Everything but Rust runs in the
-# background of `check-rust`, which takes longer even with a warm cache, and
-# prints once both are done. A failure in either stops before the Rust tests.
-ci:
+# Run the gate tasks affected by this checkout's diff. Pass `--all` for a full
+# run. A clean checkout on `main` keeps the old full-check behavior for callers
+# that use `just ci` as a baseline health check.
+[positional-arguments]
+ci *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    log=$(mktemp)
-    trap 'rm -f "$log"' EXIT
-    (just check-other && bun run test) >"$log" 2>&1 &
-    other=$!
-    failed=()
-    just check-rust || failed+=("just check-rust")
-    wait "$other" || failed+=("just check-other && bun run test")
-    echo "--- just check-other && bun run test"
-    cat "$log"
-    if ((${#failed[@]})); then
-        printf 'just ci: failed: %s\n' "${failed[@]}" >&2
-        exit 1
+    if (($# == 0)) && [[ $(git branch --show-current) == main ]] && [[ -z $(git status --porcelain) ]]; then
+        set -- --all
     fi
-    just test-rust
+    exec quest test --tier gate "$@"
 
 # Apply formatters without changing program behavior.
 fix:

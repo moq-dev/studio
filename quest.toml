@@ -1,0 +1,86 @@
+[repo]
+invalidate_all = ["justfile", "sh/"]
+shell = ["nix/"]
+task_cache = "public"
+
+[tests.tooling]
+tier = "pr"
+paths = [
+    ".github/",
+    "**/*.toml",
+    "CONTRIBUTING.md",
+    "Cargo.lock",
+    "Cargo.toml",
+    "README.md",
+    "doc/",
+    "flake.lock",
+    "flake.nix",
+    "justfile",
+    "moq/",
+    "quest.toml",
+    "quest/",
+    "rs/",
+    "sh/",
+]
+run = """
+sh/check-moq-pin.sh
+sh/check-ignore-recipes.sh
+quest check
+actionlint
+shellcheck sh/*.sh
+shfmt -d sh/*.sh
+taplo format --check
+nixfmt --check flake.nix
+"""
+
+[tests.js]
+tier = "pr"
+paths = [".bun-version", "biome.jsonc", "bun.lock", "bunfig.toml", "js/", "moq/", "package.json"]
+run = """
+bun --version | diff -u .bun-version -
+sh/install-js.sh
+biome check .
+bun run check
+bun run --cwd js/studio build
+bun run test
+"""
+
+[tests.rust-deny]
+tier = "pr"
+paths = ["Cargo.lock", "Cargo.toml", "deny.toml", "moq/", "rs/**/Cargo.toml"]
+run = "cargo deny --locked check licenses bans sources"
+
+[tests.rust-docs]
+tier = "pr"
+paths = ["Cargo.lock", "Cargo.toml", "README.md", "doc/", "moq/", "rs/", "rust-toolchain.toml"]
+run = "cargo nextest run --locked -p moq-scene --test docs"
+
+[tests.rust-test]
+tier = "gate"
+paths = [
+    ".config/nextest.toml",
+    "Cargo.lock",
+    "Cargo.toml",
+    "clippy.toml",
+    "moq/",
+    "rs/",
+    "rs/.rustfmt.toml",
+    "rust-toolchain.toml",
+    "sh/check-ignored-tests.sh",
+]
+run = """
+git ls-files -z ':(glob)rs/**/*.rs' | xargs -0 -r rustfmt --edition 2024 --config-path rs/.rustfmt.toml --check
+export RUSTC_WORKSPACE_WRAPPER=clippy-driver CLIPPY_ARGS=-Dwarnings
+cargo check --locked --workspace --benches --features moq-studio/openh264,moq-studio/vaapi,moq-studio/vulkan-video
+cargo nextest run --locked --workspace --features moq-studio/openh264,moq-studio/vaapi,moq-studio/vulkan-video -E 'not binary(=docs)'
+sh/check-ignored-tests.sh moq-studio/openh264,moq-studio/vaapi,moq-studio/vulkan-video
+"""
+
+[tests.rust-feature-matrix]
+tier = "gate"
+paths = ["Cargo.lock", "Cargo.toml", "moq/", "rs/", "rust-toolchain.toml"]
+run = """
+cargo check --locked -p moq-studio --features moq-studio/openh264,moq-studio/vaapi,moq-studio/vulkan-video
+cargo check --locked -p moq-studio --no-default-features
+cargo check --locked -p moq-scene
+"""

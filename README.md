@@ -163,7 +163,8 @@ The default build keeps system codec libraries out of the build. From
 `nix develop`:
 
 ```sh
-just ci         # Lint, web checks/tests, Rust tests, and optional codec checks
+just ci         # Affected lint, web checks/tests, Rust tests, and codec checks
+just ci --all   # Full gate, regardless of changed paths
 just render-sw  # Compositor, encoder, API, egress, and recorder on software Vulkan
 ```
 
