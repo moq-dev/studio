@@ -1,4 +1,5 @@
 [repo]
+decisions = "orchestrator"
 invalidate_all = ["justfile", "sh/"]
 shell = ["nix/"]
 task_cache = "public"
