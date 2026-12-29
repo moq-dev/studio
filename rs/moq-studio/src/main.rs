@@ -43,6 +43,9 @@ async fn main() -> anyhow::Result<()> {
 		destinations::default_path(args.scene.as_deref().unwrap_or(std::path::Path::new("show.toml")))
 	});
 	destinations::check_private(&destinations, config.web_dir.as_deref())?;
+	if let Some(tls_key) = &config.tls_key {
+		destinations::check_private(tls_key, config.web_dir.as_deref())?;
+	}
 	moq_tokio::crypto::install_default();
 	args.guests
 		.prepare(args.relay.as_ref(), args.scene.as_deref(), config.web_dir.as_deref())?;
@@ -56,6 +59,13 @@ async fn main() -> anyhow::Result<()> {
 	let mut launch = engine::Launch::new(gpu, collection);
 	launch.scene_path = args.scene;
 	launch.destinations = Some(destinations);
+	launch.media_dir = args.media_dir;
+	launch.media_excluded = private_media_paths(
+		launch.scene_path.as_deref(),
+		launch.destinations.as_deref(),
+		args.guests.room_key.as_deref(),
+		config.tls_key.as_deref(),
+	);
 	launch.recordings = args.recordings;
 	if args.allow_private_destinations {
 		launch.destination_policy = kuic_sock::DialPolicy::any();
@@ -139,6 +149,8 @@ struct ParsedArgs {
 	cors_origin: Option<String>,
 	#[usage(long)]
 	web_dir: Option<std::path::PathBuf>,
+	#[usage(long)]
+	media_dir: Option<std::path::PathBuf>,
 	#[usage(flatten)]
 	guests: guests::Config,
 	#[usage(long = "relay")]
@@ -160,6 +172,7 @@ struct Args {
 	api: api::ApiConfig,
 	guests: guests::Config,
 	scene: Option<std::path::PathBuf>,
+	media_dir: Option<std::path::PathBuf>,
 	destinations: Option<std::path::PathBuf>,
 	recordings: std::path::PathBuf,
 	allow_private_destinations: bool,
@@ -193,6 +206,7 @@ impl Args {
 			api,
 			guests: parsed.guests,
 			scene: parsed.scene_flag.or(parsed.scene),
+			media_dir: parsed.media_dir,
 			destinations: parsed.destinations,
 			recordings: parsed.recordings.unwrap_or_else(|| "recordings".into()),
 			allow_private_destinations: parsed.allow_private_destinations,
@@ -204,9 +218,44 @@ impl Args {
 
 	fn print_help() {
 		println!(
-			"moq-studio [OPTIONS] [SCENE]\n\nOptions:\n  --listen ADDR\n  --api-token TOKEN (or MOQ_STUDIO_TOKEN)\n  --preview-token TOKEN\n  --relay URL\n  --room PATH [--room-key FILE]\n  --join-page URL (default https://join.studio.moq.dev/)\n  --guest-expiry DURATION (default 4h, minimum 1m)\n  --preview-relay URL\n  --tls-cert PEM --tls-key PEM\n  --allow-insecure-http\n  --allow-private-destinations\n  --cors-origin ORIGIN\n  --web-dir DIR\n  --scene FILE\n  --destinations FILE\n  --recordings DIR\n  -h, --help"
+			"moq-studio [OPTIONS] [SCENE]\n\nOptions:\n  --listen ADDR\n  --api-token TOKEN (or MOQ_STUDIO_TOKEN)\n  --preview-token TOKEN\n  --relay URL\n  --room PATH [--room-key FILE]\n  --join-page URL (default https://join.studio.moq.dev/)\n  --guest-expiry DURATION (default 4h, minimum 1m)\n  --preview-relay URL\n  --tls-cert PEM --tls-key PEM\n  --allow-insecure-http\n  --allow-private-destinations\n  --cors-origin ORIGIN\n  --web-dir DIR\n  --media-dir DIR\n  --scene FILE\n  --destinations FILE\n  --recordings DIR\n  -h, --help"
 		);
 	}
+}
+
+fn private_media_paths(
+	scene: Option<&std::path::Path>,
+	destinations: Option<&std::path::Path>,
+	room_key: Option<&std::path::Path>,
+	tls_key: Option<&std::path::Path>,
+) -> Vec<std::path::PathBuf> {
+	let mut paths = [destinations, room_key, tls_key]
+		.into_iter()
+		.flatten()
+		.map(absolute_path)
+		.collect::<Vec<_>>();
+	if let Some(room_key) = room_key {
+		paths.push(absolute_path(&room_key.with_extension("guests.toml")));
+	}
+	let dir = scene
+		.and_then(|scene| scene.parent())
+		.filter(|parent| !parent.as_os_str().is_empty())
+		.unwrap_or(std::path::Path::new("."));
+	let state_dir = dir.join(".moq-studio");
+	paths.push(absolute_path(&state_dir));
+	if let Some(scene) = scene.and_then(std::path::Path::file_name) {
+		paths.push(absolute_path(&state_dir.join(scene)));
+	}
+	paths
+}
+
+fn absolute_path(path: &std::path::Path) -> std::path::PathBuf {
+	if path.is_absolute() {
+		return path.to_path_buf();
+	}
+	std::env::current_dir()
+		.map(|cwd| cwd.join(path))
+		.unwrap_or_else(|_| path.to_path_buf())
 }
 
 #[cfg(test)]

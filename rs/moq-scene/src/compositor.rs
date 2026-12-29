@@ -2393,7 +2393,7 @@ mod tests {
 			collection.sources.insert(
 				"red".into(),
 				Source::Image {
-					path: studio._dir.path().join("wide.png"),
+					path: "wide.png".into(),
 				},
 			);
 			let drivers = studio.sources.sync(&collection);

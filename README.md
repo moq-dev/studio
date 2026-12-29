@@ -84,6 +84,7 @@ the picture, combine the two crops into one relative to the original picture.
 | `--api-token TOKEN` | Bearer token (or `MOQ_STUDIO_TOKEN`) |
 | `--preview-token TOKEN` | Read-only token for private MoQ or JPEG preview |
 | `--web-dir DIR` | Serve the producer UI (`/`) and guest page (`/join/`) from `DIR` |
+| `--media-dir DIR` | Root for local `image` and `media` sources (defaults to the scene directory; local files are disabled without a scene or this flag) |
 | `--relay URL` | MoQ relay for the program and remote broadcast sources |
 | `--preview-relay URL` | Separate relay path for a private MoQ producer preview |
 | `--room PATH` | Relay room path for browser guests (requires `--relay`) |

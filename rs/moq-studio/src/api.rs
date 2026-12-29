@@ -1325,10 +1325,25 @@ async fn web_file(state: &ServerState, requested: &str) -> Response {
 	if path
 		.split('/')
 		.any(|part| part == ".." || part.is_empty() && !path.is_empty())
+		|| path.contains('\\')
 	{
 		return StatusCode::NOT_FOUND.into_response();
 	}
-	let file = root.join(path);
+	let root = match tokio::fs::canonicalize(root).await {
+		Ok(root) => root,
+		Err(_) => return StatusCode::NOT_FOUND.into_response(),
+	};
+	let file = match tokio::fs::canonicalize(root.join(path)).await {
+		Ok(file) => file,
+		Err(_) => return StatusCode::NOT_FOUND.into_response(),
+	};
+	if !file.starts_with(&root)
+		|| !tokio::fs::metadata(&file)
+			.await
+			.is_ok_and(|metadata| metadata.is_file())
+	{
+		return StatusCode::NOT_FOUND.into_response();
+	}
 	match tokio::fs::read(file).await {
 		Ok(bytes) => {
 			let mime = match FsPath::new(path).extension().and_then(|ext| ext.to_str()) {
@@ -1339,7 +1354,14 @@ async fn web_file(state: &ServerState, requested: &str) -> Response {
 				Some("svg") => "image/svg+xml",
 				_ => "application/octet-stream",
 			};
-			([(header::CONTENT_TYPE, mime)], bytes).into_response()
+			(
+				[
+					(header::CONTENT_TYPE, mime),
+					(header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+				],
+				bytes,
+			)
+				.into_response()
 		}
 		Err(_) => StatusCode::NOT_FOUND.into_response(),
 	}

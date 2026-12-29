@@ -38,14 +38,38 @@ async fn sources_arrive_after_the_first_dial_fails() {
 #[test]
 fn output_path_flags_override_defaults() {
 	let args = super::Args::parse(
-		["--destinations", "private.toml", "--recordings", "video", "demo.toml"]
-			.into_iter()
-			.map(Into::into),
+		[
+			"--destinations",
+			"private.toml",
+			"--media-dir",
+			"media",
+			"--recordings",
+			"video",
+			"demo.toml",
+		]
+		.into_iter()
+		.map(Into::into),
 	)
 	.unwrap();
 	assert_eq!(args.destinations.as_deref(), Some(std::path::Path::new("private.toml")));
+	assert_eq!(args.media_dir.as_deref(), Some(std::path::Path::new("media")));
 	assert_eq!(args.recordings, std::path::Path::new("video"));
 	assert_eq!(args.scene.as_deref(), Some(std::path::Path::new("demo.toml")));
+}
+
+#[test]
+fn private_media_paths_cover_co_located_state() {
+	let paths = super::private_media_paths(
+		Some(std::path::Path::new("shows/demo.toml")),
+		Some(std::path::Path::new("shows/demo.destinations.toml")),
+		Some(std::path::Path::new("keys/room.jwk")),
+		Some(std::path::Path::new("keys/tls.pem")),
+	);
+	assert!(paths.iter().any(|path| path.ends_with("shows/demo.destinations.toml")));
+	assert!(paths.iter().any(|path| path.ends_with("keys/room.jwk")));
+	assert!(paths.iter().any(|path| path.ends_with("keys/tls.pem")));
+	assert!(paths.iter().any(|path| path.ends_with("shows/.moq-studio")));
+	assert!(paths.iter().any(|path| path.ends_with("keys/room.guests.toml")));
 }
 
 #[test]

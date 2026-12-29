@@ -18,8 +18,10 @@ scene nesting cycles.
 | `[[scenes]]` | No | Ordered scenes (`name`, `items` drawn back to front) |
 | `[[top]]` | No | Always-on-top items drawn over every scene (unaffected by transitions) |
 
-Colors use `#rrggbb` or `#rrggbbaa` (straight-alpha sRGB). File paths are
-resolved relative to the scene file's directory unless absolute.
+Colors use `#rrggbb` or `#rrggbbaa` (straight-alpha sRGB). Image and media paths
+are relative asset names. They may contain nested directories and `./`, but
+must not be absolute, contain `..`, or include control characters. At runtime
+they resolve under `--media-dir`, which defaults to the scene file's directory.
 
 ## Sources
 

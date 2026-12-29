@@ -203,14 +203,23 @@ pub fn default_path(scene: &Path) -> PathBuf {
 pub fn check_private(path: &Path, web: Option<&Path>) -> anyhow::Result<()> {
 	let Some(web) = web else { return Ok(()) };
 	let web = web.canonicalize().context("opening --web-dir")?;
-	let dir = match path.parent() {
+	let literal_dir = match path.parent() {
 		Some(dir) if !dir.as_os_str().is_empty() => dir,
 		_ => Path::new("."),
 	};
-	let dir = dir.canonicalize().context("opening the destinations folder")?;
-	anyhow::ensure!(
-		!dir.starts_with(web),
-		"keep the destinations file outside --web-dir, or choose another path with --destinations"
-	);
+	let resolved = crate::autosave::resolve(path).context("resolving the destinations file")?;
+	for dir in [
+		literal_dir,
+		resolved
+			.parent()
+			.filter(|dir| !dir.as_os_str().is_empty())
+			.unwrap_or(Path::new(".")),
+	] {
+		let dir = dir.canonicalize().context("opening the destinations folder")?;
+		anyhow::ensure!(
+			!dir.starts_with(&web),
+			"keep the destinations file outside --web-dir, or choose another path with --destinations"
+		);
+	}
 	Ok(())
 }

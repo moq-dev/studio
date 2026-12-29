@@ -35,8 +35,8 @@ pub mod source;
 mod text;
 
 pub use collection::{
-	Audio, Canvas, Collection, Crop, Direction, Filter, Id, Item, Layer, LayerId, Rect, Rgba, Scene, SceneId, Shape,
-	Source, Transition,
+	AssetPath, Audio, Canvas, Collection, Crop, Direction, Filter, Id, Item, Layer, LayerId, Rect, Rgba, Scene,
+	SceneId, Shape, Source, Transition,
 };
 pub use compositor::{Compositor, Detail, FORMAT, Thumbnail};
 pub use edit::{Change, Draft, Edit, History};

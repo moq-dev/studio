@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -147,6 +148,112 @@ fn clear() -> Picture {
 /// viewer sees or a silence they hear.
 pub const STALL: Duration = Duration::from_secs(1);
 
+/// The directory from which local image and media assets may be opened.
+///
+/// Both the root and every resolved asset are canonicalized. This makes a
+/// lexical `..` or a symlink unable to move a source outside the configured
+/// directory. Private paths are retained as canonical exclusions so a scene
+/// cannot probe credentials that happen to share that directory.
+#[derive(Clone, Debug)]
+pub struct MediaRoot {
+	root: PathBuf,
+	excluded: Vec<PathBuf>,
+}
+
+impl MediaRoot {
+	/// Open and canonicalize a media root and its private exclusions.
+	pub fn new(root: impl AsRef<Path>, excluded: impl IntoIterator<Item = PathBuf>) -> Result<Self, Error> {
+		let root = root.as_ref();
+		let root = root
+			.canonicalize()
+			.map_err(|err| Error::Unsupported(format!("media root {}: {err}", root.display())))?;
+		if !root.is_dir() {
+			return Err(Error::Unsupported(format!(
+				"media root {} is not a directory",
+				root.display()
+			)));
+		}
+		let mut exclusions = Vec::new();
+		for path in excluded {
+			let candidates = if path.is_absolute() {
+				vec![path]
+			} else {
+				// CLI paths are relative to the process directory, while callers
+				// constructing a root directly often mean a path below that root.
+				vec![absolute(&path), root.join(path)]
+			};
+			for path in candidates {
+				exclusions.push(canonicalize_missing(&path));
+			}
+		}
+		Ok(Self {
+			root,
+			excluded: exclusions,
+		})
+	}
+
+	/// Resolve an asset and require a regular file inside the root.
+	pub fn resolve(&self, path: &crate::AssetPath) -> Result<PathBuf, Error> {
+		if path.as_path().is_absolute() {
+			return Err(Error::Invalid(format!("media asset {} must be relative", path)));
+		}
+		let candidate = self.root.join(path.as_path());
+		let canonical = candidate
+			.canonicalize()
+			.map_err(|err| Error::Unsupported(format!("cannot open media asset {}: {err}", path)))?;
+		if !canonical.starts_with(&self.root) {
+			return Err(Error::Invalid(format!("media asset {} escapes the media root", path)));
+		}
+		if self.excluded.iter().any(|private| canonical.starts_with(private)) {
+			return Err(Error::Invalid(format!("media asset {} names a private file", path)));
+		}
+		let metadata = std::fs::metadata(&canonical)
+			.map_err(|err| Error::Unsupported(format!("cannot inspect media asset {}: {err}", path)))?;
+		if !metadata.is_file() {
+			return Err(Error::Unsupported(format!(
+				"media asset {} is not a regular file",
+				path
+			)));
+		}
+		Ok(canonical)
+	}
+}
+
+fn canonicalize_missing(path: &Path) -> PathBuf {
+	if let Ok(path) = path.canonicalize() {
+		return path;
+	}
+	let Some(name) = path.file_name() else {
+		return path.to_path_buf();
+	};
+	let parent = path
+		.parent()
+		.filter(|parent| !parent.as_os_str().is_empty())
+		.unwrap_or(Path::new("."));
+	parent
+		.canonicalize()
+		.map_or_else(|_| path.to_path_buf(), |parent| parent.join(name))
+}
+
+fn absolute(path: &Path) -> PathBuf {
+	let mut absolute = if path.is_absolute() {
+		PathBuf::new()
+	} else {
+		std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+	};
+	for component in path.components() {
+		match component {
+			std::path::Component::CurDir => {}
+			std::path::Component::ParentDir => {
+				absolute.pop();
+			}
+			std::path::Component::Normal(part) => absolute.push(part),
+			std::path::Component::RootDir | std::path::Component::Prefix(_) => absolute.push(component.as_os_str()),
+		}
+	}
+	absolute
+}
+
 /// What a live broadcast stopped delivering, and for how long.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stall {
@@ -218,9 +325,9 @@ pub struct Context {
 	pub mixed: Mixed,
 	/// Where broadcast sources are announced by the relay connection.
 	pub origin: moq_net::origin::Consumer,
-	/// What a relative image or media path is relative to: the
-	/// scene file's directory.
-	pub dir: PathBuf,
+	/// The confined root for local image and media assets, if local reads are
+	/// enabled for this launch.
+	pub media_root: Option<MediaRoot>,
 	/// What broadcast frames decode as on the compositor's device.
 	pub output: moq_video::Output,
 }
@@ -690,7 +797,16 @@ impl Driver {
 	async fn produce(&self) -> Result<(), Error> {
 		match &self.source {
 			Source::Image { path } => {
-				let path = self.context.dir.join(path);
+				let media_root = self
+					.context
+					.media_root
+					.as_ref()
+					.ok_or_else(|| Error::Unsupported("local image sources require --media-dir or --scene".into()))?
+					.clone();
+				let asset = path.clone();
+				let path = tokio::task::spawn_blocking(move || media_root.resolve(&asset))
+					.await
+					.map_err(|err| Error::Image(err.to_string()))??;
 				let picture = tokio::task::spawn_blocking(move || image(&path))
 					.await
 					.map_err(|err| Error::Image(err.to_string()))??;
@@ -699,7 +815,17 @@ impl Driver {
 			}
 			Source::Media { path, .. } => {
 				let cues = self.cues.clone().expect("a media source has cues");
-				self.media(&self.context.dir.join(path), cues).await
+				let media_root = self
+					.context
+					.media_root
+					.as_ref()
+					.ok_or_else(|| Error::Unsupported("local media sources require --media-dir or --scene".into()))?
+					.clone();
+				let asset = path.clone();
+				let path = tokio::task::spawn_blocking(move || media_root.resolve(&asset))
+					.await
+					.map_err(|err| Error::Media(err.to_string()))??;
+				self.media(&path, cues).await
 			}
 			Source::Broadcast { path } => self.broadcast(path.as_str()).await,
 			_ => unreachable!("only streaming tasks produce"),
@@ -1387,15 +1513,48 @@ fn set(status: &kio::Producer<Status>, value: Status) {
 }
 
 /// Read a still image, decoded to straight-alpha RGBA, and the file it came from.
+const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_IMAGE_ALLOC: u64 = 256 * 1024 * 1024;
+
 fn image(path: &Path) -> Result<Picture, Error> {
-	let bytes = std::fs::read(path).map_err(|err| Error::Image(format!("{}: {err}", path.display())))?;
+	let metadata = std::fs::metadata(path).map_err(|err| Error::Image(format!("{}: {err}", path.display())))?;
+	if !metadata.is_file() {
+		return Err(Error::Image(format!("{}: not a regular file", path.display())));
+	}
+	if metadata.len() > MAX_IMAGE_BYTES {
+		return Err(Error::Image(format!("{}: image exceeds 32 MiB", path.display())));
+	}
+	let file = std::fs::File::open(path).map_err(|err| Error::Image(format!("{}: {err}", path.display())))?;
+	let mut bytes = Vec::with_capacity(metadata.len().try_into().unwrap_or(usize::MAX));
+	file.take(MAX_IMAGE_BYTES + 1)
+		.read_to_end(&mut bytes)
+		.map_err(|err| Error::Image(format!("{}: {err}", path.display())))?;
+	if bytes.len() as u64 > MAX_IMAGE_BYTES {
+		return Err(Error::Image(format!("{}: image exceeds 32 MiB", path.display())));
+	}
 	let picture = decode(&bytes).map_err(|err| Error::Image(format!("{}: {err}", path.display())))?;
 	Ok(picture)
 }
 
-/// A PNG or JPEG file's picture, within the image crate's default limits.
+/// A PNG or JPEG file's picture, with a bounded decoder allocation.
 fn decode(bytes: &[u8]) -> Result<Picture, image::ImageError> {
-	let image = image::load_from_memory(bytes)?.into_rgba8();
+	let mut probe = image::ImageReader::new(Cursor::new(bytes));
+	let mut limits = image::Limits::default();
+	limits.max_alloc = Some(MAX_IMAGE_ALLOC);
+	probe.limits(limits.clone());
+	let (width, height) = probe.with_guessed_format()?.into_dimensions()?;
+	let rgba_bytes = u64::from(width)
+		.checked_mul(u64::from(height))
+		.and_then(|pixels| pixels.checked_mul(4))
+		.unwrap_or(u64::MAX);
+	if rgba_bytes > MAX_IMAGE_ALLOC {
+		return Err(image::ImageError::Limits(image::error::LimitError::from_kind(
+			image::error::LimitErrorKind::InsufficientMemory,
+		)));
+	}
+	let mut reader = image::ImageReader::new(Cursor::new(bytes));
+	reader.limits(limits);
+	let image = reader.with_guessed_format()?.decode()?.into_rgba8();
 	Ok(Picture::Rgba {
 		size: moq_video::Size::new(image.width(), image.height()),
 		pixels: image.into_raw(),
@@ -1426,7 +1585,7 @@ pub(crate) mod test {
 			bus,
 			mixed,
 			origin: origin.consume(),
-			dir: dir.to_path_buf(),
+			media_root: Some(MediaRoot::new(dir, std::iter::empty()).unwrap()),
 			output: moq_video::Output::Cpu,
 		};
 		(context, origin)
@@ -2129,6 +2288,60 @@ mod tests {
 		.await;
 	}
 
+	#[tokio::test]
+	async fn local_images_fail_without_a_media_root() {
+		local(async {
+			let dir = tempfile::tempdir().unwrap();
+			let (mut context, _origin) = context(dir.path());
+			context.media_root = None;
+			let mut collection = Collection::new();
+			collection.sources.insert(
+				"logo".into(),
+				Source::Image {
+					path: "logo.png".into(),
+				},
+			);
+			let mut sources = Sources::new(context);
+			let drivers = sources.sync(&collection);
+			start(&sources, drivers).await;
+			assert!(
+				matches!(sources.get("logo").unwrap().status(), Status::Failed(reason) if reason.contains("media-dir"))
+			);
+		})
+		.await;
+	}
+
+	#[test]
+	fn media_root_confines_symlinks_and_private_files() {
+		let root = tempfile::tempdir().unwrap();
+		let outside = tempfile::tempdir().unwrap();
+		std::fs::write(root.path().join("logo.png"), b"asset").unwrap();
+		std::fs::write(root.path().join("room.jwk"), b"private").unwrap();
+		std::fs::write(outside.path().join("outside.png"), b"outside").unwrap();
+		#[cfg(unix)]
+		std::os::unix::fs::symlink(outside.path().join("outside.png"), root.path().join("link.png")).unwrap();
+		let media = MediaRoot::new(root.path(), vec![root.path().join("room.jwk")]).unwrap();
+		let logo: crate::AssetPath = "logo.png".into();
+		assert!(media.resolve(&logo).is_ok());
+		let private: crate::AssetPath = "room.jwk".into();
+		assert!(media.resolve(&private).is_err());
+		#[cfg(unix)]
+		{
+			let link: crate::AssetPath = "link.png".into();
+			assert!(media.resolve(&link).is_err());
+		}
+	}
+
+	#[test]
+	fn image_rejects_oversized_and_non_regular_files() {
+		let dir = tempfile::tempdir().unwrap();
+		let oversized = dir.path().join("oversized.png");
+		let file = std::fs::File::create(&oversized).unwrap();
+		file.set_len(MAX_IMAGE_BYTES + 1).unwrap();
+		assert!(image(&oversized).is_err());
+		assert!(image(dir.path()).is_err());
+	}
+
 	/// Text shows as soon as it is synced, so an edit never leaves a blank frame.
 	#[tokio::test]
 	async fn a_text_shows_as_it_opens() {
@@ -2173,7 +2386,7 @@ mod media_tests {
 		for (name, bytes, looping, restart) in files {
 			std::fs::write(dir.join(name), bytes).unwrap();
 			let source = Source::Media {
-				path: name.into(),
+				path: (*name).into(),
 				looping: *looping,
 				restart: *restart,
 			};

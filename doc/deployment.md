@@ -43,6 +43,7 @@ moq-studio --listen 0.0.0.0:8080 \
   --tls-cert /etc/moq-studio/cert.pem \
   --tls-key /etc/moq-studio/key.pem \
   --scene /etc/moq-studio/show.toml \
+  --media-dir /var/lib/moq-studio/media \
   --web-dir /srv/moq-studio/dist \
   --recordings /var/lib/moq-studio/recordings
 ```
@@ -55,6 +56,12 @@ moq-studio --listen 0.0.0.0:8080 \
   service.
 - Pass `--cors-origin ORIGIN` when hosting the producer page on a different
   origin.
+- Local image and media sources are confined to `--media-dir`. When it is
+  omitted, the scene's directory is used. A launch without either `--scene` or
+  `--media-dir` refuses local file sources.
+- Asset paths are canonicalized and must remain inside the media root. Symlink
+  escapes, non-regular files, and the destinations file, room state, and TLS
+  key are refused even when they share the root.
 - For containers (this repository does not publish a container image yet),
   expose the host Vulkan driver and GPU device, and mount the directories
   containing the scene file, destinations file, room key (or `.moq-studio/`,

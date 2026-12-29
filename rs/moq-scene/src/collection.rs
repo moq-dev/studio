@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -12,6 +12,104 @@ use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::Error;
 use crate::text::Text;
+
+/// A relative path to an asset used by an image or media source.
+///
+/// Asset paths are deliberately independent of the host filesystem. They are
+/// validated while a scene is parsed, then resolved against the launch-time
+/// media root by [`crate::source::MediaRoot`].
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, SerializeDisplay, DeserializeFromStr)]
+pub struct AssetPath(PathBuf);
+
+impl AssetPath {
+	/// Validate and normalize an asset path.
+	pub fn new(path: &Path) -> Result<Self, String> {
+		let text = path
+			.to_str()
+			.ok_or_else(|| "asset path is not valid UTF-8".to_owned())?;
+		if text.chars().any(|ch| ch.is_control()) {
+			return Err("asset path contains a control character".into());
+		}
+		// On Unix, Windows prefixes are normal path components. Reject them
+		// explicitly so the same scene has the same meaning on every host.
+		if text.contains('\\')
+			|| text
+				.as_bytes()
+				.get(1)
+				.is_some_and(|colon| *colon == b':' && text.as_bytes()[0].is_ascii_alphabetic())
+		{
+			return Err("asset path must be relative".into());
+		}
+
+		let mut normalized = PathBuf::new();
+		for component in path.components() {
+			match component {
+				Component::CurDir => {}
+				Component::Normal(part) => normalized.push(part),
+				Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+					return Err("asset path must not escape its media root".into());
+				}
+			}
+		}
+		if normalized.as_os_str().is_empty() {
+			return Err("asset path must not be empty".into());
+		}
+		Ok(Self(normalized))
+	}
+
+	/// The normalized path.
+	pub fn as_path(&self) -> &Path {
+		&self.0
+	}
+}
+
+impl std::ops::Deref for AssetPath {
+	type Target = Path;
+
+	fn deref(&self) -> &Self::Target {
+		self.as_path()
+	}
+}
+
+impl AsRef<Path> for AssetPath {
+	fn as_ref(&self) -> &Path {
+		self.as_path()
+	}
+}
+
+impl std::fmt::Display for AssetPath {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str(&self.0.to_string_lossy().replace('\\', "/"))
+	}
+}
+
+impl FromStr for AssetPath {
+	type Err = String;
+
+	fn from_str(text: &str) -> Result<Self, Self::Err> {
+		Self::new(Path::new(text))
+	}
+}
+
+impl TryFrom<PathBuf> for AssetPath {
+	type Error = String;
+
+	fn try_from(path: PathBuf) -> Result<Self, Self::Error> {
+		Self::new(&path)
+	}
+}
+
+impl From<&str> for AssetPath {
+	fn from(text: &str) -> Self {
+		text.parse().expect("asset path literal must be relative and non-empty")
+	}
+}
+
+impl From<String> for AssetPath {
+	fn from(text: String) -> Self {
+		text.parse().expect("asset path must be relative and non-empty")
+	}
+}
 
 /// Everything a studio composes: the program's canvas, the sources, and the
 /// scenes that place them.
@@ -161,16 +259,6 @@ impl Collection {
 		Ok(())
 	}
 
-	/// Join each file a source reads onto `dir`, the scene file's directory,
-	/// so a copy of the collection kept anywhere else reads the same files.
-	pub fn root(&mut self, dir: &std::path::Path) {
-		for source in self.sources.values_mut() {
-			if let Some(path) = source.path_mut() {
-				*path = dir.join(&path);
-			}
-		}
-	}
-
 	/// The scene drawn by this source, if any.
 	pub fn nested(&self, name: &str) -> Option<&str> {
 		match self.sources.get(name)? {
@@ -310,6 +398,15 @@ impl Collection {
 		let unnamed = |source: &Source| source.path().is_some_and(|path| path.as_os_str().is_empty());
 		if let Some((name, _)) = self.sources.iter().find(|(_, source)| unnamed(source)) {
 			return Err(Error::Invalid(format!("`{name}` names no file")));
+		}
+		if let Some((name, source)) = self
+			.sources
+			.iter()
+			.find(|(_, source)| source.path().is_some_and(Path::is_absolute))
+		{
+			return Err(Error::Invalid(format!(
+				"`{name}` names an absolute asset path in {source:?}"
+			)));
 		}
 		for (name, source) in &self.sources {
 			source.validate(name)?;
@@ -1071,15 +1168,15 @@ impl Rect {
 pub enum Source {
 	/// A PNG or JPEG still.
 	Image {
-		/// The file, relative to the scene file's directory unless absolute.
-		path: PathBuf,
+		/// The file, relative to the configured media root.
+		path: AssetPath,
 	},
 	/// A video or audio file, such as an intro clip or a music bed, played on
 	/// the program clock from its start, and again whenever
 	/// [`Feed::play`](crate::source::Feed::play) asks.
 	Media {
-		/// The file, relative to the scene file's directory unless absolute.
-		path: PathBuf,
+		/// The file, relative to the configured media root.
+		path: AssetPath,
 		/// Whether it starts over at its end, rather than holding its last
 		/// picture and going silent.
 		#[serde(default, rename = "loop", skip_serializing_if = "std::ops::Not::not")]
@@ -1111,17 +1208,9 @@ pub enum Source {
 
 impl Source {
 	/// The file an image or media source reads.
-	pub(crate) fn path(&self) -> Option<&std::path::Path> {
+	pub(crate) fn path(&self) -> Option<&Path> {
 		match self {
-			Self::Image { path } | Self::Media { path, .. } => Some(path),
-			_ => None,
-		}
-	}
-
-	/// The file the source reads, to resolve or relativize it.
-	pub(crate) fn path_mut(&mut self) -> Option<&mut PathBuf> {
-		match self {
-			Self::Image { path } | Self::Media { path, .. } => Some(path),
+			Self::Image { path } | Self::Media { path, .. } => Some(path.as_path()),
 			_ => None,
 		}
 	}
@@ -1230,18 +1319,17 @@ mod test;
 mod tests {
 	use super::*;
 
-	/// Rooting names each file a source reads from `dir`.
+	/// Asset paths normalize harmless current-directory components while
+	/// refusing paths that could escape their media root.
 	#[test]
-	fn roots_files() {
-		let mut collection = Collection::new();
-		let image = |path: &str| Source::Image { path: path.into() };
-		collection.sources.insert("logo".into(), image("logo.png"));
-		collection
-			.sources
-			.insert("text".into(), Source::Text(Text::new("Hello")));
-		collection.root(std::path::Path::new("/show"));
-		assert_eq!(collection.sources["logo"], image("/show/logo.png"));
-		assert_eq!(collection.sources["text"], Source::Text(Text::new("Hello")));
+	fn validates_asset_paths() {
+		assert_eq!(
+			"./assets/logo.png".parse::<AssetPath>().unwrap().as_path(),
+			Path::new("assets/logo.png")
+		);
+		for path in ["", ".", "..", "../secret", "/etc/passwd", "C:\\secret", "logo\n.png"] {
+			assert!(path.parse::<AssetPath>().is_err(), "{path:?}");
+		}
 	}
 
 	fn example() -> Collection {
@@ -1519,16 +1607,15 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 			..Item::new("nobody", Rect::fill(&collection.canvas))
 		});
 		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
+	}
 
-		let media = Source::Media {
-			path: "".into(),
-			looping: true,
-			restart: false,
-		};
-		for source in [Source::Image { path: "".into() }, media] {
-			let mut collection = example();
-			collection.sources.insert("blank".into(), source.clone());
-			assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "{source:?}");
+	#[test]
+	fn refuses_invalid_asset_paths_in_toml() {
+		for path in ["", ".", "../secret", "/etc/passwd", "logo\n.png"] {
+			let text = format!(
+				"version = 1\ncanvas = {{ width = 2, height = 2, framerate = 30 }}\n[sources.logo]\nkind = 'image'\npath = {path:?}\n"
+			);
+			assert!(Collection::from_toml(&text).is_err(), "{path:?}");
 		}
 	}
 

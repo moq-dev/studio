@@ -10,6 +10,17 @@ use crate::guests::tests::{Relay as GuestRelay, token};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+#[test]
+fn source_json_rejects_unconfined_asset_paths() {
+	for path in ["", ".", "../secret", "/etc/passwd", "C:\\secret", "logo\n.png"] {
+		let source = serde_json::json!({"kind": "image", "path": path});
+		assert!(serde_json::from_value::<Source>(source).is_err(), "{path:?}");
+	}
+	let source = serde_json::json!({"kind": "image", "path": "./assets/logo.png"});
+	let parsed: Source = serde_json::from_value(source).unwrap();
+	assert_eq!(serde_json::to_value(parsed).unwrap()["path"], "assets/logo.png");
+}
+
 #[tokio::test]
 #[ignore = "requires software Vulkan; run by just render-sw"]
 async fn router_enforces_authentication_and_builds_axum_routes() {
@@ -701,19 +712,23 @@ async fn edits_sharing_a_gesture_undo_together() {
 #[tokio::test]
 #[ignore = "requires software Vulkan; run by just render-sw"]
 async fn thumbnails_show_unplaced_sources_and_scenes() {
-	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), Collection::new()))
-		.await
-		.unwrap();
-	let client = Client::new(&engine);
-	// An unplaced image completes its driver without a thumbnail request.
 	let dir = tempfile::tempdir().unwrap();
 	let image = dir.path().join("portrait.jpg");
 	let file = std::fs::File::create(&image).unwrap();
 	jpeg_encoder::Encoder::new(file, 85)
 		.encode(&[0; 3 * 4 * 8], 4, 8, jpeg_encoder::ColorType::Rgb)
 		.unwrap();
+	let mut launch = Launch::new(Gpu::new().await.unwrap(), Collection::new());
+	launch.media_dir = Some(dir.path().into());
+	let engine = Engine::start(launch).await.unwrap();
+	let client = Client::new(&engine);
+	// An unplaced image completes its driver without a thumbnail request.
 	client
-		.ok("PUT", "/sources/portrait", json!({"kind":"image", "path":image}))
+		.ok(
+			"PUT",
+			"/sources/portrait",
+			json!({"kind":"image", "path":"portrait.jpg"}),
+		)
 		.await;
 	let mut samples = engine.subscribe();
 	kio::clock::timeout(
@@ -823,7 +838,7 @@ async fn media_sources_play_and_stop() {
 	let tone = include_bytes!("../../../moq-scene/src/test_data/tone.webm");
 	std::fs::write(dir.path().join("tone.webm"), tone).unwrap();
 	let mut launch = Launch::new(Gpu::new().await.unwrap(), Collection::new());
-	launch.source_dir = Some(dir.path().into());
+	launch.media_dir = Some(dir.path().into());
 	let engine = Engine::start(launch).await.unwrap();
 	let client = Client::new(&engine);
 	let source = Source::Media {

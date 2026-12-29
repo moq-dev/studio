@@ -12,7 +12,7 @@ Non-goals: encapsulating `Collection`'s cross-field graph invariants and
 automatic versioning (owned by
 [collection-encapsulation-and-versioning](/quest/m0/anti-misuse/collection-encapsulation-and-versioning.md)),
 confining `Source::Image`/`Source::Media` filesystem paths (owned by
-[media-and-web-path-confinement](/quest/m0/anti-misuse/media-and-web-path-confinement.md)),
+media-and-web-path-confinement),
 or changing how `state-telemetry-and-id-edits` handles ephemeral `heard` state.
 
 ## Plan
@@ -136,4 +136,3 @@ Validation: `just ci` and `just render-sw` pass.
 
 - [anti-misuse](/quest/m0/anti-misuse/README.md) - sibling fail-closed API and boundary quests
 - [collection-encapsulation-and-versioning](/quest/m0/anti-misuse/collection-encapsulation-and-versioning.md) - builds full `Collection` encapsulation and automatic versioning on top
-- [media-and-web-path-confinement](/quest/m0/anti-misuse/media-and-web-path-confinement.md) - adds validated `AssetPath` on `Source::Image` and `Source::Media`

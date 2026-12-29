@@ -372,7 +372,7 @@ mod tests {
 			bus: bus.clone(),
 			mixed,
 			origin: origin.consume(),
-			dir: ".".into(),
+			media_root: None,
 			output: moq_video::Output::Cpu,
 		});
 		// Not run: the test feeds each guest's strip itself.

@@ -265,8 +265,10 @@ pub struct Launch {
 	/// Optional relay publisher. The client presents the local program origin
 	/// and is kept alive for the duration of each live session.
 	pub relay: Option<Relay>,
-	/// Directory relative paths in the collection resolve against.
-	pub source_dir: Option<PathBuf>,
+	/// Root under which local image and media assets may be opened.
+	pub media_dir: Option<PathBuf>,
+	/// Credential and state paths that local assets may never read.
+	pub media_excluded: Vec<PathBuf>,
 	pub command_capacity: usize,
 	/// Which destination addresses the egress dialer may reach.
 	pub destination_policy: DialPolicy,
@@ -285,7 +287,8 @@ impl Launch {
 			origin: None,
 			guests: None,
 			relay: None,
-			source_dir: None,
+			media_dir: None,
+			media_excluded: Vec::new(),
 			command_capacity: COMMAND_CAPACITY,
 			destination_policy: DialPolicy::public(),
 		}
@@ -1200,7 +1203,8 @@ impl Program {
 			scene_path,
 			origin,
 			guests,
-			source_dir,
+			media_dir,
+			media_excluded,
 			relay: relay_config,
 			command_capacity: _,
 			destination_policy,
@@ -1218,18 +1222,22 @@ impl Program {
 		let (mixer, mixed) = source::Mixer::new(driver, start);
 		let local_origin = moq_tokio::origin::spawn();
 		let origin = origin.unwrap_or_else(|| program_origin(&local_origin));
-		let dir = source_dir
+		let media_root = media_dir
 			.or_else(|| {
-				scene_path
-					.as_ref()
-					.and_then(|path| path.parent().map(Path::to_path_buf))
+				scene_path.as_ref().map(|path| {
+					path.parent()
+						.filter(|parent| !parent.as_os_str().is_empty())
+						.unwrap_or(Path::new("."))
+						.to_path_buf()
+				})
 			})
-			.unwrap_or_else(|| PathBuf::from("."));
+			.map(|path| moq_scene::source::MediaRoot::new(path, media_excluded))
+			.transpose()?;
 		let context = source::Context {
 			bus: bus.clone(),
 			mixed,
 			origin,
-			dir,
+			media_root,
 			output: moq_video::render::output(&gpu.device),
 		};
 		let sources = Sources::new(context);

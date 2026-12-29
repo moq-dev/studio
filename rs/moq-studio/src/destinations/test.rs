@@ -1,4 +1,5 @@
 use super::*;
+use std::path::Path;
 
 const RTMP: Protocol = Protocol::Rtmp;
 const WHIP: Protocol = Protocol::Whip;
@@ -160,4 +161,16 @@ fn credentials_stay_out_of_the_web_folder() {
 	assert!(!check("dist/show.destinations.toml"));
 	assert!(!check("dist/shows/show.destinations.toml"));
 	assert!(check_private(&web.join("show.destinations.toml"), None).is_ok());
+	assert!(check_private(Path::new("show.destinations.toml"), Some(&web)).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_credentials_into_the_web_folder_are_refused() {
+	let dir = tempfile::tempdir().unwrap();
+	let web = dir.path().join("dist");
+	std::fs::create_dir_all(&web).unwrap();
+	let link = dir.path().join("show.destinations.toml");
+	std::os::unix::fs::symlink(web.join("credentials.toml"), &link).unwrap();
+	assert!(check_private(&link, Some(&web)).is_err());
 }
