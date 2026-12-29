@@ -90,6 +90,28 @@ Settled 2026-12-27 (delegated by the maintainer with "you decide"):
   recording read the mixer's local `moq_net::origin::Consumer`, so recording
   and direct RTMP/WHIP work even without an external MoQ relay configured.
 
+Refined 2026-12-28 with the maintainer (`/quest-plan` rewrite-spike audit):
+
+- **Control plane & state/telemetry split:** ✅ keep HTTP REST routes for
+  scripts/`curl` and add bidirectional WebSocket commands, structured redacted
+  `{ code, message }` errors, atomic compound ops (such as duplicate scene),
+  split `ShowState` vs `TelemetrySnapshot`, and ID-addressed edits evaluated
+  inside the actor (rejected: replacing REST with one `/api/v1/rpc` endpoint;
+  keeping one-way WS and fixing internals only).
+- **Same-origin producer preview:** ✅ replace `--preview-relay` and
+  `--preview-token` with an authenticated same-origin MoQ-over-WebSocket
+  endpoint (`/api/v1/moq`) serving both `program` and on-demand `off-air`
+  broadcasts, keeping `/api/v1/preview/frame` JPEG for agents/fallback
+  (rejected: keeping both `/api/v1/moq` and `--preview-relay`; keeping
+  `--preview-relay` as-is).
+- **Post-pivot cleanup & `show.toml`:** ✅ delete unwired desktop modules
+  (`health.rs`, `probe.rs`, `uplink.rs`, `clip.rs`, `file.rs`,
+  `Compositor::outputs`, `Sources::solo`), remove `#![expect(dead_code)]`,
+  drop uneditable `Collection::video`, refresh `VISION.md`, and extract an
+  explicit `LiveController` state machine from `Program`. Defer local
+  `media.rs` simplification to upstream `moq-dev/moq#14602` (seekable MP4
+  importer).
+
 ## Related
 
 - [OBS native codecs](https://github.com/moq-dev/obs/blob/main/quest/m1/obs-moq-video/README.md) - native desktop capture path for creators on OBS

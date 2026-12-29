@@ -33,16 +33,18 @@ preceding command buffer before `wgpu` inserts its own layout barriers.
   `wgpu::CommandEncoder` whose finished `CommandBuffer` precedes the export
   command buffers. Cache `Scaler`'s source `BindGroup` keyed by texture
   identity.
-- **Decouple program targets from encoder backpressure (`rs/moq-studio/src/engine.rs`)**:
+- **Decouple program targets from encoder backpressure (`rs/moq-studio/src/engine.rs`, `engine/outputs.rs`)**:
   `Compositor` renders `program` into its own texture target (never directly
   into an encoder-owned export slot, so a slow or full encoder drops only its
   own frame without starving half-res simulcast or dirty-frame texture reuse).
   On each `program` tick:
-  1. Record compositing and half-size downscaling into one `CommandEncoder`
-     and finish it into the leading `CommandBuffer`.
-  2. Prepare each active rendition via `Exporter`'s staged command-buffer API,
-     collecting its command buffer(s) and unsubmitted handle (dropping the
-     unsubmitted handle returns the slot unchanged if the tick aborts).
+  1. Record compositing and shared downscaling (for both MoQ simulcast rungs
+     and active `engine/outputs.rs` egress destinations) into one
+     `CommandEncoder` and finish it into the leading `CommandBuffer`.
+  2. Prepare each active rendition (MoQ program rungs and direct egress
+     destinations) via `Exporter`'s staged command-buffer API, collecting its
+     command buffer(s) and unsubmitted handle (dropping the unsubmitted handle
+     returns the slot unchanged if the tick aborts).
   3. Call `queue.submit(...)` **once** with the compositing/scaling buffer
      followed by all export command buffers, then convert each unsubmitted
      export handle into `Pending` with the returned `wgpu::SubmissionIndex`
@@ -50,12 +52,16 @@ preceding command buffer before `wgpu` inserts its own layout barriers.
      to flush `add_signal_semaphore` timeline signals so hardware encoders
      start on GPU completion without a host `device.poll(Wait)` round-trip).
 - **Verification**: Add tests verifying one work-carrying `queue.submit()` per
-  tick across full + half simulcast rungs (allowing at most one trailing
-  signal-only submit on Linux Vulkan), cached `Scaler` bind groups on
-  steady-state ticks, cancel-safe slot return when an export is not submitted,
-  encoder backpressure dropping only the full rung without affecting half-res,
-  and end-to-end encode output parity.
+  tick across full + half simulcast rungs and active egress destinations
+  (allowing at most one trailing signal-only submit on Linux Vulkan), cached
+  `Scaler` bind groups on steady-state ticks, cancel-safe slot return when an
+  export is not submitted, encoder backpressure dropping only the full rung
+  without affecting half-res, and end-to-end encode output parity.
 
 ## Required
 
 - [moq-video's batched Exporter and GPU-side timeline signaling are pinned](/quest/m1/perf/pin-batched-export.md) - provides staged command-buffer `Exporter` batching and GPU-side Vulkan timeline signaling
+
+## Related
+
+- [pooled-gpu-export-and-readback](/quest/m1/perf/pooled-gpu-export-and-readback.md) - unblocked pre-work pooling export textures, sharing scaling across MoQ and egress, and caching JPEG readbacks ahead of `moq-dev/moq#13820`
