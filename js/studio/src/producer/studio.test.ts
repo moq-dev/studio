@@ -39,6 +39,38 @@ test("a swapped source fits inside the old box, uncropped, in one edit", async (
 	});
 });
 
+test("placing a source waits for its later portrait telemetry size", async () => {
+	const initial = state({
+		sources: {
+			...state().collection.sources,
+			Portrait: { kind: "broadcast", path: "guests/Portrait/camera.hang" },
+		},
+	});
+	const { width: _, height: __, ...withoutSize } = initial.sources.Grace;
+	initial.sources = { ...initial.sources, Portrait: { ...withoutSize, kind: "broadcast" } };
+	const { fake, studio: it } = await studio(new Fake(initial));
+	const placing = it.placeSource("Portrait");
+	await Promise.resolve();
+	await Promise.resolve();
+	expect(fake.commands).toEqual([]);
+	fake.state = {
+		...fake.state,
+		sources: {
+			...fake.state.sources,
+			Portrait: { ...fake.state.sources.Portrait, width: 1080, height: 1920 },
+		},
+	};
+	fake.push();
+	await placing;
+	expect(fake.commands).toEqual([
+		{
+			method: "POST",
+			path: "scenes/1/items",
+			body: { source: "Portrait", rect: { x: 839, y: 324, width: 243, height: 432 } },
+		},
+	]);
+});
+
 test("a layer added over every scene goes to the top list, whatever is off air", async () => {
 	const { fake, studio: it } = await studio(new Fake({ ...state(), off_air_scene: 2 }));
 	await it.create("Bug", { kind: "color", color: "#ff0000" }, "top");
@@ -57,11 +89,15 @@ test("a layer added over every scene goes to the top list, whatever is off air",
 test("a backdrop goes behind the scene without covering it on the way", async () => {
 	const { fake, studio: it } = await studio();
 	await it.create("Backdrop", { kind: "color", color: "#101820" });
-	expect(fake.commands.map(({ body }) => body)).toEqual([
-		{ kind: "color", color: "#101820" },
-		{ source: "Backdrop", rect: { x: 0, y: 0, width: 1920, height: 1080 }, visible: false },
-		{ index: 0, visible: true },
-	]);
+	const commands = fake.commands;
+	expect(commands[0].body).toEqual({ kind: "color", color: "#101820" });
+	expect(commands[1].body).toMatchObject({
+		source: "Backdrop",
+		rect: { x: 0, y: 0, width: 1920, height: 1080 },
+		index: 0,
+		visible: true,
+	});
+	expect(typeof commands[1].body?.gesture).toBe("number");
 });
 
 test("editing or removing with nothing selected sends nothing", async () => {
@@ -72,6 +108,12 @@ test("editing or removing with nothing selected sends nothing", async () => {
 	it.selected.set(999);
 	it.removeSelected();
 	expect(fake.commands).toEqual([]);
+});
+
+test("duplicating a scene uses one server operation", async () => {
+	const { fake, studio: it } = await studio();
+	await it.duplicateScene(1);
+	expect(fake.commands).toEqual([{ method: "POST", path: "scenes/1/duplicate", body: {} }]);
 });
 
 test("a failure is said in words, with what to do about it", async () => {

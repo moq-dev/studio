@@ -29,6 +29,11 @@ and connect to a running mixer allowed by `--cors-origin`.
   When making a link, percent-encode each fragment value (for example,
   `a+b&c` becomes `a%2Bb%26c`).
 
+Interactive drags, sliders, and other edits use the open authenticated
+WebSocket command channel when it is available. The client falls back to the
+same HTTP routes used by scripts when the socket is unavailable. Structured
+server errors are shown using their safe `error.message` text.
+
 ## Stage, scenes, and layers
 
 - **Stage manipulation**: Drag a layer to move it; drag a handle to resize it
@@ -50,6 +55,10 @@ and connect to a running mixer allowed by `--cors-origin`.
   media play/stop/loop/restart, paths, nested scene), position (Fit/Fill/Center),
   opacity, corner radius, border, drop shadow, crop, and sound (gain, pan,
   delay).
+- **Compound edits**: Creating and placing a source uses one shared gesture, so
+  undo removes both operations together. Source dimensions arrive through
+  telemetry, which keeps portrait and other non-16:9 media at their natural
+  aspect ratio. Duplicating a scene is one atomic operation and one undo step.
 
 ## Guests, outputs, and settings
 

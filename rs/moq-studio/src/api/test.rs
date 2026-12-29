@@ -1,4 +1,4 @@
-use futures_util::StreamExt as _;
+use futures_util::{SinkExt as _, StreamExt as _};
 use moq_auth::{Claims, Permissions, Prefix, Prefixes};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite;
@@ -42,6 +42,11 @@ async fn router_enforces_authentication_and_builds_axum_routes() {
 		.await
 		.unwrap();
 	assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+	let bytes = axum::body::to_bytes(response.into_body(), MAX_BODY_BYTES)
+		.await
+		.unwrap();
+	let error: Value = serde_json::from_slice(&bytes).unwrap();
+	assert_eq!(error["error"]["code"], "unauthorized");
 	let response = app
 		.clone()
 		.oneshot(
@@ -100,6 +105,38 @@ async fn router_enforces_authentication_and_builds_axum_routes() {
 		.unwrap();
 	let state: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 	let scene_id = state["collection"]["scenes"][0]["id"].as_u64().unwrap();
+	for _ in 0..2 {
+		let response = app
+			.clone()
+			.oneshot(
+				axum::http::Request::post(format!("/api/v1/scenes/{scene_id}/duplicate"))
+					.header(header::AUTHORIZATION, "Bearer api-token")
+					.body(Body::empty())
+					.unwrap(),
+			)
+			.await
+			.unwrap();
+		assert_eq!(response.status(), StatusCode::OK);
+	}
+
+	let response = app
+		.clone()
+		.oneshot(
+			axum::http::Request::put("/api/v1/sources/title?stream_key=bare-secret")
+				.header(header::AUTHORIZATION, "Bearer api-token")
+				.header(header::CONTENT_TYPE, "application/json")
+				.body(Body::from(r#"{"kind":"text","text":"Hello"}"#))
+				.unwrap(),
+		)
+		.await
+		.unwrap();
+	assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+	let bytes = axum::body::to_bytes(response.into_body(), MAX_BODY_BYTES)
+		.await
+		.unwrap();
+	let error: Value = serde_json::from_slice(&bytes).unwrap();
+	assert_eq!(error["error"]["code"], "invalid_input");
+	assert!(!error.to_string().contains("bare-secret"));
 
 	let source = serde_json::to_vec(&Source::Text(moq_scene::Text::new("Hello"))).unwrap();
 	let response = app
@@ -344,6 +381,16 @@ fn errors_redact_credentials() {
 	assert!(!value.contains("api-secret"));
 }
 
+#[test]
+fn control_errors_have_a_stable_secret_safe_shape() {
+	let error = ApiError::bad_request("bare-stream-key-and-whip-url");
+	let value = serde_json::to_value(error.body).unwrap();
+	assert_eq!(value["code"], "invalid_input");
+	assert_eq!(value["message"], "the control request is invalid");
+	assert!(value.get("field").is_none());
+	assert!(!value.to_string().contains("bare-stream-key-and-whip-url"));
+}
+
 /// A stand-in for the engine's hidden program publication.
 fn program() -> (moq_net::origin::Producer, moq_net::origin::Route) {
 	let origin = moq_tokio::origin::spawn();
@@ -553,6 +600,13 @@ async fn json_body(response: Response) -> Value {
 struct Socket(tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>);
 
 impl Socket {
+	async fn send(&mut self, value: Value) {
+		self.0
+			.send(tungstenite::Message::Text(value.to_string().into()))
+			.await
+			.unwrap();
+	}
+
 	async fn next(&mut self) -> Value {
 		let message = self.0.next().await.expect("the socket stays open").unwrap();
 		serde_json::from_str(message.to_text().unwrap()).unwrap()
@@ -571,6 +625,29 @@ impl Socket {
 		.await
 		.unwrap_or_else(|_| panic!("no message with {what}"))
 	}
+}
+
+#[tokio::test]
+#[ignore = "requires software Vulkan; run by just render-sw"]
+async fn websocket_commands_return_compact_acknowledgements() {
+	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), Collection::new()))
+		.await
+		.unwrap();
+	let client = Client::new(&engine);
+	let mut socket = client.socket().await;
+	let first = socket.next().await;
+	assert_eq!(first["type"], "state");
+	socket
+		.send(json!({"type":"cmd","id":"show-1","op":"patch_show","params":{"framerate":24}}))
+		.await;
+	let ack = socket
+		.until("the command acknowledgement", |message| message["type"] == "ack")
+		.await;
+	assert_eq!(ack["id"], "show-1");
+	assert_eq!(ack["ok"], true);
+	assert!(ack.get("collection").is_none());
+	assert!(ack["revision"].as_u64().is_some());
+	engine.shutdown().await.unwrap();
 }
 
 fn rect(width: f32) -> Value {
@@ -615,6 +692,11 @@ async fn invalid_edits_leave_show_and_history_unchanged() {
 		.await;
 	let item = format!("/items/{}", added["item_id"]);
 	let before = &added["state"];
+	let duplicate_name = before["collection"]["scenes"][0]["name"].clone();
+	let duplicate = client.send("POST", "/scenes", json!({"name": duplicate_name})).await;
+	assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+	let duplicate_error = json_body(duplicate).await;
+	assert_eq!(duplicate_error["error"]["code"], "conflict");
 	let typo = json!({"source":"cam","rect":rect(100.),"visble":false});
 	for (method, path, body) in [
 		("POST", "/scenes", json!({"name":"typo","indx":0})),
@@ -641,8 +723,16 @@ async fn invalid_edits_leave_show_and_history_unchanged() {
 		("PATCH", &item, json!({"visible":false,"index":1})),
 		("PATCH", "/show?expected_revison=0", json!({"width":1280})),
 	] {
+		let expected = if method == "POST" && body.get("index") == Some(&json!(3))
+			|| method == "PATCH"
+				&& (body.get("name") == Some(&json!("renamed")) || body.get("visible") == Some(&json!(false)))
+		{
+			StatusCode::CONFLICT
+		} else {
+			StatusCode::BAD_REQUEST
+		};
 		let response = client.send(method, path, body).await;
-		assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{method} {path}");
+		assert_eq!(response.status(), expected, "{method} {path}");
 	}
 	let after = client.ok("GET", "/state", Value::Null).await;
 	for key in ["revision", "collection", "undo", "redo"] {

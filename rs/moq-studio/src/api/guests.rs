@@ -22,7 +22,7 @@ async fn invite(State(state): State<ServerState>, Input(request): Input<InviteRe
 		.engine
 		.dispatch(Command::Guest(Action::Invite(name.clone())))
 		.await
-		.map_err(ApiError::bad_request)?;
+		.map_err(ApiError::guest)?;
 	let CommandResult::Invite(invite, snapshot) = result else {
 		return Err(ApiError::internal("expected a guest invite"));
 	};
@@ -51,7 +51,7 @@ async fn remove(State(state): State<ServerState>, Path(name): Path<String>) -> R
 		.engine
 		.dispatch(Command::Guest(Action::Remove(name)))
 		.await
-		.map_err(ApiError::bad_request)?;
+		.map_err(ApiError::guest)?;
 	let snapshot = command_snapshot(result)?;
 	Ok(Json(ApiState::from_snapshot(&snapshot)))
 }

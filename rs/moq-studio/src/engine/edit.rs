@@ -6,12 +6,18 @@ use serde::Deserialize;
 #[derive(Debug)]
 pub enum Mutation {
 	CreateScene(CreateScene),
+	DuplicateScene {
+		id: SceneId,
+		name: Option<String>,
+		index: Option<usize>,
+		gesture: Option<u64>,
+	},
 	PatchScene(SceneId, ScenePatch),
 	DeleteScene(SceneId),
-	AddItem(LayerId, Item),
+	AddItem(LayerId, Item, Option<usize>, Option<u64>),
 	PatchItem(Id, ItemPatch),
 	DeleteItem(Id),
-	PutSource(String, Source),
+	PutSource(String, Source, Option<u64>),
 	DeleteSource(String),
 	PatchAudio(String, AudioPatch),
 	PatchShow(ShowPatch),
@@ -21,12 +27,22 @@ pub enum Mutation {
 pub enum Rejected {
 	Missing,
 	Revision,
+	DuplicateScene,
+	HeardMuted,
+	InvalidAudio,
+	NotMediaSource,
+	RemovedGuest,
 }
 impl std::fmt::Display for Rejected {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		f.write_str(match self {
 			Self::Missing => "target not found",
 			Self::Revision => "show revision changed",
+			Self::DuplicateScene => "a scene with that name already exists",
+			Self::HeardMuted => "clearing heard requires muted=true",
+			Self::InvalidAudio => "invalid audio settings",
+			Self::NotMediaSource => "not a media source",
+			Self::RemovedGuest => "the guest was removed",
 		})
 	}
 }
@@ -122,13 +138,44 @@ impl Mutation {
 		};
 		let draft = match self {
 			Self::CreateScene(input) => {
+				if show.scene(&input.name).is_some() {
+					return Err(Rejected::DuplicateScene.into());
+				}
 				let mut draft = show.draft("Create scene");
 				let end = show.scenes().len();
 				draft.insert_scene(input.index.unwrap_or(end), Scene::new(input.name))?;
 				draft
 			}
+			Self::DuplicateScene {
+				id,
+				name: requested_name,
+				index,
+				gesture: scene_gesture,
+			} => {
+				gesture = scene_gesture;
+				let at = scene(id)?;
+				let base = requested_name
+					.filter(|name| !name.trim().is_empty())
+					.unwrap_or_else(|| format!("{} copy", show.scenes()[at].name));
+				let mut name = base.clone();
+				let mut suffix = 2u32;
+				while show.scene(&name).is_some() {
+					name = format!("{base} {suffix}");
+					suffix = suffix.saturating_add(1);
+				}
+				let source = show.scenes()[at].duplicate(name);
+				let mut draft = show.draft("Duplicate scene");
+				let to = index.unwrap_or(at.saturating_add(1));
+				draft.insert_scene(to, source)?;
+				draft
+			}
 			Self::PatchScene(id, patch) => {
 				let at = scene(id)?;
+				if let Some(name) = patch.name.as_deref()
+					&& show.scene(name).is_some_and(|other| other.id() != id)
+				{
+					return Err(Rejected::DuplicateScene.into());
+				}
 				let mut draft = show.draft("Update scene");
 				if let Some(name) = patch.name {
 					draft.rename_scene(at, name)?;
@@ -143,14 +190,19 @@ impl Mutation {
 				draft.remove_scene(scene(id)?)?;
 				draft
 			}
-			Self::AddItem(layer, item) => {
+			Self::AddItem(layer, item, item_index, item_gesture) => {
+				gesture = item_gesture;
 				let mut draft = show.draft(if layer == LayerId::Top {
 					"Add always-on-top item"
 				} else {
 					"Add scene item"
 				});
 				let end = show.items_by_id(layer).ok_or(Rejected::Missing)?.len();
-				draft.insert_item(&show.layer_by_id(layer).ok_or(Rejected::Missing)?, end, item)?;
+				draft.insert_item(
+					&show.layer_by_id(layer).ok_or(Rejected::Missing)?,
+					item_index.unwrap_or(end),
+					item,
+				)?;
 				draft
 			}
 			Self::PatchItem(id, patch) => {
@@ -170,7 +222,8 @@ impl Mutation {
 				draft.remove_item(&layer, index)?;
 				draft
 			}
-			Self::PutSource(name, source) => {
+			Self::PutSource(name, source, source_gesture) => {
+				gesture = source_gesture;
 				let mut draft = show.draft(format!("Set source `{name}`"));
 				match (show.sources().get(&name), source) {
 					(Some(Source::Text(_)), Source::Text(text)) => draft.set_text(&name, text)?,
@@ -190,29 +243,32 @@ impl Mutation {
 			}
 			Self::PatchAudio(name, patch) => {
 				gesture = patch.gesture;
-				anyhow::ensure!(
-					patch.heard != Some(false) || patch.muted == Some(true),
-					"clearing heard requires muted=true"
-				);
+				if patch.heard == Some(false) && patch.muted != Some(true) {
+					return Err(Rejected::HeardMuted.into());
+				}
 				let old = show.audio().get(&name).cloned().unwrap_or_default();
 				let mut audio = old;
 				if let Some(heard) = patch.heard {
 					audio.set_heard(heard);
 				}
 				if let Some(gain) = patch.gain {
-					audio.set_gain(gain)?;
+					audio.set_gain(gain).map_err(|_| Rejected::InvalidAudio)?;
 				}
 				if let Some(muted) = patch.muted {
 					audio.set_muted(muted);
 				}
 				if let Some(pan) = patch.pan {
-					audio.set_pan(pan)?;
+					audio.set_pan(pan).map_err(|_| Rejected::InvalidAudio)?;
 				}
 				if let Some(delay) = patch.delay {
-					audio.set_delay(match delay {
-						Delay::Milliseconds(ms) => Duration::from_millis(ms),
-						Delay::Text(text) => humantime::parse_duration(&text)?,
-					})?;
+					audio
+						.set_delay(match delay {
+							Delay::Milliseconds(ms) => Duration::from_millis(ms),
+							Delay::Text(text) => {
+								humantime::parse_duration(&text).map_err(|_| Rejected::InvalidAudio)?
+							}
+						})
+						.map_err(|_| Rejected::InvalidAudio)?;
 				}
 				let mut draft = show.draft(format!("Set audio for `{name}`"));
 				draft.set_audio(&name, Some(audio))?;

@@ -45,25 +45,48 @@ export type Status = "connecting" | "connected" | "disconnected" | "unauthorized
 export class RequestError extends Error {
 	/** The HTTP status, or 0 without an answer. */
 	readonly status: number;
+	readonly code?: string;
+	readonly field?: string;
+	/** A WebSocket command was sent, so retrying it could apply it twice. */
+	readonly sent: boolean;
 
-	constructor(status: number, options?: ErrorOptions) {
+	constructor(
+		status: number,
+		details?: { code?: string; message?: string; field?: string },
+		options?: ErrorOptions,
+		sent = false,
+	) {
 		super(
-			status === 0
-				? "the mixer did not answer"
-				: status === 401
-					? "the mixer refused this token"
-					: status === 404
-						? "it no longer exists"
-						: "the mixer refused it",
+			details?.message ??
+				(status === 0
+					? "the mixer did not answer"
+					: status === 401
+						? "the mixer refused this token"
+						: status === 404
+							? "it no longer exists"
+							: "the mixer refused it"),
 			options,
 		);
 		this.status = status;
+		this.code = details?.code;
+		this.field = details?.field;
+		this.sent = sent;
 	}
+}
+
+interface WsAck {
+	type: "ack";
+	id: string;
+	ok: boolean;
+	revision?: number;
+	result?: unknown;
+	error?: { code?: string; message?: string; field?: string };
 }
 
 export interface ItemInput {
 	source: string;
 	rect: Rect;
+	index?: number;
 	visible?: boolean;
 	locked?: boolean;
 	shape?: Shape;
@@ -167,6 +190,20 @@ export class Mixer {
 	#model: Model = EMPTY;
 	/** Counts connections, since a restarted mixer counts revisions from zero again. */
 	#epoch = 0;
+	#lastState: State | undefined;
+	#socket: WebSocket | undefined;
+	#nextRequest = 0;
+	#pending = new Map<
+		string,
+		{
+			resolve: (value: unknown) => void;
+			reject: (error: unknown) => void;
+			timer: ReturnType<typeof setTimeout>;
+			acked?: boolean;
+			result?: unknown;
+			revision?: number;
+		}
+	>();
 	#optimistic = new Map<string, Record<string, unknown>>();
 	#queue: Edit[] = [];
 	#sending = false;
@@ -202,9 +239,26 @@ export class Mixer {
 				signal: AbortSignal.timeout(REQUEST_TIMEOUT),
 			});
 		} catch (error) {
-			throw new RequestError(0, { cause: error });
+			throw new RequestError(0, undefined, { cause: error });
 		}
-		if (!response.ok) throw new RequestError(response.status);
+		if (!response.ok) {
+			let details: { code?: string; message?: string; field?: string } | undefined;
+			try {
+				const body = (await response.clone().json()) as {
+					error?: { code?: unknown; message?: unknown; field?: unknown };
+				};
+				if (body.error && typeof body.error === "object") {
+					details = {
+						code: typeof body.error.code === "string" ? body.error.code : undefined,
+						message: typeof body.error.message === "string" ? body.error.message : undefined,
+						field: typeof body.error.field === "string" ? body.error.field : undefined,
+					};
+				}
+			} catch {
+				// The status fallback below is deliberately stable for non-JSON errors.
+			}
+			throw new RequestError(response.status, details);
+		}
 		return response;
 	}
 
@@ -213,7 +267,10 @@ export class Mixer {
 		const epoch = this.#epoch;
 		const response = await this.#request(method, path, body);
 		const state = (await response.json()) as State;
-		if (epoch === this.#epoch) this.#receive(state);
+		if (epoch === this.#epoch) {
+			this.#lastState = state;
+			this.#receive(state);
+		}
 		return state;
 	}
 
@@ -266,6 +323,12 @@ export class Mixer {
 				closed.removeEventListener("abort", stop);
 				socket.onmessage = socket.onclose = socket.onerror = null;
 				socket.close();
+				if (this.#socket === socket) this.#socket = undefined;
+				for (const pending of this.#pending.values()) {
+					clearTimeout(pending.timer);
+					pending.reject(error ?? new RequestError(0, undefined, undefined, true));
+				}
+				this.#pending.clear();
 				if (error) reject(error);
 				else resolve();
 			};
@@ -279,22 +342,86 @@ export class Mixer {
 			let first = true;
 			socket.onmessage = (event: MessageEvent<string>) => {
 				listen();
-				const message = JSON.parse(event.data) as Message;
+				let message: Message | WsAck;
+				try {
+					message = JSON.parse(event.data) as Message | WsAck;
+				} catch {
+					finish(new Error("the mixer sent invalid WebSocket JSON"));
+					return;
+				}
+				if (message.type === "ack") {
+					const pending = this.#pending.get(message.id);
+					if (!pending) return;
+					if (!message.ok) {
+						this.#pending.delete(message.id);
+						clearTimeout(pending.timer);
+						const status =
+							message.error?.code === "not_found" ? 404 : message.error?.code === "conflict" ? 409 : 400;
+						pending.reject(new RequestError(status, message.error, undefined, true));
+						return;
+					}
+					pending.acked = true;
+					pending.result = message.result;
+					pending.revision = message.revision;
+					this.#settleAcks();
+					return;
+				}
 				if (first) {
 					// Whatever ran before this connection may have been another process.
 					first = false;
 					this.#epoch++;
 					this.#model = EMPTY;
 				}
+				if (message.type === "state") this.#lastState = message;
+				else if (this.#lastState) {
+					this.#lastState = { ...this.#lastState, ...message };
+				}
 				this.#receive(message);
+				this.#settleAcks();
 				if (this.#status.peek() !== "connected") {
 					connected();
 					this.#error.set(undefined);
 					this.#status.set("connected");
 				}
 			};
+			this.#socket = socket;
 			socket.onclose = () => finish(new Error("the mixer closed the connection"));
 			socket.onerror = () => finish(new Error("the connection to the mixer failed"));
+		});
+	}
+
+	#settleAcks(): void {
+		const revision = this.#model.show?.revision;
+		for (const [id, pending] of this.#pending) {
+			if (
+				!pending.acked ||
+				(pending.revision !== undefined && (revision === undefined || revision < pending.revision))
+			)
+				continue;
+			this.#pending.delete(id);
+			clearTimeout(pending.timer);
+			pending.resolve(pending.result);
+		}
+	}
+
+	/** Send a compact command over the authenticated socket when it is open. */
+	#ws(op: string, params: Record<string, unknown>): Promise<unknown> | undefined {
+		const socket = this.#socket;
+		if (!socket || socket.readyState !== WebSocket.OPEN) return undefined;
+		const id = `${this.#epoch}-${this.#nextRequest++}`;
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => {
+				this.#pending.delete(id);
+				reject(new RequestError(0, undefined, undefined, true));
+			}, REQUEST_TIMEOUT);
+			this.#pending.set(id, { resolve, reject, timer });
+			try {
+				socket.send(JSON.stringify({ type: "cmd", id, op, params }));
+			} catch (error) {
+				clearTimeout(timer);
+				this.#pending.delete(id);
+				reject(new RequestError(0, undefined, { cause: error }));
+			}
 		});
 	}
 
@@ -389,7 +516,59 @@ export class Mixer {
 	}
 
 	#queued(method: string, path: string, body?: Record<string, unknown>): Promise<State> {
-		return this.#edit({ body, send: (body) => this.#command(method, path, body) });
+		return this.#edit({
+			body,
+			send: async (body) => {
+				const rpc = this.#rpcPath(method, path, body);
+				if (rpc !== undefined) {
+					try {
+						await rpc;
+						return this.#lastState as State;
+					} catch (error) {
+						if (!(error instanceof RequestError) || error.status !== 0 || error.sent) throw error;
+					}
+				}
+				return this.#command(method, path, body);
+			},
+		});
+	}
+
+	#rpcPath(method: string, path: string, body?: Record<string, unknown>): Promise<unknown> | undefined {
+		const [clean, query] = path.split("?", 2);
+		const parts = clean.split("/");
+		const value = body ?? {};
+		if (method === "POST" && clean === "scenes") return this.#ws("create_scene", value);
+		if (parts[0] === "scenes" && parts.length === 2) {
+			const id = Number(parts[1]);
+			if (method === "PATCH") return this.#ws("patch_scene", { id, patch: value });
+			if (method === "DELETE") return this.#ws("delete_scene", { id });
+		}
+		if (parts[0] === "scenes" && parts[2] === "items" && method === "POST") {
+			return this.#ws("add_item", { scene: Number(parts[1]), item: value });
+		}
+		if (parts[0] === "top" && parts[1] === "items" && method === "POST") {
+			return this.#ws("add_item", { top: true, item: value });
+		}
+		if (parts[0] === "items" && parts.length === 2 && method === "DELETE") {
+			return this.#ws("delete_item", { id: Number(parts[1]) });
+		}
+		if (parts[0] === "sources" && parts.length === 2) {
+			if (method === "PUT") {
+				const gesture = new URLSearchParams(query).get("gesture");
+				return this.#ws("put_source", {
+					name: decodeURIComponent(parts[1]),
+					source: value,
+					...(gesture ? { gesture: Number(gesture) } : {}),
+				});
+			}
+			if (method === "DELETE") return this.#ws("delete_source", { name: decodeURIComponent(parts[1]) });
+		}
+		if (method === "PATCH" && clean === "show") return this.#ws("patch_show", value);
+		if (method === "POST" && (clean === "undo" || clean === "redo" || clean === "panic"))
+			return this.#ws(clean, {});
+		if (method === "POST" && parts[0] === "scenes" && parts[2] === "duplicate")
+			return this.#ws("duplicate_scene", { id: Number(parts[1]) });
+		return undefined;
 	}
 
 	/** Change a layer, showing it at once. Steps sharing a gesture undo together. */
@@ -399,16 +578,38 @@ export class Mixer {
 			key: `item:${id}`,
 			gesture,
 			body: { ...patch },
-			send: (body) => this.#command("PATCH", path, body),
+			send: async (body) => {
+				const rpc = this.#ws("patch_item", { id, patch: body ?? {} });
+				if (rpc !== undefined) {
+					try {
+						await rpc;
+						return this.#lastState as State;
+					} catch (error) {
+						if (!(error instanceof RequestError) || error.status !== 0 || error.sent) throw error;
+					}
+				}
+				return this.#command("PATCH", path, body);
+			},
 		});
 	}
 
 	/** Add a layer in front of the rest of `place`, returning its identity. */
-	addItem(place: Place, item: ItemInput): Promise<number> {
+	addItem(place: Place, item: ItemInput, editGesture?: number): Promise<number> {
 		const path = place === "top" ? "top/items" : `scenes/${place}/items`;
+		const body = editGesture === undefined ? { ...item } : { ...item, gesture: editGesture };
 		return this.#edit({
-			body: { ...item },
+			body,
 			send: async (body) => {
+				const rpc = this.#rpcPath("POST", path, body);
+				if (rpc !== undefined) {
+					try {
+						const result = (await rpc) as { item_id?: unknown } | undefined;
+						const itemId = result?.item_id;
+						if (typeof itemId === "number") return itemId;
+					} catch (error) {
+						if (!(error instanceof RequestError) || error.status !== 0 || error.sent) throw error;
+					}
+				}
 				const epoch = this.#epoch;
 				const response = await this.#request("POST", path, body);
 				const added = (await response.json()) as { item_id: number; state: State };
@@ -422,8 +623,9 @@ export class Mixer {
 		return this.#queued("DELETE", `items/${id}`);
 	}
 
-	putSource(name: string, source: Source): Promise<State> {
-		return this.#queued("PUT", `sources/${encodeURIComponent(name)}`, { ...source });
+	putSource(name: string, source: Source, editGesture?: number): Promise<State> {
+		const path = `sources/${encodeURIComponent(name)}${editGesture === undefined ? "" : `?gesture=${editGesture}`}`;
+		return this.#queued("PUT", path, { ...source });
 	}
 
 	removeSource(name: string): Promise<State> {
@@ -436,7 +638,18 @@ export class Mixer {
 			key: `audio:${name}`,
 			gesture,
 			body: { ...patch },
-			send: (body) => this.#command("PATCH", `audio/${encodeURIComponent(name)}`, body),
+			send: async (body) => {
+				const rpc = this.#ws("patch_audio", { id: name, patch: body ?? {} });
+				if (rpc !== undefined) {
+					try {
+						await rpc;
+						return this.#lastState as State;
+					} catch (error) {
+						if (!(error instanceof RequestError) || error.status !== 0 || error.sent) throw error;
+					}
+				}
+				return this.#command("PATCH", `audio/${encodeURIComponent(name)}`, body);
+			},
 		});
 	}
 
@@ -455,6 +668,10 @@ export class Mixer {
 
 	removeScene(id: number): Promise<State> {
 		return this.#queued("DELETE", `scenes/${id}`);
+	}
+
+	duplicateScene(id: number): Promise<State> {
+		return this.#queued("POST", `scenes/${id}/duplicate`, {});
 	}
 
 	patchShow(patch: Partial<Canvas> & { transition?: Transition }): Promise<State> {

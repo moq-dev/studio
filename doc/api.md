@@ -38,7 +38,20 @@ curl -H 'Authorization: Bearer TOKEN' http://127.0.0.1:8080/api/v1/state
   so the two protocols are distinct. Query strings cannot authenticate a
   connection. Use a [fragment](producer.md#connecting) for producer links.
 - JSON request bodies are capped at `256 KiB`. At most `32` WebSocket clients
-  may connect simultaneously.
+  may connect simultaneously. WebSocket command frames use the same `256 KiB`
+  bound for both a frame and a message.
+
+Every rejected control request has a stable JSON envelope. The `message` is a
+safe, human-readable template and never contains parser text, request snippets,
+stream keys, WHIP paths, or ingest diagnostics:
+
+```json
+{"error":{"code":"invalid_input","message":"the control request is invalid"}}
+```
+
+The error code is one of `invalid_input`, `not_found`, `conflict`, `internal`,
+`unauthorized`, or `unavailable`. A field name is included as `field` when a future endpoint can
+identify one without exposing request data.
 
 ## Routes
 
@@ -63,14 +76,15 @@ numeric IDs from state; destination `{id}` parameters are opaque strings.
 | `POST /api/v1/scenes` | Create a scene (`{"name":"Main","index":0}`, `index` optional) |
 | `PATCH /api/v1/scenes/{id}` | Rename (`name`) or reorder (`index`) a scene |
 | `DELETE /api/v1/scenes/{id}` | Delete a scene |
+| `POST /api/v1/scenes/{id}/duplicate` | Duplicate a scene and all of its items in one undo entry; accepts optional `name`, `index`, and `gesture` |
 | `POST /api/v1/scenes/{id}/take` | Take a scene to program using the configured transition |
 | `POST /api/v1/scenes/{id}/cut` | Cut a scene to program immediately |
 | `POST /api/v1/scenes/{id}/off-air` | Open a scene off air; passing the current `program_scene` ID closes the off-air stage |
 | `GET /api/v1/scenes/{id}/frame` | Scene thumbnail JPEG, or `204 No Content` before a picture is ready |
-| `POST /api/v1/scenes/{id}/items` | Add an item to a scene; returns `{"item_id":<u64>,"state":<state>}` |
+| `POST /api/v1/scenes/{id}/items` | Add an item to a scene, with optional `index`; returns `{"item_id":<u64>,"state":<state>}` |
 | `PATCH /api/v1/items/{id}` | Edit an item's `source`, `rect`, `visible`, `locked`, `shape`, `crop`, or `filters`, or restack it with `index` |
 | `DELETE /api/v1/items/{id}` | Delete an item |
-| `POST /api/v1/top/items` | Add an always-on-top item; returns `{"item_id":<u64>,"state":<state>}` |
+| `POST /api/v1/top/items` | Add an always-on-top item, with optional `index`; returns `{"item_id":<u64>,"state":<state>}` |
 
 Item IDs are unique across scenes and the always-on-top list. For both kinds,
 use `PATCH` and `DELETE` on `/api/v1/items/{id}`. Only creation needs a layer.
@@ -152,7 +166,10 @@ curl -f -X POST -H "$AUTH" -H 'content-type: application/json' \
 - `PATCH /api/v1/items/{id}` and
   `PATCH /api/v1/audio/{source}` accept an optional numeric `gesture` ID.
   Consecutive edits sharing the same `gesture` collapse into one undo step
-  (used for drags and sliders).
+  (used for drags and sliders). A source `PUT` accepts `gesture` in its query
+  string, and an item create accepts `gesture` in its JSON body. Sharing the
+  same value across source creation and placement makes that compound edit one
+  undo step.
 - Setting `{"heard":true}` puts an audio source into the program mix. Clearing
   `heard` (`{"heard":false,"muted":true}`) requires `"muted":true` in the same
   request.
@@ -198,3 +215,35 @@ all snapshot fields (`version`, `revision`, `collection`, `program_scene`,
 `health` reports `frame_time_us`, `gpu_copies`, `encoder_load` (encoded video
 frames per second), and optional `render_error`. Credentials and tokens are
 redacted from returned URLs and error strings.
+
+### WebSocket commands
+
+The authenticated socket also accepts bidirectional command frames. Each frame
+has a client-chosen `id`, an operation, and operation-specific `params`:
+
+```json
+{"type":"cmd","id":"drag-17","op":"patch_item","params":{"id":7,"patch":{"rect":{"x":40,"y":20,"width":640,"height":360},"gesture":9}}}
+```
+
+The server answers with a compact acknowledgement. Successful commands carry
+the resulting show `revision`, while failures carry the same structured error
+object used by HTTP:
+
+```json
+{"type":"ack","id":"drag-17","ok":true,"revision":43}
+{"type":"ack","id":"bad-1","ok":false,"error":{"code":"not_found","message":"the requested control target was not found"}}
+```
+
+Commands include `patch_item`, `patch_audio`, `take`, `cut`, `off_air`,
+`undo`, `redo`, `panic`, `create_scene`, `duplicate_scene`, `patch_scene`,
+`delete_scene`, `add_item`, `delete_item`, `put_source`, `delete_source`,
+`patch_show`, `play`, `stop`, and `go_live`. The state stream remains the
+source of collection updates, so an acknowledgement never repeats the full
+`ApiCollection`.
+
+Scene commands use `{ "id": 7 }`, with `cut` also accepting an omitted `id` to
+cut to blank. `patch_item`, `patch_audio`, and `patch_scene` add their `patch`
+object. `add_item` uses `{ "scene": 7, "item": { ... } }` or
+`{ "top": true, "item": { ... } }`. `put_source` uses `{ "name": "intro",
+"source": { ... }, "gesture": 9 }`, and `duplicate_scene` accepts `id`,
+optional `name`, `index`, and `gesture`.

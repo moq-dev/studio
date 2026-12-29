@@ -80,6 +80,57 @@ test("a refused edit falls back to what the mixer has", async () => {
 	expect(rects(mixer)).toEqual(RECT);
 });
 
+test("structured server errors surface their safe message and code", async () => {
+	const fake = new Fake();
+	const mixer = await connect(fake);
+	fake.intercept = () =>
+		new Response(JSON.stringify({ error: { code: "invalid_input", message: "the control request is invalid" } }), {
+			status: 400,
+		});
+	await expect(mixer.patchItem(10, { visible: false })).rejects.toMatchObject({
+		status: 400,
+		code: "invalid_input",
+		message: "the control request is invalid",
+	});
+});
+
+test("an open WebSocket acknowledges a command before its state push", async () => {
+	const fake = new Fake(undefined, { websocket: true });
+	const mixer = await connect(fake);
+	fake.wsPush = false;
+	const edit = mixer.patchItem(10, { rect: { ...RECT, x: 500 } });
+	let settled = false;
+	void edit.then(
+		() => {
+			settled = true;
+		},
+		() => {
+			settled = true;
+		},
+	);
+	await Promise.resolve();
+	await Promise.resolve();
+	expect(settled).toBe(false);
+	expect(fake.rpc.at(-1)?.op).toBe("patch_item");
+	expect(fake.calls.filter(({ method, path }) => method === "PATCH" && path === "items/10")).toEqual([]);
+	fake.push();
+	await edit;
+	expect(rects(mixer)?.x).toBe(500);
+});
+
+test("a rejected WebSocket command is not retried over HTTP", async () => {
+	const fake = new Fake(undefined, { websocket: true });
+	const mixer = await connect(fake);
+	fake.wsError = { code: "invalid_input", message: "the control request is invalid" };
+	await expect(mixer.patchItem(10, { visible: false })).rejects.toMatchObject({
+		status: 400,
+		code: "invalid_input",
+		message: "the control request is invalid",
+		sent: true,
+	});
+	expect(fake.calls.filter(({ method, path }) => method === "PATCH" && path === "items/10")).toEqual([]);
+});
+
 test("undo waits for the drag before it, and separate drags stay separate", async () => {
 	const fake = new Fake();
 	const mixer = await connect(fake);
@@ -154,6 +205,13 @@ test("only creation needs to address the top layer", async () => {
 		{ method: "PATCH", path: "items/20", body: { index: 1 } },
 		{ method: "DELETE", path: "items/20" },
 	]);
+});
+
+test("scene duplication uses its atomic route", async () => {
+	const fake = new Fake();
+	const mixer = await connect(fake);
+	await mixer.duplicateScene(1);
+	expect(fake.commands).toEqual([{ method: "POST", path: "scenes/1/duplicate", body: {} }]);
 });
 
 test("Hear off sends both fields at once and stays off from A to B to A", async () => {

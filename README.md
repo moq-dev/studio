@@ -141,6 +141,10 @@ microphone removed. See the [Guests and mix-minus guide](doc/guests.md).
 Send `Authorization: Bearer TOKEN` on every route under `/api/v1` except the
 public `GET /api/v1/health`. The WebSocket (`/api/v1/ws`) also accepts
 `Sec-WebSocket-Protocol: bearer, TOKEN`. Query tokens are no longer accepted.
+It streams state and accepts compact `{ "type":"cmd", "id", "op", "params" }`
+commands with `{ "type":"ack", "id", "ok", "revision" }` replies. HTTP
+remains available for scripts and curl. Rejected requests use structured,
+secret-safe `{ "error": { "code", "message", "field?" } }` responses.
 The socket pushes a full `state` snapshot on connection and on show revisions. Lightweight `tick`
 messages carry meters, playback, and source dimensions every 60 ms. Scene,
 item, source, audio, and show edits apply to the current revision by default.

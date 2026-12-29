@@ -17,7 +17,7 @@ async fn dispatch(state: ServerState, command: ExtensionCommand) -> Result<Json<
 		.engine
 		.dispatch(Command::Extension(command))
 		.await
-		.map_err(ApiError::bad_request)?;
+		.map_err(ApiError::destination)?;
 	let snapshot = command_snapshot(result)?;
 	Ok(Json(ApiState::from_snapshot(&snapshot)))
 }
@@ -39,9 +39,21 @@ async fn remove(State(state): State<ServerState>, Path(id): Path<String>) -> Res
 }
 
 async fn start(State(state): State<ServerState>) -> Result<Json<ApiState>, ApiError> {
-	dispatch(state, ExtensionCommand::StartRecording).await
+	let result = state
+		.engine
+		.dispatch(Command::Extension(ExtensionCommand::StartRecording))
+		.await
+		.map_err(ApiError::recording)?;
+	let snapshot = command_snapshot(result)?;
+	Ok(Json(ApiState::from_snapshot(&snapshot)))
 }
 
 async fn stop(State(state): State<ServerState>) -> Result<Json<ApiState>, ApiError> {
-	dispatch(state, ExtensionCommand::StopRecording).await
+	let result = state
+		.engine
+		.dispatch(Command::Extension(ExtensionCommand::StopRecording))
+		.await
+		.map_err(ApiError::recording)?;
+	let snapshot = command_snapshot(result)?;
+	Ok(Json(ApiState::from_snapshot(&snapshot)))
 }

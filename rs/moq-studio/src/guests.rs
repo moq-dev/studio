@@ -42,6 +42,17 @@ const JOIN_PAGE: &str = "https://join.studio.moq.dev/";
 /// hide; [`Room::renewal_path`] names the rest. `js/studio` reads the same path.
 const RENEW: &str = ".renew";
 
+#[derive(Debug)]
+pub(crate) struct RevokedGuest;
+
+impl std::fmt::Display for RevokedGuest {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str("the guest was removed")
+	}
+}
+
+impl std::error::Error for RevokedGuest {}
+
 /// The track holding a guest's renewed tokens, one group each. `js/studio` reads
 /// the same name.
 const TOKEN_TRACK: &str = "token";
@@ -748,13 +759,13 @@ impl Room {
 		};
 		for (name, source) in collection.sources() {
 			if revoked(source) {
-				anyhow::ensure!(
-					!collection.audio().get(name).is_some_and(|audio| audio.heard())
-						&& !collection
-							.layers()
-							.any(|(_, items)| items.iter().any(|item| item.source == *name)),
-					"invite the removed guest again before placing or hearing this source"
-				);
+				let active = collection.audio().get(name).is_some_and(|audio| audio.heard())
+					|| collection
+						.layers()
+						.any(|(_, items)| items.iter().any(|item| item.source == *name));
+				if active {
+					return Err(RevokedGuest.into());
+				}
 			}
 		}
 		Ok(())

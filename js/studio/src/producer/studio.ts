@@ -7,7 +7,7 @@
  */
 
 import { Signal } from "@moq/signals";
-import type { ItemPatch, Mixer } from "../api.ts";
+import { gesture, type ItemPatch, type Mixer } from "../api.ts";
 import { fit, lowerThird, place, round, type Size, UNCROPPED } from "./geometry.ts";
 import { editing, find, type Place, placed, type Rect, type Source, unique } from "./state.ts";
 
@@ -99,12 +99,13 @@ export class Studio {
 		const show = this.mixer.show.peek();
 		if (!show) return;
 		const free = unique(name, Object.keys(show.collection.sources));
-		await this.mixer.putSource(free, source);
-		await this.placeSource(free, where);
+		const editGesture = gesture();
+		await this.mixer.putSource(free, source, editGesture);
+		await this.placeSource(free, where, editGesture);
 	}
 
 	/** Place an existing source in `where`, or the scene being edited, and select it. */
-	async placeSource(name: string, where?: Place): Promise<void> {
+	async placeSource(name: string, where?: Place, editGesture?: number): Promise<void> {
 		const show = this.mixer.show.peek();
 		const target = where ?? (show && editing(show)?.id);
 		if (!show || target === undefined) throw new Error("pick a scene first");
@@ -118,15 +119,18 @@ export class Studio {
 			// A color fills the canvas, so it goes behind the rest and shows only once there.
 			const rect = { x: 0, y: 0, width: canvas.width, height: canvas.height };
 			const behind = target !== "top" && items.length > 0;
-			const id = await this.mixer.addItem(target, { source: name, rect, visible: !behind });
+			const id = await this.mixer.addItem(
+				target,
+				{ source: name, rect, index: behind ? 0 : undefined, visible: true },
+				editGesture,
+			);
 			this.selected.set(id);
-			if (behind) await this.mixer.patchItem(id, { index: 0, visible: true });
 			return;
 		}
 		let rect: Rect;
 		if (source?.kind === "text") rect = lowerThird(canvas, size);
 		else rect = place(canvas, size, target !== "top" && items.length === 0);
-		this.selected.set(await this.mixer.addItem(target, { source: name, rect }));
+		this.selected.set(await this.mixer.addItem(target, { source: name, rect }, editGesture));
 	}
 
 	/** Show another source in the selected layer, whole and inside the box the old one had. */
@@ -147,36 +151,35 @@ export class Studio {
 		return this.mixer.conditions.peek()[name]?.size;
 	}
 
-	/** Wait briefly for a source's size, which the mixer learns only once it opens. */
+	/** Wait for the paired telemetry size, which is published as soon as the source opens. */
 	async #size(name: string, source: Source | undefined): Promise<Size> {
 		if (source?.kind === "color") return WIDESCREEN;
 		const known = this.sizeOf(name);
 		if (known) return known;
-		// The mixer opens a source only while someone looks at it, so look.
-		const deadline = Date.now() + SIZE_WAIT;
-		while (Date.now() < deadline) {
-			await this.mixer.frame({ source: name }).catch(() => undefined);
-			const size = this.sizeOf(name);
-			if (size) return size;
-			await new Promise((resolve) => setTimeout(resolve, 100));
-		}
-		return WIDESCREEN;
+		return new Promise((resolve) => {
+			let finished = false;
+			const finish = (size: Size) => {
+				if (finished) return;
+				finished = true;
+				stop();
+				clearTimeout(timer);
+				resolve(size);
+			};
+			const stop = this.mixer.conditions.subscribe((conditions) => {
+				const size = conditions[name]?.size;
+				if (size) finish(size);
+			});
+			const current = this.sizeOf(name);
+			if (current) finish(current);
+			const timer = setTimeout(() => finish(WIDESCREEN), SIZE_WAIT);
+		});
 	}
 
 	/** Copy a scene and its layers under a free name, next to the original. */
 	async duplicateScene(id: number): Promise<void> {
 		const show = this.mixer.show.peek();
-		const index = show?.collection.scenes.findIndex((scene) => scene.id === id) ?? -1;
-		if (!show || index < 0) return;
-		const { scenes } = show.collection;
-		const name = unique(
-			scenes[index].name,
-			scenes.map((scene) => scene.name),
-		);
-		const state = await this.mixer.addScene(name, index + 1);
-		const copy = state.collection.scenes.find((scene) => scene.name === name);
-		if (!copy) return;
-		for (const { id: _, ...item } of scenes[index].items) await this.mixer.addItem(copy.id, item);
+		if (!show?.collection.scenes.some((scene) => scene.id === id)) return;
+		await this.mixer.duplicateScene(id);
 	}
 
 	/** Remove a source no layer places. */

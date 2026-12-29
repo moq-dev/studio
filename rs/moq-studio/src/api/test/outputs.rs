@@ -467,7 +467,7 @@ async fn destination_changes_commit_only_after_a_private_save() {
 	let client = Client::new(&engine);
 	let entry = json!({"kind":"rtmp","url":"rtmps://example.com/live","stream_key":"secret-key","enabled":false});
 	let failed = client.send("POST", "/destinations", entry.clone()).await;
-	assert!(!failed.status().is_success());
+	assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
 	redacted(&json_body(failed).await);
 	assert!(engine.snapshot().show.destinations.is_empty());
 	std::fs::create_dir(&private).unwrap();

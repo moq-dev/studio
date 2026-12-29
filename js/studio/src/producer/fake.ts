@@ -69,20 +69,44 @@ export interface Call {
 	body?: Record<string, unknown>;
 }
 
+export interface RpcCall {
+	id: string;
+	op: string;
+	params: Record<string, unknown>;
+}
+
+export interface FakeOptions {
+	/** Open the socket for commands instead of exercising HTTP fallback. */
+	websocket?: boolean;
+}
+
+interface RpcError {
+	code?: string;
+	message?: string;
+	field?: string;
+}
+
 const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200 });
 
 export class Fake {
 	state: State;
 	readonly calls: Call[] = [];
+	readonly rpc: RpcCall[] = [];
 	readonly sockets: WebSocket[] = [];
 	readonly headers: Headers[] = [];
 	readonly protocols: string[][] = [];
 	/** Answers instead of the mixer, when it returns something. */
 	intercept: (call: Call) => Response | Promise<Response> | undefined = () => undefined;
+	/** Whether an RPC command should be followed by the state message. */
+	wsPush = true;
+	/** Reject the next RPC command with this safe error, without applying it. */
+	wsError: RpcError | undefined;
+	readonly websocket: boolean;
 	#next = 100;
 
-	constructor(initial: State = state()) {
+	constructor(initial: State = state(), options: FakeOptions = {}) {
 		this.state = initial;
+		this.websocket = options.websocket ?? false;
 	}
 
 	/** Every request that changes the show. */
@@ -110,7 +134,13 @@ export class Fake {
 		},
 		socket: (url, protocols) => {
 			this.protocols.push(protocols);
-			const socket = { url: url.href, close: () => {}, onmessage: null } as unknown as WebSocket;
+			const socket = {
+				url: url.href,
+				readyState: this.websocket ? 1 : 0,
+				close: () => {},
+				onmessage: null,
+				send: (data: string) => this.#rpc(socket as unknown as WebSocket, JSON.parse(data) as RpcCall),
+			} as unknown as WebSocket;
 			this.sockets.push(socket);
 			queueMicrotask(() => this.push());
 			return socket;
@@ -162,6 +192,73 @@ export class Fake {
 			this.state = { ...this.state, program_scene: null, off_air_scene: null };
 		} else this.#edit(() => {});
 		return json(this.state);
+	}
+
+	#rpc(socket: WebSocket, request: RpcCall): void {
+		this.rpc.push(request);
+		if (this.wsError) {
+			const error = this.wsError;
+			this.wsError = undefined;
+			socket.onmessage?.({
+				data: JSON.stringify({ type: "ack", id: request.id, ok: false, error }),
+			} as MessageEvent);
+			return;
+		}
+		const call = this.#rpcCall(request);
+		const response = this.#answer(call);
+		const result = request.op === "add_item" ? { item_id: this.#next - 1 } : undefined;
+		socket.onmessage?.({
+			data: JSON.stringify({
+				type: "ack",
+				id: request.id,
+				ok: true,
+				revision: this.state.revision,
+				...(result ? { result } : {}),
+			}),
+		} as MessageEvent);
+		void response;
+		if (this.wsPush) queueMicrotask(() => this.push());
+	}
+
+	#rpcCall({ op, params }: RpcCall): Call {
+		switch (op) {
+			case "create_scene":
+				return { method: "POST", path: "scenes", body: params };
+			case "patch_scene":
+				return { method: "PATCH", path: `scenes/${params.id}`, body: params.patch as Record<string, unknown> };
+			case "delete_scene":
+				return { method: "DELETE", path: `scenes/${params.id}` };
+			case "add_item":
+				return {
+					method: "POST",
+					path: params.top ? "top/items" : `scenes/${params.scene}/items`,
+					body: params.item as Record<string, unknown>,
+				};
+			case "delete_item":
+				return { method: "DELETE", path: `items/${params.id}` };
+			case "patch_item":
+				return { method: "PATCH", path: `items/${params.id}`, body: params.patch as Record<string, unknown> };
+			case "put_source":
+				return {
+					method: "PUT",
+					path: `sources/${params.name}`,
+					body: params.source as Record<string, unknown>,
+				};
+			case "delete_source":
+				return { method: "DELETE", path: `sources/${params.name}` };
+			case "patch_audio":
+				return { method: "PATCH", path: `audio/${params.id}`, body: params.patch as Record<string, unknown> };
+			case "patch_show":
+				return { method: "PATCH", path: "show", body: params };
+			case "duplicate_scene":
+				return { method: "POST", path: `scenes/${params.id}/duplicate`, body: params };
+			case "undo":
+			case "redo":
+			case "panic":
+				return { method: "POST", path: op };
+			default:
+				throw new Error(`unknown fake RPC operation ${op}`);
+		}
 	}
 }
 

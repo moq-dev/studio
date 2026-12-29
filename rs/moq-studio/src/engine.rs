@@ -1962,10 +1962,9 @@ impl Program {
 	}
 
 	fn media(&mut self, name: &str, play: bool) -> anyhow::Result<()> {
-		anyhow::ensure!(
-			matches!(self.doc.collection.sources().get(name), Some(Source::Media { .. })),
-			"`{name}` is not a media source"
-		);
+		if !matches!(self.doc.collection.sources().get(name), Some(Source::Media { .. })) {
+			return Err(edit::Rejected::NotMediaSource.into());
+		}
 		let feed = self
 			.render
 			.sources
@@ -2617,7 +2616,7 @@ pub(crate) mod tests {
 
 		engine
 			.dispatch(Command::Edit {
-				mutation: edit::Mutation::AddItem(LayerId::Scene(second), Item::new("caller", fill)),
+				mutation: edit::Mutation::AddItem(LayerId::Scene(second), Item::new("caller", fill), None, None),
 				expected_revision: None,
 			})
 			.await
@@ -2638,6 +2637,7 @@ pub(crate) mod tests {
 					Source::Broadcast {
 						path: "caller/replaced.hang".parse().unwrap(),
 					},
+					None,
 				),
 				expected_revision: None,
 			})
@@ -2686,7 +2686,7 @@ pub(crate) mod tests {
 		engine.take(first).await.unwrap();
 		engine
 			.dispatch(Command::Edit {
-				mutation: edit::Mutation::AddItem(LayerId::Scene(first), Item::new("caller", fill)),
+				mutation: edit::Mutation::AddItem(LayerId::Scene(first), Item::new("caller", fill), None, None),
 				expected_revision: None,
 			})
 			.await

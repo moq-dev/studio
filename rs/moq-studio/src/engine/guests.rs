@@ -178,7 +178,13 @@ impl Program {
 	/// guest back on program while their last signed token still works.
 	pub(super) fn check_guests(&self, collection: &Collection) -> anyhow::Result<()> {
 		if let Some(guests) = &self.guests {
-			guests.room.check_revoked(collection)?;
+			guests.room.check_revoked(collection).map_err(|error| {
+				if error.downcast_ref::<crate::guests::RevokedGuest>().is_some() {
+					crate::engine::edit::Rejected::RemovedGuest.into()
+				} else {
+					error
+				}
+			})?;
 		}
 		Ok(())
 	}

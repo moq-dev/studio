@@ -342,6 +342,30 @@ fn join(older: &[Change], newer: &[Change]) -> Option<Vec<Change>> {
 	if (older.len(), newer.len()) != (1, 1) && !older.iter().chain(newer).all(in_place) {
 		return None;
 	}
+	let compound_create_place = |changes: &[Change]| {
+		changes.iter().all(|change| {
+			matches!(
+				change,
+				Change::Source {
+					before: None,
+					after: Some(_),
+					..
+				} | Change::Item {
+					before: None,
+					after: Some(_),
+					..
+				}
+			)
+		})
+	};
+	let is_create_place = older.len() == 1
+		&& newer.len() == 1
+		&& compound_create_place(older)
+		&& compound_create_place(newer)
+		&& matches!(
+			(&older[0], &newer[0]),
+			(Change::Source { .. }, Change::Item { .. }) | (Change::Item { .. }, Change::Source { .. })
+		);
 	let mut joined = older.to_vec();
 	let mut shared = false;
 	for change in newer {
@@ -358,7 +382,7 @@ fn join(older: &[Change], newer: &[Change]) -> Option<Vec<Change>> {
 		}
 	}
 	joined.retain(|change| !change.is_noop());
-	shared.then_some(joined)
+	(shared || is_create_place).then_some(joined)
 }
 
 fn conflict(reason: String) -> Error {

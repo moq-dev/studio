@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Extension, FromRequest, Path, Query, State, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Extension, FromRequest, FromRequestParts, Path, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -162,6 +162,7 @@ fn router_with_preview(
 		.route("/preview/frame", get(preview_frame_handler))
 		.route("/scenes", post(create_scene))
 		.route("/scenes/{id}", patch(update_scene).delete(delete_scene))
+		.route("/scenes/{id}/duplicate", post(duplicate_scene))
 		.route("/scenes/{id}/take", post(take_scene))
 		.route("/scenes/{id}/cut", post(cut_scene))
 		.route("/scenes/{id}/off-air", post(off_air_scene))
@@ -498,12 +499,7 @@ async fn authenticate(State(state): State<ServerState>, request: Request<Body>, 
 		});
 		return next.run(request).await;
 	}
-	(
-		StatusCode::UNAUTHORIZED,
-		[(header::WWW_AUTHENTICATE, "Bearer")],
-		"unauthorized\n",
-	)
-		.into_response()
+	([(header::WWW_AUTHENTICATE, "Bearer")], ApiError::unauthorized()).into_response()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -540,13 +536,14 @@ async fn state_handler(State(state): State<ServerState>) -> Json<ApiState> {
 async fn ws_handler(State(state): State<ServerState>, upgrade: WebSocketUpgrade, headers: HeaderMap) -> Response {
 	let permit = match state.ws_clients.clone().try_acquire_owned() {
 		Ok(permit) => permit,
-		Err(_) => return (StatusCode::SERVICE_UNAVAILABLE, "too many WebSocket clients\n").into_response(),
+		Err(_) => return ApiError::unavailable().into_response(),
 	};
 	let upgrade = if let Some((scheme, _)) = websocket_protocol(&headers) {
 		upgrade.protocols([scheme.to_owned()])
 	} else {
 		upgrade
 	};
+	let upgrade = upgrade.max_message_size(MAX_BODY_BYTES).max_frame_size(MAX_BODY_BYTES);
 	upgrade
 		.on_upgrade(move |mut socket| async move {
 			let _permit = permit;
@@ -568,8 +565,16 @@ async fn ws_handler(State(state): State<ServerState>, upgrade: WebSocketUpgrade,
 							false
 						}
 						message = socket.recv() => match message {
-							Some(Ok(message)) if !matches!(message, axum::extract::ws::Message::Close(_)) => continue,
-							_ => break,
+							Some(Ok(axum::extract::ws::Message::Text(text))) => {
+								let ack = ws_dispatch(&state, text.as_bytes()).await;
+								let Ok(text) = serde_json::to_string(&ack) else { break };
+								if socket.send(axum::extract::ws::Message::Text(text.into())).await.is_err() {
+									break;
+								}
+								continue;
+							}
+							Some(Ok(axum::extract::ws::Message::Close(_))) | None | Some(Err(_)) => break,
+							Some(Ok(_)) => continue,
 						},
 					}
 				};
@@ -604,6 +609,346 @@ async fn ws_handler(State(state): State<ServerState>, upgrade: WebSocketUpgrade,
 			}
 		})
 		.into_response()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WsCommandFrame {
+	#[serde(rename = "type")]
+	kind: String,
+	id: String,
+	op: String,
+	#[serde(default)]
+	params: serde_json::Value,
+}
+
+#[derive(Debug, Serialize)]
+struct WsAck {
+	#[serde(rename = "type")]
+	kind: &'static str,
+	id: String,
+	ok: bool,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	revision: Option<u64>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	result: Option<serde_json::Value>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	error: Option<ApiErrorBody>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WsItemCommand {
+	#[serde(alias = "item_id")]
+	id: u64,
+	patch: ItemPatch,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WsAudioCommand {
+	#[serde(alias = "name", alias = "source")]
+	id: String,
+	patch: AudioPatch,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WsSceneCommand {
+	#[serde(alias = "scene_id")]
+	id: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WsDuplicateCommand {
+	#[serde(alias = "scene_id")]
+	id: u64,
+	#[serde(default)]
+	name: Option<String>,
+	#[serde(default)]
+	index: Option<usize>,
+	#[serde(default)]
+	gesture: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WsCutCommand {
+	#[serde(default)]
+	#[serde(alias = "scene", alias = "scene_id")]
+	id: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WsScenePatchCommand {
+	#[serde(alias = "scene_id")]
+	id: u64,
+	patch: ScenePatch,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WsSourceCommand {
+	name: String,
+	source: Source,
+	#[serde(default)]
+	gesture: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WsSourceNameCommand {
+	name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WsLiveCommand {
+	on: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WsAddItemCommand {
+	#[serde(default)]
+	#[serde(alias = "scene_id")]
+	scene: Option<u64>,
+	#[serde(default)]
+	top: bool,
+	item: ItemInput,
+}
+
+fn ws_condition(params: &serde_json::Value) -> Result<Condition, ApiError> {
+	let expected_revision = params
+		.get("expected_revision")
+		.map(|value| serde_json::from_value(value.clone()).map_err(ApiError::bad_request))
+		.transpose()?;
+	Ok(Condition {
+		expected_revision,
+		gesture: None,
+	})
+}
+
+async fn ws_dispatch(state: &ServerState, bytes: &[u8]) -> WsAck {
+	let frame = match serde_json::from_slice::<WsCommandFrame>(bytes) {
+		Ok(frame) if frame.kind == "cmd" => frame,
+		_ => {
+			return WsAck {
+				kind: "ack",
+				id: String::new(),
+				ok: false,
+				revision: None,
+				result: None,
+				error: Some(ApiError::bad_request("invalid WebSocket command").body),
+			};
+		}
+	};
+	let id = if frame.id.len() <= 128 && !frame.id.chars().any(char::is_control) {
+		frame.id
+	} else {
+		String::new()
+	};
+	let result = ws_command(state, &frame.op, frame.params).await;
+	match result {
+		Ok((snapshot, result)) => WsAck {
+			kind: "ack",
+			id,
+			ok: true,
+			revision: Some(snapshot.show.revision),
+			result,
+			error: None,
+		},
+		Err(error) => WsAck {
+			kind: "ack",
+			id,
+			ok: false,
+			revision: None,
+			result: None,
+			error: Some(error.body),
+		},
+	}
+}
+
+async fn ws_command(
+	state: &ServerState,
+	op: &str,
+	params: serde_json::Value,
+) -> Result<(Arc<TelemetrySnapshot>, Option<serde_json::Value>), ApiError> {
+	let condition = ws_condition(&params)?;
+	let mut params = params;
+	if let serde_json::Value::Object(fields) = &mut params {
+		fields.remove("expected_revision");
+	}
+	let mut command_result = None;
+	let snapshot = match op {
+		"patch_item" => {
+			let input: WsItemCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
+			dispatch_edit(
+				state.clone(),
+				condition,
+				Mutation::PatchItem(item_id(&input.id.to_string())?, input.patch),
+			)
+			.await?
+		}
+		"patch_audio" => {
+			let input: WsAudioCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
+			dispatch_edit(state.clone(), condition, Mutation::PatchAudio(input.id, input.patch)).await?
+		}
+		"create_scene" => {
+			dispatch_edit(
+				state.clone(),
+				condition,
+				Mutation::CreateScene(serde_json::from_value(params).map_err(ApiError::bad_request)?),
+			)
+			.await?
+		}
+		"duplicate_scene" => {
+			let input: WsDuplicateCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
+			dispatch_edit(
+				state.clone(),
+				condition,
+				Mutation::DuplicateScene {
+					id: SceneId::from_u64(input.id),
+					name: input.name,
+					index: input.index,
+					gesture: input.gesture,
+				},
+			)
+			.await?
+		}
+		"patch_scene" => {
+			let input: WsScenePatchCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
+			dispatch_edit(
+				state.clone(),
+				condition,
+				Mutation::PatchScene(scene_id(&input.id.to_string())?, input.patch),
+			)
+			.await?
+		}
+		"delete_scene" => {
+			let input: WsSceneCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
+			dispatch_edit(
+				state.clone(),
+				condition,
+				Mutation::DeleteScene(scene_id(&input.id.to_string())?),
+			)
+			.await?
+		}
+		"add_item" => {
+			let input: WsAddItemCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
+			let layer = if input.top {
+				LayerId::Top
+			} else {
+				LayerId::Scene(SceneId::from_u64(
+					input.scene.ok_or_else(|| ApiError::bad_request("scene is required"))?,
+				))
+			};
+			let gesture = input.item.gesture;
+			let index = input.item.index;
+			let item = item_from_input(input.item);
+			let item_id = item.id().as_u64();
+			let snapshot =
+				dispatch_edit(state.clone(), condition, Mutation::AddItem(layer, item, index, gesture)).await?;
+			command_result = Some(serde_json::json!({"item_id": item_id}));
+			snapshot
+		}
+		"delete_item" => {
+			let input: WsSceneCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
+			dispatch_edit(
+				state.clone(),
+				condition,
+				Mutation::DeleteItem(item_id(&input.id.to_string())?),
+			)
+			.await?
+		}
+		"put_source" => {
+			let input: WsSourceCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
+			dispatch_edit(
+				state.clone(),
+				Condition {
+					gesture: input.gesture,
+					..condition
+				},
+				Mutation::PutSource(input.name, input.source, input.gesture),
+			)
+			.await?
+		}
+		"delete_source" => {
+			let input: WsSourceNameCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
+			dispatch_edit(state.clone(), condition, Mutation::DeleteSource(input.name)).await?
+		}
+		"patch_show" => {
+			dispatch_edit(
+				state.clone(),
+				condition,
+				Mutation::PatchShow(serde_json::from_value(params).map_err(ApiError::bad_request)?),
+			)
+			.await?
+		}
+		"take" => {
+			let input: WsSceneCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
+			state
+				.engine
+				.take(scene_id(&input.id.to_string())?)
+				.await
+				.map_err(ApiError::command)?
+		}
+		"cut" => {
+			let input: WsCutCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
+			state
+				.engine
+				.cut(input.id.map(SceneId::from_u64))
+				.await
+				.map_err(ApiError::command)?
+		}
+		"off_air" => {
+			let input: WsSceneCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
+			command_snapshot(
+				state
+					.engine
+					.dispatch(Command::SetOffAir(Some(scene_id(&input.id.to_string())?)))
+					.await
+					.map_err(ApiError::command)?,
+			)?
+		}
+		"undo" => state.engine.undo().await.map_err(ApiError::command)?.1,
+		"redo" => state.engine.redo().await.map_err(ApiError::command)?.1,
+		"panic" => state.engine.panic().await.map_err(ApiError::command)?,
+		"play" => {
+			let input: WsSourceNameCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
+			command_snapshot(
+				state
+					.engine
+					.dispatch(Command::Play(input.name))
+					.await
+					.map_err(ApiError::command)?,
+			)?
+		}
+		"stop" => {
+			let input: WsSourceNameCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
+			command_snapshot(
+				state
+					.engine
+					.dispatch(Command::Stop(input.name))
+					.await
+					.map_err(ApiError::command)?,
+			)?
+		}
+		"go_live" => {
+			let input: WsLiveCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
+			command_snapshot(
+				state
+					.engine
+					.dispatch(if input.on { Command::GoLive } else { Command::EndStream })
+					.await
+					.map_err(ApiError::command)?,
+			)?
+		}
+		_ => return Err(ApiError::bad_request("unknown WebSocket command")),
+	};
+	Ok((snapshot, command_result))
 }
 
 #[derive(Debug, Serialize)]
@@ -1025,9 +1370,29 @@ impl<T: serde::de::DeserializeOwned> FromRequest<ServerState> for Input<T> {
 					StatusCode::UNPROCESSABLE_ENTITY => StatusCode::BAD_REQUEST,
 					status => status,
 				},
-				message: "invalid control request",
+				body: ApiErrorBody {
+					code: "invalid_input",
+					message: "the control request is invalid",
+					field: None,
+				},
 			}),
 		}
+	}
+}
+
+struct ControlQuery<T>(T);
+
+impl<T> FromRequestParts<ServerState> for ControlQuery<T>
+where
+	T: serde::de::DeserializeOwned + Send,
+{
+	type Rejection = ApiError;
+
+	async fn from_request_parts(parts: &mut axum::http::request::Parts, state: &ServerState) -> Result<Self, ApiError> {
+		axum::extract::Query::<T>::from_request_parts(parts, state)
+			.await
+			.map(|axum::extract::Query(value)| Self(value))
+			.map_err(|_| ApiError::bad_request("invalid control query"))
 	}
 }
 
@@ -1036,6 +1401,8 @@ impl<T: serde::de::DeserializeOwned> FromRequest<ServerState> for Input<T> {
 struct ItemInput {
 	source: String,
 	rect: Rect,
+	#[serde(default)]
+	index: Option<usize>,
 	#[serde(default)]
 	visible: Option<bool>,
 	#[serde(default)]
@@ -1046,6 +1413,9 @@ struct ItemInput {
 	crop: Option<Crop>,
 	#[serde(default)]
 	filters: Option<Vec<Filter>>,
+	/// Consecutive source creation and placement edits share one undo entry.
+	#[serde(default)]
+	gesture: Option<u64>,
 }
 fn item_from_input(input: ItemInput) -> Item {
 	let mut item = Item::new(input.source, input.rect);
@@ -1059,10 +1429,33 @@ fn item_from_input(input: ItemInput) -> Item {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Condition {
+	#[serde(default)]
 	expected_revision: Option<u64>,
+	#[serde(default)]
+	gesture: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct DuplicateInput {
+	#[serde(default)]
+	name: Option<String>,
+	#[serde(default)]
+	index: Option<usize>,
+	#[serde(default)]
+	gesture: Option<u64>,
 }
 
 async fn edit(state: ServerState, condition: Condition, mutation: Mutation) -> Result<Json<ApiState>, ApiError> {
+	let snapshot = dispatch_edit(state, condition, mutation).await?;
+	Ok(Json(ApiState::from_snapshot(&snapshot)))
+}
+
+async fn dispatch_edit(
+	state: ServerState,
+	condition: Condition,
+	mutation: Mutation,
+) -> Result<Arc<TelemetrySnapshot>, ApiError> {
 	let result = state
 		.engine
 		.dispatch(Command::Edit {
@@ -1071,8 +1464,7 @@ async fn edit(state: ServerState, condition: Condition, mutation: Mutation) -> R
 		})
 		.await
 		.map_err(ApiError::command)?;
-	let snapshot = command_snapshot(result)?;
-	Ok(Json(ApiState::from_snapshot(&snapshot)))
+	command_snapshot(result)
 }
 
 fn scene_id(id: &str) -> Result<SceneId, ApiError> {
@@ -1084,7 +1476,7 @@ fn item_id(id: &str) -> Result<Id, ApiError> {
 
 async fn create_scene(
 	State(state): State<ServerState>,
-	Query(condition): Query<Condition>,
+	ControlQuery(condition): ControlQuery<Condition>,
 	Input(input): Input<CreateScene>,
 ) -> Result<Json<ApiState>, ApiError> {
 	edit(state, condition, Mutation::CreateScene(input)).await
@@ -1092,15 +1484,42 @@ async fn create_scene(
 async fn update_scene(
 	State(state): State<ServerState>,
 	Path(id): Path<String>,
-	Query(condition): Query<Condition>,
+	ControlQuery(condition): ControlQuery<Condition>,
 	Input(patch): Input<ScenePatch>,
 ) -> Result<Json<ApiState>, ApiError> {
 	edit(state, condition, Mutation::PatchScene(scene_id(&id)?, patch)).await
 }
+async fn duplicate_scene(
+	State(state): State<ServerState>,
+	Path(id): Path<String>,
+	ControlQuery(condition): ControlQuery<Condition>,
+	request: Request<Body>,
+) -> Result<Json<ApiState>, ApiError> {
+	let id = scene_id(&id)?;
+	let bytes = axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES)
+		.await
+		.map_err(|_| ApiError::bad_request("invalid control request"))?;
+	let input = if bytes.is_empty() {
+		DuplicateInput::default()
+	} else {
+		serde_json::from_slice(&bytes).map_err(ApiError::bad_request)?
+	};
+	edit(
+		state,
+		condition,
+		Mutation::DuplicateScene {
+			id,
+			name: input.name,
+			index: input.index,
+			gesture: input.gesture,
+		},
+	)
+	.await
+}
 async fn delete_scene(
 	State(state): State<ServerState>,
 	Path(id): Path<String>,
-	Query(condition): Query<Condition>,
+	ControlQuery(condition): ControlQuery<Condition>,
 ) -> Result<Json<ApiState>, ApiError> {
 	edit(state, condition, Mutation::DeleteScene(scene_id(&id)?)).await
 }
@@ -1131,14 +1550,14 @@ async fn off_air_scene(State(state): State<ServerState>, Path(id): Path<String>)
 async fn add_scene_item(
 	State(state): State<ServerState>,
 	Path(id): Path<String>,
-	Query(condition): Query<Condition>,
+	ControlQuery(condition): ControlQuery<Condition>,
 	Input(input): Input<ItemInput>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
 	add_item(state, condition, LayerId::Scene(scene_id(&id)?), input).await
 }
 async fn add_top_item(
 	State(state): State<ServerState>,
-	Query(condition): Query<Condition>,
+	ControlQuery(condition): ControlQuery<Condition>,
 	Input(input): Input<ItemInput>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
 	add_item(state, condition, LayerId::Top, input).await
@@ -1149,15 +1568,19 @@ async fn add_item(
 	layer: LayerId,
 	input: ItemInput,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+	let gesture = input.gesture;
+	let index = input.index;
 	let item = item_from_input(input);
 	let item_id = item.id().as_u64();
-	let response = edit(state, condition, Mutation::AddItem(layer, item)).await?.0;
+	let response = edit(state, condition, Mutation::AddItem(layer, item, index, gesture))
+		.await?
+		.0;
 	Ok(Json(serde_json::json!({"item_id": item_id, "state": response})))
 }
 async fn update_item(
 	State(state): State<ServerState>,
 	Path(id): Path<String>,
-	Query(condition): Query<Condition>,
+	ControlQuery(condition): ControlQuery<Condition>,
 	Input(patch): Input<ItemPatch>,
 ) -> Result<Json<ApiState>, ApiError> {
 	edit(state, condition, Mutation::PatchItem(item_id(&id)?, patch)).await
@@ -1165,36 +1588,37 @@ async fn update_item(
 async fn delete_item(
 	State(state): State<ServerState>,
 	Path(id): Path<String>,
-	Query(condition): Query<Condition>,
+	ControlQuery(condition): ControlQuery<Condition>,
 ) -> Result<Json<ApiState>, ApiError> {
 	edit(state, condition, Mutation::DeleteItem(item_id(&id)?)).await
 }
 async fn put_source(
 	State(state): State<ServerState>,
 	Path(name): Path<String>,
-	Query(condition): Query<Condition>,
+	ControlQuery(condition): ControlQuery<Condition>,
 	Input(source): Input<Source>,
 ) -> Result<Json<ApiState>, ApiError> {
-	edit(state, condition, Mutation::PutSource(name, source)).await
+	let gesture = condition.gesture;
+	edit(state, condition, Mutation::PutSource(name, source, gesture)).await
 }
 async fn delete_source(
 	State(state): State<ServerState>,
 	Path(name): Path<String>,
-	Query(condition): Query<Condition>,
+	ControlQuery(condition): ControlQuery<Condition>,
 ) -> Result<Json<ApiState>, ApiError> {
 	edit(state, condition, Mutation::DeleteSource(name)).await
 }
 async fn update_audio(
 	State(state): State<ServerState>,
 	Path(name): Path<String>,
-	Query(condition): Query<Condition>,
+	ControlQuery(condition): ControlQuery<Condition>,
 	Input(patch): Input<AudioPatch>,
 ) -> Result<Json<ApiState>, ApiError> {
 	edit(state, condition, Mutation::PatchAudio(name, patch)).await
 }
 async fn update_show(
 	State(state): State<ServerState>,
-	Query(condition): Query<Condition>,
+	ControlQuery(condition): ControlQuery<Condition>,
 	Input(patch): Input<ShowPatch>,
 ) -> Result<Json<ApiState>, ApiError> {
 	edit(state, condition, Mutation::PatchShow(patch)).await
@@ -1210,20 +1634,20 @@ async fn source_media(state: &ServerState, name: String, play: bool) -> Result<J
 		.engine
 		.dispatch(if play { Command::Play(name) } else { Command::Stop(name) })
 		.await
-		.map_err(ApiError::bad_request)?;
+		.map_err(ApiError::command)?;
 	let snapshot = command_snapshot(result)?;
 	Ok(Json(ApiState::from_snapshot(&snapshot)))
 }
 async fn undo(State(state): State<ServerState>) -> Result<Json<ApiState>, ApiError> {
-	let (_, snapshot) = state.engine.undo().await.map_err(ApiError::bad_request)?;
+	let (_, snapshot) = state.engine.undo().await.map_err(ApiError::command)?;
 	Ok(Json(ApiState::from_snapshot(&snapshot)))
 }
 async fn redo(State(state): State<ServerState>) -> Result<Json<ApiState>, ApiError> {
-	let (_, snapshot) = state.engine.redo().await.map_err(ApiError::bad_request)?;
+	let (_, snapshot) = state.engine.redo().await.map_err(ApiError::command)?;
 	Ok(Json(ApiState::from_snapshot(&snapshot)))
 }
 async fn panic(State(state): State<ServerState>) -> Result<Json<ApiState>, ApiError> {
-	let snapshot = state.engine.panic().await.map_err(ApiError::bad_request)?;
+	let snapshot = state.engine.panic().await.map_err(ApiError::command)?;
 	Ok(Json(ApiState::from_snapshot(&snapshot)))
 }
 async fn start_live(State(state): State<ServerState>) -> Result<Json<ApiState>, ApiError> {
@@ -1232,7 +1656,7 @@ async fn start_live(State(state): State<ServerState>) -> Result<Json<ApiState>, 
 			.engine
 			.dispatch(Command::GoLive)
 			.await
-			.map_err(ApiError::bad_request)?,
+			.map_err(ApiError::command)?,
 	)?;
 	Ok(Json(ApiState::from_snapshot(&snapshot)))
 }
@@ -1242,7 +1666,7 @@ async fn stop_live(State(state): State<ServerState>) -> Result<Json<ApiState>, A
 			.engine
 			.dispatch(Command::EndStream)
 			.await
-			.map_err(ApiError::bad_request)?,
+			.map_err(ApiError::command)?,
 	)?;
 	Ok(Json(ApiState::from_snapshot(&snapshot)))
 }
@@ -1313,44 +1737,159 @@ async fn web_file(state: &ServerState, requested: &str) -> Response {
 	}
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize)]
+struct ApiErrorBody {
+	code: &'static str,
+	message: &'static str,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	field: Option<&'static str>,
+}
+
+#[derive(Clone, Debug)]
 struct ApiError {
 	status: StatusCode,
-	message: &'static str,
+	body: ApiErrorBody,
 }
 impl ApiError {
+	fn unauthorized() -> Self {
+		Self {
+			status: StatusCode::UNAUTHORIZED,
+			body: ApiErrorBody {
+				code: "unauthorized",
+				message: "authentication is required",
+				field: None,
+			},
+		}
+	}
+	fn unavailable() -> Self {
+		Self {
+			status: StatusCode::SERVICE_UNAVAILABLE,
+			body: ApiErrorBody {
+				code: "unavailable",
+				message: "the mixer is at its connection limit",
+				field: None,
+			},
+		}
+	}
 	fn command(error: anyhow::Error) -> Self {
 		match error.downcast_ref::<Rejected>() {
 			Some(Rejected::Missing) => Self::not_found("target not found"),
-			Some(Rejected::Revision) => Self {
-				status: StatusCode::CONFLICT,
-				message: "show revision changed",
-			},
-			None => Self::bad_request(error),
+			Some(Rejected::Revision) => Self::conflict(),
+			Some(Rejected::DuplicateScene) => Self::conflict_message("a scene with that name already exists"),
+			Some(Rejected::HeardMuted) => Self::bad_request_message("muted must be true when heard is cleared"),
+			Some(Rejected::InvalidAudio) => Self::bad_request_message("the audio settings are invalid"),
+			Some(Rejected::NotMediaSource) => Self::bad_request_message("the source cannot be played"),
+			Some(Rejected::RemovedGuest) => {
+				Self::bad_request_message("invite the guest again before using this source")
+			}
+			None => Self::domain(error),
+		}
+	}
+	fn guest(error: anyhow::Error) -> Self {
+		if error.to_string().contains("unknown guest") {
+			Self::not_found_message("the requested guest was not found")
+		} else {
+			Self::bad_request_message("the guest request is invalid")
+		}
+	}
+	fn destination(error: anyhow::Error) -> Self {
+		let text = error.to_string();
+		if text.contains("unknown destination") {
+			Self::not_found_message("the requested destination was not found")
+		} else if error
+			.chain()
+			.any(|cause| cause.downcast_ref::<std::io::Error>().is_some())
+			|| text.contains("destinations file changed outside the mixer")
+			|| text.contains("entity not found")
+		{
+			Self::internal("destination settings could not be saved")
+		} else {
+			Self::bad_request_message("the destination settings are invalid")
+		}
+	}
+	fn domain(error: anyhow::Error) -> Self {
+		if let Some(error) = error.downcast_ref::<moq_scene::Error>() {
+			return match error {
+				moq_scene::Error::Conflict(_) => Self::conflict(),
+				moq_scene::Error::Invalid(_) => Self::bad_request_message("the scene edit is invalid"),
+				_ => Self::internal("scene operation failed"),
+			};
+		}
+		let text = error.to_string();
+		if text.contains("end the stream before changing the canvas") {
+			return Self::conflict_message("stop the stream before changing the canvas");
+		}
+		if text.contains("unknown destination") {
+			return Self::not_found_message("the requested destination was not found");
+		}
+		if text.contains("unknown guest") {
+			return Self::not_found_message("the requested guest was not found");
+		}
+		if text.contains("destination") {
+			return Self::bad_request_message("the destination settings are invalid");
+		}
+		Self::internal("control operation failed")
+	}
+	fn recording(error: anyhow::Error) -> Self {
+		if error.to_string().contains("already recording") {
+			Self::conflict_message("recording is already active")
+		} else {
+			Self::internal("recording could not be changed")
 		}
 	}
 	fn bad_request(_: impl std::fmt::Display) -> Self {
+		Self::bad_request_message("the control request is invalid")
+	}
+	fn bad_request_message(message: &'static str) -> Self {
 		Self {
 			status: StatusCode::BAD_REQUEST,
-			message: "invalid control request",
+			body: ApiErrorBody {
+				code: "invalid_input",
+				message,
+				field: None,
+			},
 		}
 	}
 	fn not_found(_: &'static str) -> Self {
+		Self::not_found_message("the requested control target was not found")
+	}
+	fn not_found_message(message: &'static str) -> Self {
 		Self {
 			status: StatusCode::NOT_FOUND,
-			message: "not found",
+			body: ApiErrorBody {
+				code: "not_found",
+				message,
+				field: None,
+			},
+		}
+	}
+	fn conflict() -> Self {
+		Self::conflict_message("the show changed before this request was applied")
+	}
+	fn conflict_message(message: &'static str) -> Self {
+		Self {
+			status: StatusCode::CONFLICT,
+			body: ApiErrorBody {
+				code: "conflict",
+				message,
+				field: None,
+			},
 		}
 	}
 	fn internal(_: &'static str) -> Self {
 		Self {
 			status: StatusCode::INTERNAL_SERVER_ERROR,
-			message: "control API failure",
+			body: ApiErrorBody {
+				code: "internal",
+				message: "the mixer could not complete the request",
+				field: None,
+			},
 		}
 	}
 }
 impl IntoResponse for ApiError {
 	fn into_response(self) -> Response {
-		(self.status, Json(serde_json::json!({"error": self.message}))).into_response()
+		(self.status, Json(serde_json::json!({"error": self.body}))).into_response()
 	}
 }
 
