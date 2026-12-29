@@ -633,7 +633,7 @@ impl WsTick {
 			sources: sample
 				.show
 				.collection
-				.sources
+				.sources()
 				.iter()
 				.map(|(name, source)| (name.clone(), ApiSourceState::new(source, sample.sources.get(name))))
 				.collect(),
@@ -721,7 +721,7 @@ async fn scene_frame(State(state): State<ServerState>, Path(id): Path<String>) -
 }
 
 async fn source_frame(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Response, ApiError> {
-	if !state.engine.snapshot().show.collection.sources.contains_key(&name) {
+	if !state.engine.snapshot().show.collection.sources().contains_key(&name) {
 		return Err(ApiError::not_found("source not found"));
 	}
 	thumbnail(&state, Thumbnail::Source(name)).await
@@ -819,12 +819,12 @@ pub struct ApiCollection {
 impl ApiCollection {
 	fn from_collection(collection: &Collection) -> Self {
 		Self {
-			canvas: collection.canvas,
-			transition: collection.transition.clone(),
-			scenes: collection.scenes.iter().map(ApiScene::from_scene).collect(),
-			top: collection.top.iter().map(ApiItem::from_item).collect(),
-			sources: collection.sources.clone(),
-			audio: collection.audio.clone(),
+			canvas: collection.canvas(),
+			transition: collection.transition().clone(),
+			scenes: collection.scenes().iter().map(ApiScene::from_scene).collect(),
+			top: collection.top().iter().map(ApiItem::from_item).collect(),
+			sources: collection.sources().clone(),
+			audio: collection.audio().clone(),
 		}
 	}
 }

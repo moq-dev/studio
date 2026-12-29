@@ -14,15 +14,19 @@ fn shadow(x: f32, y: f32, blur: f32, color: [u8; 4]) -> Filter {
 /// Scene "red" on program, `width` by `height`, showing `items`.
 async fn showing(width: u32, height: u32, items: Vec<Item>) -> Studio {
 	let mut collection = collection();
-	collection.canvas = Canvas {
-		width,
-		height,
-		framerate: 30,
-	};
-	collection
-		.sources
-		.insert("green".into(), Source::Color { color: Rgba(GREEN) });
-	collection.scenes[0].items = items;
+	let mut draft = collection.draft("Set up test");
+	draft
+		.set_canvas(Canvas {
+			width,
+			height,
+			framerate: 30,
+		})
+		.unwrap();
+	draft
+		.set_source("green", Some(Source::Color { color: Rgba(GREEN) }))
+		.unwrap();
+	draft.replace_items(0, items);
+	collection.apply(&draft.finish().unwrap()).unwrap();
 	collection.validate().unwrap();
 	let mut studio = Studio::new(collection).await;
 	studio.compositor.fit(&studio.collection).unwrap();
@@ -111,7 +115,7 @@ async fn a_soft_shadow_matches_the_gaussian() {
 #[ignore = "needs a Vulkan device; run by just render-sw"]
 async fn live_blur_preserves_a_static_overlay() {
 	local(async {
-		let fill = Rect::fill(&collection().canvas);
+		let fill = Rect::fill(&collection().canvas());
 		let items = ["red", "blue"].map(|name| Item {
 			filters: vec![Filter::raw(crate::FilterKind::Blur { radius: 1.0 })],
 			..Item::new(name, fill)
@@ -123,7 +127,9 @@ async fn live_blur_preserves_a_static_overlay() {
 		// Reopen just the lower source to deliver a fresh picture without
 		// changing the compositor layout or the overlay's generation.
 		let mut without = studio.collection.clone();
-		without.sources.remove("red");
+		let mut draft = without.draft("Disconnect red");
+		draft.remove_source("red").unwrap();
+		without.apply(&draft.finish().unwrap()).unwrap();
 		for _ in 0..2 {
 			assert!(studio.sources.sync(&without).is_empty());
 			assert!(studio.sources.sync(&studio.collection).is_empty());
@@ -182,14 +188,17 @@ async fn layers_sharing_rasters_draw_as_each_does_alone() {
 		studio
 			.compositor
 			.set_thumbnails([(thumbnail.clone(), Detail { side, rate: 30 })]);
-		let first = studio.collection.scenes.len();
-		studio.collection.scenes.extend([inner, staged, strip]);
+		let first = studio.collection.scenes().len();
+		let mut draft = studio.collection.draft("Add extra scenes");
+		for scene in [inner, staged, strip] {
+			draft.push_scene(scene);
+		}
+		studio.collection.apply(&draft.finish().unwrap()).unwrap();
 		studio.off_air_scene("staged");
 		studio
 			.collection
-			.sources
-			.insert("inner".into(), Source::Scene { scene: "inner".into() });
-		let fill = Rect::fill(&studio.collection.canvas);
+			.put_source("inner", Source::Scene { scene: "inner".into() });
+		let fill = Rect::fill(&studio.collection.canvas());
 
 		// The program, off air, and thumbnail, each drawing all the `visible`
 		// layers: five in the top layer, five in the nested scene, and the
@@ -205,12 +214,19 @@ async fn layers_sharing_rasters_draw_as_each_does_alone() {
 			};
 			let all = layers.len();
 			let collection = &mut studio.collection;
-			collection.top = shown(0..5);
-			collection.scenes[0].items = shown(10..all);
-			collection.scenes[0].items.push(Item::new("inner", fill));
-			collection.scenes[first].items = shown(5..10);
-			collection.scenes[first + 1].items = shown(5..all);
-			collection.scenes[first + 2].items = shown(0..all);
+			let mut draft = collection.draft("Set visible layers");
+			for index in (0..collection.top().len()).rev() {
+				draft.remove_item(&crate::Layer::top(), index).unwrap();
+			}
+			for (index, item) in shown(0..5).into_iter().enumerate() {
+				draft.insert_item(&crate::Layer::top(), index, item).unwrap();
+			}
+			draft.replace_items(0, shown(10..all));
+			draft.push_item(0, Item::new("inner", fill));
+			draft.replace_items(first, shown(5..10));
+			draft.replace_items(first + 1, shown(5..all));
+			draft.replace_items(first + 2, shown(0..all));
+			collection.apply(&draft.finish().unwrap()).unwrap();
 			collection.validate().unwrap();
 			studio.render(Instant::now());
 			let program = studio.program();

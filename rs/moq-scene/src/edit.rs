@@ -11,7 +11,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::Error;
-use crate::collection::{Audio, Canvas, Collection, Id, Item, Layer, LayerId, Scene, SceneId, Source, Transition};
+use crate::collection::{
+	Audio, Canvas, Collection, Graph, Id, Item, Layer, LayerId, Scene, SceneId, Source, Transition,
+};
 use crate::text::Text;
 
 mod project;
@@ -227,7 +229,7 @@ impl Change {
 
 	/// Make the change, if `collection` holds what it replaces. Validation is
 	/// the caller's, once every change of an edit is made.
-	fn apply(&self, collection: &mut Collection) -> Result<(), Error> {
+	fn apply(&self, collection: &mut Graph) -> Result<(), Error> {
 		match self {
 			Self::Source { name, before, after } => replace(&mut collection.sources, name, before, after, "source"),
 			Self::Audio { name, before, after } => replace(&mut collection.audio, name, before, after, "audio"),
@@ -430,23 +432,26 @@ impl Collection {
 	/// Make every change of `edit`, or none: an edit that does not apply to
 	/// what the collection holds, or that leaves it invalid, changes nothing.
 	pub fn apply(&mut self, edit: &Edit) -> Result<(), Error> {
-		let mut next = self.clone();
+		if edit.changes.is_empty() {
+			return Ok(());
+		}
+		let mut next = self.graph().clone();
 		for change in &edit.changes {
 			change.apply(&mut next)?;
 		}
-		next.validate()?;
-		*self = next;
+		*self = Self::from_graph(next, Self::next_version())?;
 		Ok(())
 	}
 
 	/// Start an edit labelled `label` against this collection.
 	pub fn draft(&self, label: impl Into<String>) -> Draft {
-		let drawing = self.sources.iter().filter_map(|(name, source)| match source {
-			Source::Scene { scene } => Some((name.clone(), self.only_scene(scene)?)),
+		let drawing = self.sources().iter().filter_map(|(name, source)| match source {
+			Source::Scene { scene } => Some((name.clone(), self.scene_id(scene)?)),
 			_ => None,
 		});
 		Draft {
-			collection: self.clone(),
+			graph: self.graph().clone(),
+			version: self.version(),
 			edit: Edit {
 				label: label.into(),
 				changes: Vec::new(),
@@ -454,7 +459,9 @@ impl Collection {
 			drawing: drawing.collect(),
 		}
 	}
+}
 
+impl Graph {
 	/// The scene called `name`, unless no scene or more than one is, as an
 	/// edit part way through can leave them.
 	fn only_scene(&self, name: &str) -> Option<SceneId> {
@@ -469,7 +476,8 @@ impl Collection {
 /// An [`Edit`] being built: each change is made to a copy of the collection,
 /// so the next one reads what it replaces from the result.
 pub struct Draft {
-	collection: Collection,
+	graph: Graph,
+	version: u64,
 	edit: Edit,
 	/// The scene each scene source draws, so renaming or removing one reaches
 	/// its own sources even while another scene has the name it had or takes.
@@ -477,24 +485,26 @@ pub struct Draft {
 }
 
 impl Draft {
-	/// The collection as the changes so far leave it.
-	pub fn collection(&self) -> &Collection {
-		&self.collection
+	/// A snapshot of the changes so far. A partial edit can still have
+	/// dangling references or duplicate names, in which case this fails.
+	pub fn collection(&self) -> Result<Collection, Error> {
+		Collection::from_graph(self.graph.clone(), self.version)
 	}
 
 	/// Make `change` and record it.
 	pub fn change(&mut self, change: Change) -> Result<(), Error> {
-		change.apply(&mut self.collection)?;
+		change.apply(&mut self.graph)?;
+		self.version = Collection::next_version();
 		if let Change::Source { name, after, .. } = &change {
 			// A source still naming the scene it follows keeps following it;
 			// otherwise it follows the one scene by the name it gives.
 			let kept = |id: &SceneId| {
-				let drawn = self.collection.scene_by_id(*id);
+				let drawn = self.graph.scene_by_id(*id);
 				matches!((after, drawn), (Some(Source::Scene { scene }), Some(drawn)) if drawn.name == *scene)
 			};
 			if !self.drawing.get(name).is_some_and(kept) {
 				let id = match after {
-					Some(Source::Scene { scene }) => self.collection.only_scene(scene),
+					Some(Source::Scene { scene }) => self.graph.only_scene(scene),
 					_ => None,
 				};
 				match id {
@@ -510,7 +520,7 @@ impl Draft {
 	/// Add, replace, or remove (`None`) the source called `name`, and nothing
 	/// else: see [`remove_source`](Self::remove_source) for what refers to it.
 	pub fn set_source(&mut self, name: &str, source: Option<Source>) -> Result<(), Error> {
-		let before = self.collection.sources.get(name).cloned();
+		let before = self.graph.sources.get(name).cloned();
 		self.change(Change::Source {
 			name: name.to_string(),
 			before,
@@ -522,13 +532,13 @@ impl Draft {
 	/// layer showing it by as much as its picture grew or shrank, from its
 	/// top left corner, so no edit stretches it.
 	pub fn set_text(&mut self, name: &str, text: Text) -> Result<(), Error> {
-		let Some(Source::Text(before)) = self.collection.sources.get(name) else {
+		let Some(Source::Text(before)) = self.graph.sources.get(name) else {
 			return Err(Error::Conflict(format!("`{name}` is no longer text")));
 		};
 		let (was, is) = (before.bounds(), text.bounds());
 		self.set_source(name, Some(Source::Text(text)))?;
 		let mut showing = Vec::new();
-		for (layer, items) in self.collection.layers() {
+		for (layer, items) in self.graph.layers() {
 			for (index, item) in items.iter().enumerate() {
 				if item.source != name {
 					continue;
@@ -546,7 +556,7 @@ impl Draft {
 
 	/// Set or clear the source's program audio settings.
 	pub fn set_audio(&mut self, name: &str, audio: Option<Audio>) -> Result<(), Error> {
-		let before = self.collection.audio.get(name).cloned();
+		let before = self.graph.audio.get(name).cloned();
 		self.change(Change::Audio {
 			name: name.to_string(),
 			before,
@@ -557,7 +567,7 @@ impl Draft {
 	/// Remove a source, all its items and settings.
 	pub fn remove_source(&mut self, name: &str) -> Result<(), Error> {
 		let placed: Vec<(Layer, usize)> = self
-			.collection
+			.graph
 			.layers()
 			.flat_map(|(layer, items)| {
 				let at = items.iter().enumerate().filter(|(_, item)| item.source == name);
@@ -569,7 +579,7 @@ impl Draft {
 			self.remove_item(&layer, index)?;
 		}
 
-		if self.collection.audio.contains_key(name) {
+		if self.graph.audio.contains_key(name) {
 			self.set_audio(name, None)?;
 		}
 		self.set_source(name, None)
@@ -577,7 +587,7 @@ impl Draft {
 
 	/// Insert `scene` at `index`.
 	pub fn insert_scene(&mut self, index: usize, scene: Scene) -> Result<(), Error> {
-		let next = successor(&self.collection.scenes, index, None, |s| s.id)?;
+		let next = successor(&self.graph.scenes, index, None, |s| s.id)?;
 		self.change(Change::Scene {
 			scene,
 			next,
@@ -592,7 +602,7 @@ impl Draft {
 		let drawing = self.drawing(index);
 		// Taken first, so the items its sources' removal finds by scene name
 		// are another scene's, even one that took its name in this draft.
-		let next = self.collection.scenes.get(index + 1).map(|s| s.id);
+		let next = self.graph.scenes.get(index + 1).map(|s| s.id);
 		self.change(Change::Scene {
 			scene,
 			next,
@@ -606,7 +616,7 @@ impl Draft {
 
 	/// The scene sources drawing the scene at `index`.
 	fn drawing(&self, index: usize) -> Vec<String> {
-		let id = self.collection.scenes[index].id();
+		let id = self.graph.scenes[index].id();
 		let drawing = self.drawing.iter().filter(|(_, drawn)| **drawn == id);
 		drawing.map(|(name, _)| name.clone()).collect()
 	}
@@ -615,7 +625,7 @@ impl Draft {
 	/// source drawing it.
 	pub fn rename_scene(&mut self, index: usize, name: impl Into<String>) -> Result<(), Error> {
 		let scene = self
-			.collection
+			.graph
 			.scenes
 			.get(index)
 			.ok_or_else(|| conflict("scene is gone".into()))?;
@@ -634,7 +644,7 @@ impl Draft {
 
 	/// Move the scene at `from` to `to`, counted after its removal.
 	pub fn move_scene(&mut self, from: usize, to: usize) -> Result<(), Error> {
-		let scenes = &self.collection.scenes;
+		let scenes = &self.graph.scenes;
 		let id = scenes.get(from).ok_or_else(|| conflict("scene is gone".into()))?.id;
 		let before = scenes.get(from + 1).map(|s| s.id);
 		let after = successor(scenes, to, Some(from), |s| s.id)?;
@@ -642,14 +652,14 @@ impl Draft {
 	}
 
 	pub(crate) fn scene_at(&self, index: usize) -> Result<Scene, Error> {
-		let scene = self.collection.scenes.get(index).cloned();
+		let scene = self.graph.scenes.get(index).cloned();
 		scene.ok_or_else(|| conflict(format!("there is no scene {index}")))
 	}
 
 	/// Insert `item` at `index` of `layer`.
 	pub fn insert_item(&mut self, layer: &Layer, index: usize, item: Item) -> Result<(), Error> {
 		let layer = self.layer_id(layer)?;
-		let items = self.collection.items_by_id(layer).expect("resolved layer");
+		let items = self.graph.items_by_id(layer).expect("resolved layer");
 		let next = successor(items, index, None, |i| i.id)?;
 		self.change(Change::Item {
 			layer,
@@ -677,7 +687,7 @@ impl Draft {
 	pub fn set_item(&mut self, layer: &Layer, index: usize, item: Item) -> Result<(), Error> {
 		let (target, before, next) = self.item_at(layer, index)?;
 		if before.id != item.id {
-			if let Some(other) = self.collection.index_of_item(target, item.id) {
+			if let Some(other) = self.graph.index_of_item(target, item.id) {
 				let (lo, hi) = (index.min(other), index.max(other));
 				self.move_item(layer, hi, lo)?;
 				self.move_item(layer, lo + 1, hi)?;
@@ -699,7 +709,7 @@ impl Draft {
 	/// Move the item at `from` of `layer` to `to`, counted after its removal.
 	pub fn move_item(&mut self, layer: &Layer, from: usize, to: usize) -> Result<(), Error> {
 		let (layer, item, before) = self.item_at(layer, from)?;
-		let items = self.collection.items_by_id(layer).expect("resolved layer");
+		let items = self.graph.items_by_id(layer).expect("resolved layer");
 		let after = successor(items, to, Some(from), |i| i.id)?;
 		self.change(Change::MoveItem {
 			layer,
@@ -713,7 +723,7 @@ impl Draft {
 		match &layer.scene {
 			None => Ok(LayerId::Top),
 			Some(name) => self
-				.collection
+				.graph
 				.scene_id(name)
 				.map(LayerId::Scene)
 				.ok_or_else(|| conflict(format!("there is no {layer}"))),
@@ -722,7 +732,7 @@ impl Draft {
 
 	fn item_at(&self, layer: &Layer, index: usize) -> Result<(LayerId, Item, Option<Id>), Error> {
 		let layer = self.layer_id(layer)?;
-		let items = self.collection.items_by_id(layer).expect("resolved layer");
+		let items = self.graph.items_by_id(layer).expect("resolved layer");
 		let item = items
 			.get(index)
 			.ok_or_else(|| conflict(format!("there is no item {index}")))?;
@@ -731,7 +741,7 @@ impl Draft {
 
 	/// Set how a scene is taken to program, short of a cut.
 	pub fn set_transition(&mut self, transition: Transition) -> Result<(), Error> {
-		let before = self.collection.transition.clone();
+		let before = self.graph.transition.clone();
 		self.change(Change::Transition {
 			before,
 			after: transition,
@@ -740,7 +750,7 @@ impl Draft {
 
 	/// Set the show's size and frame rate. Items keep their place in canvas pixels.
 	pub fn set_canvas(&mut self, canvas: Canvas) -> Result<(), Error> {
-		let before = self.collection.canvas;
+		let before = self.graph.canvas;
 		self.change(Change::Canvas { before, after: canvas })
 	}
 
@@ -753,9 +763,9 @@ impl Draft {
 	/// Return the validated result together with its undo step. The owner
 	/// of the original collection can adopt the result without replaying it.
 	pub fn into_parts(mut self) -> Result<(Collection, Edit), Error> {
-		self.collection.validate()?;
+		let collection = Collection::from_graph(self.graph, self.version)?;
 		self.edit.changes.retain(|change| !change.is_noop());
-		Ok((self.collection, self.edit))
+		Ok((collection, self.edit))
 	}
 }
 
@@ -973,8 +983,51 @@ impl History {
 	pub fn unused_name(&self, collection: &Collection, base: &str) -> String {
 		std::iter::once(base.to_string())
 			.chain((2..).map(|n| format!("{base} {n}")))
-			.find(|name| !collection.sources.contains_key(name) && !self.touches(name))
+			.find(|name| !collection.sources().contains_key(name) && !self.touches(name))
 			.expect("an unused name")
+	}
+}
+
+// Keep test fixtures on the same validation and versioning path as real shows.
+#[cfg(test)]
+impl Collection {
+	pub(crate) fn put_source(&mut self, name: &str, source: Source) {
+		let mut draft = self.draft("Set source");
+		draft.set_source(name, Some(source)).unwrap();
+		self.apply(&draft.finish().unwrap()).unwrap();
+	}
+
+	pub(crate) fn edit_item(&mut self, scene: usize, index: usize, edit: impl FnOnce(&mut Item)) {
+		let scene = &self.scenes()[scene];
+		let mut item = scene.items[index].clone();
+		edit(&mut item);
+		let mut draft = self.draft("Edit item");
+		draft.set_item(&Layer::scene(&scene.name), index, item).unwrap();
+		self.apply(&draft.finish().unwrap()).unwrap();
+	}
+}
+
+#[cfg(test)]
+impl Draft {
+	pub(crate) fn push_scene(&mut self, scene: Scene) {
+		self.insert_scene(self.graph.scenes.len(), scene).unwrap();
+	}
+
+	pub(crate) fn push_item(&mut self, scene: usize, item: Item) {
+		let scene = &self.graph.scenes[scene];
+		self.insert_item(&Layer::scene(&scene.name), scene.items.len(), item)
+			.unwrap();
+	}
+
+	pub(crate) fn replace_items(&mut self, scene: usize, items: Vec<Item>) {
+		let scene = &self.graph.scenes[scene];
+		let layer = Layer::scene(&scene.name);
+		for index in (0..scene.items.len()).rev() {
+			self.remove_item(&layer, index).unwrap();
+		}
+		for (index, item) in items.into_iter().enumerate() {
+			self.insert_item(&layer, index, item).unwrap();
+		}
 	}
 }
 
@@ -995,17 +1048,17 @@ mod tests {
 	/// A collection with a red source shown in the one scene.
 	fn collection() -> Collection {
 		let mut collection = Collection::new();
-		collection.sources.insert("red".into(), color([255, 0, 0, 255]));
-		collection.scenes[0]
-			.items
-			.push(Item::new("red", Rect::fill(&collection.canvas)));
+		let mut draft = collection.draft("Set up test");
+		draft.set_source("red", Some(color([255, 0, 0, 255]))).unwrap();
+		draft.push_item(0, Item::new("red", Rect::fill(&collection.canvas())));
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		collection
 	}
 
 	#[test]
 	fn a_patch_follows_its_target_through_renames_and_insertions() {
 		let mut show = collection();
-		let item = show.scenes[0].items[0].clone();
+		let item = show.scenes()[0].items[0].clone();
 		let mut edit = show.draft("Lock");
 		edit.set_item(
 			&main(),
@@ -1035,7 +1088,7 @@ mod tests {
 		show.apply(&other.finish().unwrap()).unwrap();
 		let before = show.clone();
 		show.apply(&edit).unwrap();
-		let items = &show.scenes[1].items;
+		let items = &show.scenes()[1].items;
 		assert!(!items[0].locked);
 		assert_eq!(items[1].id, item.id);
 		assert!(items[1].locked && !items[1].visible);
@@ -1047,16 +1100,18 @@ mod tests {
 	#[test]
 	fn moving_down_counts_the_target_after_removal() {
 		let mut show = collection();
-		show.sources.insert("blue".into(), color([0, 0, 255, 255]));
-		show.sources.insert("green".into(), color([0, 255, 0, 255]));
-		show.scenes[0].items.push(Item::new("blue", Rect::fill(&show.canvas)));
-		show.scenes[0].items.push(Item::new("green", Rect::fill(&show.canvas)));
-		let ids: Vec<_> = show.scenes[0].items.iter().map(|item| item.id).collect();
+		let mut draft = show.draft("Set up test");
+		draft.set_source("blue", Some(color([0, 0, 255, 255]))).unwrap();
+		draft.set_source("green", Some(color([0, 255, 0, 255]))).unwrap();
+		draft.push_item(0, Item::new("blue", Rect::fill(&show.canvas())));
+		draft.push_item(0, Item::new("green", Rect::fill(&show.canvas())));
+		show.apply(&draft.finish().unwrap()).unwrap();
+		let ids: Vec<_> = show.scenes()[0].items.iter().map(|item| item.id).collect();
 		let mut draft = show.draft("Move red between the other items");
 		draft.move_item(&main(), 0, 1).unwrap();
 		show.apply(&draft.finish().unwrap()).unwrap();
 		assert_eq!(
-			show.scenes[0].items.iter().map(|item| item.id).collect::<Vec<_>>(),
+			show.scenes()[0].items.iter().map(|item| item.id).collect::<Vec<_>>(),
 			[ids[1], ids[0], ids[2]]
 		);
 	}
@@ -1065,42 +1120,46 @@ mod tests {
 	fn placing_a_source_off_air_does_not_change_audio() {
 		let mut collection = Collection::new();
 		for name in ["unheard", "audible"] {
-			collection.sources.insert(
-				name.into(),
+			collection.put_source(
+				name,
 				Source::Broadcast {
 					path: format!("room/{name}").parse().unwrap(),
 				},
 			);
 		}
-		collection.audio.insert("unheard".into(), Audio::default());
-		collection.audio.insert(
-			"audible".into(),
-			Audio {
-				heard: true,
-				muted: true,
-				..Audio::default()
-			},
-		);
-		let before = collection.audio.clone();
+		let mut draft = collection.draft("Set up test");
+		draft.set_audio("unheard", Some(Audio::default())).unwrap();
+		draft
+			.set_audio(
+				"audible",
+				Some(Audio {
+					heard: true,
+					muted: true,
+					..Audio::default()
+				}),
+			)
+			.unwrap();
+		collection.apply(&draft.finish().unwrap()).unwrap();
+		let before = collection.audio().clone();
 		let mut draft = collection.draft("Place guest off air");
 		for (index, name) in ["unheard", "audible"].into_iter().enumerate() {
 			draft
 				.insert_item(
 					&Layer::scene("Scene"),
 					index,
-					Item::new(name, Rect::fill(&collection.canvas)),
+					Item::new(name, Rect::fill(&collection.canvas())),
 				)
 				.unwrap();
 		}
 		collection.apply(&draft.finish().unwrap()).unwrap();
-		assert_eq!(collection.audio, before);
+		assert_eq!(collection.audio(), &before);
 	}
 
 	#[test]
 	fn hearing_a_source_preserves_mute() {
 		let mut collection = Collection::new();
-		collection.sources.insert(
-			"guest".into(),
+		collection.put_source(
+			"guest",
 			Source::Broadcast {
 				path: "room/guest".parse().unwrap(),
 			},
@@ -1126,8 +1185,8 @@ mod tests {
 			)
 			.unwrap();
 		collection.apply(&draft.finish().unwrap()).unwrap();
-		assert!(collection.audio["guest"].heard);
-		assert!(collection.audio["guest"].muted);
+		assert!(collection.audio()["guest"].heard);
+		assert!(collection.audio()["guest"].muted);
 	}
 
 	fn commit(collection: &mut Collection, history: &mut History, draft: Draft, gesture: Option<u64>) {
@@ -1139,7 +1198,7 @@ mod tests {
 	/// Move red to `x`.
 	fn drag(collection: &mut Collection, history: &mut History, x: f32, gesture: Option<u64>) {
 		let mut draft = collection.draft("Move red");
-		let mut item = collection.scenes[0].items[0].clone();
+		let mut item = collection.scenes()[0].items[0].clone();
 		item.rect.x = x;
 		draft.set_item(&main(), 0, item).unwrap();
 		commit(collection, history, draft, gesture);
@@ -1158,9 +1217,13 @@ mod tests {
 			width: width.get() as f32 * scale,
 			height: height.get() as f32 * scale,
 		};
-		collection.sources.insert("title".into(), Source::Text(was));
-		collection.scenes[0].items.push(Item::new("title", place(1.0)));
-		collection.top.push(Item::new("title", place(0.5)));
+		let mut draft = collection.draft("Set up test");
+		draft.set_source("title", Some(Source::Text(was))).unwrap();
+		draft.push_item(0, Item::new("title", place(1.0)));
+		draft
+			.insert_item(&crate::Layer::top(), 0, Item::new("title", place(0.5)))
+			.unwrap();
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		collection.validate().unwrap();
 
 		let text = Text::new("Live from the studio\nBack soon");
@@ -1173,10 +1236,10 @@ mod tests {
 		edited.apply(&edit).unwrap();
 		let at = |scale: f32| (64.0, 32.0, is.0.get() as f32 * scale, is.1.get() as f32 * scale);
 		let place = |rect: Rect| (rect.x, rect.y, rect.width, rect.height);
-		let title = &edited.scenes[0].items[1];
+		let title = &edited.scenes()[0].items[1];
 		assert_eq!(place(title.rect), at(1.0));
-		assert_eq!(place(edited.top[0].rect), at(0.5));
-		assert_eq!(edited.scenes[0].items[0], collection.scenes[0].items[0]);
+		assert_eq!(place(edited.top()[0].rect), at(0.5));
+		assert_eq!(edited.scenes()[0].items[0], collection.scenes()[0].items[0]);
 
 		edited.apply(&edit.inverse()).unwrap();
 		assert_eq!(edited, collection);
@@ -1184,7 +1247,7 @@ mod tests {
 		let draft = collection.draft("Edit the text");
 		let err = Text::try_new("日本").unwrap_err();
 		assert!(err.to_string().contains("`日`"), "{err}");
-		assert_eq!(*draft.collection(), collection);
+		assert_eq!(draft.collection().unwrap(), collection);
 	}
 
 	/// Typing a text, its lines growing or not, is one entry, which undoes back
@@ -1201,8 +1264,10 @@ mod tests {
 			width: width.get() as f32,
 			height: height.get() as f32,
 		};
-		start.sources.insert("title".into(), Source::Text(text));
-		start.scenes[0].items.push(Item::new("title", place));
+		let mut draft = start.draft("Set up test");
+		draft.set_source("title", Some(Source::Text(text))).unwrap();
+		draft.push_item(0, Item::new("title", place));
+		start.apply(&draft.finish().unwrap()).unwrap();
 		let mut collection = start.clone();
 		let mut history = History::new();
 		let type_text = |collection: &mut Collection, history: &mut History, text: &str| {
@@ -1218,7 +1283,7 @@ mod tests {
 			type_text(&mut collection, &mut history, text);
 		}
 		let typed = collection.clone();
-		assert_ne!(typed.scenes[0].items[1].rect, start.scenes[0].items[1].rect);
+		assert_ne!(typed.scenes()[0].items[1].rect, start.scenes()[0].items[1].rect);
 		assert_eq!(history.entries().len(), 1);
 		history.undo(&mut collection).unwrap();
 		assert_eq!(collection, start);
@@ -1242,7 +1307,7 @@ mod tests {
 		let mut draft = collection.draft("Add blue");
 		draft.set_source("blue", Some(color([0, 0, 255, 255]))).unwrap();
 		draft
-			.insert_item(&main(), 1, Item::new("blue", Rect::fill(&collection.canvas)))
+			.insert_item(&main(), 1, Item::new("blue", Rect::fill(&collection.canvas())))
 			.unwrap();
 		commit(&mut collection, &mut history, draft, None);
 		let added = collection.clone();
@@ -1271,10 +1336,16 @@ mod tests {
 	#[test]
 	fn removing_a_source_cascades_and_undoes_whole() {
 		let mut collection = collection();
-		collection.top.push(Item::new("red", Rect::fill(&collection.canvas)));
-		collection.scenes[0]
-			.items
-			.push(Item::new("red", Rect::fill(&collection.canvas)));
+		let mut draft = collection.draft("Set up test");
+		draft
+			.insert_item(
+				&crate::Layer::top(),
+				0,
+				Item::new("red", Rect::fill(&collection.canvas())),
+			)
+			.unwrap();
+		draft.push_item(0, Item::new("red", Rect::fill(&collection.canvas())));
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		collection.validate().unwrap();
 		let before = collection.clone();
 
@@ -1282,9 +1353,9 @@ mod tests {
 		let mut draft = collection.draft("Remove red");
 		draft.remove_source("red").unwrap();
 		commit(&mut collection, &mut history, draft, None);
-		assert!(collection.sources.is_empty());
-		assert!(collection.top.is_empty());
-		assert!(collection.scenes[0].items.is_empty());
+		assert!(collection.sources().is_empty());
+		assert!(collection.top().is_empty());
+		assert!(collection.scenes()[0].items.is_empty());
 
 		history.undo(&mut collection).unwrap();
 		assert_eq!(collection, before);
@@ -1295,14 +1366,18 @@ mod tests {
 	#[test]
 	fn a_scene_source_follows_its_scene() {
 		let mut collection = collection();
-		let fill = Rect::fill(&collection.canvas);
-		collection.scenes.push(Scene {
+		let fill = Rect::fill(&collection.canvas());
+		let mut draft = collection.draft("Set up test");
+		draft.push_scene(Scene {
 			items: vec![Item::new("red", fill)],
 			..Scene::new("Inner")
 		});
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		let inner = Source::Scene { scene: "Inner".into() };
-		collection.sources.insert("inner".into(), inner);
-		collection.scenes[0].items.push(Item::new("inner", fill));
+		let mut draft = collection.draft("Set up test");
+		draft.set_source("inner", Some(inner)).unwrap();
+		draft.push_item(0, Item::new("inner", fill));
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		collection.validate().unwrap();
 		let mut history = History::new();
 
@@ -1310,15 +1385,15 @@ mod tests {
 		draft.rename_scene(1, "Nested").unwrap();
 		draft.move_scene(1, 0).unwrap();
 		commit(&mut collection, &mut history, draft, None);
-		assert_eq!(collection.sources["inner"], Source::Scene { scene: "Nested".into() });
-		assert_eq!(collection.scenes[0].name, "Nested");
+		assert_eq!(collection.sources()["inner"], Source::Scene { scene: "Nested".into() });
+		assert_eq!(collection.scenes()[0].name, "Nested");
 		let renamed = collection.clone();
 
 		let mut draft = collection.draft("Remove `Nested`");
 		draft.remove_scene(0).unwrap();
 		commit(&mut collection, &mut history, draft, None);
-		assert!(!collection.sources.contains_key("inner"));
-		assert_eq!(collection.scenes[0].items.len(), 1, "the item showing it went too");
+		assert!(!collection.sources().contains_key("inner"));
+		assert_eq!(collection.scenes()[0].items.len(), 1, "the item showing it went too");
 
 		history.undo(&mut collection).unwrap();
 		assert_eq!(collection, renamed);
@@ -1360,7 +1435,7 @@ mod tests {
 		}
 		assert_eq!(history.entries().len(), 2);
 		history.undo(&mut collection).unwrap();
-		assert_eq!(collection.scenes[0].items[0].rect.x, 3.0);
+		assert_eq!(collection.scenes()[0].items[0].rect.x, 3.0);
 
 		// An undo ends the gesture, so the same id starts a new entry.
 		drag(&mut collection, &mut history, 6.0, Some(7));
@@ -1377,18 +1452,20 @@ mod tests {
 	#[test]
 	fn renames_and_reorders_scenes() {
 		let mut collection = collection();
-		collection.scenes.push(Scene::new("Other"));
-		let (first, second) = (collection.scenes[0].id(), collection.scenes[1].id());
+		let mut draft = collection.draft("Set up test");
+		draft.push_scene(Scene::new("Other"));
+		collection.apply(&draft.finish().unwrap()).unwrap();
+		let (first, second) = (collection.scenes()[0].id(), collection.scenes()[1].id());
 		for (source, scene) in [("first", "Scene"), ("second", "Other")] {
 			let scene = scene.to_string();
-			collection.sources.insert(source.into(), Source::Scene { scene });
+			collection.put_source(source, Source::Scene { scene });
 		}
-		let draws = |collection: &Collection, source: &str| match collection.sources.get(source) {
+		let draws = |collection: &Collection, source: &str| match collection.sources().get(source) {
 			Some(Source::Scene { scene }) => Some(scene.clone()),
 			_ => None,
 		};
 		let scenes = |collection: &Collection| -> Vec<(SceneId, String)> {
-			let scenes = collection.scenes.iter();
+			let scenes = collection.scenes().iter();
 			scenes.map(|scene| (scene.id(), scene.name.clone())).collect()
 		};
 		let start = collection.clone();
@@ -1400,7 +1477,7 @@ mod tests {
 		draft.rename_scene(0, "Other").unwrap();
 		commit(&mut collection, &mut history, draft, None);
 		assert_eq!(scenes(&collection), [(first, "Other".into()), (second, "Scene".into())]);
-		assert_eq!(collection.scenes[0].items, start.scenes[0].items);
+		assert_eq!(collection.scenes()[0].items, start.scenes()[0].items);
 		assert_eq!(draws(&collection, "first").as_deref(), Some("Other"));
 		assert_eq!(draws(&collection, "second").as_deref(), Some("Scene"));
 
@@ -1408,7 +1485,7 @@ mod tests {
 		draft.move_scene(0, 1).unwrap();
 		commit(&mut collection, &mut history, draft, None);
 		assert_eq!(scenes(&collection), [(second, "Scene".into()), (first, "Other".into())]);
-		assert_eq!(collection.scenes[1].items, start.scenes[0].items);
+		assert_eq!(collection.scenes()[1].items, start.scenes()[0].items);
 
 		history.seek(&mut collection, 0).unwrap();
 		assert_eq!(collection, start);
@@ -1452,16 +1529,18 @@ mod tests {
 		// Removing a scene whose name another just took removes only its own
 		// scene sources, and the items showing them from the other.
 		let scene = "New".to_string();
-		collection.sources.insert("third".into(), Source::Scene { scene });
-		let fill = Rect::fill(&collection.canvas);
-		collection.scenes[1].items.push(Item::new("third", fill));
+		collection.put_source("third", Source::Scene { scene });
+		let fill = Rect::fill(&collection.canvas());
+		let mut draft = collection.draft("Set up test");
+		draft.push_item(1, Item::new("third", fill));
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		let mut draft = collection.draft("Take over");
 		draft.rename_scene(1, "New").unwrap();
 		draft.remove_scene(0).unwrap();
 		collection.apply(&draft.finish().unwrap()).unwrap();
 		assert_eq!(draws(&collection, "third"), None);
 		assert_eq!(draws(&collection, "second").as_deref(), Some("New"));
-		assert!(collection.scenes[0].items.is_empty());
+		assert!(collection.scenes()[0].items.is_empty());
 	}
 
 	/// The canvas and the transition are edits like any other: a drag of one
@@ -1487,15 +1566,15 @@ mod tests {
 		draft.set_canvas(canvas).unwrap();
 		commit(&mut collection, &mut history, draft, None);
 		assert_eq!(history.entries().len(), 2);
-		assert_eq!(collection.canvas, canvas);
+		assert_eq!(collection.canvas(), canvas);
 		assert_eq!(
-			collection.scenes[0].items[0].rect,
-			Rect::fill(&start.canvas),
+			collection.scenes()[0].items[0].rect,
+			Rect::fill(&start.canvas()),
 			"items keep their pixels"
 		);
 
 		history.undo(&mut collection).unwrap();
-		assert_eq!(collection.canvas, start.canvas);
+		assert_eq!(collection.canvas(), start.canvas());
 		history.undo(&mut collection).unwrap();
 		assert_eq!(collection, start);
 
@@ -1514,7 +1593,7 @@ mod tests {
 		assert_eq!(history.entries().len(), History::LIMIT);
 		assert_eq!(history.position(), History::LIMIT);
 		while history.undo(&mut collection).unwrap().is_some() {}
-		assert_eq!(collection.scenes[0].items[0].rect.x, 5.0);
+		assert_eq!(collection.scenes()[0].items[0].rect.x, 5.0);
 	}
 
 	/// Over many edits of the scene list, two swapping names among them, each
@@ -1523,10 +1602,12 @@ mod tests {
 	#[test]
 	fn every_point_of_a_history_keeps_its_scenes() {
 		let mut collection = collection();
-		collection.scenes.push(Scene::new("Other"));
+		let mut draft = collection.draft("Set up test");
+		draft.push_scene(Scene::new("Other"));
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		let mut history = History::new();
 		let scenes = |collection: &Collection| -> Vec<(SceneId, String)> {
-			let scenes = collection.scenes.iter();
+			let scenes = collection.scenes().iter();
 			scenes.map(|scene| (scene.id(), scene.name.clone())).collect()
 		};
 		let mut seed = 11u64;
@@ -1593,10 +1674,10 @@ mod tests {
 	#[test]
 	fn every_point_of_a_history_keeps_its_identities() {
 		let mut collection = collection();
-		collection.sources.insert("blue".into(), color([0, 0, 255, 255]));
+		collection.put_source("blue", color([0, 0, 255, 255]));
 		let mut history = History::new();
 		let ids = |collection: &Collection| -> Vec<crate::Id> {
-			collection.scenes[0].items.iter().map(|item| item.id()).collect()
+			collection.scenes()[0].items.iter().map(|item| item.id()).collect()
 		};
 		let mut seed = 7u64;
 		let mut next = |below: usize| {
@@ -1605,7 +1686,7 @@ mod tests {
 		};
 		let mut seen = vec![ids(&collection)];
 		for _ in 0..60 {
-			let items = &collection.scenes[0].items;
+			let items = &collection.scenes()[0].items;
 			let at = next(items.len());
 			let mut draft = collection.draft("Edit");
 			match next(6) {
@@ -1683,10 +1764,10 @@ mod tests {
 		assert_eq!((history.position(), history.entries().len()), (1, 2));
 
 		history.redo(&mut collection).unwrap();
-		assert_eq!(collection.scenes[0].items[0].rect.x, 2.0);
+		assert_eq!(collection.scenes()[0].items[0].rect.x, 2.0);
 		history.seek(&mut collection, 0).unwrap();
-		assert_eq!(collection.scenes[0].items[0].rect.x, 0.0);
-		assert!(collection.sources.contains_key("guest"));
+		assert_eq!(collection.scenes()[0].items[0].rect.x, 0.0);
+		assert!(collection.sources().contains_key("guest"));
 	}
 
 	/// An outside change that an edit's undo or redo would collide with, or
@@ -1709,7 +1790,7 @@ mod tests {
 			.unwrap();
 		let mut placed = collection.draft("Add guest");
 		placed.set_source("guest", Some(color([0, 255, 0, 255]))).unwrap();
-		let item = Item::new("guest", Rect::fill(&collection.canvas));
+		let item = Item::new("guest", Rect::fill(&collection.canvas()));
 		placed.insert_item(&main(), 0, item).unwrap();
 		let mut removed = collection.draft("Remove red");
 		removed.remove_source("red").unwrap();

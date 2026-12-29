@@ -229,7 +229,7 @@ impl Program {
 			&self.handles.outputs.store,
 			&self.render.gpu,
 			&self.render.export.scalers,
-			self.doc.collection.canvas,
+			self.doc.collection.canvas(),
 			input,
 		);
 	}

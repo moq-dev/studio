@@ -520,7 +520,7 @@ impl Sources {
 	#[must_use = "run or fail each returned source driver"]
 	pub fn sync_routed(&mut self, collection: &Collection, heard: &BTreeSet<String>) -> Vec<Driver> {
 		self.feeds.retain(|name, feed| {
-			let keep = collection.sources.get(name) == Some(&feed.source);
+			let keep = collection.sources().get(name) == Some(&feed.source);
 			if !keep {
 				leave(&[&self.program], feed);
 			}
@@ -528,7 +528,7 @@ impl Sources {
 		});
 
 		let mut drivers = Vec::new();
-		for (name, source) in collection.sources.iter().filter(|(_, source)| source.opens()) {
+		for (name, source) in collection.sources().iter().filter(|(_, source)| source.opens()) {
 			if !self.feeds.contains_key(name) {
 				let (feed, driver) = open(name, source, &self.context);
 				self.feeds.insert(name.clone(), feed);
@@ -544,11 +544,7 @@ impl Sources {
 				}
 			}
 			if let Some(strip) = self.feeds[name].strip() {
-				let audio = collection.audio.get(name).cloned().unwrap_or_default();
-				if let Err(err) = audio.validate() {
-					tracing::warn!(source = %name, %err, "ignoring invalid audio settings");
-					continue;
-				}
+				let audio = collection.audio().get(name).cloned().unwrap_or_default();
 				strip.set_gain(audio.gain);
 				strip.set_muted(audio.muted);
 				// The bus is stereo, the one layout that refuses no pan.
@@ -1760,25 +1756,33 @@ mod tests {
 
 	fn collection() -> Collection {
 		let mut collection = Collection::new();
-		collection.sources.insert(
-			"red".into(),
-			Source::Color {
-				color: Rgba([255, 0, 0, 255]),
-			},
-		);
-		collection.sources.insert(
-			"guest".into(),
-			Source::Broadcast {
-				path: "room/guest".parse().unwrap(),
-			},
-		);
-		collection.audio.insert(
-			"guest".into(),
-			Audio {
-				heard: true,
-				..Audio::default()
-			},
-		);
+		let mut draft = collection.draft("Set up test");
+		draft
+			.set_source(
+				"red",
+				Some(Source::Color {
+					color: Rgba([255, 0, 0, 255]),
+				}),
+			)
+			.unwrap();
+		draft
+			.set_source(
+				"guest",
+				Some(Source::Broadcast {
+					path: "room/guest".parse().unwrap(),
+				}),
+			)
+			.unwrap();
+		draft
+			.set_audio(
+				"guest",
+				Some(Audio {
+					heard: true,
+					..Audio::default()
+				}),
+			)
+			.unwrap();
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		collection
 	}
 
@@ -2328,18 +2332,24 @@ mod tests {
 			png.save(dir.path().join("logo.png")).unwrap();
 
 			let mut collection = Collection::new();
-			collection.sources.insert(
-				"logo".into(),
-				Source::Image {
-					path: "logo.png".into(),
-				},
-			);
-			collection.sources.insert(
-				"missing".into(),
-				Source::Image {
-					path: "missing.png".into(),
-				},
-			);
+			let mut draft = collection.draft("Set up test");
+			draft
+				.set_source(
+					"logo",
+					Some(Source::Image {
+						path: "logo.png".into(),
+					}),
+				)
+				.unwrap();
+			draft
+				.set_source(
+					"missing",
+					Some(Source::Image {
+						path: "missing.png".into(),
+					}),
+				)
+				.unwrap();
+			collection.apply(&draft.finish().unwrap()).unwrap();
 			let (context, _origin) = context(dir.path());
 			let mut sources = Sources::new(context);
 			let drivers = sources.sync(&collection);
@@ -2366,8 +2376,8 @@ mod tests {
 			let (mut context, _origin) = context(dir.path());
 			context.media_root = None;
 			let mut collection = Collection::new();
-			collection.sources.insert(
-				"logo".into(),
+			collection.put_source(
+				"logo",
 				Source::Image {
 					path: "logo.png".into(),
 				},
@@ -2424,7 +2434,7 @@ mod tests {
 			for words in ["Live", "Back soon"] {
 				let text = crate::Text::new(words);
 				let bounds = text.bounds();
-				collection.sources.insert("title".into(), Source::Text(text));
+				collection.put_source("title", Source::Text(text));
 				let drivers = sources.sync(&collection);
 				let title = sources.get("title").unwrap();
 				assert_eq!(title.status(), Status::Live);
@@ -2461,14 +2471,18 @@ mod media_tests {
 				looping: *looping,
 				restart: *restart,
 			};
-			collection.sources.insert(name.to_string(), source);
-			collection.audio.insert(
-				name.to_string(),
-				Audio {
-					heard: true,
-					..Audio::default()
-				},
-			);
+			let mut draft = collection.draft("Set up test");
+			draft.set_source(name, Some(source)).unwrap();
+			draft
+				.set_audio(
+					name,
+					Some(Audio {
+						heard: true,
+						..Audio::default()
+					}),
+				)
+				.unwrap();
+			collection.apply(&draft.finish().unwrap()).unwrap();
 		}
 		collection
 	}
@@ -2570,7 +2584,7 @@ mod media_tests {
 			let red = Source::Color {
 				color: crate::Rgba([255, 0, 0, 255]),
 			};
-			collection.sources.insert("red".into(), red);
+			collection.put_source("red", red);
 			let drivers = sources.sync(&collection);
 			start(&sources, drivers).await;
 			let feed = sources.get("clip.mkv").unwrap();
@@ -2913,7 +2927,7 @@ mod media_tests {
 			let red = Source::Color {
 				color: crate::Rgba([255, 0, 0, 255]),
 			};
-			collection.sources.insert("red".into(), red);
+			collection.put_source("red", red);
 			let drivers = sources.sync(&collection);
 			start(&sources, drivers).await;
 

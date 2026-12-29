@@ -145,8 +145,11 @@ fn tap(source: broadcast::Consumer) -> (origin::Producer, origin::Route, Arc<Mut
 			let track = source.track(request.name()).expect("a track");
 			tokio::spawn(async move {
 				let producer = request.accept(track.info().await.expect("info"));
-				let mut groups = track.subscribe(None).await.expect("subscribe");
-				while let Ok(Some(mut group)) = groups.recv_group().await {
+				// append_group requires increasing starts. An arrival-order reader
+				// drains a backlog newest first, which would drop this producer and
+				// make the tap count a fresh request for the same track.
+				let mut groups = track.subscribe(None).await.expect("subscribe").ordered();
+				while let Ok(Some(mut group)) = groups.next_group().await {
 					let Ok(Some(first)) = group.read_frame().await else {
 						continue;
 					};

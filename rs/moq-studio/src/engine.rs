@@ -1344,7 +1344,7 @@ impl Program {
 			.map(|room| room.restore(&mut collection))
 			.transpose()?
 			.unwrap_or(false);
-		let mut compositor = Compositor::new(&gpu.device, &gpu.queue, collection.canvas)?;
+		let mut compositor = Compositor::new(&gpu.device, &gpu.queue, collection.canvas())?;
 		compositor.fit(&collection)?;
 		let publication = local_origin
 			.route("program", moq_net::origin::RouteOptions::hidden())
@@ -1361,12 +1361,11 @@ impl Program {
 		let audio = moq_audio::encode::Producer::new(&broadcast, catalog.clone(), input, &options)?;
 		publication.announce()?;
 		let first = collection
-			.scenes
+			.scenes()
 			.iter()
 			.find(|scene| collection.takes(scene.id()).is_ok())
 			.map(|scene| scene.id());
 		compositor.cut(&collection, first)?;
-		collection.validate()?;
 		let autosave = scene_path
 			.as_ref()
 			.map(|_| AutosaveWorker::new(initial_saved))
@@ -1449,7 +1448,7 @@ impl Program {
 		let first_visible = actor.scene_sources(first);
 		if let Some(guests) = &actor.guests {
 			let staged = guests.room.staged(&actor.doc.collection, &first_visible, None);
-			actor.doc.dirty |= guests::clear_heard(&mut actor.doc.collection, &staged);
+			actor.doc.dirty |= guests::clear_heard(&mut actor.doc.collection, &staged)?;
 		}
 		actor.hear_sources(BTreeSet::new(), first_visible);
 		actor.changed();
@@ -1457,7 +1456,7 @@ impl Program {
 	}
 
 	async fn run(mut self, mut receiver: mpsc::Receiver<Envelope>) {
-		let period = Duration::from_secs(1) / self.doc.collection.canvas.framerate_value().max(1);
+		let period = Duration::from_secs(1) / self.doc.collection.canvas().framerate_value().max(1);
 		let mut interval = kio::clock::interval_at(self.render.start, period);
 		interval.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
 		let mut telemetry =
@@ -1477,9 +1476,9 @@ impl Program {
 				},
 				envelope = receiver.recv(), if !self.handles.outputs.saving => match envelope {
 					Some(envelope) => {
-						let old_canvas = self.doc.collection.canvas;
+						let old_canvas = self.doc.collection.canvas();
 						self.handle(envelope);
-						let new_canvas = self.doc.collection.canvas;
+						let new_canvas = self.doc.collection.canvas();
 						if old_canvas.framerate_value() != new_canvas.framerate_value() {
 							interval = kio::clock::interval_at(
 								kio::clock::now(),
@@ -1646,8 +1645,8 @@ impl Program {
 						self.handles.relay_since = Some(kio::clock::now());
 						self.handles.video_allocator.send_replace(relay.allocator());
 						relay.allocator().set_target(Some(crate::ladder::target(
-							self.doc.collection.canvas.size(),
-							self.doc.collection.canvas.framerate(),
+							self.doc.collection.canvas().size(),
+							self.doc.collection.canvas().framerate(),
 						)));
 						self.handles.relay = Some(relay);
 						self.spawn_relay_watch();
@@ -1713,7 +1712,7 @@ impl Program {
 		let scalers = self.render.export.scalers.clone();
 		let broadcast = self.handles._publication.broadcast().clone();
 		let catalog = self.handles._catalog.clone();
-		let canvas = self.doc.collection.canvas;
+		let canvas = self.doc.collection.canvas();
 		let events = self.event_sender.clone();
 		std::thread::Builder::new()
 			.name("program-video-open".into())
@@ -1784,7 +1783,7 @@ impl Program {
 			}));
 			return;
 		}
-		let result = self.render.preview_copy(self.doc.collection.canvas);
+		let result = self.render.preview_copy(self.doc.collection.canvas());
 		match result {
 			Ok((size, pending)) => {
 				let events = self.event_sender.clone();
@@ -1888,7 +1887,7 @@ impl Program {
 					self.render.compositor.transition(
 						&self.doc.collection,
 						Some(scene),
-						self.doc.collection.transition.clone(),
+						self.doc.collection.transition().clone(),
 						kio::clock::now(),
 					)?;
 					self.hear_sources(before, self.scene_sources(Some(scene)));
@@ -1915,22 +1914,22 @@ impl Program {
 					.doc
 					.collection
 					.draft("Panic: mute inputs, hide top layer, cut to blank");
-				for (name, source) in &self.doc.collection.sources {
+				for (name, source) in self.doc.collection.sources() {
 					if matches!(source, Source::Broadcast { .. }) {
-						let audio = self.doc.collection.audio.get(name).cloned().unwrap_or_default();
+						let audio = self.doc.collection.audio().get(name).cloned().unwrap_or_default();
 						if !audio.muted() || audio.heard() {
 							draft.set_audio(name, Some(audio.with_heard(false).with_muted(true)))?;
 						}
 					}
 				}
-				for (index, item) in self.doc.collection.top.iter().enumerate() {
+				for (index, item) in self.doc.collection.top().iter().enumerate() {
 					let mut hidden = item.clone();
 					hidden.visible = false;
 					draft.set_item(&Layer::top(), index, hidden)?;
 				}
 				let show = self.doc.collection.clone();
 				self.commit(draft, None, |name| {
-					matches!(show.sources.get(name), Some(Source::Broadcast { .. }))
+					matches!(show.sources().get(name), Some(Source::Broadcast { .. }))
 				})?;
 				self.render.compositor.cut(&self.doc.collection, None)?;
 				self.sync_sources();
@@ -1964,7 +1963,7 @@ impl Program {
 
 	fn media(&mut self, name: &str, play: bool) -> anyhow::Result<()> {
 		anyhow::ensure!(
-			matches!(self.doc.collection.sources.get(name), Some(Source::Media { .. })),
+			matches!(self.doc.collection.sources().get(name), Some(Source::Media { .. })),
 			"`{name}` is not a media source"
 		);
 		let feed = self
@@ -1990,8 +1989,8 @@ impl Program {
 		let scene = self.render.compositor.program_scene();
 		let before = self.visible_sources();
 		for name in Self::drawn_sources(&next, scene) {
-			if next.sources.get(&name).is_some_and(Source::has_audio)
-				&& (!before.contains(&name) || !self.doc.collection.sources.get(&name).is_some_and(Source::has_audio))
+			if next.sources().get(&name).is_some_and(Source::has_audio)
+				&& (!before.contains(&name) || !self.doc.collection.sources().get(&name).is_some_and(Source::has_audio))
 			{
 				heard.insert(name);
 			}
@@ -2015,9 +2014,9 @@ impl Program {
 		// start an unrelated off-air input under a reused name.
 		let visible = Self::drawn_sources(next, self.render.compositor.program_scene());
 		heard.retain(|name| {
-			next.sources.get(name).is_some_and(Source::has_audio)
+			next.sources().get(name).is_some_and(Source::has_audio)
 				&& (visible.contains(name)
-					|| self.doc.collection.sources.get(name) == next.sources.get(name)
+					|| self.doc.collection.sources().get(name) == next.sources().get(name)
 					|| !self.doc.live_heard.contains(name))
 		});
 	}
@@ -2026,7 +2025,7 @@ impl Program {
 		self.check_guests(&next)?;
 		// Refresh asynchronous recorder completion before applying the resize guard.
 		self.observe_demand();
-		let resized = next.canvas != self.doc.collection.canvas;
+		let resized = next.canvas() != self.doc.collection.canvas();
 		anyhow::ensure!(
 			!resized || self.live_controller.can_resize(),
 			"end the stream before changing the canvas"
@@ -2045,7 +2044,7 @@ impl Program {
 	fn sync_sources(&mut self) {
 		self.render
 			.peak_audio_levels
-			.retain(|name, _| self.doc.collection.sources.contains_key(name));
+			.retain(|name, _| self.doc.collection.sources().contains_key(name));
 		let drivers = self
 			.render
 			.sources
@@ -2060,7 +2059,7 @@ impl Program {
 	}
 
 	fn media_playback(&self, name: &str, feed: &moq_scene::source::Feed) -> Option<PlaybackState> {
-		matches!(self.doc.collection.sources.get(name), Some(Source::Media { .. })).then(|| {
+		matches!(self.doc.collection.sources().get(name), Some(Source::Media { .. })).then(|| {
 			let run = feed.run();
 			PlaybackState {
 				play: run.play,
@@ -2089,7 +2088,7 @@ impl Program {
 
 	fn hear_sources(&mut self, before: BTreeSet<String>, after: BTreeSet<String>) {
 		for name in after.difference(&before) {
-			let Some(source) = self.doc.collection.sources.get(name) else {
+			let Some(source) = self.doc.collection.sources().get(name) else {
 				continue;
 			};
 			if !source.has_audio() {
@@ -2190,7 +2189,6 @@ impl Program {
 
 	fn frame(&mut self, tick: Instant) {
 		let started = kio::clock::now();
-		self.render.compositor.set_layout_revision(self.doc.revision);
 		let shown = self.render.thumbnails.shown(started);
 		self.render.compositor.set_thumbnails(shown.clone());
 		if let Err(err) = self
@@ -2244,7 +2242,7 @@ impl Program {
 			}
 			self.handles
 				.outputs
-				.frame(&mut tick, self.doc.collection.canvas.framerate_value());
+				.frame(&mut tick, self.doc.collection.canvas().framerate_value());
 		}
 		let video_failed = self.handles.video.as_ref().and_then(VideoOutput::failure);
 		let mut encoded = 0u64;
@@ -2317,7 +2315,7 @@ impl Program {
 
 		let mut sources = BTreeMap::new();
 		for (name, feed) in self.render.sources.iter() {
-			let audio = self.doc.collection.audio.get(name);
+			let audio = self.doc.collection.audio().get(name);
 			sources.insert(
 				name.to_owned(),
 				SourceSnapshot {
@@ -2459,32 +2457,42 @@ pub(crate) mod tests {
 
 	pub(crate) fn lifecycle_collection() -> (Collection, SceneId, SceneId) {
 		let mut collection = Collection::new();
-		collection.canvas = Canvas::new(64, 64, collection.canvas.framerate_value()).unwrap();
-		collection.transition = Transition::fade(Duration::from_secs(10)).unwrap();
-		collection.sources.insert(
-			"guest".into(),
-			Source::Broadcast {
-				path: "guest/camera.hang".parse().unwrap(),
-			},
-		);
-		collection.sources.insert(
-			"caller".into(),
-			Source::Broadcast {
-				path: "caller/camera.hang".parse().unwrap(),
-			},
-		);
-		collection.audio.insert("guest".into(), Audio::default());
-		collection.audio.insert("caller".into(), Audio::default());
-		let fill = Rect::fill(&collection.canvas);
+		let mut draft = collection.draft("Set up test");
+		let canvas = Canvas::new(64, 64, collection.canvas().framerate_value()).unwrap();
+		draft.set_canvas(canvas).unwrap();
+		draft
+			.set_transition(Transition::fade(Duration::from_secs(10)).unwrap())
+			.unwrap();
+		draft
+			.set_source(
+				"guest",
+				Some(Source::Broadcast {
+					path: "guest/camera.hang".parse().unwrap(),
+				}),
+			)
+			.unwrap();
+		draft
+			.set_source(
+				"caller",
+				Some(Source::Broadcast {
+					path: "caller/camera.hang".parse().unwrap(),
+				}),
+			)
+			.unwrap();
+		draft.set_audio("guest", Some(Audio::default())).unwrap();
+		draft.set_audio("caller", Some(Audio::default())).unwrap();
+		let fill = Rect::fill(&canvas);
 		let mut first = Scene::new("A");
 		first.items = vec![Item::new("guest", fill)];
 		let mut second = Scene::new("B");
 		second.items = vec![Item::new("caller", fill)];
 		let first_id = first.id();
 		let second_id = second.id();
-		collection.scenes = vec![first, second];
-		collection.top.push(Item::new("guest", fill));
-		collection.validate().unwrap();
+		draft.remove_scene(0).unwrap();
+		draft.insert_scene(0, first).unwrap();
+		draft.insert_scene(1, second).unwrap();
+		draft.insert_item(&Layer::top(), 0, Item::new("guest", fill)).unwrap();
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		(collection, first_id, second_id)
 	}
 
@@ -2516,7 +2524,7 @@ pub(crate) mod tests {
 		engine.take(second).await.unwrap();
 		let snapshot = engine.panic().await.unwrap();
 		assert_eq!(snapshot.show.program_scene, None);
-		assert!(!snapshot.show.collection.top[0].visible);
+		assert!(!snapshot.show.collection.top()[0].visible);
 		let guest = &snapshot.sources["guest"];
 		assert!(!guest.heard);
 		assert!(guest.muted);
@@ -2531,8 +2539,10 @@ pub(crate) mod tests {
 	async fn hear_off_source_is_heard_again_when_retaken() {
 		let gpu = Gpu::new().await.unwrap();
 		let (mut collection, first, second) = lifecycle_collection();
-		collection.top.clear();
-		collection.audio.remove("caller");
+		let mut draft = collection.draft("Clear overlay and caller audio");
+		draft.remove_item(&Layer::top(), 0).unwrap();
+		draft.set_audio("caller", None).unwrap();
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		let engine = Engine::start(Launch::new(gpu, collection)).await.unwrap();
 		engine
 			.dispatch(Command::Edit {
@@ -2567,13 +2577,13 @@ pub(crate) mod tests {
 		let snapshot = engine.cut(Some(second)).await.unwrap();
 		assert!(!snapshot.sources["guest"].heard);
 		assert!(snapshot.sources["caller"].heard);
-		assert!(!snapshot.show.collection.audio["caller"].heard());
+		assert!(!snapshot.show.collection.audio()["caller"].heard());
 		let (_, undone) = engine.undo().await.unwrap();
 		assert!(undone.sources["caller"].heard);
-		assert!(!undone.show.collection.audio.contains_key("caller"));
+		assert!(!undone.show.collection.audio().contains_key("caller"));
 		let (_, redone) = engine.redo().await.unwrap();
 		assert!(redone.sources["caller"].heard);
-		assert_eq!(redone.show.collection.audio["caller"].gain(), 0.5);
+		assert_eq!(redone.show.collection.audio()["caller"].gain(), 0.5);
 		assert!(engine.dispatch(patch(Some(false), None)).await.is_err());
 		let mut samples = engine.subscribe();
 		samples.changed().await.unwrap();
@@ -2595,9 +2605,11 @@ pub(crate) mod tests {
 	async fn take_replace_silence_and_undo_preserve_live_audio() {
 		let gpu = Gpu::new().await.unwrap();
 		let (mut collection, first, second) = lifecycle_collection();
-		let fill = Rect::fill(&collection.canvas);
-		collection.top.clear();
-		collection.scenes[1].items.clear();
+		let fill = Rect::fill(&collection.canvas());
+		let mut draft = collection.draft("Clear overlay and caller");
+		draft.remove_item(&Layer::top(), 0).unwrap();
+		draft.remove_item(&Layer::scene("B"), 0).unwrap();
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		let engine = Engine::start(Launch::new(gpu, collection)).await.unwrap();
 
 		let taken = engine.take(second).await.unwrap();
@@ -2668,7 +2680,7 @@ pub(crate) mod tests {
 	async fn undo_placement_preserves_route_in_another_program_scene() {
 		let gpu = Gpu::new().await.unwrap();
 		let (collection, first, second) = lifecycle_collection();
-		let fill = Rect::fill(&collection.canvas);
+		let fill = Rect::fill(&collection.canvas());
 		let engine = Engine::start(Launch::new(gpu, collection)).await.unwrap();
 
 		engine.take(first).await.unwrap();
@@ -2688,7 +2700,7 @@ pub(crate) mod tests {
 			"the route from scene B must survive undoing scene A"
 		);
 		assert!(
-			!undone.show.collection.scenes[0]
+			!undone.show.collection.scenes()[0]
 				.items
 				.iter()
 				.any(|item| item.source == "caller")

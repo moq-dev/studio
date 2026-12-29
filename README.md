@@ -15,6 +15,11 @@ to RTMP, RTMPS, or WHIP ingests, and record a local fragmented MP4.
 | [`rs/moq-egress`](rs/moq-egress) | Remuxing fan-out from a MoQ broadcast to RTMP, RTMPS, and WHIP |
 | [`js/studio`](js/studio) | Web producer UI (`/`) and browser guest join page (`/join/`) |
 
+In Rust, read a `moq_scene::Collection` with `canvas()`, `transition()`,
+`sources()`, `audio()`, `scenes()`, and `top()`. [Edit the scene graph](doc/scene-file.md#editing-in-rust)
+with a draft and apply the finished edit. `Compositor::render` now detects
+changes automatically. Remove calls to `set_layout_revision`.
+
 ## Quick start
 
 The Nix development shell provides Rust, Bun, and the check tooling.

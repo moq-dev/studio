@@ -142,7 +142,7 @@ impl Program {
 				if !staged.is_empty() {
 					self.doc.history.clear_heard(&staged);
 					self.doc.live_heard.retain(|source| !staged.contains(source));
-					self.doc.dirty |= clear_heard(&mut self.doc.collection, &staged);
+					self.doc.dirty |= clear_heard(&mut self.doc.collection, &staged)?;
 				}
 				self.sync_sources();
 				self.changed();
@@ -184,15 +184,22 @@ impl Program {
 	}
 }
 
-pub(super) fn clear_heard(collection: &mut Arc<Collection>, names: &BTreeSet<String>) -> bool {
-	let mut changed = false;
+pub(super) fn clear_heard(
+	collection: &mut Arc<Collection>,
+	names: &BTreeSet<String>,
+) -> Result<bool, moq_scene::Error> {
+	let mut draft = collection.draft("Reset guest audio");
 	for name in names {
-		if collection.audio.get(name).is_some_and(|a| a.heard()) {
-			Arc::make_mut(collection).audio.get_mut(name).unwrap().set_heard(false);
-			changed = true;
+		if let Some(audio) = collection.audio().get(name).filter(|audio| audio.heard()) {
+			draft.set_audio(name, Some(audio.clone().with_heard(false)))?;
 		}
 	}
-	changed
+	let (next, edit) = draft.into_parts()?;
+	if edit.changes.is_empty() {
+		return Ok(false);
+	}
+	*collection = Arc::new(next);
+	Ok(true)
 }
 
 /// Validate before persisting revocation. The same predicate filters
@@ -205,7 +212,8 @@ fn without_guest(
 ) -> anyhow::Result<(Collection, History)> {
 	let mut draft = collection.draft("Remove guest");
 	room.take_off(&mut draft, name)?;
-	let (next, _) = draft.into_parts()?;
+	let mut next = collection.clone();
+	next.apply(&draft.finish()?)?;
 	let history = history.without_placements(collection, |source| room.belongs_to(source, name))?;
 	Ok((next, history))
 }

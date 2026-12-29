@@ -6,6 +6,33 @@ and share. `moq-studio --scene FILE` validates the file at startup and rejects
 unknown fields, invalid references, invalid geometry, unsupported versions, and
 scene nesting cycles.
 
+## Editing in Rust
+
+`Collection::from_toml` checks the file version and validates the graph.
+Direct Serde deserialization also checks the graph. The same rules apply
+when editing a collection in memory.
+
+```rust
+use moq_scene::{Collection, Error, Scene};
+
+fn add_scene(show: &mut Collection) -> Result<(), Error> {
+    let mut draft = show.draft("Add closing scene");
+    draft.insert_scene(show.scenes().len(), Scene::new("Closing"))?;
+    show.apply(&draft.finish()?)
+}
+```
+
+An edit may temporarily break a reference while moving items or renaming
+scenes. `draft.collection()?` returns an owned snapshot only when the current
+graph is valid. `draft.into_parts()?` returns the validated collection and
+its undoable edit together. A failed `apply` leaves the show unchanged.
+
+Cloning preserves the in-memory version. Edits and loads produce fresh
+versions, even when two shows have equal content. This stamp stays out of
+the file. `Compositor::render` uses it to invalidate cached frames and drop
+deleted scenes from program, off air, and active transitions. Call
+`Compositor::retain` if you need to query those selections before rendering.
+
 ## Running a collection in Rust
 
 After rendering, borrow the program with `compositor.program_frame()`. Pass

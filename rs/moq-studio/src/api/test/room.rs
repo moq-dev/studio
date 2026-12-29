@@ -55,7 +55,11 @@ async fn audio(broadcast: &broadcast::Consumer, bitrate: u64) -> moq_audio::deco
 	assert_eq!(config.codec.to_string(), "opus");
 	let mut options = moq_audio::decode::Options::new();
 	options.output.format = moq_audio::Format::F32;
-	options.start = moq_audio::decode::Start::Latest;
+	// The test pauses these readers while issuing edits and following video.
+	// Read the retained audio in order so a newer group cannot replace part
+	// of the measured window with Opus loss concealment.
+	options.start = moq_audio::decode::Start::Oldest;
+	options.delay.max = None;
 	moq_audio::decode::Consumer::new(broadcast, &config, "audio", options)
 		.await
 		.unwrap()
@@ -180,15 +184,22 @@ async fn room() {
 		.await
 		.unwrap();
 	let mut show = Collection::new();
-	show.canvas = Canvas::new(640, 360, show.canvas.framerate_value()).unwrap();
-	show.sources.insert(
-		"alice".into(),
-		Source::Broadcast {
-			path: "guests/alice/camera.hang".parse().unwrap(),
-		},
-	);
-	show.audio
-		.insert("alice".into(), Audio::default().with_heard(true).with_muted(true));
+	let mut draft = show.draft("Set up test");
+	draft
+		.set_canvas(Canvas::new(640, 360, show.canvas().framerate_value()).unwrap())
+		.unwrap();
+	draft
+		.set_source(
+			"alice",
+			Some(Source::Broadcast {
+				path: "guests/alice/camera.hang".parse().unwrap(),
+			}),
+		)
+		.unwrap();
+	draft
+		.set_audio("alice", Some(Audio::default().with_heard(true).with_muted(true)))
+		.unwrap();
+	show.apply(&draft.finish().unwrap()).unwrap();
 	let mut launch = Launch::new(Gpu::new().await.unwrap(), show);
 	launch.origin = Some(sources.consume());
 	launch.relay = Some(Relay {
@@ -298,13 +309,16 @@ async fn room() {
 	let mut snapshots = engine.subscribe();
 	snapshots
 		.wait_for(|s| {
-			["alice", "bob", "alice screen"]
-				.iter()
-				.all(|name| s.sources[*name].peak > 0.)
+			s.audio_pts.is_some()
+				&& ["alice", "bob", "alice screen"]
+					.iter()
+					.all(|name| s.sources[*name].peak > 0.)
 		})
 		.await
 		.unwrap();
-	let pts = || engine.snapshot().video_pts.unwrap().as_micros().unwrap();
+	// Both returns and the program are stamped from the same mixer blocks.
+	// The most recent video tick can precede an edit by several audio blocks.
+	let pts = || engine.snapshot().audio_pts.unwrap().as_micros().unwrap();
 	let at = pts();
 	tokio::join!(
 		check_mix(&mut on_air, at, [false, true, false]),
@@ -362,7 +376,7 @@ async fn room() {
 		undone += 1;
 	}
 	assert!(undone > 0);
-	assert_eq!(engine.snapshot().show.collection.scenes.len(), 1);
+	assert_eq!(engine.snapshot().show.collection.scenes().len(), 1);
 	// Cancelling an unused invite leaves every pending redo available.
 	invite("charlie").await;
 	api.ok("DELETE", "/guests/charlie", Value::Null).await;
@@ -371,7 +385,7 @@ async fn room() {
 		assert_eq!(state["sources"]["alice"]["heard"], false);
 		assert!(ids(&state["collection"]["top"]).is_empty());
 	}
-	assert_eq!(engine.snapshot().show.collection.scenes.len(), 2);
+	assert_eq!(engine.snapshot().show.collection.scenes().len(), 2);
 	// Drain to closure. Renewals already in flight when the deletion
 	// completed may still arrive, but none may have been issued since.
 	while let Ok(Some(mut group)) = tokens.recv_group().await {
@@ -402,8 +416,15 @@ async fn room() {
 	let state = restarted.snapshot();
 	assert!(state.show.guests["alice"].removed);
 	assert!(!state.sources["alice"].heard);
-	assert!(state.show.collection.top.is_empty());
-	assert!(state.show.collection.scenes.iter().all(|scene| scene.items.is_empty()));
+	assert!(state.show.collection.top().is_empty());
+	assert!(
+		state
+			.show
+			.collection
+			.scenes()
+			.iter()
+			.all(|scene| scene.items.is_empty())
+	);
 	let api = Client::new(&restarted);
 	let invite = api.ok("POST", "/guests/invite", json!({"name":"alice"})).await;
 	assert_eq!(invite["generation"], 1);

@@ -82,14 +82,10 @@ pub struct Compositor {
 	/// Monotone content revision for targets redrawn on the render clock.
 	render_revision: u64,
 	layout_gen: u64,
-	layout_revision: Option<u64>,
-	last_layout_revision: Option<u64>,
-	layout_snapshot: Option<Collection>,
+	last_collection_version: Option<u64>,
 	prepared: HashMap<PreparedKey, effect::Cached>,
 	/// Full-canvas targets used only while a preview or transition is active.
 	transient: Vec<Target>,
-	#[cfg(test)]
-	layout_clones: u64,
 }
 
 /// One picture the show goes out in, as of the last render: its program, its
@@ -309,13 +305,9 @@ impl Compositor {
 			generation: 0,
 			render_revision: 0,
 			layout_gen: 0,
-			layout_revision: None,
-			last_layout_revision: None,
-			layout_snapshot: None,
+			last_collection_version: None,
 			prepared: HashMap::new(),
 			transient: Vec::new(),
-			#[cfg(test)]
-			layout_clones: 0,
 		})
 	}
 
@@ -331,7 +323,7 @@ impl Compositor {
 	/// Fails, changing nothing, if a canvas is invalid or the device cannot
 	/// hold a texture that large.
 	pub fn fit(&mut self, collection: &Collection) -> Result<(), Error> {
-		let program = collection.canvas;
+		let program = collection.canvas();
 		fits(&self.device, program)?;
 		self.view.fit(&self.device, &self.effects, program);
 		// A resize strands targets from the old canvas size, so do not keep
@@ -340,13 +332,6 @@ impl Compositor {
 		self.generation = self.generation.wrapping_add(1);
 		self.prepared.clear();
 		Ok(())
-	}
-
-	/// Tell the compositor that the collection's visual layout has advanced.
-	/// Studio supplies its edit revision so a render does not clone the full
-	/// collection just to discover that nothing changed.
-	pub fn set_layout_revision(&mut self, revision: u64) {
-		self.layout_revision = Some(revision);
 	}
 
 	/// The scene off air under the top layer, as of the last [`render`](Self::render).
@@ -480,7 +465,7 @@ impl Compositor {
 	/// Open `scene` off air. Passing `None` or the scene on program closes
 	/// the stage. A scene absent from `collection` leaves it unchanged.
 	pub fn set_off_air(&mut self, collection: &Collection, scene: Option<SceneId>) -> Result<(), Error> {
-		Self::can_take(collection, scene)?;
+		self.prepare_take(collection, scene)?;
 		let off_air = scene.filter(|scene| self.program_scene != Some(*scene));
 		if self.off_air != off_air {
 			self.off_air = off_air;
@@ -491,7 +476,8 @@ impl Compositor {
 	}
 
 	/// Drop each scene `collection` does not have from off air, program, and a
-	/// transition under way, such as one an edit removed.
+	/// transition under way. [`render`](Self::render) does this automatically
+	/// on a new collection version. Call it sooner to query the updated state.
 	pub fn retain(&mut self, collection: &Collection) {
 		let gone = |scene: &mut SceneId| collection.scene_by_id(*scene).is_none();
 		let program = self.program_scene;
@@ -509,7 +495,7 @@ impl Compositor {
 	/// Refused, changing nothing, unless `scene` can go on program
 	/// in `collection`, as [`Collection::takes`] says.
 	pub fn cut(&mut self, collection: &Collection, scene: Option<SceneId>) -> Result<(), Error> {
-		Self::can_take(collection, scene)?;
+		self.prepare_take(collection, scene)?;
 		self.end_transition();
 		self.program_scene = scene;
 		self.off_air = None;
@@ -526,12 +512,16 @@ impl Compositor {
 		}
 	}
 
-	/// Refuse to take a scene to program that cannot go there.
-	fn can_take(collection: &Collection, scene: Option<SceneId>) -> Result<(), Error> {
-		match scene {
-			Some(scene) => collection.takes(scene),
-			None => Ok(()),
+	/// A selection can come from a different collection between two renders
+	/// of the same one. Reconcile it on the next render in that case too.
+	fn prepare_take(&mut self, collection: &Collection, scene: Option<SceneId>) -> Result<(), Error> {
+		if let Some(scene) = scene {
+			collection.takes(scene)?;
+			if self.last_collection_version != Some(collection.version()) {
+				self.last_collection_version = None;
+			}
 		}
+		Ok(())
 	}
 
 	/// Take `scene` to program by `transition`, starting at `now` and closing the off-air stage.
@@ -547,7 +537,7 @@ impl Compositor {
 		transition: Transition,
 		now: Instant,
 	) -> Result<(), Error> {
-		Self::can_take(collection, scene)?;
+		self.prepare_take(collection, scene)?;
 		let from = std::mem::replace(&mut self.program_scene, scene);
 		self.off_air = None;
 		self.switch = (transition.duration() != Duration::ZERO).then_some(Switch {
@@ -582,25 +572,13 @@ impl Compositor {
 	/// cannot be drawn.
 	pub fn render(&mut self, collection: &Collection, sources: &Sources, now: Instant) -> Result<(), Error> {
 		self.render_revision = self.render_revision.wrapping_add(1);
-		if collection.canvas.size() != self.view.program.canvas.size() {
+		if collection.canvas().size() != self.view.program.canvas.size() {
 			return Err(Error::Invalid("the canvas changed since the compositor was fit".into()));
 		}
-		let layout_changed = match self.layout_revision {
-			Some(revision) => self.last_layout_revision != Some(revision),
-			None => self.layout_snapshot.as_ref().is_none_or(|before| before != collection),
-		};
-		if layout_changed {
-			if self.layout_revision.is_none() {
-				#[cfg(test)]
-				{
-					self.layout_clones += 1;
-				}
-				self.layout_snapshot = Some(collection.clone());
-			}
-			self.last_layout_revision = self.layout_revision;
+		if self.last_collection_version != Some(collection.version()) {
 			self.layout_gen = self.layout_gen.wrapping_add(1);
-			self.generation = self.generation.wrapping_add(1);
-			self.prepared.clear();
+			self.retain(collection);
+			self.last_collection_version = Some(collection.version());
 		}
 
 		let was_transitioning = self.switch.is_some();
@@ -692,9 +670,9 @@ impl Compositor {
 				return false;
 			}
 			let item = collection
-				.top
+				.top()
 				.iter()
-				.chain(collection.scenes.iter().flat_map(|scene| scene.items.iter()))
+				.chain(collection.scenes().iter().flat_map(|scene| scene.items.iter()))
 				.find(|item| item.id() == key.item);
 			item.and_then(|item| self.layers.get(&item.source))
 				.is_some_and(|layer| layer.content_gen == key.source_gen)
@@ -708,12 +686,12 @@ impl Compositor {
 		let mut changed = HashSet::new();
 		self.layers.retain(|name, layer| {
 			collection
-				.sources
+				.sources()
 				.get(name)
 				.is_some_and(|source| source == &layer.source)
 		});
 
-		for (name, source) in &collection.sources {
+		for (name, source) in collection.sources() {
 			let Some(feed) = sources.get(name).filter(|feed| feed.source() == source) else {
 				continue;
 			};
@@ -883,7 +861,7 @@ impl Compositor {
 			Thumbnail::Scene(scene) => *scene,
 			Thumbnail::Source(source) => {
 				return collection
-					.sources
+					.sources()
 					.get_key_value(source)
 					.map_or(Shows::Nothing, |(source, _)| Shows::Source(source));
 			}
@@ -973,7 +951,7 @@ impl Compositor {
 				Thumbnail::Source(name) => {
 					if let Some(scene) = collection.nested(name).and_then(|name| collection.scene_id(name)) {
 						self.add_sources(collection, [scene], false, &mut shown);
-					} else if let Some((name, _)) = collection.sources.get_key_value(name) {
+					} else if let Some((name, _)) = collection.sources().get_key_value(name) {
 						shown.insert(name.as_str());
 					}
 				}
@@ -1015,7 +993,7 @@ impl Compositor {
 			.chain(with_top.then_some(LayerId::Top))
 			.collect();
 		for item in collection.drawn(roots.iter().copied()) {
-			if let Some((name, _)) = collection.sources.get_key_value(&item.source) {
+			if let Some((name, _)) = collection.sources().get_key_value(&item.source) {
 				shown.insert(name.as_str());
 			}
 		}
@@ -1812,32 +1790,34 @@ mod tests {
 	/// the canvas, blue over its top-right quarter) and "blue" (blue filling it).
 	fn collection() -> Collection {
 		let mut collection = Collection::new();
-		collection.canvas = Canvas::new(8, 8, 30).unwrap();
-		collection
-			.sources
-			.insert("red".into(), Source::Color { color: Rgba(RED) });
-		collection
-			.sources
-			.insert("blue".into(), Source::Color { color: Rgba(BLUE) });
+		let mut draft = collection.draft("Set up test");
+		let canvas = Canvas::new(8, 8, 30).unwrap();
+		draft.set_canvas(canvas).unwrap();
+		draft
+			.set_source("red", Some(Source::Color { color: Rgba(RED) }))
+			.unwrap();
+		draft
+			.set_source("blue", Some(Source::Color { color: Rgba(BLUE) }))
+			.unwrap();
 		let item = Item::new;
-		let fill = Rect::fill(&collection.canvas);
+		let fill = Rect::fill(&canvas);
 		let corner = Rect {
 			x: 4.0,
 			y: 0.0,
 			width: 4.0,
 			height: 4.0,
 		};
-		collection.scenes = vec![
-			Scene {
-				items: vec![item("red", fill), item("blue", corner)],
-				..Scene::new("red")
-			},
-			Scene {
-				items: vec![item("blue", fill)],
-				..Scene::new("blue")
-			},
-		];
-		collection.validate().unwrap();
+		draft.remove_scene(0).unwrap();
+		draft.push_scene(Scene {
+			items: vec![item("red", fill), item("blue", corner)],
+			..Scene::new("red")
+		});
+		draft.push_scene(Scene {
+			items: vec![item("blue", fill)],
+			..Scene::new("blue")
+		});
+		collection.apply(&draft.finish().unwrap()).unwrap();
+
 		collection
 	}
 
@@ -1894,7 +1874,7 @@ mod tests {
 			let drivers = sources.sync(&collection);
 			start(&sources, drivers).await;
 			Self {
-				compositor: Compositor::new(&device, &queue, collection.canvas).unwrap(),
+				compositor: Compositor::new(&device, &queue, collection.canvas()).unwrap(),
 				device,
 				queue,
 				collection,
@@ -1998,7 +1978,7 @@ mod tests {
 			assert_eq!(pixel(&program, 6, 6), RED);
 			assert!(studio.compositor.off_air().is_none(), "taking the scene closes off air");
 
-			studio.collection.scenes[0].items[1].visible = false;
+			studio.collection.edit_item(0, 1, |item| item.visible = false);
 			studio.render(Instant::now());
 			assert_eq!(pixel(&studio.program(), 6, 1), RED);
 		})
@@ -2012,10 +1992,12 @@ mod tests {
 	async fn a_shape_cuts_the_corners() {
 		local(async {
 			let mut collection = collection();
-			let blue = &mut collection.scenes[0].items[1];
-			blue.rect = Rect::fill(&collection.canvas);
-			blue.shape.corners = [0.5; 4];
-			collection.validate().unwrap();
+			let fill = Rect::fill(&collection.canvas());
+			collection.edit_item(0, 1, |blue| {
+				blue.rect = fill;
+				blue.shape.corners = [0.5; 4];
+			});
+
 			let mut studio = Studio::new(collection).await;
 			studio.off_air_scene("red");
 			studio.cut();
@@ -2027,7 +2009,7 @@ mod tests {
 			assert_eq!(pixel(&program, 4, 4), BLUE);
 			assert_eq!(pixel(&program, 4, 1), BLUE);
 
-			studio.collection.scenes[0].items[1].shape.border = 2.0;
+			studio.collection.edit_item(0, 1, |item| item.shape.border = 2.0);
 			studio.render(Instant::now());
 			let program = studio.program();
 			assert_eq!(pixel(&program, 4, 1), [255; 4], "the border is inside the outline");
@@ -2043,13 +2025,15 @@ mod tests {
 	async fn alpha_blends_over_black() {
 		local(async {
 			let mut collection = collection();
-			collection.sources.insert(
-				"red".into(),
+			collection.put_source(
+				"red",
 				Source::Color {
 					color: Rgba([255, 0, 0, 128]),
 				},
 			);
-			collection.scenes[0].items.truncate(1);
+			let mut draft = collection.draft("Remove blue overlay");
+			draft.remove_item(&crate::Layer::scene("red"), 1).unwrap();
+			collection.apply(&draft.finish().unwrap()).unwrap();
 			let mut studio = Studio::new(collection).await;
 			studio.off_air_scene("red");
 			studio.cut();
@@ -2102,14 +2086,18 @@ mod tests {
 	async fn two_layers_share_a_picture_but_apply_their_own_filters() {
 		local(async {
 			let mut collection = collection();
-			collection.scenes[0].items.push(Item {
-				filters: vec![
-					Filter::raw(crate::FilterKind::Opacity { amount: 0.5 }),
-					Filter::raw(crate::FilterKind::Opacity { amount: 0.5 }),
-				],
-				..Item::new("blue", CORNER)
-			});
-			collection.validate().unwrap();
+			let mut draft = collection.draft("Set up test");
+			draft.push_item(
+				0,
+				Item {
+					filters: vec![
+						Filter::raw(crate::FilterKind::Opacity { amount: 0.5 }),
+						Filter::raw(crate::FilterKind::Opacity { amount: 0.5 }),
+					],
+					..Item::new("blue", CORNER)
+				},
+			);
+			collection.apply(&draft.finish().unwrap()).unwrap();
 
 			let mut studio = Studio::new(collection).await;
 			studio.off_air_scene("red");
@@ -2130,7 +2118,11 @@ mod tests {
 	async fn the_top_layer_stays_over_a_fade() {
 		local(async {
 			let mut collection = collection();
-			collection.top.push(Item::new("blue", CORNER));
+			let mut draft = collection.draft("Set up test");
+			draft
+				.insert_item(&crate::Layer::top(), 0, Item::new("blue", CORNER))
+				.unwrap();
+			collection.apply(&draft.finish().unwrap()).unwrap();
 			let mut studio = Studio::new(collection).await;
 			let start = Instant::now();
 			studio.off_air_scene("red");
@@ -2145,7 +2137,9 @@ mod tests {
 			let actual = pixel(&program, 1, 1);
 			assert!(near(actual, [128, 0, 127, 255]), "{actual:?}");
 			assert_eq!(pixel(&program, 1, 6), BLUE, "the top layer does not fade");
-			studio.collection.scenes[1].items.clear();
+			let mut draft = studio.collection.draft("Clear blue");
+			draft.replace_items(1, Vec::new());
+			studio.collection.apply(&draft.finish().unwrap()).unwrap();
 			studio.render(start.saturating_add(Duration::from_millis(600)));
 		})
 		.await;
@@ -2214,7 +2208,9 @@ mod tests {
 			let staged = studio.read(&preview);
 			assert_eq!(pixel(&staged, 1, 1), BLUE, "opening off air draws its stage");
 			studio.cut();
-			studio.collection.scenes[1].items.clear();
+			let mut draft = studio.collection.draft("Clear blue");
+			draft.replace_items(1, Vec::new());
+			studio.collection.apply(&draft.finish().unwrap()).unwrap();
 			studio.render(Instant::now());
 			assert_eq!(studio.read(&preview), staged, "taking the stage stops its redraw");
 			assert!(
@@ -2232,9 +2228,7 @@ mod tests {
 	async fn off_air_sources_skip_gpu_pulls() {
 		local(async {
 			let mut collection = collection();
-			collection
-				.sources
-				.insert("unused".into(), Source::Color { color: Rgba(GREEN) });
+			collection.put_source("unused", Source::Color { color: Rgba(GREEN) });
 			let mut studio = Studio::new(collection).await;
 			studio.off_air_scene("red");
 			studio.cut();
@@ -2259,29 +2253,80 @@ mod tests {
 	async fn unchanged_frames_skip_effect_and_target_passes() {
 		local(async {
 			let mut collection = collection();
-			collection.scenes[0].items[0]
-				.filters
-				.push(Filter::raw(crate::FilterKind::Blur { radius: 2.0 }));
-			collection.validate().unwrap();
+			collection.edit_item(0, 0, |item| {
+				item.filters.push(Filter::raw(crate::FilterKind::Blur { radius: 2.0 }))
+			});
+
 			let mut studio = Studio::new(collection).await;
 			studio.off_air_scene("red");
 			studio.cut();
 			let thumbnail = Thumbnail::Scene(studio.scene("blue"));
 			let detail = Detail {
-				rate: studio.collection.canvas.framerate_value(),
+				rate: studio.collection.canvas().framerate_value(),
 				..Detail::default()
 			};
 			studio.compositor.set_thumbnails([(thumbnail.clone(), detail)]);
 			studio.render(Instant::now());
 			assert!(studio.compositor.effects.ran.0 > 0, "the first render drew passes");
 
+			let revision = studio.compositor.program_frame().revision();
+			let generation = studio.compositor.generation();
+			let clone = studio.collection.clone();
 			studio.compositor.set_thumbnails([(thumbnail, detail)]);
-			studio.render(Instant::now());
+			studio
+				.compositor
+				.render(&clone, &studio.sources, Instant::now())
+				.unwrap();
+			assert_eq!(studio.compositor.program_frame().revision(), revision);
+			assert_eq!(studio.compositor.generation(), generation);
 			assert_eq!(
 				studio.compositor.effects.ran,
 				(0, 0),
 				"the unchanged render was skipped"
 			);
+		})
+		.await;
+	}
+
+	/// Branches of one show can have the same number of edits. Reloading
+	/// the same content also gives it new scene identities.
+	#[tokio::test]
+	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	async fn render_follows_the_collection_across_edits_and_reloads() {
+		local(async {
+			let mut studio = Studio::new(collection()).await;
+			studio.off_air_scene("red");
+			studio.cut();
+			studio.render(Instant::now());
+			assert_eq!(pixel(&studio.program(), 6, 1), BLUE);
+			let mut other = studio.collection.clone();
+			studio.collection.edit_item(0, 1, |item| item.visible = false);
+			studio.render(Instant::now());
+			assert_eq!(pixel(&studio.program(), 6, 1), RED);
+			other.edit_item(0, 0, |item| item.visible = false);
+			studio.collection = other;
+			studio.render(Instant::now());
+			assert_eq!(pixel(&studio.program(), 6, 1), BLUE);
+
+			studio.off_air_scene("blue");
+			studio.render(Instant::now());
+			let reloaded = Collection::from_toml(&studio.collection.to_toml().unwrap()).unwrap();
+			assert_eq!(reloaded, studio.collection);
+			let previous = std::mem::replace(&mut studio.collection, reloaded);
+			studio.render(Instant::now());
+			assert_eq!(studio.compositor.off_air(), None);
+			assert_eq!(studio.compositor.program_scene(), None);
+			assert!(studio.compositor.preview().is_none());
+			assert_eq!(pixel(&studio.program(), 6, 1), BLACK);
+
+			studio.compositor.cut(&previous, previous.scene_id("red")).unwrap();
+			studio
+				.compositor
+				.set_off_air(&previous, previous.scene_id("blue"))
+				.unwrap();
+			studio.render(Instant::now());
+			assert_eq!(studio.compositor.off_air(), None);
+			assert_eq!(studio.compositor.program_scene(), None);
 		})
 		.await;
 	}
@@ -2295,21 +2340,28 @@ mod tests {
 	async fn a_slide_pushes_and_a_wipe_uncovers() {
 		local(async {
 			let mut collection = collection();
-			collection.sources.insert(
-				"green".into(),
-				Source::Color {
-					color: Rgba([0, 255, 0, 255]),
-				},
+			let mut draft = collection.draft("Set up test");
+			draft
+				.set_source(
+					"green",
+					Some(Source::Color {
+						color: Rgba([0, 255, 0, 255]),
+					}),
+				)
+				.unwrap();
+			draft.replace_items(
+				1,
+				vec![Item::new(
+					"green",
+					Rect {
+						x: 0.0,
+						y: 0.0,
+						width: 4.0,
+						height: 8.0,
+					},
+				)],
 			);
-			collection.scenes[1].items = vec![Item::new(
-				"green",
-				Rect {
-					x: 0.0,
-					y: 0.0,
-					width: 4.0,
-					height: 8.0,
-				},
-			)];
+			collection.apply(&draft.finish().unwrap()).unwrap();
 			let mut studio = Studio::new(collection).await;
 			let duration = Duration::from_secs(1);
 			for (transition, expected) in [
@@ -2355,8 +2407,8 @@ mod tests {
 			assert_eq!(pixel(&studio.program(), 1, 1), BLUE);
 
 			// An offline broadcast has no picture yet, so it draws nothing.
-			studio.collection.sources.insert(
-				"blue".into(),
+			studio.collection.put_source(
+				"blue",
 				Source::Broadcast {
 					path: "room/offline".parse().unwrap(),
 				},
@@ -2366,8 +2418,9 @@ mod tests {
 			studio.render(Instant::now());
 			assert_eq!(pixel(&studio.program(), 1, 1), BLACK);
 
-			studio.collection.sources.remove("blue");
-			studio.collection.scenes.clear();
+			let mut draft = studio.collection.draft("Remove blue");
+			draft.remove_source("blue").unwrap();
+			studio.collection.apply(&draft.finish().unwrap()).unwrap();
 			studio.render(Instant::now());
 			assert_eq!(pixel(&studio.program(), 1, 1), BLACK);
 		})
@@ -2386,8 +2439,8 @@ mod tests {
 			image::RgbaImage::new(limit + 1, 1)
 				.save(studio._dir.path().join("wide.png"))
 				.unwrap();
-			collection.sources.insert(
-				"red".into(),
+			collection.put_source(
+				"red",
 				Source::Image {
 					path: "wide.png".into(),
 				},
@@ -2417,8 +2470,10 @@ mod tests {
 	/// Scene "red" as `items` alone, over black.
 	fn showing(items: Vec<Item>) -> Collection {
 		let mut collection = collection();
-		collection.scenes[0].items = items;
-		collection.validate().unwrap();
+		let mut draft = collection.draft("Set up test");
+		draft.replace_items(0, items);
+		collection.apply(&draft.finish().unwrap()).unwrap();
+
 		collection
 	}
 
@@ -2475,16 +2530,23 @@ mod tests {
 		local(async {
 			for (filters, expected) in cases {
 				let mut collection = collection();
-				collection.sources.insert(
-					"tan".into(),
-					Source::Color {
-						color: Rgba([200, 100, 50, 255]),
-					},
+				let mut draft = collection.draft("Set up test");
+				draft
+					.set_source(
+						"tan",
+						Some(Source::Color {
+							color: Rgba([200, 100, 50, 255]),
+						}),
+					)
+					.unwrap();
+				draft.replace_items(
+					0,
+					vec![Item {
+						filters: filters.clone(),
+						..Item::new("tan", Rect::fill(&collection.canvas()))
+					}],
 				);
-				collection.scenes[0].items = vec![Item {
-					filters: filters.clone(),
-					..Item::new("tan", Rect::fill(&collection.canvas))
-				}];
+				collection.apply(&draft.finish().unwrap()).unwrap();
 				let program = drawn(collection, tempfile::tempdir().unwrap()).await;
 				let actual = pixel(&program, 3, 3);
 				assert!(near(actual, rgb(expected)), "{filters:?}: {actual:?}");
@@ -2504,20 +2566,25 @@ mod tests {
 				.save(dir.path().join("halves.png"))
 				.unwrap();
 			let mut collection = collection();
-			collection.sources.insert(
-				"halves".into(),
+			collection.put_source(
+				"halves",
 				Source::Image {
 					path: "halves.png".into(),
 				},
 			);
-			let fill = Rect::fill(&collection.canvas);
-			collection.scenes[0].items = vec![Item {
-				crop: crate::Crop {
-					left: 0.5,
-					..Default::default()
-				},
-				..Item::new("halves", fill)
-			}];
+			let fill = Rect::fill(&collection.canvas());
+			let mut draft = collection.draft("Set up test");
+			draft.replace_items(
+				0,
+				vec![Item {
+					crop: crate::Crop {
+						left: 0.5,
+						..Default::default()
+					},
+					..Item::new("halves", fill)
+				}],
+			);
+			collection.apply(&draft.finish().unwrap()).unwrap();
 			let program = drawn(collection, dir).await;
 			assert_eq!(pixel(&program, 3, 4), BLUE);
 		})
@@ -2568,11 +2635,17 @@ mod tests {
 	async fn a_wide_blur_matches_the_gaussian() {
 		local(async {
 			let mut collection = collection();
-			collection.canvas = Canvas::new(64, 64, 30).unwrap();
-			collection.scenes[0].items = vec![Item {
-				filters: vec![Filter::raw(crate::FilterKind::Blur { radius: 10.0 })],
-				..Item::new("blue", Rect::fill(&collection.canvas))
-			}];
+			let mut draft = collection.draft("Set up test");
+			let canvas = Canvas::new(64, 64, 30).unwrap();
+			draft.set_canvas(canvas).unwrap();
+			draft.replace_items(
+				0,
+				vec![Item {
+					filters: vec![Filter::raw(crate::FilterKind::Blur { radius: 10.0 })],
+					..Item::new("blue", Rect::fill(&canvas))
+				}],
+			);
+			collection.apply(&draft.finish().unwrap()).unwrap();
 			let program = drawn(collection, tempfile::tempdir().unwrap()).await;
 			let at = |x: usize, y: usize| program[(y * 64 + x) * 4 + 2];
 			// The share of a Gaussian of deviation 10, centered half a pixel
@@ -2630,9 +2703,7 @@ mod tests {
 		local(async {
 			let mut collection = collection();
 			let green = Rgba([0, 255, 0, 255]);
-			collection
-				.sources
-				.insert("green".into(), Source::Color { color: green });
+			collection.put_source("green", Source::Color { color: green });
 			let chroma = Filter::raw(crate::FilterKind::ChromaKey {
 				color: green,
 				similarity: 0.4,
@@ -2650,11 +2721,16 @@ mod tests {
 				filters: vec![filter.clone()],
 				..Item::new(source, rect)
 			};
-			collection.scenes[0].items = vec![
-				Item::new("red", Rect::fill(&collection.canvas)),
-				keyed("green", left, &chroma),
-				keyed("blue", right, &chroma),
-			];
+			let mut draft = collection.draft("Set up test");
+			draft.replace_items(
+				0,
+				vec![
+					Item::new("red", Rect::fill(&collection.canvas())),
+					keyed("green", left, &chroma),
+					keyed("blue", right, &chroma),
+				],
+			);
+			collection.apply(&draft.finish().unwrap()).unwrap();
 			let program = drawn(collection, tempfile::tempdir().unwrap()).await;
 			assert_eq!(pixel(&program, 1, 6), RED, "green is keyed out");
 			assert_eq!(pixel(&program, 6, 6), BLUE, "blue is kept");
@@ -2675,8 +2751,8 @@ mod tests {
 				.save(dir.path().join("logo.png"))
 				.unwrap();
 			let mut collection = collection();
-			collection.sources.insert(
-				"logo".into(),
+			collection.put_source(
+				"logo",
 				Source::Image {
 					path: "logo.png".into(),
 				},
@@ -2692,7 +2768,9 @@ mod tests {
 					},
 				)
 			};
-			collection.scenes[0].items = vec![row("logo", 0.0)];
+			let mut draft = collection.draft("Set up test");
+			draft.replace_items(0, vec![row("logo", 0.0)]);
+			collection.apply(&draft.finish().unwrap()).unwrap();
 			let program = drawn(collection, dir).await;
 
 			for x in 0..8 {
@@ -2716,8 +2794,8 @@ mod tests {
 	async fn a_resize_draws_the_new_canvas() {
 		local(async {
 			let mut collection = collection();
-			collection.sources.insert(
-				"tint".into(),
+			collection.put_source(
+				"tint",
 				Source::Color {
 					color: Rgba([0, 0, 255, 255]),
 				},
@@ -2730,21 +2808,28 @@ mod tests {
 
 			let wide = Canvas::new(
 				16,
-				studio.collection.canvas.height(),
-				studio.collection.canvas.framerate_value(),
+				studio.collection.canvas().height(),
+				studio.collection.canvas().framerate_value(),
 			)
 			.unwrap();
-			studio.collection.canvas = wide;
+			let mut draft = studio.collection.draft("Set up test");
+			draft.set_canvas(wide).unwrap();
+			studio.collection.apply(&draft.finish().unwrap()).unwrap();
 			studio.compositor.fit(&studio.collection).unwrap();
 			assert_ne!(studio.compositor.program_frame().texture(), &old, "a new texture");
 			let fill = Rect::fill(&wide);
-			studio.collection.scenes[0].items = vec![
-				Item::new("red", Rect { width: 8.0, ..fill }),
-				Item {
-					filters: vec![Filter::raw(crate::FilterKind::Blur { radius: 1.0 })],
-					..Item::new("tint", fill)
-				},
-			];
+			let mut draft = studio.collection.draft("Set up test");
+			draft.replace_items(
+				0,
+				vec![
+					Item::new("red", Rect { width: 8.0, ..fill }),
+					Item {
+						filters: vec![Filter::raw(crate::FilterKind::Blur { radius: 1.0 })],
+						..Item::new("tint", fill)
+					},
+				],
+			);
+			studio.collection.apply(&draft.finish().unwrap()).unwrap();
 			studio.render(Instant::now());
 			let program = studio.program();
 			assert_eq!(program.len(), 16 * 8 * 4);
@@ -2759,7 +2844,9 @@ mod tests {
 			let huge = Canvas::new(limit + 2, wide.height(), wide.framerate_value()).unwrap();
 			let refused = |canvas: Canvas| {
 				let mut collection = studio.collection.clone();
-				collection.canvas = canvas;
+				let mut draft = collection.draft("Set up test");
+				draft.set_canvas(canvas).unwrap();
+				collection.apply(&draft.finish().unwrap()).unwrap();
 				collection
 			};
 			assert!(matches!(studio.compositor.fit(&refused(huge)), Err(Error::Invalid(_))));
@@ -2767,7 +2854,11 @@ mod tests {
 
 			// A canvas grown without a fit is refused.
 			let mut grown = studio.collection.clone();
-			grown.canvas = Canvas::new(32, wide.height(), wide.framerate_value()).unwrap();
+			let mut draft = grown.draft("Set up test");
+			draft
+				.set_canvas(Canvas::new(32, wide.height(), wide.framerate_value()).unwrap())
+				.unwrap();
+			grown.apply(&draft.finish().unwrap()).unwrap();
 			let render = studio.compositor.render(&grown, &studio.sources, Instant::now());
 			assert!(matches!(render, Err(Error::Invalid(_))));
 		})
@@ -2809,13 +2900,18 @@ mod tests {
 			// A scene the collection no longer has, as a reload can leave, is
 			// dropped, though another now has its name.
 			studio.compositor.set_off_air(&studio.collection, Some(red)).unwrap();
-			studio.collection.scenes.remove(0);
-			studio.collection.scenes[0].name = "red".into();
-			studio.compositor.retain(&studio.collection);
+			let mut draft = studio.collection.draft("Remove the outgoing scene and reuse its name");
+			draft.remove_scene(0).unwrap();
+			draft.rename_scene(0, "red").unwrap();
+			studio.collection.apply(&draft.finish().unwrap()).unwrap();
+			studio.render(start.saturating_add(Duration::from_millis(600)));
 			assert_eq!(studio.compositor.off_air(), None);
 			assert_eq!(studio.compositor.on_air().collect::<Vec<_>>(), [blue]);
-			studio.collection.scenes[0] = Scene::new("red");
-			studio.compositor.retain(&studio.collection);
+			let mut draft = studio.collection.draft("Replace the program scene");
+			draft.remove_scene(0).unwrap();
+			draft.push_scene(Scene::new("red"));
+			studio.collection.apply(&draft.finish().unwrap()).unwrap();
+			studio.render(start.saturating_add(Duration::from_millis(700)));
 			assert_eq!(studio.compositor.off_air(), None);
 			assert_eq!(studio.compositor.program_scene(), None);
 		})
@@ -2837,13 +2933,15 @@ mod tests {
 				})
 			};
 			let mut collection = collection();
-			collection.sources.insert("title".into(), text(GREEN));
+			collection.put_source("title", text(GREEN));
 			let left = Rect {
 				width: 4.0,
-				..Rect::fill(&collection.canvas)
+				..Rect::fill(&collection.canvas())
 			};
-			let fill = Rect::fill(&collection.canvas);
-			collection.scenes[0].items = vec![Item::new("red", fill), Item::new("title", left)];
+			let fill = Rect::fill(&collection.canvas());
+			let mut draft = collection.draft("Set up test");
+			draft.replace_items(0, vec![Item::new("red", fill), Item::new("title", left)]);
+			collection.apply(&draft.finish().unwrap()).unwrap();
 			let mut studio = Studio::new(collection).await;
 			studio.off_air_scene("red");
 			studio.cut();
@@ -2851,7 +2949,7 @@ mod tests {
 			assert_eq!(pixel(&studio.program(), 1, 1), GREEN);
 			assert_eq!(pixel(&studio.program(), 6, 1), RED);
 
-			studio.collection.sources.insert("title".into(), text(BLUE));
+			studio.collection.put_source("title", text(BLUE));
 			// Its driver need not run first.
 			let _drivers = studio.sources.sync(&studio.collection);
 			studio.render(Instant::now());
@@ -2864,15 +2962,17 @@ mod tests {
 	/// after it with ` scene`, and `scene` added showing `items`.
 	fn nesting(items: Vec<Item>) -> Collection {
 		let mut collection = collection();
+		let mut draft = collection.draft("Set up nested scenes");
 		for scene in ["red", "blue"] {
 			let source = Source::Scene { scene: scene.into() };
-			collection.sources.insert(format!("{scene} scene"), source);
+			draft.set_source(&format!("{scene} scene"), Some(source)).unwrap();
 		}
-		collection.scenes.push(Scene {
+		draft.push_scene(Scene {
 			items,
 			..Scene::new("scene")
 		});
-		collection.validate().unwrap();
+		collection.apply(&draft.finish().unwrap()).unwrap();
+
 		collection
 	}
 
@@ -2883,7 +2983,7 @@ mod tests {
 	#[ignore = "needs a Vulkan device; run by just render-sw"]
 	async fn a_scene_source_draws_its_scene() {
 		local(async {
-			let fill = Rect::fill(&collection().canvas);
+			let fill = Rect::fill(&collection().canvas());
 			let mut collection = nesting(vec![
 				Item::new("blue", fill),
 				// The red scene, red with blue over its top-right quarter.
@@ -2896,17 +2996,19 @@ mod tests {
 				Item::new("red scene", Rect { y: 0.0, ..CORNER }),
 			]);
 			// Blue over the top-right quarter alone, transparent elsewhere.
-			collection.scenes.push(Scene {
+			let mut draft = collection.draft("Set up test");
+			draft.push_scene(Scene {
 				items: vec![Item {
 					id: Id::fresh(),
-					..collection.scenes[0].items[1].clone()
+					..collection.scenes()[0].items[1].clone()
 				}],
 				..Scene::new("corner")
 			});
 			let corner = Source::Scene { scene: "corner".into() };
-			collection.sources.insert("corner scene".into(), corner);
-			collection.scenes[1].items = vec![Item::new("red", fill), Item::new("corner scene", fill)];
-			collection.validate().unwrap();
+			draft.set_source("corner scene", Some(corner)).unwrap();
+			draft.replace_items(1, vec![Item::new("red", fill), Item::new("corner scene", fill)]);
+			collection.apply(&draft.finish().unwrap()).unwrap();
+
 			let mut studio = Studio::new(collection).await;
 
 			studio.off_air_scene("scene");
@@ -2940,7 +3042,7 @@ mod tests {
 	#[ignore = "needs a Vulkan device; run by just render-sw"]
 	async fn a_blur_reads_the_nested_scene_drawn_now() {
 		local(async {
-			let fill = Rect::fill(&collection().canvas);
+			let fill = Rect::fill(&collection().canvas());
 			let blurred = Item {
 				filters: vec![Filter::raw(crate::FilterKind::Blur { radius: 0.5 })],
 				..Item::new("blue scene", fill)
@@ -2965,7 +3067,10 @@ mod tests {
 	/// right half.
 	fn wide() -> Collection {
 		let mut collection = collection();
-		collection.canvas = Canvas::new(512, 256, collection.canvas.framerate_value()).unwrap();
+		let mut draft = collection.draft("Set up test");
+		draft
+			.set_canvas(Canvas::new(512, 256, collection.canvas().framerate_value()).unwrap())
+			.unwrap();
 		let right = Rect {
 			x: 256.0,
 			y: 0.0,
@@ -2978,11 +3083,12 @@ mod tests {
 			width: 512.0,
 			height: 256.0,
 		};
-		collection.scenes.push(Scene {
+		draft.push_scene(Scene {
 			items: vec![Item::new("red", fill), Item::new("blue", right)],
 			..Scene::new("wide")
 		});
-		collection.validate().unwrap();
+		collection.apply(&draft.finish().unwrap()).unwrap();
+
 		collection
 	}
 
@@ -3026,7 +3132,7 @@ mod tests {
 	async fn thumbnails_redraw_a_few_times_a_second_on_renders_of_their_own() {
 		local(async {
 			let mut studio = Studio::new(collection()).await;
-			let period = (studio.collection.canvas.framerate_value() / Detail::default().rate) as usize;
+			let period = (studio.collection.canvas().framerate_value() / Detail::default().rate) as usize;
 			assert!(period > 2, "a period long enough to tell the renders apart");
 			let (first, second) = (
 				Thumbnail::Scene(studio.scene("blue")),
@@ -3047,12 +3153,13 @@ mod tests {
 			// render, a period apart from its last.
 			studio
 				.collection
-				.sources
-				.insert("green".into(), Source::Color { color: Rgba(GREEN) });
-			let fill = Rect::fill(&studio.collection.canvas);
-			for scene in &mut studio.collection.scenes {
-				scene.items = vec![Item::new("green", fill)];
+				.put_source("green", Source::Color { color: Rgba(GREEN) });
+			let fill = Rect::fill(&studio.collection.canvas());
+			let mut draft = studio.collection.draft("Make all scenes green");
+			for index in 0..studio.collection.scenes().len() {
+				draft.replace_items(index, vec![Item::new("green", fill)]);
 			}
+			studio.collection.apply(&draft.finish().unwrap()).unwrap();
 			let drivers = studio.sources.sync(&studio.collection);
 			start(&studio.sources, drivers).await;
 			let mut redrawn = Vec::new();
@@ -3087,8 +3194,12 @@ mod tests {
 				width: 4.0,
 				height: 4.0,
 			};
-			collection.top.push(Item::new("blue", corner));
-			collection.validate().unwrap();
+			let mut draft = collection.draft("Set up test");
+			draft
+				.insert_item(&crate::Layer::top(), 0, Item::new("blue", corner))
+				.unwrap();
+			collection.apply(&draft.finish().unwrap()).unwrap();
+
 			let mut studio = Studio::new(collection).await;
 			studio.off_air_scene("red");
 			studio.cut();
@@ -3123,8 +3234,12 @@ mod tests {
 				width: 4.0,
 				height: 4.0,
 			};
-			collection.top.push(Item::new("red", corner));
-			collection.validate().unwrap();
+			let mut draft = collection.draft("Set up test");
+			draft
+				.insert_item(&crate::Layer::top(), 0, Item::new("red", corner))
+				.unwrap();
+			collection.apply(&draft.finish().unwrap()).unwrap();
+
 			let mut studio = Studio::new(collection).await;
 			studio.off_air_scene("red");
 			studio.cut();
@@ -3195,7 +3310,7 @@ mod tests {
 				Thumbnail::Scene(studio.scene("blue")),
 				Thumbnail::Scene(studio.scene("red")),
 			);
-			let rate = studio.collection.canvas.framerate_value();
+			let rate = studio.collection.canvas().framerate_value();
 			studio.compositor.set_thumbnails([
 				(
 					live.clone(),
@@ -3213,12 +3328,13 @@ mod tests {
 			};
 			studio
 				.collection
-				.sources
-				.insert("green".into(), Source::Color { color: Rgba(GREEN) });
-			let fill = Rect::fill(&studio.collection.canvas);
-			for scene in &mut studio.collection.scenes {
-				scene.items = vec![Item::new("green", fill)];
+				.put_source("green", Source::Color { color: Rgba(GREEN) });
+			let fill = Rect::fill(&studio.collection.canvas());
+			let mut draft = studio.collection.draft("Make all scenes green");
+			for index in 0..studio.collection.scenes().len() {
+				draft.replace_items(index, vec![Item::new("green", fill)]);
 			}
+			studio.collection.apply(&draft.finish().unwrap()).unwrap();
 			let drivers = studio.sources.sync(&studio.collection);
 			start(&studio.sources, drivers).await;
 			studio.render(Instant::now());
@@ -3245,12 +3361,13 @@ mod tests {
 			image.save(dir.path().join("halves.png")).unwrap();
 			let mut collection = collection();
 			let image = |path: &str| Source::Image { path: path.into() };
-			collection.sources.insert("halves".into(), image("halves.png"));
-			collection.sources.insert("missing".into(), image("missing.png"));
+			let mut draft = collection.draft("Set up test");
+			draft.set_source("halves", Some(image("halves.png"))).unwrap();
+			draft.set_source("missing", Some(image("missing.png"))).unwrap();
+			collection.apply(&draft.finish().unwrap()).unwrap();
 			// The red scene, without the blue over its top-right quarter.
 			let nested = Source::Scene { scene: "red".into() };
-			collection.sources.insert("red scene".into(), nested);
-			collection.validate().unwrap();
+			collection.put_source("red scene", nested);
 
 			let mut studio = Studio::with_files(collection, dir).await;
 			let thumbnail = |name: &str| Thumbnail::Source(name.into());
@@ -3279,7 +3396,7 @@ mod bench {
 
 	use super::tests::Studio;
 	use super::*;
-	use crate::collection::{Rgba, Scene};
+	use crate::collection::Rgba;
 	use crate::source::test::local;
 
 	/// Frames timed per case, after as many to warm up.
@@ -3300,15 +3417,17 @@ mod bench {
 				..Item::new(format!("color {index}"), quarter)
 			}
 		};
+		let mut draft = collection.draft("Set up sources");
 		for index in 0..sources {
 			let color = Rgba([(index * 37) as u8, (index * 91) as u8, (index * 13) as u8, 255]);
-			collection
-				.sources
-				.insert(format!("color {index}"), Source::Color { color });
+			draft
+				.set_source(&format!("color {index}"), Some(Source::Color { color }))
+				.unwrap();
 		}
-		let main = collection.canvas;
-		collection.scenes[0].items = (0..sources).map(|index| item(index, &main)).collect();
-		collection.validate().unwrap();
+		let main = collection.canvas();
+		draft.replace_items(0, (0..sources).map(|index| item(index, &main)).collect());
+		collection.apply(&draft.finish().unwrap()).unwrap();
+
 		collection
 	}
 
@@ -3317,21 +3436,19 @@ mod bench {
 	/// `thumbnails` of the scenes after the first redrawn every frame, and the
 	/// render passes and texture copies each frame runs.
 	async fn cost(mut collection: Collection, thumbnails: usize) -> (Duration, (usize, usize)) {
-		let program = collection.scenes[0].id();
+		let program = collection.scenes()[0].id();
 		let detail = Detail {
-			rate: collection.canvas.framerate_value(),
+			rate: collection.canvas().framerate_value(),
 			..Detail::default()
 		};
-		let scenes = collection.scenes[1..].iter().take(thumbnails);
+		let scenes = collection.scenes()[1..].iter().take(thumbnails);
 		let shown: Vec<_> = scenes.map(|scene| (Thumbnail::Scene(scene.id()), detail)).collect();
-		let mut off_air = Scene::new("off-air");
-		off_air.items = collection.scenes[0].items.clone();
-		for item in &mut off_air.items {
-			*item = item.duplicate();
-		}
+		let off_air = collection.scenes()[0].duplicate("off-air");
 		let off_air_id = off_air.id();
-		collection.scenes.push(off_air);
-		collection.validate().unwrap();
+		let mut draft = collection.draft("Set up test");
+		draft.push_scene(off_air);
+		collection.apply(&draft.finish().unwrap()).unwrap();
+
 		let mut studio = Studio::new(collection).await;
 		studio.compositor.fit(&studio.collection).unwrap();
 		studio.compositor.cut(&studio.collection, Some(program)).unwrap();
@@ -3370,16 +3487,16 @@ mod bench {
 				let direct = collection(sources);
 
 				let mut nested = direct.clone();
-				let fill = Rect::fill(&nested.canvas);
-				let inner = std::mem::take(&mut nested.scenes[0].items);
-				nested.scenes.push(crate::Scene {
-					items: inner,
+				let fill = Rect::fill(&nested.canvas());
+				let mut draft = nested.draft("Nest the program");
+				draft.push_scene(crate::Scene {
+					items: nested.scenes()[0].items.clone(),
 					..crate::Scene::new("inner")
 				});
 				let inner = Source::Scene { scene: "inner".into() };
-				nested.sources.insert("inner".into(), inner);
-				nested.scenes[0].items = vec![Item::new("inner", fill)];
-				nested.validate().unwrap();
+				draft.set_source("inner", Some(inner)).unwrap();
+				draft.replace_items(0, vec![Item::new("inner", fill)]);
+				nested.apply(&draft.finish().unwrap()).unwrap();
 
 				for (case, collection) in [("direct", direct), ("nested", nested)] {
 					let (frame, (passes, copies)) = cost(collection, 0).await;
@@ -3415,26 +3532,27 @@ mod bench {
 			println!("case          shown      frame   passes");
 			for (case, filters) in cases {
 				let mut filtered = collection(12);
-				for item in &mut filtered.scenes[0].items {
+				let mut items = filtered.scenes()[0].items.clone();
+				for item in &mut items {
 					item.filters = filters.clone();
 				}
+				let mut draft = filtered.draft("Filter the program");
+				draft.replace_items(0, items);
+				filtered.apply(&draft.finish().unwrap()).unwrap();
 				let (frame, (passes, _)) = cost(filtered.clone(), 0).await;
 				println!("{case:<13} program    {frame:>7.2?} {passes:>6}");
 
 				let mut plain = filtered.clone();
-				let items = std::mem::take(&mut plain.scenes[0].items);
-				plain.scenes[0].items = collection(1).scenes[0].items.clone();
+				let items = &filtered.scenes()[0].items;
+				let mut draft = plain.draft("Set up test");
+				draft.replace_items(0, collection(1).scenes()[0].items.clone());
 				for index in 0..6 {
-					let copy = |item: &Item| Item {
-						id: Id::fresh(),
-						..item.clone()
-					};
-					plain.scenes.push(crate::Scene {
-						items: items.iter().map(copy).collect(),
+					draft.push_scene(crate::Scene {
+						items: items.iter().map(Item::duplicate).collect(),
 						..crate::Scene::new(format!("scene {index}"))
 					});
 				}
-				plain.validate().unwrap();
+				plain.apply(&draft.finish().unwrap()).unwrap();
 				let (frame, (passes, _)) = cost(plain, 6).await;
 				println!("{case:<13} thumbnails {frame:>7.2?} {passes:>6}");
 			}
@@ -3453,26 +3571,27 @@ mod bench {
 			println!("thumbnails    mean   worst passes copies");
 			for shown in [0, 6, 30] {
 				let mut collection = collection(16);
-				let items = collection.scenes[0].items.clone();
+				let items = &collection.scenes()[0].items;
+				let mut draft = collection.draft("Set up thumbnails");
 				for scene in 0..30 {
 					let copy = |at: usize| crate::Item {
 						id: Id::fresh(),
 						..items[(scene + at * 4) % items.len()].clone()
 					};
-					collection.scenes.push(crate::Scene {
+					draft.push_scene(crate::Scene {
 						items: (0..4).map(copy).collect(),
 						..crate::Scene::new(format!("scene {scene}"))
 					});
 				}
-				collection.validate().unwrap();
+				collection.apply(&draft.finish().unwrap()).unwrap();
 				let mut studio = Studio::new(collection).await;
 				studio
 					.compositor
-					.set_off_air(&studio.collection, Some(studio.collection.scenes[0].id()))
+					.set_off_air(&studio.collection, Some(studio.collection.scenes()[0].id()))
 					.unwrap();
 				studio.cut();
-				let scenes = &studio.collection.scenes[1..=shown];
-				let rate = studio.collection.canvas.framerate_value();
+				let scenes = &studio.collection.scenes()[1..=shown];
+				let rate = studio.collection.canvas().framerate_value();
 				let thumbnails = scenes.iter().map(|scene| {
 					(
 						Thumbnail::Scene(scene.id()),

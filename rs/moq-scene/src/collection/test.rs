@@ -37,3 +37,104 @@ fn names_removed_scene_fields_and_kinds() {
 		);
 	}
 }
+
+#[test]
+fn deserialize_checks_the_whole_graph() {
+	let canvas = "canvas = { width = 8, height = 8, framerate = 30 }";
+	let item = "{ source = 'x', rect = { x = 0, y = 0, width = 8, height = 8 } }";
+	for graph in [
+		format!("top = [{item}]"),
+		"scenes = [{ name = 'a' }, { name = 'a' }]".into(),
+		"sources.x = { kind = 'image', path = 'logo.png' }\naudio.x = {}".into(),
+		"sources.x = { kind = 'scene', scene = 'missing' }".into(),
+		format!("sources.x = {{ kind = 'scene', scene = 'a' }}\nscenes = [{{ name = 'a', items = [{item}] }}]"),
+	] {
+		let body = format!("{canvas}\n{graph}");
+		assert!(toml::from_str::<Collection>(&body).is_err(), "{body}");
+		assert!(
+			matches!(
+				Collection::from_toml(&format!("version = 1\n{body}")),
+				Err(Error::Invalid(_))
+			),
+			"{body}"
+		);
+	}
+}
+
+#[test]
+fn versions_identify_snapshots_across_loads_clones_and_branches() {
+	let original = Collection::new();
+	let copy = original.clone();
+	assert_eq!(copy.version(), original.version());
+	let file = original.to_toml().unwrap();
+	let body = toml::to_string(&original).unwrap();
+	assert_eq!(file, format!("version = 1\n\n{body}"));
+	assert!(
+		toml::from_str::<Collection>(&file).is_err(),
+		"the stamp is never accepted as input"
+	);
+	let mut previous = original.version();
+	for loaded in [
+		Collection::new(),
+		Collection::from_toml(&file).unwrap(),
+		toml::from_str::<Collection>(&body).unwrap(),
+	] {
+		assert_eq!(loaded, original);
+		assert!(loaded.version() > previous);
+		previous = loaded.version();
+	}
+
+	let mut draft = original.draft("Rename");
+	assert_eq!(draft.collection().unwrap().version(), original.version());
+	draft.rename_scene(0, "One").unwrap();
+	let first = draft.collection().unwrap();
+	draft.rename_scene(0, "Two").unwrap();
+	let (second, edit) = draft.into_parts().unwrap();
+	assert!(first.version() > previous);
+	assert!(second.version() > first.version());
+	let mut applied = copy;
+	applied.apply(&edit).unwrap();
+	assert_eq!(applied, second);
+	assert!(applied.version() > second.version());
+	let version = applied.version();
+	applied.apply(&applied.draft("No change").finish().unwrap()).unwrap();
+	assert_eq!(applied.version(), version);
+	assert!(applied.apply(&edit).is_err());
+	assert_eq!(applied.version(), version);
+	assert_eq!(applied, second);
+}
+
+#[test]
+fn partial_edits_cannot_expose_duplicate_identities() {
+	use super::{Item, Layer, Rect, Rgba, Source};
+
+	let mut show = Collection::new();
+	let mut draft = show.draft("Place red");
+	draft
+		.set_source(
+			"red",
+			Some(Source::Color {
+				color: Rgba([255, 0, 0, 255]),
+			}),
+		)
+		.unwrap();
+	let item = Item::new("red", Rect::fill(&show.canvas()));
+	draft.insert_item(&Layer::scene("Scene"), 0, item.clone()).unwrap();
+	show.apply(&draft.finish().unwrap()).unwrap();
+
+	let mut draft = show.draft("Duplicate scene identity");
+	let mut scene = show.scenes()[0].clone();
+	scene.name = "Other".into();
+	scene.items.clear();
+	draft.insert_scene(1, scene).unwrap();
+	assert!(matches!(draft.collection(), Err(Error::Invalid(_))));
+	assert!(matches!(draft.into_parts(), Err(Error::Invalid(_))));
+
+	let mut draft = show.draft("Move to top");
+	draft.insert_item(&Layer::top(), 0, item.clone()).unwrap();
+	assert!(matches!(draft.collection(), Err(Error::Invalid(_))));
+	draft.remove_item(&Layer::scene("Scene"), 0).unwrap();
+	let snapshot = draft.collection().unwrap();
+	assert_eq!(snapshot.top()[0].id(), item.id());
+	assert_ne!(snapshot.version(), show.version());
+}

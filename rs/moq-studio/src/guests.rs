@@ -488,7 +488,7 @@ impl Room {
 	/// name.
 	pub fn known(&self, collection: &Collection) -> BTreeMap<String, Participant> {
 		let mut known = self.participants();
-		for source in collection.sources.values() {
+		for source in collection.sources().values() {
 			if let Some((identity, _)) = self.guest_of(source) {
 				known.entry(identity.to_string()).or_default();
 			}
@@ -680,7 +680,7 @@ impl Room {
 			}
 		};
 		let existing = collection
-			.sources
+			.sources()
 			.values()
 			.any(|existing| matches!(existing, Source::Broadcast { path } if path == &source));
 
@@ -716,7 +716,7 @@ impl Room {
 	) -> BTreeSet<String> {
 		let participants = self.participants.lock().unwrap();
 		let mut staged = BTreeSet::new();
-		for (name, source) in &collection.sources {
+		for (name, source) in collection.sources() {
 			let Some((identity, kind)) = self.guest_of(source) else {
 				continue;
 			};
@@ -746,10 +746,10 @@ impl Room {
 			self.guest_of(source)
 				.is_some_and(|(identity, _)| participants.get(identity.as_str()).is_some_and(|guest| guest.removed))
 		};
-		for (name, source) in &collection.sources {
+		for (name, source) in collection.sources() {
 			if revoked(source) {
 				anyhow::ensure!(
-					!collection.audio.get(name).is_some_and(|audio| audio.heard())
+					!collection.audio().get(name).is_some_and(|audio| audio.heard())
 						&& !collection
 							.layers()
 							.any(|(_, items)| items.iter().any(|item| item.source == *name)),
@@ -763,7 +763,7 @@ impl Room {
 	/// Remove this guest from every layer and clear their program audio
 	/// without changing their mute. Returns whether that changed anything.
 	pub fn take_off(&self, draft: &mut Draft, identity: &str) -> Result<bool, moq_scene::Error> {
-		let before = draft.collection().clone();
+		let before = draft.collection()?;
 		let sources = self.sources_of(&before, identity);
 		let ours = |name: &str| sources.iter().any(|source| source == name);
 		let shows = |item: &Item| ours(&item.source);
@@ -776,17 +776,18 @@ impl Room {
 			})
 			.collect();
 		// Back to front, so each index still names the item found.
+		let mut changed = !placed.is_empty();
 		for (layer, index) in placed.into_iter().rev() {
 			draft.remove_item(&layer, index)?;
 		}
 
 		for name in sources {
-			if let Some(mut audio) = draft.collection().audio.get(&name).cloned() {
-				audio.set_heard(false);
-				draft.set_audio(&name, Some(audio))?;
+			if let Some(audio) = before.audio().get(&name).filter(|audio| audio.heard()) {
+				draft.set_audio(&name, Some(audio.clone().with_heard(false)))?;
+				changed = true;
 			}
 		}
-		Ok(*draft.collection() != before)
+		Ok(changed)
 	}
 
 	/// The sources in `collection` that show the guest called `identity`.
@@ -819,7 +820,7 @@ impl Room {
 		collection: &'a Collection,
 		identity: &str,
 	) -> impl Iterator<Item = (&'a String, Kind)> {
-		collection.sources.iter().filter_map(move |(name, source)| {
+		collection.sources().iter().filter_map(move |(name, source)| {
 			let (guest, kind) = self.guest_of(source)?;
 			(guest.as_str() == identity).then_some((name, kind))
 		})
@@ -1580,7 +1581,7 @@ pub(crate) mod tests {
 		history
 			.apply_outside(&mut collection, &draft.finish().unwrap())
 			.unwrap();
-		assert!(collection.audio.values().all(|audio| !audio.heard()), "not on air");
+		assert!(collection.audio().values().all(|audio| !audio.heard()), "not on air");
 		assert_eq!(
 			room.participants()["alice"],
 			Participant {
@@ -1599,12 +1600,16 @@ pub(crate) mod tests {
 		);
 
 		// A source already named after the guest pushes the screen's name along.
-		collection.sources.insert(
-			"alice screen".into(),
-			Source::Color {
-				color: moq_scene::Rgba([0, 0, 0, 255]),
-			},
-		);
+		let mut draft = collection.draft("Set up test");
+		draft
+			.set_source(
+				"alice screen",
+				Some(Source::Color {
+					color: moq_scene::Rgba([0, 0, 0, 255]),
+				}),
+			)
+			.unwrap();
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		let (name, _) = room
 			.observe(&path("alice/screen.hang"), true, &collection, &history)
 			.unwrap();
@@ -1990,11 +1995,11 @@ pub(crate) mod tests {
 		assert_eq!(join(&mut collection, &history, "bob"), "bob 2");
 		assert_eq!(history.entries().len(), 2);
 		history.redo(&mut collection).unwrap();
-		assert!(collection.sources.contains_key("black"));
+		assert!(collection.sources().contains_key("black"));
 
 		history.seek(&mut collection, 0).unwrap();
 		for name in ["alice", "bob", "bob 2"] {
-			assert!(collection.sources.contains_key(name), "{name}");
+			assert!(collection.sources().contains_key(name), "{name}");
 		}
 	}
 
@@ -2004,45 +2009,57 @@ pub(crate) mod tests {
 	fn taking_a_guest_off_leaves_nothing_of_them_on_air() {
 		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		let mut collection = Collection::new();
-		let fill = moq_scene::Rect::fill(&collection.canvas);
+		let fill = moq_scene::Rect::fill(&collection.canvas());
 		let gray = moq_scene::Filter::grayscale(1.0).unwrap();
-		collection.sources.insert(
-			"alice".into(),
-			Source::Broadcast {
-				path: "guests/alice/camera.hang".parse().unwrap(),
-			},
-		);
-		collection.audio.insert(
-			"alice".into(),
-			moq_scene::Audio::default().with_heard(true).with_muted(true),
-		);
-		collection.sources.insert(
-			"bg".into(),
-			Source::Color {
-				color: moq_scene::Rgba([0, 0, 0, 255]),
-			},
-		);
+		let mut draft = collection.draft("Set up test");
+		draft
+			.set_source(
+				"alice",
+				Some(Source::Broadcast {
+					path: "guests/alice/camera.hang".parse().unwrap(),
+				}),
+			)
+			.unwrap();
+		draft
+			.set_audio(
+				"alice",
+				Some(moq_scene::Audio::default().with_heard(true).with_muted(true)),
+			)
+			.unwrap();
+		draft
+			.set_source(
+				"bg",
+				Some(Source::Color {
+					color: moq_scene::Rgba([0, 0, 0, 255]),
+				}),
+			)
+			.unwrap();
 		let mut bg = Item::new("bg", fill);
 		bg.filters = vec![gray.clone()];
-		collection.scenes[0].items = vec![bg, Item::new("alice", fill), Item::new("alice", fill)];
-		collection.top.push(Item::new("alice", fill));
-		collection.validate().unwrap();
+		for (i, item) in [bg, Item::new("alice", fill), Item::new("alice", fill)]
+			.into_iter()
+			.enumerate()
+		{
+			draft.insert_item(&Layer::scene("Scene"), i, item).unwrap();
+		}
+		draft.insert_item(&Layer::top(), 0, Item::new("alice", fill)).unwrap();
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		let start = collection.clone();
 
 		let mut draft = collection.draft("Remove from scenes");
 		assert!(room.take_off(&mut draft, "alice").unwrap());
 		let edit = draft.finish().unwrap();
 		collection.apply(&edit).unwrap();
-		let bg = &collection.scenes[0].items;
+		let bg = &collection.scenes()[0].items;
 		assert_eq!(bg.len(), 1);
 		assert_eq!(
 			(bg[0].source.as_str(), bg[0].filters.as_slice()),
 			("bg", [gray].as_slice())
 		);
-		assert!(collection.top.is_empty());
-		assert!(!collection.audio["alice"].heard());
-		assert!(collection.audio["alice"].muted());
-		assert!(collection.sources.contains_key("alice"), "the guest stays a source");
+		assert!(collection.top().is_empty());
+		assert!(!collection.audio()["alice"].heard());
+		assert!(collection.audio()["alice"].muted());
+		assert!(collection.sources().contains_key("alice"), "the guest stays a source");
 
 		let mut again = collection.draft("Remove from scenes");
 		assert!(
@@ -2057,12 +2074,16 @@ pub(crate) mod tests {
 	fn a_guest_already_in_the_collection_is_tracked_without_being_added() {
 		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		let mut collection = Collection::new();
-		collection.sources.insert(
-			"bob".into(),
-			Source::Broadcast {
-				path: "guests/bob/camera.hang".parse().unwrap(),
-			},
-		);
+		let mut draft = collection.draft("Set up test");
+		draft
+			.set_source(
+				"bob",
+				Some(Source::Broadcast {
+					path: "guests/bob/camera.hang".parse().unwrap(),
+				}),
+			)
+			.unwrap();
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		let path = Path::new("bob/camera.hang").unwrap();
 		assert_eq!(room.observe(&path, true, &collection, &History::new()), None);
 		assert!(room.participants()["bob"].camera);

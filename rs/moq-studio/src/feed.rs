@@ -358,15 +358,19 @@ mod tests {
 			let camera = format!("{guest}/camera.hang");
 			room.observe(&Path::new(&camera).unwrap(), true, &collection, &History::new());
 			let path = format!("guests/{camera}");
-			collection.sources.insert(
-				guest.into(),
-				Source::Broadcast {
-					path: BroadcastPath::new(&path).unwrap(),
-				},
-			);
-			collection
-				.audio
-				.insert(guest.into(), moq_scene::Audio::default().with_heard(true));
+			let mut draft = collection.draft("Set up test");
+			draft
+				.set_source(
+					guest,
+					Some(Source::Broadcast {
+						path: BroadcastPath::new(&path).unwrap(),
+					}),
+				)
+				.unwrap();
+			draft
+				.set_audio(guest, Some(moq_scene::Audio::default().with_heard(true)))
+				.unwrap();
+			collection.apply(&draft.finish().unwrap()).unwrap();
 		}
 		let origin = moq_tokio::origin::spawn();
 		let mut sources = Sources::new(moq_scene::source::Context {
@@ -430,9 +434,11 @@ mod tests {
 			("Alice silent", moq_scene::Audio::default().with_gain(0.0).unwrap()),
 		];
 		for (name, audio) in copies {
-			let copy = collection.sources["alice"].clone();
-			collection.sources.insert(name.into(), copy);
-			collection.audio.insert(name.into(), audio.with_heard(true));
+			let copy = collection.sources()["alice"].clone();
+			let mut draft = collection.draft("Set up test");
+			draft.set_source(name, Some(copy)).unwrap();
+			draft.set_audio(name, Some(audio.with_heard(true))).unwrap();
+			collection.apply(&draft.finish().unwrap()).unwrap();
 		}
 		drop(sources.sync(&collection));
 		let mut alice = channel(&sources, "alice");
@@ -442,12 +448,16 @@ mod tests {
 		// on the runtime they were made on, not the caller's.
 		std::thread::scope(|scope| scope.spawn(|| feeds.sync(&collection, &sources)).join().unwrap());
 		let excluded = feeds.feeds["alice"].excluded.clone();
-		collection.sources.insert(
-			"aardvark".into(),
-			Source::Color {
-				color: moq_scene::Rgba([0; 4]),
-			},
-		);
+		let mut draft = collection.draft("Set up test");
+		draft
+			.set_source(
+				"aardvark",
+				Some(Source::Color {
+					color: moq_scene::Rgba([0; 4]),
+				}),
+			)
+			.unwrap();
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		drop(sources.sync(&collection));
 		feeds.sync(&collection, &sources);
 		assert_eq!(

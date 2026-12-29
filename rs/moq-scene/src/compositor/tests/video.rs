@@ -21,20 +21,25 @@ fn video([y, u, v]: [u8; 3], color: Color) -> moq_video::Frame {
 #[ignore = "needs a Vulkan device; run by just render-sw"]
 async fn simultaneous_cpu_layers_in_one_pass() {
 	local(async {
-		let mut grid = collection();
-		grid.sources.clear();
-		grid.scenes = vec![Scene::new("grid")];
+		let mut grid = Collection::new();
+		let mut draft = grid.draft("Camera grid");
+		draft.set_canvas(Canvas::new(8, 8, 30).unwrap()).unwrap();
+		draft.rename_scene(0, "grid").unwrap();
 		for i in 0..16 {
 			let name = format!("camera {i}");
-			grid.sources.insert(name.clone(), Source::Color { color: Rgba(BLACK) });
+			draft
+				.set_source(&name, Some(Source::Color { color: Rgba(BLACK) }))
+				.unwrap();
 			let rect = Rect {
 				x: (i % 4 * 2) as f32,
 				y: (i / 4 * 2) as f32,
 				width: 2.0,
 				height: 2.0,
 			};
-			grid.scenes[0].items.push(Item::new(name, rect));
+
+			draft.push_item(0, Item::new(name, rect));
 		}
+		grid.apply(&draft.finish().unwrap()).unwrap();
 		let mut studio = Studio::new(grid).await;
 		studio.off_air_scene("grid");
 		studio.cut();
@@ -44,7 +49,7 @@ async fn simultaneous_cpu_layers_in_one_pass() {
 		};
 		for reverse in [false, true] {
 			let luma = |i: usize| (if reverse { 15 - i } else { i }) as u8 * 17;
-			for (i, item) in studio.collection.scenes[0].items.iter().enumerate() {
+			for (i, item) in studio.collection.scenes()[0].items.iter().enumerate() {
 				let feed = studio.sources.get(&item.source).unwrap();
 				show_frame(feed, video([luma(i), 128, 128], full));
 			}
@@ -89,7 +94,7 @@ fn plane(studio: &Studio, format: wgpu::TextureFormat, data: &[u8]) -> wgpu::Tex
 }
 
 fn draw(studio: &mut Studio, imported: Imported) -> [u8; 4] {
-	let canvas = studio.collection.canvas;
+	let canvas = studio.collection.canvas();
 	let target = &studio.compositor.view.program.program;
 	let effects = &mut studio.compositor.effects;
 	let picture = effects.imported(imported).unwrap();
@@ -143,15 +148,17 @@ async fn video_layouts_match_the_standalone_renderer() {
 async fn video_is_converted_before_keying_and_blur() {
 	local(async {
 		let mut scene = collection();
-		scene.scenes[0].items[1].filters = vec![
-			Filter::raw(crate::FilterKind::ChromaKey {
-				color: Rgba(GREEN),
-				similarity: 0.1,
-				smoothness: 0.1,
-				spill: 0.0,
-			}),
-			Filter::raw(crate::FilterKind::Blur { radius: 0.5 }),
-		];
+		scene.edit_item(0, 1, |item| {
+			item.filters = vec![
+				Filter::raw(crate::FilterKind::ChromaKey {
+					color: Rgba(GREEN),
+					similarity: 0.1,
+					smoothness: 0.1,
+					spill: 0.0,
+				}),
+				Filter::raw(crate::FilterKind::Blur { radius: 0.5 }),
+			]
+		});
 		let mut studio = Studio::new(scene).await;
 		studio.off_air_scene("red");
 		studio.cut();

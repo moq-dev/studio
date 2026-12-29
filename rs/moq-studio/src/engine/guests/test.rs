@@ -15,15 +15,19 @@ fn revocation_keeps_unrelated_items_undoable() {
 	.unwrap();
 	let mut show = Collection::new();
 	let mut history = History::new();
-	let fill = moq_scene::Rect::fill(&show.canvas);
+	let fill = moq_scene::Rect::fill(&show.canvas());
 	for name in ["alice", "bob"] {
-		show.sources.insert(
-			name.into(),
-			Source::Broadcast {
-				path: format!("guests/{name}/camera.hang").parse().unwrap(),
-			},
-		);
-		show.audio.insert(name.into(), Audio::default());
+		let mut draft = show.draft("Set up test");
+		draft
+			.set_source(
+				name,
+				Some(Source::Broadcast {
+					path: format!("guests/{name}/camera.hang").parse().unwrap(),
+				}),
+			)
+			.unwrap();
+		draft.set_audio(name, Some(Audio::default())).unwrap();
+		show.apply(&draft.finish().unwrap()).unwrap();
 	}
 	for (index, name) in ["alice", "bob", "alice", "bob"].into_iter().enumerate() {
 		let mut draft = show.draft(format!("Place {name}"));
@@ -46,7 +50,7 @@ fn revocation_keeps_unrelated_items_undoable() {
 	let mut draft = show.draft("Switch camera");
 	draft
 		.set_item(&Layer::top(), 1, {
-			let mut item = show.top[1].clone();
+			let mut item = show.top()[1].clone();
 			item.source = "bob".into();
 			item
 		})
@@ -81,21 +85,25 @@ fn revocation_keeps_unrelated_items_undoable() {
 		let mut expected = Vec::new();
 		for position in 0..=entries {
 			history.seek(&mut show, position).unwrap();
-			let mut projected = show.clone();
 			let sources = room.sources_of(&show, guest);
-			projected.top.retain(|item| !sources.contains(&item.source));
-			for scene in &mut projected.scenes {
-				scene.items.retain(|item| !sources.contains(&item.source));
-			}
-			for source in sources {
-				if let Some(audio) = projected.audio.get_mut(&source) {
-					audio.set_heard(false);
+			let mut draft = show.draft("Project surviving items");
+			for (layer, items) in show.layers() {
+				for (index, item) in items.iter().enumerate().rev() {
+					if sources.contains(&item.source) {
+						draft.remove_item(&layer, index).unwrap();
+					}
 				}
 			}
+			for source in sources {
+				if let Some(audio) = show.audio().get(&source) {
+					draft.set_audio(&source, Some(audio.clone().with_heard(false))).unwrap();
+				}
+			}
+			let (projected, _) = draft.into_parts().unwrap();
 			// Item equality omits IDs, even when two identical cameras swap.
 			if expected.last() != Some(&projected)
 				|| expected.last().is_some_and(|last: &Collection| {
-					last.top.iter().map(Item::id).ne(projected.top.iter().map(Item::id))
+					last.top().iter().map(Item::id).ne(projected.top().iter().map(Item::id))
 				}) {
 				expected.push(projected);
 			}
@@ -106,12 +114,12 @@ fn revocation_keeps_unrelated_items_undoable() {
 			assert_eq!(current, expected[filtered.position()]);
 			assert_eq!(filtered.entries().len(), expected.len() - 1);
 			let surviving: Vec<_> = show
-				.top
+				.top()
 				.iter()
 				.filter(|item| !room.sources_of(&show, guest).contains(&item.source))
 				.map(Item::id)
 				.collect();
-			assert_eq!(current.top.iter().map(Item::id).collect::<Vec<_>>(), surviving);
+			assert_eq!(current.top().iter().map(Item::id).collect::<Vec<_>>(), surviving);
 			for state in expected[..filtered.position()].iter().rev() {
 				filtered.undo(&mut current).unwrap().unwrap();
 				assert_eq!(&current, state);

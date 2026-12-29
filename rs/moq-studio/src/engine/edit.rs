@@ -113,7 +113,7 @@ fn patch_item(mut item: Item, patch: ItemPatch) -> Item {
 impl Mutation {
 	pub(super) fn draft(self, show: &Collection) -> anyhow::Result<(Draft, Option<u64>)> {
 		let mut gesture = None;
-		let scene = |id| show.scenes.iter().position(|s| s.id() == id).ok_or(Rejected::Missing);
+		let scene = |id| show.scenes().iter().position(|s| s.id() == id).ok_or(Rejected::Missing);
 		let item = |id| -> anyhow::Result<_> {
 			let layer = show.layer_of_item(id).ok_or(Rejected::Missing)?;
 			let items = show.items_by_id(layer).ok_or(Rejected::Missing)?;
@@ -123,7 +123,7 @@ impl Mutation {
 		let draft = match self {
 			Self::CreateScene(input) => {
 				let mut draft = show.draft("Create scene");
-				let end = show.scenes.len();
+				let end = show.scenes().len();
 				draft.insert_scene(input.index.unwrap_or(end), Scene::new(input.name))?;
 				draft
 			}
@@ -172,7 +172,7 @@ impl Mutation {
 			}
 			Self::PutSource(name, source) => {
 				let mut draft = show.draft(format!("Set source `{name}`"));
-				match (show.sources.get(&name), source) {
+				match (show.sources().get(&name), source) {
 					(Some(Source::Text(_)), Source::Text(text)) => draft.set_text(&name, text)?,
 					(_, source) => {
 						if !source.has_audio() {
@@ -194,7 +194,7 @@ impl Mutation {
 					patch.heard != Some(false) || patch.muted == Some(true),
 					"clearing heard requires muted=true"
 				);
-				let old = show.audio.get(&name).cloned().unwrap_or_default();
+				let old = show.audio().get(&name).cloned().unwrap_or_default();
 				let mut audio = old;
 				if let Some(heard) = patch.heard {
 					audio.set_heard(heard);
@@ -221,9 +221,9 @@ impl Mutation {
 			Self::PatchShow(patch) => {
 				let mut draft = show.draft("Update show");
 				let canvas = moq_scene::Canvas::new(
-					patch.width.unwrap_or(show.canvas.width()),
-					patch.height.unwrap_or(show.canvas.height()),
-					patch.framerate.unwrap_or(show.canvas.framerate_value()),
+					patch.width.unwrap_or(show.canvas().width()),
+					patch.height.unwrap_or(show.canvas().height()),
+					patch.framerate.unwrap_or(show.canvas().framerate_value()),
 				)?;
 				draft.set_canvas(canvas)?;
 				if let Some(transition) = patch.transition {

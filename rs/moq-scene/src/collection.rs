@@ -118,30 +118,46 @@ impl From<String> for AssetPath {
 /// Saved with [`to_toml`](Self::to_toml) and loaded with
 /// [`from_toml`](Self::from_toml). The file names files and broadcast
 /// paths, never a relay URL or a token, so it is safe to commit and share.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+///
+/// Read through the accessors and edit with [`draft`](Self::draft) and
+/// [`apply`](Self::apply). Only a complete, validated graph can be rendered.
+#[derive(Clone, Debug, Serialize)]
+#[serde(transparent)]
 pub struct Collection {
-	/// The size and frame rate shared by every scene.
-	pub canvas: Canvas,
-	/// How a scene is taken to program, short of a cut.
+	graph: Graph,
+	#[serde(skip)]
+	version: u64,
+}
+
+// Deserialization and multi-step edits can temporarily break references
+// (e.g. when two scenes swap names). Keep those states out of Collection.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename = "Collection", deny_unknown_fields)]
+pub(crate) struct Graph {
+	pub(crate) canvas: Canvas,
 	#[serde(default)]
-	pub transition: Transition,
-	/// Every source, by its unique name. Scenes refer to sources by that name,
-	/// so one camera can appear in many scenes while being opened once.
+	pub(crate) transition: Transition,
 	#[serde(default)]
-	pub sources: BTreeMap<String, Source>,
-	/// Program audio by source name. Sources without an entry are unheard.
+	pub(crate) sources: BTreeMap<String, Source>,
 	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-	pub audio: BTreeMap<String, Audio>,
-	/// The scenes, in the order the scene list shows them.
+	pub(crate) audio: BTreeMap<String, Audio>,
 	#[serde(default)]
-	pub scenes: Vec<Scene>,
-	/// The top layer: items drawn over whichever scene is on program, and in
-	/// the off-air stage, back to front, so they stay on
-	/// across scene switches (a downstream keyer). They do not fade with a
-	/// transition.
+	pub(crate) scenes: Vec<Scene>,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
-	pub top: Vec<Item>,
+	pub(crate) top: Vec<Item>,
+}
+
+impl PartialEq for Collection {
+	fn eq(&self, other: &Self) -> bool {
+		self.graph == other.graph
+	}
+}
+
+impl<'de> Deserialize<'de> for Collection {
+	fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		let graph = Graph::deserialize(deserializer)?;
+		Self::from_graph(graph, Self::next_version()).map_err(serde::de::Error::custom)
+	}
 }
 
 impl Collection {
@@ -154,60 +170,109 @@ impl Collection {
 	/// An empty collection with one blank scene on a 1080p, 30 fps canvas.
 	pub fn new() -> Self {
 		Self {
-			canvas: Canvas::default(),
-			transition: Transition::default(),
-			sources: BTreeMap::new(),
-			audio: BTreeMap::new(),
-			scenes: vec![Scene::new("Scene")],
-			top: Vec::new(),
+			graph: Graph {
+				canvas: Canvas::default(),
+				transition: Transition::default(),
+				sources: BTreeMap::new(),
+				audio: BTreeMap::new(),
+				scenes: vec![Scene::new("Scene")],
+				top: Vec::new(),
+			},
+			version: Self::next_version(),
 		}
+	}
+
+	// Shared across all collections, including branches of the same draft.
+	// The stamp identifies a snapshot, it does not synchronize access to it.
+	pub(crate) fn next_version() -> u64 {
+		static NEXT: AtomicU64 = AtomicU64::new(1);
+		NEXT.fetch_add(1, Ordering::Relaxed)
+	}
+
+	pub(crate) fn version(&self) -> u64 {
+		self.version
+	}
+
+	pub(crate) fn graph(&self) -> &Graph {
+		&self.graph
+	}
+
+	pub(crate) fn from_graph(graph: Graph, version: u64) -> Result<Self, Error> {
+		graph.validate()?;
+		Ok(Self { graph, version })
 	}
 
 	/// Parse and validate a scene file.
 	pub fn from_toml(text: &str) -> Result<Self, Error> {
 		let table = versioned(text)?;
-		let collection = Self::deserialize(table).map_err(|err| Error::Format(err.to_string()))?;
-		collection.validate()?;
-		Ok(collection)
+		let graph = Graph::deserialize(table).map_err(|err| Error::Format(err.to_string()))?;
+		Self::from_graph(graph, Self::next_version())
 	}
 
 	/// Serialize to the scene file format, `version` first.
 	pub fn to_toml(&self) -> Result<String, Error> {
-		self.validate()?;
 		let body = toml::to_string(self).map_err(|err| Error::Format(err.to_string()))?;
 		Ok(format!("version = {}\n\n{body}", Self::VERSION))
 	}
 
+	/// The size and frame rate shared by every scene.
+	pub fn canvas(&self) -> Canvas {
+		self.graph.canvas
+	}
+
+	/// How a scene is taken to program, short of a cut.
+	pub fn transition(&self) -> &Transition {
+		&self.graph.transition
+	}
+
+	/// Every source by its unique name, shared across scenes.
+	pub fn sources(&self) -> &BTreeMap<String, Source> {
+		&self.graph.sources
+	}
+
+	/// Saved program audio settings by source name.
+	pub fn audio(&self) -> &BTreeMap<String, Audio> {
+		&self.graph.audio
+	}
+
+	/// The scenes in display order.
+	pub fn scenes(&self) -> &[Scene] {
+		&self.graph.scenes
+	}
+
+	/// Items drawn over the program and off-air scenes, back to front.
+	/// They stay on across switches and do not fade with a transition.
+	pub fn top(&self) -> &[Item] {
+		&self.graph.top
+	}
+
 	/// The scene called `name`.
 	pub fn scene(&self, name: &str) -> Option<&Scene> {
-		self.scenes.iter().find(|scene| scene.name == name)
+		self.graph.scene(name)
 	}
 
 	/// The scene `id` names, under whatever name it has now, or `None` once it
 	/// is removed.
 	pub fn scene_by_id(&self, id: SceneId) -> Option<&Scene> {
-		self.scenes.iter().find(|scene| scene.id == id)
+		self.graph.scene_by_id(id)
 	}
 
 	/// The identity of the scene called `name`, to follow it by from now on.
 	pub fn scene_id(&self, name: &str) -> Option<SceneId> {
-		self.scene(name).map(|scene| scene.id)
+		self.graph.scene_id(name)
 	}
 
 	/// The items of `layer`, or `None` for a scene that does not exist.
 	pub fn items(&self, layer: &Layer) -> Option<&[Item]> {
 		match &layer.scene {
 			Some(scene) => self.scene(scene).map(|scene| scene.items.as_slice()),
-			None => Some(&self.top),
+			None => Some(self.top()),
 		}
 	}
 
 	/// The items of `layer`, or `None` once its scene is removed.
 	pub fn items_by_id(&self, layer: LayerId) -> Option<&[Item]> {
-		match layer {
-			LayerId::Scene(scene) => self.scene_by_id(scene).map(|scene| scene.items.as_slice()),
-			LayerId::Top => Some(&self.top),
-		}
+		self.graph.items_by_id(layer)
 	}
 
 	/// The item `id` names in `layer`, wherever it is there now.
@@ -217,12 +282,12 @@ impl Collection {
 
 	/// Where the item `id` names is in `layer` now, back to front.
 	pub fn index_of_item(&self, layer: LayerId, id: Id) -> Option<usize> {
-		self.items_by_id(layer)?.iter().position(|item| item.id == id)
+		self.graph.index_of_item(layer, id)
 	}
 
 	/// The layer holding the item `id` names.
 	pub fn layer_of_item(&self, id: Id) -> Option<LayerId> {
-		let scenes = self.scenes.iter().map(|scene| LayerId::Scene(scene.id));
+		let scenes = self.scenes().iter().map(|scene| LayerId::Scene(scene.id));
 		let mut layers = scenes.chain([LayerId::Top]);
 		layers.find(|layer| self.item_by_id(*layer, id).is_some())
 	}
@@ -236,20 +301,9 @@ impl Collection {
 		}
 	}
 
-	pub(crate) fn edit_items_by_id<T>(&mut self, layer: LayerId, edit: impl FnOnce(&mut Vec<Item>) -> T) -> Option<T> {
-		match layer {
-			LayerId::Top => Some(edit(&mut self.top)),
-			LayerId::Scene(id) => Some(edit(&mut self.scenes.iter_mut().find(|scene| scene.id == id)?.items)),
-		}
-	}
-
 	/// Every layer: the scenes in order, then the top layer.
 	pub fn layers(&self) -> impl Iterator<Item = (Layer, &[Item])> {
-		let scenes = self
-			.scenes
-			.iter()
-			.map(|scene| (Layer::scene(&scene.name), scene.items.as_slice()));
-		scenes.chain([(Layer::top(), self.top.as_slice())])
+		self.graph.layers()
 	}
 
 	/// A scene can go on program if it exists.
@@ -262,10 +316,7 @@ impl Collection {
 
 	/// The scene drawn by this source, if any.
 	pub fn nested(&self, name: &str) -> Option<&str> {
-		match self.sources.get(name)? {
-			Source::Scene { scene } => Some(scene),
-			_ => None,
-		}
+		self.graph.nested(name)
 	}
 
 	/// The visible items in these layers, followed by those they draw
@@ -289,6 +340,68 @@ impl Collection {
 			next += 1;
 		}
 		items
+	}
+
+	/// The filters `item` draws through, in order.
+	pub fn filters<'a>(&'a self, item: &'a Item) -> impl Iterator<Item = &'a Filter> {
+		item.filters.iter()
+	}
+
+	/// What `item` shows of its source's picture, after its own crop.
+	pub fn crop(&self, item: &Item) -> Crop {
+		item.crop
+	}
+
+	/// Check the graph invariants enforced when loading and editing.
+	pub fn validate(&self) -> Result<(), Error> {
+		self.graph.validate()
+	}
+}
+
+impl Graph {
+	pub(crate) fn scene(&self, name: &str) -> Option<&Scene> {
+		self.scenes.iter().find(|scene| scene.name == name)
+	}
+
+	pub(crate) fn scene_by_id(&self, id: SceneId) -> Option<&Scene> {
+		self.scenes.iter().find(|scene| scene.id == id)
+	}
+
+	pub(crate) fn scene_id(&self, name: &str) -> Option<SceneId> {
+		self.scene(name).map(|scene| scene.id)
+	}
+
+	pub(crate) fn items_by_id(&self, layer: LayerId) -> Option<&[Item]> {
+		match layer {
+			LayerId::Scene(scene) => self.scene_by_id(scene).map(|scene| scene.items.as_slice()),
+			LayerId::Top => Some(&self.top),
+		}
+	}
+
+	pub(crate) fn index_of_item(&self, layer: LayerId, id: Id) -> Option<usize> {
+		self.items_by_id(layer)?.iter().position(|item| item.id == id)
+	}
+
+	pub(crate) fn edit_items_by_id<T>(&mut self, layer: LayerId, edit: impl FnOnce(&mut Vec<Item>) -> T) -> Option<T> {
+		match layer {
+			LayerId::Top => Some(edit(&mut self.top)),
+			LayerId::Scene(id) => Some(edit(&mut self.scenes.iter_mut().find(|scene| scene.id == id)?.items)),
+		}
+	}
+
+	pub(crate) fn layers(&self) -> impl Iterator<Item = (Layer, &[Item])> {
+		let scenes = self
+			.scenes
+			.iter()
+			.map(|scene| (Layer::scene(&scene.name), scene.items.as_slice()));
+		scenes.chain([(Layer::top(), self.top.as_slice())])
+	}
+
+	pub(crate) fn nested(&self, name: &str) -> Option<&str> {
+		match self.sources.get(name)? {
+			Source::Scene { scene } => Some(scene),
+			_ => None,
+		}
 	}
 
 	/// Refuse a scene that draws itself, directly or through other scenes,
@@ -332,18 +445,8 @@ impl Collection {
 		Ok(())
 	}
 
-	/// The filters `item` draws through, in order.
-	pub fn filters<'a>(&'a self, item: &'a Item) -> impl Iterator<Item = &'a Filter> {
-		item.filters.iter()
-	}
-
-	/// What `item` shows of its source's picture, after its own crop.
-	pub fn crop(&self, item: &Item) -> Crop {
-		item.crop
-	}
-
 	/// Check the canvas, names, references, nesting and source settings.
-	pub fn validate(&self) -> Result<(), Error> {
+	fn validate(&self) -> Result<(), Error> {
 		self.canvas.validate()?;
 		self.transition.validate()?;
 
@@ -2106,78 +2209,97 @@ mod tests {
 
 	fn example() -> Collection {
 		let mut collection = Collection::new();
-		collection.sources.insert(
-			"camera".into(),
-			Source::Broadcast {
-				path: "room/camera".parse().unwrap(),
-			},
-		);
-		collection.sources.insert(
-			"logo".into(),
-			Source::Image {
-				path: "logo.png".into(),
-			},
-		);
-		collection.sources.insert(
-			"background".into(),
-			Source::Color {
-				color: Rgba([0x10, 0x20, 0x30, 0xff]),
-			},
-		);
-		collection.sources.insert(
-			"guest".into(),
-			Source::Broadcast {
-				path: "studio/guest".parse().unwrap(),
-			},
-		);
-		collection.sources.insert(
-			"intro".into(),
-			Source::Media {
-				path: "intro.mkv".into(),
-				looping: false,
-				restart: true,
-			},
-		);
-		collection.sources.insert(
-			"title".into(),
-			Source::Text(Text {
-				size: 64,
-				background: Some(Rgba([0, 0, 0, 0x99])),
-				padding: 24,
-				radius: 12,
-				..Text::new("Ada Lovelace\nLive")
-			}),
-		);
-		collection.audio.insert(
-			"camera".into(),
-			Audio {
-				heard: true,
-				gain: 0.5,
-				muted: true,
-				pan: 0.25,
-				delay: Duration::from_millis(80),
-			},
-		);
-		collection.top.push(Item::new("logo", Rect::fill(&collection.canvas)));
-
-		let canvas = collection.canvas;
-		let scene = &mut collection.scenes[0];
-		scene.items.push(Item::new("background", Rect::fill(&canvas)));
+		let mut draft = collection.draft("Example");
+		draft
+			.set_source(
+				"camera",
+				Some(Source::Broadcast {
+					path: "room/camera".parse().unwrap(),
+				}),
+			)
+			.unwrap();
+		draft
+			.set_source(
+				"logo",
+				Some(Source::Image {
+					path: "logo.png".into(),
+				}),
+			)
+			.unwrap();
+		draft
+			.set_source(
+				"background",
+				Some(Source::Color {
+					color: Rgba([0x10, 0x20, 0x30, 0xff]),
+				}),
+			)
+			.unwrap();
+		draft
+			.set_source(
+				"guest",
+				Some(Source::Broadcast {
+					path: "studio/guest".parse().unwrap(),
+				}),
+			)
+			.unwrap();
+		draft
+			.set_source(
+				"intro",
+				Some(Source::Media {
+					path: "intro.mkv".into(),
+					looping: false,
+					restart: true,
+				}),
+			)
+			.unwrap();
+		draft
+			.set_source(
+				"title",
+				Some(Source::Text(Text {
+					size: 64,
+					background: Some(Rgba([0, 0, 0, 0x99])),
+					padding: 24,
+					radius: 12,
+					..Text::new("Ada Lovelace\nLive")
+				})),
+			)
+			.unwrap();
+		draft
+			.set_audio(
+				"camera",
+				Some(Audio {
+					heard: true,
+					gain: 0.5,
+					muted: true,
+					pan: 0.25,
+					delay: Duration::from_millis(80),
+				}),
+			)
+			.unwrap();
+		let canvas = collection.canvas();
+		draft
+			.insert_item(&Layer::top(), 0, Item::new("logo", Rect::fill(&canvas)))
+			.unwrap();
+		draft.push_item(0, Item::new("background", Rect::fill(&canvas)));
 		let rect = Rect {
 			x: 100.0,
 			y: 50.0,
 			width: 640.0,
 			height: 360.0,
 		};
-		scene.items.push(Item {
-			visible: false,
-			filters: vec![Filter::raw(FilterKind::Opacity { amount: 0.5 })],
-			crop: Crop {
-				left: 0.25,
-				..Crop::default()
+		draft.push_item(
+			0,
+			Item {
+				visible: false,
+				filters: vec![Filter::raw(FilterKind::Opacity { amount: 0.5 })],
+				crop: Crop {
+					left: 0.25,
+					..Crop::default()
+				},
+				..Item::new("camera", rect)
 			},
-			..Item::new("camera", rect)
-		});
+		);
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		collection
 	}
 
@@ -2238,25 +2360,25 @@ source = "bg"
 rect = { x = 0, y = 680, width = 1280, height = 40 }
 "##;
 		let collection = Collection::from_toml(text).unwrap();
-		assert_eq!(collection.canvas.framerate, 60);
+		assert_eq!(collection.canvas().framerate, 60);
 		assert_eq!(
-			collection.transition,
+			*collection.transition(),
 			Transition::slide(Duration::from_millis(500), Direction::Up).unwrap()
 		);
 		assert_eq!(
-			collection.sources["cam"],
+			collection.sources()["cam"],
 			Source::Broadcast {
 				path: "room/camera".parse().unwrap()
 			}
 		);
 		assert_eq!(
-			collection.sources["bg"],
+			collection.sources()["bg"],
 			Source::Color {
 				color: Rgba([255, 0, 0, 128])
 			}
 		);
 		assert_eq!(
-			collection.audio["cam2"],
+			collection.audio()["cam2"],
 			Audio {
 				gain: 2.0,
 				muted: false,
@@ -2276,7 +2398,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		assert_eq!(keyed.filters.len(), 2);
 		assert!(matches!(keyed.filters[0].0, FilterKind::ChromaKey { .. }));
 		assert!(matches!(keyed.filters[1].0, FilterKind::DropShadow { .. }));
-		assert_eq!(collection.top[0].source, "bg");
+		assert_eq!(collection.top()[0].source, "bg");
 	}
 
 	#[test]
@@ -2314,34 +2436,32 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 
 	#[test]
 	fn refuses_dangling_references() {
-		let mut collection = example();
-		collection.sources.remove("camera");
-		assert!(matches!(collection.to_toml(), Err(Error::Invalid(_))));
+		let collection = example();
+		let mut draft = collection.draft("Orphan a placed item");
+		draft.set_source("logo", None).unwrap();
+		assert!(matches!(draft.finish(), Err(Error::Invalid(_))));
 
-		let mut collection = example();
-		collection.audio.insert("nobody".into(), Audio::default());
-		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
+		let mut draft = collection.draft("Unknown source");
+		draft.set_audio("nobody", Some(Audio::default())).unwrap();
+		assert!(matches!(draft.finish(), Err(Error::Invalid(_))));
 	}
 
 	#[test]
 	fn refuses_invalid_audio_settings() {
-		let refused = |edit: fn(&mut Collection)| {
-			let mut collection = example();
-			edit(&mut collection);
-			matches!(collection.validate(), Err(Error::Invalid(_)))
-		};
-		assert!(!refused(|_| {}));
-		assert!(refused(|collection| {
-			collection.audio.insert("logo".into(), Audio::default());
-		}));
-		assert!(refused(|collection| {
-			let camera = collection.audio.get_mut("camera").unwrap();
-			camera.delay = moq_audio::bus::MAX_DELAY + Duration::from_millis(1);
-		}));
-		assert!(!refused(|collection| {
-			let camera = collection.audio.get_mut("camera").unwrap();
-			camera.delay = moq_audio::bus::MAX_DELAY;
-		}));
+		let collection = example();
+		let mut draft = collection.draft("Audio on an image");
+		draft.set_audio("logo", Some(Audio::default())).unwrap();
+		assert!(matches!(draft.finish(), Err(Error::Invalid(_))));
+		for (delay, valid) in [
+			(moq_audio::bus::MAX_DELAY, true),
+			(moq_audio::bus::MAX_DELAY + Duration::from_millis(1), false),
+		] {
+			let mut draft = collection.draft("Set delay");
+			let mut camera = collection.audio()["camera"].clone();
+			camera.delay = delay;
+			draft.set_audio("camera", Some(camera)).unwrap();
+			assert_eq!(draft.finish().is_ok(), valid);
+		}
 	}
 
 	#[test]
@@ -2361,12 +2481,19 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 	/// Only a picture can have filters.
 	#[test]
 	fn refuses_a_filter_with_nothing_to_show() {
-		let mut collection = example();
-		collection.top.push(Item {
-			filters: vec![Filter::raw(FilterKind::Opacity { amount: 0.5 })],
-			..Item::new("nobody", Rect::fill(&collection.canvas))
-		});
-		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
+		let collection = example();
+		let mut draft = collection.draft("Filter a missing source");
+		draft
+			.insert_item(
+				&Layer::top(),
+				0,
+				Item {
+					filters: vec![Filter::raw(FilterKind::Opacity { amount: 0.5 })],
+					..Item::new("nobody", Rect::fill(&collection.canvas()))
+				},
+			)
+			.unwrap();
+		assert!(matches!(draft.finish(), Err(Error::Invalid(_))));
 	}
 
 	#[test]
@@ -2400,8 +2527,8 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 	#[test]
 	fn rejects_removed_video_settings() {
 		let mut collection = Collection::new();
-		collection.sources.insert(
-			"cam".into(),
+		collection.put_source(
+			"cam",
 			Source::Broadcast {
 				path: "room/camera".parse().unwrap(),
 			},
@@ -2414,6 +2541,15 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 				"{setting}"
 			);
 		}
+	}
+
+	fn invalid_item(change: impl FnOnce(&mut Item)) -> bool {
+		let collection = example();
+		let mut item = collection.scenes()[0].items[0].clone();
+		change(&mut item);
+		let mut draft = collection.draft("Invalid item");
+		draft.set_item(&Layer::scene("Scene"), 0, item).unwrap();
+		matches!(draft.finish(), Err(Error::Invalid(_)))
 	}
 
 	#[test]
@@ -2441,9 +2577,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 			}),
 		];
 		for filter in bad {
-			let mut collection = example();
-			collection.scenes[0].items[0].filters = vec![filter.clone()];
-			assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "{filter:?}");
+			assert!(invalid_item(|item| item.filters = vec![filter.clone()]), "{filter:?}");
 		}
 	}
 
@@ -2465,9 +2599,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 			},
 		];
 		for crop in crops {
-			let mut collection = example();
-			collection.scenes[0].items[0].crop = crop;
-			assert!(matches!(collection.validate(), Err(Error::Invalid(_))), "{crop:?}");
+			assert!(invalid_item(|item| item.crop = crop), "{crop:?}");
 		}
 	}
 
@@ -2479,13 +2611,14 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		let plain = collection.to_toml().unwrap();
 		assert!(!plain.contains("locked") && !plain.contains("shape"), "{plain}");
 
-		let item = &mut collection.scenes[0].items[0];
-		item.locked = true;
-		item.shape = Shape {
-			corners: [0.5, 0.5, 0.06, 0.06],
-			border: 4.0,
-			..Shape::default()
-		};
+		collection.edit_item(0, 0, |item| {
+			item.locked = true;
+			item.shape = Shape {
+				corners: [0.5, 0.5, 0.06, 0.06],
+				border: 4.0,
+				..Shape::default()
+			};
+		});
 		let text = collection.to_toml().unwrap();
 		assert!(text.contains("locked = true"), "{text}");
 		let shape = text
@@ -2495,7 +2628,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		assert!(!shape.contains("color"), "a white border's color is left out: {shape}");
 		assert_eq!(Collection::from_toml(&text).unwrap(), collection);
 
-		let item = &collection.scenes[0].items[0];
+		let item = &collection.scenes()[0].items[0];
 		for shape in [
 			Shape {
 				corners: [0.6, 0.0, 0.0, 0.0],
@@ -2510,9 +2643,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 				..item.shape
 			},
 		] {
-			let mut wrong = collection.clone();
-			wrong.scenes[0].items[0].shape = shape;
-			assert!(matches!(wrong.validate(), Err(Error::Invalid(_))), "{shape:?}");
+			assert!(invalid_item(|item| item.shape = shape), "{shape:?}");
 		}
 	}
 
@@ -2541,23 +2672,23 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 
 	#[test]
 	fn refuses_duplicate_scenes() {
-		let mut collection = example();
-		collection.scenes.push(Scene::new("Scene"));
-		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
+		let mut draft = example().draft("Duplicate name");
+		draft.push_scene(Scene::new("Scene"));
+		assert!(matches!(draft.finish(), Err(Error::Invalid(_))));
 	}
 
-	/// `example()` with scenes `A`, `B`, and `C`, where `A` shows `B` through
-	/// the scene source `b`.
+	/// `example()` with scenes `A`, `B`, and `C`, where `A` shows `B`.
 	fn nesting() -> Collection {
 		let mut collection = example();
-		let fill = Rect::fill(&collection.canvas);
+		let fill = Rect::fill(&collection.canvas());
+		let mut draft = collection.draft("Nested scenes");
 		for (name, source) in [("a", "A"), ("b", "B"), ("c", "C")] {
 			let scene = Source::Scene { scene: source.into() };
-			collection.sources.insert(name.into(), scene);
-			collection.scenes.push(Scene::new(source));
+			draft.set_source(name, Some(scene)).unwrap();
+			draft.push_scene(Scene::new(source));
 		}
-		collection.scenes[1].items.push(Item::new("b", fill));
-		collection.validate().unwrap();
+		draft.push_item(1, Item::new("b", fill));
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		collection
 	}
 
@@ -2569,7 +2700,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 			[sources.wide]\nkind = \"scene\"\nscene = \"Wide\"\n\n\
 			[[scenes]]\nname = \"Wide\"\n";
 		let collection = Collection::from_toml(text).unwrap();
-		assert_eq!(collection.sources["wide"], Source::Scene { scene: "Wide".into() });
+		assert_eq!(collection.sources()["wide"], Source::Scene { scene: "Wide".into() });
 		assert_eq!(
 			Collection::from_toml(&collection.to_toml().unwrap()).unwrap(),
 			collection
@@ -2582,43 +2713,47 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 	#[test]
 	fn refuses_a_scene_drawing_itself() {
 		let fill = Rect::fill(&Canvas::default());
-		let refused = |edit: &dyn Fn(&mut Collection), wanted: &str| {
-			let mut collection = nesting();
-			edit(&mut collection);
-			let err = collection.validate().unwrap_err().to_string();
+		let refused = |edit: &dyn Fn(&mut crate::Draft), wanted: &str| {
+			let mut draft = nesting().draft("Invalid nesting");
+			edit(&mut draft);
+			let err = draft.finish().unwrap_err().to_string();
 			assert!(err.contains(wanted), "{err}");
 		};
 		refused(
-			&|collection| {
-				collection
-					.sources
-					.insert("gone".into(), Source::Scene { scene: "Gone".into() });
+			&|draft| {
+				draft
+					.set_source("gone", Some(Source::Scene { scene: "Gone".into() }))
+					.unwrap()
 			},
 			"`gone` draws scene `Gone`, which is not a scene",
 		);
 		refused(
-			&|collection| {
-				collection.scenes[1].items.push(Item {
-					visible: false,
-					..Item::new("a", fill)
-				});
+			&|draft| {
+				draft.push_item(
+					1,
+					Item {
+						visible: false,
+						..Item::new("a", fill)
+					},
+				)
 			},
 			"scene `A` draws itself",
 		);
 		refused(
-			&|collection| {
-				collection.scenes[2].items.push(Item::new("c", fill));
-				collection.scenes[3].items.push(Item::new("a", fill));
+			&|draft| {
+				draft.push_item(2, Item::new("c", fill));
+				draft.push_item(3, Item::new("a", fill));
 			},
 			"scene `A` draws itself through `B`, `C`",
 		);
 
-		// Showing a scene is not drawing it: `B` and `C` both show `C`.
+		// Two scenes and the top layer can all show C.
 		let mut collection = nesting();
-		collection.scenes[2].items.push(Item::new("c", fill));
-		collection.scenes[1].items.push(Item::new("c", fill));
-		collection.top.push(Item::new("c", fill));
-		collection.validate().unwrap();
+		let mut draft = collection.draft("Share C");
+		draft.push_item(2, Item::new("c", fill));
+		draft.push_item(1, Item::new("c", fill));
+		draft.insert_item(&Layer::top(), 1, Item::new("c", fill)).unwrap();
+		collection.apply(&draft.finish().unwrap()).unwrap();
 	}
 
 	/// What layers draw reaches through the scenes they show, each once, and
@@ -2627,16 +2762,20 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 	fn drawn_reaches_through_scenes() {
 		let fill = Rect::fill(&Canvas::default());
 		let mut collection = nesting();
-		collection.scenes[1].items.push(Item::new("b", fill));
-		collection.scenes[2].items = vec![Item::new("logo", fill), Item::new("c", fill)];
-		collection.scenes[3].items = vec![
-			Item::new("background", fill),
-			Item {
-				visible: false,
-				..Item::new("logo", fill)
-			},
-		];
-		collection.validate().unwrap();
+		let mut draft = collection.draft("Nested layers");
+		draft.push_item(1, Item::new("b", fill));
+		draft.replace_items(2, vec![Item::new("logo", fill), Item::new("c", fill)]);
+		draft.replace_items(
+			3,
+			vec![
+				Item::new("background", fill),
+				Item {
+					visible: false,
+					..Item::new("logo", fill)
+				},
+			],
+		);
+		collection.apply(&draft.finish().unwrap()).unwrap();
 		let drawn = collection.drawn([LayerId::Scene(collection.scene_id("A").unwrap())]);
 		let sources: Vec<_> = drawn.iter().map(|item| item.source.as_str()).collect();
 		assert_eq!(sources, ["b", "b", "logo", "c", "background"]);
@@ -2645,14 +2784,16 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 	#[test]
 	fn refuses_a_canvas_the_encoder_cannot_take() {
 		for (width, height, framerate) in [(1921, 1080, 30), (0, 1080, 30), (1920, 1080, 0)] {
-			let mut collection = example();
-			collection.canvas = Canvas {
-				width,
-				height,
-				framerate,
-			};
+			let mut draft = example().draft("Invalid canvas");
+			draft
+				.set_canvas(Canvas {
+					width,
+					height,
+					framerate,
+				})
+				.unwrap();
 			assert!(
-				matches!(collection.validate(), Err(Error::Invalid(_))),
+				matches!(draft.finish(), Err(Error::Invalid(_))),
 				"{width}x{height}@{framerate}"
 			);
 		}
@@ -2660,9 +2801,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 
 	#[test]
 	fn refuses_a_degenerate_rect() {
-		let mut collection = example();
-		collection.scenes[0].items[0].rect.width = f32::NAN;
-		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
+		assert!(invalid_item(|item| item.rect.width = f32::NAN));
 	}
 
 	#[test]
@@ -2730,11 +2869,11 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 
 	#[test]
 	fn names_cannot_be_blank_or_controlled() {
-		let mut collection = Collection::new();
-		collection.scenes[0].name = "   ".into();
-		assert!(collection.validate().is_err());
-		collection.scenes[0].name = "Scene".into();
-		collection.sources.insert("\n".into(), Source::Color { color: white() });
-		assert!(collection.validate().is_err());
+		let mut draft = Collection::new().draft("Blank name");
+		draft.rename_scene(0, "   ").unwrap();
+		assert!(draft.finish().is_err());
+		let mut draft = Collection::new().draft("Control character");
+		draft.set_source("\n", Some(Source::Color { color: white() })).unwrap();
+		assert!(draft.finish().is_err());
 	}
 }

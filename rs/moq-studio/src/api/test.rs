@@ -1026,7 +1026,9 @@ async fn websocket_delivers_the_state_and_source_status_changes() {
 #[ignore = "requires software Vulkan and the OpenH264 encoder; run by just render-sw"]
 async fn websocket_delivers_panic_mid_transition_as_one_revision() {
 	let (mut collection, _, second) = crate::engine::tests::lifecycle_collection();
-	collection.canvas = Canvas::default();
+	let mut draft = collection.draft("Set up test");
+	draft.set_canvas(Canvas::default()).unwrap();
+	collection.apply(&draft.finish().unwrap()).unwrap();
 	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), collection))
 		.await
 		.unwrap();

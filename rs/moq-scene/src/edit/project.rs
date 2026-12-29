@@ -9,18 +9,18 @@ impl History {
 	pub fn without_placements(&self, show: &Collection, exclude: impl Fn(&Source) -> bool) -> Result<Self, Error> {
 		let current = Order {
 			layers: show
-				.scenes
+				.scenes()
 				.iter()
 				.map(|s| (LayerId::Scene(s.id), s.items.clone()))
-				.chain([(LayerId::Top, show.top.clone())])
+				.chain([(LayerId::Top, show.top().to_vec())])
 				.collect(),
 			excluded: show
-				.sources
+				.sources()
 				.iter()
 				.filter(|(_, source)| exclude(source))
 				.map(|(name, _)| name.clone())
 				.collect(),
-			audio: show.audio.clone(),
+			audio: show.audio().clone(),
 		};
 		let mut result = self.clone();
 		let (done, pending) = result.entries.make_contiguous().split_at_mut(self.position);
