@@ -120,5 +120,4 @@ Validation: `just ci` and `just render-sw` pass.
 ## Related
 
 - [anti-misuse](/quest/m0/anti-misuse/README.md) - sibling fail-closed API and boundary quests
-- [delete-desktop-deadwood](/quest/m0/delete-desktop-deadwood.md) - deletes `Collection::video`, `clip.rs`, and `file.rs`, reducing field-access migration sites
 - [scene-validated-value-types](/quest/m0/anti-misuse/scene-validated-value-types.md) - validates leaf value types stored inside `Collection`

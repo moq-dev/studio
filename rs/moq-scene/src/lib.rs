@@ -1,51 +1,44 @@
 //! Scenes, live sources, and a GPU compositor for a MoQ streaming studio.
 //!
 //! The UI-free half of `moq-studio`, so the same scenes can be composed by a
-//! windowed app, a headless renderer, or a test:
+//! headless renderer or test:
 //!
 //! - [`Collection`] is the scene graph: the program's [`Canvas`], named
 //!   [`Source`]s, and [`Scene`]s placing them under a top layer that stays on
 //!   across scene switches. A scene can draw another scene. The collection
 //!   saves to a versioned TOML file that holds no credentials.
 //! - [`Edit`] is every change to a collection, built with a [`Draft`]. Each
-//!   one undoes itself, so a [`History`] undoes and redoes them. A [`Clip`] carries items or filters between
-//!   scenes and collections as text.
+//!   one undoes itself, so a [`History`] undoes and redoes them.
 //! - [`source::Sources`] runs each source: a still image, a [`Text`], a video
 //!   or audio file, a solid color, a broadcast subscribed over MoQ, or a nested
 //!   scene. Pictures go to the compositor and sound goes to the program mix.
-//! - [`Compositor`] draws the scene off air, the scene on program, and each
-//!   scene an output reads on its own into textures on the caller's `wgpu`
-//!   device, from one upload of each source's picture, cutting or running a
+//! - [`Compositor`] draws the scene off air and the scene on program into
+//!   textures on the caller's `wgpu` device, from one upload of each source's picture, cutting or running a
 //!   [`Transition`] on program. A scene source shows another scene, drawn
 //!   first into a texture of its own. `moq_video::render::export` hands the
 //!   program to an encoder, on the GPU where the platform allows, and a
 //!   [`Scaler`] draws it smaller for a smaller rendition.
-//! - [`file`] says which source shows a file, such as one dropped on the
-//!   picture, and how large its picture is.
 //!
 //! Every picture is drawn on the program clock the caller ticks
 //! [`Compositor::render`] with, from whatever each source delivered last: a
 //! source that stalls repeats its last picture rather than holding up the
 //! canvas.
 
-pub mod clip;
 mod collection;
 mod compositor;
 mod edit;
 mod effect;
-pub mod file;
 mod media;
 mod playout;
 mod scale;
 pub mod source;
 mod text;
 
-pub use clip::Clip;
 pub use collection::{
 	Audio, Canvas, Collection, Crop, Direction, Filter, Id, Item, Layer, LayerId, Rect, Rgba, Scene, SceneId, Shape,
-	Source, Transition, Video,
+	Source, Transition,
 };
-pub use compositor::{Compositor, Detail, FORMAT, Output, Thumbnail};
+pub use compositor::{Compositor, Detail, FORMAT, Thumbnail};
 pub use edit::{Change, Draft, Edit, History};
 pub use scale::{Scaler, view_formats};
 pub use text::Text;

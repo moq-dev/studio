@@ -88,5 +88,4 @@ Validation: `just ci` and `just render-sw` pass.
 
 ## Related
 
-- [delete-desktop-deadwood](/quest/m0/delete-desktop-deadwood.md) - cleans up CLI flag parsing in `main.rs`
 - [pooled-gpu-export-and-readback](/quest/m1/perf/pooled-gpu-export-and-readback.md) - optimizes GPU export and caches remaining JPEG `/frame` requests

@@ -8,7 +8,7 @@ prose warnings, unsafe defaults, silent no-ops, and runtime panics with
 compile-time, parse-time, and fail-closed contracts before headless `m0` ships.
 
 Non-goals: work already tracked by existing quests
-([delete-desktop-deadwood](/quest/m0/delete-desktop-deadwood.md),
+(delete-desktop-deadwood,
 state-telemetry-and-id-edits,
 [control-api-ws-rpc-and-errors](/quest/m0/control-api-ws-rpc-and-errors.md),
 [live-controller-state-machine](/quest/m0/live-controller-state-machine.md),

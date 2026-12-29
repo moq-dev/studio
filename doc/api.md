@@ -60,7 +60,7 @@ numeric IDs from state; destination `{id}` parameters are opaque strings.
 | `POST /api/v1/scenes/{id}/off-air` | Open a scene off air; passing the current `program_scene` ID closes the off-air stage |
 | `GET /api/v1/scenes/{id}/frame` | Scene thumbnail JPEG, or `204 No Content` before a picture is ready |
 | `POST /api/v1/scenes/{id}/items` | Add an item to a scene; returns `{"item_id":<u64>,"state":<state>}` |
-| `PATCH /api/v1/items/{id}` | Edit (`source`, `rect`, `visible`, `locked`, `shape`, `crop`, `filters`) or restack (`index`) an item |
+| `PATCH /api/v1/items/{id}` | Edit an item's `source`, `rect`, `visible`, `locked`, `shape`, `crop`, or `filters`, or restack it with `index` |
 | `DELETE /api/v1/items/{id}` | Delete an item |
 | `POST /api/v1/top/items` | Add an always-on-top item; returns `{"item_id":<u64>,"state":<state>}` |
 | `PATCH /api/v1/top/items/{id}` | Edit or restack an always-on-top item |

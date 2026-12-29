@@ -34,10 +34,6 @@ pub struct Collection {
 	/// Program audio by source name. Sources without an entry are unheard.
 	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
 	pub audio: BTreeMap<String, Audio>,
-	/// The filters on each picture-carrying source, by source name, applied
-	/// wherever the source is placed. A source without an entry is unfiltered.
-	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-	pub video: BTreeMap<String, Video>,
 	/// The scenes, in the order the scene list shows them.
 	#[serde(default)]
 	pub scenes: Vec<Scene>,
@@ -63,7 +59,6 @@ impl Collection {
 			transition: Transition::default(),
 			sources: BTreeMap::new(),
 			audio: BTreeMap::new(),
-			video: BTreeMap::new(),
 			scenes: vec![Scene::new("Scene")],
 			top: Vec::new(),
 		}
@@ -248,17 +243,14 @@ impl Collection {
 		Ok(())
 	}
 
-	/// The filters `item` draws through: its source's, then its own.
+	/// The filters `item` draws through, in order.
 	pub fn filters<'a>(&'a self, item: &'a Item) -> impl Iterator<Item = &'a Filter> {
-		let source = self.video.get(&item.source);
-		let source = source.map(|video| video.filters.as_slice());
-		source.unwrap_or_default().iter().chain(&item.filters)
+		item.filters.iter()
 	}
 
-	/// What `item` shows of its source's picture: its source's crop, then its own.
+	/// What `item` shows of its source's picture, after its own crop.
 	pub fn crop(&self, item: &Item) -> Crop {
-		let source = self.video.get(&item.source).map(|video| video.crop);
-		source.unwrap_or_default().then(&item.crop)
+		item.crop
 	}
 
 	/// Check the canvas, names, references, nesting and source settings.
@@ -328,20 +320,6 @@ impl Collection {
 					"`{name}` draws scene `{scene}`, which is not a scene"
 				)));
 			}
-		}
-
-		for (name, video) in &self.video {
-			if !self.sources.contains_key(name) {
-				return Err(Error::Invalid(format!(
-					"video settings for `{name}`, which is not a source with a picture"
-				)));
-			}
-			let on = format!("`{name}`");
-			video
-				.crop
-				.validate()
-				.map_err(|err| Error::Invalid(format!("{on}: {err}")))?;
-			validate_filters(&video.filters, &on)?;
 		}
 
 		self.validate_nesting()?;
@@ -643,8 +621,8 @@ impl fmt::Display for Layer {
 
 /// A source placed in a scene or the top layer.
 ///
-/// Items naming the same source share its picture, crop and filters.
-/// Each item applies its own crop and filters on top.
+/// Items naming the same source share its picture.
+/// Each item applies its own crop and filters.
 ///
 /// Two items equal when all but their [`id`](Self::id) does, so a change
 /// check reads the file's content alone.
@@ -673,10 +651,10 @@ pub struct Item {
 	/// before every filter, so a shadow follows the shape.
 	#[serde(default, skip_serializing_if = "Shape::is_square")]
 	pub shape: Shape,
-	/// Trimmed from what its source's crop leaves, before every filter.
+	/// Trimmed from the source picture, before every filter.
 	#[serde(default, skip_serializing_if = "Crop::is_none")]
 	pub crop: Crop,
-	/// This item's own filters, applied after its source's.
+	/// Filters applied to this item in order.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub filters: Vec<Filter>,
 }
@@ -1051,18 +1029,6 @@ pub(crate) fn validate_filters(filters: &[Filter], on: &str) -> Result<(), Error
 	Ok(())
 }
 
-/// How one source's picture is processed wherever it is placed.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Video {
-	/// Trimmed before every filter and each item's own crop.
-	#[serde(default, skip_serializing_if = "Crop::is_none")]
-	pub crop: Crop,
-	/// Applied in order, before each item's own.
-	#[serde(default, skip_serializing_if = "Vec::is_empty")]
-	pub filters: Vec<Filter>,
-}
-
 /// A rectangle in canvas pixels, from the top-left corner.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1332,13 +1298,6 @@ mod tests {
 				delay: Duration::from_millis(80),
 			},
 		);
-		collection.video.insert(
-			"camera".into(),
-			Video {
-				filters: vec![Filter::Opacity { amount: 0.5 }],
-				..Default::default()
-			},
-		);
 		collection.top.push(Item::new("logo", Rect::fill(&collection.canvas)));
 
 		let canvas = collection.canvas;
@@ -1352,6 +1311,7 @@ mod tests {
 		};
 		scene.items.push(Item {
 			visible: false,
+			filters: vec![Filter::Opacity { amount: 0.5 }],
 			crop: Crop {
 				left: 0.25,
 				..Crop::default()
@@ -1400,9 +1360,6 @@ delay = "120ms"
 [sources.cam2]
 kind = "broadcast"
 path = "room/alice"
-
-[video.cam]
-filters = [{ kind = "opacity", amount = 0.5 }]
 
 [[scenes]]
 name = "Main"
@@ -1456,11 +1413,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		assert!(!main.items[1].visible);
 		assert_eq!(main.items[1].source, main.items[2].source);
 		let filters: Vec<_> = collection.filters(&main.items[2]).collect();
-		assert_eq!(
-			filters,
-			[&Filter::Opacity { amount: 0.5 }, &Filter::Opacity { amount: 0.8 }],
-			"the source's filters, then the item's"
-		);
+		assert_eq!(filters, [&Filter::Opacity { amount: 0.8 }]);
 		let keyed = &main.items[3];
 		assert_eq!(keyed.crop.right, 0.1);
 		assert!(matches!(
@@ -1561,11 +1514,10 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 	#[test]
 	fn refuses_a_filter_with_nothing_to_show() {
 		let mut collection = example();
-		collection.video.insert("nobody".into(), Video::default());
-		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
-
-		let mut collection = example();
-		collection.top.push(Item::new("nobody", Rect::fill(&collection.canvas)));
+		collection.top.push(Item {
+			filters: vec![Filter::Opacity { amount: 0.5 }],
+			..Item::new("nobody", Rect::fill(&collection.canvas))
+		});
 		assert!(matches!(collection.validate(), Err(Error::Invalid(_))));
 
 		let media = Source::Media {
@@ -1717,7 +1669,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 		}
 	}
 
-	/// A source's crop then an item's is one crop of the original picture.
+	/// Crops compose into one crop of the original picture.
 	#[test]
 	fn crops_compose() {
 		let source = Crop {

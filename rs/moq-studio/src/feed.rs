@@ -14,7 +14,7 @@
 //! for as long as they are renewed, so the cost is bounded by the guests the
 //! studio signed for and kept in the room.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -102,14 +102,26 @@ impl Feeds {
 					}
 				};
 			}
-			let pick = &self.feeds[&identity].pick;
 			// A camera can be open under several source names. Exclude every
 			// copy, even if the producer unmutes one after picking this mix.
-			let voices = self
+			let voices: BTreeSet<_> = self
 				.room
 				.voices(collection, &identity)
-				.filter_map(|name| sources.get(name)?.strip());
-			pick.set(program.minus(voices));
+				.filter_map(|name| {
+					let feed = sources.get(name)?;
+					feed.strip()?;
+					Some((name.to_owned(), feed.identity()))
+				})
+				.collect();
+			let feed = self.feeds.get_mut(&identity).expect("opened above");
+			if feed.excluded.as_ref() == Some(&voices) {
+				continue;
+			}
+			let strips = voices
+				.iter()
+				.filter_map(|(name, _)| sources.get(name).and_then(|feed| feed.strip()));
+			feed.pick.set(program.minus(strips));
+			feed.excluded = Some(voices);
 		}
 	}
 
@@ -157,6 +169,7 @@ impl Feeds {
 		Ok(Feed {
 			generation,
 			pick,
+			excluded: None,
 			_stop: stop,
 			task,
 		})
@@ -175,6 +188,8 @@ struct Feed {
 	generation: u64,
 	/// The mix-minus its audio reads.
 	pick: mix::Pick,
+	/// The source identities excluded from the last picked mix.
+	excluded: Option<BTreeSet<(String, u64)>>,
 	/// Dropped to end the feed.
 	_stop: tokio::sync::oneshot::Sender<()>,
 	/// Runs the feed until it ends.
@@ -440,6 +455,19 @@ mod tests {
 		// From a thread of its own, as the program thread syncs: the feeds run
 		// on the runtime they were made on, not the caller's.
 		std::thread::scope(|scope| scope.spawn(|| feeds.sync(&collection, &sources)).join().unwrap());
+		let excluded = feeds.feeds["alice"].excluded.clone();
+		collection.sources.insert(
+			"aardvark".into(),
+			Source::Color {
+				color: moq_scene::Rgba([0; 4]),
+			},
+		);
+		drop(sources.sync(&collection));
+		feeds.sync(&collection, &sources);
+		assert_eq!(
+			feeds.feeds["alice"].excluded, excluded,
+			"an unrelated source does not rebuild mix-minus"
+		);
 
 		let path = Room::feed_path("alice", 0).unwrap();
 		let broadcast = origin

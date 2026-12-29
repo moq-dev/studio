@@ -1,22 +1,17 @@
 //! Headless MoQ Studio mixer.
 
-#![expect(dead_code, reason = "headless mixer services are mounted by sibling quests")]
-
 pub mod api;
 mod autosave;
 mod destinations;
 mod engine;
 mod feed;
 mod guests;
-mod health;
 mod ladder;
 mod mix;
-mod probe;
 mod record;
 mod recording_name;
 mod retry;
 mod sharing;
-mod uplink;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -118,6 +113,49 @@ fn relay_target(url: &url::Url) -> url::Url {
 	target
 }
 
+#[derive(usage_rs::Cli, Debug)]
+#[usage(
+	name = "moq-studio",
+	disable_help_flag,
+	unknown_flags = "error",
+	args_override_self = false
+)]
+struct ParsedArgs {
+	#[usage(long)]
+	listen: Option<std::net::SocketAddr>,
+	#[usage(long)]
+	api_token: Option<String>,
+	#[usage(long)]
+	preview_token: Option<String>,
+	#[usage(long)]
+	tls_cert: Option<std::path::PathBuf>,
+	#[usage(long)]
+	tls_key: Option<std::path::PathBuf>,
+	#[usage(long)]
+	allow_insecure_http: bool,
+	#[usage(long)]
+	allow_private_destinations: bool,
+	#[usage(long)]
+	cors_origin: Option<String>,
+	#[usage(long)]
+	web_dir: Option<std::path::PathBuf>,
+	#[usage(flatten)]
+	guests: guests::Config,
+	#[usage(long = "relay")]
+	relay: Option<url::Url>,
+	#[usage(long = "preview-relay")]
+	preview_relay: Option<url::Url>,
+	#[usage(long)]
+	destinations: Option<std::path::PathBuf>,
+	#[usage(long)]
+	recordings: Option<std::path::PathBuf>,
+	#[usage(long = "scene")]
+	scene_flag: Option<std::path::PathBuf>,
+	scene: Option<std::path::PathBuf>,
+	#[usage(short = 'h', long)]
+	help: bool,
+}
+
 struct Args {
 	api: api::ApiConfig,
 	guests: guests::Config,
@@ -132,60 +170,36 @@ struct Args {
 
 impl Args {
 	fn parse(values: impl Iterator<Item = std::ffi::OsString>) -> anyhow::Result<Self> {
-		let mut args = Self {
-			api: api::ApiConfig::default(),
-			guests: Default::default(),
-			scene: None,
-			destinations: None,
-			recordings: "recordings".into(),
-			allow_private_destinations: false,
-			relay: None,
-			preview_relay: None,
-			help: false,
-		};
-		let mut values = values.peekable();
-		while let Some(value) = values.next() {
-			let value = value.to_string_lossy();
-			match value.as_ref() {
-				"--help" | "-h" => args.help = true,
-				"--listen" => args.api.listen = Self::next_value(&mut values, "--listen")?.parse()?,
-				"--api-token" => args.api.api_token = Some(Self::next_value(&mut values, "--api-token")?),
-				"--preview-token" => args.api.preview_token = Some(Self::next_value(&mut values, "--preview-token")?),
-				"--tls-cert" => args.api.tls_cert = Some(Self::next_value(&mut values, "--tls-cert")?.into()),
-				"--tls-key" => args.api.tls_key = Some(Self::next_value(&mut values, "--tls-key")?.into()),
-				"--allow-insecure-http" => args.api.allow_insecure_http = true,
-				"--allow-private-destinations" => args.allow_private_destinations = true,
-				"--cors-origin" => args.api.cors_origin = Some(Self::next_value(&mut values, "--cors-origin")?),
-				"--web-dir" => args.api.web_dir = Some(Self::next_value(&mut values, "--web-dir")?.into()),
-				"--room" => args.guests.room = Some(Self::next_value(&mut values, "--room")?),
-				"--room-key" => args.guests.room_key = Some(Self::next_value(&mut values, "--room-key")?.into()),
-				"--join-page" => args.guests.join_page = Some(Self::next_value(&mut values, "--join-page")?.parse()?),
-				"--guest-expiry" => {
-					args.guests.guest_expiry = Some(Self::next_value(&mut values, "--guest-expiry")?.parse()?)
-				}
-				"--relay" => args.relay = Some(Self::next_value(&mut values, "--relay")?.parse()?),
-				"--preview-relay" => {
-					args.preview_relay = Some(Self::next_value(&mut values, "--preview-relay")?.parse()?)
-				}
-				"--destinations" => args.destinations = Some(Self::next_value(&mut values, "--destinations")?.into()),
-				"--recordings" => args.recordings = Self::next_value(&mut values, "--recordings")?.into(),
-				"--scene" => args.scene = Some(Self::next_value(&mut values, "--scene")?.into()),
-				flag if flag.starts_with('-') => anyhow::bail!("unknown flag {flag}"),
-				path if args.scene.is_none() => args.scene = Some(path.into()),
-				path => anyhow::bail!("unexpected argument {path}"),
-			}
-		}
-		Ok(args)
-	}
-
-	fn next_value<I: Iterator<Item = std::ffi::OsString>>(
-		values: &mut std::iter::Peekable<I>,
-		flag: &str,
-	) -> anyhow::Result<String> {
-		values
-			.next()
-			.map(|value| value.to_string_lossy().into_owned())
-			.ok_or_else(|| anyhow::anyhow!("{flag} requires a value"))
+		let values: Vec<_> = values.collect();
+		let argv: Vec<_> = values.iter().map(std::ffi::OsString::as_os_str).collect();
+		let parsed = ParsedArgs::parse_from(&argv).map_err(|err| {
+			let answer = moq_tokio::cli::answer(ParsedArgs::spec(), ParsedArgs::command(), &argv, err);
+			anyhow::anyhow!("{}", answer.message())
+		})?;
+		anyhow::ensure!(
+			parsed.scene_flag.is_none() || parsed.scene.is_none(),
+			"--scene cannot be used with a positional scene"
+		);
+		let mut api = api::ApiConfig::default();
+		api.listen = parsed.listen.unwrap_or(api.listen);
+		api.api_token = parsed.api_token;
+		api.preview_token = parsed.preview_token;
+		api.tls_cert = parsed.tls_cert;
+		api.tls_key = parsed.tls_key;
+		api.allow_insecure_http = parsed.allow_insecure_http;
+		api.cors_origin = parsed.cors_origin;
+		api.web_dir = parsed.web_dir;
+		Ok(Self {
+			api,
+			guests: parsed.guests,
+			scene: parsed.scene_flag.or(parsed.scene),
+			destinations: parsed.destinations,
+			recordings: parsed.recordings.unwrap_or_else(|| "recordings".into()),
+			allow_private_destinations: parsed.allow_private_destinations,
+			relay: parsed.relay,
+			preview_relay: parsed.preview_relay,
+			help: parsed.help,
+		})
 	}
 
 	fn print_help() {

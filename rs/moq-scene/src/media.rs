@@ -80,6 +80,7 @@ enum Done {
 }
 
 impl Clip {
+	#[cfg(test)]
 	pub fn open(path: &Path) -> Result<Self, Error> {
 		Self::inspect(path, || false)
 	}

@@ -40,7 +40,7 @@ const AUDIO_RESYNC: Duration = Duration::from_millis(100);
 const TELEMETRY_PERIOD: Duration = Duration::from_millis(60);
 const PEAK_WINDOW: Duration = Duration::from_millis(100);
 
-/// Headless device selection for the compositor and encoder probe.
+/// Headless device selection for the compositor and video encoders.
 #[derive(Clone)]
 pub struct Gpu {
 	pub device: wgpu::Device,
@@ -526,12 +526,6 @@ impl ProgramClock {
 	pub fn new() -> Self {
 		Self {
 			clock: moq_mux::Clock::new(),
-			last_video: None,
-		}
-	}
-	pub fn from_clock(clock: moq_mux::Clock) -> Self {
-		Self {
-			clock,
 			last_video: None,
 		}
 	}
@@ -2436,7 +2430,7 @@ pub(crate) mod tests {
 	#[test]
 	fn video_timestamps_are_monotone_when_capture_is_same_tick() {
 		let now = kio::clock::now();
-		let mut clock = ProgramClock::from_clock(moq_mux::Clock::new());
+		let mut clock = ProgramClock::new();
 		let first = clock.capture_video(now).unwrap();
 		let second = clock.capture_video(now).unwrap();
 		assert!(second.as_micros().unwrap() > first.as_micros().unwrap());

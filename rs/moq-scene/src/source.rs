@@ -323,9 +323,6 @@ pub struct Sources {
 	feeds: BTreeMap<String, Feed>,
 	/// The program mix, containing every source with `heard && !muted` audio.
 	program: Mix,
-	/// The one source monitored alone, by name, and its mix, which holds it
-	/// and nothing else: at most one entry.
-	solo: BTreeMap<String, Mix>,
 	/// The sources on program, as last set.
 	on_program: BTreeSet<String>,
 }
@@ -337,7 +334,6 @@ impl Sources {
 			program: context.bus.mix(),
 			context,
 			feeds: BTreeMap::new(),
-			solo: BTreeMap::new(),
 			on_program: BTreeSet::new(),
 		}
 	}
@@ -385,11 +381,6 @@ impl Sources {
 			let keep = collection.sources.get(name) == Some(&feed.source);
 			if !keep {
 				leave(&[&self.program], feed);
-				if let Some(strip) = feed.strip.as_ref() {
-					for mix in self.solo.values() {
-						mix.unroute(strip);
-					}
-				}
 			}
 			keep
 		});
@@ -420,9 +411,6 @@ impl Sources {
 				// Keep a heard strip routed while muting so the bus can ramp it
 				// down across a block without a click.
 				route(&self.program, strip, audio.heard || heard.contains(name));
-				for (solo, mix) in &self.solo {
-					route(mix, strip, solo == name);
-				}
 			}
 		}
 		drivers
@@ -434,11 +422,6 @@ impl Sources {
 	pub fn restart(&mut self, name: &str) {
 		if let Some(feed) = self.feeds.remove(name) {
 			leave(&[&self.program], &feed);
-			if let Some(strip) = feed.strip.as_ref() {
-				for mix in self.solo.values() {
-					mix.unroute(strip);
-				}
-			}
 		}
 	}
 
@@ -447,11 +430,6 @@ impl Sources {
 	pub fn stop(&mut self) {
 		for feed in std::mem::take(&mut self.feeds).into_values() {
 			leave(&[&self.program], &feed);
-			if let Some(strip) = feed.strip.as_ref() {
-				for mix in self.solo.values() {
-					mix.unroute(strip);
-				}
-			}
 		}
 	}
 
@@ -463,33 +441,6 @@ impl Sources {
 	/// The program mix as of the last sync.
 	pub fn mix(&self) -> &Mix {
 		&self.program
-	}
-
-	/// A mix of the source called `name` alone, after its gain, mute, pan,
-	/// and delay, which follows it through restarts and edits, as headphones
-	/// check one microphone with; `None` lets go of it. The source need not
-	/// run yet, nor have sound: its mix is silent until it does.
-	pub fn solo(&mut self, name: Option<&str>) -> Option<Mix> {
-		if self.solo.keys().next().map(String::as_str) != name {
-			for (was, mix) in std::mem::take(&mut self.solo) {
-				if let Some(strip) = self.feeds.get(&was).and_then(Feed::strip) {
-					mix.unroute(strip);
-				}
-			}
-			if let Some(name) = name {
-				let mix = self.context.bus.mix();
-				if let Some(strip) = self.feeds.get(name).and_then(Feed::strip) {
-					mix.route(strip);
-				}
-				self.solo.insert(name.to_string(), mix);
-			}
-		}
-		self.soloed().cloned()
-	}
-
-	/// The mix of the source monitored alone, while there is one.
-	pub fn soloed(&self) -> Option<&Mix> {
-		self.solo.values().next()
 	}
 
 	/// Whether the program mix plays the source called `name`.
@@ -527,6 +478,9 @@ fn route(mix: &Mix, strip: &Strip, routed: bool) {
 
 /// One running source. Dropping it stops its [`Driver`].
 pub struct Feed {
+	/// Stable for this source's lifetime, even when the feed moves in the
+	/// collection's map. A replacement source gets a fresh identity.
+	id: u64,
 	source: Source,
 	picture: Mailbox,
 	delivered: Delivered,
@@ -545,6 +499,11 @@ pub struct Feed {
 }
 
 impl Feed {
+	/// The identity of this running source instance.
+	pub fn identity(&self) -> u64 {
+		self.id
+	}
+
 	/// Play a media source from its start, now, cutting off wherever it is.
 	/// One that ended or stopped plays again, and one that loops loops from
 	/// there.
@@ -1373,6 +1332,7 @@ fn open(name: &str, source: &Source, context: &Context) -> (Feed, Driver) {
 	}));
 
 	let feed = Feed {
+		id: crate::collection::Id::fresh().as_u64(),
 		source: source.clone(),
 		picture: picture.clone(),
 		delivered: delivered.clone(),
@@ -1662,40 +1622,6 @@ mod tests {
 			let guest = sources.get("guest").unwrap();
 			assert_eq!(guest.status(), Status::Offline, "nothing is announced");
 			assert!(guest.strip().is_some(), "a broadcast feeds the bus");
-		})
-		.await;
-	}
-
-	/// A source monitored alone is in its mix through a restart, and
-	/// letting go of it leaves the program mix as it was.
-	#[tokio::test]
-	async fn a_solo_mix_holds_its_source_alone() {
-		local(async {
-			let dir = tempfile::tempdir().unwrap();
-			let (context, _origin) = context(dir.path());
-			let mut sources = Sources::new(context);
-			let collection = collection();
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-			let strip = |sources: &Sources, name: &str| sources.get(name).unwrap().strip().unwrap().clone();
-			let solo = sources.solo(Some("guest")).unwrap();
-			assert!(solo.routes(&strip(&sources, "guest")));
-
-			let before = strip(&sources, "guest");
-			sources.restart("guest");
-			assert!(!solo.routes(&before), "a restart leaves it");
-			let drivers = sources.sync(&collection);
-			start(&sources, drivers).await;
-			assert!(solo.routes(&strip(&sources, "guest")), "and comes back in");
-
-			let program = sources.mix().clone();
-			assert!(
-				sources
-					.solo(Some("guest"))
-					.is_some_and(|again| again.routes(&strip(&sources, "guest")))
-			);
-			assert!(sources.solo(None).is_none());
-			assert!(program.routes(&strip(&sources, "guest")), "the program keeps it");
 		})
 		.await;
 	}

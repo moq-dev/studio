@@ -141,6 +141,7 @@ impl Encode {
 	}
 
 	/// The preset these settings are, if any.
+	#[cfg(test)]
 	pub fn preset(&self) -> Option<&'static str> {
 		PRESETS
 			.iter()

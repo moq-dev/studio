@@ -20,7 +20,7 @@ use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use moq_scene::{
 	Audio, Canvas, Collection, Crop, Filter, Id, Item, LayerId, Rect, Scene, SceneId, Shape, Source, Thumbnail,
-	Transition, Video,
+	Transition,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -826,7 +826,6 @@ pub struct ApiCollection {
 	pub top: Vec<ApiItem>,
 	pub sources: BTreeMap<String, Source>,
 	pub audio: BTreeMap<String, Audio>,
-	pub video: BTreeMap<String, Video>,
 }
 
 impl ApiCollection {
@@ -842,7 +841,6 @@ impl ApiCollection {
 				.map(|(name, source)| (name.clone(), redact_source(source)))
 				.collect(),
 			audio: collection.audio.clone(),
-			video: collection.video.clone(),
 		}
 	}
 }

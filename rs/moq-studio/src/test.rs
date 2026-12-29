@@ -49,6 +49,26 @@ fn output_path_flags_override_defaults() {
 }
 
 #[test]
+fn cli_errors_are_readable_and_redact_url_credentials() {
+	let error = match super::Args::parse(
+		["--relay", "relay.example/show?jwt=private"]
+			.into_iter()
+			.map(Into::into),
+	) {
+		Ok(_) => panic!("the invalid relay should fail"),
+		Err(error) => error.to_string(),
+	};
+	assert!(!error.contains("private"), "{error}");
+	assert!(error.contains("invalid value '[redacted]' for '--relay'"), "{error}");
+
+	let error = match super::Args::parse(["--scnee"].into_iter().map(Into::into)) {
+		Ok(_) => panic!("the unknown flag should fail"),
+		Err(error) => error.to_string(),
+	};
+	assert!(error.contains("unexpected argument '--scnee' found"), "{error}");
+}
+
+#[test]
 fn private_destination_flag_is_explicit() {
 	let default = super::Args::parse(std::iter::empty()).unwrap();
 	assert!(!default.allow_private_destinations);

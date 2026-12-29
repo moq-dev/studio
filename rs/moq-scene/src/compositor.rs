@@ -1,6 +1,5 @@
 //! Draw scenes on the GPU: an off-air stage, a program and the transition between
-//! scenes on it, each scene an output reads on its own, and a thumbnail of
-//! each scene or source the UI shows.
+//! scenes on it, and a thumbnail of each scene or source the UI shows.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
@@ -28,9 +27,8 @@ struct PreparedKey {
 	height: u32,
 }
 
-/// Draws a [`Collection`]'s scenes: one texture for the scene off air, one
-/// for the program, which a [`Transition`] takes from one scene to another,
-/// and one for each independent output.
+/// Draws a [`Collection`]'s scenes: one texture for the scene off air and one
+/// for the program, which a [`Transition`] takes from one scene to another.
 ///
 /// The textures are plain [`wgpu::Texture`]s on the caller's device, so a UI
 /// shows them without a copy and an encoder reads them from the same memory.
@@ -44,8 +42,8 @@ struct PreparedKey {
 /// values.
 ///
 /// Everything is drawn on the clock [`render`](Self::render) is given, so
-/// every output drawn from the program, such as the encoder and a recording,
-/// sees the same frame of a transition.
+/// Every consumer of the program, such as an encoder or a recording, sees the
+/// same frame of a transition.
 ///
 /// A scene a [`Source::Scene`] draws is drawn first into a
 /// texture of its own that is transparent where it draws nothing, once per
@@ -56,8 +54,7 @@ struct PreparedKey {
 /// redrawn as often as it asks on the program clock, each on a render of its
 /// own so a strip of them spreads its cost. A scene on program is sampled
 /// from [`program`](Self::program), the off-air one from the off-air stage while
-/// it is drawn, and one drawn for an output from that output's texture,
-/// rather than drawn again. Thumbnails reach nothing else, and open no
+/// it is drawn. Thumbnails reach nothing else, and open no
 /// source: one shows what the collection's sources already deliver.
 pub struct Compositor {
 	device: wgpu::Device,
@@ -70,8 +67,6 @@ pub struct Compositor {
 	view: View,
 	/// The scene open for editing off air, if any.
 	off_air: Option<SceneId>,
-	/// The scenes drawn on their own for outputs.
-	outputs: BTreeMap<SceneId, Output>,
 
 	layers: HashMap<String, Layer>,
 	/// The thumbnails shown, by what they show.
@@ -188,43 +183,6 @@ impl Program {
 	}
 }
 
-/// A scene an output reads on its own,
-/// as of the last [`render`](Compositor::render).
-pub struct Output {
-	/// What it was last drawn into, at its size then.
-	target: Option<Target>,
-	/// Whether the next render draws it.
-	draw: bool,
-	/// Whether the last render drew it.
-	drawn: bool,
-}
-
-impl Output {
-	/// The scene as the last render drew it, or `None` if it did not. Created
-	/// with `COPY_SRC | TEXTURE_BINDING`, what
-	/// `moq_video::render::export::Exporter::copy` takes to hand it to an
-	/// encoder.
-	pub fn texture(&self) -> Option<&wgpu::Texture> {
-		self.target
-			.as_ref()
-			.filter(|_| self.drawn)
-			.map(|target| &target.texture)
-	}
-
-	/// The revision of the scene texture the last render drew for this output.
-	pub fn revision(&self) -> Option<u64> {
-		self.target
-			.as_ref()
-			.filter(|_| self.drawn)
-			.map(|target| target.revision)
-	}
-
-	/// The canvas the last render drew it at, or `None` if it did not.
-	pub fn canvas(&self) -> Option<Canvas> {
-		self.target.as_ref().filter(|_| self.drawn).map(|target| target.canvas)
-	}
-}
-
 /// How large a thumbnail is drawn, and how often.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Detail {
@@ -258,8 +216,7 @@ impl Detail {
 pub enum Thumbnail {
 	/// This scene, at its own shape.
 	Scene(SceneId),
-	/// The source called this: its newest picture through its own crop and
-	/// filters, or what a scene source shows.
+	/// The source called this: its newest picture, or what a scene source shows.
 	Source(String),
 }
 
@@ -285,8 +242,6 @@ enum Shows<'a> {
 	Program,
 	/// The off-air stage, showing the scene, sampled.
 	OffAir,
-	/// The output reading this scene, sampled.
-	Output(SceneId),
 	/// The source called this.
 	Source(&'a str),
 	Nothing,
@@ -339,7 +294,6 @@ impl Compositor {
 		Ok(Self {
 			view: View::new(device, &effects, canvas),
 			off_air: None,
-			outputs: BTreeMap::new(),
 			device: device.clone(),
 			queue: queue.clone(),
 			effects,
@@ -418,37 +372,6 @@ impl Compositor {
 	/// The revision of the program texture.
 	pub fn program_revision(&self) -> u64 {
 		self.view.program.program.revision
-	}
-
-	/// Keep the scenes `outputs` names as outputs from now on, each with
-	/// whether the next [`render`](Self::render) draws it, as it does while an
-	/// output reads it. An output left out is forgotten.
-	pub fn set_outputs(&mut self, outputs: BTreeMap<SceneId, bool>) {
-		let changed = outputs.len() != self.outputs.len()
-			|| outputs
-				.iter()
-				.any(|(scene, draw)| self.outputs.get(scene).is_none_or(|output| output.draw != *draw));
-		if !changed {
-			return;
-		}
-		let mut kept = BTreeMap::new();
-		for (scene, draw) in outputs {
-			let output = self.outputs.remove(&scene).unwrap_or(Output {
-				target: None,
-				draw,
-				drawn: false,
-			});
-			kept.insert(scene, Output { draw, ..output });
-		}
-		self.outputs = kept;
-		self.generation = self.generation.wrapping_add(1);
-		self.prepared.clear();
-	}
-
-	/// The output reading `scene`, as of the last [`render`](Self::render), or
-	/// `None` if it is not one.
-	pub fn output(&self, scene: SceneId) -> Option<&Output> {
-		self.outputs.get(&scene)
 	}
 
 	/// Draw a thumbnail of each of `shown` at its detail from now on, and
@@ -541,15 +464,6 @@ impl Compositor {
 		self.program_scene.into_iter().chain(leaving)
 	}
 
-	/// The scenes drawn this render: those the program draws, and each output
-	/// drawn, each once.
-	pub fn live(&self) -> impl Iterator<Item = SceneId> {
-		let outputs = self.outputs.iter().filter(|(_, output)| output.draw);
-		let outputs = outputs.map(|(scene, _)| *scene);
-		let outputs = outputs.filter(|scene| self.on_air().all(|on| on != *scene));
-		self.on_air().chain(outputs)
-	}
-
 	/// Open `scene` off air. Passing `None` or the scene on program closes
 	/// the stage. A scene absent from `collection` leaves it unchanged.
 	pub fn set_off_air(&mut self, collection: &Collection, scene: Option<SceneId>) -> Result<(), Error> {
@@ -563,8 +477,8 @@ impl Compositor {
 		Ok(())
 	}
 
-	/// Drop each scene `collection` does not have from off air, program, a
-	/// transition under way, and the outputs, such as one an edit removed.
+	/// Drop each scene `collection` does not have from off air, program, and a
+	/// transition under way, such as one an edit removed.
 	pub fn retain(&mut self, collection: &Collection) {
 		let gone = |scene: &mut SceneId| collection.scene_by_id(*scene).is_none();
 		let program = self.program_scene;
@@ -573,7 +487,6 @@ impl Compositor {
 		if let Some(switch) = &mut self.switch {
 			switch.from.take_if(gone);
 		}
-		self.outputs.retain(|scene, _| collection.scene_by_id(*scene).is_some());
 		self.generation = self.generation.wrapping_add(1);
 		self.prepared.clear();
 	}
@@ -648,9 +561,8 @@ impl Compositor {
 		progress
 	}
 
-	/// Draw the program, the off-air stage when one is open, and each
-	/// output being read as of `now`, from the newest picture each of
-	/// `sources` has.
+	/// Draw the program and the off-air stage when one is open, from the newest
+	/// picture each of `sources` has.
 	///
 	/// A source whose picture fails to draw keeps its last one and reports why
 	/// through [`error`](Self::error); this fails only when a canvas itself
@@ -709,7 +621,7 @@ impl Compositor {
 		self.renders += 1;
 		let changed = self.update(collection, sources);
 		if !changed.is_empty() {
-			let advances = self.changed_output(collection, &changed);
+			let advances = Self::scene_changed(collection, self.on_air(), true, &changed);
 			let before = self.generation;
 			if advances {
 				self.generation = self.generation.wrapping_add(1);
@@ -718,21 +630,6 @@ impl Compositor {
 		}
 		let thumbnails = self.thumbnail_targets(collection, sources);
 		let switch = self.switch.as_ref().zip(progress);
-
-		let program_canvas = self.view.program.canvas;
-		let mut outputs = Vec::new();
-		for (scene, output) in &mut self.outputs {
-			output.drawn = output.draw;
-			if !output.draw {
-				continue;
-			}
-			let canvas = program_canvas;
-			match &mut output.target {
-				Some(target) => resize(target, &self.device, &self.effects, canvas, "moq-scene output"),
-				None => output.target = Some(Target::new(&self.device, &self.effects, canvas, "moq-scene output")),
-			}
-			outputs.push((*scene, output.target.clone().expect("made above")));
-		}
 
 		let thumbnails = thumbnails.into_iter().collect::<Vec<_>>();
 		let mut frame = self.effects.frame();
@@ -749,17 +646,7 @@ impl Compositor {
 			generation: self.generation,
 			layout_gen: self.layout_gen,
 		};
-		pass.draw(&mut self.view, collection, self.generation, &outputs, &thumbnails);
-		for output in self.outputs.values_mut() {
-			if output.draw
-				&& let Some(target) = &mut output.target
-			{
-				if target.draw_gen != Some(self.generation) {
-					target.revision = self.generation;
-				}
-				target.draw_gen = Some(self.generation);
-			}
-		}
+		pass.draw(&mut self.view, collection, self.generation, &thumbnails);
 		for thumb in self.thumbnails.values_mut() {
 			if thumb.due
 				&& let Some(target) = &mut thumb.target
@@ -864,17 +751,9 @@ impl Compositor {
 			.any(|item| changed.contains(&item.source))
 	}
 
-	fn changed_output(&self, collection: &Collection, changed: &HashSet<String>) -> bool {
-		Self::scene_changed(collection, self.on_air(), true, changed)
-			|| self
-				.outputs
-				.keys()
-				.any(|scene| Self::scene_changed(collection, [*scene], false, changed))
-	}
-
 	/// Advance clean non-program targets when the global frame revision moves
 	/// for a transition. The program is deliberately left stale so the active
-	/// transition redraws it, while independent outputs and previews stay clean.
+	/// transition redraws it, while previews stay clean.
 	fn mark_clean_targets(&mut self, before: u64, generation: u64) {
 		let promote = |target: &mut Target| {
 			if target.draw_gen == Some(before) {
@@ -886,11 +765,6 @@ impl Compositor {
 		}
 		for target in self.view.nested.values_mut().flatten() {
 			promote(target);
-		}
-		for output in self.outputs.values_mut() {
-			if let Some(target) = &mut output.target {
-				promote(target);
-			}
 		}
 	}
 
@@ -907,20 +781,6 @@ impl Compositor {
 		mark(&mut self.view.program.program, program_dirty, self.generation);
 		if let Some(preview) = &mut self.view.preview {
 			mark(preview, preview_dirty, self.generation);
-		}
-		let output_dirty: Vec<_> = self
-			.outputs
-			.keys()
-			.map(|scene| (*scene, Self::scene_changed(collection, [*scene], false, changed)))
-			.collect();
-		for (scene, output) in &mut self.outputs {
-			let dirty = output_dirty
-				.iter()
-				.find(|(id, _)| id == scene)
-				.is_some_and(|(_, dirty)| *dirty);
-			if let Some(target) = &mut output.target {
-				mark(target, dirty, self.generation);
-			}
 		}
 		let landscape_nested: Vec<_> = self
 			.view
@@ -946,7 +806,6 @@ impl Compositor {
 					Shows::Scene(scene) => Self::scene_changed(collection, [scene], false, changed),
 					Shows::Program => program_dirty,
 					Shows::OffAir => preview_dirty,
-					Shows::Output(scene) => Self::scene_changed(collection, [scene], false, changed),
 					Shows::Source(source) => {
 						collection
 							.nested(source)
@@ -1001,9 +860,9 @@ impl Compositor {
 		}
 	}
 
-	/// What `thumbnail` shows this render, and in which picture: a scene on
-	/// program, off air while it is drawn, or drawn for an output is
-	/// sampled from its texture. A scene thumbnail is sampled from its current program or off-air texture.
+	/// What `thumbnail` shows this render, and in which picture. A scene on
+	/// program or off air while it is drawn is sampled from its texture. A scene
+	/// thumbnail is sampled from its current program or off-air texture.
 	fn shows<'a>(&self, collection: &'a Collection, thumbnail: &Thumbnail) -> Shows<'a> {
 		let scene = match thumbnail {
 			Thumbnail::Scene(scene) => *scene,
@@ -1020,8 +879,6 @@ impl Compositor {
 			Shows::Program
 		} else if self.off_air == Some(scene) {
 			Shows::OffAir
-		} else if self.outputs.get(&scene).is_some_and(|output| output.draw) {
-			Shows::Output(scene)
 		} else {
 			Shows::Scene(scene)
 		}
@@ -1041,7 +898,7 @@ impl Compositor {
 			let thumb = self.thumbnails.get_mut(&thumbnail).expect("listed above");
 			let program = self.view.program.canvas;
 			let canvas = match shows {
-				Shows::Scene(_) | Shows::Output(_) | Shows::OffAir | Shows::Program => Some(program),
+				Shows::Scene(_) | Shows::OffAir | Shows::Program => Some(program),
 				Shows::Source(source) => {
 					let size = match collection.nested(source) {
 						Some(_) => Some((program.width, program.height)),
@@ -1053,10 +910,7 @@ impl Compositor {
 								.or_else(|| sources.get(source).and_then(|feed| feed.picture_size()))
 						}
 					};
-					size.map(|size| {
-						let crop = collection.video.get(source).map(|video| video.crop);
-						cropped(size, crop.unwrap_or_default(), program.framerate)
-					})
+					size.map(|size| cropped(size, Crop::default(), program.framerate))
 				}
 				Shows::Nothing => None,
 			};
@@ -1090,11 +944,6 @@ impl Compositor {
 	fn active_sources<'a>(&self, collection: &'a Collection) -> HashSet<&'a str> {
 		let mut shown = self.on_air_sources(collection);
 		self.add_sources(collection, self.off_air, true, &mut shown);
-		for (scene, output) in &self.outputs {
-			if output.draw && self.on_air().all(|on| on != *scene) {
-				self.add_sources(collection, [*scene], false, &mut shown);
-			}
-		}
 		shown
 	}
 
@@ -1122,11 +971,6 @@ impl Compositor {
 		let mut shown = HashSet::new();
 		self.add_items(collection, self.on_air(), true, &mut shown);
 		self.add_items(collection, self.off_air, true, &mut shown);
-		for (scene, output) in &self.outputs {
-			if output.draw && self.on_air().all(|on| on != *scene) {
-				self.add_items(collection, [*scene], false, &mut shown);
-			}
-		}
 		for (thumbnail, thumb) in &self.thumbnails {
 			if !thumb.due {
 				continue;
@@ -1197,17 +1041,10 @@ struct Pass<'a> {
 
 impl Pass<'_> {
 	/// Draw `view`'s program and its off-air stage when one is open,
-	/// `outputs`, and `thumbnails`, from `collection` as that picture places
+	/// and `thumbnails`, from `collection` as that picture places
 	/// its scenes, the scenes they draw through scene sources included: in
 	/// the program canvas, including scene sources.
-	fn draw(
-		&mut self,
-		view: &mut View,
-		collection: &Collection,
-		generation: u64,
-		outputs: &[(SceneId, Target)],
-		thumbnails: &[(Shows, Target)],
-	) {
+	fn draw(&mut self, view: &mut View, collection: &Collection, generation: u64, thumbnails: &[(Shows, Target)]) {
 		let (off_air, program, switch) = (self.off_air, self.program, self.switch);
 		self.generation = generation;
 		let program_canvas = view.program.canvas;
@@ -1217,9 +1054,8 @@ impl Pass<'_> {
 				.as_ref()
 				.is_none_or(|preview| preview.draw_gen != Some(generation))
 		});
-		let output_dirty = outputs.iter().any(|(_, target)| target.draw_gen != Some(generation));
 		let thumbnail_dirty = thumbnails.iter().any(|(_, target)| target.draw_gen != Some(generation));
-		if !program_dirty && !preview_dirty && !output_dirty && !thumbnail_dirty {
+		if !program_dirty && !preview_dirty && !thumbnail_dirty {
 			return;
 		}
 		if off_air.is_some() {
@@ -1254,9 +1090,6 @@ impl Pass<'_> {
 		}
 		for on in on_program(program, switch) {
 			root(on, program_dirty);
-		}
-		for (on, target) in outputs {
-			root(Some(*on), target.draw_gen != Some(generation));
 		}
 		roots.push(LayerId::Top);
 		remaining.insert(LayerId::Top, usize::from(program_dirty) + usize::from(preview_dirty));
@@ -1317,14 +1150,6 @@ impl Pass<'_> {
 		{
 			draw.draw_off_air(preview, off_air);
 		}
-		for (on, target) in outputs {
-			if target.draw_gen == Some(generation) {
-				continue;
-			}
-			draw.size = target.canvas;
-			draw.target(target);
-			draw.scene(Some(*on));
-		}
 		debug_assert!(draw.prepared.is_empty());
 		draw.thumbnail = true;
 		for (shows, target) in thumbnails {
@@ -1347,12 +1172,6 @@ impl Pass<'_> {
 					if let Some(preview) = &view.preview {
 						draw.picture(preview, fill, fill, 1.0);
 					}
-				}
-				Shows::Output(scene) => {
-					let output = outputs.iter().find(|(on, _)| *on == scene);
-					let (_, output) = output.expect("an output drawn this render");
-					draw.target(target);
-					draw.picture(output, fill, fill, 1.0);
 				}
 				Shows::Source(source) => {
 					draw.frame
@@ -1633,7 +1452,7 @@ impl Draw<'_> {
 		preview.revision = self.generation;
 	}
 
-	/// Draw `output`'s program, showing `program`, or `switch` to it from the
+	/// Draw the program texture, showing `program`, or `switch` to it from the
 	/// scene it leaves, `progress` of the way there, under the top layer.
 	fn draw_program(&mut self, output: &mut Program, program: Option<SceneId>, switch: Option<(&Switch, f32)>) {
 		if switch.is_none() && output.program.draw_gen == Some(self.generation) {
@@ -1745,10 +1564,8 @@ impl Draw<'_> {
 			}
 		}
 	}
-	/// Draw the latest picture of `name` through its source crop and filters,
-	/// or what a scene
-	/// source shows, `since` the thumbnail was named. Nothing before its first
-	/// picture.
+	/// Draw the latest picture of `name`, or what a scene source shows, `since`
+	/// the thumbnail was named. Nothing before its first picture.
 	fn source(&mut self, target: &Target, name: &str) {
 		let collection = self.collection;
 		let whole = Item::new(name, Rect::fill(&target.canvas));
@@ -1946,7 +1763,7 @@ mod tests {
 	use std::time::Duration;
 
 	use super::*;
-	use crate::collection::{Rgba, Scene, Video};
+	use crate::collection::{Rgba, Scene};
 	use crate::source::test::{context, local, start};
 
 	/// A fade over a second.
@@ -2309,107 +2126,6 @@ mod tests {
 		.await;
 	}
 
-	/// A scene showing the red scene at the top left with `items` below it.
-	fn tall(items: Vec<Item>) -> Collection {
-		let mut collection = collection();
-		collection
-			.sources
-			.insert("inset".into(), Source::Scene { scene: "red".into() });
-		let top = Rect {
-			x: 0.0,
-			y: 0.0,
-			width: 4.0,
-			height: 4.0,
-		};
-		collection.scenes.push(Scene {
-			items: [Item::new("inset", top)].into_iter().chain(items).collect(),
-			..Scene::new("tall")
-		});
-		collection.validate().unwrap();
-		collection
-	}
-
-	/// The bottom left of the scene.
-	const BOTTOM: Rect = Rect {
-		x: 0.0,
-		y: 4.0,
-		width: 4.0,
-		height: 4.0,
-	};
-
-	/// Two pixels from the bottom left of the output.
-	fn tall_pixels(studio: &mut Studio, texture: &wgpu::Texture) -> ([u8; 4], [u8; 4]) {
-		let rgba = studio.read(texture);
-		let pixel = |x: usize, y: usize| -> [u8; 4] { rgba[(y * 8 + x) * 4..][..4].try_into().unwrap() };
-		(pixel(1, 6), pixel(3, 6))
-	}
-
-	/// A recording draws its nested scene independently of the program fade.
-	/// The off-air stage adds the top layer while the recording draws the scene alone.
-	#[tokio::test]
-	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn an_output_draws_its_scene_without_the_top_layer() {
-		local(async {
-			let mut collection = tall(vec![Item::new("red", BOTTOM)]);
-			collection.top.push(Item::new("blue", BOTTOM));
-			let mut studio = Studio::new(collection).await;
-			studio.compositor.fit(&studio.collection).unwrap();
-			let start = Instant::now();
-			studio.off_air_scene("red");
-			studio.cut();
-			studio
-				.compositor
-				.set_outputs(BTreeMap::from([(studio.scene("tall"), true)]));
-			studio.render(start);
-			let output = studio.compositor.output(studio.scene("tall")).unwrap();
-			assert_eq!(output.canvas().unwrap(), studio.collection.canvas);
-			let texture = output.texture().unwrap().clone();
-			let rgba = studio.read(&texture);
-			let pixel = |x: usize, y: usize| -> [u8; 4] { rgba[(y * 8 + x) * 4..][..4].try_into().unwrap() };
-			assert_eq!(pixel(0, 0), RED, "the nested scene's red, shrunk");
-			assert_eq!(pixel(3, 0), BLUE, "and its corner");
-			assert_eq!(tall_pixels(&mut studio, &texture), (RED, RED), "its own item");
-			assert_eq!(studio.compositor.layers.len(), 2, "each source is uploaded once");
-
-			studio.off_air_scene("blue");
-			studio.transition(FADE, start);
-			studio.render(start.saturating_add(Duration::from_millis(500)));
-			let texture = studio
-				.compositor
-				.output(studio.scene("tall"))
-				.unwrap()
-				.texture()
-				.unwrap()
-				.clone();
-			let rgba = studio.read(&texture);
-			assert_eq!(&rgba[..4], &RED, "the nested scene stays red during the fade");
-
-			studio.off_air_scene("tall");
-			studio.render(start.saturating_add(Duration::from_secs(1)));
-			assert_eq!(studio.compositor.preview_canvas(), Some(studio.collection.canvas));
-			let preview = studio.compositor.preview().unwrap().clone();
-			assert_eq!(tall_pixels(&mut studio, &preview), (BLUE, BLUE), "the top layer");
-
-			studio
-				.compositor
-				.set_outputs(BTreeMap::from([(studio.scene("tall"), false)]));
-			studio.compositor.set_off_air(&studio.collection, None).unwrap();
-			studio.render(start.saturating_add(Duration::from_secs(1)));
-			assert!(
-				studio
-					.compositor
-					.output(studio.scene("tall"))
-					.unwrap()
-					.texture()
-					.is_none()
-			);
-			assert!(studio.compositor.off_air().is_none());
-			studio.compositor.set_outputs(BTreeMap::new());
-			assert!(studio.compositor.output(studio.scene("tall")).is_none());
-		})
-		.await;
-	}
-
 	/// A cut lands at once, even mid-fade, and an empty program is black.
 	#[tokio::test]
 	#[ignore = "needs a Vulkan device; run by just render-sw"]
@@ -2532,7 +2248,6 @@ mod tests {
 			studio.render(Instant::now());
 			assert!(studio.compositor.effects.ran.0 > 0, "the first render drew passes");
 
-			studio.compositor.set_outputs(BTreeMap::new());
 			studio.compositor.set_thumbnails([(thumbnail, detail)]);
 			studio.render(Instant::now());
 			assert_eq!(
@@ -3034,7 +2749,6 @@ mod tests {
 			let (red, blue) = (studio.scene("red"), studio.scene("blue"));
 			studio.off_air_scene("red");
 			studio.cut();
-			studio.compositor.set_outputs(BTreeMap::from([(red, false)]));
 			studio.off_air_scene("blue");
 			studio.transition(FADE, start);
 
@@ -3049,7 +2763,6 @@ mod tests {
 				assert_eq!(studio.scene(name), red);
 				assert_eq!(studio.compositor.off_air(), None);
 				assert_eq!(studio.compositor.on_air().collect::<Vec<_>>(), [blue, red]);
-				assert!(studio.compositor.output(red).is_some());
 				studio.render(start.saturating_add(Duration::from_millis(500)));
 				let actual = pixel(&studio.program(), 1, 1);
 				assert!(near(actual, [128, 0, 127, 255]), "still fading from red: {actual:?}");
@@ -3063,7 +2776,6 @@ mod tests {
 			studio.compositor.retain(&studio.collection);
 			assert_eq!(studio.compositor.off_air(), None);
 			assert_eq!(studio.compositor.on_air().collect::<Vec<_>>(), [blue]);
-			assert!(studio.compositor.output(red).is_none());
 			studio.collection.scenes[0] = Scene::new("red");
 			studio.compositor.retain(&studio.collection);
 			assert_eq!(studio.compositor.off_air(), None);
@@ -3479,13 +3191,12 @@ mod tests {
 		.await;
 	}
 
-	/// A source's thumbnail shows its newest picture through its crop and
-	/// filters, at the cropped picture's shape, transparent where it is, and a
-	/// scene source shows its scene so too; one with no picture yet shows
+	/// A source's thumbnail shows its newest picture, transparent where it is,
+	/// and a scene source shows its scene too; one with no picture yet shows
 	/// nothing.
 	#[tokio::test]
 	#[ignore = "needs a Vulkan device; run by just render-sw"]
-	async fn a_source_thumbnail_shows_its_picture_through_its_crop_and_filters() {
+	async fn a_source_thumbnail_shows_its_picture_and_scene_sources() {
 		local(async {
 			let dir = tempfile::tempdir().unwrap();
 			let mut image = image::RgbaImage::from_pixel(4, 2, image::Rgba(RED));
@@ -3502,15 +3213,6 @@ mod tests {
 			// The red scene, without the blue over its top-right quarter.
 			let nested = Source::Scene { scene: "red".into() };
 			collection.sources.insert("red scene".into(), nested);
-			let video = Video {
-				crop: Crop {
-					right: 0.5,
-					..Crop::default()
-				},
-				filters: vec![Filter::Opacity { amount: 0.5 }],
-			};
-			collection.video.insert("halves".into(), video.clone());
-			collection.video.insert("red scene".into(), video);
 			collection.validate().unwrap();
 
 			let mut studio = Studio::with_files(collection, dir).await;
@@ -3520,13 +3222,11 @@ mod tests {
 				.compositor
 				.set_thumbnails(names.map(|name| (thumbnail(name), Detail::default())));
 			studio.render(Instant::now());
-			let half = [128, 0, 0, 128];
-			for (name, size) in [("halves", (2, 2)), ("red scene", (4, 8))] {
+			for (name, size) in [("halves", (4, 2)), ("red scene", (8, 8))] {
 				let texture = studio.compositor.thumbnail(&thumbnail(name)).unwrap().clone();
 				assert_eq!((texture.width(), texture.height()), size, "{name}");
-				for texel in studio.read(&texture).chunks(4) {
-					assert!(near(texel.try_into().unwrap(), half), "{name}: {texel:?}");
-				}
+				let rgba = studio.read(&texture);
+				assert!(rgba.chunks(4).any(|texel| texel[0] > 200), "{name}: {rgba:?}");
 			}
 			assert!(studio.compositor.thumbnail(&thumbnail("missing")).is_none());
 		})

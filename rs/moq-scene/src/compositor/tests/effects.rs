@@ -103,54 +103,6 @@ async fn a_soft_shadow_matches_the_gaussian() {
 	.await;
 }
 
-/// The compositor must release a filtered item's raster after its last
-/// target, and reuse the filtered picture while another target still needs it.
-#[tokio::test]
-#[ignore = "needs a Vulkan device; run by just render-sw"]
-async fn targets_reuse_finished_rasters() {
-	local(async {
-		let mut collection = collection();
-		let fill = Rect::fill(&collection.canvas);
-		let blurred = || Item {
-			filters: vec![Filter::Blur { radius: 1.0 }],
-			..Item::new("red", fill)
-		};
-		collection.scenes = ["program", "preview", "nested", "output"]
-			.map(|name| Scene {
-				items: vec![blurred()],
-				..Scene::new(name)
-			})
-			.into();
-		collection
-			.sources
-			.insert("nested".into(), Source::Scene { scene: "nested".into() });
-		collection.scenes[0].items.push(Item::new("nested", fill));
-		collection.validate().unwrap();
-		let mut studio = Studio::new(collection).await;
-		studio.off_air_scene("program");
-		studio.cut();
-		studio.off_air_scene("preview");
-		studio
-			.compositor
-			.set_outputs(BTreeMap::from([(studio.scene("output"), true)]));
-		studio.render(Instant::now());
-		// Each target runs the three passes of one blur, alternating
-		// between the same two textures.
-		assert_eq!(studio.compositor.effects.ran, (4 * (1 + 3), 0));
-		assert_eq!(studio.compositor.effects.raster_count(), 2);
-
-		// Now the top layer and the nested scene draw twice each. Each
-		// still needs only one set of three blur passes.
-		studio.collection.top.push(blurred());
-		studio
-			.compositor
-			.set_outputs(BTreeMap::from([(studio.scene("nested"), true)]));
-		studio.render(Instant::now());
-		assert_eq!(studio.compositor.effects.ran, (4 + 4 * 3, 0));
-	})
-	.await;
-}
-
 /// A new picture below a static overlay should need just its own blur.
 #[tokio::test]
 #[ignore = "needs a Vulkan device; run by just render-sw"]

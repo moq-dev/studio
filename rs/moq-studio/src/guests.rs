@@ -245,13 +245,7 @@ fn replace(path: &StdPath, text: &str) -> anyhow::Result<()> {
 	Ok(())
 }
 
-/// Preserve removed-guest state while rotating a room key.
-pub(crate) fn carry_removals(from_key: &StdPath, to_key: &StdPath) -> anyhow::Result<()> {
-	let from = from_key.with_extension("guests.toml");
-	let to = to_key.with_extension("guests.toml");
-	carry_removal_file(&from, &to)
-}
-
+#[cfg(test)]
 fn carry_removal_file(from: &StdPath, to: &StdPath) -> anyhow::Result<()> {
 	match std::fs::read_to_string(from) {
 		Ok(text) => crate::autosave::write_file(to, &text)
@@ -474,24 +468,8 @@ impl Room {
 		&self.path
 	}
 
-	/// Whether `config` names this same room, including its relay origin.
-	pub(crate) fn matches(&self, connect: Option<&Url>, config: &Config) -> bool {
-		let Some(connect) = connect else { return false };
-		let Some(room) = config.path() else { return false };
-		let Ok(base) = Path::new(connect.path().trim_matches('/')) else {
-			return false;
-		};
-		let Ok(root) = base.join(&room) else { return false };
-		let mut url = connect.clone();
-		url.set_query(None);
-		url.set_fragment(None);
-		let _ = url.set_username("");
-		let _ = url.set_password(None);
-		url.set_path(root.as_str());
-		self.url == url
-	}
-
 	/// Carry the latest removed-guest state after this room has finished its writes.
+	#[cfg(test)]
 	pub(crate) fn carry_removals_to(&self, to_key: &StdPath) -> anyhow::Result<()> {
 		if let Some(from_key) = &self.removals {
 			let to = to_key.with_extension("guests.toml");
@@ -834,12 +812,6 @@ impl Room {
 	fn guest_of(&self, source: &Source) -> Option<(Path, Kind)> {
 		guest_in(&self.path, source)
 	}
-}
-
-/// Whether `source` plays a guest's camera and microphone, or their screen, in
-/// the room at `room`, as [`Room::path`] gives it.
-pub fn plays_guest(room: &Path, source: &Source) -> bool {
-	guest_in(room, source).is_some()
 }
 
 /// The guest `source` plays in the room at `room`, and which of their

@@ -38,7 +38,7 @@ quests follows `quest guide` instead of these sections. Every other PR includes:
 Pull requests run no CI, so run `just ci` before pushing (`just fix` applies
 formatters). The [merge queue](.github/workflows/queue.yml) runs `just ci` on
 aarch64 Linux for each candidate before landing and builds no packages. Run
-`just render-sw` for the software Vulkan compositor and encoder probe, and
+`just render-sw` for the software Vulkan compositor and encoder smoke test, and
 `just audit` for RustSec advisories and yanked crates. For x86_64-specific
 changes, run `just ci` on an x86_64 Linux host too.
 

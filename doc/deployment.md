@@ -96,7 +96,7 @@ From `nix develop`:
 
 ```sh
 just ci         # Tooling checks, web checks/tests, Rust checks/tests, optional codecs
-just render-sw  # Compositor, encoder probe, API, egress, and recorder on software Vulkan
+just render-sw  # Compositor, encoder smoke test, API, egress, and recorder on software Vulkan
 ```
 
 `just render-sw` selects Mesa's software Vulkan driver (`lavapipe`) and

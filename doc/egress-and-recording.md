@@ -90,5 +90,5 @@ it reports `stopping`, `done`, and `files` (`[{ path, finished }]`), where
 
 `health` in state and WebSocket ticks reports `frame_time_us`, `gpu_copies`,
 `encoder_load` (encoded video frames per second), and optional `render_error`.
-Use `just render-sw` to exercise compositing, the H.264 encoder probe, egress,
-and recording on software Vulkan + OpenH264.
+Use `just render-sw` to exercise compositing, the H.264 encoder smoke test,
+egress, and recording on software Vulkan + OpenH264.

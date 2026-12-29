@@ -756,9 +756,9 @@ pub(crate) struct Item<'a> {
 	pub picture: &'a Picture,
 	/// Where on the canvas.
 	pub rect: Rect,
-	/// Its source's crop, then its own.
+	/// The item's crop.
 	pub crop: Crop,
-	/// Its source's filters, then its own.
+	/// The item's filters, in order.
 	pub filters: Vec<&'a Filter>,
 	/// The outline it is cut to, before every filter.
 	pub shape: Shape,

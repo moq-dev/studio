@@ -68,12 +68,6 @@ impl Pick {
 		}
 	}
 
-	/// Pick nothing more, as the bus stops: a reader that never got a mix
-	/// ends, and one that did reads it to its end.
-	pub fn close(&self) {
-		let _ = self.0.close();
-	}
-
 	/// A reader of whichever mix is picked, starting with the next pick or
 	/// the current one.
 	pub fn follow(&self) -> Follow {

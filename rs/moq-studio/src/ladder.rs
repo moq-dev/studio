@@ -20,16 +20,6 @@ use moq_net::track::Demand;
 /// to be worth a rendition, or for every hardware encoder to take.
 const MIN_SIDE: u32 = 180;
 
-/// Bits per pixel per second each rendition reserves at most, the default
-/// moq's encoders and the JS publisher use: about 4.4 Mb/s for 1080p30.
-const BITS_PER_PIXEL: f64 = 0.07;
-
-/// The [`track::Refresh::ratio`](moq_net::track::Refresh::ratio) each
-/// rendition advertises, as moq's own capture does: a viewer joining once a
-/// group's pictures outweigh twice its keyframe asks for a keyframe, so later
-/// viewers start near one.
-pub const REFRESH: u32 = 2;
-
 /// The size an encoder takes for a picture of `size`: even, since the encoder
 /// subsamples chroma.
 fn encodable(size: moq_video::Size) -> moq_video::Size {
@@ -47,12 +37,6 @@ pub fn sizes(size: moq_video::Size) -> Vec<moq_video::Size> {
 	sizes
 }
 
-/// The most a rendition of `size` at `framerate` sends, which it reserves and
-/// encodes at while its grant allows.
-pub fn ceiling(size: moq_video::Size, framerate: moq_video::FrameRate) -> Rate {
-	Rate::from_bps((size.pixels() as f64 * framerate.as_f64() * BITS_PER_PIXEL) as u64)
-}
-
 /// The encoder configuration shared by the live ladder and its probe target.
 pub(crate) fn encoder_config(size: moq_video::Size, framerate: moq_video::FrameRate) -> moq_video::encode::Config {
 	let mut config = moq_video::encode::Config::new(size.width, size.height, framerate);
@@ -67,14 +51,6 @@ pub fn target(canvas: moq_video::Size, framerate: moq_video::FrameRate) -> Rate 
 		.map(|size| encoder_config(size, framerate).resolved_bitrate().as_bps())
 		.sum();
 	Rate::from_bps(total)
-}
-
-/// The track priority of rendition `index` of `count`, largest first: the
-/// smallest ranks at the video's, and the canvas size one below it, so the
-/// allocator funds the half size first and a viewer on a slow link always has
-/// a rendition.
-pub fn priority(index: usize, count: usize) -> i8 {
-	hang::catalog::PRIORITY.video.saturating_sub((count - 1 - index) as i8)
 }
 
 /// What a rendition does with the next frame, as its [`Gate`] decides.
@@ -101,6 +77,7 @@ pub struct Gate {
 	_reservation: bandwidth::Reservation,
 	grant: bandwidth::Consumer,
 	control: rate::Control,
+	#[cfg(test)]
 	ceiling: Rate,
 	always: bool,
 }
@@ -124,6 +101,7 @@ impl Gate {
 			grant: reservation.consume(),
 			_reservation: reservation,
 			control: rate::Control::new(policy),
+			#[cfg(test)]
 			ceiling,
 			demand,
 			always,
@@ -152,17 +130,20 @@ impl Gate {
 	/// Whether the rendition would take the next frame: its grant funded it
 	/// at the last [`step`](Self::step), and it encodes always, or anyone
 	/// watches it.
+	#[cfg(test)]
 	pub fn wanted(&self) -> bool {
 		self.control.target() != rate::Target::Disabled && (self.always || self.watched())
 	}
 
 	/// The rendition's share of the connection, as the allocator grants it.
+	#[cfg(test)]
 	pub fn grant(&self) -> bandwidth::Consumer {
 		self.grant.clone()
 	}
 
 	/// Stop disabling below another rendition, since it is now the only one.
 	/// Starts following the grant afresh.
+	#[cfg(test)]
 	pub fn alone(&mut self) {
 		self.control = rate::Control::new(rate::Policy::new(self.ceiling));
 	}
@@ -174,47 +155,6 @@ impl Gate {
 		self.control.set_probed(true);
 		self.control.update(Some(rate), kio::clock::now());
 		self.control.target()
-	}
-}
-
-/// When a viewer joining a track asks for a keyframe: past the newest group,
-/// as the track's [`REFRESH`] ratio decides.
-pub struct Joins {
-	track: moq_net::track::Producer,
-	demand: Demand,
-	/// The newest group when the last cut was made: an ask still standing
-	/// then waits on that cut's keyframe, not another.
-	cut: Option<Option<u64>>,
-}
-
-impl Joins {
-	/// Follow the joins of `track`.
-	pub fn new(track: moq_net::track::Producer) -> Self {
-		let demand = track.demand();
-		Self {
-			track,
-			demand,
-			cut: None,
-		}
-	}
-
-	/// Whether the next picture should open a group, as a keyframe, for a
-	/// viewer that joined. True once per ask, however many pictures the
-	/// encoder holds before writing the group that answers it.
-	pub fn due(&mut self) -> bool {
-		let asked = matches!(
-			self.demand.poll_refresh(&kio::Waiter::noop()),
-			std::task::Poll::Ready(Ok(()))
-		);
-		if !asked {
-			return false;
-		}
-		let largest = self.track.largest().map(|largest| largest.group);
-		if self.cut == Some(largest) {
-			return false;
-		}
-		self.cut = Some(largest);
-		true
 	}
 }
 
@@ -232,13 +172,6 @@ mod tests {
 	}
 
 	#[test]
-	fn the_half_size_ranks_first() {
-		let base = hang::catalog::PRIORITY.video;
-		assert_eq!([priority(0, 2), priority(1, 2)], [base - 1, base]);
-		assert_eq!(priority(0, 1), base);
-	}
-
-	#[test]
 	fn a_probe_target_covers_every_rendition() {
 		let canvas = moq_video::Size::new(1920, 1080);
 		let framerate = moq_video::FrameRate::new(30, 1).unwrap();
@@ -250,7 +183,7 @@ mod tests {
 	#[test]
 	fn an_idle_failover_does_not_disable_the_unread_canvas() {
 		let broadcast = moq_net::broadcast::Info::new().produce();
-		let info = |rank| moq_net::track::Info::default().with_priority(priority(rank, 2));
+		let info = |_| moq_net::track::Info::default().with_priority(hang::catalog::PRIORITY.video);
 		let canvas = broadcast.create_track("canvas", info(0)).unwrap();
 		let half = broadcast.create_track("half", info(1)).unwrap();
 		let fast = bandwidth::Producer::new();
@@ -329,44 +262,5 @@ mod tests {
 		gate.alone();
 		assert_eq!(gate.granted(low), rate::Target::Enabled(low));
 		assert!(gate.wanted());
-	}
-
-	/// A join past the newest group asks for one cut, however many pictures
-	/// pass before its keyframe lands, and a group that lands answers it.
-	#[tokio::test]
-	async fn a_join_cuts_once() {
-		let broadcast = moq_net::broadcast::Info::new().produce();
-		let consumer = broadcast.consume();
-		let info = moq_net::track::Info::default().with_refresh(moq_net::track::Refresh::default().with_ratio(REFRESH));
-		let track = broadcast.create_track("video", info).unwrap();
-		let mut joins = Joins::new(track.clone());
-		let write = |sequence: u64, bytes: usize| {
-			track
-				.append_group(moq_net::frame::Frame::new(
-					moq_net::Timestamp::unscaled(sequence),
-					vec![0u8; bytes],
-				))
-				.unwrap()
-		};
-		assert!(!joins.due(), "nobody watches");
-		let _first = consumer.track("video").unwrap().subscribe(None).await.unwrap();
-		// A first viewer of an empty track asks for its first group, which a
-		// fresh encoder opens with anyway.
-		assert!(joins.due());
-		let mut group = write(0, 100);
-		assert!(!joins.due(), "the group landed");
-		// Deltas outweighing twice the keyframe make the next join ask.
-		group
-			.write_frame(moq_net::frame::Frame::new(
-				moq_net::Timestamp::unscaled(0),
-				vec![0u8; 300],
-			))
-			.unwrap();
-		let _second = consumer.track("video").unwrap().subscribe(None).await.unwrap();
-		assert!(joins.due(), "a join past the newest group");
-		assert!(!joins.due(), "the keyframe is still in the encoder");
-		group.finish_at(1).unwrap();
-		let _group = write(1, 100);
-		assert!(!joins.due(), "group 1 answered it");
 	}
 }

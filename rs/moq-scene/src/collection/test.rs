@@ -9,14 +9,24 @@ fn names_removed_scene_fields_and_kinds() {
 		("safe", "[[scenes]]\nname = 'Main'\nsafe = true"),
 		("recorded", "[[scenes]]\nname = 'Main'\nrecorded = true"),
 		("audio_scenes", "[[audio_scenes]]\nname = 'Program'"),
+		("video", "[video.cam]\nfilters = []"),
 		("blend", "[[top]]\nblend = 'screen'"),
 		("keyframes", "[[top]]\nkeyframes = []"),
 		("clone", "[sources.copy]\nkind = 'clone'"),
 		("program", "[sources.air]\nkind = 'program'"),
 		("lut", "[sources.grade]\nkind = 'lut'"),
-		("lut", "[[video.cam.filters]]\nkind = 'lut'"),
-		("mask", "[[video.cam.filters]]\nkind = 'mask'"),
-		("luma_key", "[[video.cam.filters]]\nkind = 'luma_key'"),
+		(
+			"lut",
+			"[[scenes]]\nname = 'Main'\nitems = [{ source = 'cam', rect = { x = 0, y = 0, width = 1, height = 1 }, filters = [{ kind = 'lut' }] }]",
+		),
+		(
+			"mask",
+			"[[scenes]]\nname = 'Main'\nitems = [{ source = 'cam', rect = { x = 0, y = 0, width = 1, height = 1 }, filters = [{ kind = 'mask' }] }]",
+		),
+		(
+			"luma_key",
+			"[[scenes]]\nname = 'Main'\nitems = [{ source = 'cam', rect = { x = 0, y = 0, width = 1, height = 1 }, filters = [{ kind = 'luma_key' }] }]",
+		),
 		("move", "[transition]\nkind = 'move'"),
 		("stinger", "[transition]\nkind = 'stinger'"),
 	] {

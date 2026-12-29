@@ -7,14 +7,12 @@ headless compositors, tests, and future wasm targets can reuse it.
 ## Key types
 
 - `Collection` — version 1 credential-free TOML scene graph (`Canvas`,
-  `Transition`, `Source`, `Audio`, `Video`, `Scene`, `Item`, top layer)
-- `Draft`, `Edit`, `History`, `Clip` — reversible edits, undo/redo history, and
-  text clipboard serialization
+  `Transition`, `Source`, `Audio`, `Scene`, `Item`, top layer)
+- `Draft`, `Edit`, `History` — reversible edits and undo/redo history
 - `source::Sources` — runs `image`, `media`, `color`, `broadcast`, `text`, and
   nested `scene` sources and mixes program audio
 - `Compositor` & `Scaler` — renders program, off-air stage, transitions,
   filters, and thumbnails on a caller-supplied `wgpu::Device`
-- `file` — sniffs PNG/JPEG stills and supported media containers by header bytes
 
 ## Testing
 

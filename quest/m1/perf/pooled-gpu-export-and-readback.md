@@ -71,5 +71,4 @@ Validation: `just ci` and `just render-sw` pass.
 ## Related
 
 - [single-submit-export-pipeline](/quest/m1/perf/single-submit-export-pipeline.md) - builds single-submit `Exporter` batching on top once `moq-dev/moq#13820` is pinned
-- [delete-desktop-deadwood](/quest/m0/delete-desktop-deadwood.md) - removes unused `Compositor::outputs` from `rs/moq-scene/src/compositor.rs`
 - [same-origin-moq-preview](/quest/m0/same-origin-moq-preview.md) - reduces steady-state preview JPEG polling in `js/studio`

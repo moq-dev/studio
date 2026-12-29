@@ -43,7 +43,6 @@ export function state(collection: Partial<Collection> = {}): State {
 				Grace: { kind: "broadcast", path: "guests/Grace/camera.hang" },
 			},
 			audio: { clip: { heard: true, gain: 1, muted: false } },
-			video: {},
 			...collection,
 		},
 		program_scene: 1,

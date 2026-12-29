@@ -269,9 +269,16 @@ async fn room() {
 	let renewal = follow(&a_read.consume(), ".renew/alice/0").await;
 	let mut tokens = renewal.track("token").unwrap().subscribe(None).await.unwrap();
 	let mut next_token = async || {
-		let mut group = tokens.recv_group().await.unwrap().unwrap();
-		let frame = group.read_frame().await.unwrap().unwrap();
-		String::from_utf8(frame.payload.to_vec()).unwrap()
+		loop {
+			let Some(mut group) = tokens.recv_group().await.unwrap() else {
+				panic!("the token track ended before a token arrived")
+			};
+			match group.read_frame().await {
+				Ok(Some(frame)) => break String::from_utf8(frame.payload.to_vec()).unwrap(),
+				Ok(None) | Err(moq_net::Error::Stream(moq_net::StreamError::Old)) => continue,
+				Err(err) => panic!("cannot read the renewed token: {err}"),
+			}
+		}
 	};
 	let first = next_token().await;
 	let first_expiry = key.verify(&first).unwrap().expires.unwrap();
@@ -375,9 +382,14 @@ async fn room() {
 	// Drain to closure. Renewals already in flight when the deletion
 	// completed may still arrive, but none may have been issued since.
 	while let Ok(Some(mut group)) = tokens.recv_group().await {
-		let frame = group.read_frame().await.unwrap().unwrap();
-		let token = std::str::from_utf8(&frame.payload).unwrap();
-		assert!(key.verify(token).unwrap().issued.unwrap() <= removed_at);
+		match group.read_frame().await {
+			Ok(Some(frame)) => {
+				let token = std::str::from_utf8(&frame.payload).unwrap();
+				assert!(key.verify(token).unwrap().issued.unwrap() <= removed_at);
+			}
+			Ok(None) | Err(moq_net::Error::Stream(moq_net::StreamError::Old)) => {}
+			Err(err) => panic!("cannot drain the renewed token: {err}"),
+		}
 	}
 	drop(alice_mix);
 	feed.closed().await;

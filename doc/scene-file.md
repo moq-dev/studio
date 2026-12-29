@@ -15,7 +15,6 @@ scene nesting cycles.
 | `[transition]` | No | Omitting `[transition]` gives a `300ms` fade. When present, `kind` (`"fade"`, `"slide"`, or `"wipe"`) and `duration` are both required; `slide` and `wipe` also require `direction` (`"left"`, `"right"`, `"up"`, or `"down"`) |
 | `[sources.NAME]` | No | Named sources (reusable across multiple scenes without reopening feeds) |
 | `[audio.NAME]` | No | Program audio settings for `media` and `broadcast` sources |
-| `[video.NAME]` | No | Source-wide `crop` and `filters` applied wherever the source is placed |
 | `[[scenes]]` | No | Ordered scenes (`name`, `items` drawn back to front) |
 | `[[top]]` | No | Always-on-top items drawn over every scene (unaffected by transitions) |
 
@@ -44,13 +43,12 @@ Each entry in `scenes[].items` or `[[top]]` places a source on the canvas:
 | `visible` | `true` | Hidden items keep their position in the stack |
 | `locked` | `false` | Pointer passes through in the producer UI |
 | `shape` | square, no border | `{ corners = [tl, tr, br, bl], border, color }`; each corner is `0.0..=0.5` of the shorter side, `border` is in canvas pixels |
-| `crop` | none | `{ left, top, right, bottom }` fractions in `0.0..1.0` (`left + right < 1`, `top + bottom < 1`); applied after `[video.NAME]` crop |
-| `filters` | `[]` | Array of filters applied after `[video.NAME]` filters |
+| `crop` | none | `{ left, top, right, bottom }` fractions in `0.0..1.0` (`left + right < 1`, `top + bottom < 1`) |
+| `filters` | `[]` | Array of filters applied in listed order |
 
 ## Filters
 
-Filters work in both `[video.NAME].filters` and per-item `filters`, in listed
-order:
+Filters are configured per item and run in listed order:
 
 | `kind` | Fields | Range / units |
 | --- | --- | --- |
@@ -155,9 +153,6 @@ heard = true
 gain = 1.0
 pan = 0.0
 delay = "80ms"
-
-[video.camera]
-filters = [{ kind = "opacity", amount = 0.95 }]
 
 [[scenes]]
 name = "Interview"

@@ -73,6 +73,11 @@ Run `moq-studio --help` for the full usage line. A scene file can be passed
 with `--scene FILE` or as a positional argument; omitting it starts with a
 blank 1080p30 scene.
 
+If an older [scene file](doc/scene-file.md) contains `[video.NAME]`, move its
+`crop` and `filters` to each item that uses that source and remove the table.
+Apply source filters before any existing item filters. If both levels crop
+the picture, combine the two crops into one relative to the original picture.
+
 | Option | Purpose |
 | --- | --- |
 | `--listen ADDR` | Control listener (default `127.0.0.1:8080`) |

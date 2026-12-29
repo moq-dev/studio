@@ -11,9 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::Error;
-use crate::collection::{
-	Audio, Canvas, Collection, Id, Item, Layer, LayerId, Scene, SceneId, Source, Transition, Video,
-};
+use crate::collection::{Audio, Canvas, Collection, Id, Item, Layer, LayerId, Scene, SceneId, Source, Transition};
 use crate::text::Text;
 
 mod project;
@@ -34,12 +32,6 @@ pub enum Change {
 		name: String,
 		before: Option<Audio>,
 		after: Option<Audio>,
-	},
-	/// A [`Collection::video`] entry.
-	Video {
-		name: String,
-		before: Option<Video>,
-		after: Option<Video>,
 	},
 	/// Insert or remove a scene. Positions name the next sibling, or None at the end.
 	Scene {
@@ -97,11 +89,6 @@ impl Change {
 				before: after,
 				after: before,
 			},
-			Self::Video { name, before, after } => Self::Video {
-				name,
-				before: after,
-				after: before,
-			},
 			Self::Scene { scene, next, insert } => Self::Scene {
 				scene,
 				next,
@@ -152,10 +139,10 @@ impl Change {
 		}
 	}
 
-	/// The name of the source, audio, or video entry the change makes.
+	/// The name of the source or audio entry the change makes.
 	fn entry(&self) -> Option<&str> {
 		match self {
-			Self::Source { name, .. } | Self::Audio { name, .. } | Self::Video { name, .. } => Some(name),
+			Self::Source { name, .. } | Self::Audio { name, .. } => Some(name),
 			_ => None,
 		}
 	}
@@ -165,7 +152,6 @@ impl Change {
 		match self {
 			Self::Source { before, after, .. } => before == after,
 			Self::Audio { before, after, .. } => before == after,
-			Self::Video { before, after, .. } => before == after,
 			Self::Scene { .. } => false,
 			Self::RenameScene { before, after, .. } => before == after,
 			Self::MoveScene { before, after, .. } => before == after,
@@ -199,18 +185,6 @@ impl Change {
 					after: a,
 				},
 			) if name == *n && after == *b => Self::Audio {
-				name,
-				before,
-				after: a.clone(),
-			},
-			(
-				Self::Video { name, before, after },
-				Self::Video {
-					name: n,
-					before: b,
-					after: a,
-				},
-			) if name == *n && after == *b => Self::Video {
 				name,
 				before,
 				after: a.clone(),
@@ -257,7 +231,6 @@ impl Change {
 		match self {
 			Self::Source { name, before, after } => replace(&mut collection.sources, name, before, after, "source"),
 			Self::Audio { name, before, after } => replace(&mut collection.audio, name, before, after, "audio"),
-			Self::Video { name, before, after } => replace(&mut collection.video, name, before, after, "video"),
 			Self::Scene { scene, next, insert } => {
 				if *insert {
 					let at = position(&collection.scenes, *next, |s| s.id)?;
@@ -581,17 +554,6 @@ impl Draft {
 		})
 	}
 
-	/// Set or clear the filters of the source called `name`.
-	pub fn set_video(&mut self, name: &str, video: Option<Video>) -> Result<(), Error> {
-		let before = self.collection.video.get(name).cloned();
-		let after = video.filter(|video| *video != Video::default());
-		self.change(Change::Video {
-			name: name.to_string(),
-			before,
-			after,
-		})
-	}
-
 	/// Remove a source, all its items and settings.
 	pub fn remove_source(&mut self, name: &str) -> Result<(), Error> {
 		let placed: Vec<(Layer, usize)> = self
@@ -609,9 +571,6 @@ impl Draft {
 
 		if self.collection.audio.contains_key(name) {
 			self.set_audio(name, None)?;
-		}
-		if self.collection.video.contains_key(name) {
-			self.set_video(name, None)?;
 		}
 		self.set_source(name, None)
 	}
@@ -971,8 +930,8 @@ impl History {
 	/// user did not make, such as a guest joining. It is not undone, and every
 	/// edit here still undoes and redoes around it.
 	///
-	/// So it must commute with each of them: it may only add source, audio,
-	/// and video entries, under names no edit here changes, and nothing that
+	/// So it must commute with each of them: it may only add source and audio
+	/// entries, under names no edit here changes, and nothing that
 	/// names a scene which an edit could
 	/// remove. Anything else is refused.
 	pub fn apply_outside(&self, collection: &mut Collection, edit: &Edit) -> Result<(), Error> {
@@ -984,11 +943,6 @@ impl History {
 					after: Some(source),
 				} if source.opens() => name,
 				Change::Audio {
-					name,
-					before: None,
-					after: Some(_),
-				} => name,
-				Change::Video {
 					name,
 					before: None,
 					after: Some(_),
@@ -1007,8 +961,7 @@ impl History {
 		collection.apply(edit)
 	}
 
-	/// Whether any edit here, done or undone, changes the source, audio, or
-	/// video entry called `name`.
+	/// Whether any edit here, done or undone, changes the source or audio entry called `name`.
 	pub fn touches(&self, name: &str) -> bool {
 		let mut changes = self.entries().flat_map(|edit| &edit.changes);
 		changes.any(|change| change.entry() == Some(name))
@@ -1029,7 +982,7 @@ impl History {
 mod tests {
 
 	use super::*;
-	use crate::collection::{Filter, Rect, Rgba};
+	use crate::collection::{Rect, Rgba};
 
 	fn color(rgba: [u8; 4]) -> Source {
 		Source::Color { color: Rgba(rgba) }
@@ -1318,13 +1271,6 @@ mod tests {
 	#[test]
 	fn removing_a_source_cascades_and_undoes_whole() {
 		let mut collection = collection();
-		collection.video.insert(
-			"red".into(),
-			Video {
-				filters: vec![Filter::Opacity { amount: 0.5 }],
-				..Default::default()
-			},
-		);
 		collection.top.push(Item::new("red", Rect::fill(&collection.canvas)));
 		collection.scenes[0]
 			.items
@@ -1337,7 +1283,6 @@ mod tests {
 		draft.remove_source("red").unwrap();
 		commit(&mut collection, &mut history, draft, None);
 		assert!(collection.sources.is_empty());
-		assert!(collection.video.is_empty());
 		assert!(collection.top.is_empty());
 		assert!(collection.scenes[0].items.is_empty());
 

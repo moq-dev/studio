@@ -24,9 +24,6 @@ Verified current gaps on `main`:
 - `rs/moq-scene/src/media.rs`: `Clip` drops `listed.video.rotation`, and
   regular MP4 files go through `mp4::Reader`, which does not yet expose
   `mp4::Track::rotation`.
-- `rs/moq-scene/src/file.rs`: `file::picture` reports `Picture::Sized` from
-  raw `(config.coded_width, config.coded_height)` without swapping width and
-  height for 90° and 270° turns.
 - `rs/moq-scene/src/compositor.rs`: `Picture::Frame` rendering and
   `Compositor::picture_size` do not apply or reflect display rotation.
 - `rs/moq-scene/src/source.rs`: `Source::Broadcast` ignores
@@ -37,13 +34,10 @@ Implementation steps (once upstream `## Waiting` clears):
 1. **Bump `moq/` once upstream lands**:
    - Run `just upgrade-moq` after `moq-dev/moq#13160` exposes
      `mp4::Track::rotation`.
-2. **Propagate normalized rotation through `Clip` and media inspection (`rs/moq-scene/src/media.rs`, `rs/moq-scene/src/file.rs`)**:
+2. **Propagate normalized rotation through `Clip` and media inspection (`rs/moq-scene/src/media.rs`)**:
    - Publish `mp4::Track::rotation` into `Clip`'s catalog `video.rotation`
      for indexed MP4 playback so regular MP4, fragmented MP4, and MKV follow
      one catalog contract.
-   - Update `file::picture` to swap width and height for 90° and 270°
-     clockwise rotations so new layers adopt the upright displayed aspect
-     ratio.
 3. **Render upright in the direct planar compositor for both media clips and `Source::Broadcast` (`rs/moq-scene/src/compositor.rs`, `rs/moq-scene/src/effect.rs`, `rs/moq-scene/src/effect.wgsl`, `rs/moq-scene/src/source.rs`)**:
    - Carry normalized `catalog.video.rotation` with the imported picture and
      rotate its sampling coordinates in the compositor shader in one unified
