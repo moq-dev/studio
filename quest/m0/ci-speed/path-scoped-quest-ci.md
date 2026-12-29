@@ -86,10 +86,12 @@ Implementation steps:
      against the merge base (using the local/public task cache for fast local
      iteration, with a full `--all` / `just ci --all` path when an explicit
      full run is wanted).
-   - Per the settled `## Waiting` maintainer choice, wire
-     `.github/workflows/queue-build.yml` to run the selected tasks **uncached**
-     (`quest test --tier gate --no-cache` or invoking the selected task
-     commands directly, matching `moq/quest.toml:4-5` so a cached pass can
+   - Decided 2026-12-28 (maintainer, `/quest-run`): ✅ Scope queue candidates by
+     path, uncached (rejected: adding a weekly full `just ci` on `main`; keeping
+     full `just ci` in the merge queue and path-scoping local `just ci` only).
+     Wire `.github/workflows/queue-build.yml` to run the selected tasks
+     **uncached** (`quest test --tier gate --no-cache` or invoking the selected
+     task commands directly, matching `moq/quest.toml:4-5` so a cached pass can
      never mask a missed path input on the merge queue), preserving
      `sh/check-moq-main.sh` whenever `HEAD:moq` moves. Keep `just ci` working
      for callers on `main` while the workflow transitions (`queue.yml` pins
@@ -123,12 +125,5 @@ doc-only, JS-only, and Rust-only diffs, and `just ci` itself on a quest-only
 diff (confirming zero Rust/JS tasks run) and a doc-only diff (confirming only
 `tooling` + `rust-docs` run); confirm warm Rust `just ci` drops the 9 s `fmt`
 delay and `queue-build.yml` runs uncached.
-
-## Waiting
-
-- Maintainer: Should `.github/workflows/queue-build.yml` run only the `quest.toml` tasks selected by the candidate diff (uncached)?
-  - Scope queue candidates by path, uncached (Recommended) - skips 30-147 s Rust builds on quest/doc/JS PRs while running every affected task fresh
-  - Scope queue candidates by path and add a weekly full `just ci` on `main` - bounds any missed-path blind spot at low weekly CI cost
-  - Keep full `just ci` in the merge queue and path-scope local `just ci` only - preserves exhaustive merge-queue checks with zero workflow change
 
 
