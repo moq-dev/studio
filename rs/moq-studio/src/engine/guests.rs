@@ -114,16 +114,18 @@ impl Program {
 		if !guests.room.expects(&announce.prefix) {
 			return Ok(());
 		}
-		if let Some((name, source)) = guests
-			.room
-			.observe(&announce.prefix, online, &self.collection, &self.history)
+		if let Some((name, source)) =
+			guests
+				.room
+				.observe(&announce.prefix, online, &self.doc.collection, &self.doc.history)
 		{
-			let mut draft = self.collection.draft("Discover guest");
+			let mut draft = self.doc.collection.draft("Discover guest");
 			draft.set_source(&name, Some(source))?;
 			draft.set_audio(&name, Some(Audio::default()))?;
-			self.history
-				.apply_outside(Arc::make_mut(&mut self.collection), &draft.finish()?)?;
-			self.dirty = true;
+			self.doc
+				.history
+				.apply_outside(Arc::make_mut(&mut self.doc.collection), &draft.finish()?)?;
+			self.doc.dirty = true;
 		}
 		self.sync_sources();
 		self.changed();
@@ -136,31 +138,34 @@ impl Program {
 		match action {
 			Action::Invite(name) => {
 				let invite = guests.room.invite(&name)?;
-				let staged = guests.room.staged(&self.collection, &program, Some(name.trim()));
+				let staged = guests.room.staged(&self.doc.collection, &program, Some(name.trim()));
 				if !staged.is_empty() {
-					self.history.clear_heard(&staged);
-					self.live_heard.retain(|source| !staged.contains(source));
-					self.dirty |= clear_heard(&mut self.collection, &staged);
+					self.doc.history.clear_heard(&staged);
+					self.doc.live_heard.retain(|source| !staged.contains(source));
+					self.doc.dirty |= clear_heard(&mut self.doc.collection, &staged);
 				}
 				self.sync_sources();
 				self.changed();
 				Ok(CommandResult::Invite(invite, self.snapshot()))
 			}
 			Action::Remove(name) => {
-				anyhow::ensure!(guests.room.known(&self.collection).contains_key(&name), "unknown guest");
-				let (next, history) = without_guest(&guests.room, &name, &self.collection, &self.history)?;
+				anyhow::ensure!(
+					guests.room.known(&self.doc.collection).contains_key(&name),
+					"unknown guest"
+				);
+				let (next, history) = without_guest(&guests.room, &name, &self.doc.collection, &self.doc.history)?;
 				// Revoke only after validating the candidate. A failed sidecar
 				// write leaves the mix, history and invitation intact.
 				guests.room.stop_renewing(&name)?;
-				for source in guests.room.sources_of(&self.collection, &name) {
-					self.live_heard.remove(&source);
+				for source in guests.room.sources_of(&self.doc.collection, &name) {
+					self.doc.live_heard.remove(&source);
 				}
-				self.history = history;
-				if next != *self.collection {
-					self.compositor.end_transition();
-					self.collection = Arc::new(next);
-					self.compositor.retain(&self.collection);
-					self.dirty = true;
+				self.doc.history = history;
+				if next != *self.doc.collection {
+					self.render.compositor.end_transition();
+					self.doc.collection = Arc::new(next);
+					self.render.compositor.retain(&self.doc.collection);
+					self.doc.dirty = true;
 				}
 				self.sync_sources();
 				self.changed();

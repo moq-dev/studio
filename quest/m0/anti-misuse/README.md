@@ -11,7 +11,6 @@ Non-goals: work already tracked by existing quests
 (delete-desktop-deadwood,
 state-telemetry-and-id-edits,
 [control-api-ws-rpc-and-errors](/quest/m0/control-api-ws-rpc-and-errors.md),
-[live-controller-state-machine](/quest/m0/live-controller-state-machine.md),
 [same-origin-moq-preview](/quest/m0/same-origin-moq-preview.md),
 [media-quality](/quest/m0/media-quality/README.md),
 [ci-speed](/quest/m0/ci-speed/README.md), and

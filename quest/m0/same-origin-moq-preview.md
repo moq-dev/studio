@@ -50,8 +50,8 @@ Implementation steps:
    - Ensure `program` video demand from `/api/v1/moq` activates the existing
      program video encoder cleanly even when not live on `--relay`, and stops
      it cleanly when the last preview/recording/live subscriber leaves.
-   - Update `Program::fit_canvas` (`rs/moq-studio/src/engine.rs:2088-2095`) so
-     standing preview-only encoder demand (when `self.live == LiveState::Off`
+   - Update `Program::adopt_collection` (`rs/moq-studio/src/engine.rs`) so
+     standing preview-only encoder demand (when `LiveController::can_resize`
      and not opening for a live stream) does **not** reject `PATCH /api/v1/show`
      or canvas undo/redo; instead, cleanly tear down and rebuild the program
      (and off-air) preview encoders on a canvas change, matching how the

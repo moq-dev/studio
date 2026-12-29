@@ -1,0 +1,321 @@
+//! Output policy. The actor serializes events and runs each action list before
+//! accepting another command. No handles, clocks or I/O live here.
+
+use super::LiveState;
+
+#[cfg(test)]
+mod test;
+
+#[derive(Clone, Debug)]
+pub(super) enum Input {
+	GoLive,
+	EndStream,
+	Ended,
+	StartRecording,
+	StopRecording,
+	RecordingFinished,
+	RelayConnected,
+	RelayDisconnected,
+	RelayClosed,
+	RelayFailed(String),
+	VideoOpened,
+	VideoFailed(String),
+	AudioFailed(String),
+	DemandChanged(bool),
+	DestinationsEdited,
+	OutputsChanged(bool),
+	CanvasChanged,
+	Shutdown,
+	Drained,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Action {
+	SyncOutputs,
+	StopOutputs,
+	DialRelay,
+	RetryRelay,
+	CancelRelayDial,
+	AbortRelay,
+	CloseRelay,
+	ResetAllocator,
+	OpenVideo,
+	FlushVideo,
+	StopVideo,
+	StopRecorder,
+	CloseRecorder,
+	DropAudio,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Session {
+	Off,
+	/// No relay configured. Open the program ladder only if it is the output.
+	Local,
+	Dialing,
+	Connected,
+	Disconnected,
+	/// A failed program encoder left only the independent destinations.
+	Direct,
+	Ending,
+	ShuttingDown,
+	Stopped,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum Video {
+	Closed,
+	Opening,
+	Open,
+	Failed(String),
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(super) struct LiveController {
+	relay_configured: bool,
+	session: Session,
+	video: Video,
+	recording: bool,
+	demand: bool,
+	sending: bool,
+	relay_error: Option<String>,
+	audio_error: Option<String>,
+}
+
+impl LiveController {
+	pub fn new(relay_configured: bool) -> Self {
+		Self {
+			relay_configured,
+			session: Session::Off,
+			video: Video::Closed,
+			recording: false,
+			demand: false,
+			sending: false,
+			relay_error: None,
+			audio_error: None,
+		}
+	}
+
+	pub fn state(&self) -> LiveState {
+		match self.session {
+			Session::Off | Session::Stopped => LiveState::Off,
+			Session::Ending | Session::ShuttingDown => LiveState::Ending,
+			_ if self.sending => LiveState::Live,
+			Session::Local | Session::Connected if self.video == Video::Open => LiveState::Live,
+			_ => LiveState::Starting,
+		}
+	}
+
+	pub fn render_error(&self) -> Option<&str> {
+		if let Video::Failed(message) = &self.video {
+			return Some(message);
+		}
+		self.audio_error.as_deref().or(self.relay_error.as_deref())
+	}
+
+	pub fn shutting_down(&self) -> bool {
+		matches!(self.session, Session::ShuttingDown | Session::Stopped)
+	}
+
+	pub fn can_resize(&self) -> bool {
+		self.session == Session::Off && self.video != Video::Opening && (self.video != Video::Open || self.recording)
+	}
+
+	fn active(&self) -> bool {
+		matches!(
+			self.session,
+			Session::Local | Session::Dialing | Session::Connected | Session::Disconnected | Session::Direct
+		)
+	}
+
+	fn needs_video(&self) -> bool {
+		self.audio_error.is_none()
+			&& (self.recording
+				|| self.demand
+				|| match self.session {
+					Session::Local => !self.sending,
+					Session::Connected | Session::Disconnected => true,
+					// Keep an existing ladder through a retry, but don't open one just to dial.
+					Session::Dialing => matches!(self.video, Video::Open | Video::Opening),
+					_ => false,
+				})
+	}
+
+	/// An opener owns its catalog entries until it reports back. Never run a
+	/// second opener in parallel. Discard a late result if nobody needs it.
+	fn reconcile_video(&mut self, actions: &mut Vec<Action>) {
+		match (&self.video, self.needs_video()) {
+			(Video::Closed, true) => {
+				self.video = Video::Opening;
+				actions.push(Action::OpenVideo);
+			}
+			(Video::Open, false) => {
+				self.video = Video::Closed;
+				actions.push(Action::StopVideo);
+			}
+			_ => {}
+		}
+	}
+
+	fn retry_video(&mut self) {
+		if matches!(self.video, Video::Failed(_)) {
+			self.video = Video::Closed;
+		}
+	}
+
+	fn release_relay(&mut self, actions: &mut Vec<Action>, connected: Action) {
+		match self.session {
+			Session::Dialing => actions.push(Action::CancelRelayDial),
+			Session::Connected | Session::Disconnected => actions.extend([connected, Action::ResetAllocator]),
+			_ => {}
+		}
+		self.relay_error = None;
+	}
+
+	pub fn transition(&mut self, input: Input) -> Vec<Action> {
+		use Action::*;
+		use Input::*;
+
+		let mut actions = Vec::new();
+		if self.shutting_down() {
+			if matches!(input, Drained) {
+				self.session = Session::Stopped;
+			}
+			return actions;
+		}
+
+		match input {
+			GoLive if self.session != Session::Ending => {
+				// The actor has successfully (re)opened audio before committing Go Live.
+				self.audio_error = None;
+				self.retry_video();
+				if matches!(self.session, Session::Off | Session::Direct) {
+					self.relay_error = None;
+					self.session = if self.relay_configured {
+						actions.push(DialRelay);
+						Session::Dialing
+					} else {
+						Session::Local
+					};
+				}
+				// Wait for the actual set of pushes before deciding on a local ladder.
+				actions.push(SyncOutputs);
+				return actions;
+			}
+			DestinationsEdited if self.active() => actions.push(SyncOutputs),
+			Ended if self.session == Session::Ending => self.session = Session::Off,
+			RecordingFinished => self.recording = false,
+			OutputsChanged(sending) if self.active() => {
+				self.sending = sending;
+				if self.session == Session::Direct && !sending {
+					// Drop terminal pushes and their encoders before the next Go Live
+					// or canvas change. Connecting and retrying pushes report true.
+					actions.push(StopOutputs);
+					self.session = Session::Off;
+				} else if self.session == Session::Dialing && !sending && self.relay_error.is_some() {
+					// A retry was only justified by the direct output that has now
+					// reached a terminal state. Do not keep redialing a relay for it.
+					actions.push(StopOutputs);
+					actions.push(CancelRelayDial);
+					self.session = Session::Off;
+				}
+			}
+			EndStream | Shutdown => {
+				self.sending = false;
+				actions.push(StopOutputs);
+				if matches!(input, Shutdown) {
+					self.recording = false;
+					self.demand = false;
+					// Let the recorder consume encoder tails before closing the relay.
+					actions.push(CloseRecorder);
+				} else if self.video == Video::Open {
+					actions.push(FlushVideo);
+				}
+				self.release_relay(&mut actions, CloseRelay);
+				self.session = if matches!(input, Shutdown) {
+					Session::ShuttingDown
+				} else {
+					Session::Ending
+				};
+			}
+			StartRecording if self.audio_error.is_none() => {
+				self.recording = true;
+				self.retry_video();
+			}
+			// Keep the recording's track until the writer is actually done.
+			StopRecording if self.recording => actions.push(StopRecorder),
+			RelayConnected if matches!(self.session, Session::Dialing | Session::Disconnected) => {
+				self.session = Session::Connected;
+				self.relay_error = None;
+			}
+			RelayDisconnected if self.session == Session::Connected => {
+				self.session = Session::Disconnected;
+				self.relay_error = Some("program relay is disconnected".into());
+			}
+			RelayClosed | RelayFailed(_)
+				if matches!(
+					self.session,
+					Session::Connected | Session::Disconnected | Session::Dialing
+				) =>
+			{
+				self.relay_error = Some(match input {
+					RelayFailed(error) => format!("program relay: {error}"),
+					_ => "program relay is disconnected".into(),
+				});
+				actions.push(ResetAllocator);
+				self.session = if self.sending {
+					actions.push(RetryRelay);
+					Session::Dialing
+				} else {
+					actions.push(StopOutputs);
+					Session::Off
+				};
+			}
+			VideoOpened if self.video == Video::Opening => self.video = Video::Open,
+			VideoFailed(_) if self.video == Video::Opening && !self.needs_video() => self.video = Video::Closed,
+			VideoFailed(_) if !matches!(self.video, Video::Open | Video::Opening) => {}
+			VideoFailed(_) | AudioFailed(_) => {
+				if self.recording {
+					self.recording = false;
+					actions.push(StopRecorder);
+				}
+				self.release_relay(&mut actions, AbortRelay);
+				if self.video == Video::Open {
+					actions.push(StopVideo);
+					self.video = Video::Closed;
+				}
+				match input {
+					AudioFailed(error) => {
+						self.audio_error = Some(format!("program audio encoder: {error}"));
+						self.retry_video();
+						self.sending = false;
+						actions.extend([StopOutputs, DropAudio]);
+					}
+					VideoFailed(error) => {
+						self.video = Video::Failed(format!("program video encoder: {error}"));
+						if !self.sending {
+							actions.push(StopOutputs);
+						}
+					}
+					_ => unreachable!(),
+				}
+				self.session = if self.sending { Session::Direct } else { Session::Off };
+			}
+			DemandChanged(wanted) => {
+				if wanted && !self.demand {
+					self.retry_video();
+				}
+				self.demand = wanted;
+			}
+			CanvasChanged if self.can_resize() && self.video == Video::Open => {
+				self.video = Video::Closed;
+				actions.push(StopVideo);
+			}
+			_ => {}
+		}
+		self.reconcile_video(&mut actions);
+		debug_assert!(!self.sending || self.state() == LiveState::Live);
+		debug_assert!(self.video != Video::Open || self.needs_video());
+		actions
+	}
+}

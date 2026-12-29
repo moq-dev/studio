@@ -45,7 +45,7 @@ impl Thumbnails {
 	}
 }
 
-impl Program {
+impl RenderLoop {
 	/// Answered after the next render, which draws one asked for the first time.
 	pub(super) fn request_thumbnail(&mut self, thumbnail: Thumbnail, reply: Reply) {
 		self.read_cache.lock().unwrap().touch_thumbnail(thumbnail.clone());
@@ -57,7 +57,7 @@ impl Program {
 		self.thumbnails.waiting.entry(thumbnail).or_default().push(reply);
 	}
 
-	pub(super) fn answer_thumbnails(&mut self) {
+	pub(super) fn answer_thumbnails(&mut self, event_sender: &mpsc::UnboundedSender<ProgramEvent>) {
 		for (thumbnail, replies) in std::mem::take(&mut self.thumbnails.waiting) {
 			let revision = self.compositor.thumbnail_revision(&thumbnail).unwrap_or(0);
 			let Some(texture) = self.compositor.thumbnail(&thumbnail).cloned() else {
@@ -84,7 +84,7 @@ impl Program {
 					continue;
 				}
 			};
-			let events = self.event_sender.clone();
+			let events = event_sender.clone();
 			tokio::spawn(async move {
 				let result = tokio::task::spawn_blocking(move || encode_preview(size, pending))
 					.await

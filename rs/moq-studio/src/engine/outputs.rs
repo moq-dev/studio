@@ -93,7 +93,13 @@ impl Outputs {
 	}
 
 	pub fn sending(&self) -> bool {
-		self.live.as_ref().is_some_and(|live| !live.pushes.is_empty())
+		self.live.as_ref().is_some_and(|live| {
+			live.pushes.values().any(|push| {
+				!push.destination.state().is_final()
+					&& live.video.get(&push.encode).is_none_or(|video| video.error.is_none())
+					&& (push.audio != AudioCodec::Aac || !matches!(live.aac, Some(Err(_))))
+			})
+		})
 	}
 
 	#[cfg(test)]
@@ -183,8 +189,8 @@ impl Program {
 		change: destinations::Change,
 		reply: oneshot::Sender<anyhow::Result<CommandResult>>,
 	) {
-		self.outputs.saving = true;
-		let store = self.outputs.store.clone();
+		self.handles.outputs.saving = true;
+		let store = self.handles.outputs.store.clone();
 		let events = self.event_sender.clone();
 		tokio::spawn(async move {
 			let result = tokio::task::spawn_blocking(move || store.changed(change))
@@ -196,34 +202,34 @@ impl Program {
 	}
 
 	pub(super) fn sync_outputs(&mut self) {
-		if !self.relay_requested || !self.outputs.store.settings().any(|saved| saved.on) {
-			self.outputs.stop();
+		if !self.handles.outputs.store.settings().any(|saved| saved.on) {
+			self.handles.outputs.stop();
 			return;
 		}
-		let live = match &mut self.outputs.live {
+		let live = match &mut self.handles.outputs.live {
 			Some(live) => live,
 			None => match Live::new(
-				&self._local_origin,
-				&self._catalog,
-				self.outputs.destination_policy.clone(),
+				&self.handles._local_origin,
+				&self.handles._catalog,
+				self.handles.outputs.destination_policy.clone(),
 			) {
 				Ok(live) => {
-					self.outputs.error = None;
-					self.outputs.live.insert(live)
+					self.handles.outputs.error = None;
+					self.handles.outputs.live.insert(live)
 				}
 				Err(error) => {
-					self.outputs.error = Some(format!("cannot start destinations: {error}"));
+					self.handles.outputs.error = Some(format!("cannot start destinations: {error}"));
 					return;
 				}
 			},
 		};
-		let bus = self.sources.context().bus.config();
+		let bus = self.render.sources.context().bus.config();
 		let input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
 		live.reconcile(
-			&self.outputs.store,
-			&self.gpu,
-			&self.export.scalers,
-			self.collection.canvas,
+			&self.handles.outputs.store,
+			&self.render.gpu,
+			&self.render.export.scalers,
+			self.doc.collection.canvas,
 			input,
 		);
 	}
