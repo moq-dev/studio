@@ -5,7 +5,6 @@
 mod support;
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -38,20 +37,32 @@ unsafe impl GlobalAlloc for Counting {
 }
 
 async fn accept(server: &mut Server) -> Published {
-	let request = kio::clock::timeout(Duration::from_secs(10), server.accept()).await;
-	let Request::Publish(publish) = request.expect("timed out") else {
+	let Request::Publish(publish) = server.accept().await else {
 		panic!("expected a publish");
 	};
-	publish.open().await.expect("accept")
+	let mut stream = publish.open().await.expect("accept");
+	// Both exporters must have started at time zero before we advance their clocks.
+	let header = stream.next().await.expect("read").expect("live");
+	assert!(header.is_sequence_header());
+	stream
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stalled_server_costs_no_memory() {
-	kio::clock::host_time(); // real sockets
+	// Bound real socket I/O on the host clock, even while the media clock stands still.
+	kio::clock::host_time();
+	kio::clock::timeout(Duration::from_secs(10), stream())
+		.await
+		.expect("RTMP timed out");
+}
+
+async fn stream() {
+	let clock = kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
 	// By default an origin keeps half a minute of media for late readers, which would hide what a
 	// slow one holds.
 	let mut cache = origin::Config::default();
 	cache.pool = cache::Pool::new(cache::Config::default().with_expiry(Duration::from_millis(500)));
+	let pool = cache.pool.clone();
 	let origin = moq_tokio::origin::spawn_config(cache);
 	let mut show = Show::open(&origin, "live/cam", HEAVY);
 	show.advance(Duration::from_millis(1));
@@ -70,32 +81,37 @@ async fn a_stalled_server_costs_no_memory() {
 		servers.push(server);
 	}
 	let mut fine = accept(&mut servers[0]).await;
-	// Accepted, then never read.
+	// Read the header, then no media.
 	let _stuck = accept(&mut servers[1]).await;
 
-	let frames = Arc::new(AtomicUsize::new(0));
-	let counted = frames.clone();
-	let reading = tokio::spawn(async move {
-		while let Ok(Some(message)) = fine.next().await {
+	// A delayed task used to publish a burst before sampling, and a late cache sweep
+	// could keep a whole extra 7.5 MB video group. Step both on the same clock.
+	let (settle, total) = (Duration::from_secs(3), Duration::from_secs(6));
+	let step = Duration::from_millis(10);
+	let delay = Duration::from_millis(500); // moq_rtmp::Push's default release delay
+	let (mut settled, mut peak, mut elapsed) = (0, 0, Duration::ZERO);
+	let (mut got, mut stuck_at) = (0, 0);
+	while elapsed < total {
+		elapsed += step;
+		let now = clock.advance(step).expect("clock range");
+		pool.poll(now, &kio::Waiter::noop());
+		show.advance(elapsed);
+
+		// Drain every video frame due on the healthy socket before counting the heap.
+		// Show starts at timestamp zero and publishes 30 fps.
+		let due = (elapsed.saturating_sub(delay).as_millis() * 30).div_ceil(1000);
+		while got < due {
+			let message = fine.next().await.expect("read").expect("live");
 			if message.kind == MessageKind::Video && !message.is_sequence_header() {
-				counted.fetch_add(1, Ordering::Relaxed);
+				got += 1;
 			}
 		}
-	});
-
-	// The socket's buffers and the broadcast's cache fill first, then 45 MB more goes by.
-	let (settle, total) = (Duration::from_millis(3000), Duration::from_secs(6));
-	let (mut settled, mut peak, mut elapsed) = (0, 0, Duration::ZERO);
-	let start = kio::clock::Instant::now();
-	let mut stuck_at = 0;
-	while elapsed < total {
-		kio::clock::sleep(Duration::from_millis(10)).await;
-		elapsed = start.elapsed().min(total);
-		show.advance(elapsed);
+		// Give the destination tasks a chance to run before taking the process-wide sample.
+		tokio::task::yield_now().await;
 		let live = LIVE.load(Ordering::Relaxed);
 		if elapsed < settle {
 			settled = settled.max(live);
-			stuck_at = destinations[1].stats().bytes;
+			stuck_at = stuck_at.max(destinations[1].stats().bytes);
 		} else {
 			peak = peak.max(live);
 		}
@@ -108,8 +124,5 @@ async fn a_stalled_server_costs_no_memory() {
 	assert!(fine.bytes > stuck.bytes + 45_000_000, "{fine:?} {stuck:?}");
 	assert!(peak < settled + 5_000_000, "the heap grew from {settled} to {peak}");
 	// The other server missed nothing.
-	let sent = (total.as_secs() * 30) as usize;
-	let got = frames.load(Ordering::Relaxed);
-	assert!(got + 30 >= sent, "{got} of {sent} frames");
-	reading.abort();
+	// The drain loop above required every healthy video frame due after the release delay.
 }
