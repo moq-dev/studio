@@ -61,7 +61,3 @@ preceding command buffer before `wgpu` inserts its own layout barriers.
 ## Required
 
 - [moq-video's batched Exporter and GPU-side timeline signaling are pinned](/quest/m1/perf/pin-batched-export.md) - provides staged command-buffer `Exporter` batching and GPU-side Vulkan timeline signaling
-
-## Related
-
-- [pooled-gpu-export-and-readback](/quest/m1/perf/pooled-gpu-export-and-readback.md) - unblocked pre-work pooling export textures, sharing scaling across MoQ and egress, and caching JPEG readbacks ahead of `moq-dev/moq#13820`

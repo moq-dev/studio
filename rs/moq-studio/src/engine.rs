@@ -5,7 +5,7 @@
 //! clock. Readers receive immutable snapshots over a watch channel and never
 //! take a lock used by the render loop.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
@@ -25,6 +25,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::{autosave, destinations, record};
 
 mod canvas;
+mod export;
 mod outputs;
 mod thumbnails;
 pub use outputs::Status as DestinationStatus;
@@ -305,6 +306,7 @@ pub struct Engine {
 	telemetry: watch::Receiver<Arc<TelemetrySnapshot>>,
 	stopped: watch::Receiver<bool>,
 	program: moq_net::origin::Consumer,
+	read_cache: Arc<Mutex<ReadCache>>,
 	stop_flag: Arc<AtomicBool>,
 	join: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
@@ -350,6 +352,8 @@ impl Engine {
 		let (stopped, stopped_rx) = watch::channel(false);
 		let stop_flag = Arc::new(AtomicBool::new(false));
 		let actor_stop = stop_flag.clone();
+		let read_cache = Arc::new(Mutex::new(ReadCache::default()));
+		let actor_read_cache = read_cache.clone();
 		let initial_saved = launch.scene_path.as_ref().and_then(|path| std::fs::read(path).ok());
 		let (ready_tx, ready_rx) = oneshot::channel();
 		let thread = std::thread::Builder::new()
@@ -370,6 +374,7 @@ impl Engine {
 						stopped.clone(),
 						actor_stop,
 						initial_saved,
+						actor_read_cache,
 					) {
 						Ok(actor) => {
 							let program = program_origin(&actor._local_origin);
@@ -392,6 +397,7 @@ impl Engine {
 			telemetry,
 			stopped: stopped_rx,
 			program,
+			read_cache,
 			stop_flag,
 			join: Arc::new(Mutex::new(Some(thread))),
 		})
@@ -451,6 +457,9 @@ impl Engine {
 		result_snapshot(self.dispatch(Command::Panic).await?)
 	}
 	pub async fn preview_frame(&self) -> anyhow::Result<(moq_video::Size, bytes::Bytes)> {
+		if let Some(entry) = self.read_cache.lock().unwrap().get(&JpegKey::Preview) {
+			return Ok((entry.size, entry.jpeg));
+		}
 		match self.dispatch(Command::PreviewFrame).await? {
 			CommandResult::PreviewFrame { size, jpeg } => Ok((size, jpeg)),
 			_ => anyhow::bail!("the program returned the wrong preview result"),
@@ -458,6 +467,9 @@ impl Engine {
 	}
 	/// A JPEG of `thumbnail`, or `None` while it has no picture yet.
 	pub async fn thumbnail(&self, thumbnail: Thumbnail) -> anyhow::Result<Option<bytes::Bytes>> {
+		if let Some(jpeg) = self.read_cache.lock().unwrap().thumbnail(&thumbnail) {
+			return Ok(Some(jpeg));
+		}
 		match self.dispatch(Command::Thumbnail(thumbnail)).await? {
 			CommandResult::Thumbnail(jpeg) => Ok(jpeg),
 			_ => anyhow::bail!("the program returned the wrong thumbnail result"),
@@ -584,16 +596,12 @@ struct VideoOutput {
 	copies: Arc<AtomicU64>,
 	failed: Arc<Mutex<Option<String>>>,
 	demands: Vec<moq_net::track::Demand>,
-	device: wgpu::Device,
-	queue: wgpu::Queue,
-	size: moq_video::Size,
 }
 
 struct VideoInput {
 	recording: bool,
-	texture: wgpu::Texture,
+	frame: export::Frame,
 	timestamp: moq_net::Timestamp,
-	revision: u64,
 }
 
 enum VideoWorkerInput {
@@ -606,7 +614,7 @@ struct VideoRung {
 	gate: Option<canvas::RungGate>,
 	exporter: moq_video::render::export::Exporter,
 	producer: moq_video::encode::Producer,
-	scaler: Option<moq_scene::Scaler>,
+	scaler: Option<Arc<export::Scale>>,
 }
 
 enum ProgramEvent {
@@ -626,6 +634,90 @@ enum ProgramEvent {
 		generation: u64,
 		result: anyhow::Result<VideoOutput>,
 	},
+	JpegReady {
+		key: JpegKey,
+		revision: u64,
+		size: moq_video::Size,
+		result: anyhow::Result<bytes::Bytes>,
+		replies: Vec<oneshot::Sender<anyhow::Result<CommandResult>>>,
+	},
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum JpegKey {
+	Preview,
+	Thumbnail(Thumbnail),
+}
+
+struct JpegEntry {
+	revision: u64,
+	size: moq_video::Size,
+	jpeg: bytes::Bytes,
+}
+
+#[derive(Default)]
+struct ReadCache {
+	entries: HashMap<JpegKey, JpegEntry>,
+	revisions: HashMap<JpegKey, u64>,
+	asked: BTreeMap<Thumbnail, Instant>,
+}
+
+impl ReadCache {
+	fn get(&self, key: &JpegKey) -> Option<JpegEntry> {
+		let entry = self.entries.get(key)?;
+		(self.revisions.get(key) == Some(&entry.revision)).then(|| JpegEntry {
+			revision: entry.revision,
+			size: entry.size,
+			jpeg: entry.jpeg.clone(),
+		})
+	}
+
+	fn thumbnail(&mut self, thumbnail: &Thumbnail) -> Option<bytes::Bytes> {
+		let jpeg = self.get(&JpegKey::Thumbnail(thumbnail.clone()))?.jpeg;
+		self.asked.insert(thumbnail.clone(), kio::clock::now());
+		Some(jpeg)
+	}
+
+	fn touch_thumbnail(&mut self, thumbnail: Thumbnail) {
+		self.asked.insert(thumbnail, kio::clock::now());
+	}
+
+	fn set_revision(&mut self, key: JpegKey, revision: Option<u64>) {
+		match revision {
+			Some(revision) => {
+				if self.revisions.insert(key.clone(), revision) != Some(revision) {
+					self.entries.remove(&key);
+				}
+			}
+			None => {
+				self.revisions.remove(&key);
+				self.entries.remove(&key);
+			}
+		}
+	}
+
+	fn insert(&mut self, key: JpegKey, entry: JpegEntry) {
+		if self.revisions.get(&key) == Some(&entry.revision) {
+			self.entries.insert(key, entry);
+		}
+	}
+
+	fn shown(&mut self, now: Instant) -> Vec<Thumbnail> {
+		let mut expired = Vec::new();
+		self.asked.retain(|thumbnail, asked| {
+			let shown = now.saturating_duration_since(*asked) < thumbnails::LINGER;
+			if !shown {
+				expired.push(thumbnail.clone());
+			}
+			shown
+		});
+		for thumbnail in expired {
+			let key = JpegKey::Thumbnail(thumbnail);
+			self.entries.remove(&key);
+			self.revisions.remove(&key);
+		}
+		self.asked.keys().cloned().collect()
+	}
 }
 
 struct AutosaveWorker {
@@ -753,6 +845,7 @@ fn autosave_once(request: &AutosaveRequest, last_saved: &Arc<Mutex<Option<Vec<u8
 impl VideoOutput {
 	async fn new(
 		gpu: &Gpu,
+		scalers: &export::Scalers,
 		broadcast: &moq_net::broadcast::Producer,
 		catalog: moq_mux::catalog::Producer,
 		canvas: moq_scene::Canvas,
@@ -791,14 +884,14 @@ impl VideoOutput {
 				gate: Some(gate),
 				exporter,
 				producer,
-				scaler: (index != 0).then(|| moq_scene::Scaler::new(&gpu.device, &gpu.queue, size)),
+				scaler: scalers.get(gpu, canvas.size(), size),
 			});
 		}
 		rungs.reverse();
-		Self::spawn(gpu, canvas.size(), rungs)
+		Self::spawn(rungs)
 	}
 
-	fn spawn(gpu: &Gpu, size: moq_video::Size, rungs: Vec<VideoRung>) -> anyhow::Result<Self> {
+	fn spawn(rungs: Vec<VideoRung>) -> anyhow::Result<Self> {
 		let encoded = Arc::new(AtomicU64::new(0));
 		let worker_encoded = encoded.clone();
 		let copies = Arc::new(AtomicU64::new(0));
@@ -806,7 +899,7 @@ impl VideoOutput {
 		let failed = Arc::new(Mutex::new(None));
 		let worker_failed = failed.clone();
 		let demands = rungs.iter().map(|rung| rung.producer.demand()).collect();
-		let (sender, receiver) = std_mpsc::sync_channel(3);
+		let (sender, receiver) = std_mpsc::sync_channel(export::QUEUED);
 		let thread = std::thread::Builder::new()
 			.name("program-video".into())
 			.spawn(move || -> Vec<moq_video::encode::Finished> {
@@ -835,9 +928,6 @@ impl VideoOutput {
 			copies,
 			failed,
 			demands,
-			device: gpu.device.clone(),
-			queue: gpu.queue.clone(),
-			size,
 		})
 	}
 
@@ -854,7 +944,7 @@ impl VideoOutput {
 		})
 	}
 
-	fn send(&mut self, texture: &wgpu::Texture, timestamp: moq_net::Timestamp, revision: u64, recording: bool) {
+	fn send(&mut self, tick: &mut export::Tick, recording: bool) {
 		let Some(sender) = &self.frames else { return };
 		// Release hardware after the last subscriber leaves, including a
 		// failed initial dial. A recording can still be attaching to its track.
@@ -865,45 +955,14 @@ impl VideoOutput {
 			return;
 		}
 		self.idle = false;
-		// The compositor reuses its output texture on the next render. Copy it to
-		// an owned texture before handing it to the worker so the worker never
-		// races a later draw or layout change.
-		let frame = self.device.create_texture(&wgpu::TextureDescriptor {
-			label: Some("program video frame"),
-			size: wgpu::Extent3d {
-				width: self.size.width,
-				height: self.size.height,
-				depth_or_array_layers: 1,
-			},
-			mip_level_count: 1,
-			sample_count: 1,
-			dimension: wgpu::TextureDimension::D2,
-			format: wgpu::TextureFormat::Rgba8Unorm,
-			usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-			view_formats: moq_scene::view_formats(&self.device),
-		});
-		let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-			label: Some("program video frame copy"),
-		});
-		encoder.copy_texture_to_texture(
-			texture.as_image_copy(),
-			frame.as_image_copy(),
-			wgpu::Extent3d {
-				width: self.size.width,
-				height: self.size.height,
-				depth_or_array_layers: 1,
-			},
-		);
-		self.queue.submit([encoder.finish()]);
-		self.copies.fetch_add(1, Ordering::Relaxed);
+		let Some(frame) = tick.snapshot() else { return };
 		// A full bounded queue is normal backpressure. The worker will encode
 		// the next frame and the compositor remains responsive. A disconnected
 		// queue means the worker exited and is a real output failure.
 		match sender.try_send(VideoWorkerInput::Frame(VideoInput {
 			recording,
-			texture: frame,
-			timestamp,
-			revision,
+			frame,
+			timestamp: tick.timestamp,
 		})) {
 			Ok(()) | Err(std_mpsc::TrySendError::Full(_)) => {}
 			Err(std_mpsc::TrySendError::Disconnected(_)) => {
@@ -986,11 +1045,10 @@ async fn video_worker(
 					}
 				}
 			}
-			let texture = rung
-				.scaler
-				.as_mut()
-				.map_or(&input.texture, |scaler| scaler.scale(&input.texture, input.revision));
-			let pending = match rung.exporter.copy(texture, input.timestamp) {
+			let pending = match input
+				.frame
+				.copy(rung.scaler.as_deref(), &mut rung.exporter, input.timestamp)
+			{
 				Ok(Some(pending)) => {
 					copies.fetch_add(1, Ordering::Relaxed);
 					pending
@@ -1093,6 +1151,7 @@ struct Program {
 	audio_failed: Option<String>,
 	audio_finished: Option<moq_audio::encode::Finished>,
 	audio_reader: moq_audio::bus::Reader,
+	export: export::Pool,
 	video: Option<VideoOutput>,
 	video_failed: bool,
 	video_demand_seen: bool,
@@ -1113,7 +1172,8 @@ struct Program {
 	video_open_pending: bool,
 	events: mpsc::UnboundedReceiver<ProgramEvent>,
 	event_sender: mpsc::UnboundedSender<ProgramEvent>,
-	preview_readback: Option<moq_video::render::readback::Readback>,
+	readbacks: HashMap<moq_video::Size, moq_video::render::readback::Readback>,
+	read_cache: Arc<Mutex<ReadCache>>,
 	thumbnails: thumbnails::Thumbnails,
 }
 
@@ -1132,6 +1192,7 @@ impl Program {
 		stopped: watch::Sender<bool>,
 		stop_flag: Arc<AtomicBool>,
 		initial_saved: Option<Vec<u8>>,
+		read_cache: Arc<Mutex<ReadCache>>,
 	) -> anyhow::Result<Self> {
 		let Launch {
 			gpu,
@@ -1266,6 +1327,7 @@ impl Program {
 			audio_failed: None,
 			audio_finished: None,
 			audio_reader,
+			export: Default::default(),
 			video: None,
 			video_failed: false,
 			video_demand_seen: false,
@@ -1285,8 +1347,9 @@ impl Program {
 			video_open_pending: false,
 			events,
 			event_sender,
-			preview_readback: None,
-			thumbnails: Default::default(),
+			readbacks: HashMap::new(),
+			read_cache: read_cache.clone(),
+			thumbnails: thumbnails::Thumbnails::new(read_cache),
 		};
 		let first_visible = actor.scene_sources(first);
 		if let Some(guests) = &actor.guests {
@@ -1470,6 +1533,45 @@ impl Program {
 
 	fn handle_event(&mut self, event: ProgramEvent) {
 		match event {
+			ProgramEvent::JpegReady {
+				key,
+				revision,
+				size,
+				result,
+				replies,
+			} => {
+				let result = result.map(|jpeg| {
+					let command = match &key {
+						JpegKey::Preview => CommandResult::PreviewFrame {
+							size,
+							jpeg: jpeg.clone(),
+						},
+						JpegKey::Thumbnail(_) => CommandResult::Thumbnail(Some(jpeg.clone())),
+					};
+					self.read_cache.lock().unwrap().insert(
+						key,
+						JpegEntry {
+							revision,
+							size,
+							jpeg: jpeg.clone(),
+						},
+					);
+					command
+				});
+				match result {
+					Ok(command) => {
+						for reply in replies {
+							let _ = reply.send(Ok(command.clone()));
+						}
+					}
+					Err(error) => {
+						let message = format!("{error:#}");
+						for reply in replies {
+							let _ = reply.send(Err(anyhow::anyhow!("{message}")));
+						}
+					}
+				}
+			}
 			ProgramEvent::SavedDestinations { result, reply } => {
 				self.outputs.saving = false;
 				let _ = reply.send(result.map(|store| {
@@ -1654,6 +1756,7 @@ impl Program {
 		self.video_generation = self.video_generation.wrapping_add(1);
 		let generation = self.video_generation;
 		let gpu = self.gpu.clone();
+		let scalers = self.export.scalers.clone();
 		let broadcast = self._publication.broadcast().clone();
 		let catalog = self._catalog.clone();
 		let canvas = self.collection.canvas;
@@ -1667,7 +1770,7 @@ impl Program {
 					.expect("program video runtime");
 				let result = runtime
 					.block_on(VideoOutput::new(
-						&gpu, &broadcast, catalog, canvas, allocator, generation,
+						&gpu, &scalers, &broadcast, catalog, canvas, allocator, generation,
 					))
 					.context("cannot open the program video encoder");
 				let _ = events.send(ProgramEvent::VideoReady { generation, result });
@@ -1735,16 +1838,34 @@ impl Program {
 	}
 
 	fn handle_preview(&mut self, reply: oneshot::Sender<anyhow::Result<CommandResult>>) {
+		let key = JpegKey::Preview;
+		let revision = self
+			.compositor
+			.preview_revision()
+			.unwrap_or_else(|| self.compositor.program_revision());
+		if let Some(entry) = self.read_cache.lock().unwrap().get(&key) {
+			let _ = reply.send(Ok(CommandResult::PreviewFrame {
+				size: entry.size,
+				jpeg: entry.jpeg.clone(),
+			}));
+			return;
+		}
 		let result = self.preview_copy();
 		match result {
 			Ok((size, pending)) => {
+				let events = self.event_sender.clone();
 				tokio::spawn(async move {
 					let result = tokio::task::spawn_blocking(move || encode_preview(size, pending))
 						.await
 						.map_err(|error| anyhow::anyhow!("preview worker stopped: {error}"))
-						.and_then(|result| result)
-						.map(|jpeg| CommandResult::PreviewFrame { size, jpeg });
-					let _ = reply.send(result);
+						.and_then(|result| result);
+					let _ = events.send(ProgramEvent::JpegReady {
+						key,
+						revision,
+						size,
+						result,
+						replies: vec![reply],
+					});
 				});
 			}
 			Err(error) => {
@@ -1754,27 +1875,35 @@ impl Program {
 	}
 
 	fn preview_copy(&mut self) -> anyhow::Result<(moq_video::Size, moq_video::render::readback::Pending)> {
-		let texture = self.compositor.preview().unwrap_or_else(|| self.compositor.program());
+		let texture = self
+			.compositor
+			.preview()
+			.unwrap_or_else(|| self.compositor.program())
+			.clone();
 		let canvas = self.compositor.preview_canvas().unwrap_or(self.collection.canvas);
 		let size = moq_video::Size::new(canvas.width, canvas.height);
-		if self
-			.preview_readback
-			.as_ref()
-			.is_none_or(|readback| readback.size() != size)
-		{
-			self.preview_readback = Some(moq_video::render::readback::Readback::new(
-				&self.gpu.device,
-				&self.gpu.queue,
-				size,
-			)?);
-		}
 		let pending = self
-			.preview_readback
-			.as_mut()
-			.expect("preview readback was created")
-			.copy(texture)?
+			.readback(&texture)?
 			.context("no preview readback buffer available")?;
 		Ok((size, pending))
+	}
+
+	fn readback(&mut self, texture: &wgpu::Texture) -> anyhow::Result<Option<moq_video::render::readback::Pending>> {
+		let size = moq_video::Size::new(texture.width(), texture.height());
+		const READBACK_POOL_LIMIT: usize = 8;
+		if !self.readbacks.contains_key(&size)
+			&& self.readbacks.len() >= READBACK_POOL_LIMIT
+			&& let Some(oldest) = self.readbacks.keys().next().copied()
+		{
+			self.readbacks.remove(&oldest);
+		}
+		let readback = match self.readbacks.entry(size) {
+			std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+			std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+				moq_video::render::readback::Readback::new(&self.gpu.device, &self.gpu.queue, size)?,
+			),
+		};
+		Ok(readback.copy(texture)?)
 	}
 
 	fn stop_video(&mut self) {
@@ -2181,12 +2310,30 @@ impl Program {
 	fn frame(&mut self, tick: Instant) {
 		let started = kio::clock::now();
 		self.compositor.set_layout_revision(self.revision);
-		self.compositor.set_thumbnails(self.thumbnails.shown(started));
+		let shown = self.thumbnails.shown(started);
+		self.compositor.set_thumbnails(shown.clone());
 		if let Err(err) = self.compositor.render(&self.collection, &self.sources, tick) {
 			self.health.render_error = Some(err.to_string());
 			self.thumbnails.fail(&err);
 
 			return;
+		}
+		{
+			let mut read_cache = self.read_cache.lock().unwrap();
+			read_cache.set_revision(
+				JpegKey::Preview,
+				Some(
+					self.compositor
+						.preview_revision()
+						.unwrap_or_else(|| self.compositor.program_revision()),
+				),
+			);
+			for (thumbnail, _) in shown {
+				read_cache.set_revision(
+					JpegKey::Thumbnail(thumbnail.clone()),
+					self.compositor.thumbnail_revision(&thumbnail),
+				);
+			}
 		}
 		if !self.output_failed && (self.relay_config.is_none() || self.relay_connected || !self.relay_requested) {
 			self.health.render_error = None;
@@ -2196,20 +2343,22 @@ impl Program {
 		self.update_peaks();
 		if let Ok(pts) = self.clock.capture_video(tick) {
 			self.last_video = Some(pts);
+			let mut tick = export::Tick {
+				pool: &mut self.export,
+				gpu: &self.gpu,
+				compositor: &self.compositor,
+				copies: &mut self.health.gpu_copies,
+				timestamp: pts,
+				current: None,
+				capacity: (export::QUEUED + 1)
+					.saturating_mul((self.video.is_some() as usize) + self.outputs.worker_count())
+					.saturating_add(1)
+					.max(export::SLOTS),
+			};
 			if let Some(video) = &mut self.video {
-				video.send(
-					self.compositor.program(),
-					pts,
-					self.compositor.program_revision(),
-					self.recorder.active(),
-				);
+				video.send(&mut tick, self.recorder.active());
 			}
-			self.outputs.frame(
-				self.compositor.program(),
-				pts,
-				self.compositor.program_revision(),
-				self.collection.canvas.framerate,
-			);
+			self.outputs.frame(&mut tick, self.collection.canvas.framerate);
 		}
 		let video_failed = self.video.as_ref().and_then(VideoOutput::failure);
 		let mut encoded = 0u64;
@@ -2741,5 +2890,32 @@ pub(crate) mod tests {
 			}
 		}
 		assert!(frames > 0, "the program decoder saw no tail frames");
+	}
+
+	#[test]
+	fn read_cache_hits_refresh_interest_and_invalidate_revisions() {
+		let thumbnail = Thumbnail::Source("camera".into());
+		let key = JpegKey::Thumbnail(thumbnail.clone());
+		let mut cache = ReadCache::default();
+		cache.set_revision(key.clone(), Some(7));
+		cache.insert(
+			key.clone(),
+			JpegEntry {
+				revision: 7,
+				size: moq_video::Size::new(16, 9),
+				jpeg: bytes::Bytes::from_static(b"jpeg"),
+			},
+		);
+		assert_eq!(cache.thumbnail(&thumbnail), Some(bytes::Bytes::from_static(b"jpeg")));
+		let asked = *cache.asked.get(&thumbnail).unwrap();
+		assert_eq!(
+			cache
+				.shown(asked.saturating_add(thumbnails::LINGER - Duration::from_millis(1)))
+				.len(),
+			1
+		);
+		cache.set_revision(key.clone(), Some(8));
+		assert!(cache.get(&key).is_none());
+		assert!(cache.shown(asked.saturating_add(thumbnails::LINGER)).is_empty());
 	}
 }

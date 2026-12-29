@@ -10,8 +10,7 @@ instead of leaving feeds stuck in `Status::Starting`.
 
 Non-goals: pooling GPU export textures across ticks or fusing `Compositor` +
 `Scaler` + `Exporter` into one `queue.submit()` (owned by
-[pooled-gpu-export-and-readback](/quest/m1/perf/pooled-gpu-export-and-readback.md)
-and
+[PR #602](https://github.com/moq-dev/studio/pull/602) and
 [single-submit-export-pipeline](/quest/m1/perf/single-submit-export-pipeline.md)),
 or changing `moq-audio`'s bus API upstream.
 
@@ -130,5 +129,4 @@ Validation: `just ci` and `just render-sw` pass.
 ## Related
 
 - [anti-misuse](/quest/m0/anti-misuse/README.md) - sibling fail-closed API and boundary quests
-- [pooled-gpu-export-and-readback](/quest/m1/perf/pooled-gpu-export-and-readback.md) - pools `FrameTexture`s in `VideoOutput::send` instead of allocating raw `wgpu::Texture`s per frame
 - [single-submit-export-pipeline](/quest/m1/perf/single-submit-export-pipeline.md) - `Scaler::encode_into` takes `FrameRef<'_>` instead of `(&wgpu::Texture, u64)`

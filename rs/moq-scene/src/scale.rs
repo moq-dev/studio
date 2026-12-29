@@ -83,6 +83,10 @@ pub struct Scaler {
 	output: wgpu::Texture,
 	view: wgpu::TextureView,
 	last: Option<(wgpu::Texture, u64, [u32; 4])>,
+	/// The source bind group is independent of the content revision.
+	/// Revisions only invalidate the draw, so keep this GPU object while the
+	/// source texture remains the same.
+	bind: Option<(wgpu::Texture, wgpu::BindGroup)>,
 	view_format: wgpu::TextureFormat,
 }
 
@@ -182,6 +186,7 @@ impl Scaler {
 			output,
 			view,
 			last: None,
+			bind: None,
 			view_format,
 		}
 	}
@@ -212,26 +217,54 @@ impl Scaler {
 		{
 			return &self.output;
 		}
-		let source_texture = source.clone();
-		let [x, y, width, height] = rect;
-		let source = scale_view(source, self.view_format);
-		let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-			label: Some("moq-scene scale"),
-			layout: &self.layout,
-			entries: &[
-				wgpu::BindGroupEntry {
-					binding: 0,
-					resource: wgpu::BindingResource::TextureView(&source),
-				},
-				wgpu::BindGroupEntry {
-					binding: 1,
-					resource: wgpu::BindingResource::Sampler(&self.sampler),
-				},
-			],
-		});
 		let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
 			label: Some("moq-scene scale"),
 		});
+		self.encode_into(&mut encoder, source, revision, rect);
+		self.queue.submit([encoder.finish()]);
+		&self.output
+	}
+
+	/// Record the scale pass into an existing encoder and return the output
+	/// texture. The pass is skipped when the source identity, revision and
+	/// destination rectangle are unchanged. This lets callers batch scaling
+	/// with other GPU work while retaining the standalone [`Self::scale`]
+	/// convenience method. Submit `encoder` before recording another pass with
+	/// this scaler so the cached output is no longer in use.
+	pub fn encode_into(
+		&mut self,
+		encoder: &mut wgpu::CommandEncoder,
+		source: &wgpu::Texture,
+		revision: u64,
+		rect: [u32; 4],
+	) -> &wgpu::Texture {
+		if self
+			.last
+			.as_ref()
+			.is_some_and(|(cached, last, old_rect)| cached == source && *last == revision && *old_rect == rect)
+		{
+			return &self.output;
+		}
+		let source_texture = source.clone();
+		let [x, y, width, height] = rect;
+		if self.bind.as_ref().is_none_or(|(cached, _)| cached != source) {
+			let source_view = scale_view(source, self.view_format);
+			let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+				label: Some("moq-scene scale"),
+				layout: &self.layout,
+				entries: &[
+					wgpu::BindGroupEntry {
+						binding: 0,
+						resource: wgpu::BindingResource::TextureView(&source_view),
+					},
+					wgpu::BindGroupEntry {
+						binding: 1,
+						resource: wgpu::BindingResource::Sampler(&self.sampler),
+					},
+				],
+			});
+			self.bind = Some((source_texture.clone(), bind));
+		}
 		{
 			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
 				label: Some("moq-scene scale"),
@@ -250,11 +283,10 @@ impl Scaler {
 				multiview_mask: None,
 			});
 			pass.set_pipeline(&self.pipeline);
-			pass.set_bind_group(0, &bind, &[]);
+			pass.set_bind_group(0, &self.bind.as_ref().expect("scale bind group was created").1, &[]);
 			pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
 			pass.draw(0..3, 0..1);
 		}
-		self.queue.submit([encoder.finish()]);
 		self.last = Some((source_texture, revision, rect));
 		&self.output
 	}

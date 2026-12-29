@@ -729,6 +729,15 @@ async fn thumbnails_show_unplaced_sources_and_scenes() {
 	let text = serde_json::to_value(Source::Text(moq_scene::Text::new("Hello"))).unwrap();
 	let state = client.ok("PUT", "/sources/title", text).await;
 	assert!(state["sources"]["title"]["width"].as_u64().unwrap() > 0, "{state}");
+	for index in 1..4 {
+		client
+			.ok(
+				"PUT",
+				&format!("/sources/title-{index}"),
+				serde_json::to_value(Source::Text(moq_scene::Text::new("Hello"))).unwrap(),
+			)
+			.await;
+	}
 	client
 		.ok(
 			"PUT",
@@ -737,6 +746,21 @@ async fn thumbnails_show_unplaced_sources_and_scenes() {
 		)
 		.await;
 	let scene = scene_ids(&state)[0].0;
+	let paths = (0..4)
+		.map(|index| {
+			let name = if index == 0 {
+				"title".to_owned()
+			} else {
+				format!("title-{index}")
+			};
+			format!("/sources/{name}/frame")
+		})
+		.collect::<Vec<_>>();
+	let responses =
+		futures_util::future::join_all(paths.iter().map(|path| client.send("GET", path, Value::Null))).await;
+	for (path, response) in paths.iter().zip(responses) {
+		assert_eq!(response.status(), StatusCode::OK, "{path}");
+	}
 
 	for path in ["/sources/title/frame".to_owned(), format!("/scenes/{scene}/frame")] {
 		let response = kio::clock::timeout(TIMEOUT, async {
@@ -753,6 +777,35 @@ async fn thumbnails_show_unplaced_sources_and_scenes() {
 		assert_eq!(response.headers()[header::CONTENT_TYPE], "image/jpeg");
 		let jpeg = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
 		assert!(jpeg.starts_with(&[0xff, 0xd8]), "{path}");
+		let cached = client.send("GET", &path, Value::Null).await;
+		assert_eq!(cached.status(), StatusCode::OK, "cached {path}");
+		assert_eq!(
+			axum::body::to_bytes(cached.into_body(), usize::MAX).await.unwrap(),
+			jpeg
+		);
+		if path == "/sources/title/frame" {
+			client
+				.ok(
+					"PUT",
+					"/sources/title",
+					serde_json::to_value(Source::Text(moq_scene::Text::new("Updated"))).unwrap(),
+				)
+				.await;
+			let updated = kio::clock::timeout(TIMEOUT, async {
+				loop {
+					let response = client.send("GET", &path, Value::Null).await;
+					if response.status() == StatusCode::OK {
+						let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+						if bytes != jpeg {
+							return bytes;
+						}
+					}
+				}
+			})
+			.await
+			.expect("the changed thumbnail arrives");
+			assert!(updated.starts_with(&[0xff, 0xd8]), "{path}");
+		}
 	}
 	let waiting = client.send("GET", "/sources/offline/frame", Value::Null).await;
 	assert_eq!(waiting.status(), StatusCode::NO_CONTENT);

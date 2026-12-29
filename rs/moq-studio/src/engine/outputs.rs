@@ -139,10 +139,14 @@ impl Outputs {
 			.filter_map(|(_, video)| video.output.as_ref())
 	}
 
-	pub fn frame(&mut self, texture: &wgpu::Texture, timestamp: moq_net::Timestamp, revision: u64, fps: u32) {
+	pub fn worker_count(&mut self) -> usize {
+		self.workers().count()
+	}
+
+	pub fn frame(&mut self, tick: &mut export::Tick, fps: u32) {
 		if let Some(live) = &mut self.live {
 			for (encode, video) in live.video.iter_mut() {
-				video.frame(texture, timestamp, revision, encode.framerate, fps);
+				video.frame(tick, encode.framerate, fps);
 			}
 		}
 	}
@@ -215,7 +219,13 @@ impl Program {
 		};
 		let bus = self.sources.context().bus.config();
 		let input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
-		live.reconcile(&self.outputs.store, &self.gpu, self.collection.canvas, input);
+		live.reconcile(
+			&self.outputs.store,
+			&self.gpu,
+			&self.export.scalers,
+			self.collection.canvas,
+			input,
+		);
 	}
 }
 
@@ -260,6 +270,7 @@ impl Live {
 		&mut self,
 		store: &destinations::Store,
 		gpu: &Gpu,
+		scalers: &export::Scalers,
 		canvas: moq_scene::Canvas,
 		input: moq_audio::encode::Input,
 	) {
@@ -300,6 +311,7 @@ impl Live {
 				None => {
 					let video = Video::start(
 						gpu.clone(),
+						scalers.clone(),
 						canvas,
 						encode,
 						self.route.broadcast().clone(),
@@ -403,6 +415,7 @@ impl Video {
 
 	fn start(
 		gpu: Gpu,
+		scalers: export::Scalers,
 		canvas: moq_scene::Canvas,
 		encode: Encode,
 		broadcast: moq_net::broadcast::Producer,
@@ -436,14 +449,14 @@ impl Video {
 				let mut options = moq_video::encode::Options::new(config);
 				options.track = Some(name);
 				let producer = moq_video::encode::Producer::new(&broadcast, catalog, options).await?;
-				let scaler = (size != canvas.size()).then(|| moq_scene::Scaler::new(&gpu.device, &gpu.queue, size));
+				let scaler = scalers.get(&gpu, canvas.size(), size);
 				let rung = VideoRung {
 					exporter,
 					producer,
 					scaler,
 					gate: None,
 				};
-				VideoOutput::spawn(&gpu, canvas.size(), vec![rung])
+				VideoOutput::spawn(vec![rung])
 			});
 			let _ = sender.send(result);
 		});
@@ -456,14 +469,7 @@ impl Video {
 		}
 	}
 
-	fn frame(
-		&mut self,
-		texture: &wgpu::Texture,
-		timestamp: moq_net::Timestamp,
-		revision: u64,
-		fps: u32,
-		canvas_fps: u32,
-	) {
+	fn frame(&mut self, tick: &mut export::Tick, fps: u32, canvas_fps: u32) {
 		if let Some(receiver) = &mut self.opening {
 			match receiver.try_recv() {
 				Err(oneshot::error::TryRecvError::Empty) => return,
@@ -482,7 +488,7 @@ impl Video {
 		self.phase += fps;
 		if self.phase >= canvas_fps {
 			self.phase -= canvas_fps;
-			output.send(texture, timestamp, revision, false);
+			output.send(tick, false);
 		}
 	}
 }

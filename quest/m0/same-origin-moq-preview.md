@@ -85,7 +85,3 @@ Implementation steps:
      client releases encoder demand.
 
 Validation: `just ci` and `just render-sw` pass.
-
-## Related
-
-- [pooled-gpu-export-and-readback](/quest/m1/perf/pooled-gpu-export-and-readback.md) - optimizes GPU export and caches remaining JPEG `/frame` requests

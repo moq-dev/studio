@@ -79,6 +79,8 @@ pub struct Compositor {
 	program_scene: Option<SceneId>,
 	switch: Option<Switch>,
 	generation: u64,
+	/// Monotone content revision for targets redrawn on the render clock.
+	render_revision: u64,
 	layout_gen: u64,
 	layout_revision: Option<u64>,
 	last_layout_revision: Option<u64>,
@@ -305,6 +307,7 @@ impl Compositor {
 			program_scene: None,
 			switch: None,
 			generation: 0,
+			render_revision: 0,
 			layout_gen: 0,
 			layout_revision: None,
 			last_layout_revision: None,
@@ -354,6 +357,11 @@ impl Compositor {
 	/// The canvas the preview was last drawn at.
 	pub fn preview_canvas(&self) -> Option<Canvas> {
 		self.view.preview.as_ref().map(|target| target.canvas)
+	}
+
+	/// The revision of the off-air texture, when it is available.
+	pub fn preview_revision(&self) -> Option<u64> {
+		self.view.preview.as_ref().map(|target| target.revision)
 	}
 
 	/// The program, as of the last [`render`](Self::render). Created with
@@ -427,6 +435,15 @@ impl Compositor {
 	pub fn thumbnail(&self, thumbnail: &Thumbnail) -> Option<&wgpu::Texture> {
 		let target = self.thumbnails.get(thumbnail)?.target.as_ref()?;
 		Some(&target.texture)
+	}
+
+	/// The revision of a thumbnail texture, when it has been drawn.
+	pub fn thumbnail_revision(&self, thumbnail: &Thumbnail) -> Option<u64> {
+		self.thumbnails
+			.get(thumbnail)?
+			.target
+			.as_ref()
+			.map(|target| target.revision)
 	}
 
 	/// The scene open off air. A successful [cut](Self::cut) or
@@ -568,6 +585,7 @@ impl Compositor {
 	/// through [`error`](Self::error); this fails only when a canvas itself
 	/// cannot be drawn.
 	pub fn render(&mut self, collection: &Collection, sources: &Sources, now: Instant) -> Result<(), Error> {
+		self.render_revision = self.render_revision.wrapping_add(1);
 		if collection.canvas.size() != self.view.program.canvas.size() {
 			return Err(Error::Invalid("the canvas changed since the compositor was fit".into()));
 		}
@@ -645,6 +663,7 @@ impl Compositor {
 			transient: &mut self.transient,
 			generation: self.generation,
 			layout_gen: self.layout_gen,
+			revision: self.render_revision,
 		};
 		pass.draw(&mut self.view, collection, self.generation, &thumbnails);
 		for thumb in self.thumbnails.values_mut() {
@@ -652,7 +671,7 @@ impl Compositor {
 				&& let Some(target) = &mut thumb.target
 			{
 				if target.draw_gen != Some(self.generation) {
-					target.revision = self.generation;
+					target.revision = self.render_revision;
 				}
 				target.draw_gen = Some(self.generation);
 			}
@@ -1037,6 +1056,7 @@ struct Pass<'a> {
 	transient: &'a mut Vec<Target>,
 	generation: u64,
 	layout_gen: u64,
+	revision: u64,
 }
 
 impl Pass<'_> {
@@ -1138,6 +1158,7 @@ impl Pass<'_> {
 			thumbnail: false,
 			generation,
 			layout_gen: self.layout_gen,
+			revision: self.revision,
 			prepared_cache: self.prepared_cache,
 		};
 		// Draw each nested scene before anything that samples it.
@@ -1412,6 +1433,7 @@ struct Draw<'a> {
 	thumbnail: bool,
 	generation: u64,
 	layout_gen: u64,
+	revision: u64,
 	prepared_cache: &'a mut HashMap<PreparedKey, effect::Cached>,
 }
 
@@ -1433,7 +1455,7 @@ impl Draw<'_> {
 			.and_then(|targets| targets.iter_mut().find(|stored| stored.texture == target.texture))
 		{
 			stored.draw_gen = Some(self.generation);
-			stored.revision = self.generation;
+			stored.revision = self.revision;
 		}
 	}
 
@@ -1449,7 +1471,7 @@ impl Draw<'_> {
 		// The top layer goes over both preview and program, and over a
 		// transition rather than through it, so it stays on across the switch.
 		self.layer(LayerId::Top);
-		preview.revision = self.generation;
+		preview.revision = self.revision;
 	}
 
 	/// Draw the program texture, showing `program`, or `switch` to it from the
@@ -1517,7 +1539,7 @@ impl Draw<'_> {
 		}
 		self.layer(LayerId::Top);
 		output.program.draw_gen = Some(self.generation);
-		output.program.revision = self.generation;
+		output.program.revision = self.revision;
 	}
 
 	/// Start drawing `target`, a canvas, opaque black where nothing is drawn.
