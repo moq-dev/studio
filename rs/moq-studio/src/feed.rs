@@ -303,8 +303,8 @@ async fn list_one(
 
 #[cfg(test)]
 mod tests {
-	use moq_audio::bus::{Bus, Live};
-	use moq_scene::source::{Mixed, Mixer};
+	use moq_audio::bus::Live;
+	use moq_scene::source::AudioBus;
 	use moq_scene::{BroadcastPath, History, Source};
 	use url::Url;
 
@@ -351,8 +351,8 @@ mod tests {
 	);
 
 	/// Alice and bob in `room` with their cameras on, and a collection playing
-	/// each camera, whose sources run on `bus`, which `mixed` follows.
-	fn guests(room: &Room, bus: &Bus, mixed: Mixed) -> (Collection, Sources) {
+	/// each camera on the program audio bus.
+	fn guests(room: &Room, audio: AudioBus) -> (Collection, Sources) {
 		let mut collection = Collection::new();
 		for guest in ["alice", "bob"] {
 			let camera = format!("{guest}/camera.hang");
@@ -370,8 +370,7 @@ mod tests {
 		}
 		let origin = moq_tokio::origin::spawn();
 		let mut sources = Sources::new(moq_scene::source::Context {
-			bus: bus.clone(),
-			mixed,
+			audio,
 			origin: origin.consume(),
 			media_root: None,
 			output: moq_video::Output::Cpu,
@@ -381,10 +380,11 @@ mod tests {
 		(collection, sources)
 	}
 
-	/// A stereo channel into `bus` under the strip of the source `name`.
-	fn channel(bus: &Bus, sources: &Sources, name: &str) -> Live {
+	/// A stereo channel under the strip of the source `name`.
+	fn channel(sources: &Sources, name: &str) -> Live {
 		let strip = sources.get(name).unwrap().strip().unwrap().clone();
-		let mut input = moq_audio::encode::Input::new(48_000, moq_audio::Layout::Stereo);
+		let bus = sources.context().audio.bus();
+		let mut input = moq_audio::encode::Input::new(bus.config().sample_rate, bus.config().layout);
 		input.format = moq_audio::Format::F32;
 		bus.live(input, strip).unwrap()
 	}
@@ -420,9 +420,8 @@ mod tests {
 		let room = Arc::new(Room::new(&connect, "guests", key, page, EXPIRY).unwrap());
 		let origin = moq_tokio::origin::spawn();
 		let (mut feeds, _program) = feeds(&room, &origin);
-		let (bus, driver) = Bus::new(Default::default()).unwrap();
-		let (mut driver, mixed) = Mixer::new(driver, kio::clock::now());
-		let (mut collection, mut sources) = guests(&room, &bus, mixed);
+		let (mut driver, audio) = AudioBus::new(Default::default(), kio::clock::now()).unwrap();
+		let (mut collection, mut sources) = guests(&room, audio);
 		// The return feed must exclude both audible copies of Alice's
 		// microphone regardless of the other strips' mute and gain.
 		let copies = [
@@ -436,9 +435,9 @@ mod tests {
 			collection.audio.insert(name.into(), audio.with_heard(true));
 		}
 		drop(sources.sync(&collection));
-		let mut alice = channel(&bus, &sources, "alice");
-		let mut copy = channel(&bus, &sources, "Alice copy");
-		let mut bob = channel(&bus, &sources, "bob");
+		let mut alice = channel(&sources, "alice");
+		let mut copy = channel(&sources, "Alice copy");
+		let mut bob = channel(&sources, "bob");
 		// From a thread of its own, as the program thread syncs: the feeds run
 		// on the runtime they were made on, not the caller's.
 		std::thread::scope(|scope| scope.spawn(|| feeds.sync(&collection, &sources)).join().unwrap());
@@ -512,9 +511,8 @@ mod tests {
 		let (room, _renewal) = relay.room();
 		let origin = room.origin().unwrap().clone();
 		let (mut feeds, _program) = feeds(&room, &origin);
-		let (bus, driver) = Bus::new(Default::default()).unwrap();
-		let (_driver, mixed) = Mixer::new(driver, kio::clock::now());
-		let (collection, sources) = guests(&room, &bus, mixed);
+		let (_driver, audio) = AudioBus::new(Default::default(), kio::clock::now()).unwrap();
+		let (collection, sources) = guests(&room, audio);
 		feeds.sync(&collection, &sources);
 
 		let read = moq_tokio::origin::spawn();

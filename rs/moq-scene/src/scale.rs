@@ -1,14 +1,122 @@
 //! Scale a texture on the GPU, for the program's smaller rendition and for a
 //! destination that takes another size.
 
-use crate::compositor::FORMAT;
+use moq_video::Size;
+
+use crate::{Error, FORMAT};
 
 // GLES (including WebGL) lacks DownlevelFlags::VIEW_FORMATS. A Device exposes
 // its backend, while only the Adapter exposes the downlevel flags.
-pub fn view_formats(device: &wgpu::Device) -> &'static [wgpu::TextureFormat] {
+pub(crate) fn view_formats(device: &wgpu::Device) -> &'static [wgpu::TextureFormat] {
 	match device.adapter_info().backend {
 		wgpu::Backend::Gl => &[],
 		_ => &[wgpu::TextureFormat::Rgba8UnormSrgb],
+	}
+}
+
+fn extent(device: &wgpu::Device, size: Size) -> Result<wgpu::Extent3d, Error> {
+	let limit = device.limits().max_texture_dimension_2d;
+	if !(1..=limit).contains(&size.width) || !(1..=limit).contains(&size.height) {
+		return Err(Error::Invalid(format!(
+			"frame {}x{} must be between 1 and {limit} pixels per side on this GPU",
+			size.width, size.height
+		)));
+	}
+	Ok(wgpu::Extent3d {
+		width: size.width,
+		height: size.height,
+		depth_or_array_layers: 1,
+	})
+}
+
+/// A program frame borrowed from a [compositor](crate::Compositor::program_frame)
+/// or a [snapshot](FrameTexture). Use it on the device that produced it.
+#[derive(Clone, Copy)]
+pub struct FrameRef<'a> {
+	texture: &'a wgpu::Texture,
+	revision: u64,
+	// A snapshot can be overwritten from two compositors at the same revision.
+	// Track writes to this texture separately from the program clock.
+	write: u64,
+}
+
+impl<'a> FrameRef<'a> {
+	pub(crate) fn program(texture: &'a wgpu::Texture, revision: u64) -> Self {
+		Self {
+			texture,
+			revision,
+			write: revision,
+		}
+	}
+
+	/// The sampleable, copyable [`FORMAT`] texture for readback or export.
+	/// Treat its pixels as read-only.
+	pub fn texture(&self) -> &'a wgpu::Texture {
+		self.texture
+	}
+
+	/// The content revision on the originating compositor's render clock.
+	pub fn revision(&self) -> u64 {
+		self.revision
+	}
+}
+
+/// A reusable GPU snapshot that keeps the program revision with the pixels.
+pub struct FrameTexture {
+	texture: wgpu::Texture,
+	revision: u64,
+	write: u64,
+}
+
+impl FrameTexture {
+	/// Allocate a blank snapshot at revision zero within the device's texture limits.
+	pub fn new(device: &wgpu::Device, size: Size) -> Result<Self, Error> {
+		let texture = device.create_texture(&wgpu::TextureDescriptor {
+			label: Some("moq-scene frame"),
+			size: extent(device, size)?,
+			mip_level_count: 1,
+			sample_count: 1,
+			dimension: wgpu::TextureDimension::D2,
+			format: FORMAT,
+			usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+			view_formats: view_formats(device),
+		});
+		Ok(Self {
+			texture,
+			revision: 0,
+			write: 0,
+		})
+	}
+
+	/// Record a full copy on the same device. Submit the encoder before using
+	/// the snapshot in another submission or changing the source.
+	pub fn copy_from(&mut self, encoder: &mut wgpu::CommandEncoder, src: FrameRef<'_>) -> Result<(), Error> {
+		if self.texture.size() != src.texture.size() {
+			return Err(Error::Invalid(format!(
+				"cannot copy a {}x{} frame into a {}x{} snapshot",
+				src.texture.width(),
+				src.texture.height(),
+				self.texture.width(),
+				self.texture.height()
+			)));
+		}
+		encoder.copy_texture_to_texture(
+			src.texture.as_image_copy(),
+			self.texture.as_image_copy(),
+			self.texture.size(),
+		);
+		self.revision = src.revision;
+		self.write = self.write.wrapping_add(1);
+		Ok(())
+	}
+
+	/// Borrow the latest snapshot.
+	pub fn as_ref(&self) -> FrameRef<'_> {
+		FrameRef {
+			texture: &self.texture,
+			revision: self.revision,
+			write: self.write,
+		}
 	}
 }
 
@@ -92,7 +200,8 @@ pub struct Scaler {
 
 impl Scaler {
 	/// Scale [`FORMAT`] textures to `size`.
-	pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, size: moq_video::Size) -> Self {
+	pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, size: Size) -> Result<Self, Error> {
+		let size = extent(device, size)?;
 		let view_formats = view_formats(device);
 		let view_format = view_formats.first().copied().unwrap_or(FORMAT);
 		let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -162,11 +271,7 @@ impl Scaler {
 		// What the exporter copies from: a texture it can sample and copy.
 		let output = device.create_texture(&wgpu::TextureDescriptor {
 			label: Some("moq-scene scaled"),
-			size: wgpu::Extent3d {
-				width: size.width,
-				height: size.height,
-				depth_or_array_layers: 1,
-			},
+			size,
 			mip_level_count: 1,
 			sample_count: 1,
 			dimension: wgpu::TextureDimension::D2,
@@ -177,7 +282,7 @@ impl Scaler {
 			view_formats,
 		});
 		let view = scale_view(&output, view_format);
-		Self {
+		Ok(Self {
 			queue: queue.clone(),
 			device: device.clone(),
 			pipeline,
@@ -188,67 +293,57 @@ impl Scaler {
 			last: None,
 			bind: None,
 			view_format,
-		}
+		})
 	}
 
-	/// Draw `source` into the smaller texture and return it after submission.
-	/// Like [`crate::Compositor::program`], `source` must be a [`FORMAT`] texture
-	/// created with `TEXTURE_BINDING`. Include `Rgba8UnormSrgb` in `view_formats`
-	/// except on GL, where the list must be empty.
-	///
-	/// Change `revision` whenever the pixels in `source` change. Reusing the
-	/// same texture, revision and destination rectangle skips the draw.
-	pub fn scale(&mut self, source: &wgpu::Texture, revision: u64) -> &wgpu::Texture {
+	/// Draw a frame from this device, reusing the output for an unchanged frame.
+	pub fn scale(&mut self, source: FrameRef<'_>) -> &wgpu::Texture {
 		let size = self.output.size();
-		self.draw(source, revision, [0, 0, size.width, size.height])
+		self.draw(source, [0, 0, size.width, size.height])
 	}
 
 	/// [`Self::scale`], but keeping `source`'s shape with black bars.
-	pub fn fit(&mut self, source: &wgpu::Texture, revision: u64) -> &wgpu::Texture {
+	pub fn fit(&mut self, source: FrameRef<'_>) -> &wgpu::Texture {
 		let size = |texture: &wgpu::Texture| moq_video::Size::new(texture.width(), texture.height());
-		self.draw(source, revision, fitted(size(source), size(&self.output)))
+		self.draw(source, fitted(size(source.texture), size(&self.output)))
 	}
 
-	fn draw(&mut self, source: &wgpu::Texture, revision: u64, rect: [u32; 4]) -> &wgpu::Texture {
-		if self
-			.last
-			.as_ref()
-			.is_some_and(|(cached, last, old_rect)| cached == source && *last == revision && *old_rect == rect)
-		{
+	fn cached(&self, source: FrameRef<'_>, rect: [u32; 4]) -> bool {
+		self.last.as_ref().is_some_and(|(cached, last, old_rect)| {
+			cached == source.texture && *last == source.write && *old_rect == rect
+		})
+	}
+
+	fn draw(&mut self, source: FrameRef<'_>, rect: [u32; 4]) -> &wgpu::Texture {
+		if self.cached(source, rect) {
 			return &self.output;
 		}
 		let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
 			label: Some("moq-scene scale"),
 		});
-		self.encode_into(&mut encoder, source, revision, rect);
+		self.encode_into(&mut encoder, source, rect);
 		self.queue.submit([encoder.finish()]);
 		&self.output
 	}
 
 	/// Record the scale pass into an existing encoder and return the output
-	/// texture. The pass is skipped when the source identity, revision and
-	/// destination rectangle are unchanged. This lets callers batch scaling
+	/// texture. The pass is skipped when the source texture, its last write
+	/// and destination rectangle are unchanged. This lets callers batch scaling
 	/// with other GPU work while retaining the standalone [`Self::scale`]
 	/// convenience method. Submit `encoder` before recording another pass with
 	/// this scaler so the cached output is no longer in use.
 	pub fn encode_into(
 		&mut self,
 		encoder: &mut wgpu::CommandEncoder,
-		source: &wgpu::Texture,
-		revision: u64,
+		source: FrameRef<'_>,
 		rect: [u32; 4],
 	) -> &wgpu::Texture {
-		if self
-			.last
-			.as_ref()
-			.is_some_and(|(cached, last, old_rect)| cached == source && *last == revision && *old_rect == rect)
-		{
+		if self.cached(source, rect) {
 			return &self.output;
 		}
-		let source_texture = source.clone();
 		let [x, y, width, height] = rect;
-		if self.bind.as_ref().is_none_or(|(cached, _)| cached != source) {
-			let source_view = scale_view(source, self.view_format);
+		if self.bind.as_ref().is_none_or(|(cached, _)| cached != source.texture) {
+			let source_view = scale_view(source.texture, self.view_format);
 			let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
 				label: Some("moq-scene scale"),
 				layout: &self.layout,
@@ -263,7 +358,7 @@ impl Scaler {
 					},
 				],
 			});
-			self.bind = Some((source_texture.clone(), bind));
+			self.bind = Some((source.texture.clone(), bind));
 		}
 		{
 			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -287,7 +382,7 @@ impl Scaler {
 			pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
 			pass.draw(0..3, 0..1);
 		}
-		self.last = Some((source_texture, revision, rect));
+		self.last = Some((source.texture.clone(), source.write, rect));
 		&self.output
 	}
 }

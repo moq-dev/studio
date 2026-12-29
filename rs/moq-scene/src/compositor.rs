@@ -53,7 +53,7 @@ struct PreparedKey {
 /// names it, into a texture of its own as large as its [`Detail`] asks,
 /// redrawn as often as it asks on the program clock, each on a render of its
 /// own so a strip of them spreads its cost. A scene on program is sampled
-/// from [`program`](Self::program), the off-air one from the off-air stage while
+/// from [`program_frame`](Self::program_frame), the off-air one from the off-air stage while
 /// it is drawn. Thumbnails reach nothing else, and open no
 /// source: one shows what the collection's sources already deliver.
 pub struct Compositor {
@@ -368,18 +368,14 @@ impl Compositor {
 	/// `COPY_SRC | TEXTURE_BINDING`, what
 	/// `moq_video::render::export::Exporter::copy` takes to hand it to an
 	/// encoder. Also usable directly by [`crate::Scaler`].
-	pub fn program(&self) -> &wgpu::Texture {
-		&self.view.program.program.texture
+	pub fn program_frame(&self) -> crate::FrameRef<'_> {
+		let target = &self.view.program.program;
+		crate::FrameRef::program(&target.texture, target.revision)
 	}
 
 	/// The content revision of the last rendered frame.
 	pub fn generation(&self) -> u64 {
 		self.generation
-	}
-
-	/// The revision of the program texture.
-	pub fn program_revision(&self) -> u64 {
-		self.view.program.program.revision
 	}
 
 	/// Draw a thumbnail of each of `shown` at its detail from now on, and
@@ -1788,7 +1784,7 @@ mod tests {
 
 	use super::*;
 	use crate::collection::{Rgba, Scene};
-	use crate::source::test::{context, local, start};
+	use crate::source::test::{local, mixing_context, start};
 
 	/// A fade over a second.
 	fn fade() -> Transition {
@@ -1890,13 +1886,9 @@ mod tests {
 		/// Over sources whose files are in `dir`.
 		pub(super) async fn with_files(collection: Collection, dir: tempfile::TempDir) -> Self {
 			let (device, queue) = gpu().await;
-			let (mut context, origin) = context(dir.path());
+			let (mut context, origin, mixer) = mixing_context(dir.path());
 			context.output = moq_video::render::output(&device);
-			let (bus, driver) = moq_audio::bus::Bus::new(Default::default()).unwrap();
-			let begin = Instant::now();
-			let (mixer, mixed) = crate::source::Mixer::new(driver, begin);
-			context.bus = bus;
-			context.mixed = mixed;
+			let begin = context.audio.mixed().start();
 			tokio::task::spawn_local(mix(mixer, begin));
 			let mut sources = Sources::new(context);
 			let drivers = sources.sync(&collection);
@@ -1976,7 +1968,7 @@ mod tests {
 		}
 
 		fn program(&mut self) -> Vec<u8> {
-			let texture = self.compositor.program().clone();
+			let texture = self.compositor.program_frame().texture().clone();
 			self.read(&texture)
 		}
 	}
@@ -2734,7 +2726,7 @@ mod tests {
 			studio.off_air_scene("red");
 			studio.cut();
 			studio.render(Instant::now());
-			let old = studio.compositor.program().clone();
+			let old = studio.compositor.program_frame().texture().clone();
 
 			let wide = Canvas::new(
 				16,
@@ -2744,7 +2736,7 @@ mod tests {
 			.unwrap();
 			studio.collection.canvas = wide;
 			studio.compositor.fit(&studio.collection).unwrap();
-			assert_ne!(studio.compositor.program(), &old, "a new texture");
+			assert_ne!(studio.compositor.program_frame().texture(), &old, "a new texture");
 			let fill = Rect::fill(&wide);
 			studio.collection.scenes[0].items = vec![
 				Item::new("red", Rect { width: 8.0, ..fill }),

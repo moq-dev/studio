@@ -1,4 +1,3 @@
-use moq_video::Size;
 use moq_video::render::readback::Readback;
 use wgpu::util::DeviceExt;
 
@@ -13,12 +12,15 @@ async fn downscales_checkerboard_in_linear_light() {
 		.expect("a GPU adapter");
 	let (device, queue) = adapter.request_device(&Default::default()).await.expect("a GPU device");
 	let size = Size::new(1, 1);
-	let mut scaler = Scaler::new(&device, &queue, size);
+	let mut scaler = Scaler::new(&device, &queue, size).unwrap();
+	let mut snapshot = FrameTexture::new(&device, Size::new(2, 2)).unwrap();
 	let mut readback = Readback::new(&device, &queue, size).unwrap();
 
 	// The checkerboard averages to half the light (sRGB 187.5). A flat
 	// mid-gray also checks the input decode, which leaves black and white alone.
-	for (lo, hi, expected) in [(0, 255, 187), (128, 128, 128)] {
+	// Reuse the same snapshot, including a write from a different source
+	// at the same program revision.
+	for (revision, lo, hi, expected) in [(1, 0, 255, 187), (2, 128, 128, 128), (2, 255, 255, 255)] {
 		let pixels = [lo, hi, hi, lo].map(|v| [v, v, v, 255]);
 		let source = device.create_texture_with_data(
 			&queue,
@@ -33,14 +35,20 @@ async fn downscales_checkerboard_in_linear_light() {
 				sample_count: 1,
 				dimension: wgpu::TextureDimension::D2,
 				format: FORMAT,
-				usage: wgpu::TextureUsages::TEXTURE_BINDING,
+				usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
 				view_formats: view_formats(&device),
 			},
 			Default::default(),
 			pixels.as_flattened(),
 		);
+		let mut encoder = device.create_command_encoder(&Default::default());
+		snapshot
+			.copy_from(&mut encoder, FrameRef::program(&source, revision))
+			.unwrap();
+		queue.submit([encoder.finish()]);
+		assert_eq!(snapshot.as_ref().revision(), revision);
 		let pixel = readback
-			.copy(scaler.scale(&source, 0))
+			.copy(scaler.scale(snapshot.as_ref()))
 			.unwrap()
 			.unwrap()
 			.wait()
@@ -52,6 +60,27 @@ async fn downscales_checkerboard_in_linear_light() {
 		);
 		assert_eq!(rgba[3], 255);
 	}
+}
+
+#[tokio::test]
+#[ignore = "needs a GPU device; run by just render-sw"]
+async fn invalid_frame_sizes_fail_before_gpu_work() {
+	let adapter = wgpu::Instance::default()
+		.request_adapter(&Default::default())
+		.await
+		.unwrap();
+	let (device, queue) = adapter.request_device(&Default::default()).await.unwrap();
+	let oversized = device.limits().max_texture_dimension_2d + 1;
+	for (width, height) in [(0, 1), (1, 0), (oversized, 1), (1, oversized)] {
+		let size = Size::new(width, height);
+		assert!(Scaler::new(&device, &queue, size).is_err());
+		assert!(FrameTexture::new(&device, size).is_err());
+	}
+	let mut dest = FrameTexture::new(&device, Size::new(2, 1)).unwrap();
+	let src = FrameTexture::new(&device, Size::new(1, 2)).unwrap();
+	let mut encoder = device.create_command_encoder(&Default::default());
+	assert!(dest.copy_from(&mut encoder, src.as_ref()).is_err());
+	queue.submit([encoder.finish()]);
 }
 
 fn fit(source: (u32, u32), target: (u32, u32)) -> [u32; 4] {

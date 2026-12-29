@@ -317,12 +317,8 @@ pub enum Status {
 /// What every source shares.
 #[derive(Clone)]
 pub struct Context {
-	/// Where media and broadcasts feed their sound, and
-	/// where the program mix is rendered.
-	pub bus: Bus,
-	/// How far `bus`'s [`Mixer`] has mixed it, on which broadcast and media
-	/// sources place their sound.
-	pub mixed: Mixed,
+	/// Where media and broadcasts place their sound on the program clock.
+	pub audio: AudioBus,
 	/// Where broadcast sources are announced by the relay connection.
 	pub origin: moq_net::origin::Consumer,
 	/// The confined root for local image and media assets, if local reads are
@@ -341,27 +337,64 @@ const BLOCK: Duration = Duration::from_millis(10);
 pub struct Mixer {
 	driver: moq_audio::bus::Driver,
 	position: watch::Sender<u64>,
+	sample_rate: u32,
 }
 
-impl Mixer {
-	/// Advance `driver`'s bus, which mixes its position 0 at `start`, and
-	/// follow it with the returned [`Mixed`].
-	pub fn new(driver: moq_audio::bus::Driver, start: Instant) -> (Self, Mixed) {
+/// A stereo program bus and the clock of the [`Mixer`] that advances it.
+#[derive(Clone)]
+pub struct AudioBus {
+	bus: Bus,
+	mixed: Mixed,
+}
+
+impl AudioBus {
+	/// Open a stereo bus with position zero at `start`. Source strips require
+	/// stereo for panning. The bus also rejects a zero sample rate.
+	pub fn new(config: moq_audio::bus::Config, start: Instant) -> Result<(Mixer, Self), Error> {
+		if config.layout != moq_audio::Layout::Stereo {
+			return Err(Error::Unsupported(format!(
+				"scene audio requires stereo, got {:?}",
+				config.layout
+			)));
+		}
+		let (bus, driver) = Bus::new(config)?;
 		let (position, follow) = watch::channel(driver.position());
+		let mixer = Mixer {
+			driver,
+			position,
+			sample_rate: bus.config().sample_rate,
+		};
 		let mixed = Mixed {
 			start,
 			position: follow,
 		};
-		(Self { driver, position }, mixed)
+		Ok((mixer, Self { bus, mixed }))
 	}
 
+	/// Where sources write sound and the program renders its mixes.
+	pub fn bus(&self) -> &Bus {
+		&self.bus
+	}
+
+	/// The clock of this bus, shared by media and broadcast sources.
+	pub fn mixed(&self) -> &Mixed {
+		&self.mixed
+	}
+
+	/// The format shared by all mixes.
+	pub fn config(&self) -> &moq_audio::bus::Config {
+		self.bus.config()
+	}
+}
+
+impl Mixer {
 	/// Mix the next `frames` of every mix, as the clock moves by that much.
 	pub fn advance(&mut self, frames: usize) {
 		self.update(|driver| driver.advance(frames));
 	}
 
-	/// Mix up to `elapsed` past the bus's start at `rate`, the bus's own, as
-	/// the clock does. Counting from the start never accumulates rounding.
+	/// Mix up to `elapsed` past the bus's start at its configured sample rate.
+	/// Counting from the start never accumulates rounding.
 	///
 	/// A clock that stalled first mixes [`bus::REACH`](moq_audio::bus::REACH),
 	/// the furthest ahead a sound is handed over, so what was handed over before
@@ -369,7 +402,8 @@ impl Mixer {
 	/// [`Reader`](moq_audio::bus::Reader) keeps, so one that kept up until then
 	/// reads it all. The rest of the stall, such as while the host slept, is
 	/// jumped without publishing blocks, which bounds the work.
-	pub fn advance_to(&mut self, elapsed: Duration, rate: u32) {
+	pub fn advance_to(&mut self, elapsed: Duration) {
+		let rate = self.sample_rate;
 		let samples = |time: Duration| {
 			u64::try_from(time.as_nanos() * u128::from(rate) / 1_000_000_000)
 				.expect("audio clock exceeds the bus position")
@@ -438,7 +472,7 @@ impl Sources {
 	/// No sources or mixes yet; [`sync`](Self::sync) starts them.
 	pub fn new(context: Context) -> Self {
 		Self {
-			program: context.bus.mix(),
+			program: context.audio.bus().mix(),
 			context,
 			feeds: BTreeMap::new(),
 			on_program: BTreeSet::new(),
@@ -476,12 +510,14 @@ impl Sources {
 	/// strip and routes heard sources into the program mix. A removed or
 	/// edited source leaves every mix at once, so its replacement never plays
 	/// over it.
+	#[must_use = "run or fail each returned source driver"]
 	pub fn sync(&mut self, collection: &Collection) -> Vec<Driver> {
 		self.sync_routed(collection, &BTreeSet::new())
 	}
 
 	/// Like [`Self::sync`], also route these sources for this run without
 	/// changing their saved audio settings. Mute still applies.
+	#[must_use = "run or fail each returned source driver"]
 	pub fn sync_routed(&mut self, collection: &Collection, heard: &BTreeSet<String>) -> Vec<Driver> {
 		self.feeds.retain(|name, feed| {
 			let keep = collection.sources.get(name) == Some(&feed.source);
@@ -752,7 +788,9 @@ impl Feed {
 }
 
 /// The work behind one [`Feed`]: opening the source and delivering what it
-/// produces. Built by [`Sources::sync`].
+/// produces. Built by [`Sources::sync`]. Dropping it while the feed is still
+/// starting marks the feed as failed.
+#[must_use = "run or fail the source driver"]
 pub struct Driver {
 	name: String,
 	source: Source,
@@ -766,6 +804,14 @@ pub struct Driver {
 	runs: Runs,
 	silent: Arc<AtomicBool>,
 	clock: Option<sync::Producer>,
+}
+
+impl Drop for Driver {
+	fn drop(&mut self) {
+		if self.status.wanted() && *self.status.read() == Status::Starting {
+			self.stop("source driver dropped before starting".into());
+		}
+	}
 }
 
 impl Driver {
@@ -1066,7 +1112,11 @@ impl Driver {
 		// adds the shared delay and separately limits how long playback waits.
 		options.delay.max = Some(Duration::from_secs(2));
 		let consumer = moq_audio::decode::Consumer::new(broadcast, &config, name, options).await?;
-		let output = playout::Mix::new(self.context.bus.clone(), strip, self.context.mixed.start());
+		let output = playout::Mix::new(
+			self.context.audio.bus().clone(),
+			strip,
+			self.context.audio.mixed().start(),
+		);
 		let playout = playout::Playout::new(consumer, clock.clone(), output, playout::Config::default())?;
 		let control = playout.control();
 		let mut playing = std::pin::pin!(playout.run());
@@ -1120,7 +1170,8 @@ impl Driver {
 					true
 				} else {
 					if writer.is_none() && !self.silent.load(Ordering::Relaxed) {
-						writer = Some(self.writer(self.strip.clone().expect("media has a strip"))?);
+						let strip = self.strip.clone().expect("media has a strip");
+						writer = Some(Writer::new(&self.context.audio, strip)?);
 					}
 					let play = async {
 						let clip = match prepared.take() {
@@ -1314,7 +1365,7 @@ impl Driver {
 				let (Some(consumer), Some(writer)) = (&mut audio, writer) else {
 					return Ok(begin);
 				};
-				let bus = self.context.bus.config();
+				let bus = self.context.audio.config();
 				let bytes = size_of::<f32>() * bus.layout.channels() as usize;
 				let length = |data: &[u8]| {
 					let frames = (data.len() / bytes) as u64;
@@ -1354,27 +1405,13 @@ impl Driver {
 
 	/// Decode to the bus format, from the first group for a media file.
 	fn sounds(&self) -> moq_audio::decode::Options {
-		let bus = self.context.bus.config();
+		let bus = self.context.audio.config();
 		let mut options = moq_audio::decode::Options::new();
 		options.delay.max = None;
 		options.output.format = moq_audio::Format::F32;
 		options.output.sample_rate = Some(bus.sample_rate);
 		options.output.layout = Some(bus.layout);
 		options
-	}
-
-	/// A positioned channel for a media file.
-	fn writer(&self, strip: Strip) -> Result<Writer, Error> {
-		let bus = self.context.bus.config();
-		let mut input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
-		input.format = moq_audio::Format::F32;
-		let channel = self.context.bus.positioned(input, strip, Duration::ZERO)?;
-		Ok(Writer::new(
-			channel,
-			self.context.mixed.clone(),
-			bus.sample_rate,
-			bus.layout.channels(),
-		))
 	}
 }
 
@@ -1582,18 +1619,21 @@ pub(crate) mod test {
 	/// while the returned origin lives, whose bus starts now. Call from a
 	/// [`tokio::task::LocalSet`].
 	pub(crate) fn context(dir: &Path) -> (Context, moq_net::origin::Producer) {
+		let (context, origin, _) = mixing_context(dir);
+		(context, origin)
+	}
+
+	pub(crate) fn mixing_context(dir: &Path) -> (Context, moq_net::origin::Producer, Mixer) {
 		let (origin, driver) = moq_net::origin::Producer::new(Default::default());
 		tokio::task::spawn_local(moq_net::clock::run(driver));
-		let (bus, driver) = Bus::new(Default::default()).unwrap();
-		let (_, mixed) = Mixer::new(driver, kio::clock::now());
+		let (mixer, audio) = AudioBus::new(Default::default(), kio::clock::now()).unwrap();
 		let context = Context {
-			bus,
-			mixed,
+			audio,
 			origin: origin.consume(),
 			media_root: Some(MediaRoot::new(dir, std::iter::empty()).unwrap()),
 			output: moq_video::Output::Cpu,
 		};
-		(context, origin)
+		(context, origin, mixer)
 	}
 
 	/// Run `drivers` on the local task set, and wait until every source in
@@ -2235,8 +2275,28 @@ mod tests {
 			tokio::task::yield_now().await;
 			assert!(!running.is_finished());
 
-			sources.sync(&Collection::new());
+			assert!(sources.sync(&Collection::new()).is_empty());
 			running.await.unwrap();
+		})
+		.await;
+	}
+
+	#[tokio::test]
+	async fn dropping_a_starting_driver_fails_its_feed() {
+		local(async {
+			let dir = tempfile::tempdir().unwrap();
+			let (context, _origin) = context(dir.path());
+			let mut sources = Sources::new(context);
+			let drivers = sources.sync(&collection());
+			let guest = sources.get("guest").unwrap();
+			assert_eq!(guest.status(), Status::Starting);
+			drop(drivers);
+			assert_eq!(
+				guest.status(),
+				Status::Failed("source driver dropped before starting".into())
+			);
+			assert!(guest.strip().is_some());
+			assert_eq!(sources.get("red").unwrap().status(), Status::Live);
 		})
 		.await;
 	}
@@ -2385,7 +2445,7 @@ mod tests {
 mod media_tests {
 	mod stall_test;
 	mod stream_test;
-	use super::test::{context, listen, local, start, until, until_time};
+	use super::test::{context, listen, local, mixing_context, start, until, until_time};
 	use super::*;
 	use crate::Audio;
 	use crate::media::tests::{CLIP, FASTSTART, REGULAR, SILENT, TONE};
@@ -2503,12 +2563,8 @@ mod media_tests {
 	async fn a_stopped_media_file_goes_blank_and_silent() {
 		local(async {
 			let dir = tempfile::tempdir().unwrap();
-			let (mut context, _origin) = context(dir.path());
-			let (bus, driver) = Bus::new(Default::default()).unwrap();
-			let mut at = kio::clock::now();
-			let (mut mixer, mixed) = Mixer::new(driver, at);
-			context.bus = bus;
-			context.mixed = mixed;
+			let (context, _origin, mut mixer) = mixing_context(dir.path());
+			let mut at = context.audio.mixed().start();
 			let mut sources = Sources::new(context);
 			let mut collection = media(dir.path(), &[("clip.mkv", CLIP, false, false)]);
 			let red = Source::Color {
@@ -2655,7 +2711,7 @@ mod media_tests {
 	impl Ear {
 		/// Mix along with the clock from `sources`' bus start.
 		fn new(mixer: Mixer, sources: &Sources, mix: &Mix) -> Self {
-			let origin = sources.context().mixed.start();
+			let origin = sources.context().audio.mixed().start();
 			Self {
 				mixer,
 				reader: mix.reader(),
@@ -2711,11 +2767,7 @@ mod media_tests {
 	async fn a_media_files_sound_plays_with_its_pictures() {
 		local(async {
 			let dir = tempfile::tempdir().unwrap();
-			let (mut context, _origin) = context(dir.path());
-			let (bus, driver) = Bus::new(Default::default()).unwrap();
-			let (mixer, mixed) = Mixer::new(driver, kio::clock::now());
-			context.bus = bus;
-			context.mixed = mixed;
+			let (context, _origin, mixer) = mixing_context(dir.path());
 			let mut sources = Sources::new(context);
 			let collection = media(dir.path(), &[("clip.mkv", CLIP, false, false)]);
 			let drivers = sources.sync(&collection);
@@ -2745,11 +2797,7 @@ mod media_tests {
 				until_time(begin.saturating_add(Duration::from_millis(1_100))).await;
 				until_status(&sources, "clip.mp4", Status::Ended).await;
 
-				let (mut context, _origin) = self::context(dir.path());
-				let (bus, driver) = Bus::new(Default::default()).unwrap();
-				let (mixer, mixed) = Mixer::new(driver, kio::clock::now());
-				context.bus = bus;
-				context.mixed = mixed;
+				let (context, _origin, mixer) = mixing_context(dir.path());
 				let mut sources = Sources::new(context);
 				let drivers = sources.sync(&collection);
 				let program = sources.mix().clone();
@@ -2797,11 +2845,7 @@ mod media_tests {
 	async fn a_looping_files_sound_runs_on() {
 		local(async {
 			let dir = tempfile::tempdir().unwrap();
-			let (mut context, _origin) = context(dir.path());
-			let (bus, driver) = Bus::new(Default::default()).unwrap();
-			let (mixer, mixed) = Mixer::new(driver, kio::clock::now());
-			context.bus = bus;
-			context.mixed = mixed;
+			let (context, _origin, mixer) = mixing_context(dir.path());
 			let mut sources = Sources::new(context);
 			let collection = media(dir.path(), &[("tone.webm", TONE, true, false)]);
 			let drivers = sources.sync(&collection);

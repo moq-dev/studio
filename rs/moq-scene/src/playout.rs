@@ -6,7 +6,7 @@ use std::time::Duration;
 use kio::clock::Instant;
 use moq_audio::bus;
 
-use crate::source::Mixed;
+use crate::source::{AudioBus, Mixed};
 
 /// How far ahead of its moment a sound is handed to the bus.
 ///
@@ -37,14 +37,18 @@ pub(crate) struct Writer {
 }
 
 impl Writer {
-	pub(crate) fn new(channel: bus::Positioned, mixed: Mixed, rate: u32, channels: u32) -> Self {
-		Self {
+	pub(crate) fn new(audio: &AudioBus, strip: bus::Strip) -> Result<Self, moq_audio::Error> {
+		let config = audio.config();
+		let mut input = moq_audio::encode::Input::new(config.sample_rate, config.layout);
+		input.format = moq_audio::Format::F32;
+		let channel = audio.bus().positioned(input, strip, Duration::ZERO)?;
+		Ok(Self {
 			channel,
-			stride: channels as usize * size_of::<f32>(),
-			rate,
-			mixed,
+			stride: config.layout.channels() as usize * size_of::<f32>(),
+			rate: config.sample_rate,
+			mixed: audio.mixed().clone(),
 			end: 0,
-		}
+		})
 	}
 
 	/// Choose when a play begins and queue its first sound, `after` that, with
@@ -210,17 +214,14 @@ mod tests {
 	/// cannot sound when it says is cut.
 	#[tokio::test(start_paused = true)]
 	async fn a_write_sounds_at_its_position() {
-		let (bus, driver) = bus::Bus::new(Default::default()).unwrap();
-		let config = bus.config().clone();
+		let start = kio::clock::now();
+		let (mixer, audio) = AudioBus::new(Default::default(), start).unwrap();
+		let bus = audio.bus();
+		let config = audio.config();
 		let strip = bus::Strip::default();
-		let mut input = moq_audio::encode::Input::new(config.sample_rate, config.layout);
-		input.format = moq_audio::Format::F32;
-		let channel = bus.positioned(input, strip.clone(), Duration::ZERO).unwrap();
+		let mut writer = Writer::new(&audio, strip.clone()).unwrap();
 		let mix = bus.mix();
 		mix.route(&strip);
-		let start = kio::clock::now();
-		let (mixer, mixed) = Mixer::new(driver, start);
-		let mut writer = Writer::new(channel, mixed, config.sample_rate, config.layout.channels());
 		let mut ear = Ear {
 			mixer,
 			next: 0,
@@ -311,17 +312,14 @@ mod tests {
 			(0, 0, 300),
 			(400, 0, 300),
 		] {
-			let (bus, driver) = bus::Bus::new(Default::default()).unwrap();
-			let config = bus.config().clone();
+			let start = kio::clock::now();
+			let (mixer, audio) = AudioBus::new(Default::default(), start).unwrap();
+			let bus = audio.bus();
+			let config = audio.config();
 			let strip = bus::Strip::default();
-			let mut input = moq_audio::encode::Input::new(config.sample_rate, config.layout);
-			input.format = moq_audio::Format::F32;
-			let channel = bus.positioned(input, strip.clone(), Duration::ZERO).unwrap();
+			let mut writer = Writer::new(&audio, strip.clone()).unwrap();
 			let mix = bus.mix();
 			mix.route(&strip);
-			let start = kio::clock::now();
-			let (mixer, mixed) = Mixer::new(driver, start);
-			let mut writer = Writer::new(channel, mixed, config.sample_rate, config.layout.channels());
 			let mut ear = Ear {
 				mixer,
 				next: 0,

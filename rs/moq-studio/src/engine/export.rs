@@ -2,6 +2,7 @@
 //! and scale it only after their own frame rate and bandwidth gates pass.
 
 use super::*;
+use moq_scene::FrameTexture;
 use moq_video::Size;
 use std::collections::HashMap;
 use std::sync::Weak;
@@ -16,8 +17,8 @@ pub(super) const SLOTS: usize = QUEUED + 2;
 
 #[derive(Default)]
 pub(super) struct Pool {
-	slots: Vec<Arc<wgpu::Texture>>,
-	current: Option<(u64, usize)>,
+	slots: Vec<Arc<FrameTexture>>,
+	current: Option<usize>,
 	pub scalers: Scalers,
 }
 
@@ -35,9 +36,8 @@ pub(super) struct Tick<'a> {
 
 #[derive(Clone)]
 pub(super) struct Frame {
-	source: Arc<wgpu::Texture>,
+	source: Arc<FrameTexture>,
 	slot: usize,
-	revision: u64,
 }
 
 fn reusable_slot<T>(slots: &[Arc<T>], next: usize) -> Option<usize> {
@@ -51,75 +51,52 @@ fn reusable_slot<T>(slots: &[Arc<T>], next: usize) -> Option<usize> {
 }
 
 impl Tick<'_> {
-	pub fn snapshot(&mut self) -> Option<Frame> {
+	pub fn snapshot(&mut self) -> Result<Option<Frame>, moq_scene::Error> {
 		if let Some(frame) = &self.current {
-			return Some(frame.clone());
+			return Ok(Some(frame.clone()));
 		}
-		let revision = self.compositor.program_revision();
-		let source = self.compositor.program();
+		let source = self.compositor.program_frame();
+		let extent = source.texture().size();
 		let pool = &mut self.pool;
-		if pool.slots.first().is_none_or(|texture| texture.size() != source.size()) {
+		if pool
+			.slots
+			.first()
+			.is_some_and(|slot| FrameTexture::as_ref(slot).texture().size() != extent)
+		{
 			pool.current = None;
-			pool.slots = (0..self.capacity.max(SLOTS))
-				.map(|_| {
-					Arc::new(self.gpu.device.create_texture(&wgpu::TextureDescriptor {
-						label: Some("program video frame"),
-						size: source.size(),
-						mip_level_count: 1,
-						sample_count: 1,
-						dimension: wgpu::TextureDimension::D2,
-						format: moq_scene::FORMAT,
-						usage: wgpu::TextureUsages::COPY_SRC
-							| wgpu::TextureUsages::COPY_DST
-							| wgpu::TextureUsages::TEXTURE_BINDING,
-						view_formats: moq_scene::view_formats(&self.gpu.device),
-					}))
-				})
-				.collect();
-		} else if pool.slots.len() < self.capacity {
-			pool.slots.extend((pool.slots.len()..self.capacity).map(|_| {
-				Arc::new(self.gpu.device.create_texture(&wgpu::TextureDescriptor {
-					label: Some("program video frame"),
-					size: source.size(),
-					mip_level_count: 1,
-					sample_count: 1,
-					dimension: wgpu::TextureDimension::D2,
-					format: moq_scene::FORMAT,
-					usage: wgpu::TextureUsages::COPY_SRC
-						| wgpu::TextureUsages::COPY_DST
-						| wgpu::TextureUsages::TEXTURE_BINDING,
-					view_formats: moq_scene::view_formats(&self.gpu.device),
-				}))
-			}));
+			pool.slots.clear();
+		}
+		while pool.slots.len() < self.capacity.max(SLOTS) {
+			let size = Size::new(extent.width, extent.height);
+			pool.slots.push(Arc::new(FrameTexture::new(&self.gpu.device, size)?));
 		}
 		let slot = match pool.current {
-			Some((last, slot)) if last == revision => slot,
+			Some(slot) if FrameTexture::as_ref(&pool.slots[slot]).revision() == source.revision() => slot,
 			_ => {
 				// Only the actor gives out references. Once every worker has
 				// submitted its export copies, queue order protects reuse.
-				let next = pool.current.map_or(0, |(_, slot)| slot + 1);
-				let slot = reusable_slot(&pool.slots, next)?;
+				let next = pool.current.map_or(0, |slot| slot + 1);
+				let Some(slot) = reusable_slot(&pool.slots, next) else {
+					return Ok(None);
+				};
 				let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
 					label: Some("program video frame copy"),
 				});
-				encoder.copy_texture_to_texture(
-					source.as_image_copy(),
-					pool.slots[slot].as_image_copy(),
-					source.size(),
-				);
+				Arc::get_mut(&mut pool.slots[slot])
+					.expect("only the actor holds a reusable slot")
+					.copy_from(&mut encoder, source)?;
 				self.gpu.queue.submit([encoder.finish()]);
 				*self.copies = self.copies.saturating_add(1);
-				pool.current = Some((revision, slot));
+				pool.current = Some(slot);
 				slot
 			}
 		};
 		let frame = Frame {
 			source: pool.slots[slot].clone(),
 			slot,
-			revision,
 		};
 		self.current = Some(frame.clone());
-		Some(frame)
+		Ok(Some(frame))
 	}
 }
 
@@ -163,9 +140,10 @@ impl Frame {
 		scale: Option<&Scale>,
 		exporter: &mut moq_video::render::export::Exporter,
 		timestamp: moq_net::Timestamp,
-	) -> Result<Option<moq_video::render::export::Pending>, moq_video::Error> {
+	) -> Result<Option<moq_video::render::export::Pending>, moq_scene::Error> {
+		let source = FrameTexture::as_ref(&self.source);
 		let Some(scale) = scale else {
-			return exporter.copy(&self.source, timestamp);
+			return Ok(exporter.copy(source.texture(), timestamp)?);
 		};
 		// Keep the scaler locked through Exporter::copy. Queue submissions are
 		// ordered, and releasing it earlier would let another worker overwrite
@@ -174,8 +152,10 @@ impl Frame {
 		if slots.len() <= self.slot {
 			slots.resize_with(self.slot + 1, || None);
 		}
-		let scaler = slots[self.slot]
-			.get_or_insert_with(|| moq_scene::Scaler::new(&scale.gpu.device, &scale.gpu.queue, scale.size));
-		exporter.copy(scaler.scale(&self.source, self.revision), timestamp)
+		let scaler = match &mut slots[self.slot] {
+			Some(scaler) => scaler,
+			slot => slot.insert(moq_scene::Scaler::new(&scale.gpu.device, &scale.gpu.queue, scale.size)?),
+		};
+		Ok(exporter.copy(scaler.scale(source), timestamp)?)
 	}
 }

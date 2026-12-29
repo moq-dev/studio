@@ -223,7 +223,7 @@ impl Program {
 				}
 			},
 		};
-		let bus = self.render.sources.context().bus.config();
+		let bus = self.render.sources.context().audio.config();
 		let input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
 		live.reconcile(
 			&self.handles.outputs.store,

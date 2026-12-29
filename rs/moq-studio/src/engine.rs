@@ -959,7 +959,14 @@ impl VideoOutput {
 			return;
 		}
 		self.idle = false;
-		let Some(frame) = tick.snapshot() else { return };
+		let frame = match tick.snapshot() {
+			Ok(Some(frame)) => frame,
+			Ok(None) => return,
+			Err(error) => {
+				*self.failed.lock().unwrap() = Some(error.to_string());
+				return;
+			}
+		};
 		// A full bounded queue is normal backpressure. The worker will encode
 		// the next frame and the compositor remains responsive. A disconnected
 		// queue means the worker exited and is a real output failure.
@@ -1125,7 +1132,6 @@ struct RenderLoop {
 	sources: Sources,
 	compositor: Compositor,
 	mixer: source::Mixer,
-	bus_rate: u32,
 	start: Instant,
 	clock: ProgramClock,
 	last_audio: Option<moq_net::Timestamp>,
@@ -1303,9 +1309,7 @@ impl Program {
 		let video_allocator = Default::default();
 		let clock = ProgramClock::new();
 		let start = kio::clock::now();
-		let (bus, driver) = moq_audio::bus::Bus::new(Default::default())?;
-		let bus_rate = bus.config().sample_rate;
-		let (mixer, mixed) = source::Mixer::new(driver, start);
+		let (mixer, audio) = source::AudioBus::new(Default::default(), start)?;
 		let local_origin = moq_tokio::origin::spawn();
 		let origin = origin.unwrap_or_else(|| program_origin(&local_origin));
 		let media_root = media_dir
@@ -1320,8 +1324,7 @@ impl Program {
 			.map(|path| moq_scene::source::MediaRoot::new(path, media_excluded))
 			.transpose()?;
 		let context = source::Context {
-			bus: bus.clone(),
-			mixed,
+			audio,
 			origin,
 			media_root,
 			output: moq_video::render::output(&gpu.device),
@@ -1352,7 +1355,8 @@ impl Program {
 			&mut broadcast,
 			moq_mux::catalog::Config::default().with_clock(clock.clock().clone()),
 		)?;
-		let input = moq_audio::encode::Input::new(bus.config().sample_rate, bus.config().layout);
+		let bus = sources.context().audio.config();
+		let input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
 		let options = program_audio_options(&input);
 		let audio = moq_audio::encode::Producer::new(&broadcast, catalog.clone(), input, &options)?;
 		publication.announce()?;
@@ -1394,7 +1398,6 @@ impl Program {
 				sources,
 				compositor,
 				mixer,
-				bus_rate,
 				start,
 				clock,
 				last_audio: None,
@@ -1496,7 +1499,7 @@ impl Program {
 					}
 				},
 				tick = audio_interval.tick() => {
-					self.render.mixer.advance_to(tick.saturating_duration_since(self.render.start), self.render.bus_rate);
+					self.render.mixer.advance_to(tick.saturating_duration_since(self.render.start));
 					self.encode_audio();
 					self.observe_demand();
 				},
@@ -1554,7 +1557,7 @@ impl Program {
 
 	fn start_live(&mut self) -> anyhow::Result<CommandResult> {
 		if self.handles.audio.is_none() {
-			let bus = self.render.sources.context().bus.config();
+			let bus = self.render.sources.context().audio.config();
 			let input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
 			let options = program_audio_options(&input);
 			let audio = moq_audio::encode::Producer::new(
@@ -1773,7 +1776,7 @@ impl Program {
 			.render
 			.compositor
 			.preview_revision()
-			.unwrap_or_else(|| self.render.compositor.program_revision());
+			.unwrap_or_else(|| self.render.compositor.program_frame().revision());
 		if let Some(entry) = self.render.read_cache.lock().unwrap().get(&key) {
 			let _ = reply.send(Ok(CommandResult::PreviewFrame {
 				size: entry.size,
@@ -2124,6 +2127,7 @@ impl Program {
 		let Some(audio) = self.handles.audio.as_mut() else {
 			return;
 		};
+		let bus_rate = self.render.sources.context().audio.config().sample_rate;
 		let waiter = kio::Waiter::noop();
 		while let Poll::Ready(Some(block)) = self.render.audio_reader.poll_read(&waiter) {
 			let mut reanchor = self.render.last_audio_position.is_none();
@@ -2136,15 +2140,15 @@ impl Program {
 				reanchor = true;
 			}
 			self.render.last_audio_position = Some(block.position.saturating_add(block.frames() as u64));
-			let Ok(timestamp) =
-				self.render
-					.clock
-					.capture_audio_block(self.render.start, block.position, self.render.bus_rate)
+			let Ok(timestamp) = self
+				.render
+				.clock
+				.capture_audio_block(self.render.start, block.position, bus_rate)
 			else {
 				continue;
 			};
 			if let Some(previous) = self.render.last_audio {
-				let duration = block.frames() as u128 * 1_000_000 / u128::from(self.render.bus_rate);
+				let duration = block.frames() as u128 * 1_000_000 / u128::from(bus_rate);
 				if timestamp.as_micros().is_ok_and(|now| {
 					previous.as_micros().is_ok_and(|before| {
 						now > before.saturating_add(duration).saturating_add(AUDIO_RESYNC.as_micros())
@@ -2207,7 +2211,7 @@ impl Program {
 					self.render
 						.compositor
 						.preview_revision()
-						.unwrap_or_else(|| self.render.compositor.program_revision()),
+						.unwrap_or_else(|| self.render.compositor.program_frame().revision()),
 				),
 			);
 			for (thumbnail, _) in shown {
@@ -2360,7 +2364,7 @@ impl RenderLoop {
 		let texture = self
 			.compositor
 			.preview()
-			.unwrap_or_else(|| self.compositor.program())
+			.unwrap_or_else(|| self.compositor.program_frame().texture())
 			.clone();
 		let canvas = self.compositor.preview_canvas().unwrap_or(canvas);
 		let size = moq_video::Size::new(canvas.width(), canvas.height());

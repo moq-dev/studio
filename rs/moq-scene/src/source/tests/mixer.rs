@@ -16,16 +16,38 @@ fn ms(millis: u64) -> Duration {
 }
 
 #[test]
+fn scene_audio_requires_stereo_and_a_nonzero_rate() {
+	let mut config = moq_audio::bus::Config::default();
+	for layout in [moq_audio::Layout::Mono, moq_audio::Layout::SevenPointOne] {
+		config.layout = layout;
+		assert!(AudioBus::new(config.clone(), Instant::ZERO).is_err());
+	}
+	config.layout = moq_audio::Layout::Stereo;
+	config.sample_rate = 0;
+	assert!(AudioBus::new(config, Instant::ZERO).is_err());
+}
+
+#[test]
+fn the_mixer_tracks_the_configured_rate_without_rounding_drift() {
+	let mut config = moq_audio::bus::Config::default();
+	config.sample_rate = 44_100;
+	let (mut mixer, audio) = AudioBus::new(config, Instant::ZERO).unwrap();
+	for elapsed in 1..=1000 {
+		mixer.advance_to(ms(elapsed));
+		assert_eq!(mixer.position(), elapsed * 441 / 10);
+		assert_eq!(*audio.mixed().position.borrow(), mixer.position());
+	}
+}
+
+#[test]
 fn bounded_catchup_preserves_every_frame() {
-	let (bus, driver) = Bus::new(Default::default()).unwrap();
-	let (mut mixer, _mixed) = Mixer::new(driver, Instant::ZERO);
-	let mix = bus.mix();
+	let (mut mixer, audio) = AudioBus::new(Default::default(), Instant::ZERO).unwrap();
+	let mix = audio.bus().mix();
 	let mut reader = mix.reader();
-	let rate = bus.config().sample_rate;
 
 	// A clock that repeats or steps back mixes nothing twice.
 	for elapsed in [25, 25, 20, 30] {
-		mixer.advance_to(ms(elapsed), rate);
+		mixer.advance_to(ms(elapsed));
 	}
 	assert_eq!(
 		blocks(&mut reader),
@@ -38,8 +60,8 @@ fn bounded_catchup_preserves_every_frame() {
 #[test]
 fn a_stall_mixes_what_was_queued_and_jumps_the_rest() {
 	for stall in [200, 201, 240, 3_600_000] {
-		let (bus, driver) = Bus::new(Default::default()).unwrap();
-		let (mut mixer, _mixed) = Mixer::new(driver, Instant::ZERO);
+		let (mut mixer, audio) = AudioBus::new(Default::default(), Instant::ZERO).unwrap();
+		let bus = audio.bus();
 		let rate = bus.config().sample_rate;
 		let mut input = moq_audio::encode::Input::new(rate, bus.config().layout);
 		input.format = moq_audio::Format::F32;
@@ -48,7 +70,7 @@ fn a_stall_mixes_what_was_queued_and_jumps_the_rest() {
 		let mix = bus.mix();
 		mix.route(&strip);
 		let mut reader = mix.reader();
-		mixer.advance_to(ms(10), rate);
+		mixer.advance_to(ms(10));
 		assert_eq!(blocks(&mut reader), [(0, 480, 0.0)]);
 
 		// All the bus holds, handed over just before the stall.
@@ -56,13 +78,13 @@ fn a_stall_mixes_what_was_queued_and_jumps_the_rest() {
 		channel
 			.write(480, bytemuck::cast_slice(&vec![0.5f32; 2 * held as usize]))
 			.unwrap();
-		mixer.advance_to(ms(10 + stall), rate);
+		mixer.advance_to(ms(10 + stall));
 		let heard = blocks(&mut reader);
 		let expected: Vec<_> = (0..held / 480).map(|index| (480 + index * 480, 480, 0.5)).collect();
 		assert_eq!(heard, expected, "after a {stall} ms stall");
 
 		assert_eq!(mixer.position(), 480 + 48 * stall);
-		mixer.advance_to(ms(20 + stall), rate);
+		mixer.advance_to(ms(20 + stall));
 		assert_eq!(blocks(&mut reader), [(480 + 48 * stall, 480, 0.0)]);
 	}
 }

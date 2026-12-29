@@ -16,11 +16,9 @@ fn packet(tick: u32, level: f32) -> moq_audio::Frame {
 async fn guest(dir: &Path) -> (Live, Sources, Mixer, moq_audio::bus::Reader) {
 	let (mut context, origin) = context(dir);
 	let live = live(&origin, true).await;
-	let (bus, driver) = Bus::new(Default::default()).unwrap();
-	let (mut mixer, mixed) = Mixer::new(driver, kio::clock::now());
-	context.bus = bus;
-	context.mixed = mixed;
-	until_time(context.mixed.start().saturating_add(BLOCK)).await;
+	let (mut mixer, audio) = AudioBus::new(Default::default(), kio::clock::now()).unwrap();
+	context.audio = audio;
+	until_time(context.audio.mixed().start().saturating_add(BLOCK)).await;
 	mixer.advance(FRAMES);
 	let mut sources = Sources::new(context);
 	let drivers = sources.sync(&collection());

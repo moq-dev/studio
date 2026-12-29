@@ -171,6 +171,18 @@ just ci --all   # Full gate, regardless of changed paths
 just render-sw  # Compositor, encoder, API, egress, and recorder on software Vulkan
 ```
 
+## Embedding `moq-scene`
+
+Pass `Compositor::program_frame()` directly to a `Scaler`. The frame carries
+its texture and revision together. For asynchronous export, copy the frame
+into a reusable `FrameTexture` on the same device. Both `Scaler::new` and
+`FrameTexture::new` return an error for zero or oversized dimensions.
+
+Use `source::AudioBus::new(config, start)?` to create the mixer and the stereo
+bus for `source::Context::audio`. Call `mixer.advance_to(elapsed)` from the
+program clock. Run or explicitly fail each driver returned by `Sources::sync`.
+See the [scene integration notes](doc/scene-file.md#running-a-collection-in-rust).
+
 ## Documentation
 
 | Guide | Covers |

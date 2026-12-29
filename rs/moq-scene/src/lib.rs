@@ -42,7 +42,7 @@ pub use collection::{
 };
 pub use compositor::{Compositor, Detail, FORMAT, Thumbnail};
 pub use edit::{Change, Draft, Edit, History};
-pub use scale::{Scaler, view_formats};
+pub use scale::{FrameRef, FrameTexture, Scaler};
 pub use text::Text;
 
 /// Errors from loading scenes, opening sources, and drawing them.

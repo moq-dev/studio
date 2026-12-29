@@ -13,8 +13,7 @@ impl Ear {
 
 	fn catch_up(&mut self, until: Instant) {
 		self.at = until;
-		let rate = moq_audio::bus::Config::default().sample_rate;
-		self.mixer.advance_to(until - self.origin, rate);
+		self.mixer.advance_to(until - self.origin);
 		while let std::task::Poll::Ready(Some(block)) = self.reader.poll_read(&kio::Waiter::noop()) {
 			let channels = block.data.len() / block.frames();
 			self.heard.resize(block.position as usize, 0.0);
@@ -37,11 +36,7 @@ fn apart(ear: &Ear, feed: &Feed) -> Duration {
 async fn tone(play: impl AsyncFnOnce(&mut Ear, &Sources, Vec<Driver>)) {
 	local(async {
 		let dir = tempfile::tempdir().unwrap();
-		let (mut context, _origin) = context(dir.path());
-		let (bus, driver) = Bus::new(Default::default()).unwrap();
-		let (mixer, mixed) = Mixer::new(driver, kio::clock::now());
-		context.bus = bus;
-		context.mixed = mixed;
+		let (context, _origin, mixer) = mixing_context(dir.path());
 		let mut sources = Sources::new(context);
 		let collection = media(dir.path(), &[("tone.webm", TONE, false, false)]);
 		let drivers = sources.sync(&collection);

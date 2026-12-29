@@ -6,6 +6,23 @@ and share. `moq-studio --scene FILE` validates the file at startup and rejects
 unknown fields, invalid references, invalid geometry, unsupported versions, and
 scene nesting cycles.
 
+## Running a collection in Rust
+
+After rendering, borrow the program with `compositor.program_frame()`. Pass
+this `FrameRef` to `Scaler::scale`, `fit`, or `encode_into`. Use `texture()` for
+readback and `revision()` to track changes on that compositor. To hold a frame
+across renders, allocate a matching `FrameTexture`, record
+`snapshot.copy_from(&mut encoder, frame)?`, then submit the encoder before
+rendering again. Scale the saved frame with `scaler.scale(snapshot.as_ref())`.
+
+`source::AudioBus::new(config, start)?` returns a `(Mixer, AudioBus)` pair.
+Set `Context::audio` to that bus and advance the mixer by elapsed time since
+`start`. It uses the configured sample rate. Setup rejects zero rates and
+non-stereo layouts because source strips support stereo panning.
+For each driver returned by `Sources::sync` or `sync_routed`, schedule
+`driver.run()` or call `driver.fail(reason)`. Dropping a driver while its feed
+is starting sets the feed to `Status::Failed`.
+
 ## Top-level schema
 
 | Key | Required | Description |
