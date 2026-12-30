@@ -46,9 +46,9 @@ async fn downscales_checkerboard_in_linear_light() {
 			.copy_from(&mut encoder, FrameRef::program(&source, revision))
 			.unwrap();
 		queue.submit([encoder.finish()]);
-		assert_eq!(snapshot.as_ref().revision(), revision);
+		assert_eq!(snapshot.frame().revision(), revision);
 		let pixel = readback
-			.copy(scaler.scale(snapshot.as_ref()))
+			.copy(scaler.scale(snapshot.frame()))
 			.unwrap()
 			.unwrap()
 			.wait()
@@ -79,7 +79,7 @@ async fn invalid_frame_sizes_fail_before_gpu_work() {
 	let mut dest = FrameTexture::new(&device, Size::new(2, 1)).unwrap();
 	let src = FrameTexture::new(&device, Size::new(1, 2)).unwrap();
 	let mut encoder = device.create_command_encoder(&Default::default());
-	assert!(dest.copy_from(&mut encoder, src.as_ref()).is_err());
+	assert!(dest.copy_from(&mut encoder, src.frame()).is_err());
 	queue.submit([encoder.finish()]);
 }
 

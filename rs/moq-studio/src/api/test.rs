@@ -152,7 +152,7 @@ async fn router_enforces_authentication_and_builds_axum_routes() {
 	assert_eq!(error["error"]["code"], "invalid_input");
 	assert!(!error.to_string().contains("bare-secret"));
 
-	let source = serde_json::to_vec(&Source::Text(moq_scene::Text::new("Hello"))).unwrap();
+	let source = serde_json::to_vec(&Source::Text(moq_scene::Text::new("Hello").unwrap())).unwrap();
 	let response = app
 		.clone()
 		.oneshot(
@@ -764,7 +764,7 @@ async fn invalid_edits_leave_show_and_history_unchanged() {
 async fn item_edits_undo_and_redo_keep_ids() {
 	let (engine, _) = start_manual(Launch::new(Gpu::noop(), Collection::new())).await;
 	let client = Client::new(&engine);
-	let text = serde_json::to_value(Source::Text(moq_scene::Text::new("Hello"))).unwrap();
+	let text = serde_json::to_value(Source::Text(moq_scene::Text::new("Hello").unwrap())).unwrap();
 	client.ok("PUT", "/sources/title", text).await;
 	let state = client.ok("POST", "/scenes", json!({"name": "main"})).await;
 	let scene = scene_ids(&state).last().unwrap().0;
@@ -840,7 +840,7 @@ async fn item_edits_undo_and_redo_keep_ids() {
 async fn top_items_are_created_restacked_and_deleted() {
 	let (engine, _) = start_manual(Launch::new(Gpu::noop(), Collection::new())).await;
 	let client = Client::new(&engine);
-	let text = serde_json::to_value(Source::Text(moq_scene::Text::new("Hello"))).unwrap();
+	let text = serde_json::to_value(Source::Text(moq_scene::Text::new("Hello").unwrap())).unwrap();
 	client.ok("PUT", "/sources/title", text).await;
 	let item = json!({"source": "title", "rect": rect(100.0)});
 	let bottom = client.ok("POST", "/top/items", item.clone()).await["item_id"]
@@ -941,7 +941,7 @@ async fn thumbnails_show_unplaced_sources_and_scenes() {
 	let state = client.ok("GET", "/state", Value::Null).await;
 	assert_eq!(state["sources"]["portrait"]["width"], 4);
 	assert_eq!(state["sources"]["portrait"]["height"], 8);
-	let text = serde_json::to_value(Source::Text(moq_scene::Text::new("Hello"))).unwrap();
+	let text = serde_json::to_value(Source::Text(moq_scene::Text::new("Hello").unwrap())).unwrap();
 	let state = client.ok("PUT", "/sources/title", text).await;
 	assert!(state["sources"]["title"]["width"].as_u64().unwrap() > 0, "{state}");
 	for index in 1..4 {
@@ -949,7 +949,7 @@ async fn thumbnails_show_unplaced_sources_and_scenes() {
 			.ok(
 				"PUT",
 				&format!("/sources/title-{index}"),
-				serde_json::to_value(Source::Text(moq_scene::Text::new("Hello"))).unwrap(),
+				serde_json::to_value(Source::Text(moq_scene::Text::new("Hello").unwrap())).unwrap(),
 			)
 			.await;
 	}
@@ -1003,7 +1003,7 @@ async fn thumbnails_show_unplaced_sources_and_scenes() {
 				.ok(
 					"PUT",
 					"/sources/title",
-					serde_json::to_value(Source::Text(moq_scene::Text::new("Updated"))).unwrap(),
+					serde_json::to_value(Source::Text(moq_scene::Text::new("Updated").unwrap())).unwrap(),
 				)
 				.await;
 			let updated = kio::clock::timeout(TIMEOUT, async {
@@ -1041,7 +1041,7 @@ async fn media_sources_play_and_stop() {
 	let (engine, _) = start_manual(launch).await;
 	let client = Client::new(&engine);
 	let source = Source::Media {
-		path: "tone.webm".into(),
+		path: "tone.webm".parse().unwrap(),
 		looping: true,
 		restart: false,
 	};

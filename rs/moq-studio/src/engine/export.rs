@@ -86,8 +86,8 @@ impl Tick<'_> {
 	) -> Result<Option<Frame>, moq_scene::Error> {
 		let current = if off_air { &mut self.off_air } else { &mut self.current };
 		if let Some(frame) = current
-			&& FrameTexture::as_ref(&frame.source).texture().size() == source.texture().size()
-			&& FrameTexture::as_ref(&frame.source).revision() == source.revision()
+			&& frame.source.frame().texture().size() == source.texture().size()
+			&& frame.source.frame().revision() == source.revision()
 		{
 			return Ok(Some(frame.clone()));
 		}
@@ -96,7 +96,7 @@ impl Tick<'_> {
 		if pool
 			.slots
 			.first()
-			.is_some_and(|slot| FrameTexture::as_ref(slot).texture().size() != extent)
+			.is_some_and(|slot| slot.frame().texture().size() != extent)
 		{
 			pool.current = None;
 			pool.off_air = None;
@@ -110,7 +110,7 @@ impl Tick<'_> {
 		}
 		let last = if off_air { pool.off_air } else { pool.current };
 		let slot = match last {
-			Some(slot) if FrameTexture::as_ref(&pool.slots[slot]).revision() == source.revision() => slot,
+			Some(slot) if pool.slots[slot].frame().revision() == source.revision() => slot,
 			_ => {
 				let next = last.map_or(0, |slot| slot + 1);
 				let Some(slot) = reusable_slot(&pool.slots, next) else {
@@ -181,7 +181,7 @@ impl Frame {
 		exporter: &mut moq_video::render::export::Exporter,
 		timestamp: moq_net::Timestamp,
 	) -> Result<Option<moq_video::render::export::Pending>, moq_scene::Error> {
-		let source = FrameTexture::as_ref(&self.source);
+		let source = self.source.frame();
 		let Some(scale) = scale else {
 			return Ok(exporter.copy(source.texture(), timestamp)?);
 		};

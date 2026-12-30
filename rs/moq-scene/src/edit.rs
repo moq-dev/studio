@@ -164,6 +164,10 @@ impl Change {
 		}
 	}
 
+	fn is_visual(&self) -> bool {
+		!matches!(self, Self::Audio { .. })
+	}
+
 	/// `self` then `newer`, as one change, if both change the same part.
 	fn merge(&self, newer: &Self) -> Option<Self> {
 		let merged = match (self.clone(), newer) {
@@ -251,9 +255,26 @@ impl Change {
 				collection.scenes[at].name.clone_from(after);
 				Ok(())
 			}
-			Self::MoveScene { id, after, .. } => reorder(&mut collection.scenes, *id, *after, |s| s.id),
-			Self::MoveItem { layer, id, after, .. } => collection
-				.edit_items_by_id(*layer, |items| reorder(items, *id, *after, |item| item.id))
+			Self::MoveScene { id, before, after } => {
+				let at = position(&collection.scenes, Some(*id), |scene| scene.id)?;
+				if collection.scenes.get(at + 1).map(|scene| scene.id) != *before {
+					return Err(conflict("scene order changed".into()));
+				}
+				reorder(&mut collection.scenes, *id, *after, |scene| scene.id)
+			}
+			Self::MoveItem {
+				layer,
+				id,
+				before,
+				after,
+			} => collection
+				.edit_items_by_id(*layer, |items| {
+					let at = position(items, Some(*id), |item| item.id)?;
+					if items.get(at + 1).map(|item| item.id) != *before {
+						return Err(conflict("item order changed".into()));
+					}
+					reorder(items, *id, *after, |item| item.id)
+				})
 				.ok_or_else(|| conflict("layer is gone".into()))?,
 			Self::Item {
 				layer,
@@ -278,6 +299,9 @@ impl Change {
 							}
 							(Some(old), Some(new)) => {
 								let at = position(items, Some(*id), |i| i.id)?;
+								if old == new && items[at] != *old {
+									return Err(conflict("item changed".into()));
+								}
 								patch_item(&mut items[at], old, new)?;
 							}
 							(None, None) => return Err(conflict("empty item change".into())),
@@ -459,11 +483,22 @@ impl Collection {
 		if edit.changes.is_empty() {
 			return Ok(());
 		}
+		let noop = edit.changes.iter().all(Change::is_noop);
 		let mut next = self.graph().clone();
 		for change in &edit.changes {
 			change.apply(&mut next)?;
 		}
-		*self = Self::from_graph(next, Self::next_version())?;
+		let version = if noop { self.version() } else { Self::next_version() };
+		let visual_version = if edit
+			.changes
+			.iter()
+			.any(|change| !change.is_noop() && change.is_visual())
+		{
+			version
+		} else {
+			self.visual_version()
+		};
+		*self = Self::from_graph(next, version, visual_version)?;
 		Ok(())
 	}
 
@@ -476,6 +511,9 @@ impl Collection {
 		Draft {
 			graph: self.graph().clone(),
 			version: self.version(),
+			visual_version: self.visual_version(),
+			base_version: self.version(),
+			base_visual_version: self.visual_version(),
 			edit: Edit {
 				label: label.into(),
 				changes: Vec::new(),
@@ -502,6 +540,9 @@ impl Graph {
 pub struct Draft {
 	graph: Graph,
 	version: u64,
+	visual_version: u64,
+	base_version: u64,
+	base_visual_version: u64,
 	edit: Edit,
 	/// The scene each scene source draws, so renaming or removing one reaches
 	/// its own sources even while another scene has the name it had or takes.
@@ -512,13 +553,20 @@ impl Draft {
 	/// A snapshot of the changes so far. A partial edit can still have
 	/// dangling references or duplicate names, in which case this fails.
 	pub fn collection(&self) -> Result<Collection, Error> {
-		Collection::from_graph(self.graph.clone(), self.version)
+		Collection::from_graph(self.graph.clone(), self.version, self.visual_version)
 	}
 
 	/// Make `change` and record it.
 	pub fn change(&mut self, change: Change) -> Result<(), Error> {
+		let noop = change.is_noop();
+		let visual = change.is_visual();
 		change.apply(&mut self.graph)?;
-		self.version = Collection::next_version();
+		if !noop {
+			self.version = Collection::next_version();
+			if visual {
+				self.visual_version = Collection::next_version();
+			}
+		}
 		if let Change::Source { name, after, .. } = &change {
 			// A source still naming the scene it follows keeps following it;
 			// otherwise it follows the one scene by the name it gives.
@@ -562,18 +610,24 @@ impl Draft {
 		let (was, is) = (before.bounds(), text.bounds());
 		self.set_source(name, Some(Source::Text(text)))?;
 		let mut showing = Vec::new();
-		for (layer, items) in self.graph.layers() {
-			for (index, item) in items.iter().enumerate() {
-				if item.source != name {
-					continue;
+		for scene in &self.graph.scenes {
+			for item in &scene.items {
+				if item.source == name {
+					let mut item = item.clone();
+					item.resize(was, is);
+					showing.push((LayerId::Scene(scene.id), item));
 				}
-				let mut item = item.clone();
-				item.resize(was, is);
-				showing.push((layer.clone(), index, item));
 			}
 		}
-		for (layer, index, item) in showing {
-			self.set_item(&layer, index, item)?;
+		for item in &self.graph.top {
+			if item.source == name {
+				let mut item = item.clone();
+				item.resize(was, is);
+				showing.push((LayerId::Top, item));
+			}
+		}
+		for (layer, item) in showing {
+			self.set_item_by_id(layer, item)?;
 		}
 		Ok(())
 	}
@@ -590,17 +644,21 @@ impl Draft {
 
 	/// Remove a source, all its items and settings.
 	pub fn remove_source(&mut self, name: &str) -> Result<(), Error> {
-		let placed: Vec<(Layer, usize)> = self
-			.graph
-			.layers()
-			.flat_map(|(layer, items)| {
-				let at = items.iter().enumerate().filter(|(_, item)| item.source == name);
-				at.map(move |(index, _)| (layer.clone(), index)).collect::<Vec<_>>()
-			})
-			.collect();
-		// Back to front, so each index still names the item found.
-		for (layer, index) in placed.into_iter().rev() {
-			self.remove_item(&layer, index)?;
+		let mut placed = Vec::new();
+		for scene in &self.graph.scenes {
+			for item in &scene.items {
+				if item.source == name {
+					placed.push((LayerId::Scene(scene.id), item.id));
+				}
+			}
+		}
+		for item in &self.graph.top {
+			if item.source == name {
+				placed.push((LayerId::Top, item.id));
+			}
+		}
+		for (layer, id) in placed {
+			self.remove_item_by_id(layer, id)?;
 		}
 
 		if self.graph.audio.contains_key(name) {
@@ -707,6 +765,27 @@ impl Draft {
 		Ok(before)
 	}
 
+	fn remove_item_by_id(&mut self, layer: LayerId, id: Id) -> Result<Item, Error> {
+		let items = self
+			.graph
+			.items_by_id(layer)
+			.ok_or_else(|| conflict("layer is gone".into()))?;
+		let index = items
+			.iter()
+			.position(|item| item.id == id)
+			.ok_or_else(|| conflict("item is gone".into()))?;
+		let before = items[index].clone();
+		let next = items.get(index + 1).map(|item| item.id);
+		self.change(Change::Item {
+			layer,
+			id,
+			next,
+			before: Some(Box::new(before.clone())),
+			after: None,
+		})?;
+		Ok(before)
+	}
+
 	/// Replace the item at `index`. Swapping existing identities moves both placements.
 	pub fn set_item(&mut self, layer: &Layer, index: usize, item: Item) -> Result<(), Error> {
 		let (target, before, next) = self.item_at(layer, index)?;
@@ -723,6 +802,26 @@ impl Draft {
 
 		self.change(Change::Item {
 			layer: target,
+			id: item.id,
+			next,
+			before: Some(Box::new(before)),
+			after: Some(Box::new(item)),
+		})
+	}
+
+	fn set_item_by_id(&mut self, layer: LayerId, item: Item) -> Result<(), Error> {
+		let items = self
+			.graph
+			.items_by_id(layer)
+			.ok_or_else(|| conflict("layer is gone".into()))?;
+		let index = items
+			.iter()
+			.position(|before| before.id == item.id)
+			.ok_or_else(|| conflict("item is gone".into()))?;
+		let before = items[index].clone();
+		let next = items.get(index + 1).map(|next| next.id);
+		self.change(Change::Item {
+			layer,
 			id: item.id,
 			next,
 			before: Some(Box::new(before)),
@@ -787,8 +886,13 @@ impl Draft {
 	/// Return the validated result together with its undo step. The owner
 	/// of the original collection can adopt the result without replaying it.
 	pub fn into_parts(mut self) -> Result<(Collection, Edit), Error> {
-		let collection = Collection::from_graph(self.graph, self.version)?;
 		self.edit.changes.retain(|change| !change.is_noop());
+		let (version, visual_version) = if self.edit.changes.is_empty() {
+			(self.base_version, self.base_visual_version)
+		} else {
+			(self.version, self.visual_version)
+		};
+		let collection = Collection::from_graph(self.graph, version, visual_version)?;
 		Ok((collection, self.edit))
 	}
 }
@@ -1233,7 +1337,7 @@ mod tests {
 	#[test]
 	fn an_edited_text_is_never_stretched() {
 		let mut collection = collection();
-		let was = Text::new("Live");
+		let was = Text::new("Live").unwrap();
 		let (width, height) = was.bounds();
 		let place = |scale: f32| Rect {
 			x: 64.0,
@@ -1250,7 +1354,7 @@ mod tests {
 		collection.apply(&draft.finish().unwrap()).unwrap();
 		collection.validate().unwrap();
 
-		let text = Text::new("Live from the studio\nBack soon");
+		let text = Text::new("Live from the studio\nBack soon").unwrap();
 		let is = text.bounds();
 		assert!(is.0 > width && is.1 > height);
 		let mut draft = collection.draft("Edit the text");
@@ -1269,7 +1373,7 @@ mod tests {
 		assert_eq!(edited, collection);
 
 		let draft = collection.draft("Edit the text");
-		let err = Text::try_new("日本").unwrap_err();
+		let err = Text::new("日本").unwrap_err();
 		assert!(err.to_string().contains("`日`"), "{err}");
 		assert_eq!(draft.collection().unwrap(), collection);
 	}
@@ -1280,7 +1384,7 @@ mod tests {
 	#[test]
 	fn typing_a_text_is_one_entry() {
 		let mut start = collection();
-		let text = Text::new("a longer line\n");
+		let text = Text::new("a longer line\n").unwrap();
 		let (width, height) = text.bounds();
 		let place = Rect {
 			x: 64.0,
@@ -1296,7 +1400,7 @@ mod tests {
 		let mut history = History::new();
 		let type_text = |collection: &mut Collection, history: &mut History, text: &str| {
 			let mut draft = collection.draft("Edit the text");
-			draft.set_text("title", Text::new(text)).unwrap();
+			draft.set_text("title", Text::new(text).unwrap()).unwrap();
 			commit(collection, history, draft, Some(1));
 		};
 		for text in [
@@ -1602,9 +1706,7 @@ mod tests {
 		history.undo(&mut collection).unwrap();
 		assert_eq!(collection, start);
 
-		let mut draft = collection.draft("Resize the canvas");
-		draft.set_canvas(Canvas { width: 1279, ..canvas }).unwrap();
-		assert!(matches!(draft.finish(), Err(Error::Invalid(_))));
+		assert!(Canvas::new(1279, canvas.height, canvas.framerate).is_err());
 	}
 
 	#[test]
@@ -1825,5 +1927,51 @@ mod tests {
 		assert_eq!(collection, before);
 		assert_eq!(history.unused_name(&collection, "blue"), "blue 2");
 		assert_eq!(history.unused_name(&collection, "red"), "red 2");
+	}
+
+	#[test]
+	fn duplicate_scene_names_still_mutate_by_layer_id() {
+		let mut show = collection();
+		let mut setup = show.draft("Add a second scene and title");
+		setup.push_scene(Scene::new("Other"));
+		let title = Text::new("A").unwrap();
+		setup.set_source("title", Some(Source::Text(title))).unwrap();
+		setup.push_item(0, Item::new("title", Rect::fill(&show.canvas())));
+		setup.push_item(1, Item::new("red", Rect::fill(&show.canvas())));
+		setup.push_item(1, Item::new("title", Rect::fill(&show.canvas())));
+		show.apply(&setup.finish().unwrap()).unwrap();
+		let title_items: Vec<_> = show
+			.scenes()
+			.iter()
+			.flat_map(|scene| scene.items.iter())
+			.filter(|item| item.source == "title")
+			.map(|item| (item.id, item.rect))
+			.collect();
+
+		let mut draft = show.draft("Edit while names collide");
+		draft.rename_scene(1, "Scene").unwrap();
+		draft
+			.set_text("title", Text::new("A much longer title").unwrap())
+			.unwrap();
+		draft.remove_source("red").unwrap();
+		assert!(draft.graph.scenes[0].items.iter().any(|item| item.source == "title"));
+		assert!(draft.graph.scenes[1].items.iter().any(|item| item.source == "title"));
+		for (id, rect) in title_items {
+			let item = draft
+				.graph
+				.scenes
+				.iter()
+				.flat_map(|scene| scene.items.iter())
+				.find(|item| item.id == id)
+				.expect("title item keeps its identity");
+			assert_ne!(item.rect, rect, "title item {id:?} was resized");
+		}
+		assert!(
+			draft
+				.graph
+				.scenes
+				.iter()
+				.all(|scene| scene.items.iter().all(|item| item.source != "red"))
+		);
 	}
 }

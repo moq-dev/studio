@@ -49,7 +49,7 @@ impl Worker {
 			interval.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
 			loop {
 				let tick = interval.tick().await;
-				mixer.advance_to(tick.saturating_duration_since(start));
+				mixer.advance_to(tick);
 				if let Err(error) = output.encode() {
 					tracing::error!(%error, "program audio encoder stopped");
 					let _ = events.send(ProgramEvent::AudioFailed(error));

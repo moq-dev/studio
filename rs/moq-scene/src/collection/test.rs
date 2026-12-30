@@ -105,6 +105,25 @@ fn versions_identify_snapshots_across_loads_clones_and_branches() {
 }
 
 #[test]
+fn audio_edits_keep_the_visual_version() {
+	let mut show = super::tests::example();
+	let visual = show.visual_version();
+	let version = show.version();
+	let mut draft = show.draft("Audio only");
+	draft.set_audio("camera", Some(super::Audio::default())).unwrap();
+	let (audio, edit) = draft.into_parts().unwrap();
+	assert_eq!(audio.visual_version(), visual);
+	assert!(audio.version() > version);
+	show.apply(&edit).unwrap();
+	assert_eq!(show.visual_version(), visual);
+	let version = show.version();
+	let visual = show.visual_version();
+	let (same, edit) = show.draft("No-op").into_parts().unwrap();
+	assert!(edit.changes.is_empty());
+	assert_eq!((same.version(), same.visual_version()), (version, visual));
+}
+
+#[test]
 fn partial_edits_cannot_expose_duplicate_identities() {
 	use super::{Item, Layer, Rect, Rgba, Source};
 

@@ -370,6 +370,7 @@ pub struct Mixer {
 	driver: moq_audio::bus::Driver,
 	position: watch::Sender<u64>,
 	sample_rate: u32,
+	start: Instant,
 }
 
 /// A stereo program bus and the clock of the [`Mixer`] that advances it.
@@ -395,6 +396,7 @@ impl AudioBus {
 			driver,
 			position,
 			sample_rate: bus.config().sample_rate,
+			start,
 		};
 		let mixed = Mixed {
 			start,
@@ -425,7 +427,7 @@ impl Mixer {
 		self.update(|driver| driver.advance(frames));
 	}
 
-	/// Mix up to `elapsed` past the bus's start at its configured sample rate.
+	/// Mix up to `now` on the bus clock at its configured sample rate.
 	/// Counting from the start never accumulates rounding.
 	///
 	/// A clock that stalled first mixes [`bus::REACH`](moq_audio::bus::REACH),
@@ -434,7 +436,8 @@ impl Mixer {
 	/// [`Reader`](moq_audio::bus::Reader) keeps, so one that kept up until then
 	/// reads it all. The rest of the stall, such as while the host slept, is
 	/// jumped without publishing blocks, which bounds the work.
-	pub fn advance_to(&mut self, elapsed: Duration) {
+	pub fn advance_to(&mut self, now: Instant) {
+		let elapsed = now.saturating_duration_since(self.start);
 		let rate = self.sample_rate;
 		let samples = |time: Duration| {
 			u64::try_from(time.as_nanos() * u128::from(rate) / 1_000_000_000)
@@ -2374,7 +2377,7 @@ mod tests {
 				.set_source(
 					"logo",
 					Some(Source::Image {
-						path: "logo.png".into(),
+						path: "logo.png".parse().unwrap(),
 					}),
 				)
 				.unwrap();
@@ -2382,7 +2385,7 @@ mod tests {
 				.set_source(
 					"missing",
 					Some(Source::Image {
-						path: "missing.png".into(),
+						path: "missing.png".parse().unwrap(),
 					}),
 				)
 				.unwrap();
@@ -2416,7 +2419,7 @@ mod tests {
 			collection.put_source(
 				"logo",
 				Source::Image {
-					path: "logo.png".into(),
+					path: "logo.png".parse().unwrap(),
 				},
 			);
 			let mut sources = Sources::new(context);
@@ -2439,13 +2442,13 @@ mod tests {
 		#[cfg(unix)]
 		std::os::unix::fs::symlink(outside.path().join("outside.png"), root.path().join("link.png")).unwrap();
 		let media = MediaRoot::new(root.path(), vec![root.path().join("room.jwk")]).unwrap();
-		let logo: crate::AssetPath = "logo.png".into();
+		let logo: crate::AssetPath = "logo.png".parse().unwrap();
 		assert!(media.resolve(&logo).is_ok());
-		let private: crate::AssetPath = "room.jwk".into();
+		let private: crate::AssetPath = "room.jwk".parse().unwrap();
 		assert!(media.resolve(&private).is_err());
 		#[cfg(unix)]
 		{
-			let link: crate::AssetPath = "link.png".into();
+			let link: crate::AssetPath = "link.png".parse().unwrap();
 			assert!(media.resolve(&link).is_err());
 		}
 	}
@@ -2478,9 +2481,9 @@ mod tests {
 		let oversized = dir.path().join("oversized.png");
 		let file = std::fs::File::create(&oversized).unwrap();
 		file.set_len(MAX_IMAGE_BYTES + 1).unwrap();
-		let oversized_asset: crate::AssetPath = "oversized.png".into();
+		let oversized_asset: crate::AssetPath = "oversized.png".parse().unwrap();
 		assert!(image(std::fs::File::open(&oversized).unwrap(), &oversized_asset).is_err());
-		let directory_asset: crate::AssetPath = "directory".into();
+		let directory_asset: crate::AssetPath = "directory".parse().unwrap();
 		assert!(image(std::fs::File::open(dir.path()).unwrap(), &directory_asset).is_err());
 	}
 
@@ -2493,7 +2496,7 @@ mod tests {
 			let mut sources = Sources::new(context);
 			let mut collection = Collection::new();
 			for words in ["Live", "Back soon"] {
-				let text = crate::Text::new(words);
+				let text = crate::Text::new(words).unwrap();
 				let bounds = text.bounds();
 				collection.put_source("title", Source::Text(text));
 				let drivers = sources.sync(&collection);
@@ -2528,7 +2531,7 @@ mod media_tests {
 		for (name, bytes, looping, restart) in files {
 			std::fs::write(dir.join(name), bytes).unwrap();
 			let source = Source::Media {
-				path: (*name).into(),
+				path: (*name).parse().unwrap(),
 				looping: *looping,
 				restart: *restart,
 			};

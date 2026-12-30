@@ -9,7 +9,7 @@ async fn picture(mut collection: Collection, image: &image::RgbaImage) -> Studio
 		.set_source(
 			"picture",
 			Some(Source::Image {
-				path: "picture.png".into(),
+				path: "picture.png".parse().unwrap(),
 			}),
 		)
 		.unwrap();

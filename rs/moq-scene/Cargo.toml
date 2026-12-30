@@ -27,7 +27,6 @@ moq-audio = { workspace = true }
 moq-mux = { workspace = true }
 moq-net = { workspace = true }
 moq-video = { workspace = true, features = ["render"] }
-pollster = "1"
 serde = { workspace = true }
 serde_with = { workspace = true }
 thiserror = { workspace = true }

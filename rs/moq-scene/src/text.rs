@@ -72,11 +72,11 @@ struct RawText {
 	size: u32,
 	#[serde(default = "color")]
 	color: Rgba,
-	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[serde(default)]
 	background: Option<Rgba>,
-	#[serde(default, skip_serializing_if = "is_zero")]
+	#[serde(default)]
 	padding: u32,
-	#[serde(default, skip_serializing_if = "is_zero")]
+	#[serde(default)]
 	radius: u32,
 }
 
@@ -102,7 +102,7 @@ struct Layout {
 
 impl Text {
 	/// Try to construct text and validate its glyphs and bounds.
-	pub fn try_new(text: impl Into<String>) -> Result<Self, Error> {
+	pub fn new(text: impl Into<String>) -> Result<Self, Error> {
 		let text = Self {
 			text: text.into(),
 			size: size(),
@@ -113,11 +113,6 @@ impl Text {
 		};
 		text.layout()?;
 		Ok(text)
-	}
-
-	/// `text` in white at the default size, with no background.
-	pub fn new(text: impl Into<String>) -> Self {
-		Self::try_new(text).expect("text must be valid")
 	}
 
 	/// Replace the words while preserving a valid layout.
@@ -131,13 +126,13 @@ impl Text {
 	}
 
 	/// Set the text color.
-	pub fn set_color(&mut self, color: Rgba) -> Result<(), Error> {
-		self.update(|value| value.color = color)
+	pub fn set_color(&mut self, color: Rgba) {
+		self.color = color;
 	}
 
 	/// Set or clear the background color.
-	pub fn set_background(&mut self, background: Option<Rgba>) -> Result<(), Error> {
-		self.update(|value| value.background = background)
+	pub fn set_background(&mut self, background: Option<Rgba>) {
+		self.background = background;
 	}
 
 	/// Set padding while preserving a valid layout.
@@ -145,9 +140,9 @@ impl Text {
 		self.update(|value| value.padding = padding)
 	}
 
-	/// Set corner radius while preserving a valid layout.
-	pub fn set_radius(&mut self, radius: u32) -> Result<(), Error> {
-		self.update(|value| value.radius = radius)
+	/// Set the box corner radius.
+	pub fn set_radius(&mut self, radius: u32) {
+		self.radius = radius;
 	}
 
 	fn update(&mut self, change: impl FnOnce(&mut Self)) -> Result<(), Error> {
@@ -158,6 +153,36 @@ impl Text {
 			return Err(err);
 		}
 		Ok(())
+	}
+
+	/// The text's words.
+	pub fn text(&self) -> &str {
+		&self.text
+	}
+
+	/// The font size in pixels.
+	pub const fn size(&self) -> u32 {
+		self.size
+	}
+
+	/// The text color.
+	pub const fn color(&self) -> Rgba {
+		self.color
+	}
+
+	/// The optional box color.
+	pub const fn background(&self) -> Option<Rgba> {
+		self.background
+	}
+
+	/// The padding around the text.
+	pub const fn padding(&self) -> u32 {
+		self.padding
+	}
+
+	/// The box corner radius.
+	pub const fn radius(&self) -> u32 {
+		self.radius
 	}
 
 	/// The size of its picture in pixels. Text is validated on construction and
@@ -311,7 +336,10 @@ impl TryFrom<RawText> for Text {
 			padding: raw.padding,
 			radius: raw.radius,
 		};
-		text.layout().map_err(|err| err.to_string())?;
+		text.layout().map_err(|err| match err {
+			Error::Text(reason) => reason,
+			other => other.to_string(),
+		})?;
 		Ok(text)
 	}
 }

@@ -2446,7 +2446,6 @@ dependencies = [
  "moq-mux",
  "moq-net",
  "moq-video",
- "pollster",
  "serde",
  "serde_with",
  "tempfile",
@@ -3246,12 +3245,6 @@ dependencies = [
  "flate2",
  "miniz_oxide 0.8.9",
 ]
-
-[[package]]
-name = "pollster"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e9b9cf600136f5b976fbc5727d58c26e1ecab8ee23088d44ef1c7af793550ab"
 
 [[package]]
 name = "portable-atomic"

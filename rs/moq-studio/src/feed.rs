@@ -94,7 +94,7 @@ impl Feeds {
 		let program = sources.mix();
 		for (identity, generation) in renewed {
 			if !self.feeds.contains_key(&identity) {
-				match self.open(&identity, generation) {
+				match self.open(&identity, generation, sources.context().audio.config()) {
 					Ok(feed) => self.feeds.insert(identity.clone(), feed),
 					Err(err) => {
 						tracing::error!(%identity, error = format!("{err:#}"), "cannot publish a guest's return feed");
@@ -127,7 +127,7 @@ impl Feeds {
 
 	/// Announce a feed for `identity` in `generation`, its audio following the
 	/// mix-minus it is picked.
-	fn open(&self, identity: &str, generation: u64) -> anyhow::Result<Feed> {
+	fn open(&self, identity: &str, generation: u64, bus: &moq_audio::bus::Config) -> anyhow::Result<Feed> {
 		let path = Room::feed_path(identity, generation)?;
 		// Rendition references resolve against the feed's own path.
 		let program = Path::new(PROGRAM)?
@@ -138,7 +138,6 @@ impl Feeds {
 		let config = moq_mux::catalog::Config::default().with_clock(self.clock.clone());
 		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, config)?;
 
-		let bus = moq_audio::bus::Config::default();
 		let mut input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
 		input.format = moq_audio::Format::F32;
 		let mut options = moq_audio::encode::Options::default();

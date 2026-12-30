@@ -13,7 +13,7 @@ fn draws_every_glyph_whole() {
 		for size in [9, 48, 200] {
 			let tight = Text {
 				size,
-				..Text::new(text)
+				..Text::new(text).unwrap()
 			};
 			let roomy = Text {
 				padding: 100,
@@ -36,7 +36,7 @@ fn draws_every_glyph_whole() {
 /// as a line is begun, and Windows line endings read as any other.
 #[test]
 fn lines_stack() {
-	let bounds = |text: &str| Text::new(text).bounds();
+	let bounds = |text: &str| Text::new(text).unwrap().bounds();
 	let (width, one) = bounds("Live");
 	let (same, two) = bounds("Live\n");
 	assert_eq!(same, width);
@@ -51,8 +51,8 @@ fn lines_stack() {
 fn accents_go_on_their_letters() {
 	for (apart, whole) in [("e\u{302}", "ê"), ("ê\u{301}", "ế"), ("и\u{306}", "й")] {
 		assert_eq!(
-			Text::new(apart).draw().unwrap(),
-			Text::new(whole).draw().unwrap(),
+			Text::new(apart).unwrap().draw().unwrap(),
+			Text::new(whole).unwrap().draw().unwrap(),
 			"{whole}"
 		);
 	}
@@ -67,7 +67,7 @@ fn the_box_is_round_under_the_text() {
 		background: Some(Rgba([0, 0, 255, 0x80])),
 		padding: 20,
 		radius: 16,
-		..Text::new("I")
+		..Text::new("I").unwrap()
 	};
 	let picture = text.draw().unwrap();
 	let (width, height) = (picture.0.width, picture.0.height);
@@ -106,17 +106,32 @@ fn refuses_what_it_cannot_draw() {
 		("a\u{0007}".to_string(), "control character"),
 		("\u{0301}".repeat(MAX_GLYPHS + 1), "glyphs"),
 	] {
-		let err = Text::try_new(text).unwrap_err().to_string();
+		let err = Text::new(text).unwrap_err().to_string();
 		assert!(err.contains(why), "{err}");
 	}
-	assert!(Text::try_new("\u{0301}".repeat(MAX_GLYPHS)).is_ok());
-	assert!(Text::try_new("а\u{0301}").unwrap().draw().is_ok());
+	assert!(Text::new("\u{0301}".repeat(MAX_GLYPHS)).is_ok());
+	assert!(Text::new("а\u{0301}").unwrap().draw().is_ok());
 }
 
 /// A scene file needs only the words, and names no field it does not know.
 #[test]
 fn reads_only_the_words() {
 	let text: Text = toml::from_str("text = \"Live\"").unwrap();
-	assert_eq!(text, Text::new("Live"));
+	assert_eq!(text, Text::new("Live").unwrap());
 	assert!(toml::from_str::<Text>("text = \"Live\"\nfont = \"Comic Sans\"").is_err());
+}
+
+#[test]
+fn style_getters_and_setters_are_direct() {
+	let mut text = Text::new("Live").unwrap();
+	let color = Rgba([1, 2, 3, 4]);
+	text.set_color(color);
+	text.set_background(Some(color));
+	text.set_radius(12);
+	assert_eq!(text.text(), "Live");
+	assert_eq!(text.size(), 48);
+	assert_eq!(text.color(), color);
+	assert_eq!(text.background(), Some(color));
+	assert_eq!(text.padding(), 0);
+	assert_eq!(text.radius(), 12);
 }

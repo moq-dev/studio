@@ -83,6 +83,7 @@ pub struct Compositor {
 	render_revision: u64,
 	layout_gen: u64,
 	last_collection_version: Option<u64>,
+	last_visual_version: Option<u64>,
 	prepared: HashMap<PreparedKey, effect::Cached>,
 	/// Full-canvas targets used only while a preview or transition is active.
 	transient: Vec<Target>,
@@ -306,6 +307,7 @@ impl Compositor {
 			render_revision: 0,
 			layout_gen: 0,
 			last_collection_version: None,
+			last_visual_version: None,
 			prepared: HashMap::new(),
 			transient: Vec::new(),
 		})
@@ -325,6 +327,13 @@ impl Compositor {
 	pub fn fit(&mut self, collection: &Collection) -> Result<(), Error> {
 		let program = collection.canvas();
 		fits(&self.device, program)?;
+		if program.size() == self.view.program.canvas.size() {
+			self.view.program.canvas.framerate = program.framerate;
+			if let Some(preview) = &mut self.view.preview {
+				preview.canvas.framerate = program.framerate;
+			}
+			return Ok(());
+		}
 		self.view.fit(&self.device, &self.effects, program);
 		// A resize strands targets from the old canvas size, so do not keep
 		// them in the transient pool.
@@ -426,6 +435,12 @@ impl Compositor {
 		Some(&target.texture)
 	}
 
+	/// The last frame drawn for `thumbnail`, with its content revision.
+	pub fn thumbnail_frame(&self, thumbnail: &Thumbnail) -> Option<crate::FrameRef<'_>> {
+		let target = self.thumbnails.get(thumbnail)?.target.as_ref()?;
+		Some(crate::FrameRef::thumbnail(&target.texture, target.revision))
+	}
+
 	/// The revision of a thumbnail texture, when it has been drawn.
 	pub fn thumbnail_revision(&self, thumbnail: &Thumbnail) -> Option<u64> {
 		self.thumbnails
@@ -487,6 +502,7 @@ impl Compositor {
 	/// transition under way. [`render`](Self::render) does this automatically
 	/// on a new collection version. Call it sooner to query the updated state.
 	pub fn retain(&mut self, collection: &Collection) {
+		let visual_changed = self.last_visual_version != Some(collection.visual_version());
 		let gone = |scene: &mut SceneId| collection.scene_by_id(*scene).is_none();
 		let program = self.program_scene;
 		self.off_air.take_if(|scene| gone(scene) || Some(*scene) == program);
@@ -494,8 +510,12 @@ impl Compositor {
 		if let Some(switch) = &mut self.switch {
 			switch.from.take_if(gone);
 		}
-		self.generation = self.generation.wrapping_add(1);
-		self.prepared.clear();
+		if visual_changed {
+			self.generation = self.generation.wrapping_add(1);
+			self.prepared.clear();
+		}
+		self.last_collection_version = Some(collection.version());
+		self.last_visual_version = Some(collection.visual_version());
 	}
 
 	/// Put `scene` on program at once, ending any transition and closing the off-air stage.
@@ -527,6 +547,7 @@ impl Compositor {
 			collection.takes(scene)?;
 			if self.last_collection_version != Some(collection.version()) {
 				self.last_collection_version = None;
+				self.last_visual_version = None;
 			}
 		}
 		Ok(())
@@ -584,8 +605,11 @@ impl Compositor {
 			return Err(Error::Invalid("the canvas changed since the compositor was fit".into()));
 		}
 		if self.last_collection_version != Some(collection.version()) {
-			self.layout_gen = self.layout_gen.wrapping_add(1);
-			self.retain(collection);
+			if self.last_visual_version != Some(collection.visual_version()) {
+				self.layout_gen = self.layout_gen.wrapping_add(1);
+				self.retain(collection);
+				self.last_visual_version = Some(collection.visual_version());
+			}
 			self.last_collection_version = Some(collection.version());
 		}
 
@@ -612,6 +636,7 @@ impl Compositor {
 			}
 			self.view.program.release_transient(&mut self.transient);
 		}
+		self.view.program.canvas.framerate = collection.canvas().framerate;
 		let framerate = self.view.program.canvas.framerate_value();
 		for thumb in self.thumbnails.values_mut() {
 			let period = u64::from((framerate / thumb.detail.rate.max(1)).max(1));
@@ -925,7 +950,14 @@ impl Compositor {
 					target.canvas = canvas;
 					target
 				}
-				_ => Target::sized(&self.device, &self.effects, canvas, size, "moq-scene thumbnail", &[]),
+				_ => Target::sized(
+					&self.device,
+					&self.effects,
+					canvas,
+					size,
+					"moq-scene thumbnail",
+					crate::scale::view_formats(&self.device),
+				),
 			};
 			thumb.target = Some(target.clone());
 			jobs.push((shows, target));
@@ -1573,7 +1605,6 @@ impl Draw<'_> {
 	/// Draw the latest picture of `name`, or what a scene source shows, `since`
 	/// the thumbnail was named. Nothing before its first picture.
 	fn source(&mut self, target: &Target, name: &str) {
-		let collection = self.collection;
 		let whole = Item::new(name, Rect::fill(&target.canvas));
 		let Some(picture) = self.shows(&whole) else {
 			return;
@@ -1581,8 +1612,8 @@ impl Draw<'_> {
 		let item = effect::Item {
 			picture: &picture,
 			rect: whole.rect,
-			crop: collection.crop(&whole),
-			filters: collection.filters(&whole).collect(),
+			crop: whole.crop,
+			filters: whole.filters.iter().collect(),
 			shape: whole.shape,
 		};
 		if let Some(prepared) = self.effects.prepare(self.frame, item) {
@@ -1593,7 +1624,6 @@ impl Draw<'_> {
 	/// `item` `since` its scene went on, ready to draw: `None`
 	/// while it shows nothing yet.
 	fn prepare(&mut self, item: &Item) -> Option<Prepared> {
-		let collection = self.collection;
 		let picture = &self.shows(item)?;
 		let source_gen = self
 			.layers
@@ -1618,11 +1648,11 @@ impl Draw<'_> {
 				old.item != key.item || old.layout_gen != key.layout_gen || old.source_gen == key.source_gen
 			});
 		}
-		let filters: Vec<&Filter> = collection.filters(item).collect();
+		let filters: Vec<&Filter> = item.filters.iter().collect();
 		let item = effect::Item {
 			picture,
 			rect: placement,
-			crop: collection.crop(item),
+			crop: item.crop,
 			filters,
 			shape: item.shape,
 		};
@@ -1837,6 +1867,42 @@ mod tests {
 		let crop = Crop::new(0.01, 0.0, 0.0, 0.0).unwrap();
 		let odd = cropped((1920, 1080), crop, 30);
 		assert_eq!((odd.width(), odd.height()), (1902, 1080));
+	}
+
+	/// Audio routing edits keep the visual cache and rendered frame revision.
+	#[tokio::test]
+	#[ignore = "needs a Vulkan device; run by just render-sw"]
+	async fn audio_only_edits_preserve_visual_cache() {
+		local(async {
+			let mut collection = collection();
+			collection.put_source(
+				"audio",
+				Source::Broadcast {
+					path: "audio".parse().unwrap(),
+				},
+			);
+			let mut studio = Studio::new(collection).await;
+			studio.off_air_scene("red");
+			studio.cut();
+			studio.render(Instant::now());
+
+			let generation = studio.compositor.generation();
+			let revision = studio.compositor.program_frame().revision();
+			let prepared = studio.compositor.prepared.len();
+			let rasters = studio.compositor.effects.raster_count();
+
+			let mut draft = studio.collection.draft("Route audio");
+			draft.set_audio("audio", Some(crate::Audio::default())).unwrap();
+			studio.collection.apply(&draft.finish().unwrap()).unwrap();
+			studio.compositor.retain(&studio.collection);
+			studio.render(Instant::now());
+
+			assert_eq!(studio.compositor.generation(), generation);
+			assert_eq!(studio.compositor.program_frame().revision(), revision);
+			assert_eq!(studio.compositor.prepared.len(), prepared);
+			assert_eq!(studio.compositor.effects.raster_count(), rasters);
+		})
+		.await;
 	}
 
 	/// Mix the bus sample-exact on the clock from `start`, as the program's
@@ -2450,7 +2516,7 @@ mod tests {
 			collection.put_source(
 				"red",
 				Source::Image {
-					path: "wide.png".into(),
+					path: "wide.png".parse().unwrap(),
 				},
 			);
 			let drivers = studio.sources.sync(&collection);
@@ -2577,7 +2643,7 @@ mod tests {
 			collection.put_source(
 				"halves",
 				Source::Image {
-					path: "halves.png".into(),
+					path: "halves.png".parse().unwrap(),
 				},
 			);
 			let fill = Rect::fill(&collection.canvas());
@@ -2762,7 +2828,7 @@ mod tests {
 			collection.put_source(
 				"logo",
 				Source::Image {
-					path: "logo.png".into(),
+					path: "logo.png".parse().unwrap(),
 				},
 			);
 			let row = |source: &str, y| {
@@ -2937,7 +3003,7 @@ mod tests {
 				Source::Text(crate::Text {
 					size: 8,
 					background: Some(crate::Rgba(background)),
-					..crate::Text::new("   ")
+					..crate::Text::new("   ").unwrap()
 				})
 			};
 			let mut collection = collection();
@@ -3368,7 +3434,9 @@ mod tests {
 			}
 			image.save(dir.path().join("halves.png")).unwrap();
 			let mut collection = collection();
-			let image = |path: &str| Source::Image { path: path.into() };
+			let image = |path: &str| Source::Image {
+				path: path.parse().unwrap(),
+			};
 			let mut draft = collection.draft("Set up test");
 			draft.set_source("halves", Some(image("halves.png"))).unwrap();
 			draft.set_source("missing", Some(image("missing.png"))).unwrap();

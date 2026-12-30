@@ -92,4 +92,3 @@ passes.
 ## Required
 
 - [live-controller-and-export-fixes](/quest/m0/live-controller-and-export-fixes.md) - settles `LiveController` `Session::Local`, `State::Connecting`, `GoLive`-during-`Ending`, and terminal error retention semantics modeled here
-- [scene-contract-and-invalidation-fixes](/quest/m0/scene-contract-and-invalidation-fixes.md) - fixes `Crop::then`, `Crop::covering`, `Item::resize`, and `Draft` invariant bugs verified by `proptest` here

@@ -13,7 +13,7 @@ impl Ear {
 
 	fn catch_up(&mut self, until: Instant) {
 		self.at = until;
-		self.mixer.advance_to(until - self.origin);
+		self.mixer.advance_to(until);
 		while let std::task::Poll::Ready(Some(block)) = self.reader.poll_read(&kio::Waiter::noop()) {
 			let channels = block.data.len() / block.frames();
 			self.heard.resize(block.position as usize, 0.0);

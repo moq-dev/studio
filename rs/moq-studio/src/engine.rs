@@ -2274,7 +2274,9 @@ impl Program {
 			!resized || self.live_controller.can_resize(),
 			"end the stream before changing the canvas"
 		);
-		self.render.compositor.fit(&next)?;
+		if resized {
+			self.render.compositor.fit(&next)?;
+		}
 		self.doc.collection = Arc::new(next);
 		self.render.compositor.retain(&self.doc.collection);
 		self.doc.dirty = true;

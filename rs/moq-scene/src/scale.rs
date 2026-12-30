@@ -42,6 +42,10 @@ pub struct FrameRef<'a> {
 
 impl<'a> FrameRef<'a> {
 	pub(crate) fn program(texture: &'a wgpu::Texture, revision: u64) -> Self {
+		Self::thumbnail(texture, revision)
+	}
+
+	pub(crate) fn thumbnail(texture: &'a wgpu::Texture, revision: u64) -> Self {
 		Self {
 			texture,
 			revision,
@@ -119,7 +123,7 @@ impl FrameTexture {
 	}
 
 	/// Borrow the latest snapshot.
-	pub fn as_ref(&self) -> FrameRef<'_> {
+	pub fn frame(&self) -> FrameRef<'_> {
 		FrameRef {
 			texture: &self.texture,
 			revision: self.revision,

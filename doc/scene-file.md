@@ -27,11 +27,13 @@ scenes. `draft.collection()?` returns an owned snapshot only when the current
 graph is valid. `draft.into_parts()?` returns the validated collection and
 its undoable edit together. A failed `apply` leaves the show unchanged.
 
-Cloning preserves the in-memory version. Edits and loads produce fresh
-versions, even when two shows have equal content. This stamp stays out of
-the file. `Compositor::render` uses it to invalidate cached frames and drop
-deleted scenes from program, off air, and active transitions. Call
-`Compositor::retain` if you need to query those selections before rendering.
+Cloning preserves the in-memory version. Visual edits produce fresh visual
+versions, while audio-only edits keep the visual version so cached frames and
+prepared effects remain usable. No-op edits preserve both stamps. These stamps
+stay out of the file. `Compositor::render` uses the visual stamp to invalidate
+cached frames and drop deleted scenes from program, off air, and active
+transitions. Call `Compositor::retain` if you need to query those selections
+before rendering.
 
 ## Running a collection in Rust
 
@@ -40,11 +42,11 @@ this `FrameRef` to `Scaler::scale`, `fit`, or `encode_into`. Use `texture()` for
 readback and `revision()` to track changes on that compositor. To hold a frame
 across renders, allocate a matching `FrameTexture`, record
 `snapshot.copy_from(&mut encoder, frame)?`, then submit the encoder before
-rendering again. Scale the saved frame with `scaler.scale(snapshot.as_ref())`.
+rendering again. Scale the saved frame with `scaler.scale(snapshot.frame())`.
 
 `source::AudioBus::new(config, start)?` returns a `(Mixer, AudioBus)` pair.
-Set `Context::audio` to that bus and advance the mixer by elapsed time since
-`start`. It uses the configured sample rate. Setup rejects zero rates and
+Set `Context::audio` to that bus and advance the mixer with the current absolute
+`Instant`. It uses the configured sample rate. Setup rejects zero rates and
 non-stereo layouts because source strips support stereo panning.
 For each driver returned by `Sources::sync` or `sync_routed`, schedule
 `driver.run()` or call `driver.fail(reason)`. Dropping a driver while its feed
