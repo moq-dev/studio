@@ -3,6 +3,9 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # Exercise every optional mixer codec.
 features := "moq-studio/openh264,moq-studio/vaapi,moq-studio/vulkan-video"
 
+# Lint workspace members as nextest compiles them, including the separate docs target.
+clippy := "RUSTC_WORKSPACE_WRAPPER=clippy-driver CLIPPY_ARGS=-Dwarnings"
+
 # The ignored tests each recipe runs, as nextest filters.
 # `sh/check-ignored-tests.sh` reads `<recipe>_filter` to find a test its recipe
 # misses, so each names its package, as the recipe's `-p` does.
@@ -19,16 +22,22 @@ default:
 check: check-other check-rust
 
 # Check dependency policy, repository tooling, quests, and the web app.
-check-other:
+check-other: _check-tooling _check-deny _check-js
+
+_check-deny:
+    cargo deny --locked check licenses bans sources
+
+_check-tooling:
     sh/check-moq-pin.sh
     sh/check-ignore-recipes.sh
-    cargo deny --locked check licenses bans sources
     quest check
     actionlint
     shellcheck sh/*.sh
     shfmt -d sh/*.sh
     taplo format --check
     nixfmt --check flake.nix
+
+_check-js:
     # Pages uses setup-bun on cache hits without Nix. Keep its pin in sync.
     bun --version | diff -u .bun-version -
     sh/install-js.sh
@@ -41,9 +50,13 @@ audit:
     cargo deny --locked check advisories
 
 # Lint with defaults. test-rust also lints with all mixer codecs.
-check-rust:
-    git ls-files -z ':(glob)rs/**/*.rs' | xargs -0 -r rustfmt --edition 2024 --config-path rs/.rustfmt.toml --check
+check-rust: _check-rustfmt _check-features
     cargo clippy --locked --workspace --all-targets -- -D warnings
+
+_check-rustfmt:
+    git ls-files -z ':(glob)rs/**/*.rs' | xargs -0 -r rustfmt --edition 2024 --config-path rs/.rustfmt.toml --check
+
+_check-features:
     # The studio as `cargo run -p moq-studio` builds it: alone, so the features
     # only its tests' dependencies turn on cannot hide one it needs.
     cargo check --locked -p moq-studio --features {{ features }}
@@ -55,9 +68,20 @@ check-rust:
 
 # Run the tests.
 [positional-arguments]
-test *args:
-    bun run test
+test *args: _test-js
     just test-rust "$@"
+
+_test-js:
+    bun run test
+
+_test-docs:
+    {{ clippy }} cargo nextest run --locked -p moq-scene --test docs
+
+# Quest runs the documentation examples separately on their own inputs.
+_test-rust-gate: _check-rustfmt (test-rust "-E" "not binary(=docs)") _check-ignored-tests
+
+_check-ignored-tests:
+    {{ clippy }} sh/check-ignored-tests.sh {{ features }}
 
 # Lint and run the Rust tests. Clippy lints the
 # workspace as it compiles the tests, so the full-feature build happens once
@@ -71,10 +95,10 @@ test *args:
 test-rust *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    export RUSTC_WORKSPACE_WRAPPER=clippy-driver CLIPPY_ARGS=-Dwarnings
+    export {{ clippy }}
     cargo check --locked --workspace --benches --features {{ features }}
     cargo nextest run --locked --workspace --features {{ features }} "$@"
-    (($#)) || sh/check-ignored-tests.sh {{ features }}
+    (($#)) || just _check-ignored-tests
 
 # Run the gate tasks affected by this checkout's diff. Pass `--all` for a full
 # run. A clean checkout on `main` keeps the old full-check behavior for callers
@@ -110,5 +134,5 @@ upgrade-moq rev="FETCH_HEAD":
 
 # Serve the web app locally (guest invites use /join/).
 join:
-    bun install --frozen-lockfile
+    sh/install-js.sh
     bun run --cwd js/studio dev

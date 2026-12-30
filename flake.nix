@@ -91,12 +91,6 @@
             PATH=$(printf '%s' "$PATH" | awk -v RS=: '!seen[$0]++ { printf "%s%s", sep, $0; sep = ":" }')
           '';
 
-          # wgpu and the encoder load these libraries at runtime.
-          runtimeLibs = lib.optionals isLinux [
-            pkgs.vulkan-loader
-            pkgs.libva
-          ];
-
           # The VA-API drivers the shell offers libva on a non-NixOS AMD or Intel
           # host, beside each other so libva picks the one for each render node:
           # Mesa's radeonsi encodes on AMD, and Intel's iHD on Intel, which Mesa
@@ -121,14 +115,16 @@
             else
               null;
 
-          linuxShellEnv = lib.optionalAttrs isLinux {
-            LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
-            MESA_LVP_ICD = "${lavapipeIcd}/lvp_icd.json";
-            # Without it, stdenv links every binary with an RPATH to
-            # `<checkout>/outputs/out/lib`, which never exists, so the same
-            # code built in two checkouts differs by its path.
-            NIX_NO_SELF_RPATH = "1";
-          };
+          linuxShellEnv =
+            extraLibs:
+            lib.optionalAttrs isLinux {
+              LD_LIBRARY_PATH = lib.makeLibraryPath ([ pkgs.vulkan-loader ] ++ extraLibs);
+              MESA_LVP_ICD = "${lavapipeIcd}/lvp_icd.json";
+              # Without it, stdenv links every binary with an RPATH to
+              # `<checkout>/outputs/out/lib`, which never exists, so the same
+              # code built in two checkouts differs by its path.
+              NIX_NO_SELF_RPATH = "1";
+            };
 
           studioShell = pkgs.mkShell {
             packages = with pkgs; [
@@ -187,18 +183,12 @@
                 fi
               '';
 
-            env = linuxShellEnv;
+            env = linuxShellEnv [ pkgs.libva ];
           };
         in
         {
           devShells = {
             default = studioShell;
-            join = pkgs.mkShellNoCC {
-              packages = [
-                pkgs.bun
-                pkgs.python3
-              ];
-            };
           }
           // lib.optionalAttrs isLinux {
             audit = pkgs.mkShellNoCC {
@@ -208,7 +198,7 @@
                 pkgs.just
               ];
             };
-            render = pkgs.mkShellNoCC {
+            render = pkgs.mkShell {
               packages = [
                 rust-minimal
                 pkgs.cargo-nextest
@@ -220,7 +210,7 @@
                 lavapipeIcd
               ];
               shellHook = mbxShellHook;
-              env = linuxShellEnv;
+              env = linuxShellEnv [ ];
             };
           };
 

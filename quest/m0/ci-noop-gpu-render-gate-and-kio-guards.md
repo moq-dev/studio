@@ -79,5 +79,4 @@ check licenses bans sources` all pass cleanly.
 
 ## Related
 
-- [ci-shell-and-path-filter-fixes](/quest/m0/ci-shell-and-path-filter-fixes.md) - also edits `quest.toml`, `justfile`, and `flake.nix`
 - [audio-starvation-and-room-flake](/quest/m0/audio-starvation-and-room-flake.md) - also touches `api/test/room.rs` and `engine.rs`
