@@ -56,6 +56,17 @@ State snapshots include each destination's `id`, `name`, `kind`, `enabled`,
 `"retrying"`, or `"failed"`), and a redacted `error`. `url` is included for
 RTMP/RTMPS (app path only, no stream key) and omitted for WHIP.
 
+If the program keeps advancing while a destination stops taking media, the
+mixer reconnects it. Stall detection follows the best enabled video rendition
+selected for that destination, or audio when no selected video is enabled.
+
+An ingest can refuse a reconnect while it still holds the previous session.
+To recognize these endpoints across restarts of a destination, each egress
+keeps up to 32 keyed fingerprints in memory. It evicts the endpoint whose
+last recorded success was longest ago.
+Once evicted, a re-added endpoint that immediately refuses the stream is
+treated as a first-time refusal. This history holds no stream keys or URLs.
+
 Credentials are stored in `<scene>.destinations.toml` beside the scene file
 (`show.destinations.toml` if `--scene` is omitted), or at `--destinations FILE`.
 The mixer writes the file atomically with mode `0600` on Unix and refuses any

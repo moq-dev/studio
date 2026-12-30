@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::collections::VecDeque;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
@@ -19,15 +20,42 @@ pub struct Egress {
 	pub(crate) dialer: Dialer,
 	pub(crate) origin: origin::Consumer,
 	pub(crate) follow: Arc<Follow>,
-	pub(crate) proven: Proven,
+	pub(crate) proven: Arc<Proven>,
 	/// One consumer per driver, held through its final hang-up.
 	pub(crate) drivers: kio::Producer<()>,
 }
 
-/// The endpoints that took the broadcast's media, which proves their addresses and keys. Kept
-/// after their destinations are gone, since a server may still hold a session that ended and
-/// refuse the next.
-pub(crate) type Proven = Arc<Mutex<HashSet<Endpoint>>>;
+/// Remember a full rotation of the largest fan-out in benches/egress.rs (16 destinations)
+/// alongside its replacements. This only affects retries after removing and re-adding a target.
+const PROVEN_CAPACITY: usize = 2 * 16;
+
+/// An ingest may still hold a previous session and refuse a reconnect. Keep only per-egress
+/// keyed fingerprints of endpoints that took media, never their keys or URLs.
+#[derive(Default)]
+pub(crate) struct Proven {
+	key: RandomState,
+	recent: Mutex<VecDeque<u64>>,
+}
+
+impl Proven {
+	pub(crate) fn check(&self, endpoint: &Endpoint, took_media: bool) -> bool {
+		let fingerprint = self.key.hash_one(endpoint);
+		let mut recent = self.recent.lock().unwrap();
+		if !took_media {
+			return recent.contains(&fingerprint);
+		}
+		// A fresh success can leave a new session behind. A refusal alone cannot.
+		recent.retain(|old| *old != fingerprint);
+		if recent.len() == PROVEN_CAPACITY {
+			recent.pop_front();
+		}
+		recent.push_back(fingerprint);
+		true
+	}
+}
+
+#[cfg(test)]
+mod test;
 
 impl Egress {
 	/// Send `broadcast`, as `origin` resolved it, to destinations dialed by `dialer`.
@@ -56,7 +84,7 @@ impl Egress {
 				listing,
 				task: task.abort_handle(),
 			}),
-			proven: Proven::default(),
+			proven: Arc::default(),
 			drivers: kio::Producer::new(()),
 		})
 	}
@@ -64,7 +92,8 @@ impl Egress {
 	/// Start sending to `target`, until the broadcast ends or the returned handle drops.
 	///
 	/// An endpoint may be added again as soon as its last handle dropped, such as to take other
-	/// renditions. A server that still holds the last session and refuses this one is dialed again.
+	/// renditions. Recently successful endpoints are retried on refusal in case the server
+	/// still holds the last session.
 	pub fn add(&self, target: Target) -> Destination {
 		Destination::spawn(self, target)
 	}

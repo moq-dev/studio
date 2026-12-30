@@ -170,7 +170,8 @@ curl -X POST \
 Direct RTMP, RTMPS, and WHIP destinations and local fragmented MP4 recording
 all read the mixer's local program broadcast, so they work with or without
 `--relay`. Matching video settings share one encoder, and secrets stay in the
-private destinations file. See [Egress and recording](doc/egress-and-recording.md).
+private destinations file. Stall detection follows the selected tracks when
+the program changes. See [Egress and recording](doc/egress-and-recording.md).
 
 ## Checks
 

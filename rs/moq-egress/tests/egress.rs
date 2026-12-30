@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use moq_egress::{Backoff, Config, Destination, Dialer, Egress, Endpoint, State, Target};
+use moq_mux::catalog::{self, CatalogFormat, Stream, hang::Catalog};
 use moq_mux::select;
 use moq_net::{Path, broadcast, origin};
 use moq_rtmp::{MessageKind, Published, Request, Server};
@@ -228,7 +229,9 @@ async fn a_destination_takes_only_what_it_names() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_key_is_final() {
 	let stage = Stage::new();
-	let egress = stage.egress(config()).await;
+	let (origin, _route, counts) = tap(stage.broadcast().await);
+	let broadcast = within(origin.consume().request("live/tap", None)).await.unwrap();
+	let egress = Egress::new(&Dialer::new(config()).unwrap(), origin.consume(), broadcast).unwrap();
 	let (mut server, target) = server("sekrit").await;
 	let destination = egress.add(target);
 	publish(&mut server)
@@ -244,6 +247,11 @@ async fn a_refused_key_is_final() {
 	assert!(!error.contains("sekrit"), "{error}");
 	let again = kio::clock::timeout(Duration::from_secs(1), server.accept()).await;
 	assert!(again.is_err(), "it dialed again");
+	assert_eq!(
+		counts.lock().unwrap().len(),
+		1,
+		"only the catalog may be requested before acceptance"
+	);
 }
 
 /// Some servers answer a bad key by hanging up rather than saying so.
@@ -472,25 +480,46 @@ async fn a_stalled_server_is_redialed() {
 	assert!(!reading.is_finished());
 }
 
-/// A rendition's name need not be its track's, and an endpoint that stops reading one is still
-/// found out.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stall_shows_on_a_renamed_track() {
-	use moq_mux::catalog::{self, CatalogFormat, Stream};
-
-	let stage = Stage::playing(HEAVY);
-	let source = moq_mux::Source::new(stage.origin.consume(), stage.broadcast().await);
+/// A catalog that names another broadcast's video under a different rendition name.
+async fn alias_video(stage: &Stage, name: &str) -> Catalog {
+	let origin = stage.origin.consume();
+	let broadcast = within(origin.request(format!("live/{name}"), None)).await.unwrap();
+	let source = moq_mux::Source::new(origin, broadcast);
 	let mut catalogs = source.catalog::<()>(CatalogFormat::Hang).await.unwrap();
 	let mut listed = within(catalogs.next()).await.unwrap().expect("a catalog").value;
-	let elsewhere = moq_net::path::Relative::new("./cam").unwrap();
+	let elsewhere = moq_net::path::Relative::new(&format!("./{name}")).unwrap();
 	let video = std::mem::take(&mut listed.video.renditions);
 	for (track, mut config) in video {
-		config.track = Some(track);
+		config.track.get_or_insert(track);
 		config.broadcast = Some(elsewhere.clone());
 		listed.video.renditions.insert("renamed".into(), config);
 	}
 	listed.audio.renditions.clear();
+	listed
+}
 
+/// A rendition's name need not be its track's, and an endpoint that stops reading one is still
+/// found out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stall_shows_on_a_renamed_track() {
+	let stage = Stage::playing(HEAVY);
+	let listed = alias_video(&stage, "cam").await;
+	stall_on_alias(&stage, listed, None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stall_follows_a_replacement_video_track() {
+	let stage = Stage::playing(HEAVY);
+	// The first track stays open but never advances again. Only the replacement
+	// can prove the broadcast is still moving once the socket fills.
+	let mut still = Show::open(&stage.origin, "live/still", HD);
+	still.advance(Duration::from_millis(1));
+	let initial = alias_video(&stage, "still").await;
+	let replacement = alias_video(&stage, "cam").await;
+	stall_on_alias(&stage, initial, Some(replacement)).await;
+}
+
+async fn stall_on_alias(stage: &Stage, listed: Catalog, replacement: Option<Catalog>) {
 	// A broadcast of no media, that lists the other's.
 	let route = stage
 		.origin
@@ -513,7 +542,13 @@ async fn a_stall_shows_on_a_renamed_track() {
 			.with_renditions(select::Broadcast::default().video(Default::default()))
 			.unwrap(),
 	);
-	let _held = accept(&mut stuck).await;
+	let mut held = accept(&mut stuck).await;
+	if let Some(replacement) = replacement {
+		let header = within(held.next()).await.unwrap().expect("initial video");
+		assert!(header.is_sequence_header());
+		until(&mut destination, |state| *state == State::Live).await;
+		alias.mutate(|catalog| *catalog = replacement, None).unwrap();
+	}
 	let state = until(&mut destination, |state| matches!(state, State::Retrying { .. })).await;
 	assert!(format!("{state:?}").contains("stopped taking"), "{state:?}");
 }
@@ -533,8 +568,6 @@ async fn whip() -> (origin::Producer, String) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_whip_endpoint_takes_the_stream() {
-	use moq_mux::catalog::{CatalogFormat, Stream};
-
 	let stage = Stage::new();
 	let egress = stage.egress(config()).await;
 	let (origin, url) = whip().await;

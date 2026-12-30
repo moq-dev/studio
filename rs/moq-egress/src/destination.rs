@@ -4,7 +4,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use moq_mux::{Source, catalog, catalog::hang::Catalog, select};
-use moq_net::{broadcast, origin, stats, track};
+use moq_net::{broadcast, meta, origin, stats};
 
 use crate::dialer::Failure;
 use crate::egress::{Egress, Follow, Proven, Update};
@@ -42,6 +42,10 @@ impl Target {
 	}
 
 	/// Send only what `renditions` selects.
+	///
+	/// Stall detection observes metadata for the highest ranked selected video (otherwise
+	/// audio). When encoders run on demand, select one compatible rendition per kind so
+	/// protocol negotiation cannot choose a different track and activate both encoders.
 	pub fn with_renditions(mut self, renditions: select::Broadcast) -> crate::Result<Self> {
 		if !renditions.has_video() && !renditions.has_audio() {
 			return Err(crate::Error::Config("target must select video or audio renditions"));
@@ -212,7 +216,7 @@ struct Driver {
 	/// The same origin, uncounted.
 	origin: origin::Consumer,
 	follow: Arc<Follow>,
-	proven: Proven,
+	proven: Arc<Proven>,
 	target: Target,
 	registry: stats::Registry,
 	/// Read by the [`Destination`] alone, so it has no consumer once that drops.
@@ -271,13 +275,10 @@ impl Driver {
 		}
 	}
 
-	/// Whether the endpoint ever took the broadcast's media, for this destination or one before it.
+	/// Did this destination take media, or do we remember a previous one that did?
 	fn is_proven(&self) -> bool {
-		let mut proven = self.proven.lock().unwrap();
-		if taken(&self.registry).frames > 0 {
-			proven.insert(self.target.endpoint.clone());
-		}
-		proven.contains(&self.target.endpoint)
+		self.proven
+			.check(&self.target.endpoint, taken(&self.registry).frames > 0)
 	}
 
 	/// Dial until the broadcast ends or the endpoint refuses it, returning which.
@@ -376,15 +377,14 @@ impl Driver {
 	///
 	/// `before` is how many frames were taken before it.
 	async fn session(&mut self, before: u64) -> Result<(), Failure> {
-		let (view, mut media) = match &self.view {
-			Some(view) => (
-				view.broadcast.consume(),
-				media(&self.origin, &view.catalog.snapshot()).await,
-			),
-			None => return Err(Failure::Lost("the broadcast lists nothing to send".into())),
+		let Some(view) = &self.view else {
+			return Err(Failure::Lost("the broadcast lists nothing to send".into()));
 		};
+		let origin = self.origin.clone();
+		let mut lookup = None;
+		let mut monitor = None;
 		let (dialer, endpoint) = (self.dialer.clone(), self.target.endpoint.clone());
-		let source = Source::new(self.reader.clone(), view);
+		let source = Source::new(self.reader.clone(), view.broadcast.consume());
 		self.publish = Some(Box::pin(async move { dialer.publish(&endpoint, source).await }));
 
 		let mut tick = kio::clock::interval(SAMPLE);
@@ -392,31 +392,51 @@ impl Driver {
 		let mut frames = before;
 		// When the endpoint last took a frame. The broadcast moving is judged from then on.
 		let mut progress = kio::clock::now();
-		moved(&mut media);
 		loop {
-			tokio::select! {
+			let resolve = tokio::select! {
 				biased;
 				result = self.publish.as_mut().expect("opened above") => return result,
+				// Discovery can wait on a remote route. Keep polling the publisher and
+				// allow a newer catalog to supersede a pending lookup.
+				next = async { lookup.as_mut()?.await }, if lookup.is_some() => {
+					lookup = None;
+					if refresh(&mut monitor, next) {
+						// Give a replacement a full stall window to start delivering.
+						progress = kio::clock::now();
+					}
+					continue;
+				}
 				_ = tick.tick() => {
 					let now = taken(&self.registry).frames;
 					if now > frames {
 						frames = now;
 						progress = kio::clock::now();
-						moved(&mut media);
+						moved(&mut monitor);
 						self.set(State::Live);
-					} else if progress.elapsed() >= self.dialer.stall && moved(&mut media) {
+					} else if lookup.is_none() && progress.elapsed() >= self.dialer.stall && moved(&mut monitor) {
 						return Err(Failure::Lost("the server stopped taking the stream".into()));
 					}
+					// A failed lookup or ended track can recover without another catalog.
+					monitor.is_none() && lookup.is_none()
 				}
 				update = self.follow.next(&mut self.seen), if !ended => match update {
-					Update::Catalog(catalog) => self.list(*catalog),
+					Update::Catalog(catalog) => {
+						self.list(*catalog);
+						true
+					}
 					Update::Ended => {
 						ended = true;
 						if let Some(Err(err)) = self.view.as_mut().map(|view| view.catalog.finish()) {
 							tracing::error!(endpoint = %self.target.endpoint, %err, "cannot end a destination's catalog");
 						}
+						continue;
 					}
 				},
+			};
+			// Metadata is real demand. Never start an encoder for a dial or a refusal.
+			if resolve && frames > before {
+				let view = self.view.as_ref().expect("opened above");
+				lookup = Some(Box::pin(media(&origin, view.catalog.snapshot())));
 			}
 		}
 	}
@@ -455,20 +475,47 @@ impl View {
 	}
 }
 
-/// A track of `origin` that `catalog` lists, to tell whether the broadcast is moving. Never
-/// subscribed.
-async fn media(origin: &origin::Consumer, catalog: &Catalog) -> Option<track::Consumer> {
+/// Observe frame headers independently of the exporter. A socket blocked on a write
+/// may never subscribe to a replacement, leaving a passive track handle with no progress.
+async fn media(origin: &origin::Consumer, catalog: Catalog) -> Option<meta::Ordered> {
 	let video =
 		(catalog.video.enabled()).map(|(name, config)| (config.track.as_ref().unwrap_or(name), &config.broadcast));
 	let audio =
 		(catalog.audio.enabled()).map(|(name, config)| (config.track.as_ref().unwrap_or(name), &config.broadcast));
 	let (track, broadcast) = video.chain(audio).next()?;
 	let path = moq_net::Path::empty().try_resolve(broadcast.as_ref()?)?;
-	origin.request(path, None).await.ok()?.track(track).ok()
+	let broadcast = origin.request(path, None).await.ok()?;
+	let metadata = broadcast.meta(track).ok()?.unmetered();
+	Some(metadata.subscribe(None).await.ok()?.ordered())
+}
+
+/// Ignore what a replacement already held. An unrelated edit must not erase movement
+/// since the last sample, even when the catalog changes more often than we sample.
+fn refresh(monitor: &mut Option<meta::Ordered>, next: Option<meta::Ordered>) -> bool {
+	if let (Some(old), Some(new)) = (&monitor, &next)
+		&& old.name() == new.name()
+		&& old.broadcast().path == new.broadcast().path
+		&& old.broadcast().identity == new.broadcast().identity
+	{
+		return false;
+	}
+	*monitor = next;
+	moved(monitor);
+	monitor.is_some()
 }
 
 /// Whether `media` holds anything newer than when this was last asked.
-fn moved(media: &mut Option<track::Consumer>) -> bool {
-	let newest = media.as_mut().map(|media| media.poll_largest(&kio::Waiter::noop()));
-	matches!(newest, Some(Poll::Ready(Some(_))))
+fn moved(media: &mut Option<meta::Ordered>) -> bool {
+	let Some(track) = media else { return false };
+	match track.poll_largest(&kio::Waiter::noop()) {
+		Poll::Ready(Some(_)) => true,
+		Poll::Pending => false,
+		Poll::Ready(None) => {
+			*media = None;
+			false
+		}
+	}
 }
+
+#[cfg(test)]
+mod test;
