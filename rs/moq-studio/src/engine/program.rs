@@ -247,7 +247,6 @@ pub(super) struct Program {
 	pub(super) stop_flag: Arc<AtomicBool>,
 	pub(super) events: mpsc::UnboundedReceiver<ProgramEvent>,
 	pub(super) event_sender: mpsc::UnboundedSender<ProgramEvent>,
-	pub(super) pending_go_live: bool,
 	pub(super) preview_dirty: bool,
 	pub(super) preview_generation: u64,
 	pub(super) preview_inflight: bool,
@@ -575,7 +574,6 @@ impl Program {
 			stop_flag,
 			events,
 			event_sender,
-			pending_go_live: false,
 			preview_dirty: true,
 			preview_generation: 0,
 			preview_inflight: false,
@@ -743,12 +741,10 @@ impl Program {
 	pub(super) fn start_live(&mut self) -> anyhow::Result<CommandResult> {
 		self.ensure_audio()?;
 		self.handles.outputs.clear_errors();
-		if self.live_controller.state() == LiveState::Ending {
-			self.pending_go_live = true;
-			return Ok(CommandResult::Snapshot(self.snapshot()));
-		}
 		self.transition(live::Input::GoLive);
-		self.publish_ops();
+		if self.live_controller.state() != LiveState::Ending {
+			self.publish_ops();
+		}
 		Ok(CommandResult::Snapshot(self.snapshot()))
 	}
 
@@ -840,11 +836,10 @@ impl Program {
 				drop(finished);
 				self.transition(live::Input::Ended);
 				self.publish_ops();
-				if self.pending_go_live {
-					self.pending_go_live = false;
-					if let Err(error) = self.start_live() {
-						tracing::error!(%error, "queued Go Live failed after End Stream");
-					}
+				if self.live_controller.take_pending_go_live()
+					&& let Err(error) = self.start_live()
+				{
+					tracing::error!(%error, "queued Go Live failed after End Stream");
 				}
 				self.publish_ops();
 			}
@@ -1074,13 +1069,12 @@ impl Program {
 
 	pub(super) fn end_live(&mut self) -> anyhow::Result<CommandResult> {
 		self.observe_demand();
-		if self.live_controller.state() == LiveState::Ending {
-			self.pending_go_live = false;
+		let already_ending = self.live_controller.state() == LiveState::Ending;
+		self.transition(live::Input::EndStream);
+		if already_ending {
 			return Ok(CommandResult::Snapshot(self.snapshot()));
 		}
-		self.transition(live::Input::EndStream);
 		self.handles.outputs.clear_errors();
-		self.pending_go_live = false;
 		let keep_video = self.handles.recorder.active() || self.handles.publication_demand.wanted();
 		let opener = (!keep_video).then(|| self.handles.video_open.take()).flatten();
 		if opener.is_some() {
@@ -1369,7 +1363,6 @@ impl Program {
 				self.publish_ops();
 			}
 			Command::Shutdown => {
-				self.pending_go_live = false;
 				self.transition(live::Input::Shutdown);
 				self.publish();
 			}

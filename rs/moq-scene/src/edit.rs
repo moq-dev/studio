@@ -17,6 +17,8 @@ use crate::collection::{
 use crate::text::Text;
 
 mod project;
+#[cfg(test)]
+mod property;
 
 /// One part of a collection, before and after an edit.
 ///

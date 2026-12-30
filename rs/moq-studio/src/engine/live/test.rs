@@ -1,5 +1,3 @@
-use std::collections::{HashSet, VecDeque};
-
 use super::{Action::*, Input::*, *};
 
 fn outputs(configured: bool, viable: bool, live: bool) -> Input {
@@ -246,6 +244,8 @@ fn go_live_during_end_stream_is_queued_until_drained() {
 	assert_eq!(live.transition(EndStream), [StopOutputs]);
 	assert_eq!(live.transition(GoLive), []);
 	assert_eq!(live.transition(Ended), []);
+	assert!(live.take_pending_go_live());
+	assert!(!live.take_pending_go_live());
 	assert_eq!(live.transition(GoLive), [SyncOutputs]);
 }
 
@@ -353,78 +353,4 @@ fn canvas_change_restarts_a_preview_encoder_while_opening() {
 	assert_eq!(live.transition(CanvasChanged), [OpenVideo]);
 	assert!(live.can_resize());
 	assert!(live.transition(VideoOpened).is_empty());
-}
-
-/// Explore the finite controller graph to a fixed point. Error text does not
-/// affect transitions, so a single representative string per failure suffices.
-#[test]
-fn every_reachable_transition_respects_resource_ownership() {
-	let mut queue = VecDeque::from([LiveController::new(false), LiveController::new(true)]);
-	let mut seen = HashSet::new();
-	while let Some(before) = queue.pop_front() {
-		if !seen.insert(before.clone()) {
-			continue;
-		}
-		for input in [
-			GoLive,
-			EndStream,
-			Ended,
-			StartRecording,
-			StopRecording,
-			RecordingFinished,
-			RelayConnected,
-			RelayDisconnected,
-			RelayClosed,
-			RelayFailed("dial".into()),
-			VideoOpened,
-			VideoFailed("video".into()),
-			AudioFailed("audio".into()),
-			DemandChanged(false),
-			DemandChanged(true),
-			DestinationsEdited,
-			outputs(false, false, false),
-			outputs(true, true, true),
-			CanvasChanged,
-			Shutdown,
-			Drained,
-		] {
-			let mut after = before.clone();
-			let actions = after.transition(input.clone());
-			if before.shutting_down() {
-				assert!(actions.is_empty());
-				assert!(after.shutting_down());
-			}
-			if actions.contains(&OpenVideo) {
-				assert!(
-					actions.contains(&StopVideo)
-						|| !matches!(before.video, Video::Open | Video::Opening)
-						|| matches!(input, CanvasChanged)
-				);
-				assert_eq!(after.video, Video::Opening);
-				assert!(after.audio_error.is_none());
-			}
-			if actions.contains(&StopVideo) {
-				assert!(
-					before.video == Video::Open || (before.video == Video::Opening && matches!(input, VideoOpened))
-				);
-			}
-			if actions.contains(&AbortRelay) || actions.contains(&CloseRelay) {
-				assert!(matches!(before.session, Session::Connected | Session::Disconnected));
-				assert!(actions.contains(&ResetAllocator));
-			}
-			if actions.contains(&CancelRelayDial) {
-				assert_eq!(before.session, Session::Dialing);
-			}
-			if actions.contains(&RetryRelay) {
-				assert!(before.sending && before.relay_configured);
-			}
-			if after.state() == LiveState::Live {
-				assert!(after.sending || after.video == Video::Open);
-			}
-			if after.audio_error.is_some() {
-				assert!(!after.recording && !after.sending && after.video != Video::Open);
-			}
-			queue.push_back(after);
-		}
-	}
 }

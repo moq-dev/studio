@@ -614,3 +614,6 @@ impl Video {
 		}
 	}
 }
+
+#[cfg(test)]
+mod test;

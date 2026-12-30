@@ -119,8 +119,8 @@ use `PATCH` and `DELETE` on `/api/v1/items/{id}`. Only creation needs a layer.
 | `POST /api/v1/undo` | Undo the latest edit |
 | `POST /api/v1/redo` | Redo an edit |
 | `POST /api/v1/panic` | Mute broadcast sources, hide always-on-top layers, and cut program to blank |
-| `POST /api/v1/live/start` | Start relay publication (if configured) and enabled destinations |
-| `POST /api/v1/live/stop` | Stop live outputs |
+| `POST /api/v1/live/start` | Start relay publication (if configured) and enabled destinations. While ending, queue one restart until the previous session drains |
+| `POST /api/v1/live/stop` | Stop live outputs and cancel a queued restart |
 
 ### Guests
 
@@ -228,7 +228,9 @@ all snapshot fields (`version`, `revision`, `collection`, `program_scene`,
 `revision` advances for durable show edits. `ops_revision` advances independently
 for guest presence, destinations, and recording status. `health` reports `frame_time_us`, `gpu_copies`, `encoder_load` (encoded video
 frames per second), and optional `render_error`. Credentials and tokens are
-redacted from returned URLs and error strings.
+redacted from returned URLs and error strings. Diagnostics mask the entire
+word containing an RTMP(S) URL, a bearer credential, or a secret query
+parameter, including when the marker is percent-encoded.
 
 ### WebSocket commands
 

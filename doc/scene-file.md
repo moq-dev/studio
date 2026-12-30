@@ -68,8 +68,9 @@ the caller's Tokio runtime, which must stay active until the engine stops.
 
 Colors use `#rrggbb` or `#rrggbbaa` (straight-alpha sRGB). Image and media paths
 are relative asset names. They may contain nested directories and `./`, but
-must not be absolute, contain `..`, or include control characters. At runtime
-they resolve under `--media-dir`, which defaults to the scene file's directory.
+must not be absolute or contain `..` segments, URL schemes (`://`), Windows
+drive prefixes, or control characters. At runtime they resolve under
+`--media-dir`, which defaults to the scene file's directory.
 
 ## Sources
 

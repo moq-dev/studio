@@ -13,10 +13,10 @@ multi-guest shows end-to-end.
 
 - GPU export pipeline optimization in `moq-studio` (`perf/`; direct planar
   compositing in `moq-scene` is complete).
-- Heavy verification suites (`klaw-models-and-property-proofs.md`,
-  `browser-smoke-deploy-gate.md`) split out of `m0` on 2026-12-30 so `m0`
-  ships cleanly without blocking on 5-way `Required` chains or Nix Chromium
-  infrastructure.
+- Heavy verification suites (`browser-smoke-deploy-gate.md`) remain split out
+  of `m0` on 2026-12-30 so `m0` ships cleanly without blocking on 5-way
+  `Required` chains or Nix Chromium infrastructure. The klaw and proptest
+  suite landed in PR #634.
 
 Desktop-only `m1` work (Apple signing renewal, macOS virtual camera bring-up,
 and zero-copy virtual camera sinks) was retired on 2026-12-27 with the

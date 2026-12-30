@@ -4,6 +4,8 @@
 use super::LiveState;
 
 #[cfg(test)]
+mod model;
+#[cfg(test)]
 mod test;
 
 #[derive(Clone, Debug)]
@@ -75,6 +77,7 @@ enum Video {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct LiveController {
 	relay_configured: bool,
+	pending_go_live: bool,
 	session: Session,
 	video: Video,
 	recording: bool,
@@ -91,6 +94,7 @@ impl LiveController {
 	pub fn new(relay_configured: bool) -> Self {
 		Self {
 			relay_configured,
+			pending_go_live: false,
 			session: Session::Off,
 			video: Video::Closed,
 			recording: false,
@@ -100,6 +104,11 @@ impl LiveController {
 			audio_error: None,
 			output_live: false,
 		}
+	}
+
+	/// The actor rechecks audio before starting the queued session.
+	pub fn take_pending_go_live(&mut self) -> bool {
+		std::mem::take(&mut self.pending_go_live)
 	}
 
 	pub fn state(&self) -> LiveState {
@@ -192,12 +201,17 @@ impl LiveController {
 		if self.shutting_down() {
 			if matches!(input, Drained) {
 				self.session = Session::Stopped;
+				self.video = Video::Closed;
 			}
 			return actions;
 		}
 
 		match input {
-			GoLive if self.session != Session::Ending => {
+			GoLive | EndStream if self.session == Session::Ending => {
+				self.pending_go_live = matches!(input, GoLive);
+				return actions;
+			}
+			GoLive => {
 				// The actor has successfully (re)opened audio before committing Go Live.
 				self.audio_error = None;
 				self.output_live = false;
@@ -252,6 +266,7 @@ impl LiveController {
 				}
 			}
 			EndStream | Shutdown => {
+				self.pending_go_live = false;
 				self.sending = false;
 				self.output_live = false;
 				actions.push(StopOutputs);
@@ -334,7 +349,11 @@ impl LiveController {
 					}
 					_ => unreachable!(),
 				}
-				self.session = if self.sending { Session::Direct } else { Session::Off };
+				// Encoder errors do not complete the actor's drain. A restart
+				// must still wait for Ended to release the previous session.
+				if self.session != Session::Ending {
+					self.session = if self.sending { Session::Direct } else { Session::Off };
+				}
 			}
 			DemandChanged(wanted) => {
 				if wanted && !self.demand {

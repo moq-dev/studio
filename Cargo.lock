@@ -461,6 +461,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "core_detect"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
+
+[[package]]
 name = "core_maths"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1859,6 +1865,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "klaw"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df65f3de13a13b90fd07a8e999071b65a1ad247412b54d05b9c06bec9d41a460"
+dependencies = [
+ "hashbrown 0.17.2",
+]
+
+[[package]]
 name = "kodecs-h264"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2270,6 +2285,7 @@ dependencies = [
  "bytes",
  "hang",
  "kio",
+ "klaw",
  "kuic-sock",
  "moq-mux",
  "moq-net",
@@ -2446,6 +2462,7 @@ dependencies = [
  "moq-mux",
  "moq-net",
  "moq-video",
+ "proptest",
  "serde",
  "serde_with",
  "tempfile",
@@ -2488,6 +2505,7 @@ dependencies = [
  "hyper-util",
  "jpeg-encoder",
  "kio",
+ "klaw",
  "kuic-sock",
  "moq-audio",
  "moq-auth",
@@ -2502,6 +2520,7 @@ dependencies = [
  "moq-video",
  "moq-webrtc",
  "mp4-atom",
+ "proptest",
  "qmux",
  "rand 0.10.5",
  "serde",
@@ -3331,6 +3350,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "proptest"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8530004ccb15eae51c7e40009fbe317f341f804db54dc033eec1c50be28cfa0"
+dependencies = [
+ "bitflags 2.13.2",
+ "chacha20",
+ "core_detect",
+ "num-traits",
+ "rand 0.10.5",
+ "rand_xorshift",
+ "regex-syntax",
+ "unarray",
+]
+
+[[package]]
 name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3442,6 +3477,15 @@ name = "rand_pcg"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eb95882a1e14462c69aea9984bb261293ccfe6022ef8de0eda18bd5afb0052df"
+dependencies = [
+ "rand_core 0.10.1",
+]
+
+[[package]]
+name = "rand_xorshift"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60aa6af80be32871323012e02e6e65f8a7cc7890931ae421d217ad8fe0df2ccf"
 dependencies = [
  "rand_core 0.10.1",
 ]
@@ -4938,6 +4982,12 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "unarray"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
 
 [[package]]
 name = "unicode-ident"

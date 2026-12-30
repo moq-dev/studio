@@ -1344,33 +1344,60 @@ fn status_name(status: &moq_scene::source::Status) -> (&'static str, Option<Stri
 }
 
 pub(crate) fn redact_text(value: &str) -> String {
-	let mut output = value.to_owned();
-	for marker in [
-		"token=",
-		"jwt=",
-		"secret=",
-		"key=",
-		"sig=",
-		"password=",
-		"publish_token=",
-		"preview_token=",
-	] {
-		while let Some(start) = output.to_ascii_lowercase().find(marker) {
-			let value_start = start + marker.len();
-			let value_end = output[value_start..]
-				.find(|character: char| character.is_ascii_whitespace() || matches!(character, '&' | '"' | '\''))
-				.map_or(output.len(), |offset| value_start + offset);
-			output.replace_range(start..value_end, "[redacted]");
+	// Classify a whole word before replacing it. Decoding the output itself
+	// could expose the tail of a credential containing %20 or %26, or emit
+	// control characters. Keep harmless diagnostics byte-for-byte intact.
+	let mut output = String::with_capacity(value.len());
+	let mut bearer = false;
+	for part in value.split_inclusive(char::is_whitespace) {
+		let word = part.trim_end();
+		if !word.is_empty() {
+			let normalized = decode_marker(word);
+			let trimmed = normalized.trim_end_matches([' ', '\t', '+']);
+			let scheme = trimmed.ends_with("bearer") || (bearer && trimmed.is_empty());
+			let sensitive = [
+				"bearer ",
+				"bearer+",
+				"bearer\t",
+				"rtmp://",
+				"rtmps://",
+				"token=",
+				"jwt=",
+				"secret=",
+				"key=",
+				"sig=",
+				"signature=",
+				"password=",
+			]
+			.iter()
+			.any(|marker| normalized.contains(marker));
+			if bearer || scheme || sensitive {
+				output.push_str("[redacted]");
+			} else {
+				output.push_str(word);
+			}
+			bearer = scheme;
 		}
-	}
-	while let Some(start) = output.to_ascii_lowercase().find("bearer ") {
-		let value_start = start + "Bearer ".len();
-		let value_end = output[value_start..]
-			.find(char::is_whitespace)
-			.map_or(output.len(), |offset| value_start + offset);
-		output.replace_range(start..value_end, "[redacted]");
+		output.push_str(&part[word.len()..]);
 	}
 	output
+}
+
+// Fold escapes as they complete, including an escaped '%' in a nested URL.
+// Each reduction consumes two bytes, keeping the scan linear.
+fn decode_marker(word: &str) -> String {
+	let mut decoded = Vec::with_capacity(word.len());
+	for byte in word.bytes() {
+		decoded.push(byte);
+		while let [.., b'%', high, low] = decoded.as_slice()
+			&& let (Some(high), Some(low)) = (char::from(*high).to_digit(16), char::from(*low).to_digit(16))
+		{
+			decoded.truncate(decoded.len() - 3);
+			decoded.push((high * 16 + low) as u8);
+		}
+	}
+	decoded.make_ascii_lowercase();
+	String::from_utf8_lossy(&decoded).into_owned()
 }
 
 fn validate_cors_origin(origin: Option<&str>) -> anyhow::Result<()> {

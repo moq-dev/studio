@@ -40,20 +40,21 @@ impl AssetPath {
 		}
 		// On Unix, Windows prefixes are normal path components. Reject them
 		// explicitly so the same scene has the same meaning on every host.
-		if text.contains('\\')
-			|| text
-				.as_bytes()
-				.get(1)
-				.is_some_and(|colon| *colon == b':' && text.as_bytes()[0].is_ascii_alphabetic())
-		{
-			return Err("asset path must be relative".into());
+		if text.contains('\\') || text.contains("://") {
+			return Err("asset path must be relative and have no URL scheme".into());
 		}
 
 		let mut normalized = PathBuf::new();
 		for component in path.components() {
 			match component {
 				Component::CurDir => {}
-				Component::Normal(part) => normalized.push(part),
+				Component::Normal(part) => {
+					let bytes = part.as_encoded_bytes();
+					if bytes.get(1) == Some(&b':') && bytes[0].is_ascii_alphabetic() {
+						return Err("asset path must be relative".into());
+					}
+					normalized.push(part);
+				}
 				Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
 					return Err("asset path must not escape its media root".into());
 				}

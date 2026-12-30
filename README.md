@@ -84,7 +84,7 @@ blank 1080p30 scene.
 | `--listen ADDR` | Control listener (default `127.0.0.1:8080`) |
 | `--api-token TOKEN` | Bearer token (or `MOQ_STUDIO_TOKEN`), 1–256 ASCII [HTTP token characters](doc/api.md#authentication-and-limits) |
 | `--web-dir DIR` | Serve the producer UI (`/`) and guest page (`/join/`) from `DIR` |
-| `--media-dir DIR` | Root for local `image` and `media` sources (defaults to the scene directory; local files are disabled without a scene or this flag) |
+| `--media-dir DIR` | Root for relative `image` and `media` paths without URL schemes (defaults to the scene directory; local files are disabled without a scene or this flag) |
 | `--relay URL` | MoQ relay for the program and remote broadcast sources |
 | `--room PATH` | Relay room path for browser guests (requires `--relay`) |
 | `--room-key FILE` | Scoped ES256 JWK for signing guest tokens (auto-generated if omitted) |
@@ -162,7 +162,8 @@ Direct RTMP, RTMPS, and WHIP destinations and local fragmented MP4 recording
 all read the mixer's local program broadcast, so they work with or without
 `--relay`. Matching video settings share one encoder, and secrets stay in the
 private destinations file. Stall detection follows the selected tracks when
-the program changes. See [Egress and recording](doc/egress-and-recording.md).
+the program changes. Go Live during End Stream waits for the previous session
+to drain, even if an encoder fails. See [Egress and recording](doc/egress-and-recording.md).
 
 ## Checks
 

@@ -34,6 +34,9 @@ mod scale;
 pub mod source;
 mod text;
 
+#[cfg(test)]
+mod property;
+
 #[allow(unused_imports, reason = "tests construct deliberately invalid filter values")]
 pub(crate) use collection::FilterKind;
 pub use collection::{

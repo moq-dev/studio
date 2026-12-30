@@ -86,6 +86,7 @@ pub struct Dialer {
 
 /// Why a destination reached a final failed state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Hash))]
 #[non_exhaustive]
 pub enum FailureKind {
 	/// The configured dial policy excluded the destination.

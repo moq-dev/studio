@@ -1,3 +1,5 @@
+mod property;
+
 use futures_util::{SinkExt as _, StreamExt as _};
 #[cfg(feature = "openh264")]
 use moq_auth::{Claims, Prefix};
@@ -507,6 +509,14 @@ fn errors_redact_credentials() {
 	assert!(!value.contains("publish-secret"));
 	assert!(!value.contains("room-secret"));
 	assert!(!value.contains("api-secret"));
+}
+
+#[test]
+fn errors_mask_nested_urls_and_preserve_other_text() {
+	let value = redact_text("failed\tRTMPS%253A%252F%252Fhost/live/key?x=y\n token%3Dfirst%26second");
+	assert_eq!(value, "failed\t[redacted]\n [redacted]");
+	let plain = "média\tmissing at path%20with%20spaces (%0A)\n";
+	assert_eq!(redact_text(plain), plain);
 }
 
 #[test]

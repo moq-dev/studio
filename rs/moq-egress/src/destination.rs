@@ -54,6 +54,13 @@ impl Target {
 		Ok(self)
 	}
 
+	/// Whether `catalog` has a rendition of every kind the target takes.
+	fn complete(&self, catalog: &Catalog) -> bool {
+		let kinds = self.renditions();
+		(!kinds.has_video() || catalog.video.enabled().next().is_some())
+			&& (!kinds.has_audio() || catalog.audio.enabled().next().is_some())
+	}
+
 	/// The renditions selected for this destination.
 	pub fn renditions(&self) -> &select::Broadcast {
 		&self.renditions
@@ -62,6 +69,7 @@ impl Target {
 
 /// What a destination is doing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(Hash))]
 #[non_exhaustive]
 pub enum State {
 	/// The broadcast does not list the renditions it takes yet.
@@ -97,6 +105,33 @@ impl State {
 	/// Whether the destination is done, so no other state follows.
 	pub fn is_final(&self) -> bool {
 		matches!(self, Self::Failed { .. } | Self::Ended)
+	}
+
+	/// Classify a closed session only while its broadcast is still active.
+	fn after_session(
+		endpoint: &Endpoint,
+		ended: Result<(), Failure>,
+		took: bool,
+		proven: impl FnOnce() -> bool,
+	) -> Self {
+		let failure = match ended {
+			Err(failure) => failure,
+			Ok(()) if took => Failure::Lost("the server closed the connection".into()),
+			Ok(()) => Failure::Rejected("the server closed the stream without taking any of it".into()),
+		};
+		let (error, kind, refused) = match failure {
+			Failure::Permanent { error, kind } => (error, kind, true),
+			// A server may still hold the session that dropped, and refuse a second one until
+			// it notices, so a key it took once is worth dialing again.
+			Failure::Rejected(error) => (error, FailureKind::Rejected, !proven()),
+			Failure::Lost(error) => (error, FailureKind::Rejected, false),
+		};
+		let error = endpoint.redact(error).into();
+		if refused {
+			Self::Failed { error, kind }
+		} else {
+			Self::Retrying { error }
+		}
 	}
 }
 
@@ -301,24 +336,16 @@ impl Driver {
 				return State::Ended;
 			}
 
-			let failure = match ended {
-				Err(failure) => failure,
-				Ok(()) if took => Failure::Lost("the server closed the connection".into()),
-				Ok(()) => Failure::Rejected("the server closed the stream without taking any of it".into()),
-			};
-			let (error, kind, refused) = match failure {
-				Failure::Permanent { error, kind } => (error, kind, true),
-				// A server may still hold the session that dropped, and refuse a second one until
-				// it notices, so a key it took once is worth dialing again.
-				Failure::Rejected(error) => (error, FailureKind::Rejected, !self.is_proven()),
-				Failure::Lost(error) => (error, FailureKind::Rejected, false),
-			};
 			let endpoint = &self.target.endpoint;
-			let error: Arc<str> = endpoint.redact(error).into();
-			if refused {
-				tracing::warn!(%endpoint, %error, "a destination refused the stream");
-				return State::Failed { error, kind };
-			}
+			let next = State::after_session(endpoint, ended, took, || self.is_proven());
+			let error = match &next {
+				State::Retrying { error } => error,
+				State::Failed { error, .. } => {
+					tracing::warn!(%endpoint, %error, "a destination refused the stream");
+					return next;
+				}
+				_ => unreachable!("a closed session either failed or will retry"),
+			};
 
 			if started.elapsed() > self.dialer.backoff.max {
 				failures = 0;
@@ -326,7 +353,7 @@ impl Driver {
 			failures += 1;
 			let delay = self.dialer.backoff.delay(failures);
 			tracing::warn!(%endpoint, %error, ?delay, "a destination dropped; redialing");
-			self.set(State::Retrying { error });
+			self.set(next);
 			tokio::select! {
 				() = kio::clock::sleep(delay) => {}
 				() = self.follow.ended() => return State::Ended,
@@ -342,7 +369,7 @@ impl Driver {
 			if self
 				.view
 				.as_ref()
-				.is_some_and(|view| self.complete(&view.catalog.snapshot()))
+				.is_some_and(|view| self.target.complete(&view.catalog.snapshot()))
 			{
 				return !self.follow.is_ended();
 			}
@@ -351,13 +378,6 @@ impl Driver {
 				Update::Ended => return false,
 			}
 		}
-	}
-
-	/// Whether `catalog` has a rendition of every kind the target takes.
-	fn complete(&self, catalog: &Catalog) -> bool {
-		let kinds = self.target.renditions();
-		(!kinds.has_video() || catalog.video.enabled().next().is_some())
-			&& (!kinds.has_audio() || catalog.audio.enabled().next().is_some())
 	}
 
 	/// Narrow `catalog` to what the target takes, for its session to read.
@@ -389,9 +409,10 @@ impl Driver {
 
 		let mut tick = kio::clock::interval(SAMPLE);
 		let mut ended = false;
-		let mut frames = before;
-		// When the endpoint last took a frame. The broadcast moving is judged from then on.
-		let mut progress = kio::clock::now();
+		let mut progress = Progress {
+			frames: before,
+			since: kio::clock::now(),
+		};
 		loop {
 			let resolve = tokio::select! {
 				biased;
@@ -402,19 +423,14 @@ impl Driver {
 					lookup = None;
 					if refresh(&mut monitor, next) {
 						// Give a replacement a full stall window to start delivering.
-						progress = kio::clock::now();
+						progress.since = kio::clock::now();
 					}
 					continue;
 				}
 				_ = tick.tick() => {
-					let now = taken(&self.registry).frames;
-					if now > frames {
-						frames = now;
-						progress = kio::clock::now();
-						moved(&mut monitor);
-						self.set(State::Live);
-					} else if lookup.is_none() && progress.elapsed() >= self.dialer.stall && moved(&mut monitor) {
-						return Err(Failure::Lost("the server stopped taking the stream".into()));
+					if let Some(state) = progress.sample(kio::clock::now(), taken(&self.registry).frames,
+						self.dialer.stall, lookup.is_some(), || moved(&mut monitor))? {
+						self.set(state);
 					}
 					// A failed lookup or ended track can recover without another catalog.
 					monitor.is_none() && lookup.is_none()
@@ -434,7 +450,7 @@ impl Driver {
 				},
 			};
 			// Metadata is real demand. Never start an encoder for a dial or a refusal.
-			if resolve && frames > before {
+			if resolve && progress.frames > before {
 				let view = self.view.as_ref().expect("opened above");
 				lookup = Some(Box::pin(media(&origin, view.catalog.snapshot())));
 			}
@@ -447,6 +463,34 @@ impl Driver {
 		{
 			*current = state;
 		}
+	}
+}
+
+/// Only count source movement since the last successful sample or track switch.
+struct Progress {
+	frames: u64,
+	since: kio::clock::Instant,
+}
+
+impl Progress {
+	fn sample(
+		&mut self,
+		now: kio::clock::Instant,
+		frames: u64,
+		stall: Duration,
+		looking_up: bool,
+		moved: impl FnOnce() -> bool,
+	) -> Result<Option<State>, Failure> {
+		if frames > self.frames {
+			self.frames = frames;
+			self.since = now;
+			moved();
+			return Ok(Some(State::Live));
+		}
+		if !looking_up && now.saturating_duration_since(self.since) >= stall && moved() {
+			return Err(Failure::Lost("the server stopped taking the stream".into()));
+		}
+		Ok(None)
 	}
 }
 
@@ -478,15 +522,20 @@ impl View {
 /// Observe frame headers independently of the exporter. A socket blocked on a write
 /// may never subscribe to a replacement, leaving a passive track handle with no progress.
 async fn media(origin: &origin::Consumer, catalog: Catalog) -> Option<meta::Ordered> {
+	let (track, path) = selected(&catalog)?;
+	let broadcast = origin.request(path, None).await.ok()?;
+	let metadata = broadcast.meta(track).ok()?.unmetered();
+	Some(metadata.subscribe(None).await.ok()?.ordered())
+}
+
+fn selected(catalog: &Catalog) -> Option<(&str, moq_net::Path)> {
 	let video =
 		(catalog.video.enabled()).map(|(name, config)| (config.track.as_ref().unwrap_or(name), &config.broadcast));
 	let audio =
 		(catalog.audio.enabled()).map(|(name, config)| (config.track.as_ref().unwrap_or(name), &config.broadcast));
 	let (track, broadcast) = video.chain(audio).next()?;
 	let path = moq_net::Path::empty().try_resolve(broadcast.as_ref()?)?;
-	let broadcast = origin.request(path, None).await.ok()?;
-	let metadata = broadcast.meta(track).ok()?.unmetered();
-	Some(metadata.subscribe(None).await.ok()?.ordered())
+	Some((track, path))
 }
 
 /// Ignore what a replacement already held. An unrelated edit must not erase movement
@@ -519,3 +568,6 @@ fn moved(media: &mut Option<meta::Ordered>) -> bool {
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod model;
