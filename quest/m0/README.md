@@ -184,7 +184,7 @@ Refined 2026-12-29 with the maintainer (`VISION.md` / `AGENTS.md` audit `/quest-
   `deny.toml` bans, add `klaw` models + `proptest` suites, mechanically check
   Rust ↔ TypeScript API + doc contracts, gate GitHub Pages deploys in
   `join.yml` on a real-browser smoke check, and prune the pre-1.0 `routing.ts`
-  redirect shim alongside decomposing `engine.rs` (rejected: keeping
+  redirect shim alongside the engine decomposition (rejected: keeping
   `render-sw` nightly-only; skipping browser smoke before Pages deploy).
 
 Refined 2026-12-30 with the maintainer (24-hour audit & `m0` pruning `/quest-plan`):
@@ -215,8 +215,8 @@ Refined 2026-12-30 with the maintainer (24-hour audit & `m0` pruning `/quest-pla
   `proptest` suites (`quest/m1/klaw-models-and-property-proofs.md`), Nix
   Playwright/Chromium `join.yml` smoke gating
   (`quest/m1/browser-smoke-deploy-gate.md`), and the structural `engine.rs`
-  monolith split (`quest/m1/split-engine-monolith.md`) to `m1` so `m0` finishes
-  cleanly without 6-way `engine.rs` merge conflicts (rejected: gating `m0` on
+  monolith split to `m1` so `m0` finished cleanly without 6-way `engine.rs`
+  merge conflicts. The split is complete in PR #628 (rejected: gating `m0` on
   all `#618` heavy verification and splitting `engine.rs` concurrently with
   `m0` engine fixes).
 

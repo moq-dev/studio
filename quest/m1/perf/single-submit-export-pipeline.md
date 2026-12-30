@@ -33,7 +33,7 @@ preceding command buffer before `wgpu` inserts its own layout barriers.
   `wgpu::CommandEncoder` whose finished `CommandBuffer` precedes the export
   command buffers. Cache `Scaler`'s source `BindGroup` keyed by texture
   identity.
-- **Decouple program targets from encoder backpressure (`rs/moq-studio/src/engine.rs`, `engine/outputs.rs`)**:
+- **Decouple program targets from encoder backpressure (`rs/moq-studio/src/engine/program.rs`, `rs/moq-studio/src/engine/render.rs`, `rs/moq-studio/src/engine/outputs.rs`)**:
   `Compositor` renders `program` into its own texture target (never directly
   into an encoder-owned export slot, so a slow or full encoder drops only its
   own frame without starving half-res simulcast or dirty-frame texture reuse).

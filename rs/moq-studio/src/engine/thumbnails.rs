@@ -2,6 +2,9 @@
 //! drawn only while someone keeps asking for it, so an unwatched one costs
 //! nothing and an unplaced guest is decoded only while a producer looks at them.
 
+use super::program::ProgramEvent;
+use super::program::RenderLoop;
+use super::render::encode_preview;
 use super::*;
 
 /// How long one stays drawn after the last request: past a client asking once a second.

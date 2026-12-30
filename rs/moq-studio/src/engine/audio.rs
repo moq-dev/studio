@@ -1,8 +1,71 @@
+//! Shared program audio clock, encoder configuration, and worker.
 //! The caller's runtime drives source decoding and the sample clock while
 //! the program thread may be blocked in a synchronous GPU submission.
+
+use super::program::ProgramEvent;
+use super::*;
 use std::task::Poll;
 
-use super::*;
+/// A clock adapter shared by program video and encoded audio. Every stamp is
+/// captured from the same [`moq_mux::Clock`], with a one-microsecond floor to
+/// keep video PTS monotonic when two render ticks land in one clock tick.
+#[derive(Clone, Debug)]
+pub struct ProgramClock {
+	clock: moq_mux::Clock,
+	last_video: Option<moq_net::Timestamp>,
+}
+
+impl ProgramClock {
+	pub fn new() -> Self {
+		Self {
+			clock: moq_mux::Clock::new(),
+			last_video: None,
+		}
+	}
+	pub fn clock(&self) -> &moq_mux::Clock {
+		&self.clock
+	}
+	pub fn capture_audio(&self, at: Instant) -> anyhow::Result<moq_net::Timestamp> {
+		Ok(self.clock.capture(at)?)
+	}
+
+	/// Stamp a bus block whose first sample is `position` at `rate`. The bus
+	/// remains sample-exact while the published timestamp follows the host
+	/// clock, including a suspend gap.
+	pub fn capture_audio_block(&self, start: Instant, position: u64, rate: u32) -> anyhow::Result<moq_net::Timestamp> {
+		let nanos = u128::from(position) * 1_000_000_000 / u128::from(rate);
+		let at = start.saturating_add(Duration::from_nanos(nanos.min(u128::from(u64::MAX)) as u64));
+		self.capture_audio(at)
+	}
+	pub fn capture_video(&mut self, at: Instant) -> anyhow::Result<moq_net::Timestamp> {
+		let mut timestamp = self.clock.capture(at)?;
+		if let Some(previous) = self.last_video
+			&& timestamp.as_micros()? <= previous.as_micros()?
+		{
+			timestamp = moq_net::Timestamp::from_micros(previous.as_micros()?.saturating_add(1) as u64)?;
+		}
+		self.last_video = Some(timestamp);
+		Ok(timestamp)
+	}
+}
+impl Default for ProgramClock {
+	fn default() -> Self {
+		Self::new()
+	}
+}
+
+/// Options for the program Opus track. The input is stamped from the shared
+/// host clock, so a block captured beside a video tick follows the same wall
+/// mapping even when the audio device's sample clock drifts.
+pub fn program_audio_options(input: &moq_audio::encode::Input) -> moq_audio::encode::Options {
+	let mut options = moq_audio::encode::Options::default();
+	options.track = Some("audio".into());
+	options.config = moq_audio::encode::Config::from_input(moq_audio::encode::Codec::Opus, input);
+	options.config.bitrate = Some(AUDIO_BITRATE);
+	options.clock = Some(moq_audio::encode::Clock::Host);
+	options
+}
+
 use moq_audio::encode::Producer;
 
 const AUDIO_PERIOD: Duration = Duration::from_millis(10);

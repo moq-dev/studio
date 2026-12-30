@@ -1,6 +1,7 @@
 //! The program actor serializes discovery, invites, revocation and renewal.
 //! Only the room session and per-guest Opus encoding run on the I/O runtime.
 
+use super::program::Program;
 use super::*;
 use crate::feed::Feeds;
 use crate::guests::{Joining, Renewal, Room};
