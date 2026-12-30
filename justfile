@@ -5,13 +5,14 @@ features := "moq-studio/openh264,moq-studio/vaapi,moq-studio/vulkan-video"
 
 # Lint workspace members as nextest compiles them, including the separate docs target.
 clippy := "RUSTC_WORKSPACE_WRAPPER=clippy-driver CLIPPY_ARGS=-Dwarnings"
+kio_guards := "KIO_DENY_HOST_TIMERS=1 KIO_DENY_HOST_WALL=1 KIO_LOCK_ORDER=1"
 
 # The ignored tests each recipe runs, as nextest filters.
 # `sh/check-ignored-tests.sh` reads `<recipe>_filter` to find a test its recipe
 # misses, so each names its package, as the recipe's `-p` does.
 render_sw_scene := "package(=moq-scene) & kind(lib) & (test(/^compositor::tests::/) | test(/^scale::test::/))"
-render_sw_studio := "package(=moq-studio) & (test(=api::test::room::guests_join_renew_mix_and_leave) | test(=serves_the_api_while_the_relay_is_unreachable) | test(/^api::test::(router_enforces_authentication_and_builds_axum_routes|moq_preview_requires_a_ticket_and_serves_only_preview_routes|invalid_edits_leave_show_and_history_unchanged|item_edits_undo_and_redo_keep_ids|top_items_are_created_restacked_and_deleted|media_sources_play_and_stop|edits_sharing_a_gesture_undo_together|thumbnails_show_unplaced_sources_and_scenes|websocket_commands_return_compact_acknowledgements|websocket_delivers_(the_state_and_source_status_changes|panic_mid_transition_as_one_revision))$/) | test(/^engine::tests::(software_go_live_opens_the_program_encoder|software_program_decodes_and_flushes_tail_on_shutdown|panic_during_fade_mutes_inputs_hides_top_and_cuts_blank|hear_off_source_is_heard_again_when_retaken|take_replace_silence_and_undo_preserve_live_audio|undo_placement_preserves_route_in_another_program_scene)$/))"
-render_sw_outputs := "package(=moq-studio) & test(/^api::test::outputs::/)"
+render_sw_studio := "package(=moq-studio) & (test(=api::test::room::guests_join_renew_mix_and_leave) | test(=serves_the_api_while_the_relay_is_unreachable) | test(=api::test::moq_preview_requires_a_ticket_and_serves_only_preview_routes) | test(=api::test::thumbnails_show_unplaced_sources_and_scenes) | test(/^engine::tests::software_/))"
+render_sw_outputs := "package(=moq-studio) & test(/^api::test::outputs::(destinations_survive_restart_and_share_video_without_a_relay|one_recording_and_one_encoder_across_go_live_and_end_stream|canvas_changes_roll_the_recording_and_shutdown_flushes_it|an_unfunded_canvas_still_records_full_resolution|opus_resumes_on_the_program_clock_while_aac_keeps_running|restarting_a_proven_destination_survives_an_ingest_refusal)$/)"
 render_sw_filter := "(" + render_sw_scene + ") | (" + render_sw_studio + ") | (" + render_sw_outputs + ")"
 
 # List the available development commands.
@@ -75,7 +76,7 @@ _test-js:
     bun run test
 
 _test-docs:
-    {{ clippy }} cargo nextest run --locked -p moq-scene --test docs
+    {{ clippy }} {{ kio_guards }} cargo nextest run --locked -p moq-scene --test docs
 
 # Quest runs the documentation examples separately on their own inputs.
 _test-rust-gate: _check-rustfmt (test-rust "-E" "not binary(=docs)") _check-ignored-tests
@@ -95,7 +96,7 @@ _check-ignored-tests:
 test-rust *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    export {{ clippy }}
+    export {{ clippy }} {{ kio_guards }}
     cargo check --locked --workspace --benches --features {{ features }}
     cargo nextest run --locked --workspace --features {{ features }} "$@"
     (($#)) || just _check-ignored-tests
@@ -124,6 +125,7 @@ fix:
 render-sw:
     #!/usr/bin/env bash
     set -euo pipefail
+    export KIO_LOCK_ORDER=1
     export VK_DRIVER_FILES="${MESA_LVP_ICD:-/run/opengl-driver/share/vulkan/icd.d/lvp_icd.$(uname -m).json}"
     export LP_NUM_THREADS="${LP_NUM_THREADS:-2}"
     cargo nextest run --locked -p moq-scene -p moq-studio --features moq-studio/openh264 --run-ignored only -E '{{ render_sw_filter }}'

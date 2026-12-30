@@ -40,6 +40,8 @@ exceptions = [
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
+# Keep the compositor and mixer headless, including transitive dependencies.
+deny = ["cef", "eframe", "egui", "egui-wgpu", "egui_wgpu", "tao", "tauri", "winit", "wry"]
 
 [sources]
 unknown-registry = "deny"

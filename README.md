@@ -169,9 +169,10 @@ The default build keeps system codec libraries out of the build. From
 `nix develop`:
 
 ```sh
-just ci         # Affected lint, web checks/tests, Rust tests, and codec checks
+just ci         # Affected checks, including software rendering on Linux
 just ci --all   # Full gate, regardless of changed paths
-just render-sw  # Compositor, encoder, API, egress, and recorder on software Vulkan
+just test-rust  # Rust tests including adapter-free mixer and API controls
+just render-sw  # GPU readback, compositor, encoder, egress, and recorder on software Vulkan
 ```
 
 ## Embedding `moq-scene`

@@ -91,8 +91,8 @@ async fn a_slow_decoder_open_keeps_the_first_sound() {
 
 /// Opening an MP4 can choose its tracks from the index alone. Damage its
 /// payload after opening and verify the first read actually goes to disk.
-#[test]
-fn mp4_payload_is_read_on_demand() {
+#[tokio::test(start_paused = true)]
+async fn mp4_payload_is_read_on_demand() {
 	let dir = tempfile::tempdir().unwrap();
 	let path = dir.path().join("clip.mp4");
 	std::fs::write(&path, tests::REGULAR).unwrap();
@@ -111,8 +111,8 @@ fn mp4_payload_is_read_on_demand() {
 /// The PMT announces both streams but the first video SPS arrives two
 /// seconds after the sound. Remove just the video packets up to the second
 /// keyframe in the upstream TS fixture (PID and byte position from ffprobe).
-#[test]
-fn a_late_ts_video_is_selected_with_its_audio() {
+#[tokio::test(start_paused = true)]
+async fn a_late_ts_video_is_selected_with_its_audio() {
 	let ts = include_bytes!("../../../../moq/rs/moq-mux/src/container/ts/test_data/bbb5s_cbr.ts");
 	let mut bytes = Vec::new();
 	for (i, packet) in ts.as_chunks::<188>().0.iter().enumerate() {
@@ -159,8 +159,8 @@ fn a_fast_reader_waits_for_playback_by_time_and_bytes() {
 
 /// Remove both audio fragments while leaving their track declared in moov.
 /// No decoder should wait for an audio sample that can never arrive.
-#[test]
-fn an_empty_mp4_track_does_not_hold_up_the_picture() {
+#[tokio::test(start_paused = true)]
+async fn an_empty_mp4_track_does_not_hold_up_the_picture() {
 	let mut mp4 = tests::FRAGMENTED.to_vec();
 	let trafs: Vec<_> = mp4
 		.windows(4)
@@ -296,8 +296,8 @@ async fn startup_reads_only_the_packets_requested_by_the_codec() {
 
 /// Finish the audio track while the video still has unplayed groups.
 /// A finished output keeps its producer handle until both decoders drain.
-#[test]
-fn a_finished_mp4_track_stays_pinnable_during_the_longer_track() {
+#[tokio::test(start_paused = true)]
+async fn a_finished_mp4_track_stays_pinnable_during_the_longer_track() {
 	let mut mp4 = tests::FRAGMENTED.to_vec();
 	let last = mp4.windows(4).rposition(|tag| tag == b"traf").unwrap();
 	mp4[last..last + 4].copy_from_slice(b"free");

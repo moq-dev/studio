@@ -80,6 +80,7 @@ swole = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "test-util"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }
 tower = { version = "0.5", features = ["util"] }
+wgpu = { workspace = true, features = ["noop"] }
 
 [[bench]]
 name = "sharing"

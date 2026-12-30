@@ -3,8 +3,8 @@ use crate::guests::tests::{EXPIRY, key};
 
 /// Compare both directions with an independent projection of every layer
 /// after deleting one guest, including edits at shifted indices.
-#[test]
-fn revocation_keeps_unrelated_items_undoable() {
+#[tokio::test(start_paused = true)]
+async fn revocation_keeps_unrelated_items_undoable() {
 	let room = Room::new(
 		&"https://relay.example/show".parse().unwrap(),
 		"guests",

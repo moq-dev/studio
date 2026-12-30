@@ -243,7 +243,6 @@ async fn destinations_survive_restart_and_share_video_without_a_relay() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires software Vulkan and OpenH264; run by just render-sw"]
 async fn default_destination_policy_refuses_loopback_ingests() {
 	kio::clock::host_time();
 	moq_tokio::crypto::install_default();
@@ -256,7 +255,7 @@ async fn default_destination_policy_refuses_loopback_ingests() {
 	let mut draft = collection.draft("Set up test");
 	draft.set_canvas(Canvas::new(320, 180, 30).unwrap()).unwrap();
 	collection.apply(&draft.finish().unwrap()).unwrap();
-	let mut config = Launch::new(Gpu::new().await.unwrap(), collection);
+	let mut config = Launch::new(Gpu::noop(), collection);
 	config.scene_path = Some(dir.path().join("demo.toml"));
 	config.recordings = dir.path().join("videos");
 	assert_eq!(config.destination_policy, kuic_sock::DialPolicy::public());
@@ -456,14 +455,13 @@ async fn an_unfunded_canvas_still_records_full_resolution() {
 }
 
 #[tokio::test]
-#[ignore = "requires software Vulkan; run by just render-sw"]
 async fn destination_changes_commit_only_after_a_private_save() {
 	let dir = tempfile::tempdir().unwrap();
-	let mut config = launch(dir.path(), Gpu::new().await.unwrap());
+	let mut config = launch(dir.path(), Gpu::noop());
 	let private = dir.path().join("private");
 	let sidecar = private.join("other.toml");
 	config.destinations = Some(sidecar.clone());
-	let engine = Engine::start(config).await.unwrap();
+	let (engine, _) = start_manual(config).await;
 	let client = Client::new(&engine);
 	let entry = json!({"kind":"rtmp","url":"rtmps://example.com/live","stream_key":"secret-key","enabled":false});
 	let failed = client.send("POST", "/destinations", entry.clone()).await;
@@ -621,10 +619,10 @@ async fn restarting_a_proven_destination_survives_an_ingest_refusal() {
 }
 
 #[tokio::test]
-#[ignore = "requires software Vulkan; run by just render-sw"]
 async fn retrying_a_failed_shared_encoder_replaces_it_for_every_user() {
+	kio::clock::host_time();
 	let dir = tempfile::tempdir().unwrap();
-	let mut config = launch(dir.path(), Gpu::new().await.unwrap());
+	let mut config = launch(dir.path(), Gpu::noop());
 	// This is a valid canvas, but scaling the short side to 2160 lines
 	// would exceed the adapter's maximum texture dimension.
 	let mut draft = config.collection.draft("Set up test");
@@ -665,7 +663,6 @@ async fn retrying_a_failed_shared_encoder_replaces_it_for_every_user() {
 }
 
 #[tokio::test]
-#[ignore = "requires software Vulkan and OpenH264; run by just render-sw"]
 async fn a_refused_relay_is_redialed_while_a_destination_sends() {
 	kio::clock::host_time();
 	moq_tokio::crypto::install_default();
@@ -674,7 +671,7 @@ async fn a_refused_relay_is_redialed_while_a_destination_sends() {
 	let late = crate::guests::tests::key("show/guests", &[""], &[""]);
 	let origin = moq_tokio::origin::spawn();
 	let url = rtmp(origin.clone(), "secret-key", "direct").await;
-	let mut config = launch(dir.path(), Gpu::new().await.unwrap());
+	let mut config = launch(dir.path(), Gpu::noop());
 	config.relay = Some(Relay {
 		client: relay.settings.clone().init(Default::default()).unwrap(),
 		url: relay.dial(&late, Claims::default().with_publish([Prefix::all()])),

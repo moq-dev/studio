@@ -684,7 +684,7 @@ pub(crate) mod tests {
 	#[test]
 	fn collision_preserves_the_first_and_uses_a_portable_suffix() {
 		let dir = tempfile::tempdir().unwrap();
-		let stem = recording_name::stem("../bad:*?", kio::clock::wall());
+		let stem = recording_name::stem("../bad:*?", kio::clock::Manual::WALL_START);
 		assert!(stem.starts_with("_bad___-"));
 		let (_, path, file) = create(dir.path(), &stem, 1).unwrap();
 		drop(file);

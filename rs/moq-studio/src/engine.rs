@@ -49,6 +49,13 @@ pub struct Gpu {
 }
 
 impl Gpu {
+	/// Validate GPU commands without an adapter. No pixels are rendered.
+	#[cfg(test)]
+	pub(crate) fn noop() -> Self {
+		let (device, queue) = wgpu::Device::noop(&Default::default());
+		Self { device, queue }
+	}
+
 	/// Open the best adapter for headless rendering.
 	pub async fn new() -> anyhow::Result<Self> {
 		let backends = wgpu::Backends::PRIMARY;
@@ -269,6 +276,8 @@ pub struct Launch {
 	pub recordings: PathBuf,
 	#[cfg(test)]
 	pub video_allocator: moq_net::bandwidth::Allocator,
+	#[cfg(test)]
+	manual_clock: Option<oneshot::Sender<kio::clock::Installed>>,
 	/// Existing relay subscriptions. A local origin is used when absent.
 	pub origin: Option<moq_net::origin::Consumer>,
 	pub guests: Option<crate::guests::Joining>,
@@ -294,6 +303,8 @@ impl Launch {
 			recordings: "recordings".into(),
 			#[cfg(test)]
 			video_allocator: Default::default(),
+			#[cfg(test)]
+			manual_clock: None,
 			origin: None,
 			guests: None,
 			relay: None,
@@ -1365,9 +1376,16 @@ impl Program {
 			recordings,
 			#[cfg(test)]
 			video_allocator,
+			#[cfg(test)]
+			manual_clock,
 		} = launch;
 		#[cfg(not(test))]
 		let video_allocator = Default::default();
+		#[cfg(test)]
+		if let Some(send) = manual_clock {
+			let clock = kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
+			send.send(clock).unwrap();
+		}
 		let clock = ProgramClock::new();
 		let start = kio::clock::now();
 		let (mixer, audio) = source::AudioBus::new(Default::default(), start)?;
@@ -2639,6 +2657,16 @@ pub(crate) mod tests {
 	use moq_mux::catalog::Stream;
 	use moq_scene::{Canvas, Rect, Scene, Transition};
 
+	/// Freeze both runtimes before either reads the clock. The program runs
+	/// on its own thread, so pausing just the caller would leave it ticking.
+	pub(crate) async fn start_manual(mut launch: Launch) -> (Engine, kio::clock::Installed) {
+		kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
+		let (send, clock) = oneshot::channel();
+		launch.manual_clock = Some(send);
+		let engine = Engine::start(launch).await.unwrap();
+		(engine, clock.await.unwrap())
+	}
+
 	pub(crate) fn lifecycle_collection() -> (Collection, SceneId, SceneId) {
 		let mut collection = Collection::new();
 		let mut draft = collection.draft("Set up test");
@@ -2680,8 +2708,8 @@ pub(crate) mod tests {
 		(collection, first_id, second_id)
 	}
 
-	#[test]
-	fn video_timestamps_are_monotone_when_capture_is_same_tick() {
+	#[tokio::test(start_paused = true)]
+	async fn video_timestamps_are_monotone_when_capture_is_same_tick() {
 		let now = kio::clock::now();
 		let mut clock = ProgramClock::new();
 		let first = clock.capture_video(now).unwrap();
@@ -2700,11 +2728,9 @@ pub(crate) mod tests {
 	}
 
 	#[tokio::test]
-	#[ignore = "requires software Vulkan; run by just render-sw"]
 	async fn panic_during_fade_mutes_inputs_hides_top_and_cuts_blank() {
-		let gpu = Gpu::new().await.unwrap();
 		let (collection, _first, second) = lifecycle_collection();
-		let engine = Engine::start(Launch::new(gpu, collection)).await.unwrap();
+		let (engine, _) = start_manual(Launch::new(Gpu::noop(), collection)).await;
 		engine.take(second).await.unwrap();
 		let snapshot = engine.panic().await.unwrap();
 		assert_eq!(snapshot.show.program_scene, None);
@@ -2719,15 +2745,13 @@ pub(crate) mod tests {
 	}
 
 	#[tokio::test]
-	#[ignore = "requires software Vulkan; run by just render-sw"]
 	async fn hear_off_source_is_heard_again_when_retaken() {
-		let gpu = Gpu::new().await.unwrap();
 		let (mut collection, first, second) = lifecycle_collection();
 		let mut draft = collection.draft("Clear overlay and caller audio");
 		draft.remove_item(&Layer::top(), 0).unwrap();
 		draft.set_audio("caller", None).unwrap();
 		collection.apply(&draft.finish().unwrap()).unwrap();
-		let engine = Engine::start(Launch::new(gpu, collection)).await.unwrap();
+		let (engine, clock) = start_manual(Launch::new(Gpu::noop(), collection)).await;
 		engine
 			.dispatch(Command::Edit {
 				mutation: edit::Mutation::PatchAudio(
@@ -2770,6 +2794,7 @@ pub(crate) mod tests {
 		assert_eq!(redone.show.collection.audio()["caller"].gain(), 0.5);
 		assert!(engine.dispatch(patch(Some(false), None)).await.is_err());
 		let mut samples = engine.subscribe();
+		clock.advance(TELEMETRY_PERIOD).unwrap();
 		samples.changed().await.unwrap();
 		assert!(samples.borrow().sources["caller"].heard);
 		assert_eq!(samples.borrow().show.revision, redone.show.revision);
@@ -2785,16 +2810,14 @@ pub(crate) mod tests {
 	}
 
 	#[tokio::test]
-	#[ignore = "requires software Vulkan; run by just render-sw"]
 	async fn take_replace_silence_and_undo_preserve_live_audio() {
-		let gpu = Gpu::new().await.unwrap();
 		let (mut collection, first, second) = lifecycle_collection();
 		let fill = Rect::fill(&collection.canvas());
 		let mut draft = collection.draft("Clear overlay and caller");
 		draft.remove_item(&Layer::top(), 0).unwrap();
 		draft.remove_item(&Layer::scene("B"), 0).unwrap();
 		collection.apply(&draft.finish().unwrap()).unwrap();
-		let engine = Engine::start(Launch::new(gpu, collection)).await.unwrap();
+		let (engine, _) = start_manual(Launch::new(Gpu::noop(), collection)).await;
 
 		let taken = engine.take(second).await.unwrap();
 		assert!(!taken.sources["caller"].heard);
@@ -2861,12 +2884,10 @@ pub(crate) mod tests {
 	}
 
 	#[tokio::test]
-	#[ignore = "requires software Vulkan; run by just render-sw"]
 	async fn undo_placement_preserves_route_in_another_program_scene() {
-		let gpu = Gpu::new().await.unwrap();
 		let (collection, first, second) = lifecycle_collection();
 		let fill = Rect::fill(&collection.canvas());
-		let engine = Engine::start(Launch::new(gpu, collection)).await.unwrap();
+		let (engine, _) = start_manual(Launch::new(Gpu::noop(), collection)).await;
 
 		engine.take(first).await.unwrap();
 		engine

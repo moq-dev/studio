@@ -772,8 +772,8 @@ pub(crate) mod tests {
 		assert_eq!(container(b"\0\0\0\x10ftypisomheicheix"), Ok(ContainerFormat::Mp4));
 	}
 
-	#[test]
-	fn opens_both_renditions() {
+	#[tokio::test(start_paused = true)]
+	async fn opens_both_renditions() {
 		let dir = tempfile::tempdir().unwrap();
 		for (name, bytes) in [
 			("clip.mkv", CLIP),
@@ -860,8 +860,8 @@ pub(crate) mod tests {
 
 	/// A recorder's index comes after all its media, however much that is, past
 	/// the 64 MiB moq-mux's streaming import holds.
-	#[test]
-	fn a_large_mp4_with_its_index_last_opens() {
+	#[tokio::test(start_paused = true)]
+	async fn a_large_mp4_with_its_index_last_opens() {
 		let moov = (0..REGULAR.len())
 			.find(|at| REGULAR[*at..].starts_with(b"moov"))
 			.unwrap() - 4;

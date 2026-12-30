@@ -1836,7 +1836,7 @@ mod tests {
 
 	/// A broadcast source follows catalog updates: when a better rendition
 	/// appears, it switches to it without the broadcast restarting.
-	#[tokio::test]
+	#[tokio::test(start_paused = true)]
 	async fn a_broadcast_follows_its_catalog() {
 		local(async {
 			let dir = tempfile::tempdir().unwrap();
@@ -1882,7 +1882,7 @@ mod tests {
 
 	/// A rendition that keeps its catalog ID but points at a replacement track,
 	/// as the JS publisher does on a codec change, moves playback to that track.
-	#[tokio::test]
+	#[tokio::test(start_paused = true)]
 	async fn a_broadcast_follows_a_renditions_track() {
 		local(async {
 			let dir = tempfile::tempdir().unwrap();
@@ -1928,7 +1928,7 @@ mod tests {
 
 	/// A catalog whose only rendition lives in another broadcast fails the
 	/// source rather than leaving it live and silent.
-	#[tokio::test]
+	#[tokio::test(start_paused = true)]
 	async fn a_foreign_rendition_is_refused() {
 		local(async {
 			let dir = tempfile::tempdir().unwrap();
@@ -2071,7 +2071,7 @@ mod tests {
 	}
 
 	/// A broadcast without video shows its still, which never stalls.
-	#[tokio::test]
+	#[tokio::test(start_paused = true)]
 	async fn a_broadcast_shows_a_still() {
 		local(async {
 			let dir = tempfile::tempdir().unwrap();

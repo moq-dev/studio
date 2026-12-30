@@ -42,10 +42,16 @@ validating a path-scoped change directly, and wrap CPU-heavy commands with
 pushing (`just fix` applies formatters). The
 [merge queue](.github/workflows/queue.yml) runs the selected gate tasks
 uncached on aarch64 Linux for each candidate before landing and builds no
-packages. Run `just render-sw` for the software Vulkan compositor and encoder
-smoke test, and
-`just audit` for RustSec advisories and yanked crates. For x86_64-specific
+packages. On Linux, changes to Rust or render inputs also gate on
+`just render-sw` using Lavapipe. Nightly exercises the same suite on x86_64.
+Run `just audit` for RustSec advisories and yanked crates. For x86_64-specific
 changes, run `just ci` on an x86_64 Linux host too.
+
+Use `Gpu::noop()` in studio tests that need no pixels. `just test-rust`
+and the Rust gate enforce kio lock ordering and reject host timers and wall
+reads. Use a manual clock or paused Tokio for time-dependent tests, and call
+`kio::clock::host_time()` for real sockets. The software Vulkan suite checks
+lock ordering while the devices and encoders run in real time.
 
 Changes under `js/studio` are built and deployed to GitHub Pages by the
 [Join page workflow](.github/workflows/join.yml) from `main`.

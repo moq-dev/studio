@@ -1264,8 +1264,8 @@ pub(crate) mod tests {
 			.collect()
 	}
 
-	#[test]
-	fn generated_room_keys_are_scoped_private_and_never_overwrite_another_show() {
+	#[tokio::test(start_paused = true)]
+	async fn generated_room_keys_are_scoped_private_and_never_overwrite_another_show() {
 		let dir = tempfile::tempdir().unwrap();
 		let relay = Url::parse("https://relay.example/show").unwrap();
 		let generated = |show: &str, relay: &Url| {
@@ -1302,8 +1302,8 @@ pub(crate) mod tests {
 		check_scope(&root_key, &Path::new("guests").unwrap()).unwrap();
 	}
 
-	#[test]
-	fn carrying_removals_after_leaving_keeps_the_latest_guest_state() {
+	#[tokio::test(start_paused = true)]
+	async fn carrying_removals_after_leaving_keeps_the_latest_guest_state() {
 		let dir = tempfile::tempdir().unwrap();
 		let old_key = dir.path().join("old.jwk");
 		let new_key = dir.path().join("new.jwk");
@@ -1340,8 +1340,8 @@ pub(crate) mod tests {
 		);
 	}
 
-	#[test]
-	fn the_guest_flags_come_together_and_need_a_relay() {
+	#[tokio::test(start_paused = true)]
+	async fn the_guest_flags_come_together_and_need_a_relay() {
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("room.jwk");
 		key("show/guests", &[""], &[""]).to_file(&path).unwrap();
@@ -1417,8 +1417,8 @@ pub(crate) mod tests {
 		}
 	}
 
-	#[test]
-	fn accepts_a_key_scoped_to_the_room_however_it_is_spelled() {
+	#[tokio::test(start_paused = true)]
+	async fn accepts_a_key_scoped_to_the_room_however_it_is_spelled() {
 		room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		room(
 			"https://relay.example/show",
@@ -1428,8 +1428,8 @@ pub(crate) mod tests {
 		room("https://relay.example/", key("guests", &[""], &[""])).unwrap();
 	}
 
-	#[test]
-	fn refuses_a_key_too_narrow_to_sign_for_guests() {
+	#[tokio::test(start_paused = true)]
+	async fn refuses_a_key_too_narrow_to_sign_for_guests() {
 		let err = room("https://relay.example/show", key("show/guests/alice", &[""], &[""]))
 			.err()
 			.unwrap();
@@ -1450,8 +1450,8 @@ pub(crate) mod tests {
 		}
 	}
 
-	#[test]
-	fn refuses_a_relay_a_browser_cannot_dial() {
+	#[tokio::test(start_paused = true)]
+	async fn refuses_a_relay_a_browser_cannot_dial() {
 		let key = || key("show/guests", &[""], &[""]);
 		for connect in [
 			"moqt://relay.example/show",
@@ -1473,8 +1473,8 @@ pub(crate) mod tests {
 		}
 	}
 
-	#[test]
-	fn refuses_a_join_page_that_cannot_open_the_camera() {
+	#[tokio::test(start_paused = true)]
+	async fn refuses_a_join_page_that_cannot_open_the_camera() {
 		let connect = Url::parse("https://relay.example/show").unwrap();
 		let key = || key("show/guests", &[""], &[""]);
 		for page in [
@@ -1508,8 +1508,8 @@ pub(crate) mod tests {
 		}
 	}
 
-	#[test]
-	fn the_room_session_only_publishes_guest_feeds_and_renewals() {
+	#[tokio::test(start_paused = true)]
+	async fn the_room_session_only_publishes_guest_feeds_and_renewals() {
 		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		let (token, _) = room.sign_session().unwrap();
 		let claims = room.key.verify(&token).unwrap();
@@ -1519,8 +1519,8 @@ pub(crate) mod tests {
 		assert!(claims.subscribe.path.is_empty());
 	}
 
-	#[test]
-	fn a_link_carries_the_room_and_a_token_for_one_guest_in_its_fragment() {
+	#[tokio::test(start_paused = true)]
+	async fn a_link_carries_the_room_and_a_token_for_one_guest_in_its_fragment() {
 		let key = key("show/guests", &[""], &[""]);
 		let room = room(
 			"https://user:pass@relay.example:4443/show?jwt=studio-secret",
@@ -1558,8 +1558,8 @@ pub(crate) mod tests {
 		assert!(room.participants()["alice"].invited);
 	}
 
-	#[test]
-	fn refuses_a_name_that_is_not_one_literal_segment() {
+	#[tokio::test(start_paused = true)]
+	async fn refuses_a_name_that_is_not_one_literal_segment() {
 		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		for name in ["", "  ", "a/b", r"a\/b", "*", "al*ce", ".alice", "DJ #1", "camera?2"] {
 			assert!(room.invite(name).is_err(), "`{name}` was accepted");
@@ -1567,8 +1567,8 @@ pub(crate) mod tests {
 		assert!(room.participants().is_empty());
 	}
 
-	#[test]
-	fn a_guest_becomes_a_source_once() {
+	#[tokio::test(start_paused = true)]
+	async fn a_guest_becomes_a_source_once() {
 		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		let mut collection = Collection::new();
 		let history = History::new();
@@ -1686,6 +1686,7 @@ pub(crate) mod tests {
 
 		/// [`start`](Self::start), also granting `public` to a session with no token.
 		pub(crate) async fn start_public(public: moq_auth::Permissions) -> Self {
+			kio::clock::host_time();
 			moq_tokio::crypto::install_default();
 			let keys = tempfile::tempdir().unwrap();
 			let admin = moq_auth::Key::generate(moq_auth::Algorithm::ES256, Some(moq_auth::KeyId::random())).unwrap();
@@ -1934,8 +1935,8 @@ pub(crate) mod tests {
 	/// A removed guest stays unrenewed when the studio restarts, whichever
 	/// scene file it opens, until a new link, whose generation a restart keeps
 	/// too: the state is the room key's, kept beside it.
-	#[test]
-	fn a_removal_outlasts_a_restart() {
+	#[tokio::test(start_paused = true)]
+	async fn a_removal_outlasts_a_restart() {
 		let dir = tempfile::tempdir().unwrap();
 		std::fs::create_dir(dir.path().join("keys")).unwrap();
 		let path = dir.path().join("keys/room.jwk");
@@ -1991,8 +1992,8 @@ pub(crate) mod tests {
 	/// be redone, and undo never takes the guest out. A guest whose source the
 	/// host removed comes back under a name of its own, so undoing the removal
 	/// still applies.
-	#[test]
-	fn a_guest_joining_keeps_what_the_host_can_undo_and_redo() {
+	#[tokio::test(start_paused = true)]
+	async fn a_guest_joining_keeps_what_the_host_can_undo_and_redo() {
 		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		let path = |text: &str| Path::new(text).unwrap();
 		let mut collection = Collection::new();
@@ -2038,8 +2039,8 @@ pub(crate) mod tests {
 
 	/// Remove from scenes takes the guest off the program however they reach
 	/// it, leaves everything else, and is one edit that undoes whole.
-	#[test]
-	fn taking_a_guest_off_leaves_nothing_of_them_on_air() {
+	#[tokio::test(start_paused = true)]
+	async fn taking_a_guest_off_leaves_nothing_of_them_on_air() {
 		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		let mut collection = Collection::new();
 		let fill = moq_scene::Rect::fill(&collection.canvas());
@@ -2103,8 +2104,8 @@ pub(crate) mod tests {
 		assert_eq!(collection, start);
 	}
 
-	#[test]
-	fn a_guest_already_in_the_collection_is_tracked_without_being_added() {
+	#[tokio::test(start_paused = true)]
+	async fn a_guest_already_in_the_collection_is_tracked_without_being_added() {
 		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
 		let mut collection = Collection::new();
 		let mut draft = collection.draft("Set up test");

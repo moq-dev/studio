@@ -12,7 +12,7 @@ use url::Url;
 use super::*;
 #[cfg(feature = "openh264")]
 use crate::engine::Relay;
-use crate::engine::{Gpu, Launch};
+use crate::engine::{Gpu, Launch, tests::start_manual};
 #[cfg(feature = "openh264")]
 use crate::guests::tests::{Relay as GuestRelay, token};
 
@@ -30,12 +30,8 @@ fn source_json_rejects_unconfined_asset_paths() {
 }
 
 #[tokio::test]
-#[ignore = "requires software Vulkan; run by just render-sw"]
 async fn router_enforces_authentication_and_builds_axum_routes() {
-	let gpu = crate::engine::Gpu::new().await.unwrap();
-	let engine = Engine::start(crate::engine::Launch::new(gpu, Collection::new()))
-		.await
-		.unwrap();
+	let (engine, _) = start_manual(Launch::new(Gpu::noop(), Collection::new())).await;
 	let mut config = ApiConfig {
 		api_token: Some("api-token".into()),
 		..ApiConfig::default()
@@ -89,6 +85,7 @@ async fn router_enforces_authentication_and_builds_axum_routes() {
 	for request in [
 		Request::get("/api/v1/state"),
 		Request::get("/api/v1/preview"),
+		Request::get("/api/v1/preview/frame"),
 		Request::patch("/api/v1/show"),
 	] {
 		let response = app
@@ -104,18 +101,6 @@ async fn router_enforces_authentication_and_builds_axum_routes() {
 			.unwrap();
 		assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 	}
-	let response = app
-		.clone()
-		.oneshot(
-			axum::http::Request::get("/api/v1/preview/frame")
-				.header(header::AUTHORIZATION, "Bearer api-token")
-				.body(Body::empty())
-				.unwrap(),
-		)
-		.await
-		.unwrap();
-	assert_eq!(response.status(), StatusCode::OK);
-	assert_eq!(response.headers()[header::CONTENT_TYPE], "image/jpeg");
 
 	let response = app
 		.clone()
@@ -619,9 +604,9 @@ impl Socket {
 }
 
 #[tokio::test]
-#[ignore = "requires software Vulkan; run by just render-sw"]
 async fn websocket_commands_return_compact_acknowledgements() {
-	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), Collection::new()))
+	kio::clock::host_time();
+	let engine = Engine::start(Launch::new(Gpu::noop(), Collection::new()))
 		.await
 		.unwrap();
 	let client = Client::new(&engine);
@@ -665,11 +650,8 @@ fn scene_ids(state: &Value) -> Vec<(u64, Vec<u64>)> {
 }
 
 #[tokio::test]
-#[ignore = "requires software Vulkan; run by just render-sw"]
 async fn invalid_edits_leave_show_and_history_unchanged() {
-	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), Collection::new()))
-		.await
-		.unwrap();
+	let (engine, _) = start_manual(Launch::new(Gpu::noop(), Collection::new())).await;
 	let client = Client::new(&engine);
 	let state = client.ok("POST", "/scenes", json!({"name":"main", "index":1})).await;
 	let scene = format!("/scenes/{}", scene_ids(&state)[0].0);
@@ -733,11 +715,8 @@ async fn invalid_edits_leave_show_and_history_unchanged() {
 }
 
 #[tokio::test]
-#[ignore = "requires software Vulkan; run by just render-sw"]
 async fn item_edits_undo_and_redo_keep_ids() {
-	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), Collection::new()))
-		.await
-		.unwrap();
+	let (engine, _) = start_manual(Launch::new(Gpu::noop(), Collection::new())).await;
 	let client = Client::new(&engine);
 	let text = serde_json::to_value(Source::Text(moq_scene::Text::new("Hello"))).unwrap();
 	client.ok("PUT", "/sources/title", text).await;
@@ -812,11 +791,8 @@ async fn item_edits_undo_and_redo_keep_ids() {
 }
 
 #[tokio::test]
-#[ignore = "requires software Vulkan; run by just render-sw"]
 async fn top_items_are_created_restacked_and_deleted() {
-	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), Collection::new()))
-		.await
-		.unwrap();
+	let (engine, _) = start_manual(Launch::new(Gpu::noop(), Collection::new())).await;
 	let client = Client::new(&engine);
 	let text = serde_json::to_value(Source::Text(moq_scene::Text::new("Hello"))).unwrap();
 	client.ok("PUT", "/sources/title", text).await;
@@ -853,11 +829,8 @@ async fn top_items_are_created_restacked_and_deleted() {
 
 /// The steps of one drag undo at once, and another drag on its own.
 #[tokio::test]
-#[ignore = "requires software Vulkan; run by just render-sw"]
 async fn edits_sharing_a_gesture_undo_together() {
-	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), Collection::new()))
-		.await
-		.unwrap();
+	let (engine, _) = start_manual(Launch::new(Gpu::noop(), Collection::new())).await;
 	let client = Client::new(&engine);
 	let clip = json!({"kind": "broadcast", "path": "cam"});
 	let state = client.ok("PUT", "/sources/cam", clip).await;
@@ -900,6 +873,9 @@ async fn thumbnails_show_unplaced_sources_and_scenes() {
 	launch.media_dir = Some(dir.path().into());
 	let engine = Engine::start(launch).await.unwrap();
 	let client = Client::new(&engine);
+	let response = client.send("GET", "/preview/frame", Value::Null).await;
+	assert_eq!(response.status(), StatusCode::OK);
+	assert_eq!(response.headers()[header::CONTENT_TYPE], "image/jpeg");
 	// An unplaced image completes its driver without a thumbnail request.
 	client
 		.ok(
@@ -1010,14 +986,13 @@ async fn thumbnails_show_unplaced_sources_and_scenes() {
 }
 
 #[tokio::test]
-#[ignore = "requires software Vulkan; run by just render-sw"]
 async fn media_sources_play_and_stop() {
 	let dir = tempfile::tempdir().unwrap();
 	let tone = include_bytes!("../../../moq-scene/src/test_data/tone.webm");
 	std::fs::write(dir.path().join("tone.webm"), tone).unwrap();
-	let mut launch = Launch::new(Gpu::new().await.unwrap(), Collection::new());
+	let mut launch = Launch::new(Gpu::noop(), Collection::new());
 	launch.media_dir = Some(dir.path().into());
-	let engine = Engine::start(launch).await.unwrap();
+	let (engine, _) = start_manual(launch).await;
 	let client = Client::new(&engine);
 	let source = Source::Media {
 		path: "tone.webm".into(),
@@ -1046,11 +1021,11 @@ async fn media_sources_play_and_stop() {
 }
 
 #[tokio::test]
-#[ignore = "requires software Vulkan; run by just render-sw"]
 async fn websocket_delivers_the_state_and_source_status_changes() {
+	kio::clock::host_time();
 	let origin = moq_tokio::origin::spawn();
 	let (collection, _, _) = crate::engine::tests::lifecycle_collection();
-	let mut launch = Launch::new(Gpu::new().await.unwrap(), collection);
+	let mut launch = Launch::new(Gpu::noop(), collection);
 	launch.origin = Some(origin.consume());
 	let engine = Engine::start(launch).await.unwrap();
 	let client = Client::new(&engine);
@@ -1104,15 +1079,13 @@ async fn websocket_delivers_the_state_and_source_status_changes() {
 /// A panic halfway through a fade arrives as one revision, with nothing half done before it.
 #[cfg(feature = "openh264")]
 #[tokio::test]
-#[ignore = "requires software Vulkan and the OpenH264 encoder; run by just render-sw"]
 async fn websocket_delivers_panic_mid_transition_as_one_revision() {
+	kio::clock::host_time();
 	let (mut collection, _, second) = crate::engine::tests::lifecycle_collection();
 	let mut draft = collection.draft("Set up test");
 	draft.set_canvas(Canvas::default()).unwrap();
 	collection.apply(&draft.finish().unwrap()).unwrap();
-	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), collection))
-		.await
-		.unwrap();
+	let engine = Engine::start(Launch::new(Gpu::noop(), collection)).await.unwrap();
 	let client = Client::new(&engine);
 	let mut socket = client.socket().await;
 	client.ok("POST", "/live/start", Value::Null).await;

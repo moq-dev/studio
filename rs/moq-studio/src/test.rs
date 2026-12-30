@@ -100,8 +100,8 @@ fn private_destination_flag_is_explicit() {
 	assert!(enabled.allow_private_destinations);
 }
 
-#[test]
-fn guest_flags_keep_hosted_invites_unless_the_join_page_is_explicit() {
+#[tokio::test(start_paused = true)]
+async fn guest_flags_keep_hosted_invites_unless_the_join_page_is_explicit() {
 	let dir = tempfile::tempdir().unwrap();
 	let web = dir.path().join("dist");
 	std::fs::create_dir(&web).unwrap();

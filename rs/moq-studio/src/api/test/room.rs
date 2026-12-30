@@ -173,6 +173,40 @@ async fn video(read: &origin::Consumer, feed: &broadcast::Consumer) {
 	}
 }
 
+#[tokio::test]
+async fn guest_invites_require_auth_and_rotate_after_removal() {
+	let relay = GuestRelay::start().await;
+	let (room, renewal) = relay.room();
+	let sources = moq_tokio::origin::spawn();
+	let mut launch = Launch::new(Gpu::noop(), Collection::new());
+	launch.origin = Some(sources.consume());
+	launch.guests = Some(Joining {
+		room,
+		renewal,
+		runtime: tokio::runtime::Handle::current(),
+	});
+	let engine = Engine::start(launch).await.unwrap();
+	let api = Client::new(&engine);
+	let unauthorized = api
+		.0
+		.clone()
+		.oneshot(Request::post("/api/v1/guests/invite").body(Body::empty()).unwrap())
+		.await
+		.unwrap();
+	assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+	// The literal invite route also handles DELETE for a guest named "invite".
+	let invite = || api.ok("POST", "/guests/invite", json!({"name":"invite"}));
+	assert_eq!(invite().await["generation"], 0);
+	let state = api.ok("GET", "/state", Value::Null).await;
+	assert_eq!(state["guests"]["invite"]["invited"], true);
+	assert!(!state.to_string().contains("jwt"));
+	let removed = api.ok("DELETE", "/guests/invite", Value::Null).await;
+	assert_eq!(removed["guests"]["invite"]["renewal"], "revoked");
+	assert_eq!(invite().await["generation"], 1);
+	engine.shutdown().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires software Vulkan and the OpenH264 encoder; run by just render-sw"]
 async fn guests_join_renew_mix_and_leave() {
@@ -234,13 +268,6 @@ async fn room() {
 	let engine = Engine::start(launch).await.unwrap();
 	let api = Client::new(&engine);
 	let mut ws = api.socket().await;
-	let unauthorized = api
-		.0
-		.clone()
-		.oneshot(Request::post("/api/v1/guests/invite").body(Body::empty()).unwrap())
-		.await
-		.unwrap();
-	assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
 	let invite = async |name: &str| {
 		let reply = api.ok("POST", "/guests/invite", json!({"name": name})).await;
 		assert_eq!(reply["generation"], 0);
@@ -431,7 +458,7 @@ async fn room() {
 	);
 	engine.shutdown().await.unwrap();
 
-	let mut launch = Launch::new(Gpu::new().await.unwrap(), stale);
+	let mut launch = Launch::new(Gpu::noop(), stale);
 	launch.origin = Some(sources.consume());
 	launch.guests = join();
 	let restarted = Engine::start(launch).await.unwrap();

@@ -14,7 +14,7 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 retries = 0
 
 [[profile.default.overrides]]
-filter = 'package(=moq-scene) & test(/^(compositor|scale)::/) | package(=moq-studio) & test(/^(api::test::|engine::tests::|probe::tests::|serves_the_api_while_the_relay_is_unreachable$)/)'
+filter = 'package(=moq-scene) & test(/^(compositor|scale)::/) | package(=moq-studio) & test(/^(api::test::(outputs::|room::guests_join_|moq_preview_|thumbnails_)|engine::tests::software_|serves_the_api_while_the_relay_is_unreachable$)/)'
 test-group = "gpu-render"
 
 # CI has noisier neighbours and cold caches.

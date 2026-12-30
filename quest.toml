@@ -53,7 +53,14 @@ paths = [
     "rust-toolchain.toml",
     "sh/check-ignored-tests.sh",
 ]
-run = "just _test-rust-gate"
+# Concurrent nextest runs share the CPU budget Quest assigns to this gate.
+run = 'NEXTEST_TEST_THREADS="$QUEST_WORKERS" just _test-rust-gate'
+
+[tests.render-sw]
+tier = "gate"
+os = ["linux"]
+paths = [".config/nextest.toml", "Cargo.lock", "Cargo.toml", "flake.lock", "flake.nix", "justfile", "moq", "rs/", "rust-toolchain.toml"]
+run = 'NEXTEST_TEST_THREADS="$QUEST_WORKERS" just render-sw'
 
 [tests.rust-feature-matrix]
 tier = "gate"
