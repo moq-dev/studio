@@ -41,6 +41,7 @@ moq-webrtc = { path = "moq/rs/moq-webrtc", default-features = false }
 # Default features off, as in moq: each consumer opts into native codecs and
 # rendering explicitly.
 moq-video = { path = "moq/rs/moq-video", default-features = false }
+qmux = { path = "moq/rs/qmux", default-features = false }
 
 anyhow = "1"
 bytes = "1"

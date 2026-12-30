@@ -19,6 +19,7 @@ pub(super) const SLOTS: usize = QUEUED + 2;
 pub(super) struct Pool {
 	slots: Vec<Arc<FrameTexture>>,
 	current: Option<usize>,
+	off_air: Option<usize>,
 	pub scalers: Scalers,
 }
 
@@ -31,6 +32,7 @@ pub(super) struct Tick<'a> {
 	pub copies: &'a mut u64,
 	pub timestamp: moq_net::Timestamp,
 	pub current: Option<Frame>,
+	pub off_air: Option<Frame>,
 	pub capacity: usize,
 }
 
@@ -50,12 +52,45 @@ fn reusable_slot<T>(slots: &[Arc<T>], next: usize) -> Option<usize> {
 		.find(|&index| Arc::strong_count(&slots[index]) == 1)
 }
 
+fn claim_slot(pool: &mut Pool, slot: usize, off_air: bool) {
+	if off_air {
+		if pool.current == Some(slot) {
+			pool.current = None;
+		}
+		pool.off_air = Some(slot);
+	} else {
+		if pool.off_air == Some(slot) {
+			pool.off_air = None;
+		}
+		pool.current = Some(slot);
+	}
+}
+
 impl Tick<'_> {
 	pub fn snapshot(&mut self) -> Result<Option<Frame>, moq_scene::Error> {
-		if let Some(frame) = &self.current {
+		let source = self.compositor.program_frame();
+		self.snapshot_frame(source, false)
+	}
+
+	pub fn snapshot_off_air(&mut self) -> Result<Option<Frame>, moq_scene::Error> {
+		let Some(source) = self.compositor.preview_frame() else {
+			return Ok(None);
+		};
+		self.snapshot_frame(source, true)
+	}
+
+	fn snapshot_frame(
+		&mut self,
+		source: moq_scene::FrameRef<'_>,
+		off_air: bool,
+	) -> Result<Option<Frame>, moq_scene::Error> {
+		let current = if off_air { &mut self.off_air } else { &mut self.current };
+		if let Some(frame) = current
+			&& FrameTexture::as_ref(&frame.source).texture().size() == source.texture().size()
+			&& FrameTexture::as_ref(&frame.source).revision() == source.revision()
+		{
 			return Ok(Some(frame.clone()));
 		}
-		let source = self.compositor.program_frame();
 		let extent = source.texture().size();
 		let pool = &mut self.pool;
 		if pool
@@ -64,18 +99,20 @@ impl Tick<'_> {
 			.is_some_and(|slot| FrameTexture::as_ref(slot).texture().size() != extent)
 		{
 			pool.current = None;
+			pool.off_air = None;
 			pool.slots.clear();
 		}
 		while pool.slots.len() < self.capacity.max(SLOTS) {
-			let size = Size::new(extent.width, extent.height);
-			pool.slots.push(Arc::new(FrameTexture::new(&self.gpu.device, size)?));
+			pool.slots.push(Arc::new(FrameTexture::new(
+				&self.gpu.device,
+				Size::new(extent.width, extent.height),
+			)?));
 		}
-		let slot = match pool.current {
+		let last = if off_air { pool.off_air } else { pool.current };
+		let slot = match last {
 			Some(slot) if FrameTexture::as_ref(&pool.slots[slot]).revision() == source.revision() => slot,
 			_ => {
-				// Only the actor gives out references. Once every worker has
-				// submitted its export copies, queue order protects reuse.
-				let next = pool.current.map_or(0, |slot| slot + 1);
+				let next = last.map_or(0, |slot| slot + 1);
 				let Some(slot) = reusable_slot(&pool.slots, next) else {
 					return Ok(None);
 				};
@@ -87,15 +124,18 @@ impl Tick<'_> {
 					.copy_from(&mut encoder, source)?;
 				self.gpu.queue.submit([encoder.finish()]);
 				*self.copies = self.copies.saturating_add(1);
-				pool.current = Some(slot);
 				slot
 			}
 		};
+		// Program and off-air snapshots share the pool, but a compositor redraw
+		// gives both images the same revision. Never let one route reuse a slot
+		// remembered by the other route without invalidating that remembered index.
+		claim_slot(pool, slot, off_air);
 		let frame = Frame {
 			source: pool.slots[slot].clone(),
 			slot,
 		};
-		self.current = Some(frame.clone());
+		*current = Some(frame.clone());
 		Ok(Some(frame))
 	}
 }

@@ -39,12 +39,6 @@ async fn main() -> anyhow::Result<()> {
 			.transpose()?;
 	}
 	config.resolve_token()?;
-	if let (Some(relay), Some(preview)) = (&args.relay, &args.preview_relay) {
-		anyhow::ensure!(
-			relay_target(relay) != relay_target(preview),
-			"--preview-relay must use a different relay path from --relay"
-		);
-	}
 	let destinations = args.destinations.unwrap_or_else(|| {
 		destinations::default_path(args.scene.as_deref().unwrap_or(std::path::Path::new("show.toml")))
 	});
@@ -89,10 +83,6 @@ async fn main() -> anyhow::Result<()> {
 		)));
 		launch.relay = Some(engine::Relay { client, url });
 	}
-	if let Some(url) = args.preview_relay {
-		let client = moq_tokio::connect::Config::default().init(Default::default())?;
-		config.preview_relay = Some(engine::Relay { client, url });
-	}
 	let engine = engine::Engine::start(launch).await?;
 	let result = api::serve(engine.clone(), config).await;
 	let _ = engine.shutdown().await;
@@ -121,14 +111,6 @@ async fn follow_sources(client: moq_tokio::Client, url: url::Url) {
 	}
 }
 
-fn relay_target(url: &url::Url) -> url::Url {
-	let mut target = url.clone();
-	let _ = target.set_username("");
-	let _ = target.set_password(None);
-	target.set_query(None);
-	target
-}
-
 #[derive(usage_rs::Cli, Debug)]
 #[usage(
 	name = "moq-studio",
@@ -141,8 +123,6 @@ struct ParsedArgs {
 	listen: Option<std::net::SocketAddr>,
 	#[usage(long)]
 	api_token: Option<String>,
-	#[usage(long)]
-	preview_token: Option<String>,
 	#[usage(long)]
 	tls_cert: Option<std::path::PathBuf>,
 	#[usage(long)]
@@ -161,8 +141,6 @@ struct ParsedArgs {
 	guests: guests::Config,
 	#[usage(long = "relay")]
 	relay: Option<url::Url>,
-	#[usage(long = "preview-relay")]
-	preview_relay: Option<url::Url>,
 	#[usage(long)]
 	destinations: Option<std::path::PathBuf>,
 	#[usage(long)]
@@ -183,7 +161,6 @@ struct Args {
 	recordings: std::path::PathBuf,
 	allow_private_destinations: bool,
 	relay: Option<url::Url>,
-	preview_relay: Option<url::Url>,
 	help: bool,
 }
 
@@ -202,7 +179,6 @@ impl Args {
 		let mut api = api::ApiConfig::default();
 		api.listen = parsed.listen.unwrap_or(api.listen);
 		api.api_token = parsed.api_token;
-		api.preview_token = parsed.preview_token;
 		api.tls_cert = parsed.tls_cert;
 		api.tls_key = parsed.tls_key;
 		api.allow_insecure_http = parsed.allow_insecure_http;
@@ -217,14 +193,13 @@ impl Args {
 			recordings: parsed.recordings.unwrap_or_else(|| "recordings".into()),
 			allow_private_destinations: parsed.allow_private_destinations,
 			relay: parsed.relay,
-			preview_relay: parsed.preview_relay,
 			help: parsed.help,
 		})
 	}
 
 	fn print_help() {
 		println!(
-			"moq-studio [OPTIONS] [SCENE]\n\nOptions:\n  --listen ADDR\n  --api-token TOKEN (or MOQ_STUDIO_TOKEN)\n  --preview-token TOKEN\n  --relay URL\n  --room PATH [--room-key FILE]\n  --join-page URL (default https://join.studio.moq.dev/)\n  --guest-expiry DURATION (default 4h, minimum 1m)\n  --preview-relay URL\n  --tls-cert PEM --tls-key PEM\n  --allow-insecure-http\n  --allow-private-destinations\n  --cors-origin ORIGIN\n  --web-dir DIR\n  --media-dir DIR\n  --scene FILE\n  --destinations FILE\n  --recordings DIR\n  -h, --help"
+			"moq-studio [OPTIONS] [SCENE]\n\nOptions:\n  --listen ADDR\n  --api-token TOKEN (or MOQ_STUDIO_TOKEN)\n  --relay URL\n  --room PATH [--room-key FILE]\n  --join-page URL (default https://join.studio.moq.dev/)\n  --guest-expiry DURATION (default 4h, minimum 1m)\n  --tls-cert PEM --tls-key PEM\n  --allow-insecure-http\n  --allow-private-destinations\n  --cors-origin ORIGIN\n  --web-dir DIR\n  --media-dir DIR\n  --scene FILE\n  --destinations FILE\n  --recordings DIR\n  -h, --help"
 		);
 	}
 }

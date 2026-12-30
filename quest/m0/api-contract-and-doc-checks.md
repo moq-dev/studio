@@ -64,6 +64,5 @@ broken Markdown link, or mismatched WS command field fails the contract tests.
 ## Related
 
 - [state-revision-and-ui-reactivity](/quest/m0/state-revision-and-ui-reactivity.md) - adds `ops_revision`, `"type": "ops"` WS messages, and tightened `#613` WS/error schemas covered by the Rust-TS contract test
-- [same-origin-moq-preview](/quest/m0/same-origin-moq-preview.md) - updates `/api/v1/preview` and `/api/v1/moq` shapes covered by the contract test
 - [ci-noop-gpu-render-gate-and-kio-guards](/quest/m0/ci-noop-gpu-render-gate-and-kio-guards.md) - provides `Gpu::noop()` useful for fast contract tests
 - [browser-smoke-deploy-gate](/quest/m1/browser-smoke-deploy-gate.md) - adds real headless Chromium smoke coverage on top of these wire/doc contracts

@@ -28,8 +28,6 @@ curl -H 'Authorization: Bearer TOKEN' http://127.0.0.1:8080/api/v1/state
   Letters, digits and `` !#$%&'*+-.^_`|~ `` are allowed. The mixer rejects
   whitespace (including a trailing newline) at startup. The length limit
   applies only to the API token.
-- `--preview-token` authenticates read-only access to `GET /api/v1/preview` and
-  `GET /api/v1/preview/frame` (the API token also works on those routes).
 - `--cors-origin` allows one external browser origin (`GET`, `POST`, `PATCH`,
   `PUT`, `DELETE`, `Authorization`, `Content-Type`).
 - WebSocket clients (`/api/v1/ws`) send `Authorization: Bearer TOKEN` or
@@ -37,8 +35,9 @@ curl -H 'Authorization: Bearer TOKEN' http://127.0.0.1:8080/api/v1/state
   protocol. For the literal token `bearer`, use `Bearer` as the first entry
   so the two protocols are distinct. Query strings cannot authenticate a
   connection. Use a [fragment](producer.md#connecting) for producer links.
-- JSON request bodies are capped at `256 KiB`. At most `32` WebSocket clients
-  may connect simultaneously. WebSocket command frames use the same `256 KiB`
+- JSON request bodies are capped at `256 KiB`. Control and preview share
+  `32` authenticated WebSocket slots. Up to four preview handshakes can wait
+  for credentials at once. WebSocket command frames use the same `256 KiB`
   bound for both a frame and a message.
 
 Every rejected control request has a stable JSON envelope. The `message` is a
@@ -66,8 +65,21 @@ numeric IDs from state; destination `{id}` parameters are opaque strings.
 | `GET /api/v1/health` | Public readiness check (`{"ok":true,"service":"moq-studio","version":1}`) |
 | `GET /api/v1/state` | Complete state snapshot |
 | `GET /api/v1/ws` | Live `state` and `tick` WebSocket stream |
-| `GET /api/v1/preview` | Preview descriptor (`mode`: `"moq"` or `"frame"`, `Cache-Control: no-store`); accepts API or preview token |
-| `GET /api/v1/preview/frame` | Current stage preview JPEG; accepts API or preview token |
+| `GET /api/v1/preview` | Mint a short-lived, read-only MoQ preview ticket (`Cache-Control: no-store`) |
+| `GET /api/v1/moq` | MoQ WebSocket using the ticket in SETUP credentials, scoped to `program` and `off-air` |
+| `GET /api/v1/preview/frame` | Current stage preview JPEG for agents and decoder fallback |
+
+The preview response contains the paths and ticket for one preview connection.
+
+```json
+{"mode":"moq","url":"/api/v1/moq","program":"program","off_air":"off-air","token":"<ticket>","frame":"/api/v1/preview/frame"}
+```
+
+Use the ticket in MoQ SETUP over WebSocket with a version that carries
+credentials in-band, such as `moq-lite-07`. The upgrade rejects query strings.
+Fetch a fresh ticket on reconnect. Tickets expire after 60 seconds or when
+evicted from the 64-entry table. Expiry leaves established sessions running.
+The ticket cannot publish or authorize a control request.
 
 ### Scenes and items
 
@@ -104,7 +116,7 @@ use `PATCH` and `DELETE` on `/api/v1/items/{id}`. Only creation needs a layer.
 
 | Method and path | Operation |
 | --- | --- |
-| `PATCH /api/v1/show` | Set canvas (`width`, `height`, `framerate`; rejected while live or while a watched private MoQ preview keeps the program encoder open without an active recording) or `transition` |
+| `PATCH /api/v1/show` | Set the canvas (`width`, `height`, `framerate`) or `transition`. Canvas edits, undo and redo rebuild active preview encoders while off air. End the live stream before resizing. |
 | `POST /api/v1/undo` | Undo the latest edit |
 | `POST /api/v1/redo` | Redo an edit |
 | `POST /api/v1/panic` | Mute broadcast sources, hide always-on-top layers, and cut program to blank |

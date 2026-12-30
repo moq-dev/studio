@@ -118,7 +118,9 @@ impl LiveController {
 	}
 
 	pub fn can_resize(&self) -> bool {
-		self.session == Session::Off && self.video != Video::Opening && (self.video != Video::Open || self.recording)
+		self.session == Session::Off
+			&& (self.video != Video::Opening || (self.demand && !self.recording))
+			&& (self.video != Video::Open || self.recording || self.demand)
 	}
 
 	fn active(&self) -> bool {
@@ -310,6 +312,11 @@ impl LiveController {
 			CanvasChanged if self.can_resize() && self.video == Video::Open => {
 				self.video = Video::Closed;
 				actions.push(StopVideo);
+			}
+			CanvasChanged if self.can_resize() && self.video == Video::Opening => {
+				// The old opener cannot be cancelled, so invalidate its state and
+				// let the actor's generation guard discard its late result.
+				self.video = Video::Closed;
 			}
 			_ => {}
 		}

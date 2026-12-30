@@ -1666,8 +1666,6 @@ pub(crate) mod tests {
 		pub connect: Url,
 		/// The room key.
 		pub key: moq_auth::Key,
-		/// Stops the relay, ending every session.
-		pub stop: moq_relay::shutdown::Trigger,
 		keys: tempfile::TempDir,
 	}
 
@@ -1702,7 +1700,7 @@ pub(crate) mod tests {
 			let relay = moq_relay::Relay::load(config).await.unwrap().with_signals(false);
 			let addr = relay.quic_addr().unwrap();
 			let ready = relay.ready();
-			let stop = relay.shutdown_trigger().clone();
+			let _stop = relay.shutdown_trigger().clone();
 			tokio::spawn(relay.run());
 			ready.wait().await.unwrap();
 
@@ -1721,7 +1719,6 @@ pub(crate) mod tests {
 				settings,
 				connect,
 				key: scoped,
-				stop,
 				keys,
 			}
 		}

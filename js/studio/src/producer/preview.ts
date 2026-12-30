@@ -11,20 +11,22 @@ import { Duration } from "@moq/clock";
 import { Effect, type Getter, Signal } from "@moq/signals";
 import type { Mixer, PreviewDescriptor } from "../api.ts";
 
-/** Where the private preview is, and the token that may only read it. */
+/** Same-origin MoQ preview ticket and its two scoped broadcasts. */
 export type Private = Extract<PreviewDescriptor, { mode: "moq" }>;
 
 /** Something playing the private preview. */
 export interface Playback {
 	/** Whether it is showing the program right now. */
 	ready: Getter<boolean>;
+	/** Switch the watched route without dropping the connection. */
+	switch?(broadcast: string): void;
 	close(): void;
 }
 
 export interface PreviewOptions {
 	mixer: Mixer;
 	/** Play the private preview, from its descriptor alone. */
-	play: (descriptor: Private) => Playback;
+	play: (descriptor: Private, refresh: () => Promise<Private>) => Playback;
 	/** Show one JPEG. */
 	paint: (jpeg: Blob) => Promise<void>;
 	/** Whether anyone can see the stage. */
@@ -33,8 +35,6 @@ export interface PreviewOptions {
 
 /** At most this often, about 8 a second: enough to direct by, on any uplink. */
 const FRAME_PERIOD = 120;
-/** How often to ask again for a private preview, which the mixer may offer or withdraw at any time. */
-const ASK_PERIOD = 10_000;
 
 export class Preview {
 	#mode = new Signal<"moq" | "frame">("frame");
@@ -48,35 +48,49 @@ export class Preview {
 	constructor({ mixer, play, paint, visible }: PreviewOptions) {
 		const descriptor = new Signal<Private | undefined>(undefined);
 		this.#signals.run((effect) => {
-			if (effect.get(mixer.status) !== "connected" || effect.get(this.#mode) === "moq") return;
+			if (effect.get(mixer.status) !== "connected" || effect.get(descriptor) !== undefined) return;
 			const ask = () => {
 				effect.spawn(async () => {
-					try {
-						const answer = await mixer.preview();
-						if (!effect.abort.aborted) descriptor.set(answer.mode === "moq" ? answer : undefined);
-					} catch (error) {
-						// The JPEGs say so if the mixer is gone.
-						console.warn("could not ask for the private preview", error);
+					let delay = 200;
+					while (!effect.abort.aborted && descriptor.peek() === undefined) {
+						try {
+							const answer = await mixer.preview();
+							if (!effect.abort.aborted) descriptor.set(answer.mode === "moq" ? answer : undefined);
+							if (answer.mode !== "moq") return;
+						} catch (error) {
+							// The JPEGs say so if the mixer is gone, while this loop keeps
+							// trying after a transient control request failure.
+							console.warn("could not ask for the private preview", error);
+						}
+						await new Promise<void>((resolve) => {
+							effect.timer(resolve, Duration.millis(delay));
+							effect.abort.addEventListener("abort", () => resolve(), { once: true });
+						});
+						delay = Math.min(delay * 2, 5000);
 					}
 				});
 			};
 			ask();
-			effect.interval(ask, Duration.millis(ASK_PERIOD));
 		});
 
 		this.#signals.run((effect) => {
 			const offer = effect.get(descriptor);
+			if (!offer) return;
 			const offAir = effect.computed((effect) => (effect.get(mixer.show)?.off_air_scene ?? null) !== null);
+			const playback = play(offer, async () => {
+				const answer = await mixer.preview();
+				if (answer.mode !== "moq") throw new Error("the mixer no longer offers a MoQ preview");
+				return answer;
+			});
+			effect.cleanup(() => {
+				playback.close();
+				this.#mode.set("frame");
+			});
 			effect.run((effect) => {
 				const elsewhere = effect.get(offAir) !== false;
-				if (!offer || elsewhere) return;
-				const playback = play(offer);
-				effect.cleanup(() => {
-					playback.close();
-					this.#mode.set("frame");
-				});
-				effect.run((effect) => this.#mode.set(effect.get(playback.ready) ? "moq" : "frame"));
+				playback.switch?.(elsewhere ? offer.off_air : offer.program);
 			});
+			effect.run((effect) => this.#mode.set(effect.get(playback.ready) ? "moq" : "frame"));
 		});
 
 		this.#signals.run((effect) => {

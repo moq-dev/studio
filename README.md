@@ -73,6 +73,11 @@ producer tab to connect or reconnect. A non-loopback
 listener requires an explicit `--api-token` (or `MOQ_STUDIO_TOKEN`) and TLS, or
 `--allow-insecure-http` behind a trusted TLS-terminating proxy.
 
+The producer stage plays `program` and `off-air` over the mixer's
+`/api/v1/moq` WebSocket. A reverse proxy must forward WebSocket upgrades for
+both that endpoint and `/api/v1/ws`. The stage needs no external relay.
+See [Private producer preview](doc/deployment.md#private-producer-preview).
+
 ## Startup options
 
 Run `moq-studio --help` for the full usage line. A scene file can be passed
@@ -88,11 +93,9 @@ the picture, combine the two crops into one relative to the original picture.
 | --- | --- |
 | `--listen ADDR` | Control listener (default `127.0.0.1:8080`) |
 | `--api-token TOKEN` | Bearer token (or `MOQ_STUDIO_TOKEN`), 1–256 ASCII [HTTP token characters](doc/api.md#authentication-and-limits) |
-| `--preview-token TOKEN` | Read-only token for private MoQ or JPEG preview |
 | `--web-dir DIR` | Serve the producer UI (`/`) and guest page (`/join/`) from `DIR` |
 | `--media-dir DIR` | Root for local `image` and `media` sources (defaults to the scene directory; local files are disabled without a scene or this flag) |
 | `--relay URL` | MoQ relay for the program and remote broadcast sources |
-| `--preview-relay URL` | Separate relay path for a private MoQ producer preview |
 | `--room PATH` | Relay room path for browser guests (requires `--relay`) |
 | `--room-key FILE` | Scoped ES256 JWK for signing guest tokens (auto-generated if omitted) |
 | `--join-page URL` | Guest join page URL embedded in invite links (default `https://join.studio.moq.dev/`) |

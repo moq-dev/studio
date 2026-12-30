@@ -3,7 +3,14 @@ import { Signal } from "@moq/signals";
 import { connect, Fake } from "./fake.ts";
 import { Preview, type PreviewOptions } from "./preview.ts";
 
-const MOQ = { mode: "moq", url: "https://relay.example/preview", token: "read-only" };
+const MOQ = {
+	mode: "moq",
+	url: "/api/v1/moq",
+	program: "program",
+	off_air: "off-air",
+	frame: "/api/v1/preview/frame",
+	token: "read-only",
+};
 
 /** A fake mixer offering `descriptor`, and a stage over it whose player only shows what `ready` says. */
 async function stage(descriptor: unknown) {
@@ -15,7 +22,7 @@ async function stage(descriptor: unknown) {
 	const painted = new Signal(0);
 	const options: PreviewOptions = {
 		mixer,
-		play: (offer) => {
+		play: (offer, _refresh) => {
 			played.push(offer);
 			return { ready, close: () => played.push("closed") };
 		},
@@ -58,15 +65,15 @@ test("JPEGs stop once MoQ plays, and come back when it stalls", async () => {
 	expect(preview.mode.peek()).toBe("frame");
 });
 
-test("a scene open off air shows as JPEGs, since only the mixer renders it", async () => {
-	const { fake, preview, ready, played, painting } = await stage(MOQ);
+test("a scene open off air switches the private player to its off-air route", async () => {
+	const { fake, preview, ready, played } = await stage(MOQ);
 	ready.set(true);
 	while (preview.mode.peek() !== "moq") await preview.mode.changed();
 	fake.state = { ...fake.state, revision: 1, off_air_scene: 2 };
 	fake.push();
-	await painting(2);
-	expect(preview.mode.peek()).toBe("frame");
-	expect(played.at(-1)).toBe("closed");
+	await Bun.sleep(100);
+	expect(preview.mode.peek()).toBe("moq");
+	expect(played.at(-1)).toMatchObject({ ...MOQ, token: "read-only" });
 });
 
 test("a mixer without a private preview never starts a player", async () => {

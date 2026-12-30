@@ -252,6 +252,16 @@ fn direct_pushes_and_local_viewers_do_not_share_the_program_encoder() {
 	assert_eq!(live.state(), LiveState::Live);
 }
 
+#[test]
+fn canvas_change_restarts_a_preview_encoder_while_opening() {
+	let mut live = LiveController::new(false);
+	assert_eq!(live.transition(DemandChanged(true)), [OpenVideo]);
+	assert!(live.can_resize());
+	assert_eq!(live.transition(CanvasChanged), [OpenVideo]);
+	assert!(live.can_resize());
+	assert!(live.transition(VideoOpened).is_empty());
+}
+
 /// Explore the finite controller graph to a fixed point. Error text does not
 /// affect transitions, so a single representative string per failure suffices.
 #[test]
@@ -292,7 +302,11 @@ fn every_reachable_transition_respects_resource_ownership() {
 				assert!(after.shutting_down());
 			}
 			if actions.contains(&OpenVideo) {
-				assert!(actions.contains(&StopVideo) || !matches!(before.video, Video::Open | Video::Opening));
+				assert!(
+					actions.contains(&StopVideo)
+						|| !matches!(before.video, Video::Open | Video::Opening)
+						|| matches!(input, CanvasChanged)
+				);
 				assert_eq!(after.video, Video::Opening);
 				assert!(after.audio_error.is_none());
 			}

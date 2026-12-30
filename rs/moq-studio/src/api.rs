@@ -4,20 +4,21 @@
 //! never mutates a collection directly and never exposes relay credentials.
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Extension, FromRequest, FromRequestParts, Path, State, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Path, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, patch, post, put};
 use axum::{Json, Router};
+use hyper_util::rt::TokioIo;
+use kio::clock::Instant;
 use moq_scene::{
 	Audio, Canvas, Collection, Crop, Filter, Id, Item, LayerId, Rect, Scene, SceneId, Shape, Source, Thumbnail,
 	Transition,
@@ -25,45 +26,33 @@ use moq_scene::{
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
-use tokio::sync::watch;
 use tower_http::cors::CorsLayer;
 
 use crate::engine::edit::{AudioPatch, CreateScene, ItemPatch, Mutation, Rejected, ScenePatch, ShowPatch};
-use crate::engine::{
-	Command, Engine, HealthSnapshot, LiveState, PlaybackState, Relay, SourceSnapshot, TelemetrySnapshot,
-};
-use crate::retry::Retry;
+use crate::engine::{Command, Engine, HealthSnapshot, LiveState, PlaybackState, SourceSnapshot, TelemetrySnapshot};
 
 mod guests;
 mod outputs;
+#[cfg(test)]
+mod test;
 
 /// Maximum JSON mutation body accepted by the control API.
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
-/// Maximum number of simultaneous WebSocket control sessions.
+/// Shared limit for authenticated control and preview WebSockets.
 pub const MAX_WS_CLIENTS: usize = 32;
-/// The program publication, relative to the preview relay's path.
-const PREVIEW_PATH: &str = "program";
+/// Maximum number of MoQ handshakes that may wait for an in-band preview ticket.
+const MAX_MOQ_HANDSHAKES: usize = 4;
 
 /// HTTP server configuration.
 #[derive(Clone)]
 pub struct ApiConfig {
 	pub listen: SocketAddr,
 	pub api_token: Option<String>,
-	pub preview_token: Option<String>,
 	pub tls_cert: Option<PathBuf>,
 	pub tls_key: Option<PathBuf>,
 	pub allow_insecure_http: bool,
 	pub cors_origin: Option<String>,
 	pub web_dir: Option<PathBuf>,
-	/// An already-authorized hidden preview URL. The relay/session owner must
-	/// set this only after verifying the dedicated preview grant. The actor
-	/// never invents or signs this URL. In its absence the safe JPEG mode is
-	/// advertised.
-	pub preview_url: Option<String>,
-	pub preview_broadcast: Option<String>,
-	/// Optional relay connection used to publish the hidden `program` route
-	/// for the producer preview. The connection is withdrawn on disconnect.
-	pub preview_relay: Option<Relay>,
 }
 
 impl Default for ApiConfig {
@@ -71,15 +60,11 @@ impl Default for ApiConfig {
 		Self {
 			listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
 			api_token: None,
-			preview_token: None,
 			tls_cert: None,
 			tls_key: None,
 			allow_insecure_http: false,
 			cors_origin: None,
 			web_dir: None,
-			preview_url: None,
-			preview_broadcast: None,
-			preview_relay: None,
 		}
 	}
 }
@@ -127,34 +112,43 @@ struct ServerState {
 	engine: Engine,
 	config: Arc<ApiConfig>,
 	ws_clients: Arc<Semaphore>,
-	preview: watch::Receiver<Option<PreviewDescriptor>>,
+	moq_handshakes: Arc<Semaphore>,
+	preview_tickets: Arc<Mutex<BTreeMap<String, Instant>>>,
 }
 
-#[derive(Clone, Debug)]
+const PREVIEW_TICKET_TTL: Duration = Duration::from_secs(60);
+// Room for a current ticket and a reconnect per WebSocket client.
+const MAX_PREVIEW_TICKETS: usize = 2 * MAX_WS_CLIENTS;
+const PREVIEW_PATH: &str = "/api/v1/moq";
+
+#[derive(Clone, Debug, Serialize)]
 struct PreviewDescriptor {
-	url: String,
-	broadcast: Option<String>,
+	mode: &'static str,
+	url: &'static str,
+	program: &'static str,
+	off_air: &'static str,
+	frame: &'static str,
 	token: String,
+}
+
+impl ServerState {
+	fn new(engine: Engine, config: ApiConfig) -> Self {
+		Self {
+			engine,
+			config: Arc::new(config),
+			ws_clients: Arc::new(Semaphore::new(MAX_WS_CLIENTS)),
+			moq_handshakes: Arc::new(Semaphore::new(MAX_MOQ_HANDSHAKES)),
+			preview_tickets: Arc::default(),
+		}
+	}
 }
 
 /// Build the API and optional static web router.
 pub fn router(engine: Engine, config: ApiConfig) -> anyhow::Result<Router> {
-	let preview = static_preview(&config);
-	let (_, preview) = watch::channel(preview);
-	router_with_preview(engine, config, preview)
+	build_router(ServerState::new(engine, config))
 }
 
-fn router_with_preview(
-	engine: Engine,
-	config: ApiConfig,
-	preview: watch::Receiver<Option<PreviewDescriptor>>,
-) -> anyhow::Result<Router> {
-	let state = ServerState {
-		engine,
-		config: Arc::new(config),
-		ws_clients: Arc::new(Semaphore::new(MAX_WS_CLIENTS)),
-		preview,
-	};
+fn build_router(state: ServerState) -> anyhow::Result<Router> {
 	let protected = Router::new()
 		.route("/state", get(state_handler))
 		.route("/ws", get(ws_handler))
@@ -188,13 +182,13 @@ fn router_with_preview(
 
 	let mut app = Router::new()
 		.route("/api/v1/health", get(health_handler))
+		.route(PREVIEW_PATH, any(moq_handler))
 		.nest("/api/v1", protected);
 	if state.config.web_dir.is_some() {
 		app = app
 			.route("/", get(web_index))
 			.route("/join", get(web_join))
 			.route("/join/", get(web_join))
-			// A missing API endpoint is still a 404 when we serve the producer.
 			.route("/api/v1/{*path}", any(|| async { StatusCode::NOT_FOUND }))
 			.route("/{*path}", get(web_asset));
 	}
@@ -218,29 +212,13 @@ fn router_with_preview(
 	Ok(app.with_state(state))
 }
 
-/// Serve the configured router. TLS is used whenever both certificate paths
-/// are supplied. A plain HTTP listener is allowed only by explicit policy.
+/// Serve the configured router. TLS is used whenever both certificate paths are supplied.
 pub async fn serve(engine: Engine, mut config: ApiConfig) -> anyhow::Result<()> {
 	let token = config.resolve_token()?;
 	let addr = config.listen;
 	let cert = config.tls_cert.clone();
 	let key = config.tls_key.clone();
-	let initial_preview = config
-		.preview_relay
-		.is_none()
-		.then(|| static_preview(&config))
-		.flatten();
-	let (preview_tx, preview_rx) = watch::channel(initial_preview);
-	let preview_task = config.preview_relay.clone().map(|relay| {
-		let program = engine.program();
-		let token = config.preview_token.clone();
-		let broadcast = config.preview_broadcast.clone();
-		tokio::spawn(async move {
-			publish_preview(program, relay, token, broadcast, preview_tx).await;
-		})
-	});
-	let app = router_with_preview(engine.clone(), config, preview_rx)?;
-	// Bound before the URL is printed, which names the port the OS picked.
+	let app = router(engine.clone(), config)?;
 	let listener = std::net::TcpListener::bind(addr).context("cannot bind API listener")?;
 	listener.set_nonblocking(true)?;
 	let addr = listener.local_addr()?;
@@ -254,19 +232,12 @@ pub async fn serve(engine: Engine, mut config: ApiConfig) -> anyhow::Result<()> 
 		let fragment = url::form_urlencoded::Serializer::new(String::new())
 			.append_pair("token", &token)
 			.finish();
-		let url = format!("{scheme}://{addr}/#{fragment}");
-		println!("moq-studio control API ready at {url}");
+		println!("moq-studio control API ready at {scheme}://{addr}/#{fragment}");
 	}
-	let result = if let (Some(cert), Some(key)) = (cert, key) {
-		let tls = match axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await {
-			Ok(tls) => tls,
-			Err(error) => {
-				if let Some(task) = &preview_task {
-					task.abort();
-				}
-				return Err(error).context("cannot load API TLS certificate and key");
-			}
-		};
+	if let (Some(cert), Some(key)) = (cert, key) {
+		let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key)
+			.await
+			.context("cannot load API TLS certificate and key")?;
 		let handle = axum_server::Handle::new();
 		let server = axum_server::from_tcp_rustls(listener, tls)?
 			.handle(handle.clone())
@@ -285,173 +256,181 @@ pub async fn serve(engine: Engine, mut config: ApiConfig) -> anyhow::Result<()> 
 			.with_graceful_shutdown(shutdown_signal(engine.clone()))
 			.await
 			.context("API server failed")
-	};
-	if let Some(task) = preview_task {
-		task.abort();
 	}
-	result
 }
 
-fn static_preview(config: &ApiConfig) -> Option<PreviewDescriptor> {
-	if config.preview_relay.is_some() {
+fn upgrade_key(request: &Request<Body>) -> Option<HeaderValue> {
+	let headers = request.headers();
+	let lists = |name: header::HeaderName, token: &str| {
+		headers.get_all(name).iter().any(|value| {
+			value
+				.as_bytes()
+				.split(|&b| b == b',')
+				.any(|item| item.trim_ascii().eq_ignore_ascii_case(token.as_bytes()))
+		})
+	};
+	(request.version() == axum::http::Version::HTTP_11
+		&& request.method() == axum::http::Method::GET
+		&& lists(header::CONNECTION, "upgrade")
+		&& lists(header::UPGRADE, "websocket")
+		&& headers.get(header::SEC_WEBSOCKET_VERSION).is_some_and(|v| v == "13")
+		&& request.extensions().get::<hyper::upgrade::OnUpgrade>().is_some())
+	.then(|| headers.get(header::SEC_WEBSOCKET_KEY).cloned())
+	.flatten()
+}
+
+fn request_url(uri: &axum::http::Uri, headers: &HeaderMap) -> Option<url::Url> {
+	let authority = match uri.authority() {
+		Some(authority) => authority.clone(),
+		None => axum::http::uri::Authority::try_from(headers.get(header::HOST)?.as_bytes()).ok()?,
+	};
+	let path = uri.path();
+	if uri.query().is_some() || authority.as_str().contains('@') || !path.starts_with('/') {
 		return None;
 	}
-	let token = config.preview_token.as_deref().filter(|token| !token.is_empty())?;
-	let source_url = url::Url::parse(config.preview_url.as_deref()?).ok()?;
-	if !preview_token_is_distinct(&source_url, token) {
-		return None;
-	}
-	Some(PreviewDescriptor {
-		url: redact_preview_url(source_url.as_str())?,
-		broadcast: config.preview_broadcast.as_deref().map(redact_text),
-		token: token.to_owned(),
-	})
+	let url = url::Url::parse(&format!("ws://{authority}{path}")).ok()?;
+	(url.has_host() && url.username().is_empty() && url.password().is_none() && url.fragment().is_none()).then_some(url)
 }
 
-/// Publish `program` privately to `relay` for as long as the engine runs, advertising it in
-/// `published` only while a session proved it private.
-async fn publish_preview(
-	program: moq_net::origin::Consumer,
-	relay: Relay,
-	token: Option<String>,
-	broadcast: Option<String>,
-	published: watch::Sender<Option<PreviewDescriptor>>,
-) {
-	let Some(token) = token.filter(|value| !value.is_empty()) else {
-		tracing::warn!("private preview relay requires --preview-token");
-		return;
-	};
-	if !preview_token_is_distinct(&relay.url, &token) {
-		tracing::warn!("private preview token must be distinct from the relay publish credential");
-		return;
-	}
-	let mut retry = Retry::default();
-	loop {
-		let started = kio::clock::now();
-		let Err(error) = preview_session(&program, &relay, &token, broadcast.as_deref(), &published).await;
-		let error = redact_text(&format!("{error:#}"));
-		tracing::warn!(%error, "private preview is unavailable, serving JPEG frames");
-		retry.wait(started).await;
-	}
+fn switching_protocols(key: &HeaderValue, protocol: &str) -> Response {
+	Response::builder()
+		.status(StatusCode::SWITCHING_PROTOCOLS)
+		.header(header::CONNECTION, "upgrade")
+		.header(header::UPGRADE, "websocket")
+		.header(
+			header::SEC_WEBSOCKET_ACCEPT,
+			tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.as_bytes()),
+		)
+		.header(header::SEC_WEBSOCKET_PROTOCOL, protocol)
+		.body(Body::empty())
+		.expect("valid websocket response")
 }
 
-/// Run one private preview session, returning why it could not start or ended.
-///
-/// Neither connection reconnects on its own, so a publisher never announces again before the
-/// next session has checked the relay from the start.
-async fn preview_session(
-	program: &moq_net::origin::Consumer,
-	relay: &Relay,
-	token: &str,
-	broadcast: Option<&str>,
-	published: &watch::Sender<Option<PreviewDescriptor>>,
-) -> anyhow::Result<Infallible> {
-	let client = relay.client.clone().with_reconnect(false);
-	refuse_open_reads(&client, &relay.url).await?;
-
-	// Verify the read grant on a connection with no publisher first. The hidden
-	// route is not announced until the dedicated token has been accepted.
-	let verifier = client
-		.connect(relay.url.clone())
-		.await
-		.context("cannot reach the preview relay")?;
-	let credential = verifier
-		.auth()
-		.add(token.to_owned())
-		.context("cannot present the preview token")?;
-	credential.answered().await.context("the preview token was refused")?;
-	let mut grant = credential.grant();
-	anyhow::ensure!(
-		grant.read().is_some_and(|grant| private_preview_grant(&grant)),
-		"the preview token did not receive an isolated read grant"
-	);
-
-	let mut url = relay.url.clone();
-	url.set_path(&format!("{}/{PREVIEW_PATH}", url.path().trim_end_matches('/')));
-	let descriptor = PreviewDescriptor {
-		url: redact_preview_url(url.as_str()).context("invalid preview relay URL")?,
-		broadcast: broadcast.map(redact_text),
-		token: token.to_owned(),
-	};
-	let publisher = client
-		.with_publisher(program.clone())
-		.connect(relay.url.clone())
-		.await
-		.context("cannot publish to the preview relay")?;
-
-	let _advertised = Advertised::new(published, descriptor);
-	tokio::select! {
-		result = verifier.closed() => {
-			result.context("the preview verifier disconnected")?;
-			anyhow::bail!("the preview relay closed the verifier")
+fn supported_subprotocols(versions: &moq_net::Versions) -> Vec<String> {
+	let mut out = Vec::new();
+	for alpn in versions.alpns() {
+		for &qmux in qmux::Version::ALL {
+			if !versions
+				.iter()
+				.find(|version| version.alpn() == alpn)
+				.is_some_and(|v| v.is_lite() || qmux.uses_records())
+			{
+				continue;
+			}
+			let entry = format!("{}{alpn}", qmux.prefix());
+			if !out.contains(&entry) {
+				out.push(entry);
+			}
 		}
-		result = publisher.closed() => {
-			result.context("the preview publisher disconnected")?;
-			anyhow::bail!("the preview relay closed the publisher")
-		}
-		// Any change is checked from the start, on a new session.
-		_ = grant.changed() => anyhow::bail!("the preview token's grant changed"),
 	}
+	out.extend(qmux::Version::ALL.iter().map(|version| version.alpn().to_owned()));
+	out
 }
 
-/// A preview descriptor clients may fetch until this drops.
-struct Advertised<'a>(&'a watch::Sender<Option<PreviewDescriptor>>);
-
-impl<'a> Advertised<'a> {
-	fn new(published: &'a watch::Sender<Option<PreviewDescriptor>>, descriptor: PreviewDescriptor) -> Self {
-		published.send_replace(Some(descriptor));
-		Self(published)
-	}
+fn negotiate_subprotocol(headers: &HeaderMap, versions: &moq_net::Versions) -> Result<String, StatusCode> {
+	let supported = supported_subprotocols(versions);
+	supported
+		.iter()
+		.find(|value| {
+			headers.get_all(header::SEC_WEBSOCKET_PROTOCOL).iter().any(|header| {
+				header
+					.as_bytes()
+					.split(|&b| b == b',')
+					.any(|item| item.trim_ascii() == value.as_bytes())
+			})
+		})
+		.cloned()
+		.ok_or(StatusCode::BAD_REQUEST)
 }
 
-impl Drop for Advertised<'_> {
-	fn drop(&mut self) {
-		self.0.send_replace(None);
-	}
-}
-
-/// Prove that a session with no credentials cannot read the preview at `url`.
-///
-/// Only the relay refusing the session, or a grant that leaves the preview out, proves it. An
-/// unreachable relay or one that never reports a grant proves nothing, so it is an error too.
-async fn refuse_open_reads(client: &moq_tokio::Client, url: &url::Url) -> anyhow::Result<()> {
-	let connection = match client.connect(crate::relay_target(url)).await {
-		Ok(connection) => connection,
-		Err(error) if error.is_auth() => return Ok(()),
-		Err(error) => return Err(error).context("cannot tell whether the preview relay permits unauthenticated reads"),
+async fn moq_handler(State(state): State<ServerState>, mut request: Request<Body>) -> Response {
+	let Some(key) = upgrade_key(&request) else {
+		return StatusCode::BAD_REQUEST.into_response();
 	};
-	let grant = connection
-		.auth()
-		.grant()
-		.peek()
-		.context("the preview relay does not report what an unauthenticated session may read")?;
-	// Grants are relative to the dialed path, as the publication is.
-	anyhow::ensure!(
-		!grant.subscribe.matches(PREVIEW_PATH),
-		"the preview relay permits unauthenticated reads"
+	let protocol = match negotiate_subprotocol(request.headers(), &moq_net::Versions::default()) {
+		Ok(protocol) => protocol,
+		Err(status) => return status.into_response(),
+	};
+	let Some(url) = request_url(request.uri(), request.headers()) else {
+		return StatusCode::BAD_REQUEST.into_response();
+	};
+	let handshake = match state.moq_handshakes.clone().try_acquire_owned() {
+		Ok(permit) => permit,
+		Err(_) => return (StatusCode::SERVICE_UNAVAILABLE, "too many preview handshakes\n").into_response(),
+	};
+	let admission = moq_tokio::server::Admission::default();
+	let Some(active) = admission.enter() else {
+		return StatusCode::SERVICE_UNAVAILABLE.into_response();
+	};
+	let mut options = moq_tokio::websocket::Options::new(
+		url,
+		moq_net::Server::new()
+			.with_versions(moq_net::Versions::default())
+			.with_timeout(Some(Duration::from_secs(10))),
+		active,
 	);
-	Ok(())
-}
-
-fn preview_token_is_distinct(url: &url::Url, preview_token: &str) -> bool {
-	if url.username() == preview_token || url.password() == Some(preview_token) {
-		return false;
-	}
-	!url.query_pairs().any(|(key, value)| {
-		matches!(
-			key.as_ref(),
-			"token" | "jwt" | "key" | "secret" | "publish_token" | "preview_token"
-		) && value == preview_token
-	})
-}
-
-fn private_preview_grant(grant: &moq_net::auth::Grant) -> bool {
-	grant.publish.is_empty()
-		&& grant.subscribe == moq_net::Prefixes::all()
-		&& grant.dial.is_empty()
-		&& grant.accept.is_empty()
-		&& grant.push.is_empty()
-		&& grant.listen.is_empty()
+	options.link.alpn = Some(protocol.clone());
+	let upgrade = hyper::upgrade::on(&mut request);
+	tokio::spawn(async move {
+		let upgraded = match upgrade.await {
+			Ok(upgraded) => upgraded,
+			Err(error) => {
+				tracing::debug!(%error, "MoQ upgrade failed");
+				return;
+			}
+		};
+		let (setup, driver) = match moq_tokio::websocket::accept(TokioIo::new(upgraded), options).await {
+			Ok(pair) => pair,
+			Err(error) => {
+				tracing::debug!(%error, "MoQ transport handshake failed");
+				return;
+			}
+		};
+		tokio::spawn(driver);
+		let request = match setup.read().await {
+			Ok(request) => request,
+			Err(error) => {
+				tracing::debug!(%error, "MoQ SETUP rejected");
+				return;
+			}
+		};
+		// SETUP carries an opaque credential. Never accept the control bearer or URL credentials.
+		let valid = request.token().is_some_and(|token| {
+			let Ok(key) = std::str::from_utf8(&token.value) else {
+				return false;
+			};
+			let tickets = state.preview_tickets.lock().unwrap();
+			tickets.get(key).is_some_and(|expiry| *expiry > kio::clock::now())
+		});
+		if !valid || request.role() == Some(moq_net::setup::Role::Publisher) {
+			request.reject(moq_net::SessionError::Unauthorized);
+			return;
+		}
+		let permit = match state.ws_clients.clone().try_acquire_owned() {
+			Ok(permit) => permit,
+			Err(_) => {
+				request.reject(moq_net::SessionError::TooManyRequests);
+				return;
+			}
+		};
+		drop(handshake);
+		// An absent subscriber still permits direct requests in MoQ. Advertise
+		// and enforce a read-only grant even for bidirectional clients.
+		let preview = state.engine.preview_origin();
+		let mut grant = moq_net::auth::Grant::default();
+		grant.publish = moq_net::Prefixes::new();
+		grant.subscribe = preview.allowed();
+		request.auth().authorize(&grant);
+		let request = request.with_publisher(preview).without_subscriber();
+		match request.ok().await {
+			Ok(session) => {
+				let _permit = permit;
+				let _ = session.closed().await;
+			}
+			Err(error) => tracing::debug!(%error, "MoQ session rejected"),
+		}
+	});
+	switching_protocols(&key, &protocol)
 }
 
 async fn shutdown_signal(engine: Engine) {
@@ -478,34 +457,20 @@ async fn shutdown_signal(engine: Engine) {
 }
 
 async fn authenticate(State(state): State<ServerState>, request: Request<Body>, next: Next) -> Response {
-	let path = request.uri().path();
 	let supplied = bearer_token(request.headers()).or_else(|| {
-		(path == "/ws")
+		(request.uri().path() == "/ws")
 			.then(|| websocket_protocol(request.headers()))
 			.flatten()
 			.map(|(_, token)| token)
 	});
-	let matches =
-		|expected: &str| supplied.is_some_and(|value| bool::from(expected.as_bytes().ct_eq(value.as_bytes())));
-	let valid_api = state.config.api_token.as_deref().is_some_and(matches);
-	let valid_preview = (path == "/preview" || path.starts_with("/preview/"))
-		&& state.config.preview_token.as_deref().is_some_and(matches);
-	if valid_api || valid_preview {
-		let mut request = request;
-		request.extensions_mut().insert(if valid_preview && !valid_api {
-			Credential::Preview
-		} else {
-			Credential::Api
+	let valid =
+		state.config.api_token.as_deref().is_some_and(|expected| {
+			supplied.is_some_and(|value| bool::from(expected.as_bytes().ct_eq(value.as_bytes())))
 		});
+	if valid {
 		return next.run(request).await;
 	}
 	([(header::WWW_AUTHENTICATE, "Bearer")], ApiError::unauthorized()).into_response()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Credential {
-	Api,
-	Preview,
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<&str> {
@@ -989,67 +954,36 @@ impl WsTick {
 	}
 }
 
-async fn preview_handler(State(state): State<ServerState>, Extension(credential): Extension<Credential>) -> Response {
-	let descriptor = state.preview.borrow().clone();
-	preview_response(descriptor, credential, &state.config)
-}
-
-fn preview_response(descriptor: Option<PreviewDescriptor>, credential: Credential, config: &ApiConfig) -> Response {
-	// A producer that authenticated with the API bearer may receive the
-	// read-only preview descriptor. A preview bearer is also allowed to read
-	// it, while all other routes remain API-bearer-only.
-	if let Some(descriptor) = descriptor.filter(|_| private_preview_allowed(credential, config)) {
-		no_store_json(PreviewResponse {
-			mode: "moq",
-			url: descriptor.url,
-			broadcast: descriptor.broadcast,
-			token: Some(descriptor.token),
-		})
-	} else {
-		no_store_json(PreviewResponse {
-			mode: "frame",
-			url: "/api/v1/preview/frame".to_owned(),
-			broadcast: None,
-			token: None,
-		})
+async fn preview_handler(State(state): State<ServerState>) -> Response {
+	let now = kio::clock::now();
+	let ticket = format!("{:032x}{:016x}", rand::random::<u128>(), rand::random::<u64>());
+	let mut tickets = state.preview_tickets.lock().unwrap();
+	tickets.retain(|_, expiry| *expiry > now);
+	if tickets.len() >= MAX_PREVIEW_TICKETS
+		&& let Some(oldest) = tickets
+			.iter()
+			.min_by_key(|(_, expiry)| **expiry)
+			.map(|(key, _)| key.clone())
+	{
+		tickets.remove(&oldest);
 	}
+	tickets.insert(ticket.clone(), now.saturating_add(PREVIEW_TICKET_TTL));
+	no_store_json(PreviewDescriptor {
+		mode: "moq",
+		url: PREVIEW_PATH,
+		program: "program",
+		off_air: "off-air",
+		frame: "/api/v1/preview/frame",
+		token: ticket,
+	})
 }
 
-fn private_preview_allowed(credential: Credential, config: &ApiConfig) -> bool {
-	matches!(credential, Credential::Api | Credential::Preview) && config.preview_token.is_some()
-}
-
-fn no_store_json(value: PreviewResponse) -> Response {
+fn no_store_json<T: Serialize>(value: T) -> Response {
 	let mut response = Json(value).into_response();
 	response
 		.headers_mut()
 		.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 	response
-}
-
-fn redact_preview_url(value: &str) -> Option<String> {
-	let mut url = url::Url::parse(value).ok()?;
-	if !url.username().is_empty() || url.password().is_some() {
-		let _ = url.set_username("");
-		let _ = url.set_password(None);
-	}
-	let pairs: Vec<_> = url
-		.query_pairs()
-		.filter(|(key, _)| {
-			!matches!(
-				key.as_ref(),
-				"token" | "key" | "secret" | "jwt" | "sig" | "password" | "publish_token" | "preview_token"
-			)
-		})
-		.map(|(key, value)| (key.into_owned(), value.into_owned()))
-		.collect();
-	let query = (!pairs.is_empty()).then(|| {
-		url::form_urlencoded::Serializer::new(String::new())
-			.extend_pairs(pairs)
-			.finish()
-	});
-	url.set_query(query.as_deref());
-	Some(url.to_string())
 }
 
 async fn preview_frame_handler(State(state): State<ServerState>) -> Result<Response, ApiError> {
@@ -1087,16 +1021,6 @@ fn jpeg_response(jpeg: bytes::Bytes) -> Response {
 		.headers_mut()
 		.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 	response
-}
-
-#[derive(Debug, Serialize)]
-pub struct PreviewResponse {
-	pub mode: &'static str,
-	pub url: String,
-	#[serde(skip_serializing_if = "Option::is_none")]
-	pub broadcast: Option<String>,
-	#[serde(skip_serializing_if = "Option::is_none")]
-	pub token: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1894,4 +1818,25 @@ impl IntoResponse for ApiError {
 }
 
 #[cfg(test)]
-mod test;
+mod preview_tests {
+	use super::*;
+
+	#[test]
+	fn preview_subprotocol_requires_a_supported_offer() {
+		let mut headers = HeaderMap::new();
+		headers.insert(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("bogus"));
+		assert_eq!(
+			negotiate_subprotocol(&headers, &moq_net::Versions::default()),
+			Err(StatusCode::BAD_REQUEST)
+		);
+		let protocol = supported_subprotocols(&moq_net::Versions::default()).remove(0);
+		headers.insert(
+			header::SEC_WEBSOCKET_PROTOCOL,
+			HeaderValue::from_str(&protocol).unwrap(),
+		);
+		assert_eq!(
+			negotiate_subprotocol(&headers, &moq_net::Versions::default()),
+			Ok(protocol)
+		);
+	}
+}

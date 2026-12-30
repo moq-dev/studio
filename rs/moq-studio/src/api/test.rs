@@ -1,11 +1,19 @@
 use futures_util::{SinkExt as _, StreamExt as _};
-use moq_auth::{Claims, Permissions, Prefix, Prefixes};
+#[cfg(feature = "openh264")]
+use moq_auth::{Claims, Prefix};
+#[cfg(feature = "openh264")]
+use moq_mux::catalog::{CatalogFormat, Stream as _};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite;
 use tower::ServiceExt;
+#[cfg(feature = "openh264")]
+use url::Url;
 
 use super::*;
+#[cfg(feature = "openh264")]
+use crate::engine::Relay;
 use crate::engine::{Gpu, Launch};
+#[cfg(feature = "openh264")]
 use crate::guests::tests::{Relay as GuestRelay, token};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -30,8 +38,6 @@ async fn router_enforces_authentication_and_builds_axum_routes() {
 		.unwrap();
 	let mut config = ApiConfig {
 		api_token: Some("api-token".into()),
-		preview_token: Some("preview-token".into()),
-		preview_url: Some("https://relay.example/show.preview/program?jwt=publish-secret".into()),
 		..ApiConfig::default()
 	};
 	config.resolve_token().unwrap();
@@ -69,17 +75,40 @@ async fn router_enforces_authentication_and_builds_axum_routes() {
 		.await
 		.unwrap();
 	assert_eq!(response.status(), StatusCode::OK);
+	assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
 	let bytes = axum::body::to_bytes(response.into_body(), MAX_BODY_BYTES)
 		.await
 		.unwrap();
 	let preview: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 	assert_eq!(preview["mode"], "moq");
+	assert_eq!(preview["url"], "/api/v1/moq");
+	assert_eq!(preview["program"], "program");
+	assert_eq!(preview["off_air"], "off-air");
 	assert!(!preview.to_string().contains("publish-secret"));
+	let ticket = preview["token"].as_str().unwrap();
+	for request in [
+		Request::get("/api/v1/state"),
+		Request::get("/api/v1/preview"),
+		Request::patch("/api/v1/show"),
+	] {
+		let response = app
+			.clone()
+			.oneshot(
+				request
+					.header(header::AUTHORIZATION, format!("Bearer {ticket}"))
+					.header(header::CONTENT_TYPE, "application/json")
+					.body(Body::from(r#"{"width":640}"#))
+					.unwrap(),
+			)
+			.await
+			.unwrap();
+		assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+	}
 	let response = app
 		.clone()
 		.oneshot(
 			axum::http::Request::get("/api/v1/preview/frame")
-				.header(header::AUTHORIZATION, "Bearer preview-token")
+				.header(header::AUTHORIZATION, "Bearer api-token")
 				.body(Body::empty())
 				.unwrap(),
 		)
@@ -232,6 +261,142 @@ async fn router_enforces_authentication_and_builds_axum_routes() {
 	engine.shutdown().await.unwrap();
 }
 
+#[cfg(feature = "openh264")]
+#[tokio::test]
+#[ignore = "requires software Vulkan and OpenH264; run by just render-sw"]
+async fn moq_preview_requires_a_ticket_and_serves_only_preview_routes() {
+	kio::clock::host_time();
+	moq_tokio::crypto::install_default();
+	let mut collection = Collection::new();
+	let mut draft = collection.draft("Small preview canvas");
+	draft.set_canvas(Canvas::new(320, 180, 30).unwrap()).unwrap();
+	collection.apply(&draft.finish().unwrap()).unwrap();
+	let engine = Engine::start(Launch::new(Gpu::new().await.unwrap(), collection))
+		.await
+		.unwrap();
+	let state = ServerState::new(
+		engine.clone(),
+		ApiConfig {
+			api_token: Some("api-token".into()),
+			..ApiConfig::default()
+		},
+	);
+	let api = Client(build_router(state.clone()).unwrap());
+	let descriptor = api.ok("GET", "/preview", Value::Null).await;
+	let ticket = descriptor["token"].as_str().unwrap();
+	let expired = api.ok("GET", "/preview", Value::Null).await;
+	let expired = expired["token"].as_str().unwrap();
+	*state.preview_tickets.lock().unwrap().get_mut(expired).unwrap() = kio::clock::now();
+
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let addr = listener.local_addr().unwrap();
+	let serving = api.0.clone();
+	let server = tokio::spawn(async move { axum::serve(listener, serving).await.unwrap() });
+	let url: Url = format!("ws://{addr}{}", descriptor["url"].as_str().unwrap())
+		.parse()
+		.unwrap();
+	let mut config = moq_tokio::connect::Config::default();
+	config.version = vec!["moq-lite-07".parse().unwrap()];
+	let client = config.init(Default::default()).unwrap().with_reconnect(false);
+	kio::clock::timeout(TIMEOUT, async {
+		for credential in [None, Some("invalid-ticket"), Some("api-token"), Some(expired)] {
+			let mut dial = client.clone();
+			if let Some(credential) = credential {
+				dial = dial.with_credentials(vec![credential.parse().unwrap()]);
+			}
+			let result = dial.connect(url.clone()).await;
+			assert!(result.is_err(), "accepted a missing, invalid or expired ticket");
+		}
+		let client = client.with_credentials(vec![ticket.parse().unwrap()]);
+		let outgoing = moq_tokio::origin::spawn();
+		let upload = outgoing.route("program", Default::default()).unwrap();
+		upload.announce().unwrap();
+		let publish = client.clone().with_publisher(&outgoing).connect(url.clone()).await;
+		assert!(publish.is_err(), "a read ticket opened a publisher session");
+
+		let incoming = moq_tokio::origin::spawn();
+		let connection = client.with_subscriber(incoming.clone()).connect(url).await.unwrap();
+		connection.tokens().answered().await.unwrap();
+		let grant = connection.auth().grant().peek().expect("the preview grant");
+		assert!(grant.publish.is_empty());
+		assert!(grant.subscribe.matches("program") && grant.subscribe.matches("off-air"));
+		assert!(!grant.subscribe.matches("guests"));
+		let origin = incoming.consume();
+		let program = origin.request("program", None).await.unwrap();
+		let off_air = origin.request("off-air", None).await.unwrap();
+		assert!(origin.request("guests", None).await.is_err());
+		assert!(engine.program().request("off-air", None).await.is_err());
+		let mut on = moq_mux::catalog::Consumer::<()>::new(&program, CatalogFormat::Hang)
+			.await
+			.unwrap();
+		let mut off = moq_mux::catalog::Consumer::<()>::new(&off_air, CatalogFormat::Hang)
+			.await
+			.unwrap();
+		assert!(off.next().await.unwrap().unwrap().value.video.renditions.is_empty());
+		preview_frame(&program, &mut on, 320).await;
+		let show = api.ok("POST", "/scenes", json!({"name":"editing"})).await;
+		let id = scene_ids(&show).last().unwrap().0;
+		api.ok("POST", &format!("/scenes/{id}/off-air"), Value::Null).await;
+		preview_frame(&off_air, &mut off, 320).await;
+
+		// Retain both subscriptions across every change. A stale track cannot
+		// satisfy the next read because each edit changes the decoded width.
+		for (method, path, body, width) in [
+			("PATCH", "/show", json!({"width":480}), 480),
+			("POST", "/undo", Value::Null, 320),
+			("POST", "/redo", Value::Null, 480),
+		] {
+			api.ok(method, path, body).await;
+			tokio::join!(
+				preview_frame(&program, &mut on, width),
+				preview_frame(&off_air, &mut off, width)
+			);
+		}
+		let mut telemetry = engine.subscribe();
+		telemetry
+			.wait_for(|s| s.preview_encoders == (true, true))
+			.await
+			.unwrap();
+		connection.close().await.unwrap();
+		telemetry
+			.wait_for(|s| s.preview_encoders == (false, false))
+			.await
+			.unwrap();
+	})
+	.await
+	.expect("preview subscriptions, canvas edits and shutdown complete");
+	server.abort();
+	engine.shutdown().await.unwrap();
+}
+
+#[cfg(feature = "openh264")]
+async fn preview_frame(
+	broadcast: &moq_net::broadcast::Consumer,
+	catalog: &mut moq_mux::catalog::Consumer<()>,
+	width: u32,
+) {
+	loop {
+		let media = catalog.next().await.unwrap().expect("preview catalog ended").value;
+		let Some((track, config)) = media
+			.video
+			.renditions
+			.iter()
+			.find(|(_, config)| config.coded_width == Some(width))
+		else {
+			continue;
+		};
+		let mut video = moq_video::decode::Consumer::new(broadcast, config, track, Default::default())
+			.await
+			.unwrap();
+		loop {
+			if let moq_video::decode::Read::Frame(frame) = video.read().await.unwrap().expect("preview ended") {
+				assert_eq!(frame.size(), moq_video::Size::new(width, 180));
+				return;
+			}
+		}
+	}
+}
+
 #[test]
 fn bearer_and_browser_tokens_are_parsed_without_decoding_secrets_into_logs() {
 	let mut headers = HeaderMap::new();
@@ -249,11 +414,8 @@ fn bearer_and_browser_tokens_are_parsed_without_decoding_secrets_into_logs() {
 }
 
 #[test]
-fn api_tokens_fit_one_websocket_protocol_but_preview_grants_can_be_longer() {
-	let mut config = ApiConfig {
-		preview_token: Some("a".repeat(512)),
-		..Default::default()
-	};
+fn api_tokens_fit_one_websocket_protocol() {
+	let mut config = ApiConfig::default();
 	for invalid in [
 		"",
 		"secret\n",
@@ -272,38 +434,6 @@ fn api_tokens_fit_one_websocket_protocol_but_preview_grants_can_be_longer() {
 		config.api_token = Some(valid.to_owned());
 		assert_eq!(config.resolve_token().unwrap(), valid);
 	}
-}
-
-#[test]
-fn api_and_preview_credentials_can_read_private_preview() {
-	let config = ApiConfig {
-		preview_token: Some("preview-secret".into()),
-		preview_url: Some("https://relay.example/hidden".into()),
-		..ApiConfig::default()
-	};
-	assert!(private_preview_allowed(Credential::Api, &config));
-	assert!(private_preview_allowed(Credential::Preview, &config));
-}
-
-#[test]
-fn private_preview_requires_an_isolated_read_grant() {
-	let read_only = moq_net::auth::Grant::default().with_subscribe(moq_net::Prefixes::all());
-	assert!(private_preview_grant(&read_only));
-
-	let mut publish = read_only.clone();
-	publish.publish = moq_net::Prefixes::all();
-	assert!(!private_preview_grant(&publish));
-
-	let mut broad = read_only;
-	broad.listen = moq_net::Prefixes::all();
-	assert!(!private_preview_grant(&broad));
-}
-
-#[test]
-fn preview_token_cannot_reuse_a_publish_credential() {
-	let url: url::Url = "https://relay.example/show?jwt=publish-secret".parse().unwrap();
-	assert!(!preview_token_is_distinct(&url, "publish-secret"));
-	assert!(preview_token_is_distinct(&url, "preview-secret"));
 }
 
 #[test]
@@ -337,21 +467,6 @@ fn websocket_ticks_include_source_lifecycle_fields() {
 	let value = serde_json::to_value(tick).unwrap();
 	assert_eq!(value["type"], "tick");
 	assert_eq!(value["sources"]["camera"]["status"], "live");
-}
-
-#[test]
-fn relay_target_discards_publish_credentials() {
-	let url: url::Url = "https://publish:secret@relay.example/show?jwt=credential"
-		.parse()
-		.unwrap();
-	let target = crate::relay_target(&url);
-	assert_eq!(target.as_str(), "https://relay.example/show");
-}
-
-#[test]
-fn preview_url_redaction_removes_credentials_from_query_and_userinfo() {
-	let url = redact_preview_url("https://user:pass@relay.example/room?token=publish-secret&keep=yes").unwrap();
-	assert_eq!(url, "https://relay.example/room?keep=yes");
 }
 
 #[test]
@@ -391,18 +506,8 @@ fn control_errors_have_a_stable_secret_safe_shape() {
 	assert!(!value.to_string().contains("bare-stream-key-and-whip-url"));
 }
 
-/// A stand-in for the engine's hidden program publication.
-fn program() -> (moq_net::origin::Producer, moq_net::origin::Route) {
-	let origin = moq_tokio::origin::spawn();
-	let publication = origin
-		.route(PREVIEW_PATH, moq_net::origin::RouteOptions::hidden())
-		.unwrap();
-	publication.announce().unwrap();
-	(origin, publication)
-}
-
-/// The preview relay the studio dials, whose credential publishes to the room, and a token there
-/// for `claims`.
+#[cfg(feature = "openh264")]
+/// Build the relay publisher used by codec integration tests.
 fn preview(relay: &GuestRelay, claims: Claims) -> (Relay, String) {
 	let publish = Claims::default().with_publish([Prefix::all()]);
 	let preview = Relay {
@@ -412,123 +517,9 @@ fn preview(relay: &GuestRelay, claims: Claims) -> (Relay, String) {
 	(preview, token(&relay.key, claims))
 }
 
+#[cfg(feature = "openh264")]
 fn read_only() -> Claims {
 	Claims::default().with_subscribe([Prefix::all()])
-}
-
-/// What `GET /api/v1/preview` answers while `published` holds what it does.
-async fn preview_json(published: &watch::Receiver<Option<PreviewDescriptor>>) -> Value {
-	let config = ApiConfig {
-		preview_token: Some("preview-token".into()),
-		..ApiConfig::default()
-	};
-	let descriptor = published.borrow().clone();
-	json_body(preview_response(descriptor, Credential::Api, &config)).await
-}
-
-/// Run a session that must not publish, returning why.
-async fn refused(relay: &Relay, token: &str) -> String {
-	let (origin, _program) = program();
-	let (tx, rx) = watch::channel(None);
-	let error = kio::clock::timeout(TIMEOUT, preview_session(&origin.consume(), relay, token, None, &tx))
-		.await
-		.expect("the session is refused")
-		.expect_err("the session is refused");
-	assert!(!rx.has_changed().unwrap(), "the preview was advertised");
-	assert_eq!(
-		preview_json(&rx).await,
-		json!({"mode": "frame", "url": "/api/v1/preview/frame"})
-	);
-	format!("{error:#}")
-}
-
-/// Anyone may read the preview, by a rule naming it alone, so it is never published.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn open_reads_keep_the_preview_on_jpeg() {
-	for subscribe in ["show/guests/program", "show", ""] {
-		let subscribe: Prefixes = [subscribe.parse().unwrap()].into_iter().collect();
-		let relay = GuestRelay::start_public(Permissions::new(Prefixes::new(), subscribe)).await;
-		let (preview, token) = preview(&relay, read_only());
-		let error = refused(&preview, &token).await;
-		assert!(error.contains("permits unauthenticated reads"), "{error}");
-	}
-}
-
-/// A relay that cannot be reached does not prove its reads are closed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unreachable_relay_keeps_the_preview_on_jpeg() {
-	moq_tokio::crypto::install_default();
-	// Holds the port and never answers.
-	let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-	let mut settings = moq_tokio::connect::Config::default();
-	settings.timeout = Some(Duration::from_secs(1).into());
-	let relay = Relay {
-		client: settings.init(Default::default()).unwrap(),
-		url: format!("https://{}/show", silent.local_addr().unwrap())
-			.parse()
-			.unwrap(),
-	};
-	let error = refused(&relay, "preview-token").await;
-	assert!(error.contains("cannot tell"), "{error}");
-}
-
-/// A token that may publish, alone or beside reading, or that nobody signed is no preview token.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_token_that_is_not_read_only_keeps_the_preview_on_jpeg() {
-	let relay = GuestRelay::start().await;
-	let publish = Claims::default().with_publish([Prefix::all()]);
-	for claims in [publish.clone(), publish.with_subscribe([Prefix::all()])] {
-		let (preview, token) = preview(&relay, claims);
-		let error = refused(&preview, &token).await;
-		assert!(error.contains("isolated read grant"), "{error}");
-	}
-	let (preview, _) = preview(&relay, read_only());
-	let error = refused(&preview, "forged").await;
-	assert!(error.contains("token was refused"), "{error}");
-}
-
-/// The preview token alone reads the program where the descriptor says, whether the relay refuses
-/// anonymous sessions or lets them read elsewhere, until the relay goes away.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_private_preview_is_advertised_until_the_relay_is_lost() {
-	let lobby: Prefixes = ["show/guests/lobby".parse().unwrap()].into_iter().collect();
-	for public in [Permissions::default(), Permissions::new(Prefixes::new(), lobby)] {
-		let relay = GuestRelay::start_public(public).await;
-		let (preview, token) = preview(&relay, read_only());
-		let (origin, _program) = program();
-		let (tx, mut rx) = watch::channel(None);
-		let session = {
-			let (preview, token) = (preview.clone(), token.clone());
-			tokio::spawn(async move { preview_session(&origin.consume(), &preview, &token, None, &tx).await })
-		};
-		kio::clock::timeout(TIMEOUT, rx.wait_for(Option::is_some))
-			.await
-			.expect("the preview is advertised")
-			.unwrap();
-		let response = preview_json(&rx).await;
-		assert_eq!(response["mode"], "moq");
-		assert_eq!(response["token"], token.as_str());
-		assert!(!response["url"].as_str().unwrap().contains("jwt"), "{response}");
-
-		let mut url: url::Url = response["url"].as_str().unwrap().parse().unwrap();
-		url.query_pairs_mut().append_pair("jwt", &token);
-		let read = moq_tokio::origin::spawn();
-		let watched = read.consume();
-		let _viewer = preview.client.clone().with_subscriber(read).connect(url).await.unwrap();
-		kio::clock::timeout(TIMEOUT, watched.follow("", None).unwrap().available())
-			.await
-			.expect("the program reaches the viewer")
-			.unwrap()
-			.expect("an instance");
-
-		relay.stop.start();
-		kio::clock::timeout(TIMEOUT, session)
-			.await
-			.expect("the session ends with the relay")
-			.unwrap()
-			.expect_err("the relay is gone");
-		assert_eq!(preview_json(&rx).await["mode"], "frame");
-	}
 }
 
 /// The control API of one engine, authenticated.

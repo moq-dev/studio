@@ -80,16 +80,13 @@ Keep these files and directories outside `--web-dir`:
 
 ## Private producer preview
 
-To give producers a low-latency MoQ preview instead of JPEG frames, pass
-`--preview-relay URL` and `--preview-token TOKEN`:
-
-- `--preview-relay` must point to a different relay path than `--relay`.
-- `--preview-token` must be distinct from any credential in the preview relay
-  URL.
-- Before advertising the MoQ preview, `moq-studio` verifies that
-  unauthenticated reads are rejected by the relay and that `--preview-token`
-  holds an isolated read-only grant. If verification fails or the relay drops,
-  `GET /api/v1/preview` automatically falls back to JPEG frame mode.
+The producer preview is served on the same control listener at `/api/v1/moq`.
+An authenticated `GET /api/v1/preview` mints a short-lived ticket with
+`Cache-Control: no-store`. The web studio presents that ticket in MoQ SETUP
+credentials and can subscribe only to `program` and `off-air`. No separate
+relay or preview credential is needed. Reverse proxies must pass WebSocket
+upgrades for `/api/v1/moq` and preserve the `Sec-WebSocket-Protocol` header.
+JPEG `/api/v1/preview/frame` remains available for agents and decoder fallback.
 
 ## Relay and static web assets
 

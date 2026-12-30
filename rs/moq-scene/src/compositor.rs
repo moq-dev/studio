@@ -358,6 +358,14 @@ impl Compositor {
 		crate::FrameRef::program(&target.texture, target.revision)
 	}
 
+	/// The rendered off-air stage, when one is active.
+	pub fn preview_frame(&self) -> Option<crate::FrameRef<'_>> {
+		self.view
+			.preview
+			.as_ref()
+			.map(|target| crate::FrameRef::preview(&target.texture, target.revision))
+	}
+
 	/// The content revision of the last rendered frame.
 	pub fn generation(&self) -> u64 {
 		self.generation

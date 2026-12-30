@@ -40,10 +40,12 @@ server errors are shown using their safe `error.message` text.
   (hold `Shift` to stretch freely, hold `Ctrl`/`Command` to disable snapping).
   Hold `Alt` or toggle the stage **Crop** button to crop with the handles.
 - **Preview & monitoring**: The stage plays the private MoQ feed when
-  `--preview-relay` and `--preview-token` are active, falling back to
-  authenticated JPEG frames while a scene is off air or MoQ preview is
-  unavailable. The **Listen** button monitors program audio when MoQ preview or
-  host return audio is active.
+  the same-origin `/api/v1/moq` preview is available. The browser fetches a
+  short-lived ticket, presents it in MoQ SETUP credentials, and switches
+  between `program` and `off-air` without dropping the connection. It falls
+  back to authenticated JPEG frames before the first decoded frame or when
+  WebCodecs is unavailable. The **Listen** button monitors program audio when
+  MoQ preview or host return audio is active.
 - **Scenes**: Click a scene card to **Take** it with the configured transition,
   or use **Cut** for an immediate switch. The pencil icon opens a scene
   **Off air** so edits stay private until **Take**, **Cut**, or **Back to
@@ -68,8 +70,7 @@ server errors are shown using their safe `error.message` text.
   `--room`).
 - **Top bar**: **Go Live** / **End Stream**, **REC**, **Destinations** (add,
   toggle, configure quality/codec, remove), **Show settings** (canvas size and
-  frame rate—rejected while live or while a watched private MoQ preview keeps
-  the program encoder open without an active recording), **Health**
+  frame rate, editable with preview attached while off air), **Health**
   (`frame_time_us`, `encoder_load`, `gpu_copies`, source errors, recording
   files), and **Panic** (mutes broadcast sources, hides always-on-top layers,
   and cuts program to blank).

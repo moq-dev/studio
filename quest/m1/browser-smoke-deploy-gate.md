@@ -56,5 +56,4 @@ and `actionlint` pass cleanly.
 ## Related
 
 - [api-contract-and-doc-checks](/quest/m0/api-contract-and-doc-checks.md) - covers fast Rust-TS wire and CLI/doc contracts in `m0`
-- [same-origin-moq-preview](/quest/m0/same-origin-moq-preview.md) - updates `/api/v1/preview` and `/api/v1/moq` exercised by the producer page
 - [ci-noop-gpu-render-gate-and-kio-guards](/quest/m0/ci-noop-gpu-render-gate-and-kio-guards.md) - provides `Gpu::noop()` useful for fast smoke server startup

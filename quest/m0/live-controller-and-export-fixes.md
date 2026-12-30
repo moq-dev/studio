@@ -15,7 +15,7 @@ Non-goals: fusing compositor, downscale, and encoder export into one
 [single-submit-export-pipeline](/quest/m1/perf/single-submit-export-pipeline.md)),
 switching `LiveController` to fail-whole on relay/video blips, or changing
 preview transport (owned by
-[same-origin-moq-preview](/quest/m0/same-origin-moq-preview.md)).
+same-origin-moq-preview).
 
 ## Plan
 
@@ -117,5 +117,4 @@ Validation: unit tests in `engine/live/test.rs` (including `Session::Local` fail
 
 ## Related
 
-- [same-origin-moq-preview](/quest/m0/same-origin-moq-preview.md) - also modifies `engine/export.rs` and `LiveController::can_resize`
 - [single-submit-export-pipeline](/quest/m1/perf/single-submit-export-pipeline.md) - reuses the shared scale pipeline when fusing scaling into the compositor tick's single `CommandEncoder`

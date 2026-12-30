@@ -26,7 +26,11 @@ vaapi = ["moq-video/vaapi"]
 
 [dependencies]
 anyhow = { workspace = true }
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws", "original-uri"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service"] }
+hyper = "1"
 axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
 bytes = { workspace = true }
 hang = { workspace = true }
@@ -44,6 +48,7 @@ moq-net = { workspace = true }
 moq-scene = { workspace = true }
 moq-tokio = { workspace = true }
 moq-video = { workspace = true, features = ["render"] }
+qmux = { workspace = true, features = ["native"] }
 rand = { workspace = true }
 serde = { workspace = true }
 serde_json = "1"
@@ -73,7 +78,6 @@ moq-net = { workspace = true, features = ["_fuzz"] }
 # Times finding the encoder a destination shares.
 swole = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "test-util"] }
-futures-util = { version = "0.3", default-features = false }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }
 tower = { version = "0.5", features = ["util"] }
 

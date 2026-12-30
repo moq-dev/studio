@@ -113,7 +113,3 @@ Implementation steps:
      `rs/moq-studio/src/feed.rs:141` instead of hardcoding `Config::default()`.
 
 Validation: unit tests for `Crop::then` extreme `f32` rounding, `Crop::covering` extreme aspect ratios, `Item::resize` overflow guard, `Text` getters and infallible style setters, `Transition::is_fade()`, blank/control-character source-name rejection staying enforced, clean single-prefixed `from_toml` errors, mid-draft duplicate-scene-name `remove_source`/`set_text`, no-op `Draft::into_parts` version stability, audio-only edits keeping `Compositor` `prepared`/revision stable, and `Mixer::advance_to(now)`; `just ci` and `just render-sw` pass.
-
-## Related
-
-- [same-origin-moq-preview](/quest/m0/same-origin-moq-preview.md) - also adds `Compositor::preview_frame()` on `Compositor`

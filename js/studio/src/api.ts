@@ -113,7 +113,7 @@ export interface DestinationPatch {
 /** Where to play the program from. */
 export type PreviewDescriptor =
 	| { mode: "frame"; url: string }
-	| { mode: "moq"; url: string; broadcast?: string; token: string };
+	| { mode: "moq"; url: string; program: string; off_air: string; frame: string; token: string };
 
 export interface Invite {
 	name: string;

@@ -53,7 +53,7 @@ export function stage(effect: Effect, studio: Studio): HTMLElement {
 	effect.run((effect) => muted.set(!effect.get(monitor) || effect.get(studio.hosting)));
 	const preview = new Preview({
 		mixer,
-		play: watch(program, muted),
+		play: watch(program, muted, mixer.target.url),
 		paint: (jpeg) => paint(still, jpeg),
 		visible: pageVisible(effect),
 	});

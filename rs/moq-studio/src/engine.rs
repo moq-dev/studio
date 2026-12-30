@@ -127,7 +127,7 @@ pub struct PlaybackState {
 pub struct HealthSnapshot {
 	pub frame_time: Option<Duration>,
 	pub gpu_copies: u64,
-	/// Encoded video frames per second across program rungs and direct destinations.
+	/// Encoded video frames per second across program, off-air and direct destinations.
 	pub encoder_load: u64,
 	pub render_error: Option<String>,
 }
@@ -160,6 +160,8 @@ pub struct TelemetrySnapshot {
 	#[cfg(test)]
 	pub canvas_opens: u64,
 	#[cfg(test)]
+	pub preview_encoders: (bool, bool),
+	#[cfg(test)]
 	pub destination_tracks: usize,
 	#[cfg(test)]
 	pub source_tasks: usize,
@@ -183,6 +185,8 @@ fn initial_telemetry(show: Arc<ShowState>) -> TelemetrySnapshot {
 		show,
 		#[cfg(test)]
 		canvas_opens: 0,
+		#[cfg(test)]
+		preview_encoders: (false, false),
 		#[cfg(test)]
 		destination_tracks: 0,
 		#[cfg(test)]
@@ -310,6 +314,7 @@ pub struct Engine {
 	telemetry: watch::Receiver<Arc<TelemetrySnapshot>>,
 	stopped: watch::Receiver<bool>,
 	program: moq_net::origin::Consumer,
+	preview: moq_net::origin::Consumer,
 	read_cache: Arc<Mutex<ReadCache>>,
 	stop_flag: Arc<AtomicBool>,
 	join: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -382,7 +387,8 @@ impl Engine {
 					) {
 						Ok(actor) => {
 							let program = program_origin(&actor.handles._local_origin);
-							let _ = ready_tx.send(Ok(program));
+							let preview = preview_origin(&actor.handles._local_origin);
+							let _ = ready_tx.send(Ok((program, preview)));
 							actor
 						}
 						Err(err) => {
@@ -394,13 +400,14 @@ impl Engine {
 				});
 			})
 			.context("cannot start program thread")?;
-		let program = ready_rx.await.context("program thread stopped while starting")??;
+		let (program, preview) = ready_rx.await.context("program thread stopped while starting")??;
 		Ok(Self {
 			commands,
 			show,
 			telemetry,
 			stopped: stopped_rx,
 			program,
+			preview,
 			read_cache,
 			stop_flag,
 			join: Arc::new(Mutex::new(Some(thread))),
@@ -443,6 +450,11 @@ impl Engine {
 	/// services that hold this consumer.
 	pub fn program(&self) -> moq_net::origin::Consumer {
 		self.program.clone()
+	}
+	/// Subscribe to the producer preview routes. This consumer is read-only and scoped to
+	/// the program and off-air publications.
+	pub(crate) fn preview_origin(&self) -> moq_net::origin::Consumer {
+		self.preview.clone()
 	}
 
 	pub async fn undo(&self) -> anyhow::Result<(Option<String>, Arc<TelemetrySnapshot>)> {
@@ -635,6 +647,10 @@ enum ProgramEvent {
 		state: moq_tokio::connection::Observation,
 	},
 	VideoReady {
+		generation: u64,
+		result: anyhow::Result<VideoOutput>,
+	},
+	OffAirVideoReady {
 		generation: u64,
 		result: anyhow::Result<VideoOutput>,
 	},
@@ -949,6 +965,14 @@ impl VideoOutput {
 	}
 
 	fn send(&mut self, tick: &mut export::Tick, recording: bool) {
+		self.send_frame(tick, recording, false);
+	}
+
+	fn send_off_air(&mut self, tick: &mut export::Tick) {
+		self.send_frame(tick, false, true);
+	}
+
+	fn send_frame(&mut self, tick: &mut export::Tick, recording: bool, off_air: bool) {
 		let Some(sender) = &self.frames else { return };
 		// Release hardware after the last subscriber leaves, including a
 		// failed initial dial. A recording can still be attaching to its track.
@@ -959,7 +983,11 @@ impl VideoOutput {
 			return;
 		}
 		self.idle = false;
-		let frame = match tick.snapshot() {
+		let frame = match if off_air {
+			tick.snapshot_off_air()
+		} else {
+			tick.snapshot()
+		} {
 			Ok(Some(frame)) => frame,
 			Ok(None) => return,
 			Err(error) => {
@@ -1005,6 +1033,22 @@ impl VideoOutput {
 			},
 			None => Vec::new(),
 		}
+	}
+
+	/// Release the actor immediately when an off-air viewer leaves. The worker
+	/// still drains its bounded queue and finishes its producers on a joiner
+	/// thread, so a control command never waits for codec teardown.
+	fn stop_background(&mut self) {
+		self.frames.take();
+		let Some(thread) = self.thread.take() else { return };
+		std::thread::Builder::new()
+			.name("program-video-stop".into())
+			.spawn(move || {
+				if thread.join().is_err() {
+					tracing::error!("program video worker panicked while stopping");
+				}
+			})
+			.expect("cannot start program video stop thread");
 	}
 }
 
@@ -1156,13 +1200,23 @@ struct LiveHandles {
 	/// consumer can attach to it without taking the program actor's state.
 	_local_origin: moq_net::origin::Producer,
 	_publication: moq_net::origin::Route,
+	_off_air: moq_net::origin::Route,
 	_catalog: moq_mux::catalog::Producer,
+	_off_air_catalog: moq_mux::catalog::Producer,
 	publication_demand: moq_net::broadcast::Demand,
 	audio_demand: Option<moq_net::track::Demand>,
 	audio: Option<moq_audio::encode::Producer>,
+	off_air_demand: moq_net::broadcast::Demand,
+	off_air_audio_demand: Option<moq_net::track::Demand>,
+	off_air_audio: Option<moq_audio::encode::Producer>,
+	off_air_audio_writing: bool,
 	opus_writing: bool,
 	audio_finished: Option<moq_audio::encode::Finished>,
 	video: Option<VideoOutput>,
+	off_air_video: Option<VideoOutput>,
+	off_air_video_opening: bool,
+	off_air_video_failed: bool,
+	off_air_video_generation: u64,
 	video_finished: Vec<moq_video::encode::Finished>,
 	video_allocator: watch::Sender<moq_net::bandwidth::Allocator>,
 	relay_config: Option<Relay>,
@@ -1196,6 +1250,19 @@ fn program_origin(local: &moq_net::origin::Producer) -> moq_net::origin::Consume
 		.consume()
 		.scope_exact("", &[moq_net::Path::new("program").unwrap()])
 		.expect("the local program route")
+}
+
+fn preview_origin(local: &moq_net::origin::Producer) -> moq_net::origin::Consumer {
+	local
+		.consume()
+		.scope_exact(
+			"",
+			&[
+				moq_net::Path::new("program").unwrap(),
+				moq_net::Path::new("off-air").unwrap(),
+			],
+		)
+		.expect("the preview routes")
 }
 
 impl Program {
@@ -1349,17 +1416,33 @@ impl Program {
 		let publication = local_origin
 			.route("program", moq_net::origin::RouteOptions::hidden())
 			.context("cannot create the local program publication")?;
+		let off_air = local_origin
+			.route("off-air", moq_net::origin::RouteOptions::hidden())
+			.context("cannot create the local off-air publication")?;
 		let mut broadcast = publication.broadcast().clone();
+		let mut off_air_broadcast = off_air.broadcast().clone();
 		let publication_demand = broadcast.demand_where(|name| name != "audio");
+		let off_air_demand = off_air_broadcast.demand_where(|name| name != "audio");
 		let catalog = moq_mux::catalog::Producer::new(
 			&mut broadcast,
+			moq_mux::catalog::Config::default().with_clock(clock.clock().clone()),
+		)?;
+		let off_air_catalog = moq_mux::catalog::Producer::new(
+			&mut off_air_broadcast,
 			moq_mux::catalog::Config::default().with_clock(clock.clock().clone()),
 		)?;
 		let bus = sources.context().audio.config();
 		let input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
 		let options = program_audio_options(&input);
 		let audio = moq_audio::encode::Producer::new(&broadcast, catalog.clone(), input, &options)?;
+		let off_air_audio = moq_audio::encode::Producer::new(
+			&off_air_broadcast,
+			off_air_catalog.clone(),
+			moq_audio::encode::Input::new(bus.sample_rate, bus.layout),
+			&options,
+		)?;
 		publication.announce()?;
+		off_air.announce()?;
 		let first = collection
 			.scenes()
 			.iter()
@@ -1418,13 +1501,23 @@ impl Program {
 				recorder,
 				_local_origin: local_origin,
 				_publication: publication,
+				_off_air: off_air,
 				_catalog: catalog,
+				_off_air_catalog: off_air_catalog,
 				publication_demand,
 				audio_demand: Some(audio.demand()),
 				audio: Some(audio),
+				off_air_demand,
+				off_air_audio_demand: Some(off_air_audio.demand()),
+				off_air_audio: Some(off_air_audio),
+				off_air_audio_writing: false,
 				opus_writing: false,
 				audio_finished: None,
 				video: None,
+				off_air_video: None,
+				off_air_video_opening: false,
+				off_air_video_failed: false,
+				off_air_video_generation: 0,
 				video_finished: Vec::new(),
 				video_allocator: watch::Sender::new(video_allocator),
 				relay_config,
@@ -1524,6 +1617,13 @@ impl Program {
 		self.guests.take();
 		self.render.sources.stop();
 		self.render.source_tasks.abort_all();
+		// Drain the final frames before finishing the catalog that describes them.
+		self.handles.off_air_video_generation = self.handles.off_air_video_generation.wrapping_add(1);
+		self.handles.off_air_video_opening = false;
+		self.handles.off_air_video_failed = false;
+		if let Some(mut video) = self.handles.off_air_video.take() {
+			let _ = video.stop();
+		}
 		self.finish_audio();
 		self.doc.flush_autosave();
 		self.doc.autosave.take();
@@ -1638,6 +1738,47 @@ impl Program {
 				}
 				self.publish();
 			}
+			ProgramEvent::OffAirVideoReady { generation, result }
+				if generation == self.handles.off_air_video_generation =>
+			{
+				self.handles.off_air_video_opening = false;
+				if self.render.compositor.off_air().is_some() && self.handles.off_air_demand.wanted() {
+					match result {
+						Ok(video) => {
+							self.handles.off_air_video_failed = false;
+							self.handles.off_air_video = Some(video);
+						}
+						Err(error) => {
+							self.handles.off_air_video_failed = true;
+							tracing::warn!(%error, "off-air video encoder unavailable");
+						}
+					}
+				} else if let Ok(mut video) = result {
+					let _ = video.stop();
+				}
+				self.publish();
+			}
+			ProgramEvent::VideoReady {
+				generation: _,
+				result: Ok(mut video),
+			} => video.stop_background(),
+			ProgramEvent::VideoReady {
+				generation: _,
+				result: Err(_),
+			} => {}
+			ProgramEvent::OffAirVideoReady {
+				generation: _,
+				result: Ok(mut video),
+			} => {
+				// A resize or demand drop invalidates the opener before its thread
+				// completes. The current generation owns the opening flag, so a late
+				// result must not restart or cancel a newer opener.
+				video.stop_background();
+			}
+			ProgramEvent::OffAirVideoReady {
+				generation: _,
+				result: Err(_),
+			} => {}
 			ProgramEvent::RelayReady { generation, result } if generation == self.handles.relay_generation => {
 				self.handles.relay_dial = None;
 				match result {
@@ -1680,6 +1821,16 @@ impl Program {
 
 	fn observe_demand(&mut self) {
 		self.transition(live::Input::DemandChanged(self.handles.publication_demand.wanted()));
+		let off_air_wanted = self.render.compositor.off_air().is_some() && self.handles.off_air_demand.wanted();
+		if off_air_wanted
+			&& self.handles.off_air_video.is_none()
+			&& !self.handles.off_air_video_opening
+			&& !self.handles.off_air_video_failed
+		{
+			self.spawn_off_air_video_open();
+		} else if !off_air_wanted {
+			self.stop_off_air_video();
+		}
 		self.transition(live::Input::OutputsChanged(self.handles.outputs.sending()));
 		if !self.handles.recorder.active() {
 			self.transition(live::Input::RecordingFinished);
@@ -1729,6 +1880,35 @@ impl Program {
 				let _ = events.send(ProgramEvent::VideoReady { generation, result });
 			})
 			.expect("program video opener thread");
+	}
+
+	fn spawn_off_air_video_open(&mut self) {
+		self.handles.off_air_video_opening = true;
+		self.handles.off_air_video_failed = false;
+		self.handles.off_air_video_generation = self.handles.off_air_video_generation.wrapping_add(1);
+		let generation = self.handles.off_air_video_generation;
+		let allocator = watch::Sender::new(moq_net::bandwidth::Allocator::default()).subscribe();
+		let gpu = self.render.gpu.clone();
+		let scalers = self.render.export.scalers.clone();
+		let broadcast = self.handles._off_air.broadcast().clone();
+		let catalog = self.handles._off_air_catalog.clone();
+		let canvas = self.doc.collection.canvas();
+		let events = self.event_sender.clone();
+		std::thread::Builder::new()
+			.name("off-air-video-open".into())
+			.spawn(move || {
+				let runtime = tokio::runtime::Builder::new_current_thread()
+					.enable_all()
+					.build()
+					.expect("off-air video runtime");
+				let result = runtime
+					.block_on(VideoOutput::new(
+						&gpu, &scalers, &broadcast, catalog, canvas, allocator, generation,
+					))
+					.context("cannot open the off-air video encoder");
+				let _ = events.send(ProgramEvent::OffAirVideoReady { generation, result });
+			})
+			.expect("off-air video opener thread");
 	}
 
 	fn spawn_relay_watch(&mut self) {
@@ -1812,6 +1992,17 @@ impl Program {
 			self.handles.video_finished.extend(video.stop());
 		}
 		self.render.health.encoder_load = 0;
+	}
+
+	fn stop_off_air_video(&mut self) {
+		// Invalidate an opener too. Its result may arrive after a canvas resize or
+		// after the last subscriber leaves and must never become the next encoder.
+		self.handles.off_air_video_generation = self.handles.off_air_video_generation.wrapping_add(1);
+		self.handles.off_air_video_opening = false;
+		self.handles.off_air_video_failed = false;
+		if let Some(mut video) = self.handles.off_air_video.take() {
+			video.stop_background();
+		}
 	}
 
 	fn apply(&mut self, command: Command) -> anyhow::Result<CommandResult> {
@@ -2034,8 +2225,14 @@ impl Program {
 		self.render.compositor.retain(&self.doc.collection);
 		self.doc.dirty = true;
 		if resized {
-			// The replacement encoder must open against the newly committed canvas.
+			// A program opener may still be probing the old canvas. Its generation
+			// is invalidated before the replacement is requested.
+			self.handles.video_generation = self.handles.video_generation.wrapping_add(1);
+			// Both local preview encoders use the new canvas. Off-air demand is independent
+			// from the live controller, so stop it before replacing the collection.
+			self.stop_off_air_video();
 			self.transition(live::Input::CanvasChanged);
+			self.observe_demand();
 		}
 		Ok(())
 	}
@@ -2116,7 +2313,15 @@ impl Program {
 		if !opus {
 			self.handles.opus_writing = false;
 		}
-		if !opus && !aac {
+		let off_air_audio = self
+			.handles
+			.off_air_audio_demand
+			.as_ref()
+			.is_some_and(moq_net::track::Demand::wanted);
+		if !off_air_audio {
+			self.handles.off_air_audio_writing = false;
+		}
+		if !opus && !aac && !off_air_audio {
 			let waiter = kio::Waiter::noop();
 			while let Poll::Ready(Some(_)) = self.render.audio_reader.poll_read(&waiter) {}
 			self.render.last_audio_position = None;
@@ -2160,6 +2365,13 @@ impl Program {
 			if aac {
 				self.handles.outputs.audio(&frame, reanchor);
 			}
+			if off_air_audio && let Some(output) = self.handles.off_air_audio.as_mut() {
+				if reanchor || !self.handles.off_air_audio_writing {
+					output.reanchor();
+					self.handles.off_air_audio_writing = true;
+				}
+				let _ = output.write(&frame);
+			}
 			if opus && (reanchor || !self.handles.opus_writing) {
 				audio.reanchor();
 				self.handles.opus_writing = true;
@@ -2175,6 +2387,9 @@ impl Program {
 	}
 
 	fn finish_audio(&mut self) {
+		if let Some(audio) = self.handles.off_air_audio.take() {
+			let _ = audio.finish();
+		}
 		if let Some(audio) = self.handles.audio.take() {
 			match audio.finish() {
 				Ok(finished) => self.handles.audio_finished = Some(finished),
@@ -2183,6 +2398,9 @@ impl Program {
 		}
 		if let Err(err) = self.handles._catalog.finish() {
 			tracing::error!(%err, "program catalog did not finish cleanly");
+		}
+		if let Err(err) = self.handles._off_air_catalog.finish() {
+			tracing::error!(%err, "off-air catalog did not finish cleanly");
 		}
 	}
 
@@ -2231,21 +2449,42 @@ impl Program {
 				copies: &mut self.render.health.gpu_copies,
 				timestamp: pts,
 				current: None,
+				off_air: None,
 				capacity: (export::QUEUED + 1)
-					.saturating_mul((self.handles.video.is_some() as usize) + self.handles.outputs.worker_count())
+					.saturating_mul(
+						(self.handles.video.is_some() as usize)
+							+ (self.handles.off_air_video.is_some() as usize)
+							+ self.handles.outputs.worker_count(),
+					)
 					.saturating_add(1)
 					.max(export::SLOTS),
 			};
 			if let Some(video) = &mut self.handles.video {
 				video.send(&mut tick, self.handles.recorder.active());
 			}
+			let mut off_air_error = None;
+			if let Some(video) = &mut self.handles.off_air_video {
+				video.send_off_air(&mut tick);
+				off_air_error = video.failure();
+			}
 			self.handles
 				.outputs
 				.frame(&mut tick, self.doc.collection.canvas().framerate_value());
+			if let Some(error) = off_air_error {
+				tracing::warn!(%error, "off-air video encoder stopped");
+				self.stop_off_air_video();
+				self.handles.off_air_video_failed = true;
+			}
 		}
 		let video_failed = self.handles.video.as_ref().and_then(VideoOutput::failure);
 		let mut encoded = 0u64;
-		for video in self.handles.video.iter().chain(self.handles.outputs.workers()) {
+		for video in self
+			.handles
+			.video
+			.iter()
+			.chain(self.handles.off_air_video.iter())
+			.chain(self.handles.outputs.workers())
+		{
 			self.render.health.gpu_copies = self
 				.render
 				.health
@@ -2342,6 +2581,8 @@ impl Program {
 			audio_pts: self.render.last_audio,
 			#[cfg(test)]
 			canvas_opens: self.handles.video_generation,
+			#[cfg(test)]
+			preview_encoders: (self.handles.video.is_some(), self.handles.off_air_video.is_some()),
 			#[cfg(test)]
 			destination_tracks: self.handles.outputs.tracks(),
 			#[cfg(test)]

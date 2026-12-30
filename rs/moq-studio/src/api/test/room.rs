@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::guests::{self, Joining, MIN_EXPIRY};
-use moq_mux::catalog::{CatalogFormat, Consumer, Stream as _};
+use moq_mux::catalog::{CatalogFormat, Consumer};
 use moq_net::{broadcast, origin};
 use std::f32::consts::TAU;
 use url::Url;

@@ -49,6 +49,14 @@ impl<'a> FrameRef<'a> {
 		}
 	}
 
+	pub(crate) fn preview(texture: &'a wgpu::Texture, revision: u64) -> Self {
+		Self {
+			texture,
+			revision,
+			write: revision,
+		}
+	}
+
 	/// The sampleable, copyable [`FORMAT`] texture for readback or export.
 	/// Treat its pixels as read-only.
 	pub fn texture(&self) -> &'a wgpu::Texture {
