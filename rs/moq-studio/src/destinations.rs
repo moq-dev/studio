@@ -5,7 +5,8 @@
 //! configuration. The destination's [`Id`] identifies its secret.
 
 mod store;
-pub use store::{Change, Patch, Store, check_private, default_path};
+#[allow(unused_imports, reason = "the compatibility wrapper is used by the unit tests")]
+pub use store::{Change, Patch, Store, check_private, check_private_labeled, default_path};
 
 use std::collections::HashSet;
 

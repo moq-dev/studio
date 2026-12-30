@@ -482,6 +482,52 @@ fn errors_redact_credentials() {
 }
 
 #[test]
+fn errors_redact_credentials_case_insensitively() {
+	let value = redact_text("TOKEN=one KEY=two bEaReR three");
+	assert!(!value.contains("one"));
+	assert!(!value.contains("two"));
+	assert!(!value.contains("three"));
+}
+
+#[test]
+fn websocket_credentials_accept_split_protocol_headers() {
+	let mut headers = HeaderMap::new();
+	headers.append(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("Bearer"));
+	headers.append(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("split-token"));
+	assert_eq!(websocket_protocol(&headers), Some(("Bearer", "split-token")));
+
+	let mut headers = HeaderMap::new();
+	headers.append(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("bearer"));
+	headers.append(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("split-token"));
+	assert_eq!(websocket_protocol(&headers), Some(("bearer", "split-token")));
+}
+
+#[test]
+fn web_paths_reject_traversal_and_mime_types_cover_wasm() {
+	for path in ["../secret", "%2e%2e/secret", "nested\\secret", "a%2fb"] {
+		assert!(safe_web_path(path).is_none(), "{path}");
+	}
+	assert_eq!(safe_web_path("assets/app.wasm"), Some("assets/app.wasm"));
+	assert_eq!(web_mime("app.wasm"), "application/wasm");
+	assert_eq!(web_mime("app.mjs"), "text/javascript");
+}
+
+#[test]
+fn cors_origin_is_a_concrete_http_origin() {
+	for origin in [
+		"*",
+		"https://example.com/path",
+		"ftp://example.com",
+		"https://example.com/?x=1",
+	] {
+		assert!(validate_cors_origin(Some(origin)).is_err(), "{origin}");
+	}
+	for origin in ["http://localhost:8080", "https://studio.example/"] {
+		assert!(validate_cors_origin(Some(origin)).is_ok(), "{origin}");
+	}
+}
+
+#[test]
 fn control_errors_have_a_stable_secret_safe_shape() {
 	let error = ApiError::bad_request("bare-stream-key-and-whip-url");
 	let value = serde_json::to_value(error.body).unwrap();

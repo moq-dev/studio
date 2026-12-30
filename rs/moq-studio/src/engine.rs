@@ -1368,7 +1368,7 @@ impl Program {
 			origin,
 			guests,
 			media_dir,
-			media_excluded,
+			mut media_excluded,
 			relay: relay_config,
 			command_capacity: _,
 			destination_policy,
@@ -1391,6 +1391,18 @@ impl Program {
 		let (mixer, audio) = source::AudioBus::new(Default::default(), start)?;
 		let local_origin = moq_tokio::origin::spawn();
 		let origin = origin.unwrap_or_else(|| program_origin(&local_origin));
+		// Keep the default credential and autosave locations private even when an
+		// embedder constructs Launch directly and omits the CLI's exclusions.
+		if let Some(destinations) = &destinations {
+			media_excluded.push(destinations.clone());
+		}
+		let state_dir = scene_path
+			.as_ref()
+			.and_then(|path| path.parent())
+			.filter(|parent| !parent.as_os_str().is_empty())
+			.unwrap_or(Path::new("."))
+			.join(".moq-studio");
+		media_excluded.push(state_dir);
 		let media_root = media_dir
 			.or_else(|| {
 				scene_path.as_ref().map(|path| {

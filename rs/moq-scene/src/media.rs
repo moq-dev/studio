@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+#[cfg(test)]
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
@@ -15,6 +16,7 @@ use moq_mux::catalog::hang::Wire;
 use moq_mux::container::{Frame, mp4};
 use moq_mux::import::ContainerFormat;
 
+use crate::AssetPath;
 use crate::Error;
 
 /// Read one audio group ahead of the next, as in moq-mux's MP4 import.
@@ -82,16 +84,16 @@ enum Done {
 impl Clip {
 	#[cfg(test)]
 	pub fn open(path: &Path) -> Result<Self, Error> {
-		Self::inspect(path, || false)
+		let file = File::open(path).map_err(|err| Error::Media(format!("{}: {err}", path.display())))?;
+		Self::inspect(file, &path.display().to_string(), || false)
 	}
 
-	fn inspect(path: &Path, cancelled: impl Fn() -> bool) -> Result<Self, Error> {
-		let failed = |err: String| Error::Media(format!("{}: {err}", path.display()));
-		let metadata = path.metadata().map_err(|err| failed(err.to_string()))?;
+	fn inspect(mut file: File, asset: &str, cancelled: impl Fn() -> bool) -> Result<Self, Error> {
+		let failed = |err: String| Error::Media(format!("{asset}: {err}"));
+		let metadata = file.metadata().map_err(|err| failed(err.to_string()))?;
 		if !metadata.is_file() {
 			return Err(failed("not a regular file".into()));
 		}
-		let mut file = File::open(path).map_err(|err| failed(err.to_string()))?;
 		let format = container(&mut file).map_err(failed)?;
 		let input = match format {
 			ContainerFormat::Mp4 => {
@@ -104,10 +106,10 @@ impl Clip {
 		input.start(cancelled).map_err(|err| failed(err.to_string()))
 	}
 
-	pub async fn load(path: &Path) -> Result<Self, Error> {
-		let path = path.to_owned();
+	pub async fn load(file: File, asset: AssetPath) -> Result<Self, Error> {
+		let asset = asset.to_string();
 		let (loading, _interest) = tokio::sync::oneshot::channel::<()>();
-		blocking(move || Self::inspect(&path, || loading.is_closed())).await
+		blocking(move || Self::inspect(file, &asset, || loading.is_closed())).await
 	}
 
 	pub fn consume(&self) -> moq_net::broadcast::Consumer {

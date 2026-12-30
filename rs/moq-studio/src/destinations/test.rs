@@ -160,6 +160,7 @@ fn credentials_stay_out_of_the_web_folder() {
 	assert!(check("dist/../show.destinations.toml"));
 	assert!(!check("dist/show.destinations.toml"));
 	assert!(!check("dist/shows/show.destinations.toml"));
+	assert!(!check("dist"));
 	assert!(check_private(&web.join("show.destinations.toml"), None).is_ok());
 	assert!(check_private(Path::new("show.destinations.toml"), Some(&web)).is_ok());
 }

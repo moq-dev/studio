@@ -49,10 +49,6 @@ Implementation steps:
 Validation: `just smoke-web`, `just ci --all`, `nix flake check --accept-flake-config`,
 and `actionlint` pass cleanly.
 
-## Required
-
-- [boundary-and-web-serving-fixes](/quest/m0/boundary-and-web-serving-fixes.md) - fixes `.wasm` MIME serving under `nosniff` asserted by the browser smoke test
-
 ## Related
 
 - [api-contract-and-doc-checks](/quest/m0/api-contract-and-doc-checks.md) - covers fast Rust-TS wire and CLI/doc contracts in `m0`

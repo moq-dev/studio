@@ -351,6 +351,13 @@ impl Live {
 				"failed",
 				Some("destination refused by dial policy; use --allow-private-destinations".into()),
 			),
+			State::Failed {
+				kind: moq_egress::FailureKind::Unsupported,
+				..
+			} => (
+				"failed",
+				Some("destination does not support the selected codec or renditions".into()),
+			),
 			State::Failed { .. } | State::Ended => ("failed", Some("destination did not accept the stream".into())),
 			_ => ("connecting", None),
 		}

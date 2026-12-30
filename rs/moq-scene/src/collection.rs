@@ -639,6 +639,12 @@ impl Canvas {
 				self.width, self.height
 			)));
 		}
+		if !(1..=240).contains(&self.framerate) {
+			return Err(Error::Invalid(format!(
+				"canvas framerate {} must be between 1 and 240",
+				self.framerate
+			)));
+		}
 		moq_video::FrameRate::new(self.framerate, 1)
 			.map_err(|err| Error::Invalid(format!("canvas framerate {}: {err}", self.framerate)))?;
 		Ok(())
@@ -2783,7 +2789,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 
 	#[test]
 	fn refuses_a_canvas_the_encoder_cannot_take() {
-		for (width, height, framerate) in [(1921, 1080, 30), (0, 1080, 30), (1920, 1080, 0)] {
+		for (width, height, framerate) in [(1921, 1080, 30), (0, 1080, 30), (1920, 1080, 0), (1920, 1080, 241)] {
 			let mut draft = example().draft("Invalid canvas");
 			draft
 				.set_canvas(Canvas {
@@ -2818,6 +2824,7 @@ rect = { x = 0, y = 680, width = 1280, height = 40 }
 	fn leaf_values_reject_invalid_construction_and_deserialization() {
 		assert!(Canvas::new(0, 1080, 30).is_err());
 		assert!(Canvas::new(1920, 1080, 0).is_err());
+		assert!(Canvas::new(1920, 1080, 241).is_err());
 		assert!(toml::from_str::<Canvas>("width = 1921\nheight = 1080\nframerate = 30").is_err());
 		assert!(Rect::new(0.0, 0.0, f32::NAN, 1.0).is_err());
 		assert!(toml::from_str::<Rect>("x = 0.0\ny = 0.0\nwidth = -1.0\nheight = 1.0").is_err());

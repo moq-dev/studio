@@ -217,22 +217,54 @@ impl MediaRoot {
 		}
 		Ok(canonical)
 	}
+
+	/// Open an asset after applying the same confinement checks as [`Self::resolve`].
+	/// The returned descriptor is the one that will be inspected and decoded.
+	pub fn open(&self, path: &crate::AssetPath) -> Result<std::fs::File, Error> {
+		let canonical = self.resolve(path)?;
+		let file = std::fs::File::open(&canonical)
+			.map_err(|err| Error::Unsupported(format!("cannot open media asset {path}: {err}")))?;
+		let metadata = file
+			.metadata()
+			.map_err(|err| Error::Unsupported(format!("cannot inspect media asset {path}: {err}")))?;
+		if !metadata.is_file() {
+			return Err(Error::Unsupported(format!("media asset {path} is not a regular file")));
+		}
+		Ok(file)
+	}
 }
 
-fn canonicalize_missing(path: &Path) -> PathBuf {
-	if let Ok(path) = path.canonicalize() {
-		return path;
+pub(crate) fn canonicalize_missing(path: &Path) -> PathBuf {
+	let mut current = path.to_path_buf();
+	let mut missing = Vec::new();
+	let mut links = 0;
+	loop {
+		if let Ok(existing) = current.canonicalize() {
+			let mut resolved = existing;
+			for component in missing.iter().rev() {
+				resolved.push(component);
+			}
+			return resolved;
+		}
+		if let Ok(metadata) = std::fs::symlink_metadata(&current)
+			&& metadata.file_type().is_symlink()
+		{
+			links += 1;
+			if links > 40 {
+				return path.to_path_buf();
+			}
+			let Ok(target) = std::fs::read_link(&current) else {
+				return path.to_path_buf();
+			};
+			current = current.parent().unwrap_or(Path::new(".")).join(target);
+			continue;
+		}
+		let Some(name) = current.file_name() else {
+			return path.to_path_buf();
+		};
+		missing.push(name.to_owned());
+		current = current.parent().unwrap_or(Path::new(".")).to_path_buf();
 	}
-	let Some(name) = path.file_name() else {
-		return path.to_path_buf();
-	};
-	let parent = path
-		.parent()
-		.filter(|parent| !parent.as_os_str().is_empty())
-		.unwrap_or(Path::new("."));
-	parent
-		.canonicalize()
-		.map_or_else(|_| path.to_path_buf(), |parent| parent.join(name))
 }
 
 fn absolute(path: &Path) -> PathBuf {
@@ -851,10 +883,11 @@ impl Driver {
 					.ok_or_else(|| Error::Unsupported("local image sources require --media-dir or --scene".into()))?
 					.clone();
 				let asset = path.clone();
-				let path = tokio::task::spawn_blocking(move || media_root.resolve(&asset))
+				let file = tokio::task::spawn_blocking(move || media_root.open(&asset))
 					.await
 					.map_err(|err| Error::Image(err.to_string()))??;
-				let picture = tokio::task::spawn_blocking(move || image(&path))
+				let picture_asset = path.clone();
+				let picture = tokio::task::spawn_blocking(move || image(file, &picture_asset))
 					.await
 					.map_err(|err| Error::Image(err.to_string()))??;
 				self.show(picture);
@@ -869,10 +902,10 @@ impl Driver {
 					.ok_or_else(|| Error::Unsupported("local media sources require --media-dir or --scene".into()))?
 					.clone();
 				let asset = path.clone();
-				let path = tokio::task::spawn_blocking(move || media_root.resolve(&asset))
+				let file = tokio::task::spawn_blocking(move || media_root.open(&asset))
 					.await
 					.map_err(|err| Error::Media(err.to_string()))??;
-				self.media(&path, cues).await
+				self.media(file, path.clone(), cues).await
 			}
 			Source::Broadcast { path } => self.broadcast(path.as_ref()).await,
 			_ => unreachable!("only streaming tasks produce"),
@@ -1134,8 +1167,13 @@ impl Driver {
 	/// picture, silent, until the next.
 	///
 	/// Pictures and sound are routed to the shared scene bus and compositor.
-	async fn media(&self, path: &Path, mut cues: watch::Receiver<Cue>) -> Result<(), Error> {
-		let clip = Clip::load(path).await?;
+	async fn media(
+		&self,
+		file: std::fs::File,
+		asset: crate::AssetPath,
+		mut cues: watch::Receiver<Cue>,
+	) -> Result<(), Error> {
+		let clip = Clip::load(file, asset).await?;
 		// Without sound it has no strip to mix or meter.
 		self.silent.store(clip.audio.is_none(), Ordering::Relaxed);
 		let mut writer = None;
@@ -1554,23 +1592,22 @@ fn set(status: &kio::Producer<Status>, value: Status) {
 const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_IMAGE_ALLOC: u64 = 256 * 1024 * 1024;
 
-fn image(path: &Path) -> Result<Picture, Error> {
-	let metadata = std::fs::metadata(path).map_err(|err| Error::Image(format!("{}: {err}", path.display())))?;
+fn image(file: std::fs::File, asset: &crate::AssetPath) -> Result<Picture, Error> {
+	let metadata = file.metadata().map_err(|err| Error::Image(format!("{asset}: {err}")))?;
 	if !metadata.is_file() {
-		return Err(Error::Image(format!("{}: not a regular file", path.display())));
+		return Err(Error::Image(format!("{asset}: not a regular file")));
 	}
 	if metadata.len() > MAX_IMAGE_BYTES {
-		return Err(Error::Image(format!("{}: image exceeds 32 MiB", path.display())));
+		return Err(Error::Image(format!("{asset}: image exceeds 32 MiB")));
 	}
-	let file = std::fs::File::open(path).map_err(|err| Error::Image(format!("{}: {err}", path.display())))?;
 	let mut bytes = Vec::with_capacity(metadata.len().try_into().unwrap_or(usize::MAX));
 	file.take(MAX_IMAGE_BYTES + 1)
 		.read_to_end(&mut bytes)
-		.map_err(|err| Error::Image(format!("{}: {err}", path.display())))?;
+		.map_err(|err| Error::Image(format!("{asset}: {err}")))?;
 	if bytes.len() as u64 > MAX_IMAGE_BYTES {
-		return Err(Error::Image(format!("{}: image exceeds 32 MiB", path.display())));
+		return Err(Error::Image(format!("{asset}: image exceeds 32 MiB")));
 	}
-	let picture = decode(&bytes).map_err(|err| Error::Image(format!("{}: {err}", path.display())))?;
+	let picture = decode(&bytes).map_err(|err| Error::Image(format!("{asset}: {err}")))?;
 	Ok(picture)
 }
 
@@ -2413,14 +2450,38 @@ mod tests {
 		}
 	}
 
+	#[cfg(unix)]
+	#[test]
+	fn canonicalize_missing_resolves_multiple_missing_components_and_symlink_parents() {
+		let root = tempfile::tempdir().unwrap();
+		let real = root.path().join("real");
+		std::fs::create_dir(&real).unwrap();
+		std::os::unix::fs::symlink(&real, root.path().join("alias")).unwrap();
+		let path = root.path().join("alias").join("one").join("two");
+		let resolved = canonicalize_missing(&path);
+		assert_eq!(resolved, real.join("one").join("two"));
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn canonicalize_missing_resolves_dangling_symlink_targets() {
+		let root = tempfile::tempdir().unwrap();
+		let link = root.path().join("private.toml");
+		std::os::unix::fs::symlink("missing/secrets.toml", &link).unwrap();
+		let root = root.path().canonicalize().unwrap();
+		assert_eq!(canonicalize_missing(&link), root.join("missing/secrets.toml"));
+	}
+
 	#[test]
 	fn image_rejects_oversized_and_non_regular_files() {
 		let dir = tempfile::tempdir().unwrap();
 		let oversized = dir.path().join("oversized.png");
 		let file = std::fs::File::create(&oversized).unwrap();
 		file.set_len(MAX_IMAGE_BYTES + 1).unwrap();
-		assert!(image(&oversized).is_err());
-		assert!(image(dir.path()).is_err());
+		let oversized_asset: crate::AssetPath = "oversized.png".into();
+		assert!(image(std::fs::File::open(&oversized).unwrap(), &oversized_asset).is_err());
+		let directory_asset: crate::AssetPath = "directory".into();
+		assert!(image(std::fs::File::open(dir.path()).unwrap(), &directory_asset).is_err());
 	}
 
 	/// Text shows as soon as it is synced, so an edit never leaves a blank frame.

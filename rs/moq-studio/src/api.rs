@@ -76,6 +76,7 @@ impl ApiConfig {
 
 	/// Validate transport security and resolve a loopback token.
 	pub fn resolve_token(&mut self) -> anyhow::Result<String> {
+		validate_cors_origin(self.cors_origin.as_deref())?;
 		anyhow::ensure!(
 			self.tls_cert.is_some() == self.tls_key.is_some(),
 			"--tls-cert and --tls-key must be provided together"
@@ -144,7 +145,11 @@ impl ServerState {
 }
 
 /// Build the API and optional static web router.
-pub fn router(engine: Engine, config: ApiConfig) -> anyhow::Result<Router> {
+pub fn router(engine: Engine, mut config: ApiConfig) -> anyhow::Result<Router> {
+	if let Some(web_dir) = &mut config.web_dir {
+		*web_dir = std::fs::canonicalize(&*web_dir).context("opening --web-dir")?;
+	}
+	validate_cors_origin(config.cors_origin.as_deref())?;
 	build_router(ServerState::new(engine, config))
 }
 
@@ -193,7 +198,13 @@ fn build_router(state: ServerState) -> anyhow::Result<Router> {
 			.route("/{*path}", get(web_asset));
 	}
 	let app = if let Some(origin) = &state.config.cors_origin {
-		let origin = origin.parse::<HeaderValue>().context("invalid --cors-origin")?;
+		let origin = origin
+			.parse::<url::Url>()
+			.context("invalid --cors-origin")?
+			.origin()
+			.ascii_serialization()
+			.parse::<HeaderValue>()
+			.context("invalid --cors-origin")?;
 		app.layer(
 			CorsLayer::new()
 				.allow_origin(origin)
@@ -484,10 +495,34 @@ fn bearer_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn websocket_protocol(headers: &HeaderMap) -> Option<(&str, &str)> {
-	let value = headers.get(header::SEC_WEBSOCKET_PROTOCOL)?.to_str().ok()?;
-	let (scheme, token) = value.split_once(',')?;
-	let (scheme, token) = (scheme.trim(), token.trim());
-	(scheme.eq_ignore_ascii_case("bearer") && !token.is_empty() && !token.contains(',')).then_some((scheme, token))
+	let values: Vec<_> = headers
+		.get_all(header::SEC_WEBSOCKET_PROTOCOL)
+		.iter()
+		.filter_map(|value| value.to_str().ok())
+		.flat_map(|value| value.split(',').map(str::trim))
+		.collect();
+	if values.len() > 2 {
+		return None;
+	}
+	for (index, token) in values.iter().enumerate() {
+		if let Some((scheme, credential)) = token.split_once(' ') {
+			let credential = credential.trim();
+			if scheme.eq_ignore_ascii_case("bearer")
+				&& !credential.is_empty()
+				&& !credential.contains(char::is_whitespace)
+			{
+				return Some((scheme, credential));
+			}
+		}
+		if token.eq_ignore_ascii_case("bearer")
+			&& let Some(credential) = values.get(index + 1).copied()
+			&& !credential.is_empty()
+			&& !credential.contains(char::is_whitespace)
+		{
+			return Some((token, credential));
+		}
+	}
+	None
 }
 
 async fn health_handler() -> Json<serde_json::Value> {
@@ -1261,7 +1296,7 @@ pub(crate) fn redact_text(value: &str) -> String {
 		"publish_token=",
 		"preview_token=",
 	] {
-		while let Some(start) = output.find(marker) {
+		while let Some(start) = output.to_ascii_lowercase().find(marker) {
 			let value_start = start + marker.len();
 			let value_end = output[value_start..]
 				.find(|character: char| character.is_ascii_whitespace() || matches!(character, '&' | '"' | '\''))
@@ -1269,7 +1304,7 @@ pub(crate) fn redact_text(value: &str) -> String {
 			output.replace_range(start..value_end, "[redacted]");
 		}
 	}
-	while let Some(start) = output.find("Bearer ") {
+	while let Some(start) = output.to_ascii_lowercase().find("bearer ") {
 		let value_start = start + "Bearer ".len();
 		let value_end = output[value_start..]
 			.find(char::is_whitespace)
@@ -1277,6 +1312,22 @@ pub(crate) fn redact_text(value: &str) -> String {
 		output.replace_range(start..value_end, "[redacted]");
 	}
 	output
+}
+
+fn validate_cors_origin(origin: Option<&str>) -> anyhow::Result<()> {
+	let Some(origin) = origin else { return Ok(()) };
+	let parsed = origin.parse::<url::Url>().context("invalid --cors-origin")?;
+	anyhow::ensure!(
+		matches!(parsed.scheme(), "http" | "https")
+			&& parsed.host().is_some()
+			&& parsed.username().is_empty()
+			&& parsed.password().is_none()
+			&& parsed.query().is_none()
+			&& parsed.fragment().is_none()
+			&& (parsed.path().is_empty() || parsed.path() == "/"),
+		"--cors-origin must be an http:// or https:// origin"
+	);
+	Ok(())
 }
 
 // Axum returns 422 for a schema mismatch and can quote secrets from the request.
@@ -1611,27 +1662,53 @@ async fn web_join(State(state): State<ServerState>) -> Response {
 async fn web_asset(State(state): State<ServerState>, Path(path): Path<String>) -> Response {
 	web_file(&state, &path).await
 }
-async fn web_file(state: &ServerState, requested: &str) -> Response {
-	let Some(root) = &state.config.web_dir else {
-		return StatusCode::NOT_FOUND.into_response();
-	};
+
+fn safe_web_path(requested: &str) -> Option<&str> {
 	let path = requested.trim_start_matches('/');
+	let lowered = path.to_ascii_lowercase();
 	if path
 		.split('/')
 		.any(|part| part == ".." || part.is_empty() && !path.is_empty())
 		|| path.contains('\\')
+		|| lowered.contains("%2e")
+		|| lowered.contains("%2f")
+		|| lowered.contains("%5c")
 	{
-		return StatusCode::NOT_FOUND.into_response();
+		None
+	} else {
+		Some(path)
 	}
-	let root = match tokio::fs::canonicalize(root).await {
-		Ok(root) => root,
-		Err(_) => return StatusCode::NOT_FOUND.into_response(),
+}
+
+fn web_mime(path: &str) -> &'static str {
+	match FsPath::new(path).extension().and_then(|ext| ext.to_str()) {
+		Some("html") => "text/html; charset=utf-8",
+		Some("js" | "mjs") => "text/javascript",
+		Some("css") => "text/css",
+		Some("json" | "map") => "application/json",
+		Some("svg") => "image/svg+xml",
+		Some("wasm") => "application/wasm",
+		Some("png") => "image/png",
+		Some("jpg" | "jpeg") => "image/jpeg",
+		Some("webp") => "image/webp",
+		Some("ico") => "image/x-icon",
+		Some("woff2") => "font/woff2",
+		_ => "application/octet-stream",
+	}
+}
+
+async fn web_file(state: &ServerState, requested: &str) -> Response {
+	let Some(root) = state.config.web_dir.as_deref() else {
+		return StatusCode::NOT_FOUND.into_response();
+	};
+	let Some(path) = safe_web_path(requested) else {
+		return StatusCode::NOT_FOUND.into_response();
 	};
 	let file = match tokio::fs::canonicalize(root.join(path)).await {
 		Ok(file) => file,
 		Err(_) => return StatusCode::NOT_FOUND.into_response(),
 	};
-	if !file.starts_with(&root)
+	if !file.starts_with(root)
 		|| !tokio::fs::metadata(&file)
 			.await
 			.is_ok_and(|metadata| metadata.is_file())
@@ -1640,14 +1717,7 @@ async fn web_file(state: &ServerState, requested: &str) -> Response {
 	}
 	match tokio::fs::read(file).await {
 		Ok(bytes) => {
-			let mime = match FsPath::new(path).extension().and_then(|ext| ext.to_str()) {
-				Some("html") => "text/html; charset=utf-8",
-				Some("js") => "text/javascript",
-				Some("css") => "text/css",
-				Some("json") => "application/json",
-				Some("svg") => "image/svg+xml",
-				_ => "application/octet-stream",
-			};
+			let mime = web_mime(path);
 			(
 				[
 					(header::CONTENT_TYPE, mime),

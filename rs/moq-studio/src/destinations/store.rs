@@ -200,7 +200,16 @@ pub fn default_path(scene: &Path) -> PathBuf {
 }
 
 /// Refuse to keep credentials where the web server hands out every file.
+#[cfg_attr(
+	not(test),
+	allow(dead_code, reason = "the compatibility wrapper is exercised by unit tests")
+)]
 pub fn check_private(path: &Path, web: Option<&Path>) -> anyhow::Result<()> {
+	check_private_labeled(path, web, "--destinations")
+}
+
+/// Refuse a private path whose literal or resolved parent is served by the web router.
+pub fn check_private_labeled(path: &Path, web: Option<&Path>, flag: &str) -> anyhow::Result<()> {
 	let Some(web) = web else { return Ok(()) };
 	let web = web.canonicalize().context("opening --web-dir")?;
 	let literal_dir = match path.parent() {
@@ -208,18 +217,61 @@ pub fn check_private(path: &Path, web: Option<&Path>) -> anyhow::Result<()> {
 		_ => Path::new("."),
 	};
 	let resolved = crate::autosave::resolve(path).context("resolving the destinations file")?;
+	let absolute = |path: &Path| {
+		let mut absolute = if path.is_absolute() {
+			PathBuf::new()
+		} else {
+			std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+		};
+		absolute.push(path);
+		absolute
+	};
+	let lexical = |path: &Path| {
+		let mut normalized = PathBuf::new();
+		for component in path.components() {
+			match component {
+				std::path::Component::CurDir => {}
+				std::path::Component::ParentDir => {
+					normalized.pop();
+				}
+				std::path::Component::Normal(part) => normalized.push(part),
+				std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+					normalized.push(component.as_os_str());
+				}
+			}
+		}
+		normalized
+	};
+	let canonicalize_missing = |path: &Path| {
+		let mut current = path;
+		let mut missing = Vec::new();
+		loop {
+			if let Ok(existing) = current.canonicalize() {
+				let mut result = existing;
+				for component in missing.iter().rev() {
+					result.push(component);
+				}
+				break result;
+			}
+			let Some(name) = current.file_name() else {
+				break path.to_path_buf();
+			};
+			missing.push(name.to_owned());
+			current = current.parent().unwrap_or(Path::new("."));
+		}
+	};
+	let absolute_path = absolute(path);
+	let resolved_path = absolute(&resolved);
 	for dir in [
-		literal_dir,
-		resolved
-			.parent()
-			.filter(|dir| !dir.as_os_str().is_empty())
-			.unwrap_or(Path::new(".")),
+		lexical(&absolute(literal_dir)),
+		canonicalize_missing(&absolute(literal_dir)),
+		lexical(&absolute_path),
+		canonicalize_missing(&lexical(&absolute_path)),
+		canonicalize_missing(&absolute_path),
+		lexical(&resolved_path),
+		canonicalize_missing(&resolved_path),
 	] {
-		let dir = dir.canonicalize().context("opening the destinations folder")?;
-		anyhow::ensure!(
-			!dir.starts_with(&web),
-			"keep the destinations file outside --web-dir, or choose another path with --destinations"
-		);
+		anyhow::ensure!(!dir.starts_with(&web), "keep {flag} outside --web-dir");
 	}
 	Ok(())
 }

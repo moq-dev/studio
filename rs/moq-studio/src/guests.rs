@@ -159,12 +159,7 @@ impl Config {
 			.transpose()
 			.context("opening --web-dir")?;
 		if let Some(key) = &self.room_key {
-			if let Some(web) = web {
-				anyhow::ensure!(
-					!key.canonicalize()?.starts_with(web),
-					"keep --room-key outside --web-dir"
-				);
-			}
+			crate::destinations::check_private_labeled(key, web.as_deref(), "--room-key")?;
 			return Ok(());
 		}
 		let mut dir = scene
@@ -181,13 +176,10 @@ impl Config {
 			use std::os::unix::fs::DirBuilderExt;
 			builder.mode(0o700);
 		}
-		builder.create(&dir)?;
 		if let Some(web) = web {
-			anyhow::ensure!(
-				!dir.canonicalize()?.starts_with(web),
-				"keep room state outside --web-dir"
-			);
+			crate::destinations::check_private_labeled(&dir, Some(&web), "room state")?;
 		}
+		builder.create(&dir)?;
 		let path = dir.join("room.jwk");
 		if !path.try_exists()? {
 			let root = Path::new(relay.path().trim_matches('/'))?.join(&Path::new(room)?)?;
@@ -1300,6 +1292,31 @@ pub(crate) mod tests {
 		let root_key = generated("root.toml", &root_relay);
 		let root_key = moq_auth::Key::from_file(root_key).unwrap();
 		check_scope(&root_key, &Path::new("guests").unwrap()).unwrap();
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn room_key_symlink_into_web_directory_is_rejected_before_generation() {
+		let dir = tempfile::tempdir().unwrap();
+		let web = dir.path().join("web");
+		std::fs::create_dir(&web).unwrap();
+		let target = web.join("room.jwk");
+		let link = dir.path().join("room-link.jwk");
+		std::os::unix::fs::symlink(&target, &link).unwrap();
+		let mut config = Config {
+			room: Some("guests".into()),
+			room_key: Some(link),
+			..Default::default()
+		};
+		let error = config
+			.prepare(
+				Some(&Url::parse("https://relay.example/show").unwrap()),
+				None,
+				Some(&web),
+			)
+			.unwrap_err()
+			.to_string();
+		assert!(error.contains("--room-key"), "{error}");
 	}
 
 	#[tokio::test(start_paused = true)]

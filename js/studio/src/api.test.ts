@@ -186,11 +186,11 @@ test("media plays and stops by its own commands, and loops by its source", async
 	const mixer = await connect(fake);
 	await mixer.play("clip");
 	await mixer.stop("clip");
-	await mixer.putSource("clip", { kind: "media", path: "/clip.mp4", loop: true });
+	await mixer.putSource("clip", { kind: "media", path: "clip.mp4", loop: true });
 	expect(fake.commands).toEqual([
 		{ method: "POST", path: "sources/clip/play" },
 		{ method: "POST", path: "sources/clip/stop" },
-		{ method: "PUT", path: "sources/clip", body: { kind: "media", path: "/clip.mp4", loop: true } },
+		{ method: "PUT", path: "sources/clip", body: { kind: "media", path: "clip.mp4", loop: true } },
 	]);
 });
 
