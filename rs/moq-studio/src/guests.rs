@@ -35,8 +35,8 @@ use moq_net::Path;
 use moq_scene::{BroadcastPath, Collection, Draft, History, Item, Layer, Source};
 use url::Url;
 
-/// The domain `.github/workflows/join.yml` deploys `js/studio` to.
-const JOIN_PAGE: &str = "https://join.studio.moq.dev/";
+/// The guest page deployed by `.github/workflows/join.yml`.
+pub(super) const JOIN_PAGE: &str = "https://join.studio.moq.dev/join/";
 
 /// The prefix of each guest's renewed tokens, which the room's announcements
 /// hide; [`Room::renewal_path`] names the rest. `js/studio` reads the same path.
@@ -123,7 +123,7 @@ pub struct Config {
 
 	/// The guest page URL (use `/join/` when self-hosting). Its link carries
 	/// the room's relay URL, the guest's name, and its token in the fragment.
-	/// Defaults to `https://join.studio.moq.dev/`.
+	/// Defaults to `https://join.studio.moq.dev/join/`.
 	#[usage(long)]
 	pub join_page: Option<Url>,
 
@@ -518,7 +518,7 @@ impl Room {
 		);
 		anyhow::ensure!(
 			BroadcastPath::new(format!("guests/{name}/camera.hang")).is_ok(),
-			"a guest's name cannot contain /, \\, ?, #, or control characters, or make an invalid broadcast path"
+			"a guest's name cannot contain /, \\, ?, #, *, or control characters, or make an invalid broadcast path"
 		);
 		// The room's announcements hide a path segment starting with `.`, so the
 		// studio would never see this guest join.

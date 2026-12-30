@@ -99,7 +99,8 @@ browsers allow camera and microphone capture.
 From `nix develop`:
 
 ```sh
-just ci         # Tooling checks, web checks/tests, Rust checks/tests, optional codecs
+just ci         # Run gate tasks affected by the changed paths
+just ci --all   # Run the full gate, including optional mixer codecs
 just render-sw  # Compositor, encoder smoke test, API, egress, and recorder on software Vulkan
 ```
 

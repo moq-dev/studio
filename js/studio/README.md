@@ -20,7 +20,6 @@ bun run --cwd js/studio test   # unit tests
 - `src/api.ts` — authenticated HTTP/WebSocket client for `/api/v1`
 - `src/producer/` — producer studio UI (stage, scenes, layers, inspector, guests, top bar, shortcuts)
 - `src/join/` — guest invite link parser, room session, in-band token renewal, and join page UI
-- `src/routing.ts` — compatibility redirect for legacy `join.studio.moq.dev/#...` links to `/join/`
 
 Changes on `main` deploy automatically via
 [`.github/workflows/join.yml`](../../.github/workflows/join.yml).

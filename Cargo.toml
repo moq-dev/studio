@@ -58,8 +58,8 @@ toml = "1.1"
 tracing = "0.1"
 url = "2"
 usage-rs = "7.3.0"
-# moq-video's release, so its textures and the compositor's are one type. Its
-# defaults build every backend; each crate's target tables add the native one.
+# Match moq-video's release so the compositor can share its textures.
+# moq-video enables the native backend for each target.
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
 
 [profile.dev]

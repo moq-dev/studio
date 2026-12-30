@@ -8,7 +8,9 @@ fn prints_control_api_help_without_opening_a_window() {
 		.output()
 		.unwrap();
 	assert!(output.status.success());
-	assert!(String::from_utf8_lossy(&output.stdout).contains("--listen"));
+	let help = String::from_utf8(output.stdout).unwrap();
+	assert!(help.contains("--listen"));
+	assert!(help.contains("This software is based in part on the work of the Independent JPEG Group."));
 }
 
 /// The control API answers while the relay for remote sources never does.

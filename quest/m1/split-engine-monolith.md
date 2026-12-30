@@ -16,10 +16,7 @@ Decided 2026-12-29 and sequenced into `m1` on 2026-12-30 with the maintainer
 (`/quest-plan`):
 
 - **Sequence structural split after `m0` engine fixes:** ✅ move the `engine.rs`
-  file split into `m1` (splitting the tiny `routing.ts`/`JOIN_PAGE` shim
-  pruning into `m0`'s
-  [docs-and-license-notice-accuracy](/quest/m0/docs-and-license-notice-accuracy.md))
-  so splitting `engine.rs` does not create 6-way merge conflicts with `#614`
+  file split into `m1` so it does not create 6-way merge conflicts with `#614`
   and `m0`'s engine bug-fix quests (rejected: splitting `engine.rs` in parallel
   during `m0`).
 

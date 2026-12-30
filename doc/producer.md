@@ -23,8 +23,7 @@ and connect to a running mixer allowed by `--cors-origin`.
   `https://studio.example/#mixer=https%3A%2F%2Fmixer.example%3A8080&token=TOKEN`.
 - Keep the link private. The browser leaves the fragment out of HTTP
   requests. The page strips it from the address bar immediately and stores the
-  connection in `sessionStorage` until the tab closes. Old `?token=` links
-  no longer sign in.
+  connection in `sessionStorage` until the tab closes.
 - Enter the exact [API token](api.md#authentication-and-limits) in the form.
   When making a link, percent-encode each fragment value (for example,
   `a+b&c` becomes `a%2Bb%26c`).
@@ -86,4 +85,4 @@ server errors are shown using their safe `error.message` text.
 | `Ctrl+D` / `Command+D` | Duplicate selected layer |
 | `Delete` / `Backspace` | Remove selected layer |
 | `Esc` | Deselect layer (or close open popover) |
-| `Ctrl+Enter` | Commit text in the Text inspector |
+| `Ctrl+Enter` / `Command+Enter` | Commit text in the Text inspector |

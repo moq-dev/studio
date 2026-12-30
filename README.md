@@ -15,11 +15,6 @@ to RTMP, RTMPS, or WHIP ingests, and record a local fragmented MP4.
 | [`rs/moq-egress`](rs/moq-egress) | Remuxing fan-out from a MoQ broadcast to RTMP, RTMPS, and WHIP |
 | [`js/studio`](js/studio) | Web producer UI (`/`) and browser guest join page (`/join/`) |
 
-In Rust, read a `moq_scene::Collection` with `canvas()`, `transition()`,
-`sources()`, `audio()`, `scenes()`, and `top()`. [Edit the scene graph](doc/scene-file.md#editing-in-rust)
-with a draft and apply the finished edit. `Compositor::render` now detects
-changes automatically. Remove calls to `set_layout_revision`.
-
 ## Quick start
 
 The Nix development shell provides Rust, Bun, and the check tooling.
@@ -84,11 +79,6 @@ Run `moq-studio --help` for the full usage line. A scene file can be passed
 with `--scene FILE` or as a positional argument; omitting it starts with a
 blank 1080p30 scene.
 
-If an older [scene file](doc/scene-file.md) contains `[video.NAME]`, move its
-`crop` and `filters` to each item that uses that source and remove the table.
-Apply source filters before any existing item filters. If both levels crop
-the picture, combine the two crops into one relative to the original picture.
-
 | Option | Purpose |
 | --- | --- |
 | `--listen ADDR` | Control listener (default `127.0.0.1:8080`) |
@@ -98,7 +88,7 @@ the picture, combine the two crops into one relative to the original picture.
 | `--relay URL` | MoQ relay for the program and remote broadcast sources |
 | `--room PATH` | Relay room path for browser guests (requires `--relay`) |
 | `--room-key FILE` | Scoped ES256 JWK for signing guest tokens (auto-generated if omitted) |
-| `--join-page URL` | Guest join page URL embedded in invite links (default `https://join.studio.moq.dev/`) |
+| `--join-page URL` | Guest page embedded in invite links (default `https://join.studio.moq.dev/join/`). HTTP is allowed only on loopback. |
 | `--guest-expiry DURATION` | Guest invite and token lifetime (default `4h`, minimum `1m`) |
 | `--scene FILE` | Version 1 TOML scene file (also accepted positionally) |
 | `--destinations FILE` | Private file for RTMP/WHIP settings and credentials (default `<scene>.destinations.toml`) |
@@ -143,7 +133,7 @@ microphone removed. See the [Guests and mix-minus guide](doc/guests.md).
 
 Send `Authorization: Bearer TOKEN` on every route under `/api/v1` except the
 public `GET /api/v1/health`. The WebSocket (`/api/v1/ws`) also accepts
-`Sec-WebSocket-Protocol: bearer, TOKEN`. Query tokens are no longer accepted.
+`Sec-WebSocket-Protocol: bearer, TOKEN`.
 It streams state and accepts compact `{ "type":"cmd", "id", "op", "params" }`
 commands with `{ "type":"ack", "id", "ok", "revision" }` replies. HTTP
 remains available for scripts and curl. Rejected requests use structured,
@@ -186,6 +176,11 @@ just render-sw  # Compositor, encoder, API, egress, and recorder on software Vul
 
 ## Embedding `moq-scene`
 
+Read a `moq_scene::Collection` with `canvas()`, `transition()`, `sources()`,
+`audio()`, `scenes()`, and `top()`. [Edit the scene graph](doc/scene-file.md#editing-in-rust)
+with a draft and apply the finished edit. `Compositor::render` detects changes
+automatically.
+
 Pass `Compositor::program_frame()` directly to a `Scaler`. The frame carries
 its texture and revision together. For asynchronous export, copy the frame
 into a reusable `FrameTexture` on the same device. Both `Scaler::new` and
@@ -210,3 +205,8 @@ See the [scene integration notes](doc/scene-file.md#running-a-collection-in-rust
 | [Deployment](doc/deployment.md) | Hardware encoder features, TLS, private preview, and server layout |
 | [Contributing](CONTRIBUTING.md) | Commits, PR format, merge queue, nightly checks, and bumping `moq` |
 | [Vision](VISION.md) | Product direction and anti-goals |
+
+## JPEG attribution
+
+MoQ Studio uses `jpeg-encoder` for preview frames and thumbnails.
+This software is based in part on the work of the Independent JPEG Group.

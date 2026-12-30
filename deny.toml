@@ -31,9 +31,8 @@ allow = [
     "Zlib",
 ]
 exceptions = [
-    # As in moq/deny.toml: its DCT is ported from IJG code. It comes with
-    # moq-video's thumbnail encoder, which Studio does not use. Ship its notice
-    # before using it (https://github.com/moq-dev/studio/issues/499).
+    # moq-studio uses jpeg-encoder for preview frames and thumbnails. Its DCT
+    # uses IJG code. README.md and moq-studio --help carry the attribution.
     { name = "jpeg-encoder", allow = ["IJG"] },
 ]
 

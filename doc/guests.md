@@ -47,16 +47,19 @@ Optional flags:
 - `--guest-expiry DURATION` — link and token lifetime (default `4h`, minimum
   `1m`).
 - `--join-page URL` — guest page embedded in invite links (default
-  `https://join.studio.moq.dev/`). Self-hosted pages should serve `/join/` over
-  HTTPS (or `http://localhost`), because browsers require a secure context for
-  camera and microphone capture.
+  `https://join.studio.moq.dev/join/`). For self-hosting, point this at your
+  `/join/` page over HTTPS. The mixer rejects non-loopback HTTP URLs at startup
+  because browsers require a secure context for camera and microphone capture.
+  For local testing, use `http://localhost:8080/join/` with
+  `--web-dir js/studio/dist`.
 
 ## Invite and remove
 
-Guest names are single path segments: they cannot contain `/`, `\`, `?`, `#`,
-or control characters, or start with `.`. Only the `POST /api/v1/guests/invite` response contains the private
-link (with relay URL, name, token, and generation in the URL fragment so
-proxies never log it).
+Guest names must be a single nonempty path segment. They cannot start with
+`.` or contain `/`, `\`, `?`, `#`, `*`, or control characters. Only the
+`POST /api/v1/guests/invite` response contains the private link. The relay
+URL, name, token, and generation stay in the URL fragment so the browser
+doesn't send them to the web server or its proxies.
 
 ```sh
 BASE=https://studio.example/api/v1

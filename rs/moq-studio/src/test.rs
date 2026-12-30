@@ -117,7 +117,7 @@ fn guest_flags_keep_hosted_invites_unless_the_join_page_is_explicit() {
 			"--room-key",
 			key_file.to_str().unwrap(),
 		];
-		let hosted = "https://join.studio.moq.dev/";
+		let hosted = "https://join.studio.moq.dev/join/";
 		let local = "http://localhost:8080/join/";
 		if serve {
 			flags.extend(["--web-dir", web.to_str().unwrap()]);

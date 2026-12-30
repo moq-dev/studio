@@ -388,7 +388,7 @@ function settings(effect: Effect, studio: Studio, name: string, kind: Source["ki
 					(effect) => read(effect, "text")?.text ?? "",
 					(text) => words({ text }),
 				),
-				h("p", { class: "hint" }, "Shows once you leave the box or press Ctrl+Enter."),
+				h("p", { class: "hint" }, "Leave the box or press Ctrl+Enter or Command+Enter to apply."),
 				whole("Size", "size", 48, 1000),
 				color(
 					effect,

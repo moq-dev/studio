@@ -57,10 +57,6 @@ Implementation steps:
 Validation: `just ci --all` passes; verify introducing an undocumented CLI flag,
 broken Markdown link, or mismatched WS command field fails the contract tests.
 
-## Required
-
-- [docs-and-license-notice-accuracy](/quest/m0/docs-and-license-notice-accuracy.md) - clears existing `README.md` and `doc/` drift before the doc-contract gate enforces it
-
 ## Related
 
 - [state-revision-and-ui-reactivity](/quest/m0/state-revision-and-ui-reactivity.md) - adds `ops_revision`, `"type": "ops"` WS messages, and tightened `#613` WS/error schemas covered by the Rust-TS contract test

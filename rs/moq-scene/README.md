@@ -2,7 +2,7 @@
 
 UI-free scene graph, live source runtime, and `wgpu` GPU compositor used by
 [`moq-studio`](../moq-studio). Kept free of windowing or UI dependencies so
-headless compositors, tests, and future wasm targets can reuse it.
+headless compositors and tests can reuse it.
 
 ## Key types
 
@@ -23,6 +23,6 @@ just render-sw  # runs ignored GPU compositor and scaler tests on software Vulka
 ```
 
 `tests/docs.rs` parses and validates every fenced `toml` scene example in
-[README.md](../../README.md) and [`doc/`](../../doc/scene-file.md).
+[README.md](../../README.md) and [`doc/`](../../doc/).
 
 See [Scene file](../../doc/scene-file.md) for the TOML schema.
