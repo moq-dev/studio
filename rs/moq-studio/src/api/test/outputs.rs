@@ -271,13 +271,21 @@ async fn default_destination_policy_refuses_loopback_ingests() {
 	client.ok("POST", "/live/start", Value::Null).await;
 	let state = tokio::select! {
 		state = socket.until("both destinations refused by policy", |state| {
-			state["destinations"].as_array().is_some_and(|rows| rows.len() == 2 && rows.iter().all(|row|
+			state["live"] == "off" && state["destinations"].as_array().is_some_and(|rows| rows.len() == 2 && rows.iter().all(|row|
 				row["state"] == "failed" && row["error"].as_str().is_some_and(|error| error.contains("--allow-private-destinations"))))
 		}) => state,
 		_ = rtmp.accept() => panic!("dialed a loopback RTMP listener"),
 		_ = whip.accept() => panic!("dialed a loopback WHIP listener"),
 	};
 	assert_eq!(state["destinations"].as_array().unwrap().len(), 2);
+	assert_eq!(state["live"], "off");
+	assert_eq!(engine.snapshot().canvas_opens, 0);
+	let first = state["destinations"][0]["id"].as_str().unwrap();
+	let edited = client
+		.ok("PATCH", &format!("/destinations/{first}"), json!({"name":"edited"}))
+		.await;
+	assert_eq!(edited["destinations"][0]["state"], "off");
+	assert_eq!(edited["destinations"][1]["state"], "failed");
 	engine.shutdown().await.unwrap();
 }
 
@@ -341,7 +349,7 @@ async fn one_recording_and_one_encoder_across_go_live_and_end_stream() {
 	assert_eq!(engine.snapshot().live, LiveState::Live);
 	client.ok("POST", "/live/stop", Value::Null).await;
 	frames(&engine).await;
-	assert_eq!(engine.snapshot().live, LiveState::Off);
+	wait(&engine, |s| s.live == LiveState::Off).await;
 	client.ok("POST", "/recording/stop", Value::Null).await;
 	let end = wait(&engine, |s| s.show.recording.as_ref().unwrap().done).await;
 	assert_eq!(end.canvas_opens, 1);
@@ -692,9 +700,12 @@ async fn a_refused_relay_is_redialed_while_a_destination_sends() {
 			.as_ref()
 			.is_some_and(|error| error.contains("relay"))
 	};
-	assert_eq!(wait(&engine, refused).await.live, LiveState::Live);
+	assert_eq!(wait(&engine, refused).await.live, LiveState::Starting);
 	relay.trust(&late);
-	let state = wait(&engine, |s| s.health.render_error.is_none()).await;
+	let state = wait(&engine, |s| {
+		s.health.render_error.is_none() && s.live == LiveState::Live
+	})
+	.await;
 	assert_eq!(state.live, LiveState::Live);
 	engine.shutdown().await.unwrap();
 }

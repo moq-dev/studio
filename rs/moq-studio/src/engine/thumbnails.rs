@@ -93,6 +93,7 @@ impl RenderLoop {
 				let _ = events.send(ProgramEvent::JpegReady {
 					key: JpegKey::Thumbnail(thumbnail),
 					revision,
+					generation: 0,
 					size,
 					result,
 					replies,

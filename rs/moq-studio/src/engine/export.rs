@@ -101,8 +101,10 @@ impl Tick<'_> {
 			pool.current = None;
 			pool.off_air = None;
 			pool.slots.clear();
+			pool.scalers.shrink(0);
 		}
-		while pool.slots.len() < self.capacity.max(SLOTS) {
+		let active = self.capacity.max(SLOTS);
+		while pool.slots.len() < active {
 			pool.slots.push(Arc::new(FrameTexture::new(
 				&self.gpu.device,
 				Size::new(extent.width, extent.height),
@@ -110,10 +112,10 @@ impl Tick<'_> {
 		}
 		let last = if off_air { pool.off_air } else { pool.current };
 		let slot = match last {
-			Some(slot) if pool.slots[slot].frame().revision() == source.revision() => slot,
+			Some(slot) if slot < active && pool.slots[slot].frame().revision() == source.revision() => slot,
 			_ => {
-				let next = last.map_or(0, |slot| slot + 1);
-				let Some(slot) = reusable_slot(&pool.slots, next) else {
+				let next = last.map_or(0, |slot| (slot + 1) % active);
+				let Some(slot) = reusable_slot(&pool.slots[..active], next) else {
 					return Ok(None);
 				};
 				let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -140,25 +142,73 @@ impl Tick<'_> {
 	}
 }
 
+impl Pool {
+	pub fn shrink(&mut self, capacity: usize) {
+		let target = capacity.max(SLOTS);
+		while self.slots.len() > target {
+			let Some(slot) = self.slots.last() else { break };
+			if Arc::strong_count(slot) != 1 {
+				break;
+			}
+			self.slots.pop();
+		}
+		if self.current.is_some_and(|slot| slot >= self.slots.len()) {
+			self.current = None;
+		}
+		if self.off_air.is_some_and(|slot| slot >= self.slots.len()) {
+			self.off_air = None;
+		}
+		self.scalers.shrink(self.slots.len());
+	}
+}
+
 /// Only open rungs keep scaled textures alive. Openers run on separate
 /// threads, and consult this registry once per rung.
-#[derive(Clone, Default)]
-pub(super) struct Scalers(Arc<Mutex<HashMap<Size, Weak<Scale>>>>);
+#[derive(Clone)]
+pub(super) struct Scalers {
+	scales: Arc<Mutex<HashMap<Size, Weak<Scale>>>>,
+	pipeline: Arc<Mutex<Option<Arc<moq_scene::ScalePipeline>>>>,
+}
+
+impl Default for Scalers {
+	fn default() -> Self {
+		Self {
+			scales: Arc::new(Mutex::new(HashMap::new())),
+			pipeline: Arc::new(Mutex::new(None)),
+		}
+	}
+}
 
 impl Scalers {
+	pub fn shrink(&self, slots: usize) {
+		let mut sizes = self.scales.lock().unwrap();
+		sizes.retain(|_, scale| {
+			let Some(scale) = scale.upgrade() else { return false };
+			scale.slots.lock().unwrap().truncate(slots);
+			true
+		});
+	}
+
 	pub fn get(&self, gpu: &Gpu, canvas: Size, size: Size) -> Option<Arc<Scale>> {
 		if size == canvas {
 			return None;
 		}
-		let mut sizes = self.0.lock().unwrap();
+		let mut sizes = self.scales.lock().unwrap();
 		sizes.retain(|_, scale| scale.strong_count() != 0);
 		let entry = sizes.entry(size).or_default();
 		if let Some(scale) = entry.upgrade() {
 			return Some(scale);
 		}
+		let pipeline = self
+			.pipeline
+			.lock()
+			.unwrap()
+			.get_or_insert_with(|| Arc::new(moq_scene::ScalePipeline::new(&gpu.device)))
+			.clone();
 		let scale = Arc::new(Scale {
 			gpu: gpu.clone(),
 			size,
+			pipeline,
 			slots: Mutex::new(Vec::new()),
 		});
 		*entry = Arc::downgrade(&scale);
@@ -171,7 +221,8 @@ impl Scalers {
 pub(super) struct Scale {
 	gpu: Gpu,
 	size: Size,
-	slots: Mutex<Vec<Option<moq_scene::Scaler>>>,
+	pipeline: Arc<moq_scene::ScalePipeline>,
+	slots: Mutex<Vec<Option<Arc<Mutex<moq_scene::Scaler>>>>>,
 }
 
 impl Frame {
@@ -193,9 +244,18 @@ impl Frame {
 			slots.resize_with(self.slot + 1, || None);
 		}
 		let scaler = match &mut slots[self.slot] {
-			Some(scaler) => scaler,
-			slot => slot.insert(moq_scene::Scaler::new(&scale.gpu.device, &scale.gpu.queue, scale.size)?),
+			Some(scaler) => scaler.clone(),
+			slot => slot
+				.insert(Arc::new(Mutex::new(moq_scene::Scaler::with_pipeline(
+					&scale.gpu.device,
+					&scale.gpu.queue,
+					scale.size,
+					scale.pipeline.clone(),
+				)?)))
+				.clone(),
 		};
+		drop(slots);
+		let mut scaler = scaler.lock().unwrap();
 		Ok(exporter.copy(scaler.scale(source), timestamp)?)
 	}
 }

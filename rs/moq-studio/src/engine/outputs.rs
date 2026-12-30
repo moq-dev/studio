@@ -32,6 +32,11 @@ pub(super) struct Outputs {
 	live: Option<Live>,
 	/// Setup errors common to the private broadcast only.
 	error: Option<String>,
+	last_errors: HashMap<destinations::Id, String>,
+	last_setup_errors: HashMap<destinations::Id, String>,
+	/// Failed pushes are retried only after Go Live or an edit to that push.
+	retry_all: bool,
+	retry_ids: std::collections::HashSet<String>,
 }
 
 struct Live {
@@ -41,6 +46,12 @@ struct Live {
 	egress: Egress,
 	route: moq_net::origin::Route,
 	catalog: moq_mux::catalog::Producer,
+	openers: tokio::task::JoinSet<()>,
+}
+
+struct RetryPolicy<'a> {
+	all: bool,
+	ids: &'a std::collections::HashSet<String>,
 }
 
 struct Push {
@@ -67,22 +78,76 @@ impl Outputs {
 			destination_policy,
 			live: None,
 			error: None,
+			last_errors: HashMap::new(),
+			last_setup_errors: HashMap::new(),
+			retry_all: false,
+			retry_ids: std::collections::HashSet::new(),
 		})
 	}
 
 	pub fn stop(&mut self) {
+		let errors: Vec<_> = self
+			.live
+			.as_ref()
+			.into_iter()
+			.flat_map(|live| live.pushes.keys().filter_map(|id| live.status_error(id)))
+			.collect();
+		for (id, error) in errors {
+			self.last_errors.insert(id, error);
+		}
+		if let Some(error) = self.error.take() {
+			for saved in self.store.settings().filter(|saved| saved.on) {
+				self.last_setup_errors.insert(saved.id.clone(), error.clone());
+			}
+		}
 		// Egress remembers which endpoints took media, so an immediate
 		// restart can redial a server still holding our previous session.
 		if let Some(live) = &mut self.live {
 			live.pushes.clear();
 			live.video.take();
 			live.aac.clear();
+			live.openers.abort_all();
 		}
+	}
+
+	pub fn clear_errors(&mut self) {
+		self.last_errors.clear();
+		self.last_setup_errors.clear();
+		self.error = None;
+		self.retry_all = true;
+	}
+
+	pub fn replace_store(&mut self, store: destinations::Store, affected: Option<String>) {
+		let ids: std::collections::HashSet<_> = store.settings().map(|saved| saved.id.clone()).collect();
+		self.last_errors
+			.retain(|id, _| ids.contains(id) && affected.as_deref() != Some(id.as_str()));
+		self.last_setup_errors
+			.retain(|id, _| ids.contains(id) && affected.as_deref() != Some(id.as_str()));
+		if let Some(id) = affected {
+			self.retry_ids.insert(id);
+		}
+		self.store = store;
 		self.error = None;
 	}
 
-	pub async fn drained(&self) {
-		if let Some(live) = &self.live {
+	pub fn configured(&self) -> bool {
+		self.store.settings().any(|saved| saved.on)
+	}
+
+	pub fn live(&self) -> bool {
+		self.live.as_ref().is_some_and(|live| {
+			live.pushes.values().any(|push| {
+				matches!(push.destination.state(), State::Live)
+					&& live.video.get(&push.encode).is_none_or(|video| video.error.is_none())
+					&& (push.audio != AudioCodec::Aac || live.aac.available())
+			})
+		})
+	}
+
+	pub async fn drained(&mut self) {
+		if let Some(live) = &mut self.live {
+			live.openers.abort_all();
+			while live.openers.join_next().await.is_some() {}
 			live.egress.drained().await;
 		}
 	}
@@ -111,12 +176,21 @@ impl Outputs {
 				let kind = saved.protocol().expect("validated");
 				let (state, error) = if !saved.on {
 					("disabled", None)
-				} else if let Some(error) = &self.error {
+				} else if let Some(error) = self.error.as_ref().or_else(|| self.last_setup_errors.get(&saved.id)) {
 					("failed", Some(error.clone()))
 				} else if let Some(live) = &self.live {
-					live.status(saved)
+					let current = live.status(saved);
+					if current.1.is_some() || current.0 != "off" {
+						current
+					} else {
+						self.last_errors
+							.get(&saved.id)
+							.map_or(("off", None), |error| ("failed", Some(error.clone())))
+					}
 				} else {
-					("off", None)
+					self.last_errors
+						.get(&saved.id)
+						.map_or(("off", None), |error| ("failed", Some(error.clone())))
 				};
 				Status {
 					id: saved.id.clone(),
@@ -164,12 +238,20 @@ impl Program {
 		self.handles.outputs.saving = true;
 		let store = self.handles.outputs.store.clone();
 		let events = self.event_sender.clone();
+		let affected = match &change {
+			destinations::Change::Update(id, _) | destinations::Change::Remove(id) => Some(id.clone()),
+			destinations::Change::Add(_) => None,
+		};
 		tokio::spawn(async move {
 			let result = tokio::task::spawn_blocking(move || store.changed(change))
 				.await
 				.map_err(anyhow::Error::from)
 				.and_then(|result| result);
-			let _ = events.send(ProgramEvent::SavedDestinations { result, reply });
+			let _ = events.send(ProgramEvent::SavedDestinations {
+				result,
+				reply,
+				affected,
+			});
 		});
 	}
 
@@ -188,10 +270,19 @@ impl Program {
 			) {
 				Ok(live) => {
 					self.handles.outputs.error = None;
+					self.handles.outputs.last_setup_errors.clear();
 					self.handles.outputs.live.insert(live)
 				}
 				Err(error) => {
 					self.handles.outputs.error = Some(format!("cannot start destinations: {error}"));
+					if let Some(error) = &self.handles.outputs.error {
+						for saved in self.handles.outputs.store.settings().filter(|saved| saved.on) {
+							self.handles
+								.outputs
+								.last_setup_errors
+								.insert(saved.id.clone(), error.clone());
+						}
+					}
 					return;
 				}
 			},
@@ -204,11 +295,53 @@ impl Program {
 			&self.render.export.scalers,
 			self.doc.collection.canvas(),
 			input,
+			RetryPolicy {
+				all: self.handles.outputs.retry_all,
+				ids: &self.handles.outputs.retry_ids,
+			},
 		);
+		self.handles.outputs.retry_all = false;
+		self.handles.outputs.retry_ids.clear();
 	}
 }
 
 impl Live {
+	fn status_error(&self, id: &destinations::Id) -> Option<(destinations::Id, String)> {
+		let saved = self.pushes.get(id)?;
+		let (_, error) = self.status_for_push(saved);
+		error.map(|error| (id.clone(), error))
+	}
+
+	fn status_for_push(&self, push: &Push) -> (&'static str, Option<String>) {
+		if push.audio == AudioCodec::Aac
+			&& let Some(error) = self.aac.error()
+		{
+			return ("failed", Some(format!("AAC encoder: {error}")));
+		}
+		if let Some(error) = self.video.get(&push.encode).and_then(|video| video.error.as_ref()) {
+			return ("failed", Some(error.clone()));
+		}
+		match push.destination.state() {
+			State::Live => ("live", None),
+			State::Retrying { .. } => ("retrying", Some("connection lost".into())),
+			State::Failed {
+				kind: moq_egress::FailureKind::Policy,
+				..
+			} => (
+				"failed",
+				Some("destination refused by dial policy; use --allow-private-destinations".into()),
+			),
+			State::Failed {
+				kind: moq_egress::FailureKind::Unsupported,
+				..
+			} => (
+				"failed",
+				Some("destination does not support the selected codec or renditions".into()),
+			),
+			State::Failed { .. } | State::Ended => ("failed", Some("destination did not accept the stream".into())),
+			_ => ("connecting", None),
+		}
+	}
 	fn new(
 		origin: &moq_net::origin::Producer,
 		program: &moq_mux::catalog::Producer,
@@ -241,6 +374,7 @@ impl Live {
 			egress,
 			route,
 			catalog,
+			openers: tokio::task::JoinSet::new(),
 		})
 	}
 
@@ -253,18 +387,49 @@ impl Live {
 		scalers: &export::Scalers,
 		canvas: moq_scene::Canvas,
 		input: moq_audio::encode::Input,
+		retry: RetryPolicy<'_>,
 	) {
+		while let Some(result) = self.openers.try_join_next() {
+			if let Err(error) = result {
+				tracing::warn!(%error, "destination video opener stopped");
+			}
+		}
 		let mut before = std::mem::take(&mut self.pushes);
+		let mut retry_failed_encodes: std::collections::HashSet<_> = before
+			.iter()
+			.filter(|(id, push)| {
+				(retry.all || retry.ids.contains(id.as_str()))
+					&& self.video.get(&push.encode).is_some_and(|video| video.error.is_some())
+			})
+			.map(|(_, push)| push.encode)
+			.collect();
+		// A newly added destination must not join an encoder that failed before
+		// the destination existed. Treat that encode as affected so the shared
+		// worker is replaced for all of its users.
+		for (saved, _) in store.entries().filter(|(saved, _)| saved.on) {
+			let encode = saved.encode.at(canvas.framerate_value());
+			if !before.contains_key(&saved.id) && self.video.get(&encode).is_some_and(|video| video.error.is_some()) {
+				retry_failed_encodes.insert(encode);
+			}
+		}
 		// Evict every user of a failed video together. They all need to name
 		// the replacement track, even if only one destination was edited.
-		before.retain(|_, push| {
-			if self.video.get(&push.encode).is_some_and(|v| v.error.is_some()) {
+		before.retain(|id, push| {
+			let retry_push = retry.all || retry.ids.contains(id.as_str());
+			if retry_failed_encodes.contains(&push.encode) || (retry_push && push.destination.state().is_final()) {
 				self.video.leave(&push.encode);
 				return false;
 			}
 			true
 		});
-		let retry_aac = self.aac.error().is_some();
+		let new_aac = store
+			.entries()
+			.any(|(saved, _)| saved.on && saved.audio == AudioCodec::Aac && !before.contains_key(&saved.id));
+		let retry_aac = self.aac.error().is_some()
+			&& (retry.all
+				|| new_aac || store
+				.settings()
+				.any(|saved| saved.on && saved.audio == AudioCodec::Aac && retry.ids.contains(saved.id.as_str())));
 		let needs_aac = store.settings().any(|saved| saved.on && saved.audio == AudioCodec::Aac);
 		if !needs_aac {
 			if let Some(aac) = self.aac.take() {
@@ -288,6 +453,7 @@ impl Live {
 				Some(video) => video.track.clone(),
 				None => {
 					let video = Video::start(
+						&mut self.openers,
 						gpu.clone(),
 						scalers.clone(),
 						canvas,
@@ -332,35 +498,7 @@ impl Live {
 		let Some(push) = self.pushes.get(&saved.id) else {
 			return ("off", None);
 		};
-		if push.audio == AudioCodec::Aac
-			&& let Some(error) = self.aac.error()
-		{
-			return ("failed", Some(format!("AAC encoder: {error}")));
-		}
-		if let Some(error) = self.video.get(&push.encode).and_then(|video| video.error.as_ref()) {
-			return ("failed", Some(error.clone()));
-		}
-		match push.destination.state() {
-			State::Live => ("live", None),
-			// An ingest can echo any part of the supplied credential.
-			State::Retrying { .. } => ("retrying", Some("connection lost".into())),
-			State::Failed {
-				kind: moq_egress::FailureKind::Policy,
-				..
-			} => (
-				"failed",
-				Some("destination refused by dial policy; use --allow-private-destinations".into()),
-			),
-			State::Failed {
-				kind: moq_egress::FailureKind::Unsupported,
-				..
-			} => (
-				"failed",
-				Some("destination does not support the selected codec or renditions".into()),
-			),
-			State::Failed { .. } | State::Ended => ("failed", Some("destination did not accept the stream".into())),
-			_ => ("connecting", None),
-		}
+		self.status_for_push(push)
 	}
 }
 
@@ -394,6 +532,7 @@ impl Video {
 	}
 
 	fn start(
+		openers: &mut tokio::task::JoinSet<()>,
 		gpu: Gpu,
 		scalers: export::Scalers,
 		canvas: moq_scene::Canvas,
@@ -406,8 +545,9 @@ impl Video {
 		let (sender, receiver) = oneshot::channel();
 		// Backend probing and opening a hardware session must not interrupt the
 		// mixer's render clock or an already live destination.
-		tokio::task::spawn_blocking(move || {
-			let result = tokio::runtime::Handle::current().block_on(async {
+		let runtime = tokio::runtime::Handle::current();
+		openers.spawn_blocking(move || {
+			let result = runtime.block_on(async {
 				let size = encode.size(canvas);
 				anyhow::ensure!(
 					size.width.max(size.height) <= gpu.device.limits().max_texture_dimension_2d,

@@ -21,9 +21,11 @@ pub(super) enum Input {
 	VideoOpened,
 	VideoFailed(String),
 	AudioFailed(String),
+	AudioOpened,
 	DemandChanged(bool),
 	DestinationsEdited,
-	OutputsChanged(bool),
+	OutputsState { configured: bool, viable: bool, live: bool },
+	VideoCancelled,
 	CanvasChanged,
 	Shutdown,
 	Drained,
@@ -80,6 +82,9 @@ pub(super) struct LiveController {
 	sending: bool,
 	relay_error: Option<String>,
 	audio_error: Option<String>,
+	/// At least one destination is currently live. `sending` also includes
+	/// destinations that are connecting or retrying.
+	output_live: bool,
 }
 
 impl LiveController {
@@ -93,6 +98,7 @@ impl LiveController {
 			sending: false,
 			relay_error: None,
 			audio_error: None,
+			output_live: false,
 		}
 	}
 
@@ -100,8 +106,12 @@ impl LiveController {
 		match self.session {
 			Session::Off | Session::Stopped => LiveState::Off,
 			Session::Ending | Session::ShuttingDown => LiveState::Ending,
-			_ if self.sending => LiveState::Live,
-			Session::Local | Session::Connected if self.video == Video::Open => LiveState::Live,
+			_ if self.output_live => LiveState::Live,
+			// A relay-free session with an enabled destination is only live once
+			// that destination has accepted media. A local preview with no
+			// destinations can still become live when its program ladder opens.
+			Session::Local if self.video == Video::Open && !self.sending => LiveState::Live,
+			Session::Connected if self.video == Video::Open => LiveState::Live,
 			_ => LiveState::Starting,
 		}
 	}
@@ -190,6 +200,7 @@ impl LiveController {
 			GoLive if self.session != Session::Ending => {
 				// The actor has successfully (re)opened audio before committing Go Live.
 				self.audio_error = None;
+				self.output_live = false;
 				self.retry_video();
 				if matches!(self.session, Session::Off | Session::Direct) {
 					self.relay_error = None;
@@ -205,16 +216,34 @@ impl LiveController {
 				return actions;
 			}
 			DestinationsEdited if self.active() => actions.push(SyncOutputs),
-			Ended if self.session == Session::Ending => self.session = Session::Off,
+			Ended if self.session == Session::Ending => {
+				self.session = Session::Off;
+				self.sending = false;
+				self.output_live = false;
+			}
 			RecordingFinished => self.recording = false,
-			OutputsChanged(sending) if self.active() => {
-				self.sending = sending;
-				if self.session == Session::Direct && !sending {
+			OutputsState {
+				configured,
+				viable,
+				live,
+			} if self.active() => {
+				self.sending = viable;
+				// Once an output has gone live, a transient reconnect should not
+				// withdraw the guest program or regress the producer state. A
+				// terminal failure still clears the latch through `viable`.
+				self.output_live = viable && (live || self.output_live);
+				if self.session == Session::Local && configured && !viable {
+					// A relay-free show with configured destinations is a
+					// destination session, not a local preview session. Once all
+					// destinations reach a terminal state, stop cleanly.
+					actions.push(StopOutputs);
+					self.session = Session::Off;
+				} else if self.session == Session::Direct && !viable {
 					// Drop terminal pushes and their encoders before the next Go Live
 					// or canvas change. Connecting and retrying pushes report true.
 					actions.push(StopOutputs);
 					self.session = Session::Off;
-				} else if self.session == Session::Dialing && !sending && self.relay_error.is_some() {
+				} else if self.session == Session::Dialing && !viable && self.relay_error.is_some() {
 					// A retry was only justified by the direct output that has now
 					// reached a terminal state. Do not keep redialing a relay for it.
 					actions.push(StopOutputs);
@@ -224,6 +253,7 @@ impl LiveController {
 			}
 			EndStream | Shutdown => {
 				self.sending = false;
+				self.output_live = false;
 				actions.push(StopOutputs);
 				if matches!(input, Shutdown) {
 					self.recording = false;
@@ -273,6 +303,8 @@ impl LiveController {
 					Session::Off
 				};
 			}
+			AudioOpened => self.audio_error = None,
+			VideoCancelled if self.video == Video::Opening => self.video = Video::Closed,
 			VideoOpened if self.video == Video::Opening => self.video = Video::Open,
 			VideoFailed(_) if self.video == Video::Opening && !self.needs_video() => self.video = Video::Closed,
 			VideoFailed(_) if !matches!(self.video, Video::Open | Video::Opening) => {}
@@ -291,6 +323,7 @@ impl LiveController {
 						self.audio_error = Some(format!("program audio encoder: {error}"));
 						self.retry_video();
 						self.sending = false;
+						self.output_live = false;
 						actions.extend([StopOutputs, DropAudio]);
 					}
 					VideoFailed(error) => {
@@ -321,7 +354,7 @@ impl LiveController {
 			_ => {}
 		}
 		self.reconcile_video(&mut actions);
-		debug_assert!(!self.sending || self.state() == LiveState::Live);
+		debug_assert!(!self.output_live || self.state() == LiveState::Live);
 		debug_assert!(self.video != Video::Open || self.needs_video());
 		actions
 	}

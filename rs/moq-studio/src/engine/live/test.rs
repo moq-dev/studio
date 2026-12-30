@@ -2,6 +2,14 @@ use std::collections::{HashSet, VecDeque};
 
 use super::{Action::*, Input::*, *};
 
+fn outputs(configured: bool, viable: bool, live: bool) -> Input {
+	OutputsState {
+		configured,
+		viable,
+		live,
+	}
+}
+
 /// SyncOutputs always reports the resulting set of direct pushes inline.
 fn start(relay: bool, direct: bool) -> LiveController {
 	let mut live = LiveController::new(relay);
@@ -11,7 +19,7 @@ fn start(relay: bool, direct: bool) -> LiveController {
 	} else {
 		assert_eq!(actions, [SyncOutputs]);
 	}
-	let actions = live.transition(OutputsChanged(direct));
+	let actions = live.transition(outputs(direct, direct, direct));
 	if !relay && !direct {
 		assert_eq!(actions, [OpenVideo]);
 	} else {
@@ -19,6 +27,73 @@ fn start(relay: bool, direct: bool) -> LiveController {
 	}
 	assert_eq!(live.state(), if direct { LiveState::Live } else { LiveState::Starting });
 	live
+}
+
+#[test]
+fn connecting_destination_does_not_promote_live_state() {
+	let mut live = LiveController::new(false);
+	assert_eq!(live.transition(GoLive), [SyncOutputs]);
+	assert!(
+		live.transition(OutputsState {
+			configured: true,
+			viable: true,
+			live: false,
+		})
+		.is_empty()
+	);
+	assert_eq!(live.state(), LiveState::Starting);
+	assert!(
+		live.transition(OutputsState {
+			configured: true,
+			viable: true,
+			live: true,
+		})
+		.is_empty()
+	);
+	assert_eq!(live.state(), LiveState::Live);
+}
+
+#[test]
+fn a_live_destination_stays_live_while_it_reconnects() {
+	let mut live = start(false, true);
+	assert_eq!(live.state(), LiveState::Live);
+	assert!(live.transition(outputs(true, true, false)).is_empty());
+	assert_eq!(live.state(), LiveState::Live);
+	assert_eq!(live.transition(outputs(true, false, false)), [StopOutputs]);
+	assert_eq!(live.state(), LiveState::Off);
+}
+
+#[test]
+fn a_local_preview_does_not_promote_a_connecting_destination() {
+	let mut live = LiveController::new(false);
+	assert_eq!(live.transition(GoLive), [SyncOutputs]);
+	assert!(live.transition(outputs(true, true, false)).is_empty());
+	assert_eq!(live.transition(DemandChanged(true)), [OpenVideo]);
+	assert_eq!(live.transition(VideoOpened), []);
+	assert_eq!(live.state(), LiveState::Starting);
+}
+
+#[test]
+fn local_session_stops_after_configured_destinations_all_fail() {
+	let mut live = LiveController::new(false);
+	assert_eq!(live.transition(GoLive), [SyncOutputs]);
+	assert!(
+		live.transition(OutputsState {
+			configured: true,
+			viable: true,
+			live: false,
+		})
+		.is_empty()
+	);
+	assert_eq!(
+		live.transition(OutputsState {
+			configured: true,
+			viable: false,
+			live: false,
+		}),
+		[StopOutputs]
+	);
+	assert_eq!(live.state(), LiveState::Off);
 }
 
 #[test]
@@ -34,7 +109,7 @@ fn a_failed_dial_retries_only_while_direct_destinations_send() {
 			assert_eq!(actions, [ResetAllocator, StopOutputs]);
 			assert_eq!(live.state(), LiveState::Off);
 			assert_eq!(live.transition(GoLive), [DialRelay, SyncOutputs]);
-			assert!(live.transition(OutputsChanged(false)).is_empty());
+			assert!(live.transition(outputs(false, false, false)).is_empty());
 		}
 		assert_eq!(live.transition(RelayConnected), [OpenVideo]);
 		assert_eq!(live.render_error(), None);
@@ -50,7 +125,7 @@ fn terminal_direct_output_stops_relay_retry_after_the_relay_closes() {
 	assert!(live.transition(VideoOpened).is_empty());
 	assert_eq!(live.transition(RelayClosed), [ResetAllocator, RetryRelay]);
 	assert_eq!(
-		live.transition(OutputsChanged(false)),
+		live.transition(outputs(false, false, false)),
 		[StopOutputs, CancelRelayDial, StopVideo]
 	);
 	assert_eq!(live.state(), LiveState::Off);
@@ -108,7 +183,7 @@ fn video_failure_spares_direct_outputs_and_stops_the_recording() {
 		assert_eq!(live.state(), LiveState::Live);
 		assert!(live.transition(RecordingFinished).is_empty());
 		assert_eq!(live.transition(DestinationsEdited), [SyncOutputs]);
-		assert_eq!(live.transition(OutputsChanged(false)), [StopOutputs]);
+		assert_eq!(live.transition(outputs(false, false, false)), [StopOutputs]);
 		assert_eq!(live.state(), LiveState::Off);
 	}
 }
@@ -137,7 +212,7 @@ fn audio_failure_stops_all_outputs_until_audio_is_reopened() {
 	assert!(live.transition(DestinationsEdited).is_empty());
 	assert_eq!(live.transition(GoLive), [DialRelay, SyncOutputs]);
 	assert_eq!(live.render_error(), None);
-	assert_eq!(live.transition(OutputsChanged(false)), [OpenVideo]);
+	assert_eq!(live.transition(outputs(false, false, false)), [OpenVideo]);
 }
 
 #[test]
@@ -163,6 +238,24 @@ fn end_stream_cancels_the_dial_and_ignores_late_events() {
 	assert!(live.transition(RelayFailed("late".into())).is_empty());
 	assert_eq!(live.render_error(), None);
 	assert_eq!(live.state(), LiveState::Off);
+}
+
+#[test]
+fn go_live_during_end_stream_is_queued_until_drained() {
+	let mut live = start(false, false);
+	assert_eq!(live.transition(EndStream), [StopOutputs]);
+	assert_eq!(live.transition(GoLive), []);
+	assert_eq!(live.transition(Ended), []);
+	assert_eq!(live.transition(GoLive), [SyncOutputs]);
+}
+
+#[test]
+fn reopening_audio_allows_recording_after_audio_failure() {
+	let mut live = start(false, false);
+	assert_eq!(live.transition(AudioFailed("gone".into())), [StopOutputs, DropAudio]);
+	assert!(live.transition(StartRecording).is_empty());
+	assert!(live.transition(AudioOpened).is_empty());
+	assert!(live.transition(StartRecording).is_empty());
 }
 
 #[test]
@@ -220,7 +313,7 @@ fn recording_survives_live_and_rolls_off_air_until_the_writer_finishes() {
 	assert!(!live.can_resize());
 	assert!(live.transition(VideoOpened).is_empty());
 	assert_eq!(live.transition(GoLive), [DialRelay, SyncOutputs]);
-	assert!(live.transition(OutputsChanged(false)).is_empty());
+	assert!(live.transition(outputs(false, false, false)).is_empty());
 	assert!(live.transition(RelayConnected).is_empty());
 	assert_eq!(live.state(), LiveState::Live);
 	assert!(!live.can_resize());
@@ -289,8 +382,8 @@ fn every_reachable_transition_respects_resource_ownership() {
 			DemandChanged(false),
 			DemandChanged(true),
 			DestinationsEdited,
-			OutputsChanged(false),
-			OutputsChanged(true),
+			outputs(false, false, false),
+			outputs(true, true, true),
 			CanvasChanged,
 			Shutdown,
 			Drained,

@@ -88,7 +88,3 @@ Validation: `just ci` runs every new `klaw` and `proptest` test in under a few
 seconds (`proptest` default case counts, deterministic seeds on failure),
 `cargo deny --locked check licenses bans sources` passes, and `just render-sw`
 passes.
-
-## Required
-
-- [live-controller-and-export-fixes](/quest/m0/live-controller-and-export-fixes.md) - settles `LiveController` `Session::Local`, `State::Connecting`, `GoLive`-during-`Ending`, and terminal error retention semantics modeled here

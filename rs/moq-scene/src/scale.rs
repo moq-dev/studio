@@ -191,29 +191,16 @@ fn tap(uv: vec2<f32>) -> vec4<f32> {
 }
 "#;
 
-/// Averages program pixels in linear light and draws them at another size.
-/// The sRGB views (or the shader on GL) decode before filtering and encode on
-/// store, leaving [`FORMAT`] for [`moq_video::render::export`].
-pub struct Scaler {
-	queue: wgpu::Queue,
-	device: wgpu::Device,
+/// The compiled resources shared by every scale target on one device.
+pub struct ScalePipeline {
 	pipeline: wgpu::RenderPipeline,
 	layout: wgpu::BindGroupLayout,
 	sampler: wgpu::Sampler,
-	output: wgpu::Texture,
-	view: wgpu::TextureView,
-	last: Option<(wgpu::Texture, u64, [u32; 4])>,
-	/// The source bind group is independent of the content revision.
-	/// Revisions only invalidate the draw, so keep this GPU object while the
-	/// source texture remains the same.
-	bind: Option<(wgpu::Texture, wgpu::BindGroup)>,
 	view_format: wgpu::TextureFormat,
 }
 
-impl Scaler {
-	/// Scale [`FORMAT`] textures to `size`.
-	pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, size: Size) -> Result<Self, Error> {
-		let size = extent(device, size)?;
+impl ScalePipeline {
+	pub fn new(device: &wgpu::Device) -> Self {
 		let view_formats = view_formats(device);
 		let view_format = view_formats.first().copied().unwrap_or(FORMAT);
 		let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -280,6 +267,46 @@ impl Scaler {
 			min_filter: wgpu::FilterMode::Linear,
 			..Default::default()
 		});
+		Self {
+			pipeline,
+			layout,
+			sampler,
+			view_format,
+		}
+	}
+}
+
+/// Averages program pixels in linear light and draws them at another size.
+/// The sRGB views (or the shader on GL) decode before filtering and encode on
+/// store, leaving [`FORMAT`] for [`moq_video::render::export`].
+pub struct Scaler {
+	queue: wgpu::Queue,
+	device: wgpu::Device,
+	pipeline: std::sync::Arc<ScalePipeline>,
+	output: wgpu::Texture,
+	view: wgpu::TextureView,
+	last: Option<(wgpu::Texture, u64, [u32; 4])>,
+	/// The source bind group is independent of the content revision.
+	/// Revisions only invalidate the draw, so keep this GPU object while the
+	/// source texture remains the same.
+	bind: Option<(wgpu::Texture, wgpu::BindGroup)>,
+}
+
+impl Scaler {
+	/// Scale [`FORMAT`] textures to `size`.
+	pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, size: Size) -> Result<Self, Error> {
+		Self::with_pipeline(device, queue, size, std::sync::Arc::new(ScalePipeline::new(device)))
+	}
+
+	/// Construct a scaler using a pipeline compiled for this device.
+	pub fn with_pipeline(
+		device: &wgpu::Device,
+		queue: &wgpu::Queue,
+		size: Size,
+		pipeline: std::sync::Arc<ScalePipeline>,
+	) -> Result<Self, Error> {
+		let size = extent(device, size)?;
+		let view_formats = view_formats(device);
 		// What the exporter copies from: a texture it can sample and copy.
 		let output = device.create_texture(&wgpu::TextureDescriptor {
 			label: Some("moq-scene scaled"),
@@ -293,18 +320,15 @@ impl Scaler {
 				| wgpu::TextureUsages::COPY_SRC,
 			view_formats,
 		});
-		let view = scale_view(&output, view_format);
+		let view = scale_view(&output, pipeline.view_format);
 		Ok(Self {
 			queue: queue.clone(),
 			device: device.clone(),
 			pipeline,
-			layout,
-			sampler,
 			output,
 			view,
 			last: None,
 			bind: None,
-			view_format,
 		})
 	}
 
@@ -355,10 +379,10 @@ impl Scaler {
 		}
 		let [x, y, width, height] = rect;
 		if self.bind.as_ref().is_none_or(|(cached, _)| cached != source.texture) {
-			let source_view = scale_view(source.texture, self.view_format);
+			let source_view = scale_view(source.texture, self.pipeline.view_format);
 			let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
 				label: Some("moq-scene scale"),
-				layout: &self.layout,
+				layout: &self.pipeline.layout,
 				entries: &[
 					wgpu::BindGroupEntry {
 						binding: 0,
@@ -366,7 +390,7 @@ impl Scaler {
 					},
 					wgpu::BindGroupEntry {
 						binding: 1,
-						resource: wgpu::BindingResource::Sampler(&self.sampler),
+						resource: wgpu::BindingResource::Sampler(&self.pipeline.sampler),
 					},
 				],
 			});
@@ -389,7 +413,7 @@ impl Scaler {
 				occlusion_query_set: None,
 				multiview_mask: None,
 			});
-			pass.set_pipeline(&self.pipeline);
+			pass.set_pipeline(&self.pipeline.pipeline);
 			pass.set_bind_group(0, &self.bind.as_ref().expect("scale bind group was created").1, &[]);
 			pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
 			pass.draw(0..3, 0..1);
