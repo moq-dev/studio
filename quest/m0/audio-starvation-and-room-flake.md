@@ -5,23 +5,23 @@
 Eliminate Lavapipe-induced broadcast audio starvation in `Program` (both
 broadcast source decoding and the 10 ms `Mixer::advance_to` / `encode_audio`
 clock), remove the production-code `#[cfg(test)]` 1-second guest renewal clamp
-added in `#595`, and close [#606](https://github.com/moq-dev/studio/issues/606)
-with a deterministic guest-room audio test free of stale-peak synchronization
-races.
+added in `#595`, and eliminate the remaining stale-peak synchronization race in
+`api/test/room.rs` so `#606`-class missing-tone dropouts cannot recur under
+parallel software rendering.
 
 Non-goals: rewriting `moq-scene`'s audio mixer or changing guest token minimum
 expiry (`MIN_EXPIRY = 60s`).
 
 ## Plan
 
-Decisions settled 2026-12-29 (24-hour PR audit `/quest-plan`):
+Decisions settled 2026-12-29 / updated 2026-12-30 (24-hour PR audit `/quest-plan`):
 
-- **Issue `#606` & audio thread isolation:** ✅ decouple both `source_tasks`
+- **Audio thread isolation:** ✅ decouple both `source_tasks`
   decoding and the 10 ms audio mixing/encoding tick from `Program`'s synchronous
   Lavapipe render execution, and remove `guests.rs`'s `#[cfg(test)]` 1-second
-  renewal clamp (rejected: closing `#606` solely on `#612`'s `room.rs` reader
-  change while leaving audio decode and `Mixer::advance_to` sharing the
-  Lavapipe render thread).
+  renewal clamp (note: [#606](https://github.com/moq-dev/studio/issues/606) was
+  closed on `#612`'s `room.rs` reader fix, while production render/audio thread
+  isolation remains needed in `m0`).
 
 Implementation steps:
 
@@ -58,7 +58,3 @@ Implementation steps:
      tones.
 
 Validation: `just ci`, `just render-sw`, and repeated runs of `guests_join_renew_mix_and_leave` under parallel `gpu-render` concurrency pass cleanly; manual-clock unit test verifies `room.expiry / 2` renewal timing.
-
-## Closes
-
-- [#606](https://github.com/moq-dev/studio/issues/606)

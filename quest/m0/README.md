@@ -122,10 +122,10 @@ long-term library & mixer quality over pruning for its own sake):
   split WS headers, `Canvas` framerate `1..=240`), `moq-scene` invariants,
   `Text` readability & GPU thrashing, `LiveController`/`ReadCache`/shared scale
   pipeline, CAS `revision` vs `ops_revision` & JS reactivity, `moq-egress`
-  stall monitor & secret retention, `#606` audio decode/mixer thread isolation,
-  and factual docs / `jpeg-encoder` IJG license notice accuracy (plus upstream
-  `moq-dev/moq#14954` for `kuic-sock` ORCHIDv2 and `moq-webrtc` SDP
-  whitespace).
+  stall monitor & secret retention, audio decode/mixer thread isolation,
+  and factual docs / `jpeg-encoder` IJG license notice accuracy (`moq-dev/moq#14954`
+  was later closed upstream as refuted after verifying IANA RFC 6890 and
+  `str0m`'s single-space SDP parser).
 - **`moq-scene` public surface:** ✅ keep and fix `Crop::then` /
   `Crop::covering` (reusable geometry primitives for future client stages),
   add `Text` getters + infallible style setters and `Transition::is_fade()`,
@@ -153,12 +153,13 @@ long-term library & mixer quality over pruning for its own sake):
   reliably without bumping `?expected_revision=` or resending `collection`
   (rejected: keeping combined revision or keeping operational status inside
   `ShowState`).
-- **Issue `#606` & audio thread isolation:** ✅ decouple both `source_tasks`
+- **Audio thread isolation:** ✅ decouple both `source_tasks`
   decoding and the 10 ms `Mixer::advance_to`/`encode_audio` loop from
   `Program`'s synchronous Lavapipe render thread, and replace `guests.rs`'s
   `#[cfg(test)]` 1s renewal clamp with a test-only knob on `Joining` /
-  `Renewal::connect` plus a `Manual` clock test of `room.expiry / 2` (rejected:
-  closing `#606` solely on `#612`'s `room.rs` reader change).
+  `Renewal::connect` plus a `Manual` clock test of `room.expiry / 2` (note:
+  `#606` was already closed by `#612`'s `room.rs` reader fix, while production
+  audio thread isolation remains tracked in `m0`).
 
 Refined 2026-12-29 with the maintainer (`VISION.md` / `AGENTS.md` audit `/quest-plan`):
 
@@ -185,6 +186,39 @@ Refined 2026-12-29 with the maintainer (`VISION.md` / `AGENTS.md` audit `/quest-
   `join.yml` on a real-browser smoke check, and prune the pre-1.0 `routing.ts`
   redirect shim alongside decomposing `engine.rs` (rejected: keeping
   `render-sw` nightly-only; skipping browser smoke before Pages deploy).
+
+Refined 2026-12-30 with the maintainer (24-hour audit & `m0` pruning `/quest-plan`):
+
+- **Consolidate & prune `m0` backlog:** ✅ tighten `m0` around shipping a
+  verified headless mixer without audit-quest sprawl — fold `#613`'s unaudited
+  API/WS fixes into `state-revision-and-ui-reactivity.md`, merge the
+  `routing.ts`/`JOIN_PAGE` pre-1.0 shim cleanup into
+  `docs-and-license-notice-accuracy.md`, drop stale `#606` / `#14954`
+  references, and keep `ci-shell-and-path-filter-fixes.md` and
+  `ci-noop-gpu-render-gate-and-kio-guards.md` cleanly separated (rejected:
+  keeping all 12 quests as-is in `m0`; merging the two CI quests into one `[L]`
+  quest; dropping the cleanup).
+- **Pre-1.0 `#613` WS/API tightening (`state-revision-and-ui-reactivity.md`):**
+  ✅ break cleanly before 1.0 by deleting `#[serde(alias = ...)]` shims on
+  brand-new WS command structs and the dead never-set `ApiErrorBody.field`,
+  standardizing audio/source WS params on `name`, failing closed on invalid WS
+  `id`, mutually-exclusive `add_item` `{ top, scene }`, unsupported
+  `expected_revision`, and ignored `?gesture=` query params, routing
+  `duplicate_scene` through `Input`, replacing string-matching `ApiError`
+  classifiers with typed errors, and deleting `js/studio`'s `#rpcPath` URL
+  re-parser and duplicated WS fallback blocks (rejected: fixing only fail-closed
+  bugs while leaving aliases/`#rpcPath`; leaving `#613` unchanged).
+- **`m0` vs `m1` verification & structural boundary:** ✅ keep fast, high-ROI
+  gates in `m0` (`Gpu::noop` CI, path-scoped `render-sw` gate, `KIO_DENY_HOST_*`
+  / `KIO_LOCK_ORDER` / `deny.toml` UI bans, and fast Rust↔TS & CLI/doc contract
+  tests in `api-contract-and-doc-checks.md`) while moving heavy `klaw` +
+  `proptest` suites (`quest/m1/klaw-models-and-property-proofs.md`), Nix
+  Playwright/Chromium `join.yml` smoke gating
+  (`quest/m1/browser-smoke-deploy-gate.md`), and the structural `engine.rs`
+  monolith split (`quest/m1/split-engine-monolith.md`) to `m1` so `m0` finishes
+  cleanly without 6-way `engine.rs` merge conflicts (rejected: gating `m0` on
+  all `#618` heavy verification and splitting `engine.rs` concurrently with
+  `m0` engine fixes).
 
 ## Related
 

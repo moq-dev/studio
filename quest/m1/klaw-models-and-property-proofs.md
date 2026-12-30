@@ -15,13 +15,16 @@ properties.
 
 ## Plan
 
-Decided 2026-12-29 with the maintainer (`VISION.md` / `AGENTS.md` audit
-`/quest-plan`):
+Decided 2026-12-29 and sequenced into `m1` on 2026-12-30 with the maintainer
+(`/quest-plan`):
 
-- **Mechanical proof over ad-hoc tests:** ✅ adopt `klaw` (`0.7.0`, matching
-  `moq/Cargo.toml:119`) and `proptest` (`1.12.0`, matching
+- **Mechanical proof over ad-hoc tests (in `m1`):** ✅ adopt `klaw` (`0.7.0`,
+  matching `moq/Cargo.toml:119`) and `proptest` (`1.12.0`, matching
   `moq/Cargo.toml:205`) as workspace dev-dependencies to exhaustively model
-  core state machines and property-test scene/edit/wire invariants.
+  core state machines and property-test scene/edit/wire invariants, scheduled
+  in `m1` after `m0`'s behavioral fixes land so it does not gate `m0` behind
+  five `## Required` quests (rejected: gating `m0` on the full `klaw`/`proptest`
+  rollout).
 
 Implementation steps:
 
