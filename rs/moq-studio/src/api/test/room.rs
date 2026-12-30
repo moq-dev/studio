@@ -65,6 +65,26 @@ async fn audio(broadcast: &broadcast::Consumer, bitrate: u64) -> moq_audio::deco
 		.unwrap()
 }
 
+async fn fresh_mix(engine: &Engine, strips: &[&str]) {
+	// The first meter read after the edit can still include pre-edit samples.
+	// Wait for that window to turn over before trusting any held peak.
+	let mut snapshots = engine.subscribe();
+	let previous = snapshots.borrow().peak_window_start;
+	let first = snapshots
+		.wait_for(|s| s.peak_window_start > previous)
+		.await
+		.unwrap()
+		.peak_window_start;
+	let active = snapshots
+		.wait_for(|s| {
+			s.peak_window_start > first && s.audio_pts.is_some() && strips.iter().all(|name| s.sources[*name].peak > 0.)
+		})
+		.await
+		.unwrap()
+		.audio_pts;
+	snapshots.wait_for(|s| s.audio_pts > active).await.unwrap();
+}
+
 /// Inspect the left channel after the edit, past the strip's 10 ms ramp
 /// and the two 20 ms Opus encoders. Measure each tone independently of phase.
 async fn check_mix(decoder: &mut moq_audio::decode::Consumer, after: u128, expected: [bool; 3]) {
@@ -174,7 +194,11 @@ async fn room() {
 		.prepare(Some(&relay.connect), Some(&dir.path().join("show.toml")), None)
 		.unwrap();
 	let key = moq_auth::Key::from_file(config.room_key.as_ref().unwrap()).unwrap();
-	let join = || Joining::connect(&config, Some(&relay.connect), &relay.settings, Default::default()).unwrap();
+	let join = || {
+		Joining::connect(&config, Some(&relay.connect), &relay.settings, Default::default())
+			.unwrap()
+			.map(|joining| joining.with_renewal_period(Duration::from_secs(1)))
+	};
 	let studio = relay.settings.clone().init(Default::default()).unwrap();
 	let sources = moq_tokio::origin::spawn();
 	let _studio = studio
@@ -306,25 +330,23 @@ async fn room() {
 	let state = api.ok("POST", &format!("/scenes/{scene}/items"), item("alice")).await;
 	assert_eq!(state["state"]["sources"]["alice"]["heard"], false);
 	api.ok("PATCH", "/audio/bob", json!({"heard":true})).await;
-	let mut snapshots = engine.subscribe();
-	snapshots
-		.wait_for(|s| {
-			s.audio_pts.is_some()
-				&& ["alice", "bob", "alice screen"]
-					.iter()
-					.all(|name| s.sources[*name].peak > 0.)
-		})
-		.await
-		.unwrap();
+	fresh_mix(&engine, &["alice", "bob", "alice screen"]).await;
 	// Both returns and the program are stamped from the same mixer blocks.
 	// The most recent video tick can precede an edit by several audio blocks.
 	let pts = || engine.snapshot().audio_pts.unwrap().as_micros().unwrap();
+	// Hold the render thread until we decode beyond everything a source
+	// could already have queued. Both decoding and mixing must keep running.
+	let (resume, hold) = std::sync::mpsc::channel();
+	engine.dispatch(Command::HoldRender(hold)).await.unwrap();
 	let at = pts();
-	tokio::join!(
-		check_mix(&mut on_air, at, [false, true, false]),
-		check_mix(&mut bob_mix, at, [false, false, false]),
-		check_mix(&mut alice_mix, at, [false, true, false])
-	);
+	for at in [at, at + moq_audio::bus::REACH.as_micros()] {
+		tokio::join!(
+			check_mix(&mut on_air, at, [false, true, false]),
+			check_mix(&mut bob_mix, at, [false, false, false]),
+			check_mix(&mut alice_mix, at, [false, true, false])
+		);
+	}
+	drop(resume);
 	let take = format!("/scenes/{scene}/take");
 	let rename = format!("/scenes/{first_scene}");
 	tokio::join!(
@@ -400,6 +422,8 @@ async fn room() {
 	}
 	drop(alice_mix);
 	feed.closed().await;
+	// Undo removed Bob's route and redo restored it.
+	fresh_mix(&engine, &["bob"]).await;
 	let at = pts();
 	tokio::join!(
 		check_mix(&mut on_air, at, [false, true, false]),

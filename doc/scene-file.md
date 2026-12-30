@@ -48,7 +48,9 @@ Set `Context::audio` to that bus and advance the mixer by elapsed time since
 non-stereo layouts because source strips support stereo panning.
 For each driver returned by `Sources::sync` or `sync_routed`, schedule
 `driver.run()` or call `driver.fail(reason)`. Dropping a driver while its feed
-is starting sets the feed to `Status::Failed`.
+is starting sets the feed to `Status::Failed`. Keep the drivers, mixer clock
+and audio encoders off the synchronous render thread. Studio runs them on
+the caller's Tokio runtime, which must stay active until the engine stops.
 
 ## Top-level schema
 

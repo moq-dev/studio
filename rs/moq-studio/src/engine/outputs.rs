@@ -37,7 +37,7 @@ pub(super) struct Outputs {
 struct Live {
 	pushes: HashMap<destinations::Id, Push>,
 	video: Sharing<Encode, Video>,
-	aac: Option<Result<Aac, String>>,
+	aac: audio::Track,
 	egress: Egress,
 	route: moq_net::origin::Route,
 	catalog: moq_mux::catalog::Producer,
@@ -48,11 +48,6 @@ struct Push {
 	encode: Encode,
 	audio: AudioCodec,
 	destination: Destination,
-}
-
-struct Aac {
-	producer: moq_audio::encode::Producer,
-	writing: bool,
 }
 
 struct Video {
@@ -81,7 +76,7 @@ impl Outputs {
 		if let Some(live) = &mut self.live {
 			live.pushes.clear();
 			live.video.take();
-			live.aac = None;
+			live.aac.clear();
 		}
 		self.error = None;
 	}
@@ -97,7 +92,7 @@ impl Outputs {
 			live.pushes.values().any(|push| {
 				!push.destination.state().is_final()
 					&& live.video.get(&push.encode).is_none_or(|video| video.error.is_none())
-					&& (push.audio != AudioCodec::Aac || !matches!(live.aac, Some(Err(_))))
+					&& (push.audio != AudioCodec::Aac || live.aac.available())
 			})
 		})
 	}
@@ -156,29 +151,6 @@ impl Outputs {
 			}
 		}
 	}
-
-	pub fn wants_audio(&mut self) -> bool {
-		let Some(Ok(aac)) = self.live.as_mut().and_then(|live| live.aac.as_mut()) else {
-			return false;
-		};
-		if aac.producer.demand().wanted() {
-			return true;
-		}
-		aac.writing = false;
-		false
-	}
-
-	pub fn audio(&mut self, frame: &moq_audio::Frame, reanchor: bool) {
-		let Some(live) = &mut self.live else { return };
-		let Some(Ok(aac)) = &mut live.aac else { return };
-		if !aac.writing || reanchor {
-			aac.producer.reanchor();
-			aac.writing = true;
-		}
-		if let Err(error) = aac.producer.write(frame) {
-			live.aac = Some(Err(format!("AAC encoder: {error}")));
-		}
-	}
 }
 
 impl Program {
@@ -212,6 +184,7 @@ impl Program {
 				&self.handles._local_origin,
 				&self.handles._catalog,
 				self.handles.outputs.destination_policy.clone(),
+				self.handles.audio.aac.clone(),
 			) {
 				Ok(live) => {
 					self.handles.outputs.error = None;
@@ -240,6 +213,7 @@ impl Live {
 		origin: &moq_net::origin::Producer,
 		program: &moq_mux::catalog::Producer,
 		policy: DialPolicy,
+		aac: audio::Track,
 	) -> anyhow::Result<Self> {
 		let route = origin.route("destinations", moq_net::origin::RouteOptions::hidden())?;
 		let mut broadcast = route.broadcast().clone();
@@ -263,7 +237,7 @@ impl Live {
 		Ok(Self {
 			pushes: HashMap::new(),
 			video: Sharing::default(),
-			aac: None,
+			aac,
 			egress,
 			route,
 			catalog,
@@ -290,17 +264,15 @@ impl Live {
 			}
 			true
 		});
-		let retry_aac = matches!(self.aac, Some(Err(_)));
+		let retry_aac = self.aac.error().is_some();
 		let needs_aac = store.settings().any(|saved| saved.on && saved.audio == AudioCodec::Aac);
 		if !needs_aac {
-			if let Some(Ok(aac)) = self.aac.take() {
-				let _ = aac.producer.finish();
+			if let Some(aac) = self.aac.take() {
+				let _ = aac.finish();
 			}
-		} else if self.aac.is_none() || retry_aac {
-			self.aac = Some(
-				Aac::open(self.route.broadcast(), self.catalog.clone(), input)
-					.map_err(|error| format!("AAC encoder: {error}")),
-			);
+		} else if self.aac.is_empty() || retry_aac {
+			self.aac
+				.set(open_aac(self.route.broadcast(), self.catalog.clone(), input).map_err(|error| error.to_string()));
 		}
 		for (saved, endpoint) in store.entries().filter(|(saved, _)| saved.on) {
 			let encode = saved.encode.at(canvas.framerate_value());
@@ -361,9 +333,9 @@ impl Live {
 			return ("off", None);
 		};
 		if push.audio == AudioCodec::Aac
-			&& let Some(Err(error)) = &self.aac
+			&& let Some(error) = self.aac.error()
 		{
-			return ("failed", Some(error.clone()));
+			return ("failed", Some(format!("AAC encoder: {error}")));
 		}
 		if let Some(error) = self.video.get(&push.encode).and_then(|video| video.error.as_ref()) {
 			return ("failed", Some(error.clone()));
@@ -385,23 +357,18 @@ impl Live {
 	}
 }
 
-impl Aac {
-	fn open(
-		broadcast: &moq_net::broadcast::Producer,
-		catalog: moq_mux::catalog::Producer,
-		input: moq_audio::encode::Input,
-	) -> anyhow::Result<Self> {
-		use moq_audio::encode::{Backend, Codec, Config, Producer};
-		let mut options = program_audio_options(&input);
-		options.track = Some("aac".into());
-		options.config = Config::from_input(Codec::Aac, &input);
-		options.config.backend = Backend::Auto;
-		options.config.bitrate = Some(AUDIO_BITRATE);
-		Ok(Self {
-			producer: Producer::new(broadcast, catalog, input, &options)?,
-			writing: false,
-		})
-	}
+fn open_aac(
+	broadcast: &moq_net::broadcast::Producer,
+	catalog: moq_mux::catalog::Producer,
+	input: moq_audio::encode::Input,
+) -> anyhow::Result<moq_audio::encode::Producer> {
+	use moq_audio::encode::{Backend, Codec, Config, Producer};
+	let mut options = program_audio_options(&input);
+	options.track = Some("aac".into());
+	options.config = Config::from_input(Codec::Aac, &input);
+	options.config.backend = Backend::Auto;
+	options.config.bitrate = Some(AUDIO_BITRATE);
+	Ok(Producer::new(broadcast, catalog, input, &options)?)
 }
 
 impl Drop for Video {

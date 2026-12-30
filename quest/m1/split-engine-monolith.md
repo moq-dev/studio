@@ -41,6 +41,5 @@ Validation: `just ci` and `just render-sw` pass with zero behavioral diffs.
 ## Related
 
 - [live-controller-and-export-fixes](/quest/m0/live-controller-and-export-fixes.md) - settles `ReadCache` and `LiveController` wiring in `engine.rs` before the split
-- [audio-starvation-and-room-flake](/quest/m0/audio-starvation-and-room-flake.md) - isolates `source_tasks` and audio clock inside `engine.rs` before the split
 - [state-revision-and-ui-reactivity](/quest/m0/state-revision-and-ui-reactivity.md) - decouples `OpsState` watch publishing inside `engine.rs` before the split
 - [single-submit-export-pipeline](/quest/m1/perf/single-submit-export-pipeline.md) - benefits from a modular render/export split in `m1`

@@ -76,7 +76,3 @@ Implementation steps:
 Validation: `just ci --all`, `just render-sw`, `quest test --tier gate --json`
 on synthetic Rust-only / JS-only / doc-only diffs, and `cargo deny --locked
 check licenses bans sources` all pass cleanly.
-
-## Related
-
-- [audio-starvation-and-room-flake](/quest/m0/audio-starvation-and-room-flake.md) - also touches `api/test/room.rs` and `engine.rs`

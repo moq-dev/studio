@@ -1,15 +1,15 @@
 //! The headless, actor-owned mixer engine.
 //!
 //! The public [`Engine`] is deliberately a small handle. The program thread
-//! owns the collection, edit history, live sources, compositor, and program
-//! clock. Readers receive immutable snapshots over a watch channel and never
+//! owns the collection, edit history, live sources and compositor. The caller's
+//! runtime drives sources and audio on the same clock as video. Readers receive
+//! immutable snapshots over a watch channel and never
 //! take a lock used by the render loop.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
-use std::task::Poll;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -24,6 +24,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{autosave, destinations, record};
 
+mod audio;
 mod canvas;
 mod export;
 mod live;
@@ -36,8 +37,6 @@ pub mod guests;
 
 pub const AUDIO_BITRATE: moq_net::bandwidth::Rate = moq_net::bandwidth::Rate::from_kbps(128);
 const COMMAND_CAPACITY: usize = 64;
-const AUDIO_PERIOD: Duration = Duration::from_millis(10);
-const AUDIO_RESYNC: Duration = Duration::from_millis(100);
 // Existing WebSocket meter cadence, independent of canvas FPS.
 const TELEMETRY_PERIOD: Duration = Duration::from_millis(60);
 const PEAK_WINDOW: Duration = Duration::from_millis(100);
@@ -165,6 +164,8 @@ pub struct TelemetrySnapshot {
 	pub destination_tracks: usize,
 	#[cfg(test)]
 	pub source_tasks: usize,
+	#[cfg(test)]
+	pub peak_window_start: Instant,
 }
 
 fn initial_show(collection: Collection) -> ShowState {
@@ -191,6 +192,8 @@ fn initial_telemetry(show: Arc<ShowState>) -> TelemetrySnapshot {
 		destination_tracks: 0,
 		#[cfg(test)]
 		source_tasks: 0,
+		#[cfg(test)]
+		peak_window_start: kio::clock::now(),
 		sources: BTreeMap::new(),
 		peak_audio_levels: BTreeMap::new(),
 		live: LiveState::Off,
@@ -223,6 +226,8 @@ pub enum Command {
 	Guest(guests::Action),
 	/// Destination and recording controls.
 	Extension(ExtensionCommand),
+	#[cfg(test)]
+	HoldRender(std_mpsc::Receiver<()>),
 	Shutdown,
 }
 
@@ -363,7 +368,7 @@ impl Engine {
 		let actor_stop = stop_flag.clone();
 		let read_cache = Arc::new(Mutex::new(ReadCache::default()));
 		let actor_read_cache = read_cache.clone();
-		let initial_saved = launch.scene_path.as_ref().and_then(|path| std::fs::read(path).ok());
+		let io = tokio::runtime::Handle::current();
 		let (ready_tx, ready_rx) = oneshot::channel();
 		let thread = std::thread::Builder::new()
 			.name("program".into())
@@ -382,7 +387,7 @@ impl Engine {
 						telemetry_published,
 						stopped.clone(),
 						actor_stop,
-						initial_saved,
+						io,
 						actor_read_cache,
 					) {
 						Ok(actor) => {
@@ -634,6 +639,7 @@ struct VideoRung {
 }
 
 enum ProgramEvent {
+	AudioFailed(String),
 	SavedDestinations {
 		result: anyhow::Result<destinations::Store>,
 		reply: oneshot::Sender<anyhow::Result<CommandResult>>,
@@ -1175,18 +1181,15 @@ struct RenderLoop {
 	gpu: Gpu,
 	sources: Sources,
 	compositor: Compositor,
-	mixer: source::Mixer,
+	io: tokio::runtime::Handle,
 	start: Instant,
 	clock: ProgramClock,
-	last_audio: Option<moq_net::Timestamp>,
-	last_audio_position: Option<u64>,
 	last_video: Option<moq_net::Timestamp>,
 	last_encoder_sample: Instant,
 	peak_audio_levels: BTreeMap<String, f32>,
 	peak_window_start: Instant,
 	health: HealthSnapshot,
 	source_tasks: tokio::task::JoinSet<()>,
-	audio_reader: moq_audio::bus::Reader,
 	export: export::Pool,
 	readbacks: HashMap<moq_video::Size, moq_video::render::readback::Readback>,
 	read_cache: Arc<Mutex<ReadCache>>,
@@ -1204,13 +1207,8 @@ struct LiveHandles {
 	_catalog: moq_mux::catalog::Producer,
 	_off_air_catalog: moq_mux::catalog::Producer,
 	publication_demand: moq_net::broadcast::Demand,
-	audio_demand: Option<moq_net::track::Demand>,
-	audio: Option<moq_audio::encode::Producer>,
+	audio: audio::Worker,
 	off_air_demand: moq_net::broadcast::Demand,
-	off_air_audio_demand: Option<moq_net::track::Demand>,
-	off_air_audio: Option<moq_audio::encode::Producer>,
-	off_air_audio_writing: bool,
-	opus_writing: bool,
 	audio_finished: Option<moq_audio::encode::Finished>,
 	video: Option<VideoOutput>,
 	off_air_video: Option<VideoOutput>,
@@ -1338,11 +1336,7 @@ impl Program {
 				}
 				Action::StopRecorder => self.handles.recorder.stop(),
 				Action::CloseRecorder => self.handles.recorder.close(),
-				Action::DropAudio => {
-					self.handles.audio = None;
-					self.handles.audio_demand = None;
-					self.handles.opus_writing = false;
-				}
+				Action::DropAudio => self.handles.audio.opus.clear(),
 			}
 		}
 	}
@@ -1353,7 +1347,7 @@ impl Program {
 		telemetry_published: watch::Sender<Arc<TelemetrySnapshot>>,
 		stopped: watch::Sender<bool>,
 		stop_flag: Arc<AtomicBool>,
-		initial_saved: Option<Vec<u8>>,
+		io: tokio::runtime::Handle,
 		read_cache: Arc<Mutex<ReadCache>>,
 	) -> anyhow::Result<Self> {
 		let Launch {
@@ -1397,12 +1391,15 @@ impl Program {
 			output: moq_video::render::output(&gpu.device),
 		};
 		let sources = Sources::new(context);
-		let initial_saved = initial_saved.filter(|bytes| {
-			String::from_utf8(bytes.clone())
-				.ok()
-				.and_then(|text| Collection::from_toml(&text).ok())
-				.is_some_and(|saved| saved == collection)
-		});
+		let initial_saved = scene_path
+			.as_ref()
+			.and_then(|path| std::fs::read(path).ok())
+			.filter(|bytes| {
+				String::from_utf8(bytes.clone())
+					.ok()
+					.and_then(|text| Collection::from_toml(&text).ok())
+					.is_some_and(|saved| saved == collection)
+			});
 		let guests = guests
 			.map(|joining| guests::Guests::new(joining, &sources, &clock, start))
 			.transpose()?;
@@ -1453,7 +1450,6 @@ impl Program {
 			.as_ref()
 			.map(|_| AutosaveWorker::new(initial_saved))
 			.transpose()?;
-		let audio_reader = sources.mix().reader();
 
 		let (event_sender, events) = mpsc::unbounded_channel();
 		let scene = scene_path.as_deref().unwrap_or(Path::new("show.toml"));
@@ -1463,6 +1459,15 @@ impl Program {
 		)?;
 		let program = moq_mux::Source::new(local_origin.consume(), broadcast.consume());
 		let recorder = record::Recorder::new(record::Inputs { program, video: true }, &recordings, scene)?;
+		let audio = audio::Worker::start(
+			&io,
+			mixer,
+			&sources,
+			clock.clone(),
+			start,
+			[audio, off_air_audio],
+			event_sender.clone(),
+		);
 		let mut actor = Self {
 			live_controller: live::LiveController::new(relay_config.is_some()),
 			doc: ShowDoc {
@@ -1479,18 +1484,15 @@ impl Program {
 				gpu,
 				sources,
 				compositor,
-				mixer,
+				io,
 				start,
 				clock,
-				last_audio: None,
-				last_audio_position: None,
 				last_video: None,
 				last_encoder_sample: start,
 				peak_audio_levels: BTreeMap::new(),
 				peak_window_start: start,
 				health: HealthSnapshot::default(),
 				source_tasks: tokio::task::JoinSet::new(),
-				audio_reader,
 				export: Default::default(),
 				readbacks: HashMap::new(),
 				read_cache: read_cache.clone(),
@@ -1505,13 +1507,8 @@ impl Program {
 				_catalog: catalog,
 				_off_air_catalog: off_air_catalog,
 				publication_demand,
-				audio_demand: Some(audio.demand()),
-				audio: Some(audio),
+				audio,
 				off_air_demand,
-				off_air_audio_demand: Some(off_air_audio.demand()),
-				off_air_audio: Some(off_air_audio),
-				off_air_audio_writing: false,
-				opus_writing: false,
 				audio_finished: None,
 				video: None,
 				off_air_video: None,
@@ -1555,8 +1552,6 @@ impl Program {
 		let mut telemetry =
 			kio::clock::interval_at(self.render.start.saturating_add(TELEMETRY_PERIOD), TELEMETRY_PERIOD);
 		telemetry.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
-		let mut audio_interval = kio::clock::interval_at(self.render.start, AUDIO_PERIOD);
-		audio_interval.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
 		while !self.live_controller.shutting_down() && !self.stop_flag.load(Ordering::Acquire) {
 			tokio::select! {
 				event = guests::next(&mut self.guests) => {
@@ -1590,15 +1585,27 @@ impl Program {
 						tracing::error!(%error, "source driver stopped unexpectedly");
 					}
 				},
-				tick = audio_interval.tick() => {
-					self.render.mixer.advance_to(tick.saturating_duration_since(self.render.start));
-					self.encode_audio();
+				tick = self.handles.audio.pts.changed() => {
+					if tick.is_err() {
+						tracing::error!("program audio clock stopped");
+						break;
+					}
 					self.observe_demand();
 				},
 			}
 		}
 		self.shutdown_lifecycle();
-		tokio::join!(self.handles.recorder.done(), self.handles.outputs.drained());
+		let (_, _, _, audio) = tokio::join!(
+			self.handles.recorder.done(),
+			self.handles.outputs.drained(),
+			self.render.source_tasks.shutdown(),
+			&mut self.handles.audio.task,
+		);
+		if let Err(error) = audio
+			&& !error.is_cancelled()
+		{
+			tracing::error!(%error, "program audio task failed");
+		}
 		self.transition(live::Input::Drained);
 		self.publish();
 		self.stopped.send_replace(true);
@@ -1617,6 +1624,7 @@ impl Program {
 		self.guests.take();
 		self.render.sources.stop();
 		self.render.source_tasks.abort_all();
+		self.handles.audio.task.abort();
 		// Drain the final frames before finishing the catalog that describes them.
 		self.handles.off_air_video_generation = self.handles.off_air_video_generation.wrapping_add(1);
 		self.handles.off_air_video_opening = false;
@@ -1632,6 +1640,13 @@ impl Program {
 
 	fn handle(&mut self, envelope: Envelope) {
 		let Envelope { command, reply } = envelope;
+		#[cfg(test)]
+		if let Command::HoldRender(resume) = command {
+			self.publish();
+			let _ = reply.send(Ok(CommandResult::Snapshot(self.snapshot())));
+			let _ = resume.recv();
+			return;
+		}
 		if let Command::Extension(ExtensionCommand::Egress(change)) = command {
 			self.save_destinations(change, reply);
 			return;
@@ -1655,7 +1670,11 @@ impl Program {
 	}
 
 	fn start_live(&mut self) -> anyhow::Result<CommandResult> {
-		if self.handles.audio.is_none() {
+		// A failed track stays occupied until the actor processes AudioFailed.
+		if let Some(error) = self.handles.audio.opus.error() {
+			anyhow::bail!("program audio encoder: {error}");
+		}
+		if self.handles.audio.opus.is_empty() {
 			let bus = self.render.sources.context().audio.config();
 			let input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
 			let options = program_audio_options(&input);
@@ -1665,8 +1684,7 @@ impl Program {
 				input,
 				&options,
 			)?;
-			self.handles.audio_demand = Some(audio.demand());
-			self.handles.audio = Some(audio);
+			self.handles.audio.opus.set(Ok(audio));
 		}
 		self.transition(live::Input::GoLive);
 		self.publish();
@@ -1675,6 +1693,10 @@ impl Program {
 
 	fn handle_event(&mut self, event: ProgramEvent) {
 		match event {
+			ProgramEvent::AudioFailed(error) => {
+				self.transition(live::Input::AudioFailed(error));
+				self.publish();
+			}
 			ProgramEvent::JpegReady {
 				key,
 				revision,
@@ -2126,11 +2148,13 @@ impl Program {
 				self.sync_sources();
 				self.changed();
 			}
+			#[cfg(test)]
+			Command::HoldRender(_) => unreachable!("handled by Program::handle"),
 			Command::PreviewFrame | Command::Thumbnail(_) => unreachable!("handled by Program::handle"),
 			Command::GoLive | Command::EndStream => unreachable!("handled by Program::handle"),
 			Command::Extension(ExtensionCommand::Egress(_)) => unreachable!("handled by Program::handle"),
 			Command::Extension(ExtensionCommand::StartRecording) => {
-				anyhow::ensure!(self.handles.audio.is_some(), "program audio unavailable");
+				anyhow::ensure!(self.handles.audio.opus.available(), "program audio unavailable");
 				self.handles.recorder.start()?;
 				self.transition(live::Input::StartRecording);
 				self.changed();
@@ -2246,7 +2270,7 @@ impl Program {
 			.sources
 			.sync_routed(&self.doc.collection, &self.doc.live_heard);
 		for driver in drivers {
-			self.render.source_tasks.spawn(async move { driver.run().await });
+			self.render.source_tasks.spawn_on(driver.run(), &self.render.io);
 		}
 		self.render.sources.set_on_program(&self.visible_sources());
 		if let Some(guests) = &mut self.guests {
@@ -2302,95 +2326,11 @@ impl Program {
 		self.doc.flush_autosave();
 	}
 
-	fn encode_audio(&mut self) {
-		let opus = self
-			.handles
-			.audio_demand
-			.as_ref()
-			.is_some_and(moq_net::track::Demand::wanted);
-		let aac = self.handles.outputs.wants_audio();
-		// An AAC listener can keep the bus moving through a gap in Opus demand.
-		if !opus {
-			self.handles.opus_writing = false;
-		}
-		let off_air_audio = self
-			.handles
-			.off_air_audio_demand
-			.as_ref()
-			.is_some_and(moq_net::track::Demand::wanted);
-		if !off_air_audio {
-			self.handles.off_air_audio_writing = false;
-		}
-		if !opus && !aac && !off_air_audio {
-			let waiter = kio::Waiter::noop();
-			while let Poll::Ready(Some(_)) = self.render.audio_reader.poll_read(&waiter) {}
-			self.render.last_audio_position = None;
-			return;
-		}
-		let Some(audio) = self.handles.audio.as_mut() else {
-			return;
-		};
-		let bus_rate = self.render.sources.context().audio.config().sample_rate;
-		let waiter = kio::Waiter::noop();
-		while let Poll::Ready(Some(block)) = self.render.audio_reader.poll_read(&waiter) {
-			let mut reanchor = self.render.last_audio_position.is_none();
-			if let Some(previous) = self.render.last_audio_position
-				&& block.position > previous
-			{
-				// `Mixer::advance_to` skips old bus blocks after a suspend or a
-				// long encoder stall. Reanchor the Host-clock encoder at the next
-				// block instead of leaving it with a stale sample timeline.
-				reanchor = true;
-			}
-			self.render.last_audio_position = Some(block.position.saturating_add(block.frames() as u64));
-			let Ok(timestamp) = self
-				.render
-				.clock
-				.capture_audio_block(self.render.start, block.position, bus_rate)
-			else {
-				continue;
-			};
-			if let Some(previous) = self.render.last_audio {
-				let duration = block.frames() as u128 * 1_000_000 / u128::from(bus_rate);
-				if timestamp.as_micros().is_ok_and(|now| {
-					previous.as_micros().is_ok_and(|before| {
-						now > before.saturating_add(duration).saturating_add(AUDIO_RESYNC.as_micros())
-					})
-				}) {
-					reanchor = true;
-				}
-			}
-			let data: Vec<u8> = block.data.iter().flat_map(|sample| sample.to_le_bytes()).collect();
-			let frame = moq_audio::Frame::new(timestamp, bytes::Bytes::from(data));
-			if aac {
-				self.handles.outputs.audio(&frame, reanchor);
-			}
-			if off_air_audio && let Some(output) = self.handles.off_air_audio.as_mut() {
-				if reanchor || !self.handles.off_air_audio_writing {
-					output.reanchor();
-					self.handles.off_air_audio_writing = true;
-				}
-				let _ = output.write(&frame);
-			}
-			if opus && (reanchor || !self.handles.opus_writing) {
-				audio.reanchor();
-				self.handles.opus_writing = true;
-			}
-			if opus && let Err(err) = audio.write(&frame) {
-				tracing::error!(%err, "program audio encoder stopped");
-				self.transition(live::Input::AudioFailed(err.to_string()));
-				self.publish();
-				return;
-			}
-			self.render.last_audio = Some(timestamp);
-		}
-	}
-
 	fn finish_audio(&mut self) {
-		if let Some(audio) = self.handles.off_air_audio.take() {
+		if let Some(audio) = self.handles.audio.off_air.take() {
 			let _ = audio.finish();
 		}
-		if let Some(audio) = self.handles.audio.take() {
+		if let Some(audio) = self.handles.audio.opus.take() {
 			match audio.finish() {
 				Ok(finished) => self.handles.audio_finished = Some(finished),
 				Err(err) => tracing::error!(%err, "program audio encoder did not finish cleanly"),
@@ -2571,6 +2511,8 @@ impl Program {
 		}
 		// Publish the paired sample first. A show notification always has a
 		// matching (or newer) sample available, even if a slow client skips revisions.
+		// Release the audio watch before a slow telemetry reader can block publication.
+		let audio_pts = *self.handles.audio.pts.borrow();
 		self.telemetry_published.send_replace(Arc::new(TelemetrySnapshot {
 			show: show.clone(),
 			sources,
@@ -2578,7 +2520,7 @@ impl Program {
 			live: self.live_controller.state(),
 			health,
 			video_pts: self.render.last_video,
-			audio_pts: self.render.last_audio,
+			audio_pts,
 			#[cfg(test)]
 			canvas_opens: self.handles.video_generation,
 			#[cfg(test)]
@@ -2587,6 +2529,8 @@ impl Program {
 			destination_tracks: self.handles.outputs.tracks(),
 			#[cfg(test)]
 			source_tasks: self.render.source_tasks.len(),
+			#[cfg(test)]
+			peak_window_start: self.render.peak_window_start,
 		}));
 		if changed {
 			self.show_published.send_replace(show);

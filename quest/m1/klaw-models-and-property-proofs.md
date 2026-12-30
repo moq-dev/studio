@@ -94,5 +94,4 @@ passes.
 - [live-controller-and-export-fixes](/quest/m0/live-controller-and-export-fixes.md) - settles `LiveController` `Session::Local`, `State::Connecting`, `GoLive`-during-`Ending`, and terminal error retention semantics modeled here
 - [scene-contract-and-invalidation-fixes](/quest/m0/scene-contract-and-invalidation-fixes.md) - fixes `Crop::then`, `Crop::covering`, `Item::resize`, and `Draft` invariant bugs verified by `proptest` here
 - [egress-stall-and-proven-cleanup](/quest/m0/egress-stall-and-proven-cleanup.md) - settles `moq-egress` `Update::Catalog` stall refresh and bounded `proven` secret-hash invariants modeled here
-- [audio-starvation-and-room-flake](/quest/m0/audio-starvation-and-room-flake.md) - removes the `guests.rs` `#[cfg(test)]` 1-second renewal clamp verified on `kio::clock::Manual` here
 - [boundary-and-web-serving-fixes](/quest/m0/boundary-and-web-serving-fixes.md) - makes `redact_text` case-insensitive for bearer tokens and secret query keys tested here

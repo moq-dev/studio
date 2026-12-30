@@ -909,6 +909,12 @@ pub struct Joining {
 }
 
 impl Joining {
+	#[cfg(test)]
+	pub(crate) fn with_renewal_period(mut self, period: Duration) -> Self {
+		self.renewal.timer = Renewal::interval(period);
+		self
+	}
+
 	/// The room `config` describes on the relay at `connect`, with its session
 	/// dialed by `client`'s settings, or `None` without a room.
 	pub fn connect(
@@ -986,13 +992,7 @@ impl Renewal {
 		let (tx, connection) = tokio::sync::watch::channel(Self::dial(&room, &client)?);
 		let redial = tokio::spawn(Self::follow(room.clone(), client, tx));
 		let _ = room.origin.set(origin.clone());
-		let period = room.expiry / 2;
-		// Exercise the real timer in the room test at the token's one-second
-		// resolution, without shortening any signed token's lifetime.
-		#[cfg(test)]
-		let period = period.min(Duration::from_secs(1));
-		let mut timer = kio::clock::interval_at(kio::clock::now().saturating_add(period), period);
-		timer.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
+		let timer = Self::timer(&room);
 		let renewals = Renewals::new(room, origin);
 		Ok(Self {
 			renewals,
@@ -1000,6 +1000,16 @@ impl Renewal {
 			redial,
 			timer,
 		})
+	}
+
+	fn timer(room: &Room) -> kio::clock::Interval {
+		Self::interval(room.expiry / 2)
+	}
+
+	fn interval(period: Duration) -> kio::clock::Interval {
+		let mut timer = kio::clock::interval_at(kio::clock::now().saturating_add(period), period);
+		timer.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
+		timer
 	}
 
 	fn dial(room: &Room, client: &moq_tokio::Client) -> anyhow::Result<moq_tokio::Connecting> {
@@ -1849,6 +1859,21 @@ pub(crate) mod tests {
 		let mut group = track.recv_group().await?.context("the track ended")?;
 		let frame = group.read_frame().await?.context("the group is empty")?;
 		Ok(String::from_utf8(frame.payload.to_vec())?)
+	}
+
+	#[tokio::test]
+	async fn renewal_fires_every_half_expiry() {
+		let clock = kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
+		let room = room("https://relay.example/show", key("show/guests", &[""], &[""])).unwrap();
+		let mut timer = Renewal::timer(&room);
+		let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+		for _ in 0..2 {
+			let period = room.expiry / 2;
+			clock.advance(period - Duration::from_nanos(1));
+			assert!(timer.poll_tick(&mut cx).is_pending());
+			clock.advance(Duration::from_nanos(1));
+			assert_eq!(timer.poll_tick(&mut cx), std::task::Poll::Ready(kio::clock::now()));
+		}
 	}
 
 	/// The tokens a renewed guest holds, as they read them: fresh while they are

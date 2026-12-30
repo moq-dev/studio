@@ -193,6 +193,8 @@ into a reusable `FrameTexture` on the same device. Both `Scaler::new` and
 Use `source::AudioBus::new(config, start)?` to create the mixer and the stereo
 bus for `source::Context::audio`. Call `mixer.advance_to(elapsed)` from the
 program clock. Run or explicitly fail each driver returned by `Sources::sync`.
+Studio schedules these drivers and the 10 ms audio clock independently of GPU
+rendering so a slow video frame doesn't interrupt the mix.
 See the [scene integration notes](doc/scene-file.md#running-a-collection-in-rust).
 
 ## Documentation
