@@ -173,6 +173,7 @@ export type Live = "off" | "starting" | "live" | "ending";
 /** What only an edit or a command changes. */
 export interface Show {
 	revision: number;
+	ops_revision: number;
 	collection: Collection;
 	program_scene: number | null;
 	off_air_scene: number | null;
@@ -186,6 +187,7 @@ export interface Show {
 /** What the mixer sends many times a second. */
 interface Telemetry {
 	revision: number;
+	ops_revision?: number;
 	sources: Record<string, SourceState>;
 	peak_audio_levels: Record<string, number>;
 	health: Health;
@@ -196,7 +198,16 @@ interface Telemetry {
 export type State = Show & Telemetry;
 
 /** A message on the WebSocket. */
-export type Message = ({ type: "state" } & State) | ({ type: "tick" } & Telemetry);
+export type Message =
+	| ({ type: "state" } & State)
+	| ({ type: "tick" } & Telemetry)
+	| {
+			type: "ops";
+			ops_revision: number;
+			guests: Record<string, Guest>;
+			destinations: Destination[];
+			recording: Recording | null;
+	  };
 
 /** A source's condition without what moves on every tick, so a view of it redraws only on a change. */
 export interface Condition {
@@ -231,34 +242,61 @@ function condition(source: SourceState): Condition {
  * `model` after the mixer reports `next`. Anything older than what is known is
  * dropped, since a command's answer and the socket race each other.
  */
-export function reduce(model: Model, next: State | Telemetry): Model {
-	if (model.show && next.revision < model.show.revision) return model;
-	const conditions = Object.fromEntries(
-		Object.entries(next.sources).map(([name, source]) => [name, condition(source)]),
-	);
-	const updated: Model = {
-		...model,
-		conditions,
-		levels: next.peak_audio_levels,
-		health: next.health,
-		live: next.live,
-	};
-	if ("collection" in next) {
-		const { revision, collection, program_scene, off_air_scene, undo, redo, guests, destinations, recording } =
-			next;
-		updated.show = {
-			revision,
-			collection,
-			program_scene,
-			off_air_scene,
-			undo,
-			redo,
-			guests,
-			destinations,
-			recording,
+export function reduce(model: Model, next: State | Telemetry | Extract<Message, { type: "ops" }>): Model {
+	const currentShow = model.show;
+	const incomingOps = "ops_revision" in next ? next.ops_revision : undefined;
+	const currentOps = currentShow?.ops_revision ?? -1;
+	const acceptDurable = "collection" in next && (!currentShow || next.revision >= currentShow.revision);
+	const acceptOps = incomingOps !== undefined && incomingOps >= currentOps;
+	if ("collection" in next && !acceptDurable && !acceptOps) return model;
+	const acceptTelemetry = !currentShow || !("revision" in next) || next.revision >= currentShow.revision;
+	const conditions =
+		"sources" in next && acceptTelemetry
+			? Object.fromEntries(Object.entries(next.sources).map(([name, source]) => [name, condition(source)]))
+			: model.conditions;
+	const levels = "peak_audio_levels" in next && acceptTelemetry ? next.peak_audio_levels : model.levels;
+	const health = "health" in next && acceptTelemetry ? next.health : model.health;
+	const live = "live" in next && acceptTelemetry ? next.live : model.live;
+	let show = currentShow;
+	if (acceptDurable && "collection" in next) {
+		show = {
+			revision: next.revision,
+			ops_revision: Math.max(currentOps, incomingOps ?? currentOps),
+			collection: next.collection,
+			program_scene: next.program_scene,
+			off_air_scene: next.off_air_scene,
+			undo: next.undo,
+			redo: next.redo,
+			guests: currentShow?.guests ?? next.guests,
+			destinations: currentShow?.destinations ?? next.destinations,
+			recording: currentShow?.recording ?? next.recording,
 		};
 	}
-	return updated;
+	if (acceptOps && show && incomingOps !== undefined) {
+		show = { ...show, ops_revision: incomingOps };
+		if ("guests" in next) show.guests = next.guests;
+		if ("destinations" in next) show.destinations = next.destinations;
+		if ("recording" in next) show.recording = next.recording;
+	}
+	const same = (a: unknown, b: unknown): boolean => {
+		if (Object.is(a, b)) return true;
+		if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+		const ak = Object.keys(a as object),
+			bk = Object.keys(b as object);
+		return (
+			ak.length === bk.length &&
+			ak.every((key) => same((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]))
+		);
+	};
+	const updated: Model = {
+		...model,
+		conditions: same(model.conditions, conditions) ? model.conditions : conditions,
+		levels: same(model.levels, levels) ? model.levels : levels,
+		health: same(model.health, health) ? model.health : health,
+		live,
+		show: show && (same(model.show, show) ? model.show : show),
+	};
+	return same(updated, model) ? model : updated;
 }
 
 /** The scene the stage and layer list edit: the one off air, or the program. */

@@ -202,7 +202,7 @@ export function addMenu(effect: Effect, studio: Studio): { button: HTMLButtonEle
 	effect.run((effect) => {
 		const show = effect.get(mixer.show);
 		const scene = show && editing(show);
-		const live = !show?.off_air_scene && scene?.id === show?.program_scene;
+		const live = show?.off_air_scene == null && scene?.id === show?.program_scene;
 		note.textContent = effect.get(onTop)
 			? "Shows over every scene, at once."
 			: !scene

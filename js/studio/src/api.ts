@@ -46,16 +46,10 @@ export class RequestError extends Error {
 	/** The HTTP status, or 0 without an answer. */
 	readonly status: number;
 	readonly code?: string;
-	readonly field?: string;
 	/** A WebSocket command was sent, so retrying it could apply it twice. */
 	readonly sent: boolean;
 
-	constructor(
-		status: number,
-		details?: { code?: string; message?: string; field?: string },
-		options?: ErrorOptions,
-		sent = false,
-	) {
+	constructor(status: number, details?: { code?: string; message?: string }, options?: ErrorOptions, sent = false) {
 		super(
 			details?.message ??
 				(status === 0
@@ -69,7 +63,6 @@ export class RequestError extends Error {
 		);
 		this.status = status;
 		this.code = details?.code;
-		this.field = details?.field;
 		this.sent = sent;
 	}
 }
@@ -79,8 +72,15 @@ interface WsAck {
 	id: string;
 	ok: boolean;
 	revision?: number;
+	ops_revision?: number;
 	result?: unknown;
-	error?: { code?: string; message?: string; field?: string };
+	error?: { code?: string; message?: string };
+}
+
+interface WsResult {
+	result: unknown;
+	revision?: number;
+	opsRevision?: number;
 }
 
 export interface ItemInput {
@@ -196,12 +196,13 @@ export class Mixer {
 	#pending = new Map<
 		string,
 		{
-			resolve: (value: unknown) => void;
+			resolve: (value: WsResult) => void;
 			reject: (error: unknown) => void;
 			timer: ReturnType<typeof setTimeout>;
 			acked?: boolean;
 			result?: unknown;
 			revision?: number;
+			opsRevision?: number;
 		}
 	>();
 	#optimistic = new Map<string, Record<string, unknown>>();
@@ -242,16 +243,15 @@ export class Mixer {
 			throw new RequestError(0, undefined, { cause: error });
 		}
 		if (!response.ok) {
-			let details: { code?: string; message?: string; field?: string } | undefined;
+			let details: { code?: string; message?: string } | undefined;
 			try {
 				const body = (await response.clone().json()) as {
-					error?: { code?: unknown; message?: unknown; field?: unknown };
+					error?: { code?: unknown; message?: unknown };
 				};
 				if (body.error && typeof body.error === "object") {
 					details = {
 						code: typeof body.error.code === "string" ? body.error.code : undefined,
 						message: typeof body.error.message === "string" ? body.error.message : undefined,
-						field: typeof body.error.field === "string" ? body.error.field : undefined,
 					};
 				}
 			} catch {
@@ -314,7 +314,7 @@ export class Mixer {
 		const { token } = this.target;
 		const protocols = [token === "bearer" ? "Bearer" : "bearer", token];
 
-		return new Promise((resolve, reject) => {
+		return new Promise<void>((resolve, reject) => {
 			const closed = this.#signals.abort;
 			const socket = this.#transport.socket(url, protocols);
 			let silence: ReturnType<typeof setTimeout>;
@@ -363,6 +363,7 @@ export class Mixer {
 					pending.acked = true;
 					pending.result = message.result;
 					pending.revision = message.revision;
+					pending.opsRevision = message.ops_revision;
 					this.#settleAcks();
 					return;
 				}
@@ -373,8 +374,12 @@ export class Mixer {
 					this.#model = EMPTY;
 				}
 				if (message.type === "state") this.#lastState = message;
-				else if (this.#lastState) {
-					this.#lastState = { ...this.#lastState, ...message };
+				else if (message.type === "ops" && this.#lastState) {
+					const { type: _, ...ops } = message;
+					this.#lastState = { ...this.#lastState, ...ops };
+				} else if (message.type === "tick" && this.#lastState) {
+					const { type: _, ...tick } = message;
+					this.#lastState = { ...this.#lastState, ...tick };
 				}
 				this.#receive(message);
 				this.#settleAcks();
@@ -392,24 +397,28 @@ export class Mixer {
 
 	#settleAcks(): void {
 		const revision = this.#model.show?.revision;
+		const opsRevision = this.#model.show?.ops_revision;
 		for (const [id, pending] of this.#pending) {
-			if (
-				!pending.acked ||
-				(pending.revision !== undefined && (revision === undefined || revision < pending.revision))
-			)
+			if (!pending.acked) continue;
+			if (pending.revision !== undefined && (revision === undefined || revision < pending.revision)) continue;
+			if (pending.opsRevision !== undefined && (opsRevision === undefined || opsRevision < pending.opsRevision))
 				continue;
 			this.#pending.delete(id);
 			clearTimeout(pending.timer);
-			pending.resolve(pending.result);
+			pending.resolve({
+				result: pending.result,
+				revision: pending.revision,
+				opsRevision: pending.opsRevision,
+			});
 		}
 	}
 
 	/** Send a compact command over the authenticated socket when it is open. */
-	#ws(op: string, params: Record<string, unknown>): Promise<unknown> | undefined {
+	#ws(op: string, params: Record<string, unknown>): Promise<WsResult> | undefined {
 		const socket = this.#socket;
 		if (!socket || socket.readyState !== WebSocket.OPEN) return undefined;
 		const id = `${this.#epoch}-${this.#nextRequest++}`;
-		return new Promise((resolve, reject) => {
+		return new Promise<WsResult>((resolve, reject) => {
 			const timer = setTimeout(() => {
 				this.#pending.delete(id);
 				reject(new RequestError(0, undefined, undefined, true));
@@ -515,60 +524,43 @@ export class Mixer {
 		}
 	}
 
-	#queued(method: string, path: string, body?: Record<string, unknown>): Promise<State> {
-		return this.#edit({
-			body,
-			send: async (body) => {
-				const rpc = this.#rpcPath(method, path, body);
-				if (rpc !== undefined) {
-					try {
-						await rpc;
-						return this.#lastState as State;
-					} catch (error) {
-						if (!(error instanceof RequestError) || error.status !== 0 || error.sent) throw error;
-					}
+	async #wsFallback<T>(
+		command: { op: string; params: Record<string, unknown> } | undefined,
+		fallback: () => Promise<T>,
+		map: (value: unknown) => T = (value) => value as T,
+		ackMap?: (ack: WsResult) => T | Promise<T>,
+	): Promise<T> {
+		if (command) {
+			const rpc = this.#ws(command.op, command.params);
+			if (rpc !== undefined) {
+				try {
+					const ack = await rpc;
+					return ackMap ? await ackMap(ack) : map(ack.result);
+				} catch (error) {
+					if (!(error instanceof RequestError) || error.status !== 0 || error.sent) throw error;
 				}
-				return this.#command(method, path, body);
-			},
-		});
+			}
+		}
+		return fallback();
 	}
 
-	#rpcPath(method: string, path: string, body?: Record<string, unknown>): Promise<unknown> | undefined {
-		const [clean, query] = path.split("?", 2);
-		const parts = clean.split("/");
-		const value = body ?? {};
-		if (method === "POST" && clean === "scenes") return this.#ws("create_scene", value);
-		if (parts[0] === "scenes" && parts.length === 2) {
-			const id = Number(parts[1]);
-			if (method === "PATCH") return this.#ws("patch_scene", { id, patch: value });
-			if (method === "DELETE") return this.#ws("delete_scene", { id });
-		}
-		if (parts[0] === "scenes" && parts[2] === "items" && method === "POST") {
-			return this.#ws("add_item", { scene: Number(parts[1]), item: value });
-		}
-		if (parts[0] === "top" && parts[1] === "items" && method === "POST") {
-			return this.#ws("add_item", { top: true, item: value });
-		}
-		if (parts[0] === "items" && parts.length === 2 && method === "DELETE") {
-			return this.#ws("delete_item", { id: Number(parts[1]) });
-		}
-		if (parts[0] === "sources" && parts.length === 2) {
-			if (method === "PUT") {
-				const gesture = new URLSearchParams(query).get("gesture");
-				return this.#ws("put_source", {
-					name: decodeURIComponent(parts[1]),
-					source: value,
-					...(gesture ? { gesture: Number(gesture) } : {}),
-				});
-			}
-			if (method === "DELETE") return this.#ws("delete_source", { name: decodeURIComponent(parts[1]) });
-		}
-		if (method === "PATCH" && clean === "show") return this.#ws("patch_show", value);
-		if (method === "POST" && (clean === "undo" || clean === "redo" || clean === "panic"))
-			return this.#ws(clean, {});
-		if (method === "POST" && parts[0] === "scenes" && parts[2] === "duplicate")
-			return this.#ws("duplicate_scene", { id: Number(parts[1]) });
-		return undefined;
+	#queued(
+		method: string,
+		path: string,
+		body?: Record<string, unknown>,
+		command?: (body: Record<string, unknown>) => { op: string; params: Record<string, unknown> },
+		ackMap?: (ack: WsResult) => State | Promise<State>,
+	): Promise<State> {
+		return this.#edit({
+			body,
+			send: (body) =>
+				this.#wsFallback(
+					command?.(body ?? {}),
+					() => this.#command(method, path, body),
+					() => this.#lastState as State,
+					ackMap,
+				),
+		});
 	}
 
 	/** Change a layer, showing it at once. Steps sharing a gesture undo together. */
@@ -578,18 +570,12 @@ export class Mixer {
 			key: `item:${id}`,
 			gesture,
 			body: { ...patch },
-			send: async (body) => {
-				const rpc = this.#ws("patch_item", { id, patch: body ?? {} });
-				if (rpc !== undefined) {
-					try {
-						await rpc;
-						return this.#lastState as State;
-					} catch (error) {
-						if (!(error instanceof RequestError) || error.status !== 0 || error.sent) throw error;
-					}
-				}
-				return this.#command("PATCH", path, body);
-			},
+			send: (body) =>
+				this.#wsFallback(
+					{ op: "patch_item", params: { id, patch: body ?? {} } },
+					() => this.#command("PATCH", path, body),
+					() => this.#lastState as State,
+				),
 		});
 	}
 
@@ -599,37 +585,59 @@ export class Mixer {
 		const body = editGesture === undefined ? { ...item } : { ...item, gesture: editGesture };
 		return this.#edit({
 			body,
-			send: async (body) => {
-				const rpc = this.#rpcPath("POST", path, body);
-				if (rpc !== undefined) {
-					try {
-						const result = (await rpc) as { item_id?: unknown } | undefined;
-						const itemId = result?.item_id;
-						if (typeof itemId === "number") return itemId;
-					} catch (error) {
-						if (!(error instanceof RequestError) || error.status !== 0 || error.sent) throw error;
-					}
-				}
-				const epoch = this.#epoch;
-				const response = await this.#request("POST", path, body);
-				const added = (await response.json()) as { item_id: number; state: State };
-				if (epoch === this.#epoch) this.#receive(added.state);
-				return added.item_id;
-			},
+			send: (body) =>
+				this.#wsFallback(
+					place === "top"
+						? { op: "add_item", params: { top: true, item: body ?? {} } }
+						: { op: "add_item", params: { scene: place, item: body ?? {} } },
+					async () => {
+						const epoch = this.#epoch;
+						const response = await this.#request("POST", path, body);
+						const added = (await response.json()) as { item_id: number; state: State };
+						if (epoch === this.#epoch) this.#receive(added.state);
+						return added.item_id;
+					},
+					(value) => {
+						const itemId = (value as { item_id?: unknown } | undefined)?.item_id;
+						if (typeof itemId !== "number") throw new RequestError(400);
+						return itemId;
+					},
+				),
 		});
 	}
 
 	removeItem(id: number): Promise<State> {
-		return this.#queued("DELETE", `items/${id}`);
+		return this.#queued("DELETE", `items/${id}`, undefined, () => ({ op: "delete_item", params: { id } }));
 	}
 
 	putSource(name: string, source: Source, editGesture?: number): Promise<State> {
 		const path = `sources/${encodeURIComponent(name)}${editGesture === undefined ? "" : `?gesture=${editGesture}`}`;
-		return this.#queued("PUT", path, { ...source });
+		return this.#queued(
+			"PUT",
+			path,
+			{ ...source },
+			(body) => ({
+				op: "put_source",
+				params: {
+					name,
+					source: body,
+					...(editGesture === undefined ? {} : { gesture: editGesture }),
+				},
+			}),
+			async (ack) => {
+				const state = this.#lastState;
+				const current = state ?? (await this.#command("GET", "state"));
+				return ack.revision === undefined ? current : { ...current, revision: ack.revision };
+			},
+		);
 	}
 
-	removeSource(name: string): Promise<State> {
-		return this.#queued("DELETE", `sources/${encodeURIComponent(name)}`);
+	removeSource(name: string, expectedRevision?: number): Promise<State> {
+		const query = expectedRevision === undefined ? "" : `?expected_revision=${expectedRevision}`;
+		return this.#queued("DELETE", `sources/${encodeURIComponent(name)}${query}`, undefined, () => ({
+			op: "delete_source",
+			params: { name, ...(expectedRevision === undefined ? {} : { expected_revision: expectedRevision }) },
+		}));
 	}
 
 	/** Change how a source sounds, showing it at once. */
@@ -638,18 +646,12 @@ export class Mixer {
 			key: `audio:${name}`,
 			gesture,
 			body: { ...patch },
-			send: async (body) => {
-				const rpc = this.#ws("patch_audio", { id: name, patch: body ?? {} });
-				if (rpc !== undefined) {
-					try {
-						await rpc;
-						return this.#lastState as State;
-					} catch (error) {
-						if (!(error instanceof RequestError) || error.status !== 0 || error.sent) throw error;
-					}
-				}
-				return this.#command("PATCH", `audio/${encodeURIComponent(name)}`, body);
-			},
+			send: (body) =>
+				this.#wsFallback(
+					{ op: "patch_audio", params: { name, patch: body ?? {} } },
+					() => this.#command("PATCH", `audio/${encodeURIComponent(name)}`, body),
+					() => this.#lastState as State,
+				),
 		});
 	}
 
@@ -659,31 +661,37 @@ export class Mixer {
 	}
 
 	addScene(name: string, index?: number): Promise<State> {
-		return this.#queued("POST", "scenes", { name, index });
+		return this.#queued("POST", "scenes", { name, index }, (body) => ({ op: "create_scene", params: body }));
 	}
 
 	patchScene(id: number, patch: { name?: string; index?: number }): Promise<State> {
-		return this.#queued("PATCH", `scenes/${id}`, patch);
+		return this.#queued("PATCH", `scenes/${id}`, patch, (body) => ({
+			op: "patch_scene",
+			params: { id, patch: body },
+		}));
 	}
 
 	removeScene(id: number): Promise<State> {
-		return this.#queued("DELETE", `scenes/${id}`);
+		return this.#queued("DELETE", `scenes/${id}`, undefined, () => ({ op: "delete_scene", params: { id } }));
 	}
 
 	duplicateScene(id: number): Promise<State> {
-		return this.#queued("POST", `scenes/${id}/duplicate`, {});
+		return this.#queued("POST", `scenes/${id}/duplicate`, {}, (body) => ({
+			op: "duplicate_scene",
+			params: { id, ...body },
+		}));
 	}
 
 	patchShow(patch: Partial<Canvas> & { transition?: Transition }): Promise<State> {
-		return this.#queued("PATCH", "show", patch);
+		return this.#queued("PATCH", "show", patch, (body) => ({ op: "patch_show", params: body }));
 	}
 
 	undo(): Promise<State> {
-		return this.#queued("POST", "undo");
+		return this.#queued("POST", "undo", undefined, () => ({ op: "undo", params: {} }));
 	}
 
 	redo(): Promise<State> {
-		return this.#queued("POST", "redo");
+		return this.#queued("POST", "redo", undefined, () => ({ op: "redo", params: {} }));
 	}
 
 	// ---- On air ----

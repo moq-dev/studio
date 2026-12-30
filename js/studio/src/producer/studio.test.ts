@@ -71,6 +71,39 @@ test("placing a source waits for its later portrait telemetry size", async () =>
 	]);
 });
 
+test("a failed placement only rolls back an unplaced source at its creation revision", async () => {
+	const fake = new Fake();
+	fake.intercept = (call) => {
+		if (call.method === "POST" && call.path === "scenes/1/items") return new Response(null, { status: 400 });
+		return undefined;
+	};
+	const { studio: it } = await studio(fake);
+	await expect(it.create("New", { kind: "color", color: "#ffffff" })).rejects.toBeDefined();
+	expect(fake.commands.map(({ method, path }) => `${method} ${path}`)).toEqual([
+		"PUT sources/New",
+		"POST scenes/1/items",
+		"DELETE sources/New",
+	]);
+});
+
+test("a coalesced WebSocket state keeps source rollback at the creation revision", async () => {
+	const fake = new Fake(undefined, { websocket: true });
+	const { studio: it } = await studio(fake);
+	fake.wsPush = false;
+	fake.wsAckRevision = 1;
+	const creating = it.create("New", { kind: "color", color: "#ffffff" });
+	await Promise.resolve();
+	fake.state = { ...fake.state, revision: 2 };
+	fake.push();
+	fake.wsError = { code: "invalid_input", message: "the placement is invalid" };
+	await expect(creating).rejects.toMatchObject({ message: "the placement is invalid" });
+	expect(fake.rpc.map(({ op, params }) => [op, params.expected_revision])).toEqual([
+		["put_source", undefined],
+		["add_item", undefined],
+		["delete_source", 1],
+	]);
+});
+
 test("a layer added over every scene goes to the top list, whatever is off air", async () => {
 	const { fake, studio: it } = await studio(new Fake({ ...state(), off_air_scene: 2 }));
 	await it.create("Bug", { kind: "color", color: "#ff0000" }, "top");

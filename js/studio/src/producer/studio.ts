@@ -100,8 +100,20 @@ export class Studio {
 		if (!show) return;
 		const free = unique(name, Object.keys(show.collection.sources));
 		const editGesture = gesture();
-		await this.mixer.putSource(free, source, editGesture);
-		await this.placeSource(free, where, editGesture);
+		const created = await this.mixer.putSource(free, source, editGesture);
+		try {
+			await this.placeSource(free, where, editGesture);
+		} catch (error) {
+			const latest = this.mixer.show.peek();
+			if (latest && !placed(latest, free)) {
+				try {
+					await this.mixer.removeSource(free, created.revision);
+				} catch {
+					/* preserve the placement error */
+				}
+			}
+			throw error;
+		}
 	}
 
 	/** Place an existing source in `where`, or the scene being edited, and select it. */

@@ -29,7 +29,9 @@ use tokio::sync::Semaphore;
 use tower_http::cors::CorsLayer;
 
 use crate::engine::edit::{AudioPatch, CreateScene, ItemPatch, Mutation, Rejected, ScenePatch, ShowPatch};
-use crate::engine::{Command, Engine, HealthSnapshot, LiveState, PlaybackState, SourceSnapshot, TelemetrySnapshot};
+use crate::engine::{
+	Command, Engine, HealthSnapshot, LiveState, OpsState, PlaybackState, SourceSnapshot, TelemetrySnapshot,
+};
 
 mod guests;
 mod outputs;
@@ -547,56 +549,68 @@ async fn ws_handler(State(state): State<ServerState>, upgrade: WebSocketUpgrade,
 	upgrade
 		.on_upgrade(move |mut socket| async move {
 			let _permit = permit;
-			let mut show = state.engine.subscribe_show();
+			let mut durable = state.engine.subscribe_show();
+			let mut ops = state.engine.subscribe_ops();
 			let mut telemetry = state.engine.subscribe();
 			let mut revision = None;
+			let mut ops_revision = None;
 			loop {
-				// A tick for a newer revision must wait for its complete state.
-				let full = if revision.is_none() {
-					true
+				let event = if revision.is_none() {
+					Some("state")
 				} else {
 					tokio::select! {
-						change = show.changed() => {
-							if change.is_err() { break }
-							true
-						}
-						change = telemetry.changed() => {
-							if change.is_err() { break }
-							false
-						}
+						change = durable.changed() => change.ok().map(|_| "state"),
+						change = ops.changed() => change.ok().map(|_| "ops"),
+						change = telemetry.changed() => change.ok().map(|_| "tick"),
 						message = socket.recv() => match message {
 							Some(Ok(axum::extract::ws::Message::Text(text))) => {
 								let ack = ws_dispatch(&state, text.as_bytes()).await;
 								let Ok(text) = serde_json::to_string(&ack) else { break };
-								if socket.send(axum::extract::ws::Message::Text(text.into())).await.is_err() {
-									break;
-								}
+								if socket.send(axum::extract::ws::Message::Text(text.into())).await.is_err() { break; }
 								continue;
 							}
 							Some(Ok(axum::extract::ws::Message::Close(_))) | None | Some(Err(_)) => break,
 							Some(Ok(_)) => continue,
-						},
+						}
 					}
 				};
-				if full {
-					show.mark_unchanged();
-				}
-				let sample = telemetry.borrow_and_update().clone();
-				let current = Some(sample.show.revision);
-				let text = if full {
-					if revision == current {
-						continue;
+				let Some(event) = event else { break };
+				let text = match event {
+					"state" => {
+						let first = revision.is_none();
+						// The durable watch is notified after the telemetry sample is
+						// published. Read it first, then serialize that sample and use
+						// its revision as the delivered marker.
+						let _durable_revision = durable.borrow_and_update().revision;
+						let sample = telemetry.borrow_and_update().clone();
+						let current = Some(sample.show.revision);
+						if revision == current {
+							continue;
+						}
+						revision = current;
+						if first {
+							ops_revision = Some(sample.ops.ops_revision);
+						}
+						serde_json::to_string(&WsState {
+							kind: "state",
+							state: ApiState::from_snapshot(&sample),
+						})
 					}
-					revision = current;
-					serde_json::to_string(&WsState {
-						kind: "state",
-						state: ApiState::from_snapshot(&sample),
-					})
-				} else {
-					if revision != current {
-						continue;
+					"ops" => {
+						let current = ops.borrow_and_update().ops_revision;
+						if ops_revision == Some(current) {
+							continue;
+						}
+						ops_revision = Some(current);
+						serde_json::to_string(&WsOps::new(&ops.borrow()))
 					}
-					serde_json::to_string(&WsTick::new(&sample))
+					_ => {
+						let sample = telemetry.borrow_and_update().clone();
+						if revision != Some(sample.show.revision) {
+							continue;
+						}
+						serde_json::to_string(&WsTick::new(&sample))
+					}
 				};
 				let Ok(text) = text else { break };
 				if socket
@@ -631,6 +645,8 @@ struct WsAck {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	revision: Option<u64>,
 	#[serde(skip_serializing_if = "Option::is_none")]
+	ops_revision: Option<u64>,
+	#[serde(skip_serializing_if = "Option::is_none")]
 	result: Option<serde_json::Value>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	error: Option<ApiErrorBody>,
@@ -639,7 +655,6 @@ struct WsAck {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WsItemCommand {
-	#[serde(alias = "item_id")]
 	id: u64,
 	patch: ItemPatch,
 }
@@ -647,22 +662,19 @@ struct WsItemCommand {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WsAudioCommand {
-	#[serde(alias = "name", alias = "source")]
-	id: String,
+	name: String,
 	patch: AudioPatch,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WsSceneCommand {
-	#[serde(alias = "scene_id")]
 	id: u64,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WsDuplicateCommand {
-	#[serde(alias = "scene_id")]
 	id: u64,
 	#[serde(default)]
 	name: Option<String>,
@@ -676,14 +688,12 @@ struct WsDuplicateCommand {
 #[serde(deny_unknown_fields)]
 struct WsCutCommand {
 	#[serde(default)]
-	#[serde(alias = "scene", alias = "scene_id")]
 	id: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WsScenePatchCommand {
-	#[serde(alias = "scene_id")]
 	id: u64,
 	patch: ScenePatch,
 }
@@ -713,7 +723,6 @@ struct WsLiveCommand {
 #[serde(deny_unknown_fields)]
 struct WsAddItemCommand {
 	#[serde(default)]
-	#[serde(alias = "scene_id")]
 	scene: Option<u64>,
 	#[serde(default)]
 	top: bool,
@@ -725,10 +734,7 @@ fn ws_condition(params: &serde_json::Value) -> Result<Condition, ApiError> {
 		.get("expected_revision")
 		.map(|value| serde_json::from_value(value.clone()).map_err(ApiError::bad_request))
 		.transpose()?;
-	Ok(Condition {
-		expected_revision,
-		gesture: None,
-	})
+	Ok(Condition { expected_revision })
 }
 
 async fn ws_dispatch(state: &ServerState, bytes: &[u8]) -> WsAck {
@@ -740,16 +746,24 @@ async fn ws_dispatch(state: &ServerState, bytes: &[u8]) -> WsAck {
 				id: String::new(),
 				ok: false,
 				revision: None,
+				ops_revision: None,
 				result: None,
 				error: Some(ApiError::bad_request("invalid WebSocket command").body),
 			};
 		}
 	};
-	let id = if frame.id.len() <= 128 && !frame.id.chars().any(char::is_control) {
-		frame.id
-	} else {
-		String::new()
-	};
+	if frame.id.len() > 128 || frame.id.chars().any(char::is_control) {
+		return WsAck {
+			kind: "ack",
+			id: String::new(),
+			ok: false,
+			revision: None,
+			ops_revision: None,
+			result: None,
+			error: Some(ApiError::bad_request("invalid WebSocket command id").body),
+		};
+	}
+	let id = frame.id;
 	let result = ws_command(state, &frame.op, frame.params).await;
 	match result {
 		Ok((snapshot, result)) => WsAck {
@@ -757,6 +771,7 @@ async fn ws_dispatch(state: &ServerState, bytes: &[u8]) -> WsAck {
 			id,
 			ok: true,
 			revision: Some(snapshot.show.revision),
+			ops_revision: Some(snapshot.ops.ops_revision),
 			result,
 			error: None,
 		},
@@ -765,6 +780,7 @@ async fn ws_dispatch(state: &ServerState, bytes: &[u8]) -> WsAck {
 			id,
 			ok: false,
 			revision: None,
+			ops_revision: None,
 			result: None,
 			error: Some(error.body),
 		},
@@ -776,6 +792,25 @@ async fn ws_command(
 	op: &str,
 	params: serde_json::Value,
 ) -> Result<(Arc<TelemetrySnapshot>, Option<serde_json::Value>), ApiError> {
+	let conditional = matches!(
+		op,
+		"patch_item"
+			| "patch_audio"
+			| "create_scene"
+			| "duplicate_scene"
+			| "patch_scene"
+			| "delete_scene"
+			| "add_item"
+			| "delete_item"
+			| "put_source"
+			| "delete_source"
+			| "patch_show"
+	);
+	if !conditional && params.get("expected_revision").is_some() {
+		return Err(ApiError::bad_request(
+			"expected_revision is not supported by this command",
+		));
+	}
 	let condition = ws_condition(&params)?;
 	let mut params = params;
 	if let serde_json::Value::Object(fields) = &mut params {
@@ -794,7 +829,7 @@ async fn ws_command(
 		}
 		"patch_audio" => {
 			let input: WsAudioCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
-			dispatch_edit(state.clone(), condition, Mutation::PatchAudio(input.id, input.patch)).await?
+			dispatch_edit(state.clone(), condition, Mutation::PatchAudio(input.name, input.patch)).await?
 		}
 		"create_scene" => {
 			dispatch_edit(
@@ -838,6 +873,9 @@ async fn ws_command(
 		}
 		"add_item" => {
 			let input: WsAddItemCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
+			if input.top && input.scene.is_some() {
+				return Err(ApiError::bad_request("scene and top are mutually exclusive"));
+			}
 			let layer = if input.top {
 				LayerId::Top
 			} else {
@@ -867,10 +905,7 @@ async fn ws_command(
 			let input: WsSourceCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
 			dispatch_edit(
 				state.clone(),
-				Condition {
-					gesture: input.gesture,
-					..condition
-				},
+				condition,
 				Mutation::PutSource(input.name, input.source, input.gesture),
 			)
 			.await?
@@ -970,6 +1005,28 @@ struct WsTick {
 	live: &'static str,
 }
 
+#[derive(Debug, Serialize)]
+struct WsOps {
+	#[serde(rename = "type")]
+	kind: &'static str,
+	ops_revision: u64,
+	guests: crate::guests::Roster,
+	destinations: Vec<crate::engine::DestinationStatus>,
+	recording: Option<crate::record::Status>,
+}
+
+impl WsOps {
+	fn new(ops: &OpsState) -> Self {
+		Self {
+			kind: "ops",
+			ops_revision: ops.ops_revision,
+			guests: ops.guests.clone(),
+			destinations: ops.destinations.clone(),
+			recording: ops.recording.clone(),
+		}
+	}
+}
+
 impl WsTick {
 	fn new(sample: &TelemetrySnapshot) -> Self {
 		Self {
@@ -1062,6 +1119,7 @@ fn jpeg_response(jpeg: bytes::Bytes) -> Response {
 pub struct ApiState {
 	pub version: u32,
 	pub revision: u64,
+	pub ops_revision: u64,
 	pub collection: ApiCollection,
 	pub program_scene: Option<u64>,
 	pub off_air_scene: Option<u64>,
@@ -1092,18 +1150,19 @@ impl ApiState {
 		Self {
 			version: 1,
 			revision: show.revision,
+			ops_revision: snapshot.ops.ops_revision,
 			collection,
 			program_scene: show.program_scene.map(SceneId::as_u64),
 			off_air_scene: show.off_air_scene.map(SceneId::as_u64),
 			undo: show.undo.clone(),
 			redo: show.redo.clone(),
 			sources: tick.sources,
-			guests: show.guests.clone(),
+			guests: snapshot.ops.guests.clone(),
 			peak_audio_levels: tick.peak_audio_levels,
 			live: tick.live,
 			health: tick.health,
-			destinations: show.destinations.clone(),
-			recording: show.recording.clone(),
+			destinations: snapshot.ops.destinations.clone(),
+			recording: snapshot.ops.recording.clone(),
 			video_pts: snapshot.video_pts.map(|pts| pts.value()),
 			audio_pts: snapshot.audio_pts.map(|pts| pts.value()),
 		}
@@ -1348,10 +1407,45 @@ impl<T: serde::de::DeserializeOwned> FromRequest<ServerState> for Input<T> {
 				body: ApiErrorBody {
 					code: "invalid_input",
 					message: "the control request is invalid",
-					field: None,
 				},
 			}),
 		}
+	}
+}
+
+/// Like [`Input`], but accepts an empty body as the type's default value.
+/// Non-empty requests go through the same JSON extractor and error envelope.
+struct OptionalInput<T>(T);
+
+impl<T> FromRequest<ServerState> for OptionalInput<T>
+where
+	T: serde::de::DeserializeOwned + Default,
+{
+	type Rejection = ApiError;
+
+	async fn from_request(request: Request<Body>, state: &ServerState) -> Result<Self, ApiError> {
+		let (parts, body) = request.into_parts();
+		let bytes = axum::body::to_bytes(body, MAX_BODY_BYTES).await.map_err(|error| {
+			let status =
+				std::error::Error::source(&error).is_some_and(|source| source.is::<http_body_util::LengthLimitError>());
+			if status {
+				ApiError {
+					status: StatusCode::PAYLOAD_TOO_LARGE,
+					body: ApiErrorBody {
+						code: "invalid_input",
+						message: "the control request is invalid",
+					},
+				}
+			} else {
+				ApiError::bad_request("invalid control request")
+			}
+		})?;
+		if bytes.is_empty() {
+			return Ok(Self(T::default()));
+		}
+		Input::<T>::from_request(Request::from_parts(parts, Body::from(bytes)), state)
+			.await
+			.map(|Input(value)| Self(value))
 	}
 }
 
@@ -1404,6 +1498,13 @@ fn item_from_input(input: ItemInput) -> Item {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Condition {
+	#[serde(default)]
+	expected_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceCondition {
 	#[serde(default)]
 	expected_revision: Option<u64>,
 	#[serde(default)]
@@ -1468,17 +1569,9 @@ async fn duplicate_scene(
 	State(state): State<ServerState>,
 	Path(id): Path<String>,
 	ControlQuery(condition): ControlQuery<Condition>,
-	request: Request<Body>,
+	OptionalInput(input): OptionalInput<DuplicateInput>,
 ) -> Result<Json<ApiState>, ApiError> {
 	let id = scene_id(&id)?;
-	let bytes = axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES)
-		.await
-		.map_err(|_| ApiError::bad_request("invalid control request"))?;
-	let input = if bytes.is_empty() {
-		DuplicateInput::default()
-	} else {
-		serde_json::from_slice(&bytes).map_err(ApiError::bad_request)?
-	};
 	edit(
 		state,
 		condition,
@@ -1570,11 +1663,18 @@ async fn delete_item(
 async fn put_source(
 	State(state): State<ServerState>,
 	Path(name): Path<String>,
-	ControlQuery(condition): ControlQuery<Condition>,
+	ControlQuery(condition): ControlQuery<SourceCondition>,
 	Input(source): Input<Source>,
 ) -> Result<Json<ApiState>, ApiError> {
 	let gesture = condition.gesture;
-	edit(state, condition, Mutation::PutSource(name, source, gesture)).await
+	edit(
+		state,
+		Condition {
+			expected_revision: condition.expected_revision,
+		},
+		Mutation::PutSource(name, source, gesture),
+	)
+	.await
 }
 async fn delete_source(
 	State(state): State<ServerState>,
@@ -1647,9 +1747,9 @@ async fn stop_live(State(state): State<ServerState>) -> Result<Json<ApiState>, A
 }
 fn command_snapshot(result: crate::engine::CommandResult) -> Result<Arc<TelemetrySnapshot>, ApiError> {
 	match result {
-		crate::engine::CommandResult::Snapshot(snapshot)
-		| crate::engine::CommandResult::Label(_, snapshot)
-		| crate::engine::CommandResult::Message(_, snapshot) => Ok(snapshot),
+		crate::engine::CommandResult::Snapshot(snapshot) | crate::engine::CommandResult::Label(_, snapshot) => {
+			Ok(snapshot)
+		}
 		_ => Err(ApiError::internal("unexpected actor result")),
 	}
 }
@@ -1735,8 +1835,6 @@ async fn web_file(state: &ServerState, requested: &str) -> Response {
 struct ApiErrorBody {
 	code: &'static str,
 	message: &'static str,
-	#[serde(skip_serializing_if = "Option::is_none")]
-	field: Option<&'static str>,
 }
 
 #[derive(Clone, Debug)]
@@ -1751,7 +1849,6 @@ impl ApiError {
 			body: ApiErrorBody {
 				code: "unauthorized",
 				message: "authentication is required",
-				field: None,
 			},
 		}
 	}
@@ -1761,7 +1858,6 @@ impl ApiError {
 			body: ApiErrorBody {
 				code: "unavailable",
 				message: "the mixer is at its connection limit",
-				field: None,
 			},
 		}
 	}
@@ -1776,30 +1872,34 @@ impl ApiError {
 			Some(Rejected::RemovedGuest) => {
 				Self::bad_request_message("invite the guest again before using this source")
 			}
+			Some(Rejected::StreamActive) => Self::conflict_message("stop the stream before changing the canvas"),
 			None => Self::domain(error),
 		}
 	}
 	fn guest(error: anyhow::Error) -> Self {
-		if error.to_string().contains("unknown guest") {
-			Self::not_found_message("the requested guest was not found")
-		} else {
-			Self::bad_request_message("the guest request is invalid")
+		match error.downcast_ref::<crate::guests::GuestError>() {
+			Some(crate::guests::GuestError::Missing) => Self::not_found_message("the requested guest was not found"),
+			None => Self::bad_request_message("the guest request is invalid"),
 		}
 	}
 	fn destination(error: anyhow::Error) -> Self {
-		let text = error.to_string();
-		if text.contains("unknown destination") {
-			Self::not_found_message("the requested destination was not found")
-		} else if error
+		if let Some(error) = error.downcast_ref::<crate::destinations::DestinationError>() {
+			return match error {
+				crate::destinations::DestinationError::Missing => {
+					Self::not_found_message("the requested destination was not found")
+				}
+				crate::destinations::DestinationError::External => {
+					Self::internal("destination settings could not be saved")
+				}
+			};
+		}
+		if error
 			.chain()
 			.any(|cause| cause.downcast_ref::<std::io::Error>().is_some())
-			|| text.contains("destinations file changed outside the mixer")
-			|| text.contains("entity not found")
 		{
-			Self::internal("destination settings could not be saved")
-		} else {
-			Self::bad_request_message("the destination settings are invalid")
+			return Self::internal("destination settings could not be saved");
 		}
+		Self::bad_request_message("the destination settings are invalid")
 	}
 	fn domain(error: anyhow::Error) -> Self {
 		if let Some(error) = error.downcast_ref::<moq_scene::Error>() {
@@ -1809,27 +1909,22 @@ impl ApiError {
 				_ => Self::internal("scene operation failed"),
 			};
 		}
-		let text = error.to_string();
-		if text.contains("end the stream before changing the canvas") {
+		if error
+			.downcast_ref::<Rejected>()
+			.is_some_and(|error| matches!(error, Rejected::StreamActive))
+		{
 			return Self::conflict_message("stop the stream before changing the canvas");
-		}
-		if text.contains("unknown destination") {
-			return Self::not_found_message("the requested destination was not found");
-		}
-		if text.contains("unknown guest") {
-			return Self::not_found_message("the requested guest was not found");
-		}
-		if text.contains("destination") {
-			return Self::bad_request_message("the destination settings are invalid");
 		}
 		Self::internal("control operation failed")
 	}
 	fn recording(error: anyhow::Error) -> Self {
-		if error.to_string().contains("already recording") {
-			Self::conflict_message("recording is already active")
-		} else {
-			Self::internal("recording could not be changed")
+		if error
+			.downcast_ref::<crate::record::RecordingError>()
+			.is_some_and(|error| matches!(error, crate::record::RecordingError::AlreadyActive))
+		{
+			return Self::conflict_message("recording is already active");
 		}
+		Self::internal("recording could not be changed")
 	}
 	fn bad_request(_: impl std::fmt::Display) -> Self {
 		Self::bad_request_message("the control request is invalid")
@@ -1840,7 +1935,6 @@ impl ApiError {
 			body: ApiErrorBody {
 				code: "invalid_input",
 				message,
-				field: None,
 			},
 		}
 	}
@@ -1853,7 +1947,6 @@ impl ApiError {
 			body: ApiErrorBody {
 				code: "not_found",
 				message,
-				field: None,
 			},
 		}
 	}
@@ -1866,7 +1959,6 @@ impl ApiError {
 			body: ApiErrorBody {
 				code: "conflict",
 				message,
-				field: None,
 			},
 		}
 	}
@@ -1876,7 +1968,6 @@ impl ApiError {
 			body: ApiErrorBody {
 				code: "internal",
 				message: "the mixer could not complete the request",
-				field: None,
 			},
 		}
 	}

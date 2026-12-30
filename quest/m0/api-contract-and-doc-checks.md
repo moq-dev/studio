@@ -59,5 +59,4 @@ broken Markdown link, or mismatched WS command field fails the contract tests.
 
 ## Related
 
-- [state-revision-and-ui-reactivity](/quest/m0/state-revision-and-ui-reactivity.md) - adds `ops_revision`, `"type": "ops"` WS messages, and tightened `#613` WS/error schemas covered by the Rust-TS contract test
 - [browser-smoke-deploy-gate](/quest/m1/browser-smoke-deploy-gate.md) - adds real headless Chromium smoke coverage on top of these wire/doc contracts

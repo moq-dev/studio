@@ -132,6 +132,34 @@ async fn router_enforces_authentication_and_builds_axum_routes() {
 			.unwrap();
 		assert_eq!(response.status(), StatusCode::OK);
 	}
+	let response = app
+		.clone()
+		.oneshot(
+			axum::http::Request::post(format!("/api/v1/scenes/{scene_id}/duplicate"))
+				.header(header::AUTHORIZATION, "Bearer api-token")
+				.header(header::CONTENT_TYPE, "application/json")
+				.body(Body::from(vec![b'x'; MAX_BODY_BYTES + 1]))
+				.unwrap(),
+		)
+		.await
+		.unwrap();
+	assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+	let error = json_body(response).await;
+	assert_eq!(error["error"]["code"], "invalid_input");
+	let response = app
+		.clone()
+		.oneshot(
+			axum::http::Request::post(format!("/api/v1/scenes/{scene_id}/duplicate"))
+				.header(header::AUTHORIZATION, "Bearer api-token")
+				.header(header::CONTENT_TYPE, "text/plain")
+				.body(Body::from("{}"))
+				.unwrap(),
+		)
+		.await
+		.unwrap();
+	assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+	let error = json_body(response).await;
+	assert_eq!(error["error"]["code"], "invalid_input");
 
 	let response = app
 		.clone()
@@ -629,6 +657,13 @@ impl Socket {
 			.unwrap();
 	}
 
+	async fn command(&mut self, id: Value, op: &str, params: Value) -> Value {
+		self.send(json!({"type":"cmd", "id": id, "op": op, "params": params}))
+			.await;
+		self.until("the command acknowledgement", |message| message["type"] == "ack")
+			.await
+	}
+
 	async fn next(&mut self) -> Value {
 		let message = self.0.next().await.expect("the socket stays open").unwrap();
 		serde_json::from_str(message.to_text().unwrap()).unwrap()
@@ -669,6 +704,48 @@ async fn websocket_commands_return_compact_acknowledgements() {
 	assert_eq!(ack["ok"], true);
 	assert!(ack.get("collection").is_none());
 	assert!(ack["revision"].as_u64().is_some());
+	engine.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn websocket_commands_reject_aliases_invalid_ids_and_unsupported_conditions() {
+	kio::clock::host_time();
+	let engine = Engine::start(Launch::new(Gpu::noop(), Collection::new()))
+		.await
+		.unwrap();
+	let client = Client::new(&engine);
+	let mut socket = client.socket().await;
+	assert_eq!(socket.next().await["type"], "state");
+
+	for (id, op, params) in [
+		(json!("alias"), "patch_audio", json!({"source":"clip","patch":{}})),
+		(
+			json!("both"),
+			"add_item",
+			json!({
+				"top":true,
+				"scene":1,
+				"item":{"source":"clip","rect":rect(100.)}
+			}),
+		),
+		(json!("condition"), "play", json!({"name":"clip","expected_revision":0})),
+	] {
+		let ack = socket.command(id, op, params).await;
+		assert_eq!(ack["ok"], false, "{op}");
+		assert_eq!(ack["error"]["code"], "invalid_input", "{op}");
+	}
+
+	let ack = socket
+		.command(json!("\u{7}"), "patch_show", json!({"framerate":24}))
+		.await;
+	assert_eq!(ack["ok"], false);
+	assert_eq!(ack["id"], "");
+	let ack = socket
+		.command(json!("x".repeat(129)), "patch_show", json!({"framerate":24}))
+		.await;
+	assert_eq!(ack["ok"], false);
+	assert_eq!(ack["id"], "");
+
 	engine.shutdown().await.unwrap();
 }
 
@@ -741,6 +818,7 @@ async fn invalid_edits_leave_show_and_history_unchanged() {
 		("PATCH", &scene, json!({"name":"renamed","index":2})),
 		("PATCH", &item, json!({"visible":false,"index":1})),
 		("PATCH", "/show?expected_revison=0", json!({"width":1280})),
+		("PATCH", "/show?gesture=1", json!({"width":1280})),
 	] {
 		let expected = if method == "POST" && body.get("index") == Some(&json!(3))
 			|| method == "PATCH"
@@ -1038,6 +1116,7 @@ async fn media_sources_play_and_stop() {
 	std::fs::write(dir.path().join("tone.webm"), tone).unwrap();
 	let mut launch = Launch::new(Gpu::noop(), Collection::new());
 	launch.media_dir = Some(dir.path().into());
+	launch.destinations = Some(dir.path().join("destinations.toml"));
 	let (engine, _) = start_manual(launch).await;
 	let client = Client::new(&engine);
 	let source = Source::Media {
@@ -1049,20 +1128,56 @@ async fn media_sources_play_and_stop() {
 		.ok("PUT", "/sources/tone", serde_json::to_value(source).unwrap())
 		.await;
 	let play = state["sources"]["tone"]["playback"]["play"].as_u64().unwrap();
+	let initial_ops = state["ops_revision"].as_u64().unwrap();
 
 	let state = client.ok("POST", "/sources/tone/stop", Value::Null).await;
+	assert!(state["ops_revision"].as_u64().unwrap() > initial_ops);
 	let playback = &state["sources"]["tone"]["playback"];
 	assert_eq!(playback["stopped"], true);
 	assert!(playback["ended_ms_ago"].is_u64(), "{playback}");
 
 	let state = client.ok("POST", "/sources/tone/play", Value::Null).await;
+	assert!(state["ops_revision"].as_u64().unwrap() > initial_ops);
 	let playback = &state["sources"]["tone"]["playback"];
 	assert_eq!(playback["stopped"], false);
 	assert_eq!(playback["play"], play + 1);
 	assert!(playback["ended_ms_ago"].is_null(), "{playback}");
 
 	let missing = client.send("POST", "/sources/missing/play", Value::Null).await;
-	assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+	assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+	for (method, path, body) in [
+		("POST", "/sources/missing/stop", Value::Null),
+		("DELETE", "/sources/missing", Value::Null),
+		("PATCH", "/audio/missing", json!({})),
+	] {
+		let response = client.send(method, path, body).await;
+		assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
+	}
+	let before_destination = client.ok("GET", "/state", Value::Null).await;
+	let mut socket = client.socket().await;
+	assert_eq!(socket.next().await["type"], "state");
+	let destination = client
+		.ok(
+			"POST",
+			"/destinations",
+			json!({"kind":"rtmp", "url":"rtmp://example.test/live", "stream_key":"key", "enabled":false}),
+		)
+		.await;
+	assert_eq!(destination["revision"], before_destination["revision"]);
+	assert!(destination["ops_revision"].as_u64().unwrap() > before_destination["ops_revision"].as_u64().unwrap());
+	let ops = socket
+		.until("the destination ops update", |message| {
+			message["type"] == "ops" && message["ops_revision"] == destination["ops_revision"]
+		})
+		.await;
+	assert!(ops.get("collection").is_none());
+	assert!(ops.get("revision").is_none());
+	let id = destination["destinations"][0]["id"].as_str().unwrap();
+	let removed = client.send("DELETE", &format!("/destinations/{id}"), Value::Null).await;
+	assert_eq!(removed.status(), StatusCode::OK);
+	let removed = json_body(removed).await;
+	assert_eq!(removed["revision"], before_destination["revision"]);
+	assert!(removed["ops_revision"].as_u64().unwrap() > destination["ops_revision"].as_u64().unwrap());
 	engine.shutdown().await.unwrap();
 }
 

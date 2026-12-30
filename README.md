@@ -135,11 +135,12 @@ Send `Authorization: Bearer TOKEN` on every route under `/api/v1` except the
 public `GET /api/v1/health`. The WebSocket (`/api/v1/ws`) also accepts
 `Sec-WebSocket-Protocol: bearer, TOKEN`.
 It streams state and accepts compact `{ "type":"cmd", "id", "op", "params" }`
-commands with `{ "type":"ack", "id", "ok", "revision" }` replies. HTTP
+commands with `{ "type":"ack", "id", "ok", "revision", "ops_revision" }` replies. HTTP
 remains available for scripts and curl. Rejected requests use structured,
-secret-safe `{ "error": { "code", "message", "field?" } }` responses.
-The socket pushes a full `state` snapshot on connection and on show revisions. Lightweight `tick`
-messages carry meters, playback, and source dimensions every 60 ms. Scene,
+secret-safe `{ "error": { "code", "message" } }` responses.
+The socket pushes a full `state` snapshot on connection and on durable show revisions.
+Operational guest, destination, and recording changes use an `ops` message with
+`ops_revision`. Lightweight `tick` messages carry meters, playback, and source dimensions every 60 ms. Scene,
 item, source, audio, and show edits apply to the current revision by default.
 Add `?expected_revision=42` to reject an edit if the show has changed.
 Unknown fields and out-of-range indices return `400`. For both scene and

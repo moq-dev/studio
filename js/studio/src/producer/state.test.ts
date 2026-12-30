@@ -5,6 +5,7 @@ import {
 	diagnose,
 	drawn,
 	EMPTY,
+	editing,
 	guestSources,
 	milliseconds,
 	presence,
@@ -22,6 +23,54 @@ test("an older answer never rolls the show back, and a tick leaves the scenes al
 	const ticked = reduce(newest, { type: "tick", ...rest, live: "live" } as never);
 	expect(ticked.live).toBe("live");
 	expect(ticked.show).toBe(newest.show as Show);
+});
+
+test("durable and operational revisions merge independently", () => {
+	const durable = reduce(EMPTY, { ...state(), revision: 5, ops_revision: 5 });
+	const operational = reduce(durable, {
+		type: "ops",
+		ops_revision: 8,
+		guests: durable.show?.guests ?? {},
+		destinations: [],
+		recording: null,
+	});
+	const health = { frame_time_us: 1, gpu_copies: 1, encoder_load: 1, render_error: null };
+	const stale = reduce(operational, {
+		...state(),
+		revision: 4,
+		ops_revision: 6,
+		health,
+		peak_audio_levels: { stale: 1 },
+	});
+	expect(stale.show?.revision).toBe(5);
+	expect(stale.show?.ops_revision).toBe(8);
+	expect(stale.health).not.toEqual(health);
+	expect(stale.levels).toEqual({});
+
+	const sameDurable = reduce(operational, {
+		...state(),
+		revision: 5,
+		ops_revision: 6,
+		guests: {},
+	} as never);
+	expect(sameDurable.show?.revision).toBe(5);
+	expect(sameDurable.show?.ops_revision).toBe(8);
+	expect(sameDurable.show?.guests).toBe(operational.show?.guests);
+});
+
+test("scene id zero remains a valid off-air editing target", () => {
+	const show = state({ scenes: [{ id: 0, name: "zero", items: [] }] }) as Show;
+	show.program_scene = 1;
+	show.off_air_scene = 0;
+	expect(editing(show)?.id).toBe(0);
+});
+
+test("identical telemetry keeps derived object identity", () => {
+	const first = reduce(EMPTY, state());
+	const same = reduce(first, { type: "tick", ...state() } as never);
+	expect(same).toBe(first);
+	expect(same.conditions).toBe(first.conditions);
+	expect(same.health).toBe(first.health);
 });
 
 test("a guest goes from invited to the greenroom to air, and off again when removed", () => {

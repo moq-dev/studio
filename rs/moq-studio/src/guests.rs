@@ -43,6 +43,17 @@ pub(super) const JOIN_PAGE: &str = "https://join.studio.moq.dev/join/";
 const RENEW: &str = ".renew";
 
 #[derive(Debug)]
+pub(crate) enum GuestError {
+	Missing,
+}
+impl std::fmt::Display for GuestError {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str("unknown guest")
+	}
+}
+impl std::error::Error for GuestError {}
+
+#[derive(Debug)]
 pub(crate) struct RevokedGuest;
 
 impl std::fmt::Display for RevokedGuest {

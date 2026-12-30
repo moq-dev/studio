@@ -101,12 +101,14 @@ pub(super) async fn next(guests: &mut Option<Guests>) -> Event {
 
 impl Program {
 	pub(super) fn guest_event(&mut self, event: Event) -> anyhow::Result<()> {
+		if matches!(&event, Event::Renew) {
+			let guests = self.guests.as_mut().context("no room")?;
+			guests.renewal.renew();
+			self.publish();
+			return Ok(());
+		}
 		let guests = self.guests.as_mut().context("no room")?;
 		let (announce, online) = match event {
-			Event::Renew => {
-				guests.renewal.renew();
-				return Ok(());
-			}
 			Event::Broadcast(announce::Event::Present(announce)) => (announce, true),
 			Event::Broadcast(announce::Event::Absent(announce)) => (announce, false),
 			_ => return Ok(()),
@@ -114,7 +116,7 @@ impl Program {
 		if !guests.room.expects(&announce.prefix) {
 			return Ok(());
 		}
-		if let Some((name, source)) =
+		let collection_changed = if let Some((name, source)) =
 			guests
 				.room
 				.observe(&announce.prefix, online, &self.doc.collection, &self.doc.history)
@@ -126,9 +128,16 @@ impl Program {
 				.history
 				.apply_outside(Arc::make_mut(&mut self.doc.collection), &draft.finish()?)?;
 			self.doc.dirty = true;
-		}
+			true
+		} else {
+			false
+		};
 		self.sync_sources();
-		self.changed();
+		if collection_changed {
+			self.changed();
+		} else {
+			self.publish();
+		}
 		Ok(())
 	}
 
@@ -139,20 +148,27 @@ impl Program {
 			Action::Invite(name) => {
 				let invite = guests.room.invite(&name)?;
 				let staged = guests.room.staged(&self.doc.collection, &program, Some(name.trim()));
+				let before_collection = self.doc.collection.clone();
+				let before_history = self.doc.history.clone();
 				if !staged.is_empty() {
 					self.doc.history.clear_heard(&staged);
 					self.doc.live_heard.retain(|source| !staged.contains(source));
 					self.doc.dirty |= clear_heard(&mut self.doc.collection, &staged)?;
 				}
+				let durable_changed = self.doc.collection.as_ref() != before_collection.as_ref()
+					|| history_changed(&before_history, &self.doc.history);
 				self.sync_sources();
-				self.changed();
+				if durable_changed {
+					self.changed();
+				} else {
+					self.publish();
+				}
 				Ok(CommandResult::Invite(invite, self.snapshot()))
 			}
 			Action::Remove(name) => {
-				anyhow::ensure!(
-					guests.room.known(&self.doc.collection).contains_key(&name),
-					"unknown guest"
-				);
+				if !guests.room.known(&self.doc.collection).contains_key(&name) {
+					return Err(crate::guests::GuestError::Missing.into());
+				}
 				let (next, history) = without_guest(&guests.room, &name, &self.doc.collection, &self.doc.history)?;
 				// Revoke only after validating the candidate. A failed sidecar
 				// write leaves the mix, history and invitation intact.
@@ -160,15 +176,22 @@ impl Program {
 				for source in guests.room.sources_of(&self.doc.collection, &name) {
 					self.doc.live_heard.remove(&source);
 				}
+				let before_history = self.doc.history.clone();
 				self.doc.history = history;
-				if next != *self.doc.collection {
+				let durable_changed =
+					next != *self.doc.collection || history_changed(&before_history, &self.doc.history);
+				if durable_changed {
 					self.render.compositor.end_transition();
 					self.doc.collection = Arc::new(next);
 					self.render.compositor.retain(&self.doc.collection);
 					self.doc.dirty = true;
 				}
 				self.sync_sources();
-				self.changed();
+				if durable_changed {
+					self.changed();
+				} else {
+					self.publish();
+				}
 				Ok(CommandResult::Snapshot(self.snapshot()))
 			}
 		}
@@ -188,6 +211,10 @@ impl Program {
 		}
 		Ok(())
 	}
+}
+
+fn history_changed(before: &History, after: &History) -> bool {
+	before.position() != after.position() || before.entries().ne(after.entries())
 }
 
 pub(super) fn clear_heard(

@@ -28,6 +28,7 @@ vaapi = ["moq-video/vaapi"]
 anyhow = { workspace = true }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws", "original-uri"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+http-body-util = "0.1"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service"] }
 hyper = "1"

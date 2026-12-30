@@ -197,11 +197,14 @@ async fn guest_invites_require_auth_and_rotate_after_removal() {
 
 	// The literal invite route also handles DELETE for a guest named "invite".
 	let invite = || api.ok("POST", "/guests/invite", json!({"name":"invite"}));
+	let before = api.ok("GET", "/state", Value::Null).await;
 	assert_eq!(invite().await["generation"], 0);
 	let state = api.ok("GET", "/state", Value::Null).await;
+	assert_eq!(state["revision"], before["revision"]);
 	assert_eq!(state["guests"]["invite"]["invited"], true);
 	assert!(!state.to_string().contains("jwt"));
 	let removed = api.ok("DELETE", "/guests/invite", Value::Null).await;
+	assert_eq!(removed["revision"], before["revision"]);
 	assert_eq!(removed["guests"]["invite"]["renewal"], "revoked");
 	assert_eq!(invite().await["generation"], 1);
 	engine.shutdown().await.unwrap();
@@ -290,13 +293,16 @@ async fn room() {
 	assert_eq!(roster["guests"]["alice"]["camera"], false);
 	// The generated key was unknown at startup. Trust it only after
 	// seeing the refusal, then use the same mixer and room publications.
-	let mut session = engine.subscribe_show();
+	let mut session = engine.subscribe();
 	session
-		.wait_for(|s| s.guests["alice"].renewal == "failed")
+		.wait_for(|s| s.ops.guests["alice"].renewal == "failed")
 		.await
 		.unwrap();
 	relay.trust(&key);
-	session.wait_for(|s| s.guests["alice"].renewal == "idle").await.unwrap();
+	session
+		.wait_for(|s| s.ops.guests["alice"].renewal == "idle")
+		.await
+		.unwrap();
 	let a = moq_tokio::origin::spawn();
 	let b = moq_tokio::origin::spawn();
 	let a_read = moq_tokio::origin::spawn();
@@ -312,13 +318,14 @@ async fn room() {
 		api.ok("PATCH", "/audio/alice", json!({"pan":0.0})),
 	);
 	let _bob = bob_session.unwrap();
-	let state = ws
-		.until("connected guests", |msg| {
-			msg["guests"]["alice"]["renewal"] == "active"
-				&& msg["guests"]["alice"]["screen"] == true
-				&& msg["guests"]["bob"]["camera"] == true
-		})
-		.await;
+	ws.until("connected guests", |msg| {
+		msg["type"] == "ops"
+			&& msg["guests"]["alice"]["renewal"] == "active"
+			&& msg["guests"]["alice"]["screen"] == true
+			&& msg["guests"]["bob"]["camera"] == true
+	})
+	.await;
+	let state = api.ok("GET", "/state", Value::Null).await;
 	assert!(scene_ids(&state).iter().all(|(_, items)| items.is_empty()));
 	assert_eq!(state["sources"]["alice"]["heard"], false);
 	let renewal = follow(&a_read.consume(), ".renew/alice/0").await;
@@ -462,10 +469,10 @@ async fn room() {
 	launch.origin = Some(sources.consume());
 	launch.guests = join();
 	let restarted = Engine::start(launch).await.unwrap();
-	let mut snapshots = restarted.subscribe_show();
-	snapshots.wait_for(|s| s.guests["alice"].camera).await.unwrap();
+	let mut snapshots = restarted.subscribe();
+	snapshots.wait_for(|s| s.ops.guests["alice"].camera).await.unwrap();
 	let state = restarted.snapshot();
-	assert!(state.show.guests["alice"].removed);
+	assert!(state.ops.guests["alice"].removed);
 	assert!(!state.sources["alice"].heard);
 	assert!(state.show.collection.top().is_empty());
 	assert!(

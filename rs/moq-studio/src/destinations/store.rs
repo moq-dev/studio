@@ -38,6 +38,21 @@ impl std::fmt::Debug for Patch {
 }
 
 #[derive(Debug)]
+pub enum DestinationError {
+	Missing,
+	External,
+}
+impl std::fmt::Display for DestinationError {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str(match self {
+			Self::Missing => "unknown destination",
+			Self::External => "destinations file changed outside the mixer",
+		})
+	}
+}
+impl std::error::Error for DestinationError {}
+
+#[derive(Debug)]
 pub enum Change {
 	Add(Patch),
 	Update(String, Patch),
@@ -87,10 +102,9 @@ impl Store {
 		self.file.apply(change)?;
 		self.file.validate()?;
 		let text = toml::to_string(&self.file).map_err(|_| anyhow::anyhow!("cannot serialize destinations"))?;
-		anyhow::ensure!(
-			crate::autosave::write_private(&self.path, &text, self.saved.as_deref().map(str::as_bytes))?,
-			"destinations file changed outside the mixer"
-		);
+		if !crate::autosave::write_private(&self.path, &text, self.saved.as_deref().map(str::as_bytes))? {
+			return Err(DestinationError::External.into());
+		}
 		self.saved = Some(text.into());
 		Ok(self)
 	}
@@ -130,7 +144,7 @@ impl File {
 			self.destinations
 				.iter()
 				.position(|entry| entry.settings.id.as_str() == id)
-				.context("unknown destination")
+				.ok_or(DestinationError::Missing)
 		};
 		let (index, patch) = match change {
 			Change::Add(patch) => (None, patch),

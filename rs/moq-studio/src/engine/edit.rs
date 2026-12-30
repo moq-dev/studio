@@ -32,6 +32,7 @@ pub enum Rejected {
 	InvalidAudio,
 	NotMediaSource,
 	RemovedGuest,
+	StreamActive,
 }
 impl std::fmt::Display for Rejected {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -43,6 +44,7 @@ impl std::fmt::Display for Rejected {
 			Self::InvalidAudio => "invalid audio settings",
 			Self::NotMediaSource => "not a media source",
 			Self::RemovedGuest => "the guest was removed",
+			Self::StreamActive => "end the stream before changing the canvas",
 		})
 	}
 }
@@ -237,12 +239,18 @@ impl Mutation {
 				draft
 			}
 			Self::DeleteSource(name) => {
+				if !show.sources().contains_key(&name) {
+					return Err(Rejected::Missing.into());
+				}
 				let mut draft = show.draft(format!("Delete source `{name}`"));
 				draft.remove_source(&name)?;
 				draft
 			}
 			Self::PatchAudio(name, patch) => {
 				gesture = patch.gesture;
+				if !show.sources().contains_key(&name) {
+					return Err(Rejected::Missing.into());
+				}
 				if patch.heard == Some(false) && patch.muted != Some(true) {
 					return Err(Rejected::HeardMuted.into());
 				}

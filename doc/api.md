@@ -49,8 +49,7 @@ stream keys, WHIP paths, or ingest diagnostics:
 ```
 
 The error code is one of `invalid_input`, `not_found`, `conflict`, `internal`,
-`unauthorized`, or `unavailable`. A field name is included as `field` when a future endpoint can
-identify one without exposing request data.
+`unauthorized`, or `unavailable`. Error responses contain only a stable code and safe message.
 
 ## Routes
 
@@ -64,7 +63,7 @@ numeric IDs from state; destination `{id}` parameters are opaque strings.
 | --- | --- |
 | `GET /api/v1/health` | Public readiness check (`{"ok":true,"service":"moq-studio","version":1}`) |
 | `GET /api/v1/state` | Complete state snapshot |
-| `GET /api/v1/ws` | Live `state` and `tick` WebSocket stream |
+| `GET /api/v1/ws` | Live `state`, `ops`, and `tick` WebSocket stream |
 | `GET /api/v1/preview` | Mint a short-lived, read-only MoQ preview ticket (`Cache-Control: no-store`) |
 | `GET /api/v1/moq` | MoQ WebSocket using the ticket in SETUP credentials, scoped to `program` and `off-air` |
 | `GET /api/v1/preview/frame` | Current stage preview JPEG for agents and decoder fallback |
@@ -213,18 +212,21 @@ curl -X POST -H "$AUTH" -H 'content-type: application/json' \
 
 Upon connection, `/api/v1/ws` sends a JSON object with `"type":"state"` plus
 all snapshot fields (`version`, `revision`, `collection`, `program_scene`,
-`off_air_scene`, `undo`, `redo`, `sources`, `guests`, `peak_audio_levels`,
+`off_air_scene`, `undo`, `redo`, `ops_revision`, `sources`, `guests`, `peak_audio_levels`,
 `live`, `health`, `destinations`, `recording`, `video_pts`, `audio_pts`).
 
-- A new revision sends another full `"type":"state"` message before its first
-  tick. Slow readers can skip intermediate revisions.
+- A new durable revision sends another full `"type":"state"` message before its first
+  tick. Operational changes send a `"type":"ops"` message with `ops_revision`,
+  `guests`, `destinations`, and `recording`. Slow readers receive the latest
+  operational state even when they skip intermediate telemetry ticks.
 - Every `60 ms`, a `"type":"tick"` message sends `revision`, `sources`,
   `peak_audio_levels`, `health`, and `live` without resending `collection`.
   A decoded picture supplies the source's `width` and `height` even before a
   thumbnail is requested. Both `sources` and `collection.audio` in full
   snapshots reflect effective program routing, including Take and Cut.
 
-`health` reports `frame_time_us`, `gpu_copies`, `encoder_load` (encoded video
+`revision` advances for durable show edits. `ops_revision` advances independently
+for guest presence, destinations, and recording status. `health` reports `frame_time_us`, `gpu_copies`, `encoder_load` (encoded video
 frames per second), and optional `render_error`. Credentials and tokens are
 redacted from returned URLs and error strings.
 
@@ -246,7 +248,7 @@ object used by HTTP:
 {"type":"ack","id":"bad-1","ok":false,"error":{"code":"not_found","message":"the requested control target was not found"}}
 ```
 
-Commands include `patch_item`, `patch_audio`, `take`, `cut`, `off_air`,
+Commands include `patch_item`, `patch_audio` (with `name`), `take`, `cut`, `off_air`,
 `undo`, `redo`, `panic`, `create_scene`, `duplicate_scene`, `patch_scene`,
 `delete_scene`, `add_item`, `delete_item`, `put_source`, `delete_source`,
 `patch_show`, `play`, `stop`, and `go_live`. The state stream remains the
@@ -256,6 +258,6 @@ source of collection updates, so an acknowledgement never repeats the full
 Scene commands use `{ "id": 7 }`, with `cut` also accepting an omitted `id` to
 cut to blank. `patch_item`, `patch_audio`, and `patch_scene` add their `patch`
 object. `add_item` uses `{ "scene": 7, "item": { ... } }` or
-`{ "top": true, "item": { ... } }`. `put_source` uses `{ "name": "intro",
-"source": { ... }, "gesture": 9 }`, and `duplicate_scene` accepts `id`,
+`{ "top": true, "item": { ... } }`. `patch_audio`, `put_source`, `delete_source`, `play`, and `stop` use a `name`
+field. `put_source` uses `{ "name": "intro", "source": { ... }, "gesture": 9 }`, and `duplicate_scene` accepts `id`,
 optional `name`, `index`, and `gesture`.

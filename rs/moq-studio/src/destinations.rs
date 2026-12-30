@@ -6,7 +6,7 @@
 
 mod store;
 #[allow(unused_imports, reason = "the compatibility wrapper is used by the unit tests")]
-pub use store::{Change, Patch, Store, check_private, check_private_labeled, default_path};
+pub use store::{Change, DestinationError, Patch, Store, check_private, check_private_labeled, default_path};
 
 use std::collections::HashSet;
 

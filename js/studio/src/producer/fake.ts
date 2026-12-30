@@ -29,6 +29,7 @@ export function item(id: number, source: string, extra: Partial<Item> = {}): Ite
 export function state(collection: Partial<Collection> = {}): State {
 	return {
 		revision: 0,
+		ops_revision: 0,
 		collection: {
 			canvas: { width: 1920, height: 1080, framerate: 30 },
 			transition: { kind: "fade", duration: "300ms" },
@@ -83,7 +84,6 @@ export interface FakeOptions {
 interface RpcError {
 	code?: string;
 	message?: string;
-	field?: string;
 }
 
 const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200 });
@@ -99,6 +99,10 @@ export class Fake {
 	intercept: (call: Call) => Response | Promise<Response> | undefined = () => undefined;
 	/** Whether an RPC command should be followed by the state message. */
 	wsPush = true;
+	/** Override the operational revision carried by the next RPC acknowledgement. */
+	wsAckOpsRevision: number | undefined;
+	/** Override the durable revision carried by the next RPC acknowledgement. */
+	wsAckRevision: number | undefined;
 	/** Reject the next RPC command with this safe error, without applying it. */
 	wsError: RpcError | undefined;
 	readonly websocket: boolean;
@@ -117,6 +121,12 @@ export class Fake {
 	/** Tell every open socket, as the mixer does after each revision. */
 	push(): void {
 		const data = JSON.stringify({ type: "state", ...this.state });
+		for (const socket of this.sockets) socket.onmessage?.({ data } as MessageEvent);
+	}
+
+	pushOps(): void {
+		const { guests, destinations, recording, ops_revision } = this.state;
+		const data = JSON.stringify({ type: "ops", ops_revision, guests, destinations, recording });
 		for (const socket of this.sockets) socket.onmessage?.({ data } as MessageEvent);
 	}
 
@@ -212,7 +222,8 @@ export class Fake {
 				type: "ack",
 				id: request.id,
 				ok: true,
-				revision: this.state.revision,
+				revision: this.wsAckRevision ?? this.state.revision,
+				ops_revision: this.wsAckOpsRevision ?? this.state.ops_revision,
 				...(result ? { result } : {}),
 			}),
 		} as MessageEvent);
@@ -247,7 +258,7 @@ export class Fake {
 			case "delete_source":
 				return { method: "DELETE", path: `sources/${params.name}` };
 			case "patch_audio":
-				return { method: "PATCH", path: `audio/${params.id}`, body: params.patch as Record<string, unknown> };
+				return { method: "PATCH", path: `audio/${params.name}`, body: params.patch as Record<string, unknown> };
 			case "patch_show":
 				return { method: "PATCH", path: "show", body: params };
 			case "duplicate_scene":

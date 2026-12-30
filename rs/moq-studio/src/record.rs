@@ -30,6 +30,17 @@ pub struct Inputs {
 }
 
 /// Records the program into one file at a time.
+#[derive(Debug)]
+pub(crate) enum RecordingError {
+	AlreadyActive,
+}
+impl std::fmt::Display for RecordingError {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str("already recording")
+	}
+}
+impl std::error::Error for RecordingError {}
+
 pub struct Recorder {
 	program: moq_mux::Source,
 	video: bool,
@@ -109,10 +120,9 @@ impl Recorder {
 	pub fn start(&self) -> anyhow::Result<()> {
 		let mut session = self.session.lock().unwrap();
 		anyhow::ensure!(!self.closed.load(Ordering::Relaxed), "the studio is closing");
-		anyhow::ensure!(
-			session.as_ref().is_none_or(|session| *session.done.borrow()),
-			"already recording"
-		);
+		if session.as_ref().is_some_and(|session| !*session.done.borrow()) {
+			return Err(RecordingError::AlreadyActive.into());
+		}
 
 		let dir = self.dir.clone();
 		std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;

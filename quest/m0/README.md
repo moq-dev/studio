@@ -191,14 +191,14 @@ Refined 2026-12-30 with the maintainer (24-hour audit & `m0` pruning `/quest-pla
 
 - **Consolidate & prune `m0` backlog:** ✅ tighten `m0` around shipping a
   verified headless mixer without audit-quest sprawl — fold `#613`'s unaudited
-  API/WS fixes into `state-revision-and-ui-reactivity.md`, merge the
+  API/WS fixes into the state-revision work, merge the
   `routing.ts`/`JOIN_PAGE` pre-1.0 shim cleanup into
   `docs-and-license-notice-accuracy.md`, drop stale `#606` / `#14954`
   references, and keep `ci-shell-and-path-filter-fixes.md` and
   `ci-noop-gpu-render-gate-and-kio-guards.md` cleanly separated (rejected:
   keeping all 12 quests as-is in `m0`; merging the two CI quests into one `[L]`
   quest; dropping the cleanup).
-- **Pre-1.0 `#613` WS/API tightening (`state-revision-and-ui-reactivity.md`):**
+- **Pre-1.0 `#613` WS/API tightening (state-revision work):**
   ✅ break cleanly before 1.0 by deleting `#[serde(alias = ...)]` shims on
   brand-new WS command structs and the dead never-set `ApiErrorBody.field`,
   standardizing audio/source WS params on `name`, failing closed on invalid WS

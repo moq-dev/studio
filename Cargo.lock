@@ -2481,6 +2481,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "hang",
+ "http-body-util",
  "humantime",
  "humantime-serde",
  "hyper",

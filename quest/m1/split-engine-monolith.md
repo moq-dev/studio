@@ -37,5 +37,4 @@ Validation: `just ci` and `just render-sw` pass with zero behavioral diffs.
 
 ## Related
 
-- [state-revision-and-ui-reactivity](/quest/m0/state-revision-and-ui-reactivity.md) - decouples `OpsState` watch publishing inside `engine.rs` before the split
 - [single-submit-export-pipeline](/quest/m1/perf/single-submit-export-pipeline.md) - benefits from a modular render/export split in `m1`

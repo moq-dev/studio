@@ -201,12 +201,19 @@ async fn destinations_survive_restart_and_share_video_without_a_relay() {
 		.await;
 	redacted(&state);
 	let path = format!("/destinations/{}", state["destinations"][2]["id"].as_str().unwrap());
-	let live = socket
+	socket
 		.until("three live destinations", |v| {
 			redacted(v);
-			v["destinations"]
-				.as_array()
-				.is_some_and(|rows| rows.len() == 3 && rows.iter().all(|row| row["state"] == "live"))
+			v["type"] == "ops"
+				&& v["destinations"]
+					.as_array()
+					.is_some_and(|rows| rows.len() == 3 && rows.iter().all(|row| row["state"] == "live"))
+		})
+		.await;
+	let live = socket
+		.until("live telemetry", |v| {
+			redacted(v);
+			v["type"] == "tick" && v["live"] == "live"
 		})
 		.await;
 	assert_eq!(live["live"], "live");
@@ -269,18 +276,33 @@ async fn default_destination_policy_refuses_loopback_ingests() {
 	}
 	let mut socket = client.socket().await;
 	client.ok("POST", "/live/start", Value::Null).await;
-	let state = tokio::select! {
-		state = socket.until("both destinations refused by policy", |state| {
-			state["live"] == "off" && state["destinations"].as_array().is_some_and(|rows| rows.len() == 2 && rows.iter().all(|row|
-				row["state"] == "failed" && row["error"].as_str().is_some_and(|error| error.contains("--allow-private-destinations"))))
-		}) => state,
+	let (ops, tick) = tokio::select! {
+		messages = kio::clock::timeout(TIMEOUT, async {
+			let mut ops = None;
+			let mut tick = None;
+			loop {
+				let message = socket.next().await;
+				match message["type"].as_str() {
+					Some("ops") => ops = Some(message),
+					Some("tick") => tick = Some(message),
+					_ => {}
+				}
+				if let (Some(ops), Some(tick)) = (&ops, &tick)
+					&& tick["live"] == "off"
+					&& ops["destinations"].as_array().is_some_and(|rows| rows.len() == 2 && rows.iter().all(|row|
+						row["state"] == "failed" && row["error"].as_str().is_some_and(|error| error.contains("--allow-private-destinations"))))
+				{
+					break (ops.clone(), tick.clone());
+				}
+			}
+		}) => messages.unwrap_or_else(|_| panic!("no message with both destinations refused by policy")),
 		_ = rtmp.accept() => panic!("dialed a loopback RTMP listener"),
 		_ = whip.accept() => panic!("dialed a loopback WHIP listener"),
 	};
-	assert_eq!(state["destinations"].as_array().unwrap().len(), 2);
-	assert_eq!(state["live"], "off");
+	assert_eq!(ops["destinations"].as_array().unwrap().len(), 2);
+	assert_eq!(tick["live"], "off");
 	assert_eq!(engine.snapshot().canvas_opens, 0);
-	let first = state["destinations"][0]["id"].as_str().unwrap();
+	let first = ops["destinations"][0]["id"].as_str().unwrap();
 	let edited = client
 		.ok("PATCH", &format!("/destinations/{first}"), json!({"name":"edited"}))
 		.await;
@@ -351,9 +373,9 @@ async fn one_recording_and_one_encoder_across_go_live_and_end_stream() {
 	frames(&engine).await;
 	wait(&engine, |s| s.live == LiveState::Off).await;
 	client.ok("POST", "/recording/stop", Value::Null).await;
-	let end = wait(&engine, |s| s.show.recording.as_ref().unwrap().done).await;
+	let end = wait(&engine, |s| s.ops.recording.as_ref().unwrap().done).await;
 	assert_eq!(end.canvas_opens, 1);
-	let [file] = end.show.recording.as_ref().unwrap().files.as_slice() else {
+	let [file] = end.ops.recording.as_ref().unwrap().files.as_slice() else {
 		panic!("unexpected split")
 	};
 	assert_eq!(file.finished, Some(crate::record::Finished::Saved));
@@ -379,12 +401,12 @@ async fn canvas_changes_roll_the_recording_and_shutdown_flushes_it() {
 	frames(&engine).await;
 	for (count, change) in [(2, json!({"width":384,"height":216})), (3, json!({"framerate":24}))] {
 		client.ok("PATCH", "/show", change).await;
-		wait(&engine, |s| s.show.recording.as_ref().unwrap().files.len() == count).await;
+		wait(&engine, |s| s.ops.recording.as_ref().unwrap().files.len() == count).await;
 		frames(&engine).await;
 	}
 	engine.shutdown().await.unwrap();
 	let state = engine.snapshot();
-	let session = state.show.recording.as_ref().unwrap();
+	let session = state.ops.recording.as_ref().unwrap();
 	assert!(session.done);
 	assert_eq!(session.files.len(), 3);
 	for (index, file) in session.files.iter().enumerate() {
@@ -453,7 +475,7 @@ async fn an_unfunded_canvas_still_records_full_resolution() {
 	frames(&engine).await;
 	engine.shutdown().await.unwrap();
 	let state = engine.snapshot();
-	let [file] = state.show.recording.as_ref().unwrap().files.as_slice() else {
+	let [file] = state.ops.recording.as_ref().unwrap().files.as_slice() else {
 		panic!("unexpected segment")
 	};
 	assert_eq!(state.canvas_opens, 1);
@@ -475,7 +497,7 @@ async fn destination_changes_commit_only_after_a_private_save() {
 	let failed = client.send("POST", "/destinations", entry.clone()).await;
 	assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
 	redacted(&json_body(failed).await);
-	assert!(engine.snapshot().show.destinations.is_empty());
+	assert!(engine.snapshot().ops.destinations.is_empty());
 	std::fs::create_dir(&private).unwrap();
 	let state = client.ok("POST", "/destinations", entry).await;
 	let before = state["destinations"].clone();
@@ -499,7 +521,7 @@ async fn destination_changes_commit_only_after_a_private_save() {
 	let refused = client.send("DELETE", &path, Value::Null).await;
 	assert!(!refused.status().is_success());
 	assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), "# operator edit");
-	assert_eq!(engine.snapshot().show.destinations.len(), 1);
+	assert_eq!(engine.snapshot().ops.destinations.len(), 1);
 	engine.shutdown().await.unwrap();
 	let empty = crate::destinations::Store::load(sidecar).unwrap();
 	assert_eq!(empty.settings().count(), 0);

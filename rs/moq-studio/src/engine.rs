@@ -147,6 +147,14 @@ pub struct ShowState {
 	pub off_air_scene: Option<SceneId>,
 	pub undo: Option<String>,
 	pub redo: Option<String>,
+}
+
+/// Operational status is published independently from the durable show
+/// revision. Guest presence, destinations, and recording transitions do not
+/// change the compare-and-set revision for show edits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpsState {
+	pub ops_revision: u64,
 	pub guests: guests::Roster,
 	pub destinations: Vec<DestinationStatus>,
 	pub recording: Option<record::Status>,
@@ -157,6 +165,7 @@ pub struct ShowState {
 #[derive(Debug)]
 pub struct TelemetrySnapshot {
 	pub show: Arc<ShowState>,
+	pub ops: Arc<OpsState>,
 	pub sources: BTreeMap<String, SourceSnapshot>,
 	pub peak_audio_levels: BTreeMap<String, f32>,
 	pub live: LiveState,
@@ -183,14 +192,20 @@ fn initial_show(collection: Collection) -> ShowState {
 		off_air_scene: None,
 		undo: None,
 		redo: None,
+	}
+}
+fn initial_ops() -> OpsState {
+	OpsState {
+		ops_revision: 0,
 		guests: Default::default(),
 		destinations: Vec::new(),
 		recording: None,
 	}
 }
-fn initial_telemetry(show: Arc<ShowState>) -> TelemetrySnapshot {
+fn initial_telemetry(show: Arc<ShowState>, ops: Arc<OpsState>) -> TelemetrySnapshot {
 	TelemetrySnapshot {
 		show,
+		ops,
 		#[cfg(test)]
 		canvas_opens: 0,
 		#[cfg(test)]
@@ -251,7 +266,6 @@ pub enum ExtensionCommand {
 pub enum CommandResult {
 	Snapshot(Arc<TelemetrySnapshot>),
 	Label(Option<String>, Arc<TelemetrySnapshot>),
-	Message(String, Arc<TelemetrySnapshot>),
 	Invite(crate::guests::Invite, Arc<TelemetrySnapshot>),
 	PreviewFrame {
 		size: moq_video::Size,
@@ -327,6 +341,7 @@ pub struct Relay {
 pub struct Engine {
 	commands: mpsc::Sender<Envelope>,
 	show: watch::Receiver<Arc<ShowState>>,
+	ops: watch::Receiver<Arc<OpsState>>,
 	telemetry: watch::Receiver<Arc<TelemetrySnapshot>>,
 	stopped: watch::Receiver<bool>,
 	program: moq_net::origin::Consumer,
@@ -372,7 +387,9 @@ impl Engine {
 		let capacity = launch.command_capacity.max(1);
 		let initial = Arc::new(initial_show(Collection::new()));
 		let (show_published, show) = watch::channel(initial.clone());
-		let (telemetry_published, telemetry) = watch::channel(Arc::new(initial_telemetry(initial)));
+		let initial_ops = Arc::new(initial_ops());
+		let (ops_published, ops) = watch::channel(initial_ops.clone());
+		let (telemetry_published, telemetry) = watch::channel(Arc::new(initial_telemetry(initial, initial_ops)));
 		let (commands, receiver) = mpsc::channel(capacity);
 		let (stopped, stopped_rx) = watch::channel(false);
 		let stop_flag = Arc::new(AtomicBool::new(false));
@@ -394,8 +411,11 @@ impl Engine {
 				runtime.block_on(async move {
 					let actor = match Program::new(
 						launch,
-						show_published,
-						telemetry_published,
+						Publishers {
+							show: show_published,
+							ops: ops_published,
+							telemetry: telemetry_published,
+						},
 						stopped.clone(),
 						actor_stop,
 						io,
@@ -420,6 +440,7 @@ impl Engine {
 		Ok(Self {
 			commands,
 			show,
+			ops,
 			telemetry,
 			stopped: stopped_rx,
 			program,
@@ -447,6 +468,11 @@ impl Engine {
 	}
 	pub fn subscribe_show(&self) -> watch::Receiver<Arc<ShowState>> {
 		let mut rx = self.show.clone();
+		rx.mark_unchanged();
+		rx
+	}
+	pub fn subscribe_ops(&self) -> watch::Receiver<Arc<OpsState>> {
+		let mut rx = self.ops.clone();
 		rx.mark_unchanged();
 		rx
 	}
@@ -537,10 +563,9 @@ impl Engine {
 
 fn result_snapshot(result: CommandResult) -> anyhow::Result<Arc<TelemetrySnapshot>> {
 	match result {
-		CommandResult::Snapshot(snapshot)
-		| CommandResult::Label(_, snapshot)
-		| CommandResult::Message(_, snapshot)
-		| CommandResult::Invite(_, snapshot) => Ok(snapshot),
+		CommandResult::Snapshot(snapshot) | CommandResult::Label(_, snapshot) | CommandResult::Invite(_, snapshot) => {
+			Ok(snapshot)
+		}
 		CommandResult::PreviewFrame { .. } | CommandResult::Thumbnail(_) => {
 			anyhow::bail!("the program returned a preview frame")
 		}
@@ -1247,6 +1272,12 @@ struct LiveHandles {
 	ending: Option<tokio::task::JoinHandle<()>>,
 }
 
+struct Publishers {
+	show: watch::Sender<Arc<ShowState>>,
+	ops: watch::Sender<Arc<OpsState>>,
+	telemetry: watch::Sender<Arc<TelemetrySnapshot>>,
+}
+
 struct Program {
 	live_controller: live::LiveController,
 	doc: ShowDoc,
@@ -1254,6 +1285,7 @@ struct Program {
 	handles: LiveHandles,
 	guests: Option<guests::Guests>,
 	show_published: watch::Sender<Arc<ShowState>>,
+	ops_published: watch::Sender<Arc<OpsState>>,
 	telemetry_published: watch::Sender<Arc<TelemetrySnapshot>>,
 	stopped: watch::Sender<bool>,
 	stop_flag: Arc<AtomicBool>,
@@ -1370,8 +1402,11 @@ impl Program {
 
 	fn new(
 		launch: Launch,
-		show_published: watch::Sender<Arc<ShowState>>,
-		telemetry_published: watch::Sender<Arc<TelemetrySnapshot>>,
+		Publishers {
+			show: show_published,
+			ops: ops_published,
+			telemetry: telemetry_published,
+		}: Publishers,
 		stopped: watch::Sender<bool>,
 		stop_flag: Arc<AtomicBool>,
 		io: tokio::runtime::Handle,
@@ -1578,6 +1613,7 @@ impl Program {
 			},
 			guests,
 			show_published,
+			ops_published,
 			telemetry_published,
 			stopped,
 			stop_flag,
@@ -1756,7 +1792,7 @@ impl Program {
 			return Ok(CommandResult::Snapshot(self.snapshot()));
 		}
 		self.transition(live::Input::GoLive);
-		self.publish();
+		self.publish_ops();
 		Ok(CommandResult::Snapshot(self.snapshot()))
 	}
 
@@ -1847,14 +1883,14 @@ impl Program {
 				self.handles.ending.take();
 				drop(finished);
 				self.transition(live::Input::Ended);
-				self.changed();
+				self.publish_ops();
 				if self.pending_go_live {
 					self.pending_go_live = false;
 					if let Err(error) = self.start_live() {
 						tracing::error!(%error, "queued Go Live failed after End Stream");
 					}
 				}
-				self.publish();
+				self.publish_ops();
 			}
 			ProgramEvent::SavedDestinations {
 				result,
@@ -1865,7 +1901,7 @@ impl Program {
 				let _ = reply.send(result.map(|store| {
 					self.handles.outputs.replace_store(store, affected);
 					self.transition(live::Input::DestinationsEdited);
-					self.changed();
+					self.publish();
 					CommandResult::Snapshot(self.snapshot())
 				}));
 			}
@@ -2149,7 +2185,7 @@ impl Program {
 			}
 			let _ = events.send(ProgramEvent::Ended { finished: video });
 		}));
-		self.publish();
+		self.publish_ops();
 		Ok(CommandResult::Snapshot(self.snapshot()))
 	}
 
@@ -2370,11 +2406,11 @@ impl Program {
 				anyhow::ensure!(self.handles.audio.opus.available(), "program audio unavailable");
 				self.handles.recorder.start()?;
 				self.transition(live::Input::StartRecording);
-				self.changed();
+				self.publish_ops();
 			}
 			Command::Extension(ExtensionCommand::StopRecording) => {
 				self.transition(live::Input::StopRecording);
-				self.changed();
+				self.publish_ops();
 			}
 			Command::Shutdown => {
 				self.pending_go_live = false;
@@ -2391,8 +2427,10 @@ impl Program {
 	}
 
 	fn media(&mut self, name: &str, play: bool) -> anyhow::Result<()> {
-		if !matches!(self.doc.collection.sources().get(name), Some(Source::Media { .. })) {
-			return Err(edit::Rejected::NotMediaSource.into());
+		match self.doc.collection.sources().get(name) {
+			None => return Err(edit::Rejected::Missing.into()),
+			Some(Source::Media { .. }) => {}
+			Some(_) => return Err(edit::Rejected::NotMediaSource.into()),
 		}
 		let feed = self
 			.render
@@ -2404,7 +2442,7 @@ impl Program {
 		} else {
 			feed.stop()?;
 		}
-		self.changed();
+		self.publish_ops();
 		Ok(())
 	}
 
@@ -2456,7 +2494,7 @@ impl Program {
 		let resized = next.canvas() != self.doc.collection.canvas();
 		anyhow::ensure!(
 			!resized || self.live_controller.can_resize(),
-			"end the stream before changing the canvas"
+			edit::Rejected::StreamActive
 		);
 		if resized {
 			self.render.compositor.fit(&next)?;
@@ -2694,6 +2732,14 @@ impl Program {
 	}
 
 	fn publish(&mut self) {
+		self.publish_with_ops(false);
+	}
+
+	fn publish_ops(&mut self) {
+		self.publish_with_ops(true);
+	}
+
+	fn publish_with_ops(&mut self, force_ops: bool) {
 		let guests = self
 			.guests
 			.as_ref()
@@ -2705,15 +2751,24 @@ impl Program {
 			.or_else(|| self.live_controller.render_error().map(str::to_owned));
 		let destinations = self.handles.outputs.snapshot();
 		let recording = self.handles.recorder.status();
-		let previous = self.show_published.borrow().clone();
-		// Asynchronous room, ingest and recording transitions also advance the show.
-		if previous.revision == self.doc.revision
-			&& (guests != previous.guests || destinations != previous.destinations || recording != previous.recording)
-		{
-			self.doc.revision = self.doc.revision.wrapping_add(1);
-		}
-		let changed = previous.revision != self.doc.revision;
-		let show = if changed {
+		let previous_show = self.show_published.borrow().clone();
+		let previous_ops = self.ops_published.borrow().clone();
+		let ops_changed = force_ops
+			|| guests != previous_ops.guests
+			|| destinations != previous_ops.destinations
+			|| recording != previous_ops.recording;
+		let ops = if ops_changed {
+			Arc::new(OpsState {
+				ops_revision: previous_ops.ops_revision.wrapping_add(1),
+				guests: guests.clone(),
+				destinations: destinations.clone(),
+				recording: recording.clone(),
+			})
+		} else {
+			previous_ops
+		};
+		let durable_changed = previous_show.revision != self.doc.revision;
+		let show = if durable_changed {
 			let label = |position| {
 				self.doc
 					.history
@@ -2728,12 +2783,9 @@ impl Program {
 				off_air_scene: self.render.compositor.off_air(),
 				undo: self.doc.history.position().checked_sub(1).and_then(label),
 				redo: label(self.doc.history.position()),
-				guests,
-				destinations,
-				recording,
 			})
 		} else {
-			previous
+			previous_show
 		};
 
 		let mut sources = BTreeMap::new();
@@ -2754,12 +2806,12 @@ impl Program {
 				},
 			);
 		}
-		// Publish the paired sample first. A show notification always has a
-		// matching (or newer) sample available, even if a slow client skips revisions.
-		// Release the audio watch before a slow telemetry reader can block publication.
+		// Publish telemetry before notifying the operational and show watches. This
+		// keeps a WebSocket that wakes on either watch from observing an older sample.
 		let audio_pts = *self.handles.audio.pts.borrow();
 		self.telemetry_published.send_replace(Arc::new(TelemetrySnapshot {
 			show: show.clone(),
+			ops: ops.clone(),
 			sources,
 			peak_audio_levels: self.render.peak_audio_levels.clone(),
 			live: self.live_controller.state(),
@@ -2777,8 +2829,11 @@ impl Program {
 			#[cfg(test)]
 			peak_window_start: self.render.peak_window_start,
 		}));
-		if changed {
-			self.show_published.send_replace(show);
+		if ops_changed {
+			self.ops_published.send_replace(ops);
+		}
+		if durable_changed {
+			self.show_published.send_replace(show.clone());
 		}
 	}
 }

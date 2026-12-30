@@ -859,7 +859,7 @@ impl SceneId {
 
 	/// One no scene has had yet.
 	pub fn fresh() -> Self {
-		static NEXT: AtomicU64 = AtomicU64::new(0);
+		static NEXT: AtomicU64 = AtomicU64::new(1);
 		Self(NEXT.fetch_add(1, Ordering::Relaxed))
 	}
 }
@@ -1017,7 +1017,7 @@ impl Id {
 
 	/// One no item has had yet.
 	pub fn fresh() -> Self {
-		static NEXT: AtomicU64 = AtomicU64::new(0);
+		static NEXT: AtomicU64 = AtomicU64::new(1);
 		Self(NEXT.fetch_add(1, Ordering::Relaxed))
 	}
 }

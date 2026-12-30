@@ -131,6 +131,43 @@ test("a rejected WebSocket command is not retried over HTTP", async () => {
 	expect(fake.calls.filter(({ method, path }) => method === "PATCH" && path === "items/10")).toEqual([]);
 });
 
+test("put_source carries its edit gesture over WebSocket", async () => {
+	const fake = new Fake(undefined, { websocket: true });
+	const mixer = await connect(fake);
+	await mixer.putSource("clip", { kind: "media", path: "clip.mp4" }, 41);
+	expect(fake.rpc.at(-1)).toMatchObject({
+		op: "put_source",
+		params: {
+			name: "clip",
+			source: { kind: "media", path: "clip.mp4" },
+			gesture: 41,
+		},
+	});
+});
+
+test("a WebSocket acknowledgement waits for its operational revision", async () => {
+	const fake = new Fake(undefined, { websocket: true });
+	const mixer = await connect(fake);
+	fake.wsPush = false;
+	fake.wsAckOpsRevision = 1;
+	const edit = mixer.patchItem(10, { visible: false });
+	let settled = false;
+	void edit.then(
+		() => {
+			settled = true;
+		},
+		() => {
+			settled = true;
+		},
+	);
+	fake.push();
+	await new Promise<void>((resolve) => setTimeout(resolve, 0));
+	expect(settled).toBe(false);
+	fake.state = { ...fake.state, ops_revision: 1 };
+	fake.pushOps();
+	await edit;
+});
+
 test("undo waits for the drag before it, and separate drags stay separate", async () => {
 	const fake = new Fake();
 	const mixer = await connect(fake);
