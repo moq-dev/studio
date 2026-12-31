@@ -1,12 +1,12 @@
-# [S] Sync guest return audio to ProgramClock, fix Slot generation race, and test live AAC retry
+# [S] Sync guest return audio to ProgramClock, fix Slot generation race, and recover off-air audio
 
 ## Goal
 
 Fix the verified `Slot::write` generation overwrite race in `engine/audio.rs`,
 align guest return-feed audio (`mix.rs` / `feed.rs`) with `ProgramClock` /
 `moq_mux::Clock` (moving Opus encoding off Tokio I/O workers with demand gating
-and reusable buffers), allow off-air preview audio recovery, and close `#639`
-with a live-destination AAC failure/retry test plus targeted clock-drift tests.
+and reusable buffers), and allow off-air preview audio recovery, with targeted
+clock-drift tests.
 
 Non-goals: `LiveController` video/relay shutdown refactoring (handled in
 [live-lifecycle-and-shutdown-hardening](/quest/m0/live-lifecycle-and-shutdown-hardening.md)),
@@ -18,13 +18,14 @@ in [scene-and-engine-klaw-proptest-proofs](/quest/m1/scene-and-engine-klaw-propt
 ## Plan
 
 Decided 2026-12-31 (`Orchestrator:` bug-hunt `/quest-plan`): keep all audio
-pipeline fixes and `#639` in one focused `[S]` quest touching `engine/audio.rs`,
+pipeline fixes in one focused `[S]` quest touching `engine/audio.rs`,
 `mix.rs`, `feed.rs`, `engine/guests.rs` (for passing `ProgramClock` to `Feeds`,
 a minor seam shared with `api-guests-security-and-lifecycle`), and
 `engine/program.rs` (if off-air audio recovery needs a program-side reopen
 trigger, shared with `live-lifecycle-and-shutdown-hardening`) (rejected:
-merging into the larger lifecycle quest; leaving `#639` as a separate
-standalone test-only quest).
+merging into the larger lifecycle quest). The live AAC destination
+failure/retry test landed separately in
+[#647](https://github.com/moq-dev/studio/pull/647); keep it passing.
 
 ### Verified defects to fix
 
@@ -59,11 +60,6 @@ standalone test-only quest).
 
 ### Verification
 
-- **Close `#639`**: add a deterministic `kio::clock::Manual` integration test
-  failing AAC mid-stream on a live AAC destination through `Outputs` /
-  `Program`, asserting status reads `failed`, retrying it, and asserting audio
-  resumes (verifying the test fails if `Track::error()` reporting or
-  `retry_aac` is removed).
 - **Generation-race regression test (`engine/audio/test.rs`)**: fail a
   superseded `gen = 1` producer concurrently with `Track::set(Ok(gen_2))` and
   assert `available()` stays `true` with `error() == None`.
@@ -73,10 +69,6 @@ standalone test-only quest).
   frames while undemanded.
 
 Validation: `just ci` and `just render-sw` pass cleanly.
-
-## Closes
-
-- [#639](https://github.com/moq-dev/studio/issues/639)
 
 ## Related
 

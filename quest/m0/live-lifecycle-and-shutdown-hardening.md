@@ -117,7 +117,7 @@ Validation: `just ci` and `just render-sw` pass cleanly.
 
 ## Related
 
-- [Sync guest return audio to ProgramClock, fix Slot generation race, and test live AAC retry](/quest/m0/audio-pipeline-sync-and-isolation.md) - sibling engine quest for audio encoding and clock sync
+- [Sync guest return audio to ProgramClock, fix Slot generation race, and recover off-air audio](/quest/m0/audio-pipeline-sync-and-isolation.md) - sibling engine quest for audio encoding and clock sync
 - [Fix autosave CAS external-deletion bug, shutdown clobber, and MediaRoot exclusions](/quest/m0/autosave-cas-and-persistence-safety.md) - sibling persistence quest
 - [Add klaw state-machine models and proptest suites for moq-scene and engine](/quest/m1/scene-and-engine-klaw-proptest-proofs.md) - `m1` `klaw` models for `Outputs` and `record::Listing` plus `Sharing`/`ladder`/`recording_name`/`edit` `proptest` suites
 - [Single-submit fused compositor, downscale, and simulcast export pipeline](/quest/m1/perf/single-submit-export-pipeline.md) - downstream GPU export batching
