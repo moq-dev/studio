@@ -111,7 +111,7 @@ splitting `api.rs` and `guests.rs` into separate quests despite shared
   publish failure, `500` error mapping, and `undo`/`redo`/`panic` param
   validation.
 
-Validation: `just ci` and `just render-sw` pass cleanly.
+Validation: `just ci` passes cleanly (including `render-sw` on Linux).
 
 ## Related
 

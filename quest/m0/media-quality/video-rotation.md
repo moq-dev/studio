@@ -53,7 +53,7 @@ Implementation steps (once upstream `## Waiting` clears):
      mid-stream `Source::Broadcast` catalog rotation updates.
    - Update docs to remove any sideways-video caveat.
 
-Validation: `just ci` and `just render-sw` pass.
+Validation: `just ci` passes (including `render-sw` on Linux).
 
 ## Waiting
 

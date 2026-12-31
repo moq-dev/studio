@@ -71,7 +71,7 @@ fixes (rejected: bundling heavy new `klaw` and `proptest` suites into `m0`).
   `ladder::sizes`/`target`, `recording_name::stem`, and `engine/edit.rs`
   `Mutation::draft`.
 
-Validation: `just ci` and `just render-sw` pass cleanly.
+Validation: `just ci` passes cleanly (including `render-sw` on Linux).
 
 ## Related
 

@@ -113,7 +113,7 @@ model directly alongside the `LiveController` fix, and defer brand-new
   destination encoder dropping `push.destination`, and simultaneous `program`
   + `off_air` export ring saturation.
 
-Validation: `just ci` and `just render-sw` pass cleanly.
+Validation: `just ci` passes cleanly (including `render-sw` on Linux).
 
 ## Related
 

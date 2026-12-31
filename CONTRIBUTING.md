@@ -27,9 +27,9 @@ quests follows `quest guide` instead of these sections. Every other PR includes:
 - **Problem**: why this PR is needed.
 - **Approach**: how the change solves it.
 - **Impact**: a bullet for every user-visible change (flags, API, web controls,
-  scene file format, outputs). Breaking changes state how to migrate and mark
-  the PR title with `!` (`feat(studio)!: ...`). Update `README.md` and `doc/`
-  in the same PR when user-facing behavior changes.
+  scene file format, outputs). Breaking changes mark the PR title with `!`
+  (`feat(studio)!: ...`). Update `README.md` and `doc/` in the same PR when
+  user-facing behavior changes.
 - **Alternatives**: other approaches considered.
 - **Follow-ups**: issues encountered or quests created.
 
@@ -53,15 +53,10 @@ reads. Use a manual clock or paused Tokio for time-dependent tests, and call
 `kio::clock::host_time()` for real sockets. The software Vulkan suite checks
 lock ordering while the devices and encoders run in real time.
 
-The mixer performance harness exercises the production compositor and export
-path for 1, 4, and 12 video sources. Run it with
-`cargo bench --locked -p moq-studio --features moq-studio/mixer-bench,moq-studio/openh264 --bench mixer`,
-or use `swole bench -- --features moq-studio/mixer-bench,moq-studio/openh264 --bench mixer`
-for release-style timing. On Lavapipe, select the pinned ICD with
-`VK_DRIVER_FILES="$MESA_LVP_ICD"`. Compare frame-time p50/p95/p99, GPU copies,
-scene/studio/exporter/readback submit counts, total submits, and encoder load across
-the same source count. Hardware GPU measurements are separate from software
-Vulkan measurements.
+For the mixer performance benchmark (1, 4, and 12 video sources), commands,
+Lavapipe ICD selection, and metrics, see
+[rs/moq-studio/README.md](rs/moq-studio/README.md#mixer-performance-benchmark).
+Hardware GPU measurements are separate from software Vulkan measurements.
 
 Changes under `js/studio` are built and deployed to GitHub Pages by the
 [Join page workflow](.github/workflows/join.yml) from `main`.

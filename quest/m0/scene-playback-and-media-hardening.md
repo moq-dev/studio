@@ -84,7 +84,7 @@ new `klaw` models into `m0`).
   - short ASCII `'G'` files rejected by `media::container`, silent media
     `Strip` cleanup, and non-adjacent `Change::Item` merge rejection.
 
-Validation: `just ci` and `just render-sw` pass cleanly.
+Validation: `just ci` passes cleanly (including `render-sw` on Linux).
 
 ## Related
 

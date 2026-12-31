@@ -68,7 +68,7 @@ failure/retry test landed separately in
   return audio stays aligned with `.program` video timestamps and encodes zero
   frames while undemanded.
 
-Validation: `just ci` and `just render-sw` pass cleanly.
+Validation: `just ci` passes cleanly (including `render-sw` on Linux).
 
 ## Related
 

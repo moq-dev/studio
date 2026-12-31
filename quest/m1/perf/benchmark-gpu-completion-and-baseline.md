@@ -9,9 +9,9 @@ submission (`cpu_submit_ns`) separately from GPU queue completion
 measurement method (`sync-wait`, plus optional `timestamp-query` where
 supported without editing `moq/`). Discard warm-up ticks before sampling, fix
 tail percentile indexing to nearest-rank, report `p50`/`p95`/`max` (keeping
-Lavapipe sample counts bounded), keep `rs/moq-studio/README.md` and
-`CONTRIBUTING.md` in lockstep, and record the first hardware GPU baseline
-(RTX 3070 Ti or RX 9070 host) in `quest/m1/perf/README.md` before
+Lavapipe sample counts bounded), keep `rs/moq-studio/README.md` in lockstep,
+and record the first hardware GPU baseline (RTX 3070 Ti or RX 9070 host) in
+`quest/m1/perf/README.md` before
 [single-submit-export-pipeline](/quest/m1/perf/single-submit-export-pipeline.md)
 runs.
 
@@ -121,7 +121,7 @@ Implementation steps:
      `wgpu::DeviceType::Cpu` (Lavapipe), where 12 sources take ~1 s/tick: keep
      Lavapipe bounded (e.g. 30 measured ticks on `DeviceType::Cpu`, higher or
      configurable sample count on hardware GPUs).
-4. **Add unit tests that run in `just ci` and update docs in lockstep (`rs/moq-studio/src/benchmark.rs`, `rs/moq-studio/src/main.rs`, `rs/moq-studio/src/lib.rs`, `rs/moq-studio/README.md:33-50`, `CONTRIBUTING.md:57-65`)**:
+4. **Add unit tests that run in `just ci` and update docs in lockstep (`rs/moq-studio/src/benchmark.rs`, `rs/moq-studio/src/main.rs`, `rs/moq-studio/src/lib.rs`, `rs/moq-studio/README.md:33-50`)**:
    - Note that `rs/moq-studio/src/lib.rs:3` is gated by
      `#![cfg(feature = "mixer-bench")]` and `just test-rust` (`justfile:99`)
      runs nextest without `moq-studio/mixer-bench` (it only runs `cargo check`
@@ -134,8 +134,7 @@ Implementation steps:
      duplicate lib build) as well as `lib.rs` / `benchmark.rs` — or wire an
      explicit `justfile` test step running `benchmark::` lib tests with
      `--features moq-studio/mixer-bench`.
-   - Update `rs/moq-studio/README.md` (`:33-50`) and `CONTRIBUTING.md`
-     (`:57-65`) in the same PR to match the split `cpu_submit_ns` /
+   - Update `rs/moq-studio/README.md` (`:33-50`) in the same PR to match the split `cpu_submit_ns` /
      `gpu_complete_ns` metrics, `p50`/`p95`/`max` tail reporting, adapter/route/
      method tags, hardware codec feature flags (`nvidia` default on NVIDIA,
      `moq-studio/vulkan-video` on AMD for `Route::Gpu` — note `vaapi` and
@@ -158,7 +157,7 @@ Implementation steps:
      `gpu_complete_ns` `p50`/`p95`/`max`, `gpu_copies`, per-stage and total
      submits, `encoder_load`) in `quest/m1/perf/README.md`.
 
-Validation: `just ci` and `just render-sw` pass (including new benchmark math
+Validation: `just ci` passes (including `render-sw` on Linux, new benchmark math
 unit tests and doc contract tests), Lavapipe benchmark runs stay bounded and
 emit tagged metrics, and a recorded hardware GPU baseline lands in
 `quest/m1/perf/README.md`.

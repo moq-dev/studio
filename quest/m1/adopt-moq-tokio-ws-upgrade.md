@@ -44,7 +44,7 @@ Implementation steps (once `## Waiting` clears):
      `rs/moq-studio/Cargo.toml` if nothing else in `moq-studio` uses them
      directly.
 
-Validation: `just ci` and `just render-sw` pass, including all `/api/v1/moq`
+Validation: `just ci` passes (including `render-sw` on Linux), including all `/api/v1/moq`
 authentication, query-string rejection, subprotocol, and playback tests.
 
 ## Waiting

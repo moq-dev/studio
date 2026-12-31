@@ -41,7 +41,7 @@ Implementation steps:
      `Compositor::render`, asserting the composed SDR canvas matches expected
      SDR white and BT.709 red rather than milky gray (~0.51 code value).
 
-Validation: `just ci` and `just render-sw` pass.
+Validation: `just ci` passes (including `render-sw` on Linux).
 
 ## Waiting
 

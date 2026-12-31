@@ -239,6 +239,30 @@ Refined 2026-12-31 with the maintainer (24-hour PR audit `/quest-plan`):
   filing upstream without a Studio follow-up quest; keeping the ~80-line
   upgrade helpers local to `moq-studio`).
 
+Refined 2026-12-31 with the maintainer (`AGENTS.md` / context audit `/quest-plan`):
+
+- **Trim root `AGENTS.md`, minimize nested prose, and prefer mechanical guards:**
+  ✅ cut root `AGENTS.md` to core boundaries and lasting rules (dropping the
+  redundant separate `just render-sw` mandate, `Follow moq/rs/AGENTS.md`,
+  duplicate `klaw`/`proptest` rules, and temporary/stateful parentheticals
+  while keeping the Quest flake-bump footer verbatim), add a minimal
+  `rs/AGENTS.md` for only the two non-mechanizable Rust rules (dropping
+  `js/studio/AGENTS.md` entirely once its contract rule moves to a CI guard),
+  tighten `REVIEW.md` against hollow media/GPU tests and CPU-only GPU timings,
+  dedupe `CONTRIBUTING.md` benchmark docs, and update stale `just render-sw`
+  lines in open quests inline (rejected: keeping guardable rules as prose in
+  `AGENTS.md` / `rs/AGENTS.md` / `js/studio/AGENTS.md`; leaving
+  `AGENTS.md`/`REVIEW.md` unchanged; dropping `"and bump the flake input"`).
+- **Separate mechanical guard and `swole` flake quests:** ✅ plan
+  [mechanical-context-and-contract-guards](/quest/m0/mechanical-context-and-contract-guards.md)
+  (feature-matrix `--tests`, crate-boundary/no-system-lib default guard,
+  production `#[cfg(test)]` timer ban, and dynamic `contract.ts` WS-command
+  completeness) and
+  [expose-pinned-swole-in-flake](/quest/m0/expose-pinned-swole-in-flake.md)
+  (`legacyPackages.${system}.swole` without expanding `devShells.default`)
+  (rejected: bundling Nix/CI edits into the context PR; deferring the context
+  edits into a quest).
+
 ## Related
 
 - [OBS native codecs](https://github.com/moq-dev/obs/blob/main/quest/m1/obs-moq-video/README.md) - native desktop capture path for creators on OBS

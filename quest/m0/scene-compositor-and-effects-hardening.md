@@ -104,7 +104,7 @@ intact; deferring multi-target `prepared_cache` eviction to `m1`).
     zero-submit test, `nested_targets` survival across non-thumbnail ticks, and
     `Scaler::encode_into` bounds + unsubmitted-encoder cache tests.
 
-Validation: `just ci` and `just render-sw` pass cleanly.
+Validation: `just ci` passes cleanly (including `render-sw` on Linux).
 
 ## Related
 
