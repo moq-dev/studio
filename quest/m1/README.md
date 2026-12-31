@@ -11,12 +11,16 @@ multi-guest shows end-to-end.
 
 `m1` holds:
 
-- GPU export pipeline optimization in `moq-studio` (`perf/`; direct planar
-  compositing in `moq-scene` is complete).
-- Heavy verification suites (`browser-smoke-deploy-gate.md`) remain split out
-  of `m0` on 2026-12-30 so `m0` ships cleanly without blocking on 5-way
-  `Required` chains or Nix Chromium infrastructure. The klaw and proptest
-  suite landed in PR #634.
+- GPU export pipeline optimization and 10+ source frame-time/copy/submit
+  benchmarking in `moq-studio` (`perf/`; direct planar compositing in
+  `moq-scene` is complete).
+- Heavy verification suites (`browser-smoke-deploy-gate.md` and
+  `browser-moq-preview-smoke.md`) remain split out of `m0` so `m0` ships
+  cleanly without blocking on Nix Chromium infrastructure. The klaw and
+  proptest suite landed in PR #634.
+- Upstream transport cleanup (`adopt-moq-tokio-ws-upgrade.md`, waiting on
+  [moq-dev/moq#15068](https://github.com/moq-dev/moq/issues/15068)) to replace
+  `moq-studio/src/api.rs`'s hand-rolled HTTP/1.1 WebSocket-to-MoQ upgrade glue.
 
 Desktop-only `m1` work (Apple signing renewal, macOS virtual camera bring-up,
 and zero-copy virtual camera sinks) was retired on 2026-12-27 with the

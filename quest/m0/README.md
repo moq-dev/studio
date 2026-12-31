@@ -22,11 +22,9 @@ compositing, failover relays, multi-bus `AudioScene` DAG routing, per-source
 ISO tracks, and multi-tenant multi-show processes. Native desktop capture
 belongs in `moq-dev/obs` and `moq-cli`.
 
-This README's own work, once every child has merged: an end-to-end test in
-`rs/moq-studio` that starts a headless `moq-studio` instance against a local
-`moq-relay`, drives scene and audio edits over its HTTP/WS control API,
-connects a simulated room guest, goes live to MoQ + a local `moq-rtmp`
-listener + local fMP4 recording, and verifies all outputs receive clean A/V.
+End-to-end verification of the headless show loop is tracked directly as
+[headless-show-e2e](/quest/m0/headless-show-e2e.md) so it can land immediately
+without blocking behind `media-quality/`'s upstream `moq-dev/moq` waits.
 
 ## Plan
 
@@ -219,6 +217,32 @@ Refined 2026-12-30 with the maintainer (24-hour audit & `m0` pruning `/quest-pla
   merge conflicts. The split is complete in PR #628 (rejected: gating `m0` on
   all `#618` heavy verification and splitting `engine.rs` concurrently with
   `m0` engine fixes).
+
+Refined 2026-12-31 with the maintainer (24-hour PR audit `/quest-plan`):
+
+- **Audit follow-up scope (targeted fixes & real verification, no pure file-split churn):**
+  ✅ plan four targeted quests from the audit —
+  [headless-show-e2e](/quest/m0/headless-show-e2e.md),
+  [audio-encode-thread-and-cleanup](/quest/m0/audio-encode-thread-and-cleanup.md),
+  [browser-moq-preview-smoke](/quest/m1/browser-moq-preview-smoke.md), and
+  [mixer-perf-harness](/quest/m1/perf/mixer-perf-harness.md) — and skip
+  standalone monolith file-split refactors for `engine/program.rs` / `api.rs`
+  (rejected: planning only the two `m0` quests; adding a standalone ownership
+  split of `engine/program.rs` and `api.rs`; brainstorming first; dropping).
+- **`m0` E2E sequencing vs `media-quality/`:** ✅ extract the full
+  headless-show E2E test into its own ready `m0` quest
+  ([headless-show-e2e](/quest/m0/headless-show-e2e.md)) while keeping
+  `media-quality/` (`video-rotation.md`, `pin-hdr-tonemapping.md`) in `m0`
+  (rejected: moving `media-quality/` to `m1`; keeping the E2E test stranded on
+  `m0/README.md` behind upstream waits).
+- **Upstream `moq-tokio` WebSocket upgrade helper:** ✅ file
+  [moq-dev/moq#15068](https://github.com/moq-dev/moq/issues/15068) to expose
+  HTTP/1.1 WebSocket-to-MoQ upgrade and ALPN subprotocol negotiation in
+  `moq-tokio` and track adoption in
+  [adopt-moq-tokio-ws-upgrade](/quest/m1/adopt-moq-tokio-ws-upgrade.md) to
+  delete `rs/moq-studio/src/api.rs:275-357` once upstream lands (rejected:
+  filing upstream without a Studio follow-up quest; keeping the ~80-line
+  upgrade helpers local to `moq-studio`).
 
 ## Related
 
