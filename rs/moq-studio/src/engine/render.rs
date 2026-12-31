@@ -350,7 +350,11 @@ impl RenderLoop {
 				moq_video::render::readback::Readback::new(&self.gpu.device, &self.gpu.queue, size)?,
 			),
 		};
-		Ok(readback.copy(texture)?)
+		let pending = readback.copy(texture)?;
+		if pending.is_some() {
+			self.export.metrics.readback_submits.fetch_add(1, Ordering::Relaxed);
+		}
+		Ok(pending)
 	}
 
 	pub(super) fn update_peaks(&mut self) {

@@ -34,6 +34,34 @@ mod scale;
 pub mod source;
 mod text;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Counts GPU queue submissions made by scene objects.
+#[derive(Clone, Default)]
+pub struct SubmissionCounter(Arc<AtomicU64>);
+
+impl SubmissionCounter {
+	/// Create a counter whose value starts at zero.
+	pub fn new() -> Self {
+		Self::default()
+	}
+
+	/// Return the number of submissions since the last reset.
+	pub fn get(&self) -> u64 {
+		self.0.load(Ordering::Relaxed)
+	}
+
+	/// Clear the count for the next tick.
+	pub fn reset(&self) {
+		self.0.store(0, Ordering::Relaxed);
+	}
+
+	pub(crate) fn record(&self) {
+		self.0.fetch_add(1, Ordering::Relaxed);
+	}
+}
+
 #[cfg(test)]
 mod property;
 

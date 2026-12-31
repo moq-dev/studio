@@ -102,7 +102,7 @@ test-rust *args:
     #!/usr/bin/env bash
     set -euo pipefail
     export {{ clippy }} {{ kio_guards }}
-    cargo check --locked --workspace --benches --features {{ features }}
+    cargo check --locked --workspace --benches --features {{ features }},moq-studio/mixer-bench
     cargo nextest run --locked --workspace --features {{ features }} "$@"
     (($#)) || just _check-ignored-tests
 

@@ -53,6 +53,16 @@ reads. Use a manual clock or paused Tokio for time-dependent tests, and call
 `kio::clock::host_time()` for real sockets. The software Vulkan suite checks
 lock ordering while the devices and encoders run in real time.
 
+The mixer performance harness exercises the production compositor and export
+path for 1, 4, and 12 video sources. Run it with
+`cargo bench --locked -p moq-studio --features moq-studio/mixer-bench,moq-studio/openh264 --bench mixer`,
+or use `swole bench -- --features moq-studio/mixer-bench,moq-studio/openh264 --bench mixer`
+for release-style timing. On Lavapipe, select the pinned ICD with
+`VK_DRIVER_FILES="$MESA_LVP_ICD"`. Compare frame-time p50/p95/p99, GPU copies,
+scene/studio/exporter/readback submit counts, total submits, and encoder load across
+the same source count. Hardware GPU measurements are separate from software
+Vulkan measurements.
+
 Changes under `js/studio` are built and deployed to GitHub Pages by the
 [Join page workflow](.github/workflows/join.yml) from `main`.
 

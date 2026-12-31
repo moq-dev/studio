@@ -15,6 +15,9 @@ categories = ["multimedia", "multimedia::video"]
 
 [features]
 default = ["nvidia"]
+# The production mixer benchmark is an opt-in library target so normal binary
+# builds do not compile a second copy of the studio module tree.
+mixer-bench = ["dep:swole"]
 # NVIDIA hardware codecs (NVENC + NVDEC) on Linux, as in moq-cli.
 nvidia = ["moq-video/nvidia"]
 # AMD Vulkan Video hardware encoding of external images on Linux.
@@ -63,8 +66,10 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 url = { workspace = true }
 usage-rs = { workspace = true }
 wgpu = { workspace = true }
+swole = { workspace = true, optional = true }
 
 [dev-dependencies]
+swole = { workspace = true }
 klaw = { workspace = true }
 moq-rtmp = { workspace = true }
 moq-webrtc = { workspace = true, features = ["server"] }
@@ -78,8 +83,6 @@ moq-auth = { workspace = true, features = ["serve"] }
 moq-relay = { workspace = true, features = ["test-support"] }
 # The allocator test helper tags a local reader with its serving relay.
 moq-net = { workspace = true, features = ["_fuzz"] }
-# Times finding the encoder a destination shares.
-swole = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "test-util"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }
 tower = { version = "0.5", features = ["util"] }
@@ -88,6 +91,11 @@ wgpu = { workspace = true, features = ["noop"] }
 [[bench]]
 name = "sharing"
 harness = false
+
+[[bench]]
+name = "mixer"
+harness = false
+required-features = ["mixer-bench"]
 
 [lints]
 workspace = true

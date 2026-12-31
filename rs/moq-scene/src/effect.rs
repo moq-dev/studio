@@ -21,6 +21,7 @@ use std::sync::{Arc, Weak};
 
 use moq_video::render::{Conversion, Imported, Keepalive, Layout};
 
+use crate::SubmissionCounter;
 use crate::collection::{Canvas, Crop, Filter, FilterKind, Rect, Rgba, Shape};
 use crate::compositor::FORMAT;
 
@@ -784,6 +785,7 @@ pub(crate) struct Effects {
 	/// benchmarks.
 	#[cfg(test)]
 	pub(crate) ran: (usize, usize),
+	submissions: Option<SubmissionCounter>,
 }
 
 impl Effects {
@@ -793,7 +795,16 @@ impl Effects {
 	}
 
 	/// Effects drawn on `device`.
+	#[cfg(test)]
 	pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+		Self::with_submission_counter(device, queue, None)
+	}
+
+	pub fn with_submission_counter(
+		device: &wgpu::Device,
+		queue: &wgpu::Queue,
+		submissions: Option<SubmissionCounter>,
+	) -> Self {
 		let plane = |binding| wgpu::BindGroupLayoutEntry {
 			binding,
 			visibility: wgpu::ShaderStages::FRAGMENT,
@@ -891,6 +902,7 @@ impl Effects {
 			pool: Vec::new(),
 			#[cfg(test)]
 			ran: (0, 0),
+			submissions,
 		}
 	}
 
@@ -1017,6 +1029,9 @@ impl Effects {
 			}
 		}
 		let submission = self.queue.submit([encoder.finish()]);
+		if let Some(counter) = &self.submissions {
+			counter.record();
+		}
 		// Keep unused scratch textures through ordinary source cadence gaps.
 		self.pool.retain_mut(|raster| {
 			if raster.used || Arc::strong_count(&raster.lease) > 1 {

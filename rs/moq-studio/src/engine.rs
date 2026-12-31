@@ -26,7 +26,7 @@ use crate::{autosave, destinations, record};
 
 mod audio;
 mod canvas;
-mod export;
+pub(crate) mod export;
 mod live;
 mod outputs;
 mod program;

@@ -3,7 +3,7 @@
 
 use moq_video::Size;
 
-use crate::{Error, FORMAT};
+use crate::{Error, FORMAT, SubmissionCounter};
 
 // GLES (including WebGL) lacks DownlevelFlags::VIEW_FORMATS. A Device exposes
 // its backend, while only the Adapter exposes the downlevel flags.
@@ -290,12 +290,19 @@ pub struct Scaler {
 	/// Revisions only invalidate the draw, so keep this GPU object while the
 	/// source texture remains the same.
 	bind: Option<(wgpu::Texture, wgpu::BindGroup)>,
+	submissions: Option<SubmissionCounter>,
 }
 
 impl Scaler {
 	/// Scale [`FORMAT`] textures to `size`.
 	pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, size: Size) -> Result<Self, Error> {
-		Self::with_pipeline(device, queue, size, std::sync::Arc::new(ScalePipeline::new(device)))
+		Self::with_pipeline_and_counter(
+			device,
+			queue,
+			size,
+			std::sync::Arc::new(ScalePipeline::new(device)),
+			None,
+		)
 	}
 
 	/// Construct a scaler using a pipeline compiled for this device.
@@ -304,6 +311,17 @@ impl Scaler {
 		queue: &wgpu::Queue,
 		size: Size,
 		pipeline: std::sync::Arc<ScalePipeline>,
+	) -> Result<Self, Error> {
+		Self::with_pipeline_and_counter(device, queue, size, pipeline, None)
+	}
+
+	/// Construct a scaler that records each standalone submission in `counter`.
+	pub fn with_pipeline_and_counter(
+		device: &wgpu::Device,
+		queue: &wgpu::Queue,
+		size: Size,
+		pipeline: std::sync::Arc<ScalePipeline>,
+		submissions: Option<SubmissionCounter>,
 	) -> Result<Self, Error> {
 		let size = extent(device, size)?;
 		let view_formats = view_formats(device);
@@ -329,6 +347,7 @@ impl Scaler {
 			view,
 			last: None,
 			bind: None,
+			submissions,
 		})
 	}
 
@@ -359,6 +378,9 @@ impl Scaler {
 		});
 		self.encode_into(&mut encoder, source, rect);
 		self.queue.submit([encoder.finish()]);
+		if let Some(counter) = &self.submissions {
+			counter.record();
+		}
 		&self.output
 	}
 

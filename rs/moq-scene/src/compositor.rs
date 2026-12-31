@@ -7,12 +7,12 @@ use std::time::Duration;
 use kio::clock::Instant;
 use moq_video::render::{Importer, Upload};
 
-use crate::Error;
 use crate::collection::{
 	Canvas, Collection, Crop, Direction, Filter, Id, Item, LayerId, Rect, SceneId, Source, Transition,
 };
 use crate::effect::{self, Effects, Frame, Picture, Prepared};
 use crate::source::{self, Sources};
+use crate::{Error, SubmissionCounter};
 
 /// The format of every canvas texture: gamma-encoded RGBA, what
 /// `moq_video::render` produces and what its exporter hands an encoder.
@@ -87,6 +87,8 @@ pub struct Compositor {
 	prepared: HashMap<PreparedKey, effect::Cached>,
 	/// Full-canvas targets used only while a preview or transition is active.
 	transient: Vec<Target>,
+	/// Optional per-tick submission accounting for performance harnesses.
+	submissions: Option<SubmissionCounter>,
 }
 
 /// One picture the show goes out in, as of the last render: its program, its
@@ -287,9 +289,20 @@ impl Compositor {
 	/// Fails if the canvas is invalid or the device cannot hold a texture that
 	/// large.
 	pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, canvas: Canvas) -> Result<Self, Error> {
+		Self::with_submission_counter(device, queue, canvas, None)
+	}
+
+	/// Construct a compositor that records each scene queue submission in
+	/// `counter`.
+	pub fn with_submission_counter(
+		device: &wgpu::Device,
+		queue: &wgpu::Queue,
+		canvas: Canvas,
+		counter: Option<SubmissionCounter>,
+	) -> Result<Self, Error> {
 		fits(device, canvas)?;
 
-		let effects = Effects::new(device, queue);
+		let effects = Effects::with_submission_counter(device, queue, counter.clone());
 		Ok(Self {
 			view: View::new(device, &effects, canvas),
 			off_air: None,
@@ -310,12 +323,18 @@ impl Compositor {
 			last_visual_version: None,
 			prepared: HashMap::new(),
 			transient: Vec::new(),
+			submissions: counter,
 		})
 	}
 
 	/// The program's canvas.
 	pub fn canvas(&self) -> Canvas {
 		self.view.program.canvas
+	}
+
+	/// The number of scene queue submissions since construction.
+	pub fn submission_count(&self) -> u64 {
+		self.submissions.as_ref().map_or(0, SubmissionCounter::get)
 	}
 
 	/// Draw `collection` on its canvas from the next

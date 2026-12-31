@@ -29,3 +29,22 @@ cargo run --locked -p moq-studio -- --scene show.toml --web-dir js/studio/dist
 - [Guests and mix-minus](../../doc/guests.md)
 - [Egress and recording](../../doc/egress-and-recording.md)
 - [Deployment](../../doc/deployment.md)
+
+## Mixer performance benchmark
+
+Run the production compositor and export workload for 1, 4, and 12 planar
+video sources with `cargo bench --locked -p moq-studio --features
+moq-studio/mixer-bench,moq-studio/openh264 --bench mixer`. The
+benchmark uses the hardware adapter selected by `wgpu`. To force the software
+Vulkan path used by CI, set the Lavapipe ICD first.
+
+```sh
+VK_DRIVER_FILES="$MESA_LVP_ICD" LP_NUM_THREADS=2 \
+  cargo bench --locked -p moq-studio --features moq-studio/mixer-bench,moq-studio/openh264 --bench mixer
+```
+
+Each case reports frame-time p50, p95, and p99 in nanoseconds, full-frame GPU
+copies, scene/studio/exporter/readback `queue.submit()` counts, their total, and encoded
+frames per second as `encoder_load`. Compare the same case before and after a
+render-pipeline change. Hardware GPU measurements must be recorded separately
+from Lavapipe measurements.

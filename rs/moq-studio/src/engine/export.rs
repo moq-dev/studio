@@ -5,7 +5,8 @@ use super::*;
 use moq_scene::FrameTexture;
 use moq_video::Size;
 use std::collections::HashMap;
-use std::sync::Weak;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 #[cfg(test)]
 mod test;
@@ -13,33 +14,54 @@ mod test;
 // Room for one worker's queue, its in-progress frame, and another snapshot
 // so one stalled output alone cannot exhaust the ring.
 pub(super) const QUEUED: usize = 3;
-pub(super) const SLOTS: usize = QUEUED + 2;
+pub(crate) const SLOTS: usize = QUEUED + 2;
 
 #[derive(Default)]
-pub(super) struct Pool {
+pub(crate) struct Pool {
 	slots: Vec<Arc<FrameTexture>>,
 	current: Option<usize>,
 	off_air: Option<usize>,
 	pub scalers: Scalers,
+	pub(crate) metrics: Arc<ExportMetrics>,
+}
+
+/// GPU submissions made by the studio export call sites.
+#[derive(Default)]
+pub(crate) struct ExportMetrics {
+	pub(crate) studio_submits: AtomicU64,
+	pub(crate) exporter_submits: AtomicU64,
+	pub(crate) readback_submits: AtomicU64,
+}
+
+impl ExportMetrics {
+	#[allow(dead_code, reason = "used by the mixer benchmark library target")]
+	pub(crate) fn snapshot(&self) -> (u64, u64, u64) {
+		(
+			self.studio_submits.load(Ordering::Relaxed),
+			self.exporter_submits.load(Ordering::Relaxed),
+			self.readback_submits.load(Ordering::Relaxed),
+		)
+	}
 }
 
 /// One tick's lazy fan-out. Workers that start on this tick can participate
 /// immediately, and an idle tick doesn't even allocate the ring.
-pub(super) struct Tick<'a> {
-	pub pool: &'a mut Pool,
-	pub gpu: &'a Gpu,
-	pub compositor: &'a Compositor,
-	pub copies: &'a mut u64,
-	pub timestamp: moq_net::Timestamp,
-	pub current: Option<Frame>,
-	pub off_air: Option<Frame>,
-	pub capacity: usize,
+pub(crate) struct Tick<'a> {
+	pub(crate) pool: &'a mut Pool,
+	pub(crate) gpu: &'a Gpu,
+	pub(crate) compositor: &'a Compositor,
+	pub(crate) copies: &'a mut u64,
+	pub(crate) timestamp: moq_net::Timestamp,
+	pub(crate) current: Option<Frame>,
+	pub(crate) off_air: Option<Frame>,
+	pub(crate) capacity: usize,
 }
 
 #[derive(Clone)]
-pub(super) struct Frame {
+pub(crate) struct Frame {
 	source: Arc<FrameTexture>,
 	slot: usize,
+	metrics: Arc<ExportMetrics>,
 }
 
 fn reusable_slot<T>(slots: &[Arc<T>], next: usize) -> Option<usize> {
@@ -125,6 +147,7 @@ impl Tick<'_> {
 					.expect("only the actor holds a reusable slot")
 					.copy_from(&mut encoder, source)?;
 				self.gpu.queue.submit([encoder.finish()]);
+				pool.metrics.studio_submits.fetch_add(1, Ordering::Relaxed);
 				*self.copies = self.copies.saturating_add(1);
 				slot
 			}
@@ -136,6 +159,7 @@ impl Tick<'_> {
 		let frame = Frame {
 			source: pool.slots[slot].clone(),
 			slot,
+			metrics: pool.metrics.clone(),
 		};
 		*current = Some(frame.clone());
 		Ok(Some(frame))
@@ -165,9 +189,10 @@ impl Pool {
 /// Only open rungs keep scaled textures alive. Openers run on separate
 /// threads, and consult this registry once per rung.
 #[derive(Clone)]
-pub(super) struct Scalers {
+pub(crate) struct Scalers {
 	scales: Arc<Mutex<HashMap<Size, Weak<Scale>>>>,
 	pipeline: Arc<Mutex<Option<Arc<moq_scene::ScalePipeline>>>>,
+	submissions: Option<moq_scene::SubmissionCounter>,
 }
 
 impl Default for Scalers {
@@ -175,11 +200,20 @@ impl Default for Scalers {
 		Self {
 			scales: Arc::new(Mutex::new(HashMap::new())),
 			pipeline: Arc::new(Mutex::new(None)),
+			submissions: None,
 		}
 	}
 }
 
 impl Scalers {
+	#[allow(dead_code, reason = "used by the mixer benchmark library target")]
+	pub(crate) fn with_submission_counter(counter: moq_scene::SubmissionCounter) -> Self {
+		Self {
+			submissions: Some(counter),
+			..Self::default()
+		}
+	}
+
 	pub fn shrink(&self, slots: usize) {
 		let mut sizes = self.scales.lock().unwrap();
 		sizes.retain(|_, scale| {
@@ -210,6 +244,7 @@ impl Scalers {
 			size,
 			pipeline,
 			slots: Mutex::new(Vec::new()),
+			submissions: self.submissions.clone(),
 		});
 		*entry = Arc::downgrade(&scale);
 		Some(scale)
@@ -218,11 +253,12 @@ impl Scalers {
 
 /// Each slot always samples the same snapshot texture, keeping its source
 /// binding warm. The frame lease protects the scaled result too.
-pub(super) struct Scale {
+pub(crate) struct Scale {
 	gpu: Gpu,
 	size: Size,
 	pipeline: Arc<moq_scene::ScalePipeline>,
 	slots: Mutex<Vec<Option<Arc<Mutex<moq_scene::Scaler>>>>>,
+	submissions: Option<moq_scene::SubmissionCounter>,
 }
 
 impl Frame {
@@ -234,7 +270,11 @@ impl Frame {
 	) -> Result<Option<moq_video::render::export::Pending>, moq_scene::Error> {
 		let source = self.source.frame();
 		let Some(scale) = scale else {
-			return Ok(exporter.copy(source.texture(), timestamp)?);
+			let pending = exporter.copy(source.texture(), timestamp)?;
+			if pending.is_some() {
+				self.metrics.exporter_submits.fetch_add(1, Ordering::Relaxed);
+			}
+			return Ok(pending);
 		};
 		// Keep the scaler locked through Exporter::copy. Queue submissions are
 		// ordered, and releasing it earlier would let another worker overwrite
@@ -246,16 +286,21 @@ impl Frame {
 		let scaler = match &mut slots[self.slot] {
 			Some(scaler) => scaler.clone(),
 			slot => slot
-				.insert(Arc::new(Mutex::new(moq_scene::Scaler::with_pipeline(
+				.insert(Arc::new(Mutex::new(moq_scene::Scaler::with_pipeline_and_counter(
 					&scale.gpu.device,
 					&scale.gpu.queue,
 					scale.size,
 					scale.pipeline.clone(),
+					scale.submissions.clone(),
 				)?)))
 				.clone(),
 		};
 		drop(slots);
 		let mut scaler = scaler.lock().unwrap();
-		Ok(exporter.copy(scaler.scale(source), timestamp)?)
+		let pending = exporter.copy(scaler.scale(source), timestamp)?;
+		if pending.is_some() {
+			self.metrics.exporter_submits.fetch_add(1, Ordering::Relaxed);
+		}
+		Ok(pending)
 	}
 }
