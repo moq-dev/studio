@@ -202,22 +202,6 @@ impl VideoOutput {
 			let _ = complete.recv();
 		}
 	}
-
-	/// Release the actor immediately when an off-air viewer leaves. The worker
-	/// still drains its bounded queue and finishes its producers on a joiner
-	/// thread, so a control command never waits for codec teardown.
-	pub(super) fn stop_background(&mut self) {
-		self.frames.take();
-		let Some(thread) = self.thread.take() else { return };
-		std::thread::Builder::new()
-			.name("program-video-stop".into())
-			.spawn(move || {
-				if thread.join().is_err() {
-					tracing::error!("program video worker panicked while stopping");
-				}
-			})
-			.expect("cannot start program video stop thread");
-	}
 }
 
 impl Drop for VideoOutput {

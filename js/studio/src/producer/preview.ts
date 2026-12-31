@@ -1,8 +1,7 @@
 /**
- * The picture on the stage. The program plays over MoQ where the mixer offers
- * a private preview and this browser can play it. JPEGs from the mixer cover
- * everything else: until the first MoQ frame paints, whenever it stops, and
- * while a scene is open off air, which only the mixer can show.
+ * The picture on the stage. The program and off-air preview play over MoQ from
+ * the mixer’s private `/api/v1/moq` broadcasts. JPEGs cover the brief periods
+ * before the first MoQ frame paints or while playback is unavailable.
  *
  * @module
  */

@@ -223,7 +223,6 @@ Refined 2026-12-31 with the maintainer (24-hour PR audit `/quest-plan`):
 - **Audit follow-up scope (targeted fixes & real verification, no pure file-split churn):**
   ✅ plan four targeted quests from the audit —
   [headless-show-e2e](/quest/m0/headless-show-e2e.md),
-  [audio-encode-thread-and-cleanup](/quest/m0/audio-encode-thread-and-cleanup.md),
   [browser-moq-preview-smoke](/quest/m1/browser-moq-preview-smoke.md), and
   [mixer-perf-harness](/quest/m1/perf/mixer-perf-harness.md) — and skip
   standalone monolith file-split refactors for `engine/program.rs` / `api.rs`

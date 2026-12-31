@@ -42,11 +42,11 @@ async fn main() -> anyhow::Result<()> {
 	let destinations = args.destinations.unwrap_or_else(|| {
 		destinations::default_path(args.scene.as_deref().unwrap_or(std::path::Path::new("show.toml")))
 	});
-	destinations::check_private_labeled(&destinations, config.web_dir.as_deref(), "--destinations")?;
+	destinations::check_private(&destinations, config.web_dir.as_deref(), "--destinations")?;
 	if let Some(tls_key) = &config.tls_key {
-		destinations::check_private_labeled(tls_key, config.web_dir.as_deref(), "--tls-key")?;
+		destinations::check_private(tls_key, config.web_dir.as_deref(), "--tls-key")?;
 	}
-	destinations::check_private_labeled(&args.recordings, config.web_dir.as_deref(), "--recordings")?;
+	destinations::check_private(&args.recordings, config.web_dir.as_deref(), "--recordings")?;
 	moq_tokio::crypto::install_default();
 	args.guests
 		.prepare(args.relay.as_ref(), args.scene.as_deref(), config.web_dir.as_deref())?;

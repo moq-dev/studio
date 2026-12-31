@@ -170,7 +170,7 @@ impl Config {
 			.transpose()
 			.context("opening --web-dir")?;
 		if let Some(key) = &self.room_key {
-			crate::destinations::check_private_labeled(key, web.as_deref(), "--room-key")?;
+			crate::destinations::check_private(key, web.as_deref(), "--room-key")?;
 			return Ok(());
 		}
 		let mut dir = scene
@@ -188,7 +188,7 @@ impl Config {
 			builder.mode(0o700);
 		}
 		if let Some(web) = web {
-			crate::destinations::check_private_labeled(&dir, Some(&web), "room state")?;
+			crate::destinations::check_private(&dir, Some(&web), "room state")?;
 		}
 		builder.create(&dir)?;
 		let path = dir.join("room.jwk");

@@ -155,14 +155,25 @@ fn credentials_stay_out_of_the_web_folder() {
 	let dir = tempfile::tempdir().unwrap();
 	let web = dir.path().join("dist");
 	std::fs::create_dir_all(web.join("shows")).unwrap();
-	let check = |path: &str| check_private(&dir.path().join(path), Some(&web)).is_ok();
+	let check = |path: &str| check_private(&dir.path().join(path), Some(&web), "--destinations").is_ok();
 	assert!(check("show.destinations.toml"));
 	assert!(check("dist/../show.destinations.toml"));
 	assert!(!check("dist/show.destinations.toml"));
 	assert!(!check("dist/shows/show.destinations.toml"));
 	assert!(!check("dist"));
-	assert!(check_private(&web.join("show.destinations.toml"), None).is_ok());
-	assert!(check_private(Path::new("show.destinations.toml"), Some(&web)).is_ok());
+	assert!(check_private(&web.join("show.destinations.toml"), None, "--destinations").is_ok());
+	assert!(check_private(Path::new("show.destinations.toml"), Some(&web), "--destinations").is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_parent_symlink_into_the_web_folder_is_refused() {
+	let dir = tempfile::tempdir().unwrap();
+	let web = dir.path().join("dist");
+	std::fs::create_dir_all(&web).unwrap();
+	let link = dir.path().join("link");
+	std::os::unix::fs::symlink(web.join("missing"), &link).unwrap();
+	assert!(check_private(&link.join("secrets.toml"), Some(&web), "--room-key").is_err());
 }
 
 #[cfg(unix)]
@@ -173,5 +184,5 @@ fn symlinked_credentials_into_the_web_folder_are_refused() {
 	std::fs::create_dir_all(&web).unwrap();
 	let link = dir.path().join("show.destinations.toml");
 	std::os::unix::fs::symlink(web.join("credentials.toml"), &link).unwrap();
-	assert!(check_private(&link, Some(&web)).is_err());
+	assert!(check_private(&link, Some(&web), "--destinations").is_err());
 }

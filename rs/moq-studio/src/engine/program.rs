@@ -3,6 +3,16 @@
 use super::render::encode_preview;
 use super::*;
 
+fn retire_video(stops: &mut tokio::task::JoinSet<Vec<moq_video::encode::Finished>>, video: VideoOutput) {
+	stops.spawn_blocking(move || {
+		let mut video = video;
+		video.stop()
+	});
+}
+
+#[cfg(test)]
+mod test;
+
 pub(super) enum ProgramEvent {
 	AudioFailed(String),
 	SavedDestinations {
@@ -664,6 +674,7 @@ impl Program {
 		// The video worker has drained its queued frames, so close the catalogs
 		// before waiting for the recorder to finish consuming them.
 		self.finish_audio();
+		self.handles.audio.stop();
 		let (_, _, _, audio) = tokio::join!(
 			self.handles.recorder.done(),
 			self.handles.outputs.drained(),
@@ -694,13 +705,13 @@ impl Program {
 		self.guests.take();
 		self.render.sources.stop();
 		self.render.source_tasks.abort_all();
-		self.handles.audio.task.abort();
+		self.handles.audio.stop_ticks();
 		// Drain the final frames before finishing the catalog that describes them.
 		self.handles.off_air_video_generation = self.handles.off_air_video_generation.wrapping_add(1);
 		self.handles.off_air_video_opening = false;
 		self.handles.off_air_video_failed = false;
-		if let Some(mut video) = self.handles.off_air_video.take() {
-			let _ = video.stop();
+		if let Some(video) = self.handles.off_air_video.take() {
+			retire_video(&mut self.handles.video_stops, video);
 		}
 		self.doc.flush_autosave();
 		self.doc.autosave.take();
@@ -862,7 +873,7 @@ impl Program {
 				match result {
 					Ok(video) => {
 						if self.live_controller.shutting_down() {
-							drop(video);
+							retire_video(&mut self.handles.video_stops, video);
 						} else {
 							self.handles.video = Some(video);
 							self.transition(live::Input::VideoOpened);
@@ -887,18 +898,18 @@ impl Program {
 							tracing::warn!(%error, "off-air video encoder unavailable");
 						}
 					}
-				} else if let Ok(mut video) = result {
-					video.stop_background();
+				} else if let Ok(video) = result {
+					retire_video(&mut self.handles.video_stops, video);
 				}
 				self.publish();
 			}
-			ProgramEvent::VideoReady {
-				result: Ok(mut video), ..
-			} => video.stop_background(),
+			ProgramEvent::VideoReady { result: Ok(video), .. } => {
+				retire_video(&mut self.handles.video_stops, video);
+			}
 			ProgramEvent::VideoReady { result: Err(_), .. } => {}
-			ProgramEvent::OffAirVideoReady {
-				result: Ok(mut video), ..
-			} => video.stop_background(),
+			ProgramEvent::OffAirVideoReady { result: Ok(video), .. } => {
+				retire_video(&mut self.handles.video_stops, video);
+			}
 			ProgramEvent::OffAirVideoReady { result: Err(_), .. } => {}
 			ProgramEvent::RelayReady { generation, result } if generation == self.handles.relay_generation => {
 				self.handles.relay_dial = None;
@@ -1204,8 +1215,8 @@ impl Program {
 	}
 
 	pub(super) fn stop_video(&mut self) {
-		if let Some(mut video) = self.handles.video.take() {
-			self.handles.video_stops.spawn_blocking(move || video.stop());
+		if let Some(video) = self.handles.video.take() {
+			retire_video(&mut self.handles.video_stops, video);
 		}
 		self.render.health.encoder_load = 0;
 	}
@@ -1220,8 +1231,8 @@ impl Program {
 		self.handles.off_air_video_generation = self.handles.off_air_video_generation.wrapping_add(1);
 		self.handles.off_air_video_opening = false;
 		self.handles.off_air_video_failed = false;
-		if let Some(mut video) = self.handles.off_air_video.take() {
-			video.stop_background();
+		if let Some(video) = self.handles.off_air_video.take() {
+			retire_video(&mut self.handles.video_stops, video);
 		}
 	}
 
@@ -1542,11 +1553,12 @@ impl Program {
 	}
 
 	pub(super) fn finish_audio(&mut self) {
-		if let Some(audio) = self.handles.audio.off_air.take() {
-			let _ = audio.finish();
+		let (off_air, opus) = self.handles.audio.finish();
+		if let Some(Err(err)) = off_air {
+			tracing::error!(%err, "off-air audio encoder did not finish cleanly");
 		}
-		if let Some(audio) = self.handles.audio.opus.take() {
-			match audio.finish() {
+		if let Some(result) = opus {
+			match result {
 				Ok(finished) => self.handles.audio_finished = Some(finished),
 				Err(err) => tracing::error!(%err, "program audio encoder did not finish cleanly"),
 			}

@@ -234,7 +234,7 @@ impl MediaRoot {
 	}
 }
 
-pub(crate) fn canonicalize_missing(path: &Path) -> PathBuf {
+pub fn canonicalize_missing(path: &Path) -> PathBuf {
 	let mut current = path.to_path_buf();
 	let mut missing = Vec::new();
 	let mut links = 0;

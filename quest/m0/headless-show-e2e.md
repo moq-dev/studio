@@ -56,6 +56,4 @@ Implementation steps:
 Validation: `just ci` and `just render-sw` pass cleanly, including three
 consecutive runs of the new E2E test without flakes.
 
-## Related
 
-- [audio-encode-thread-and-cleanup](/quest/m0/audio-encode-thread-and-cleanup.md) - moves audio encoding off Tokio I/O workers for reliable room/program mixing under load

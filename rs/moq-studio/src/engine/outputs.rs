@@ -434,8 +434,8 @@ impl Live {
 				.any(|saved| saved.on && saved.audio == AudioCodec::Aac && retry.ids.contains(saved.id.as_str())));
 		let needs_aac = store.settings().any(|saved| saved.on && saved.audio == AudioCodec::Aac);
 		if !needs_aac {
-			if let Some(aac) = self.aac.take() {
-				let _ = aac.finish();
+			if !self.aac.is_empty() {
+				let _ = self.aac.finish();
 			}
 		} else if self.aac.is_empty() || retry_aac {
 			self.aac
