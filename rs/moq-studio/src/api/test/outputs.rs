@@ -39,7 +39,7 @@ async fn receive(publish: moq_rtmp::Publish, mut import: moq_rtmp::Importer) {
 	}
 }
 
-async fn rtmp(origin: origin::Producer, key: &'static str, path: &'static str) -> String {
+pub(super) async fn rtmp(origin: origin::Producer, key: &'static str, path: &'static str) -> String {
 	let mut server = moq_rtmp::Server::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
 	let url = format!("rtmp://{}/live", server.local_addr().unwrap());
 	let import = importer(&origin, path);
@@ -65,9 +65,30 @@ async fn whip(origin: origin::Producer) -> String {
 }
 
 async fn decode(broadcast: &broadcast::Consumer, media: &hang::Catalog, codec: &str) -> moq_audio::decode::Consumer {
+	decode_with_options(broadcast, media, codec, Default::default()).await
+}
+
+async fn decode_f32(
+	broadcast: &broadcast::Consumer,
+	media: &hang::Catalog,
+	codec: &str,
+) -> moq_audio::decode::Consumer {
+	let mut options = moq_audio::decode::Options::new();
+	options.output.format = moq_audio::Format::F32;
+	options.start = moq_audio::decode::Start::Oldest;
+	options.delay.max = None;
+	decode_with_options(broadcast, media, codec, options).await
+}
+
+async fn decode_with_options(
+	broadcast: &broadcast::Consumer,
+	media: &hang::Catalog,
+	codec: &str,
+	options: moq_audio::decode::Options,
+) -> moq_audio::decode::Consumer {
 	let [(track, config)] = media.audio.renditions.iter().collect::<Vec<_>>().try_into().unwrap();
 	assert_eq!(config.codec.to_string(), codec);
-	let mut audio = moq_audio::decode::Consumer::new(broadcast, config, track, Default::default())
+	let mut audio = moq_audio::decode::Consumer::new(broadcast, config, track, options)
 		.await
 		.unwrap();
 	let [(track, config)] = media.video.renditions.iter().collect::<Vec<_>>().try_into().unwrap();
@@ -86,6 +107,20 @@ async fn decode(broadcast: &broadcast::Consumer, media: &hang::Catalog, codec: &
 	}
 	pcm(&mut audio).await;
 	audio
+}
+
+/// Open the only video rendition for a test that inspects its pictures.
+/// The shared [`decode`] helper deliberately leaves video pixels unchecked for
+/// tests whose fixture is an intentionally blank canvas.
+async fn pictures(broadcast: &broadcast::Consumer, media: &hang::Catalog) -> moq_video::decode::Consumer {
+	let [(track, config)] = media.video.renditions.iter().collect::<Vec<_>>().try_into().unwrap();
+	assert!(matches!(config.codec, hang::catalog::VideoCodec::H264(_)));
+	let mut options = moq_video::decode::Options::default();
+	// Decode every cached group, so the test sees each picture an output carried.
+	options.delay.max = None;
+	moq_video::decode::Consumer::new(broadcast, config, track, options)
+		.await
+		.unwrap()
 }
 
 async fn pcm(audio: &mut moq_audio::decode::Consumer) -> moq_net::Timestamp {
@@ -115,6 +150,34 @@ async fn ingest(origin: &origin::Producer, path: &str, codec: &str, width: u32) 
 			let video = media.video.renditions.values().next().unwrap();
 			assert_eq!((video.coded_width, video.coded_height), (Some(width), Some(180)));
 			return decode(&broadcast, &media, codec).await;
+		}
+	}
+}
+
+pub(super) async fn ingest_media(
+	origin: &origin::Producer,
+	path: &str,
+	codec: &str,
+	width: u32,
+) -> (moq_audio::decode::Consumer, moq_video::decode::Consumer) {
+	let broadcast = origin
+		.consume()
+		.follow(path, None)
+		.unwrap()
+		.available()
+		.await
+		.unwrap()
+		.unwrap();
+	let mut listing = moq_mux::catalog::Consumer::<()>::new(&broadcast, CatalogFormat::Hang)
+		.await
+		.unwrap();
+	loop {
+		let media = listing.next().await.unwrap().unwrap().value;
+		if !media.video.renditions.is_empty() && !media.audio.renditions.is_empty() {
+			let video = media.video.renditions.values().next().unwrap();
+			assert_eq!((video.coded_width, video.coded_height), (Some(width), Some(180)));
+			let audio = decode_f32(&broadcast, &media, codec).await;
+			return (audio, pictures(&broadcast, &media).await);
 		}
 	}
 }
@@ -332,6 +395,31 @@ async fn recording(path: &FsPath, size: moq_video::Size) {
 		.unwrap();
 }
 
+pub(super) async fn recording_media(
+	path: &FsPath,
+	size: moq_video::Size,
+) -> (moq_audio::decode::Consumer, moq_video::decode::Consumer) {
+	let bytes = std::fs::read(path).unwrap();
+	assert!(bytes.windows(4).any(|word| word == b"moof"));
+	let mut broadcast = moq_net::broadcast::Info::new().produce();
+	let consumer = broadcast.consume();
+	let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
+	let mut import = moq_mux::container::fmp4::Import::new(broadcast, catalog.reserve());
+	import.decode(&bytes).unwrap();
+	let finished = import.finish().unwrap();
+	assert!(finished.failed().is_empty());
+	let media = catalog.snapshot();
+	let config = media.video.renditions.values().next().unwrap();
+	assert_eq!(
+		(config.coded_width, config.coded_height),
+		(Some(size.width), Some(size.height))
+	);
+	let audio = kio::clock::timeout(TIMEOUT, decode_f32(&consumer, &media, "opus"))
+		.await
+		.unwrap();
+	(audio, pictures(&consumer, &media).await)
+}
+
 async fn frames(engine: &Engine) {
 	let first = wait(engine, |s| s.audio_pts.is_some() && s.health.gpu_copies > 0).await;
 	let start = first.video_pts.unwrap().as_micros().unwrap();
@@ -420,7 +508,7 @@ async fn canvas_changes_roll_the_recording_and_shutdown_flushes_it() {
 	}
 }
 
-fn assert_span(path: &FsPath, minimum: Duration) {
+pub(super) fn assert_span(path: &FsPath, minimum: Duration) {
 	let tracks = crate::record::tests::tracks(path);
 	assert_eq!(tracks.len(), 2);
 	for (track, span) in tracks {

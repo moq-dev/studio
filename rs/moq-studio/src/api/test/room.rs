@@ -9,11 +9,11 @@ use url::Url;
 
 // Separate spectral bins for both microphones and Alice's screen. Ten
 // milliseconds at 48 kHz contains whole cycles of all three tones.
-const HZ: [f32; 3] = [400., 700., 1100.];
+pub(super) const HZ: [f32; 3] = [400., 700., 1100.];
 const LEVEL: f32 = 0.2;
 const RATE: usize = 48_000;
 
-fn tone(origin: &origin::Producer, path: &str, hz: f32) -> tokio::task::JoinHandle<()> {
+pub(super) fn tone(origin: &origin::Producer, path: &str, hz: f32) -> tokio::task::JoinHandle<()> {
 	let route = origin.route(path, moq_net::origin::RouteOptions::hidden()).unwrap();
 	let mut broadcast = route.broadcast().clone();
 	let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
@@ -39,11 +39,40 @@ fn tone(origin: &origin::Producer, path: &str, hz: f32) -> tokio::task::JoinHand
 	})
 }
 
-async fn follow(origin: &origin::Consumer, path: &str) -> broadcast::Consumer {
+pub(super) async fn publish_video(origin: &origin::Producer, path: &str, rgba: [u8; 4]) -> tokio::task::JoinHandle<()> {
+	let route = origin.route(path, moq_net::origin::RouteOptions::hidden()).unwrap();
+	let mut broadcast = route.broadcast().clone();
+	let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
+	let mut encoder = moq_video::encode::Producer::new(
+		&broadcast,
+		catalog.clone(),
+		moq_video::encode::Options::new(moq_video::encode::Config::new(
+			320,
+			180,
+			moq_video::FrameRate::new(30, 1).unwrap(),
+		)),
+	)
+	.await
+	.unwrap();
+	route.announce().unwrap();
+	tokio::spawn(async move {
+		let _route = route;
+		let pixels = rgba.repeat(320 * 180);
+		let mut ticks = kio::clock::interval(Duration::from_millis(33));
+		loop {
+			let at = ticks.tick().await;
+			let timestamp = catalog.clock().capture(at).unwrap();
+			let surface = moq_video::Surface::rgba(&pixels, moq_video::Size::new(320, 180)).unwrap();
+			encoder.write(moq_video::Frame::new(timestamp, surface)).await.unwrap();
+		}
+	})
+}
+
+pub(super) async fn follow(origin: &origin::Consumer, path: &str) -> broadcast::Consumer {
 	origin.follow(path, None).unwrap().available().await.unwrap().unwrap()
 }
 
-async fn audio(broadcast: &broadcast::Consumer, bitrate: u64) -> moq_audio::decode::Consumer {
+pub(super) async fn audio(broadcast: &broadcast::Consumer, bitrate: u64) -> moq_audio::decode::Consumer {
 	let mut catalogs = Consumer::<()>::new(broadcast, CatalogFormat::Hang).await.unwrap();
 	let config = loop {
 		let catalog = catalogs.next().await.unwrap().unwrap().value;
@@ -65,7 +94,7 @@ async fn audio(broadcast: &broadcast::Consumer, bitrate: u64) -> moq_audio::deco
 		.unwrap()
 }
 
-async fn fresh_mix(engine: &Engine, strips: &[&str]) {
+pub(super) async fn fresh_mix(engine: &Engine, strips: &[&str]) {
 	// The first meter read after the edit can still include pre-edit samples.
 	// Wait for that window to turn over before trusting any held peak.
 	let mut snapshots = engine.subscribe();
@@ -87,44 +116,95 @@ async fn fresh_mix(engine: &Engine, strips: &[&str]) {
 
 /// Inspect the left channel after the edit, past the strip's 10 ms ramp
 /// and the two 20 ms Opus encoders. Measure each tone independently of phase.
-async fn check_mix(decoder: &mut moq_audio::decode::Consumer, after: u128, expected: [bool; 3]) {
+pub(super) async fn check_mix(decoder: &mut moq_audio::decode::Consumer, after: u128, expected: [bool; 3]) {
 	let mut samples = Vec::new();
 	while samples.len() < RATE / 10 {
 		if let moq_audio::decode::Read::Frame(frame) = decoder.read().await.unwrap().unwrap()
 			&& frame.timestamp.as_micros().unwrap() >= after + 100_000
 		{
-			samples.extend(
-				frame
-					.data
-					.as_chunks::<8>()
-					.0
-					.iter()
-					.map(|pair| f32::from_le_bytes(pair[..4].try_into().unwrap())),
-			);
+			samples.extend(left(&frame));
 		}
 	}
-	let levels = HZ.map(|hz| {
+	let levels = levels(&samples[..RATE / 10]);
+	eprintln!("expected {expected:?}, decoded {levels:?}");
+	assert!(matches(levels, expected), "{levels:?} vs {expected:?}");
+}
+
+/// Wait for the expected tones, then require them to last: for `windows` more
+/// 100 ms windows, or without a count until the track ends. An output opens on
+/// audio from before the mix settled, so the first windows may not have them.
+pub(super) async fn check_mix_settles(
+	decoder: &mut moq_audio::decode::Consumer,
+	expected: [bool; 3],
+	windows: Option<usize>,
+) {
+	let mut samples = Vec::new();
+	let mut settled = None;
+	while settled.is_none() || settled != windows {
+		let Some(read) = decoder.read().await.unwrap() else {
+			assert!(windows.is_none(), "the output ended early");
+			break;
+		};
+		let moq_audio::decode::Read::Frame(frame) = read else {
+			assert!(settled.is_none(), "the output lost audio: {read:?}");
+			continue;
+		};
+		samples.extend(left(&frame));
+		while samples.len() >= RATE / 10 && (settled.is_none() || settled != windows) {
+			let window: Vec<f32> = samples.drain(..RATE / 10).collect();
+			let levels = levels(&window);
+			let present = matches(levels, expected);
+			settled = match settled {
+				Some(count) => {
+					assert!(
+						present,
+						"tones changed after {count} windows: {levels:?} vs {expected:?}"
+					);
+					Some(count + 1)
+				}
+				None => present.then_some(0),
+			};
+		}
+	}
+	assert!(
+		settled.is_some_and(|count| count > 0),
+		"the output never held {expected:?}"
+	);
+}
+
+/// The left channel of interleaved stereo `f32` audio.
+fn left(frame: &moq_audio::Frame) -> impl Iterator<Item = f32> {
+	frame
+		.data
+		.as_chunks::<8>()
+		.0
+		.iter()
+		.map(|pair| f32::from_le_bytes(pair[..4].try_into().unwrap()))
+}
+
+/// The amplitude of each tone, whatever its phase.
+fn levels(samples: &[f32]) -> [f32; 3] {
+	HZ.map(|hz| {
 		let (mut x, mut y) = (0., 0.);
-		for (i, sample) in samples[..RATE / 10].iter().enumerate() {
+		for (i, sample) in samples.iter().enumerate() {
 			let (sin, cos) = (TAU * hz * i as f32 / RATE as f32).sin_cos();
 			x += sample * sin;
 			y += sample * cos;
 		}
-		2. * x.hypot(y) / (RATE / 10) as f32
-	});
-	eprintln!("expected {expected:?}, decoded {levels:?}");
-	for (level, present) in levels.into_iter().zip(expected) {
-		// Require most of the input amplitude for a routed tone, and at
-		// least 20 dB suppression for an excluded one after lossy coding.
-		assert!(
-			if present {
-				level > LEVEL / 2.
-			} else {
-				level < LEVEL / 10.
-			},
-			"{levels:?} vs {expected:?}"
-		);
-	}
+		2. * x.hypot(y) / samples.len() as f32
+	})
+}
+
+/// Require most of the input amplitude for a routed tone, and at least 20 dB
+/// suppression for an excluded one after lossy coding.
+fn matches(levels: [f32; 3], expected: [bool; 3]) -> bool {
+	levels.into_iter().zip(expected).all(|(level, present)| {
+		if present {
+			level > LEVEL / 2.
+		} else {
+			level < LEVEL / 10.
+		}
+	})
 }
 
 async fn video(read: &origin::Consumer, feed: &broadcast::Consumer) {

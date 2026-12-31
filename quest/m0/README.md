@@ -22,9 +22,9 @@ compositing, failover relays, multi-bus `AudioScene` DAG routing, per-source
 ISO tracks, and multi-tenant multi-show processes. Native desktop capture
 belongs in `moq-dev/obs` and `moq-cli`.
 
-End-to-end verification of the headless show loop is tracked directly as
-[headless-show-e2e](/quest/m0/headless-show-e2e.md) so it can land immediately
-without blocking behind `media-quality/`'s upstream `moq-dev/moq` waits.
+End-to-end verification of the headless show loop lands directly in
+`rs/moq-studio` without blocking behind `media-quality/`'s upstream
+`moq-dev/moq` waits.
 
 ## Plan
 
@@ -222,18 +222,14 @@ Refined 2026-12-31 with the maintainer (24-hour PR audit `/quest-plan`):
 
 - **Audit follow-up scope (targeted fixes & real verification, no pure file-split churn):**
   ✅ plan four targeted quests from the audit —
-  [headless-show-e2e](/quest/m0/headless-show-e2e.md),
   [browser-moq-preview-smoke](/quest/m1/browser-moq-preview-smoke.md), and
   [mixer-perf-harness](/quest/m1/perf/mixer-perf-harness.md) — and skip
   standalone monolith file-split refactors for `engine/program.rs` / `api.rs`
   (rejected: planning only the two `m0` quests; adding a standalone ownership
   split of `engine/program.rs` and `api.rs`; brainstorming first; dropping).
-- **`m0` E2E sequencing vs `media-quality/`:** ✅ extract the full
-  headless-show E2E test into its own ready `m0` quest
-  ([headless-show-e2e](/quest/m0/headless-show-e2e.md)) while keeping
-  `media-quality/` (`video-rotation.md`, `pin-hdr-tonemapping.md`) in `m0`
-  (rejected: moving `media-quality/` to `m1`; keeping the E2E test stranded on
-  `m0/README.md` behind upstream waits).
+- **`m0` E2E sequencing vs `media-quality/`:** ✅ land the headless-show E2E
+  verification while keeping `media-quality/` (`video-rotation.md`,
+  `pin-hdr-tonemapping.md`) in `m0`.
 - **Upstream `moq-tokio` WebSocket upgrade helper:** ✅ file
   [moq-dev/moq#15068](https://github.com/moq-dev/moq/issues/15068) to expose
   HTTP/1.1 WebSocket-to-MoQ upgrade and ALPN subprotocol negotiation in

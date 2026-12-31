@@ -11,7 +11,7 @@ kio_guards := "KIO_DENY_HOST_TIMERS=1 KIO_DENY_HOST_WALL=1 KIO_LOCK_ORDER=1"
 # `sh/check-ignored-tests.sh` reads `<recipe>_filter` to find a test its recipe
 # misses, so each names its package, as the recipe's `-p` does.
 render_sw_scene := "package(=moq-scene) & kind(lib) & (test(/^compositor::tests::/) | test(/^scale::test::/))"
-render_sw_studio := "package(=moq-studio) & (test(=api::test::room::guests_join_renew_mix_and_leave) | test(=serves_the_api_while_the_relay_is_unreachable) | test(=api::test::moq_preview_requires_a_ticket_and_serves_only_preview_routes) | test(=api::test::thumbnails_show_unplaced_sources_and_scenes) | test(/^engine::tests::software_/))"
+render_sw_studio := "package(=moq-studio) & (test(=api::test::room::guests_join_renew_mix_and_leave) | test(=api::test::e2e::headless_show_end_to_end) | test(=serves_the_api_while_the_relay_is_unreachable) | test(=api::test::moq_preview_requires_a_ticket_and_serves_only_preview_routes) | test(=api::test::thumbnails_show_unplaced_sources_and_scenes) | test(/^engine::tests::software_/))"
 render_sw_outputs := "package(=moq-studio) & test(/^api::test::outputs::(destinations_survive_restart_and_share_video_without_a_relay|one_recording_and_one_encoder_across_go_live_and_end_stream|canvas_changes_roll_the_recording_and_shutdown_flushes_it|an_unfunded_canvas_still_records_full_resolution|opus_resumes_on_the_program_clock_while_aac_keeps_running|restarting_a_proven_destination_survives_an_ingest_refusal)$/)"
 render_sw_filter := "(" + render_sw_scene + ") | (" + render_sw_studio + ") | (" + render_sw_outputs + ")"
 

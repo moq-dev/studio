@@ -1,3 +1,5 @@
+#[cfg(feature = "openh264")]
+mod e2e;
 mod property;
 
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -592,6 +594,7 @@ fn read_only() -> Claims {
 }
 
 /// The control API of one engine, authenticated.
+#[derive(Clone)]
 struct Client(Router);
 
 impl Client {
