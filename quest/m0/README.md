@@ -209,7 +209,7 @@ Refined 2026-12-30 with the maintainer (24-hour audit & `m0` pruning `/quest-pla
 - **`m0` vs `m1` verification & structural boundary:** ✅ keep fast, high-ROI
   gates in `m0` (`Gpu::noop` CI, path-scoped `render-sw` gate, `KIO_DENY_HOST_*`
   / `KIO_LOCK_ORDER` / `deny.toml` UI bans, and fast Rust↔TS & CLI/doc contract
-  tests in `api-contract-and-doc-checks.md`) while moving heavy `klaw` +
+  tests in the API contract quest) while moving heavy `klaw` +
   `proptest` suites (landed in PR #634), Nix
   Playwright/Chromium `join.yml` smoke gating
   (`quest/m1/browser-smoke-deploy-gate.md`), and the structural `engine.rs`

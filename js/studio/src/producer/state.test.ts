@@ -99,7 +99,7 @@ test("what is drawn follows nested scenes, skips hidden layers, and survives a c
 		sources: {
 			nest: { kind: "scene", scene: "B" },
 			back: { kind: "scene", scene: "A" },
-			clip: { kind: "media", path: "/clip.mp4" },
+			clip: { kind: "media", path: "clip.mp4" },
 		},
 	}) as Show;
 	expect([...drawn(show, show.collection.scenes[0].items)].sort()).toEqual(["back", "clip", "nest"]);

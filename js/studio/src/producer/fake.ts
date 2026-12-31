@@ -39,8 +39,8 @@ export function state(collection: Partial<Collection> = {}): State {
 			],
 			top: [item(20, "logo")],
 			sources: {
-				clip: { kind: "media", path: "/clip.mp4" },
-				logo: { kind: "image", path: "/logo.png" },
+				clip: { kind: "media", path: "clip.mp4" },
+				logo: { kind: "image", path: "logo.png" },
 				Grace: { kind: "broadcast", path: "guests/Grace/camera.hang" },
 			},
 			audio: { clip: { heard: true, gain: 1, muted: false } },
@@ -61,7 +61,7 @@ export function state(collection: Partial<Collection> = {}): State {
 		peak_audio_levels: {},
 		live: "off",
 		health: { frame_time_us: 900, gpu_copies: 0, encoder_load: 0, render_error: null },
-	} as unknown as State;
+	};
 }
 
 export interface Call {

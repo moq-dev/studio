@@ -759,6 +759,128 @@ async fn websocket_commands_reject_aliases_invalid_ids_and_unsupported_condition
 	engine.shutdown().await.unwrap();
 }
 
+mod contract;
+
+#[tokio::test]
+async fn canonical_wire_samples_have_client_message_shapes() {
+	let (engine, _) = start_manual(Launch::new(Gpu::noop(), Collection::new())).await;
+	let snapshot = engine.snapshot();
+	let state = serde_json::to_value(WsState {
+		kind: "state",
+		state: ApiState::from_snapshot(&snapshot),
+	})
+	.unwrap();
+	let tick = serde_json::to_value(WsTick::new(&snapshot)).unwrap();
+	let ops = serde_json::to_value(WsOps::new(&snapshot.ops)).unwrap();
+	for (value, kind) in [(state, "state"), (tick, "tick"), (ops, "ops")] {
+		assert_eq!(value["type"], kind);
+		assert!(value.is_object());
+	}
+	let ack = serde_json::to_value(WsAck {
+		kind: "ack",
+		id: "contract".into(),
+		ok: true,
+		revision: Some(snapshot.show.revision),
+		ops_revision: Some(snapshot.ops.ops_revision),
+		result: Some(json!({"item_id": 1})),
+		error: None,
+	})
+	.unwrap();
+	assert_eq!(ack["type"], "ack");
+	assert_eq!(ack["result"]["item_id"], 1);
+	let error = serde_json::to_value(ApiError::bad_request("contract").body).unwrap();
+	assert_eq!(error["code"], "invalid_input");
+	let preview = serde_json::to_value(PreviewDescriptor {
+		mode: "moq",
+		url: "/api/v1/moq",
+		program: "program",
+		off_air: "off-air",
+		frame: "/api/v1/preview/frame",
+		token: "ticket".into(),
+	})
+	.unwrap();
+	assert_eq!(preview["url"], "/api/v1/moq");
+	let invite = json!({"name":"Grace","generation":0,"link":"https://join.example/#token","expires":1});
+	assert_eq!(invite["generation"], 0);
+	for source in [
+		json!({"kind":"media","path":"clip.mp4"}),
+		json!({"kind":"image","path":"logo.png"}),
+	] {
+		serde_json::from_value::<Source>(source).unwrap();
+	}
+	engine.shutdown().await.unwrap();
+}
+
+#[test]
+fn typescript_command_payload_shapes_deserialize_with_server_types() {
+	let source = json!({"kind":"media","path":"clip.mp4"});
+	let item = json!({"source":"clip","rect":{"x":0.0,"y":0.0,"width":640.0,"height":360.0}});
+	let payloads = [
+		("create_scene", json!({"name":"Main","index":0})),
+		("patch_scene", json!({"id":1,"patch":{"name":"Main"}})),
+		("duplicate_scene", json!({"id":1,"name":"Copy","index":1,"gesture":9})),
+		("add_item", json!({"scene":1,"item":item})),
+		("patch_item", json!({"id":1,"patch":{"visible":false,"gesture":9}})),
+		("delete_item", json!({"id":1})),
+		("put_source", json!({"name":"clip","source":source,"gesture":9})),
+		("delete_source", json!({"name":"clip"})),
+		(
+			"patch_audio",
+			json!({"name":"clip","patch":{"heard":true,"muted":false,"delay":"80ms"}}),
+		),
+		("patch_show", json!({"width":1280,"height":720,"framerate":30})),
+		("take", json!({"id":1})),
+		("cut", json!({"id":1})),
+		("off_air", json!({"id":1})),
+		("play", json!({"name":"clip"})),
+		("stop", json!({"name":"clip"})),
+		("go_live", json!({"on":false})),
+	];
+	for (op, params) in payloads {
+		let frame: WsCommandFrame =
+			serde_json::from_value(json!({"type":"cmd","id":"contract","op":op,"params":params})).unwrap();
+		match op {
+			"create_scene" => {
+				serde_json::from_value::<CreateScene>(frame.params).unwrap();
+			}
+			"patch_scene" => {
+				serde_json::from_value::<WsScenePatchCommand>(frame.params).unwrap();
+			}
+			"duplicate_scene" => {
+				serde_json::from_value::<WsDuplicateCommand>(frame.params).unwrap();
+			}
+			"add_item" => {
+				serde_json::from_value::<WsAddItemCommand>(frame.params).unwrap();
+			}
+			"patch_item" => {
+				serde_json::from_value::<WsItemCommand>(frame.params).unwrap();
+			}
+			"delete_item" | "take" | "off_air" => {
+				serde_json::from_value::<WsSceneCommand>(frame.params).unwrap();
+			}
+			"put_source" => {
+				serde_json::from_value::<WsSourceCommand>(frame.params).unwrap();
+			}
+			"delete_source" | "play" | "stop" => {
+				serde_json::from_value::<WsSourceNameCommand>(frame.params).unwrap();
+			}
+			"patch_audio" => {
+				serde_json::from_value::<WsAudioCommand>(frame.params).unwrap();
+			}
+			"patch_show" => {
+				serde_json::from_value::<ShowPatch>(frame.params).unwrap();
+			}
+			"cut" => {
+				serde_json::from_value::<WsCutCommand>(frame.params).unwrap();
+			}
+			"go_live" => {
+				serde_json::from_value::<WsLiveCommand>(frame.params).unwrap();
+			}
+			_ => unreachable!(),
+		}
+	}
+}
+
 fn rect(width: f32) -> Value {
 	json!({"x": 0.0, "y": 0.0, "width": width, "height": 100.0})
 }

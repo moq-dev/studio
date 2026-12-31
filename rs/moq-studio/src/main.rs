@@ -199,10 +199,14 @@ impl Args {
 	}
 
 	fn print_help() {
-		println!(
+		println!("{}", Self::help_text());
+	}
+
+	fn help_text() -> String {
+		format!(
 			"moq-studio [OPTIONS] [SCENE]\n\nOptions:\n  --listen ADDR\n  --api-token TOKEN (or MOQ_STUDIO_TOKEN)\n  --relay URL\n  --room PATH [--room-key FILE]\n  --join-page URL (default {})\n  --guest-expiry DURATION (default 4h, minimum 1m)\n  --tls-cert PEM --tls-key PEM\n  --allow-insecure-http\n  --allow-private-destinations\n  --cors-origin ORIGIN\n  --web-dir DIR\n  --media-dir DIR\n  --scene FILE\n  --destinations FILE\n  --recordings DIR\n  -h, --help\n\nThis software is based in part on the work of the Independent JPEG Group.",
 			guests::JOIN_PAGE
-		);
+		)
 	}
 }
 

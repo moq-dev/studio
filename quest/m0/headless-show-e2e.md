@@ -58,5 +58,4 @@ consecutive runs of the new E2E test without flakes.
 
 ## Related
 
-- [api-contract-and-doc-checks](/quest/m0/api-contract-and-doc-checks.md) - verifies the Rust-TS control API contract exercised by this E2E test
 - [audio-encode-thread-and-cleanup](/quest/m0/audio-encode-thread-and-cleanup.md) - moves audio encoding off Tokio I/O workers for reliable room/program mixing under load

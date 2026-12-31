@@ -75,8 +75,13 @@ test *args: _test-js
 _test-js:
     bun run test
 
+# Exercise the real TypeScript client once the workspace packages are installed.
+test_wire_filter := "package(=moq-studio) & test(=api::test::contract::producer_wire_contract)"
+test-wire:
+    {{ clippy }} {{ kio_guards }} cargo nextest run --locked -p moq-studio --features {{ features }} --run-ignored only -E '{{ test_wire_filter }}'
+
 _test-docs:
-    {{ clippy }} {{ kio_guards }} cargo nextest run --locked -p moq-scene --test docs
+    {{ clippy }} {{ kio_guards }} cargo nextest run --locked -p moq-scene -p moq-studio --test docs
 
 # Quest runs the documentation examples separately on their own inputs.
 _test-rust-gate: _check-rustfmt (test-rust "-E" "not binary(=docs)") _check-ignored-tests

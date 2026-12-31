@@ -27,8 +27,29 @@ run = "just _check-tooling"
 
 [tests.js]
 tier = "pr"
+after = ["js-install"]
 paths = [".bun-version", ".gitignore", "biome.jsonc", "bun.lock", "bunfig.toml", "js/", "moq", "package.json"]
 run = "just _check-js _test-js"
+
+[setup.js-install]
+inputs = [".bun-version", "bun.lock", "package.json", "js/"]
+run = "sh/install-js.sh"
+
+[tests.rust-wire]
+tier = "pr"
+after = ["js-install"]
+paths = [
+    ".config/nextest.toml",
+    "Cargo.lock",
+    "Cargo.toml",
+    "js/studio/src/",
+    "moq",
+    "rs/moq-egress/",
+    "rs/moq-scene/",
+    "rs/moq-studio/",
+    "rust-toolchain.toml",
+]
+run = "just test-wire"
 
 [tests.rust-deny]
 tier = "pr"
@@ -37,7 +58,26 @@ run = "just _check-deny"
 
 [tests.rust-docs]
 tier = "pr"
-paths = [".config/nextest.toml", "Cargo.lock", "Cargo.toml", "README.md", "clippy.toml", "doc/", "moq", "rs/moq-scene/", "rust-toolchain.toml"]
+paths = [
+    ".github/workflows/",
+    "deny.toml",
+    "js/studio/README.md",
+    "rs/moq-egress/",
+    ".config/nextest.toml",
+    "AGENTS.md",
+    "Cargo.lock",
+    "Cargo.toml",
+    "CONTRIBUTING.md",
+    "README.md",
+    "REVIEW.md",
+    "VISION.md",
+    "clippy.toml",
+    "doc/",
+    "moq",
+    "rs/moq-scene/",
+    "rs/moq-studio/",
+    "rust-toolchain.toml",
+]
 run = "just _test-docs"
 
 [tests.rust-test]

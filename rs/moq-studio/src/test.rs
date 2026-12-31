@@ -100,6 +100,28 @@ fn private_destination_flag_is_explicit() {
 	assert!(enabled.allow_private_destinations);
 }
 
+#[test]
+fn every_parser_flag_is_in_the_startup_documentation() {
+	let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+	let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+	let help = super::Args::help_text();
+	for flag in super::ParsedArgs::spec()
+		.root
+		.flags
+		.iter()
+		.flat_map(|meta| meta.flag.longs)
+	{
+		assert!(
+			readme.contains(&format!("--{flag}")),
+			"parser flag --{flag} is missing from README.md"
+		);
+		assert!(
+			help.contains(&format!("--{flag}")),
+			"parser flag --{flag} is missing from --help"
+		);
+	}
+}
+
 #[tokio::test(start_paused = true)]
 async fn guest_flags_keep_hosted_invites_unless_the_join_page_is_explicit() {
 	let dir = tempfile::tempdir().unwrap();

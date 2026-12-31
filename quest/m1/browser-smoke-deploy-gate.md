@@ -17,11 +17,9 @@ Decided 2026-12-29 and split into `m1` on 2026-12-30 with the maintainer
 
 - **Playwright deploy gate in `m1`:** ✅ keep real headless Chromium smoke
   gating for `.github/workflows/join.yml` as its own `m1` quest, separated from
-  `m0`'s fast Rust↔TS and CLI/doc contract checks
-  ([api-contract-and-doc-checks](/quest/m0/api-contract-and-doc-checks.md)) so
-  `m0` does not block on Playwright/Chromium Nix shell wiring (rejected: keeping
-  Playwright/Chromium bundled in `m0`; skipping browser smoke checks
-  permanently).
+  `m0`'s fast Rust↔TS and CLI/doc contract checks so `m0` does not block on
+  Playwright/Chromium Nix shell wiring (rejected: keeping Playwright/Chromium
+  bundled in `m0`; skipping browser smoke checks permanently).
 
 Implementation steps:
 
@@ -48,7 +46,3 @@ Implementation steps:
 
 Validation: `just smoke-web`, `just ci --all`, `nix flake check --accept-flake-config`,
 and `actionlint` pass cleanly.
-
-## Related
-
-- [api-contract-and-doc-checks](/quest/m0/api-contract-and-doc-checks.md) - covers fast Rust-TS wire and CLI/doc contracts in `m0`
