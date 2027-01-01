@@ -78,4 +78,3 @@ Validation: `just ci` passes cleanly (including `render-sw` on Linux).
 - [Harden moq-scene media playback, broadcast stalls, and edit history invariants](/quest/m0/scene-playback-and-media-hardening.md) - `m0` media/broadcast/edit bug fixes
 - [Harden moq-scene compositor caching, invalidation, and effects math](/quest/m0/scene-compositor-and-effects-hardening.md) - `m0` compositor/effects bug fixes
 - [Fix LiveController video flush race, shutdown leaks, and render-loop bugs](/quest/m0/live-lifecycle-and-shutdown-hardening.md) - `m0` engine lifecycle bug fixes
-- [Sync guest return audio to ProgramClock, fix Slot generation race, and recover off-air audio](/quest/m0/audio-pipeline-sync-and-isolation.md) - `m0` audio pipeline fixes

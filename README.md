@@ -127,7 +127,8 @@ Add `--room PATH` (and optionally `--room-key FILE`) alongside `--relay` to
 enable browser guests. `POST /api/v1/guests/invite` mints a short-lived link
 (which the producer page also renders as a QR code); guests publish camera and
 screen broadcasts and receive a private mix-minus return feed with their own
-microphone removed. See the [Guests and mix-minus guide](doc/guests.md).
+microphone removed. Return audio follows the program video clock across host
+sleep and clock drift. See the [Guests and mix-minus guide](doc/guests.md).
 
 ### Control API
 

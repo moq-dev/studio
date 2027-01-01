@@ -1,5 +1,5 @@
 //! The program actor serializes discovery, invites, revocation and renewal.
-//! Only the room session and per-guest Opus encoding run on the I/O runtime.
+//! The room session runs on the I/O runtime. Guest encoders have their own workers.
 
 use super::program::Program;
 use super::*;
@@ -38,9 +38,8 @@ impl Guests {
 			.announced();
 		let (program, rx) = watch::channel(None);
 		let origin = room.origin().context("no room publisher")?.clone();
-		let epoch = Duration::from_micros(clock.capture_audio(start)?.as_micros()?.try_into()?);
 		let _entered = runtime.enter();
-		let feeds = Feeds::new(room.clone(), origin, rx, clock.clock().clone(), epoch)?;
+		let feeds = Feeds::new(room.clone(), origin, rx, clock.clone(), start)?;
 		Ok(Self {
 			room,
 			announced,

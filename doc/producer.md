@@ -44,7 +44,8 @@ server errors are shown using their safe `error.message` text.
   between `program` and `off-air` without dropping the connection. It falls
   back to authenticated JPEG frames before the first decoded frame or when
   WebCodecs is unavailable. The **Listen** button monitors program audio when
-  MoQ preview or host return audio is active.
+  MoQ preview or host return audio is active. If the off-air audio encoder
+  fails, the mixer republishes its track so listeners can subscribe again.
 - **Scenes**: Click a scene card to **Take** it with the configured transition,
   or use **Cut** for an immediate switch. The pencil icon opens a scene
   **Off air** so edits stay private until **Take**, **Cut**, or **Back to

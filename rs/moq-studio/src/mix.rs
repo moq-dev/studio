@@ -9,7 +9,10 @@
 use std::task::{Poll, ready};
 use std::time::Duration;
 
-use bytes::Bytes;
+use bytes::BytesMut;
+use kio::clock::Instant;
+
+use crate::engine::ProgramClock;
 
 use moq_audio::bus::{Block, Minus, Mix, Reader};
 
@@ -176,30 +179,54 @@ impl Follow {
 	}
 }
 
-/// Encode what `follow` reads into `audio`, stamped `epoch` past the bus's
-/// start at `rate`, until the bus stops. The program and guest returns use it.
-pub async fn encode(
-	follow: &mut Follow,
-	audio: &mut moq_audio::encode::Producer,
-	epoch: Duration,
+/// Convert bus positions and samples to the input shared by the program and
+/// guest encoders. Each output keeps its own cursor and recycles its PCM buffer.
+pub struct Frames {
+	clock: ProgramClock,
+	start: Instant,
 	rate: u32,
-) -> anyhow::Result<()> {
-	let rate = u128::from(rate);
-	let mut next = None;
-	while let Some(block) = follow.read().await {
-		// Audio this encoder fell too far behind to read leaves a gap.
-		if next.is_some_and(|next| next != block.position) {
-			audio.reanchor();
+	next: Option<(u64, u128)>,
+	scratch: BytesMut,
+}
+
+impl Frames {
+	pub fn new(clock: ProgramClock, start: Instant, rate: u32) -> Self {
+		Self {
+			clock,
+			start,
+			rate,
+			next: None,
+			scratch: BytesMut::new(),
 		}
-		next = Some(block.position + block.frames() as u64);
-		let micros = epoch.as_micros() + u128::from(block.position) * 1_000_000 / rate;
-		let Ok(timestamp) = moq_net::Timestamp::from_micros(micros as u64) else {
-			continue;
-		};
-		let data: Vec<u8> = block.data.iter().flat_map(|sample| sample.to_le_bytes()).collect();
-		audio.write(&moq_audio::Frame::new(timestamp, Bytes::from(data)))?;
 	}
-	Ok(())
+
+	/// The next demanded block anchors a fresh codec timeline.
+	pub fn idle(&mut self) {
+		self.next = None;
+	}
+
+	pub fn frame(&mut self, block: &Block) -> anyhow::Result<(moq_audio::Frame, bool)> {
+		let timestamp = self.clock.capture_audio_block(self.start, block.position, self.rate)?;
+		let micros = timestamp.as_micros()?;
+		// A skipped block or a suspend can break continuity independently.
+		// Match moq_audio::encode::Clock::Host's 100 ms steering limit.
+		let reanchor = self.next.is_none_or(|(position, expected)| {
+			position != block.position || micros > expected + Duration::from_millis(100).as_micros()
+		});
+		let duration = block.frames() as u128 * 1_000_000 / u128::from(self.rate);
+		self.next = Some((block.position.saturating_add(block.frames() as u64), micros + duration));
+
+		// The previous frame is dropped after the synchronous writes. Reserve
+		// the whole block at once so BytesMut can reclaim that allocation.
+		self.scratch.reserve(size_of_val(&*block.data));
+		for sample in block.data.iter() {
+			self.scratch.extend_from_slice(&sample.to_le_bytes());
+		}
+		Ok((
+			moq_audio::Frame::new(timestamp, self.scratch.split().freeze()),
+			reanchor,
+		))
+	}
 }
 
 #[cfg(test)]

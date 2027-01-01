@@ -957,6 +957,17 @@ impl Program {
 
 	pub(super) fn observe_demand(&mut self) {
 		self.transition(live::Input::DemandChanged(self.handles.publication_demand.wanted()));
+		self.handles.audio.recover_preview(|| {
+			let bus = self.render.sources.context().audio.config();
+			let input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
+			let options = program_audio_options(&input);
+			moq_audio::encode::Producer::new(
+				self.handles._off_air.broadcast(),
+				self.handles._off_air_catalog.clone(),
+				input,
+				&options,
+			)
+		});
 		let off_air_wanted = self.render.compositor.off_air().is_some() && self.handles.off_air_demand.wanted();
 		if off_air_wanted
 			&& self.handles.off_air_video.is_none()

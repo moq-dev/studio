@@ -97,7 +97,9 @@ While a guest's camera is online and not removed:
 - Each return feed references `.program`'s video renditions (costing no extra
   video encode) and carries a dedicated Opus mix-minus audio track containing
   the program mix **minus that guest's own microphone** (their screen audio, if
-  shared, remains in the mix). A brief reconnect preserves the current mix.
+  shared, remains in the mix). The mixer encodes audio only while subscribed.
+  After a reconnect or host suspend it resumes on the program video clock,
+  preserving the current mix.
 
 State snapshots report each guest under `guests.<name>` with `generation`,
 `invited`, `camera`, `screen`, `removed`, and `renewal` (`"active"`, `"idle"`,

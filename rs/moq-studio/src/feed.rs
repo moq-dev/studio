@@ -10,20 +10,20 @@
 //! the show without hearing themselves back.
 //!
 //! The studio's session in the room publishes them, holding only what the room
-//! key signs. A guest costs one subtraction per camera strip per block and an Opus encoder
-//! for as long as they are renewed, so the cost is bounded by the guests the
-//! studio signed for and kept in the room.
+//! key signs. Each renewed guest costs one subtraction per camera strip per
+//! block and one worker thread. Its Opus encoder runs only for subscribers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Context;
+use kio::clock::Instant;
 use moq_mux::catalog::Stream;
 use moq_net::Path;
 use moq_scene::Collection;
 use moq_scene::source::Sources;
 
+use crate::engine::ProgramClock;
 use crate::guests::{PROGRAM, Room};
 use crate::mix;
 
@@ -45,38 +45,36 @@ pub struct Feeds {
 	program: Program,
 	/// The program catalog's clock, which each feed's catalog shares so its
 	/// audio lines up with the program's video.
-	clock: moq_mux::Clock,
+	clock: ProgramClock,
 	/// Where the program audio's timestamps start on that clock.
-	epoch: Duration,
+	start: Instant,
 	feeds: BTreeMap<String, Feed>,
 	/// Serves the program at [`PROGRAM`] until dropped.
 	serving: tokio::task::JoinHandle<()>,
-	/// Where each feed's task runs: the runtime the feeds were made on, never
-	/// the program thread [`sync`](Self::sync) is called from, so encoding a
-	/// guest's audio never holds up a frame.
+	/// Enter the room's runtime (including its kio clock) on each feed thread.
 	runtime: tokio::runtime::Handle,
 }
 
 impl Feeds {
 	/// Serve the broadcast `program` holds while on air at [`PROGRAM`] in
 	/// `room`, through `origin`, the studio's session there, and publish a feed
-	/// for each guest [`sync`](Self::sync) finds renewed. `clock` and `epoch`
+	/// for each guest [`sync`](Self::sync) finds renewed. `clock` and `start`
 	/// are the program audio's, which the feeds' audio is stamped against.
 	pub fn new(
 		room: Arc<Room>,
 		origin: moq_net::origin::Producer,
 		program: Program,
-		clock: moq_mux::Clock,
-		epoch: Duration,
+		clock: ProgramClock,
+		start: Instant,
 	) -> anyhow::Result<Self> {
 		let (listed, video) = tokio::sync::watch::channel(None);
-		let serving = tokio::spawn(video::serve(origin.clone(), program, clock.clone(), listed));
+		let serving = tokio::spawn(video::serve(origin.clone(), program, clock.clock().clone(), listed));
 		Ok(Self {
 			room,
 			origin,
 			program: video,
 			clock,
-			epoch,
+			start,
 			feeds: BTreeMap::new(),
 			serving,
 			runtime: tokio::runtime::Handle::current(),
@@ -89,7 +87,8 @@ impl Feeds {
 		let renewed = self.room.renewed();
 		// A feed whose task stopped, having logged why, opens again below.
 		self.feeds.retain(|identity, feed| {
-			renewed.contains(&(identity.clone(), feed.generation)) && !feed.task.is_finished()
+			renewed.contains(&(identity.clone(), feed.generation))
+				&& feed.task.as_ref().is_some_and(|task| !task.is_finished())
 		});
 		let program = sources.mix();
 		for (identity, generation) in renewed {
@@ -135,16 +134,10 @@ impl Feeds {
 			.context("the program cannot be named from a feed")?;
 		let publication = self.origin.route(path, moq_net::origin::RouteOptions::hidden())?;
 		let mut broadcast = publication.broadcast().clone();
-		let config = moq_mux::catalog::Config::default().with_clock(self.clock.clone());
+		let config = moq_mux::catalog::Config::default().with_clock(self.clock.clock().clone());
 		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, config)?;
 
-		let mut input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
-		input.format = moq_audio::Format::F32;
-		let mut options = moq_audio::encode::Options::default();
-		options.track = Some("audio".into());
-		options.config = moq_audio::encode::Config::from_input(moq_audio::encode::Codec::Opus, &input);
-		options.config.bitrate = Some(BITRATE);
-		let audio = moq_audio::encode::Producer::new(&broadcast, catalog.clone(), input, &options)?;
+		let audio = Audio::new(&broadcast, &catalog, bus, self.clock.clone(), self.start)?;
 		publication.announce()?;
 
 		let pick = mix::Pick::default();
@@ -156,21 +149,24 @@ impl Feeds {
 			follow: pick.follow(),
 			program: self.program.clone(),
 			reference: program,
-			epoch: self.epoch,
-			rate: bus.sample_rate,
 		};
 		let identity = identity.to_string();
-		let task = self.runtime.spawn(async move {
-			if let Err(err) = running.run(stopped).await {
-				tracing::error!(%identity, error = format!("{err:#}"), "a guest's return feed stopped");
-			}
-		});
+		// One independent reader per renewed guest. A slow encode can only
+		// overrun this guest's bus history, never the I/O or program workers.
+		let runtime = self.runtime.clone();
+		let task = std::thread::Builder::new()
+			.name("guest-audio-encode".into())
+			.spawn(move || {
+				if let Err(err) = runtime.block_on(running.run(stopped)) {
+					tracing::error!(%identity, error = format!("{err:#}"), "a guest's return feed stopped");
+				}
+			})?;
 		Ok(Feed {
 			generation,
 			pick,
 			excluded: None,
-			_stop: stop,
-			task,
+			stop: Some(stop),
+			task: Some(task),
 		})
 	}
 }
@@ -189,10 +185,69 @@ struct Feed {
 	pick: mix::Pick,
 	/// The source identities excluded from the last picked mix.
 	excluded: Option<BTreeSet<(String, u64)>>,
-	/// Dropped to end the feed.
-	_stop: tokio::sync::oneshot::Sender<()>,
-	/// Runs the feed until it ends.
-	task: tokio::task::JoinHandle<()>,
+	stop: Option<tokio::sync::oneshot::Sender<()>>,
+	task: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Feed {
+	fn drop(&mut self) {
+		drop(self.stop.take());
+		if let Some(task) = self.task.take()
+			&& task.join().is_err()
+		{
+			tracing::error!("guest audio worker panicked");
+		}
+	}
+}
+
+struct Audio {
+	producer: moq_audio::encode::Producer,
+	demand: moq_net::track::Demand,
+	frames: mix::Frames,
+}
+
+impl Audio {
+	fn new(
+		broadcast: &moq_net::broadcast::Producer,
+		catalog: &moq_mux::catalog::Producer,
+		bus: &moq_audio::bus::Config,
+		clock: ProgramClock,
+		start: Instant,
+	) -> anyhow::Result<Self> {
+		let input = moq_audio::encode::Input::new(bus.sample_rate, bus.layout);
+		let mut options = moq_audio::encode::Options::default();
+		options.track = Some("audio".into());
+		options.config = moq_audio::encode::Config::from_input(moq_audio::encode::Codec::Opus, &input);
+		options.config.bitrate = Some(BITRATE);
+		options.clock = Some(moq_audio::encode::Clock::Host);
+		let producer = moq_audio::encode::Producer::new(broadcast, catalog.clone(), input, &options)?;
+		Ok(Self {
+			demand: producer.demand(),
+			producer,
+			frames: mix::Frames::new(clock, start, bus.sample_rate),
+		})
+	}
+
+	fn write(&mut self, block: &moq_audio::bus::Block) -> anyhow::Result<()> {
+		if !self.demand.wanted() {
+			self.frames.idle();
+			return Ok(());
+		}
+		let (frame, reanchor) = self.frames.frame(block)?;
+		if reanchor {
+			self.producer.reanchor();
+		}
+		self.producer.write(&frame)?;
+		Ok(())
+	}
+
+	fn finish(mut self) -> Result<moq_audio::encode::Finished, moq_audio::Error> {
+		// The listener may have left with a partial packet still buffered.
+		if !self.demand.wanted() {
+			self.producer.reanchor();
+		}
+		self.producer.finish()
+	}
 }
 
 /// A feed's broadcast, as its task runs it.
@@ -200,40 +255,35 @@ struct Running {
 	/// Ends the broadcast once the task returns.
 	_publication: moq_net::origin::Route,
 	catalog: moq_mux::catalog::Producer,
-	audio: moq_audio::encode::Producer,
+	audio: Audio,
 	follow: mix::Follow,
 	/// The program broadcast while on air, whose video renditions the catalog
 	/// lists.
 	program: Program,
 	/// The program, relative to the feed.
 	reference: moq_net::path::Relative,
-	epoch: Duration,
-	rate: u32,
 }
 
 impl Running {
 	/// List the program's video while on air and encode the picked audio
 	/// until `stopped` or the studio closes, then finish the audio track and
 	/// the catalog.
-	async fn run(mut self, stopped: tokio::sync::oneshot::Receiver<()>) -> anyhow::Result<()> {
-		let Self {
-			catalog,
-			audio,
-			follow,
-			program,
-			reference,
-			epoch,
-			rate,
-			..
-		} = &mut self;
-		let ended = tokio::select! {
-			listed = list(program, catalog, reference) => listed,
-			encoded = mix::encode(follow, audio, *epoch, *rate) => encoded,
-			// Dropped with the feed.
-			_ = stopped => Ok(()),
-		};
-		// A failure leaves the audio and catalog unfinished, dropped with the feed.
-		ended?;
+	async fn run(mut self, mut stopped: tokio::sync::oneshot::Receiver<()>) -> anyhow::Result<()> {
+		{
+			let listed = list(&mut self.program, &mut self.catalog, &self.reference);
+			tokio::pin!(listed);
+			loop {
+				tokio::select! {
+					biased;
+					_ = &mut stopped => break,
+					result = &mut listed => { result?; break; }
+					block = self.follow.read() => match block {
+						Some(block) => self.audio.write(&block)?,
+						None => break,
+					}
+				}
+			}
+		}
 		// Held while the catalog finishes, which lists the track until then.
 		let _audio = self.audio.finish()?;
 		self.catalog.finish()?;
@@ -305,6 +355,7 @@ mod tests {
 	use moq_audio::bus::Live;
 	use moq_scene::source::AudioBus;
 	use moq_scene::{BroadcastPath, History, Source};
+	use std::time::Duration;
 	use url::Url;
 
 	use super::*;
@@ -316,9 +367,13 @@ mod tests {
 	const TIMEOUT: Duration = Duration::from_secs(10);
 
 	/// A program broadcast listing one video rendition, `video`.
-	fn program() -> (moq_net::broadcast::Producer, moq_mux::catalog::Producer) {
+	fn program(clock: &ProgramClock) -> (moq_net::broadcast::Producer, moq_mux::catalog::Producer) {
 		let mut broadcast = moq_net::broadcast::Info::new().produce();
-		let mut catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
+		let mut catalog = moq_mux::catalog::Producer::new(
+			&mut broadcast,
+			moq_mux::catalog::Config::default().with_clock(clock.clock().clone()),
+		)
+		.unwrap();
 		let codec: hang::catalog::VideoCodec = "avc1.64001f".parse().unwrap();
 		let config = hang::catalog::VideoConfig::new(codec);
 		catalog
@@ -332,12 +387,111 @@ mod tests {
 		(broadcast, catalog)
 	}
 
+	#[kio::test]
+	async fn guest_opus_follows_video_across_drift_suspend_and_idle() {
+		check_return(true).await;
+		check_return(false).await;
+	}
+
+	async fn check_return(audible: bool) {
+		use kio::clock::{now, sim};
+		// Four cycles per bus block, at half scale. Repeat with a silent
+		// input to check that the same detector rejects silence.
+		let phase = |i: usize| std::f32::consts::TAU * 4.0 * i as f32 / BLOCK as f32;
+		let pcm: Vec<u8> = (0..BLOCK)
+			.flat_map(|i| {
+				let sample = if audible { 0.5 * phase(i).sin() } else { 0.0 };
+				[sample, sample].into_iter().flat_map(f32::to_le_bytes)
+			})
+			.collect();
+		let start = now();
+		let mut clock = ProgramClock::new();
+		let epoch = clock.capture_video(start).unwrap().as_micros().unwrap();
+		let (broadcast, catalog) = program(&clock);
+		let (bus, mut driver) = moq_audio::bus::Bus::new(Default::default()).unwrap();
+		let mix = bus.mix();
+		let strip = moq_audio::bus::Strip::default();
+		let mut live = bus.live(moq_audio::encode::Input::default(), strip.clone()).unwrap();
+		mix.route(&strip);
+		let mut reader = mix.reader();
+		let mut audio = Audio::new(&broadcast, &catalog, bus.config(), clock.clone(), start).unwrap();
+		let track = broadcast.consume().track("audio").unwrap();
+		let hour = Duration::from_secs(3600);
+		sim::set_drift(100);
+		sim::advance(hour).await;
+		driver.skip(hour.as_secs() * u64::from(bus.config().sample_rate));
+
+		// Four 10 ms blocks cover a complete Opus packet plus resampler delay.
+		let mut burst = async |audio: &mut Audio| {
+			for _ in 0..4 {
+				live.write(&pcm).unwrap();
+				driver.advance(BLOCK);
+				let block = reader.read().await.unwrap();
+				audio.write(&block).unwrap();
+				sim::advance(Duration::from_millis(10)).await;
+			}
+		};
+		// Prime the bus past its input latency before the first listener.
+		for _ in 0..5 {
+			burst(&mut audio).await;
+		}
+		let mut listener = track.subscribe(None).await.unwrap();
+		assert!(
+			listener.poll_recv_group(&kio::Waiter::noop()).is_pending(),
+			"idle audio published a packet"
+		);
+
+		// A new subscriber receives the latest group. Its first packet must
+		// anchor at the program frame from the start of each burst.
+		let check = async |video: u128| {
+			let mut latest = track.subscribe(None).await.unwrap();
+			let mut group = latest.recv_group().await.unwrap().unwrap();
+			let packet = group.read_frame().await.unwrap().unwrap();
+			assert_eq!(packet.timestamp.as_micros().unwrap(), video);
+			let payload = hang::container::Frame::decode(packet.payload).unwrap().payload;
+			let config = &catalog.snapshot().audio.renditions["audio"];
+			let mut decoder = moq_audio::decode::Decoder::new(config, &Default::default()).unwrap();
+			decoder.decode(&payload).unwrap();
+			let samples = decoder.receive().unwrap().unwrap().samples;
+			// Measure one whole block after Opus pre-skip, independent of
+			// phase. As in the room test, require half the input amplitude.
+			let (mut x, mut y) = (0.0, 0.0);
+			for (i, sample) in samples[..BLOCK * 2].iter().step_by(2).enumerate() {
+				let (sin, cos) = phase(i).sin_cos();
+				x += sample * sin;
+				y += sample * cos;
+			}
+			let amplitude = 2.0 * x.hypot(y) / BLOCK as f32;
+			assert_eq!(amplitude > 0.25, audible, "decoded 400 Hz amplitude {amplitude}");
+		};
+		let video = clock.capture_video(now()).unwrap();
+		assert!(
+			video.as_micros().unwrap() > epoch + now().saturating_duration_since(start).as_micros(),
+			"drift must be observable"
+		);
+		burst(&mut audio).await;
+		check(video.as_micros().unwrap()).await;
+		sim::suspend(Duration::from_secs(1));
+		let video = clock.capture_video(now()).unwrap();
+		burst(&mut audio).await;
+		check(video.as_micros().unwrap()).await;
+
+		drop(listener);
+		assert!(!audio.demand.wanted());
+		burst(&mut audio).await;
+		let _resumed = track.subscribe(None).await.unwrap();
+		let video = clock.capture_video(now()).unwrap();
+		burst(&mut audio).await;
+		check(video.as_micros().unwrap()).await;
+	}
+
 	/// Return feeds on `origin` for the guests in `room`, of a program that
 	/// lives as long as the returned broadcast and catalog.
 	fn feeds(room: &Arc<Room>, origin: &moq_net::origin::Producer) -> (Feeds, OnAir) {
-		let (broadcast, catalog) = program();
+		let clock = ProgramClock::new();
+		let (broadcast, catalog) = program(&clock);
 		let (on_air, program) = tokio::sync::watch::channel(Some(broadcast.consume()));
-		let feeds = Feeds::new(room.clone(), origin.clone(), program, catalog.clock(), Duration::ZERO);
+		let feeds = Feeds::new(room.clone(), origin.clone(), program, clock, kio::clock::now());
 		(feeds.unwrap(), (on_air, broadcast, catalog))
 	}
 

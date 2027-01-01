@@ -4,7 +4,7 @@
 
 use super::program::ProgramEvent;
 use super::*;
-use bytes::BytesMut;
+use crate::mix;
 use std::sync::mpsc as std_mpsc;
 use std::task::Poll;
 
@@ -63,13 +63,12 @@ pub fn program_audio_options(input: &moq_audio::encode::Input) -> moq_audio::enc
 
 use moq_audio::encode::Producer;
 const AUDIO_PERIOD: Duration = Duration::from_millis(10);
-const AUDIO_RESYNC: Duration = Duration::from_millis(100);
 type FinishedResult = Option<Result<moq_audio::encode::Finished, String>>;
 type FinishedPair = (FinishedResult, FinishedResult);
 type Wake = std_mpsc::SyncSender<()>;
 
 enum Command {
-	Install(Kind, u64, Box<Result<Producer, String>>),
+	Install(Kind, u64, Option<Box<Producer>>),
 	FinishTrack(Kind, std_mpsc::Sender<FinishedResult>),
 	Finish(std_mpsc::Sender<FinishedPair>),
 	Clear(Kind, u64, std_mpsc::Sender<()>),
@@ -90,6 +89,9 @@ struct State {
 
 pub(super) struct Worker {
 	pub opus: Track,
+	pub off_air: Track,
+	preview_retry: crate::retry::Retry,
+	preview_retry_at: Instant,
 	pub aac: Track,
 	pub pts: watch::Receiver<Option<moq_net::Timestamp>>,
 	pub task: tokio::task::JoinHandle<()>,
@@ -119,15 +121,11 @@ impl Worker {
 		let rate = sources.context().audio.config().sample_rate;
 		let output = Output {
 			reader: sources.mix().reader(),
-			rate,
-			clock,
-			start,
-			position: None,
+			frames: mix::Frames::new(clock, start, rate),
 			last: None,
 			opus: Slot::new(program, Kind::Opus, opus.state.clone()),
 			off_air: Slot::new(preview, Kind::OffAir, off_air.state.clone()),
 			aac: Slot::empty(Kind::Aac, aac.state.clone()),
-			scratch: BytesMut::with_capacity(rate as usize / 10 * 2 * size_of::<f32>()),
 		};
 		let worker_io = io.clone();
 		let thread_pending = pending.clone();
@@ -140,7 +138,7 @@ impl Worker {
 					while let Ok(command) = receiver.try_recv() {
 						match command {
 							Command::Install(kind, generation, producer) => {
-								output.slot_mut(kind).install(generation, *producer)
+								output.slot_mut(kind).install(generation, producer)
 							}
 							Command::FinishTrack(kind, reply) => {
 								let _ = reply.send(output.slot_mut(kind).finish());
@@ -185,6 +183,9 @@ impl Worker {
 		});
 		Self {
 			opus,
+			off_air,
+			preview_retry: Default::default(),
+			preview_retry_at: start,
 			aac,
 			pts,
 			task,
@@ -194,6 +195,26 @@ impl Worker {
 			thread: Some(thread),
 		}
 	}
+	/// A failed preview loses its catalog entry and thus its demand. Republish
+	/// independently of video subscriptions, pacing persistent failures.
+	pub fn recover_preview(&mut self, open: impl FnOnce() -> Result<Producer, moq_audio::Error>) {
+		if self.off_air.available() {
+			return;
+		}
+		let now = kio::clock::now();
+		if now < self.preview_retry_at {
+			return;
+		}
+		let delay = self
+			.preview_retry
+			.next(now.saturating_duration_since(self.preview_retry_at));
+		self.preview_retry_at = now.saturating_add(delay);
+		match open() {
+			Ok(producer) => self.off_air.set(Ok(producer)),
+			Err(error) => tracing::warn!(%error, "cannot reopen off-air audio"),
+		}
+	}
+
 	fn notify(&self) {
 		let _ = self.wake.try_send(());
 	}
@@ -255,7 +276,7 @@ impl Track {
 		};
 		let _ = self
 			.commands
-			.send(Command::Install(self.kind, generation, Box::new(producer)));
+			.send(Command::Install(self.kind, generation, producer.ok().map(Box::new)));
 		let _ = self.wake.try_send(());
 	}
 	pub fn clear(&self) {
@@ -318,32 +339,16 @@ impl Slot {
 			generation: 0,
 		}
 	}
-	fn install(&mut self, generation: u64, producer: Result<Producer, String>) {
+	fn install(&mut self, generation: u64, producer: Option<Box<Producer>>) {
 		if generation < self.generation {
 			return;
 		}
 		self.generation = generation;
-		match producer {
-			Ok(producer) => {
-				self.demand = Some(producer.demand());
-				self.producer = Some(producer);
-				self.writing = false;
-				*self.state.lock().unwrap() = State {
-					ready: true,
-					error: None,
-					generation,
-				};
-			}
-			Err(error) => {
-				self.producer = None;
-				self.demand = None;
-				*self.state.lock().unwrap() = State {
-					ready: false,
-					error: Some(error),
-					generation,
-				};
-			}
-		}
+		// Track::set has already published this status, possibly followed by
+		// another replacement while this command waited in the queue.
+		self.producer = producer.map(|producer| *producer);
+		self.demand = self.producer.as_ref().map(Producer::demand);
+		self.writing = false;
 	}
 	fn take(&mut self) -> Option<Producer> {
 		self.demand = None;
@@ -354,20 +359,22 @@ impl Slot {
 		if generation >= self.generation {
 			self.generation = generation;
 			let _ = self.take();
-			*self.state.lock().unwrap() = State {
-				ready: false,
-				error: None,
-				generation,
-			};
 		}
+	}
+	/// Only the current producer can retire the track. Track::set publishes
+	/// its replacement before the encoder thread processes Install.
+	fn retire(&self, error: Option<String>) -> bool {
+		let mut state = self.state.lock().unwrap();
+		if state.generation != self.generation {
+			return false;
+		}
+		state.ready = false;
+		state.error = error;
+		true
 	}
 	fn finish(&mut self) -> FinishedResult {
 		let producer = self.take();
-		*self.state.lock().unwrap() = State {
-			ready: false,
-			error: None,
-			generation: self.generation,
-		};
+		self.retire(None);
 		producer.map(|producer| producer.finish().map_err(|error| error.to_string()))
 	}
 	fn wanted(&mut self) -> bool {
@@ -390,14 +397,12 @@ impl Slot {
 			Ok(()) => Ok(()),
 			Err(error) => {
 				let error = error.to_string();
-				self.producer = None;
-				self.demand = None;
-				*self.state.lock().unwrap() = State {
-					ready: false,
-					error: Some(error.clone()),
-					generation: self.generation,
-				};
-				Err(error)
+				drop(self.take());
+				if self.retire(Some(error.clone())) {
+					Err(error)
+				} else {
+					Ok(())
+				}
 			}
 		}
 	}
@@ -405,15 +410,11 @@ impl Slot {
 
 struct Output {
 	reader: moq_audio::bus::Reader,
-	rate: u32,
-	clock: ProgramClock,
-	start: Instant,
-	position: Option<u64>,
+	frames: mix::Frames,
 	last: Option<moq_net::Timestamp>,
 	opus: Slot,
 	off_air: Slot,
 	aac: Slot,
-	scratch: BytesMut,
 }
 impl Output {
 	fn slot_mut(&mut self, kind: Kind) -> &mut Slot {
@@ -430,37 +431,12 @@ impl Output {
 		if !opus && !aac && !off_air {
 			let waiter = kio::Waiter::noop();
 			while let Poll::Ready(Some(_)) = self.reader.poll_read(&waiter) {}
-			self.position = None;
+			self.frames.idle();
 			return Ok(());
 		}
 		let waiter = kio::Waiter::noop();
 		while let Poll::Ready(Some(block)) = self.reader.poll_read(&waiter) {
-			// A skipped bus block means the host clock jumped. Re-anchor the codec timeline.
-			let mut reanchor = self.position.is_none();
-			if let Some(previous) = self.position
-				&& block.position > previous
-			{
-				reanchor = true;
-			}
-			self.position = Some(block.position.saturating_add(block.frames() as u64));
-			let Ok(timestamp) = self.clock.capture_audio_block(self.start, block.position, self.rate) else {
-				continue;
-			};
-			if let Some(previous) = self.last {
-				let duration = block.frames() as u128 * 1_000_000 / u128::from(self.rate);
-				if timestamp.as_micros().is_ok_and(|now| {
-					previous.as_micros().is_ok_and(|before| {
-						now > before.saturating_add(duration).saturating_add(AUDIO_RESYNC.as_micros())
-					})
-				}) {
-					reanchor = true;
-				}
-			}
-			self.scratch.clear();
-			for sample in block.data.iter() {
-				self.scratch.extend_from_slice(&sample.to_le_bytes());
-			}
-			let frame = moq_audio::Frame::new(timestamp, self.scratch.split().freeze());
+			let (frame, reanchor) = self.frames.frame(&block).map_err(|error| error.to_string())?;
 			if aac {
 				// AAC failures are reported by destination status while Opus keeps the program alive.
 				let _ = self.aac.write(&frame, reanchor);
@@ -471,7 +447,7 @@ impl Output {
 			if opus {
 				self.opus.write(&frame, reanchor)?;
 			}
-			self.last = Some(timestamp);
+			self.last = Some(frame.timestamp);
 		}
 		Ok(())
 	}
