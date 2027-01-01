@@ -16,6 +16,13 @@ fn endpoints_are_checked_before_dialing() {
 	for url in ["rtmp://h/live", "rtmps://h:1936/live/", "rtmp://[::1]/app"] {
 		rtmp(url, "key").unwrap_or_else(|err| panic!("{url}: {err}"));
 	}
+	assert_eq!(
+		rtmp("rtmp://h/live", "key").unwrap(),
+		rtmp("rtmp://h/live/", "key").unwrap()
+	);
+	assert!(rtmp("rtmp://h:0/live", "key").is_err());
+	assert!(whip("https://h:0/whip").is_err());
+	assert_ne!(whip("https://h/whip").unwrap(), whip("https://h/whip/").unwrap());
 	for url in [
 		"http://h/live",
 		"rtmp://h",
@@ -25,6 +32,8 @@ fn endpoints_are_checked_before_dialing() {
 		"rtmp://user:pass@h/live",
 		"rtmp://h/live?token=1",
 		"rtmp://h/live#1",
+		"rtmp://bad%20host/live",
+		"rtmp://bad..host/live",
 	] {
 		assert!(rtmp(url, "key").is_err(), "{url}");
 	}
@@ -64,7 +73,17 @@ fn secrets_are_never_printed() {
 	}
 	let nameless = rtmp("rtmp://h/live", "?auth=sekrit").unwrap();
 	assert_eq!(nameless.redact("no stream name".into()), "no stream name");
-	let endpoint = whip("https://user:sekrit@example.test/whip/secret?token=sekrit").unwrap();
+	let query = rtmp("rtmp://h/live", "cam?token=token-9f8e7d").unwrap();
+	assert_eq!(query.redact("invalid token=token-9f8e7d".into()), "invalid token=…");
+	for key in ["cam?sig=ab%2Bcd%3D%3D", "cam?sig=abc+def", "cam?sekrit"] {
+		let endpoint = rtmp("rtmp://h/live", key).unwrap();
+		let quoted = key.split_once('?').unwrap().1;
+		assert!(!endpoint.redact(format!("invalid {quoted}")).contains(quoted), "{key}");
+	}
+	let endpoint = whip("https://us%65r:sek%72it@example.test/whip/%73ecret?token=sek%72it&sig=ab%2Bcd+ef").unwrap();
+	for credential in ["us%65r", "user", "ab%2Bcd+ef", "ab+cd+ef", "ab+cd ef"] {
+		assert_eq!(endpoint.redact(credential.into()), "…");
+	}
 	for message in [
 		"POST https://user:sekrit@example.test/whip/secret?token=sekrit failed",
 		"password sekrit failed",
@@ -128,4 +147,19 @@ fn backoff_doubles_up_to_its_longest() {
 			assert!((longest / 2..=longest).contains(&delay), "{failures}: {delay:?}");
 		}
 	}
+	let tiny = Backoff {
+		initial: Duration::from_nanos(1),
+		max: Duration::from_secs(30),
+	};
+	assert!(tiny.delay(1) > Duration::ZERO);
+	assert_eq!(
+		tiny.delay_range(40),
+		Duration::from_secs(15).as_nanos()..=tiny.max.as_nanos()
+	);
+	let saturated = Backoff {
+		initial: Duration::MAX,
+		max: Duration::MAX,
+	};
+	assert_eq!(*saturated.delay_range(u32::MAX).end(), Duration::MAX.as_nanos());
+	assert!(saturated.delay(u32::MAX) >= Duration::MAX / 2);
 }

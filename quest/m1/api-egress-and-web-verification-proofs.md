@@ -71,7 +71,3 @@ fixes (rejected: bundling broad verification suites into `m0`).
   reconciliation), `producer/inspector.ts`, and `producer/host.ts`.
 
 Validation: `just ci` passes cleanly.
-
-## Related
-
-- [Fix moq-egress stall, catalog/WHIP bugs, redaction, and klaw model parity](/quest/m0/egress-reliability-and-model-parity.md) - `m0` egress bug fixes

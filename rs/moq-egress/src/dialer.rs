@@ -67,9 +67,20 @@ impl Default for Backoff {
 impl Backoff {
 	/// The wait after `failures` drops in a row.
 	pub(crate) fn delay(&self, failures: u32) -> Duration {
-		let doubled = 2u32.saturating_pow(failures.saturating_sub(1));
-		let longest = self.initial.saturating_mul(doubled).min(self.max);
-		longest.mul_f64(kio::clock::rng().random_range(0.5..=1.0))
+		let nanos = kio::clock::rng().random_range(self.delay_range(failures));
+		Duration::new((nanos / 1_000_000_000) as u64, (nanos % 1_000_000_000) as u32)
+	}
+
+	/// Sample whole nanoseconds. Even the largest duration fits in u128,
+	/// and rounding the lower bound up keeps a positive delay positive.
+	pub(crate) fn delay_range(&self, failures: u32) -> std::ops::RangeInclusive<u128> {
+		let power = failures.saturating_sub(1).min(u128::BITS - 1);
+		let longest = self
+			.initial
+			.as_nanos()
+			.saturating_mul(1u128 << power)
+			.min(self.max.as_nanos());
+		longest.div_ceil(2)..=longest
 	}
 }
 

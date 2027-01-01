@@ -25,6 +25,8 @@ moq-rtmp = { workspace = true }
 # The TLS roots `rtmps://` trusts, and URLs printed without their secrets.
 moq-tokio = { workspace = true }
 moq-webrtc = { workspace = true }
+percent-encoding = "2"
+hang = { workspace = true }
 # Spreads the redials of many broadcasts whose ingest dropped them together.
 rand = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
@@ -36,7 +38,6 @@ url = { workspace = true }
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 bytes = { workspace = true }
-hang = { workspace = true }
 kio = { workspace = true, features = ["manual"] }
 klaw = { workspace = true }
 # The WHIP endpoint the tests publish to.

@@ -17,7 +17,9 @@ the flag when an egress network requires an HTTP proxy.
 Configure destinations through the [Control API](api.md#destinations-and-recording).
 RTMP and RTMPS URLs point at the app path with a separate `stream_key` (or an
 embedded key on the URL path, which the mixer splits out). WHIP takes the full
-HTTP(S) ingest URL and always uses Opus audio.
+HTTP(S) ingest URL and always uses Opus audio. A trailing slash on an RTMP
+app path is optional. On WHIP URLs it identifies a distinct resource. Neither
+protocol accepts port zero.
 
 ```sh
 BASE=http://127.0.0.1:8080/api/v1
@@ -57,8 +59,12 @@ State snapshots include each destination's `id`, `name`, `kind`, `enabled`,
 RTMP/RTMPS (app path only, no stream key) and omitted for WHIP.
 
 If the program keeps advancing while a destination stops taking media, the
-mixer reconnects it. Stall detection follows the best enabled video rendition
-selected for that destination, or audio when no selected video is enabled.
+mixer reconnects it. Stall detection follows the best enabled video and audio
+renditions selected for that destination. The stall window starts when the
+source advances without delivery. On reconnect the mixer waits for the latest
+catalog to list every selected kind of media. WHIP retries if no media arrives
+in the first five seconds and allows five seconds of inactivity to drain a
+finished broadcast.
 
 An ingest can refuse a reconnect while it still holds the previous session.
 To recognize these endpoints across restarts of a destination, each egress

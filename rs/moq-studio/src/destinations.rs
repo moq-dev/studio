@@ -104,6 +104,14 @@ fn endpoint(url: &Url, secret: &str) -> anyhow::Result<Endpoint> {
 	})
 }
 
+fn canonical_rtmp_url(mut url: Url) -> Url {
+	if matches!(url.scheme(), "rtmp" | "rtmps") {
+		let app = url.path().trim_matches('/').to_owned();
+		url.set_path(&format!("/{app}"));
+	}
+	url
+}
+
 /// Refuse a list no show can go out on.
 pub fn validate(destinations: &[Saved]) -> anyhow::Result<()> {
 	let mut seen = HashSet::new();
@@ -184,10 +192,11 @@ fn typed(protocol: Protocol, address: Option<&str>, key: &str, saved: Option<&Sa
 				url.set_query(None);
 				secret = Some(stream);
 			}
+			url = canonical_rtmp_url(url);
 			// The scheme's rules hold whichever key it is.
 			Endpoint::rtmp(url.clone(), secret.as_deref().unwrap_or("kept")).map_err(said)?;
 			// Never sent to another server than it was typed for.
-			let kept = saved.is_some_and(|saved| saved.url == url);
+			let kept = saved.is_some_and(|saved| canonical_rtmp_url(saved.url.clone()) == url);
 			if secret.is_none() && !kept {
 				return Err("Type the stream key the server gave you.".into());
 			}

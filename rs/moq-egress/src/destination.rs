@@ -14,6 +14,9 @@ use crate::{Dialer, Endpoint, FailureKind};
 /// How often a destination is checked for whether it is taking media.
 const SAMPLE: Duration = Duration::from_secs(1);
 
+/// A catalog lookup must not hold a healthy monitor hostage to a missing sibling route.
+const LOOKUP: Duration = Duration::from_secs(1);
+
 /// How long a dropped destination has to tell a WHIP endpoint its session is over: two exchanges,
 /// each a few round trips on a new connection. One that cannot by then has likely gone.
 const HANG_UP: Duration = Duration::from_secs(5);
@@ -43,8 +46,8 @@ impl Target {
 
 	/// Send only what `renditions` selects.
 	///
-	/// Stall detection observes metadata for the highest ranked selected video (otherwise
-	/// audio). When encoders run on demand, select one compatible rendition per kind so
+	/// Stall detection observes metadata for the highest ranked selected video and audio. When
+	/// encoders run on demand, select one compatible rendition per kind so
 	/// protocol negotiation cannot choose a different track and activate both encoders.
 	pub fn with_renditions(mut self, renditions: select::Broadcast) -> crate::Result<Self> {
 		if !renditions.has_video() && !renditions.has_audio() {
@@ -135,6 +138,84 @@ impl State {
 	}
 }
 
+/// The pure state carried by one destination across sessions.
+///
+/// Async I/O stays in [`Driver`]. This reducer owns the transitions that a model can explore
+/// without sockets, including the fact that a destination which has delivered once retries a
+/// later refusal instead of becoming permanently failed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(Hash))]
+struct DriverState<C = Box<Catalog>> {
+	/// Latest unseen snapshot, coalesced by Follow while the destination backs off.
+	pending: Option<C>,
+	state: State,
+	proven: bool,
+	draining: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CatalogDecision<C> {
+	Apply(C),
+	Wait,
+	Dial,
+	Ended,
+}
+
+impl<C> DriverState<C> {
+	fn live(&mut self) {
+		self.state = State::Live;
+		self.proven = true;
+	}
+
+	fn finish(
+		&mut self,
+		endpoint: &Endpoint,
+		ended: Result<(), Failure>,
+		took: bool,
+		previously_proven: bool,
+	) -> State {
+		self.proven |= took || previously_proven;
+		self.state = State::after_session(endpoint, ended, took, || self.proven);
+		self.state.clone()
+	}
+
+	fn end(&mut self) {
+		self.state = State::Ended;
+	}
+
+	fn drain(&mut self) {
+		self.draining = true;
+	}
+
+	/// A finished catalog still has a WHIP session to drain.
+	fn hangup(&self, whip: bool) -> Hangup {
+		match (whip, self.draining) {
+			(false, _) => Hangup::Close,
+			(true, true) => Hangup::Await,
+			(true, false) => Hangup::FinishAndAwait,
+		}
+	}
+
+	fn catalog(&mut self, complete: impl FnOnce() -> bool) -> CatalogDecision<C> {
+		if self.draining {
+			CatalogDecision::Ended
+		} else if let Some(pending) = self.pending.take() {
+			CatalogDecision::Apply(pending)
+		} else if complete() {
+			CatalogDecision::Dial
+		} else {
+			CatalogDecision::Wait
+		}
+	}
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hangup {
+	Close,
+	FinishAndAwait,
+	Await,
+}
+
 /// What a destination has taken since it was added, across redials.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -161,37 +242,13 @@ pub struct Destination {
 
 impl Destination {
 	pub(crate) fn spawn(egress: &Egress, target: Target) -> Self {
-		let state = kio::Producer::new(State::default());
-		let consumer = state.consume();
-		// Counts what this destination alone reads, whichever protocol reads it.
-		let registry = stats::Registry::aggregate(stats::Config::default());
-		let session = registry.tier(stats::Tier::default());
-		let driver = Driver {
-			dialer: egress.dialer.clone(),
-			reader: egress
-				.origin
-				.clone()
-				.with_stats(session.session(stats::SessionInfo::new(moq_net::Path::empty()))),
-			origin: egress.origin.clone(),
-			follow: egress.follow.clone(),
-			proven: egress.proven.clone(),
-			target,
-			registry: registry.clone(),
-			state,
-			seen: 0,
-			view: None,
-			publish: None,
-		};
+		let (driver, destination) = Driver::new(egress, target);
 		let active = egress.drivers.consume();
 		tokio::spawn(async move {
 			driver.run().await;
 			drop(active);
 		});
-		Self {
-			state: consumer,
-			registry,
-			seen: None,
-		}
+		destination
 	}
 
 	/// What it is doing now.
@@ -230,7 +287,7 @@ impl Destination {
 
 	/// Wait for its [final](State::is_final) state.
 	///
-	/// An endpoint that stopped reading keeps the end of a broadcast waiting, so bound this when
+	/// A stalled endpoint can keep the end of a broadcast waiting briefly, so bound this when
 	/// ending one.
 	pub async fn closed(&self) -> State {
 		let last = kio::wait(|waiter| {
@@ -256,11 +313,14 @@ struct Driver {
 	registry: stats::Registry,
 	/// Read by the [`Destination`] alone, so it has no consumer once that drops.
 	state: kio::Producer<State>,
+	machine: DriverState,
 	/// The last listing taken from `follow`.
 	seen: u64,
 	view: Option<View>,
 	/// The session open now, if any.
 	publish: Option<Publish>,
+	/// The first frame delivered by the session currently open.
+	live_since: Option<kio::clock::Instant>,
 }
 
 /// One session, from dialing it until it closes.
@@ -273,16 +333,58 @@ type Publish = Pin<Box<dyn Future<Output = Result<(), Failure>> + Send>>;
 struct View {
 	broadcast: broadcast::Producer,
 	catalog: catalog::Producer,
+	path: moq_net::Path,
 }
 
 impl Driver {
+	fn new(egress: &Egress, target: Target) -> (Self, Destination) {
+		let state = kio::Producer::new(State::default());
+		let consumer = state.consume();
+		// Counts what this destination alone reads, whichever protocol reads it.
+		let registry = stats::Registry::aggregate(stats::Config::default());
+		let session = registry.tier(stats::Tier::default());
+		let driver = Self {
+			dialer: egress.dialer.clone(),
+			reader: egress
+				.origin
+				.clone()
+				.with_stats(session.session(stats::SessionInfo::new(moq_net::Path::empty()))),
+			origin: egress.origin.clone(),
+			follow: egress.follow.clone(),
+			proven: egress.proven.clone(),
+			target,
+			registry: registry.clone(),
+			state,
+			machine: DriverState::default(),
+			seen: 0,
+			view: None,
+			publish: None,
+			live_since: None,
+		};
+		(
+			driver,
+			Destination {
+				state: consumer,
+				registry,
+				seen: None,
+			},
+		)
+	}
+
+	fn publish(&self) -> Publish {
+		let view = self.view.as_ref().expect("dial only a complete view");
+		let (dialer, endpoint) = (self.dialer.clone(), self.target.endpoint.clone());
+		let source = Source::new(self.reader.clone(), view.broadcast.consume());
+		Box::pin(async move { dialer.publish(&endpoint, source).await })
+	}
+
 	async fn run(mut self) {
 		let state = self.state.clone();
 		let last = tokio::select! {
 			// First, so what ends along with the destination is not taken for the stream's end.
 			biased;
 			_ = state.wanted_changed(true) => None,
-			last = self.drive() => Some(last),
+			last = self.drive(Self::publish) => Some(last),
 		};
 		match last {
 			Some(last) => self.set(last),
@@ -293,32 +395,35 @@ impl Driver {
 	/// End the session open now, whose endpoint nobody sends to any more.
 	async fn hang_up(mut self) {
 		// Before anything waits, as the endpoint may be added again already.
-		self.is_proven();
+		self.proven
+			.check(&self.target.endpoint, taken(&self.registry).frames > 0);
 		// An RTMP server sees the connection close. A WHIP endpoint sees packets stop, and holds the
 		// session until it times out unless told, which its client does once it has nothing to send.
-		if let Protocol::Whip { .. } = self.target.endpoint.0
-			&& let Some(publish) = self.publish.take()
-			&& let Some(mut view) = self.view.take()
-			&& view.catalog.mutate(|listed| *listed = Catalog::default(), None).is_ok()
-			&& view.catalog.finish().is_ok()
-			&& let Ok(Err(failure)) = kio::clock::timeout(HANG_UP, publish).await
-		{
-			let error = match failure {
-				Failure::Permanent { error, .. } | Failure::Rejected(error) | Failure::Lost(error) => error,
-			};
-			tracing::debug!(endpoint = %self.target.endpoint, error, "a removed destination did not end cleanly");
+		let action = self
+			.machine
+			.hangup(matches!(self.target.endpoint.0, Protocol::Whip { .. }));
+		if action != Hangup::Close {
+			if action == Hangup::FinishAndAwait
+				&& let Some(view) = self.view.as_mut()
+			{
+				let _ = view.catalog.mutate(|listed| *listed = Catalog::default(), None);
+				let _ = view.catalog.finish();
+			}
+			if let Some(publish) = self.publish.take()
+				&& let Ok(Err(failure)) = kio::clock::timeout(HANG_UP, publish).await
+			{
+				let error = match failure {
+					Failure::Permanent { error, .. } | Failure::Rejected(error) | Failure::Lost(error) => error,
+				};
+				let error = self.target.endpoint.redact(error);
+				tracing::debug!(endpoint = %self.target.endpoint, error, "a removed destination did not end cleanly");
+			}
 		}
 	}
 
-	/// Did this destination take media, or do we remember a previous one that did?
-	fn is_proven(&self) -> bool {
-		self.proven
-			.check(&self.target.endpoint, taken(&self.registry).frames > 0)
-	}
-
 	/// Dial until the broadcast ends or the endpoint refuses it, returning which.
-	async fn drive(&mut self) -> State {
-		let mut failures = 0;
+	async fn drive(&mut self, mut publish: impl FnMut(&Self) -> Publish) -> State {
+		let mut failures = 0u32;
 		loop {
 			if !self.listed().await {
 				return State::Ended;
@@ -328,16 +433,19 @@ impl Driver {
 			}
 
 			let before = taken(&self.registry).frames;
-			let started = kio::clock::now();
+			self.live_since = None;
+			self.publish = Some(publish(self));
 			let ended = self.session(before).await;
 			self.publish = None;
 			let took = taken(&self.registry).frames > before;
+			let proven = self.proven.check(&self.target.endpoint, took);
 			if self.follow.is_ended() {
-				return State::Ended;
+				self.machine.end();
+				return self.machine.state.clone();
 			}
 
 			let endpoint = &self.target.endpoint;
-			let next = State::after_session(endpoint, ended, took, || self.is_proven());
+			let next = self.machine.finish(endpoint, ended, took, proven);
 			let error = match &next {
 				State::Retrying { error } => error,
 				State::Failed { error, .. } => {
@@ -347,10 +455,14 @@ impl Driver {
 				_ => unreachable!("a closed session either failed or will retry"),
 			};
 
-			if started.elapsed() > self.dialer.backoff.max {
+			if self
+				.live_since
+				.take()
+				.is_some_and(|since| kio::clock::now() >= since.saturating_add(self.dialer.backoff.max))
+			{
 				failures = 0;
 			}
-			failures += 1;
+			failures = failures.saturating_add(1);
 			let delay = self.dialer.backoff.delay(failures);
 			tracing::warn!(%endpoint, %error, ?delay, "a destination dropped; redialing");
 			self.set(next);
@@ -365,54 +477,66 @@ impl Driver {
 	/// once it ends first.
 	async fn listed(&mut self) -> bool {
 		loop {
-			// Take what is already listed, so a redial starts from the current catalog.
-			if self
-				.view
-				.as_ref()
-				.is_some_and(|view| self.target.complete(&view.catalog.snapshot()))
-			{
-				return !self.follow.is_ended();
+			if let Some(update) = self.follow.pending(&mut self.seen) {
+				self.queue(update);
 			}
-			match self.follow.next(&mut self.seen).await {
-				Update::Catalog(catalog) => self.list(*catalog),
-				Update::Ended => return false,
+			let decision = self.machine.catalog(|| {
+				self.view
+					.as_ref()
+					.is_some_and(|view| self.target.complete(&view.catalog.snapshot()))
+			});
+			match decision {
+				CatalogDecision::Apply(catalog) => {
+					self.list(*catalog);
+				}
+				CatalogDecision::Dial => return true,
+				CatalogDecision::Ended => return false,
+				CatalogDecision::Wait => {
+					let update = self.follow.next(&mut self.seen).await;
+					self.queue(update);
+				}
 			}
 		}
 	}
 
+	fn queue(&mut self, update: Update) {
+		match update {
+			Update::Catalog(catalog) => self.machine.pending = Some(catalog),
+			Update::Ended => self.machine.drain(),
+		}
+	}
+
 	/// Narrow `catalog` to what the target takes, for its session to read.
-	fn list(&mut self, mut catalog: Catalog) {
+	fn list(&mut self, mut catalog: Catalog) -> bool {
 		self.target.renditions().retain(&mut catalog);
 		let listed = match &mut self.view {
+			Some(view) if view.catalog.snapshot() == catalog => return false,
 			Some(view) => view.catalog.mutate(|listed| *listed = catalog, None),
-			None => View::new(catalog).map(|view| self.view = Some(view)),
+			None => View::new(catalog, self.follow.view_path.clone()).map(|view| self.view = Some(view)),
 		};
 		// Only a catalog too large for a frame fails, which the broadcast's own reader refused.
 		if let Err(err) = listed {
 			tracing::error!(endpoint = %self.target.endpoint, %err, "cannot list a destination's renditions");
 		}
+		true
 	}
 
 	/// Run one connection until it closes, the endpoint stalls, or the broadcast ends.
 	///
 	/// `before` is how many frames were taken before it.
 	async fn session(&mut self, before: u64) -> Result<(), Failure> {
-		let Some(view) = &self.view else {
-			return Err(Failure::Lost("the broadcast lists nothing to send".into()));
-		};
 		let origin = self.origin.clone();
 		let mut lookup = None;
 		let mut monitor = None;
-		let (dialer, endpoint) = (self.dialer.clone(), self.target.endpoint.clone());
-		let source = Source::new(self.reader.clone(), view.broadcast.consume());
-		self.publish = Some(Box::pin(async move { dialer.publish(&endpoint, source).await }));
-
 		let mut tick = kio::clock::interval(SAMPLE);
-		let mut ended = false;
+		let started = kio::clock::now();
+		let mut ended_at: Option<kio::clock::Instant> = None;
 		let mut progress = Progress {
 			frames: before,
-			since: kio::clock::now(),
+			video_unacked_since: None,
+			audio_unacked_since: None,
 		};
+		let is_whip = matches!(self.target.endpoint.0, Protocol::Whip { .. });
 		loop {
 			let resolve = tokio::select! {
 				biased;
@@ -421,27 +545,50 @@ impl Driver {
 				// allow a newer catalog to supersede a pending lookup.
 				next = async { lookup.as_mut()?.await }, if lookup.is_some() => {
 					lookup = None;
-					if refresh(&mut monitor, next) {
-						// Give a replacement a full stall window to start delivering.
-						progress.since = kio::clock::now();
-					}
+					let refreshed = refresh(&mut monitor, next);
+					progress.reset(refreshed.reset_video, refreshed.reset_audio);
 					continue;
 				}
 				_ = tick.tick() => {
-					if let Some(state) = progress.sample(kio::clock::now(), taken(&self.registry).frames,
+					let now = kio::clock::now();
+					let current = taken(&self.registry).frames;
+					let advanced = current > progress.frames;
+					if let Some(state) = progress.sample(now, current,
 						self.dialer.stall, lookup.is_some(), || moved(&mut monitor))? {
+						if state == State::Live && self.live_since.is_none() {
+							self.live_since = Some(now);
+							self.proven.check(&self.target.endpoint, true);
+						}
 						self.set(state);
 					}
+					if is_whip
+						&& self.live_since.is_none()
+						&& progress.frames == before
+						&& now >= started.saturating_add(HANG_UP)
+					{
+						return Err(Failure::Lost("the endpoint did not start taking the stream".into()));
+					}
+					if self.machine.draining && advanced {
+						ended_at = Some(now);
+					}
+					if ended_at.is_some_and(|at| now >= at.saturating_add(HANG_UP)) {
+						tracing::warn!(endpoint = %self.target.endpoint, "a destination did not drain after the broadcast ended");
+						return Err(Failure::Lost("the endpoint did not end the stream".into()));
+					}
 					// A failed lookup or ended track can recover without another catalog.
-					monitor.is_none() && lookup.is_none()
+					lookup.is_none() && monitor_needs_lookup(
+						monitor.as_ref(),
+						&self.view.as_ref().expect("opened above").catalog.snapshot(),
+						&self.view.as_ref().expect("opened above").path,
+					)
 				}
-				update = self.follow.next(&mut self.seen), if !ended => match update {
+				update = self.follow.next(&mut self.seen), if !self.machine.draining => match update {
 					Update::Catalog(catalog) => {
-						self.list(*catalog);
-						true
+						self.list(*catalog)
 					}
 					Update::Ended => {
-						ended = true;
+						self.machine.drain();
+						ended_at = Some(kio::clock::now());
 						if let Some(Err(err)) = self.view.as_mut().map(|view| view.catalog.finish()) {
 							tracing::error!(endpoint = %self.target.endpoint, %err, "cannot end a destination's catalog");
 						}
@@ -450,14 +597,19 @@ impl Driver {
 				},
 			};
 			// Metadata is real demand. Never start an encoder for a dial or a refusal.
-			if resolve && progress.frames > before {
+			if resolve && (progress.frames > before || self.live_since.is_some()) {
 				let view = self.view.as_ref().expect("opened above");
-				lookup = Some(Box::pin(media(&origin, view.catalog.snapshot())));
+				lookup = Some(Box::pin(media(&origin, view.catalog.snapshot(), view.path.clone())));
 			}
 		}
 	}
 
-	fn set(&self, state: State) {
+	fn set(&mut self, state: State) {
+		if state == State::Live {
+			self.machine.live();
+		} else {
+			self.machine.state = state.clone();
+		}
 		if *self.state.read() != state
 			&& let Ok(mut current) = self.state.write()
 		{
@@ -469,29 +621,67 @@ impl Driver {
 /// Only count source movement since the last successful sample or track switch.
 struct Progress {
 	frames: u64,
-	since: kio::clock::Instant,
+	video_unacked_since: Option<kio::clock::Instant>,
+	audio_unacked_since: Option<kio::clock::Instant>,
 }
 
 impl Progress {
+	fn reset(&mut self, video: bool, audio: bool) {
+		if video {
+			self.video_unacked_since = None;
+		}
+		if audio {
+			self.audio_unacked_since = None;
+		}
+	}
+
 	fn sample(
 		&mut self,
 		now: kio::clock::Instant,
 		frames: u64,
 		stall: Duration,
 		looking_up: bool,
-		moved: impl FnOnce() -> bool,
+		moved: impl FnOnce() -> Motion,
 	) -> Result<Option<State>, Failure> {
 		if frames > self.frames {
 			self.frames = frames;
-			self.since = now;
+			self.video_unacked_since = None;
+			self.audio_unacked_since = None;
 			moved();
 			return Ok(Some(State::Live));
 		}
-		if !looking_up && now.saturating_duration_since(self.since) >= stall && moved() {
-			return Err(Failure::Lost("the server stopped taking the stream".into()));
+		if !looking_up {
+			let motion = moved();
+			if motion.video_ended {
+				self.video_unacked_since = None;
+			}
+			if motion.audio_ended {
+				self.audio_unacked_since = None;
+			}
+			if motion.video {
+				self.video_unacked_since.get_or_insert(now);
+			}
+			if motion.audio {
+				self.audio_unacked_since.get_or_insert(now);
+			}
+			let stalled = [self.video_unacked_since, self.audio_unacked_since]
+				.into_iter()
+				.flatten()
+				.any(|since| now.saturating_duration_since(since) >= stall);
+			if stalled {
+				return Err(Failure::Lost("the server stopped taking the stream".into()));
+			}
 		}
 		Ok(None)
 	}
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Motion {
+	video: bool,
+	audio: bool,
+	video_ended: bool,
+	audio_ended: bool,
 }
 
 /// What was read through `registry`, by one destination alone.
@@ -507,61 +697,168 @@ fn taken(registry: &stats::Registry) -> Stats {
 }
 
 impl View {
-	fn new(catalog: Catalog) -> moq_mux::Result<Self> {
-		let mut broadcast = broadcast::Info::new().produce();
+	fn new(catalog: Catalog, path: moq_net::Path) -> moq_mux::Result<Self> {
+		let mut info = broadcast::Info::new();
+		info.path = path.clone();
+		let mut broadcast = info.produce();
 		// A catalog given up front is not published until an edit changes it.
 		let mut view = catalog::Producer::new(&mut broadcast, catalog::Config::default())?;
 		view.mutate(|listed| *listed = catalog, None)?;
 		Ok(Self {
 			broadcast,
 			catalog: view,
+			path,
 		})
 	}
 }
 
 /// Observe frame headers independently of the exporter. A socket blocked on a write
 /// may never subscribe to a replacement, leaving a passive track handle with no progress.
-async fn media(origin: &origin::Consumer, catalog: Catalog) -> Option<meta::Ordered> {
-	let (track, path) = selected(&catalog)?;
+struct Monitor {
+	video: Option<meta::Ordered>,
+	audio: Option<meta::Ordered>,
+}
+
+async fn media(origin: &origin::Consumer, catalog: Catalog, base: moq_net::Path) -> Option<Monitor> {
+	let (video, audio) = tokio::join!(
+		kio::clock::timeout(
+			LOOKUP,
+			media_track(origin.clone(), selected_video(&catalog.video, &base))
+		),
+		kio::clock::timeout(
+			LOOKUP,
+			media_track(origin.clone(), selected_audio(&catalog.audio, &base))
+		),
+	);
+	let monitor = Monitor {
+		video: video.ok().flatten(),
+		audio: audio.ok().flatten(),
+	};
+	(monitor.video.is_some() || monitor.audio.is_some()).then_some(monitor)
+}
+
+async fn media_track(origin: origin::Consumer, selected: Option<(&str, moq_net::Path)>) -> Option<meta::Ordered> {
+	let (track, path) = selected?;
 	let broadcast = origin.request(path, None).await.ok()?;
 	let metadata = broadcast.meta(track).ok()?.unmetered();
 	Some(metadata.subscribe(None).await.ok()?.ordered())
 }
 
+fn monitor_needs_lookup(monitor: Option<&Monitor>, catalog: &Catalog, base: &moq_net::Path) -> bool {
+	let Some(monitor) = monitor else { return true };
+	(monitor.video.is_none() && selected_video(&catalog.video, base).is_some())
+		|| (monitor.audio.is_none() && selected_audio(&catalog.audio, base).is_some())
+}
+
+#[cfg(test)]
 fn selected(catalog: &Catalog) -> Option<(&str, moq_net::Path)> {
-	let video =
-		(catalog.video.enabled()).map(|(name, config)| (config.track.as_ref().unwrap_or(name), &config.broadcast));
-	let audio =
-		(catalog.audio.enabled()).map(|(name, config)| (config.track.as_ref().unwrap_or(name), &config.broadcast));
-	let (track, broadcast) = video.chain(audio).next()?;
-	let path = moq_net::Path::empty().try_resolve(broadcast.as_ref()?)?;
+	selected_video(&catalog.video, &moq_net::Path::empty())
+		.or_else(|| selected_audio(&catalog.audio, &moq_net::Path::empty()))
+}
+
+fn selected_video<'a>(video: &'a hang::catalog::Video, base: &moq_net::Path) -> Option<(&'a str, moq_net::Path)> {
+	let (name, config) = video.enabled().next()?;
+	let track = config.track.as_deref().unwrap_or(name);
+	let path = base.try_resolve(config.broadcast.as_ref()?)?;
+	Some((track, path))
+}
+
+fn selected_audio<'a>(audio: &'a hang::catalog::Audio, base: &moq_net::Path) -> Option<(&'a str, moq_net::Path)> {
+	let (name, config) = audio.enabled().next()?;
+	let track = config.track.as_deref().unwrap_or(name);
+	let path = base.try_resolve(config.broadcast.as_ref()?)?;
 	Some((track, path))
 }
 
 /// Ignore what a replacement already held. An unrelated edit must not erase movement
 /// since the last sample, even when the catalog changes more often than we sample.
-fn refresh(monitor: &mut Option<meta::Ordered>, next: Option<meta::Ordered>) -> bool {
-	if let (Some(old), Some(new)) = (&monitor, &next)
-		&& old.name() == new.name()
-		&& old.broadcast().path == new.broadcast().path
-		&& old.broadcast().identity == new.broadcast().identity
-	{
-		return false;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Refresh {
+	changed: bool,
+	reset_video: bool,
+	reset_audio: bool,
+}
+
+fn refresh(monitor: &mut Option<Monitor>, next: Option<Monitor>) -> Refresh {
+	let Some(mut next) = next else {
+		*monitor = None;
+		return Refresh {
+			changed: true,
+			reset_video: true,
+			reset_audio: true,
+		};
+	};
+	let same = |old: &Option<meta::Ordered>, new: &Option<meta::Ordered>| match (old, new) {
+		(Some(old), Some(new)) => {
+			old.name() == new.name()
+				&& old.broadcast().path == new.broadcast().path
+				&& old.broadcast().identity == new.broadcast().identity
+		}
+		(None, None) => true,
+		_ => false,
+	};
+	let (video_same, audio_same) = monitor.as_ref().map_or((false, false), |old| {
+		(same(&old.video, &next.video), same(&old.audio, &next.audio))
+	});
+	let changed = monitor.is_none() || !video_same || !audio_same;
+	if changed && let Some(old) = monitor.as_mut() {
+		if video_same {
+			next.video = old.video.take();
+		}
+		if audio_same {
+			next.audio = old.audio.take();
+		}
 	}
-	*monitor = next;
-	moved(monitor);
-	monitor.is_some()
+	if changed {
+		// Discard only a replacement subscription's current header. A retained track's
+		// pending motion remains evidence for the existing stall window.
+		if !video_same {
+			moved_track(&mut next.video);
+		}
+		if !audio_same {
+			moved_track(&mut next.audio);
+		}
+		*monitor = Some(next);
+	}
+	Refresh {
+		changed,
+		reset_video: changed && !video_same,
+		reset_audio: changed && !audio_same,
+	}
 }
 
 /// Whether `media` holds anything newer than when this was last asked.
-fn moved(media: &mut Option<meta::Ordered>) -> bool {
-	let Some(track) = media else { return false };
-	match track.poll_largest(&kio::Waiter::noop()) {
-		Poll::Ready(Some(_)) => true,
-		Poll::Pending => false,
+fn moved(media: &mut Option<Monitor>) -> Motion {
+	let Some(monitor) = media.as_mut() else {
+		return Motion::default();
+	};
+	let (video, video_ended) = poll_motion(&mut monitor.video);
+	let (audio, audio_ended) = poll_motion(&mut monitor.audio);
+	if monitor.video.is_none() && monitor.audio.is_none() {
+		*media = None;
+	}
+	Motion {
+		video,
+		audio,
+		video_ended,
+		audio_ended,
+	}
+}
+
+fn moved_track(track: &mut Option<meta::Ordered>) -> bool {
+	poll_motion(track).0
+}
+
+fn poll_motion(track: &mut Option<meta::Ordered>) -> (bool, bool) {
+	let Some(value) = track.as_mut() else {
+		return (false, false);
+	};
+	match value.poll_largest(&kio::Waiter::noop()) {
+		Poll::Ready(Some(_)) => (true, false),
+		Poll::Pending => (false, false),
 		Poll::Ready(None) => {
-			*media = None;
-			false
+			*track = None;
+			(false, true)
 		}
 	}
 }

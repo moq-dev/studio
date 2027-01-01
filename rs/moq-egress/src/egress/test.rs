@@ -92,3 +92,41 @@ fn proven_rotation_model() {
 		.collect();
 	klaw::history(Rotation(endpoints)).up_to(3).audit().check().unwrap();
 }
+
+#[tokio::test]
+async fn only_representable_media_references_reach_the_view() {
+	use hang::catalog::{TextConfig, TextFormat, VideoCodec, VideoConfig};
+	use moq_net::path::Relative;
+
+	let _clock = kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
+	let origin = moq_tokio::origin::spawn();
+	let base = Path::from_static("view");
+	let mut catalog = Catalog::default();
+	let video = VideoConfig::new("avc3.42c01f".parse::<VideoCodec>().unwrap());
+	catalog.video.renditions.insert("v".into(), video.clone());
+	let mut root = video;
+	root.broadcast = Some(Relative::new("..").unwrap());
+	catalog.video.renditions.insert("root".into(), root);
+	catalog
+		.text
+		.renditions
+		.insert("cc".into(), TextConfig::new(TextFormat::Vtt));
+	let route = origin.route("live/cam", Default::default()).unwrap();
+	let source = Source::new(origin.consume(), route.broadcast().consume());
+	let view = narrow(&source, &base, catalog.clone()).unwrap();
+	assert!(view.text.renditions.is_empty());
+	assert_eq!(
+		view.video.renditions["v"].broadcast.as_ref().unwrap().as_str(),
+		"live/cam"
+	);
+	assert_eq!(view.video.renditions["root"].broadcast.as_ref().unwrap().as_str(), ".");
+
+	catalog.video.renditions.remove("root");
+	for path in ["live/./cam", "live/../cam", "view"] {
+		let mut info = broadcast::Info::new();
+		info.path = Path::new(path).unwrap();
+		let broadcast = info.produce();
+		let source = Source::new(origin.consume(), broadcast.consume());
+		assert!(narrow(&source, &base, catalog.clone()).is_err(), "{path}");
+	}
+}

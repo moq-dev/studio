@@ -5,8 +5,8 @@ use std::task::Poll;
 
 use moq_mux::Source;
 use moq_mux::catalog::{CatalogFormat, Stream, hang::Catalog};
-use moq_net::path::Relative;
-use moq_net::{broadcast, origin};
+use moq_net::{Path, broadcast, origin};
+use rand::RngExt;
 
 use crate::destination::{Destination, Target};
 use crate::{Dialer, Endpoint, Error, Result};
@@ -63,14 +63,19 @@ impl Egress {
 	/// Every rendition is read through `origin`, including those `broadcast` lists from other
 	/// broadcasts. Runs on the caller's tokio runtime.
 	pub fn new(dialer: &Dialer, origin: origin::Consumer, broadcast: broadcast::Consumer) -> Result<Self> {
-		if broadcast.info().path.is_empty() {
+		if broadcast.info().path.is_empty() && broadcast.info().identity.is_none() {
 			return Err(Error::Standalone);
 		}
 		let source = Source::new(origin.clone(), broadcast);
 		let state = kio::Producer::new(Listing::default());
 		let listing = state.consume();
+		// A single component leaves the full path budget for references, and
+		// keeps each exporter's private catalog pin away from the origin root.
+		let view_path =
+			Path::new(&format!("__moq_egress-{}", kio::clock::rng().random::<u64>())).expect("the synthetic view path");
+		let base = view_path.clone();
 		let task = tokio::spawn(async move {
-			if let Err(err) = follow(&source, &state).await {
+			if let Err(err) = follow(&source, &base, &state).await {
 				tracing::warn!(path = %source.broadcast().info().path, %err, "the broadcast's catalog failed");
 			}
 			if let Ok(mut listing) = state.write() {
@@ -82,6 +87,7 @@ impl Egress {
 			origin,
 			follow: Arc::new(Follow {
 				listing,
+				view_path,
 				task: task.abort_handle(),
 			}),
 			proven: Arc::default(),
@@ -106,7 +112,7 @@ impl Egress {
 	}
 }
 
-/// What the broadcast lists now, each rendition's reference resolved from the origin's root.
+/// What the broadcast lists now, each rendition's reference relative to the private view.
 #[derive(Default)]
 struct Listing {
 	/// Counts each update, so a reader knows one it has seen. Zero lists nothing yet.
@@ -118,6 +124,7 @@ struct Listing {
 
 /// The broadcast's one catalog subscription, shared by its destinations.
 pub(crate) struct Follow {
+	pub(crate) view_path: Path,
 	listing: kio::Consumer<Listing>,
 	task: tokio::task::AbortHandle,
 }
@@ -136,9 +143,9 @@ pub(crate) enum Update {
 
 impl Follow {
 	/// The next listing past `seen`, which it advances, then [`Update::Ended`].
-	pub(crate) async fn next(&self, seen: &mut u64) -> Update {
-		let update = kio::wait(|waiter| {
-			self.listing.poll(waiter, |listing| {
+	fn poll_next(&self, waiter: &kio::Waiter, seen: &mut u64) -> Poll<Update> {
+		self.listing
+			.poll(waiter, |listing| {
 				if listing.version > *seen {
 					*seen = listing.version;
 					return Poll::Ready(Update::Catalog(Box::new(listing.catalog.clone())));
@@ -148,8 +155,18 @@ impl Follow {
 				}
 				Poll::Pending
 			})
-		});
-		update.await.unwrap_or(Update::Ended)
+			.map(|update| update.unwrap_or(Update::Ended))
+	}
+
+	pub(crate) fn pending(&self, seen: &mut u64) -> Option<Update> {
+		match self.poll_next(&kio::Waiter::noop(), seen) {
+			Poll::Ready(update) => Some(update),
+			Poll::Pending => None,
+		}
+	}
+
+	pub(crate) async fn next(&self, seen: &mut u64) -> Update {
+		kio::wait(|waiter| self.poll_next(waiter, seen)).await
 	}
 
 	/// Wait for the broadcast to end.
@@ -169,26 +186,43 @@ impl Follow {
 	}
 }
 
+/// Republish just the media and timeline. Other sections can contain references
+/// that would escape the root when resolved from the shallower view.
+fn narrow(source: &Source, base: &Path, input: Catalog) -> moq_mux::Result<Catalog> {
+	let mut catalog = Catalog::default();
+	catalog.video = input.video;
+	catalog.audio = input.audio;
+	catalog.sync = input.sync;
+	let video = catalog
+		.video
+		.renditions
+		.values_mut()
+		.map(|config| &mut config.broadcast);
+	let audio = catalog
+		.audio
+		.renditions
+		.values_mut()
+		.map(|config| &mut config.broadcast);
+	for reference in video.chain(audio) {
+		let path = source.resolve_reference(reference.as_ref()).ok_or_else(|| {
+			moq_mux::Error::EscapingBroadcast(reference.as_ref().expect("only a reference can escape").to_string())
+		})?;
+		// Never turn a literal dot segment into navigation or a collision
+		// with our private path into a reference to the view itself.
+		let relative = path
+			.relative(base)
+			.filter(|rel| !rel.is_empty())
+			.ok_or_else(|| moq_mux::Error::EscapingBroadcast(path.to_string()))?;
+		*reference = Some(relative);
+	}
+	Ok(catalog)
+}
+
 /// Publish each catalog of `source` to `state` until the broadcast ends.
-async fn follow(source: &Source, state: &kio::Producer<Listing>) -> moq_mux::Result<()> {
+async fn follow(source: &Source, base: &Path, state: &kio::Producer<Listing>) -> moq_mux::Result<()> {
 	let mut catalogs = source.catalog::<()>(CatalogFormat::Hang).await?;
 	while let Some(catalog) = catalogs.next().await? {
-		let mut catalog = catalog.value;
-		let video = catalog
-			.video
-			.renditions
-			.values_mut()
-			.map(|config| &mut config.broadcast);
-		let audio = catalog
-			.audio
-			.renditions
-			.values_mut()
-			.map(|config| &mut config.broadcast);
-		for reference in video.chain(audio) {
-			// The catalog refuses a reference that names nothing, and an origin's paths are valid.
-			let path = source.resolve_reference(reference.as_ref()).unwrap_or_default();
-			*reference = Some(Relative::new(path.as_str()).map_err(moq_net::Error::from)?);
-		}
+		let catalog = narrow(source, base, catalog.value)?;
 		let Ok(mut listing) = state.write() else { break };
 		listing.version += 1;
 		listing.catalog = catalog;

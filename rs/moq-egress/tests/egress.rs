@@ -45,9 +45,13 @@ impl Stage {
 	}
 
 	fn playing(weight: Weight) -> Self {
+		Self::at("live/cam", weight)
+	}
+
+	fn at(path: &str, weight: Weight) -> Self {
 		kio::clock::host_time(); // real sockets
 		let origin = moq_tokio::origin::spawn();
-		let mut show = Show::open(&origin, "live/cam", weight);
+		let mut show = Show::open(&origin, path, weight);
 		let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
 		let show = tokio::spawn(async move {
 			tokio::select! {
@@ -374,7 +378,11 @@ async fn an_endpoint_added_again_outlasts_a_refusal() {
 	read(&mut published, 10).await;
 	drop(first);
 
-	let mut again = egress.add(target);
+	// The saved key also belongs to the app spelled with a trailing slash.
+	let app = format!("rtmp://{}/live/", server.local_addr().unwrap());
+	let replacement = Endpoint::rtmp(app.parse().unwrap(), "key").unwrap();
+	assert_eq!(replacement, target.endpoint);
+	let mut again = egress.add(Target::new(replacement));
 	publish(&mut server).await.reject("already publishing").await.unwrap();
 	until(&mut again, |state| matches!(state, State::Retrying { .. })).await;
 	let mut published = accept(&mut server).await;
@@ -480,13 +488,100 @@ async fn a_stalled_server_is_redialed() {
 	assert!(!reading.is_finished());
 }
 
-/// A catalog that names another broadcast's video under a different rendition name.
-async fn alias_video(stage: &Stage, name: &str) -> Catalog {
+/// A view may sit closer to the root than its original catalog. Only the
+/// selected media references belong in the exporter's catalog.
+#[tokio::test]
+async fn nested_non_media_references_do_not_escape_the_export() {
+	use hang::catalog::{Include, TextConfig, TextFormat};
+	use moq_net::path::Relative;
+
+	let stage = Stage::new();
+	let mut listed = alias_video(&stage, "cam").await;
+	listed.video.renditions.get_mut("renamed").unwrap().broadcast = Some(Relative::new("../cam").unwrap());
+	let mut caption = TextConfig::new(TextFormat::Vtt);
+	caption.broadcast = Some(Relative::new("../../captions").unwrap());
+	listed.text.renditions.insert("cc".into(), caption);
+	listed
+		.include
+		.insert("slides".into(), Include::new(Relative::new("../../slides").unwrap()));
+	export_alias(&stage, listed).await;
+}
+
+/// Only the broadcast at "" serves this track. The view must not pin itself over it.
+#[tokio::test]
+async fn a_rendition_at_the_origin_root_keeps_its_identity() {
+	let stage = Stage::at("", HD);
+	let mut listed = video_catalog(&stage, "").await;
+	for config in listed.video.renditions.values_mut() {
+		config.broadcast = Some(moq_net::path::Relative::new("../..").unwrap());
+	}
+	export_alias(&stage, listed).await;
+}
+
+async fn export_alias(stage: &Stage, listed: Catalog) {
+	let route = stage.origin.route("live/deep/alias", Default::default()).unwrap();
+	let mut catalog = catalog::Producer::new(&mut route.broadcast().clone(), catalog::Config::default()).unwrap();
+	catalog.mutate(|catalog| *catalog = listed, None).unwrap();
+	route.announce().unwrap();
 	let origin = stage.origin.consume();
-	let broadcast = within(origin.request(format!("live/{name}"), None)).await.unwrap();
+	let broadcast = within(origin.request("live/deep/alias", None)).await.unwrap();
+	let egress = Egress::new(&Dialer::new(config()).unwrap(), origin, broadcast).unwrap();
+	let (mut server, target) = server("alias").await;
+	let mut destination = egress.add(
+		target
+			.with_renditions(select::Broadcast::default().video(Default::default()))
+			.unwrap(),
+	);
+	let mut published = accept(&mut server).await;
+	let state = until(&mut destination, |s| !matches!(s, State::Pending | State::Connecting)).await;
+	assert_eq!(state, State::Live);
+	within(async {
+		loop {
+			let message = published.next().await.unwrap().expect("still publishing");
+			if message.kind == MessageKind::Video && !message.is_sequence_header() {
+				assert!(message.data.len() >= HD.delta);
+				break;
+			}
+		}
+	})
+	.await;
+}
+
+#[tokio::test]
+async fn an_origin_resolved_root_can_itself_be_exported() {
+	let stage = Stage::at("", HD);
+	let origin = stage.origin.consume();
+	let broadcast = within(origin.request("", None)).await.unwrap();
+	assert!(broadcast.info().identity.is_some());
+	let dialer = Dialer::new(config()).unwrap();
+	assert!(matches!(
+		Egress::new(&dialer, origin.clone(), broadcast::Info::new().produce().consume()),
+		Err(moq_egress::Error::Standalone)
+	));
+	let egress = Egress::new(&dialer, origin, broadcast).unwrap();
+	let (mut server, target) = server("root").await;
+	let mut destination = egress.add(target);
+	let mut published = accept(&mut server).await;
+	read(&mut published, 3).await;
+	assert_eq!(
+		until(&mut destination, |s| !matches!(s, State::Pending | State::Connecting)).await,
+		State::Live
+	);
+}
+
+async fn video_catalog(stage: &Stage, path: &str) -> Catalog {
+	let origin = stage.origin.consume();
+	let broadcast = within(origin.request(path, None)).await.unwrap();
 	let source = moq_mux::Source::new(origin, broadcast);
 	let mut catalogs = source.catalog::<()>(CatalogFormat::Hang).await.unwrap();
 	let mut listed = within(catalogs.next()).await.unwrap().expect("a catalog").value;
+	listed.audio.renditions.clear();
+	listed
+}
+
+/// A catalog that names another broadcast's video under a different rendition name.
+async fn alias_video(stage: &Stage, name: &str) -> Catalog {
+	let mut listed = video_catalog(stage, &format!("live/{name}")).await;
 	let elsewhere = moq_net::path::Relative::new(&format!("./{name}")).unwrap();
 	let video = std::mem::take(&mut listed.video.renditions);
 	for (track, mut config) in video {
@@ -494,7 +589,6 @@ async fn alias_video(stage: &Stage, name: &str) -> Catalog {
 		config.broadcast = Some(elsewhere.clone());
 		listed.video.renditions.insert("renamed".into(), config);
 	}
-	listed.audio.renditions.clear();
 	listed
 }
 
@@ -637,6 +731,26 @@ async fn a_whip_endpoint_is_live_once_connected() {
 	assert_eq!(destination.state(), State::Connecting);
 }
 
+/// A WHIP server that never answers its offer cannot hold a destination in Connecting forever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_whip_endpoint_is_retried() {
+	use axum::{Router, routing::post};
+
+	let stage = Stage::new();
+	let egress = stage.egress(config()).await;
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let url = format!("http://{}/whip", listener.local_addr().unwrap());
+	let router = Router::new().route(
+		"/whip",
+		post(|| async { std::future::pending::<axum::http::StatusCode>().await }),
+	);
+	tokio::spawn(async move { axum::serve(listener, router).await });
+
+	let mut destination = egress.add(Target::new(Endpoint::whip(url.parse().unwrap()).unwrap()));
+	let state = until(&mut destination, |state| matches!(state, State::Retrying { .. })).await;
+	assert!(format!("{state:?}").contains("start taking"), "{state:?}");
+}
+
 /// A WHIP endpoint holds its session until told it is over, so one taken away is told.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_whip_endpoint_taken_away_is_told() {
@@ -676,6 +790,73 @@ async fn a_whip_endpoint_taken_away_is_told() {
 	tells.try_recv().expect("DELETE completed before shutdown");
 }
 
+/// Ending the source also gives a WHIP endpoint its DELETE, even after its view catalog ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_whip_endpoint_source_end_is_told() {
+	use axum::{Router, http::StatusCode, routing::post};
+	use moq_webrtc::server::whip::{Request, accept};
+
+	let mut stage = Stage::new();
+	let egress = stage.egress(config()).await;
+	let origin = moq_tokio::origin::spawn();
+	let server = moq_webrtc::Server::bind("127.0.0.1:0".parse().unwrap(), Default::default())
+		.await
+		.expect("bind");
+	let offered = {
+		let origin = origin.clone();
+		move |offer: String| {
+			let origin = origin.clone();
+			async move {
+				let request = Request::new(&origin, Path::new("ingest").unwrap(), &offer);
+				let response = accept(&server, request).await.expect("accept");
+				let answer = response.answer.clone();
+				tokio::spawn(response.run());
+				(StatusCode::CREATED, [("location", "/session")], answer)
+			}
+		}
+	};
+	let (entered, entered_rx) = tokio::sync::oneshot::channel();
+	let entered = Arc::new(Mutex::new(Some(entered)));
+	let (release, release_rx) = tokio::sync::watch::channel(false);
+	let ended = move || {
+		let entered = entered.clone();
+		let mut release_rx = release_rx.clone();
+		async move {
+			entered
+				.lock()
+				.unwrap()
+				.take()
+				.expect("one DELETE")
+				.send(())
+				.expect("still waiting");
+			while !*release_rx.borrow() {
+				release_rx.changed().await.expect("release the DELETE");
+			}
+			StatusCode::OK
+		}
+	};
+	let router = Router::new()
+		.route("/whip", post(offered))
+		.route("/session", axum::routing::delete(ended));
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let url = format!("http://{}/whip", listener.local_addr().unwrap());
+	tokio::spawn(async move { axum::serve(listener, router).await });
+
+	let mut destination = egress.add(Target::new(Endpoint::whip(url.parse().unwrap()).unwrap()));
+	until(&mut destination, |state| *state == State::Live).await;
+	stage.finish();
+	within(entered_rx).await.expect("DELETE started after source end");
+	drop(destination);
+	assert!(
+		kio::clock::timeout(Duration::from_millis(100), egress.drained())
+			.await
+			.is_err(),
+		"hang_up returned before the held DELETE completed"
+	);
+	release.send(true).expect("DELETE still waiting");
+	within(egress.drained()).await;
+}
+
 /// A WHIP endpoint's refusal is final, and its trouble is not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_whip_status_decides_what_is_retried() {
@@ -685,12 +866,12 @@ async fn a_whip_status_decides_what_is_retried() {
 	let egress = stage.egress(config()).await;
 	let router = Router::new()
 		.route("/denied", post(|| async { StatusCode::FORBIDDEN }))
-		.route("/busy", post(|| async { StatusCode::SERVICE_UNAVAILABLE }))
+		.route("/denied/", post(|| async { StatusCode::SERVICE_UNAVAILABLE }))
 		.route("/slow", post(|| async { StatusCode::TOO_MANY_REQUESTS }));
 	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 	let address = listener.local_addr().unwrap();
 	tokio::spawn(async move { axum::serve(listener, router).await });
-	for (path, refused) in [("denied", true), ("busy", false), ("slow", false)] {
+	for (path, refused) in [("denied", true), ("denied/", false), ("slow", false)] {
 		let endpoint = Endpoint::whip(format!("http://{address}/{path}").parse().unwrap()).unwrap();
 		let mut destination = egress.add(Target::new(endpoint));
 		let state = until(&mut destination, |state| {

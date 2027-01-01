@@ -69,6 +69,13 @@ fn a_kept_secret_stays_with_its_server() {
 	assert_eq!(keep("rtmp://a.example/live", ""), Ok(None));
 	assert_eq!(keep("rtmp://a.example/live", "new"), Ok(Some("new".into())));
 	keep("rtmp://b.example/live", "").expect_err("another server");
+	let trailing = saved("rtmp://a.example/live/");
+	assert_eq!(
+		typed(RTMP, Some("rtmp://a.example/live"), "", Some(&trailing))
+			.unwrap()
+			.secret,
+		None
+	);
 
 	let whip = saved("https://a.example/");
 	let keep = |address| typed(WHIP, address, "", Some(&whip)).map(|typed| typed.secret);
