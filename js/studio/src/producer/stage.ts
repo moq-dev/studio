@@ -42,8 +42,8 @@ function leaveField(): void {
 
 export function stage(effect: Effect, studio: Studio): HTMLElement {
 	const { mixer, selected, cropping, monitor } = studio;
-	const program = h("canvas", { class: "picture" });
-	const still = h("canvas", { class: "picture" });
+	const program = h("canvas", { class: "picture", "data-preview": "moq" });
+	const still = h("canvas", { class: "picture", "data-preview": "still" });
 	const overlay = s("svg", { class: "overlay", preserveAspectRatio: "none" });
 	const blank = h("div", { class: "stage-empty" });
 	const frame = h("div", { class: "frame" }, program, still, blank, overlay);
@@ -60,7 +60,9 @@ export function stage(effect: Effect, studio: Studio): HTMLElement {
 	});
 	effect.cleanup(() => preview.close());
 	effect.run((effect) => {
-		still.hidden = effect.get(preview.mode) === "moq";
+		const mode = effect.get(preview.mode);
+		still.hidden = mode === "moq";
+		frame.dataset.previewMode = mode;
 	});
 
 	const canvas = effect.computed((effect) => effect.get(mixer.show)?.collection.canvas);

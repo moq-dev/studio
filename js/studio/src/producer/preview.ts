@@ -15,7 +15,7 @@ export type Private = Extract<PreviewDescriptor, { mode: "moq" }>;
 
 /** Something playing the private preview. */
 export interface Playback {
-	/** Whether it is showing the program right now. */
+	/** Whether it has the stage: it shows a picture, or lost one only a moment ago. */
 	ready: Getter<boolean>;
 	/** Switch the watched route without dropping the connection. */
 	switch?(broadcast: string): void;

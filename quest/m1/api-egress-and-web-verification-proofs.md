@@ -10,9 +10,8 @@ ack settlement), `proptest` suites (`moq-egress`, `destinations::Store` +
 in `js/studio`.
 
 Non-goals: fixing acute `m0` runtime/security bugs (handled in the `m0`
-hardening quests) or Chromium Playwright smoke tests (tracked in
-browser-smoke-deploy-gate and
-[browser-moq-preview-smoke](/quest/m1/browser-moq-preview-smoke.md)).
+hardening quests) or Chromium Playwright smoke tests (covered by
+`just smoke-web`).
 
 ## Plan
 

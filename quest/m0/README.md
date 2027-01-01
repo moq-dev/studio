@@ -221,7 +221,7 @@ Refined 2026-12-31 with the maintainer (24-hour PR audit `/quest-plan`):
 
 - **Audit follow-up scope (targeted fixes & real verification, no pure file-split churn):**
   ✅ plan four targeted quests from the audit —
-  [browser-moq-preview-smoke](/quest/m1/browser-moq-preview-smoke.md), and
+  browser-moq-preview-smoke, and
   the mixer performance harness — and skip
   standalone monolith file-split refactors for `engine/program.rs` / `api.rs`
   (rejected: planning only the two `m0` quests; adding a standalone ownership

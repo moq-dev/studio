@@ -41,9 +41,9 @@ server errors are shown using their safe `error.message` text.
 - **Preview & monitoring**: The stage plays the private MoQ feed when
   the same-origin `/api/v1/moq` preview is available. The browser fetches a
   short-lived ticket, presents it in MoQ SETUP credentials, and switches
-  between `program` and `off-air` without dropping the connection. It falls
-  back to authenticated JPEG frames before the first decoded frame or when
-  WebCodecs is unavailable. The **Listen** button monitors program audio when
+  between `program` and `off-air` without dropping the connection or showing
+  JPEGs in between. It falls back to authenticated JPEG frames before the first
+  decoded frame, when playback fails or has no picture for two seconds, or when WebCodecs is unavailable. The **Listen** button monitors program audio when
   MoQ preview or host return audio is active. If the off-air audio encoder
   fails, the mixer republishes its track so listeners can subscribe again.
 - **Scenes**: Click a scene card to **Take** it with the configured transition,

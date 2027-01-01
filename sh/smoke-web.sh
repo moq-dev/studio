@@ -13,7 +13,9 @@ fi
 
 bun install --frozen-lockfile
 bun run --cwd js/studio build
-cargo build --locked -p moq-studio --no-default-features
+# The private preview needs real pixels and an H.264 encoder: the smoke shell
+# pins Lavapipe, and OpenH264 encodes what it draws.
+cargo build --locked -p moq-studio --no-default-features --features moq-studio/openh264
 
 temporary_directory=$(mktemp -d)
 server_pid=
@@ -40,6 +42,20 @@ PY
 )
 token=smoke-token
 
+# Small, since a software renderer, encoder, and decoder share the runner's CPU.
+cat >"$temporary_directory/show.toml" <<'TOML'
+version = 1
+
+[canvas]
+width = 640
+height = 360
+framerate = 30
+
+[[scenes]]
+name = "Scene"
+items = []
+TOML
+
 coproc STUDIO {
     cd "$temporary_directory"
     exec "$root/target/debug/moq-studio" \
@@ -49,7 +65,8 @@ coproc STUDIO {
         --room guests \
         --join-page "http://127.0.0.1:$studio_port/join/" \
         --guest-expiry 1m \
-        --web-dir "$root/js/studio/dist"
+        --web-dir "$root/js/studio/dist" \
+        --scene "$temporary_directory/show.toml"
 }
 server_pid=$STUDIO_PID
 exec {server_output}<&"${STUDIO[0]}"
@@ -66,6 +83,9 @@ if [[ -z "$ready" ]]; then
     echo "moq-studio exited before the control API became ready" >&2
     exit 1
 fi
+
+# Keep reading, so a full pipe never blocks the mixer on a log line.
+cat <&"$server_output" >&2 &
 
 SMOKE_BASE_URL="http://127.0.0.1:$studio_port/" \
     SMOKE_TOKEN="$token" \

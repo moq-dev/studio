@@ -9,6 +9,7 @@ import * as Net from "@moq/net";
 import { Effect, type Getter, Signal } from "@moq/signals";
 import * as Watch from "@moq/watch";
 import { VERSION } from "../join/renew.ts";
+import { hold } from "./hold.ts";
 import type { Playback, Private } from "./preview.ts";
 import { present } from "./ticket.ts";
 
@@ -56,14 +57,17 @@ export function watch(
 			audio: { muted },
 		});
 		signals.cleanup(() => player.close());
-		const ready = new Signal(false);
+		const showing = new Signal(false);
+		const healthy = new Signal(false);
 		signals.run((effect) => {
 			const painted = effect.get(player.renderer.painted) !== undefined;
-			const live = effect.get(player.broadcast.out.status) === "live";
+			const status = effect.get(player.broadcast.out.status);
+			showing.set(painted && status === "live");
 			const connected = effect.get(connection.status) === "connected";
 			const failed = effect.get(player.video.out.error) ?? effect.get(player.renderer.out.error);
-			ready.set(painted && live && connected && !failed);
+			healthy.set(connected && !failed && status !== "error" && status !== "unsupported");
 		});
+		const ready = hold(signals, showing, healthy);
 		return { ready, switch: (broadcast) => name.set(Net.Path.from(broadcast)), close: () => signals.close() };
 	};
 }
