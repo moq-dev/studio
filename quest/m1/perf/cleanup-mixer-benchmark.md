@@ -77,11 +77,13 @@ Implementation steps:
      note or refresh the hardware GPU baseline in `quest/m1/perf/README.md` if
      `encoder_load` or `cpu_submit_ns` shifts after removing `block_on` and
      sleep distortion.
-5. **Verification**: Run `just ci` (ensuring `cargo check --workspace --benches
-   --features ...,moq-studio/mixer-bench` and `just render-sw` pass) and run a
-   quick Lavapipe benchmark check (`VK_DRIVER_FILES=... cargo bench --locked -p
-   moq-studio --features moq-studio/mixer-bench,moq-studio/openh264 --bench
-   mixer`).
+5. **Verification**: Run `just ci` (ensuring `[tests.rust-benches]` /
+   `just _check-benches` — or `cargo check --workspace --benches --features
+   ...,moq-studio/mixer-bench` — and `just render-sw` pass, and update
+   `[tests.rust-benches]` `paths` in `quest.toml` when deleting `summary.rs`)
+   and run a quick Lavapipe benchmark check (`VK_DRIVER_FILES=... cargo bench
+   --locked -p moq-studio --features moq-studio/mixer-bench,moq-studio/openh264
+   --bench mixer`).
 
 ## Related
 

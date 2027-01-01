@@ -47,15 +47,25 @@ Implementation steps:
      them.
    - Verify `.github/workflows/nix-cache.yml` still caches `devShells.*.smoke`
      cleanly with a smaller closure.
-2. **Stop double-building `js/studio/dist` in `.github/workflows/join.yml:83-112`**:
-   - Pass the built `js/studio/dist` artifact from `build` into `smoke` (and
-     allow `sh/smoke-web.sh` to skip `bun run build` when given a pre-built
-     bundle via an env var/flag while keeping `just smoke-web` building locally
-     by default).
-   - Check whether building `moq-studio` with optimized dev codecs (already
-     enabled for `kodecs-opus`/`yuv` in `#662`) or `--profile` brings the
-     smoke run well below the 45-minute timeout and tighten the timeout
-     accordingly if measured.
+2. **Stop double-building `js/studio/dist` and cut redundant `smoke` setup in
+   `.github/workflows/browser-smoke.yml` and `.github/workflows/join.yml`**:
+   - Pass the built `js/studio/dist` artifact from `join.yml`'s `build` job into
+     `browser-smoke.yml` (and allow `sh/smoke-web.sh` to skip `bun run build`
+     when given a pre-built bundle via an env var/flag while keeping
+     `just smoke-web` building locally by default).
+   - Drop `fetch-depth: 0` on `browser-smoke.yml`'s checkout (use the default
+     shallow checkout; nothing in `sh/smoke-web.sh` needs git history).
+   - Cache `~/.bun/install/cache` in `browser-smoke.yml` and use
+     `bun install --frozen-lockfile --ignore-scripts` when reusing pre-built
+     `dist` so `smoke` stops re-downloading npm packages or re-staging `libav`.
+   - Measure `CARGO_PROFILE_DEV_DEBUG=false` (matching `software-render.yml`) in
+     `browser-smoke.yml` and keep it only if measured `mbx` transfer bytes drop.
+   - Do **not** add an `actions/cache` entry for `target/debug/moq-studio`: a
+     sound key includes `rs/`, `moq`, and `Cargo.lock`, which churn more often
+     than `js/studio/`, so it would mostly miss while competing for the repo's
+     10 GiB Actions cache budget (and rely on `mbx` instead).
+   - Tighten the 45-minute job timeout once measured with the slimmer shell and
+     reused bundle.
 3. **Clean up `sh/smoke-web.sh`**:
    - Keep pre-allocating the port up front (since `--join-page
      http://127.0.0.1:$studio_port/join/` must be known at launch unless
@@ -74,6 +84,10 @@ Implementation steps:
 5. **Verification**: Run `just ci` (`_check-tooling`, `nixfmt`, `shellcheck`,
    `shfmt`, `actionlint`, `_check-js`) and `nix develop .#smoke -c just smoke-web`
    on Linux.
+
+## Required
+
+- [offload-rust-matrix-and-smoke-to-nightly](/quest/m0/offload-rust-matrix-and-smoke-to-nightly.md) - extracts reusable `.github/workflows/browser-smoke.yml` from `join.yml` first
 
 ## Related
 

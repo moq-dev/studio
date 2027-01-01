@@ -82,18 +82,22 @@ Implementation steps:
      `#[cfg(test)]` timer overrides in production code now that `timers.rs` is
      removed.
    - Deduplicate CLI `--help` tests across `tests/docs.rs`, `src/test.rs`, and
-     `tests/cli.rs` into one authoritative test (checking `--help` flags against
-     `README.md`'s `Startup options` section specifically rather than matching
-     any `--word` anywhere in `README.md`).
+     `tests/cli.rs` so `tests/docs.rs` stays the authoritative README ↔ `--help`
+     check (checking `--help` flags against `README.md`'s `Startup options`
+     section specifically rather than matching any `--word` anywhere in
+     `README.md`), while `src/test.rs` keeps only the parser spec ↔
+     `help_text()` check.
    - Narrow `[tests.rust-docs]` `paths` in `quest.toml:60-82` by removing
      unrelated entries (`.github/workflows/`, `deny.toml`, `js/studio/src/api.ts`,
      `js/studio/src/producer/fake.ts`), while **keeping `rs/moq-scene/`** (for
      `rs/moq-scene/tests/docs.rs` TOML example parsing) and the `rs/moq-studio`
      sources behind `--help` and routes.
 5. **Verification**: Run `just ci` (`_check-tooling`, `rust-docs`, `rust-wire`,
-   `rust-test`, `rust-deny`, `rust-feature-matrix`).
+   `rust-test`, `rust-deny`, and the feature checks active on `quest.toml`).
 
 ## Related
 
 - [cleanup-mixer-benchmark](/quest/m1/perf/cleanup-mixer-benchmark.md) - decouples `benchmark.rs` from `swole` and `src/lib.rs`
 - [slim-browser-smoke-shell-and-harness](/quest/m1/slim-browser-smoke-shell-and-harness.md) - slims `smokeShell` in `flake.nix`
+- [offload-rust-matrix-and-smoke-to-nightly](/quest/m0/offload-rust-matrix-and-smoke-to-nightly.md) - sibling `m0` CI offload touching `quest.toml`
+- [unify-rust-gate-build](/quest/m0/unify-rust-gate-build.md) - follows this quest to unify the Rust gate build graph
