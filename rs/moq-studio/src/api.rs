@@ -161,27 +161,30 @@ pub fn router(engine: Engine, mut config: ApiConfig) -> anyhow::Result<Router> {
 }
 
 fn build_router(state: ServerState) -> anyhow::Result<Router> {
-	let protected = Router::new()
+	let reads = Router::new()
 		.route("/state", get(state_handler))
 		.route("/ws", get(ws_handler))
 		.route("/preview", get(preview_handler))
 		.route("/preview/frame", get(preview_frame_handler))
+		.route("/scenes/{id}/frame", get(scene_frame))
+		.route("/sources/{id}/frame", get(source_frame));
+	// Each of these takes a ControlQuery, so any of them can be conditional.
+	let edits = Router::new()
 		.route("/scenes", post(create_scene))
 		.route("/scenes/{id}", patch(update_scene).delete(delete_scene))
 		.route("/scenes/{id}/duplicate", post(duplicate_scene))
+		.route("/scenes/{id}/items", post(add_scene_item))
+		.route("/items/{id}", patch(update_item).delete(delete_item))
+		.route("/top/items", post(add_top_item))
+		.route("/sources/{name}", put(put_source).delete(delete_source))
+		.route("/audio/{source}", patch(update_audio))
+		.route("/show", patch(update_show));
+	let commands = Router::new()
 		.route("/scenes/{id}/take", post(take_scene))
 		.route("/scenes/{id}/cut", post(cut_scene))
 		.route("/scenes/{id}/off-air", post(off_air_scene))
-		.route("/scenes/{id}/items", post(add_scene_item))
-		.route("/scenes/{id}/frame", get(scene_frame))
-		.route("/items/{id}", patch(update_item).delete(delete_item))
-		.route("/top/items", post(add_top_item))
 		.route("/sources/{id}/play", post(play_source))
 		.route("/sources/{id}/stop", post(stop_source))
-		.route("/sources/{id}/frame", get(source_frame))
-		.route("/sources/{name}", put(put_source).delete(delete_source))
-		.route("/audio/{source}", patch(update_audio))
-		.route("/show", patch(update_show))
 		.route("/undo", post(undo))
 		.route("/redo", post(redo))
 		.route("/panic", post(panic))
@@ -189,6 +192,10 @@ fn build_router(state: ServerState) -> anyhow::Result<Router> {
 		.route("/live/stop", post(stop_live))
 		.merge(guests::routes())
 		.merge(outputs::router())
+		.route_layer(middleware::from_fn(reject_query));
+	let protected = reads
+		.merge(edits)
+		.merge(commands)
 		.layer(middleware::from_fn_with_state(state.clone(), authenticate))
 		.layer(DefaultBodyLimit::max(MAX_BODY_BYTES));
 
@@ -530,6 +537,16 @@ async fn authenticate(State(state): State<ServerState>, request: Request<Body>, 
 		return next.run(request).await;
 	}
 	([(header::WWW_AUTHENTICATE, "Bearer")], ApiError::unauthorized()).into_response()
+}
+
+/// Unconditional commands read no query. Ignoring one would let a caller think
+/// that `expected_revision` had guarded a live operation.
+async fn reject_query(request: Request<Body>, next: Next) -> Response {
+	if request.uri().query().is_some_and(|query| !query.is_empty()) {
+		return ApiError::bad_request_message("this command takes no query parameters, including expected_revision")
+			.into_response();
+	}
+	next.run(request).await
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<&str> {
@@ -883,7 +900,7 @@ async fn ws_command(
 			| "patch_show"
 	);
 	if !conditional && params.get("expected_revision").is_some() {
-		return Err(ApiError::bad_request(
+		return Err(ApiError::bad_request_message(
 			"expected_revision is not supported by this command",
 		));
 	}

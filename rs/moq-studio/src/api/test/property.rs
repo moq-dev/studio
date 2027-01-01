@@ -285,8 +285,7 @@ async fn cas_matrix(websocket: bool, salt: u64, delta: u64) {
 		}
 	}
 
-	// Only WS rejects conditions on unconditional operations. The HTTP
-	// handlers ignore the query parameter (see #671).
+	// `unconditional_http_commands_refuse_a_query` covers the HTTP side.
 	for (op, mut params) in [
 		("take", json!({"id":first})),
 		("cut", json!({"id":first})),
@@ -302,6 +301,76 @@ async fn cas_matrix(websocket: bool, salt: u64, delta: u64) {
 		let frame = json!({"type":"cmd","id":op,"op":op,"params":params});
 		let ack = ws_dispatch(&state, &serde_json::to_vec(&frame).unwrap()).await;
 		assert_eq!(ack.error.map(|e| e.code), Some("invalid_input"), "{op}");
+	}
+	engine.shutdown().await.unwrap();
+}
+
+/// A caller that sends a condition must never have the command run without it.
+#[tokio::test]
+async fn unconditional_http_commands_refuse_a_query() {
+	let (collection, first, _) = crate::engine::tests::lifecycle_collection();
+	let first = first.as_u64();
+	let (engine, _clock) = start_manual(Launch::new(Gpu::noop(), collection)).await;
+	let client = Client::new(&engine);
+	let revision = engine.snapshot().show.revision;
+	let queries = [
+		format!("expected_revision={revision}"),
+		format!("expected_revision={}", revision.wrapping_sub(1)),
+		format!("expected_revision={revision}&expected_revision={revision}"),
+		format!("expected%5Frevision={revision}"),
+		"expected_revision=now".into(),
+		"expected_revision".into(),
+		format!("expected_revison={revision}"),
+	];
+	for (method, path, body) in [
+		("POST", format!("/scenes/{first}/take"), Value::Null),
+		("POST", format!("/scenes/{first}/cut"), Value::Null),
+		("POST", format!("/scenes/{first}/off-air"), Value::Null),
+		("POST", "/sources/guest/play".into(), Value::Null),
+		("POST", "/sources/guest/stop".into(), Value::Null),
+		("POST", "/undo".into(), Value::Null),
+		("POST", "/redo".into(), Value::Null),
+		("POST", "/panic".into(), Value::Null),
+		("POST", "/live/start".into(), Value::Null),
+		("POST", "/live/stop".into(), Value::Null),
+		("POST", "/guests/invite".into(), json!({"name":"Alice"})),
+		("DELETE", "/guests/invite".into(), Value::Null),
+		("DELETE", "/guests/alice".into(), Value::Null),
+		("POST", "/destinations".into(), json!({})),
+		("PATCH", "/destinations/1".into(), json!({})),
+		("DELETE", "/destinations/1".into(), Value::Null),
+		("POST", "/recording/start".into(), Value::Null),
+		("POST", "/recording/stop".into(), Value::Null),
+	] {
+		for query in &queries {
+			let before = engine.snapshot();
+			let response = client.send(method, &format!("{path}?{query}"), body.clone()).await;
+			assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{method} {path}?{query}");
+			let error = &json_body(response).await["error"];
+			assert_eq!(error["code"], "invalid_input");
+			assert!(
+				error["message"].as_str().unwrap().contains("expected_revision"),
+				"{error}"
+			);
+			let after = engine.snapshot();
+			assert!(Arc::ptr_eq(&before.show, &after.show), "{method} {path}?{query}");
+			assert_eq!(
+				before.ops.ops_revision, after.ops.ops_revision,
+				"{method} {path}?{query}"
+			);
+		}
+	}
+	// The same commands still run without one.
+	for path in [
+		format!("/scenes/{first}/take?"),
+		format!("/scenes/{first}/cut"),
+		"/panic".into(),
+	] {
+		assert_eq!(
+			client.send("POST", &path, Value::Null).await.status(),
+			StatusCode::OK,
+			"{path}"
+		);
 	}
 	engine.shutdown().await.unwrap();
 }

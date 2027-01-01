@@ -145,6 +145,8 @@ Operational guest, destination, and recording changes use an `ops` message with
 `ops_revision`. Lightweight `tick` messages carry meters, playback, and source dimensions every 60 ms. Scene,
 item, source, audio, and show edits apply to the current revision by default.
 Add `?expected_revision=42` to reject an edit if the show has changed.
+Other commands, such as Take and Cut, take no query parameters and return `400`
+if given one.
 Unknown fields return `400`, and out-of-range indices return `409`.
 WebSocket `undo`, `redo`, and `panic` accept only empty or omitted `params`.
 Server failures during guest operations or frame rendering return `500`.

@@ -180,6 +180,9 @@ curl -f -X POST -H "$AUTH" -H 'content-type: application/json' \
   `GET /api/v1/state`, for example `PATCH /api/v1/items/7?expected_revision=42`.
   A stale revision returns `409 Conflict` and leaves the show and history
   unchanged. Reading telemetry alone never advances the revision.
+- Every other command, such as Take, Cut, undo, live, guest, destination and
+  recording requests, applies unconditionally. Any query parameter on one,
+  including `expected_revision`, returns `400 Bad Request` and does nothing.
 - `PATCH /api/v1/items/{id}` and
   `PATCH /api/v1/audio/{source}` accept an optional numeric `gesture` ID.
   Consecutive edits sharing the same `gesture` collapse into one undo step
