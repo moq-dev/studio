@@ -5,7 +5,7 @@ const RTMP: Protocol = Protocol::Rtmp;
 const WHIP: Protocol = Protocol::Whip;
 
 fn read(protocol: Protocol, address: &str, key: &str) -> Result<(String, Option<String>), String> {
-	typed(protocol, address, key, None).map(|typed| (typed.url.to_string(), typed.secret))
+	typed(protocol, Some(address), key, None).map(|typed| (typed.url.to_string(), typed.secret))
 }
 
 /// A destination at `url`, as the stream file keeps one.
@@ -65,16 +65,17 @@ fn an_address_that_cannot_work_says_why() {
 #[test]
 fn a_kept_secret_stays_with_its_server() {
 	let rtmp = saved("rtmp://a.example/live");
-	let keep = |address, key| typed(RTMP, address, key, Some(&rtmp)).map(|typed| typed.secret);
+	let keep = |address, key| typed(RTMP, Some(address), key, Some(&rtmp)).map(|typed| typed.secret);
 	assert_eq!(keep("rtmp://a.example/live", ""), Ok(None));
 	assert_eq!(keep("rtmp://a.example/live", "new"), Ok(Some("new".into())));
 	keep("rtmp://b.example/live", "").expect_err("another server");
 
 	let whip = saved("https://a.example/");
 	let keep = |address| typed(WHIP, address, "", Some(&whip)).map(|typed| typed.secret);
-	assert_eq!(keep("https://a.example/"), Ok(None));
+	assert_eq!(keep(None), Ok(None));
+	assert_eq!(keep(Some("https://a.example/")), Ok(Some("https://a.example/".into())));
 	assert_eq!(
-		keep("https://a.example/whip/2"),
+		keep(Some("https://a.example/whip/2")),
 		Ok(Some("https://a.example/whip/2".into()))
 	);
 }
@@ -83,7 +84,7 @@ fn a_kept_secret_stays_with_its_server() {
 #[test]
 fn what_is_typed_is_what_is_dialed() {
 	let dialed = |protocol, address: &str, key: &str| {
-		let typed = typed(protocol, address, key, None).unwrap();
+		let typed = typed(protocol, Some(address), key, None).unwrap();
 		endpoint(&typed.url, &typed.secret.unwrap()).unwrap()
 	};
 	let url = |text: &str| text.parse::<Url>().unwrap();
@@ -185,4 +186,43 @@ fn symlinked_credentials_into_the_web_folder_are_refused() {
 	let link = dir.path().join("show.destinations.toml");
 	std::os::unix::fs::symlink(web.join("credentials.toml"), &link).unwrap();
 	assert!(check_private(&link, Some(&web), "--destinations").is_err());
+}
+
+#[test]
+fn deleted_credentials_are_not_recreated_on_edit() {
+	let dir = tempfile::tempdir().unwrap();
+	let path = dir.path().join("show.destinations.toml");
+	let add = serde_json::from_str(r#"{"kind":"rtmp","url":"rtmps://a.example/live","stream_key":"secret"}"#).unwrap();
+	let store = Store::load(path.clone()).unwrap().changed(Change::Add(add)).unwrap();
+	let id = store.settings().next().unwrap().id.as_str().to_owned();
+	std::fs::remove_file(&path).unwrap();
+
+	let rename = serde_json::from_str(r#"{"name":"Renamed"}"#).unwrap();
+	let error = store
+		.changed(Change::Update(id, rename))
+		.err()
+		.expect("external deletion");
+	assert!(matches!(error.downcast_ref(), Some(DestinationError::External)));
+	assert!(!path.try_exists().unwrap());
+}
+
+#[test]
+fn only_omitting_the_whip_url_keeps_the_saved_path() {
+	let dir = tempfile::tempdir().unwrap();
+	let path = dir.path().join("show.destinations.toml");
+	let add = serde_json::from_str(r#"{"kind":"whip","url":"https://a.example/whip/old"}"#).unwrap();
+	let mut store = Store::load(path.clone()).unwrap().changed(Change::Add(add)).unwrap();
+	let id = store.settings().next().unwrap().id.as_str().to_owned();
+	for (patch, expected) in [
+		(r#"{"name":"Renamed"}"#, "https://a.example/whip/old"),
+		(r#"{"url":"https://a.example/"}"#, "https://a.example/"),
+	] {
+		store
+			.changed(Change::Update(id.clone(), serde_json::from_str(patch).unwrap()))
+			.unwrap();
+		store = Store::load(path.clone()).unwrap();
+		let (saved, endpoint) = store.entries().next().unwrap();
+		assert_eq!(saved.url.as_str(), "https://a.example/");
+		assert_eq!(endpoint, Endpoint::whip(expected.parse().unwrap()).unwrap());
+	}
 }

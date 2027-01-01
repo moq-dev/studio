@@ -103,3 +103,109 @@ async fn shutdown_waits_for_worker(last: usize) {
 	assert!(!audio.available());
 	assert!(*is_stopped.borrow());
 }
+
+fn program_for_scene(scene: &Path) -> Program {
+	moq_tokio::crypto::install_default();
+	let mut launch = Launch::new(Gpu::noop(), Collection::new());
+	launch.scene_path = Some(scene.to_owned());
+	let show = Arc::new(initial_show(launch.collection.clone()));
+	let ops = Arc::new(initial_ops());
+	Program::new(
+		launch,
+		Publishers {
+			show: watch::Sender::new(show.clone()),
+			ops: watch::Sender::new(ops.clone()),
+			telemetry: watch::Sender::new(Arc::new(initial_telemetry(show, ops))),
+		},
+		watch::Sender::new(false),
+		Arc::new(AtomicBool::new(false)),
+		tokio::runtime::Handle::current(),
+		Default::default(),
+	)
+	.unwrap()
+}
+
+#[tokio::test]
+async fn default_destination_store_is_private_even_when_created_after_launch() {
+	let _clock = kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
+	let dir = tempfile::tempdir().unwrap();
+	let program = program_for_scene(&dir.path().join("concert.toml"));
+	let media = program.render.sources.context().media_root.as_ref().unwrap();
+	for name in ["logo.png", "concert.destinations.toml"] {
+		std::fs::write(dir.path().join(name), b"content").unwrap();
+	}
+	assert!(media.resolve(&"logo.png".parse().unwrap()).is_ok());
+	assert!(media.resolve(&"concert.destinations.toml".parse().unwrap()).is_err());
+}
+
+#[tokio::test]
+async fn panic_during_shutdown_preserves_external_edits() {
+	let _clock = kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
+	let dir = tempfile::tempdir().unwrap();
+	let path = dir.path().join("show.toml");
+	let mut program = program_for_scene(&path);
+	program.doc.dirty = true;
+	program.shutdown_lifecycle();
+	assert_eq!(
+		std::fs::read_to_string(&path).unwrap(),
+		program.doc.collection.to_toml().unwrap()
+	);
+	std::fs::write(&path, "external edit").unwrap();
+
+	// Unwind while the program is still draining, before it signals stopped.
+	let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+		let _program = program;
+		panic!("drain failed");
+	}));
+	assert!(result.is_err());
+	assert_eq!(std::fs::read_to_string(path).unwrap(), "external edit");
+}
+
+#[tokio::test]
+async fn shutdown_retries_an_undo_after_an_in_flight_save_and_io_failure() {
+	let _clock = kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
+	let dir = tempfile::tempdir().unwrap();
+	let path = dir.path().join("show.toml");
+	let expected = Collection::new().to_toml().unwrap();
+	std::fs::write(&path, &expected).unwrap();
+	let mut program = program_for_scene(&path);
+
+	// Drive the worker synchronously until shutdown. Hold a rename in
+	// flight while the producer undoes it and changes the program again.
+	let (requests, receiver) = std_mpsc::channel();
+	let worker = program.doc.autosave.as_mut().unwrap();
+	let background = worker.requests.replace(requests);
+	assert_eq!(worker.last_saved.lock().unwrap().as_deref(), Some(expected.as_bytes()));
+	let original = program.doc.collection.clone();
+	let mut draft = original.draft("Rename");
+	draft.rename_scene(0, "Intermediate").unwrap();
+	Arc::make_mut(&mut program.doc.collection)
+		.apply(&draft.finish().unwrap())
+		.unwrap();
+	program.doc.dirty = true;
+	program.doc.flush_autosave();
+	let rename = receiver.try_recv().unwrap();
+	program.doc.collection = original;
+	program.doc.dirty = true;
+	program.doc.flush_autosave();
+	program.doc.flush_autosave();
+
+	let worker = program.doc.autosave.as_mut().unwrap();
+	worker.requests = background;
+	assert!(matches!(
+		autosave_once(&rename, &worker.last_saved),
+		AutosaveOutcome::Saved
+	));
+	// A directory forces both attempts to fail even as root. Restore the
+	// intermediate file before shutdown, so only a fresh retry can save the undo.
+	let backup = dir.path().join("held");
+	std::fs::rename(&path, &backup).unwrap();
+	std::fs::create_dir(&path).unwrap();
+	autosave_worker(receiver, worker.last_saved.clone());
+	std::fs::remove_dir(&path).unwrap();
+	std::fs::rename(backup, &path).unwrap();
+	assert_ne!(std::fs::read_to_string(&path).unwrap(), expected);
+
+	program.shutdown_lifecycle();
+	assert_eq!(std::fs::read_to_string(path).unwrap(), expected);
+}

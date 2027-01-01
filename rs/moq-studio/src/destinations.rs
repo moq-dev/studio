@@ -144,11 +144,20 @@ pub struct Typed {
 	pub secret: Option<String>,
 }
 
-/// Read what was typed for a `protocol` destination: its `address`, and its
-/// stream `key`, empty to keep `saved`'s. An RTMP address pasted with its key
-/// on the end is split, and a WHIP address left as `saved` shows it is the one
-/// kept.
-pub fn typed(protocol: Protocol, address: &str, key: &str, saved: Option<&Saved>) -> Result<Typed, String> {
+/// An omitted address keeps the saved endpoint. A supplied WHIP URL is
+/// always a replacement, even when it equals the public origin.
+fn typed(protocol: Protocol, address: Option<&str>, key: &str, saved: Option<&Saved>) -> Result<Typed, String> {
+	let address = match (address, saved) {
+		(Some(address), _) => address,
+		(None, Some(saved)) if saved.protocol() == Some(Protocol::Whip) && protocol == Protocol::Whip => {
+			return Ok(Typed {
+				url: saved.url.clone(),
+				secret: None,
+			});
+		}
+		(None, Some(saved)) => saved.url.as_str(),
+		(None, None) => return Err("destination URL required".into()),
+	};
 	let (address, key) = (address.trim(), key.trim());
 	if address.is_empty() {
 		return Err(format!("Type the {} server's address.", protocol.name()));
@@ -185,12 +194,6 @@ pub fn typed(protocol: Protocol, address: &str, key: &str, saved: Option<&Saved>
 			Ok(Typed { url, secret })
 		}
 		Protocol::Whip => {
-			if let Some(saved) = saved.filter(|saved| saved.url == url) {
-				return Ok(Typed {
-					url: saved.url.clone(),
-					secret: None,
-				});
-			}
 			Endpoint::whip(url.clone()).map_err(said)?;
 			let secret = url.to_string();
 			url.set_path("");

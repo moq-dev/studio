@@ -3,9 +3,9 @@
 `moq-studio` exposes an authenticated HTTP and WebSocket control plane under
 `/api/v1`. Mutations update the in-memory show and return the updated state
 (exceptions are noted below). When `--scene` is set, edits autosave atomically
-after a short debounce (`100 ms`), overwriting comments and hand formatting; if
-the file changed outside the mixer, autosave refuses the write and logs the
-conflict.
+after a short debounce (`100 ms`), overwriting comments and hand formatting.
+If the mixer detects an external edit or deletion, autosave refuses the write
+and logs the conflict, including during shutdown.
 
 The producer page (`js/studio`) uses only this API, so scripts and agents can
 automate every operation.
@@ -206,7 +206,9 @@ curl -X POST -H "$AUTH" -H 'content-type: application/json' \
 - In `PATCH /api/v1/destinations/{id}`, supplying `encode` replaces the entire
   video settings object (omitted fields revert to defaults). Changing an RTMP
   server `url` requires a fresh `stream_key`; the old key is never reused on a
-  different server.
+  different server. For WHIP, omit `url` to keep the saved endpoint. Supplying
+  `url` replaces the entire endpoint, even when it is the same origin with
+  just a root path (for example, `https://ingest.example/`).
 
 ## WebSocket messages
 

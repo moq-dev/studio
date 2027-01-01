@@ -44,11 +44,7 @@ fn replace(path: &Path, text: &str, over: Over<'_>) -> std::io::Result<bool> {
 /// Write `text` only when `path` does not exist, returning whether it was
 /// created. This is used for sidecar files that must never overwrite state.
 pub(crate) fn write_new(path: &Path, text: &str) -> std::io::Result<bool> {
-	let dir = write(path, text, Over::Only(None))?;
-	if let Some(dir) = &dir {
-		sync_or_log(dir);
-	}
-	Ok(dir.is_some())
+	write_file_if_unchanged(path, text, None)
 }
 
 /// Refuse a path that leaves no room for the temporary file name.
@@ -68,15 +64,20 @@ enum Over<'a> {
 
 fn write(path: &Path, text: &str, over: Over) -> std::io::Result<Option<PathBuf>> {
 	let path = resolve(path)?;
-	fits(&path).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
 	let existing = match std::fs::metadata(&path) {
-		Ok(metadata) => {
-			std::fs::OpenOptions::new().write(true).open(&path)?;
-			Some(metadata.permissions())
-		}
+		Ok(metadata) => Some(metadata.permissions()),
 		Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
 		Err(err) => return Err(err),
 	};
+	if let Over::Only(held) | Over::Private(held) = over
+		&& held.is_some() != existing.is_some()
+	{
+		return Ok(None);
+	}
+	fits(&path).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+	if existing.is_some() {
+		std::fs::OpenOptions::new().write(true).open(&path)?;
+	}
 	let dir = path
 		.parent()
 		.filter(|dir| !dir.as_os_str().is_empty())
@@ -105,18 +106,14 @@ fn write(path: &Path, text: &str, over: Over) -> std::io::Result<Option<PathBuf>
 	file.as_file().write_all(text.as_bytes())?;
 	file.as_file().sync_all()?;
 	if let Over::Only(held) | Over::Private(held) = over {
-		match read(&path)? {
-			Some(now) if Some(now.as_slice()) != held => return Ok(None),
-			Some(_) => {}
-			None => {
-				return match file.persist_noclobber(&path) {
-					Ok(_) => Ok(Some(dir)),
-					Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
-					Err(err) => Err(err.error),
-				};
-			}
-		}
-		if read(&path)?.as_deref() != held {
+		let Some(held) = held else {
+			return match file.persist_noclobber(&path) {
+				Ok(_) => Ok(Some(dir)),
+				Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+				Err(err) => Err(err.error),
+			};
+		};
+		if read(&path)?.as_deref() != Some(held) {
 			return Ok(None);
 		}
 	}
@@ -213,6 +210,8 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("guests.toml");
 		assert!(write_new(&path, "first").unwrap());
+		#[cfg(unix)]
+		std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
 		assert!(!write_new(&path, "second").unwrap());
 		assert_eq!(std::fs::read_to_string(path).unwrap(), "first");
 	}
@@ -223,6 +222,11 @@ mod tests {
 		let path = dir.path().join("show.toml");
 		write_file(&path, "first").unwrap();
 		assert!(!write_file_if_unchanged(&path, "second", Some(b"else")).unwrap());
-		assert_eq!(std::fs::read_to_string(path).unwrap(), "first");
+		assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+
+		std::fs::remove_file(&path).unwrap();
+		assert!(!write_file_if_unchanged(&path, "second", Some(b"first")).unwrap());
+		assert!(!write_private(&path, "second", Some(b"first")).unwrap());
+		assert!(!path.try_exists().unwrap());
 	}
 }

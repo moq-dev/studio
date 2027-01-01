@@ -13,8 +13,7 @@ regress.
 
 Non-goals: audio thread/clock pipeline (handled in
 [audio-pipeline-sync-and-isolation](/quest/m0/audio-pipeline-sync-and-isolation.md)),
-autosave/destination-store persistence (handled in
-[autosave-cas-and-persistence-safety](/quest/m0/autosave-cas-and-persistence-safety.md)),
+autosave/destination-store persistence,
 brand-new `Outputs`/`record::Listing` `klaw` models and `proptest` suites
 (sequenced into `m1` in
 [scene-and-engine-klaw-proptest-proofs](/quest/m1/scene-and-engine-klaw-proptest-proofs.md)
@@ -118,6 +117,5 @@ Validation: `just ci` passes cleanly (including `render-sw` on Linux).
 ## Related
 
 - [Sync guest return audio to ProgramClock, fix Slot generation race, and recover off-air audio](/quest/m0/audio-pipeline-sync-and-isolation.md) - sibling engine quest for audio encoding and clock sync
-- [Fix autosave CAS external-deletion bug, shutdown clobber, and MediaRoot exclusions](/quest/m0/autosave-cas-and-persistence-safety.md) - sibling persistence quest
 - [Add klaw state-machine models and proptest suites for moq-scene and engine](/quest/m1/scene-and-engine-klaw-proptest-proofs.md) - `m1` `klaw` models for `Outputs` and `record::Listing` plus `Sharing`/`ladder`/`recording_name`/`edit` `proptest` suites
 - [Single-submit fused compositor, downscale, and simulcast export pipeline](/quest/m1/perf/single-submit-export-pipeline.md) - downstream GPU export batching

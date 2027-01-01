@@ -161,13 +161,13 @@ impl File {
 			.or_else(|| old.map(|entry| entry.kind))
 			.context("destination kind required")?;
 		anyhow::ensure!(kind == Protocol::Rtmp || patch.stream_key.is_none(), "WHIP uses a URL");
-		let address = patch
-			.url
-			.as_deref()
-			.or_else(|| saved.map(|saved| saved.url.as_str()))
-			.context("destination URL required")?;
-		let typed =
-			typed(kind, address, patch.stream_key.as_deref().unwrap_or_default(), saved).map_err(anyhow::Error::msg)?;
+		let typed = typed(
+			kind,
+			patch.url.as_deref(),
+			patch.stream_key.as_deref().unwrap_or_default(),
+			saved,
+		)
+		.map_err(anyhow::Error::msg)?;
 		let entry = Entry {
 			kind,
 			secret: typed

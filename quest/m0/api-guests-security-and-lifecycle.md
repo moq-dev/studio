@@ -116,6 +116,5 @@ Validation: `just ci` passes cleanly (including `render-sw` on Linux).
 ## Related
 
 - [Replace hand-rolled MoQ WebSocket upgrade with moq-tokio helper](/quest/m1/adopt-moq-tokio-ws-upgrade.md) - future upstream cleanup of `api.rs:275-357`
-- [Fix autosave CAS external-deletion bug, shutdown clobber, and MediaRoot exclusions](/quest/m0/autosave-cas-and-persistence-safety.md) - sibling persistence quest
 - [Sync guest return audio to ProgramClock, fix Slot generation race, and recover off-air audio](/quest/m0/audio-pipeline-sync-and-isolation.md) - sibling guest return audio quest
 - [Add klaw, proptest, and fast-check verification suites for API, egress, store, and web](/quest/m1/api-egress-and-web-verification-proofs.md) - `m1` Guest/WS `klaw` models and full CAS `proptest` matrix

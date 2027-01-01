@@ -409,9 +409,9 @@ impl Program {
 		let origin = origin.unwrap_or_else(|| program_origin(&local_origin));
 		// Keep the default credential and autosave locations private even when an
 		// embedder constructs Launch directly and omits the CLI's exclusions.
-		if let Some(destinations) = &destinations {
-			media_excluded.push(destinations.clone());
-		}
+		let scene = scene_path.as_deref().unwrap_or(Path::new("show.toml"));
+		let destinations = destinations.unwrap_or_else(|| destinations::default_path(scene));
+		media_excluded.push(destinations.clone());
 		let state_dir = scene_path
 			.as_ref()
 			.and_then(|path| path.parent())
@@ -498,11 +498,7 @@ impl Program {
 			.transpose()?;
 
 		let (event_sender, events) = mpsc::unbounded_channel();
-		let scene = scene_path.as_deref().unwrap_or(Path::new("show.toml"));
-		let outputs = outputs::Outputs::new(
-			destinations.unwrap_or_else(|| destinations::default_path(scene)),
-			destination_policy,
-		)?;
+		let outputs = outputs::Outputs::new(destinations, destination_policy)?;
 		let program = moq_mux::Source::new(local_origin.consume(), broadcast.consume());
 		let recorder = record::Recorder::new(record::Inputs { program, video: true }, &recordings, scene)?;
 		let audio = audio::Worker::start(
@@ -1806,30 +1802,23 @@ impl Program {
 
 impl ShowDoc {
 	pub(super) fn flush_autosave(&mut self) {
-		let Some(path) = self.scene_path.as_ref() else { return };
+		let (Some(path), Some(worker)) = (&self.scene_path, &self.autosave) else {
+			return;
+		};
 		if !self.dirty {
 			return;
 		}
 		let Ok(text) = self.collection.to_toml() else { return };
-		let bytes = text.as_bytes().to_vec();
-		let already_persisted = self
-			.autosave
-			.as_ref()
-			.is_some_and(|worker| worker.last_saved.lock().unwrap().as_deref() == Some(bytes.as_slice()));
-		if self.last_requested.as_deref() == Some(bytes.as_slice()) && already_persisted {
+		let bytes = text.into_bytes();
+		// An older write may still be in flight during undo. Skip a duplicate
+		// request, but keep dirty so shutdown rechecks after any failed retries.
+		if self.last_requested.as_ref() == Some(&bytes) && worker.last_saved.lock().unwrap().as_ref() == Some(&bytes) {
 			return;
 		}
-		if let Some(worker) = &self.autosave {
-			worker.queue(AutosaveRequest {
-				path: path.clone(),
-				bytes: bytes.clone(),
-			});
-		} else if let Err(err) = autosave::write_file(path, &text) {
-			tracing::error!(path = %path.display(), %err, "cannot autosave show");
-			return;
-		} else {
-			self.dirty = false;
-		}
+		worker.queue(AutosaveRequest {
+			path: path.clone(),
+			bytes: bytes.clone(),
+		});
 		self.last_requested = Some(bytes);
 	}
 }
