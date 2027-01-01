@@ -28,8 +28,8 @@ test("the address names a mixer anywhere, or the one serving the page", () => {
 });
 
 test("the token leaves the address bar", () => {
-	expect(stripped(new URL("http://127.0.0.1/?token=t&debug=1#mixer=x&token=t"))).toBe("/?debug=1");
-	expect(stripped(new URL("http://127.0.0.1/?token=t"))).toBe("/");
+	expect(stripped(new URL("http://127.0.0.1/?token=t&debug=1#mixer=x&token=t"))).toBe("http://127.0.0.1/?debug=1");
+	expect(stripped(new URL("http://127.0.0.1/?token=t"))).toBe("http://127.0.0.1/");
 });
 
 test("a reload reconnects, but a token never goes to another mixer", () => {
@@ -54,7 +54,7 @@ test("a new local fragment supersedes the last mixer without sending it the new 
 	remember(storage, { url: new URL("https://old.example/"), token: "old" });
 	const page = new URL("http://127.0.0.1:8080/?token=ignored#token=a%2Bb%26c%23d");
 	expect(resolve(page, storage)).toEqual({ url: new URL("http://127.0.0.1:8080/"), token: "a+b&c#d" });
-	expect(stripped(page)).toBe("/");
+	expect(stripped(page)).toBe("http://127.0.0.1:8080/");
 });
 
 test("form, fragment and remembered tokens all meet the mixer's limits", () => {
@@ -94,5 +94,58 @@ test("RFC 9110 token characters survive the form, fragment and reload only for t
 			if (alphabet.includes(character)) expect(entered(url.href, character).token).toBe(character);
 			else expect(() => entered(url.href, character)).toThrow("token");
 		}),
+	);
+});
+
+test("a path that looks like another host never redirects the token", () => {
+	const segment = fc.constantFrom(
+		"",
+		"other.example",
+		"other.example:81",
+		"user@other.example",
+		".",
+		"..",
+		"%2F",
+		"a b",
+		"\\",
+	);
+	const path = fc.array(segment, { maxLength: 5 }).map((parts) => `/${parts.join("/")}`);
+	const base = fc.constantFrom("https://box.example", "http://box.example:8080", "https://box.example:443");
+	void fc.assert(
+		fc.property(
+			base,
+			path,
+			fc.constantFrom("", "?q=//x", "?"),
+			fc.constantFrom("", "#h", "#"),
+			(base, path, query, hash) => {
+				const typed = new URL(base + path + query + hash);
+				const { url } = entered(typed.href, "t");
+				expect([url.origin, url.pathname, url.search, url.hash]).toEqual([
+					typed.origin,
+					typed.pathname,
+					"",
+					"",
+				]);
+				expect(url.href).not.toMatch(/[?#]/);
+
+				const page = new URL("https://studio.example/");
+				page.hash = new URLSearchParams({ mixer: typed.href, token: "t" }).toString();
+				expect(addressed(page)).toEqual({ url, token: "t" });
+
+				remember(storage, { url, token: "t" });
+				expect(resolve(new URL("https://studio.example/"), storage)).toEqual({ url, token: "t" });
+				page.hash = new URLSearchParams({ mixer: "https://other.example/" }).toString();
+				expect(resolve(page, storage).token).toBeUndefined();
+
+				// The browser refuses a history entry on another origin, which would leave the token in the address bar.
+				const shown = new URL(stripped(new URL(`${base}${path}?token=t#token=t`)), typed);
+				expect([shown.origin, shown.pathname, shown.search, shown.hash]).toEqual([
+					typed.origin,
+					typed.pathname,
+					"",
+					"",
+				]);
+			},
+		),
 	);
 });

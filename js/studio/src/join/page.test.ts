@@ -8,12 +8,12 @@ const KEY = "test-join";
 const link: Link = { url: new URL("https://relay.example/room"), name: "alice", jwt: "token", generation: 2 };
 
 let store: Map<string, string>;
-let hash: string;
+let page: URL;
 let banner: { textContent: string; hidden: boolean };
 
 beforeEach(() => {
 	store = new Map();
-	hash = `#${format(link)}`;
+	page = new URL(`https://studio.example/join/?debug=1#${format(link)}`);
 	const storage = {
 		getItem: (key: string) => store.get(key) ?? null,
 		setItem: (key: string, value: string) => void store.set(key, value),
@@ -25,26 +25,22 @@ beforeEach(() => {
 			getElementById: (id: string) => (id === "error" ? banner : undefined),
 		},
 		sessionStorage: storage,
-		location: {
-			get hash() {
-				return hash;
-			},
-			pathname: "/join/",
-			search: "",
-		},
 		history: {
-			// Taking the fragment out of the address bar, as the browser does.
-			replaceState: () => {
-				hash = "";
+			// The browser resolves the address against the page and refuses another origin.
+			replaceState: (_state: unknown, _title: string, address: string) => {
+				const next = new URL(address, page);
+				if (next.origin !== page.origin) throw new DOMException("another origin", "SecurityError");
+				page = next;
 			},
 		},
 	});
+	Object.defineProperty(globalThis, "location", { configurable: true, get: () => page });
 });
 
 afterEach(() => {
+	Object.defineProperty(globalThis, "location", { configurable: true, writable: true, value: undefined });
 	Object.assign(globalThis, {
 		sessionStorage: undefined,
-		location: undefined,
 		history: undefined,
 		document: undefined,
 	});
@@ -92,7 +88,14 @@ test("a reload after Join, Leave, and Join again rejoins with the same link", ()
 	remember(KEY, link);
 
 	// The reload has no fragment, only what session storage kept.
-	expect(hash).toBe("");
+	expect(page.href).toBe("https://studio.example/join/?debug=1");
+	expect(read(KEY)).toEqual(link);
+});
+
+test("a page served under two slashes still takes the link out of the address bar", () => {
+	page = new URL(`https://studio.example//join/#${format(link)}`);
+	expect(read(KEY)).toEqual(link);
+	expect(page.href).toBe("https://studio.example//join/");
 	expect(read(KEY)).toEqual(link);
 });
 

@@ -19,7 +19,10 @@ function mixer(text: string): URL {
 	if (url.protocol !== "https:" && url.protocol !== "http:") {
 		throw new Error(`A mixer’s address starts with https:// or http://, not ${url.protocol}//.`);
 	}
-	return new URL(url.pathname, url);
+	// Clear these in place: a path like //other.example resolved against the URL names another host.
+	url.search = "";
+	url.hash = "";
+	return url;
 }
 
 /** The mixer's RFC 9110 tchar limit also makes the token a WebSocket subprotocol. */
@@ -57,10 +60,10 @@ export function addressed(page: URL): Hint {
 
 /** `page` without the token, for the address bar, history, and screen shares. */
 export function stripped(page: URL): string {
-	const { searchParams } = page;
-	searchParams.delete("token");
-	const query = searchParams.toString();
-	return page.pathname + (query ? `?${query}` : "");
+	const url = new URL(page);
+	url.searchParams.delete("token");
+	url.hash = "";
+	return url.href;
 }
 
 const STORED = "moq-studio-mixer";

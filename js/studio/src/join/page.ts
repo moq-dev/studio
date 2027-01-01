@@ -81,6 +81,9 @@ export function read(key: string): Link {
 	const link = parse(fragment);
 	// Out of the address bar, history, and anything that shows them, such as a screen share.
 	storage.setItem(key, fragment);
-	history.replaceState(null, "", location.pathname + location.search);
+	// A whole URL, since a bare path like //join/ names another host, which the browser refuses.
+	const page = new URL(location.href);
+	page.hash = "";
+	history.replaceState(null, "", page.href);
 	return link;
 }
