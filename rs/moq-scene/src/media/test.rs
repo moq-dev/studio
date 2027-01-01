@@ -5,6 +5,20 @@ use super::*;
 /// half-second cluster. Keep its SimpleBlocks unchanged, replace the CRC
 /// and timestamp with a fresh timestamp and make the Segment open-ended.
 pub(crate) fn silent(seconds: u16) -> Vec<u8> {
+	clusters((0..u32::from(seconds) * 2).map(|n| n * 500), |blocks| blocks.to_vec())
+}
+
+/// A file of the silent fixture's first picture alone, `pictures` times over at
+/// the same moment.
+pub(crate) fn moment(pictures: usize) -> Vec<u8> {
+	clusters([0], |blocks| {
+		let length = usize::from(u16::from_be_bytes(blocks[1..3].try_into().unwrap()) & 0x3fff);
+		assert_eq!(blocks[1] & 0xc0, 0x40, "a two-byte block length");
+		blocks[..3 + length].repeat(pictures)
+	})
+}
+
+fn clusters(times: impl IntoIterator<Item = u32>, edit: impl Fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
 	let cluster = SILENT
 		.windows(4)
 		.position(|tag| tag == [0x1f, 0x43, 0xb6, 0x75])
@@ -15,12 +29,13 @@ pub(crate) fn silent(seconds: u16) -> Vec<u8> {
 	let length = u16::from_be_bytes(SILENT[cluster + 4..cluster + 6].try_into().unwrap()) & 0x3fff;
 	let blocks = &SILENT[cluster + 6 + 9..cluster + 6 + length as usize];
 	assert_eq!(blocks[0], 0xa3);
-	for n in 0..seconds * 2 {
+	let blocks = edit(blocks);
+	for time in times {
 		file.extend_from_slice(&SILENT[cluster..cluster + 4]);
 		file.extend_from_slice(&(0x4000 | (blocks.len() as u16 + 6)).to_be_bytes());
 		file.extend_from_slice(&[0xe7, 0x84]);
-		file.extend_from_slice(&(u32::from(n) * 500).to_be_bytes());
-		file.extend_from_slice(blocks);
+		file.extend_from_slice(&time.to_be_bytes());
+		file.extend_from_slice(&blocks);
 	}
 	file
 }
@@ -34,7 +49,8 @@ async fn a_long_file_reclaims_old_packets() {
 	let dir = tempfile::tempdir().unwrap();
 	let path = dir.path().join("long.mkv");
 	std::fs::write(&path, &bytes).unwrap();
-	let mut stream = Clip::open(&path).unwrap().stream;
+	let clip = Clip::open(&path).unwrap();
+	let (mut stream, read) = (clip.stream, clip.video_read);
 	assert!(!stream.finished());
 	assert!(stream.latest <= AHEAD);
 	let pool = stream.broadcast.info().pool.clone();
@@ -43,6 +59,7 @@ async fn a_long_file_reclaims_old_packets() {
 	let start = kio::clock::now();
 	while !stream.finished() {
 		kio::clock::sleep_until(start.saturating_add(stream.latest.saturating_sub(AHEAD))).await;
+		read.reached(stream.latest.saturating_sub(AHEAD));
 		stream.reclaim(None);
 		let before = pool.charged();
 		stream = stream.advance().unwrap();
@@ -214,7 +231,7 @@ async fn startup_reads_through_a_late_track_without_waiting_for_playback() {
 }
 
 /// Scale the cache down to the cost of about four seconds of this file
-/// to exercise byte pressure before idle expiry without a huge fixture.
+/// to exercise byte pressure without a huge fixture.
 /// Read the real packet payloads on the playback clock across evictions.
 #[tokio::test(start_paused = true)]
 async fn cache_pressure_keeps_every_unplayed_frame() {
@@ -314,4 +331,141 @@ async fn a_finished_mp4_track_stays_pinnable_during_the_longer_track() {
 	assert!(stream.keep.iter().all(|(track, _)| track.pin(..).is_some()));
 	stream.reclaim(Some(0));
 	assert_eq!(stream.broadcast.info().pool.capacity(), None);
+}
+
+/// The clip's pictures and sound over and over for `seconds`, each `span`
+/// seconds of pictures written before the sound that plays with them.
+fn uneven(seconds: u32, span: u32) -> Vec<u8> {
+	// Each block of the clip's clusters: its track, time, flags, and payload.
+	let mut blocks = Vec::new();
+	let size = |at: &mut usize| {
+		let first = tests::CLIP[*at];
+		let length = first.leading_zeros() as usize + 1;
+		let mut value = u64::from(first) & ((1 << (8 - length)) - 1);
+		for byte in &tests::CLIP[*at + 1..*at + length] {
+			value = value << 8 | u64::from(*byte);
+		}
+		*at += length;
+		value as usize
+	};
+	let cluster = |at: usize| tests::CLIP[at..].starts_with(&[0x1f, 0x43, 0xb6, 0x75]);
+	let start = (0..tests::CLIP.len()).find(|at| cluster(*at)).unwrap();
+	let mut at = start;
+	while cluster(at) {
+		at += 4;
+		let length = size(&mut at);
+		let end = at + length;
+		let mut base = 0;
+		while at < end {
+			let id = tests::CLIP[at];
+			at += 1;
+			let length = size(&mut at);
+			let body = &tests::CLIP[at..at + length];
+			match id {
+				0xe7 => base = body.iter().fold(0, |value, byte| value << 8 | u32::from(*byte)),
+				0xa3 => blocks.push((
+					body[0] & 0x7f,
+					base.saturating_add_signed(i16::from_be_bytes([body[1], body[2]]).into()),
+					body[3],
+					&body[4..],
+				)),
+				_ => {}
+			}
+			at += length;
+		}
+	}
+	let (video, audio): (Vec<_>, Vec<_>) = blocks.into_iter().partition(|(track, ..)| *track == 1);
+	assert!(
+		video.len() == 10 && audio.len() >= 50,
+		"{} and {}",
+		video.len(),
+		audio.len()
+	);
+
+	let mut file = tests::CLIP[..start].to_vec();
+	let segment = file.windows(4).position(|tag| tag == [0x18, 0x53, 0x80, 0x67]).unwrap();
+	file[segment + 4..segment + 12].copy_from_slice(&0x01ff_ffff_ffff_ffff_u64.to_be_bytes());
+	for from in (0..seconds).step_by(span as usize) {
+		for track in [&video, &audio] {
+			for second in from..from + span {
+				// A cluster per block, so each has its own time.
+				for (track, time, flags, payload) in track.iter().filter(|(_, time, ..)| *time < 1_000) {
+					let wide = |length: usize| (0x1000_0000 | length as u32).to_be_bytes();
+					file.extend_from_slice(&[0x1f, 0x43, 0xb6, 0x75]);
+					file.extend_from_slice(&wide(6 + 5 + 4 + payload.len()));
+					file.extend_from_slice(&[0xe7, 0x84]);
+					file.extend_from_slice(&(second * 1_000 + time).to_be_bytes());
+					file.push(0xa3);
+					file.extend_from_slice(&wide(4 + payload.len()));
+					file.extend_from_slice(&[0x80 | track, 0, 0, *flags]);
+					file.extend_from_slice(payload);
+				}
+			}
+		}
+	}
+	file
+}
+
+/// However unevenly a file interleaves its tracks, and however far one decoder
+/// falls behind the clock, neither loses a packet it has yet to read, while
+/// what both have read goes.
+#[tokio::test(start_paused = true)]
+async fn an_uneven_file_keeps_what_a_late_reader_has_yet_to_read() {
+	let dir = tempfile::tempdir().unwrap();
+	let path = dir.path().join("uneven.mkv");
+	std::fs::write(&path, uneven(60, 4)).unwrap();
+	let clip = Clip::open(&path).unwrap();
+	let broadcast = clip.consume();
+	let pool = clip.stream.broadcast.info().pool.clone();
+	let before = pool.used();
+	let start = kio::clock::now();
+	let read = async |name: String, wire: Wire, progress: Progress, stall: bool| {
+		let subscription = moq_net::track::Subscription::default().with_ranges([moq_net::track::Start::Oldest.into()]);
+		let track = broadcast.track(&name).unwrap().subscribe(subscription).await.unwrap();
+		let mut packets = moq_mux::container::Consumer::new(track, wire);
+		let mut count = 0;
+		let mut ended = false;
+		while let Some(packet) = packets.read().await.unwrap() {
+			match packet {
+				moq_mux::container::Read::Frame { frame, .. } => {
+					assert!(!ended, "the track ended after {count}");
+					let at = Duration::try_from(frame.timestamp).unwrap();
+					progress.reached(at);
+					count += 1;
+					kio::clock::sleep_until(start.saturating_add(at)).await;
+					// One decoder hangs for far longer than is read ahead.
+					if stall && count == 100 {
+						kio::clock::sleep_until(kio::clock::now().saturating_add(Duration::from_secs(20))).await;
+					}
+				}
+				moq_mux::container::Read::Gap { .. } => panic!("a packet was lost after {count}"),
+				moq_mux::container::Read::End { .. } => ended = true,
+				other => panic!("unexpected {other:?}"),
+			}
+		}
+		progress.finished();
+		count
+	};
+	let (video, config) = clip.video.clone().unwrap();
+	let pictures = read(
+		Reference::track(&config, &video).to_string(),
+		Wire::try_from(&config).unwrap(),
+		clip.video_read.clone(),
+		true,
+	);
+	let (audio, config) = clip.audio.clone().unwrap();
+	let sounds = read(
+		Reference::track(&config, &audio).to_string(),
+		Wire::try_from(&config).unwrap(),
+		clip.audio_read.clone(),
+		false,
+	);
+	let (done, pictures, sounds) = tokio::join!(clip.stream.pump(start, Duration::ZERO), pictures, sounds);
+	assert_eq!((pictures, sounds), (600, 3_000));
+	let done = done.unwrap();
+	assert!(done.finished());
+	assert!(
+		pool.used() < before + (pool.charged() - before) / 2,
+		"what was read went"
+	);
 }

@@ -75,5 +75,4 @@ Validation: `just ci` passes cleanly (including `render-sw` on Linux).
 
 ## Related
 
-- [Harden moq-scene media playback, broadcast stalls, and edit history invariants](/quest/m0/scene-playback-and-media-hardening.md) - `m0` media/broadcast/edit bug fixes
 - [Fix LiveController video flush race, shutdown leaks, and render-loop bugs](/quest/m0/live-lifecycle-and-shutdown-hardening.md) - `m0` engine lifecycle bug fixes

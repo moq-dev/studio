@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 #[cfg(test)]
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
@@ -32,6 +33,9 @@ const BATCH: usize = 8192;
 /// (model/group.rs, MAX_CACHE_BYTES), even for an endless GOP.
 const SAMPLE: u32 = 32 * 1024 * 1024;
 const CACHE: u64 = 64 * 1024 * 1024;
+/// The shortest moq-net's pool has. [`Stream::reclaim`] decides when it sweeps,
+/// so this only keeps two sweeps from counting as one.
+const EXPIRY: Duration = Duration::from_millis(100);
 
 /// A seekable file. Only blocking pool jobs take these locks. A cancelled
 /// read can finish after a cue, so every read supplies its own position.
@@ -46,7 +50,32 @@ pub(crate) struct Clip {
 	pub input: Input,
 	pub video: Option<(String, VideoConfig)>,
 	pub audio: Option<(String, AudioConfig)>,
+	/// How far playback has read each. The cache keeps what it has not, up to
+	/// its budget.
+	pub video_read: Progress,
+	pub audio_read: Progress,
 	pub stream: Box<Stream>,
+}
+
+/// How far into the file a track's decoder has come, in nanoseconds.
+#[derive(Clone, Default)]
+pub(crate) struct Progress(Arc<AtomicU64>);
+
+impl Progress {
+	/// The track has decoded to `at`, so it has read every packet before.
+	pub fn reached(&self, at: Duration) {
+		let nanos = u64::try_from(at.as_nanos()).unwrap_or(u64::MAX);
+		self.0.store(nanos, Ordering::Relaxed);
+	}
+
+	/// The track has decoded to its end.
+	pub fn finished(&self) {
+		self.reached(Duration::MAX);
+	}
+
+	fn get(&self) -> Duration {
+		Duration::from_nanos(self.0.load(Ordering::Relaxed))
+	}
 }
 
 pub(crate) struct Stream {
@@ -55,6 +84,10 @@ pub(crate) struct Stream {
 	import: Import,
 	keep: Vec<(moq_net::track::Consumer, u64)>,
 	latest: Duration,
+	/// How far each played track has been read.
+	reads: Vec<Progress>,
+	/// The `latest` the cache was last swept at.
+	swept: Duration,
 }
 
 enum Import {
@@ -134,7 +167,7 @@ impl Input {
 		let mut info = moq_net::broadcast::Info::new();
 		// Apply byte pressure only between writes, when the groups
 		// playback still needs can be pinned against eviction.
-		info.pool = moq_net::cache::Pool::new(moq_net::cache::Config::default().with_expiry(AHEAD + AUDIO_GROUP));
+		info.pool = moq_net::cache::Pool::new(moq_net::cache::Config::default().with_expiry(EXPIRY));
 		let mut broadcast = info.produce();
 		// Track freshness is independent of cache eviction. A file has no
 		// live edge to catch up to. A slow decoder open must never skip the
@@ -175,6 +208,8 @@ impl Input {
 			import,
 			keep: Vec::new(),
 			latest: Duration::ZERO,
+			reads: Vec::new(),
+			swept: Duration::ZERO,
 		});
 		// Wait for the importer's initial reservation to resolve. A TS
 		// recording can have several seconds of sound before the first SPS
@@ -198,20 +233,24 @@ impl Input {
 		if video.is_none() && audio.is_none() {
 			return Err(Error::Media("it holds no video or audio the studio plays".into()));
 		}
-		let mut keep = |name: &str| -> Result<(), Error> {
+		let (video_read, audio_read) = (Progress::default(), Progress::default());
+		let mut keep = |name: &str, read: &Progress| -> Result<(), Error> {
 			stream.keep.push((stream.broadcast.consume().track(name)?, 0));
+			stream.reads.push(read.clone());
 			Ok(())
 		};
 		if let Some((id, config)) = &video {
-			keep(Reference::track(config, id))?;
+			keep(Reference::track(config, id), &video_read)?;
 		}
 		if let Some((id, config)) = &audio {
-			keep(Reference::track(config, id))?;
+			keep(Reference::track(config, id), &audio_read)?;
 		}
 		Ok(Clip {
 			input: self,
 			video,
 			audio,
+			video_read,
+			audio_read,
 			stream,
 		})
 	}
@@ -273,7 +312,16 @@ impl Stream {
 
 	fn reclaim(&mut self, budget: Option<u64>) {
 		let pool = &self.broadcast.info().pool;
-		pool.poll(kio::clock::now(), &kio::Waiter::noop());
+		// A sweep expires only what an earlier one saw, which goes no later
+		// than `latest` then. Wait for every decoder to have read past that,
+		// however far behind the clock, as even a pin would not keep a group it
+		// has yet to read. One can stamp its output a little off its packets,
+		// so leave it some room.
+		let read = self.reads.iter().map(Progress::get).min().unwrap_or_default();
+		if read > self.swept.saturating_add(AUDIO_GROUP) {
+			pool.poll(kio::clock::now(), &kio::Waiter::noop());
+			self.swept = self.latest;
+		}
 		let Some(budget) = budget else { return };
 		// The preceding half has played. Keep its last (possibly still
 		// open) group and everything since. Recency alone would favor
@@ -653,7 +701,7 @@ pub(crate) fn container(file: &mut impl Read) -> Result<ContainerFormat, String>
 	if bytes.starts_with(b"FLV") {
 		return Ok(ContainerFormat::Flv);
 	}
-	if bytes.first() == Some(&0x47) && bytes.get(TS_PACKET).is_none_or(|sync| *sync == 0x47) {
+	if bytes.first() == Some(&0x47) && bytes.get(TS_PACKET) == Some(&0x47) {
 		return Ok(ContainerFormat::Ts);
 	}
 	if bytes.get(4..8) == Some(b"ftyp") {
@@ -754,6 +802,9 @@ pub(crate) mod tests {
 		assert_eq!(container(&ts), Ok(ContainerFormat::Ts));
 		ts[188] = 0;
 		assert!(container(&ts).is_err(), "one sync byte is not a stream");
+		for short in [&b"G"[..], b"Good evening", &ts[..188]] {
+			assert!(container(short).is_err(), "too short to hold two packets");
+		}
 		assert!(container(b"\x89PNG\r\n\x1a\n").unwrap_err().contains(READ));
 	}
 

@@ -11,7 +11,7 @@ impl Ear {
 		self.catch_up(until);
 	}
 
-	fn catch_up(&mut self, until: Instant) {
+	pub(super) fn catch_up(&mut self, until: Instant) {
 		self.at = until;
 		self.mixer.advance_to(until);
 		while let std::task::Poll::Ready(Some(block)) = self.reader.poll_read(&kio::Waiter::noop()) {

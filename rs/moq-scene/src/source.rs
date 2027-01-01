@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::io::{Cursor, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -171,7 +171,7 @@ impl MediaRoot {
 			} else {
 				// CLI paths are relative to the process directory, while callers
 				// constructing a root directly often mean a path below that root.
-				vec![absolute(&path), root.join(path)]
+				vec![path.clone(), root.join(path)]
 			};
 			for path in candidates {
 				exclusions.push(canonicalize_missing(&path));
@@ -225,56 +225,54 @@ impl MediaRoot {
 	}
 }
 
+/// Resolve `path` as the filesystem would, whether or not it exists: each
+/// symlink, dangling or not, is followed before a `..` after it applies, so a
+/// `..` is only ever taken from a real or missing directory. A relative path
+/// starts at the process directory. A symlink loop is returned as given.
 pub fn canonicalize_missing(path: &Path) -> PathBuf {
-	let mut current = path.to_path_buf();
-	let mut missing = Vec::new();
-	let mut links = 0;
-	loop {
-		if let Ok(existing) = current.canonicalize() {
-			let mut resolved = existing;
-			for component in missing.iter().rev() {
-				resolved.push(component);
-			}
-			return resolved;
-		}
-		if let Ok(metadata) = std::fs::symlink_metadata(&current)
-			&& metadata.file_type().is_symlink()
-		{
-			links += 1;
-			if links > 40 {
-				return path.to_path_buf();
-			}
-			let Ok(target) = std::fs::read_link(&current) else {
-				return path.to_path_buf();
-			};
-			current = current.parent().unwrap_or(Path::new(".")).join(target);
-			continue;
-		}
-		let Some(name) = current.file_name() else {
-			return path.to_path_buf();
-		};
-		missing.push(name.to_owned());
-		current = current.parent().unwrap_or(Path::new(".")).to_path_buf();
-	}
-}
-
-fn absolute(path: &Path) -> PathBuf {
-	let mut absolute = if path.is_absolute() {
-		PathBuf::new()
-	} else {
-		std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+	let mut resolved = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+	// What is left to resolve, the next component last.
+	let mut pending = Vec::new();
+	let push = |pending: &mut Vec<PathBuf>, path: &Path| {
+		pending.extend(path.components().rev().map(|part| PathBuf::from(part.as_os_str())));
 	};
-	for component in path.components() {
-		match component {
-			std::path::Component::CurDir => {}
-			std::path::Component::ParentDir => {
-				absolute.pop();
+	push(&mut pending, path);
+	let mut links = 0;
+	while let Some(part) = pending.pop() {
+		match part.components().next() {
+			None | Some(Component::CurDir) => {}
+			Some(Component::ParentDir) => {
+				resolved.pop();
 			}
-			std::path::Component::Normal(part) => absolute.push(part),
-			std::path::Component::RootDir | std::path::Component::Prefix(_) => absolute.push(component.as_os_str()),
+			// Replaces `resolved`, as joining an absolute path does.
+			Some(Component::RootDir | Component::Prefix(_)) => resolved.push(part),
+			Some(Component::Normal(_)) => {
+				let next = resolved.join(part);
+				let Ok(target) = std::fs::read_link(&next) else {
+					// Not a symlink, or missing.
+					resolved = next;
+					continue;
+				};
+				links += 1;
+				if links > 40 {
+					return path.to_path_buf();
+				}
+				push(&mut pending, &target);
+			}
 		}
 	}
-	absolute
+	// Spell what exists as the filesystem does, such as its case.
+	for existing in resolved.ancestors() {
+		if let Ok(canonical) = existing.canonicalize() {
+			let missing = resolved.strip_prefix(existing).expect("an ancestor");
+			// Joining nothing would leave a trailing separator.
+			return match missing.as_os_str().is_empty() {
+				true => canonical,
+				false => canonical.join(missing),
+			};
+		}
+	}
+	resolved
 }
 
 /// What a live broadcast stopped delivering, and for how long.
@@ -555,7 +553,7 @@ impl Sources {
 		let mut drivers = Vec::new();
 		for (name, source) in collection.sources().iter().filter(|(_, source)| source.opens()) {
 			if !self.feeds.contains_key(name) {
-				let (feed, driver) = open(name, source, &self.context);
+				let (feed, driver) = open(name, source, &self.context, &self.program);
 				self.feeds.insert(name.clone(), feed);
 				match source {
 					Source::Color { color } => {
@@ -580,6 +578,12 @@ impl Sources {
 				// Keep a heard strip routed while muting so the bus can ramp it
 				// down across a block without a click.
 				route(&self.program, strip, audio.heard || heard.contains(name));
+			}
+			// A media source that turns out silent unroutes its strip itself,
+			// which may come just before it was routed here.
+			let feed = &self.feeds[name];
+			if feed.silent.load(Ordering::Relaxed) {
+				leave(&[&self.program], feed);
 			}
 		}
 		drivers
@@ -815,6 +819,8 @@ pub struct Driver {
 	cues: Option<watch::Receiver<Cue>>,
 	runs: Runs,
 	silent: Arc<AtomicBool>,
+	/// The mix a media source leaves once it turns out silent.
+	program: Mix,
 	clock: Option<sync::Producer>,
 }
 
@@ -902,6 +908,12 @@ impl Driver {
 		set(&self.status, Status::Live);
 	}
 
+	/// Show nothing, having delivered nothing to stall since.
+	fn blank(&self) {
+		self.picture.lock().unwrap().clear();
+		*self.delivered.lock().unwrap() = None;
+	}
+
 	/// Follow the broadcast at `path` for as long as the feed lives, playing
 	/// each instance of it that comes online.
 	async fn broadcast(&self, path: &str) -> Result<(), Error> {
@@ -917,7 +929,7 @@ impl Driver {
 						// The last stream's picture is not this one's, and it
 						// stops before the clear, so it shows nothing after.
 						if playing.take().is_some() {
-							self.picture.lock().unwrap().clear();
+							self.blank();
 						}
 						set(&self.status, Status::Live);
 						self.still.store(false, Ordering::Relaxed);
@@ -927,7 +939,7 @@ impl Driver {
 					}
 					Ok(None) => {
 						if playing.take().is_some() {
-							self.picture.lock().unwrap().clear();
+							self.blank();
 						}
 						set(&self.status, Status::Offline);
 					}
@@ -935,7 +947,7 @@ impl Driver {
 				},
 				result = async { playing.as_mut().expect("guarded").await }, if playing.is_some() => {
 					playing = None;
-					self.picture.lock().unwrap().clear();
+					self.blank();
 					set(&self.status, match result {
 						Ok(()) => Status::Offline,
 						Err(err) => Status::Failed(err.to_string()),
@@ -1006,14 +1018,20 @@ impl Driver {
 					encoder_delay(&video_delay, next_video.as_ref().and_then(|(_, config)| config.delay), replaced);
 					if track != video {
 						video = track;
-						self.still.store(next_video.is_none() && still.is_some(), Ordering::Relaxed);
+						let shows_still = next_video.is_none() && still.is_some();
+						if !shows_still && self.still.load(Ordering::Relaxed) {
+							// A still may be long unchanged, which is no stall
+							// of the video after it.
+							*self.delivered.lock().unwrap() = None;
+						}
+						self.still.store(shows_still, Ordering::Relaxed);
 						video_playing = match (next_video, still) {
 							(Some((id, config)), _) => Box::pin(self.play_video(
 								&broadcast, id, config, &clock, paired, video_delay.subscribe(),
 							)),
 							(None, Some(still)) => Box::pin(self.follow_still(&broadcast, still)),
 							(None, None) => {
-								self.picture.lock().unwrap().clear();
+								self.blank();
 								Box::pin(std::future::pending())
 							}
 						};
@@ -1159,7 +1177,12 @@ impl Driver {
 	) -> Result<(), Error> {
 		let clip = Clip::load(file, asset).await?;
 		// Without sound it has no strip to mix or meter.
-		self.silent.store(clip.audio.is_none(), Ordering::Relaxed);
+		if clip.audio.is_none() {
+			self.silent.store(true, Ordering::Relaxed);
+			if let Some(strip) = &self.strip {
+				self.program.unroute(strip);
+			}
+		}
 		let mut writer = None;
 		let input = clip.input.clone();
 		let mut prepared = Some(clip);
@@ -1179,9 +1202,11 @@ impl Driver {
 		let plays = async {
 			let mut cue = *cues.borrow_and_update();
 			// Where a loop's next play starts: where the last one ended, so
-			// loops keep exact time whatever opening the decoders takes.
+			// loops keep exact time while the decoders open within the lead.
 			let mut next = None;
 			loop {
+				// Whether a loop holds its one moment, live until the next cue.
+				let mut held = false;
 				// Whether to rest until the next cue, rather than take it at once.
 				let rest = if cue.stopped {
 					prepared = None;
@@ -1196,10 +1221,14 @@ impl Driver {
 							Some(clip) => clip,
 							None => input.replay().await?,
 						};
-						let (end, following) = self.play_clip(clip, writer.as_mut(), &shows, next, cue.play).await?;
+						let (begin, end, following) =
+							self.play_clip(clip, writer.as_mut(), &shows, next, cue.play).await?;
 						// A loop's next play hands its first over now, its
-						// lead ahead, as this one did.
-						prepared = following;
+						// lead ahead, as this one did. One that lasts no time,
+						// such as a single picture, would loop forever at one
+						// moment, so it holds instead.
+						held = following.is_some() && end <= begin;
+						prepared = following.filter(|_| !held);
 						if prepared.is_none() {
 							kio::clock::sleep_until(end).await;
 						}
@@ -1231,7 +1260,9 @@ impl Driver {
 					// wait to show when the play's end comes; shown after it,
 					// it would read the ended source as live again.
 					show_due();
-					set(&self.status, Status::Ended);
+					if !held {
+						set(&self.status, Status::Ended);
+					}
 					self.ended(&mut cues).await;
 				}
 				writer = None;
@@ -1287,14 +1318,14 @@ impl Driver {
 		}
 	}
 
-	/// Play `clip` once, each picture and sound at its moment, the first at
-	/// `begin`, or as soon as the bus can sound it, as part of the feed's
-	/// `play`.
+	/// Play `clip` once, each picture and sound at its moment, as part of the
+	/// feed's `play`. The first is at `begin`, or as soon as the bus can sound it
+	/// without one or once that has passed.
 	///
 	/// Each sound is handed to the bus [`WRITE_LEAD`] ahead of its moment, and
 	/// each picture to `shows` then too, to show at the same moment.
 	///
-	/// Returns where it ends, once all is handed over and the lead before the
+	/// Returns where it begins and ends, once all is handed over and the lead before the
 	/// end has come, so a loop's next play hands its own first over
 	/// in time. A sound lasts for its samples, and the last picture as long as
 	/// the one before it. A clip that decodes to nothing fails.
@@ -1305,7 +1336,7 @@ impl Driver {
 		shows: &Shows,
 		begin: Option<Instant>,
 		play: u64,
-	) -> Result<(Instant, Option<Clip>), Error> {
+	) -> Result<(Instant, Instant, Option<Clip>), Error> {
 		set(&self.status, Status::Live);
 		let broadcast = clip.consume();
 		let mut video = match &clip.video {
@@ -1345,6 +1376,10 @@ impl Driver {
 		// Queue the first sound before announcing a start, so a clock stall
 		// cannot leave the sound behind the pictures. Loops keep their start.
 		let soonest = || kio::clock::now().saturating_add(WRITE_LEAD);
+		// A loop that fell behind the clock starts afresh, rather than with its
+		// first sound cut. The bus mixes a block at a time, so one within that is
+		// on time.
+		let begin = begin.filter(|begin| kio::clock::now() <= begin.saturating_add(BLOCK));
 		let (begin, queued) = match (begin, &samples, &mut writer) {
 			(Some(begin), ..) => (begin, 0),
 			(None, Some(frame), Some(writer)) => {
@@ -1368,6 +1403,7 @@ impl Driver {
 				let mut end = begin;
 				let mut previous = None;
 				while let Some(frame) = picture.take() {
+					clip.video_read.reached(elapsed(frame.timestamp)?);
 					let frame = Arc::new(frame);
 					let due = at(frame.timestamp)?;
 					ahead(due, WRITE_LEAD).await;
@@ -1377,6 +1413,7 @@ impl Driver {
 					shows.handed.notify_one();
 					picture = consumer.next().await?;
 				}
+				clip.video_read.finished();
 				Ok::<_, Error>(end)
 			};
 			let sounds = async {
@@ -1392,6 +1429,7 @@ impl Driver {
 				let mut end = begin;
 				let mut queued = queued;
 				while let Some(frame) = samples.take() {
+					clip.audio_read.reached(elapsed(frame.timestamp)?);
 					let due = at(frame.timestamp)?;
 					ahead(due, moq_audio::bus::REACH).await;
 					end = end.max(due.saturating_add(length(&frame.data)));
@@ -1399,6 +1437,7 @@ impl Driver {
 					writer.write(due.saturating_add(length(before)), rest).await?;
 					samples = next_samples(consumer).await?;
 				}
+				clip.audio_read.finished();
 				Ok::<_, Error>(end)
 			};
 			let (picture_end, sound_end) = tokio::try_join!(pictures, sounds)?;
@@ -1418,7 +1457,7 @@ impl Driver {
 			Ok::<_, Error>((current, following))
 		};
 		let (end, (_stream, following)) = tokio::try_join!(playback, read)?;
-		Ok((end, following.transpose()?))
+		Ok((begin, end, following.transpose()?))
 	}
 
 	/// Decode to the bus format, from the first group for a media file.
@@ -1492,7 +1531,7 @@ pub(crate) fn pick<'a, C: Reference + Clone + 'a>(
 }
 
 /// Start the feed for `source` and the driver that fills it.
-fn open(name: &str, source: &Source, context: &Context) -> (Feed, Driver) {
+fn open(name: &str, source: &Source, context: &Context, program: &Mix) -> (Feed, Driver) {
 	let picture = Mailbox::default();
 	let delivered = Delivered::default();
 	let strip = source.has_audio().then(Strip::default);
@@ -1542,6 +1581,7 @@ fn open(name: &str, source: &Source, context: &Context) -> (Feed, Driver) {
 		cues: cued,
 		runs,
 		silent,
+		program: program.clone(),
 		clock,
 	};
 	// Drawn here rather than by its driver, so an edit's picture shows on the
@@ -2139,6 +2179,7 @@ mod tests {
 					path: "camera".parse().unwrap(),
 				},
 				&context,
+				&context.audio.bus().mix(),
 			);
 			set(&driver.status, Status::Live);
 
@@ -2149,6 +2190,47 @@ mod tests {
 				broadcast.stalled(start.saturating_add(STALL * 3)),
 				Some(Stall::Picture(STALL * 3))
 			);
+		})
+		.await;
+	}
+
+	/// A broadcast that comes back, or drops its video, has delivered nothing it
+	/// could have stalled since.
+	#[tokio::test(start_paused = true)]
+	async fn a_reconnect_or_dropped_video_is_no_stall() {
+		local(async {
+			let dir = tempfile::tempdir().unwrap();
+			let (context, origin) = context(dir.path());
+			let mut first = live(&origin, false).await;
+			let mut sources = Sources::new(context);
+			let drivers = sources.sync(&collection());
+			start(&sources, drivers).await;
+			let feed = sources.get("guest").unwrap();
+			let clock = feed.clock.clone().unwrap();
+			let deliver = async |live: &mut Live| {
+				picture(&mut live.video, &mut live.encoder, 1_000);
+				let stamp = moq_net::Timestamp::from_millis(1_000).unwrap();
+				until_time(until(|| clock.due(stamp)).await).await;
+				shown(feed).await;
+				let stalled = kio::clock::now().saturating_add(STALL * 5);
+				assert!(feed.stalled(stalled).is_some(), "a frozen picture stalls");
+			};
+			deliver(&mut first).await;
+			drop(first);
+			until(|| (feed.status() == Status::Offline).then_some(())).await;
+			until_time(kio::clock::now().saturating_add(STALL * 5)).await;
+
+			let mut again = live(&origin, true).await;
+			until(|| (feed.status() == Status::Live).then_some(())).await;
+			assert_eq!(feed.stalled(kio::clock::now()), None, "it only just came back");
+
+			feed.take();
+			deliver(&mut again).await;
+			let Live { video, .. } = again;
+			drop(video.finish().unwrap());
+			until(|| feed.take().filter(|taken| taken.cleared)).await;
+			assert_eq!(feed.status(), Status::Live);
+			assert_eq!(feed.stalled(kio::clock::now().saturating_add(STALL * 5)), None);
 		})
 		.await;
 	}
@@ -2467,6 +2549,37 @@ mod tests {
 		assert_eq!(canonicalize_missing(&link), root.join("missing/secrets.toml"));
 	}
 
+	/// A `..` applies to where a symlink leads, not to where it is, as opening
+	/// the path would, and folds only what is missing.
+	#[cfg(unix)]
+	#[test]
+	fn canonicalize_missing_takes_a_parent_after_its_symlink() {
+		use std::os::unix::fs::symlink;
+		let dir = tempfile::tempdir().unwrap();
+		let root = dir.path().canonicalize().unwrap();
+		std::fs::create_dir_all(root.join("private/v2")).unwrap();
+		symlink("private/v2", root.join("current")).unwrap();
+		symlink("current/../secrets.toml", root.join("link.toml")).unwrap();
+		symlink("gone/../current/../new/./../secrets.toml", root.join("far.toml")).unwrap();
+		symlink("loop.toml", root.join("loop.toml")).unwrap();
+		let secrets = root.join("private/secrets.toml");
+		for path in ["link.toml", "far.toml", "current/../secrets.toml"] {
+			assert_eq!(canonicalize_missing(&root.join(path)), secrets, "{path}");
+		}
+		assert_eq!(canonicalize_missing(&root.join("loop.toml")), root.join("loop.toml"));
+
+		// The private file is excluded even when it appears after the root opens.
+		let media = MediaRoot::new(&root, ["link.toml".into()]).unwrap();
+		std::fs::write(&secrets, b"private").unwrap();
+		std::fs::write(root.join("secrets.toml"), b"public").unwrap();
+		assert_eq!(
+			canonicalize_missing(&root.join("link.toml")),
+			secrets.canonicalize().unwrap()
+		);
+		assert!(media.resolve(&"private/secrets.toml".parse().unwrap()).is_err());
+		assert!(media.resolve(&"secrets.toml".parse().unwrap()).is_ok());
+	}
+
 	#[test]
 	fn image_rejects_oversized_and_non_regular_files() {
 		let dir = tempfile::tempdir().unwrap();
@@ -2709,6 +2822,101 @@ mod media_tests {
 			assert_eq!(feed.status(), Status::Live);
 		})
 		.await;
+	}
+
+	/// A looping file that lasts no time holds its picture, live, rather than
+	/// looping at one moment forever, and plays again when asked.
+	#[tokio::test(start_paused = true)]
+	async fn a_loop_of_one_moment_holds_its_picture() {
+		for pictures in [1, 2] {
+			local(async {
+				let dir = tempfile::tempdir().unwrap();
+				let (context, _origin) = context(dir.path());
+				let mut sources = Sources::new(context);
+				let bytes = crate::media::test::moment(pictures);
+				let files = [("still.mkv", &*bytes, true, false), ("once.mkv", &*bytes, false, false)];
+				let collection = media(dir.path(), &files);
+				let drivers = sources.sync(&collection);
+				start(&sources, drivers).await;
+				let feed = sources.get("still.mkv").unwrap();
+				let (first, _) = shown(feed).await;
+				let ended = until(|| feed.run().ended).await;
+				assert_eq!(Some(ended), feed.run().begun);
+				// A paused clock does not wait for a decoder's thread, so give
+				// another pass the time the same file takes to decode over and
+				// over.
+				let once = sources.get("once.mkv").unwrap();
+				shown(once).await;
+				// The same moment's second picture may have shown by now.
+				feed.take();
+				for _ in 0..10 {
+					once.play().unwrap();
+					shown(once).await;
+				}
+				assert!(feed.take().is_none(), "it started over");
+				assert_eq!(feed.status(), Status::Live);
+				feed.play().unwrap();
+				assert_eq!(shown(feed).await.0, first);
+			})
+			.await;
+		}
+	}
+
+	/// A loop that falls behind the clock, for less than it lasts or more, starts
+	/// its next pass afresh, its opening sound heard with its first picture,
+	/// rather than racing through what it missed.
+	#[tokio::test(start_paused = true)]
+	async fn a_loop_that_fell_behind_resyncs() {
+		for late in [300, 9_300] {
+			local(async {
+				let dir = tempfile::tempdir().unwrap();
+				let (context, _origin, mixer) = mixing_context(dir.path());
+				let mut sources = Sources::new(context);
+				let collection = media(dir.path(), &[("clip.mkv", CLIP, true, false)]);
+				let drivers = sources.sync(&collection);
+				let program = sources.mix().clone();
+				let mut ear = Ear::new(mixer, &sources, &program);
+				start(&sources, drivers).await;
+				let feed = sources.get("clip.mkv").unwrap();
+				let first = loop {
+					if let Some(Picture::Frame(frame)) = feed.next_picture() {
+						break frame.timestamp;
+					}
+					ear.step().await;
+				};
+				let begun = feed.run().begun.unwrap();
+				while ear.at < begun.saturating_add(Duration::from_millis(500)) {
+					ear.step().await;
+				}
+				// Everything stalls at once, as when the host sleeps.
+				tokio::time::advance(Duration::from_millis(500 + late)).await;
+				let resumed = kio::clock::now();
+				ear.catch_up(resumed);
+				// The first pass's late pictures, then the next pass's first.
+				loop {
+					match feed.next_picture() {
+						Some(Picture::Frame(frame)) if frame.timestamp == first => break,
+						_ => ear.step().await,
+					}
+				}
+				let shown = ear.at;
+				assert!(
+					shown >= resumed.saturating_add(WRITE_LEAD),
+					"{late} ms late, it starts in the past"
+				);
+				while ear.at < shown.saturating_add(Duration::from_millis(50)) {
+					ear.step().await;
+				}
+				let silent = ear.peak(resumed, shown - resumed - BLOCK);
+				let opening = ear.peak(shown, Duration::from_millis(50));
+				assert!(
+					silent < 0.01,
+					"{late} ms late, sound comes before its picture: {silent}"
+				);
+				assert!(opening > 0.05, "{late} ms late, its opening is cut: {opening}");
+			})
+			.await;
+		}
 	}
 
 	/// A file set to restart plays from its start as it goes on program, not
@@ -2957,6 +3165,13 @@ mod media_tests {
 			assert!(sources.plays("tone.webm"));
 			assert!(!sources.plays("silent.mkv"));
 			assert!(sources.get("silent.mkv").unwrap().strip().is_none());
+			let routed = |sources: &Sources, name: &str| {
+				let strip = sources.get(name).unwrap().strip.as_ref().unwrap();
+				sources.mix().routes(strip)
+			};
+			assert!(!routed(&sources, "silent.mkv"), "its strip left the mix");
+			assert!(sources.sync(&collection).is_empty());
+			assert!(!routed(&sources, "silent.mkv") && routed(&sources, "tone.webm"));
 			assert_eq!(sources.get("tone.webm").unwrap().status(), Status::Live);
 			until_time(kio::clock::now().saturating_add(Duration::from_millis(600))).await;
 			until_status(&sources, "tone.webm", Status::Ended).await;

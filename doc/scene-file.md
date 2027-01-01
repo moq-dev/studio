@@ -77,7 +77,7 @@ drive prefixes, or control characters. At runtime they resolve under
 | `kind` | Fields | Notes |
 | --- | --- | --- |
 | `image` | `path` | PNG or JPEG still |
-| `media` | `path`, `loop` (default `false`), `restart` (default `false`) | MP4, M4V, MOV, MKV, WebM, TS, or FLV; `restart` replays from start when taken on air |
+| `media` | `path`, `loop` (default `false`), `restart` (default `false`) | MP4, M4V, MOV, MKV, WebM, TS, or FLV; `restart` replays from start when taken on air, and a looping file of a single moment holds its picture |
 | `color` | `color` | Solid `#rrggbb` or `#rrggbbaa` fill |
 | `broadcast` | `path` | Non-empty broadcast path relative to `--relay`, with no URL scheme, query or fragment, dot segments, or control characters |
 | `text` | `text`, `size` (default `48`), `color` (default `#ffffff`), `background`, `padding` (default `0`), `radius` (default `0`) | Bundled Noto Sans SemiBold (Latin, Greek, Cyrillic); max `4096` px per side and `4096` NFC glyphs |

@@ -104,6 +104,22 @@ fn versions_identify_snapshots_across_loads_clones_and_branches() {
 	assert_eq!(applied, second);
 }
 
+/// A visual change takes the new version as its visual one, drafted or applied.
+#[test]
+fn the_visual_version_never_passes_the_version() {
+	let mut show = super::tests::example();
+	let mut draft = show.draft("Visual, then audio");
+	draft.set_canvas(super::Canvas::new(64, 64, 30).unwrap()).unwrap();
+	let part = draft.collection().unwrap();
+	assert_eq!(part.visual_version(), part.version());
+	draft.set_audio("camera", Some(super::Audio::default())).unwrap();
+	let (drafted, edit) = draft.into_parts().unwrap();
+	assert_eq!(drafted.visual_version(), part.visual_version());
+	assert!(drafted.visual_version() < drafted.version());
+	show.apply(&edit).unwrap();
+	assert_eq!(show.visual_version(), show.version());
+}
+
 #[test]
 fn audio_edits_keep_the_visual_version() {
 	let mut show = super::tests::example();

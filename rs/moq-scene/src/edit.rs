@@ -203,21 +203,21 @@ impl Change {
 					id,
 					next,
 					before: Some(before),
-					after: Some(_),
+					after: Some(after),
 				},
 				Self::Item {
 					layer: l,
 					id: other,
-					before: Some(_),
-					after: Some(after),
+					before: Some(b),
+					after: Some(a),
 					..
 				},
-			) if layer == *l && id == *other => Self::Item {
+			) if layer == *l && id == *other && after == *b => Self::Item {
 				layer,
 				id,
 				next,
 				before: Some(before),
-				after: Some(after.clone()),
+				after: Some(a.clone()),
 			},
 			(Self::Transition { before, after }, Self::Transition { before: b, after: a }) if after == *b => {
 				Self::Transition {
@@ -459,6 +459,17 @@ fn successor<T, I>(list: &[T], index: usize, moving: Option<usize>, key: impl Fn
 	Ok(list.get(at).map(key))
 }
 
+/// The version and visual version after `changes`, from those before. A visual
+/// change takes the new version as both, so the visual one never passes it.
+fn bump((version, visual): (u64, u64), changes: &[Change]) -> (u64, u64) {
+	let mut made = changes.iter().filter(|change| !change.is_noop()).peekable();
+	if made.peek().is_none() {
+		return (version, visual);
+	}
+	let version = Collection::next_version();
+	(version, if made.any(Change::is_visual) { version } else { visual })
+}
+
 /// A labelled set of changes that is applied, undone, and redone whole.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edit {
@@ -485,21 +496,11 @@ impl Collection {
 		if edit.changes.is_empty() {
 			return Ok(());
 		}
-		let noop = edit.changes.iter().all(Change::is_noop);
 		let mut next = self.graph().clone();
 		for change in &edit.changes {
 			change.apply(&mut next)?;
 		}
-		let version = if noop { self.version() } else { Self::next_version() };
-		let visual_version = if edit
-			.changes
-			.iter()
-			.any(|change| !change.is_noop() && change.is_visual())
-		{
-			version
-		} else {
-			self.visual_version()
-		};
+		let (version, visual_version) = bump((self.version(), self.visual_version()), &edit.changes);
 		*self = Self::from_graph(next, version, visual_version)?;
 		Ok(())
 	}
@@ -560,15 +561,8 @@ impl Draft {
 
 	/// Make `change` and record it.
 	pub fn change(&mut self, change: Change) -> Result<(), Error> {
-		let noop = change.is_noop();
-		let visual = change.is_visual();
 		change.apply(&mut self.graph)?;
-		if !noop {
-			self.version = Collection::next_version();
-			if visual {
-				self.visual_version = Collection::next_version();
-			}
-		}
+		(self.version, self.visual_version) = bump((self.version, self.visual_version), std::slice::from_ref(&change));
 		if let Change::Source { name, after, .. } = &change {
 			// A source still naming the scene it follows keeps following it;
 			// otherwise it follows the one scene by the name it gives.
@@ -1574,6 +1568,36 @@ mod tests {
 		drag(&mut collection, &mut history, 9.0, Some(9));
 		drag(&mut collection, &mut history, 6.0, Some(9));
 		assert_eq!(history.entries().len(), 2, "a drag back to the start is no edit");
+	}
+
+	/// A step that does not start where the gesture's last one ended stays its
+	/// own entry, or undoing both at once would take back what came between.
+	#[test]
+	fn a_gesture_joins_only_adjacent_item_edits() {
+		let base = collection();
+		let moved = |from: f32, to: f32| {
+			let mut show = base.clone();
+			let at = |show: &Collection, x: f32| {
+				let mut item = show.scenes()[0].items[0].clone();
+				item.rect.x = x;
+				item
+			};
+			let mut draft = show.draft("Move to start");
+			draft.set_item(&main(), 0, at(&show, from)).unwrap();
+			show.apply(&draft.finish().unwrap()).unwrap();
+			let mut draft = show.draft("Move");
+			draft.set_item(&main(), 0, at(&show, to)).unwrap();
+			draft.finish().unwrap()
+		};
+		let (first, next, apart) = (moved(1.0, 2.0), moved(2.0, 3.0), moved(5.0, 6.0));
+		let joined = first.changes[0].merge(&next.changes[0]).unwrap();
+		assert_eq!(joined, moved(1.0, 3.0).changes[0]);
+		assert_eq!(first.changes[0].merge(&apart.changes[0]), None);
+
+		let mut history = History::new();
+		history.record(first, Some(7));
+		history.record(apart, Some(7));
+		assert_eq!(history.entries().len(), 2);
 	}
 
 	/// A rename keeps the scene's identity, items, and place, and a move its
