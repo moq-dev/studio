@@ -40,6 +40,11 @@ function rest(effect: Effect, ms: number): Promise<void> {
 	return sleep(Duration.millis(ms), { signal: effect.abort }).catch(() => undefined);
 }
 
+/** Stay on program until the initial off-air selection has been computed. */
+export function previewRoute(offer: Private, offAir: boolean | undefined): string {
+	return offAir === true ? offer.off_air : offer.program;
+}
+
 export class Preview {
 	#mode = new Signal<"moq" | "frame">("frame");
 	/** What the stage is showing. */
@@ -89,7 +94,7 @@ export class Preview {
 			});
 			effect.run((effect) => {
 				// Undefined until first computed, and the program is what the player starts on.
-				playback.switch?.(effect.get(offAir) === true ? offer.off_air : offer.program);
+				playback.switch?.(previewRoute(offer, effect.get(offAir)));
 			});
 			effect.run((effect) => {
 				const ready = effect.get(playback.ready);

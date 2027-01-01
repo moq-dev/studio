@@ -1,3 +1,4 @@
+mod model;
 use super::*;
 use crate::guests::test::{EXPIRY, key};
 

@@ -163,3 +163,62 @@ fn backoff_doubles_up_to_its_longest() {
 	assert_eq!(*saturated.delay_range(u32::MAX).end(), Duration::MAX.as_nanos());
 	assert!(saturated.delay(u32::MAX) >= Duration::MAX / 2);
 }
+
+use proptest::prelude::*;
+
+fn duration() -> impl Strategy<Value = Duration> {
+	prop_oneof![
+		Just(Duration::MAX),
+		Just(Duration::from_nanos(1)),
+		(any::<u64>(), 0..1_000_000_000u32).prop_map(|(s, ns)| Duration::new(s, ns)),
+	]
+}
+
+proptest! {
+	#[test]
+	fn backoff_stays_in_the_capped_jitter_window(
+		a in duration(), b in duration(), failures in prop_oneof![0..100u32, any::<u32>()],
+	) {
+		let backoff = Backoff { initial: a.min(b), max: a.max(b) };
+		let mut upper = backoff.initial;
+		// Even doubling a single nanosecond 94 times exceeds Duration::MAX.
+		for _ in 1..failures.min(95) {
+			upper = upper.saturating_mul(2).min(backoff.max);
+		}
+		let sample = backoff.delay(failures);
+		prop_assert!(sample <= upper && sample.as_nanos() * 2 >= upper.as_nanos());
+		prop_assert_eq!(backoff.delay_range(failures), upper.as_nanos().div_ceil(2)..=upper.as_nanos());
+	}
+
+	#[test]
+	fn endpoint_components_are_private(
+		app in "[a-zA-Z0-9_-]{1,16}", secure in any::<bool>(), port in 1..=u16::MAX,
+		parts in prop::array::uniform4("[a-zA-Z0-9 _+?&=/é]{1,16}"),
+	) {
+		use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+		let plain = std::array::from_fn::<_, 4, _>(|i| format!("credential{i}-{}", parts[i]));
+		let [user, pass, name, token] = plain.each_ref().map(|p| utf8_percent_encode(p, NON_ALPHANUMERIC).to_string());
+		let scheme = if secure { "rtmps" } else { "rtmp" };
+		let base = format!("{scheme}://h:{port}/{app}");
+		let key = format!("{name}?sig={token}");
+		let stream = rtmp(&base, &key).unwrap();
+		prop_assert_eq!(&stream, &rtmp(&format!("{base}/"), &key).unwrap());
+		prop_assert!(rtmp(&format!("{base}/{name}"), &key).is_err(), "accepted invalid endpoint");
+		let scheme = if secure { "https" } else { "http" };
+		let address = format!("{scheme}://{user}:{pass}@h:{port}/{name}?sig={token}");
+		let http = whip(&address).unwrap();
+		prop_assert!(whip(&format!("{address}#fragment")).is_err(), "accepted invalid endpoint");
+		prop_assert_ne!(&http, &whip(&address.replace("?sig", "/?sig")).unwrap());
+		for endpoint in [&stream, &http] {
+			let printed = format!("{endpoint:?} {endpoint}");
+			for (i, raw) in [&user, &pass, &name, &token].into_iter().enumerate() {
+				if i < 2 && endpoint == &stream { continue; }
+				for value in [raw, &plain[i]] {
+					prop_assert!(!printed.contains(value));
+					let quote = if i == 2 && endpoint == &http { format!("/{value}") } else { value.clone() };
+					prop_assert_eq!(endpoint.redact(format!("refused {quote}")), "refused …");
+				}
+			}
+		}
+	}
+}

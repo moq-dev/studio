@@ -1,4 +1,5 @@
 import { beforeEach, expect, test } from "bun:test";
+import * as fc from "fast-check";
 import { addressed, entered, forget, remember, resolve, stripped } from "./target.ts";
 
 let kept: Map<string, string>;
@@ -68,4 +69,30 @@ test("form, fragment and remembered tokens all meet the mixer's limits", () => {
 		remember(storage, { url, token });
 		expect(() => resolve(url, storage)).toThrow("token");
 	}
+});
+
+test("RFC 9110 token characters survive the form, fragment and reload only for the chosen mixer", () => {
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^_`|~";
+	const token = fc
+		.array(fc.constantFrom(...alphabet), { minLength: 1, maxLength: 256 })
+		.map((chars) => chars.join(""));
+	const char = fc.integer({ min: 0, max: 127 }).map((n) => String.fromCharCode(n));
+	void fc.assert(
+		fc.property(token, fc.nat(65534), fc.string(), char, (token, port, path, character) => {
+			const url = new URL(`https://box.example:${port + 1}/room/${encodeURIComponent(path)}`);
+			const target = entered(url.href, token);
+			const page = new URL("https://studio.example/");
+			page.hash = new URLSearchParams({ mixer: url.href, token }).toString();
+			expect(addressed(page)).toEqual({ url, token });
+			remember(storage, target);
+			page.hash = "";
+			expect(resolve(page, storage)).toEqual({ url, token });
+			const other = new URL(url);
+			other.hostname = "other.example";
+			page.hash = new URLSearchParams({ mixer: other.href }).toString();
+			expect(resolve(page, storage).token).toBeUndefined();
+			if (alphabet.includes(character)) expect(entered(url.href, character).token).toBe(character);
+			else expect(() => entered(url.href, character)).toThrow("token");
+		}),
+	);
 });

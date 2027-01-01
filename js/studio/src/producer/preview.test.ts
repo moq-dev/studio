@@ -2,7 +2,7 @@ import { expect, onTestFinished, test } from "bun:test";
 import { yieldNow } from "@moq/clock";
 import { Signal } from "@moq/signals";
 import { connect, Fake } from "./fake.ts";
-import { Preview, type PreviewOptions, paint } from "./preview.ts";
+import { Preview, type PreviewOptions, paint, previewRoute } from "./preview.ts";
 
 const MOQ = {
 	mode: "moq",
@@ -11,7 +11,7 @@ const MOQ = {
 	off_air: "off-air",
 	frame: "/api/v1/preview/frame",
 	token: "read-only",
-};
+} as const;
 
 /** A fake mixer offering `descriptor`, and a stage over it whose player only shows what `ready` says. */
 async function stage(descriptor: unknown, frame?: () => Response | Promise<Response>) {
@@ -153,4 +153,10 @@ test("a mixer without a private preview never starts a player", async () => {
 	const { played, painting } = await stage({ mode: "frame", url: "/api/v1/preview/frame" });
 	await painting(2);
 	expect(played).toEqual([]);
+});
+
+test("before the selection is computed the stage never requests off-air", () => {
+	expect(previewRoute(MOQ, undefined)).toBe(MOQ.program);
+	expect(previewRoute(MOQ, false)).toBe(MOQ.program);
+	expect(previewRoute(MOQ, true)).toBe(MOQ.off_air);
 });

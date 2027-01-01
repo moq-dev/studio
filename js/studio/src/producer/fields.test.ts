@@ -1,7 +1,8 @@
 import { expect, onTestFinished, test } from "bun:test";
 import { yieldNow } from "@moq/clock";
 import { Effect, Signal } from "@moq/signals";
-import { follow, stepped, within } from "./fields.ts";
+import * as fc from "fast-check";
+import { follow, joinColor, splitColor, stepped, within } from "./fields.ts";
 
 /** An input following a value the mixer owns. */
 function field(first: string) {
@@ -75,4 +76,16 @@ test("arrows move to the next step from wherever the number is", () => {
 	expect(stepped(325, 50, false)).toBe(300);
 	expect(stepped(1920, 2, false)).toBe(1918);
 	expect(stepped(12.5, 1, true)).toBe(13);
+});
+
+test("all four color channels survive the picker", () => {
+	void fc.assert(
+		fc.property(fc.uint8Array({ minLength: 4, maxLength: 4 }), (bytes) => {
+			const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+			const color = `#${bytes[3] === 255 ? hex.slice(0, 6) : hex}`;
+			const { rgb, alpha } = splitColor(color);
+			expect(alpha).toBe(bytes[3] / 255);
+			expect(joinColor(rgb, alpha)).toBe(color);
+		}),
+	);
 });

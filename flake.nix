@@ -164,30 +164,36 @@
             '';
 
           studioShell = pkgs.mkShell {
-            packages = with pkgs; [
-              rust-toolchain
-              just
-              git
-              jq
-              cmake
-              nasm
-              pkg-config
-              cargo-nextest
-              cargo-deny
+            packages =
+              with pkgs;
+              [
+                rust-toolchain
+                just
+                git
+                jq
+                cmake
+                nasm
+                pkg-config
+                cargo-nextest
+                cargo-deny
 
-              # The web studio: install, lint, type-check, test, and build
-              # (`moq/js/libav/stage.ts` uses `python3` for its build lock).
-              bun
-              biome
-              python3
+                # The web studio: install, lint, type-check, test, and build
+                # (`moq/js/libav/stage.ts` uses `python3` for its build lock).
+                bun
+                biome
+                python3
 
-              # `just check` lints.
-              shellcheck
-              shfmt
-              actionlint
-              taplo
-              nixfmt
-            ];
+                # `just check` lints.
+                shellcheck
+                shfmt
+                actionlint
+                taplo
+                nixfmt
+              ]
+              ++ lib.optionals isLinux [
+                iproute2
+                util-linux
+              ];
 
             shellHook = studioShellHook;
 

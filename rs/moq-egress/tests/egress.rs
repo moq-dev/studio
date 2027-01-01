@@ -423,10 +423,20 @@ async fn a_private_address_is_refused_by_policy() {
 			rtmp("localhost"),
 			whip("127.0.0.1"),
 			whip("localhost"),
+			whip("[::ffff:127.0.0.1]"),
 		] {
 			let destination = egress.add(Target::new(endpoint.clone()));
 			let state = within(destination.closed()).await;
-			assert!(matches!(state, State::Failed { .. }), "{endpoint}: {state:?}");
+			assert!(
+				matches!(
+					state,
+					State::Failed {
+						kind: moq_egress::FailureKind::Policy,
+						..
+					}
+				),
+				"{endpoint}: {state:?}"
+			);
 		}
 	};
 	tokio::select! {
@@ -936,4 +946,93 @@ async fn a_whip_key_is_never_logged() {
 		"{log}"
 	);
 	assert!(!log.contains("whip-secret"), "{log}");
+}
+
+/// Give the signaling server a public address inside an isolated namespace.
+/// The actual dialer must accept that hop, then reject the redirect or SDP.
+#[cfg(target_os = "linux")]
+#[test]
+fn public_whip_checks_the_second_hop() {
+	const CHILD: &str = "STUDIO_WHIP_NETNS";
+	if std::env::var_os(CHILD).is_none() {
+		let status = std::process::Command::new("unshare")
+			.args([
+				"-Urn",
+				"sh",
+				"-ec",
+				r#"
+				ip link set lo up
+				ip addr add 1.1.1.1/32 dev lo
+				exec "$0" --exact public_whip_checks_the_second_hop
+			"#,
+			])
+			.arg(std::env::current_exe().unwrap())
+			.env(CHILD, "1")
+			.status()
+			.expect("run unshare from util-linux");
+		assert!(
+			status.success(),
+			"WHIP second-hop test failed ({status}). It requires iproute2 and unprivileged user and network namespaces (unshare -Urn)"
+		);
+		return;
+	}
+	tokio::runtime::Builder::new_current_thread()
+		.enable_all()
+		.build()
+		.unwrap()
+		.block_on(async {
+			use axum::{Router, response::Redirect, routing::post};
+			let stage = Stage::new();
+			let egress = stage.egress(Config::default()).await;
+			let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+			let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+			let target = tcp.local_addr().unwrap();
+			let port = udp.local_addr().unwrap().port();
+			let (posted, mut requests) = tokio::sync::mpsc::unbounded_channel();
+			let redirect = posted.clone();
+			let app = Router::new()
+				.route(
+					"/redirect",
+					post(move || async move {
+						redirect.send("redirect").unwrap();
+						Redirect::temporary(&format!("http://{target}/"))
+					}),
+				)
+				.route(
+					"/ice",
+					post(move || async move {
+						posted.send("ice").unwrap();
+						format!(
+							"v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\na=candidate:1 1 udp 123 127.0.0.1 {port} typ host\r\n"
+						)
+					}),
+				);
+			let server = tokio::net::TcpListener::bind("1.1.1.1:0").await.unwrap();
+			let addr = server.local_addr().unwrap();
+			let check = async {
+				for path in ["redirect", "ice"] {
+					let endpoint = Endpoint::whip(format!("http://{addr}/{path}").parse().unwrap()).unwrap();
+					let destination = egress.add(Target::new(endpoint));
+					let state = within(destination.closed()).await;
+					assert_eq!(requests.try_recv(), Ok(path));
+					assert!(
+						matches!(
+							state,
+							State::Failed {
+								kind: moq_egress::FailureKind::Policy,
+								..
+							}
+						),
+						"{path}: {state:?}"
+					);
+				}
+			};
+			let mut buf = [0; 1500];
+			tokio::select! {
+				_ = axum::serve(server, app) => panic!("server exited"),
+				_ = tcp.accept() => panic!("followed loopback redirect"),
+				_ = udp.recv_from(&mut buf) => panic!("contacted private ICE peer"),
+				() = check => {}
+			}
+		});
 }

@@ -40,6 +40,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 bytes = { workspace = true }
 kio = { workspace = true, features = ["manual"] }
 klaw = { workspace = true }
+proptest = { workspace = true }
 # The WHIP endpoint the tests publish to.
 moq-webrtc = { workspace = true, features = ["server"] }
 swole = { workspace = true }

@@ -141,3 +141,28 @@ test("no crop is ever negative, however a side rounds or however far the opposit
 	expect(trim({ x: 0, y: 0, width: 16, height: 90 }, { ...UNCROPPED, right: 0.9 }, "w", 5, 0).crop.left).toBe(0);
 	expect(cropSide({ ...UNCROPPED, right: 0.998 }, "left", 0.1).left).toBe(0);
 });
+
+test("dragging an already cropped layer agrees with typing the crop at any layer size", () => {
+	const length = fc.integer({ min: 1, max: 4000 });
+	const box = fc.record({ x: at, y: at, width: length, height: length });
+	// The mixer sends f32 edges. Include subpixel layers and nearly closed crops.
+	const fraction = fc.float({ min: 0, max: 1, noNaN: true });
+	const pair = fc.tuple(fraction, fraction).filter(([a, b]) => a + b < 1 && a + b > 0);
+	void fc.assert(
+		fc.property(box, pair, pair, handle, at, at, (from, [left, right], [top, bottom], edge, dx, dy) => {
+			const initial = { left, right, top, bottom };
+			const { rect: to, crop } = trim(from, initial, edge, dx, dy);
+			expect(crop.left + crop.right).toBeLessThan(1);
+			expect(crop.top + crop.bottom).toBeLessThan(1);
+			expect(Math.min(...Object.values(crop))).toBeGreaterThanOrEqual(0);
+			const typed = recrop(from, initial, crop);
+			const reset = recrop(to, crop, initial);
+			for (const side of ["x", "y", "width", "height"] as const) {
+				expect(typed[side]).toBeCloseTo(to[side], 4);
+				expect(reset[side]).toBeCloseTo(from[side], 4);
+			}
+			if (edge.includes("w")) expect(to.x + to.width).toBeCloseTo(from.x + from.width, 4);
+			if (edge.includes("n")) expect(to.y + to.height).toBeCloseTo(from.y + from.height, 4);
+		}),
+	);
+});

@@ -1,11 +1,15 @@
 import { expect, test } from "bun:test";
+import * as fc from "fast-check";
 import { item, state } from "./fake.ts";
 import {
 	basename,
+	decibels,
 	diagnose,
 	drawn,
 	EMPTY,
 	editing,
+	type Filter,
+	gain,
 	guestSources,
 	inRoom,
 	milliseconds,
@@ -157,4 +161,107 @@ test("a guest sharing only their screen still holds their name", () => {
 	expect(inRoom(as({ camera: false }), "Grace")).toBe(false);
 	expect(inRoom(as({ removed: true }), "Grace")).toBe(false);
 	expect(inRoom(show, "Nobody")).toBe(false);
+});
+
+test("reordered snapshots, ops and ticks keep the newest show and roster independently", () => {
+	const revision = fc.nat(8);
+	const message = fc.record({ kind: fc.constantFrom("state", "ops", "tick"), rev: revision, ops: revision });
+	void fc.assert(
+		fc.property(fc.array(message, { minLength: 1 }), (messages) => {
+			const base = state();
+			let model = reduce(EMPTY, base);
+			let durable = 0;
+			let operational = 0;
+			let peak: number | undefined;
+			for (const [i, { kind, rev, ops }] of messages.entries()) {
+				const guests = { Grace: { ...base.guests.Grace, generation: ops } };
+				const peak_audio_levels = { Grace: i };
+				if (kind === "ops") {
+					model = reduce(model, {
+						type: "ops",
+						ops_revision: ops,
+						guests,
+						destinations: [],
+						recording: null,
+					});
+				} else if (kind === "state") {
+					model = reduce(model, {
+						...base,
+						revision: rev,
+						ops_revision: ops,
+						guests,
+						peak_audio_levels,
+						undo: String(rev),
+					});
+				} else {
+					model = reduce(model, {
+						revision: rev,
+						sources: {},
+						peak_audio_levels,
+						live: "off",
+						health: base.health,
+					});
+				}
+				if (kind !== "ops" && rev >= durable) peak = i;
+				if (kind === "state") durable = Math.max(durable, rev);
+				if (kind !== "tick") operational = Math.max(operational, ops);
+				expect(model.show?.revision).toBe(durable);
+				expect(model.show?.ops_revision).toBe(operational);
+				expect(model.show?.guests.Grace.generation).toBe(operational);
+				if (durable) expect(model.show?.undo).toBe(String(durable));
+				expect(model.levels).toEqual(peak === undefined ? {} : { Grace: peak });
+			}
+		}),
+	);
+});
+
+test("drawn reaches the visible prefix of a cycle exactly once", () => {
+	void fc.assert(
+		fc.property(fc.array(fc.boolean(), { minLength: 1 }), (visible) => {
+			const names = visible.map((_, i) => String(i));
+			const scenes = names.map((name, i) => ({
+				id: i,
+				name,
+				items: [item(i, names[(i + 1) % names.length], { visible: visible[i] })],
+			}));
+			const sources = Object.fromEntries(names.map((name) => [name, { kind: "scene" as const, scene: name }]));
+			const stop = visible.indexOf(false);
+			expect(drawn(state({ scenes, sources }), [item(100, "0")])).toEqual(
+				new Set(stop < 0 ? names : names.slice(0, stop + 1)),
+			);
+		}),
+	);
+});
+
+test("filter edits preserve unknown neighbors and names fill the first gap", () => {
+	void fc.assert(
+		fc.property(fc.string(), fc.uniqueArray(fc.integer({ min: 1, max: 20 })), fc.nat(), (base, ids, at) => {
+			const name = (n: number) => (n === 1 ? base : `${base} ${n}`);
+			const taken = ids.map(name);
+			const free = unique(base, taken);
+			expect(taken).not.toContain(free);
+			const firstGap = Array.from({ length: ids.length + 1 }, (_, i) => i + 1).find((n) => !ids.includes(n));
+			if (firstGap === undefined) throw new Error("no free name");
+			expect(free).toBe(name(firstGap));
+			const neighbors: Filter[] = ids.map((n) => ({ kind: "unknown", n }));
+			const filters = neighbors.slice();
+			const index = at % (filters.length + 1);
+			filters.splice(index, 0, { kind: "opacity", amount: 0 });
+			const updated = withFilter(filters, "opacity", { kind: "opacity", amount: 1 });
+			expect(updated[index]).toEqual({ kind: "opacity", amount: 1 });
+			expect(withFilter(updated, "opacity", undefined)).toEqual(neighbors);
+		}),
+	);
+});
+
+test("mixed units and linear gain round-trip", () => {
+	const n = fc.nat(999);
+	void fc.assert(
+		fc.property(n, n, n, n, n, fc.integer({ min: -1200, max: 120 }), (m, s, ms, us, ns, tenths) => {
+			const duration = `${m}m ${s}s ${ms}ms ${us}us ${ns}ns`;
+			expect(milliseconds(duration)).toBeCloseTo((((m * 60 + s) * 1000 + ms) * 1000 + us) / 1000 + ns / 1e6, 6);
+			expect(decibels(gain(tenths / 10))).toBeCloseTo(tenths / 10, 10);
+		}),
+	);
+	expect(gain(decibels(0))).toBe(0);
 });

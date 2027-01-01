@@ -2293,6 +2293,7 @@ dependencies = [
  "moq-tokio",
  "moq-webrtc",
  "percent-encoding",
+ "proptest",
  "rand 0.10.5",
  "rustls",
  "swole",

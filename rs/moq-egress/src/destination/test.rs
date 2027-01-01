@@ -406,3 +406,33 @@ async fn a_long_dial_does_not_reset_backoff() {
 	step(drive.as_mut());
 	assert_eq!(attempts.get(), 4);
 }
+
+proptest::proptest! {
+	#[test]
+	fn silence_does_not_spend_the_resumed_tracks_stall_window(
+		window in 1..=u32::MAX,
+		cycles in proptest::collection::vec((1..=u32::MAX, proptest::bool::ANY, proptest::bool::ANY), 1..12),
+	) {
+		let stall = Duration::from_nanos(window.into());
+		let mut progress = Progress { frames: 0, video_unacked_since: None, audio_unacked_since: None };
+		let mut now = kio::clock::Instant::ZERO;
+		for (frames, (quiet, audio, ended)) in cycles.into_iter().enumerate() {
+			let frames = frames as u64;
+			let motion = || Motion { audio, video: !audio, ..Default::default() };
+			if ended {
+				assert!(progress.sample(now, frames, stall, false, motion).is_ok());
+				assert!(progress.sample(now, frames, stall, false, || Motion {
+					audio_ended: audio, video_ended: !audio, ..Default::default()
+				}).is_ok());
+			}
+			now = now.saturating_add(stall + Duration::from_millis(quiet.into()));
+			assert!(progress.sample(now, frames, stall, false, Motion::default).is_ok());
+			assert!(progress.sample(now, frames, stall, false, motion).is_ok());
+			now = now.saturating_add(stall - Duration::from_nanos(1));
+			assert!(progress.sample(now, frames, stall, false, motion).is_ok());
+			now = now.saturating_add(Duration::from_nanos(1));
+			assert!(matches!(progress.sample(now, frames, stall, false, motion), Err(Failure::Lost(_))));
+			assert!(matches!(progress.sample(now, frames + 1, stall, false, motion), Ok(Some(State::Live))));
+		}
+	}
+}

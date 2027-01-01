@@ -381,6 +381,26 @@ async fn list_one(
 }
 
 #[cfg(test)]
+impl Feeds {
+	pub(crate) fn exit_worker(&mut self, name: &str) {
+		let feed = self.feeds.get_mut(name).unwrap();
+		drop(feed.stop.take());
+		// Leave the finished handle in place for sync to detect and reap.
+		let worker = feed.task.as_ref().unwrap();
+		while !worker.is_finished() {
+			std::thread::yield_now();
+		}
+	}
+
+	pub(crate) fn generation(&self, name: &str) -> Option<u64> {
+		self.feeds
+			.get(name)
+			.filter(|feed| feed.task.as_ref().is_some_and(|task| !task.is_finished()))
+			.map(|feed| feed.generation)
+	}
+}
+
+#[cfg(test)]
 mod tests {
 	use moq_audio::bus::Live;
 	use moq_scene::source::AudioBus;

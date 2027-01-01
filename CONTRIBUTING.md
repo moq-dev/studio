@@ -47,6 +47,10 @@ packages. On Linux, changes to Rust or render inputs also gate on
 Run `just audit` for RustSec advisories and yanked crates. For x86_64-specific
 changes, run `just ci` on an x86_64 Linux host too.
 
+The Linux WHIP test runs its signaling server in an isolated network. It
+needs unprivileged user and network namespaces (`unshare -Urn`). The dev
+shell provides `unshare` and `ip`.
+
 Use `Gpu::noop()` in studio tests that need no pixels. `just test-rust`
 and the Rust gate enforce kio lock ordering and reject host timers and wall
 reads. Use a manual clock or paused Tokio for time-dependent tests, and call

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import * as fc from "fast-check";
 import { format, guestName, parse } from "./link.ts";
 
 const fragment = (params: Record<string, string>) => new URLSearchParams(params).toString();
@@ -58,4 +59,20 @@ test("a guest's name is one literal path segment, as the mixer checks it", () =>
 		expect(() => guestName(name)).toThrow();
 		expect(() => parse(fragment({ url: "https://relay.example/room", name, jwt: "t", generation: "0" }))).toThrow();
 	}
+});
+
+test("join fragments round-trip escaped names and credentials without changing the relay", () => {
+	void fc.assert(
+		fc.property(fc.string(), fc.string(), fc.nat(Number.MAX_SAFE_INTEGER), (path, token, generation) => {
+			const url = new URL(`https://relay.example/show/${encodeURIComponent(path)}`);
+			const link = { url, name: `Guest +%&=${generation}`, jwt: `secret+&=${token}`, generation };
+			const page = new URL("https://join.example/join/");
+			page.hash = format(link);
+			const parsed = parse(page.hash.slice(1));
+			expect(parsed).toEqual(link);
+			expect(parsed.url.href).toBe(url.href);
+			expect(page.search).toBe("");
+			expect(page.origin).toBe("https://join.example");
+		}),
+	);
 });

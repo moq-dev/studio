@@ -145,3 +145,181 @@ proptest! {
 		}
 	}
 }
+
+proptest! {
+	// Each example exercises the entire matrix twice, including both add_item routes.
+	#![proptest_config(ProptestConfig::with_cases(8))]
+	#[test]
+	fn conditional_commands_are_atomic(
+		salt in any::<u64>(), delta in prop_oneof![Just(1u64), Just(u64::MAX), 1..=u64::MAX],
+	) {
+		for websocket in [false, true] {
+			let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+			runtime.block_on(cas_matrix(websocket, salt, delta));
+		}
+	}
+}
+
+async fn cas_matrix(websocket: bool, salt: u64, delta: u64) {
+	let (collection, first, second) = crate::engine::tests::lifecycle_collection();
+	let item = collection.top()[0].id().as_u64();
+	let first = first.as_u64();
+	let second = second.as_u64();
+	let (engine, _clock) = start_manual(Launch::new(Gpu::noop(), collection)).await;
+	let state = ServerState::new(engine.clone(), ApiConfig::default());
+	let client = Client::new(&engine);
+	let scene = json!({"name":format!("scene-{salt}")});
+	let patch = json!({"name":format!("edit-{salt}")});
+	let source = json!({"kind":"broadcast","path":format!("cam-{salt}")});
+	let add = json!({"source":"guest","rect":rect(100.)});
+	let audio = json!({"gain":0.5});
+	let show = json!({"framerate":24});
+	for (op, method, path, body, mut params) in [
+		("create_scene", "POST", "/scenes".into(), scene.clone(), scene),
+		(
+			"patch_scene",
+			"PATCH",
+			format!("/scenes/{first}"),
+			patch.clone(),
+			json!({"id":first,"patch":patch}),
+		),
+		(
+			"duplicate_scene",
+			"POST",
+			format!("/scenes/{second}/duplicate"),
+			json!({}),
+			json!({"id":second}),
+		),
+		(
+			"delete_scene",
+			"DELETE",
+			format!("/scenes/{second}"),
+			Value::Null,
+			json!({"id":second}),
+		),
+		(
+			"add_item",
+			"POST",
+			format!("/scenes/{first}/items"),
+			add.clone(),
+			json!({"scene":first,"item":add}),
+		),
+		(
+			"add_item",
+			"POST",
+			"/top/items".into(),
+			add.clone(),
+			json!({"top":true,"item":add}),
+		),
+		(
+			"patch_item",
+			"PATCH",
+			format!("/items/{item}"),
+			json!({"visible":false}),
+			json!({"id":item,"patch":{"visible":false}}),
+		),
+		(
+			"delete_item",
+			"DELETE",
+			format!("/items/{item}"),
+			Value::Null,
+			json!({"id":item}),
+		),
+		(
+			"put_source",
+			"PUT",
+			"/sources/extra".into(),
+			source.clone(),
+			json!({"name":"extra","source":source}),
+		),
+		(
+			"patch_audio",
+			"PATCH",
+			"/audio/extra".into(),
+			audio.clone(),
+			json!({"name":"extra","patch":audio}),
+		),
+		(
+			"delete_source",
+			"DELETE",
+			"/sources/extra".into(),
+			Value::Null,
+			json!({"name":"extra"}),
+		),
+		("patch_show", "PATCH", "/show".into(), show.clone(), show),
+	] {
+		let before = engine.snapshot().show.clone();
+		let revision = before.revision;
+		for expected in [revision.wrapping_add(delta), revision] {
+			let current = expected == revision;
+			if websocket {
+				params["expected_revision"] = json!(expected);
+				let frame = json!({"type":"cmd","id":op,"op":op,"params":params});
+				let ack = ws_dispatch(&state, &serde_json::to_vec(&frame).unwrap()).await;
+				assert_eq!(ack.id, op);
+				assert_eq!(ack.ok, current, "{ack:?}");
+				assert_eq!(ack.revision, current.then_some(revision + 1));
+				assert_eq!(ack.error.map(|e| e.code), (!current).then_some("conflict"));
+			} else {
+				let response = client
+					.send(method, &format!("{path}?expected_revision={expected}"), body.clone())
+					.await;
+				assert_eq!(
+					response.status(),
+					if current { StatusCode::OK } else { StatusCode::CONFLICT },
+					"{op}"
+				);
+				let reply = json_body(response).await;
+				if current {
+					assert_eq!(reply.get("state").unwrap_or(&reply)["revision"], revision + 1);
+				} else {
+					assert_eq!(reply["error"]["code"], "conflict");
+				}
+			}
+			let after = engine.snapshot().show.clone();
+			assert_eq!(after.revision, revision + u64::from(current), "{op}");
+			assert_eq!(before.collection != after.collection, current, "{op}");
+			if !current {
+				assert!(Arc::ptr_eq(&before, &after));
+			}
+		}
+	}
+
+	// Only WS rejects conditions on unconditional operations. The HTTP
+	// handlers ignore the query parameter (see #671).
+	for (op, mut params) in [
+		("take", json!({"id":first})),
+		("cut", json!({"id":first})),
+		("off_air", json!({"id":first})),
+		("undo", json!({})),
+		("redo", json!({})),
+		("panic", json!({})),
+		("play", json!({"name":"guest"})),
+		("stop", json!({"name":"guest"})),
+		("go_live", json!({"on":false})),
+	] {
+		params["expected_revision"] = json!(engine.snapshot().show.revision);
+		let frame = json!({"type":"cmd","id":op,"op":op,"params":params});
+		let ack = ws_dispatch(&state, &serde_json::to_vec(&frame).unwrap()).await;
+		assert_eq!(ack.error.map(|e| e.code), Some("invalid_input"), "{op}");
+	}
+	engine.shutdown().await.unwrap();
+}
+
+proptest! {
+	#[test]
+	fn credential_shapes_are_redacted(value in "[^\\s]{1,48}") {
+		let secret = format!("private-{value}-end");
+		let mut url = url::Url::parse("https://user@example.org").unwrap();
+		url.set_password(Some(&secret)).unwrap();
+		for (input, expected) in [
+			(format!("Basic {secret}"), "[redacted] [redacted]"),
+			(format!("Authorization: Bearer {secret}"), "Authorization: [redacted] [redacted]"),
+			(url.to_string(), "[redacted]"),
+			(format!("?sig={secret}"), "[redacted]"),
+		] {
+			let output = redact_text(&format!("failed {input} again"));
+			prop_assert_eq!(output, format!("failed {expected} again"));
+		}
+	}
+}

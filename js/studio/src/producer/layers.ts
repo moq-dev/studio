@@ -47,6 +47,12 @@ export function gainSlider(value: number): number {
 	return Math.max(QUIET, decibels(value));
 }
 
+/** Above in the list is in front, one further along back to front. */
+export function dropIndex(from: number, target: number, side: "above" | "below"): number {
+	const gap = target + (side === "above" ? 1 : 0);
+	return gap > from ? gap - 1 : gap;
+}
+
 interface Entry {
 	item: Item;
 	place: Place;
@@ -194,9 +200,7 @@ function layer(effect: Effect, studio: Studio, entry: Getter<Entry>, drag: Drag)
 		const items = place === "top" ? show?.collection.top : show && editing(show)?.items;
 		const from = items?.findIndex((item) => item.id === moved) ?? -1;
 		if (from < 0) return;
-		// Above in the list is in front, one further along back to front.
-		const gap = entry.peek().index + (side === "above" ? 1 : 0);
-		const index = gap > from ? gap - 1 : gap;
+		const index = dropIndex(from, entry.peek().index, side);
 		if (index !== from) studio.act("reorder the layers", mixer.patchItem(moved, { index }));
 	};
 	reorderable(effect, root, drag, { id, label: () => entry.peek().item.source, drop });

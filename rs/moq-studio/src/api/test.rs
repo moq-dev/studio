@@ -1,6 +1,7 @@
 #[cfg(feature = "openh264")]
 mod e2e;
 mod property;
+mod stream;
 
 use futures_util::{SinkExt as _, StreamExt as _};
 #[cfg(feature = "openh264")]

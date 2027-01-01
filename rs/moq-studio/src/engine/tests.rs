@@ -493,3 +493,5 @@ async fn frame_invalidates_preview_waiters_before_answering_cache() {
 	program.frame(kio::clock::now());
 	assert!(matches!(result.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
 }
+
+mod persistence;

@@ -586,82 +586,107 @@ async fn ws_handler(State(state): State<ServerState>, upgrade: WebSocketUpgrade,
 	upgrade
 		.on_upgrade(move |mut socket| async move {
 			let _permit = permit;
-			let mut durable = state.engine.subscribe_show();
-			let mut ops = state.engine.subscribe_ops();
-			let mut telemetry = state.engine.subscribe();
-			let mut revision = None;
-			let mut ops_revision = None;
+			let mut stream = WsStream::new(&state.engine);
 			loop {
-				let event = if revision.is_none() {
-					Some("state")
+				let event = if stream.revision.is_none() {
+					Some(WsEvent::State)
 				} else {
 					tokio::select! {
-						change = durable.changed() => change.ok().map(|_| "state"),
-						change = ops.changed() => change.ok().map(|_| "ops"),
-						change = telemetry.changed() => change.ok().map(|_| "tick"),
+						change = stream.durable.changed() => change.ok().map(|_| WsEvent::State),
+						change = stream.ops.changed() => change.ok().map(|_| WsEvent::Ops),
+						change = stream.telemetry.changed() => change.ok().map(|_| WsEvent::Tick),
 						message = socket.recv() => match message {
-							Some(Ok(axum::extract::ws::Message::Text(text))) => {
-								let ack = ws_dispatch(&state, text.as_bytes()).await;
-								let Ok(text) = serde_json::to_string(&ack) else { break };
-								if !matches!(kio::clock::timeout(Duration::from_secs(5), socket.send(axum::extract::ws::Message::Text(text.into()))).await, Ok(Ok(()))) { break; }
-								continue;
-							}
+							Some(Ok(axum::extract::ws::Message::Text(text))) => Some(WsEvent::Command(text)),
 							Some(Ok(axum::extract::ws::Message::Close(_))) | None | Some(Err(_)) => break,
 							Some(Ok(_)) => continue,
 						}
 					}
 				};
 				let Some(event) = event else { break };
-				let text = match event {
-					"state" => {
-						let first = revision.is_none();
-						// The durable watch is notified after the telemetry sample is
-						// published. Read it first, then serialize that sample and use
-						// its revision as the delivered marker.
-						let _durable_revision = durable.borrow_and_update().revision;
-						let sample = telemetry.borrow_and_update().clone();
-						let current = Some(sample.show.revision);
-						if revision == current {
-							continue;
-						}
-						revision = current;
-						if first {
-							ops_revision = Some(sample.ops.ops_revision);
-						}
-						serde_json::to_string(&WsState {
-							kind: "state",
-							state: ApiState::from_snapshot(&sample),
-						})
-					}
-					"ops" => {
-						let snapshot = ops.borrow_and_update().clone();
-						let current = snapshot.ops_revision;
-						if ops_revision == Some(current) {
-							continue;
-						}
-						ops_revision = Some(current);
-						serde_json::to_string(&WsOps::new(&snapshot))
-					}
-					_ => {
-						let sample = telemetry.borrow_and_update().clone();
-						if revision != Some(sample.show.revision) {
-							continue;
-						}
-						serde_json::to_string(&WsTick::new(&sample))
-					}
+				let Some(text) = stream.frame(&state, event).await else {
+					continue;
 				};
 				let Ok(text) = text else { break };
-				if !matches!(kio::clock::timeout(
-					Duration::from_secs(5),
-					socket.send(axum::extract::ws::Message::Text(text.into())),
-				)
-				.await
-				, Ok(Ok(()))) {
+				if !matches!(
+					kio::clock::timeout(
+						Duration::from_secs(5),
+						socket.send(axum::extract::ws::Message::Text(text.into())),
+					)
+					.await,
+					Ok(Ok(()))
+				) {
 					break;
 				}
 			}
 		})
 		.into_response()
+}
+
+enum WsEvent {
+	State,
+	Ops,
+	Tick,
+	Command(axum::extract::ws::Utf8Bytes),
+}
+
+/// One serialized frame per selected event. Watch notifications can coalesce,
+/// while a command always gets its own reply before selecting another event.
+struct WsStream {
+	durable: tokio::sync::watch::Receiver<Arc<crate::engine::ShowState>>,
+	ops: tokio::sync::watch::Receiver<Arc<OpsState>>,
+	telemetry: tokio::sync::watch::Receiver<Arc<TelemetrySnapshot>>,
+	revision: Option<u64>,
+	ops_revision: Option<u64>,
+}
+
+impl WsStream {
+	fn new(engine: &Engine) -> Self {
+		Self {
+			durable: engine.subscribe_show(),
+			ops: engine.subscribe_ops(),
+			telemetry: engine.subscribe(),
+			revision: None,
+			ops_revision: None,
+		}
+	}
+
+	async fn frame(&mut self, state: &ServerState, event: WsEvent) -> Option<serde_json::Result<String>> {
+		Some(match event {
+			WsEvent::Command(text) => serde_json::to_string(&ws_dispatch(state, text.as_bytes()).await),
+			WsEvent::State => {
+				// The durable watch is notified after telemetry. Read it first,
+				// then use the serialized sample's revision as the marker.
+				self.durable.borrow_and_update();
+				let sample = self.telemetry.borrow_and_update().clone();
+				if self.revision == Some(sample.show.revision) {
+					return None;
+				}
+				if self.revision.is_none() {
+					self.ops_revision = Some(sample.ops.ops_revision);
+				}
+				self.revision = Some(sample.show.revision);
+				serde_json::to_string(&WsState {
+					kind: "state",
+					state: ApiState::from_snapshot(&sample),
+				})
+			}
+			WsEvent::Ops => {
+				let snapshot = self.ops.borrow_and_update().clone();
+				if self.ops_revision == Some(snapshot.ops_revision) {
+					return None;
+				}
+				self.ops_revision = Some(snapshot.ops_revision);
+				serde_json::to_string(&WsOps::new(&snapshot))
+			}
+			WsEvent::Tick => {
+				let sample = self.telemetry.borrow_and_update().clone();
+				if self.revision != Some(sample.show.revision) {
+					return None;
+				}
+				serde_json::to_string(&WsTick::new(&sample))
+			}
+		})
+	}
 }
 
 #[derive(Debug, Deserialize)]

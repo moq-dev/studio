@@ -948,3 +948,17 @@ async fn a_guest_already_in_the_collection_is_tracked_without_being_added() {
 	assert_eq!(room.sources_of(&collection, "bob"), ["bob"]);
 	assert!(room.sources_of(&collection, "alice").is_empty());
 }
+
+impl Renewal {
+	pub(crate) fn finish_track(&self, name: &str) {
+		let _ = self.renewals.tracks[name].track.clone().finish().unwrap();
+	}
+
+	pub(crate) fn token_cursor(&self, name: &str) -> Option<(u64, u64)> {
+		self.renewals
+			.tracks
+			.get(name)
+			.filter(|track| track.healthy)
+			.map(|track| (track.generation, track.next))
+	}
+}
