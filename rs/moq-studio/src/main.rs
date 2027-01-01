@@ -12,6 +12,9 @@ mod record;
 mod recording_name;
 mod retry;
 mod sharing;
+// The mixer benchmark's math. The library it runs in has no test build.
+#[cfg(test)]
+mod summary;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

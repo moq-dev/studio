@@ -8,6 +8,13 @@
 //! The readback probe uses the same submission counter as `RenderLoop::readback`.
 //! When batched export moves `Exporter::copy` submission to its caller,
 //! `exporter_submits` will drop to zero while the caller-side counter covers it.
+//!
+//! Each tick times two spans from the same start. `cpu_submit_ns` ends when the
+//! last `queue.submit()` returns, and `gpu_complete_ns` when the queue then goes
+//! idle, so it covers the whole tick's GPU work and always exceeds
+//! `cpu_submit_ns`. Neither includes encoding or mapping the readback, which run
+//! after. Every report names the adapter and each exporter's route, since runs
+//! that differ in either measure different work.
 
 use std::time::Duration;
 
@@ -17,15 +24,28 @@ use moq_video::Size;
 use swole::Counter;
 
 use crate::engine::{self, export};
+use crate::summary::{self, Summary};
 
 const WIDTH: u32 = 1920;
 const HEIGHT: u32 = 1080;
 const FPS: u32 = 60;
-const WARMUP: Duration = Duration::from_secs(10);
+const SOURCES_READY: Duration = Duration::from_secs(10);
 const FRAME_PERIOD: Duration = Duration::from_nanos(1_000_000_000 / FPS as u64);
-const MEASURED_TICKS: usize = 30;
+/// Snapshots in the ring, as many as three rungs hold.
+const RING: usize = export::SLOTS * 3;
+/// The program moves one slot around the ring each tick, and a slot's first use
+/// builds its scaler, so one lap leaves nothing to build in a measured tick.
+const WARMUP_TICKS: usize = RING;
+/// Enough on a GPU for 15 ticks past p95.
+const GPU_TICKS: usize = 300;
+/// Lavapipe takes about 1 s a tick with 12 sources.
+const CPU_TICKS: usize = 30;
+/// Blocks on the queue after the last submit, so the time includes waking the
+/// CPU and excludes nothing the GPU ran.
+const METHOD: &str = "sync-wait";
 
-static FRAME_TIME_NS: Counter = Counter::new("frame_time_ns");
+static CPU_SUBMIT_NS: Counter = Counter::new("cpu_submit_ns").in_ns();
+static GPU_COMPLETE_NS: Counter = Counter::new("gpu_complete_ns").in_ns();
 static GPU_COPIES: Counter = Counter::new("gpu_copies");
 static QUEUE_SUBMITS: Counter = Counter::new("queue_submits");
 static ENCODER_LOAD: Counter = Counter::new("encoder_load");
@@ -43,16 +63,6 @@ fn cases() -> [Case; 3] {
 	[Case(1), Case(4), Case(12)]
 }
 
-struct TickMetrics {
-	frame_time_ns: u64,
-	copies: u64,
-	scene_submits: u64,
-	studio_submits: u64,
-	exporter_submits: u64,
-	readback_submits: u64,
-	encoded: u64,
-}
-
 struct Harness {
 	_runtime: tokio::runtime::Runtime,
 	_media: tempfile::TempDir,
@@ -62,11 +72,15 @@ struct Harness {
 	sources: moq_scene::source::Sources,
 	compositor: moq_scene::Compositor,
 	pool: export::Pool,
+	/// Held as a live rung holds it: the pool keeps scaled textures only for one.
+	half_scale: std::sync::Arc<export::Scale>,
 	readback: moq_video::render::readback::Readback,
 	counter: SubmissionCounter,
 	full_encoder: EncoderProbe,
 	half_encoder: EncoderProbe,
 	frame: u64,
+	/// Ticks still to discard: the lap the first call runs.
+	warmup: usize,
 }
 
 struct EncoderProbe {
@@ -147,7 +161,7 @@ fn setup(case: Case) -> Harness {
 	// Keep the mixer alive with the source tasks. The fixture is silent, but
 	// retaining the owner keeps this setup valid if the fixture gains audio.
 	runtime.block_on(async {
-		let deadline = kio::clock::now().saturating_add(WARMUP);
+		let deadline = kio::clock::now().saturating_add(SOURCES_READY);
 		loop {
 			let ready = sources.iter().all(|(_, feed)| {
 				matches!(feed.status(), moq_scene::source::Status::Live) && feed.picture_size().is_some()
@@ -182,6 +196,10 @@ fn setup(case: Case) -> Harness {
 		.expect("benchmark preview");
 	let mut pool = export::Pool::default();
 	pool.scalers = export::Scalers::with_submission_counter(counter.clone());
+	let half_scale = pool
+		.scalers
+		.get(&gpu, Size::new(WIDTH, HEIGHT), Size::new(WIDTH / 2, HEIGHT / 2))
+		.expect("half-size scaler");
 	let readback = moq_video::render::readback::Readback::new(&gpu.device, &gpu.queue, Size::new(WIDTH, HEIGHT))
 		.expect("benchmark readback");
 
@@ -210,16 +228,26 @@ fn setup(case: Case) -> Harness {
 		sources,
 		compositor,
 		pool,
+		half_scale,
 		readback,
 		counter,
 		full_encoder,
 		half_encoder,
 		frame: 0,
+		warmup: WARMUP_TICKS,
 	}
 }
 
 impl Harness {
-	fn tick(&mut self) -> anyhow::Result<TickMetrics> {
+	fn since(&self, start: kio::clock::Instant) -> u64 {
+		let elapsed = self
+			._runtime
+			.block_on(async { kio::clock::now().saturating_duration_since(start) });
+		u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+	}
+
+	fn tick(&mut self) -> anyhow::Result<summary::Tick> {
+		let entered = self._runtime.block_on(async { kio::clock::now() });
 		self._runtime.block_on(async {
 			kio::clock::sleep(FRAME_PERIOD).await;
 		});
@@ -251,19 +279,14 @@ impl Harness {
 			timestamp,
 			current: None,
 			off_air: None,
-			capacity: export::SLOTS * 3,
+			capacity: RING,
 		};
 		let frame = tick.snapshot()?.context("program snapshot")?;
-		let scale = tick
-			.pool
-			.scalers
-			.get(&self._gpu, Size::new(WIDTH, HEIGHT), Size::new(WIDTH / 2, HEIGHT / 2))
-			.expect("half-size scaler");
 		let full_pending = frame.copy(None, &mut self.full_encoder.exporter, timestamp)?;
 		if full_pending.is_some() {
 			*tick.copies += 1;
 		}
-		let half_pending = frame.copy(Some(&scale), &mut self.half_encoder.exporter, timestamp)?;
+		let half_pending = frame.copy(Some(&self.half_scale), &mut self.half_encoder.exporter, timestamp)?;
 		if half_pending.is_some() {
 			*tick.copies += 1;
 		}
@@ -283,12 +306,15 @@ impl Harness {
 				.readback_submits
 				.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 		}
+		let cpu_submit_ns = self.since(started);
+		// Before anything encodes or maps, which would count as GPU time.
+		self._gpu
+			.device
+			.poll(wgpu::PollType::wait_indefinitely())
+			.context("wait for the GPU")?;
+		let gpu_complete_ns = self.since(started);
 		let (studio_submits, exporter_submits, readback_submits) = self.pool.metrics.snapshot();
 		self.frame = self.frame.wrapping_add(1);
-		let elapsed = self
-			._runtime
-			.block_on(async { kio::clock::now().saturating_duration_since(started) });
-		let frame_time_ns = elapsed.as_nanos().min(u128::from(u64::MAX)) as u64;
 		let encoded = full_pending
 			.map(|pending| self.full_encoder.encode(pending))
 			.transpose()?
@@ -300,8 +326,10 @@ impl Harness {
 		if let Some(pending) = readback_pending {
 			pending.wait()?;
 		}
-		Ok(TickMetrics {
-			frame_time_ns,
+		Ok(summary::Tick {
+			cpu_submit_ns,
+			gpu_complete_ns,
+			elapsed_ns: self.since(entered),
 			copies,
 			scene_submits: self.counter.get(),
 			studio_submits,
@@ -312,63 +340,34 @@ impl Harness {
 	}
 }
 
-fn percentile(values: &mut [u64], percentile: usize) -> u64 {
-	values.sort_unstable();
-	let index = (values.len().saturating_sub(1) * percentile / 100).min(values.len().saturating_sub(1));
-	values[index]
-}
-
-fn metric_percentile(samples: &[TickMetrics], rank: usize, metric: impl Fn(&TickMetrics) -> u64) -> u64 {
-	let mut values = samples.iter().map(metric).collect::<Vec<_>>();
-	percentile(&mut values, rank)
-}
-
 #[swole::bench(args = cases(), setup = setup)]
 fn mixer(case: &mut Harness) {
-	let started = case._runtime.block_on(async { kio::clock::now() });
-	let mut samples = Vec::new();
-	for _ in 0..MEASURED_TICKS {
-		let metrics = case.tick().expect("mixer benchmark tick");
-		samples.push(metrics);
-	}
-	if !samples.is_empty() {
-		let mut frame_times = samples.iter().map(|sample| sample.frame_time_ns).collect::<Vec<_>>();
-		let p50 = percentile(&mut frame_times, 50);
-		let p95 = percentile(&mut frame_times, 95);
-		let p99 = percentile(&mut frame_times, 99);
-		let elapsed = case
-			._runtime
-			.block_on(async { kio::clock::now().saturating_duration_since(started) });
-		let encoded = samples.iter().map(|sample| sample.encoded).sum::<u64>();
-		let encoder_load = encoded
-			.saturating_mul(1_000_000_000)
-			.checked_div(elapsed.as_nanos().min(u128::from(u64::MAX)) as u64)
-			.unwrap_or(0);
-		let copies = metric_percentile(&samples, 50, |sample| sample.copies);
-		let scene_submits = metric_percentile(&samples, 50, |sample| sample.scene_submits);
-		let studio_submits = metric_percentile(&samples, 50, |sample| sample.studio_submits);
-		let exporter_submits = metric_percentile(&samples, 50, |sample| sample.exporter_submits);
-		let readback_submits = metric_percentile(&samples, 50, |sample| sample.readback_submits);
-		let total_submits = scene_submits + studio_submits + exporter_submits + readback_submits;
-		FRAME_TIME_NS.add(p50);
-		GPU_COPIES.add(copies);
-		QUEUE_SUBMITS.add(total_submits);
-		ENCODER_LOAD.add(encoder_load);
-		eprintln!(
-			"mixer sources={} frame_time_ns p50={} p95={} p99={} gpu_copies={} scene_submits={} studio_submits={} exporter_submits={} readback_submits={} total_submits={} encoder_load={}",
-			case.collection.sources().len(),
-			p50,
-			p95,
-			p99,
-			copies,
-			scene_submits,
-			studio_submits,
-			exporter_submits,
-			readback_submits,
-			total_submits,
-			encoder_load,
-		);
-	}
+	let adapter = case._gpu.device.adapter_info();
+	let measured = match adapter.device_type {
+		wgpu::DeviceType::Cpu => CPU_TICKS,
+		_ => GPU_TICKS,
+	};
+	let warmup = std::mem::take(&mut case.warmup);
+	let ticks = summary::sample(warmup, measured, || case.tick()).expect("mixer benchmark tick");
+	let summary = Summary::new(&ticks);
+	CPU_SUBMIT_NS.add(summary.cpu_submit_ns.p50);
+	GPU_COMPLETE_NS.add(summary.gpu_complete_ns.p50);
+	GPU_COPIES.add(summary.copies);
+	QUEUE_SUBMITS.add(summary.total_submits);
+	ENCODER_LOAD.add(summary.encoder_load);
+	eprintln!(
+		"mixer sources={} adapter={:?} backend={} device_type={:?} driver={:?} full_encoder={} full_route={:?} half_encoder={} half_route={:?} \
+		 method={METHOD} {summary}",
+		case.collection.sources().len(),
+		adapter.name,
+		adapter.backend,
+		adapter.device_type,
+		format!("{} {}", adapter.driver, adapter.driver_info),
+		case.full_encoder.encoder.name(),
+		case.full_encoder.exporter.route(),
+		case.half_encoder.encoder.name(),
+		case.half_encoder.exporter.route(),
+	);
 }
 
 /// Run the registered `swole` cases.

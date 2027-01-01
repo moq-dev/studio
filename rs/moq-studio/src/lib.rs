@@ -14,5 +14,6 @@ mod record;
 mod recording_name;
 mod retry;
 mod sharing;
+mod summary;
 
 pub mod benchmark;

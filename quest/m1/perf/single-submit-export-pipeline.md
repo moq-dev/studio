@@ -58,12 +58,10 @@ preceding command buffer before `wgpu` inserts its own layout barriers.
   export is not submitted, encoder backpressure dropping only the full rung
   without affecting half-res, and end-to-end encode output parity. Re-run the
   mixer benchmark on the same hardware GPU host, codec features (`Route::Gpu`),
-  and 1/4/12 source counts as the baseline from
-  [benchmark-gpu-completion-and-baseline](/quest/m1/perf/benchmark-gpu-completion-and-baseline.md),
-  and record the after measurements beside the baseline in
-  `quest/m1/perf/README.md`.
+  and 1/4/12 source counts as the
+  [mixer baseline](/quest/m1/perf/README.md#mixer-baseline), and record the
+  after measurements beside it.
 
 ## Required
 
-- [Split GPU completion from CPU submit in mixer benchmark and record hardware baseline](/quest/m1/perf/benchmark-gpu-completion-and-baseline.md) - establishes split CPU/GPU timing and the pre-refactor hardware GPU baseline before this pipeline change runs
 - [moq-video's batched Exporter and GPU-side timeline signaling are pinned](/quest/m1/perf/pin-batched-export.md) - provides staged command-buffer `Exporter` batching and GPU-side Vulkan timeline signaling
