@@ -33,8 +33,7 @@ guards so violations fail `just ci` automatically:
 
 Non-goals: touching `moq/`, changing runtime behavior outside fixing any
 missing test `#[cfg(feature = "...")]` gates revealed by `--tests`, or adding
-`swole` to `flake.nix` (tracked in
-[expose-pinned-swole-in-flake](/quest/m0/expose-pinned-swole-in-flake.md)).
+`swole` to `flake.nix`.
 
 ## Plan
 
@@ -108,7 +107,3 @@ Implementation steps:
 
 Validation: `just ci` passes (including `render-sw` on Linux) and all four
 mechanical guards fail on negative controls.
-
-## Related
-
-- [Expose pinned swole CLI in flake.nix for benchmark runs](/quest/m0/expose-pinned-swole-in-flake.md) - sibling tooling quest from the same context audit

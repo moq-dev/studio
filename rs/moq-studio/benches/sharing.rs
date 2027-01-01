@@ -6,7 +6,7 @@
 //! destination its encoder from none, which grows with the destinations alone,
 //! and fails if two with the same settings ever open two.
 //!
-//! Run with `cargo bench -p moq-studio`, or `swole bench` for timings.
+//! Run with `nix run .#swole -- bench -p moq-studio --bench sharing`.
 
 #[path = "../src/sharing.rs"]
 #[allow(

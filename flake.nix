@@ -25,6 +25,11 @@
       url = "github:kixel-ai/quest";
       inputs.flake-utils.follows = "flake-utils";
     };
+    # Keep the CLI in sync with the swole crate in Cargo.lock.
+    swole = {
+      url = "github:kixel-ai/swole/swole-v0.4.0";
+      inputs.quest.inputs.flake-utils.follows = "flake-utils";
+    };
   };
 
   outputs =
@@ -32,6 +37,7 @@
       nixpkgs,
       flake-utils,
       rust-overlay,
+      swole,
       ...
     }:
     flake-utils.lib.eachSystem
@@ -209,6 +215,8 @@
           };
         in
         {
+          legacyPackages.swole = swole.packages.${system}.default;
+
           devShells = {
             default = studioShell;
           }

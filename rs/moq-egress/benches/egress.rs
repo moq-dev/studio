@@ -7,7 +7,7 @@
 //! does not. What the sweep compares is the CPU time and instructions of each call, which count
 //! the servers too: they read on a thread of their own.
 //!
-//! Run with `swole bench -p moq-egress --all-details`.
+//! Run with `nix run .#swole -- bench -p moq-egress --all-details`.
 
 #[path = "../tests/support/mod.rs"]
 mod support;

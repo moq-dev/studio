@@ -32,19 +32,30 @@ cargo run --locked -p moq-studio -- --scene show.toml --web-dir js/studio/dist
 
 ## Mixer performance benchmark
 
-Run the production compositor and export workload for 1, 4, and 12 planar
-video sources with `cargo bench --locked -p moq-studio --features
-moq-studio/mixer-bench,moq-studio/openh264 --bench mixer`. The
-benchmark uses the hardware adapter selected by `wgpu`. To force the software
-Vulkan path used by CI, set the Lavapipe ICD first.
+From the repository root in `nix develop`, run the production compositor and
+export workload for 1, 4, and 12 planar video sources. The flake provides the
+pinned Swole CLI on demand.
 
 ```sh
-VK_DRIVER_FILES="$MESA_LVP_ICD" LP_NUM_THREADS=2 \
-  cargo bench --locked -p moq-studio --features moq-studio/mixer-bench,moq-studio/openh264 --bench mixer
+nix run .#swole -- bench -- --features moq-studio/mixer-bench,moq-studio/openh264 --bench mixer --locked
 ```
 
-Each case reports frame-time p50, p95, and p99 in nanoseconds, full-frame GPU
-copies, scene/studio/exporter/readback `queue.submit()` counts, their total, and encoded
-frames per second as `encoder_load`. Compare the same case before and after a
-render-pipeline change. Hardware GPU measurements must be recorded separately
+Swole reports median CPU submission time (`frame_time_ns`), full-frame GPU
+copies (`gpu_copies`), total `queue.submit()` calls (`queue_submits`) and
+encoded frames per second (`encoder_load`). For p50, p95 and p99 in nanoseconds
+and separate scene, studio, exporter and readback submit counts, run each case
+once through Cargo. Swole captures this output during timing runs.
+
+```sh
+cargo bench --locked -p moq-studio --features moq-studio/mixer-bench,moq-studio/openh264 --bench mixer
+```
+
+Studio prefers a discrete GPU, then an integrated GPU, and tries CPU adapters
+last. For Linux hardware encoding, replace `moq-studio/openh264` with
+`moq-studio/nvidia` (NVENC, enabled by default), `moq-studio/vaapi` (Intel or
+AMD), or `moq-studio/vulkan-video` (AMD).
+
+To force CI's software Vulkan path, prefix either OpenH264 command with
+`VK_DRIVER_FILES="$MESA_LVP_ICD" LP_NUM_THREADS=2`. Compare the same case before
+and after a render-pipeline change. Record hardware GPU measurements separately
 from Lavapipe measurements.

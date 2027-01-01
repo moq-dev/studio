@@ -257,7 +257,7 @@ Refined 2026-12-31 with the maintainer (`AGENTS.md` / context audit `/quest-plan
   (feature-matrix `--tests`, crate-boundary/no-system-lib default guard,
   production `#[cfg(test)]` timer ban, and dynamic `contract.ts` WS-command
   completeness) and
-  [expose-pinned-swole-in-flake](/quest/m0/expose-pinned-swole-in-flake.md)
+  [the pinned Swole CLI](https://github.com/moq-dev/studio/pull/659)
   (`legacyPackages.${system}.swole` without expanding `devShells.default`)
   (rejected: bundling Nix/CI edits into the context PR; deferring the context
   edits into a quest).
