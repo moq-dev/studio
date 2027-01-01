@@ -9,8 +9,10 @@
 
 import * as Publish from "@moq/publish";
 import { Effect } from "@moq/signals";
+import { open } from "./devices.ts";
+import { feedError } from "./feed.ts";
 import type { Link } from "./link.ts";
-import { element, fail, forget, read, remember, sessionErrors } from "./page.ts";
+import { element, fail, forget, freshCanvas, read, remember, sessionErrors } from "./page.ts";
 import { captureErrors, type Preferences, Session } from "./session.ts";
 
 /** Where the fragment is kept once it leaves the address bar, so a reload rejoins. */
@@ -28,14 +30,14 @@ function join(link: Link, preferences: Preferences): () => void {
 	const signals = new Effect();
 	const session = new Session(link, {
 		preferences,
-		canvas: element<HTMLCanvasElement>("show"),
+		canvas: freshCanvas("show"),
 		onRenew: (link) => remember(STORED, link),
 	});
 	signals.cleanup(() => session.close());
 	const { connection, renewalError, show, local } = session;
 
 	const preview = new Publish.Preview.Renderer({
-		canvas: element<HTMLCanvasElement>("preview"),
+		canvas: freshCanvas("preview"),
 		frames: local.camera.capture.out.frames,
 		display: local.camera.capture.out.display,
 		flip: true,
@@ -72,14 +74,7 @@ function join(link: Link, preferences: Preferences): () => void {
 		element("status").textContent = status.charAt(0).toUpperCase() + status.slice(1);
 		element("status-dot").className = `dot ${status}`;
 	});
-	sessionErrors(signals, connection.error, renewalError, [
-		["broadcast", show.broadcast.out.error],
-		["video source", show.video.source.out.error],
-		["video decoder", show.video.out.error],
-		["audio source", show.audio.source.out.error],
-		["audio decoder", show.audio.out.error],
-		["video renderer", show.renderer.out.error],
-	]);
+	sessionErrors(signals, connection.error, renewalError, (effect) => feedError(effect, show));
 
 	const toggles = [
 		["camera", local.camera.enabled],
@@ -201,27 +196,32 @@ function main(): void {
 				await setDevices();
 				return;
 			}
-			const video = greenroom.cameraEnabled
-				? { deviceId: greenroom.cameraId ? { exact: greenroom.cameraId } : undefined }
-				: false;
-			const audio = greenroom.microphoneEnabled
-				? { deviceId: greenroom.microphoneId ? { exact: greenroom.microphoneId } : undefined }
-				: false;
+			const media = navigator.mediaDevices;
+			const pick = (id: string | undefined) => ({ deviceId: id ? { exact: id } : undefined });
+			const capture = (camera: boolean, microphone: boolean) =>
+				open(
+					media,
+					() => ({
+						video: camera && pick(greenroom.cameraId),
+						audio: microphone && pick(greenroom.microphoneId),
+					}),
+					setDevices,
+				);
 			if (greenroom.microphoneEnabled) {
 				levelContext = new AudioContext();
 				void levelContext.resume();
 			}
 			let stream: MediaStream;
 			try {
-				stream = await navigator.mediaDevices.getUserMedia({ video, audio });
+				stream = await capture(greenroom.cameraEnabled, greenroom.microphoneEnabled);
 			} catch (first) {
 				if (request !== mediaRequest || !greenroom.cameraEnabled || !greenroom.microphoneEnabled) throw first;
 				try {
-					stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+					stream = await capture(true, false);
 					greenroom.microphoneEnabled = false;
 					updateToggle(microphoneToggle, false);
 				} catch {
-					stream = await navigator.mediaDevices.getUserMedia({ video: false, audio });
+					stream = await capture(false, true);
 					greenroom.cameraEnabled = false;
 					updateToggle(cameraToggle, false);
 				}
@@ -279,8 +279,6 @@ function main(): void {
 		// Leaving forgot the link, so a reload after joining again needs it back.
 		remember(STORED, link);
 		leave?.();
-		const show = element<HTMLCanvasElement>("show");
-		show.replaceWith(show.cloneNode());
 		leave = join(link, greenroom);
 	});
 	element("leave").addEventListener("click", () => {

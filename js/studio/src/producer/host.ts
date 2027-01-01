@@ -6,9 +6,12 @@
  */
 
 import { type Effect, Signal } from "@moq/signals";
-import { parse } from "../join/link.ts";
+import { feedError } from "../join/feed.ts";
+import { guestName, parse } from "../join/link.ts";
 import type { Session } from "../join/session.ts";
+import { local as storage } from "../storage.ts";
 import { h, type Icon, icon } from "./dom.ts";
+import { inRoom } from "./state.ts";
 import type { Studio } from "./studio.ts";
 
 /** The name this browser last joined under. */
@@ -25,21 +28,26 @@ export function host(effect: Effect, studio: Studio): HTMLElement {
 	const muted = new Signal(true);
 	effect.run((effect) => muted.set(!effect.get(monitor)));
 
-	const name = h("input", { type: "text", value: localStorage.getItem(NAME) ?? "Host", "aria-label": "Your name" });
+	const name = h("input", { type: "text", value: storage.getItem(NAME) ?? "Host", "aria-label": "Your name" });
 	const join = h("button", { type: "submit", class: "primary" }, "Join as host");
 	const lobby = h("form", { class: "invite" }, name, join);
 	lobby.addEventListener("submit", (event) => {
 		event.preventDefault();
-		const wanted = name.value.trim();
-		if (!wanted || joining.peek()) return;
+		if (joining.peek()) return;
+		let wanted: string;
+		try {
+			wanted = guestName(name.value);
+		} catch (problem) {
+			studio.notify(problem instanceof Error ? problem.message : String(problem));
+			return;
+		}
 		// Joining under someone else's name would take their place in the room.
-		const taken = mixer.show.peek()?.guests[wanted];
-		if (taken?.camera && !taken.removed) {
+		if (inRoom(mixer.show.peek(), wanted)) {
 			studio.notify(`“${wanted}” is already in the room. Pick another name.`);
 			return;
 		}
 		joining.set(true);
-		localStorage.setItem(NAME, wanted);
+		storage.setItem(NAME, wanted);
 		const start = async () => {
 			const modules = await load();
 			const { link } = await mixer.invite(wanted);
@@ -103,7 +111,9 @@ export function host(effect: Effect, studio: Studio): HTMLElement {
 		effect.run((effect) => {
 			const failure = effect.get(connection.error) ?? effect.get(joined.renewalError);
 			const problems = captureErrors(effect, local);
+			const feed = feedError(effect, joined.show);
 			if (failure) problems.unshift(`Not connected: ${failure.message}.`);
+			else if (feed) problems.unshift(feed);
 			status.classList.toggle("error", problems.length > 0);
 			status.textContent =
 				problems.join(" ") ||

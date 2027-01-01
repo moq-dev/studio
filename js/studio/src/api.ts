@@ -5,7 +5,7 @@
  * @module
  */
 
-import { Duration } from "@moq/clock";
+import { Duration, sleep } from "@moq/clock";
 import { Effect, type Getter, Signal } from "@moq/signals";
 import {
 	type Audio,
@@ -151,6 +151,8 @@ export function gesture(): number {
 	return (high & 0x1fffff) * 2 ** 32 + low;
 }
 
+const closedError = () => new RequestError(0, { message: "this page let go of the mixer" });
+
 interface Edit {
 	/** The part of the show it changes, which later steps of the same gesture replace. */
 	key?: string;
@@ -190,7 +192,6 @@ export class Mixer {
 	#model: Model = EMPTY;
 	/** Counts connections, since a restarted mixer counts revisions from zero again. */
 	#epoch = 0;
-	#lastState: State | undefined;
 	#socket: WebSocket | undefined;
 	#nextRequest = 0;
 	#pending = new Map<
@@ -205,11 +206,13 @@ export class Mixer {
 			opsRevision?: number;
 		}
 	>();
-	#optimistic = new Map<string, Record<string, unknown>>();
+	/** The edit the mixer has yet to answer, shown until it does. */
+	#sent: Edit | undefined;
 	#queue: Edit[] = [];
 	#sending = false;
 	#transport: Transport;
 	#signals = new Effect();
+	#closed = this.#signals.abort;
 
 	constructor(target: Target, transport: Transport = BROWSER) {
 		this.target = target;
@@ -217,8 +220,11 @@ export class Mixer {
 		this.#signals.spawn(() => this.#connect());
 	}
 
+	/** Stop for good: nothing still waiting is sent, and every unanswered request fails. */
 	close(): void {
+		const dropped = this.#queue.splice(0);
 		this.#signals.close();
+		for (const edit of dropped) edit.done.reject(closedError());
 	}
 
 	#url(path: string): URL {
@@ -228,6 +234,7 @@ export class Mixer {
 	}
 
 	async #request(method: string, path: string, body?: unknown): Promise<Response> {
+		if (this.#closed.aborted) throw closedError();
 		const headers: Record<string, string> = { Authorization: `Bearer ${this.target.token}` };
 		if (body !== undefined) headers["Content-Type"] = "application/json";
 		let response: Response;
@@ -237,7 +244,7 @@ export class Mixer {
 				headers,
 				body: body === undefined ? undefined : JSON.stringify(body),
 				cache: "no-store",
-				signal: AbortSignal.timeout(REQUEST_TIMEOUT),
+				signal: AbortSignal.any([this.#closed, AbortSignal.timeout(REQUEST_TIMEOUT)]),
 			});
 		} catch (error) {
 			throw new RequestError(0, undefined, { cause: error });
@@ -267,17 +274,19 @@ export class Mixer {
 		const epoch = this.#epoch;
 		const response = await this.#request(method, path, body);
 		const state = (await response.json()) as State;
-		if (epoch === this.#epoch) {
-			this.#lastState = state;
-			this.#receive(state);
-		}
+		if (epoch === this.#epoch) this.#receive(state);
 		return state;
+	}
+
+	/** The newest show the mixer reported, without edits it has yet to confirm. */
+	#latest(): Show | Promise<Show> {
+		return this.#model.show ?? this.#command("GET", "state");
 	}
 
 	// ---- State ----
 
 	async #connect(): Promise<void> {
-		const closed = this.#signals.abort;
+		const closed = this.#closed;
 		let delay = RETRY_INITIAL;
 		while (!closed.aborted) {
 			try {
@@ -298,10 +307,7 @@ export class Mixer {
 			}
 			if (closed.aborted) return;
 			this.#status.set("disconnected");
-			await new Promise<void>((resolve) => {
-				this.#signals.timer(resolve, Duration.millis(delay));
-				closed.addEventListener("abort", () => resolve(), { once: true });
-			});
+			await sleep(Duration.millis(delay), { signal: closed }).catch(() => undefined);
 			delay = Math.min(delay * 2, RETRY_MAX);
 		}
 	}
@@ -315,7 +321,7 @@ export class Mixer {
 		const protocols = [token === "bearer" ? "Bearer" : "bearer", token];
 
 		return new Promise<void>((resolve, reject) => {
-			const closed = this.#signals.abort;
+			const closed = this.#closed;
 			const socket = this.#transport.socket(url, protocols);
 			let silence: ReturnType<typeof setTimeout>;
 			const finish = (error?: Error) => {
@@ -372,14 +378,6 @@ export class Mixer {
 					first = false;
 					this.#epoch++;
 					this.#model = EMPTY;
-				}
-				if (message.type === "state") this.#lastState = message;
-				else if (message.type === "ops" && this.#lastState) {
-					const { type: _, ...ops } = message;
-					this.#lastState = { ...this.#lastState, ...ops };
-				} else if (message.type === "tick" && this.#lastState) {
-					const { type: _, ...tick } = message;
-					this.#lastState = { ...this.#lastState, ...tick };
 				}
 				this.#receive(message);
 				this.#settleAcks();
@@ -450,15 +448,24 @@ export class Mixer {
 		this.#live.set(live);
 	}
 
+	/** `show` with every unanswered edit replayed over it in order, so a refused one takes only itself back. */
 	#overlay(show: Show): Show {
-		if (this.#optimistic.size === 0) return show;
+		const patches = new Map<string, Record<string, unknown>>();
+		for (const edit of this.#sent ? [this.#sent, ...this.#queue] : this.#queue) {
+			if (!edit.key || !edit.body) continue;
+			// The order of a list is not a field of the item, so it waits for the mixer.
+			const { index: _, ...fields } = edit.body;
+			if (typeof fields.delay === "number") fields.delay = `${fields.delay}ms`;
+			patches.set(edit.key, { ...patches.get(edit.key), ...fields });
+		}
+		if (patches.size === 0) return show;
 		const patched = (item: Item): Item => {
-			const patch = this.#optimistic.get(`item:${item.id}`);
+			const patch = patches.get(`item:${item.id}`);
 			return patch ? { ...item, ...patch } : item;
 		};
 		const { collection } = show;
 		const audio = { ...collection.audio };
-		for (const [key, patch] of this.#optimistic) {
+		for (const [key, patch] of patches) {
 			if (!key.startsWith("audio:")) continue;
 			const name = key.slice("audio:".length);
 			audio[name] = { ...SILENT, ...audio[name], ...patch };
@@ -478,20 +485,17 @@ export class Mixer {
 
 	/** Queue an edit, merging it into the newest one waiting if that is an earlier step of the same gesture. */
 	#edit<T>(edit: Pick<Edit, "key" | "gesture" | "body"> & { send: Edit["send"] }): Promise<T> {
+		if (this.#closed.aborted) return Promise.reject(closedError());
 		const { key, body } = edit;
-		if (key && body) {
-			// The order of a list is not a field of the item, so it waits for the mixer.
-			const { index: _, ...fields } = body;
-			this.#optimistic.set(key, { ...this.#optimistic.get(key), ...fields });
-			this.#publish();
-		}
 		const last = this.#queue.at(-1);
 		if (last && key && edit.gesture !== undefined && last.key === key && last.gesture === edit.gesture) {
 			last.body = { ...last.body, ...body };
+			this.#publish();
 			return last.done.promise as Promise<T>;
 		}
 		const queued: Edit = { ...edit, done: Promise.withResolvers() };
 		this.#queue.push(queued);
+		if (key) this.#publish();
 		void this.#drain();
 		return queued.done.promise as Promise<T>;
 	}
@@ -501,6 +505,7 @@ export class Mixer {
 		this.#sending = true;
 		try {
 			for (let edit = this.#queue.shift(); edit; edit = this.#queue.shift()) {
+				this.#sent = edit;
 				const { key, gesture } = edit;
 				const pace =
 					gesture === undefined ? undefined : new Promise<void>((resolve) => setTimeout(resolve, PACE));
@@ -511,10 +516,8 @@ export class Mixer {
 				} catch (error) {
 					outcome = { error };
 				}
-				if (key && !this.#queue.some((waiting) => waiting.key === key)) {
-					this.#optimistic.delete(key);
-					this.#publish();
-				}
+				this.#sent = undefined;
+				if (key) this.#publish();
 				if ("error" in outcome) edit.done.reject(outcome.error);
 				else edit.done.resolve(outcome.value);
 				await pace;
@@ -527,15 +530,13 @@ export class Mixer {
 	async #wsFallback<T>(
 		command: { op: string; params: Record<string, unknown> } | undefined,
 		fallback: () => Promise<T>,
-		map: (value: unknown) => T = (value) => value as T,
-		ackMap?: (ack: WsResult) => T | Promise<T>,
+		map: (ack: WsResult) => T | Promise<T>,
 	): Promise<T> {
 		if (command) {
 			const rpc = this.#ws(command.op, command.params);
 			if (rpc !== undefined) {
 				try {
-					const ack = await rpc;
-					return ackMap ? await ackMap(ack) : map(ack.result);
+					return await map(await rpc);
 				} catch (error) {
 					if (!(error instanceof RequestError) || error.status !== 0 || error.sent) throw error;
 				}
@@ -549,22 +550,16 @@ export class Mixer {
 		path: string,
 		body?: Record<string, unknown>,
 		command?: (body: Record<string, unknown>) => { op: string; params: Record<string, unknown> },
-		ackMap?: (ack: WsResult) => State | Promise<State>,
-	): Promise<State> {
+		map: (ack: WsResult) => Show | Promise<Show> = () => this.#latest(),
+	): Promise<Show> {
 		return this.#edit({
 			body,
-			send: (body) =>
-				this.#wsFallback(
-					command?.(body ?? {}),
-					() => this.#command(method, path, body),
-					() => this.#lastState as State,
-					ackMap,
-				),
+			send: (body) => this.#wsFallback(command?.(body ?? {}), () => this.#command(method, path, body), map),
 		});
 	}
 
 	/** Change a layer, showing it at once. Steps sharing a gesture undo together. */
-	patchItem(id: number, patch: ItemPatch, gesture?: number): Promise<State> {
+	patchItem(id: number, patch: ItemPatch, gesture?: number): Promise<Show> {
 		const path = `items/${id}`;
 		return this.#edit({
 			key: `item:${id}`,
@@ -574,7 +569,7 @@ export class Mixer {
 				this.#wsFallback(
 					{ op: "patch_item", params: { id, patch: body ?? {} } },
 					() => this.#command("PATCH", path, body),
-					() => this.#lastState as State,
+					() => this.#latest(),
 				),
 		});
 	}
@@ -597,8 +592,8 @@ export class Mixer {
 						if (epoch === this.#epoch) this.#receive(added.state);
 						return added.item_id;
 					},
-					(value) => {
-						const itemId = (value as { item_id?: unknown } | undefined)?.item_id;
+					({ result }) => {
+						const itemId = (result as { item_id?: unknown } | undefined)?.item_id;
 						if (typeof itemId !== "number") throw new RequestError(400);
 						return itemId;
 					},
@@ -606,11 +601,11 @@ export class Mixer {
 		});
 	}
 
-	removeItem(id: number): Promise<State> {
+	removeItem(id: number): Promise<Show> {
 		return this.#queued("DELETE", `items/${id}`, undefined, () => ({ op: "delete_item", params: { id } }));
 	}
 
-	putSource(name: string, source: Source, editGesture?: number): Promise<State> {
+	putSource(name: string, source: Source, editGesture?: number): Promise<Show> {
 		const path = `sources/${encodeURIComponent(name)}${editGesture === undefined ? "" : `?gesture=${editGesture}`}`;
 		return this.#queued(
 			"PUT",
@@ -625,14 +620,13 @@ export class Mixer {
 				},
 			}),
 			async (ack) => {
-				const state = this.#lastState;
-				const current = state ?? (await this.#command("GET", "state"));
+				const current = await this.#latest();
 				return ack.revision === undefined ? current : { ...current, revision: ack.revision };
 			},
 		);
 	}
 
-	removeSource(name: string, expectedRevision?: number): Promise<State> {
+	removeSource(name: string, expectedRevision?: number): Promise<Show> {
 		const query = expectedRevision === undefined ? "" : `?expected_revision=${expectedRevision}`;
 		return this.#queued("DELETE", `sources/${encodeURIComponent(name)}${query}`, undefined, () => ({
 			op: "delete_source",
@@ -641,7 +635,7 @@ export class Mixer {
 	}
 
 	/** Change how a source sounds, showing it at once. */
-	patchAudio(name: string, patch: AudioPatch, gesture?: number): Promise<State> {
+	patchAudio(name: string, patch: AudioPatch, gesture?: number): Promise<Show> {
 		return this.#edit({
 			key: `audio:${name}`,
 			gesture,
@@ -650,47 +644,47 @@ export class Mixer {
 				this.#wsFallback(
 					{ op: "patch_audio", params: { name, patch: body ?? {} } },
 					() => this.#command("PATCH", `audio/${encodeURIComponent(name)}`, body),
-					() => this.#lastState as State,
+					() => this.#latest(),
 				),
 		});
 	}
 
 	/** Bring a source into the mix, or silence it so that no later Take or Cut brings it back. */
-	hear(name: string, on: boolean): Promise<State> {
+	hear(name: string, on: boolean): Promise<Show> {
 		return this.patchAudio(name, { heard: on, muted: !on });
 	}
 
-	addScene(name: string, index?: number): Promise<State> {
+	addScene(name: string, index?: number): Promise<Show> {
 		return this.#queued("POST", "scenes", { name, index }, (body) => ({ op: "create_scene", params: body }));
 	}
 
-	patchScene(id: number, patch: { name?: string; index?: number }): Promise<State> {
+	patchScene(id: number, patch: { name?: string; index?: number }): Promise<Show> {
 		return this.#queued("PATCH", `scenes/${id}`, patch, (body) => ({
 			op: "patch_scene",
 			params: { id, patch: body },
 		}));
 	}
 
-	removeScene(id: number): Promise<State> {
+	removeScene(id: number): Promise<Show> {
 		return this.#queued("DELETE", `scenes/${id}`, undefined, () => ({ op: "delete_scene", params: { id } }));
 	}
 
-	duplicateScene(id: number): Promise<State> {
+	duplicateScene(id: number): Promise<Show> {
 		return this.#queued("POST", `scenes/${id}/duplicate`, {}, (body) => ({
 			op: "duplicate_scene",
 			params: { id, ...body },
 		}));
 	}
 
-	patchShow(patch: Partial<Canvas> & { transition?: Transition }): Promise<State> {
+	patchShow(patch: Partial<Canvas> & { transition?: Transition }): Promise<Show> {
 		return this.#queued("PATCH", "show", patch, (body) => ({ op: "patch_show", params: body }));
 	}
 
-	undo(): Promise<State> {
+	undo(): Promise<Show> {
 		return this.#queued("POST", "undo", undefined, () => ({ op: "undo", params: {} }));
 	}
 
-	redo(): Promise<State> {
+	redo(): Promise<Show> {
 		return this.#queued("POST", "redo", undefined, () => ({ op: "redo", params: {} }));
 	}
 
@@ -700,53 +694,53 @@ export class Mixer {
 	 * Mute every input, hide the top layers, and cut to blank, in one request.
 	 * Edits still waiting are dropped, or one could put a voice back on air.
 	 */
-	panic(): Promise<State> {
+	panic(): Promise<Show> {
 		const dropped = this.#queue.splice(0);
-		this.#optimistic.clear();
+		this.#sent = undefined;
 		this.#publish();
 		for (const edit of dropped) edit.done.reject(new Error("Panic came first"));
 		return this.#command("POST", "panic");
 	}
 
 	/** Bring a scene to program by the show's transition. */
-	take(id: number): Promise<State> {
+	take(id: number): Promise<Show> {
 		return this.#command("POST", `scenes/${id}/take`);
 	}
 
-	cut(id: number): Promise<State> {
+	cut(id: number): Promise<Show> {
 		return this.#command("POST", `scenes/${id}/cut`);
 	}
 
 	/** Open a scene off air. The one on program closes the off-air stage. */
-	offAir(id: number): Promise<State> {
+	offAir(id: number): Promise<Show> {
 		return this.#command("POST", `scenes/${id}/off-air`);
 	}
 
-	play(name: string): Promise<State> {
+	play(name: string): Promise<Show> {
 		return this.#command("POST", `sources/${encodeURIComponent(name)}/play`);
 	}
 
-	stop(name: string): Promise<State> {
+	stop(name: string): Promise<Show> {
 		return this.#command("POST", `sources/${encodeURIComponent(name)}/stop`);
 	}
 
-	goLive(on: boolean): Promise<State> {
+	goLive(on: boolean): Promise<Show> {
 		return this.#command("POST", on ? "live/start" : "live/stop");
 	}
 
-	record(on: boolean): Promise<State> {
+	record(on: boolean): Promise<Show> {
 		return this.#command("POST", on ? "recording/start" : "recording/stop");
 	}
 
-	addDestination(destination: DestinationPatch): Promise<State> {
+	addDestination(destination: DestinationPatch): Promise<Show> {
 		return this.#command("POST", "destinations", destination);
 	}
 
-	patchDestination(id: string, patch: DestinationPatch): Promise<State> {
+	patchDestination(id: string, patch: DestinationPatch): Promise<Show> {
 		return this.#command("PATCH", `destinations/${encodeURIComponent(id)}`, patch);
 	}
 
-	removeDestination(id: string): Promise<State> {
+	removeDestination(id: string): Promise<Show> {
 		return this.#command("DELETE", `destinations/${encodeURIComponent(id)}`);
 	}
 
@@ -758,7 +752,7 @@ export class Mixer {
 	}
 
 	/** Take a guest off every layer and stop renewing their token. */
-	revoke(name: string): Promise<State> {
+	revoke(name: string): Promise<Show> {
 		return this.#command("DELETE", `guests/${encodeURIComponent(name)}`);
 	}
 

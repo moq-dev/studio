@@ -9,7 +9,7 @@ import type { Effect, Getter } from "@moq/signals";
 import type { ItemPatch } from "../api.ts";
 import { h, icon, iconButton, keyed } from "./dom.ts";
 import { color, number, select, slider, text, toggle } from "./fields.ts";
-import { fit, recrop, round, UNCROPPED } from "./geometry.ts";
+import { cropSide, fit, recrop, round, UNCROPPED } from "./geometry.ts";
 import { formatGain, gainSlider, LOUD, QUIET, sliderGain, strip } from "./layers.ts";
 import {
 	audible,
@@ -74,15 +74,15 @@ function details(effect: Effect, studio: Studio, selection: Getter<Selection>): 
 	const { item, place, source } = selection.peek();
 	const name = item.source;
 	const patch = (what: string, change: ItemPatch, gesture?: number) =>
-		studio.act(what, mixer.patchItem(item.id, change, gesture));
+		studio.attempt(what, mixer.patchItem(item.id, change, gesture));
 	const now = () => selection.peek().item;
 
-	const front = iconButton("up", "Bring forward", () =>
-		patch("reorder the layers", { index: selection.peek().index + 1 }),
-	);
-	const behind = iconButton("down", "Send backward", () =>
-		patch("reorder the layers", { index: selection.peek().index - 1 }),
-	);
+	const front = iconButton("up", "Bring forward", () => {
+		void patch("reorder the layers", { index: selection.peek().index + 1 });
+	});
+	const behind = iconButton("down", "Send backward", () => {
+		void patch("reorder the layers", { index: selection.peek().index - 1 });
+	});
 	effect.run((effect) => {
 		const { index, count } = effect.get(selection);
 		front.disabled = index >= count - 1;
@@ -112,7 +112,7 @@ function details(effect: Effect, studio: Studio, selection: Getter<Selection>): 
 	);
 }
 
-type Patch = (what: string, change: ItemPatch, gesture?: number) => void;
+type Patch = (what: string, change: ItemPatch, gesture?: number) => Promise<void>;
 
 function swap(effect: Effect, studio: Studio, name: string): HTMLElement {
 	return group(
@@ -134,7 +134,7 @@ function transform(effect: Effect, studio: Studio, selection: Getter<Selection>,
 			effect,
 			{ label, min },
 			(effect) => effect.get(selection).item.rect[field],
-			(value) => patch("move the layer", { rect: { ...selection.peek().item.rect, [field]: value } }),
+			(value) => patch("move the layer", { rect: { ...selection.peek().item.rect, [field]: Math.round(value) } }),
 		);
 	const arrange = (label: string, change: (rect: Rect, canvas: Rect) => Rect | undefined) =>
 		h(
@@ -150,7 +150,7 @@ function transform(effect: Effect, studio: Studio, selection: Getter<Selection>,
 						width: canvas.width,
 						height: canvas.height,
 					});
-					if (rect) patch("move the layer", { rect: round(rect) });
+					if (rect) void patch("move the layer", { rect: round(rect) });
 				},
 			},
 			label,
@@ -265,33 +265,21 @@ function crop(
 ): HTMLElement {
 	const set = (next: Item["crop"]) => {
 		const { rect, crop } = now();
-		patch("crop the layer", { rect: round(recrop(rect, crop, next)), crop: next });
+		return patch("crop the layer", { rect: round(recrop(rect, crop, next)), crop: next });
 	};
-	const edge = (label: string, side: keyof Item["crop"], opposite: keyof Item["crop"]) =>
+	const edge = (label: string, side: keyof Item["crop"]) =>
 		number(
 			effect,
 			{ label, min: 0, max: 99, unit: "%" },
 			(effect) => effect.get(selection).item.crop[side] * 100,
-			(value) => {
-				const { crop } = now();
-				// Something of the picture has to stay in view.
-				const most = 0.99 - crop[opposite];
-				set({ ...crop, [side]: Math.min(value / 100, most) });
-			},
+			(value) => set(cropSide(now().crop, side, value / 100)),
 		);
 	const handles = h("button", { type: "button" }, icon("crop"), "Crop on the stage");
 	handles.addEventListener("click", () => studio.cropping.update((on) => !on));
 	effect.run((effect) => handles.setAttribute("aria-pressed", String(effect.get(studio.cropping))));
 	return group(
 		"Crop",
-		h(
-			"div",
-			{ class: "grid" },
-			edge("L", "left", "right"),
-			edge("R", "right", "left"),
-			edge("T", "top", "bottom"),
-			edge("B", "bottom", "top"),
-		),
+		h("div", { class: "grid" }, edge("L", "left"), edge("R", "right"), edge("T", "top"), edge("B", "bottom")),
 		h(
 			"div",
 			{ class: "buttons" },
@@ -300,7 +288,7 @@ function crop(
 				"button",
 				{
 					type: "button",
-					onclick: () => set(UNCROPPED),
+					onclick: () => void set(UNCROPPED),
 				},
 				"Reset",
 			),
@@ -359,7 +347,8 @@ function settings(effect: Effect, studio: Studio, name: string, kind: Source["ki
 		get(effect.get(mixer.show)?.collection.sources[name], kind);
 	const write = <K extends Source["kind"]>(kind: K, change: Partial<Extract<Source, { kind: K }>>) => {
 		const current = get(mixer.show.peek()?.collection.sources[name], kind);
-		if (current) studio.act(`change “${name}”`, mixer.putSource(name, { ...current, ...change } as Source));
+		if (!current) return undefined;
+		return studio.attempt(`change “${name}”`, mixer.putSource(name, { ...current, ...change } as Source));
 	};
 	switch (kind) {
 		case "text": {

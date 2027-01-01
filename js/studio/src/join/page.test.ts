@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { yieldNow } from "@moq/clock";
 import { Effect, Signal } from "@moq/signals";
 import { format, type Link } from "./link.ts";
-import { forget, read, remember, sessionErrors } from "./page.ts";
+import { forget, freshCanvas, read, remember, sessionErrors } from "./page.ts";
 
 const KEY = "test-join";
 const link: Link = { url: new URL("https://relay.example/room"), name: "alice", jwt: "token", generation: 2 };
@@ -55,7 +55,10 @@ test("renewal and return feed errors clear independently and disappear on Leave"
 	const connection = new Signal<Error | undefined>(undefined);
 	const renewal = new Signal<Error | undefined>(new Error("stream reset"));
 	const broadcast = new Signal<Error | undefined>(new Error("refused"));
-	sessionErrors(session, connection, renewal, [["broadcast", broadcast]]);
+	sessionErrors(session, connection, renewal, (effect) => {
+		const error = effect.get(broadcast);
+		return error && `Return feed broadcast failed: ${error.message}`;
+	});
 	await yieldNow();
 	expect(banner.hidden).toBe(false);
 	expect(banner.textContent).toContain("Token renewal failed: stream reset");
@@ -106,4 +109,15 @@ test("a renewed token is what a reload rejoins with", () => {
 	remember(KEY, { ...link, jwt: "renewed" });
 
 	expect(read(KEY).jwt).toBe("renewed");
+});
+
+test("each session draws on a canvas of its own", () => {
+	const made = (): object => ({ cloneNode: made, replaceWith: (next: object) => (shown = next) });
+	let shown = made();
+	Object.assign(globalThis, { document: { getElementById: () => shown } });
+	const first = shown;
+	const second = freshCanvas("preview");
+	expect(second as object).toBe(shown);
+	expect(shown).not.toBe(first);
+	expect(freshCanvas("preview")).not.toBe(second);
 });

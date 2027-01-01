@@ -10,6 +10,7 @@ import { Effect, type Getter, Signal } from "@moq/signals";
 import * as Watch from "@moq/watch";
 import { VERSION } from "../join/renew.ts";
 import type { Playback, Private } from "./preview.ts";
+import { present } from "./ticket.ts";
 
 /** Play the private preview into `canvas` with @moq/watch, using its read-only token alone. */
 export function watch(
@@ -17,7 +18,7 @@ export function watch(
 	muted: Getter<boolean>,
 	mixerUrl: URL,
 ): (descriptor: Private, refresh: () => Promise<Private>) => Playback {
-	return ({ url, program }, refresh) => {
+	return ({ url, program, token }, refresh) => {
 		const signals = new Effect();
 		const name = new Signal(Net.Path.from(program));
 		const dials = new Net.Connection.Dials();
@@ -30,24 +31,7 @@ export function watch(
 			webtransport: { enabled: false },
 			enabled: true,
 		});
-		signals.spawn(async () => {
-			for (;;) {
-				const dial = await dials.next();
-				if (!dial) return;
-				let delay = 200;
-				while (!dial.signal.aborted) {
-					try {
-						const fresh = await refresh();
-						dial.present([fresh.token]);
-						break;
-					} catch (_error) {
-						if (dial.signal.aborted) break;
-						await sleep(Duration.millis(delay), { signal: dial.signal }).catch(() => undefined);
-						delay = Math.min(delay * 2, 5000);
-					}
-				}
-			}
-		});
+		signals.spawn(() => present(dials, token, refresh));
 		let retryDelay = 200;
 		signals.run((effect) => {
 			if (effect.get(connection.status) !== "disconnected" || effect.get(connection.error) === undefined) return;

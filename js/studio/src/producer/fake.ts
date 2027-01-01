@@ -6,6 +6,7 @@
  */
 
 import { onTestFinished } from "bun:test";
+import { race } from "@moq/signals";
 import { Mixer, type Transport } from "../api.ts";
 import { type Collection, type Item, SILENT, type State } from "./state.ts";
 
@@ -86,6 +87,14 @@ interface RpcError {
 	message?: string;
 }
 
+/** Rejects once `signal` aborts, as a browser's `fetch` does. */
+function aborted(signal: AbortSignal | null | undefined): Promise<never> {
+	return new Promise((_, reject) => {
+		if (signal?.aborted) reject(signal.reason);
+		signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+	});
+}
+
 const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200 });
 
 export class Fake {
@@ -140,7 +149,8 @@ export class Fake {
 			};
 			this.calls.push(call);
 			this.headers.push(new Headers(init.headers));
-			return (await this.intercept(call)) ?? this.#answer(call);
+			const answer = (async () => (await this.intercept(call)) ?? this.#answer(call))();
+			return (await race([answer, aborted(init.signal)])) as Response;
 		},
 		socket: (url, protocols) => {
 			this.protocols.push(protocols);

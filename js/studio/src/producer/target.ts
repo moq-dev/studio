@@ -6,6 +6,7 @@
  */
 
 import type { Target } from "../api.ts";
+import type { Store } from "../storage.ts";
 
 /** What the address or the last visit said, perhaps not all of it. */
 export interface Hint {
@@ -65,11 +66,11 @@ export function stripped(page: URL): string {
 const STORED = "moq-studio-mixer";
 
 /** Keep `target` until the tab closes, so a reload reconnects. */
-export function remember(storage: Storage, { url, token }: Target): void {
+export function remember(storage: Store, { url, token }: Target): void {
 	storage.setItem(STORED, JSON.stringify({ url: url.href, token }));
 }
 
-export function forget(storage: Storage): void {
+export function forget(storage: Store): void {
 	storage.removeItem(STORED);
 }
 
@@ -77,7 +78,7 @@ export function forget(storage: Storage): void {
  * What `page` says, completed from the last visit. A token is only ever sent
  * to the mixer it was given for.
  */
-export function resolve(page: URL, storage: Storage): Hint {
+export function resolve(page: URL, storage: Store): Hint {
 	const hint = addressed(page);
 	if (hint.token) return hint;
 	const text = storage.getItem(STORED);

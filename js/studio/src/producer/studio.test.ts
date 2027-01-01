@@ -25,7 +25,7 @@ test("a swapped source fits inside the old box, uncropped, in one edit", async (
 	const cropped = item(10, "clip", { rect: square, crop: { left: 0.2, top: 0, right: 0, bottom: 0 } });
 	const { fake, studio: it } = await studio(new Fake(state({ scenes: [{ id: 1, name: "A", items: [cropped] }] })));
 	it.selected.set(10);
-	it.swap("Grace");
+	void it.swap("Grace");
 	expect(it.mixer.show.peek()?.collection.scenes[0].items[0].source).toBe("Grace");
 	await it.mixer.undo();
 	expect(fake.commands[0]).toEqual({
@@ -157,4 +157,10 @@ test("a failure is said in words, with what to do about it", async () => {
 	expect(it.notices.peek()[0].text).toBe(
 		"Could not invite Grace: the mixer refused it. Start the mixer with --room.",
 	);
+});
+
+test("adding something with no scene open sends nothing, rather than a source no layer shows", async () => {
+	const { fake, studio: it } = await studio(new Fake({ ...state(), program_scene: null }));
+	await expect(it.create("New", { kind: "color", color: "#ffffff" })).rejects.toThrow("pick a scene first");
+	expect(fake.commands).toEqual([]);
 });

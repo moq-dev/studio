@@ -84,6 +84,6 @@ server errors are shown using their safe `error.message` text.
 | `Ctrl+Shift+Z`, `Ctrl+Y` / `Command+Shift+Z`, `Command+Y` | Redo |
 | Arrows / `Shift` + arrows | Nudge selected layer by 1 px / 10 px |
 | `Ctrl+D` / `Command+D` | Duplicate selected layer |
-| `Delete` / `Backspace` | Remove selected layer |
+| `Delete` / `Backspace` | Remove selected layer, unless it is locked |
 | `Esc` | Deselect layer (or close open popover) |
 | `Ctrl+Enter` / `Command+Enter` | Commit text in the Text inspector |

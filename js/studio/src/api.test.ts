@@ -1,7 +1,7 @@
 import { expect, onTestFinished, test } from "bun:test";
 import { Mixer } from "./api.ts";
 import { connect, Fake, RECT, state } from "./producer/fake.ts";
-import { hearing } from "./producer/state.ts";
+import { audio, hearing, milliseconds } from "./producer/state.ts";
 
 const rects = (mixer: Mixer) => mixer.show.peek()?.collection.scenes[0].items[0].rect;
 
@@ -272,4 +272,78 @@ test("Hear off sends both fields at once and stays off from A to B to A", async 
 		{ heard: false, muted: true },
 		{ heard: true, muted: false },
 	]);
+});
+
+test("closing drops the edits still waiting and the one in flight, over HTTP and the socket alike", async () => {
+	for (const websocket of [false, true]) {
+		const fake = new Fake(undefined, { websocket });
+		const mixer = await connect(fake);
+		const stuck = Promise.withResolvers<undefined>();
+		fake.intercept = () => stuck.promise as never;
+		fake.wsPush = false;
+		const edits = Promise.allSettled([
+			mixer.patchItem(10, { visible: false }),
+			mixer.hear("Grace", true),
+			mixer.addScene("C"),
+		]);
+		const calls = fake.calls.length;
+		mixer.close();
+		expect((await edits).map(({ status }) => status)).toEqual(["rejected", "rejected", "rejected"]);
+		await expect(mixer.patchItem(10, { visible: true })).rejects.toBeDefined();
+		await expect(mixer.take(1)).rejects.toBeDefined();
+		await Bun.sleep(60);
+		expect(fake.calls).toHaveLength(calls);
+		expect(fake.rpc).toHaveLength(websocket ? 1 : 0);
+	}
+});
+
+test("a refused edit takes back only itself, while a later one to the same layer still waits", async () => {
+	const fake = new Fake();
+	const mixer = await connect(fake);
+	const answers = [Promise.withResolvers<Response | undefined>(), Promise.withResolvers<Response | undefined>()];
+	let next = 0;
+	fake.intercept = () => answers[next++].promise as never;
+	const first = mixer.patchItem(10, { rect: { ...RECT, x: 500 } }, 1);
+	const second = mixer.patchItem(10, { visible: false }, 2);
+	const shown = () => mixer.show.peek()?.collection.scenes[0].items[0];
+	expect(shown()).toMatchObject({ rect: { x: 500 }, visible: false });
+
+	answers[0].resolve(new Response(null, { status: 400 }));
+	await expect(first).rejects.toMatchObject({ status: 400 });
+	expect(shown()).toMatchObject({ rect: RECT, visible: false });
+	answers[1].resolve(undefined);
+	await second;
+	expect(shown()).toMatchObject({ rect: RECT, visible: false });
+});
+
+test("a delay in milliseconds shows at once as the duration the mixer writes", async () => {
+	const fake = new Fake();
+	const mixer = await connect(fake);
+	const delay = () => {
+		const show = mixer.show.peek();
+		return show && milliseconds(audio(show, "clip").delay);
+	};
+	const edit = mixer.patchAudio("clip", { delay: 120 }, 5);
+	expect(delay()).toBe(120);
+	fake.intercept = () => new Response(null, { status: 400 });
+	await Promise.allSettled([edit]);
+	expect(fake.commands[0].body).toEqual({ delay: 120, gesture: 5 });
+});
+
+test("an answer older than the socket's news never becomes what a later command returns", async () => {
+	const fake = new Fake(undefined, { websocket: true });
+	const mixer = await connect(fake);
+	const late = Promise.withResolvers<Response>();
+	fake.intercept = () => late.promise;
+	const take = mixer.take(2);
+	const old = fake.state;
+	fake.state = { ...old, revision: 7, program_scene: 2 };
+	fake.push();
+	late.resolve(new Response(JSON.stringify({ ...old, revision: 3 })));
+	await take;
+	expect(mixer.show.peek()).toMatchObject({ revision: 7, program_scene: 2 });
+	// Answered from what is known, before the socket says anything more.
+	fake.wsPush = false;
+	fake.wsAckRevision = 7;
+	expect(await mixer.hear("clip", true)).toMatchObject({ revision: 7, program_scene: 2 });
 });

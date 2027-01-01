@@ -34,8 +34,14 @@ export function shortcuts(effect: Effect, studio: Studio): void {
 	let nudge: number | undefined;
 	let rest: ReturnType<typeof setTimeout> | undefined;
 	effect.cleanup(() => clearTimeout(rest));
+	effect.run((effect) => {
+		effect.get(selected);
+		nudge = undefined;
+	});
 
 	effect.event(document, "keydown", (event) => {
+		// Keys that spell a character, through an input method or AltGr, which reads as Ctrl+Alt.
+		if (event.isComposing || event.altKey) return;
 		const history = (event.ctrlKey || event.metaKey) && /^[zy]$/i.test(event.key);
 		if (history ? typesText(event.target) : typing(event.target)) return;
 		// Escape closes an open menu before it means anything else.
@@ -43,6 +49,8 @@ export function shortcuts(effect: Effect, studio: Studio): void {
 		const { key } = event;
 		if (event.ctrlKey || event.metaKey) {
 			const letter = key.toLowerCase();
+			// What was undone is over, so the next nudge starts a move of its own.
+			if (letter === "z" || letter === "y") nudge = undefined;
 			if (letter === "z")
 				studio.act(event.shiftKey ? "redo" : "undo", event.shiftKey ? mixer.redo() : mixer.undo());
 			else if (letter === "y") studio.act("redo", mixer.redo());
@@ -51,23 +59,22 @@ export function shortcuts(effect: Effect, studio: Studio): void {
 			event.preventDefault();
 			return;
 		}
-		if (event.altKey) return;
 
 		if (/^[1-9]$/.test(key) && !event.repeat) {
 			const scene = mixer.show.peek()?.collection.scenes[Number(key) - 1];
 			if (scene) studio.act("take the scene", mixer.take(scene.id));
 			return;
 		}
+		const show = mixer.show.peek();
+		const found = show && find(show, selected.peek());
 		if (selected.peek() === undefined) return;
 		if (key === "Escape") {
 			selected.set(undefined);
 			studio.cropping.set(false);
 		} else if (key === "Delete" || key === "Backspace") {
 			event.preventDefault();
-			studio.removeSelected();
+			if (!found?.item.locked) studio.removeSelected();
 		} else if (key in ARROWS) {
-			const show = mixer.show.peek();
-			const found = show && find(show, selected.peek());
 			if (!found || found.item.locked) return;
 			event.preventDefault();
 			nudge ??= gesture();

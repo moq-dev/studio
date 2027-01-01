@@ -5,15 +5,63 @@
  * @module
  */
 
-import type { Effect } from "@moq/signals";
+import { type Effect, Signal } from "@moq/signals";
 import { gesture } from "../api.ts";
 import { h } from "./dom.ts";
+import { clamp } from "./geometry.ts";
 
 /** Reads the value to show, tracking what it depends on. */
 export type Read<T> = (effect: Effect) => T;
 
 /** Called with each new value, and what groups one continuous change. */
-export type Write<T> = (value: T, gesture: number) => void;
+export type Write<T> = (value: T, gesture: number) => unknown;
+
+/** Sends what was entered. A promise settles once the mixer has taken or refused it. */
+export type Enter<T> = (value: T) => unknown;
+
+/**
+ * Keep `input` showing what `read` says, except while someone is changing it or
+ * the mixer has yet to answer. Hand the result of each entry to the returned
+ * function, so one the mixer refused gives way to what it still has.
+ */
+export function follow<T>(
+	effect: Effect,
+	input: EventTarget,
+	read: Read<T>,
+	show: (value: T) => void,
+): (sent?: unknown) => void {
+	let typing = false;
+	let waiting = 0;
+	const settled = new Signal(0);
+	const settle = () => settled.update((count) => count + 1);
+	input.addEventListener("input", () => {
+		typing = true;
+	});
+	// What was typed and never entered.
+	input.addEventListener("blur", () => {
+		typing = false;
+		settle();
+	});
+	effect.run((effect) => {
+		const value = read(effect);
+		effect.get(settled);
+		if (!typing && waiting === 0) show(value);
+	});
+	return (sent) => {
+		typing = false;
+		waiting++;
+		const done = () => {
+			waiting--;
+			settle();
+		};
+		Promise.resolve(sent).then(done, done);
+	};
+}
+
+/** The number entered, within its limits, or `undefined` if it is not one. */
+export function within(value: number, min = Number.NEGATIVE_INFINITY, max = Number.POSITIVE_INFINITY) {
+	return Number.isNaN(value) ? undefined : clamp(value, min, max);
+}
 
 function row(label: string, ...controls: Node[]): HTMLElement {
 	return h("label", { class: "field" }, h("span", { class: "field-label" }, label), ...controls);
@@ -29,12 +77,13 @@ export interface SliderOptions {
 	format: (value: number) => string;
 }
 
-/** A bare slider, sending each step as it moves. */
+/** A bare slider, sending each step as it moves, and `enter` the value it comes to rest on. */
 export function range(
 	effect: Effect,
 	options: Omit<SliderOptions, "format">,
 	read: Read<number>,
 	write: Write<number>,
+	enter?: Enter<number>,
 ) {
 	const { label, min, max, step, rest } = options;
 	const input = h("input", { type: "range", min, max, step, "aria-label": label });
@@ -43,6 +92,7 @@ export function range(
 		input.value = String(value);
 		input.style.setProperty("--fill", `${((Number(input.value) - min) / (max - min)) * 100}%`);
 	};
+	const entered = follow(effect, input, read, show);
 	input.addEventListener("input", () => {
 		current ??= gesture();
 		show(Number(input.value));
@@ -50,6 +100,7 @@ export function range(
 	});
 	input.addEventListener("change", () => {
 		current = undefined;
+		entered(enter?.(Number(input.value)));
 	});
 	if (rest !== undefined) {
 		input.title = "Double click to reset";
@@ -58,10 +109,6 @@ export function range(
 			write(rest, gesture());
 		});
 	}
-	effect.run((effect) => {
-		const value = read(effect);
-		if (current === undefined) show(value);
-	});
 	return input;
 }
 
@@ -77,30 +124,36 @@ export function slider(effect: Effect, options: SliderOptions, read: Read<number
 	return row(options.label, input, output);
 }
 
-/** A number, sent once it is entered. */
+/** The next multiple of `step` above or below `value`, where a number field's arrows go. */
+export function stepped(value: number, step: number, up: boolean): number {
+	const at = Math.round((value / step) * 1e6) / 1e6;
+	return (up ? Math.floor(at) + 1 : Math.ceil(at) - 1) * step;
+}
+
+/** A number, sent once it is entered. `step` is what its arrow keys move by, and never refuses one between. */
 export function number(
 	effect: Effect,
 	options: { label: string; min?: number; max?: number; step?: number; unit?: string },
 	read: Read<number>,
-	write: (value: number) => void,
+	write: Enter<number>,
 ): HTMLElement {
-	const { label, min, max, step, unit } = options;
-	const input = h("input", { type: "number", min, max, step: step ?? 1, inputmode: "decimal", "aria-label": label });
-	let latest = "";
-	effect.run((effect) => {
-		latest = String(Math.round(read(effect) * 100) / 100);
-		if (document.activeElement !== input) input.value = latest;
+	const { label, min, max, step = 1, unit } = options;
+	const input = h("input", { type: "number", min, max, step: "any", inputmode: "decimal", "aria-label": label });
+	const entered = follow(effect, input, read, (value) => {
+		const shown = String(Math.round(value * 100) / 100);
+		if (input.value !== shown) input.value = shown;
 	});
-	let entered = false;
 	input.addEventListener("change", () => {
-		entered = input.value !== "" && input.checkValidity();
-		if (entered) write(input.valueAsNumber);
-		else input.value = latest;
+		const value = within(input.valueAsNumber, min, max);
+		entered(value === undefined ? undefined : write(value));
 	});
-	// Show what the mixer said meanwhile, unless it has yet to hear of this.
-	input.addEventListener("blur", () => {
-		if (!entered) input.value = latest;
-		entered = false;
+	input.addEventListener("keydown", (event) => {
+		if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+		event.preventDefault();
+		const value = within(stepped(input.valueAsNumber, step, event.key === "ArrowUp"), min, max);
+		if (value === undefined) return;
+		input.value = String(value);
+		entered(write(value));
 	});
 	return row(label, h("span", { class: "number" }, input, unit ? h("span", { class: "unit" }, unit) : undefined));
 }
@@ -110,15 +163,14 @@ export function text(
 	effect: Effect,
 	options: { label: string; rows?: number; placeholder?: string },
 	read: Read<string>,
-	write: (value: string) => void,
+	write: Enter<string>,
 ): HTMLElement {
 	const { label, rows, placeholder } = options;
 	const input = rows ? h("textarea", { rows, placeholder }) : h("input", { type: "text", placeholder });
-	effect.run((effect) => {
-		const value = read(effect);
-		if (document.activeElement !== input) input.value = value;
+	const entered = follow(effect, input, read, (value) => {
+		if (input.value !== value) input.value = value;
 	});
-	input.addEventListener("change", () => write(input.value));
+	input.addEventListener("change", () => entered(write(input.value)));
 	input.addEventListener("keydown", (event) => {
 		const { key, ctrlKey, metaKey } = event as KeyboardEvent;
 		if (key === "Enter" && (!rows || ctrlKey || metaKey)) input.blur();
@@ -133,24 +185,28 @@ export function select<T extends string>(
 	label: string,
 	options: Read<readonly (readonly [value: T, label: string])[]>,
 	read: Read<T>,
-	write: (value: T) => void,
+	write: Enter<T>,
 ): HTMLElement {
 	const input = h("select", { "aria-label": label });
-	effect.run((effect) => {
-		const choices = options(effect);
-		input.replaceChildren(...choices.map(([value, label]) => new Option(label, value)));
-		input.value = read(effect);
-	});
-	input.addEventListener("change", () => write(input.value as T));
+	const entered = follow(
+		effect,
+		input,
+		(effect) => ({ choices: options(effect), value: read(effect) }),
+		({ choices, value }) => {
+			input.replaceChildren(...choices.map(([value, label]) => new Option(label, value)));
+			input.value = value;
+		},
+	);
+	input.addEventListener("change", () => entered(write(input.value as T)));
 	return row(label, input);
 }
 
-export function toggle(effect: Effect, label: string, read: Read<boolean>, write: (on: boolean) => void): HTMLElement {
+export function toggle(effect: Effect, label: string, read: Read<boolean>, write: Enter<boolean>): HTMLElement {
 	const input = h("input", { type: "checkbox", role: "switch", class: "switch" });
-	effect.run((effect) => {
-		input.checked = read(effect);
+	const entered = follow(effect, input, read, (on) => {
+		input.checked = on;
 	});
-	input.addEventListener("change", () => write(input.checked));
+	input.addEventListener("change", () => entered(write(input.checked)));
 	return row(label, input);
 }
 
@@ -170,22 +226,39 @@ export function joinColor(rgb: string, alpha: number): string {
 }
 
 /** A color and how opaque it is. The picker sends once it closes or settles. */
-export function color(effect: Effect, label: string, read: Read<string>, write: (value: string) => void): HTMLElement {
+export function color(effect: Effect, label: string, read: Read<string>, write: Enter<string>): HTMLElement {
 	const input = h("input", { type: "color", "aria-label": label });
+	const entered = follow(
+		effect,
+		input,
+		(effect) => splitColor(read(effect)).rgb,
+		(rgb) => {
+			input.value = rgb;
+		},
+	);
+	// Exactly what the mixer has, which the slider rounds to its own steps.
 	let alpha = 1;
-	effect.run((effect) => {
-		const value = splitColor(read(effect));
-		alpha = value.alpha;
-		if (document.activeElement !== input) input.value = value.rgb;
-	});
-	input.addEventListener("change", () => write(joinColor(input.value, alpha)));
 	const opacity = range(
 		effect,
 		{ label: `${label} opacity`, min: 0, max: 1, step: 0.05 },
 		(effect) => splitColor(read(effect)).alpha,
 		() => {},
+		(picked) => {
+			alpha = picked;
+			const sent = write(joinColor(input.value, picked));
+			picking(sent);
+			return sent;
+		},
 	);
+	const picking = follow(
+		effect,
+		opacity,
+		(effect) => splitColor(read(effect)).alpha,
+		(value) => {
+			alpha = value;
+		},
+	);
+	input.addEventListener("change", () => entered(write(joinColor(input.value, alpha))));
 	opacity.title = "Opacity";
-	opacity.addEventListener("change", () => write(joinColor(input.value, Number(opacity.value))));
 	return row(label, h("span", { class: "color" }, input, opacity));
 }

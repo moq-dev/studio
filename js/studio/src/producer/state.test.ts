@@ -7,10 +7,13 @@ import {
 	EMPTY,
 	editing,
 	guestSources,
+	inRoom,
 	milliseconds,
 	presence,
 	reduce,
 	type Show,
+	same,
+	sharing,
 	unique,
 	withFilter,
 } from "./state.ts";
@@ -130,4 +133,28 @@ test("health says a frame took too long for the canvas", () => {
 	expect(diagnose(health, { width: 1920, height: 1080, framerate: 30 }).level).toBe("good");
 	expect(diagnose(health, { width: 1920, height: 1080, framerate: 60 }).level).toBe("bad");
 	expect(diagnose(undefined, undefined).level).toBe("warn");
+});
+
+test("a removed guest shares nothing to place", () => {
+	const show = state() as Show;
+	expect(sharing(show, "Grace")).toEqual({ camera: "Grace", screen: undefined });
+	const gone = { ...show, guests: { Grace: { ...show.guests.Grace, removed: true } } };
+	expect(sharing(gone, "Grace")).toEqual({});
+	expect(sharing(show, "Nobody")).toEqual({});
+});
+
+test("values are the same only with the same fields and the same shape", () => {
+	expect(same({ a: [1, { b: null }] }, { a: [1, { b: null }] })).toBe(true);
+	expect(same({ a: undefined }, { b: undefined })).toBe(false);
+	expect(same([], {})).toBe(false);
+	expect(same({ 0: "a" }, ["a"])).toBe(false);
+});
+
+test("a guest sharing only their screen still holds their name", () => {
+	const show = state() as Show;
+	const as = (change: object) => ({ ...show, guests: { Grace: { ...show.guests.Grace, ...change } } });
+	expect(inRoom(as({ camera: false, screen: true }), "Grace")).toBe(true);
+	expect(inRoom(as({ camera: false }), "Grace")).toBe(false);
+	expect(inRoom(as({ removed: true }), "Grace")).toBe(false);
+	expect(inRoom(show, "Nobody")).toBe(false);
 });

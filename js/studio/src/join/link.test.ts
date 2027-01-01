@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { format, parse } from "./link.ts";
+import { format, guestName, parse } from "./link.ts";
 
 const fragment = (params: Record<string, string>) => new URLSearchParams(params).toString();
 
@@ -36,5 +36,26 @@ test("an incomplete or malformed link is refused", () => {
 	}
 	for (const name of ["a/b", "a\\b", " alice"]) {
 		expect(() => parse(fragment({ ...valid, name }))).toThrow("invalid guest");
+	}
+});
+
+test("a guest's name is one literal path segment, as the mixer checks it", () => {
+	expect(guestName("  Ada Lovelace ")).toBe("Ada Lovelace");
+	// The names `refuses_a_name_that_is_not_one_literal_segment` in `guests.rs` covers, and control characters.
+	for (const name of [
+		"",
+		"  ",
+		"a/b",
+		"a\\/b",
+		"*",
+		"al*ce",
+		".alice",
+		"DJ #1",
+		"camera?2",
+		"a\u0007b",
+		"a\u0085b",
+	]) {
+		expect(() => guestName(name)).toThrow();
+		expect(() => parse(fragment({ url: "https://relay.example/room", name, jwt: "t", generation: "0" }))).toThrow();
 	}
 });

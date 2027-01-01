@@ -51,10 +51,17 @@ export class Studio {
 
 	/** Run `action`, saying what could not be done if it fails, and `hint` at a likely fix. */
 	act(what: string, action: Promise<unknown>, hint?: string): void {
-		action.catch((error: unknown) => {
+		void this.attempt(what, action, hint);
+	}
+
+	/** {@link act}, settling once `action` does, so a field can show what the mixer made of it. */
+	async attempt(what: string, action: Promise<unknown>, hint?: string): Promise<void> {
+		try {
+			await action;
+		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error);
 			this.notify(`Could not ${what}: ${reason}.${hint ? ` ${hint}` : ""}`);
-		});
+		}
 	}
 
 	/** Change the selected layer, if there still is one. */
@@ -97,12 +104,14 @@ export class Studio {
 	 */
 	async create(name: string, source: Source, where?: Place): Promise<void> {
 		const show = this.mixer.show.peek();
-		if (!show) return;
+		const target = where ?? (show && editing(show)?.id);
+		// Asked first, or a source nothing can place would be left in the show.
+		if (!show || target === undefined) throw new Error("pick a scene first");
 		const free = unique(name, Object.keys(show.collection.sources));
 		const editGesture = gesture();
 		const created = await this.mixer.putSource(free, source, editGesture);
 		try {
-			await this.placeSource(free, where, editGesture);
+			await this.placeSource(free, target, editGesture);
 		} catch (error) {
 			const latest = this.mixer.show.peek();
 			if (latest && !placed(latest, free)) {
@@ -146,13 +155,16 @@ export class Studio {
 	}
 
 	/** Show another source in the selected layer, whole and inside the box the old one had. */
-	swap(name: string): void {
+	async swap(name: string): Promise<void> {
 		const show = this.mixer.show.peek();
 		const found = show && find(show, this.selected.peek());
 		if (!show || !found || found.item.source === name) return;
 		const size = this.sizeOf(name);
 		const rect = size ? round(fit(found.item.rect, size)) : found.item.rect;
-		this.act("swap the source", this.mixer.patchItem(found.item.id, { source: name, rect, crop: UNCROPPED }));
+		await this.attempt(
+			"swap the source",
+			this.mixer.patchItem(found.item.id, { source: name, rect, crop: UNCROPPED }),
+		);
 	}
 
 	/** A source's picture size, if it is known. */
@@ -169,21 +181,16 @@ export class Studio {
 		const known = this.sizeOf(name);
 		if (known) return known;
 		return new Promise((resolve) => {
-			let finished = false;
 			const finish = (size: Size) => {
-				if (finished) return;
-				finished = true;
 				stop();
 				clearTimeout(timer);
 				resolve(size);
 			};
+			const timer = setTimeout(() => finish(WIDESCREEN), SIZE_WAIT);
 			const stop = this.mixer.conditions.subscribe((conditions) => {
 				const size = conditions[name]?.size;
 				if (size) finish(size);
 			});
-			const current = this.sizeOf(name);
-			if (current) finish(current);
-			const timer = setTimeout(() => finish(WIDESCREEN), SIZE_WAIT);
 		});
 	}
 

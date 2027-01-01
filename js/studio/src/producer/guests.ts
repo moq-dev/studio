@@ -8,11 +8,12 @@
 import { type Effect, type Getter, Signal } from "@moq/signals";
 import { renderSVG } from "uqr";
 import type { Invite } from "../api.ts";
+import { guestName } from "../join/link.ts";
 import { h, icon, iconButton, keyed } from "./dom.ts";
 import { host } from "./host.ts";
 import { strip } from "./layers.ts";
 import { thumbnail } from "./preview.ts";
-import { type Guest, guestSources, type Presence, presence } from "./state.ts";
+import { type Guest, type Presence, presence, sharing } from "./state.ts";
 import type { Studio } from "./studio.ts";
 
 /** A guest's tile moves twice a second, enough to check framing and light. */
@@ -44,14 +45,11 @@ export function guests(effect: Effect, studio: Studio): HTMLElement {
 	};
 	form.addEventListener("submit", (event) => {
 		event.preventDefault();
-		const who = name.value.trim();
-		if (!who) return;
-		const hasControl = [...who].some((character) => {
-			const code = character.codePointAt(0) ?? 0;
-			return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
-		});
-		if (/[\\/?#*]/.test(who) || hasControl || who.startsWith(".")) {
-			studio.notify("A guest’s name cannot contain /, \\, ?, #, *, or control characters, or start with a dot.");
+		let who: string;
+		try {
+			who = guestName(name.value);
+		} catch (problem) {
+			studio.notify(problem instanceof Error ? problem.message : String(problem));
 			return;
 		}
 		name.value = "";
@@ -158,11 +156,11 @@ function tile(effect: Effect, studio: Studio, row: Getter<Row>, invite: (name: s
 
 	const camera = effect.computed((effect) => {
 		const show = effect.get(mixer.show);
-		return show?.guests[name]?.camera ? guestSources(show, name).camera : undefined;
+		return show && sharing(show, name).camera;
 	});
 	const screen = effect.computed((effect) => {
 		const show = effect.get(mixer.show);
-		return show?.guests[name]?.screen ? guestSources(show, name).screen : undefined;
+		return show && sharing(show, name).screen;
 	});
 	for (const source of [camera, screen]) {
 		effect.run((effect) => {

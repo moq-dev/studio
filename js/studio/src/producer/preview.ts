@@ -6,7 +6,7 @@
  * @module
  */
 
-import { Duration } from "@moq/clock";
+import { Duration, sleep } from "@moq/clock";
 import { Effect, type Getter, Signal } from "@moq/signals";
 import type { Mixer, PreviewDescriptor } from "../api.ts";
 
@@ -35,6 +35,11 @@ export interface PreviewOptions {
 /** At most this often, about 8 a second: enough to direct by, on any uplink. */
 const FRAME_PERIOD = 120;
 
+/** Wait `ms`, or until this run of `effect` ends. */
+function rest(effect: Effect, ms: number): Promise<void> {
+	return sleep(Duration.millis(ms), { signal: effect.abort }).catch(() => undefined);
+}
+
 export class Preview {
 	#mode = new Signal<"moq" | "frame">("frame");
 	/** What the stage is showing. */
@@ -61,10 +66,7 @@ export class Preview {
 							// trying after a transient control request failure.
 							console.warn("could not ask for the private preview", error);
 						}
-						await new Promise<void>((resolve) => {
-							effect.timer(resolve, Duration.millis(delay));
-							effect.abort.addEventListener("abort", () => resolve(), { once: true });
-						});
+						await rest(effect, delay);
 						delay = Math.min(delay * 2, 5000);
 					}
 				});
@@ -86,10 +88,15 @@ export class Preview {
 				this.#mode.set("frame");
 			});
 			effect.run((effect) => {
-				const elsewhere = effect.get(offAir) !== false;
-				playback.switch?.(elsewhere ? offer.off_air : offer.program);
+				// Undefined until first computed, and the program is what the player starts on.
+				playback.switch?.(effect.get(offAir) === true ? offer.off_air : offer.program);
 			});
-			effect.run((effect) => this.#mode.set(effect.get(playback.ready) ? "moq" : "frame"));
+			effect.run((effect) => {
+				const ready = effect.get(playback.ready);
+				this.#mode.set(ready ? "moq" : "frame");
+				// A JPEG that failed says nothing about the video now playing.
+				if (ready) this.#error.set(undefined);
+			});
 		});
 
 		this.#signals.run((effect) => {
@@ -97,16 +104,14 @@ export class Preview {
 			if (effect.get(mixer.status) !== "connected") return;
 			effect.spawn(async () => {
 				while (!effect.abort.aborted) {
-					const next = new Promise<void>((resolve) => {
-						effect.timer(resolve, Duration.millis(FRAME_PERIOD));
-						effect.abort.addEventListener("abort", () => resolve(), { once: true });
-					});
+					const next = rest(effect, FRAME_PERIOD);
 					try {
 						const jpeg = await mixer.frame("stage");
 						if (effect.abort.aborted) return;
 						if (jpeg) await paint(jpeg);
 						this.#error.set(undefined);
 					} catch (error) {
+						if (effect.abort.aborted || this.#mode.peek() === "moq") return;
 						this.#error.set(error instanceof Error ? error : new Error(String(error)));
 					}
 					await next;
@@ -148,10 +153,7 @@ export function thumbnail(
 		if (!effect.get(seen) || !effect.get(visible) || effect.get(mixer.status) !== "connected") return;
 		effect.spawn(async () => {
 			while (!effect.abort.aborted) {
-				const next = new Promise<void>((resolve) => {
-					effect.timer(resolve, Duration.millis(period));
-					effect.abort.addEventListener("abort", () => resolve(), { once: true });
-				});
+				const next = rest(effect, period);
 				// A scene or source removed meanwhile takes this canvas with it.
 				const jpeg = await mixer.frame(of).catch(() => undefined);
 				if (effect.abort.aborted) return;
@@ -166,10 +168,13 @@ export function thumbnail(
 /** Draw a JPEG over the whole of `canvas`, at the JPEG's own size. */
 export async function paint(canvas: HTMLCanvasElement, jpeg: Blob): Promise<void> {
 	const picture = await createImageBitmap(jpeg);
-	if (canvas.width !== picture.width || canvas.height !== picture.height) {
-		canvas.width = picture.width;
-		canvas.height = picture.height;
+	try {
+		if (canvas.width !== picture.width || canvas.height !== picture.height) {
+			canvas.width = picture.width;
+			canvas.height = picture.height;
+		}
+		canvas.getContext("2d")?.drawImage(picture, 0, 0);
+	} finally {
+		picture.close();
 	}
-	canvas.getContext("2d")?.drawImage(picture, 0, 0);
-	picture.close();
 }

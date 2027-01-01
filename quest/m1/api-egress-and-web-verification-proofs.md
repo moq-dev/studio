@@ -77,4 +77,3 @@ Validation: `just ci` passes cleanly.
 
 - [Harden control API limits, secret redaction, and guest lifecycle invariants](/quest/m0/api-guests-security-and-lifecycle.md) - `m0` API and guest bug fixes
 - [Fix moq-egress stall, catalog/WHIP bugs, redaction, and klaw model parity](/quest/m0/egress-reliability-and-model-parity.md) - `m0` egress bug fixes
-- [Fix web studio listener leaks, Delay/Preview/Mixer crashes, and UI bugs](/quest/m0/web-studio-bug-fixes.md) - `m0` web studio bug fixes

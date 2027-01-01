@@ -6,6 +6,7 @@
 
 import { Effect, Signal } from "@moq/signals";
 import { Mixer, type Target } from "../api.ts";
+import { session } from "../storage.ts";
 import { addMenu } from "./add.ts";
 import { h, keyed } from "./dom.ts";
 import { guests } from "./guests.ts";
@@ -25,12 +26,12 @@ function open(root: HTMLElement, signal: AbortSignal, target: Target): void {
 	const mixer = new Mixer(target);
 	effect.cleanup(() => mixer.close());
 	const studio = new Studio(mixer);
-	remember(sessionStorage, target);
+	remember(session, target);
 
 	const leave = (hint: Hint, problem?: string) => {
 		if (signal.aborted) return;
 		effect.close();
-		forget(sessionStorage);
+		forget(session);
 		connect(root, signal, hint, problem);
 	};
 	effect.run((effect) => {
@@ -173,7 +174,7 @@ async function load(root: HTMLElement, signal: AbortSignal): Promise<void> {
 	let hint: Hint = {};
 	let problem: string | undefined;
 	try {
-		hint = resolve(new URL(location.href), sessionStorage);
+		hint = resolve(new URL(location.href), session);
 	} catch (error) {
 		problem = error instanceof Error ? error.message : String(error);
 	}

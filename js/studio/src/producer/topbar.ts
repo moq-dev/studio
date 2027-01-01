@@ -6,7 +6,7 @@
 
 import { type Effect, type Getter, Signal } from "@moq/signals";
 import { h, icon, iconButton, keyed, popover } from "./dom.ts";
-import { number, select } from "./fields.ts";
+import { follow, number, select } from "./fields.ts";
 import { basename, type Canvas, type Destination, diagnose, type Encode, recording, type Show } from "./state.ts";
 import type { Studio } from "./studio.ts";
 
@@ -202,19 +202,26 @@ function output(effect: Effect, studio: Studio, destination: Getter<Destination>
 	const { mixer } = studio;
 	const { id, kind } = destination.peek();
 	const patch = (what: string, change: Parameters<typeof mixer.patchDestination>[1]) =>
-		studio.act(what, mixer.patchDestination(id, change));
+		studio.attempt(what, mixer.patchDestination(id, change));
 	const encode = (change: Partial<Encode>) =>
 		patch("change the quality", { encode: { ...destination.peek().encode, ...change } });
 
 	const on = h("input", { type: "checkbox", role: "switch", class: "switch" });
-	on.addEventListener("change", () => patch("switch the destination", { enabled: on.checked }));
+	const switched = follow(
+		effect,
+		on,
+		(effect) => effect.get(destination).enabled,
+		(enabled) => {
+			on.checked = enabled;
+		},
+	);
+	on.addEventListener("change", () => switched(patch("switch the destination", { enabled: on.checked })));
 	const title = h("strong");
 	const where = h("span", { class: "hint" });
 	const state = h("span", { class: "chip" });
 	const problem = h("p", { class: "error" });
 	effect.run((effect) => {
-		const { name, url, enabled, state: condition, error } = effect.get(destination);
-		on.checked = enabled;
+		const { name, url, state: condition, error } = effect.get(destination);
 		on.setAttribute("aria-label", `Stream to ${name}`);
 		title.textContent = name;
 		where.textContent = url ?? "Address kept private";
@@ -379,7 +386,7 @@ function showSettings(effect: Effect, studio: Studio, disconnect: () => void): H
 	const { mixer } = studio;
 	const canvas = (effect: Effect): Canvas =>
 		effect.get(mixer.show)?.collection.canvas ?? { width: 1920, height: 1080, framerate: 30 };
-	const patch = (change: Partial<Canvas>) => studio.act("change the canvas", mixer.patchShow(change));
+	const patch = (change: Partial<Canvas>) => studio.attempt("change the canvas", mixer.patchShow(change));
 	const even = (value: number) => Math.max(2, Math.round(value / 2) * 2);
 	const custom = ({ width, height }: Canvas) => `${width}x${height}`;
 
@@ -397,7 +404,7 @@ function showSettings(effect: Effect, studio: Studio, disconnect: () => void): H
 			(effect) => custom(canvas(effect)),
 			(value) => {
 				const [width, height] = value.split("x").map(Number);
-				patch({ width, height });
+				return patch({ width, height });
 			},
 		),
 		h(

@@ -238,6 +238,21 @@ function condition(source: SourceState): Condition {
 	return known;
 }
 
+/** Whether two JSON values are equal, field by field. */
+export function same(a: unknown, b: unknown): boolean {
+	if (Object.is(a, b)) return true;
+	if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+	if (Array.isArray(a) !== Array.isArray(b)) return false;
+	const keys = Object.keys(a);
+	return (
+		keys.length === Object.keys(b).length &&
+		keys.every(
+			(key) =>
+				Object.hasOwn(b, key) && same((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]),
+		)
+	);
+}
+
 /**
  * `model` after the mixer reports `next`. Anything older than what is known is
  * dropped, since a command's answer and the socket race each other.
@@ -278,16 +293,6 @@ export function reduce(model: Model, next: State | Telemetry | Extract<Message, 
 		if ("destinations" in next) show.destinations = next.destinations;
 		if ("recording" in next) show.recording = next.recording;
 	}
-	const same = (a: unknown, b: unknown): boolean => {
-		if (Object.is(a, b)) return true;
-		if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
-		const ak = Object.keys(a as object),
-			bk = Object.keys(b as object);
-		return (
-			ak.length === bk.length &&
-			ak.every((key) => same((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]))
-		);
-	};
 	const updated: Model = {
 		...model,
 		conditions: same(model.conditions, conditions) ? model.conditions : conditions,
@@ -375,6 +380,20 @@ export function guestSources(show: Show, guest: string): { camera?: string; scre
 			([, source]) => source.kind === "broadcast" && `/${source.path}`.endsWith(`/${guest}/${kind}.hang`),
 		)?.[0];
 	return { camera: find("camera"), screen: find("screen") };
+}
+
+/** Whether `name` is publishing into the room, so joining under it would take their place. */
+export function inRoom(show: Show | undefined, name: string): boolean {
+	const guest = show?.guests[name];
+	return guest !== undefined && !guest.removed && (guest.camera || guest.screen);
+}
+
+/** What a guest shares that can go on air, which is nothing once they are removed. */
+export function sharing(show: Show, name: string): { camera?: string; screen?: string } {
+	const guest = show.guests[name];
+	if (!guest || guest.removed) return {};
+	const { camera, screen } = guestSources(show, name);
+	return { camera: guest.camera ? camera : undefined, screen: guest.screen ? screen : undefined };
 }
 
 /** Where a guest is on the way to air. */

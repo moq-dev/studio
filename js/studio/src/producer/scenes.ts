@@ -7,7 +7,7 @@
 
 import type { Effect, Getter } from "@moq/signals";
 import { h, icon, iconButton, keyed, popover } from "./dom.ts";
-import { number, select } from "./fields.ts";
+import { follow, number, select } from "./fields.ts";
 import { thumbnail } from "./preview.ts";
 import { type Direction, milliseconds, type Scene, type Transition, unique } from "./state.ts";
 import type { Studio } from "./studio.ts";
@@ -61,20 +61,25 @@ function card(effect: Effect, studio: Studio, scene: Getter<Scene>): HTMLElement
 		badge,
 	);
 	const name = h("input", { class: "card-name", "aria-label": "Scene name", spellcheck: "false" });
+	const entered = follow(
+		effect,
+		name,
+		(effect) => effect.get(scene).name,
+		(value) => {
+			if (name.value !== value) name.value = value;
+		},
+	);
 	effect.run((effect) => {
 		const value = effect.get(scene).name;
-		if (document.activeElement !== name) name.value = value;
 		take.setAttribute("aria-label", `Take ${value}`);
 		take.title = `Take ${value}`;
 	});
 	name.addEventListener("change", () => {
 		const next = name.value.trim();
-		const current = scene.peek().name;
-		if (!next || next === current) name.value = current;
-		else studio.act(`rename the scene to “${next}”`, mixer.patchScene(id, { name: next }));
-	});
-	name.addEventListener("blur", () => {
-		if (!name.value.trim()) name.value = scene.peek().name;
+		const renamed = next && next !== scene.peek().name;
+		entered(
+			renamed ? studio.attempt(`rename the scene to “${next}”`, mixer.patchScene(id, { name: next })) : undefined,
+		);
 	});
 	name.addEventListener("keydown", (event) => {
 		if (event.key === "Enter") name.blur();
@@ -95,7 +100,7 @@ function card(effect: Effect, studio: Studio, scene: Getter<Scene>): HTMLElement
 	};
 	const move = (by: number) => {
 		const at = mixer.show.peek()?.collection.scenes.findIndex((other) => other.id === id) ?? -1;
-		if (at + by >= 0) studio.act("move the scene", mixer.patchScene(id, { index: at + by }));
+		if (at >= 0 && at + by >= 0) studio.act("move the scene", mixer.patchScene(id, { index: at + by }));
 	};
 	entry("Rename", () => name.select());
 	entry("Duplicate", () => studio.act("duplicate the scene", studio.duplicateScene(id)));
@@ -149,7 +154,7 @@ function transition(effect: Effect, studio: Studio): HTMLElement {
 	const write = (kind: Transition["kind"], ms: number, direction: Direction) => {
 		const duration = `${Math.round(ms)}ms`;
 		const transition: Transition = kind === "fade" ? { kind, duration } : { kind, duration, direction };
-		studio.act("change the transition", mixer.patchShow({ transition }));
+		return studio.attempt("change the transition", mixer.patchShow({ transition }));
 	};
 	const heading = (transition: Transition) => (transition.kind === "fade" ? "left" : transition.direction);
 	const direction = select<Direction>(

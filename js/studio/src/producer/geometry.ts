@@ -21,7 +21,8 @@ export const MIN_SIDE = 16;
 
 export const UNCROPPED: Crop = { left: 0, top: 0, right: 0, bottom: 0 };
 
-const clamp = (value: number, low: number, high: number) => Math.min(Math.max(value, low), high);
+/** `value` between `low` and `high`. `low` wins when rounding leaves `high` a hair below it. */
+export const clamp = (value: number, low: number, high: number) => Math.max(Math.min(value, high), low);
 
 /** The largest rectangle shaped like `size`, centered in `box`. */
 export function fit(box: Rect, size: Size): Rect {
@@ -105,6 +106,12 @@ export function trim(rect: Rect, crop: Crop, handle: Handle, dx: number, dy: num
 		rect: { x: across.start, y: down.start, width: across.length, height: down.length },
 		crop: { left: across.before, right: across.after, top: down.before, bottom: down.after },
 	};
+}
+
+/** `crop` with `side` trimmed by `amount`, as far as leaves something of the picture in view. */
+export function cropSide(crop: Crop, side: keyof Crop, amount: number): Crop {
+	const opposite = { left: "right", right: "left", top: "bottom", bottom: "top" } as const;
+	return { ...crop, [side]: clamp(amount, 0, 0.99 - crop[opposite[side]]) };
 }
 
 /** `rect` once `crop` becomes `next`, with the picture staying where it is and as large. */

@@ -10,6 +10,7 @@ import { gesture, type ItemPatch } from "../api.ts";
 import { h, icon, iconButton, s, setIcon } from "./dom.ts";
 import { type Guides, HANDLES, type Handle, resize, round, snap, trim } from "./geometry.ts";
 import { watch } from "./player.ts";
+import { primary, track } from "./pointer.ts";
 import { Preview, pageVisible, paint } from "./preview.ts";
 import { editing, find, type Item, type Place, type Show } from "./state.ts";
 import type { Studio } from "./studio.ts";
@@ -115,7 +116,6 @@ export function stage(effect: Effect, studio: Studio): HTMLElement {
 		let moved = false;
 		overlay.setPointerCapture(pointerId);
 		const move = (event: PointerEvent) => {
-			if (event.pointerId !== pointerId) return;
 			const ratio = scale.peek();
 			const dx = (event.clientX - from.x) * ratio;
 			const dy = (event.clientY - from.y) * ratio;
@@ -138,19 +138,10 @@ export function stage(effect: Effect, studio: Studio): HTMLElement {
 				patch("move the layer", { rect: round(next) });
 			}
 		};
-		const end = (event: PointerEvent) => {
-			if (event.pointerId !== pointerId) return;
-			overlay.removeEventListener("pointermove", move);
-			overlay.removeEventListener("pointerup", end);
-			overlay.removeEventListener("pointercancel", end);
-			guides.set({});
-		};
-		overlay.addEventListener("pointermove", move);
-		overlay.addEventListener("pointerup", end);
-		overlay.addEventListener("pointercancel", end);
+		track(overlay, pointerId, move, () => guides.set({}));
 	};
 	overlay.addEventListener("pointerdown", (event) => {
-		if (!event.isPrimary) return;
+		if (!primary(event)) return;
 		leaveField();
 		selected.set(undefined);
 	});

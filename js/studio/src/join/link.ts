@@ -18,6 +18,20 @@ export interface Link {
 	generation: number;
 }
 
+/**
+ * A guest's name as the studio takes it, one literal path segment, as `Room::invite` in
+ * `rs/moq-studio/src/guests.rs` checks it. Throws on any other.
+ */
+export function guestName(text: string): string {
+	const name = text.trim();
+	if (!name) throw new Error("A guest needs a name.");
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: they are what it refuses.
+	if (/[\\/?#*\u0000-\u001f\u007f-\u009f]/.test(name) || name.startsWith(".")) {
+		throw new Error("A guest’s name cannot contain /, \\, ?, #, *, or control characters, or start with a dot.");
+	}
+	return name;
+}
+
 /** Parse a join link's fragment, without its `#`. Throws on a link the studio did not make. */
 export function parse(fragment: string): Link {
 	const params = new URLSearchParams(fragment);
@@ -37,9 +51,13 @@ export function parse(fragment: string): Link {
 	if (url.protocol !== "https:" && url.protocol !== "http:") {
 		throw new Error(`a browser cannot dial ${url.protocol}// relays`);
 	}
-	if (name.includes("/") || name.includes("\\") || name.trim() !== name) {
-		throw new Error(`this join link names an invalid guest: ${name}`);
+	let guest: string | undefined;
+	try {
+		guest = guestName(name);
+	} catch {
+		// Refused below, as a name the studio would not have signed.
 	}
+	if (guest !== name) throw new Error(`this join link names an invalid guest: ${name}`);
 
 	if (!/^(0|[1-9][0-9]*)$/.test(generation) || !Number.isSafeInteger(Number(generation))) {
 		throw new Error(`this join link names an invalid generation: ${generation}`);

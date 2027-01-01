@@ -5,9 +5,10 @@
  * @module
  */
 
-import { type Effect, type Getter, Signal } from "@moq/signals";
+import type { Effect, Getter } from "@moq/signals";
 import { h, type Icon, icon, iconButton, keyed, setIcon } from "./dom.ts";
 import { range } from "./fields.ts";
+import { type Drag, reorderable } from "./pointer.ts";
 import { audible, audio, decibels, editing, gain, hearing, type Item, type Place, type Source } from "./state.ts";
 import type { Studio } from "./studio.ts";
 
@@ -78,12 +79,13 @@ export function layers(effect: Effect, studio: Studio, add: HTMLButtonElement): 
 		["top", top],
 		["scene", scene],
 	] as const) {
+		const drag: Drag = {};
 		keyed(
 			effect,
 			list,
 			(effect) => entries(effect, which),
 			(entry) => entry.item.id,
-			(effect, entry) => layer(effect, studio, entry),
+			(effect, entry) => layer(effect, studio, entry, drag),
 		);
 	}
 	const strays = (effect: Effect): string[] => {
@@ -130,13 +132,12 @@ export function layers(effect: Effect, studio: Studio, add: HTMLButtonElement): 
 	);
 }
 
-/** The row being dragged to a new place in its list. */
-const dragging = new Signal<{ id: number; place: Place } | undefined>(undefined);
-
-function layer(effect: Effect, studio: Studio, entry: Getter<Entry>): HTMLElement {
+function layer(effect: Effect, studio: Studio, entry: Getter<Entry>, drag: Drag): HTMLElement {
 	const { mixer, selected } = studio;
-	const { place, item } = entry.peek();
-	const { id } = item;
+	const {
+		place,
+		item: { id },
+	} = entry.peek();
 	const patch = (what: string, patch: Parameters<typeof mixer.patchItem>[1]) =>
 		studio.act(what, mixer.patchItem(id, patch));
 
@@ -188,38 +189,17 @@ function layer(effect: Effect, studio: Studio, entry: Getter<Entry>): HTMLElemen
 		effect.cleanup(() => sound.replaceChildren());
 	});
 
-	root.addEventListener("dragstart", (event) => {
-		// A slider inside the row drags too.
-		if ((event.target as Element).closest("input")) return event.preventDefault();
-		dragging.set({ id, place });
-		event.dataTransfer?.setData("text/plain", item.source);
-	});
-	root.addEventListener("dragend", () => {
-		dragging.set(undefined);
-	});
-	root.addEventListener("dragover", (event) => {
-		const drag = dragging.peek();
-		if (!drag || drag.place !== place || drag.id === id) return;
-		event.preventDefault();
-		const { top, height } = root.getBoundingClientRect();
-		root.dataset.drop = event.clientY < top + height / 2 ? "above" : "below";
-	});
-	root.addEventListener("dragleave", () => delete root.dataset.drop);
-	root.addEventListener("drop", (event) => {
-		const drag = dragging.peek();
-		const side = root.dataset.drop;
-		delete root.dataset.drop;
-		if (!drag || !side) return;
-		event.preventDefault();
+	const drop = (moved: number, side: "above" | "below") => {
 		const show = mixer.show.peek();
 		const items = place === "top" ? show?.collection.top : show && editing(show)?.items;
-		const from = items?.findIndex((item) => item.id === drag.id) ?? -1;
+		const from = items?.findIndex((item) => item.id === moved) ?? -1;
 		if (from < 0) return;
 		// Above in the list is in front, one further along back to front.
 		const gap = entry.peek().index + (side === "above" ? 1 : 0);
 		const index = gap > from ? gap - 1 : gap;
-		if (index !== from) studio.act("reorder the layers", mixer.patchItem(drag.id, { index }));
-	});
+		if (index !== from) studio.act("reorder the layers", mixer.patchItem(moved, { index }));
+	};
+	reorderable(effect, root, drag, { id, label: () => entry.peek().item.source, drop });
 	return root;
 }
 

@@ -8,7 +8,7 @@
 import { type Effect, Signal } from "@moq/signals";
 import { h, type Icon, icon, iconButton, keyed, popover } from "./dom.ts";
 import { sourceIcon } from "./layers.ts";
-import { basename, editing, guestSources, type Place, placed, type Source } from "./state.ts";
+import { basename, editing, type Place, placed, type Source, sharing } from "./state.ts";
 import type { Studio } from "./studio.ts";
 
 interface Kind {
@@ -141,9 +141,9 @@ export function addMenu(effect: Effect, studio: Studio): { button: HTMLButtonEle
 	const guestRows = (effect: Effect): string[] => {
 		const show = effect.get(mixer.show);
 		if (!show) return [];
-		return Object.entries(show.guests).flatMap(([name, guest]) => {
-			const { camera, screen } = guestSources(show, name);
-			return [guest.camera && camera, guest.screen && screen].filter((source) => typeof source === "string");
+		return Object.keys(show.guests).flatMap((name) => {
+			const { camera, screen } = sharing(show, name);
+			return [camera, screen].filter((source) => source !== undefined);
 		});
 	};
 	const existing = h("div", { class: "source-list" });
