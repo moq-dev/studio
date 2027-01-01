@@ -61,6 +61,11 @@ async fn static_overlays_stay_cached_across_targets() {
 			// Scratch the blurs no longer need may go, but nothing is made anew.
 			let kept = studio.compositor.effects.rasters();
 			assert!(!kept.is_empty() && kept.iter().all(|raster| rasters.contains(raster)));
+			studio.compositor.cut(&studio.collection, None).unwrap();
+			for _ in 0..crate::effect::RASTER_IDLE_FRAMES {
+				studio.render(Instant::now());
+			}
+			assert!(studio.compositor.effects.rasters().is_empty(), "unused rasters retire");
 		}
 	})
 	.await;
@@ -383,3 +388,5 @@ async fn a_partial_redraw_matches_a_whole_one() {
 	})
 	.await;
 }
+
+mod model;

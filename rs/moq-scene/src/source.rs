@@ -1173,7 +1173,7 @@ impl Driver {
 		&self,
 		file: std::fs::File,
 		asset: crate::AssetPath,
-		mut cues: watch::Receiver<Cue>,
+		cues: watch::Receiver<Cue>,
 	) -> Result<(), Error> {
 		let clip = Clip::load(file, asset).await?;
 		// Without sound it has no strip to mix or meter.
@@ -1183,8 +1183,19 @@ impl Driver {
 				self.program.unroute(strip);
 			}
 		}
-		let mut writer = None;
 		let input = clip.input.clone();
+		self.play_passes(cues, clip, input).await
+	}
+
+	/// Schedule the passes of a clip. Decoding one pass yields its time
+	/// interval and the preloaded next pass, if any.
+	async fn play_passes<P: Playback>(
+		&self,
+		mut cues: watch::Receiver<Cue>,
+		clip: P::Clip,
+		input: P,
+	) -> Result<(), Error> {
+		let mut writer = None;
 		let mut prepared = Some(clip);
 		let shows = Shows::default();
 		// Show each picture handed over whose moment has come.
@@ -1217,12 +1228,9 @@ impl Driver {
 						writer = Some(Writer::new(&self.context.audio, strip)?);
 					}
 					let play = async {
-						let clip = match prepared.take() {
-							Some(clip) => clip,
-							None => input.replay().await?,
-						};
-						let (begin, end, following) =
-							self.play_clip(clip, writer.as_mut(), &shows, next, cue.play).await?;
+						let (begin, end, following) = input
+							.decode(self, prepared.take(), writer.as_mut(), &shows, next, cue.play)
+							.await?;
 						// A loop's next play hands its first over now, its
 						// lead ahead, as this one did. One that lasts no time,
 						// such as a single picture, would loop forever at one
@@ -1469,6 +1477,39 @@ impl Driver {
 		options.output.sample_rate = Some(bus.sample_rate);
 		options.output.layout = Some(bus.layout);
 		options
+	}
+}
+
+/// Decode one pass and optionally preload its successor.
+trait Playback {
+	type Clip;
+	async fn decode(
+		&self,
+		driver: &Driver,
+		prepared: Option<Self::Clip>,
+		writer: Option<&mut Writer>,
+		shows: &Shows,
+		next: Option<Instant>,
+		play: u64,
+	) -> Result<(Instant, Instant, Option<Self::Clip>), Error>;
+}
+
+impl Playback for crate::media::Input {
+	type Clip = Clip;
+	async fn decode(
+		&self,
+		driver: &Driver,
+		prepared: Option<Self::Clip>,
+		writer: Option<&mut Writer>,
+		shows: &Shows,
+		next: Option<Instant>,
+		play: u64,
+	) -> Result<(Instant, Instant, Option<Self::Clip>), Error> {
+		let clip = match prepared {
+			Some(clip) => clip,
+			None => self.replay().await?,
+		};
+		driver.play_clip(clip, writer, shows, next, play).await
 	}
 }
 
@@ -3213,3 +3254,6 @@ mod media_tests {
 		.await;
 	}
 }
+
+#[cfg(test)]
+mod model;

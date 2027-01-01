@@ -127,3 +127,85 @@ fn picks_lag_and_shutdown() {
 		.check()
 		.unwrap();
 }
+
+// Keep the driver running after the Pick drops. A pending switch still
+// owns its reader, and a reader with no pick has nothing left to wait for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+	Program,
+	Minus,
+	Tick,
+	Drop,
+}
+
+struct Switch;
+impl klaw::History for Switch {
+	type Event = Action;
+	type Observation = ();
+	fn events(&self, h: &[Action], _: &(), out: &mut Vec<Action>) {
+		if !h.contains(&Action::Drop) {
+			out.extend([Action::Program, Action::Minus, Action::Drop]);
+		}
+		out.push(Action::Tick);
+	}
+	fn replay(&self, h: &[Action], cx: &mut klaw::ReplayCx) -> Result<(), klaw::Disabled> {
+		let mut config = Config::default();
+		config.sample_rate = 1000;
+		let (bus, mut driver) = Bus::new(config).unwrap();
+		let guest = moq_audio::bus::Strip::default();
+		let program = bus.mix();
+		program.route(&guest);
+		let mut input = moq_audio::encode::Input::new(1000, moq_audio::Layout::Stereo);
+		input.format = moq_audio::Format::F32;
+		let mut mic = bus.positioned(input, guest.clone(), Duration::ZERO).unwrap();
+		let mut pick = Some(Pick::default());
+		let mut reader = pick.as_ref().unwrap().follow();
+		let poll = |reader: &mut Follow| reader.poll_read(&kio::Waiter::noop());
+		let mut sample = None;
+		let mut position = 0;
+		cx.require(poll(&mut reader).is_pending(), "wait for first pick");
+		for event in h {
+			match event {
+				Action::Program => {
+					pick.as_ref().unwrap().set(program.clone());
+					sample = Some(0.5);
+				}
+				Action::Minus => {
+					pick.as_ref().unwrap().set(program.minus([&guest]));
+					sample = Some(0.);
+				}
+				Action::Drop => drop(pick.take()),
+				Action::Tick => {
+					mic.write(position, &[0.5f32.to_le_bytes(); 2].concat()).unwrap();
+					driver.advance(1);
+					if let Some(value) = sample {
+						cx.require(
+							matches!(poll(&mut reader), Poll::Ready(Some(b))
+								if b.position == position && b.data.as_ref() == [value, value]),
+							"exact program or minus samples",
+						);
+					}
+					position += 1;
+				}
+			}
+			if sample.is_none() && pick.is_none() {
+				cx.require(
+					matches!(poll(&mut reader), Poll::Ready(None)),
+					"closed before first pick",
+				);
+			} else {
+				cx.require(poll(&mut reader).is_pending(), "pending until bus advance");
+			}
+		}
+		drop(driver);
+		drop(pick);
+		cx.require(matches!(poll(&mut reader), Poll::Ready(None)), "shutdown drains");
+		Ok(())
+	}
+}
+
+#[test]
+fn pending_mix_minus() {
+	// Pre-pick tick, pick and advance, switch, drop while pending, advance.
+	klaw::history(Switch).up_to(6).audit().check().unwrap();
+}

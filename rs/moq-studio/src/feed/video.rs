@@ -105,3 +105,6 @@ async fn forward(input: track::Consumer, request: track::Request) -> anyhow::Res
 		_ = async { while let Ok(true) = demand.wanted_changed().await {} } => Ok(()),
 	}
 }
+
+#[cfg(test)]
+mod test;

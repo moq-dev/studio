@@ -30,3 +30,6 @@ pub fn segment(stem: &str, number: u32) -> String {
 		format!("{stem}-{number}.mp4")
 	}
 }
+
+#[cfg(test)]
+mod test;

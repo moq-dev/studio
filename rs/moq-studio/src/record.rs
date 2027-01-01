@@ -862,3 +862,6 @@ pub(crate) mod tests {
 		assert!(!replaced(&std::collections::BTreeMap::new(), &audio(None, None)));
 	}
 }
+
+#[cfg(test)]
+mod model;

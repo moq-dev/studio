@@ -238,3 +238,74 @@ proptest! {
 		}
 	}
 }
+
+// Every step edits the same caption in two layers and optionally moves a
+// guest. Adjacent matching gestures must undo to the start of the run,
+// including after the guest is stripped from both sides of the cursor.
+proptest! {
+	#![proptest_config(ProptestConfig::with_cases(48))]
+	#[test]
+	fn gesture_projection(steps in prop::collection::vec((prop::option::of(0u64..3),any::<bool>(), 0u8..5),2..14), cursor in any::<usize>()) {
+		let mut setup = Collection::new().draft("setup");
+		setup.set_source("guest", Some(camera(true))).unwrap();
+		setup
+			.set_source("caption", Some(Source::Text(Text::new("title").unwrap())))
+			.unwrap();
+		setup
+			.set_source("scene", Some(Source::Scene { scene: "Scene".into() }))
+			.unwrap();
+		for (index, name) in ["caption", "guest", "scene"].into_iter().enumerate() {
+			setup
+				.insert_item(&Layer::top(), index, Item::new(name, Rect::default()))
+				.unwrap();
+		}
+		setup
+			.insert_item(&Layer::scene("Scene"), 0, Item::new("caption", Rect::default()))
+			.unwrap();
+		let (mut show, _) = setup.into_parts().unwrap();
+		let mut history = History::new();
+		let mut previous = None;
+		let heard = BTreeSet::new();
+		let mut states = vec![snapshot(&show, &heard)];
+		for (i, (gesture, move_guest, scene)) in steps.into_iter().enumerate() {
+			let mut draft = show.draft("title");
+			draft
+				.set_text("caption", Text::new("x".repeat(i + 1)).unwrap())
+				.unwrap();
+			let structural = scene < 2 && show.sources().contains_key("scene");
+			if structural {
+				match scene {
+					0 => draft.rename_scene(0, format!("scene {i}")).unwrap(),
+					1 => draft.remove_scene(0).unwrap(),
+					_ => {}
+				}
+			}
+			if move_guest {
+				let mut guest = show.top()[1].clone();
+				guest.rect.x += 1.;
+				draft.set_item(&Layer::top(), 1, guest).unwrap();
+			}
+			let (next, edit) = draft.into_parts().unwrap();
+			history.record(edit, gesture);
+			// Structural edits always occupy their own undo step.
+			let mergeable = gesture.filter(|_| !structural);
+			if mergeable.is_some() && mergeable == previous {
+				states.pop();
+			}
+			states.push(snapshot(&next, &heard));
+			prop_assert_eq!(history.position() + 1, states.len());
+			previous = mergeable;
+			show = next;
+		}
+		let cursor = cursor % states.len();
+		history.seek(&mut show, cursor).unwrap();
+		let mut filtered = history.without_placements(&show, excluded).unwrap();
+		let mut clean = strip(&show, &heard).show;
+		for i in (0..states.len()).rev().chain(0..states.len()) {
+			history.seek(&mut show, i).unwrap();
+			filtered.seek(&mut clean, i).unwrap();
+			prop_assert_eq!(snapshot(&show, &heard), states[i].clone());
+			prop_assert_eq!(snapshot(&clean, &heard), strip(&states[i].show, &heard));
+		}
+	}
+}

@@ -756,7 +756,7 @@ struct Raster {
 /// Keep an unused raster for half a second at the compositor's 60 Hz default.
 /// This also covers the five clean ticks between a 24 fps source and a 120 Hz
 /// compositor, with room for scheduling jitter.
-const RASTER_IDLE_FRAMES: u8 = 30;
+pub(crate) const RASTER_IDLE_FRAMES: u8 = 30;
 
 /// The side of the pooled texture that holds `texels`: up to an eighth of the
 /// next power of two longer, 16 to 256 texels, so rasters of nearly the same
@@ -800,6 +800,8 @@ pub(crate) struct Effects {
 	/// benchmarks.
 	#[cfg(test)]
 	pub(crate) ran: (usize, usize),
+	#[cfg(test)]
+	pub(crate) written: Vec<wgpu::Texture>,
 	submissions: Option<SubmissionCounter>,
 }
 
@@ -924,6 +926,8 @@ impl Effects {
 			pool: Vec::new(),
 			#[cfg(test)]
 			ran: (0, 0),
+			#[cfg(test)]
+			written: Vec::new(),
 			submissions,
 		}
 	}
@@ -1009,6 +1013,7 @@ impl Effects {
 		#[cfg(test)]
 		{
 			self.ran = (commands.len(), 0);
+			self.written = commands.iter().map(|pass| pass.view.texture().clone()).collect();
 		}
 		// Keep unused scratch textures through ordinary source cadence gaps.
 		self.pool.retain_mut(|raster| {
@@ -1255,12 +1260,14 @@ impl Effects {
 		};
 		let (width, x0, x1) = axis(area.x0, area.x1, size.0, frame.canvas.width());
 		let (height, y0, y1) = axis(area.y0, area.y1, size.1, frame.canvas.height());
-		let most = |side: u32| f64::from((side * 2).min(self.limit));
-		let scale = 1f64.min(most(size.0) / width).min(most(size.1) / height);
-		let texels = |length: f64| ((length * scale).ceil() as u32).max(1);
+		let most = |side: u32| (side * 2).min(self.limit);
+		let (w, h) = (most(size.0), most(size.1));
+		let scale = 1f64.min(f64::from(w) / width).min(f64::from(h) / height);
+		// Multiplication can round a capped length just past the integer limit.
+		let texels = |length: f64, cap| ((length * scale).ceil() as u32).clamp(1, cap);
 		Some(Region {
 			area: Area { x0, y0, x1, y1 },
-			size: (texels(width), texels(height)),
+			size: (texels(width, w), texels(height, h)),
 		})
 	}
 

@@ -42,6 +42,7 @@ struct Bench {
 	effects: Effects,
 	/// The outline every layer is cut to.
 	shape: Shape,
+	crop: Crop,
 }
 
 impl Bench {
@@ -52,6 +53,7 @@ impl Bench {
 			device,
 			effects,
 			shape: Shape::default(),
+			crop: Crop::default(),
 		}
 	}
 
@@ -83,11 +85,14 @@ impl Bench {
 				let item = Item {
 					picture: &source,
 					rect: *rect,
-					crop: Crop::default(),
+					crop: self.crop,
 					filters: filters.iter().collect(),
 					shape: self.shape,
 				};
 				if let Some(prepared) = self.effects.prepare(&mut frame, item) {
+					for area in [prepared.item, prepared.bounds] {
+						assert!([area.x0, area.y0, area.x1, area.y1].into_iter().all(f64::is_finite));
+					}
 					let shadow = prepared.shadow.as_ref().map(|shadow| &shadow.shape);
 					for input in shadow.into_iter().chain([&prepared.input]) {
 						let area = input.area;
@@ -101,11 +106,33 @@ impl Bench {
 		for pass in frame.done.iter().chain(&frame.rasters).chain(&frame.target) {
 			for draw in &pass.draws {
 				let uniform = &draw.uniform;
-				for values in [uniform.rect, uniform.input, uniform.valid, uniform.item, uniform.blur] {
+				for values in [
+					uniform.rect,
+					uniform.input,
+					uniform.valid,
+					uniform.item,
+					uniform.blur,
+					uniform.color,
+				] {
 					assert!(values.into_iter().all(f32::is_finite), "{uniform:?}");
 				}
+				assert!(
+					uniform
+						.conversion
+						.iter()
+						.chain(uniform.taps.as_flattened())
+						.all(|x| x.is_finite())
+				);
 				for op in &draw.ops {
-					assert!(op.matrix.as_flattened().iter().all(|value| value.is_finite()), "{op:?}");
+					assert!(
+						op.matrix
+							.as_flattened()
+							.iter()
+							.chain(&op.params)
+							.chain(&op.offset)
+							.all(|value| value.is_finite()),
+						"{op:?}"
+					);
 				}
 			}
 		}
@@ -457,4 +484,73 @@ fn a_kernel_weighs_each_texel_as_the_gaussian_does() {
 			);
 		}
 	}
+}
+
+mod property {
+	use super::*;
+	use proptest::prelude::*;
+
+	fn distance() -> impl Strategy<Value = f32> {
+		prop_oneof![5 => 0.0f32..4096., 1 => any::<f32>().prop_map(f32::abs)]
+	}
+
+	fn filter() -> impl Strategy<Value = Filter> {
+		let unit = 0f32..=1.;
+		prop_oneof![
+			3 => distance().prop_map(blur),
+			3 => (any::<f32>(), any::<f32>(), distance()).prop_map(|(x, y, r)| Filter::drop_shadow(x, y, r, INK).unwrap()),
+			1 => unit.clone().prop_map(opacity),
+			1 => distance().prop_map(|v| Filter::brightness(v).unwrap()),
+			1 => distance().prop_map(|v| Filter::contrast(v).unwrap()),
+			1 => distance().prop_map(|v| Filter::saturate(v).unwrap()),
+			1 => any::<f32>().prop_map(|v| Filter::hue_rotate(v).unwrap()),
+			1 => unit.clone().prop_map(|v| Filter::grayscale(v).unwrap()),
+			1 => unit.clone().prop_map(|v| Filter::sepia(v).unwrap()),
+			1 => unit.clone().prop_map(|v| Filter::invert(v).unwrap()),
+			1 => (unit.clone(), unit.clone(), unit).prop_map(|(s,m,p)| Filter::chroma_key(INK,s,m,p).unwrap()),
+		]
+	}
+
+	#[test]
+	fn bounded_passes() {
+		let bench = std::cell::RefCell::new(Bench::new());
+		proptest!(ProptestConfig::with_cases(128), |(
+			w in 1u32..=4096, h in 1u32..=4096,
+			size in (1u32..=2048, 1u32..=2048), headroom in 0u32..=2048,
+			x in -2048f32..2048., y in -2048f32..2048., width in distance(), height in distance(),
+			crop in prop::array::uniform4(0f32..0.499),
+			corners in prop::array::uniform4(0f32..=0.5), border in distance(),
+			filters in prop::collection::vec(filter(), 0..=6)
+		)| {
+			let mut bench = bench.borrow_mut();
+			bench.effects.limit = size.0.max(size.1) + headroom;
+			bench.shape = Shape::new(corners, border, INK).unwrap();
+			let [l, t, r, b] = crop;
+			bench.crop = Crop::new(l, t, r, b).unwrap();
+			let canvas = Canvas::new(w * 2, h * 2, 30).unwrap();
+			let layer = Rect::new(x, y, width, height).unwrap();
+			let drawn = bench.render(&[(canvas, size, vec![(layer, filters)])]);
+			for ((w, h), _) in drawn {
+				for (n, side) in [(w, size.0), (h, size.1)] {
+					prop_assert!((1..=(side * 2).min(bench.effects.limit)).contains(&n));
+				}
+			}
+		});
+	}
+}
+
+#[test]
+fn rounding_cannot_grow_a_capped_raster() {
+	let mut bench = Bench::new();
+	let mut frame = bench.effects.frame();
+	frame.target(
+		&bench.picture((3, 3)),
+		Canvas::new(6, 6, 30).unwrap(),
+		wgpu::Color::BLACK,
+	);
+	// 187 * (6 / 187) rounds to 6.000000000000001.
+	let area = Area::of(rect(0., 0., 374., 6.));
+	assert_eq!(bench.effects.region(&frame, &area).unwrap().size, (6, 1));
+	bench.effects.limit = 5;
+	assert_eq!(bench.effects.region(&frame, &area).unwrap().size, (5, 1));
 }

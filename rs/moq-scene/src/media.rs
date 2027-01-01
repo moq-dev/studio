@@ -936,3 +936,6 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 pub(crate) mod test;
+
+#[cfg(test)]
+mod property;

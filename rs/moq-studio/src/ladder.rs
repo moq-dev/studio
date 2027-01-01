@@ -264,3 +264,30 @@ mod tests {
 		assert!(gate.wanted());
 	}
 }
+
+#[cfg(test)]
+mod property {
+	use super::*;
+	use proptest::prelude::*;
+
+	proptest! {
+		#[test]
+		fn encodable_ladder(w in 1u32..=16384, h in 1u32..=16384, fps in 1u32..=240) {
+			let canvas = moq_video::Size::new(w, h);
+			let rate = moq_video::FrameRate::new(fps, 1).unwrap();
+			let levels = sizes(canvas);
+			prop_assert_eq!(levels.len(), 1 + usize::from(w.min(h) >= 2 * MIN_SIDE));
+			let mut total = 0;
+			for (level, size) in levels.iter().enumerate() {
+				for (input, output) in [(w, size.width), (h, size.height)] {
+					prop_assert!(output >= 2 && output.is_multiple_of(2));
+					prop_assert!(output.abs_diff(input >> level) <= 1);
+				}
+				total += moq_video::encode::Config::new(size.width, size.height, rate)
+					.resolved_bitrate()
+					.as_bps();
+			}
+			prop_assert_eq!(target(canvas, rate).as_bps(), total);
+		}
+	}
+}

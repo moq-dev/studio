@@ -299,3 +299,6 @@ impl Mutation {
 		Ok((draft, gesture))
 	}
 }
+
+#[cfg(test)]
+mod test;

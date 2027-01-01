@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use rand::RngExt as _;
+use proptest::prelude::*;
 
 use super::*;
 
@@ -72,21 +72,40 @@ fn settings_no_encoder_takes_are_refused() {
 	}
 }
 
-/// Whatever order destinations come and go in, one encoder is open for each
-/// distinct setting in use, and none for any other. A list of who takes what
-/// says which those are.
-#[test]
-fn one_encoder_for_each_setting_in_use() {
-	let mut rng = rand::rng();
-	for _ in 0..50 {
+proptest! {
+	#![proptest_config(ProptestConfig {
+		rng_seed: proptest::test_runner::RngSeed::Fixed(0x5a17),
+		..ProptestConfig::with_cases(64)
+	})]
+
+	#[test]
+	fn geometry(w in 1..=u32::MAX/2, h in 1..=u32::MAX/2, lines in 72u32..=1080, fps in 1u32..=240) {
+		let canvas = Canvas::new(w * 2, h * 2, fps).unwrap();
+		let encode = Encode {
+			lines: lines * 2,
+			..Default::default()
+		};
+		let size = encode.size(canvas);
+		let long = (f64::from(lines) * f64::from(w.max(h)) / f64::from(w.min(h))).round() * 2.;
+		let short = encode.lines;
+		let (width, height) = if w < h {
+			(short, long as u32)
+		} else {
+			(long as u32, short)
+		};
+		prop_assert_eq!((size.width, size.height), (width, height));
+		prop_assert_eq!(encode.at(fps).framerate, encode.framerate.min(fps));
+	}
+
+	#[test]
+	fn one_encoder_for_each_setting_in_use(ops in prop::collection::vec((any::<bool>(),0u8..6,any::<usize>()),1..=400)) {
 		let mut sharing = Sharing::<u8, u32>::default();
 		let mut destinations: Vec<u8> = Vec::new();
 		// Which encoder each setting has, and how many were ever opened.
 		let mut open: BTreeMap<u8, u32> = BTreeMap::new();
 		let mut opened = 0;
-		for _ in 0..400 {
-			if destinations.is_empty() || rng.random_bool(0.55) {
-				let key = rng.random_range(0..6);
+		for (join, key, index) in ops {
+			if destinations.is_empty() || join {
 				match sharing.join(&key).copied() {
 					Some(encoder) => assert_eq!(open.get(&key), Some(&encoder)),
 					None => {
@@ -98,7 +117,7 @@ fn one_encoder_for_each_setting_in_use() {
 				}
 				destinations.push(key);
 			} else {
-				let key = destinations.swap_remove(rng.random_range(0..destinations.len()));
+				let key = destinations.swap_remove(index % destinations.len());
 				match sharing.leave(&key) {
 					Some(encoder) => {
 						assert_eq!(open.remove(&key), Some(encoder));

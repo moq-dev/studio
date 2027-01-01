@@ -377,3 +377,6 @@ fn over(top: Rgba, ink: f32, bottom: Rgba, fill: f32) -> [u8; 4] {
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod property;

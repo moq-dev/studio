@@ -2459,6 +2459,7 @@ dependencies = [
  "icu_normalizer",
  "image",
  "kio",
+ "klaw",
  "moq-audio",
  "moq-mux",
  "moq-net",

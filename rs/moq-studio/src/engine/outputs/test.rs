@@ -131,23 +131,7 @@ async fn aac_failure_is_reported_and_retried_while_another_destination_sends() {
 	let saved: Vec<_> = store.settings().cloned().collect();
 	let [opus_id, aac_id] = [&saved[0].id, &saved[1].id];
 
-	let mut launch = Launch::new(Gpu::noop(), Collection::new());
-	launch.destinations = Some(path);
-	let show = Arc::new(initial_show(Collection::new()));
-	let ops = Arc::new(initial_ops());
-	let mut program = Program::new(
-		launch,
-		super::program::Publishers {
-			show: watch::Sender::new(show.clone()),
-			ops: watch::Sender::new(ops.clone()),
-			telemetry: watch::Sender::new(Arc::new(initial_telemetry(show, ops))),
-		},
-		watch::Sender::new(false),
-		Arc::new(AtomicBool::new(false)),
-		tokio::runtime::Handle::current(),
-		Default::default(),
-	)
-	.unwrap();
+	let mut program = program(path);
 	let mut pts = program.handles.audio.pts.clone();
 
 	// Hold the shared video encode with one that never lists a track. No hardware
@@ -252,3 +236,25 @@ async fn aac_failure_is_reported_and_retried_while_another_destination_sends() {
 	let live = program.handles.outputs.live.as_mut().unwrap();
 	assert!(replaced(live, aac_id) && !replaced(live, opus_id));
 }
+
+fn program(path: PathBuf) -> Program {
+	let mut launch = Launch::new(Gpu::noop(), Collection::new());
+	launch.destinations = Some(path);
+	let show = Arc::new(initial_show(Collection::new()));
+	let ops = Arc::new(initial_ops());
+	Program::new(
+		launch,
+		super::program::Publishers {
+			show: watch::Sender::new(show.clone()),
+			ops: watch::Sender::new(ops.clone()),
+			telemetry: watch::Sender::new(Arc::new(initial_telemetry(show, ops))),
+		},
+		watch::Sender::new(false),
+		Arc::new(AtomicBool::new(false)),
+		tokio::runtime::Handle::current(),
+		Default::default(),
+	)
+	.unwrap()
+}
+
+mod model;
