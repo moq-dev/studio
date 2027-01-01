@@ -2462,7 +2462,7 @@ mod tests {
 		std::os::unix::fs::symlink(&real, root.path().join("alias")).unwrap();
 		let path = root.path().join("alias").join("one").join("two");
 		let resolved = canonicalize_missing(&path);
-		assert_eq!(resolved, real.join("one").join("two"));
+		assert_eq!(resolved, real.canonicalize().unwrap().join("one").join("two"));
 	}
 
 	#[cfg(unix)]
