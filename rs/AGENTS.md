@@ -1,7 +1,5 @@
 # Rust (`rs/`)
 
-- Keep link-time system libraries out of default builds (runtime `dlopen` for
-  Vulkan/NVENC/libva is fine).
 - Use `Gpu::noop()` for non-pixel tests; thread `kio::clock::Manual` into
   spawned OS threads as well as async tasks.
 - Media/GPU tests must assert real non-blank video and expected audio (never

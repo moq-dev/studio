@@ -5,6 +5,11 @@
 //! documented in the same change, and links in that documentation must remain
 //! usable from a checkout.
 
+#[path = "support/commands.rs"]
+mod commands;
+#[path = "support/timers.rs"]
+mod timers;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -126,16 +131,8 @@ fn typescript_websocket_commands_are_server_commands() {
 		.filter(|command| *command != "_")
 		.collect::<BTreeSet<_>>();
 	let typescript = read("js/studio/src/api.ts");
-	let client_commands = typescript
-		.lines()
-		.filter_map(|line| line.split_once("op: \"").map(|(_, command)| command))
-		.filter_map(|command| command.split_once('"').map(|(command, _)| command))
-		.collect::<BTreeSet<_>>();
-	assert!(
-		!client_commands.is_empty(),
-		"the TypeScript client has no WebSocket commands"
-	);
-	for command in client_commands {
+	let client = commands::client(&typescript);
+	for &command in &client {
 		assert!(
 			rust_commands.contains(command),
 			"TypeScript sends unknown WebSocket command {command:?}"
@@ -143,6 +140,17 @@ fn typescript_websocket_commands_are_server_commands() {
 	}
 
 	let fake = read("js/studio/src/producer/fake.ts");
+	let (_, rpc) = fake.split_once("switch (op)").expect("fake RPC switch");
+	let (cases, _) = rpc.split_once("default:").expect("fake RPC default");
+	for case in cases.split("case ").skip(1) {
+		let (command, _) = case
+			.trim_start()
+			.strip_prefix('"')
+			.expect("fake op literal")
+			.split_once("\":")
+			.expect("closed fake op literal");
+		assert!(client.contains(command), "fake-only WebSocket command {command:?}");
+	}
 	for path in ["path: \"clip.mp4\"", "path: \"logo.png\""] {
 		assert!(fake.contains(path), "the fake fixture is missing {path}");
 	}
@@ -274,11 +282,12 @@ fn collect_rust(directory: &Path, files: &mut Vec<PathBuf>) {
 		.collect::<Vec<_>>();
 	entries.sort();
 	for path in entries {
+		if matches!(path.file_stem().and_then(|name| name.to_str()), Some("test" | "tests")) {
+			continue;
+		}
 		if path.is_dir() {
 			collect_rust(&path, files);
-		} else if path.extension().is_some_and(|extension| extension == "rs")
-			&& !path.file_name().is_some_and(|name| name == "test.rs")
-		{
+		} else if path.extension().is_some_and(|extension| extension == "rs") {
 			files.push(path);
 		}
 	}

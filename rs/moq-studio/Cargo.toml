@@ -69,6 +69,8 @@ wgpu = { workspace = true }
 swole = { workspace = true, optional = true }
 
 [dev-dependencies]
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = "1"
 swole = { workspace = true }
 klaw = { workspace = true }
 moq-rtmp = { workspace = true }

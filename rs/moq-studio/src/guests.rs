@@ -912,7 +912,7 @@ pub struct Joining {
 }
 
 impl Joining {
-	#[cfg(test)]
+	#[cfg(all(test, feature = "openh264"))]
 	pub(crate) fn with_renewal_period(mut self, period: Duration) -> Self {
 		self.renewal.timer = Renewal::interval(period);
 		self

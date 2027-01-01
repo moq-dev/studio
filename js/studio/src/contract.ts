@@ -205,23 +205,5 @@ for (const ws of [false, true]) {
 		mixer.close();
 	}
 }
-assert.deepEqual(
-	commands,
-	new Set([
-		"create_scene",
-		"patch_scene",
-		"duplicate_scene",
-		"delete_scene",
-		"put_source",
-		"delete_source",
-		"add_item",
-		"delete_item",
-		"patch_item",
-		"patch_show",
-		"patch_audio",
-		"undo",
-		"redo",
-	]),
-);
 if (!wire) throw new Error("the real mixer did not produce a wire sample");
-process.stdout.write(JSON.stringify(wire));
+process.stdout.write(JSON.stringify({ ...wire, commands: [...commands] }));

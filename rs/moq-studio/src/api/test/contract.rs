@@ -1,4 +1,7 @@
 //! Run the production TypeScript client against the real router without a display.
+#[path = "../../../tests/support/commands.rs"]
+mod commands;
+
 use super::*;
 use crate::guests::{Joining, tests::Relay};
 
@@ -36,11 +39,24 @@ async fn producer_wire_contract() {
 	engine.shutdown().await.unwrap();
 	assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 
-	// Scene files regenerate runtime IDs. Strip only those IDs before asking
-	// the scene graph to check references, paths and nested values.
 	let mut fixture: Value = serde_json::from_slice(&output.stdout).unwrap();
+	let sent: std::collections::BTreeSet<_> = fixture["commands"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.map(|op| op.as_str().unwrap())
+		.collect();
+	let client = std::fs::read_to_string("../../js/studio/src/api.ts").unwrap();
+	assert_eq!(
+		commands::client(&client),
+		sent,
+		"WebSocket coverage against the real mixer"
+	);
 	assert_eq!(fixture["preview"]["url"], "/api/v1/moq");
 	assert_eq!(fixture["invite"]["name"], "Contract");
+
+	// Scene files regenerate runtime IDs. Strip only those IDs before asking
+	// the scene graph to check references, paths and nested values.
 	let collection = &mut fixture["fake"];
 	for scene in collection["scenes"].as_array_mut().unwrap() {
 		remove_id(scene);

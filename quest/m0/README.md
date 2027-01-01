@@ -253,7 +253,7 @@ Refined 2026-12-31 with the maintainer (`AGENTS.md` / context audit `/quest-plan
   `AGENTS.md` / `rs/AGENTS.md` / `js/studio/AGENTS.md`; leaving
   `AGENTS.md`/`REVIEW.md` unchanged; dropping `"and bump the flake input"`).
 - **Separate mechanical guard and `swole` flake quests:** ✅ plan
-  [mechanical-context-and-contract-guards](/quest/m0/mechanical-context-and-contract-guards.md)
+  [the CI guards](https://github.com/moq-dev/studio/pull/658)
   (feature-matrix `--tests`, crate-boundary/no-system-lib default guard,
   production `#[cfg(test)]` timer ban, and dynamic `contract.ts` WS-command
   completeness) and

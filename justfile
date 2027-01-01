@@ -30,6 +30,7 @@ _check-deny:
 
 _check-tooling:
     sh/check-moq-pin.sh
+    sh/check-dependencies.sh
     sh/check-ignore-recipes.sh
     quest check
     actionlint
@@ -66,6 +67,10 @@ _check-features:
     # The compositor alone, so nothing the studio turns on can hide a feature
     # it needs.
     cargo check --locked -p moq-scene
+    # Check test gates separately so dev-dependencies stay out of the builds above.
+    cargo check --locked -p moq-studio --no-default-features --tests
+    cargo check --locked -p moq-studio --tests
+    cargo check --locked -p moq-scene --tests
 
 # Run the tests.
 [positional-arguments]

@@ -62,7 +62,8 @@ paths = [
     ".github/workflows/",
     "deny.toml",
     "js/studio/README.md",
-    "rs/moq-egress/",
+    "js/studio/src/api.ts",
+    "js/studio/src/producer/fake.ts",
     ".config/nextest.toml",
     "AGENTS.md",
     "Cargo.lock",
@@ -74,8 +75,7 @@ paths = [
     "clippy.toml",
     "doc/",
     "moq",
-    "rs/moq-scene/",
-    "rs/moq-studio/",
+    "rs/",
     "rust-toolchain.toml",
 ]
 run = "just _test-docs"

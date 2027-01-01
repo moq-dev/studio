@@ -265,7 +265,6 @@ export class Fake {
 				return { method: "POST", path: `scenes/${params.id}/duplicate`, body: params };
 			case "undo":
 			case "redo":
-			case "panic":
 				return { method: "POST", path: op };
 			default:
 				throw new Error(`unknown fake RPC operation ${op}`);
