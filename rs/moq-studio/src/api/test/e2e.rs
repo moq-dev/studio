@@ -77,7 +77,7 @@ async fn check_output(
 	kio::clock::timeout(TIMEOUT, async {
 		tokio::join!(
 			check_screens_settle(&mut video, frames),
-			room::check_mix_settles(&mut audio, [true, true, false], windows),
+			room::check_mix_settles(name, &mut audio, [true, true, false], windows),
 		)
 	})
 	.await
@@ -226,8 +226,8 @@ async fn headless_show_end_to_end() {
 	let mut on_air = room::audio(&program, 128_000).await;
 	let at = engine.snapshot().audio_pts.unwrap().as_micros().unwrap();
 	tokio::join!(
-		room::check_mix(&mut alice_mix, at, [false, true, false]),
-		room::check_mix(&mut on_air, at, [true, true, false]),
+		room::check_mix("alice_mix", &mut alice_mix, at, [false, true, false]),
+		room::check_mix("on_air", &mut on_air, at, [true, true, false]),
 	);
 
 	let relay_viewer = moq_tokio::origin::spawn();
@@ -267,10 +267,10 @@ async fn headless_show_end_to_end() {
 	check_output("recording", recording, None, None).await;
 	outputs::assert_span(&path, Duration::from_millis(500));
 
-	alice_tone.abort();
-	bob_tone.abort();
-	alice_video.abort();
-	bob_video.abort();
+	alice_tone.stop().await;
+	bob_tone.stop().await;
+	alice_video.stop().await;
+	bob_video.stop().await;
 }
 
 #[test]

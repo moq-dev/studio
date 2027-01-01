@@ -13,7 +13,39 @@ pub(super) const HZ: [f32; 3] = [400., 700., 1100.];
 const LEVEL: f32 = 0.2;
 const RATE: usize = 48_000;
 
-pub(super) fn tone(origin: &origin::Producer, path: &str, hz: f32) -> tokio::task::JoinHandle<()> {
+// Real guests capture independently of the studio. A delayed input can have
+// several ticks ready together, so neither its timer nor its synchronous codec
+// work should share an I/O worker with the mixer or another guest.
+pub(super) struct Publisher {
+	stop: tokio::sync::oneshot::Sender<()>,
+	task: tokio::task::JoinHandle<()>,
+}
+
+impl Publisher {
+	fn start(publish: impl Future<Output = ()> + Send + 'static) -> Self {
+		let (stop, stopped) = tokio::sync::oneshot::channel();
+		let task = tokio::task::spawn_blocking(move || {
+			let runtime = tokio::runtime::Builder::new_current_thread()
+				.enable_all()
+				.build()
+				.unwrap();
+			runtime.block_on(async {
+				tokio::select! {
+					_ = stopped => {}
+					() = publish => panic!("guest publisher exited early"),
+				}
+			});
+		});
+		Self { stop, task }
+	}
+
+	pub(super) async fn stop(self) {
+		drop(self.stop);
+		self.task.await.unwrap();
+	}
+}
+
+pub(super) fn tone(origin: &origin::Producer, path: &str, hz: f32) -> Publisher {
 	let route = origin.route(path, moq_net::origin::RouteOptions::hidden()).unwrap();
 	let mut broadcast = route.broadcast().clone();
 	let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
@@ -28,7 +60,7 @@ pub(super) fn tone(origin: &origin::Producer, path: &str, hz: f32) -> tokio::tas
 		})
 		.collect();
 	route.announce().unwrap();
-	tokio::spawn(async move {
+	Publisher::start(async move {
 		let _route = route;
 		let mut ticks = kio::clock::interval(Duration::from_millis(10));
 		loop {
@@ -39,7 +71,7 @@ pub(super) fn tone(origin: &origin::Producer, path: &str, hz: f32) -> tokio::tas
 	})
 }
 
-pub(super) async fn publish_video(origin: &origin::Producer, path: &str, rgba: [u8; 4]) -> tokio::task::JoinHandle<()> {
+pub(super) async fn publish_video(origin: &origin::Producer, path: &str, rgba: [u8; 4]) -> Publisher {
 	let route = origin.route(path, moq_net::origin::RouteOptions::hidden()).unwrap();
 	let mut broadcast = route.broadcast().clone();
 	let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default()).unwrap();
@@ -55,10 +87,12 @@ pub(super) async fn publish_video(origin: &origin::Producer, path: &str, rgba: [
 	.await
 	.unwrap();
 	route.announce().unwrap();
-	tokio::spawn(async move {
+	Publisher::start(async move {
 		let _route = route;
 		let pixels = rgba.repeat(320 * 180);
 		let mut ticks = kio::clock::interval(Duration::from_millis(33));
+		// A camera resumes at the next exposure instead of encoding a burst of stale pictures.
+		ticks.set_missed_tick_behavior(kio::clock::MissedTickBehavior::Skip);
 		loop {
 			let at = ticks.tick().await;
 			let timestamp = catalog.clock().capture(at).unwrap();
@@ -114,26 +148,241 @@ pub(super) async fn fresh_mix(engine: &Engine, strips: &[&str]) {
 	snapshots.wait_for(|s| s.audio_pts > active).await.unwrap();
 }
 
-/// Inspect the left channel after the edit, past the strip's 10 ms ramp
-/// and the two 20 ms Opus encoders. Measure each tone independently of phase.
-pub(super) async fn check_mix(decoder: &mut moq_audio::decode::Consumer, after: u128, expected: [bool; 3]) {
-	let mut samples = Vec::new();
-	while samples.len() < RATE / 10 {
-		if let moq_audio::decode::Read::Frame(frame) = decoder.read().await.unwrap().unwrap()
-			&& frame.timestamp.as_micros().unwrap() >= after + 100_000
-		{
-			samples.extend(left(&frame));
+#[derive(Debug, Default)]
+struct Breaks {
+	gaps: usize,
+	ends: usize,
+}
+
+#[derive(Debug, Default)]
+struct Window {
+	frames: Vec<OpusBlock>,
+	before: Breaks,
+	inside: Breaks,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct OpusBlock {
+	pts_us: u128,
+	frames: usize,
+	packet_us: u128,
+}
+
+impl OpusBlock {
+	fn read(decoder: &moq_audio::decode::Consumer, frame: &moq_audio::Frame) -> Self {
+		Self {
+			pts_us: frame.timestamp.as_micros().unwrap(),
+			frames: frame.data.len() / 8,
+			packet_us: decoder.stats().arrival.unwrap().timestamp.as_micros().unwrap(),
 		}
 	}
+
+	fn end(self) -> u128 {
+		self.pts_us + self.frames as u128 * 1_000_000 / RATE as u128
+	}
+
+	// These immediate, unresampled decoders place a packet inside its PCM
+	// block (offset by Opus pre-skip). Concealment reuses the previous
+	// packet's timestamp or has already read a future one.
+	fn has_packet(self) -> bool {
+		(self.pts_us..self.end()).contains(&self.packet_us)
+	}
+}
+
+/// Inspect the left channel after the edit, past the strip's 10 ms ramp
+/// and the two 20 ms Opus encoders. Measure each tone independently of phase.
+pub(super) async fn check_mix(name: &str, decoder: &mut moq_audio::decode::Consumer, after: u128, expected: [bool; 3]) {
+	use moq_audio::decode::Read;
+
+	let start = after + 100_000;
+	let mut window = Window::default();
+	let mut samples = Vec::new();
+	while samples.len() < RATE / 10 {
+		let read = decoder
+			.read()
+			.await
+			.unwrap_or_else(|error| panic!("{name} after={after} {window:?}: {error}"))
+			.unwrap_or_else(|| panic!("{name} after={after} {window:?}: unexpected EOF"));
+		let before = match &read {
+			Read::Frame(frame) => {
+				let block = OpusBlock::read(decoder, frame);
+				if block.end() <= start && window.frames.is_empty() {
+					continue;
+				}
+				let previous = window.frames.last().copied();
+				window.frames.push(block);
+				assert!(
+					block.has_packet(),
+					"{name} after={after} {window:?}: concealed Opus loss"
+				);
+				if let Some(last) = previous {
+					assert!(
+						block.pts_us == last.end() && block.packet_us == last.packet_us + 20_000,
+						"{name} after={after} {window:?}: discontinuous audio"
+					);
+				} else {
+					// An End before the window can resume late without a Gap.
+					assert!(
+						block.pts_us <= start,
+						"{name} after={after} {window:?}: missing window start"
+					);
+				}
+				// Keep the original whole-frame selection for the tone measurement.
+				if block.pts_us >= start {
+					samples.extend(left(frame));
+				}
+				continue;
+			}
+			Read::Gap {
+				timestamp, duration, ..
+			} => {
+				let at = timestamp.as_micros().unwrap();
+				at < start && at + duration.as_micros() <= start
+			}
+			Read::End { end, .. } => end.as_micros().unwrap() < start,
+			_ => panic!("{name} after={after} {window:?}: unexpected {read:?}"),
+		};
+		let draining = before && window.frames.is_empty();
+		let breaks = if draining {
+			&mut window.before
+		} else {
+			&mut window.inside
+		};
+		if matches!(read, Read::Gap { .. }) {
+			breaks.gaps += 1;
+		} else {
+			breaks.ends += 1;
+		}
+		assert!(draining, "{name} after={after} {window:?}: {read:?}");
+		eprintln!("{name} after={after} draining {read:?}");
+	}
 	let levels = levels(&samples[..RATE / 10]);
-	eprintln!("expected {expected:?}, decoded {levels:?}");
-	assert!(matches(levels, expected), "{levels:?} vs {expected:?}");
+	assert!(
+		matches(levels, expected),
+		"{name} after={after} {window:?}: decoded {levels:?} vs {expected:?}"
+	);
+}
+
+/// A synchronous encoder can hold its thread until the mixer and another
+/// input have both run. This test's I/O runtime has only the calling thread.
+#[tokio::test]
+async fn a_blocked_camera_leaves_the_mixer_and_microphone_running() {
+	let mixer = std::thread::current().id();
+	let (started, ready) = tokio::sync::oneshot::channel();
+	let (release, held) = std::sync::mpsc::channel();
+	let camera = Publisher::start(async move {
+		assert_ne!(std::thread::current().id(), mixer);
+		started.send(()).unwrap();
+		held.recv().unwrap();
+		std::future::pending().await
+	});
+	ready.await.unwrap();
+	let (wrote, audio) = tokio::sync::oneshot::channel();
+	let mic = Publisher::start(async move {
+		wrote.send(std::thread::current().id()).unwrap();
+		std::future::pending().await
+	});
+	assert_ne!(audio.await.unwrap(), mixer);
+	release.send(()).unwrap();
+	camera.stop().await;
+	mic.stop().await;
+}
+
+// Send silence so the tone check alone would pass even across packet loss.
+// The Opus decoder conceals a single missing 20 ms packet without a Gap.
+async fn check_silent_track(missing: std::ops::Range<u64>, end: Option<u64>, after: u128) {
+	use moq_audio::encode::{Config, Encoder};
+	use moq_mux::container::{Frame, Kind, Producer};
+
+	let broadcast = broadcast::Info::new().produce();
+	let track = broadcast
+		.create_track("audio", hang::container::track_info(hang::catalog::PRIORITY.audio))
+		.unwrap();
+	let mut producer = Producer::new(track, moq_mux::catalog::hang::Wire::legacy(Kind::Audio));
+	let mut encoder = Encoder::new(&Config::new(RATE as u32, moq_audio::Layout::Stereo)).unwrap();
+	let mut options = moq_audio::decode::Options::new();
+	options.delay.max = None;
+	let mut decoder = moq_audio::decode::Consumer::new(&broadcast.consume(), &encoder.catalog(), "audio", options)
+		.await
+		.unwrap();
+	let silence = vec![0.; encoder.frame_size() * 2];
+	for i in 0..20 {
+		if end == Some(i) {
+			producer.discontinuity().unwrap();
+		}
+		encoder.encode(&silence).unwrap();
+		let packet = encoder.receive().unwrap().unwrap();
+		if !missing.contains(&i) {
+			let pts = moq_net::Timestamp::from_micros(i * 20_000).unwrap();
+			producer
+				.write(Frame::new(pts, packet.payload).with_keyframe(true))
+				.unwrap();
+			producer.cut(None).unwrap();
+		}
+	}
+	let _finished = producer.finish().unwrap();
+	check_mix("silence", &mut decoder, after, [false; 3]).await;
+}
+
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "concealed Opus loss")]
+async fn a_missing_packet_cannot_pass_as_silence() {
+	check_silent_track(7..8, None, 0).await;
+}
+
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "concealed Opus loss")]
+async fn a_concealed_packet_cannot_cover_the_window_start() {
+	check_silent_track(5..6, None, 0).await;
+}
+
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "missing window start")]
+async fn an_earlier_restart_cannot_delay_the_window() {
+	check_silent_track(4..9, Some(4), 0).await;
+}
+
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "End {")]
+async fn a_restart_cannot_split_the_window() {
+	check_silent_track(0..0, Some(8), 0).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_earlier_restart_can_be_drained() {
+	check_silent_track(0..0, Some(3), 0).await;
+}
+
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "Gap {")]
+async fn a_gap_cannot_cover_the_start_of_the_window() {
+	// After 100 ms of concealment the gap spans 120..180 ms. Start at 140 ms.
+	check_silent_track(1..9, None, 40_000).await;
+}
+
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "missing window start")]
+async fn decoder_warmup_after_a_gap_cannot_delay_the_window() {
+	// The gap ends at 180 ms but decoded PCM only resumes at 240 ms.
+	check_silent_track(1..9, None, 100_000).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_earlier_gap_can_be_drained() {
+	check_silent_track(1..9, None, 150_000).await;
+}
+
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "unexpected EOF")]
+async fn a_short_track_cannot_pass_as_silence() {
+	check_silent_track(8..20, None, 0).await;
 }
 
 /// Wait for the expected tones, then require them to last: for `windows` more
 /// 100 ms windows, or without a count until the track ends. An output opens on
 /// audio from before the mix settled, so the first windows may not have them.
 pub(super) async fn check_mix_settles(
+	name: &str,
 	decoder: &mut moq_audio::decode::Consumer,
 	expected: [bool; 3],
 	windows: Option<usize>,
@@ -142,13 +391,20 @@ pub(super) async fn check_mix_settles(
 	let mut settled = None;
 	while settled.is_none() || settled != windows {
 		let Some(read) = decoder.read().await.unwrap() else {
-			assert!(windows.is_none(), "the output ended early");
+			assert!(windows.is_none(), "{name} ended early");
 			break;
 		};
 		let moq_audio::decode::Read::Frame(frame) = read else {
-			assert!(settled.is_none(), "the output lost audio: {read:?}");
+			assert!(settled.is_none(), "{name} lost audio: {read:?}");
 			continue;
 		};
+		if let Some(count) = settled {
+			let block = OpusBlock::read(decoder, &frame);
+			assert!(
+				block.has_packet(),
+				"{name} concealed Opus loss after {count} windows: {block:?}"
+			);
+		}
 		samples.extend(left(&frame));
 		while samples.len() >= RATE / 10 && (settled.is_none() || settled != windows) {
 			let window: Vec<f32> = samples.drain(..RATE / 10).collect();
@@ -158,7 +414,9 @@ pub(super) async fn check_mix_settles(
 				Some(count) => {
 					assert!(
 						present,
-						"tones changed after {count} windows: {levels:?} vs {expected:?}"
+						"{name} tones changed after {count} windows at {:?}, latest packet {:?}: {levels:?} vs {expected:?}",
+						frame.timestamp,
+						decoder.stats().arrival
 					);
 					Some(count + 1)
 				}
@@ -166,10 +424,7 @@ pub(super) async fn check_mix_settles(
 			};
 		}
 	}
-	assert!(
-		settled.is_some_and(|count| count > 0),
-		"the output never held {expected:?}"
-	);
+	assert!(settled.is_some_and(|count| count > 0), "{name} never held {expected:?}");
 }
 
 /// The left channel of interleaved stereo `f32` audio.
@@ -523,9 +778,9 @@ async fn room() {
 	let at = pts();
 	for at in [at, at + moq_audio::bus::REACH.as_micros()] {
 		tokio::join!(
-			check_mix(&mut on_air, at, [false, true, false]),
-			check_mix(&mut bob_mix, at, [false, false, false]),
-			check_mix(&mut alice_mix, at, [false, true, false])
+			check_mix("on_air", &mut on_air, at, [false, true, false]),
+			check_mix("bob_mix", &mut bob_mix, at, [false, false, false]),
+			check_mix("alice_mix", &mut alice_mix, at, [false, true, false])
 		);
 	}
 	drop(resume);
@@ -538,15 +793,15 @@ async fn room() {
 	api.ok("POST", "/top/items", item("alice screen")).await;
 	let at = pts();
 	tokio::join!(
-		check_mix(&mut on_air, at, [true, true, true]),
-		check_mix(&mut bob_mix, at, [true, false, true]),
-		check_mix(&mut alice_mix, at, [false, true, true])
+		check_mix("on_air", &mut on_air, at, [true, true, true]),
+		check_mix("bob_mix", &mut bob_mix, at, [true, false, true]),
+		check_mix("alice_mix", &mut alice_mix, at, [false, true, true])
 	);
 	api.ok("PATCH", "/audio/alice", json!({"muted":true})).await;
 	api.ok("POST", &format!("/scenes/{first_scene}/cut"), Value::Null).await;
 	let cut = api.ok("POST", &format!("/scenes/{scene}/cut"), Value::Null).await;
 	assert_eq!(cut["sources"]["alice"]["muted"], true);
-	check_mix(&mut bob_mix, pts(), [false, false, true]).await;
+	check_mix("bob_mix", &mut bob_mix, pts(), [false, false, true]).await;
 	api.ok("PATCH", "/audio/alice", json!({"muted":false})).await;
 	let stale = (*engine.snapshot().show.collection).clone();
 
@@ -608,8 +863,8 @@ async fn room() {
 	fresh_mix(&engine, &["bob"]).await;
 	let at = pts();
 	tokio::join!(
-		check_mix(&mut on_air, at, [false, true, false]),
-		check_mix(&mut bob_mix, at, [false, false, false])
+		check_mix("on_air", &mut on_air, at, [false, true, false]),
+		check_mix("bob_mix", &mut bob_mix, at, [false, false, false])
 	);
 	engine.shutdown().await.unwrap();
 
@@ -636,6 +891,6 @@ async fn room() {
 	assert_eq!(invite["generation"], 1);
 	restarted.shutdown().await.unwrap();
 	for task in tasks {
-		task.abort();
+		task.stop().await;
 	}
 }

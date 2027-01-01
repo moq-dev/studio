@@ -13,6 +13,12 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 # Retries hide flakes; treat an intermittent failure as a real race.
 retries = 0
 
+# The real-time guest shows run independent capture and mixer workers. On
+# four x86_64 CPUs they used 141 and 177 ms of CPU in a 100 ms tone window.
+[[profile.default.overrides]]
+filter = 'package(=moq-studio) & (test(=api::test::e2e::headless_show_end_to_end) | test(=api::test::room::guests_join_renew_mix_and_leave))'
+threads-required = 2
+
 [[profile.default.overrides]]
 filter = 'package(=moq-scene) & test(/^(compositor|scale)::/) | package(=moq-studio) & test(/^(api::test::(e2e::|outputs::|room::guests_join_|moq_preview_|thumbnails_)|engine::tests::software_|serves_the_api_while_the_relay_is_unreachable$)/)'
 test-group = "gpu-render"
