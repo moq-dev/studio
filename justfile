@@ -143,3 +143,8 @@ upgrade-moq rev="FETCH_HEAD":
 join:
     sh/install-js.sh
     bun run --cwd js/studio dev
+
+# Build the published bundle, serve it from a software-Vulkan mixer, and drive
+# both the producer and guest pages in a real headless Chromium.
+smoke-web:
+    sh/smoke-web.sh

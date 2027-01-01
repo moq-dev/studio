@@ -126,6 +126,37 @@
               NIX_NO_SELF_RPATH = "1";
             };
 
+          studioShellHook =
+            mbxShellHook
+            + lib.optionalString isLinux ''
+
+              # Off NixOS, the host's Mesa cannot load from a Nix binary: its
+              # libvulkan_radeon.so wants the host's libdrm and libLLVM, and
+              # Fedora's Mesa leaves out the H.264 and H.265 encoders anyway.
+              # An AMD or Intel GPU, read from the render nodes, gets the
+              # flake's Mesa for Vulkan and VA-API. Keep the host drivers
+              # on NixOS and NVIDIA hosts, and respect caller overrides.
+              if [ ! -e /run/opengl-driver ] && [ ! -d /sys/module/nvidia ]; then
+                icd=
+                for vendor in /sys/class/drm/renderD*/device/vendor; do
+                  case $(cat "$vendor" 2>/dev/null) in
+                    0x1002) icd="$icd ${pkgs.mesa}/share/vulkan/icd.d/radeon_icd.*.json" ;;
+                    0x8086) icd="$icd ${pkgs.mesa}/share/vulkan/icd.d/intel_icd.*.json ${pkgs.mesa}/share/vulkan/icd.d/intel_hasvk_icd.*.json" ;;
+                  esac
+                done
+                if [ -n "$icd" ]; then
+                  # shellcheck disable=SC2086 # one glob per ICD, joined below
+                  icd=$(printf '%s\n' $icd | sort -u | paste -sd:)
+                  [ -n "''${VK_ICD_FILENAMES-}" ] || export VK_DRIVER_FILES=''${VK_DRIVER_FILES-$icd}
+                  # The host's implicit layers name libraries the Nix loader
+                  # cannot open, and log a loader error for each.
+                  export VK_IMPLICIT_LAYER_PATH=''${VK_IMPLICIT_LAYER_PATH-${pkgs.mesa}/share/vulkan/implicit_layer.d}
+                  export LIBVA_DRIVERS_PATH=''${LIBVA_DRIVERS_PATH-${vaDrivers}}
+                fi
+                unset icd vendor
+              fi
+            '';
+
           studioShell = pkgs.mkShell {
             packages = with pkgs; [
               rust-toolchain
@@ -152,38 +183,29 @@
               nixfmt
             ];
 
-            shellHook =
-              mbxShellHook
-              + lib.optionalString isLinux ''
-
-                # Off NixOS, the host's Mesa cannot load from a Nix binary: its
-                # libvulkan_radeon.so wants the host's libdrm and libLLVM, and
-                # Fedora's Mesa leaves out the H.264 and H.265 encoders anyway.
-                # An AMD or Intel GPU, read from the render nodes, gets the
-                # flake's Mesa for Vulkan and VA-API. Keep the host drivers
-                # on NixOS and NVIDIA hosts, and respect caller overrides.
-                if [ ! -e /run/opengl-driver ] && [ ! -d /sys/module/nvidia ]; then
-                  icd=
-                  for vendor in /sys/class/drm/renderD*/device/vendor; do
-                    case $(cat "$vendor" 2>/dev/null) in
-                      0x1002) icd="$icd ${pkgs.mesa}/share/vulkan/icd.d/radeon_icd.*.json" ;;
-                      0x8086) icd="$icd ${pkgs.mesa}/share/vulkan/icd.d/intel_icd.*.json ${pkgs.mesa}/share/vulkan/icd.d/intel_hasvk_icd.*.json" ;;
-                    esac
-                  done
-                  if [ -n "$icd" ]; then
-                    # shellcheck disable=SC2086 # one glob per ICD, joined below
-                    icd=$(printf '%s\n' $icd | sort -u | paste -sd:)
-                    [ -n "''${VK_ICD_FILENAMES-}" ] || export VK_DRIVER_FILES=''${VK_DRIVER_FILES-$icd}
-                    # The host's implicit layers name libraries the Nix loader
-                    # cannot open, and log a loader error for each.
-                    export VK_IMPLICIT_LAYER_PATH=''${VK_IMPLICIT_LAYER_PATH-${pkgs.mesa}/share/vulkan/implicit_layer.d}
-                    export LIBVA_DRIVERS_PATH=''${LIBVA_DRIVERS_PATH-${vaDrivers}}
-                  fi
-                  unset icd vendor
-                fi
-              '';
+            shellHook = studioShellHook;
 
             env = linuxShellEnv [ pkgs.libva ];
+          };
+
+          smokeShell = pkgs.mkShell {
+            # Keep Chromium out of the default Rust and web development shell.
+            inputsFrom = [ studioShell ];
+            packages = lib.optionals isLinux [ pkgs.playwright-driver.browsers ];
+            shellHook = ''
+              export PLAYWRIGHT_BROWSERS_PATH="${pkgs.playwright-driver.browsers}"
+              export PLAYWRIGHT_VERSION="${pkgs.playwright-driver.version}"
+              export PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=true
+            ''
+            + studioShellHook;
+            env =
+              linuxShellEnv [ pkgs.libva ]
+              // lib.optionalAttrs isLinux {
+                PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
+                PLAYWRIGHT_VERSION = pkgs.playwright-driver.version;
+                PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+                VK_DRIVER_FILES = "${lavapipeIcd}/lvp_icd.json";
+              };
           };
         in
         {
@@ -191,6 +213,7 @@
             default = studioShell;
           }
           // lib.optionalAttrs isLinux {
+            smoke = smokeShell;
             audit = pkgs.mkShellNoCC {
               packages = [
                 rust-minimal

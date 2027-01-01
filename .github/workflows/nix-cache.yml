@@ -46,7 +46,7 @@ jobs:
           publish() {
             nix run --accept-flake-config github:kixel-ai/quest/7248306aa0b4ee346a2610e15f11fad87df0eb2e -- cache push "$1"
           }
-          for shell in default audit render; do
+          for shell in default audit render smoke; do
             nix develop --profile "$RUNNER_TEMP/$shell" ".#$shell" --command true
             publish "$(readlink -e "$RUNNER_TEMP/$shell")"
           done
@@ -55,7 +55,7 @@ jobs:
           # into an empty store trusting only Quest's signing key.
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then exit 0; fi
           set -o pipefail
-          for shell in default audit render; do
+          for shell in default audit render smoke; do
             profile=$(readlink -e "$RUNNER_TEMP/$shell")
             out=$(publish "$profile" 2>&1 | tee /dev/stderr)
             grep -q ' 0 for public-ci to upload$' <<< "$out" || {

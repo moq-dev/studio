@@ -25,5 +25,8 @@
 		"check": "bun run --filter='./js/*' check",
 		"test": "bun run --filter='./js/*' test",
 		"fix": "biome check --write ."
+	},
+	"devDependencies": {
+		"playwright": "1.64.1"
 	}
 }

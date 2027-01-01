@@ -10,7 +10,8 @@
 		"dev": "vite",
 		"build": "vite build",
 		"check": "tsc --noEmit",
-		"test": "bun test"
+		"test": "bun test",
+		"smoke": "bun smoke.ts"
 	},
 	"dependencies": {
 		"@moq/clock": "workspace:*",

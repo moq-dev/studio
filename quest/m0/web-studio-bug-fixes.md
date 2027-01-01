@@ -9,7 +9,7 @@ tests for every defect.
 
 Non-goals: Playwright Chromium deploy gating or live `/api/v1/moq` browser
 smoke tests (tracked in
-[browser-smoke-deploy-gate](/quest/m1/browser-smoke-deploy-gate.md) and
+browser-smoke-deploy-gate and
 [browser-moq-preview-smoke](/quest/m1/browser-moq-preview-smoke.md)), or broad
 `fast-check` property-test expansion across `js/studio` (sequenced into `m1`
 in [api-egress-and-web-verification-proofs](/quest/m1/api-egress-and-web-verification-proofs.md)
@@ -112,5 +112,4 @@ Validation: `just ci` passes cleanly.
 ## Related
 
 - [Add klaw, proptest, and fast-check verification suites for API, egress, store, and web](/quest/m1/api-egress-and-web-verification-proofs.md) - `m1` broad `fast-check` property suites and untested module coverage for `js/studio`
-- [Gate GitHub Pages deploys on a real-browser Playwright smoke test](/quest/m1/browser-smoke-deploy-gate.md) - end-to-end Chromium smoke gate for `js/studio`
 - [Verify live /api/v1/moq preview playback in browser smoke](/quest/m1/browser-moq-preview-smoke.md) - real-browser verification of `Preview` and `player.ts`

@@ -53,7 +53,3 @@ Implementation steps:
 
 Validation: `nix develop .#smoke --command quest gate -- just smoke-web` and
 `just ci` pass cleanly.
-
-## Required
-
-- [Gate GitHub Pages deploys on a real-browser Playwright smoke test](/quest/m1/browser-smoke-deploy-gate.md) - establishes `devShells.smoke`, `js/studio/smoke.ts`, and `just smoke-web`

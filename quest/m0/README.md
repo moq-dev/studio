@@ -211,8 +211,7 @@ Refined 2026-12-30 with the maintainer (24-hour audit & `m0` pruning `/quest-pla
   / `KIO_LOCK_ORDER` / `deny.toml` UI bans, and fast Rust↔TS & CLI/doc contract
   tests in the API contract quest) while moving heavy `klaw` +
   `proptest` suites (landed in PR #634), Nix
-  Playwright/Chromium `join.yml` smoke gating
-  (`quest/m1/browser-smoke-deploy-gate.md`), and the structural `engine.rs`
+  Playwright/Chromium `join.yml` smoke gating (completed in PR #633), and the structural `engine.rs`
   monolith split to `m1` so `m0` finished cleanly without 6-way `engine.rs`
   merge conflicts. The split is complete in PR #628 (rejected: gating `m0` on
   all `#618` heavy verification and splitting `engine.rs` concurrently with
