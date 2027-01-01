@@ -262,6 +262,31 @@ Refined 2026-12-31 with the maintainer (`AGENTS.md` / context audit `/quest-plan
   (rejected: bundling Nix/CI edits into the context PR; deferring the context
   edits into a quest).
 
+Refined 2027-01-01 with the maintainer (35-hour PR audit `/quest-plan`):
+
+- **Full audit follow-ups across parallel `[S]`/`[M]` quests:** ✅ plan
+  independently landable quests covering production regressions introduced in
+  `#636`–`#672` (`moq-studio`, `moq-egress`, `moq-scene`, `js/studio`), brittle
+  guard/flake reverts (`#632`, `#658`, `#659`), mixer benchmark cleanup
+  (`#638`, `#663`), and heavy-test/smoke-infra tightening (`#633`, `#668`,
+  `#669`) (rejected: production regressions + reverts only; brainstorming
+  first; dropping).
+- **Revert low-leverage CI guards & `swole` flake input (`#632`, `#658`,
+  `#659`):** ✅ revert `tests/support/timers.rs` (+ `syn`/`proc-macro2`
+  dev-deps), delete the two fake Rust-only contract tests in `api/test.rs`
+  (`canonical_wire_samples_have_client_message_shapes` and
+  `typescript_command_payload_shapes_deserialize_with_server_types`), simplify
+  `tests/docs.rs` source-string scrapers and narrow `[tests.rust-docs]` paths,
+  and revert `#659`'s `swole` flake input (dropping 7 duplicated `flake.lock`
+  nodes) in
+  [revert-brittle-ci-guards-and-swole-flake](/quest/m0/revert-brittle-ci-guards-and-swole-flake.md)
+  (rejected: keeping `#659`'s `swole` input with fixed `follows`; only fixing
+  `flake.lock` while keeping `timers.rs`/`docs.rs` as-is).
+- **Upstream `moq-audio` PLC concealment counter (`#662`):** ✅ file
+  [moq-dev/moq#15160](https://github.com/moq-dev/moq/issues/15160) to expose
+  `concealed` in `moq_audio::decode::Stats` rather than keeping fragile 20 ms
+  packet-spacing heuristics in `studio` long-term.
+
 ## Related
 
 - [OBS native codecs](https://github.com/moq-dev/obs/blob/main/quest/m1/obs-moq-video/README.md) - native desktop capture path for creators on OBS
