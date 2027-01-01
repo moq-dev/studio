@@ -67,5 +67,6 @@ Settled 2027-01-01 with the maintainer (`/quest-plan` 35-hour audit):
 
 ## Related
 
-- [fix-studio-guests-api-and-lifecycle-regressions](/quest/m0/fix-studio-guests-api-and-lifecycle-regressions.md) - sibling `m0` regression fixes in `moq-studio`
+- [fix-studio-runtime-and-live-invariants](/quest/m0/fix-studio-runtime-and-live-invariants.md) - sibling `m0` runtime stability fixes in `moq-studio`
+- [fix-studio-api-and-autosave-regressions](/quest/m0/fix-studio-api-and-autosave-regressions.md) - sibling `m0` redaction and API fixes in `moq-studio`
 - [rework-heavy-models-and-prune-tautologies](/quest/m1/rework-heavy-models-and-prune-tautologies.md) - gates `moq-egress`'s `unshare -Urn` WHIP test cleanly on restricted Linux hosts

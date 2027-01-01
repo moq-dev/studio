@@ -1,4 +1,4 @@
-# [S] Rework heavy/unaudited klaw models, prune tautological tests, and gate unshare portability
+# [M] Rework heavy/unaudited klaw models, prune tautological tests, and gate unshare portability
 
 ## Goal
 
@@ -125,5 +125,5 @@ Implementation steps:
 
 - [moq-dev/moq#15160](https://github.com/moq-dev/moq/issues/15160) - upstream `moq_audio::decode::Stats::concealed` counter to eventually replace `room.rs`'s `OpusBlock` heuristic
 - [slim-browser-smoke-shell-and-harness](/quest/m1/slim-browser-smoke-shell-and-harness.md) - sibling `m1` smoke infra cleanup
-- [fix-studio-guests-api-and-lifecycle-regressions](/quest/m0/fix-studio-guests-api-and-lifecycle-regressions.md) - sibling `m0` `feed.rs` / `guests.rs` production fixes
+- [fix-studio-runtime-and-live-invariants](/quest/m0/fix-studio-runtime-and-live-invariants.md) - sibling `m0` `feed.rs` / `guests.rs` production fixes
 - [fix-web-fields-and-fold-micro-modules](/quest/m0/fix-web-fields-and-fold-micro-modules.md) - sibling `js/studio` production fixes

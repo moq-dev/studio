@@ -59,4 +59,4 @@ Settled 2027-01-01 with the maintainer (`/quest-plan` 35-hour audit):
 ## Related
 
 - [pace-uneven-media-tracks](/quest/m0/media-quality/pace-uneven-media-tracks.md) - replaces `#656`'s `media.rs` `Progress::min()` sparse-track reclamation alongside uneven-interleave pacing
-- [fix-studio-guests-api-and-lifecycle-regressions](/quest/m0/fix-studio-guests-api-and-lifecycle-regressions.md) - sibling `m0` regression fixes in `moq-studio`
+- [fix-studio-runtime-and-live-invariants](/quest/m0/fix-studio-runtime-and-live-invariants.md) - sibling `m0` runtime stability fixes in `moq-studio`

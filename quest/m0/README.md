@@ -287,7 +287,27 @@ Refined 2027-01-01 with the maintainer (35-hour PR audit `/quest-plan`):
   `concealed` in `moq_audio::decode::Stats` rather than keeping fragile 20 ms
   packet-spacing heuristics in `studio` long-term.
 
+Refined 2027-01-01 with the maintainer (backlog vision audit `/quest-plan`):
+
+- **Unblock `m0` exit and phone-broadcast rotation:** ✅ split
+  `video-rotation.md` into an unblocked `m0` quest
+  ([honor-catalog-video-rotation](/quest/m0/media-quality/honor-catalog-video-rotation.md))
+  covering `Source::Broadcast` (turning phone cameras) and streaming MKV/WebM/TS/FLV
+  clips via existing `catalog.video.rotation`, and move the two `moq` `0.24`
+  upstream waits ([pin-hdr-tonemapping](/quest/m1/media-quality/pin-hdr-tonemapping.md)
+  and [pin-mp4-rotation](/quest/m1/media-quality/pin-mp4-rotation.md)) out of
+  `m0` into `m1/media-quality/` so `m0` has a clean, unblocked ship line
+  (rejected: moving both rotation and HDR unchanged to `m1`; keeping `moq`
+  `0.24` waits inside `m0`).
+- **Split oversized `moq-studio` regression quest:** ✅ split
+  `fix-studio-guests-api-and-lifecycle-regressions.md` into parallel
+  [fix-studio-runtime-and-live-invariants](/quest/m0/fix-studio-runtime-and-live-invariants.md)
+  and
+  [fix-studio-api-and-autosave-regressions](/quest/m0/fix-studio-api-and-autosave-regressions.md)
+  (rejected: keeping all ~12 fixes across 9 Rust files + 2 docs in one PR).
+
 ## Related
 
 - [OBS native codecs](https://github.com/moq-dev/obs/blob/main/quest/m1/obs-moq-video/README.md) - native desktop capture path for creators on OBS
-- [m1](/quest/m1/README.md) - GPU compositing and export performance work after headless `m0` ships
+- [m1](/quest/m1/README.md) - GPU performance, telemetry, multiplayer/AI control plane, container packaging, and multi-relay failover after headless `m0` ships
+- [m2](/quest/m2/README.md) - post-`m1` broadcast superpowers (simultaneous 16:9+9:16 and client-side WebGPU stage rendering)
