@@ -12,7 +12,7 @@ fn aac_producer() -> (moq_audio::encode::Producer, moq_net::broadcast::Producer)
 	let mut options = moq_audio::encode::Options::default();
 	options.track = Some("aac".into());
 	options.config = moq_audio::encode::Config::from_input(moq_audio::encode::Codec::Aac, &input);
-	options.config.backend = moq_audio::encode::Backend::Software;
+	options.config.backend = moq_audio::encode::Backend::Auto;
 	let producer = moq_audio::encode::Producer::new(&broadcast, catalog, input, &options).unwrap();
 	(producer, broadcast)
 }
@@ -21,7 +21,7 @@ fn aac_producer() -> (moq_audio::encode::Producer, moq_net::broadcast::Producer)
 async fn aac_mid_stream_failure_is_reported_and_reopens() {
 	let _clock = kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
 	moq_tokio::crypto::install_default();
-	let (producer, broadcast) = aac_producer();
+	let (producer, _broadcast) = aac_producer();
 	let state = Arc::new(Mutex::new(State::default()));
 	let mut slot = Slot::empty(Kind::Aac, state.clone());
 	// Make the private slot behave like a demanded output without needing a network reader.
@@ -32,7 +32,7 @@ async fn aac_mid_stream_failure_is_reported_and_reopens() {
 		Bytes::from(vec![0; 48_000 / 100 * 2 * size_of::<f32>()]),
 	);
 	assert!(slot.write(&frame, false).is_ok());
-	broadcast.close();
+	// One byte is not a whole sample, so the open encoder rejects the write.
 	let error = slot
 		.write(
 			&moq_audio::Frame::new(

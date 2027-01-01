@@ -2456,11 +2456,12 @@ mod tests {
 	#[cfg(unix)]
 	#[test]
 	fn canonicalize_missing_resolves_multiple_missing_components_and_symlink_parents() {
-		let root = tempfile::tempdir().unwrap();
-		let real = root.path().join("real");
+		let dir = tempfile::tempdir().unwrap();
+		let root = dir.path().canonicalize().unwrap();
+		let real = root.join("real");
 		std::fs::create_dir(&real).unwrap();
-		std::os::unix::fs::symlink(&real, root.path().join("alias")).unwrap();
-		let path = root.path().join("alias").join("one").join("two");
+		std::os::unix::fs::symlink(&real, root.join("alias")).unwrap();
+		let path = root.join("alias").join("one").join("two");
 		let resolved = canonicalize_missing(&path);
 		assert_eq!(resolved, real.join("one").join("two"));
 	}
