@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::guests::tests::{Relay, key};
+use crate::guests::test::{Relay, key};
 
 /// A first dial the relay refuses is dialed again, so remote sources arrive once it is accepted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

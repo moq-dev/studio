@@ -254,6 +254,74 @@ async fn video(read: &origin::Consumer, feed: &broadcast::Consumer) {
 }
 
 #[tokio::test]
+async fn invite_clearing_only_live_heard_pushes_state() {
+	check_live_heard_reset("POST", "/guests/invite", json!({"name": "alice"})).await;
+}
+
+#[tokio::test]
+async fn removal_clearing_only_live_heard_pushes_state() {
+	check_live_heard_reset("DELETE", "/guests/alice", Value::Null).await;
+}
+
+async fn check_live_heard_reset(method: &str, path: &str, body: Value) {
+	let relay = GuestRelay::start().await;
+	let (room, renewal) = relay.room();
+	let sources = moq_tokio::origin::spawn();
+	let mut show = Collection::new();
+	let mut draft = show.draft("Set up guest");
+	draft
+		.set_source(
+			"alice",
+			Some(Source::Broadcast {
+				path: "guests/alice/camera.hang".parse().unwrap(),
+			}),
+		)
+		.unwrap();
+	draft.set_audio("alice", Some(Audio::default())).unwrap();
+	draft.insert_scene(1, Scene::new("Guest")).unwrap();
+	show.apply(&draft.finish().unwrap()).unwrap();
+	let guest_scene = show.scenes()[1].id();
+	let mut launch = Launch::new(Gpu::noop(), show);
+	launch.origin = Some(sources.consume());
+	launch.guests = Some(Joining {
+		room,
+		renewal,
+		runtime: tokio::runtime::Handle::current(),
+	});
+	let engine = Engine::start(launch).await.unwrap();
+	let api = Client::new(&engine);
+
+	// Cut in an off-air placement, then undo the placement. A new edit
+	// discards its redo, leaving only the automatic route for Alice.
+	let items = format!("/scenes/{}/items", guest_scene.as_u64());
+	api.ok("POST", &items, json!({"source": "alice", "rect": rect(100.)}))
+		.await;
+	engine.cut(Some(guest_scene)).await.unwrap();
+	engine.undo().await.unwrap();
+	api.ok("PATCH", "/show", json!({"framerate": 24})).await;
+	let before = engine.snapshot();
+	assert!(!before.show.collection.audio()["alice"].heard());
+	assert!(before.show.redo.is_none());
+	let mut socket = api.socket().await;
+	let first = socket.next().await;
+	assert_eq!(first["type"], "state");
+	assert_eq!(first["collection"]["audio"]["alice"]["heard"], true);
+
+	api.ok(method, path, body).await;
+	let after = engine.snapshot();
+	assert_eq!(after.show.collection, before.show.collection);
+	assert_eq!(after.show.undo, before.show.undo);
+	assert_eq!(after.show.redo, before.show.redo);
+	assert_eq!(after.show.revision, before.show.revision + 1);
+	let frame = socket
+		.until("the new guest audio state", |msg| msg["type"] == "state")
+		.await;
+	assert_eq!(frame["revision"], after.show.revision);
+	assert_eq!(frame["collection"]["audio"]["alice"]["heard"], false);
+	engine.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn guest_invites_require_auth_and_rotate_after_removal() {
 	let relay = GuestRelay::start().await;
 	let (room, renewal) = relay.room();

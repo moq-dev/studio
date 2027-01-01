@@ -3,7 +3,7 @@
 mod commands;
 
 use super::*;
-use crate::guests::{Joining, tests::Relay};
+use crate::guests::{Joining, test::Relay};
 
 #[tokio::test]
 #[ignore = "requires the Bun workspace; run by just test-wire"]

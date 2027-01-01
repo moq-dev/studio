@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::engine::Relay;
-use crate::guests::tests::Relay as GuestRelay;
+use crate::guests::test::Relay as GuestRelay;
 use crate::guests::{Joining, MIN_EXPIRY};
 use std::path::Path as FsPath;
 

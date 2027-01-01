@@ -21,6 +21,7 @@ pub(super) struct Guests {
 	renewal: Renewal,
 	feeds: Feeds,
 	program: watch::Sender<Option<moq_net::broadcast::Consumer>>,
+	wake: watch::Receiver<()>,
 }
 
 impl Guests {
@@ -31,6 +32,7 @@ impl Guests {
 		start: Instant,
 	) -> anyhow::Result<Self> {
 		let Joining { room, renewal, runtime } = joining;
+		let wake = renewal.wake();
 		let announced = sources
 			.context()
 			.origin
@@ -39,13 +41,14 @@ impl Guests {
 		let (program, rx) = watch::channel(None);
 		let origin = room.origin().context("no room publisher")?.clone();
 		let _entered = runtime.enter();
-		let feeds = Feeds::new(room.clone(), origin, rx, clock.clone(), start)?;
+		let feeds = Feeds::new_with_wake(room.clone(), origin, rx, clock.clone(), start, renewal.wake_sender())?;
 		Ok(Self {
 			room,
 			announced,
 			renewal,
 			feeds,
 			program,
+			wake,
 		})
 	}
 
@@ -87,6 +90,7 @@ impl Guests {
 pub(super) enum Event {
 	Broadcast(announce::Event),
 	Renew,
+	Wake,
 }
 
 pub(super) async fn next(guests: &mut Option<Guests>) -> Event {
@@ -96,6 +100,7 @@ pub(super) async fn next(guests: &mut Option<Guests>) -> Event {
 	tokio::select! {
 		Some(event) = guests.announced.next() => Event::Broadcast(event),
 		_ = guests.renewal.tick() => Event::Renew,
+		_ = guests.wake.changed() => Event::Wake,
 	}
 }
 
@@ -104,6 +109,12 @@ impl Program {
 		if matches!(&event, Event::Renew) {
 			let guests = self.guests.as_mut().context("no room")?;
 			guests.renewal.renew();
+			self.publish();
+			return Ok(());
+		}
+		if matches!(&event, Event::Wake) {
+			let guests = self.guests.as_mut().context("no room")?;
+			guests.sync(&self.doc.collection, &self.render.sources);
 			self.publish();
 			return Ok(());
 		}
@@ -146,17 +157,42 @@ impl Program {
 		let guests = self.guests.as_mut().context("configure --room to invite guests")?;
 		match action {
 			Action::Invite(name) => {
-				let invite = guests.room.invite(&name)?;
-				let staged = guests.room.staged(&self.doc.collection, &program, Some(name.trim()));
 				let before_collection = self.doc.collection.clone();
 				let before_history = self.doc.history.clone();
+				let before_live_heard = self.doc.live_heard.clone();
+				let was_removed = guests
+					.room
+					.participants()
+					.get(name.trim())
+					.is_some_and(|participant| participant.removed);
+				let invite = guests.room.invite(&name)?;
+				let reconciled = if was_removed {
+					guests
+						.room
+						.reconcile(&self.doc.collection, &self.doc.history, name.trim())
+				} else {
+					Vec::new()
+				};
+				if !reconciled.is_empty() {
+					let mut draft = self.doc.collection.draft("Discover guest");
+					for (source_name, source) in reconciled {
+						draft.set_source(&source_name, Some(source))?;
+						draft.set_audio(&source_name, Some(Audio::default()))?;
+					}
+					self.doc
+						.history
+						.apply_outside(Arc::make_mut(&mut self.doc.collection), &draft.finish()?)?;
+					self.doc.dirty = true;
+				}
+				let staged = guests.room.staged(&self.doc.collection, &program, Some(name.trim()));
 				if !staged.is_empty() {
 					self.doc.history.clear_heard(&staged);
 					self.doc.live_heard.retain(|source| !staged.contains(source));
 					self.doc.dirty |= clear_heard(&mut self.doc.collection, &staged)?;
 				}
 				let durable_changed = self.doc.collection.as_ref() != before_collection.as_ref()
-					|| history_changed(&before_history, &self.doc.history);
+					|| history_changed(&before_history, &self.doc.history)
+					|| before_live_heard != self.doc.live_heard;
 				self.sync_sources();
 				if durable_changed {
 					self.changed();
@@ -172,14 +208,16 @@ impl Program {
 				let (next, history) = without_guest(&guests.room, &name, &self.doc.collection, &self.doc.history)?;
 				// Revoke only after validating the candidate. A failed sidecar
 				// write leaves the mix, history and invitation intact.
+				let before_live_heard = self.doc.live_heard.clone();
 				guests.room.stop_renewing(&name)?;
 				for source in guests.room.sources_of(&self.doc.collection, &name) {
 					self.doc.live_heard.remove(&source);
 				}
 				let before_history = self.doc.history.clone();
 				self.doc.history = history;
-				let durable_changed =
-					next != *self.doc.collection || history_changed(&before_history, &self.doc.history);
+				let durable_changed = next != *self.doc.collection
+					|| history_changed(&before_history, &self.doc.history)
+					|| before_live_heard != self.doc.live_heard;
 				if durable_changed {
 					self.render.compositor.end_transition();
 					self.doc.collection = Arc::new(next);

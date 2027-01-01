@@ -43,7 +43,7 @@ impl klaw::History for Guest {
 				"guests",
 				self.key.clone(),
 				JOIN_PAGE.parse().unwrap(),
-				tests::EXPIRY,
+				test::EXPIRY,
 			)
 			.unwrap(),
 		);
@@ -143,7 +143,7 @@ impl klaw::History for Guest {
 async fn guest_rejoins_and_renews_only_in_the_current_generation() {
 	let guest = Guest {
 		clock: kio::clock::Manual::new().install(&tokio::runtime::Handle::current()),
-		key: tests::key("show/guests", &[""], &[""]),
+		key: test::key("show/guests", &[""], &[""]),
 	};
 	// After the initial invitation: join, revoke, reinvite and renew.
 	klaw::history(guest)

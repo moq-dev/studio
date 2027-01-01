@@ -36,9 +36,14 @@ curl -H 'Authorization: Bearer TOKEN' http://127.0.0.1:8080/api/v1/state
   so the two protocols are distinct. Query strings cannot authenticate a
   connection. Use a [fragment](producer.md#connecting) for producer links.
 - JSON request bodies are capped at `256 KiB`. Control and preview share
-  `32` authenticated WebSocket slots. Up to four preview handshakes can wait
-  for credentials at once. WebSocket command frames use the same `256 KiB`
-  bound for both a frame and a message.
+  `32` authenticated WebSocket slots. Up to `64` preview handshakes can wait
+  for credentials at once, and each MoQ SETUP has a three-second deadline.
+  WebSocket command frames use the same `256 KiB` bound for both a frame and a
+  message. A blocked control socket write closes the connection after five
+  seconds. HTTP shutdown allows five seconds for in-flight requests to finish
+  before the mixer drains recordings.
+- Static files served from `--web-dir` are limited to 16 MiB each. Larger
+  files return `413 Payload Too Large`.
 
 Every rejected control request has a stable JSON envelope. The `message` is a
 safe, human-readable template and never contains parser text, request snippets,
@@ -49,7 +54,8 @@ stream keys, WHIP paths, or ingest diagnostics:
 ```
 
 The error code is one of `invalid_input`, `not_found`, `conflict`, `internal`,
-`unauthorized`, or `unavailable`. Error responses contain only a stable code and safe message.
+`unauthorized`, or `unavailable`. Guest I/O errors, a stopped mixer, and
+preview or thumbnail rendering failures return `500` with code `internal`.
 
 ## Routes
 
@@ -76,9 +82,9 @@ The preview response contains the paths and ticket for one preview connection.
 
 Use the ticket in MoQ SETUP over WebSocket with a version that carries
 credentials in-band, such as `moq-lite-07`. The upgrade rejects query strings.
-Fetch a fresh ticket on reconnect. Tickets expire after 60 seconds or when
-evicted from the 64-entry table. Expiry leaves established sessions running.
-The ticket cannot publish or authorize a control request.
+A subscriber consumes the ticket at SETUP. Fetch a fresh ticket on reconnect.
+Tickets expire after 60 seconds or when evicted from the 64-entry table.
+Expiry leaves established sessions running. The ticket cannot publish or authorize a control request.
 
 ### Scenes and items
 
@@ -168,7 +174,7 @@ curl -f -X POST -H "$AUTH" -H 'content-type: application/json' \
   `{"muted":true}` for audio and `{"width":1280,"height":720}` for the show.
 - Indices are zero-based. A new scene can be inserted at the scene count to
   append it. A reorder must target an existing position in the scene list or
-  the item's own layer. Out-of-range indices return `400 Bad Request` without
+  the item's own layer. Out-of-range indices return `409 Conflict` without
   applying any part of the edit. Scene and item IDs survive moves and renames.
 - For a conditional edit on those routes, use the `revision` returned by
   `GET /api/v1/state`, for example `PATCH /api/v1/items/7?expected_revision=42`.
@@ -231,8 +237,8 @@ all snapshot fields (`version`, `revision`, `collection`, `program_scene`,
 for guest presence, destinations, and recording status. `health` reports `frame_time_us`, `gpu_copies`, `encoder_load` (encoded video
 frames per second), and optional `render_error`. Credentials and tokens are
 redacted from returned URLs and error strings. Diagnostics mask the entire
-word containing an RTMP(S) URL, a bearer credential, or a secret query
-parameter, including when the marker is percent-encoded.
+word containing a URL with userinfo, a Basic or bearer credential, an RTMP(S)
+URL, or a secret query parameter, including when the marker is percent-encoded.
 
 ### WebSocket commands
 
@@ -248,7 +254,7 @@ the resulting show `revision`, while failures carry the same structured error
 object used by HTTP:
 
 ```json
-{"type":"ack","id":"drag-17","ok":true,"revision":43}
+{"type":"ack","id":"drag-17","ok":true,"revision":43,"ops_revision":12}
 {"type":"ack","id":"bad-1","ok":false,"error":{"code":"not_found","message":"the requested control target was not found"}}
 ```
 
@@ -258,6 +264,9 @@ Commands include `patch_item`, `patch_audio` (with `name`), `take`, `cut`, `off_
 `patch_show`, `play`, `stop`, and `go_live`. The state stream remains the
 source of collection updates, so an acknowledgement never repeats the full
 `ApiCollection`.
+
+For `undo`, `redo`, and `panic`, omit `params` or pass `{}`. Other values,
+including `null`, are invalid.
 
 Scene commands use `{ "id": 7 }`, with `cut` also accepting an omitted `id` to
 cut to blank. `patch_item`, `patch_audio`, and `patch_scene` add their `patch`

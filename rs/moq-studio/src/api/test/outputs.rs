@@ -492,7 +492,19 @@ async fn canvas_changes_roll_the_recording_and_shutdown_flushes_it() {
 		wait(&engine, |s| s.ops.recording.as_ref().unwrap().files.len() == count).await;
 		frames(&engine).await;
 	}
-	engine.shutdown().await.unwrap();
+	// Keep the recorder on real time while the HTTP grace period runs
+	// on a separate, manually advanced runtime.
+	let server_engine = engine.clone();
+	tokio::task::spawn_blocking(move || {
+		let runtime = tokio::runtime::Builder::new_current_thread()
+			.enable_all()
+			.build()
+			.unwrap();
+		kio::clock::Manual::new().install(runtime.handle());
+		runtime.block_on(shutdown_with_stalled_request(&server_engine));
+	})
+	.await
+	.unwrap();
 	let state = engine.snapshot();
 	let session = state.ops.recording.as_ref().unwrap();
 	assert!(session.done);
@@ -786,7 +798,7 @@ async fn a_refused_relay_is_redialed_while_a_destination_sends() {
 	moq_tokio::crypto::install_default();
 	let dir = tempfile::tempdir().unwrap();
 	let relay = GuestRelay::start().await;
-	let late = crate::guests::tests::key("show/guests", &[""], &[""]);
+	let late = crate::guests::test::key("show/guests", &[""], &[""]);
 	let origin = moq_tokio::origin::spawn();
 	let url = rtmp(origin.clone(), "secret-key", "direct").await;
 	let mut config = launch(dir.path(), Gpu::noop());

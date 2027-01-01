@@ -8,6 +8,7 @@ use moq_auth::{Claims, Prefix};
 #[cfg(feature = "openh264")]
 use moq_mux::catalog::{CatalogFormat, Stream as _};
 use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt as _;
 use tokio_tungstenite::tungstenite;
 use tower::ServiceExt;
 #[cfg(feature = "openh264")]
@@ -18,7 +19,7 @@ use super::*;
 use crate::engine::Relay;
 use crate::engine::{Gpu, Launch, tests::start_manual};
 #[cfg(feature = "openh264")]
-use crate::guests::tests::{Relay as GuestRelay, token};
+use crate::guests::test::{Relay as GuestRelay, token};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -85,6 +86,19 @@ async fn router_enforces_authentication_and_builds_axum_routes() {
 	assert_eq!(preview["program"], "program");
 	assert_eq!(preview["off_air"], "off-air");
 	assert!(!preview.to_string().contains("publish-secret"));
+	let response = app
+		.clone()
+		.oneshot(Request::get("/api/v1/moq").body(Body::empty()).unwrap())
+		.await
+		.unwrap();
+	assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+	let error: Value = serde_json::from_slice(
+		&axum::body::to_bytes(response.into_body(), MAX_BODY_BYTES)
+			.await
+			.unwrap(),
+	)
+	.unwrap();
+	assert_eq!(error["error"]["code"], "invalid_input");
 	let ticket = preview["token"].as_str().unwrap();
 	for request in [
 		Request::get("/api/v1/state"),
@@ -278,6 +292,149 @@ async fn router_enforces_authentication_and_builds_axum_routes() {
 	engine.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn api_serve_survives_past_its_shutdown_grace_period() {
+	let (engine, clock) = start_manual(Launch::new(Gpu::noop(), Collection::new())).await;
+	let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+	let address = listener.local_addr().unwrap();
+	drop(listener);
+	let config = ApiConfig {
+		listen: address,
+		api_token: Some("api-token".into()),
+		..ApiConfig::default()
+	};
+	let server = tokio::spawn(serve(engine.clone(), config));
+	let mut stream = None;
+	for _ in 0..20 {
+		match tokio::net::TcpStream::connect(address).await {
+			Ok(connected) => {
+				stream = Some(connected);
+				break;
+			}
+			Err(_) => tokio::task::yield_now().await,
+		}
+	}
+	let mut stream = stream.expect("API server started");
+	clock.advance(Duration::from_secs(6));
+	stream
+		.write_all(b"GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+		.await
+		.unwrap();
+	let mut response = Vec::new();
+	stream.read_to_end(&mut response).await.unwrap();
+	assert!(response.starts_with(b"HTTP/1.1 200"), "{response:?}");
+	engine.shutdown().await.unwrap();
+	server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn stalled_http_body_cannot_block_engine_shutdown() {
+	let (engine, _) = start_manual(Launch::new(Gpu::noop(), Collection::new())).await;
+	shutdown_with_stalled_request(&engine).await;
+}
+
+async fn shutdown_with_stalled_request(engine: &Engine) {
+	let clock = kio::clock::Installed::current().unwrap();
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let mut stream = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+		.await
+		.unwrap();
+	let (stop, stopped) = tokio::sync::oneshot::channel();
+	let mut server = std::pin::pin!(serve_http(listener, Client::new(engine).0, async {
+		stopped.await.unwrap();
+	}));
+
+	// Hyper sends Continue only once the handler polls the body. Keep it
+	// waiting for the promised bytes through the entire shutdown sequence.
+	stream
+		.write_all(
+			b"PATCH /api/v1/show HTTP/1.1\r\nHost: localhost\r\n\
+		Authorization: Bearer api-token\r\nContent-Type: application/json\r\n\
+		Content-Length: 2\r\nExpect: 100-continue\r\n\r\n",
+		)
+		.await
+		.unwrap();
+	const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+	let mut response = [0; CONTINUE.len()];
+	tokio::select! {
+		result = &mut server => panic!("server exited before shutdown: {result:?}"),
+		result = stream.read_exact(&mut response) => result.unwrap(),
+	};
+	assert_eq!(&response, CONTINUE);
+
+	stop.send(()).unwrap();
+	assert!(futures_util::poll!(&mut server).is_pending());
+	clock.advance(Duration::from_secs(5));
+	assert!(matches!(
+		futures_util::poll!(&mut server),
+		std::task::Poll::Ready(Ok(()))
+	));
+	assert!(!engine.stopped());
+	engine.shutdown().await.unwrap();
+	assert!(engine.stopped());
+}
+
+#[tokio::test]
+async fn stopped_renderer_returns_500_for_preview_and_thumbnail() {
+	let (engine, _) = start_manual(Launch::new(Gpu::noop(), Collection::new())).await;
+	let api = Client::new(&engine);
+	let scene = engine.snapshot().show.collection.scenes()[0].id().as_u64();
+	engine.shutdown().await.unwrap();
+	for path in ["/preview/frame".to_string(), format!("/scenes/{scene}/frame")] {
+		let response = api.send("GET", &path, Value::Null).await;
+		assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR, "{path}");
+		assert_eq!(json_body(response).await["error"]["code"], "internal");
+	}
+}
+
+#[tokio::test]
+async fn moq_handshake_admission_returns_structured_503() {
+	let (engine, _) = start_manual(Launch::new(Gpu::noop(), Collection::new())).await;
+	let state = ServerState::new(
+		engine.clone(),
+		ApiConfig {
+			api_token: Some("api-token".into()),
+			..ApiConfig::default()
+		},
+	);
+	let semaphore = state.moq_handshakes.clone();
+	let mut held = Vec::new();
+	for _ in 0..MAX_MOQ_HANDSHAKES {
+		held.push(semaphore.clone().try_acquire_owned().unwrap());
+	}
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let address = listener.local_addr().unwrap();
+	let app = build_router(state).unwrap();
+	let server = tokio::spawn(async move { axum::serve(listener, app).await });
+	tokio::task::yield_now().await;
+	let protocol = supported_subprotocols(&moq_net::Versions::default())[0].clone();
+	use tungstenite::client::IntoClientRequest as _;
+	let mut request = format!("ws://{address}/api/v1/moq").into_client_request().unwrap();
+	request.headers_mut().insert(
+		header::SEC_WEBSOCKET_PROTOCOL,
+		HeaderValue::from_str(&protocol).unwrap(),
+	);
+	let error = tokio_tungstenite::connect_async(request).await.unwrap_err();
+	let tungstenite::Error::Http(response) = error else {
+		panic!("expected HTTP rejection")
+	};
+	assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+	let error: Value = serde_json::from_slice(response.body().as_ref().unwrap()).unwrap();
+	assert_eq!(error["error"]["code"], "unavailable");
+	assert!(error["error"]["message"].is_string());
+
+	drop(held.pop());
+	let mut request = format!("ws://{address}/api/v1/moq").into_client_request().unwrap();
+	request.headers_mut().insert(
+		header::SEC_WEBSOCKET_PROTOCOL,
+		HeaderValue::from_str(&protocol).unwrap(),
+	);
+	let (_, response) = tokio_tungstenite::connect_async(request).await.unwrap();
+	assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+	server.abort();
+	engine.shutdown().await.unwrap();
+}
+
 #[cfg(feature = "openh264")]
 #[tokio::test]
 #[ignore = "requires software Vulkan and OpenH264; run by just render-sw"]
@@ -332,7 +489,12 @@ async fn moq_preview_requires_a_ticket_and_serves_only_preview_routes() {
 		assert!(publish.is_err(), "a read ticket opened a publisher session");
 
 		let incoming = moq_tokio::origin::spawn();
-		let connection = client.with_subscriber(incoming.clone()).connect(url).await.unwrap();
+		let subscriber = client.with_subscriber(incoming.clone());
+		let connection = subscriber.clone().connect(url.clone()).await.unwrap();
+		assert!(
+			subscriber.connect(url).await.is_err(),
+			"a second session reused the ticket"
+		);
 		connection.tokens().answered().await.unwrap();
 		let grant = connection.auth().grant().peek().expect("the preview grant");
 		assert!(grant.publish.is_empty());
@@ -527,6 +689,57 @@ fn errors_redact_credentials_case_insensitively() {
 	assert!(!value.contains("one"));
 	assert!(!value.contains("two"));
 	assert!(!value.contains("three"));
+}
+
+#[test]
+fn errors_redact_userinfo_basic_and_punctuated_bearer_credentials() {
+	for (message, secret) in [
+		("failed https://user:pass@relay.example:4443/show", "user:pass"),
+		("failed https://user:pa%2Fss@relay.example/show", "user:pa%2Fss"),
+		("failed wss://user:pass@relay.example/show", "user:pass"),
+		("failed Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+		("failed Authorization:Bearer example-credential", "example-credential"),
+		("failed Authorization:Bearer%0Aencoded-secret", "encoded-secret"),
+		("failed Authorization:Basic%0Dencoded-secret", "encoded-secret"),
+		("failed {\"authorization\":\"Bearer compact-secret\"}", "compact-secret"),
+		("failed \"Bearer\": secret", "secret"),
+		("failed Bearer:%0Asecret", "secret"),
+		("failed Bearer%0Dsecret", "secret"),
+	] {
+		let redacted = redact_text(message);
+		assert!(!redacted.contains(secret), "{message} -> {redacted}");
+	}
+}
+
+#[test]
+fn repeated_scheme_words_preserve_paths_and_mask_an_inline_credential() {
+	let segment = "basic-bearer-";
+	let path = segment.repeat(MAX_BODY_BYTES / segment.len() - 1);
+	let filename = format!("{path}logo.png");
+	assert_eq!(redact_text(&filename), filename);
+	assert_eq!(redact_text(&format!("{path}Basic:%0Dsecret")), "[redacted]");
+}
+
+#[test]
+fn preview_tickets_are_consumed_once_and_expire() {
+	let tickets = Mutex::new(BTreeMap::from([
+		(
+			"once".to_owned(),
+			kio::clock::now().saturating_add(Duration::from_secs(60)),
+		),
+		("expired".to_owned(), kio::clock::now()),
+	]));
+	assert!(consume_preview_ticket(&tickets, "once"));
+	assert!(!consume_preview_ticket(&tickets, "once"));
+	assert!(!consume_preview_ticket(&tickets, "expired"));
+}
+
+#[test]
+fn guest_server_failures_map_to_internal_errors() {
+	let stopped = ApiError::guest(anyhow::Error::new(crate::engine::ProgramStopped));
+	assert_eq!(stopped.status, StatusCode::INTERNAL_SERVER_ERROR);
+	let io = ApiError::guest(std::io::Error::other("disk failure").into());
+	assert_eq!(io.status, StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 #[test]
@@ -758,6 +971,23 @@ async fn websocket_commands_reject_aliases_invalid_ids_and_unsupported_condition
 		.await;
 	assert_eq!(ack["ok"], false);
 	assert_eq!(ack["id"], "");
+	for op in ["undo", "redo", "panic"] {
+		let ack = socket.command(json!(op), op, json!({"unexpected": true})).await;
+		assert_eq!(ack["ok"], false, "{op} accepted unknown params");
+		assert_eq!(ack["error"]["code"], "invalid_input", "{op}");
+	}
+	let ack = socket.command(json!("array"), "undo", json!([])).await;
+	assert_eq!(ack["ok"], false);
+	assert_eq!(ack["error"]["code"], "invalid_input");
+	let ack = socket.command(json!("null"), "cut", Value::Null).await;
+	assert_eq!(ack["ok"], false);
+	assert_eq!(ack["error"]["code"], "invalid_input");
+	socket.send(json!({"type":"cmd", "id":"omitted", "op":"panic"})).await;
+	let ack = socket
+		.until("the omitted-params acknowledgement", |message| message["type"] == "ack")
+		.await;
+	assert_eq!(ack["id"], "omitted");
+	assert_eq!(ack["ok"], true);
 
 	engine.shutdown().await.unwrap();
 }

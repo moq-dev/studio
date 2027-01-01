@@ -50,9 +50,10 @@ async fn main() -> anyhow::Result<()> {
 	moq_tokio::crypto::install_default();
 	args.guests
 		.prepare(args.relay.as_ref(), args.scene.as_deref(), config.web_dir.as_deref())?;
-	let joining = guests::Joining::connect(
+	let joining = guests::Joining::connect_with_web(
 		&args.guests,
 		args.relay.as_ref(),
+		config.web_dir.as_deref(),
 		&Default::default(),
 		Default::default(),
 	)?;

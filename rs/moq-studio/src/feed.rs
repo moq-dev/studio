@@ -53,6 +53,7 @@ pub struct Feeds {
 	serving: tokio::task::JoinHandle<()>,
 	/// Enter the room's runtime (including its kio clock) on each feed thread.
 	runtime: tokio::runtime::Handle,
+	wake: tokio::sync::watch::Sender<()>,
 }
 
 impl Feeds {
@@ -60,12 +61,25 @@ impl Feeds {
 	/// `room`, through `origin`, the studio's session there, and publish a feed
 	/// for each guest [`sync`](Self::sync) finds renewed. `clock` and `start`
 	/// are the program audio's, which the feeds' audio is stamped against.
+	#[cfg(test)]
 	pub fn new(
 		room: Arc<Room>,
 		origin: moq_net::origin::Producer,
 		program: Program,
 		clock: ProgramClock,
 		start: Instant,
+	) -> anyhow::Result<Self> {
+		let (wake, _) = tokio::sync::watch::channel(());
+		Self::new_with_wake(room, origin, program, clock, start, wake)
+	}
+
+	pub fn new_with_wake(
+		room: Arc<Room>,
+		origin: moq_net::origin::Producer,
+		program: Program,
+		clock: ProgramClock,
+		start: Instant,
+		wake: tokio::sync::watch::Sender<()>,
 	) -> anyhow::Result<Self> {
 		let (listed, video) = tokio::sync::watch::channel(None);
 		let serving = tokio::spawn(video::serve(origin.clone(), program, clock.clock().clone(), listed));
@@ -78,6 +92,7 @@ impl Feeds {
 			feeds: BTreeMap::new(),
 			serving,
 			runtime: tokio::runtime::Handle::current(),
+			wake,
 		})
 	}
 
@@ -154,11 +169,22 @@ impl Feeds {
 		// One independent reader per renewed guest. A slow encode can only
 		// overrun this guest's bus history, never the I/O or program workers.
 		let runtime = self.runtime.clone();
+		let wake = self.wake.clone();
 		let task = std::thread::Builder::new()
 			.name("guest-audio-encode".into())
 			.spawn(move || {
-				if let Err(err) = runtime.block_on(running.run(stopped)) {
-					tracing::error!(%identity, error = format!("{err:#}"), "a guest's return feed stopped");
+				let retry = match runtime.block_on(running.run(stopped)) {
+					Ok(retry) => retry,
+					Err(err) => {
+						tracing::error!(%identity, error = format!("{err:#}"), "a guest's return feed stopped");
+						true
+					}
+				};
+				if retry {
+					runtime.spawn(async move {
+						kio::clock::sleep(std::time::Duration::from_secs(1)).await;
+						let _ = wake.send(());
+					});
 				}
 			})?;
 		Ok(Feed {
@@ -268,14 +294,18 @@ impl Running {
 	/// List the program's video while on air and encode the picked audio
 	/// until `stopped` or the studio closes, then finish the audio track and
 	/// the catalog.
-	async fn run(mut self, mut stopped: tokio::sync::oneshot::Receiver<()>) -> anyhow::Result<()> {
+	async fn run(mut self, mut stopped: tokio::sync::oneshot::Receiver<()>) -> anyhow::Result<bool> {
+		let mut retry = true;
 		{
 			let listed = list(&mut self.program, &mut self.catalog, &self.reference);
 			tokio::pin!(listed);
 			loop {
 				tokio::select! {
 					biased;
-					_ = &mut stopped => break,
+					_ = &mut stopped => {
+						retry = false;
+						break;
+					},
 					result = &mut listed => { result?; break; }
 					block = self.follow.read() => match block {
 						Some(block) => self.audio.write(&block)?,
@@ -287,7 +317,7 @@ impl Running {
 		// Held while the catalog finishes, which lists the track until then.
 		let _audio = self.audio.finish()?;
 		self.catalog.finish()?;
-		Ok(())
+		Ok(retry)
 	}
 }
 
@@ -359,7 +389,7 @@ mod tests {
 	use url::Url;
 
 	use super::*;
-	use crate::guests::tests::{EXPIRY, Relay, key};
+	use crate::guests::test::{EXPIRY, Relay, key};
 
 	/// The default bus's 10 ms block.
 	const BLOCK: usize = 480;
@@ -563,6 +593,43 @@ mod tests {
 				return catalog;
 			}
 		}
+	}
+
+	#[tokio::test]
+	async fn exited_return_worker_wakes_and_republishes_the_feed() {
+		let clock = kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
+		let connect = Url::parse("https://relay.example/show").unwrap();
+		let page = Url::parse("https://studio.example/join/").unwrap();
+		let key = key("show/guests", &[""], &[""]);
+		let room = Arc::new(Room::new(&connect, "guests", key, page, EXPIRY).unwrap());
+		let origin = moq_tokio::origin::spawn();
+		let (mut feeds, _program) = feeds(&room, &origin);
+		let wake = feeds.wake.subscribe();
+		let (_driver, audio) = AudioBus::new(Default::default(), kio::clock::now()).unwrap();
+		let (collection, sources) = guests(&room, audio);
+		room.stop_renewing("bob").unwrap();
+
+		// Close only this worker's program input. Its stop sender stays live,
+		// as it would on an unexpected exit rather than a revocation.
+		let (input, video) = tokio::sync::watch::channel(None);
+		let program = std::mem::replace(&mut feeds.program, video);
+		feeds.sync(&collection, &sources);
+		feeds.program = program;
+		let path = Room::feed_path("alice", 0).unwrap();
+		let first = origin.consume().request(path.clone(), None).await.unwrap();
+		drop(input);
+		let worker = feeds.feeds.get_mut("alice").unwrap().task.take().unwrap();
+		worker.join().unwrap();
+		first.closed().await;
+		tokio::task::yield_now().await;
+		assert!(!wake.has_changed().unwrap());
+		clock.advance(Duration::from_secs(1));
+		tokio::task::yield_now().await;
+		assert!(wake.has_changed().unwrap(), "no wake after worker exit");
+
+		feeds.sync(&collection, &sources);
+		let replacement = origin.consume().request(path, None).await.unwrap();
+		assert!(listed(&replacement).await.audio.renditions.contains_key("audio"));
 	}
 
 	/// Each guest's feed lists the program's video by reference and audio of

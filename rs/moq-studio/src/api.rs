@@ -25,6 +25,7 @@ use moq_scene::{
 };
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
+use tokio::io::AsyncReadExt;
 use tokio::sync::Semaphore;
 use tower_http::cors::CorsLayer;
 
@@ -43,7 +44,9 @@ pub const MAX_BODY_BYTES: usize = 256 * 1024;
 /// Shared limit for authenticated control and preview WebSockets.
 pub const MAX_WS_CLIENTS: usize = 32;
 /// Maximum number of MoQ handshakes that may wait for an in-band preview ticket.
-const MAX_MOQ_HANDSHAKES: usize = 4;
+const MAX_MOQ_HANDSHAKES: usize = 64;
+const MOQ_SETUP_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_WEB_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// HTTP server configuration.
 #[derive(Clone)]
@@ -116,6 +119,7 @@ struct ServerState {
 	config: Arc<ApiConfig>,
 	ws_clients: Arc<Semaphore>,
 	moq_handshakes: Arc<Semaphore>,
+	moq_admission: moq_tokio::server::Admission,
 	preview_tickets: Arc<Mutex<BTreeMap<String, Instant>>>,
 }
 
@@ -141,6 +145,7 @@ impl ServerState {
 			config: Arc::new(config),
 			ws_clients: Arc::new(Semaphore::new(MAX_WS_CLIENTS)),
 			moq_handshakes: Arc::new(Semaphore::new(MAX_MOQ_HANDSHAKES)),
+			moq_admission: Default::default(),
 			preview_tickets: Arc::default(),
 		}
 	}
@@ -265,10 +270,34 @@ pub async fn serve(engine: Engine, mut config: ApiConfig) -> anyhow::Result<()> 
 		}
 	} else {
 		let listener = tokio::net::TcpListener::from_std(listener)?;
-		axum::serve(listener, app)
-			.with_graceful_shutdown(shutdown_signal(engine.clone()))
-			.await
-			.context("API server failed")
+		serve_http(listener, app, shutdown_signal(engine)).await
+	}
+}
+
+async fn serve_http(
+	listener: tokio::net::TcpListener,
+	app: Router,
+	stop: impl Future<Output = ()>,
+) -> anyhow::Result<()> {
+	let (shutdown, signal) = tokio::sync::oneshot::channel();
+	let server = axum::serve(listener, app)
+		.with_graceful_shutdown(async move {
+			let _ = signal.await;
+		})
+		.into_future();
+	tokio::pin!(server);
+	tokio::select! {
+		result = &mut server => result.context("API server failed"),
+		_ = stop => {
+			let _ = shutdown.send(());
+			match kio::clock::timeout(Duration::from_secs(5), &mut server).await {
+				Ok(result) => result.context("API server failed"),
+				Err(_) => {
+					tracing::warn!("API server did not finish graceful shutdown within 5 seconds");
+					Ok(())
+				}
+			}
+		}
 	}
 }
 
@@ -358,28 +387,27 @@ fn negotiate_subprotocol(headers: &HeaderMap, versions: &moq_net::Versions) -> R
 
 async fn moq_handler(State(state): State<ServerState>, mut request: Request<Body>) -> Response {
 	let Some(key) = upgrade_key(&request) else {
-		return StatusCode::BAD_REQUEST.into_response();
+		return ApiError::bad_request("invalid WebSocket upgrade").into_response();
 	};
 	let protocol = match negotiate_subprotocol(request.headers(), &moq_net::Versions::default()) {
 		Ok(protocol) => protocol,
-		Err(status) => return status.into_response(),
+		Err(_) => return ApiError::bad_request("unsupported WebSocket protocol").into_response(),
 	};
 	let Some(url) = request_url(request.uri(), request.headers()) else {
-		return StatusCode::BAD_REQUEST.into_response();
+		return ApiError::bad_request("invalid WebSocket URL").into_response();
 	};
 	let handshake = match state.moq_handshakes.clone().try_acquire_owned() {
 		Ok(permit) => permit,
-		Err(_) => return (StatusCode::SERVICE_UNAVAILABLE, "too many preview handshakes\n").into_response(),
+		Err(_) => return ApiError::unavailable().into_response(),
 	};
-	let admission = moq_tokio::server::Admission::default();
-	let Some(active) = admission.enter() else {
-		return StatusCode::SERVICE_UNAVAILABLE.into_response();
+	let Some(active) = state.moq_admission.enter() else {
+		return ApiError::unavailable().into_response();
 	};
 	let mut options = moq_tokio::websocket::Options::new(
 		url,
 		moq_net::Server::new()
 			.with_versions(moq_net::Versions::default())
-			.with_timeout(Some(Duration::from_secs(10))),
+			.with_timeout(Some(MOQ_SETUP_TIMEOUT)),
 		active,
 	);
 	options.link.alpn = Some(protocol.clone());
@@ -408,6 +436,10 @@ async fn moq_handler(State(state): State<ServerState>, mut request: Request<Body
 			}
 		};
 		// SETUP carries an opaque credential. Never accept the control bearer or URL credentials.
+		if request.role() == Some(moq_net::setup::Role::Publisher) {
+			request.reject(moq_net::SessionError::Unauthorized);
+			return;
+		}
 		let valid = request.token().is_some_and(|token| {
 			let Ok(key) = std::str::from_utf8(&token.value) else {
 				return false;
@@ -415,10 +447,14 @@ async fn moq_handler(State(state): State<ServerState>, mut request: Request<Body
 			let tickets = state.preview_tickets.lock().unwrap();
 			tickets.get(key).is_some_and(|expiry| *expiry > kio::clock::now())
 		});
-		if !valid || request.role() == Some(moq_net::setup::Role::Publisher) {
+		if !valid {
 			request.reject(moq_net::SessionError::Unauthorized);
 			return;
 		}
+		let Some(token) = request.token().and_then(|token| std::str::from_utf8(&token.value).ok()) else {
+			request.reject(moq_net::SessionError::Unauthorized);
+			return;
+		};
 		let permit = match state.ws_clients.clone().try_acquire_owned() {
 			Ok(permit) => permit,
 			Err(_) => {
@@ -426,6 +462,11 @@ async fn moq_handler(State(state): State<ServerState>, mut request: Request<Body
 				return;
 			}
 		};
+		let consumed = consume_preview_ticket(&state.preview_tickets, token);
+		if !consumed {
+			request.reject(moq_net::SessionError::Unauthorized);
+			return;
+		}
 		drop(handshake);
 		// An absent subscriber still permits direct requests in MoQ. Advertise
 		// and enforce a read-only grant even for bidirectional clients.
@@ -444,6 +485,11 @@ async fn moq_handler(State(state): State<ServerState>, mut request: Request<Body
 		}
 	});
 	switching_protocols(&key, &protocol)
+}
+
+fn consume_preview_ticket(tickets: &Mutex<BTreeMap<String, Instant>>, token: &str) -> bool {
+	let mut tickets = tickets.lock().unwrap();
+	tickets.remove(token).is_some_and(|expiry| expiry > kio::clock::now())
 }
 
 async fn shutdown_signal(engine: Engine) {
@@ -507,15 +553,6 @@ fn websocket_protocol(headers: &HeaderMap) -> Option<(&str, &str)> {
 		return None;
 	}
 	for (index, token) in values.iter().enumerate() {
-		if let Some((scheme, credential)) = token.split_once(' ') {
-			let credential = credential.trim();
-			if scheme.eq_ignore_ascii_case("bearer")
-				&& !credential.is_empty()
-				&& !credential.contains(char::is_whitespace)
-			{
-				return Some((scheme, credential));
-			}
-		}
 		if token.eq_ignore_ascii_case("bearer")
 			&& let Some(credential) = values.get(index + 1).copied()
 			&& !credential.is_empty()
@@ -566,7 +603,7 @@ async fn ws_handler(State(state): State<ServerState>, upgrade: WebSocketUpgrade,
 							Some(Ok(axum::extract::ws::Message::Text(text))) => {
 								let ack = ws_dispatch(&state, text.as_bytes()).await;
 								let Ok(text) = serde_json::to_string(&ack) else { break };
-								if socket.send(axum::extract::ws::Message::Text(text.into())).await.is_err() { break; }
+								if !matches!(kio::clock::timeout(Duration::from_secs(5), socket.send(axum::extract::ws::Message::Text(text.into()))).await, Ok(Ok(()))) { break; }
 								continue;
 							}
 							Some(Ok(axum::extract::ws::Message::Close(_))) | None | Some(Err(_)) => break,
@@ -597,12 +634,13 @@ async fn ws_handler(State(state): State<ServerState>, upgrade: WebSocketUpgrade,
 						})
 					}
 					"ops" => {
-						let current = ops.borrow_and_update().ops_revision;
+						let snapshot = ops.borrow_and_update().clone();
+						let current = snapshot.ops_revision;
 						if ops_revision == Some(current) {
 							continue;
 						}
 						ops_revision = Some(current);
-						serde_json::to_string(&WsOps::new(&ops.borrow()))
+						serde_json::to_string(&WsOps::new(&snapshot))
 					}
 					_ => {
 						let sample = telemetry.borrow_and_update().clone();
@@ -613,11 +651,12 @@ async fn ws_handler(State(state): State<ServerState>, upgrade: WebSocketUpgrade,
 					}
 				};
 				let Ok(text) = text else { break };
-				if socket
-					.send(axum::extract::ws::Message::Text(text.into()))
-					.await
-					.is_err()
-				{
+				if !matches!(kio::clock::timeout(
+					Duration::from_secs(5),
+					socket.send(axum::extract::ws::Message::Text(text.into())),
+				)
+				.await
+				, Ok(Ok(()))) {
 					break;
 				}
 			}
@@ -632,8 +671,12 @@ struct WsCommandFrame {
 	kind: String,
 	id: String,
 	op: String,
-	#[serde(default)]
+	#[serde(default = "empty_params_value")]
 	params: serde_json::Value,
+}
+
+fn empty_params_value() -> serde_json::Value {
+	serde_json::json!({})
 }
 
 #[derive(Debug, Serialize)]
@@ -650,6 +693,14 @@ struct WsAck {
 	result: Option<serde_json::Value>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	error: Option<ApiErrorBody>,
+}
+
+fn empty_params(params: &serde_json::Value) -> Result<(), ApiError> {
+	if params.as_object().is_some_and(|fields| fields.is_empty()) {
+		Ok(())
+	} else {
+		Err(ApiError::bad_request("this command takes no parameters"))
+	}
 }
 
 #[derive(Debug, Deserialize)]
@@ -823,7 +874,7 @@ async fn ws_command(
 			dispatch_edit(
 				state.clone(),
 				condition,
-				Mutation::PatchItem(item_id(&input.id.to_string())?, input.patch),
+				Mutation::PatchItem(Id::from_u64(input.id), input.patch),
 			)
 			.await?
 		}
@@ -894,12 +945,7 @@ async fn ws_command(
 		}
 		"delete_item" => {
 			let input: WsSceneCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
-			dispatch_edit(
-				state.clone(),
-				condition,
-				Mutation::DeleteItem(item_id(&input.id.to_string())?),
-			)
-			.await?
+			dispatch_edit(state.clone(), condition, Mutation::DeleteItem(Id::from_u64(input.id))).await?
 		}
 		"put_source" => {
 			let input: WsSourceCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
@@ -948,9 +994,18 @@ async fn ws_command(
 					.map_err(ApiError::command)?,
 			)?
 		}
-		"undo" => state.engine.undo().await.map_err(ApiError::command)?.1,
-		"redo" => state.engine.redo().await.map_err(ApiError::command)?.1,
-		"panic" => state.engine.panic().await.map_err(ApiError::command)?,
+		"undo" => {
+			empty_params(&params)?;
+			state.engine.undo().await.map_err(ApiError::command)?.1
+		}
+		"redo" => {
+			empty_params(&params)?;
+			state.engine.redo().await.map_err(ApiError::command)?.1
+		}
+		"panic" => {
+			empty_params(&params)?;
+			state.engine.panic().await.map_err(ApiError::command)?
+		}
 		"play" => {
 			let input: WsSourceNameCommand = serde_json::from_value(params).map_err(ApiError::bad_request)?;
 			command_snapshot(
@@ -1079,7 +1134,11 @@ fn no_store_json<T: Serialize>(value: T) -> Response {
 }
 
 async fn preview_frame_handler(State(state): State<ServerState>) -> Result<Response, ApiError> {
-	let (_, jpeg) = state.engine.preview_frame().await.map_err(ApiError::bad_request)?;
+	let (_, jpeg) = state
+		.engine
+		.preview_frame()
+		.await
+		.map_err(|_| ApiError::internal("preview rendering failed"))?;
 	Ok(jpeg_response(jpeg))
 }
 
@@ -1100,7 +1159,11 @@ async fn source_frame(State(state): State<ServerState>, Path(name): Path<String>
 
 /// A small JPEG, or 204 while there is no picture yet.
 async fn thumbnail(state: &ServerState, thumbnail: Thumbnail) -> Result<Response, ApiError> {
-	let jpeg = state.engine.thumbnail(thumbnail).await.map_err(ApiError::bad_request)?;
+	let jpeg = state
+		.engine
+		.thumbnail(thumbnail)
+		.await
+		.map_err(|_| ApiError::internal("thumbnail rendering failed"))?;
 	Ok(jpeg.map_or_else(|| StatusCode::NO_CONTENT.into_response(), jpeg_response))
 }
 
@@ -1348,17 +1411,20 @@ pub(crate) fn redact_text(value: &str) -> String {
 	// could expose the tail of a credential containing %20 or %26, or emit
 	// control characters. Keep harmless diagnostics byte-for-byte intact.
 	let mut output = String::with_capacity(value.len());
-	let mut bearer = false;
+	let mut credential = false;
 	for part in value.split_inclusive(char::is_whitespace) {
 		let word = part.trim_end();
 		if !word.is_empty() {
 			let normalized = decode_marker(word);
-			let trimmed = normalized.trim_end_matches([' ', '\t', '+']);
-			let scheme = trimmed.ends_with("bearer") || (bearer && trimmed.is_empty());
+			let scheme = auth_scheme(&normalized) || (credential && normalized.trim().is_empty());
+			let inline_auth = inline_auth_credential(&normalized);
 			let sensitive = [
 				"bearer ",
 				"bearer+",
 				"bearer\t",
+				"basic ",
+				"basic+",
+				"basic\t",
 				"rtmp://",
 				"rtmps://",
 				"token=",
@@ -1371,16 +1437,87 @@ pub(crate) fn redact_text(value: &str) -> String {
 			]
 			.iter()
 			.any(|marker| normalized.contains(marker));
-			if bearer || scheme || sensitive {
+			if credential || scheme || inline_auth || sensitive || url_userinfo(word) || url_userinfo(&normalized) {
 				output.push_str("[redacted]");
 			} else {
 				output.push_str(word);
 			}
-			bearer = scheme;
+			credential = scheme;
 		}
 		output.push_str(&part[word.len()..]);
 	}
 	output
+}
+
+fn inline_auth_credential(value: &str) -> bool {
+	let value = value
+		.trim_matches(|character: char| matches!(character, '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}'))
+		.trim()
+		.to_ascii_lowercase();
+	for scheme in ["bearer", "basic"] {
+		for (index, _) in value.match_indices(scheme) {
+			if value[..index]
+				.chars()
+				.next_back()
+				.is_some_and(|character| character.is_ascii_alphanumeric())
+			{
+				continue;
+			}
+			let rest = &value[index + scheme.len()..];
+			// Stop at the next letter even when the word contains many
+			// markers. Each punctuation run belongs to at most one match.
+			if rest
+				.chars()
+				.find(|c| !c.is_ascii_punctuation())
+				.is_some_and(char::is_whitespace)
+			{
+				return true;
+			}
+		}
+	}
+	false
+}
+
+fn auth_scheme(value: &str) -> bool {
+	let value = value
+		.trim_matches(|character: char| matches!(character, '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}'))
+		.trim()
+		.to_ascii_lowercase();
+	for scheme in ["bearer", "basic"] {
+		for (index, _) in value.match_indices(scheme) {
+			if value[..index]
+				.chars()
+				.next_back()
+				.is_some_and(|character| character.is_ascii_alphanumeric())
+			{
+				continue;
+			}
+			let rest = &value[index + scheme.len()..];
+			if rest
+				.chars()
+				.all(|character| character.is_ascii_punctuation() || character.is_ascii_whitespace())
+			{
+				return true;
+			}
+		}
+	}
+	false
+}
+
+fn url_userinfo(value: &str) -> bool {
+	let lower = value.to_ascii_lowercase();
+	let mut start = 0;
+	while let Some(offset) = lower[start..].find("://") {
+		let scheme_end = start + offset;
+		let authority_start = scheme_end + 3;
+		let authority = &value[authority_start..];
+		let authority = authority.split(['/', '?', '#']).next().unwrap_or_default();
+		if authority.contains('@') {
+			return true;
+		}
+		start = authority_start;
+	}
+	false
 }
 
 // Fold escapes as they complete, including an escaped '%' in a nested URL.
@@ -1842,19 +1979,33 @@ async fn web_file(state: &ServerState, requested: &str) -> Response {
 	{
 		return StatusCode::NOT_FOUND.into_response();
 	}
-	match tokio::fs::read(file).await {
-		Ok(bytes) => {
-			let mime = web_mime(path);
-			(
-				[
-					(header::CONTENT_TYPE, mime),
-					(header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-				],
-				bytes,
-			)
-				.into_response()
-		}
-		Err(_) => StatusCode::NOT_FOUND.into_response(),
+	let metadata = match tokio::fs::metadata(&file).await {
+		Ok(metadata) if metadata.len() <= MAX_WEB_FILE_BYTES => metadata,
+		Ok(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+		Err(_) => return StatusCode::NOT_FOUND.into_response(),
+	};
+	let handle = match tokio::fs::File::open(file).await {
+		Ok(handle) => handle,
+		Err(_) => return StatusCode::NOT_FOUND.into_response(),
+	};
+	let mut bytes = Vec::with_capacity(metadata.len() as usize);
+	let mut handle = handle.take(MAX_WEB_FILE_BYTES.saturating_add(1));
+	if handle.read_to_end(&mut bytes).await.is_err() {
+		return StatusCode::NOT_FOUND.into_response();
+	}
+	if bytes.len() as u64 > MAX_WEB_FILE_BYTES {
+		return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+	}
+	{
+		let mime = web_mime(path);
+		(
+			[
+				(header::CONTENT_TYPE, mime),
+				(header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+			],
+			bytes,
+		)
+			.into_response()
 	}
 }
 
@@ -1906,6 +2057,13 @@ impl ApiError {
 	fn guest(error: anyhow::Error) -> Self {
 		match error.downcast_ref::<crate::guests::GuestError>() {
 			Some(crate::guests::GuestError::Missing) => Self::not_found_message("the requested guest was not found"),
+			None if error.chain().any(|cause| {
+				cause.downcast_ref::<std::io::Error>().is_some()
+					|| cause.downcast_ref::<crate::engine::ProgramStopped>().is_some()
+			}) =>
+			{
+				Self::internal("the guest operation failed")
+			}
 			None => Self::bad_request_message("the guest request is invalid"),
 		}
 	}
@@ -1935,12 +2093,6 @@ impl ApiError {
 				moq_scene::Error::Invalid(_) => Self::bad_request_message("the scene edit is invalid"),
 				_ => Self::internal("scene operation failed"),
 			};
-		}
-		if error
-			.downcast_ref::<Rejected>()
-			.is_some_and(|error| matches!(error, Rejected::StreamActive))
-		{
-			return Self::conflict_message("stop the stream before changing the canvas");
 		}
 		Self::internal("control operation failed")
 	}

@@ -1,5 +1,5 @@
 use super::*;
-use crate::guests::tests::{EXPIRY, key};
+use crate::guests::test::{EXPIRY, key};
 
 /// Compare both directions with an independent projection of every layer
 /// after deleting one guest, including edits at shifted indices.

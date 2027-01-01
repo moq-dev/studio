@@ -83,7 +83,7 @@ blank 1080p30 scene.
 | --- | --- |
 | `--listen ADDR` | Control listener (default `127.0.0.1:8080`) |
 | `--api-token TOKEN` | Bearer token (or `MOQ_STUDIO_TOKEN`), 1–256 ASCII [HTTP token characters](doc/api.md#authentication-and-limits) |
-| `--web-dir DIR` | Serve the producer UI (`/`) and guest page (`/join/`) from `DIR` |
+| `--web-dir DIR` | Serve the producer UI (`/`) and guest page (`/join/`) from `DIR` (16 MiB per file) |
 | `--media-dir DIR` | Root for relative `image` and `media` paths without URL schemes (defaults to the scene directory; local files are disabled without a scene or this flag) |
 | `--relay URL` | MoQ relay for the program and remote broadcast sources |
 | `--room PATH` | Relay room path for browser guests (requires `--relay`) |
@@ -132,8 +132,9 @@ sleep and clock drift. See the [Guests and mix-minus guide](doc/guests.md).
 
 ### Control API
 
-Send `Authorization: Bearer TOKEN` on every route under `/api/v1` except the
-public `GET /api/v1/health`. The WebSocket (`/api/v1/ws`) also accepts
+Send `Authorization: Bearer TOKEN` on control requests under `/api/v1`.
+`GET /api/v1/health` is public. Each `/api/v1/moq` preview connection needs
+a fresh single-use ticket from `GET /api/v1/preview`. The WebSocket (`/api/v1/ws`) also accepts
 `Sec-WebSocket-Protocol: bearer, TOKEN`.
 It streams state and accepts compact `{ "type":"cmd", "id", "op", "params" }`
 commands with `{ "type":"ack", "id", "ok", "revision", "ops_revision" }` replies. HTTP
@@ -144,8 +145,11 @@ Operational guest, destination, and recording changes use an `ops` message with
 `ops_revision`. Lightweight `tick` messages carry meters, playback, and source dimensions every 60 ms. Scene,
 item, source, audio, and show edits apply to the current revision by default.
 Add `?expected_revision=42` to reject an edit if the show has changed.
-Unknown fields and out-of-range indices return `400`. For both scene and
-always-on-top items, send `PATCH` and `DELETE` to `/api/v1/items/{id}`.
+Unknown fields return `400`, and out-of-range indices return `409`.
+WebSocket `undo`, `redo`, and `panic` accept only empty or omitted `params`.
+Server failures during guest operations or frame rendering return `500`.
+For both scene and always-on-top items, send `PATCH` and `DELETE` to
+`/api/v1/items/{id}`.
 See the [Control API](doc/api.md) for creation routes and examples.
 
 ```sh

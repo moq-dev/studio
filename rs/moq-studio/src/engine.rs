@@ -361,6 +361,17 @@ pub struct Engine {
 	done: watch::Receiver<bool>,
 }
 
+#[derive(Debug)]
+pub(crate) struct ProgramStopped;
+
+impl std::fmt::Display for ProgramStopped {
+	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		formatter.write_str("the program actor is stopped")
+	}
+}
+
+impl std::error::Error for ProgramStopped {}
+
 struct ShutdownGuard {
 	commands: mpsc::Sender<Envelope>,
 	stop_flag: Arc<AtomicBool>,
@@ -474,10 +485,8 @@ impl Engine {
 		self.commands
 			.send(Envelope { command, reply })
 			.await
-			.map_err(|_| anyhow::anyhow!("the program actor is stopped"))?;
-		result
-			.await
-			.map_err(|_| anyhow::anyhow!("the program actor dropped a reply"))?
+			.map_err(|_| anyhow::Error::new(ProgramStopped))?;
+		result.await.map_err(|_| anyhow::Error::new(ProgramStopped))?
 	}
 
 	pub fn snapshot(&self) -> Arc<TelemetrySnapshot> {
