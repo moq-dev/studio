@@ -40,13 +40,19 @@ type Drawn = ((u32, u32), wgpu::TextureFormat);
 struct Bench {
 	device: wgpu::Device,
 	effects: Effects,
+	/// The outline every layer is cut to.
+	shape: Shape,
 }
 
 impl Bench {
 	fn new() -> Self {
 		let (device, queue) = wgpu::Device::noop(&Default::default());
 		let effects = Effects::new(&device, &queue);
-		Self { device, effects }
+		Self {
+			device,
+			effects,
+			shape: Shape::default(),
+		}
 	}
 
 	fn picture(&self, size: (u32, u32)) -> Picture {
@@ -79,7 +85,7 @@ impl Bench {
 					rect: *rect,
 					crop: Crop::default(),
 					filters: filters.iter().collect(),
-					shape: Shape::default(),
+					shape: self.shape,
 				};
 				if let Some(prepared) = self.effects.prepare(&mut frame, item) {
 					let shadow = prepared.shadow.as_ref().map(|shadow| &shadow.shape);
@@ -97,6 +103,9 @@ impl Bench {
 				let uniform = &draw.uniform;
 				for values in [uniform.rect, uniform.input, uniform.valid, uniform.item, uniform.blur] {
 					assert!(values.into_iter().all(f32::is_finite), "{uniform:?}");
+				}
+				for op in &draw.ops {
+					assert!(op.matrix.as_flattened().iter().all(|value| value.is_finite()), "{op:?}");
 				}
 			}
 		}
@@ -200,9 +209,10 @@ fn layers_share_the_rasters_between_their_passes() {
 	}
 }
 
-/// Both raster inputs must still have the same pixels on a cache hit.
+/// The pool draws over neither raster a cached item reads, and the item is
+/// gone once the pool retires them.
 #[test]
-fn reusing_either_raster_invalidates_a_cached_draw() {
+fn a_cached_draw_keeps_both_rasters() {
 	for format in [RASTER, SHAPE] {
 		let mut bench = Bench::new();
 		let picture = bench.picture((640, 360));
@@ -222,14 +232,62 @@ fn reusing_either_raster_invalidates_a_cached_draw() {
 		} else {
 			&prepared.shadow.as_ref().unwrap().shape
 		};
-		let size = input.picture.size();
+		let (size, view) = (input.picture.size(), input.picture.view.clone());
 		let cached = Cached::new(prepared);
-		assert!(cached.get().is_some());
-		// Keep the other rasters busy until the pool reuses this one.
+		bench.effects.submit(frame);
 		let peak = bench.effects.pool.len();
-		let _busy: Vec<_> = (0..peak).map(|_| bench.effects.acquire(format, size)).collect();
-		assert!(cached.get().is_none(), "{format:?} was overwritten");
+		let busy: Vec<_> = (0..=peak).map(|_| bench.effects.acquire(format, size)).collect();
+		assert!(
+			busy.iter().all(|(picture, _)| picture.view != view),
+			"{format:?} was drawn over"
+		);
+		assert!(cached.get().is_some());
+		drop(busy);
+		for _ in 0..RASTER_IDLE_FRAMES {
+			assert!(!bench.effects.pool.is_empty());
+			bench.render(&[(HD, (HD.width(), HD.height()), vec![])]);
+		}
+		assert!(!cached.valid() && cached.get().is_none());
+		assert!(bench.effects.pool.is_empty());
 	}
+}
+
+/// Every coordinate a valid rectangle, outline, or shadow can have draws with
+/// finite uniforms, which [`Bench::render`] checks.
+#[test]
+fn extreme_coordinates_stay_finite() {
+	let edges = [-f32::MAX, -1e30, -8.0, 0.0, 1e30, f32::MAX];
+	let sides = [f32::MIN_POSITIVE, 1e-45, 64.0, 1e30, f32::MAX];
+	let offsets = [-f32::MAX, 0.0, f32::MAX];
+	let outline = Shape::new([0.5; 4], f32::MAX, INK).unwrap();
+	let mut filters = vec![vec![], vec![blur(4.0), opacity(0.5)]];
+	for x in offsets {
+		for y in offsets {
+			for blur in [0.0, f32::MAX] {
+				let shadow = Filter::drop_shadow(x, y, blur, INK).unwrap();
+				filters.push(vec![shadow.clone()]);
+				filters.push(vec![shadow.clone(), opacity(0.5), shadow]);
+			}
+		}
+	}
+	let mut bench = Bench::new();
+	let mut drawn = 0;
+	for x in edges {
+		for y in edges {
+			for width in sides {
+				for height in sides {
+					let rect = Rect::new(x, y, width, height).unwrap();
+					let layers = filters.iter().map(|filters| (rect, filters.clone())).collect();
+					bench.shape = Shape::default();
+					let target = (HD, (HD.width(), HD.height()), layers);
+					drawn += bench.render(std::slice::from_ref(&target)).len();
+					bench.shape = outline;
+					bench.render(&[target]);
+				}
+			}
+		}
+	}
+	assert!(drawn > 0, "some of them show");
 }
 
 /// The next render draws into the last one's rasters, a texel larger or not,

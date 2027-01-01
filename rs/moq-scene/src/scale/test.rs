@@ -115,3 +115,55 @@ fn a_fit_stays_inside_the_target() {
 		}
 	}
 }
+
+fn noop() -> (wgpu::Device, wgpu::Queue, Scaler, SubmissionCounter) {
+	let (device, queue) = wgpu::Device::noop(&Default::default());
+	let counter = SubmissionCounter::default();
+	let pipeline = std::sync::Arc::new(ScalePipeline::new(&device));
+	let scaler =
+		Scaler::with_pipeline_and_counter(&device, &queue, Size::new(64, 32), pipeline, Some(counter.clone())).unwrap();
+	(device, queue, scaler, counter)
+}
+
+/// A rectangle outside the output is refused before wgpu would panic on it.
+#[test]
+fn a_rect_outside_the_output_is_refused() {
+	let (device, queue, mut scaler, _) = noop();
+	let source = FrameTexture::new(&device, Size::new(8, 8)).unwrap();
+	let mut encoder = device.create_command_encoder(&Default::default());
+	for rect in [
+		[0, 0, 0, 32],
+		[0, 0, 64, 0],
+		[1, 0, 64, 32],
+		[0, 1, 64, 32],
+		[64, 0, 1, 1],
+		[u32::MAX, 0, 1, 32],
+		[0, 2, 64, u32::MAX],
+	] {
+		assert!(
+			scaler.encode_into(&mut encoder, source.frame(), rect).is_err(),
+			"{rect:?}"
+		);
+	}
+	for rect in [[0, 0, 64, 32], [63, 31, 1, 1]] {
+		scaler.encode_into(&mut encoder, source.frame(), rect).unwrap();
+	}
+	queue.submit([encoder.finish()]);
+}
+
+/// A pass recorded into an encoder that is dropped leaves the output as it
+/// was, so the next scale of the same frame draws it.
+#[test]
+fn a_dropped_encoder_is_not_cached() {
+	let (device, _queue, mut scaler, counter) = noop();
+	let source = FrameTexture::new(&device, Size::new(8, 8)).unwrap();
+	let mut encoder = device.create_command_encoder(&Default::default());
+	scaler
+		.encode_into(&mut encoder, source.frame(), [0, 0, 64, 32])
+		.unwrap();
+	drop(encoder);
+	scaler.scale(source.frame());
+	assert_eq!(counter.get(), 1, "drawn after the encoder was dropped");
+	scaler.scale(source.frame());
+	assert_eq!(counter.get(), 1, "then cached");
+}

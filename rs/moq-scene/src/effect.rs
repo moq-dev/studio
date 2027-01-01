@@ -325,21 +325,24 @@ impl Kernel {
 }
 
 /// A region of the canvas, in canvas pixels: left, top, right, bottom.
+/// Wider than the `f32`s it is made from, so no edge, offset, or margin summed
+/// from valid ones overflows: a draw's coordinates are all finite.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Area {
-	x0: f32,
-	y0: f32,
-	x1: f32,
-	y1: f32,
+	x0: f64,
+	y0: f64,
+	x1: f64,
+	y1: f64,
 }
 
 impl Area {
 	fn of(rect: Rect) -> Self {
+		let [x, y, width, height] = [rect.x, rect.y, rect.width, rect.height].map(f64::from);
 		Self {
-			x0: rect.x,
-			y0: rect.y,
-			x1: rect.x + rect.width,
-			y1: rect.y + rect.height,
+			x0: x,
+			y0: y,
+			x1: x + width,
+			y1: y + height,
 		}
 	}
 
@@ -347,11 +350,11 @@ impl Area {
 		Self::of(Rect::fill(&canvas))
 	}
 
-	fn width(&self) -> f32 {
+	fn width(&self) -> f64 {
 		self.x1 - self.x0
 	}
 
-	fn height(&self) -> f32 {
+	fn height(&self) -> f64 {
 		self.y1 - self.y0
 	}
 
@@ -359,7 +362,7 @@ impl Area {
 		!(self.x1 > self.x0 && self.y1 > self.y0)
 	}
 
-	fn grow(&self, x: f32, y: f32) -> Self {
+	fn grow(&self, x: f64, y: f64) -> Self {
 		Self {
 			x0: self.x0 - x,
 			y0: self.y0 - y,
@@ -368,7 +371,7 @@ impl Area {
 		}
 	}
 
-	fn shift(&self, x: f32, y: f32) -> Self {
+	fn shift(&self, x: f64, y: f64) -> Self {
 		Self {
 			x0: self.x0 + x,
 			y0: self.y0 + y,
@@ -395,11 +398,13 @@ impl Area {
 		}
 	}
 
-	/// What coordinates `uv`, given at this area's corners, are at `other`'s.
+	/// What coordinates `uv`, given at this area's corners, are at `other`'s,
+	/// which is within it.
 	fn map(&self, uv: [f32; 4], other: &Self) -> [f32; 4] {
-		let u = |x: f32| uv[0] + (x - self.x0) / self.width() * (uv[2] - uv[0]);
-		let v = |y: f32| uv[1] + (y - self.y0) / self.height() * (uv[3] - uv[1]);
-		[u(other.x0), v(other.y0), u(other.x1), v(other.y1)]
+		let uv = uv.map(f64::from);
+		let u = |x: f64| uv[0] + (x - self.x0) / self.width() * (uv[2] - uv[0]);
+		let v = |y: f64| uv[1] + (y - self.y0) / self.height() * (uv[3] - uv[1]);
+		[u(other.x0), v(other.y0), u(other.x1), v(other.y1)].map(|at| at as f32)
 	}
 }
 
@@ -435,11 +440,11 @@ impl Stage {
 	}
 
 	/// How far, in canvas pixels, an output pixel reads from.
-	fn reach(&self) -> (f32, f32) {
+	fn reach(&self) -> (f64, f64) {
 		match *self {
 			Self::Pixel(_) => (0.0, 0.0),
-			Self::Blur(sigma) => (reach(sigma), reach(sigma)),
-			Self::Shadow { x, y, blur, .. } => (x.abs() + reach(blur), y.abs() + reach(blur)),
+			Self::Blur(sigma) => (spread(sigma), spread(sigma)),
+			Self::Shadow { x, y, blur, .. } => (f64::from(x).abs() + spread(blur), f64::from(y).abs() + spread(blur)),
 		}
 	}
 }
@@ -447,6 +452,11 @@ impl Stage {
 /// Where a Gaussian of `sigma` is negligible: three standard deviations.
 fn reach(sigma: f32) -> f32 {
 	(3.0 * sigma).ceil()
+}
+
+/// The [`reach`] of a blur of `sigma` canvas pixels, to grow an [`Area`] by.
+fn spread(sigma: f32) -> f64 {
+	f64::from(reach(sigma))
 }
 
 /// Matches the selector in `fetch`. Only video ignores the alpha byte.
@@ -534,8 +544,8 @@ pub(crate) struct Prepared {
 	bounds: Area,
 }
 
-/// A cross-frame cache entry can reuse a raster until the pool draws over
-/// it. Only a pending draw may keep the pool from doing so.
+/// An item prepared on an earlier frame. It keeps the pool from drawing over
+/// its rasters, but not from retiring them once no frame draws them.
 pub(crate) struct Cached {
 	prepared: Prepared,
 	input: Option<Weak<()>>,
@@ -558,7 +568,7 @@ impl Cached {
 		}
 	}
 
-	/// Drop obsolete texture bindings when the pool reuses or retires a raster.
+	/// Whether the pool still holds every raster it reads.
 	pub fn valid(&self) -> bool {
 		self.input
 			.iter()
@@ -655,7 +665,12 @@ impl Draw {
 				rect: onto.map(FULL, &quad),
 				input: input.area.map(input.uv, &quad),
 				valid: input.valid,
-				item: item.map(UNIT, &quad),
+				// Only the outline reads these, which cuts the item before any
+				// raster grows past it.
+				item: match segment.ops.iter().any(|op| op.kind[0] == Op::SHAPE) {
+					true => item.map(UNIT, &quad),
+					false => UNIT,
+				},
 				count: [segment.ops.len() as u32, 0, input.picture.sampling as u32, 0],
 				conversion: bytemuck::cast(input.picture.color.map(Conversion::new).unwrap_or_default().to_bytes()),
 				..Default::default()
@@ -730,9 +745,9 @@ struct Raster {
 	format: wgpu::TextureFormat,
 	picture: Picture,
 	lease: Lease,
-	/// Whether this render drew into it.
+	/// Whether this render drew into it or from it, for any of its targets.
 	used: bool,
-	/// Clean frames since the raster was last used. A short grace period keeps
+	/// Frames since the raster was last used. A short grace period keeps
 	/// scratch textures available across a source's cadence gap without making
 	/// unused effects permanent.
 	age: u8,
@@ -792,6 +807,13 @@ impl Effects {
 	#[cfg(test)]
 	pub(crate) fn raster_count(&self) -> usize {
 		self.pool.len()
+	}
+
+	/// The textures of the pooled rasters, to tell kept ones from new ones.
+	#[cfg(test)]
+	pub(crate) fn rasters(&self) -> Vec<wgpu::Texture> {
+		let texture = |raster: &Raster| raster.picture.view.texture().clone();
+		self.pool.iter().map(texture).collect()
 	}
 
 	/// Effects drawn on `device`.
@@ -973,8 +995,9 @@ impl Effects {
 		Frame::default()
 	}
 
-	/// Run `frame`'s passes.
-	pub fn submit(&mut self, frame: Frame) -> (wgpu::SubmissionIndex, Vec<Keepalive>) {
+	/// Run `frame`'s passes, and return what the submission reads until it
+	/// finishes, or `None` if the frame draws nothing.
+	pub fn submit(&mut self, frame: Frame) -> Option<(wgpu::SubmissionIndex, Vec<Keepalive>)> {
 		let Frame {
 			mut done,
 			rasters,
@@ -986,6 +1009,17 @@ impl Effects {
 		#[cfg(test)]
 		{
 			self.ran = (commands.len(), 0);
+		}
+		// Keep unused scratch textures through ordinary source cadence gaps.
+		self.pool.retain_mut(|raster| {
+			raster.age = match raster.used {
+				true => 0,
+				false => raster.age.saturating_add(1),
+			};
+			raster.age < RASTER_IDLE_FRAMES
+		});
+		if commands.is_empty() {
+			return None;
 		}
 		let draws = commands.iter().flat_map(|pass| &pass.draws);
 		self.uniforms
@@ -1032,16 +1066,6 @@ impl Effects {
 		if let Some(counter) = &self.submissions {
 			counter.record();
 		}
-		// Keep unused scratch textures through ordinary source cadence gaps.
-		self.pool.retain_mut(|raster| {
-			if raster.used || Arc::strong_count(&raster.lease) > 1 {
-				raster.age = 0;
-				true
-			} else {
-				raster.age = raster.age.saturating_add(1);
-				raster.age < RASTER_IDLE_FRAMES
-			}
-		});
 		// Include draws into rasters, even when the final pass reads only
 		// the finished effect. Cached targets that didn't draw hold no lease here.
 		let keepalives = commands
@@ -1049,7 +1073,7 @@ impl Effects {
 			.flat_map(|pass| pass.draws)
 			.filter_map(|draw| draw.keepalive)
 			.collect();
-		(submission, keepalives)
+		Some((submission, keepalives))
 	}
 
 	/// `item` through its crop and filters, ready to draw onto targets: `None`
@@ -1087,7 +1111,9 @@ impl Effects {
 		let mut bounds = area;
 		let mut segment = Segment::default();
 		// First, so a filter such as a shadow sees the shape.
-		segment.ops.extend(Op::shape(&item.shape, area.width(), area.height()));
+		segment
+			.ops
+			.extend(Op::shape(&item.shape, item.rect.width, item.rect.height));
 		let mut shadow = None;
 		for (index, stage) in stages.iter().enumerate() {
 			// What this stage reads that can still reach the canvas.
@@ -1105,7 +1131,7 @@ impl Effects {
 					}
 				}
 				Stage::Blur(sigma) => {
-					let spread = reach(sigma);
+					let spread = spread(sigma);
 					let region = self.region(frame, &bounds.grow(spread, spread).intersect(&clip(index)))?;
 					let draw = Draw::new(&input, &segment, &area, &region.area, &bounds)?;
 					input = self.blur(frame, RASTER, region, draw, sigma);
@@ -1113,12 +1139,12 @@ impl Effects {
 					bounds = region.area;
 				}
 				Stage::Shadow { x, y, blur, color } => {
-					let spread = reach(blur);
+					let spread = spread(blur);
 					let region = self.region(frame, &bounds.grow(spread, spread).intersect(&clip(index)))?;
 					let mut draw = Draw::new(&input, &segment, &area, &region.area, &bounds)?;
 					draw.kind = Kind::Shape;
 					let mut shape = self.blur(frame, SHAPE, region, draw, blur);
-					shape.area = shape.area.shift(x, y);
+					shape.area = shape.area.shift(x.into(), y.into());
 					let cast = Shadow { shape, color };
 					if index + 1 == stages.len() {
 						shadow = Some(cast);
@@ -1180,7 +1206,7 @@ impl Effects {
 	}
 
 	/// Draw `prepared` onto the target `frame` last started.
-	pub fn draw(&self, frame: &mut Frame, prepared: &Prepared) {
+	pub fn draw(&mut self, frame: &mut Frame, prepared: &Prepared) {
 		let Prepared {
 			shadow,
 			input,
@@ -1195,8 +1221,19 @@ impl Effects {
 		];
 		frame.current().draws.extend(draws.into_iter().flatten());
 		let shape = shadow.as_ref().map(|shadow| &shadow.shape);
-		let leases = shape.into_iter().chain([input]).filter_map(|input| input.lease.clone());
-		frame.leases.extend(leases);
+		for lease in shape
+			.into_iter()
+			.chain([input])
+			.filter_map(|input| input.lease.as_ref())
+		{
+			// The frame's leases last only until its next target, so count a
+			// raster it drew from as used here.
+			let mut pool = self.pool.iter_mut();
+			if let Some(raster) = pool.find(|raster| Arc::ptr_eq(&raster.lease, lease)) {
+				raster.used = true;
+			}
+			frame.leases.push(lease.clone());
+		}
 	}
 
 	/// The whole texels of `frame`'s target covering `area`, or `None` if it is
@@ -1208,12 +1245,12 @@ impl Effects {
 		}
 		let size = frame.target.as_ref().expect("a raster is drawn for a target").size;
 		// From `low` to `high` in texels, then back in canvas pixels.
-		let axis = |low: f32, high: f32, texels: u32, pixels: u32| {
+		let axis = |low: f64, high: f64, texels: u32, pixels: u32| {
 			let (texels, pixels) = (f64::from(texels), f64::from(pixels));
 			// Multiplied first, so the canvas's edges are exactly the target's.
-			let first = (f64::from(low) * texels / pixels).floor();
-			let last = (f64::from(high) * texels / pixels).ceil();
-			let back = |texel: f64| (texel * pixels / texels) as f32;
+			let first = (low * texels / pixels).floor();
+			let last = (high * texels / pixels).ceil();
+			let back = |texel: f64| texel * pixels / texels;
 			(last - first, back(first), back(last))
 		};
 		let (width, x0, x1) = axis(area.x0, area.x1, size.0, frame.canvas.width());
@@ -1268,16 +1305,18 @@ impl Effects {
 		if sigma == 0.0 {
 			return current;
 		}
-		let texels = |size: (u32, u32)| (size.0 as f32 / area.width(), size.1 as f32 / area.height());
+		let texels = |size: (u32, u32)| (f64::from(size.0) / area.width(), f64::from(size.1) / area.height());
 		// Halve until the blur is a few texels wide; each texel of a halving
 		// averages four, so nothing aliases.
-		while sigma * texels(size).0.max(texels(size).1) > SIGMA && (size.0 > 1 || size.1 > 1) {
+		let wide = |size| f64::from(sigma) * f64::max(texels(size).0, texels(size).1);
+		while wide(size) > f64::from(SIGMA) && (size.0 > 1 || size.1 > 1) {
 			size = (size.0.div_ceil(2), size.1.div_ceil(2));
 			current = self.pass(frame, format, &current, size, (0.0, 0.0), &Kernel::HALVE);
 		}
 		let (x, y) = texels(size);
-		current = self.pass(frame, format, &current, size, (1.0, 0.0), &Kernel::gaussian(sigma * x));
-		self.pass(frame, format, &current, size, (0.0, 1.0), &Kernel::gaussian(sigma * y))
+		let sigma = |texels: f64| (f64::from(sigma) * texels) as f32;
+		current = self.pass(frame, format, &current, size, (1.0, 0.0), &Kernel::gaussian(sigma(x)));
+		self.pass(frame, format, &current, size, (0.0, 1.0), &Kernel::gaussian(sigma(y)))
 	}
 
 	/// All of a raster `input` through `kernel` along `axis`, in a new raster
@@ -1312,25 +1351,15 @@ impl Effects {
 	}
 
 	/// A raster of `format` holding `size` texels, reusing one that no pass
-	/// recorded from here on reads.
+	/// recorded from here on reads, nor a [`Cached`] item on a later frame.
+	/// Drawing over a cached one would trade its effect for this one's every
+	/// frame, where a texture more costs neither.
 	fn acquire(&mut self, format: wgpu::TextureFormat, size: (u32, u32)) -> (Picture, Lease) {
 		let size = (bucket(size.0).min(self.limit), bucket(size.1).min(self.limit));
 		let matches = |raster: &Raster| raster.format == format && raster.picture.size == size;
-		// Prefer scratch textures that no cached Prepared entry can observe.
-		// A cached raster is safe to overwrite as a last resort because
-		// `Arc::make_mut` below invalidates its weak lease and the compositor
-		// will rebuild that entry.
-		let free = self
-			.pool
-			.iter()
-			.position(|raster| {
-				matches(raster) && Arc::strong_count(&raster.lease) == 1 && Arc::weak_count(&raster.lease) == 0
-			})
-			.or_else(|| {
-				self.pool
-					.iter()
-					.position(|raster| matches(raster) && Arc::strong_count(&raster.lease) == 1)
-			});
+		let free = self.pool.iter().position(|raster| {
+			matches(raster) && Arc::strong_count(&raster.lease) == 1 && Arc::weak_count(&raster.lease) == 0
+		});
 		let index = free.unwrap_or_else(|| {
 			let texture = self.device.create_texture(&wgpu::TextureDescriptor {
 				label: Some("moq-scene raster"),
@@ -1356,9 +1385,6 @@ impl Effects {
 			self.pool.len() - 1
 		});
 		let raster = &mut self.pool[index];
-		// The pool is the sole owner. Detach weak cache entries before
-		// overwriting the pixels they describe.
-		Arc::make_mut(&mut raster.lease);
 		raster.used = true;
 		(raster.picture.clone(), raster.lease.clone())
 	}

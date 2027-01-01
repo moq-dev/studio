@@ -9,7 +9,7 @@ for each defect.
 
 Non-goals: GPU compositor caching, `Effects` raster pooling, or `Slot::clear()`
 rendering behavior (handled in
-[scene-compositor-and-effects-hardening](/quest/m0/scene-compositor-and-effects-hardening.md)),
+its own, finished quest),
 broad new `klaw` models and `proptest` suites (sequenced into `m1` in
 [scene-and-engine-klaw-proptest-proofs](/quest/m1/scene-and-engine-klaw-proptest-proofs.md)
 per the settled `m0`/`m1` split), or video rotation / HDR tone-mapping (tracked
@@ -88,5 +88,4 @@ Validation: `just ci` passes cleanly (including `render-sw` on Linux).
 
 ## Related
 
-- [Harden moq-scene compositor caching, invalidation, and effects math](/quest/m0/scene-compositor-and-effects-hardening.md) - sibling `moq-scene` quest covering GPU compositor, `Effects`, `Slot::clear()`, and `Scaler`
 - [Add klaw state-machine models and proptest suites for moq-scene and engine](/quest/m1/scene-and-engine-klaw-proptest-proofs.md) - `m1` exhaustive `klaw` and `proptest` verification for `Driver::media`, `Driver::broadcast`, `playout::Writer`, `Text`, and `edit`

@@ -376,8 +376,9 @@ impl Scaler {
 		let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
 			label: Some("moq-scene scale"),
 		});
-		self.encode_into(&mut encoder, source, rect);
+		self.record(&mut encoder, source, rect);
 		self.queue.submit([encoder.finish()]);
+		self.last = Some((source.texture.clone(), source.write, rect));
 		if let Some(counter) = &self.submissions {
 			counter.record();
 		}
@@ -385,20 +386,41 @@ impl Scaler {
 	}
 
 	/// Record the scale pass into an existing encoder and return the output
-	/// texture. The pass is skipped when the source texture, its last write
-	/// and destination rectangle are unchanged. This lets callers batch scaling
-	/// with other GPU work while retaining the standalone [`Self::scale`]
-	/// convenience method. Submit `encoder` before recording another pass with
-	/// this scaler so the cached output is no longer in use.
+	/// texture, drawing into `rect` of it (`[x, y, width, height]`) and black
+	/// around that. This lets callers batch scaling with other GPU work.
+	/// Submit `encoder` before recording another pass with this scaler.
+	///
+	/// The pass is skipped while the output holds the same frame in the same
+	/// place from [`Self::scale`] or [`Self::fit`]. One recorded here is never
+	/// reused, since `encoder` may be dropped without running it.
+	///
+	/// Fails, recording nothing, if `rect` is empty or leaves the output.
 	pub fn encode_into(
 		&mut self,
 		encoder: &mut wgpu::CommandEncoder,
 		source: FrameRef<'_>,
 		rect: [u32; 4],
-	) -> &wgpu::Texture {
-		if self.cached(source, rect) {
-			return &self.output;
+	) -> Result<&wgpu::Texture, Error> {
+		let [x, y, width, height] = rect;
+		let within =
+			|at: u32, length: u32, side: u32| length > 0 && at.checked_add(length).is_some_and(|end| end <= side);
+		let output = self.output.size();
+		if !within(x, width, output.width) || !within(y, height, output.height) {
+			return Err(Error::Invalid(format!(
+				"{width}x{height} at {x},{y} is not within the {}x{} output",
+				output.width, output.height
+			)));
 		}
+		if !self.cached(source, rect) {
+			self.record(encoder, source, rect);
+		}
+		Ok(&self.output)
+	}
+
+	/// Record the scale pass. What the output holds is unknown until the
+	/// caller submits it.
+	fn record(&mut self, encoder: &mut wgpu::CommandEncoder, source: FrameRef<'_>, rect: [u32; 4]) {
+		self.last = None;
 		let [x, y, width, height] = rect;
 		if self.bind.as_ref().is_none_or(|(cached, _)| cached != source.texture) {
 			let source_view = scale_view(source.texture, self.pipeline.view_format);
@@ -440,8 +462,6 @@ impl Scaler {
 			pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
 			pass.draw(0..3, 0..1);
 		}
-		self.last = Some((source.texture.clone(), source.write, rect));
-		&self.output
 	}
 }
 
