@@ -191,9 +191,9 @@ pub(super) struct RenderLoop {
 	pub(super) start: Instant,
 	pub(super) clock: ProgramClock,
 	pub(super) last_video: Option<moq_net::Timestamp>,
-	pub(super) last_encoder_sample: Instant,
 	pub(super) peak_audio_levels: BTreeMap<String, f32>,
 	pub(super) peak_window_start: Instant,
+	pub(super) encoder_samples: VecDeque<(Instant, u64)>,
 	pub(super) health: HealthSnapshot,
 	pub(super) source_tasks: tokio::task::JoinSet<()>,
 	pub(super) export: export::Pool,
@@ -222,6 +222,8 @@ pub(super) struct LiveHandles {
 	pub(super) off_air_video_opening: bool,
 	pub(super) off_air_video_failed: bool,
 	pub(super) off_air_video_generation: u64,
+	pub(super) off_air_video_open: Option<tokio::task::JoinHandle<()>>,
+	pub(super) ending_video: bool,
 	pub(super) video_stops: tokio::task::JoinSet<Vec<moq_video::encode::Finished>>,
 	pub(super) video_allocator: watch::Sender<moq_net::bandwidth::Allocator>,
 	pub(super) relay_config: Option<Relay>,
@@ -232,7 +234,6 @@ pub(super) struct LiveHandles {
 	pub(super) relay_retry: crate::retry::Retry,
 	pub(super) relay_since: Option<Instant>,
 	pub(super) relay_watch: Option<tokio::task::JoinHandle<()>>,
-	pub(super) relay_close: Option<tokio::task::JoinHandle<()>>,
 	pub(super) video_generation: u64,
 	pub(super) video_open: Option<tokio::task::JoinHandle<()>>,
 	pub(super) ending: Option<tokio::task::JoinHandle<()>>,
@@ -340,8 +341,10 @@ impl Program {
 						relay.abort(moq_net::Error::Session(moq_net::SessionError::Internal));
 					}
 					Action::CloseRelay => {
-						// EndStream transfers the relay to its tracked drain task so
-						// queued video reaches the producers before close begins.
+						self.handles.relay_generation = self.handles.relay_generation.wrapping_add(1);
+						if let Some(watch) = self.handles.relay_watch.take() {
+							watch.abort();
+						}
 					}
 					Action::ResetAllocator => {
 						self.handles.video_allocator.send_replace(Default::default());
@@ -530,9 +533,9 @@ impl Program {
 				start,
 				clock,
 				last_video: None,
-				last_encoder_sample: start,
 				peak_audio_levels: BTreeMap::new(),
 				peak_window_start: start,
+				encoder_samples: VecDeque::new(),
 				health: HealthSnapshot::default(),
 				source_tasks: tokio::task::JoinSet::new(),
 				export: Default::default(),
@@ -558,6 +561,8 @@ impl Program {
 				off_air_video_opening: false,
 				off_air_video_failed: false,
 				off_air_video_generation: 0,
+				off_air_video_open: None,
+				ending_video: false,
 				video_stops: tokio::task::JoinSet::new(),
 				video_allocator: watch::Sender::new(video_allocator),
 				relay_config,
@@ -567,7 +572,6 @@ impl Program {
 				relay_retry: Default::default(),
 				relay_since: None,
 				relay_watch: None,
-				relay_close: None,
 				video_generation: 0,
 				video_open: None,
 				ending: None,
@@ -649,8 +653,17 @@ impl Program {
 		if let Some(open) = self.handles.video_open.take() {
 			let _ = open.await;
 		}
+		if let Some(open) = self.handles.off_air_video_open.take() {
+			let _ = open.await;
+		}
 		if let Some(ending) = self.handles.ending.take() {
 			let _ = ending.await;
+		}
+		// Opening and ending workers report through the actor queue. Process every
+		// report before retiring the remaining handles so a late successful opener
+		// cannot be dropped synchronously after shutdown has been acknowledged.
+		while let Ok(event) = self.events.try_recv() {
+			self.handle_event(event);
 		}
 		let video = self.handles.video.take();
 		let stop_video = tokio::task::spawn_blocking(move || {
@@ -685,15 +698,12 @@ impl Program {
 		drop(shutdown_finished);
 		self.transition(live::Input::Drained);
 		self.publish();
-		self.stopped.send_replace(true);
-		if let Some(close) = self.handles.relay_close.take() {
-			let _ = close.await;
-		}
 		if let Some(relay) = self.handles.relay.take()
 			&& let Err(error) = relay.close().await
 		{
 			tracing::warn!(%error, "relay did not close cleanly during shutdown");
 		}
+		self.stopped.send_replace(true);
 	}
 
 	pub(super) fn shutdown_lifecycle(&mut self) {
@@ -791,6 +801,31 @@ impl Program {
 				result,
 				mut replies,
 			} => {
+				if let JpegKey::Thumbnail(thumbnail) = &key {
+					let current = self.render.compositor.thumbnail_revision(thumbnail).unwrap_or(0);
+					if revision != current {
+						// The original request may still be answered by the frame it
+						// asked for. Later requests remain in `waiting` for the next
+						// render, and the obsolete JPEG never enters the cache.
+						self.render.thumbnails.finished(thumbnail);
+						match result {
+							Ok(jpeg) => {
+								for reply in replies {
+									let _ = reply.send(Ok(CommandResult::Thumbnail(Some(jpeg.clone()))));
+								}
+							}
+							Err(error) => {
+								let message = format!("{error:#}");
+								for reply in replies {
+									let _ = reply.send(Err(anyhow::anyhow!("{message}")));
+								}
+							}
+						}
+						return;
+					}
+					self.render.thumbnails.finished(thumbnail);
+					replies.extend(self.render.thumbnails.take_waiting(thumbnail));
+				}
 				let stale_preview = matches!(key, JpegKey::Preview(_))
 					&& (generation != self.preview_generation
 						|| self.preview_target().is_some_and(
@@ -840,8 +875,20 @@ impl Program {
 			}
 			ProgramEvent::Ended { finished } => {
 				self.handles.ending.take();
+				self.handles.ending_video = false;
 				drop(finished);
+				if !self.handles.recorder.active()
+					&& !self.handles.publication_demand.wanted()
+					&& self.handles.video.is_some()
+				{
+					self.stop_video();
+				}
 				self.transition(live::Input::Ended);
+				if self.handles.video.is_some()
+					&& (self.handles.recorder.active() || self.handles.publication_demand.wanted())
+				{
+					self.transition(live::Input::VideoOpened);
+				}
 				self.publish_ops();
 				if self.live_controller.take_pending_go_live()
 					&& let Err(error) = self.start_live()
@@ -868,8 +915,12 @@ impl Program {
 				self.observe_demand();
 				match result {
 					Ok(video) => {
-						if self.live_controller.shutting_down() {
+						let keep = self.handles.recorder.active() || self.handles.publication_demand.wanted();
+						if self.live_controller.shutting_down()
+							|| (!keep && self.live_controller.state() == LiveState::Ending)
+						{
 							retire_video(&mut self.handles.video_stops, video);
+							self.transition(live::Input::VideoCancelled);
 						} else {
 							self.handles.video = Some(video);
 							self.transition(live::Input::VideoOpened);
@@ -883,6 +934,7 @@ impl Program {
 				if generation == self.handles.off_air_video_generation =>
 			{
 				self.handles.off_air_video_opening = false;
+				self.handles.off_air_video_open = None;
 				if self.render.compositor.off_air().is_some() && self.handles.off_air_demand.wanted() {
 					match result {
 						Ok(video) => {
@@ -899,14 +951,34 @@ impl Program {
 				}
 				self.publish();
 			}
-			ProgramEvent::VideoReady { result: Ok(video), .. } => {
+			ProgramEvent::VideoReady {
+				generation,
+				result: Ok(video),
+				..
+			} => {
+				let tracked = self.handles.video_open.take().is_some();
 				retire_video(&mut self.handles.video_stops, video);
+				if tracked && generation != self.handles.video_generation {
+					self.transition(live::Input::VideoCancelled);
+				}
 			}
-			ProgramEvent::VideoReady { result: Err(_), .. } => {}
+			ProgramEvent::VideoReady {
+				generation,
+				result: Err(_),
+				..
+			} => {
+				let tracked = self.handles.video_open.take().is_some();
+				if tracked && generation != self.handles.video_generation {
+					self.transition(live::Input::VideoCancelled);
+				}
+			}
 			ProgramEvent::OffAirVideoReady { result: Ok(video), .. } => {
+				self.handles.off_air_video_open = None;
 				retire_video(&mut self.handles.video_stops, video);
 			}
-			ProgramEvent::OffAirVideoReady { result: Err(_), .. } => {}
+			ProgramEvent::OffAirVideoReady { result: Err(_), .. } => {
+				self.handles.off_air_video_open = None;
+			}
 			ProgramEvent::RelayReady { generation, result } if generation == self.handles.relay_generation => {
 				self.handles.relay_dial = None;
 				match result {
@@ -956,6 +1028,10 @@ impl Program {
 	}
 
 	pub(super) fn observe_demand(&mut self) {
+		if self.live_controller.shutting_down() {
+			return;
+		}
+		self.handles.outputs.prune_failed();
 		self.transition(live::Input::DemandChanged(self.handles.publication_demand.wanted()));
 		self.handles.audio.recover_preview(|| {
 			let bus = self.render.sources.context().audio.config();
@@ -1007,6 +1083,9 @@ impl Program {
 	}
 
 	pub(super) fn spawn_video_open(&mut self) {
+		if self.handles.video_open.is_some() {
+			return;
+		}
 		let allocator = self.handles.video_allocator.subscribe();
 		self.handles.video_generation = self.handles.video_generation.wrapping_add(1);
 		let generation = self.handles.video_generation;
@@ -1028,6 +1107,9 @@ impl Program {
 	}
 
 	pub(super) fn spawn_off_air_video_open(&mut self) {
+		if self.handles.off_air_video_open.is_some() {
+			return;
+		}
 		self.handles.off_air_video_opening = true;
 		self.handles.off_air_video_failed = false;
 		self.handles.off_air_video_generation = self.handles.off_air_video_generation.wrapping_add(1);
@@ -1039,21 +1121,15 @@ impl Program {
 		let catalog = self.handles._off_air_catalog.clone();
 		let canvas = self.doc.collection.canvas();
 		let events = self.event_sender.clone();
-		std::thread::Builder::new()
-			.name("off-air-video-open".into())
-			.spawn(move || {
-				let runtime = tokio::runtime::Builder::new_current_thread()
-					.enable_all()
-					.build()
-					.expect("off-air video runtime");
-				let result = runtime
-					.block_on(VideoOutput::new(
-						&gpu, &scalers, &broadcast, catalog, canvas, allocator, generation,
-					))
-					.context("cannot open the off-air video encoder");
-				let _ = events.send(ProgramEvent::OffAirVideoReady { generation, result });
-			})
-			.expect("off-air video opener thread");
+		let runtime = tokio::runtime::Handle::current();
+		self.handles.off_air_video_open = Some(tokio::task::spawn_blocking(move || {
+			let result = runtime
+				.block_on(VideoOutput::new(
+					&gpu, &scalers, &broadcast, catalog, canvas, allocator, generation,
+				))
+				.context("cannot open the off-air video encoder");
+			let _ = events.send(ProgramEvent::OffAirVideoReady { generation, result });
+		}));
 	}
 
 	pub(super) fn spawn_relay_watch(&mut self) {
@@ -1094,13 +1170,6 @@ impl Program {
 		}
 		self.handles.outputs.clear_errors();
 		let keep_video = self.handles.recorder.active() || self.handles.publication_demand.wanted();
-		let opener = (!keep_video).then(|| self.handles.video_open.take()).flatten();
-		if opener.is_some() {
-			self.handles.video_generation = self.handles.video_generation.wrapping_add(1);
-		}
-		if !keep_video {
-			self.transition(live::Input::VideoCancelled);
-		}
 		// A sender clone keeps the worker alive while the ending task flushes a
 		// retained ladder. Do not clone it when the worker itself is being taken,
 		// otherwise `VideoOutput::stop` can wait forever for the clone to drop.
@@ -1113,20 +1182,22 @@ impl Program {
 			})
 			.flatten();
 		let video = (!keep_video).then(|| self.handles.video.take()).flatten();
+		if video.is_some() {
+			// The controller must stop claiming this worker before Ended. The
+			// ending task now owns the only handle and will retire it there.
+			self.transition(live::Input::VideoTransferred);
+		}
+		let ending_video = video.is_some() || video_sender.is_some();
 		if let Some(watch) = self.handles.relay_watch.take() {
 			watch.abort();
 		}
 		self.handles.relay_generation = self.handles.relay_generation.wrapping_add(1);
 		let relay = self.handles.relay.take();
-		let relay_close = self.handles.relay_close.take();
 		let events = self.event_sender.clone();
 		if let Some(ending) = self.handles.ending.take() {
 			ending.abort();
 		}
 		self.handles.ending = Some(tokio::spawn(async move {
-			if let Some(open) = opener {
-				let _ = open.await;
-			}
 			let video = tokio::task::spawn_blocking(move || {
 				if let Some(mut video) = video {
 					if let Some(sender) = &video.frames {
@@ -1148,11 +1219,9 @@ impl Program {
 			{
 				tracing::warn!(%error, "relay did not close cleanly after End Stream");
 			}
-			if let Some(close) = relay_close {
-				let _ = close.await;
-			}
 			let _ = events.send(ProgramEvent::Ended { finished: video });
 		}));
+		self.handles.ending_video = ending_video;
 		self.publish_ops();
 		Ok(CommandResult::Snapshot(self.snapshot()))
 	}
@@ -1579,6 +1648,7 @@ impl Program {
 	}
 
 	pub(super) fn frame(&mut self, tick: Instant) {
+		self.handles.outputs.reap_retiring();
 		let started = kio::clock::now();
 		let shown = self.render.thumbnails.shown(started);
 		self.render.compositor.set_thumbnails(shown.clone());
@@ -1597,13 +1667,6 @@ impl Program {
 			return;
 		}
 		self.preview_dirty = false;
-		if !self.preview_inflight && (!self.preview_waiting.is_empty() || self.preview_retry) {
-			self.preview_retry = false;
-			let replies = std::mem::take(&mut self.preview_waiting);
-			for reply in replies {
-				self.handle_preview(reply);
-			}
-		}
 		{
 			let mut read_cache = self.render.read_cache.lock().unwrap();
 			read_cache.set_revision(
@@ -1622,6 +1685,13 @@ impl Program {
 				);
 			}
 		}
+		if !self.preview_inflight && (!self.preview_waiting.is_empty() || self.preview_retry) {
+			self.preview_retry = false;
+			let replies = std::mem::take(&mut self.preview_waiting);
+			for reply in replies {
+				self.handle_preview(reply);
+			}
+		}
 		self.render.health.render_error = None;
 		self.render.health.frame_time = Some(started.elapsed());
 		self.render.answer_thumbnails(&self.event_sender);
@@ -1636,14 +1706,14 @@ impl Program {
 				timestamp: pts,
 				current: None,
 				off_air: None,
-				capacity: (export::QUEUED + 1)
-					.saturating_mul(
-						(self.handles.video.is_some() as usize)
-							+ (self.handles.off_air_video.is_some() as usize)
-							+ self.handles.outputs.worker_count(),
-					)
-					.saturating_add(1)
-					.max(export::SLOTS),
+				capacity: export::capacity(
+					self.handles.video.is_some(),
+					self.handles.off_air_video.is_some(),
+					self.handles.outputs.worker_count(),
+					self.handles.video_stops.len(),
+					self.handles.outputs.retiring(),
+					self.handles.ending_video,
+				),
 			};
 			if let Some(video) = &mut self.handles.video {
 				video.send(&mut tick, self.handles.recorder.active());
@@ -1667,7 +1737,10 @@ impl Program {
 				.saturating_mul(
 					(self.handles.video.is_some() as usize)
 						+ (self.handles.off_air_video.is_some() as usize)
-						+ self.handles.outputs.worker_count(),
+						+ self.handles.outputs.worker_count()
+						+ self.handles.video_stops.len()
+						+ self.handles.outputs.retiring()
+						+ self.handles.ending_video as usize,
 				)
 				.saturating_add(1)
 				.max(export::SLOTS),
@@ -1688,12 +1761,27 @@ impl Program {
 				.saturating_add(video.copies.swap(0, Ordering::Relaxed));
 			encoded = encoded.saturating_add(video.encoded.swap(0, Ordering::Relaxed));
 		}
-		let elapsed = started.saturating_duration_since(self.render.last_encoder_sample);
-		self.render.health.encoder_load = encoded
+		self.render.encoder_samples.push_back((started, encoded));
+		while self
+			.render
+			.encoder_samples
+			.front()
+			.is_some_and(|(sample, _)| started.saturating_duration_since(*sample) >= ENCODER_WINDOW)
+		{
+			self.render.encoder_samples.pop_front();
+		}
+		let total = self.render.encoder_samples.iter().map(|(_, count)| *count).sum::<u64>();
+		let elapsed = self
+			.render
+			.encoder_samples
+			.front()
+			.map_or(ENCODER_WINDOW, |(sample, _)| {
+				started.saturating_duration_since(*sample).max(ENCODER_WINDOW)
+			});
+		self.render.health.encoder_load = total
 			.saturating_mul(1_000_000_000)
 			.checked_div(elapsed.as_nanos().min(u128::from(u64::MAX)) as u64)
 			.unwrap_or(0);
-		self.render.last_encoder_sample = started;
 		if let Some(error) = video_failed {
 			self.transition(live::Input::VideoFailed(error));
 			self.publish();

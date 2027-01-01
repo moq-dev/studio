@@ -392,5 +392,104 @@ fn read_cache_hits_refresh_interest_and_invalidate_revisions() {
 	);
 	cache.set_revision(key.clone(), Some(8));
 	assert!(cache.get(&key).is_none());
+	let preview = JpegKey::Preview(PreviewStage::Program);
+	cache.set_revision(preview.clone(), Some(3));
+	cache.insert(
+		preview.clone(),
+		JpegEntry {
+			revision: 3,
+			size: moq_video::Size::new(16, 9),
+			jpeg: bytes::Bytes::from_static(b"preview"),
+		},
+	);
+	cache.set_revision(preview.clone(), Some(4));
+	assert!(
+		cache.get(&preview).is_none(),
+		"PreviewFrame must invalidate an obsolete revision"
+	);
 	assert!(cache.shown(asked.saturating_add(thumbnails::LINGER)).is_empty());
+}
+
+#[tokio::test]
+async fn engine_shutdown_is_idempotent_after_stopped() {
+	let (engine, _) = start_manual(Launch::new(Gpu::noop(), Collection::new())).await;
+	engine.shutdown().await.unwrap();
+	assert!(engine.stopped());
+	engine.shutdown().await.unwrap();
+	assert!(engine.stopped());
+}
+
+#[tokio::test]
+async fn engine_shutdown_joins_when_stopped_is_already_true() {
+	let (engine, _) = start_manual(Launch::new(Gpu::noop(), Collection::new())).await;
+	let (release, blocked) = std_mpsc::channel();
+	let thread = std::thread::spawn(move || blocked.recv().unwrap());
+	let (_stopped_tx, stopped) = watch::channel(true);
+	let (done, done_rx) = watch::channel(false);
+	let stopped_engine = Engine {
+		commands: engine.commands.clone(),
+		show: engine.show.clone(),
+		ops: engine.ops.clone(),
+		telemetry: engine.telemetry.clone(),
+		stopped,
+		program: engine.program.clone(),
+		preview: engine.preview.clone(),
+		join: Arc::new(ShutdownGuard {
+			commands: engine.commands.clone(),
+			stop_flag: engine.join.stop_flag.clone(),
+			thread: Mutex::new(Some(thread)),
+			done,
+		}),
+		done: done_rx,
+	};
+	let mut shutdown = Box::pin(stopped_engine.shutdown());
+	tokio::select! {
+		biased;
+		result = &mut shutdown => panic!("shutdown returned before joining the stopped thread: {result:?}"),
+		() = tokio::task::yield_now() => {}
+	}
+	release.send(()).unwrap();
+	shutdown.await.unwrap();
+	engine.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn frame_invalidates_preview_waiters_before_answering_cache() {
+	let _clock = kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
+	let show = Arc::new(initial_show(Collection::new()));
+	let ops = Arc::new(initial_ops());
+	let (stopped, _) = watch::channel(false);
+	let mut program = Program::new(
+		Launch::new(Gpu::noop(), Collection::new()),
+		Publishers {
+			show: watch::Sender::new(show.clone()),
+			ops: watch::Sender::new(ops.clone()),
+			telemetry: watch::Sender::new(Arc::new(initial_telemetry(show, ops))),
+		},
+		stopped,
+		Arc::new(AtomicBool::new(false)),
+		tokio::runtime::Handle::current(),
+		Default::default(),
+	)
+	.unwrap();
+	program.doc.collection = Arc::new(Collection::new());
+	let key = JpegKey::Preview(PreviewStage::Program);
+	program
+		.render
+		.read_cache
+		.lock()
+		.unwrap()
+		.set_revision(key.clone(), Some(0));
+	program.render.read_cache.lock().unwrap().insert(
+		key,
+		JpegEntry {
+			revision: 0,
+			size: moq_video::Size::new(16, 9),
+			jpeg: bytes::Bytes::from_static(b"old-preview"),
+		},
+	);
+	let (reply, mut result) = oneshot::channel();
+	program.preview_waiting.push(reply);
+	program.frame(kio::clock::now());
+	assert!(matches!(result.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
 }

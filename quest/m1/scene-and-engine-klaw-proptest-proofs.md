@@ -73,6 +73,4 @@ fixes (rejected: bundling heavy new `klaw` and `proptest` suites into `m0`).
 
 Validation: `just ci` passes cleanly (including `render-sw` on Linux).
 
-## Related
 
-- [Fix LiveController video flush race, shutdown leaks, and render-loop bugs](/quest/m0/live-lifecycle-and-shutdown-hardening.md) - `m0` engine lifecycle bug fixes

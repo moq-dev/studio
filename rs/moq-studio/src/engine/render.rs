@@ -229,6 +229,12 @@ async fn video_worker(
 			VideoWorkerInput::Frame(input) => input,
 			VideoWorkerInput::Idle => {
 				for rung in &mut rungs {
+					if let Some(gate) = &mut rung.gate
+						&& let Err(error) = gate.encode(&mut rung.producer, false).await
+					{
+						*failed.lock().unwrap() = Some(error.to_string());
+						break 'frames;
+					}
 					if let Err(error) = rung.producer.discontinuity().await {
 						*failed.lock().unwrap() = Some(error.to_string());
 						break 'frames;
@@ -264,7 +270,7 @@ async fn video_worker(
 				Err(error) => {
 					tracing::error!(%error, "program video GPU copy failed");
 					*failed.lock().unwrap() = Some(error.to_string());
-					continue;
+					break 'frames;
 				}
 			};
 			let frame = match pending.wait() {
@@ -272,7 +278,7 @@ async fn video_worker(
 				Err(error) => {
 					tracing::error!(%error, "program video readback failed");
 					*failed.lock().unwrap() = Some(error.to_string());
-					continue;
+					break 'frames;
 				}
 			};
 			if let Err(error) = rung.producer.write(Arc::new(frame)).await {
@@ -334,22 +340,26 @@ impl RenderLoop {
 	) -> anyhow::Result<Option<moq_video::render::readback::Pending>> {
 		let size = moq_video::Size::new(texture.width(), texture.height());
 		const READBACK_POOL_LIMIT: usize = 8;
+		let missing = !self.readbacks.contains_key(&size);
+		let oldest = (missing && self.readbacks.len() >= READBACK_POOL_LIMIT)
+			.then(|| self.readback_lru.front().copied())
+			.flatten();
+		if missing {
+			let readback = moq_video::render::readback::Readback::new(&self.gpu.device, &self.gpu.queue, size)?;
+			if oldest.is_some() {
+				let oldest = self.readback_lru.pop_front().expect("readback LRU has an oldest entry");
+				self.readbacks.remove(&oldest);
+			}
+			self.readbacks.insert(size, readback);
+		}
+		let readback = match self.readbacks.get_mut(&size) {
+			Some(readback) => readback,
+			None => unreachable!("readback was inserted above"),
+		};
 		if let Some(position) = self.readback_lru.iter().position(|cached| *cached == size) {
 			self.readback_lru.remove(position);
 		}
 		self.readback_lru.push_back(size);
-		if !self.readbacks.contains_key(&size)
-			&& self.readbacks.len() >= READBACK_POOL_LIMIT
-			&& let Some(oldest) = self.readback_lru.pop_front()
-		{
-			self.readbacks.remove(&oldest);
-		}
-		let readback = match self.readbacks.entry(size) {
-			std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-			std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
-				moq_video::render::readback::Readback::new(&self.gpu.device, &self.gpu.queue, size)?,
-			),
-		};
 		let pending = readback.copy(texture)?;
 		if pending.is_some() {
 			self.export.metrics.readback_submits.fetch_add(1, Ordering::Relaxed);

@@ -13,6 +13,7 @@ pub(super) enum Input {
 	GoLive,
 	EndStream,
 	Ended,
+	VideoTransferred,
 	StartRecording,
 	StopRecording,
 	RecordingFinished,
@@ -71,6 +72,7 @@ enum Video {
 	Closed,
 	Opening,
 	Open,
+	Flushing,
 	Failed(String),
 }
 
@@ -170,7 +172,7 @@ impl LiveController {
 				self.video = Video::Opening;
 				actions.push(Action::OpenVideo);
 			}
-			(Video::Open, false) => {
+			(Video::Open, false) if self.session != Session::Ending => {
 				self.video = Video::Closed;
 				actions.push(Action::StopVideo);
 			}
@@ -214,9 +216,12 @@ impl LiveController {
 			GoLive => {
 				// The actor has successfully (re)opened audio before committing Go Live.
 				self.audio_error = None;
-				self.output_live = false;
 				self.retry_video();
 				if matches!(self.session, Session::Off | Session::Direct) {
+					let was_off = self.session == Session::Off;
+					if was_off {
+						self.output_live = false;
+					}
 					self.relay_error = None;
 					self.session = if self.relay_configured {
 						actions.push(DialRelay);
@@ -231,10 +236,23 @@ impl LiveController {
 			}
 			DestinationsEdited if self.active() => actions.push(SyncOutputs),
 			Ended if self.session == Session::Ending => {
+				// A retained worker flushes in place. A transferred worker was
+				// explicitly marked Closed before its ending task took ownership.
+				let retain_video =
+					matches!(self.video, Video::Open | Video::Flushing) && (self.recording || self.demand);
+				let pending_opener = self.video == Video::Opening;
 				self.session = Session::Off;
 				self.sending = false;
 				self.output_live = false;
+				self.video = if retain_video {
+					Video::Open
+				} else if pending_opener {
+					Video::Opening
+				} else {
+					Video::Closed
+				};
 			}
+			VideoTransferred if self.session == Session::Ending => self.video = Video::Closed,
 			RecordingFinished => self.recording = false,
 			OutputsState {
 				configured,
@@ -277,6 +295,7 @@ impl LiveController {
 					actions.push(CloseRecorder);
 				} else if self.video == Video::Open {
 					actions.push(FlushVideo);
+					self.video = Video::Flushing;
 				}
 				self.release_relay(&mut actions, CloseRelay);
 				self.session = if matches!(input, Shutdown) {
@@ -319,17 +338,26 @@ impl LiveController {
 				};
 			}
 			AudioOpened => self.audio_error = None,
-			VideoCancelled if self.video == Video::Opening => self.video = Video::Closed,
-			VideoOpened if self.video == Video::Opening => self.video = Video::Open,
+			VideoCancelled if matches!(self.video, Video::Opening | Video::Flushing) => self.video = Video::Closed,
+			VideoCancelled if self.video == Video::Open && self.session == Session::Ending => {
+				self.video = Video::Closed
+			}
+			VideoCancelled if self.video == Video::Closed => {}
+			VideoOpened if self.audio_error.is_some() && matches!(self.video, Video::Opening | Video::Flushing) => {
+				actions.push(StopVideo);
+				self.video = Video::Closed;
+			}
+			VideoOpened if matches!(self.video, Video::Opening | Video::Flushing) => self.video = Video::Open,
+			VideoOpened if self.video == Video::Closed && self.needs_video() => self.video = Video::Open,
 			VideoFailed(_) if self.video == Video::Opening && !self.needs_video() => self.video = Video::Closed,
-			VideoFailed(_) if !matches!(self.video, Video::Open | Video::Opening) => {}
+			VideoFailed(_) if !matches!(self.video, Video::Open | Video::Opening | Video::Flushing) => {}
 			VideoFailed(_) | AudioFailed(_) => {
 				if self.recording {
 					self.recording = false;
 					actions.push(StopRecorder);
 				}
 				self.release_relay(&mut actions, AbortRelay);
-				if self.video == Video::Open {
+				if matches!(self.video, Video::Open | Video::Flushing) {
 					actions.push(StopVideo);
 					self.video = Video::Closed;
 				}
@@ -366,15 +394,15 @@ impl LiveController {
 				actions.push(StopVideo);
 			}
 			CanvasChanged if self.can_resize() && self.video == Video::Opening => {
-				// The old opener cannot be cancelled, so invalidate its state and
-				// let the actor's generation guard discard its late result.
+				// The actor invalidates the opener generation. Its replacement is
+				// serialized by the program opener guard.
 				self.video = Video::Closed;
 			}
 			_ => {}
 		}
 		self.reconcile_video(&mut actions);
 		debug_assert!(!self.output_live || self.state() == LiveState::Live);
-		debug_assert!(self.video != Video::Open || self.needs_video());
+		debug_assert!(self.video != Video::Open || self.needs_video() || self.session == Session::Ending);
 		actions
 	}
 }

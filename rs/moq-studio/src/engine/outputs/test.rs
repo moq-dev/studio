@@ -215,6 +215,11 @@ async fn aac_failure_is_reported_and_retried_while_another_destination_sends() {
 		let statuses = outputs.snapshot();
 		assert_eq!((statuses[0].state, &statuses[0].error), ("connecting", &None));
 		assert_eq!(statuses[1].state, "failed");
+		outputs.prune_failed();
+		assert!(
+			!outputs.live.as_ref().unwrap().pushes.contains_key(aac_id),
+			"failed destination push must release its destination handle"
+		);
 		let error = statuses[1].error.as_deref().unwrap();
 		assert!(error.starts_with("AAC encoder: "), "{error}");
 		// The Opus push alone keeps the session up.

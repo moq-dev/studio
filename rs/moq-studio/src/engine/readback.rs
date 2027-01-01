@@ -37,6 +37,7 @@ impl ReadCache {
 		})
 	}
 
+	#[cfg(test)]
 	pub(super) fn thumbnail(&mut self, thumbnail: &Thumbnail) -> Option<bytes::Bytes> {
 		let jpeg = self.get(&JpegKey::Thumbnail(thumbnail.clone()))?.jpeg;
 		self.asked.insert(thumbnail.clone(), kio::clock::now());

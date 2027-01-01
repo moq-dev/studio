@@ -62,6 +62,20 @@ fn a_live_destination_stays_live_while_it_reconnects() {
 }
 
 #[test]
+fn duplicate_go_live_keeps_a_live_direct_output_latched() {
+	let mut live = start(true, true);
+	assert_eq!(live.transition(RelayConnected), [OpenVideo]);
+	assert!(live.transition(VideoOpened).is_empty());
+	assert_eq!(
+		live.transition(VideoFailed("gone".into())),
+		[AbortRelay, ResetAllocator, StopVideo]
+	);
+	assert_eq!(live.state(), LiveState::Live);
+	assert_eq!(live.transition(GoLive), [DialRelay, SyncOutputs]);
+	assert_eq!(live.state(), LiveState::Live);
+}
+
+#[test]
 fn a_local_preview_does_not_promote_a_connecting_destination() {
 	let mut live = LiveController::new(false);
 	assert_eq!(live.transition(GoLive), [SyncOutputs]);
@@ -224,6 +238,18 @@ fn audio_failure_cancels_a_dial_and_discards_a_pending_open() {
 	assert!(live.transition(RelayConnected).is_empty());
 	assert_eq!(live.transition(VideoOpened), [StopVideo]);
 	assert_eq!(live.state(), LiveState::Off);
+}
+
+#[test]
+fn end_stream_flushes_video_before_closing_connected_relay() {
+	let mut live = start(true, false);
+	assert_eq!(live.transition(RelayConnected), [OpenVideo]);
+	assert!(live.transition(VideoOpened).is_empty());
+	assert_eq!(
+		live.transition(EndStream),
+		[StopOutputs, FlushVideo, CloseRelay, ResetAllocator]
+	);
+	assert_eq!(live.state(), LiveState::Ending);
 }
 
 #[test]

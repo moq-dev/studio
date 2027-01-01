@@ -110,5 +110,4 @@ Validation: `just ci` passes cleanly.
 ## Related
 
 - [moq-webrtc: add connect and request timeouts to WHIP HTTP signaling client](https://github.com/moq-dev/moq/issues/15096) - upstream HTTP client timeout defense in depth
-- [Fix LiveController video flush race, shutdown leaks, and render-loop bugs](/quest/m0/live-lifecycle-and-shutdown-hardening.md) - caller `engine/outputs.rs` interacts with `moq-egress` `Proven` and teardown
 - [Add klaw, proptest, and fast-check verification suites for API, egress, store, and web](/quest/m1/api-egress-and-web-verification-proofs.md) - `m1` `proptest` suites for `Endpoint`, `Backoff`, `Progress`, and extended WHIP `DialPolicy` integration tests

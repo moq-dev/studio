@@ -104,6 +104,89 @@ async fn shutdown_waits_for_worker(last: usize) {
 	assert!(*is_stopped.borrow());
 }
 
+#[tokio::test]
+async fn end_live_waits_for_transferred_video_before_reporting_ended() {
+	let _clock = kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
+	moq_tokio::crypto::install_default();
+	let show = Arc::new(initial_show(Collection::new()));
+	let ops = Arc::new(initial_ops());
+	let (stopped, _) = watch::channel(false);
+	let mut program = Program::new(
+		Launch::new(Gpu::noop(), Collection::new()),
+		Publishers {
+			show: watch::Sender::new(show.clone()),
+			ops: watch::Sender::new(ops.clone()),
+			telemetry: watch::Sender::new(Arc::new(initial_telemetry(show, ops))),
+		},
+		stopped,
+		Arc::new(AtomicBool::new(false)),
+		tokio::runtime::Handle::current(),
+		Default::default(),
+	)
+	.unwrap();
+	program.live_controller.transition(live::Input::GoLive);
+	program.live_controller.transition(live::Input::DemandChanged(true));
+	program.live_controller.transition(live::Input::VideoOpened);
+	let (video, release) = blocked_video();
+	program.handles.video = Some(video);
+	assert!(!program.handles.recorder.active());
+	assert!(!program.handles.publication_demand.wanted());
+	program.end_live().unwrap();
+	assert!(program.handles.video.is_none(), "end_live retained video unexpectedly");
+	for _ in 0..8 {
+		let _ = tokio::task::spawn_blocking(|| ()).await;
+		if let Ok(ProgramEvent::Ended { .. }) = program.events.try_recv() {
+			panic!("ending video reported completion before its worker was released");
+		}
+	}
+	release.send(()).unwrap();
+	for _ in 0..64 {
+		let _ = tokio::task::spawn_blocking(|| ()).await;
+		if matches!(program.events.try_recv(), Ok(ProgramEvent::Ended { .. })) {
+			return;
+		}
+	}
+	panic!("ending video reported no completion after its worker was released");
+}
+
+#[tokio::test]
+async fn stale_thumbnail_completion_answers_its_waiter() {
+	let _clock = kio::clock::Manual::new().install(&tokio::runtime::Handle::current());
+	moq_tokio::crypto::install_default();
+	let show = Arc::new(initial_show(Collection::new()));
+	let ops = Arc::new(initial_ops());
+	let (stopped, _) = watch::channel(false);
+	let mut program = Program::new(
+		Launch::new(Gpu::noop(), Collection::new()),
+		Publishers {
+			show: watch::Sender::new(show.clone()),
+			ops: watch::Sender::new(ops.clone()),
+			telemetry: watch::Sender::new(Arc::new(initial_telemetry(show, ops))),
+		},
+		stopped,
+		Arc::new(AtomicBool::new(false)),
+		tokio::runtime::Handle::current(),
+		Default::default(),
+	)
+	.unwrap();
+	let thumbnail = Thumbnail::Source("stale".into());
+	let key = JpegKey::Thumbnail(thumbnail.clone());
+	let (reply, mut result) = oneshot::channel();
+	program.handle_event(ProgramEvent::JpegReady {
+		key,
+		revision: 1,
+		generation: 0,
+		size: moq_video::Size::new(16, 9),
+		result: Ok(bytes::Bytes::from_static(b"old")),
+		replies: vec![reply],
+	});
+	assert!(matches!(
+		result.try_recv(),
+		Ok(Ok(CommandResult::Thumbnail(Some(jpeg)))) if jpeg == bytes::Bytes::from_static(b"old")
+	));
+	assert_eq!(program.render.thumbnails.waiting_len(), 0);
+}
+
 fn program_for_scene(scene: &Path) -> Program {
 	moq_tokio::crypto::install_default();
 	let mut launch = Launch::new(Gpu::noop(), Collection::new());

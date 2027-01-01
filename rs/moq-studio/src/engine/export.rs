@@ -16,6 +16,20 @@ mod test;
 pub(super) const QUEUED: usize = 3;
 pub(crate) const SLOTS: usize = QUEUED + 2;
 
+pub(crate) fn capacity(
+	program: bool,
+	off_air: bool,
+	outputs: usize,
+	video_stops: usize,
+	retiring: usize,
+	ending: bool,
+) -> usize {
+	(QUEUED + 1)
+		.saturating_mul((program as usize) + (off_air as usize) + outputs + video_stops + retiring + ending as usize)
+		.saturating_add(1)
+		.max(SLOTS)
+}
+
 #[derive(Default)]
 pub(crate) struct Pool {
 	slots: Vec<Arc<FrameTexture>>,

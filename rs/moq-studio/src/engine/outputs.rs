@@ -39,6 +39,7 @@ pub(super) struct Outputs {
 	/// Failed pushes are retried only after Go Live or an edit to that push.
 	retry_all: bool,
 	retry_ids: std::collections::HashSet<String>,
+	blocked: std::collections::HashSet<String>,
 }
 
 struct Live {
@@ -49,11 +50,13 @@ struct Live {
 	route: moq_net::origin::Route,
 	catalog: moq_mux::catalog::Producer,
 	openers: tokio::task::JoinSet<()>,
+	retiring: tokio::task::JoinSet<()>,
 }
 
 struct RetryPolicy<'a> {
 	all: bool,
 	ids: &'a std::collections::HashSet<String>,
+	blocked: &'a std::collections::HashSet<String>,
 }
 
 struct Push {
@@ -84,6 +87,7 @@ impl Outputs {
 			last_setup_errors: HashMap::new(),
 			retry_all: false,
 			retry_ids: std::collections::HashSet::new(),
+			blocked: std::collections::HashSet::new(),
 		})
 	}
 
@@ -106,7 +110,9 @@ impl Outputs {
 		// restart can redial a server still holding our previous session.
 		if let Some(live) = &mut self.live {
 			live.pushes.clear();
-			live.video.take();
+			for mut video in live.video.take() {
+				video.retire_output(&mut live.retiring);
+			}
 			live.aac.clear();
 			live.openers.abort_all();
 		}
@@ -117,6 +123,7 @@ impl Outputs {
 		self.last_setup_errors.clear();
 		self.error = None;
 		self.retry_all = true;
+		self.blocked.clear();
 	}
 
 	pub fn replace_store(&mut self, store: destinations::Store, affected: Option<String>) {
@@ -126,7 +133,8 @@ impl Outputs {
 		self.last_setup_errors
 			.retain(|id, _| ids.contains(id) && affected.as_deref() != Some(id.as_str()));
 		if let Some(id) = affected {
-			self.retry_ids.insert(id);
+			self.retry_ids.insert(id.clone());
+			self.blocked.remove(&id);
 		}
 		self.store = store;
 		self.error = None;
@@ -151,6 +159,45 @@ impl Outputs {
 			live.openers.abort_all();
 			while live.openers.join_next().await.is_some() {}
 			live.egress.drained().await;
+			while live.retiring.join_next().await.is_some() {}
+		}
+	}
+
+	pub fn prune_failed(&mut self) {
+		let Some(live) = &mut self.live else { return };
+		let failed_audio = live.aac.error().is_some();
+		let failed: Vec<_> = live
+			.pushes
+			.iter()
+			.filter(|(_, push)| {
+				push.destination.state().is_final()
+					|| live.video.get(&push.encode).is_some_and(|video| video.error.is_some())
+					|| (push.audio == AudioCodec::Aac && failed_audio)
+			})
+			.map(|(id, _)| id.clone())
+			.collect();
+		for id in failed {
+			let error = live.pushes.get(&id).and_then(|push| live.status_for_push(push).1);
+			if let Some(push) = live.pushes.remove(&id) {
+				self.blocked.insert(id.as_str().to_owned());
+				if let Some(error) = error {
+					self.last_errors.insert(id.clone(), error);
+				}
+				if let Some(mut video) = live.video.leave(&push.encode) {
+					video.retire_output(&mut live.retiring);
+				}
+				drop(push.destination);
+			}
+		}
+	}
+
+	pub fn retiring(&self) -> usize {
+		self.live.as_ref().map_or(0, |live| live.retiring.len())
+	}
+
+	pub fn reap_retiring(&mut self) {
+		if let Some(live) = &mut self.live {
+			while live.retiring.try_join_next().is_some() {}
 		}
 	}
 
@@ -224,6 +271,11 @@ impl Outputs {
 		if let Some(live) = &mut self.live {
 			for (encode, video) in live.video.iter_mut() {
 				video.frame(tick, encode.framerate, fps);
+			}
+			for (_, video) in live.video.iter_mut() {
+				if video.error.is_some() {
+					video.retire_output(&mut live.retiring);
+				}
 			}
 		}
 	}
@@ -300,6 +352,7 @@ impl Program {
 			RetryPolicy {
 				all: self.handles.outputs.retry_all,
 				ids: &self.handles.outputs.retry_ids,
+				blocked: &self.handles.outputs.blocked,
 			},
 		);
 		self.handles.outputs.retry_all = false;
@@ -377,6 +430,7 @@ impl Live {
 			route,
 			catalog,
 			openers: tokio::task::JoinSet::new(),
+			retiring: tokio::task::JoinSet::new(),
 		})
 	}
 
@@ -419,14 +473,19 @@ impl Live {
 		before.retain(|id, push| {
 			let retry_push = retry.all || retry.ids.contains(id.as_str());
 			if retry_failed_encodes.contains(&push.encode) || (retry_push && push.destination.state().is_final()) {
-				self.video.leave(&push.encode);
+				if let Some(mut video) = self.video.leave(&push.encode) {
+					video.retire_output(&mut self.retiring);
+				}
 				return false;
 			}
 			true
 		});
-		let new_aac = store
-			.entries()
-			.any(|(saved, _)| saved.on && saved.audio == AudioCodec::Aac && !before.contains_key(&saved.id));
+		let new_aac = store.entries().any(|(saved, _)| {
+			saved.on
+				&& saved.audio == AudioCodec::Aac
+				&& !before.contains_key(&saved.id)
+				&& !retry.blocked.contains(saved.id.as_str())
+		});
 		let retry_aac = self.aac.error().is_some()
 			&& (retry.all
 				|| new_aac || store
@@ -442,6 +501,9 @@ impl Live {
 				.set(open_aac(self.route.broadcast(), self.catalog.clone(), input).map_err(|error| error.to_string()));
 		}
 		for (saved, endpoint) in store.entries().filter(|(saved, _)| saved.on) {
+			if retry.blocked.contains(saved.id.as_str()) && !(retry.all || retry.ids.contains(saved.id.as_str())) {
+				continue;
+			}
 			let encode = saved.encode.at(canvas.framerate_value());
 			if !(retry_aac && saved.audio == AudioCodec::Aac)
 				&& before
@@ -492,7 +554,9 @@ impl Live {
 		}
 		for push in before.into_values() {
 			drop(push.destination);
-			self.video.leave(&push.encode);
+			if let Some(mut video) = self.video.leave(&push.encode) {
+				video.retire_output(&mut self.retiring);
+			}
 		}
 	}
 
@@ -518,18 +582,12 @@ fn open_aac(
 	Ok(Producer::new(broadcast, catalog, input, &options)?)
 }
 
-impl Drop for Video {
-	fn drop(&mut self) {
-		self.retire();
-	}
-}
-
 impl Video {
 	/// Closing an encoder waits for its queued frames. Wait off the actor, so
 	/// the other outputs keep their frames.
-	fn retire(&mut self) {
+	fn retire_output(&mut self, retiring: &mut tokio::task::JoinSet<()>) {
 		if let Some(output) = self.output.take() {
-			tokio::task::spawn_blocking(move || drop(output));
+			retiring.spawn_blocking(move || drop(output));
 		}
 	}
 
@@ -604,7 +662,6 @@ impl Video {
 		let Some(output) = &mut self.output else { return };
 		if let Some(error) = output.failure() {
 			self.error = Some(error);
-			self.retire();
 			return;
 		}
 		self.phase += fps;

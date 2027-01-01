@@ -50,6 +50,7 @@ const COMMAND_CAPACITY: usize = 64;
 // Existing WebSocket meter cadence, independent of canvas FPS.
 const TELEMETRY_PERIOD: Duration = Duration::from_millis(60);
 const PEAK_WINDOW: Duration = Duration::from_millis(100);
+const ENCODER_WINDOW: Duration = Duration::from_secs(1);
 
 /// Headless device selection for the compositor and video encoders.
 #[derive(Clone)]
@@ -356,24 +357,23 @@ pub struct Engine {
 	stopped: watch::Receiver<bool>,
 	program: moq_net::origin::Consumer,
 	preview: moq_net::origin::Consumer,
-	read_cache: Arc<Mutex<ReadCache>>,
-	stop_flag: Arc<AtomicBool>,
-	join: Arc<Mutex<Option<JoinHandle<()>>>>,
+	join: Arc<ShutdownGuard>,
+	done: watch::Receiver<bool>,
 }
 
-impl Drop for Engine {
+struct ShutdownGuard {
+	commands: mpsc::Sender<Envelope>,
+	stop_flag: Arc<AtomicBool>,
+	thread: Mutex<Option<JoinHandle<()>>>,
+	done: watch::Sender<bool>,
+}
+
+impl Drop for ShutdownGuard {
 	fn drop(&mut self) {
-		// Explicit `shutdown` is the synchronous API.  The last handle still
-		// owns the command sender while `Drop` runs, so hand the actor a shutdown
-		// envelope and let a reaper join it after this handle releases that sender.
-		// This keeps a dropped handle from leaving a program thread behind while
-		// avoiding a blocking join from an arbitrary Tokio task.
-		if Arc::strong_count(&self.join) != 1 {
-			return;
-		}
-		let Some(thread) = self.join.lock().unwrap().take() else {
+		let Some(thread) = self.thread.get_mut().unwrap().take() else {
 			return;
 		};
+		let done = self.done.clone();
 		self.stop_flag.store(true, Ordering::Release);
 		let (reply, _result) = oneshot::channel();
 		let _ = self.commands.try_send(Envelope {
@@ -386,6 +386,7 @@ impl Drop for Engine {
 				if thread.join().is_err() {
 					tracing::error!("program thread panicked while being dropped");
 				}
+				done.send_replace(true);
 			})
 			.ok();
 	}
@@ -402,6 +403,7 @@ impl Engine {
 		let (telemetry_published, telemetry) = watch::channel(Arc::new(initial_telemetry(initial, initial_ops)));
 		let (commands, receiver) = mpsc::channel(capacity);
 		let (stopped, stopped_rx) = watch::channel(false);
+		let (done, done_rx) = watch::channel(false);
 		let stop_flag = Arc::new(AtomicBool::new(false));
 		let actor_stop = stop_flag.clone();
 		let read_cache = Arc::new(Mutex::new(ReadCache::default()));
@@ -447,6 +449,12 @@ impl Engine {
 			})
 			.context("cannot start program thread")?;
 		let (program, preview) = ready_rx.await.context("program thread stopped while starting")??;
+		let shutdown_guard = Arc::new(ShutdownGuard {
+			commands: commands.clone(),
+			stop_flag: stop_flag.clone(),
+			thread: Mutex::new(Some(thread)),
+			done,
+		});
 		Ok(Self {
 			commands,
 			show,
@@ -455,9 +463,8 @@ impl Engine {
 			stopped: stopped_rx,
 			program,
 			preview,
-			read_cache,
-			stop_flag,
-			join: Arc::new(Mutex::new(Some(thread))),
+			join: shutdown_guard,
+			done: done_rx,
 		})
 	}
 
@@ -532,9 +539,6 @@ impl Engine {
 	}
 	/// A JPEG of `thumbnail`, or `None` while it has no picture yet.
 	pub async fn thumbnail(&self, thumbnail: Thumbnail) -> anyhow::Result<Option<bytes::Bytes>> {
-		if let Some(jpeg) = self.read_cache.lock().unwrap().thumbnail(&thumbnail) {
-			return Ok(Some(jpeg));
-		}
 		match self.dispatch(Command::Thumbnail(thumbnail)).await? {
 			CommandResult::Thumbnail(jpeg) => Ok(jpeg),
 			_ => anyhow::bail!("the program returned the wrong thumbnail result"),
@@ -544,10 +548,11 @@ impl Engine {
 	/// Stop the actor and join every program task. The actor drains its frame
 	/// and audio state before acknowledging this command.
 	pub async fn shutdown(&self) -> anyhow::Result<()> {
-		if self.stopped() {
-			return Ok(());
-		}
-		let result = self.dispatch(Command::Shutdown).await;
+		let result = if self.stopped() {
+			Ok(())
+		} else {
+			self.dispatch(Command::Shutdown).await.map(|_| ())
+		};
 		if !self.stopped() {
 			let mut stopped = self.stopped.clone();
 			stopped
@@ -560,12 +565,23 @@ impl Engine {
 		{
 			return Err(error);
 		}
-		let thread = self.join.lock().unwrap().take();
+		let thread = self.join.thread.lock().unwrap().take();
 		if let Some(thread) = thread {
-			tokio::task::spawn_blocking(move || thread.join())
+			let done = self.join.done.clone();
+			tokio::task::spawn_blocking(move || {
+				let result = thread.join();
+				done.send_replace(true);
+				result
+			})
+			.await
+			.map_err(|_| anyhow::anyhow!("program join task panicked"))?
+			.map_err(|_| anyhow::anyhow!("program thread panicked"))?;
+		}
+		if !*self.done.borrow() {
+			let mut done = self.done.clone();
+			done.changed()
 				.await
-				.map_err(|_| anyhow::anyhow!("program join task panicked"))?
-				.map_err(|_| anyhow::anyhow!("program thread panicked"))?;
+				.map_err(|_| anyhow::anyhow!("program join completion was dropped"))?;
 		}
 		Ok(())
 	}

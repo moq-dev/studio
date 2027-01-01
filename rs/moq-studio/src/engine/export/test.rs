@@ -27,3 +27,11 @@ fn route_slot_claims_invalidate_the_other_route() {
 	assert_eq!(pool.current, Some(1));
 	assert_eq!(pool.off_air, None);
 }
+
+#[test]
+fn simultaneous_program_and_off_air_export_reserves_both_workers() {
+	let both = capacity(true, true, 0, 0, 0, false);
+	assert_eq!(both, (QUEUED + 1) * 2 + 1);
+	let with_retirement = capacity(true, true, 0, 1, 1, true);
+	assert_eq!(with_retirement, (QUEUED + 1) * 5 + 1);
+}

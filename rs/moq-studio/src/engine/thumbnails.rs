@@ -19,6 +19,7 @@ type Reply = oneshot::Sender<anyhow::Result<CommandResult>>;
 pub(super) struct Thumbnails {
 	read_cache: Arc<Mutex<ReadCache>>,
 	waiting: BTreeMap<Thumbnail, Vec<Reply>>,
+	inflight: BTreeSet<Thumbnail>,
 }
 
 impl Thumbnails {
@@ -26,6 +27,7 @@ impl Thumbnails {
 		Self {
 			read_cache,
 			waiting: BTreeMap::new(),
+			inflight: BTreeSet::new(),
 		}
 	}
 
@@ -42,9 +44,23 @@ impl Thumbnails {
 
 	/// Tell everyone waiting that nothing could be drawn.
 	pub fn fail(&mut self, error: &moq_scene::Error) {
+		self.inflight.clear();
 		for reply in std::mem::take(&mut self.waiting).into_values().flatten() {
 			let _ = reply.send(Err(anyhow::anyhow!("cannot draw a thumbnail: {error}")));
 		}
+	}
+
+	pub fn finished(&mut self, thumbnail: &Thumbnail) {
+		self.inflight.remove(thumbnail);
+	}
+
+	pub fn take_waiting(&mut self, thumbnail: &Thumbnail) -> Vec<Reply> {
+		self.waiting.remove(thumbnail).unwrap_or_default()
+	}
+
+	#[cfg(test)]
+	pub fn waiting_len(&self) -> usize {
+		self.waiting.len()
 	}
 }
 
@@ -62,6 +78,10 @@ impl RenderLoop {
 
 	pub(super) fn answer_thumbnails(&mut self, event_sender: &mpsc::UnboundedSender<ProgramEvent>) {
 		for (thumbnail, replies) in std::mem::take(&mut self.thumbnails.waiting) {
+			if self.thumbnails.inflight.contains(&thumbnail) {
+				self.thumbnails.waiting.entry(thumbnail).or_default().extend(replies);
+				continue;
+			}
 			let revision = self.compositor.thumbnail_revision(&thumbnail).unwrap_or(0);
 			let Some(texture) = self.compositor.thumbnail(&thumbnail).cloned() else {
 				for reply in replies {
@@ -88,6 +108,7 @@ impl RenderLoop {
 				}
 			};
 			let events = event_sender.clone();
+			self.thumbnails.inflight.insert(thumbnail.clone());
 			tokio::spawn(async move {
 				let result = tokio::task::spawn_blocking(move || encode_preview(size, pending))
 					.await

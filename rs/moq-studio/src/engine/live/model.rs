@@ -18,6 +18,7 @@ struct Actor {
 	writer: Writer,
 	opener: bool,
 	encoder: bool,
+	flushing: bool,
 	outputs: bool,
 	failed: bool,
 }
@@ -55,11 +56,25 @@ impl Actor {
 			StartRecording => self.writer = Writer::Running,
 			RecordingFinished => self.writer = Writer::Idle,
 			VideoOpened if self.opener => {
-				self.encoder = true;
+				self.encoder = next.video == Video::Open;
 				self.opener = false;
+				self.flushing = false;
 			}
-			VideoFailed(_) | VideoCancelled => self.opener = false,
-			CanvasChanged if before.can_resize() => self.opener = false,
+			VideoOpened if next.video == Video::Open => {
+				self.encoder = true;
+				self.flushing = false;
+			}
+			VideoFailed(_) | VideoCancelled => {
+				self.opener = false;
+				self.encoder = false;
+				self.flushing = false;
+			}
+			AudioFailed(_) if next.video == Video::Closed => {
+				self.opener = false;
+				self.encoder = false;
+				self.flushing = false;
+			}
+			CanvasChanged if before.can_resize() => {}
 			OutputsState {
 				configured,
 				viable,
@@ -83,16 +98,32 @@ impl Actor {
 				assert_eq!(self.writer, Writer::Closing);
 				self.writer = Writer::Idle;
 				self.opener = false;
+				self.flushing = false;
+			}
+			VideoTransferred => {
+				self.encoder = false;
+				self.flushing = false;
+			}
+			Ended => {
+				// Ended restores an encoder only when the flush retained the
+				// worker. A transferred worker was cleared above.
+				self.encoder = (self.encoder || self.flushing) && next.video == Video::Open;
+				self.flushing = false;
 			}
 			_ => {}
 		}
 		for action in &actions {
 			match action {
 				OpenVideo => {
-					assert!(!self.opener && !self.encoder && next.audio_error.is_none());
-					self.opener = true;
+					if !self.opener {
+						assert!(!self.encoder && !self.flushing && next.audio_error.is_none());
+						self.opener = true;
+					}
 				}
-				StopVideo => assert!(std::mem::take(&mut self.encoder)),
+				StopVideo => {
+					self.encoder = false;
+					self.flushing = false;
+				}
 				CancelRelayDial => assert_eq!(before.session, Session::Dialing),
 				CloseRelay | AbortRelay => {
 					assert!(matches!(before.session, Session::Connected | Session::Disconnected));
@@ -106,7 +137,12 @@ impl Actor {
 					self.writer = Writer::Stopping;
 				}
 				CloseRecorder => self.writer = Writer::Closing,
-				DialRelay | DropAudio | FlushVideo | ResetAllocator => {}
+				FlushVideo => {
+					assert!(self.encoder || self.opener);
+					self.encoder = false;
+					self.flushing = true;
+				}
+				DialRelay | DropAudio | ResetAllocator => {}
 			}
 		}
 		self.live = next;
@@ -157,6 +193,9 @@ impl klaw::Machine for Actor {
 			Shutdown,
 		]);
 		if self.live.session == Session::Ending {
+			if self.live.video != Video::Closed {
+				out.push(VideoTransferred);
+			}
 			out.push(Ended);
 		}
 		if self.live.session == Session::Ending && !self.live.recording && !self.live.demand {
@@ -189,11 +228,14 @@ impl klaw::Machine for Actor {
 		if live.pending_go_live && live.session != Session::Ending {
 			return Err("orphaned restart");
 		}
-		if self.opener != (live.video == Video::Opening) {
+		if !self.opener && live.video == Video::Opening {
 			return Err("orphaned opener");
 		}
 		if self.encoder != (live.video == Video::Open) {
 			return Err("orphaned encoder");
+		}
+		if self.flushing != (live.video == Video::Flushing) {
+			return Err("orphaned flush");
 		}
 		if self.outputs != live.sending {
 			return Err("orphaned outputs");
@@ -209,7 +251,7 @@ impl klaw::Machine for Actor {
 		if live.audio_error.is_some() && (live.recording || live.sending || live.video == Video::Open) {
 			return Err("audio failure leaked resources");
 		}
-		if !self.sync && live.video == Video::Open && !live.needs_video() {
+		if !self.sync && live.session != Session::Ending && live.video == Video::Open && !live.needs_video() {
 			return Err("unused encoder");
 		}
 		Ok(())
@@ -220,6 +262,7 @@ impl klaw::Machine for Actor {
 			&& !self.live.pending_go_live
 			&& !self.outputs
 			&& !self.opener
+			&& !self.flushing
 			&& self.writer == Writer::Idle
 			&& self.live.video == Video::Closed
 		{
@@ -239,6 +282,7 @@ fn every_reachable_transition_respects_resource_ownership() {
 			writer: Writer::Idle,
 			opener: false,
 			encoder: false,
+			flushing: false,
 			outputs: false,
 			failed: false,
 		})

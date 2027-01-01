@@ -219,7 +219,11 @@ fn create(dir: &Path, stem: &str, first: u32) -> anyhow::Result<(u32, PathBuf, s
 	for number in first..=u32::MAX {
 		let path = dir.join(recording_name::segment(stem, number));
 		match std::fs::File::create_new(&path) {
-			Ok(file) => return Ok((number, path, file)),
+			Ok(file) => {
+				#[cfg(unix)]
+				std::fs::File::open(dir)?.sync_all()?;
+				return Ok((number, path, file));
+			}
 			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
 			Err(err) => return Err(err).with_context(|| format!("cannot create {}", path.display())),
 		}
